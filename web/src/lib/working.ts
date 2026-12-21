@@ -2,7 +2,7 @@ import type { Working } from '@/protocol/types'
 import { compactNumber } from '@/lib/format'
 
 /**
- * Run metrics, as the terminal client shows them (pi-goui's working line):
+ * Run metrics in the same format as the terminal client:
  * "3 turns · ↑4.1k ↓650 · 52.3 TPS · 12s" while a run works and after it
  * settles, and the short "↑4.1k ↓650 · 12s" kept on the last reply of each
  * finished run.

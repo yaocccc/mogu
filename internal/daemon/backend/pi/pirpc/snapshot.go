@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
@@ -76,49 +75,6 @@ func Entries(ctx context.Context, c snapshotCaller) (json.RawMessage, error) {
 }
 func Stats(ctx context.Context, c snapshotCaller) (json.RawMessage, error) {
 	return c.Call(ctx, map[string]any{"type": "get_session_stats"})
-}
-
-func BridgeIdle(ctx context.Context, c *rpc.Client) (bool, error) {
-	raw, err := c.CallExtension(ctx, "session.activity", nil)
-	if err == nil {
-		var v struct {
-			Version int
-			Idle    *bool
-			Reasons []string
-		}
-		if json.Unmarshal(raw, &v) != nil || v.Version != 1 || v.Idle == nil || v.Reasons == nil || len(v.Reasons) > 64 || *v.Idle != (len(v.Reasons) == 0) {
-			return false, errors.New("invalid activity response")
-		}
-		for _, r := range v.Reasons {
-			if strings.TrimSpace(r) == "" || len(r) > 2048 {
-				return false, errors.New("invalid activity reason")
-			}
-		}
-		return *v.Idle, nil
-	}
-	return false, err
-}
-func BridgeAbsent(err error) bool {
-	var remote *rpc.ExtensionError
-	return !errors.As(err, &remote) && errors.Is(err, rpc.ErrExtensionUnavailable)
-}
-func ConfirmIdle(ctx context.Context, c *rpc.Client) (bool, error) {
-	ok, err := BridgeIdle(ctx, c)
-	if !BridgeAbsent(err) {
-		return ok, err
-	}
-	raw, err := State(ctx, c)
-	if err != nil {
-		return false, err
-	}
-	var v struct {
-		IsStreaming, IsCompacting *bool
-		PendingMessageCount       *int
-	}
-	if json.Unmarshal(raw, &v) != nil || v.IsStreaming == nil || v.IsCompacting == nil || v.PendingMessageCount == nil || *v.PendingMessageCount < 0 {
-		return false, errors.New("native idle state unconfirmed")
-	}
-	return !*v.IsStreaming && !*v.IsCompacting && *v.PendingMessageCount == 0, nil
 }
 
 func ApplyContextStats(s *session.Stats, raw json.RawMessage) bool {

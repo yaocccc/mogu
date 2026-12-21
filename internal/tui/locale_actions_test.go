@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -14,8 +13,8 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
-// Bilingual copy of commands, help, pickers, sessions, projects, dialogs and
-// the questionnaire. The fixtures start in Chinese; these tests switch.
+// Bilingual copy of commands, help, pickers, sessions, projects and dialogs.
+// The fixtures start in Chinese; these tests switch.
 
 var han = regexp.MustCompile(`\p{Han}`)
 
@@ -28,7 +27,7 @@ func noHan(t *testing.T, what string, parts ...string) {
 
 // popupText is everything a popup shows of its own.
 func popupText(p *popup) []string {
-	out := []string{p.title, p.subtitle, p.message, p.help, p.edit.Area.Placeholder}
+	out := []string{p.title, p.message, p.help, p.edit.Area.Placeholder}
 	for _, o := range p.options {
 		out = append(out, o.label, o.detail)
 	}
@@ -180,32 +179,6 @@ func TestExtensionDialogsFollowLanguage(t *testing.T) {
 	if p := m.cur.ask; !strings.Contains(p.help, " new line · ^S confirm · ") || !strings.HasSuffix(p.help, " cancel") {
 		t.Fatal(p.help)
 	}
-}
-
-func TestQuestionnaireFollowsLanguage(t *testing.T) {
-	m, d := modelFixture(t)
-	focusLive(t, m, d, "a")
-	m.setLanguage(i18n.English)
-	payload, _ := json.Marshal(map[string]any{"questions": []map[string]any{
-		{"question": "颜色？", "options": []string{"红", "蓝"}},
-		{"label": "Pets", "question": "Which pets?", "options": []string{"cat", "dog"}, "multiSelect": true},
-	}})
-	withDialogs(t, m, "a", proto.Dialog{ID: "qq", Method: "input", Title: askQuestionTitle, Placeholder: string(payload), Created: time.Now().UnixMilli()})
-	p := m.cur.ask
-	require.Thatf(t, p != nil && p.quest != nil && p.title == "Answer questions", "questionnaire %+v", p)
-	// The question and options are the extension's data and stay as given.
-	mustContain(t, m, "[Question 1]", "颜色？", "红", "Type your own…", "Review")
-	require.That(t, strings.Contains(p.help, "⏎ submit"), p.help)
-	press(t, m, key(tea.KeyRight), key(tea.KeyRight)) // the review tab
-	if p.options[0].label != "1. 颜色？: not submitted" || p.options[len(p.options)-1].label != "Submit" {
-		t.Fatalf("review %+v", p.options)
-	}
-	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter))
-	require.That(t, strings.Contains(p.message, "(submit this question first)"), p.message)
-	press(t, m, key(tea.KeyRight)) // Pets
-	press(t, m, key(tea.KeyEnter))
-	require.That(t, strings.Contains(p.message, "(choose at least one)"), p.message)
-	noHan(t, "questionnaire", p.title, p.subtitle, p.help, p.edit.Area.Placeholder)
 }
 
 func TestProjectCopyFollowsLanguage(t *testing.T) {

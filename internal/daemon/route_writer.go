@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -106,7 +107,6 @@ func (h *handle) watchRoute(w *execution.Session) {
 	}
 	h.routes.live = routeLive{}
 	h.routes.live.update(w.InitialState())
-	h.routes.questions = nil
 	// Do not display the outgoing writer's actual model or context usage as
 	// evidence about the replacement. Selection is carried separately.
 	h.state.Model = session.ModelInfo{}
@@ -148,6 +148,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 				// native action. Still process the proof for display and drafts.
 				if ev.Kind != driver.HistoryStable || !policy.DelayedHistoryStable || ev.ItemID == "" || ev.ItemID != h.routes.tail {
 					h.routes.activity++
+					h.idleDeadline = time.Time{}
 				}
 				if st := ev.State; ev.Kind == driver.StateUpdated && st != nil && st.Model == nil && st.Thinking != nil {
 					h.observeRouteThinking(key, *st.Thinking)
@@ -360,21 +361,26 @@ func (h *handle) endRoutes() {
 }
 func (h *handle) neutralIdleCandidate() bool {
 	r := &h.routes
-	return r.writer != nil && r.writer.CanConfirmIdle() && !r.closing() &&
-		h.phase == proto.PhaseLive && !h.checking && len(h.subs) == 0 && !h.busy() &&
-		!r.hasWork() && !r.hasDebt() && len(r.questions) == 0
+	return r.writer != nil && r.writer.CanConfirmIdle() &&
+		h.phase == proto.PhaseLive && !r.writeFenced() && !r.nativeMutationPending && !r.transition.Load() &&
+		!h.busy() && !r.hasWork() && !r.hasDebt() && r.settle == nil
 }
 func (h *handle) confirmNeutralIdle() {
-	if !h.neutralIdleCandidate() {
+	if h.checking || !h.neutralIdleCandidate() {
 		return
 	}
-	stamp := h.last
+	deadline := h.idleDeadline
 	h.checking = true
 	h.probeRouteIdle(h.s.ctx, nil, func(idle bool) {
 		h.checking = false
-		if idle && h.last == stamp && h.neutralIdleCandidate() {
+		// A short operation may have started and ended during the probe.
+		// Never release or restart the timer for a newer idle period.
+		if h.idleDeadline != deadline {
+			return
+		}
+		h.idleDeadline = time.Time{} // retry an unconfirmed idle state after a full interval
+		if idle && h.neutralIdleCandidate() {
 			h.releaseClosedRoute(nil)
 		}
-		h.touch()
 	})
 }

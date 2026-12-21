@@ -39,12 +39,27 @@ func controllerToolReader(t *testing.T, h *handle, kind string) {
 	h.source = h.coldMember.Instance
 }
 
-func TestToolViewWorkerRecordingBudget(t *testing.T) {
+func TestToolViewRecordingBudget(t *testing.T) {
 	h, p := workerViewReader(t)
-	// The Worker brief fits alone, but not twice with the recording intro.
+	// This test backend supports recordings; native Pi and the Worker example do not.
+	instance, err := h.s.backends.Writer(h.source)
+	require.NoError(t, err)
+	instance.Capabilities.WorkerTranscript = true
+	h.s.backends, err = driver.NewRegistry(instance)
+	require.NoError(t, err)
+	card, err := toolview.Compile("demo", []byte(`{"driver":["pi"],"tool":"audit",
+		"card":{"blocks":[{"kind":"list","each":"details.tasks","row":{"key":".index","spans":"Inspect","on":{"click":{"view":"task","label":"Open"}}}}]},
+		"views":{"task":{"each":"details.tasks","key":".index","title":"Audit","blocks":[{"kind":"field","label":"Task","value":{"path":".objective"}}]}}}`))
+	require.NoError(t, err)
+	reader, err := toolview.CompileTranscript("demo", []byte(`{"driver":["pi"],"tool":"audit","rpc":"demo.transcript",
+		"each":"details.tasks","ref":".transcript","index":".index","intro":[{"kind":"text","value":{"path":".objective"}}]}`))
+	require.NoError(t, err)
+	h.display.registry = toolview.New(card, reader)
+	h.s.plugins.views.Store(h.display.registry)
+	// The task brief fits alone, but not twice with the recording intro.
 	objective := strings.Repeat("x", 40<<10)
-	item := view.Item{ID: "parent", Role: "tool", ToolName: "worker", ToolID: "call", Source: "first",
-		Details: json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":0,"objective":"` + objective + `","transcript":{"version":1,"id":"00000000-0000-4000-8000-000000000001"}}]}`)}
+	item := view.Item{ID: "parent", Role: "tool", ToolName: "audit", ToolID: "call", Source: "first",
+		Details: json.RawMessage(`{"tasks":[{"index":0,"objective":"` + objective + `","transcript":{"version":1,"id":"00000000-0000-4000-8000-000000000001"}}]}`)}
 	h.snapshot.Items = []view.Item{item}
 	req := proto.ToolViewParams{Session: h.id, BindingEpoch: new(uint64), Item: item.ID, Target: h.toolDisplay(item).Blocks[0].Rows[0].Action.ID}
 	read := func(recording bool) {

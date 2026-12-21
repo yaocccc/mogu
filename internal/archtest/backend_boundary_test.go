@@ -19,7 +19,7 @@ import (
 // not trees: new backend subpackages are private to the backend layer by default.
 var fixtureImports = map[string][]string{
 	"internal/daemon/native_assembly_test.go":           {"pi", "pi/activity", "pi/pirpc", "pi/runtime", "pi/session"},
-	"internal/daemon/wire_assembly_test.go":             {"pi", "pi/protocol", "codex"},
+	"internal/daemon/wire_assembly_test.go":             {"pi", "codex"},
 	"internal/daemon/session/activity_assembly_test.go": {"pi/activity", "codex/activity"},
 }
 

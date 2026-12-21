@@ -16,10 +16,8 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The dashboard follows pi-goui internal/core/ui/dashboard.go and
-// settings_dashboard.go: it is the empty-session page (a draft, or an open
-// session without any message and without a pending echo) and disappears as
-// soon as the conversation has content.
+// The dashboard appears in a draft or an open session with no messages
+// and no pending echo. It disappears as soon as the conversation has content.
 //
 // History statistics are the daemon's: every client subscribed with
 // dashboard.subscribe shares one scan and receives whole view.Dashboard
@@ -77,8 +75,8 @@ type dashKey struct {
 	theme string
 }
 
-// showDashboard is pi-goui's showStartupInfo: a tab without any transcript
-// item, pending echo or queued message, either a draft or a synced session.
+// showDashboard reports whether the tab is an empty draft or synced session
+// with no pending work.
 func (m *Model) showDashboard(t *tab) bool {
 	if t == nil || t.hasItems() || t.sending || t.creating {
 		return false
@@ -437,7 +435,7 @@ func (m *Model) activityHoverAt(t *tab, x, y int) (render.ActivityCell, bool) {
 	return m.dash.doc.ActivityAt(t.dashOffset+y-l.bodyTop, x)
 }
 
-// overlayActivityTooltip draws pi-goui's non-interactive day tooltip next to
+// overlayActivityTooltip draws a non-interactive day tooltip next to
 // the pointer, leaving the document rows (and their geometry) unchanged.
 func (m *Model) overlayActivityTooltip(t *tab, doc render.DashboardDoc, rows []string, w int) {
 	s := m.side

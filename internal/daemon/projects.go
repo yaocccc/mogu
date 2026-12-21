@@ -17,9 +17,8 @@ import (
 
 // The project list is Mogu's own registry: projects.json in the daemon's
 // state directory, guarded by a flock on projects.json.lock and replaced
-// atomically. Ordering and the LastUsed sequence follow pi-goui
-// internal/core/config/projects.go. Every read goes to disk because another
-// daemon sharing the state directory may have changed it.
+// atomically. Every read goes to disk because another daemon sharing
+// the state directory may have changed it.
 
 const projectFileName = "projects.json"
 
@@ -94,7 +93,7 @@ func readProjects(path string) ([]proto.Project, error) {
 	return nonNilJSONSlice(projects), nil
 }
 
-// writeProjects replaces the file atomically, like pi-goui writeFrontendJSON.
+// writeProjects replaces the project registry atomically.
 func writeProjects(path string, projects []proto.Project) error {
 	err := statefile.WriteOptions{Pattern: ".projects-*.json"}.WriteJSON(path, projectFileLimit, projects)
 	if errors.Is(err, statefile.ErrTooLarge) {
@@ -151,7 +150,7 @@ func sortedProjects(projects []proto.Project) []proto.Project {
 	return projects
 }
 
-// touchProject gives index the next LastUsed sequence, as pi-goui does.
+// touchProject assigns the next LastUsed sequence to the project at index.
 func touchProject(projects []proto.Project, index int) error {
 	var last uint64
 	for _, p := range projects {

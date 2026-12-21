@@ -1,11 +1,9 @@
 // Package session projects Pi's full session branch, not its compacted model context.
-// Parts of this package are adapted from pi-goui (MIT; see LICENSE).
 package session
 
 import (
 	"strings"
 
-	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -32,7 +30,6 @@ type State struct {
 	Model                         ModelInfo
 	Stats                         Stats
 	Items                         []Item
-	projection                    extensionapi.SessionProjection
 	// MessageCount includes full-branch message records and summary boundaries,
 	// independent of content blocks, wrapping, folding or thinking visibility.
 	MessageCount       int
@@ -46,7 +43,7 @@ type State struct {
 }
 
 // Native history and its transient overlays are adopted together. The
-// owning State retains metadata, pending events and extension capabilities.
+// owning State retains metadata and pending events.
 type historyState struct {
 	records      []record
 	live         []record
@@ -63,9 +60,9 @@ type historyState struct {
 	persistedTools map[string]bool // immutable for the lifetime of records
 
 	// Only the same projection can seed a tail-only update.
-	tailBase               *Item
-	tailTool               toolFields
-	tailBusy, tailFiltered bool
+	tailBase *Item
+	tailTool toolFields
+	tailBusy bool
 	// Only the owner appends. Snapshots retain immutable string prefixes.
 	streamText *strings.Builder
 }

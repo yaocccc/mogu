@@ -13,8 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Ported from pi-goui internal/core/render/dashboard*_test.go; the window is
-// the daemon's (view types) and the document is a DashboardDoc.
+// The daemon supplies the window (view types); the document is a DashboardDoc.
 
 const allTokenFields = tokenInput | tokenOutput | tokenCacheRead | tokenCacheWrite
 

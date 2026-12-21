@@ -99,14 +99,8 @@ func (m *Model) answerCancel(session, id string) tea.Cmd {
 	return m.answer(session, id, proto.DialogResponse{Cancelled: true})
 }
 
-// dialogPopup renders a session dialog; unknown enhanced titles
-// fall back to the standard method view.
+// dialogPopup renders a session dialog according to its RPC method.
 func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
-	if d.Method == "input" && d.Title == askQuestionTitle {
-		if p := m.questionnairePopup(session, d); p != nil {
-			return p
-		}
-	}
 	title := cmp.Or(d.Title, m.tr("Extension request", "扩展请求"))
 	var p *popup
 	switch d.Method {
@@ -116,12 +110,12 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 			p.options = append(p.options, option{label: o, value: o})
 		}
 		if len(d.Options) > 6 {
-			p.hasEdit, p.filter = true, true // pi-goui: "Type to filter…"
+			p.hasEdit, p.filter = true, true
 		}
 		p.choose = func(m *Model, o option) tea.Cmd { return m.answerValue(session, d.ID, o.value) }
 	case "confirm":
 		p = newPopup(kindConfirm, title)
-		// pi-goui's order and labels; y/n remain shortcuts.
+		// Keep No first so the initial selection is safe; y/n remain shortcuts.
 		p.options = []option{{label: m.tr("No", "否"), value: "no"}, {label: m.tr("Yes", "是"), value: "yes"}}
 		p.choose = func(m *Model, o option) tea.Cmd {
 			ok := o.value == "yes"

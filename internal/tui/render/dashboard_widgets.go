@@ -107,8 +107,7 @@ func (d Dashboard) modelWidget(w int, t config.Theme) widgetBody {
 	if s == nil {
 		return d.missing(w, t)
 	}
-	// The wire omits an empty list, so nil and empty both mean no activity
-	// (pi-goui's nil marked legacy caches, which Mogu never reads).
+	// The wire omits empty lists, so nil and empty both mean no activity.
 	if len(s.Models) == 0 {
 		return widgetBody{rows: widgetLines(tr(t, "No model activity", "暂无模型活动"), w, t.Muted)}
 	}

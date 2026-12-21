@@ -119,8 +119,8 @@ type Session struct {
 	ops                      sync.WaitGroup
 }
 
-// IdleEvidence is optional. A terminal event or an empty local queue alone
-// does not certify that a binding has no detached/background activity.
+// Confirm foreground inactivity with the writer. Neither a terminal event
+// nor an empty local queue alone is sufficient for release.
 type idleEvidence interface {
 	ConfirmIdle(context.Context) (bool, error)
 }

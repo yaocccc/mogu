@@ -13,8 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The tool inspector is ported from pi-goui internal/core/ui/tool_inspector.go:
-// hovering near the top right of an expanded tool card reveals " 查看 ↗ ";
+// Hovering near the top right of an expanded tool card reveals " 查看 ↗ ";
 // clicking it shows the unabridged result in a pane right of the transcript
 // (full screen below 60 columns). Declared rows open a read-only recording
 // with its display intro. Nested inspectors keep a path back to the recording.
@@ -145,9 +144,8 @@ func (m *Model) inspectorOpen() bool {
 // inspectorFullscreen: below 60 columns the details replace the main pane.
 func (m *Model) inspectorFullscreen() bool { return m.width < 60 && m.inspectorOpen() }
 
-// detailWidth is pi-goui's split detail pane: min(60, w/3), or the width it
-// was dragged to (panel_resize.go), leaving the transcript at least 40
-// columns.
+// detailWidth limits the preferred pane width so the transcript keeps
+// at least 40 columns.
 func (m *Model) detailWidth(w, side int) int {
 	if w < 60 || !m.inspectorOpen() {
 		return 0
@@ -495,8 +493,8 @@ func (m *Model) paneSurface() inspectSurface {
 	}
 }
 
-// paneInspectBlock is pi-goui's conversationInspectTarget: the " View ↗ "
-// button of a tool card in the open recording, in screen coordinates.
+// paneInspectBlock locates a tool card's " View ↗ " button in the open
+// recording using screen coordinates.
 func (m *Model) paneInspectBlock(x, y int) (render.Block, hitRect, bool) {
 	col, row, ok := m.paneDocCell(x, y)
 	if !ok || m.sel.dragging || !m.pointerInteractive() || m.top() != nil {
@@ -593,7 +591,7 @@ func (m *Model) paneTap(x, y int, released bool) tea.Cmd {
 		return m.clickTarget(raw, m.current().cwd)
 	}
 	if fold {
-		// Fold the block at this document row (pi-goui ToggleFold).
+		// Fold the block at this document row.
 		w := m.inspector.child
 		w.folds[b.ID], w.dirty = !b.Expanded, true
 	}
@@ -870,7 +868,7 @@ func (m *Model) overlayButton(rows []string, rect hitRect, text string, keepBack
 }
 
 // inspectorBlocksKey reports whether k may operate the transcript editor
-// behind a full-screen inspector (pi-goui gates the same editing actions).
+// behind a full-screen inspector.
 func (m *Model) inspectorBlocksKey(k tea.KeyPressMsg, ch string, match func(string) bool) bool {
 	if !m.inspectorFullscreen() {
 		return false

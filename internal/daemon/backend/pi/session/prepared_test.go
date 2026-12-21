@@ -7,34 +7,15 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview"
-	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 const preparedHistory = `{"entries":[{"type":"message","id":"u","parentId":null,"message":{"role":"user","content":"question"}},{"type":"message","id":"a","parentId":"u","message":{"role":"assistant","content":[{"type":"text","text":"answer"}],"stopReason":"stop"}}],"leafId":"a"}`
 
-type ownerProjection struct {
-	*sessionview.State
-	forbid bool
-	calls  int
-}
-
-func (p *ownerProjection) NewSnapshot(entries []extensionapi.SessionEntry) extensionapi.SessionSnapshot {
-	if p.forbid {
-		panic("preparation called the UI-owned extension")
-	}
-	p.calls++
-	return p.State.NewSnapshot(entries)
-}
-
 func TestPreparedSnapshotIsDetachedAndReplaysOnOwner(t *testing.T) {
 	var state State
-	projection := &ownerProjection{State: &sessionview.State{}}
-	state.SetExtensionProjection(projection)
 	require.NoError(t, state.LoadEntries(json.RawMessage(preparedHistory)))
 	preparation := state.SnapshotPreparation()
-	projection.forbid = true
 	var prepared *PreparedSnapshot
 	var prepareErr error
 	var wg sync.WaitGroup
@@ -48,13 +29,9 @@ func TestPreparedSnapshotIsDetachedAndReplaysOnOwner(t *testing.T) {
 	}
 	wg.Wait()
 	require.NoError(t, prepareErr)
-	require.That(t, projection.calls == 1, "background preparation reached extension capability")
-	projection.forbid = false
 	var target State
-	targetProjection := &ownerProjection{State: &sessionview.State{}}
-	target.SetExtensionProjection(targetProjection)
 	target.ApplySnapshot(prepared)
-	require.Thatf(t, targetProjection.calls == 1 && projection.calls == 1 && len(target.Items) == 2 && target.Items[1].Text == "answer", "prepared state contaminated by later live updates: %+v", target.Items)
+	require.Thatf(t, len(target.Items) == 2 && target.Items[1].Text == "answer", "prepared state contaminated by later live updates: %+v", target.Items)
 	// Adoption must not make the reusable immutable result alias target maps.
 	target.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"next"}}`))
 	var other State
@@ -64,7 +41,6 @@ func TestPreparedSnapshotIsDetachedAndReplaysOnOwner(t *testing.T) {
 
 func TestPreparedSnapshotFailureIsAtomic(t *testing.T) {
 	var state State
-	state.SetExtensionProjection(&sessionview.State{})
 	require.NoError(t, state.LoadState(json.RawMessage(`{"sessionId":"original","sessionFile":"original.jsonl"}`)))
 	require.NoError(t, state.LoadEntries(json.RawMessage(preparedHistory)))
 	before := state
@@ -99,14 +75,11 @@ func TestPreparedSnapshotPreservesMetadataOmittedByEndpoints(t *testing.T) {
 	require.That(t, state.Steering == nil && state.Stats.Input == 9 && len(state.Items) == 2, "prepared history overwrote newer metadata omitted by endpoints")
 }
 
-func TestDetachedStateReplaysWithoutOwnerCapabilitiesOrContainers(t *testing.T) {
+func TestDetachedStateReplaysWithoutSharingMutableState(t *testing.T) {
 	var original State
-	projection := &sessionview.State{}
-	original.SetExtensionProjection(projection)
 	require.NoError(t, original.LoadEntries(json.RawMessage(preparedHistory)))
 	original.Steering = []string{"original"}
 	next := original.Detached()
-	require.That(t, next.projection == nil, "detached state retained an owner capability")
 	next.Steering[0] = "background"
 	var wg sync.WaitGroup
 	wg.Go(func() {

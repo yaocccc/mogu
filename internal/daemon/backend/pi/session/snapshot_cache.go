@@ -13,7 +13,7 @@ import (
 // snapshotCache is immutable after construction and scoped to one State's most
 // recently applied entries snapshot. It retains parsed active-branch messages
 // and metadata, not a second copy of the complete RPC payload or a UI snapshot.
-// Reconciliation with live records, tool details, state/stats and extensions
+// Reconciliation with live records, tool details and state/stats
 // still runs for every Prepare/ApplySnapshot pair.
 type snapshotCache struct {
 	digest   [sha256.Size]byte

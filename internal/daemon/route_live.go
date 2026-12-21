@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"slices"
 
@@ -18,7 +17,6 @@ type routeLive struct {
 	frame        *driver.LiveFrame
 	state        driver.StateUpdate
 	pausePreview bool
-	snapshots    map[string]*backgroundTool
 	reports      *liveChildReports // only reports awaiting turn acceptance
 
 	shown  bool
@@ -103,10 +101,6 @@ func (h *handle) liveUpdate(e driver.Event) {
 			return
 		}
 	}
-	if e.Live == nil && e.State != nil && e.State.Snapshot != nil {
-		h.liveSnapshot(e)
-		return
-	}
 	owner := liveCorrelated
 	if !r.unkeyedStarted && (h.observingRun() || h.canObserveStart(e)) {
 		owner = liveObserved
@@ -150,14 +144,10 @@ func (h *handle) liveUpdate(e driver.Event) {
 		}
 		s.live.displayTurn = e.TurnID
 		s.live.setFrame(e.Live, h.state.MessageCount)
-		if owner == liveCorrelated && e.Kind == driver.ToolUpdated && e.State != nil && e.State.Snapshot != nil {
-			s.live.registerSnapshot(e)
-		}
 	}
 	if e.Report != nil {
 		if owner == liveObserved {
 			// A reused ID must not inherit an earlier call's recording access.
-			delete(s.live.snapshots, e.Report.ToolID)
 			delete(h.childReports.grants, e.Report.ToolID)
 			delete(h.childReports.names, e.Report.ToolID)
 		} else {
@@ -225,9 +215,6 @@ func (h *handle) showLive(publish bool) {
 	l.shown = true
 	changed := r.live.frame != l.frame
 	r.live = *l
-	// Preserve receipt projection across live frames and history handoff.
-	// Recording updates require an independently authenticated live report.
-	h.toolUpdates = l.snapshots
 	if changed {
 		h.replaceLiveTail(publish)
 	} else if publish {
@@ -249,16 +236,11 @@ func (h *handle) replaceLiveTail(publish bool) {
 		if v.MessageIndex > 0 {
 			v.MessageIndex += h.state.MessageCount
 		}
-		// Keep the common-prefix fast path for subsequent text deltas. The
-		// frame itself stays raw so native history can still match it.
-		if t := h.toolUpdates[v.ToolID]; t != nil && t.epoch == h.routes.epoch && t.details != nil && bytes.Equal(t.base, v.Details) {
-			v.Details = t.details
-		}
 		if i < len(items) && items[i].Text == v.Text && items[i].Thinking == v.Thinking && sameNonText(&items[i], &v) {
 			i++
 			continue
 		}
-		if publish && j == len(rows)-1 && i+1 >= len(items) && h.toolUpdates[v.ToolID] == nil {
+		if publish && j == len(rows)-1 && i+1 >= len(items) {
 			h.publishStreamItem(i, v)
 			return
 		}
@@ -278,7 +260,6 @@ func (h *handle) replaceLiveTail(publish bool) {
 		h.state.Items = h.state.Items[:end:end]
 	}
 	if publish {
-		h.projectBackgroundTools()
 		h.publishAfter(session.ItemChange{Unchanged: items[:i]})
 	}
 }

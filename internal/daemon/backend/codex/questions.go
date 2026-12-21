@@ -11,7 +11,6 @@ import (
 	"unicode"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 // A native request is converted to one exact, explicitly scoped decision. Ignore
@@ -19,8 +18,6 @@ import (
 var unsupported = errors.New("unsupported Codex interaction")
 
 type question struct {
-	form                        driver.Questions
-	keys                        []string
 	method, title, message, key string
 	deny                        string // native command denial
 	options                     []string
@@ -53,17 +50,6 @@ type permission struct {
 	} `json:"fileSystem,omitempty"`
 }
 
-func validQuestion(text string, options []string) bool {
-	if strings.TrimSpace(text) == "" || !visible(strings.NewReplacer("\n", " ", "\r", " ", "\t", " ").Replace(text)) || len(options) > 16 {
-		return false
-	}
-	for _, opt := range options {
-		if !valid(opt) || !visible(opt) {
-			return false
-		}
-	}
-	return true
-}
 func visible(s string) bool {
 	return len(s) <= 4096 && !sensitive.MatchString(s) && strings.IndexFunc(s, func(c rune) bool { return unicode.IsControl(c) || unicode.In(c, unicode.Cf) }) < 0
 }
@@ -272,48 +258,24 @@ func ask(method string, p params, files string) (question, error) {
 		q.title = "Allow for this turn only"
 		q.message = p.Cwd + "\n" + strings.Join(scope, "\n")
 	case "item/tool/requestUserInput":
-		if len(p.Questions) == 0 || len(p.Questions) > 16 {
+		// Only a single blocking prompt maps to an ordinary input or select.
+		if !p.IsBlocking || len(p.Questions) != 1 {
 			return q, unsupported
 		}
-		form := !p.IsBlocking || len(p.Questions) > 1 || p.Questions[0].IsOther
-		for _, x := range p.Questions {
-			if !valid(x.ID) || slices.Contains(q.keys, x.ID) || x.IsSecret || !visible(x.Header) || len(x.Options) > 16 {
-				return q, unsupported
-			}
-			// Forms allow multiline questions. A blocking single-choice
-			// prompt must have unambiguous labels and stay on one line.
-			if form && !validQuestion(x.Question, nil) || !form && (x.Question == "" || !visible(x.Question)) {
-				return q, unsupported
-			}
-			row := driver.Question{Text: x.Question}
-			for _, opt := range x.Options {
-				if !visible(opt.Description) || !form && (!valid(opt.Label) || !visible(opt.Label) || slices.Contains(row.Options, opt.Label)) {
-					return q, unsupported
-				}
-				row.Options = append(row.Options, opt.Label)
-				if opt.Description != "" {
-					row.Text += "\n" + opt.Label + ": " + opt.Description
-				}
-			}
-			if !form {
-				q = question{method: "input", key: x.ID, title: x.Header, message: row.Text, options: row.Options}
-				if len(row.Options) > 0 {
-					q.method = "select"
-				}
-				break
-			}
-			if !validQuestion(row.Text, row.Options) {
-				return q, unsupported
-			}
-			q.keys = append(q.keys, x.ID)
-			q.form = append(q.form, row)
+		x := p.Questions[0]
+		if x.IsOther || x.IsSecret || !valid(x.ID) || !visible(x.Header) || x.Question == "" || !visible(x.Question) || len(x.Options) > 16 {
+			return q, unsupported
 		}
-		if form {
-			q.method, q.title = "input", driver.QuestionnaireTitle
-			if len(q.form.Payload()) > 16<<10 {
+		q = question{method: "input", key: x.ID, title: x.Header, message: x.Question}
+		for _, opt := range x.Options {
+			if !valid(opt.Label) || !visible(opt.Label) || !visible(opt.Description) || slices.Contains(q.options, opt.Label) {
 				return q, unsupported
 			}
-			return q, nil
+			q.method = "select"
+			q.options = append(q.options, opt.Label)
+			if opt.Description != "" {
+				q.message += "\n" + opt.Label + ": " + opt.Description
+			}
 		}
 	default:
 		return q, unsupported

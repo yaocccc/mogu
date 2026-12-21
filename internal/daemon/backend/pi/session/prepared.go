@@ -9,7 +9,6 @@ import (
 )
 
 // SnapshotPreparation owns detached containers and immutable record versions.
-// It never contains an extension capability and can be used outside the UI loop.
 // Capturing it must happen on the State's owning goroutine.
 type SnapshotPreparation struct {
 	base    State
@@ -75,14 +74,12 @@ func detachedState(s State) State {
 	s.Items = slices.Clone(s.Items)
 	s.Steering = slices.Clone(s.Steering)
 	s.FollowUp = slices.Clone(s.FollowUp)
-	s.projection = nil
 	return s
 }
 
 // Detached captures an independent state for ordered background replay. Call it
 // on the owner's goroutine. Native record versions are immutable; mutable
-// containers are copied. No extension capability is retained: the recipient
-// must attach its own independently owned projection before replaying events.
+// containers are copied.
 // Treat exported item payloads as read-only, just as with the original State.
 func (s *State) Detached() State { return detachedState(*s) }
 
@@ -192,9 +189,7 @@ func (p SnapshotPreparation) PrepareFile(path string) (Header, *PreparedSnapshot
 	return header, out, nil
 }
 
-// ApplySnapshot performs only capability-owned metadata replay and container
-// adoption. Record bodies and their projections have already been prepared.
-// Extension capabilities stay on the event loop, never in the async result.
+// ApplySnapshot adopts prepared history and refreshes owner metadata.
 func (s *State) ApplySnapshot(p *PreparedSnapshot) {
 	if p == nil {
 		return
@@ -225,7 +220,6 @@ func (s *State) ApplySnapshot(p *PreparedSnapshot) {
 				break
 			}
 		}
-		next.replayExtensions(p.path)
 		next.project()
 	}
 	*s = next

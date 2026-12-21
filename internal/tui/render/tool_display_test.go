@@ -315,7 +315,7 @@ func TestToolDisplayFrozenKeysAndTimer(t *testing.T) {
 	require.That(t, strings.Contains(doc.FullText(), "ORIGINAL"), doc.FullText())
 }
 
-// Whole-second timers and flat card styles, adapted from pi-goui toolrender.
+// Whole-second timers and flat card styles.
 func TestToolDisplayElapsedBoundaries(t *testing.T) {
 	l := displayLayout{second: 120}
 	for _, tc := range []struct {

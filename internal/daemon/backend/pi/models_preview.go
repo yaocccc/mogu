@@ -13,14 +13,12 @@ import (
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Display hints for drafts and cold sessions, ported from pi-goui
-// (ui/preview_metadata.go, ui/footer_catalog.go, ui/keys.go configuredModels).
+// Display hints for drafts and cold sessions.
 // Only named display fields are decoded. Credentials, headers, commands and
 // base URLs are never read into the result, and no Pi process is started.
 
@@ -136,8 +134,8 @@ func readSettings(agentDir, cwd string, config *PreviewConfig) (enabled []string
 // EnabledModels returns the effective patterns. Nil means unscoped.
 func EnabledModels(agentDir, cwd string) []string { return readSettings(agentDir, cwd, nil) }
 
-// readCatalog mirrors pi-goui readFooterCatalog: models-store.json plus the
-// custom registry, keyed by provider and id. Rows are hints, not availability.
+// readCatalog combines models-store.json and the custom registry by provider
+// and ID. A catalog entry is a display hint, not proof of availability.
 func (c *PreviewConfig) readCatalog(agentDir string) {
 	entries := map[[2]string]catalogModel{}
 	add := func(provider string, m catalogModel, custom bool) {
@@ -235,8 +233,7 @@ func (m assistantModels) apply(span *shared.ProjectedSpan, config PreviewConfig)
 	span.Model, span.Thinking, span.Stats = st.Model, st.Thinking, st.Stats
 }
 
-// apply fills what history or a new session leaves unknown, like pi-goui
-// previewModelConfig.apply. Values Pi would resolve itself stay unknown.
+// Apply fills missing display hints, leaving values that only Pi can resolve unset.
 func (c PreviewConfig) Apply(s *session.State) {
 	model := s.Model
 	if model.ID == "" && model.Provider == "" {
@@ -270,7 +267,7 @@ func (c PreviewConfig) Apply(s *session.State) {
 	}
 }
 
-// configuredModels filters by enabledModels patterns (pi-goui keys.go).
+// ConfiguredModels filters models by enabledModels patterns.
 func ConfiguredModels(models []view.ModelInfo, patterns []string) []view.ModelInfo {
 	var filtered []view.ModelInfo
 	seen := map[string]bool{}
@@ -346,7 +343,7 @@ func (c PreviewConfig) Result(s *session.State) proto.ModelsPreviewResult {
 	for _, m := range models {
 		out.Models = append(out.Models, preview(m))
 	}
-	// The whole local catalog backs pi-goui's "all models" view (Tab).
+	// The "all models" view includes the entire local catalog.
 	for _, m := range c.models {
 		out.Available = append(out.Available, preview(m))
 	}
@@ -363,7 +360,6 @@ func (d *Driver) PreviewCWD(cwd string) proto.ModelsPreviewResult {
 // and completes them with the display hints. It never starts Pi.
 func (d *Driver) PreviewFile(file string) (proto.ModelsPreviewResult, error) {
 	var st session.State
-	st.SetExtensionProjection(&sessionview.State{})
 	hdr, prepared, err := st.SnapshotPreparation().PrepareFile(file)
 	if err != nil {
 		return proto.ModelsPreviewResult{}, err

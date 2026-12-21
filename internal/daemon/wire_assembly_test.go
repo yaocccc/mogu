@@ -4,7 +4,6 @@ package daemon_test
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,7 +11,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/protocol"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -29,17 +27,6 @@ func newWireCodex(t *testing.T, home, bin string) *codex.Driver {
 	d, err := codex.New(codex.Config{Home: home, Bin: bin})
 	require.NoError(t, err)
 	return d
-}
-
-func piEventMessage(body string) string {
-	return protocol.EventPrefix + body
-}
-
-func piEventNotice(t *testing.T, body string) string {
-	t.Helper()
-	raw, err := json.Marshal(map[string]string{"type": "extension_ui_request", "method": "notify", "message": piEventMessage(body)})
-	require.NoError(t, err)
-	return string(raw)
 }
 
 func codexStreamConfig(t *testing.T, script string) (daemon.Config, string, *codex.Driver) {

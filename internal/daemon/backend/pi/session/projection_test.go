@@ -3,7 +3,6 @@ package session
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview"
 	"github.com/yaocccc/mogu/internal/require"
 	"math/rand/v2"
 	"reflect"
@@ -115,7 +114,6 @@ func TestRunningToolTailMatchesFullProjection(t *testing.T) {
 
 func TestApplyLiveBatchTailPreservesHistoryAndCheckpoints(t *testing.T) {
 	var s State
-	s.SetExtensionProjection(&sessionview.State{})
 	require.NoError(t, s.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"},{"role":"assistant","content":[{"type":"toolCall","id":"t","name":"read","arguments":{}}]}]}`)))
 	delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}`)
 	var working WorkingState
@@ -151,22 +149,12 @@ func TestStreamAfterThinkingPreservesOnlyProvenPrefix(t *testing.T) {
 	assertFreshProjection(t, &s)
 }
 
-type tailVisibility struct {
-	sessionview.State
-	hideUser bool
-}
-
-func (v *tailVisibility) HideMessage(role, _ string) bool { return v.hideUser && role == "user" }
-
-func TestApplyTailRechecksVisibility(t *testing.T) {
+func TestThinkingTailPreservesEarlierProjection(t *testing.T) {
 	var s State
-	policy := &tailVisibility{}
-	s.SetExtensionProjection(policy)
 	require.NoError(t, s.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"}]}`)))
 	streamTestDelta(&s, "thinking_delta", 0, "one")
 	old := s.Items
-	for _, hidden := range []bool{false, true, false} {
-		policy.hideUser = hidden
+	for range 3 {
 		streamTestDelta(&s, "thinking_delta", 0, "!")
 		assertFreshProjection(t, &s)
 	}
@@ -276,13 +264,12 @@ func BenchmarkApplyStreamingHistory(b *testing.B) {
 	}
 }
 
-func TestHideWebContentReadyNotification(t *testing.T) {
-	const notice = `{"role":"custom","customType":"web-search-content-ready","display":true,"content":"fetch completed","timestamp":1}`
-	const other = `{"role":"custom","customType":"web-search-error","display":true,"content":"fetch failed","timestamp":2}`
+func TestNativeCustomMessageVisibility(t *testing.T) {
+	const notice = `{"role":"custom","customType":"fixture","display":false,"content":"fetch completed","timestamp":1}`
+	const other = `{"role":"custom","customType":"fixture","display":true,"content":"fetch failed","timestamp":2}`
 	for _, source := range []string{"messages", "entries", "live"} {
 		t.Run(source, func(t *testing.T) {
 			var s State
-			s.SetExtensionProjection(&sessionview.State{})
 			switch source {
 			case "messages":
 				require.NoError(t, s.LoadMessages([]byte(`{"messages":[`+notice+`,`+other+`]}`)))
@@ -295,7 +282,7 @@ func TestHideWebContentReadyNotification(t *testing.T) {
 			if strings.Contains(texts(&s), "fetch completed") || !strings.Contains(texts(&s), "fetch failed") {
 				t.Fatalf("unexpected transcript: %s", texts(&s))
 			}
-			require.Thatf(t, s.MessageCount == 2 && len(s.Items) == 1 && s.Items[0].MessageIndex == 2, "notification changed message ordinals: %+v", s.Items)
+			require.Thatf(t, s.MessageCount == 1 && len(s.Items) == 1 && s.Items[0].MessageIndex == 1, "notification changed message ordinals: %+v", s.Items)
 		})
 	}
 }

@@ -31,7 +31,7 @@ internal/require    测试断言
 internal/client     WebSocket 客户端库，不含界面
 internal/tui/**     Bubble Tea 界面、渲染、输入、主题、tui.json
 internal/archtest   依赖方向测试
-examples/           独立的协议客户端、后端配置和 Lua 插件
+examples/           独立的协议客户端、Lua 插件和 systemd 服务示例
 web/                浏览器客户端（Vue 3、Tailwind CSS；独立的 npm 工程，见 web/README.md）
 tests/              模拟 Pi 和 Codex、e2e-env.sh 沙箱、ptyshot（PTY 截图工具）
 ```
@@ -52,7 +52,7 @@ Linux 上，每个 Pi 会话写者都有一个独立的托管进程（child subr
 
 1.0 前不保证向后兼容：不保留旧数据格式、旧协议行为或旧客户端回退，不写迁移代码。必须保留防止提示词重复发送的投递账本（回执与结算）、对 Pi 和 Codex 原生历史文件的读取，以及破坏性变更前的备份。
 
-协议不兼容时提升 `proto.Version`，握手时拒绝版本不符的连接。同版本内接收方忽略未知字段和事件。修改协议时同步更新[中文协议](docs/protocol.zh-CN.md)、[英文协议](docs/protocol.md)和使用手册中的索引（[中文](docs/guide.zh-CN.md#协议概览)、[English](docs/guide.md#protocol-overview)）。本次分阶段任务例外：不写设计文档（`TASK.md` 是工作文档）。用户文档只删除描述已删行为的段落，并做通过 `tests/check-docs.py` 所需的同步。
+协议不兼容时提升 `proto.Version`，握手时拒绝版本不符的连接。同版本内接收方忽略未知字段和事件。修改协议时同步更新[中文协议](docs/protocol.zh-CN.md)、[英文协议](docs/protocol.md)和使用手册中的索引（[中文](docs/guide.zh-CN.md#协议概览)、[English](docs/guide.md#protocol-overview)）。
 
 ## 构建
 
@@ -212,6 +212,5 @@ CI 运行 `python3 tests/check-docs.py`，检查仓内链接、锚点、示例�
 4. 写明支持的后端（Pi 和原生 Codex App Server）、测试平台（Linux）和[已知限制](docs/guide.zh-CN.md#已知限制)。分别说明模拟进程、离线握手与真实推理的验证范围。
 5. 如发布二进制，只包含 `bin/mogu` 和 `bin/mogud`；`bin/ptyshot` 是开发工具，不属于发布内容。
 6. 源码包排除构建产物（`bin/`）、沙箱目录、daemon 与客户端状态、凭据、缓存、会话文件及所有个人后端目录。
-7. 保持 `LICENSE` 不变（包括现有版权声明），保留源码中“移植自 pi-goui”的注释。
 8. 安装说明包含 `git clone https://github.com/yaocccc/mogu.git` 后 `make build`，以及 `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest`；确认两种方式在打标签的源码上仍可用。发布流程真正提供二进制之前，不写下载地址。
 9. 核对中英文文档内容一致。

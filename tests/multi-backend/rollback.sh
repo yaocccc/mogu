@@ -5,7 +5,7 @@ set -euo pipefail
 [[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" && $MOGU_STATE_DIR == "$MOGU_E2E/state" ]]
 umask 077
 export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local PI_BIN="$MOGU_SRC/internal/daemon/testdata/handoff_pi.py"
-R=$MOGU_E2E; S=$MOGU_STATE_DIR; templates=$MOGU_SRC/examples/backends
+R=$MOGU_E2E; S=$MOGU_STATE_DIR
 oldrev=3c1007f6909d1282aabcb80583b850d4bcc48abf
 mkdir "$R/old-src" "$R/bin" "$R/backup"
 git archive "$oldrev" go.mod go.sum cmd internal | tar -x -C "$R/old-src"
@@ -23,7 +23,11 @@ cp -a "$PI_CODING_AGENT_DIR" "$R/backup/pure-pi"; mv "$PI_CODING_AGENT_DIR" "$R/
 mv "$S" "$R/initial-state"; mkdir "$S"; mv "$R/wire.jsonl" "$R/initial-wire.jsonl"
 mkdir -m 700 "$CODEX_HOME"
 printf '%s\n' '{"pageSize":1}' > "$CODEX_HOME/fixture.json"
-for profile in pi-only codex-only pi-and-codex; do install -m600 "$templates/$profile.json" "$S/mogud.json"; mogu_daemon_start; mogu_daemon_stop; done
+pi_only='{"backends":[{"id":"pi","driver":"pi","name":"Pi","enabled":true}],"defaultBackend":"pi"}'
+codex_only='{"backends":[{"id":"codex","driver":"codex","name":"Codex App Server","enabled":true}],"defaultBackend":"codex"}'
+both='{"backends":[{"id":"pi","driver":"pi","name":"Pi","enabled":true},{"id":"codex","driver":"codex","name":"Codex App Server","enabled":true}],"defaultBackend":"pi","handoff":{"maxBytes":32768}}'
+write_config() { install -m 600 /dev/stdin "$S/mogud.json" <<<"$1"; }
+for profile in "$pi_only" "$codex_only" "$both"; do write_config "$profile"; mogu_daemon_start; mogu_daemon_stop; done
 # The reusable native wire exercise calls its Codex instance `cx`.
 python3 - "$S/mogud.json" <<'PY'
 import json,sys
@@ -49,7 +53,7 @@ PY
 manifest() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum); }
 native_manifest() { manifest "$PI_CODING_AGENT_DIR/sessions"; manifest "$CODEX_HOME/fixture-threads"; }
 native_manifest > "$R/before.sha256"
-install -m600 "$templates/pi-only.json" "$S/mogud.json"; mogu_daemon_start; "$R/probe" disabled; mogu_daemon_stop
+write_config "$pi_only"; mogu_daemon_start; "$R/probe" disabled; mogu_daemon_stop
 # Test failures on *copies*, never the original or only backup. A refusal must precede discovery.
 refuses() {
  if mogu_daemon_start; then mogu_daemon_stop; echo "unexpectedly started: $1" >&2; return 1; fi
@@ -82,7 +86,7 @@ PY
 done
 # Keep native histories and index OUT of the old binary's scope; old readers cannot enforce its ownership.
 cp -a "$R/backup/pure-pi" "$R/revert-agent"; export PI_CODING_AGENT_DIR="$R/revert-agent" CODEX_HOME="$R/revert-codex"; mkdir "$CODEX_HOME" "$S"
-manifest "$PI_CODING_AGENT_DIR/sessions" > "$R/pure.before"; use_binary "$R/mogud.old"; install -m600 "$templates/pi-and-codex.json" "$S/mogud.json"
+manifest "$PI_CODING_AGENT_DIR/sessions" > "$R/pure.before"; use_binary "$R/mogud.old"; write_config "$both"
 refuses old-config 'unknown field "backends"'; install -m600 "$R/backup/pre-upgrade.json" "$S/mogud.json"
 mogu_daemon_start; "$R/probe" old; mogu_daemon_stop; manifest "$PI_CODING_AGENT_DIR/sessions" > "$R/pure.after"; cmp "$R/pure.before" "$R/pure.after"
 # Restore a compatible binary FIRST, then the complete stopped state/config at the original paths.

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -44,8 +43,6 @@ func TestApplyBatchMatchesEveryEvent(t *testing.T) {
 	for _, size := range []int{1, 2, 3, 8, len(events)} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			var single, batch State
-			single.SetExtensionProjection(&sessionview.State{})
-			batch.SetExtensionProjection(&sessionview.State{})
 			for start := 0; start < len(events); start += size {
 				end := min(start+size, len(events))
 				wantRefresh := false

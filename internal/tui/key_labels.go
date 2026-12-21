@@ -39,7 +39,7 @@ func keyName(chord string) string {
 // keyLabel shows the first effective key of an action.
 func (m *Model) keyLabel(action string) string { return m.compactKey(action, "") }
 
-// compactKey abbreviates a binding for the footer (pi-goui input_footer.go).
+// compactKey abbreviates a binding for the footer.
 func (m *Model) compactKey(action, preferred string) string {
 	keys := m.opts.Keys.Keys(action)
 	if len(keys) == 0 {

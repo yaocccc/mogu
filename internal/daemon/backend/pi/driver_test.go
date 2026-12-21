@@ -165,20 +165,14 @@ func TestMultiBackendPiRejectsReplacedAndEscaped(t *testing.T) {
 	_, err = os.Stat(filepath.Join(f.root, "wire.jsonl"))
 	require.That(t, errors.Is(err, os.ErrNotExist), "failed validation started Pi", err)
 }
-func TestPluginSnapshotLiveBinding(t *testing.T) {
+func TestPiNativeBindingCapabilities(t *testing.T) {
 	f := setup(t)
 	b := f.resume(t, t.Context())
 	defer b.Close()
-	reader := b.(driver.PluginSnapshotReader)
-	data, err := reader.PluginSnapshot(t.Context(), "missing")
-	require.That(t, data == nil && err == driver.ErrUnavailable, data, err)
-	require.NoError(t, os.Rename(f.file, f.file+".old"))
-	write(t, f.file, hdr("seed-id", f.cwd), rec("a", "", "replacement"))
-	_, err = reader.PluginSnapshot(t.Context(), "missing")
-	require.That(t, errors.Is(err, driver.ErrHistory), err)
-	require.NoError(t, b.Close())
-	_, err = reader.PluginSnapshot(t.Context(), "missing")
-	require.That(t, errors.Is(err, driver.ErrClosed), err)
+	_, snapshots := b.(driver.PluginSnapshotReader)
+	_, recordings := b.(driver.RecordingReader)
+	_, replay := any(f.d).(driver.RecordingProjector)
+	require.That(t, !snapshots && !recordings && !replay, "private extension capabilities advertised")
 }
 
 func TestMultiBackendPiActiveBindingAndUnacknowledgedSend(t *testing.T) {

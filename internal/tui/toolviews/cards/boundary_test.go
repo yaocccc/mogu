@@ -1,5 +1,3 @@
-// Ported from pi-goui internal/extensions/toolrender/boundary_test.go.
-
 package cards_test
 
 import (

@@ -96,9 +96,6 @@ func (h *handle) meta() proto.SessionMeta {
 	if w := m.Working; w.Active && !w.Started.IsZero() {
 		m.WorkingStartedAt = w.Started.UnixMilli()
 	}
-	for _, q := range h.routes.questions {
-		m.Dialogs = append(m.Dialogs, q.view)
-	}
 	// A failed first delivery can leave the original creator with only
 	// acknowledgement rights, even while an observer retains the handle.
 	if h.creation != nil && h.phase == proto.PhaseCold && h.routes.unresolved() {
@@ -136,10 +133,6 @@ func (h *handle) publishAfter(change session.ItemChange) {
 		if h.routes.writer != nil && h.routes.settle == nil {
 			h.beginRouteSettlement(h.routes.writer, "", true)
 		}
-	}
-	// A pure tail delta cannot contain a UI request or replace an old receipt.
-	if change.Previous == nil && change.Text == "" && change.Thinking == "" && change.Unchanged == nil {
-		h.projectBackgroundTools()
 	}
 	refresh := h.refreshToolProjection()
 	old := &h.snapshot

@@ -317,7 +317,7 @@ func (p *ForkPlan) create(source, sourceID, cwd, name string) (Fork, error) {
 	out.Path = filepath.Join(filepath.Dir(source), now.Format("2006-01-02T15-04-05-000Z")+"_"+out.ID+".jsonl")
 	provenance := &ForkProvenance{Version: 1, SourceID: sourceID, UserEntryID: p.selected, CutoffEntryID: preview.LeafID, Turn: preview.Turn}
 	out.Origin = Header{Type: "session", ID: out.ID, Cwd: cwd, ParentSession: source, Fork: provenance}
-	header, err = json.Marshal(map[string]any{"type": "session", "version": 3, "id": out.ID, "timestamp": now.Format(time.RFC3339Nano), "cwd": cwd, "parentSession": source, "piGouiFork": provenance})
+	header, err = json.Marshal(map[string]any{"type": "session", "version": 3, "id": out.ID, "timestamp": now.Format(time.RFC3339Nano), "cwd": cwd, "parentSession": source, "moguFork": provenance})
 	if err != nil {
 		return out, err
 	}

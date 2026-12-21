@@ -30,8 +30,6 @@ type binding struct {
 	dialogs dialogSet
 	ended   chan driver.Event
 
-	speed       *SpeedWriter
-	speedWake   <-chan struct{}
 	initial     *driver.StateUpdate
 	initialLeaf string
 	settings    chan *driver.StateUpdate
@@ -77,11 +75,7 @@ func (b *binding) Send(ctx context.Context, input driver.Input) (driver.Receipt,
 func (b *binding) SendWritten(ctx context.Context, input driver.Input, written chan<- struct{}) (driver.Receipt, error) {
 	// Release admission at the write boundary, even on a preflight failure.
 	locked := false
-	var unlockSpeed func()
 	release := sync.OnceFunc(func() {
-		if unlockSpeed != nil {
-			unlockSpeed()
-		}
 		if locked {
 			b.sending.Unlock()
 		}
@@ -111,15 +105,8 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	default:
 		return notWritten, errors.New("unsupported input intent")
 	}
-	if input.Speed != "" && (b.speed == nil || input.Intent != "next" || ModelSpeeds(input.Provider, b.speed)[input.Speed] == "") {
+	if input.Speed != "" {
 		return notWritten, driver.ErrUnavailable
-	}
-	if b.speed != nil {
-		var err error
-		unlockSpeed, err = b.speed.Acquire(ctx, input.Speed)
-		if err != nil {
-			return notWritten, driver.ErrPreparation
-		}
 	}
 	if input.Provider != "" || input.Model != "" || input.Thinking != "" || len(input.Images) > 0 || input.Intent != "" {
 		if b.prepare == nil {
@@ -182,12 +169,7 @@ func (b *binding) Stop(ctx context.Context) error {
 	return safeBindingError(err)
 }
 func (b *binding) Close() error {
-	b.once.Do(func() {
-		if b.speed != nil {
-			b.speed.Close()
-		}
-		close(b.done)
-	})
+	b.once.Do(func() { close(b.done) })
 	err := b.c.Close()
 	<-b.joined
 	return safeBindingError(err)
@@ -196,9 +178,6 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	events.pumping = true
 	defer close(b.joined)
 	defer close(b.events)
-	if b.speed != nil {
-		defer b.speed.Close()
-	}
 	defer b.dialogs.clear()
 	probes := make(chan leafProbe, 1)
 	var seq, compaction uint64
@@ -269,12 +248,8 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	}
 	var reading *stateRead
 	var refreshed chan driver.StateUpdate
-	var synced chan error
 	defer func() {
 		cancel()
-		if synced != nil {
-			<-synced
-		}
 		<-joined
 		if refreshed != nil {
 			<-refreshed
@@ -293,22 +268,11 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 		select {
 		case <-b.done:
 			return
-		case <-b.speedWake:
-			if synced == nil && b.speed.NeedsSync() {
-				synced = make(chan error, 1)
-				go func() { synced <- b.speed.Sync(ctx) }()
-			}
-			if !emit(driver.Event{Kind: driver.StateUpdated, State: &driver.StateUpdate{Speed: new(b.speed.Effective())}}) {
-				return
-			}
-		case <-synced:
-			synced = nil
-		case activity <- readActivity{events.activity, events.active || events.compacting}:
+		case activity <- readActivity{
+			serial: events.activity, received: events.received, busy: events.active || events.compacting,
+		}:
 		case settings := <-b.settings:
 			events.window = settings.Model.ContextWindow
-			if b.speed != nil {
-				settings.Speed = new(b.speed.Effective())
-			}
 			if !emit(driver.Event{Kind: driver.StateUpdated, State: settings}) {
 				return
 			}
@@ -361,7 +325,6 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 // Preserve that outcome through agent_end/agent_settled without forwarding
 // the optional native error text. A retry or a new run resets it.
 type runEvents struct {
-	speed          *SpeedWriter
 	failed, active bool
 	compacting     bool
 	outcome        driver.TurnOutcome
@@ -369,7 +332,6 @@ type runEvents struct {
 	activity       uint64
 	received       uint64
 	live           liveRun
-	background     map[string]backgroundCall
 	pumping        bool
 	stagedBytes    int
 	initialName    string
@@ -435,12 +397,6 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		}
 	case "extension_ui_request":
 		ui := pirpc.DecodeUI(data, time.Now())
-		if ui.HasFastSaved && run.speed != nil {
-			run.speed.Saved(ui.FastSaved)
-		}
-		if ui.Snapshot != nil {
-			return run.toolSnapshot(ui.Snapshot)
-		}
 		var panel driver.PanelUpdate
 		switch {
 		case ui.Dialog != nil:
@@ -450,7 +406,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		case ui.Widget != nil:
 			panel = driver.PanelUpdate{Kind: "widget", Key: ui.Widget.Key, Lines: ui.Widget.Lines, Placement: ui.Widget.Placement}
 		case ui.Notice != nil:
-			panel = driver.PanelUpdate{Kind: "notice", Text: ui.Notice.Message, Level: ui.Notice.Level, Code: ui.Notice.Code, Params: ui.Notice.Params}
+			panel = driver.PanelUpdate{Kind: "notice", Text: ui.Notice.Message, Level: ui.Notice.Level}
 		case ui.Editor != nil:
 			panel = driver.PanelUpdate{Kind: "editor", Text: ui.Editor.Text}
 		default:

@@ -83,10 +83,6 @@ func (h *handle) subsessionParent(r *toolview.Registry, name string, details jso
 
 // Only the confirmed name can carry over to another event. Replace the
 // entire set of grants from the current payload, including on missing details.
-func (h *handle) observeChildCall(r *driver.ToolReport) {
-	h.observeReport(&h.childReports, r)
-}
-
 func (h *handle) observeReport(live *liveChildReports, r *driver.ToolReport) {
 	id, name := r.ToolID, r.ToolName
 	if id == "" || h.routes.writer == nil {

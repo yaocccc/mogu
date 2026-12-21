@@ -1,27 +1,15 @@
-// Details pane, Worker task conversations and "Fork from here", against the
-// fake Pi. Run with the Worker bridge on:
-//
-//   MOGU_TEST_BRIDGE=worker bash scripts/e2e.sh e2e/worker.spec.mjs
+// Native Pi task reports, inspector navigation and "Fork from here".
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { browserFixture, installPlugins, send, sendSettled, shot } from './helpers.mjs'
 
-const site = browserFixture(() => {
-  if (process.env.MOGU_TEST_BRIDGE !== 'worker') throw new Error('run with MOGU_TEST_BRIDGE=worker')
-  return installPlugins(['worker'])
-})
+const site = browserFixture(() => installPlugins(['worker']))
 
 const inspector = (page) => page.getByTestId('inspector')
 const workerCard = (page) => page.getByTestId('transcript').locator('[data-testid="tool-card"][data-tool="worker"]').last()
 const task = (page, index) => workerCard(page).locator(`button[data-tool-view-key="${index}"]`)
 const view = page => inspector(page).getByTestId('tool-view-page')
 const full = page => view(page).getByRole('button', { name: 'Full transcript' })
-
-async function openRecording(page, index) {
-  await task(page, index).click()
-  await full(page).click({ timeout: 5000 })
-  await inspector(page).getByTestId('subsession-page').waitFor({ timeout: 5000 })
-}
 
 async function expectFocus(locator) {
   await locator.waitFor({ timeout: 5000 })
@@ -43,7 +31,7 @@ async function pinWorker(page) {
   return card
 }
 
-test('a Worker task conversation grows live to completed, read-only', async () => {
+test('native Pi refreshes a live task report without offering recordings', async () => {
   const views = [], reads = [], chunks = []
   const { context, page, errors } = await site.open(undefined, { onSocket(ws) {
     ws.on('framesent', ({ payload }) => {
@@ -64,189 +52,46 @@ test('a Worker task conversation grows live to completed, read-only', async () =
   await page.getByTestId('composer-input').fill('draft stays')
   await row.click()
   const pane = inspector(page)
-  await full(page).waitFor({ timeout: 5000 })
+  await view(page).getByText('Port worker cards objective', { exact: false }).waitFor({ timeout: 5000 })
+  assert.equal(await full(page).count(), 0)
   assert.equal(await pane.getAttribute('data-depth'), '1')
   assert.match(await view(page).innerText(), /Port worker cards objective/)
   assert.ok(views[0]?.target && views[0].item)
   assert.equal(chunks.length, 0)
   assert.equal(reads.length, 0)
   assert.equal(await pane.getByTestId('subsession-page').count(), 0)
-  console.log('Task before Full transcript:', { views: views.length, itemChunk: chunks.length, workerTranscript: reads.length })
   assert.match(await page.getByTestId('inspector-title').innerText(), /Port worker cards/)
-  await full(page).click()
-  await pane.getByText('WORKER_CHILD_PROMPT 1').waitFor({ timeout: 10000 }).catch(async err => {
-    throw new Error(`Expected the live child transcript; revisions: ${reads.map(r => r.revision)}; pane: ${(await pane.innerText()).slice(0, 100)}`, { cause: err })
-  })
-  // While the task runs the page is live and grows: thinking and the running
-  // tool show at once, without a status line or a toggle.
-  const sub = pane.getByTestId('subsession-page')
-  const seen = []
-  for (let i = 0; i < 100; i++) {
-    seen.push(await sub.evaluate((el) => ({
-      live: el.dataset.live,
-      thinking: [...el.querySelectorAll('[data-testid="thinking-text"]')].some((n) => n.offsetWidth > 0 && n.textContent.includes('WORKER_CHILD_THINKING')),
-      tool: el.querySelector('[data-testid="subsession-tool"][data-tool="read"]')?.dataset.status ?? '',
-      progress: !!el.querySelector('[data-testid="subsession-progress"]'),
-    })))
-    if ((await pane.getByText('WORKER_CHILD_DONE 1').count()) > 0) break
-    await page.waitForTimeout(100)
-  }
-  assert.ok(seen.some((s) => s.live === 'true' && s.progress), 'never live: ' + JSON.stringify(seen))
-  // The fixture's read call may already be done when the page first reads.
-  assert.ok(seen.some((s) => s.live === 'true' && s.thinking && (s.tool === 'running' || s.tool === 'done')),
-    'live thinking and the running tool were not visible by default: ' + JSON.stringify(seen))
-  // Inherited parent history is never shown.
-  assert.equal(await pane.getByText('INHERITED_PARENT_MARKER').count(), 0)
-  await pane.getByText('WORKER_CHILD_DONE 1').waitFor({ timeout: 15000 })
-  await pane.locator('[data-testid="subsession-page"][data-ended="true"]').waitFor({ timeout: 10000 })
-  assert.equal(await sub.getAttribute('data-live'), 'false')
-  assert.equal(await sub.getAttribute('data-incomplete'), 'false')
-  assert.equal(await pane.getAttribute('data-depth'), '2')
-  assert.equal(reads[0].task, 0)
-  assert.equal(reads[0].revision, 0)
-  assert.ok(reads.some(r => r.id && r.revision > 0), 'no incremental read')
-  console.log('Full transcript revisions:', reads.map(r => r.revision))
-  assert.equal(await pane.getByTestId('subsession-progress').count(), 0)
-  const header = sub.getByTestId('subsession-header')
-  await header.waitFor()
-  const fields = await header.locator('p').allInnerTexts()
-  assert.equal(fields.length, 2)
-  assert.match(fields[0], /^Model:?\s*test\/fixture-worker$/)
-  assert.match(fields[1], /^Thinking:?\s*high$/)
-  // The header stays above one continuous recording: no status line, no
-  // introduction (the recording has its own prompt), no chat bubbles.
-  assert.equal(await pane.getByTestId('subsession-status').count(), 0)
-  assert.equal(await pane.getByTestId('subsession-intro').count(), 0)
-  assert.doesNotMatch(await pane.innerText(), /Read-only|只读/)
-  assert.equal(await pane.locator('[data-recording]').count(), 1)
-  assert.equal(await pane.locator('[data-testid="tool-card"], [data-testid="message-actions"]').count(), 0, 'chat cards in the recording')
-  const roles = await pane.locator('[data-recording] > [data-role]').evaluateAll((els) => els.map((el) => ({
-    role: el.dataset.role, bg: getComputedStyle(el).backgroundColor, text: el.textContent })))
-  assert.ok(roles.some((r) => r.role === 'user') && roles.some((r) => r.role === 'assistant'), JSON.stringify(roles))
-  assert.ok(roles.findIndex((r) => r.text.includes('WORKER_CHILD_PROMPT 1')) < roles.findIndex((r) => r.text.includes('WORKER_CHILD_DONE 1')), 'the recording runs in order')
-  for (const r of roles) assert.ok(r.bg === 'rgba(0, 0, 0, 0)' || r.bg === 'transparent', 'a bubble: ' + JSON.stringify(r))
-  assert.match(await pane.getByTestId('thinking-text').first().innerText(), /WORKER_CHILD_THINKING/)
-  const tool = pane.locator('[data-testid="subsession-tool"][data-tool="read"]')
-  assert.equal(await tool.getAttribute('data-status'), 'done')
-  // One collapsed line: status, name and the path. A click opens the body.
-  const head = tool.locator('button[aria-expanded]')
-  assert.equal(await head.getAttribute('aria-expanded'), 'false')
-  assert.match(await head.innerText(), /✓\s*read[\s\S]*cards\.go/)
-  assert.equal(await tool.locator('[data-log-value]').count(), 0)
-  await head.click()
-  assert.equal(await head.getAttribute('aria-expanded'), 'true')
-  // Arguments are indented JSON; the output follows.
-  assert.equal(await tool.locator('[data-log-value="arguments"] pre').innerText(), '{\n  "path": "cards.go"\n}')
-  assert.match(await tool.locator('[data-log-value="output"] pre').innerText(), /WORKER_CHILD_TOOL_OUTPUT/)
-  assert.equal(await pane.locator('[data-testid="composer-input"]').count(), 0, 'the recording must be read-only')
-  await page.getByText('worker fixture done').first().waitFor({ timeout: 10000 })
-  // No lingering detail loader above the recording.
-  await pane.getByTestId('tool-load').waitFor({ state: 'detached', timeout: 5000 }).catch(async (err) => {
-    throw new Error('the details load stays above the finished recording: ' + await pane.getByTestId('tool-load').innerText(), { cause: err })
-  })
-  const desktop = await shot(page, 'worker-desktop-task')
-
-  // The text can be selected and copied.
-  const selected = await pane.evaluate((el) => {
-    const range = document.createRange()
-    range.selectNodeContents(el)
-    const sel = window.getSelection()
-    sel.removeAllRanges()
-    sel.addRange(range)
-    return sel.toString()
-  })
-  assert.ok(selected.includes('WORKER_CHILD_DONE 1'))
-  // Esc goes back one level at a time. The task updated behind the recording.
-  await page.keyboard.press('Escape')
-  await expectFocus(full(page))
+  // Native tool updates refresh the report while it is open.
   await view(page).getByText('WORKER_TASK_ONE_DONE').waitFor({ timeout: 5000 })
   assert.ok(views.length > 1, 'the task did not refresh from its live state')
   assert.equal(chunks.length, 0)
-  assert.equal(await pane.getAttribute('data-depth'), '1')
-  assert.equal(await pane.getByTestId('subsession-page').count(), 0)
+  assert.equal(await full(page).count(), 0)
+  const desktop = await shot(page, 'worker-desktop-task')
   await page.keyboard.press('Escape')
   await pane.waitFor({ state: 'hidden' })
   await expectFocus(row)
   assert.equal(await page.getByTestId('composer-input').inputValue(), 'draft stays')
 
-  // The second task's recording is complete from the start.
-  await openRecording(page, 1)
-  await inspector(page).getByText('WORKER_CHILD_DONE 2').waitFor({ timeout: 10000 })
+  await task(page, 1).click()
+  await view(page).getByText('WORKER_TASK_TWO_DONE', { exact: false }).waitFor({ timeout: 5000 })
+  assert.equal(await full(page).count(), 0)
+  assert.deepEqual(reads, [], 'native Pi must not issue recording reads')
   await page.getByTestId('inspector-close').click()
   assert.deepEqual(errors, [])
   console.log('screenshot', desktop)
   await context.close()
 })
 
-test('unreadable recordings show the task introduction or keep what was read', async () => {
-  const { context, page, errors } = await site.open(undefined, {
-    routeRPC: () => ({ request({ method, params, id }) {
-      // The descriptor can disappear between a successful task read and open.
-      if (method === 'session.workerTranscript' && params.task === 4)
-        return { id, error: { code: 'unavailable', reason: 'not_recorded', message: 'not saved' } }
-    } }),
-  })
-  await page.getByTestId('home').waitFor()
-  await send(page, '/mogu-worker-broken')
-  await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
-  await pinWorker(page)
-  await task(page, 4).waitFor({ timeout: 15000 })
-  const reason = inspector(page).getByTestId('subsession-reason')
-  const intro = inspector(page).getByTestId('subsession-intro')
-
-  // Missing: the reason and the task's own introduction.
-  await openRecording(page, 0)
-  await reason.waitFor({ timeout: 10000 })
-  assert.match(await reason.innerText(), /(missing or was cleaned up|不存在或已清理)/)
-  assert.match(await intro.innerText(), /Missing recording objective/)
-  const missing = await shot(page, 'worker-desktop-missing')
-
-  // Incomplete: the conversation is kept, marked, with the original error.
-  await openRecording(page, 1)
-  const note = inspector(page).getByTestId('subsession-incomplete')
-  await note.waitFor({ timeout: 10000 })
-  assert.match(await note.innerText(), /WORKER_CHILD_CRASHED/)
-  await inspector(page).getByText('WORKER_CHILD_READING').waitFor()
-  const sub = inspector(page).getByTestId('subsession-page')
-  assert.equal(await sub.getAttribute('data-incomplete'), 'true')
-  assert.equal(await sub.getAttribute('data-live'), 'false')
-  assert.equal(await inspector(page).getByTestId('subsession-status').count(), 0)
-  assert.match(await note.innerText(), /(Incomplete recording|记录不完整)/)
-  // A recording stopped mid-call marks the call, not a running spinner.
-  const interrupted = sub.locator('[data-testid="subsession-tool"][data-tool="read"]')
-  assert.notEqual(await interrupted.getAttribute('data-status'), 'running')
-  const head = interrupted.locator('button[aria-expanded]')
-  assert.equal(await head.getAttribute('aria-expanded'), 'false')
-  await head.click()
-  assert.equal(await head.getAttribute('aria-expanded'), 'true')
-  assert.match(await interrupted.locator('[data-log-value="arguments"] pre').innerText(), /cards\.go/)
-  assert.equal(await interrupted.locator('[data-log-value="output"]').count(), 0)
-  await head.click()
-  assert.equal(await head.getAttribute('aria-expanded'), 'false')
-  // The original prompt replaces the introduction even on partial reads.
-  await sub.getByText('WORKER_CHILD_PROMPT 4').waitFor({ timeout: 5000 })
-  assert.equal(await intro.count(), 0)
-  const incomplete = await shot(page, 'worker-desktop-incomplete')
-  await page.getByTestId('inspector-back').click()
-  assert.match(await view(page).innerText(), /Incomplete recording objective/)
-
-  // Distinguish an absent recording from a malformed one.
-  await task(page, 2).click()
-  // With no saved descriptor the daemon offers the task, not a dead link.
-  await view(page).getByText('No recording objective', { exact: false }).waitFor({ timeout: 5000 })
-  assert.equal(await full(page).count(), 0)
-  await openRecording(page, 3)
-  await reason.filter({ hasText: /invalid|无效/ }).waitFor({ timeout: 10000 })
-  assert.match(await intro.innerText(), /Invalid recording objective/)
-  await openRecording(page, 4)
-  await reason.filter({ hasText: /No recording was saved|未保存会话记录/ }).waitFor({ timeout: 5000 })
-  assert.match(await intro.innerText(), /Slow recording objective/)
-  // The session itself is still there.
-  await page.getByText('worker fixture done').first().waitFor()
-  assert.deepEqual(errors, [])
-  console.log('screenshots', missing, incomplete)
-  await context.close()
-})
+// Only the simulated recording-capable backend below supplies these optional
+// public fields. The real Pi capability and reports are checked above.
+function offerRecording(frame) {
+  const meta = frame.event === 'session.patch' ? frame.data?.meta : frame.result?.meta
+  if (meta?.actions) meta.actions.workerTranscript = true
+  if (frame.result?.open?.blocks) {
+    frame.result.transcript = { kind: 'subsession', task: 0, collapseTools: true }
+  }
+  return frame
+}
 
 // Fail the first read, hold the retry and lengthen the activity for scrolling.
 // Desktop also replaces the recording offered by the same task on refresh.
@@ -260,7 +105,13 @@ for (const phone of [false, true]) {
       isMobile: phone, hasTouch: phone,
       routeRPC: () => ({
         request({ method, params, id }) {
-          if (method === 'session.workerTranscript') reads.push([method, params.task, params.revision])
+          if (method === 'session.workerTranscript') {
+            reads.push([method, params.task, params.revision])
+            return { id, result: { id: 'recorded-task', revision: 1, ended: true, items: [
+              { id: 'read', role: 'tool', toolName: 'read', hasResult: true, text: 'WORKER_CHILD_TOOL_OUTPUT' },
+              { id: 'done', role: 'assistant', text: 'WORKER_CHILD_DONE 1' },
+            ] } }
+          }
           if (method === 'session.itemChunk') reads.push(method)
           if (method !== 'session.toolView') return
           reads.push(method)
@@ -268,11 +119,12 @@ for (const phone of [false, true]) {
           if (requests.length === 1) return { id, error: { code: 'unavailable', message: 'temporary failure' } }
         },
         async response(frame) {
+          offerRecording(frame)
           const snap = frame.result
           if (!phone && snap?.meta && Array.isArray(snap.items)) {
             patch = { session: snap.meta.session, revision: snap.revision + 1, items: { start: snap.itemBase ?? 0, items: snap.items } }
           }
-          if (!frame.result?.open?.blocks) return
+          if (!frame.result?.open?.blocks) return frame
           await retry.promise
           if (!phone && requests.length === 3) {
             frame.result.transcript.task = 1
@@ -484,11 +336,14 @@ test('phone: a long live Worker task stops at the progress row', async (t) => {
   }))
   const { context, page, errors } = await site.open({ width: 390, height: 844 }, {
     isMobile: true, hasTouch: true,
-    routeRPC: () => ({ request({ method, id, params }) {
-      if (method !== 'session.workerTranscript') return
-      const result = { id: 'long-task', revision: 1, busy: true, ended: false }
-      return { id, result: params.revision ? { ...result, unchanged: true } : { ...result, items } }
-    } }),
+    routeRPC: () => ({
+      response: offerRecording,
+      request({ method, id, params }) {
+        if (method !== 'session.workerTranscript') return
+        const result = { id: 'long-task', revision: 1, busy: true, ended: false }
+        return { id, result: params.revision ? { ...result, unchanged: true } : { ...result, items } }
+      },
+    }),
   })
   t.after(() => context.close())
   await page.getByTestId('home').waitFor()
@@ -526,28 +381,17 @@ test('phone: the pane covers the screen', async () => {
   await row.waitFor({ timeout: 15000 })
   await pinWorker(page)
   const card = await shot(page, 'worker-mobile-card')
-  await openRecording(page, 0)
-  await inspector(page).getByText('WORKER_CHILD_DONE 1').waitFor({ timeout: 15000 })
+  await row.click()
+  await view(page).getByText('WORKER_TASK_ONE_DONE', { exact: false }).waitFor({ timeout: 15000 })
+  assert.equal(await full(page).count(), 0)
   const box = await inspector(page).boundingBox()
   assert.ok(box && box.width >= 380, 'the pane should cover the phone screen')
-  // The same single recording fits the narrow screen: thinking and tools
-  // visible, nothing scrolls sideways.
-  const sub = inspector(page).getByTestId('subsession-page')
-  await inspector(page).locator('[data-testid="subsession-page"][data-ended="true"]').waitFor({ timeout: 10000 })
-  assert.ok(await inspector(page).getByTestId('thinking-text').first().isVisible())
-  assert.ok(await inspector(page).getByTestId('subsession-tool').first().isVisible())
-  assert.equal(await inspector(page).getByTestId('subsession-status').count(), 0)
-  const over = await sub.evaluate((el) => el.scrollWidth - el.clientWidth)
-  assert.ok(over <= 1, 'the recording scrolls sideways: ' + over)
-  // Each tool is one line on the narrow screen until opened.
-  const head = inspector(page).locator('[data-testid="subsession-tool"][data-tool="read"] button[aria-expanded]')
-  const lines = () => head.evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))
-  assert.equal(await head.getAttribute('aria-expanded'), 'false')
-  assert.ok(await lines() < 2, 'the tool row wraps: ' + await lines())
-  await head.click()
-  assert.match(await inspector(page).locator('[data-testid="subsession-tool"][data-tool="read"] [data-log-value="output"]').innerText(), /WORKER_CHILD_TOOL_OUTPUT/)
-  assert.ok(await sub.evaluate((el) => el.scrollWidth - el.clientWidth) <= 1, 'the opened tool scrolls sideways')
-  await inspector(page).getByTestId('tool-load').waitFor({ state: 'detached', timeout: 5000 })
+  const report = view(page)
+  const activity = report.locator('[data-activity-head]')
+  assert.equal(await activity.getAttribute('aria-expanded'), 'false')
+  await activity.click()
+  assert.match(await report.locator('[data-activity-body]').innerText(), /worker\.go/)
+  assert.ok(await report.evaluate(el => el.scrollWidth - el.clientWidth) <= 1, 'the open report scrolls sideways')
   const pane = await shot(page, 'worker-mobile-task')
   await page.getByTestId('inspector-close').click()
   await inspector(page).waitFor({ state: 'hidden' })
@@ -559,12 +403,12 @@ test('phone: the pane covers the screen', async () => {
 test('dark theme', async () => {
   const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
   await page.getByTestId('home').waitFor()
-  await send(page, '/mogu-worker-broken')
+  await send(page, '/mogu-worker')
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   await pinWorker(page)
-  await task(page, 1).waitFor({ timeout: 15000 })
-  await openRecording(page, 1)
-  await inspector(page).getByTestId('subsession-incomplete').waitFor({ timeout: 10000 })
+  await task(page, 1).click()
+  await view(page).getByText('WORKER_TASK_TWO_DONE', { exact: false }).waitFor({ timeout: 5000 })
+  assert.equal(await full(page).count(), 0)
   const dark = await shot(page, 'worker-desktop-dark')
   assert.deepEqual(errors, [])
   console.log('screenshot', dark)

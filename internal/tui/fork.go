@@ -13,10 +13,9 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// "Fork from here" follows pi-goui internal/core/ui/fork_view.go and fork.go:
-// hovering a user message reveals a button on its header; a click asks the
-// daemon (session.fork) to copy the conversation up to the end of that turn
-// into a new session, which then opens cold in a new tab. The source
+// Hovering a user message reveals "Fork from here" on its header.
+// Clicking it asks the daemon (session.fork) to copy the conversation up
+// to the end of that turn into a new session, which opens cold in a new tab. The source
 // tab, its writer and its draft are untouched. The button is only an overlay on
 // the drawn rows, never part of the document, so copying a message never
 // copies it. /fork and app.session.fork (unbound by default) offer the same
@@ -26,7 +25,7 @@ func (m *Model) forkButton() string { return m.tr("[Fork from here]", "[从此�
 
 // forkTarget returns the user item ID whose header button is revealed while
 // the pointer is at screen cell (x, y), and the button in screen
-// coordinates. Like pi-goui, hovering anywhere on the message reveals it.
+// coordinates. Hovering anywhere on the message reveals it.
 func (m *Model) forkTarget(x, y int) (string, hitRect, bool) {
 	t, l := m.cur, m.lay
 	w := ansi.StringWidth(m.forkButton())
@@ -131,7 +130,7 @@ func (t *tab) forkTurn(i int) string {
 }
 
 // requestFork asks the daemon to fork t at user item entry. There is no
-// confirmation (pi-goui); one request per tab is in flight at a time and a
+// confirmation; one request per tab is in flight at a time and a
 // result that never arrives is not retried.
 func (m *Model) requestFork(t *tab, entry string) tea.Cmd {
 	if t == nil || t.forking {
@@ -170,8 +169,7 @@ func (m *Model) forkOwner(r request) *tab {
 }
 
 // forkReady opens the new session in a new tab and focuses it. A reply for
-// a tab closed or rebound meanwhile only leaves the fork in the history,
-// like pi-goui: no tab opens for a stale source.
+// a tab closed or rebound meanwhile leaves the fork in history only.
 func (m *Model) forkReady(r request, v proto.SessionForked) tea.Cmd {
 	t := m.forkOwner(r)
 	if t == nil {
@@ -270,7 +268,7 @@ type forkChoice struct {
 }
 
 // forkChoices lists the user turns, newest first, each with the latest
-// non-empty assistant reply of its turn (pi-goui forkChoices).
+// non-empty assistant reply of its turn.
 func (t *tab) forkChoices() []forkChoice {
 	var out []forkChoice
 	turn, eligible := 0, false

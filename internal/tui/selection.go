@@ -10,13 +10,11 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
-// Mouse selection is ported from pi-goui internal/core/ui/mouse.go and
-// tool_inspector.go (MIT, Copyright (c) 2026 cavaldos): pressing the left
-// button on text and dragging highlights it; releasing copies it with OSC 52
-// (tea.SetClipboard) and shows "Copied". A press that does not move stays a
-// click, so folds and task rows act on release. Selections copy only: the
-// transcript, the tool inspector and Mogu's addition, the input box, are
-// never changed by them. Shift is left to the terminal's own selection.
+// Dragging with the left mouse button highlights text; releasing copies
+// it with OSC 52 (tea.SetClipboard) and shows "Copied". A press that does
+// not move stays a click, so folds and task rows act on release. Selections
+// never change the transcript, the tool inspector or the input box.
+// Shift is left to the terminal's own selection.
 //
 // There is one selection at a time. The transcript and inspector copy from
 // the display snapshot taken when the drag began; the document is not
@@ -152,7 +150,7 @@ func (m *Model) docHighlight(area selArea, rows render.DocumentRows, row int, st
 }
 
 // adoptRows keeps a finished selection across a rebuild that left its rows'
-// text unchanged (pi-goui document.go); otherwise it is dropped.
+// text unchanged; otherwise it drops the selection.
 func (m *Model) adoptRows(area selArea, rows render.DocumentRows) {
 	s := &m.sel
 	if s.area != area || s.doc == rows {

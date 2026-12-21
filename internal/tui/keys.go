@@ -173,7 +173,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return cmd
 	}
 	t := m.current()
-	// The model panel takes its keys first (pi-goui keys.go); others type.
+	// The model panel handles its bindings first; other keys pass through.
 	if cmd, ok := m.footerKey(t, match, ch, k.Code == tea.KeyEscape); ok {
 		return cmd
 	}
@@ -184,8 +184,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if pane != nil && (pane.hasEdit || k.Code == tea.KeyEscape) {
 		return m.pluginPanelKey(pane, k, ch)
 	}
-	// Esc leaves the tool inspector (a nested page first) before any other
-	// use (pi-goui keys.go).
+	// Esc closes nested pages before leaving the tool inspector.
 	if k.Code == tea.KeyEscape && !m.sideFocus && m.inspectorOpen() {
 		m.backInspector()
 		return nil
@@ -353,7 +352,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 }
 
 // A key may be bound to more than one action. Test them in the same order
-// in the sidebar, project picker and questionnaire.
+// in the sidebar and project picker.
 func selectionStep(match func(string) bool) int {
 	switch {
 	case match("tui.select.up"):

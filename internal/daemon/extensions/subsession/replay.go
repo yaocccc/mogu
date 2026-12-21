@@ -1,8 +1,7 @@
 package subsession
 
-// Ported from pi-goui internal/extensions/worker/replay.go. Mogu reports
-// facts (Incomplete, Detail, Status) instead of display strings, so every
-// client can explain them in its own language.
+// Mogu reports facts (Incomplete, Detail, Status) instead of display
+// strings so each client can explain them in its own language.
 
 import (
 	"cmp"

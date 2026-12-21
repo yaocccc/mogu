@@ -1,7 +1,7 @@
 // One user journey across every feature, against the sandbox daemon and the
-// fake Pi (scripts/e2e.sh runs it with the Worker bridge):
+// fake Pi with the Worker plugin:
 // connect → project → dashboard → messages and tool cards → details pane →
-// Worker task conversation → nested tool details → extension dialog → fork →
+// Worker task report → activity details → extension dialog → fork →
 // drafts per session → language and theme → reload; a second page on the same
 // session; the daemon going away and coming back. Screenshots: desktop
 // 1440×900, tablet 900×1100 and phone 390×844, light and dark.
@@ -112,7 +112,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await page.keyboard.press('Escape')
   await pane(page).waitFor({ state: 'hidden' })
 
-  // ---- a Worker task conversation: one continuous recording ----
+  // ---- a Worker summary opens its task report, without a recording ----
   await send(page, '/mogu-worker')
   const workerCard = transcript(page).locator('[data-testid="tool-card"][data-tool="worker"]').last()
   const task = workerCard.locator('button[data-tool-view-key="0"]')
@@ -124,19 +124,12 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await task.click()
   const report = pane(page).getByTestId('tool-view-page')
   await report.getByText('WORKER_TASK_ONE_DONE', { exact: false }).waitFor({ timeout: 5000 })
-  const full = report.getByRole('button', { name: 'Full transcript' })
-  await full.click()
-  await pane(page).getByText('WORKER_CHILD_DONE 1').waitFor({ timeout: 15000 })
-  assert.equal(await page.getByTestId('inspector-title').innerText(), 'Full transcript')
-  const child = pane(page).locator('[data-testid="subsession-tool"][data-tool="read"]')
-  await child.waitFor()
-  // Folded to one line; a click on the line shows the output.
-  await child.locator('button[aria-expanded="false"]').click()
-  assert.match(await child.locator('[data-log-value="output"]').innerText(), /WORKER_CHILD_TOOL_OUTPUT/)
+  assert.match(await page.getByTestId('inspector-title').innerText(), /Port worker cards/)
+  assert.equal(await report.getByRole('button', { name: 'Full transcript' }).count(), 0)
+  const activity = report.locator('[data-activity-head]')
+  await activity.click()
+  assert.match(await report.locator('[data-activity-body]').innerText(), /worker\.go/)
   shots.push(await shot(page, 'journey-desktop-worker'))
-  await page.getByTestId('inspector-back').click()
-  await full.waitFor({ timeout: 5000 })
-  assert.match(await report.innerText(), /WORKER_TASK_ONE_DONE/)
   await page.getByTestId('inspector-close').click()
   await pane(page).waitFor({ state: 'hidden' })
 

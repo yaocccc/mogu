@@ -31,7 +31,7 @@ internal/require    test assertions
 internal/client     WebSocket client library, no UI
 internal/tui/**     Bubble Tea UI, rendering, input, themes, tui.json
 internal/archtest   dependency direction tests
-examples/           standalone protocol client, backend configs and Lua plugins
+examples/           standalone protocol client, Lua plugins and a sample systemd service
 web/                browser client (Vue 3, Tailwind CSS; its own npm project, see web/README.md)
 tests/              fake Pi and Codex, e2e-env.sh sandbox, ptyshot (PTY screenshot tool)
 ```
@@ -52,7 +52,7 @@ On Linux each Pi session writer has its own child subreaper, started from the sa
 
 Before 1.0, do not preserve old data formats, old protocol behavior or fallbacks for older clients. Do not write migrations. Keep the delivery ledger (receipts and settlement) that prevents duplicate prompt delivery, support for reading native Pi and Codex history files, and backups before destructive changes.
 
-Bump `proto.Version` for incompatible protocol changes and reject version mismatches during the handshake. Within a version, receivers ignore unknown fields and events. Update the [English](docs/protocol.md) and [Chinese](docs/protocol.zh-CN.md) specs and the user guide index ([English](docs/guide.md#protocol-overview), [Chinese](docs/guide.zh-CN.md#协议概览)) in the same change. Exception for this phased task: do not write design documents (`TASK.md` is a working file). Limit user documentation changes to removing passages about deleted behavior and making updates required by `tests/check-docs.py`.
+Bump `proto.Version` for incompatible protocol changes and reject version mismatches during the handshake. Within a version, receivers ignore unknown fields and events. Update the [English](docs/protocol.md) and [Chinese](docs/protocol.zh-CN.md) specs and the user guide index ([English](docs/guide.md#protocol-overview), [Chinese](docs/guide.zh-CN.md#协议概览)) in the same change.
 
 ## Build
 
@@ -212,6 +212,5 @@ Before tagging or publishing a source archive:
 4. State which backends are supported (Pi and native Codex App Server), which platforms were tested (Linux) and which [limitations](docs/guide.md#known-limitations) remain. Distinguish fixture tests, offline handshakes and any real inference checks.
 5. Ship `bin/mogu` and `bin/mogud` only if you publish binaries; `bin/ptyshot` is a development tool and is not part of a release.
 6. Exclude build output (`bin/`), sandboxes, daemon and client state, secrets, caches, session files and all personal backend directories from source archives.
-7. Keep `LICENSE` unchanged, including the existing copyright notice, and keep the "ported from pi-goui" comments in the source.
 8. Install instructions cover `git clone https://github.com/yaocccc/mogu.git` + `make build` and `go install github.com/yaocccc/mogu/cmd/{mogu,mogud}@latest`. Check that both still work from the tagged source; do not document binary downloads until releases actually publish them.
 9. Check that the English and Chinese documents match.

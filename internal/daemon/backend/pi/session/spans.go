@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
 
@@ -92,11 +91,9 @@ func (s *State) ItemsAfter(after string) ([]Item, int, error) {
 }
 
 // SpanOptions separates cheap handoff reads from rich display preparation.
-// NewProjection must return a fresh projector per span, never the live one.
 type SpanOptions struct {
-	Rich          bool
-	NewProjection func() extensionapi.SessionProjection
-	Verify        func(string, []byte) error
+	Rich   bool
+	Verify func(string, []byte) error
 }
 
 func headerDigest(h Header) [sha256.Size]byte {
@@ -262,9 +259,6 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			return shared.ProjectedSpan{}, driver.ErrHistory
 		}
 		if opt.Rich { // A sealed preview never inherits transient tools or mutable live payloads.
-			if opt.NewProjection != nil {
-				next.SetExtensionProjection(opt.NewProjection())
-			}
 			for _, r := range p.base.records {
 				if r.entryID != "" {
 					next.records = append(next.records, record{id: r.id, entryID: r.entryID})

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
-import type { VueWrapper } from '@vue/test-utils'
 import type { Dialog, Frame } from '@/protocol/types'
 import { flush, info, installTestPage, snapshot, trackRequests } from '../../../../tests/helpers'
 
@@ -68,7 +67,7 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-const cards = (host: { findAll: (s: string) => unknown[] }) => host.findAll('[data-testid="extension-dialog"], [data-testid="questionnaire"]').length
+const cards = (host: { findAll: (s: string) => unknown[] }) => host.findAll('[data-testid="extension-dialog"]').length
 
 describe('inline dialogs', () => {
   it('lists the active session\'s dialogs oldest first, as cards without a backdrop', async () => {
@@ -191,134 +190,30 @@ describe('inline dialogs', () => {
     await nextTick()
     expect(cards(host)).toBe(0)
   })
-})
 
-const colours = JSON.stringify({
-  review: false,
-  questions: [
-    { label: 'Color', question: 'Favourite colour?', options: ['red', 'blue'] },
-    { label: 'Pets', question: 'Which pets?', options: ['cat', 'dog'], multiSelect: true },
-  ],
-})
-const TUI_VECTOR =
-  '{"answers":[{"answers":["blue"],"wasCustom":false,"completed":true},{"answers":["cat","hamster"],"customAnswers":["hamster"],"wasCustom":false,"completed":true}],"cancelled":false}'
-
-/** Answers blue, checks cat and starts typing a pet of your own. */
-async function startPets(host: VueWrapper, typed: string) {
-  await host.find('[data-testid="quest-row-1"]').trigger('click')
-  await host.find('[data-testid="quest-row-0"]').trigger('click')
-  await host.find('[data-testid="quest-row-2"]').trigger('click')
-  await host.find('[data-testid="quest-input"]').setValue(typed)
-}
-
-describe('questionnaire card', () => {
-  it('sends the native binding epoch and selected answer for a Codex async question', async () => {
+  it('treats a machine-looking title and JSON placeholder as ordinary input', async () => {
     const { host, open, sock } = await setup()
+    const title = 'service:profile:v2'
     const placeholder = JSON.stringify({ questions: [{ question: 'Where?', options: ['A', 'B'] }] })
-    await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', bindingEpoch: 3, placeholder, created: 1 }])
-    await host.get('[data-testid="quest-row-1"]').trigger('click')
-    const reply = sock().request('session.dialog')!.params as {value:string}
-    expect(reply).toMatchObject({ session: 'h1', dialog: 'q', bindingEpoch: 3 })
-    expect(JSON.parse(reply.value).answers[0].answers).toEqual(['B'])
-  })
-
-  it('answers the TUI fixture with the TUI encoding', async () => {
-    const { host, open, sock } = await setup()
-    await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', placeholder: colours, created: 1 }])
-    expect(host.find('[data-testid="questionnaire"]').exists()).toBe(true)
-    expect(host.text()).toContain('Favourite colour?')
-    await startPets(host, 'hamster')
-    expect(host.text()).toContain('Which pets?')
-    await host.find('form').trigger('submit')
-    await host.find('[data-testid="quest-submit"]').trigger('click') // submit the question
-    expect(host.text()).toMatch(/cat、hamster|cat, hamster/)
-    await host.find('[data-testid="quest-submit"]').trigger('click') // submit all
-    expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'q', value: TUI_VECTOR })
-  })
-
-  it('keeps its page and choices while another tab is in front', async () => {
-    const { host, open, store, sock } = await setup()
-    const a = await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', placeholder: colours, created: 1 }])
-    await startPets(host, 'hams')
-    await open('h2', [])
-    await nextTick()
-    expect(host.find('[data-testid="questionnaire"]').exists()).toBe(false)
-    store.activate(a.id)
-    await nextTick()
-    expect(host.text()).toContain('Which pets?')
-    const field = host.find('[data-testid="quest-input"]')
-    expect((field.element as HTMLInputElement).value).toBe('hams')
-    await field.setValue('hamster')
-    await host.find('form').trigger('submit')
-    expect(host.find('[data-testid="quest-row-0"]').attributes('aria-selected')).toBe('true') // cat is still checked
-    await host.find('[data-testid="quest-submit"]').trigger('click')
-    await host.find('[data-testid="quest-submit"]').trigger('click')
-    expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'q', value: TUI_VECTOR })
-  })
-
-  it('keeps a typed answer per question while visiting other questions', async () => {
-    const { host, open, sock } = await setup()
-    await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', placeholder: colours, created: 1 }])
-    await startPets(host, 'hams')
-    await host.find('[data-testid="quest-tab-0"]').trigger('click')
-    expect(host.text()).toContain('Favourite colour?')
-    expect(host.find('[data-testid="quest-input"]').exists()).toBe(false)
-    await host.find('[data-testid="quest-tab-1"]').trigger('click')
-    await nextTick()
-    const field = host.find('[data-testid="quest-input"]')
-    expect(document.activeElement).toBe(field.element)
-    expect((field.element as HTMLInputElement).value).toBe('hams')
-    await field.setValue('hamster')
-    await host.find('form').trigger('submit')
-    await host.find('[data-testid="quest-submit"]').trigger('click')
-    await host.find('[data-testid="quest-submit"]').trigger('click')
-    expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'q', value: TUI_VECTOR })
-  })
-
-  it('falls back to a plain input for a malformed payload', async () => {
-    const { host, open, sock } = await setup()
-    await open('h1', [{ id: 'bad', method: 'input', title: 'mogu:ask-question:v1', placeholder: '{', created: 1 }])
-    expect(host.find('[data-testid="questionnaire"]').exists()).toBe(false)
-    await host.find('[data-testid="dialog-input"]').setValue('plain')
-    await host.find('[data-testid="dialog-input"]').trigger('keydown', { key: 'Enter' })
-    expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'bad', value: 'plain' })
-  })
-})
-
-describe('questionnaire keys', () => {
-  it('returns focus to the selected row without reopening a cancelled input', async () => {
-    const { host, open } = await setup()
-    await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', placeholder: colours, created: 1 }])
-    await host.get('[data-testid="quest-row-1"]').trigger('click')
-    await host.get('[data-testid="quest-row-2"]').trigger('click')
-    await host.get('[data-testid="quest-input"]').setValue('discard')
-    await host.get('form button[type="button"]').trigger('click')
-    await nextTick()
-    expect(host.find('[data-testid="quest-input"]').exists()).toBe(false)
-    expect(document.activeElement).toBe(host.get('[data-testid="quest-row-2"]').element)
-  })
-
-  it('Enter in the answer field only saves the answer', async () => {
-    const { host, open, sock } = await setup()
-    const placeholder = JSON.stringify({ questions: [{ question: 'A?', options: ['x'] }, { question: 'B?', options: ['y', 'z'], multiSelect: true }] })
-    await open('h1', [{ id: 'q', method: 'input', title: 'mogu:ask-question:v1', placeholder, created: 1 }])
-    await host.find('[data-testid="quest-row-0"]').trigger('click') // x
-    await host.find('[data-testid="quest-row-2"]').trigger('click') // type your own (multi)
-    const field = host.find('[data-testid="quest-input"]')
-    await field.setValue('w')
+    await open('h1', [{ id: 'i', method: 'input', title, placeholder, created: 1 }])
+    expect(host.get('h2').text()).toBe(title)
+    const field = host.get('[data-testid="dialog-input"]')
+    expect(field.attributes('placeholder')).toBe(placeholder)
+    await field.setValue('plain')
     await field.trigger('keydown', { key: 'Enter' })
+    expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'i', value: 'plain' })
+  })
+
+  it('moves focus between options and cancels with the binding epoch on Escape', async () => {
+    const { host, open, sock } = await setup()
+    await open('h1', [{ ...fruit, bindingEpoch: 3 }])
+    const options = host.findAll('[role="option"]')
+    await options[0].trigger('keydown', { key: 'ArrowDown' })
     await nextTick()
-    expect(document.activeElement).toBe(host.get('[data-testid="quest-row-0"]').element)
-    // Still on B with the custom answer checked, not submitted.
-    expect(host.text()).toContain('B?')
-    expect(host.find('[data-testid="quest-input"]').exists()).toBe(false)
-    expect(host.find('[data-testid="quest-row-2"]').attributes('aria-selected')).toBe('true')
-    expect(host.text()).not.toMatch(/Check your answers|请检查答案/)
-    // Arrow keys and Enter on the page then submit the question.
-    await host.find('[data-testid="questionnaire"]').trigger('keydown', { key: 'Enter' })
-    expect(host.text()).toMatch(/Check your answers|请检查答案/)
-    await host.find('[data-testid="questionnaire"]').trigger('keydown', { key: 'Escape' })
-    expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'q', cancelled: true })
+    expect(document.activeElement).toBe(options[1].element)
+    expect(sock().request('session.dialog')).toBeUndefined()
+    await options[1].trigger('keydown', { key: 'Escape' })
+    expect(sock().request('session.dialog')!.params).toEqual({ session: 'h1', dialog: 'd1', bindingEpoch: 3, cancelled: true })
   })
 })
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 			msg := "/fixture-hold"
 			if mode == "persisted" {
 				e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h.Session, Force: true}, nil)
-				t.Setenv("MOGU_TEST_BRIDGE", "unavailable")
+				t.Setenv("MOGU_TEST_PI_ACK", "gated")
 				msg = "persisted reply"
 			}
 			e.submit(h.Session, e.pi, "before", msg, h.SelectionVersion, "accepted")
@@ -43,6 +44,11 @@ func TestReconcileRoutedPi(t *testing.T) {
 				e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h.Session, Force: true}, nil)
 			} else {
 				if mode == "persisted" {
+					// Gate only after dispatch: get_state also checks admission.
+					gate := filepath.Join(e.root, "hold-controller-idle")
+					require.NoError(t, os.WriteFile(gate, nil, 0600))
+					pid, _ := e.piCalls(t)
+					e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"fixture_release_stream"}`)
 					waitFor(t, 3*time.Second, "idle proof refused after native persistence", func() bool { return daemon.PiProbeRefused(e.s, h.LogicalID) })
 				}
 				e.stop()
@@ -51,6 +57,8 @@ func TestReconcileRoutedPi(t *testing.T) {
 					require.NoError(t, os.WriteFile(h.File, previous, 0600))
 				}
 				if mode == "persisted" {
+					require.NoError(t, os.Remove(filepath.Join(e.root, "hold-controller-idle")))
+					t.Setenv("MOGU_TEST_PI_ACK", "")
 					// This fixture uses sequence numbers as message timestamps. Give
 					// both consumed input and terminal reply native wall-clock stamps.
 					b, err := os.ReadFile(h.File)
@@ -68,7 +76,6 @@ func TestReconcileRoutedPi(t *testing.T) {
 					}
 					require.NoError(t, os.WriteFile(h.File, append(bytes.Join(lines, []byte("\n")), '\n'), 0600))
 				}
-				t.Setenv("MOGU_TEST_BRIDGE", "")
 				restartEdge(t, &e)
 				op := e.op("before")
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown" && op.Seq == 6, op)
@@ -219,14 +226,6 @@ func TestRoutedPiHandledPromptCompletes(t *testing.T) {
 }
 
 func TestRoutedPiStartedAckOrdering(t *testing.T) {
-	for _, bridge := range []string{"", "worker"} {
-		t.Run("bridge_"+bridge, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_BRIDGE", bridge)
-			testPiStartedAckOrdering(t)
-		})
-	}
-}
-func testPiStartedAckOrdering(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_ACK", "started")
 	e := queueEdgeFixture(t)
 	h := openEdgePi(e)
@@ -240,7 +239,7 @@ func testPiStartedAckOrdering(t *testing.T) {
 		e.await(t, id, "completed")
 	}
 	e.submitCompleted(t, h.Session, e.pi, "again", "again", v)
-	seen := map[string]bool{}
+	var prompts []string
 	for _, row := range edgeRows(t, filepath.Join(e.root, "wire.jsonl")) {
 		cmd, ok := row["command"].(map[string]any)
 		if !ok || cmd["type"] != "prompt" {
@@ -254,11 +253,11 @@ func testPiStartedAckOrdering(t *testing.T) {
 		case "steer", "followUp":
 			require.That(t, behavior == message, message, behavior)
 		default:
-			continue
+			t.Fatalf("unexpected native prompt: %q", message)
 		}
-		seen[message] = true
+		prompts = append(prompts, message)
 	}
-	require.That(t, len(seen) == 4, seen)
+	require.That(t, slices.Equal(prompts, []string{"next", "steer", "followUp", "again"}), prompts)
 	m := e.w.snapshot(h.Session).Meta
 	require.That(t, len(m.PendingOperations) == 0, m)
 }

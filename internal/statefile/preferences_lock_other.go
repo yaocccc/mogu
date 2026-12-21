@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// Same protocol as pi-goui lockFrontend on other systems: mkdir <lock>.d,
-// never removing another writer's lock even if it appears stale.
+// LockPreferences creates <lock>.d and never removes another writer's lock,
+// even if it appears stale.
 func LockPreferences(path string) (func() error, error) {
 	dir := path + ".d"
 	deadline := time.Now().Add(preferenceLockWait)

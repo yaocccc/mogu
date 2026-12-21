@@ -22,24 +22,32 @@ func (b *liveBinding) CheckNext(ctx context.Context) error {
 }
 
 type readActivity struct {
-	serial uint64
-	busy   bool
+	serial, received uint64
+	busy             bool
 }
 
 func (b *liveBinding) activityStamp(ctx context.Context) (uint64, error) {
-	select {
-	case stamp := <-b.activity:
-		// A native start without its matching end vetoes a stale idle read.
-		if stamp.busy {
-			return 0, driver.ErrBusy
+	// Responses bypass the event queue. The pump may already be offering
+	// a sample computed before the last event preceding our RPC reply.
+	through := b.c.EnqueuedEvents()
+	for {
+		select {
+		case stamp := <-b.activity:
+			if stamp.received < through {
+				continue
+			}
+			// A native start without its matching end vetoes a stale idle read.
+			if stamp.busy {
+				return 0, driver.ErrBusy
+			}
+			return stamp.serial, nil
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-b.done:
+			return 0, driver.ErrClosed
+		case <-b.joined:
+			return 0, driver.ErrClosed
 		}
-		return stamp.serial, nil
-	case <-ctx.Done():
-		return 0, ctx.Err()
-	case <-b.done:
-		return 0, driver.ErrClosed
-	case <-b.joined:
-		return 0, driver.ErrClosed
 	}
 }
 

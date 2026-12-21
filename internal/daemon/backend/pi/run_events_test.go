@@ -16,8 +16,8 @@ func TestPiDialogTitles(t *testing.T) {
 		native, title string
 		internal      bool
 	}{
-		{"pi-goui:ask-question:v1", "mogu:ask-question:v1", false},
-		{"pi-goui:settings:v1", "pi-goui:settings:v1", true},
+		{"demo:settings:v1", "demo:settings:v1", true},
+		{"demo:control:v2:read", "demo:control:v2:read", true},
 		{"Name", "Name", false},
 	} {
 		var run runEvents

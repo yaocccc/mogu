@@ -104,6 +104,31 @@ func TestPiDuplicateHistoryIdle(t *testing.T) {
 	}
 }
 
+func TestWriterIdleDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := reviewGuardHandle(t)
+		const idle = 30 * time.Minute
+		h.s.cfg.IdleTimeout = idle
+		want := time.Now().Add(idle)
+		require.That(t, h.nextAlarm().Equal(want), "no idle deadline")
+		time.Sleep(idle - time.Minute)
+		p := &peer{}
+		h.subs[p] = &transcriptWindow{}
+		h.touch()
+		require.That(t, h.nextAlarm().Equal(want), "subscription changed the deadline")
+		h.removeSubscriber(p)
+		h.touch()
+		h.lastLeft()
+		require.That(t, h.nextAlarm().Equal(want), "last unsubscribe changed the deadline")
+
+		h.routes.turns = map[string][]catalog.Operation{"turn": {{ID: "op"}}}
+		require.That(t, h.nextAlarm().IsZero(), "running turn retained the deadline")
+		time.Sleep(idle + time.Minute)
+		delete(h.routes.turns, "turn")
+		require.That(t, h.nextAlarm().Equal(time.Now().Add(idle)), "did not wait a full interval after settlement")
+	})
+}
+
 func TestIdleProbeObservesActivityGeneration(t *testing.T) {
 	h, d := reviewGuardHandle(t)
 	h.confirmNeutralIdle()

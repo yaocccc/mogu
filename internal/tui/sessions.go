@@ -150,7 +150,7 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 }
 
 // newDraft is New session: no request, no backend, no file. An existing draft is
-// reused (pi-goui's open("")); the first send creates the session.
+// reused; the first send creates the session.
 func (m *Model) newDraft() tea.Cmd {
 	if m.workspace != nil {
 		return m.inWorkspace(false, m.newDraft)
@@ -173,7 +173,7 @@ type recentTarget struct {
 }
 
 // openRecent focuses the tab already showing the session, else reuses an
-// empty startup draft (pi-goui's openRecent) or adds a tab, then attaches.
+// empty startup draft or adds a tab, then attaches.
 func (m *Model) openRecent(r recentTarget) tea.Cmd {
 	return m.openTarget(r, true)
 }
@@ -327,7 +327,7 @@ func (m *Model) cycle(d int) tea.Cmd {
 }
 
 // closeTab removes a tab and unsubscribes. A running task continues in the
-// background; the daemon stops an idle backend once no client is attached.
+// background; the daemon's idle timer is independent of subscriptions.
 func (m *Model) closeTab(t *tab) tea.Cmd {
 	i := slices.Index(m.tabs, t)
 	if i < 0 {

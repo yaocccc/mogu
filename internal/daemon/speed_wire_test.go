@@ -3,44 +3,36 @@
 package daemon_test
 
 import (
+	"slices"
 	"testing"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestSpeedSaveBlocksClose(t *testing.T) {
+// A Pi writer has no native speed control. Neither a failed preference
+// change nor a rejected override may become an input to the agent.
+func TestPiNativeSpeedUnavailable(t *testing.T) {
 	for index, name := range []string{"first", "secondary"} {
 		t.Run(name, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_HOLD_SPEED", "1")
-			p := piScenarioFixture(t, "Speed", index)
-			p.turn("warm", "warm")
-			set := p.observer.send(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: p.owner.ID, Level: "fast"})
-			waitFor(t, 3*time.Second, "pending native save", func() bool { return len(p.journal("speed_pending")) == 1 })
-			p.w.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h})
-			p.emit(`{"type":"fixture_finish_speed"}`)
-			var state proto.SpeedState
-			p.observer.mustWait(set, &state)
-			require.That(t, state.Level == "fast" && state.BackendID == p.owner.ID && len(p.journal("start")) == 1, state)
-			p.check("saved", func(s proto.Snapshot) bool { return s.Meta.Speed == "fast" })
-			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
-		})
-	}
-}
+			p := piScenarioFixture(t, "Model", index)
+			states := callResult[[]proto.SpeedState](p.w, proto.MethodSpeedList, nil)
+			require.That(t, len(states) == 0, states)
+			err := p.call(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: p.owner.ID, Level: "fast"}, nil)
+			require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "unsupported_speed", err)
 
-func TestSpeedProofWire(t *testing.T) {
-	for index, name := range []string{"first", "secondary"} {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_BAD_SPEED", "1")
-			p := piScenarioFixture(t, "Speed", index)
-			op, err := p.submit("blocked", "next", "never send")
-			require.That(t, err == nil && op.State == "failed" && op.Reason == "preparation_failed", op, err)
-			_, inputs := p.piCalls(t)
-			refused := p.journal("speed_refused")
-			require.That(t, len(inputs) == 0 && len(refused) == 2 && refused[0]["level"] == "normal" && refused[1]["level"] == "normal", inputs, refused)
-			m := p.w.snapshot(p.h).Meta
-			require.That(t, m.Speed == "" && m.Phase == proto.PhaseLive, m.Speed, m.Phase)
+			routes := callResult[proto.ModelsResult](p.w, proto.MethodSessionModels, proto.SessionRef{Session: p.h}).Routes
+			n := slices.IndexFunc(routes, func(r proto.ModelRoute) bool { return r.RouteID == p.pi })
+			require.That(t, n >= 0 && routes[n].Available && !routes[n].SharedSpeed && len(routes[n].Speeds) == 0, routes)
+			v := localInput(p.view.Meta, p.pi, "override", "never send")
+			v.Speed = "fast"
+			p.w.fails(proto.CodeBadRequest, proto.MethodSessionSubmit, v)
+			p.w.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: v.OperationID})
+
+			s := p.turn("ordinary", "one turn")
+			_, prompts := p.piCalls(t)
+			require.That(t, s.Meta.Speed == "" && slices.Equal(prompts, []string{"one turn"}) &&
+				len(p.journal("get_commands")) == 0, s.Meta.Speed, prompts)
 		})
 	}
 }

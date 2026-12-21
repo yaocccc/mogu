@@ -166,7 +166,7 @@ func TestPiDraftHistory(t *testing.T) {
 			case "aliased version":
 				data = strings.Replace(data, `"version":3`, `"version":2,"Version":3`, 1)
 			case "aliased fork":
-				data = strings.Replace(data, `"version":3`, `"version":3,"piGouiFork":{},"PiGouiFork":null`, 1)
+				data = strings.Replace(data, `"version":3`, `"version":3,"moguFork":{},"MoguFork":null`, 1)
 			case "wrong id":
 				k.ID = "other"
 			case "wrong cwd":

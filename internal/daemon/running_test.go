@@ -146,24 +146,25 @@ func TestColdViewGraceAndReopen(t *testing.T) {
 	require.That(t, starts(t, f.root) == 1, "history views started Pi")
 }
 
-// Closing a tab (unsubscribe) stops an idle running session at once; a busy
-// one keeps running in the background until the idle timeout after it
-// settles. A dropped connection only ever relies on the idle timeout.
-func TestUnsubscribeStopsIdleKeepsBusy(t *testing.T) {
-	t.Run("idle", func(t *testing.T) {
+// Leaving a session neither bypasses nor starts the writer's idle timeout.
+func TestUnsubscribeRespectsIdleTimeout(t *testing.T) {
+	t.Run("disabled", func(t *testing.T) {
 		f := setup(t, 0)
 		a := f.connect(t)
 		i := a.create()
 		ref := proto.SessionRef{Session: i.Session}
 		a.snapshot(i.Session)
 		a.call(proto.MethodSessionUnsubscribe, ref, nil)
-		waitFor(t, 3*time.Second, "idle session stopped", func() bool { return !alive(pidOf(t, i)) && len(liveList(a)) == 0 })
+		require.That(t, f.s.UnwatchedWriterRetained(i.Session), "unsubscribe bypassed disabled idle timeout")
+		a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
+		gone(t, pidOf(t, i))
 		a.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, ref)
 		_, err := os.Stat(i.File)
 		require.That(t, err == nil, "saved history removed: ", err)
 	})
 	t.Run("busy", func(t *testing.T) {
-		f := setup(t, 150*time.Millisecond)
+		const idle = 200 * time.Millisecond
+		f := setup(t, idle)
 		a := f.connect(t)
 		i := a.create()
 		ref := proto.SessionRef{Session: i.Session}
@@ -171,11 +172,16 @@ func TestUnsubscribeStopsIdleKeepsBusy(t *testing.T) {
 		f.control(t, i, `{"type":"agent_start"}`)
 		a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
 		a.call(proto.MethodSessionUnsubscribe, ref, nil)
-		time.Sleep(500 * time.Millisecond)
+		start := time.Now()
+		waitFor(t, 3*time.Second, "busy past one idle interval", func() bool {
+			return time.Since(start) >= idle && len(liveList(a)) == 1
+		})
 		l := liveList(a)
 		require.Thatf(t, len(l) == 1 && l[0].Phase == proto.PhaseLive && l[0].Status == proto.StatusWorking && alive(pidOf(t, i)), "busy session stopped when its last tab closed: %+v", l)
+		settling := time.Now()
 		f.control(t, i, `{"type":"agent_settled"}`)
 		waitFor(t, 3*time.Second, "settled session reclaimed", func() bool { return !alive(pidOf(t, i)) && len(liveList(a)) == 0 })
+		require.That(t, time.Since(settling) >= idle, "busy time counted towards idle timeout")
 	})
 	t.Run("disconnect", func(t *testing.T) {
 		f := setup(t, 0)

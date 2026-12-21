@@ -122,7 +122,7 @@ func piCodexRoute() proto.ModelRoute {
 	return r
 }
 
-// Ported from pi-goui internal/extensions/toolrender/cards/codex_test.go.
+// Ported from internal/extensions/toolrender/cards/codex_test.go (MIT).
 func TestFastmodeOnRunningSession(t *testing.T) {
 	m, d := modelFixture(t)
 	codex := piCodexRoute()

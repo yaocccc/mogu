@@ -50,7 +50,7 @@ import { chatCwd, pinned, workspace } from './workspace'
  * (or became idle, whichever is later) so switching back is instant, and at
  * most MAX_BACKGROUND loaded sessions stay subscribed in the background (the
  * idle one seen longest ago goes first). Releasing only unsubscribes (never
- * session.close; the daemon then stops an idle backend) and parks the view: its
+ * session.close) and parks the view independently of the writer's idle timer. Its
  * draft, attachments and fold choices stay, and viewing it again reopens it
  * by logical ID. Each project has exactly one New session draft; it becomes a
  * listed session with its first send.
@@ -327,7 +327,7 @@ function follow(tab: Tab): void {
 /**
  * closeSession takes a session off the Active list and drops this page's
  * view of it: only session.unsubscribe, never session.close, so a running
- * task goes on and the daemon stops an idle backend by itself. The session is not
+ * task goes on without changing the writer's idle timer. The session is not
  * deleted and its unsent text stays saved by logical ID. Closing the viewed one
  * shows the next on the list (else the previous), else the New session.
  */

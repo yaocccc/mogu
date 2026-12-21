@@ -52,7 +52,7 @@ func TestPiHiddenMutation(t *testing.T) {
 					return
 				}
 				if action == "drift" {
-					// The activity bridge reports idle and the original file is
+					// Native state reports idle and the original file is
 					// unchanged, but this writer no longer claims that identity.
 					require.NoError(t, os.WriteFile(filepath.Join(p.root, "change-writer"), nil, 0600))
 					refused := mutate()
@@ -74,7 +74,7 @@ func TestPiHiddenMutation(t *testing.T) {
 					return
 				}
 
-				// No foreground work, but the activity bridge still reports busy.
+				// No foreground work, but native state still reports busy.
 				hold := filepath.Join(p.root, "hold-controller-idle")
 				require.NoError(t, os.WriteFile(hold, nil, 0600))
 				refused := mutate()
@@ -202,23 +202,22 @@ func TestPiHiddenActions(t *testing.T) {
 			}).Meta
 			_, inputs := p.piCalls(t)
 			require.That(t, slices.Equal(inputs, []string{"warm", "switch", "hidden-next"}), inputs)
-			// Submitting a turn itself discovers the activity bridge via
-			// get_commands. Measure restore and the next actions separately.
-			commands = len(p.journal("get_commands"))
 			check(p.setHidden(m, false))
 		})
 		t.Run(path+"/transcript", func(t *testing.T) {
 			p := piScenarioFixture(t, "Workers", i)
 			p.hold()
-			p.emit(`{"type":"tool_execution_update","toolName":"worker","toolCallId":"parent","partialResult":{"details":{"kind":"worker-ui","tasks":[{"index":0,"transcript":{"version":1,"id":"` + tLive + `"}}]}}}`)
+			p.emit(`{"type":"tool_execution_update","toolName":"worker","toolCallId":"parent","partialResult":{"details":{"kind":"worker-ui","tasks":[{"index":0,"transcript":{"version":1,"id":"00000000-0000-4000-8000-000000000001"}}]}}}`)
 			m := p.check("worker", func(s proto.Snapshot) bool { _, ok := toolItem(s.Items, "worker"); return ok }).Meta
-			m = p.setHidden(m, true)
-			out, err := p.w.transcript(proto.WorkerTranscriptParams{Session: p.h, ID: tLive, BindingEpoch: &m.BindingEpoch})
-			require.That(t, err != nil && len(out.Items) == 0 && transcriptReads(t, p.root, "") == 0, err, out)
-			require.That(t, !m.Actions.WorkerTranscript, m.Actions)
-			m = p.setHidden(m, false)
-			out, err = p.w.transcript(proto.WorkerTranscriptParams{Session: p.h, ID: tLive, BindingEpoch: &m.BindingEpoch})
-			require.That(t, m.Actions.WorkerTranscript && err == nil && len(out.Items) == 1 && transcriptReads(t, p.root, "") == 1, err, out)
+			for _, hide := range []bool{true, false} {
+				m = p.setHidden(m, hide)
+				require.That(t, !m.Actions.WorkerTranscript, m.Actions)
+				p.w.fails(proto.CodeUnavailable, proto.MethodSessionWorkerTranscript, proto.WorkerTranscriptParams{
+					Session: p.h, ToolID: "parent", Task: new(0), BindingEpoch: &m.BindingEpoch,
+				})
+			}
+			_, inputs := p.piCalls(t)
+			require.That(t, slices.Equal(inputs, []string{"/controller-hold"}), inputs)
 		})
 	}
 }

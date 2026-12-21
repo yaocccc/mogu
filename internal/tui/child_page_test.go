@@ -15,7 +15,6 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Read-only page tests, after pi-goui hostui.
 // transcriptScript answers session.workerTranscript from a list of replies
 // and records the params it saw.
 type transcriptScript struct {

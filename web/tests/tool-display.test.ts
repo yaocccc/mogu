@@ -277,10 +277,6 @@ describe('resolved tool displays', () => {
     card.unmount()
   })
 
-  // These interactions replace tool-specific pages originally ported from
-  // pi-goui internal/extensions/toolrender (including detail) and
-  // internal/extensions/hostui/{worker_input,worker_report}.go
-  // (MIT, Copyright (c) 2026 cavaldos).
   it('pins open grouped cards and keeps read-only nested rows inert', async () => {
     const call = vi.spyOn(transport, 'call')
     const pin = vi.fn()

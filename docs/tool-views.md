@@ -8,28 +8,27 @@ A tool view describes an **existing tool call**. It does not install a tool, run
 | --- | --- |
 | `mogu.tools.register` | A summary card and optional [named views](#cards-and-named-views) for Pi or Codex. |
 | `mogu.tools.usage` | [Working and Dashboard totals](#usage-projection) from Pi snapshots, independent of display. |
-| `mogu.tools.transcript` | A [read-only Pi recording](#read-only-subsession) reader and optional message layouts. |
+| `mogu.tools.transcript` | A [read-only subsession](#read-only-subsession) reader and optional message layouts. |
 
 **Migration.** Replace `setup` and `mogu.tools.view` with `onLoad` and `mogu.tools.register`. Move prebuilt `detail` content into named `views` and replace `row.open` with `row.on.click`. Remove `genericDetail`: the host always keeps its native tool details. Register embedded `usage` and `subsession` separately with `mogu.tools.usage` and `mogu.tools.transcript`. There is no compatibility adapter.
 
 ## Try worker.lua
 
-[Install](guide.md#install-and-enable-plugins) [worker.lua](../examples/plugins/worker.lua) as `<state-dir>/plugins/worker.lua` and enable `worker` (**Worker**); see the [exact commands](guide.md#pi-worker-example). Settings list `pi:worker` and `worker.transcript`. Each declaration checks `details.kind == "worker-ui"`. The **WORKERS** summary lists up to 12 running tasks from the latest batch. Each task takes two lines: a loading indicator and title, then a dim line with the preset and role on the left and elapsed time on the right when available. If none are running, it shows **WORKERS 0** and `No running worker`. The Pi extension defines the snapshot fields, not Mogu.
+[Install](guide.md#install-and-enable-plugins) [worker.lua](../examples/plugins/worker.lua) as `<state-dir>/plugins/worker.lua` and enable `worker` (**Worker**); see the [exact commands](guide.md#pi-worker-example). Settings list `pi:worker`. Each declaration checks `details.kind == "worker-ui"`. The **WORKERS** summary lists up to 12 running tasks from the latest batch. Each task takes two lines: a loading indicator and title, then a dim line with the preset and role on the left and elapsed time on the right when available. If none are running, it shows **WORKERS 0** and `No running worker`. The Pi extension defines the snapshot fields, not Mogu.
 
 1. **Batch card.** Counts tasks by mode, shows control errors and lists up to 12 tasks. The status marker, title and last activity preview sit beside preset, turns, latest input (`↑`, `.usage.lastInput`), cumulative output (`↓`) and elapsed time. The preview may be a result or other activity, not necessarily arguments. Timers prefer saved finish or snapshot times.
-2. **Select a task.** The Inspector uses its saved `.index`, not its position in `details.tasks`. It shows the objective, status, model, thinking level, usage, constraints, activity counts, last five activities and selected report fields as available. Activities use `.id` for identity. Expand their text locally, even without a recording.
-3. **Select Full transcript** (**F8 · Full recording** in the TUI) if offered. Only this step requests the recording. Request and report layouts format recorded messages; they do not populate the task snapshot.
+2. **Select a task.** The Inspector uses its saved `.index`, not its position in `details.tasks`. It shows the objective, status, model, thinking level, usage, constraints, activity counts, last five activities and selected report fields as available. Activities use `.id` for identity. Expand their text locally.
 
-Separately, live usage contributes to working totals; `completed`, `failed`, `blocked` and `cancelled` tasks can contribute to Dashboard history. Mogu does not install or enable this example automatically. Without these or equivalent declarations, Pi `worker` uses a generic card with no recording or task usage. Codemode nested calls retain their ordinary presentation. Codex collaboration uses a separate [built-in template](#built-in-templates-and-precedence).
+The example reads tool snapshots, not recordings. Background task receipts do not update earlier cards. Separately, live usage contributes to working totals; `completed`, `failed`, `blocked` and `cancelled` tasks can contribute to Dashboard history. Mogu does not install or enable this example automatically. Without these or equivalent declarations, Pi `worker` uses a generic card without task usage. Codemode nested calls retain their ordinary presentation. Codex collaboration uses a separate [built-in template](#built-in-templates-and-precedence).
 
 ## Register a view
 
-Save this complete plugin as `plugins/audit.lua`. It expects an existing Pi tool named `audit` with `details.kind` set to `"audit"` and a `details.jobs` array. For example, a job with `{"index":7,"title":"Parser","summary":"Passed"}` opens **Parser** and shows **Passed**. Omit the last two calls if the tool supplies neither usage nor a recording bridge.
+Save this complete plugin as `plugins/audit.lua`. It expects an existing Pi tool named `audit` with `details.kind` set to `"audit"` and a `details.jobs` array. For example, a job with `{"index":7,"title":"Parser","summary":"Passed"}` opens **Parser** and shows **Passed**. Omit the `mogu.tools.usage` call if the tool supplies no usage.
 
 ```lua
 return {
   id = "audit",
-  description = "Inspect audit jobs, reports and recordings.",
+  description = "Inspect audit jobs and reports.",
   onLoad = function(mogu)
     local driver = { "pi" }
     local match = { path = "details.kind", eq = "audit" }
@@ -73,34 +72,19 @@ return {
         usage = ".stats", at = ".finishedAt", model = ".engine",
       },
     }
-
-    mogu.tools.transcript {
-      driver = driver, tool = "audit", when = match,
-      each = jobs, index = ".index", ref = ".recording", rpc = "audit.transcript",
-      active = { path = ".status", ["in"] = { "queued", "running" } },
-      model = ".engine", collapseTools = true,
-      header = { { kind = "field", label = "Model", value = { path = ".engine" } } },
-      intro = { { kind = "text", value = { path = ".objective" } } },
-      messages = {
-        assistant = {
-          source = "json_line", when = { path = ".kind", eq = "audit" },
-          blocks = { { kind = "text", value = { path = ".checks", format = "lines" } } },
-        },
-      },
-    }
   end,
 }
 ```
 
 - The plugin must return its `id` (the file stem) and `description`. Each registration function takes exactly one data table during `onLoad` and returns nothing. Use string keys for objects and dense arrays starting at 1. Avoid functions, cycles, empty tables and mixed keys. Reusing local tables is fine; changes after registration have no effect.
-- Every declaration has its own `driver`, `tool` and optional `when` guard. Use a nonempty array of distinct drivers (`"pi"`, `"codex"`); recordings require `{ "pi" }`. Match the item's driver, not the next model choice.
+- Every declaration has its own `driver`, `tool` and optional `when` guard. Use a nonempty array of distinct drivers (`"pi"`, `"codex"`). Match the item's driver, not the next model choice.
 - `tool` matches the case-sensitive name after the last dot: `acme.review` matches `review`. Identifiers match `[A-Za-z0-9_-]{1,128}`. Only Codex accepts an exact MCP address `server/tool`; both parts must be identifiers and neither is stripped.
 
 ## Built-in templates and precedence
 
 Each plugin can register **16 declarations in total**. Within a plugin, repeating a `driver:tool` key **for the same kind** is an error, even with different guards. Across plugins the lexically smallest plugin ID wins for each kind and key **before** testing `when`. A false guard does not try the runner-up. One plugin can supply the card, another the usage and a third the recording reader. A card grants neither permission to read recordings nor access to session history.
 
-The only built-in template is [Codex collaboration](../internal/daemon/backend/tooldefs/codex/card-collab.json): `codex:worker` with `details.kind` equal to `worker-ui`. It supplies a card and a named task view, not usage or recordings. Its source `@host` is reserved, not a configurable plugin. A winning plugin card replaces the entire template even if its guard fails. No other tool, including `pi:worker`, has a built-in template. Native rendering such as diffs, images and the `ask_question` dialog remains available.
+The only built-in template is [Codex collaboration](../internal/daemon/backend/tooldefs/codex/card-collab.json): `codex:worker` with `details.kind` equal to `worker-ui`. It supplies a card and a named task view, not usage or recordings. Its source `@host` is reserved, not a configurable plugin. A winning plugin card replaces the entire template even if its guard fails. No other tool, including `pi:worker`, has a built-in template. Clients still render diffs and images natively.
 
 Settings list declared keys and RPC names, including shadowed ones. To keep a plugin's other features, set its group in `plugins/config.json`, for example `{"worker":{"toolViews":false}}`, then run `/reload`. This removes all three kinds for that plugin, as does disabling the plugin. Other winners or the built-in card can take over.
 
@@ -161,11 +145,11 @@ Lists filter by `row.when` first. `max_rows` takes the first matches (default 64
 
 ## Read-only subsession
 
-`mogu.tools.transcript` is independent of the card. Use it only for Pi tools whose extension implements the [v1 recording bridge](protocol.md#subsession-bridge-v1). The reader does not itself create a button.
+`mogu.tools.transcript` is independent of the card. Reading [subsession conversations](protocol.md#7-subsession-conversations) requires a backend that offers `meta.actions.workerTranscript`. Neither native Pi nor Codex offers this capability. The reader does not itself create a button.
 
 - **Find the task.** Supply `each`, relative `index` and `ref` paths, and a fixed `rpc` matching `^[a-z][a-z0-9_]*\.transcript$` (at most 128 bytes). Extraction, including the top-level `when`, optional `active` condition and `model` path, can depend only on `details` and its rows. Mark tasks that may still produce messages as active; the default is inactive.
-- **Offer a recording.** The selected view's `each` and `key` must match the reader's `each` and `index`. The row must be among the first 64 source entries, with an explicit nonnegative integer index unique across the whole array. No positional fallback. `ref` must point to a native v1 recording descriptor, not a filename. The daemon hides this reference from display paths. An eligible Pi task can offer a separate full recording action; missing or malformed references do not prevent inspecting the task.
-- **Read only on explicit selection.** The Inspector contains no recording messages. The [native reader](protocol.md#7-subsession-conversations) checks permission, session binding and descriptor again. A read requires a matching grant from the current running Pi session. History alone cannot grant access, and opening a card or view never launches Pi. If replay is unavailable or incomplete, the snapshot and original tool details remain independent.
+- **Offer a recording.** The selected view's `each` and `key` must match the reader's `each` and `index`. The row must be among the first 64 source entries, with an explicit nonnegative integer index unique across the whole array. No positional fallback. `ref` must point to a native v1 recording descriptor, not a filename. The daemon hides this reference from display paths. An eligible task can offer a separate full recording action; missing or malformed references do not prevent inspecting the task.
+- **Read only on explicit selection.** The Inspector contains no recording messages. The reader checks permission, session binding and descriptor again. A read requires a matching grant from the current running session. History alone cannot grant access, and opening a card or view never starts a backend process. If replay is unavailable or incomplete, the snapshot and original tool details remain independent.
 - **Page layout.** Optional `header` and `intro` are display blocks scoped to the selected task, so they can also use `arguments`. The header precedes the introduction and remains visible on the page even when a recorded user message makes the introduction redundant. Set `collapseTools=true` to fold recorded tool calls and results initially.
 
 `messages` may define `user`, `assistant` or both. Each requires `source`, `when` and `blocks`. Use `json` for a whole message that is one matching JSON object, or `json_line` for the first line that is a matching object. Paths must be relative to that object or nested rows; `output` means the matched JSON. No parent arguments, snapshot access or click actions. Original text remains available and is the fallback for unmatched, empty or over-budget layouts.

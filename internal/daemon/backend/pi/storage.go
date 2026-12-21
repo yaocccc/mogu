@@ -13,9 +13,7 @@ import (
 	"strings"
 
 	pisession "github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/extensionapi"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
@@ -144,11 +142,16 @@ func header(r *bufio.Reader) (pisession.Header, error) {
 		prefix = append(prefix, line...)
 		line, err = r.ReadSlice('\n')
 	}
-	if len(prefix)+len(line) > 64<<10 || (err != nil && !errors.Is(err, io.EOF)) {
-		return h, errors.Join(driver.ErrHistory, err)
-	}
 	if prefix != nil {
 		line = append(prefix, line...)
+	}
+	if len(line) > 64<<10 || (err != nil && !errors.Is(err, io.EOF)) {
+		// Discovery can still distinguish a foreign stream if its type
+		// appeared beyond the first buffer. Never accept a truncated header.
+		if errors.Is(err, bufio.ErrBufferFull) {
+			h.Type = prefixRecordType(line)
+		}
+		return h, errors.Join(driver.ErrHistory, err)
 	}
 	if e := json.Unmarshal(line, &h); e != nil {
 		if errors.Is(err, io.EOF) && len(line) < 64<<10 {
@@ -273,7 +276,7 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 		preview = make(assistantModels)
 		verify = preview.capture
 	}
-	rows, err := (pisession.SnapshotPreparation{Request: p}).PrepareSpans(ctx, h, filepath.Join(d.root, rel), r, spans, pisession.SpanOptions{Rich: rich, Verify: verify, NewProjection: func() extensionapi.SessionProjection { return &sessionview.State{} }})
+	rows, err := (pisession.SnapshotPreparation{Request: p}).PrepareSpans(ctx, h, filepath.Join(d.root, rel), r, spans, pisession.SpanOptions{Rich: rich, Verify: verify})
 	if err != nil {
 		return nil, err
 	}

@@ -20,15 +20,19 @@ import (
 )
 
 func TestInitDryRun(t *testing.T) {
+	pi := daemon.BackendConfig{ID: "pi", Driver: "pi", Name: "Pi", Enabled: true}
+	codex := daemon.BackendConfig{ID: "codex", Driver: "codex", Name: "Codex App Server", Enabled: true}
 	for _, tc := range []struct {
-		name, example, primary string
-		args                   []string
+		name     string
+		backends []daemon.BackendConfig
+		primary  string
+		args     []string
 	}{
-		{"implicit Pi", "pi-only.json", "pi", nil},
-		{"explicit Pi", "pi-only.json", "pi", []string{"--backend", "pi"}},
-		{"Codex only", "codex-only.json", "codex", []string{"--backend", "codex"}},
-		{"both default Pi", "pi-and-codex.json", "pi", []string{"--backend", "pi,codex"}},
-		{"both default Codex", "pi-and-codex.json", "codex", []string{"--backend", "pi,codex", "--default", "codex"}},
+		{"implicit Pi", []daemon.BackendConfig{pi}, "pi", nil},
+		{"explicit Pi", []daemon.BackendConfig{pi}, "pi", []string{"--backend", "pi"}},
+		{"Codex only", []daemon.BackendConfig{codex}, "codex", []string{"--backend", "codex"}},
+		{"both default Pi", []daemon.BackendConfig{pi, codex}, "pi", []string{"--backend", "pi,codex"}},
+		{"both default Codex", []daemon.BackendConfig{pi, codex}, "codex", []string{"--backend", "pi,codex", "--default", "codex"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "absent")
@@ -37,12 +41,9 @@ func TestInitDryRun(t *testing.T) {
 			if err := runInit(args, strings.NewReader(""), &out, &stderr); err != nil || stderr.Len() != 0 {
 				t.Fatalf("dry-run: %v, stderr: %s", err, &stderr)
 			}
-			var got, example daemon.FileConfig
+			var got daemon.FileConfig
 			require.NoError(t, json.Unmarshal(out.Bytes(), &got))
-			data, err := os.ReadFile(filepath.Join("..", "..", "examples", "backends", tc.example))
-			require.NoError(t, err)
-			require.NoError(t, json.Unmarshal(data, &example))
-			require.Thatf(t, got.DefaultBackend == tc.primary && slices.Equal(got.Backends, example.Backends), "unexpected generated configuration: %s", &out)
+			require.Thatf(t, got.DefaultBackend == tc.primary && slices.Equal(got.Backends, tc.backends), "unexpected generated configuration: %s", &out)
 			initAssertMissing(t, state)
 		})
 	}

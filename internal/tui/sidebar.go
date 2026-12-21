@@ -12,8 +12,8 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/threads"
 )
 
-// The sidebar is pi-goui's (render.Sidebar): project header, RECENTS of the
-// current project (threaded), + New session, the open-session cards and the
+// The sidebar shows the project header, threaded RECENTS for the current
+// project, + New session, the open-session cards and the
 // workspace's plugin panel. Active includes open tabs, watched hosts and
 // newly reported questions. Glue here maps state onto
 // render.SidebarContext and resolves pointer/keyboard targets with the same
@@ -99,8 +99,8 @@ func (m *Model) sideEntries() []sideEntry {
 		attach(&e, s)
 		list = append(list, e)
 	}
-	// Ported from pi-goui internal/core/session/threads.go. The wire
-	// identifies parents by logical ID or file, without a fork source-ID check.
+	// The wire identifies parents by logical ID or file, without a fork
+	// source-ID check.
 	nodes := make([]threads.Node, len(list))
 	for i, e := range list {
 		s := e.sum
@@ -290,7 +290,7 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 	return nil
 }
 
-// cardStatus maps a tab to pi-goui's card states.
+// cardStatus maps a tab to its sidebar status.
 func (m *Model) cardStatus(t *tab) string {
 	meta := t.meta()
 	switch {

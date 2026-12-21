@@ -5,13 +5,11 @@ import type { Dialog } from '@/protocol/types'
 import { connection } from '@/stores/connection'
 import { activeTab, tabMeta } from '@/stores/sessions'
 import ExtensionDialog from './ExtensionDialog.vue'
-import QuestionnaireDialog from './QuestionnaireDialog.vue'
 import { remember } from '@/lib/recent'
 import { answerDialog, answered, type Reply } from './answers'
 import { now } from './clock'
-import { dialogDraft, dropDialogDraft, firstShow, pruneDialogDrafts } from './drafts'
+import { dropDialogDraft, firstShow, pruneDialogDrafts } from './drafts'
 import { dialogKey, pendingDialogs } from './pending'
-import { ASK_QUESTION_TITLE, Questionnaire } from './questionnaire'
 
 /**
  * The extension dialogs a session waits for, as cards at the end of its
@@ -29,12 +27,6 @@ const session = computed(() => (props.readonly || !props.tab ? '' : props.sessio
 const listed = computed(() => tabMeta(props.tab)?.dialogs)
 const dialogs = computed<Dialog[]>(() => pendingDialogs(session.value, listed.value, answered.value, now.value))
 const disabled = computed(() => connection.state !== 'open' || props.tab?.phase !== 'ready')
-
-/** The parsed questionnaire of an ask-question input, kept per dialog (null: a plain input). */
-function questionnaire(d: Dialog): Questionnaire | null {
-  if (d.method !== 'input' || d.title !== ASK_QUESTION_TITLE) return null
-  return dialogDraft(dialogKey(session.value, d.id), 'questionnaire', () => Questionnaire.parse(d.placeholder))
-}
 
 function answer(d: Dialog, reply: Reply) {
   const s = session.value
@@ -100,16 +92,15 @@ function bind(key: string) {
 }
 
 const entries = computed(() => dialogs.value.map(dialog => ({
-  questionnaire: questionnaire(dialog),
-  input: { dialog, now: now.value, draftKey: dialogKey(session.value, dialog.id), disabled: disabled.value },
+  dialog, now: now.value, draftKey: dialogKey(session.value, dialog.id), disabled: disabled.value,
 })))
 </script>
 
 <template>
   <div v-if="dialogs.length" data-testid="inline-dialogs">
-    <template v-for="{ questionnaire: q, input } in entries" :key="session + '/' + input.dialog.id">
-      <QuestionnaireDialog v-if="q" :ref="bind(input.draftKey)" v-bind="input" :questionnaire="q" @answer="answer(input.dialog, $event)" />
-      <ExtensionDialog v-else :ref="bind(input.draftKey)" v-bind="input" @answer="answer(input.dialog, $event)" />
-    </template>
+    <ExtensionDialog
+      v-for="input in entries" :key="input.draftKey" :ref="bind(input.draftKey)"
+      v-bind="input" @answer="answer(input.dialog, $event)"
+    />
   </div>
 </template>

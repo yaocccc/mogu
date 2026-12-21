@@ -12,22 +12,36 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestRouteLiveBackgroundSnapshots(t *testing.T) {
+// Tool details are display data, not evidence of process activity. This
+// session has neither a Worker plugin nor a tool named worker.
+func TestPiOpaqueToolDetailsIdle(t *testing.T) {
+	p := piScenarioFixture(t, "Idle", 1)
+	p.hold()
+	p.emit(
+		`{"type":"tool_execution_start","toolName":"inspect","toolCallId":"x","args":{}}`,
+		`{"type":"tool_execution_end","toolName":"inspect","toolCallId":"x","result":{"content":[{"type":"text","text":"done"}],"details":{"background":true,"originToolCallId":"x","batchId":"b","revision":1}}}`,
+	)
+	p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool {
+		i, ok := toolItem(s.Items, "inspect")
+		return ok && i.HasResult && !i.Running && i.Text == "done"
+	})
+	p.emit(`{"type":"agent_settled"}`)
+	p.awaitOp("run", "completed")
+	p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
+}
+
+func TestRouteNativeToolResultUsage(t *testing.T) {
 	p := piScenarioFixture(t, "Workers", 1)
 	p.hold()
 	const receipt = `{"kind":"worker-ui","background":true,"originToolCallId":"parent","batchId":"batch","revision":1,"tasks":[{"index":0,"usage":{"turns":1,"lastInput":4,"output":1}}]}`
 	const result = `"content":[{"type":"text","text":"receipt"}],"details":` + receipt
-	notice := func(batch string, revision, output, finished int) string {
-		body := fmt.Sprintf(`{"name":"tool.snapshot","data":{"toolName":"worker","toolCallId":"parent","details":{"kind":"worker-ui","background":true,"originToolCallId":"parent","batchId":%q,"revision":%d,"finishedAt":%d,"tasks":[{"index":0,"transcript":{"version":1,"id":"`+tDone+`"},"usage":{"turns":1,"lastInput":12,"output":%d}}]}}}`, batch, revision, finished, output)
-		return piEventNotice(t, body)
-	}
-	check := func(s proto.Snapshot, revision int, input, output float64) {
+	check := func(s proto.Snapshot, input, output float64) {
 		t.Helper()
 		i, ok := toolItem(s.Items, "worker")
 		require.That(t, ok && i.ToolID == "parent" && i.HasResult && !i.Running && !i.Error && i.Text == "receipt", i)
 		var v struct{ Revision int }
 		require.NoError(t, json.Unmarshal(i.Details, &v))
-		require.That(t, v.Revision == revision && s.Meta.Working.Input == input && s.Meta.Working.Output == output, string(i.Details), s.Meta.Working)
+		require.That(t, v.Revision == 1 && s.Meta.Working.Input == input && s.Meta.Working.Output == output, string(i.Details), s.Meta.Working)
 	}
 	barrier := func(turn int) proto.Snapshot {
 		t.Helper()
@@ -39,34 +53,31 @@ func TestRouteLiveBackgroundSnapshots(t *testing.T) {
 	p.emit(
 		`{"type":"message_end","message":{"role":"assistant","usage":{"output":0},"stopReason":"toolUse","content":[{"type":"toolCall","id":"parent","name":"worker","arguments":{}}]}}`,
 		`{"type":"tool_execution_start","toolCallId":"parent","toolName":"worker","args":{}}`,
-		notice("batch", 8, 99, 1),
 		`{"type":"tool_execution_end","toolCallId":"parent","toolName":"worker","result":{`+result+`}}`,
-		notice("batch", 3, 34, 0),
 	)
 	live := barrier(2)
-	check(live, 3, 12, 34)
-	ref := proto.WorkerTranscriptParams{Session: p.h, ToolID: "parent", Task: task(0), BindingEpoch: &live.Meta.BindingEpoch}
-	// A random snapshot never grants a read. Here the original successful
-	// receipt is registered and only its own newer update is admissible.
-	child, e := p.w.transcript(ref)
-	require.That(t, e == nil && child.ID == tDone && child.Ended && child.Revision > 0 && transcriptReads(t, p.root, tDone) == 1, e, child)
-	ref.Revision = child.Revision
-	again, e := p.w.transcript(ref)
-	require.That(t, e == nil && again.Unchanged && transcriptReads(t, p.root, tDone) == 1, e, again)
-	p.emit(notice("batch", 3, 97, 0), notice("batch", 2, 98, 0), notice("other", 8, 99, 1),
-		`{"type":"tool_execution_end","toolCallId":"parent","toolName":"worker","result":{"content":[{"type":"text","text":"duplicate"}]}}`,
+	check(live, 4, 1)
+	// A duplicate completion must not replace the native result or count usage twice.
+	p.emit(
+		`{"type":"tool_execution_end","toolCallId":"parent","toolName":"worker","result":{"content":[{"type":"text","text":"duplicate"}],"details":{"kind":"worker-ui","batchId":"batch","revision":2,"tasks":[{"index":0,"usage":{"turns":2,"lastInput":99,"output":77}}]}}}`,
 		`{"type":"message_end","message":{"role":"toolResult","toolCallId":"parent","toolName":"worker","isError":false,`+result+`}}`)
-	check(barrier(3), 3, 12, 34)
+	check(barrier(3), 4, 1)
 	p.emit(`{"type":"message_end","message":{"role":"assistant","usage":{"output":0},"content":[{"type":"text","text":"done"}]}}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
 	// The user cursor changes only when native history replaces the preview.
 	check(p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && len(s.Items) == 3 && s.Items[0].ID != live.Items[0].ID
-	}), 3, 12, 34)
-	p.emit(notice("batch", 4, 42, 0))
-	check(p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && s.Meta.Working.Output == 42 }), 4, 12, 42)
+	}), 4, 1)
 	op, err := p.submit("again", "next", "/controller-hold")
 	require.That(t, err == nil && op.State == "accepted", err, op)
-	p.emit(notice("batch", 5, 50, 1), notice("batch", 6, 99, 2))
-	check(barrier(1), 5, 0, 0)
+	check(barrier(1), 0, 0)
+	p.emit(`{"type":"message_end","message":{"role":"assistant","usage":{"output":0},"content":[{"type":"text","text":"again done"}]}}`, `{"type":"agent_settled"}`)
+	p.awaitOp("again", "completed")
+	p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && p.s.SessionRefreshIdle(p.h)
+	})
+
+	// A plugin can account for opaque result details without preventing a normal close.
+	p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
+	require.That(t, p.w.snapshot(p.h).Meta.Phase == proto.PhaseCold)
 }

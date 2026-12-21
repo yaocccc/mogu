@@ -16,9 +16,8 @@ import (
 
 // A native reply key is private to the binding. Publish a fresh occurrence.
 func dialogRequest(d *proto.Dialog, turn string) driver.Event {
-	title, internal := pirpc.DialogTitle(d.Title)
 	return driver.Event{Kind: driver.ApprovalRequested, TurnID: turn, ItemID: d.ID, Dialog: &driver.Dialog{
-		ID: rand.Text(), Method: d.Method, Form: d.Method != "confirm", Title: title, Internal: internal, Message: d.Message,
+		ID: rand.Text(), Method: d.Method, Form: d.Method != "confirm", Title: d.Title, Internal: pirpc.InternalDialog(d.Title), Message: d.Message,
 		Placeholder: d.Placeholder, Prefill: d.Prefill, Options: d.Options,
 		TimeoutMS: d.TimeoutMS, Display: pirpc.DialogDisplay(d.Raw),
 	}}

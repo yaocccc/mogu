@@ -16,7 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Tests for the pi-goui look: sidebar geometry and targets, pointer shapes,
+// Layout and input tests: sidebar geometry and targets, pointer shapes,
 // the editor footer and branch lookup.
 
 func wideFixture(t *testing.T) (*Model, *fakeDaemon) {
@@ -293,7 +293,7 @@ func TestSidebarSettingMovesAndSaves(t *testing.T) {
 	noRequest(t, d)
 }
 
-// The tooltip's 删除 follows pi-goui: muted, text colour while pointed at,
+// The tooltip's 删除 is muted, then uses the text colour on hover,
 // never the error colour.
 func TestDeleteLabelIsNotRed(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
@@ -363,7 +363,7 @@ func testPointerOverDelete(t *testing.T, right bool) {
 	wantShape(t, m, m.lay.mainX+g.x+1, max(0, g.y-2), pointerText, "above the popup")
 }
 
-func TestPointerRulesFollowPiGoui(t *testing.T) { bothSides(t, testPointerRules) }
+func TestPointerRulesForInteractiveTargets(t *testing.T) { bothSides(t, testPointerRules) }
 
 func testPointerRules(t *testing.T, right bool) {
 	m, _, _ := wideSideFixture(t, right)

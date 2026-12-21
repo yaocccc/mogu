@@ -41,7 +41,7 @@ type tab struct {
 	file                                             string                           // session file; a lost handle is reopened by it
 	cwd                                              string                           // project directory
 	// explicit: listed in the sidebar while still a draft (New session);
-	// the startup draft stays unlisted, like pi-goui.
+	// the startup draft stays unlisted.
 	explicit      bool
 	draftThinking string
 	draftSummary  *summaryPrefs
@@ -93,8 +93,7 @@ type tab struct {
 	commandsLoading bool
 	owner           ownerState
 
-	// assistantStats freezes the finished run's metrics on its last block,
-	// like pi-goui ("助手 · ↓6 · 0s").
+	// assistantStats freezes the finished run's metrics on its last block.
 	assistantStats map[string]string
 	wasWorking     bool
 	// forking: a session.fork request of version forkVersion is in flight.
@@ -109,7 +108,7 @@ type tab struct {
 }
 
 // saveAssistantStats records the settled run's metrics on its last
-// assistant text or tool block (pi-goui working_line.go).
+// assistant text or tool block.
 func (t *tab) saveAssistantStats() {
 	wk := t.meta().Working
 	if wk.Active || !wk.Present {
@@ -156,7 +155,7 @@ func (t *tab) meta() proto.SessionMeta {
 	return m
 }
 
-// draftOnly: no session exists for this tab yet (pi-goui's draftOnly).
+// draftOnly reports whether the tab has no session yet.
 func (t *tab) draftOnly() bool {
 	return t.logicalID == "" && t.creationID == "" && t.session == "" && t.file == "" && !t.creating && !t.opening
 }
@@ -166,7 +165,7 @@ func (t *tab) draftOnly() bool {
 func (t *tab) unlisted() bool { return !t.explicit && t.draftOnly() }
 
 // empty reports a draft nobody has typed into; opening a recent session
-// reuses it instead of adding a tab (pi-goui's openRecent).
+// reuses it instead of adding a tab.
 func (t *tab) empty() bool {
 	return t.unlisted() && t.editor.Value() == "" && t.draftThinking == "" && t.draftRoute == "" && len(t.images) == 0 && !t.sending && t.pasting == 0
 }

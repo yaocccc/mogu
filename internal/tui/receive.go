@@ -244,7 +244,7 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	if active := meta.Working.Active; t.wasWorking && !active {
 		t.saveAssistantStats()
 		if t != m.cur {
-			t.unread = true // pi-goui's "done" card until focused
+			t.unread = true // Mark the session as done until the tab gains focus.
 		}
 	}
 	t.wasWorking = meta.Working.Active

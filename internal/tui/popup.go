@@ -35,11 +35,11 @@ type option struct {
 	data                 any
 }
 
-// popup is the single modal component: pickers, prompts, confirmations,
-// extension dialogs and the questionnaire are all configurations of it.
+// popup is the single modal component for pickers, prompts, confirmations
+// and extension dialogs.
 type popup struct {
 	kind, tag           string
-	title, subtitle     string
+	title               string
 	message             string
 	messageEnd          bool // the last render included the end of the message
 	options             []option
@@ -64,7 +64,6 @@ type popup struct {
 	stash               any
 	settings            *settingsState
 	panel               *pluginPanel
-	quest               *questionnaire
 
 	choose func(m *Model, o option) tea.Cmd
 	submit func(m *Model, text string) tea.Cmd
@@ -208,9 +207,6 @@ func (m *Model) selectionMoveKeys() string {
 }
 
 func (m *Model) popupKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
-	if p.quest != nil {
-		return m.questKey(p, k)
-	}
 	ch := config.KeyChord(k)
 	if p.panel != nil {
 		return m.pluginPanelKey(p, k, ch)
@@ -324,10 +320,10 @@ type popupGeom struct {
 	restore, remove  hitRect // archive actions, relative to the frame
 }
 
-// renderPopup lays out p like pi-goui's popup (internal/core/ui/popup.go):
-// a gradient "popup" frame, bold title, muted message, filter/input rows,
-// "› " selection, a position hint and a help row. avail is the height above
-// the editor; the caller bottom-aligns the box there.
+// renderPopup lays out p with a gradient "popup" frame, bold title,
+// muted message, filter/input rows, "› " selection, a position hint and
+// a help row. avail is the height above the editor; the caller bottom-aligns
+// the box there.
 func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if p.panel != nil {
 		return m.renderPluginPanel(p, w, avail)
@@ -368,10 +364,6 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	if p.tag == "resume" {
 		filters = m.resumeTabs(p, inner)
 		head[0] = "" // tabs are painted after placement to account for pointer position
-	} else if inline && p.subtitle != "" {
-		head = paintWrapped(head, p.subtitle, inner, th.Accent)
-	} else if p.subtitle != "" {
-		head = append(head, paint(clip(p.subtitle, inner), th.Accent))
 	}
 	var msg []string
 	if p.tag == "help" {
@@ -589,7 +581,7 @@ func optionWindow(lines [][]string, selected, top, budget int) (first, count int
 	return first, end - first
 }
 
-// compactPopup is pi-goui's unframed popup for tiny panes: the filter or
+// compactPopup omits the frame in tiny panes and shows the filter or
 // input, then the selected option (or the title).
 func (m *Model) compactPopup(p *popup, w, avail int, vis []int) ([]string, popupGeom) {
 	th := m.opts.Theme

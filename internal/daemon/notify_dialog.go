@@ -1,10 +1,8 @@
 package daemon
 
 import (
-	"encoding/json"
 	"strings"
 
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 )
@@ -17,14 +15,6 @@ func (h *handle) notifyDialog(d *proto.Dialog, approval, reason, question string
 	}
 	e := h.notification("input.required")
 	switch {
-	case d.Title == driver.QuestionnaireTitle:
-		var form struct {
-			Questions []notify.Question `json:"questions"`
-		}
-		if d.Method != "input" || len(d.Placeholder) > 16<<10 || json.Unmarshal([]byte(d.Placeholder), &form) != nil || len(form.Questions) == 0 {
-			return
-		}
-		e.Questions = form.Questions
 	case d.Method == "confirm" && (approval != "" || h.routes.notice != nil), d.Method == "select" && approval != "":
 		e.Event = "approval.required"
 		if d.Method == "select" {

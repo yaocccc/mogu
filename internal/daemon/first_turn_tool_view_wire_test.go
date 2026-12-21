@@ -19,7 +19,6 @@ func TestToolViewLiveWorkerOnFirstSubmit(t *testing.T) {
 		{"prefilled", "0", "bound"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_BRIDGE", "worker")
 			t.Setenv("MOGU_TEST_CONTEXT", tc.context)
 			cfg := recoveryPiConfig(t)
 			writeTransferModels(t, cfg.BackendConfigs[0].Root, 128000)
@@ -45,55 +44,27 @@ func TestToolViewLiveWorkerOnFirstSubmit(t *testing.T) {
 				op.SelectionVersion == s.Meta.SelectionVersion && op.State == "accepted", op.State, op.Reason)
 
 			// Open during the run, then follow the same subscription through completion.
-			q := proto.WorkerTranscriptParams{Session: i.Session, BindingEpoch: &s.Meta.BindingEpoch}
+			opened := false
 			for it := range w.fixtureToolUpdates(s, "worker") {
 				if !it.Running && it.HasResult {
+					require.That(t, opened, "worker ended before opening its first task")
+					require.That(t, strings.Contains(it.Text, "WORKER_BATCH_DONE"), it.Text)
 					break
 				}
-				if q.Revision != 0 || it.Display == nil || len(it.Display.Blocks) == 0 || len(it.Display.Blocks[0].Rows) == 0 {
+				if opened || it.Display == nil || len(it.Display.Blocks) == 0 || len(it.Display.Blocks[0].Rows) == 0 {
 					continue
 				}
-				require.That(t, it.Running, "worker ended before opening its first task")
+				require.That(t, it.Running && it.ToolID != "" && it.ToolID != it.ID)
 				action := it.Display.Blocks[0].Rows[0].Action
-				require.That(t, action != nil && it.ToolID != "" && it.ToolID != it.ID)
-				page, _ := readNamedView(t, w, proto.ToolViewParams{Session: i.Session, BindingEpoch: &s.Meta.BindingEpoch, Item: it.ID, Target: action.ID})
-				ref := page.Transcript
-				require.That(t, ref != nil && ref.Kind == "subsession" && ref.Task == 0)
-				require.That(t, transcriptReads(t, f.root, "") == 0, "named view read a recording")
-				q.ToolID, q.Task = it.ToolID, &ref.Task
-				stale := q
-				stale.BindingEpoch = new(s.Meta.BindingEpoch - 1)
-				w.transcriptFails(proto.CodeUnavailable, "binding_changed", stale)
-				require.That(t, transcriptReads(t, f.root, "") == 0, "stale epoch reached the bridge")
-				out, err := w.transcript(q)
-				reads := transcriptReads(t, f.root, "")
-				require.That(t, countTransferPrompt(t, f.root, in.Text) == 1)
-				if err != nil {
-					t.Fatalf("live session.workerTranscript: %s/%s; epoch=%d tool=%s task=%d bridge reads=%d",
-						err.Code, err.Reason, s.Meta.BindingEpoch, it.ToolID, ref.Task, reads)
-				}
-				require.That(t, reads == 1 && out.ID == tLive && out.Revision != 0 && out.Busy && !out.Ended &&
-					strings.Contains(stringify(out.Items), "WORKER_CHILD_PROMPT 1"), reads, out.Busy, out.Ended)
-				q.Revision = out.Revision
+				require.That(t, action != nil)
+				page, body := readNamedView(t, w, proto.ToolViewParams{Session: i.Session, BindingEpoch: &s.Meta.BindingEpoch, Item: it.ID, Target: action.ID})
+				require.That(t, page.Open.Title == "Port worker cards" && page.Transcript == nil, page)
+				require.That(t, strings.Contains(body, "Port worker cards objective") && !strings.Contains(body, "Verify inspector"), body)
+				opened = true
 			}
-			require.That(t, q.Revision != 0, "missing live worker target")
-			var final proto.WorkerTranscript
-			waitFor(t, 3*time.Second, "new worker transcript revision", func() bool {
-				out, err := w.transcript(q)
-				if err != nil {
-					t.Fatalf("final session.workerTranscript: %s/%s", err.Code, err.Reason)
-				}
-				if out.Unchanged {
-					require.That(t, out.ID == tLive && out.Revision == q.Revision, out.ID, out.Revision)
-					return false
-				}
-				final = out
-				return true
-			})
-			body := stringify(final.Items)
-			require.That(t, final.ID == tLive && final.Revision > q.Revision && final.Ended && !final.Busy &&
-				strings.Count(body, "WORKER_CHILD_PROMPT 1") == 1 && strings.Contains(body, "WORKER_CHILD_DONE 1"), final.ID, final.Revision, final.Ended)
-			require.That(t, transcriptReads(t, f.root, tLive) == 2 && countTransferPrompt(t, f.root, in.Text) == 1)
+			w.waitCompleted(t, &op, in.OperationID, 5*time.Second, "worker turn completed")
+			_, inputs := (edgeFixture{fixture: f}).piCalls(t)
+			require.That(t, len(inputs) == 1 && inputs[0] == in.Text, inputs)
 		})
 	}
 }

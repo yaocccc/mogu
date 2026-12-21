@@ -1,5 +1,4 @@
 // Package threads orders session summaries without reading session files.
-// Ported from pi-goui internal/core/session/threads.go.
 package threads
 
 import (
@@ -101,7 +100,6 @@ func Order(nodes []Node) []Row {
 }
 
 // Prefix bounds the displayed indent even on deeply nested branches.
-// Ported from pi-goui internal/core/session/threads.go.
 func Prefix(depth int) string {
 	if depth <= 0 {
 		return ""

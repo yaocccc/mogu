@@ -103,8 +103,8 @@ mogud 默认直接连接 Telegram，**不读取 `HTTPS_PROXY`、`ALL_PROXY` 等�
   "session": {
     "logicalId": "session-id",
     "title": "优化行情服务",
-    "project": "bitlv",
-    "cwd": "/home/yao/code/bitlv"
+    "project": "mogu",
+    "cwd": "/home/yao/code/mogu"
   },
   "model": { "provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high" },
   "turn": {
@@ -148,7 +148,7 @@ Lua 中将缺失的可选字段视为 `nil`；省略 `multiSelect` 表示 false�
 | `turn.completed` | 主会话本轮执行完成，且结果已确认。 |
 | `turn.failed` | 后端已确认主会话本轮执行失败。 |
 | `turn.cancelled` | 用户主动中止执行。 |
-| `input.required` | Agent 等待用户回答问题或问卷。 |
+| `input.required` | Agent 等待用户输入文本或选择选项。 |
 | `approval.required` | Agent 等待用户审批操作或权限。 |
 
 触发规则：
@@ -167,7 +167,7 @@ Lua 中将缺失的可选字段视为 `nil`；省略 `multiSelect` 表示 false�
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
   "backend": "codex",
-  "session": { "logicalId": "session-id", "title": "修复 CI", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
+  "session": { "logicalId": "session-id", "title": "修复 CI", "project": "mogu", "cwd": "/home/yao/code/mogu" },
   "model": { "id": "gpt-5-codex" },
   "turn": { "input": "修复失败的 CI 任务", "durationMs": 42000 },
   "error": { "type": "turn_failed", "message": "The backend reported a failed turn." }
@@ -184,7 +184,7 @@ Lua 中将缺失的可选字段视为 `nil`；省略 `multiSelect` 表示 false�
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
   "backend": "pi",
-  "session": { "logicalId": "session-id", "title": "重构解析器", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
+  "session": { "logicalId": "session-id", "title": "重构解析器", "project": "mogu", "cwd": "/home/yao/code/mogu" },
   "model": { "provider": "anthropic", "id": "claude-sonnet-4", "thinking": "medium" },
   "turn": { "input": "重构配置解析器", "durationMs": 15000 }
 }
@@ -200,11 +200,10 @@ Lua 中将缺失的可选字段视为 `nil`；省略 `multiSelect` 表示 false�
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
   "backend": "pi",
-  "session": { "logicalId": "session-id", "title": "发布计划", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
+  "session": { "logicalId": "session-id", "title": "发布计划", "project": "mogu", "cwd": "/home/yao/code/mogu" },
   "model": { "provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high" },
   "questions": [
-    { "question": "要更新哪个环境？", "options": ["staging", "production"] },
-    { "question": "需要运行哪些检查？", "options": ["单元测试", "lint", "e2e"], "multiSelect": true }
+    { "question": "要更新哪个环境？", "options": ["staging", "production"] }
   ]
 }
 ```
@@ -219,7 +218,7 @@ Lua 中将缺失的可选字段视为 `nil`；省略 `multiSelect` 表示 false�
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
   "backend": "codex",
-  "session": { "logicalId": "session-id", "title": "清理构建", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
+  "session": { "logicalId": "session-id", "title": "清理构建", "project": "mogu", "cwd": "/home/yao/code/mogu" },
   "model": { "id": "gpt-5-codex" },
   "approval": {
     "type": "commandExecution",

@@ -46,7 +46,8 @@ type handle struct {
 	retired, checking                         bool
 	creation                                  *sessionCreation // actor-owned; pointer publication/removal under s.mu
 	notificationGeneration                    uint64           // pinned at primary dispatch, including when notifications are off
-	last                                      time.Time
+	last                                      time.Time        // handle access, for ColdGrace
+	idleDeadline                              time.Time        // continuous writer inactivity, independent of readers
 	modified                                  int64
 	ops                                       sync.WaitGroup
 	turn                                      uint64        // events the actor has handled, see offActor
@@ -66,7 +67,6 @@ type handle struct {
 	gitSeen      uint64                      // sequence of the applied git status
 	transcripts  map[string]*transcriptEntry // subsession recordings by descriptor ID (subsession.go)
 	childReports liveChildReports
-	toolUpdates  map[string]*backgroundTool
 }
 
 func newHandle(s *Server, file, cwd string) *handle {
@@ -224,8 +224,17 @@ func (h *handle) nextAlarm() time.Time {
 			consider(time.UnixMilli(r.view.Created + int64(r.view.TimeoutMS)))
 		}
 	}
-	if h.s.cfg.IdleTimeout > 0 && h.neutralIdleCandidate() {
-		consider(h.last.Add(h.s.cfg.IdleTimeout))
+	// Start the full interval when work settles, even if the last client
+	// request was long ago. Reads and changes of subscribers do not reset it.
+	if timeout := h.s.cfg.IdleTimeout; timeout > 0 && h.neutralIdleCandidate() {
+		if h.idleDeadline.IsZero() {
+			h.idleDeadline = time.Now().Add(timeout)
+		}
+		if !h.checking {
+			consider(h.idleDeadline)
+		}
+	} else {
+		h.idleDeadline = time.Time{}
 	}
 	if h.coldCandidate() {
 		consider(h.last.Add(h.s.cfg.ColdGrace))
@@ -263,19 +272,10 @@ func (h *handle) removeSubscriber(p *peer) bool {
 	return true
 }
 
-// lastLeft runs when a connection explicitly unsubscribed and none is left.
-// A read-only view goes at once. An idle running session stops once its
-// idleness is confirmed; a busy one keeps running and the idle timeout
-// reclaims it after it settles. A dropped connection never gets here.
+// Only an unwatched read-only view retires immediately. A live writer
+// keeps the same idle deadline with or without subscribers.
 func (h *handle) lastLeft() {
-	if h.routes.hasDebt() || h.routes.hasWork() || h.routes.notice != nil && h.routes.preflightRetry != nil {
-		return
-	}
-	if h.routes.writer != nil {
-		h.confirmNeutralIdle()
-		return
-	}
-	if h.coldCandidate() {
+	if h.coldCandidate() && !(h.routes.notice != nil && h.routes.preflightRetry != nil) {
 		h.retire("")
 	}
 }
@@ -319,7 +319,7 @@ func (h *handle) busy() bool {
 func (h *handle) expire() {
 	now := time.Now()
 	h.pollCreation(now)
-	if h.neutralIdleCandidate() && h.s.cfg.IdleTimeout > 0 && now.Sub(h.last) >= h.s.cfg.IdleTimeout {
+	if !h.idleDeadline.IsZero() && !now.Before(h.idleDeadline) {
 		h.confirmNeutralIdle()
 	}
 	h.pruneTranscripts(now)

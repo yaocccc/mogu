@@ -37,10 +37,17 @@ func TestMultiBackendPiIdleEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		mode          string
 		idle, invalid bool
-	}{{"", true, false}, {"worker", true, false}, {"busy", false, false}, {"malformed", false, true}, {"unavailable", false, true}} {
+	}{
+		{"", true, false},
+		{"busy", false, false},
+		{"compacting", false, false},
+		{"pending", false, false},
+		{"malformed", false, true},
+		{"negative", false, true},
+	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := setup(t)
-			t.Setenv("MOGU_TEST_BRIDGE", tc.mode)
+			t.Setenv("MOGU_TEST_NATIVE_IDLE", tc.mode)
 			b := f.resume(t, t.Context())
 			defer b.Close()
 			ok, e := b.(interface {
@@ -71,11 +78,13 @@ func TestPiPublicBranchForHandoff(t *testing.T) {
 	require.That(t, slices.Equal(public, []string{"question", "answer"}), "unexpected Pi handoff records", public)
 }
 
-func TestMultiBackendPiBoundedCompactionMetrics(t *testing.T) {
+func TestMultiBackendPiBoundedNativeCompaction(t *testing.T) {
 	f := setup(t)
-	write(t, f.file, hdr(f.k.ID, f.cwd), rec("a", "", "before"), json.RawMessage(`{"id":"c","parentId":"a","type":"compaction","summary":"summary"}`), json.RawMessage(`{"id":"m","parentId":"c","type":"custom","customType":"sol-pi-online-context-metrics-v1","data":{"version":1,"compactionId":"c","estimated":true,"beforeTokens":80000,"afterTokens":24000}}`))
+	write(t, f.file, hdr(f.k.ID, f.cwd), rec("a", "", "before"), json.RawMessage(`{"id":"c","parentId":"a","type":"compaction","summary":"summary"}`), json.RawMessage(`{"id":"m","parentId":"c","type":"custom","customType":"example.metrics","data":{"version":1,"compactionId":"c","estimated":true,"beforeTokens":80000,"afterTokens":24000}}`))
 	rows, err := f.d.ReadProjectedSpans(t.Context(), f.k, []driver.Span{{After: "a", Through: "c"}, {After: "a", Through: "m"}}, session.SnapshotPreparation{})
 	require.That(t, err == nil && len(rows) == 2 && len(rows[0].Items) == 1 && len(rows[1].Items) == 1, rows, err)
-	m := rows[1].Items[0].Compaction
-	require.That(t, rows[0].Items[0].Compaction == nil && m != nil && m.BeforeTokens == 80000 && m.AfterTokens == 24000, "metrics leaked across a fixed upper bound or were lost", m)
+	for _, row := range rows {
+		item := row.Items[0]
+		require.That(t, item.Role == "system" && item.Text == "Context compacted — earlier messages retained\nsummary" && item.Compaction == nil, "private annotation altered native checkpoint", item)
+	}
 }

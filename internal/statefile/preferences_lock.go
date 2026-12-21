@@ -7,8 +7,8 @@ import (
 	"os"
 )
 
-// LockPreferences uses the same protocol as pi-goui lockFrontend:
-// flock on Unix, LockFileEx on Windows. The caller releases the sidecar.
+// LockPreferences locks the sidecar with flock on Unix or LockFileEx on
+// Windows. The caller must call the returned function to release the lock.
 func LockPreferences(path string) (func() error, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {

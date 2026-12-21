@@ -103,8 +103,8 @@ mogud connects to Telegram directly and **does not read `HTTPS_PROXY`, `ALL_PROX
   "session": {
     "logicalId": "session-id",
     "title": "Optimize the market data service",
-    "project": "bitlv",
-    "cwd": "/home/yao/code/bitlv"
+    "project": "mogu",
+    "cwd": "/home/yao/code/mogu"
   },
   "model": { "provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high" },
   "turn": {
@@ -148,7 +148,7 @@ Ignore unknown fields and event types. They can be added without changing the ve
 | `turn.completed` | The main session's turn finished and the result is confirmed. |
 | `turn.failed` | The backend confirmed the main session's turn failed. |
 | `turn.cancelled` | The user aborted the turn. |
-| `input.required` | The agent is waiting for an answer to a question or questionnaire. |
+| `input.required` | The agent is waiting for a text entry or a selection. |
 | `approval.required` | The agent is waiting for an operation or permission to be approved. |
 
 Rules:
@@ -167,7 +167,7 @@ Rules:
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
   "backend": "codex",
-  "session": { "logicalId": "session-id", "title": "Fix CI", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
+  "session": { "logicalId": "session-id", "title": "Fix CI", "project": "mogu", "cwd": "/home/yao/code/mogu" },
   "model": { "id": "gpt-5-codex" },
   "turn": { "input": "Fix the failing CI job", "durationMs": 42000 },
   "error": { "type": "turn_failed", "message": "The backend reported a failed turn." }
@@ -184,7 +184,7 @@ Rules:
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
   "backend": "pi",
-  "session": { "logicalId": "session-id", "title": "Refactor the parser", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
+  "session": { "logicalId": "session-id", "title": "Refactor the parser", "project": "mogu", "cwd": "/home/yao/code/mogu" },
   "model": { "provider": "anthropic", "id": "claude-sonnet-4", "thinking": "medium" },
   "turn": { "input": "Refactor the config parser", "durationMs": 15000 }
 }
@@ -200,11 +200,10 @@ Rules:
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
   "backend": "pi",
-  "session": { "logicalId": "session-id", "title": "Release plan", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
+  "session": { "logicalId": "session-id", "title": "Release plan", "project": "mogu", "cwd": "/home/yao/code/mogu" },
   "model": { "provider": "openai-codex", "id": "gpt-6.2-astra", "thinking": "high" },
   "questions": [
-    { "question": "Which environment should be updated?", "options": ["staging", "production"] },
-    { "question": "Which checks should run?", "options": ["unit tests", "lint", "e2e"], "multiSelect": true }
+    { "question": "Which environment should be updated?", "options": ["staging", "production"] }
   ]
 }
 ```
@@ -219,7 +218,7 @@ Rules:
   "timestamp": 1797058800000,
   "source": { "name": "home-server" },
   "backend": "codex",
-  "session": { "logicalId": "session-id", "title": "Clean the build", "project": "bitlv", "cwd": "/home/yao/code/bitlv" },
+  "session": { "logicalId": "session-id", "title": "Clean the build", "project": "mogu", "cwd": "/home/yao/code/mogu" },
   "model": { "id": "gpt-5-codex" },
   "approval": {
     "type": "commandExecution",

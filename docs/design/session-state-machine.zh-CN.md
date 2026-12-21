@@ -1,6 +1,6 @@
 # 调查：会话状态机梳理（handle 与 routeState）
 
-状态：**调查文档，只供决策，未改动任何代码。** 第 6 节的拆分方案是否实施由维护者决定。
+状态：**历史调查，描述下列基线，不代表当前实现。** 本文中的直连 Pi 路径和空闲回收条件已过时。当前写者的回收与订阅人数无关，见[协议：离开](../protocol.zh-CN.md#6-离开)。
 
 - 日期：2026-12-18。
 - 基线：调查和变异测试基于提交 `e1538df`。触发本文的只读审查基于 `c34336e`；两个提交之间 `internal/daemon` 没有改动。写作期间 `main` 前进到 `2a60b59`：根包只有 `server.go`、`plugins.go`、`file_config.go` 因插件 HTTP 代理增加了约 20 行，另加了一个测试文件；`handle`、`routeState` 和本文引用的文件都没有改动，文中的行号在 `2a60b59` 上仍然准确。变异测试没有在 `2a60b59` 上重跑。
@@ -139,7 +139,7 @@
 - `pendingRun`：prompt 已被 Pi 确认开始、但 `RunStarted` 事件还没到的窗口（`requests.go:316` 置真，`projection.go:65`、`:69` 清除）。它是 `runActive()` 的三个析取项之一。
 - `inflight`：未应答的 Pi 写入类请求计数，上限 32（`requests.go:290`）。4 个函数里成对增减。
 - `checking`：空闲探测在途。直连和 controller 两种写入方共用（`handle.go:484`、`route_writer.go:213`）。
-- `barrierErr`：Pi 的后台活动桥没有就绪。非空时禁止自动回收。
+- `barrierErr`：调查时用于阻止自动回收的扩展就绪检查，现已移除。
 - `settled`：Pi `Settled` 事件计数，只增。用来判断一次请求期间有没有发生过结算。
 - `reconciling`：尾部对账在途（`turn_reconcile.go:204-208`）。
 

@@ -95,12 +95,12 @@ npm run dev
 
 - 多会话标签、流式 Markdown、工具卡片，支持插话、追加消息和中止。
 - 客户端断开后会话不会丢：忙碌的会话在后台跑完，重连后恢复标签。
-- 选择模型与思考档位，回答对话框与问卷。原生 Codex 的速度选项取决于模型，Pi Fastmode 需要可选扩展。
+- 选择模型与思考档位，在对话框中输入、选择或确认。原生 Codex 的速度选项取决于模型。
 - 多个客户端可以同时查看同一会话，共享实时更新。
 - 主机批准配对后，TUI 和 Web 自动保存凭据并进入该工作区。两端均可按主机单独开启[启动时关注](docs/guide.zh-CN.md#启动时关注)。
 - 手机 Web 顶栏显示当前 daemon 和新会话按钮，布局适配软键盘与安全区。触屏手机按 Enter 换行，点「发送」发送。
 - 空会话的 Dashboard 显示活动热力图、Token 与模型用量、Git 工作区和插件卡片。进入 `/setting dashboard` 可单独排序或隐藏每张卡片。插件摘要可常驻首页和侧栏。仪表是内容块，不是独立卡片。
-- 使用 [worker.lua](examples/plugins/worker.lua) 时，选择工具卡片中的任务，按需加载 Inspector，查看最近最多五条活动。如有完整记录，需另行打开只读记录。原始工具详情仍可查看。
+- 使用 [worker.lua](examples/plugins/worker.lua) 时，选择工具卡片中的任务，按需加载 Inspector，查看最近最多五条活动。原始工具详情仍可查看。
 - 在 `/setting plugins` → **Todo** 中分别设置[共享清单](docs/guide.zh-CN.md#共享待办-todo)在首页和侧栏的显隐。`TODO` 卡片显示已完成数和总数。勾选后任务留在原位，显示绿色勾号，文字变暗并划线。再点一次可恢复为未完成。悬停后点击行尾叉号可单独删除该任务。用 `/todo_clear done` 清理已完成项，`/todo_clear` 清空全部。
 - 套餐额度已内置，默认关闭，无需安装 `quota.lua`。TUI 打开 `/setting quota`（`Ctrl+S` → 额度），Web 打开「设置 → 套餐额度」。启用和选择来源会影响该 daemon 的所有客户端。侧栏底栏和首页 `QUOTA` 卡片显示每周剩余百分比，详情中可查看其他周期和余额。首页卡片显隐和界面语言只影响当前客户端。
 - 同一实例内发送会继续当前会话。跨实例发送会新建独立会话，切回也会新建。新会话的首条消息包含公开对话的 Markdown 节选和本次请求。切换前请确认[目标后端能收到哪些内容](docs/guide.zh-CN.md#选择后端)。
@@ -136,14 +136,14 @@ npm run dev
 
 - **`mogud` 和 `mogu`** 接入 Pi RPC，支持终端多标签、原生 JSONL 历史、会话写锁、后台执行、空闲回收与断线重连。
 - **WebSocket + JSON 协议 v1** 支持多个客户端订阅同一会话，接收快照与增量更新。仓库提供了[最小客户端](examples/minimal-client/main.go)。
-- **对话界面** 支持流式 Markdown、切换模型和思考档位、插话、追加、中止、扩展对话框、问卷及 Pi Fastmode，提供 Worker 任务卡片和工具检查器。
+- **对话界面** 支持流式 Markdown、切换模型和思考档位、插话、追加、中止、扩展对话框、问卷，提供 Worker 任务卡片和工具检查器。
 - **工作区** 加入项目管理、历史列表、侧栏 Todo 和 Dashboard，可查看活动热力图、模型与 Token 用量、Git 变更和套餐额度。终端支持按客户端切换中英文。
 
 #### 2026-12-10
 
 - **[Mogu Web](web/README.md#简体中文)** 提供浏览器界面，支持实时会话、工具卡片、内嵌问卷、Dashboard、主题和双语界面。同日加入「最近」和「活跃」列表、思考内容显隐与设置即时保存。
 - **设备配对** 支持 PIN、校验码、主机批准、二维码和设备撤销。本机 TUI 改用私有 Unix socket，增加可信私网监听、网页独立部署和客户端内切换 daemon。
-- **历史与项目** 支持查看 Worker 子任务实时对话，从指定轮次分叉 Pi 会话，按最近使用时间排列项目，启动时匹配当前工作目录。
+- **历史与项目** 支持从指定轮次分叉 Pi 会话，按最近使用时间排列项目，启动时匹配当前工作目录。
 - **终端交互** 加入划选复制、拖动侧栏、滚动位置提示、打开或复制文件和链接、粘贴附件、草稿文件补全及 `Ctrl+G` 外部编辑。支持切换消息样式并预览主题和 Dashboard。
 
 #### 2026-12-11
@@ -209,7 +209,7 @@ npm run dev
 
 | 想做什么 | 从这里开始 |
 | --- | --- |
-| 配置 Mogu | [使用手册](docs/guide.zh-CN.md) · [daemon 配置](docs/guide.zh-CN.md#mogudjson) · 后端示例：[仅 Pi](examples/backends/pi-only.json)、[仅 Codex](examples/backends/codex-only.json)、[两者](examples/backends/pi-and-codex.json) |
+| 配置 Mogu | [使用手册](docs/guide.zh-CN.md) · [daemon 配置](docs/guide.zh-CN.md#mogudjson) · [选择后端](docs/guide.zh-CN.md#选择后端) |
 | 连接浏览器或其他设备 | [Web 指南](web/README.md#简体中文) · [配对](docs/guide.zh-CN.md#配对) · [SSH 隧道](docs/guide.zh-CN.md#ssh-隧道) |
 | 使用会话 | [会话生命周期](docs/guide.zh-CN.md#会话模型) · [从此轮分叉](docs/guide.zh-CN.md#从此轮分叉) · [终端快捷键](docs/guide.zh-CN.md#快捷键) |
 | 接收后台通知 | [配置 Telegram 插件](docs/notifications.zh-CN.md)。通知可能包含会话内容，只应发往你控制的聊天。 |
@@ -223,4 +223,4 @@ npm run dev
 
 ## 许可证
 
-[MIT](LICENSE)。部分代码改编自同为 MIT 许可的 pi-goui 项目，其版权声明保留在许可证文件中。
+[MIT](LICENSE)。

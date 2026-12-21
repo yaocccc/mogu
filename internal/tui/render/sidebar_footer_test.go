@@ -193,8 +193,7 @@ func TestSidebarFooterDetailsOnly(t *testing.T) {
 	require.That(t, none == nil, none)
 }
 
-// Ported from pi-goui render/dashboard_quota_test.go; these rows are also
-// used by the sidebar detail.
+// The sidebar detail also uses these rows.
 func TestPlanUsageRows(t *testing.T) {
 	theme := testTheme()
 	theme.Warning, theme.Error = "#d75f00", "#d70000"

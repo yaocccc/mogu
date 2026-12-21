@@ -2,7 +2,6 @@ package session
 
 import (
 	"encoding/json"
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview"
 	"github.com/yaocccc/mogu/internal/require"
 	"go/parser"
 	"go/token"
@@ -12,7 +11,7 @@ import (
 	"testing"
 )
 
-func TestNativeSessionKeepsOneExtensionCompositionBoundary(t *testing.T) {
+func TestNativeSessionExcludesExtensionImplementations(t *testing.T) {
 	files, err := os.ReadDir(".")
 	require.NoError(t, err)
 	for _, entry := range files {
@@ -22,7 +21,7 @@ func TestNativeSessionKeepsOneExtensionCompositionBoundary(t *testing.T) {
 		}
 		source, err := os.ReadFile(name)
 		require.NoError(t, err)
-		for _, protocol := range []string{"update_plan", "sol-pi-", "web-search-content-ready", "livePlanEntry", "livePlanTool", "parsePlan", "setPlan"} {
+		for _, protocol := range []string{"update_plan", "web-search-content-ready", "livePlanEntry", "livePlanTool", "parsePlan", "setPlan"} {
 			if strings.Contains(string(source), protocol) {
 				t.Errorf("%s contains extension implementation %q", name, protocol)
 			}
@@ -32,9 +31,9 @@ func TestNativeSessionKeepsOneExtensionCompositionBoundary(t *testing.T) {
 		for _, spec := range f.Imports {
 			path, err := strconv.Unquote(spec.Path.Value)
 			require.NoError(t, err)
-			if path == "github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview" ||
+			if path == "github.com/yaocccc/mogu/internal/daemon/extensionapi" ||
 				path == "github.com/yaocccc/mogu/internal/daemon/extensions" || strings.HasPrefix(path, "github.com/yaocccc/mogu/internal/daemon/extensions/") {
-				t.Errorf("session must use neutral projection injection: %s -> %s", name, path)
+				t.Errorf("session must not import extension implementations: %s -> %s", name, path)
 			}
 		}
 	}
@@ -42,7 +41,6 @@ func TestNativeSessionKeepsOneExtensionCompositionBoundary(t *testing.T) {
 
 func TestExtensionHistoryUsesReconciledResultDetails(t *testing.T) {
 	var s State
-	s.SetExtensionProjection(&sessionview.State{})
 	const details = `{"note":"live details"}`
 	s.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"toolResult","toolName":"custom","toolCallId":"live","details":` + details + `}}`))
 	// Native history can omit details already known from the live result.
@@ -51,13 +49,11 @@ func TestExtensionHistoryUsesReconciledResultDetails(t *testing.T) {
 	require.Thatf(t, len(s.Items) == 1 && string(s.Items[0].Details) == details, "reconciliation discarded live details: %+v", s.Items)
 }
 
-func TestInvalidHistoryCannotPartiallyInstallExtensionSnapshot(t *testing.T) {
+func TestInvalidHistoryCannotPartiallyInstallSnapshot(t *testing.T) {
 	var s State
-	projection := &ownerProjection{State: &sessionview.State{}}
-	s.SetExtensionProjection(projection)
 	require.NoError(t, s.LoadEntries(json.RawMessage(preparedHistory)))
 	invalid := `{"type":"message","id":"bad","parentId":"old","message":"not a message object"}`
 	err := s.LoadEntries(json.RawMessage(`{"entries":[{"type":"compaction","id":"old","parentId":null,"summary":"invalid"},` + invalid + `],"leafId":"bad"}`))
 	require.That(t, err != nil, "invalid native history was accepted")
-	require.That(t, projection.calls == 1 && len(s.Items) == 2 && s.Items[1].Text == "answer", "failed native load committed a provisional extension projection")
+	require.That(t, len(s.Items) == 2 && s.Items[1].Text == "answer", "failed native load committed a provisional snapshot")
 }

@@ -69,22 +69,6 @@ func (s *State) appendTailDelta(u assistantUpdate, owned []Item, change *ItemCha
 		return false
 	}
 	private := len(owned) == len(s.Items) && &owned[0] == s.tailBase
-	// A caller without the actor's fixed policy can change visibility
-	// independently of the records.
-	if !private && s.projection != nil {
-		if s.tailFiltered {
-			return false
-		}
-		for _, records := range [][]record{s.records, s.live} {
-			for i := range records {
-				rec := &records[i]
-				if rec.summary == "" && rec.projection.visible && s.projection.HideMessage(rec.msg.Role, rec.msg.CustomType) {
-					return false
-				}
-			}
-		}
-	}
-
 	// Empty text has no projected item yet. Its first delta needs a full projection.
 	switch {
 	case u.Type == "text_delta" && block.Type == "text" && block.Text != "":
@@ -142,7 +126,7 @@ func (r *record) projectBlocks(parts []content) *recordProjection {
 		p.blocks = append(p.blocks, projectedBlock{item: t.Item, fields: t.toolFields, busy: busy, tool: true})
 	}
 	if r.summary != "" {
-		add(Item{ID: r.id, Role: "system", Text: r.summary, Compaction: r.compaction}, false, false)
+		add(Item{ID: r.id, Role: "system", Text: r.summary}, false, false)
 		return p
 	}
 	if m.Role == "user" {

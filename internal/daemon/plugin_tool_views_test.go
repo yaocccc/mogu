@@ -110,7 +110,7 @@ func TestPluginToolViewsConfigSwitch(t *testing.T) {
 		for _, tool in ipairs({"worker", "audit"}) do
 			m.tools.register{driver={"pi"}, tool=tool, card={title=tool}}
 			m.tools.usage{driver={"pi"}, tool=tool, each="details.jobs", index=".slot", live={input=".count",output=".output",turns=".turns"}}
-			m.tools.transcript{driver={"pi"}, tool=tool, rpc="worker.transcript",
+			m.tools.transcript{driver={"pi"}, tool=tool, rpc="demo.transcript",
 				each="details.jobs", index=".slot", ref=".record"}
 		end
 		m.command("ping", function() return "pong" end)
@@ -129,7 +129,7 @@ func TestPluginToolViewsConfigSwitch(t *testing.T) {
 	}
 	require.NoError(t, m.Reload(ids))
 	got := info()
-	require.That(t, views.Load().HasChildren("pi", "worker") && slices.Equal(got.ToolViewRPCs, []string{"worker.transcript"}) &&
+	require.That(t, views.Load().HasChildren("pi", "worker") && slices.Equal(got.ToolViewRPCs, []string{"demo.transcript"}) &&
 		slices.Equal(got.ToolViews, []string{"pi:worker", "pi:audit"}), got)
 
 	write("config.json", `{"worker":{"toolViews":false}}`)

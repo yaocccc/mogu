@@ -199,13 +199,13 @@ func draftHistory(ctx context.Context, f *os.File, size int64, id, cwd string, l
 		Type, ID, Cwd draftText
 		Version       draftField[*int]
 		ParentSession draftField[string]
-		PiGouiFork    draftField[*session.ForkProvenance]
+		MoguFork      draftField[*session.ForkProvenance]
 		Message       json.RawMessage
 	}
 	if err != nil || json.Unmarshal(raw, &h) != nil || h.Type != "session" || string(h.ID) != id || filepath.Clean(string(h.Cwd)) != cwd {
 		return false, driver.ErrHistory
 	}
-	if v := h.Version.value; v != nil && *v != 3 || h.ParentSession.value != "" || h.PiGouiFork.value != nil || h.Message != nil {
+	if v := h.Version.value; v != nil && *v != 3 || h.ParentSession.value != "" || h.MoguFork.value != nil || h.Message != nil {
 		return false, driver.ErrHistory
 	}
 	if _, err := r.Peek(1); err == io.EOF && (leaf == nil || *leaf == "") {

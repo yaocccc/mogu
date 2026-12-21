@@ -11,17 +11,18 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// A missing bridge allows native idle, but a present bridge that cannot
-// certify its own activities must not silently degrade to native idle.
+// Missing, invalid or busy native state cannot authorize writer release.
 func TestReleaseRequiresValidIdleCertificate(t *testing.T) {
-	for _, mode := range []string{"unavailable", "malformed", "busy", "idle"} {
+	for _, mode := range []string{"busy", "compacting", "pending", "malformed", "negative", "idle"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_BRIDGE", mode)
-			// Speed remains available even when session.activity cannot certify idle.
-			t.Setenv("MOGU_TEST_FAST", "persistent")
+			t.Setenv("MOGU_TEST_NATIVE_IDLE", mode)
 			f := setup(t, 40*time.Millisecond)
 			a := f.connect(t)
 			i := a.create()
+			defer func() {
+				require.That(t, commands(t, f.root, "prompt") == 0 && commands(t, f.root, "get_commands") == 0,
+					"idle check sent a prompt or tried to discover extension commands")
+			}()
 			if mode != "idle" {
 				requireIdleVeto(t, f, a, i)
 				return
@@ -35,9 +36,9 @@ func TestReleaseRequiresValidIdleCertificate(t *testing.T) {
 // A second automatic probe proves the first finished without releasing the writer.
 func requireIdleVeto(t *testing.T, f fixture, a *wire, i proto.SessionInfo) {
 	t.Helper()
-	before := commands(t, f.root, "get_commands")
+	before := commands(t, f.root, "get_state")
 	waitFor(t, 2*time.Second, "idle checks resumed", func() bool {
-		return commands(t, f.root, "get_commands") >= before+2
+		return commands(t, f.root, "get_state") >= before+2
 	})
 	live := liveList(a)
 	require.That(t, len(live) == 1 && live[0].Session == i.Session && live[0].Phase == proto.PhaseLive, live)

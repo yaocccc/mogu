@@ -9,6 +9,19 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestPiNativeNotices(t *testing.T) {
+	var run runEvents
+	for _, message := range []string{"demo:rpc:v1:private", "plugin:event:v2:{\"sensitive\":true}"} {
+		raw, err := json.Marshal(map[string]string{"type": "extension_ui_request", "method": "notify", "message": message})
+		require.NoError(t, err)
+		_, ok := run.translate(raw)
+		require.That(t, !ok, "machine notification published", message)
+	}
+	ev, ok := run.translate([]byte(`{"type":"extension_ui_request","method":"notify","message":"build: done","notifyType":"warning"}`))
+	require.That(t, ok && ev.State != nil && ev.State.Panel != nil && ev.State.Panel.Kind == "notice" &&
+		ev.State.Panel.Level == "warning" && ev.State.Panel.Text == "build: done", ev)
+}
+
 func TestPiDialogDisplay(t *testing.T) {
 	var run runEvents
 	for _, public := range []string{
@@ -29,7 +42,6 @@ func TestPiDialogDisplay(t *testing.T) {
 	}
 	for _, raw := range []string{
 		`{"type":"extension_ui_request","id":"native","method":"custom","message":"secret"}`,
-		`{"type":"extension_ui_request","id":"native","method":"notify","message":"pi-ui:rpc:v1:private"}`,
 		`{"type":"extension_ui_request","method":"input","title":"missing id"}`,
 	} {
 		ev, _ := run.translate([]byte(raw))

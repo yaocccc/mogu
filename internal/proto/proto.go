@@ -103,12 +103,10 @@ const (
 //     track or broadcast them.
 //   - A cold handle presents native history without starting a writer.
 //     After CodeNotFound or reconnect, reopen by LogicalID.
-//   - When the last subscriber leaves a running session with
-//     session.unsubscribe, an idle session is stopped once the daemon has
-//     confirmed it is idle; a busy one keeps running in the background and
-//     stays in sessions.live until it has been idle for the daemon's idle
-//     timeout. A dropped connection is not an unsubscribe: its sessions only
-//     wait for that timeout, so a client can reconnect.
+//   - The daemon releases a writer after its configured idle timeout and
+//     a successful idle check, even while subscribed. Viewing history,
+//     subscribing, unsubscribing and disconnecting do not reset the timer.
+//     A subscribed saved session stays open as a cold handle.
 const (
 	MethodClientEnableFeatures = "client.enableFeatures"
 	MethodSessionsHide         = "sessions.hide"
@@ -569,8 +567,7 @@ type Dialog struct {
 	Prefill      string   `json:"prefill,omitempty"`
 	TimeoutMS    int      `json:"timeoutMs,omitempty"`
 	Created      int64    `json:"created"` // Unix milliseconds
-	// Raw is the original request, for clients that implement enhanced views
-	// of known third-party dialogs (for example title "mogu:ask-question:v1").
+	// Raw contains public native fields for enhanced client views.
 	Raw json.RawMessage `json:"raw,omitempty"`
 }
 

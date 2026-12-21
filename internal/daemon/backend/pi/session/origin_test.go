@@ -22,7 +22,7 @@ func TestForkProvenanceRoundTripAndNested(t *testing.T) {
 	want := &ForkProvenance{Version: 1, SourceID: "original", UserEntryID: "selected", CutoffEntryID: preview.LeafID, Turn: preview.Turn}
 	require.Thatf(t, h.ParentSession == path && reflect.DeepEqual(h.Fork, want), "provenance: %+v", h)
 	entries := forkEntries(t, fork)
-	require.That(t, !strings.Contains(string(entries), "piGouiFork"), "UI metadata leaked into model entries")
+	require.That(t, !strings.Contains(string(entries), "moguFork"), "UI metadata leaked into model entries")
 	nested, err := createTestFork(fork.Path, fork.ID, "/tmp", "nested", "selected", entries)
 	require.NoError(t, err)
 	nh, err := ReadHeader(nested.Path, nested.ID)

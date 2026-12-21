@@ -1,31 +1,13 @@
 package pi
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
-	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
 	"github.com/yaocccc/mogu/internal/require"
 )
-
-func TestRecordingError(t *testing.T) {
-	for code, want := range map[string]string{
-		"transcript-not-found":   subsession.ReasonMissing,
-		"transcript-permission":  subsession.ReasonDenied,
-		"invalid-transcript":     subsession.ReasonInvalid,
-		"unavailable":            subsession.ReasonUnsupported,
-		"transcript-read-failed": subsession.ReasonFailed,
-	} {
-		remote := &rpc.ExtensionError{Code: code, Message: "private"}
-		err := recordingError(fmt.Errorf("private: %w", remote))
-		require.That(t, subsession.Reason(err) == want && !strings.Contains(err.Error(), "private"), code, err)
-	}
-	require.That(t, subsession.Reason(recordingError(rpc.ErrExtensionUnavailable)) == subsession.ReasonUnsupported)
-}
 
 const (
 	reportCall   = `"toolCallId":"x","toolName":"worker"`

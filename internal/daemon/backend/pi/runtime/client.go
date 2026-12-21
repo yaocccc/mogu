@@ -84,8 +84,6 @@ type Client struct {
 	stderrDone           chan struct{}
 	mu                   sync.Mutex
 	pending              map[string]pendingCall
-	extensionPending     map[string]chan reply
-	snapshotSlots        map[string]string
 	exitErr              error
 	stderrTail           []byte
 	next                 atomic.Uint64
@@ -241,7 +239,7 @@ func childEnvironment(agentDir string) []string {
 			continue
 		}
 		switch key {
-		case "MOGU_PLUGIN_SNAPSHOT_PARENT", "MOGU_TOKEN", "TMUX", "TMUX_PANE", "STY", "WINDOWID", "PI_SESSION_ID", "PI_SESSION_FILE", "PI_GOUI_ASK_QUESTION", "PI_GOUI_PROTOCOL", "PI_UI_PROTOCOL":
+		case "MOGU_PLUGIN_SNAPSHOT_PARENT", "MOGU_TOKEN", "TMUX", "TMUX_PANE", "STY", "WINDOWID", "PI_SESSION_ID", "PI_SESSION_FILE":
 			continue
 		case "NODE_CHANNEL_FD", "NODE_CHANNEL_SERIALIZATION_MODE":
 			// Parent IPC metadata (e.g. PM2) does not describe Pi's descriptors.
@@ -256,7 +254,7 @@ func childEnvironment(agentDir string) []string {
 	if agentDir != "" {
 		env = append(env, "PI_CODING_AGENT_DIR="+agentDir)
 	}
-	return append(env, fmt.Sprintf("MOGU_PLUGIN_SNAPSHOT_PARENT=%d", os.Getpid()))
+	return env
 }
 func (c *Client) PID() int {
 	if c.guard != nil {
@@ -571,9 +569,6 @@ func (c *Client) handleFrame(raw []byte) {
 		return
 	}
 	c.invalidBurst = false
-	if envelope.Type == "extension_ui_request" && c.extensionReply(raw) {
-		return
-	}
 	if envelope.Type == "response" && envelope.ID != "" {
 		c.mu.Lock()
 		call, ok := c.pending[envelope.ID]

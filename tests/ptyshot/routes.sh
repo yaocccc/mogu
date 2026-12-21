@@ -65,16 +65,15 @@ mapfile -t paths <<< "$files"
 shot --session "${paths[0]}" -- 'shot-on:p6-pure-pi' > "$MOGU_E2E/file.txt"
 ! grep -Fq 'p6-pty-two' "$MOGU_E2E/file.txt" || exit 1
 
-# Single Pi route with a daemon-provided Fastmode setting. No turn is sent.
+# A native Pi model with adjustable thinking, but no service tiers. No turn is sent.
 mogu_daemon_stop
 printf '{"backends":[{"id":"pi","driver":"pi","enabled":true,"root":"%s"}]}\n' "$PI_CODING_AGENT_DIR" > "$MOGU_STATE_DIR/mogud.json"
-printf '%s\n' '{"providers":{"openai-codex":{"models":[{"id":"fixture-fast","reasoning":true,"thinkingLevelMap":{"high":null},"contextWindow":65536}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
-printf '%s\n' '{"defaultProvider":"openai-codex","defaultModel":"fixture-fast","defaultThinkingLevel":"medium"}' > "$PI_CODING_AGENT_DIR/settings.json"
-printf '%s\n' '{"level":"fast"}' > "$PI_CODING_AGENT_DIR/codex-fast.json"
+printf '%s\n' '{"providers":{"openai-codex":{"models":[{"id":"fixture-pi","reasoning":true,"contextWindow":65536}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
+printf '%s\n' '{"defaultProvider":"openai-codex","defaultModel":"fixture-pi","defaultThinkingLevel":"high"}' > "$PI_CODING_AGENT_DIR/settings.json"
 mogu_daemon_start
 settings_shot() {
-  shot -- 'shot-on:fixture-fast medium x2.5' key:ctrl+l 'shot-on:fast x2.5' > "$1"
-  grep -Fq 'Thinking' "$1"
+  shot -- 'shot-on:fixture-pi high' key:ctrl+l 'shot-on:Thinking' > "$1"
+  ! grep -Fq 'Fastmode' "$1" || exit 1
 }
 settings_shot "$MOGU_E2E/settings.txt"
 if [[ ${1:-} == --compare-head ]]; then
@@ -86,4 +85,4 @@ fi
 
 # Wait for loading and completion without keyboard input.
 shot --session "${paths[1]}" -- 'shot-on:加载中…' 'shot-on:automatic-history-complete' > "$MOGU_E2E/loading.txt"
-echo 'PTY: restart, unsent draft, continue, native file, Fastmode and automatic history loading passed.'
+echo 'PTY: restart, unsent draft, continue, native file, Pi thinking settings and automatic history loading passed.'

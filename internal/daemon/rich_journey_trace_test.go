@@ -35,7 +35,7 @@ func richJourneyConfig(t *testing.T, origin string) daemon.Config {
 {"type":"message","id":"p2","parentId":"p1","message":{"role":"assistant","content":[{"type":"toolCall","id":"original","name":"bash","arguments":{"command":"seed only"}}],"stopReason":"toolUse"}}
 {"type":"message","id":"p3","parentId":"p2","message":{"role":"toolResult","toolCallId":"original","toolName":"bash","content":[{"type":"text","text":"seed tool result"}]}}
 {"type":"compaction","id":"p4","parentId":"p3","summary":"seed compacted","firstKeptEntryId":"p1","tokensBefore":8000}
-{"type":"custom","id":"p5","parentId":"p4","customType":"sol-pi-online-context-metrics-v1","data":{"version":1,"compactionId":"p4","estimated":true,"beforeTokens":8000,"afterTokens":1234}}
+{"type":"custom","id":"p5","parentId":"p4","customType":"example.metrics","data":{"version":1,"compactionId":"p4","estimated":true,"beforeTokens":8000,"afterTokens":1234}}
 {"type":"message","id":"p6","parentId":"p5","message":{"role":"assistant","content":[{"type":"text","text":"native reply"}],"stopReason":"stop"}}
 `, seedID, root, journeyPNG)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "original.jsonl"), []byte(body), 0600))
@@ -224,7 +224,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 						require.That(t, !duplicate, "duplicate tool projection", snap.Meta.Source)
 						tools[snap.Meta.Source] = it
 					}
-					if i == 0 && (origin == "cx" && it.Role == "compaction" || origin == "pi" && it.Compaction != nil && it.Compaction.BeforeTokens == 8000 && it.Compaction.AfterTokens == 1234) {
+					if i == 0 && (origin == "cx" && it.Role == "compaction" || origin == "pi" && it.Role == "system" && strings.HasSuffix(it.Text, "seed compacted") && it.Compaction == nil) {
 						compact = true
 					}
 				}

@@ -15,7 +15,7 @@ func (g popupGeom) inOptionColumn(x int) bool {
 	return x-g.x >= g.optionLeft && (g.optionRight == 0 || x-g.x < g.optionRight)
 }
 
-// click follows pi-goui's precedence: tooltip, popup, sidebar, footer
+// click checks targets in order: tooltip, popup, sidebar, footer
 // and status targets, completion, then transcript folds.
 func (m *Model) click(v tea.Mouse) tea.Cmd {
 	m.toolFocus = toolCardFocus{}
@@ -123,7 +123,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		return m.openInspector(t, b)
 	}
 	// Text starts a selection; a press that never moves acts on release,
-	// so a drag never folds a card or opens a task first (pi-goui).
+	// so a drag never folds a card or opens a task first.
 	if m.beginSelection(v, selTranscript) || m.beginSelection(v, selEditor) {
 		return nil
 	}
@@ -325,13 +325,6 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 			p.moveTo(m, i)
 			if _, preview := p.stash.(*themePage); preview {
 				return nil // clicking a swatch previews; only confirmation saves
-			}
-			if p.quest != nil {
-				if p.quest.multi() {
-					m.questToggle(p)
-					return nil
-				}
-				return m.questSubmit(p)
 			}
 			if o := p.options[vis[i]]; p.choose != nil && !o.disabled {
 				m.pop(p)

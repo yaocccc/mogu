@@ -346,7 +346,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 #### 会话扩展视图
 
-**旧版兼容。** 当前 daemon 不再从 `tool_result` 或 `extension_state` 填充 `SessionMeta.extensions`。以下格式说明旧版数据来源；工具卡片和记录无需订阅这些视图。
+当前 daemon 不从 `tool_result` 或 `extension_state` 填充 `SessionMeta.extensions`。工具卡片不依赖该字段。
 
 `SessionMeta.extensions` 是可选的有序视图数组，只发送给该会话的订阅者。无需额外的 WebSocket 订阅。首次快照可能尚无视图；收到新的 `meta` 时整体替换，省略数组即清空。没有 `meta` 的 Patch 保持原值。示例数组元素：
 
@@ -355,18 +355,6 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 ```
 
 `key` 标识数据流，`renderer` 由本地插件声明，不能由数据指定。跳过未知渲染器和格式错误的视图。官方 Web 和 TUI 不显示任何渲染器（包括 `todos`），该字段和格式保留给兼容和第三方客户端。有效的 `todos` 视图包含 `steps` 数组，每项的 `id` 为唯一非空字符串，`goal` 为非空字符串，`status` 为 `pending`、`in_progress` 或 `completed`；空数组表示没有步骤。所有后端文本都应按不可信纯文本处理。
-
-**工具结果来源。** 显式声明 `source = "tool_result"` 后，daemon 从 Pi 最近一次成功的顶层工具结果映射指定的 `details` 字段，按视图流生成修订号。可从已有历史恢复，不受客户端分页影响。不调用 Pi 桥，不增加 WebSocket 方法。数据大小和嵌套深度限制与下述来源相同。
-
-**Pi 提供方约定（可选，并非 Mogu 的 WebSocket 方法）。** 仅在有订阅者的 live Pi 上，daemon 为每个 `extension_state` 键异步读取一次快照，再接收完整替换推送。冷会话不会因此启动。提供方负责保存和恢复状态，且只可提供允许本会话所有订阅者查看的公开数据；内容不经 Lua，daemon 不从工具或历史记录推断 RPC 状态。以下三行依次为通过 `get_commands` 发现扩展命令后的请求、关联响应和独立推送。后两行均为 Pi `extension_ui_request`（`method: "notify"`）的 `message` 字符串：
-
-```text
-/pi-ui-rpc {"id":"goui-ext-42","method":"extension.state.get","params":{"key":"demo.progress"}}
-pi-ui:rpc:v1:{"id":"goui-ext-42","result":{"key":"demo.progress","revision":1,"data":{"steps":[]}}}
-pi-goui:event:v1:{"name":"extension.state.changed","data":{"key":"demo.progress","revision":2,"data":{"steps":[{"id":"a","goal":"Check fixtures","status":"in_progress"}]}}}
-```
-
-响应的 `key` 必须匹配请求；`revision` 为 1 至 2^53−1 的整数，在同一活跃 Pi 的同一键上严格递增，与会话 Patch 版本无关。允许跳号，重复和迟到值丢弃。重置或删除时以更高版本发送 `data: null`；该视图会从数组移除。其余 `data` 必须为不超过 16 KiB、嵌套不超过 32 层的 JSON 对象；含键和版本的状态对象最多 17 KiB。新 Pi 实例可重新计数。无需支持该桥；没有扩展命令就不会发送斜杠请求。
 
 ### 4. 操作
 
@@ -390,7 +378,7 @@ agent 中运行的扩展可以向用户提问。待回答的问题出现在 `met
 {"id":9,"method":"session.dialog","params":{"session":"X5ND…","dialog":"<dialog id>","bindingEpoch":1,"value":"Option A"}}
 ```
 
-`select`、`input`、`editor` 用 `value`，`confirm` 用 `confirmed`（`true`/`false`），任何对话框都可以发送 `"cancelled":true`。任一已订阅的客户端都可以回答，先答先得，答完后该对话框从所有客户端的 `meta.dialogs` 中消失。`session.notify` 和 `session.editor` 事件分别携带扩展通知和“设置输入框文本”的请求。`session.notify`（`session`、`level` = `info` | `warning` | `error`、`message`）若对应已知的扩展事实，还可能带可选的 `code` 和 `params`，`params` 只含该 `code` 所需的值（例如 `{"code":"filter.redacted","params":{"path":"…"}}`），客户端可据此用自己的语言显示。`message` 始终存在（目前为中文），在没有 `code` 或 `code` 未知时作为回退；`params` 中的值（名称、路径、原因、错误信息）原样显示。所有 `code` 见 `internal/view/notice.go`；新增 `code` 不改变协议版本。
+`select`、`input`、`editor` 用 `value`，`confirm` 用 `confirmed`（`true`/`false`），任何对话框都可以发送 `"cancelled":true`。任一已订阅的客户端都可以回答，先答先得，答完后该对话框从所有客户端的 `meta.dialogs` 中消失。`session.notify` 和 `session.editor` 事件分别携带扩展通知和“设置输入框文本”的请求。`session.notify`（`session`、`level` = `info` | `warning` | `error`、`message`）可能带可选的 `code` 和 `params`，`params` 只含该 `code` 所需的值，客户端可据此用自己的语言显示。`message` 始终存在，在没有 `code` 或 `code` 未知时作为回退；`params` 中的值（名称、路径、原因、错误信息）原样显示。所有 `code` 见 `internal/view/notice.go`；新增 `code` 不改变协议版本。
 
 原生后端请求须先订阅会话。回答须显式给出选项，同时回传所见的 `bindingEpoch` 和不透明对话框 ID；它们不是原生 RPC ID。断线重连后以新订阅的快照为准，不重放旧答案。撤销、超时或换代后的请求不能批准。如果 Pi 在写者启动期间就已结束该轮，对应请求在启动事件回放时也不能答复，即使后续轮次复用了原生 ID。仅当能证明答复未写出且请求仍待答时，才用新 ID 再次展示。收到 `unknown` 不得重试。路由 Pi 的错误只暴露固定分类，应答及 `session.notify` 不含原生错误原文。
 
@@ -400,24 +388,23 @@ Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超�
 
 仅在当前请求一次性批准成功后，daemon 才将绑定的工作目录写入 [mogud.json](guide.zh-CN.md#mogudjson)。若保存失败，当前批准可能已生效。daemon 对工作目录完全相同的所有 Codex 会话中待处理及后续受支持审批逐次批准，跨客户端和重启有效。已有人答复、已撤回、已过期的请求和普通提问除外。命令、联网、文件修改和权限请求可能影响目录外的资源。全局 `trustAll` 仅能在 daemon 主机上配置。
 
-Codex 的异步问题以 `input` 对话框展示，标题为 `mogu:ask-question:v1`。`placeholder` 包含 JSON 编码的 `questions`，每题含 `question` 和可选的 `options`。用 `session.dialog` 回传答案，例如 `value` 为 JSON 字符串 `{"answers":[{"completed":true,"answers":["A"]}],"cancelled":false}`。按原顺序每题提交一个答案。取消用 `cancelled:true`。异步助手消息的显式回答会成为用户输入，当前轮运行时转向该轮，已结束时开启下一轮。取消不会发送输入。
+客户端按 `method` 选择对话框。`title` 和 `placeholder` 只用于展示，不承载协议。Codex 的用户输入请求仅支持能用 `input` 或 `select` 表达的单题阻塞请求。不支持的请求会被拒绝；异步助手消息不会打开对话框或触发用户输入。
 
 ### 6. 离开
 
-- `session.unsubscribe` `{"session"}`：本客户端不再关注该会话（关闭了标签）。最后一个订阅者离开时，空闲会话会停止；忙碌会话在后台继续运行，空闲达到 daemon 的空闲时限后再回收。
+- `session.unsubscribe` `{"session"}`：本客户端不再订阅该会话。退订和断线都不会停止正在执行的任务，也不会重置写者的空闲计时。
 - `session.close` `{"session","force"?}`：为**所有**客户端停止 agent。忙碌会话需要 `"force":true`。即使是纯 Pi 句柄，强制关闭可带所显示的 `bindingEpoch`。写者代次已变化时不停止任何内容，返回 `unavailable/stale_binding`；省略代次则保持原行为。若强制关闭抢先于正在核验空闲的普通 Pi 关闭，后者返回 `unavailable/stale_binding`，不执行停止。控制器释放写者期间或按 `logicalId` 的原生改名、删除尚未完成时，并发关闭返回 `unavailable/binding_closing`。强制关闭后等待原生进程退出时，其他订阅者仍可读历史，但新写入被拒。因其他原因（普通关闭、空闲回收、删除、故障）等待进程退出时，发给该会话的请求在进程退出后按顺序应答；最多等待 32 个请求（参数合计 16 MiB），超出的返回 `unavailable/binding_closing`。其他会话的请求不受延迟。某个请求等待 daemon 读取会话索引时，以及会话正忙、尚未处理已收到的请求时，适用同样的上限，发给该会话的超出部分返回 `busy`。写者清理失败返回 `unavailable/cleanup_pending` 并保持写入屏障。未能确认结果的在途发送保留不确定状态，不会自动重发。
-- 断线**不等于退订**。运行中的会话会等待空闲时限。
+- 写者前台持续空闲满 `--idle-timeout`（默认 `30m`，`0` 禁用自动回收）且再次确认空闲后，daemon 将其回收，即使仍有订阅者。订阅和读取历史不延长时限。daemon 复查前台运行、队列、待答对话框和未结算操作，无法确认前台空闲时保留写者。检查不解析工具返回的数据，回收可能中断未反映在前台状态中的后台任务。该会话从 `sessions.live` 消失；已保存会话的订阅者保留原句柄，状态转为 `cold`。下次写入时重新启动写者。
 - `session.closed` 表示句柄已失效（例如会话被删除）。后续请求若返回 `not_found`，丢弃旧句柄。
 - `daemon.shutdown` 请求关闭整个 daemon，影响所有客户端。仅在用户明确要求停服时调用。
 
 **恢复界面：** 若会话仍在，按 `logicalId` [重开](#列表与重开)。重新订阅并替换本地快照。按原操作 ID 查询未决回执，不重放输入。
 
-
 ### 7. 子会话记录
 
-`session.workerTranscript` 保留历史名称，但已是通用方法：只读取已启用插件为 Pi 工具[声明为子会话](tool-views.zh-CN.md#只读子会话)的行。Mogu 没有为任何工具内置读取器。没有这类声明时（例如 [Worker 示例](tool-views.zh-CN.md#试用-workerlua)未启用），Pi `worker` 任务无法读取，请求返回 `not_found`。内置 `@host` 模板和 Codex 的行都不提供记录入口。此方法不要求打开视图开关。
+`session.workerTranscript` 要求 `meta.actions.workerTranscript` 为真且有已启用的插件声明。原生 Pi 和 Codex 都不提供此能力。[Worker 示例](tool-views.zh-CN.md#试用-workerlua)只根据工具结果显示任务摘要，不读取任务记录。
 
-使用父工具项的 `toolId` 加 `transcript.task`（旧版用 `row.open.task`；不要用列表位置或从展示文本解析 ID），或使用记录 `id`（UUID）。两者只能选一种，混用返回 `bad_request`。任务、编号和记录描述符（`{"version":1,"id":"<uuid>"}`）在 `details` 中的位置由声明决定，而非本协议；Pi Worker 的这些字段由其扩展定义，并由 [worker.lua](../examples/plugins/worker.lua) 读取。`session.workerTranscript` 以普通显示项返回该任务自己的会话，与会话记录相同的 `view.Item`（任务从 fork 继承的历史不包含在内）。路由客户端须已订阅当前纯 Pi 写者，并回传快照的 `bindingEpoch`（仅首代可省略）。首轮中，已保留逻辑 ID 的 Pi 草稿在发布前仅允许创建连接读取；daemon 还要核对启动时的文件身份和本代实时授权。其他连接此时收到 `unavailable` / `identity_pending`。读取本身不会发布草稿。选择下轮模型不改变读取目标；过期代次及未经本代活动工具上报的记录不能借其他桥读取：
+使用父工具项的 `toolId` 加 `transcript.task`（旧版用 `row.open.task`；不要用列表位置或从展示文本解析 ID），或使用记录 `id`（UUID）。两者只能选一种，混用返回 `bad_request`。任务、编号和记录描述符（`{"version":1,"id":"<uuid>"}`）在 `details` 中的位置由声明决定，而非本协议。`session.workerTranscript` 以普通显示项返回该任务自己的会话，与会话记录相同的 `view.Item`（任务从 fork 继承的历史不包含在内）。路由客户端须已订阅当前写者，并回传快照的 `bindingEpoch`（仅首代可省略）。选择下轮模型不改变读取目标；过期代次及未经本代活动工具上报的记录不能通过其他写者读取：
 
 ```jsonl
 {"id":10,"method":"session.workerTranscript","params":{"session":"X5ND…","id":"<uuid>"}}
@@ -429,7 +416,7 @@ Codex 的异步问题以 `input` 对话框展示，标题为 `mogu:ask-question:
 - **消息布局。** 记录中的 `user` 和 `assistant` 项可带有已启用插件生成的 `item.display.detail` 块。展示时保留可展开的原始 `item.text`；没有布局或不支持时直接显示原文。布局不替换原文。
 - **轮询**。`ended` 为 `false` 时，用上次的 `revision` 再次请求（例如每 500 ms）。没有变化时只回复 `{"id","revision","unchanged":true}` 以及当前的 `busy` 与 `ended`。`revision` 在同一次 daemon 运行内唯一。所有客户端共享同一份读取，每条记录每秒最多读约四次；已结束的记录不再重复读取。
 - **临时读取失败。** 收到 `incomplete:true`、`reason:"failed"` 且 `ended:false` 时，保留已有内容并继续轮询。daemon 约两秒后从上次验证成功的位置重试。若客户端本地等待超时，可在相同绑定下重试这次只读请求。
-- **只限本会话的记录**。daemon 从当前顶层 Pi 工具项及其生效的声明解析任务与记录，不接受客户端指定方法或路径。每次读取都要求运行中的 Pi 曾在实时更新中为该工具和该声明上报这条记录，仅凭历史不能授权。授权与声明的方法和工具名绑定，换成其他读取器或复用工具 ID 都不能沿用；重载声明会使游标从头开始。未知或未声明的记录返回 `not_found`。daemon 通过运行中 Pi 的[扩展桥](#子会话桥-v1)以声明的方法读取，不直接读磁盘。
+- **只限本会话的记录**。daemon 从当前顶层工具项及其生效的声明解析任务与记录，不接受客户端指定方法或路径。每次读取都要求运行中的后端曾在实时更新中为该工具和该声明上报这条记录，仅凭历史不能授权。授权与声明的方法和工具名绑定，换成其他读取器或复用工具 ID 都不能沿用；重载声明会使游标从头开始。未知或未声明的记录返回 `not_found`。daemon 通过后端读取，不直接读磁盘。
 - **不会启动 agent**。没有运行中的 agent 时请求失败；agent 停止后，之前读取的记录也会被丢弃。
 - **不完整的记录**。`incomplete:true` 表示记录结束时没有完整的终止记录、任务结束却没有终止记录，或已有内容后读取失败。只有最后一种情况会设置 `reason`（下表之一）；`error` 是后端未翻译的详情（如有）。
 
@@ -438,25 +425,12 @@ Codex 的异步问题以 `input` 对话框展示，标题为 `mogu:ask-question:
 | `reason` | 含义 |
 | --- | --- |
 | `not_live` | 会话没有运行中的 agent，未启动任何进程 |
-| `unsupported` | agent 缺少扩展桥或所请求的记录读取能力 |
+| `unsupported` | 后端缺少所请求的记录读取能力 |
 | `not_recorded` | 该任务没有保存记录（仅在用 `toolId` 与 `task` 指定时出现） |
 | `missing` | 记录不存在或已被清理 |
 | `denied` | agent 无权读取该记录 |
 | `invalid` | 描述符、回复或记录格式无效 |
 | `failed` | 读取失败或超时；约 2 秒后再请求会重试 |
-
-#### 子会话桥 v1
-
-供 Pi 扩展作者使用，**不是**新的 WebSocket 方法。[Lua 声明](tool-views.zh-CN.md#只读子会话)指定固定方法，须匹配 `^[a-z][a-z0-9_]*\.transcript$`（最多 128 字节）。只有运行中的 Pi 能提供服务。沿用 [Pi 扩展命令和按 ID 关联的 notify 应答](#会话扩展视图)，例如：
-
-```text
-/pi-ui-rpc {"id":"goui-ext-43","method":"audit.transcript","params":{"descriptor":{"version":1,"id":"457fa3eb-c96e-4a15-897b-23f68c0951cc"}}}
-pi-ui:rpc:v1:{"id":"goui-ext-43","result":{"cursor":"793dc569-1969-46e3-b586-c727fddcf316","reset":true,"records":[{"type":"worker_transcript_header","cwd":"/repo","entries":[]}],"more":false,"partial":false}}
-```
-
-- daemon 从符合条件的父工具行提取 `params.descriptor`：`version:1`、UUID 格式的 `id`、可选布尔值 `incomplete` 和字符串 `error`，不转发额外字段。提供方也应校验记录归属。首次不传 `params.cursor`，后续传上次结果中的不透明游标 `cursor`（UUID 格式，即使空批次也须返回）。ID 和游标都不是路径或偏移量。切换读取器、父调用、写者或替换声明时不能复用游标。
-- 按序返回 `records`，每项有非空 `type`。以 `worker_transcript_header` 开头（`cwd` 和作为继承上下文的 Pi 历史 `entries`），随后是普通 Pi 事件，最后是 `{"type":"worker_transcript_end","status":"completed","complete":true}`（可带 `error`）。`worker_` 前缀是 v1 的历史名称，适用于所有声明的读取器。`reset:true` 表示替换回放，替换后的首个非空批次必须以头记录开始。`more:true` 表示已有下一批可读，`partial:true` 表示末尾有一条未写完的记录，不发送记录片段。停止时有残缺尾部、描述符标记不完整、结束记录报错或不完整、任务不再活跃且宽限期后仍无结束记录，都可能显示为不完整会话。
-- 出错时用 `error:{"code":"transcript-not-found","message":"…"}` 代替 `result`。桥错误码 `unavailable`、`transcript-not-found`、`transcript-permission`、`invalid-transcript` 分别映射为 `unsupported`、`missing`、`denied`、`invalid`，其他读取失败映射为 `failed`。失败批次不推进已验证的游标。当前 daemon 单次读取超时 15 秒，任务结束宽限期 3 秒，每会话最多缓存 16 份记录（空闲 5 分钟清理）。
 
 ### 8. 从某一轮分叉
 
@@ -477,7 +451,7 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 - **最后一条用户消息**：会话必须空闲。即使助手没有回复、回复被中止或出错，或有工具调用尚无结果，daemon 也会原样复制当前分支的全部已保存内容。
 - **更早的用户消息**：只复制到下一条用户消息之前，不含该消息。所选轮次必须有完整的助手回复，且所有工具调用都已有结果。
 
-新文件写在源文件旁（权限 `0600`，不会覆盖已有文件），头部带 `parentSession`（源文件路径）与 `piGouiFork` 标记，新会话命名为 `[n]<源会话名>`，`n` 在同一项目内递增。源会话不受影响：文件只读不写，除 `get_entries` 外不向它的 agent 发送任何命令，正在运行的一轮照常运行。不会启动 agent，也不返回句柄。返回 `logicalId` 时按此 ID 打开，否则用返回的 `file`。所有连接还会收到 `sessions.changed`。
+新文件写在源文件旁（权限 `0600`，不会覆盖已有文件），头部带 `parentSession`（源文件路径）与 Mogu 自己的 `moguFork` 字段，新会话命名为 `[n]<源会话名>`，`n` 在同一项目内递增。源会话不受影响：文件只读不写，除 `get_entries` 外不向它的 agent 发送任何命令，正在运行的一轮照常运行。不会启动 agent，也不返回句柄。返回 `logicalId` 时按此 ID 打开，否则用返回的 `file`。所有连接还会收到 `sessions.changed`。
 
 运行中的会话通过它的 agent 读取，因此后一轮还在流式输出时也能分叉之前的轮次。没有运行中 agent 的会话直接读取文件。没有可用原生写者的会话返回 `read_only`；不检测其他进程的写入。其他失败的错误码为 `unavailable` 并带 `reason`：
 

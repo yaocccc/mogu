@@ -16,7 +16,7 @@ import (
 )
 
 func TestControllerCloseAndTargetedAbort(t *testing.T) {
-	e, m := controllerPi(t)
+	e, m := controllerPiWithIdle(t, time.Second)
 	h := m.Session
 	v := m.SelectionVersion
 	e.submit(h, e.pi, "cmd", "/fixture-handled", v, "completed")

@@ -2,14 +2,11 @@ package pirpc
 
 import (
 	"encoding/json"
-	"strings"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/protocol"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 // Event describes the effect on actor state of a single native record. The
@@ -174,23 +171,16 @@ func classifyEvent(header eventHeader, raw json.RawMessage, live *session.LiveEv
 }
 
 type Status struct{ Key, Text string }
-type ToolSnapshot struct {
-	ToolCallID, ToolName string
-	Details              json.RawMessage
-}
 
 type UIUpdate struct {
-	Snapshot     *ToolSnapshot
-	Dialog       *proto.Dialog
-	Status       *Status
-	Widget       *proto.Widget // nil Lines means delete
-	Notice       *proto.Notify
-	Editor       *proto.EditorText
-	FastSaved    json.RawMessage
-	HasFastSaved bool
+	Dialog *proto.Dialog
+	Status *Status
+	Widget *proto.Widget // nil Lines means delete
+	Notice *proto.Notify
+	Editor *proto.EditorText
 }
 
-// DecodeUI translates pi-goui compatible extension requests into display
+// DecodeUI translates native Pi extension UI requests into display
 // changes. Membership checks and publication are left to the owning actor.
 func DecodeUI(raw json.RawMessage, now time.Time) (out UIUpdate) {
 	var e struct {
@@ -212,38 +202,17 @@ func DecodeUI(raw json.RawMessage, now time.Time) (out UIUpdate) {
 		out.Widget = &proto.Widget{Key: e.WidgetKey, Lines: e.WidgetLines, Placement: e.WidgetPlacement}
 	case "notify":
 		msg := e.Message
-		if strings.HasPrefix(msg, "pi-ui:rpc:v1:") {
+		if machineEnvelope.MatchString(msg) {
 			return
 		}
-		var code string
-		var params *view.NoticeParams
-		if ev, ok := protocol.DecodeEvent(msg); ok {
-			if ev.Name == "tool.snapshot" {
-				var snapshot ToolSnapshot
-				if json.Unmarshal(ev.Data, &snapshot) == nil && snapshot.ToolCallID != "" && snapshot.ToolName != "" {
-					out.Snapshot = &snapshot
-				}
-				return
-			}
-			if ev.Name == "codex.settings-saved" {
-				out.FastSaved = ev.Data
-				out.HasFastSaved = true
-			}
-			msg = protocol.Notice(ev)
-			if msg == "" {
-				return
-			}
-			if c, p, ok := protocol.Structured(ev); ok {
-				code, params = c, &p
-			}
-		} else if e.NotifyType == "error" {
+		if e.NotifyType == "error" {
 			msg = "A Pi extension reported an error."
 		}
 		level := e.NotifyType
 		if level != "warning" && level != "error" {
 			level = "info"
 		}
-		out.Notice = &proto.Notify{Level: level, Message: msg, Code: code, Params: params}
+		out.Notice = &proto.Notify{Level: level, Message: msg}
 	case "set_editor_text":
 		out.Editor = &proto.EditorText{Text: e.Text}
 	}
