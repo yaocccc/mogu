@@ -133,7 +133,7 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 			return s.Meta.Actions.Commands
 		}).Meta
 		require.That(t, m.Source == "" && !m.ReadOnly && m.Actions == (proto.SessionActions{
-			Commands: true, Compact: true, CompactInstructions: true, WorkerTranscript: true,
+			Commands: true, Compact: true, CompactInstructions: true,
 		}), m.Actions)
 		require.That(t, p.view.Meta.ReadOnly && p.view.Meta.Actions == (proto.SessionActions{}), p.view.Meta.Actions)
 		// The observer's subscription stays in place throughout the owner change.

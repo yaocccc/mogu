@@ -96,7 +96,7 @@ export const ACTIVITY_SHADES = 5
 /**
  * activityLevel ranks distinct nonzero counts within the shown days, so a
  * busy month doesn't become one colour and an outlier can't wash out the
- * ordinary days (pi-goui / TUI activityLevel).
+ * ordinary days.
  */
 export function activityLevel(count: number, levels: number[]): number {
   if (count <= 0) return 0

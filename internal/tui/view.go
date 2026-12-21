@@ -19,8 +19,8 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The main pane follows pi-goui's internal/core/ui/view.go, with a fixed
-// header above the scrolling transcript and queued messages.
+// The main pane has a fixed header above the scrolling transcript and
+// queued messages.
 // Widgets, completions, the working/status row and the editor follow.
 // Coordinates below are relative to the main pane unless noted.
 
@@ -78,11 +78,9 @@ type hitRect struct{ x, y, w int }
 
 func (r hitRect) contains(x, y int) bool { return r.w > 0 && y == r.y && x >= r.x && x < r.x+r.w }
 
-// sideWidth matches pi-goui's paneWidths: a 30-cell sidebar (or the width
-// it was dragged to, panel_resize.go) once the terminal is at least 96×20
-// (144 wide while the tool inspector is open, which then also needs its 20
-// columns). Mogu adds a toggle and, on small terminals, a full-screen
-// sidebar while it has keyboard focus.
+// sideWidth uses the preferred sidebar width once the terminal is at least
+// 96×20 (144 columns with the inspector open). On smaller terminals the
+// sidebar takes the full screen while focused and hides otherwise.
 func (m *Model) sideWidth(w, h int) (int, bool) {
 	open := m.inspectorOpen()
 	wide := w >= 96 && h >= 20 && (!open || w >= 144)
@@ -144,7 +142,7 @@ func (m *Model) View() tea.View {
 		return finish(rows)
 	}
 	// The inspector sits right of the transcript, or replaces it below 60
-	// columns (pi-goui paneWidths).
+	// columns.
 	detailW := m.detailWidth(w, sideW)
 	paneW := w - sideW - detailW
 	if m.sideLeft() {
@@ -224,7 +222,7 @@ func (m *Model) View() tea.View {
 	return finish(rows)
 }
 
-// editorStyles keeps every editor surface transparent, like pi-goui: the
+// editorStyles keeps every editor surface transparent. The
 // default textarea styles paint the cursor line, which showed as a black
 // band inside the input frame.
 func (m *Model) editorStyles() textarea.Styles {
@@ -394,7 +392,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 }
 
 // placePopup draws p above the editor (bottom-aligned at row avail), centred
-// in the main pane like pi-goui, and returns the popup's input cursor.
+// in the main pane, and returns the popup's input cursor.
 func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, *tea.Cursor) {
 	if m.anchoredPopup() {
 		return rows, nil // drawn over the whole screen by overlayAnchoredPopup
@@ -659,7 +657,7 @@ func (m *Model) queueLines(t *tab, w int) []string {
 	return render.QueuedInputs(entries, hint, w, height, m.opts.Theme)
 }
 
-// extraLines are the fixed route hints and pi-goui extension widgets
+// extraLines are the fixed route hints and extension widgets
 // (at most three widget rows) between the transcript and status.
 func (m *Model) extraLines(t *tab, w int) []string {
 	th := m.opts.Theme
@@ -700,7 +698,7 @@ func (m *Model) extraLines(t *tab, w int) []string {
 	return append(out, widgets...)
 }
 
-// completionRows is pi-goui's four-row completion list above the status row.
+// completionRows shows up to four suggestions above the status row.
 func (m *Model) completionRows(t *tab, w int) []string {
 	c := &t.comp
 	if !c.visible() || m.top() != nil || m.sideFocus {
@@ -724,7 +722,7 @@ func (m *Model) completionRows(t *tab, w int) []string {
 	return rows
 }
 
-// latestButton is pi-goui's [↓ Latest] target while scrolled back.
+// latestButton returns the [↓ Latest] label and hit target while scrolled back.
 func (m *Model) latestButton(t *tab, w, y int) (string, hitRect, bool) {
 	if m.showDashboard(t) || t.follow || len(m.modals) > 0 || t.offset >= max(0, t.transcriptLines()-m.lay.bodyHeight) {
 		return "", hitRect{}, false
@@ -790,9 +788,9 @@ func (m *Model) statusLine(t *tab, w, y int) string {
 	return left + button + strings.Repeat(" ", max(0, w-rect.x-rect.w))
 }
 
-// workingLine follows pi-goui's working_line.go: run metrics while working
-// (animated), "✓ …" once settled, otherwise a muted session state, then
-// extension statuses. Connection and ownership states replace the metrics.
+// workingLine shows animated run metrics while working, "✓ …" once
+// settled, otherwise a muted session state, then extension statuses.
+// Connection and ownership states replace the metrics.
 func (m *Model) workingLine(t *tab) string {
 	th := m.opts.Theme
 	meta := t.meta()
@@ -891,7 +889,7 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	fast := ""
 	if budget >= 7 {
 		thinking = render.Truncate(thinking, min(8, max(1, budget/3)), "…")
-		// The Fastmode multiplier follows the level when it fits (pi-goui).
+		// The Fastmode multiplier follows the level when it fits.
 		if r, ok := m.fastRow(t); ok {
 			suffix := fastSuffix(r.value)
 			if r.native && suffix != "" {
@@ -929,7 +927,7 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 	return left + padding + paint(backend, th.Muted) + paint(model, th.Text) + paint(thinking, cmp.Or(th.Dim, th.Muted)) + paint(fast, th.Warning)
 }
 
-// workingText formats run metrics like pi-goui's workingState.formatLine.
+// workingText formats the current run metrics.
 func workingText(v view.Working, end time.Time, detailed bool) string {
 	elapsed := max(0, end.Sub(v.Started))
 	seconds := int(elapsed / time.Second)
@@ -961,14 +959,11 @@ func workingText(v view.Working, end time.Time, detailed bool) string {
 	return strings.Join(append(parts, dur), " · ")
 }
 
-// The transcript scrollbar is ported from pi-goui
-// internal/core/ui/transcript_scrollbar.go (MIT, Copyright (c) 2026
-// cavaldos): while the conversation overflows and the user has just scrolled
-// it (wheel, keys, [↓ Latest] or dragging a selection past the edge), the
-// last column of the visible rows shows a track (│) and a thumb (┃) for a
-// short while. It is drawn over the screen rows only, so it is never part of
-// a copied selection, and it is not a click target. Streaming that follows
-// the end does not show it.
+// When the conversation overflows, scrolling with the wheel, keys,
+// [↓ Latest] or a selection drag briefly shows a track (│) and thumb (┃)
+// in the last column. The scrollbar is drawn over the screen rows only,
+// so it is never part of a copied selection or a click target. Streaming
+// that follows the end does not show it.
 
 // scrollbarShown is how long the bar stays after the last scroll.
 const scrollbarShown = 800 * time.Millisecond

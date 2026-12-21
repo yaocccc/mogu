@@ -60,7 +60,6 @@ type record struct {
 	summary string
 	// Owned by this record version; replaced together with msg or summary.
 	projection *recordProjection
-	compaction *CompactionMetrics
 }
 type entry struct {
 	Fields        *native.Fields `json:"-"`
@@ -69,8 +68,6 @@ type entry struct {
 	Message       json.RawMessage
 	preview       *previewMessage // cold files only; dropped before caching the path
 	Summary, Name string
-	CustomType    string
-	Data          json.RawMessage
 	// Tool ownership is independent of the native parentId branch link.
 	ParentToolCallID string `json:"parentToolCallId,omitempty"`
 	// Optional preview metadata stays raw so invalid metadata cannot prevent
@@ -217,7 +214,7 @@ func (s *State) endRun(dirty bool) {
 	}
 	s.runActive, s.Busy, s.Compacting = false, false, false
 	s.active = ""
-	s.tailBase, s.tailBusy, s.tailFiltered = nil, false, false
+	s.tailBase, s.tailBusy = nil, false
 	s.tailTool = toolFields{}
 	s.streamText = nil
 }
@@ -307,7 +304,7 @@ func (s *State) LoadEntries(raw json.RawMessage) error {
 }
 
 // Reconcile a parsed snapshot with a detached preparation or the live
-// owner. Extension capabilities are available only on the owner.
+// owner.
 func (s *State) loadParsedEntries(parsed *snapshotCache) {
 	leaf, path, seen := parsed.leaf, parsed.path, parsed.pathIDs
 	branchChanged := s.leaf != "" && leaf != s.leaf && !seen[s.leaf]
@@ -438,7 +435,6 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 	s.records, s.persistedTools = next, persistedTools
 	s.leaf = leaf
 	s.entriesCache = parsed
-	s.replayExtensions(path)
 	s.project()
 }
 
@@ -572,7 +568,7 @@ func (s *State) ApplyBatch(events []json.RawMessage) bool {
 }
 
 // ApplyLiveBatch feeds both projections in native order. Usage sees each
-// individual delta before transcript coalescing, including worker results.
+// individual delta before transcript coalescing, including tool results.
 // The returned prefix belongs to the pre-batch Items and is unchanged in
 // the new projection. A full projection makes no such guarantee.
 func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, now time.Time) (refresh bool, unchanged []Item) {
@@ -583,8 +579,7 @@ func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, 
 type ItemChange = shared.ItemChange
 
 // ApplyActorBatch may update the last item in owned, the actor's private
-// current projection with a fixed visibility policy. Pass nil if any reader
-// retains this slice or if the visibility policy can change between events.
+// current projection. Pass nil if any reader retains this slice.
 func (s *State) ApplyActorBatch(events []json.RawMessage, working *WorkingState, now time.Time, owned []Item) (refresh bool, change ItemChange) {
 	return s.applyBatch(len(events), func(i int) ActorRecord { return ActorRecord{Raw: events[i]} }, working, now, owned)
 }
@@ -925,7 +920,6 @@ func (s *State) project() {
 	n := len(s.records) + len(s.live)
 	items := make([]Item, 0, min(max(len(s.Items)+1, n), n+len(s.toolIDs)))
 	messageIndex := 0
-	filtered := false
 	type slot struct {
 		index  int
 		fields toolFields
@@ -950,11 +944,6 @@ func (s *State) project() {
 				continue
 			}
 			messageIndex++
-			// Optional visibility does not change native ordinals or caches.
-			if r.summary == "" && s.projection != nil && s.projection.HideMessage(r.msg.Role, r.msg.CustomType) {
-				filtered = true
-				continue
-			}
 			for _, block := range p.blocks {
 				t := block.item
 				t.MessageIndex = messageIndex
@@ -1016,7 +1005,7 @@ func (s *State) project() {
 	}
 	s.Items = items
 	s.MessageCount = messageIndex
-	s.tailBase, s.tailBusy, s.tailFiltered = nil, false, filtered
+	s.tailBase, s.tailBusy = nil, false
 	if len(items) != 0 && (s.active != "" || items[len(items)-1].Running) {
 		s.tailBase, s.tailBusy = &items[0], s.Busy
 	}

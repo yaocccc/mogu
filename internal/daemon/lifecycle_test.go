@@ -15,30 +15,30 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// A missing bridge allows native idle, but a present bridge that cannot
-// certify its own activities must not silently degrade to native idle.
+// Missing, invalid or busy native state cannot authorize writer release.
 func TestReleaseRequiresValidIdleCertificate(t *testing.T) {
-	for _, mode := range []string{"unavailable", "malformed", "busy", "idle"} {
+	for _, mode := range []string{"busy", "compacting", "pending", "malformed", "negative", "idle"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("MOGU_TEST_BRIDGE", mode)
-			// fake_rpc.py answers every bridge method as session.activity; the
-			// proxy answers codex-fast.* like a bridge with that capability.
-			f := setupPi(t, 40*time.Millisecond, fixtureScript(t, fakeCodexScript))
+			t.Setenv("MOGU_TEST_NATIVE_IDLE", mode)
+			f := setup(t, 40*time.Millisecond)
 			a := f.connect(t)
 			i := a.create()
-			time.Sleep(150 * time.Millisecond)
-			live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
+			defer func() {
+				require.That(t, commands(t, f.root, "prompt") == 0 && commands(t, f.root, "get_commands") == 0,
+					"idle check sent a prompt or tried to discover extension commands")
+			}()
 			if mode == "idle" {
-				// Reclaimed writers leave the running list.
-				deadline := time.Now().Add(2 * time.Second)
-				for len(live.Sessions) != 0 && time.Now().Before(deadline) {
-					time.Sleep(10 * time.Millisecond)
-					a.call(proto.MethodSessionsLive, nil, &live)
-				}
-				require.That(t, len(live.Sessions) == 0, live)
+				waitFor(t, 2*time.Second, "idle writer released", func() bool {
+					return len(callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil).Sessions) == 0
+				})
 				gone(t, pidOf(t, i))
 				return
 			}
+			before := commands(t, f.root, "get_state")
+			waitFor(t, 2*time.Second, "native idle check", func() bool {
+				return commands(t, f.root, "get_state") > before
+			})
+			live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
 			require.That(t, len(live.Sessions) == 1, live)
 			require.Thatf(t, live.Sessions[0].Phase == proto.PhaseLive, "%s incorrectly released: %+v", mode, live)
 			a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
@@ -47,6 +47,7 @@ func TestReleaseRequiresValidIdleCertificate(t *testing.T) {
 		})
 	}
 }
+
 func TestInterruptedPromptNotRetried(t *testing.T) {
 	f := setup(t, 0)
 	a := f.connect(t)

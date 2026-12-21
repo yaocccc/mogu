@@ -10,8 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// Mirrors pi-goui internal/core/ui/working_worker_test.go at the daemon: the
-// handle's working line (SessionMeta.Working) adds Worker subtask usage.
+// SessionMeta.Working includes Worker subtask usage.
 func TestWorkingWorkerUsage(t *testing.T) {
 	s := workerUsageServer(t)
 	h := newHandle(s, "", "/fixture")

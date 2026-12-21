@@ -50,6 +50,46 @@ func nextEvent(t *testing.T, ctx context.Context, b driver.Binding) driver.Event
 	return driver.Event{}
 }
 
+func TestPiNativeIdleEvidence(t *testing.T) {
+	for _, raw := range []string{
+		`{}`,
+		`{"isStreaming":false,"isCompacting":null,"pendingMessageCount":0}`,
+		`{"isStreaming":false,"isCompacting":false,"pendingMessageCount":-1}`,
+		`{"isStreaming":true,"isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"isStreaming":false,"isCompacting":false,"pendingMessageCount":1,"PendingMessageCount":0}`,
+	} {
+		idle, err := nativeIdle([]byte(raw))
+		require.That(t, !idle && err != nil, raw)
+	}
+	idle, err := nativeIdle([]byte(`{"isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`))
+	require.That(t, idle && err == nil, err)
+}
+
+func TestPiActivityStampRejectsOvertakenSample(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	b := setup(t).resume(t, ctx).(*liveBinding)
+	defer b.Close()
+	require.That(t, nextEvent(t, ctx, b).Kind == driver.IdentityReady)
+	// The fake emits session_info_changed before the reply. Both sides of
+	// the change look idle, but a read spanning the change must see it.
+	samples := make(chan readActivity, 2)
+	samples <- readActivity{} // the pump's offer from before entering select
+	_, err := b.c.Call(ctx, map[string]any{"type": "set_session_name", "name": "renamed"})
+	require.NoError(t, err)
+	require.That(t, nextEvent(t, ctx, b).Kind == driver.NameUpdated && b.c.EnqueuedEvents() > 0)
+	select {
+	case current := <-b.activity:
+		samples <- current
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Replay the stale offer followed by the pump's caught-up sample.
+	probe := liveBinding{binding: &binding{c: b.c, activity: samples}}
+	serial, err := probe.activityStamp(ctx)
+	require.That(t, err == nil && serial > 0, "accepted stale idle sample", serial, err)
+}
+
 func TestPiHandledNoEventsThenSubmit(t *testing.T) {
 	f, b, rel, ctx := reservedFixture(t)
 	r, e := b.Send(ctx, driver.Input{OperationID: "x", Text: "/handled"})

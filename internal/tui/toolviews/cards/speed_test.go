@@ -1,5 +1,3 @@
-// Ported from pi-goui internal/extensions/toolrender/cards/codex_test.go.
-
 package cards
 
 import "testing"

@@ -18,10 +18,9 @@ import LogEntry from './LogEntry.vue'
 import { provideActivityFolds } from '@/features/plugins/ActivityRow.vue'
 
 /**
- * Read-only recording, originally based on pi-goui hostui WorkerSession
- * (MIT, Copyright (c) 2026 cavaldos). Only the daemon resolves the row
- * address. After reconnect, wait for the same tab, binding and display
- * before restarting the read from revision zero.
+ * Only the daemon resolves the recording's row address. After reconnect,
+ * wait for the same tab, binding and display before restarting the read
+ * from revision zero.
  */
 const props = defineProps<{
   item: Item

@@ -95,6 +95,7 @@ func TestMultiBackendTwentySubscribers(t *testing.T) {
 	}
 	baseFD, baseG := fd(), runtime.NumGoroutine()
 	cfg := recoveryPiConfig(t)
+	cfg.IdleTimeout = time.Second
 	root := cfg.Cwd
 	f, stop := recoveryDaemon(t, cfg)
 	// Keep one authenticated control socket (not a subscriber) throughout.

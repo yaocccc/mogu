@@ -6,8 +6,8 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
-// Pointer shapes follow pi-goui internal/core/ui/pointer.go: OSC 22 asks the
-// terminal for a pointer over click targets and a text cursor elsewhere.
+// OSC 22 asks the terminal for a pointer over click targets and a text
+// cursor elsewhere.
 // Terminals without OSC 22 ignore the sequence and keep their usual cursor.
 // The rules mirror the click handlers (mouse.go, sidebar.go, projects.go,
 // sidebar_tooltip.go) and the plugin meter row that opens details on hover.
@@ -33,7 +33,7 @@ func (m *Model) updatePointer() tea.Cmd {
 }
 
 // quit restores the terminal's default pointer before the program exits, so
-// the terminal is never left showing a hand (pi-goui does the same on exit).
+// the terminal is never left showing a hand.
 func (m *Model) quit() tea.Cmd {
 	m.quitting = true // no later shape may race past the reset
 	if m.pointerShape == "" || m.pointerShape == pointerDefault {
@@ -133,7 +133,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return pointerHand
 	}
 	if t := m.current(); m.showDashboard(t) {
-		// A heatmap day shows its tooltip (pi-goui activityHoverAt).
+		// Show the tooltip for the hovered heatmap day.
 		_, ok := m.activityHoverAt(t, mx, y)
 		return targetPointer(ok)
 	}
@@ -141,7 +141,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	return targetPointer(fold)
 }
 
-// sidebarPointer applies pi-goui's sidebar rules: the project selector, open
+// sidebarPointer shows a hand over the project selector, open
 // session cards (including their close button), history rows and "+ New session".
 func (m *Model) sidebarPointer(x, y int) string {
 	if !m.inSideContent(x) {

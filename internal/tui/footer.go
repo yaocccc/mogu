@@ -14,9 +14,8 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/toolviews/cards"
 )
 
-// The model panel follows pi-goui's footer_hover.go and footer_settings.go:
-// one panel pinned above the footer's model(thinking) target, with the model
-// list grouped by provider, a Thinking row and, when the route grants it, a
+// The model panel is pinned above the footer's model(thinking) target.
+// It shows models grouped by provider, a Thinking row and, when allowed, a
 // Fastmode row. Each row opens an upward dropdown on click; the wheel steps
 // it. Drafts and sessions without a running backend read models.preview and only
 // stage choices (drafts.go); nothing here starts a backend.
@@ -65,7 +64,7 @@ func (r footerRect) contains(x, y int) bool {
 	return r.w > 0 && x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h
 }
 
-// footerBlocked mirrors pi-goui's footerPopupKind conditions.
+// footerBlocked reports whether the model panel is unavailable for this tab.
 func (m *Model) footerBlocked(t *tab) bool {
 	return t != m.cur || m.top() != nil || m.form != nil || m.picker != nil || m.sideFocus || (t.meta().ReadOnly && !m.canSelectUnbound(t)) || m.lay.fullSide
 }
@@ -456,7 +455,7 @@ func (m *Model) settingMenu(t *tab) (settingMenu, bool) {
 // ---- input ----
 
 // footerKey handles keys while the panel is shown; false lets them through
-// to the editor (pi-goui keys.go).
+// to the editor.
 func (m *Model) footerKey(t *tab, match func(string) bool, chord string, esc bool) (tea.Cmd, bool) {
 	if !m.footerVisible(t) {
 		return nil, false
@@ -641,7 +640,7 @@ func (m *Model) footerMouse(t *tab, x, y, delta int) (tea.Cmd, bool) {
 	}
 	if !box.contains(x, y) {
 		if delta == 0 {
-			// Anywhere else, the footer target included, closes it (pi-goui).
+			// A click anywhere else, including the footer target, closes it.
 			m.dismissFooter(t)
 		}
 		return nil, true

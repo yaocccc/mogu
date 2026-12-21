@@ -13,8 +13,6 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Tool inspector tests, after pi-goui internal/core/ui/tool_inspector_test.go.
-
 func writeTool() view.Item {
 	var source []string
 	for i := 1; i <= 35; i++ {

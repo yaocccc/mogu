@@ -196,9 +196,6 @@ func TestLateChildLauncher(t *testing.T) {
 	if path == "" {
 		return
 	}
-	if os.Getenv("MOGU_PLUGIN_SNAPSHOT_PARENT") != fmt.Sprint(os.Getppid()) {
-		os.Exit(6)
-	}
 	_, _ = fmt.Fprintln(os.Stdout, `{"type":"ready"}`)
 	_, _ = io.Copy(io.Discard, os.Stdin) // spawn only after shutdown starts
 	exe, _ := os.Executable()

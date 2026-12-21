@@ -168,8 +168,8 @@ func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQu
 	return plans, nil
 }
 
-// codexQuotas and claudeQuotas are pi-goui's displayQuota with Unix-millisecond
-// reset times and a stable Item per row.
+// codexQuotas and claudeQuotas use Unix-millisecond reset times and a
+// stable Item per row.
 func codexQuotas(cx codex.Snapshot) []driver.PlanQuota {
 	if !cx.LoggedIn {
 		return nil

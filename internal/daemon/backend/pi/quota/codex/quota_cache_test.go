@@ -37,11 +37,10 @@ func TestQuotaCacheStartupAndIsolation(t *testing.T) {
 	}
 	_, err = os.Lstat(filepath.Join(os.Getenv("HOME"), ".pi"))
 	require.Thatf(t, errors.Is(err, os.ErrNotExist), "cache written under HOME: %v", err)
-	// pi-goui's cache of the same login is not read: another cache root sees
-	// nothing, and a client without a cache root has no disk cache.
-	legacy := filepath.Join(os.Getenv("HOME"), ".pi", "cache", "pi-goui", "quota-v1")
-	require.NoError(t, os.MkdirAll(legacy, 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(legacy, filepath.Base(path)), data, 0600))
+	// Never borrow another client's cache, even for the same login.
+	otherCache := filepath.Join(os.Getenv("HOME"), ".pi", "cache", "other-client", "quota-v1")
+	require.NoError(t, os.MkdirAll(otherCache, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(otherCache, filepath.Base(path)), data, 0600))
 	for _, root := range []string{filepath.Join(t.TempDir(), "cache"), ""} {
 		fresh := New(c.agentDir, root)
 		fresh.now = c.now

@@ -9,9 +9,8 @@ import (
 	"github.com/yaocccc/mogu/internal/maputil"
 )
 
-// Snapshot accounting ported from pi-goui internal/extensions/worker/usage.go
-// and internal/extensions/hostui/session.go. Each run holds its declarations
-// until reset so reloads never mix different keys or counters.
+// Each run holds its declarations until reset so reloads never mix
+// different keys or counters.
 type toolUsage struct {
 	views *toolview.Registry
 	kind  string

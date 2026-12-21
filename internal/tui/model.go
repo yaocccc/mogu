@@ -3,9 +3,6 @@
 // protocol. The package never reads session files or the agent directory,
 // or starts agent processes. The floating shell is strictly client-local.
 //
-// The look follows pi-goui: its sidebar (render.Sidebar), transcript, status
-// row and framed editor with footer are ported, not imitated.
-//
 // File map: model.go (state, update loop, ticks) · conn.go (transport,
 // reconnect, ordered sequences) · receive.go (events and responses) · tab.go
 // (the client's own tabs: drafts, echo, history) · sessions.go
@@ -152,9 +149,9 @@ type Model struct {
 	modelGroupRead bool
 	needCwd        bool // the current daemon's project directory waits for daemon.info
 
-	// Projects (projects.*): the list is the daemon user's, shared with
-	// pi-goui; the selection is ours. opts.Cwd is the selected project's
-	// directory. Without projects support the directory alone is used.
+	// The daemon owns the project list; the client owns the selection.
+	// opts.Cwd is the selected project's directory. Without projects
+	// support the directory alone is used.
 	projects      []proto.Project
 	selected      proto.ProjectRef // zero: none selected
 	projectsKnown bool             // the daemon answered projects.list
@@ -294,7 +291,7 @@ func (m *Model) Init() tea.Cmd {
 
 type tickMsg struct{ pluginOnly bool }
 
-// frameEvery is pi-goui's animation tick (sweeps assume 80ms frames).
+// Animation sweeps assume 80ms frames.
 const frameEvery = 80 * time.Millisecond
 
 // needsTick reports whether anything on screen changes with time. An idle

@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -201,77 +200,6 @@ func TestPluginPanelSessionGrantOverWire(t *testing.T) {
 	require.That(t, slices.Equal(before, panelCommands(t, f.root)))
 }
 
-// Wait for the status patch following the private snapshot slot offer.
-func waitPanelOffer(t *testing.T, w *wire, session string) {
-	t.Helper()
-	for seen := 0; ; seen++ {
-		for seen == len(w.events) {
-			w.read()
-		}
-		e := w.events[seen]
-		require.That(t, e.Event != proto.EventSessionNotify, "slot escaped as a notice")
-		if e.Event != proto.EventSessionPatch {
-			continue
-		}
-		var p proto.Patch
-		require.NoError(t, json.Unmarshal(e.Data, &p))
-		if p.Session == session && p.Meta != nil && p.Meta.Statuses["fence"] == "ready" {
-			return
-		}
-	}
-}
-
-func TestPluginPanelLegacyProvider(t *testing.T) {
-	// Same plugin and command ID, but only this old registration asks Pi.
-	f := extensionFixture(t, "context", []byte(`return {id="context", description="Test", onLoad=function(api)
-		api.command("context",function(ctx) ctx:notify(ctx.data and ctx.data.value or ctx.unavailable) end,{snapshot=true})
-	end}`))
-	w, other := f.connect(t), f.connect(t)
-	i := w.create()
-	epoch := w.snapshot(i.Session).Meta.BindingEpoch
-	cmd := proto.PluginRunParams{Name: "context.context", Session: i.Session, BindingEpoch: &epoch}
-	const offer = `{"type":"extension_ui_request","method":"input","id":"fixture-context-1","title":"mogu:plugin-snapshot:v1:context"}`
-	f.control(t, i, offer, `{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"ready"}`)
-	waitPanelOffer(t, w, i.Session)
-	before := panelCommands(t, f.root)
-	checkPanelBindings(t, w, other, cmd)
-	require.That(t, slices.Equal(before, panelCommands(t, f.root)), "invalid binding reached Pi")
-	other.snapshot(i.Session)
-	id := w.send(proto.MethodPluginsRun, cmd)
-	waitFor(t, time.Second, "provider request", func() bool { return len(panelResponses(t, f.root)) == 1 })
-	slot := panelResponses(t, f.root)[0]
-	require.That(t, slot["id"] == "fixture-context-1")
-	var request struct{ ID, Method string }
-	require.NoError(t, json.Unmarshal([]byte(slot["value"].(string)), &request))
-	require.That(t, request.Method == "snapshot" && request.ID != "")
-	reply := stringify(map[string]any{"id": request.ID, "result": map[string]string{"value": "private-data"}})
-	f.control(t, i, strings.Replace(offer, "context-1", "context-2", 1),
-		stringify(map[string]string{"type": "extension_ui_request", "method": "notify", "message": "pi-ui:rpc:v1:" + reply}))
-	var result proto.PluginRunResult
-	w.mustWait(id, &result)
-	require.That(t, result.Notify == "private-data" && result.Open == nil, result)
-	after := panelCommands(t, f.root)
-	require.That(t, !slices.Contains(after[len(before):], "prompt") && !slices.Contains(after[len(before):], "get_commands"), after)
-	require.That(t, len(panelResponses(t, f.root)) == 1)
-	// Neither the reply nor the offered or re-armed slot is public UI.
-	for _, client := range []*wire{w, other} {
-		current := client.snapshot(i.Session)
-		require.That(t, len(current.Meta.Dialogs) == 0)
-		public := stringify(current) + stringify(client.events)
-		for _, marker := range []string{"fixture-context-", "mogu:plugin-snapshot:", "pi-ui:rpc:v1:", "private-data"} {
-			require.That(t, !strings.Contains(public, marker), marker)
-		}
-	}
-	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session}, nil)
-	started := starts(t, f.root)
-	cold := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID})
-	cmd.Session = cold.Session.Session
-	epoch = w.snapshot(cmd.Session).Meta.BindingEpoch
-	result = callResult[proto.PluginRunResult](w, proto.MethodPluginsRun, cmd)
-	require.That(t, result.Open == nil && result.Notify == "not_live", result)
-	require.That(t, starts(t, f.root) == started)
-}
-
 func TestPluginPanelContextReadings(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "plugins"), 0700))
@@ -351,53 +279,6 @@ func TestPluginPanelContextReadings(t *testing.T) {
 	require.That(t, desc.Text == "**Build** <app> [go](run)" && desc.Kind == "text" && desc.Spans == nil, desc)
 	require.That(t, items[1].Meta[0].Text == "Hist ≈4" && strings.Contains(items[1].Blocks[0].Text, "History only") &&
 		strings.Contains(items[1].Blocks[2].Text, "Running: 1"), items)
-}
-
-func TestPluginPanelIdentityDrift(t *testing.T) {
-	for _, when := range []string{"before", "during"} {
-		t.Run(when, func(t *testing.T) {
-			f := setupWith(t, "../../tests/fake_daemon_cases.py", func(c *daemon.Config) {
-				c.StateDir, c.Plugins = filepath.Join(c.Cwd, "state"), []string{"demo"}
-				dir := filepath.Join(c.StateDir, "plugins")
-				require.NoError(t, os.MkdirAll(dir, 0700))
-				const script = `return {id="demo", description="Test", onLoad=function(api)
-					api.command("read",function(ctx) ctx:notify(ctx.data and ctx.data.value or ctx.unavailable) end,{snapshot=true})
-				end}`
-				require.NoError(t, os.WriteFile(filepath.Join(dir, "demo.lua"), []byte(script), 0600))
-			})
-			w := f.connect(t)
-			i := w.create()
-			epoch := w.snapshot(i.Session).Meta.BindingEpoch
-			// Offer a slot with a manually gated reply. The status is a stream barrier.
-			f.control(t, i, `{"type":"extension_ui_request","method":"input","id":"read","title":"mogu:plugin-snapshot:v1:demo"}`,
-				`{"type":"extension_ui_request","method":"setStatus","statusKey":"fence","statusText":"ready"}`)
-			waitPanelOffer(t, w, i.Session)
-			if when == "before" {
-				f.proxy(t, map[string]any{"state": map[string]string{"sessionFile": "/private/other.jsonl"}})
-			}
-			id := w.send(proto.MethodPluginsRun, proto.PluginRunParams{Name: "demo.read", Session: i.Session, BindingEpoch: &epoch})
-			if when == "during" {
-				waitFor(t, time.Second, "provider request", func() bool { return len(panelResponses(t, f.root)) == 1 })
-				var request struct{ ID string }
-				require.NoError(t, json.Unmarshal([]byte(panelResponses(t, f.root)[0]["value"].(string)), &request))
-				// The actor can still serve subscribers while this very Pi changes identity.
-				require.That(t, w.snapshot(i.Session).Meta.BindingEpoch == epoch)
-				f.proxy(t, map[string]any{"state": map[string]string{"sessionId": "private-other-id"}})
-				reply := stringify(map[string]any{"id": request.ID, "result": map[string]string{"value": "private-data"}})
-				f.control(t, i, stringify(map[string]string{"type": "extension_ui_request", "method": "notify", "message": "pi-ui:rpc:v1:" + reply}))
-			}
-			var result proto.PluginRunResult
-			w.mustWait(id, &result)
-			require.That(t, result.Notify == "unavailable" && result.Open == nil, result)
-			if when == "before" {
-				require.That(t, len(panelResponses(t, f.root)) == 0, "request reached another session")
-			}
-			failed := w.snapshot(i.Session).Meta
-			require.That(t, failed.Phase == proto.PhaseFailed && strings.Contains(failed.Error, "identity"), failed)
-			require.That(t, !strings.Contains(failed.Error, "private") && !strings.Contains(stringify(w.events), "private"))
-			gone(t, pidOf(t, i))
-		})
-	}
 }
 
 func TestPluginPanelInvalidAndLocal(t *testing.T) {

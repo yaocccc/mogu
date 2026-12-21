@@ -76,15 +76,16 @@ func (r *runEvents) toolOccurrence(record session.ActorRecord, report driver.Too
 	if id == "" || len(id) > 4096 {
 		return driver.Event{}, false
 	}
-	if _, registered := r.background[id]; registered && !report.Start {
-		// An authenticated detached receipt only accepts numbered updates.
-		return driver.Event{}, false
-	}
 	l := &r.live
-	name, known := l.reported[id]
+	prior, retained := l.reported[id]
+	name, known := prior.name, retained
 	if report.Start {
-		delete(r.background, id)
 		name, known = "", false
+	} else if prior.ended {
+		// Revoke stale recording access without projecting or charging a
+		// second result for the same top-level execution.
+		return driver.Event{Kind: driver.StateUpdated, TurnID: r.displayTurn(), State: &driver.StateUpdate{Failed: r.failed},
+			Report: &driver.ToolReport{ToolID: id, End: true}}, true
 	}
 	invalid := known && name == "" || len(l.reported) >= maxLiveRows && !known ||
 		name != "" && report.ToolName != "" && name != report.ToolName
@@ -101,10 +102,8 @@ func (r *runEvents) toolOccurrence(record session.ActorRecord, report driver.Too
 	recoverable := gap && !invalid && name != "" && previous != nil && previous.ToolName == name &&
 		previous.Running && previous.HasResult && recoverablePartial(record.Raw)
 	m := record.Decoded
-	if m != nil && !invalid && m.ToolName == "" && name != "" && decodeToolSnapshot(id, name, report.Details) == nil {
-		// Resolve a missing name only from a live start or update in this
-		// occurrence. An unnamed background result is usage-only: never
-		// manufacture a named subscription from it.
+	if m != nil && !invalid && m.ToolName == "" && name != "" {
+		// Resolve missing names only within a confirmed live occurrence.
 		copy := *m
 		copy.ToolName = name
 		record.Decoded, m = &copy, &copy
@@ -138,8 +137,15 @@ func (r *runEvents) toolOccurrence(record session.ActorRecord, report driver.Too
 	if report.End || invalid {
 		name = ""
 	}
-	if known || len(l.reported) < maxLiveRows {
-		maputil.Put(&l.reported, id, name)
+	if retained || len(l.reported) < maxLiveRows {
+		// Malformed events can revoke a recording, but cannot start or
+		// finish an execution. Usage may belong to a different result ID.
+		prior.name = name
+		if ok {
+			prior.ended = report.End
+			prior.otherID = report.End && m.Result != nil && m.Result.ToolCallID != "" && m.Result.ToolCallID != id
+		}
+		maputil.Put(&l.reported, id, prior)
 	}
 	if invalid {
 		// An invalid occurrence closes recording authority, not just the

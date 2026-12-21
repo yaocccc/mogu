@@ -82,7 +82,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	backend := backendFlags(flags)
 	autoBackends := flags.Bool("auto-backends", true, "discover additional local backends at startup when mogud.json omits backends (includes history scanning)")
 	cwd := flags.String("cwd", "", "default project directory")
-	idle := flags.Duration("idle-timeout", 10*time.Minute, "release idle writers without subscribers (0 disables)")
+	idle := flags.Duration("idle-timeout", 30*time.Minute, "release session writers after this much continuous idle time, even with subscribers (0 disables)")
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
 	reset := flags.Bool("reset-index", false, "back up and reset an incompatible session index offline (requires confirmation)")
 	showVersion := flags.Bool("version", false, "show project version")

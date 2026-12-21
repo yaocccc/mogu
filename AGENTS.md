@@ -21,12 +21,11 @@ internal/proto      WebSocket 线协议契约：方法、事件、数据类型�
 internal/view       展示模型（Item/Stats/Model…），daemon 产出、客户端渲染（纯数据）
 internal/endpoint   状态目录与发现记录 daemon.json 的读写
 internal/daemon/**  driver 中立契约、backend/{pi,codex} 原生适配、execution 执行控制、catalog SQLite 原生索引和操作收据、状态投影、项目列表、模型预览、git 摘要、WS 服务。只有 daemon 可以导入
-                    （runtime/、session/ 中部分文件移植自 pi-goui，保留源码注释中的来源说明）
 internal/{secure,statefile,filematch,maputil,version,require}  共享工具包（加密传输、状态文件、@文件排序、map 辅助、版本号、测试断言），不依赖 daemon、client、tui
 internal/client     WS 客户端库（发现、连接、请求/响应、事件），不含界面
 internal/tui/**     Bubble Tea 界面、渲染、输入、主题、tui.json。只有 TUI 可以导入
 internal/archtest   依赖方向测试（仅 _test.go）
-examples/           只依赖协议的示例客户端（不导入本模块任何包）、后端配置和 Lua 插件
+examples/           只依赖协议的示例客户端（不导入本模块任何包）、Lua 插件和 systemd 服务示例
 web/                浏览器客户端（Vue 3 + Tailwind CSS，独立的 npm 工程；只通过公开协议连接 mogud，约定见 web/README.md）
 tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙箱、ptyshot PTY 截图工具
 ```
@@ -45,26 +44,26 @@ tests/              假 Pi（fake_rpc.py、fake_daemon_*.py）、e2e-env.sh 沙�
 - **套餐额度**属于 daemon 主机的登录，不属于会话；`usage.plans` / `usage.changed` 只传展示数据。OAuth 凭据不进协议和日志；额度测试用假 transport、临时凭据和缓存，不访问真实服务。
 - **项目列表**由 daemon 读写状态目录中的 `projects.json`（flock `projects.json.lock`、原子替换）；选中哪个项目是客户端状态。
 - **客户端拥有展示状态与自己的标签**：打开了哪些会话、新会话草稿（首次发送才 `session.new`）、滚动、折叠、主题、侧栏位置（`tui.json`）。客户端不读会话文件、不启动 Pi、不访问 daemon 主机的文件系统；需要的数据一律走协议方法（例如 `sessions.list`、`fs.dirs`、`models.preview`）。TUI 可能与 daemon 不在同一台机器上。
-- 关闭标签 = `session.unsubscribe`：最后一个订阅者离开时，空闲会话确认后停止，忙碌会话后台继续、空闲超时后回收。断线不等于退订，只等空闲超时。`session.close` 为所有客户端停止 Pi。从未产生对话的会话文件在其 Pi 停止时删除。
+- 关闭标签 = `session.unsubscribe`，不停止正在执行的任务。订阅、退订、断线和查看历史都不改变写者的空闲计时。`session.close` 为所有客户端停止写者。从未产生对话的会话文件在其 Pi 停止时删除。
 - 订阅会话时，TUI 和 Web 请求有字节预算的最近条目（`Snapshot`），按需向前翻页。后续 `Patch` 的条目索引仍是绝对索引，`Revision` 必须连续；客户端发现缺口或收到窗口重置信号就重新订阅；断线重连后重新打开并订阅即可恢复，草稿保留在本地。
 - 多个客户端可同时订阅同一运行中会话，看到的内容一致；对话框先答先得。
 
 ## 修改约束
 
 - 协议不兼容时提升 `proto.Version`，握手时拒绝版本不符的连接。同版本内接收方忽略未知字段和事件。协议字段的权威定义是 [internal/proto/proto.go](internal/proto/proto.go)，不要在别处复制一份字段说明。
-- 协议优先：协议是面向第三方客户端的公开契约，官方 TUI 只是其中一个客户端，不得为它开私有通道或依赖协议之外的 daemon 状态。改协议必须同步 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)、[docs/protocol.md](docs/protocol.md) 与使用手册中的索引。本次分阶段任务例外：不写设计文档（`TASK.md` 是工作文档）。用户文档只删除描述已删行为的段落，并做通过 `tests/check-docs.py` 所需的同步。
+- 协议优先：协议是面向第三方客户端的公开契约，官方 TUI 只是其中一个客户端，不得为它开私有通道或依赖协议之外的 daemon 状态。改协议必须同步 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md)、[docs/protocol.md](docs/protocol.md) 与使用手册中的索引。
 - `examples/minimal-client` 不得导入本模块任何包（由 `internal/archtest` 守护）。
 - 不使用跨进程会话锁，也不检测其他进程的写入：只假定单 daemon，其他 daemon 或手动启动的 `pi`、`codex` 并发写入不在保障范围。不新增单实例限制；`daemon.lock` 仍只保护同一状态目录。旧版 `~/.config/mogu/locks` 中的文件忽略，不读写、不清理。不自动重发结果未知的操作。
 - 模型选择留在当前标签。每个原生会话最多一个 writer。同实例继续当前会话。跨实例 next 到达队首且前序已结束时，仅读取当前有效分支的公开用户及助手文本，按容量脱敏裁剪，与本次请求合并为新会话的普通首条消息。禁止跨实例复用、同步、注入或额外推理。只有发起标签跟随操作收据中的目标，审批、停止、流式事件按目标句柄隔离。超时不证明未送达。连接代次与操作收据不可混用。
 - 冷会话（`cold`）只读原生历史；首次写类操作才启动写者。
-- 空闲回收只在确认无运行、无队列、无待答对话框、无订阅者且超过空闲时限后进行；活动状态未知（含后台活动桥的能力目录残缺）时保留。daemon 退出时回收自己启动的全部 Pi 进程组。
+- 空闲回收与订阅人数无关。写者无运行、无队列、无待答对话框和未结算操作，前台持续空闲达到 `--idle-timeout`（默认 30 分钟，`0` 禁用）并再次确认空闲才回收；前台活动状态未知时保留。已订阅的已保存会话转为 `cold`，下次写入再启动写者。daemon 退出时回收自己启动的全部 Pi 进程组。
+  - 回收判断不解析工具返回的后台任务数据。未反映在前台状态中的任务不会阻止回收，可能被中断。
 - daemon 的会话 actor 不同步等待 Pi 的 RPC 应答：查询放到 actor 之外，结果回投时按客户端代次与事件序号丢弃过期结果。
 - 改名、删除前用句柄打开时记录的文件身份核对当前文件；Pi 报告的会话身份与打开的会话不符时停止接受命令。
 - 后端文本不可信：渲染前净化 ANSI/控制字符。token 是访问凭据：不写日志、不进错误信息；状态目录 `0700`，`daemon.json` 与 `token` 为 `0600`。
 - TCP 的 `/ws`、`/pair` 必须经 `internal/secure`（auth 2）。`/ws` 按序且仅提供 `mogu.noise.v1, mogu.rpc.v4`，`/pair` 只提供 `mogu.noise.v1`，均选中 `mogu.noise.v1`。线契约见 [docs/protocol.zh-CN.md](docs/protocol.zh-CN.md#传输加密)；禁止新增明文、旧凭据头或自动回退，未认证的 4401 不得导致删除凭据。私有 Unix socket 的 `/ws` 只提供并选中 `mogu.rpc.v4`，不加密。`paired-devices.json` 的哈希兼作 daemon 认证密钥，按秘密处理。
 - 认证用户能以 daemon 宿主权限运行 Pi 工具；默认只监听回环地址。本程序不是沙箱。
 - 不自动安装扩展、不复制凭据、不改写 Pi 设置，不为 Codex 自动登录、扩大权限或默认批准服务端请求。
-- 源码中“移植自 pi-goui”之类的来源注释是 MIT 归属说明，必须保留；`LICENSE` 不改。
 
 ## 从真实需求出发的测试
 

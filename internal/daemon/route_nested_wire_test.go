@@ -17,7 +17,7 @@ func TestNestedMessageWire(t *testing.T) {
 			p := piScenarioFixture(t, "Workers", index)
 			p.hold()
 			const args = `{"tasks":[{"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go"}]}`
-			const details = `{"kind":"worker-ui","batchId":"inspect","total":1,"status":"completed","completed":1,"tasks":[{"index":0,"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go","modelId":"test/fixture-worker","status":"completed","transcript":{"version":1,"id":"` + tDone + `"}}]}`
+			const details = `{"kind":"worker-ui","batchId":"inspect","total":1,"status":"completed","completed":1,"tasks":[{"index":0,"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go","modelId":"test/fixture-worker","status":"completed"}]}`
 			const result = `"content":[{"type":"text","text":"Cards inspected"}],"details":` + details
 			p.emit(
 				`{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"parent","name":"worker","arguments":`+args+`}]}}`,
@@ -51,12 +51,7 @@ func TestNestedMessageWire(t *testing.T) {
 			var page proto.SessionHistoryPage
 			err := p.call(proto.MethodSessionHistory, proto.SessionHistoryParams{Session: p.h, Revision: final.Revision, Before: len(final.Items)}, &page)
 			require.That(t, err == nil && page.ItemBase == 0 && page.Revision == final.Revision && len(page.Items) == 3 && reflect.DeepEqual(page.Items, final.Items), err, page)
-			if index == 0 { // Only the direct route grants a Worker transcript here.
-				ref := proto.WorkerTranscriptParams{Session: p.h, ToolID: "parent", Task: task(0), BindingEpoch: &final.Meta.BindingEpoch}
-				child := callResult[proto.WorkerTranscript](p.w, proto.MethodSessionWorkerTranscript, ref)
-				read, ok := toolItem(child.Items, "read")
-				require.That(t, ok && child.ID == tDone && read.ToolID == "child-read-1" && read.Text == "WORKER_CHILD_TOOL_OUTPUT", child)
-			}
+			require.That(t, !final.Meta.Actions.WorkerTranscript, final.Meta.Actions)
 
 			// Drop both subscriptions so open must rebuild from native history.
 			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)

@@ -16,9 +16,8 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The Dashboard feed mirrors pi-goui ui/activity.go, moved into the daemon so
-// every client shares one scan: a single background loop owns the scan cache,
-// the history ledger and the latest window. It scans only while at least one
+// All clients share one dashboard scan. A single background loop owns
+// the scan cache, history ledger and latest window. It scans only while at least one
 // connection is subscribed, at most once per dashboardInterval and again
 // when the daemon's local date changes. A subscriber gets the current
 // snapshot at once (never waiting for a scan or writer); dashboard.changed
@@ -217,8 +216,7 @@ func (d *dashboardFeed) scan(ctx context.Context, now time.Time) {
 	d.publishLocked(dashboardClock())
 }
 
-// refresh merges a scan into the ledger and the first-paint snapshot, both in
-// this daemon's private state (pi-goui ui/activity.go requestActivity).
+// refresh merges a scan into the daemon's ledger and first-paint snapshot.
 func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, session.ActivityCache, error) {
 	if dashboardScanner != nil {
 		return dashboardScanner(ctx, cache, previous, now)

@@ -31,7 +31,6 @@ func TestPiControllerScenarios(t *testing.T) {
 		{"Fork", (*piScenarioRun).forkTurn, []string{"fork this turn"}},
 		{"Commands", (*piScenarioRun).commandsList, nil},
 		{"Model", (*piScenarioRun).model, []string{"check model"}},
-		{"Speed", (*piScenarioRun).speed, []string{"check speed"}},
 		{"Reopen", (*piScenarioRun).reopen, []string{"before close", "after reopen"}},
 		{"Idle", (*piScenarioRun).idle, []string{"leave this session idle"}},
 		{"Failure", (*piScenarioRun).failure, hold},
@@ -54,6 +53,9 @@ func TestPiControllerScenarios(t *testing.T) {
 					require.That(t, len(p.journal("start")) == starts && p.writerFile() == file, "unexpected writer count or target")
 					_, prompts := p.piCalls(t)
 					require.That(t, slices.Equal(prompts, tc.prompts), "native inputs", prompts)
+					if tc.name != "Commands" {
+						require.That(t, len(p.journal("get_commands")) == 0, "unexpected command discovery")
+					}
 					rows := edgeRows(t, file)
 					require.That(t, len(rows) > 0 && rows[0]["type"] == "session" && rows[0]["id"] == draft.NativeID &&
 						rows[0]["cwd"] == p.root, "wrong native session header")
@@ -174,9 +176,6 @@ func checkControllerEvents(p *piScenarioRun, scenario string, draft proto.Sessio
 			s := controllerNote[proto.Snapshot](p, "view:"+label)
 			require.That(t, s.Items[1].ID == id, "stream replaced the assistant row", label, s.Items[1].ID)
 		}
-	case "Workers":
-		child := controllerReply[proto.WorkerTranscript](p, proto.MethodSessionWorkerTranscript)
-		require.That(t, child.Revision > 0 && !child.Unchanged && !child.Busy && child.Omitted == 0, child)
 	case "Dialogs":
 		confirm := dialog("approval pending", "confirm removed", "confirm", "Continue?")
 		input := dialog("input pending", "input removed", "input", "Your name?")

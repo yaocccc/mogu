@@ -46,6 +46,7 @@ func (p *piScenarioRun) reopen() {
 }
 
 func (p *piScenarioRun) idle() {
+	start := time.Now()
 	p.turn("active", "leave this session idle")
 	// A third connection observes the live list without subscribing to the session.
 	monitor := p.connect(p.t)
@@ -56,9 +57,8 @@ func (p *piScenarioRun) idle() {
 	require.That(p.t, len(live) == 1 && live[0].Session == p.h && live[0].Phase == proto.PhaseLive, live)
 	p.note("reply:sessions.live", raw)
 
-	// Dropping sockets, unlike session.unsubscribe, starts the reconnect grace period.
+	// Dropping both sockets must not cut the writer's idle interval short.
 	p.observer.c.CloseNow()
-	start := time.Now()
 	p.w.c.CloseNow()
 	for {
 		event := readWireEvent[json.RawMessage](monitor, proto.EventSessionsLive)

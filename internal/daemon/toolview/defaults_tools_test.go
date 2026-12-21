@@ -1,7 +1,3 @@
-// Defaults and fixtures ported from pi-goui internal/extensions/toolrender/detail/
-// worker.go, worker_summary.go, worker_snapshot.go, their tests and
-// toolrender/cards/worker.go and its tests (MIT, Copyright (c) 2026 cavaldos).
-
 package toolview_test
 
 import (
@@ -79,7 +75,7 @@ func TestToolDefaultsDetailOnlyToolsAreGeneric(t *testing.T) {
 func TestToolDefaultsPlanIsGeneric(t *testing.T) {
 	const args = `{"plan":[{"step":"Proposed step","status":"pending"}],"progress":{"verification":["tests passed"]}}`
 	const details = `{"task_status":"active","plan":[{"id":"a","goal":"Inspect","status":"completed"}]}`
-	const text = "<sol-pi-plan task_status=\"active\">{}</sol-pi-plan>\nAdvice retained"
+	const text = "<example-plan task_status=\"active\">{}</example-plan>\nAdvice retained"
 	plugin := compile(t, "steps", `{"driver":["pi","codex"],"tool":"update_plan","card":{"title":"Steps"}}`)
 	for _, driver := range []string{"pi", "codex"} {
 		for _, name := range []string{"update_plan", "functions.update_plan"} {

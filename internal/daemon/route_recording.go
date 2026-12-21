@@ -15,9 +15,6 @@ func (h *handle) recordLiveReport(l *routeLive, e driver.Event) {
 	if id == "" || len(id) > 4096 || h.routes.writer == nil || e.Source != h.routes.writer.Source() {
 		return
 	}
-	if report.Start {
-		delete(l.snapshots, id)
-	}
 	if l.reports == nil || !l.reports.current(h) {
 		l.reports = &liveChildReports{writer: h.routes.writer, epoch: h.routes.epoch}
 	}
@@ -33,7 +30,7 @@ func (h *handle) recordLiveReport(l *routeLive, e driver.Event) {
 			prior = &h.childReports
 			maputil.Put(&l.reports.grants, id, prior.grants[id])
 		}
-		if report.ToolName == "" && l.snapshots[id] == nil {
+		if report.ToolName == "" {
 			// A start or a result without a recording has an empty set.
 			// Only a previously granted name can survive one or more gaps.
 			grants := prior.grants[id]
@@ -104,8 +101,7 @@ func (h *handle) commitLiveReports(l *routeLive) {
 	if !live.current(h) {
 		*live = liveChildReports{writer: h.routes.writer, epoch: h.routes.epoch}
 	}
-	// Merge only the affected calls: detached recordings may have advanced
-	// independently while admission was pending.
+	// Only replace grants for calls touched by this stream.
 	for id, grants := range pending.grants {
 		delete(live.grants, id)
 		delete(live.names, id)

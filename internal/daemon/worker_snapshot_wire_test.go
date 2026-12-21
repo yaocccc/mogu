@@ -20,14 +20,13 @@ func TestWorkerSnapshotAuthority(t *testing.T) {
 }
 
 func checkWorkerSnapshotAuthority(t *testing.T, index int) {
-	const prior = `{"index":0,"transcript":{"version":1,"id":"` + tLive + `"}}`
-	const added = `{"index":1,"transcript":{"version":1,"id":"` + tDone + `"}}`
+	const firstID, secondID = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
+	const prior = `{"index":0,"transcript":{"version":1,"id":"` + firstID + `"}}`
+	const added = `{"index":1,"transcript":{"version":1,"id":"` + secondID + `"}}`
 	const receipt = `{"kind":"worker-ui","background":true,"originToolCallId":"parent","batchId":"batch","revision":1,"tasks":[` + prior + `,` + added + `]}`
 	const update = `{"type":"tool_execution_update","toolName":"worker","toolCallId":"parent","partialResult":{"details":{"kind":"worker-ui","tasks":[` + prior + `]}}}`
 	const end = `{"type":"tool_execution_end","toolName":"worker","toolCallId":"parent","result":{"details":` + receipt + `}}`
 	const late = `{"type":"tool_execution_update","toolName":"worker","toolCallId":"parent","partialResult":{"details":` + receipt + `}}`
-	body := `{"name":"tool.snapshot","data":{"toolName":"worker","toolCallId":"parent","details":` + strings.Replace(receipt, `"revision":1`, `"revision":2`, 1) + `}}`
-	notice := piEventNotice(t, body)
 	for _, tc := range []struct{ name, partial, result string }{
 		{"aborted", update, strings.Replace(end, `"result":`, `"aborted":true,"result":`, 1)},
 		{"failed", update, strings.Replace(end, `"result":`, `"isError":true,"result":`, 1)},
@@ -47,32 +46,22 @@ func checkWorkerSnapshotAuthority(t *testing.T, index int) {
 				t.Helper()
 				i, ok := toolItem(s.Items, "worker")
 				require.That(t, ok && i.ToolID == "parent" && i.HasResult && !i.Running, i)
-				// Neither the prior live descriptor nor the one first reported at
-				// the invalid end may reach the recording bridge.
-				for task, id := range []string{tLive, tDone} {
-					ref := proto.WorkerTranscriptParams{Session: p.h, ToolID: i.ToolID, Task: &task, BindingEpoch: &s.Meta.BindingEpoch}
-					if _, e := p.w.transcript(ref); e == nil || e.Code != proto.CodeNotFound {
-						t.Errorf("task %d: want not found, got %v", task, e)
-					}
-					byID := proto.WorkerTranscriptParams{Session: p.h, ID: id, BindingEpoch: &s.Meta.BindingEpoch}
-					if _, e := p.w.transcript(byID); e == nil || e.Code != proto.CodeNotFound {
-						t.Errorf("ID %s: want not found, got %v", id, e)
-					}
-				}
-				if n := transcriptReads(t, p.root, ""); n != 0 {
-					t.Errorf("%d unauthorized bridge reads", n)
-				}
 				p.requirePayload(i.Details, receipt)
+				require.That(t, !s.Meta.Actions.WorkerTranscript, s.Meta.Actions)
+				for n, id := range []string{firstID, secondID} {
+					p.w.fails(proto.CodeUnavailable, proto.MethodSessionWorkerTranscript, proto.WorkerTranscriptParams{Session: p.h, ToolID: i.ToolID, Task: &n, BindingEpoch: &s.Meta.BindingEpoch})
+					p.w.fails(proto.CodeUnavailable, proto.MethodSessionWorkerTranscript, proto.WorkerTranscriptParams{Session: p.h, ID: id, BindingEpoch: &s.Meta.BindingEpoch})
+				}
 			}
 			check(s)
-			// Check the ignored partial on its own, before any snapshot could revoke access.
+			// A late partial must not reopen an already finished tool.
 			p.emit(late, `{"type":"turn_start","turnIndex":1}`)
 			check(p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Turn == 2 }))
-			p.emit(notice, `{"type":"turn_start","turnIndex":2}`)
-			check(p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Turn == 3 }))
 			// Nor can the ignored partial lend its name to an unnamed result.
-			p.emit(strings.Replace(end, `"toolName":"worker",`, "", 1), `{"type":"turn_start","turnIndex":3}`)
-			check(p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Turn == 4 }))
+			p.emit(strings.Replace(end, `"toolName":"worker",`, "", 1), `{"type":"turn_start","turnIndex":2}`)
+			check(p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Working.Turn == 3 }))
+			_, inputs := p.piCalls(t)
+			require.That(t, len(inputs) == 1 && inputs[0] == "/controller-hold", inputs)
 		})
 	}
 }

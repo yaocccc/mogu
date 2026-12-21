@@ -49,7 +49,7 @@ func (p *piScenarioRun) verifyForkEntry(s proto.Snapshot, turn int, entry string
 	path := added[0]
 	head, _ := readFork(t, path)
 	src, child := edgeRows(t, parent), edgeRows(t, path)
-	origin, _ := child[0]["piGouiFork"].(map[string]any)
+	origin, _ := child[0]["moguFork"].(map[string]any)
 	require.That(t, len(src) > count && len(child) == count+2 && head.ID == fork.NativeID &&
 		head.ParentSession == parent && head.Fork.SourceID == m.NativeID && head.Fork.UserEntryID == src[2*turn-1]["id"] &&
 		head.Fork.Version == 1 && origin["cutoffEntryId"] == src[count]["id"] && child[count+1]["parentId"] == src[count]["id"] &&

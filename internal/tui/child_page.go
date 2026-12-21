@@ -15,7 +15,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Read-only child recordings, adapted from pi-goui's hostui inspector.
+// Read-only child recordings.
 // Only the explicit recording control of a named view can start a read.
 
 const (
@@ -286,8 +286,7 @@ func (m *Model) childIncompleteNote(w *childPage) string {
 	return note
 }
 
-// childModelTitle is the task model without its provider, as pi-goui
-// titles assistant bubbles with the model ID.
+// childModelTitle omits the provider prefix in assistant message headers.
 func childModelTitle(model string) string {
 	if _, id, ok := strings.Cut(model, "/"); ok && id != "" {
 		return id

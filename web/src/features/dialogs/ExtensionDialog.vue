@@ -27,7 +27,7 @@ const draft = dialogDraft(props.draftKey, 'dialog', () => reactive({ value: prop
 const list = ref<HTMLElement | null>(null)
 
 const options = computed(() => props.dialog.options ?? [])
-/** Long lists get a filter field, as in pi-goui ("Type to filter…"). */
+/** Long lists get a filter field. */
 const filtering = computed(() => method.value === 'select' && options.value.length > 6)
 const shown = computed(() => {
   const q = draft.filter.trim().toLowerCase()

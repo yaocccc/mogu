@@ -61,7 +61,7 @@ type forkHeader struct {
 		Version                            int
 		SourceID, UserEntryID, CutoffEntry string
 		Turn                               int
-	} `json:"piGouiFork"`
+	} `json:"moguFork"`
 }
 
 func readFork(t *testing.T, file string) (forkHeader, string) {
@@ -131,7 +131,7 @@ func TestForkLiveAndCold(t *testing.T) {
 	// Repeated forks never reuse a name; a bare entry id works too.
 	again := a.forked(i.Session, selected)
 	require.Thatf(t, again.File != v.File && strings.HasPrefix(again.Name, "[2]"), "%+v after %+v", again, v)
-	// The whole conversation while idle (pi-goui allows the last turn).
+	// An idle session can be forked through its last turn.
 	last := a.forked(i.Session, users[2])
 	require.Thatf(t, last.Turn == 3, "%+v", last)
 	after, _ := os.ReadFile(i.File)

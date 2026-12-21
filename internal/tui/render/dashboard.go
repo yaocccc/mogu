@@ -13,8 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The dashboard is ported from pi-goui internal/core/render/dashboard*.go and
-// activity_heatmap.go. The history window and statistics are the daemon's
+// The history window and statistics are the daemon's
 // (view.Dashboard, daemon-local calendar); rendering never reads the clock,
 // files or network. Plugin meters share their rows with the sidebar detail.
 
@@ -76,7 +75,7 @@ func (d DashboardDoc) Text() string { return strings.Join(d.Rows, "\n") }
 
 // NewActivityWindow is an empty window ending on day's calendar date (in
 // day's own location): Start is the Monday of the oldest week at UTC
-// midnight, like pi-goui session.NewActivityWindow.
+// midnight.
 func NewActivityWindow(day time.Time) ActivityWindow {
 	today := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.UTC)
 	todayIndex := (view.ActivityWeeks-1)*7 + (int(today.Weekday())+6)%7
@@ -370,11 +369,10 @@ func (d Dashboard) stats() *view.DashboardStats {
 	return d.Activity.Stats
 }
 
-// dashboardWeeks is the width of the legacy ActivityTotals (pi-goui
-// session.DashboardWeeks).
+// dashboardWeeks is the number of weeks covered by the legacy ActivityTotals.
 const dashboardWeeks = 16
 
-// totalsForWeeks is pi-goui's DashboardStats.TotalsForWeeks.
+// totalsForWeeks falls back to ActivityTotals only for the 16-week window.
 func totalsForWeeks(s *view.DashboardStats, weeks int) *view.ActivityTotals {
 	if weeks > 0 && weeks <= len(s.ByWeeks) {
 		return &s.ByWeeks[weeks-1]

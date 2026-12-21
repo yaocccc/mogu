@@ -75,7 +75,7 @@ func superviseWriter(args []string) int {
 	changed := make(chan os.Signal, 1)
 	signal.Notify(changed, syscall.SIGCHLD)
 	pi, err := os.StartProcess(args[0], args, &os.ProcAttr{
-		Env:   childEnvironment(""), // The extension marker names Pi's immediate parent.
+		Env:   childEnvironment(""),
 		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
 		Sys:   &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL},
 	})

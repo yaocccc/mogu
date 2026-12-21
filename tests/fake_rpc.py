@@ -6,7 +6,6 @@ import pathlib
 import sys
 import threading
 import time
-import uuid
 
 ROOT = pathlib.Path(os.environ['MOGU_TEST_DIR'])
 PID = os.getpid()
@@ -19,10 +18,7 @@ if os.getenv('MOGU_TEST_CONTEXT') == '1':
     CONTEXT = json.loads(fixture.read_text())
 abort_settled = threading.Event()
 THINKING = 'medium'
-FAST_LEVEL = 'normal'
-pending_speed = None
-FAST_TEST = os.getenv('MOGU_TEST_FAST') == '1'
-PROVIDER = 'openai-codex' if FAST_TEST else 'test'
+PROVIDER = 'test'
 thinking_events = 0
 BUSY = False
 LEVELS = ['off', 'low', 'medium', 'high']
@@ -155,7 +151,7 @@ stream_release = threading.Event() if os.getenv('MOGU_TEST_PI_ACK') == 'gated' e
 
 
 def controls():
-    global BUSY, held_turn, pending_prompt, pending_speed, NAME
+    global BUSY, held_turn, pending_prompt, NAME
     path = ROOT / f'control-{PID}.jsonl'
     path.touch()
     with path.open() as source:
@@ -191,11 +187,6 @@ def controls():
                 continue
             if stream_release is not None and action.get('type') == 'fixture_release_stream':
                 stream_release.set()
-                continue
-            if action.get('type') == 'fixture_finish_speed':
-                assert pending_speed
-                emit(pending_speed)
-                pending_speed = None
                 continue
             if action.get('type') == 'fixture_consume_steer':
                 assert held_turn and native_steering
@@ -264,8 +255,7 @@ def slow_turn(cancel):
 
 
 def worker_task(index, title, status, preset, usage, activities, result=None, finished=None, transcript=None):
-    # Field names follow pi-goui toolrender/cards/worker.go WorkerCardFrom and
-    # cards/worker_test.go workerFixture (kind=worker-ui details).
+    # Each task is part of the worker-ui snapshot in the tool result details.
     task = {'index': index, 'mode': 'implement', 'title': title, 'objective': title + ' objective',
             'status': status, 'requestedPreset': preset, 'modelId': 'test/fixture-worker', 'thinking': 'high', 'sessionMode': 'fork',
             'startedAt': 1000 + index, 'usage': usage, 'activities': activities}
@@ -278,81 +268,9 @@ def worker_task(index, title, status, preset, usage, activities, result=None, fi
     return task
 
 
-# Worker task recordings served through the bridge (worker.transcript, as the
-# pi-ui extension does). The ids are opaque; nothing is read from disk.
-# /mogu-worker: T_LIVE grows with the batch (WORKER_STAGE), T_DONE is complete.
-# /mogu-worker-broken: T_MISSING (transcript-not-found), T_INCOMPLETE (ends
-# without a complete terminal record), a task without a recording, T_INVALID
-# (invalid-transcript) and T_SLOW (replies after MOGU_TEST_TRANSCRIPT_DELAY s).
+# Opaque references in tool results are not a way to read recordings.
 T_LIVE = '00000000-0000-4000-8000-000000000001'
 T_DONE = '00000000-0000-4000-8000-000000000002'
-T_MISSING = '00000000-0000-4000-8000-000000000003'
-T_INCOMPLETE = '00000000-0000-4000-8000-000000000004'
-T_INVALID = '00000000-0000-4000-8000-000000000005'
-T_SLOW = '00000000-0000-4000-8000-000000000006'
-WORKER_STAGE = 0
-CURSORS = {}
-
-
-def t_msg(role, content, ts, **extra):
-    return {'role': role, 'content': content, 'timestamp': ts, **extra}
-
-
-def t_header(tid):
-    inherited = [
-        {'type': 'message', 'id': 'w0', 'parentId': None,
-         'message': t_msg('user', [{'type': 'text', 'text': 'INHERITED_PARENT_MARKER'}], 1)},
-        {'type': 'message', 'id': 'w1', 'parentId': 'w0',
-         'message': t_msg('assistant', [{'type': 'text', 'text': 'INHERITED_REPLY_MARKER'}], 2, stopReason='stop')}]
-    return {'type': 'worker_transcript_header', 'version': 1, 'id': tid, 'cwd': os.getcwd(), 'entries': inherited}
-
-
-def t_records(tid):
-    # Records available now for tid, or None when the recording does not exist.
-    head = [t_header(tid), {'type': 'agent_start'},
-            {'type': 'message_end', 'message': t_msg('user', [{'type': 'text', 'text': 'WORKER_CHILD_PROMPT ' + tid[-1]}], 10)}]
-    thinking = [{'type': 'message_update', 'assistantMessageEvent': {'type': 'thinking_delta', 'contentIndex': 0, 'delta': d}}
-                for d in ('WORKER_CHILD_', 'THINKING')]
-    call_args = {'path': 'cards.go'}
-    call = [{'type': 'message_end', 'message': t_msg('assistant', [
-                {'type': 'thinking', 'thinking': 'WORKER_CHILD_THINKING'},
-                {'type': 'text', 'text': 'WORKER_CHILD_READING'},
-                {'type': 'toolCall', 'id': 'child-read-1', 'name': 'read', 'arguments': call_args}], 11, stopReason='toolUse')},
-            {'type': 'tool_execution_start', 'toolCallId': 'child-read-1', 'toolName': 'read', 'args': call_args}]
-    result = [{'type': 'tool_execution_end', 'toolCallId': 'child-read-1', 'toolName': 'read',
-               'result': {'content': [{'type': 'text', 'text': 'WORKER_CHILD_TOOL_OUTPUT'}]}, 'isError': False},
-              {'type': 'message_end', 'message': t_msg('toolResult', [{'type': 'text', 'text': 'WORKER_CHILD_TOOL_OUTPUT'}], 12,
-                                                        toolCallId='child-read-1', toolName='read', isError=False)}]
-    final = [{'type': 'message_end', 'message': t_msg('assistant', [{'type': 'text', 'text': 'WORKER_CHILD_DONE ' + tid[-1]}], 13, stopReason='stop')},
-             {'type': 'agent_end'}]
-    if tid == T_LIVE:
-        stages = [head, head + thinking + call, head + thinking + call + result,
-                  head + thinking + call + result + final + [{'type': 'worker_transcript_end', 'status': 'completed', 'complete': True}]]
-        return stages[min(WORKER_STAGE, 3)]
-    if tid == T_DONE:
-        return head + thinking + call + result + final + [{'type': 'worker_transcript_end', 'status': 'completed', 'complete': True}]
-    if tid == T_INCOMPLETE:
-        return head + thinking + call + [{'type': 'worker_transcript_end', 'status': 'failed', 'complete': False, 'error': 'WORKER_CHILD_CRASHED'}]
-    if tid == T_SLOW:
-        return head + final + [{'type': 'worker_transcript_end', 'status': 'completed', 'complete': True}]
-    return None
-
-
-def transcript_reply(params):
-    descriptor = (params or {}).get('descriptor') or {}
-    tid = descriptor.get('id')
-    if descriptor.get('version') != 1 or tid == T_INVALID:
-        return {'error': {'code': 'invalid-transcript', 'message': 'Invalid Worker transcript header'}}
-    records = t_records(tid)
-    if records is None:
-        return {'error': {'code': 'transcript-not-found', 'message': 'Worker transcript is unavailable or expired'}}
-    previous = CURSORS.get(params.get('cursor') or '')
-    if previous and tid == T_LIVE and (ROOT / 'fail-worker-read').exists():
-        return {'error': {'code': 'transcript-read-failed', 'message': 'temporary read failure'}}
-    offset = previous[1] if previous and previous[0] == tid else 0
-    token = str(uuid.uuid4())
-    CURSORS[token] = (tid, len(records))
-    return {'result': {'cursor': token, 'reset': offset == 0, 'records': records[offset:], 'more': False, 'partial': False}}
 
 
 def worker_details(tasks, status, snapshot):
@@ -361,7 +279,7 @@ def worker_details(tasks, status, snapshot):
             'startedAt': 1000, 'total': len(tasks), 'completed': done, 'tasks': tasks}
 
 
-def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0, on_update=None, before_end=None):
+def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0):
     # One synthetic tool round trip: assistant tool call, execution events, a
     # persisted toolResult and a closing assistant reply.
     global BUSY
@@ -372,15 +290,11 @@ def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0,
     call = entry('assistant', [{'type': 'toolCall', 'id': call_id, 'name': name, 'arguments': args}], stopReason='toolUse')
     emit({'type': 'message_end', 'message': call['message']})
     emit({'type': 'tool_execution_start', 'toolCallId': call_id, 'toolName': name, 'args': args})
-    for i, partial in enumerate(updates):
-        if on_update:
-            on_update(i)
+    for partial in updates:
         emit({'type': 'tool_execution_update', 'toolCallId': call_id, 'toolName': name, 'args': args, 'partialResult': partial})
         time.sleep(.05)
     if pause:
         time.sleep(pause)
-    if before_end:
-        before_end()
     result = {'content': [{'type': 'text', 'text': final_text}]}
     if final_details is not None:
         result['details'] = final_details
@@ -397,7 +311,6 @@ def tool_turn(prompt, name, args, updates, final_text, final_details, pause=0.0,
 
 
 def worker_turn(prompt):
-    global WORKER_STAGE
     args = {'tasks': [{'mode': 'implement', 'title': 'Port worker cards', 'objective': 'Port worker cards objective'},
                       {'mode': 'implement', 'title': 'Verify inspector', 'objective': 'Verify inspector objective'}]}
     reading = [{'id': 'read-1', 'type': 'tool', 'status': 'completed', 'label': 'read', 'detail': 'worker.go'}]
@@ -413,24 +326,7 @@ def worker_turn(prompt):
                          'validation': [{'command': 'go test ./...', 'result': 'passed', 'details': 'fixture'}]}, 6000, transcript=T_DONE)]
     updates = [{'content': [{'type': 'text', 'text': 'running'}], 'details': worker_details(first, 'running', 2000)},
                {'content': [{'type': 'text', 'text': 'running'}], 'details': worker_details(second, 'running', 3000)}]
-
-    def stage(n):
-        global WORKER_STAGE
-        WORKER_STAGE = n
-
-    WORKER_STAGE = 1
-    tool_turn(prompt, 'worker', args, updates, 'WORKER_BATCH_DONE', worker_details(done, 'completed', 6000), pause=1.5,
-              on_update=lambda i: stage(2 if i else 1), before_end=lambda: stage(3))
-
-
-def worker_broken_turn(prompt):
-    # Finished tasks whose recordings cannot (fully) be read; see T_*.
-    tasks = [worker_task(i, title, 'completed', 'normal', {'input': 1, 'output': 1, 'turns': 1}, [],
-                         {'status': 'completed', 'summary': [title]}, 2000, transcript=tid)
-             for i, (title, tid) in enumerate([('Missing recording', T_MISSING), ('Incomplete recording', T_INCOMPLETE),
-                                               ('No recording', None), ('Invalid recording', T_INVALID), ('Slow recording', T_SLOW)])]
-    tool_turn(prompt, 'worker', {'tasks': [{'mode': 'implement', 'title': t['title'], 'objective': t['objective']} for t in tasks]},
-              [], 'WORKER_BROKEN_DONE', worker_details(tasks, 'completed', 2000))
+    tool_turn(prompt, 'worker', args, updates, 'WORKER_BATCH_DONE', worker_details(done, 'completed', 6000), pause=1.5)
 
 
 def big_turn(prompt):
@@ -523,7 +419,25 @@ try:
                 pending_prompt = None
             continue
         if typ == 'get_state':
-            data = {'model': MODEL, 'thinkingLevel': THINKING, 'sessionId': SESSION_ID, 'sessionName': NAME, 'isStreaming': BUSY, 'isCompacting': False, 'pendingMessageCount': len(native_followup), 'sessionFile': str(SESSION_FILE)}
+            mode = os.getenv('MOGU_TEST_NATIVE_IDLE')
+            pending = len(native_followup) + len(native_steering) + len(started_queue)
+            data = {'model': MODEL, 'thinkingLevel': THINKING, 'sessionId': SESSION_ID, 'sessionName': NAME,
+                    'sessionFile': str(SESSION_FILE), 'isStreaming': BUSY or mode == 'busy',
+                    'isCompacting': mode == 'compacting', 'pendingMessageCount': pending}
+            if mode == 'pending':
+                data['pendingMessageCount'] += 1
+            elif mode == 'negative':
+                data['pendingMessageCount'] = -1
+            elif mode == 'malformed':
+                del data['isStreaming']
+            # Never count a state read during the held turn as the idle probe.
+            if not BUSY and (ROOT / 'hold-controller-idle').exists():
+                data['isStreaming'] = True
+                (ROOT / 'controller-idle-probed').touch()
+            if ABORT_BARRIER and abort_settled.is_set():
+                if not (ROOT / 'allow-abort-idle').exists():
+                    data['isStreaming'] = True
+                (ROOT / 'abort-idle-probed').touch()
         elif typ == 'get_entries':
             # Simulate a setter event reaching the actor after the setter
             # response, while the confirmation snapshot is still in flight.
@@ -559,8 +473,7 @@ try:
                 'tokens': {'input': 120, 'output': 80, 'total': 200}, 'cost': .125,
                 'contextUsage': {'tokens': 200, 'percent': .1, 'contextWindow': 200000}}
         elif typ == 'get_commands':
-            commands = [{'name': 'pi-ui-rpc', 'source': 'extension'}] if os.getenv('MOGU_TEST_BRIDGE') else []
-            data = {'commands': commands}
+            data = {'commands': [{'name': 'fixture-command', 'source': 'extension'}]}
         elif typ == 'get_available_models':
             data = {'models': MODELS}
         elif typ == 'get_available_thinking_levels':
@@ -599,58 +512,6 @@ try:
             emit({'type': 'session_info_changed', 'name': NAME})
         elif typ == 'compact':
             emit({'type': 'compaction_end'})
-        elif typ == 'prompt' and c['message'].startswith('/pi-ui-rpc '):
-            request = json.loads(c['message'].partition(' ')[2])
-            mode = os.getenv('MOGU_TEST_BRIDGE')
-            if mode == 'unavailable':
-                reply = {'error': {'code': 'unavailable', 'message': 'no activity certificate'}}
-            elif FAST_TEST and os.getenv('MOGU_TEST_BAD_SPEED') == '1' and request.get('method') == 'codex-fast.apply':
-                log('speed_refused', level=request['params']['level'])
-                reply = {'result': {'level': 'fast', 'levels': ['normal', 'fast']}}
-            elif FAST_TEST and request.get('method') in ('codex-fast.get', 'codex-fast.apply', 'codex-fast.set'):
-                if request['method'] != 'codex-fast.get':
-                    FAST_LEVEL = request['params']['level']
-                    log('speed_write', method=request['method'], level=FAST_LEVEL)
-                    if request['method'] == 'codex-fast.set':
-                        path = pathlib.Path(os.environ['PI_CODING_AGENT_DIR']) / 'codex-fast.json'
-                        path.write_text(json.dumps({'level': FAST_LEVEL}))
-                reply = {'result': {'level': FAST_LEVEL, 'levels': ['normal', 'fast', 'ultrafast']}}
-            elif request.get('method') == 'worker.transcript':
-                reply = transcript_reply(request.get('params'))
-                if (request.get('params') or {}).get('descriptor', {}).get('id') == T_SLOW:
-                    # Answer late, after the caller gave up; never a user notice.
-                    def late(message=json.dumps(dict(id=request['id'], **reply))):
-                        time.sleep(float(os.getenv('MOGU_TEST_TRANSCRIPT_DELAY', '0')))
-                        emit({'type': 'extension_ui_request', 'method': 'notify', 'message': 'pi-ui:rpc:v1:' + message})
-                    threading.Thread(target=late, daemon=True).start()
-                    emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': {'disposition': 'handled'}})
-                    continue
-            elif mode == 'worker' and request.get('method') != 'session.activity':
-                # Like the real bridge: unregistered methods are unavailable.
-                reply = {'error': {'code': 'unavailable', 'message': 'Extension method unavailable: ' + str(request.get('method'))}}
-            elif mode == 'worker':
-                # A bridge that certifies the fixture's real activity.
-                busy = BUSY
-                if (ROOT / 'hold-controller-idle').exists():
-                    busy = True
-                    (ROOT / 'controller-idle-probed').touch()
-                if ABORT_BARRIER and abort_settled.is_set():
-                    busy = not (ROOT / 'allow-abort-idle').exists()
-                    (ROOT / 'abort-idle-probed').touch()
-                reply = {'result': {'version': 1, 'idle': not busy, 'reasons': ['fixture run'] if busy else []}}
-            elif mode == 'malformed':
-                reply = {'result': {'version': 1, 'idle': True}}
-            else:
-                reply = {'result': {'version': 1, 'idle': mode != 'busy',
-                                    'reasons': ['pending fixture'] if mode == 'busy' else []}}
-            response = {'type': 'extension_ui_request', 'method': 'notify',
-                        'message': 'pi-ui:rpc:v1:' + json.dumps(dict(id=request['id'], **reply))}
-            if request.get('method') == 'codex-fast.set' and os.getenv('MOGU_TEST_HOLD_SPEED') == '1':
-                pending_speed = response
-                log('speed_pending')
-            else:
-                emit(response)
-            data = {'disposition': 'handled'}
         elif typ == 'prompt' and c['message'] == '/crash-fixture':
             os._exit(7)
         elif typ == 'prompt' and c['message'] in MOGU_DIALOGS:
@@ -700,7 +561,7 @@ try:
             with child.open('w', encoding='utf-8') as target:
                 target.write(json.dumps({'type': 'session', 'version': 3, 'id': SESSION_ID + '-child', 'cwd': os.getcwd(),
                                          'parentSession': str(SESSION_FILE),
-                                         'piGouiFork': {'version': 1, 'sourceId': SESSION_ID, 'turn': 1,
+                                         'moguFork': {'version': 1, 'sourceId': SESSION_ID, 'turn': 1,
                                                         'userEntryId': prefix[first]['id'], 'cutoffEntryId': prefix[-1]['id']},
                                          'timestamp': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n')
                 for e in prefix:
@@ -766,17 +627,13 @@ try:
             stream.start()
             data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] == '/mogu-worker':
-            # A Worker batch (two kind=worker-ui updates, ~1.5 s running, final
-            # snapshot), then a normal reply. It runs in a thread like a real
-            # Pi, so bridge calls (worker.transcript) are answered meanwhile.
+            # Keep serving native RPC while the Worker tool is running.
             BUSY = True
             threading.Thread(target=worker_turn, args=(c['message'],), daemon=True).start()
             data = {'disposition': 'started'}
-        elif typ == 'prompt' and c['message'] in ('/mogu-worker-broken', '/mogu-big'):
-            # Finished Worker tasks with unreadable recordings, or a 300-line
-            # bash result; then a normal reply.
+        elif typ == 'prompt' and c['message'] == '/mogu-big':
             BUSY = True
-            (worker_broken_turn if c['message'] == '/mogu-worker-broken' else big_turn)(c['message'])
+            big_turn(c['message'])
             data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] == '/mogu-incomplete':
             # A turn whose reply stops at a tool call with no result (as after
@@ -815,8 +672,7 @@ try:
                     continue
         elif typ == 'prompt':
             # Persist and publish a complete synthetic turn; never execute text.
-            speed = {'fast': FAST_LEVEL} if FAST_TEST else {}
-            log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING, **speed)
+            log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING)
             BUSY = True
             if stream_release is not None:
                 # Only stream after the submitter has observed acceptance over the wire.
@@ -843,6 +699,7 @@ try:
             emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
             continue
         elif typ == 'abort':
+            # Aborting a turn does not dequeue unconsumed inputs.
             BUSY = held_turn = False
             if stream_cancel is not None:
                 stream_cancel.set()
@@ -852,7 +709,7 @@ try:
                 abort_settled.set()
             emit({'type': 'agent_settled', 'aborted': True})
             if ABORT_BARRIER:
-                # Keep serving activity requests while withholding ACK.
+                # Keep serving get_state while withholding the abort ACK.
                 def abort_ack(request=c['id']):
                     while not (ROOT / 'allow-abort-ack').exists():
                         if STOP.wait(.01):

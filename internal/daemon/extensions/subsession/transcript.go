@@ -1,7 +1,7 @@
 package subsession
 
-// Ported from pi-goui internal/extensions/worker/transcript.go: the reader of
-// optional child recordings. It never knows where the backend stores them.
+// The reader for optional child recordings doesn't need to know where
+// the backend stores them.
 
 import (
 	"context"
@@ -99,7 +99,7 @@ const (
 	ReasonFailed      = "failed"
 )
 
-// Reason classifies a read error (pi-goui hostui WorkerRecordingErrorReason).
+// Reason classifies a read error for display by the client.
 func Reason(err error) string {
 	switch {
 	case errors.Is(err, driver.ErrRecordingUnsupported):

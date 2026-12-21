@@ -11,8 +11,8 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
-// Ported from pi-goui internal/core/ui/sidebar_tooltip.go: hovering a RECENTS
-// row shows its full title and time. Coordinates are screen cells.
+// Hovering a RECENTS row shows its full title and time.
+// Coordinates are screen cells.
 
 type sidebarTooltip struct {
 	x, y, width, height int

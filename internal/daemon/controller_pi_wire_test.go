@@ -84,9 +84,14 @@ exit 7
 
 func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 	t.Helper()
-	t.Setenv("MOGU_TEST_BRIDGE", "worker")
+	return controllerPiWithIdle(t, 0)
+}
+
+func controllerPiWithIdle(t *testing.T, idle time.Duration) (edgeFixture, proto.SessionMeta) {
+	t.Helper()
 	e := queueEdgeFixture(t)
 	e.stop()
+	e.cfg.IdleTimeout = idle
 	root := filepath.Join(e.root, "secondary")
 	dir := filepath.Join(root, "sessions", "proj")
 	require.NoError(t, os.MkdirAll(dir, 0700))
@@ -124,6 +129,17 @@ func controllerPi(t *testing.T) (edgeFixture, proto.SessionMeta) {
 	m.SelectionVersion = e.pick(m.Session, e.pi, m.SelectionVersion)
 	return e, m
 }
+
+func waitControllerIdleRefusal(t *testing.T, e edgeFixture, logical string) {
+	t.Helper()
+	// get_state also serves identity checks. Wait for the settlement
+	// probe's actual verdict, not just an unrelated state request.
+	waitFixtureMarker(t, 2*time.Second, "native idle read", e.root, "controller-idle-probed")
+	waitFor(t, 2*time.Second, "idle proof refused", func() bool {
+		return daemon.PiProbeRefused(e.s, logical)
+	})
+}
+
 func TestControllerPiSettlement(t *testing.T) {
 	e, m := controllerPi(t)
 	h := m.Session
@@ -156,7 +172,7 @@ func TestControllerPiSettlement(t *testing.T) {
 		return slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "visible before settlement" })
 	})
 	e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"final reply"}]}}`, `{"type":"agent_settled"}`)
-	waitFixtureMarker(t, 2*time.Second, "idle probe while busy", e.root, "controller-idle-probed")
+	waitControllerIdleRefusal(t, e, m.LogicalID)
 	require.That(t, e.op("run").State == "accepted" && e.op("dependent").State == "queued", "advanced without idle")
 	untilPatch(func(rows []view.Item) bool {
 		return slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "/controller-hold" }) && slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "final reply" }) && !slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "visible before settlement" })
@@ -164,6 +180,14 @@ func TestControllerPiSettlement(t *testing.T) {
 	require.NoError(t, os.Remove(gate))
 	e.await(t, "run", "completed")
 	e.await(t, "dependent", "completed")
+	untilPatch(func(rows []view.Item) bool {
+		return !snapshot.Meta.Busy && snapshot.Meta.Status == proto.StatusIdle &&
+			slices.ContainsFunc(rows, func(i view.Item) bool { return i.Text == "Fixture prompt completed" })
+	})
+	fresh := e.w.snapshot(h).Meta
+	require.That(t, !fresh.Busy && fresh.Status == proto.StatusIdle, fresh)
+	_, calls := e.piCalls(t)
+	require.That(t, slices.Equal(calls, []string{"/controller-hold", "queued input"}) && commands(t, e.root, "get_commands") == 0, calls)
 }
 
 // A new writer can acknowledge the prompt before the binding's asynchronous
@@ -184,7 +208,7 @@ func TestControllerPiSteerPendingIdle(t *testing.T) {
 	gate := filepath.Join(e.root, "hold-controller-idle")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
-	waitFixtureMarker(t, 2*time.Second, "idle probe", e.root, "controller-idle-probed")
+	waitControllerIdleRefusal(t, e, m.LogicalID)
 	e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Busy && slices.Equal(s.Meta.Intents, []string{"next"})
 	})
@@ -205,13 +229,21 @@ func TestControllerPiSteerPendingIdle(t *testing.T) {
 
 func TestControllerPiAbortQueue(t *testing.T) {
 	e, m := controllerPi(t)
-	t.Setenv("MOGU_TEST_BRIDGE", "") // idle falls back to pendingMessageCount
 	h, v := m.Session, m.SelectionVersion
 	e.submit(h, e.pi, "run", "/controller-hold", v, "accepted")
 	meta := e.activePiMeta(h)
 	in := proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: "steer", Intent: "steer", Text: "steer once"}
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, in)
 	require.That(t, op.State == "accepted", op)
+	// This steer has already joined the turn when it is aborted.
+	// TestAbortQueueStatus covers unconsumed inputs left in the native queue.
+	e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && slices.Equal(s.Meta.Steering, []string{in.Text})
+	})
+	e.control(t, e.piControlRef(t), `{"type":"fixture_consume_steer"}`)
+	e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && len(s.Meta.Steering) == 0
+	})
 	e.submit(h, e.pi, "later", "after", v, "queued")
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &meta.BindingEpoch, Operation: "run"}, nil)
 	e.await(t, "run", "failed")
@@ -239,7 +271,7 @@ func TestControllerPiStaleAbort(t *testing.T) {
 			require.NoError(t, os.WriteFile(gate, nil, 0600))
 			epoch := e.w.snapshot(h).Meta.BindingEpoch
 			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
-			waitFixtureMarker(t, 2*time.Second, "controller idle probe", e.root, "controller-idle-probed")
+			waitControllerIdleRefusal(t, e, m.LogicalID)
 			er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "run", BindingEpoch: &epoch}), nil)
 			require.That(t, er != nil && er.Reason == "stale_operation", er)
 			require.That(t, e.op("run").State == "accepted" && e.op("later").State == "queued", "advanced without idle")

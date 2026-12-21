@@ -18,7 +18,6 @@ import (
 
 func TestPiDequeueNative(t *testing.T) {
 	f := setup(t)
-	t.Setenv("MOGU_TEST_BRIDGE", "")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	b := f.resume(t, ctx)

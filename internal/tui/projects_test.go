@@ -185,7 +185,7 @@ func TestStartupAsksToNameTheProject(t *testing.T) {
 	expect(t, d, proto.MethodProjectsList, nil)
 	require.That(t, m.form != nil && m.form.startup && m.form.name.Value() == "project", "no setup form for an unknown launch directory")
 	mustContain(t, m, "设置项目", "此目录还没有项目。", "⏎ / esc 创建项目")
-	press(t, m, key(tea.KeyEscape)) // like pi-goui, Esc creates it too
+	press(t, m, key(tea.KeyEscape)) // Esc creates the project too.
 	var add proto.ProjectAddParams
 	expect(t, d, proto.MethodProjectsAdd, &add)
 	require.That(t, add.Name == "project" && add.Cwd == "/project" && m.selected.Cwd == "/project" && m.form == nil, add, m.selected)

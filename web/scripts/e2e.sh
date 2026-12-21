@@ -37,7 +37,6 @@ done
 # Resolve the browser cache before tests/e2e-env.sh replaces HOME.
 export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
 export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-export MOGU_TEST_BRIDGE="${MOGU_TEST_BRIDGE:-worker}"
 # shellcheck source=../../tests/e2e-env.sh
 . "$ROOT/tests/e2e-env.sh"
 build=$MOGU_E2E

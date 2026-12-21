@@ -37,7 +37,6 @@ func workerUsageServer(t *testing.T) *Server {
 	return s
 }
 
-// Live and history cases ported from pi-goui internal/extensions/worker.
 // Evaluate the actual example through the generic host accounting hooks.
 func TestToolUsageExampleKeysAndOrdering(t *testing.T) {
 	u := newToolUsage(workerUsageServer(t).plugins.toolViews(), "pi")

@@ -29,15 +29,12 @@ func TestPiLiveUnnamedToolUsage(t *testing.T) {
 
 	translated(t, &run, `{"type":"tool_execution_start","toolCallId":"call","toolName":"inspect","args":{}}`)
 	const details = `{"background":true,"originToolCallId":"call","batchId":"b","revision":1}`
-	const end = `"type":"tool_execution_end","toolCallId":"call","result":{"details":` + details + `}}`
-	e := translated(t, &run, `{`+end)
+	progress := translated(t, &run, `{"type":"tool_execution_update","toolCallId":"call","partialResult":{"details":`+details+`}}`)
+	require.That(t, progress.Live != nil && progress.Live.Items[0].Running && progress.Report != nil && string(progress.Report.Details) == details, progress)
+	e := translated(t, &run, `{"type":"tool_execution_end","toolCallId":"call","result":{"details":`+details+`}}`)
 	require.That(t, probe == (usageProbe{"inspect", "call", details}), probe)
-	require.That(t, e.Kind == driver.StateUpdated && e.State.Working != nil && e.State.Snapshot == nil &&
-		e.Live == nil && e.Display == nil && len(run.background) == 0, e)
-	receipt := translated(t, &run, `{"toolName":"inspect",`+end)
-	require.That(t, receipt.State.Snapshot != nil, receipt)
-	_, ok = run.translate([]byte(update))
-	require.That(t, !ok && probe.details == details, probe)
+	require.That(t, e.Kind == driver.ToolUpdated && e.State.Working != nil && e.Display != nil && e.Display.Finished &&
+		e.Display.ToolName == "inspect" && e.Report != nil && e.Report.End && string(e.Report.Details) == details, e)
 }
 
 func TestPiLiveToolUsage(t *testing.T) {

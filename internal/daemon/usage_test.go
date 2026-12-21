@@ -162,7 +162,7 @@ func float(v *float64) float64 {
 	return *v
 }
 
-func TestPlanUsageMatchesPiGouiAndBroadcastsOnlyChanges(t *testing.T) {
+func TestPlanUsageBroadcastsOnlyChanges(t *testing.T) {
 	q := newFakeQuota(t)
 	f := setupUsage(t, q, 30*time.Millisecond, nil)
 	writeAuth(t, f.agent, loggedIn("FAKE-CX-ACCESS", "FAKE-CL-ACCESS"))
@@ -226,16 +226,16 @@ func TestPlanUsageEmptyWhenLoggedOutOrDisabled(t *testing.T) {
 }
 
 func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
-	// pi-goui's shared cache is neither read, written nor removed.
+	// Another client's cache must remain untouched.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	legacy := filepath.Join(home, ".pi", "cache", "pi-goui")
-	legacyFiles := map[string]string{}
+	other := filepath.Join(home, ".pi", "cache", "other-client")
+	otherFiles := map[string]string{}
 	for _, dir := range []string{"quota-v1", "claude-quota-v1"} {
-		require.NoError(t, os.MkdirAll(filepath.Join(legacy, dir), 0700))
-		name := filepath.Join(legacy, dir, "legacy.json")
-		legacyFiles[name] = `{"legacy":true}`
-		require.NoError(t, os.WriteFile(name, []byte(legacyFiles[name]), 0600))
+		require.NoError(t, os.MkdirAll(filepath.Join(other, dir), 0700))
+		name := filepath.Join(other, dir, "snapshot.json")
+		otherFiles[name] = `{"external":true}`
+		require.NoError(t, os.WriteFile(name, []byte(otherFiles[name]), 0600))
 	}
 	state := filepath.Join(t.TempDir(), "state")
 	q := newFakeQuota(t)
@@ -273,11 +273,11 @@ func TestPlanUsageFallsBackToCacheAndDropsOldAccounts(t *testing.T) {
 	eventually(t, func() bool { return len(plans(w2)) == 0 })
 	noSecrets(t, w2)
 
-	for name, data := range legacyFiles {
+	for name, data := range otherFiles {
 		got, err := os.ReadFile(name)
-		require.Thatf(t, err == nil && string(got) == data, "legacy cache %s changed: %v", name, err)
+		require.Thatf(t, err == nil && string(got) == data, "external cache %s changed: %v", name, err)
 		m, _ := filepath.Glob(filepath.Join(filepath.Dir(name), "*"))
-		require.Thatf(t, len(m) == 1, "legacy cache directory written: %v", m)
+		require.Thatf(t, len(m) == 1, "external cache directory written: %v", m)
 	}
 }
 

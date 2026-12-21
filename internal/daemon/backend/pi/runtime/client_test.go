@@ -52,7 +52,7 @@ func TestRPCChild(t *testing.T) {
 				emit(map[string]any{"id": c["id"], "type": "response", "command": "failure", "success": false, "error": "expected failure"})
 				return
 			case "env":
-				c["value"] = map[string]string{"agentDir": os.Getenv("PI_CODING_AGENT_DIR"), "session": os.Getenv("PI_SESSION_ID"), "kitty": os.Getenv("KITTY_WINDOW_ID"), "config": os.Getenv("MOGU_KEEP"), "protocol": os.Getenv("PI_GOUI_PROTOCOL"), "uiProtocol": os.Getenv("PI_UI_PROTOCOL"), "snapshotParent": os.Getenv("MOGU_PLUGIN_SNAPSHOT_PARENT")}
+				c["value"] = map[string]string{"agentDir": os.Getenv("PI_CODING_AGENT_DIR"), "session": os.Getenv("PI_SESSION_ID"), "kitty": os.Getenv("KITTY_WINDOW_ID"), "config": os.Getenv("MOGU_KEEP"), "tokenPresent": fmt.Sprint(os.Getenv("MOGU_TOKEN") != ""), "snapshotParent": os.Getenv("MOGU_PLUGIN_SNAPSHOT_PARENT")}
 			}
 			emit(map[string]any{"type": "response", "id": c["id"], "success": true, "data": map[string]any{"value": c["value"]}})
 			if os.Getenv("MOGU_RPC_TEST_CHILD") == "once" {
@@ -143,12 +143,22 @@ func TestNativeMessageObjectsAreEvents(t *testing.T) {
 	}
 }
 
+func TestNativeUIRequestsAreForwarded(t *testing.T) {
+	c := &Client{incoming: make(chan Event, 1)}
+	for _, raw := range []string{
+		`{"type":"extension_ui_request","method":"input","id":"a","title":"mogu:plugin-snapshot:v1:context"}`,
+		`{"type":"extension_ui_request","method":"notify","message":"notice"}`,
+	} {
+		c.handleFrame([]byte(raw))
+		require.That(t, len(c.incoming) == 1 && string((<-c.incoming).Data) == raw, raw)
+	}
+}
+
 func TestEnvironmentIsolation(t *testing.T) {
 	t.Setenv("PI_SESSION_ID", "parent")
 	t.Setenv("KITTY_WINDOW_ID", "parent-pane")
 	t.Setenv("MOGU_KEEP", "preserved")
-	t.Setenv("PI_GOUI_PROTOCOL", "stale")
-	t.Setenv("PI_UI_PROTOCOL", "stale")
+	t.Setenv("MOGU_TOKEN", "fixture-only")
 	t.Setenv("MOGU_PLUGIN_SNAPSHOT_PARENT", "stale")
 	c := testClient(t, "normal")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -157,7 +167,7 @@ func TestEnvironmentIsolation(t *testing.T) {
 	require.NoError(t, err)
 	var v struct{ Value map[string]string }
 	json.Unmarshal(raw, &v)
-	require.Thatf(t, v.Value["session"] == "" && v.Value["kitty"] == "" && v.Value["config"] == "preserved" && v.Value["agentDir"] != "" && v.Value["protocol"] == "" && v.Value["uiProtocol"] == "" && v.Value["snapshotParent"] == fmt.Sprint(os.Getpid()), "environment: %s", raw)
+	require.Thatf(t, v.Value["session"] == "" && v.Value["kitty"] == "" && v.Value["config"] == "preserved" && v.Value["agentDir"] != "" && v.Value["tokenPresent"] == "false" && v.Value["snapshotParent"] == "", "environment: %s", raw)
 }
 func TestChildEnvironmentDropsParentNodeIPC(t *testing.T) {
 	t.Setenv("NODE_CHANNEL_FD", "3")

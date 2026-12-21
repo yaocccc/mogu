@@ -14,7 +14,7 @@ func TestClientPreferencesAreLocal(t *testing.T) {
 	dir := bookmarkDir(t)
 	agent := t.TempDir()
 	t.Setenv("PI_CODING_AGENT_DIR", agent)
-	require.NoError(t, os.WriteFile(filepath.Join(agent, "goui.json"), []byte(`invalid`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(agent, "tui.json"), []byte(`invalid`), 0600))
 	theme, keys, err := ReadPreferences().Load()
 	require.That(t, err == nil && theme.Accent != "" && keys.Match("app.exit", "ctrl+d"), theme, err)
 	file := filepath.Join(dir, "tui.json")

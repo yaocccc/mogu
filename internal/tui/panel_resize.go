@@ -5,10 +5,8 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
-// Panel resizing is ported from pi-goui internal/core/ui/panel_resize.go
-// (MIT, Copyright (c) 2026 cavaldos): pressing the left button on the
-// sidebar's divider or on the left border of the details pane and dragging
-// changes that pane's width. The conversation keeps at least 40 columns,
+// Dragging the sidebar divider or the left border of the details
+// pane with the left button resizes it. The conversation keeps at least 40 columns,
 // the sidebar at least 24 and the details at least 20. The widths belong to
 // this running client only; they are not saved, and a smaller terminal
 // clamps them without forgetting them.

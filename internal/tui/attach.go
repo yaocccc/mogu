@@ -15,8 +15,8 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Clipboard paste (app.clipboard.pasteImage, Ctrl+V), ported from pi-goui's
-// images.go. The system clipboard is read off the UI loop (clipboard.go):
+// Clipboard paste (app.clipboard.pasteImage, Ctrl+V) reads the system
+// clipboard off the UI loop (clipboard.go):
 // images become attachments shown as [imageN] markers, copied files images
 // or @path references, text is inserted as is. A marker drives what is sent:
 // deleting it drops the image. Without a native helper the terminal

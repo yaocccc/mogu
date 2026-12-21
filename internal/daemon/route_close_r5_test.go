@@ -23,10 +23,6 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 	for _, order := range []string{"probe-first", "force-first", "command-after-close", "command-after-reopen"} {
 		t.Run(order, func(t *testing.T) {
 			afterReopen := order == "command-after-reopen"
-			if afterReopen {
-				// Only the old fake writer advertises openai-codex instead of test.
-				t.Setenv("MOGU_TEST_FAST", "1")
-			}
 			f := newExitFixture(t)
 			h, p := f.h, f.p
 			s, ctx, file := h.s, p.ctx, h.file
@@ -60,13 +56,19 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 			}
 			var late func()
 			if order == "command-after-close" || afterReopen {
+				// Give the old writer a different native catalog. Its late reply
+				// must not overwrite the replacement's unrestricted routes.
+				settings := filepath.Join(s.FileRoot(), "settings.json")
+				if afterReopen {
+					require.NoError(t, os.WriteFile(settings, []byte(`{"enabledModels":["test/fixture-second"]}`), 0600))
+				}
 				request(1, proto.MethodSessionModels, proto.SessionRef{Session: h.id})
 				late = f.callback()
 				force()
 				f.exited()
 				reply(2, "")
 				if afterReopen {
-					t.Setenv("MOGU_TEST_FAST", "0")
+					require.NoError(t, os.Remove(settings))
 				} else {
 					f.event(late)
 					reply(1, "binding_changed")
@@ -127,7 +129,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 				require.NoError(t, s.dispatchSession(p, proto.Frame{ID: 5, Method: proto.MethodSessionModels, Params: marshal(proto.SessionRef{Session: h.id})}))
 				var live proto.ModelsResult
 				require.NoError(t, json.Unmarshal(reply(5, ""), &live))
-				require.That(t, len(live.Routes) > 0 && live.Routes[0].Provider == "test", live.Routes)
+				require.That(t, len(live.Routes) == 2 && live.Routes[0].Provider == "test", live.Routes)
 				intact, ok := askActor(ctx, h, func() bool {
 					w, generation := h.routes.writer, h.routes.epoch
 					matches := func() bool {

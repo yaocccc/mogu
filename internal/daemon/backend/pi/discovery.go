@@ -2,8 +2,10 @@ package pi
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -77,13 +79,18 @@ func (d *Driver) inspectMetadata(rel string, live bool) (discovered, error) {
 		return v, nil
 	}
 	r := bufio.NewReaderSize(f, 512)
-	v.hdr, e = header(r)
-	if v.hdr.Type == "worker_transcript_header" { // a Worker recording, not a native CLI session
+	if !live && foreignRecord(r) {
 		v.shell = true
 	} else {
+		v.hdr, e = header(r)
 		if e != nil {
-			return discovered{}, e
+			if live || v.hdr.Type == "" || v.hdr.Type == "session" {
+				return discovered{}, e
+			}
+			v.shell = true
 		}
+	}
+	if !v.shell {
 		pos, e := f.Seek(0, io.SeekCurrent)
 		if e != nil {
 			return discovered{}, e
@@ -106,6 +113,53 @@ func (d *Driver) inspectMetadata(rel string, live bool) (discovered, error) {
 	}
 	v.info = current
 	return v, nil
+}
+
+// Some JSONL streams identify a different format before a large payload.
+// Inspect just the first buffer without consuming it. If uncertain, always
+// defer to the bounded Pi header reader, including its corruption checks.
+func foreignRecord(r *bufio.Reader) bool {
+	prefix, err := r.Peek(r.Size())
+	line, _, complete := bytes.Cut(prefix, []byte{'\n'})
+	if complete || err == io.EOF {
+		// A small record without any session fields is not a Pi header.
+		if bytes.Contains(line, []byte(`"type":"session"`)) {
+			return false // common native header: decode only once
+		}
+		var fields *struct{ Type, ID, Cwd, ParentSession, MoguFork json.RawMessage }
+		return json.Unmarshal(line, &fields) == nil && fields != nil && fields.Type == nil &&
+			fields.ID == nil && fields.Cwd == nil && fields.ParentSession == nil && fields.MoguFork == nil
+	}
+	kind := prefixRecordType(line)
+	return kind != "" && kind != "session"
+}
+
+// Look only at complete top-level fields. A large value can truncate the
+// prefix, and nested objects may have their own unrelated type.
+func prefixRecordType(line []byte) string {
+	d := json.NewDecoder(bytes.NewReader(line))
+	open, err := d.Token()
+	if err != nil || open != json.Delim('{') {
+		return ""
+	}
+	var skip json.RawMessage
+	for d.More() {
+		key, err := d.Token()
+		if err != nil {
+			return ""
+		}
+		if key == "type" {
+			var kind string
+			if d.Decode(&kind) == nil {
+				return kind
+			}
+			return ""
+		}
+		if d.Decode(&skip) != nil {
+			return ""
+		}
+	}
+	return ""
 }
 
 // CreatedMetadata checks the inode captured at startup,
@@ -241,14 +295,6 @@ func (d *Driver) walkFiles(ctx context.Context, cursor string, visit func(string
 		}
 		if de.IsDir() || !de.Type().IsRegular() || filepath.Ext(path) != ".jsonl" {
 			return nil
-		}
-		// sol-pi stores observation records alongside native session logs.
-		// Exclude only its ledger, before opening any extension-owned data.
-		if de.Name() == "ledger.jsonl" {
-			parts := strings.Split(path, "/") // fs.WalkDir uses slash paths
-			if len(parts) == 5 && parts[1] == "sol-pi" && parts[3] == "observation-pack" {
-				return nil
-			}
 		}
 		return visit(filepath.FromSlash(path), de)
 	})

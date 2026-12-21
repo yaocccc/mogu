@@ -381,7 +381,7 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Status, meta.Busy, meta.Title = proto.StatusIdle, false, "Alpha" })
 	patchMeta(t, m, "b", func(meta *proto.SessionMeta) { meta.Status, meta.Title = proto.StatusWaiting, "Beta" })
 	m.recent = []proto.SessionSummary{{LogicalID: "saved", File: "/sessions/old.jsonl", Name: "Old talk", Modified: time.Now().Add(-3 * time.Hour).UnixMilli()}}
-	// pi-goui's sidebar: project header, RECENTS, + New session, cards.
+	// Sidebar order: project header, RECENTS, + New session, cards.
 	mustProjectHeading(t, m, "project")
 	mustContain(t, m, "Old talk", "+ New session", "  Alpha", "? Beta")
 	press(t, m, key(tea.KeyTab))

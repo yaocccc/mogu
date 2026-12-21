@@ -27,14 +27,13 @@ func ownerActions(t *testing.T, b driver.Binding) (driver.CommandSource, driver.
 
 func TestPiOwnerActionsNative(t *testing.T) {
 	f := setup(t)
-	t.Setenv("MOGU_TEST_BRIDGE", "")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	b := f.resume(t, ctx)
 	defer b.Close()
 	s, c := ownerActions(t, b)
 	rows, err := s.Commands(ctx)
-	require.That(t, err == nil && rows != nil && len(rows) == 0, rows, err)
+	require.That(t, err == nil && len(rows) == 1 && rows[0].Name == "fixture-command" && rows[0].Source == "extension", rows, err)
 	const instructions = "  keep 引用\n\tand trailing spaces  "
 	require.NoError(t, c.CompactWritten(ctx, "", nil))
 	require.NoError(t, c.CompactWritten(ctx, instructions, nil))

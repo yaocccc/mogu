@@ -4,8 +4,8 @@ package daemon_test
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +22,7 @@ func (p *piScenarioRun) ownerCommands(m proto.SessionMeta) {
 	p.t.Helper()
 	before := len(p.journal("get_commands"))
 	got := callResult[proto.CommandsResult](p.w, proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(m)})
-	require.That(p.t, slices.Equal(got.Commands, []proto.Command{{Name: "pi-ui-rpc", Source: "extension"}}) &&
+	require.That(p.t, slices.Equal(got.Commands, []proto.Command{{Name: "fixture-command", Source: "extension"}}) &&
 		len(p.journal("get_commands")) == before+1, "native command listing", got)
 }
 
@@ -101,7 +101,7 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 			// This fixture deliberately drops native settings on restart. A
 			// listing may open it, but the observed drift must revoke reuse.
 			got := callResult[proto.CommandsResult](p.w, proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(cold)})
-			require.That(t, len(got.Commands) == 1 && got.Commands[0].Name == "pi-ui-rpc", got)
+			require.That(t, len(got.Commands) == 1 && got.Commands[0].Name == "fixture-command", got)
 			p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
 				return s.Meta.Phase == proto.PhaseLive && s.Meta.NativeID == cold.NativeID &&
 					s.Meta.Model.ID == "fixture-model" && !s.Meta.Actions.Compact && !s.Meta.Actions.Commands
@@ -112,6 +112,18 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 			require.That(t, len(p.journal("get_commands")) == before && len(p.journal("start")) == 2 && slices.Equal(sent, []string{"first", "switch"}), sent)
 		})
 	}
+}
+
+// session.models also reports the enabledModels subset.
+func TestSessionModelsScoped(t *testing.T) {
+	f := setup(t, 0)
+	a := f.connect(t)
+	i := a.create()
+	m := callResult[proto.ModelsResult](a, proto.MethodSessionModels, proto.SessionRef{Session: i.Session})
+	require.Thatf(t, len(m.Routes) == 2 && len(m.Models) == 2 && m.Scoped == nil, "unscoped: %+v", m)
+	writeJSON(t, filepath.Join(f.agent, "settings.json"), map[string]any{"enabledModels": []string{"test/*second:high"}})
+	a.call(proto.MethodSessionModels, proto.SessionRef{Session: i.Session}, &m)
+	require.Thatf(t, len(m.Routes) == 1 && m.Routes[0].Model == "fixture-second" && len(m.Models) == 2 && len(m.Scoped) == 1 && m.Scoped[0] == (view.ModelInfo{ID: "fixture-second", Name: "fixture-second", Provider: "test", ContextWindow: 200000}), "scoped: %+v", m)
 }
 
 func TestPiRouteInputsWire(t *testing.T) {
@@ -155,7 +167,7 @@ func TestPiRouteInputsWire(t *testing.T) {
 				applied := p.journal("settings_at_prompt")
 				require.That(t, len(applied) == 1 && applied[0]["model"] == "fixture-second" && applied[0]["thinking"] == "high" &&
 					len(p.journal("set_model")) == models+1 && len(p.journal("set_thinking_level")) == levels+1, applied)
-				prompts := slices.DeleteFunc(p.journal("prompt"), func(c map[string]any) bool { return strings.HasPrefix(c["message"].(string), "/pi-ui-rpc ") })
+				prompts := p.journal("prompt")
 				require.That(t, len(prompts) == 1 && prompts[0]["message"] == v.Text &&
 					stringify(prompts[0]["images"]) == `[{"data":"AQID","mimeType":"image/png","type":"image"}]`, prompts)
 				s := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) == 2 })

@@ -38,7 +38,6 @@ type Driver struct {
 	cfg     Config
 	root    string
 	titles  driver.TitleCache
-	speeds  *SpeedModes
 }
 
 var _ driver.Driver = (*Driver)(nil)
@@ -54,7 +53,7 @@ func New(cfg Config) (*Driver, error) {
 	}
 	cfg.AgentDir = agent
 	cfg.Args = slices.Clone(cfg.Args)
-	return &Driver{cfg: cfg, root: filepath.Join(agent, "sessions"), speeds: NewSpeedModes(agent)}, nil
+	return &Driver{cfg: cfg, root: filepath.Join(agent, "sessions")}, nil
 }
 
 func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.Model, error) {
@@ -93,7 +92,7 @@ func (d *Driver) RouteModels(ctx context.Context, cwd string) ([]driver.RouteMod
 		// The local catalog may omit input or the entire default model. Allow
 		// an image attempt in that case; dispatch still requires live Pi proof.
 		input := cfg.catalog[[2]string{m.Provider, m.ID}].Input
-		out = append(out, driver.RouteModel{SpeedTiers: ModelSpeeds(m.Provider, nil), SharedSpeed: true, Default: preferred, Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: m.Levels, Images: input == nil || slices.Contains(input, "image")})
+		out = append(out, driver.RouteModel{Default: preferred, Model: driver.Model{Provider: m.Provider, ID: m.ID, Name: m.Name}, Thinking: m.Levels, Images: input == nil || slices.Contains(input, "image")})
 	}
 	return out, ctx.Err()
 }
@@ -334,29 +333,9 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		events.window = b.initial.Model.ContextWindow
 		b.refresh = live.refreshState
 	}
-	if r.SharedSpeed {
-		b.speed, b.speedWake = d.speeds.Attach(c)
-		events.speed = b.speed
-		// Drain events during preparation just like the other startup reads.
-		// A failed restore blocks prompts, not an otherwise usable binding.
-		_, initial, err = startupRead(q, c, &events, initial, nil, func(ctx context.Context) (json.RawMessage, error) {
-			_ = b.speed.Sync(ctx)
-			return nil, nil
-		})
-		if err != nil {
-			b.speed.Close()
-			return fail(err)
-		}
-		if b.initial != nil {
-			b.initial.Speed = new(b.speed.Effective())
-		}
-	}
 	live.reserved = r.CreatePath != "" && info.Size() == 0
 	b.history = live.ReadLiveHistory
 	if _, loaded := d.active.LoadOrStore(key, live); loaded {
-		if b.speed != nil {
-			b.speed.Close()
-		}
 		return fail(driver.ErrBusy)
 	}
 	go b.pump(initial, &events)

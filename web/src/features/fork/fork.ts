@@ -1,5 +1,4 @@
-// "Fork from here", following Mogu internal/tui/fork.go and pi-goui
-// internal/core/ui/fork.go (MIT, Copyright (c) 2026 cavaldos).
+// "Fork from here" follows internal/tui/fork.go.
 import { reactive } from 'vue'
 import { Codes, ForkReasons, Methods, type Item, type SessionForkParams, type SessionForked } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'

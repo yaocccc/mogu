@@ -17,10 +17,9 @@ import (
 	"github.com/yaocccc/mogu/internal/statefile"
 )
 
-// The Dashboard's private cache, ported from pi-goui ui/activity_disk.go. It
-// stores only aggregates: no session file list, message IDs, prompts or
-// credentials. Unlike pi-goui (~/.pi/cache/pi-goui/dashboard-v1) it lives in
-// Mogu's own state directory:
+// The dashboard cache stores only aggregates: no session file list,
+// message IDs, prompts or credentials. Both files and shards live in
+// Mogu's state directory:
 //
 //	<state>/dashboard/<hash of store set>.json     first-paint snapshot
 //	<state>/dashboard/<hash of store>.json.ledger/ per-day event shards

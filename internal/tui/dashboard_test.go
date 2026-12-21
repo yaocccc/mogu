@@ -312,7 +312,7 @@ func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	require.Thatf(t, tb.dashOffset == m.dash.doc.LineCount()-m.lay.bodyHeight, "bottom: %d", tb.dashOffset)
 	press(t, m, key(tea.KeyHome, tea.ModCtrl))
 	require.That(t, tb.dashOffset == 0 && m.lay.latest.w == 0, "top or latest button")
-	// A pending echo (just sent) replaces it, like pi-goui.
+	// A pending echo (just sent) replaces it.
 	tb.echo = &echo{text: "hello"}
 	tb.dirty = true
 	mustNotContain(t, m, "TODAY")
@@ -382,7 +382,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	expect(t, d, proto.MethodFSGit, nil)
 	p := enterDashboardPage(t, m)
 	require.Thatf(t, p != nil && p.tag == "setting" && len(p.options) == 11 && p.options[0].label == "[✓] 活动", "settings %+v", p)
-	// Space hides Activity; "[" moves Today up, "]" down, like pi-goui.
+	// Space hides Activity; "[" moves Today up, "]" down.
 	press(t, m, key(' '))
 	require.That(t, p.options[0].label == "[ ] 活动" && m.top() == p, p.options[0])
 	press(t, m, key(tea.KeyDown), key('['), key(']'), key('['))

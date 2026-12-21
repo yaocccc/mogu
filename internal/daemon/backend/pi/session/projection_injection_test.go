@@ -4,33 +4,26 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestSessionProjectionIsOptionalAndInstanceScoped(t *testing.T) {
+func TestCustomCheckpointCannotInjectState(t *testing.T) {
 	const compact = `{"type":"compaction","id":"c","parentId":null,"summary":"Summary"}`
-	const metric = `{"type":"custom","id":"m","parentId":"c","customType":"sol-pi-online-context-metrics-v1","data":{"version":1,"compactionId":"c","estimated":true,"beforeTokens":40,"afterTokens":20}}`
-	var enabled, other, native State
-	enabled.SetExtensionProjection(&sessionview.State{})
-	other.SetExtensionProjection(&sessionview.State{})
-	history := json.RawMessage(`{"entries":[` + compact + `,` + metric + `],"leafId":"m"}`)
-	require.NoError(t, enabled.LoadEntries(history))
-	require.NoError(t, native.LoadEntries(history))
-	require.NoError(t, other.LoadEntries(json.RawMessage(`{"entries":[`+compact+`],"leafId":"c"}`)))
-	for _, s := range []*State{&enabled, &other, &native} {
-		require.That(t, len(s.Items) == 1 && s.MessageCount == 1, "optional projection altered the transcript")
-	}
-	require.That(t, enabled.Items[0].Compaction != nil && native.Items[0].Compaction == nil && other.Items[0].Compaction == nil, "compaction metrics leaked to another session or a disabled projector")
+	const private = `{"type":"custom","id":"m","parentId":"c","customType":"example.metrics","data":{"version":1,"compactionId":"c","estimated":true,"beforeTokens":40,"afterTokens":20,"message":{"role":"user","content":"private"}}}`
+	var s State
+	require.NoError(t, s.LoadEntries(json.RawMessage(`{"entries":[`+compact+`,`+private+`],"leafId":"m"}`)))
+	require.That(t, len(s.Items) == 1 && s.MessageCount == 1 && s.Items[0].Compaction == nil && s.Items[0].Text == "Context compacted — earlier messages retained\nSummary", "custom data changed transcript", s.Items)
 }
 
-func TestSessionProjectionVisibilityDoesNotPoisonRecordCache(t *testing.T) {
-	raw := json.RawMessage(`{"messages":[{"role":"custom","customType":"web-search-content-ready","content":[{"type":"text","text":"background"}]},{"role":"assistant","content":[{"type":"text","text":"visible"}]}]}`)
+func TestCustomMessageVisibilityDoesNotPoisonRecordCache(t *testing.T) {
 	var s State
-	require.NoError(t, s.LoadMessages(raw))
-	require.Thatf(t, len(s.Items) == 2 && s.MessageCount == 2, "native fallback lost records: %+v", s.Items)
-	s.SetExtensionProjection(&sessionview.State{})
-	require.Thatf(t, len(s.Items) == 1 && s.Items[0].Text == "visible" && s.Items[0].MessageIndex == 2 && s.MessageCount == 2, "hidden record changed ordinals: %+v", s.Items)
-	s.SetExtensionProjection(nil)
-	require.Thatf(t, len(s.Items) == 2 && s.Items[0].Text == "background" && s.Items[1].MessageIndex == 2 && s.MessageCount == 2, "detaching projection lost cached native output: %+v", s.Items)
+	for _, display := range []string{"true", "false", "true"} {
+		raw := json.RawMessage(`{"entries":[{"type":"message","id":"m","parentId":null,"message":{"role":"custom","customType":"example","display":` + display + `,"content":[{"type":"text","text":"background"}]}},{"type":"message","id":"a","parentId":"m","message":{"role":"assistant","content":[{"type":"text","text":"visible"}]}}],"leafId":"a"}`)
+		require.NoError(t, s.LoadEntries(raw))
+		if display == "false" {
+			require.That(t, len(s.Items) == 1 && s.Items[0].Text == "visible" && s.MessageCount == 1, "hidden custom message leaked", s.Items)
+		} else {
+			require.That(t, len(s.Items) == 2 && s.Items[0].Text == "background" && s.Items[1].MessageIndex == 2 && s.MessageCount == 2, "visible custom message missing", s.Items)
+		}
+	}
 }

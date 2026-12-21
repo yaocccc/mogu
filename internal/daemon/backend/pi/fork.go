@@ -81,12 +81,12 @@ func readForkHeader(r *bufio.Reader, id, cwd string) (session.Header, error) {
 		Type, ID, Cwd draftText
 		Version       draftField[int]
 		ParentSession draftField[string]
-		PiGouiFork    draftField[*session.ForkProvenance]
+		MoguFork      draftField[*session.ForkProvenance]
 	}
 	if err != nil || json.Unmarshal(raw, &h) != nil || h.Type != "session" || h.Version.value != 3 || string(h.ID) != id || filepath.Clean(string(h.Cwd)) != cwd {
 		return session.Header{}, driver.ErrHistory
 	}
-	return session.Header{Type: string(h.Type), ID: string(h.ID), Cwd: string(h.Cwd), ParentSession: h.ParentSession.value, Fork: h.PiGouiFork.value}, nil
+	return session.Header{Type: string(h.Type), ID: string(h.ID), Cwd: string(h.Cwd), ParentSession: h.ParentSession.value, Fork: h.MoguFork.value}, nil
 }
 
 type forkTree struct {

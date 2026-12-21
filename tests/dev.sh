@@ -4,7 +4,6 @@ set -euo pipefail
 [[ $# == 0 ]] || { echo "Usage: make dev" >&2; exit 2; }
 . tests/e2e-env.sh
 [[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" ]]
-unset MOGU_TEST_BRIDGE
 
 mogu_e2e_stop() {
 	# Use Bash's job table, not an unverified (possibly recycled) PID.

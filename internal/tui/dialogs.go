@@ -110,12 +110,12 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 			p.options = append(p.options, option{label: o, value: o})
 		}
 		if len(d.Options) > 6 {
-			p.hasEdit, p.filter = true, true // pi-goui: "Type to filter…"
+			p.hasEdit, p.filter = true, true
 		}
 		p.choose = func(m *Model, o option) tea.Cmd { return m.answerValue(session, d.ID, o.value) }
 	case "confirm":
 		p = newPopup(kindConfirm, title)
-		// pi-goui's order and labels; y/n remain shortcuts.
+		// Keep No first so the initial selection is safe; y/n remain shortcuts.
 		p.options = []option{{label: m.tr("No", "否"), value: "no"}, {label: m.tr("Yes", "是"), value: "yes"}}
 		p.choose = func(m *Model, o option) tea.Cmd {
 			ok := o.value == "yes"

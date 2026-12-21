@@ -12,9 +12,8 @@ import { askDeleteProject, chooseProject, openProjectForm, pinProject, sidebar }
 import { keepHighlight, projectIndex } from './history'
 
 /**
- * The project header and its inline list (pi-goui/TUI style: the list opens
- * under the header, inside the sidebar). Which project is selected is this
- * page's own state; choosing one also marks it most recently used.
+ * The list opens under the project header inside the sidebar. Selection
+ * belongs to this page; choosing a project also marks it most recently used.
  */
 const holdMenu = useHoldMenu()
 const trigger = ref<HTMLElement | null>(null)

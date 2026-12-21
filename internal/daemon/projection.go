@@ -134,10 +134,6 @@ func (h *handle) publishAfter(change session.ItemChange) {
 			h.beginRouteSettlement(h.routes.writer, "", true)
 		}
 	}
-	// A pure tail delta cannot contain a UI request or replace an old receipt.
-	if change.Previous == nil && change.Text == "" && change.Thinking == "" && change.Unchanged == nil {
-		h.projectBackgroundTools()
-	}
 	refresh := h.refreshToolProjection()
 	old := &h.snapshot
 	m := h.meta()

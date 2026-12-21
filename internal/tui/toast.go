@@ -101,7 +101,7 @@ func (m *Model) resumeToast() {
 	}
 }
 
-// Like pi-goui's internal/core/ui/toast.go, paint over the finished frame.
+// overlayToast paints the toast over the finished frame.
 func (m *Model) overlayToast(rows []string) {
 	l := &m.lay
 	l.toast = popupGeom{}

@@ -93,7 +93,7 @@ func (b *liveBinding) modelRows(ctx context.Context, display *driver.ModelList) 
 		if len(scope) > 0 && len(ConfiguredModels([]view.ModelInfo{info}, scope)) == 0 {
 			continue
 		}
-		out = append(out, driver.RouteModel{SpeedTiers: ModelSpeeds(m.Provider, b.speed), SharedSpeed: true, Model: driver.Model{ID: m.ID, Provider: m.Provider, Name: m.Name}, Images: slices.Contains(m.Input, "image"), Thinking: m.SupportedThinkingLevels()})
+		out = append(out, driver.RouteModel{Model: driver.Model{ID: m.ID, Provider: m.Provider, Name: m.Name}, Images: slices.Contains(m.Input, "image"), Thinking: m.SupportedThinkingLevels()})
 	}
 	if display != nil && len(scope) > 0 {
 		display.Scoped = ConfiguredModels(display.Models, scope)
@@ -159,7 +159,7 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 		return err
 	}
 	n := slices.IndexFunc(rows, func(m driver.RouteModel) bool { return in.Model == m.ID && in.Provider == m.Provider })
-	if n < 0 || in.Speed != "" && (in.Intent != "next" || b.speed == nil || rows[n].SpeedTiers[in.Speed] == "") {
+	if n < 0 || in.Speed != "" {
 		return driver.ErrUnavailable
 	}
 	if len(in.Images) > 0 {

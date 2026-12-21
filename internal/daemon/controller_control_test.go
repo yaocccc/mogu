@@ -104,17 +104,13 @@ func (p *piScenarioRun) queues() {
 	}
 	settled := p.check("queues settled", p.controlSettled(1, 2)).Meta
 	require.That(p.t, len(settled.Dialogs)+len(settled.PendingOperations)+len(settled.Steering)+len(settled.FollowUp) == 0, settled)
-	// Native activity probes also use "prompt"; only extension RPCs are
-	// excluded from the ordered user-input and approval journal.
 	var calls []string
 	for _, row := range edgeRows(p.t, filepath.Join(p.root, "wire.jsonl")) {
 		c, _ := row["command"].(map[string]any)
 		switch c["type"] {
 		case "prompt":
-			if !strings.HasPrefix(c["message"].(string), "/pi-ui-rpc ") {
-				behavior, _ := c["streamingBehavior"].(string)
-				calls = append(calls, behavior+":"+c["message"].(string))
-			}
+			behavior, _ := c["streamingBehavior"].(string)
+			calls = append(calls, behavior+":"+c["message"].(string))
 		case "clear_queue":
 			calls = append(calls, "clear_queue")
 		case "extension_ui_response":

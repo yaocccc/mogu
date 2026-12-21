@@ -19,9 +19,9 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Ported from pi-goui internal/core/ui/git.go: a bounded, read-only query
-// (no optional locks, no fsmonitor, no prompts, no auto gc) whose parent
-// GIT_* overrides and daemon secrets never reach the child.
+// Git queries are bounded and read-only (no optional locks, fsmonitor,
+// prompts or auto gc). Parent GIT_* overrides and daemon secrets never
+// reach the child.
 const (
 	gitQueryTimeout = 2 * time.Second
 	gitOutputLimit  = 256 << 10
@@ -162,7 +162,7 @@ func cloneGit(g *view.GitStatus) *view.GitStatus {
 	return new(*g)
 }
 
-// readGitStatus optionally adds pi-goui's worktree line counts to the status.
+// readGitStatus optionally includes worktree line counts.
 func readGitStatus(parent context.Context, cwd string, withLines bool) *view.GitStatus {
 	ctx, cancel := context.WithTimeout(parent, gitQueryTimeout)
 	defer cancel()
@@ -190,8 +190,8 @@ func readGitStatus(parent context.Context, cwd string, withLines bool) *view.Git
 	return info
 }
 
-// Ported from pi-goui readGitLines: sum HEAD→index and index→worktree text
-// counts (not the net diff from HEAD). This works on unborn branches and
+// readGitLines sums HEAD→index and index→worktree text counts (not
+// the net diff from HEAD). This works on unborn branches and
 // excludes untracked files and submodules. Conflicts or a failed/capped diff
 // leave LinesKnown false rather than report partial totals. A capped status
 // may hide changes, so both diffs then run regardless of its counts.

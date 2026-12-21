@@ -4,14 +4,14 @@
 
 第二部分的实际边界：
 
-- Pi Worker 视图只由 [worker.lua](../../examples/plugins/worker.lua) 声明（`pi:worker`，条件 `details.kind == "worker-ui"`，`subsession.rpc = "worker.transcript"`、子会话入口、`intro`、`usage.live` / `usage.final`）。Mogu 不自动安装或启用它，运行时也不依赖该文件存在。未启用时 Pi `worker` 显示为通用卡片，没有记录入口，也不计任务用量。
+- Pi Worker 视图只由 [worker.lua](../../examples/plugins/worker.lua) 声明（`pi:worker`，条件 `details.kind == "worker-ui"`，任务摘要、按需查看任务详情、`usage.live` / `usage.final`）。Mogu 不自动安装或启用它，运行时也不依赖该文件存在。未启用时 Pi `worker` 显示为通用卡片，没有记录入口，也不计任务用量。
 - daemon、TUI、Web 中的 Worker 专用视图、读取器和用量回退已删除；只读子会话保留为通用能力（`internal/daemon/extensions/subsession`、TUI `child_page.go`、Web `features/subsession`）。旧格式（从输出文本解析 JSON）不再支持。
 - 其余手写详情曾迁为内置默认模板：`internal/daemon/toolview/defaults/<tool>.json`，每个文件一份，用插件语法编译，仅做展示（不得声明 `subsession` / `usage`）。来源在协议上为保留值 `@host`，不匹配插件 ID 语法。
 - 之后 Pi 与 Codex 共用的 `ask_question`、`web_search`、`fetch_content`、`get_search_content`、`source_check`、`web_enable`、`obs_recall` 七份仅详情模板也已移除，不再特殊处理，默认走通用详情；`ask_question` 的专用历史卡片、详情和问答弹窗也已移除，codemode 和原生操作视图不变。现仅剩 `collab.json`（`codex:worker`，含卡片和详情）。
 - 之后 `update_plan` 的内置模板也已移除：未由插件声明时整项走通用卡片和详情。官方 TUI 和 Web 也不再显示输入框上方的计划面板，不再解释 `todos` 渲染器、旧 `SessionMeta.plan` 和 `planPlacement`；这些协议字段、事件和 `mogu.backend.subscribe` 仍保留兼容。下文关于 `update_plan` 和 `todos` 的描述是设计时背景。
 - 优先级：启用插件的声明先按插件 ID 字典序解决冲突，再由内置模板填补没人声明的键（`toolview.WithDefaults`）；胜出的插件整体替换该键，条件不满足也不回退。停用所有插件时仍使用内置模板（`toolview.Defaults`，目前仅 `codex:worker`）。
 - 与第 8 节的差异：Codex 适配器仍把协作项输出为工具 `worker`（`details.kind = "worker-ui"`），由独立的 `codex:worker` 内置模板显示；这是适配器命名，不是按工具名分支的显示逻辑。协议名 `session.workerTranscript`、转录记录类型名和 `proto.WorkerTranscript*` 原因常量按第 9 节保留。codemode 详情对 `worker()` 调用不再专门格式化，只显示原始参数。
-- 声明顶层可选布尔 `genericDetail`，投影为 `ToolDisplay.genericDetail`，默认行为不变；为 true 时详情走宿主通用工具详情，完整投影仍含 `detail`，供子会话任务索引、`subsession.intro` 及缺记录或记录不完整时的降级。worker.lua 1.0.4 启用它，卡片最多 12 个任务；TUI 和 Web 的单任务只读记录按顺序连续展示已有思考和执行，JSON 格式化，不含常规状态栏或模型栏。
+- `worker.lua` 只展示工具快照并投影用量，不提供执行记录入口，也不根据后台任务回执更新旧卡片。
 - 编辑、diff、图片、终端输出等专用视图不属于模板迁移范围，保持不变。
 
 第一部分落地时的边界（历史记录，其中“保留旧视图”“不默认启用”“原生 Worker 兼容逻辑仍在”已被第二部分取代）：
@@ -194,26 +194,7 @@ type DisplayOpen  struct { Kind string; Task int }       // Kind 目前只有 "s
 
 ## 6. 只读子会话（宿主能力）
 
-现状：daemon 通过 Pi 扩展桥调用 `worker.transcript` 增量读取子 agent 的记录，重放成条目，客户端经 `session.workerTranscript` 每 500ms 按 revision 轮询。其中写死了 `toolName == "worker"`。
-
-方案：
-
-- **插件声明入口**：在视图顶层声明读取方式，在行上声明引用。
-
-  ```lua
-  subsession = {
-    rpc   = "worker.transcript",        -- Pi 扩展桥方法名
-    intro = { { kind = "markdown", value = { path = ".objective" } } },  -- 子会话页顶部的任务说明
-  }
-  ```
-
-  行上的 `open = { subsession = { ref = ".transcript" } }` 指向条目数据里的转录描述符。
-
-- **宿主契约“子会话转录 v1”**：就是 `worker.transcript` 现在说的那套线格式（游标增量、`reset`、头记录和结束记录）。任何 Pi 扩展实现这套契约，就能通过插件声明接入。记录类型名里的 `worker_` 前缀作为历史名字保留，不改线格式。
-- **去掉硬编码**：`pirpc/events.go`、`projection.go`、`handle.go` 等处对 `"worker"` 的判断，改为“该工具注册了带 `subsession` 的视图”。现有的 toolId 白名单、`bindingEpoch` 校验、缓存与回收策略不变。
-- **协议**：`session.workerTranscript` 的参数和返回值本身已经是通用形状（`toolId + task`），保持不变。是否另加一个中性别名见第 9 节。
-- **客户端**：TUI 的 `workerPage` 和 Web 的 `WorkerTaskPage` 改名为通用子会话页。顶部“任务契约面板”不再解析首条用户消息，改为渲染插件声明的 `intro`。
-- **Codex**：协作项没有可读的子会话，继续返回 `unsupported`，行为不变。
+只读子会话要求后端提供 `meta.actions.workerTranscript`，且插件独立声明 `mogu.tools.transcript`。用户明确选择记录后，宿主再次核验权限、当前绑定和读取授权，才通过 `session.workerTranscript` 读取。原生 Pi 和 Codex 均不提供此能力。
 
 ## 7. 权限与配置
 
@@ -229,7 +210,7 @@ type DisplayOpen  struct { Kind string; Task int }       // Kind 目前只有 "s
 
 （已完成。以下为设计时的调研与计划，实际结果见文首“第二部分的实际边界”。）
 
-完成标准：除示例插件、测试夹具和已公开的协议名字（`session.workerTranscript`、转录记录类型名）之外，生产代码中不再有按 `worker` 工具名分支的逻辑；安装 `worker.lua` 后，Worker 卡片、详情和子会话页的信息与交互与现在等价。
+完成标准：除示例插件、测试夹具和已公开的协议名字（`session.workerTranscript`、转录记录类型名）之外，生产代码中不再有按 `worker` 工具名分支的逻辑；安装并启用 `worker.lua` 后可查看任务卡片和详情。
 
 调研确认的硬编码位置：
 

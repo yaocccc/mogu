@@ -120,55 +120,60 @@ func (b *liveBinding) emptyRoot() (driver.History, error) {
 	return driver.History{Fingerprint: session.RootFingerprint(session.Header{ID: b.src.Key.ID, Cwd: b.cwd})}, nil
 }
 
-// PluginSnapshot brackets the read with the same session identity checks as
-// other live reads. Never return native rejection text across the binding.
-func (b *liveBinding) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {
-	if err := b.check(ctx); err != nil {
-		return nil, err
+// Native state must explicitly report all three activity facts. The field
+// decoder also rejects repeated keys, even if the last value says idle.
+func nativeIdle(raw json.RawMessage) (bool, error) {
+	var st struct {
+		IsStreaming, IsCompacting draftField[*bool]
+		PendingMessageCount       draftField[*int]
 	}
-	if err := b.verify(ctx); err != nil {
-		return nil, err
+	if json.Unmarshal(raw, &st) != nil || st.IsStreaming.value == nil || st.IsCompacting.value == nil ||
+		st.PendingMessageCount.value == nil || *st.PendingMessageCount.value < 0 {
+		return false, errors.New("native idle state unconfirmed")
 	}
-	raw, err := b.c.PluginSnapshot(ctx, pluginID)
-	if err != nil {
-		return nil, safeBindingError(err)
-	}
-	if err := b.verify(ctx); err != nil {
-		return nil, err
-	}
-	if err := b.check(ctx); err != nil {
-		return nil, err
-	}
-	return raw, nil
+	return !*st.IsStreaming.value && !*st.IsCompacting.value && *st.PendingMessageCount.value == 0, nil
 }
 
-// ConfirmIdle requires native activity evidence, independently of history.
-// The controller must serialize this point-in-time check with new dispatch.
+// ConfirmIdle brackets the authenticated native state with the event pump so
+// a stale reply cannot certify idle over a run or compaction transition.
+// The controller still serializes this point-in-time check with dispatch.
 func (b *liveBinding) ConfirmIdle(ctx context.Context) (bool, error) {
-	if b.speed != nil && b.speed.Busy() {
-		return false, nil
-	}
 	if err := b.check(ctx); err != nil {
 		return false, err
 	}
 	if err := b.verify(ctx); err != nil {
 		return false, err
 	}
-	ok, err := pirpc.ConfirmIdle(ctx, b.c)
+	before, err := b.activityStamp(ctx)
+	if errors.Is(err, driver.ErrBusy) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	raw, err := b.guard.state(ctx)
+	if err != nil {
+		return false, err
+	}
+	ok, err := nativeIdle(raw)
 	if err != nil || !ok {
 		return false, safeBindingError(err)
 	}
-	if err := b.verify(ctx); err != nil {
+	after, err := b.activityStamp(ctx)
+	if errors.Is(err, driver.ErrBusy) {
+		return false, nil
+	}
+	if err != nil {
 		return false, err
 	}
 	if err := b.check(ctx); err != nil {
 		return false, err
 	}
-	// A native idle report doesn't settle withdrawn approvals.
+	// A native idle report doesn't settle outstanding or withdrawn approvals.
 	b.dialogs.Lock()
-	unresolved := len(b.dialogs.ambiguous) != 0
+	unresolved := len(b.dialogs.pending) != 0 || len(b.dialogs.ambiguous) != 0
 	b.dialogs.Unlock()
-	return !unresolved && (b.speed == nil || !b.speed.Busy()), nil
+	return before == after && !unresolved, nil
 }
 
 // ReadLiveHistory authenticates (after, current native leaf] before sealing.

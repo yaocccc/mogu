@@ -30,13 +30,31 @@ func childBackends(t testing.TB, id, agent string) *driver.Registry {
 	return reg
 }
 
+// The cache tests supply native message events directly. Project them with
+// the test actor, without depending on a backend recording provider.
+type childEvents []json.RawMessage
+
+func (prev childEvents) ReplayRecording(events []json.RawMessage, reset bool) (driver.RecordingProjection, error) {
+	if reset {
+		prev = nil
+	}
+	next := append(prev[:len(prev):len(prev)], events...)
+	state, _ := newPiToolActor(nil)
+	if len(prev) > 0 {
+		state.ApplyBatch(prev)
+		if len(events) == 1 {
+			if tail := state.PrepareTailDelta(events[0], nil); tail != nil {
+				return driver.RecordingProjection{Next: next, Items: state.Items, MessageCount: state.MessageCount, Tail: tail}, nil
+			}
+		}
+	}
+	state.ApplyBatch(events)
+	return driver.RecordingProjection{Next: next, Items: state.Items, MessageCount: state.MessageCount}, nil
+}
+
 func childReplay(t testing.TB) subsession.Replay {
 	t.Helper()
-	owner, err := childBackends(t, "worker", t.TempDir()).Writer("worker")
-	require.NoError(t, err)
-	projector, ok := owner.Driver.(driver.RecordingProjector)
-	require.That(t, ok, "no child recording projector")
-	return subsession.NewReplay(projector.NewRecordingReplay())
+	return subsession.NewReplay(childEvents{})
 }
 
 func childFixture(t *testing.T) (*handle, proto.WorkerTranscriptParams) {
@@ -65,7 +83,7 @@ func childRegistry(t *testing.T, method string) *toolview.Registry {
 }
 
 func (h *handle) observeToolReports(name, toolID string, details json.RawMessage) {
-	h.observeChildCall(&driver.ToolReport{ToolName: name, ToolID: toolID, Details: details})
+	h.observeReport(&h.childReports, &driver.ToolReport{ToolName: name, ToolID: toolID, Details: details})
 }
 
 func openChildReports(t *testing.T) (*handle, string) {
@@ -122,7 +140,7 @@ read:
 	}
 	require.That(t, len(reports) == 4 && !reports[0].End && reports[3].End)
 	for _, r := range []*driver.ToolReport{reports[0], reports[3]} {
-		h.observeChildCall(r)
+		h.observeReport(&h.childReports, r)
 		for _, query := range []proto.WorkerTranscriptParams{q, {ID: childID}} {
 			m, err := h.subsessionTask(query)
 			require.That(t, err == nil && m.Transcript.ID == childID && m.parent.method == "audit.transcript" && m.Active && m.ModelID == "local", err)
@@ -137,7 +155,7 @@ read:
 		require.That(t, r.ToolName == "" && len(r.Details) == 0 && !r.End)
 		h.observeToolReports(item.ToolName, item.ToolID, item.Details)
 		check(true)
-		h.observeChildCall(r)
+		h.observeReport(&h.childReports, r)
 		check(false)
 		h.observeToolReports("", item.ToolID, item.Details)
 		check(true)
@@ -317,7 +335,7 @@ func TestChildTranscriptRevokesStaleRecording(t *testing.T) {
 func TestChildTranscriptRecoveryRequiresLiveCall(t *testing.T) {
 	for _, change := range []string{
 		"no-frame", "duplicate", "wrong-item", "wrong-tool", "error", "dropped", "mismatch", "start", "end", "rename",
-		"new-run", "writer", "epoch", "start-only", "wrong-gap", "untrusted-name", "unrelated", "nested", "background",
+		"new-run", "writer", "epoch", "start-only", "wrong-gap", "untrusted-name", "unrelated", "nested",
 		"repeated-duplicate", "repeated-mismatch", "repeated-end", "repeated-start-only",
 	} {
 		t.Run(change, func(t *testing.T) {
@@ -362,8 +380,6 @@ func TestChildTranscriptRecoveryRequiresLiveCall(t *testing.T) {
 				e.Report.ToolID, e.ItemID, e.Live.Items[0].ToolID = "other", "other", "other"
 			case "nested":
 				e.Live.ParentToolID = "outer"
-			case "background":
-				h.routes.stream.live.snapshots = map[string]*backgroundTool{item.ToolID: {name: item.ToolName, epoch: h.routes.epoch}}
 			case "wrong-tool":
 				e.Live.Items[0].ToolName = "other"
 			case "error":
@@ -527,7 +543,7 @@ func TestChildTranscriptReaderSelection(t *testing.T) {
 	tmpl, err := toolview.Compile("example", []byte(`{"driver":["pi"],"tool":"worker","card":{"title":"only"}}`))
 	require.NoError(t, err)
 	require.That(t, !toolview.New(tmpl).HasChildren("pi", "worker"), "display-only declaration exposed a reader")
-	_, err = toolview.CompileTranscript("example", []byte(`{"driver":["pi"],"tool":"worker","rpc":"worker.transcript"}`))
+	_, err = toolview.CompileTranscript("example", []byte(`{"driver":["pi"],"tool":"worker","rpc":"audit.transcript"}`))
 	require.That(t, err != nil, "RPC alone must not authorize a reader")
 }
 
@@ -564,7 +580,7 @@ func TestChildTranscriptRequiresCurrentDeclaration(t *testing.T) {
 	h.observeToolReports(item.ToolName, item.ToolID, item.Details)
 	check(false)
 	tmpl, err := toolview.CompileTranscript("example", []byte(`{"driver":["pi"],"tool":"worker","when":{"path":"details.kind","eq":"worker-ui"},
-		"rpc":"worker.transcript","each":"details.tasks","ref":".transcript","index":".index"}`))
+		"rpc":"audit.transcript","each":"details.tasks","ref":".transcript","index":".index"}`))
 	require.NoError(t, err)
 	h.s.plugins.views.Store(toolview.New(tmpl))
 	check(false) // reports before opt-in cannot authorize access
@@ -579,7 +595,7 @@ func TestChildTranscriptRequiresCurrentDeclaration(t *testing.T) {
 }
 
 // Use the native catalog and draft store, but no agent. Access checks must
-// finish before a bridge read, including when joining an existing read.
+// finish before a recording read, including when joining an existing read.
 type childRecordingDriver struct{ driver.Driver }
 
 type childRecordingBinding struct {
@@ -619,6 +635,11 @@ func bindChildHistory(t *testing.T, h *handle) {
 func openChildWriter(t *testing.T, h *handle, key driver.NativeKey) {
 	t.Helper()
 	instance, err := h.s.backends.Writer(h.source)
+	require.NoError(t, err)
+	// Keep the native file store for alias and inode checks. Only the
+	// controller opens a recording-capable test binding.
+	instance.Capabilities.WorkerTranscript = true
+	h.s.backends, err = driver.NewRegistry(instance)
 	require.NoError(t, err)
 	instance.Driver = childRecordingDriver{instance.Driver}
 	reg, err := driver.NewRegistry(instance)
@@ -692,7 +713,7 @@ func TestChildTranscriptDraftAccess(t *testing.T) {
 	h.subsessionTranscript(creator, 5, marshal(q))
 	require.That(t, len(e.waiters) == 1 && len(creator.out) == 0)
 
-	// The header can be mid-append when the bridge returns. Neither the
+	// The header can be mid-append when the read returns. Neither the
 	// delayed reply nor a subsequent cache hit may bypass the inode check.
 	require.NoError(t, os.WriteFile(h.file, []byte(`{"type":`), 0600))
 	e.reading, e.shown, e.readAt = false, true, time.Now()

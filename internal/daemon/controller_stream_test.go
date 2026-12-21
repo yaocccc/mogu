@@ -160,13 +160,11 @@ func (p *piScenarioRun) stream() {
 
 func (p *piScenarioRun) workers() {
 	p.hold()
-	// Use the completed recording from fake_rpc.py. The real Worker reader
-	// requires both a live report granting access and a persisted declaration.
 	const args = `{"tasks":[{"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go"}]}`
-	const taskFields = `"index":0,"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go","modelId":"test/fixture-worker","transcript":{"version":1,"id":"` + tDone + `"}`
+	const taskFields = `"index":0,"mode":"implement","title":"Inspect cards","objective":"Inspect cards.go","modelId":"test/fixture-worker"`
 	const batch = `"kind":"worker-ui","batchId":"inspect","total":1`
 	const running = `{` + batch + `,"status":"running","tasks":[{` + taskFields + `,"status":"running"}]}`
-	const done = `{` + batch + `,"status":"completed","completed":1,"tasks":[{` + taskFields + `,"status":"completed","activities":[{"id":"child-read-1","type":"tool","status":"completed","label":"read","detail":"cards.go"}]}]}`
+	const done = `{` + batch + `,"status":"completed","completed":1,"tasks":[{` + taskFields + `,"status":"completed","usage":{"input":120,"output":45,"turns":1},"activities":[{"id":"child-read-1","type":"tool","status":"completed","label":"read","detail":"cards.go"}]}]}`
 	p.emit(
 		`{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"parent","name":"worker","arguments":`+args+`}]}}`,
 		`{"type":"tool_execution_start","toolCallId":"parent","toolName":"worker","args":`+args+`}`,
@@ -212,13 +210,5 @@ func (p *piScenarioRun) workers() {
 	require.NoError(p.t, json.Unmarshal(item.Details, &details))
 	require.That(p.t, item.HasResult && !item.Running && details.Kind == "worker-ui" && len(details.Tasks) == 1 &&
 		details.Tasks[0].Title == "Inspect cards" && details.Tasks[0].Status == "completed", item)
-	ref := proto.WorkerTranscriptParams{Session: p.h, ToolID: item.ToolID, Task: task(0), BindingEpoch: &final.Meta.BindingEpoch}
-	var child proto.WorkerTranscript
-	require.That(p.t, final.Meta.Actions.WorkerTranscript, final.Meta.Actions)
-	before := transcriptReads(p.t, p.root, tDone)
-	err := p.call(proto.MethodSessionWorkerTranscript, ref, &child)
-	require.That(p.t, err == nil && transcriptReads(p.t, p.root, tDone) == before+1, err, child)
-	read, ok := toolItem(child.Items, "read")
-	require.That(p.t, child.ID == tDone && child.Ended && !child.Incomplete && ok && read.ToolID == "child-read-1" &&
-		read.Text == "WORKER_CHILD_TOOL_OUTPUT" && slices.ContainsFunc(child.Items, func(i view.Item) bool { return i.Text == "WORKER_CHILD_DONE 2" }), child)
+	require.That(p.t, details.Tasks[0].Usage["output"] == 45 && !final.Meta.Actions.WorkerTranscript, details, final.Meta.Actions)
 }

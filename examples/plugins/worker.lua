@@ -1,15 +1,11 @@
---
--- Adapted from Mogu's Worker views, originally ported from pi-goui
--- internal/extensions/toolrender and hostui (MIT, Copyright (c) 2026 cavaldos).
--- Only the saved worker-ui snapshot describes tasks. Replay layouts decorate
--- individual recorded messages; they never supply data to the task view.
+-- Only the saved worker-ui snapshot describes tasks.
 
 return {
   id = "worker",
   name = "Worker",
   version = "2.0.0",
-  description = "Show Pi Worker batches, task recordings, reports and usage.",
-  descriptionZh = "展示 Pi Worker 批次、任务记录、报告和用量。",
+  description = "Show Pi Worker batches, tasks, reports and usage.",
+  descriptionZh = "展示 Pi Worker 批次、任务、报告和用量。",
   onLoad = function(mogu)
     local function field(label, value)
       return { kind = "field", label = label, value = value }
@@ -70,7 +66,7 @@ return {
     local status = value(".result.status", value(".status"))
     local snapshot = { path = "details.kind", eq = "worker-ui" }
     -- A background collection carries the same tasks for usage accounting.
-    -- Only the original call owns control errors and recording bindings.
+    -- Only the original call owns control errors.
     local original = { path = "details.continuation", ne = true }
     local errors = { kind = "list", when = original, each = "details.controlErrors", row = {
       spans = { path = ".message", tone = "danger" },
@@ -92,9 +88,6 @@ return {
         value = value(".detail", { path = ".detail", format = "json" }) } },
     } }
 
-    -- Replay messages stand alone. The snapshot already has a task header;
-    -- don't create a brief from just the mode of a lean running task.
-    local objective = { kind = "text", value = lines(".objective") }
     local context = field("Context", lines(".context"))
     local function constraints()
       return field("Working directory", value(".cwd")), field("Constraints", lines(".constraints")),
@@ -106,7 +99,8 @@ return {
 
     -- Whitelist report fields. Never serialize the whole result: execution
     -- contains private routing data. Older snapshots can have a text result.
-    local function report(prefix)
+    local function report()
+      local prefix = ".result"
       local function entry(label, key)
         return field(label, lines(prefix .. key))
       end
@@ -114,12 +108,8 @@ return {
         return value(path .. ".message", lines(path))
       end
       -- The host often copies the first summary line into failure.reason.
-      local summary = lines(prefix .. ".summary", value(prefix .. ".failure.reason"))
-      local err = problem(prefix .. ".error")
-      if prefix ~= "" then
-        summary = value(prefix, summary)
-        err = { first = { err, problem(".error"), value(prefix .. ".failure.category") } }
-      end
+      local summary = value(prefix, lines(prefix .. ".summary", value(prefix .. ".failure.reason")))
+      local err = { first = { problem(prefix .. ".error"), problem(".error"), value(prefix .. ".failure.category") } }
       return field("Error", err), field("Report", summary), entry("Changed files", ".changed_files"),
         entry("Verification", ".validation"), entry("Acceptance", ".acceptance"),
         entry("Evidence", ".evidence"), entry("Changes", ".changes"), entry("Failures", ".failures"),
@@ -187,35 +177,8 @@ return {
             { kind = "section", title = "Context and constraints", collapsed = true,
               blocks = { context, constraints() } },
             field("Activity", { countBy = ".activities", key = ".status", missing = "unknown" }),
-            activities, report(".result"),
+            activities, report(),
           },
-        },
-      },
-    }
-
-    mogu.tools.transcript {
-      driver = { "pi" }, tool = "worker", when = { all = { snapshot, original } },
-      each = "details.tasks", ref = ".transcript", index = ".index", model = ".modelId",
-      active = { path = ".status", ["in"] = { "queued", "running", "cancelling", "retrying" } },
-      rpc = "worker.transcript", collapseTools = true,
-      header = { field("Model", value(".modelId")), field("Thinking", value(".thinking")) },
-      intro = { objective, context, constraints() },
-      messages = {
-        user = {
-          source = "json_line",
-          when = { all = {
-            { path = ".objective", nonBlank = true },
-            { path = ".mode", nonBlank = true },
-          } },
-          blocks = {
-            objective, context, field("Mode", value(".mode")), field("Session mode", value(".sessionMode")),
-            constraints(),
-          },
-        },
-        assistant = {
-          source = "json",
-          when = { path = ".status", ["in"] = { "completed", "blocked", "failed" } },
-          blocks = { field("Status", value(".status")), report("") },
         },
       },
     }

@@ -12,9 +12,9 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Ported from pi-goui internal/core/render/dashboard_quota.go: the sidebar's
-// compact row (PlanUsageLine), hover detail (PlanUsageFrame) and dashboard
-// body (meterRows). The daemon supplies titles, labels, values and alert colors.
+// Plan usage appears in the sidebar's compact row (PlanUsageLine),
+// hover detail (PlanUsageFrame) and dashboard body (meterRows).
+// The daemon supplies titles, labels, values and alert colors.
 
 // PlanQuota contains presentation data only. The caller supplies Now (the
 // daemon's clock); rendering never reads the clock, credentials or network.

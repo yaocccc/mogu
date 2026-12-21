@@ -8,28 +8,23 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/sessionview"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
 func TestSnapshotCacheReusesParsingButRefreshesStateAndStats(t *testing.T) {
 	var s State
-	projection := &ownerProjection{State: &sessionview.State{}}
-	s.SetExtensionProjection(projection)
 	identity := json.RawMessage(`{"sessionId":"one","sessionFile":"one.jsonl","thinkingLevel":"low"}`)
 	p, err := s.SnapshotPreparation().Prepare(identity, json.RawMessage(preparedHistory), json.RawMessage(`{"tokens":{"input":3}}`))
 	require.NoError(t, err)
 	require.That(t, s.entriesCache == nil, "unapplied preparation published a cache")
 	s.ApplySnapshot(p)
 	cache, oldProjection := s.entriesCache, s.records[1].projection
-	projection.forbid = true
 	p, err = s.SnapshotPreparation().Prepare(json.RawMessage(`{"sessionId":"one","sessionFile":"one.jsonl","thinkingLevel":"high","isStreaming":true}`), json.RawMessage(preparedHistory), json.RawMessage(`{"tokens":{"input":9},"cost":0.5}`))
 	require.NoError(t, err)
 	require.That(t, p.state.entriesCache == cache && p.state.records[1].projection == oldProjection, "unchanged history was reparsed or reprojected")
 	require.That(t, s.Thinking == "low" && s.Stats.Input == 3, "Prepare mutated its owner")
-	projection.forbid = false
 	s.ApplySnapshot(p)
-	require.Thatf(t, s.Thinking == "high" && s.Stats.Input == 9 && s.Busy && s.Stats.Cost == .5 && projection.calls == 2, "cache hid fresh metadata/extension replay: %+v, calls=%d", s, projection.calls)
+	require.Thatf(t, s.Thinking == "high" && s.Stats.Input == 9 && s.Busy && s.Stats.Cost == .5, "cache hid fresh metadata: %+v", s)
 	for _, e := range cache.path {
 		require.That(t, len(e.Message) == 0, "cache retained duplicate message envelope bytes")
 	}

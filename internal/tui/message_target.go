@@ -20,8 +20,7 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
-// Files and links in messages. Ported from pi-goui
-// internal/core/ui/message_target_open.go (MIT, Copyright (c) 2026 cavaldos).
+// Files and links in messages.
 //
 // The renderer marks targets as inert data (render.Document.MessageTargetAt).
 // A completed click (press and release without moving) on one either copies

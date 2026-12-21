@@ -8,7 +8,8 @@ import (
 	"os"
 )
 
-// ForkProvenance is UI-only metadata, not a conversation entry or model input.
+// ForkProvenance is Mogu's optional moguFork header field. It records the
+// exact branch point for the UI, never a conversation entry or model input.
 // ParentSession remains the native direct-parent path on the session header.
 type ForkProvenance struct {
 	Version       int    `json:"version"`
@@ -23,7 +24,7 @@ type Header struct {
 	ID            string          `json:"id"`
 	Cwd           string          `json:"cwd"`
 	ParentSession string          `json:"parentSession,omitempty"`
-	Fork          *ForkProvenance `json:"piGouiFork,omitempty"`
+	Fork          *ForkProvenance `json:"moguFork,omitempty"`
 }
 
 // ReadHeader rejects symlinked paths and checks the opened file identity.

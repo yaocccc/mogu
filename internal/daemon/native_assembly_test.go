@@ -21,7 +21,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 func newNativePi(agentDir, bin string, args ...string) (*pi.Driver, error) {
@@ -81,13 +80,6 @@ func (d observedPiProof) AcquireIdle(ctx context.Context, k driver.NativeKey) (d
 	return proof, err
 }
 
-// SetFastTimeout shortens Codex mode calls (outcome-unknown tests).
-func SetFastTimeout(d time.Duration) (restore func()) {
-	old := pi.SpeedTimeout
-	pi.SpeedTimeout = d
-	return func() { pi.SpeedTimeout = old }
-}
-
 func piFrameErrors() (tooLarge, invalid error) {
 	return rpc.ErrFrameTooLarge, rpc.ErrInvalidFrame
 }
@@ -102,13 +94,6 @@ func preparePiSpans(ctx context.Context, id, body string, spans []driver.Span, p
 
 // The driver publishes cumulative usage for a particular run. Use the
 // registered worker observer for those counters, not the actor's local state.
-func workerUsageLine(h *handle, run int64, id, details string) *view.Working {
-	u := newToolUsage(h.childViews(), h.itemDriver())
-	u.ApplyToolDetails("worker", id, json.RawMessage(details))
-	w := pisession.WorkingState{Started: time.Unix(run, 0), Active: true, Present: true, Turn: 1, Extensions: u}
-	return new(w.View())
-}
-
 func newPiToolActor(u *toolUsage) (pisession.State, pisession.WorkingState) {
 	return pisession.State{}, pisession.WorkingState{Active: true, Extensions: u}
 }

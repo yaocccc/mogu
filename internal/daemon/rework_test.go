@@ -139,26 +139,8 @@ func TestIdentityDriftStopsWriter(t *testing.T) {
 	}
 }
 
-// F5: a malformed command catalog is unknown, never "bridge absent".
-func TestMalformedCatalogKeepsWriter(t *testing.T) {
-	for name, catalog := range map[string]any{"object": map[string]any{}, "null": nil, "commands-null": map[string]any{"commands": nil}} {
-		t.Run(name, func(t *testing.T) {
-			f := setupProxy(t, 40*time.Millisecond)
-			f.proxy(t, map[string]any{"commands": catalog})
-			a := f.connect(t)
-			i := a.create()
-			time.Sleep(300 * time.Millisecond)
-			live := callResult[proto.SessionsLive](a, proto.MethodSessionsLive, nil)
-			require.Thatf(t, len(live.Sessions) == 1 && live.Sessions[0].Phase == proto.PhaseLive, "writer released on unknown activity: %+v", live)
-			a.fails(proto.CodeBusy, proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session})
-			a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
-			gone(t, pidOf(t, i))
-		})
-	}
-}
-
-// pi-goui context_stats: turn_end queries only the context usage; one query
-// is in flight and triggers meanwhile coalesce; boundaries discard answers.
+// turn_end refreshes only context usage. While a query is in flight, further
+// requests coalesce. Session boundaries invalidate pending results.
 func TestTurnEndRefreshesContextUsage(t *testing.T) {
 	f := setupProxy(t, 0)
 	f.proxy(t, map[string]any{"stats_step": true})
@@ -312,7 +294,7 @@ func TestListParentAndDaemonClock(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(header), &h))
 	// Native discovery verifies the source ID as well as the path before
 	// exposing the parent as a logical session.
-	h["piGouiFork"] = map[string]any{"version": 1, "sourceId": h["id"]}
+	h["moguFork"] = map[string]any{"version": 1, "sourceId": h["id"]}
 	h["id"], h["parentSession"] = "child-session", i.File
 	b, _ := json.Marshal(h)
 	child := filepath.Join(filepath.Dir(i.File), "child.jsonl")

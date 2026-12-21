@@ -7,9 +7,9 @@ import (
 	"strings"
 )
 
-// Dashboard preferences follow pi-goui internal/core/config/dashboard.go but
-// live in the client's tui.json ("dashboard", "dashboardWelcome"), never in
-// the agent directory: every client keeps its own layout.
+// Dashboard preferences live in the client's tui.json ("dashboard",
+// "dashboardWelcome"), never in the agent directory: every client
+// keeps its own layout.
 
 // DashboardWidget identifies a widget and its visibility. Missing Hidden means enabled.
 type DashboardWidget struct {
@@ -117,10 +117,9 @@ func (l DashboardLayout) Enabled(id string) bool {
 	return true
 }
 
-// DashboardPrefs reads the layout and the welcome message from tui.json. A
-// missing or malformed field means the default (like pi-goui, a bad optional
-// field never prevents loading); a nil welcome uses the default text and an
-// empty one hides the heading.
+// DashboardPrefs reads the layout and welcome message from tui.json.
+// Missing or malformed fields use their defaults. A nil welcome uses the
+// default text; an empty one hides the heading.
 func (a Preferences) DashboardPrefs() (DashboardLayout, *string) {
 	layout, err := optional[DashboardLayout](a.raw.Dashboard)
 	if err != nil {

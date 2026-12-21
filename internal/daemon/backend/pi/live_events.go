@@ -1,6 +1,8 @@
 package pi
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -26,15 +28,43 @@ type liveRun struct {
 	title         string
 	bytes, deltas int
 	messageBase   int
-	reported      map[string]string // current live name; empty after end
+	reported      map[string]liveReport
+}
+
+type liveReport struct {
+	name    string // empty once recording authority is revoked
+	ended   bool
+	otherID bool // execution result attributed to an inner call
+}
+
+// Pi can echo an execution result as a transcript message. Keep its
+// ordinal but don't charge the same observer input twice.
+func (l *liveRun) repeatsToolUsage(m *session.LiveEvent, id string) bool {
+	if m.Type != "message_end" || l.working.Extensions == nil {
+		return false
+	}
+	id = cmp.Or(id, m.ToolCallID)
+	if prior := l.reported[id]; !prior.ended || prior.otherID {
+		return false
+	}
+	var msg struct {
+		ToolName string
+		Details  json.RawMessage
+	}
+	if json.Unmarshal(m.Message, &msg) != nil {
+		return false
+	}
+	name := cmp.Or(msg.ToolName, m.ToolName)
+	return slices.ContainsFunc(l.state.Items, func(i view.Item) bool {
+		return i.Role == "tool" && i.ToolID == id && (name == "" || name == i.ToolName) &&
+			bytes.Equal(i.Details, msg.Details)
+	})
 }
 
 func (r *runEvents) apply(record session.ActorRecord, e *driver.Event) {
 	l := &r.live
 	working := &l.working
-	if _, registered := r.background[e.ItemID]; registered && e.Kind == driver.ToolUpdated && e.Display == nil {
-		// A replayed toolResult still contributes its message ordinal, but
-		// its receipt must not roll the observer back after a snapshot.
+	if e.Kind == driver.ToolUpdated && l.repeatsToolUsage(record.Decoded, e.ItemID) {
 		working = nil
 	}
 	l.state.ApplyActorRecords([]session.ActorRecord{record}, working, time.Now(), l.state.Items)
@@ -111,7 +141,7 @@ func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool
 			return driver.Event{}, false
 		}
 		if m.ToolName == "" {
-			// A remembered name authorizes usage only, not a transcript row or receipt.
+			// A remembered name authorizes usage only, not a transcript row.
 			if m.ParentToolCallID != "" || m.Type == "tool_execution_start" || !r.live.working.KnowsToolCall(m.ToolCallID) {
 				return driver.Event{}, false
 			}
@@ -119,10 +149,7 @@ func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool
 			if m.Type == "tool_execution_end" {
 				result = m.Result
 			}
-			if _, registered := r.background[m.ToolCallID]; registered || result == nil {
-				return driver.Event{}, false
-			}
-			if _, registered := r.background[result.ToolCallID]; registered {
+			if result == nil {
 				return driver.Event{}, false
 			}
 			r.live.working.Apply(record.Raw, time.Now())
@@ -131,12 +158,6 @@ func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool
 		}
 		e.Kind, e.ItemID = driver.ToolUpdated, m.ToolCallID
 		if m.ParentToolCallID == "" {
-			if m.Type == "tool_execution_start" {
-				delete(r.background, m.ToolCallID)
-			} else if _, ok := r.background[m.ToolCallID]; ok {
-				// After a receipt only versioned snapshots can advance this call.
-				return driver.Event{}, false
-			}
 			e.Display = toolDisplay(m)
 		} else if !slices.ContainsFunc(r.live.state.Items, func(i view.Item) bool {
 			return i.Role == "tool" && i.ToolID == m.ParentToolCallID
@@ -160,10 +181,6 @@ func (r *runEvents) displayEvent(record session.ActorRecord) (driver.Event, bool
 		r.live.deltas = 0
 	}
 	e.Live = r.live.frame(m.ParentToolCallID)
-	if e.Kind == driver.ToolUpdated && e.Display != nil && e.Display.Finished && !e.Display.Failed &&
-		!m.Aborted && m.Result != nil && (m.Result.ToolCallID == "" || m.Result.ToolCallID == e.ItemID) {
-		r.registerBackground(&e)
-	}
 	if e.Kind == driver.MessageUpdated && !e.Display.Finished {
 		// Reuse the projected text instead of retaining a second delta buffer.
 		var text []string

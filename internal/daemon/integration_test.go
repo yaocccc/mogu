@@ -30,7 +30,6 @@ type fixture struct {
 }
 
 const fakeRPCScript = "../../tests/fake_rpc.py"
-const fakeCodexScript = "../../tests/fake_daemon_codex.py"
 const fakeProxyScript = "../../tests/fake_daemon_cases.py"
 
 func fixtureScript(t testing.TB, path string) string {
@@ -460,25 +459,18 @@ func starts(t *testing.T, root string) int {
 	return strings.Count(string(b), `"kind": "start"`)
 }
 func TestIdleAndShutdown(t *testing.T) {
-	f := setup(t, 100*time.Millisecond)
+	f := setup(t, 250*time.Millisecond)
 	a, b := f.connect(t), f.connect(t)
 	i := a.create()
-	a.snapshot(i.Session)
-	time.Sleep(250 * time.Millisecond)
-	require.That(t, b.snapshot(i.Session).Meta.Phase == proto.PhaseLive, "released subscribed writer")
-	b.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: i.Session}, nil)
-	a.c.CloseNow()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		l := callResult[proto.SessionsLive](b, proto.MethodSessionsLive, nil)
-		if len(l.Sessions) == 0 {
-			break
-		}
-		require.Thatf(t, !time.Now().After(deadline), "idle reclaim timed out: %+v", l)
-		time.Sleep(30 * time.Millisecond)
-	}
+	live := a.snapshot(i.Session)
+	require.That(t, live.Meta.Phase == proto.PhaseLive && len(live.Items) > 0, live.Meta)
+	// Even repeated snapshot reads must not extend the writer's idle period.
+	cold := a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
+	require.That(t, cold.Meta.LogicalID == live.Meta.LogicalID && stringify(cold.Items) == stringify(live.Items), cold)
+	require.That(t, len(liveList(b)) == 0, "idle writer still listed")
 	gone(t, pidOf(t, i))
-	// Nobody watched it: the reclaimed handle is gone, not left as a view.
+	// The subscribed view survives the writer, but not its last unsubscribe.
+	a.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: i.Session}, nil)
 	b.fails(proto.CodeNotFound, proto.MethodSessionSubscribe, proto.SessionRef{Session: i.Session})
 	j, k := b.create(), b.create()
 	b.call(proto.MethodDaemonShutdown, nil, nil)

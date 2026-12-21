@@ -13,8 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
-// Named projects, ported from pi-goui internal/core/ui/{project_picker.go,
-// projects.go,project_more.go}: the list opens as a dropdown anchored under
+// The project list opens as a dropdown anchored under
 // the sidebar's project header (centred only when no sidebar is shown), with
 // pinning and a "⋯" menu (置顶/重命名/删除). The Add Project form is centred
 // in the main area. The list is the daemon user's (projects.*, kept by the
@@ -213,7 +212,7 @@ func (m *Model) projectsResponse(r request, v proto.ProjectsResult) tea.Cmd {
 				return cmd
 			}
 		} else {
-			// pi-goui asks for a name for an unknown launch directory.
+			// Ask for a project name when the launch directory is unknown.
 			m.openProjectForm(true, nil)
 		}
 		return m.settleStartup()
@@ -547,7 +546,7 @@ func (m *Model) newFieldEditor() input.Editor {
 }
 
 // openProjectForm opens Add Project (rename == nil) or the rename form.
-// startup is pi-goui's "Set up a project" for an unknown launch directory.
+// startup selects the setup prompt for an unknown launch directory.
 func (m *Model) openProjectForm(startup bool, rename *proto.ProjectRef) {
 	f := &projectForm{name: m.newFieldEditor(), path: m.newFieldEditor(), startup: startup, rename: rename}
 	f.name.Area.Focus()
@@ -721,8 +720,8 @@ func (m *Model) formClick(x, y int) tea.Cmd {
 	if !b.contains(x, y) {
 		return nil
 	}
-	// Ported from pi-goui's projectFieldRow. Both the label and editor
-	// focus a field. Here the first label is row zero inside the form body.
+	// Both the label and editor focus a field. The first label is row zero
+	// inside the form body.
 	row := y - b.y - b.border() - len(b.message)
 	if row >= 0 && row < 4 {
 		m.focusField(row >= 2)

@@ -35,22 +35,14 @@ type piScenarioRun struct {
 func piScenarioDaemon(t *testing.T, scenario string, index int) *piScenarioRun {
 	t.Helper()
 	cfg := edgeBackendConfig(t)
-	t.Setenv("MOGU_TEST_BRIDGE", "worker")
 	t.Setenv("MOGU_TEST_NATIVE_EVENTS", "1")
 	first := cfg.BackendConfigs[0]
 	other := first
 	other.ID, other.Root = "secondary", filepath.Join(cfg.Cwd, "secondary")
 	require.NoError(t, os.Mkdir(other.Root, 0700))
 	cfg.BackendConfigs = []daemon.BackendConfig{first, other}
-	provider := "test"
-	if scenario == "Speed" {
-		provider = "openai-codex"
-		if index == 1 {
-			slices.Reverse(cfg.BackendConfigs)
-		}
-	}
 	for _, instance := range cfg.BackendConfigs {
-		writeJSON(t, filepath.Join(instance.Root, "models.json"), map[string]any{"providers": map[string]any{provider: map[string]any{"models": []any{
+		writeJSON(t, filepath.Join(instance.Root, "models.json"), map[string]any{"providers": map[string]any{"test": map[string]any{"models": []any{
 			map[string]any{"id": "fixture-model", "reasoning": true, "thinkingLevelMap": map[string]any{"minimal": nil}},
 			map[string]any{"id": "fixture-second", "reasoning": true, "thinkingLevelMap": map[string]any{"minimal": nil}},
 		}}}})
@@ -60,8 +52,6 @@ func piScenarioDaemon(t *testing.T, scenario string, index int) *piScenarioRun {
 		daemon.EnableWorkerUsageExample(t, &cfg)
 	case "Idle":
 		cfg.IdleTimeout = 150 * time.Millisecond
-	case "Speed":
-		t.Setenv("MOGU_TEST_FAST", "1")
 	}
 	f, stop := recoveryDaemon(t, cfg)
 	p := &piScenarioRun{t: t, edgeFixture: edgeFixture{fixture: f, cfg: cfg, w: f.connect(t), stop: stop}, observer: f.connect(t), out: map[string]any{}}
@@ -72,9 +62,7 @@ func piScenarioDaemon(t *testing.T, scenario string, index int) *piScenarioRun {
 		if r.BackendID != owner || !r.Available {
 			continue
 		}
-		if scenario == "Speed" && (r.Model == "fixture-model" || r.Model == "fixture-second") {
-			require.That(t, r.SharedSpeed && slices.Equal(r.Speeds, []string{"normal", "fast", "ultrafast"}), r)
-		}
+		require.That(t, !r.SharedSpeed && len(r.Speeds) == 0, r)
 		switch r.Model {
 		case "fixture-model":
 			p.pi = r.RouteID
@@ -266,14 +254,9 @@ func (p *piScenarioRun) turn(id, text string) proto.Snapshot {
 
 func (p *piScenarioRun) turnAt(id, text string, user int) proto.Snapshot {
 	p.t.Helper()
-	return p.turnSpeed(id, text, user, "")
-}
-
-func (p *piScenarioRun) turnSpeed(id, text string, user int, speed string) proto.Snapshot {
-	p.t.Helper()
 	var op proto.OperationStatus
 	err := p.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: p.h, RouteID: p.pi,
-		ExpectedSelectionVersion: &p.v, OperationID: id, Intent: "next", Text: text, Speed: speed}, &op)
+		ExpectedSelectionVersion: &p.v, OperationID: id, Intent: "next", Text: text}, &op)
 	require.That(p.t, err == nil && op.State == "accepted", err, op)
 	p.awaitOp(id, "completed")
 	s := p.check(id, func(s proto.Snapshot) bool {
@@ -328,15 +311,13 @@ func (p *piScenarioRun) forkTurn() {
 }
 
 func (p *piScenarioRun) commandsList() {
-	// Startup also queries get_commands to discover optional extensions.
-	before := len(p.journal("get_commands"))
 	var result proto.CommandsResult
 	err := p.call(proto.MethodSessionCommands, proto.SessionRef{Session: p.h}, &result)
 	_, inputs := p.piCalls(p.t)
 	require.That(p.t, len(inputs) == 0, inputs)
 	calls := p.journal("get_commands")
-	require.That(p.t, err == nil && slices.Equal(result.Commands, []proto.Command{{Name: "pi-ui-rpc", Source: "extension"}}) &&
-		len(calls) == before+1, "expected one native command discovery", err, result, before, len(calls))
+	require.That(p.t, err == nil && slices.Equal(result.Commands, []proto.Command{{Name: "fixture-command", Source: "extension"}}) &&
+		len(calls) == 1, "expected one native command discovery", err, result, len(calls))
 }
 
 func (p *piScenarioRun) compact() {
@@ -385,26 +366,6 @@ func (p *piScenarioRun) model() {
 	if m.Model.Provider != "test" || m.Model.ID != "fixture-second" || m.Thinking != "low" {
 		p.t.Errorf("after switch: effective model = %+v, thinking = %q, want test/fixture-second low", m.Model, m.Thinking)
 	}
-}
-
-func (p *piScenarioRun) speed() {
-	var before, after []proto.SpeedState
-	require.That(p.t, p.call(proto.MethodSpeedList, nil, &before) == nil && len(before) == 2, before)
-	var chosen proto.SpeedState
-	err := p.call(proto.MethodSpeedSet, proto.SpeedSetParams{BackendID: p.owner.ID, Level: "fast"}, &chosen)
-	require.That(p.t, err == nil && chosen.BackendID == p.owner.ID && chosen.Level == "fast", chosen, err)
-	require.That(p.t, p.call(proto.MethodSpeedList, nil, &after) == nil && len(after) == 2, after)
-	for i, v := range before {
-		require.That(p.t, v.Level == "normal" && v.Revision > 0, v)
-		if v.BackendID == p.owner.ID {
-			require.That(p.t, chosen.Revision > v.Revision && after[i] == chosen, before, after)
-		} else {
-			require.That(p.t, after[i] == v, "unrelated instance changed", before, after)
-		}
-	}
-	s := p.turn("fast", "check speed")
-	applied := p.journal("settings_at_prompt")
-	require.That(p.t, s.Meta.Speed == "fast" && len(applied) == 1 && applied[0]["fast"] == "fast", s.Meta.Speed, applied)
 }
 
 func (p *piScenarioRun) journal(kind string) []map[string]any {

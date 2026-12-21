@@ -346,7 +346,7 @@ Each unrecognized native history item retains a separate `custom` row. Its text 
 
 #### Session extension views
 
-**Legacy compatibility.** Current daemons no longer populate `SessionMeta.extensions` from `tool_result` or `extension_state`. The formats below describe older producers, not a subscription required for tool cards or recordings.
+Current daemons do not populate `SessionMeta.extensions` from `tool_result` or `extension_state`. Tool cards do not require this field.
 
 `SessionMeta.extensions` is an optional ordered array sent only to subscribers of this session. No extra WebSocket subscription is needed. The first snapshot can arrive before the views. Replace the whole array with each new `meta` (absent array means empty); a patch without `meta` leaves it untouched. Example element:
 
@@ -355,18 +355,6 @@ Each unrecognized native history item retains a separate `custom` row. Its text 
 ```
 
 `key` identifies the stream. The local plugin declaration selects `renderer`, not the payload. Skip unknown renderers and invalid views. Official Web and TUI clients display no renderer, including `todos`; the field and format remain for compatibility and third-party clients. A valid `todos` view has a `steps` array whose entries each have a unique nonempty string `id`, a nonempty string `goal` and a `status` of `pending`, `in_progress` or `completed`; an empty array means no steps. Treat all backend text as untrusted plain text.
-
-**Tool result source.** An explicit `source = "tool_result"` declaration maps selected `details` fields from the latest successful top-level Pi tool result. The daemon restores this view from available history, independent of client pagination, and assigns stream-local revisions. No Pi bridge call or new WebSocket method is involved. The same data size and nesting limits apply.
-
-**Optional Pi provider contract (not a Mogu WebSocket method).** Only for a live Pi with subscribers, the daemon reads a snapshot asynchronously once per `extension_state` key and accepts full replacements. It never starts a cold session to do so. Providers own persistence and restoration; expose only public display data suitable for every subscriber to the session. Lua never receives the contents and the daemon does not infer RPC state from tools or history. Below are the request after extension command discovery via `get_commands`, a correlated reply and an independent push. The last two lines are the `message` strings of Pi `extension_ui_request` frames with `method: "notify"`:
-
-```text
-/pi-ui-rpc {"id":"goui-ext-42","method":"extension.state.get","params":{"key":"demo.progress"}}
-pi-ui:rpc:v1:{"id":"goui-ext-42","result":{"key":"demo.progress","revision":1,"data":{"steps":[]}}}
-pi-goui:event:v1:{"name":"extension.state.changed","data":{"key":"demo.progress","revision":2,"data":{"steps":[{"id":"a","goal":"Check fixtures","status":"in_progress"}]}}}
-```
-
-The reply key must match the request. Use strictly increasing integer revisions from 1 to 2^53−1 per key and live Pi instance, independent of the session patch revision. Gaps are fine; duplicates and late values are ignored. For a reset or deletion send a higher revision with `data: null`; that view disappears from the array. Otherwise `data` must be a JSON object of at most 16 KiB and 32 levels of nesting; the state object including key and revision is limited to 17 KiB. A new Pi instance may restart numbering. The bridge is optional: without the extension command no slash request is sent.
 
 ### 4. Act
 
@@ -390,7 +378,7 @@ Extensions running in the agent can ask the user something. Pending questions ap
 {"id":9,"method":"session.dialog","params":{"session":"X5ND…","dialog":"<dialog id>","bindingEpoch":1,"value":"Option A"}}
 ```
 
-Use `value` for `select`, `input` and `editor`, `confirmed` (`true`/`false`) for `confirm`, or `"cancelled":true` for any dialog. Any subscribed client may answer; the first answer wins and the dialog disappears from everyone's `meta.dialogs`. `session.notify` and `session.editor` events carry extension notifications and "set the input text" requests. A `session.notify` (`session`, `level` = `info` | `warning` | `error`, `message`) for a known extension fact may also carry an optional `code` and `params` holding only the values that code needs (for example `{"code":"filter.redacted","params":{"path":"…"}}`), so a client can word it in its own language. `message` is always present (currently in Chinese) and is the fallback for a missing or unknown `code`; values inside `params` (names, paths, reasons, messages) are shown as they are. The codes are listed in `internal/view/notice.go`; new ones may be added without a protocol version change.
+Use `value` for `select`, `input` and `editor`, `confirmed` (`true`/`false`) for `confirm`, or `"cancelled":true` for any dialog. Any subscribed client may answer; the first answer wins and the dialog disappears from everyone's `meta.dialogs`. `session.notify` and `session.editor` events carry extension notifications and "set the input text" requests. A `session.notify` (`session`, `level` = `info` | `warning` | `error`, `message`) may also carry an optional `code` and `params` holding only the values that code needs, so a client can word it in its own language. `message` is always present and is the fallback for a missing or unknown `code`; values inside `params` (names, paths, reasons, messages) are shown as they are. The codes are listed in `internal/view/notice.go`; new ones may be added without a protocol version change.
 
 For native backend requests, subscribe. Send the displayed `bindingEpoch` and opaque dialog ID with your explicit choice; neither is a native RPC ID. After reconnect, use the new subscription snapshot, never replay an answer. A withdrawn, expired or replaced request cannot be approved. For Pi this includes a request whose run already settled while the writer was starting, even if its native ID is later reused. Only a proven unwritten answer to a still-pending request can be offered again, with a fresh ID. An `unknown` answer outcome is not permission to retry. Routed Pi errors expose only a fixed classification, not raw native error text in replies or `session.notify`.
 
@@ -404,20 +392,19 @@ Use `method` to choose the dialog UI. Treat `title` and `placeholder` as display
 
 ### 6. Leave
 
-- `session.unsubscribe` `{"session"}`: this client is done with the session (it closed its tab). When the last subscriber leaves, an idle session is stopped; a busy one keeps running in the background until it has been idle for the daemon's idle timeout.
+- `session.unsubscribe` `{"session"}`: stop this client's subscription. Unsubscribing or disconnecting neither stops a running task nor resets the writer's idle timer.
 - `session.close` `{"session","force"?}`: stop the agent for **every** client. A busy session needs `"force":true`. Even on a pure Pi handle, a forced close may include the displayed `bindingEpoch`. If the writer generation changed, nothing is stopped and the reply is `unavailable/stale_binding`; omitting the epoch preserves the unguarded behavior. If a forced close overtakes an ordinary Pi close during its idle check, the ordinary close returns `unavailable/stale_binding` without stopping anything. A concurrent close returns `unavailable/binding_closing` while the controller releases its writer or a native rename or deletion by `logicalId` is still in progress. While the native process exits after a forced close, other subscribers can still read history but new writes are refused. While it exits for another reason (an ordinary close, an idle release, a deletion, a failure), requests for that session are answered in order once it has exited; up to 32 requests (16 MiB of parameters) wait and further ones get `unavailable/binding_closing`. Requests for other sessions are not delayed. The same bound applies while a request waits for the daemon to read its session index, and to requests that a busy session has not handled yet; requests for that session beyond it get `busy`. Failed writer cleanup returns `unavailable/cleanup_pending` and keeps the write barrier. An in-flight send with no confirmed outcome stays uncertain and is never automatically resent.
-- A disconnect is **not** an unsubscribe. Running sessions wait for the idle timeout.
+- The daemon releases a writer after continuous foreground inactivity for `--idle-timeout` (default `30m`, `0` disables automatic release) and a successful idle check, even with subscribers. Subscribing or reading history does not extend the interval. The daemon rechecks foreground runs, queues, pending dialogs and unsettled operations and retains the writer if foreground activity is unknown. Tool payloads are opaque to this check. Release may interrupt detached tasks not reflected in foreground state. The session leaves `sessions.live`; subscribers to a saved session keep the same handle in `cold` phase. The next write starts a new writer.
 - `session.closed` invalidates the handle (for example, after deletion). Discard a stale handle if a later request returns `not_found`.
 - `daemon.shutdown` requests shutdown of the whole daemon and affects every client. Reserve it for an explicit administrative action.
 
 **Restoring the view:** If the session still exists, [reopen it](#listing-and-reopening-sessions) by `logicalId`. Subscribe again and replace the local snapshot. Check outstanding receipts by their original IDs, not by replaying inputs.
 
-
 ### 7. Subsession conversations
 
-`session.workerTranscript` keeps its historical name but is generic: it reads only rows that an enabled plugin [declares as a subsession](tool-views.md#read-only-subsession) for a Pi tool. Mogu has no built-in reader for any tool. Without such a declaration, for example while the [Worker example](tool-views.md#try-workerlua) is off, a Pi `worker` task cannot be read and requests return `not_found`. Built-in `@host` templates and Codex rows never offer recordings. The method does not require the display flag.
+`session.workerTranscript` requires `meta.actions.workerTranscript` and an enabled plugin declaration. Neither native Pi nor Codex offers this capability. The [Worker example](tool-views.md#try-workerlua) displays task summaries from tool results; it does not read recordings.
 
-Address a task either by the parent item's `toolId` plus `transcript.task` (legacy `row.open.task`) or by a recording `id` (UUID). Never infer an ID from a row position or display text. Send exactly one form, never both (`bad_request`). The declaration, not this protocol, defines where tasks, indices and recording descriptors (`{"version":1,"id":"<uuid>"}`) live in `details`; for Pi Worker these are defined by its extension and read by [worker.lua](../examples/plugins/worker.lua). The method returns that task's own conversation as ordinary display items, the same `view.Item` blocks as the session transcript (the history the task inherited from its fork is left out). A routed reader must be subscribed to the current pure Pi writer; echo the snapshot's `bindingEpoch` (optional only on its first generation). During the first turn of a Pi draft with a reserved logical ID, only its creating connection can read a recording before publication. The daemon also checks the file identity captured at startup and the live grant for this generation. Other connections receive `unavailable` / `identity_pending`. Reading does not publish the draft. A selection for the next turn does not redirect this read. Stale epochs and recordings not reported by a live tool on this writer cannot be read through another bridge:
+Address a task either by the parent item's `toolId` plus `transcript.task` (legacy `row.open.task`) or by a recording `id` (UUID). Never infer an ID from a row position or display text. Send exactly one form, never both (`bad_request`). The declaration, not this protocol, defines where tasks, indices and recording descriptors (`{"version":1,"id":"<uuid>"}`) live in `details`. The method returns that task's own conversation as ordinary display items, the same `view.Item` blocks as the session transcript (the history the task inherited from its fork is left out). A routed reader must be subscribed to the current writer; echo the snapshot's `bindingEpoch` (optional only on its first generation). A selection for the next turn does not redirect this read. Stale epochs and recordings not reported by a live tool on this writer cannot be read through another writer:
 
 ```jsonl
 {"id":10,"method":"session.workerTranscript","params":{"session":"X5ND…","id":"<uuid>"}}
@@ -429,7 +416,7 @@ The result has `id`, `revision`, `items` (absent when empty), `omitted` (leading
 - **Message layouts.** Recorded `user` and `assistant` items may carry `item.display.detail` blocks from the active plugin. Show them with expandable original `item.text`, or use the text alone if absent or unsupported. The layout does not replace the text.
 - **Polling.** While `ended` is `false`, ask again (for example every 500 ms) with the last `revision`. If nothing changed the reply is only `{"id","revision","unchanged":true}` plus the current `busy` and `ended`. Revisions are unique within one daemon run. All clients share one read of a recording, at most about four reads a second; a finished recording is not read again.
 - **Temporary read failure.** With `incomplete:true`, `reason:"failed"` and `ended:false`, keep the displayed items and continue polling. The daemon retries from the last verified cursor after about two seconds. If a read times out locally, retry the same read on the same binding.
-- **Only the session's own recordings.** The daemon resolves the current top-level Pi tool, its active declaration, task and recording, never a client-selected method or path. Every read also requires that the running Pi reported this recording for this tool and declaration in a live update; history alone cannot grant access. A grant is tied to the declared method and tool name, so a different reader or a reused tool ID cannot inherit it; reloading the declarations restarts cursors. Unknown or undeclared recordings return `not_found`. The daemon uses the running Pi’s [extension bridge](#subsession-bridge-v1) with the declared method, never local files.
+- **Only the session's own recordings.** The daemon resolves the current top-level tool, its active declaration, task and recording, never a client-selected method or path. Every read also requires that the running backend reported this recording for this tool and declaration in a live update; history alone cannot grant access. A grant is tied to the declared method and tool name, so a different reader or a reused tool ID cannot inherit it; reloading the declarations restarts cursors. Unknown or undeclared recordings return `not_found`. The daemon reads through the backend, never from local files.
 - **No agent is started.** Without a running agent the request fails, and a recording read earlier is dropped once its agent stops.
 - **Incomplete recordings.** `incomplete:true` means the recording ended without a complete terminal record, the task ended without one, or a read failed after content was shown. Only in the last case `reason` is set (one of the reasons below); `error` is the backend's untranslated detail, if any.
 
@@ -438,25 +425,12 @@ Failures use code `unavailable` and a machine-readable `reason` in the error obj
 | `reason` | Meaning |
 | --- | --- |
 | `not_live` | The session has no running agent; nothing was started |
-| `unsupported` | The agent lacks the extension bridge or the requested recording reader |
+| `unsupported` | The backend lacks the requested recording reader |
 | `not_recorded` | The task saved no recording (only when addressed by `toolId` and `task`) |
 | `missing` | The recording is gone or was cleaned up |
 | `denied` | The agent may not read the recording |
 | `invalid` | The descriptor, the reply or the records are malformed |
 | `failed` | The read failed or timed out; asking again retries after about 2 s |
-
-#### Subsession bridge v1
-
-For Pi extension authors, **not** a new WebSocket method. A [Lua declaration](tool-views.md#read-only-subsession) fixes a method matching `^[a-z][a-z0-9_]*\.transcript$` (at most 128 bytes). Only the running Pi can serve it. Use the [Pi extension command and correlated notify reply](#session-extension-views), for example:
-
-```text
-/pi-ui-rpc {"id":"goui-ext-43","method":"audit.transcript","params":{"descriptor":{"version":1,"id":"457fa3eb-c96e-4a15-897b-23f68c0951cc"}}}
-pi-ui:rpc:v1:{"id":"goui-ext-43","result":{"cursor":"793dc569-1969-46e3-b586-c727fddcf316","reset":true,"records":[{"type":"worker_transcript_header","cwd":"/repo","entries":[]}],"more":false,"partial":false}}
-```
-
-- The daemon sends `params.descriptor` from an eligible parent row: `version:1`, UUID-shaped `id`, optional boolean `incomplete` and string `error`. No extra descriptor fields are forwarded. Validate ownership in the provider too. First read: no `params.cursor`. Continue with the previous result's opaque UUID-shaped `cursor`, required even for an empty batch. Neither ID nor cursor is a path or offset. Do not reuse a cursor across readers, parent occurrences, writer changes or declaration replacements.
-- Return ordered `records` with nonempty `type`. Start with `worker_transcript_header` (`cwd`, Pi history `entries` for inherited context), then ordinary Pi events, then `{"type":"worker_transcript_end","status":"completed","complete":true}` (optional `error`). The `worker_` prefix is a historical v1 name and applies to every declared reader. Set `reset:true` to replace the replay; the first nonempty replacement batch must start with a header. Set `more:true` for another batch already available, `partial:true` for an unfinished trailing record. Do not send a record fragment. A partial tail at stop, an incomplete descriptor, a failed/incomplete end or an inactive task without an end after the grace period can produce an incomplete conversation.
-- Instead of `result`, reply with `error:{"code":"transcript-not-found","message":"…"}`. Bridge codes `unavailable`, `transcript-not-found`, `transcript-permission`, `invalid-transcript` map to `unsupported`, `missing`, `denied`, `invalid` respectively; other read failures map to `failed`. Failed batches do not advance the verified cursor. The daemon currently allows 15 seconds per read, a 3-second task-end grace period and up to 16 cached recordings per session (5 minutes idle).
 
 ### 8. Fork from a turn
 
@@ -477,7 +451,7 @@ The daemon uses `thread/fork` with `lastTurnId` to retain history through the en
 - **Latest user message:** The session must be idle. The daemon copies the entire saved branch, even if the assistant never replied, the reply was aborted or failed, or a tool call has no result.
 - **Earlier user message:** The copy stops just before the next user message. The selected turn must have a completed assistant reply and no unresolved tool calls.
 
-The new file is written next to the source file (mode `0600`, never overwriting a file), its header has `parentSession` (the source path) and the `piGouiFork` mark, and the session is named `[n]<source name>` with `n` counting up within the project. The source session is not changed: its file is only read, nothing is sent to its agent besides `get_entries`, and a running turn keeps running. No agent is started and no handle is returned. Open the result by `logicalId` when present, otherwise by its returned `file`. Every connection also gets `sessions.changed`.
+The new file is written next to the source file (mode `0600`, never overwriting a file), its header has `parentSession` (the source path) and Mogu’s `moguFork` field, and the session is named `[n]<source name>` with `n` counting up within the project. The source session is not changed: its file is only read, nothing is sent to its agent besides `get_entries`, and a running turn keeps running. No agent is started and no handle is returned. Open the result by `logicalId` when present, otherwise by its returned `file`. Every connection also gets `sessions.changed`.
 
 A running session is read through its agent, so earlier turns can be forked while a later one streams. A session without a running agent is read from its file. A session without a usable native writer fails with `read_only`; writes by other processes are not detected. Other failures use code `unavailable` with a `reason`:
 

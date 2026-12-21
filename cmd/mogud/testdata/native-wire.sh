@@ -42,7 +42,7 @@ printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root
 mogu_daemon_start
 "$MOGU_E2E/client" codex-only
 mogu_daemon_stop
-install -m 600 "$MOGU_SRC/examples/backends/pi-only.json" "$MOGU_STATE_DIR/mogud.json"
+install -m 600 /dev/stdin "$MOGU_STATE_DIR/mogud.json" <<<'{"backends":[{"id":"pi","driver":"pi","name":"Pi","enabled":true}],"defaultBackend":"pi"}'
 mogu_daemon_start
 "$MOGU_E2E/client" pi-only
 mogu_daemon_stop

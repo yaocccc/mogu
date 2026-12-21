@@ -163,10 +163,7 @@ func (e edgeFixture) piCalls(t *testing.T) (pid int, inputs []string) {
 			pid = int(r["pid"].(float64))
 		}
 		if c, ok := r["command"].(map[string]any); ok && c["type"] == "prompt" {
-			text := c["message"].(string)
-			if !strings.HasPrefix(text, "/pi-ui-rpc ") {
-				inputs = append(inputs, text)
-			}
+			inputs = append(inputs, c["message"].(string))
 		}
 	}
 	return
@@ -311,7 +308,6 @@ func TestPiAbortSettledBeforeAck(t *testing.T) {
 func piAbortBarrier(t *testing.T, earlyIdle bool) {
 	t.Helper()
 	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
-	t.Setenv("MOGU_TEST_BRIDGE", "worker")
 	e := queueEdgeFixture(t)
 	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi})
 	h := o.Session.Session
@@ -324,10 +320,11 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 	if earlyIdle {
 		allow("allow-abort-idle")
 	}
+	logical := e.w.snapshot(h).Meta.LogicalID
 	id := e.w.send("session.abort", proto.SessionRef{Session: h})
-	waitFor(t, 3*time.Second, "activity probe while abort ACK withheld", func() bool {
-		_, err := os.Stat(filepath.Join(e.root, "abort-idle-probed"))
-		return err == nil
+	waitFixtureMarker(t, 3*time.Second, "get_state while abort ACK withheld", e.root, "abort-idle-probed")
+	waitFor(t, 3*time.Second, "abort settlement probe completed before ACK", func() bool {
+		return daemon.PiProbeRefused(e.s, logical)
 	})
 	require.That(t, e.op("active").State == "accepted", "settled turn while abort was still in flight")
 	allow("allow-abort-ack")
@@ -342,7 +339,8 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 	rows := liveList(e.w)
 	require.That(t, len(rows) == 1 && rows[0].Session == h && rows[0].Status == proto.StatusIdle, "sessions.live still working", rows)
 	_, calls := e.piCalls(t)
-	require.That(t, e.op("dependent").State == "queued" && slices.Equal(calls, []string{"/fixture-hold"}) && e.cxCount(t, "turn/start") == 0, "dependent input dispatched after abort", calls)
+	require.That(t, e.op("dependent").State == "queued" && slices.Equal(calls, []string{"/fixture-hold"}) && e.cxCount(t, "turn/start") == 0, "unexpected prompt or dependent dispatch after abort", calls)
+	require.That(t, commands(t, e.root, "get_commands") == 0, "abort looked up extension commands")
 }
 
 func TestMultiBackendQueueStopEdges(t *testing.T) {

@@ -95,12 +95,12 @@ Open the URL Vite prints (usually `http://127.0.0.1:5174/`). In another terminal
 
 - Multiple sessions with tabs, streaming Markdown, tool cards, steering and follow-up messages, and abort.
 - Sessions keep running after a client disconnects. Busy sessions finish in the background, and reconnecting restores your tabs.
-- Choose a model and thinking level. Native Codex speed options depend on the model. Pi Fastmode needs optional extensions. Both clients support input, selection and confirmation dialogs.
+- Choose a model and thinking level. Native Codex speed options depend on the model. Both clients support input, selection and confirmation dialogs.
 - Multiple clients can follow the same live session.
 - After the host approves a pairing, the TUI and Web save the credential and open that workspace. Both clients can [follow active sessions on startup](docs/guide.md#follow-on-startup) for each daemon you choose.
 - On phones, the Web header shows the current daemon and a New session button. The layout adjusts to the keyboard and safe areas. On touch phones, Enter adds a line; tap Send to submit.
 - An empty session shows the Dashboard with activity, token and model usage, the Git worktree and plugin cards. Use `/setting dashboard` to move or hide each card independently. Plugins can keep summaries on the Dashboard and in the sidebar. Meters are part of the content, not separate cards.
-- With [worker.lua](examples/plugins/worker.lua), select a task in the tool card to load its Inspector with up to five recent activities. Open the full read-only transcript separately when available. The original tool details remain accessible.
+- With [worker.lua](examples/plugins/worker.lua), select a task in the tool card to load its Inspector with up to five recent activities. The original tool details remain accessible.
 - Open `/setting plugins` → **Todo** to choose whether [Shared Todo](docs/guide.md#shared-todo-list) appears on the Dashboard, in the sidebar or both. The `TODO` card shows the completed count. Click a task to show a green check and dim, struck-through text in place. Click again to reopen it. Hover and click the cross at the end of a row to delete just that task. Use `/todo_clear done` to remove completed tasks or `/todo_clear` to clear the list.
 - Plan quota is built in and off by default. No `quota.lua` is needed. In the TUI, open `/setting quota` (`Ctrl+S` → **Quota**); on the Web, open **Settings → Plan quota**. Enabling quota and choosing sources affect everyone on that daemon. The sidebar footer and Dashboard `QUOTA` card show weekly percentages remaining, with other windows and balances in the details. Hiding the card or changing the UI language (English or Simplified Chinese) affects only this client.
 - A send to the same instance continues the session. Sending to another instance creates a separate session, even when switching back. Its first message includes a Markdown excerpt of public conversation text and the current request. [Review what gets shared](docs/guide.md#choosing-backends) before switching.
@@ -136,14 +136,14 @@ Features are grouped by the date of their first commit in this repository, in Be
 
 - **`mogud` and `mogu`** introduced the Pi RPC backend, terminal tabs, native JSONL history, session write locks, background runs, idle cleanup and reconnection.
 - **WebSocket + JSON protocol v1** enabled multiple clients to subscribe to the same session and receive snapshots and patches. The [minimal client](examples/minimal-client/main.go) demonstrated the protocol.
-- **The conversation view** added streaming Markdown, model and thinking controls, steering, follow-ups, abort, extension dialogs, questionnaires, Pi Fastmode, Worker cards and a tool inspector.
+- **The conversation view** added streaming Markdown, model and thinking controls, steering, follow-ups, abort, extension dialogs, questionnaires, Worker cards and a tool inspector.
 - **Workspace tools** included projects, history, sidebar Todo and a dashboard with activity, model and token usage, Git changes and plan quotas. Each terminal client could choose English or Simplified Chinese.
 
 #### 2026-12-10
 
 - **[Mogu Web](web/README.md)** added a browser interface with live conversations, tool cards, inline questionnaires, a dashboard, themes and both languages. RECENTS and ACTIVE lists, a thinking visibility toggle and immediate saving of settings followed the same day.
 - **Device pairing** introduced PINs, check codes, host approval, QR scanning and revocation. The local TUI gained a private Unix socket. Mogu also added trusted private listeners, separate web hosting and in-place daemon switching.
-- **Session history and projects** gained live Worker task conversations, Pi forks from a selected turn, recent-use project ordering and startup workspace matching.
+- **Session history and projects** gained Pi forks from a selected turn, recent-use project ordering and startup workspace matching.
 - **The TUI** added selection copying, sidebar resizing, a scroll indicator, file and link actions, clipboard attachments, draft file completion, external editing with `Ctrl+G`, message styles and theme and dashboard previews.
 
 #### 2026-12-11
@@ -209,7 +209,7 @@ These plans have no scheduled dates. See [known limitations](docs/guide.md#known
 
 | I want to… | Start here |
 | --- | --- |
-| Configure Mogu | [User guide](docs/guide.md) · [Daemon configuration](docs/guide.md#mogudjson) · Backend examples: [Pi](examples/backends/pi-only.json), [Codex](examples/backends/codex-only.json), [both](examples/backends/pi-and-codex.json) |
+| Configure Mogu | [User guide](docs/guide.md) · [Daemon configuration](docs/guide.md#mogudjson) · [Choosing backends](docs/guide.md#choosing-backends) |
 | Connect a browser or another device | [Web guide](web/README.md#use) · [Pairing](docs/guide.md#pairing) · [SSH tunnel](docs/guide.md#ssh-tunnel) |
 | Work with sessions | [Session lifecycle](docs/guide.md#session-model) · [Fork from a turn](docs/guide.md#fork-from-a-turn) · [Terminal shortcuts](docs/guide.md#key-bindings) |
 | Get background notifications | [Set up the Telegram plugin](docs/notifications.md). Notifications may contain session content; send them only to a chat you control. |
@@ -223,4 +223,4 @@ To try the TUI without a model account, run [`make dev`](CONTRIBUTING.md#try-mog
 
 ## License
 
-[MIT](LICENSE). Parts of the code are adapted from the MIT-licensed pi-goui project. Its copyright notice is kept in the license file.
+[MIT](LICENSE).

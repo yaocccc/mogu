@@ -50,18 +50,6 @@ func TestRouteLiveReportOwnership(t *testing.T) {
 	}
 }
 
-func TestRouteLiveObservedReceipt(t *testing.T) {
-	h := liveDisplayHandle(t)
-	startObservedRun(h)
-	base := driver.ToolSnapshot{ToolID: "call", ToolName: "inspect", BatchID: "batch", Revision: 1, Details: []byte(`{"n":1}`)}
-	liveSnapshotReceipt(h, base)
-	require.That(t, len(h.snapshot.Items) == 1 && h.snapshot.Items[0].ToolID == base.ToolID, h.snapshot)
-	next := base
-	next.Revision, next.Details = 2, []byte(`{"n":2}`)
-	h.liveUpdate(driver.Event{Source: h.routes.writer.Source(), Kind: driver.StateUpdated, State: &driver.StateUpdate{Snapshot: &next}})
-	require.That(t, string(h.snapshot.Items[0].Details) == string(base.Details), "observed result authorized a background update")
-}
-
 func TestRouteLiveExitAfterSettlement(t *testing.T) {
 	h := liveDisplayHandle(t)
 	startObservedRun(h)

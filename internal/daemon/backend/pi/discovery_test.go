@@ -19,10 +19,10 @@ func TestMultiBackendPiIncrementalHeaders(t *testing.T) {
 	write(t, outside, hdr("outside", f.cwd), rec("a", "", "outside"))
 	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "link.jsonl")))
 	write(t, filepath.Join(dir, "header-only.jsonl"), hdr("shell", f.cwd))
-	write(t, filepath.Join(dir, "worker.jsonl"), map[string]string{"type": "worker_transcript_header", "id": "worker"}, rec("x", "", "worker"))
+	write(t, filepath.Join(dir, "other.jsonl"), map[string]string{"type": "audit", "id": "other"}, rec("x", "", "not a session"))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "empty.jsonl"), nil, 0600))
 	child := filepath.Join(dir, "a-child.jsonl")
-	write(t, child, map[string]any{"type": "session", "id": "child", "cwd": f.cwd, "parentSession": f.file, "piGouiFork": map[string]any{"version": 1, "sourceId": f.k.ID}}, rec("c", "", "child"))
+	write(t, child, map[string]any{"type": "session", "id": "child", "cwd": f.cwd, "parentSession": f.file, "moguFork": map[string]any{"version": 1, "sourceId": f.k.ID}}, rec("c", "", "child"))
 	count := 0
 	scan := f.d.metadataWalk(func(rel string) (discovered, error) { count++; return f.d.inspectDiscovery(rel) })
 	parent := driver.NativeKey{}
@@ -43,28 +43,40 @@ func TestMultiBackendPiIncrementalHeaders(t *testing.T) {
 	require.That(t, e == nil && count == 5 && parent == f.k, count, parent, e)
 	e = scan(t.Context(), read)
 	require.That(t, e == nil && count == 5, "unchanged headers reopened", count, e)
-	write(t, child, map[string]any{"type": "session", "id": "child", "cwd": f.cwd, "parentSession": outside, "piGouiFork": map[string]any{"version": 1, "sourceId": "outside"}}, rec("c", "", "new child"))
+	write(t, child, map[string]any{"type": "session", "id": "child", "cwd": f.cwd, "parentSession": outside, "moguFork": map[string]any{"version": 1, "sourceId": "outside"}}, rec("c", "", "new child"))
 	parent = driver.NativeKey{}
 	e = scan(t.Context(), read)
 	require.That(t, e == nil && count == 6 && parent.ID == "", count, parent, e)
 	p, e := f.d.Discover(t.Context(), "")
 	require.That(t, e == nil && len(p.Entries) == 2, p, e)
 }
-func TestPiDiscoverySkipsOnlyObservationLedger(t *testing.T) {
+func TestPiDiscoveryRecognizesSessionsByHeader(t *testing.T) {
 	f := setup(t)
-	dir := filepath.Join(filepath.Dir(f.file), "sol-pi", "id", "observation-pack")
+	dir := filepath.Join(filepath.Dir(f.file), "extra", "id", "logs")
 	require.NoError(t, os.MkdirAll(dir, 0700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "ledger.jsonl"), []byte(strings.Repeat("x", 70<<10)), 0600))
-	write(t, filepath.Join(dir, "nested.jsonl"), hdr("nested", f.cwd), rec("b", "", "nested"))
+	for name, prefix := range map[string]string{
+		"events": `{"type":"audit",`,
+		"audit":  `{"timestamp":123,"type":"audit",`,
+		"nested": `{"meta":{"type":"session","note":"` + strings.Repeat("x", 1024) + `"},"type":"audit",`,
+	} {
+		record := prefix + `"data":"` + strings.Repeat("x", 70<<10) + `"}`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name+".jsonl"), []byte(record), 0600))
+	}
+	write(t, filepath.Join(dir, "records.jsonl"), map[string]string{"note": "not a session"}, hdr("hidden", f.cwd))
+	write(t, filepath.Join(dir, "ledger.jsonl"), hdr("nested", f.cwd), rec("b", "", "nested"))
 	write(t, filepath.Join(filepath.Dir(f.file), "ledger.jsonl"), hdr("ledger", f.cwd), rec("c", "", "native"))
 	p, err := f.d.Discover(t.Context(), "")
 	require.Thatf(t, err == nil && len(p.Entries) == 3, "paged discovery: count=%d err=%v", len(p.Entries), err)
-	count := 0
-	err = f.d.NewMetadataWalk()(t.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
-		count++
+	seen := map[string]bool{}
+	err = f.d.NewMetadataWalk()(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+		seen[m.Key.ID] = true
 		return nil
 	})
-	require.Thatf(t, err == nil && count == 3, "incremental discovery: count=%d err=%v", count, err)
+	require.That(t, err == nil && len(seen) == 3 && seen[f.k.ID] && seen["nested"] && seen["ledger"], seen, err)
+
+	write(t, filepath.Join(dir, "broken.jsonl"), map[string]string{"type": "session", "cwd": f.cwd}) // missing id
+	_, err = f.d.Discover(t.Context(), "")
+	require.That(t, errors.Is(err, driver.ErrHistory), "malformed nested session treated as a foreign record", err)
 }
 
 func TestMultiBackendPiPartialDiscovery(t *testing.T) {

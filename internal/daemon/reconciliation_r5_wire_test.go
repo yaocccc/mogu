@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -80,15 +81,25 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 }
 
 func TestControllerPiSteerDebtSingleTurnEndedR5(t *testing.T) {
-	t.Setenv("MOGU_TEST_PI_ACK", "started")
 	e, m := controllerPi(t)
 	daemon.InstallAcceptedWriteFailure(e.s)
 	e.submit(m.Session, e.pi, "original", "/controller-hold", m.SelectionVersion, "accepted")
-	pid, _ := e.piCalls(t)
+	e.activePiMeta(m.Session)
 	v := proto.SubmitParams{Session: m.Session, ExpectedSelectionVersion: &m.SelectionVersion, RouteID: e.pi, OperationID: "write-failure", Intent: "steer", Text: "steer once"}
 	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
 	require.That(t, err != nil && err.Reason == "reconciliation_required", "expected accepted write debt", err)
-	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
+	// Pi consumes the queued steer within the same turn. Neither the failed
+	// receipt write nor the empty queue itself ends that turn.
+	ref := e.piControlRef(t)
+	e.w.until(m.Session, 2*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && slices.Equal(s.Meta.Steering, []string{v.Text})
+	})
+	e.control(t, ref, `{"type":"fixture_consume_steer"}`)
+	e.w.until(m.Session, 2*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && len(s.Meta.Steering) == 0
+	})
+	require.That(t, e.op("original").State == "accepted" && e.op(v.OperationID).State != "completed", "settled before agent_settled")
+	e.control(t, ref, `{"type":"agent_settled"}`)
 	e.await(t, "original", "completed")
 	e.await(t, "write-failure", "completed")
 	_, inputs := e.piCalls(t)

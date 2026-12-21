@@ -68,17 +68,16 @@ PY
 grep -Fq 'p6-pure-pi' "$MOGU_E2E/file.txt"
 ! grep -Fq 'p6-pty-two' "$MOGU_E2E/file.txt" || exit 1
 
-# Single Pi route with a daemon-provided Fastmode setting. No turn is sent.
+# A native Pi model with adjustable thinking, but no service tiers. No turn is sent.
 mogu_daemon_stop
 printf '{"backends":[{"id":"pi","driver":"pi","enabled":true,"root":"%s"}]}\n' "$PI_CODING_AGENT_DIR" > "$MOGU_STATE_DIR/mogud.json"
-printf '%s\n' '{"providers":{"openai-codex":{"models":[{"id":"fixture-fast","reasoning":true,"contextWindow":65536}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
-printf '%s\n' '{"defaultProvider":"openai-codex","defaultModel":"fixture-fast","defaultThinkingLevel":"medium"}' > "$PI_CODING_AGENT_DIR/settings.json"
-printf '%s\n' '{"level":"fast"}' > "$PI_CODING_AGENT_DIR/codex-fast.json"
+printf '%s\n' '{"providers":{"openai-codex":{"models":[{"id":"fixture-pi","reasoning":true,"contextWindow":65536}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
+printf '%s\n' '{"defaultProvider":"openai-codex","defaultModel":"fixture-pi","defaultThinkingLevel":"high"}' > "$PI_CODING_AGENT_DIR/settings.json"
 mogu_daemon_start
 settings_shot() {
   "$MOGU_E2E/shot" -w 72 -h 25 -- "$1" --cwd "$MOGU_E2E" -- wait:900 key:ctrl+n wait:200 key:ctrl+l wait:500 shot > "$2"
-  grep -Fq 'fast x2.5' "$2"
-  grep -Fq 'fixture-fast(medium x2.5)' "$2"
+  grep -Fq 'fixture-pi high' "$2"
+  ! grep -Fq 'Fastmode' "$2" || exit 1
   grep -Fq 'Thinking' "$2"
 }
 settings_shot "$MOGU_E2E/mogu" "$MOGU_E2E/settings.txt"
