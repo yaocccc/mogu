@@ -154,6 +154,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		CWD: v.Cwd, Epoch: 1, CreatePath: path, RecordLease: recordLease,
 		AutoTitle: first == "", HasAlias: h.routes.aliased.Load,
 		NewToolUsage: s.plugins.newToolUsage(i.Kind),
+		IssueMCP:     s.mcp.issue,
 	}
 	if isPrimary {
 		req.InitialModel = driver.Model{Provider: r.Provider, ID: r.Model}

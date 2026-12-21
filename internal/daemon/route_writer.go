@@ -28,6 +28,7 @@ func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 	req := driver.OpenRequest{
 		CWD: h.state.Cwd, Epoch: h.routes.epoch, Resume: &m.Key,
 		NewToolUsage: h.s.plugins.newToolUsage(m.Key.Kind),
+		IssueMCP:     h.s.mcp.issue,
 	}
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		dir := h.s.bindTrustDirectory(m.Instance, req.CWD)

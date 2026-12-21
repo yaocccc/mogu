@@ -82,6 +82,7 @@ type Server struct {
 	fileSlots    chan struct{} // concurrent directory walks and rankings
 	previewSlots chan struct{} // bounded through the final socket write
 	backends     *driver.Registry
+	mcp          writerMCP
 	index        *catalog.Store // always open before serving, even without a persistent state directory
 	ledger       routeLedger
 	scanner      *catalog.Scanner
@@ -212,6 +213,7 @@ func (s *Server) Close() error {
 	s.mu.Lock()
 	s.cancel()
 	s.mu.Unlock()
+	mcpErr := s.mcp.close()
 	s.wg.Wait()
 	s.scanner.Close()
 	var writersErr error
@@ -228,7 +230,7 @@ func (s *Server) Close() error {
 	s.removeProjectsTemp()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return errors.Join(indexErr, writersErr, s.cleanupErr)
+	return errors.Join(indexErr, writersErr, mcpErr, s.cleanupErr)
 }
 
 // ServeHTTP is the public (TCP) listener: health, paired-device WebSockets

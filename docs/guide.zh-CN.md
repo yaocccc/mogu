@@ -216,6 +216,7 @@ TUI 启动时查询终端是否支持 Kitty 图形协议，收到确认后优先
 ## 会话模型
 
 - **即使没有 writer，daemon 也记录会话归属。** `sessions.list` 包含冷历史，`sessions.live` 用于活动会话。多个客户端可同时连接同一运行中会话，看到的内容一致，扩展对话框先答先得。TUI 在消息区末尾显示可随对话滚动的提问卡片，不遮挡历史。卡片内按 `Tab` 可暂缓作答，按 `Esc` 取消；点击卡片或在空输入框按回车可继续。切换会话保留已选项和输入；其他客户端已答或超时后，卡片消失。
+- **Pi 问卷。** 使用 Pi 1.10.0 时，`mogud` 通过临时扩展注册 MCP 工具 `ask_question`，不修改 Pi 设置。TUI 和 Web 都按题显示标签（可用 `label` 命名），可选建议或点**自己输入…**。多选题（`multiSelect: true`）可混选建议、添加多条自填答案，再提交本题。TUI 用 ←/→ 切题、空格勾选、回车保存，Esc 退出输入框。在**总结确认**页选择任意一题可返回修改，TUI 用 Shift+↑/↓ 阅读长答案。即使只有一题，也要在核对页选择**确认提交**才会按题序返回答案：单选或文本题为字符串，多选题为数组。取消会丢弃整组答案。结果只返回原工具调用，不另发消息或启动新一轮推理。每个 writer 用独立凭据访问 daemon 的本机回环 MCP 服务，退出或回收时撤销。
 - **打开了哪些会话由客户端自己管理**：标签、草稿、滚动、折叠都是客户端状态，daemon 不记录。
 - **新会话先是本地草稿**：`Ctrl+N`、`+ New session`、`/new` 不创建 daemon 会话；第一次发送时才在所选后端创建会话，草稿期间选的模型和思考档位随之生效。从未产生对话的会话文件会在其 Pi 停止时删除。
 - **冷开历史不启动写者**：Codex 可以使用独立的只读元数据连接；首次写操作才启动写者。其他 daemon 和程序（例如手动启动的 `pi`）无法被检测到，不要同时用它们写同一个会话。
@@ -1004,6 +1005,7 @@ Pi 的 stdout 每行最多 272 MiB。`mogud` 会跳过超限或无法解码的�
 | 助手回复中的文件预览（Web 和 TUI，TUI 仅限图片） | 点击才调用 `fs.preview`；当前连接须已订阅该会话，`bindingEpoch` 为 `0` 也必传。见[示例](../web/README.md#预览助手回复中的文件)。 |
 | 无需 Pi | `models.preview`、`fs.dirs`、`fs.files`（`fuzzy:true` 启用子序列匹配）、`fs.git`（`withLines:true` 请求已跟踪文件的增删行数） |
 | 单轮速度 | `routes[].speeds`、`session.submit.speed` |
+| [问卷](protocol.zh-CN.md#5-回答对话框) | 通过 `session.dialog` 切题、逐题保存、核对并显式提交 |
 | [Codex 审批](protocol.zh-CN.md#5-回答对话框) | `session.dialog` 仅在对话框声明 `trustDirectory` 路径时可选择 `trustDirectory:true` |
 | 共享速度 | `speed.list`、`speed.set`（按后端实例设置；实际档位见 `SessionMeta.speed`） |
 | Dashboard | `dashboard.subscribe`（立即返回当前完整统计快照，`window.counts` 提供最近 36 周的活动；`passive:true` 接收相同快照及插件卡片，但不触发历史扫描）、`dashboard.unsubscribe`；每条连接独立，与会话无关，可重复调用 |

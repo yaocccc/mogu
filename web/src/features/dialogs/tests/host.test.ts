@@ -70,6 +70,46 @@ afterEach(() => {
 const cards = (host: { findAll: (s: string) => unknown[] }) => host.findAll('[data-testid="extension-dialog"]').length
 
 describe('inline dialogs', () => {
+  it('keeps literal custom input distinct from a suggested display label', async () => {
+    const { host, open, reply } = await setup()
+    const literal = '"a\\u200d"'
+    await open('h1', [{ ...fruit, questionnaire: { active: 0, questions: [{question: 'Choose?', options: [literal], multiSelect: true}] } }])
+    await host.get('[data-testid="quest-row-1"]').trigger('click')
+    const input = host.get('[data-testid="quest-input"]')
+    await input.setValue(literal)
+    await input.trigger('keydown', { key: 'Enter' })
+    await host.get('[data-testid="quest-submit"]').trigger('click')
+    expect((await reply('session.dialog', {})).params).toMatchObject({ answer: { custom: [literal] } })
+  })
+
+  it('restores the questionnaire tabs, checks and custom entries, and submits only from review', async () => {
+    const { host, sock, open, patchMeta, reply } = await setup()
+    const questions = [{ label: 'Pets', question: 'Which pets?', options: ['cat', 'dog'], multiSelect: true, answer: { choices: ['dog'], custom: ['owl'] } }]
+    const form = { ...fruit, questionnaire: { questions, active: 0 } }
+    await open('h1', [form])
+    const get = (id: string) => host.get(`[data-testid="${id}"]`)
+    expect(get('quest-tab-0').text()).toContain('Pets')
+    expect(get('quest-row-1').attributes('aria-selected')).toBe('true')
+    expect(get('quest-row-2').text()).toContain('owl')
+    await get('quest-row-1').trigger('click')
+    await get('quest-row-0').trigger('click')
+    await get('quest-row-3').trigger('click')
+    await get('quest-input').setValue('fox')
+    await get('quest-input').trigger('keydown', { key: 'Enter' })
+    expect(sock().sent.filter(f => f.method === 'session.dialog')).toHaveLength(0)
+    await get('quest-submit').trigger('click')
+    const saved = await reply('session.dialog', {})
+    expect(saved.params).toEqual({session: 'h1', dialog: 'd1', answer: { choices: ['cat'], custom: ['owl', 'fox'] }})
+    const review = { ...fruit, id: 'review', options: ['Edit', 'Send'], questionnaire: { questions, active: 1, submit: 'Send' } }
+    await patchMeta('h1', 2, [review])
+    expect(get('review-row-0').text()).toContain('owl')
+    await get('review-row-0').trigger('click')
+    expect((await reply('session.dialog', {})).params).toEqual({ session: 'h1', dialog: 'review', page: 0 })
+    await patchMeta('h1', 3, [{ ...review, id:'new-review' }])
+    await get('quest-submit').trigger('click')
+    expect((await reply('session.dialog', {})).params).toEqual({ session: 'h1', dialog: 'new-review', value: 'Send' })
+  })
+
   it('lists the active session\'s dialogs oldest first, as cards without a backdrop', async () => {
     const { host, sock, open, fail, ui } = await setup()
     await open('h1', [sure, fruit])

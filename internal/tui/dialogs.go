@@ -101,6 +101,9 @@ func (m *Model) answerCancel(session, id string) tea.Cmd {
 
 // dialogPopup renders a session dialog according to its RPC method.
 func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
+	if q := d.Questionnaire; q != nil && d.TrustDirectory == "" && (d.Method == "input" || d.Method == "select") && len(q.Questions) > 0 && q.Active >= 0 && q.Active <= len(q.Questions) {
+		return m.questionnairePopup(session, d)
+	}
 	title := cmp.Or(d.Title, m.tr("Extension request", "扩展请求"))
 	var p *popup
 	switch d.Method {
@@ -150,7 +153,7 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 			grant := func() tea.Cmd {
 				return m.answer(session, d.ID, proto.DialogResponse{TrustDirectory: true})
 			}
-			if p.messageEnd {
+			if p.messageEnd && p.messageTop == 0 {
 				return grant()
 			}
 			// Don't grant from a clipped card. Let the user read the entire
@@ -250,5 +253,12 @@ func (m *Model) askHelp(p *popup, help string) string {
 	}
 	// The pending card may have been built before a language switch.
 	actions := strings.TrimSuffix(strings.TrimSuffix(help, " · "+cancel+" cancel"), " · "+cancel+" 取消")
-	return m.tr("tab later · ", "tab 稍后 · ") + cancel + m.tr(" cancel · ", " 取消 · ") + actions
+	if p.message != "" && (!p.messageEnd || p.messageTop > 0) {
+		actions = m.tr("Shift+↑↓ read · ", "Shift+↑↓ 阅读 · ") + actions
+	}
+	exit := m.tr(" cancel · ", " 取消 · ")
+	if p.quest != nil && p.quest.input {
+		exit = m.tr(" back · ", " 返回 · ")
+	}
+	return m.tr("tab later · ", "tab 稍后 · ") + cancel + exit + actions
 }

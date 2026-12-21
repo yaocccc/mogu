@@ -16,6 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
+	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -48,6 +49,39 @@ func nextEvent(t *testing.T, ctx context.Context, b driver.Binding) driver.Event
 		t.Fatal(ctx.Err())
 	}
 	return driver.Event{}
+}
+
+func TestPiMCPVerificationTimeout(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var ask askquestion.Host
+	writer, err := f.d.Open(ctx, driver.OpenRequest{
+		CWD: f.cwd, Resume: &f.k, Epoch: 1,
+		IssueMCP: func(host askquestion.Host) (string, string, func(), error) {
+			ask = host
+			return "http://127.0.0.1:1/mcp", "test-token", func() {}, nil
+		},
+	})
+	require.NoError(t, err)
+	b := writer.(*liveBinding)
+	defer b.Close()
+	require.That(t, nextEvent(t, ctx, b).Kind == driver.IdentityReady)
+	done := make(chan error, 1)
+	go func() {
+		_, err := ask(ctx, "", []askquestion.Question{{Text: "Notes?"}})
+		done <- err
+	}()
+	d := nextEvent(t, ctx, b)
+	require.That(t, d.Kind == driver.ApprovalRequested, d.Kind)
+	a := driver.Answer{Source: b.Source(), ID: d.Dialog.ID, TurnID: d.TurnID, ItemID: d.ItemID, Value: new("answer")}
+	verify := b.verify
+	b.verify = func(context.Context) error { return context.DeadlineExceeded }
+	require.That(t, errors.Is(b.Answer(ctx, a), driver.ErrAnswerNotWritten), "failed identity probe hid an unanswered question")
+	b.verify = verify
+	a.Value, a.Cancelled = nil, true
+	require.NoError(t, b.Answer(ctx, a))
+	require.NoError(t, <-done)
 }
 
 func TestPiNativeIdleEvidence(t *testing.T) {

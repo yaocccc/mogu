@@ -186,6 +186,19 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	var c *rpc.Client
 	cfg := rpc.Config{Bin: d.cfg.Bin, Cwd: cwd, AgentDir: d.cfg.AgentDir, SessionFile: path, Args: d.cfg.Args}
+	var inbox questionInbox
+	opened := false
+	if r.IssueMCP != nil {
+		defer func() {
+			if !opened && cfg.OnExit != nil {
+				cfg.OnExit()
+			}
+		}()
+		inbox, err = installMCP(&cfg, r)
+		if err != nil {
+			return nil, driver.ErrUnavailable
+		}
+	}
 	recordLease := r.CreatePath != "" && r.RecordLease != nil
 	if recordLease {
 		var leaseErr error
@@ -338,6 +351,8 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	if _, loaded := d.active.LoadOrStore(key, live); loaded {
 		return fail(driver.ErrBusy)
 	}
+	b.questions, b.releaseMCP = inbox, cfg.OnExit
+	opened = true
 	go b.pump(initial, &events)
 	if recordLease {
 		return &draftBinding{live}, nil

@@ -29,6 +29,8 @@ type Config struct {
 	CreateSession func(selected os.FileInfo) error
 	// ResumeThinking reads session-local metadata before Pi starts.
 	ResumeThinking func(path string) (string, error)
+	// OnExit releases writer-scoped resources even if output is still draining.
+	OnExit func()
 }
 type Event struct {
 	Data json.RawMessage
@@ -200,10 +202,14 @@ func startDirect(cfg Config) (*Client, error) {
 	go c.writeLoop()
 	go c.eventLoop()
 	go c.stderrLoop()
+	onExit := cfg.OnExit
 	go func() {
 		err := cmd.Wait()
 		if !c.closing.Load() {
 			c.exitedBeforeClose.Store(true)
+		}
+		if onExit != nil {
+			onExit()
 		}
 		c.mu.Lock()
 		c.waitErr = err

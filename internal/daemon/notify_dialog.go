@@ -30,7 +30,12 @@ func (h *handle) notifyDialog(d *proto.Dialog, approval, reason, question string
 		if question == "" {
 			question = d.Title
 		}
-		e.Questions = []notify.Question{{Question: question, Options: d.Options}}
+		item := notify.Question{Question: question, Options: d.Options}
+		if form := d.Questionnaire; form != nil && form.Active < len(form.Questions) {
+			q := form.Questions[form.Active]
+			item.Options, item.MultiSelect = q.Options, q.MultiSelect
+		}
+		e.Questions = []notify.Question{item}
 	default:
 		return
 	}

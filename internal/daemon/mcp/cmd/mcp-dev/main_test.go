@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -12,16 +12,16 @@ import (
 )
 
 func TestAnswersAndRefusal(t *testing.T) {
-	lines := make(chan string, 4)
-	for _, line := range []string{"1:2", "2:blue", "3:=1", "4:/cancel"} {
+	lines := make(chan string, 7)
+	for _, line := range []string{"1:2", "2:blue", "3:=1", "4:1,2", "5:/send", "6:green", "7:/cancel"} {
 		lines <- line
 	}
 	close(lines)
 	var out strings.Builder
 	ask := terminal(lines, &out)
 	q := askquestion.Question{Text: "Color?\r", Options: []string{"green", "red"}}
-	r, err := ask(t.Context(), "dev", []askquestion.Question{q, {Text: "Why?"}, q})
-	if err != nil || !slices.Equal(r.Answers, []string{"red", "blue", "1"}) {
+	r, err := ask(t.Context(), "dev", []askquestion.Question{q, {Text: "Why?"}, q, {Text: "More?", Options: q.Options, MultiSelect: true}})
+	if err != nil || !reflect.DeepEqual(r.Answers, [][]string{{"red"}, {"blue"}, {"1"}, {"green", "red"}}) {
 		t.Fatalf("answers: %+v, %v", r, err)
 	}
 	if !strings.Contains(out.String(), `2. "red"`) || strings.Contains(out.String(), "\r") {
@@ -35,7 +35,7 @@ func TestAnswersAndRefusal(t *testing.T) {
 
 func TestWithdrawAndResume(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		lines := make(chan string, 2)
+		lines := make(chan string, 3)
 		var out strings.Builder
 		ask := terminal(lines, &out)
 		qs := []askquestion.Question{{Text: "Ready?"}}
@@ -52,9 +52,10 @@ func TestWithdrawAndResume(t *testing.T) {
 		}
 		lines <- "1:late"
 		lines <- "2:yes"
+		lines <- "3:/send"
 		close(lines)
 		r, err := ask(t.Context(), "dev", qs)
-		if err != nil || !slices.Equal(r.Answers, []string{"yes"}) {
+		if err != nil || !reflect.DeepEqual(r.Answers, [][]string{{"yes"}}) {
 			t.Fatalf("next answer: %+v, %v", r, err)
 		}
 	})
