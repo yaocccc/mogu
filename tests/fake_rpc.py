@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Deterministic pi JSONL fixture. No imports/calls to pi, models or tools."""
+import fcntl
 import json
 import os
 import pathlib
@@ -67,6 +68,7 @@ def log(kind, **data):
     record = json.dumps(dict(kind=kind, pid=PID, **data)) + '\n'
     fd = os.open(ROOT / 'wire.jsonl', os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
     try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
         os.write(fd, record.encode())
     finally:
         os.close(fd)
