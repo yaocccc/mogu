@@ -15,10 +15,9 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Default navigation rows with no project path or history entries.
+// New session row at regular height with no project path.
 // Use SidebarGeometry for hit tests.
-const SidebarNewRow = 3
-const SidebarHistoryStart = 2
+const SidebarNewRow = 2
 
 // The sidebar abbreviates paths using the daemon host's home and lists
 // live sessions from all projects.
@@ -49,22 +48,27 @@ type SidebarContext struct {
 	ProjectCwd   string
 	ProjectCount int
 
-	History        []string
-	HistoryHovered []bool
-	HistoryOffset  int
-	HistoryDepth   []int
+	History            []string
+	HistoryAge         []string
+	ResumeKey          string
+	Draft, ResumeHover bool
+	HistoryHovered     []bool
+	HistoryOffset      int
+	HistoryDepth       []int
 	// RECENTS: working titles sweep with Frame; input shows a question mark.
-	HistoryStatus              []string
-	HistoryTabs                map[int]int
-	OpenCount, OpenOffset      int
-	Plugins                    []view.PluginCard
-	PluginState                *DisplayState
-	PluginTime                 time.Time
-	pluginBody                 *widgetBody
-	PluginHoverX, PluginHoverY int // content-relative column and screen row
-	PluginScroll               int
-	Frame                      int    // Shared working-message animation frame.
-	NewHover                   string // Pointer on the New session row: "chat", "more" or "".
+	HistoryStatus                        []string
+	HistoryTabs                          map[int]int
+	OpenCount, OpenOffset                int
+	Plugins                              []view.PluginCard
+	PluginState                          *DisplayState
+	PluginTime                           time.Time
+	pluginBody                           *widgetBody
+	PluginHoverX, PluginHoverY           int // content-relative column and screen row
+	PluginScroll                         int
+	Frame                                int // Shared working-message animation frame.
+	NewHover                             string
+	HomeHover, HomeSelected, NewSelected bool
+	NewKey                               string
 	// Navigation row to highlight (absolute row plus one; zero for none).
 	// History rows and cards use their hover flags instead.
 	FocusRow int
@@ -72,11 +76,11 @@ type SidebarContext struct {
 	Home string
 }
 type SidebarLayout struct {
-	ProjectRow                       int
-	OpenStart, OpenCount, OpenOffset int
+	ProjectRow, OpenHeader, HistoryHeader int
+	OpenStart, OpenCount, OpenOffset      int
 	// UsageRow is the pinned footer row (daemon selector and plan usage; see
 	// SidebarFooterGeometry), or -1 when the sidebar is too low.
-	NewRow, Capacity, UsageRow                                     int
+	NewRow, HomeRow, Capacity, UsageRow                            int
 	HistoryStart, HistoryCount, HistoryOffset                      int
 	PluginRow, PluginStart, PluginCount, PluginOffset, PluginTotal int
 }
@@ -84,15 +88,18 @@ type SidebarLayout struct {
 func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 	const projectRow = 0 // The sidebar has no top or bottom padding.
 	pathRows := Variant(context.ProjectCwd != "", 1, 0)
-	firstNewRow := SidebarNewRow + pathRows
+	// Compress the two blank hit rows before sacrificing session cards.
+	gap := Variant(height >= 12, 1, 0)
+	newRow := SidebarNewRow - 1 + pathRows + gap
+	homeRow := newRow + 1 + gap
 	bottom := max(0, height)
 	// The footer is pinned to the last row, outside every scrolling list.
 	usageRow := -1
-	if bottom-1 > firstNewRow {
+	if bottom >= 5 && bottom-1 > homeRow {
 		bottom--
 		usageRow = bottom
 	}
-	historyStart := SidebarHistoryStart + pathRows
+	historyStart := homeRow + 1 + gap
 	// A lone checklist sits directly between the dividers, even with one task.
 	divider := Variant(usageRow >= 0, 1, 0)
 	room := bottom - divider - historyStart - 9 - min(1, len(context.History))
@@ -113,26 +120,67 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 		end -= divider + pluginCount + 1
 		pluginRow = end
 	}
-	// Leave room for at least one complete session card.
-	reserve := Variant(context.OpenCount > 0, 2+SidebarSessionRows, 1)
-	capacity := min(10, max(0, end-firstNewRow-reserve))
+	// Compress section chrome before crowding out either list.
+	room = max(0, end-historyStart)
+	reserve := min(context.OpenCount, 2)*SidebarSessionRows + min(len(context.History), 4)
+	chrome := min(2, max(0, room-reserve)/2)
+	if gap == 0 {
+		chrome = 0
+	}
+	openHeader, historyHeader := -1, -1
+	if chrome > 0 {
+		openHeader = historyStart
+	}
+	openStart := historyStart + chrome
+	room -= 2 * chrome
+	// Share the viewport; unused card space goes back to history.
+	openCount := min(10, context.OpenCount, max(0, room-min(len(context.History), room/2))/SidebarSessionRows)
+	if context.OpenCount > 0 && room >= SidebarSessionRows {
+		openCount = max(1, openCount)
+	}
+	historyStart = openStart + openCount*SidebarSessionRows
+	// Keep history targets stationary as the first few sessions open,
+	// but never take space away from the ten-row history viewport.
+	if room >= 10+3*SidebarSessionRows && openCount > 0 && len(context.History) > 0 {
+		historyStart = max(historyStart, openStart+3*SidebarSessionRows)
+	} else if openCount > 0 && end-historyStart-chrome > 10 {
+		historyStart++
+	}
+	if chrome > 0 {
+		historyHeader = historyStart
+		historyStart += chrome
+	}
+	capacity := min(10, max(0, end-historyStart))
 	historyCount := min(len(context.History), capacity)
-	newRow := firstNewRow + historyCount*SidebarHistoryRows
-	openStart := newRow + 2
-	openCount := min(10, context.OpenCount, max(0, end-openStart)/SidebarSessionRows)
 	if newRow >= end {
 		newRow = -1
 	}
+	if homeRow >= end {
+		homeRow = -1
+	}
 	return SidebarLayout{
+		OpenHeader: openHeader, HistoryHeader: historyHeader,
 		OpenStart: openStart, OpenCount: openCount, OpenOffset: min(max(0, context.OpenOffset), context.OpenCount-openCount),
 		ProjectRow: projectRow, UsageRow: usageRow,
 		PluginRow: pluginRow, PluginStart: pluginRow + 1, PluginCount: pluginCount, PluginTotal: pluginTotal,
 		PluginOffset: min(max(0, context.PluginScroll), pluginTotal-pluginCount),
 		HistoryStart: historyStart, HistoryCount: historyCount,
 		HistoryOffset: min(max(0, context.HistoryOffset), max(0, len(context.History)-historyCount)),
-		NewRow:        newRow,
-		Capacity:      capacity,
+		NewRow:        newRow, HomeRow: homeRow,
+		Capacity: capacity,
 	}
+}
+
+// NewHit includes only the blank padding reserved around New session.
+func (l SidebarLayout) NewHit(y int) bool {
+	if l.NewRow < 0 {
+		return false
+	}
+	return y == l.NewRow || l.HomeRow == l.NewRow+2 && (y == l.NewRow-1 || y == l.NewRow+1)
+}
+
+func (l SidebarLayout) HomeHit(y int) bool {
+	return l.HomeRow >= 0 && (y == l.HomeRow || l.HomeRow == l.NewRow+2 && y == l.HomeRow+1 && y != l.UsageRow)
 }
 
 // DisplayPath abbreviates paths inside home (the daemon host's home
@@ -196,8 +244,12 @@ func SidebarRowsWithButtons(sessions []SessionRow, theme config.Theme, width, he
 	padding := start - Variant(ctx.OnLeft, 0, 1) // The divider is added after layout.
 	v := sidebarView{ctx: ctx, theme: theme, layout: SidebarGeometry(height, ctx), inner: inner, width: width, height: height, padding: padding, rows: make([]string, 0, height)}
 	v.project()
-	v.history()
+	v.nav(v.layout.NewRow, false, ctx.NewSelected, ctx.NewHover, ctx.NewKey)
+	v.nav(v.layout.HomeRow, true, ctx.HomeSelected, Variant(ctx.HomeHover, SidebarNewChat, ""), "")
+	v.section(v.layout.OpenHeader, v.layout.OpenStart, tr(theme, "Open", "已打开"), fmt.Sprint(len(sessions)), false)
 	v.open(sessions)
+	v.section(v.layout.HistoryHeader, v.layout.HistoryStart, tr(theme, "Recents", "最近会话"), cmp.Or(ctx.ResumeKey, "⌕"), ctx.ResumeHover)
+	v.history()
 	v.plugins()
 	return v.finish(), v.buttons
 }
@@ -227,6 +279,45 @@ func (v *sidebarView) cell(s string) string {
 }
 func (v *sidebarView) separator() string {
 	return v.cell(paint(strings.Repeat("─", v.inner), v.theme.Border))
+}
+
+func (v *sidebarView) nav(y int, home, selected bool, hover, key string) {
+	if y < 0 {
+		return
+	}
+	v.padTo(y)
+	line := navRowWithDraft(v.inner, home, selected, hover, key, v.theme, !home && v.ctx.Draft)
+	if selected && v.padding > 0 && v.inner > 0 {
+		line = workbenchStyle("▎", sidebarAccent(v.theme), false) + line
+		v.cells++
+		v.rows = append(v.rows, rowHighlight(line, v.width-1, v.theme))
+		return
+	}
+	if hover != "" {
+		line = rowHighlight(line, v.inner, v.theme)
+	}
+	v.rows = append(v.rows, v.cell(line))
+}
+
+func (v *sidebarView) section(y, start int, label, detail string, hover bool) {
+	if y < 0 {
+		return
+	}
+	v.padTo(y)
+	room := v.inner - ansi.StringWidth(detail)
+	if room <= ansi.StringWidth(label) {
+		detail = ""
+		room = v.inner
+	}
+	title := workbenchStyle(fit(label, room), sidebarAccent(v.theme), true)
+	line := title + strings.Repeat(" ", max(0, room-ansi.StringWidth(title))) + paint(detail, v.theme.Muted)
+	if hover {
+		line = rowHighlight(line, v.inner, v.theme)
+	}
+	v.rows = append(v.rows, v.cell(line))
+	if start > y+1 {
+		v.rows = append(v.rows, v.separator())
+	}
 }
 
 func (v *sidebarView) project() {
@@ -264,7 +355,17 @@ func (v *sidebarView) history() {
 		i := v.layout.HistoryOffset + row/SidebarHistoryRows
 		hovered := at(v.ctx.HistoryHovered, i)
 		depth, status := at(v.ctx.HistoryDepth, i), at(v.ctx.HistoryStatus, i)
-		line := sidebarHistoryRow(v.ctx.History[i], contentWidth, depth, status, v.ctx.Frame)
+		age := at(v.ctx.HistoryAge, i)
+		room := contentWidth
+		if age != "" && room >= 14+len(age) {
+			room -= len(age) + 1
+		} else {
+			age = ""
+		}
+		line := sidebarHistoryRow(v.ctx.History[i], room, depth, status, v.ctx.Frame)
+		if age != "" {
+			line += strings.Repeat(" ", max(1, room+1-ansi.StringWidth(line))) + paint(age, v.theme.Dim)
+		}
 
 		if scrollbar {
 			line = sidebarListScroll(line, contentWidth, row, v.layout.HistoryOffset, v.layout.HistoryCount, len(v.ctx.History))
@@ -277,10 +378,7 @@ func (v *sidebarView) history() {
 }
 
 func (v *sidebarView) open(sessions []SessionRow) {
-	if v.layout.NewRow != len(v.rows) {
-		v.rows = append(v.rows, v.cell(""))
-	}
-	v.rows = append(v.rows, v.cell(sidebarNewRow(v.inner, v.ctx.NewHover, v.theme)), v.cell(""))
+	v.padTo(v.layout.OpenStart)
 	openWidth, scrollOpen := v.listWidth(len(sessions), v.layout.OpenCount)
 	for i, card := range sidebarSessionCards(sessions[v.layout.OpenOffset:], openWidth, v.layout.OpenCount*SidebarSessionRows, v.theme, v.ctx.Frame) {
 		if scrollOpen {

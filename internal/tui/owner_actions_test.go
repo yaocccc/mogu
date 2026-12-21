@@ -435,6 +435,7 @@ func TestOwnerDraftEffortWithdrawn(t *testing.T) {
 
 func TestOwnerFirstSubmitCapabilities(t *testing.T) {
 	m, d := modelFixture(t)
+	m.newDraft()
 	x := m.cur
 	x.draftRoute = "fixture"
 	r := fixtureRoute()

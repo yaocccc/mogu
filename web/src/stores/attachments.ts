@@ -1,3 +1,4 @@
+import { shallowReactive } from 'vue'
 import type { Image } from '@/protocol/types'
 import { connection } from './connection'
 import type { Tab } from './sessions'
@@ -10,7 +11,7 @@ export interface Attachment extends Image {
 }
 
 // Images survive closing or hiding a tab in this page. Nothing goes to disk.
-export const memoryImages = new Map<string, Attachment[]>()
+export const memoryImages = shallowReactive(new Map<string, Attachment[]>())
 function imageKey(kind: 'logical' | 'file' | 'draft' | 'creation', id: string) {
   return connection.url && JSON.stringify([connection.url, kind, id])
 }
@@ -18,6 +19,9 @@ export function attachmentKey(tab: Tab) {
   if (tab.logicalId) return imageKey('logical', tab.logicalId)
   if (tab.file) return imageKey('file', tab.file)
   return tab.creationId ? imageKey('creation', tab.creationId) : imageKey('draft', tab.cwd)
+}
+export function hasDraftImages(cwd: string) {
+  return memoryImages.has(imageKey('draft', cwd))
 }
 export function hasCreationImages(id: string) {
   return memoryImages.has(imageKey('creation', id))

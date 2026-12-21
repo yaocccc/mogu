@@ -99,7 +99,7 @@ npm run dev
 - 多个客户端可以同时查看同一会话，共享实时更新。
 - 主机批准配对后，TUI 和 Web 自动保存凭据并进入该工作区。两端均可按主机单独开启[启动时关注](docs/guide.zh-CN.md#启动时关注)。
 - 手机 Web 顶栏显示当前 daemon 和新会话按钮，布局适配软键盘与安全区。触屏手机按 Enter 换行，点「发送」发送。
-- 空会话的 Dashboard 显示活动热力图、Token 与模型用量、Git 工作区和插件卡片。进入 `/setting dashboard` 可单独排序或隐藏每张卡片。插件摘要可常驻首页和侧栏。仪表是内容块，不是独立卡片。
+- 首页的 Dashboard 显示活动热力图、Token 与模型用量、Git 工作区和插件卡片。进入 `/setting dashboard` 可单独排序或隐藏每张卡片。插件摘要可常驻首页和侧栏。仪表是内容块，不是独立卡片。
 - 使用 [worker.lua](examples/plugins/worker.lua) 时，选择工具卡片中的任务，按需加载 Inspector，查看最近最多五条活动。原始工具详情仍可查看。
 - 在 `/setting plugins` → **Todo** 中分别设置[共享清单](docs/guide.zh-CN.md#共享待办-todo)在首页和侧栏的显隐。`TODO` 卡片显示已完成数和总数。勾选后任务留在原位，显示绿色勾号，文字变暗并划线。再点一次可恢复为未完成。悬停后点击行尾叉号可单独删除该任务。用 `/todo_clear done` 清理已完成项，`/todo_clear` 清空全部。
 - 套餐额度已内置，默认关闭，无需安装 `quota.lua`。TUI 打开 `/setting quota`（`Ctrl+S` → 额度），Web 打开「设置 → 套餐额度」。启用和选择来源会影响该 daemon 的所有客户端。侧栏底栏和首页 `QUOTA` 卡片显示每周剩余百分比，详情中可查看其他周期和余额。首页卡片显隐和界面语言只影响当前客户端。

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { pluginSidebarOf } from '@/stores/daemon'
-import { computed, onBeforeUnmount, reactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, watch } from 'vue'
 import { oneLine, plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { isUnknownOutcome } from '@/protocol/errors'
@@ -9,9 +9,9 @@ import { call, connection } from '@/stores/connection'
 
 import { dash } from '@/stores/dashboard'
 import { bindingKey } from '@/stores/routes'
-import { activeTab, setDraft } from '@/stores/sessions'
+import { activeTab, isDraft, newDraft, onHome, sessions, setDraft } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
-import { browsing, pinned } from '@/stores/workspace'
+import { browsing, pinned, workspace } from '@/stores/workspace'
 import { attachmentsOf } from '../composer/state'
 import { cardContent, type DisplayControls } from './cards'
 import DisplayBlocks from './DisplayBlocks.vue'
@@ -66,12 +66,17 @@ async function activate(action: DisplayAction, event: MouseEvent) {
   const current = () => owner.value === host && (host ? host.call === send : connection.generation === generation)
   const tab = activeTab.value
   const key = bindingKey(tab)
-  const cwd = tab?.cwd
+  const home = onHome.value
+  const cwd = home ? workspace.cwd : tab?.cwd
+  const project = workspace.project
+  const url = connection.url
   const logical = tab?.logicalId
+  const draft = home ? sessions.tabs.find(t => isDraft(t) && !t.creationId && t.cwd === cwd) : tab
   // Keep the draft untouched while the action runs. A reply cannot insert
   // into a different host or replace typing, even after the text was erased.
-  let edited = !!tab?.draft || !!attachmentsOf(tab?.id).length
-  const stop = watch(() => tab?.draft, () => { edited = true }, { flush: 'sync', once: true })
+  let edited = !!draft?.draft || !!attachmentsOf(draft?.id).length
+  const stop = watch([() => draft?.draft, () => attachmentsOf(draft?.id).length],
+    () => { edited = true }, { flush: 'sync', once: true })
   const button = event.currentTarget
   if (event.detail === 0 && button instanceof HTMLElement && button === document.activeElement) {
     const item = button.closest('li')
@@ -90,23 +95,36 @@ async function activate(action: DisplayAction, event: MouseEvent) {
       return true
     }
   }
-  const request = viewRequest(() => current() && transport.value === send && tab?.cwd === cwd,
-    button instanceof HTMLElement ? button : document.activeElement)
+  const trigger = button instanceof HTMLElement ? button : document.activeElement
+  const valid = () => current() && transport.value === send && (home
+    ? connection.url === url && !pinned.value && workspace.cwd === cwd && workspace.project === project
+    : tab?.cwd === cwd)
+  let request = viewRequest(valid, trigger)
   pending.add(actionId)
   try {
     const result = await send(Methods.PluginsAct, { cardId: props.card.id, actionId })
     if (!current()) return
     const editor = plainLines(result.editor)
+    let target = tab
     if (editor) {
-      if (host || !tab || tab !== activeTab.value || bindingKey(tab) !== key || tab.cwd !== cwd ||
-          tab.logicalId !== logical || edited || tab.draft || attachmentsOf(tab.id).length) {
-        toast('warning', t('Plugin result not inserted. Check the draft and session.', '未填入插件结果，请检查草稿和当前会话。'))
-        return
+      // The one-shot view guard also remembers temporary navigation away from Home.
+      if (home && request.active() && !edited && !draft?.pending && !draft?.sending && !draft?.receipt) {
+        request.stop()
+        target = newDraft(cwd)
+        // Bind any accompanying view to the draft we just opened, not Home.
+        request = viewRequest(valid, trigger)
       }
-      setDraft(tab.id, editor)
+      if (host || !target || target !== activeTab.value || target.cwd !== cwd || edited ||
+          (home ? !isDraft(target) : bindingKey(target) !== key || target.logicalId !== logical) ||
+          target.draft || attachmentsOf(target.id).length) {
+        toast('warning', t('Plugin result not inserted. Check the draft and session.', '未填入插件结果，请检查草稿和当前会话。'))
+        target = null
+      } else setDraft(target.id, editor)
     }
     if (request.present(result)) restoreFocus = undefined
-    else if (editor) ui.inputFocus++
+    else if (editor && target) void nextTick(() => {
+      if (activeTab.value === target && !ui.layers.length) ui.inputFocus++
+    })
     const message = oneLine(result.notify)
     if (message) toast('info', message)
   } catch (e) {

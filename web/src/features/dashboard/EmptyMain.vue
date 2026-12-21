@@ -2,10 +2,8 @@
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { connection } from '@/stores/connection'
 import { chatCwd } from '@/stores/workspace'
-import type { Tab } from '@/stores/sessions'
 import { oneLine, plainLines } from '@/lib/format'
 import { language, t } from '@/lib/i18n'
-import { Spinner } from '@/ui'
 import { dashPrefs, enabled, welcomeText } from './layout'
 import { parseDay, windowToday, zonedDay, formatDay } from './calendar'
 import { refreshGit, setVisible } from './state'
@@ -18,15 +16,7 @@ import MeterWidget from './MeterWidget.vue'
 import ShortcutsWidget from './ShortcutsWidget.vue'
 import PluginCardBody from '../plugins/PluginCardBody.vue'
 
-/**
- * The home view of an empty tab (a draft, or a session without messages):
- * the dashboard. It disappears as soon as the conversation has content.
- */
-const props = defineProps<{ tab: Tab | null }>()
-
-const loading = computed(() => props.tab?.phase === 'opening' || props.tab?.phase === 'subscribing')
-const showing = computed(() => !loading.value)
-const cwd = computed(() => props.tab?.cwd || chatCwd())
+const cwd = computed(chatCwd)
 const welcome = computed(() => welcomeText(dashPrefs.welcome))
 
 /** The heading date: the daemon's calendar day. */
@@ -46,15 +36,8 @@ const dateText = computed(() => {
   return new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }).format(d)
 })
 
-// Subscription: counted only while the dashboard itself is on screen.
-let counted = false
-function sync(on: boolean) {
-  if (on === counted) return
-  counted = on
-  setVisible(on)
-}
 function git(force: boolean) {
-  if (showing.value && enabled('worktree') && cwd.value) refreshGit(cwd.value, force)
+  if (enabled('worktree') && cwd.value) refreshGit(cwd.value, force)
 }
 let timer: ReturnType<typeof setInterval> | undefined
 function onFocus() {
@@ -63,7 +46,7 @@ function onFocus() {
 }
 onMounted(() => {
   tickNow()
-  sync(showing.value)
+  setVisible(true)
   git(true)
   timer = setInterval(() => {
     tickNow()
@@ -72,23 +55,16 @@ onMounted(() => {
   window.addEventListener('focus', onFocus)
 })
 onBeforeUnmount(() => {
-  sync(false)
+  setVisible(false)
   clearInterval(timer)
   window.removeEventListener('focus', onFocus)
-})
-watch(showing, (on) => {
-  sync(on)
-  git(true)
 })
 watch([cwd, () => connection.generation, () => enabled('worktree')], () => git(true))
 </script>
 
 <template>
   <div class="@container absolute inset-0 overflow-y-auto scroll-pt-(--mg-header-inset) pt-(--mg-header-inset)" data-testid="home">
-    <div v-if="loading" class="flex h-full items-center justify-center gap-2 text-sm text-muted">
-      <Spinner /> {{ t('Loading the session…', '正在加载会话…') }}
-    </div>
-    <div v-else class="mx-auto w-full max-w-6xl px-4 pb-8 sm:px-6 md:py-10" data-testid="dashboard">
+    <div class="mx-auto w-full max-w-6xl px-4 pb-8 sm:px-6 md:py-10" data-testid="dashboard">
       <header class="mb-6">
         <div class="min-w-0">
           <h2 v-if="welcome" class="text-2xl font-semibold tracking-tight whitespace-pre-line text-fg sm:text-[28px]" data-testid="dashboard-welcome">{{ welcome }}</h2>

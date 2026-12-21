@@ -13,7 +13,7 @@
 // completion.go (slash and @file completion) · popup.go (modal layer) ·
 // dialogs.go (extension dialogs) ·
 // footer.go (model panel: models, thinking, Fastmode) · dashboard.go (the
-// empty-session dashboard and Dashboard settings) · fast.go (route
+// Home dashboard and Dashboard settings) · fast.go (route
 // Fastmode) · pickers.go (model/thinking cycling, resume, theme, help) ·
 // settings.go (/setting) · language.go (per-Model UI language) ·
 // sidebar.go, sidebar_tooltip.go, sidebar_footer.go (sidebar glue) · git.go (branch
@@ -49,7 +49,7 @@ type Options struct {
 	SidebarRight bool
 	// Notice is shown as a warning once the TUI starts (e.g. a bad tui.json).
 	Notice string
-	// Dashboard and DashboardWelcome are the empty-session page's widget
+	// Dashboard and DashboardWelcome are the Home view's widget
 	// layout and welcome text (tui.json); nil means the defaults.
 	Dashboard        config.DashboardLayout
 	DashboardWelcome *string
@@ -249,6 +249,7 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m.visited = c != nil
 	m.startDial, m.startKey, m.startURL = dial, m.daemonKey(), m.daemonURL
 	m.cur = m.addTab(opts.Cwd) // the startup draft
+	m.cur.home = true
 	if opts.Notice != "" {
 		m.warn(opts.Notice)
 	}

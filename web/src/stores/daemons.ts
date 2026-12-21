@@ -11,7 +11,7 @@ import { t } from '@/lib/i18n'
 import { attachClient, connect, connection, disconnect, newClient, normalizeURL, onReady, tryNormalizeURL } from './connection'
 import { daemon } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
-import { activeTab, newDraft, parkActive } from './sessions'
+import { activeTab, hasWorkspaceDraft, showHome, parkActive } from './sessions'
 import { ActiveCache } from './activeCache'
 import { activeHosts, checkInstance, updateParked, workKey, type ParkedList, type ParkedRow } from './active'
 import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
@@ -733,7 +733,7 @@ async function focusChat(id: string, url: string, credential: string, target?: P
     pendingChat = undefined
     feed.stop?.()
     old.list = parkActive(daemon.info)
-    if (!pinned.value) pinWorkspace(connection.url)
+    if (!pinned.value) pinWorkspace(connection.url, hasWorkspaceDraft.value)
     closeAllLayers()
     closeInspector()
     daemons.panel = false
@@ -804,7 +804,6 @@ export async function switchTo(id: string, target?: ParkedRow, freshPairing = fa
     daemons.panel = false
     setCwd('')
     if (daemon.projectsLoaded) reconcileWorkspace()
-    if (!activeTab.value) newDraft()
     p.lastUsed = Date.now()
     if (!freshPairing) {
       save(id)
@@ -908,7 +907,7 @@ export const installDaemonsStore = once(() => {
   // Header, sidebar, delete and lost-session events all leave the same
   // empty guest view. A failed handshake leaves it disabled; New retries.
   watch(() => !!pinned.value && !activeTab.value && connection.state === 'open', empty => {
-    if (empty) inWorkspace(() => newDraft())
+    if (empty) inWorkspace(showHome)
   })
   window.addEventListener('pagehide', e => { if (!e.persisted) clearHosts() })
   watch(

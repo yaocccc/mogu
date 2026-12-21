@@ -327,7 +327,7 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	next := watchStep(t, m.startWatch(s.item(), 0))
 	m.handle(next)
 	require.That(t, len(s.tabs) == 1 && s.tabs[0] != first && s.cards[s.tabs[0]].title == "Second")
-	require.That(t, m.choice == m.sideChoices().newRow(), "focus transferred to a reused handle")
+	require.That(t, m.choice == sideNew, "focus transferred to a reused handle")
 	require.That(t, m.handle(v) == nil, "stale live message accepted")
 	m.closeParked(s, s.tabs[0])
 	row.LogicalID = "saved"
@@ -366,7 +366,7 @@ func TestDaemonFollowLiveIdentity(t *testing.T) {
 	latest := s.tabs[1]
 	require.That(t, latest.session == "h" && s.cards[latest].title == "Fourth")
 	require.That(t, m.sideChoices().open[0] == latest)
-	m.choice = m.sideChoices().newRow() + 1
+	m.choice = m.sideChoices().openStart()
 	fourth.live = append(fourth.live, proto.SessionInfo{Session: "t", LogicalID: "third", Hidden: true})
 	m.handle(fourth)
 	require.That(t, len(s.tabs) == 1 && s.tabs[0] == latest && m.choice == m.sideChoices().last(), "selection moved off the surviving card")

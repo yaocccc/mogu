@@ -855,7 +855,7 @@ func TestSessionSummaryPointer(t *testing.T) {
 	mustNotContain(t, m, "会话摘要", "进度")
 }
 
-func TestSessionSummaryCoversDashboard(t *testing.T) {
+func TestSessionSummarySeparateFromDashboard(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "live")
 	tb.snapshot.Items, tb.snapshot.Meta.Busy = nil, false
@@ -867,8 +867,12 @@ func TestSessionSummaryCoversDashboard(t *testing.T) {
 			Details: []view.PluginFooterDetail{{Label: "Waiting", Value: "five"}}},
 	}}
 	checkGeometry(t, m, 36, 36)
+	mustNotContain(t, m, "#1 中文", "Jobs")
+	drain(t, m, m.goHome())
 	b := drawnAction(t, m, "dash1")
 	mx, my := cellOf(t, m, "Jobs")
+	drain(t, m, m.activate(tb))
+	mustNotContain(t, m, "#1 中文", "Jobs")
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(3, strings.Repeat("line\n", 40)), nil))
 	x, y := cellOf(t, m, "")
 	clickAt(t, m, x, y)
@@ -879,6 +883,8 @@ func TestSessionSummaryCoversDashboard(t *testing.T) {
 	clickAt(t, m, b.X, b.Y)
 	noQueuedRequest(t, d)
 	toggleSummary(t, m)
+	mustNotContain(t, m, "#1 中文", "Jobs")
+	drain(t, m, m.goHome())
 	mustContain(t, m, "#1 中文", "Jobs")
 	clickAt(t, m, mx, my)
 	mustContain(t, m, "Waiting")

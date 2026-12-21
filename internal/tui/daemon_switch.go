@@ -142,6 +142,7 @@ func (m *Model) loadScope(s *daemonScope) {
 		// Give the first foreground visit the usual unlisted draft.
 		// activateCard may select one of the live rows immediately after.
 		m.cur = m.addTab("")
+		m.cur.home = true
 	}
 }
 
@@ -150,6 +151,7 @@ func (m *Model) loadScope(s *daemonScope) {
 func (m *Model) freshScope(local bool, url string) {
 	m.loadScope(&daemonScope{url: url, local: local, needCwd: true, startup: true})
 	m.cur = m.addTab("")
+	m.cur.home = true
 }
 
 // resetDaemonViews forgets what described the previous connection's daemon.

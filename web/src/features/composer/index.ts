@@ -3,7 +3,7 @@ import { Events } from '@/protocol/types'
 import { inWorkspace } from '@/stores/daemons'
 import { onEvent } from '@/stores/connection'
 import { ui } from '@/stores/ui'
-import { abort, activeTab, newDraft, sessions, tabBySession } from '@/stores/sessions'
+import { abort, activeTab, startDraft, sessions, tabBySession } from '@/stores/sessions'
 import { once } from '@/lib/once'
 import Composer from './Composer.vue'
 import StatusBar from './StatusBar.vue'
@@ -46,7 +46,7 @@ export function install(): void {
   })
 
   registerBuiltin('new', ['New session (a local draft until the first send)', '新建会话（首次发送前只是本地草稿）'],
-    () => inWorkspace(() => newDraft()), { order: 10 })
+    () => inWorkspace(startDraft), { order: 10 })
   registerBuiltin('model', ['Open the model panel (model, thinking level, Fastmode)', '打开模型面板（模型、思考档位、Fastmode）'],
     ({ tab }) => openPanel(tab ?? activeTab.value), { order: 20, available: ({ tab }) => !!tab })
   const hasSession = ({ tab }: CommandContext) => !!tab?.session

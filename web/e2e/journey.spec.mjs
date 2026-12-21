@@ -82,17 +82,20 @@ test('a whole session across every feature, at three sizes, through a daemon res
   shots.push(await shot(page, 'journey-desktop-connect'))
   await page.getByTestId('connect-url').fill(env.url)
   await pairForm(page)
-  await input(page).waitFor({ timeout: 15000 })
+  await page.getByTestId('home').waitFor({ timeout: 15000 })
 
   // ---- project (set up when this sandbox has none for the directory) ----
   await setupProject(page)
 
-  // ---- dashboard on the empty draft ----
+  // ---- dashboard scoped to the selected project ----
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   await page.getByTestId('widget-today').waitFor()
   shots.push(await shot(page, 'journey-desktop-dashboard'))
 
   // ---- a conversation with tool cards ----
+  assert.equal(await input(page).count(), 0)
+  await page.getByTestId('new-session').click()
+  await page.getByTestId('draft-project').waitFor()
   await sendSettled(page, 'JOURNEY_HELLO')
   assert.equal(await page.getByTestId('dashboard').count(), 0, 'the dashboard leaves after the first message')
   // The last text can arrive before settlement. Rename requires an idle writer.

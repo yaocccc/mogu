@@ -156,7 +156,13 @@ func (m *Model) finishPluginAction(v pluginActionReply) tea.Cmd {
 			t.pendingPlugin != nil || !t.pluginDraftUnchanged(r) {
 			return m.warn(m.tr("Plugin result not inserted · draft or session changed", "输入框非空或会话已变更 · 未填入插件结果"))
 		}
-		t.editor.ReplaceDraft(render.Clean(v.result.Editor))
+		if text := render.Clean(v.result.Editor); text != "" {
+			if m.showDashboard(t) {
+				t.home = false
+				m.sideFocus = false
+			}
+			t.editor.ReplaceDraft(text)
+		}
 	}
 	if v.result.Notify != "" {
 		return m.notice(v.result.Notify)

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { connection, retryNow } from '@/stores/connection'
 import { openDaemonPanel } from '@/stores/daemons'
-import { activeTab, isEmptyTab } from '@/stores/sessions'
+import { activeTab, isEmptyTab, onHome } from '@/stores/sessions'
 import { PANE, backInspector, closeLayer, resetPaneWidth, setPaneWidth, ui } from '@/stores/ui'
 import { compact, narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
@@ -113,12 +113,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       </div>
       <Region id="main.header" />
       <div class="mg-message-area relative min-h-0 flex-1">
-        <TranscriptSkeleton v-if="loading" />
+        <Region v-if="onHome" id="main.home" single />
+        <TranscriptSkeleton v-else-if="!tab || loading" />
         <Region v-else-if="empty" id="main.empty" single :tab="tab" />
         <Region v-else id="transcript" single :items="items" :session="tab?.session ?? ''" :readonly="false" />
       </div>
       <!-- Under the transcript: centred on the same width as the messages. -->
-      <div ref="bottom" class="shrink-0" data-testid="under-transcript">
+      <div v-if="tab" ref="bottom" class="shrink-0" data-testid="under-transcript">
         <Region id="composer.above" :tab="tab" />
         <Region id="composer" single :tab="tab" />
       </div>

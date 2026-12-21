@@ -177,7 +177,7 @@ describe('Active across page loads', () => {
     expect(w.text()).toContain('title idle')
     expect(w.findAll('[data-testid="active-row"]')[3].attributes('data-state')).toBe('working')
     expect(read().map((r: {logicalId: string}) => r.logicalId).sort()).toEqual(['fallback', 'idle', 'start', 'wait', 'work'])
-    expect(env.sessions.isDraft(env.sessions.activeTab.value)).toBe(true)
+    expect(env.sessions.activeTab.value).toBeNull()
     w.unmount()
   })
 
@@ -257,7 +257,7 @@ describe('Active across page loads', () => {
     expect(ids()).toEqual(['task'])
     expect(w.get('[data-testid="active-row"]').attributes('data-state')).toBe('waiting')
     expect(env.sock().methods().filter(m => m === Methods.SessionSubscribe)).toHaveLength(1)
-    expect(env.sessions.isDraft(env.sessions.activeTab.value)).toBe(true)
+    expect(env.sessions.activeTab.value).toBeNull()
     await w.get('[data-testid="active-close"]').trigger('click')
     env.sock().event('sessions.live', { sessions: [run('task', 12, 'waiting')] })
     await flush()
@@ -1246,7 +1246,7 @@ describe('Sidebar component', () => {
     env.daemonStore.daemon.historyVersion++
     await vi.advanceTimersByTimeAsync(200)
     expect(env.pending(Methods.SessionsList)).toBeDefined()
-    env.workspace.pinWorkspace(connection.url)
+    env.workspace.pinWorkspace(connection.url, false)
     await nextTick()
     expect(count()).toBe(22)
     await env.reply(Methods.SessionsList, { total: 1, sessions: [sum('/stale')] })
@@ -1419,6 +1419,8 @@ describe('Sidebar component', () => {
 
     // Viewing Root adds no second row to RECENTS, and RECENTS never marks the
     // viewed session: only its ACTIVE row is highlighted.
+    expect(w.get('[data-testid="open-home"]').attributes('data-active')).toBe('true')
+    await w.get('[data-testid="new-session"]').trigger('click')
     expect(w.get('[data-testid="new-session"]').attributes('data-active')).toBe('true')
     env.sessions.openSession({ session: 'h2', file: '/s/root.jsonl', cwd: '/home/u/proj' })
     await nextTick()
@@ -1645,7 +1647,7 @@ describe('Sidebar component', () => {
     expect(detail().textContent).toContain('Budget')
     expect(detail().textContent).toContain('42%')
     // The browsed daemon's footer, not the chat daemon's.
-    env.workspace.pinned.value = { ...env.workspace.browsing.value, url: 'ws://other/ws', info: { ...env.daemonStore.daemon.info!, pluginFooter: { title: 'O', meters: [{ label: 'Other', short: 'Ot', percent: 10 }] } } }
+    env.workspace.pinned.value = { ...env.workspace.browsing.value, url: 'ws://other/ws', hasDraft: false, info: { ...env.daemonStore.daemon.info!, pluginFooter: { title: 'O', meters: [{ label: 'Other', short: 'Ot', percent: 10 }] } } }
     await nextTick()
     expect(w.findAll('[data-testid="plugin-meter"]').map((r) => r.text())).toEqual(['Ot'])
     env.workspace.pinned.value = null
@@ -1870,7 +1872,7 @@ describe('Sidebar component', () => {
     expect(w.find('[data-testid="plugin-sidebar"]').exists()).toBe(false)
 
     // The sidebar shows the browsed daemon's items, not the chat daemon's.
-    env.workspace.pinned.value = { ...env.workspace.browsing.value, url: 'ws://other/ws', info: { ...env.daemonStore.daemon.info!, pluginSidebar: [{ id: 'o.x', title: 'Other', text: 'there' }] } }
+    env.workspace.pinned.value = { ...env.workspace.browsing.value, url: 'ws://other/ws', hasDraft: false, info: { ...env.daemonStore.daemon.info!, pluginSidebar: [{ id: 'o.x', title: 'Other', text: 'there' }] } }
     await nextTick()
     expect(titles()).toEqual(['Other'])
     env.workspace.pinned.value = null

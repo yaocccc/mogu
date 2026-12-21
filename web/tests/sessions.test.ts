@@ -10,9 +10,32 @@ import type { Tab } from '@/stores/sessions'
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
+it('starts on Home without creating a tab', async () => {
+  const { sessions } = await bootTestPage()
+  expect(sessions.activeTab.value).toBeNull()
+  expect(sessions.sessions.tabs).toEqual([])
+})
+
+it('restores the project draft or Home independently of the unsent text', async () => {
+  const { sessions, sock } = await bootTestPage()
+  sessions.startDraft()
+  sessions.activeTab.value!.draft = 'not sent'
+  expect(sock().methods()).not.toContain(Methods.SessionNew)
+  await vi.advanceTimersByTimeAsync(300)
+  const reload = await bootTestPage({}, { keepStorage: true })
+  expect(reload.sessions.activeTab.value?.draft).toBe('not sent')
+  reload.sessions.showHome()
+  await vi.advanceTimersByTimeAsync(300)
+  const home = await bootTestPage({}, { keepStorage: true })
+  expect(home.sessions.activeTab.value).toBeNull()
+  expect(home.sessions.hasWorkspaceDraft.value).toBe(true)
+  expect(home.sessions.newDraft().draft).toBe('not sent')
+})
+
 // Fresh store modules per test: the stores are page singletons.
 async function setup(over: Record<string, unknown> = {}, keepStorage = false, live: unknown[] = []) {
   const { connection, sessions: store, sockets, sock, pending, reply, fail: failRequest } = await bootTestPage(over, { live, keepStorage })
+  if (!keepStorage && !store.activeTab.value) store.newDraft()
   const ui = await import('@/stores/ui')
   const fail = (method: string, code: string, reason = '', message = code) => failRequest(method, code, reason, message)
   return { connection, store, ui, sockets, sock, reply, fail, pending }
@@ -2063,7 +2086,7 @@ describe('session store', () => {
     expect(store.activeTab.value!.id).toBe(draft.id)
     await reconnect('ws://127.0.0.1:8766/ws')
     expect(handles()).toEqual(['a'])
-    expect(store.isDraft(store.activeTab.value!)).toBe(true)
+    expect(store.activeTab.value).toBeNull()
   })
 
   it('ignores live handles received before daemon.info on reconnect and follows the fresh snapshot', async () => {
@@ -2964,7 +2987,7 @@ describe('the Active list', () => {
     expect(store.activeTabs.value.map((t) => t.session)).toEqual(['h42', 'h41', 'h40'])
   })
 
-  it('closing unsubscribes only, keeps the draft by logical ID, and shows the next, the previous, then New session', async () => {
+  it('closing unsubscribes only, keeps the draft by logical ID, and shows the next, the previous, then Home', async () => {
     const env = await setup()
     const { store, sock } = env
     const a = await view(env, 'h43')
@@ -2979,7 +3002,7 @@ describe('the Active list', () => {
     store.closeSession(a.id)
     expect(store.activeTab.value!.id).toBe(c.id) // no next: the previous one
     store.closeSession(c.id)
-    expect(store.isDraft(store.activeTab.value)).toBe(true) // the list is empty
+    expect(store.activeTab.value).toBeNull() // the list is empty
     expect(store.activeTabs.value).toEqual([])
     expect(unsubscribed(sock())).toEqual(['h44', 'h43', 'h45'])
     expect(sock().methods()).not.toContain(Methods.SessionClose)
@@ -3123,8 +3146,8 @@ describe('saved views and drafts', () => {
     const env = await setup({}, true)
     await flush(10)
     const { store } = env
-    expect(store.isDraft(store.activeTab.value)).toBe(true)
-    expect(store.activeTab.value!.draft).toBe('old new-session text')
+    expect(store.activeTab.value).toBeNull()
+    expect(store.newDraft().draft).toBe('old new-session text')
     expect(store.openSession({ logicalId: 'old' })!.draft).toBe('old draft')
     expect(localStorage.getItem(storageKey('daemon', URL, 'tabs'))).toBe(obsolete)
     expect(JSON.stringify(store.sessions.tabs)).not.toContain('unsaved: dropped')

@@ -1,0 +1,29 @@
+<script setup lang="ts">
+import { isDraft, type Tab } from '@/stores/sessions'
+import { projectName } from '@/stores/workspace'
+import { t } from '@/lib/i18n'
+import { Icon } from '@/ui'
+import { inWorkspace } from '@/stores/daemons'
+import { openLayer } from '@/stores/ui'
+import DraftProjectPicker from './DraftProjectPicker.vue'
+
+function pick(event: MouseEvent) {
+  const trigger = event.currentTarget
+  inWorkspace(() => openLayer(DraftProjectPicker, { trigger }))
+}
+
+defineProps<{ tab: Tab }>()
+</script>
+
+<template>
+  <div class="flex h-full flex-col items-center justify-center gap-2 overflow-hidden px-6 text-center transition-opacity"
+    :class="tab.draft && 'opacity-50'" data-testid="empty-session">
+    <button v-if="isDraft(tab)" class="max-w-full truncate rounded-control px-2 text-xl font-semibold hover:bg-hover"
+      data-testid="draft-project" aria-haspopup="dialog" @click="pick">
+      {{ projectName(tab.cwd) || t('Choose project', '选择项目') }}
+      <Icon name="chevron-down" :size="16" class="inline" aria-hidden="true" />
+    </button>
+    <span v-else class="text-muted">{{ t('No messages yet', '暂无消息') }}</span>
+    <bdi class="max-w-full truncate text-sm text-muted" :title="tab.cwd">{{ tab.cwd }}</bdi>
+  </div>
+</template>

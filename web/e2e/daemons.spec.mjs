@@ -5,7 +5,7 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { hostname } from 'node:os'
-import { env, launch, open, pairForm, pairedInto, send, serve, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
+import { env, startDraft, launch, open, pairForm, pairedInto, send, serve, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
 
 const browser = await launch()
 const server = await serve()
@@ -33,11 +33,11 @@ async function assertListRoom(page) {
   assert.ok(Math.abs(room.below - room.above) <= 1, 'room above and below the list differ: ' + JSON.stringify(room))
 }
 
-/** connectedTo waits until the footer names the daemon and the composer is back. */
+/** connectedTo waits until the footer names the daemon and the view is back. */
 async function connectedTo(page, name) {
   await page.locator('[data-testid="daemon-button"][data-state="open"]').waitFor({ timeout: 15000 })
   await waitBeforeDeadline(async () => (await page.getByTestId('daemon-name').innerText()).trim() === name, 10000, 'daemon ' + name)
-  await input(page).waitFor({ timeout: 10000 })
+  await input(page).or(page.getByTestId('home')).waitFor({ timeout: 10000 })
 }
 
 async function openSwitcher(page) {
@@ -75,6 +75,8 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
   await page.getByTestId('daemon-add').click()
   await page.getByTestId('connect-url').fill(b.url)
   await pairForm(page, b)
+  await page.getByTestId('home').waitFor()
+  await startDraft(page)
   await input(page).fill('B_DRAFT')
   await openSwitcher(page)
   const shell = page.getByTestId('app-skeleton')
@@ -223,6 +225,8 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await page.getByTestId('daemon-add').click()
   await page.getByTestId('connect-url').fill(b.url)
   await pairForm(page, b)
+  await page.getByTestId('home').waitFor()
+  await startDraft(page)
   await connectedTo(page, 'localhost:' + new URL(b.url).port)
   // Two connections, but only A has a row. Don't label a single host.
   assert.equal(await page.getByTestId('row-daemon').count(), 0)
@@ -380,6 +384,9 @@ test('switch between two daemons, each with its own sessions and drafts', async 
   await page.getByTestId('header-menu').click()
   await page.getByTestId('header-menu-close').click()
   await activeB.waitFor({ state: 'detached' })
+  await page.getByTestId('home').waitFor()
+  assert.equal(await input(page).count(), 0)
+  await startDraft(page)
   await waitBeforeDeadline(async () => await input(page).isEnabled() && (await page.locator('[data-testid="active-entry"][data-active="true"]').count()) === 0, 5000, 'workspace composer after header close')
   await send(page, 'AFTER_GUEST_CLOSE')
   await userMessage(page, 'AFTER_GUEST_CLOSE').waitFor()

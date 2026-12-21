@@ -23,7 +23,7 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
   assert.ok(!storage.local.includes(env.token) && !storage.session.includes(env.token), 'master token in web storage')
   assert.match(storage.local, /mogu_dev_/, 'device credential not kept in this browser')
 
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   await sendSettled(page, 'hi')
   assert.ok(await page.locator('[data-role="user"]', { hasText: 'hi' }).first().isVisible())
 
@@ -85,7 +85,7 @@ test('connect, send, abort, and restore the viewed session on reload', async () 
 })
 
 test('phone layout', async () => {
-  const { context, page, errors } = await site.open({ width: 390, height: 844 })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 }, { home: true })
   await page.getByTestId('home').waitFor()
   const home = await shot(page, 'smoke-mobile-home')
   await page.getByRole('button', { name: /sidebar|侧栏/ }).click()

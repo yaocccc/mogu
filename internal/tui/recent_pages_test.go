@@ -65,7 +65,7 @@ func TestSidebarRecentScroll(t *testing.T) {
 	require.That(t, cursors[0] == "", "continuation before first page", cursors)
 	require.That(t, len(m.recent) == 40 && m.recent[20].Name == "loaded title" && m.side.historyOffset == 19, m.side.historyOffset)
 
-	m.sideFocus, m.choice = true, 38
+	m.sideFocus, m.choice = true, m.sideChoices().recentStart()+37
 	load := m.sidebarKey("down")
 	require.That(t, load != nil, "keyboard did not request another page")
 	// A change arrives before that page's reply. The obsolete reply is
@@ -73,14 +73,14 @@ func TestSidebarRecentScroll(t *testing.T) {
 	refresh := historyTick(t, m)
 	drain(t, m, load)
 	wantPages(t, d, third)
-	require.That(t, len(m.recent) == 40 && m.choice == 39, len(m.recent), m.choice)
+	require.That(t, len(m.recent) == 40 && m.choice == m.sideChoices().recentStart()+38, len(m.recent), m.choice)
 	drain(t, m, m.update(refresh))
 	cursors = wantRefresh(t, m, d, third)
 	require.That(t, cursors[0] == "", "continuation before first page", cursors)
-	require.That(t, m.choice == 39 && len(m.recent) == 60 && m.moreRecent() == nil, m.choice, len(m.recent))
-	m.choice = 60
+	require.That(t, m.choice == m.sideChoices().recentStart()+38 && len(m.recent) == 60 && m.moreRecent() == nil, m.choice, len(m.recent))
+	m.choice = m.sideChoices().recentStart() + 59
 	drain(t, m, m.sidebarKey("down"))
-	require.That(t, m.choice == m.sideChoices().newRow(), "new session no longer reachable")
+	require.That(t, m.choice == m.sideChoices().recentStart()+59, "moved past final recent")
 	noQueuedRequest(t, d)
 }
 
@@ -89,10 +89,10 @@ func TestSidebarCtrlRInert(t *testing.T) {
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "next"), nil))
 	drain(t, m, m.history())
 	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
-	m.sideFocus, m.choice = true, 1
+	m.sideFocus, m.choice = true, m.sideChoices().recentStart()
 	press(t, m, key('r', tea.ModCtrl))
 	noQueuedRequest(t, d)
-	require.That(t, m.top() == nil && m.sideFocus && m.choice == 1, "sidebar ^R had an effect")
+	require.That(t, m.top() == nil && m.sideFocus && m.choice == m.sideChoices().recentStart(), "sidebar ^R had an effect")
 	press(t, m, key(tea.KeyF2))
 	mustContain(t, m, "重命名会话")
 }
@@ -109,9 +109,9 @@ func TestSidebarRecentStale(t *testing.T) {
 	drain(t, m, m.history())
 	first := proto.SessionsListParams{Cwd: m.opts.Cwd}
 	wantPages(t, d, first)
-	m.sideFocus, m.choice = true, 15
+	m.sideFocus, m.choice = true, m.sideChoices().recentStart()+14
 	drain(t, m, m.sidebarKey("pagedown"))
-	require.That(t, m.choice == 20, "page-down jumped past the list", m.choice)
+	require.That(t, m.choice == m.sideChoices().recentStart()+19, "page-down jumped past the list", m.choice)
 	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd, Cursor: "next"}, first)
 	require.That(t, len(m.recent) == 20, len(m.recent))
 

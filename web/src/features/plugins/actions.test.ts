@@ -17,7 +17,7 @@ const card: PluginCard = {
   blocks: [list([{ key: '3', spans: [{ text: '#3 中文 <img>\x1b[31m' }], action: { id: 'item3', label: 'Done' } }])],
 }
 
-async function setup() {
+async function setupHome() {
   const env = await bootTestPage({
     pluginSidebar: [card],
     pluginWidgets: [
@@ -26,17 +26,73 @@ async function setup() {
       { kind: 'meter', id: 'quota', title: 'Quota' },
     ],
   })
-  const tab = env.sessions.newDraft()
   const panel = (await import('../sidebar/PluginPanel.vue')).default
   const dashboard = (await import('../dashboard/EmptyMain.vue')).default
   const { dash } = await import('../dashboard/state')
   dash.data = { revision: 1, pluginCards: [card] }
-  return { ...env, panel, dashboard, tab }
+  return { ...env, panel, dashboard }
+}
+
+async function setup() {
+  const env = await setupHome()
+  return { ...env, tab: env.sessions.newDraft() }
 }
 
 const action = '[data-testid="plugin-action"]'
 
 describe('plugin actions', () => {
+  const details = { title: 'Details', container: 'modal', blocks: [{ kind: 'text', text: 'Info' }] }
+
+  it('opens only a local project draft for an editor result on Home', async () => {
+    const env = await setupHome()
+    const { ui } = await import('@/stores/ui')
+    const w = mount(env.panel)
+    const before = env.sock().methods().length
+    await w.get(action).trigger('click')
+    expect(env.sessions.onHome.value).toBe(true)
+    await env.reply(Methods.PluginsAct, { editor: '\x1b[31mfresh', open: details })
+    expect(ui.layers).toHaveLength(1)
+    expect(env.sessions.activeTab.value).toMatchObject({ cwd: env.workspace.workspace.cwd, draft: 'fresh' })
+    expect(env.sock().methods().slice(before)).toEqual([Methods.PluginsAct])
+    w.unmount()
+  })
+
+  it('keeps an existing Home draft intact without losing the notification or view', async () => {
+    const env = await setup()
+    const { ui } = await import('@/stores/ui')
+    env.sessions.setDraft(env.tab.id, 'keep')
+    env.sessions.showHome()
+    const w = mount(env.panel)
+    await w.get(action).trigger('click')
+    await env.reply(Methods.PluginsAct, { editor: 'extra', notify: 'Done', open: details })
+    expect(env.tab.draft).toBe('keep')
+    expect(env.sessions.onHome.value).toBe(true)
+    expect(ui.toasts.map(t => t.text)).toContain('Done')
+    expect(ui.layers).toHaveLength(1)
+    w.unmount()
+  })
+
+  it.each(['project', 'tab'])('rejects a Home editor after navigating away and back via %s', async via => {
+    const env = await setupHome()
+    const w = mount(env.panel)
+    await w.get(action).trigger('click')
+    if (via === 'project') {
+      const { project } = env.workspace.workspace
+      env.workspace.selectProject({ name: 'other', cwd: '/other' })
+      env.workspace.selectProject(project)
+    } else {
+      env.sessions.newDraft('/other')
+      env.sessions.showHome()
+    }
+    const { ui } = await import('@/stores/ui')
+    await env.reply(Methods.PluginsAct, { editor: 'stale', open: details, notify: 'Done' })
+    expect(ui.layers).toHaveLength(0)
+    expect(ui.toasts.map(t => t.text)).toContain('Done')
+    expect(env.sessions.onHome.value).toBe(true)
+    expect(env.sessions.sessions.tabs.every(tab => !tab.draft)).toBe(true)
+    w.unmount()
+  })
+
   it('opens only fresh one-shot action results, without publishing their controls', async () => {
     const env = await setup()
     const { ui, closeLayer } = await import('@/stores/ui')
@@ -490,7 +546,7 @@ describe('plugin actions', () => {
 
   it('addresses the pinned workspace only, even if its connection goes away', async () => {
     const env = await setup()
-    env.workspace.pinWorkspace('ws://other/ws')
+    env.workspace.pinWorkspace('ws://other/ws', false)
     const host = env.workspace.pinned.value!
     const w = mount(env.panel)
     expect(w.get(action).attributes('disabled')).toBeDefined()

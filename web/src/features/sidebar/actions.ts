@@ -54,13 +54,15 @@ export function openProjectForm(opts: { setup?: boolean; rename?: Project } = {}
 }
 
 /** addProject creates a project and selects it; it throws for the form to show. */
-export async function addProject(name: string, cwd: string): Promise<void> {
+export async function addProject(name: string, cwd: string): Promise<boolean> {
   const v = await call(Methods.ProjectsAdd, { name, cwd })
   applyProjects(v)
   // The daemon resolves "~" and cleans the path: take its entry.
   const list = v.projects ?? []
   const added = list.find((p) => p.name === name && (p.cwd === cwd || cwd.startsWith('~'))) ?? list.find((p) => p.name === name)
-  if (added) await chooseProject(added)
+  if (!added) return false
+  await chooseProject(added)
+  return true
 }
 
 export async function renameProject(ref: ProjectRef, newName: string): Promise<void> {

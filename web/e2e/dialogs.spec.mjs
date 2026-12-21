@@ -46,7 +46,7 @@ async function run(page, text) {
 /** newSession opens a new tab with the /new command (independent of the sidebar). */
 async function newSession(page) {
   await run(page, '/new')
-  await page.getByTestId('home').waitFor({ timeout: 10000 })
+  await page.getByTestId('empty-session').waitFor({ timeout: 10000 })
 }
 
 const dialog = (page) => page.getByTestId('extension-dialog')

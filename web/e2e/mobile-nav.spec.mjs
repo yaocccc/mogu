@@ -91,9 +91,56 @@ async function closeDrawer(page) {
   await page.waitForTimeout(300)
 }
 
+test('phone draft switches projects in a centered dialog without opening the drawer', async () => {
+  const daemon = await startDaemon('mobile-picker')
+  const context = await browser.newContext({ viewport: { width: 320, height: 640 }, hasTouch: true, locale: 'en-US' })
+  try {
+    const page = await context.newPage()
+    await pairPage(page, server.base, daemon, true)
+    await project(page, 'Orchid')
+    await startNew(page)
+    await input(page).fill('unsent')
+    const trigger = page.getByTestId('draft-project')
+    await trigger.tap()
+    const picker = page.getByRole('dialog', { name: 'Choose project' })
+    await picker.waitFor({ timeout: 5000 })
+    const rect = await box(picker)
+    assert.ok(Math.abs(rect.y + rect.height / 2 - 320) < 2)
+    assert.equal(await page.locator('aside[aria-hidden]').getAttribute('aria-hidden'), 'true')
+    assert.equal(await page.getByTestId('project-list').count(), 0)
+    await picker.getByText('Add project…').tap()
+    await page.getByTestId('project-path').fill('~/')
+    await page.getByTestId('project-name').fill('Iris')
+    await page.getByTestId('project-save').tap()
+    await page.getByTestId('project-form').waitFor({ state: 'detached' })
+    await trigger.filter({ hasText: 'Iris' }).waitFor()
+    assert.equal(await input(page).inputValue(), '')
+    await trigger.tap()
+    await picker.getByRole('button', { name: /Orchid/ }).waitFor()
+    await shot(page, 'mobile-draft-picker')
+    await picker.getByRole('button', { name: /Orchid/ }).tap()
+    await picker.waitFor({ state: 'detached' })
+    assert.equal(await input(page).inputValue(), 'unsent')
+    assert.equal(await input(page).evaluate(el => el === document.activeElement), true)
+    assert.equal(await page.getByTestId('active-entry').count(), 0)
+    await openDrawer(page)
+    const dot = page.getByTestId('new-session').getByTestId('draft-dot')
+    assert.equal(await dot.isVisible(), true)
+    await shot(page, 'mobile-draft-dot')
+    await closeDrawer(page)
+    await page.getByTestId('send').tap()
+    await page.getByTestId('active-entry').first().waitFor({ state: 'attached', timeout: 15000 })
+    await openDrawer(page)
+    assert.equal(await dot.count(), 0)
+  } finally {
+    await context.close()
+    await daemon.stop()
+  }
+})
+
 test('phone header: title menu, new session keeps the draft, touch-sized drawer', async () => {
   const shots = []
-  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 })
+  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 }, { home: true })
   await project(page, 'Orchid')
   await page.getByTestId('home').waitFor()
   const label = page.getByTestId('header-project')
@@ -107,6 +154,8 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   await page.keyboard.press('Escape')
 
   // A session, then New session from the header: the composer is the project's draft.
+  assert.equal(await input(page).count(), 0)
+  await startNew(page)
   await send(page, 'PHONE_FIRST')
   await page.getByText('Fixture prompt completed').last().waitFor({ timeout: 15000 })
   const file = await activeFile(page)
@@ -121,7 +170,7 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   await page.keyboard.press('Escape')
   await detail.waitFor({ state: 'detached' })
   await startNew(page)
-  await page.getByTestId('home').waitFor({ timeout: 5000 })
+  await page.getByTestId('empty-session').waitFor({ timeout: 5000 })
   assert.equal(await page.getByTestId('tab-title').innerText(), 'New session')
   assert.equal(await label.innerText(), 'Orchid')
   await input(page).fill('PHONE_DRAFT')
@@ -136,8 +185,20 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   const createIcon = await box(create.locator('svg'))
   assert.equal(createIcon.width, 20)
   assert.equal(searchIcon.width, 20)
-  assert.equal(createIcon.x - searchIcon.x, 40, 'each drawer icon is centered in its touch target')
-  assert.equal(await create.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
+  const home = page.getByTestId('open-home')
+  const createBox = await box(create)
+  const homeBox = await box(home)
+  assert.ok(createBox.height >= 44 && homeBox.height >= 44)
+  assert.ok(createBox.y >= searchIcon.y + searchIcon.height && homeBox.y >= createBox.y + createBox.height)
+  assert.equal(createBox.width, homeBox.width)
+  assert.equal(createIcon.x, (await box(home.locator('svg'))).x)
+  const iconBounds = button => button.locator('svg').evaluate(svg => {
+    const { x, y, width, height } = svg.getBBox()
+    return { x, y, width, height }
+  })
+  assert.deepEqual(await iconBounds(home), await iconBounds(create), 'Home and New session glyphs align')
+  assert.ok(createBox.width >= (await box(page.getByTestId('sidebar'))).width - 16)
+  assert.notEqual(await create.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
   for (const id of ['header-ctx', 'header-menu']) assert.equal(await page.getByTestId(id).isVisible(), false)
   shots.push(await shot(page, 'mobile-nav-drawer'))
 
@@ -390,6 +451,8 @@ test('phone header names the machine of a session viewed from another daemon', a
     assert.ok((await description()).includes(nameB))
     await closeDrawer(page)
     await project(page, 'Beta')
+    await page.getByTestId('home').waitFor()
+    await startNew(page)
     await input(page).waitFor({ timeout: 10000 })
 
     // View A's session from Active while B stays the workspace.

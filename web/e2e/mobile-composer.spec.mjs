@@ -328,7 +328,10 @@ test('the same widths select the same layout with mouse and touch, including aft
       assert.equal(await page.getByTestId('footer-hint').count(), 0, label)
       assert.equal(await drawer.isVisible(), narrow, label)
       assert.equal((await box(page, 'send')).width, narrow ? 40 : 32, label)
-      assert.equal((await box(page, 'new-session')).width, narrow ? 40 : 36, label)
+      for (const id of ['new-session', 'open-home']) {
+        const row = await box(page, id)
+        assert.ok(row.height >= (narrow ? 44 : 36) && row.width > 100, label)
+      }
       assert.equal(await input.inputValue(), 'short draft', label)
       assert.ok(await page.locator('main').evaluate(el => el.scrollWidth <= el.clientWidth), label + ' overflow')
       if (width === 767) await drawer.click()

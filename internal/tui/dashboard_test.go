@@ -102,8 +102,10 @@ func TestDashboardSubscribesOnlyWhileShown(t *testing.T) {
 	require.That(t, m.dash.data.Revision == 2, "event after unsubscribe was applied")
 	syncDashboard(t, m)
 	noRequest(t, d)
-	// A new draft shows it again: one subscribe, the cached data at once.
+	// Only Home resubscribes, showing cached data at once.
 	drain(t, m, m.newDraft())
+	mustNotContain(t, m, "TODAY")
+	drain(t, m, m.goHome())
 	mustContain(t, m, "TODAY", "42")
 	syncDashboard(t, m)
 	expect(t, d, proto.MethodDashboardSubscribe, nil)
@@ -229,7 +231,7 @@ func TestDashboardDisconnectedIsNotLoading(t *testing.T) {
 func TestDashboardReconnectResubscribesAndNewDaemonClears(t *testing.T) {
 	m, d := modelFixture(t)
 	m.setLanguage(i18n.English) // assertions below use the English copy
-	// No live sessions: the view stays on the draft's Dashboard after reconnecting.
+	// No live sessions: the view stays on Home after reconnecting.
 	d.on(proto.MethodSessionsLive, liveRows())
 	rev := uint64(5)
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(rev) })
@@ -299,7 +301,6 @@ func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 100, Height: 18})
 	syncDashboard(t, m)
 	tb := m.cur
-	typeText(t, m, "draft text")
 	mustContain(t, m, "TODAY")
 	// Scrolling moves the dashboard, never a transcript.
 	screen(m)
@@ -312,7 +313,9 @@ func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	require.Thatf(t, tb.dashOffset == m.dash.doc.LineCount()-m.lay.bodyHeight, "bottom: %d", tb.dashOffset)
 	press(t, m, key(tea.KeyHome, tea.ModCtrl))
 	require.That(t, tb.dashOffset == 0 && m.lay.latest.w == 0, "top or latest button")
-	// A pending echo (just sent) replaces it.
+	typeText(t, m, "draft text")
+	mustNotContain(t, m, "TODAY")
+	// A pending echo (just sent) replaces the blank draft.
 	tb.echo = &echo{text: "hello"}
 	tb.dirty = true
 	mustNotContain(t, m, "TODAY")

@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, send, sendSettled, shot } from './helpers.mjs'
+import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, send, sendSettled, shot, startDraft } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
@@ -42,6 +42,8 @@ test('disconnecting an untouched second page preserves the first page’s draft'
     // Project drafts are restored when projects.list selects the directory,
     // not when the connection opens. Check the value once, without polling it.
     await page.getByTestId('header-cwd').and(page.getByTitle(proj, { exact: true })).waitFor({ timeout: 15000 })
+    // The untouched page may have saved Home as the last view.
+    if (await page.getByTestId('home').isVisible()) await startDraft(page)
     assert.equal(await page.getByTestId('composer-input').inputValue(), text)
     assert.deepEqual(errors, [])
   } finally { await context.close() }

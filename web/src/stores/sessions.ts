@@ -1,4 +1,4 @@
-import { computed, markRaw, reactive, shallowReactive, watch } from 'vue'
+import { computed, nextTick, markRaw, reactive, shallowReactive, watch } from 'vue'
 import { ActiveCache, activity } from './activeCache'
 import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
@@ -22,7 +22,7 @@ import { daemon, initialLive, liveByLogicalId, liveSession, pluginCommands, wasP
 import { loadPref, prefKey } from './prefs'
 import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
-import { hasCreationImages, hasSessionImages } from './attachments'
+import { hasCreationImages, hasDraftImages, hasSessionImages } from './attachments'
 import { toast, ui } from './ui'
 import { chatCwd, pinned, workspace } from './workspace'
 
@@ -128,6 +128,8 @@ export const sessions = reactive({
 })
 
 export const activeTab = computed<Tab | null>(() => getTab(sessions.activeId) ?? null)
+// After closing a guest chat, wait for the workspace RPC channel before mounting Home.
+export const onHome = computed(() => !activeTab.value && !pinned.value)
 
 /** The sessions of the Active list, in order. */
 export const activeTabs = computed<Tab[]>(() => sessions.active.map(getTab).filter((t): t is Tab => !!t))
@@ -205,9 +207,9 @@ export function isDraft(tab: Tab | null | undefined): boolean {
   return !!tab && !tab.session && !canOpen(tab) && !tab.summary
 }
 
-/** A tab without any message: drafts and empty sessions (shows the Dashboard). */
+/** A tab without any message: drafts and empty sessions. */
 export function isEmptyTab(tab: Tab | null | undefined): boolean {
-  if (!tab) return true
+  if (!tab) return false
   // First-turn approval can precede both the ACK and any transcript item.
   if (tab.pending || tab.firstEcho || tabMeta(tab)?.dialogs?.length || tabMeta(tab)?.busy) return false
   if (isDraft(tab)) return true
@@ -329,7 +331,7 @@ function follow(tab: Tab): void {
  * view of it: only session.unsubscribe, never session.close, so a running
  * task goes on without changing the writer's idle timer. The session is not
  * deleted and its unsent text stays saved by logical ID. Closing the viewed one
- * shows the next on the list (else the previous), else the New session.
+ * shows the next on the list (else the previous), else Home.
  */
 export function closeSession(id: string): void {
   const tab = getTab(id)
@@ -342,7 +344,6 @@ export function closeSession(id: string): void {
     const next = i >= 0 ? (sessions.active[i + 1] ?? sessions.active[i - 1]) : undefined
     sessions.activeId = ''
     if (next && getTab(next)) activate(next)
-    else fallbackDraft()
   }
   const key = identity(tab)
   if (key) {
@@ -398,6 +399,22 @@ export function newDraft(cwd = chatCwd()): Tab {
   activate(tab.id)
   if (tab.receipt && uncertain(tab.receipt)) void queryReceipt(tab)
   return getTab(tab.id)!
+}
+
+/** Home leaves subscriptions and per-project drafts intact. */
+export function showHome(): void {
+  const tab = activeTab.value
+  if (tab) rt(tab).leftAt = Date.now()
+  sessions.activeId = ''
+  queueSweep()
+}
+
+/** Focus after the composer has mounted, including when returning from Home. */
+export function startDraft(): void {
+  const tab = newDraft()
+  void nextTick(() => {
+    if (activeTab.value === tab) ui.inputFocus++
+  })
 }
 
 export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'session' | 'file' | 'cwd'>> {
@@ -1539,7 +1556,15 @@ export async function abort(id: string): Promise<void> {
 // ---- persistence ----
 
 /** Saved drafts of sessions not loaded (by logical ID) and of New sessions (by directory). */
-const stash = { drafts: {} as Record<string, SavedDraft>, fresh: {} as Record<string, SavedDraft> }
+const stash = shallowReactive({ drafts: {} as Record<string, SavedDraft>, fresh: {} as Record<string, SavedDraft> })
+
+// Reading the indicator on Home must not open a tab or consume a saved draft.
+export const hasWorkspaceDraft = computed(() => {
+  if (pinned.value) return pinned.value.hasDraft
+  const cwd = workspace.cwd
+  const tab = projectDraft(cwd)
+  return !!(tab ? tab.draft : stash.fresh[cwd]?.draft) || hasDraftImages(cwd)
+})
 
 // Another page may have claimed this slot while session.new was pending.
 function recoverySlotTaken(kind: 'drafts' | 'fresh', key: string) {
@@ -1594,6 +1619,7 @@ function persist(removed?: Set<string>): void {
     logicalTabs: sessions.tabs.filter(x => x.logicalId && (x.id === sessions.activeId || x.receipt))
       .map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined })),
     viewed: activeTab.value?.logicalId,
+    draftViewed: isDraft(activeTab.value) || undefined,
     creations,
     drafts: newestDrafts(drafts),
     fresh: newestDrafts(fresh),
@@ -1610,7 +1636,7 @@ function persist(removed?: Set<string>): void {
   else remember(unsavedViews, connection.url, { base, local: views, removed }, 8)
 }
 
-/** Restore this page's tabs on a switch; after reload restore only the viewed session. */
+/** Restore this page's tabs on a switch; reload only the viewed session and pending operations. */
 function restore(info: DaemonInfo): void {
   restoring = true
   try {
@@ -1773,7 +1799,8 @@ export const installSessionStore = once(() => {
         release(tab, true)
       }
     }
-    if (!getTab(sessions.activeId)) fallbackDraft()
+    // No viewed session means Home unless this daemon last showed a project draft.
+    if (first && !activeTab.value && previousViews?.draftViewed && !pinned.value) newDraft()
     if (!first) {
       if (restarted && gone > 0) toast('warning', t('The daemon restarted · sessions that were never saved are gone; their unsent text is in New session', 'daemon 已重启 · 未保存的会话已不存在，未发送的文字已移到新会话'))
       else if (restarted) toast('info', t('The daemon restarted · sessions reloaded', 'daemon 已重启 · 已重新加载会话'))

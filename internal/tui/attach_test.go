@@ -62,6 +62,47 @@ func TestPasteTextPreservesLineBreaks(t *testing.T) {
 	}
 }
 
+func TestHomeClipboard(t *testing.T) {
+	for _, source := range []string{"native", "OSC52"} {
+		for _, action := range []string{"command", "navigate", "changed"} {
+			t.Run(source+"/"+action, func(t *testing.T) {
+				m, d := modelFixture(t)
+				typeText(t, m, "private")
+				draft := m.cur
+				drain(t, m, m.goHome())
+				stubClipboard(m, ClipboardContent{Text: "/home"})
+				if source == "OSC52" {
+					stubClipboard(m)
+				}
+				read := m.update(pasteKey(m))
+				if source == "OSC52" {
+					drain(t, m, read)
+					read = func() tea.Msg { return tea.ClipboardMsg{Content: "/home", Selection: 'c'} }
+				}
+				require.That(t, m.showDashboard(draft))
+				switch action {
+				case "navigate":
+					drain(t, m, m.newDraft())
+					drain(t, m, m.goHome())
+				case "changed":
+					draft.editor.SetValue("changed")
+				}
+				drain(t, m, read)
+				if action == "command" {
+					require.That(t, m.cur != draft && m.cur.editor.Value() == "/home")
+					press(t, m, key(tea.KeyEnter))
+				}
+				want := "private"
+				if action == "changed" {
+					want = "changed"
+				}
+				require.That(t, m.showDashboard(m.cur) && draft.editor.Value() == want && draft.pasting == 0)
+				noRequest(t, d)
+			})
+		}
+	}
+}
+
 func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	m, d := modelFixture(t)
 	seedDraft(m)
