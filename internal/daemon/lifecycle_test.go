@@ -78,9 +78,22 @@ func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 	for len(snap.Meta.Dialogs) == 0 {
 		require.NoError(t, snap.Apply(readWireEvent[proto.Patch](a, proto.EventSessionPatch)))
 	}
-	require.That(t, hasEvent(a.events, proto.EventSessionEditor) && hasEvent(a.events, proto.EventSessionNotify) &&
-		snap.Meta.Statuses["fixture"] == "ready" && len(snap.Meta.Widgets) == 1 && stringify(snap) == stringify(a.snapshot(i.Session)),
+	require.That(t, hasEvent(a.events, proto.EventSessionEditor) && hasEvent(a.events, proto.EventSessionNotify),
+		"missing transient extension events")
+	before := snap.Meta
+	require.That(t, before.Statuses["fixture"] == "ready" && len(before.Widgets) == 1 && len(before.Dialogs) == 1,
+		"missing extension metadata")
+
+	// An asynchronous action update can arrive while resubscribing.
+	from := len(a.events)
+	resub := a.snapshot(i.Session)
+	require.That(t, stringify(before.Statuses) == stringify(resub.Meta.Statuses) &&
+		stringify(before.Widgets) == stringify(resub.Meta.Widgets) && stringify(before.Dialogs) == stringify(resub.Meta.Dialogs),
 		"extension metadata did not survive resubscription")
+	for _, patch := range decodedWireEvents[proto.Patch](t, a.events[from:], proto.EventSessionPatch) {
+		require.NoError(t, snap.Apply(patch))
+	}
+	require.That(t, stringify(snap) == stringify(resub), "patched snapshot differs from resubscription")
 	wrong := "C"
 	a.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: snap.Meta.Dialogs[0].ID, BindingEpoch: &snap.Meta.Dialogs[0].BindingEpoch, Value: &wrong})
 	a.call(proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: snap.Meta.Dialogs[0].ID, BindingEpoch: &snap.Meta.Dialogs[0].BindingEpoch, Cancelled: true}, nil)
