@@ -5,7 +5,7 @@ source "$(dirname "$0")/e2e-env.sh"
 [[ $HOME == /tmp/mogu-e2e.??????/home ]]
 cd "$HOME"
 git init -q
-mkdir -p tests/multi-backend/trace examples/plugins cmd/mogud/assets internal/{daemon/plugin,daemon/backend/native,proto,view} web/{node_modules/.bin,src,tests}
+mkdir -p tests/multi-backend/trace tests/fixtures examples/plugins cmd/mogud/assets internal/{daemon/plugin,daemon/backend/native,proto,view} web/{node_modules/.bin,src,tests}
 cp "$MOGU_SRC/tests/test-changed.sh" tests/
 touch cmd/mogud/main.go internal/{daemon/plugin,proto,view}/pkg.go
 printf 'func TestActions(t *testing.T) {}\n' > internal/daemon/plugin_presentation_wire_test.go
@@ -53,6 +53,8 @@ check 'go test ./internal/proto
 npm test' internal/proto/proto.go web/src/markdown.ts
 check 'go test
 npm test' tests/multi-backend/trace/mixed.json
+check 'go test ./internal/tui
+npm test' tests/fixtures/transcript.json
 check 'vitest related --run tests/markdown.test.ts' web/tests/markdown.test.ts
 check 'vitest related --run src/guard.test.ts
 npm test -- tests/themes.test.ts' web/src/guard.test.ts

@@ -23,17 +23,22 @@ import type { Item } from '@/protocol/types'
  */
 
 export interface TextPart {
+  index: number
   kind: 'text'
   key: string
   item: Item
 }
 export interface ThinkingPart {
+  index: number
   kind: 'thinking'
   key: string
-  item: Item
+  running: boolean
   text: string
 }
 export interface ToolsPart {
+  index: number
+  /** Absolute row positions; hidden thoughts can leave gaps. */
+  indexes: number[]
   kind: 'tools'
   key: string
   items: Item[]
@@ -77,46 +82,80 @@ function isTurnItem(item: Item): boolean {
   return deferredCard(item) || !item.deferredBytes && (item.role === 'assistant' || item.role === 'thinking' || isToolItem(item))
 }
 
-/** hasVisibleText: the item shows text or an error of its own (thinking aside). */
-function hasVisibleText(it: Item): boolean {
-  return it.role !== 'thinking' && !!(it.text?.trim() || it.error)
+// The wire format may clip a summary's id. Keep the fallback in a
+// separate namespace even for a real id that starts with our marker.
+export function itemKey(item: Item, index: number) {
+  return !item.id ? '@' + index : item.id.startsWith('@') ? '@' + item.id : item.id
 }
 
-export function partsOf(items: Item[], opts: LayoutOptions = {}): Part[] {
-  const showThinking = opts.thinking !== false
-  const parts: Part[] = []
-  let group: ToolsPart | undefined
-  for (const it of items) {
+/** Resume at the first changed item. A run can straddle the cut (even
+ * across hidden items); copy that run only if it actually changes. */
+export function partsOf(items: Item[], opts: LayoutOptions = {}, old: Part[] = [], start = 0): Part[] {
+  const base = opts.itemBase ?? 0
+  let keep = old.length
+  while (keep && old[keep - 1].index >= base + start) keep--
+  const parts = old.slice(0, keep)
+  const last = parts.at(-1)
+  let group = last?.kind === 'tools' ? last : undefined
+  if (group) {
+    let n = group.items.length
+    while (group.indexes[n - 1] >= base + start) n--
+    if (n < group.items.length) {
+      group = { ...group, items: group.items.slice(0, n), indexes: group.indexes.slice(0, n) }
+      parts[keep - 1] = group
+    }
+  }
+  for (let i = start; i < items.length; i++) {
+    const it = items[i]
+    const index = base + i
+    const id = itemKey(it, index)
     if (isToolItem(it)) {
-      // MessageIndex cannot split a run. Each finished call carries the
-      // ordinal of its own result, even for calls from the same message.
-      // Append in place to avoid copying the prefix across hidden thinking.
       if (!group) {
-        group = { kind: 'tools', key: 'tools:' + it.id, items: [] }
+        group = { kind: 'tools', key: 'tools:' + id, index, items: [], indexes: [] }
         parts.push(group)
+      } else if (group === last) {
+        group = { ...group, items: group.items.slice(), indexes: group.indexes.slice() }
+        parts[keep - 1] = group
       }
       group.items.push(it)
+      group.indexes.push(index)
       continue
     }
-    const visible = hasVisibleText(it)
-    if (showThinking || visible) group = undefined
     const thinking = it.role === 'thinking' ? (it.text ?? it.thinking ?? '') : (it.thinking ?? '')
-    if (showThinking && thinking.trim()) parts.push({ kind: 'thinking', key: 'thinking:' + it.id, item: it, text: thinking })
-    if (visible) parts.push({ kind: 'text', key: 'text:' + it.id, item: it })
+    const thought = opts.thinking !== false && thinking.trim()
+    const visible = it.error || (it.role !== 'thinking' && it.text?.trim())
+    if (thought || visible) group = undefined
+    if (thought) parts.push({ kind: 'thinking', key: 'thinking:' + id, index, running: !!it.running, text: thinking })
+    if (visible) parts.push({ kind: 'text', key: 'text:' + id, index, item: it })
+  }
+  // A replacement before the tail can shift subsequent unchanged parts.
+  // Include a run crossing the cut: only hidden content may have changed.
+  const compareFrom = keep && parts[keep - 1] !== last ? keep - 1 : keep
+  let byKey: Map<string, Part> | undefined
+  for (let i = compareFrom; i < parts.length && old.length; i++) {
+    const part = parts[i]
+    if (old[i] && old[i].key !== part.key) byKey ??= new Map(old.slice(compareFrom).map(p => [p.key, p]))
+    const was = byKey ? byKey.get(part.key) : old[i]
+    if (was && was.index === part.index && samePart(was, part)) parts[i] = was
   }
   return parts
 }
 
+function commonPrefix(a: Item[], b: readonly Item[], start: number, end: number) {
+  const length = Math.min(a.length, end - start)
+  let i = 0
+  while (i < length && a[i] === b[start + i]) i++
+  return i
+}
+
 export function sameItems(a: Item[], b: readonly Item[], start = 0, end = b.length): boolean {
-  if (a.length !== end - start) return false
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[start + i]) return false
-  return true
+  return a.length === end - start && commonPrefix(a, b, start, end) === a.length
 }
 
 function samePart(a: Part, b: Part): boolean {
   if (a.key !== b.key) return false
-  if (a.kind === 'tools') return b.kind === 'tools' && sameItems(a.items, b.items)
-  if (a.kind === 'thinking') return b.kind === 'thinking' && a.item === b.item && a.text === b.text
+  if (a.kind === 'tools') return b.kind === 'tools' && sameItems(a.items, b.items) && a.indexes.every((index, i) => b.indexes[i] === index)
+  if (a.kind === 'thinking') return b.kind === 'thinking' && a.running === b.running && a.text === b.text
   return b.kind === 'text' && a.item === b.item
 }
 
@@ -125,27 +164,45 @@ export interface BlockLayout {
   thinking: boolean
 }
 
-function layoutTurn(items: Item[], index: number, opts: LayoutOptions, old?: TurnBlock): TurnBlock {
-  const key = 'turn:' + items[0].id
-  const parts = partsOf(items, opts)
-  if (old?.key === key) {
-    // Most updates grow the final part. Index by key only if parts shifted.
-    let byKey: Map<string, Part> | undefined
-    parts.forEach((part, i) => {
-      const prior = old.parts[i]
-      if (prior && prior.key !== part.key) byKey ??= new Map(old.parts.map(p => [p.key, p]))
-      const was = byKey ? byKey.get(part.key) : prior
-      if (was && samePart(was, part)) parts[i] = was
-    })
-  }
+function layoutTurn(items: Item[], index: number, opts: LayoutOptions, old?: TurnBlock, start = 0): TurnBlock {
+  const key = 'turn:' + itemKey(items[0], index)
+  const parts = partsOf(items, { ...opts, itemBase: index }, old?.parts, start)
   return { kind: 'turn', key, items, parts, index }
+}
+
+export interface TranscriptLayout extends BlockLayout {
+  prefix: Item[]
+}
+
+/** Immutable item identities, not the producer's mutable array, validate
+ * the cut. Skip both classifying and regrouping the unchanged turn prefix. */
+export function layoutTranscript(items: readonly Item[], previous: TranscriptLayout | undefined, opts: Required<LayoutOptions>): TranscriptLayout {
+  const last = previous?.blocks.at(-1)
+  if (previous && last?.kind === 'turn' && previous.thinking === opts.thinking &&
+      previous.blocks[0].index === opts.itemBase && items.length > previous.prefix.length &&
+      sameItems(previous.prefix, items, 0, previous.prefix.length)) {
+    const offset = previous.prefix.length
+    const start = commonPrefix(last.items, items, offset, items.length)
+    if (start === last.items.length && offset + start === items.length) return previous
+    let end = offset + start
+    while (end < items.length && isTurnItem(items[end])) end++
+    if (end === items.length) {
+      const blocks = previous.blocks.slice()
+      blocks[blocks.length - 1] = layoutTurn(items.slice(offset), last.index, opts, last, start)
+      return { ...previous, blocks }
+    }
+  }
+  const layout = buildBlocks(items, previous, opts)
+  const tail = layout.blocks.at(-1)
+  const prefix = tail?.kind === 'turn' ? items.slice(0, tail.index - opts.itemBase) : []
+  return { ...layout, prefix }
 }
 
 /** Both layouts are ordered by absolute item index. Walk them together so a
  * streamed tail or a prepended page can reuse history without rebuilding a map. */
 export function buildBlocks(items: readonly Item[], prev?: BlockLayout, opts: LayoutOptions = {}): BlockLayout {
   const thinking = opts.thinking !== false
-  const previous = prev?.thinking === thinking ? prev.blocks : []
+  const previous = prev?.blocks ?? []
   const blocks: Block[] = []
   const base = opts.itemBase ?? 0
   let cursor = 0
@@ -159,8 +216,9 @@ export function buildBlocks(items: readonly Item[], prev?: BlockLayout, opts: La
       const start = i++
       while (i < items.length && isTurnItem(items[i])) i++
       const turn = old?.kind === 'turn' ? old : undefined
-      blocks.push(turn && sameItems(turn.items, items, start, i)
-        ? turn : layoutTurn(items.slice(start, i), index, opts, turn))
+      const keep = turn && prev?.thinking === thinking ? commonPrefix(turn.items, items, start, i) : 0
+      blocks.push(turn && keep === turn.items.length && keep === i - start
+        ? turn : layoutTurn(items.slice(start, i), index, opts, turn, keep))
       continue
     }
     i++
@@ -170,7 +228,7 @@ export function buildBlocks(items: readonly Item[], prev?: BlockLayout, opts: La
     }
     const kind = item.deferredBytes ? 'deferred' : item.role === 'user' ? 'user'
       : ['system', 'compaction', 'branch_summary'].includes(item.role) ? 'system' : 'other'
-    const key = kind + ':' + (kind === 'deferred' ? index : item.id)
+    const key = kind + ':' + (kind === 'deferred' ? index : itemKey(item, index))
     blocks.push({ kind, key, item, index })
   }
   return { blocks, thinking }

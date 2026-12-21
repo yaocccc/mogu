@@ -12,6 +12,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -30,7 +31,7 @@ type binding struct {
 	dialogs dialogSet
 	ended   chan driver.Event
 
-	questions  questionInbox
+	questions  questionnaire.Inbox
 	releaseMCP func()
 
 	initial     *driver.StateUpdate
@@ -150,7 +151,7 @@ func (b *binding) Stop(ctx context.Context) error {
 		return safeBindingError(err)
 	}
 	if b.questions != nil {
-		if err := b.questionCommand(ctx, questionCommand{}); err != nil {
+		if err := b.questions.Send(ctx, questionnaire.Command{}, b.done, b.joined); err != nil {
 			return err
 		}
 	}
@@ -208,7 +209,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	if !emit(driver.Event{Kind: driver.IdentityReady, Text: events.initialName}) {
 		return
 	}
-	questions := questionPump{emit: emit}
+	questions := questionnaire.Pump{Emit: emit}
 	publish := func(e driver.Event, received time.Time, settled bool) bool {
 		if e.Kind == driver.ApprovalRequested {
 			var ok bool
@@ -217,10 +218,10 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			}
 		}
 		if e.Kind == driver.BindingError {
-			return questions.withdraw() && emit(e)
+			return questions.Withdraw() && emit(e)
 		}
 		if e.Kind == driver.TurnEnded {
-			if !questions.withdraw() {
+			if !questions.Withdraw() {
 				return false
 			}
 			for _, end := range b.dialogs.clear() {
@@ -277,13 +278,13 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			<-refreshed
 		}
 	}()
-	var pending *questionCommand
+	var pending *questionnaire.Command
 	var through uint64
 	for {
 		// A verification RPC reply can overtake queued lifecycle events.
 		// Drain through admission before accepting even a final confirmation.
 		if pending != nil && events.received >= through {
-			if !questions.handle(*pending, events.displayTurn()) {
+			if !questions.Handle(*pending, events.displayTurn()) {
 				return
 			}
 			pending = nil
@@ -328,8 +329,8 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			if !emit(driver.Event{Kind: driver.HistoryStable, TurnID: proof.turn, ItemID: proof.through}) {
 				return
 			}
-		case <-questions.active.cancelled():
-			if !questions.withdraw() {
+		case <-questions.Cancelled():
+			if !questions.Withdraw() {
 				return
 			}
 		case cmd := <-inbox:
@@ -340,7 +341,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			}
 		case raw, ok := <-b.c.Events():
 			if !ok {
-				if !questions.withdraw() || b.c.Err() != nil && !emit(driver.Event{Kind: driver.BindingError, Text: "Pi transport ended"}) {
+				if !questions.Withdraw() || b.c.Err() != nil && !emit(driver.Event{Kind: driver.BindingError, Text: "Pi transport ended"}) {
 					return
 				}
 				emit(driver.Event{Kind: driver.BindingExited})
@@ -351,7 +352,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 				b.dialogs.Lock()
 				b.dialogs.revokeLocked()
 				b.dialogs.Unlock()
-				if !questions.withdraw() || !emit(driver.Event{Kind: driver.BindingError, Text: "Pi RPC stream error"}) {
+				if !questions.Withdraw() || !emit(driver.Event{Kind: driver.BindingError, Text: "Pi RPC stream error"}) {
 					return
 				}
 				continue

@@ -19,6 +19,7 @@ import (
 // asynchronous results return through jobs, where the writer and epoch can
 // be checked without blocking the actor on a native operation.
 type handle struct {
+	sessionProjection
 	routes                                    routeState
 	s                                         *Server
 	id, file                                  string
@@ -35,20 +36,13 @@ type handle struct {
 	hidden, reconciling                       bool
 	selected                                  os.FileInfo // opened inode, checked again before writing
 	subs                                      map[*peer]*transcriptWindow
-	itemSizes                                 map[int]int    // encoded sizes of items measured for window subscribers
-	snapshot                                  proto.Snapshot // actor-owned, use captureSnapshot for background readers
-	snapshotShared                            bool
 	working                                   session.WorkingState
-	dialogs                                   []proto.Dialog
-	statuses                                  map[string]string
-	widgets                                   []proto.Widget
+	interaction                               sessionInteraction
 	inflight                                  int
-	retired, checking                         bool
+	retired                                   bool
 	creation                                  *sessionCreation // actor-owned; pointer publication/removal under s.mu
 	notificationGeneration                    uint64           // pinned at primary dispatch, including when notifications are off
 	last                                      time.Time        // handle access, for ColdGrace
-	idleDeadline                              time.Time        // continuous writer inactivity, independent of readers
-	idleWake                                  chan struct{}    // unique to one queued idle period
 	modified                                  int64
 	ops                                       sync.WaitGroup
 	turn                                      uint64        // events the actor has handled, see offActor
@@ -70,8 +64,46 @@ type handle struct {
 	childReports liveChildReports
 }
 
+func (h *handle) publish() { h.publishAfter(session.ItemChange{}) }
+
+// Coordinate actor transitions first (idle and settlement), then refresh
+// tools and evidence before reading metadata. Commit the projection before
+// updating the session list and finally emitting to subscribers.
+func (h *handle) publishAfter(change session.ItemChange) {
+	// Don't count a visibly busy writer while its actor is still handling
+	// the request (for example resolving a newly dispatched route).
+	if h.routes.idle.wake != nil && !h.neutralIdleCandidate() {
+		h.endIdle()
+	}
+	busy := h.busy()
+	wasBusy := h.routes.wasBusy
+	h.routes.wasBusy = busy
+	if wasBusy && !busy && !h.routes.paused && !h.routes.inFlight() && h.routes.queue.len() > 0 {
+		if h.routes.writer != nil && h.routes.settle == nil {
+			h.beginRouteSettlement(h.routes.writer, "", true)
+		}
+	}
+	refresh := h.refreshToolProjection()
+	h.schedulePresentationEvidence()
+	m := h.meta()
+	// Once settlement takes over, a later resume must not revive the preview.
+	if h.routes.paused || !m.Busy {
+		h.routes.live.pausePreview = false
+	}
+	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo
+	p, changed := h.sessionProjection.advance(m, h.state.Items, change, refresh)
+	if !changed {
+		return
+	}
+	if infoChanged {
+		h.s.update(h, m.SessionInfo)
+	}
+	h.emitProjectedPatch(p, refresh)
+}
+
 func newHandle(s *Server, file, cwd string) *handle {
 	h := &handle{s: s, id: rand.Text(), file: file, jobs: make(chan func()), done: make(chan struct{}), phase: proto.PhaseCold, subs: map[*peer]*transcriptWindow{}, last: time.Now(), modified: time.Now().UnixMilli()}
+	h.routes.queue = InputQueue{global: &s.queueMemory}
 	h.toolViewWake, h.arrived = make(chan struct{}, 1), make(chan struct{}, 1)
 	h.notificationGeneration = s.plugins.notificationGeneration()
 	h.snapshot.Items = []view.Item{}
@@ -183,7 +215,7 @@ func (h *handle) loop() {
 			if !h.takeDelivered() {
 				h.turn-- // a request that waits changes nothing that a pending read was based on
 			}
-		case <-h.idleWake:
+		case <-h.routes.idle.wake:
 			h.turn-- // only the alarm changed
 		case <-h.toolViewWake:
 			if len(h.subs) > 0 {
@@ -216,25 +248,16 @@ func (h *handle) nextAlarm() time.Time {
 	if h.creation != nil && h.phase == proto.PhaseLive {
 		consider(h.creation.nextProbe)
 	}
-	for _, d := range h.dialogs {
-		if d.TimeoutMS > 0 {
-			consider(time.UnixMilli(d.Created + int64(d.TimeoutMS)))
-		}
-	}
-	// Approvals racing a trust reply are not in h.dialogs yet, but their
-	// original deadlines still apply while the reply is in flight.
-	for _, r := range h.routes.dialogs {
-		if r.phase == dialogWaitingTrust && r.view.TimeoutMS > 0 {
-			consider(time.UnixMilli(r.view.Created + int64(r.view.TimeoutMS)))
-		}
+	if deadline := h.interaction.nextDeadline(); !deadline.IsZero() {
+		consider(deadline)
 	}
 	// Start the full interval when work settles, even if the last client
 	// request was long ago. Reads and changes of subscribers do not reset it.
 	if timeout := h.s.cfg.IdleTimeout; timeout > 0 && h.neutralIdleCandidate() {
-		if h.idleDeadline.IsZero() {
+		if h.routes.idle.deadline.IsZero() {
 			h.startIdle()
 		}
-		if !h.checking {
+		if !h.routes.idle.checking {
 			consider(h.idleAlarm())
 		}
 	} else {
@@ -313,7 +336,7 @@ func (h *handle) emptyRemoved() {
 }
 
 func (h *handle) dialogOrRunActive() bool {
-	return h.observingRun() || len(h.routes.dialogs)+len(h.dialogs) > 0
+	return h.observingRun() || h.interaction.active()
 }
 
 func (h *handle) busy() bool {
@@ -323,7 +346,7 @@ func (h *handle) busy() bool {
 func (h *handle) expire() {
 	now := time.Now()
 	h.pollCreation(now)
-	if !h.idleDeadline.IsZero() && !now.Before(h.idleAlarm()) {
+	if !h.routes.idle.deadline.IsZero() && !now.Before(h.idleAlarm()) {
 		h.confirmNeutralIdle()
 	}
 	h.pruneTranscripts(now)

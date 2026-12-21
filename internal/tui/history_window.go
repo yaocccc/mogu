@@ -3,8 +3,6 @@ package tui
 import (
 	"encoding/json"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -340,48 +338,6 @@ func (m *Model) historyOwner(r request, t *tab) bool {
 		t.deferred != nil && t.deferred.pending && t.deferred.revision == t.snapshot.Revision
 }
 
-// A group is keyed by its first visible call. A prepend can change that
-// key only for the run crossing the page boundary.
-func (t *tab) prependFolds(page proto.SessionHistoryPage) {
-	if len(t.folds) == 0 && t.historyAnchor == nil {
-		return
-	}
-	tool := func(it *view.Item) bool {
-		return render.IsTool(it.Role) && (it.DeferredBytes == 0 || deferredCard(it))
-	}
-	items := t.snapshot.Items
-	i := 0
-	for i < len(items) && items[i].DeferredBytes == 0 && render.HiddenItem(&items[i], t.thinking) {
-		i++
-	}
-	if i == len(items) || !tool(&items[i]) {
-		return
-	}
-	first := -1
-	for j := len(page.Items) - 1; j >= 0; j-- {
-		it := &page.Items[j]
-		if tool(it) {
-			first = j
-		} else if it.DeferredBytes != 0 || !render.HiddenItem(it, t.thinking) {
-			break
-		}
-	}
-	if first < 0 {
-		return
-	}
-	from := summaryID(items[i].ID, t.snapshot.ItemBase+i)
-	to := summaryID(page.Items[first].ID, page.ItemBase+first)
-	for _, prefix := range []string{"tool-group:", "tool-earlier:"} {
-		if open, ok := t.folds[prefix+from]; ok {
-			delete(t.folds, prefix+from)
-			t.folds[prefix+to] = open
-		}
-		if a := t.historyAnchor; a != nil && a.id == prefix+from {
-			a.id = prefix + to
-		}
-	}
-}
-
 func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 	if !m.historyOwner(r, t) {
 		return nil
@@ -393,13 +349,12 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 		if err != nil || p.Revision != d.revision || before != t.snapshot.ItemBase || p.ItemBase < 0 || p.ItemBase >= before || len(p.Items) != before-p.ItemBase {
 			return t.failHistoryTarget()
 		}
-		t.captureHistoryAnchor()
 		for i := range p.Items {
 			p.Items[i].Freeze()
 		}
-		t.prependFolds(p)
 		t.snapshot.ItemBase = p.ItemBase
 		t.snapshot.Items = append(p.Items, t.snapshot.Items...)
+		t.joinGroups(t.snapshot.Items, len(p.Items))
 	} else {
 		p, err := decode[proto.SessionItemChunk](raw)
 		i := d.index - t.snapshot.ItemBase
@@ -437,21 +392,13 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 			item.Display = placeholder.Display
 		}
 		item.Freeze()
-		t.captureHistoryAnchor()
 		marker := markerID(d.index)
-		if t.historyAnchor != nil && t.historyAnchor.id == marker {
-			t.historyAnchor.id = item.ID
-		}
+		t.renameBlock(marker, item.ID)
+		t.renameGroup(marker, item.ID)
 		if (placeholder.ToolSummary || d.card) && placeholder.ID == "" {
 			// Preserve the open inspector, card and group when restoring a clipped ID.
 			if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.itemID == marker && placeholder.Display != nil {
 				p.itemID = item.ID
-			}
-			for _, prefix := range []string{"", "tool-group:", "tool-earlier:"} {
-				if open, ok := t.folds[prefix+marker]; ok {
-					t.folds[prefix+item.ID] = open
-					delete(t.folds, prefix+marker)
-				}
 			}
 		}
 		t.snapshot.Items[i] = item
@@ -459,140 +406,4 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 	}
 	t.deferred, t.dirty = nil, true
 	return nil
-}
-
-// Keep protocol placeholders unmodified in the snapshot (patches address
-// those items by ID), and show a small, actionable notice in the transcript.
-func (m *Model) historyDisplayItems(t *tab) ([]view.Item, int) {
-	m.rememberHistoryTail(t)
-	items := t.items()
-	// Copy unchanged runs only if we encounter an insertion or replacement.
-	var out []view.Item
-	start, base := 0, t.snapshot.ItemBase
-	insert := func(i int, item view.Item) {
-		if out == nil {
-			out = make([]view.Item, 0, len(items)+1)
-		}
-		out = append(out, items[start:i]...)
-		out = append(out, item)
-		start = i
-	}
-	t.hasHistoryMarkers = false
-	unchanged := 0
-	if base > 0 && t.historyFailed[historyTarget{index: -base}] {
-		insert(0, view.Item{Role: "historyMarker", Text: m.tr("Scroll up to retry earlier messages", "向上滚动以重试加载更早的消息")})
-	} else if t.patched && !t.dirty {
-		unchanged = t.patchPrefix
-	}
-	for i := unchanged; i < len(items); i++ {
-		src := &items[i]
-		if !src.ToolSummary && src.DeferredBytes == 0 {
-			continue
-		}
-		target := historyTarget{base + i, src.ID}
-		it := *src
-		if it.ToolSummary {
-			it.ID = summaryID(it.ID, target.index)
-			if t.toolExpanded(it.ID) {
-				if t.historyFailed[target] {
-					it.Text = m.tr("Load failed · reopen to retry", "加载失败 · 重新展开以重试")
-				} else if d := t.deferred; d != nil && d.summary && d.historyTarget == target {
-					it.Text = m.tr("Loading…", "加载中…")
-				}
-			}
-			if it.ID == src.ID && it.Text == src.Text && it.DeferredBytes == 0 && it.Role == src.Role {
-				continue
-			}
-		}
-		if deferredCard(src) {
-			// This revision already contains the complete card. Keep the wire
-			// placeholder intact and out of the viewport-driven chunk reader.
-			if it.ID != "" {
-				continue
-			}
-			it.ID = markerID(target.index)
-		} else if it.DeferredBytes > 0 {
-			t.hasHistoryMarkers = true
-			if last := t.historyTail; last != nil && last.historyTarget == target {
-				insert(i, last.item)
-				start++
-				continue
-			}
-			text := m.tr("Loading…", "加载中…")
-			if t.historyFailed[target] {
-				text = m.tr("Load failed · reopen the session to retry", "加载失败 · 重新打开会话以重试")
-			}
-			it = view.Item{ID: markerID(target.index), Role: "historyMarker", MessageIndex: it.MessageIndex, Text: text}
-		}
-		insert(i, it)
-		start++
-	}
-	t.patchPrefix = 0
-	if out != nil {
-		return append(out, items[start:]...), unchanged
-	}
-	if t.echo == nil {
-		t.patchPrefix = len(items)
-	}
-	return items, unchanged
-}
-
-func markerID(index int) string { return "mogu:deferred:" + strconv.Itoa(index) }
-
-func (t *tab) indexHistoryMarkers() {
-	t.historyMarkers = t.historyMarkers[:0]
-	if !t.hasHistoryMarkers {
-		return
-	}
-	for _, b := range t.doc.Blocks {
-		if b.Role != "historyMarker" {
-			continue
-		}
-		n, err := strconv.Atoi(strings.TrimPrefix(b.ID, "mogu:deferred:"))
-		i := n - t.snapshot.ItemBase
-		if err == nil && i >= 0 && i < len(t.snapshot.Items) && t.snapshot.Items[i].DeferredBytes > 0 {
-			t.historyMarkers = append(t.historyMarkers, historyMarker{t.historyItem(i), b.Start})
-		}
-	}
-	if last := t.historyTail; last != nil && !last.expires.IsZero() {
-		t.indexRefreshingTail(last)
-	}
-}
-
-type historyAnchor struct {
-	id         string
-	row, lines int
-}
-
-func (t *tab) captureHistoryAnchor() {
-	if t.follow || t.historyAnchor != nil {
-		return
-	}
-	a := &historyAnchor{lines: t.doc.LineCount()}
-	for _, b := range t.doc.Blocks {
-		if b.ID != "" && b.End > t.offset {
-			a.id, a.row = b.ID, t.offset-b.Start
-			break
-		}
-	}
-	t.historyAnchor = a
-}
-
-func (t *tab) restoreHistoryAnchor(height int) {
-	a := t.historyAnchor
-	t.historyAnchor = nil
-	if a == nil || t.follow {
-		return
-	}
-	offset := t.offset + t.doc.LineCount() - a.lines
-	for _, b := range t.doc.Blocks {
-		if a.id != "" && b.ID == a.id {
-			offset = b.Start + a.row
-			break
-		}
-	}
-	t.offset = max(0, offset)
-	// A short first window may have blank rows below its last item. Keep
-	// those rows while reading, rather than moving the anchor down-screen.
-	t.historyPadding = max(0, t.offset-max(0, t.transcriptLines()-height))
 }

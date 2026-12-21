@@ -16,6 +16,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
+	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -164,6 +165,11 @@ runpy.run_path(%q, run_name="__main__")
 		require.NoError(t, b.Close())
 		if req.Resume != nil {
 			req.DisabledTools = []string{"unknown"}
+			req.IssueMCP = nil
+		} else {
+			req.IssueMCP = func(askquestion.Host) (string, string, func(), error) {
+				return "http://127.0.0.1:1/mcp", "fixture", func() {}, nil
+			}
 		}
 		req.Resume = &key
 	}
@@ -186,6 +192,12 @@ runpy.run_path(%q, run_name="__main__")
 		require.NoError(t, dec.Decode(&q))
 		if q.Method == "thread/start" || q.Method == "thread/resume" {
 			methods = append(methods, q.Method)
+			if len(methods) == 2 {
+				config, _ := q.Params["config"].(map[string]any)
+				servers, _ := config["mcp_servers"].(map[string]any)
+				require.That(t, len(servers) == 1, "missing MCP server on resume")
+				delete(config, "mcp_servers")
+			}
 			if len(methods) <= 2 {
 				require.That(t, reflect.DeepEqual(q.Params["config"], want), q.Method, q.Params)
 				continue

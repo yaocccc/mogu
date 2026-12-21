@@ -70,7 +70,7 @@ func decodeRequest(method string, raw json.RawMessage, p *params) bool {
 }
 
 func (q question) canApproveOnce() bool {
-	return q.method == "confirm" || q.method == "select" && q.deny != "" && len(q.options) == 3
+	return q.method == "confirm" && q.mcp == nil || q.method == "select" && q.deny != "" && len(q.options) == 3
 }
 
 func (b *binding) request(ev rpc.Event) bool {
@@ -79,7 +79,9 @@ func (b *binding) request(ev rpc.Event) bool {
 	q, e := question{}, unsupported
 	b.mu.Lock()
 	var scope *fileScope
-	if decodeRequest(ev.Method, ev.Params, &p) {
+	if ev.Method == "mcpServer/elicitation/request" {
+		q, e = b.mcpApproval(ev.Params, &p)
+	} else if decodeRequest(ev.Method, ev.Params, &p) {
 		var summary string
 		if ev.Method == "item/fileChange/requestApproval" {
 			scope = b.files[p.ItemID]
@@ -147,6 +149,9 @@ func (b *binding) resolved(nativeID json.RawMessage) bool {
 	return true
 }
 func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
+	if strings.HasPrefix(a.ID, "mcp:") {
+		return b.answerMCP(ctx, a)
+	}
 	b.mu.Lock()
 	d := b.dialogs[a.ID]
 	b.mu.Unlock()
@@ -171,7 +176,18 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	case "confirm":
 		invalid = value != nil || cancelled != (confirmed == nil)
 		yes := !cancelled && confirmed != nil && *confirmed
-		if q.permission != nil {
+		if q.mcp != nil {
+			// Omit _meta entirely: neither session nor permanent trust.
+			invalid = invalid || a.Answer != nil || a.Page != nil
+			switch {
+			case yes:
+				result = map[string]any{"action": "accept", "content": map[string]any{}}
+			case cancelled:
+				result = map[string]any{"action": "cancel", "content": nil}
+			default:
+				result = map[string]any{"action": "decline", "content": nil}
+			}
+		} else if q.permission != nil {
 			var p any = map[string]any{}
 			if yes {
 				p = q.permission
@@ -222,7 +238,10 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	current := func() bool {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		return !b.closed && b.dialogs[a.ID] == d && (cancelled || !b.unknown && b.active == d.turn && time.Now().Before(d.deadline) && (d.scope == nil || b.files[d.item] == d.scope))
+		return !b.closed && b.dialogs[a.ID] == d && (cancelled ||
+			!b.unknown && b.active == d.turn && time.Now().Before(d.deadline) &&
+				(d.scope == nil || b.files[d.item] == d.scope) &&
+				(q.mcp == nil || b.mcp.calls[d.item] == q.mcp))
 	}
 	if invalid || invalidGrant {
 		// Local validation precedes the write gate. Keep the occurrence
@@ -254,7 +273,22 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		return nil
 	}
 	var e error
-	if d.scope != nil && !cancelled && confirmed != nil && *confirmed {
+	if (d.scope != nil || q.mcp != nil) && !cancelled && confirmed != nil && *confirmed {
+		if call := q.mcp; call != nil {
+			b.mu.Lock()
+			if call.accepting != nil {
+				b.mu.Unlock()
+				return driver.ErrNotFound
+			}
+			call.accepting = make(chan struct{})
+			b.mu.Unlock()
+			defer func() {
+				b.mu.Lock()
+				close(call.accepting)
+				call.accepting = nil
+				b.mu.Unlock()
+			}()
+		}
 		for {
 			if e = b.drain(ctx); e != nil {
 				break
@@ -289,6 +323,9 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		return errors.Join(driver.ErrDeliveryUnknown, e)
 	}
 	b.mu.Lock()
+	if q.mcp != nil {
+		q.mcp.approved = !cancelled && confirmed != nil && *confirmed
+	}
 	d.answered = true
 	b.replyGrace()
 	b.mu.Unlock()

@@ -12,7 +12,7 @@ func (s *Server) UnwatchedWriterRetained(id string) bool {
 	retained, ok := askActor(s.ctx, h, func() bool {
 		r := &h.routes
 		return len(h.subs) == 0 && h.phase == proto.PhaseLive && r.writer != nil &&
-			h.idleDeadline.IsZero() && !h.checking && !r.closing() && !h.busy() && !r.hasWork()
+			r.idle.deadline.IsZero() && !r.idle.checking && !r.closing() && !h.busy() && !r.hasWork()
 	})
 	return ok && retained
 }

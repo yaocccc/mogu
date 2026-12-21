@@ -193,7 +193,7 @@ func (m *Model) dropConnection() {
 		forking = forking || t.forking
 		// Replies of the old connection never arrive: the panel starts over.
 		t.footer = footerPanel{}
-		t.deferred, t.historyAnchor = nil, nil
+		t.deferred = nil
 		uncertain = uncertain || t.sending
 		t.ready = false
 		m.syncOwner(t)

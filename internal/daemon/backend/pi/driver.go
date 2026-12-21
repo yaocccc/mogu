@@ -19,6 +19,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
+	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -187,7 +188,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	var c *rpc.Client
 	args, allowMCP := writerArgs(d.cfg.Args, r.DisabledTools)
 	cfg := rpc.Config{Bin: d.cfg.Bin, Cwd: cwd, AgentDir: d.cfg.AgentDir, SessionFile: path, Args: args}
-	var inbox questionInbox
+	var inbox questionnaire.Inbox
 	opened := false
 	if r.IssueMCP != nil && allowMCP {
 		defer func() {

@@ -171,11 +171,11 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			// prefix. Several may arrive before the next visible frame.
 			base := t.snapshot.ItemBase
 			if p.Items != nil {
-				t.patchPrefix = min(t.patchPrefix, max(0, p.Items.Start-base))
+				t.changedAt(max(0, p.Items.Start-base))
 			}
 			for _, d := range p.Deltas {
 				if d.Index >= base {
-					t.patchPrefix = min(t.patchPrefix, d.Index-base)
+					t.changedAt(d.Index - base)
 				}
 			}
 			t.patched = true

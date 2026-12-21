@@ -74,7 +74,7 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 		result := execution.StopTarget{Operation: id, Turn: target}
 		valid, _ := askActor(context.Background(), h, func() bool {
 			r := &h.routes
-			if r.writer != w || r.epoch != epoch || h.logicalID != logical || r.closing() {
+			if !r.matchesWriter(w, epoch) || h.logicalID != logical || r.closing() {
 				return false
 			}
 			// A compact has no submission ID. Fence a late abort by the
@@ -131,7 +131,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 		}
 		h.post(func() {
 			r.stopping = false
-			if r.writer == w && r.epoch == epoch && !errors.Is(e, errStaleOperation) {
+			if r.matchesWriter(w, epoch) && !errors.Is(e, errStaleOperation) {
 				r.paused = true
 			}
 			h.pumpRoute()
@@ -158,8 +158,8 @@ func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 			return nil
 		}
 	} else if r.sending == nil || r.sending.op.State == "send_attempting" {
-		for len(r.queue) > 0 {
-			if _, err := h.cancelRoute(r.queue[0].op.ID); err != nil {
+		for r.queue.len() > 0 {
+			if _, err := h.cancelRoute(r.queue.head().op.ID); err != nil {
 				return err
 			}
 		}
@@ -174,16 +174,16 @@ func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 // File edits also check the catalog on both sides of the native query.
 func (h *handle) probeRouteIdle(parent context.Context, check func(context.Context) error, then func(bool)) {
 	r := &h.routes
-	w, epoch, activity, attempt := r.writer, r.epoch, r.activity, r.close
+	proof := r.idleProof()
 	h.goWithTimeout(parent, 5*time.Second, func(ctx context.Context) {
 		valid := func() bool { return check == nil || check(ctx) == nil }
 		idle := valid()
 		if idle {
-			ok, err := w.ConfirmRelease(ctx)
+			ok, err := proof.writer.ConfirmRelease(ctx)
 			idle = err == nil && ok && valid()
 		}
 		h.post(func() {
-			then(idle && r.writer == w && r.epoch == epoch && r.activity == activity && r.close == attempt)
+			then(idle && r.idleProof() == proof)
 		})
 	})
 }
@@ -233,8 +233,7 @@ func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
 	park := !force && !exited && h.phase == proto.PhaseLive
 	if exited || park {
 		if exited {
-			// Stream EOF is not a controlled shutdown.
-			r.cleanupFenced = true
+			r.writerLost()
 		} else {
 			h.gracefulExit.Store(true)
 		}
@@ -259,22 +258,15 @@ func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
 				h.gracefulExit.Store(false)
 				defer h.runParked() // reply to the initiating close first
 			}
-			if e == nil || e == driver.ErrUnconfirmedExit {
+			if writerReleased(e) {
 				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
-				r.writer = nil
 			}
-			if force || policy.FenceCleanupFailure {
-				r.cleanupFenced = exited || e != nil
-			}
-			if exited || policy.FenceCleanupFailure && e != nil {
-				// The key stays fenced against mutation. Only an already
-				// bound queue with no ambiguous dispatch can be explicitly
-				// resumed after the runtime confirms resource cleanup.
-				if exited && e == driver.ErrUnconfirmedExit && h.creation == nil &&
-					len(r.queue) > 0 && !r.hasDebt() && !r.inFlight() && !r.unresolved() {
-					r.cleanupFenced = false
-				}
+			// Only an already bound queue with no ambiguous dispatch may
+			// resume after reaping. The native mutation fence is separate.
+			recoverQueue := exited && e == driver.ErrUnconfirmedExit && h.creation == nil &&
+				r.queue.len() > 0 && !r.hasDebt() && !r.inFlight() && !r.unresolved()
+			if r.applyRelease(e, force, exited, recoverQueue) {
 				h.phase, h.failure = proto.PhaseFailed, "writer exited"
 				h.publish()
 			} else if e == nil {

@@ -21,7 +21,8 @@ func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 		if budget > defaultHistoryBytes {
 			limit = maxOlderItems
 		}
-		h := handle{snapshot: proto.Snapshot{Revision: 8}}
+		var h handle
+		h.snapshot = proto.Snapshot{Revision: 8}
 		for i := range 381 {
 			v := view.Item{ID: fmt.Sprint(i), Role: "assistant", Text: strings.Repeat("<", i%250)}
 			if i == 100 {
@@ -49,7 +50,8 @@ func TestHistoryPagesStayWithinItemBudget(t *testing.T) {
 
 func TestOlderHistoryPageSize(t *testing.T) {
 	for _, size := range []int{40, 4096} {
-		h := handle{snapshot: proto.Snapshot{Revision: 8}}
+		var h handle
+		h.snapshot = proto.Snapshot{Revision: 8}
 		for i := range 500 {
 			h.snapshot.Items = append(h.snapshot.Items, view.Item{ID: fmt.Sprint(i), Role: "user", Text: strings.Repeat("x", size)})
 		}
@@ -92,7 +94,8 @@ func (h *handle) publishTestWindow(p proto.Patch, next []view.Item) {
 }
 
 func TestWindowStreamKeepsCompleteTail(t *testing.T) {
-	h := handle{snapshot: proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "old", Text: strings.Repeat("x", defaultHistoryBytes-10)}, {ID: "tail", Role: "assistant", Text: "start"}}}, subs: map[*peer]*transcriptWindow{}}
+	h := handle{subs: map[*peer]*transcriptWindow{}}
+	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "old", Text: strings.Repeat("x", defaultHistoryBytes-10)}, {ID: "tail", Role: "assistant", Text: "start"}}}
 	early, complete := h.attachTestWindow(defaultHistoryBytes, false)
 	var late *peer
 	var deferred proto.Snapshot
@@ -122,7 +125,8 @@ func TestWindowPatchFanoutMatchesSinglePeerBytes(t *testing.T) {
 		{ID: "tool", Role: "tool", HasResult: true, Text: strings.Repeat("x", 1<<20)},
 		{ID: "tail", Role: "assistant", Text: strings.Repeat("t", 800)},
 	}
-	h := handle{snapshot: proto.Snapshot{Revision: 2, Items: items}}
+	var h handle
+	h.snapshot = proto.Snapshot{Revision: 2, Items: items}
 	h.creation = &sessionCreation{}
 	patch := proto.Patch{Session: "test", Revision: 2,
 		Meta:   &proto.SessionMeta{Intents: []string{"next"}, Dialogs: []proto.Dialog{{ID: "question", BindingEpoch: 1}}},
@@ -164,7 +168,8 @@ func TestWindowPatchFanoutMatchesSinglePeerBytes(t *testing.T) {
 }
 
 func TestWindowPatchSizeAndDefaultSubscriber(t *testing.T) {
-	h := handle{snapshot: proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "a", Role: "assistant"}}}, subs: map[*peer]*transcriptWindow{}}
+	h := handle{subs: map[*peer]*transcriptWindow{}}
+	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "a", Role: "assistant"}}}
 	w, _ := h.attachTestWindow(minHistoryBytes, false)
 	standard, _ := h.attachTestWindow(0, false)
 	h.itemSize(0)
@@ -207,7 +212,8 @@ func TestWindowRollingStreamReplacement(t *testing.T) {
 	for i := range streamRows {
 		items = append(items, view.Item{ID: fmt.Sprint(i), Role: "assistant", Text: fmt.Sprintf("progress %d", i)})
 	}
-	h := handle{snapshot: proto.Snapshot{Revision: 1, Items: items}}
+	var h handle
+	h.snapshot = proto.Snapshot{Revision: 1, Items: items}
 	snap := h.snapshot
 	w := h.subscribeWindow(&snap, proto.SessionRef{MaxBytes: defaultHistoryBytes, LazyToolDetails: true})
 	// A trim replaces more than an initial page, but still fits the byte budget.
@@ -223,7 +229,8 @@ func TestWindowRollingStreamReplacement(t *testing.T) {
 
 func TestWindowOversizedRunningToolReplacement(t *testing.T) {
 	prefix := []view.Item{{ID: "u", Role: "user", Text: "hi"}, {ID: "a", Role: "assistant", Text: "done"}}
-	h := handle{snapshot: proto.Snapshot{Revision: 1, Items: prefix}, subs: map[*peer]*transcriptWindow{}}
+	h := handle{subs: map[*peer]*transcriptWindow{}}
+	h.snapshot = proto.Snapshot{Revision: 1, Items: prefix}
 	lazy, lazySnap := h.attachTestWindow(defaultHistoryBytes, true)
 	plain, plainSnap := h.attachTestWindow(0, false)
 	wide, wideSnap := h.attachTestWindow(maxHistoryBytes, false)
@@ -282,9 +289,10 @@ func runningWorkerBatch() view.Item {
 func TestWindowWorkerProgressWithFollowingItem(t *testing.T) {
 	// The worker is larger than the page, and is no longer the last item.
 	worker := runningWorkerBatch()
-	h := handle{snapshot: proto.Snapshot{Revision: 1, Items: []view.Item{
+	h := handle{subs: map[*peer]*transcriptWindow{}}
+	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{
 		{ID: "answer", Role: "assistant", Text: "before"}, worker, {ID: "other", Role: "tool", Running: true},
-	}}, subs: map[*peer]*transcriptWindow{}}
+	}}
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
 	snap := h.snapshot
 	h.subs[p] = h.subscribeWindow(&snap, proto.SessionRef{MaxBytes: defaultHistoryBytes, LazyToolDetails: true})

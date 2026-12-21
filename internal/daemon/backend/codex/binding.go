@@ -34,6 +34,7 @@ type binding struct {
 	processed                    uint64
 	commands                     map[[3]string]bool // (thread, turn, item) outlives turn completion; guarded by mu
 	seq                          uint64
+	mcp                          writerMCP
 	files                        map[string]*fileScope // immutable occurrence, guarded by mu
 	ackWait                      time.Duration
 	ackCtx                       context.Context // non-nil only while waiting for a receipt
@@ -86,9 +87,6 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			config[override.key] = override.value
 		}
 	}
-	if len(config) > 0 {
-		p["config"] = config
-	}
 	method := "thread/start"
 	var expectedSession string
 	if r.Resume != nil {
@@ -112,6 +110,17 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		if e = d.scope.Check(b.src.Key); e != nil {
 			return failed(e)
 		}
+	}
+	if r.IssueMCP != nil {
+		if err := b.installMCP(r, config); err != nil {
+			if r.Resume == nil {
+				err = errors.Join(driver.ErrCreateNotWritten, err)
+			}
+			return failed(err)
+		}
+	}
+	if len(config) > 0 {
+		p["config"] = config
 	}
 	var result struct {
 		Thread        thread
@@ -167,6 +176,9 @@ func (b *binding) Close() error {
 		b.signal()
 	}
 	b.mu.Unlock()
+	if b.mcp.revoke != nil {
+		b.mcp.revoke()
+	}
 	b.titleJob.Wait()
 	if b.c != nil {
 		return b.c.Close()
@@ -459,6 +471,11 @@ func (b *binding) StopOperation(ctx context.Context, operation, turn string) err
 			if e := b.d.scope.Check(b.src.Key); e != nil {
 				return e
 			}
+			b.mu.Lock()
+			if b.active == id {
+				b.mcp.stop(id)
+			}
+			b.mu.Unlock()
 			_, e := b.c.Call(ctx, "turn/interrupt", map[string]any{"threadId": b.src.Key.ID, "turnId": id}, &struct{}{})
 			var rejected *rpc.RemoteError
 			if operation != "" && errors.As(e, &rejected) && rejected.Code == -32602 {

@@ -129,10 +129,15 @@ func TestPanelUpdatesDuringSettlement(t *testing.T) {
 	h.s.cfg.IdleTimeout = time.Minute
 	deadline := h.nextAlarm()
 	panel(driver.PanelUpdate{Kind: "widget", Key: "info", Lines: []string{"done"}})
-	require.That(t, !deadline.IsZero() && h.idleDeadline.Equal(deadline), "widget reset idle timer")
-	require.That(t, h.statuses["clock"] == "12:00" && len(h.widgets) == 1)
+	require.That(t, !deadline.IsZero() && h.routes.idle.deadline.Equal(deadline), "widget reset idle timer")
+	m := h.meta()
+	require.That(t, m.Statuses["clock"] == "12:00" && len(m.Widgets) == 1)
+	panel(driver.PanelUpdate{Kind: "status", Key: "clock", Text: "12:01"})
+	panel(driver.PanelUpdate{Kind: "widget", Key: "info", Lines: []string{"next"}})
+	require.That(t, m.Statuses["clock"] == "12:00" && m.Widgets[0].Lines[0] == "done", "panel update changed earlier snapshot")
 	h.stopLiveDisplay(true)
-	require.That(t, len(h.statuses) == 0 && len(h.widgets) == 0, "retained panels after exit")
+	m = h.meta()
+	require.That(t, len(m.Statuses) == 0 && len(m.Widgets) == 0, "retained panels after exit")
 }
 
 func TestWriterIdleDeadline(t *testing.T) {
@@ -171,7 +176,7 @@ func TestIdleProbeObservesActivityGeneration(t *testing.T) {
 	h.routes.activity++ // native activity, same writer/epoch and no subscription change
 	close(d.release)
 	reviewGuardPost(t, h)
-	require.That(t, !h.checking && !h.routes.closing(), "reclaimed after stale idle answer")
+	require.That(t, !h.routes.idle.checking && !h.routes.closing(), "reclaimed after stale idle answer")
 	h.ops.Wait()
 }
 

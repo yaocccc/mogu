@@ -25,6 +25,18 @@ type Call struct {
 	Progress func(float64, string) error
 }
 
+type metaKey struct{}
+
+// RequestInfo returns read-only, untrusted MCP metadata and the original
+// arguments for correlation with native events. Neither is a credential.
+func RequestInfo(ctx context.Context) (meta map[string]any, args json.RawMessage) {
+	p, _ := ctx.Value(metaKey{}).(*sdk.CallToolParamsRaw)
+	if p == nil {
+		return nil, nil
+	}
+	return p.GetMeta(), p.Arguments
+}
+
 // Result carries readable text and an optional JSON object with the same data.
 type Result struct {
 	Text       string
@@ -65,6 +77,7 @@ func NewTool[In any](name, description string, inputSchema any, bind func(sessio
 					})
 				}
 			}
+			ctx = context.WithValue(ctx, metaKey{}, req.Params)
 			result, err := handle(ctx, call, in)
 			if err != nil {
 				return nil, nil, err

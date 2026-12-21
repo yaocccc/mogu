@@ -2119,8 +2119,11 @@ describe('session store', () => {
   it('resubscribes a parked logical tab by the fresh live handle without reopening it', async () => {
     const {store, sock, reply, pending} = await routeSetup()
     const tab = store.activeTab.value!
+    const viewport = store.sessionViewport(tab)
+    viewport.following = false
     tab.draft = 'later'
     const draft = store.newDraft()
+    expect(store.sessionViewport(draft).following).toBe(true)
     await flush()
     store.sweep(Date.now() + store.IDLE_KEEP_MS + 1)
     expect(tab.phase).toBe('parked')
@@ -2133,6 +2136,8 @@ describe('session store', () => {
     expect(store.activeTab.value).toBe(draft)
     expect(tab.draft).toBe('later')
     expect(tab.phase).toBe('ready')
+    expect(store.sessionViewport(tab)).toBe(viewport)
+    expect(viewport.following).toBe(false)
     store.sweep(Date.now() + 2 * store.IDLE_KEEP_MS)
     expect(tab.phase).toBe('ready')
   })

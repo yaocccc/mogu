@@ -22,6 +22,7 @@ type question struct {
 	deny                        string // native command denial
 	options                     []string
 	permission                  any
+	mcp                         *mcpCall
 }
 type params struct {
 	ThreadID, TurnID, ItemID, Command, Cwd, GrantRoot, Reason, EnvironmentID string

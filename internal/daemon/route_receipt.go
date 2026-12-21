@@ -257,7 +257,7 @@ func (h *handle) retryPreflight() {
 		return
 	}
 	p.retry = nil
-	if len(h.routes.queue) > 0 && !h.routes.paused && h.busy() {
+	if h.routes.queue.len() > 0 && !h.routes.paused && h.busy() {
 		h.deferPreflightRetry(p)
 		return
 	}

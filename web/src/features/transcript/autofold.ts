@@ -33,7 +33,7 @@ const followsRun = (item: Item) => item.display ? item.display.expanded : autoTo
  * it). Timers are cleared on unmount; on a lost connection the calls that
  * already ended fold at once.
  */
-export function useAutoOpen(items: () => Item[], enabled: () => boolean, onStart?: () => void) {
+export function useAutoOpen(items: () => { item: Item; id: string }[], enabled: () => boolean, onStart?: () => void) {
   const open = reactive(new Set<string>())
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
 
@@ -49,19 +49,18 @@ export function useAutoOpen(items: () => Item[], enabled: () => boolean, onStart
   // A remount after a history prepend is not a newly started call.
   let initialized = false
   function sync() {
-    const list = enabled() ? items().filter(followsRun) : []
+    const list = enabled() ? items().filter(row => followsRun(row.item)) : []
     const seen = new Set<string>()
     let started = false
-    for (const it of list) {
-      seen.add(it.id)
-      if (it.running) {
-        stopTimer(it.id)
-        if (!open.has(it.id)) {
-          open.add(it.id)
+    for (const { id, item } of list) {
+      seen.add(id)
+      if (item.running) {
+        stopTimer(id)
+        if (!open.has(id)) {
+          open.add(id)
           started = true
         }
-      } else if (open.has(it.id) && !timers.has(it.id)) {
-        const id = it.id
+      } else if (open.has(id) && !timers.has(id)) {
         timers.set(id, setTimeout(() => close(id), AUTO_CLOSE_MS))
       }
     }
@@ -71,7 +70,7 @@ export function useAutoOpen(items: () => Item[], enabled: () => boolean, onStart
   }
 
   watch(
-    () => (enabled() ? items().map((it) => (followsRun(it) ? it.id + (it.running ? '+' : '-') : '')).join(',') : ''),
+    () => (enabled() ? items().map(({ id, item }) => (followsRun(item) ? id + (item.running ? '+' : '-') : '')).join(',') : ''),
     sync,
     { immediate: true },
   )

@@ -1,6 +1,9 @@
 package daemon
 
-import "github.com/yaocccc/mogu/internal/daemon/execution"
+import (
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
+)
 
 type bindingClosePhase uint8
 
@@ -19,46 +22,109 @@ type bindingClose struct {
 	generation uint64
 }
 
-func (r *routeState) closing() bool { return r.close.phase != closeIdle }
+func (b *sessionBinding) closing() bool { return b.close.phase != closeIdle }
 
 // Cleanup can outlive a release. It blocks writes, not another close.
-func (r *routeState) writeFenced() bool { return r.closing() || r.cleanupFenced }
+func (b *sessionBinding) writeFenced() bool { return b.closing() || b.cleanupFenced }
 
 // Events still count as activity during a probe. Only release silences them.
-func (r *routeState) releasing(w *execution.Session) bool {
-	return r.close.phase == closeReleasing && r.close.writer == w
+func (b *sessionBinding) releasing(w *execution.Session) bool {
+	return b.close.phase == closeReleasing && b.close.writer == w
 }
 
-func (r *routeState) ownsClose(c bindingClose) bool {
-	return c.phase != closeIdle && r.close == c && r.writer == c.writer && r.epoch == c.epoch
+func (b *sessionBinding) ownsClose(c bindingClose) bool {
+	return c.phase != closeIdle && b.close == c && b.matchesWriter(c.writer, c.epoch)
 }
 
-func (r *routeState) ownsProbe(c bindingClose) bool {
-	return c.phase == closeProbing && r.ownsClose(c)
+func (b *sessionBinding) ownsProbe(c bindingClose) bool {
+	return c.phase == closeProbing && b.ownsClose(c)
 }
 
-func (r *routeState) beginCloseProbe() (bindingClose, bool) {
-	if r.writer == nil || r.closing() {
+func (b *sessionBinding) beginCloseProbe() (bindingClose, bool) {
+	if b.writer == nil || b.closing() {
 		return bindingClose{}, false
 	}
-	r.close = bindingClose{closeProbing, r.writer, r.epoch, r.close.generation + 1}
-	return r.close, true
+	b.close = bindingClose{closeProbing, b.writer, b.epoch, b.close.generation + 1}
+	return b.close, true
 }
 
 // Direct release, successful probe, or a terminal failure superseding a
 // probe. A release can never supersede another release.
-func (r *routeState) beginRelease() (bindingClose, bool) {
-	if r.writer == nil || r.closing() && !r.ownsProbe(r.close) {
+func (b *sessionBinding) beginRelease() (bindingClose, bool) {
+	if b.writer == nil || b.closing() && !b.ownsProbe(b.close) {
 		return bindingClose{}, false
 	}
-	r.close = bindingClose{closeReleasing, r.writer, r.epoch, r.close.generation + 1}
-	return r.close, true
+	b.close = bindingClose{closeReleasing, b.writer, b.epoch, b.close.generation + 1}
+	return b.close, true
 }
 
-func (r *routeState) finishClose(c bindingClose) bool {
-	if !r.ownsClose(c) {
+func (b *sessionBinding) finishClose(c bindingClose) bool {
+	if !b.ownsClose(c) {
 		return false
 	}
-	r.close = bindingClose{generation: c.generation}
+	b.close = bindingClose{generation: c.generation}
 	return true
+}
+
+// Both unexpected EOF and identity loss invalidate outstanding proofs and
+// require a cleanup fence independent of the release token.
+func (b *sessionBinding) writerLost() {
+	b.activity++
+	b.cleanupFenced = true
+}
+
+// Identity loss supersedes a probe, never a release. Fence before the
+// actor interrupts operations, since that can publish intermediate state.
+func (b *sessionBinding) beginIdentityRelease(w *execution.Session) (bindingClose, bool) {
+	if w == nil || b.cleanupFenced || !b.matchesWriter(w, w.Source().Epoch) {
+		return bindingClose{}, false
+	}
+	c, ok := b.beginRelease()
+	if ok {
+		b.writerLost()
+	}
+	return c, ok
+}
+
+func (b *sessionBinding) finishIdentityRelease(c bindingClose, err error, private bool) bool {
+	if !b.finishClose(c) {
+		return false
+	}
+	if err == nil {
+		// A bound session can reopen on an explicit write. Never authorize
+		// finalizing a private draft on the strength of resource cleanup.
+		b.detachWriter()
+		b.cleanupFenced = private
+	}
+	return true
+}
+
+// An unconfirmed exit retires the runtime, but is not a clean shutdown.
+func writerReleased(err error) bool {
+	return err == nil || err == driver.ErrUnconfirmedExit
+}
+
+// Apply only after finishClose accepts the release and the actor has
+// dropped the old writer's display and dialogs. A failed Close normally
+// retains the slot for retry. Forced cleanup fences writes even when the
+// execution policy doesn't turn the failure into a terminal writer exit.
+func (b *sessionBinding) applyRelease(err error, force, exited, recoverQueue bool) (failed bool) {
+	fenceFailure := b.writer.ExecutionPolicy().FenceCleanupFailure
+	if writerReleased(err) {
+		b.detachWriter()
+	}
+	if force || fenceFailure {
+		b.cleanupFenced = exited || err != nil
+	}
+	if exited && err == driver.ErrUnconfirmedExit && recoverQueue {
+		b.cleanupFenced = false
+	}
+	return exited || fenceFailure && err != nil
+}
+
+// Failed mutation cleanup must not fence a replacement writer.
+func (b *sessionBinding) fenceCleanup(w *execution.Session, epoch uint64) {
+	if w != nil && b.matchesWriter(w, epoch) {
+		b.cleanupFenced = true
+	}
 }

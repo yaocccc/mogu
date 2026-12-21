@@ -84,9 +84,13 @@ type askResult struct {
 }
 
 func askPi(ctx context.Context, cs *sdk.ClientSession, questions string) <-chan askResult {
+	return askMCP(ctx, cs, nil, questions)
+}
+
+func askMCP(ctx context.Context, cs *sdk.ClientSession, meta sdk.Meta, questions string) <-chan askResult {
 	done := make(chan askResult, 1)
 	go func() {
-		result, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "ask_question", Arguments: json.RawMessage(`{"questions":` + questions + `}`)})
+		result, err := cs.CallTool(ctx, &sdk.CallToolParams{Name: "ask_question", Meta: meta, Arguments: json.RawMessage(`{"questions":` + questions + `}`)})
 		done <- askResult{result, err}
 	}()
 	return done

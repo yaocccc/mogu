@@ -259,7 +259,7 @@ export function inspectTool({ item, tab, session, readonly }: ToolCardProps, lab
   const name = item.toolName || t('Tool', '工具')
   const show = readonly && !tab ? pushInspector : openInspector
   show({
-    key: 'tool:' + item.id,
+    key: item.id ? 'tool:' + item.id : localId('tool-summary'),
     title: label ? name + ' · ' + truncate(label, 60) : name,
     component,
     props: { item, tab, session, readonly },

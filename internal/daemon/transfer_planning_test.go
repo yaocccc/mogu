@@ -7,7 +7,8 @@ import (
 )
 
 func TestHandoffStatusWhileIdle(t *testing.T) {
-	h := &handle{logicalID: "l", availability: "available"}
+	h := newHandle(&Server{}, "", "")
+	h.logicalID, h.availability = "l", "available"
 	h.routes.presentation = presentationCache{key: presentationKey{id: "l"}, read: evidenceCurrent}
 	h.routes.paused = true
 	sw, intents := h.routePresentation()
@@ -16,7 +17,7 @@ func TestHandoffStatusWhileIdle(t *testing.T) {
 	if sw, _ := h.routePresentation(); sw != "" {
 		t.Fatal("empty paused queue looked blocked", sw)
 	}
-	h.routes.queue = []*routeInput{{}}
+	enqueueInputs(t, &h.routes.queue, &routeInput{})
 	if sw, _ := h.routePresentation(); sw != "blocked" {
 		t.Fatal("paused queue", sw)
 	}
