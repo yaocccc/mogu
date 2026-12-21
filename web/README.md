@@ -88,8 +88,8 @@ Use **Check receipt** if a submit or session creation has an unknown outcome. If
 
 | Task | Browser controls |
 | --- | --- |
-| Send or add a line | In **Settings → Appearance**, set **Enter key** to **Send** or **New line** for this browser. Defaults: send on desktop, new line on a touch phone (including landscape). **Send** always submits. Shift+Enter or Ctrl+J adds a line. Enter does not send during IME composition. |
-| Send during a run | Sending uses the advertised send intents. Without them, it steers only a matching pure Pi file session without a queued next turn; otherwise it requests the next turn. In routed sessions, Alt+Enter explicitly queues input for the next turn. Cancel or Alt+Up takes back unsent queue entries only. |
+| Send or add a line | In **Settings → Appearance**, set **Enter key** to **Send** or **New line** for this browser. Defaults: send on desktop, new line on a touch phone (including landscape). This preference does not affect the **Send** button. Shift+Enter or Ctrl+J adds a line. Enter does not send during IME composition. |
+| Send during a run | If you change the route or thinking level, Send requests the next turn. Otherwise it uses the first option the daemon offers in this order: `steer`, `next`, `followUp`. If none is available, your draft stays unsent. Alt+Enter requests `next` only, which the daemon must offer if your settings are unchanged. Cancel or Alt+Up takes back unsent queue entries only. |
 | Stop or recall | Esc dismisses an open layer or completion list; in the composer it stops a run when there is nothing to dismiss. In an empty composer, Up recalls sent messages for this session; Down walks forward to the empty input. An open completion list takes precedence; editing a recalled item returns the arrows to normal caret movement. |
 | Change views | Choose an ACTIVE row instead of a terminal tab. Closing a view unsubscribes; it does not stop its task. |
 | Copy and open links | Browser text selection and clipboard; thin scroll indicators overlay the content without taking up space. Session search keeps its indicator visible, while the sidebar and transcript hide theirs three seconds after scrolling stops; external Markdown links open in a new browser tab. Supported project files [open in a preview](#preview-files-in-assistant-replies). No OSC 52, `$EDITOR` integration or embedded terminal. |
@@ -159,8 +159,8 @@ Mogu Web 使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite，通过[公开协
 
 | 操作 | 浏览器按键 |
 | --- | --- |
-| 发送或换行 | 在「设置 → 外观 → 回车行为」选择发送或换行，保存在当前浏览器。默认电脑端发送，手机触控键盘换行（含横屏）。「发送」按钮始终提交；Shift+Enter 或 Ctrl+J 换行。输入法组字时不提交。 |
-| 运行中发送 | 发送时按 daemon 公布的意图选择插话或排队；缺少能力信息时，仅同路由、队列中无下一轮的纯 Pi 文件会话允许默认插话，否则请求「下一轮」。支持路由的会话可按 Alt+Enter 明确排到下一轮。取消或 Alt+↑ 仅取回尚未发送的队列输入。 |
+| 发送或换行 | 在「设置 → 外观 → 回车行为」选择发送或换行，保存在当前浏览器。默认电脑端发送，手机触控键盘换行（含横屏）。此设置不影响「发送」按钮。Shift+Enter 或 Ctrl+J 换行。输入法组字时不提交。 |
+| 运行中发送 | 更改路由或思考级别后，发送会请求下一轮。否则按 `steer`、`next`、`followUp` 的顺序选择 daemon 允许的第一项；均不可用时保留草稿，不发送。Alt+Enter 只请求 `next`；未更改上述设置时，须由 daemon 明确允许。取消或 Alt+↑ 仅取回尚未发送的队列输入。 |
 | 停止或回溯 | Esc 可关闭浮层或补全列表；在输入框中，无内容需要关闭时可停止运行。空输入框按 ↑ 回溯该会话的发送记录，↓ 返回直至空白；补全优先使用方向键，编辑回溯内容后恢复光标移动。 |
 
 每个项目的新会话和已有会话各有草稿，首次发送才创建新会话。输入 `/` 找命令，`@` 补全项目文件（文件名优先）。可粘贴、拖放或附加 PNG、JPEG、GIF、WebP，合计最多 8 MiB。浏览器存储空间足够时，刷新页面可保留未发送的文字。图片只留在页面内存中，刷新后无法找回。页面启动时会请求删除旧版 IndexedDB 图片库 `mogu-input-images`。
