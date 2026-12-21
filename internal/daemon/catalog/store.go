@@ -173,7 +173,14 @@ func (tx *writeTx) update(query string, args ...any) {
 	}
 }
 func (s *Store) write(ctx context.Context, f func(*writeTx) error) error {
-	raw, err := s.db.BeginTx(ctx, nil)
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	// On cancellation Rollback can return ErrTxDone while database/sql
+	// is still rolling back. Conn.Close waits for that rollback to finish.
+	defer conn.Close()
+	raw, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

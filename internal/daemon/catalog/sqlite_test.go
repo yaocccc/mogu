@@ -4,11 +4,29 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestCancelledWriteReleasesConnectionBeforeReturn(t *testing.T) {
+	s := testStore(t, filepath.Join(t.TempDir(), "state"))
+	for range 32 {
+		ctx, cancel := context.WithCancel(t.Context())
+		err := s.write(ctx, func(tx *writeTx) error {
+			tx.exec(`UPDATE list_clock SET generation=generation+1 WHERE singleton=1`)
+			cancel()
+			runtime.Gosched() // Let database/sql race the deferred rollback.
+			return ctx.Err()
+		})
+		inUse := s.db.Stats().InUse
+		cancel()
+		require.Thatf(t, errors.Is(err, context.Canceled), "cancelled write reported %v", err)
+		require.Thatf(t, inUse == 0, "writer pool InUse after cancelled write = %d, want 0", inUse)
+	}
+}
 
 // A caller may cancel and abandon the result without ever calling Next. The
 // pool must recover its sole connection and another Store must be able to write.

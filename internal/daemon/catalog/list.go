@@ -82,7 +82,12 @@ func (s *Store) ListPage(ctx context.Context, cwd string, hidden bool, limit int
 	if err != nil {
 		return p, err
 	}
-	tx, err := s.rd.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	conn, err := s.rd.Conn(ctx)
+	if err != nil {
+		return p, err
+	}
+	defer conn.Close() // Wait for cancellation rollback, as in Store.write.
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return p, err
 	}
