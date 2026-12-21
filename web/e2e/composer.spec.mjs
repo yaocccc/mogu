@@ -533,12 +533,14 @@ test('a read-only session: controls are off, the reason is shown', async () => {
         overflow: Math.max(h.scrollWidth - h.clientWidth, document.documentElement.scrollWidth - innerWidth),
         gap: b.left - r('[data-testid="header-ctx"] > span').right,
         right: b.right, top: b.top, ctxTop: r('[data-testid="header-ctx"]').top, title: r('[data-testid="tab-title"]').width,
-        truncated: name.scrollWidth > name.clientWidth,
+        project: r('[data-testid="header-project"]').width,
+        truncated: name.clientWidth > 0 && name.scrollWidth > name.clientWidth,
         cursor: getComputedStyle(h.querySelector('[data-testid="header-branch"]')).cursor,
       }
     })
     assert.ok(layout.overflow <= 0 && layout.right <= width, JSON.stringify(layout))
-    assert.ok(Math.abs(layout.top - layout.ctxTop) <= 1 && layout.title > 0, 'one row with a visible title: ' + JSON.stringify(layout))
+    assert.ok(Math.abs(layout.top - layout.ctxTop) <= 1 && layout.title >= 12 && layout.project >= 12,
+      'one row with room for title and project: ' + JSON.stringify(layout))
     assert.ok(Math.abs(layout.gap - 16) <= 1, 'phone gap ' + layout.gap)
     assert.ok(layout.truncated && layout.cursor === 'pointer')
     assert.match(await branch.getByTestId('header-git-changes').innerText(), /\+12\s*−4/)

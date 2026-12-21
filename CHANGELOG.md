@@ -17,7 +17,7 @@
 - **Questionnaires.** Pi and native Codex App Server sessions can use the MCP tool `ask_question` in the TUI and Web. If Codex asks for approval, allowing that call does not submit answers. Native `request_user_input` is unchanged.
 - **Backend tools.** Disable or re-enable tools per instance in TUI or Web settings. Changes apply to the next session process, not a running one.
 - **Idle writers.** Regardless of subscriptions, mogud rechecks that release is safe after two hours of foreground inactivity by default. With more than 20 idle writers, it checks the oldest first after at least one idle hour. Detached jobs invisible to the backend may be interrupted.
-- **Session views.** The TUI and Web keep scroll position and auto-follow separate for each session. Mobile Web shows the project beside the session title.
+- **Session views.** The TUI and Web keep scroll position and auto-follow separate for each session. Mobile Web shows the project beside the session title and shortens long Git branch names to keep both visible on narrow screens.
 - **Less repeated work.** Dashboard receipt sampling uses a bounded buffer. Search computes `deleteAll` confirmations only for returned rows. The TUI skips rebuilding already ordered flat recents, and Web reuses row actions as you move through the resume list.
 - **Session summaries.** In the TUI and Web, pin or hide the summary and fold individual sections. Drafts preview plugin placeholders without opening a session. The `updatePlan` and `worker` examples provide summaries; the `review.lua` example has been removed.
 - **Pi sessions.** Restart mogud after upgrading. The first Pi instance now uses the same controller as every other instance. Existing native histories need no migration. Client authors: remove references to the unused `shutting_down` error and the private model field `baseUrl`.
@@ -43,7 +43,7 @@
 - **问卷。** Pi 和原生 Codex App Server 会话可通过 MCP 工具 `ask_question` 在 TUI 和 Web 中提问。若 Codex 要求审批，允许本次调用不会提交答案。原生 `request_user_input` 保持不变。
 - **后端工具。** 在 TUI 或 Web 设置中按实例停用或重新启用工具。更改从该实例下次启动会话进程时生效，不影响运行中的进程。
 - **空闲写者。** 回收与订阅无关。默认前台持续空闲满 2 小时后，mogud 再次确认可安全释放才回收。空闲写者超过 20 个时，按空闲时间从长到短检查，只回收已空闲至少 1 小时的写者。后端不可见的独立后台任务仍可能被中断。
-- **会话视图。** TUI 和 Web 按会话保留滚动位置和自动跟随状态。移动版 Web 在会话标题旁显示项目名。
+- **会话视图。** TUI 和 Web 按会话保留滚动位置和自动跟随状态。移动版 Web 在会话标题旁显示项目名，窄屏下优先截短过长的 Git 分支名，为两者留出空间。
 - **减少重复工作。** 首页回执采样使用固定大小的缓冲区，搜索只为返回的行生成 `deleteAll` 确认值。TUI 不再重建已排序的扁平最近会话列表，Web 在恢复会话列表中移动光标时复用行操作。
 - **会话摘要。** TUI 和 Web 可按会话固定或隐藏摘要、单独折叠各区块。草稿可预览插件占位内容，不会因此启动会话。`updatePlan` 和 `worker` 示例提供摘要，移除 `review.lua` 示例。
 - **Pi 会话。** 升级后重启 mogud。首个 Pi 实例与其他实例统一由控制器执行，无需迁移原生历史。客户端请移除对已无来源的 `shutting_down` 错误和模型私有字段 `baseUrl` 的引用。
