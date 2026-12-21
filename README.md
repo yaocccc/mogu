@@ -128,70 +128,7 @@ The [minimal Go client](examples/minimal-client/main.go) checks the version, lis
 
 ## Roadmap
 
-### Implementation history
-
-Features are grouped by the date of their first commit in this repository, in Beijing time (UTC+8). Release dates may differ.
-
-#### 2026-12-09
-
-- **`mogud` and `mogu`** introduced the Pi RPC backend, terminal tabs, native JSONL history, session write locks, background runs, idle cleanup and reconnection.
-- **WebSocket + JSON protocol v1** enabled multiple clients to subscribe to the same session and receive snapshots and patches. The [minimal client](examples/minimal-client/main.go) demonstrated the protocol.
-- **The conversation view** added streaming Markdown, model and thinking controls, steering, follow-ups, abort, extension dialogs, questionnaires, Worker cards and a tool inspector.
-- **Workspace tools** included projects, history, sidebar Todo and a dashboard with activity, model and token usage, Git changes and plan quotas. Each terminal client could choose English or Simplified Chinese.
-
-#### 2026-12-10
-
-- **[Mogu Web](web/README.md)** added a browser interface with live conversations, tool cards, inline questionnaires, a dashboard, themes and both languages. RECENTS and ACTIVE lists, a thinking visibility toggle and immediate saving of settings followed the same day.
-- **Device pairing** introduced PINs, check codes, host approval, QR scanning and revocation. The local TUI gained a private Unix socket. Mogu also added trusted private listeners, separate web hosting and in-place daemon switching.
-- **Session history and projects** gained Pi forks from a selected turn, recent-use project ordering and startup workspace matching.
-- **The TUI** added selection copying, sidebar resizing, a scroll indicator, file and link actions, clipboard attachments, draft file completion, external editing with `Ctrl+G`, message styles and theme and dashboard previews.
-
-#### 2026-12-11
-
-- **[Paged history](docs/protocol.md#3-subscribe-and-follow)** lets the TUI and Web load recent messages first, page backward on scroll and read oversized items in chunks. Patches keep absolute item indices.
-
-#### 2026-12-12
-
-- **Native Codex App Server support** added local discovery, explicit configuration of multiple Pi and Codex instances, project-based history, model and thinking choices, Codex speed controls, approvals and asynchronous questions.
-- **Cross-instance sends** now create independent sessions. The first message carries a public history excerpt and the current request. Sending to the same instance continues the current session. The SQLite index stores identities and receipts for reopening by ID, hiding, restoring, deleting and checking unresolved input.
-- **Pi queue withdrawal** updates operation receipts. Tool details load on demand. Clients display Codex collaboration calls, agent states and context usage in live and reopened conversations.
-- **[Telegram notifications](docs/notifications.md)** for completion, failure, cancellation, input and approval requests, through the `tgNotify` Lua plugin; configure only a bot token and a chat ID.
-- **Fuzzy `@` file completion** gained ranking and caching in both clients. The TUI keeps focus when opening live tabs in the background and shows backend names when tabs use different instances. Web preserves drafts and unresolved input during restore and improves running indicators and mobile project switching.
-- **Sending messages** in the TUI and Web keeps a prompt visible while the native transcript catches up. Both clients remember Codex speed per model and check that the selected route still supports it.
-- **[Codex approvals](docs/protocol.md#5-answer-dialogs)** support one-time and scoped command or host decisions.
-- **Codex `/compact`** runs on the native writer and waits for completion. The TUI and Web can fork a native Codex session at a selected turn.
-
-#### 2026-12-13
-
-- **TUI image preview**: rest the pointer on an `[imageN]` marker in a sent message to preview the attachment, using the Kitty graphics protocol first and `ueberzugpp` as a fallback.
-- **Large Pi sessions** keep visible history and live updates when their history exceeds the RPC frame budget, and TUI Markdown preserves code layout. Session processing, the TUI and Web are faster.
-- **Codex approvals** gained **Trust (directory)**, which persists across restarts for all Codex sessions with that exact working directory. See [configuration and revocation](docs/guide.md#mogudjson). Web follows running and waiting sessions across projects in ACTIVE.
-- **New Codex sessions** are named automatically after the first accepted message, and native titles stay in sync; manual names are kept.
-- **History and multiple daemons**: the dashboard aggregates history from all Pi and native Codex instances. Sessions from every daemon used during the current run stay in ACTIVE.
-- **[Transport encryption](docs/protocol.md#transport-encryption)**: WebSocket over TCP is always encrypted with Noise, PIN pairing uses CPace, and existing pairings stay valid. Web distinguishes connection failures from refused pairings and retries background connections.
-- **Cross-process session locks were removed**: within one daemon each session still has at most one writer, and lock files left by earlier versions are ignored. See [state directory](docs/guide.md#state-directory-and-security).
-- **Mobile Web** now adapts to the on-screen keyboard and safe areas. The header shows the session's daemon and a New session button. On touch phones, Enter adds a line.
-- **Web input history**: as in the TUI, press ↑ in an empty input to recall this session's sent messages and ↓ to return.
-- **Pairing and multiple daemons**: after host approval, the TUI and Web save the credential and open the workspace. Web can follow active sessions on selected daemons at startup.
-
-#### 2026-12-14
-
-- **[Experimental Lua plugins](docs/guide.md#lua-plugins-trial)** support live reload, commands, Dashboard and sidebar content, and notifications. Telegram delivery moved into a plugin.
-- **TUI and Web** improved Worker previews, tool details, themes and Markdown interactions.
-
-#### 2026-12-15
-
-- **First run** gained `mogud init`, offline `mogud doctor`, shared version reporting and an account-free demo via `make dev`.
-- **Session history** supports archive and restore, backend filters and indexed search across pages of 20. Archived entries can be cleaned up once the native history is confirmed missing.
-- **Session state** now reflects a Pi abort with retained queued input and keeps draft creation recovery in the originating tab. Web keeps the selected session when pages reorder and preserves workspace history when viewing chats on another daemon.
-- **Lua plugins** can persist their own data and render action buttons. [todo.lua](examples/plugins/todo.lua) shares one list between the Dashboard and sidebar.
-- **TUI multi-machine support** now reconnects to selected daemons in the background after a restart, lists running and waiting sessions together and shows counts per host.
-
-#### 2026-12-16
-
-- **Codex results** show each file’s changes and outcome in the TUI and Web. Unknown items keep their type and position when available.
-- **Plugin controls** include version checks and individual reloads in `/setting plugins` and offline checks in `mogud doctor`.
-- **Active** shows incoming questions and approvals from other clients. Select a row marked `?` to open it without switching workspaces.
+See the [changelog](CHANGELOG.md) for released and unreleased changes.
 
 ### Future directions
 

@@ -7,7 +7,7 @@ cd "$HOME"
 git init -q
 mkdir -p tests/multi-backend/trace examples/plugins cmd/mogud/assets internal/{daemon/plugin,daemon/backend/native,proto,view} web/{node_modules/.bin,src,tests}
 cp "$MOGU_SRC/tests/test-changed.sh" tests/
-touch cmd/mogud/agents.go internal/{daemon/plugin,proto,view}/pkg.go
+touch cmd/mogud/main.go internal/{daemon/plugin,proto,view}/pkg.go
 printf 'func TestActions(t *testing.T) {}\n' > internal/daemon/plugin_presentation_wire_test.go
 printf 'func TestUsage(t *testing.T) {}\n' > internal/daemon/tool_usage_example_test.go
 export PATH="$HOME:$PATH" calls="$MOGU_E2E/calls"
@@ -39,7 +39,6 @@ check() {
 	fi
 }
 
-check 'go test ./cmd/mogud' cmd/mogud/assets/AGENTS.md
 check 'go test ./internal/daemon ^(TestActions|TestUsage)$
 go test ./internal/daemon/plugin' examples/plugins/todo.lua
 mode='' check 'go test ./internal/daemon/plugin ./internal/daemon' examples/plugins/worker.lua
@@ -49,7 +48,7 @@ mode='' check 'go test ./internal/view
 npm test -- tests/contract.test.ts' internal/view/view.go
 check 'go test ./internal/daemon/backend
 npm test -- tests/backend-boundary.test.ts' internal/daemon/backend/fixture.go
-check 'go test ./internal/daemon/backend/native' internal/daemon/backend/native/client.go
+check 'go test ./internal/daemon/backend/native' internal/daemon/backend/native/client.go cmd/mogud/assets/AGENTS.md
 check 'go test ./internal/proto
 npm test' internal/proto/proto.go web/src/markdown.ts
 check 'go test

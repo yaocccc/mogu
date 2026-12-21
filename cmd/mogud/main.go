@@ -162,9 +162,6 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		return err
 	}
 	defer unlock()
-	if err := installGuide(dir); err != nil {
-		fmt.Fprintln(stderr, "mogud: could not create", GuideFile+":", err)
-	}
 	tokenPath := filepath.Join(dir, proto.TokenFile)
 	generated := *token == ""
 	if generated {

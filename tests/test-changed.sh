@@ -41,7 +41,6 @@ add_pkg() {
 classify() {
 	local f=$1 d=$1 file kind
 	case $f in
-	cmd/mogud/assets/AGENTS.md) add_pkg cmd/mogud "$f"; return ;; # go:embed
 	*.md | docs/* | LICENSE*) return ;;
 	examples/plugins/*.lua)
 		add_pkg internal/daemon/plugin "$f"

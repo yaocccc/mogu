@@ -104,8 +104,8 @@ func TestForegroundDiscoveryAndSingleInstance(t *testing.T) {
 		st, err := os.Stat(filepath.Join(state, n))
 		require.Thatf(t, err == nil && st.Mode().Perm() == 0600, "unsafe %s permissions", n)
 	}
-	b, err := os.ReadFile(filepath.Join(state, GuideFile))
-	require.That(t, err == nil && bytes.Equal(b, guide), "startup did not install the guide")
+	_, err := os.Lstat(filepath.Join(state, "AGENTS.md"))
+	require.Thatf(t, os.IsNotExist(err), "expected no AGENTS.md after startup, got Lstat error: %v", err)
 	token, err := loadToken(filepath.Join(state, proto.TokenFile))
 	require.That(t, err == nil && token == e.Token, "token not reused")
 	err = run(ctx, []string{"--listen", "127.0.0.1:0"}, io.Discard, io.Discard)

@@ -79,29 +79,19 @@ Run at the repository root. Choose checks by risk; a narrower pass is not eviden
 
 `make test` and `make test-race` run all Go packages by default. Filter by package and test name regex with `make test PKG=./internal/daemon RUN=Compact`, or check a subtree with `make test-race PKG=./internal/tui/...`.
 
-`make verify` ignores `PKG` and `RUN`. It checks the docs and Web unit tests first, then runs Go tests followed by race tests alongside browser E2E. It reserves one third of the CPU budget for E2E (rounded down, minimum 2, maximum 5). It runs serially if the CPU budget or affinity support is insufficient. A failure does not stop the remaining checks, but makes the command fail. Each run prints a private temporary directory containing full logs (`.log`) and exit codes (`.exit`) for each check.
+[Incremental checks](tests/test-changed.sh) compare the working tree with `HEAD`, including staged, unstaged and non-ignored new files. Run `npm ci` in `web/` first for Web checks.
 
-**Incremental checks.** Both targets compare the working tree with `HEAD` (including staged, unstaged and non-ignored new files). They do not run browser tests or trace reverse Go dependencies. Check docs separately with `python3 tests/check-docs.py`. Install Web dependencies with `npm ci` in `web/` before checks that need them.
+- `make test-fast` selects related Go cases and Web unit tests where possible. Setting `RUN` replaces fast selection with a Go test name filter.
+- `make test-changed` runs directly changed Go packages and, for Web changes, all Web unit tests. Changes to Go module dependencies or test scripts under `tests/` trigger the full Go suite. Neither target traces reverse Go dependencies or runs browser tests. Test consumers separately when changing shared code.
+- Incremental checks normally skip `*.md`, `docs/` and root `LICENSE*` files. Check docs separately with `python3 tests/check-docs.py`.
 
-- `make test-changed` runs directly changed Go packages and, for Web changes, all Web unit tests. Edits to `go.mod`, `go.sum`, non-documentation files under `tests/`, or removal of a Go package select all Go packages.
-- `make test-fast` selects top-level cases in changed `*_test.go` files or the sibling `x_test.go` of a changed `x.go`. Missing tests, no recognizable Test or Fuzz, resources and deletions normally select the whole package. Shared helpers can affect other tests.
-- For Web source-only changes (`.ts`, `.vue`, `.js` under `web/src/`) or test-only changes (`*.test.ts` under `web/src/` or `web/tests/`), the fast target uses Vitest related tests. Source changes also run security, backend-boundary and theme scans. Tests under `web/src/` also trigger the theme scan, even for test-only changes. Mixed Web changes, deletions, other resources or no matches run all Web unit tests. A nonempty `RUN` disables fast selection and filters Go tests.
+[`make verify`](tests/verify.py) checks docs, Web unit tests, Go tests with and without race detection, and browser E2E. It ignores `PKG`, `RUN`, `JOBS` and `MOGU_E2E_JOBS`. Any failed check fails the command. Find each check’s log and exit code in the private temporary directory printed by the runner.
 
-**Files with extra consumers:**
-
-| Change | Additional selection |
-| --- | --- |
-| `cmd/mogud/assets/AGENTS.md` | Tests for `cmd/mogud` (embedded template). Other `*.md`, `docs/` and root `LICENSE*` files are skipped. |
-| `examples/plugins/*.lua` | Plugin package and daemon tests. The fast target narrows the daemon to plugin and tool-usage examples. |
-| `internal/proto/proto.go`, `internal/proto/routes.go`, non-test Go files in `internal/view/` | `web/tests/contract.test.ts`; all Web unit tests if Web files also changed. |
-| Non-test Go files directly in `internal/daemon/backend/` | `web/tests/backend-boundary.test.ts` derives backend names from filenames; all Web unit tests if Web files also changed. |
-| `tests/multi-backend/trace/mixed.json` | All Go packages and all Web unit tests. |
-
-**Sharding.** Full runs and exact selections of `./internal/daemon` or `./internal/tui` compile each of those packages once and run shards in separate sandboxes. Selecting only `./internal/daemon/backend/pi/runtime` or `./internal/daemon/backend/codex` allows up to three shards; otherwise these two use native Go scheduling. Exact package selections can shard simple top-level filters (such as `RUN=Compact` and those from `test-fast`); subtest filters, complex regexes and package patterns use native `go test`. Successful unfiltered runs save top-level test names and timings in `GOCACHE/mogu-shards` to balance shards, never to skip tests. Set `JOBS=1` to debug test order without sharding.
+Use `make test JOBS=1` to disable [Go test sharding](tests/test-shards.py) when debugging test order.
 
 **CPU budget.** With Linux `taskset`, Make builds, tests and Web E2E default to the first half of the allowed logical CPUs (rounded up) and run at lower priority. Use `make test MOGU_CPUS=4` for a tighter budget or `MOGU_CPUS=all` for all allowed CPUs. `JOBS` changes only sharding. Other platforms have no guaranteed hard limit. Direct `go` commands bypass the wrapper; to apply it, for example, run `bash tests/local-cpu.sh go vet ./...`.
 
-For comparable timings, use a fixed budget (e.g. `make verify MOGU_CPUS=8`); use `make verify MOGU_CPUS=all` for local throughput. `make verify` ignores external `JOBS` and `MOGU_E2E_JOBS`. With CPU affinity, budgets of 8 and 16 give Go/E2E splits of 6/2 and 11/5 respectively. Record the tree, environment, CPU split, per-gate and total times, and exit codes. Compare medians only across equivalent runs. Keep the first failure, isolate the case and check order and load before attributing it to product, test or environment. Mark unresolved failures as such; a passing rerun never makes the original run green.
+For reproduction, fix the [CPU budget](tests/local-cpu.sh), e.g. `make verify MOGU_CPUS=8`. Keep the first failure, isolate the case and check order and load. Mark unresolved failures as such; a passing rerun does not change the original result.
 
 ### Reproduce CI checks
 
@@ -194,7 +184,7 @@ A protocol change must update `web/src/protocol/types.ts` in the same change; `n
 
 ## Documentation
 
-Update both languages for the project README, contribution guide, user guide, protocol and notifications. Keep both language sections of the Web README in sync. In both README roadmaps, use the first commit date in Beijing time for implemented features; leave unscheduled plans undated. Link new docs from the [project README](README.md#documentation) and check relative paths, heading anchors and examples.
+Update the docs affected by your change. Keep both languages in sync for the project README, contribution guide, user guide, protocol, notifications and both sections of the Web README. Link new docs from the [project README](README.md#documentation) and check relative paths, heading anchors and examples.
 
 CI runs `python3 tests/check-docs.py` to check local links, anchors, examples, mirrored docs and the protocol index. Run it from a Git checkout with Python 3.9+, Lua 5.4's `luac`, `sh` and Bash. It checks example syntax without executing examples.
 

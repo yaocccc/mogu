@@ -4,6 +4,7 @@
 
 ### English
 
+- mogud no longer creates `AGENTS.md` in the state directory on startup. Existing files are left untouched.
 - **Phase 5 breaking change: [RPC v4](docs/protocol.md).** Upgrade and restart mogud and update all TUI, Web and third-party clients together. Rebuild and reload static Web assets. Use `mogu.rpc.v4` for `/ws`; authentication (v2), Noise and pairing are unchanged. There is no fallback or data migration. The title-based questionnaire flow has been removed. Tier notices now use `tier.settings-saved`, `tier.settings-invalid-level` and `tier.settings-error` instead of the `codex.` prefix. Update checks for `not_primary_pi` and `no_pi_history` to `not_primary_store` and `no_history_store`. In TUI settings, replace old theme names `pi`, `claude` and `codex` with `gradient-classic`, `gradient-clay` and `gradient-mint`, respectively.
 - **Update mogud startup scripts and service units.** Replace `--pi PATH` with `--backend-bin ID=PATH`, `--agent-dir DIR` with `--backend-root ID=DIR` (absolute path), and `--` plus trailing Pi arguments with one `--backend-arg ID=VALUE` per argument for each intended instance. Use the enabled instance ID (`pi` by default). Use an executable name on `PATH` or a trusted absolute path for `PI_BIN`. mogud rejects relative paths such as `PI_BIN=./bin/pi`.
 - **Session summaries.** In the TUI and Web, pin or hide the summary and fold individual sections. Drafts preview plugin placeholders without opening a session. The `updatePlan` and `worker` examples provide summaries; the `review.lua` example has been removed.
@@ -20,6 +21,7 @@
 
 ### 简体中文
 
+- mogud 启动时不再在状态目录中创建 `AGENTS.md`，已有文件保持不变。
 - **阶段 5 不兼容升级：[RPC v4](docs/protocol.zh-CN.md)。** 升级并重启 mogud，同步升级所有 TUI、Web 和第三方客户端，重新构建并加载 Web 静态资源。`/ws` 使用 `mogu.rpc.v4`；认证（v2）、Noise 和配对不变。无旧版回退，不做数据迁移。移除通过标题识别的问卷交互。档位通知不再用 `codex.` 前缀，改用 `tier.settings-saved`、`tier.settings-invalid-level` 和 `tier.settings-error`。将 `not_primary_pi`、`no_pi_history` 判断改为 `not_primary_store`、`no_history_store`。TUI 设置中的旧主题名 `pi`、`claude`、`codex` 分别换成 `gradient-classic`、`gradient-clay`、`gradient-mint`。
 - **更新 mogud 启动脚本和服务单元。** 将 `--pi PATH` 换成 `--backend-bin ID=PATH`，`--agent-dir DIR` 换成 `--backend-root ID=DIR`（绝对路径）。去掉 `--`，为每个目标 Pi 实例逐个用 `--backend-arg ID=VALUE` 传递原先跟在后面的参数。ID 为已启用的实例 ID（默认 `pi`）。`PI_BIN` 必须是 `PATH` 中的可执行文件名或可信的绝对路径。mogud 拒绝 `PI_BIN=./bin/pi` 这样的相对路径。
 - **会话摘要。** TUI 和 Web 可按会话固定或隐藏摘要、单独折叠各区块。草稿可预览插件占位内容，不会因此启动会话。`updatePlan` 和 `worker` 示例提供摘要，移除 `review.lua` 示例。
