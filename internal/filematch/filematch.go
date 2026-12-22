@@ -50,6 +50,10 @@ func Top(files []string, query string, limit int) []string {
 		base := strings.LastIndexByte(path, '/') + 1
 		tier, span := score(strings.ToLower(path[base:]), q, width)
 		if span < 0 && base != 0 {
+			// Path-only matches cannot beat a pruned prefix of basename matches.
+			if pruned && found[limit-1].tier <= 3 {
+				continue
+			}
 			tier, span = score(strings.ToLower(path), q, width)
 			tier = max(1, tier) + 3
 		}
