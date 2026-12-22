@@ -1,14 +1,14 @@
 import { Methods } from '@/protocol/types'
 import { errorCode, errorMessage } from '@/protocol/errors'
 import { call, connection } from '@/stores/connection'
-import { bindingKey, chooseRoute, needsNextTurn, nextRoute } from '@/stores/routes'
+import { needsNextTurn } from '@/stores/routes'
 import { applySpeed } from '@/stores/daemon'
 import type { FastRow } from './models'
 import { getTab, isBusy, send, sessionAction, tabMeta } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { attachmentsOf, loadPreview, selectedModelRoute, updateImages } from './state'
+import { attachmentsOf, updateImages } from './state'
 
 import { MAX_IMAGE_BYTES, totalBytes } from './images'
 
@@ -32,12 +32,11 @@ export function busyIntent(tab: Tab | null): 'steer' | 'followUp' | 'next' | nul
 /**
  * Enter and the Send button share busyIntent; `next` (Alt+Enter) asks for
  * the next turn and is refused on the same route when
- * the daemon does not advertise it. `explicitSteer` is a strict steer that
- * the daemon may refuse; the composer no longer uses it. Routed input
+ * the daemon does not advertise it. Routed input
  * belongs to its operation once submitted, not to the editable draft.
  * Receipt recovery never sends it.
  */
-export async function submit(tab: Tab, text: string, next = false, explicitSteer = false): Promise<boolean> {
+export async function submit(tab: Tab, text: string, next = false): Promise<boolean> {
   const id = tab.id
   const attachments = attachmentsOf(id)
   // Returned inputs must stay recoverable even when the combined draft is too large.
@@ -52,7 +51,7 @@ export async function submit(tab: Tab, text: string, next = false, explicitSteer
     return false
   }
   const intents = tabMeta(tab)?.intents
-  const intent = next ? 'next' : explicitSteer && isBusy(tab) && !needsNextTurn(tab) ? 'steer' : busyIntent(tab)
+  const intent = next ? 'next' : busyIntent(tab)
   if (intent === null || (next && isBusy(tab) && !needsNextTurn(tab) && !intents?.includes('next'))) {
     toast('warning', t('No input intent available', '当前不能提交输入'))
     return false
@@ -63,20 +62,6 @@ export async function submit(tab: Tab, text: string, next = false, explicitSteer
     if (images.length) updateImages(tab, attachmentsOf(id).filter(a => !attachments.some(sent => sent.id === a.id)))
   }
   return send(id, text, { images: images.length ? images : undefined, behavior, onSubmit: detach })
-}
-
-export async function chooseThinking(tab: Tab, level: string): Promise<boolean> {
-  const key = bindingKey(tab)
-  const route = nextRoute(tab).routeId
-  const selection = tabMeta(tab)?.selectionVersion
-  await loadPreview(tab)
-  const r = selectedModelRoute(tab)
-  if (getTab(tab.id) !== tab || key !== bindingKey(tab) || nextRoute(tab).routeId !== route ||
-      selection !== tabMeta(tab)?.selectionVersion || !r?.available || !r.thinking?.includes(level)) {
-    toast('warning',t('Cannot confirm this thinking level for the selected route', '所选路由未确认支持该思考档位'))
-    return false
-  }
-  return chooseRoute(tab, r, level)
 }
 
 const speedRequests = new Map<string, number>()
