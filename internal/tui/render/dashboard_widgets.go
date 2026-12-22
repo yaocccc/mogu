@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
@@ -88,9 +87,6 @@ func (d Dashboard) worktreeWidget(w int, t config.Theme) widgetBody {
 		state, color = tr(t, "clean", "无改动"), t.Success
 	}
 	status := paint(oneLine(g.Branch), t.Text) + paint(" · ", t.Muted) + paint(state, color)
-	if d.GitCached {
-		status += paint(tr(t, " · cached", " · 缓存"), t.Muted)
-	}
 	rows := wrapWidget(status, w)
 	if g.LinesKnown {
 		diff := measured("+"+dashboardNumber(int64(g.AddedLines)), g.AddedLines != 0, t.Success, t) + "  " +
@@ -118,12 +114,9 @@ func (d Dashboard) modelWidget(w int, t config.Theme) widgetBody {
 		named = named[:3]
 	}
 	// Use a quiet accent-to-gray ramp; reserve status colors for actual status.
-	ar, ag, ab, _ := lipgloss.Color(t.Accent).RGBA()
-	mr, mg, mb, _ := lipgloss.Color(t.Muted).RGBA()
 	var colors [4]string
 	for i, parts := range [...]uint32{3, 2, 1, 0} {
-		tint := func(a, m uint32) uint32 { return (parts*a + (4-parts)*m) / 4 >> 8 }
-		colors[i] = fmt.Sprintf("#%02x%02x%02x", tint(ar, mr), tint(ag, mg), tint(ab, mb))
+		colors[i] = blendHex(t.Accent, t.Muted, parts, 4-parts)
 	}
 	// Assign colors by name, independently of display rank, so a change in
 	// shares doesn't recolor an unchanged set of models.
@@ -250,8 +243,7 @@ func (d Dashboard) tokenWidget(w int, t config.Theme) widgetBody {
 	if cells > 1 && share > 0 && share < 1 {
 		filled = min(cells-1, max(1, filled))
 	}
-	rail := paint(strings.Repeat("━", filled), t.Accent) + paint(strings.Repeat("─", cells-filled), t.Border)
-	rows = append(rows, paint(label, t.Muted)+" "+rail+" "+paint(pct, t.Text))
+	rows = append(rows, paint(label, t.Muted)+" "+meterRail(filled, cells, t.Accent, t.Border)+" "+paint(pct, t.Text))
 	return widgetBody{rows: rows}
 }
 

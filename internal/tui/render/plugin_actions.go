@@ -135,7 +135,7 @@ func pluginTaskRows(a view.DisplayRow, width int, th config.Theme, compact bool)
 	if len(a.Marker) > 0 {
 		spans := rowMarker(a.Marker, false)
 		text := spanText(spans)
-		marker = PluginInlineRows(text, spans, []string{text}, th, false)[0] + " "
+		marker = pluginInlineRows(text, spans, []string{text}, th, false)[0] + " "
 	}
 	style := pluginStyle{theme: th, checked: a.Checked != nil && *a.Checked}
 	return taskTextRows(a, marker, width, style, compact)
@@ -245,7 +245,7 @@ func pluginWidgetBody(c view.PluginCard, state *DisplayState, w int, th config.T
 		} else {
 			rows = wrap(text, w)
 		}
-		rows = PluginInlineRows(c.Text, c.Spans, rows, th, false)
+		rows = pluginInlineRows(c.Text, c.Spans, rows, th, false)
 		for i, row := range rows {
 			rows[i] = fit(row, w)
 		}
@@ -285,17 +285,9 @@ func (b PluginButton) Published(cards []view.PluginCard, state *DisplayState, th
 	return false
 }
 
-// PluginInline renders literal plugin text, closing all styles on each line.
-// It does not truncate: use ansi.Truncate on a single rendered line, or lay
-// out the plain text first and use PluginInlineRows for wrapping.
-func PluginInline(text string, spans []view.PluginSpan, th config.Theme) string {
-	rows := strings.Split(Clean(text), "\n")
-	return strings.Join(PluginInlineRows(text, spans, rows, th, false), "\n")
-}
-
-// PluginInlineRows decorates the caller's cleaned, wrapped plain rows.
+// pluginInlineRows decorates the caller's cleaned, wrapped plain rows.
 // Layout may fold or discard whitespace but must precede ellipsis clipping.
-func PluginInlineRows(text string, spans []view.PluginSpan, rows []string, th config.Theme, heading bool) []string {
+func pluginInlineRows(text string, spans []view.PluginSpan, rows []string, th config.Theme, heading bool) []string {
 	return pluginStyle{theme: th, heading: heading}.rows(text, spans, rows)
 }
 

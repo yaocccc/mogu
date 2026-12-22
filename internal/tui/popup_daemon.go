@@ -375,7 +375,7 @@ func (m *Model) renderDaemonMenu(p *popup, w, avail int) ([]string, popupGeom) {
 	b.width, b.height = w, height
 
 	count := fmt.Sprint(n)
-	title := "\x1b[1m" + paint("DAEMON", th.Text) + "\x1b[22m"
+	title := bold("DAEMON", th.Text)
 	body := []string{title + strings.Repeat(" ", max(1, st.inner-6-ansi.StringWidth(count))) + paint(count, th.Muted)}
 	for i := st.top; i < st.top+st.count; i++ {
 		name, detail := m.daemonCard(st, i)

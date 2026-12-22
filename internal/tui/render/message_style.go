@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
@@ -229,7 +228,7 @@ func messageBubble(body []string, title string, available int, theme config.Them
 // assistantMinimal fills the reserved heading and appends optional metrics.
 // Neither is part of the copy selection.
 func assistantMinimal(rows []string, spans []ContentSpan, title, stats string, width int, theme config.Theme) ([]string, []ContentSpan) {
-	rows[0] = lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Accent)).Bold(true).Render(fit("◈ "+oneLine(title), width))
+	rows[0] = Bold(fit("◈ "+oneLine(title), width), theme.Accent)
 	if stats != "" {
 		for _, row := range wrap(stats, max(1, width)) {
 			rows, spans = append(rows, paint(row, theme.Muted)), append(spans, ContentSpan{})
@@ -291,8 +290,8 @@ func themeRGB(color string) ([3]float64, bool) {
 	if len(color) != 7 || color[0] != '#' {
 		return [3]float64{}, false
 	}
-	r, g, b, _ := lipgloss.Color(color).RGBA()
-	return [3]float64{float64(r >> 8), float64(g >> 8), float64(b >> 8)}, true
+	c := colorRGBA(color)
+	return [3]float64{float64(c[0] >> 8), float64(c[1] >> 8), float64(c[2] >> 8)}, true
 }
 
 func luminance(c [3]float64) float64 {

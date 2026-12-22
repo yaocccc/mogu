@@ -16,7 +16,7 @@ func TestSidebarDesign(t *testing.T) {
 	m.addTab("/work").session = "active"
 	m.recent = []proto.SessionSummary{{LogicalID: "session1", Name: "past", Modified: time.Now().Add(-12 * time.Minute).UnixMilli()}}
 	ctx, l := sideLayout(m)
-	rows := render.SidebarRows(m.sessionRows(m.sideChoices(), l), m.opts.Theme, m.lay.sideW, m.height, ctx)
+	rows, _ := render.SidebarRowsWithButtons(m.sessionRows(m.sideChoices(), l), m.opts.Theme, m.lay.sideW, m.height, ctx)
 	if !(l.NewRow < l.HomeRow && l.HomeRow < l.OpenHeader && l.OpenHeader < l.OpenStart && l.OpenStart+render.SidebarSessionRows <= l.HistoryHeader && l.HistoryHeader < l.HistoryStart) {
 		t.Fatal(l)
 	}
@@ -55,7 +55,7 @@ func TestSidebarDraftTargets(t *testing.T) {
 	typeText(t, m, "unsent")
 	m.goHome()
 	ctx, l := sideLayout(m)
-	rows := render.SidebarRows(nil, m.opts.Theme, m.lay.sideW, m.height, ctx)
+	rows, _ := render.SidebarRowsWithButtons(nil, m.opts.Theme, m.lay.sideW, m.height, ctx)
 	if !strings.Contains(ansi.Strip(rows[l.NewRow]), "●") || ctx.OpenCount != 0 || !ctx.HomeSelected {
 		t.Fatal("Home should show the unsent draft only on New")
 	}

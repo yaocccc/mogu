@@ -596,7 +596,7 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 	}
 	b, show := d.currentControl()
 	for i := range d.height {
-		s := rowAt(d.preview, d.detailTop+i)
+		s := render.At(d.preview, d.detailTop+i)
 		if d.split() {
 			s = fit(m.pluginPanelRow(d, i, now), d.listWidth()) + divider + s
 		} else if !d.detail {
@@ -650,7 +650,7 @@ func (m *Model) pluginPanelRow(d *pluginPanel, i int, now time.Time) string {
 	if header.LiveSecond != 0 {
 		m.lay.pluginTimer = true
 	}
-	label := ansi.Cut(rowAt(header.Lines, 0), 2, width)
+	label := ansi.Cut(render.At(header.Lines, 0), 2, width)
 	if j == d.selected {
 		return render.ActiveSessionRow(ansi.Strip(label), width, th)
 	}

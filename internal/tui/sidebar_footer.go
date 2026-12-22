@@ -11,7 +11,7 @@ import (
 
 // The sidebar footer row: the daemon selector on the left and built-in
 // quota meters and settings on the right. Its cells come from
-// render.SidebarFooterGeometry so hit tests match the drawing.
+// render.SidebarFooterCellsFor so hit tests match the drawing.
 
 const (
 	footerDaemon   = "daemon"

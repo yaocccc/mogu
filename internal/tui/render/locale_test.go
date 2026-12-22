@@ -89,7 +89,7 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 		t.Fatalf("close label start en=%d zh=%d", en, zh)
 	}
 	require.That(t, ActiveSessionCloseStart(width, i18n.English) == ActiveSessionCloseStart(width), "omitted language must match English")
-	session := SessionRow{ID: "1", Name: "My title", Status: "waiting 2", Hovered: true}
+	session := SessionRow{Name: "My title", Status: "waiting 2", Hovered: true}
 	for _, tc := range []struct {
 		lang         i18n.Language
 		close, state string
@@ -108,9 +108,9 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 	require.That(t, strings.Contains(got, "+ 新会话"), got)
 	got = ansi.Strip(navRow(width, false, false, false, testTheme(), false))
 	require.That(t, strings.Contains(got, "+ New session"), got)
-	zh := ansi.Strip(Sidebar(nil, zhTheme(), 40, 30, SidebarContext{}))
+	zh := ansi.Strip(sidebarText(nil, zhTheme(), 40, 30, SidebarContext{}))
 	mustHave(t, zh, "选择…", "+ 新会话")
-	en := ansi.Strip(Sidebar(nil, testTheme(), 40, 30, SidebarContext{}))
+	en := ansi.Strip(sidebarText(nil, testTheme(), 40, 30, SidebarContext{}))
 	mustHave(t, en, "Select…", "+ New session")
 	require.Thatf(t, !han.MatchString(en), "English sidebar has Chinese copy:\n%s", en)
 }

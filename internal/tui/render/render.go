@@ -3,6 +3,7 @@ package render
 
 import (
 	"cmp"
+	"fmt"
 	"html"
 	"iter"
 	"slices"
@@ -228,13 +229,26 @@ func sequences(row string) iter.Seq2[string, int] {
 	}
 }
 
-// at returns the zero value when optional layout data is absent.
-func at[T any](values []T, i int) T {
+// At returns the zero value when optional layout data is absent.
+func At[T any](values []T, i int) T {
 	if i >= 0 && i < len(values) {
 		return values[i]
 	}
 	var zero T
 	return zero
+}
+
+func at[T any](values []T, i int) T { return At(values, i) }
+
+// ScrollThumb places a scrollbar thumb of at least one row; size is zero when
+// nothing overflows.
+func ScrollThumb(total, visible, offset int) (start, size int) {
+	if visible <= 0 || total <= visible {
+		return 0, 0
+	}
+	size = max(1, visible*visible/total)
+	start = min(max(0, offset), total-visible) * (visible - size) / (total - visible)
+	return start, size
 }
 
 // Variant selects between two already computed values (e.g. a marker or
@@ -246,11 +260,31 @@ func Variant[T any](active bool, on, off T) T {
 	return off
 }
 
+func colorRGBA(c string) [3]uint32 {
+	r, g, b, _ := lipgloss.Color(c).RGBA()
+	return [3]uint32{r, g, b}
+}
+
+func blendHex(a, b string, wa, wb uint32) string {
+	ca, cb := colorRGBA(a), colorRGBA(b)
+	total := wa + wb
+	mix := func(x, y uint32) uint32 { return (wa*x + wb*y) / total >> 8 }
+	return fmt.Sprintf("#%02x%02x%02x", mix(ca[0], cb[0]), mix(ca[1], cb[1]), mix(ca[2], cb[2]))
+}
+
 func foreground(color string) ansi.Style {
 	if fg := lipgloss.Color(color); fg != (lipgloss.NoColor{}) {
 		return ansi.Style{}.ForegroundColor(fg)
 	}
 	return nil
+}
+
+// Paint applies a foreground color using the fast ANSI path for single-line text.
+func Paint(s, color string) string {
+	if color == "" || s == "" {
+		return s
+	}
+	return paint(s, color)
 }
 
 func paint(s, color string) string {
@@ -263,13 +297,36 @@ func paint(s, color string) string {
 	}
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(s)
 }
-func oneLine(s string) string {
+
+// Bold renders bold text with an optional foreground color.
+func Bold(s, color string) string {
+	if s == "" {
+		return ""
+	}
+	if !strings.ContainsAny(s, "\t\n") {
+		st := ansi.Style{}.Bold()
+		if fg := lipgloss.Color(color); fg != (lipgloss.NoColor{}) {
+			st = st.ForegroundColor(fg)
+		}
+		return st.Styled(s)
+	}
+	st := lipgloss.NewStyle().Bold(true)
+	if color != "" {
+		st = st.Foreground(lipgloss.Color(color))
+	}
+	return st.Render(s)
+}
+
+// OneLine strips unsafe escapes and collapses whitespace into single spaces.
+func OneLine(s string) string {
 	s = Clean(s)
 	if !strings.ContainsFunc(s, unicode.IsSpace) {
 		return s
 	}
 	return strings.Join(strings.Fields(s), " ")
 }
+
+func oneLine(s string) string        { return OneLine(s) }
 func fit(s string, width int) string { return Truncate(s, width, "…") }
 
 // Truncate clips a sanitized row without splitting grapheme clusters, including
@@ -456,27 +513,6 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 		}
 	}
 	return append(out, detail...)
-}
-
-func systemSynopsis(text string, theme config.Theme) string {
-	text = Clean(text)
-	for _, prefix := range []string{"Context compacted — earlier messages retained", "Branch summary"} {
-		if strings.HasPrefix(text, prefix) {
-			// The prefixes are session data; only the label is UI copy.
-			label := Variant(strings.HasPrefix(prefix, "Context"), tr(theme, "Context compacted", "上下文已压缩"), tr(theme, "Branch summary", "分支摘要"))
-			rest := strings.TrimSpace(strings.TrimPrefix(text, prefix))
-			// Skip Markdown-only headings rather than spend the row on 'Summary'.
-			for line := range strings.SplitSeq(rest, "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "#") || line == "" {
-					continue
-				}
-				return label + " · " + oneLine(line)
-			}
-			return label
-		}
-	}
-	return oneLine(text)
 }
 
 func userBubbleWidth(width int) int {

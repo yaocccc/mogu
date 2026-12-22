@@ -1,12 +1,10 @@
 package render
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
@@ -40,7 +38,6 @@ type Dashboard struct {
 	Disconnected    bool // no daemon connection: history cannot load now
 	Git             *view.GitStatus
 	GitReady        bool
-	GitCached       bool
 	Shortcuts       []DashboardShortcut
 	PluginMeters    []view.PluginMeterCard
 	MeterTime       time.Time // daemon minute for quota countdowns
@@ -67,7 +64,7 @@ type DashboardMeter struct {
 
 func (d DashboardDoc) LineCount() int { return len(d.Rows) }
 
-func (d DashboardDoc) Line(i int) string {
+func (d DashboardDoc) line(i int) string {
 	return at(d.Rows, i)
 }
 
@@ -98,8 +95,8 @@ func WireActivityWindow(w *view.ActivityWindow) (ActivityWindow, bool) {
 // Today is the daemon's calendar date of the window's last day.
 func (w ActivityWindow) Today() time.Time { return w.Start.AddDate(0, 0, w.TodayIndex) }
 
-// Loading reports whether the heatmap shows its pulsing skeleton.
-func (d DashboardDoc) Loading() bool { return d.activity != nil && d.activity.loading }
+// loading reports whether the heatmap shows its pulsing skeleton.
+func (d DashboardDoc) loading() bool { return d.activity != nil && d.activity.loading }
 
 type widgetBody struct {
 	rows     []string
@@ -324,9 +321,9 @@ func (widget dashboardWidget) header(w int, t config.Theme) []string {
 	if widget.id == "activity" {
 		widget.scope = countLabel(heatmapWeeks(w), "week", "周", t)
 	}
-	title := widgetLines(widget.title, w, t.Text)
-	for i := range title {
-		title[i] = "\x1b[1m" + title[i] + "\x1b[22m"
+	title := lines(ansi.Wrap(oneLine(widget.title), w, ""))
+	for i, line := range title {
+		title[i] = Bold(fit(line, w), t.Text)
 	}
 	if widget.scope != "" {
 		meta := paint(widget.scope, t.Muted)
@@ -388,7 +385,6 @@ const (
 	tokenInput uint8 = 1 << iota
 	tokenOutput
 	tokenCacheRead
-	tokenCacheWrite
 )
 
 // Columns show the newest weeks that fit, oldest on the left.
@@ -450,15 +446,9 @@ const activityGlyph = "■"
 const activityShades = 5
 
 func activityPalette(theme config.Theme) [activityShades]string {
-	br, bg, bb, _ := lipgloss.Color(theme.Background).RGBA()
-	ar, ag, ab, _ := lipgloss.Color(theme.Accent).RGBA()
 	var tiles [activityShades]string
 	for i, weight := range [...]uint32{16, 37, 58, 79, 100} {
-		mix := func(base, accent uint32) uint32 {
-			return ((100-weight)*base + weight*accent) / 100 >> 8
-		}
-		color := fmt.Sprintf("#%02x%02x%02x", mix(br, ar), mix(bg, ag), mix(bb, ab))
-		tiles[i] = paint(activityGlyph, color)
+		tiles[i] = paint(activityGlyph, blendHex(theme.Background, theme.Accent, 100-weight, weight))
 	}
 	return tiles
 }

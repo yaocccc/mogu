@@ -118,9 +118,9 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	// The frame's top border replaces rows[0], so the tabs are its first row.
 	rows := []string{"", body(m.filterRow(tabs, p.settings.group, -1)), rule}
 	for i := range height {
-		row := rowAt(right, i)
+		row := render.At(right, i)
 		if catalog != nil {
-			row = fit(rowAt(middle, i), listW) + paint(" │ ", t.Border) + row
+			row = fit(render.At(middle, i), listW) + paint(" │ ", t.Border) + row
 		}
 		rows = append(rows, body(row))
 	}
@@ -213,7 +213,7 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 	if preview != nil {
 		rows = append(rows, make([]string, height-len(rows))...)
 		for i, row := range rows {
-			rows[i] = fit(row, listW) + paint(" │ ", t.Border) + rowAt(preview, i)
+			rows[i] = fit(row, listW) + paint(" │ ", t.Border) + render.At(preview, i)
 		}
 	}
 	return rows

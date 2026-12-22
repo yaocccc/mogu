@@ -119,16 +119,16 @@ func (doc *Document) HasToolAnimation() bool {
 // AnimateToolRow paints one viewport line without changing the cached document.
 func (doc *Document) AnimateToolRow(row int, line string, theme config.Theme, frame int) string {
 	if slices.Contains(doc.ActivityRows, row) {
-		return AnimateToolActivity(line, theme, frame)
+		return animateToolActivity(line, theme, frame)
 	}
 	return line
 }
 
 var activityCallLabel = regexp.MustCompile(`[›⌄○] [0-9]+ calls`)
 
-// AnimateToolActivity overlays a highlight on the original foreground colors.
+// animateToolActivity overlays a highlight on the original foreground colors.
 // It never dims semantic colors or changes the cached, selectable document.
-func AnimateToolActivity(row string, theme config.Theme, frame int) string {
+func animateToolActivity(row string, theme config.Theme, frame int) string {
 	plain := ansi.Strip(row)
 	location := activityCallLabel.FindStringIndex(plain)
 	if location == nil {
@@ -150,11 +150,10 @@ func animateForeground(row string, theme config.Theme, frame, start, end int) st
 	if palette[0] == palette[1] {
 		return row
 	}
-	baseColor, _ := strconv.ParseUint(strings.TrimPrefix(theme.Text, "#"), 16, 24)
-	if len(theme.Text) != 7 {
-		baseColor = 0xc8c8cc
+	defaultRGB := [3]int{0xc8, 0xc8, 0xcc}
+	if c, ok := themeRGB(theme.Text); ok {
+		defaultRGB = [3]int{int(c[0]), int(c[1]), int(c[2])}
 	}
-	defaultRGB := [3]int{int(baseColor >> 16), int(baseColor >> 8 & 255), int(baseColor & 255)}
 	rgb, restore := defaultRGB, "\x1b[39m"
 	var out strings.Builder
 	column := 0

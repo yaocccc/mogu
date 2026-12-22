@@ -21,6 +21,7 @@ type childLog struct {
 	theme config.Theme
 	width int
 	folds map[string]bool
+	now   time.Time
 }
 
 // Indent only whole containers. Keep partial streaming output verbatim, and
@@ -191,7 +192,7 @@ func (l *childLog) entry(item view.Item, key logEntryKey) {
 			row.Hint = []view.PluginSpan{{Text: l.toolHint(item, key), Tone: "muted"}}
 		}
 		row.Spans = []view.PluginSpan{{Text: name + state, Tone: "accent"}}
-		l.appendPage(render.DisplayFoldHeader(row, th, l.width, l.folds, id))
+		l.appendPage(render.DisplayFoldHeaderAt(row, th, l.width, l.folds, id, l.now))
 		if id == "" || !l.folds[id] {
 			return
 		}
@@ -248,14 +249,6 @@ func (l *childLog) toolHint(item view.Item, key logEntryKey) string {
 	return logPreview(key.args)
 }
 
-func logSpans(spans []view.PluginSpan) string {
-	var b strings.Builder
-	for _, s := range spans {
-		b.WriteString(s.Text)
-	}
-	return b.String()
-}
-
 // Flatten the declared header, brief or report for the log. Never
 // follow another row's action or infer the contract from the parent payload.
 func (l *childLog) blocks(path string, blocks []view.DisplayBlock) {
@@ -269,19 +262,19 @@ func (l *childLog) blocks(path string, blocks []view.DisplayBlock) {
 			for j, row := range b.Rows {
 				key := fmt.Sprintf("%s/%d", id, j)
 				if row.Collapsed {
-					l.appendPage(render.DisplayFoldHeader(row, l.theme, l.width, l.folds, render.Variant(len(row.Blocks) != 0, key, "")))
+					l.appendPage(render.DisplayFoldHeaderAt(row, l.theme, l.width, l.folds, render.Variant(len(row.Blocks) != 0, key, ""), l.now))
 					if !l.folds[key] {
 						continue
 					}
 				} else {
-					l.add(logSpans(row.Spans), l.theme.Accent)
-					l.add(logSpans(row.Hint), l.theme.Muted)
-					l.add(logSpans(row.Meta), l.theme.Text)
+					l.add(render.SpanText(row.Spans), l.theme.Accent)
+					l.add(render.SpanText(row.Hint), l.theme.Muted)
+					l.add(render.SpanText(row.Meta), l.theme.Text)
 				}
 				l.blocks(key, row.Blocks)
 			}
 		case "line", "text", "field", "heading", "code", "output", "markdown":
-			l.value(b.Label, cmp.Or(logSpans(b.Spans), b.Text), l.theme.Text)
+			l.value(b.Label, cmp.Or(render.SpanText(b.Spans), b.Text), l.theme.Text)
 		}
 		if b.Omitted > 0 {
 			l.add(fmt.Sprintf(l.theme.Language.Text("… %d more", "… 还有 %d 项"), b.Omitted), l.theme.Muted)
@@ -295,7 +288,7 @@ func (m *Model) childLogRows(w *childPage, width int) render.DocumentRows {
 	if !w.dirty && w.docWidth == width && w.docTheme == th && (w.logSecond == 0 || w.logSecond == second) {
 		return w.rows
 	}
-	l := childLog{theme: th, width: width, folds: m.inspector.folds}
+	l := childLog{theme: th, width: width, folds: m.inspector.folds, now: time.Unix(second, 0)}
 	l.blocks("header", w.open.Header)
 	if w.fallback != "" {
 		l.add(m.childReasonText(w.fallback), th.Warning)

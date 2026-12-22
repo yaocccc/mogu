@@ -22,7 +22,7 @@ func TestDisplayReadOnlyChecklist(t *testing.T) {
 	item := displayFixture()
 	item.Display.Blocks = []view.DisplayBlock{{Kind: "list", Rows: rows}}
 	want := paint("✓", "#6fcf94") + " \x1b[9m" + paint("done", th.Dim) + "\x1b[29m"
-	page := DisplayBlocks(item.Display.Blocks, th, 25, nil, "read")
+	page := displayBlocks(item.Display.Blocks, th, 25, nil, "read")
 	require.That(t, len(page.Lines) == 3 && page.Lines[0] == want && len(page.Buttons)+len(page.Targets) == 0, page)
 	require.That(t, page.Lines[2] == paint("☐", th.Dim)+" "+paint("todo", th.Text), page.Lines[2])
 	var doc Document
@@ -204,7 +204,7 @@ func TestDisplayChecklistBoundaries(t *testing.T) {
 	} {
 		second := first
 		change(&second)
-		page := DisplayBlocks([]view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{first, second}}}, th, 24, nil, "")
+		page := displayBlocks([]view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{first, second}}}, th, 24, nil, "")
 		require.That(t, ansi.Strip(page.Lines[0]) == "✓ plain" && !strings.Contains(page.Lines[0], "\x1b[9m"), second, page)
 	}
 }
@@ -428,7 +428,7 @@ func TestToolDisplayHostStatusAndPendingRaw(t *testing.T) {
 		{true, false, false, "Running"}, {false, true, true, "Failed"}, {false, false, false, "No result (interrupted)"}, {false, false, true, "Done"},
 	} {
 		item.Running, item.Error, item.HasResult = tc.running, tc.failed, tc.result
-		page := RawTool(item, testTheme(), 80)
+		page := rawTool(item, testTheme(), 80)
 		text := ansi.Strip(strings.Join(page, "\n"))
 		require.That(t, strings.Contains(text, tc.want), text)
 	}
@@ -451,7 +451,7 @@ func TestToolDisplaySafeDetailAndRaw(t *testing.T) {
 	rows := DisplayIntro(item.Display.Detail, testTheme(), 80, nil).Lines
 	plain := ansi.Strip(strings.Join(rows, "\n"))
 	require.That(t, strings.Contains(plain, "AB") && strings.Contains(plain, "hi end") && !strings.ContainsAny(plain, "\u202e\x07") && !strings.Contains(plain, "secret") && !strings.Contains(plain, "ORIGINAL"), plain)
-	plain = ansi.Strip(strings.Join(RawTool(item, testTheme(), 80), "\n"))
+	plain = ansi.Strip(strings.Join(rawTool(item, testTheme(), 80), "\n"))
 	for _, s := range []string{"ARG", "NATIVE", "ORIGINAL"} {
 		require.That(t, strings.Contains(plain, s), plain)
 	}

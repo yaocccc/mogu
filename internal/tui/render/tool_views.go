@@ -23,7 +23,7 @@ func toolLayout(item view.Item, theme config.Theme, opts Options, width int) ([]
 // bypasses transcript snippets, tail limits and single-line code truncation.
 func ToolResultRows(item view.Item, theme config.Theme, width int) []string {
 	if item.Display != nil && !item.Display.GenericDetail && IsTool(item.Role) {
-		return RawTool(item, theme, width)
+		return rawTool(item, theme, width)
 	}
 	return nativeToolRows(item, theme, width)
 }

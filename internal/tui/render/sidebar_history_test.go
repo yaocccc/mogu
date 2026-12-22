@@ -19,10 +19,10 @@ func TestSidebarHistoryHoverPaint(t *testing.T) {
 	}{{32, []string{"hovered", "plain"}}, {32, []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"}}, {12, []string{"hovered long title", "plain"}}, {4, []string{"x", "y"}}} {
 		for hover := -1; hover < 2; hover++ {
 			ctx := SidebarContext{History: tc.history}
-			idle := strings.Split(Sidebar(nil, theme, tc.width, 20, ctx), "\n")
+			idle := strings.Split(sidebarText(nil, theme, tc.width, 20, ctx), "\n")
 			ctx.HistoryHovered = hover + 1
 			layout := SidebarGeometry(20, ctx)
-			rows := strings.Split(Sidebar(nil, theme, tc.width, 20, ctx), "\n")
+			rows := strings.Split(sidebarText(nil, theme, tc.width, 20, ctx), "\n")
 			start, inner := SidebarContentBounds(tc.width, false)
 			for i := 0; i < layout.HistoryCount; i++ {
 				row := rows[layout.HistoryStart+i]
@@ -65,7 +65,7 @@ func TestSidebarHistoryAgePadding(t *testing.T) {
 			ctx := SidebarContext{OnLeft: left, History: make([]string, count), HistoryMeta: []SidebarHistoryMeta{{Age: "12m"}}}
 			ctx.History[0] = strings.Repeat("标题", 20)
 			l := SidebarGeometry(30, ctx)
-			row := ansi.Strip(SidebarRows(nil, testTheme(), 30, 30, ctx)[l.HistoryStart])
+			row := ansi.Strip(sidebarRows(nil, testTheme(), 30, 30, ctx)[l.HistoryStart])
 			start, inner := SidebarContentBounds(30, left)
 			end := start + inner
 			require.That(t, ansi.Cut(row, end-4, end) == "12m " && ansi.StringWidth(row) == 30, row)
@@ -83,7 +83,7 @@ func TestSidebarRecentWindow(t *testing.T) {
 			ctx := SidebarContext{ProjectCwd: "/project", History: make([]string, n), HistoryOffset: 100}
 			ctx.History[n-1] = "last"
 			l := SidebarGeometry(height, ctx)
-			rows := SidebarRows(nil, zhTheme(), 30, height, ctx)
+			rows := sidebarRows(nil, zhTheme(), 30, height, ctx)
 			require.That(t, l.HistoryCount == min(n, height-15) && l.HistoryOffset == n-l.HistoryCount, l)
 			require.That(t, strings.Contains(rows[l.HistoryStart+l.HistoryCount-1], "last"), l)
 			require.That(t, strings.Contains(strings.Join(rows, ""), "┃") == (n > l.HistoryCount), l)
@@ -103,7 +103,7 @@ func TestSidebarEmptyActiveYieldsToRecents(t *testing.T) {
 	for _, tc := range []struct{ height, emptyRows int }{{36, 3}, {15, 3}, {14, 3}, {13, 1}, {12, 1}, {11, 0}, {10, 0}} {
 		ctx := SidebarContext{ProjectCwd: "/project", History: []string{"one", "two", "three", "four", "five"}}
 		l := SidebarGeometry(tc.height, ctx)
-		rows := SidebarRows(nil, zhTheme(), 30, tc.height, ctx)
+		rows := sidebarRows(nil, zhTheme(), 30, tc.height, ctx)
 		require.That(t, l.HistoryCount == 5 && l.UsageRow == tc.height-1 && l.emptyRows == tc.emptyRows, tc, l)
 		if tc.emptyRows > 0 {
 			require.That(t, strings.Contains(rows[l.OpenStart+tc.emptyRows/2], "暂无活跃会话"), tc, l)
@@ -122,7 +122,7 @@ func TestSidebarScrollUsesDividerColor(t *testing.T) {
 		for _, left := range []bool{true, false} {
 			ctx := SidebarContext{OnLeft: left, History: make([]string, 40), OpenCount: 15}
 			l := SidebarGeometry(height, ctx)
-			rows := SidebarRows(make([]SessionRow, ctx.OpenCount), theme, 32, height, ctx)
+			rows := sidebarRows(make([]SessionRow, ctx.OpenCount), theme, 32, height, ctx)
 			for _, y := range []int{l.OpenStart, l.OpenStart + 1, l.HistoryStart} {
 				want := strings.Replace(divider[y], "│", "┃", 1)
 				require.Thatf(t, strings.Contains(rows[y], want), "%s row %d: expected %q in %q", name, y, want, rows[y])
@@ -142,7 +142,7 @@ func TestSidebarHistoryViewport(t *testing.T) {
 		if layout.HistoryOffset != 2 || layout.HistoryCount != 4 { // the footer takes the last row
 			t.Fatal("offset not clamped")
 		}
-		raw := Sidebar(nil, theme, width, 8, ctx)
+		raw := sidebarText(nil, theme, width, 8, ctx)
 		rows := strings.Split(ansi.Strip(raw), "\n")
 		for _, row := range rows {
 			require.Thatf(t, ansi.StringWidth(row) == width, "width %d: %q", width, row)
@@ -166,7 +166,7 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 	for _, height := range []int{1, 12, 17, 20, 24, 36, 38} {
 		ctx := SidebarContext{History: []string{"recent", "second", "third", "fourth", "fifth", "sixth"}}
 		layout := SidebarGeometry(height, ctx)
-		rows := strings.Split(ansi.Strip(Sidebar(nil, theme, 32, height, ctx)), "\n")
+		rows := strings.Split(ansi.Strip(sidebarText(nil, theme, 32, height, ctx)), "\n")
 		require.Thatf(t, len(rows) == height, "height %d: %d rows", height, len(rows))
 		for _, row := range rows {
 			require.Thatf(t, ansi.StringWidth(row) == 32, "bad width: %q", row)

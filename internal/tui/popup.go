@@ -563,7 +563,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	}
 	rows := m.boxFrame(body, pw, min(len(body)+2, maxH), false)
 	if p.tag == "resume" && len(vis) > optRows {
-		start, size := transcriptThumb(len(vis), optRows, p.top)
+		start, size := render.ScrollThumb(len(vis), optRows, p.top)
 		for i := 0; i < optRows; i++ {
 			mark := render.Variant(i >= start && i < start+size, "┃", "│")
 			overlay(rows, []string{render.ScrollbarMark(mark)}, pw-2, g.optionY+i, pw)

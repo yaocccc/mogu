@@ -222,7 +222,7 @@ func (m *Model) overlaySummary(rows []string, w int) {
 		box[0] = paint("╭"+strings.Repeat("─", width-2-n), dim) + paint(label, m.opts.Theme.Accent) + paint("╮", dim)
 	}
 	for i := range d.height {
-		box[i+1] = edge + pad + fit(rowAt(d.blocks, d.top+i), d.width) + pad + edge
+		box[i+1] = edge + pad + fit(render.At(d.blocks, d.top+i), d.width) + pad + edge
 	}
 	overlay(rows, box, g.x, g.y, w)
 }

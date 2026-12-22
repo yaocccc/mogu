@@ -120,9 +120,9 @@ func (l *displayLayout) tabs(tabs []view.DisplayTab, depth int, id string) {
 	l.blocks(tabs[active].Blocks, depth, id+"/"+displayKey(active, tabs[active].Key))
 }
 
-// DisplayTable wraps within columns. When even short labels would become
+// displayTable wraps within columns. When even short labels would become
 // vertical text, stack each record under its column labels instead.
-func DisplayTable(table [][]string, width int, th config.Theme) []string {
+func displayTable(table [][]string, width int, th config.Theme) []string {
 	cols := 0
 	for _, row := range table {
 		cols = max(cols, len(row))

@@ -382,7 +382,7 @@ func TestSidebarDaemonNameKeyboard(t *testing.T) {
 		y, _, _, _ := footerCells(t, m)
 		start, inner := m.sideContent()
 		ctx, _ := m.sidebarContext(m.height)
-		cells := render.SidebarFooterGeometry(inner, ctx.Usage, ctx.DaemonName)
+		cells := render.SidebarFooterCellsFor(inner, ctx)
 		row := ansi.Strip(lastRow(m))
 		if got := ansi.Cut(lastRow(m), start+cells.Daemon.Start, start+cells.Daemon.End); ansi.Strip(got) != "● 构建机 ›" {
 			t.Fatalf("footer %q selector %q", row, ansi.Strip(got))
