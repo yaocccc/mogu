@@ -114,9 +114,45 @@ func TestDraftWorktreeRouting(t *testing.T) {
 	var n proto.SessionNewParams
 	f := req(t, d)
 	require.NoError(t, json.Unmarshal(f.Params, &n))
-	require.That(t, f.Method == proto.MethodSessionNew && n.Cwd == "/trees/one" && n.RouteID == "m1" && n.CreationID != "", f, n)
+	require.That(t, f.Method == proto.MethodSessionNew && n.Cwd == "/trees/one" && n.ProjectCwd == "/project" && n.RouteID == "m1" && n.CreationID != "", f, n)
 	p := firstSubscribedSubmit(t, d)
 	require.That(t, p.Text == "hello" && p.RouteID == n.RouteID && p.OperationID != "" && m.opts.Cwd == "/project")
+}
+
+func TestDraftWorktreePlainProject(t *testing.T) {
+	m, d := treeFixture(t)
+	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeConflict}))
+	m.cur.setDraft("plain")
+	drain(t, m, m.send(false))
+	n := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
+	require.That(t, n.Cwd == "/project" && n.ProjectCwd == "" && n.CreationID != "" && m.cur.creationID == n.CreationID, n)
+	noQueuedRequest(t, d)
+}
+
+func TestDraftWorktreeRejected(t *testing.T) {
+	for _, code := range []string{proto.CodeNotFound, proto.CodeBadRequest, proto.CodeConflict} {
+		t.Run(code, func(t *testing.T) {
+			m, d := treeFixture(t)
+			pickTree(t, m, d)
+			m.trees.started = true // unchanged preflight must not restart Recents
+			d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: code}))
+			a := m.cur
+			a.setDraft("keep this")
+			drain(t, m, m.send(false))
+			list := nextParams[proto.WorktreesListParams](t, d, proto.MethodWorktreesList)
+			n := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
+			noQueuedRequest(t, d)
+			// A creation ID conflict isn't a rejection of the checkout. Its
+			// original receipt must stay addressable, just as for a plain draft.
+			if code == proto.CodeConflict {
+				require.That(t, a.creationID == n.CreationID, a.creationID)
+			} else {
+				require.That(t, a.draftOnly(), a.creationID)
+			}
+			require.That(t, !a.sending && a.editor.Value() == "keep this" && a.cwd == "/trees/one" && a.projectCwd == "/project", a.creationID)
+			require.That(t, list.Cwd == "/project" && n.ProjectCwd == list.Cwd && n.Cwd == a.cwd && n.CreationID != "", list, n)
+		})
+	}
 }
 
 func TestDraftWorktreeHomeSlash(t *testing.T) {

@@ -172,6 +172,60 @@ func TestWorktreeHistoryStablePages(t *testing.T) {
 	wantPages(t, d, head)
 }
 
+func TestWorktreeHistoryFirstSend(t *testing.T) {
+	m, d := treeFixture(t)
+	pickTree(t, m, d)
+	m.trees.started = true
+	m.cur.setDraft("keep")
+	historyTrees(d, proto.Worktree{Cwd: "/project"})
+	drain(t, m, m.send(false))
+	list := nextParams[proto.WorktreesListParams](t, d, proto.MethodWorktreesList)
+	require.That(t, list.Cwd == "/project" && m.cur.editor.Value() == "keep" && m.cur.cwd == "/trees/one")
+	q := proto.SessionsListParams{Cwd: "/project"}
+	wantPages(t, d, q)
+	drain(t, m, m.openResume(false))
+	wantPages(t, d, q)
+}
+
+func TestWorktreeHistoryForeignCheck(t *testing.T) {
+	for _, scope := range []string{"project", "daemon"} {
+		t.Run(scope, func(t *testing.T) {
+			m, d := treeFixture(t)
+			pickTree(t, m, d)
+			m.cur.setDraft("keep")
+			late := m.send(false)
+			if scope == "project" {
+				m.opts.Cwd = "/other"
+			} else {
+				m.generation++
+			}
+			historyTrees(d, proto.Worktree{Cwd: "/project"})
+			drain(t, m, late)
+			list := nextParams[proto.WorktreesListParams](t, d, proto.MethodWorktreesList)
+			require.That(t, list.Cwd == "/project" && m.trees.contains("/trees/one"))
+			noQueuedRequest(t, d)
+		})
+	}
+}
+
+func TestWorktreeHistoryLateCheck(t *testing.T) {
+	m, d := treeFixture(t)
+	pickTree(t, m, d)
+	m.cur.setDraft("keep")
+	late := m.send(false)
+	historyTrees(d, proto.Worktree{Cwd: "/project"}, proto.Worktree{Cwd: "/new"})
+	drain(t, m, m.discoverTrees())
+	historyTrees(d, proto.Worktree{Cwd: "/project"})
+	drain(t, m, late)
+	for range 2 {
+		list := nextParams[proto.WorktreesListParams](t, d, proto.MethodWorktreesList)
+		require.That(t, list.Cwd == "/project")
+	}
+	noQueuedRequest(t, d)
+	drain(t, m, m.openResume(false))
+	wantPages(t, d, proto.SessionsListParams{Cwd: "/project", AdditionalCwds: []string{"/new"}})
+}
+
 func TestWorktreeHistorySwitch(t *testing.T) {
 	m, d := treeFixture(t)
 	gitProject(d)

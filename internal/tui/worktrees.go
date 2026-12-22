@@ -75,7 +75,10 @@ func (m *Model) listDraftTrees(t *tab, checking bool) tea.Cmd {
 		f.route, f.thinking = route.RouteID, level
 	}
 	m.tree = f
-	return m.call(request{method: proto.MethodWorktreesList, tree: f, tab: t.id, cwd: f.project}, proto.WorktreesListParams{Cwd: f.project})
+	if f.project == m.opts.Cwd {
+		m.trees.version++
+	}
+	return m.call(request{method: proto.MethodWorktreesList, version: m.trees.version, tree: f, tab: t.id, cwd: f.project}, proto.WorktreesListParams{Cwd: f.project})
 }
 
 func (f *draftTree) current(m *Model) bool {
@@ -133,6 +136,10 @@ func (m *Model) treeReply(r request, msg client.Message) tea.Cmd {
 	if msg.Error != nil || err != nil {
 		return m.warn(m.tr("Cannot list worktrees · draft kept", "无法列出工作树 · 草稿已保留"))
 	}
+	var history tea.Cmd
+	if f.project == m.opts.Cwd && r.version == m.trees.version && v.Worktrees != nil {
+		history = m.setTreeList(v)
+	}
 	if f.checking {
 		// Never fall back to the project, or trust a directory just because it
 		// still exists. The first entry is the (possibly canonicalized) root.
@@ -140,14 +147,14 @@ func (m *Model) treeReply(r request, msg client.Message) tea.Cmd {
 			if i > 0 && tree.Cwd == f.cwd {
 				route, level := m.selectedRoute(t)
 				if route.RouteID != f.route || level != f.thinking {
-					return m.warn(m.tr("Model changed · draft kept", "模型已变化 · 草稿已保留"))
+					return tea.Batch(m.warn(m.tr("Model changed · draft kept", "模型已变化 · 草稿已保留")), history)
 				}
-				return m.sendInput(t, t.editor.Value(), false, true)
+				return tea.Batch(m.sendInput(t, t.editor.Value(), false, true), history)
 			}
 		}
-		return m.warn(m.tr("Worktree missing · choose again with /worktree · draft kept", "工作树不存在 · 请用 /worktree 重新选择 · 草稿已保留"))
+		return tea.Batch(m.warn(m.tr("Worktree missing · choose again with /worktree · draft kept", "工作树不存在 · 请用 /worktree 重新选择 · 草稿已保留")), history)
 	}
-	return tea.Batch(m.pickDraftTree(f, v), m.setTreeList(v))
+	return tea.Batch(m.pickDraftTree(f, v), history)
 }
 
 func (m *Model) useDraftTree(t *tab, cwd string) tea.Cmd {

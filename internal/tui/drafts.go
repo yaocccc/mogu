@@ -74,7 +74,7 @@ func (m *Model) create(t *tab, draft string) tea.Cmd {
 	t.creating, t.explicit = true, true
 	r, level := m.selectedRoute(t)
 	t.creationID, t.creationState = operationID(), "" // a previous receipt says nothing about this ID
-	return m.call(request{method: proto.MethodSessionNew, tab: t.id, op: t.creationID, model: r.RouteID, cwd: t.cwd, draft: draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, Thinking: level, RouteID: r.RouteID, CreationID: t.creationID})
+	return m.call(request{method: proto.MethodSessionNew, tab: t.id, op: t.creationID, model: r.RouteID, cwd: t.cwd, draft: draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, ProjectCwd: t.projectCwd, Thinking: level, RouteID: r.RouteID, CreationID: t.creationID})
 }
 
 // created binds the new handle and sends the waiting prompt.
