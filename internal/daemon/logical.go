@@ -495,6 +495,10 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	for {
 		s.mu.Lock()
 		h := s.logicalHandleLocked(row.ID, file)
+		var hAvailability string
+		if h != nil {
+			hAvailability = h.availability
+		}
 		s.mu.Unlock()
 		if h == nil {
 			break
@@ -508,7 +512,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		// A cold reader owns no native resources. Reopen from current evidence
 		// when a read failed or ownership changed; never recycle an old
 		// snapshot as if it described the new membership.
-		if h.file != file || h.availability != availability || h.coldMember != m {
+		if h.file != file || hAvailability != availability || h.coldMember != m {
 			s.mu.Lock()
 			isLive := running(h.listed.Phase)
 			s.mu.Unlock()

@@ -50,12 +50,12 @@ func (h *handle) attachCreation(v catalog.Logical) {
 	c := h.creation
 	h.s.mu.Lock()
 	h.logicalID = v.ID
+	h.source, h.availability = c.instance, "available"
 	if h.s.handles[h.id] == h {
 		h.s.byLogical[v.ID] = h
 	}
 	h.creation = nil
 	h.s.mu.Unlock()
-	h.source, h.availability = c.instance, "available"
 	h.s.changed()
 }
 

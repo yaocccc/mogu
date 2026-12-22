@@ -297,9 +297,13 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 	if h == nil {
 		h = s.byLogical[row.ID]
 	}
+	var logicalID string
+	if h != nil {
+		logicalID = h.logicalID
+	}
 	s.mu.Unlock()
 	if h != nil {
-		if h.logicalID != row.ID || h.coldMember.Key != member.Key {
+		if logicalID != row.ID || h.coldMember.Key != member.Key {
 			s.disk.Unlock()
 			p.reply(id, nil, problem(proto.CodeBadRequest, "session file was replaced on disk; reopen it"))
 			return

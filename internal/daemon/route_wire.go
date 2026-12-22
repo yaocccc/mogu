@@ -243,18 +243,22 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	h.file = s.primaryFilePath(h.coldMember)
 	h.refreshSelectedFile()
 	h.phase = proto.PhaseLive
+	ch := make(chan proto.SessionInfo, 1)
+	h.onStart = func() {
+		h.watchRoute(w)
+		h.publish()
+		ch <- h.snapshot.Meta.SessionInfo
+	}
 	if err := s.startHandle(h); err != nil {
 		h.releaseRoute(w)
 		return proto.SessionOpened{}, err
-	}
-	ch := make(chan proto.SessionInfo, 1)
-	if !h.post(func() { h.watchRoute(w); h.publish(); ch <- h.snapshot.Meta.SessionInfo }) {
-		return proto.SessionOpened{}, logicalUnavailable("writer_closed")
 	}
 	select {
 	case info := <-ch:
 		s.changed()
 		return proto.SessionOpened{Session: info}, nil
+	case <-h.done:
+		return proto.SessionOpened{}, logicalUnavailable("writer_closed")
 	case <-s.ctx.Done():
 		return proto.SessionOpened{}, s.ctx.Err()
 	}
