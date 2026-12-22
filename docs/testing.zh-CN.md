@@ -2,7 +2,7 @@
 
 [English](testing.md) · [文档导航](../README.zh-CN.md#文档) · [贡献指南](../CONTRIBUTING.zh-CN.md) · [架构设计](architecture.zh-CN.md) · [Web 开发](../web/README.md#开发与验证)
 
-本文是 Mogu 沙箱测试、分层验证、Make 入口、CPU 预算、CI 复现、Web/E2E、PTY/多后端集成检查与基准测试的实用参考。除另有说明外，均在仓库根目录执行。
+本文是 Mogu 沙箱测试、按改动精准验证、Make 入口、CPU 预算、CI 复现、Web/E2E、PTY/多后端集成检查与基准测试的实用参考。除另有说明外，均在仓库根目录执行。
 
 ## 沙箱隔离
 
@@ -19,39 +19,40 @@
 | [`tests/fake_daemon_blank.py`](../tests/fake_daemon_blank.py) | 最小空白 Pi RPC 夹具（收到提示前只写会话头与设置；拒绝未知模型） |
 | [`internal/daemon/driver/drivertest/fake.go`](../internal/daemon/driver/drivertest/fake.go) | 进程内假后端驱动，用于单测与执行层测试（可控 ID、能力声明、空闲核验错误注入） |
 
-## 分层验证
+## 验证策略
 
-按改动风险选择验证层级。小范围通过绝不能替代更高层级的验证。保留首次失败证据，断言可观察结果与投递副作用（请求顺序、次数、回执与写入），禁止通过削弱断言或盲目重试掩盖问题。
+Mogu 采用「改动了什么，就验证什么」的统一策略，取消人工逐级扩大范围与重复验证。已通过且没有相关变化的检查不重复执行；保留首次失败证据，断言可观察结果与投递副作用（请求顺序、次数、回执与写入），禁止通过削弱断言或盲目重试掩盖问题。
 
-| 层级 | 适用时机 | 执行命令与覆盖范围 |
+| 场景 | 执行命令 | 覆盖范围与触发规则 |
 | --- | --- | --- |
-| `L0` | 纯文档改动 | `python3 tests/check-docs.py` — 检查仓内链接、锚点、代码块语法（`json`/`jsonl`/`sh`/`bash`/`lua`，通过 `luac` 检查且不执行）、GFM 表格列宽、中英文目录结构与行内术语镜像，以及 `docs/protocol.md` / `docs/protocol.zh-CN.md` 中的 `internal/proto` 协议索引。需要 Git 仓库、Python 3.9+、Lua 5.4 `luac`、`sh` 和 Bash。 |
-| `L1` | 日常编辑 | 定向 Go 测试（`make test PKG=... RUN=...`）、单文件 Vitest、单文件 `e2e/*.spec.mjs`，或 `make test-fast`（直接改动包的聚焦 Go 用例 + `vitest related`，不扩展反向依赖，不跑设施与 E2E）。并发改动加 `-race` 或 `RACE=1`。 |
-| `L2` | 阶段完成 | `make test-changed`（多提交分支用 `BASE=main` 按 `git merge-base` 比较）：通过 `go list` 追踪传递 Go 反向依赖；改 `tests/` 收缩为 `make test-infra` 或受影响的假后端消费者（仅改 `go.mod`、`go.sum` 或核心沙箱触发全量 Go）；改文档/协议/示例插件时跑 `check-docs.py`；跨读 Go/夹具变更时触发 Web 契约/边界单测；输出受影响的 `e2e/*.spec.mjs`（设 `E2E=1` 自动执行）。 |
-| `L3` | 合并候选 | `make verify`（[`tests/verify.py`](../tests/verify.py)）：依次执行 `docs` → Web `npm test` → Web `npm run build`（含 `vue-tsc`）→ 拆分 CPU 并行执行 `MOGU_E2E_SHOTS=0 npm run e2e` + `make test-race`（覆盖全部 Go 用例，不重复跑非竞态；≤2 核或无 `taskset` 时退回串行）。忽略 `PKG`、`RUN`、`JOBS` 和 `MOGU_E2E_JOBS`，各阶段日志和退出码写入私有 `/tmp/mogu-verify-*` 目录。 |
-| `L4` | CI 与发布对齐 | 补充核对 `gofmt -l .`、`make build test-infra`、`go vet ./...`、`bash tests/first-run.sh`；发布前另查[源码发布检查单](../CONTRIBUTING.zh-CN.md#源码发布检查单)。 |
-| 按需 | 压力与复跑 | `make test-stress`（开启 `MOGU_STRESS=1` 运行 Go 大突发/超大扫描/高密度布局 `-race` 用例及重型 Web E2E，并开启 `MOGU_BENCH=1` 运行 Web `transcript-bench`），或 `make test-stress PKG=... RUN=... REPEAT=10` 定向高频 `-race` 复跑。 |
+| 日常开发与 PR | `make test`（多笔提交用 `make test BASE=main`） | 由 [`tests/test-plan.py`](../tests/test-plan.py) 分析 Git Diff（含新增、删除、重命名与未跟踪文件）自动决定：文档改动跑 `tests/check-docs.py`；测试设施改动跑 `tests/test-infra.sh`；Go 按文件/符号映射聚焦至用例级或包级并扩展传递反向依赖与 `internal/archtest`；并发与会话生命周期相关改动自动开启 `-race`；Web 跑 `vitest related` + 静态守卫 + `npm run typecheck`；仅运行受影响的 `e2e/*.spec.mjs`。无法确定影响范围时保守扩大至整包或全量。 |
+| 预览测试计划 | `make test PLAN=1`（可配 `BASE=main`） | 仅打印测试计划、所选检查与原因，不执行任何测试。 |
+| 定向调试 | `make test PKG=... [RUN=...] [RACE=1]` | 直接调用 [`tests/go-test.sh`](../tests/go-test.sh) 在隔离沙箱中运行指定 Go 包或用例；Web 可直接在 `web/` 跑单文件 Vitest 或 `e2e/*.spec.mjs`。 |
+| 全量验证兜底 | `make verify` | 执行 [`tests/verify.py`](../tests/verify.py) 全套门禁：`gofmt -l .`、`go vet ./...`、`tests/check-docs.py`、`tests/test-infra.sh`、Web `npm test` + `npm run build`、`tests/first-run.sh`，以及拆分 CPU 并行执行的全量 `MOGU_E2E_SHOTS=0 npm run e2e` + 全量 Go `-race`。用于测试基础设施改动、发布前、主分支 `push` 与每日定时 CI。提交普通 PR 不强制本地执行。 |
+| 压力与复跑 | `make test-stress` | 执行 [`tests/test-stress.sh`](../tests/test-stress.sh)（开启 `MOGU_STRESS=1` 运行 Go 大突发/超大扫描/高密度布局 `-race` 用例及重型 Web E2E，并开启 `MOGU_BENCH=1` 运行 Web `transcript-bench`），或 `make test-stress PKG=... RUN=... REPEAT=10` 定向高频 `-race` 复跑。 |
+
+- **智能选择与保守兜底：**
+  - **Go 用例级与依赖选择：** 仅修改 `*_test.go` 且不涉及共享辅助/初始化时，只运行对应顶层用例且不扩展反向依赖；修改大型包（`internal/daemon`、`internal/tui`、`internal/daemon/backend/codex`、`internal/daemon/backend/pi`）中的局部生产文件时，结合文件名族、符号引用与协议常量引用聚焦至受影响用例；核心共享文件、删除文件或包被整体删除时保守扩大至整包或全量 `./...`。任何 Go 改动均附带 `./internal/archtest`。
+  - **自动 `-race` 判定：** 修改并发/生命周期核心包（如 `execution`、`session`、`catalog`、`handoff`、`mcp`、`driver`、`plugin`、`quota`、`pi/runtime`、`pi/pirpc`、`codex/rpc`、`client`、`secure`）、`internal/daemon` 会话生命周期文件，或改动 Go 文件包含 `sync.*`、`sync/atomic`、`go` 协程、`make(chan`、`.wg.Go(`、`.ops.Go(`、`.Lock(` 时自动开启 `-race`；其余纯渲染/解析/配置改动跑标准测试。可用 `RACE=1` 或 `RACE=0` 显式覆盖。
+  - **Web 与跨模块映射：** Web 源码走 `vitest related`（无匹配时保守回退全量 `npm test`）并附带静态守卫（`security.test.ts`、`backend-boundary.test.ts`、`themes.test.ts`）与 `npm run typecheck`；纯 CSS/单测跳过无关类型检查或 E2E；改 `internal/proto`、`internal/view`、`internal/daemon/backend/*.go`、`examples/plugins/*.lua` 或共享夹具时自动联动文档、契约/边界测试及受影响 E2E。删除或重命名文件时同时按旧路径与新路径评估影响并保守扩大。
 
 ## Make 入口与 CPU 预算
 
 | 入口 | 说明 |
 | --- | --- |
 | `make dev` | 在临时沙箱中构建 `mogu` 与 `mogud`，用假后端 Pi 启动回环 daemon（终端下打开 TUI；非交互时执行 `mogud doctor` 和 `mogu --check`） |
-| `make test` | 通过 [`tests/go-test.sh`](../tests/go-test.sh) 在隔离沙箱中运行 Go 测试（`-count=1`），支持 `PKG`、`RUN`、`JOBS` |
-| `make test-race` | 同 `make test`，附加 `-race -timeout=600s` |
-| `make test-fast` | 执行 `tests/test-changed.sh --fast`（直接改动包的聚焦 Go 用例 + `vitest related`；设置 `RUN` 时改按正则筛选） |
-| `make test-changed` | 执行 [`tests/test-changed.sh`](../tests/test-changed.sh)（Go 反向依赖、文档、`test-infra`、Web 单测/契约/边界测试，及 E2E 建议或 `E2E=1`） |
-| `make test-infra` | 构建 `mogud` 并运行全部 **4** 个测试设施自测（无需浏览器）：`tests/test-changed-test.sh`、`tests/verify-test.py`、`tests/e2e-schedule-test.sh` 和 `tests/e2e-env-test.sh` |
-| `make verify` | 执行 [`tests/verify.py`](../tests/verify.py) 合并候选全套门禁，忽略 `PKG`、`RUN`、`JOBS`、`MOGU_E2E_JOBS` |
+| `make test` | 默认执行 [`tests/test-changed.sh`](../tests/test-changed.sh) 按改动智能验证（支持 `PLAN=1`、`BASE`、`RACE`、`E2E`、`JOBS`）；指定 `PKG` 或 `RUN` 时直接通过 [`tests/go-test.sh`](../tests/go-test.sh) 跑定向 Go 测试 |
+| `make verify` | 执行 [`tests/verify.py`](../tests/verify.py) 全量门禁（含 `gofmt`、`go vet`、文档、测试设施自测、Web 单测与构建、`first-run`、全量 Go `-race` 与全量 E2E），忽略 `PKG`、`RUN`、`JOBS`、`RACE`、`BASE`、`E2E`、`PLAN`、`MOGU_E2E_JOBS` |
 | `make test-stress` | 执行 [`tests/test-stress.sh`](../tests/test-stress.sh)（`MOGU_STRESS=1`、`MOGU_BENCH=1`），或设 `REPEAT` 对指定范围做 `-race -count=REPEAT` 复跑 |
 
 | 变量 | 作用 |
 | --- | --- |
-| `PKG` | Go 包模式（如 `./internal/daemon`、`./internal/tui/...`） |
-| `RUN` | Go `-run` 测试名正则筛选（在 `test-fast` 中替代聚焦发现） |
-| `BASE` | `test-changed` / `test-fast` 的 `git merge-base` 基线（默认 `HEAD`） |
-| `RACE` | 设为 `RACE=1` 时在 `test-changed` / `test-fast` 中切为 `test-race` |
-| `E2E` | 设为 `E2E=1` 时在 `test-changed` 中自动执行推荐的 `e2e/*.spec.mjs` |
+| `PLAN` | 设为 `PLAN=1` 时预览 `make test` 的测试计划与选择原因，不执行测试 |
+| `BASE` | `make test` 的 `git merge-base` 基线（默认 `HEAD`，多笔提交分支用 `BASE=main`） |
+| `PKG` | 定向 Go 包模式（如 `./internal/daemon`、`./internal/tui/...`、`./...`） |
+| `RUN` | 定向 Go `-run` 测试名正则筛选 |
+| `RACE` | `1` 强制开启 `-race`，`0` 强制关闭；留空时由 `make test` 自动判定并发/生命周期改动 |
+| `E2E` | `0` 跳过受影响的浏览器 E2E，`1` 或留空（默认）按计划自动执行受影响的 `e2e/*.spec.mjs` |
 | `REPEAT` | `test-stress` 定向 `-race` 复跑的正整数 `-count=N` 次数 |
 | `JOBS` | `go-test.sh` 的 `1..32` 分片并发度；`JOBS=1` 关闭分片 |
 | `MOGU_CPUS` | `local-cpu.sh` 的逻辑 CPU 上限（正整数或 `all`） |
@@ -60,31 +61,31 @@
 | `MOGU_KEEP_E2E` | 设为 `MOGU_KEEP_E2E=1` 时成功也保留完整沙箱 |
 | `MOGU_CHROMIUM` | Chromium/Chrome 可执行文件路径（覆盖 Playwright 本地缓存） |
 
-- **Go 测试分片（[`tests/go-test.sh`](../tests/go-test.sh)、[`tests/test-shards.py`](../tests/test-shards.py)）：** 对热点包（`./internal/daemon`、`./internal/tui`，以及单独指定时的 `./internal/daemon/backend/pi/runtime` 或 `./internal/daemon/backend/codex`）仅编译一次，再依据 `GOCACHE/mogu-shards` 中的历史耗时均衡拆分顶层测试（缓存只做负载均衡，不决定跑哪些用例）。排查测试顺序依赖时，传入 `JOBS=1`（如 `make test JOBS=1`）关闭分片。
+- **测试设施自测（[`tests/test-infra.sh`](../tests/test-infra.sh)）：** 构建 `bin/mogud` 并运行全部 **5** 项 runner 与选择器回归测试（无需浏览器）：`tests/test-plan-test.py`、`tests/test-changed-test.sh`、`tests/verify-test.py`、`tests/e2e-schedule-test.sh` 与 `tests/e2e-env-test.sh`。改动测试脚本时由 `make test` 自动触发，全量 `make verify` 也会执行。
+- **Go 测试分片（[`tests/go-test.sh`](../tests/go-test.sh)、[`tests/test-shards.py`](../tests/test-shards.py)）：** 对热点包（`./internal/daemon`、`./internal/tui`，以及单独指定时的 `./internal/daemon/backend/pi/runtime` 或 `./internal/daemon/backend/codex`）仅编译一次，再依据 `GOCACHE/mogu-shards` 中的历史耗时均衡拆分顶层测试（缓存只做负载均衡，不决定跑哪些用例）；对 25 个以内的精确聚焦列表跳过分片开销以缩短日常反馈。排查测试顺序依赖时，传入 `JOBS=1`（如 `make test PKG=./internal/daemon JOBS=1`）关闭分片。
 - **CPU 预算（[`tests/local-cpu.sh`](../tests/local-cpu.sh)）：** Linux 上有 `taskset` 时，Make 构建、测试和 Web E2E 默认使用当前允许的前 `ceil(available/2)` 个逻辑 CPU，并以 `nice -n 10` 降优先级运行，且不扩大已有亲和掩码。可用 `MOGU_CPUS=4` 或 `MOGU_CPUS=all` 覆盖。直接调用 `go` 会绕过该包装，需要限核时用 `bash tests/local-cpu.sh go ...`。
 
 ## CI 与本地复现
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在向 `main` 分支和 `v*` 标签 `push`、向 `main` 提交 `pull_request` 以及手动 `workflow_dispatch`（可选 `stress` 布尔开关）时触发。PR 会自动取消被新提交取代的旧运行，并按改动路径过滤任务（`docs`、`test`、`web` 及其中的 `e2e`），跳过无关检查；`main`、`v*` 标签和手动触发执行完整标准流程：
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) 在向 `main` 分支和 `v*` 标签 `push`、向 `main` 提交 `pull_request`、每日定时 `schedule` 以及手动 `workflow_dispatch`（可选 `stress` 布尔开关）时触发。PR 会自动取消被新提交取代的旧运行，并通过 [`tests/test-plan.py`](../tests/test-plan.py) 与本地共用同一套选择逻辑；`main`、`v*` 标签、每日定时任务、手动触发及修改 `ci.yml` 时执行全量验证兜底：
 
+- `plan` — PR 时调用 `tests/test-plan.py --range <base>...HEAD` 输出作业开关并将测试计划写入运行摘要；非 PR 触发直接切为 `mode=full`。
 - `docs` — 安装 `lua5.4` 并执行 `python3 tests/check-docs.py`。
-- `test` — 执行 `gofmt -l .`、`make build test-infra MOGU_CPUS=all`、`go vet ./...`、`make test-race MOGU_CPUS=all` 与 `bash tests/first-run.sh`。
-- `web` — 使用 Node 22 执行 `npm ci`、`npm test`、`npm run build`，触发 `e2e` 时用运行器自带 Chrome 执行 `MOGU_E2E_SHOTS=0 MOGU_CPUS=all npm run e2e`。
+- `test` — 全量模式执行 `gofmt -l .`、`go vet ./...`、`make build`、`bash tests/test-infra.sh`、`make test PKG=./... RACE=1` 与 `bash tests/first-run.sh`；PR 增量模式通过 `tests/test-changed.sh --range <base>...HEAD --only infra,go,first-run --ci-go-checks` 仅跑受影响的格式/vet、设施自测、Go 用例/包（含自动 `-race`）与首跑检查。
+- `web` — 使用 Node 22 执行 `npm ci`；全量模式运行 `npm test`、`npm run build` 及全套 `MOGU_E2E_SHOTS=0 npm run e2e`；PR 增量模式通过 `tests/test-changed.sh --range <base>...HEAD --only web,e2e --ci-web-build` 仅跑受影响的 `vitest related`、构建与受影响的 `e2e/*.spec.mjs`。
 - `stress` — 仅在 `workflow_dispatch` 勾选 `stress` 时执行 `make test-stress MOGU_CPUS=all`。
 
-在仓库根目录打开**独立的 Bash**，在同一 shell 中复现 Go 侧 CI 检查（需要本地套接字与支持属主核验的 Linux 文件系统）：
+在本地复现 PR CI 或全量 CI（需要本地套接字与支持属主核验的 Linux 文件系统）：
 
 ```bash
-set -euo pipefail
-. tests/e2e-env.sh
-[[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]] || exit 1
-test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-make build test-infra
-go vet ./...
-make test-race
+# 复现当前分支的 PR 增量验证（可先加 PLAN=1 预览）
+make test BASE=main
+
+# 复现 main / 定时任务 / 发布前全量验证（日志写入私有 /tmp/mogu-verify-*）
+make verify
 ```
 
-Go 依赖缓存就绪后，在**未加载沙箱的独立 shell** 中执行 `bash tests/first-run.sh`。它离线运行（`GOPROXY=off`），分别验证 `pi`、`codex` 和 `pi,codex --default codex` 三种配置下的 `mogud init --backend`、`mogud doctor` 与首条模拟回复。
+如需单独验证离线首跑（`GOPROXY=off`），在未加载沙箱的独立 shell 中执行 `bash tests/first-run.sh`，分别校验 `pi`、`codex` 和 `pi,codex --default codex` 三种配置下的 `mogud init --backend`、`mogud doctor` 与首条模拟回复。
 
 ## Web 测试与 E2E
 
@@ -103,7 +104,7 @@ npm run build            # vue-tsc --noEmit && vite build
 浏览器 E2E（[`web/scripts/e2e.sh`](../web/scripts/e2e.sh) 与 [`web/scripts/e2e-schedule.sh`](../web/scripts/e2e-schedule.sh)）只构建一次 `mogud` 和 Vite 产物，每个套件各自使用独立沙箱 daemon 和假后端。它优先复用本地 Playwright Chromium 缓存或 `MOGU_CHROMIUM`，不会下载浏览器。在 `web/` 下执行：
 
 ```bash
-# 全量套件（与 CI 范围一致，关闭截图）
+# 全量套件（与 CI 全量范围一致，关闭截图）
 MOGU_E2E_SHOTS=0 npm run e2e
 
 # 关键回归子集（串行）
@@ -160,4 +161,4 @@ bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkPu
 
 `BenchmarkStreamAppend` 在 256 KiB 的正文、思考或工具参数上分批追加；`BenchmarkPublishTailDelta` 在 100 条和 10,000 条历史上逐字符发布增量，不计网络与渲染开销。比较性能时需同步运行针对保留快照与补丁还原的 `-race` 测试。
 
-- **偶发故障排查：** 固定 `MOGU_CPUS`（如 `make verify MOGU_CPUS=8`）保持一致负载；用 `make test JOBS=1` 排查分片与测试顺序敏感性；用 `make test-stress PKG=... RUN=... REPEAT=10` 做定向高频 `-race` 复跑。保留首次失败的日志与诊断目录（`MOGU_KEEP_E2E=1`），证据不足时如实标记未确认，切勿将复跑通过当作原失败已消失。
+- **偶发故障排查：** 固定 `MOGU_CPUS`（如 `make verify MOGU_CPUS=8`）保持一致负载；用 `make test PKG=./internal/daemon JOBS=1` 排查分片与测试顺序敏感性；用 `make test-stress PKG=... RUN=... REPEAT=10` 做定向高频 `-race` 复跑。保留首次失败的日志与诊断目录（`MOGU_KEEP_E2E=1`），证据不足时如实标记未确认，切勿将复跑通过当作原失败已消失。
