@@ -47,7 +47,7 @@ func TestTranscriptFixture(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			tb := newTab()
 			tb.session, tb.ready, tb.thinking = "fixture", true, tc.Thinking
-			m := &Model{cur: tb}
+			m := &Model{daemonScope: daemonScope{cur: tb}}
 			tb.snapshot = proto.Snapshot{Revision: 7, Items: tc.Items}
 			if p := tc.Prepend; p != nil {
 				tb.snapshot.Items, tb.snapshot.ItemBase = tc.Items[p.Count:], p.Count
@@ -99,7 +99,7 @@ func TestViewportReflowAndBackground(t *testing.T) {
 		{ID: "one", Role: "assistant", Thinking: strings.Repeat("thought ", 70), Text: "read here"},
 		{ID: "end", Role: "user", Text: strings.Repeat("later\n", 30)},
 	}
-	m := &Model{cur: tb}
+	m := &Model{daemonScope: daemonScope{cur: tb}}
 	m.transcript(tb, 90, 6)
 	tb.follow, tb.offset = false, readingBlock(t, tb, "one").End-1
 	check := func(width int) {
@@ -138,7 +138,7 @@ func TestViewportRemovalAndNavigation(t *testing.T) {
 		{ID: "remove", Role: "assistant", Text: "removed"},
 		{ID: "stay", Role: "user", Text: strings.Repeat("line\n", 12)},
 	}
-	m := &Model{cur: tb}
+	m := &Model{daemonScope: daemonScope{cur: tb}}
 	m.lay.bodyHeight = 4
 	m.transcript(tb, 80, 4)
 	if tb.offset != tb.transcriptLines()-4 {
@@ -172,7 +172,7 @@ func TestViewportJoinedGroups(t *testing.T) {
 	tb.session, tb.ready, tb.thinking = "reading", true, true
 	tb.snapshot.Items = []view.Item{{ID: "a", Role: "tool"}, {ID: "think", Role: "thinking", Text: "plan"}, {ID: "b", Role: "tool"}, {ID: "tail", Role: "user", Text: strings.Repeat("later\n", 30)}}
 	tb.folds["tool-group:b"], tb.folds["tool-earlier:b"] = true, false
-	m := &Model{cur: tb}
+	m := &Model{daemonScope: daemonScope{cur: tb}}
 	m.transcript(tb, 80, 4)
 	tb.follow, tb.offset = false, readingBlock(t, tb, "tool-group:b").Start
 	tb.thinking, tb.dirty = false, true
@@ -205,7 +205,7 @@ func TestViewportResolvedMarker(t *testing.T) {
 			tb.folds[id] = false
 			tb.folds["tool-earlier:"+markerID(1)] = true
 		}
-		m := &Model{cur: tb}
+		m := &Model{daemonScope: daemonScope{cur: tb}}
 		m.transcript(tb, 80, 5)
 		tb.follow, tb.offset = false, readingBlock(t, tb, id).Start
 		// A replacement patch can resolve a placeholder without a chunk reply.
@@ -228,7 +228,7 @@ func TestViewportResolvedMarker(t *testing.T) {
 func TestProjectedPrefix(t *testing.T) {
 	tb := newTab()
 	tb.snapshot.Items = []view.Item{{ID: "missing", Role: "user", DeferredBytes: 100}, {ID: "next", Role: "user", Text: "next"}, {ID: "stream", Role: "assistant", Text: "reply"}}
-	m := &Model{cur: tb}
+	m := &Model{daemonScope: daemonScope{cur: tb}}
 	m.historyDisplayItems(tb)
 	tb.dirty, tb.patched = false, true
 	tb.snapshot.Items[2].Text += "!"
@@ -266,7 +266,7 @@ func BenchmarkProjectedHistory(b *testing.B) {
 	}
 	items[10].DeferredBytes = 400
 	tb.snapshot.Items = items
-	m := &Model{cur: tb}
+	m := &Model{daemonScope: daemonScope{cur: tb}}
 	m.transcript(tb, 96, 20)
 	b.ReportAllocs()
 	i := 0

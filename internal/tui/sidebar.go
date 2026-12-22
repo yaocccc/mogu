@@ -593,7 +593,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 // pointerInteractive is false while a popup or project dialog owns the
 // screen.
 func (m *Model) pointerInteractive() bool {
-	return len(m.modals) == 0 && !m.sideFocus && m.picker == nil && m.form == nil && !m.resize.dragging
+	return !m.hasOverlay() && !m.sideFocus && !m.resize.dragging
 }
 
 // Prefer the session's current writer over the selection for the next send.

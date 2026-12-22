@@ -86,7 +86,7 @@ func (m *Model) resizeEdge(x, y int) (detail, ok bool) {
 // resizeAllowed: no popup, dialog or project form owns the mouse and no
 // pane fills the screen.
 func (m *Model) resizeAllowed() bool {
-	return len(m.modals) == 0 && m.picker == nil && m.form == nil && !m.lay.fullSide && !m.inspectorFullscreen()
+	return !m.hasOverlay() && !m.lay.fullSide && !m.inspectorFullscreen()
 }
 
 // beginResize starts a gesture on a divider; it reports false elsewhere.

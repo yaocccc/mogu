@@ -240,7 +240,7 @@ func (e targetEnv) resolve(seq uint64, cwd, raw string) targetResolved {
 
 // clickTarget handles a completed click, never a drag selection.
 func (m *Model) clickTarget(action render.MessageAction, cwd string) tea.Cmd {
-	if m.top() != nil || m.form != nil || m.picker != nil {
+	if m.hasOverlay() {
 		return nil
 	}
 	if action.CopyOnly || m.opts.LinkClick == config.LinkClickCopy {

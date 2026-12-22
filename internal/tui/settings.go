@@ -15,7 +15,7 @@ import (
 // ---- settings (/setting) ----
 
 // Keep an unsaved dashboard draft while moving between groups. Plugin
-// catalogs, in contrast, belong to only one visit (see pluginSettingsReply).
+// catalogs, in contrast, belong to only one visit (see daemonSettingsReply).
 type settingsState struct {
 	group     string
 	dashboard *dashboardPage
@@ -216,11 +216,10 @@ func (m *Model) settingsArrow(p *popup, right bool) tea.Cmd {
 // settingDetail reports a page that Esc returns from rather than closes.
 func settingDetail(p *popup) bool {
 	if d, ok := p.stash.(*daemonSettingsPage); ok {
-		return d.backend != nil && d.backend.list != nil
+		return d.list != nil
 	}
-	plugins, _ := p.stash.(*pluginsPage)
 	_, theme := p.stash.(*themePage)
-	return theme || plugins != nil && plugins.list != nil
+	return theme
 }
 
 func (m *Model) settingSaved(err error, notice string) {

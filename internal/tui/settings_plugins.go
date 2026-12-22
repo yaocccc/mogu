@@ -6,56 +6,15 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
-// Only this visit owns the catalog. dropConnection closes all popups; the
-// ordered request tag also keeps late replies out of a subsequent visit.
-type pluginsPage struct {
-	busy, invalidated bool
-	list              *popup // saved catalog and viewport while editing one plugin
-}
-
 func (m *Model) settingsPlugins(p *popup) tea.Cmd {
-	d := &pluginsPage{}
-	p.stash = d
-	p.cancel = func(m *Model) tea.Cmd {
-		if d.list == nil {
-			return nil
-		}
-		p.options, p.selected, p.top = d.list.options, d.list.selected, d.list.top
-		p.title, d.list = d.list.title, nil
-		m.push(p)
-		return nil
-	}
-	p.title = m.tr("Settings / Plugins", "设置 / 插件")
-	p.help = m.tr("Enlarge to manage plugins", "放大窗口以管理插件")
-	p.choose = func(m *Model, o option) tea.Cmd {
-		m.push(p)
-		switch {
-		case o.value == "refresh":
-			return m.loadPluginSettings(p, d)
-		case d.list != nil:
-			return m.togglePluginSwitch(p, d, o)
-		default:
-			d.list = &popup{title: p.title, options: p.options, selected: p.selected, top: p.top}
-			m.pluginDetail(p, d, o, "enabled")
-		}
-		return nil
-	}
-	p.extra = func(m *Model, p *popup, ch string) (tea.Cmd, bool) {
-		if ch == "r" {
-			return m.loadPluginSettings(p, d), true
-		}
-		return nil, false
-	}
-	m.push(p)
-	return m.loadPluginSettings(p, d)
+	return m.openDaemonSettings(p, &daemonSettingsPage{read: proto.MethodPluginsList})
 }
 
-func (m *Model) togglePluginSwitch(p *popup, d *pluginsPage, o option) tea.Cmd {
+func (m *Model) togglePluginSwitch(p *popup, d *daemonSettingsPage, o option) tea.Cmd {
 	if d.busy {
 		return nil
 	}
@@ -69,12 +28,12 @@ func (m *Model) togglePluginSwitch(p *popup, d *pluginsPage, o option) tea.Cmd {
 	case proto.PluginInfo:
 		if o.value == "reload" {
 			if v.Enabled && v.Available {
-				return m.pluginSettingsCall(p, d, proto.MethodPluginsReload, proto.PluginReloadParams{ID: v.ID})
+				return m.daemonSettingsCall(p, d, proto.MethodPluginsReload, proto.PluginReloadParams{ID: v.ID})
 			}
 			return nil
 		}
 		if v.Available || v.Enabled || v.Active {
-			return m.pluginSettingsCall(p, d, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{
+			return m.daemonSettingsCall(p, d, proto.MethodPluginsSetEnabled, proto.PluginSetEnabledParams{
 				ID: v.ID, Enabled: !v.Enabled && !v.Active,
 			})
 		}
@@ -97,7 +56,7 @@ func (m *Model) widgetSettingName(w proto.PluginWidget) string {
 	return render.Variant(m.widgetVisible(w), m.tr("Shown", "显示"), m.tr("Hidden", "隐藏"))
 }
 
-func (m *Model) pluginDetail(p *popup, d *pluginsPage, entry option, selected string) {
+func (m *Model) pluginDetail(p *popup, entry option, selected string) {
 	v := entry.data.(proto.PluginInfo)
 	p.title, p.selected, p.top = entry.label, 0, 0
 	state := render.Variant(v.Enabled, m.tr("On", "已启用"), m.tr("Off", "未启用"))
@@ -158,8 +117,7 @@ func (m *Model) pluginDiagnostics(v proto.PluginInfo) string {
 	return strings.Join(details, " · ")
 }
 
-func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status string) {
-	d := p.stash.(*pluginsPage)
+func (m *Model) showPluginSettings(p *popup, d *daemonSettingsPage, catalog proto.PluginList, status string) {
 	list := cmp.Or(d.list, p)
 	selected, _ := list.chosen()
 	list.options = nil
@@ -193,7 +151,7 @@ func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status st
 		entry, _ := list.chosen()
 		if entry.value == selected.value {
 			o, _ := p.chosen()
-			m.pluginDetail(p, d, entry, o.value)
+			m.pluginDetail(p, entry, o.value)
 		} else {
 			p.title, p.options, p.selected, p.top = list.title, list.options, 0, 0
 			d.list = nil
@@ -201,81 +159,7 @@ func (m *Model) showPluginSettings(p *popup, catalog proto.PluginList, status st
 	}
 }
 
-func (m *Model) loadPluginSettings(p *popup, d *pluginsPage) tea.Cmd {
-	if d.busy {
-		return nil
-	}
-	if m.conn == nil {
-		m.showPluginSettings(p, proto.PluginList{}, m.tr("Disconnected", "未连接 daemon"))
-		return nil
-	}
-	if len(p.options) == 0 {
-		m.showPluginSettings(p, proto.PluginList{}, m.tr("Loading…", "加载中…"))
-	}
-	return m.pluginSettingsCall(p, d, proto.MethodPluginsList, nil)
-}
-
-func (m *Model) pluginSettingsCall(p *popup, d *pluginsPage, method string, params any) tea.Cmd {
-	m.popupVersion++
-	p.version, d.busy = m.popupVersion, true
-	return m.call(request{method: method, version: p.version}, params)
-}
-
-func (m *Model) pluginSettingsChanged() tea.Cmd {
-	p := m.findPopup("setting")
-	if p == nil {
-		return nil
-	}
-	d, ok := p.stash.(*pluginsPage)
-	if !ok {
-		return nil
-	}
-	if d.busy {
-		d.invalidated = true
-		return nil
-	}
-	return m.loadPluginSettings(p, d)
-}
-
-func (m *Model) pluginSettingsReply(r request, msg client.Message) (tea.Cmd, error) {
-	p := m.findPopup("setting")
-	if p == nil || p.version != r.version {
-		return nil, nil
-	}
-	d, ok := p.stash.(*pluginsPage)
-	if !ok || !d.busy {
-		return nil, nil
-	}
-	d.busy = false
-	if msg.Error != nil {
-		d.invalidated = false
-		if r.method == proto.MethodPluginsReload {
-			return tea.Batch(m.warn(m.tr("Reload not confirmed · refreshing status", "重载未确认 · 正在刷新状态")), m.loadPluginSettings(p, d)), nil
-		}
-		status := m.tr("List failed · r retry", "列表获取失败 · r 重试")
-		if r.method != proto.MethodPluginsList {
-			status = m.tr("Change unconfirmed · r refresh", "更改未确认 · r 刷新")
-		}
-		m.showPluginSettings(p, proto.PluginList{}, status)
-		return nil, nil
-	}
-	// A successful write returns the list after its own plugins.changed, so
-	// that event is already reflected. Only a read can be stale.
-	if d.invalidated && r.method == proto.MethodPluginsList {
-		d.invalidated = false
-		return m.loadPluginSettings(p, d), nil // only re-read, never resend a write
-	}
-	d.invalidated = false
-	return receiveJSON(msg.Result, func(v proto.PluginList) tea.Cmd {
-		m.showPluginSettings(p, v, "")
-		if r.method == proto.MethodPluginsReload {
-			return m.notice(m.tr("Plugin reloaded", "插件已重载"))
-		}
-		return nil
-	})
-}
-
-func (m *Model) pluginSettingsHelp(p *popup, d *pluginsPage) string {
+func (m *Model) pluginSettingsHelp(p *popup, d *daemonSettingsPage) string {
 	cancel := m.keyLabel("tui.select.cancel")
 	verb := m.tr(" change", " 调整")
 	o := p.options[p.selected]

@@ -35,7 +35,7 @@ func openRoutedPreview(t *testing.T, m *Model, d *fakeDaemon, rows []proto.Model
 
 func TestRoutePanelRefreshOnOpen(t *testing.T) {
 	x := &tab{id: 1, cwd: "/project"}
-	m := &Model{cur: x, tabs: []*tab{x}, conn: &client.Client{},
+	m := &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}, conn: &client.Client{},
 		previews: map[string]*proto.ModelsPreviewResult{x.cwd: {Routes: routeRowsFixture()}}}
 	require.That(t, m.openFooter(x) != nil && x.footer.previewing && m.ensureFooter() == nil, "expected one draft refresh")
 	x.footer.cursor = 1
@@ -605,7 +605,7 @@ func TestDraftNeverSubstitutesSoleSurvivingBackend(t *testing.T) {
 func TestDraftReleasedAfterDefinitiveCreationResult(t *testing.T) {
 	for _, state := range []string{"not_written", "discarded_empty", "create_unknown"} {
 		x := &tab{id: 1, creationID: "op"}
-		m := &Model{tabs: []*tab{x}}
+		m := &Model{daemonScope: daemonScope{tabs: []*tab{x}}}
 		result, _ := json.Marshal(proto.OperationStatus{OperationID: "op", LogicalID: "L", State: state, Seq: 8})
 		cmd, err := m.response(client.Message{Tag: request{method: proto.MethodOperationsGet, op: "op", tab: 1}, Frame: proto.Frame{Result: result}})
 		require.Thatf(t, err == nil && cmd == nil && x.draftOnly() == (state != "create_unknown"), "state=%s creationID=%q err=%v", state, x.creationID, err)

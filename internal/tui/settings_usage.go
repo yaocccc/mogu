@@ -18,9 +18,12 @@ import (
 type daemonSettingsPage struct {
 	read              string
 	backend           *backendToolsState
+	list              *popup // saved catalog and viewport while editing a plugin or backend instance
 	busy, invalidated bool
 	target            string // complete daemon label shown in this visit's frame
 }
+
+func (d *daemonSettingsPage) isPlugins() bool { return d.read == proto.MethodPluginsList }
 
 func (m *Model) settingsUsage(p *popup) tea.Cmd {
 	return m.openDaemonSettings(p, &daemonSettingsPage{read: proto.MethodUsageSettings})
@@ -28,21 +31,51 @@ func (m *Model) settingsUsage(p *popup) tea.Cmd {
 
 func (m *Model) openDaemonSettings(p *popup, d *daemonSettingsPage) tea.Cmd {
 	p.stash = d
-	p.title = m.tr("Settings / Quota", "设置 / 额度")
-	p.help = m.tr("Enlarge to manage quota", "放大窗口以管理额度")
-	if d.backend != nil {
+	p.cancel = func(m *Model) tea.Cmd {
+		if d.list == nil {
+			return nil
+		}
+		p.title, p.options, p.selected, p.top = d.list.title, d.list.options, d.list.selected, d.list.top
+		d.list = nil
+		m.push(p)
+		return nil
+	}
+	switch {
+	case d.isPlugins():
+		p.title = m.tr("Settings / Plugins", "设置 / 插件")
+		p.help = m.tr("Enlarge to manage plugins", "放大窗口以管理插件")
+		if m.conn != nil {
+			m.showPluginSettings(p, d, proto.PluginList{}, m.tr("Loading…", "加载中…"))
+		}
+	case d.backend != nil:
 		p.title = m.tr("Settings / Backend tools", "设置 / 后端工具")
 		p.help = m.tr("Enlarge to manage tools", "放大窗口以管理工具")
+		p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
+	default:
+		p.title = m.tr("Settings / Quota", "设置 / 额度")
+		p.help = m.tr("Enlarge to manage quota", "放大窗口以管理额度")
+		p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
 	}
-	p.options = []option{{label: m.tr("Loading…", "加载中…"), disabled: true}}
 	p.choose = func(m *Model, o option) tea.Cmd {
 		m.push(p)
+		if d.isPlugins() {
+			switch {
+			case o.value == "refresh":
+				return m.daemonSettingsCall(p, d, d.read, nil)
+			case d.list != nil:
+				return m.togglePluginSwitch(p, d, o)
+			default:
+				d.list = &popup{title: p.title, options: p.options, selected: p.selected, top: p.top}
+				m.pluginDetail(p, o, "enabled")
+			}
+			return nil
+		}
 		if g := m.lay.popup; d.busy || g.active && (g.w < 30 || g.h < 9) {
 			return nil // the tiny fallback cannot show which daemon will change
 		}
 		switch v := o.data.(type) {
 		case proto.BackendToolSettings:
-			m.backendToolDetail(p, d.backend, v, o.label)
+			m.backendToolDetail(p, d, v, o.label)
 			return nil
 		case backendToolRow:
 			return m.chooseBackendTool(p, d, v)
@@ -72,11 +105,15 @@ func (m *Model) daemonSettingsCall(p *popup, d *daemonSettingsPage, method strin
 		return nil
 	}
 	if m.conn == nil {
-		p.options = []option{{label: m.tr("Disconnected", "未连接 daemon"), disabled: true}}
-		p.selected = 0
+		if d.isPlugins() {
+			m.showPluginSettings(p, d, proto.PluginList{}, m.tr("Disconnected", "未连接 daemon"))
+		} else {
+			p.options = []option{{label: m.tr("Disconnected", "未连接 daemon"), disabled: true}}
+			p.selected = 0
+		}
 		return nil
 	}
-	if method != d.read && (d.target == "" || d.target != m.settingsHost()) {
+	if !d.isPlugins() && method != d.read && (d.target == "" || d.target != m.settingsHost()) {
 		return nil // never write before this page has shown the current daemon
 	}
 	m.popupVersion++
@@ -100,31 +137,59 @@ func (m *Model) daemonSettingsChanged(read string) tea.Cmd {
 	return m.daemonSettingsCall(p, d, d.read, nil)
 }
 
-func (m *Model) daemonSettingsReply(r request, msg client.Message) tea.Cmd {
+func (m *Model) daemonSettingsReply(r request, msg client.Message) (tea.Cmd, error) {
 	p := m.findPopup("setting")
 	if p == nil || p.version != r.version {
-		return nil
+		return nil, nil
 	}
 	d, ok := p.stash.(*daemonSettingsPage)
 	if !ok || !d.busy {
-		return nil
+		return nil, nil
 	}
 	d.busy = false
+	if d.isPlugins() {
+		if msg.Error != nil {
+			d.invalidated = false
+			if r.method == proto.MethodPluginsReload {
+				return tea.Batch(m.warn(m.tr("Reload not confirmed · refreshing status", "重载未确认 · 正在刷新状态")), m.daemonSettingsCall(p, d, d.read, nil)), nil
+			}
+			status := m.tr("List failed · r retry", "列表获取失败 · r 重试")
+			if r.method != d.read {
+				status = m.tr("Change unconfirmed · r refresh", "更改未确认 · r 刷新")
+			}
+			m.showPluginSettings(p, d, proto.PluginList{}, status)
+			return nil, nil
+		}
+		// A successful write returns the list after its own plugins.changed, so
+		// that event is already reflected. Only a read can be stale.
+		if d.invalidated && r.method == d.read {
+			d.invalidated = false
+			return m.daemonSettingsCall(p, d, d.read, nil), nil // only re-read, never resend a write
+		}
+		d.invalidated = false
+		return receiveJSON(msg.Result, func(v proto.PluginList) tea.Cmd {
+			m.showPluginSettings(p, d, v, "")
+			if r.method == proto.MethodPluginsReload {
+				return m.notice(m.tr("Plugin reloaded", "插件已重载"))
+			}
+			return nil
+		})
+	}
 	if d.invalidated {
 		// Even a write reply can predate another client's change. Coalesce
 		// invalidations into one fresh read, never replay a write.
 		d.invalidated = false
-		return m.daemonSettingsCall(p, d, d.read, nil)
+		return m.daemonSettingsCall(p, d, d.read, nil), nil
 	}
 	if msg.Error == nil {
 		if d.backend != nil {
 			if v, err := decode[proto.BackendTools](msg.Result); err == nil && v.Instances != nil {
-				m.showBackendTools(p, d.backend, v)
-				return nil
+				m.showBackendTools(p, d, v)
+				return nil, nil
 			}
 		} else if v, err := decode[proto.UsageSettings](msg.Result); err == nil && v.Sources != nil {
 			m.showUsageSettings(p, v)
-			return nil
+			return nil, nil
 		}
 	}
 	if d.backend != nil {
@@ -136,13 +201,13 @@ func (m *Model) daemonSettingsReply(r request, msg client.Message) tea.Cmd {
 		status = m.tr("Change unconfirmed · r refresh", "更改未确认 · r 刷新")
 	}
 	p.options = []option{{value: "refresh", label: status}}
-	if s := d.backend; s != nil && s.list != nil {
+	if d.backend != nil && d.list != nil {
 		// Back must not expose a stale catalog after an unconfirmed change.
-		s.list.options, s.list.selected = []option{p.options[0]}, 0
-		p.options[0].hint = s.selected.identity
+		d.list.options, d.list.selected = []option{p.options[0]}, 0
+		p.options[0].hint = d.backend.selected.identity
 	}
 	p.selected = 0
-	return nil
+	return nil, nil
 }
 
 func (m *Model) showUsageSettings(p *popup, v proto.UsageSettings) {

@@ -89,12 +89,12 @@ type Options struct {
 type Dialer func(context.Context) (*client.Client, proto.DaemonInfo, error)
 
 type Model struct {
-	ctx      context.Context
-	dial     Dialer
-	conn     *client.Client
-	info     proto.DaemonInfo
-	opts     Options
-	terminal clientTerminal
+	daemonScope // foreground daemon state (parked as a whole on switch)
+	ctx         context.Context
+	dial        Dialer
+	conn        *client.Client
+	opts        Options
+	terminal    clientTerminal
 	// pluginNames also reserves removed names until the connection changes.
 	pluginNames            map[string]pluginAlias
 	pluginSeq              uint64             // latest one-shot view request, never replayed
@@ -102,19 +102,13 @@ type Model struct {
 	pluginHome, pluginSide pluginSurface
 
 	// Summaries are sidebar cards only, never part of transcript reattachment.
-	running    []proto.SessionInfo
-	openedLive bool
-	summaries  []*tab
-	activeSeq  int
+	summaries []*tab
+	activeSeq int
 	// daemonURL is the credential-free address dialed last (kept while
 	// reconnecting); daemonAliases are the names from tui.json, read at
 	// startup, when the daemon menu opens and after a rename.
 	daemonURL     string
 	daemonAliases map[string]string
-	recent        []proto.SessionSummary
-	recentPages   recentPager
-	tabs          []*tab // ordered; never empty
-	cur           *tab
 	nextID        int
 
 	// pairing is the add-daemon form's running attempt (daemon_pair.go);
@@ -134,8 +128,6 @@ type Model struct {
 	afterConnect   func() tea.Cmd // single workspace UI action awaiting connection
 	parked         map[string]*daemonScope
 	watches        map[string]*daemonWatch // live lists of visited or explicitly followed daemons
-	visited        bool
-	closedLive     map[string]string // closed cards in this workspace, while still running
 	startDial      Dialer
 	startKey       string
 	startURL       string
@@ -144,19 +136,9 @@ type Model struct {
 	routeSpeed     map[string]string // tui.json "routeSpeed": explicit nonshared speed
 	modelGroup     *string           // tui.json "modelGroup": nil unset, "" All, else a backend ID
 	modelGroupRead bool
-	needCwd        bool // the current daemon's project directory waits for daemon.info
 
-	// The daemon owns the project list; the client owns the selection.
-	// opts.Cwd is the selected project's directory. Without projects
-	// support the directory alone is used.
-	projects      []proto.Project
-	selected      proto.ProjectRef // zero: none selected
-	projectsKnown bool             // the daemon answered projects.list
-	launchCwd     string           // --cwd, the local working directory or the daemon's default
-	localCwd      string           // Options.LocalCwd: only a hint to find a project
-	picker        *cardSelection
-	form          *projectForm
-	askedSetup    bool
+	picker *cardSelection
+	form   *projectForm
 	// previews caches models.preview{cwd} for drafts, by directory.
 	previews map[string]*proto.ModelsPreviewResult
 	// Desired speeds and pending writes belong to instances on this connection.
@@ -179,9 +161,7 @@ type Model struct {
 	sideFocus  bool // keyboard focus is in the sidebar
 	choice     int
 	side       sideState
-	dirs       []string // recent project directories (sessions.dirs)
 	git        gitState
-	skew       time.Duration // daemon clock minus local clock
 	usageHover usageHoverState
 	// dash is the dashboard feed, worktree card and layout (dashboard.go).
 	dash dashState
@@ -198,25 +178,19 @@ type Model struct {
 	// resize is the dragged divider and the panes' widths (panel_resize.go).
 	resize panelResize
 
-	modals      []*popup
-	summary     *summaryState
-	summaryByID map[string]*summaryPrefs // logical sessions on the current daemon
-	answered    map[string]bool          // dialog keys answered locally, awaiting the patch
-	toast       toast
+	modals   []*popup
+	summary  *summaryState
+	answered map[string]bool // dialog keys answered locally, awaiting the patch
+	toast    toast
 
 	retry    time.Duration
 	retryAt  time.Time
 	attempts int
 
-	hidden                                   map[string]bool // successful hides on this connection, including pre-hidden-field daemons
 	generation, historyVersion, popupVersion uint64
-	startup                                  bool
-	// startupHistory: the startup history arrived before the first project
-	// list and waits for it (continueStartup).
-	startupHistory bool
-	frame          int
-	ticking        bool
-	lastClear      time.Time
+	frame                                    int
+	ticking                                  bool
+	lastClear                                time.Time
 	// manualPump: tests feed connection events themselves.
 	manualPump bool
 	// readClipboard reads the system clipboard (ReadClipboard; tests stub
@@ -231,9 +205,10 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	opts.TerminalWidth = cmp.Or(opts.TerminalWidth, config.DefaultTerminalPercent)
 	opts.TerminalHeight = cmp.Or(opts.TerminalHeight, config.DefaultTerminalPercent)
 	m := &Model{
-		ctx: ctx, conn: c, dial: dial, opts: opts, launchCwd: opts.Cwd, localCwd: opts.LocalCwd,
+		daemonScope: daemonScope{launchCwd: opts.Cwd, localCwd: opts.LocalCwd, startup: true, visited: c != nil},
+		ctx:         ctx, conn: c, dial: dial, opts: opts,
 		answered: map[string]bool{}, previews: map[string]*proto.ModelsPreviewResult{},
-		startup: true, retry: 250 * time.Millisecond,
+		retry: 250 * time.Millisecond,
 	}
 	m.opts.Dashboard = m.opts.Dashboard.Normalized()
 	m.opts.Theme.Language = render.Variant(opts.Theme.Language.Valid(), opts.Theme.Language, i18n.English)
@@ -242,7 +217,6 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	m.daemonAliases, _ = config.DaemonAliases()
 	m.parked = map[string]*daemonScope{}
 	m.watches = make(map[string]*daemonWatch)
-	m.visited = c != nil
 	m.startDial, m.startKey, m.startURL = dial, m.daemonKey(), m.daemonURL
 	m.cur = m.addTab(opts.Cwd) // the startup draft
 	m.cur.home = true

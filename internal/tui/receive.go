@@ -107,7 +107,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 				}
 				m.syncDashboardWidgets()
 			}
-			return tea.Batch(m.pluginSettingsChanged(), m.refreshSummary(true))
+			return tea.Batch(m.daemonSettingsChanged(proto.MethodPluginsList), m.refreshSummary(true))
 		})
 	case proto.EventPluginCommandsChanged:
 		return updateJSON(f.Data, func(v proto.PluginCommands) {
@@ -313,11 +313,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	}
 	switch r.method {
 	case proto.MethodBackendTools, proto.MethodBackendSetToolDisabled,
-		proto.MethodUsageSettings, proto.MethodUsageSetEnabled, proto.MethodUsageSetSource:
-		return m.daemonSettingsReply(r, msg), nil
-	}
-	if r.method == proto.MethodPluginsList || r.method == proto.MethodPluginsReload || r.method == proto.MethodPluginsSetEnabled {
-		return m.pluginSettingsReply(r, msg)
+		proto.MethodUsageSettings, proto.MethodUsageSetEnabled, proto.MethodUsageSetSource,
+		proto.MethodPluginsList, proto.MethodPluginsReload, proto.MethodPluginsSetEnabled:
+		return m.daemonSettingsReply(r, msg)
 	}
 	t := m.requestTab(r)
 	// Check ownership before clearing flags or restoring input. A draft's

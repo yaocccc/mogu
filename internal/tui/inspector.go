@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -873,4 +874,50 @@ func (m *Model) inspectorBlocksKey(k tea.KeyPressMsg, ch string, match func(stri
 	}
 	return k.Text != "" || match("app.clear") || match("app.editor.external") || match("app.clipboard.pasteImage") ||
 		match("app.message.followUp") || match("tui.input.submit") || match("tui.input.tab") || m.opts.Keys.EditorAction(ch, true) != ""
+}
+
+func (p *toolInspector) liveTimer() bool {
+	return p.liveSecond != 0 || p.child.conversation() && (p.child.doc.LiveSecond != 0 || p.child.loaded && p.child.dirty)
+}
+
+// Targets are in pane rows, including any intro before a recording starts.
+func (m *Model) displayTarget(x, y int) (render.Block, bool) {
+	p := &m.inspector
+	targets := p.targets
+	flat := p.child != nil && p.child.flat
+	if flat {
+		targets = p.child.logTargets
+	}
+	if len(targets) == 0 || !m.inspectorContains(x, y) {
+		return render.Block{}, false
+	}
+	// A replacement may have retired the last frame's template targets
+	// between a mouse press and release, including while details load.
+	if item, _, ok := m.inspectedTool(); !ok || p.needsDetails(&item) || p.child == nil {
+		return render.Block{}, false
+	}
+	left, width := m.inspectorContentBounds()
+	top := m.inspectorBodyTop()
+	if x < left || x >= left+width || y < top || y >= top+m.inspectorBodyHeight() {
+		return render.Block{}, false
+	}
+	row := p.offset + y - top
+	if i := blockAtOrBefore(targets, row); i >= 0 && row < targets[i].End {
+		return targets[i], true
+	}
+	return render.Block{}, false
+}
+
+func (m *Model) tapDisplay(b render.Block) tea.Cmd {
+	p := &m.inspector
+	if b.Role == "displaySection" {
+		maputil.Put(&p.folds, b.ID, !b.Expanded)
+		if w := p.child; w != nil && (w.flat || w.conversation()) {
+			w.dirty, w.follow = true, false
+		}
+	}
+	// Update schedules ticks before View has laid out newly revealed timers.
+	p.liveSecond = -1
+	p.cache = inspectorKey{}
+	return nil
 }

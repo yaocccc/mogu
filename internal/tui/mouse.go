@@ -221,7 +221,7 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 			p.panelWheel(g, v.X-m.lay.mainX-g.x, v.Y-g.y, delta)
 			return nil
 		}
-		if _, ok := p.stash.(*pluginsPage); ok {
+		if d, ok := p.stash.(*daemonSettingsPage); ok && d.isPlugins() {
 			g := m.lay.popup
 			x := v.X - m.lay.mainX
 			if !g.contains(x, v.Y) || !g.inOptionColumn(x) {
@@ -302,24 +302,20 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 	preview := g.previewEntry != nil && x-g.x >= g.previewLeft && x-g.x < g.w-3
 	// A refresh or selection change may precede the next frame. Reject
 	// stale instance clicks too: the catalog may have been reordered.
-	_, remote := p.stash.(*daemonSettingsPage)
-	if g.previewEntry != nil && (preview || remote) && g.previewEntry != &p.options[p.selected] {
+	d, remote := p.stash.(*daemonSettingsPage)
+	if g.previewEntry != nil && (preview || remote && !d.isPlugins()) && g.previewEntry != &p.options[p.selected] {
 		return nil
 	}
 	if preview {
-		if row < 0 || row >= len(g.pluginRows) {
+		if row < 0 || row >= len(g.pluginRows) || !remote || d.list != nil {
 			return nil
 		}
 		o := g.pluginRows[row]
-		switch d := p.stash.(type) {
-		case *pluginsPage:
-			if d.list == nil {
-				return m.togglePluginSwitch(p, d, o)
-			}
-		case *daemonSettingsPage:
-			if tool, ok := o.data.(backendToolRow); ok && !o.disabled && !d.busy && d.backend.list == nil {
-				return m.chooseBackendTool(p, d, tool)
-			}
+		if d.isPlugins() {
+			return m.togglePluginSwitch(p, d, o)
+		}
+		if tool, ok := o.data.(backendToolRow); ok && !o.disabled && !d.busy {
+			return m.chooseBackendTool(p, d, tool)
 		}
 		return nil
 	}

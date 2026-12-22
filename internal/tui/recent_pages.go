@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -60,12 +61,9 @@ func (p *recentPager) cancel() {
 	p.busy, p.more, p.refresh = false, false, false
 }
 
-// The current sidebarScope is a snapshot; mutate the actual pager instead.
 func (m *Model) sidebarRecent() (*recentPager, *[]proto.SessionSummary) {
-	if m.workspace != nil {
-		return &m.workspace.recentPages, &m.workspace.recent
-	}
-	return &m.recentPages, &m.recent
+	ws := m.sidebarScope()
+	return &ws.recentPages, &ws.recent
 }
 
 func (m *Model) moreRecent() tea.Cmd {
@@ -136,10 +134,7 @@ func (m *Model) watchRecentReady(v watchRecentMsg) tea.Cmd {
 }
 
 func (m *Model) recentFailed(s *daemonScope, cursor string, err error) tea.Cmd {
-	p := &m.recentPages
-	if s != nil {
-		p = &s.recentPages
-	}
+	p := &cmp.Or(s, &m.daemonScope).recentPages
 	p.cancel()
 	var e *proto.Error
 	if cursor != "" && errors.As(err, &e) && e.Reason == "list_changed" {
@@ -173,10 +168,8 @@ func mergeSessionPage[T any](pages *[]sessionPage, items *[]T, at int, cursor, n
 }
 
 func (m *Model) mergeRecent(s *daemonScope, cursor string, l proto.SessionsListResult) tea.Cmd {
-	p, rows := &m.recentPages, &m.recent
-	if s != nil {
-		p, rows = &s.recentPages, &s.recent
-	}
+	scope := cmp.Or(s, &m.daemonScope)
+	p, rows := &scope.recentPages, &scope.recent
 	p.busy = false
 	at := slices.IndexFunc(p.pages, func(page sessionPage) bool { return page.cursor == cursor })
 	m.updateSideChoices(func() {

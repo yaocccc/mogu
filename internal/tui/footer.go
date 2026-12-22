@@ -65,7 +65,7 @@ func (r footerRect) contains(x, y int) bool {
 
 // footerBlocked reports whether the model panel is unavailable for this tab.
 func (m *Model) footerBlocked(t *tab) bool {
-	return t != m.cur || m.top() != nil || m.form != nil || m.picker != nil || m.sideFocus || (t.meta().ReadOnly && !m.canSelectUnbound(t)) || m.lay.fullSide
+	return t != m.cur || m.hasOverlay() || m.sideFocus || (t.meta().ReadOnly && !m.canSelectUnbound(t)) || m.lay.fullSide
 }
 
 // footerVisible reports whether the focused tab's panel is on screen.

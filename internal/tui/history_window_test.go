@@ -39,7 +39,7 @@ func TestPrependToolFolds(t *testing.T) {
 		tb.snapshot = proto.Snapshot{Revision: 7, ItemBase: 2, Items: readSummaries("old", 6)}
 		tb.folds = map[string]bool{"tool-group:old-01": open, "tool-earlier:old-01": !open, "old-01": true}
 		tb.deferred = &deferredIntent{historyTarget: historyTarget{index: -2}, revision: 7, pending: true}
-		m := &Model{cur: tb}
+		m := &Model{daemonScope: daemonScope{cur: tb}}
 		page := proto.SessionHistoryPage{Revision: 7, Items: append(readSummaries("new", 1), view.Item{ID: "hidden", Role: "thinking"})}
 		m.historyReply(request{method: proto.MethodSessionHistory, session: tb.session}, tb, raw(page))
 		group, ok := tb.folds["tool-group:new-01"]
@@ -52,7 +52,7 @@ func TestOlderHistoryPrefetchAndAnchor(t *testing.T) {
 	tb := newTab()
 	tb.session, tb.ready, tb.follow = "h", true, false
 	tb.snapshot = proto.Snapshot{Revision: 7, ItemBase: 256, Items: []view.Item{{ID: "anchor", Role: "user", Text: strings.Repeat("line\n", 50)}}}
-	m := &Model{cur: tb, width: 80, height: 24}
+	m := &Model{daemonScope: daemonScope{cur: tb}, width: 80, height: 24}
 	m.lay.bodyHeight = 12
 	draw := func() {
 		m.transcript(tb, 80, m.lay.bodyHeight)

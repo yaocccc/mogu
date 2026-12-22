@@ -94,6 +94,9 @@ func (m *Model) top() *popup {
 	return nil
 }
 
+// hasOverlay reports whether a modal popup, project picker, or project form owns input.
+func (m *Model) hasOverlay() bool { return m.top() != nil || m.form != nil || m.picker != nil }
+
 func (m *Model) pop(p *popup) {
 	m.modals = slices.DeleteFunc(m.modals, func(q *popup) bool { return q == p })
 }

@@ -15,7 +15,7 @@ import (
 
 func startupSessionModel(t *testing.T) (*Model, request) {
 	t.Helper()
-	m := &Model{startup: true, conn: &client.Client{},
+	m := &Model{daemonScope: daemonScope{startup: true}, conn: &client.Client{},
 		opts:     Options{Cwd: "/agent", Keys: config.DefaultBindings()},
 		previews: map[string]*proto.ModelsPreviewResult{"/agent": {DefaultRoute: "A", Routes: routeRowsFixture()}},
 	}
