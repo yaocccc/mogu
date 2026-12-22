@@ -16,9 +16,19 @@ let revision = 0
 
 /** Owned by the shell, since the sidebar can be unmounted. */
 export function useWorktreeDiscovery() {
-  watch([scope, send, generation], () => {
-    if (snapshot.value?.scope !== scope.value) snapshot.value = undefined
-    void refreshWorktrees()
+  const sources = [scope, send, generation, () => browsing.value.historyVersion] as const
+  watch(sources, ([key, request, socket], [oldKey, oldRequest, oldSocket], cleanup) => {
+    if (snapshot.value?.scope !== key) snapshot.value = undefined
+    if (key !== oldKey || request !== oldRequest || socket !== oldSocket) {
+      void refreshWorktrees()
+      return
+    }
+    // Coalesce history hints. A manual refresh or creation supersedes the hint.
+    const id = ++revision
+    const timer = setTimeout(() => {
+      if (id === revision) void refreshWorktrees()
+    }, 150)
+    cleanup(() => clearTimeout(timer))
   }, { immediate: true })
   onScopeDispose(() => { revision++ })
 }

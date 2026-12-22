@@ -1455,15 +1455,35 @@ async function createSessionForTab(
   setAttempting: (v: boolean) => void,
 ): Promise<ModelRoute> {
   const cwd = creationCwd(tab)
+  const project = tab.projectCwd
+  const checkDraft = () => {
+    check()
+    if (project && (pinned.value || !isDraft(tab) || tab.receipt || !tab.sending ||
+        tab.projectCwd !== project || tab.cwd !== cwd)) {
+      throw new Error(t('Worktree selection changed before sending', '发送前工作树选择已改变'))
+    }
+  }
   const staged = { ...tab.staged }
   persist()
   const catalog = await call(Methods.ModelsPreview, { cwd })
-  check()
+  checkDraft()
   const route = initialRoute(catalog, { staged })
   if (!route) {
     throw new Error(catalog.routes?.some(r => r.available) ? chooseModel() : `${noUsableModels()}. ${checkModelHost()}`)
   }
   if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
+  if (project) {
+    // A removed checkout may now be an ordinary directory. Verify the exact
+    // sibling just before creation, independently of the browsing cache.
+    const trees = (await call(Methods.WorktreesList, { cwd: project }).catch(() => null))?.worktrees
+    checkDraft()
+    if (!Array.isArray(trees)) {
+      throw localError(Codes.Unavailable, t('Could not verify the selected worktree', '无法核实选中的工作树'))
+    }
+    if (!trees.some((tree, i) => i > 0 && tree?.cwd === cwd)) {
+      throw localError(Codes.NotFound, t('Selected worktree not found in this project', '未在此项目中找到选中的工作树'))
+    }
+  }
   const creationId = newOperationId()
   tab.creationReleased = false
   tab.creationId = creationId

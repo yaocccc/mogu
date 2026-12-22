@@ -75,6 +75,23 @@ func TestWorktreesSelectionWire(t *testing.T) {
 	a.fails(proto.CodeConflict, proto.MethodWorktreesCreate, proto.WorktreeCreateParams{Cwd: repo, Name: "never", Path: stale})
 }
 
+func TestWorktreesReusedRegistrationWire(t *testing.T) {
+	a, repo := worktreeFixture(t)
+	root := filepath.Dir(repo)
+	linked, stale := filepath.Join(root, "linked"), filepath.Join(root, "stale")
+	gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
+	gitRun(t, repo, "worktree", "add", "-q", "--detach", stale)
+	gitRun(t, repo, "worktree", "lock", stale)
+	require.NoError(t, os.Rename(stale, stale+"-moved"))
+	gitRun(t, root, "init", "-q", "-b", "independent", stale)
+	for _, pair := range [][2]string{{repo, linked}, {linked, repo}} {
+		got := callResult[proto.WorktreesListResult](a, proto.MethodWorktreesList, proto.WorktreesListParams{Cwd: pair[0]})
+		require.Thatf(t, len(got.Worktrees) == 2 && got.Worktrees[0].Cwd == pair[0] && got.Worktrees[1].Cwd == pair[1], "reused registration: %+v", got)
+	}
+	require.NoError(t, os.Rename(stale, stale+"-independent"))
+	a.fails(proto.CodeConflict, proto.MethodWorktreesCreate, proto.WorktreeCreateParams{Cwd: linked, Name: "never", Path: stale})
+}
+
 func TestWorktreesCreateWire(t *testing.T) {
 	a, repo := worktreeFixture(t)
 	root := filepath.Dir(repo)

@@ -1201,8 +1201,43 @@ describe('routed operation recovery', () => {
       return { ...env, state, tab, sent, submit }
     }
 
+    it.each(['missing', 'failed', 'reconnected'])('keeps the linked draft without creating a session when discovery is %s', async mode => {
+      const env = await setup()
+      const state = await import('@/features/composer/state')
+      state.installComposerState()
+      const { submit } = await import('@/features/composer/actions')
+      const tab = env.store.newDraft('/p')
+      env.store.setDraftWorktree(tab, '/tree')
+      tab.staged.routeId = 'r'
+      tab.draft = '  exact input\n'
+      state.updateImages(tab, [image])
+      const sent = submit(tab, tab.draft)
+      await env.reply(Methods.ModelsPreview, preview)
+      expect(env.pending(Methods.SessionNew)).toBeUndefined()
+      expect(tab.receipt).toBeUndefined()
+      expect(tab.creationId).toBeUndefined()
+      expect(env.pending(Methods.WorktreesList)?.params).toEqual({ cwd: '/p' })
+      if (mode === 'failed') await env.fail(Methods.WorktreesList, 'unknown')
+      else {
+        if (mode === 'reconnected') env.connection.connection.generation++
+        const cwd = mode === 'missing' ? '/tree/other' : '/tree'
+        await env.reply(Methods.WorktreesList, { worktrees: [{ cwd: '/p' }, { cwd }] })
+      }
+      expect(await sent).toBe(false)
+      expect(env.sock().methods()).not.toContain(Methods.SessionNew)
+      expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+      expect(tab).toMatchObject({ projectCwd: '/p', cwd: '/tree', draft: '  exact input\n', staged: { routeId: 'r' }, sending: false, pending: '' })
+      expect(tab.receipt).toBeUndefined()
+      expect(tab.creationId).toBeUndefined()
+      expect(state.attachmentsOf(tab.id)).toEqual([image])
+      if (mode !== 'reconnected') expect(env.ui.ui.toasts.at(-1)?.text).toMatch(/worktree|工作树/i)
+      const page = await setup({}, true)
+      expect(page.store.newDraft('/p')).toMatchObject({ cwd: '/tree', draft: tab.draft, staged: tab.staged })
+      expectNoReplay(page.sock())
+    })
+
     it('sends a worktree draft with its images, then starts clean at the project', async () => {
-      const { store, pending, reply } = await setup()
+      const { store, pending, reply, sock } = await setup()
       const state = await import('@/features/composer/state')
       state.installComposerState()
       const { submit } = await import('@/features/composer/actions')
@@ -1220,6 +1255,9 @@ describe('routed operation recovery', () => {
       const sent = submit(draft, 'first')
       expect(store.setDraftWorktree(draft, project)).toBe(false)
       expect((await reply(Methods.ModelsPreview, preview)).params).toEqual({ cwd: '/tree' })
+      expect(store.setDraftWorktree(draft, project)).toBe(false)
+      expect(await submit(draft, 'duplicate')).toBe(false)
+      expect((await reply(Methods.WorktreesList, { worktrees: [{ cwd: project }, { cwd: '/tree' }] })).params).toEqual({ cwd: project })
       expect(pending(Methods.SessionNew)?.params).toMatchObject({ cwd: '/tree', routeId: 'r' })
       expect(store.setDraftWorktree(draft, project)).toBe(false)
       await reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L', cwd: '/tree' } })
@@ -1227,6 +1265,8 @@ describe('routed operation recovery', () => {
       expect(pending(Methods.SessionSubmit)?.params).toMatchObject({ text: 'first', images: [{ data: image.data }] })
       await reply(Methods.SessionSubmit, { operationId: draft.receipt!.operationId, logicalId: 'L', state: 'completed' })
       expect(await sent).toBe(true)
+      const delivery = [Methods.WorktreesList, Methods.SessionNew, Methods.SessionSubscribe, Methods.SessionSubmit]
+      expect(sock().methods().filter(m => delivery.some(method => method === m))).toEqual(delivery)
       expect(draft.cwd).toBe('/tree')
       expect(draft).not.toHaveProperty('projectCwd')
       expect(store.setDraftWorktree(draft, project)).toBe(false)
@@ -1236,12 +1276,43 @@ describe('routed operation recovery', () => {
       expect(state.attachmentsOf(next.id)).toEqual([])
     })
 
+    it('keeps edits from another page separate from an unresolved worktree creation', async () => {
+      const first = await setup()
+      const tab = first.store.newDraft('/p')
+      first.store.setDraftWorktree(tab, '/tree')
+      tab.draft = 'original'
+      await vi.advanceTimersByTimeAsync(300)
+      const second = await setup({}, true)
+      const copy = second.store.newDraft('/p')
+      expect(copy.draft).toBe('original')
+      const sent = first.store.send(tab.id, tab.draft)
+      await first.reply(Methods.ModelsPreview, preview)
+      await first.reply(Methods.WorktreesList, { worktrees: [{ cwd: '/p' }, { cwd: '/tree' }] })
+      const operationId = tab.creationId
+      copy.draft = 'other page'
+      await vi.advanceTimersByTimeAsync(300)
+      await first.fail(Methods.SessionNew, 'unknown')
+      expect(await sent).toBe(false)
+      const page = await setup({}, true)
+      const fresh = page.store.newDraft('/p')
+      expect(fresh).toMatchObject({ cwd: '/tree', draft: 'other page' })
+      expect(fresh.receipt).toBeUndefined()
+      expect(page.pending(Methods.OperationsGet)?.params).toEqual({ operationId })
+      await page.reply(Methods.OperationsGet, { operationId, logicalId: '', state: 'not_written' })
+      expect(page.store.sessions.tabs.find(t => t.draft === 'original')).toMatchObject({ cwd: '/tree', creationReleased: true })
+      expect(page.store.newDraft('/p')).toBe(fresh)
+      expect(page.sock().methods()).not.toContain(Methods.WorktreesList)
+      expect(page.sock().methods()).not.toContain(Methods.SessionNew)
+      expect(page.sock().methods()).not.toContain(Methods.SessionSubmit)
+    })
+
     it('recovers a refused worktree creation without taking a replacement project draft', async () => {
       const { store, reply, fail } = await setup()
       const first = store.newDraft('/p')
       store.setDraftWorktree(first, '/tree')
       const sent = store.send(first.id, 'original')
       await reply(Methods.ModelsPreview, preview)
+      await reply(Methods.WorktreesList, { worktrees: [{ cwd: '/p' }, { cwd: '/tree' }] })
       store.newDraft('/p').draft = 'replacement'
       await fail(Methods.SessionNew, 'bad_request')
       expect(await sent).toBe(false)
@@ -3188,6 +3259,31 @@ describe('saved views and drafts', () => {
     const reloaded = await setup({}, true)
     expect(reloaded.store.newDraft().draft).toBe('project draft')
     expect(reloaded.store.openSession({ logicalId: session.logicalId })!.draft).toBe('session draft')
+  })
+
+  it('saves new input with its worktree after another page clears the slot, but not the untouched copy', async () => {
+    const first = await setup()
+    const original = first.store.newDraft('/p')
+    first.store.setDraftWorktree(original, '/tree')
+    original.draft = 'old'
+    original.staged.routeId = 'r'
+    await vi.advanceTimersByTimeAsync(300)
+    const second = await setup({}, true)
+    const copy = second.store.newDraft('/p')
+    expect(copy).toMatchObject({ cwd: '/tree', draft: 'old' })
+    first.store.setDraftWorktree(original, '/p')
+    original.draft = ''
+    original.staged = {}
+    await vi.advanceTimersByTimeAsync(300)
+    second.store.newDraft('/other').draft = 'unrelated'
+    await vi.advanceTimersByTimeAsync(300)
+    const key = storageKey('daemon', URL, 'views')
+    expect(JSON.parse(localStorage.getItem(key)!).fresh['/p']).toBeUndefined()
+    copy.draft = 'new input'
+    await vi.advanceTimersByTimeAsync(300)
+    first.connection.disconnect()
+    const page = await setup({}, true)
+    expect(page.store.newDraft('/p')).toMatchObject({ cwd: '/tree', projectCwd: '/p', draft: 'new input', staged: { routeId: 'r' } })
   })
 
   it('does not apply a stale worktree switch to another page’s newer text', async () => {

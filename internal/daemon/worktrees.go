@@ -97,6 +97,23 @@ func checkoutMarker(root string) bool {
 	return err == nil && (i.IsDir() || i.Mode().IsRegular())
 }
 
+// Check the checkout root and identify its shared administration directory in
+// one invocation. The path comes last because it may contain newlines.
+func checkoutCommonDir(ctx context.Context, root string) (string, error) {
+	out, err := worktreeGit(ctx, root, "rev-parse", "--is-inside-work-tree", "--show-prefix", "--path-format=absolute", "--git-common-dir")
+	if gitExited(err, 128) {
+		return "", nil
+	}
+	if err != nil {
+		return "", problem(proto.CodeBackend, "cannot inspect project checkout")
+	}
+	dir, ok := strings.CutPrefix(out, "true\n\n")
+	if !ok {
+		return "", nil
+	}
+	return strings.TrimSuffix(dir, "\n"), nil
+}
+
 func inspectWorktrees(ctx context.Context, cwd string) (worktreeProject, error) {
 	p := worktreeProject{WorktreesListResult: proto.WorktreesListResult{Worktrees: []proto.Worktree{}}}
 	if !filepath.IsAbs(cwd) {
@@ -113,18 +130,33 @@ func inspectWorktrees(ctx context.Context, cwd string) (worktreeProject, error) 
 	if !checkoutMarker(root) {
 		return p, nil
 	}
-	where, err := worktreeGit(ctx, root, "rev-parse", "--is-inside-work-tree", "--show-prefix")
-	if gitExited(err, 128) || err == nil && where != "true\n\n" {
-		return p, nil
-	}
-	if err != nil {
-		return p, problem(proto.CodeBackend, "cannot inspect project checkout")
+	common, err := checkoutCommonDir(ctx, root)
+	if err != nil || common == "" {
+		return p, err
 	}
 	data, err := worktreeGit(ctx, root, "worktree", "list", "--porcelain", "-z")
 	if err != nil || !strings.HasSuffix(data, "\x00\x00") {
 		return p, problem(proto.CodeBackend, "cannot list Git worktrees")
 	}
-	return parseWorktrees(root, data)
+	p, err = parseWorktrees(root, data)
+	if err != nil || len(p.Worktrees) < 2 {
+		return p, err
+	}
+	// Probe only after enforcing the candidate limit. Even a locked entry
+	// can now point at an unrelated checkout. Keep registered intact so its
+	// path remains reserved even when it is no longer a project member.
+	members := p.Worktrees[:1]
+	for _, w := range p.Worktrees[1:] {
+		dir, err := checkoutCommonDir(ctx, w.Cwd)
+		if err != nil {
+			return p, err
+		}
+		if dir == common {
+			members = append(members, w)
+		}
+	}
+	p.Worktrees = members
+	return p, nil
 }
 
 func worktreeHash(s string) bool {

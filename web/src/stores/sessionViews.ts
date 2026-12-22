@@ -118,8 +118,16 @@ function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts']
   for (const key of new Set([...Object.keys(previous), ...Object.keys(local)])) {
     const before = previous[key], next = local[key], current = stored[key]
     if (before === next) continue
-    // A checkout and its input move together. Never apply a stale target to
-    // another page's text, or merge edits across different checkouts.
+    if (!current && before?.worktree) {
+      // Another page consumed the slot. Only a real edit can reclaim it;
+      // a text-only edit must bring its checkout and staged choice with it.
+      if (next && (next.draft !== before.draft || next.worktree !== before.worktree || !same(next.staged, before.staged))) {
+        stored[key] = next
+      }
+      continue
+    }
+    // Never apply a stale target to another page's text, or merge edits
+    // across different checkouts.
     if (before?.worktree !== current?.worktree) continue
     if (before?.worktree !== next?.worktree) {
       if (before?.draft !== current?.draft ||
