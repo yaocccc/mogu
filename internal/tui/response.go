@@ -45,12 +45,11 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 	case proto.MethodFSDirs:
 		return updateJSON(res, func(v proto.FSDirsResult) { m.formDirsReady(r, v) })
 	case proto.MethodFSGit:
-		return updateJSON(res, func(v proto.FSGitResult) {
+		return receiveJSON(res, func(v proto.FSGitResult) tea.Cmd {
 			if r.action == actDashGit {
-				m.worktreeReady(r, v.Git)
-			} else {
-				m.gitReady(r, v)
+				return m.worktreeReady(r, v.Git)
 			}
+			return m.gitReady(r, v)
 		})
 	case proto.MethodDashboardSubscribe:
 		return updateJSON(res, func(v view.Dashboard) {
@@ -418,7 +417,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			m.warn(m.tr("Could not load sessions: ", "无法加载会话：") + line(e.Message))
 		}
 	case r.action == "" && r.method == proto.MethodSessionsList:
-		if r.activeCache == nil && r.titleTabs == nil && r.version == m.historyVersion && r.cwd == m.opts.Cwd {
+		if r.activeCache == nil && r.titleTabs == nil && m.currentRecent(r) {
 			return m.recentFailed(nil, r.cursor, e)
 		}
 	case r.action == "" && r.method == proto.MethodSessionsDirs:

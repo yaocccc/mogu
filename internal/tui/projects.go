@@ -281,12 +281,16 @@ func (m *Model) setProject(cwd string) tea.Cmd {
 	}
 	m.side.historyOffset = 0
 	m.recent, m.recentPages = nil, recentPager{}
-	return tea.Batch(focus, m.refreshLater())
+	// A restored draft may preview its execution tree instead of the project.
+	m.trees.git = m.previewCwd() != cwd && m.cur.draftProject() == cwd
+	m.startupHistory = false
+	return tea.Batch(focus, m.refreshLater(), m.restartProjectResume())
 }
 
 func (m *Model) setDraftCwd(cwd string) tea.Cmd {
 	if cwd != m.opts.Cwd {
 		m.dismissWorktree()
+		m.trees = projectTrees{version: m.trees.version + 1}
 	}
 	m.opts.Cwd = cwd
 	t := m.cur

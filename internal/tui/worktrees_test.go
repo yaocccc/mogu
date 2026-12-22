@@ -172,7 +172,7 @@ func TestDraftWorktreeSwitchRefresh(t *testing.T) {
 	pickTree(t, m, d)
 	for _, dir := range []string{"/other", "/project"} {
 		drain(t, m, m.setProject(dir))
-		var git, models int
+		var git, models, discovery int
 		for _, f := range queued(d) {
 			switch f.Method {
 			case proto.MethodFSGit, proto.MethodModelsPreview:
@@ -185,11 +185,19 @@ func TestDraftWorktreeSwitchRefresh(t *testing.T) {
 					models++
 				}
 			case proto.MethodSessionsList, proto.MethodSessionsDirs:
+			case proto.MethodWorktreesList:
+				q, err := decode[proto.WorktreesListParams](f.Params)
+				require.NoError(t, err)
+				require.That(t, dir == "/project" && q.Cwd == dir, q)
+				discovery++
 			default:
 				t.Fatalf("unexpected %s", f.Method)
 			}
 		}
 		require.That(t, git == 1 && models == 1, dir, git, models)
+		if dir == "/project" {
+			require.That(t, discovery == 1, discovery)
+		}
 	}
 	require.That(t, m.cur.cwd == "/trees/one")
 }

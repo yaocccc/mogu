@@ -189,6 +189,7 @@ type Model struct {
 	attempts int
 
 	generation, historyVersion, popupVersion uint64
+	recentID                                 uint64
 	frame                                    int
 	ticking                                  bool
 	lastClear                                time.Time

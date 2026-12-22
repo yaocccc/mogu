@@ -71,6 +71,9 @@ func (m *Model) showResume(all, hidden bool, backend string) tea.Cmd {
 
 func (m *Model) resumePage(p *popup, cursor string) tea.Cmd {
 	q := proto.SessionsListParams{Cwd: p.resumeCwd, Hidden: p.hidden, Cursor: cursor, Limit: sessionPageSize, Indexed: true}
+	if !p.scopeAll {
+		q.AdditionalCwds = m.trees.paths
+	}
 	q.Query, q.Source = strings.TrimSpace(p.edit.Value()), p.resumeBackend
 	p.resumeBusy = true
 	return m.call(request{method: proto.MethodSessionsList, action: actResume, version: p.version, cursor: cursor}, q)
@@ -271,7 +274,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 		if p.resumeBackend != "" && s.Source != p.resumeBackend {
 			continue
 		}
-		detail := render.Variant(p.scopeAll, m.displayPath(s.Cwd), "")
+		detail := render.Variant(p.scopeAll, m.displayPath(s.Cwd), m.trees.label(s.Cwd))
 		key := historyKey(s.LogicalID, s.File)
 		page = append(page, option{label: m.summaryTitle(s), detail: detail, meta: relTime(s.Modified, now), value: key, data: s, current: key != "" && key == viewing})
 	}

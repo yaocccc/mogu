@@ -124,7 +124,8 @@ func (m *Model) requestDirs() tea.Cmd {
 const sessionPageSize = 20
 
 func (m *Model) history() tea.Cmd {
-	return m.loadRecent(nil, "")
+	m.trees.started = true
+	return tea.Batch(m.loadRecent(nil, ""), m.discoverTrees())
 }
 
 func (m *Model) refreshLater() tea.Cmd {
@@ -175,6 +176,7 @@ func (m *Model) dropConnection() {
 	}
 	m.conn = nil
 	m.recentPages.cancel()
+	m.trees.unsupported = false
 	m.info.PluginBindings = nil
 	m.setPluginCommands(nil)
 	m.previews = map[string]*proto.ModelsPreviewResult{}

@@ -252,10 +252,10 @@ func (m *Model) requestWorktree(cwd string, hint worktreeHint, now time.Time) te
 	return m.call(request{method: proto.MethodFSGit, action: actDashGit, cwd: cwd, version: d.gitVersion}, proto.FSGitParams{Cwd: cwd, WithLines: true})
 }
 
-func (m *Model) worktreeReady(r request, g *view.GitStatus) {
+func (m *Model) worktreeReady(r request, g *view.GitStatus) tea.Cmd {
 	d := &m.dash
 	if r.version != d.gitVersion || r.cwd != d.gitCwd {
-		return
+		return nil
 	}
 	d.git, d.gitReady, d.gitPending = g, true, false
 	if r.cwd == m.previewCwd() {
@@ -269,6 +269,10 @@ func (m *Model) worktreeReady(r request, g *view.GitStatus) {
 			m.git.status = &status
 		}
 	}
+	if g != nil {
+		return m.projectGit(r.cwd)
+	}
+	return nil
 }
 
 // dashboardSettled handles a subscribe/unsubscribe response or error.

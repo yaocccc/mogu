@@ -3,6 +3,7 @@ package tui
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -116,7 +117,9 @@ func (m *Model) treeReply(r request, msg client.Message) tea.Cmd {
 			return m.notice(m.tr("Worktree created but not selected: ", "工作树已创建，未切换：") + line(v.Cwd))
 		}
 		m.notice(m.tr("Worktree created: ", "工作树已创建：") + line(v.Cwd))
-		return m.useDraftTree(f.tab, v.Cwd)
+		paths := slices.Concat(m.trees.paths, []string{v.Cwd})
+		slices.Sort(paths)
+		return tea.Batch(m.useDraftTree(f.tab, v.Cwd), m.setTreePaths(slices.Compact(paths)))
 	}
 	if m.tree != f || m.treeCreate == f {
 		return nil
@@ -144,7 +147,7 @@ func (m *Model) treeReply(r request, msg client.Message) tea.Cmd {
 		}
 		return m.warn(m.tr("Worktree missing · choose again with /worktree · draft kept", "工作树不存在 · 请用 /worktree 重新选择 · 草稿已保留"))
 	}
-	return m.pickDraftTree(f, v)
+	return tea.Batch(m.pickDraftTree(f, v), m.setTreeList(v))
 }
 
 func (m *Model) useDraftTree(t *tab, cwd string) tea.Cmd {
@@ -162,7 +165,7 @@ func (m *Model) useDraftTree(t *tab, cwd string) tea.Cmd {
 func (m *Model) pickDraftTree(f *draftTree, v proto.WorktreesListResult) tea.Cmd {
 	p := newPopup(kindList, m.tr("Draft worktree", "草稿工作树"))
 	p.tag = "worktree"
-	p.options = []option{{label: m.tr("Original workspace", "原工作区"), detail: line(f.project), value: f.project, current: f.cwd == f.project}}
+	p.options = []option{{label: m.tr("Main workspace", "主工作区"), detail: line(f.project), value: f.project, current: f.cwd == f.project}}
 	if len(v.Worktrees) == 0 {
 		p.message = m.tr("Project is not a Git worktree root", "项目不是 Git 工作树根目录")
 	} else {
@@ -171,7 +174,7 @@ func (m *Model) pickDraftTree(f *draftTree, v proto.WorktreesListResult) tea.Cmd
 				p.options = append(p.options, option{label: line(cmp.Or(tree.Branch, tree.Head, baseName(tree.Cwd))), detail: line(tree.Cwd), value: tree.Cwd, current: tree.Cwd == f.cwd})
 			}
 		}
-		p.options = append(p.options, option{label: m.tr("Create new worktree…", "创建新工作树…")})
+		p.options = append(p.options, option{label: m.tr("New worktree…", "新建工作树…")})
 	}
 	p.choose = func(m *Model, o option) tea.Cmd {
 		if !f.canChoose(m) {
@@ -200,7 +203,7 @@ func (m *Model) reviewTree(f *draftTree, dir string, q proto.WorktreeCreateParam
 	p := newPopup(kindList, m.tr("Create worktree?", "确认创建工作树？"))
 	p.tag = "worktree"
 	p.message = fmt.Sprintf(m.tr("From %s · uncommitted changes are not copied", "源工作区 %s · 不复制未提交的更改"), line(f.project))
-	p.options = []option{{label: m.tr("Create and select", "创建并选用")}}
+	p.options = []option{{label: m.tr("Create and use", "创建并选用")}}
 	fields := []struct {
 		label, fallback string
 		value           *string

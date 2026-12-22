@@ -91,7 +91,8 @@ func (m *Model) sideEntries() []sideEntry {
 	}
 	for _, s := range ws.running {
 		key := historyKey(s.LogicalID, s.File)
-		if s.Hidden || ws.hidden[s.LogicalID] || filepath.Clean(s.Cwd) != filepath.Clean(ws.cwd) || (key != "" && seen[key]) {
+		if s.Hidden || ws.hidden[s.LogicalID] || (key != "" && seen[key]) ||
+			(filepath.Clean(s.Cwd) != filepath.Clean(ws.cwd) && !ws.trees.contains(s.Cwd)) {
 			continue
 		}
 		if key != "" {
@@ -525,6 +526,9 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	}
 	for i, e := range entries {
 		ctx.History[i] = e.name
+		if label := ws.trees.label(e.sum.Cwd); label != "" {
+			ctx.History[i] += " · " + label
+		}
 		age := recentAge(now, e.sum.Modified)
 		if e.depth != 0 || e.status != "" || age != "" {
 			if ctx.HistoryMeta == nil {

@@ -284,6 +284,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.tree != nil {
 		return m.treeReply(r, msg), nil
 	}
+	if r.method == proto.MethodWorktreesList {
+		return m.discoveredTrees(r, msg), nil
+	}
 	if r.method == proto.MethodSessionSummary {
 		return m.summaryReply(r, msg), nil
 	}
@@ -446,7 +449,7 @@ func (m *Model) liveReady(l proto.SessionsLive) tea.Cmd {
 }
 
 func (m *Model) recentReady(r request, l proto.SessionsListResult) tea.Cmd {
-	if r.version != m.historyVersion || r.cwd != m.opts.Cwd {
+	if !m.currentRecent(r) {
 		return nil
 	}
 	m.listedVisible(l.Sessions)
@@ -474,11 +477,18 @@ func (m *Model) continueStartup() tea.Cmd {
 	if !m.opts.Continue {
 		return nil
 	}
-	if len(m.recent) > 0 {
+	// The first page was project-only, even if discovery finished first.
+	var open tea.Cmd
+	if len(m.recent) > 0 && sameFile(m.recent[0].Cwd, m.opts.Cwd) {
 		s := m.recent[0]
-		return m.openRecent(recentTarget{logicalID: s.LogicalID, file: s.File, cwd: s.Cwd})
+		open = m.openRecent(recentTarget{logicalID: s.LogicalID, file: s.File, cwd: s.Cwd})
+	} else {
+		open = m.notice(m.tr("No saved sessions in this project", "当前项目没有历史会话"))
 	}
-	return m.notice(m.tr("No saved sessions in this project", "当前项目没有历史会话"))
+	if len(m.trees.paths) != 0 {
+		return tea.Batch(open, m.restartRecent(m.trees.paths))
+	}
+	return open
 }
 
 // settleStartup runs after the first project list when the directory did
