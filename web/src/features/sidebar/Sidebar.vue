@@ -375,8 +375,7 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
             :data-depth="e.row?.depth ?? 0"
           >
             <button
-              class="mg-sidebar-entry gap-2 text-fg"
-              :class="e.worktree ? 'h-auto py-1' : 'max-md:h-10'"
+              class="mg-sidebar-entry gap-2 text-fg max-md:h-10"
               :style="{ paddingLeft: 12 + e.indent + 'px' }"
               :title="e.hint"
               data-testid="session-entry"
@@ -384,16 +383,16 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
               @click="pick(e.open)"
             >
               <span v-if="e.row?.depth" class="w-3 shrink-0 text-muted" aria-hidden="true">↳</span>
-              <span class="min-w-0 flex-1">
+              <span class="flex min-w-0 flex-1 items-center">
+                <template v-if="e.worktree">
+                  <span class="max-w-[40%] shrink-0 truncate text-dim" :title="e.worktree" data-testid="recent-worktree">{{ baseName(e.worktree) }}</span>
+                  <span class="shrink-0 text-dim" aria-hidden="true">/</span>
+                </template>
                 <span
-                  class="block truncate"
+                  class="min-w-0 flex-1 truncate"
                   :class="e.state === 'working' && 'mg-sweep'"
                   :data-testid="e.row ? 'history-title' : 'entry-title'"
                 >{{ e.title }} {{ availability(e.row?.summary.availability || e.live?.availability) }}</span>
-                <span v-if="e.worktree" class="flex items-center gap-1 text-meta text-muted" :title="e.worktree" data-testid="recent-worktree">
-                  <Icon name="branch" :size="12" class="shrink-0" />
-                  <span class="truncate">{{ baseName(e.worktree) }}</span>
-                </span>
               </span>
               <span
                 v-if="e.showWaiting" class="w-3.5 shrink-0 text-center font-semibold text-warning"

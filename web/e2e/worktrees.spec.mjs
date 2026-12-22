@@ -113,10 +113,14 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
     assert.deepEqual(sessions, expected.map(([dir]) => [dir, project]), 'no session creation before Send')
   }
   async function recent(cwd) {
-    const tag = byId('history-row').getByTestId('recent-worktree').filter({ hasText: basename(cwd) })
+    const row = byId('history-row').filter({ has: byId('recent-worktree').filter({ hasText: basename(cwd) }) })
+    const tag = row.getByTestId('recent-worktree')
     await tag.waitFor({ timeout: 15000 })
     assert.equal((await tag.innerText()).trim(), basename(cwd))
     assert.equal(await tag.getAttribute('title'), cwd)
+    const prefix = await tag.boundingBox()
+    const title = await row.getByTestId('history-title').boundingBox()
+    assert.ok(prefix.y === title.y && prefix.x + prefix.width <= title.x, 'worktree precedes the title on the same line')
     return tag
   }
   async function firstSend(cwd, message) {

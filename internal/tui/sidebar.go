@@ -519,15 +519,13 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	}
 	for i, e := range entries {
 		ctx.History[i] = e.name
-		if label := checkoutLabel(ws.cwd, e.sum.Cwd); label != "" {
-			ctx.History[i] += " · " + label
-		}
+		label := checkoutLabel(ws.cwd, e.sum.Cwd)
 		age := recentAge(now, e.sum.Modified)
-		if e.depth != 0 || e.status != "" || age != "" {
+		if e.depth != 0 || e.status != "" || age != "" || label != "" {
 			if ctx.HistoryMeta == nil {
 				ctx.HistoryMeta = make([]render.SidebarHistoryMeta, len(entries))
 			}
-			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Age: age, Status: e.status}
+			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Age: age, Status: e.status, Checkout: label}
 		}
 	}
 	_, inner := m.sideContent()
@@ -629,6 +627,48 @@ func (t *tab) runStarted() time.Time {
 	return time.Time{}
 }
 
+func (s *daemonScope) cardProject(t *tab, cwd string) string {
+	root := cmp.Or(s.cardProjectCwd(t), cwd)
+	name := baseName(root)
+	if j := workspaceProject(s.projects, root); j >= 0 {
+		p := s.projects[j]
+		name = cmp.Or(p.Name, baseName(p.Cwd))
+	}
+	if checkout := checkoutLabel(root, cwd); checkout != "" {
+		return name + "/" + checkout
+	}
+	return name
+}
+
+func (s *daemonScope) cardProjectCwd(t *tab) string {
+	if t.summary != nil && t.summary.ProjectCwd != "" {
+		return t.summary.ProjectCwd
+	}
+	if root := cmp.Or(t.projectCwd, t.snapshot.Meta.ProjectCwd); root != "" {
+		return root
+	}
+	// A tab can temporarily lack a snapshot while opening or reconnecting.
+	matches := func(id, session, file string) bool {
+		if t.logicalID != "" && id != "" {
+			return t.logicalID == id
+		}
+		return t.session != "" && t.session == session || sameFile(t.file, file)
+	}
+	for i := range s.running {
+		r := &s.running[i]
+		if r.ProjectCwd != "" && matches(r.LogicalID, r.Session, r.File) {
+			return r.ProjectCwd
+		}
+	}
+	for i := range s.recent {
+		r := &s.recent[i]
+		if r.ProjectCwd != "" && matches(r.LogicalID, "", r.File) {
+			return r.ProjectCwd
+		}
+	}
+	return ""
+}
+
 func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render.SessionRow {
 	hovered := m.cardHoverIndex(layout)
 	focused := -1
@@ -646,7 +686,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 	}
 	names := m.hostNames(parked, s.activeCount() > len(s.remote))
 	for i := range rows {
-		projects := m.projects
+		scope := &m.daemonScope
 		var started time.Time
 		skew := m.skew
 		var title, backend, label, status, host, cwd string
@@ -658,11 +698,11 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 			if r.WorkingStartedAt > 0 {
 				started = time.UnixMilli(r.WorkingStartedAt)
 			}
-		} else if scope := s.remote[t]; scope != nil {
+		} else if s.remote[t] != nil {
+			scope = s.remote[t]
 			card := scope.cards[t]
 			title, backend, status = card.title, card.backend, card.status
 			label = cmp.Or(card.backendLabel, line(backend))
-			projects = scope.projects
 			cwd, started, skew = t.cwd, card.started, scope.skew
 			host = names[scope.key]
 			if w := m.watches[scope.key]; w != nil && (w.refused || w.incompatible || w.retry > 0) {
@@ -673,11 +713,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 			label = m.cardBackendLabel(t, backend)
 			cwd, started, host = t.cwd, t.runStarted(), names[m.daemonKey()]
 		}
-		project := baseName(cwd)
-		if j := workspaceProject(projects, cwd); j >= 0 {
-			p := projects[j]
-			project = cmp.Or(p.Name, baseName(p.Cwd))
-		}
+		project := scope.cardProject(s.open[i], cwd)
 		if backend != "" {
 			backends[backend] = true
 		}
