@@ -12,7 +12,6 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
@@ -44,7 +43,7 @@ type transcriptBinding struct {
 	epoch  uint64
 	toolID string
 	index  int
-	d      subsession.Transcript
+	d      childTranscript
 	grant  *childGrant // exact occurrence, including across same-ID reuse
 }
 
@@ -58,8 +57,8 @@ type transcriptEntry struct {
 	transcriptBinding
 	parent  subsessionParent
 	model   string
-	replay  subsession.Replay
-	cursor  subsession.Cursor
+	replay  childReplayState
+	cursor  childCursor
 	writer  *execution.Session
 	out     proto.WorkerTranscript
 	shown   bool         // out holds a successful read
@@ -95,23 +94,21 @@ func (h *handle) subsessionAccess(p *peer, v proto.WorkerTranscriptParams) error
 		return logicalUnavailable("identity_pending")
 	}
 	m, err := h.routeMember(p)
-	w := h.routes.writer
-	if err != nil || w.Source().Key != m.Key || w.Source().Epoch != h.routes.epoch ||
-		h.routes.writerInstance != m.Instance || h.hidden || h.s.blockedRouteWriter(m.Instance, m.Key) {
+	if err != nil || !h.writerMatchesMember(m) || h.routes.writerInstance != m.Instance || h.hidden || h.s.blockedRouteWriter(m.Instance, m.Key) {
 		return logicalUnavailable("binding_changed")
 	}
 	return nil
 }
 
 type subsessionMatch struct {
-	subsession.Task
+	childTask
 	parent subsessionParent
 	toolID string
 	grant  *childGrant
 }
 
 func (m subsessionMatch) binding(epoch uint64) transcriptBinding {
-	return transcriptBinding{m.parent.childReader, epoch, m.toolID, m.Index, *m.Transcript, m.grant}
+	return transcriptBinding{m.parent.childReader, epoch, m.toolID, m.index, *m.transcript, m.grant}
 }
 
 // subsessionTask requires both a current declaration and an exact live grant.
@@ -120,7 +117,7 @@ func (h *handle) subsessionTask(v proto.WorkerTranscriptParams) (subsessionMatch
 	if byID == (v.ToolID != "" || v.Task != nil) || !byID && (v.ToolID == "" || v.Task == nil) {
 		return subsessionMatch{}, &proto.Error{Code: proto.CodeBadRequest, Message: "give either id or toolId and task"}
 	}
-	if byID && !subsession.ValidID(v.ID) {
+	if byID && !validTranscriptID(v.ID) {
 		return subsessionMatch{}, &proto.Error{Code: proto.CodeBadRequest, Message: "invalid subsession transcript id"}
 	}
 	views := h.childViews()
@@ -140,23 +137,23 @@ func (h *handle) subsessionTask(v proto.WorkerTranscriptParams) (subsessionMatch
 		parent := h.subsessionParent(views, it.ToolName, it.Details)
 		for _, t := range parent.tasks {
 			if byID {
-				if t.Transcript == nil || t.Transcript.ID != v.ID {
+				if t.transcript == nil || t.transcript.ID != v.ID {
 					continue
 				}
-			} else if t.Index != *v.Task {
+			} else if t.index != *v.Task {
 				continue
 			}
-			if t.Malformed {
+			if t.malformed {
 				return subsessionMatch{}, transcriptProblem(proto.WorkerTranscriptInvalid, "the task's recording descriptor is invalid")
 			}
-			if t.Transcript == nil {
+			if t.transcript == nil {
 				return subsessionMatch{}, transcriptProblem(proto.WorkerTranscriptNotRecorded, "the task saved no recording")
 			}
 			if h.routes.writer == nil {
 				return subsessionMatch{}, transcriptProblem(proto.WorkerTranscriptNotLive, "the session has no live writer")
 			}
-			grant := h.childReports.grants[it.ToolID][t.Index]
-			if h.childReports.current(h) && grant != nil && *grant == parent.grant(*t.Transcript) {
+			grant := h.childReports.grants[it.ToolID][t.index]
+			if h.childReports.current(h) && grant != nil && *grant == parent.grant(*t.transcript) {
 				return subsessionMatch{t, parent, it.ToolID, grant}, nil
 			}
 		}
@@ -182,13 +179,13 @@ func (h *handle) subsessionTranscript(p *peer, id uint64, raw json.RawMessage) {
 	now := time.Now()
 	h.pruneTranscripts(now)
 	binding := task.binding(h.routes.epoch)
-	e := h.transcripts[task.Transcript.ID]
+	e := h.transcripts[task.transcript.ID]
 	if e != nil && e.transcriptBinding != binding {
 		if e.reading {
 			p.reply(id, nil, problem(proto.CodeBusy, "a previous recording is still being read"))
 			return
 		}
-		delete(h.transcripts, task.Transcript.ID)
+		delete(h.transcripts, task.transcript.ID)
 		e = nil
 	}
 	if e == nil {
@@ -202,12 +199,12 @@ func (h *handle) subsessionTranscript(p *peer, id uint64, raw json.RawMessage) {
 			p.reply(id, nil, problem(proto.CodeBusy, "too many subsession transcripts are being read"))
 			return
 		}
-		e = &transcriptEntry{transcriptBinding: binding, replay: subsession.NewReplay(projector.NewRecordingReplay())}
-		maputil.Put(&h.transcripts, task.Transcript.ID, e)
+		e = &transcriptEntry{transcriptBinding: binding, replay: newChildReplay(projector.NewRecordingReplay())}
+		maputil.Put(&h.transcripts, task.transcript.ID, e)
 	}
 	e.parent = task.parent
-	e.model, e.used = task.ModelID, now
-	if task.Active {
+	e.model, e.used = task.modelID, now
+	if task.active {
 		e.settled = time.Time{}
 	} else if e.settled.IsZero() {
 		e.settled = now
@@ -227,7 +224,7 @@ func (h *handle) subsessionTranscript(p *peer, id uint64, raw json.RawMessage) {
 			return
 		}
 		current, perr := h.subsessionTask(v)
-		if h.transcripts[task.Transcript.ID] != e || perr != nil || current.binding(epoch) != binding {
+		if h.transcripts[task.transcript.ID] != e || perr != nil || current.binding(epoch) != binding {
 			p.reply(id, nil, logicalUnavailable("binding_changed"))
 			return
 		}
@@ -245,9 +242,9 @@ func (e *transcriptEntry) stale(now time.Time) bool {
 	switch {
 	case e.more:
 		return true
-	case e.failure != nil || e.replay.Err != nil && !e.replay.Stopped:
+	case e.failure != nil || e.replay.err != nil && !e.replay.stopped:
 		return now.Sub(e.readAt) >= subsessionTranscriptRetry
-	case e.replay.Stopped:
+	case e.replay.stopped:
 		return false
 	}
 	return now.Sub(e.readAt) >= subsessionTranscriptFresh
@@ -313,10 +310,10 @@ func (h *handle) recordingAllowed(e *transcriptEntry) bool {
 func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 	writer := h.routes.writer
 	if e.writer != writer {
-		e.writer, e.cursor = writer, subsession.Cursor{}
+		e.writer, e.cursor = writer, childCursor{}
 	}
 	cursor, d, reader := e.cursor, e.d, e.childReader
-	// Only one read can own this recording. Apply detaches new records;
+	// Only one read can own this recording. apply detaches new records;
 	// an empty poll can keep the entire last published view.
 	prepared := e.replay
 	taskEnded := !e.settled.IsZero() && now.Sub(e.settled) > subsessionTranscriptGrace
@@ -331,11 +328,11 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 			return nil
 		}
 		identityErr := check(ctx)
-		var next subsession.Cursor
-		var batch subsession.Batch
+		var next childCursor
+		var page driver.RecordingPage
 		var err error
 		if identityErr == nil {
-			next, batch, err = cursor.ReadGranted(ctx, writer, reader.method, d, func(ctx context.Context) error {
+			next, page, err = cursor.readGranted(ctx, writer, reader.method, d, func(ctx context.Context) error {
 				identityErr = check(ctx)
 				return identityErr
 			})
@@ -348,7 +345,7 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 		}
 		if errors.Is(identityErr, context.DeadlineExceeded) {
 			// Discard any unverified result and keep the last verified cursor.
-			next, batch, err = cursor, subsession.Batch{}, identityErr
+			next, page, err = cursor, driver.RecordingPage{}, identityErr
 		} else if identityErr != nil {
 			h.post(func() {
 				if h.transcripts[d.ID] == e {
@@ -362,26 +359,26 @@ func (h *handle) readTranscript(e *transcriptEntry, now time.Time) {
 			return
 		}
 		if err == nil || shown {
-			prepared.Apply(subsession.ReplayRead{Batch: batch, Descriptor: d, Err: err, Partial: next.Partial(), TaskEnded: taskEnded})
+			prepared.apply(childReplayRead{page: page, descriptor: d, err: err, partial: next.partial, taskEnded: taskEnded})
 		}
 		out := proto.WorkerTranscript{Model: model}
 		if out.Model == "" {
-			out.Model = prepared.Model()
+			out.Model = prepared.model()
 		}
-		if len(batch.Records) > 0 && prepared.Err == nil && err == nil {
-			items, tail := prepared.ItemParts()
+		if len(page.Records) > 0 && prepared.err == nil && err == nil {
+			items, tail := prepared.itemParts()
 			out.Items, out.Omitted = reader.boundItems(items, tail, subsessionTranscriptBytes)
 		}
 		h.post(func() {
 			if h.transcripts[d.ID] == e && !h.recordingAllowed(e) {
 				delete(h.transcripts, d.ID)
 			}
-			h.transcriptRead(e, writer, next, batch, err, prepared, out)
+			h.transcriptRead(e, writer, next, page, err, prepared, out)
 		})
 	})
 }
 
-func (h *handle) transcriptRead(e *transcriptEntry, writer *execution.Session, next subsession.Cursor, batch subsession.Batch, err error, replay subsession.Replay, out proto.WorkerTranscript) {
+func (h *handle) transcriptRead(e *transcriptEntry, writer *execution.Session, next childCursor, page driver.RecordingPage, err error, replay childReplayState, out proto.WorkerTranscript) {
 	e.reading, e.readAt = false, time.Now()
 	waiters := e.waiters
 	e.waiters = nil
@@ -395,27 +392,27 @@ func (h *handle) transcriptRead(e *transcriptEntry, writer *execution.Session, n
 		return
 	}
 	if err != nil && !e.shown {
-		reason := subsession.Reason(err)
+		reason := transcriptReason(err)
 		e.failure = transcriptProblem(reason, err.Error())
-		e.cursor, e.more = subsession.Cursor{}, false
+		e.cursor, e.more = childCursor{}, false
 		return
 	}
 	e.failure = nil
-	if err == nil && replay.Err == nil {
-		e.cursor, e.more = next, batch.More
+	if err == nil && replay.err == nil {
+		e.cursor, e.more = next, page.More
 	} else {
 		e.more = false // Never advance past a failed batch.
 	}
 	e.replay = replay
-	out.ID, out.Busy, out.Ended = e.d.ID, replay.Busy(), replay.Stopped
-	out.Status, out.Incomplete, out.Error = replay.Status, replay.Incomplete, replay.Detail
-	if replay.Err != nil {
-		out.Reason = subsession.Reason(replay.Err)
+	out.ID, out.Busy, out.Ended = e.d.ID, replay.busy(), replay.stopped
+	out.Status, out.Incomplete, out.Error = replay.status, replay.incomplete, replay.detail
+	if replay.err != nil {
+		out.Reason = transcriptReason(replay.err)
 	}
-	if len(batch.Records) == 0 || replay.Err != nil {
+	if len(page.Records) == 0 || replay.err != nil {
 		out.Items, out.Omitted = e.out.Items, e.out.Omitted
 	}
-	if !e.shown || !sameTranscript(e.out, out, replay.TailOnly()) {
+	if !e.shown || !sameTranscript(e.out, out, replay.tailOnly()) {
 		out.Revision = transcriptRevisions.Add(1)
 		e.out = out
 	}

@@ -197,7 +197,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s.byLogical = make(map[string]*handle)
 	s.opening = make(map[string]chan struct{})
-	s.scanner = catalog.NewScanner(backends, s.index, s.discoveryChanged)
+	s.scanner = catalog.NewScanner(backends, s.index, s.notifyIndexedSessions)
 	s.scanner.Start(ctx)
 	s.startIndexedTitles()
 	s.watchSpeeds()
@@ -617,6 +617,34 @@ func (s *Server) remove(h *handle) {
 		s.broadcastLiveLocked()
 	}
 }
+
+// Caller holds mu.
+func (s *Server) liveForLocked(p *peer) proto.SessionsLive {
+	rows := make([]proto.SessionInfo, 0, len(s.live))
+	for _, v := range s.live {
+		if h := s.handles[v.Session]; h != nil && h.metaVisibility(p) == readOnlyDraft {
+			v.ReadOnly = true
+		}
+		rows = append(rows, v)
+	}
+	return proto.SessionsLive{Sessions: rows}
+}
+
+func (s *Server) broadcastLiveLocked() {
+	// Only draft creators see a different live list. Share the encoded
+	// read-only version among the remaining peers.
+	common := event(proto.EventSessionsLive, s.liveForLocked(nil))
+	for p := range s.peers {
+		msg := common
+		for _, v := range s.live {
+			if h := s.handles[v.Session]; h != nil && h.creation != nil && h.creation.creator == p {
+				msg = event(proto.EventSessionsLive, s.liveForLocked(p))
+				break
+			}
+		}
+		p.send(msg)
+	}
+}
 func directory(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -694,7 +722,7 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 		var v proto.FSGitParams
 		var cwd string
 		if err = decode(f.Params, &v); err == nil {
-			cwd, err = s.gitDirectory(v.Cwd)
+			cwd, err = s.existingDirectory(v.Cwd)
 		}
 		if err == nil {
 			// Answer from the query goroutine; this connection keeps reading.

@@ -10,17 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Dispatch must revalidate only the frozen target. The picker explicitly asks
-// for all instances; an unrelated unavailable model/list is not a send fence.
-func (h *handle) fetchRouteModels(done func(proto.ModelsResult, error)) {
-	j := h.routes.sending
-	if j == nil || j.route.BackendID == "" {
-		done(proto.ModelsResult{}, logicalUnavailable("route_unavailable"))
-		return
-	}
-	h.fetchModelDirectory(j.route.BackendID, nil, done)
-}
-
 // done runs on the actor. If the actor is gone, only lost may run on the worker.
 func (h *handle) fetchModelDirectory(only string, lost func(), done func(proto.ModelsResult, error)) {
 	w, epoch := h.routes.writer, h.routes.epoch
@@ -118,7 +107,7 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 		v.Cwd, err = row.CWD, e
 	}
 	if err == nil {
-		v.Cwd, err = s.gitDirectory(v.Cwd)
+		v.Cwd, err = s.existingDirectory(v.Cwd)
 	}
 	if err != nil {
 		p.reply(f.ID, nil, routeError(err))
@@ -151,7 +140,7 @@ func (s *Server) filePreview(d nativeFileStore, v proto.ModelsPreviewParams) (pr
 		}
 		return d.PreviewFile(file)
 	}
-	cwd, err := s.gitDirectory(v.Cwd) // absolute or "~", existing; empty = default
+	cwd, err := s.existingDirectory(v.Cwd) // absolute or "~", existing; empty = default
 	if err != nil {
 		return empty, err
 	}

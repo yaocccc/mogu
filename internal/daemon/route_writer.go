@@ -16,6 +16,8 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+const startTimeout = 20 * time.Second
+
 // Callers reserve the actor's write slot until the open completes.
 func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 	previous := h.phase
@@ -249,12 +251,12 @@ func (h *handle) watchRoute(w *execution.Session) {
 				_ = h.interruptRouteOperations()
 				h.routes.paused = true
 				if policy.EOF == driver.FencedReleaseOnEOF {
-					h.releaseRouteWriter(false, true, nil)
+					h.releaseRouteWriter(releaseExited, nil)
 					return
 				}
 				h.phase = proto.PhaseFailed
 				if !h.routes.closing() && policy.EOF == driver.ReleaseOnEOF {
-					h.releaseClosedRoute(nil)
+					h.releaseRouteWriter(releaseGraceful, nil)
 				}
 				h.failure = "writer exited"
 				h.publish()
@@ -377,7 +379,7 @@ func (h *handle) confirmNeutralIdle() {
 			return
 		}
 		if h.leaveIdle(now.Before(period.deadline)) {
-			h.releaseClosedRoute(nil)
+			h.releaseRouteWriter(releaseGraceful, nil)
 		}
 	})
 }

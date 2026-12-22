@@ -27,7 +27,7 @@ func ToolNames() []string { return slices.Sorted(maps.Keys(toolOverrides)) }
 // Capabilities reports the instance ceiling for the native app server.
 func Capabilities() driver.Capabilities {
 	return driver.Capabilities{
-		SetModel: true, SetThinking: true, Images: true, Steer: true,
-		Approval: true, Fork: true, Compact: true,
+		SetThinking: true, Images: true, Steer: true,
+		Fork: true, Compact: true,
 	}
 }

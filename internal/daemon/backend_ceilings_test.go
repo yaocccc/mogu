@@ -25,13 +25,13 @@ func TestConfiguredBackendCeilings(t *testing.T) {
 	_, disabled := r.Lookup("disabled")
 	require.That(t, !disabled && cfg.DefaultBackend == "native" && cfg.fileRoot == primary, "wrong default or primary Pi")
 
-	controller := driver.Capabilities{SetModel: true, SetThinking: true, Images: true, Steer: true}
+	controller := driver.Capabilities{SetThinking: true, Images: true, Steer: true}
 	native := controller
 	controller.RequireAppliedSelection = true
 	controller.Fork, controller.Compact, controller.CompactInstructions = true, true, true
 	controller.Commands, controller.CompactInPlace, controller.LiveRename = true, true, true
 	controller.Dequeue, controller.FollowUp = true, true
-	native.Approval, native.Fork, native.Compact = true, true, true
+	native.Fork, native.Compact = true, true
 	for id, want := range map[string]driver.Capabilities{"native": native, "first": controller, "pi": controller} {
 		i, err := r.Writer(id)
 		require.NoError(t, err)

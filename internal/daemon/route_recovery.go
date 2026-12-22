@@ -65,7 +65,7 @@ func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 	var r proto.ModelRoute
 	var result any
 	var err error
-	if v.Cwd, err = s.gitDirectory(v.Cwd); err == nil {
+	if v.Cwd, err = s.existingDirectory(v.Cwd); err == nil {
 		r, err = s.findRoute(p.ctx, v.Cwd, v.RouteID, v.Thinking)
 	}
 	if err == nil {

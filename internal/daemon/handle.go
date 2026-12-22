@@ -54,7 +54,6 @@ type handle struct {
 	gracefulExit                              atomic.Bool   // Graceful exit in progress, for deliver
 	index                                     indexRead
 
-	historyGap   bool // displayed history may be incomplete even after this writer stops
 	display      toolProjection
 	toolViewWake chan struct{} // coalesced tool view registry changes
 	git          *view.GitStatus

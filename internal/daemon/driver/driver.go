@@ -90,6 +90,16 @@ type History struct {
 type HistoryReader interface {
 	ReadHistory(context.Context, NativeKey, Span) (History, error)
 }
+
+// PublicHistory authorizes only branch-authenticated conversation text.
+// The Markdown formatter masks credential values before copying any text.
+type PublicHistory interface {
+	PublicRecord(NativeKey, Record) bool
+}
+
+type LiveHistoryReader interface {
+	ReadLiveHistory(context.Context, string) (History, error)
+}
 type Driver interface {
 	HistoryReader
 	Models(ctx context.Context, cwd string) ([]Model, error)

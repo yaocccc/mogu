@@ -120,7 +120,7 @@ func TestSessionSummaryPublication(t *testing.T) {
 				// Revoke catalog membership without changing the displayed identity or writer.
 				_, changed, err := s.index.Observe(t.Context(), h.source, driver.Metadata{Key: h.coldMember.Key, CWD: "/other"})
 				require.NoError(t, err)
-				require.That(t, changed && !h.pluginReadable(t.Context(), p, epoch))
+				require.That(t, changed && !h.readableEpoch(t.Context(), p, epoch))
 			case "reload":
 				require.NoError(t, s.plugins.manager.ReloadOne("demo"))
 				s.pluginsUpdated()

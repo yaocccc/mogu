@@ -179,7 +179,7 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 	s.mu.Unlock()
 	if creation != nil {
 		// An unbound reservation isn't an alias or a general-purpose handle.
-		if (p != creation.creator && method != proto.MethodSessionSubscribe) || method == proto.MethodSessionOpen || method == proto.MethodSessionFork {
+		if (p != creation.creator && method != proto.MethodSessionSubscribe) || method == proto.MethodSessionFork {
 			return logicalUnavailable("identity_pending")
 		}
 		if reading || fileSearch {
@@ -215,8 +215,6 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 		return nil
 	case method == proto.MethodSessionDialog || method == proto.MethodSessionWorkerTranscript:
 		return nil // actor checks subscription, live occurrence and binding epoch
-	case method == proto.MethodSessionClose:
-		return nil
 	case method == proto.MethodSessionFork:
 		return nil // actor checks ownership and the selected cursor
 	}

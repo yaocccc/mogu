@@ -53,7 +53,6 @@ func bindTestPiHistory(t *testing.T, h *handle) {
 		h.state.ID = "s"
 	}
 	h.file = filepath.Join(d.StorageRoot(), "sessions", "test.jsonl")
-	h.state.File = h.file
 	require.NoError(t, os.MkdirAll(filepath.Dir(h.file), 0700))
 	header := marshal(map[string]string{"type": "session", "id": h.state.ID, "cwd": h.state.Cwd})
 	require.NoError(t, os.WriteFile(h.file, append(header, '\n'), 0600))

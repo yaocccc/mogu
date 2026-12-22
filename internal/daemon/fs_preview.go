@@ -29,10 +29,7 @@ func (s *Server) previewFile(p *peer, f proto.Frame) error {
 // Actor only, both at admission and immediately before enqueueing the reply.
 // Use the history membership checks even for controller-backed cold views.
 func (h *handle) canPreview(p *peer, cwd string, epoch uint64) bool {
-	_, subscribed := h.subs[p]
-	return subscribed && p.ctx.Err() == nil && !h.retired && !h.routes.writeFenced() && !h.routes.transition.Load() &&
-		h.routes.epoch == epoch && filepath.IsAbs(cwd) && h.state.Cwd == cwd && h.s.lookupHandle(h.id) == h &&
-		h.s.handleAccess(p, h, proto.MethodFSPreview) == nil && p.ctx.Err() == nil
+	return h.readableEpoch(p.ctx, p, epoch) && filepath.IsAbs(cwd) && h.state.Cwd == cwd && h.s.lookupHandle(h.id) == h
 }
 
 func (h *handle) startPreview(p *peer, id uint64, v proto.FSPreviewParams) {

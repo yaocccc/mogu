@@ -93,7 +93,7 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 		}
 		checkBoth("title-only refresh")
 		// The removed direct-file reconciler explicitly excluded controllers.
-		s.discoveryChanged()
+		s.notifyIndexedSessions()
 		checkBoth("native discovery")
 	})
 }

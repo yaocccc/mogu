@@ -42,7 +42,7 @@ func (h *handle) routeDequeue(p *peer, id uint64) error {
 		p.reply(id, proto.DequeueResult{}, nil)
 		return nil
 	}
-	if w.Source().Key != m.Key || w.Source().Epoch != epoch {
+	if !h.writerMatchesMember(m) {
 		return logicalUnavailable("binding_changed")
 	}
 	d := h.beginWithdrawal()
@@ -96,7 +96,7 @@ func (h *handle) finishWithdrawal(p *peer, id uint64, d *nativeWithdrawal, q dri
 		for id := range d.queued {
 			delete(r.nativeQueued, id)
 		}
-		if taken, remaining := dequeuedOps(ops, d.queued, out); len(taken) > 0 {
+		if taken, remaining := matchNativeQueue(ops, d.queued, q); len(taken) > 0 {
 			h.settleRouteOps("", "dequeued", taken, remaining)
 		}
 	}
@@ -108,10 +108,6 @@ func (h *handle) finishWithdrawal(p *peer, id uint64, d *nativeWithdrawal, q dri
 	h.publish()
 	h.pumpRoute()
 	p.reply(id, out, routeError(err))
-}
-
-func dequeuedOps(ops []catalog.Operation, queued map[string][sha256.Size]byte, result proto.DequeueResult) (taken, remaining []catalog.Operation) {
-	return matchNativeQueue(ops, queued, driver.QueueSnapshot(result))
 }
 
 // Each native queue is FIFO. Match from the tail so an identical message

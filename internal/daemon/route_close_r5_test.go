@@ -182,7 +182,7 @@ func TestCloseRespectsControllerAndNativeMutationR5(t *testing.T) {
 	check := func(want string) {
 		t.Helper()
 		for _, force := range []bool{false, true} {
-			err := h.stopFrameTarget(testSessionCall(t, proto.Frame{Method: proto.MethodSessionClose, Params: marshal(proto.SessionCloseParams{Force: force})}))
+			err := h.checkCloseTarget(testSessionCall(t, proto.Frame{Method: proto.MethodSessionClose, Params: marshal(proto.SessionCloseParams{Force: force})}).ref)
 			require.That(t, (err == nil) == (want == "") && (err == nil || wireErr(err).Reason == want), force, err)
 		}
 	}

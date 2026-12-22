@@ -41,7 +41,7 @@ func TestRouteRecordingAdmission(t *testing.T) {
 				require.That(t, err != nil && err.Code == proto.CodeNotFound, "display inferred permission", err)
 				return
 			}
-			require.That(t, err == nil && got.Transcript.ID == childID, got, err)
+			require.That(t, err == nil && got.transcript.ID == childID, got, err)
 			previous := got.binding(h.routes.epoch)
 			if mode == "revoked" {
 				h.displayUpdate(h.routes.writer, driver.Event{Kind: driver.StateUpdated, Source: e.Source, TurnID: e.TurnID, State: &driver.StateUpdate{},

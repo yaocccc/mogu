@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -52,9 +51,9 @@ func (prev childEvents) ReplayRecording(events []json.RawMessage, reset bool) (d
 	return driver.RecordingProjection{Next: next, Items: state.Items, MessageCount: state.MessageCount}, nil
 }
 
-func childReplay(t testing.TB) subsession.Replay {
+func childReplay(t testing.TB) childReplayState {
 	t.Helper()
-	return subsession.NewReplay(childEvents{})
+	return newChildReplay(childEvents{})
 }
 
 func childFixture(t *testing.T) (*handle, proto.WorkerTranscriptParams) {
@@ -143,7 +142,7 @@ read:
 		h.observeReport(&h.childReports, r)
 		for _, query := range []proto.WorkerTranscriptParams{q, {ID: childID}} {
 			m, err := h.subsessionTask(query)
-			require.That(t, err == nil && m.Transcript.ID == childID && m.parent.method == "audit.transcript" && m.Active && m.ModelID == "local", err)
+			require.That(t, err == nil && m.transcript.ID == childID && m.parent.method == "audit.transcript" && m.active && m.modelID == "local", err)
 		}
 		h.observeToolReports(r.ToolName, r.ToolID, nil)
 		_, err := h.subsessionTask(q)
@@ -181,7 +180,7 @@ func childAccessCheck(t *testing.T, h *handle, q proto.WorkerTranscriptParams) f
 		for _, query := range []proto.WorkerTranscriptParams{q, {ID: childID}} {
 			m, err := h.subsessionTask(query)
 			if want {
-				require.That(t, err == nil && m.Transcript.ID == childID, query, err)
+				require.That(t, err == nil && m.transcript.ID == childID, query, err)
 			} else {
 				require.That(t, err != nil && err.Code == proto.CodeNotFound, query, err)
 			}
@@ -225,11 +224,11 @@ func TestChildTranscriptLiveCallIdentity(t *testing.T) {
 	h, q := childFixture(t)
 	item := h.state.Items[0]
 	history := childReplay(t)
-	history.Apply(subsession.ReplayRead{Batch: subsession.Batch{Records: []json.RawMessage{
+	history.apply(childReplayRead{page: driver.RecordingPage{Records: []json.RawMessage{
 		[]byte(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"ns.audit","arguments":{}}]}}`),
 	}}})
-	require.NoError(t, history.Err)
-	projected := history.View()
+	require.NoError(t, history.err)
+	projected := history.view()
 	h.state.Items, h.state.MessageCount = projected.Items, projected.MessageCount
 	require.That(t, len(h.state.Items) == 1 && h.state.Items[0].ToolName == item.ToolName)
 	item.ToolName = h.state.Items[0].ToolName
@@ -570,7 +569,7 @@ func TestChildTranscriptRequiresCurrentDeclaration(t *testing.T) {
 		for _, query := range []proto.WorkerTranscriptParams{q, {ID: childID}} {
 			m, err := h.subsessionTask(query)
 			if allowed {
-				require.That(t, err == nil && m.Transcript.ID == childID, query, err)
+				require.That(t, err == nil && m.transcript.ID == childID, query, err)
 			} else {
 				require.That(t, err != nil && err.Code == proto.CodeNotFound, query, err)
 			}

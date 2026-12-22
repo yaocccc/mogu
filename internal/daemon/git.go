@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,12 +63,37 @@ func (s *Server) expandCwd(cwd string) string {
 	return cwd
 }
 
-func (s *Server) gitDirectory(cwd string) (string, error) {
+func (s *Server) existingDirectory(cwd string) (string, error) {
 	cwd = s.expandCwd(cwd)
 	if !filepath.IsAbs(cwd) {
 		return "", problem(proto.CodeBadRequest, "expected absolute directory path")
 	}
 	return directory(filepath.Clean(cwd))
+}
+
+// requestGit refreshes Meta.Git outside the actor; only a change publishes.
+func (h *handle) requestGit() {
+	cwd := h.state.Cwd
+	if !filepath.IsAbs(cwd) || h.s.ctx == nil {
+		return
+	}
+	h.gitAsked++
+	seq := h.gitAsked
+	h.s.gitStatusFor(cwd, false, func(g *view.GitStatus) {
+		// Don't block a shared query on this actor. post gives up on shutdown.
+		go h.post(func() {
+			// A later request never receives an older status: ignore
+			// answers that arrive after a newer one was applied.
+			if seq <= h.gitSeen || h.state.Cwd != cwd {
+				return
+			}
+			h.gitSeen = seq
+			if !reflect.DeepEqual(h.git, g) {
+				h.git = g
+				h.publish()
+			}
+		})
+	})
 }
 
 // gitStatusFor serves fs.git and session metadata. Clients can request

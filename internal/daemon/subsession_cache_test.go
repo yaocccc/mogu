@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 	"weak"
 
-	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -35,11 +35,11 @@ func TestSubsessionTaskRechecksCachedParent(t *testing.T) {
 	replacement := json.RawMessage(strings.Replace(string(details), childID, other, 1))
 	h.observeToolReports(item.ToolName, item.ToolID, details)
 	first, err := h.subsessionTask(q)
-	require.That(t, err == nil && first.Transcript.ID == childID)
+	require.That(t, err == nil && first.transcript.ID == childID)
 	h.transcripts = map[string]*transcriptEntry{childID: {parent: first.parent}}
 	for _, query := range []proto.WorkerTranscriptParams{q, {ID: childID}} {
 		cached, err := h.subsessionTask(query)
-		require.That(t, err == nil && cached.Transcript == first.Transcript, "reparsed unchanged report")
+		require.That(t, err == nil && cached.transcript == first.transcript, "reparsed unchanged report")
 		h.coldMember.Key.Kind = "codex"
 		_, err = h.subsessionTask(query)
 		require.That(t, err != nil && err.Code == proto.CodeNotFound)
@@ -55,7 +55,7 @@ func TestSubsessionTaskRechecksCachedParent(t *testing.T) {
 	item.Details = replacement
 	h.observeToolReports(item.ToolName, item.ToolID, replacement)
 	replaced, err := h.subsessionTask(q)
-	require.That(t, err == nil && replaced.Transcript.ID == other)
+	require.That(t, err == nil && replaced.transcript.ID == other)
 }
 
 func TestSubsessionMessageLayouts(t *testing.T) {
@@ -75,13 +75,13 @@ func TestSubsessionMessageLayouts(t *testing.T) {
 	const prompt = "Format:\n{\"example\":1}\nprefix {\"request\":\"wrong\"}\n {\"request\":\"first\"} \r\n{\"request\":\"last\"}"
 	const answer = "{\n\"ok\":true,\"files\":[\"a\",\"b\"]\n}"
 	replay := childReplay(t)
-	replay.Apply(subsession.ReplayRead{Batch: subsession.Batch{Reset: true, Records: []json.RawMessage{
+	replay.apply(childReplayRead{page: driver.RecordingPage{Reset: true, Records: []json.RawMessage{
 		[]byte(`{"type":"worker_transcript_header","entries":[]}`),
 		[]byte(fmt.Sprintf(`{"type":"message_end","message":{"role":"user","content":%q}}`, prompt)),
 		[]byte(fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`, answer)),
 	}}})
-	require.NoError(t, replay.Err)
-	items, tail := replay.ItemParts()
+	require.NoError(t, replay.err)
+	items, tail := replay.itemParts()
 	got, omitted := reader.boundItems(items, tail, subsessionTranscriptBytes)
 	require.That(t, omitted == 0 && len(got) == 2 && got[0].Text == prompt && got[1].Text == answer, got)
 	require.That(t, got[0].Display != nil && got[1].Display != nil, "missing replay displays")
@@ -99,14 +99,14 @@ func TestSubsessionTranscriptTailRevision(t *testing.T) {
 	e := transcriptEntry{replay: childReplay(t)}
 	apply := func(reset bool, records ...json.RawMessage) proto.WorkerTranscript {
 		t.Helper()
-		batch := subsession.Batch{Records: records, Reset: reset}
+		batch := driver.RecordingPage{Records: records, Reset: reset}
 		r := e.replay
-		r.Apply(subsession.ReplayRead{Batch: batch})
-		require.NoError(t, r.Err)
-		items, tail := r.ItemParts()
+		r.apply(childReplayRead{page: batch})
+		require.NoError(t, r.err)
+		items, tail := r.itemParts()
 		var out proto.WorkerTranscript
 		out.Items, out.Omitted = childReader{}.boundItems(items, tail, subsessionTranscriptBytes)
-		h.transcriptRead(&e, nil, subsession.Cursor{}, batch, nil, r, out)
+		h.transcriptRead(&e, nil, childCursor{}, batch, nil, r, out)
 		return e.out
 	}
 	header := json.RawMessage(`{"type":"worker_transcript_header","entries":[]}`)
@@ -119,9 +119,9 @@ func TestSubsessionTranscriptTailRevision(t *testing.T) {
 	initial := apply(true, header, user("old"), delta("a"))
 	changed := apply(false, delta("b"))
 	require.That(t, changed.Revision != initial.Revision && initial.Items[1].Text == "a" && changed.Items[1].Text == "ab")
-	items, tail := e.replay.ItemParts()
+	items, tail := e.replay.itemParts()
 	require.That(t, tail != nil && items[1].Text == "a")
-	full := e.replay.View().Items
+	full := e.replay.view().Items
 	exact := itemSize(&full[0]) + itemSize(&full[1])
 	for _, limit := range []int{exact, exact - 1, 2} {
 		got, omitted := childReader{}.boundItems(items, tail, limit)
@@ -143,12 +143,12 @@ func BenchmarkSubsessionTranscriptTail(b *testing.B) {
 			}
 			delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}`)
 			r := childReplay(b)
-			r.Apply(subsession.ReplayRead{Batch: subsession.Batch{Records: append(records, delta)}})
-			r.Apply(subsession.ReplayRead{Batch: subsession.Batch{Records: []json.RawMessage{delta}}})
-			require.Thatf(b, r.TailOnly() && len(r.View().Items) == n+1, "invalid replay: %v", r.Err)
+			r.apply(childReplayRead{page: driver.RecordingPage{Records: append(records, delta)}})
+			r.apply(childReplayRead{page: driver.RecordingPage{Records: []json.RawMessage{delta}}})
+			require.Thatf(b, r.tailOnly() && len(r.view().Items) == n+1, "invalid replay: %v", r.err)
 			b.ReportAllocs()
 			for b.Loop() {
-				items, tail := r.ItemParts()
+				items, tail := r.itemParts()
 				childReader{}.boundItems(items, tail, subsessionTranscriptBytes)
 			}
 		})

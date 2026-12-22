@@ -504,7 +504,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		if err = decode(f.Params, &v); err != nil {
 			break
 		}
-		if err = h.stopFrameTarget(f); err != nil {
+		if err = h.checkCloseTarget(f.ref); err != nil {
 			break
 		}
 		if err = h.prepareRouteClose(v.Force, tail); err != nil {
@@ -517,7 +517,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 				err = logicalUnavailable("reconciliation_required")
 			}
 		case v.Force:
-			h.releaseClosingRoute(true, func(e error) { p.reply(f.ID, nil, e) })
+			h.releaseRouteWriter(releaseForce, func(e error) { p.reply(f.ID, nil, e) })
 			return
 		default:
 			h.confirmRouteClose(p, f.Frame)

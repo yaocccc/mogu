@@ -24,8 +24,8 @@ func limitedActions(t *testing.T) edgeFixture {
 		cd := newWireCodex(t, b.Root, b.Bin)
 		var err error
 		c.Backends, err = driver.NewRegistry(
-			driver.Instance{ID: a.ID, Kind: a.Driver, Driver: pd, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true, Compact: true}},
-			driver.Instance{ID: b.ID, Kind: b.Driver, Driver: cd, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true}},
+			driver.Instance{ID: a.ID, Kind: a.Driver, Driver: pd, Health: driver.Ready, Capabilities: driver.Capabilities{Compact: true}},
+			driver.Instance{ID: b.ID, Kind: b.Driver, Driver: cd, Health: driver.Ready},
 		)
 		require.NoError(t, err)
 		c.BackendConfigs = nil

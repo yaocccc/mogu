@@ -17,10 +17,6 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-func (s *Server) discoveryChanged() {
-	s.notifyIndexedSessions()
-}
-
 func (s *Server) notifyIndexedSessions() {
 	s.broadcast(proto.EventSessionsChanged, struct{}{})
 }
@@ -362,7 +358,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 			if ms[0].Availability != "missing" {
 				a.File = s.primaryFilePath(ms[0])
 			}
-			a.NativeDelete = a.File == "" && s.nativeFileOwner(ms[0])
+			a.NativeDelete = a.File == "" && s.fileDeleteOwner(ms[0]) != nil
 		}
 		// Reuse an opened reader's bounded display title without parsing
 		// native history during enumeration or treating cold views as live.
@@ -416,23 +412,13 @@ func (s *Server) describe(ms []catalog.Member) (string, string) {
 	}
 	m := ms[0]
 	i, ok := s.backends.Lookup(m.Instance)
-	matches := func(i driver.Instance, alias bool) bool {
-		if i.Kind != m.Key.Kind || i.Driver == nil {
-			return false
-		}
-		ns, scoped := i.Driver.(interface{ DiscoveryNamespace() string })
-		if scoped {
-			return ns.DiscoveryNamespace() == m.Key.Namespace
-		}
-		return !alias
-	}
-	if ok && matches(i, false) {
+	if ok && driverMatchesKey(i, m.Key, false) {
 		return m.Instance, m.Availability
 	}
 	aliases, err := s.index.Aliases(s.ctx, m.Key)
 	if err == nil {
 		for _, id := range aliases {
-			if candidate, on := s.backends.Lookup(id); on && matches(candidate, true) {
+			if candidate, on := s.backends.Lookup(id); on && driverMatchesKey(candidate, m.Key, true) {
 				return id, m.Availability
 			}
 		}

@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/filematch"
 	"github.com/yaocccc/mogu/internal/maputil"
@@ -211,50 +211,28 @@ func fileResults(paths []string, v proto.FSFilesParams) proto.FSFilesResult {
 
 // A logical request names an owner, not whoever next occupies the path.
 // Keep that identity across the actor queue and native ACK.
-type fileMutationTarget struct {
-	id  string
-	key driver.NativeKey
-}
-
-func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) (fileMutationTarget, error) {
+func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) (catalog.Logical, catalog.Member, error) {
 	row, member, err := s.fileMember(ctx, file, expected == "")
 	if expected != "" && errors.Is(err, sql.ErrNoRows) {
-		return fileMutationTarget{}, logicalUnavailable("unverified_identity")
+		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("unverified_identity")
 	}
 	if err != nil {
-		return fileMutationTarget{}, err
+		return catalog.Logical{}, catalog.Member{}, err
 	}
 	if expected != "" && expected != row.ID {
-		return fileMutationTarget{}, logicalUnavailable("unverified_identity")
+		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("unverified_identity")
 	}
 	ms, err := s.index.Members(ctx, row.ID)
 	if err != nil {
-		return fileMutationTarget{}, err
+		return catalog.Logical{}, catalog.Member{}, err
 	}
 	if len(ms) != 1 || ms[0].Instance != member.Instance || ms[0].Key != member.Key || s.primaryFilePath(ms[0]) != file {
-		return fileMutationTarget{}, logicalUnavailable("unverified_identity")
+		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("unverified_identity")
 	}
 	if s.mutationWriterBlocked(member) || s.index.CheckNativeMutation(ctx, row.ID, member.Key) != nil {
-		return fileMutationTarget{}, logicalUnavailable("native_mutation_unavailable")
+		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("native_mutation_unavailable")
 	}
-	return fileMutationTarget{id: row.ID, key: member.Key}, nil
-}
-func (s *Server) verifyMutationTarget(file string, target fileMutationTarget) error {
-	if target.id == "" {
-		return nil // no logical index
-	}
-	current, err := s.fileMutationTarget(s.ctx, file, target.id)
-	if err == nil && current != target {
-		return logicalUnavailable("unverified_identity")
-	}
-	return err
-}
-
-func (s *Server) recordRename(file string, target fileMutationTarget, name string) error {
-	if _, _, err := s.verifyFileMember(s.ctx, file, target.id, target.key); err != nil {
-		return err
-	}
-	return s.index.RecordScopedNativeName(s.ctx, target.id, target.key, name)
+	return row, member, nil
 }
 
 func nativeSessionName(name string) (string, error) {
@@ -292,7 +270,8 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 	}
 	s.disk.Lock()
 	var identity session.MutationIdentity
-	var target fileMutationTarget
+	var row catalog.Logical
+	var member catalog.Member
 	file := v.File
 	if v.File, err = s.sessionPath(file, false); err == nil {
 		identity, err = session.CaptureMutationIdentity(v.File)
@@ -303,7 +282,7 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 		return
 	}
 	if err == nil {
-		target, err = s.fileMutationTarget(p.ctx, v.File, v.LogicalID)
+		row, member, err = s.fileMutationTarget(p.ctx, v.File, v.LogicalID)
 	}
 	if err != nil {
 		s.disk.Unlock()
@@ -313,11 +292,11 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 	s.mu.Lock()
 	h := s.files[v.File]
 	if h == nil {
-		h = s.byLogical[target.id]
+		h = s.byLogical[row.ID]
 	}
 	s.mu.Unlock()
 	if h != nil {
-		if h.logicalID != target.id || h.coldMember.Key != target.key {
+		if h.logicalID != row.ID || h.coldMember.Key != member.Key {
 			s.disk.Unlock()
 			p.reply(id, nil, problem(proto.CodeBadRequest, "session file was replaced on disk; reopen it"))
 			return
@@ -331,18 +310,11 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 		}
 		// File aliases must use the native actor's idle proof. Logical-open
 		// reservations precede the disk lock.
-		row, m, e := s.verifyFileMember(p.ctx, v.File, target.id, target.key)
-		s.disk.Unlock()
-		if e == nil {
-			e = s.mutateLogicalFile(p.ctx, row, m, v.rename, v.Name, &identity)
-		}
-		p.reply(id, nil, e)
-		return
+		row, member, err = s.verifyFileMember(p.ctx, v.File, row.ID, member.Key)
 	}
-	defer s.disk.Unlock()
-	err = s.mutateFile(v, target.key.ID, identity, target)
+	s.disk.Unlock()
 	if err == nil {
-		s.changed()
+		err = s.mutateLogicalFile(p.ctx, row, member, v.rename, v.Name, &identity)
 	}
 	p.reply(id, nil, err)
 }
@@ -362,31 +334,4 @@ func (h *handle) selectedIdentity(current session.MutationIdentity) (session.Mut
 	}
 	h.selected = st
 	return session.SelectedMutationIdentity(h.file, st), nil
-}
-
-func (s *Server) mutateFile(v sessionMutation, id string, identity session.MutationIdentity, target fileMutationTarget) error {
-	if !v.rename && v.LogicalID != "" && s.index.CheckNativeMutation(s.ctx, target.id, target.key) != nil {
-		return logicalUnavailable("native_mutation_unavailable")
-	}
-	i, d, ok := s.primaryFileInstance()
-	if !ok || i.Kind != target.key.Kind || id != target.key.ID || d.DiscoveryNamespace() != target.key.Namespace {
-		return logicalUnavailable("native_owner_unavailable")
-	}
-	m, err := d.InspectFileMutation(target.key, identity)
-	if err != nil {
-		return err
-	}
-	if err = s.verifyMutationTarget(v.File, target); err != nil {
-		return err
-	}
-	if v.rename {
-		if err = m.Rename(v.Name); err != nil {
-			return err
-		}
-		return s.recordRename(v.File, target, v.Name)
-	}
-	if err = m.Delete(); err != nil || target.id == "" {
-		return err
-	}
-	return s.index.RecordNativeDeletion(s.ctx, target.id, target.key)
 }

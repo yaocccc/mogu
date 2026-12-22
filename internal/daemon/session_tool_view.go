@@ -31,7 +31,7 @@ func (s *Server) sessionToolView(p *peer, f proto.Frame) error {
 // window, a chunk cache, a tool call ID, or a client-provided row position.
 func (h *handle) readToolView(p *peer, v proto.ToolViewParams) (json.RawMessage, error) {
 	w, r := h.subs[p], h.display.registry
-	if w == nil || !w.toolDisplay || r == nil || r != h.s.plugins.toolViews() || !h.pluginReadable(p.ctx, p, *v.BindingEpoch) {
+	if w == nil || !w.toolDisplay || r == nil || r != h.s.plugins.toolViews() || !h.readableEpoch(p.ctx, p, *v.BindingEpoch) {
 		return nil, toolViewNotFound()
 	}
 	var parent *view.Item

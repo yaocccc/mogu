@@ -15,12 +15,7 @@ func (h *handle) nativeDeleteHint(file string) (bool, string) {
 	if file != "" || h.logicalID == "" || h.creation != nil {
 		return false, ""
 	}
-	return h.s.nativeFileOwner(h.coldMember), h.s.deleteAllHint(h.logicalID, h.hidden, []catalog.Member{h.coldMember})
-}
-
-// A file-backed session can also be removed after confirmed loss.
-func (s *Server) nativeFileOwner(m catalog.Member) bool {
-	return s.fileDeleteOwner(m) != nil
+	return h.s.fileDeleteOwner(h.coldMember) != nil, h.s.deleteAllHint(h.logicalID, h.hidden, []catalog.Member{h.coldMember})
 }
 
 func (s *Server) fileDeleteOwner(m catalog.Member) nativeFileStore {
@@ -29,7 +24,7 @@ func (s *Server) fileDeleteOwner(m catalog.Member) nativeFileStore {
 	}
 	i, ok := s.backends.Lookup(m.Instance)
 	d := fileStore(i.Driver)
-	if !ok || i.Kind != m.Key.Kind || d == nil || d.DiscoveryNamespace() != m.Key.Namespace || d.RelativeFile(m.Key) == "" {
+	if !ok || d == nil || !driverMatchesKey(i, m.Key, true) || d.RelativeFile(m.Key) == "" {
 		return nil
 	}
 	return d
@@ -78,8 +73,8 @@ func (s *Server) mutateLogicalFile(ctx context.Context, row catalog.Logical, m c
 	check := func(ctx context.Context) error {
 		if kind == renameFile {
 			file := s.primaryFilePath(m)
-			target, err := s.fileMutationTarget(ctx, file, row.ID)
-			if err != nil || target.key != m.Key {
+			_, target, err := s.fileMutationTarget(ctx, file, row.ID)
+			if err != nil || target.Key != m.Key {
 				return logicalUnavailable("unverified_identity")
 			}
 			st, err := os.Lstat(file)
@@ -100,6 +95,10 @@ func (s *Server) mutateLogicalFile(ctx context.Context, row catalog.Logical, m c
 		return s.index.RecordNativeDeletion(s.ctx, row.ID, m.Key)
 	}
 	mutate := func(commit nativeCommit) error {
+		if commit.selected == nil {
+			s.disk.Lock()
+			defer s.disk.Unlock()
+		}
 		if err := check(ctx); err != nil {
 			return logicalUnavailable("native_mutation_unavailable")
 		}
@@ -125,15 +124,11 @@ func (s *Server) mutateLogicalFile(ctx context.Context, row catalog.Logical, m c
 }
 
 func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m catalog.Member, selected session.MutationIdentity, floor os.FileInfo, run func(session.FileMutation) error) error {
-	i, on := s.backends.Lookup(m.Instance)
-	d := fileStore(i.Driver)
-	if !on || d == nil || i.Kind != m.Key.Kind || d.DiscoveryNamespace() != m.Key.Namespace {
+	d := s.fileDeleteOwner(m)
+	if d == nil {
 		return logicalUnavailable("native_owner_unavailable")
 	}
 	rel := d.RelativeFile(m.Key)
-	if rel == "" {
-		return logicalUnavailable("unverified_identity")
-	}
 	file := filepath.Join(d.DiscoveryNamespace(), rel)
 	if err := d.ProbeMetadata(ctx, m.Key); err != nil {
 		return logicalUnavailable("unverified_identity")
@@ -298,7 +293,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 					h.renameOwnedFile(ctx, probe, name, check, finish)
 					return
 				}
-				h.releaseClosedRoute(afterClose)
+				h.releaseRouteWriter(releaseGraceful, afterClose)
 				return
 			}
 			h.routes.finishClose(probe)

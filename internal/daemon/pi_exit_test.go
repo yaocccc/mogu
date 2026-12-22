@@ -151,7 +151,7 @@ func TestStopReleasesPiOffTheActor(t *testing.T) {
 	f := newExitFixture(t)
 	h, w := f.h, f.h.routes.writer
 	var results []error
-	h.releaseClosedRoute(func(err error) { results = append(results, err) })
+	h.releaseRouteWriter(releaseGraceful, func(err error) { results = append(results, err) })
 	require.That(t, len(results) == 0 && h.phase == proto.PhaseStopping && h.snapshot.Meta.Phase == proto.PhaseStopping &&
 		h.routes.writer == w && h.routes.closing() && h.routes.releasing(w) && h.gracefulExit.Load(),
 		"stop did not leave the exit pending", h.phase, len(results))
@@ -187,7 +187,11 @@ func TestFailureDuringPiExit(t *testing.T) {
 		}
 		require.That(t, !h.routes.closing() && h.phase == proto.PhaseLive, "missed the transport failure", h.phase)
 		var results []error
-		h.releaseClosingRoute(force, func(err error) { results = append(results, err) })
+		mode := releaseGraceful
+		if force {
+			mode = releaseForce
+		}
+		h.releaseRouteWriter(mode, func(err error) { results = append(results, err) })
 		require.That(t, len(results) == 0 && h.routes.releasing(h.routes.writer) && (force || h.phase == proto.PhaseStopping),
 			"failure did not wait for the exit", force, h.phase)
 		f.exited()
@@ -287,7 +291,7 @@ func TestPiLateRenameDuringRelease(t *testing.T) {
 	}, func(err error) { result = err })
 	require.That(t, result == nil && r.ownsProbe(probe) && r.aliased.Load(), "rename not pending", result)
 	late := f.callback()
-	h.releaseRouteWriter(false, true, nil)
+	h.releaseRouteWriter(releaseExited, nil)
 	f.event(late)
 	require.That(t, result != nil && wireErr(result).Code == proto.CodeBusy && !r.aliased.Load(), "rename failure lost", result)
 	require.That(t, r.releasing(probe.writer) && r.cleanupFenced, "late rename cleared EOF release")
@@ -302,7 +306,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
 		var order []int
-		h.releaseClosedRoute(func(err error) {
+		h.releaseRouteWriter(releaseGraceful, func(err error) {
 			require.NoError(t, err)
 			order = append(order, -1)
 		})
@@ -324,7 +328,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 	t.Run("oversized", func(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
-		h.releaseClosedRoute(nil)
+		h.releaseRouteWriter(releaseGraceful, nil)
 		ran := 0
 		f.request(1, rpcReadLimit, gone, func() { ran++ })
 		f.request(2, 1, gone, func() { ran++ })
@@ -337,7 +341,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
 		delete(h.subs, f.p)
-		h.releaseClosedRoute(nil) // unwatched: the handle retires
+		h.releaseRouteWriter(releaseGraceful, nil) // unwatched: the handle retires
 		f.request(1, 1, gone, func() { t.Error("request ran on a retired handle") })
 		f.exited()
 		got := f.replies()
@@ -346,7 +350,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 	t.Run("forced close refuses", func(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
-		h.releaseClosingRoute(true, func(err error) { f.p.reply(2, nil, err) })
+		h.releaseRouteWriter(releaseForce, func(err error) { f.p.reply(2, nil, err) })
 		f.request(1, 1, gone, func() {
 			h.routeRequest(f.p, testSessionCall(t, proto.Frame{ID: 1, Method: proto.MethodSessionClose, Params: marshal(proto.SessionCloseParams{Session: h.id})}))
 		})
@@ -360,7 +364,7 @@ func TestRequestsBehindPiExit(t *testing.T) {
 	t.Run("actor gone", func(t *testing.T) {
 		f := newExitFixture(t)
 		h := f.h
-		h.releaseClosedRoute(nil)
+		h.releaseRouteWriter(releaseGraceful, nil)
 		f.request(1, 1, gone, func() { t.Error("request ran after the actor ended") })
 		h.dropParked()
 		got := f.replies()

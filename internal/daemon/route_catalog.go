@@ -182,12 +182,20 @@ wait:
 // Namespace is part of both the public route hash and the creation intent.
 func routeScope(d driver.Driver) string {
 	switch scope := d.(type) {
-	case interface{ DiscoveryNamespace() string }:
+	case discoveryScoper:
 		return scope.DiscoveryNamespace()
 	case interface{ RouteScope() string }:
 		return scope.RouteScope()
 	}
 	return ""
+}
+
+func actualRoute(i driver.Instance, provider, model string) string {
+	rows, e := instanceRoutes(i, []driver.RouteModel{{Model: driver.Model{Provider: provider, ID: model}}})
+	if e != nil || len(rows) != 1 {
+		return ""
+	}
+	return rows[0].RouteID
 }
 
 // A live binding may supply a narrower catalog than the cold preview. Always

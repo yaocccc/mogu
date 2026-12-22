@@ -6,7 +6,6 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-	"github.com/yaocccc/mogu/internal/daemon/extensions/subsession"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/maputil"
 )
@@ -34,10 +33,10 @@ func (r *liveChildReports) current(h *handle) bool {
 
 type childGrant struct {
 	kind, method, name string
-	recording          subsession.Transcript
+	recording          childTranscript
 }
 
-func (r childReader) grant(d subsession.Transcript) childGrant {
+func (r childReader) grant(d childTranscript) childGrant {
 	return childGrant{r.kind, r.method, r.name, d}
 }
 
@@ -54,7 +53,7 @@ type subsessionParent struct {
 	childReader
 	data  weak.Pointer[byte]
 	size  int
-	tasks []subsession.Task
+	tasks []childTask
 }
 
 func (h *handle) subsessionParent(r *toolview.Registry, name string, details json.RawMessage) subsessionParent {
@@ -75,7 +74,7 @@ func (h *handle) subsessionParent(r *toolview.Registry, name string, details jso
 	if method != "" {
 		p.method = method
 		for _, c := range children {
-			p.tasks = append(p.tasks, subsession.RecordingTask(c.Index, c.Model, c.Active, c.Ref))
+			p.tasks = append(p.tasks, recordingTask(c.Index, c.Model, c.Active, c.Ref))
 		}
 	}
 	return p
@@ -112,13 +111,13 @@ func (h *handle) observeReport(live *liveChildReports, r *driver.ToolReport) {
 	parent := h.subsessionParent(views, name, r.Details)
 	var reported map[int]*childGrant
 	for _, t := range parent.tasks {
-		if t.Transcript != nil {
-			value := parent.grant(*t.Transcript)
-			grant := previous[t.Index]
+		if t.transcript != nil {
+			value := parent.grant(*t.transcript)
+			grant := previous[t.index]
 			if grant == nil || *grant != value {
 				grant = &value
 			}
-			maputil.Put(&reported, t.Index, grant)
+			maputil.Put(&reported, t.index, grant)
 		}
 	}
 	if len(reported) != 0 {

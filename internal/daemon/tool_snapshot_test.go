@@ -54,7 +54,7 @@ func TestWorkerRecordingBinding(t *testing.T) {
 	check(true)
 	byID := proto.WorkerTranscriptParams{ID: childID}
 	original, errRead := h.subsessionTask(byID)
-	require.That(t, errRead == nil && original.Active && original.toolID == "call", errRead, original)
+	require.That(t, errRead == nil && original.active && original.toolID == "call", errRead, original)
 	binding := original.binding(h.routes.epoch)
 
 	// A separate collection can show the completed tasks without inheriting
@@ -66,7 +66,7 @@ func TestWorkerRecordingBinding(t *testing.T) {
 		Text: "private output", Details: json.RawMessage(collected), MessageIndex: 2}
 	result(item, collection)
 	m, e := h.subsessionTask(byID)
-	require.That(t, e == nil && m.Active && m.binding(h.routes.epoch) == binding, "collection replaced the live recording", e, m)
+	require.That(t, e == nil && m.active && m.binding(h.routes.epoch) == binding, "collection replaced the live recording", e, m)
 	_, denied := h.subsessionTask(proto.WorkerTranscriptParams{ToolID: "collect", Task: new(7)})
 	require.That(t, denied != nil && denied.Code == proto.CodeNotFound, denied)
 	snap := h.captureSnapshot()

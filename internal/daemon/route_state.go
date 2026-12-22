@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -240,6 +242,27 @@ func (h *handle) ownerAvailable() bool {
 	return h.availability == "available" || h.creation != nil && h.routes.writer != nil && h.phase == proto.PhaseLive
 }
 
+type discoveryScoper interface {
+	DiscoveryNamespace() string
+}
+
+func driverMatchesKey(i driver.Instance, key driver.NativeKey, requireScope bool) bool {
+	if i.Kind != key.Kind || i.Driver == nil {
+		return false
+	}
+	ns, scoped := i.Driver.(discoveryScoper)
+	if scoped {
+		return ns.DiscoveryNamespace() == key.Namespace
+	}
+	return !requireScope
+}
+
+func (h *handle) writerMatchesMember(m catalog.Member) bool {
+	r := &h.routes
+	w := r.writer
+	return w != nil && w.Source() == (driver.Source{Key: m.Key, Epoch: r.epoch}) && cmp.Or(r.writerInstance, h.source) == m.Instance
+}
+
 func (h *handle) presentationWriterAvailable() bool {
 	if h.routes.writer != nil {
 		return true
@@ -249,9 +272,5 @@ func (h *handle) presentationWriterAvailable() bool {
 		return false
 	}
 	i, e := h.s.backends.Writer(m.Instance)
-	if e != nil || i.Kind != m.Key.Kind {
-		return false
-	}
-	d, scoped := i.Driver.(interface{ DiscoveryNamespace() string })
-	return !scoped || d.DiscoveryNamespace() == m.Key.Namespace
+	return e == nil && driverMatchesKey(i, m.Key, false)
 }
