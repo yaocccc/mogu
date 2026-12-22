@@ -35,27 +35,29 @@ class VerifyTest(unittest.TestCase):
             self.assertEqual(result.returncode, int(bool(web_exit)), result.stderr or result.stdout)
             logs, = root.glob("mogu-verify-*")
             self.assertEqual({p.stem: int(p.read_text()) for p in logs.glob("*.exit")},
-                             {"docs": 0, "web": web_exit, "e2e": 0, "test": 0, "test-race": 0})
+                             {"docs": 0, "web": web_exit, "web-build": 0, "e2e": 0, "test-race": 0})
             self.assertEqual({p.stem: p.read_text().strip() for p in logs.glob("*.log")}, {
                 "docs": f"python3 tests/check-docs.py CPUs={budget} JOBS=",
-                "web": f"npm --prefix web test CPUs={budget} JOBS=", "e2e": e2e,
-                "test": make.format("test"), "test-race": make.format("test-race")})
+                "web": f"npm --prefix web test CPUs={budget} JOBS=",
+                "web-build": f"npm --prefix web run build CPUs={budget} JOBS=",
+                "e2e": e2e,
+                "test-race": make.format("test-race")})
             return result.stdout
 
     def test_sparse_split(self):
-        self.check(8, "taskset -c 3,6,9,12,15,18 make {} CPUs=6 JOBS=3",
-                   "taskset -c 21,24 npm --prefix web run e2e CPUs=2 JOBS=")
-        self.check(15, "taskset -c 3,6,9,12,15,18,21,24,27,30 make {} CPUs=10 JOBS=5",
+        self.check(8, "taskset -c 3,6,9,12,15 make {} CPUs=5 JOBS=3",
+                   "taskset -c 18,21,24 npm --prefix web run e2e CPUs=3 JOBS=")
+        self.check(15, "taskset -c 3,6,9,12,15,18,21,24,27,30 make {} CPUs=10 JOBS=7",
                    "taskset -c 33,36,39,42,45 npm --prefix web run e2e CPUs=5 JOBS=")
 
     def test_serial_after_web_failure(self):
-        for budget, taskset, jobs in [(2, True, 1), (4, False, 2)]:
+        for budget, taskset, jobs in [(2, True, 1), (4, False, 3)]:
             with self.subTest(budget=budget, taskset=taskset):
                 output = self.check(budget, f"make {{}} CPUs={budget} JOBS={jobs}",
                                     "npm --prefix web run e2e CPUs=2 JOBS=", taskset=taskset, web_exit=9)
-                events = [line.split()[:2] for line in output.splitlines() if line.startswith(("e2e:", "test:"))]
+                events = [line.split()[:2] for line in output.splitlines() if line.startswith(("e2e:", "test-race:"))]
                 self.assertEqual(events, [["e2e:", "starting"], ["e2e:", "exit"],
-                                          ["test:", "starting"], ["test:", "exit"]])
+                                          ["test-race:", "starting"], ["test-race:", "exit"]])
 
 
 if __name__ == "__main__":

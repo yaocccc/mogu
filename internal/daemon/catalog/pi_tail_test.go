@@ -36,6 +36,7 @@ func TestResolvePiTailReleasesOnlyAcknowledged(t *testing.T) {
 	require.That(t, err == nil && fresh, fresh, err)
 }
 func TestResolvePiTail(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"completed", "turn_failed", "interrupted", "unavailable", "wrong_key"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()

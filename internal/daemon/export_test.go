@@ -140,6 +140,16 @@ func InstallTailGate(s *Server) func() (waiting <-chan struct{}, release func())
 // DashboardScanner replaces the Dashboard's history scan.
 type DashboardScanner = func(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, session.ActivityCache, error)
 
+// SetModelProbeBudgets overrides the route catalog probe deadlines for a test.
+func SetModelProbeBudgets(t *testing.T, probe, selected time.Duration) {
+	t.Helper()
+	oldProbe, oldSelected := modelProbeBudget, selectedModelProbeBudget
+	modelProbeBudget, selectedModelProbeBudget = probe, selected
+	t.Cleanup(func() {
+		modelProbeBudget, selectedModelProbeBudget = oldProbe, oldSelected
+	})
+}
+
 // SetDashboard replaces the scan (nil keeps the real one), the clock (nil
 // keeps time.Now) and the rescan interval for servers created afterwards.
 // Restore after those servers are closed.

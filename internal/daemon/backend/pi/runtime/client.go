@@ -62,6 +62,8 @@ type writerGuard struct {
 type Client struct {
 	cmd                  *exec.Cmd
 	guard                *writerGuard
+	exitGrace            time.Duration
+	drainGrace           time.Duration
 	birth                string // Launcher start identity; its PID alone can be recycled.
 	stdin                io.WriteCloser
 	stdout               io.ReadCloser
@@ -194,7 +196,7 @@ func startDirect(cfg Config) (*Client, error) {
 	in.r.Close()
 	out.w.Close()
 	diagnostics.w.Close()
-	c := &Client{cmd: cmd, sessionFile: cfg.SessionFile, stdin: in.w, stdout: out.r, stderr: diagnostics.r, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), stopWrites: make(chan struct{}), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
+	c := &Client{cmd: cmd, exitGrace: writerExitGrace, drainGrace: stdoutDrainGrace, sessionFile: cfg.SessionFile, stdin: in.w, stdout: out.r, stderr: diagnostics.r, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), stopWrites: make(chan struct{}), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
 	c.guard = guard
 	if guard == nil {
 		c.birth = processBirth(cmd.Process.Pid) // Sampled before Wait can reap it.
@@ -224,13 +226,13 @@ func startDirect(cfg Config) (*Client, error) {
 		select {
 		case <-c.readDone:
 		case <-c.stop:
-		case <-time.After(writerExitGrace):
+		case <-time.After(c.exitGraceTimeout()):
 			c.readOnce.Do(func() {
 				c.setFailure(errors.New("pi stdout did not drain after process exit"))
 				close(c.readDone)
 				// A caller may resume consuming a full event queue only
 				// after its RPC returns. Let the reader drain the pipe tail.
-				time.AfterFunc(time.Second, func() { _ = out.r.Close() })
+				time.AfterFunc(c.drainGraceTimeout(), func() { _ = out.r.Close() })
 			})
 		}
 	}()
@@ -523,7 +525,7 @@ func (c *Client) StopWrites() {
 	close(c.stopWrites)
 	select {
 	case <-c.writeDone:
-	case <-time.After(writerExitGrace):
+	case <-time.After(c.exitGraceTimeout()):
 		c.failWrite(context.DeadlineExceeded)
 	}
 }
@@ -629,7 +631,24 @@ func (c *Client) readLoop() {
 	}
 }
 
-const writerExitGrace = 2 * time.Second
+var (
+	writerExitGrace  = 2 * time.Second
+	stdoutDrainGrace = time.Second
+)
+
+func (c *Client) exitGraceTimeout() time.Duration {
+	if c.exitGrace > 0 {
+		return c.exitGrace
+	}
+	return writerExitGrace
+}
+
+func (c *Client) drainGraceTimeout() time.Duration {
+	if c.drainGrace > 0 {
+		return c.drainGrace
+	}
+	return stdoutDrainGrace
+}
 
 // The reader yields to an explicit Close via stop. The closer passes nil
 // and owns the final exit verdict. A forced kill never certifies a clean flush.
@@ -640,7 +659,7 @@ func (c *Client) waitProcess(stop <-chan struct{}) bool {
 		return true
 	case <-stop:
 		return false
-	case <-time.After(writerExitGrace):
+	case <-time.After(c.exitGraceTimeout()):
 		if stop != nil {
 			c.setFailure(errors.New("pi stdout closed before process exit"))
 		}
@@ -651,7 +670,7 @@ func (c *Client) waitProcess(stop <-chan struct{}) bool {
 	case <-c.done:
 		return true
 	case <-stop:
-	case <-time.After(time.Second):
+	case <-time.After(c.drainGraceTimeout()):
 	}
 	return false
 }
@@ -665,7 +684,7 @@ func (c *Client) finishProcessRead() {
 	case <-c.stderrDone:
 	case <-c.stop:
 		return
-	case <-time.After(time.Second):
+	case <-time.After(c.drainGraceTimeout()):
 		// A descendant outside our process group may still hold stderr open.
 		c.stderr.Close()
 		<-c.stderrDone

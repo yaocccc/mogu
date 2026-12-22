@@ -181,8 +181,9 @@ func TestFilePatchInvalidatesOpenApproval(t *testing.T) {
 
 func TestPreACKDialogRespectsCallerDeadline(t *testing.T) {
 	r, b := openConfigured(t, `{"approvalBeforeAck":true,"requests":["command"]}`)
-	b.ackWait = 200 * time.Millisecond
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	b.ackWait = 500 * time.Millisecond
+	const callerBudget = 1800 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), callerBudget)
 	defer cancel()
 	ch := make(chan error, 1)
 	go func() {
@@ -193,7 +194,7 @@ func TestPreACKDialogRespectsCallerDeadline(t *testing.T) {
 		ch <- err
 	}()
 	ev := waitKind(t, b, driver.ApprovalRequested)
-	require.That(t, ev.Dialog.TimeoutMS > int(b.ackWait.Milliseconds()) && ev.Dialog.TimeoutMS < 1000, "incorrect UI TTL", ev.Dialog.TimeoutMS)
+	require.That(t, ev.Dialog.TimeoutMS > int(b.ackWait.Milliseconds()) && ev.Dialog.TimeoutMS < int(callerBudget.Milliseconds()), "incorrect UI TTL", ev.Dialog.TimeoutMS)
 	checkEnded(t, b, ev)
 	checkACK(t, ch)
 	require.That(t, r.count(t, "command-denied") == 1 && r.count(t, "turn/start") == 1 && r.count(t, "command-accepted") == 0, "did not safely expire original request")

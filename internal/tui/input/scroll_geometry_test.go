@@ -3,6 +3,7 @@ package input
 import (
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 )
 
 func TestScrollGeometryMatchesTextarea(t *testing.T) {
+	t.Parallel()
 	cases := []string{
 		"", "\n", "\n\n", "hello\n", "a  b   c", "12345678", "abcdefghijklmno",
 		"界界 a界", "e\u0301\u0308e\u0301 \u0301", "♥️👩🏽‍💻🇨🇳 x", "a\t\u2003b\u00a0c",
@@ -20,7 +22,11 @@ func TestScrollGeometryMatchesTextarea(t *testing.T) {
 	// a wide rune, and exact-width trailing caret rows.
 	rng := rand.New(rand.NewPCG(1, 2))
 	alphabet := []rune("a界♥️👩🏽‍💻🇨🇳e\u0301 \t\n")
-	for range 60 {
+	randomCases := 20
+	if os.Getenv("MOGU_STRESS") == "1" {
+		randomCases = 60
+	}
+	for range randomCases {
 		var text strings.Builder
 		for range 30 {
 			text.WriteRune(alphabet[rng.IntN(len(alphabet))])

@@ -191,16 +191,23 @@ pending_clear = None
 stream_release = threading.Event() if os.getenv('MOGU_TEST_PI_ACK') == 'gated' else None
 
 
+CONTROL_PATH = ROOT / f'control-{PID}.jsonl'
+
+
 def controls():
     global BUSY, held_turn, pending_prompt, NAME
-    path = ROOT / f'control-{PID}.jsonl'
-    path.touch()
-    with path.open() as source:
+    buf = ''
+    with CONTROL_PATH.open() as source:
         while not STOP.is_set():
-            line = source.readline()
-            if not line:
-                STOP.wait(.02)
+            chunk = source.readline()
+            if not chunk:
+                STOP.wait(.005)
                 continue
+            buf += chunk
+            if not buf.endswith('\n'):
+                STOP.wait(.005)
+                continue
+            line, buf = buf, ''
             action = json.loads(line)
             if action.get('type') == 'fixture_exit':
                 if action.get('mode') == 'last-write':
@@ -460,6 +467,7 @@ def context_stats():
     return {'tokens': totals, 'contextUsage': context}
 
 
+CONTROL_PATH.touch()
 log('start', argv=sys.argv[1:], cwd=os.getcwd(), home=os.environ['HOME'])
 threading.Thread(target=controls, daemon=True).start()
 try:

@@ -1,4 +1,4 @@
-"""Run the five full gates inside the CPU budget chosen by local-cpu.sh."""
+"""Run the merge-candidate full gates inside the CPU budget chosen by local-cpu.sh."""
 
 import os
 from pathlib import Path
@@ -19,10 +19,11 @@ cores = sorted(os.sched_getaffinity(0))[:budget] if hasattr(os, "sched_getaffini
 parallel = len(cores) > 2 and shutil.which("taskset") is not None
 if not parallel:
     print("Insufficient CPUs or no taskset affinity; running all gates serially.")
-# Scale both branches on larger budgets, up to four concurrent browser suites.
-e2e_count = min(5, max(2, len(cores) // 3)) if parallel else 2
+# Balance Go (-race) and browser E2E so neither branch dominates the wall clock,
+# without oversubscribing Go -race shards (which run alongside TUI and other packages).
+e2e_count = min(5, max(2, (len(cores) * 2 + 2) // 5)) if parallel else 2
 go_count = len(cores) - e2e_count if parallel else budget
-jobs = max(1, min(32, go_count // 2))
+jobs = max(1, min(12, (go_count * 2 + 1) // 3))
 logs = Path(tempfile.mkdtemp(prefix="mogu-verify-"))
 print(f"Logs: {logs} (Go: {go_count} CPUs, JOBS={jobs}; E2E: {e2e_count} CPUs)")
 started = time.monotonic()
@@ -82,15 +83,17 @@ try:
     wait("docs")
     start("web", ["npm", "--prefix", "web", "test"])
     wait("web")
+    start("web-build", ["npm", "--prefix", "web", "run", "build"])
+    wait("web-build")
     # Keep the CI suite concurrency even on a single inherited CPU. In serial
     # mode no taskset is applied here, so the caller's affinity never widens.
     start("e2e", ["npm", "--prefix", "web", "run", "e2e"], e2e_count,
           cores[go_count:] if parallel else None, MOGU_E2E_SHOTS="0")
     if not parallel:
         wait("e2e")
-    for target in ("test", "test-race"):
-        start(target, ["make", target], go_count, cores[:go_count] if parallel else None, JOBS=str(jobs))
-        wait(target)
+    # Go -race executes every Go test with race detection (no !race tests exist).
+    start("test-race", ["make", "test-race"], go_count, cores[:go_count] if parallel else None, JOBS=str(jobs))
+    wait("test-race")
     wait("e2e")
 finally:
     # Signal whole groups, including npm/make children. Give sandbox traps time to run.

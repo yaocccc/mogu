@@ -28,7 +28,7 @@ func (f fixture) overrideRPC(t *testing.T, cfg map[string]any) {
 }
 func (f fixture) control(t *testing.T, i proto.SessionInfo, lines ...string) {
 	t.Helper()
-	file, err := os.OpenFile(filepath.Join(f.root, fmt.Sprintf("control-%d.jsonl", pidOf(t, i))), os.O_APPEND|os.O_WRONLY, 0600)
+	file, err := os.OpenFile(filepath.Join(f.root, fmt.Sprintf("control-%d.jsonl", pidOf(t, i))), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	require.NoError(t, err)
 	defer file.Close()
 	for _, l := range lines {

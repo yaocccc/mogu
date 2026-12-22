@@ -10,8 +10,8 @@ for spec in "$WEB"/e2e/*.spec.mjs; do
 			run_suite "$spec" &
 			wait "$!" || status=$?
 			;;
-		sidebar.spec.mjs|transcript.spec.mjs) long=("$spec" "${long[@]}") ;;
-		daemons.spec.mjs|mobile-nav.spec.mjs|plugin-actions.spec.mjs|themes.spec.mjs|worker.spec.mjs) long+=("$spec") ;;
+		sidebar.spec.mjs|plugin-actions.spec.mjs) long=("$spec" "${long[@]}") ;;
+		daemons.spec.mjs|mobile-nav.spec.mjs|transcript.spec.mjs|tools.spec.mjs|themes.spec.mjs|composer.spec.mjs|worker.spec.mjs) long+=("$spec") ;;
 		*) rest+=("$spec") ;;
 	esac
 done

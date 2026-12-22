@@ -20,5 +20,10 @@ Mogu 是轻量的 Go agent 编排工具，核心保持小而清晰。按任务�
 ## 验证
 
 - 测试只用隔离的 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR`、`CODEX_HOME` 和假后端。用仓库的 Make 入口或 `tests/e2e-env.sh`，不调用真实模型、不碰个人会话、配置或正在运行的 daemon。
-- 行为变化先用最小用例复现，再修复。断言可观察的结果；涉及投递时核对请求顺序、次数和副作用。保留首次失败证据，不用重复跑通代替排查。
-- 按[改动风险](CONTRIBUTING.zh-CN.md#隔离测试)选检查：先定向测试，完成后 `make test-changed` 并补查消费者；并发改动加 `RACE=1`，测试设施改动加 `make test-infra`。纯文档用 `python3 tests/check-docs.py`。说明实际通过、失败和未验证的范围。
+- 行为变化先用最小用例复现，再修复。断言可观察的结果；涉及投递时核对请求顺序、次数和副作用。保留首次失败证据，禁止通过削弱断言或盲目重试掩盖问题。
+- 按[改动风险](CONTRIBUTING.zh-CN.md#隔离测试)分层验证，避免过度验证：
+  - 纯文档改动只跑 `python3 tests/check-docs.py`。
+  - 日常编辑与迭代优先定向测试（`make test PKG=... RUN=...` 或单文件 Vitest / E2E）或 `make test-fast`；并发改动对同范围加 `-race` / `RACE=1`，不提前跑全量。
+  - 阶段完成跑 `make test-changed`（自动追踪 Go 反向依赖并触发受影响的文档/测试设施检查；已提交多笔改动时用 `BASE=main`；涉及浏览器交互时加 `E2E=1` 或只跑受影响的 `e2e/*.spec.mjs`）。
+  - 仅在合并候选、跨模块大改或发布前跑一次 `make verify`（发布另按发布检查单）。压力测试与高频复跑（`make test-stress`、`REPEAT=N`）按需执行，不作为常规提交门禁。
+- 汇报实际通过、失败和未验证的范围。

@@ -43,6 +43,7 @@ func listing(t *testing.T, s *Store, cwd string, hidden bool) []Logical {
 	return l
 }
 func TestMultiBackendStoreOwnership(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, path)
@@ -91,6 +92,7 @@ func TestMultiBackendStoreOwnership(t *testing.T) {
 	require.That(t, err != nil, "second native member accepted")
 }
 func TestMultiBackendStoreConcurrent(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "state")
 	ss := []*Store{testStore(t, path), testStore(t, path)}
 	var wg sync.WaitGroup
@@ -113,6 +115,7 @@ func TestMultiBackendStoreConcurrent(t *testing.T) {
 	require.That(t, len(l) == 3, l)
 }
 func TestMultiBackendStoreCreateFence(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, path)

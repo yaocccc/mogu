@@ -11,6 +11,7 @@ import (
 )
 
 func TestReviewListCursor(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"scan", "activity", "hide", "restore", "cwd", "filter", "stable"} {
 		t.Run(change, func(t *testing.T) {
 			s := testStore(t, "")

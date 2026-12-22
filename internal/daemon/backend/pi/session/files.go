@@ -195,10 +195,9 @@ func readRecord(r *bufio.Reader) ([]byte, error) {
 	return readLine(r, nil, recordLimit, false)
 }
 
-const (
-	recordLimit     = 256 << 20
-	scanRecordLimit = 64 << 20
-)
+const recordLimit = 256 << 20
+
+var scanRecordLimit = 64 << 20
 
 // readScanRecord serves cross-session scans (listing, activity). One oversized
 // record must not hide every other session: it is consumed through its newline

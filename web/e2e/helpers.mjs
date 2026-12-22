@@ -75,12 +75,16 @@ export async function launch() {
 }
 
 // Each suite still starts its own server and browser and each open creates a new context.
+// Pair one real Noise device credential per sandbox daemon so tests that are not
+// exercising the pairing UI skip repeating the interactive PIN/approval round-trip.
 export function browserFixture(prepare) {
-  let browser, server
+  let browser, server, paired
   before(async () => {
     if (prepare) await prepare()
     server = await serve()
     browser = await launch()
+    const { credential, deviceId } = await pairDevice('e2e')
+    paired = { url: env.url, credential, deviceId }
   })
   after(async () => {
     try {
@@ -92,7 +96,7 @@ export function browserFixture(prepare) {
   return {
     get browser() { return browser },
     get base() { return server.base },
-    open: (viewport, opts) => open(browser, server.base, viewport, opts),
+    open: (viewport, opts) => open(browser, server.base, viewport, opts?.onWire || opts?.pair ? opts : { ...opts, paired }),
   }
 }
 
@@ -121,9 +125,9 @@ export class Wire {
     this.next = 1
     this.pending = new Map()
   }
-  async connect(onFrame) {
-    const url = new URL(env.url)
-    const credential = await pairCredential('wire')
+  async connect(onFrame, daemon = { url: env.url, socket: env.socket }) {
+    const url = new URL(daemon.url)
+    const credential = await pairCredential('wire', daemon)
     this.ws = secureSocket(url.href, credential)
     await new Promise((resolve, reject) => {
       this.ws.onopen = resolve
@@ -313,6 +317,19 @@ export async function pairDevice(label = 'e2e', daemon = { url: env.url, socket:
  * otherwise), so the interface language never depends on the host.
  */
 export async function open(browser, base, viewport = { width: 1440, height: 900 }, opts = {}) {
+  const storage = []
+  if (opts.prefs) {
+    for (const [key, value] of Object.entries(opts.prefs)) {
+      storage.push({ name: 'mogu.web.v1:pref:' + key, value: JSON.stringify(value) })
+    }
+  }
+  if (opts.paired) {
+    const profile = { id: 'e2e', url: opts.paired.url, deviceId: opts.paired.deviceId, remember: true }
+    storage.push(
+      { name: 'mogu.web.v1:daemons', value: JSON.stringify({ v: 1, current: profile.id, profiles: [profile] }) },
+      { name: 'mogu.web.v1:daemon-credential:' + profile.id, value: JSON.stringify({ url: opts.paired.url, credential: opts.paired.credential }) },
+    )
+  }
   const context = await browser.newContext({
     viewport,
     deviceScaleFactor: 1,
@@ -321,10 +338,7 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
     colorScheme: opts.colorScheme ?? 'light',
     locale: opts.locale ?? 'en-US',
     // Seed the first load only: reloading must exercise actual persistence.
-    storageState: opts.prefs && { cookies: [], origins: [{
-      origin: base,
-      localStorage: Object.entries(opts.prefs).map(([key, value]) => ({ name: 'mogu.web.v1:pref:' + key, value: JSON.stringify(value) })),
-    }] },
+    storageState: storage.length ? { cookies: [], origins: [{ origin: base, localStorage: storage }] } : undefined,
   })
   const page = await context.newPage()
   const errors = opts.errors ?? []
@@ -349,7 +363,13 @@ export async function open(browser, base, viewport = { width: 1440, height: 900 
     if (!local && !daemon) errors.push('unexpected request: ' + u.protocol + '//' + u.host + u.pathname)
     if (env.token && r.url().includes(encodeURIComponent(env.token)) && u.protocol.startsWith('http')) errors.push('token in an HTTP request')
   })
-  await pairPage(page, base, undefined, opts.home)
+  if (opts.paired) {
+    await page.goto(base)
+    await pairedInto(page, opts.paired.url)
+    if (!opts.home && await page.getByTestId('home').isVisible()) await startDraft(page)
+  } else {
+    await pairPage(page, base, undefined, opts.home)
+  }
   return { context, page, errors }
 }
 

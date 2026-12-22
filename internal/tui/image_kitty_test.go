@@ -79,6 +79,7 @@ func TestKittyDrawCellSize(t *testing.T) {
 		{"huge box", image.Pt(2000, 2500), image.Pt(400, 180), image.Pt(10, 20), image.Pt(1200, 1500), image.Pt(120, 75)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var buf bytes.Buffer
 			require.NoError(t, png.Encode(&buf, image.NewGray(image.Rectangle{Max: tc.src})))
 			p := imagePlacement{X: 4, Y: 3, Width: tc.box.X, Height: tc.box.Y, Image: view.Image{

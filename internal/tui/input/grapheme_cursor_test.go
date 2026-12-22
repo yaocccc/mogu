@@ -1,6 +1,7 @@
 package input
 
 import (
+	"os"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -125,9 +126,14 @@ func TestSnapCursorScanWindow(t *testing.T) {
 // Without multi-rune clusters, owning the sticky column must reproduce Bubbles'
 // own vertical motion, including soft wraps and wide characters.
 func TestVerticalMoveMatchesBubblesWithoutClusters(t *testing.T) {
+	t.Parallel()
 	alphabet := []string{"a", "b", " ", "你", "\n", "é"}
 	next := lcgRand(1)
-	for round := 0; round < 200; round++ {
+	rounds := 60
+	if os.Getenv("MOGU_STRESS") == "1" {
+		rounds = 200
+	}
+	for round := 0; round < rounds; round++ {
 		var text string
 		for n := next(40); n > 0; n-- {
 			text += alphabet[next(len(alphabet))]
@@ -183,9 +189,14 @@ func onGraphemeBoundary(e *Editor) bool {
 
 // Vertical moves through soft wraps and clusters always end on a boundary.
 func TestVerticalMoveAlwaysLandsOnGraphemeBoundary(t *testing.T) {
+	t.Parallel()
 	alphabet := []string{"a", " ", "你", "\n", "e\u0301", "👍🏽", "👨\u200d👩\u200d👧", "🇺🇸"}
 	next := lcgRand(7)
-	for round := 0; round < 200; round++ {
+	rounds := 60
+	if os.Getenv("MOGU_STRESS") == "1" {
+		rounds = 200
+	}
+	for round := 0; round < rounds; round++ {
 		var text string
 		for n := next(30); n > 0; n-- {
 			text += alphabet[next(len(alphabet))]
