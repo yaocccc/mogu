@@ -182,10 +182,12 @@ To create the session, send `session.new {creationId,cwd,routeId,thinking?}`. If
 
 **Submit an input**
 
-`session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,thinking?}` accepts `next`, `steer` or `followUp`. Check two optional hints in the session metadata at the current `revision`:
+`session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,thinking?,liveOnly?}` accepts `next`, `steer` or `followUp`. Check two optional hints in the session metadata at the current `revision`:
 
 - `switchState` describes routing (`waiting`, `preparing`, `dispatching`, `blocked` or `unknown`). If absent, do not infer a state or permission to write.
 - `intents` lists the intents currently available for plain input. Default to `next` except for an eligible busy Pi file session, which keeps its `steer` default.
+
+`liveOnly:true` requires an existing live writer on the active shared route at admission and dispatch. Omit `localRoute`, `thinking` and `speed`. The daemon never wakes a writer, changes the selection or hands the input off. If the writer or route is unavailable, it rejects the request or marks a queued input as failed.
 
 During handoff, route selections and `next` inputs can queue. The daemon refuses `steer` and `followUp`, which require a matching active configuration. If a Pi extension command or input hook handles the input (`handled`), the operation immediately becomes `completed` without a history entry.
 
@@ -451,10 +453,10 @@ These do not need a session:
 
 **Run a command.** For a slash command omit `binding` entirely (neither `null` nor `""`). Call `plugins.run` with the qualified `name` and optional plain-text `args`. Only the requester gets the result. Show `notify` as a notice and offer `editor` as an unsent draft; never submit it or run it as a command. A timeout, error or disconnect can leave the outcome unknown. Do not resend automatically.
 
-**Forward a native extension command.** Only a user-typed slash invocation of `plugins.run` can return `{"forwardNative":true}`. This optional boolean is exclusive with `notify`, `editor` and `open`; never forward a mixed result, a host binding or a `plugins.act` result. The daemon does not submit anything on the plugin’s behalf.
+**Forward a slash command.** Only a user-typed slash invocation of `plugins.run` can return `{"forwardNative":true}`. This optional boolean is exclusive with `notify`, `editor` and `open`; never forward a mixed result, a host binding or a `plugins.act` result. The daemon does not submit anything on the plugin’s behalf.
 
-- Before forwarding, recheck the original tab, draft, attachments, command mapping, writable live session, active route and `meta.actions.commands` grant. The same owner’s `session.commands` must list the exact local name with `source: "extension"`. If any check fails, do not send, wake or create a session, switch routes or fall back to a prompt.
-- For `id.name`, construct `/name` plus a single space and the original trimmed `args` if nonempty. Bypass local slash dispatch and use [`session.submit`](#routed-submissions) once with the original send intent. If delivery is uncertain, check the original `operationId` via `operations.get`; never replay either request.
+- Recheck the originating tab, draft, attachments, command mapping and writable live session. Forwarding does not require `session.commands`. The backend interprets the text and may treat an unknown command as a prompt.
+- For `id.name`, construct `/name` plus a single space and the original trimmed `args` if nonempty. Bypass local slash dispatch and use [`session.submit`](#routed-submissions) once with `liveOnly:true` and the original send intent. On confirmed non-delivery, restore the original draft, not the shortened command. If delivery is uncertain, check the original `operationId` via `operations.get`; never replay either request.
 
 **Resolve slash commands in the client.** Plugin IDs match `[a-z][a-zA-Z0-9_-]{0,31}` and local command names match `[\p{L}\p{N}_-]{1,32}`; both are case-sensitive (`notes.记录` is valid). The wire always uses the qualified `id.name`. Official clients accept `/name [args]` for a short name or `/id.name [args]` to select a plugin explicitly.
 
@@ -649,7 +651,7 @@ All methods, events and error codes defined in [proto.go](../internal/proto/prot
 | [Session handles](#2-get-a-session-handle) | `session.new`, `session.open` |
 | [Subscription & history](#3-subscribe-and-follow) | `session.subscribe`, `session.history`, `session.itemChunk` |
 | [Tool views](#declarative-tool-views) | `session.toolView` |
-| [Routing & recovery](#routed-submissions) | `session.selectRoute`, `session.submit`, `session.cancelPending`, `session.resumePending`, `operations.get`, `operations.acknowledge` |
+| [Routing & recovery](#routed-submissions) | `session.selectRoute`, `session.submit` (optional `liveOnly`), `session.cancelPending`, `session.resumePending`, `operations.get`, `operations.acknowledge` |
 | [Session actions](#4-act) | `session.abort`, `session.dequeue`, `session.compact`, `session.models`, `session.commands` |
 | [Dialogs & questionnaires](#5-answer-dialogs) | `session.dialog` |
 | [Leave](#6-leave) | `session.unsubscribe`, `session.close` |

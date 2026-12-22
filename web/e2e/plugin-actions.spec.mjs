@@ -1,17 +1,14 @@
 // Install plugins only in this suite's isolated state directory.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { browserFixture, sidebarAction, startDraft, showHome, closeSettings, holdRow, pairPage, send, sendSettled, shot, waitBeforeDeadline, Wire, installPlugins } from './helpers.mjs'
 
 const site = browserFixture(() => installPlugins(['todo', 'code-fast']))
 
-test('code-fast forwards only valid commands once to the same live Pi', { timeout: 30000 }, async t => {
+test('code-fast sends each valid command once even when the backend does not list it', { timeout: 30000 }, async t => {
   const root = process.env.MOGU_TEST_DIR
-  const flag = join(root, 'fast-extension')
-  await writeFile(flag, '', { flag: 'wx' })
-  t.after(() => unlink(flag))
   const { context, page, errors } = await site.open()
   t.after(() => context.close())
   page.setDefaultTimeout(6000)
@@ -32,7 +29,7 @@ test('code-fast forwards only valid commands once to the same live Pi', { timeou
     const text = mode ? '/fast ' + mode : '/fast'
     await send(page, text)
     expected.push(text)
-    await waitBeforeDeadline(async () => (await received()).length >= expected.length, 5000, text)
+    await page.getByText('Fixture prompt completed').nth(expected.length - 1).waitFor()
     assert.deepEqual(await received(), expected)
   }
   await send(page, '/fast fast extra')

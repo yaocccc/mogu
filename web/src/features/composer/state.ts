@@ -23,7 +23,7 @@ export const composer = reactive({
   previews,
 })
 
-const loading = new Map<string, Promise<void>>()
+const loading = new Set<string>()
 
 export function attachmentsOf(id: string | undefined): Attachment[] {
   return (id && composer.attachments[id]) || []
@@ -81,16 +81,16 @@ export function ownerCommands(tab: Tab | null): Command[] {
 
 export async function loadCommands(tab: Tab | null): Promise<void> {
   const grant = sessionAction(tab, 'commands')
-  if (!tab || !grant || composer.commands[grant.key]) return
-  const pending = loading.get(grant.key)
-  if (pending) return pending
-  const request = discoverCommands(tab).then(list => {
+  if (!tab || !grant || composer.commands[grant.key] || loading.has(grant.key)) return
+  loading.add(grant.key)
+  try {
+    const list = await discoverCommands(tab)
     if (list && sessionAction(tab, 'commands')?.key === grant.key) composer.commands[grant.key] = list
-  }).catch(() => {
+  } catch {
     // Discovery is optional; do not probe other methods or replay on reconnect.
-  }).finally(() => loading.delete(grant.key))
-  loading.set(grant.key, request)
-  return request
+  } finally {
+    loading.delete(grant.key)
+  }
 }
 
 /** installComposerState drops per-connection caches and per-tab state of closed tabs. */

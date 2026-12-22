@@ -322,6 +322,10 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 		ExpectedSelectionVersion *uint64
 	}
 	if in := f.submit; in != nil {
+		// Skip discovery, not admission: a durable replay still wins when cold.
+		if in.LiveOnly && (in.LocalRoute || in.Speed != "" || !h.liveSelection()) {
+			return false
+		}
 		v.RouteID, v.OperationID, v.LocalRoute, v.ExpectedSelectionVersion = in.RouteID, in.OperationID, in.LocalRoute, in.ExpectedSelectionVersion
 	} else if decode(f.Params, &v) != nil {
 		return false

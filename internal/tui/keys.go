@@ -507,21 +507,21 @@ func (m *Model) submitDraft(follow bool, nativeText string) tea.Cmd {
 	// Only images the text still refers to are sent, renumbered from 1.
 	draft, images := referencedImages(t.editor.Value(), t.images)
 	text := strings.TrimSpace(draft)
-	if nativeText != "" {
+	liveOnly := nativeText != ""
+	if liveOnly {
 		text = nativeText
 	}
 	params := proto.SubmitParams{Session: t.session, Text: text, Images: images}
 	if promptTooLarge(params) {
 		return m.warn(fmt.Sprintf(m.tr("The message with its images exceeds the %d MiB limit · draft kept; remove some [imageN]", "消息连同图片超过 %d MiB 上限 · 草稿已保留，请删除部分 [imageN]"), promptFrameLimit>>20))
 	}
-	if !m.checkRouteSend(t, images) {
+	if !m.checkRouteSend(t, images, liveOnly) {
 		return nil
 	}
 	intent := ""
 	bind := meta.SelectedRoute == ""
 	if t.session != "" && !bind {
-		_, level := m.selectedRoute(t)
-		if level != meta.SelectedThinking {
+		if _, level := m.selectedRoute(t); !liveOnly && level != meta.SelectedThinking {
 			// The directory invalidated the selection. A different level cannot
 			// steer the active turn.
 			intent = "next"
@@ -552,6 +552,6 @@ func (m *Model) submitDraft(follow bool, nativeText string) tea.Cmd {
 	if intent == "next" && meta.Busy {
 		m.notice(m.tr("Submitting for the next turn · frozen route: ", "正在提交下轮输入 · 冻结路由：") + m.routeLabel(t, meta.SelectedRoute))
 	}
-	send := m.submitStep(t, meta.SelectedRoute, meta.SelectionVersion, intent, text, draft, images)
+	send := m.prepareSubmit(t, meta.SelectedRoute, meta.SelectionVersion, intent, text, draft, images, liveOnly)
 	return m.call(send.r, send.p)
 }

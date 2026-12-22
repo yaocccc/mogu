@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -85,23 +84,23 @@ func (m *Model) pluginSlash(text string, follow bool) (tea.Cmd, bool) {
 	// Only a typed slash can authorize forwarding. The target was validated
 	// by setPluginCommands; neither the name nor arguments come from Lua.
 	f := &nativeForward{alias: name, target: alias.target, args: args, follow: follow,
-		route: m.nativeCommandRoute(m.cur), grant: m.cur.owner.commands}
+		route: m.cur.liveCommandRoute(), thinking: m.cur.meta().SelectedThinking}
 	return m.startPlugin(alias.target, args, f), true
 }
 
 type nativeForward struct {
-	alias, target, args, route string
-	grant                      uint64
-	follow                     bool
+	alias, target, args string
+	route, thinking     string
+	follow              bool
 }
 
-func (m *Model) nativeCommandRoute(t *tab) string {
+// A forwarded command must not apply a staged model or thinking change.
+func (t *tab) liveCommandRoute() string {
 	s := &t.snapshot.Meta
-	if !t.actions().Commands || t.switchOp != "" || s.ActiveRoute == "" ||
-		s.SelectedRoute != s.ActiveRoute || t.meta().SelectedRoute != s.ActiveRoute {
-		return ""
-	}
-	if r, known := routeByID(m.routeRows(t), s.ActiveRoute); known && r.BackendID != s.Source {
+	meta := t.meta()
+	if !t.writableOwner() || s.Phase != proto.PhaseLive || t.switchOp != "" ||
+		s.SelectedRoute != s.ActiveRoute || meta.SelectedRoute != s.ActiveRoute ||
+		meta.SelectedThinking != s.SelectedThinking {
 		return ""
 	}
 	return s.ActiveRoute
@@ -160,12 +159,9 @@ func (m *Model) forwardNative(t *tab, r request, v proto.PluginRunResult, unchan
 		return m.warn(m.tr("Command not sent · draft changed", "草稿已修改 · 命令未发送"))
 	}
 	_, local, _ := strings.Cut(f.target, ".")
-	extension := t.commandsLoaded && slices.ContainsFunc(t.offlineCommands(), func(c proto.Command) bool {
-		return c.Name == local && c.Source == "extension"
-	})
 	if v.Editor != "" || v.Notify != "" || v.Open != nil || r.pluginSeq != m.pluginSeq ||
 		m.pluginNames[f.alias].target != f.target ||
-		f.route == "" || f.route != m.nativeCommandRoute(t) || f.grant != t.owner.commands || !extension {
+		f.route == "" || f.route != t.liveCommandRoute() || f.thinking != t.meta().SelectedThinking {
 		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
 	}
 	text := "/" + local

@@ -125,9 +125,26 @@ func (j *routeInput) respond(result any, err error) {
 	}
 }
 
+// A live-only send follows the shared selection only while it is already
+// active. A queued input may outlive either the writer or that selection.
+func (h *handle) liveSelection() bool {
+	r := &h.routes
+	return h.phase == proto.PhaseLive && r.writer != nil && !r.writeFenced() && !r.transition.Load() &&
+		!r.nativeMutationPending && r.active == r.selected && r.activeThinking == r.thinking
+}
+
+func (h *handle) matchesLiveInput(j *routeInput) bool {
+	r := &h.routes
+	return h.liveSelection() && j.op.Version == r.version && j.op.Route == r.selected && j.op.Thinking == r.thinking &&
+		j.route.BackendID == j.member.Instance && h.writerMatchesMember(j.member)
+}
+
 // submitInput admits a submission to the actor or returns its existing receipt.
 func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) error {
 	v := *f.submit
+	if v.LiveOnly && (v.LocalRoute || v.Speed != "") {
+		return problem(proto.CodeBadRequest, "liveOnly requires the shared route and inherited speed")
+	}
 	if v.ExpectedSelectionVersion == nil || v.OperationID == "" || v.RouteID == "" || strings.TrimSpace(v.Text) == "" && len(v.Images) == 0 || v.Intent != "next" && v.Intent != "steer" && v.Intent != "followUp" {
 		return problem(proto.CodeBadRequest, "invalid submit parameters")
 	}
@@ -164,6 +181,8 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return logicalUnavailable("settings_pending")
 	case !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected):
 		return catalog.ErrSelectionConflict
+	case v.LiveOnly && !h.liveSelection():
+		return logicalUnavailable("binding_changed")
 	}
 	if h.file != "" && h.routes.writer == nil && !h.routes.transition.Load() {
 		if err := h.s.index.CheckTail(p.ctx, h.logicalID); err != nil {
@@ -181,6 +200,9 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	j.route, e = h.resolveRoute(p.ctx, v.RouteID, j.op.Thinking)
 	if e != nil {
 		return e
+	}
+	if v.LiveOnly && !h.matchesLiveInput(j) {
+		return logicalUnavailable("binding_changed")
 	}
 	if j.member.Instance != j.route.BackendID && (v.Intent != "next" || h.creation != nil && !h.routeAdmissionBusy() || !h.canTransfer(j)) {
 		return logicalUnavailable("handoff_required")
@@ -335,6 +357,14 @@ func (h *handle) sendRoute(j *routeInput) {
 		// A draft may have acquired its permanent native ID since admission.
 		j.member = m
 	}
+	if j.v.LiveOnly {
+		if !h.matchesLiveInput(j) || r.BackendID != j.member.Instance {
+			h.routeNotWritten(j, "binding_changed")
+			return
+		}
+		h.dispatchBound(j)
+		return
+	}
 	if r.BackendID != j.member.Instance {
 		h.proveTransfer(j, time.Now().Add(startTimeout), true)
 		return
@@ -472,6 +502,11 @@ func nativeInput(j *routeInput) driver.Input {
 
 func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 	if h.routes.writer != w || !h.routes.preparing(j) {
+		return
+	}
+	// The shared selection can change during the asynchronous preflight.
+	if j.v.LiveOnly && !h.matchesLiveInput(j) {
+		h.routeNotWritten(j, "binding_changed")
 		return
 	}
 	in := nativeInput(j)

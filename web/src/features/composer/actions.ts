@@ -5,7 +5,7 @@ import { needsNextTurn } from '@/stores/routes'
 import { applySpeed } from '@/stores/daemon'
 import type { FastRow } from './models'
 import { getTab, isBusy, send, sessionAction, tabMeta } from '@/stores/sessions'
-import type { SendOptions, Tab } from '@/stores/sessions'
+import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { attachmentsOf, updateImages } from './state'
@@ -36,7 +36,7 @@ export function busyIntent(tab: Tab | null): 'steer' | 'followUp' | 'next' | nul
  * belongs to its operation once submitted, not to the editable draft.
  * Receipt recovery never sends it.
  */
-export async function submit(tab: Tab, text: string, next = false, nativeCommand?: SendOptions['nativeCommand']): Promise<boolean> {
+export async function submit(tab: Tab, text: string, next = false, forwardedDraft?: string): Promise<boolean> {
   const id = tab.id
   const attachments = attachmentsOf(id)
   // Returned inputs must stay recoverable even when the combined draft is too large.
@@ -61,7 +61,7 @@ export async function submit(tab: Tab, text: string, next = false, nativeCommand
   const detach = () => {
     if (images.length) updateImages(tab, attachmentsOf(id).filter(a => !attachments.some(sent => sent.id === a.id)))
   }
-  return send(id, text, { images: images.length ? images : undefined, behavior, nativeCommand, onSubmit: nativeCommand?.onSubmit ?? detach })
+  return send(id, text, { images: images.length ? images : undefined, behavior, forwardedDraft, onSubmit: detach })
 }
 
 const speedRequests = new Map<string, number>()

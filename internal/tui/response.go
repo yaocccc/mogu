@@ -257,7 +257,7 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 		// frozen input with withdrawn image support or a substituted effort.
 		_, level := m.selectedRoute(t)
 		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID || s.Meta.SelectedRoute != r.model || s.Meta.SelectionVersion != r.version ||
-			s.Meta.ReadOnly || level != s.Meta.SelectedThinking || !m.checkRouteSend(t, r.input.images) {
+			s.Meta.ReadOnly || level != s.Meta.SelectedThinking || !m.checkRouteSend(t, r.input.images, false) {
 			t.restoreDraft(r.draft, r.input.images)
 			t.sending, t.echo = false, nil
 			m.notifyCreation(t, levelWarning, m.tr("Selection changed · review before sending; draft kept", "选择已变化 · 请核对后发送；草稿已保留"))

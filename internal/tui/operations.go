@@ -101,6 +101,10 @@ func (m *Model) queryOperations(t *tab, inspect bool) tea.Cmd {
 }
 
 func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft string, images []view.Image) step {
+	return m.prepareSubmit(t, id, v, intent, text, draft, images, false)
+}
+
+func (m *Model) prepareSubmit(t *tab, id string, v uint64, intent, text, draft string, images []view.Image, liveOnly bool) step {
 	if t.echo != nil {
 		t.echo.from = t.snapshot.ItemBase + len(t.snapshot.Items)
 	}
@@ -108,10 +112,12 @@ func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft stri
 	t.sendingOp = op
 	maputil.Put(&t.unsent, op, echo{source: t.logicalID, draft: draft, images: images})
 	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"})
-	speed := m.submitSpeed(t, id, intent)
-	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images}
-	p.LocalRoute = true
-	_, p.Thinking = m.selectedRoute(t)
+	p := proto.SubmitParams{LiveOnly: liveOnly, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images}
+	if !liveOnly {
+		p.LocalRoute = true
+		p.Speed = m.submitSpeed(t, id, intent)
+		_, p.Thinking = m.selectedRoute(t)
+	}
 	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: draft, op: op}, p}
 }
 func inputRejectedBeforeWrite(e *proto.Error) bool {
@@ -411,7 +417,7 @@ func routedIntent(t *tab, follow bool) string {
 	return ""
 }
 
-func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
+func (m *Model) checkRouteSend(t *tab, images []view.Image, liveOnly bool) bool {
 	if t.creationID != "" {
 		m.notifyCreation(t, levelWarning, m.creationUnconfirmed())
 		return false
@@ -419,6 +425,9 @@ func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 	if t.meta().Availability != "" && t.meta().Availability != "available" {
 		m.warn(m.tr("Session unavailable or unresolved · draft kept", "会话不可用或结果待核实 · 草稿已保留"))
 		return false
+	}
+	if liveOnly {
+		return true // No local selection or model directory needed.
 	}
 	// Validate the effective effort, including a staged live selection while
 	// only preview data is available. Don't silently create a new session at

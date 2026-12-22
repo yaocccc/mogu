@@ -115,8 +115,8 @@ type Behavior = 'steer' | 'followUp'
 
 export interface SendOptions {
   onSubmit?: () => void
-  /** Plugin aliases aren't registered in commandOwners. Carry the original grant through catalog waits. */
-  nativeCommand?: { owner: string; current: () => boolean; onSubmit: () => void }
+  /** Keep the typed plugin slash for receipt recovery, not the native wire spelling. */
+  forwardedDraft?: string
   behavior?: Behavior
   images?: Image[]
 }
@@ -1140,9 +1140,13 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   const meta = tabMeta(tab)
   if (meta?.readOnly) return refuse(t('Read-only; cannot send', '只读，不能发送'))
   const name = /^\/(\S+)/.exec(text.trimStart())?.[1]
-  const owner = opts.nativeCommand?.owner ?? (name && rt(tab).commandOwners?.get(name))
-  if ((owner && sessionAction(tab, 'commands')?.key !== owner) || (opts.nativeCommand && !opts.nativeCommand.current())) {
+  const owner = !opts.forwardedDraft && name ? rt(tab).commandOwners?.get(name) : undefined
+  if (owner && sessionAction(tab, 'commands')?.key !== owner) {
     return refuse(t('Command unavailable for this session', '该会话当前不支持此命令'))
+  }
+  if (opts.forwardedDraft && (!tab.session || meta?.session !== tab.session || meta.phase !== 'live' ||
+      !meta.activeRoute || meta.selectedRoute !== meta.activeRoute || !meta.logicalId || meta.logicalId !== tab.logicalId || images)) {
+    return refuse(t('Native command requires a live session on the current route', '原生命令需要当前路由上的活跃会话'))
   }
   if (tab.receipt && uncertain(tab.receipt)) {
     if (!tab.logicalId || !tab.session) {
@@ -1489,7 +1493,7 @@ async function waitSubmitCatalog(tab: Tab, m: SessionMeta, key: string, routeId:
   return previews.value[key]
 }
 
-async function submitOperation(tab: Tab, text: string, { images, behavior, onSubmit, nativeCommand }: SendOptions, commandOwner?: string): Promise<boolean> {
+async function submitOperation(tab: Tab, text: string, { images, behavior, onSubmit, forwardedDraft }: SendOptions, commandOwner?: string): Promise<boolean> {
   const gen = connection.generation
   const check = () => {
     if (getTab(tab.id) !== tab || gen !== connection.generation || !isOpen()) throw new Error('connection changed')
@@ -1499,7 +1503,7 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
   try {
     let model = tab.session ? undefined : await createSessionForTab(tab, images, check, v => { attempting = v })
     const m = tab.snapshot?.meta
-    let { routeId, thinking } = nextRoute(tab)
+    let { routeId, thinking } = forwardedDraft ? { routeId: m?.activeRoute, thinking: undefined } : nextRoute(tab)
     // For imported sessions, authenticate the native route at send time.
     if (m && !routeId && m.logicalId && m.logicalId === tab.logicalId && m.model?.id && !behavior) {
       model = await authenticateHistoryRoute(tab, m, check)
@@ -1512,7 +1516,7 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
     const intent = behavior ?? 'next'
     // Images and thinking are declarations of the actual submission route,
     // including steering. A plain text send does not require a new lookup.
-    if (!model) {
+    if (!forwardedDraft && !model) {
       const key = previewKey(tab)
       const required = !!(images || thinking)
       let catalog = previews.value[key]
@@ -1527,9 +1531,6 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
     }
     if (tabMeta(tab)?.readOnly || (commandOwner && sessionAction(tab, 'commands')?.key !== commandOwner)) {
       throw new Error(t('Session permissions changed before sending', '发送前会话权限已改变'))
-    }
-    if (nativeCommand && (!nativeCommand.current() || (model && model.backendId !== m.source))) {
-      throw new Error(t('The command is no longer current', '命令已失效'))
     }
     if (images && (!model?.available || model.routeId !== routeId || !model.images)) {
       throw new Error(t('This route cannot accept images', '该路由不支持图片'))
@@ -1546,13 +1547,14 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
     // An idle send may be queued by the daemon while the backend briefly settles;
     // capture before merging, since a queued receipt clears firstEcho.
     const idleSend = tab.firstEcho?.operationId === operationId
-    keepQueued(tab.receipt, text, images)
+    keepQueued(tab.receipt, forwardedDraft ?? text, images)
     tab.pending = ''
     onSubmit?.()
     persist()
     attempting = true
     const membership = tab.pendingIds
-    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, localRoute: true, thinking: thinking ?? '', expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
+    const routeOptions = forwardedDraft ? { liveOnly: true } : { localRoute: true, speed, thinking: thinking ?? '' }
+    const op = await call(Methods.SessionSubmit, { ...routeOptions, operationId, routeId, expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
     check()
     if (op.logicalId !== m.logicalId || op.operationId !== operationId) throw new Error('receipt identity mismatch')
     attempting = false
@@ -1584,11 +1586,7 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
         if (e instanceof MoguError && !e.local && e.code !== Codes.Unknown && tab.receipt?.operationId === submitted) void queryReceipt(tab,submitted)
         if (!tab.operations?.get(submitted) || uncertain(tab.operations.get(submitted)!))
           toast('warning', t('Submit reply unavailable · input held for receipt check, not retried', '未收到提交应答 · 输入待核对回执，未重发'))
-      } else if (nativeCommand) {
-        // The plugin caller owns the original spelling and any intervening edits.
-        restoreDraft(tab, '')
-        toast('warning', t('Command not sent: ', '命令未发送：') + errorMessage(e))
-      } else sendFailed(tab, text, e)
+      } else sendFailed(tab, forwardedDraft ?? text, e)
       persist()
     }
     return false

@@ -38,6 +38,8 @@ type SelectionResult struct {
 	SelectionVersion uint64 `json:"selectionVersion"`
 }
 type SubmitParams struct {
+	// LiveOnly requires the current live route; never open a writer or hand off.
+	LiveOnly bool `json:"liveOnly,omitempty"`
 	// A local selection is frozen by this request, independent of other tabs.
 	LocalRoute bool   `json:"localRoute,omitempty"`
 	Thinking   string `json:"thinking,omitempty"`

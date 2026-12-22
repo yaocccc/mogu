@@ -19,7 +19,6 @@ if RPC_OVERRIDES:
     held_stats = {}
     STATS_REPLY_LOCK = threading.Lock()
 ABORT_BARRIER = os.getenv('MOGU_TEST_ABORT_BARRIER') == '1'
-FAST_EXTENSION = (ROOT / 'fast-extension').exists()
 CONTEXT = None
 if os.getenv('MOGU_TEST_CONTEXT') == '1':
     fixture = pathlib.Path(__file__).with_name('fixtures') / 'context.json'
@@ -553,8 +552,6 @@ try:
                 'contextUsage': {'tokens': 200, 'percent': .1, 'contextWindow': 200000}}
         elif typ == 'get_commands':
             data = {'commands': [{'name': 'fixture-command', 'source': 'extension'}]}
-            if FAST_EXTENSION:
-                data['commands'].append({'name': 'fast', 'source': 'extension'})
         elif typ == 'get_available_models':
             data = {'models': MODELS}
         elif typ == 'get_available_thinking_levels':
@@ -744,7 +741,6 @@ try:
             emit({'type': 'extension_ui_request', 'id': 'fixture-dialog', 'method': 'confirm', 'title': 'Continue?'})
             continue
         elif typ == 'prompt' and (c['message'] == '/fixture-handled' or
-                                  FAST_EXTENSION and c['message'].partition(' ')[0] == '/fast' or
                                   os.environ.get('MOGU_TEST_HANDLED_TRANSFER') == '1' and c['message'].endswith('/fixture-handled')):
             data = {'disposition': 'handled'}
         elif typ == 'prompt' and os.getenv('MOGU_TEST_PI_ACK') == 'started':

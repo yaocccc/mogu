@@ -692,6 +692,7 @@ export interface SelectRouteParams extends SessionHandle {
   thinking?: string
 }
 export interface SubmitParams extends SelectRouteParams {
+  liveOnly?: boolean
   localRoute?: boolean
   speed?: string
   operationId: string

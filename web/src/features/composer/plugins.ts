@@ -7,10 +7,10 @@ import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { pluginCommands, wasPluginCommand } from '@/stores/daemon'
 import { bindingKey, needsNextTurn } from '@/stores/routes'
-import { activeTab, getTab, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
+import { activeTab, getTab, setDraft, tabMeta, type Tab } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
 import { submit } from './actions'
-import { attachmentsOf, composer, loadCommands, ownerCommands } from './state'
+import { attachmentsOf, composer } from './state'
 import type { SlashSource } from './completion'
 
 export const pluginPrefix = 'plugin:'
@@ -61,36 +61,24 @@ export async function runPlugin(tab: Tab, text: string, command: string, next?: 
   let edited = false
   const canInsert = () => !edited && !tab.draft && !attachmentsOf(tab.id).length
   const stop = watch(() => tab.draft, () => { edited = true }, { flush: 'sync', once: true })
-  // Only the typed slash path supplies a send intent. Pin its owner before Lua runs.
-  const owner = sessionAction(tab, 'commands')?.key
-  const route = tabMeta(tab)?.activeRoute
-  const eligible = () => {
-    const meta = tabMeta(tab)
-    return next !== undefined && !!owner && request.active() && activeTab.value === tab && canInsert() &&
-      pluginCommands.value.get(full ? name : command) === name && sessionAction(tab, 'commands')?.key === owner &&
-      !!logicalId && meta?.logicalId === logicalId &&
-      !!route && meta.activeRoute === route && meta.selectedRoute === route && !needsNextTurn(tab)
-  }
-  let valid = eligible()
-  const stopForward = watch(eligible, () => { valid = false }, { flush: 'sync', once: true })
-  let submitted = false
+  // Only typed commands on an existing live session may forward.
+  const live = () => tab.phase === 'ready' && !!tab.session && tabMeta(tab)?.phase === 'live' && !tabMeta(tab)?.readOnly
+  const eligible = next !== undefined && live() && !needsNextTurn(tab)
   try {
     const args = text.trim().slice(command.length + 1).trim()
     const result = await call(Methods.PluginsRun, { name, args, ...scope })
     if (result.forwardNative === true) {
       const local = name.split('.')[1]
       const markerOnly = !result.editor && !result.notify && result.open == null
-      if (markerOnly && valid && eligible()) await loadCommands(tab)
-      const current = () => markerOnly && valid && eligible() &&
-        ownerCommands(tab).some(c => c.name === local && c.source === 'extension')
-      if (owner && current()) {
-        // Bypass slash dispatch. Once submitted, only normal receipt handling may recover input.
-        await submit(tab, '/' + local + (args ? ' ' + args : ''), next, {
-          owner, current, onSubmit: () => { submitted = true },
-        })
-        if (submitted) return
-      } else toast('warning', t('Native command unavailable; not sent', '原生命令不可用，未发送'))
-      if (sameTab() && canInsert()) setDraft(tab.id, text)
+      if (markerOnly && eligible && request.active() && canInsert() && live() && !needsNextTurn(tab) &&
+          pluginCommands.value.get(full ? name : command) === name) {
+        // Normal submission clears the original draft only once it takes ownership.
+        setDraft(tab.id, text)
+        await submit(tab, '/' + local + (args ? ' ' + args : ''), next, text)
+      } else {
+        if (sameTab() && canInsert()) setDraft(tab.id, text)
+        toast('warning', t('Command not sent: session or draft changed', '会话或草稿已变化，命令未发送'))
+      }
       return
     }
     if (activeTab.value !== tab || !sameTab() || !pluginCommands.value.has(name)) return
@@ -108,14 +96,13 @@ export async function runPlugin(tab: Tab, text: string, command: string, next?: 
   } catch (e) {
     // A transport loss rejects the request after leaving the open state.
     // Only restore the original text; never repeat a possibly executed command.
-    if (submitted || !sameTab()) return
+    if (!sameTab()) return
     if (canInsert()) setDraft(tab.id, text)
     toast('error', isUnknownOutcome(e)
       ? t('Plugin command outcome unknown; not retried', '插件命令结果未知，未重试')
       : t('Plugin command failed; not retried', '插件命令执行失败，未重试'))
   } finally {
     request.stop()
-    stopForward()
     stop()
   }
 }
