@@ -100,9 +100,6 @@ type Model struct {
 	pluginSeq              uint64             // latest one-shot view request, never replayed
 	pluginActions          map[pluginRow]bool // in-flight controls share the row lock
 	pluginHome, pluginSide pluginSurface
-	// language is this client's UI language (language.go); opts.Theme
-	// carries a copy to the renderers.
-	language i18n.Language
 
 	// Summaries are sidebar cards only, never part of transcript reattachment.
 	running    []proto.SessionInfo
@@ -239,8 +236,7 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 		startup: true, retry: 250 * time.Millisecond,
 	}
 	m.opts.Dashboard = m.opts.Dashboard.Normalized()
-	m.language = render.Variant(opts.Theme.Language.Valid(), opts.Theme.Language, i18n.English)
-	m.opts.Theme.Language = m.language
+	m.opts.Theme.Language = render.Variant(opts.Theme.Language.Valid(), opts.Theme.Language, i18n.English)
 	m.setInfo(info)
 	m.rememberDaemon(c)
 	m.daemonAliases, _ = config.DaemonAliases()
@@ -275,8 +271,6 @@ func daemonSkew(info proto.DaemonInfo) time.Duration {
 	return 0
 }
 
-func (m *Model) current() *tab { return m.cur }
-
 func (m *Model) sideLeft() bool { return !m.opts.SidebarRight }
 
 // sid is the focused tab's daemon handle, "" for a draft.
@@ -294,13 +288,6 @@ type tickMsg struct{ pluginOnly bool }
 
 // Animation sweeps assume 80ms frames.
 const frameEvery = 80 * time.Millisecond
-
-// needsTick reports whether anything on screen changes with time. An idle
-// client does not wake up.
-func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
-	_, every := m.nextTick(now)
-	return every > 0, every
-}
 
 func (m *Model) nextTick(now time.Time) (tickMsg, time.Duration) {
 	if ok, every := m.frameTick(now); ok {
@@ -428,7 +415,6 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	}
 	m.reapPairing()
 	m.settleThemePreview()
-	m.syncLanguage()
 	m.syncInspector()
 	m.syncSelection()
 	m.usageValid()
@@ -462,7 +448,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case tickMsg:
 		m.ticking = false
 		m.frame++
-		return m.expireDialogs()
+		m.syncDialogs()
+		return nil
 	case watchMsg:
 		return m.receiveWatch(v)
 	case watchRecentMsg:

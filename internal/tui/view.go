@@ -285,7 +285,7 @@ func (m *Model) layoutDraft(t *tab, width, limit int) *tea.Cursor {
 
 // mainView renders the conversation pane of width w and height h.
 func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
-	t := m.current()
+	t := m.cur
 	if m.showDashboard(t) {
 		return m.homeView(t, w, h)
 	}

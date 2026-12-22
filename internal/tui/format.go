@@ -73,6 +73,18 @@ func fitRows(rows []string, w, h int) []string {
 	return out
 }
 
+// plainBox frames styled lines in a single-color rounded border of outer width w.
+func plainBox(lines []string, w int, pad, borderColor string) []string {
+	rule, edge := strings.Repeat("─", w-2), paint("│", borderColor)
+	inner := w - 2 - 2*len(pad)
+	box := make([]string, len(lines)+2)
+	box[0], box[len(box)-1] = paint("╭"+rule+"╮", borderColor), paint("╰"+rule+"╯", borderColor)
+	for i, s := range lines {
+		box[i+1] = edge + pad + fit(s, inner) + pad + edge
+	}
+	return box
+}
+
 // backdrop keeps screen columns [left,right) of a styled row. A wide glyph
 // split by the edge is replaced by spaces so nothing shifts.
 func backdrop(s string, left, right int) string {
@@ -158,5 +170,3 @@ func tokens(v float64) string {
 	}
 	return "0"
 }
-
-func itoa(n int) string { return fmt.Sprint(n) }

@@ -173,7 +173,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if cmd, ok := m.selectionKey(match); ok {
 		return cmd
 	}
-	t := m.current()
+	t := m.cur
 	// The model panel handles its bindings first; other keys pass through.
 	if cmd, ok := m.footerKey(t, match, ch, k.Code == tea.KeyEscape); ok {
 		return cmd
@@ -445,13 +445,13 @@ func (m *Model) paste(content string) tea.Cmd {
 		return nil
 	}
 	start := m.startInput(content)
-	t := m.current()
+	t := m.cur
 	cmd := t.editor.Update("", tea.PasteMsg{Content: content})
 	return tea.Batch(start, cmd, m.updateCompletion(t))
 }
 
 func (m *Model) scroll(delta int) {
-	t := m.current()
+	t := m.cur
 	if m.showDashboard(t) {
 		// The dashboard scrolls on its own; clamped when drawn.
 		t.dashOffset = max(0, min(t.dashOffset+delta, m.dash.doc.LineCount()-max(0, m.lay.bodyHeight-t.askHeight)))

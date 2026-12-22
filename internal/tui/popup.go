@@ -320,14 +320,13 @@ type popupGeom struct {
 	screen           bool // x, y are screen cells (anchored to the sidebar), not main-pane cells
 	optionY, rows    int
 	optionLines      []int // wrapped screen row to visible option ordinal (inline cards)
-	optionStride     int   // screen lines per option; zero means one
 	optionLeft       int   // first clickable column relative to x
 	optionRight      int   // exclusive right edge relative to x; zero uses the full box
 	first            int   // first visible option ordinal
 	editX, editY     int
 	editRows, editW  int
 	active, editable bool
-	settingGroups    []settingGroupHit
+	settingTabs      []filterTab
 	pluginRows       []option // visible switches in the editor or its preview
 	previewEntry     *option  // catalog entry that owns the preview
 	previewLeft      int

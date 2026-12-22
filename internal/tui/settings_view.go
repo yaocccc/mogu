@@ -10,11 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
-type settingGroupHit struct {
-	id          string
-	x, y, width int
-}
-
 // Group tabs sit on top like the model picker's backend tabs, so the
 // content keeps the full width and the frame stays put between groups.
 func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
@@ -61,10 +56,6 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	rule := body(paint(strings.Repeat("─", inner), t.Border))
 	listW := max(15, (inner-3)*2/5) // at least 15 cells for IDs and 18 for controls
 	tabs := filterTabs(groups, p.settings.group, inner)
-	hits := make([]settingGroupHit, len(tabs))
-	for i, tab := range tabs {
-		hits[i] = settingGroupHit{tab.id, 3 + tab.x, 1, tab.width}
-	}
 	if catalog != nil {
 		width := inner - listW - 3
 		// Both columns share the catalog's viewport while focus moves between
@@ -114,7 +105,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		g.optionLeft = 3
 		right = m.settingEditor(p, &g, w, inner, height)
 	}
-	g.settingGroups = hits
+	g.settingTabs = tabs
 	// The frame's top border replaces rows[0], so the tabs are its first row.
 	rows := []string{"", body(m.filterRow(tabs, p.settings.group, -1)), rule}
 	for i := range height {
@@ -184,7 +175,7 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 			entry = page.list.options[page.list.selected]
 		}
 		return m.pluginSettingRows(p, entry, g, width, height)
-	case nil, *terminalPage:
+	case nil:
 		if width >= 46 && p.settings.group == "appearance" {
 			listW = 22
 			preview = m.settingDetails(p.options[p.selected], width-listW-3, height)
@@ -250,7 +241,7 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 		if ansi.StringWidth(tabPrefix+help) > width {
 			help = m.tr("^S save · ", "^S 保存 · ") + cancel + m.tr(" close", " 关闭")
 		}
-	case nil, *terminalPage:
+	case nil:
 		act := m.tr("switch", "切换")
 		if value == "theme" || value == "daemon" {
 			act = m.tr("open", "打开")

@@ -431,13 +431,10 @@ func (p *popup) panelClick(g popupGeom, x, y int) {
 		return
 	}
 	if y == 1 {
-		tabX := x - g.optionLeft
-		for _, hit := range d.hits {
-			if tabX >= hit.x && tabX < hit.x+hit.width {
-				i, _ := strconv.Atoi(hit.id)
-				p.switchPanelGroup(i)
-				return
-			}
+		if id, ok := filterTabAt(d.hits, x-g.optionLeft); ok {
+			i, _ := strconv.Atoi(id)
+			p.switchPanelGroup(i)
+			return
 		}
 	}
 	if x < g.optionLeft || x >= g.optionLeft+d.width || y < g.optionY || y >= g.optionY+g.rows {

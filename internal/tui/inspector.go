@@ -588,7 +588,7 @@ func (m *Model) paneTap(x, y int, released bool) tea.Cmd {
 		return nil
 	}
 	if raw, ok := m.paneTargetAt(x, y); ok && released {
-		return m.clickTarget(raw, m.current().cwd)
+		return m.clickTarget(raw, m.cur.cwd)
 	}
 	if fold {
 		// Fold the block at this document row.
@@ -637,10 +637,8 @@ func (m *Model) inspectorPointer(x, y int) bool {
 			return true
 		}
 		if y == 1 {
-			for _, hit := range p.panel.hits {
-				if col >= hit.x && col < hit.x+hit.width {
-					return true
-				}
+			if _, ok := filterTabAt(p.panel.hits, col); ok {
+				return true
 			}
 		}
 		i := y - g.optionY + p.panel.top - len(p.panel.blocks)

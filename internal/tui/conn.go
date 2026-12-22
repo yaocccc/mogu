@@ -48,7 +48,7 @@ type request struct {
 	model                    string // selected route
 	speedBackend             string // owner of a speed.set request
 	step                     int
-	force, deleteAll         bool
+	deleteAll                bool
 }
 
 // step holds a submission and its response context.

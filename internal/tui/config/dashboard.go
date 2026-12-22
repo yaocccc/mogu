@@ -121,13 +121,13 @@ func (l DashboardLayout) Enabled(id string) bool {
 // Missing or malformed fields use their defaults. A nil welcome uses the
 // default text; an empty one hides the heading.
 func (a Preferences) DashboardPrefs() (DashboardLayout, *string) {
-	layout, err := optional[DashboardLayout](a.raw.Dashboard)
-	if err != nil {
-		layout = nil
+	var layout DashboardLayout
+	if a.err == nil && a.raw.Dashboard.err == nil {
+		layout = a.raw.Dashboard.value
 	}
-	welcome, err := optional[*string](a.raw.DashboardWelcome)
-	if err != nil {
-		welcome = nil
+	var welcome *string
+	if a.err == nil && a.raw.DashboardWelcome.err == nil {
+		welcome = a.raw.DashboardWelcome.value
 	}
 	return layout.Normalized(), welcome
 }

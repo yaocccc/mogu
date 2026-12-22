@@ -61,7 +61,7 @@ func (t *tab) historyItem(i int) historyTarget {
 
 func (m *Model) scrollTranscript(delta int) tea.Cmd {
 	m.scroll(delta)
-	t := m.current()
+	t := m.cur
 	if delta < 0 && t.offset == 0 && t.snapshot.ItemBase > 0 {
 		t.follow = false // even short windows have a top
 		if t.historyFailed[historyTarget{index: -t.snapshot.ItemBase}] {

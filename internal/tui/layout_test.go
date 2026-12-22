@@ -38,8 +38,8 @@ func TestLayoutNeverOverflows(t *testing.T) {
 	checkSizes()
 	typeText(t, m, "/")
 	checkSizes()
-	m.current().editor.SetValue("")
-	m.current().comp = completion{}
+	m.cur.editor.SetValue("")
+	m.cur.comp = completion{}
 	withDialogs(t, m, "a", proto.Dialog{ID: "s", Method: "select", Title: "A very long dialog title that will not fit anywhere at all", Message: "Line\nline\nline\nline", Options: []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine"}, Created: time.Now().UnixMilli()})
 	checkSizes()
 	drain(t, m, m.openHelp())

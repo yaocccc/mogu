@@ -64,14 +64,18 @@ func (p *preferenceValue[T]) UnmarshalJSON(raw []byte) error {
 // cannot prevent loading unrelated preferences.
 type Preferences struct {
 	raw struct {
-		Theme                                                       preferenceValue[string]
-		Keybindings                                                 preferenceValue[map[string]json.RawMessage]
-		SidebarPosition, LinkClick, MessageStyle                    preferenceValue[*string]
-		TerminalMode                                                preferenceValue[*string]
-		TerminalWidth, TerminalHeight                               preferenceValue[*int]
-		HiddenPluginSidebar                                         preferenceValue[[]string]
-		DaemonFollowAtStartup                                       preferenceValue[[]string]
-		Dashboard, DashboardWelcome, DaemonBookmarks, DaemonAliases json.RawMessage
+		Theme                                    preferenceValue[string]
+		Language                                 preferenceValue[string]
+		Keybindings                              preferenceValue[map[string]json.RawMessage]
+		SidebarPosition, LinkClick, MessageStyle preferenceValue[*string]
+		TerminalMode                             preferenceValue[*string]
+		TerminalWidth, TerminalHeight            preferenceValue[*int]
+		HiddenPluginSidebar                      preferenceValue[[]string]
+		DaemonFollowAtStartup                    preferenceValue[[]string]
+		Dashboard                                preferenceValue[DashboardLayout]
+		DashboardWelcome                         preferenceValue[*string]
+		DaemonBookmarks                          preferenceValue[[]string]
+		DaemonAliases                            preferenceValue[map[string]string]
 	}
 	err error
 }
@@ -79,13 +83,6 @@ type Preferences struct {
 func ReadPreferences() (a Preferences) {
 	a.err = readPrefs(&a.raw)
 	return a
-}
-
-func optional[T any](data json.RawMessage) (v T, err error) {
-	if len(data) != 0 {
-		err = json.Unmarshal(data, &v)
-	}
-	return
 }
 
 func (a Preferences) Load() (Theme, Bindings, error) {
@@ -132,12 +129,18 @@ func SaveTheme(name string) error {
 // LoadLanguage returns the "language" preference in tui.json ("en" or "zh").
 // When it is missing or invalid, or the file cannot be read, the client's
 // locale decides (LC_ALL, LC_MESSAGES, LANG); English is the fallback.
-func LoadLanguage() i18n.Language { return loadLanguage(os.Getenv) }
-
+func LoadLanguage() i18n.Language { return ReadPreferences().Language() }
 func loadLanguage(getenv func(string) string) i18n.Language {
-	var prefs struct{ Language string }
-	if readPrefs(&prefs) == nil {
-		if l := i18n.Language(strings.ToLower(strings.TrimSpace(prefs.Language))); l.Valid() {
+	return ReadPreferences().language(getenv)
+}
+
+// Language returns the "language" preference from an existing tui.json read,
+// falling back to the process locale.
+func (a Preferences) Language() i18n.Language { return a.language(os.Getenv) }
+
+func (a Preferences) language(getenv func(string) string) i18n.Language {
+	if a.err == nil && a.raw.Language.err == nil {
+		if l := i18n.Language(strings.ToLower(strings.TrimSpace(a.raw.Language.value))); l.Valid() {
 			return l
 		}
 	}
@@ -260,21 +263,18 @@ const (
 )
 
 func (pref RoutePreference) read() (map[string]string, error) {
-	var levels map[string]string
-	var err error
+	var raw struct {
+		RouteThinking, RouteSpeed preferenceValue[map[string]string]
+	}
+	err := readPrefs(&raw)
+	field := raw.RouteThinking
 	if pref == RouteSpeed {
-		var raw struct{ RouteSpeed map[string]string }
-		err = readPrefs(&raw)
-		levels = raw.RouteSpeed
-	} else {
-		var raw struct{ RouteThinking map[string]string }
-		err = readPrefs(&raw)
-		levels = raw.RouteThinking
+		field = raw.RouteSpeed
 	}
-	if err != nil || levels == nil {
-		levels = map[string]string{}
+	if err = cmp.Or(err, field.err); err != nil || field.value == nil {
+		return map[string]string{}, err
 	}
-	return levels, err
+	return field.value, nil
 }
 
 // Values returns a mutable local copy even when the file cannot be loaded.

@@ -175,7 +175,7 @@ func TestSettingPluginColumns(t *testing.T) {
 			before, list := render()
 			require.That(t, nav.w == list.w && nav.h == list.h, lang, size, nav, list)
 			require.That(t, list.optionLeft == 3 && list.optionLeft == nav.optionLeft, "content moved", lang, nav, list)
-			require.That(t, slices.Equal(list.settingGroups, nav.settingGroups), "group tabs moved", lang, nav, list)
+			require.That(t, slices.Equal(list.settingTabs, nav.settingTabs), "group tabs moved", lang, nav, list)
 			require.That(t, strings.Contains(before[1], m.tr("Plugins", "插件")), "tabs missing", before[1])
 			x := list.optionRight + 3
 			column := func(rows []string, start, end int) string {

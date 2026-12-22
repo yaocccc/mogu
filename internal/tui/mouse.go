@@ -41,7 +41,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		return nil
 	}
 	// The model panel: its rows and dropdowns; a click elsewhere closes it.
-	if cmd, handled := m.footerMouse(m.current(), v.X-l.mainX, v.Y, 0); handled {
+	if cmd, handled := m.footerMouse(m.cur, v.X-l.mainX, v.Y, 0); handled {
 		return cmd
 	}
 	if cmd, handled := m.tooltipClick(v.X, v.Y); handled {
@@ -73,7 +73,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		p.panel.focused = false
 	}
 	m.sideFocus = false
-	t := m.current()
+	t := m.cur
 	switch {
 	case m.summary != nil && l.summaryPin.contains(x, y):
 		m.summary.prefs.pinned = !m.summary.prefs.pinned
@@ -137,7 +137,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 // that did not move: never on a Shift press), a foldable block folds or
 // unfolds.
 func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
-	t := m.current()
+	t := m.cur
 	if b, ok := m.taskRowAt(x, y); ok {
 		return m.openInspector(t, b)
 	}
@@ -212,7 +212,7 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 	if m.scrollUsagePopup(delta / 3) {
 		return nil
 	}
-	if cmd, handled := m.footerMouse(m.current(), v.X-m.lay.mainX, v.Y, delta/3); handled {
+	if cmd, handled := m.footerMouse(m.cur, v.X-m.lay.mainX, v.Y, delta/3); handled {
 		return cmd
 	}
 	if p := m.top(); p != nil {
@@ -251,7 +251,7 @@ func (m *Model) wheel(v tea.Mouse) tea.Cmd {
 		m.trackPointer(v.X, v.Y) // anchor the newly visible row
 		return cmd
 	}
-	if t := m.current(); m.lay.editorTop > 0 && v.Y >= m.lay.editorTop {
+	if t := m.cur; m.lay.editorTop > 0 && v.Y >= m.lay.editorTop {
 		t.editor.Scroll(delta)
 		return nil
 	}
@@ -274,22 +274,17 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		p.panelClick(g, x-g.x, y-g.y)
 		return nil
 	}
-	if p.settings != nil {
-		for _, hit := range g.settingGroups {
-			if y-g.y == hit.y && x-g.x >= hit.x && x-g.x < hit.x+hit.width {
-				if hit.id != p.settings.group {
-					return m.switchSettings(p, hit.id)
-				}
-				return nil
+	if p.settings != nil && y == g.y+1 {
+		if id, ok := filterTabAt(g.settingTabs, x-g.x-3); ok {
+			if id != p.settings.group {
+				return m.switchSettings(p, id)
 			}
+			return nil
 		}
 	}
 	if p.tag == "resume" && y == g.y+1 {
-		col := x - g.x - 2
-		for _, tab := range g.filters {
-			if col >= tab.x && col < tab.x+tab.width {
-				return m.selectResumeFilter(p, tab.id)
-			}
+		if id, ok := filterTabAt(g.filters, x-g.x-2); ok {
+			return m.selectResumeFilter(p, id)
 		}
 	}
 	if p.tag == "resume" && p.hidden && g.archiveSelection != nil {
@@ -328,11 +323,10 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		}
 		return nil
 	}
-	stride := max(1, g.optionStride)
-	lineCount := render.Variant(g.optionLines != nil, len(g.optionLines), g.rows*stride)
+	lineCount := render.Variant(g.optionLines != nil, len(g.optionLines), g.rows)
 	if row >= 0 && row < lineCount && g.inOptionColumn(x) {
 		vis := p.visible()
-		i := g.first + row/stride
+		i := g.first + row
 		if g.optionLines != nil {
 			i = g.optionLines[row]
 		}

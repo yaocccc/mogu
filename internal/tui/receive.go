@@ -140,7 +140,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		})
 	case proto.EventSessionNotify:
 		return updateJSON(f.Data, func(v proto.Notify) {
-			text := localizedNotice(v, m.language)
+			text := localizedNotice(v, m.opts.Theme.Language)
 			if v.Session != m.sid() {
 				if t := m.byHandle(v.Session); t != nil && t.meta().Title != "" {
 					text = "「" + t.meta().Title + "」" + text

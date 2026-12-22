@@ -86,6 +86,15 @@ type filterTab struct {
 	x, width int
 }
 
+func filterTabAt(tabs []filterTab, col int) (string, bool) {
+	for _, tab := range tabs {
+		if col >= tab.x && col < tab.x+tab.width {
+			return tab.id, true
+		}
+	}
+	return "", false
+}
+
 func (m *Model) backendTabs(t *tab, width int) []filterTab {
 	return filterTabs(m.backendFilters(t), t.footer.backend, width)
 }

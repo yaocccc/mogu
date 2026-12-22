@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -467,12 +466,11 @@ func (m *Model) overlayActivityTooltip(t *tab, doc render.DashboardDoc, rows []s
 	}
 	var body []string
 	if bw >= 5 && height >= len(labels)+2 {
-		border := func(s string) string { return paint(s, th.Border) }
-		body = append(body, border("╭"+strings.Repeat("─", bw-2)+"╮"))
-		for _, l := range labels {
-			body = append(body, border("│")+" "+paint(fit(l, bw-4), th.Text)+" "+border("│"))
+		styled := make([]string, len(labels))
+		for i, l := range labels {
+			styled[i] = paint(fit(l, bw-4), th.Text)
 		}
-		body = append(body, border("╰"+strings.Repeat("─", bw-2)+"╯"))
+		body = plainBox(styled, bw, " ", th.Border)
 	} else {
 		for _, l := range labels {
 			body = append(body, paint(fit(l, bw), th.Text))

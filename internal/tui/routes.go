@@ -111,7 +111,7 @@ func (m *Model) routeRows(t *tab) []proto.ModelRoute {
 	return nil
 }
 func (m *Model) routeCatalogReady(t *tab) bool {
-	return (t.session != "" && t.footer.modelsFor == t.session) || m.previewFor(t) != nil
+	return (t.session != "" && t.footer.modelsFor == t.session) || m.previews[t.cwd] != nil
 }
 
 func (m *Model) hasUsableRoutes(t *tab) bool {

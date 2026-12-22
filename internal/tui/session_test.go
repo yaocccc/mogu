@@ -24,9 +24,9 @@ func TestSnapshotsAndStreamAreSessionBound(t *testing.T) {
 	focusLive(t, m, d, "b")
 	mustContain(t, m, "Title a", "Title b")
 	mustNotContain(t, m, "draft alpha")
-	m.current().editor.SetValue("beta")
+	m.cur.editor.SetValue("beta")
 	focusTab(m, "a")
-	require.That(t, m.current().editor.Value() == "draft alpha", "lost draft")
+	require.That(t, m.cur.editor.Value() == "draft alpha", "lost draft")
 	resync := event(m, proto.EventSessionPatch, proto.Patch{Session: "a", Revision: 6, Deltas: []proto.ItemDelta{{Index: 0, ID: "block", Text: "INVALID"}}})
 	require.That(t, !t1.ready && !strings.Contains(screen(m), "INVALID"), "applied corrupt patch")
 	drain(t, m, resync)
@@ -37,7 +37,7 @@ func TestSnapshotsAndStreamAreSessionBound(t *testing.T) {
 	// have been kept as a draft.
 	t1.editor.SetValue("")
 	drain(t, m, event(m, proto.EventSessionClosed, proto.SessionClosed{Session: "a", Reason: "deleted"}))
-	require.That(t, m.sid() == "b" && m.current().editor.Value() == "beta" && m.byHandle("a") == nil, "close broke other tab")
+	require.That(t, m.sid() == "b" && m.cur.editor.Value() == "beta" && m.byHandle("a") == nil, "close broke other tab")
 }
 
 func TestTranscriptCoalescedPatchPrefix(t *testing.T) {
@@ -174,7 +174,7 @@ func TestReconnectAndRestartReopenByLogicalID(t *testing.T) {
 	require.That(t, volatile.ready && volatile.logicalID == "" && volatile.file != "")
 	expect(t, d, proto.MethodSessionSubscribe, nil)
 	drain(t, m, focusTab(m, "b"))
-	m.current().editor.SetValue("keep")
+	m.cur.editor.SetValue("keep")
 	order := func() []int {
 		var ids []int
 		for _, tb := range m.tabs {
@@ -211,14 +211,14 @@ func TestReconnectAndRestartReopenByLogicalID(t *testing.T) {
 	seen := reconnect(proto.DaemonInfo{PID: 7, StartedAt: 1, Home: "/home/u"})
 	require.That(t, seen[proto.MethodSessionSubscribe] == 3 && seen[proto.MethodSessionOpen] == 2 && seen[proto.MethodSessionNew] == 0, seen)
 	require.That(t, volatile.session == "temp" && volatile.ready && volatile.editor.Value() == "volatile draft")
-	require.That(t, m.sid() == "b" && m.current().ready && m.current().editor.Value() == "keep" && slices.Equal(order(), before), "focus, draft or order lost")
+	require.That(t, m.sid() == "b" && m.cur.ready && m.cur.editor.Value() == "keep" && slices.Equal(order(), before), "focus, draft or order lost")
 	// A restarted daemon: tabs are reopened by logical ID, in order,
 	// keeping focus and typing; the draft stays a draft.
 	retry = m.update(wireMsg{gen: m.generation, closed: true})
 	seen = reconnect(proto.DaemonInfo{PID: 8, StartedAt: 2, Home: "/home/u"})
 	require.That(t, seen[proto.MethodSessionOpen] == 2 && seen[proto.MethodSessionSubscribe] == 2 && seen[proto.MethodSessionNew] == 0, seen)
 	require.That(t, volatile.draftOnly() && volatile.editor.Value() == "volatile draft" && !volatile.ready)
-	require.That(t, m.sid() == "b" && m.current().editor.Value() == "keep" && slices.Equal(order(), before) && m.tabs[2].editor.Value() == "draft text" && m.tabs[2].session == "", "restart lost tabs, focus or typing")
+	require.That(t, m.sid() == "b" && m.cur.editor.Value() == "keep" && slices.Equal(order(), before) && m.tabs[2].editor.Value() == "draft text" && m.tabs[2].session == "", "restart lost tabs, focus or typing")
 }
 
 func TestReclaimedHandleIsReopenedByLogicalID(t *testing.T) {
@@ -352,11 +352,11 @@ func TestExtensionEditorTextIsSessionBound(t *testing.T) {
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	focusLive(t, m, d, "b")
-	m.current().editor.SetValue("draft")
+	m.cur.editor.SetValue("draft")
 	drain(t, m, event(m, proto.EventSessionEditor, proto.EditorText{Session: "a", Text: "remote text"}))
-	require.That(t, m.current().editor.Value() == "draft", "wrong session editor")
+	require.That(t, m.cur.editor.Value() == "draft", "wrong session editor")
 	focusTab(m, "a")
-	require.That(t, m.current().editor.Value() == "remote text", "missing extension text")
+	require.That(t, m.cur.editor.Value() == "remote text", "missing extension text")
 }
 
 func TestInputHistoryRecall(t *testing.T) {

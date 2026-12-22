@@ -205,10 +205,12 @@ func (m *Model) overlaySummary(rows []string, w int) {
 	g := popupGeom{x: w - width, y: 1, w: width, h: d.height + 2, active: true,
 		optionLeft: inset, optionRight: width - inset, optionY: 1, rows: d.height}
 	l.summary = g
-	box := make([]string, g.h)
 	dim := m.opts.Theme.Dim
-	rule, edge := strings.Repeat("─", width-2), paint("│", dim)
-	box[0], box[g.h-1] = paint("╭"+rule+"╮", dim), paint("╰"+rule+"╯", dim)
+	content := make([]string, d.height)
+	for i := range d.height {
+		content[i] = render.At(d.blocks, d.top+i)
+	}
+	box := plainBox(content, width, pad, dim)
 	if m.side.pointerKnown && m.pointerInteractive() && g.contains(m.side.pointerX-l.mainX, m.side.pointerY) {
 		label := render.Variant(s.prefs.pinned, "unpin", "pin")
 		if ansi.StringWidth(label)+4 > width {
@@ -220,9 +222,6 @@ func (m *Model) overlaySummary(rows []string, w int) {
 		n := ansi.StringWidth(label)
 		l.summaryPin = hitRect{x: w - n - 1, y: g.y, w: n}
 		box[0] = paint("╭"+strings.Repeat("─", width-2-n), dim) + paint(label, m.opts.Theme.Accent) + paint("╮", dim)
-	}
-	for i := range d.height {
-		box[i+1] = edge + pad + fit(render.At(d.blocks, d.top+i), d.width) + pad + edge
 	}
 	overlay(rows, box, g.x, g.y, w)
 }

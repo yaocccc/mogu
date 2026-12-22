@@ -21,22 +21,20 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 	case proto.MethodSessionsLive:
 		return receiveJSON(res, m.liveReady)
 	case proto.MethodSessionsList:
-		var l proto.SessionsListResult
-		if err := json.Unmarshal(res, &l); err != nil {
-			return nil, err
-		}
-		if r.activeCache != nil {
-			m.updateSideChoices(func() { m.restoreActive(nil, r.activeCache, l) })
-			return nil, nil
-		}
-		if r.titleTabs != nil {
-			m.acceptTabTitles(r, l.Sessions)
-			return nil, nil
-		}
-		if r.action == actResume {
-			return m.resumeReady(r, l), nil
-		}
-		return m.recentReady(r, l), nil
+		return receiveJSON(res, func(l proto.SessionsListResult) tea.Cmd {
+			if r.activeCache != nil {
+				m.updateSideChoices(func() { m.restoreActive(nil, r.activeCache, l) })
+				return nil
+			}
+			if r.titleTabs != nil {
+				m.acceptTabTitles(r, l.Sessions)
+				return nil
+			}
+			if r.action == actResume {
+				return m.resumeReady(r, l)
+			}
+			return m.recentReady(r, l)
+		})
 	case proto.MethodSessionFork:
 		return receiveJSON(res, func(v proto.SessionForked) tea.Cmd { return m.forkReady(r, v) })
 	case proto.MethodSessionToolView:
@@ -283,7 +281,7 @@ func (m *Model) stopSession(id string, force bool) tea.Cmd {
 	if t := m.byHandle(id); force && t != nil {
 		p.BindingEpoch = t.stopEpoch()
 	}
-	return m.call(request{method: proto.MethodSessionClose, session: id, force: force}, p)
+	return m.call(request{method: proto.MethodSessionClose, session: id}, p)
 }
 
 // failed handles a daemon error response.

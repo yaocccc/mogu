@@ -11,7 +11,6 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
-	"github.com/yaocccc/mogu/internal/tui/toolviews/cards"
 )
 
 // The model panel is pinned above the footer's model(thinking) target.
@@ -128,7 +127,7 @@ func (m *Model) loadFooter(refresh bool) tea.Cmd {
 		return nil
 	}
 	if t.offline() {
-		if (refresh || m.previewFor(t) == nil) && !f.previewing {
+		if (refresh || m.previews[t.cwd] == nil) && !f.previewing {
 			return m.fetchFooterPreview(t)
 		}
 		return nil
@@ -353,10 +352,10 @@ func (m *Model) settingRow(t *tab, fast bool) settingRow {
 		for _, l := range r.levels {
 			if r.native && l == "auto" {
 				row.labels = append(row.labels, m.tr("auto · inherit", "auto · 跟随会话"))
-			} else if r.native || cards.SpeedMultiplier(l) == "" {
+			} else if r.native || speedMultiplier(l) == "" {
 				row.labels = append(row.labels, l)
 			} else {
-				row.labels = append(row.labels, cards.SpeedLabel(l))
+				row.labels = append(row.labels, speedLabel(l))
 			}
 		}
 		return row
@@ -393,7 +392,7 @@ func (m *Model) displayThinking(t *tab, level string) string {
 		}
 		return ""
 	}
-	pv := m.previewFor(t)
+	pv := m.previews[t.cwd]
 	if pv != nil && pv.Current.Provider == r.Provider && pv.Current.ID == r.Model && slices.Contains(r.Thinking, pv.Thinking) && !slices.ContainsFunc(pv.Routes, func(other proto.ModelRoute) bool { return other.BackendID != r.BackendID }) {
 		return line(pv.Thinking)
 	}
@@ -663,12 +662,8 @@ func (m *Model) footerMouse(t *tab, x, y, delta int) (tea.Cmd, bool) {
 		return nil, true
 	}
 	if box.header > 0 && y == box.y+1 {
-		col := x - box.x - footerInset
-		for _, b := range m.backendTabs(t, box.w-2*footerInset) {
-			if col >= b.x && col < b.x+b.width {
-				m.filterBackend(t, b.id)
-				break
-			}
+		if id, ok := filterTabAt(m.backendTabs(t, box.w-2*footerInset), x-box.x-footerInset); ok {
+			m.filterBackend(t, id)
 		}
 		return nil, true
 	}
