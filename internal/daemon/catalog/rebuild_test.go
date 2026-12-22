@@ -13,7 +13,7 @@ import (
 )
 
 func TestIndexVersionMismatch(t *testing.T) {
-	for _, name := range []string{"empty", "future", "unversioned", "unknown_schema", "settled", "unsettled", "create", "alias_hidden", "root_pin"} {
+	for _, name := range []string{"empty", "future", "unversioned", "older_layout", "settled", "unsettled", "create", "alias_hidden", "root_pin"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			state := filepath.Join(t.TempDir(), "state")
@@ -24,8 +24,14 @@ func TestIndexVersionMismatch(t *testing.T) {
 				version = 0
 			case "future":
 				version = 1234
-			case "unknown_schema":
-				_, err := s.db.Exec(`CREATE TABLE "other""table"(x); INSERT INTO "other""table" VALUES(42)`)
+			case "older_layout":
+				version = 3
+				_, err := s.db.Exec(`DROP TABLE installation; DROP TABLE list_clock;
+					CREATE TABLE "other""table"(x INTEGER PRIMARY KEY AUTOINCREMENT); INSERT INTO "other""table" VALUES(42);
+					CREATE VIEW old_names AS SELECT x FROM "other""table"`)
+				require.NoError(t, err)
+			case "root_pin":
+				_, err := s.db.Exec(`INSERT INTO discovery_roots VALUES('one','n','original',1)`)
 				require.NoError(t, err)
 			case "settled", "unsettled":
 				op := submitted(t, s, "send")
@@ -37,7 +43,12 @@ func TestIndexVersionMismatch(t *testing.T) {
 					advanceTestOperation(t, s, op.ID, "accepted", "completed", "")
 				}
 			case "create":
-				_, err := s.BeginClientCreate(ctx, Intent{OperationID: "create", Instance: "one", Kind: "pi", Namespace: "n", CWD: "/project"}, []byte("request"))
+				// The old schema may have created a parent after its children.
+				var ddl string
+				require.NoError(t, s.db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='operations'`).Scan(&ddl))
+				_, err := s.db.Exec(`DROP TABLE operations; ` + ddl)
+				require.NoError(t, err)
+				_, err = s.BeginClientCreate(ctx, Intent{OperationID: "create", Instance: "one", Kind: "pi", Namespace: "n", CWD: "/project"}, []byte("request"))
 				require.NoError(t, err)
 			case "alias_hidden":
 				m := native("n", "a", "/project")
@@ -45,9 +56,6 @@ func TestIndexVersionMismatch(t *testing.T) {
 				observe(t, s, "alias", m)
 				require.NoError(t, s.Rename(ctx, row.ID, "edited"))
 				require.NoError(t, s.Hide(ctx, row.ID, true))
-			case "root_pin":
-				_, err := s.db.Exec(`INSERT INTO discovery_roots VALUES('one','n','original',1)`)
-				require.NoError(t, err)
 			}
 			_, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version=%d", version))
 			require.NoError(t, err)
@@ -59,12 +67,20 @@ func TestIndexVersionMismatch(t *testing.T) {
 			if opened != nil {
 				defer opened.Close()
 			}
-			if name == "empty" {
+			if version > 0 && version < schemaVersion {
 				require.NoError(t, err)
 				var v int
 				require.NoError(t, opened.db.QueryRow("PRAGMA user_version").Scan(&v))
 				require.That(t, v == schemaVersion && v > version, v)
-				observe(t, opened, "one", native("n", "a", "/project"))
+				var count int
+				require.NoError(t, opened.db.QueryRow(`SELECT (SELECT count(*) FROM logical_sessions) +
+					(SELECT count(*) FROM operations) + (SELECT count(*) FROM discovery_roots)`).Scan(&count))
+				require.That(t, count == 0 && !bytes.Equal(s.digestKey, opened.digestKey), "imported old index state")
+				row := observe(t, opened, "one", native("n", "a", "/project"))
+				require.NoError(t, opened.Close())
+				reopened := testStore(t, state)
+				got, err := reopened.Get(ctx, row.ID)
+				require.That(t, err == nil && got == row && bytes.Equal(opened.digestKey, reopened.digestKey), got, err)
 			} else {
 				require.That(t, err != nil && strings.Contains(err.Error(), "backup") && strings.Contains(err.Error(), fmt.Sprint(version)), err)
 				after, err := os.ReadFile(path)

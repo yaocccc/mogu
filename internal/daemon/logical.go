@@ -272,6 +272,12 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 	return r, err
 }
 
+type searchBatch struct {
+	// Window bounds relative to the start of this batch of matches.
+	start, end int
+	members    map[string][]catalog.Member
+}
+
 // Search batches catalog reads but retains only the requested window. Even
 // without a list_clock change, a new display title can alter the set of
 // matches, so authenticate the ordered matching IDs in the continuation.
@@ -288,16 +294,10 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, r *
 		if err != nil {
 			return err
 		}
-		// Source-only filtering needs IDs to count and authenticate the
-		// matches, but must not enqueue off-page titles for background I/O.
-		var needDetails func(int) bool
-		if v.Query == "" {
-			needDetails = func(i int) bool {
-				return r.Total+i >= w.Offset && r.Total+i < w.Offset+w.Limit
-			}
-		}
+		start := w.Offset - r.Total
+		search := searchBatch{start: start, end: start + w.Limit}
 		var batch proto.SessionsListResult
-		if err := s.listSummaries(ctx, page.Rows, v, &batch, needDetails); err != nil {
+		if err := s.listSummaries(ctx, page.Rows, v, &batch, &search); err != nil {
 			return err
 		}
 		r.TitlesPending = r.TitlesPending || batch.TitlesPending
@@ -307,6 +307,8 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, r *
 			}
 			fmt.Fprintf(matches, "%q", row.LogicalID)
 			if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
+				// Checking the native owner can touch disk and never affects matching.
+				row.DeleteAll = s.deleteAllHint(row.LogicalID, v.Hidden, search.members[row.LogicalID])
 				r.Sessions = append(r.Sessions, row)
 			}
 			r.Total++
@@ -326,10 +328,13 @@ func matchesSummary(row proto.SessionSummary, query string) bool {
 	})
 }
 
-func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, params proto.SessionsListParams, r *proto.SessionsListResult, needDetails func(int) bool) error {
+func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, params proto.SessionsListParams, r *proto.SessionsListResult, search *searchBatch) error {
 	members, err := s.index.PageMembers(ctx, rows)
 	if err != nil {
 		return err
+	}
+	if search != nil {
+		search.members = members
 	}
 	r.Sessions = make([]proto.SessionSummary, 0, len(rows))
 	titles := make(map[string][]driver.TitleRequest)
@@ -341,11 +346,13 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 		if params.Source != "" && params.Source != a.Source {
 			continue
 		}
-		if needDetails != nil && !needDetails(len(r.Sessions)) {
+		if search == nil {
+			a.DeleteAll = s.deleteAllHint(v.ID, v.Hidden, ms)
+		} else if params.Query == "" && (len(r.Sessions) < search.start || len(r.Sessions) >= search.end) {
+			// Source-only matches need IDs but not off-page titles.
 			r.Sessions = append(r.Sessions, a)
 			continue
 		}
-		a.DeleteAll = s.deleteAllHint(v.ID, v.Hidden, ms)
 		var titleMember catalog.Member
 		if len(ms) == 1 {
 			titleMember = ms[0]

@@ -90,7 +90,7 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
       :data-testid="sidebarShown ? 'hide-sidebar' : 'show-sidebar'"
       @click="toggleSidebar"
     />
-    <h1 v-if="showSession" class="pointer-events-auto mr-auto min-w-0 max-md:-ml-1 max-md:min-w-[32%]" :class="ui.sidebarSide === 'left' && 'md:-ml-2'" :aria-label="title">
+    <h1 v-if="showSession" class="pointer-events-auto mr-auto min-w-0 max-md:-ml-1" :class="ui.sidebarSide === 'left' && 'md:-ml-2'" :aria-label="title">
       <HeaderMenu>
         <span class="min-w-0 truncate text-control font-medium" data-testid="tab-title">{{ title }}</span>
         <span

@@ -5,11 +5,12 @@ package main
 import (
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 func lockState(dir string) (func(), error) {
@@ -19,8 +20,9 @@ func lockState(dir string) (func(), error) {
 		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), path)
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
+	// Writing the PID must never truncate a hard link to the index or a backup.
+	var st unix.Stat_t
+	if unix.Fstat(fd, &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Getuid() || st.Nlink != 1 {
 		f.Close()
 		return nil, errors.New("invalid daemon lock file")
 	}

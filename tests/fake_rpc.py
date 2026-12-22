@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Deterministic pi JSONL fixture. No imports/calls to pi, models or tools."""
+import fcntl
 import json
 import os
 import pathlib
@@ -67,6 +68,7 @@ def log(kind, **data):
     record = json.dumps(dict(kind=kind, pid=PID, **data)) + '\n'
     fd = os.open(ROOT / 'wire.jsonl', os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
     try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
         os.write(fd, record.encode())
     finally:
         os.close(fd)
@@ -401,18 +403,30 @@ MOGU_DIALOGS = {
 pending_prompt = None
 started_queue = []
 started_lock = threading.Lock()
+started_thread = None
 
-def run_started(message, images):
+
+def stop_started():
+    global started_thread
+    if started_thread is not None:
+        started_cancel.set()
+        started_thread.join()  # The worker may still need started_lock.
+        started_thread = None
+        started_queue.clear()  # This run's backlog, not Pi's native queues.
+
+
+def run_started(message, images, cancel):
     global BUSY
     emit({'type': 'agent_start'})
-    while True:
+    while not cancel.is_set():
         user = entry('user', [{'type': 'text', 'text': message}] + images)
         emit({'type': 'message_end', 'message': user['message']})
         extra = context_turn()
         for delta in ('Fixture ', 'prompt ', 'completed'):
             emit({'type': 'message_update', 'assistantMessageEvent': {
                 'type': 'text_delta', 'contentIndex': 0, 'delta': delta}})
-            time.sleep(.15)
+            if cancel.wait(.15):
+                return
         assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop', **extra)
         emit({'type': 'message_end', 'message': assistant['message']})
         with started_lock:
@@ -732,7 +746,9 @@ try:
                 else:
                     BUSY = True
                     emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': {'disposition': 'started'}})
-                    threading.Thread(target=run_started, args=args, daemon=True).start()
+                    started_cancel = threading.Event()
+                    started_thread = threading.Thread(target=run_started, args=(*args, started_cancel))
+                    started_thread.start()
                     continue
         elif typ == 'prompt':
             # Persist and publish a complete synthetic turn; never execute text.
@@ -763,12 +779,14 @@ try:
             emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
             continue
         elif typ == 'abort':
-            # Aborting a turn does not dequeue unconsumed inputs.
-            if stream_cancel is not None:
-                stream_cancel.set()
-                stream.join()  # No late deltas after settlement or in the next turn.
-                stream_cancel = None
-                if not BUSY:  # A release won the race with Abort.
+            # Join before settlement so no deltas leak into the next turn.
+            if started_thread is not None or stream_cancel is not None:
+                stop_started()
+                if stream_cancel is not None:
+                    stream_cancel.set()
+                    stream.join()
+                    stream_cancel = None
+                if not BUSY:  # Normal completion won the race with Abort.
                     emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': True, 'data': {}})
                     continue
             BUSY = held_turn = False
@@ -818,6 +836,7 @@ try:
         emit(response)
 finally:
     STOP.set()
+    stop_started()
     if stream_cancel is not None:
         stream_cancel.set()
         stream.join()

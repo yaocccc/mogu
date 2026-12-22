@@ -172,29 +172,27 @@ func (part *turnItem) message(it view.Item, theme config.Theme, opts Options, in
 
 func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opts Options, width, margin int, md markdownFunc, labels *[]codeLabel, cache *turnCache) ([]string, []ContentSpan) {
 	inner := assistantInner(width, theme)
-	compact := !minimalStyle(theme) && width >= 8
-	top := Variant(compact || minimalStyle(theme), 1, 0)
+	minimal := minimalStyle(theme)
+	compact := !minimal && width >= 8
+	top := Variant(compact || minimal, 1, 0)
 	cell := margin + Variant(compact, 2, 0)
-	var body []string
-	var metrics rowMetrics
-	bubbleWidth := 0
+	// Keep layout order (nil marks a gap) so we can size the row slices once.
+	// Allow two thought/prose/tool groups and their gaps before growing.
+	blocks := make([]*turnBlock, 0, 12)
+	rows, bubbleWidth := 0, 0
 	blankEnd, afterTools := true, false
 	gap := func() {
-		body = append(body, "")
-		metrics.spans = append(metrics.spans, ContentSpan{Content: true})
-		if compact {
-			metrics.cells = append(metrics.cells, 0)
-		}
+		blocks = append(blocks, nil)
+		rows++
 		blankEnd = true
 	}
 	add := func(b *turnBlock) {
 		if b == nil || len(b.rows) == 0 {
 			return
 		}
-		offset := top + len(body)
-		body = append(body, b.rows...)
-		metrics.spans = append(metrics.spans, b.spans...)
-		metrics.cells = append(metrics.cells, b.cells...)
+		offset := top + rows
+		blocks = append(blocks, b)
+		rows += len(b.rows)
 		*labels = markdownBody{labels: b.labels}.appendLabels(*labels, offset)
 		doc.appendMetadata(b.doc, offset)
 		bubbleWidth = max(bubbleWidth, b.width)
@@ -227,7 +225,7 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 					gap()
 				}
 				afterTools = false
-				row := top + len(body)
+				row := top + rows
 				idx := len(doc.Blocks)
 				doc.Blocks = append(doc.Blocks, Block{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, Start: row})
 				add(part.thought)
@@ -235,17 +233,43 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 					gap()
 				}
 				if it.Role == "assistant" {
-					doc.Blocks[idx].ProseOffset = top + len(body) - row
+					doc.Blocks[idx].ProseOffset = top + rows - row
 				}
 				add(part.body)
-				doc.Blocks[idx].End = top + len(body)
+				doc.Blocks[idx].End = top + rows
 			}
 		}
 		if cache != nil {
 			cache.next[start] = part
 		}
 	}
-	if top == 0 || len(body) == 0 {
+	if rows == 0 {
+		return nil, nil
+	}
+	at, capacity := 0, rows
+	if minimal {
+		// Reserve the heading and leave room for stats and the section gap.
+		at, capacity = 1, rows+3
+	}
+	body := make([]string, at+rows, capacity)
+	metrics := rowMetrics{spans: make([]ContentSpan, at+rows, capacity)}
+	if compact {
+		metrics.cells = make([]int, rows)
+	}
+	for _, b := range blocks {
+		if b == nil {
+			metrics.spans[at].Content = true
+			at++
+			continue
+		}
+		copy(body[at:], b.rows)
+		copy(metrics.spans[at:], b.spans)
+		if compact {
+			copy(metrics.cells[at:], b.cells)
+		}
+		at += len(b.rows)
+	}
+	if top == 0 {
 		return body, metrics.spans
 	}
 	stats := ""
@@ -255,7 +279,7 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 		}
 	}
 	title := cmp.Or(oneLine(opts.AssistantTitle), tr(theme, "Assistant", "助手"))
-	if minimalStyle(theme) {
+	if minimal {
 		return assistantMinimal(body, metrics.spans, title, stats, inner, theme)
 	}
 	title = "󰧑 " + title

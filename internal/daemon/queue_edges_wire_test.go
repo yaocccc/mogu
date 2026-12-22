@@ -5,12 +5,14 @@ package daemon_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -139,9 +141,26 @@ func (e edgeFixture) await(t *testing.T, id, state string) proto.OperationStatus
 	})
 	return op
 }
+
+func readEdgeFile(path string) ([]byte, error) {
+	if filepath.Base(path) != "wire.jsonl" {
+		return os.ReadFile(path)
+	}
+	// A single fake_rpc.py append can be partially visible across a page boundary.
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(f)
+}
+
 func edgeRows(t *testing.T, path string) []map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(path)
+	raw, err := readEdgeFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

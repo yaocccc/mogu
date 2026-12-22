@@ -74,15 +74,18 @@ watch(historyScope, () => {
   expanded.value = false
   if (recentList.value) recentList.value.scrollTop = 0
 })
+let attached = false
 watch(
   [...historyScope, () => pinned.value, () => pinned.value?.call, () => pinned.value ? null : connection.generation,
     () => pinned.value ? null : connection.state],
   (_, __, cleanup) => {
+    attached = false
     detach()
     const cwd = workspace.cwd
     const pin = pinned.value
     if (!cwd || (pin ? !pin.call : connection.state !== 'open')) return
     const timer = setTimeout(() => {
+      attached = true
       void attach({ cwd }, pin?.call)
     }, 150)
     cleanup(() => clearTimeout(timer))
@@ -90,7 +93,8 @@ watch(
   { immediate: true },
 )
 watch(() => browsing.value.historyVersion, (_, __, cleanup) => {
-  if (!workspace.cwd || (pinned.value ? !pinned.value.call : connection.state !== 'open')) return
+  // The next attach covers hints up to dispatch, but not hints while its reply is pending.
+  if (!attached) return
   const timer = setTimeout(refresh, 150)
   cleanup(() => clearTimeout(timer))
 })

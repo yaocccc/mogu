@@ -197,7 +197,7 @@ func (i *wireItem) project(id string) (v session.Item, role, text string, err er
 		}
 		tool(i.Name)
 		v.HasResult = true
-		if json.Unmarshal(i.Output, &v.Text) != nil {
+		if (len(i.Output) > 0 && i.Output[0] == '[') || json.Unmarshal(i.Output, &v.Text) != nil {
 			var out []struct{ Type, Text string }
 			if json.Unmarshal(i.Output, &out) != nil || out == nil {
 				return bad()

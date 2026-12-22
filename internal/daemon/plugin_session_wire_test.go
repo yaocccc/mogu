@@ -185,7 +185,12 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 
 	// Rejection without a native start leaves the recorded branch current.
 	e.submit(live.Session, e.pi, "reject", "/reject-steer", live.SelectionVersion, "failed")
-	check(e.w.snapshot(live.Session).Meta, proto.PhaseLive, "4")
+	// The failed receipt precedes the asynchronous restoration of Pi actions.
+	// Wait for that revision before the plugin captures its snapshot twice.
+	rejected := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.QueuePaused && !s.Meta.Busy && s.Meta.Actions.Commands && s.Meta.Actions.Compact
+	}).Meta
+	check(rejected, proto.PhaseLive, "4")
 	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: live.Session}, nil)
 
 	// The native run started, but no display delta or history proof exists yet.

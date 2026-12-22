@@ -166,6 +166,8 @@ func TestDeleteAllCodexCold(t *testing.T) {
 	e, row := coldCodexDeleteFixture(t)
 	w := e.w
 	require.That(t, row.DeleteAll != "" && !row.NativeDelete && row.File == "", row)
+	search := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Query: row.LogicalID})
+	require.That(t, len(search.Sessions) == 1 && search.Sessions[0].DeleteAll == row.DeleteAll, search)
 	del := proto.SessionsDeleteParams{LogicalID: row.LogicalID}
 	w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, del)
 	del.DeleteAll = "stale"

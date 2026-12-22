@@ -97,14 +97,13 @@ func TestMultiBackendStoreRefusesUnknownIndex(t *testing.T) {
 func TestInvalidStateRefusedWithBackupOnVersionMismatch(t *testing.T) {
 	const mismatch = `PRAGMA user_version=9;`
 	for name, sqlText := range map[string]string{
-		"missingInstallationCurrent":      `DELETE FROM installation`,
-		"missingInstallationIncompatible": mismatch + `DELETE FROM installation`,
-		"textKey":                         mismatch + `UPDATE installation SET digest_key=printf('%032d',1)`,
-		"missingClock":                    mismatch + `DELETE FROM list_clock`,
-		"zeroClock":                       mismatch + `UPDATE list_clock SET generation=0`,
-		"fractionalClock":                 mismatch + `UPDATE list_clock SET generation=1.5`,
-		"checkViolation":                  mismatch + `PRAGMA ignore_check_constraints=ON; INSERT INTO list_clock VALUES(2,1)`,
-		"foreignKey":                      mismatch + `PRAGMA foreign_keys=OFF; INSERT INTO tail_fences VALUES('wrong','missing')`,
+		"missingInstallation": `DELETE FROM installation`,
+		"textKey":             `UPDATE installation SET digest_key=printf('%032d',1)`,
+		"missingClock":        `DELETE FROM list_clock`,
+		"zeroClock":           `UPDATE list_clock SET generation=0`,
+		"fractionalClock":     `UPDATE list_clock SET generation=1.5`,
+		"checkViolation":      mismatch + `PRAGMA ignore_check_constraints=ON; INSERT INTO list_clock VALUES(2,1)`,
+		"foreignKey":          mismatch + `PRAGMA foreign_keys=OFF; INSERT INTO tail_fences VALUES('wrong','missing')`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
@@ -136,7 +135,7 @@ func TestInvalidStateRefusedWithBackupOnVersionMismatch(t *testing.T) {
 			}
 			backups, err := filepath.Glob(filepath.Join(filepath.Dir(path), "backup-v*.sqlite"))
 			require.NoError(t, err)
-			if name == "missingInstallationCurrent" {
+			if !strings.HasPrefix(sqlText, mismatch) {
 				require.That(t, len(backups) == 0, "unexpected backup of current version", backups)
 				return
 			}
@@ -154,9 +153,9 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, p)
 	idx := filepath.Join(p, "sessions", "index.sqlite")
-	_, err := s.db.Exec(`PRAGMA user_version=9`)
+	_, err := s.db.Exec(`INSERT INTO discovery_roots VALUES('one','n','original',1); PRAGMA user_version=9`)
 	require.NoError(t, err)
-	// A backup failure must prevent even an empty index from being reset.
+	// A backup failure must prevent the rebuild.
 	err = s.initialize(ctx, filepath.Dir(idx), false) // a directory cannot supply a snapshot
 	require.That(t, err != nil && strings.Contains(err.Error(), "backup failed"), err)
 	var v int
@@ -174,7 +173,10 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.QueryRow("PRAGMA user_version").Scan(&v))
 	require.That(t, v == 9, v)
-	require.NoError(t, testFormat.checkSchema(ctx, db, v))
+	require.NoError(t, testFormat.checkSchema(ctx, db))
+	var pin string
+	require.NoError(t, db.QueryRow("SELECT root_id FROM discovery_roots").Scan(&pin))
+	require.That(t, pin == "original", "lost data on failed rebuild", pin)
 	require.NoError(t, db.Close())
 	s = testStore(t, p)
 	require.NoError(t, s.Close())
@@ -186,7 +188,7 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, b.QueryRow("PRAGMA user_version").Scan(&v))
 		require.That(t, v == 9, v)
-		require.NoError(t, testFormat.checkSchema(ctx, b, v))
+		require.NoError(t, testFormat.checkSchema(ctx, b))
 		require.NoError(t, b.Close())
 	}
 }

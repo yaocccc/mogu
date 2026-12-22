@@ -17,7 +17,31 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/require"
+	"golang.org/x/sys/unix"
 )
+
+func TestProcessLiveDuringReap(t *testing.T) {
+	for range 32 {
+		child := exec.Command("/bin/true")
+		require.NoError(t, child.Start())
+		pid := child.Process.Pid
+		// Observe exit without reaping so only the reap races processLive.
+		var err error
+		for {
+			err = unix.Waitid(unix.P_PID, pid, &unix.Siginfo{}, unix.WEXITED|unix.WNOWAIT, nil)
+			if err != unix.EINTR {
+				break
+			}
+		}
+		done := make(chan error, 1)
+		go func() { done <- child.Wait() }()
+		live := processLive(pid)
+		waitErr := <-done
+		require.NoError(t, err)
+		require.NoError(t, waitErr)
+		require.Thatf(t, !live, "exited child %d reported live during reap", pid)
+	}
+}
 
 func TestLauncherExitBoundsPendingRPC(t *testing.T) {
 	for _, n := range []int{1, eventQueueLimit + 2} {

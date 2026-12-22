@@ -166,8 +166,12 @@ func TestIndexedSessionList(t *testing.T) {
 	s.byLogical = map[string]*handle{a.LogicalID: {listed: proto.SessionInfo{NativeID: a.NativeID, Source: "main", Title: "Àlpha one"}}}
 	q := proto.SessionsListParams{Query: "àlpha", Limit: 1}
 	matches := list(q)
-	require.That(t, matches.Total == 2 && matches.Sessions[0].LogicalID == a.LogicalID && matches.Next != "", matches)
+	require.That(t, matches.Total == 2 && len(matches.Sessions) == 1 && matches.Sessions[0].LogicalID == a.LogicalID && matches.Next != "", matches)
 	q.Cursor = matches.Next
+	// The second match is the last catalog row, not the second row.
+	tail := list(q)
+	require.That(t, tail.Total == 2 && tail.Next == "" && len(tail.Sessions) == 1 &&
+		tail.Sessions[0].LogicalID == row.LogicalID && tail.Sessions[0].NativeID == row.NativeID, tail)
 	s.byLogical[b.LogicalID] = &handle{listed: proto.SessionInfo{NativeID: b.NativeID, Source: "main", Title: "Àlpha two"}}
 	changed(q)
 	ids := proto.SessionsListParams{Indexed: true, LogicalIDs: []string{row.LogicalID}}

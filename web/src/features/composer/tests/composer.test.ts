@@ -256,13 +256,15 @@ describe('owner actions', () => {
     expect(env.state.attachmentsOf(tab.id)).toEqual([image])
   })
 
-  it('checks explicit thinking on the selected model, not its replacement after discovery starts', async () => {
+  it('rejects a send if the route changes during thinking discovery', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', routed)
-    const choosing = env.actions.chooseThinking(tab, 'high')
+    const tab = await liveTab(env, 'h', { ...routed, selectedThinking: 'high' })
+    const sent = env.actions.submit(tab, 'draft')
     tab.staged = { routeId: secondRoute.routeId }
     await env.reply(Methods.SessionModels, catalog)
-    expect(await choosing).toBe(false)
+    expect(await sent).toBe(false)
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(tab.draft).toBe('draft')
     expect(tab.staged).toEqual({ routeId: secondRoute.routeId })
   })
 
@@ -291,14 +293,14 @@ describe('owner actions', () => {
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
   })
 
-  it.each(['ordinary', 'staged', 'explicit'] as const)('checks %s image capability before submitting and keeps the rejected draft', async mode => {
+  it.each(['ordinary', 'staged', 'steer'] as const)('checks %s image capability before submitting and keeps the rejected draft', async mode => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { ...routed, busy: mode === 'explicit', intents: ['steer', 'next'] })
+    const tab = await liveTab(env, 'h', { ...routed, busy: mode === 'steer', intents: ['steer', 'next'] })
     if (mode === 'staged') tab.staged = { routeId: 'r2' }
     const image = { mimeType: 'image/png', data: 'AAAA', name: 'example', size: 3, id: 'img' }
     env.state.updateImages(tab, [image])
     env.store.setDraft(tab.id, 'keep me')
-    const sent = env.actions.submit(tab, 'keep me', false, mode === 'explicit')
+    const sent = env.actions.submit(tab, 'keep me')
     await env.reply(Methods.SessionModels, { routes: catalog.routes.map(r => ({ ...r, images: r.routeId === (mode === 'staged' ? 'r1' : 'r2') })) })
     expect(await sent).toBe(false)
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
@@ -441,10 +443,7 @@ describe('first send and staged settings', () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
     const { chooseRoute } = await import('@/stores/routes')
-    await chooseRoute(tab, secondRoute)
-    const choosing = env.actions.chooseThinking(tab, 'medium')
-    await env.reply(Methods.ModelsPreview, catalog)
-    expect(await choosing).toBe(true)
+    expect(await chooseRoute(tab, secondRoute, 'medium')).toBe(true)
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
     const sent = env.actions.submit(tab, 'go')
     await env.reply(Methods.ModelsPreview, catalog)

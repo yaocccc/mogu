@@ -102,7 +102,7 @@ const count = (n: number) => narrow.value && n >= 1000 ? compactNumber(n) : Stri
     <!-- 16px from the context usage: the phone button's own 6px padding counts. -->
     <span
       v-if="git?.branch"
-      class="pointer-events-auto flex h-9 max-w-48 max-md:min-w-20 shrink-[3] cursor-pointer items-center gap-1 font-mono text-meta text-muted max-md:h-10 max-md:max-w-[45%]"
+      class="pointer-events-auto flex h-9 max-w-48 shrink-[3] cursor-pointer items-center gap-1 font-mono text-meta text-muted max-md:h-10 max-md:max-w-[45%] max-[25rem]:max-w-1/3 max-[25rem]:gap-0.5"
       :class="ctx && 'ml-2 max-md:ml-0.5'" :title="gitTitle" data-testid="header-branch"
     >
       <Icon name="branch" :size="12" class="shrink-0" />

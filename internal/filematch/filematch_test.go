@@ -1,6 +1,7 @@
 package filematch
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -91,6 +92,20 @@ func TestTopMatchesFullRanking(t *testing.T) {
 	}
 }
 
+func TestTopMixedTiersAfterPruning(t *testing.T) {
+	var files []string
+	for i := range 12 {
+		files = append(files, fmt.Sprintf("src/a_%db", i), fmt.Sprintf("src/ab/x%d", i), fmt.Sprintf("a/b/y%d", i))
+	}
+	files = append(files, "ab/x", "src/zab", "src/ab.go", "ab")
+	full := Rank(files, "ab")
+	for _, limit := range []int{8, 16} { // Only the larger menu needs the late path prefix.
+		if got := Top(files, "ab", limit); !slices.Equal(got, full[:limit]) {
+			t.Errorf("top %d = %q, want %q", limit, got, full[:limit])
+		}
+	}
+}
+
 func BenchmarkRank(b *testing.B) {
 	files := rankBenchmarkFiles()
 	for b.Loop() {
@@ -106,6 +121,20 @@ func BenchmarkRankSelectivity(b *testing.B) {
 				Rank(files, c.query)
 			}
 		})
+	}
+}
+
+func BenchmarkTopMixedTree(b *testing.B) {
+	var files []string
+	for i := range 1000 {
+		dir := fmt.Sprintf("internal/services/service%04d/", i)
+		files = append(files, dir+"handler.go")
+		for j := range 19 {
+			files = append(files, fmt.Sprintf("%smodel%d.go", dir, j))
+		}
+	}
+	for b.Loop() {
+		Top(files, "hand", 80)
 	}
 }
 

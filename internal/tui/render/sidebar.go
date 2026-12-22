@@ -33,6 +33,12 @@ type SessionRow struct {
 	Selected, Hovered bool
 }
 
+type SidebarHistoryMeta struct {
+	Depth  int
+	Age    string
+	Status string // Working titles sweep with Frame; input shows a question mark.
+}
+
 type SidebarContext struct {
 	OnLeft bool
 	Usage  []PlanQuota // built-in quota meters; see UsageMore for a details-only footer
@@ -49,15 +55,12 @@ type SidebarContext struct {
 	ProjectCount int
 
 	History            []string
-	HistoryAge         []string
+	HistoryMeta        []SidebarHistoryMeta
+	HistoryHovered     int // One-based history item, zero for none.
+	HistoryOffset      int
 	ResumeKey          string
 	Draft, ResumeHover bool
-	HistoryHovered     []bool
-	HistoryOffset      int
-	HistoryDepth       []int
-	// RECENTS: working titles sweep with Frame; input shows a question mark.
-	HistoryStatus                        []string
-	HistoryTabs                          map[int]int
+
 	OpenCount, OpenOffset                int
 	Plugins                              []view.PluginCard
 	PluginState                          *DisplayState
@@ -353,16 +356,16 @@ func (v *sidebarView) history() {
 	contentWidth, scrollbar := v.listWidth(len(v.ctx.History), v.layout.HistoryCount)
 	for row := 0; row < historyRows; row++ {
 		i := v.layout.HistoryOffset + row/SidebarHistoryRows
-		hovered := at(v.ctx.HistoryHovered, i)
-		depth, status := at(v.ctx.HistoryDepth, i), at(v.ctx.HistoryStatus, i)
-		age := at(v.ctx.HistoryAge, i)
+		hovered := v.ctx.HistoryHovered == i+1
+		meta := at(v.ctx.HistoryMeta, i)
+		age := meta.Age
 		room := contentWidth
 		if age != "" && room >= 14+len(age) {
 			room -= len(age) + 1
 		} else {
 			age = ""
 		}
-		line := sidebarHistoryRow(v.ctx.History[i], room, depth, status, v.ctx.Frame)
+		line := sidebarHistoryRow(v.ctx.History[i], room, meta.Depth, meta.Status, v.ctx.Frame)
 		if age != "" {
 			line += strings.Repeat(" ", max(1, room+1-ansi.StringWidth(line))) + paint(age, v.theme.Dim)
 		}

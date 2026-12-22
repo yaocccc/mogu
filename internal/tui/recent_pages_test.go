@@ -84,6 +84,20 @@ func TestSidebarRecentScroll(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestRecentShortRefresh(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.mergeRecent(nil, "", recentPage(0, "second"))
+	m.mergeRecent(nil, "second", recentPage(20, ""))
+	pages, rows := m.recentPages.pages, m.recent
+	short := recentPage(0, "")
+	short.Sessions = short.Sessions[:1]
+	m.mergeRecent(nil, "", short)
+	require.That(t, len(m.recentPages.pages) == 1 && len(m.recent) == 1 && m.recent[0].Name == "listed-0", "short refresh")
+	if pages[1].cursor != "" || rows[1].Name != "" || rows[20].LogicalID != "" {
+		t.Fatalf("discarded cursor %q, row name %q, later ID %q", pages[1].cursor, rows[1].Name, rows[20].LogicalID)
+	}
+}
+
 func TestSidebarCtrlRInert(t *testing.T) {
 	m, d := wideFixture(t)
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(0, "next"), nil))
