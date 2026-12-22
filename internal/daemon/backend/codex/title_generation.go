@@ -25,9 +25,8 @@ func (d *Driver) generateTitle(ctx context.Context, cwd, provider, model, text s
 	}
 	defer c.Close()
 	call := func(method string, params, result any) bool {
-		var raw json.RawMessage
-		_, err := c.Call(ctx, method, params, &raw)
-		return err == nil && native.DecodeUnique(ctx, raw, result) == nil
+		_, err := callUnique(ctx, c, method, params, result)
+		return err == nil
 	}
 	var effective struct {
 		Config *struct {

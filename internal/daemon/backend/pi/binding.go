@@ -310,21 +310,15 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			<-refreshed
 		}
 	}()
-	var pending *questionnaire.Command
-	var through uint64
 	for {
 		// A verification RPC reply can overtake queued lifecycle events.
 		// Drain through admission before accepting even a final confirmation.
-		if pending != nil && events.received >= through {
-			if !questions.Handle(*pending, events.displayTurn()) {
+		if cmd := questions.TakeReady(events.received); cmd != nil {
+			if !questions.Handle(*cmd, events.displayTurn()) {
 				return
 			}
-			pending = nil
 		}
-		inbox := b.questions
-		if pending != nil {
-			inbox = nil
-		}
+		inbox := questions.Inbox(b.questions)
 		if b.refresh != nil && refreshed == nil && events.request != nil {
 			reading = events.startRead()
 			refreshed = make(chan driver.StateUpdate, 1)
@@ -366,7 +360,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 				return
 			}
 		case cmd := <-inbox:
-			pending, through = &cmd, b.c.EnqueuedEvents()
+			questions.Stage(cmd, b.c.EnqueuedEvents())
 		case ended := <-b.ended:
 			if !emit(ended) {
 				return

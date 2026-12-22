@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
@@ -29,6 +28,19 @@ type Driver struct {
 	titles driver.TitleCache
 }
 
+// ResolveHome resolves the effective CODEX_HOME directory from an explicit
+// override, the CODEX_HOME environment variable, or ~/.codex.
+func ResolveHome(root string) (string, error) {
+	if root = cmp.Or(root, os.Getenv("CODEX_HOME")); root != "" {
+		return root, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".codex"), nil
+}
+
 func New(cfg Config) (*Driver, error) {
 	if len(cfg.Args) != 0 {
 		return nil, errors.New("codex app-server arguments not supported")
@@ -37,15 +49,11 @@ func New(cfg Config) (*Driver, error) {
 	if !filepath.IsAbs(cfg.Bin) && filepath.Base(cfg.Bin) != cfg.Bin {
 		return nil, driver.ErrUnavailable
 	}
-	cfg.Home = cmp.Or(cfg.Home, os.Getenv("CODEX_HOME"))
-	if cfg.Home == "" {
-		h, e := os.UserHomeDir()
-		if e != nil {
-			return nil, e
-		}
-		cfg.Home = filepath.Join(h, ".codex")
+	home, err := ResolveHome(cfg.Home)
+	if err != nil {
+		return nil, err
 	}
-	scope, e := native.NewScope(cfg.Home, cfg.Account)
+	scope, e := native.NewScope(home, cfg.Account)
 	if e != nil {
 		return nil, e
 	}
@@ -98,8 +106,15 @@ func rejectRequests(ctx context.Context, c *rpc.Client) {
 	}
 }
 
-func valid(s string) bool {
-	return s != "" && len(s) <= 1024 && strings.IndexFunc(s, unicode.IsControl) < 0
+func valid(s string) bool { return native.ValidToken(s) }
+
+func callUnique(ctx context.Context, c *rpc.Client, method string, params, dst any) (bool, error) {
+	var raw json.RawMessage
+	w, err := c.Call(ctx, method, params, &raw)
+	if err != nil {
+		return w, err
+	}
+	return w, native.DecodeUnique(ctx, raw, dst)
 }
 
 type page[T any] struct {
@@ -118,15 +133,11 @@ func pages[T any](ctx context.Context, c *rpc.Client, method string, p map[strin
 // explicit end-of-list (nextCursor: null), including on empty pages.
 func verifiedPages[T any](ctx context.Context, c *rpc.Client, method string, p map[string]any, visit func(T) error) error {
 	return walkPages(p, visit, func(r *page[T]) error {
-		var raw json.RawMessage
-		if _, err := c.Call(ctx, method, p, &raw); err != nil {
-			return err
-		}
 		var result struct {
 			Data       []T
 			NextCursor json.RawMessage
 		}
-		if err := native.DecodeUnique(ctx, raw, &result); err != nil {
+		if _, err := callUnique(ctx, c, method, p, &result); err != nil {
 			if errors.Is(err, driver.ErrHistory) {
 				return rpc.ErrProtocol
 			}
@@ -169,6 +180,7 @@ type model struct {
 	AdditionalSpeedTiers      []string
 	Model, DisplayName        string
 	Hidden, IsDefault         bool
+	ContextWindow             int
 	InputModalities           []string
 	SupportedReasoningEfforts []struct{ ReasoningEffort string }
 }

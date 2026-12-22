@@ -4,8 +4,36 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/activity"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 )
+
+// StorageRoot returns the native scope's pinned path for duplicate detection
+// and preview exclusion, without resolving a configured symlink again.
+func (d *Driver) StorageRoot() string { return d.scope.Root() }
+
+// SupportsDirectoryTrust opts in only this registered adapter. The binding
+// marks supported requests with CanApproveOnce and rechecks them on Answer.
+func (d *Driver) SupportsDirectoryTrust(owner driver.Driver) bool {
+	return d != nil && owner == d
+}
+
+func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
+	return driver.ExecutionPolicy{
+		LateTurnReceipt: true,
+		EOF:             driver.ReleaseOnEOF,
+	}
+}
+
+// DashboardSource grants historical reads only to this registered driver,
+// not a wrapper that happens to promote the method. No binding is needed.
+func (d *Driver) DashboardSource(owner driver.Driver) (string, session.ActivitySource) {
+	if d == nil || owner != d {
+		return "", nil
+	}
+	return d.DiscoveryNamespace(), activity.Source{Home: d.DashboardHome}
+}
 
 // Codex rust-v0.177.1: core/src/tools/spec_plan.rs gates registration.
 // shell_tool controls exec_command and write_stdin together; disabling

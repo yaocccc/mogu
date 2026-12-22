@@ -3,7 +3,6 @@ package codex
 import (
 	"context"
 	"errors"
-	"regexp"
 	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
@@ -11,24 +10,12 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 )
 
-// Codex dialog-display predicate. History export uses the shared handoff policy.
-var sensitive = regexp.MustCompile(`(?i)(password|passphrase|passwd|credential|api[ _-]?key|private[ _-]?key|secret|authorization|bearer|\btoken\s*[:=]|access[ _-]?token|refresh[ _-]?token|session[ _-]?cookie|ssh-(?:rsa|ed25519)|seed phrase|mnemonic|-----BEGIN|://[^\s/]+@|[A-Za-z0-9+/=_-]{32,}|\b(?:sk-|gh[pousr]_|xox[baprs]-)|密码|密钥|口令|助记词|凭据)`)
-
 func (d *Driver) PublicRecord(k driver.NativeKey, r driver.Record) bool {
 	return k.Kind == "codex" && k.Namespace == d.DiscoveryNamespace() && (r.Role == "user" || r.Role == "assistant")
 }
 
-// Some servers advertise a per-model window; absence is not capacity.
-// A configured window alone is evidence only for its own effective model.
-type budgetModel struct {
-	Model             string
-	InputModalities   []string
-	Hidden, IsDefault bool
-	ContextWindow     int
-}
-
 func unavailable(code handoff.Reason) error { return errors.Join(code, driver.ErrUnavailable) }
-func modelRoom(m budgetModel, configModel string, configured int, textBytes int) (int, error) {
+func modelRoom(m model, configModel string, configured int, textBytes int) (int, error) {
 	if !slices.Contains(m.InputModalities, "text") {
 		return 0, unavailable("handoff_model_text_input_unconfirmed")
 	}
@@ -56,8 +43,8 @@ func (d *Driver) prefixLimit(ctx context.Context, c *rpc.Client, cwd string, in 
 	if in.Provider != provider || !valid(in.Model) {
 		return 0, unavailable("handoff_model_unconfirmed")
 	}
-	var m *budgetModel
-	if err := pages(ctx, c, "model/list", map[string]any{"limit": 100}, func(row budgetModel) error {
+	var m *model
+	if err := pages(ctx, c, "model/list", map[string]any{"limit": 100}, func(row model) error {
 		if row.Model == in.Model && !row.Hidden {
 			if m != nil {
 				return rpc.ErrProtocol

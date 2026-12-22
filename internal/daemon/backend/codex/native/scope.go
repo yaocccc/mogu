@@ -18,7 +18,8 @@ import (
 
 var ErrOwnership = errors.New("codex native ownership not verified")
 
-func token(s string) bool {
+// ValidToken checks that s is a bounded, valid UTF-8, control-free identifier.
+func ValidToken(s string) bool {
 	return s != "" && len(s) <= 1024 && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 func digest(parts ...string) string {
@@ -35,7 +36,7 @@ type Scope struct {
 }
 
 func NewScope(root, account string) (Scope, error) {
-	if !filepath.IsAbs(root) || filepath.Clean(root) == string(filepath.Separator) || account != "" && !token(account) {
+	if !filepath.IsAbs(root) || filepath.Clean(root) == string(filepath.Separator) || account != "" && !ValidToken(account) {
 		return Scope{}, ErrOwnership
 	}
 	real, e := canonicalRoot(root)
@@ -53,7 +54,7 @@ func NewScope(root, account string) (Scope, error) {
 func (s Scope) Root() string      { return s.root }
 func (s Scope) Namespace() string { return s.ns }
 func (s Scope) Key(thread string) (driver.NativeKey, error) {
-	if s.dir == nil || !token(thread) {
+	if s.dir == nil || !ValidToken(thread) {
 		return driver.NativeKey{}, ErrOwnership
 	}
 	d, _, e := checkedRoot(s.root)
@@ -73,7 +74,7 @@ func (s Scope) Check(k driver.NativeKey) error {
 // Cursor is an opaque ID for a real native thread/turn/item tuple (including
 // storage scope). A turn/start reply alone does not prove such an item exists.
 func Cursor(k driver.NativeKey, turn, item string) (string, error) {
-	if k.Kind != "codex" || k.Namespace == "" || !token(k.ID) || !token(turn) || !token(item) || k.Discriminator != "" {
+	if k.Kind != "codex" || k.Namespace == "" || !ValidToken(k.ID) || !ValidToken(turn) || !ValidToken(item) || k.Discriminator != "" {
 		return "", ErrOwnership
 	}
 	return digest("item.v1", k.Namespace, k.ID, turn, item), nil

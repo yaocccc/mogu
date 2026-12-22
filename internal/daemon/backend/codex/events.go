@@ -129,27 +129,21 @@ func (b *binding) pump() {
 	if b.mcp.revoke != nil {
 		exited = b.c.Done()
 	}
-	var pending *questionnaire.Command
-	var through uint64
 	for {
 		// Like native approvals, a questionnaire must not accept an answer
 		// ahead of an already received item/turn completion or withdrawal.
-		if pending != nil && b.processed >= through {
+		if cmd := questions.TakeReady(b.processed); cmd != nil {
 			b.mu.Lock()
 			turn := b.active
 			live := turn != "" && !b.closed && !b.unknown && turn != b.mcp.stopped && b.c.Err() == nil
 			b.mu.Unlock()
-			if !live || pending.StartCancelled() {
-				pending.Reject()
-			} else if !questions.Handle(*pending, turn) {
+			if !live || cmd.StartCancelled() {
+				cmd.Reject()
+			} else if !questions.Handle(*cmd, turn) {
 				return
 			}
-			pending = nil
 		}
-		inbox := b.mcp.inbox
-		if pending != nil {
-			inbox = nil
-		}
+		inbox := questions.Inbox(b.mcp.inbox)
 		var out chan driver.Event
 		var first driver.Event
 		if len(b.outbox) > 0 {
@@ -175,7 +169,7 @@ func (b *binding) pump() {
 				return
 			}
 		case cmd := <-inbox:
-			pending, through = &cmd, b.c.Received()
+			questions.Stage(cmd, b.c.Received())
 		case out <- first:
 			b.outbox[0] = driver.Event{}
 			b.outbox = b.outbox[1:]
@@ -339,136 +333,16 @@ func (b *binding) event(ev rpc.Event) bool {
 	case "turn/started":
 		e.Kind = driver.TurnStarted
 	case "item/started", "item/completed":
-		if cursor == "" {
-			return false
+		emit, ok := b.handleItem(ev.Method == "item/started", turn, id, cursor, compact, &p, &e)
+		if !ok || !emit {
+			return ok
 		}
-		started := ev.Method == "item/started"
-		prior, seen := b.items[cursor]
-		if b.retired[cursor] || seen && (started || prior.done || prior.kind != p.Item.Type) {
-			return false
-		}
-		if !seen {
-			if len(b.items) >= maxStreamItems {
-				b.retireCompleted("")
-			}
-			if len(b.items) >= maxStreamItems || len(b.retired) >= maxTurnIDs {
-				return false
-			}
-		}
-		if p.Item.Type == "mcpToolCall" && b.mcp.server != "" {
-			b.mu.Lock()
-			if !started {
-				b.mcp.end(id)
-			} else if p.Item.Server == b.mcp.server && p.Item.Tool == "ask_question" && p.Item.EnvironmentID == nil &&
-				p.Item.Status == "inProgress" && b.mcp.stopped != turn && len(b.mcp.calls) < 32 {
-				if qs := decodeMCPQuestions(p.Item.Arguments); qs != nil {
-					b.mcp.calls[id] = &mcpCall{questions: qs}
-				}
-			}
-			b.mu.Unlock()
-		}
-		prior.kind = p.Item.Type
-		prior.done = !started
-		b.items[cursor] = prior // remember even non-displayable and completed IDs
-		switch p.Item.Type {
-		case "contextCompaction":
-			if compact != nil && !started {
-				compact.itemDone = true
-			}
-			return true
-		case "userMessage":
-			v, err := native.LiveUser(p.Item.Content)
-			if err != nil {
-				return true
-			}
-			e.Kind, e.Text, e.Display = driver.UserUpdated, v.Text, &driver.DisplayUpdate{}
-			for _, im := range v.Images {
-				e.Display.Images = append(e.Display.Images, driver.Image{MIMEType: im.MimeType, Data: im.Data})
-			}
-		case "agentMessage":
-			if !started && !seen {
-				return true
-			}
-			e.Kind, e.Text, e.Display = driver.MessageUpdated, p.Item.Text, &driver.DisplayUpdate{
-				Finished: !started && p.Item.Delivery != "async" && (p.Item.Phase == "" || p.Item.Phase == "final_answer"),
-			}
-		case "collabAgentToolCall":
-			e.Kind = driver.ToolUpdated
-			e.Display = p.Item.CollabDisplay(p.Item.Tool, p.Item.Status, started)
-		case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
-			if p.Item.Type == "fileChange" {
-				var scope *fileScope
-				if started {
-					// The displayed paths authorize a later native file request.
-					// Ambiguous native evidence must not become an actionable grant.
-					if _, duplicate := b.files[id]; duplicate || len(b.files) >= 32 {
-						return false
-					}
-					scope = &fileScope{fileSummary(p.Item.Changes, b.cwd)}
-				}
-				if !b.setFile(turn, id, scope) {
-					return false
-				}
-			}
-			e.Kind = driver.ToolUpdated
-			failed := p.Item.Status == "failed" || p.Item.Status == "declined" || p.Item.Status == "interrupted"
-			// A file completion contains its own full change list, even
-			// when no start was delivered to this connection.
-			if !started && !seen && p.Item.Type != "fileChange" {
-				return true
-			}
-			if started && p.Item.Status != "inProgress" || !started && p.Item.Status != "completed" && !failed {
-				return true
-			}
-			switch p.Item.Type {
-			case "commandExecution":
-				prior.tool, prior.command = "bash", p.Item.Command
-			case "fileChange":
-				prior.tool = "fileChange"
-			case "dynamicToolCall":
-				if !valid(p.Item.Tool) {
-					return true
-				}
-				prior.tool = p.Item.Tool
-			case "mcpToolCall":
-				if !valid(p.Item.Server) || !valid(p.Item.Tool) {
-					return true
-				}
-				prior.tool = p.Item.Server + "/" + p.Item.Tool
-			}
-			if len(prior.command) > 16384 {
-				return false
-			}
-			e.Text = prior.text
-			if p.Item.Type == "commandExecution" && p.Item.AggregatedOutput != nil {
-				e.Text = *p.Item.AggregatedOutput
-			}
-			e.Display = &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Finished: !started, Failed: failed}
-			if p.Item.Type == "fileChange" {
-				prior.fileArgs, prior.fileDetails, e.Text = native.FileResult(p.Item.Changes, p.Item.Status, e.Text, b.filePreviewBudget(prior))
-				e.Display.Arguments, e.Display.Details = prior.fileArgs, prior.fileDetails
-			}
-		default:
-			return true
-		}
-		b.items[cursor] = prior
 	case "item/agentMessage/delta", "item/commandExecution/outputDelta", "item/fileChange/outputDelta":
-		prior, ok := b.items[cursor]
-		if !ok || prior.done {
+		var emit bool
+		delta, emit = b.handleDelta(ev.Method, cursor, p.Delta, &e)
+		if !emit {
 			return true
 		}
-		switch {
-		case prior.kind == "agentMessage" && ev.Method == "item/agentMessage/delta":
-			e.Kind, e.Display = driver.MessageUpdated, &driver.DisplayUpdate{}
-		case prior.kind == "commandExecution" && ev.Method == "item/commandExecution/outputDelta", prior.kind == "fileChange" && ev.Method == "item/fileChange/outputDelta":
-			e.Kind, e.Display = driver.ToolUpdated, &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Arguments: prior.fileArgs, Details: prior.fileDetails}
-		default:
-			return true
-		}
-		if prior.clipped || p.Delta == "" {
-			return true
-		}
-		e.Text, delta = prior.text, p.Delta
 	case "thread/tokenUsage/updated":
 		if p.TokenUsage.Last.TotalTokens == nil || *p.TokenUsage.Last.TotalTokens < 0 || b.usage.stale(turn, p.TokenUsage.Total) {
 			return true
@@ -496,44 +370,7 @@ func (b *binding) event(ev rpc.Event) bool {
 		e.Kind = driver.StatsUpdated
 		e.Display = &driver.DisplayUpdate{Model: p.ToModel}
 	case "turn/completed":
-		switch p.Turn.Status {
-		case "completed":
-		case "failed", "interrupted":
-			e.Text = p.Turn.Status
-		default:
-			return false
-		}
-		b.mu.Lock()
-		b.mcp.stop(turn)
-		b.ended, b.active = turn, ""
-		b.signal()
-		b.mu.Unlock()
-		clear(b.items)
-		b.retired = nil
-		b.streamBytes = 0
-		b.mu.Lock()
-		clear(b.files)
-		b.mu.Unlock()
-		if tail := b.completedTail(turn, p.Turn.Status); tail.Through != "" {
-			if !b.publish(driver.Event{Kind: driver.HistoryStable, ItemID: tail.Through, HistoryFingerprint: tail.Fingerprint, TurnID: turn}) {
-				return false
-			}
-		}
-		e.Kind, e.Outcome = driver.TurnEnded, driver.TurnOutcome(p.Turn.Status)
-		if !b.publish(e) {
-			return false
-		}
-		if compact != nil {
-			switch {
-			case e.Text != "":
-				compact.result <- errors.New("Codex compaction " + e.Text)
-			case !compact.itemDone:
-				compact.result <- driver.ErrDeliveryUnknown
-			default:
-				compact.result <- nil
-			}
-		}
-		return true
+		return b.handleTurnCompleted(turn, p.Turn.Status, compact, e)
 	case "error":
 		if p.WillRetry == nil {
 			return false
@@ -564,6 +401,173 @@ func (b *binding) event(ev rpc.Event) bool {
 		b.items[cursor] = v
 	}
 	return b.enqueue(e, delta != "")
+}
+
+func (b *binding) handleItem(started bool, turn, id, cursor string, compact *compactTurn, p *notification, e *driver.Event) (emit, ok bool) {
+	if cursor == "" {
+		return false, false
+	}
+	prior, seen := b.items[cursor]
+	if b.retired[cursor] || seen && (started || prior.done || prior.kind != p.Item.Type) {
+		return false, false
+	}
+	if !seen {
+		if len(b.items) >= maxStreamItems {
+			b.retireCompleted("")
+		}
+		if len(b.items) >= maxStreamItems || len(b.retired) >= maxTurnIDs {
+			return false, false
+		}
+	}
+	if p.Item.Type == "mcpToolCall" && b.mcp.server != "" {
+		b.mu.Lock()
+		if !started {
+			b.mcp.end(id)
+		} else if p.Item.Server == b.mcp.server && p.Item.Tool == "ask_question" && p.Item.EnvironmentID == nil &&
+			p.Item.Status == "inProgress" && b.mcp.stopped != turn && len(b.mcp.calls) < 32 {
+			if qs := decodeMCPQuestions(p.Item.Arguments); qs != nil {
+				b.mcp.calls[id] = &mcpCall{questions: qs}
+			}
+		}
+		b.mu.Unlock()
+	}
+	prior.kind = p.Item.Type
+	prior.done = !started
+	b.items[cursor] = prior // remember even non-displayable and completed IDs
+	switch p.Item.Type {
+	case "contextCompaction":
+		if compact != nil && !started {
+			compact.itemDone = true
+		}
+		return false, true
+	case "userMessage":
+		v, err := native.LiveUser(p.Item.Content)
+		if err != nil {
+			return false, true
+		}
+		e.Kind, e.Text, e.Display = driver.UserUpdated, v.Text, &driver.DisplayUpdate{}
+		for _, im := range v.Images {
+			e.Display.Images = append(e.Display.Images, driver.Image{MIMEType: im.MimeType, Data: im.Data})
+		}
+	case "agentMessage":
+		if !started && !seen {
+			return false, true
+		}
+		e.Kind, e.Text, e.Display = driver.MessageUpdated, p.Item.Text, &driver.DisplayUpdate{
+			Finished: !started && p.Item.Delivery != "async" && (p.Item.Phase == "" || p.Item.Phase == "final_answer"),
+		}
+	case "collabAgentToolCall":
+		e.Kind = driver.ToolUpdated
+		e.Display = p.Item.CollabDisplay(p.Item.Tool, p.Item.Status, started)
+	case "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall":
+		if p.Item.Type == "fileChange" {
+			var scope *fileScope
+			if started {
+				// The displayed paths authorize a later native file request.
+				// Ambiguous native evidence must not become an actionable grant.
+				if _, duplicate := b.files[id]; duplicate || len(b.files) >= 32 {
+					return false, false
+				}
+				scope = &fileScope{fileSummary(p.Item.Changes, b.cwd)}
+			}
+			if !b.setFile(turn, id, scope) {
+				return false, false
+			}
+		}
+		e.Kind = driver.ToolUpdated
+		running, done, failed := native.ToolStatus(p.Item.Status)
+		// A file completion contains its own full change list, even
+		// when no start was delivered to this connection.
+		if !started && !seen && p.Item.Type != "fileChange" {
+			return false, true
+		}
+		if started && !running || !started && !done {
+			return false, true
+		}
+		tool, validTool := native.ToolName(p.Item.Type, p.Item.Server, p.Item.Tool)
+		if !validTool {
+			return false, true
+		}
+		prior.tool = tool
+		if p.Item.Type == "commandExecution" {
+			prior.command = p.Item.Command
+		}
+		if len(prior.command) > 16384 {
+			return false, false
+		}
+		e.Text = prior.text
+		if p.Item.Type == "commandExecution" && p.Item.AggregatedOutput != nil {
+			e.Text = *p.Item.AggregatedOutput
+		}
+		e.Display = &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Finished: !started, Failed: failed}
+		if p.Item.Type == "fileChange" {
+			prior.fileArgs, prior.fileDetails, e.Text = native.FileResult(p.Item.Changes, p.Item.Status, e.Text, b.filePreviewBudget(prior))
+			e.Display.Arguments, e.Display.Details = prior.fileArgs, prior.fileDetails
+		}
+	default:
+		return false, true
+	}
+	b.items[cursor] = prior
+	return true, true
+}
+
+func (b *binding) handleDelta(method, cursor, rawDelta string, e *driver.Event) (string, bool) {
+	prior, ok := b.items[cursor]
+	if !ok || prior.done {
+		return "", false
+	}
+	switch {
+	case prior.kind == "agentMessage" && method == "item/agentMessage/delta":
+		e.Kind, e.Display = driver.MessageUpdated, &driver.DisplayUpdate{}
+	case prior.kind == "commandExecution" && method == "item/commandExecution/outputDelta", prior.kind == "fileChange" && method == "item/fileChange/outputDelta":
+		e.Kind, e.Display = driver.ToolUpdated, &driver.DisplayUpdate{ToolName: prior.tool, Command: prior.command, Arguments: prior.fileArgs, Details: prior.fileDetails}
+	default:
+		return "", false
+	}
+	if prior.clipped || rawDelta == "" {
+		return "", false
+	}
+	e.Text = prior.text
+	return rawDelta, true
+}
+
+func (b *binding) handleTurnCompleted(turn, status string, compact *compactTurn, e driver.Event) bool {
+	switch status {
+	case "completed":
+	case "failed", "interrupted":
+		e.Text = status
+	default:
+		return false
+	}
+	b.mu.Lock()
+	b.mcp.stop(turn)
+	b.ended, b.active = turn, ""
+	clear(b.files)
+	b.signal()
+	b.mu.Unlock()
+	clear(b.items)
+	b.retired = nil
+	b.streamBytes = 0
+	if tail := b.completedTail(turn, status); tail.Through != "" {
+		if !b.publish(driver.Event{Kind: driver.HistoryStable, ItemID: tail.Through, HistoryFingerprint: tail.Fingerprint, TurnID: turn}) {
+			return false
+		}
+	}
+	e.Kind, e.Outcome = driver.TurnEnded, driver.TurnOutcome(status)
+	if !b.publish(e) {
+		return false
+	}
+	if compact != nil {
+		switch {
+		case e.Text != "":
+			compact.result <- errors.New("Codex compaction " + e.Text)
+		case !compact.itemDone:
+			compact.result <- driver.ErrDeliveryUnknown
+		default:
+			compact.result <- nil
+		}
+	}
+	return true
 }
 
 const (

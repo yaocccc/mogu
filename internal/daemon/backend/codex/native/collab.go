@@ -60,7 +60,7 @@ func (c CollabFields) CollabDisplay(tool, status string, started bool) *driver.D
 	var ids []string
 	seen := map[string]bool{}
 	for _, id := range append(receivers, slices.Sorted(maps.Keys(states))...) {
-		if token(id) && !seen[id] {
+		if ValidToken(id) && !seen[id] {
 			seen[id] = true
 			ids = append(ids, id)
 			if len(ids) == 64 { // bound per-receiver expansion of untrusted data
@@ -71,7 +71,7 @@ func (c CollabFields) CollabDisplay(tool, status string, started bool) *driver.D
 	if len(ids) == 0 {
 		ids = append(ids, "") // spawn has no receiver until acknowledged
 	}
-	if !token(tool) {
+	if !ValidToken(tool) {
 		tool = "subagent"
 	}
 	failed := status == "failed" || status == "interrupted"

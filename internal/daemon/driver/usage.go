@@ -47,6 +47,24 @@ func UsageItemSlug(text string, limit int) string {
 	return slug.String()
 }
 
+// LooksLikeToken reports whether a slug contains a long alphanumeric run
+// (32+ ASCII letters/digits) that may be an opaque token or identifier.
+func LooksLikeToken(slug string) bool {
+	run := 0
+	for i := range len(slug) {
+		c := slug[i]
+		if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			run++
+			if run >= 32 {
+				return true
+			}
+		} else {
+			run = 0
+		}
+	}
+	return false
+}
+
 // ErrUnknownUsageProvider rejects a provider not listed by UsageProviders.
 var ErrUnknownUsageProvider = errors.New("unknown usage provider")
 

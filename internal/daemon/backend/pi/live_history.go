@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
@@ -308,15 +309,9 @@ func branchDigests(q context.Context, leaf string, records []json.RawMessage) (m
 // native records structurally without rounding JSON numbers to float64. The
 // durable range fingerprint still uses the original persisted bytes.
 func entryDigest(raw []byte) ([sha256.Size]byte, error) {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	var value map[string]any
-	if err := d.Decode(&value); err != nil {
-		return [sha256.Size]byte{}, driver.ErrHistory
-	}
-	canonical, err := json.Marshal(value)
+	sum, err := fsutil.CanonicalJSONDigest(raw, true)
 	if err != nil {
 		return [sha256.Size]byte{}, driver.ErrHistory
 	}
-	return sha256.Sum256(canonical), nil
+	return sum, nil
 }

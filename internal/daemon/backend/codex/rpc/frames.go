@@ -29,7 +29,6 @@ type Request struct {
 	c        *Client
 	id       json.RawMessage
 	key      string
-	method   string
 	received time.Time
 }
 
@@ -45,7 +44,6 @@ func (r *Request) Pending() bool {
 }
 
 func (r *Request) ID() json.RawMessage { return bytes.Clone(r.id) }
-func (r *Request) Method() string      { return r.method }
 
 // Reply and Reject are single use and scoped to the issuing connection. Reject
 // sends a JSON-RPC error, never an approval. For known methods the adapter should
@@ -187,7 +185,7 @@ func (c *Client) frame(line []byte) error {
 			if !ok {
 				return ErrProtocol
 			}
-			r := &Request{c: c, id: id, key: key, method: name, received: time.Now()}
+			r := &Request{c: c, id: id, key: key, received: time.Now()}
 			c.mu.Lock()
 			_, dup := c.seen[key]
 			if dup || len(c.requests) >= maxPending || len(c.seen) >= 65536 {

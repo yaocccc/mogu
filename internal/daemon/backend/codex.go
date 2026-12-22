@@ -2,7 +2,6 @@ package backend
 
 import (
 	"cmp"
-	"os"
 	"os/exec"
 	"path/filepath"
 
@@ -33,14 +32,12 @@ func init() {
 }
 
 func configureCodex(o Options) (Result, error) {
-	r := Result{Root: cmp.Or(o.Root, os.Getenv("CODEX_HOME")), Health: driver.Unavailable, Reason: "Codex storage unavailable"}
-	if r.Root == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return r, nil
-		}
-		r.Root = filepath.Join(home, ".codex")
+	r := Result{Health: driver.Unavailable, Reason: "Codex storage unavailable"}
+	root, err := codex.ResolveHome(o.Root)
+	if err != nil {
+		return r, nil
 	}
+	r.Root = root
 	if err := ValidatePaths("", r.Root); err != nil {
 		return Result{}, err
 	}
