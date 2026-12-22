@@ -3,6 +3,7 @@ import { readJSON, storageKey, writeJSON } from '@/lib/storage'
 import { prefKey } from './prefs'
 import type { ModelRoute, ModelsPreviewResult, OperationStatus, SessionMeta } from '@/protocol/types'
 import { oneLine } from '@/lib/format'
+import { t } from '@/lib/i18n'
 import { previewKey, previews } from './modelPreviews'
 import type { Tab } from './sessions'
 
@@ -11,6 +12,32 @@ export { bindingKey } from './modelPreviews'
 // Render protocol labels as inert single-line text. Never transform the
 // opaque IDs used for RPCs or the original submitted message.
 export const routeLabel = oneLine
+
+export const noUsableModels = () => t('No usable models', '没有可用模型')
+export const checkModelHost = () => t(
+  'Run mogud doctor on the daemon host and check the configured backends.',
+  '请在 daemon 主机上运行 mogud doctor，并检查后端配置。',
+)
+export const chooseModel = () => t('Choose a model in /model before sending.', '发送前请在 /model 中选择模型。')
+
+/** Deduplicates backend IDs while preserving order, appending "(id)" when two backends share a label. */
+export function disambiguateLabels(entries: Iterable<[string, string | undefined]>): Map<string, string> {
+  const names = new Map<string, string>()
+  for (const [id, raw] of entries) {
+    if (!id) continue
+    const label = oneLine(raw) || oneLine(id)
+    if (!names.has(id) || (raw && names.get(id) === oneLine(id))) names.set(id, label)
+  }
+  const seen = new Set<string>(), duplicates = new Set<string>()
+  for (const label of names.values()) {
+    if (seen.has(label)) duplicates.add(label)
+    seen.add(label)
+  }
+  for (const [id, label] of names) {
+    if (duplicates.has(label)) names.set(id, `${label} (${oneLine(id)})`)
+  }
+  return names
+}
 
 // Keep the subscribed metadata intact. Only the next submission uses the
 // choice made in this view, even as other clients change the active model.

@@ -26,9 +26,6 @@
  */
 
 export const AUTH_VERSION = 2
-/** The only subprotocol offered and accepted on daemon WebSockets (secure.mjs). */
-export const WS_SUBPROTOCOL = 'mogu.noise.v1'
-export const DEVICE_CREDENTIAL_PREFIX = 'mogu_dev_'
 export const PAIR_SEGMENT = 'pair'
 
 /** A device credential issued by pairing (URL-safe). */

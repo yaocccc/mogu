@@ -7,12 +7,11 @@ import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
-import { advances, terminal, routeLabel, canAcknowledge, historyRoute, identity, initialRoute, matchesSession, newOperationId, nextRoute, preferredSpeed, preferredThinking, routeOwner, uncertain } from './routes'
+import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, historyRoute, identity, initialRoute, matchesSession, newOperationId, nextRoute, noUsableModels, preferredSpeed, preferredThinking, routeOwner, uncertain } from './routes'
 import { loadPreview, pendingPreview, previewKey, previews } from './modelPreviews'
 import type { DaemonInfo, SessionInfo, DequeueResult, ModelRoute, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
-import { checkModelHost, chooseModel, noUsableModels } from '@/lib/i18nModels'
 import { knownSummaryTitle } from '@/lib/format'
 import { localId } from '@/lib/id'
 import { remember } from '@/lib/recent'
@@ -196,9 +195,13 @@ export function sessionViewport(tab: Tab | null, recording = ''): SessionViewpor
 const tabs = () => sessions.tabs
 export const getTab = lookup(tabs, tab => tab.id)
 export const tabBySession = lookup(tabs, tab => tab.session || undefined)
-export const tabByFile = lookup(tabs, tab => tab.file || undefined)
 export const tabByLogicalId = lookup(tabs, tab => tab.logicalId)
 export const tabMeta = (tab?: Tab | null): SessionMeta | null => tab?.snapshot?.meta ?? null
+
+/** Lists queued messages in delivery order (steering, then follow-ups), skipping blanks. */
+export function queuedTexts(meta: { steering?: string[] | null; followUp?: string[] | null } | null | undefined): string[] {
+  return [...(meta?.steering ?? []), ...(meta?.followUp ?? [])].filter((s) => typeof s === 'string' && s.trim() !== '')
+}
 
 // Actions belong to the subscribed native owner, never the model staged for
 // the next send. A new subscription or a revoked grant retires old callbacks.
@@ -1644,8 +1647,6 @@ function persist(removed?: Set<string>): void {
   }
   const views: SavedViews = {
     v: 2,
-    daemon: { pid: daemon.info.pid, startedAt: daemon.info.startedAt },
-    active: null,
     logicalTabs: sessions.tabs.filter(x => x.logicalId && (x.id === sessions.activeId || x.receipt))
       .map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined })),
     viewed: activeTab.value?.logicalId,

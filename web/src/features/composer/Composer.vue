@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { abort, getTab, isBusy, sessionAction, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
+import { abort, getTab, isBusy, queuedTexts, sessionAction, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
 import { chatCwd } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
@@ -15,7 +15,6 @@ import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugi
 import { fileItems, fileScope, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
-import { queued } from './queue'
 import { recallStep, type Recall } from './recall'
 import { attachmentKey, attachmentsOf, composer, loadCommands, ownerCommands, selectedModelRoute, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
@@ -60,7 +59,7 @@ const canAttach = computed(() => {
   return !readOnly.value && !!route?.available && !!route.images
 })
 const attachments = computed(() => attachmentsOf(props.tab?.id))
-const queue = computed(() => queued(meta.value))
+const queue = computed(() => queuedTexts(meta.value))
 const intent = computed(() => busyIntent(props.tab))
 const canSend = computed(
   () => !!props.tab && (!!text.value.trim() || attachments.value.length > 0) && !props.tab.sending && !readOnly.value && !offline.value,

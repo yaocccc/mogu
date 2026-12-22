@@ -175,7 +175,6 @@ export function share(n: number, total: number): string {
 export const TOKEN_INPUT = 1
 export const TOKEN_OUTPUT = 2
 export const TOKEN_CACHE_READ = 4
-export const TOKEN_CACHE_WRITE = 8
 
 /** tokenValue is the amount when its bit is known, else "—". */
 export function tokenValue(s: DashboardStats, n: number, bit: number): string {

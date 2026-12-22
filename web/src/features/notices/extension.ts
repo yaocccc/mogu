@@ -1,17 +1,14 @@
 import type { Widget } from '@/protocol/types'
-import { plainLine } from '@/lib/format'
+import { oneLine, plainLines } from '@/lib/format'
 
 /**
  * Extension statuses and widgets as plain text. Extensions may send
  * terminal colors or control characters; none of that reaches the page.
  */
 
-// eslint-disable-next-line no-control-regex
-const ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[@-Z\\-_]|[\u0000-\u0008\u000a-\u001f\u007f\u0080-\u009f]/g
-
 /** plainKeepSpaces removes escapes and control characters but keeps spacing (tabs become spaces). */
 export function plainKeepSpaces(s: string | undefined | null): string {
-  return (s ?? '').replace(/\t/g, '    ').replace(ESCAPES, '').replace(/\s+$/, '')
+  return plainLines((s ?? '').replace(/\t/g, '    ')).replace(/\n/g, '').replace(/\s+$/, '')
 }
 
 export interface StatusText {
@@ -24,7 +21,7 @@ export function extensionStatuses(statuses: Record<string, string> | undefined |
   if (!statuses) return []
   return Object.keys(statuses)
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    .map((key) => ({ key, text: plainLine(statuses[key]) }))
+    .map((key) => ({ key, text: oneLine(statuses[key]) }))
     .filter((s) => s.text)
 }
 

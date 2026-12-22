@@ -1,6 +1,7 @@
 import { shallowReactive } from 'vue'
 import { activity, type ActiveCache, type ActiveLookup } from './activeCache'
 import { Phases, Statuses, type DaemonInfo, type ProjectRef, type SessionInfo } from '@/protocol/types'
+import { sameDaemonInstance } from './daemon'
 import { identity } from './routes'
 import type { DaemonStatus } from './daemons'
 
@@ -58,7 +59,7 @@ export function closeParked(list: ParkedList, row: ParkedRow) {
 }
 
 export function checkInstance(list: ParkedList, info: DaemonInfo) {
-  if (info.startedAt && info.startedAt === list.info.startedAt && info.pid === list.info.pid) return
+  if (sameDaemonInstance(info, list.info)) return
   // Never resolve an old handle against a restarted daemon.
   list.info = info
   list.rows = list.rows.filter(identity).map(row => ({ ...row, session: '', status: undefined, live: undefined }))

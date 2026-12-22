@@ -1,4 +1,5 @@
-import { AUTH_VERSION, CHECK_RE, PIN_RE, isAllowedDaemonURL, isDeviceCredential, pairingURL, parseURL } from '@/protocol/auth'
+import { AUTH_VERSION, CHECK_RE, PIN_RE, isDeviceCredential, pairingURL, parseURL } from '@/protocol/auth'
+import { oneLine } from './format'
 import { finite, obj, parseJSON, str } from './values'
 import { closeSocket, reachable, type SocketFactory, type SocketLike } from '@/protocol/client'
 import { secureSocket } from '@/protocol/secure.mjs'
@@ -136,8 +137,7 @@ export function defaultLabel(): string {
 }
 
 function cleanLabel(s: string): string {
-  // eslint-disable-next-line no-control-regex
-  return [...s.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()].slice(0, MAX_LABEL).join('')
+  return [...oneLine(s.replace(/[\u200b-\u200d]/g, ' '))].slice(0, MAX_LABEL).join('')
 }
 
 /**
@@ -234,9 +234,4 @@ export function pairDaemon(opts: PairOptions): Promise<PairResult> {
       }
     }
   })
-}
-
-/** isPairable: the address may receive a PIN (protocol/auth.ts isAllowedDaemonURL). */
-export function isPairable(url: string): boolean {
-  return isAllowedDaemonURL(url)
 }

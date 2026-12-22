@@ -28,9 +28,12 @@ export function daemonNow(): number {
   return Date.now() + daemon.skew
 }
 
+export function sameDaemonInstance(a: Pick<DaemonInfo, 'pid' | 'startedAt'> | null | undefined, b: Pick<DaemonInfo, 'pid' | 'startedAt'> | null | undefined): boolean {
+  return !!a?.startedAt && a.startedAt === b?.startedAt && a.pid === b?.pid
+}
+
 const live = () => daemon.live
 export const liveSession = lookup(live, s => s.session)
-export const liveByFile = lookup(live, s => s.file || undefined)
 export const liveByLogicalId = lookup(live, s => s.logicalId)
 
 

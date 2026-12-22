@@ -5,11 +5,11 @@ import { errorMessage } from '@/protocol/errors'
 import { call } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { workspace } from '@/stores/workspace'
-import { displayPath } from '@/lib/format'
+import { baseName, displayPath, trimDir } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { Button, Modal } from '@/ui'
 import { addProject, renameProject, renameSession, type SessionTarget } from './actions'
-import { dirCandidates, dirName, typedPath } from './history'
+import { dirCandidates, typedPath } from './history'
 
 /**
  * Name a session or project. Only a new project needs a directory on the
@@ -20,7 +20,7 @@ const emit = defineEmits<{ close: []; added: [] }>()
 
 const home = computed(() => daemon.info?.home ?? '')
 const startDir = workspace.cwd || daemon.info?.defaultCwd || ''
-const name = ref(props.target?.title ?? props.rename?.name ?? dirName(startDir))
+const name = ref(props.target?.title ?? props.rename?.name ?? baseName(startDir))
 const path = ref(props.rename ? props.rename.cwd : startDir ? displayPath(startDir, home.value).replace(/\/?$/, '/') : '~/')
 const error = ref('')
 const busy = ref(false)
@@ -56,7 +56,7 @@ function query() {
     })
 }
 watch(path, (p, _, cleanup) => {
-  if (!nameTouched.value && !props.rename) name.value = dirName(p.trim().replace(/^~$/, home.value))
+  if (!nameTouched.value && !props.rename) name.value = baseName(p.trim().replace(/^~$/, home.value))
   const timer = setTimeout(query, 120)
   cleanup(() => clearTimeout(timer))
 })
@@ -78,9 +78,8 @@ function onPathKey(e: KeyboardEvent) {
 
 function resolved(p: string): string {
   const v = p.trim()
-  if (!v || typedPath(v)) return v.length > 1 ? v.replace(/\/+$/, '') : v
-  const base = (workspace.cwd || daemon.info?.defaultCwd || '').replace(/\/+$/, '')
-  return base + '/' + v.replace(/\/+$/, '')
+  if (!v || typedPath(v)) return v.length > 1 ? trimDir(v) : v
+  return trimDir(workspace.cwd || daemon.info?.defaultCwd || '') + '/' + trimDir(v)
 }
 
 async function save() {
@@ -118,27 +117,16 @@ async function save() {
       <p v-if="setup" class="text-sm text-muted">
         {{ t('Projects name the directories you work in. Sessions, history and new drafts follow the selected project.', '项目为常用目录命名。会话、历史和新草稿都跟随所选项目。') }}
       </p>
-      <template v-if="target">
-        <label class="block text-xs font-medium text-muted" for="mg-session-name">{{ t('Name', '名称') }}</label>
+      <div :class="target ? 'space-y-2' : 'space-y-1.5'">
+        <label class="block text-xs font-medium text-muted" :for="target ? 'mg-session-name' : 'mg-project-name'">{{ t('Name', '名称') }}</label>
         <input
-          id="mg-session-name"
+          :id="target ? 'mg-session-name' : 'mg-project-name'"
           v-model="name"
-          autofocus
-          maxlength="200"
+          :autofocus="!!target || !!rename"
+          :maxlength="target ? 200 : 120"
           class="w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-accent"
-          data-testid="rename-input"
-        />
-      </template>
-      <div v-else class="space-y-1.5">
-        <label class="block text-xs font-medium text-muted" for="mg-project-name">{{ t('Name', '名称') }}</label>
-        <input
-          id="mg-project-name"
-          v-model="name"
-          :autofocus="!!rename"
-          maxlength="120"
-          class="w-full rounded-lg border border-line bg-surface px-3 py-2 text-sm outline-none focus:border-accent"
-          data-testid="project-name"
-          @input="nameTouched = true"
+          :data-testid="target ? 'rename-input' : 'project-name'"
+          @input="!target && (nameTouched = true)"
         />
       </div>
       <div v-if="!target && !rename" class="space-y-1.5">

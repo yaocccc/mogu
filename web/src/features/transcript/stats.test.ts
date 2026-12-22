@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Item, Working } from '@/protocol/types'
-import { imageURL, displayImages } from './images'
+import { imageURL, displayImages } from '@/lib/images'
 import { recordRun, runStatsFor, statsTarget } from './stats'
 import { timeOf, workingParts, workingText } from '@/lib/working'
 import { fenceLanguages } from '@/lib/highlight'
