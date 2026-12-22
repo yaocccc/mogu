@@ -8,7 +8,7 @@
 
 **Never write concurrently to the same native session** from another daemon or standalone CLI (`pi` or `codex`); Mogu enforces at most one writer per session within a single daemon and takes no cross-process lock.
 
-- **Daily use** · [First-run recap](#first-run-recap) · [Dashboard](#dashboard-home) · [Sidebar](#sidebar) · [Model picker](#model-picker) · [Tool results](#tool-results-and-views) · [Fork](#fork-from-a-turn) · [Questionnaires](#questionnaires-and-dialogs)
+- **Daily use** · [First-run recap](#first-run-recap) · [Dashboard](#dashboard-home) · [Sidebar](#sidebar) · [Worktrees](#worktrees-for-new-sessions) · [Model picker](#model-picker) · [Tool results](#tool-results-and-views) · [Fork](#fork-from-a-turn) · [Questionnaires](#questionnaires-and-dialogs)
 - **TUI reference** · [Key bindings](#key-bindings) · [Slash commands](#slash-commands) · [Client settings](#client-settings) · [`tui.json`](#client-configuration-tuijson) · **Other guides:** [Configuration](configuration.md) · [Protocol](protocol.md#protocol-index)
 
 ## First-run recap
@@ -56,6 +56,19 @@ Shown on the left by default (`sidebarPosition` in `tui.json` or `/setting`). Fr
 **Native Codex auto-titles.** After Codex accepts the first message containing text in a new unnamed session, Mogu runs one background inference in a read-only temporary thread (first ≤960 bytes of text, no images; may use quota) and saves the title to the native thread. Manual renames take precedence; resuming, forking, and handoffs do not trigger naming.
 
 **Narrow terminals & resizing.** The sidebar hides automatically on narrow screens; click `◫` in the header for a full-screen sidebar. `Tab` does not focus the sidebar by default—bind `mogu.sidebar.focus` for keyboard focus. Drag the divider to resize (≥24 cols sidebar, ≥40 cols chat; session-local, not saved).
+
+## Worktrees for new sessions
+
+If the project path is a Git checkout root, you can start a session in another worktree without changing the selected project or switching branches in the original checkout.
+
+- **TUI:** In a connected, idle project draft not yet bound to a session, enter `/worktree` without arguments. Choose **Main workspace**, an existing checkout, or **New worktree**. To create one, enter a name such as `fix-login`, then review or edit the optional branch, base, and absolute path in the list and confirm.
+- **Web:** In **New session**, open the **Worktree** row below the project path. Choose an existing checkout or select **New worktree**, enter a name, adjust the same fields under advanced options if needed, and select **Create and use**.
+
+By default, Mogu creates a branch with the worktree name from the project checkout’s `HEAD`. The new checkout goes in a directory of the same name under `<project-directory>-worktrees/` next to the project.
+
+**Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu never automatically merges or deletes it. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
+
+On first send, Mogu checks that the chosen linked checkout still belongs to the repository. Existing sessions and operations stay where they are. Both clients’ **Recents** and the TUI’s `/resume` list for the current project include sessions in currently linked checkouts and label each with its worktree.
 
 ## Model picker
 
@@ -138,6 +151,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | Command | Description |
 | --- | --- |
 | `/new` | Start a local draft in the current project |
+| `/worktree` | Choose or create a Git worktree for a new session |
 | `/home` | Return to the Dashboard |
 | `/project` | Choose, add, pin, rename, or delete projects in the sidebar |
 | `/summary` | Show read-only plugin summaries for the current session |
