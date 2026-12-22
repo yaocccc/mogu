@@ -382,13 +382,19 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(ws.cwd), ws.cwd, len(ws.dirs)
 	}
 	entries := s.recent
-	if len(entries) == 0 && ws.recentPages.waitingStart() >= 0 {
+	if len(entries) > 0 {
+		ctx.History = make([]string, len(entries))
+	} else if ws.recentPages.waitingStart() >= 0 {
 		ctx.History = []string{m.tr("Loading titles…", "加载标题中…")}
 	}
-	for _, e := range entries {
-		ctx.History = append(ctx.History, e.name)
-		ctx.HistoryDepth = append(ctx.HistoryDepth, e.depth)
-		ctx.HistoryStatus = append(ctx.HistoryStatus, e.status)
+	for i, e := range entries {
+		ctx.History[i] = e.name
+		if e.depth != 0 || e.status != "" {
+			if ctx.HistoryMeta == nil {
+				ctx.HistoryMeta = make([]render.SidebarHistoryMeta, len(entries))
+			}
+			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Status: e.status}
+		}
 	}
 	_, inner := m.sideContent()
 	ctx.LayoutPlugins(inner, h, m.opts.Theme)
@@ -405,8 +411,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 				ctx.HistoryOffset = min(i, max(layout.HistoryOffset, i-layout.HistoryCount+1))
 				m.side.historyOffset = ctx.HistoryOffset
 			}
-			ctx.HistoryHovered = make([]bool, len(entries))
-			ctx.HistoryHovered[i] = true
+			ctx.HistoryHovered = m.choice
 		default:
 			open := m.choice - s.newRow() - 1
 			if open >= 0 && open < ctx.OpenCount && layout.OpenCount > 0 {
@@ -425,8 +430,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 			ctx.NewHover = render.SidebarNewChat // Mogu has no "more" menu
 		}
 		if row := y - layout.HistoryStart; len(entries) > 0 && row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
-			ctx.HistoryHovered = make([]bool, len(entries))
-			ctx.HistoryHovered[layout.HistoryOffset+row/render.SidebarHistoryRows] = true
+			ctx.HistoryHovered = layout.HistoryOffset + row/render.SidebarHistoryRows + 1
 		}
 	}
 	return ctx, s

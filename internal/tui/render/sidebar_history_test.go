@@ -18,11 +18,9 @@ func TestSidebarHistoryHoverPaint(t *testing.T) {
 		history []string
 	}{{32, []string{"hovered", "plain"}}, {32, []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"}}, {12, []string{"hovered long title", "plain"}}, {4, []string{"x", "y"}}} {
 		for hover := -1; hover < 2; hover++ {
-			ctx := SidebarContext{History: tc.history, HistoryHovered: make([]bool, len(tc.history))}
+			ctx := SidebarContext{History: tc.history}
 			idle := strings.Split(Sidebar(nil, theme, tc.width, 20, ctx), "\n")
-			if hover >= 0 {
-				ctx.HistoryHovered[hover] = true
-			}
+			ctx.HistoryHovered = hover + 1
 			layout := SidebarGeometry(20, ctx)
 			rows := strings.Split(Sidebar(nil, theme, tc.width, 20, ctx), "\n")
 			start, inner := SidebarContentBounds(tc.width, false)
@@ -64,7 +62,7 @@ func TestRowHighlightSurvivesResets(t *testing.T) {
 func TestSidebarHistoryViewport(t *testing.T) {
 	theme, err := config.LoadTheme(config.DefaultThemeName)
 	require.NoError(t, err)
-	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth", "sixth long session name"}, HistoryOffset: 99, HistoryHovered: []bool{false, false, false, false, false, true}}
+	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth", "sixth long session name"}, HistoryOffset: 99, HistoryHovered: 6}
 	for _, width := range []int{1, 4, 12, 32} {
 		layout := SidebarGeometry(9, ctx)
 		if layout.HistoryOffset != 2 || layout.HistoryCount != 4 { // the footer takes the last row
@@ -76,6 +74,11 @@ func TestSidebarHistoryViewport(t *testing.T) {
 			require.Thatf(t, ansi.StringWidth(row) == width, "width %d: %q", width, row)
 		}
 		if width == 32 {
+			painted := strings.Split(raw, "\n")
+			for i := range layout.HistoryCount {
+				lit := strings.Contains(painted[layout.HistoryStart+i*SidebarHistoryRows], cardBackground(theme))
+				require.Thatf(t, lit == (i == 3), "unexpected hover at viewport row %d", i)
+			}
 			require.That(t, strings.Contains(rows[layout.HistoryStart], "│   third") && strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "│   sixth") && !strings.Contains(ansi.Strip(raw), "second"), "viewport ordinal or offset mismatch")
 			require.That(t, strings.Contains(rows[layout.HistoryStart], "│") && strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "┃"), "scrollbar does not indicate bottom position")
 		}
