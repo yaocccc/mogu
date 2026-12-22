@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -57,6 +58,36 @@ func pickTree(t *testing.T, m *Model, d *fakeDaemon) {
 	}
 	require.That(t, preview.Cwd == m.cur.cwd && git.Cwd == m.cur.cwd, preview, git)
 	mustContain(t, m, "/trees/one")
+}
+
+func TestDraftWorktreeClick(t *testing.T) {
+	bothSides(t, func(t *testing.T, right bool) {
+		m, d := treeFixture(t)
+		m.opts.SidebarRight = right
+		m.git.cwd, m.git.status = m.cur.cwd, &view.GitStatus{Branch: "main"}
+		checkGeometry(t, m, 106, 36)
+		for y, row := range rowsOf(m) {
+			before, _, ok := strings.Cut(row, "main · Clean")
+			if !ok {
+				continue
+			}
+			x := ansi.StringWidth(before)
+			end := x + ansi.StringWidth("main · Clean") - 1
+			require.That(t, m.pointerShapeAt(x, y) == pointerHand && m.pointerShapeAt(end, y) == pointerHand)
+			clickAt(t, m, end, y)
+			require.That(t, m.top() != nil && len(m.top().options) == 3)
+			expect(t, d, proto.MethodWorktreesList, nil)
+			noQueuedRequest(t, d)
+			press(t, m, key(tea.KeyEsc))
+			m.git.status = nil
+			m.View()
+			require.That(t, m.pointerShapeAt(x, y) != pointerHand)
+			clickAt(t, m, x, y)
+			noQueuedRequest(t, d)
+			return
+		}
+		t.Fatal("draft Git status not rendered")
+	})
 }
 
 func TestDraftWorktreeGuard(t *testing.T) {

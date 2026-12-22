@@ -134,7 +134,8 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
     await startDraft(page)
     await checkDraft(project)
     assert.equal(await input.inputValue(), '')
-    await picker.getByText('Main workspace').waitFor()
+    await picker.getByText('Current directory').waitFor()
+    await picker.getByText('main', { exact: true }).waitFor()
   }
 
   assert.equal(await byId('draft-dot').count(), 0)
@@ -160,6 +161,7 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
   await byId('worktree-create').click()
   await byId('worktree-name').waitFor({ state: 'detached' })
   await picker.getByText(basename(created)).waitFor()
+  assert.match(await picker.innerText(), /New\s*·\s*fix-login\s*←\s*main/)
   assert.equal(git(created, ['branch', '--show-current']), basename(created))
   await checkLayout(page, 'draft-worktree', 'mobile-selected')
   await page.setViewportSize(desktop)

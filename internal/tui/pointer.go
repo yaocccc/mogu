@@ -104,8 +104,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	switch {
 	case m.askHit(mx, y):
 		return pointerHand
-	case l.draftProject.contains(mx, y), l.sideToggle.contains(mx, y), l.sessionActions.contains(mx, y),
-		l.contextStat.contains(mx, y), l.gitStat.contains(mx, y), l.summaryStat.contains(mx, y):
+	case l.draftProject.contains(mx, y), l.draftWorktree.contains(mx, y),
+		l.sideToggle.contains(mx, y), l.sessionActions.contains(mx, y), l.contextStat.contains(mx, y),
+		l.gitStat.contains(mx, y), l.summaryStat.contains(mx, y):
 		return pointerHand
 	case l.model.contains(mx, y) && (!m.cur.meta().ReadOnly || m.canSelectUnbound(m.cur)):
 		return pointerHand

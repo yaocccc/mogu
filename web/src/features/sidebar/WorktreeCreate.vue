@@ -11,7 +11,7 @@ import { rememberWorktree, worktrees } from '@/stores/worktrees'
 import { Button, Icon, Modal } from '@/ui'
 
 const props = defineProps<{ tab: Tab; project: string; trigger: HTMLElement; current: () => boolean }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; created: [base: string] }>()
 const name = ref('')
 const advanced = ref(false)
 const options = reactive({ base: '', branch: '', path: '' })
@@ -80,14 +80,19 @@ async function create() {
     error.value = t('Enter an absolute path on the daemon host.', '请输入 daemon 主机上的绝对路径。')
     return
   }
+  const base = oneLine(params.base || worktrees.value.worktrees[0]?.branch) || 'HEAD'
   busy.value = true
   error.value = ''
   try {
     const tree = await call(Methods.WorktreesCreate, params)
     if (closed || !props.current()) return
     rememberWorktree(props.project, tree)
-    if (setDraftWorktree(props.tab, tree.cwd)) close()
-    else error.value = t('Created but not selected. Reopen the worktree picker.', '已创建但未选用，请重新打开工作树列表。')
+    if (!setDraftWorktree(props.tab, tree.cwd)) {
+      error.value = t('Created but not selected. Reopen the worktree picker.', '已创建但未选用，请重新打开工作树列表。')
+      return
+    }
+    emit('created', base)
+    close()
   } catch (e) {
     error.value = failure(e)
   } finally {

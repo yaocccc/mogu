@@ -14,6 +14,7 @@ const props = defineProps<{ tab: Tab }>()
 const trigger = ref<HTMLButtonElement>()
 const menu = ref<HTMLElement>()
 const open = ref(false)
+const createdFrom = ref('')
 const project = computed(() => draftProject(props.tab))
 const editable = computed(() => {
   const { tab } = props
@@ -24,6 +25,10 @@ const editable = computed(() => {
 const trees = computed(() => worktrees.value.worktrees)
 const linked = computed(() => props.tab.cwd !== project.value)
 const missing = computed(() => linked.value && !trees.value.some(tree => tree.cwd === props.tab.cwd))
+const kind = computed(() => {
+  if (!linked.value) return t('Current directory', '当前目录')
+  return createdFrom.value && !missing.value ? t('New', '新建') : t('Worktree', '工作树')
+})
 const label = (cwd: string) => cwd === project.value ? t('Main workspace', '主工作区') : oneLine(baseName(cwd))
 // The daemon may canonicalize the root; the draft still belongs to the original project path.
 const choices = computed(() => [{ ...trees.value[0], cwd: project.value }, ...trees.value.slice(1)])
@@ -31,6 +36,7 @@ const choices = computed(() => [{ ...trees.value[0], cwd: project.value }, ...tr
 watch(editable, () => { open.value = false })
 watch([project, () => workspace.cwd, pinned, () => connection.generation, () => connection.state], () => {
   open.value = false
+  createdFrom.value = ''
   if (editable.value) void refreshWorktrees()
 }, { immediate: true })
 
@@ -67,7 +73,9 @@ function navigate(e: KeyboardEvent) {
 }
 
 function select(cwd: string) {
-  if (editable.value && choices.value.some(choice => choice.cwd === cwd)) setDraftWorktree(props.tab, cwd)
+  if (editable.value && cwd !== props.tab.cwd && choices.value.some(choice => choice.cwd === cwd)) {
+    if (setDraftWorktree(props.tab, cwd)) createdFrom.value = ''
+  }
   close()
 }
 
@@ -81,6 +89,7 @@ function create() {
   const generation = connection.generation
   openLayer(WorktreeCreate, {
     tab, project: root, trigger: trigger.value,
+    onCreated: (base: string) => { createdFrom.value = base },
     current: () => editable.value && props.tab === tab && tab.cwd === cwd && project.value === root &&
       generation === connection.generation && !!trees.value.length,
   })
@@ -89,17 +98,24 @@ function create() {
 
 <template>
   <Popover v-if="editable && (trees.length || linked)" v-model:open="open" :escape="false"
-    class="mt-2 w-[25rem] max-w-full" width="25rem" panel-class="p-1.5">
+    class="mt-1 w-[25rem] max-w-full" width="25rem" panel-class="p-1.5">
     <template #trigger>
       <button ref="trigger" data-testid="draft-worktree" aria-haspopup="menu" :aria-expanded="open"
-        class="mx-auto flex max-w-full items-center gap-1.5 rounded-xl border px-3 py-1.5 text-sm max-md:min-h-10"
-        :class="missing ? 'border-warning bg-warning-soft text-warning' : linked ? 'border-accent/30 bg-user text-accent' : 'border-line hover:bg-hover aria-expanded:bg-hover'"
+        class="relative mx-auto flex max-w-full items-center gap-2 rounded-full border px-3 py-1 font-mono text-meta leading-4 max-md:before:absolute max-md:before:-inset-y-2 max-md:before:inset-x-0"
+        :class="missing ? 'border-warning bg-warning-soft text-warning'
+          : linked ? ['bg-accent/5 text-accent hover:bg-accent/10 aria-expanded:bg-accent/10', createdFrom ? 'border-dashed border-accent/55' : 'border-accent/30']
+          : 'border-line bg-surface/80 text-muted hover:bg-hover aria-expanded:bg-hover'"
         :title="oneLine(tab.cwd)" @click="open ? close() : show()" @keydown.down.prevent="show">
-        <Icon name="branch" :size="16" class="shrink-0" />
-        <span class="shrink-0" :class="!linked && 'text-muted'">{{ t('Worktree:', '工作树：') }}</span>
-        <bdi class="truncate font-medium">{{ label(tab.cwd) }}</bdi>
+        <Icon name="branch" :size="13" class="shrink-0" />
+        <span class="shrink-0 font-sans">{{ kind }}</span>
+        <span aria-hidden="true">·</span>
+        <bdi class="truncate">{{ linked ? label(tab.cwd) : oneLine(trees[0]?.branch) || 'HEAD' }}</bdi>
         <span v-if="missing" class="shrink-0">({{ t('Missing', '未找到') }})</span>
-        <Icon name="chevron-down" :size="14" class="shrink-0" />
+        <template v-else-if="createdFrom">
+          <span>←</span>
+          <bdi class="truncate">{{ createdFrom }}</bdi>
+        </template>
+        <Icon name="chevron-down" :size="12" class="shrink-0 opacity-75" />
       </button>
     </template>
     <div ref="menu" role="menu" data-testid="worktree-menu" :aria-label="t('Worktree', '工作树')" @keydown="navigate">

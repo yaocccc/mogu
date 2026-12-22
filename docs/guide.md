@@ -61,8 +61,8 @@ Shown on the left by default (`sidebarPosition` in `tui.json` or `/setting`). Fr
 
 If the project path is a Git checkout root, you can start a session in another worktree without changing the selected project or switching branches in the original checkout.
 
-- **TUI:** In a connected, idle new-session draft not yet bound to a session, enter `/worktree` without arguments. Choose **Main workspace**, an existing checkout, or **New worktree**. To create one, enter a name such as `fix-login`, then review or edit the optional branch, base, and absolute path in the list and confirm.
-- **Web:** In **New session**, open the **Worktree** row below the project path. Choose an existing checkout or select **New worktree**, enter a name, adjust the same fields under advanced options if needed, and select **Create and use**.
+- **TUI:** In a connected, idle new-session draft not yet bound to a session, click the Git branch status below the project path or enter `/worktree` without arguments. Choose **Main workspace**, an existing checkout, or **New worktree**. To create one, enter a name such as `fix-login`, then review or edit the optional branch, base, and absolute path in the list and confirm.
+- **Web:** In **New session**, click the **Current directory · branch** worktree button below the project path. Choose an existing checkout or select **New worktree**, enter a name, adjust the same fields under advanced options if needed, and select **Create and use**.
 
 By default, Mogu creates a branch with the worktree name from the project checkout’s `HEAD`. The new checkout goes in a directory of the same name under `<project-directory>-worktrees/` next to the project.
 

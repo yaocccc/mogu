@@ -94,6 +94,7 @@ it('refreshes on open, switches only the draft directory and lets a missing chec
   const env = await boot()
   await find('draft-worktree').trigger('click')
   await env.reply(Methods.WorktreesList, discovery)
+  expect(find('draft-worktree').text()).toMatch(/Current directory\s*·\s*main/)
   expect(choices()[0].attributes('aria-checked')).toBe('true')
   expect(choices()[1].text()).toContain('docs/guide')
   expect(choices()[1].text()).toContain(linked.cwd)
@@ -130,12 +131,25 @@ it('previews project HEAD and creates once on explicit confirmation, selecting t
   expect(env.tab.cwd).toBe('/p')
   await env.reply(Methods.WorktreesCreate, { cwd: '/real/returned-tree', branch: 'fix-login' })
   await env.reply(Methods.WorktreesList, discovery) // A refresh from before creation cannot remove it.
-  expect(find('draft-worktree').text()).toContain('returned-tree')
+  expect(find('draft-worktree').text()).toMatch(/New\s*·\s*returned-tree\s*←\s*main/)
   expect(find('draft-worktree').text()).not.toMatch(/missing|不存在|未找到/i)
   expect(env.tab.cwd).toBe('/real/returned-tree')
   expect(find('draft-project').text()).toBe('Orchid')
   expect(find('worktree-name').exists()).toBe(false)
   expect(env.sock().methods()).not.toContain(Methods.SessionNew)
+})
+
+it('shows the chosen base only for the just-created worktree', async () => {
+  const env = await boot()
+  await openForm()
+  await find('worktree-advanced').trigger('click')
+  await find('worktree-base').setValue('v1')
+  await find('worktree-create').trigger('click')
+  await env.reply(Methods.WorktreesCreate, { cwd: '/trees/fix-login', branch: 'fix-login' })
+  expect(find('draft-worktree').text()).toMatch(/New\s*·\s*fix-login\s*←\s*v1/)
+  await find('draft-worktree').trigger('click')
+  await choices()[1].trigger('click')
+  expect(find('draft-worktree').text()).toMatch(/Worktree\s*·\s*docs-guide$/)
 })
 
 it('sends explicit overrides from the project, keeping the selected checkout on failure without retry', async () => {
