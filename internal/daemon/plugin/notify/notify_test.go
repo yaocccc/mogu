@@ -288,6 +288,18 @@ func TestEncodeBounds(t *testing.T) {
 	err = json.Unmarshal(b, &got)
 	require.That(t, err == nil && got.Turn != nil && len(got.Questions) != 0 && got.Event == "input.required", err, got.Event)
 	require.That(t, len(e.Turn.Input) == len(big), "caller event mutated")
+
+	// Invalid UTF-8 runs that shrink when replaced with U+FFFD must still encode validly within MaxBody.
+	bad := strings.Repeat("\xff", 4000)
+	badEvent := Event{Event: "input.required", Questions: []Question{
+		{Question: bad, Options: []string{bad, "a\xffb"}},
+		{Question: strings.Repeat("界", 500) + "\xff" + "tail", Options: []string{strings.Repeat("x", 600)}},
+	}}
+	b2, err := encode(badEvent)
+	require.That(t, err == nil && len(b2) <= MaxBody && utf8.Valid(b2), len(b2), err)
+	var got2 Event
+	require.NoError(t, json.Unmarshal(b2, &got2))
+	require.That(t, len(got2.Questions) == 2 && got2.Questions[0].Question == "\uFFFD" && got2.Questions[0].Options[1] == "a\uFFFDb", got2.Questions)
 }
 
 type capture struct {
