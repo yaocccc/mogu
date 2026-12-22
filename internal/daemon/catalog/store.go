@@ -67,7 +67,7 @@ func Open(stateDir string, format driver.IndexFormat) (*Store, error) {
 		}
 		stateDir = temp
 	}
-	path, fresh, err := f.prepare(stateDir)
+	path, fresh, err := prepare(stateDir)
 	if err != nil {
 		if temp != "" {
 			os.RemoveAll(temp)
@@ -78,7 +78,7 @@ func Open(stateDir string, format driver.IndexFormat) (*Store, error) {
 	s.temp = temp
 	if err = s.initialize(context.Background(), path, fresh); err != nil {
 		_ = s.Close()
-		return nil, fmt.Errorf("open logical index (do not rebuild; check backup): %w", err)
+		return nil, fmt.Errorf("open logical index: %w", err)
 	}
 	// Refuse unsupported persisted evidence before discovery can run.
 	if _, err := s.PendingCreates(context.Background()); err != nil {

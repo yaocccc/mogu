@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### English
+
+- **Session index rebuild.** [Stop writes and back up](docs/guide.md#stop-back-up-and-restore) before upgrading. When the index version increases, `mogud` automatically backs up the old Mogu index and creates a new one. The `--reset-index` command is gone. Discovery finds only available native histories; it cannot reassemble mixed sessions. Old logical IDs, index metadata, receipts and deduplication records remain only in backups. Check uncertain deliveries against native history; never resend automatically.
+
+### 简体中文
+
+- **会话索引重建。** 升级前请[停写并备份](docs/guide.zh-CN.md#停写备份与恢复)。索引版本升级时，`mogud` 会自动备份旧索引并重建，不再需要手动删除。已移除 `--reset-index` 命令。重新扫描只能发现仍可访问的原生历史，无法重新拼合混合会话。原逻辑会话 ID、索引元数据、操作收据和防重记录仅保留在备份中。发送结果不明时，请对照原生历史核实，切勿自动重发。
+
 ## v0.2.0 (2026-12-22)
 
 ### English

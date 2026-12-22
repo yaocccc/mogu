@@ -58,9 +58,6 @@ func TestIndexIdentifierValidation(t *testing.T) {
 		} else if !errors.Is(err, errIndexSchema) {
 			t.Fatal(err)
 		}
-		if _, err := ResetIndex(t.TempDir(), f); !errors.Is(err, errIndexSchema) {
-			t.Fatal(err)
-		}
 	}
 }
 
