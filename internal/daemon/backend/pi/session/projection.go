@@ -4,12 +4,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
 )
 
-// AssistantFailureText is public; native error bodies may contain credentials.
-const AssistantFailureText = "Assistant response failed. The reply may be incomplete."
+// AssistantFailureText returns only fixed messages: native diagnostics may contain credentials.
+func AssistantFailureText(diagnostic string) string {
+	body := strings.TrimPrefix(diagnostic, "Codex error: ")
+	const usage = "You have hit your ChatGPT usage limit"
+	switch {
+	case strings.HasPrefix(body, "This content was flagged for possible cybersecurity risk."):
+		return "The model provider blocked this request for possible cybersecurity risk. If you think this was a mistake, contact the provider."
+	case strings.HasPrefix(body, usage+"."), strings.HasPrefix(body, usage+" ("):
+		return "You have reached the model provider's usage limit."
+	case strings.HasPrefix(body, "Your input exceeds the context window of this model"):
+		return "The input exceeds the model's context window."
+	case body == "Request timed out.", strings.HasPrefix(body, "Request timed out after "),
+		strings.HasPrefix(body, "Codex SSE response headers timed out after "):
+		return "The request to the model provider timed out."
+	default:
+		return "Assistant response failed. The reply may be incomplete."
+	}
+}
 
 // Cached blocks contain only record-local data. Ordinals and run state are
 // applied on every projection; live tool overlays never mutate these blocks.
@@ -188,7 +205,8 @@ func (r *record) projectBlocks(parts []content) *recordProjection {
 	// Redact an explicit diagnostic immediately. Without one, keep the
 	// partial error marker and wait for message_end before adding a row.
 	if m.Role == "assistant" && m.StopReason == "error" && (!m.partial || m.ErrorMessage != "") {
-		add(Item{ID: r.id + "/error", Role: "assistant", Text: AssistantFailureText, Error: true}, false, false)
+		text := AssistantFailureText(string(m.ErrorMessage))
+		add(Item{ID: r.id + "/error", Role: "assistant", Text: text, Error: true}, false, false)
 	}
 	return p
 }

@@ -46,6 +46,23 @@ func TestAssistantDiagnosticRequiresTerminalEvidence(t *testing.T) {
 	}
 }
 
+func TestAssistantCyberRiskDiagnostic(t *testing.T) {
+	const failed = `{"role":"assistant","content":"partial","stopReason":"error","errorMessage":"Codex error: This content was flagged for possible cybersecurity risk. Bearer synthetic-pi-key"}`
+	const want = "The model provider blocked this request for possible cybersecurity risk. If you think this was a mistake, contact the provider."
+	check := func(s *State) {
+		t.Helper()
+		require.That(t, len(s.Items) == 2 && s.Items[0].Text == "partial" && s.Items[0].Error, s.Items)
+		require.That(t, s.Items[1].Error && s.Items[1].Text == want, s.Items[1].Text)
+	}
+	var live, history State
+	apply(&live, `{"type":"message_update","assistantMessageEvent":{"type":"error","error":`+failed+`}}`)
+	check(&live)
+	apply(&live, `{"type":"message_end","message":`+failed+`}`)
+	check(&live)
+	loadTestMessages(t, &history, failed)
+	check(&history)
+}
+
 func TestAssistantFailureProjection(t *testing.T) {
 	var s State
 	loadTestMessages(t, &s,

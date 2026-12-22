@@ -29,6 +29,23 @@ func TestMultiBackendPromptWire(t *testing.T) {
 	}
 }
 
+func TestAssistantFailureNotification(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{"Codex error: This content was flagged for possible cybersecurity risk. private", "The model provider blocked this request for possible cybersecurity risk. If you think this was a mistake, contact the provider."},
+		{"You have hit your ChatGPT usage limit (private plan).", "You have reached the model provider's usage limit."},
+		{"Your input exceeds the context window of this model. private", "The input exceeds the model's context window."},
+		{"Request timed out.", "The request to the model provider timed out."},
+		{"Codex SSE response headers timed out after 60000ms", "The request to the model provider timed out."},
+		{"private: This content was flagged for possible cybersecurity risk.", "Assistant response failed. The reply may be incomplete."},
+	} {
+		raw := `{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"` + tc.body + `"}}`
+		got, ok := DecodeEvent(json.RawMessage(raw))
+		if !ok || !got.RunFailed || got.ErrorMessage != tc.want {
+			t.Errorf("%q: got %+v, want failure with %q", tc.body, got, tc.want)
+		}
+	}
+}
+
 func TestMultiBackendLegacyEventClassification(t *testing.T) {
 	for _, tc := range []struct {
 		raw   string

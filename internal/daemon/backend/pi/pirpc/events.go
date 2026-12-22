@@ -102,7 +102,7 @@ func classifyEvent(header eventHeader, raw json.RawMessage) Event {
 			case "error":
 				var diagnostic string
 				if json.Unmarshal(m.Message.ErrorMessage, &diagnostic) == nil && diagnostic != "" {
-					e.ErrorMessage = session.AssistantFailureText
+					e.ErrorMessage = session.AssistantFailureText(diagnostic)
 				}
 				fallthrough
 			case "aborted":
