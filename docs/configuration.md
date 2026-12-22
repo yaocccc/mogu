@@ -318,8 +318,8 @@ Run host checks on the `mogud` machine; remote clients have separate settings an
 | Component | Tested scope and requirements |
 | --- | --- |
 | Host | Linux (macOS and Windows are not verified). |
-| Build | Go 1.26+ and `make`; [Web builds and tests](../CONTRIBUTING.md#web-client) also require Node.js (`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`) and npm. |
-| Backends (Pi / Codex) | [Backend integration checks](../CONTRIBUTING.md#backend-integration-checks) simulate native processes; offline checks verify CLI initialization (`get_state` / App Server init) without exercising login or inference. No fixed CLI version range is guaranteed. |
+| Build | Go 1.26+ and `make`; [Web builds and tests](testing.md#web-tests-and-e2e) also require Node.js (`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`) and npm. |
+| Backends (Pi / Codex) | [Backend integration checks](testing.md#pty-and-multi-backend-checks) simulate native processes; offline checks verify CLI initialization (`get_state` / App Server init) without exercising login or inference. No fixed CLI version range is guaranteed. |
 | Browsers | CI tests Chrome and the local suite uses Chromium ([Web tests and E2E](testing.md#web-tests-and-e2e)); other browsers are not guaranteed. |
 | Clients | Match **protocol `5`** ([Protocol compatibility](protocol.md#compatibility)); rebuild and deploy static Web files from the same revision when upgrading. |
 | Plugins | Trial [Lua API](plugins.md); test plugins against the target version before upgrading. |

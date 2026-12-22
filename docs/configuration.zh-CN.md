@@ -318,8 +318,8 @@ systemctl --user status mogud.service
 | 组件 | 验证范围与要求 |
 | --- | --- |
 | 主机 | Linux（macOS 与 Windows 未验证）。 |
-| 构建 | Go 1.26+ 与 `make`；[Web 构建与测试](../CONTRIBUTING.zh-CN.md#web-客户端)另需 Node.js（`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`）与 npm。 |
-| 后端（Pi / Codex） | [后端集成检查](../CONTRIBUTING.zh-CN.md#后端集成检查)使用模拟原生进程；离线检查覆盖 CLI 初始化（`get_state` / App Server init），不验证登录或真实推理，不承诺固定 CLI 版本范围。 |
+| 构建 | Go 1.26+ 与 `make`；[Web 构建与测试](testing.zh-CN.md#web-测试与-e2e)另需 Node.js（`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`）与 npm。 |
+| 后端（Pi / Codex） | [后端集成检查](testing.zh-CN.md#pty-与多后端集成检查)使用模拟原生进程；离线检查覆盖 CLI 初始化（`get_state` / App Server init），不验证登录或真实推理，不承诺固定 CLI 版本范围。 |
 | 浏览器 | CI 使用 Chrome，本地套件使用 Chromium（见 [Web 测试与 E2E](testing.zh-CN.md#web-测试与-e2e)）；不保证其他浏览器。 |
 | 客户端 | 匹配**协议 `5`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
 | 插件 | 试用阶段 [Lua API](plugins.zh-CN.md)；升级前请用目标版本测试插件。 |

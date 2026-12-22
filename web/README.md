@@ -8,7 +8,7 @@ Mogu Web is a Vue 3, Tailwind CSS v4, TypeScript, and Vite client. It talks to a
 
 ## Use
 
-Start [`mogud`](../README.md#build-and-run) separately using a matching checkout. With [Node.js and npm](../CONTRIBUTING.md#web-client) installed, run from `web/`:
+Start [`mogud`](../README.md#build-and-run) separately using a matching checkout. With [Node.js and npm](../docs/testing.md#web-tests-and-e2e) installed, run from `web/`:
 
 ```sh
 npm ci
@@ -75,7 +75,7 @@ Files are fetched only on click via `fs.preview` (never direct host reads) and m
 
 ## Develop
 
-Check [Node.js and browser requirements](../CONTRIBUTING.md#web-client), then run `npm ci` in `web/`:
+Check [Node.js and browser requirements](../docs/testing.md#web-tests-and-e2e), then run `npm ci` in `web/`:
 
 ```sh
 npm test
@@ -108,7 +108,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 
 ### 启动与配对
 
-1. 按[构建与运行](../README.zh-CN.md#构建与运行)单独启动版本一致的 `mogud`。安装 [Node.js 和 npm](../CONTRIBUTING.zh-CN.md#web-客户端) 后，在 `web/` 执行 `npm ci` 与 `npm run dev` 打开 Vite 地址（默认 `http://127.0.0.1:5174/`）。部署时运行 `npm run build`，在与 daemon 不同的端口**仅提供 `dist/`**（本机可用 `npm run preview` 预览）。升级 `mogud` 时同步重建网页；构建时无须指定 daemon 地址，网页与 daemon 可分机运行。
+1. 按[构建与运行](../README.zh-CN.md#构建与运行)单独启动版本一致的 `mogud`。安装 [Node.js 和 npm](../docs/testing.zh-CN.md#web-测试与-e2e) 后，在 `web/` 执行 `npm ci` 与 `npm run dev` 打开 Vite 地址（默认 `http://127.0.0.1:5174/`）。部署时运行 `npm run build`，在与 daemon 不同的端口**仅提供 `dist/`**（本机可用 `npm run preview` 预览）。升级 `mogud` 时同步重建网页；构建时无须指定 daemon 地址，网页与 daemon 可分机运行。
 2. 在 daemon 主机从仓库根目录（非 `web/`）运行 `bin/mogud --pair`（若已在 `PATH` 则运行 `mogud --pair`）；本机浏览器也须配对。可用 `--web-url` 让链接与二维码直接打开 Web 页面，见[配对与远程访问](../docs/configuration.zh-CN.md#配对与远程访问)。
 3. 在网页点「添加 daemon」，粘贴链接或输入地址、7 位 PIN 与设备名，提交前核对 daemon 地址（连接前会清除配对查询参数与片段）。对比两端 6 位校验码一致后再在主机批准，选择或创建项目，点「新会话」并用 `/model` 选模型后发送首条消息（首次发送才创建会话，可能计费）。
 
@@ -164,7 +164,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 
 ### 开发与验证
 
-先核对 [Node.js 和浏览器要求](../CONTRIBUTING.zh-CN.md#web-客户端)，在 `web/` 执行 `npm ci` 后运行：`npm test`（单测）、`npm run typecheck`（仅类型）、`npm run build`（类型检查并构建）、`npm run e2e`（全套 E2E）、`MOGU_E2E_SHOTS=0 npm run e2e`（关截图）、`npm run e2e -- e2e/smoke.spec.mjs`（串行跑指定文件）、`MOGU_E2E_JOBS=1 npm run e2e`（全套串行）、`bash scripts/e2e.sh --routes`（仅双后端）。
+先核对 [Node.js 和浏览器要求](../docs/testing.zh-CN.md#web-测试与-e2e)，在 `web/` 执行 `npm ci` 后运行：`npm test`（单测）、`npm run typecheck`（仅类型）、`npm run build`（类型检查并构建）、`npm run e2e`（全套 E2E）、`MOGU_E2E_SHOTS=0 npm run e2e`（关截图）、`npm run e2e -- e2e/smoke.spec.mjs`（串行跑指定文件）、`MOGU_E2E_JOBS=1 npm run e2e`（全套串行）、`bash scripts/e2e.sh --routes`（仅双后端）。
 
 - **沙箱与隔离规则：** [`scripts/e2e.sh`](scripts/e2e.sh) 使用独立 daemon、浏览器配置与假后端（不碰真实模型、登录、Worker 扩展、额度账号或远程 `wss://`）。**仅单跑用例**（`context.spec.mjs`、`codex-live.spec.mjs`、`multi-backend.spec.mjs` / `--routes`）必须单独执行，各自需要专用沙箱配置。多文件运行包含**自动隔离用例**（`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`）时，`scripts/e2e.sh` 会构建一次并为每个所选文件分配独立串行沙箱。
 - **常用环境变量与流程：** 无缓存 Chromium 时设 `MOGU_CHROMIUM`；`MOGU_CPUS=4`/`all` 调 CPU 预算；`MOGU_E2E_JOBS`（`1–8`）限并发；`MOGU_E2E_SHOTS=0` 关截图；`MOGU_KEEP_E2E=1` 保留成功沙箱（失败固定保留日志与 `shots/`）；按需加 `MOGU_STRESS=1` 或 `MOGU_BENCH=1`。日常用单文件或根目录 `make test-changed E2E=1`，详见 [Web 测试与 E2E](../docs/testing.zh-CN.md#web-测试与-e2e)。

@@ -106,7 +106,7 @@
   - `TurnProgress`：按带键事件而非原生帧推导运行进度（Codex）。
 - **索引策略（[index.go](../internal/daemon/backend/index.go)）：** `backend.IndexFormat()` 汇总所有已注册 `Factory.Index`（即 [index.go](../internal/daemon/driver/index.go) 中的 `driver.IndexPolicy`，包含 `LocatorPolicy`、`NativeMutation`、`MissingDeletion` 和 `IdleEvidence`），生成 `driver.IndexFormat`。
 - **关键文件名约定：** 每个链接进来的后端**必须**在 `internal/daemon/backend/<kind>.go` 的 `init()` 中调用 `register(Factory{...})`。[factory_test.go](../internal/daemon/backend/factory_test.go)、[backend_boundary_test.go](../internal/archtest/backend_boundary_test.go) 与 [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 都会直接扫描 `internal/daemon/backend/*.go`（排除 `factory.go`、`index.go` 和 `*_test.go`）来自动发现全部后端 kind，而无需导入适配包。
-- **自动发现与命令行覆盖（[backends.go](../internal/daemon/backends.go)）：** 当 [mogud.json](guide.zh-CN.md#mogudjson) 省略 `backends` 时，唯一声明 `Implicit: true` 的工厂（`pi`）会被启用；若 `--auto-backends` 为真（默认），还会加入所有 `Detect()` 返回 `true` 的可选工厂。若候选项配置失败、`Health != driver.Ready`，或规范化后的 `Root` 与已分配的原生存储冲突，则自动跳过。一旦 `mogud.json` 显式配置了 `backends`（哪怕是 `[]`），自动发现即完全关闭。启动参数 `--backend-bin ID=BIN`、`--backend-root ID=ABS_DIR` 和 `--backend-arg ID=VALUE` 只能覆盖已启用实例，不能启用或参与发现。`Factory.Check` 为 `mogud doctor` 提供只读本地检查，不启动后端进程也不打开索引目录。
+- **自动发现与命令行覆盖（[backends.go](../internal/daemon/backends.go)）：** 当 [mogud.json](configuration.zh-CN.md#mogudjson) 省略 `backends` 时，唯一声明 `Implicit: true` 的工厂（`pi`）会被启用；若 `--auto-backends` 为真（默认），还会加入所有 `Detect()` 返回 `true` 的可选工厂。若候选项配置失败、`Health != driver.Ready`，或规范化后的 `Root` 与已分配的原生存储冲突，则自动跳过。一旦 `mogud.json` 显式配置了 `backends`（哪怕是 `[]`），自动发现即完全关闭。启动参数 `--backend-bin ID=BIN`、`--backend-root ID=ABS_DIR` 和 `--backend-arg ID=VALUE` 只能覆盖已启用实例，不能启用或参与发现。`Factory.Check` 为 `mogud doctor` 提供只读本地检查，不启动后端进程也不打开索引目录。
 
 ```json
 {
