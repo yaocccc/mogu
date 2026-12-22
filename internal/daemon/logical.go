@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
@@ -322,9 +321,12 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 }
 
 func matchesSummary(row proto.SessionSummary, query string) bool {
-	return query == "" || slices.ContainsFunc([]string{row.Name, row.FirstMessage, row.Cwd, row.NativeID, row.LogicalID}, func(field string) bool {
-		return strings.Contains(strings.ToLower(field), query)
-	})
+	return query == "" ||
+		containsFold(row.Name, query) ||
+		containsFold(row.FirstMessage, query) ||
+		containsFold(row.Cwd, query) ||
+		containsFold(row.NativeID, query) ||
+		containsFold(row.LogicalID, query)
 }
 
 func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, params proto.SessionsListParams, r *proto.SessionsListResult, search *searchBatch) error {
@@ -336,8 +338,6 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 		search.members = members
 	}
 	r.Sessions = make([]proto.SessionSummary, 0, len(rows))
-	titles := make(map[string][]driver.TitleRequest)
-	positions := make(map[driver.NativeKey]int, len(rows))
 	for _, v := range rows {
 		m, hasMember := members[v.ID]
 		a := proto.SessionSummary{SelectedRoute: v.SelectedRoute, SelectionVersion: v.SelectionVersion, LogicalID: v.ID, ParentLogicalID: v.ParentID, Cwd: v.CWD, ProjectCwd: v.ProjectCWD, Name: v.Name, Modified: v.Activity}
@@ -361,29 +361,51 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 			}
 			a.NativeDelete = a.File == "" && s.fileDeleteOwner(m) != nil
 		}
-		// Reuse an opened reader's bounded display title without parsing
-		// native history during enumeration or treating cold views as live.
-		s.mu.Lock()
-		if h := s.logicalHandleLocked(v.ID, a.File); h != nil {
-			l := h.listed
-			single := hasMember && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
-			if single && running(l.Phase) {
-				a.Session, a.Status = l.Session, l.Status
+		r.Sessions = append(r.Sessions, a)
+	}
+	// Reuse an opened reader's bounded display title without parsing
+	// native history during enumeration or treating cold views as live.
+	s.mu.Lock()
+	if len(s.byLogical) > 0 || len(s.files) > 0 {
+		for idx := range r.Sessions {
+			if search != nil && params.Query == "" && (idx < search.start || idx >= search.end) {
+				continue
 			}
-			if single && a.Name == "" {
-				a.Name = l.Name
-				if a.Name == "" && l.Title != "New session" {
-					a.FirstMessage = l.Title
+			a := &r.Sessions[idx]
+			if h := s.logicalHandleLocked(a.LogicalID, a.File); h != nil {
+				_, hasMember := members[a.LogicalID]
+				l := h.listed
+				single := hasMember && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
+				if single && running(l.Phase) {
+					a.Session, a.Status = l.Session, l.Status
+				}
+				if single && a.Name == "" {
+					a.Name = l.Name
+					if a.Name == "" && l.Title != "New session" {
+						a.FirstMessage = l.Title
+					}
 				}
 			}
 		}
-		s.mu.Unlock()
+	}
+	s.mu.Unlock()
+	var titles map[string][]driver.TitleRequest
+	var positions map[driver.NativeKey]int
+	for idx := range r.Sessions {
+		if search != nil && params.Query == "" && (idx < search.start || idx >= search.end) {
+			continue
+		}
+		a := &r.Sessions[idx]
+		m, hasMember := members[a.LogicalID]
 		if hasMember && m.Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
+			if titles == nil {
+				titles = make(map[string][]driver.TitleRequest)
+				positions = make(map[driver.NativeKey]int, len(r.Sessions)-idx)
+			}
 			key := m.Key
 			titles[a.Source] = append(titles[a.Source], driver.TitleRequest{Key: key, CWD: a.Cwd, Modified: a.Modified})
-			positions[key] = len(r.Sessions)
+			positions[key] = idx
 		}
-		r.Sessions = append(r.Sessions, a)
 	}
 	for id, page := range titles {
 		var found map[driver.NativeKey]driver.Title

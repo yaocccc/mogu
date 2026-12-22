@@ -154,15 +154,75 @@ func (s *Server) fileSearchJob(p *peer, cwd string, query fileQuery) func() {
 	}
 }
 
+// containsFold reports whether strings.ToLower(s) contains lowerQuery without
+// allocating when both strings are ASCII.
+func containsFold(s, lowerQuery string) bool {
+	if lowerQuery == "" {
+		return true
+	}
+	if len(s) < len(lowerQuery) {
+		return false
+	}
+	ascii := true
+	for i := 0; i < len(lowerQuery); i++ {
+		if lowerQuery[i] >= 0x80 {
+			ascii = false
+			break
+		}
+	}
+	if ascii {
+		for i := 0; i < len(s); i++ {
+			if s[i] >= 0x80 {
+				ascii = false
+				break
+			}
+		}
+	}
+	if !ascii {
+		return strings.Contains(strings.ToLower(s), lowerQuery)
+	}
+	first := lowerQuery[0]
+	limit := len(s) - len(lowerQuery)
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < len(lowerQuery); j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerQuery[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
 // Walk relative to the selected root. DirFS follows a symlink naming that
 // root, while WalkDir skips links encountered below it.
 func walkFiles(ctx context.Context, cwd string, v proto.FSFilesParams) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	paths := []string{}
 	count := 0
 	all := needsFileRanking(v)
+	maxOut := limit(v.Limit, 80)
+	initialCap := min(maxOut, 256)
+	if all {
+		initialCap = 1024
+	}
+	paths := make([]string, 0, initialCap)
 	var query string
 	if !all {
 		query = strings.ToLower(v.Query)
@@ -184,15 +244,18 @@ func walkFiles(ctx context.Context, cwd string, v proto.FSFilesParams) ([]string
 		if count > 20000 {
 			return fs.SkipAll
 		}
-		if d.IsDir() && slices.Contains([]string{".git", "node_modules", ".cache", ".venv"}, d.Name()) {
-			return fs.SkipDir
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "node_modules", ".cache", ".venv":
+				return fs.SkipDir
+			}
 		}
-		if query == "" || strings.Contains(strings.ToLower(path), query) {
+		if query == "" || containsFold(path, query) {
 			if d.IsDir() {
 				path += "/"
 			}
 			paths = append(paths, path)
-			if !all && len(paths) >= limit(v.Limit, 80) {
+			if !all && len(paths) >= maxOut {
 				return fs.SkipAll
 			}
 		}

@@ -61,6 +61,7 @@ type handle struct {
 	// plugin snapshots and the raw item size cache never contain presentations.
 	displayViews *toolview.Registry
 	toolViewWake chan struct{} // coalesced tool view registry changes
+	titleCache   titleCache
 	git          *view.GitStatus
 	gitAsked     uint64 // requestGit sequence
 	gitSeen      uint64 // sequence of the applied git status
@@ -93,7 +94,7 @@ func (h *handle) publishAfter(change session.ItemChange) {
 		h.routes.live.pausePreview = false
 	}
 	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo
-	p, changed := h.sessionProjection.advance(m, h.state.Items, change, refresh)
+	p, changed := h.sessionProjection.advance(&m, h.state.Items, change, refresh)
 	if !changed {
 		return
 	}

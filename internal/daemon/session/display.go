@@ -52,7 +52,8 @@ func DisplayName(state State) string {
 	if strings.TrimSpace(state.Name) != "" {
 		return state.Name
 	}
-	for _, item := range state.Items {
+	for i := range state.Items {
+		item := &state.Items[i]
 		if item.Role == "user" && strings.TrimSpace(item.Text) != "" {
 			return item.Text
 		}
