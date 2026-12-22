@@ -1,0 +1,332 @@
+# Configuration, security, and operations
+
+[简体中文](configuration.zh-CN.md) · [Documentation](../README.md#documentation) · [User guide](guide.md) · [Plugins](plugins.md) · [Protocol](protocol.md)
+
+This reference covers backend setup, daemon and client options, `mogud.json`, pairing and remote access, state files and security boundaries, plan quota, `systemd`, backup and recovery, troubleshooting, and compatibility.
+
+## Choosing backends
+
+- **Auto-discovery.** When `mogud.json` omits `backends`, `--auto-backends=true` (default) keeps Pi as the default instance and checks `PATH` for `codex` at startup. If `codex` is available and an existing `CODEX_HOME` (default `~/.codex`) passes storage identity checks, `mogud` adds Codex and scans its history for paired clients. Discovery never edits configuration or signs you in. Pass `--auto-backends=false` to disable it.
+- **Explicit instances.** Set up each native CLI on the daemon host (`PI_CODING_AGENT_DIR` for Pi; an existing private `CODEX_HOME` or `~/.codex` for Codex). Mogu never copies credentials, signs you in, or alters native sandboxes. An explicit `backends` list disables auto-discovery, and `[]` disables all instances. Preview configurations with [`mogud init --dry-run`](#mogud-init), back up `<state-dir>/mogud.json` before merging, and restart `mogud`. Optional per-instance `root` (absolute directory) and `bin` (command name or trusted absolute path) override defaults; never take them from a project or browser, place credentials in JSON, or point different instances at the same native store.
+- **Cross-instance switching and handoff privacy.** Selecting an instance, model, and thinking level applies only to the current tab until you send (a draft creates a session on first send, and an unavailable target never falls back to another instance). Sending to the same instance continues the native session. Sending to a different instance waits for active work and the native queue to finish, then creates an independent session in the same tab (`Pi A → Codex B → Pi C` leaves three separate sessions; reopen A to continue it). The first message combines a Markdown excerpt of visible conversation—bounded by `handoff.maxBytes` (default 32 KiB), target context, and frame limits, prioritizing the original task, constraints, and recent exchanges—with your current input for a single inference. [Handoff disclosure](protocol.md#handoff-disclosure) masks common credentials in copied history (replacing a value or falling back to `[redacted]` for an entire historical message when separation is unsafe) without altering your current input or source history; it cannot catch every secret, so confirm the target may receive code and sensitive data before switching. Past images, reasoning, tool calls, and results are omitted (current images follow target capabilities), later switches expand earlier handoff text without reading original sessions, and deleting either side leaves the other intact.
+- **Archive vs permanent delete.** Archiving keeps native history (and preserves unsent browser drafts by session ID); permanent deletion removes native history irreversibly (and clears drafts and in-memory attachments). A Pi session whose history file is already missing can still be deleted without recreating the file. For Codex, one confirmation deletes every native member including Codex-spawned descendant threads (if deletion is unsupported or forks/attached threads still reference history, confirm archiving separately). Deletion never stops a busy writer—stop it first, then retry. In Web **Archived**, **Clear** permanently deletes archived sessions across all projects regardless of search filter.
+- **Codex context usage.** The TUI title bar shows only the latest context percentage reported by Codex (or **Context** when unknown; click for details). On clean shutdown, `mogud` caches readings for up to 512 recent threads in `<state-dir>/context-v1.json` (identity/history hashes and numeric usage only) and restores a reading only when both thread identity and history version match.
+
+## mogud init
+
+Run this optional command on the daemon host to create `mogud.json` for the whole daemon (all projects and clients share enabled instances; model choices stay per tab). Accepts `--state-dir DIR` after the subcommand, overriding `MOGU_STATE_DIR` and `~/.config/mogu`.
+
+```sh
+bin/mogud init --backend pi,codex --default codex --dry-run
+```
+
+- **Preview or non-interactive create.** `--dry-run` prints JSON without prompting or writing (defaults to Pi when `--backend` is omitted). Omit `--dry-run` and pass `--backend` (`pi`, `codex`, or `pi,codex`) to write non-interactively; `--default` must name an enabled backend (defaults to the first).
+- **Interactive mode.** With no arguments, choose backends, pick a default if both are enabled, and confirm with `y`. Declining exits `0` without writing; EOF before confirmation, invalid options, or write failures exit `1`.
+- **Never overwrites.** Creates a new state directory as `0700` (must be user-owned and not a symlink) and `mogud.json` as `0600`, published via hard link—it fails if hard links are unsupported or the destination exists (including a dangling symlink). Edit existing files directly under [`mogud.json`](#mogudjson). `mogud init` never installs software, signs you in, or starts `mogud`.
+
+## mogud doctor
+
+```sh
+bin/mogud doctor --json
+```
+
+Omit `--json` for plain text. Run offline and read-only as the daemon user with the same environment and state directory (`--state-dir DIR` goes after `doctor`). Checks use the current shell and [`mogud.json`](#mogudjson), not a running daemon's flags or environment.
+
+- **Scope.** Verifies state directory ownership/mode, `mogud.json` and listener syntax, enabled backends, default instance, executables, and native storage paths (a missing state directory or Pi directory is allowed on first use; a missing Codex directory prevents auto-discovery and fails an explicitly enabled Codex instance). For enabled Lua plugins, checks source, permissions, private configuration, and saved state—**compiling Lua syntax only**, without evaluating top-level code, metadata, or hooks.
+- **Exit codes and limits.** Exits `0` on pass and `1` on any failure (including no enabled backend, unavailable instance, or plugin problem; JSON still includes `ok`, `backends`, and `problem`). Never writes files, opens the index, runs a backend, contacts a running daemon, or verifies login, model access, or inference. Verify live connectivity with `mogu --check`.
+
+## mogud options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--listen` | `listen` in `mogud.json`, else `127.0.0.1:8765` | Comma-separated TCP listen addresses (up to 8, deduplicated), e.g. `127.0.0.1:8765,192.168.31.141:8765`. Each host must be loopback (`127.0.0.1`, `::1`, `localhost`) or a literal private IPv4 (`10/8`, `172.16/12`, `192.168/16`); wildcards (`0.0.0.0`, `::`), public IPs, and hostnames are refused, and any bind failure aborts startup. Port `0` picks an ephemeral port. |
+| `--token` | empty | Private token for local clients on `daemon.sock` only (never accepted over TCP). Wins over `MOGU_TOKEN` (prefer the env var to avoid exposing tokens in process lists); if neither is set, reads or generates `<state-dir>/token`. |
+| `--backend-bin ID=VALUE` | Instance `bin`; Pi falls back to `$PI_BIN`, then `pi` on `PATH`; Codex falls back to `codex` on `PATH` | Override an enabled instance's executable (repeatable). |
+| `--backend-root ID=VALUE` | Instance `root`; Pi falls back to `$PI_CODING_AGENT_DIR`, then Pi's default dir; Codex falls back to `$CODEX_HOME`, then `~/.codex` | Override an enabled instance's absolute storage root (repeatable). |
+| `--backend-arg ID=VALUE` | none | Append one Pi startup argument per flag (repeatable; Pi only). |
+| `--auto-backends` | `true` | Auto-discover local Codex and scan its history when `mogud.json` omits `backends`. |
+| `--cwd` | daemon working directory | Default project directory (`defaultCwd` in `daemon.info`). |
+| `--idle-timeout` | `2h` | Override `idleTimeout` in `mogud.json`; `0` disables both timeout and count-based writer release. |
+| `--no-plan-usage` | `false` | Block all plan quota polling (including direct `usage.plans` subscribers), skip quota credentials and caches, and make daemon quota settings read-only. Account metadata and client Dashboard layout are unaffected. |
+| `--state-dir` | `$MOGU_STATE_DIR`, else `~/.config/mogu` | Private state directory. |
+| `--version` | | Print project version and available build revision. |
+| `--pair` | | Pair a device with the **running** daemon (`--public-url`, `--web-url`); see [Pairing and remote access](#pairing-and-remote-access). |
+
+For non-interactive host pairing controls, run `mogud pair` with `open`, `status`, `approve CODE`, `cancel`, `list`, or `revoke ID` (place `--state-dir DIR` after the subcommand and before positional arguments, e.g. `mogud pair revoke --state-dir DIR ID`). Both `--pair` and `mogud pair` communicate exclusively over `daemon.sock`.
+
+Repeatable `--backend-*` flags require an enabled instance `id` (not a driver name) and never enable or discover instances. Pi allows only startup configuration flags (`--provider`, `--model`, `--thinking`, `--extension`/`-e`, `--skill`, `--no-extensions`, `--offline`; full list in [`internal/daemon/backend/pi/args.go`](../internal/daemon/backend/pi/args.go)) and rejects mode/session options and positional arguments:
+
+```sh
+bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend-arg pi=high
+```
+
+`mogud` serves only `/ws`, `/pair`, and `/healthz`; host static WebUI files (`web/dist`) on a separate port ([web/README.md](../web/README.md)).
+
+### mogud.json
+
+`mogud` reads the optional `<state-dir>/mogud.json` at startup (CLI flags take precedence). It must be a regular file owned by the daemon user (recommended `0600`), not a symlink, not writable by group or others, and ≤64 KiB. Malformed JSON, unknown keys, duplicate keys, and `null` values prevent startup.
+
+```json
+{
+  "listen": ["127.0.0.1:8765", "192.168.31.141:8765", "10.147.83.2:8765"],
+  "publicUrl": "ws://192.168.31.141:8765/ws",
+  "webUrl": "http://192.168.31.141:8080/",
+  "trustAll": false,
+  "idleTimeout": "2h",
+  "maxIdleInstances": 20,
+  "minIdleDuration": "1h",
+  "trustedDirectories": []
+}
+```
+
+- `listen`: array or single comma-separated string (same rules as `--listen`).
+- `publicUrl`, `webUrl`: defaults for `mogud --pair --public-url` and `--web-url`.
+- `backends`: native instance entries with unique `id`, `driver` (`pi` or `codex`), `"enabled": true` to activate (omitting disables), and optional `name`, `root`, and `bin`.
+- `defaultBackend`: enabled instance `id` whose default model seeds new drafts (defaults to the first enabled instance; does not move existing sessions).
+- `idleTimeout` (default `"2h"`, `"0"` disables all automatic release), `maxIdleInstances` (default `20`, `0` disables only the count cap), `minIdleDuration` (default `"1h"`, protects recently idle writers from count-based release without delaying `idleTimeout`): non-negative Go duration strings and non-negative integer. Writers are released only after rechecking native idle state (Codex also checks tracked commands and loaded threads; detached jobs invisible to native protocols may still be interrupted).
+- `handoff.maxBytes`: copied-history byte cap for cross-instance sends (default 32 KiB; integer `1`–`16777216`; target context and frame limits may reduce it further).
+- `planUsage`: boolean enabling daemon-wide [plan quota](#plan-usage-and-accounts) tracking (default `false`).
+- `plugins`: up to 16 unique case-sensitive Lua plugin IDs matching `[a-z][a-zA-Z0-9_-]{0,31}` (invalid lists abort startup; see [Lua plugins](plugins.md)). Telegram notifications are configured via the `tgNotify` plugin in `plugins/config.json` ([Notifications](notifications.md)); `mogud.json` has no `notify` key.
+- `pluginHttpProxy`: optional proxy URL (`http`, `https`, `socks5`, or `socks5h` with host and port; no credentials, path, or query; invalid values abort startup). Unset by default—plugin `mogu.http.post` connects directly and ignores environment proxy variables. **Setting it changes the address check:** `mogud` dials only the proxy (which may be loopback or private), and the proxy resolves hostnames and connects to destinations, so `mogud` no longer verifies that resolved/dialed IPs are public. Unchanged: URLs must be `https://`, literal `localhost` or non-public IPs are refused, destination TLS certificates are verified, hostnames must be ASCII (`xn--` for IDN), and timeouts, queues, and no-retry/no-redirect limits still apply. Tunneling proxies see host and port; TLS-inspecting proxies trusted by the host can read paths and bodies. Name only a trusted proxy and restrict destinations there if needed. Affects plugin HTTP only (plan usage still connects directly); requires restart and prints a startup notice while set.
+- `trustedDirectories`: exact, clean absolute paths on the daemon host (no descendants or symlink aliases) added by **Trust (mogu)** after a successful approval; new sessions reusing that path inherit it.
+- `trustAll` (default `false`): **automatically approves supported Codex requests in every directory** for all clients, even when `trustedDirectories` is empty. Both trust settings cover commands, network access, file changes, and permissions; directory matching selects sessions, **not** what operations can touch. Neither answers ordinary questions or grants permissions to Pi.
+
+**Reload vs restart and locking.** `/reload` (or `SIGHUP`) applies `planUsage`, `plugins` (plus `plugins/config.json`), and `handoff.maxBytes` live ([Reload](plugins.md#reload)). `trustedDirectories` and `trustAll` are reread on each new Codex approval (revoking does not undo submitted answers or native Codex grants). All other keys (`listen`, `backends`, `defaultBackend`, idle settings, `pluginHttpProxy`) require restarting `mogud`. Coordinate manual edits with daemon updates via `flock mogud.json.lock vi mogud.json` from the state directory.
+
+## mogu options
+
+| Flag | Description |
+| --- | --- |
+| `--url` | Daemon WebSocket URL: `wss://` (trusted TLS proxy), or `ws://` to loopback (SSH tunnel) or a literal private IPv4 ([Private network](#private-network)). Overrides `MOGU_URL`. Without either, the TUI restores its last successful connection (local discovery on first use). |
+| `--token` | Paired device credential (`mogu_dev_…`) for an explicit URL; overrides `MOGU_TOKEN` (prefer the env var). Without either, uses the credential saved for that exact URL. The local private token is never sent to an explicit URL. |
+| `--cwd` | Project directory on the daemon host; when set, alone selects the startup project. Default: current directory with local discovery; for remote/explicit URLs, the daemon's default directory unless a registered project contains this client's current directory (see [Sidebar](guide.md#sidebar)). |
+| `--session` | Open a Pi session by file path on the daemon host; reopen by `logicalId`. Use `/resume` for other native sessions. |
+| `--continue`, `-c` | Open the most recent session of the current project (cannot be combined with `--session`). |
+| `--check` | Check the connection and exit without starting the UI. |
+| `--version` | Print project version, optional build revision, and protocol version. |
+
+Check client and `mogud` versions in `/setting connection`. Git builds may include a short revision and `-dirty`; compatibility depends on protocol version.
+
+## Pairing and remote access
+
+A TUI using local discovery connects over `daemon.sock` and needs no pairing. Every TCP client—including a TUI with an explicit URL, scripts, and browsers on the same machine—must pair first:
+
+1. Choose a reachable address: a trusted HTTPS/WSS reverse proxy or [SSH tunnel](#ssh-tunnel) on untrusted networks, or private IPv4 `ws://` on a trusted [private network](#private-network).
+2. With `mogud` running on the daemon host, open a pairing window:
+
+   ```sh
+   bin/mogud --pair --public-url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
+   ```
+
+   The host displays a one-time 7-digit PIN (valid 2 minutes; 5 attempts shared across all devices, counted before answering the handshake even on disconnect), a link, and a locally generated QR code (never uploaded). `--public-url`/`publicUrl` sets the daemon URL (default: first private listener, else loopback). `--web-url`/`webUrl` opens the WebUI with URL fragment `#daemon=…&pin=…` (never sent to the server; scannable by phone camera); without it, the link is `wss://…/ws#pin=…`. Press `Esc` or `Ctrl+C` to cancel only the window (daemon keeps running), or script non-interactively with `mogud pair open|status|approve CODE|cancel`.
+3. On the device, open **+ Add daemon**, paste the link or enter the address and PIN, verify the target address, and submit.
+4. Confirm that both sides display the same 6-digit check code, then enter it on the host to approve. The PIN requests pairing and never grants access on its own. Note: the check code stops an attacker racing with the PIN, not a MITM who also knows the PIN.
+
+**Credentials and revocation.** Pair only trusted devices (`--token` and `MOGU_TOKEN` apply only to the current run and are never saved). The TUI saves credentials per exact URL in `daemon-tokens.json` (`0600`); if restoring a remote daemon fails, the TUI warns and tries local discovery without overwriting the remembered target—except with `--session` or `--continue`, where it exits with an error to avoid opening on the wrong host. Web stores credentials in page-origin `localStorage` (falling back to tab-only `sessionStorage` with a warning). Revoke untrusted devices immediately on the host, then remove the address from the client:
+
+```sh
+bin/mogud pair list
+bin/mogud pair revoke DEVICE_ID
+```
+
+### Follow on startup
+
+Opt in per daemon (separate settings for TUI and [Web](../web/README.md#what-it-does)) from the sidebar daemon menu (`⋯` or `→` → **Follow on startup**, marked `★`). Remote hosts require a saved pairing (`--token`/`MOGU_TOKEN` cannot enable it); local discovery always uses `daemon.sock`. Background connections track session lists without subscribing to conversations, displaying running (`▶`) and waiting (`?`) counts and adding active or waiting sessions to the sidebar. Each connection retries independently (stopping on pairing refusal without deleting the credential); unfollowing closes follow-only connections immediately. The TUI saves followed hosts in `tui.json` (`daemonFollowAtStartup`) and caches up to 200 logical session IDs and timestamps per daemon in `tui-active.json` (verified on startup; never shown from cache alone). `mogu --check` never starts follow connections.
+
+### Private network
+
+On a trusted LAN or encrypted overlay (such as EasyTier), `mogud` can listen directly on private IPv4 addresses over `ws://`; traffic is still encrypted with [Noise](protocol.md#transport-encryption). Serve `web/dist` (built with `make web`) on a separate port:
+
+```sh
+# Terminal 1: start the daemon
+bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765,10.147.83.2:8765
+
+# Terminal 2: serve static WebUI files
+python3 -m http.server 8080 --bind 192.168.31.141 --directory web/dist
+
+# Terminal 3: pair using the first private listener by default
+bin/mogud --pair --web-url http://192.168.31.141:8080/
+```
+
+| Client | Allowed connections |
+| --- | --- |
+| Go client and TUI | `wss://` to any host; `ws://` only to loopback or literal private IPv4 (`10/8`, `172.16/12`, `192.168/16`). Direct private connections bypass proxies, refuse redirects, and verify peer IP. |
+| HTTPS page | `wss://` (browsers allow `ws://` to loopback only; other `ws://` URLs are blocked as mixed content). |
+| HTTP page | `ws://` or `wss://` to any host; non-loopback `ws://` warns that the socket is encrypted while the page itself is unprotected. |
+
+Noise + CPace protect the PIN, device credentials, and session content (addresses, timing, and packet sizes remain visible). **An HTTP page can be altered in transit to steal what you type or see**—use HTTP only on a trusted network, never forward these ports to the internet, and use HTTPS/`wss://` or an SSH tunnel elsewhere. In-page QR scanning requires a secure context and `BarcodeDetector`.
+
+### EasyTier TUN-less mobile
+
+With host overlay IP `10.147.83.2` serving static `web/dist` on `8888` (never serve `~/.config/mogu`) and `mogud` on `8765`, configure two loopback TCP forwards in EasyTier on the phone (bind `127.0.0.1`, never `0.0.0.0`):
+
+| Phone listen | Forward to | Purpose |
+| --- | --- | --- |
+| `127.0.0.1:65535` | `10.147.83.2:8888` | WebUI |
+| `127.0.0.1:8765` | `10.147.83.2:8765` | Daemon |
+
+Open `http://127.0.0.1:65535/` on the phone, and run pairing on the host using both phone-side loopback addresses:
+
+```sh
+bin/mogud --pair --public-url ws://127.0.0.1:8765/ws --web-url http://127.0.0.1:65535/
+```
+
+### SSH tunnel
+
+Keep `mogud` bound to loopback on the remote host and forward a local port:
+
+```sh
+ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
+```
+
+On the remote host, run `bin/mogud --pair --public-url ws://127.0.0.1:18765/ws`, pair from the local TUI (saving the credential), and verify with the tunnel open:
+
+```sh
+bin/mogu --url ws://127.0.0.1:18765/ws --check
+```
+
+## Environment variables
+
+| Variable | Used by | Description |
+| --- | --- | --- |
+| `MOGU_STATE_DIR` | both | State directory (default `~/.config/mogu`). |
+| `MOGU_TOKEN` | both | `mogud`: local socket token; `mogu`: paired device credential for `--url` or `MOGU_URL`. |
+| `MOGU_URL` | `mogu` | Explicit daemon URL (overrides local discovery). |
+| `PI_BIN` | `mogud` | Pi executable name on `PATH` or trusted absolute path (relative paths such as `PI_BIN=./bin/pi` are rejected). |
+| `PI_CODING_AGENT_DIR` | `mogud` | Pi agent directory. |
+| `CODEX_HOME` | `mogud` | Default native storage directory for Codex. |
+
+The TUI client also reads `EDITOR`/`VISUAL` (external file/link opener), `SHELL` (built-in terminal), and `LC_ALL`/`LC_MESSAGES`/`LANG` (fallback UI language when `language` is unset in `tui.json`).
+
+## State directory and security
+
+The state directory (default `~/.config/mogu`) must be mode `0700`, owned by the daemon user, and not a symlink. Browser preferences, drafts, and credentials live in browser storage; host-side files are split between daemon and client machines:
+
+| File | Machine | Description |
+| --- | --- | --- |
+| `daemon.json` | Daemon | `0600`; discovery record (PID, listen URLs, socket path, local token, agent dir, start time); removed on clean exit. |
+| `mogud.json` | Daemon | Optional daemon settings (`0600` recommended, ≤64 KiB); see [`mogud.json`](#mogudjson). |
+| `mogud.json.lock` | Daemon | Write lock coordinating daemon updates (`trustedDirectories`, `plugins`, `planUsage`) and manual `flock` edits. |
+| `token` | Daemon | `0600`; persistent local socket token generated when `--token` and `MOGU_TOKEN` are unset. |
+| `daemon.sock` | Daemon | `0600`; private Unix socket for local clients and host pairing controls. |
+| `daemon.lock` | Daemon | Single-instance lock (one `mogud` per state directory; not a cross-process session lock). |
+| `paired-devices.json` | Daemon | `0600`, ≤1 MiB; device IDs, labels, approval times, and **secret** credential hashes (omits PINs, check codes, and raw tokens). |
+| `sessions/index.sqlite` | Daemon | `0600` in `sessions/` (`0700`); session identities, metadata, and receipts, plus `-wal`, `-shm`, `-journal`, and `backup-v*` files. |
+| `projects.json` (+ `projects.json.lock`) | Daemon | `0600`, ≤4 MiB; unique project name/path list, atomically replaced under lock. |
+| `backend-tools.json` | Daemon | Tool exclusions keyed by instance ID and backend kind. |
+| `plugin-usage.json` | Daemon | Disabled quota sources and last catalog (no quota values or account data). |
+| `plugins/` | Daemon | `0700`; Lua plugin sources (`<id>.lua` or `<id>/init.lua`, `0600`). |
+| `plugins/config.json` | Daemon | `0600`, ≤64 KiB; shared per-plugin private configuration alongside `plugins/`. |
+| `plugin-data/<id>.json` | Daemon | `0600` in `plugin-data/` (`0700`); daemon-managed per-plugin state (keep backups private). |
+| `dashboard/` | Daemon | Per-source activity snapshots and dedup ledgers (project paths, models, usage; never conversation text). |
+| `context-v1.json` | Daemon | Cached Codex context usage (up to 512 threads, written on clean shutdown). |
+| `cache/quota-v1/`, `cache/claude-quota-v1/` | Daemon | 24-hour per-account Pi plan quota fallback caches (auto-rebuilt). |
+| `tui.json`, `tui.json.lock` | Client | TUI preferences and shared lock protecting preference and credential updates. |
+| `daemon-tokens.json` | Client | `0600`; paired device credentials saved by the TUI, keyed by daemon URL. |
+| `tui-active.json` | Client | `0600`; per-daemon active session cache (up to 200 logical IDs and timestamps per daemon; no drafts or transcripts). |
+
+- **Not a sandbox.** Authenticated clients can run enabled agents and tools (read/write files, execute commands) with the daemon user's privileges. Pair only trusted devices and revoke lost ones.
+- **Protect credential hashes as secrets.** The hashes in `paired-devices.json` also authenticate `mogud` to paired devices: anyone holding them can impersonate the daemon and steal device credentials. Treat the file like a private key. Tokens and credentials never appear in logs, errors, or `--help`.
+- **No cross-process session lock.** `daemon.lock` only prevents two daemons from sharing one state directory; never write to the same native session concurrently from another daemon or standalone CLI.
+- **Network endpoints.** `mogud` has no built-in TLS; use an HTTPS/WSS reverse proxy or SSH tunnel on untrusted networks. Over TCP ([Transport encryption](protocol.md#transport-encryption)): `GET /ws` requires subprotocols `mogu.noise.v1, mogu.rpc.v5` in exact order, `GET /pair` requires `mogu.noise.v1`, and both select `mogu.noise.v1`. Sending credentials in `Authorization`, subprotocols, or URL queries is rejected (HTTP 401). `/ws` accepts only paired devices authenticated inside the encrypted channel (never the local token); unknown devices get unauthenticated close code `4401`—never delete credentials on `4401`. `GET /healthz` is unauthenticated and returns `{"ok":true,"protocol":5,"auth":2}`.
+
+## Plan usage and accounts
+
+Plan quota tracking is built in and **off by default**. Enable it in TUI (`/setting quota` or `Ctrl+S` → **Quota**) or Web (**Settings → Plan quota**); the switch writes `planUsage` in `mogud.json` and applies immediately across all clients. Source toggles also apply daemon-wide, while **Show on Dashboard** and widget order remain local (`tui.json` or browser storage) without affecting polling.
+
+- **Polling and `--no-plan-usage`.** Opening settings or Dashboard does not start polling. When enabled, `mogud` polls roughly once per minute per `(instanceId, provider)` group (even with no clients connected) while its catalog is unknown/empty or at least one item is enabled. Direct `usage.plans` subscribers poll all groups even when tracking is off; polls are shared and scale back when subscribers disconnect. Start `mogud --no-plan-usage` to block both paths, skip quota credentials and caches, and make daemon quota settings read-only.
+- **Sources.** **Pi** reads official OAuth logins in its agent directory and queries `chatgpt.com` (Codex) and `api.anthropic.com` (Claude) over direct HTTPS (no proxies, no redirects, no token refresh; unofficial endpoints that may change), falling back to 24h caches (`cache/quota-v1/`, `cache/claude-quota-v1/`). **Native Codex** queries a short-lived read-only App Server (`account/rateLimits/read`) on its `CODEX_HOME` (no writer, login, or token refresh; Codex contacts OpenAI; no Mogu disk cache). Sources are identified by `(instanceId, provider, item)` (`windowMinutes` determines window length when known), and reports omit credentials, usernames, and account IDs.
+- **Account metadata (`accounts.list`).** Independent of `--no-plan-usage` and read only while subscribed. Pi reads explicit entries in `auth.json` offline (provider, `oauth`/`api_key`, stored username/email; never parses tokens). Native Codex calls `account/read` without refreshing tokens. Usernames and emails are visible to all authenticated clients; keys, tokens, account IDs, and paths are never sent.
+
+## systemd
+
+Linux users can run the optional user unit [`examples/systemd/mogud.service`](../examples/systemd/mogud.service) as the account owning the backends. It pins `--listen 127.0.0.1:8765` (overriding listeners in `mogud.json`) and does not serve Web files or sign in to backends. Stop any foreground daemon first; for a **new** installation from a built checkout:
+
+```sh
+mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user"
+install -m 0755 bin/mogu bin/mogud "$HOME/.local/bin/"
+install -m 0644 examples/systemd/mogud.service "$HOME/.config/systemd/user/"
+```
+
+Review the unit before starting: `%h` is your home directory (default `WorkingDirectory`). Because the systemd user manager does not source interactive shells, configure `PATH` (including Node if required), `PI_CODING_AGENT_DIR`, and `CODEX_HOME` in the unit—or set absolute `bin`/`root` paths in [`mogud.json`](#mogudjson)—and keep credentials out of the unit.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user start mogud.service
+systemctl --user status mogud.service
+"$HOME/.local/bin/mogu" --check
+```
+
+Run `systemctl --user enable mogud.service` to start on login, or `systemctl --user disable --now mogud.service` to stop and disable. Inspect logs locally with `journalctl --user -u mogud.service`, and redact paths, project data, pairing details, and secrets before sharing excerpts.
+
+## Backup and restore
+
+The index stores session identities, metadata, and receipts; Pi and Codex store conversation transcripts. **Back up both at the same point in time:**
+
+1. **Stop writes.** Pause input, let active tasks finish, note unresolved operation IDs, stop `mogud`, confirm backend writers exited, and keep standalone CLIs idle.
+2. **Back up offline.** Copy the **entire state directory** preserving permissions—keeping `sessions/index.sqlite` together with `index.sqlite-wal` and `index.sqlite-shm` if present (a clean stop folds WAL into `index.sqlite`; after a crash, recent writes may live only in WAL)—plus every native backend store (`PI_CODING_AGENT_DIR`, `CODEX_HOME`, or configured `root`). Protect backups like credentials.
+3. **Restore in a separate directory.** Keep the original intact, create a fresh `0700` directory, and restore the full offline backup there. When restoring a standalone pre-upgrade snapshot, copy it to `sessions/index.sqlite` (`0600`) without any foreign `-wal`, `-shm`, or `-journal` files; never restore a temporary `.backup-v*` file or a live database's main file alone.
+4. **Verify read-only first.** With a matching daemon binary and native histories, verify session IDs, transcripts, and receipts before resuming writes.
+
+- **WAL and schema-10 automatic rebuild.** `sessions/index.sqlite` runs in WAL mode so reads do not block writes while every confirmed write still syncs to disk; never delete `-wal`/`-shm` or copy the main file alone. On startup, a valid older-schema index (v1–v9) is automatically backed up (including committed WAL changes) to `sessions/backup-v<ver>-*.sqlite` and rebuilt empty as schema 10 (if backup fails, startup aborts without replacing the index). Discovery repopulates sessions only from native histories—old logical IDs, index-only names, archive flags, model/thinking selections, parent-child links, receipts, and dedup records remain only in the backup.
+- **Startup refusal and changing backends.** `mogud` refuses to start on a damaged, unversioned, non-Mogu, or future-schema index, or a missing index with leftover backups, temp snapshots, or journals. Never delete the index or downgrade in place; rehearse offline rollbacks with [`tests/multi-backend/rollback.sh`](../tests/multi-backend/rollback.sh). To disable a backend without rolling back, keep the binary and index, set `"enabled": false`, update or omit `defaultBackend`, and restart. Renaming an instance ID leaves verified single-member sessions readable under the old ID; pick the send route again before writing.
+
+## Upgrade, rollback, and uninstall
+
+1. **Pin a revision.** In a separate clean checkout, record current versions and keep old binaries and Web files before building:
+
+   ```sh
+   git switch --detach "${REV:?Set REV to a verified tag or commit}"
+   make build
+   bin/mogud --version
+   bin/mogu --version
+   ```
+
+2. **Upgrade.** Check release notes, [back up offline](#backup-and-restore), replace `mogud` and `mogu`, rebuild and deploy [Web](../web/README.md) from the same revision, run `mogud doctor`, start one daemon, then verify with `mogu --check` and inspect history and unresolved operations before resuming writes.
+3. **Roll back.** Stop the new daemon, archive current state separately, restore matching binaries and Web files together, and restore the pre-upgrade state and native snapshot offline in a separate directory (later work is not included in the snapshot).
+4. **Uninstall.** Revoke retiring device pairings, stop `mogud`, disable/remove `mogud.service` with `systemctl --user daemon-reload` if installed, and remove installed binaries and hosted Web files. Keep private backups; uninstalling Mogu does not require deleting Pi or Codex histories or discarding the index.
+
+## Recovery
+
+- **Blocked writes and uncertain delivery.** **Never resend an uncertain input, even with a new ID.** An ACK is not completion, and a disappearing pending notice does not make writing safe.
+  - Reopen the session by ID and query the original operation or creation ID on the same daemon (`Alt+R` in TUI; in Web, **Acknowledge uncertainty → Confirm end of waiting** only ends your wait and does not prove non-delivery, unlock writes, or resume the queue). Inspect native history before deciding to resend. Retrieve saved input without sending via `Alt+R` → “Retrieve input without sending” (when the TUI editor is empty) or Web **Retrieve input without sending** (in-memory images stay only while the tab remains open).
+  - **Paused queues and unconfirmed creation.** Inspect the first queued message before resuming, or withdraw and confirm cancellation to skip it ([Routed submissions](protocol.md#routed-submissions)). On `creation_unconfirmed`, the TUI restores the draft and checks the original creation ID once without retrying; `unknown`, a pre-acceptance disconnect, or `reconciliation_required` holds input separately in tab memory.
+  - **Cold reconciliation and daemon crashes.** After a writer exits, `mogud` keeps the session idle and rereads native history: Pi checks that the active branch's latest user message and terminal reply match the send window; Codex verifies the recorded turn ID and requires two identical complete paginated reads. Unreadable history (>512 MiB Pi file or >256 MiB single JSONL record during recovery), changed identity, unresolved handoff, or a create fence keeps writes blocked. **After a `mogud` crash, confirm old Pi and Codex processes have exited before sending again** (PIDs can be reused, and `mogud` cannot detect orphan writers).
+- **Oversized Pi sessions or partial history.** Pi session files may exceed 256 MiB; strict reads limit **each JSONL record** to 256 MiB, while list/activity scans may skip lines over 64 MiB. Pi stdout is capped at 272 MiB per line; `mogud` skips oversized or malformed lines and resumes at the next (`invalid Pi stdout frame` refers to live Pi stdout, not a damaged disk file or exited process—check operation status if an ACK was lost). On an oversized `get_entries` response, `mogud` keeps the existing view and live events (history may be incomplete) and stops requesting full refreshes for that Pi process until restart. Forking and unlocking writes still require complete evidence; if a single disk record exceeds 256 MiB, keep the original file (**never truncate JSONL**) and start a new session with a manual summary.
+
+## Troubleshooting
+
+Run host checks on the `mogud` machine; remote clients have separate settings and credentials.
+
+| Symptom | Next step |
+| --- | --- |
+| `mogud init` refuses to write | Check effective [state directory](#state-directory-and-security) ownership and mode; edit existing `mogud.json` directly rather than replacing the directory. |
+| TUI opened a different daemon than `--check` | Check [`--url` and `MOGU_URL`](#mogu-options); without either, only the TUI remembers the last daemon. Switch via the [sidebar](guide.md#sidebar) daemon selector. |
+| History missing after index rebuild | Verify daemon, project, and [backend storage access](#choosing-backends). Discovery cannot restore index-only metadata or receipts; see [Backup and restore](#backup-and-restore) and never auto-resend uncertain input. |
+| `mogu --check` cannot connect | Confirm `mogud` is running and compare `--url`/`MOGU_URL` with the target; local discovery requires the same user and state directory. |
+| Connected, but model list is empty | Run [`mogud doctor`](#mogud-doctor), check service `PATH` and native roots, verify login/model access in each enabled CLI, then reopen `/model`. |
+| Only Codex installed, but Pi is default | Preview with [`mogud init --backend codex --dry-run`](#mogud-init), merge into `mogud.json`, and restart (auto-discovery does not change the default). |
+| History missing | Check daemon-host project path, [backend roots](#choosing-backends), archive filter, and [Pi history limits](#recovery). Never delete the index to rescan. |
+| Browser or pairing fails | Verify separate WebUI and WebSocket ports, HTTPS/WSS rules, and [pairing](#pairing-and-remote-access) window; open a new window if the PIN expired. |
+| Config changes do not apply | Check [reload vs restart scope](#mogudjson) (restart for listeners, backends, or `pluginHttpProxy`); for [plugins](plugins.md#install-and-enable), verify ID, path, permissions, and enabled list. |
+| Telegram notifications do not arrive | Follow [notification troubleshooting](notifications.md#troubleshooting) in the daemon log; `mogud` connects directly unless `pluginHttpProxy` is configured. |
+| Uncertain delivery or writes blocked | [Check the original receipt](#recovery) before taking action; never resend automatically. |
+| Index error on startup | Stop all writers and preserve the index and backups; never delete the index. Follow [Backup and restore](#backup-and-restore). |
+
+## Compatibility
+
+| Component | Tested scope and requirements |
+| --- | --- |
+| Host | Linux (macOS and Windows are not verified). |
+| Build | Go 1.26+ and `make`; [Web builds and tests](../CONTRIBUTING.md#web-client) also require Node.js (`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`) and npm. |
+| Backends (Pi / Codex) | [Backend integration checks](../CONTRIBUTING.md#backend-integration-checks) simulate native processes; offline checks verify CLI initialization (`get_state` / App Server init) without exercising login or inference. No fixed CLI version range is guaranteed. |
+| Browsers | CI tests Chrome and the local suite uses Chromium ([Web tests and E2E](testing.md#web-tests-and-e2e)); other browsers are not guaranteed. |
+| Clients | Match **protocol `5`** ([Protocol compatibility](protocol.md#compatibility)); rebuild and deploy static Web files from the same revision when upgrading. |
+| Plugins | Trial [Lua API](plugins.md); test plugins against the target version before upgrading. |
+
+## Known limitations
+
+- Simulated and offline backend checks ([Compatibility](#compatibility)) do not guarantee live model service availability.
+- Status-bar plugin slots are not implemented yet; the Lua plugin API is a trial and may change.
+- `mogud` has no built-in TLS, and its Noise transport has not been independently audited; serving WebUI over `http://` relies on a [trusted private network](#private-network) (otherwise use an SSH tunnel or HTTPS/WSS reverse proxy).
+- Pi plan quota relies on unofficial endpoints and may break at any time.
