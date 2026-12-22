@@ -701,7 +701,7 @@ test('the composer lines up with the messages; the run state stays above it', as
   const { context, page, errors } = await site.open()
   const shots = []
   const transcript = page.getByTestId('transcript')
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   await sendSettled(page, 'hi')
   await send(page, '/mogu-big')
   await page.getByText('bash fixture done').waitFor({ timeout: 15000 })

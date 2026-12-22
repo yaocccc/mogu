@@ -104,7 +104,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	switch {
 	case m.askHit(mx, y):
 		return pointerHand
-	case l.sideToggle.contains(mx, y), l.sessionActions.contains(mx, y),
+	case l.draftProject.contains(mx, y), l.sideToggle.contains(mx, y), l.sessionActions.contains(mx, y),
 		l.contextStat.contains(mx, y), l.gitStat.contains(mx, y), l.summaryStat.contains(mx, y):
 		return pointerHand
 	case l.model.contains(mx, y) && (!m.current().meta().ReadOnly || m.canSelectUnbound(m.current())):
@@ -157,5 +157,5 @@ func (m *Model) sidebarPointer(x, y int) string {
 	}
 	open := y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows
 	history := y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows
-	return targetPointer((open || history) && y < m.height-1 || (layout.NewRow >= 0 && y == layout.NewRow))
+	return targetPointer((open || history) && y < m.height-1 || layout.NewHit(y) || layout.HomeHit(y) || y >= 0 && y == layout.HistoryHeader)
 }

@@ -400,7 +400,7 @@ func TestPluginsRunViewSessionBinding(t *testing.T) {
 			d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) {
 				return proto.PluginRunResult{Open: samplePluginView(), Editor: "draft", Notify: "done"}, nil
 			})
-			m.cur.editor.SetValue("/show arg")
+			typeText(t, m, "/show arg")
 			press(t, m, key(tea.KeyEnter))
 			var params proto.PluginRunParams
 			f := viewRequest(t, d, proto.MethodPluginsRun, &params)

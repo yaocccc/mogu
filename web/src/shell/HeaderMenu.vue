@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { findCommand, runCommand } from '@/ext'
 import { savedLive } from '@/features/sidebar/history'
-import { activeTab, closeSession, isDraft, newDraft, resubscribe, sessionAction, sessions, tabMeta } from '@/stores/sessions'
+import { activeTab, closeSession, isDraft, startDraft, resubscribe, sessionAction, sessions, tabMeta } from '@/stores/sessions'
 import { liveByLogicalId } from '@/stores/daemon'
 import { copy } from '@/stores/ui'
 import { inWorkspace } from '@/stores/daemons'
@@ -21,7 +21,7 @@ import { ActionMenu, type MenuEntry } from '@/ui'
 const entries = computed<MenuEntry[]>(() => {
   const tab = activeTab.value
   const out: MenuEntry[] = []
-  if (narrow.value) out.push({ id: 'new', label: t('New session', '新会话'), icon: 'plus', run: () => inWorkspace(() => newDraft()) })
+  if (narrow.value) out.push({ id: 'new', label: t('New session', '新会话'), icon: 'plus', run: () => inWorkspace(startDraft) })
   out.push({ id: 'daemon', label: t('Switch daemon…', '切换服务…'), icon: 'plug', run: openDaemonPanel })
   if (narrow.value && tab?.phase === 'sync-failed' && connection.state === 'open') {
     out.push({ id: 'retry', label: t('Retry sync', '重新同步'), icon: 'history', run: () => resubscribe(tab) })

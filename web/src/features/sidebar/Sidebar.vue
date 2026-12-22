@@ -6,7 +6,7 @@ import { connection } from '@/stores/connection'
 import { activeHosts, closeParked, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
 import { daemon, liveSession, pluginFooterOf } from '@/stores/daemon'
-import { activate, activeTab, activeTabs, closeSession, getTab, isBusy, isDraft, newDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
+import { activate, activeTab, activeTabs, closeSession, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName, workspace } from '@/stores/workspace'
 import { closeDrawer } from '@/stores/ui'
@@ -264,19 +264,26 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
           class="flex size-9 items-center justify-center rounded-control hover:bg-hover max-md:size-10"
           data-testid="open-resume" @click="openResume"
         />
-        <button
-          class="flex size-9 items-center justify-center rounded-control hover:bg-hover max-md:size-10"
-          :title="t('New session', '新会话')"
-          :aria-current="draftViewed ? 'page' : undefined"
-          :data-active="draftViewed"
-          data-testid="new-session"
-          @click="pick(() => inWorkspace(() => newDraft()))"
-        >
-          <Icon name="plus" :size="20" :stroke="2" aria-hidden="true" />
-          <span class="sr-only" data-testid="new-session-label">{{ t('New session', '新会话') }}</span>
-        </button>
       </div>
     </ProjectPicker>
+    <nav class="shrink-0 px-1 pb-2 max-md:px-2">
+      <button
+        v-for="row in [
+          { id: 'new-session', icon: 'plus' as const, title: t('New session', '新会话'), selected: draftViewed, run: startDraft },
+          { id: 'open-home', icon: 'home' as const, title: t('Home', '首页'), selected: onHome, run: showHome },
+        ]" :key="row.id"
+        class="flex min-h-9 w-full items-center gap-2 rounded-control px-3 text-sm hover:bg-hover max-md:min-h-11"
+        :class="row.selected && 'bg-hover'" :aria-current="row.selected ? 'page' : undefined"
+        :data-active="row.selected" :data-testid="row.id" @click="pick(() => inWorkspace(row.run))"
+      >
+        <Icon :name="row.icon" :size="20" aria-hidden="true" />
+        <span :data-testid="row.id + '-label'">{{ row.title }}</span>
+        <span v-if="row.id === 'new-session' && hasWorkspaceDraft" data-testid="draft-dot"
+          class="size-1.5 shrink-0 rounded-full bg-accent" :title="t('Unsent draft', '有未发送的草稿')">
+          <span class="sr-only">{{ t('Unsent draft', '有未发送的草稿') }}</span>
+        </span>
+      </button>
+    </nav>
 
     <div class="flex min-h-0 flex-1 flex-col overflow-y-auto px-1 max-md:px-2" data-testid="sidebar-list" data-scroll-indicator="long">
       <template v-for="{ id: section } in sections" :key="section">

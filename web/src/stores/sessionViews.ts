@@ -21,6 +21,7 @@ export interface SavedViews {
   creations?: {cwd: string; id: string; released?: boolean; data: SavedDraft}[]
   logicalTabs?: { logicalId: string; cwd: string; file?: string }[]
   viewed?: string
+  draftViewed?: boolean
   v: 2
   daemon: { pid: number; startedAt: number } | null
   active: { file: string; session: string; cwd: string } | null
@@ -94,6 +95,7 @@ function readViews(o: unknown, allOwners: boolean): SavedViews | null {
       return data ? [{ cwd: c.cwd, id: c.id, released: c.released === true && !data.receipt, data }] : []
     }) : [],
     viewed: str(o.viewed),
+    draftViewed: o.draftViewed === true || undefined,
     drafts: draftsOf(o.drafts, allOwners),
     fresh: draftsOf(o.fresh, allOwners),
   }

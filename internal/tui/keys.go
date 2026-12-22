@@ -113,12 +113,12 @@ func (m *Model) helpText() string {
 		"@ references files in the current session directory on the daemon host.\n"+
 		"Mouse: click the sidebar (project header opens the project list, history, new, session cards, hover for actions), tool cards, overlay options and the footer model; hover history for details; the wheel scrolls; drag over text (conversation, details, input) to copy it, ^C copies it again.\n"+
 		"Project list: ↑↓ select · ⏎ switch · → or click ⋯ for Pin/Rename/Delete · the last row adds a project.\n"+
-		"Dashboard (empty-session home): hover the heatmap for a day's turns; /setting → Dashboard toggles and orders widgets (⏎/space toggle · [ ] move) and edits the greeting.",
+		"Home (/home): hover the heatmap for a day's turns; /setting → Dashboard toggles and orders widgets (⏎/space toggle · [ ] move) and edits the greeting.",
 		"\n用 /<命令>（如 /todo）调用 daemon 插件，草稿中也可用；重名时用 /<插件ID>.<命令>（如 /todo.todo）。其余 /命令（扩展、提示词模板、技能）原样发送给后端。\n"+
 			"@ 引用 daemon 主机上当前会话目录中的文件。\n"+
 			"鼠标：点击侧栏（项目头打开项目列表、历史、新建、会话卡片、悬停显示操作按钮）、工具卡片、浮层选项、页脚模型；悬停历史看详情；滚轮滚动；在文字上拖动（对话、详情、输入框）即复制，^C 再次复制。\n"+
 			"项目列表：↑↓ 选择 · ⏎ 切换 · → 或点击 ⋯ 打开 置顶/重命名/删除 · 最后一行添加项目。\n"+
-			"Dashboard（空会话首页）：悬停热力图查看当天轮数；/setting → Dashboard 开关、排序组件（⏎/space 开关 · [ ] 移动）并编辑欢迎语。"))
+			"首页（/home）：悬停热力图查看当天轮数；/setting → Dashboard 开关、排序组件（⏎/space 开关 · [ ] 移动）并编辑欢迎语。"))
 	return b.String()
 }
 
@@ -245,8 +245,10 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if cmd, ok := m.toolCardKey(t, ch); ok {
 		return cmd
 	}
-	if cmd, ok := m.completionKey(t, ch); ok {
-		return cmd
+	if !m.showDashboard(t) {
+		if cmd, ok := m.completionKey(t, ch); ok {
+			return cmd
+		}
 	}
 	if s := m.summary; s != nil && m.lay.summary.active {
 		d := s.popup.panel
@@ -271,7 +273,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return m.requestClose(t)
 	case match("app.clear"):
-		if t.editor.Value() != "" || t.pasting > 0 {
+		if !m.showDashboard(t) && (t.editor.Value() != "" || t.pasting > 0) {
 			t.setDraft("")
 			t.clearImages()
 			return nil
@@ -293,6 +295,8 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.openForkPicker()
 	case match("app.clipboard.pasteImage"):
 		return m.pasteClipboard(t)
+	case m.showDashboard(t) && (match("tui.input.submit") || match("app.message.followUp")):
+		return nil
 	case match("tui.input.submit"):
 		return m.send(false)
 	case match("app.message.followUp"):
@@ -342,11 +346,19 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		t.noteScroll()
 		t.dashOffset = m.dash.doc.LineCount() // clamped when drawn
 		return nil
-	case step != 0 && m.atEditorEdge(t, step < 0) && t.recallStep(step):
+	case !m.showDashboard(t) && step != 0 && m.atEditorEdge(t, step < 0) && t.recallStep(step):
 		return nil
 	}
 	if match("app.editor.external") {
+		t.home = false
 		return m.editExternal(t)
+	}
+	if m.showDashboard(t) {
+		if k.Text == "" {
+			return nil
+		}
+		cmd := m.startInput(k.Text)
+		return tea.Batch(cmd, m.editKey(m.cur, k, ch))
 	}
 	return m.editKey(t, k, ch)
 }
@@ -426,9 +438,13 @@ func (m *Model) paste(content string) tea.Cmd {
 	if m.sideFocus || m.inspectorFullscreen() {
 		return nil
 	}
+	if content == "" {
+		return nil
+	}
+	start := m.startInput(content)
 	t := m.current()
 	cmd := t.editor.Update("", tea.PasteMsg{Content: content})
-	return tea.Batch(cmd, m.updateCompletion(t))
+	return tea.Batch(start, cmd, m.updateCompletion(t))
 }
 
 func (m *Model) scroll(delta int) {

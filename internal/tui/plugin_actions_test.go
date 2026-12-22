@@ -97,8 +97,12 @@ func TestPluginButtons(t *testing.T) {
 		click("d1")
 		require.That(t, m.cur.editor.Value() == "preserve me" && m.cur.session == "")
 		m.cur.editor.SetValue("")
+		require.That(t, m.showDashboard(m.cur))
+		m.sideFocus = true
 		click("s1")
 		require.That(t, m.cur.editor.Value() == "draft from plugin" && m.cur.session == "")
+		require.That(t, !m.showDashboard(m.cur) && !m.sideFocus && m.View().Cursor != nil)
+		mustContain(t, m, "draft from plugin")
 		_, l := sideLayout(m)
 		m.sidebarWheel(l.PluginStart, 10)
 		click("s8")

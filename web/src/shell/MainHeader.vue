@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { activeTab, resubscribe, tabMeta, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
-import { projectName } from '@/stores/workspace'
+import { chatCwd, projectName } from '@/stores/workspace'
 import { daemon } from '@/stores/daemon'
 import { chatId, currentProfile, daemons, profileById, profileLabel } from '@/stores/daemons'
 import { toggleSidebar, ui } from '@/stores/ui'
@@ -19,10 +19,10 @@ import HeaderMenu from './HeaderMenu.vue'
  * status and sync controls are desktop-only.
  */
 const tab = activeTab
-const title = computed(() => tab.value ? tabTitle(tab.value) : t('New session', '新会话'))
+const title = computed(() => tab.value ? tabTitle(tab.value) : t('Home', '首页'))
 const showSession = computed(() => !narrow.value || !ui.drawerOpen)
 const meta = computed(() => tabMeta(tab.value))
-const cwd = computed(() => tab.value?.cwd || meta.value?.cwd || '')
+const cwd = computed(() => tab.value?.cwd || meta.value?.cwd || (tab.value ? '' : chatCwd()))
 const project = computed(() => projectName(cwd.value))
 const where = computed(() => displayPath(cwd.value, daemon.info?.home))
 const opening = computed(() => tab.value?.phase === 'opening')

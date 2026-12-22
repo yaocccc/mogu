@@ -244,7 +244,7 @@ test('top bar: sidebar toggle, working directory, session menu, connection statu
   const centers = await page.evaluate(() => [
     '[data-testid="project-button"] svg, [data-testid="project-setup"] svg',
     '[data-testid="project-header-path"]',
-    '[data-testid="open-resume"] svg', '[data-testid="new-session"] svg',
+    '[data-testid="open-resume"] svg',
     '[data-testid="hide-sidebar"] svg',
   ].map(selector => {
     const el = document.querySelector(selector)

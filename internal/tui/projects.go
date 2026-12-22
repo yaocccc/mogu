@@ -14,7 +14,7 @@ import (
 )
 
 // The project list opens as a dropdown anchored under
-// the sidebar's project header (centred only when no sidebar is shown), with
+// the sidebar's project header or centred over the draft, with
 // pinning and a "⋯" menu (置顶/重命名/删除). The Add Project form is centred
 // in the main area. The list is the daemon user's (projects.*, kept by the
 // daemon); the selection is ours. Coordinates here are screen cells.
@@ -38,6 +38,7 @@ const projectCloseLabel = "Close"
 
 // Project and daemon menus have a final Add row and nested card actions.
 type cardSelection struct {
+	fromDraft  bool
 	selected   int
 	more       int // card whose ⋯ menu is open, -1 for none
 	moreAction int
@@ -273,29 +274,47 @@ func (m *Model) setProject(cwd string) tea.Cmd {
 	if cwd == "" || cwd == m.opts.Cwd {
 		return nil
 	}
-	m.setDraftCwd(cwd)
+	focus := m.setDraftCwd(cwd)
 	m.side.historyOffset = 0
 	m.recent, m.recentPages = nil, recentPager{}
-	return tea.Batch(m.refreshLater(), m.requestGit(), m.requestPreview(cwd))
+	return tea.Batch(focus, m.refreshLater(), m.requestGit(), m.requestPreview(cwd))
 }
 
-func (m *Model) setDraftCwd(cwd string) {
+func (m *Model) setDraftCwd(cwd string) tea.Cmd {
 	m.opts.Cwd = cwd
-	for _, t := range m.tabs {
-		if t.draftOnly() {
-			if t.cwd != cwd && t.comp.kind == '@' {
-				t.comp = completion{}
-			}
-			t.cwd = cwd
-		}
+	t := m.cur
+	if !t.draftOnly() || t.cwd == cwd {
+		return nil
 	}
+	t.comp = completion{}
+	// An unresolved startup directory can still be filled in. Never retarget
+	// existing input to another project, including when hidden behind Home.
+	if t.cwd == "" || (t.empty() && m.findDraft(cwd) == nil) {
+		t.cwd = cwd
+		return nil
+	}
+	home := m.showDashboard(t)
+	if t.editor.Value() != "" || t.pasting > 0 || len(t.images) > 0 {
+		t.explicit = true
+	}
+	if home {
+		return m.goHome()
+	}
+	if t.explicit {
+		return m.newDraft()
+	}
+	return m.activate(m.projectDraft())
 }
 
 // ---- dropdown ----
 
 func (m *Model) openProjectPicker() tea.Cmd {
+	return m.openProjectPickerAt(false)
+}
+
+func (m *Model) openProjectPickerAt(fromDraft bool) tea.Cmd {
 	if m.workspace != nil {
-		return m.inWorkspace(true, m.openProjectPicker)
+		return m.inWorkspace(true, func() tea.Cmd { return m.openProjectPickerAt(fromDraft) })
 	}
 	if !m.projectsKnown {
 		return m.warn(m.tr("Project list unavailable · using the current directory ", "项目列表暂不可用 · 使用当前目录 ") + m.displayPath(m.opts.Cwd))
@@ -303,14 +322,19 @@ func (m *Model) openProjectPicker() tea.Cmd {
 	m.modals = nil
 	m.sideFocus = false
 	sel := max(m.projectIndex(), 0)
-	m.picker = &cardSelection{selected: sel, more: -1}
+	m.picker = &cardSelection{selected: sel, more: -1, fromDraft: fromDraft}
 	return m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil)
 }
 
-// The picker and rename form use the sidebar when shown, otherwise the main pane.
+func (m *Model) draftPicker() bool {
+	return m.picker != nil && m.picker.fromDraft
+}
+
 func (m *Model) projectDialogWidth() (x, width int) {
 	px, pw := m.lay.paneX, max(1, m.width-m.lay.sideW)
-	if m.lay.sideW > 0 {
+	if m.draftPicker() && m.lay.mainW > 0 {
+		px, pw = m.lay.mainX, m.lay.mainW
+	} else if m.lay.sideW > 0 {
 		px, pw = m.sideX(), m.lay.sideW
 	}
 	width = min(32, max(1, pw-2))
@@ -323,7 +347,10 @@ func (m *Model) projectRow() int {
 }
 
 func (m *Model) projectDialogY(height int) int {
-	if m.lay.sideW <= 0 {
+	if m.draftPicker() && m.lay.bodyHeight >= height {
+		return m.lay.bodyTop + (m.lay.bodyHeight-height)/2
+	}
+	if m.draftPicker() || m.lay.sideW <= 0 {
 		return max(0, (m.height-height)/2)
 	}
 	return max(0, min(m.projectRow()+1, m.height-1-height))
@@ -333,7 +360,7 @@ func (m *Model) pickerBox() projBox {
 	d := m.picker
 	x, width := m.projectDialogWidth()
 	available := m.height
-	if m.lay.sideW > 0 {
+	if !m.draftPicker() && m.lay.sideW > 0 {
 		available = max(4, m.height-m.projectRow()-2) // fit below the selector
 	}
 	count := min(len(m.projects), 8, max(0, (available-4)/2))

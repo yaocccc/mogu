@@ -16,7 +16,7 @@ import { dirCandidates, dirName, typedPath } from './history'
  * daemon host, completed with fs.dirs; "~" is expanded by the daemon.
  */
 const props = defineProps<{ setup?: boolean; rename?: ProjectRef | null; target?: SessionTarget }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; added: [] }>()
 
 const home = computed(() => daemon.info?.home ?? '')
 const startDir = workspace.cwd || daemon.info?.defaultCwd || ''
@@ -101,7 +101,7 @@ async function save() {
         error.value = t('Root directory required.', '需要根目录。')
         return
       }
-      await addProject(n, cwd)
+      if (await addProject(n, cwd)) emit('added')
     }
     emit('close')
   } catch (e) {

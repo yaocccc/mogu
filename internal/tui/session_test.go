@@ -381,13 +381,13 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Status, meta.Busy, meta.Title = proto.StatusIdle, false, "Alpha" })
 	patchMeta(t, m, "b", func(meta *proto.SessionMeta) { meta.Status, meta.Title = proto.StatusWaiting, "Beta" })
 	m.recent = []proto.SessionSummary{{LogicalID: "saved", File: "/sessions/old.jsonl", Name: "Old talk", Modified: time.Now().Add(-3 * time.Hour).UnixMilli()}}
-	// Sidebar order: project header, RECENTS, + New session, cards.
+	// Sidebar order: project header, New session, Home, cards, RECENTS.
 	mustProjectHeading(t, m, "project")
-	mustContain(t, m, "Old talk", "+ New session", "  Alpha", "? Beta")
+	mustContain(t, m, "Old talk", "+ New session", "Home", "  Alpha", "? Beta")
 	press(t, m, key(tea.KeyTab))
 	require.That(t, m.sideFocus, "tab did not focus sidebar")
-	// The newest card is first, immediately below New session.
-	press(t, m, key(tea.KeyUp), key(tea.KeyUp))
+	// From the first card, traverse the second and enter RECENTS.
+	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
 	press(t, m, key(tea.KeyEnter))
 	var p proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &p)

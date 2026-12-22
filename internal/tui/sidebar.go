@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -12,8 +13,8 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/threads"
 )
 
-// The sidebar shows the project header, threaded RECENTS for the current
-// project, + New session, the open-session cards and the
+// The sidebar shows the project header, New session and Home,
+// open-session cards, threaded RECENTS for the current project and the
 // workspace's plugin panel. Active includes open tabs, watched hosts and
 // newly reported questions. Glue here maps state onto
 // render.SidebarContext and resolves pointer/keyboard targets with the same
@@ -147,19 +148,40 @@ func liveTitle(s proto.SessionInfo) string {
 	return sessionTitle(s.Name, s.Title, s.NativeID, s.LogicalID, s.Session)
 }
 
-// The sidebar keyboard order is project, RECENTS, New session, Active.
+// The sidebar keyboard order is project, New session, Home, Open, Recents.
 type sideChoices struct {
+	draft  *tab // exact tab reached via New in the selected workspace
 	recent []sideEntry
 	open   []*tab
 	remote map[*tab]*daemonScope
 }
 
+func sidebarUnsent(t *tab) bool {
+	return t.editor.Value() != "" || len(t.images) > 0 || t.pasting > 0 || t.sending ||
+		len(t.unsent) > 0 || len(t.uncertain) > 0
+}
+
 func (m *Model) sideChoices() sideChoices {
-	s := sideChoices{recent: m.sideEntries(), open: m.listedTabs()}
+	ws := m.sidebarScope()
+	s := sideChoices{recent: m.sideEntries(), draft: firstMatch(ws.tabs, func(t *tab) bool { return t.draftOnly() && t.cwd == ws.cwd })}
+	// Only New's own draft is reachable through that shortcut. Keep
+	// other projects' unsent or configured drafts individually accessible.
+	for _, t := range m.tabs {
+		if t.activeHidden || t == s.draft {
+			continue
+		}
+		if t.draftOnly() && !sidebarUnsent(t) && len(t.operations) == 0 && t.draftRoute == "" && t.draftThinking == "" {
+			continue
+		}
+		s.open = append(s.open, t)
+	}
 	if len(m.parked) > 0 {
 		s.remote = make(map[*tab]*daemonScope)
 		for _, host := range m.parked {
 			for t := range host.cards {
+				if t == s.draft {
+					continue
+				}
 				s.open = append(s.open, t)
 				s.remote[t] = host
 			}
@@ -170,9 +192,17 @@ func (m *Model) sideChoices() sideChoices {
 	return s
 }
 
-func (s sideChoices) newRow() int      { return len(s.recent) + 1 }
+const (
+	sideProject = iota
+	sideNew
+	sideHome
+	sideOpen
+)
+
+func (s sideChoices) openStart() int   { return sideOpen }
+func (s sideChoices) recentStart() int { return sideOpen + len(s.open) }
 func (s sideChoices) activeCount() int { return len(s.open) }
-func (s sideChoices) last() int        { return s.newRow() + s.activeCount() }
+func (s sideChoices) last() int        { return s.recentStart() + len(s.recent) - 1 }
 
 // All navigation uses the same sorted cards as rendering and hit testing.
 func (s sideChoices) activeAt(i int) (*tab, *proto.SessionInfo) {
@@ -205,27 +235,32 @@ func (m *Model) updateSideChoices(update func()) {
 	update()
 	after := m.sideChoices()
 	switch {
-	case at == 0:
-		m.choice = 0
-	case at == before.newRow():
-		m.choice = after.newRow()
-	case at > before.newRow():
-		t := before.open[at-before.newRow()-1]
-		m.choice = after.newRow() + 1 + slices.Index(after.open, t)
-	default:
-		key := before.recent[at-1].key()
-		i := slices.IndexFunc(after.recent, func(e sideEntry) bool { return e.key() == key })
-		if i < 0 {
-			i = len(after.recent)
+	case at < sideOpen:
+		m.choice = at
+	case at < before.recentStart():
+		t := before.open[at-before.openStart()]
+		m.choice = sideNew
+		if i := slices.Index(after.open, t); i >= 0 {
+			m.choice = after.openStart() + i
 		}
-		m.choice = i + 1
+	default:
+		key := before.recent[at-before.recentStart()].key()
+		m.choice = sideNew
+		if i := slices.IndexFunc(after.recent, func(e sideEntry) bool { return e.key() == key }); i >= 0 {
+			m.choice = after.recentStart() + i
+		}
 	}
 }
 
 func (m *Model) activeChoice() int {
 	s := m.sideChoices()
-	// An unlisted draft has index -1 and lands on New session.
-	return s.newRow() + 1 + slices.Index(s.open, m.cur)
+	if m.showDashboard(m.cur) {
+		return sideHome
+	}
+	if i := slices.Index(s.open, m.cur); i >= 0 {
+		return s.openStart() + i
+	}
+	return sideNew
 }
 
 func (m *Model) selectEntry(e sideEntry) tea.Cmd {
@@ -270,15 +305,10 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 	s := m.sideChoices()
 	if delta != 0 {
 		target := min(max(0, m.choice+delta), s.last())
-		if delta > 0 && m.choice < len(s.recent) && len(s.recent)-target <= 3 {
-			if cmd := m.moreRecent(); cmd != nil {
-				// A page-down across the boundary stays on the last known
-				// session instead of jumping into the open cards.
-				m.choice = min(target, len(s.recent))
-				return cmd
-			}
-		}
 		m.choice = target
+		if delta > 0 && target >= s.recentStart() && s.last()-target <= 3 {
+			return m.moreRecent()
+		}
 		return nil
 	}
 	if confirm {
@@ -287,18 +317,20 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 	}
 	edit := render.Variant(rename, m.askRename, m.askDelete)
 	switch i := m.choice; {
-	case i == 0 && confirm:
+	case i == sideProject && confirm:
 		return m.openProjectPicker()
-	case i == s.newRow() && confirm:
+	case i == sideNew && confirm:
 		return m.newDraft()
-	case i > 0 && i < s.newRow():
-		e := s.recent[i-1]
+	case i == sideHome && confirm:
+		return m.goHome()
+	case i >= s.recentStart() && i <= s.last():
+		e := s.recent[i-s.recentStart()]
 		if confirm {
 			return m.selectEntry(e)
 		}
 		return m.editRecent(e, edit)
-	case i > s.newRow() && i <= s.last():
-		index := i - s.newRow() - 1
+	case i >= s.openStart() && i < s.recentStart():
+		index := i - s.openStart()
 		if confirm {
 			return m.selectActive(s, index)
 		}
@@ -348,12 +380,32 @@ func (m *Model) inSideContent(x int) bool {
 }
 
 // sidebarContext builds the render context for a sidebar of height h.
+func recentAge(now time.Time, modified int64) string {
+	if modified <= 0 {
+		return ""
+	}
+	minutes := max(0, int(now.Sub(time.UnixMilli(modified)).Minutes()))
+	switch {
+	case minutes >= 1440:
+		return strconv.Itoa(minutes/1440) + "d"
+	case minutes >= 60:
+		return strconv.Itoa(minutes/60) + "h"
+	default:
+		return strconv.Itoa(minutes) + "m"
+	}
+}
+
 func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	s := m.sideChoices()
 	ws := m.sidebarScope()
 	ctx := render.SidebarContext{
 		OnLeft: m.sideLeft() || m.lay.fullSide, Home: ws.info.Home,
-		OpenCount: s.activeCount(), OpenOffset: m.side.openOffset,
+		ResumeKey:    m.navKey("app.session.resume"),
+		NewKey:       m.navKey("app.session.new"),
+		HomeSelected: m.showDashboard(m.cur),
+		NewSelected:  s.draft != nil && m.cur == s.draft && !m.showDashboard(m.cur),
+		Draft:        s.draft != nil && sidebarUnsent(s.draft),
+		OpenCount:    s.activeCount(), OpenOffset: m.side.openOffset,
 		HistoryOffset: m.side.historyOffset, Frame: m.frame,
 		Connected: m.workspaceOnline(), DaemonName: m.daemonName(),
 	}
@@ -381,6 +433,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	} else {
 		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(ws.cwd), ws.cwd, len(ws.dirs)
 	}
+	now := time.Now().Add(ws.skew)
 	entries := s.recent
 	if len(entries) > 0 {
 		ctx.History = make([]string, len(entries))
@@ -389,11 +442,12 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	}
 	for i, e := range entries {
 		ctx.History[i] = e.name
-		if e.depth != 0 || e.status != "" {
+		age := recentAge(now, e.sum.Modified)
+		if e.depth != 0 || e.status != "" || age != "" {
 			if ctx.HistoryMeta == nil {
 				ctx.HistoryMeta = make([]render.SidebarHistoryMeta, len(entries))
 			}
-			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Status: e.status}
+			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Age: age, Status: e.status}
 		}
 	}
 	_, inner := m.sideContent()
@@ -401,19 +455,21 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	layout := render.SidebarGeometry(h, ctx)
 	// Keep the keyboard selection visible and highlighted.
 	if m.sideFocus {
-		switch i := m.choice - 1; {
-		case m.choice == 0:
+		switch i := m.choice - s.recentStart(); {
+		case m.choice == sideProject:
 			ctx.FocusRow = layout.ProjectRow + 1
-		case i == len(entries):
+		case m.choice == sideHome:
+			ctx.FocusRow = max(0, layout.HomeRow+1)
+		case m.choice == sideNew:
 			ctx.FocusRow = max(0, layout.NewRow+1)
 		case i >= 0 && i < len(entries):
 			if layout.HistoryCount > 0 {
 				ctx.HistoryOffset = min(i, max(layout.HistoryOffset, i-layout.HistoryCount+1))
 				m.side.historyOffset = ctx.HistoryOffset
 			}
-			ctx.HistoryHovered = m.choice
+			ctx.HistoryHovered = i + 1
 		default:
-			open := m.choice - s.newRow() - 1
+			open := m.choice - s.openStart()
 			if open >= 0 && open < ctx.OpenCount && layout.OpenCount > 0 {
 				ctx.OpenOffset = min(open, max(layout.OpenOffset, open-layout.OpenCount+1))
 				m.side.openOffset = ctx.OpenOffset
@@ -426,8 +482,14 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	}
 	x, y := m.side.pointerX, m.side.pointerY
 	if m.inSideContent(x) && y < h {
-		if y == layout.NewRow {
-			ctx.NewHover = render.SidebarNewChat // Mogu has no "more" menu
+		ctx.HomeHover = layout.HomeHit(y)
+		ctx.ResumeHover = y == layout.HistoryHeader && y >= 0
+		if layout.NewHit(y) {
+			ctx.NewHover = render.SidebarNewChat
+			start, width := m.sideContent()
+			if y == layout.NewRow && x-start >= render.SidebarMoreStart(width) {
+				ctx.NewHover = render.SidebarNewMore
+			}
 		}
 		if row := y - layout.HistoryStart; len(entries) > 0 && row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
 			ctx.HistoryHovered = layout.HistoryOffset + row/render.SidebarHistoryRows + 1
@@ -482,7 +544,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 	hovered := m.cardHoverIndex(layout)
 	focused := -1
 	if m.sideFocus {
-		focused = m.choice - s.newRow() - 1
+		focused = m.choice - s.openStart()
 	}
 	now := time.Now()
 	rows := make([]render.SessionRow, s.activeCount())
@@ -532,7 +594,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 		}
 		rows[i] = render.SessionRow{
 			Name: title, Host: host, Project: project, Backend: label, Status: status,
-			Selected: t != nil && t == m.cur, Hovered: i == hovered || i == focused,
+			Selected: t != nil && t == m.cur && !m.showDashboard(t), Hovered: i == hovered || i == focused,
 		}
 		if (status == "working" || status == "input") && !started.IsZero() {
 			rows[i].Elapsed = max(0, now.Add(skew).Sub(started)).Truncate(time.Second).String()
@@ -647,7 +709,14 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 	switch {
 	case y == layout.ProjectRow || (y == layout.ProjectRow+1 && ctx.ProjectCwd != ""):
 		return m.openProjectPicker()
-	case y == layout.NewRow:
+	case y >= 0 && y == layout.HistoryHeader:
+		return m.openResume(false)
+	case layout.HomeHit(y):
+		return m.goHome()
+	case layout.NewHit(y):
+		if y == layout.NewRow && x-start >= render.SidebarMoreStart(width) {
+			return m.openSettings("")
+		}
 		return m.newDraft()
 	}
 	if row := y - layout.OpenStart; row >= 0 && row < layout.OpenCount*render.SidebarSessionRows {

@@ -384,7 +384,7 @@ func TestPluginViewCommandAndAction(t *testing.T) {
 	m.setInfo(viewInfo())
 	m.setLanguage("en")
 	d.on(proto.MethodPluginsRun, func(proto.Frame) (any, *proto.Error) { return viewReply("inspector"), nil })
-	m.cur.editor.SetValue("/stats arg")
+	typeText(t, m, "/stats arg")
 	press(t, m, key(tea.KeyEnter))
 	var q proto.PluginRunParams
 	viewRequest(t, d, proto.MethodPluginsRun, &q)
@@ -407,6 +407,7 @@ func TestPluginViewCommandAndAction(t *testing.T) {
 	press(t, m, key(tea.KeyEscape), key(tea.KeyEscape), key(tea.KeyEscape))
 	require.That(t, !m.inspectorOpen() && m.cur.editor.Value() == "")
 	checkGeometry(t, m, 168, 32)
+	drain(t, m, m.goHome())
 	hideAllDashboardWidgets(m)
 	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
 	m.dash.built = false

@@ -46,6 +46,7 @@ func TestActiveProjectRows(t *testing.T) {
 	add := func(cwd string) *tab {
 		tab := m.addTab(cwd)
 		tab.explicit = true
+		tab.editor.SetValue("unsent")
 		return tab
 	}
 	a, b, c := add("/work/a"), add("/work/b"), add("/work/a/client")
@@ -109,7 +110,7 @@ func TestActiveCardElapsed(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.skew = time.Minute
 	tab := m.addTab("/work")
-	tab.explicit, tab.ready = true, true
+	tab.explicit, tab.ready, tab.session = true, true, "s"
 	meta := &tab.snapshot.Meta
 	s := m.sideChoices()
 	elapsed := func() string { return m.sessionRows(s, render.SidebarLayout{})[0].Elapsed }
@@ -219,7 +220,7 @@ func TestInitialLiveTabs(t *testing.T) {
 func TestActiveHostNames(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.projects = []proto.Project{{Cwd: "/work/a", Name: "agent"}}
-	m.addTab("/work/a").explicit = true
+	m.addTab("/work/a").session = "s"
 	_, layout := sideLayout(m)
 	rows := m.sessionRows(m.sideChoices(), layout)
 	require.Thatf(t, rows[0].Host == "" && rows[0].Project == "agent" && rows[0].Backend == "", "single daemon should not be labeled: %+v", rows[0])

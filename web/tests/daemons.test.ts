@@ -149,7 +149,7 @@ describe('switching', () => {
     await done
     expect(store.profileById(a.id)!.hostname).toBe('alpha')
     expect(store.liveCounts()).toEqual({ working: 1, waiting: 0 })
-    const tab = sessions.sessions.tabs[0]
+    const tab = sessions.newDraft()
     sessions.setDraft(tab.id, 'draft on A')
     ui.openInspector({ key: 'k', title: 'x', component: {} as never })
     // A call still waiting when we leave ends as "outcome unknown" and is never sent again.
@@ -168,7 +168,8 @@ describe('switching', () => {
     expect(sockB.url).not.toContain('mogu_dev_')
     expect(sockB.secret).toBe(CB)
     expect(sockB.methods()).not.toContain(Methods.SessionSubscribe)
-    expect(sessions.sessions.tabs.map((t) => t.draft)).toEqual([''])
+    expect(sessions.sessions.tabs).toEqual([])
+    expect(sessions.newDraft().draft).toBe('')
     expect(sessions.activeTabs.value).toEqual([]) // the Active list belongs to A's visit
     sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on B')
     void pending
@@ -235,7 +236,7 @@ describe('switching', () => {
     await done
     expect(sockA.url).toBe(P1)
     expect(sockA.secret).toBe(CA)
-    sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on lan A')
+    sessions.setDraft(sessions.newDraft().id, 'draft on lan A')
 
     done = store.switchTo(b.id)
     expect(sockA.closed).toBe(true)
@@ -244,7 +245,8 @@ describe('switching', () => {
     expect(sockB.url).toBe(P2)
     expect(sockB.secret).toBe(CB)
     expect(sockets.filter((s) => !s.closed)).toEqual([sockB])
-    expect(sessions.sessions.tabs.map((t) => t.draft)).toEqual([''])
+    expect(sessions.sessions.tabs).toEqual([])
+    expect(sessions.newDraft().draft).toBe('')
     sessions.setDraft(sessions.sessions.tabs[0].id, 'draft on lan B')
 
     done = store.switchTo(a.id)

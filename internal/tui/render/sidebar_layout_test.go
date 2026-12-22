@@ -92,8 +92,8 @@ func TestSidebarStartsAtProjectSelector(t *testing.T) {
 	ctx := SidebarContext{History: []string{"recent"}}
 	layout := SidebarGeometry(40, ctx)
 	rows := strings.Split(ansi.Strip(Sidebar(nil, testTheme(), 36, 40, ctx)), "\n")
-	require.Thatf(t, layout.ProjectRow == 0 && strings.Contains(rows[0], "Select") && strings.Contains(rows[layout.NewRow], "+ New") && layout.NewRow == SidebarNewRow+SidebarHistoryRows, "header left a stray row: %+v %q", layout, rows[:4])
-	require.That(t, strings.Trim(rows[1], " │") == "" && strings.Contains(rows[2], "recent"), "expected a blank row below the project selector")
+	require.Thatf(t, layout.ProjectRow == 0 && strings.Contains(rows[0], "Select") && strings.Contains(rows[layout.NewRow], "+ New") && layout.NewRow == SidebarNewRow, "header left a stray row: %+v %q", layout, rows[:4])
+	require.That(t, strings.Trim(rows[1], " │") == "" && strings.Contains(rows[layout.HomeRow], "Home") && strings.Contains(rows[layout.HistoryStart], "recent"), "expected a blank row below the project selector")
 	for _, absent := range []string{"Mode", "CTX", "Codex", "Claude", "%"} {
 		require.Thatf(t, !strings.Contains(strings.Join(rows, "\n"), absent), "unexpected %s", absent)
 	}

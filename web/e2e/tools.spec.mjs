@@ -128,7 +128,7 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
     })
   } })
   const shots = []
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   await sendSettled(page, 'hi')
   // History cards (the fixture's read and bash) are one-line headers.
   const transcript = page.getByTestId('transcript')
@@ -323,7 +323,7 @@ test('a narrow grouped Worker aligns its header and task with adjacent tools', a
 
 test('a card folded by hand while it runs stays folded', async () => {
   const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark', clock: true })
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   await send(page, '/mogu-worker')
   const card = page.getByTestId('transcript').locator(workerCard).last()
   await card.waitFor({ timeout: 15000 })
@@ -404,7 +404,7 @@ test('folding above the view does not move what is on screen', async (t) => {
 test('phone: folded cards and a short preview', async () => {
   for (const scheme of ['light', 'dark']) {
     const { context, page, errors } = await site.open({ width: 390, height: 844 }, { colorScheme: scheme })
-    await page.getByTestId('home').waitFor()
+    await page.getByTestId('empty-session').waitFor()
     await send(page, '/mogu-big')
     const big = page.locator('[data-testid="tool-card"][data-tool="bash"]', { hasText: 'fixture-big-output' }).last()
     await page.getByText('bash fixture done').first().waitFor({ timeout: 15000 })

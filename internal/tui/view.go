@@ -51,6 +51,7 @@ type layout struct {
 	detailX, detailW                  int
 	paneHeader, columnHeader          string
 	sideToggle, sessionActions        hitRect
+	draftProject                      hitRect
 	contextStat, gitStat, summaryStat hitRect
 	model                             hitRect // backend, model, thinking and Fastmode in the editor footer
 }
@@ -285,6 +286,9 @@ func (m *Model) layoutDraft(t *tab, width, limit int) *tea.Cursor {
 // mainView renders the conversation pane of width w and height h.
 func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	t := m.current()
+	if m.showDashboard(t) {
+		return m.homeView(t, w, h)
+	}
 	var hint []string
 	if text := m.handoffHint(t); text != "" {
 		hint = []string{paint(clip(" "+text, w), m.opts.Theme.Muted)}
@@ -456,10 +460,6 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	queue := m.queueLines(t, w)
 	card := m.askRows(t, w, h)
 	t.queueHeight, t.askHeight = len(queue), len(card)
-	if m.showDashboard(t) {
-		m.lay.ask.y = h - len(card)
-		return append(m.dashboardRows(t, w, m.lay.ask.y), card...)
-	}
 	meta := t.meta()
 	// The document under a held selection is frozen (selection.go); while a
 	// divider is dragged the built document is clipped or padded and
@@ -547,16 +547,31 @@ func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 func (m *Model) welcome(t *tab, w, h int) []string {
 	th := m.opts.Theme
 	meta := t.meta()
+	projectRow := -1
 	var lines []string
 	switch {
 	case m.conn == nil && t.draftOnly():
 		lines = []string{m.tr("Connecting to the daemon…", "正在连接 daemon…")}
 	case t.draftOnly():
-		lines = []string{
-			bold(m.tr("A quiet place to work.", "安静工作的地方。"), th.Text),
-			m.displayPath(t.cwd),
-			"",
-			m.tr("Type a message to start a session · /resume to resume · /help for help", "输入消息开始新会话 · /resume 恢复 · /help 帮助"),
+		if t.editor.Value() != "" {
+			return make([]string, h)
+		}
+		if h >= 12 && w >= 18 {
+			lines = append(m.mushroom(), "")
+		}
+		title := m.projectTitle(t)
+		suffix := ""
+		if w >= 8 {
+			projectRow = len(lines)
+			suffix = paint(" ⌄", th.Muted)
+		}
+		label := bold(render.Truncate(title, w-ansi.StringWidth(suffix), "…"), th.Text) + suffix
+		lines = append(lines, label, render.Truncate(line(m.displayPath(t.cwd)), w, "…"))
+		if branch := m.draftGit(t, w); branch != "" && len(lines) < h {
+			if len(lines)+1 < h {
+				lines = append(lines, "")
+			}
+			lines = append(lines, branch)
 		}
 	case !t.ready:
 		lines = []string{m.tr("Syncing the session…", "正在同步会话…")}
@@ -573,6 +588,9 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 			break
 		}
 		pad := max(0, (w-ansi.StringWidth(l))/2)
+		if i == projectRow {
+			m.lay.draftProject = hitRect{pad, m.lay.bodyTop + top + i, ansi.StringWidth(l)}
+		}
 		out[top+i] = strings.Repeat(" ", pad) + paint(l, th.Muted)
 	}
 	return out
@@ -845,15 +863,24 @@ func (m *Model) editorFrame(t *tab, w, contentH, top int) []string {
 	inner := max(1, w-4)
 	body := fitRows(strings.Split(t.draftView.body, "\n"), inner, contentH)
 	m.editorHighlight(t, body)
-	body = append(body, "", m.inputFooter(t, inner, top+contentH+2))
-	rows := frames.Box("input", body, w, m.opts.Theme)
+	footer := m.inputFooter(t, inner, top+contentH+2)
+	var rows []string
+	draft := t.draftOnly() && w >= 6
+	if draft {
+		rows = m.draftFrame(body, footer, w)
+	} else {
+		rows = frames.Box("input", append(body, "", footer), w, m.opts.Theme)
+	}
 	if offset, total := t.draftView.offset, t.draftView.total; total > contentH && w >= 4 {
 		thumb := max(1, contentH*contentH/total)
 		start := offset * (contentH - thumb) / (total - contentH)
 		for i := 0; i < contentH && i+1 < len(rows); i++ {
 			if i >= start && i < start+thumb {
-				edge := ansi.Cut(rows[i+1], w-1, w)
-				rows[i+1] = ansi.Cut(rows[i+1], 0, w-1) + strings.Replace(edge, "│", "┃", 1)
+				edge := paint("┃", m.opts.Theme.Muted)
+				if !draft {
+					edge = strings.Replace(ansi.Cut(rows[i+1], w-1, w), "│", "┃", 1)
+				}
+				rows[i+1] = ansi.Cut(rows[i+1], 0, w-1) + edge
 			}
 		}
 	}
@@ -917,7 +944,7 @@ func (m *Model) inputFooter(t *tab, width, y int) string {
 		submit = "↵"
 	}
 	hint := submit + " " + m.tr("send", "发送") + "  " + m.compactKey("tui.input.newLine", "ctrl+j") + " " + m.tr("newline", "换行")
-	if ansi.StringWidth(hint)+3 > x {
+	if m.showDashboard(t) || ansi.StringWidth(hint)+3 > x {
 		hint = ""
 	}
 	left := paint(hint, cmp.Or(th.Dim, th.Muted))

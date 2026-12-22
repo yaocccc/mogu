@@ -16,8 +16,8 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The dashboard appears in a draft or an open session with no messages
-// and no pending echo. It disappears as soon as the conversation has content.
+// Only Home displays the dashboard. Neither a blank draft nor a conversation
+// without messages subscribes to its data.
 //
 // History statistics are the daemon's: every client subscribed with
 // dashboard.subscribe shares one scan and receives whole view.Dashboard
@@ -75,17 +75,12 @@ type dashKey struct {
 	theme string
 }
 
-// showDashboard reports whether the tab is an empty draft or synced session
-// with no pending work.
 func (m *Model) showDashboard(t *tab) bool {
-	if t == nil || t.hasItems() || t.sending || t.creating {
+	if t == nil || !t.home || !t.draftOnly() || t.hasItems() || t.sending || len(t.uncertain) != 0 || t.hasQueuedNext() {
 		return false
 	}
 	meta := t.meta()
-	if meta.Busy || len(meta.Dialogs) > 0 || len(meta.Steering)+len(meta.FollowUp) > 0 || t.hasQueuedNext() {
-		return false
-	}
-	return t.draftOnly() || t.session != "" && t.ready && meta.Phase != proto.PhaseFailed
+	return !meta.Busy && len(meta.Dialogs)+len(meta.Steering)+len(meta.FollowUp) == 0
 }
 
 // dashboardVisible reports whether the focused tab's dashboard is on screen.
@@ -385,7 +380,9 @@ func (m *Model) dashboardDoc(t *tab, w, h int) render.DashboardDoc {
 		d.model.PluginTime = model.PluginTime
 	}
 	if !d.built || d.docTab != t.id || d.key != k || !reflect.DeepEqual(d.model, model) {
-		d.doc, d.docTab, d.key, d.model, d.built = model.Document(w, h, m.opts.Theme), t.id, k, model, true
+		theme := m.opts.Theme
+		theme.Accent = m.draftAccent()
+		d.doc, d.docTab, d.key, d.model, d.built = model.Document(w, h, theme), t.id, k, model, true
 	}
 	return d.doc
 }

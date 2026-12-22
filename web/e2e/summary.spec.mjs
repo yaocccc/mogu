@@ -88,7 +88,7 @@ for (const phone of [false, true]) {
     const header = page.getByTestId('main-header')
     const trigger = header.getByRole('button', { name: phone ? '摘要' : 'Summary', exact: true })
     const panel = page.getByTestId('summary-panel')
-    await page.getByTestId('home').waitFor()
+    await page.getByTestId('empty-session').waitFor()
     await trigger.waitFor()
     assert.equal(reads.length, 0)
     if (phone) {
@@ -356,7 +356,7 @@ test('updatePlan renders a standard checklist in Summary and keeps the native to
   const { page, context, errors } = await site.open()
   t.after(() => context.close())
   page.setDefaultTimeout(8000)
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   const transcript = page.getByTestId('transcript')
   const trigger = page.getByTestId('session-summary')
   const panel = page.getByTestId('summary-panel')

@@ -42,7 +42,7 @@ for (const mobile of [false, true]) {
       await page.getByTestId('send').tap()
     }
 
-    await page.getByTestId('home').waitFor()
+    await page.getByTestId('empty-session').waitFor()
     await submit(prompt)
     await page.getByText('Fixture prompt completed').first().waitFor()
     await page.getByTestId('stop').waitFor({ state: 'hidden' })

@@ -19,6 +19,7 @@ import (
 // unused draft never creates a session file. The snapshot is the daemon's;
 // everything else is local and survives reconnects.
 type tab struct {
+	home         bool // Home uses the local draft's project context, never a daemon session.
 	activeHidden bool // retain the local tab and any unsent input, but omit its card
 	order        activeOrder
 	summary      *proto.SessionInfo // unopened card; nil for transcript tabs

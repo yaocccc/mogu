@@ -71,7 +71,7 @@ func (m *Model) messageHeader(t *tab, w int) string {
 		context, contextWidth = ansi.Cut(context, 0, 1), 1
 	}
 	// Reserve the menu trigger and two cells between the title and stats.
-	menu := !t.unlisted()
+	menu := !t.unlisted() && !m.showDashboard(t)
 	gap := 2
 	if menu {
 		gap += 2 // " ›"
@@ -97,10 +97,22 @@ func (m *Model) messageHeader(t *tab, w int) string {
 	m.lay.contextStat = hitRect{x: x, w: contextWidth}
 
 	title := line(m.tabName(t))
-	path := line(m.displayPath(t.cwd))
 	dim := cmp.Or(th.Dim, th.Muted)
 	left := paint(render.Truncate(title, x-gap, "…"), th.Text)
-	if path != "" && ansi.StringWidth(title)+1+ansi.StringWidth(path)+gap <= x {
+	if t.draftOnly() {
+		if m.showDashboard(t) {
+			title = m.tr("Home", "首页")
+		}
+		project := m.projectTitle(t)
+		if ansi.StringWidth(title+" · "+project)+gap <= x {
+			left = bold(title, th.Text) + paint(" · ", dim) + paint(project, m.draftAccent())
+		} else {
+			if !m.showDashboard(t) {
+				title = project
+			}
+			left = bold(render.Truncate(title, x-gap, "…"), th.Text)
+		}
+	} else if path := line(m.displayPath(t.cwd)); path != "" && ansi.StringWidth(title)+1+ansi.StringWidth(path)+gap <= x {
 		left += " " + paint(path, dim)
 	}
 	if menu && x > gap {

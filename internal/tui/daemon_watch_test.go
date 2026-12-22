@@ -131,7 +131,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	flush(b)
 	// An item from A must not target B's identically named handle for
 	// rename, delete, or a close with unsent typing.
-	m.sideFocus, m.choice = true, choices.newRow()+3
+	m.sideFocus, m.choice = true, choices.openStart()+2
 	for _, ch := range []string{"f2", "delete"} {
 		drain(t, m, m.sidebarKey(ch))
 		require.That(t, m.top() == nil && m.cur == bee)
@@ -152,7 +152,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	})
 	// Select A by keyboard without first choosing the daemon. Run the
 	// actual switch command, then drive each socket's pump independently.
-	m.sideFocus, m.choice = true, choices.newRow()+3
+	m.sideFocus, m.choice = true, choices.openStart()+2
 	m.manualPump = false
 	batch := m.sidebarKey("enter")().(tea.BatchMsg)
 	m.manualPump = true
@@ -295,7 +295,7 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 		flush(a)
 		flush(b)
 		s := m.sideChoices()
-		m.sideFocus, m.choice = true, s.newRow()+1+slices.Index(s.open, bTab)
+		m.sideFocus, m.choice = true, s.openStart()+slices.Index(s.open, bTab)
 		drain(t, m, m.sidebarKey("enter"))
 		require.That(t, m.cur == bTab && bTab.ready && m.daemonKey() == keyB)
 		flush(b)
@@ -354,7 +354,7 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	noRequest(t, b)
 
 	visitB()
-	m.sideFocus, m.choice = true, 1
+	m.sideFocus, m.choice = true, m.sideChoices().recentStart()
 	want = m.sideEntries()[0].sum.File
 	drain(t, m, m.sidebarKey("delete"))
 	press(t, m, key('y'))

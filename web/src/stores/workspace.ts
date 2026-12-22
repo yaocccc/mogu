@@ -26,10 +26,10 @@ function sidebarData() {
     historyVersion: daemon.historyVersion,
   }
 }
-export const pinned = shallowRef<(ReturnType<typeof sidebarData> & { url: string; call?: typeof call }) | null>(null)
+export const pinned = shallowRef<(ReturnType<typeof sidebarData> & { url: string; hasDraft: boolean; call?: typeof call }) | null>(null)
 export const browsing = computed(() => pinned.value ?? sidebarData())
-export function pinWorkspace(url: string) {
-  pinned.value = shallowReactive({ url, ...sidebarData() })
+export function pinWorkspace(url: string, hasDraft: boolean) {
+  pinned.value = shallowReactive({ url, hasDraft, ...sidebarData() })
 }
 
 export function workspaceNow() {

@@ -120,7 +120,8 @@ export function messageActions(ctx: MessageActionContext): MessageAction[] {
  * component (a feature may replace a default); list regions show all.
  *
  *   sidebar          single  the sidebar (drawer on narrow screens)
- *   main.empty       single  shown instead of the transcript for empty tabs
+ *   main.empty       single  empty draft or conversation
+ *   main.home        single  project dashboard without an active tab
  *   main.header      list    above the transcript
  *   header.context   single  context usage, plus Git on desktop
  *   transcript       single  TranscriptView (props: TranscriptProps)
@@ -141,6 +142,7 @@ export function messageActions(ctx: MessageActionContext): MessageAction[] {
  */
 export type RegionId =
   | 'sidebar'
+  | 'main.home'
   | 'main.empty'
   | 'main.header'
   | 'header.context'

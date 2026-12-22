@@ -2,6 +2,7 @@ import { registerBuiltin, registerRegion } from '@/ext'
 import { tabTitle } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
+import EmptySession from './EmptySession.vue'
 import Sidebar from './Sidebar.vue'
 
 import { askArchive, askDelete, askRename, openProjectPicker, openResume, renameSession, tabTarget } from './actions'
@@ -13,6 +14,7 @@ import { askArchive, askDelete, askRename, openProjectPicker, openResume, rename
  */
 export function install(): void {
   registerRegion('sidebar', Sidebar)
+  registerRegion('main.empty', EmptySession)
 
   registerBuiltin('project', ['Choose, add or manage projects in the sidebar', '在侧栏选择、添加或管理项目'], openProjectPicker, { order: 40 })
   registerBuiltin('resume', ['Browse and resume past sessions', '浏览并恢复历史会话'], openResume, { order: 41 })

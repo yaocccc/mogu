@@ -41,7 +41,7 @@ test('native Pi refreshes a live task report without offering recordings', async
       if (method === 'session.itemChunk') chunks.push(params)
     })
   } })
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   await send(page, '/mogu-worker')
   const row = task(page, 0)
   // While the batch runs, its card is open by itself.
@@ -138,7 +138,7 @@ for (const phone of [false, true]) {
     })
     t.after(() => { retry.resolve(); return context.close() })
     page.setDefaultTimeout(5000)
-    await page.getByTestId('home').waitFor()
+    await page.getByTestId('empty-session').waitFor()
     const activate = locator => phone ? locator.tap() : locator.click()
     const submit = async text => {
       await page.getByTestId('composer-input').fill(text)
@@ -263,7 +263,7 @@ for (const phone of [false, true]) {
 
 test('tool details open in the pane and close with Esc', async () => {
   const { context, page, errors } = await site.open()
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   await send(page, '/mogu-big')
   // /mogu-big ends with a single bash call (earlier calls sit in folded groups).
   const bash = page.locator('[data-testid="tool-card"][data-tool="bash"]').filter({ hasText: 'fixture-big-output' })
@@ -284,7 +284,7 @@ test('tool details open in the pane and close with Esc', async () => {
 
 test('fork from a turn opens a new tab and keeps the source', async () => {
   const { context, page, errors } = await site.open()
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   await sendSettled(page, 'FORK_FIRST_TURN')
   await send(page, 'FORK_SECOND_TURN')
   await page.locator('[data-role="user"]', { hasText: 'FORK_SECOND_TURN' }).waitFor({ timeout: 15000 })
@@ -346,7 +346,7 @@ test('phone: a long live Worker task stops at the progress row', async (t) => {
     }),
   })
   t.after(() => context.close())
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   await page.getByTestId('composer-input').fill('/mogu-worker')
   await page.getByTestId('send').tap()
   await task(page, 0).tap({ timeout: 15000 })
@@ -375,7 +375,7 @@ test('phone: a long live Worker task stops at the progress row', async (t) => {
 
 test('phone: the pane covers the screen', async () => {
   const { context, page, errors } = await site.open({ width: 390, height: 844 })
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   await send(page, '/mogu-worker')
   const row = task(page, 0)
   await row.waitFor({ timeout: 15000 })
@@ -402,7 +402,7 @@ test('phone: the pane covers the screen', async () => {
 
 test('dark theme', async () => {
   const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { colorScheme: 'dark' })
-  await page.getByTestId('home').waitFor()
+  await page.getByTestId('empty-session').waitFor()
   await send(page, '/mogu-worker')
   await page.getByText('worker fixture done').first().waitFor({ timeout: 15000 })
   await pinWorker(page)

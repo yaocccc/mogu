@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -84,6 +85,11 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		return nil
 	}
 	if m.cur != nil && m.cur != t {
+		// A separate slash input can itself become an unsent message. Keep
+		// it reachable even when another draft owns this project's New row.
+		if m.cur.unlisted() && !m.cur.empty() && m.findDraft(m.cur.cwd) != m.cur {
+			m.cur.explicit = true
+		}
 		m.closeImage()
 		m.clearSummary(m.cur)
 		m.dismissPluginPanel(m.cur)
@@ -97,6 +103,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		}
 	}
 	m.cur = t
+	t.home = false
 	if m.toast.creationTab != 0 && m.toast.creationTab != t.id {
 		m.toast = toast{}
 	}
@@ -153,20 +160,63 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 	return m.fetchFooterModels(t)
 }
 
+func (m *Model) findDraft(cwd string) *tab {
+	return firstMatch(m.tabs, func(t *tab) bool { return t.draftOnly() && t.cwd == cwd })
+}
+
+// Each project's unsent work stays local. Home shares the project draft's
+// context without creating a session or adding a navigation card.
+func (m *Model) projectDraft() *tab {
+	if t := m.findDraft(m.opts.Cwd); t != nil {
+		return t
+	}
+	return m.addTab(m.opts.Cwd)
+}
+
+func (m *Model) goHome() tea.Cmd {
+	if m.workspace != nil {
+		return m.inWorkspace(false, m.goHome)
+	}
+	t := m.projectDraft()
+	cmd := m.activate(t)
+	// An earlier clipboard read must not edit a now-hidden draft, even
+	// when navigation returned to the same tab.
+	t.cancelPaste()
+	t.home = true
+	t.comp = completion{}
+	return cmd
+}
+
+// Keep the previous input, attachments and undo history intact when starting
+// a slash command. Reuse the empty command input on subsequent visits.
+func (m *Model) startInput(text string) tea.Cmd {
+	t := m.cur
+	if !m.showDashboard(t) {
+		return nil
+	}
+	t.home = false
+	if !strings.HasPrefix(text, "/") || t.editor.Value() == "" {
+		return nil
+	}
+	t.explicit = true
+	next := firstMatch(m.tabs, func(other *tab) bool { return other.cwd == t.cwd && other.empty() })
+	if next == nil {
+		next = m.addTab(t.cwd)
+	}
+	return m.activate(next)
+}
+
 // newDraft is New session: no request, no backend, no file. An existing draft is
 // reused; the first send creates the session.
 func (m *Model) newDraft() tea.Cmd {
 	if m.workspace != nil {
 		return m.inWorkspace(false, m.newDraft)
 	}
-	t := firstMatch(m.tabs, (*tab).draftOnly)
-	if t == nil {
-		t = m.addTab(m.opts.Cwd)
-	}
+	t := m.projectDraft()
 	if t.unlisted() {
 		t.order = m.newOrder()
 	}
-	t.cwd, t.explicit = m.opts.Cwd, true
+	t.explicit = true
 	return m.activate(t)
 }
 

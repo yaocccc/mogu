@@ -1,23 +1,17 @@
 // Dashboard, settings and help against the sandbox daemon (fake Pi).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserFixture, closeSettings, pickTheme, send, sendSettled, shot } from './helpers.mjs'
+import { browserFixture, sidebarAction, startDraft, closeSettings, pickTheme, send, sendSettled, shot } from './helpers.mjs'
 
 const site = browserFixture()
 
 const WIDGETS = ['activity', 'today', 'worktree', 'model-usage', 'token-usage', 'project-activity', 'weekly-activity', 'meter:build', 'keyboard-shortcuts']
 
-/** openSettings opens /setting through the composer (or the sidebar button). */
+/** Home settings are reachable without a composer. */
 async function openSettings(page, group = '') {
-  await send(page, '/setting')
+  await sidebarAction(page, 'open-settings')
   const dialog = page.getByTestId('settings')
-  try {
-    await dialog.waitFor({ timeout: 3000 })
-  } catch (err) {
-    if (group) throw err
-    await page.getByTestId('open-settings').first().click()
-    await dialog.waitFor()
-  }
+  await dialog.waitFor()
   if (group) await dialog.getByTestId('settings-tab-' + group).click()
   return dialog
 }
@@ -31,8 +25,8 @@ async function columns(page) {
   return page.getByTestId('dashboard-grid').evaluate((el) => getComputedStyle(el).gridTemplateColumns.split(' ').filter(Boolean).length)
 }
 
-test('the empty tab shows the dashboard with live history, and leaves it after the first message', async () => {
-  const { context, page, errors } = await site.open()
+test('Home shows live history without a composer; drafts and conversations do not', async () => {
+  const { context, page, errors } = await site.open(undefined, { home: true })
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   for (const id of WIDGETS.filter(id => id !== 'meter:build')) assert.ok(await page.getByTestId('widget-' + id).isVisible(), id + ' missing')
   // The daemon's first snapshot arrives through dashboard.subscribe.
@@ -56,13 +50,19 @@ test('the empty tab shows the dashboard with live history, and leaves it after t
   assert.ok((await columns(page)) >= 2, 'wide screens use several columns')
   const desktop = await shot(page, 'dashboard-desktop-light')
 
+  assert.equal(await page.getByTestId('composer-input').count(), 0)
+  await startDraft(page)
+  await page.getByTestId('draft-project').waitFor()
+  assert.equal(await page.getByTestId('dashboard').count(), 0)
+  assert.ok(await page.getByTestId('composer-input').evaluate(el => el === document.activeElement))
   await sendSettled(page, 'hi')
   assert.equal(await page.getByTestId('dashboard').count(), 0, 'the dashboard stays after the first message')
-  await page.getByTestId('new-session').first().click()
+  await page.getByTestId('open-home').first().click()
   await page.getByTestId('dashboard').waitFor()
 
   // Help lists the web keys and the registered commands; appearance has no
   // commands of its own, only /setting.
+  await startDraft(page)
   await send(page, '/help')
   const help = page.getByTestId('help')
   await help.waitFor()
@@ -79,7 +79,7 @@ test('the empty tab shows the dashboard with live history, and leaves it after t
 /** Supply meters with the same dashboard snapshots used for all other cards. */
 async function withMeters() {
   const requests = []
-  const result = await site.open(undefined, {
+  const result = await site.open(undefined, { home: true,
     routeRPC() {
       let subscribe, plugins, info
       return {
@@ -186,7 +186,7 @@ test('language and theme apply and save at once, closing keeps them, a reload to
 })
 
 test('phone width: one column, light and dark', async () => {
-  const { context, page, errors } = await site.open({ width: 390, height: 844 })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 }, { home: true })
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
   await page.getByTestId('widget-today').getByText('Sessions').waitFor({ timeout: 20000 })
   assert.equal(await columns(page), 1)
@@ -322,13 +322,9 @@ test('settings: drag widgets to reorder with mouse and touch; Esc cancels a drag
 })
 
 test('settings on a phone: drag by touch, auto-scroll near the edge', async () => {
-  const { context, page, errors } = await site.open({ width: 390, height: 720 })
+  const { context, page, errors } = await site.open({ width: 390, height: 720 }, { home: true })
   await page.getByTestId('dashboard').waitFor({ timeout: 15000 })
-  // The first Enter may only accept the "/" completion.
-  await send(page, '/setting')
-  const settings = page.getByTestId('settings')
-  if (!(await settings.isVisible())) await page.getByTestId('composer-input').press('Enter')
-  await settings.waitFor({ timeout: 15000 })
+  const settings = await openSettings(page)
   await settings.getByTestId('settings-tab-connection').click()
   await settings.getByTestId('settings-connection').waitFor()
   await settings.getByTestId('settings-tab-dashboard').click()

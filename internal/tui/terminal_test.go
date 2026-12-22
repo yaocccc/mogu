@@ -21,6 +21,7 @@ import (
 func terminalFixture(t *testing.T) (*Model, *fakeDaemon) {
 	t.Helper()
 	m, d := modelFixture(t)
+	m.newDraft()
 	m.opts.DaemonLocal = true
 	m.cur.cwd = t.TempDir()
 	t.Setenv("HOME", m.cur.cwd)

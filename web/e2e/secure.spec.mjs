@@ -39,9 +39,9 @@ test('remembered Web pairing reconnects on mobile HTTP without a secure context'
   })
   await page.goto(origin)
   assert.equal(await page.evaluate(() => window.isSecureContext), false)
-  await page.getByTestId('composer-input').waitFor({ timeout: 10000 })
+  await page.getByTestId('home').waitFor({ timeout: 10000 })
   await page.reload()
-  await page.getByTestId('composer-input').waitFor({ timeout: 10000 })
+  await page.getByTestId('home').waitFor({ timeout: 10000 })
   // Noise msg2, sealed ok; no pairing window or additional PIN entry.
   assert.deepEqual(sockets, Array(2).fill({ path: '/ws', replies: [48, 19] }))
 })

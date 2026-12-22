@@ -8,13 +8,13 @@ import { loadDashboardPrefs } from './layout'
 import { installDashboardState } from './state'
 
 /**
- * The dashboard (home view of empty tabs), its settings section and help.
+ * The project dashboard (Home), its settings section and help.
  * Command: /help.
  */
 export function install(): void {
   loadDashboardPrefs()
   installDashboardState()
-  registerRegion('main.empty', EmptyMain)
+  registerRegion('main.home', EmptyMain)
   registerSettingsSection({ id: 'dashboard', title: () => t('Dashboard', '首页'), component: DashboardSection, order: 50 })
   registerBuiltin('help', ['Keys and commands', '按键与命令'], () => void openLayer(HelpModal))
 }

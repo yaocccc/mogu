@@ -3,6 +3,7 @@
  * attributes, never as HTML.
  */
 export const icons: Record<string, string[]> = {
+  home: ['M5 10.5 12 5l7 5.5V19h-5v-5h-4v5H5z'],
   plus: ['M12 5v14', 'M5 12h14'],
   x: ['M18 6 6 18', 'M6 6l12 12'],
   menu: ['M3 8h18', 'M3 16h11'],

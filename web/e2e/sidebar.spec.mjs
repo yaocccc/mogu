@@ -117,9 +117,11 @@ async function pinProject(page, pinned) {
 
 async function checkProjectRow(page) {
   const [row, search, add] = await Promise.all(['project-button', 'open-resume', 'new-session'].map(id => page.getByTestId(id).boundingBox()))
-  for (const b of [search, add]) assert.ok(Math.abs(b.y + b.height / 2 - (row.y + row.height / 2)) <= 1, 'actions sit on the project row')
-  assert.ok(row.x + row.width <= search.x && search.x + search.width <= add.x, 'project, search, new session in order')
-  assert.ok(Math.abs(add.width - search.width) <= 1 && Math.abs(add.height - search.height) <= 1, 'New and search buttons share a size')
+  const home = await page.getByTestId('open-home').boundingBox()
+  assert.ok(Math.abs(search.y + search.height / 2 - (row.y + row.height / 2)) <= 1)
+  assert.ok(row.x + row.width <= search.x && add.y >= search.y + search.height)
+  assert.ok(home.y >= add.y + add.height && add.width >= row.width + search.width)
+  assert.equal(home.width, add.width)
 }
 
 /** Makes sure "proj" and "alpha" exist, whatever ran before in this sandbox. */
@@ -345,14 +347,13 @@ test('projects, RECENTS threads and the working sweep', async t => {
   const idleBg = await page.getByTestId('new-session').evaluate((el) => getComputedStyle(el).backgroundColor)
   assert.equal(idleBg, 'rgba(0, 0, 0, 0)')
   assert.ok(await page.getByTestId('new-session').evaluate(el =>
-    el.parentElement.contains(document.querySelector('[data-testid="open-resume"]')) &&
+    el.nextElementSibling.matches('[data-testid="open-home"]') &&
     getComputedStyle(el.parentElement).backgroundColor === 'rgba(0, 0, 0, 0)'))
   await page.getByTestId('new-session').click()
   assert.equal(await page.getByTestId('new-session').getAttribute('data-active'), 'true')
-  // It is the current view, but the button is never drawn as selected (a fresh page starts here).
-  await page.mouse.move(700, 450) // off the button: only its hover has a background
+  await page.mouse.move(700, 450)
   const plain = await page.getByTestId('new-session').evaluate((el) => getComputedStyle(el).backgroundColor)
-  assert.equal(plain, idleBg, 'New session looks selected')
+  assert.notEqual(plain, idleBg, 'New session has a selected state')
   assert.equal(await page.locator(viewed).count(), 0)
   assert.equal(await page.locator('[data-testid="tab-close"], [data-testid="open-dot"], [data-testid="open-tab"], [data-testid="pinned-row"]').count(), 0)
   assert.doesNotMatch(await sidebar.innerText(), /标签|\btabs?\b/i)
@@ -390,7 +391,7 @@ test('projects, RECENTS threads and the working sweep', async t => {
   await leftActive.getByTestId('active-entry').click()
   await done.waitFor({ state: 'detached', timeout: 5000 })
   await page.getByTestId('transcript').getByText('SLOW_DONE').waitFor({ timeout: 10000 })
-  // Hover shows ×; a click closes at once (no confirmation) and views the New session.
+  // Hover shows ×; a click closes at once (no confirmation) and views Home.
   await leftActive.hover()
   const close = leftActive.getByTestId('active-close')
   await close.waitFor()
@@ -398,6 +399,7 @@ test('projects, RECENTS threads and the working sweep', async t => {
   await close.click()
   await leftActive.waitFor({ state: 'detached', timeout: 5000 })
   assert.equal(await page.getByRole('dialog').count(), 0, 'no confirmation')
+  await page.getByTestId('home').waitFor()
   await leftRow.waitFor() // still in RECENTS: nothing was deleted
   // Reloading on New session restores idle summaries without taking focus.
   await leftRow.getByTestId('session-entry').click()
@@ -617,7 +619,8 @@ test('two pages choose projects independently', async t => {
   assert.equal((await label(a).innerText()).trim(), 'alpha')
   assert.equal((await label(b).innerText()).trim(), 'proj')
   if (restorePin) await pinProject(a, true)
-  await a.keyboard.press('Escape')
+  await a.getByTestId('project-button').click()
+  await a.getByTestId('project-list').waitFor({ state: 'hidden' })
   await shot(a, 'sidebar-two-pages-a')
   await shot(b, 'sidebar-two-pages-b')
 
@@ -744,14 +747,16 @@ async function checkProjectAlignment(page) {
   // Phones: an 8px outer margin and a 20px text inset; desktop keeps 4px and 16px.
   const phone = page.viewportSize().width < 768
   assert.equal(left.x - sidebar.x, phone ? 20 : 16, 'the shared sidebar content inset')
-  assert.ok(Math.abs(right.x + right.width / 2 - plus.x - plus.width / 2) <= 1, 'New aligns with section chevrons')
+  assert.equal(plus.x, left.x)
+  const search = await page.getByTestId('open-resume').locator('svg').boundingBox()
+  assert.ok(Math.abs(right.x + right.width / 2 - search.x - search.width / 2) <= 1, 'Search aligns with section chevrons')
   await page.getByTestId('plugin-todo.tasks-label').waitFor({ timeout: 5000 })
   const footer = await page.getByTestId('sidebar').evaluate(side => {
     const box = selector => side.querySelector(selector).getBoundingClientRect()
     const dot = box('[data-testid="daemon-dot"]')
     const gear = box('[data-testid="open-settings"] svg')
     const bounds = side.getBoundingClientRect()
-    const newSession = box('[data-testid="new-session"] svg')
+    const newSession = box('[data-testid="open-resume"] svg')
     const foot = side.querySelector('[data-testid="sidebar-footer"]')
     const style = getComputedStyle(foot)
     return {

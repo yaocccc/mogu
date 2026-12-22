@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, closeSettings, holdRow, pairPage, send, shot, waitBeforeDeadline, Wire, installPlugins } from './helpers.mjs'
+import { browserFixture, sidebarAction, startDraft, showHome, closeSettings, holdRow, pairPage, send, shot, waitBeforeDeadline, Wire, installPlugins } from './helpers.mjs'
 
 const site = browserFixture(() => installPlugins(['todo']))
 
@@ -14,18 +14,18 @@ async function phonePage(t, errors, viewport, timeout, locale) {
   const mobile = await phone.newPage()
   mobile.on('pageerror', e => errors.push(String(e)))
   mobile.setDefaultTimeout(timeout)
-  await pairPage(mobile, site.base)
+  await pairPage(mobile, site.base, undefined, true)
   return mobile
 }
 
 test('disabled built-in quota is read-only in both locales; Todo stays a plugin and update_plan opens generic tool details', { timeout: 45000 }, async t => {
   for (const locale of ['en-US', 'zh-CN']) {
-    const { page, context, errors } = await site.open(undefined, { locale })
+    const { page, context, errors } = await site.open(undefined, { home: true, locale })
     t.after(() => context.close())
     page.setDefaultTimeout(8000)
     const home = page.getByTestId('widget-card:todo.tasks')
     await home.getByRole('heading', { name: 'TODO', exact: true }).waitFor()
-    await send(page, '/setting')
+    await sidebarAction(page, 'open-settings')
     await page.getByTestId('settings-tab-plugins').click()
     const plugin = page.locator('[data-plugin="todo"]')
     assert.equal(await plugin.locator('[data-plugin-name]').textContent(), 'Todo')
@@ -48,6 +48,7 @@ test('disabled built-in quota is read-only in both locales; Todo stays a plugin 
     await closeSettings(page)
     assert.equal(await page.getByTestId('plugin-footer').count(), 0)
     assert.equal(await page.getByTestId('widget-meter:quota').count(), 0)
+    await startDraft(page)
     await send(page, '/mogu-plan')
     const transcript = page.getByTestId('transcript')
     await transcript.getByText('Plan ready', { exact: true }).waitFor({ timeout: 15000 })
@@ -114,7 +115,7 @@ test('built-in plan quota syncs across desktop and phone while Dashboard visibil
       if (card) pluginMeters.push({ ...card, id: 'quota' })
       return { ...dashboard, pluginMeters }
     }
-    const { page, context, errors } = await site.open(mobile ? { width: 320, height: 640 } : undefined, {
+    const { page, context, errors } = await site.open(mobile ? { width: 320, height: 640 } : undefined, { home: true,
       hasTouch: mobile, isMobile: mobile, locale: mobile ? 'zh-CN' : 'en-US',
       routeRPC() {
         let info, subscribe
@@ -164,9 +165,7 @@ test('built-in plan quota syncs across desktop and phone while Dashboard visibil
         { event: 'dashboard.changed', data: snapshot() },
       ])
     }
-    await page.getByTestId('composer-input').fill('/setting')
-    if (mobile) await page.getByTestId('send').tap()
-    else await page.getByTestId('send').click()
+    await sidebarAction(page, 'open-settings')
     await page.getByTestId('settings-tab-usage').click()
     await page.locator('[data-usage-toggle]:not(:checked)').waitFor()
     return { page, publish, errors }
@@ -200,7 +199,7 @@ test('built-in plan quota syncs across desktop and phone while Dashboard visibil
     el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
   for (const [trigger, detail] of [[card, 'plugin-meter-detail'], [footer, 'plugin-footer-detail']]) {
     const button = trigger.getByRole('button', { name: /^QUOTA:/ })
-    const outside = page.getByTestId('composer-input')
+    const outside = page.getByTestId('open-home')
     const popup = page.getByTestId(detail)
     await button.hover()
     await page.waitForTimeout(50)
@@ -219,7 +218,7 @@ test('built-in plan quota syncs across desktop and phone while Dashboard visibil
     await popup.waitFor({ state: 'hidden' })
   }
 
-  await send(page, '/setting')
+  await sidebarAction(page, 'open-settings')
   await page.getByTestId('settings-tab-usage').click()
   await page.locator('[data-usage-source]:checked').nth(1).waitFor()
   await mobile.locator('[data-usage-source]').nth(1).tap()
@@ -241,6 +240,7 @@ test('built-in plan quota syncs across desktop and phone while Dashboard visibil
   await detail.getByText('62%').waitFor()
   assert.doesNotMatch(await detail.innerText(), /Codex 5h/)
   await closeSettings(mobile)
+  if (await mobile.getByTestId('hide-sidebar').isVisible()) await mobile.keyboard.press('Escape')
   const phoneQuota = mobile.getByTestId('widget-meter:quota').getByRole('button', { name: /^QUOTA:/ })
   const phoneDetail = mobile.getByTestId('plugin-meter-detail')
   await phoneQuota.tap()
@@ -251,8 +251,7 @@ test('built-in plan quota syncs across desktop and phone while Dashboard visibil
   }), 'quota details must fit the narrow viewport')
   await phoneQuota.tap()
   await phoneDetail.waitFor({ state: 'hidden' })
-  await mobile.getByTestId('composer-input').fill('/setting')
-  await mobile.getByTestId('send').tap()
+  await sidebarAction(mobile, 'open-settings')
   await mobile.getByTestId('settings-tab-usage').tap()
   await mobile.locator('[data-usage-toggle]').tap()
   await mobile.locator('[data-usage-toggle]:not(:checked)').waitFor()
@@ -294,7 +293,7 @@ test('plugin meters are interactive card blocks on desktop and phone', { timeout
   const sidebar = page => page.locator('[data-id="meterDemo.capacity"]')
   const inspect = card => card.getByRole('button', { name: 'Inspect workers', exact: true })
   const open = async mobile => {
-    const client = await site.open(mobile ? { width: 320, height: 640 } : undefined, {
+    const client = await site.open(mobile ? { width: 320, height: 640 } : undefined, { home: true,
       isMobile: mobile, hasTouch: mobile,
       routeRPC: () => ({
         request(f) {
@@ -346,7 +345,7 @@ test('plugin meters are interactive card blocks on desktop and phone', { timeout
     assert.equal(await card.locator('code').innerText(), '<v2>')
     assert.equal(await card.locator('svg[onload]').count(), 0)
   }
-  await send(page, '/setting')
+  await sidebarAction(page, 'open-settings')
   await page.getByTestId('settings-tab-usage').click()
   await page.getByTestId('settings-usage').locator('[data-usage-unavailable]').filter({ hasText: '--no-plan-usage' }).waitFor()
   assert.ok(await page.locator('[data-usage-toggle]').isDisabled())
@@ -424,7 +423,7 @@ test('Todo on a slow link sends exactly one check, reopen and delete across desk
   const calls = []
   let gate
   const client = async mobile => {
-    const { page, context, errors } = await site.open(mobile ? { width: 320, height: 640 } : undefined, {
+    const { page, context, errors } = await site.open(mobile ? { width: 320, height: 640 } : undefined, { home: true,
       isMobile: mobile, hasTouch: mobile,
       routeRPC: () => ({
         request(f) {
@@ -441,14 +440,18 @@ test('Todo on a slow link sends exactly one check, reopen and delete across desk
   const desktop = await client(false)
   const phone = await client(true)
   const text = 'W'.repeat(180) // Maximum valid task, with no natural line breaks.
+  await startDraft(desktop.page)
   await send(desktop.page, '/todo ' + text)
-  for (const { home, input } of [desktop, phone]) {
+  await showHome(desktop.page)
+  for (const { home, input, page } of [desktop, phone]) {
     const row = task(home, text)
     await row.waitFor()
     assert.equal(await row.innerText(), text)
     assert.ok(await home.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
     assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+    await startDraft(page)
     await input.fill('draft ' + (home === desktop.home ? 'desktop' : 'phone'))
+    await showHome(page)
   }
 
   async function once(client, action, expected) {
@@ -485,7 +488,9 @@ test('Todo on a slow link sends exactly one check, reopen and delete across desk
         await task(peer.home, text, !checked).waitFor()
         await todoCount(peer.home, checked ? '0/1' : '1/1')
       }
+      await startDraft(peer.page)
       assert.equal(await peer.input.inputValue(), peer === desktop ? 'draft desktop' : 'draft phone')
+      await showHome(peer.page)
     }
     assert.equal(calls.length, expected)
     const { actionId, ...request } = calls.at(-1)
@@ -501,7 +506,7 @@ test('Todo on a slow link sends exactly one check, reopen and delete across desk
 
 test('Todo on two clients: check and reopen in the sidebar and Dashboard, preserve drafts and reload', { timeout: 45000 }, async t => {
   const sends = []
-  const { page, context, errors } = await site.open(undefined, {
+  const { page, context, errors } = await site.open(undefined, { home: true,
     locale: 'zh-CN',
     onSocket: ws => ws.on('framesent', ({ payload }) => {
       const { method, params } = JSON.parse(payload)
@@ -533,14 +538,17 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
   const ready = () => waitBeforeDeadline(() => input.evaluate(el =>
     el.value === '/todo ' && el.selectionStart === el.value.length && el.selectionEnd === el.value.length &&
     document.activeElement === el), 5000, 'focused /todo prefix with caret after the space')
+  await startDraft(page)
   await send(page, '/todo')
   await ready()
   for (const text of [a, b, c]) {
     await page.keyboard.type(text)
     await page.keyboard.press('Enter')
-    await task(home, text).waitFor()
+    await task(side, text).waitFor()
     await ready()
   }
+  await showHome(page)
+  for (const text of [a, b, c]) await task(home, text).waitFor()
   assert.deepEqual(sends, ['', a, b, c].map(args => ['plugins.run', 'todo.todo', args]))
   await task(side, c).waitFor()
   await progress(home, '0/3')
@@ -558,7 +566,9 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
   await task(side, a).waitFor()
   assert.doesNotMatch(await side.innerText(), /#\d|Done/)
   await home.scrollIntoViewIfNeeded()
+  await startDraft(page)
   await input.fill('草稿留在桌面端')
+  await showHome(page)
 
   const mobile = await phonePage(t, errors, { width: 390, height: 844 }, 8000, 'zh-CN')
   const phoneHome = mobile.getByTestId('widget-card:todo.tasks')
@@ -584,7 +594,9 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
   await task(home, a, true).waitFor()
   await task(side, a, true).waitFor()
   await progress(home, '1/3')
+  await startDraft(page)
   assert.equal(await input.inputValue(), '草稿留在桌面端')
+  await showHome(page)
   await task(home, b).click()
   await task(drawer, b, true).waitFor()
   await progress(home, '2/3')
@@ -658,7 +670,9 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
   }
   await task(side, b).getByText(b).click()
   await progress(home, '2/3')
+  await startDraft(page)
   assert.equal(await input.inputValue(), '草稿留在桌面端')
+  await showHome(page)
   await mobile.keyboard.press('Escape')
   await mobile.getByTestId('show-sidebar').waitFor()
   await phoneHome.scrollIntoViewIfNeeded()
@@ -666,18 +680,26 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
   await progress(phoneHome, '2/3')
   const phoneInput = mobile.getByTestId('composer-input')
   const draft = '保留手机草稿'
+  await startDraft(mobile)
   await phoneInput.fill(draft)
+  await showHome(mobile)
+  await startDraft(page)
   await send(page, '/reload')
   await page.getByText(/mogud 配置和插件已重载|mogud config and plugins reloaded/).waitFor()
+  await showHome(page)
   await page.reload()
   await task(home, a, true).waitFor()
   await task(side, b, true).waitFor()
   await task(side, c).waitFor()
   await progress(home, '2/3')
+  await startDraft(page)
   await send(page, '/todo_clear completed')
   await waitBeforeDeadline(async () => (await input.inputValue()) === '/todo_clear completed', 5000, 'restore invalid command')
+  await showHome(page)
   await progress(home, '2/3')
+  await startDraft(page)
   await send(page, '/todo_clear done')
+  await showHome(page)
   await task(home, b, true).waitFor({ state: 'detached' })
   await task(side, c).waitFor()
   await progress(phoneHome, '0/1')
@@ -688,26 +710,37 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
   await task(home, c, true).getByText(c).click()
   await progress(phoneHome, '0/1')
   await task(side, c).waitFor()
+  await startDraft(page)
   await send(page, '/todo_clear done')
   await page.getByTestId('toasts').getByRole('status').filter({ hasText: 'No completed tasks' }).waitFor()
+  await showHome(page)
   await progress(home, '0/1')
   await task(side, c).click()
   await progress(home, '1/1')
+  await startDraft(page)
   await send(page, '/todo_clear')
+  await showHome(page)
   await home.getByText(/No tasks/).waitFor()
   await side.waitFor({ state: 'detached' })
   await t.test('cleared checklist returns to 0/0', () => progress(home, '0/0'))
   await phoneHome.getByText(/No tasks/).waitFor()
+  await startDraft(mobile)
   assert.equal(await phoneInput.inputValue(), draft)
+  await showHome(mobile)
   assert.equal(await mobile.locator('[data-role="user"]').count(), 0)
 
   // At phone width every task stays reachable, including after scrolling.
   await mobile.getByTestId('show-sidebar').tap()
+  await startDraft(page)
   for (let id = 1; id <= 8; id++) {
     await send(page, '/todo Task ' + id)
-    await task(home, 'Task ' + id).waitFor()
+    await task(side, 'Task ' + id).waitFor()
   }
+  await showHome(page)
+  for (let id = 1; id <= 8; id++) await task(home, 'Task ' + id).waitFor()
+  await startDraft(mobile)
   assert.equal(await phoneInput.inputValue(), draft)
+  await mobile.getByTestId('show-sidebar').click()
   // Force overflow even with no Recent or Active sessions in the sandbox.
   await mobile.setViewportSize({ width: 320, height: 480 })
   const last = task(drawer, 'Task 8')
@@ -739,11 +772,13 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
   await task(home, 'Task 1').click()
   await task(side, 'Task 1', true).waitFor()
   await progress(home, '1/7')
+  await startDraft(page)
   await input.fill('删除不影响草稿')
+  await showHome(page)
   for (const [panel, name, checked, count] of [[side, 'Task 1', true, '0/6'], [home, 'Task 2', false, '0/5']]) {
     const row = task(panel, name, checked)
     const del = remove(panel, name)
-    await input.focus()
+    await page.getByTestId('open-home').focus()
     await page.mouse.move(1, 1)
     await row.scrollIntoViewIfNeeded()
     const before = await row.boundingBox()
@@ -782,7 +817,9 @@ test('Todo on two clients: check and reopen in the sidebar and Dashboard, preser
     for (const target of [home, side, drawer]) {
       await target.getByRole('checkbox').filter({ hasText: name }).waitFor({ state: 'detached' })
     }
+    await startDraft(page)
     assert.equal(await input.inputValue(), '删除不影响草稿')
+    await showHome(page)
   }
   const keep = ['Task 3', 'Task 4', 'Task 5', 'Task 6', 'Task 7']
   assert.deepEqual(await drawer.getByRole('checkbox').locator('[dir=auto]').allTextContents(), keep)
@@ -817,7 +854,7 @@ test('individual plugin widgets, shared Dashboard controls and device-local Todo
     end}`, { flag: 'wx', mode: 0o600 })
     await wire.call('plugins.setEnabled', { id, enabled: true })
   }
-  const { page, context, errors } = await site.open(undefined, { locale: 'zh-CN' })
+  const { page, context, errors } = await site.open(undefined, { home: true, locale: 'zh-CN' })
   t.after(() => context.close())
   page.setDefaultTimeout(6000)
   const home = page.getByTestId('widget-card:todo.tasks')
@@ -825,16 +862,18 @@ test('individual plugin widgets, shared Dashboard controls and device-local Todo
   const toggle = id => page.locator(`[data-widget-toggle="${id}"]`)
   const order = id => page.locator(`[data-widget="${id}"]`)
   await home.getByText(/No tasks/).waitFor()
-  await send(page, '/setting')
+  await sidebarAction(page, 'open-settings')
   await page.getByTestId('settings-tab-plugins').click()
   // The empty sidebar has no rows yet, but its switch is already available.
   await toggle('sidebar:todo.tasks').uncheck()
   assert.ok(await toggle('card:todo.tasks').isChecked())
   await closeSettings(page)
+  await startDraft(page)
   await send(page, '/todo 核对首页布局')
+  await showHome(page)
   await home.getByText('核对首页布局').waitFor()
   assert.equal(await side.count(), 0)
-  await send(page, '/setting')
+  await sidebarAction(page, 'open-settings')
   await page.getByTestId('settings-tab-plugins').click()
   await toggle('card:todo.tasks').uncheck()
   await toggle('sidebar:todo.tasks').check()
@@ -869,8 +908,7 @@ test('individual plugin widgets, shared Dashboard controls and device-local Todo
   // A second device may hide either surface or both without affecting this page.
   const mobile = await phonePage(t, errors, { width: 430, height: 932 }, 6000, 'zh-CN')
   await mobile.getByTestId('widget-card:storage.usage').waitFor()
-  await mobile.getByTestId('composer-input').fill('/setting')
-  await mobile.getByTestId('send').tap()
+  await sidebarAction(mobile, 'open-settings')
   await mobile.getByTestId('settings-tab-plugins').tap()
   const todo = mobile.locator('[data-plugin="todo"]')
   await todo.locator('[data-widget-toggle="sidebar:todo.tasks"]').tap()
@@ -884,6 +922,7 @@ test('individual plugin widgets, shared Dashboard controls and device-local Todo
   assert.equal(await todo.locator('[data-widget-toggle="card:todo.tasks"]').isChecked(), false)
   assert.equal(await todo.locator('[data-widget-toggle="sidebar:todo.tasks"]').isChecked(), false)
   await closeSettings(mobile)
+  if (await mobile.getByTestId('hide-sidebar').isVisible()) await mobile.keyboard.press('Escape')
   await mobile.reload()
   await mobile.getByTestId('widget-card:storage.usage').waitFor()
   assert.equal(await mobile.getByTestId('widget-card:todo.tasks').count(), 0)
@@ -891,7 +930,7 @@ test('individual plugin widgets, shared Dashboard controls and device-local Todo
   assert.equal(await mobile.getByTestId('sidebar-checklists').count(), 0)
   assert.ok(await home.isVisible() && await side.isVisible())
 
-  await send(page, '/setting')
+  await sidebarAction(page, 'open-settings')
   await page.getByTestId('settings-tab-dashboard').click()
   await wire.call('plugins.setEnabled', { id: 'todo', enabled: false })
   await order('card:todo.tasks').waitFor({ state: 'detached' })

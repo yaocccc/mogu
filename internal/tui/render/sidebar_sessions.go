@@ -21,8 +21,13 @@ const (
 	workbenchMuted = "153;158;163"
 )
 
-func workbenchAccent(theme config.Theme) string {
-	return workbenchColor(theme.Accent)
+func workbenchAccent(theme config.Theme) string { return workbenchColor(theme.Accent) }
+
+func sidebarAccent(theme config.Theme) string {
+	if theme.FramePreset == "" && theme.Accent == "#5fd7ff" {
+		return workbenchColor("#f4bc76")
+	}
+	return workbenchAccent(theme)
 }
 
 func workbenchColor(color string) string {
@@ -165,7 +170,7 @@ func ScrollbarMark(mark string) string { return workbenchStyle(mark, workbenchMu
 
 // NewSessionLabel uses the workbench palette.
 func NewSessionLabel(theme config.Theme) string {
-	return workbenchStyle("+", workbenchAccent(theme), false) + " " + workbenchStyle(tr(theme, "New session", "新会话"), workbenchMuted, false)
+	return navLabel(false, false, false, theme)
 }
 
 // Actions on the New session row.
@@ -174,34 +179,51 @@ const (
 	SidebarNewMore = "more"
 )
 
-// The New session row reveals the project list's "⋯" only while the pointer
-// is near its end; clicking it opens a menu drawn by the caller. Below this
-// width the whole row is the chat action.
+// Narrow rows reserve all cells for the navigation label.
 const (
 	sidebarNewMoreCells    = 4
 	sidebarNewActionsWidth = 10
 )
 
-// sidebarMoreStart is the first content column of the "⋯" hit area.
-func sidebarMoreStart(width int) int {
-	width = max(0, width)
+// SidebarMoreStart marks the persistent settings action on the label row.
+func SidebarMoreStart(width int) int {
 	return Variant(width < sidebarNewActionsWidth, width, width-sidebarNewMoreCells)
 }
 
-// sidebarNewRow draws the New session row at exactly the content width. Hover
-// never changes colors or backgrounds; it only reveals ⋯ when hover is "more".
-func sidebarNewRow(width int, hover string, theme config.Theme) string {
+func navLabel(home, selected, hovered bool, theme config.Theme) string {
+	label, icon := tr(theme, "New session", "新会话"), "+"
+	if home {
+		label, icon = tr(theme, "Home", "首页"), "⌂"
+	}
+	color := Variant(selected || hovered, workbenchText, workbenchMuted)
+	accent := Variant(!home || selected || hovered, sidebarAccent(theme), color)
+	return workbenchStyle(icon, accent, hovered) + " " + workbenchStyle(label, color, selected)
+}
+
+func navRow(width int, home, selected bool, hover, key string, theme config.Theme) string {
+	return navRowWithDraft(width, home, selected, hover, key, theme, false)
+}
+
+func navRowWithDraft(width int, home, selected bool, hover, key string, theme config.Theme, draft bool) string {
 	if width <= 0 {
 		return ""
 	}
-	start := sidebarMoreStart(width)
-	line := fit(NewSessionLabel(theme), start-Variant(start < width, 1, 0))
-	more := ""
-	if start < width && hover == SidebarNewMore {
-		more = workbenchStyle(projectMoreLabel, workbenchMuted, false)
-		width -= ansi.StringWidth(projectMoreLabel)
+	suffix := ""
+	if !home && SidebarMoreStart(width) < width {
+		suffix = strings.Repeat(" ", sidebarNewMoreCells-1) + workbenchStyle(projectMoreLabel, Variant(hover == SidebarNewMore, sidebarAccent(theme), workbenchMuted), false)
 	}
-	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))) + more
+	room := width - ansi.StringWidth(suffix)
+	dot := ""
+	if draft && room >= 4 {
+		dot = " " + workbenchStyle("●", sidebarAccent(theme), false)
+	}
+	line := fit(navLabel(home, selected, hover == SidebarNewChat, theme), room-ansi.StringWidth(dot)) + dot
+	pad := room - ansi.StringWidth(line)
+	if key != "" && ansi.StringWidth(key) < pad {
+		pad -= ansi.StringWidth(key)
+		suffix = workbenchStyle(key, workbenchMuted, false) + suffix
+	}
+	return line + strings.Repeat(" ", max(0, pad)) + suffix
 }
 
 // Status never shifts a history title.
@@ -281,7 +303,7 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 	if width <= 0 || height < SidebarSessionRows {
 		return nil
 	}
-	accent := workbenchAccent(theme)
+	accent := sidebarAccent(theme)
 	dim := workbenchColor(visualDim(theme))
 	count := min(len(sessions), height/SidebarSessionRows)
 	rows := make([]string, 0, count*SidebarSessionRows)

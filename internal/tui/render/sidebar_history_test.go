@@ -64,11 +64,11 @@ func TestSidebarHistoryViewport(t *testing.T) {
 	require.NoError(t, err)
 	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth", "sixth long session name"}, HistoryOffset: 99, HistoryHovered: 6}
 	for _, width := range []int{1, 4, 12, 32} {
-		layout := SidebarGeometry(9, ctx)
+		layout := SidebarGeometry(8, ctx)
 		if layout.HistoryOffset != 2 || layout.HistoryCount != 4 { // the footer takes the last row
 			t.Fatal("offset not clamped")
 		}
-		raw := Sidebar(nil, theme, width, 9, ctx)
+		raw := Sidebar(nil, theme, width, 8, ctx)
 		rows := strings.Split(ansi.Strip(raw), "\n")
 		for _, row := range rows {
 			require.Thatf(t, ansi.StringWidth(row) == width, "width %d: %q", width, row)
@@ -100,11 +100,14 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 		require.That(t, height != 38 || layout.HistoryCount == len(ctx.History), "tall sidebar should display all six recents")
 		require.That(t, strings.Contains(strings.Join(rows, "\n"), "sixth") == (layout.HistoryCount == len(ctx.History)), "sixth history row disagrees with viewport")
 		if layout.NewRow >= 0 && layout.NewRow < height-1 {
-			require.That(t, layout.HistoryStart == layout.ProjectRow+2 && strings.Contains(rows[layout.NewRow], "+ New"), "geometry differs from rendering")
+			require.That(t, layout.NewRow == layout.ProjectRow+2 && layout.HistoryStart >= layout.HomeRow+2 && strings.Contains(rows[layout.NewRow], "+ New"), "geometry differs from rendering")
 			for i := 0; i < layout.HistoryCount; i++ {
 				require.That(t, strings.Contains(rows[layout.HistoryStart+i*SidebarHistoryRows], ctx.History[i]), "history row mismatch")
 			}
-			require.That(t, layout.NewRow == layout.HistoryStart+layout.HistoryCount*SidebarHistoryRows+1 && !(layout.HistoryStart-1 < height-1 && strings.Contains(rows[layout.HistoryStart-1], "──")), "new session must follow history with spacing and no lower separator")
+			require.That(t, layout.HomeRow == layout.NewRow+2 && strings.Contains(rows[layout.HomeRow], "Home"), "navigation must precede history")
+			if height >= 20 {
+				require.That(t, strings.Contains(rows[layout.HistoryHeader], "Recents") && strings.Contains(rows[layout.HistoryStart-1], "──"), "missing Recents header or divider")
+			}
 		}
 		require.That(t, !strings.Contains(strings.Join(rows, "\n"), "open card"), "offscreen open session rendered in a separate block")
 	}
