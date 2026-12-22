@@ -121,13 +121,15 @@ const PREVIEW_PURIFY = {
   ADD_URI_SAFE_ATTR: ['type'],
 }
 
+const PURIFY_FRAGMENT = { ...PURIFY, RETURN_DOM_FRAGMENT: true } as const
+const PREVIEW_PURIFY_FRAGMENT = { ...PREVIEW_PURIFY, RETURN_DOM_FRAGMENT: true } as const
+
 export function sanitizeHTML(html: string, previewFiles?: boolean): string
 export function sanitizeHTML(html: string, previewFiles: boolean, fragment: true): DocumentFragment
 export function sanitizeHTML(html: string, previewFiles = false, fragment = false) {
   hook()
-  const config = previewFiles ? PREVIEW_PURIFY : PURIFY
-  if (fragment) return DOMPurify.sanitize(html, { ...config, RETURN_DOM_FRAGMENT: true }) ?? document.createDocumentFragment()
-  return DOMPurify.sanitize(html, config) as unknown as string
+  if (fragment) return DOMPurify.sanitize(html, previewFiles ? PREVIEW_PURIFY_FRAGMENT : PURIFY_FRAGMENT) ?? document.createDocumentFragment()
+  return DOMPurify.sanitize(html, previewFiles ? PREVIEW_PURIFY : PURIFY) as unknown as string
 }
 
 /** Markdown to sanitized HTML. */

@@ -1,6 +1,7 @@
 import type { MarkdownIt, Token } from 'markdown-it'
 
 const EXTENSION = /\.(?:png|jpe?g|gif|webp|svg|html?)$/i
+const HAS_EXTENSION = /\.(?:png|jpe?g|gif|webp|svg|html?)(?![a-z0-9])/i
 
 /** A filesystem path, not a URL. Never resolve dot segments or decode twice. */
 export function previewPath(value: string): string {
@@ -75,7 +76,7 @@ export function installFileLinks(md: MarkdownIt) {
           if (!path) continue
           const label = escape(token.content || path)
           markup(token, openButton(escape(path)) + (code ? `<code>${label}</code>` : label) + '</button>')
-        } else if (token.type === 'text' && token.content.includes('.')) {
+        } else if (token.type === 'text' && token.content.includes('.') && HAS_EXTENSION.test(token.content)) {
           markup(token, bareLinks(escape(token.content)))
         }
       }

@@ -15,19 +15,28 @@ export function useHistory(tab: Ref<Tab | null>, scroller: Ref<HTMLElement | nul
     frame = requestAnimationFrame(() => {
       frame = 0
       const el = scroller.value
-      if (!el || !tab.value || !el.clientHeight) return
-      const top = el.getBoundingClientRect().top
-      const h = el.clientHeight
+      const cur = tab.value
+      if (!el || !cur) return
+      const hasOlder = (cur.snapshot?.itemBase ?? 0) > 0
       const stubs = el.getElementsByClassName('mg-history-stub')
+      if (!hasOlder && !stubs.length) {
+        historyViewport(cur, [], false)
+        return
+      }
+      const h = el.clientHeight
+      if (!h) return
       const hits: { index: number; distance: number }[] = []
-      for (let i = firstBelow(stubs, top - h); i < stubs.length; i++) {
-        const node = stubs[i] as HTMLElement
-        const r = node.getBoundingClientRect()
-        if (r.top > top + 2 * h) break
-        hits.push({ index: Number(node.dataset.historyIndex), distance: Math.abs((r.top + r.bottom) / 2 - top - h / 2) })
+      if (stubs.length) {
+        const top = el.getBoundingClientRect().top
+        for (let i = firstBelow(stubs, top - h); i < stubs.length; i++) {
+          const node = stubs[i] as HTMLElement
+          const r = node.getBoundingClientRect()
+          if (r.top > top + 2 * h) break
+          hits.push({ index: Number(node.dataset.historyIndex), distance: Math.abs((r.top + r.bottom) / 2 - top - h / 2) })
+        }
       }
       const lead = following.value ? h : 2 * h
-      historyViewport(tab.value, hits.sort((a, b) => a.distance - b.distance).map(v => v.index), el.scrollTop <= lead)
+      historyViewport(cur, hits.sort((a, b) => a.distance - b.distance).map(v => v.index), hasOlder && el.scrollTop <= lead)
     })
   }
   watch([() => tab.value?.snapshot, () => tab.value?.phase], measureSoon, { flush: 'post' })
