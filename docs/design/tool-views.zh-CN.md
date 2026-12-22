@@ -11,4 +11,4 @@
 
 两类声明分别选定提供者，再判断条件。即使条件不匹配也不逐个试用其他提供者。这样，同一个工具的数据变化不会暗中切换解释规则；代价是覆盖内置卡片的插件必须自己考虑未命中的情况。
 
-注册、优先级与示例见 [Lua 参考](../tool-views.zh-CN.md)，数据边界见[公开协议](../protocol.zh-CN.md)，交互取舍见[插件 UI 设计](../plugin-ui-design.zh-CN.md)。
+注册、优先级与示例见 [Lua 参考](../tool-views.zh-CN.md)，数据边界见[公开协议](../protocol.zh-CN.md)，交互取舍见[插件 UI 设计](plugin-ui.zh-CN.md)。

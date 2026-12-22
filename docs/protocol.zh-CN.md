@@ -1,6 +1,6 @@
 # Mogu 协议：编写你自己的客户端
 
-[English](protocol.md) · [返回 README](../README.zh-CN.md) · [使用手册](guide.zh-CN.md) · [路线图](../README.zh-CN.md#路线图) · [文档导航](../README.zh-CN.md#文档)
+[English](protocol.md) · [文档导航](../README.zh-CN.md#文档) · [使用指南](guide.zh-CN.md) · [架构设计](architecture.zh-CN.md) · [协议索引](#协议索引)
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
@@ -10,7 +10,7 @@
 2. 每次连接都要[检查版本](#版本检查)。协议 5 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
-查方法与事件请用[手册索引](guide.zh-CN.md#协议概览)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
+查方法与事件请用文末[协议索引](#协议索引)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
 
 ## 完整示例
 
@@ -58,7 +58,7 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 **地址和凭据从哪里来。**
 
-- 其他机器上的客户端（以及任何浏览器）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对](guide.zh-CN.md#配对)。
+- 其他机器上的客户端（以及任何浏览器）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对与远程访问](configuration.zh-CN.md#配对与远程访问)。
 - 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`（首个回环地址，无回环时取首个监听地址）、`urls`（全部监听地址）、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
 
 **消息大小**。长会话的快照可能有好几 MB。上限按解密后的单条 JSON 消息计算：daemon 在 `/ws` 上接收至多 16 MiB，在 `/pair` 上至多 1 KiB；官方客户端分别接收至多 128 MiB 和 4 KiB。
@@ -87,9 +87,7 @@ TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提�
 
 **记录格式**。每个方向使用各自的 Noise 传输密钥（计数器 nonce，关联数据为空）。一条 JSON 消息被拆成每片最多 65,518 字节的片段，每片前加一个标志字节（`1` 表示后面还有，`0` 表示最后一片），加密后成为一条最多 65,535 字节的二进制 WebSocket 消息。非最后片段必须是满长。空消息、其他标志值、超出上限以及解密失败（篡改、重放、乱序、截断）都会结束连接，其密钥不得再用。所有片段认证通过后才交付整条消息。
 
-**能保护**：PIN、凭据和每一帧在网络路径上不被窃听或篡改，每个连接使用新的临时密钥。**不能保护**：流量元数据（地址、时间、大小、路径）和 `/healthz`；代码可能被篡改的浏览器页面（例如通过明文 `http://` 加载）；已经泄露的凭据，例如旧版本通过明文 `ws://` 发送过的凭据（请撤销后重新配对）。`paired-devices.json` 中的哈希用于认证 daemon：持有它们的人可以对这些设备冒充 daemon 并拿到其凭据，因此该文件须作为秘密保管。本设计未经独立审计。
-
-**兼容与升级**。auth 1 与 auth 2 双向都不互通，客户端也不会回退。请同时升级 `mogud`、本机和远程 TUI、WebUI 静态文件和自定义客户端。已有配对继续有效：凭据和 `paired-devices.json` 不变；WebUI 在同一页面来源和同一 daemon 地址下沿用已保存的凭据，无需重新配对。
+**能保护**：PIN、凭据和每一帧在网络路径上不被窃听或篡改，每个连接使用新的临时密钥。**不能保护**：流量元数据（地址、时间、大小、路径）和 `/healthz`；代码可能被篡改的浏览器页面（例如通过明文 `http://` 加载）；已经泄露的凭据（请撤销后重新配对）。`paired-devices.json` 中的哈希用于认证 daemon：持有它们的人可以对这些设备冒充 daemon 并拿到其凭据，因此该文件须作为秘密保管。本设计未经独立审计。
 
 ## 消息
 
@@ -217,7 +215,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 - 操作应答、`session.operationChanged` 与 `meta.pendingOperations` 可带同一操作 ID 单调不减的 `seq`。忽略较小序号；任一方缺省或为零时按原逻辑处理。
 - `operations.acknowledge {operationId}` 只记录用户已知悉不确定结果，不重发输入，也不解除独立的尾部围栏或授予下一次写入许可。
 
-只读恢复示例：[minimal-client](../examples/minimal-client/main.go)。提供已配对连接参数，把 `MOGU_OPERATION_ID` 设为**原操作 ID**。示例查询回执，检查返回的 `operationId` 与查询一致且 `state` 非空。它不提交输入。旧服务端、查询错误或 `not_found` 都不是重试许可。更换服务端版本前参阅[停写、备份与恢复](guide.zh-CN.md#停写备份与恢复)。
+只读恢复示例：[minimal-client](../examples/minimal-client/main.go)。提供已配对连接参数，把 `MOGU_OPERATION_ID` 设为**原操作 ID**。示例查询回执，检查返回的 `operationId` 与查询一致且 `state` 非空。它不提交输入。旧服务端、查询错误或 `not_found` 都不是重试许可。更换服务端版本前参阅[停写、备份与恢复](configuration.zh-CN.md#停写备份与恢复)。
 
 **判断写入为何被阻止**
 
@@ -300,7 +298,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 **历史分页。** 若省略 `maxBytes` 或传 0，默认预算为 64 KiB。预算针对编码后的对话条目，不包括元数据，也不是整条 WebSocket 消息的大小上限。快照的 `itemBase` 是首个返回条目的绝对索引，缺省为 0。
 
 - 滚动到已加载历史的顶部时，以当前起点作为右开边界 `before`，调用 `session.history`，参数为 `{session,before,revision,maxBytes}`。结果 `{revision,itemBase,items}` 覆盖紧邻的区间 `[itemBase,before)`。仅当会话、版本和边界仍匹配时才把这一页插到前面；版本过期会产生冲突，应丢弃旧页，不能混合版本。起点为 0 即已到头。
-- 单条数据超过页预算时，用带 `deferredBytes` 的占位条目表示。需要查看原文时调用 `session.itemChunk`，传 `{session,index,revision,offset}`（条目绝对索引，字节偏移从 0 开始）。每次响应为 `{revision,data,next,done}`。将每块 `data` 分别按 Base64 解码并拼接字节，以下一个偏移量 `next` 继续；直到 `done` 才把完整字节解析为原条目的 JSON。不能拼接不同版本的分块。`deferredBytes` 正是这些拼接字节的长度，包含其中完整的 `display`。启用 `toolDisplay` 时，工具的占位条目（包括运行中工具）可带由原条目求出的紧凑 `display`，不含 `detail`。此时，条目的 `toolName` 和 `toolId` 能完整放入页预算时也会一并下发；放不下的标识直接省略，绝不截断，并优先保留卡片和条目 `id`。完整条目加载期间，有紧凑卡片时应以它替代已缓存的旧卡片。按任务读取记录时只能使用占位条目或完整条目自身的 `toolId`，不得从展示文本反推 ID 或工具名。没有紧凑卡片时，占位条目不带工具标识。
+- 单条数据超过页预算时，用带 `deferredBytes` 的占位条目表示。需要查看原文时调用 `session.itemChunk`，传 `{session,index,revision,offset}`（条目绝对索引，字节偏移从 0 开始）。每次响应为 `{revision,data,next,done}`。将每块 `data` 分别按 Base64 解码并拼接字节，以下一个偏移量 `next` 继续；直到 `done` 才把完整字节解析为原条目的 JSON。不能拼接不同版本的分块。`deferredBytes` 正是这些拼接字节的长度，包含其中完整的 `display`。启用 `toolDisplay` 时，工具的占位条目（包括运行中工具）可带由原条目求出的紧凑 `display`，不含 `detail`。此时，条目的 `toolName` 和 `toolId` 能完整放入页预算时也会一并下发；放不下的标识直接省略，绝不截断，并优先保留卡片和条目 `id`。完整条目加载期间，有紧凑卡片时应以它替代已缓存的旧卡片。没有紧凑卡片时，占位条目不带工具标识。
 - 分页订阅可再加 `"lazyToolDetails":true`，已结束的工具（包括有工具视图的工具）以摘要下发：`toolSummary: true`、参数摘要 `toolHint`、`text` 中的短输出预览，以及标识、状态和来源字段；不含参数、详情、附件和思考内容。快照、历史页和补丁都按摘要大小计入预算，大段 Bash 输出、文件内容或 Diff 不再占满一页。摘要不是 `deferredBytes` 占位，也不预告完整大小。运行中的工具在分页预算内实时推送。单个工具条目过大时，替换补丁可同时包含其 `deferredBytes` 占位条目和后续条目。工具结束后，后续补丁会将其替换为摘要。仅在用户展开或查看原生详情时，以条目绝对索引和当前版本调用同一个 `session.itemChunk` 读取原文。客户端可缓存完整条目并代替摘要显示，直到补丁替换该条目或重新订阅。
 - 补丁索引始终是绝对索引；访问本地已加载条目时需减去当前起点。若收到 `windowReset: true`，不要应用补丁，而应带相同预算重新订阅。同一版本的各客户端可以加载不同长度的历史。
 
@@ -314,7 +312,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 {"plugin":"review","genericDetail":true,"title":[{"text":"Review · "},{"text":"src/parser.go","code":true}],"badge":[{"text":"Approved","tone":"success"}],"blocks":[{"kind":"output","text":"No issues."}]}
 ```
 
-- `plugin` 标识来源：已启用插件的 ID，或保留值 `@host`，表示 [mogud 内置模板](tool-views.zh-CN.md#内置模板与优先级)。不要把 `@host` 当作可列出或可配置的插件。其余字段可选。`expanded` 建议初始展开状态；`title`、`badge` 是文本片段数组；`blocks` 是卡片正文。当前工具卡片设置 `genericDetail:true`，保留宿主原生工具详情；即使是完整项，也不预先生成 `detail` 或命名页面。卡片或列表行可带 `timer:{startedAt,finishedAt?}`，单位为 Unix 毫秒。没有结束时间时由客户端本地计时。
+- `plugin` 标识来源：已启用插件的 ID，或保留值 `@host`，表示 [mogud 内置模板](tool-views.zh-CN.md#worker-与内置模板)。不要把 `@host` 当作可列出或可配置的插件。其余字段可选。`expanded` 建议初始展开状态；`title`、`badge` 是文本片段数组；`blocks` 是卡片正文。当前工具卡片设置 `genericDetail:true`，保留宿主原生工具详情；即使是完整项，也不预先生成 `detail` 或命名页面。卡片或列表行可带 `timer:{startedAt,finishedAt?}`，单位为 Unix 毫秒。没有结束时间时由客户端本地计时。
 - 每个片段含 `text`，可选 `tone`（`default`、`muted`、`dim`、`accent`、`success`、`warning`、`danger`）和布尔值 `bold`、`italic`、`underline`、`strike`、`code`，按顺序拼接。块的 `kind` 为 `line`、`heading`、`text` 或 `field` 时用 `spans`（字段另有纯文本 `label`）；`code`、`output`、`markdown` 用字符串 `text`；`section` 用 `label`、嵌套 `blocks` 和初始折叠状态 `collapsed`；`list` 用 `rows`。`button` 用 `label` 标注按钮。`omitted` 是裁掉的文本行数或省略的匹配行数。
 - 列表行可含 `spans`、`meta`（也是片段数组）、可选的 `marker`（片段数组，前置标记或图标；拼接文本精确为 `[loading]`、不含多余空白时，客户端改显示主题色加载动效，不能动画时可静态回退，与工具名或 `markerLabel` 无关；其它位置的该文本按原样显示）、`markerLabel`（纯文本，作为标记的读屏和悬停标签，不额外显示）、`hint`（片段数组，标题后可截短的附加信息，不影响命名视图标题）、`timer` 和嵌套的 `blocks`。`collapsed:true` 让行内块初始折叠。
 - 一律按不可信文本处理。仅 `markdown` 支持行内斜体、粗体、删除线和代码；不执行 HTML、链接、终端控制序列或命令。跳过未知类型，保留真实工具名、错误状态和查看原始结果的入口。客户端不需要模板、回调或桥调用指令。缺失或不可用时按原有方式展示。
@@ -389,7 +387,7 @@ Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超�
 
 受支持的原生 Codex 审批（`confirm` 或 `select`）可能带 `"trustDirectory":"/home/me/work/mogu"`。客户端显示完整路径，并提供非默认的「信任(mogu)」。发送 `"trustDirectory":true` 及会话、对话框和 `bindingEpoch`，不带 `value`、`confirmed` 或 `cancelled`。客户端不能指定路径。daemon 拒绝未提供该操作的授权。Codex 原生的会话内指定命令或主机授权独立保留。
 
-仅在当前请求一次性批准成功后，daemon 才将绑定的工作目录写入 [mogud.json](guide.zh-CN.md#mogudjson)。若保存失败，当前批准可能已生效。daemon 对工作目录完全相同的所有 Codex 会话中待处理及后续受支持审批逐次批准，跨客户端和重启有效。已有人答复、已撤回、已过期的请求和普通提问除外。命令、联网、文件修改和权限请求可能影响目录外的资源。全局 `trustAll` 仅能在 daemon 主机上配置。
+仅在当前请求一次性批准成功后，daemon 才将绑定的工作目录写入 [mogud.json](configuration.zh-CN.md#mogudjson)。若保存失败，当前批准可能已生效。daemon 对工作目录完全相同的所有 Codex 会话中待处理及后续受支持审批逐次批准，跨客户端和重启有效。已有人答复、已撤回、已过期的请求和普通提问除外。命令、联网、文件修改和权限请求可能影响目录外的资源。全局 `trustAll` 仅能在 daemon 主机上配置。
 
 客户端按 `method` 选择对话框。`title` 和 `placeholder` 只用于展示，不承载协议。Codex 的用户输入请求仅支持能用 `input` 或 `select` 表达的单题阻塞请求。`input` 的 `options` 为建议项，可选原文或自由输入；`select` 只能选候选项。不支持的请求会被拒绝；异步助手消息不会打开对话框或触发用户输入。
 
@@ -440,7 +438,7 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 
 以下内容不需要会话：
 
-- **Dashboard**。`dashboard.subscribe` 立即返回当前完整统计（`view.Dashboard`）；之后 `dashboard.changed` 事件只向已订阅的连接发送完整替换。`dashboard.unsubscribe` 停止推送。两者均可重复调用，按连接生效。`revision` 只在同一 daemon 生命周期内可比较，重连后请重新订阅。可用 `{"passive":true}` 被动订阅：不会发起或维持历史扫描，但收到同样的快照与事件（含 `pluginCards` 和 `pluginMeters`）。不显示历史组件，或普通订阅返回 `unavailable/no_pi_history` 时使用；没有历史来源时被动订阅仍成功，并置 `failed`。再次订阅即切换模式。
+- **Dashboard**。`dashboard.subscribe` 立即返回当前完整统计（`view.Dashboard`）；之后 `dashboard.changed` 事件只向已订阅的连接发送完整替换。`dashboard.unsubscribe` 停止推送。两者均可重复调用，按连接生效。`revision` 只在同一 daemon 生命周期内可比较，重连后请重新订阅。可用 `{"passive":true}` 被动订阅：不会发起或维持历史扫描，但收到同样的快照与事件（含 `pluginCards` 和 `pluginMeters`）。不显示历史组件，或普通订阅返回 `unavailable/no_history_store` 时使用；没有历史来源时被动订阅仍成功，并置 `failed`。再次订阅即切换模式。
   活动热力图覆盖含本周在内的最近 36 周。`window.counts` 包含 252 个每日计数，起点 `window.start` 是 daemon 本地日期的周一，`todayIndex` 是今天在该数组中的下标。显示最近 N 周时，若有 `window.stats.byWeeks[N-1]`，直接取该项的去重会话数与项目数，不要累加。
 
 ### 插件命令与 Dashboard 卡片
@@ -486,7 +484,7 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 
 仅在发起调用的视图仍是当前视图时展示结果。浏览、选择、滚动均在本地完成。忽略不支持的视图，保留 `notify` 和 `editor`。使用原生控件，不执行插件渲染代码。切换视图、绑定变化或断线后丢弃迟到的应答；不要为了重新打开视图而再次执行命令。
 
-[可选快照](guide.zh-CN.md#命令面板与快照)是 Lua 命令的输入，不是客户端字段。客户端不能选择数据提供方或指定其参数。daemon 在提供数据前核对订阅、代次和历史读取权限。快照不可用时，命令仍可返回降级内容。
+[可选快照](plugins.zh-CN.md#命令面板与快照)是 Lua 命令的输入，不是客户端字段。客户端不能选择数据提供方或指定其参数。daemon 在提供数据前核对订阅、代次和历史读取权限。快照不可用时，命令仍可返回降级内容。
 
 ### 插件卡片操作
 
@@ -534,7 +532,7 @@ daemon 在执行时根据已发布的快照解析命令或专用回调及其参�
 
 每项 `proto.PluginInfo` 包含 `id` 和以下设置及状态：
 
-- 从应答中读取 `name`、`description`、`descriptionZh` 和 `version`。当前 daemon 使用插件返回的元数据，不读取旧版 `-- @name`、`-- @description`、`-- @descriptionZh` 或 `-- @version` 注释。名称缺失时用 ID，简介可为空。简体中文界面优先使用非空的 `descriptionZh`。展示文本一律按不可信内容处理，操作请求仍使用精确的 `id`。
+- 从应答中读取 `name`、`description`、`descriptionZh` 和 `version`。名称缺失时用 ID，简介可为空。简体中文界面优先使用非空的 `descriptionZh`。展示文本一律按不可信内容处理，操作请求仍使用精确的 `id`。
 - `enabled` 表示已列入 `mogud.json`，`active` 表示正在运行。`available` 表示源码安全且可读，不保证能成功加载。
 - 可选的 `PluginInfo.toolViews` 列出运行中插件声明的 `driver:tool` 键，不含模板，也不保证选中。卡片和用量分别按键取插件 ID 字典序第一名。覆盖卡片不会替换用量声明。
 
@@ -630,3 +628,43 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 - **其余一切都通过协议从 daemon 获取**。客户端不读 daemon 主机上的文件，也不启动 agent。它可以运行在另一台机器上，官方客户端也是这样工作的。
 - **设备凭据权限很大**。持有凭据的人可以让 daemon 以 daemon 用户的身份运行 agent 及其工具（读写文件、执行命令）。请像保管密码一样保管它，不要写进日志，也不要放进会被记录的 URL。Dashboard 订阅者还能看到 daemon 主机上所有项目的聚合统计。
 - **没有内置 TLS，但 WebSocket 已加密**。daemon 监听回环地址，也可选择监听私网 IPv4 字面地址；所有 TCP WebSocket 都使用[加密传输](#传输加密)。跨公网时请使用可信 TLS 反向代理（`wss://`）或 SSH 隧道，并为客户端配对。
+
+## 协议索引
+
+协议 `5` 在 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go) 中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
+
+| 章节 | 方法 |
+| --- | --- |
+| [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
+| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`、`sessions.dirs` |
+| [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`、`sessions.hide`、`sessions.restore` |
+| [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
+| [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
+| [文件预览](#助手回复中的文件预览) | `fs.preview` |
+| [会话句柄](#2-获取会话句柄) | `session.new`、`session.open` |
+| [订阅与历史](#3-订阅并跟随) | `session.subscribe`、`session.history`、`session.itemChunk` |
+| [工具视图](#声明式工具视图) | `session.toolView` |
+| [路由与恢复](#路由提交) | `session.selectRoute`、`session.submit`、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge` |
+| [会话操作](#4-操作) | `session.abort`、`session.dequeue`、`session.compact`、`session.models`、`session.commands` |
+| [对话框与问卷](#5-回答对话框) | `session.dialog` |
+| [离开](#6-离开) | `session.unsubscribe`、`session.close` |
+| [分叉](#7-从某一轮分叉) | `session.fork` |
+| [共享速度](#其他功能与兼容性) | `speed.list`、`speed.set` |
+| [Dashboard](#其他订阅与数据) | `dashboard.subscribe`、`dashboard.unsubscribe` |
+| [插件命令](#插件命令与-dashboard-卡片) | `plugins.run` |
+| [卡片操作](#插件卡片操作) | `plugins.act` |
+| [摘要](#会话摘要) | `session.summary` |
+| [插件设置](#插件设置) | `plugins.list`、`plugins.setEnabled`、`plugins.reload` |
+| [后端工具](#后端工具设置) | `backend.tools`、`backend.setToolDisabled` |
+| [套餐设置](#套餐额度设置) | `usage.settings`、`usage.setEnabled`、`usage.setSource` |
+| [额度与账号](#其他功能与兼容性) | `usage.plans`、`usage.unsubscribe`、`accounts.list`、`accounts.unsubscribe` |
+
+| 接收方 | 事件 |
+| --- | --- |
+| 所有连接 | [`sessions.live`、`sessions.changed`、`projects.changed`](#1-发现)、[`speed.changed`](#其他功能与兼容性)、[`usage.settingsChanged`](#套餐额度设置)、[`backend.toolsChanged`](#后端工具设置) |
+| 所有连接（插件） | [`plugins.commandsChanged`](#插件命令与-dashboard-卡片)、[`plugins.sidebarChanged`](#插件侧栏与底栏)、[`plugins.summaryChanged`](#会话摘要)、[`plugins.changed`](#插件设置) |
+| 会话订阅者 | [`session.patch`](#3-订阅并跟随)、[`session.operationChanged`](#路由提交)、[`session.notify`、`session.editor`](#5-回答对话框)、[`session.closed`](#6-离开) |
+| Dashboard 订阅者 | [`dashboard.changed`](#其他订阅与数据) |
+| 额度、账号各自的订阅者 | [`usage.changed`、`accounts.changed`](#其他功能与兼容性) |
+
+[错误码](#错误)：`bad_request`、`conflict`、`unknown_method`、`not_found`、`busy`、`read_only`、`backend`、`unknown`、`internal`、`unavailable`
