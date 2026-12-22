@@ -195,7 +195,6 @@ func TestDisplayChecklistBoundaries(t *testing.T) {
 		func(r *view.DisplayRow) { r.Checked = new(false) },
 		func(r *view.DisplayRow) { r.Action = &view.DisplayAction{ID: "a", Label: "open"} },
 		func(r *view.DisplayRow) { r.Actions = []view.DisplayAction{{ID: "a", Label: "open"}} },
-		func(r *view.DisplayRow) { r.Open = &view.DisplayOpen{Kind: "subsession"} },
 		func(r *view.DisplayRow) { r.Collapsed = true },
 		func(r *view.DisplayRow) { r.Blocks = []view.DisplayBlock{{Kind: "text", Text: "child"}} },
 		func(r *view.DisplayRow) { r.Timer = &view.DisplayTimer{StartedAt: 1000} },
@@ -230,11 +229,11 @@ func TestDisplayDeclaredRowIntro(t *testing.T) {
 		{Collapsed: true, Spans: []view.PluginSpan{{Text: "标题Title"}}, Hint: []view.PluginSpan{{Text: "HINT"}}, Blocks: []view.DisplayBlock{{Kind: "text", Text: "BODY"}}},
 		{Collapsed: true, Spans: []view.PluginSpan{{Text: "Idle"}}},
 	}}}
-	p := DisplayIntro(blocks, testTheme(), 11, nil)
+	p := displayBlocks(blocks, testTheme(), 11, nil, "intro")
 	require.That(t, len(p.Lines) == 2 && len(p.Targets) == 1, p)
 	head := ansi.Strip(p.Lines[0])
 	require.That(t, head == "› 标题Title" && !strings.Contains(ansi.Strip(p.Lines[1]), "›"), head, p.Lines)
-	p = DisplayIntro(blocks, testTheme(), 11, map[string]bool{p.Targets[0].ID: true})
+	p = displayBlocks(blocks, testTheme(), 11, map[string]bool{p.Targets[0].ID: true}, "intro")
 	require.That(t, strings.Contains(ansi.Strip(strings.Join(p.Lines, "\n")), "BODY"), p)
 }
 
@@ -434,21 +433,12 @@ func TestToolDisplayHostStatusAndPendingRaw(t *testing.T) {
 	}
 }
 
-func TestToolDisplayLegacyChildInert(t *testing.T) {
-	it := displayFixture()
-
-	it.Display.Blocks = []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{{Key: "0", Spans: []view.PluginSpan{{Text: "OLD"}}, Open: &view.DisplayOpen{Kind: "subsession", Task: 0}}}}}
-
-	lines, blocks := displayCard(it, testTheme(), Options{ToolViews: true, ExpandTools: true}, 80)
-	require.That(t, len(blocks) == 1 && strings.Contains(ansi.Strip(strings.Join(lines, "")), "OLD"), lines, blocks)
-}
-
 func TestToolDisplaySafeDetailAndRaw(t *testing.T) {
 	item := displayFixture()
 	item.Arguments = []byte(`{"secret":"ARG"}`)
 	item.Details = []byte(`{"data":"NATIVE"}`)
 	item.Display.Detail = append(item.Display.Detail, view.DisplayBlock{Kind: "line", Spans: []view.PluginSpan{{Text: "A\x1b["}, {Text: "2J\u202eB"}}}, view.DisplayBlock{Kind: "markdown", Text: "**hi** \x1b]52;c;secret\aend"})
-	rows := DisplayIntro(item.Display.Detail, testTheme(), 80, nil).Lines
+	rows := displayBlocks(item.Display.Detail, testTheme(), 80, nil, "intro").Lines
 	plain := ansi.Strip(strings.Join(rows, "\n"))
 	require.That(t, strings.Contains(plain, "AB") && strings.Contains(plain, "hi end") && !strings.ContainsAny(plain, "\u202e\x07") && !strings.Contains(plain, "secret") && !strings.Contains(plain, "ORIGINAL"), plain)
 	plain = ansi.Strip(strings.Join(rawTool(item, testTheme(), 80), "\n"))
@@ -457,7 +447,7 @@ func TestToolDisplaySafeDetailAndRaw(t *testing.T) {
 	}
 	require.That(t, !strings.Contains(plain, "DETAIL"), plain)
 	for _, width := range []int{1, 5, 14, 40} {
-		for _, row := range DisplayIntro(displayFixture().Display.Blocks, testTheme(), width, nil).Lines {
+		for _, row := range displayBlocks(displayFixture().Display.Blocks, testTheme(), width, nil, "intro").Lines {
 			require.Thatf(t, ansi.StringWidth(row) <= width, "%q exceeds %d", row, width)
 		}
 	}
@@ -513,7 +503,7 @@ func TestToolDisplayCompactChildRows(t *testing.T) {
 			}
 		}
 	}
-	detail := ansi.Strip(strings.Join(DisplayIntro(item.Display.Blocks, testTheme(), 80, nil).Lines, "\n"))
+	detail := ansi.Strip(strings.Join(displayBlocks(item.Display.Blocks, testTheme(), 80, nil, "intro").Lines, "\n"))
 	require.That(t, strings.Contains(detail, "并且保证") && strings.Contains(detail, "1m4s"), "detail keeps full wrapped rows", detail)
 }
 
@@ -655,7 +645,7 @@ func TestToolDisplayRichCompactRows(t *testing.T) {
 			}
 		}
 	}
-	detail := ansi.Strip(strings.Join(DisplayIntro(item.Display.Blocks, testTheme(), 120, nil).Lines, "\n"))
+	detail := ansi.Strip(strings.Join(displayBlocks(item.Display.Blocks, testTheme(), 120, nil, "intro").Lines, "\n"))
 	require.That(t, strings.Contains(detail, "✓ 任务标题  bash command=ls") && strings.Contains(detail, right) && strings.Contains(detail, "✗ 实现") && strings.Contains(detail, "• Legacy"), detail)
 	require.That(t, !strings.Contains(detail, "completed") && !strings.Contains(detail, "\x1b[2J"), detail)
 }

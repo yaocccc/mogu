@@ -22,7 +22,6 @@ func TestPluginBlocksWire(t *testing.T) {
 		}`},
 		{"tool view zero epoch", &ToolViewParams{}, `{"session":"s","bindingEpoch":0,"item":"i","target":"a"}`},
 		{"tool view only", &ToolViewResult{}, `{"open":{"container":"modal","title":"Tasks","blocks":[]}}`},
-		{"tool view with recording", &ToolViewResult{}, `{"open":{"container":"inspector","title":"Task","blocks":[]},"transcript":{"kind":"subsession","task":1}}`},
 		{"no bindings", &PluginCommands{}, `{"commands":[]}`},
 		{"host binding", &PluginCommands{}, `{"commands":["ctx.show"],"bindings":{"header.ctx_stat":{"command":"ctx.show","id":"g1"}}}`},
 	} {

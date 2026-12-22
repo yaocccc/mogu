@@ -222,11 +222,6 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 		m.resetBinding(t)
 		t.dirty = true // A metadata-only patch can clear historical assistant stats.
 		t.comp = completion{}
-		for w := range m.childPages {
-			if w.session == t.session {
-				w.halted, w.pending = true, false
-			}
-		}
 	}
 	if t.logicalID != "" || meta.File != "" {
 		t.file = meta.File
@@ -345,7 +340,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	}
 	if t != nil && r.epoch != t.epoch {
 		switch r.method {
-		case proto.MethodSessionModels, proto.MethodSessionWorkerTranscript, proto.MethodModelsPreview:
+		case proto.MethodSessionModels, proto.MethodModelsPreview:
 			return nil, nil
 		}
 	}

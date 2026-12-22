@@ -539,9 +539,9 @@ The machine running `mogu` stores `tui.json` and `daemon-tokens.json`. The other
 
 **Network endpoints.** The daemon has no built-in TLS. WebSockets are encrypted on both loopback and [private networks](#private-network), but this does not protect a page loaded over HTTP. Across untrusted networks use a trusted HTTPS/WSS reverse proxy or an SSH tunnel.
 
-- TCP [encrypted transport](protocol.md#transport-encryption): for `GET /ws`, offer exactly `mogu.noise.v1, mogu.rpc.v4` in that order. For `GET /pair`, offer only `mogu.noise.v1`. Both select `mogu.noise.v1`. Do not send credentials in `Authorization`, subprotocols or URL queries. This causes the upgrade to be rejected (HTTP 401).
+- TCP [encrypted transport](protocol.md#transport-encryption): for `GET /ws`, offer exactly `mogu.noise.v1, mogu.rpc.v5` in that order. For `GET /pair`, offer only `mogu.noise.v1`. Both select `mogu.noise.v1`. Do not send credentials in `Authorization`, subprotocols or URL queries. This causes the upgrade to be rejected (HTTP 401).
 - `/ws` accepts only paired devices that prove their credentials in the encrypted channel, not the private local token. Unknown devices get close code `4401`. This signal is unauthenticated; never delete credentials on that basis.
-- `GET /healthz` requires no authentication and returns `{"ok":true,"protocol":4,"auth":2}`.
+- `GET /healthz` requires no authentication and returns `{"ok":true,"protocol":5,"auth":2}`.
 
 ### Plan usage and accounts (outbound requests)
 
@@ -1015,7 +1015,7 @@ During a cross-instance send, Mogu masks common credential values in the copied 
 
 The TUI guards `session.abort` with the displayed writer generation when available and the running operation ID when unambiguous. A forced `session.close` can guard the generation too. If a guard no longer matches, nothing stops: the TUI warns without retrying or changing your queue or draft.
 
-For protocol 4, see [connecting](protocol.md#connecting), [messages](protocol.md#messages) and the [client flow](protocol.md#typical-client-flow). **Never automatically resend after `unknown`.**
+For protocol 5, see [connecting](protocol.md#connecting), [messages](protocol.md#messages) and the [client flow](protocol.md#typical-client-flow). **Never automatically resend after `unknown`.**
 
 | Protocol guide | Methods |
 | --- | --- |
@@ -1033,8 +1033,7 @@ For protocol 4, see [connecting](protocol.md#connecting), [messages](protocol.md
 | [Dialogs](protocol.md#5-answer-dialogs) | `session.dialog` |
 | [Questionnaires](protocol.md#5-answer-dialogs) | Use `session.dialog` to navigate, save individual answers, review and explicitly submit |
 | [Leaving](protocol.md#6-leave) | `session.unsubscribe`, `session.close` |
-| [Subsessions](protocol.md#7-subsession-conversations) | `session.workerTranscript` |
-| [Forks](protocol.md#8-fork-from-a-turn) | `session.fork` |
+| [Forks](protocol.md#7-fork-from-a-turn) | `session.fork` |
 | [Shared speed](protocol.md#other-features-and-compatibility) | `speed.list`, `speed.set` |
 | [Dashboard](protocol.md#other-subscriptions-and-data) | `dashboard.subscribe`, `dashboard.unsubscribe` |
 | [Plugin commands](protocol.md#plugin-commands-and-dashboard-cards) | `plugins.run` |

@@ -30,7 +30,7 @@ const (
 type Capabilities struct {
 	SetThinking, Images, Steer, FollowUp, Dequeue bool
 	Compact, CompactInstructions, Fork, Commands  bool
-	WorkerTranscript, LiveRename                  bool
+	LiveRename                                    bool
 	// Commands and compaction on saved history require a verified selection.
 	RequireAppliedSelection bool
 	SharedSpeed             bool // instance-wide default in addition to turn overrides

@@ -48,7 +48,6 @@ func (v *vm) api(validateView ToolViewValidator) *lua.LTable {
 	tools := L.NewTable()
 	tools.RawSetString("register", L.NewFunction(v.registerToolView("card", validateView)))
 	tools.RawSetString("usage", L.NewFunction(v.registerToolView("usage", validateView)))
-	tools.RawSetString("transcript", L.NewFunction(v.registerToolView("transcript", validateView)))
 	api.RawSetString("tools", tools)
 	api.RawSetString("on", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)

@@ -149,7 +149,7 @@ func TestFilePreviewDeferred(t *testing.T) {
 			defer cancel()
 			p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 2)}
 			h := newHandle(s, "", cwd)
-			bindChildHistory(t, h)
+			bindColdPiHistory(t, h)
 			h.subscribeTestPeer(p, proto.SessionRef{})
 			s.handles = map[string]*handle{h.id: h}
 			v := proto.FSPreviewParams{Session: h.id, BindingEpoch: new(uint64), Path: "page.html"}

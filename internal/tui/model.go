@@ -25,7 +25,6 @@ package tui
 import (
 	"cmp"
 	"context"
-	"errors"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -170,7 +169,7 @@ type Model struct {
 	// inspector is the open tool details pane.
 	inspector toolInspector
 	toolFocus toolCardFocus
-	childGen  uint64 // last child session page (child_page.go)
+	namedGen  uint64 // pending named tool view requests (tool_view.go)
 	// sel is the one mouse selection (selection.go).
 	sel mouseSelection
 	// target opens clicked files and links (message_target.go).
@@ -304,9 +303,6 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 	if t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting || t.scrollbarVisible(now) {
 		return true, frameEvery
 	}
-	if m.inspector.child.animatingTools() && m.inspectorOpen() {
-		return true, frameEvery
-	}
 	if m.dashboardPulsing() {
 		return true, frameEvery
 	}
@@ -336,7 +332,7 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 	if d := t.deferred; d != nil && !d.due.IsZero() && (!covered || d.manual) {
 		return true, max(time.Millisecond, d.due.Sub(now))
 	}
-	if t.doc.LiveSecond != 0 || m.inspector.liveTimer() {
+	if t.doc.LiveSecond != 0 {
 		return true, time.Second - time.Duration(now.Nanosecond())
 	}
 	return false, 0
@@ -364,7 +360,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.update(msg)
 	// The dashboard subscription follows what is on screen after every
 	// message (dashboard.go); tests drive m.update and reconcile explicitly.
-	return m, tea.Batch(cmd, m.ensureDashboard(), m.ensureTick(), m.ensureChildPoll(), m.updatePointer())
+	return m, tea.Batch(cmd, m.ensureDashboard(), m.ensureTick(), m.updatePointer())
 }
 
 // update handles one message, then loads what an open model panel lacks.
@@ -413,8 +409,6 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		}
 	case namedRefresh:
 		return m.refreshNamed(v)
-	case childPollMsg:
-		return m.childPoll(v)
 	case dashboardMeterTick:
 		if v.gen == m.generation {
 			m.dash.meterTickPending = false
@@ -469,14 +463,6 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		if v.gen == m.generation {
 			if m.requestTab(v.req).staleAction(v.req) {
 				return nil
-			}
-			if v.req.method == proto.MethodSessionWorkerTranscript {
-				if m.settleChild(v.req) == nil {
-					return nil
-				}
-				if errors.Is(v.err, context.DeadlineExceeded) {
-					return m.warn(m.tr("Recording read timed out · retrying", "会话记录读取超时 · 将重试"))
-				}
 			}
 			m.fail(v.req.method + m.tr(": result unknown, not resent automatically · ", ": 结果未知，未自动重发 · ") + v.err.Error())
 			return m.disconnected()

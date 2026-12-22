@@ -874,7 +874,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 		routed = true
 	case proto.MethodSessionCompact, proto.MethodSessionDequeue, proto.MethodSessionFork, proto.MethodSessionCommands:
 		checkTail = true
-	case proto.MethodSessionWorkerTranscript, proto.MethodSessionSubscribe, proto.MethodSessionHistory,
+	case proto.MethodSessionSubscribe, proto.MethodSessionHistory,
 		proto.MethodSessionItemChunk, proto.MethodSessionUnsubscribe, proto.MethodFSFiles, proto.MethodSessionDialog:
 	default:
 		return problem(proto.CodeUnknownMethod, "unknown method")
@@ -923,9 +923,6 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 		switch {
 		case routed, call.Method == proto.MethodSessionCompact, call.Method == proto.MethodSessionCommands, call.Method == proto.MethodSessionDequeue:
 			h.routeRequest(p, call)
-		case call.Method == proto.MethodSessionWorkerTranscript:
-			// Recording polls must not touch the idle clock or start a writer.
-			h.subsessionTranscript(p, call.ID, call.Params)
 		default:
 			if err := s.handleAccess(p, h, call.Method); err != nil {
 				p.reply(call.ID, nil, err)

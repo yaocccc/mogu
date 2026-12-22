@@ -204,20 +204,5 @@ func TestPiHiddenActions(t *testing.T) {
 			require.That(t, slices.Equal(inputs, []string{"warm", "switch", "hidden-next"}), inputs)
 			check(p.setHidden(m, false))
 		})
-		t.Run(path+"/transcript", func(t *testing.T) {
-			p := piScenarioFixture(t, "Workers", i)
-			p.hold()
-			p.emit(`{"type":"tool_execution_update","toolName":"worker","toolCallId":"parent","partialResult":{"details":{"kind":"worker-ui","tasks":[{"index":0,"transcript":{"version":1,"id":"00000000-0000-4000-8000-000000000001"}}]}}}`)
-			m := p.check("worker", func(s proto.Snapshot) bool { _, ok := toolItem(s.Items, "worker"); return ok }).Meta
-			for _, hide := range []bool{true, false} {
-				m = p.setHidden(m, hide)
-				require.That(t, !m.Actions.WorkerTranscript, m.Actions)
-				p.w.fails(proto.CodeUnavailable, proto.MethodSessionWorkerTranscript, proto.WorkerTranscriptParams{
-					Session: p.h, ToolID: "parent", Task: new(0), BindingEpoch: &m.BindingEpoch,
-				})
-			}
-			_, inputs := p.piCalls(t)
-			require.That(t, slices.Equal(inputs, []string{"/controller-hold"}), inputs)
-		})
 	}
 }

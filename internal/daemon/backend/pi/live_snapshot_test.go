@@ -41,8 +41,8 @@ func TestPiLiveToolCompletion(t *testing.T) {
 				second,
 				`{"type":"tool_execution_update","toolCallId":"call","partialResult":{"details":{"count":3}}}`,
 			} {
-				late := translated(t, &r, raw)
-				require.That(t, late.Display == nil && late.Live == nil && late.Report != nil && len(late.Report.Details) == 0, late)
+				_, ok := r.translate([]byte(raw))
+				require.That(t, !ok, raw)
 			}
 			next := translated(t, &r, `{"type":"message_end","message":{"role":"user","content":"next"}}`)
 			require.That(t, next.Live != nil && len(next.Live.Items) == 2, next)
@@ -71,12 +71,12 @@ func TestPiLiveToolResultReplay(t *testing.T) {
 			translated(t, &r, `{"type":"tool_execution_end","toolCallId":"call","toolName":"inspect","result":{"details":`+details+`}}`)
 			const message = `{"type":"message_end","message":{"role":"toolResult","toolCallId":"call","details":`
 			replay := translated(t, &r, message+details+`}}`)
-			require.That(t, replay.Live.MessageCount == 1 && replay.Report == nil && usage.calls == 1, replay, usage)
+			require.That(t, replay.Live.MessageCount == 1 && usage.calls == 1, replay, usage)
 			translated(t, &r, `{"type":"message_end","toolCallId":"call","message":{"role":"toolResult","details":`+details+`}}`)
 			require.That(t, usage.calls == 1, "envelope ID charged twice", usage)
 			const changed = `{"background":true,"originToolCallId":"call","batchId":"b","revision":2}`
 			update := translated(t, &r, message+changed+`}}`)
-			require.That(t, update.Report == nil && usage.calls == 2 && usage.usageProbe == (usageProbe{"inspect", "call", changed}), update, usage)
+			require.That(t, usage.calls == 2 && usage.usageProbe == (usageProbe{"inspect", "call", changed}), update, usage)
 		})
 	}
 }
@@ -86,19 +86,19 @@ func TestPiLiveToolResultDifferentID(t *testing.T) {
 	var usage countedUsage
 	r.live.working.NewExtensions = func() driver.ToolUsageObserver { return &usage }
 	translated(t, &r, `{"type":"agent_start"}`)
-	end := translated(t, &r, `{"type":"tool_execution_end","toolName":"inspect","toolCallId":"outer","result":{"toolCallId":"inner","details":{"count":1}}}`)
-	require.That(t, usage.id == "inner" && end.Report != nil && len(end.Report.Details) == 0, end, usage)
+	translated(t, &r, `{"type":"tool_execution_end","toolName":"inspect","toolCallId":"outer","result":{"toolCallId":"inner","details":{"count":1}}}`)
+	require.That(t, usage.id == "inner", usage)
 	translated(t, &r, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"outer","details":{"count":1}}}`)
 	require.That(t, usage.calls == 2 && usage.id == "outer", usage)
 }
 
 func TestPiLiveToolInvalidEnd(t *testing.T) {
+	const call = `"toolCallId":"call","toolName":"inspect"`
 	var r runEvents
 	translated(t, &r, `{"type":"agent_start"}`)
-	translated(t, &r, reportStart)
-	bad := translated(t, &r, `{"type":"tool_execution_end",`+reportCall+`,"result":3}`)
-	require.That(t, bad.Report != nil && bad.Report.End && bad.Live == nil, bad)
-	end := translated(t, &r, reportEnd)
-	require.That(t, end.Display != nil && end.Display.Finished && string(end.Display.Details) == `{"n":2}` &&
-		end.Report != nil && len(end.Report.Details) == 0, end)
+	translated(t, &r, `{"type":"tool_execution_start",`+call+`}`)
+	_, ok := r.translate([]byte(`{"type":"tool_execution_end",` + call + `,"result":3}`))
+	require.That(t, !ok)
+	end := translated(t, &r, `{"type":"tool_execution_end",`+call+`,"result":{"details":{"n":2}}}`)
+	require.That(t, end.Display != nil && end.Display.Finished && string(end.Display.Details) == `{"n":2}`, end)
 }

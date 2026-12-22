@@ -139,15 +139,6 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 			m.dropModals(func(p *popup) bool { return p.tag == "fork" })
 		}
 	}
-	if !a.WorkerTranscript && t == m.cur {
-		if p := m.namedPane(); p != nil && (!p.named.reconnect || t.ready) {
-			p.named.allowRecording, p.named.recording = false, nil
-			if p != &m.inspector {
-				m.pauseChildReads()
-				m.inspector = *p
-			}
-		}
-	}
 	if changed || old != a {
 		m.refreshSlash(t)
 	}

@@ -61,10 +61,6 @@ const workerView = `{
   }}
 }`
 
-const workerTranscript = `{"driver":["pi"],"tool":"worker","when":{"path":"details.kind","eq":"worker-ui"},
- "each":"details.tasks","ref":".transcript","index":".index","model":".modelId","active":{"path":".status","in":["queued","running","cancelling","retrying"]},
- "rpc":"worker.transcript","intro":[{"kind":"markdown","value":{"path":".objective"}}]}`
-
 const workerUsage = `{"driver":["pi","codex"],"tool":"worker","when":{"path":"details.kind","eq":"worker-ui"},
   "each":"details.tasks","batch":["details.batchId","details.originToolCallId"],"index":".index",
     "live":{"input":".usage.lastInput","output":".usage.output","turns":".usage.turns"},
@@ -74,7 +70,7 @@ const workerUsage = `{"driver":["pi","codex"],"tool":"worker","when":{"path":"de
 
 const tasks = `{"kind":"worker-ui","status":"running","startedAt":1700000000000,"batchId":"batch","tasks":[
   {"index":7,"title":"Inspect","objective":"Read **contract**","status":"completed","modelId":"provider/small","preset":"research",
-   "startedAt":1700000000010,"finishedAt":1700000003200,"transcript": ` + descriptor + `,
+   "startedAt":1700000000010,"finishedAt":1700000003200,"transcript":{"version":1,"id":"12345678-1234-1234-1234-123456789abc"},
    "usage":{"turns":2,"lastInput":700,"totalTokens":12400,"output":200},
    "result":{"summary":"All good","execution":{"actual_model_id":"provider/family/large","usage":{"turns":3,"input":1000,"cacheRead":123}}}},
   {"index":9,"objective":"Patch","status":"running","startedAt":1700000003300,"modelId":"provider/large","transcript":"invalid","usage":{"turns":1,"input":987,"output":-1}},
@@ -111,7 +107,7 @@ func TestToolViewWorker(t *testing.T) {
 		t.Fatal(keys)
 	}
 	keys[0] = "pi:other"
-	r := toolview.New(tpl, transcript(t, "reports", workerTranscript), compile(t, "plans", stepsView), compile(t, "sources", searchView))
+	r := toolview.New(tpl, compile(t, "plans", stepsView), compile(t, "sources", searchView))
 	item := view.Item{ID: "worker", Role: "tool", ToolName: "functions.worker", Details: json.RawMessage(tasks)}
 	d := r.Display("pi", item)
 	if d == nil || d.Plugin != "tools" || !d.Expanded || d.Title[1].Text != "1" || d.Title[3].Text != "3" || d.Timer.StartedAt != 1700000000000 || !d.Badge[0].Bold || d.Badge[0].Tone != "accent" {
@@ -122,10 +118,10 @@ func TestToolViewWorker(t *testing.T) {
 	if list.Omitted != 1 || a.Timer.FinishedAt != 1700000003200 || a.Spans[0].Tone != "success" || !a.Meta[0].Italic || a.Meta[0].Text != "research" || a.Meta[len(a.Meta)-1].Text != "12.4k" || b.Timer.FinishedAt != 0 || b.Spans[2].Text != "Patch" {
 		t.Fatalf("rows: %+v", list)
 	}
-	blocks, o := inspect(t, r, "pi", item, a.Action)
-	second, other := inspect(t, r, "pi", item, b.Action)
-	if a.Open != nil || len(d.Detail) != 0 || o == nil || o.Task != 7 || o.Kind != "subsession" || o.Intro[0].Text != "Read **contract**" || other != nil {
-		t.Fatalf("open: %+v", o)
+	blocks := inspect(t, r, "pi", item, a.Action)
+	second := inspect(t, r, "pi", item, b.Action)
+	if len(d.Detail) != 0 {
+		t.Fatalf("detail: %+v", d.Detail)
 	}
 	result := blocks[2]
 	if !result.Collapsed || result.Label != "Result" || result.Blocks[0].Text != "All good" || !blocks[0].Spans[0].Code || len(second) != 2 {
@@ -135,17 +131,8 @@ func TestToolViewWorker(t *testing.T) {
 	if strings.Contains(string(wire), "transcript") || strings.Contains(string(wire), "version") {
 		t.Fatalf("private descriptor leaked: %s", wire)
 	}
-	rpc, ch := r.Children("pi", item.ToolName, item.Details)
-	if rpc != "worker.transcript" || len(ch) != 2 || ch[0].Index != 7 || ch[0].Active || ch[0].Model != "provider/small" || string(ch[0].Ref) != descriptor || !ch[1].Active || string(ch[1].Ref) != `"invalid"` {
-		t.Fatalf("%q %+v", rpc, ch)
-	}
-	if rpc, ch := r.Children("codex", item.ToolName, item.Details); rpc != "" || len(ch) != 0 {
-		t.Fatalf("unexpected children: %q %+v", rpc, ch)
-	}
 	c := r.Display("codex", item)
-	if _, o := inspect(t, r, "codex", item, c.Blocks[0].Rows[0].Action); o != nil || c.Blocks[0].Rows[0].Open != nil {
-		t.Fatal("driver-specific opening")
-	}
+	inspect(t, r, "codex", item, c.Blocks[0].Rows[0].Action)
 	item.ToolSummary = true
 	if small := r.Display("pi", item); small == nil || small.Detail != nil || !reflect.DeepEqual(small.Blocks, d.Blocks) {
 		t.Fatal("summary included detail")
@@ -161,12 +148,12 @@ func TestToolViewStepsAndSearch(t *testing.T) {
 	search := view.Item{ID: "item", ToolName: "web_search", Arguments: json.RawMessage(`{"queries":["中文", "api"]}`), Details: json.RawMessage(`{"totalResults":5,"queryProviders":[{"query":"中文","providers":["exa","other"]}]}`), Text: "result\nsummary\nmore"}
 	for _, driver := range []string{"pi", "codex"} {
 		d := r.Display(driver, plan)
-		detail, _ := inspect(t, r, driver, plan, d.Blocks[1].Action)
+		detail := inspect(t, r, driver, plan, d.Blocks[1].Action)
 		if d == nil || d.Plugin != "plans" || d.Blocks[0].Omitted != 1 || d.Blocks[0].Rows[0].Spans[0].Text != "✓" || d.Blocks[0].Rows[1].Spans[0].Tone != "muted" || !detail[0].Spans[0].Underline || detail[1].Rows[0].Spans[0].Text != "go test" {
 			t.Fatalf("plan: %+v", d)
 		}
 		d = r.Display(driver, search)
-		detail, _ = inspect(t, r, driver, search, d.Blocks[0].Action)
+		detail = inspect(t, r, driver, search, d.Blocks[0].Action)
 		if d == nil || d.Title[1].Text != "5" || detail[0].Spans[0].Text != `["中文","api"]` || detail[1].Blocks[0].Rows[0].Blocks[0].Rows[1].Spans[0].Text != "other" || detail[2].Text != "result\nsummary" || detail[2].Omitted != 1 {
 			t.Fatalf("search: %+v", d)
 		}
@@ -219,7 +206,7 @@ func TestToolViewWorkerSnapshots(t *testing.T) {
 		{"fast  1 turn  ↑800 ↓120", "WORKER_TASK_TWO_DONE", 6000},
 	} {
 		card := d.Blocks[0].Rows[i]
-		blocks, _ := inspect(t, r, "pi", item, card.Action)
+		blocks := inspect(t, r, "pi", item, card.Action)
 		if card.Timer == nil || card.Timer.FinishedAt != want.finishedAt || fixtureText(card.Meta) != want.meta || len(blocks) != 3 {
 			t.Fatalf("task %d: %+v / %+v", i, card, blocks)
 		}
@@ -260,7 +247,7 @@ func TestToolViewStepsSnapshot(t *testing.T) {
 	r := toolview.New(compile(t, "plans", stepsView))
 	item := view.Item{ID: "i", ToolName: "track_steps", Arguments: plan, Details: plan, Text: "Plan updated"}
 	d := r.Display("pi", item)
-	detail, _ := inspect(t, r, "pi", item, d.Blocks[1].Action)
+	detail := inspect(t, r, "pi", item, d.Blocks[1].Action)
 	if d == nil || len(d.Blocks) != 2 || len(d.Blocks[0].Rows) != 2 || d.Blocks[0].Omitted != 1 ||
 		len(detail) != 2 || len(detail[0].Rows) != 3 || detail[1].Kind != "output" || detail[1].Text != "Plan updated" {
 		t.Fatalf("plan snapshot: %+v", d)

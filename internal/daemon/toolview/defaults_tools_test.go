@@ -112,11 +112,11 @@ func TestToolDefaultsCollab(t *testing.T) {
 		t.Fatalf("missing collaboration card: %+v", d)
 	}
 	rows := d.Blocks[0].Rows
-	if rows[0].Key != "0" || rows[1].Key != "1" || rows[0].Open != nil || rows[1].Open != nil || fixtureText(rows[0].Meta) != "✓ Completed" || fixtureText(rows[1].Meta) != "? Unknown" {
+	if rows[0].Key != "0" || rows[1].Key != "1" || fixtureText(rows[0].Meta) != "✓ Completed" || fixtureText(rows[1].Meta) != "? Unknown" {
 		t.Fatal("wrong state or unexpected navigation", rows)
 	}
-	first, _ := inspect(t, r, "codex", item, rows[0].Action)
-	second, _ := inspect(t, r, "codex", item, rows[1].Action)
+	first := inspect(t, r, "codex", item, rows[0].Action)
+	second := inspect(t, r, "codex", item, rows[1].Action)
 	if strings.Contains(defaultBlocksText(first), "thread-b") || len(d.Detail) != 0 {
 		t.Fatal("mixed tasks")
 	}
@@ -126,8 +126,8 @@ func TestToolDefaultsCollab(t *testing.T) {
 			t.Errorf("missing %q in %s", s, got)
 		}
 	}
-	if r.Has("pi", "worker") || r.Display("pi", item) != nil || r.HasChildren("codex", "worker") {
-		t.Fatal("collaboration default must not provide Pi worker or child sessions")
+	if r.Has("pi", "worker") || r.Display("pi", item) != nil {
+		t.Fatal("collaboration default must not provide Pi worker")
 	}
 	if live, final := r.Usage("codex", "worker", "id", item.Details); len(live)+len(final) > 0 {
 		t.Fatal("unexpected usage extraction")

@@ -18,7 +18,7 @@ import ActivityRow, { provideActivityFolds } from './ActivityRow.vue'
 // Without an opener, disclosures still work but there is no navigation.
 // Compact (card) lists keep an openable row without visible blocks on one
 // line: truncate the hint before the title, keep stats and opener at the end.
-// Nested blocks and recording pages pass their own path within the parent scope.
+// Nested blocks pass their own path within the parent scope.
 const props = defineProps<{
   controls?: DisplayControls
   /** Only the summary's root lists, not nested blocks. */
@@ -43,7 +43,7 @@ const marked = (row: DisplayRow) => !!displayText(row.marker).trim()
 const splitTimer = (row: DisplayRow) => (marked(row) || !!hint(row)) && !!row.meta?.length && !!row.timer
 
 const summaryRow = (row: DisplayRow) => props.summary && marked(row) && displayText(row.spans).trim() &&
-  (row.meta?.length || row.timer) && !hint(row) && !row.blocks?.length && !row.open && !row.action && !row.actions?.length
+  (row.meta?.length || row.timer) && !hint(row) && !row.blocks?.length && !row.action && !row.actions?.length
 
 const rowKey = (row: DisplayRow, j: number) => row.key ?? j
 const blockPath = (b: DisplayBlock, i: number) => (props.path ?? '') + JSON.stringify(b.key ?? i)

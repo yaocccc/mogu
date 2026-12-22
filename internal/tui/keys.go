@@ -179,18 +179,15 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return cmd
 	}
 	pane := m.focusedPluginPane()
-	if pane != nil && !pane.hasEdit && ch == "f8" && m.canReadRecording() {
-		return m.openRecording()
-	}
 	if pane != nil && (pane.hasEdit || k.Code == tea.KeyEscape) {
 		return m.pluginPanelKey(pane, k, ch)
 	}
-	// Esc closes nested pages before leaving the tool inspector.
+	// Esc closes the tool inspector (or backs out of a nested plugin detail view).
 	if k.Code == tea.KeyEscape && !m.sideFocus && m.inspectorOpen() {
 		m.backInspector()
 		return nil
 	}
-	// Thinking and tool expansion act on an open recording under the pointer.
+	// Scroll shortcuts act on a tool display inspector under the pointer.
 	if !m.sideFocus && m.inspectorToggle(match) {
 		return nil
 	}

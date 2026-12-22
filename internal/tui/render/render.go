@@ -20,7 +20,6 @@ import (
 
 type Options struct {
 	ToolViews        bool
-	ProjectMessages  bool // Render child recording message details in their own bubbles.
 	ShowToolActivity bool // Open the latest group while the turn is active.
 	activityGroup    string
 	earlierTool      bool // Only the last call can use a card's default expansion.
@@ -548,20 +547,6 @@ func contentSpan(row string, left int) ContentSpan {
 	return ContentSpan{Start: left, End: left + ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " ")), Content: true}
 }
 
-func (opts Options) messageBody(it view.Item, width int, theme config.Theme, md markdownFunc) (markdownBody, DisplayPage) {
-	if opts.ProjectMessages && HasMessageDetail(it) {
-		page := DisplayMessage(it, theme, width, opts.Expanded, "message:"+it.ID)
-		return markdownBody{rows: page.Lines}, page
-	}
-	return md(it.Text, width, theme, it.Role == "user"), DisplayPage{}
-}
-
-func (doc *Document) messageBlock(it view.Item, start, end int, page DisplayPage, offset int) {
-	doc.Blocks = append(doc.Blocks, Block{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, Start: start, End: end})
-	doc.Blocks = appendBlocks(doc.Blocks, page.Targets, offset)
-	doc.LiveSecond = max(doc.LiveSecond, page.LiveSecond)
-}
-
 // A section is a single message or one contiguous assistant/tool group.
 // Its row offsets are local until assemble joins the transcript.
 func renderSection(items []view.Item, theme config.Theme, opts Options, md markdownFunc, cache *turnCache) Document {
@@ -590,7 +575,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	case it.Role == "user":
 		owner = "user"
 		bubbleWidth := userBubbleWidth(width)
-		rendered, page := opts.messageBody(it, userBodyWidth(bubbleWidth, theme), theme, md)
+		rendered := md(it.Text, userBodyWidth(bubbleWidth, theme), theme, true)
 		body, targets := rendered.rows, rendered.targets
 		if len(body) == 0 {
 			return Document{}
@@ -604,7 +589,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 			rows, spans = frameContent(rows, title, bubbleWidth, "user", true, width, theme)
 			row, cell = 1, cell+spans[1].Start
 		}
-		doc.messageBlock(it, 0, len(rows), page, row)
+		doc.Blocks = append(doc.Blocks, Block{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, Start: 0, End: len(rows)})
 		labels = rendered.appendLabels(labels, row)
 		doc.messageTargets = appendMessageTargets(nil, targets, row, cell)
 		for i := range doc.ImageLinks {

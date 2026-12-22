@@ -563,11 +563,11 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		if native.AssistantEnded && !run.failed {
 			run.outcome, run.failed = native.Outcome, native.RunFailed
 		}
-		if native.ToolReport != nil {
-			return run.toolOccurrence(record, *native.ToolReport)
-		}
 		if record.Decoded == nil {
 			return driver.Event{}, false
+		}
+		if strings.HasPrefix(envelope.Type, "tool_execution_") && record.Decoded.ParentToolCallID == "" {
+			return run.toolOccurrence(record)
 		}
 		event, ok := run.displayEvent(record)
 		if ok && native.ErrorMessage != "" {

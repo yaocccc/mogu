@@ -15,41 +15,6 @@ func startObservedRun(h *handle) {
 	h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.TurnStarted, State: &driver.StateUpdate{}})
 }
 
-func TestRouteLiveReportOwnership(t *testing.T) {
-	for _, outcome := range []string{"observed", "accepted", "rejected"} {
-		t.Run(outcome, func(t *testing.T) {
-			h, q := childFixture(t)
-			w := h.routes.writer
-			check := childAccessCheck(t, h, q)
-			item := h.state.Items[0]
-			item.ID, item.HasResult, item.MessageIndex = "tool:call", true, 1
-			if outcome == "observed" {
-				// Reuse must revoke even a matching recording from a prior call.
-				h.observeToolReports(item.ToolName, item.ToolID, item.Details)
-				check(true)
-				startObservedRun(h)
-			}
-			h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.ToolUpdated, TurnID: "display", ItemID: item.ToolID,
-				Live:   &driver.LiveFrame{Items: []view.Item{item}, MessageCount: 1},
-				Report: &driver.ToolReport{ToolID: item.ToolID, ToolName: item.ToolName, Details: item.Details, End: true},
-			})
-			check(false)
-			switch outcome {
-			case "observed":
-				require.That(t, h.snapshot.Meta.Busy && len(h.snapshot.Items) == 1 && h.snapshot.Items[0].ID == item.ID, h.snapshot)
-				tailEnd(h, "", driver.TurnCompleted)
-				require.That(t, !h.snapshot.Meta.Busy, "unsolicited end remained busy")
-			case "accepted":
-				tailAccept(h)
-			case "rejected":
-				h.routes.sending = nil
-				h.routes.discardUnacceptedDisplay()
-			}
-			check(outcome == "accepted")
-		})
-	}
-}
-
 func TestRouteLiveExitAfterSettlement(t *testing.T) {
 	h := liveDisplayHandle(t)
 	startObservedRun(h)

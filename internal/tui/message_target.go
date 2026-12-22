@@ -331,13 +331,3 @@ func (m *Model) overlayCopy(rows []string) {
 		}
 	}
 }
-
-// paneTargetAt is the action under a screen cell of a child session's
-// conversation. Tool details carry no targets.
-func (m *Model) paneTargetAt(x, y int) (render.MessageAction, bool) {
-	col, row, ok := m.paneDocCell(x, y)
-	if !ok {
-		return render.MessageAction{}, false
-	}
-	return m.inspector.child.doc.MessageTargetAt(row, col)
-}

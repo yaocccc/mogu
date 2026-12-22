@@ -34,10 +34,8 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 	const update = `{"type":"tool_execution_update","toolName":"worker","toolCallId":"x",`
 	const usage = `{"toolCallId":"inner","details":{"kind":"worker-ui","tasks":[{"index":1,"usage":{"lastInput":42,"output":9}}]}}`
 	first := update + `"partialResult":` + usage + `}`
-	e, record, ok := decodePiActorEvent(first)
-	require.That(t, ok && record.Decoded != nil && e.ToolReport != nil && len(e.ToolReport.Details) > 0)
-	require.That(t, e.ToolReport.ToolName == "worker" && e.ToolReport.ToolID == "x")
-	require.That(t, &e.ToolReport.Details[0] == &record.Decoded.ToolDetails()[0], "report copied details")
+	_, record, ok := decodePiActorEvent(first)
+	require.That(t, ok && record.Decoded != nil && len(record.Decoded.ToolDetails()) > 0)
 	apply(first, update+`"partialResult":{"content":"tick","details":null}}`)
 	require.That(t, live.View().Input == 42 && live.View().Output == 9, "lost intermediate usage")
 	apply(update+`"partialResult":null}`, update+`"partialResult":{"content":null}}`)

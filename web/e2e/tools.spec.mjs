@@ -124,7 +124,7 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   const { context, page, errors } = await site.open(undefined, { clock: true, onSocket(ws) {
     ws.on('framesent', ({ payload }) => {
       const { method } = JSON.parse(payload)
-      if (['session.toolView', 'session.workerTranscript', 'session.itemChunk'].includes(method)) reads.push(method)
+      if (['session.toolView', 'session.itemChunk'].includes(method)) reads.push(method)
     })
   } })
   const shots = []
@@ -249,14 +249,14 @@ test('cards start folded; a running worker opens, then folds ~3 s after it ends,
   shots.push(await shot(page, 'tools-worker-open-phone'))
   await page.setViewportSize(wide)
 
-  assert.deepEqual(reads, [], 'opening and folding the card must not load tasks, recordings or raw items')
+  assert.deepEqual(reads, [], 'opening and folding the card must not load tasks or raw items')
   // The batch opens the generic tool details: raw output, arguments and
   // details as indented JSON, with no custom batch report.
   await card.getByTestId('tool-view').click()
   const detail = page.getByTestId('inspector').getByTestId('tool-detail')
   await detail.waitFor({ timeout: 10000 })
   assert.equal((await detail.getByTestId('tool-detail-output').innerText()).trim(), 'WORKER_BATCH_DONE')
-  assert.equal(await detail.locator('[data-display-row], [data-display-raw], [data-tool-view-key], [data-testid="tool-transcript"]').count(), 0, 'a custom batch report')
+  assert.equal(await detail.locator('[data-display-row], [data-display-raw], [data-tool-view-key]').count(), 0, 'a custom batch report')
   assert.doesNotMatch(await detail.innerText(), /^(Activity|Usage|活动|用量)$/m)
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: site.base })
   const copy = async (section, expected) => {

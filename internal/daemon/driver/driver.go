@@ -248,7 +248,6 @@ type Event struct {
 	HistoryFingerprint   string      // optional verified prefix for HistoryStable
 	Dialog               *Dialog     // ApprovalRequested / ApprovalEnded only
 	Display              *DisplayUpdate
-	Report               *ToolReport // live evidence, not a display-derived grant
 	// Live and State are display snapshots, never delivery receipts or
 	// evidence of native acceptance. Nil leaves the snapshot unchanged.
 	Live  *LiveFrame

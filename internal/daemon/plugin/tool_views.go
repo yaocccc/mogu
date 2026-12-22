@@ -9,11 +9,10 @@ import (
 const maxToolViews = 16
 
 // ToolView is an immutable host-validated declaration. The VM only needs
-// its kind, public driver:tool keys and RPC method, never the evaluator or tool data.
+// its kind and public driver:tool keys, never the evaluator or tool data.
 type ToolView interface {
 	Kind() string
 	Keys() []string
-	SubsessionRPC() string
 }
 
 type ToolViewValidator func(id, kind string, raw []byte) (ToolView, error)
@@ -63,9 +62,6 @@ func (v *vm) registerToolView(kind string, validate ToolViewValidator) lua.LGFun
 					L.RaiseError("duplicate tool view")
 				}
 			}
-		}
-		if rpc := view.SubsessionRPC(); rpc != "" && !slices.Contains(v.meta.ToolViewRPCs, rpc) {
-			v.meta.ToolViewRPCs = append(v.meta.ToolViewRPCs, rpc)
 		}
 		v.toolViews = append(v.toolViews, view)
 		return 0

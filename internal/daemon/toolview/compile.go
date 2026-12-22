@@ -11,16 +11,7 @@ import (
 
 const maxRows = 64
 
-var (
-	identifier = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
-	method     = regexp.MustCompile(`^[a-z][a-z0-9_]*\.transcript$`)
-)
-
-// ValidRecordingMethod restricts a host-resolved reader to the same
-// namespace as the declaration. A descriptor cannot choose an operation.
-func ValidRecordingMethod(name string) bool {
-	return len(name) <= 128 && method.MatchString(name)
-}
+var identifier = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
 // Template is a validated, immutable declaration. No plugin code runs during evaluation.
 type Template struct {
@@ -34,9 +25,6 @@ func (t *Template) Keys() []string { return slices.Clone(t.keys) }
 
 // Kind disambiguates identical Keys across independent declarations.
 func (t *Template) Kind() string { return t.kind }
-
-// SubsessionRPC is the read-only child-session method, or empty.
-func (t *Template) SubsessionRPC() string { return t.root.get("rpc").str() }
 
 // Compile validates one declaration, including branches that might never render.
 func Compile(plugin string, raw []byte) (*Template, error) {
@@ -53,13 +41,8 @@ func CompileSummary(plugin string, raw []byte) (*Template, error) {
 	return CompileKind(plugin, "summary", raw)
 }
 
-// CompileTranscript validates a child reader and its optional replay layouts.
-func CompileTranscript(plugin string, raw []byte) (*Template, error) {
-	return CompileKind(plugin, "transcript", raw)
-}
-
 // CompileKind validates a tool view declaration of kind ("card", "summary",
-// "usage", or "transcript").
+// or "usage").
 func CompileKind(plugin, kind string, raw []byte) (*Template, error) {
 	if !identifier.MatchString(plugin) {
 		return nil, errors.New("invalid tool view plugin id")
@@ -68,8 +51,7 @@ func CompileKind(plugin, kind string, raw []byte) (*Template, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := compiler{summary: kind == "summary", detailsOnly: kind == "usage" || kind == "transcript"}
-	var messages *node
+	c := compiler{summary: kind == "summary", detailsOnly: kind == "usage"}
 	var required, optional string
 	switch kind {
 	case "card":
@@ -78,13 +60,10 @@ func CompileKind(plugin, kind string, raw []byte) (*Template, error) {
 		required = "card"
 	case "usage":
 		required, optional = "each index", "batch live final"
-	case "transcript":
-		required, optional = "each index ref rpc", "active model header intro collapseTools messages"
-		messages = n.get("messages")
 	default:
 		return nil, errors.New("invalid tool view kind")
 	}
-	c.checkTree(n, messages)
+	c.checkTree(n)
 	if !c.fields(n, "driver tool "+required, "when "+optional) {
 		return nil, c.err
 	}
@@ -104,9 +83,6 @@ func CompileKind(plugin, kind string, raw []byte) (*Template, error) {
 		if qualified && !rules.QualifiedNames {
 			return nil, errors.New("driver does not support qualified tool names")
 		}
-		if kind == "transcript" && !rules.Transcripts {
-			return nil, errors.New("driver does not support tool transcripts")
-		}
 		t.keys = append(t.keys, key)
 	}
 	if len(t.keys) == 0 {
@@ -122,24 +98,6 @@ func CompileKind(plugin, kind string, raw []byte) (*Template, error) {
 		}
 	case "usage":
 		c.usage(n)
-	case "transcript":
-		rpc := t.SubsessionRPC()
-		if len(t.keys) != 1 || !ValidRecordingMethod(rpc) {
-			return nil, errors.New("invalid tool view transcript RPC or driver")
-		}
-		c.path(n.get("each"), 0)
-		c.relative(n.get("index"))
-		c.relative(n.get("ref"))
-		c.path(n.get("model"), 1)
-		c.condition(n.get("active"), 1)
-		if messages != nil {
-			if err := compileMessages(messages); err != nil {
-				return nil, err
-			}
-		}
-		c.detailsOnly = false
-		c.blocks(n.get("header"), 1)
-		c.blocks(n.get("intro"), 1)
 	}
 	if c.err != nil {
 		return nil, c.err
@@ -207,30 +165,8 @@ func (c *compiler) link(on, each, key *node, depth int) {
 	}
 }
 
-// Replay layouts have a separate 256-node budget (including literal map
-// spans). Their only data source is the matched message object.
-func compileMessages(messages *node) error {
-	c := compiler{message: true}
-	c.checkTree(messages, nil)
-	if !c.fields(messages, "", "user assistant") {
-		return c.err
-	}
-	for _, m := range messages.obj {
-		if !c.fields(m, "source when blocks", "") {
-			return c.err
-		}
-		if !oneOf(m.get("source").str(), "json json_line") {
-			c.fail("invalid message source")
-		}
-		c.condition(m.get("when"), 0)
-		c.blocks(m.get("blocks"), 0)
-	}
-	return c.err
-}
-
 type compiler struct {
 	summary     bool
-	message     bool
 	detailsOnly bool
 	err         error
 	nodes       int
@@ -250,10 +186,7 @@ func unsafeRune(r rune) bool {
 
 // Count declaration objects and array entries (including literal spans), not
 // individual attributes such as a span's bold or tone flags.
-func (c *compiler) checkTree(n, skip *node) {
-	if n == skip {
-		return
-	}
+func (c *compiler) checkTree(n *node) {
 	if n.obj != nil {
 		c.nodes++
 	}
@@ -267,13 +200,13 @@ func (c *compiler) checkTree(n, skip *node) {
 		if strings.IndexFunc(k, unsafeRune) >= 0 {
 			c.fail("invalid key")
 		}
-		c.checkTree(v, skip)
+		c.checkTree(v)
 	}
 	for _, v := range n.list {
 		if v.obj == nil {
 			c.nodes++
 		}
-		c.checkTree(v, skip)
+		c.checkTree(v)
 	}
 	if c.nodes > 256 {
 		c.fail("more than 256 nodes")
@@ -304,7 +237,7 @@ func (c *compiler) fields(n *node, required, optional string) bool {
 			return false
 		}
 		switch k {
-		case "bold", "italic", "strike", "underline", "code", "expanded", "collapsed", "collapseTools", "exists", "nonBlank":
+		case "bold", "italic", "strike", "underline", "code", "expanded", "collapsed", "exists", "nonBlank":
 			if _, ok := v.scalar.(bool); !ok {
 				c.fail(k + " must be boolean")
 			}
@@ -327,8 +260,8 @@ func (c *compiler) path(n *node, depth int) {
 		return
 	}
 	p := splitPath(n.str())
-	relative := p[0] == "" && n.str() != "" && (depth > 0 || c.message)
-	absolute := !c.message && (p[0] == "arguments" || p[0] == "details")
+	relative := p[0] == "" && n.str() != "" && depth > 0
+	absolute := p[0] == "arguments" || p[0] == "details"
 	if len(p) > 8 || !(relative || absolute) {
 		c.fail("invalid path root or depth")
 		return
@@ -340,7 +273,7 @@ func (c *compiler) path(n *node, depth int) {
 		}
 	}
 	if c.detailsOnly && p[0] == "arguments" {
-		c.fail("usage and transcript extraction cannot depend on arguments")
+		c.fail("usage extraction cannot depend on arguments")
 		return
 	}
 	n.path = p

@@ -15,7 +15,6 @@ import (
 // source need not compile: listing never invokes lifecycle callbacks.
 type Info struct {
 	ToolViews                            []string // driver:tool declarations from the running VM only
-	ToolViewRPCs                         []string // unique subsession RPC methods of those declarations
 	ID, Name, Description, DescriptionZh string
 	Enabled, Active, Available           bool
 	Version, ActiveVersion               string
@@ -62,7 +61,6 @@ func (m *Manager) List(configured []string) ([]Info, error) {
 		info.Active = true
 		info.ActiveVersion = p.meta.Version
 		info.ToolViews = slices.Clone(p.meta.ToolViews)
-		info.ToolViewRPCs = slices.Clone(p.meta.ToolViewRPCs)
 		ids[id] = info
 	}
 	var cfg pluginConfig

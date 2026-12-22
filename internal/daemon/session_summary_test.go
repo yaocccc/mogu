@@ -72,7 +72,7 @@ func TestSessionSummaryPublication(t *testing.T) {
 			s := h.s
 			p := &peer{ctx: t.Context(), out: make(chan outgoing, 2)}
 			h.snapshot.Items = append(h.snapshot.Items, view.Item{Role: "tool", ToolName: "inspect",
-				Details: json.RawMessage(`{"rows":[{"id":1,"name":"PRIVATE","ref":{"token":"HIDDEN_REF"}}]}`)})
+				Details: json.RawMessage(`{"rows":[{"id":1,"name":"PRIVATE"}]}`)})
 			h.routes.stableN = len(h.snapshot.Items)
 			snap := h.subscribeTestPeer(p, proto.SessionRef{})
 			epoch := h.routes.writer.Source().Epoch
@@ -81,9 +81,8 @@ func TestSessionSummaryPublication(t *testing.T) {
 			dir := filepath.Join(s.cfg.StateDir, "plugins")
 			require.NoError(t, os.Mkdir(dir, 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "demo.lua"), []byte(`return {id="demo",description="Test",onLoad=function(m)
-				m.tools.transcript{driver={"pi"},tool="inspect",each="details.rows",index=".id",ref=".ref",rpc="demo.transcript"}
 				m.summary.register("inspect",{title="Inspect",source={driver={"pi"},tool="inspect",
-					card={blocks={{kind="list",each="details.rows",row={spans={{path=".name"},{path=".ref.token"}}}}}}}})
+					card={blocks={{kind="list",each="details.rows",row={spans={{path=".name"}}}}}}}})
 				m.summary.register("stats",{title="Stats",render=function(c)
 					assert(not c.session.recorded and not c.session.items and not c.session.file)
 					return {{kind="text",text=c.session.phase..":"..c.session.groups.user.count}}
@@ -135,7 +134,6 @@ func TestSessionSummaryPublication(t *testing.T) {
 			s.wg.Wait()
 			require.That(t, len(p.out) == 1, len(p.out))
 			data := (<-p.out).data
-			require.That(t, !bytes.Contains(data, []byte("HIDDEN_REF")), "published transcript ref")
 			var frame proto.Frame
 			require.NoError(t, json.Unmarshal(data, &frame))
 			if change == "stream" {

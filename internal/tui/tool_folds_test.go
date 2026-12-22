@@ -88,20 +88,3 @@ func TestToolGroupLiveClickSurvivesAppend(t *testing.T) {
 	mustContain(t, m, "first-01", "next-01")
 	noQueuedRequest(t, d)
 }
-
-func TestToolGroupEarlierInChildRecording(t *testing.T) {
-	m, d, tb, script := childSession(t, 160, 40)
-	items := readSummaries("nested", 6)
-	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: items, Busy: true}))
-	clickTaskRow(t, m, d)
-	mustContain(t, m, "nested-06", "更早的 2 次调用")
-	mustNotContain(t, m, "nested-01")
-	x, y := cellOf(t, m, "更早的")
-	clickDrain(t, m, x, y)
-	mustContain(t, m, "nested-01", "收起")
-	x, y = cellOf(t, m, "更早的")
-	clickDrain(t, m, x, y)
-	mustNotContain(t, m, "nested-01")
-	require.That(t, len(tb.folds) == 0, "recording changed main transcript folds")
-	noQueuedRequest(t, d)
-}

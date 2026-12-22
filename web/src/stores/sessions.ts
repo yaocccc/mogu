@@ -176,13 +176,13 @@ function rt(tab: Tab): Runtime {
 
 // A session can acquire its first durable ID or a new subscription handle
 // without changing its view. A handoff to another logical session cannot.
-const recordings = new Map<string, SessionViewport>()
-export function sessionViewport(tab: Tab | null, recording = ''): SessionViewport {
+const readonlyViewports = new Map<string, SessionViewport>()
+export function sessionViewport(tab: Tab | null, key = ''): SessionViewport {
   const create = (): SessionViewport => shallowReactive({ following: true, unseen: false, scrollTop: 0 })
   if (!tab) {
-    if (!recording) return create()
-    if (!recordings.has(recording)) recordings.set(recording, create())
-    return recordings.get(recording)!
+    if (!key) return create()
+    if (!readonlyViewports.has(key)) readonlyViewports.set(key, create())
+    return readonlyViewports.get(key)!
   }
   const r = rt(tab)
   if (!r.viewport || (r.viewport.logicalId && r.viewport.logicalId !== tab.logicalId)) r.viewport = create()
@@ -225,7 +225,6 @@ function actionOwner(tab: Tab | null | undefined, name: keyof SessionActions) {
   if (meta.logicalId && tab.logicalId && meta.logicalId !== tab.logicalId) return
   if (name === 'commands' && meta.phase !== 'live') return
   if (name === 'compactInstructions' && meta.actions?.compact !== true) return
-  if (name === 'workerTranscript' && (meta.bindingEpoch == null || !Number.isSafeInteger(meta.bindingEpoch) || meta.bindingEpoch < 0)) return
   const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase, selectionVersion: meta.selectionVersion ?? 0 }
   const key = JSON.stringify([connection.generation, tab.actionVersions?.[name], tab.id, tab.session, tab.logicalId, meta.logicalId, meta.source, target])
   return { key, params: { session: tab.session, target } }
@@ -1872,7 +1871,7 @@ export const installSessionStore = once(() => {
     cache = undefined
     dismissedWork.clear()
     runtime.clear()
-    recordings.clear()
+    readonlyViewports.clear()
     stash.drafts = {}
     stash.fresh = {}
   })

@@ -179,8 +179,6 @@ func (s *Session) Actions(c driver.Capabilities) driver.Capabilities {
 	c.Commands = c.Commands && commands
 	_, rename := s.binding.(driver.LiveRenamer)
 	c.LiveRename = c.LiveRename && rename
-	_, recordings := s.binding.(driver.RecordingReader)
-	c.WorkerTranscript = c.WorkerTranscript && recordings
 	_, dequeue := s.binding.(driver.Dequeuer)
 	c.Dequeue = c.Dequeue && dequeue
 	return c
@@ -192,10 +190,6 @@ func (s *Session) RenameLive(ctx context.Context, name string, check func(contex
 
 func (s *Session) Commands(ctx context.Context) ([]driver.Command, error) {
 	return callCapability(s, func(b driver.CommandSource) ([]driver.Command, error) { return b.Commands(ctx) })
-}
-
-func (s *Session) ReadRecording(ctx context.Context, req driver.RecordingRequest) (driver.RecordingPage, error) {
-	return callCapability(s, func(b driver.RecordingReader) (driver.RecordingPage, error) { return b.ReadRecording(ctx, req) })
 }
 
 // CheckNext is a read-only preflight before a next operation may leave

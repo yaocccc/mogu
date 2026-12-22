@@ -53,7 +53,16 @@ func workerExampleMarker(t *testing.T, row view.DisplayRow, glyph, tone, label s
 // accompany the marker. Detailed activity and reports stay in the task detail.
 func workerExampleSingleLine(t *testing.T, rows []view.DisplayRow, hidden ...string) {
 	t.Helper()
-	encoded := string(marshal(rows))
+	visible := make([]view.DisplayRow, len(rows))
+	for i, row := range rows {
+		if row.Action != nil {
+			a := *row.Action
+			a.ID = ""
+			row.Action = &a
+		}
+		visible[i] = row
+	}
+	encoded := string(marshal(visible))
 	for _, row := range rows {
 		require.That(t, len(row.Blocks) == 0 && len(row.Spans) == 1 && !row.Spans[0].Bold && row.Spans[0].Tone == "", row)
 		require.That(t, !strings.ContainsAny(workerExampleText(row.Hint), "\r\n"), row.Hint)
@@ -66,24 +75,23 @@ func workerExampleSingleLine(t *testing.T, rows []view.DisplayRow, hidden ...str
 	}
 }
 
-// Replay the opaque target against the current item, without reading a recording.
-func workerExampleTask(t *testing.T, r *toolview.Registry, item view.Item, row view.DisplayRow) (*view.PluginView, *view.DisplayOpen) {
+// Replay the opaque target against the current item.
+func workerExampleTask(t *testing.T, r *toolview.Registry, item view.Item, row view.DisplayRow) *view.PluginView {
 	t.Helper()
 	return workerExampleTaskFor(t, r, item, row, toolview.Scope{})
 }
 
-func workerExampleTaskFor(t *testing.T, r *toolview.Registry, item view.Item, row view.DisplayRow, scope toolview.Scope) (*view.PluginView, *view.DisplayOpen) {
+func workerExampleTaskFor(t *testing.T, r *toolview.Registry, item view.Item, row view.DisplayRow, scope toolview.Scope) *view.PluginView {
 	t.Helper()
-	require.That(t, row.Open == nil && row.Key != "" && row.Action != nil && row.Action.Label == "Open task", row)
-	task, recording, err := r.Named("pi", item, scope, row.Action.ID)
+	require.That(t, row.Key != "" && row.Action != nil && row.Action.Label == "Open task", row)
+	task, err := r.Named("pi", item, scope, row.Action.ID)
 	require.NoError(t, err)
 	require.That(t, task.Container == "inspector" && task.Title == workerExampleText(row.Spans), task)
-	require.That(t, recording == nil, "task details offered a recording", recording)
-	encoded := string(marshal([]any{task, recording}))
+	encoded := string(marshal(task))
 	for _, hidden := range []string{"00000000-0000-4000", ".transcript", "FROM_ARGS", "SECRET", "FROM_TEXT"} {
 		require.Thatf(t, !strings.Contains(encoded, hidden), "task leaked %q", hidden)
 	}
-	return task, recording
+	return task
 }
 
 func workerExampleBlock(t *testing.T, task *view.PluginView, label string) view.DisplayBlock {
@@ -116,8 +124,7 @@ func TestWorkerExampleModeHeader(t *testing.T) {
 	workerExampleSingleLine(t, d.Blocks[0].Rows, "tasks ·", "unsuccessful")
 	require.That(t, d.GenericDetail && d.Detail == nil, d)
 	for _, row := range d.Blocks[0].Rows {
-		_, recording := workerExampleTask(t, r, item, row)
-		require.That(t, recording == nil, recording)
+		workerExampleTask(t, r, item, row)
 	}
 	card := string(marshal(view.ToolDisplay{Title: d.Title, Badge: d.Badge, Blocks: d.Blocks}))
 	require.That(t, !strings.Contains(card, "1/4") && !strings.Contains(card, "unsuccessful"), card)
@@ -144,7 +151,7 @@ func TestWorkerExampleRunningSummary(t *testing.T) {
 	workerExampleSingleLine(t, blocks[0].Rows)
 	require.That(t, workerExampleText(row.Spans) == "Port worker cards" && workerExampleText(row.Meta) == "normal · implement", row)
 	require.That(t, row.Timer != nil && row.Timer.StartedAt == 1000 && row.Timer.FinishedAt == 3000, row.Timer)
-	require.That(t, row.Action == nil && row.Open == nil && len(row.Hint) == 0, row)
+	require.That(t, row.Action == nil && len(row.Hint) == 0, row)
 	require.That(t, r.Summary(source, "codex", []view.Item{live}) == nil)
 
 	// Background tasks can still be running after the tool call returned.
@@ -190,11 +197,10 @@ func TestWorkerExampleProjection(t *testing.T) {
 	require.That(t, len(queued.Hint) == 0 && workerExampleText(queued.Meta) == "fast · 0 turns · ↑0K ↓0K", queued)
 	require.That(t, d.GenericDetail && d.Detail == nil && row.Key == "7" && queued.Key == "1", d)
 	workerExampleSingleLine(t, d.Blocks[0].Rows, "650", "Port worker cards objective")
-	task, recording := workerExampleTask(t, r, item, row)
-	require.That(t, recording == nil, recording)
+	task := workerExampleTask(t, r, item, row)
 	require.That(t, workerExampleText(workerExampleBlock(t, task, "Thinking").Spans) == "high", task)
-	other, absent := workerExampleTask(t, r, item, queued)
-	require.That(t, absent == nil && other.Title == "Verify inspector", other, absent)
+	other := workerExampleTask(t, r, item, queued)
+	require.That(t, other.Title == "Verify inspector", other)
 	workerExampleContains(t, other.Blocks, "Model", "test/fixture-worker", "Check inspector")
 	workerExampleContains(t, task.Blocks, "Task", "Port worker cards objective", "Status", "running", "Model", "test/fixture-worker", "Usage", "edit", "cards.go")
 	require.That(t, workerExampleText(workerExampleBlock(t, task, "Usage").Spans) == "2 turns · ↑2K ↓1K", task)
@@ -209,12 +215,9 @@ func TestWorkerExampleProjection(t *testing.T) {
 	require.That(t, lazy != nil && lazy.GenericDetail && lazy.Detail == nil && string(marshal(lazy)) == encoded, lazy)
 	require.That(t, string(item.Details) == workerExampleLive && item.Display == nil, "native item modified")
 
-	rpc, children := r.Children("pi", item.ToolName, item.Details)
-	require.That(t, rpc == "" && len(children) == 0, rpc, children)
 	live, final := r.Usage("pi", item.ToolName, "call", item.Details)
 	want := toolview.Live{ID: "fixture-batch:7", Input: 2400, Output: 650, Turns: 2}
 	require.That(t, len(live) == 2 && live[0] == want && len(final) == 0, live)
-	require.That(t, row.Open == nil && queued.Open == nil, "card offered a direct recording")
 }
 
 func TestWorkerExampleReport(t *testing.T) {
@@ -250,9 +253,9 @@ func TestWorkerExampleReport(t *testing.T) {
 	require.That(t, workerExampleText(rows[0].Meta) == "fast · 3 turns · ↑3K ↓1K", rows[0].Meta)
 	workerExampleMarker(t, rows[1], "!", "danger", "blocked")
 	require.That(t, rows[1].Spans[0].Text == "Verify inspector", rows[1])
-	first, rec := workerExampleTask(t, r, item, rows[0])
-	second, other := workerExampleTask(t, r, item, rows[1])
-	require.That(t, rows[0].Key == "0" && rows[1].Key == "1" && rec == nil && other == nil, rows)
+	first := workerExampleTask(t, r, item, rows[0])
+	second := workerExampleTask(t, r, item, rows[1])
+	require.That(t, rows[0].Key == "0" && rows[1].Key == "1", rows)
 	workerExampleContains(t, first, "修复任务卡片", "/work", "Existing API", "No network",
 		"cards.go", "keys/**", "reader.go", "Stable output", "make test", "Use JSON", "notes.md", "provider/requested", "off", "Status", "completed")
 	brief := workerExampleBlock(t, first, "Context and constraints")
@@ -321,8 +324,8 @@ func TestWorkerExampleFinalMetricsAndActivity(t *testing.T) {
 	require.That(t, workerExampleText(row.Meta) == "— · 3 turns · ↑— ↓<1K", row.Meta)
 	require.That(t, workerExampleText(row.Hint) == "run make test", row.Hint)
 	workerExampleSingleLine(t, d.Blocks[0].Rows, "Turns", "1.6k", "457", "edit", "parser.go")
-	task, recording := workerExampleTask(t, r, item, row)
-	require.That(t, recording == nil && workerExampleText(workerExampleBlock(t, task, "Thinking").Spans) == "low", task)
+	task := workerExampleTask(t, r, item, row)
+	require.That(t, workerExampleText(workerExampleBlock(t, task, "Thinking").Spans) == "low", task)
 	require.That(t, !strings.Contains(string(marshal([]any{d, task})), "private/model"), "execution model leaked")
 	workerExampleContains(t, task.Blocks, "edit", "parser.go", "run", "make test")
 	require.That(t, !strings.Contains(string(marshal(task)), "Task interrupted"), "duplicated batch payload")
@@ -350,8 +353,8 @@ func TestWorkerExampleActivityPreview(t *testing.T) {
 	workerExampleMarker(t, rows[1], "⊘", "muted", "unrecognized")
 	require.That(t, len(rows[1].Hint) == 0 && workerExampleText(rows[1].Meta) == "— · — turns · ↑— ↓—", rows[1])
 	workerExampleSingleLine(t, rows, "more label", "more detail", "old.go", "RAW_ARGS", "RAW_RESULT")
-	first, _ := workerExampleTask(t, r, item, rows[0])
-	second, _ := workerExampleTask(t, r, item, rows[1])
+	first := workerExampleTask(t, r, item, rows[0])
+	second := workerExampleTask(t, r, item, rows[1])
 	workerExampleContains(t, first, "more label", long, "more detail")
 	activity := workerExampleBlock(t, first, "").Rows[0]
 	require.That(t, activity.Key == "" && activity.Collapsed && workerExampleText(activity.Hint) == strings.Repeat("界", 96)+"…", activity)
@@ -363,7 +366,7 @@ func TestWorkerExampleActivityPreview(t *testing.T) {
 	// asking the current task to return bodies outside the last five rows.
 	earlier := item
 	earlier.Details = json.RawMessage(strings.Replace(string(item.Details), latest, "", 1))
-	previous, _ := workerExampleTask(t, r, earlier, rows[1])
+	previous := workerExampleTask(t, r, earlier, rows[1])
 	head := workerExampleBlock(t, previous, "")
 	require.That(t, len(head.Rows) == 4 && head.Omitted == 0, head)
 	activities := append(head.Rows, tail.Rows...)
@@ -402,8 +405,6 @@ func TestWorkerExampleGuards(t *testing.T) {
 		item := view.Item{ToolName: tc.name, Details: json.RawMessage(tc.details)}
 		d := r.Display(tc.driver, item)
 		require.That(t, d == nil || d.Plugin != "worker", d)
-		rpc, children := r.Children(tc.driver, tc.name, item.Details)
-		require.That(t, rpc == "" && len(children) == 0, children)
 		live, final := r.Usage(tc.driver, tc.name, "call", item.Details)
 		require.That(t, len(live)+len(final) == 0, live)
 	}
@@ -413,8 +414,6 @@ func TestWorkerExampleGuards(t *testing.T) {
 	// No rows or other card content: fall back to the native item, including its error.
 	require.That(t, d == nil, d)
 	workerExampleContains(t, item.Details, "Missing task")
-	_, children := r.Children("pi", item.ToolName, item.Details)
-	require.That(t, len(children) == 0, children)
 	item.Details = json.RawMessage(`{"kind":"worker-ui","tasks":[null,
 		{"objective":"No descriptor","status":"running","startedAt":1000},
 		{"index":9,"status":"queued","transcript":"invalid","result":{"status":"failed"}}]}`)
@@ -423,13 +422,10 @@ func TestWorkerExampleGuards(t *testing.T) {
 	rows := d.Blocks[0].Rows
 	require.That(t, rows[0].Key == "" && rows[0].Action == nil && rows[0].Timer.FinishedAt == 0, rows[0])
 	require.That(t, rows[1].Key == "9" && rows[0].Spans[0].Text == "Task", rows)
-	_, recording := workerExampleTask(t, r, item, rows[1])
-	require.That(t, recording == nil, recording)
+	workerExampleTask(t, r, item, rows[1])
 	workerExampleContains(t, item.Details, "No descriptor")
 	workerExampleMarker(t, rows[1], "!", "danger", "failed")
 	workerExampleMarker(t, rows[0], "[loading]", "accent", "running")
-	_, children = r.Children("pi", item.ToolName, item.Details)
-	require.That(t, len(children) == 0, children)
 }
 
 func TestWorkerExampleStableTargets(t *testing.T) {
@@ -441,12 +437,12 @@ func TestWorkerExampleStableTargets(t *testing.T) {
 	item.Details = json.RawMessage(`{"kind":"worker-ui","tasks":[{"index":1,"title":"Other"},{"index":7,"title":"Updated"}]}`)
 	current := r.Display("pi", item).Blocks[0].Rows[1]
 	require.That(t, current.Action != nil && current.Action.ID == target, current)
-	task, recording := workerExampleTask(t, r, item, current)
-	require.That(t, task.Title == "Updated" && recording == nil, task, recording)
+	task := workerExampleTask(t, r, item, current)
+	require.That(t, task.Title == "Updated", task)
 	reject := func(item view.Item, target string) {
 		t.Helper()
-		task, rec, err := r.Named("pi", item, toolview.Scope{}, target)
-		require.That(t, errors.Is(err, toolview.ErrTarget) && task == nil && rec == nil, task, rec, err)
+		task, err := r.Named("pi", item, toolview.Scope{}, target)
+		require.That(t, errors.Is(err, toolview.ErrTarget) && task == nil, task, err)
 	}
 	reject(item, strings.Repeat("X", len(target)))
 	foreign := item
@@ -482,8 +478,8 @@ func TestWorkerExampleTwelveTaskActions(t *testing.T) {
 	require.That(t, len(lazy.Blocks) == 1 && lazy.Blocks[0].Omitted == 0 && len(lazy.Blocks[0].Rows) == 12, lazy)
 	require.That(t, full != nil && full.GenericDetail && full.Detail == nil && string(marshal(full)) == string(marshal(lazy)), "full and lazy card differ")
 	for i, row := range lazy.Blocks[0].Rows {
-		task, recording := workerExampleTask(t, r, item, row)
-		require.That(t, recording == nil && row.Key == fmt.Sprint(i), row)
+		task := workerExampleTask(t, r, item, row)
+		require.That(t, row.Key == fmt.Sprint(i), row)
 		require.That(t, row.Timer != nil && row.Timer.FinishedAt == 1720000003000, row)
 		require.That(t, workerExampleText(row.Meta) == "normal · 12 turns · ↑24K ↓3K", row.Meta)
 		a := activities[i%len(activities)]
@@ -508,8 +504,8 @@ func TestWorkerExampleNoRecordingFailure(t *testing.T) {
 	var rows []*view.PluginView
 	for i, key := range []string{"11", "3", "6", "7"} {
 		row := d.Blocks[0].Rows[i]
-		task, recording := workerExampleTask(t, r, item, row)
-		require.That(t, row.Key == key && recording == nil, row, recording)
+		task := workerExampleTask(t, r, item, row)
+		require.That(t, row.Key == key, row)
 		rows = append(rows, task)
 	}
 	context := workerExampleBlock(t, rows[0], "Context and constraints")
@@ -561,8 +557,8 @@ func TestWorkerExampleLongBatch(t *testing.T) {
 		require.That(t, workerExampleText(row.Hint) == "verify make test", row.Hint)
 		require.That(t, workerExampleText(row.Meta) == "normal · 12 turns · ↑20K ↓1K", row.Meta)
 		require.That(t, row.Key == fmt.Sprint(i) && row.Timer != nil, row)
-		task, recording := workerExampleTask(t, r, item, row)
-		require.That(t, recording == nil && len(marshal(task)) <= 64<<10, "task budget")
+		task := workerExampleTask(t, r, item, row)
+		require.That(t, len(marshal(task)) <= 64<<10, "task budget")
 		workerExampleContains(t, task.Blocks, objective, context, paths[len(paths)-1], summary, fmt.Sprintf("Task %d checked", i), "make test")
 		require.That(t, strings.Count(string(marshal(task)), " checked") == 1, "other tasks in inspector")
 	}
@@ -588,8 +584,8 @@ func TestWorkerExampleDeferredRunningCard(t *testing.T) {
 	require.That(t, full != nil && full.GenericDetail && full.Detail == nil && len(objective)*len(tasks) > 64<<10)
 	rows := full.Blocks[0].Rows
 	require.That(t, len(rows) == len(tasks) && rows[3].Key == "3" && rows[3].Action != nil, "lost task action")
-	task, recording := workerExampleTaskFor(t, h.displayViews, item, rows[0], toolview.Scope{Session: h.id})
-	require.That(t, recording == nil && len(marshal(task)) <= 64<<10, task)
+	task := workerExampleTaskFor(t, h.displayViews, item, rows[0], toolview.Scope{Session: h.id})
+	require.That(t, len(marshal(task)) <= 64<<10, task)
 	workerExampleContains(t, task, "Long objective text.")
 	w := &transcriptWindow{budget: defaultHistoryBytes, toolDisplay: true, lazyToolDetails: true}
 	marker, n := h.windowItem(0, w.budget, w)
@@ -633,13 +629,10 @@ func TestWorkerExampleBrokenRecordingsFitCardBudget(t *testing.T) {
 	require.That(t, d.Timer != nil && d.Timer.FinishedAt == 2000, d.Timer)
 	require.That(t, d.Detail == nil && d.GenericDetail, d)
 	for _, row := range d.Blocks[0].Rows {
-		task, recording := workerExampleTask(t, r, item, row)
+		task := workerExampleTask(t, r, item, row)
 		title := row.Spans[0].Text
-		require.That(t, recording == nil, recording)
 		workerExampleContains(t, task.Blocks, title+" objective", "Report", title)
 	}
-	_, children := r.Children("pi", item.ToolName, item.Details)
-	require.That(t, len(children) == 0, children)
 }
 
 // A lean running snapshot drops each task's objective to an empty string,
@@ -674,8 +667,7 @@ func TestWorkerExampleLeanRunningSnapshot(t *testing.T) {
 	workerExampleSingleLine(t, rows, "objective", "Report")
 	require.That(t, d.GenericDetail && d.Detail == nil, d)
 	for i, row := range rows {
-		task, recording := workerExampleTask(t, r, item, row)
-		require.That(t, recording == nil, recording)
+		task := workerExampleTask(t, r, item, row)
 		encoded := string(marshal(task))
 		for _, hidden := range []string{"Report", "Error", "objective", "00000000-0000-4000"} {
 			require.Thatf(t, !strings.Contains(encoded, hidden), "task %d shows %q: %s", i, hidden, encoded)
@@ -690,8 +682,6 @@ func TestWorkerExampleLeanRunningSnapshot(t *testing.T) {
 	}
 	require.That(t, !strings.Contains(string(marshal(d)), ".transcript"), "display leaked transcript RPC")
 
-	rpc, children := r.Children("pi", item.ToolName, item.Details)
-	require.That(t, rpc == "" && len(children) == 0, rpc, children)
 	liveUsage, final := r.Usage("pi", item.ToolName, "call", item.Details)
 	require.That(t, len(liveUsage) == 2 && liveUsage[1] == toolview.Live{ID: "lean:1", Input: 2600, Output: 300, Turns: 1}, liveUsage)
 	require.That(t, len(final) == 1 && final[0].ID == "lean:0" && final[0].Turns == 3 && final[0].At == 4000, final)

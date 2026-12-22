@@ -199,7 +199,7 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 			return logicalUnavailable("binding_changed")
 		}
 		return nil
-	case fileSearch, method == proto.MethodSessionWorkerTranscript && h.file != "" && creation == nil:
+	case fileSearch:
 		row, err := s.index.Get(ctx, id)
 		if err != nil {
 			return err
@@ -211,12 +211,11 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 		if err != nil {
 			return err
 		}
-		if !s.hasFileAlias(row, m) || h.coldMember != m ||
-			fileSearch && !s.index.SelectionApplied(ctx, id, m.Key) {
+		if !s.hasFileAlias(row, m) || h.coldMember != m || !s.index.SelectionApplied(ctx, id, m.Key) {
 			return logicalUnavailable("logical_session_required")
 		}
 		return nil
-	case method == proto.MethodSessionDialog || method == proto.MethodSessionWorkerTranscript:
+	case method == proto.MethodSessionDialog:
 		return nil // actor checks subscription, live occurrence and binding epoch
 	case method == proto.MethodSessionFork:
 		return nil // actor checks ownership and the selected cursor

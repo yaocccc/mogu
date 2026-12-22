@@ -9,7 +9,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -267,17 +266,6 @@ func TestInspectorDragCopiesDetails(t *testing.T) {
 	require.That(t, strings.Contains(m.View().Content, "\x1b[7m") && m.inspectorOpen() && len(tb.folds) == 0, "inspector selection not shown or closed the pane")
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, !m.sel.active(), "closing the pane kept its selection")
-}
-
-func TestChildPageDragSkipsFrames(t *testing.T) {
-	m, d, _, script := childSession(t, 160, 40)
-	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: childItems(2), Model: "test/fixture-child", Ended: true}))
-	clickTaskRow(t, m, d)
-	screen(m)
-	left, _ := m.inspectorBounds()
-	sx, sy := selectionCellIn(t, m, "CHILD_REPLY_0", 0, left)
-	got, _ := selectionDrag(t, m, sx, sy, left+m.lay.detailW-3, sy+4)
-	require.Thatf(t, strings.HasPrefix(got, "CHILD_REPLY_0") && !strings.ContainsAny(got, "│╭╮╰╯"), "recording copy %q", got)
 }
 
 func TestTranscriptDragScrollsAtTheEdge(t *testing.T) {

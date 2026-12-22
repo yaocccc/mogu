@@ -1,7 +1,6 @@
 package tui
 
 import (
-	tea "charm.land/bubbletea/v2"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -76,21 +75,8 @@ func TestDeferredDisplayLive(t *testing.T) {
 	mustNotContain(t, m, "NEXT")
 }
 
-func TestDeferredDisplayChild(t *testing.T) {
-	m, d, tb, script := childSession(t, 160, 40)
-	card, _ := runningCard("tool")
-	tb.snapshot.Items, tb.dirty = []view.Item{card}, true
-	x, y := taskRowCell(t, m)
-	clickDrain(t, m, x, y)
-	onlyToolView(t, d, tb, card.ID, "target-0")
-	script.then(reply(proto.WorkerTranscript{Ended: true, Items: childItems(1)}))
-	press(t, m, key(tea.KeyF8))
-	onlyRecording(t, d, tb, card.ToolID, 0, 0)
-	mustContain(t, m, "CHILD_REPLY_0")
-}
-
 func TestDeferredDisplayDetails(t *testing.T) {
-	m, d, tb, _ := childSession(t, 160, 40)
+	m, d, tb := toolViewSession(t, 160, 40)
 	card, full := runningCard("tool")
 	tb.snapshot.Items, tb.dirty = []view.Item{card}, true
 	serveToolDetails(d, full)
@@ -114,7 +100,7 @@ func TestDeferredDisplayDetails(t *testing.T) {
 }
 
 func TestDeferredDisplayNativeDetail(t *testing.T) {
-	m, d, tb, _ := childSession(t, 160, 40)
+	m, d, tb := toolViewSession(t, 160, 40)
 	card, full := runningCard("tool")
 	// The detail budget can be exceeded even when the projection fits.
 	full.Display = nil
@@ -151,13 +137,13 @@ func TestDeferredDisplayBoundaries(t *testing.T) {
 		}
 		tb.snapshot.Items = []view.Item{card}
 		items, _ := m.historyDisplayItems(tb)
-		require.That(t, items[0].Role == "historyMarker" && m.newChildPage(tb, card, &view.DisplayOpen{Kind: "subsession"}) == nil, kind)
+		require.That(t, items[0].Role == "historyMarker", kind)
 	}
 }
 
 func TestDeferredDisplayRejectsWrongDetail(t *testing.T) {
 	for _, mismatch := range []string{"role", "toolID", "ended"} {
-		m, d, tb, _ := childSession(t, 160, 40)
+		m, d, tb := toolViewSession(t, 160, 40)
 		card, full := runningCard("tool")
 		switch mismatch {
 		case "role":
@@ -176,7 +162,7 @@ func TestDeferredDisplayRejectsWrongDetail(t *testing.T) {
 }
 
 func TestDeferredDisplayRetry(t *testing.T) {
-	m, d, tb, _ := childSession(t, 160, 40)
+	m, d, tb := toolViewSession(t, 160, 40)
 	card, full := runningCard("toolResult")
 	tb.snapshot.Items, tb.dirty = []view.Item{card}, true
 	tb.snapshot.Items[0].DeferredBytes++

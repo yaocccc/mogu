@@ -43,7 +43,7 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	}
 	caps := h.ownerCapabilities()
 	// A pending selection is not the setting of the native writer. Fork
-	// and recording reads use the current history, never that selection.
+	// uses the current history, never that selection.
 	// SelectionApplied excludes hidden histories, even if the cached
 	// certificate predates the hide. Other owners need no such certificate.
 	settings := draft || !caps.RequireAppliedSelection || !h.hidden && c.applied && !r.hasWork()
@@ -54,7 +54,6 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 		Compact:             compact,
 		CompactInstructions: compact && caps.CompactInstructions,
 		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && len(m.Steering)+len(m.FollowUp) > 0,
-		WorkerTranscript:    caps.WorkerTranscript && live && !h.hidden,
 	}
 }
 

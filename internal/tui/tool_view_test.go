@@ -12,8 +12,47 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func toolReply(title, text string, recording *view.DisplayOpen) proto.ToolViewResult {
-	return proto.ToolViewResult{Open: view.PluginView{Container: "inspector", Title: title, Blocks: []view.DisplayBlock{{Kind: "text", Text: text}}}, Transcript: recording}
+func toolReply(title, text string) proto.ToolViewResult {
+	return proto.ToolViewResult{Open: view.PluginView{Container: "inspector", Title: title, Blocks: []view.DisplayBlock{{Kind: "text", Text: text}}}}
+}
+
+// toolViewSession focuses live session "a" showing a tool with two named task
+// rows; its call is "call-w", with the card expanded at w×h.
+func toolViewSession(t *testing.T, w, h int) (*Model, *fakeDaemon, *tab) {
+	t.Helper()
+	m, d := modelFixture(t)
+	d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) {
+		return toolReply("Port cards", "Cards ported"), nil
+	})
+	m.update(tea.WindowSizeMsg{Width: w, Height: h})
+	tb := focusLive(t, m, d, "a")
+	item := childTool()
+	item.ToolID = "call-w"
+	tb.snapshot.Items = []view.Item{{ID: "intro", Role: "user", Text: "MAIN_PROMPT"}, item}
+	tb.expanded, tb.follow, tb.offset, tb.dirty = true, false, 0, true
+	screen(m)
+	return m, d, tb
+}
+
+// taskRowCell finds a cell of the first task row away from its button.
+func taskRowCell(t *testing.T, m *Model) (int, int) {
+	t.Helper()
+	screen(m)
+	for y := 0; y < m.height; y++ {
+		x := m.lay.mainX + 4
+		if b, ok := m.taskRowAt(x, y); ok && b.InspectorTask == "0" {
+			return x, y
+		}
+	}
+	t.Fatalf("no task row in\n%s", screen(m))
+	return 0, 0
+}
+
+func clickDrain(t *testing.T, m *Model, x, y int) {
+	t.Helper()
+	// A click is a press and a release; text targets act on the release.
+	drain(t, m, m.update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y}))
+	drain(t, m, m.update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: x, Y: y}))
 }
 
 func onlyToolView(t *testing.T, d *fakeDaemon, tb *tab, item, target string) {
@@ -24,36 +63,15 @@ func onlyToolView(t *testing.T, d *fakeDaemon, tb *tab, item, target string) {
 	require.Thatf(t, err == nil && p.BindingEpoch != nil && *p.BindingEpoch == tb.epoch && p.Session == tb.session && p.Item == item && p.Target == target, "toolView: %+v", p)
 }
 
-func onlyRecording(t *testing.T, d *fakeDaemon, tb *tab, id string, task int, rev uint64) {
-	t.Helper()
-	fs := queued(d)
-	require.Thatf(t, len(fs) == 1 && fs[0].Method == proto.MethodSessionWorkerTranscript, "recording requests: %d", len(fs))
-	p, err := decode[proto.WorkerTranscriptParams](fs[0].Params)
-	require.Thatf(t, err == nil && p.Session == tb.session && p.ToolID == id && p.ID == "" && p.Task != nil && *p.Task == task && p.Revision == rev && p.BindingEpoch != nil && *p.BindingEpoch == tb.epoch, "recording: %+v", p)
-}
-
 func TestToolViewReconnect(t *testing.T) {
-	for _, tc := range []string{"named", "live", "restart", "pending"} {
+	for _, tc := range []string{"named", "pending"} {
 		t.Run(tc, func(t *testing.T) {
-			m, d, tb, s := childSession(t, 52, 26)
+			m, d, tb := toolViewSession(t, 52, 26)
 			tb.logicalID, tb.snapshot.Meta.LogicalID = "L", "L"
 			tb.epoch, tb.snapshot.Meta.BindingEpoch = 5, 5
 			x, y := taskRowCell(t, m)
 			clickDrain(t, m, x, y)
 			onlyToolView(t, d, tb, "w", "target-0")
-			var tick childPollMsg
-			w := m.inspector.child
-			if tc != "named" {
-				s.then(reply(proto.WorkerTranscript{Revision: 7, Items: childItems(1), Busy: true}))
-				press(t, m, key(tea.KeyF8))
-				onlyRecording(t, d, tb, "call-w", 0, 0)
-				w = m.inspector.child
-				require.That(t, m.ensureChildPoll() != nil)
-				tick = childPollMsg{w.gen}
-				if tc == "pending" {
-					require.That(t, m.childPoll(tick) != nil && w.pending)
-				}
-			}
 			n := m.namedPane().named
 			// Hold a refresh from the old connection across reattachment.
 			card := childTool()
@@ -68,33 +86,21 @@ func TestToolViewReconnect(t *testing.T) {
 			}
 			m.dropConnection()
 			drain(t, m, m.update(timer))
-			require.That(t, m.inspectorOpen() && n.reconnect && n.pending == 0 && n.timer == 0 && n.recording == nil, "lost disconnected reader or kept its grant")
-			if w != nil {
-				mustContain(t, m, "CHILD_REPLY_0")
-				require.That(t, !w.pending && !w.ticking && m.ensureChildPoll() == nil)
-			} else {
-				mustContain(t, m, "Cards ported")
-				mustNotContain(t, m, "完整记录")
-			}
-			drain(t, m, m.update(tick))
+			require.That(t, m.inspectorOpen() && n.reconnect && n.pending == 0 && n.timer == 0, "lost disconnected reader")
+			mustContain(t, m, "Cards ported")
 			noQueuedRequest(t, d)
 			snap := snapshot("new")
 			snap.Meta.LogicalID, snap.Meta.BindingEpoch = "L", 5
-			snap.Meta.Actions.WorkerTranscript = true
 			card.Display.Blocks[0].Rows[0].Action.ID = "fresh"
 			snap.Items = []view.Item{card}
 			d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: snap.Meta.SessionInfo}, nil))
 			d.on(proto.MethodSessionSubscribe, fixedReply(snap, nil))
-			d.on(proto.MethodSessionToolView, fixedReply(toolReply("New", "FRESH_BODY", &view.DisplayOpen{Kind: "subsession"}), nil))
+			d.on(proto.MethodSessionToolView, fixedReply(toolReply("New", "FRESH_BODY"), nil))
 			c, info, err := m.dial(t.Context())
 			require.NoError(t, err)
 			defer c.Close()
-			if tc == "restart" {
-				info.StartedAt++
-			}
 			cmd := m.update(retryMsg{gen: m.generation, c: c, info: info})
-			require.That(t, !tb.ready && m.inspectorOpen() && m.ensureChildPoll() == nil)
-			drain(t, m, m.update(tick))
+			require.That(t, !tb.ready && m.inspectorOpen())
 			noQueuedRequest(t, d)
 			drain(t, m, cmd)
 			opened, subscribed, models := false, false, false
@@ -126,24 +132,9 @@ func TestToolViewReconnect(t *testing.T) {
 			require.That(t, cmd != nil && n.pending != 0 && !n.reconnect)
 			require.That(t, cmd() == nil)
 			onlyToolView(t, d, tb, "w", "fresh")
-			drain(t, m, m.update(tick))
-			noQueuedRequest(t, d)
-			s.then(reply(proto.WorkerTranscript{Revision: 8, Items: childItems(2), Busy: true}))
 			drain(t, m, nextToolReply(t, m))
-			if w != nil {
-				rev := uint64(7)
-				if tc == "restart" {
-					rev = 0
-				}
-				onlyRecording(t, d, tb, "call-w", 0, rev)
-				mustContain(t, m, "CHILD_REPLY_1")
-				require.That(t, m.inspector.child == w && !w.halted && !w.pending && m.ensureChildPoll() != nil)
-				drain(t, m, m.update(tick))
-				noQueuedRequest(t, d)
-				press(t, m, key(tea.KeyEscape))
-			}
 			dismissToast(t, m)
-			mustContain(t, m, "FRESH_BODY", "完整记录")
+			mustContain(t, m, "FRESH_BODY")
 			drain(t, m, m.update(timer))
 			noQueuedRequest(t, d)
 		})
@@ -164,7 +155,7 @@ func nextToolReply(t *testing.T, m *Model) tea.Cmd {
 func TestToolViewInflight(t *testing.T) {
 	for _, mode := range []string{"success", "changed", "failure"} {
 		t.Run(mode, func(t *testing.T) {
-			m, d, tb, _ := childSession(t, 52, 24)
+			m, d, tb := toolViewSession(t, 52, 24)
 			if mode == "failure" {
 				d.on(proto.MethodSessionToolView, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Message: "failed"}))
 			}
@@ -192,7 +183,7 @@ func TestToolViewInflight(t *testing.T) {
 			refresh := nextToolReply(t, m)
 			if mode == "failure" {
 				drain(t, m, refresh)
-				require.That(t, !m.canReadRecording())
+				require.That(t, !m.inspectorOpen())
 				noQueuedRequest(t, d)
 				return
 			}
@@ -201,19 +192,16 @@ func TestToolViewInflight(t *testing.T) {
 				replace()
 			}
 			if mode == "success" {
-				mustContain(t, m, "Cards ported", "完整记录")
+				mustContain(t, m, "Cards ported")
 			} else {
-				mustNotContain(t, m, "Cards ported", "完整记录")
+				mustNotContain(t, m, "Cards ported")
 			}
 			n.last = time.Time{}
 			follow := m.update(namedRefresh(n.timer))
 			require.That(t, follow != nil && follow() == nil)
 			onlyToolView(t, d, tb, "w", target)
-			if mode == "success" {
-				mustContain(t, m, "完整记录")
-			}
 			drain(t, m, nextToolReply(t, m))
-			mustContain(t, m, "Cards ported", "完整记录")
+			mustContain(t, m, "Cards ported")
 			noQueuedRequest(t, d)
 		})
 	}
@@ -232,7 +220,7 @@ func showToolSummary(t *testing.T, m *Model, d *fakeDaemon) {
 func TestToolViewSummaryFocus(t *testing.T) {
 	for _, width := range []int{36, 80} {
 		t.Run(itoa(width), func(t *testing.T) {
-			m, d, tb, _ := childSession(t, width, 24)
+			m, d, tb := toolViewSession(t, width, 24)
 			showToolSummary(t, m, d)
 			press(t, m, key(tea.KeyF7))
 			if width > 36 {
@@ -258,7 +246,7 @@ func TestToolViewSummaryFocus(t *testing.T) {
 
 func TestToolViewSummaryWideFocus(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
-		m, d, _, _ := childSession(t, 300, 24)
+		m, d, _ := toolViewSession(t, 300, 24)
 		m.opts.SidebarRight = right
 		showToolSummary(t, m, d)
 		before := rowsOf(m)
@@ -279,7 +267,7 @@ func TestToolViewSummaryPartial(t *testing.T) {
 		{"continued", "target-0"},
 	} {
 		t.Run(tc.visible, func(t *testing.T) {
-			m, d, tb, _ := childSession(t, 36, 19)
+			m, d, tb := toolViewSession(t, 36, 19)
 			if tc.visible == "continued" {
 				item := childTool()
 				item.ToolID = "call-w"
@@ -301,7 +289,7 @@ func TestToolViewSummaryPartial(t *testing.T) {
 func TestToolViewFocusExpired(t *testing.T) {
 	for _, mode := range []string{"gone", "changed", "offscreen", "duplicate", "paste", "logical"} {
 		t.Run(mode, func(t *testing.T) {
-			m, d, tb, _ := childSession(t, 160, 24)
+			m, d, tb := toolViewSession(t, 160, 24)
 			tb.editor.SetValue("draft")
 			press(t, m, key(tea.KeyF7))
 			require.That(t, m.toolFocus.item == "w")
@@ -319,7 +307,9 @@ func TestToolViewFocusExpired(t *testing.T) {
 			case "changed":
 				rows[0].Action.ID = "other"
 			case "offscreen":
-				tb.snapshot.Items = append(tb.snapshot.Items, childItems(40)...)
+				for i := range 40 {
+					tb.snapshot.Items = append(tb.snapshot.Items, view.Item{ID: "a" + itoa(i), Role: "assistant", Text: "REPLY_" + itoa(i), MessageIndex: 2 + i})
+				}
 				tb.follow = true
 			case "duplicate":
 				rows[1].Key = "0"
@@ -336,7 +326,7 @@ func TestToolViewFocusExpired(t *testing.T) {
 func TestToolViewRevalidateBinding(t *testing.T) {
 	for _, mode := range []string{"epoch", "logical", "handle", "daemon", "plugin", "tool", "parent", "row", "duplicate", "no logical proof", "file alone"} {
 		t.Run(mode, func(t *testing.T) {
-			m, d, tb, _ := childSession(t, 160, 26)
+			m, d, tb := toolViewSession(t, 160, 26)
 			if mode == "file alone" {
 				tb.logicalID, tb.snapshot.Meta.LogicalID = "", ""
 				require.That(t, tb.file != "" && tb.file == tb.snapshot.Meta.File)
@@ -372,15 +362,15 @@ func TestToolViewRevalidateBinding(t *testing.T) {
 			case "duplicate":
 				tb.snapshot.Items = append(tb.snapshot.Items, item)
 			case "file alone":
-				m.childDisconnected()
+				m.namedDisconnected()
 			case "no logical proof":
-				m.childDisconnected()
+				m.namedDisconnected()
 				tb.session, tb.snapshot.Meta.Session = "other", "other"
 				tb.snapshot.Meta.LogicalID = ""
 			}
 			drain(t, m, m.syncNamedTool())
 			require.That(t, !m.inspectorOpen(), "retained a different identity")
-			drain(t, m, m.namedReady(stale, toolReply("Late", "STALE", nil)))
+			drain(t, m, m.namedReady(stale, toolReply("Late", "STALE")))
 			require.That(t, !m.inspectorOpen())
 			noQueuedRequest(t, d)
 		})
@@ -388,10 +378,10 @@ func TestToolViewRevalidateBinding(t *testing.T) {
 }
 
 func TestToolViewFoldReadAndBack(t *testing.T) {
-	m, d, tb, s := childSession(t, 50, 23)
+	m, d, tb := toolViewSession(t, 50, 23)
 	tb.editor.SetValue("draft")
 	answer := func(text string) {
-		result := toolReply("Report", "", &view.DisplayOpen{Kind: "subsession", Task: 25})
+		result := toolReply("Report", "")
 		result.Open.Blocks = []view.DisplayBlock{{Kind: "section", Key: "saved", Label: "Saved", Collapsed: true, Blocks: []view.DisplayBlock{{Kind: "text", Text: text}}}}
 		d.on(proto.MethodSessionToolView, fixedReply(result, nil))
 	}
@@ -404,51 +394,38 @@ func TestToolViewFoldReadAndBack(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	mustContain(t, m, "REPORT_V1")
 	noQueuedRequest(t, d)
-	s.then(reply(proto.WorkerTranscript{Revision: 3, Busy: true, Items: childItems(1)}))
-	x, y := cellOf(t, m, "完整记录")
-	clickDrain(t, m, x, y)
-	onlyRecording(t, d, tb, "call-w", 25, 0)
-	w := m.inspector.child
-	require.That(t, m.ensureChildPoll() != nil)
 	card := childTool()
 	card.ToolID = "call-w"
 	rows := card.Display.Blocks[0].Rows
 	rows[0], rows[1] = rows[1], rows[0]
 	answer("REPORT_V2")
+	m.namedPane().named.last = time.Time{}
 	replaceToolItems(t, m, []view.Item{card})
 	onlyToolView(t, d, tb, "w", "target-1")
-	require.That(t, w.ticking && !w.pending && m.inspector.child == w)
-	drain(t, m, m.update(childPollMsg{w.gen}))
-	onlyRecording(t, d, tb, "call-w", 25, 3)
-	press(t, m, key(tea.KeyEscape))
 	mustContain(t, m, "REPORT_V2")
 	mustNotContain(t, m, "REPORT_V1")
 	press(t, m, key(tea.KeyEnter))
 	mustNotContain(t, m, "REPORT_V2")
 	press(t, m, key(tea.KeyEscape))
-	require.That(t, tb.editor.Value() == "draft" && !m.inspectorOpen() && m.ensureChildPoll() == nil)
+	require.That(t, tb.editor.Value() == "draft" && !m.inspectorOpen())
 	noQueuedRequest(t, d)
 }
 
 func TestToolViewUnavailable(t *testing.T) {
-	for _, mode := range []string{"empty", "source", "duplicate", "blank", "missing parent", "no recording"} {
+	for _, mode := range []string{"empty", "duplicate", "blank", "missing parent"} {
 		t.Run(mode, func(t *testing.T) {
-			m, d, tb, _ := childSession(t, 50, 20)
+			m, d, tb := toolViewSession(t, 50, 20)
 			item := resolvedItem()
 			row := item.Display.Blocks[0].Rows[0]
 			switch mode {
 			case "empty":
 				item.ToolID = ""
-			case "source":
-				item.Source = "different"
 			case "duplicate":
 				item.Display.Blocks = append(item.Display.Blocks, view.DisplayBlock{Kind: "button", Key: row.Key, Action: &view.DisplayAction{ID: "other", Label: "Other"}})
 			case "blank":
 				row.Action.ID = " "
 			case "missing parent":
 				item.ID = ""
-			case "no recording":
-				d.on(proto.MethodSessionToolView, fixedReply(toolReply("Read", "No log", nil), nil))
 			}
 			tb.snapshot.Items, tb.dirty = []view.Item{item}, true
 			mustContain(t, m, "ROW")
@@ -462,16 +439,6 @@ func TestToolViewUnavailable(t *testing.T) {
 				press(t, m, key(tea.KeyEnter))
 				onlyToolView(t, d, tb, item.ID, "target-0")
 				require.That(t, m.inspectorFullscreen() && m.inspector.plugin != nil)
-			}
-			if mode == "source" {
-				mustContain(t, m, "完整记录")
-				press(t, m, key(tea.KeyF8))
-				mustContain(t, m, "只有父会话运行时才能读取记录", "Cards ported")
-				require.That(t, m.ensureChildPoll() == nil)
-			} else {
-				mustNotContain(t, m, "完整记录")
-				press(t, m, key(tea.KeyF8))
-				require.That(t, m.inspector.child == nil)
 			}
 			noQueuedRequest(t, d)
 		})
@@ -498,7 +465,7 @@ func refreshToolPanel(t *testing.T, m *Model, d *fakeDaemon, result proto.ToolVi
 }
 
 func TestToolViewRefreshBrowser(t *testing.T) {
-	m, d, tb, _ := childSession(t, 52, 21)
+	m, d, tb := toolViewSession(t, 52, 21)
 	page := func(keys, version string) proto.ToolViewResult {
 		var rows []view.DisplayRow
 		for _, k := range keys {
@@ -550,7 +517,7 @@ func TestToolViewRefreshBrowser(t *testing.T) {
 func TestToolViewRefreshLocalFolds(t *testing.T) {
 	for _, keys := range []string{"stable", "missing", "duplicate", "became duplicate", "was duplicate"} {
 		t.Run(keys, func(t *testing.T) {
-			m, d, tb, _ := childSession(t, 52, 24)
+			m, d, tb := toolViewSession(t, 52, 24)
 			page := func(replace bool) proto.ToolViewResult {
 				a := reportRow("First", "", []view.DisplayBlock{{Kind: "text", Text: "FIRST_BODY"}})
 				b := reportRow("Second", "", []view.DisplayBlock{{Kind: "text", Text: "SECOND_BODY"}})
@@ -563,7 +530,7 @@ func TestToolViewRefreshLocalFolds(t *testing.T) {
 				if replace {
 					a, b = b, a
 				}
-				result := toolReply("Report", "", nil)
+				result := toolReply("Report", "")
 				result.Open.Blocks = []view.DisplayBlock{{Kind: "section", Label: "Rows", Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{a, b}}}}}
 				return result
 			}
@@ -591,7 +558,7 @@ func TestToolViewRefreshLocalFolds(t *testing.T) {
 func TestToolViewRefreshPreviewIdentity(t *testing.T) {
 	for _, mode := range []string{"stable", "missing", "duplicate", "removed"} {
 		t.Run(mode, func(t *testing.T) {
-			m, d, tb, _ := childSession(t, 52, 24)
+			m, d, tb := toolViewSession(t, 52, 24)
 			page := func(fresh bool) proto.ToolViewResult {
 				row := func(name string) view.DisplayRow {
 					r := reportRow(name, "", []view.DisplayBlock{{Kind: "section", Key: "body", Label: "Body", Collapsed: true, Blocks: []view.DisplayBlock{{Kind: "text", Text: name + "_BODY"}}}})
@@ -610,7 +577,7 @@ func TestToolViewRefreshPreviewIdentity(t *testing.T) {
 						rows = rows[:2]
 					}
 				}
-				result := toolReply("Report", "", nil)
+				result := toolReply("Report", "")
 				result.Open.Blocks = []view.DisplayBlock{{Kind: "list", Rows: rows}}
 				return result
 			}
@@ -637,43 +604,8 @@ func TestToolViewRefreshPreviewIdentity(t *testing.T) {
 	}
 }
 
-func TestToolViewEmptyRecording(t *testing.T) {
-	m, d, tb, s := childSession(t, 52, 24)
-	result := toolReply("Empty", "", &view.DisplayOpen{Kind: "subsession", Task: 2})
-	result.Open.Blocks = []view.DisplayBlock{}
-	d.on(proto.MethodSessionToolView, fixedReply(result, nil))
-	press(t, m, key(tea.KeyF7), key(tea.KeyEnter))
-	onlyToolView(t, d, tb, "w", "target-0")
-	mustContain(t, m, "Empty", "暂无内容", "完整记录")
-	s.then(reply(proto.WorkerTranscript{Ended: true, Items: childItems(1)}))
-	press(t, m, key(tea.KeyF8))
-	onlyRecording(t, d, tb, "call-w", 2, 0)
-	mustContain(t, m, "CHILD_REPLY_0")
-	press(t, m, key(tea.KeyEscape))
-	mustContain(t, m, "Empty", "暂无内容", "完整记录")
-	press(t, m, key(tea.KeyEscape))
-	mustContain(t, m, "MAIN_PROMPT")
-	noQueuedRequest(t, d)
-}
-
-func TestToolViewIdleAndActivation(t *testing.T) {
-	m, d, tb, _ := childSession(t, 52, 24)
-	press(t, m, key(tea.KeyF7), key(tea.KeyEnter))
-	onlyToolView(t, d, tb, "w", "target-0")
-	mustContain(t, m, "完整记录")
-	// Simulate an unpublished replacement. Idle UI messages must not
-	// reconcile it; activation must independently reject the stale grant.
-	tb.snapshot.Items[1].Display.Blocks[0].Rows[0].Action.ID = "other"
-	drain(t, m, m.update(tickMsg{}))
-	drain(t, m, m.update(tea.MouseMotionMsg{X: 3, Y: m.height - 1}))
-	noQueuedRequest(t, d)
-	press(t, m, key(tea.KeyF8))
-	require.That(t, m.inspector.child == nil)
-	noQueuedRequest(t, d)
-}
-
-func TestToolViewExplicitRecording(t *testing.T) {
-	m, d, tb, script := childSession(t, 52, 28)
+func TestToolViewSummaryItem(t *testing.T) {
+	m, d, tb := toolViewSession(t, 52, 28)
 	item := childTool()
 	item.ToolID = "other-id"
 	item.ToolSummary = true
@@ -682,17 +614,11 @@ func TestToolViewExplicitRecording(t *testing.T) {
 	tb.dirty = true
 	tb.expanded = false
 	d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) {
-		return toolReply("Task", "RESULT_BODY", &view.DisplayOpen{Kind: "subsession", Task: 0}), nil
+		return toolReply("Task", "RESULT_BODY"), nil
 	})
-	script.then(reply(proto.WorkerTranscript{Ended: true, Items: childItems(1)}))
 	mustContain(t, m, "TASK_ROW")
 	press(t, m, key(tea.KeyF7), key(tea.KeyEnter))
 	onlyToolView(t, d, tb, item.ID, "opaque")
-	mustContain(t, m, "RESULT_BODY", "完整记录")
-	press(t, m, key(tea.KeyF8))
-	onlyRecording(t, d, tb, item.ToolID, 0, 0)
-	mustContain(t, m, "CHILD_REPLY_0")
-	press(t, m, key(tea.KeyEscape))
 	mustContain(t, m, "RESULT_BODY")
 	press(t, m, key(tea.KeyEscape))
 	mustContain(t, m, "TASK_ROW")

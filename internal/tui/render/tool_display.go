@@ -281,29 +281,7 @@ func rawTool(item view.Item, th config.Theme, width int) []string {
 	return l.Lines
 }
 
-func DisplayIntro(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool) DisplayPage {
-	return displayBlocks(blocks, th, width, folds, "intro")
-}
-
-// HasMessageDetail distinguishes a message projection from a tool's inspector.
-func HasMessageDetail(item view.Item) bool {
-	return (item.Role == "user" || item.Role == "assistant") && item.Display != nil && len(item.Display.Detail) > 0
-}
-
-// DisplayMessage keeps the original text behind an independent local fold.
-func DisplayMessage(item view.Item, th config.Theme, width int, folds map[string]bool, path string) DisplayPage {
-	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
-	l.blocks(item.Display.Detail, 0, path+"/view")
-	if item.Text != "" {
-		raw := view.DisplayBlock{Kind: "section", Label: tr(th, "Original", "原文"), Collapsed: true,
-			Blocks: []view.DisplayBlock{{Kind: "text", Text: item.Text}}}
-		l.blocks([]view.DisplayBlock{raw}, 0, path+"/raw")
-	}
-	return l.DisplayPage
-}
-
-// displayBlocks renders a read-only projection. The path scopes local folds;
-// without a parent tool there are no recording actions.
+// displayBlocks renders a read-only projection. The path scopes local folds.
 func displayBlocks(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool, path string) DisplayPage {
 	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
 	l.blocks(blocks, 0, path)
@@ -522,7 +500,7 @@ func readOnlyChecklist(b view.DisplayBlock) (int, bool) {
 	}
 	done := 0
 	for _, r := range b.Rows {
-		if r.Checked != nil || r.Action != nil || len(r.Actions) != 0 || r.Open != nil ||
+		if r.Checked != nil || r.Action != nil || len(r.Actions) != 0 ||
 			r.Collapsed || len(r.Blocks) != 0 || r.Timer != nil || len(r.Meta)+len(r.Hint) != 0 ||
 			len(r.Marker) == 0 || strings.TrimSpace(spanText(r.Spans)) == "" {
 			return 0, false
@@ -736,7 +714,7 @@ func fitTidy(s string, width int) string {
 func summaryStatsRow(r view.DisplayRow) bool {
 	return len(r.Marker) > 0 && len(r.Spans) > 0 && (len(r.Meta) > 0 || r.Timer != nil) &&
 		len(r.Hint) == 0 && len(r.Blocks) == 0 && !r.Collapsed && r.Checked == nil &&
-		r.Action == nil && len(r.Actions) == 0 && r.Open == nil
+		r.Action == nil && len(r.Actions) == 0
 }
 
 func (l *displayLayout) summaryRow(row view.DisplayRow) {

@@ -160,7 +160,7 @@ export function answerDaemonBootstrap(s: FakeSocket, live: unknown[]) {
 export function info(over: Record<string, unknown> = {}) {
   return {
     version: '0.1.0',
-    protocol: 4,
+    protocol: 5,
     features: [],
     pid: 100,
     hostname: 'host',

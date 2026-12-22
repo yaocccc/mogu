@@ -4,11 +4,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -16,8 +14,7 @@ import (
 
 // Hovering near the top right of an expanded tool card reveals " 查看 ↗ ";
 // clicking it shows the unabridged result in a pane right of the transcript
-// (full screen below 60 columns). Declared rows open a read-only recording
-// with its display intro. Nested inspectors keep a path back to the recording.
+// (full screen below 60 columns).
 
 // toolInspectButton is the hover button; hit tests measure this label.
 func (m *Model) toolInspectButton() string { return m.tr(" View ↗ ", " 查看 ↗ ") }
@@ -28,39 +25,31 @@ func (m *Model) inspectorCloseButton() string { return m.tr(" Close ×", " 关�
 // inspectorBackLabel leads a nested page's title; hit tests measure it.
 func (m *Model) inspectorBackLabel() string { return m.tr("← Back", "← 返回") }
 
-// toolInspector belongs to one tab and one tool (or child session), not to a
-// list position.
+// toolInspector belongs to one tab and one tool, not to a list position.
 type toolInspector struct {
 	plugin      *popup // shared plugin inspector; named owns any tool subscription
 	tabID       int
 	itemID      string
 	task        string // empty inspects the whole tool
 	named       *namedToolView
-	folds       map[string]bool
-	targets     []render.Block
-	liveSecond  int64
 	sourceIndex int
 	offset      int
 	cache       inspectorKey
 	rows        render.DocumentRows
 	title       string
-	// parent is the page a nested inspector returns to; child reads a
-	// child session's recording (nil for a plain tool).
-	parent *toolInspector
-	child  *childPage
 }
 
 // Only the native tool inspector needs the full parent payload.
 func (p *toolInspector) needsDetails(item *view.Item) bool {
-	return p.named == nil && p.child == nil && (item.ToolSummary || deferredCard(item))
+	return p.named == nil && (item.ToolSummary || deferredCard(item))
 }
 
 type inspectorKey struct {
-	name, text, args, details, task, reason string
-	running, failed, result                 bool
-	images, width                           int
-	theme                                   config.Theme
-	display                                 *view.ToolDisplay
+	name, text, args, details, task string
+	running, failed, result         bool
+	images, width                   int
+	theme                           config.Theme
+	display                         *view.ToolDisplay
 }
 
 // toolIndex resolves a tool item by ID; cached positions are hints only and
@@ -80,56 +69,28 @@ func (t *tab) toolIndex(id string) (int, bool) {
 	return i, ok
 }
 
-// inspectedTool is the inspected item, or a child session resolved as an item
-// with its title. It is false once the tab changed or the item is gone.
-func (m *Model) inspectedTool() (view.Item, string, bool) { return m.inspectorItem(&m.inspector) }
-
-// inspectorItem resolves p's item: from the tab's transcript, or for a
-// nested page from its parent's recording.
-func (m *Model) inspectorItem(p *toolInspector) (view.Item, string, bool) {
+// inspectedTool resolves the inspected item from the focused tab's transcript.
+// It is false once the tab changed or the item is gone.
+func (m *Model) inspectedTool() (view.Item, bool) {
+	p := &m.inspector
 	t := m.cur
 	if t == nil || p.itemID == "" || t.id != p.tabID {
-		return view.Item{}, "", false
+		return view.Item{}, false
 	}
-	var it view.Item
-	if p.parent != nil && p.parent.child == nil {
-		// A row opened from the detail page refers to that page's item,
-		// whether the detail came from the main feed or a recording.
+	items := t.snapshot.Items
+	i := p.sourceIndex
+	if i >= len(items) || items[i].ID != p.itemID {
 		var ok bool
-		if it, _, ok = m.inspectorItem(p.parent); !ok {
-			return view.Item{}, "", false
+		if i, ok = t.toolIndex(p.itemID); !ok {
+			return view.Item{}, false
 		}
-	} else if p.parent != nil {
-		w := p.parent.child
-		if _, _, ok := m.inspectorItem(p.parent); !ok || !w.conversation() {
-			return view.Item{}, "", false
-		}
-		var ok bool
-		if it, ok = w.item(p.itemID); !ok {
-			return view.Item{}, "", false
-		}
-	} else {
-		items := t.snapshot.Items
-		i := p.sourceIndex
-		if i >= len(items) || items[i].ID != p.itemID {
-			var ok bool
-			if i, ok = t.toolIndex(p.itemID); !ok {
-				return view.Item{}, "", false
-			}
-			p.sourceIndex = i
-		}
-		it = items[i]
+		p.sourceIndex = i
 	}
+	it := items[i]
 	if !render.IsTool(it.Role) || it.DeferredBytes > 0 && !deferredCard(&it) {
-		return view.Item{}, "", false
+		return view.Item{}, false
 	}
-	if p.child == nil {
-		return it, "", true
-	}
-	if it.ToolID != p.child.toolID {
-		return view.Item{}, "", false
-	}
-	return it, p.parent.title, true
+	return it, true
 }
 
 func (m *Model) inspectorOpen() bool {
@@ -138,7 +99,7 @@ func (m *Model) inspectorOpen() bool {
 	if m.inspector.plugin != nil && (m.inspector.named == nil || m.inspector.named.reconnect) {
 		return m.cur != nil && m.inspector.tabID == m.cur.id
 	}
-	_, _, ok := m.inspectedTool()
+	_, ok := m.inspectedTool()
 	return ok
 }
 
@@ -177,9 +138,6 @@ func (m *Model) inspectorContentBounds() (x, width int) {
 func (m *Model) inspectorBodyTop() int { return 1 }
 
 func (m *Model) inspectorBodyHeight() int {
-	if w := m.inspector.child; w != nil && w.flat {
-		return max(0, m.height-m.inspectorBodyTop())
-	}
 	return max(0, m.height-m.inspectorBodyTop()-1)
 }
 
@@ -195,17 +153,6 @@ func (m *Model) openInspector(t *tab, b render.Block) tea.Cmd {
 	return m.loadInspectorDetails(t)
 }
 
-// openNested shows a block of the open recording on a page that returns
-// to it. Recordings of child sessions inside a recording are not served.
-func (m *Model) openNested(b render.Block) {
-	old := m.inspector
-	// A nested page does not reflow the main transcript. Schedule its first
-	// timer check before View has resolved any detail/intro timers.
-	next := toolInspector{tabID: old.tabID, itemID: b.ID, parent: &old, liveSecond: -1}
-
-	m.inspector = next
-}
-
 func (m *Model) closeInspector() {
 	m.inspector = toolInspector{}
 	if t := m.cur; t != nil {
@@ -213,17 +160,13 @@ func (m *Model) closeInspector() {
 	}
 }
 
-// backInspector returns from a nested page, or closes the pane.
+// backInspector returns from a nested plugin detail view, or closes the pane.
 func (m *Model) backInspector() {
 	if p := m.inspector.plugin; p != nil && p.panel.detail {
 		p.panel.back()
 		return
 	}
-	if m.inspector.parent == nil {
-		m.closeInspector()
-		return
-	}
-	m.inspector = *m.inspector.parent
+	m.closeInspector()
 }
 
 // syncInspector closes an inspector whose tab is no longer focused or whose
@@ -240,7 +183,7 @@ func (m *Model) inspectorRows() render.DocumentRows {
 	if m.inspector.plugin != nil {
 		return m.inspector.rows
 	}
-	item, title, ok := m.inspectedTool()
+	item, ok := m.inspectedTool()
 	if !ok {
 		return render.DocumentRows{}
 	}
@@ -253,25 +196,8 @@ func (m *Model) inspectorRows() render.DocumentRows {
 		return p.rows // clipped until the divider is let go
 	}
 	defer func() { m.adoptRows(selPane, p.rows) }()
-	if w := p.child; w != nil && (w.flat || w.conversation()) {
-		p.cache, p.title = inspectorKey{}, title
-		if w.flat {
-			p.rows = m.childLogRows(w, bodyWidth)
-			p.targets, p.liveSecond = nil, w.logSecond
-		} else {
-			p.rows = m.childRows(w, bodyWidth, p.folds)
-			p.targets, p.liveSecond = w.intro.Targets, w.intro.LiveSecond
-		}
-		bottom := max(0, inspectorRowCount(p.rows)-m.inspectorBodyHeight())
-		if w.follow && w.conversation() {
-			p.offset = bottom
-		}
-		p.offset = min(max(0, p.offset), bottom)
-		return p.rows
-	}
 	if p.needsDetails(&item) {
 		p.cache, p.title, p.offset = inspectorKey{}, item.ToolName, 0
-		p.targets, p.liveSecond = nil, 0
 		target := historyTarget{m.cur.snapshot.ItemBase + p.sourceIndex, item.ID}
 		status := m.tr("Loading…", "加载中…")
 		if m.cur.historyFailed[target] {
@@ -284,31 +210,17 @@ func (m *Model) inspectorRows() render.DocumentRows {
 		p.rows = render.PlainRows([]string{clip(status, bodyWidth)})
 		return p.rows
 	}
-	reason := ""
-	if p.child != nil {
-		reason = m.childReasonText(p.child.fallback)
-	}
 	key := p.cache
 	// Compare in place before building a new key: converting the payloads on
 	// every motion or wheel event would copy a large task snapshot each time.
 	if key.name != item.ToolName || key.text != item.Text || key.args != string(item.Arguments) ||
-		key.details != string(item.Details) || key.task != p.task || key.reason != reason || key.running != item.Running ||
+		key.details != string(item.Details) || key.task != p.task || key.running != item.Running ||
 		key.failed != item.Error || key.result != item.HasResult || key.images != len(item.Images) ||
-		key.width != bodyWidth || key.theme != m.opts.Theme || key.display != item.Display ||
-		p.liveSecond != 0 && p.liveSecond != time.Now().Unix() {
-		p.cache = inspectorKey{item.ToolName, item.Text, string(item.Arguments), string(item.Details), p.task, reason,
+		key.width != bodyWidth || key.theme != m.opts.Theme || key.display != item.Display {
+		p.cache = inspectorKey{item.ToolName, item.Text, string(item.Arguments), string(item.Details), p.task,
 			item.Running, item.Error, item.HasResult, len(item.Images), bodyWidth, m.opts.Theme, item.Display}
-		p.targets, p.liveSecond = nil, 0
-		if p.child != nil {
-			page := render.DisplayIntro(p.child.introBlocks(), m.opts.Theme, bodyWidth, p.folds)
-			page.Lines = append(page.Lines, render.StyledLines(reason, m.opts.Theme.Warning, bodyWidth)...)
-			p.title = title
-			p.rows = render.PlainRows(page.Lines)
-			p.targets, p.liveSecond = page.Targets, page.LiveSecond
-		} else {
-			p.rows = render.PlainRows(render.ToolResultRows(item, m.opts.Theme, bodyWidth))
-			p.title = render.ToolResultTitle(item)
-		}
+		p.rows = render.PlainRows(render.ToolResultRows(item, m.opts.Theme, bodyWidth))
+		p.title = render.ToolResultTitle(item)
 	}
 	p.offset = min(max(0, p.offset), max(0, inspectorRowCount(p.rows)-m.inspectorBodyHeight()))
 	return p.rows
@@ -320,10 +232,6 @@ func inspectorRowCount(rows render.DocumentRows) int {
 		return 0
 	}
 	return rows.LineCount()
-}
-
-func (w *childPage) animatingTools() bool {
-	return w != nil && w.busy && !w.done() && w.doc.HasToolAnimation()
 }
 
 // inspectorView lays out the title, scrollable body and footer.
@@ -346,14 +254,6 @@ func (m *Model) inspectorView() []string {
 	count := inspectorRowCount(rows)
 	th := m.opts.Theme
 	title := m.inspector.title
-	w := m.inspector.child
-	if w != nil && !w.flat {
-		if w.conversation() {
-			title = m.tr("Read-only · ", "只读 · ") + title
-		} else {
-			title = m.tr("Brief details · ", "简要详情 · ") + title
-		}
-	}
 	if m.inspectorHasBack() {
 		title = m.inspectorBackLabel() + " · " + title
 	}
@@ -363,58 +263,18 @@ func (m *Model) inspectorView() []string {
 	}
 	out := []string{title}
 	top := m.inspectorBodyTop()
-	animate := w.animatingTools()
-	var button hitRect
-	showButton := false
-	copyRow, copyAt := -1, render.MessageAction{}
-	if m.side.pointerKnown {
-		_, button, showButton = m.paneInspectBlock(m.side.pointerX, m.side.pointerY)
-		if col, r, ok := m.paneDocCell(m.side.pointerX, m.side.pointerY); ok {
-			if a, ok := w.doc.MessageTargetAt(r, col); ok && a.CopyOnly {
-				copyRow, copyAt = r+w.head, a
-			}
-		}
-	}
 	for i := 0; i < m.inspectorBodyHeight(); i++ {
 		line := ""
 		if row := m.inspector.offset + i; row < count {
-			line = rows.Line(row)
-			if animate {
-				line = w.doc.AnimateToolRow(row-w.head, line, th, m.frame)
-			}
-			line = m.docHighlight(selPane, rows, row, line)
-			if row == copyRow {
-				line = render.HoverCopy(line, copyAt.Start, copyAt.End, th)
-			}
-			if showButton && button.y == i+top {
-				x := button.x - left
-				line = backdrop(line, 0, x) + paint(m.toolInspectButton(), m.inspectorButtonColor(button)) + backdrop(line, x+button.w, max(x+button.w, ansi.StringWidth(line)))
-			}
+			line = m.docHighlight(selPane, rows, row, rows.Line(row))
 		}
 		out = append(out, line)
 	}
-	if h > top && (w == nil || !w.flat) && m.inspector.plugin == nil {
+	if h > top && m.inspector.plugin == nil {
 		status := fmt.Sprintf(m.tr("%d–%d / %d · wheel · esc", "%d–%d / %d · 滚轮 · esc"), min(count, m.inspector.offset+1), min(count, m.inspector.offset+m.inspectorBodyHeight()), count)
-		if w.conversation() {
-			switch {
-			case w.halted:
-				status = m.tr("Disconnected", "连接已断开") + " · " + status
-			case w.failed:
-				status = m.tr("Read failed", "读取失败") + " · " + status
-			case w.status != "":
-				status = line(w.status) + " · " + status
-			case w.ended:
-				status = m.tr("Ended", "已结束") + " · " + status
-			case w.busy:
-				status = m.tr("Running", "运行中") + " · " + status
-			}
-		}
 		out = append(out, paint(status, th.Muted))
 	}
 	out = fitRows(out, width, h)
-	if h > 1 && m.canReadRecording() {
-		out[h-1] = paint(clip(m.tr("F8 · Full recording", "F8 · 完整记录"), width), th.Accent)
-	}
 	pad := strings.Repeat(" ", min(1, max(0, (m.lay.detailW-width)/2)))
 	for i := range out {
 		out[i] = pad + out[i] + pad
@@ -450,7 +310,7 @@ func (m *Model) inspectorCloseTarget(x, y int) bool {
 }
 
 func (m *Model) inspectorHasBack() bool {
-	return m.inspector.parent != nil || m.inspector.plugin != nil && m.inspector.plugin.panel.detail
+	return m.inspector.plugin != nil && m.inspector.plugin.panel.detail
 }
 
 // inspectorBackTarget is the "← Back" label of a nested page's title.
@@ -460,75 +320,6 @@ func (m *Model) inspectorBackTarget(x, y int) bool {
 	}
 	start, _ := m.inspectorContentBounds()
 	return x >= start && x < start+ansi.StringWidth(m.inspectorBackLabel())
-}
-
-// paneDocCell maps a screen cell in the pane's body to a document cell of
-// the open recording (column, row); false outside the document.
-func (m *Model) paneDocCell(x, y int) (col, row int, ok bool) {
-	w := m.inspector.child
-	top := m.inspectorBodyTop()
-	if !w.conversation() || w.flat || !w.loaded || !m.inspectorContains(x, y) || y < top || y >= top+m.inspectorBodyHeight() {
-		return 0, 0, false
-	}
-	left, width := m.inspectorContentBounds()
-	if x < left || x >= left+width {
-		return 0, 0, false
-	}
-	row = m.inspector.offset + y - top - w.head
-	if row < 0 || row >= w.doc.LineCount() {
-		return 0, 0, false
-	}
-	return x - left, row, true
-}
-
-// paneSurface is the open recording as an inspect surface.
-func (m *Model) paneSurface() inspectSurface {
-	w := m.inspector.child
-	return inspectSurface{
-		doc: &w.doc, top: max(0, m.inspector.offset-w.head), height: m.inspectorBodyHeight(),
-		tool: func(id string) bool {
-			it, ok := w.item(id)
-			return ok && render.IsTool(it.Role)
-		},
-		frame: &w.frame, bottom: &w.bottom, width: w.docWidth, theme: w.docTheme,
-	}
-}
-
-// paneInspectBlock locates a tool card's " View ↗ " button in the open
-// recording using screen coordinates.
-func (m *Model) paneInspectBlock(x, y int) (render.Block, hitRect, bool) {
-	col, row, ok := m.paneDocCell(x, y)
-	if !ok || m.sel.dragging || !m.pointerInteractive() || m.top() != nil {
-		return render.Block{}, hitRect{}, false
-	}
-	w := m.inspector.child
-	b, rect, ok := m.paneSurface().at(col, row, ansi.StringWidth(m.toolInspectButton()))
-	if !ok {
-		return render.Block{}, hitRect{}, false
-	}
-	left, _ := m.inspectorContentBounds()
-	rect.x += left
-	top := m.inspectorBodyTop()
-	rect.y += w.head + top - m.inspector.offset
-	if rect.y < top || rect.y >= top+m.inspectorBodyHeight() {
-		return render.Block{}, hitRect{}, false
-	}
-	return b, rect, true
-}
-
-// paneTarget reports what a click at (x, y) in the open recording does:
-// open raw tool details or fold a block.
-func (m *Model) paneTarget(x, y int) (b render.Block, open, fold bool) {
-	if b, rect, ok := m.paneInspectBlock(x, y); ok && rect.contains(x, y) {
-		return b, true, false
-	}
-	_, row, ok := m.paneDocCell(x, y)
-	if !ok {
-		return render.Block{}, false, false
-	}
-	w := m.inspector.child
-	b, fold = foldBlockAt(w.doc.Blocks, row)
-	return b, false, fold
 }
 
 // inspectorClick handles a click inside the pane; it reports whether the
@@ -551,10 +342,6 @@ func (m *Model) inspectorClick(v tea.Mouse) (tea.Cmd, bool) {
 	case m.inspectorBackTarget(v.X, v.Y):
 		m.backInspector()
 	default:
-		if b, rect, ok := m.paneInspectBlock(v.X, v.Y); ok && rect.contains(v.X, v.Y) {
-			m.openNested(b) // a button acts at once
-			break
-		}
 		// Text starts a selection; an unmoved press acts on release.
 		if !m.beginSelection(v, selPane) {
 			return m.paneTap(v.X, v.Y, false), true
@@ -563,12 +350,8 @@ func (m *Model) inspectorClick(v tea.Mouse) (tea.Cmd, bool) {
 	return nil, true
 }
 
-// paneTap is a click in the pane's body: a local control, a file
-// or link (released only) or a fold of the open recording.
-func (m *Model) paneTap(x, y int, released bool) tea.Cmd {
-	if m.recordingTarget(x, y) {
-		return m.openRecording()
-	}
+// paneTap is a click in the pane's body: a local plugin control or retry load.
+func (m *Model) paneTap(x, y int, _ bool) tea.Cmd {
 	if !m.inspectorContains(x, y) {
 		return nil
 	}
@@ -577,30 +360,13 @@ func (m *Model) paneTap(x, y int, released bool) tea.Cmd {
 		p.panelClick(g, x-g.x, y)
 		return nil
 	}
-	if item, _, ok := m.inspectedTool(); ok && m.inspector.needsDetails(&item) {
+	if item, ok := m.inspectedTool(); ok && m.inspector.needsDetails(&item) {
 		return m.loadInspectorDetails(m.cur)
-	}
-	if b, ok := m.displayTarget(x, y); ok {
-		return m.tapDisplay(b)
-	}
-	b, open, fold := m.paneTarget(x, y)
-	if open {
-		m.openNested(b)
-		return nil
-	}
-	if raw, ok := m.paneTargetAt(x, y); ok && released {
-		return m.clickTarget(raw, m.cur.cwd)
-	}
-	if fold {
-		// Fold the block at this document row.
-		w := m.inspector.child
-		w.folds[b.ID], w.dirty = !b.Expanded, true
 	}
 	return nil
 }
 
-// inspectorWheel scrolls the pane by three rows. Scrolling up a live
-// recording stops following its end; reaching the end follows again.
+// inspectorWheel scrolls the pane by three rows.
 func (m *Model) inspectorWheel(x, y, delta int) bool {
 	if m.top() != nil || !m.inspectorContains(x, y) {
 		return false
@@ -618,16 +384,10 @@ func (m *Model) scrollInspector(delta int) {
 	rows := m.inspectorRows()
 	bottom := max(0, inspectorRowCount(rows)-m.inspectorBodyHeight())
 	m.inspector.offset = min(max(0, m.inspector.offset+delta), bottom)
-	if w := m.inspector.child; w.conversation() {
-		w.follow = delta > 0 && m.inspector.offset >= bottom
-	}
 }
 
 // inspectorPointer: the pane's targets show a hand.
 func (m *Model) inspectorPointer(x, y int) bool {
-	if m.recordingTarget(x, y) {
-		return true
-	}
 	if m.inspectorCloseTarget(x, y) || m.inspectorBackTarget(x, y) {
 		return true
 	}
@@ -646,53 +406,27 @@ func (m *Model) inspectorPointer(x, y int) bool {
 		return col >= 0 && col < g.optionRight && y >= g.optionY && y < g.optionY+g.rows &&
 			i >= 0 && i < len(p.panel.items()) && (!p.panel.detail || p.panel.split())
 	}
-	if _, ok := m.displayTarget(x, y); ok {
-		return true
-	}
-	if _, ok := m.paneTargetAt(x, y); ok {
-		return true
-	}
-	_, open, fold := m.paneTarget(x, y)
-	return open || fold
+	return false
 }
 
 // The focused pane owns its scrolling and view shortcuts, never the
 // corresponding state of the main transcript.
 func (m *Model) inspectorToggle(match func(string) bool) bool {
-	w := m.inspector.child
-	item, _, ok := m.inspectedTool()
-	if !ok || !m.inspectorFullscreen() && !(m.side.pointerKnown && m.inspectorContains(m.side.pointerX, m.side.pointerY)) {
-		return false
-	}
-	if w != nil && w.flat || w == nil && item.Display != nil {
-		switch {
-		case match("tui.altScreen.pageUp"):
-			m.scrollInspector(-max(1, m.inspectorBodyHeight()-1))
-		case match("tui.altScreen.pageDown"):
-			m.scrollInspector(max(1, m.inspectorBodyHeight()-1))
-		case match("tui.altScreen.top"):
-			m.scrollInspector(-inspectorRowCount(m.inspectorRows()))
-		case match("tui.altScreen.bottom"):
-			m.scrollInspector(inspectorRowCount(m.inspectorRows()))
-		case match("mogu.tools.toggle"):
-			// No foldable tool cards here.
-		case match("app.thinking.toggle"):
-			if w.conversation() {
-				w.toggleThinking()
-			}
-		default:
-			return false
-		}
-		return true
-	}
-	if !w.conversation() {
+	item, ok := m.inspectedTool()
+	if !ok || item.Display == nil || !m.inspectorFullscreen() && !(m.side.pointerKnown && m.inspectorContains(m.side.pointerX, m.side.pointerY)) {
 		return false
 	}
 	switch {
-	case match("app.thinking.toggle"):
-		w.toggleThinking()
-	case match("mogu.tools.toggle"):
-		w.toggleTools()
+	case match("tui.altScreen.pageUp"):
+		m.scrollInspector(-max(1, m.inspectorBodyHeight()-1))
+	case match("tui.altScreen.pageDown"):
+		m.scrollInspector(max(1, m.inspectorBodyHeight()-1))
+	case match("tui.altScreen.top"):
+		m.scrollInspector(-inspectorRowCount(m.inspectorRows()))
+	case match("tui.altScreen.bottom"):
+		m.scrollInspector(inspectorRowCount(m.inspectorRows()))
+	case match("mogu.tools.toggle"), match("app.thinking.toggle"):
+		// No foldable tool cards or thinking blocks here.
 	default:
 		return false
 	}
@@ -874,50 +608,4 @@ func (m *Model) inspectorBlocksKey(k tea.KeyPressMsg, ch string, match func(stri
 	}
 	return k.Text != "" || match("app.clear") || match("app.editor.external") || match("app.clipboard.pasteImage") ||
 		match("app.message.followUp") || match("tui.input.submit") || match("tui.input.tab") || m.opts.Keys.EditorAction(ch, true) != ""
-}
-
-func (p *toolInspector) liveTimer() bool {
-	return p.liveSecond != 0 || p.child.conversation() && (p.child.doc.LiveSecond != 0 || p.child.loaded && p.child.dirty)
-}
-
-// Targets are in pane rows, including any intro before a recording starts.
-func (m *Model) displayTarget(x, y int) (render.Block, bool) {
-	p := &m.inspector
-	targets := p.targets
-	flat := p.child != nil && p.child.flat
-	if flat {
-		targets = p.child.logTargets
-	}
-	if len(targets) == 0 || !m.inspectorContains(x, y) {
-		return render.Block{}, false
-	}
-	// A replacement may have retired the last frame's template targets
-	// between a mouse press and release, including while details load.
-	if item, _, ok := m.inspectedTool(); !ok || p.needsDetails(&item) || p.child == nil {
-		return render.Block{}, false
-	}
-	left, width := m.inspectorContentBounds()
-	top := m.inspectorBodyTop()
-	if x < left || x >= left+width || y < top || y >= top+m.inspectorBodyHeight() {
-		return render.Block{}, false
-	}
-	row := p.offset + y - top
-	if i := blockAtOrBefore(targets, row); i >= 0 && row < targets[i].End {
-		return targets[i], true
-	}
-	return render.Block{}, false
-}
-
-func (m *Model) tapDisplay(b render.Block) tea.Cmd {
-	p := &m.inspector
-	if b.Role == "displaySection" {
-		maputil.Put(&p.folds, b.ID, !b.Expanded)
-		if w := p.child; w != nil && (w.flat || w.conversation()) {
-			w.dirty, w.follow = true, false
-		}
-	}
-	// Update schedules ticks before View has laid out newly revealed timers.
-	p.liveSecond = -1
-	p.cache = inspectorKey{}
-	return nil
 }

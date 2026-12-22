@@ -225,9 +225,7 @@ func TestPiNativeBindingCapabilities(t *testing.T) {
 	b := f.resume(t, t.Context())
 	defer b.Close()
 	_, snapshots := b.(driver.PluginSnapshotReader)
-	_, recordings := b.(driver.RecordingReader)
-	_, replay := any(f.d).(driver.RecordingProjector)
-	require.That(t, !snapshots && !recordings && !replay, "private extension capabilities advertised")
+	require.That(t, !snapshots, "private extension capabilities advertised")
 }
 
 func TestMultiBackendPiActiveBindingAndUnacknowledgedSend(t *testing.T) {

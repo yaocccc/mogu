@@ -60,10 +60,8 @@ type handle struct {
 	displayViews *toolview.Registry
 	toolViewWake chan struct{} // coalesced tool view registry changes
 	git          *view.GitStatus
-	gitAsked     uint64                      // requestGit sequence
-	gitSeen      uint64                      // sequence of the applied git status
-	transcripts  map[string]*transcriptEntry // subsession recordings by descriptor ID (subsession.go)
-	childReports liveChildReports
+	gitAsked     uint64 // requestGit sequence
+	gitSeen      uint64 // sequence of the applied git status
 }
 
 func (h *handle) publish() { h.publishAfter(session.ItemChange{}) }
@@ -268,11 +266,6 @@ func (h *handle) nextAlarm() time.Time {
 	if h.coldCandidate() {
 		consider(h.last.Add(h.s.cfg.ColdGrace))
 	}
-	for _, e := range h.transcripts {
-		if !e.reading {
-			consider(e.used.Add(subsessionTranscriptIdle))
-		}
-	}
 	return at
 }
 
@@ -351,7 +344,6 @@ func (h *handle) expire() {
 	if !h.routes.idle.deadline.IsZero() && !now.Before(h.idleAlarm()) {
 		h.confirmNeutralIdle()
 	}
-	h.pruneTranscripts(now)
 	h.expireRouteDialogs(now)
 	if h.coldCandidate() && now.Sub(h.last) >= h.s.cfg.ColdGrace {
 		h.retire("")
@@ -370,7 +362,6 @@ func (h *handle) retire(why string) {
 			return
 		}
 	}
-	h.transcripts = nil
 	h.emit(proto.EventSessionClosed, proto.SessionClosed{Session: h.id, Reason: why})
 	h.s.remove(h)
 	h.retired = true

@@ -255,7 +255,7 @@ func TestToolInspectorButtonHidden(t *testing.T) {
 
 // The parent keeps its own inspector button alongside declared child rows.
 func TestToolInspectorDisplayChild(t *testing.T) {
-	m, d, tb, _ := childSession(t, 160, 40)
+	m, d, tb := toolViewSession(t, 160, 40)
 	s := screen(m)
 	require.Thatf(t, strings.Contains(s, "Port cards") && strings.Contains(s, "Check widths"), "child card not rendered by the tool views:\n%s", s)
 	inspectTarget(t, m, false)

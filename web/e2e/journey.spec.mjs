@@ -115,7 +115,7 @@ test('a whole session across every feature, at three sizes, through a daemon res
   await page.keyboard.press('Escape')
   await pane(page).waitFor({ state: 'hidden' })
 
-  // ---- a Worker summary opens its task report, without a recording ----
+  // ---- a Worker summary opens its task report ----
   await send(page, '/mogu-worker')
   const workerCard = transcript(page).locator('[data-testid="tool-card"][data-tool="worker"]').last()
   const task = workerCard.locator('button[data-tool-view-key="0"]')
@@ -128,7 +128,6 @@ test('a whole session across every feature, at three sizes, through a daemon res
   const report = pane(page).getByTestId('tool-view-page')
   await report.getByText('WORKER_TASK_ONE_DONE', { exact: false }).waitFor({ timeout: 5000 })
   assert.match(await page.getByTestId('inspector-title').innerText(), /Port worker cards/)
-  assert.equal(await report.getByRole('button', { name: 'Full transcript' }).count(), 0)
   const activity = report.locator('[data-activity-head]')
   await activity.click()
   assert.match(await report.locator('[data-activity-body]').innerText(), /worker\.go/)

@@ -13,13 +13,11 @@ import (
 type testToolView struct {
 	kind string
 	Name string
-	RPC  string
 	Data []any
 }
 
-func (v *testToolView) Kind() string          { return v.kind }
-func (v *testToolView) Keys() []string        { return []string{"pi:" + v.Name} }
-func (v *testToolView) SubsessionRPC() string { return v.RPC }
+func (v *testToolView) Kind() string   { return v.kind }
+func (v *testToolView) Keys() []string { return []string{"pi:" + v.Name} }
 
 func TestToolViewRegistration(t *testing.T) {
 	m, dir := newTestManager(t)
@@ -44,7 +42,7 @@ func TestToolViewRegistration(t *testing.T) {
 	})
 	legacy := reload(`m.tools.view({secret="private"})`)
 	require.That(t, errors.Is(legacy, errOnLoad) && legacy.Error() == "plugin demo: onLoad failed", legacy)
-	require.NoError(t, reload(`assert(m.tools.view == nil); local t={name="good", data={true,3,"text"}}; add(t); t.name="other"; t.data[1]=false
+	require.NoError(t, reload(`assert(m.tools.view == nil and m.tools.transcript == nil); local t={name="good", data={true,3,"text"}}; add(t); t.name="other"; t.data[1]=false
 		m.command("late", function() add({name="late"}) end)`))
 	require.That(t, len(published) == 1)
 	v := published[0].(*testToolView)
@@ -52,7 +50,7 @@ func TestToolViewRegistration(t *testing.T) {
 	_, err := m.Run(t.Context(), "demo.late", "")
 	require.That(t, err != nil && calls == 1, "registration escaped onLoad")
 	for _, bad := range []string{
-		`m.tools.usage("a",{})`, `m.tools.transcript({},{})`, `add()`, `add(1)`, `add({name="a"},1)`, `add({name="a",bad=function() end})`,
+		`m.tools.usage("a",{})`, `add()`, `add(1)`, `add({name="a"},1)`, `add({name="a",bad=function() end})`,
 		`add({name="a",bad={[2]=true}})`, `add({name="a",bad={1,k=2}})`,
 		`add({name="a",bad=0/0})`, `local t={name="a"}; t.self=t; add(t)`,
 		`local a={}; for i=1,22 do a={a,a} end; add({name="a",bad=a})`,
@@ -60,7 +58,7 @@ func TestToolViewRegistration(t *testing.T) {
 		require.Thatf(t, reload(bad) != nil && calls == 1, "invalid graph reached host: %s", bad)
 	}
 	for _, bad := range []string{
-		`m.tools.usage{name="a"}; m.tools.usage{name="a"}`, `m.tools.transcript{name="a"}; m.tools.transcript{name="a"}`,
+		`m.tools.usage{name="a"}; m.tools.usage{name="a"}`,
 		`add({name="a"}); add({name="a"})`, `add({name="a"}); add({})`,
 		`for i=1,17 do add({name="item"..i}) end`,
 	} {
@@ -76,7 +74,7 @@ func TestToolViewRegistration(t *testing.T) {
 	require.That(t, publications == 3 && len(published) == 0)
 }
 
-func TestToolViewConfigSwitchAndRPCs(t *testing.T) {
+func TestToolViewConfigSwitch(t *testing.T) {
 	m, dir := newTestManager(t)
 	var published []ToolView
 	m.SetToolViewHost(func(_, kind string, raw []byte) (ToolView, error) {
@@ -86,9 +84,6 @@ func TestToolViewConfigSwitchAndRPCs(t *testing.T) {
 	write(t, dir, "demo.lua", `return {id="demo", description="Test", onLoad=function(m)
 		m.tools.register{name="a"}
 		m.tools.usage{name="a"}
-		m.tools.transcript{name="a", rpc="worker.transcript"}
-		m.tools.transcript{name="b", rpc="worker.transcript"}
-		m.tools.transcript{name="c", rpc="other.transcript"}
 		m.tools.register{name="d"}
 		m.command("ping", function() return "pong" end)
 	end}`)
@@ -101,18 +96,17 @@ func TestToolViewConfigSwitchAndRPCs(t *testing.T) {
 	}
 	require.NoError(t, m.Reload([]string{"demo"}))
 	got := info()
-	require.That(t, len(published) == 6 && slices.Equal(got.ToolViews, []string{"pi:a", "pi:b", "pi:c", "pi:d"}) &&
-		slices.Equal(got.ToolViewRPCs, []string{"worker.transcript", "other.transcript"}), got)
+	require.That(t, len(published) == 3 && slices.Equal(got.ToolViews, []string{"pi:a", "pi:d"}), got)
 
 	// Only the views switch off; other registrations keep working after reload.
 	write(t, dir, "config.json", `{"demo":{"toolViews":false}}`)
 	require.NoError(t, m.Reload([]string{"demo"}))
 	got = info()
-	require.That(t, len(published) == 0 && len(got.ToolViews) == 0 && len(got.ToolViewRPCs) == 0 && got.LoadError == "", got)
+	require.That(t, len(published) == 0 && len(got.ToolViews) == 0 && got.LoadError == "", got)
 	_, err := m.Run(t.Context(), "demo.ping", "")
 	require.NoError(t, err)
 
 	write(t, dir, "config.json", `{"demo":{"toolViews":true}}`)
 	require.NoError(t, m.Reload([]string{"demo"}))
-	require.That(t, len(published) == 6 && len(info().ToolViewRPCs) == 2, published)
+	require.That(t, len(published) == 3 && len(info().ToolViews) == 2, published)
 }

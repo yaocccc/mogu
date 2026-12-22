@@ -140,7 +140,7 @@ function preference<K extends 'sidebarSide' | 'sidebarHidden' | 'showThinking' |
 export const setSidebarSide = preference('sidebarSide')
 /** setSidebarHidden hides or shows the sidebar column on wide screens. */
 export const setSidebarHidden = preference('sidebarHidden')
-/** Show or hide thinking in every transcript, including sub-session recordings. */
+/** Show or hide thinking in every transcript. */
 export const setShowThinking = preference('showThinking')
 export const setEnterNewline = preference('enterNewline')
 /** The column follows --mg-column on <html> (see COLUMN_CLASS in src/ext). */
@@ -254,7 +254,7 @@ export function pushInspector(spec: InspectorSpec): void {
   ui.inspector.push({ ...spec, component: markRaw(spec.component) })
 }
 
-/** A tool opened from a recording stacks above it so Back returns to that recording. */
+/** A tool opened from a read-only view stacks above it so Back returns to the previous page. */
 export function inspectTool({ item, tab, session, readonly }: ToolCardProps, label: string, component: Component): void {
   const name = item.toolName || t('Tool', '工具')
   const show = readonly && !tab ? pushInspector : openInspector
