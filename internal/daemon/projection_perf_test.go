@@ -185,6 +185,25 @@ func TestReplayInPlacePreservesCapturedSnapshotAndPatches(t *testing.T) {
 	require.That(t, idx == len(h.state.Items), "wrong index for new stream item", idx)
 }
 
+func TestAdvanceRestoresOldItemsOnReallocatedNoOpRollback(t *testing.T) {
+	var p sessionProjection
+	items := []view.Item{{ID: "0", Role: "assistant", Text: "orig"}}
+	meta := proto.SessionMeta{SessionInfo: proto.SessionInfo{Session: "s1"}}
+	_, changed := p.advance(&meta, items, session.ItemChange{}, false)
+	require.That(t, changed)
+
+	oldBacking := p.snapshot.Items
+	require.That(t, p.prepareInPlace(0, oldBacking))
+	oldBacking[0].Text = "mutated-in-place"
+
+	// Pass a distinct backing array matching the original snapshot so advance returns no-op.
+	reallocated := []view.Item{{ID: "0", Role: "assistant", Text: "orig"}}
+	_, changed = p.advance(&meta, reallocated, session.ItemChange{}, false)
+	require.That(t, !changed, "expected no-op rollback when reallocated slice matches original")
+	require.That(t, oldBacking[0].Text == "orig", "old backing array not restored on reallocated rollback", oldBacking[0].Text)
+	require.That(t, p.snapshot.Items[0].Text == "orig", "snapshot corrupted on rollback")
+}
+
 func TestContainsFold(t *testing.T) {
 	require.That(t, containsFold("HelloWorld", "world"))
 	require.That(t, containsFold("src/Main.GO", "main.go"))

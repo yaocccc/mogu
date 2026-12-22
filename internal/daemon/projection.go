@@ -413,7 +413,7 @@ func (s *sessionProjection) advance(m *proto.SessionMeta, items []view.Item, cha
 	prevStart, prevTail := s.pendingStart, s.pendingPrev
 	s.pendingStart, s.pendingPrev = 0, nil
 	switch {
-	case prevTail != nil && (prevStart == 0 || sameBase && len(next) >= prevStart):
+	case prevTail != nil && sameBase && len(next) >= prevStart:
 		diffRange(&p, prevStart, prevTail, next)
 	case prevTail != nil:
 		copy(old.Items[prevStart:], prevTail)
