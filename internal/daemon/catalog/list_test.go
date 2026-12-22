@@ -97,10 +97,11 @@ func TestWalkFilteredSingleConnAliasesAndMissingMember(t *testing.T) {
 
 	var seen []FilteredRow
 	var gotAliases []string
-	gen, err := s.WalkFiltered(ctx, ListFilter{}, 1, func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
+	var hydrated map[string]Logical
+	gen, err := s.WalkFiltered(ctx, ListFilter{}, true, 1, func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
 		for _, r := range rows {
 			seen = append(seen, r)
-			if r.Logical.ID == a.ID {
+			if r.ID == a.ID {
 				var err error
 				gotAliases, err = aliases(r.Member.Key)
 				if err != nil {
@@ -109,13 +110,18 @@ func TestWalkFilteredSingleConnAliasesAndMissingMember(t *testing.T) {
 			}
 		}
 		return nil
+	}, func(load func([]string) (map[string]Logical, error)) error {
+		var err error
+		hydrated, err = load([]string{a.ID, "orphan"})
+		return err
 	})
 	require.NoError(t, err)
 	require.That(t, gen > 0 && len(seen) == 3, gen, len(seen))
 	require.That(t, reflect.DeepEqual(gotAliases, []string{"alias", "one"}), gotAliases)
+	require.That(t, hydrated[a.ID].ID == a.ID && hydrated["orphan"].ID == "orphan", hydrated)
 	byID := map[string]FilteredRow{}
 	for _, r := range seen {
-		byID[r.Logical.ID] = r
+		byID[r.ID] = r
 	}
 	require.That(t, byID[a.ID].HasMember && byID[b.ID].HasMember && !byID["orphan"].HasMember, byID)
 }

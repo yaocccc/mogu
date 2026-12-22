@@ -174,20 +174,34 @@ func (s *Store) PageMembers(ctx context.Context, page []Logical) (map[string]Mem
 	return out, rows.Err()
 }
 
-// FilteredRow pairs a logical session with its optional current native member
-// read from the same SQLite snapshot.
+// FilteredRow carries the minimal logical and native member fields needed to
+// filter and match rows during search without scanning off-page metadata.
 type FilteredRow struct {
-	Logical   Logical
+	ID        string
+	CWD       string
+	Name      string
+	Activity  int64
 	Member    Member
 	HasMember bool
 }
 
-const filteredSelect = `SELECT logical_sessions.logical_id,CASE logical_sessions.raw_cwd WHEN char(0) THEN '' ELSE logical_sessions.raw_cwd END,logical_sessions.cwd,logical_sessions.project_cwd,logical_sessions.name,coalesce(logical_sessions.parent_logical_id,''),logical_sessions.selected_route,logical_sessions.selected_thinking,logical_sessions.selection_version,logical_sessions.hidden,logical_sessions.created,logical_sessions.activity,ns.native_key IS NOT NULL,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),coalesce(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+const filteredTextSelect = `SELECT logical_sessions.logical_id,logical_sessions.cwd,logical_sessions.name,logical_sessions.activity,ns.native_key IS NOT NULL,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),coalesce(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+
+const filteredSourceSelect = `SELECT logical_sessions.logical_id,ns.native_key IS NOT NULL,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),coalesce(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
 
 // WalkFiltered streams all logical sessions matching f together with their
 // current native member in one read-only SQLite snapshot, avoiding repeated
-// OFFSET scans and mid-search generation drift.
-func (s *Store) WalkFiltered(ctx context.Context, f ListFilter, batchSize int, fn func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error) (int64, error) {
+// OFFSET scans and mid-search generation drift. When hydrate is non-nil, it
+// runs inside the same read-only transaction after the scan cursor closes so
+// callers can load full Logical metadata only for the returned page window.
+func (s *Store) WalkFiltered(
+	ctx context.Context,
+	f ListFilter,
+	withText bool,
+	batchSize int,
+	fn func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error,
+	hydrate func(load func([]string) (map[string]Logical, error)) error,
+) (int64, error) {
 	if batchSize <= 0 {
 		batchSize = 1000
 	}
@@ -206,7 +220,11 @@ func (s *Store) WalkFiltered(ctx context.Context, f ListFilter, batchSize int, f
 		return 0, err
 	}
 	where, args := f.where()
-	rows, err := tx.QueryContext(ctx, filteredSelect+where+` ORDER BY logical_sessions.activity DESC, logical_sessions.logical_id`, args...)
+	query := filteredSourceSelect
+	if withText {
+		query = filteredTextSelect
+	}
+	rows, err := tx.QueryContext(ctx, query+where+` ORDER BY logical_sessions.activity DESC, logical_sessions.logical_id`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -216,12 +234,19 @@ func (s *Store) WalkFiltered(ctx context.Context, f ListFilter, batchSize int, f
 	}
 	batch := make([]FilteredRow, 0, batchSize)
 	var cur FilteredRow
-	dest := []any{
-		&cur.Logical.ID, &cur.Logical.RawCWD, &cur.Logical.CWD, &cur.Logical.ProjectCWD,
-		&cur.Logical.Name, &cur.Logical.ParentID, &cur.Logical.SelectedRoute, &cur.Logical.Thinking,
-		&cur.Logical.SelectionVersion, &cur.Logical.Hidden, &cur.Logical.Created, &cur.Logical.Activity,
-		&cur.HasMember, &cur.Member.Instance, &cur.Member.Key.Kind, &cur.Member.Key.Namespace,
-		&cur.Member.Key.ID, &cur.Member.Key.Discriminator, &cur.Member.Availability,
+	var dest []any
+	if withText {
+		dest = []any{
+			&cur.ID, &cur.CWD, &cur.Name, &cur.Activity,
+			&cur.HasMember, &cur.Member.Instance, &cur.Member.Key.Kind, &cur.Member.Key.Namespace,
+			&cur.Member.Key.ID, &cur.Member.Key.Discriminator, &cur.Member.Availability,
+		}
+	} else {
+		dest = []any{
+			&cur.ID,
+			&cur.HasMember, &cur.Member.Instance, &cur.Member.Key.Kind, &cur.Member.Key.Namespace,
+			&cur.Member.Key.ID, &cur.Member.Key.Discriminator, &cur.Member.Availability,
+		}
 	}
 	for rows.Next() {
 		if err = rows.Scan(dest...); err != nil {
@@ -245,6 +270,29 @@ func (s *Store) WalkFiltered(ctx context.Context, f ListFilter, batchSize int, f
 	}
 	if err = rows.Close(); err != nil {
 		return 0, err
+	}
+	if hydrate != nil {
+		load := func(ids []string) (map[string]Logical, error) {
+			if len(ids) == 0 {
+				return nil, nil
+			}
+			qargs := make([]any, 0, len(ids)+2)
+			for _, id := range ids {
+				qargs = append(qargs, id)
+			}
+			loaded, err := selectLogicalRows(ctx, tx, len(ids), sessionIDs(len(ids)), append(qargs, len(ids), 0)...)
+			if err != nil {
+				return nil, err
+			}
+			out := make(map[string]Logical, len(loaded))
+			for _, row := range loaded {
+				out[row.ID] = row
+			}
+			return out, nil
+		}
+		if err = hydrate(load); err != nil {
+			return 0, err
+		}
 	}
 	return generation, tx.Commit()
 }

@@ -287,6 +287,8 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 	var batch []proto.SessionSummary
 	var batchMembers []catalog.Member
 	var batchHasMember []bool
+	var windowMembers []catalog.Member
+	var windowHasMember []bool
 	var titleReqs map[string][]driver.TitleRequest
 	var titleIdxs map[string][]int
 
@@ -334,7 +336,12 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 					titleReqs = make(map[string][]driver.TitleRequest, 2)
 					titleIdxs = make(map[string][]int, 2)
 				}
-				titleReqs[a.Source] = append(titleReqs[a.Source], driver.TitleRequest{Key: members[idx].Key, CWD: a.Cwd, Modified: a.Modified})
+				reqs := titleReqs[a.Source]
+				if reqs == nil {
+					reqs = make([]driver.TitleRequest, 0, len(rows)-idx)
+					titleIdxs[a.Source] = make([]int, 0, len(rows)-idx)
+				}
+				titleReqs[a.Source] = append(reqs, driver.TitleRequest{Key: members[idx].Key, CWD: a.Cwd, Modified: a.Modified})
 				titleIdxs[a.Source] = append(titleIdxs[a.Source], idx)
 			}
 		}
@@ -352,61 +359,64 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 		}
 	}
 
-	populateWindowFields := func(a *proto.SessionSummary, hidden bool, m catalog.Member, hasMember bool) {
+	populateWindowFields := func(a *proto.SessionSummary, lv catalog.Logical, m catalog.Member, hasMember bool) {
+		a.SelectedRoute, a.SelectionVersion = lv.SelectedRoute, lv.SelectionVersion
+		a.ParentLogicalID, a.Cwd, a.ProjectCwd, a.Modified = lv.ParentID, lv.CWD, lv.ProjectCWD, lv.Activity
+		if a.Name == "" {
+			a.Name = lv.Name
+		}
 		if hasMember {
 			if m.Availability != "missing" && a.File == "" {
 				a.File = s.primaryFilePath(m)
 			}
 			a.NativeDelete = a.File == "" && s.fileDeleteOwner(m) != nil
 		}
-		a.DeleteAll = s.deleteAllHint(a.LogicalID, hidden, m)
+		a.DeleteAll = s.deleteAllHint(a.LogicalID, lv.Hidden, m)
 	}
 
-	generation, err := s.index.WalkFiltered(ctx, filter, 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
+	generation, err := s.index.WalkFiltered(ctx, filter, v.Query != "", 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
 		if v.Query == "" {
-			// Source-only matches need IDs for every row, but titles and display
-			// fields only for rows inside the requested page window.
+			// Source-only matches need IDs for every row, but metadata and titles
+			// only for rows inside the requested page window.
 			for i := range rows {
 				fr := &rows[i]
 				source, avail := s.describeWith(fr.Member, fr.HasMember, aliases)
 				if v.Source != "" && v.Source != source {
 					continue
 				}
-				matches.Write(strconv.AppendQuote(qbuf[:0], fr.Logical.ID))
+				matches.Write(strconv.AppendQuote(qbuf[:0], fr.ID))
 				if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
-					lv := &fr.Logical
-					a := proto.SessionSummary{
-						SelectedRoute: lv.SelectedRoute, SelectionVersion: lv.SelectionVersion,
-						LogicalID: lv.ID, ParentLogicalID: lv.ParentID, Cwd: lv.CWD, ProjectCwd: lv.ProjectCWD,
-						Name: lv.Name, Modified: lv.Activity, Source: source, Availability: avail,
-					}
+					a := proto.SessionSummary{LogicalID: fr.ID, Source: source, Availability: avail}
 					if fr.HasMember {
 						a.NativeID = fr.Member.Key.ID
 					}
-					populateWindowFields(&a, v.Hidden, fr.Member, fr.HasMember)
 					r.Sessions = append(r.Sessions, a)
-					batchMembers = append(batchMembers, fr.Member)
-					batchHasMember = append(batchHasMember, fr.HasMember)
+					windowMembers = append(windowMembers, fr.Member)
+					windowHasMember = append(windowHasMember, fr.HasMember)
 				}
 				r.Total++
 			}
 			return nil
 		}
 
-		batch = batch[:0]
-		batchMembers = batchMembers[:0]
-		batchHasMember = batchHasMember[:0]
+		if cap(batch) < len(rows) {
+			batch = make([]proto.SessionSummary, 0, len(rows))
+			batchMembers = make([]catalog.Member, 0, len(rows))
+			batchHasMember = make([]bool, 0, len(rows))
+		} else {
+			batch = batch[:0]
+			batchMembers = batchMembers[:0]
+			batchHasMember = batchHasMember[:0]
+		}
 		for i := range rows {
 			fr := &rows[i]
 			source, avail := s.describeWith(fr.Member, fr.HasMember, aliases)
 			if v.Source != "" && v.Source != source {
 				continue
 			}
-			lv := &fr.Logical
 			a := proto.SessionSummary{
-				SelectedRoute: lv.SelectedRoute, SelectionVersion: lv.SelectionVersion,
-				LogicalID: lv.ID, ParentLogicalID: lv.ParentID, Cwd: lv.CWD, ProjectCwd: lv.ProjectCWD,
-				Name: lv.Name, Modified: lv.Activity, Source: source, Availability: avail,
+				LogicalID: fr.ID, Cwd: fr.CWD, Name: fr.Name, Modified: fr.Activity,
+				Source: source, Availability: avail,
 			}
 			if fr.HasMember {
 				a.NativeID = fr.Member.Key.ID
@@ -426,11 +436,29 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 			}
 			matches.Write(strconv.AppendQuote(qbuf[:0], row.LogicalID))
 			if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
-				out := *row
-				populateWindowFields(&out, v.Hidden, batchMembers[i], batchHasMember[i])
-				r.Sessions = append(r.Sessions, out)
+				r.Sessions = append(r.Sessions, *row)
+				windowMembers = append(windowMembers, batchMembers[i])
+				windowHasMember = append(windowHasMember, batchHasMember[i])
 			}
 			r.Total++
+		}
+		return nil
+	}, func(load func([]string) (map[string]catalog.Logical, error)) error {
+		if len(r.Sessions) == 0 {
+			return nil
+		}
+		ids := make([]string, len(r.Sessions))
+		for i := range r.Sessions {
+			ids[i] = r.Sessions[i].LogicalID
+		}
+		loaded, err := load(ids)
+		if err != nil {
+			return err
+		}
+		for i := range r.Sessions {
+			if lv, ok := loaded[r.Sessions[i].LogicalID]; ok {
+				populateWindowFields(&r.Sessions[i], lv, windowMembers[i], windowHasMember[i])
+			}
 		}
 		return nil
 	})
@@ -438,7 +466,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 		return err
 	}
 	if v.Query == "" && len(r.Sessions) > 0 {
-		overlayAndTitles(r.Sessions, batchMembers, batchHasMember)
+		overlayAndTitles(r.Sessions, windowMembers, windowHasMember)
 	}
 	scope := fmt.Sprintf("search:%s:%q:%q:%x", filter.Scope(), v.Source, v.Query, matches.Sum(nil))
 	r.Next, err = w.Next(s.index, generation, scope, r.Total)
