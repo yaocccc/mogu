@@ -451,6 +451,11 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 
 **执行命令。** 斜杠命令要省略 `binding`，不能传 `null` 或 `""`。调用 `plugins.run` 时传入完整 `name` 和可选的纯文本 `args`。只有发起者收到结果。将 `notify` 显示为提示，将 `editor` 作为未发送草稿，不得自动提交或当作命令执行。超时、出错或断线可能导致结果不明，不要自动重发。
 
+**转发原生扩展命令。** 只有用户显式输入斜杠命令的 `plugins.run` 才可返回 `{"forwardNative":true}`。该可选布尔字段与 `notify`、`editor`、`open` 互斥；混合结果、宿主绑定或 `plugins.act` 的结果均不得转发。daemon 不代插件提交。
+
+- 转发前复核原标签、草稿、附件、命令映射、运行中的可写会话、当前路由和 `meta.actions.commands` 授权。同一写者的 `session.commands` 必须列出局部名完全一致且 `source: "extension"` 的命令。无法确认时不发送，不唤醒或新建会话、不切换路由，也不退回普通提示词。
+- 从 `id.name` 取出 `/name`，若原始 `args` 去除首尾空白后非空，再追加一个空格和该参数。跳过本地斜杠命令分派，按用户原发送意图只调用一次 [`session.submit`](#路由提交)。投递结果未知时只用原 `operationId` 通过 `operations.get` 查回执，不重放任一请求。
+
 **在客户端解析斜杠命令。** 插件 ID 须匹配 `[a-z][a-zA-Z0-9_-]{0,31}`，命令局部名须匹配 `[\p{L}\p{N}_-]{1,32}`，两者均区分大小写（例如 `notes.记录` 合法）。线上始终使用完整名 `id.name`。官方客户端接受短名写法 `/name [args]`，也可用 `/id.name [args]` 指定插件。
 
 - 优先级依次为客户端内置命令、插件命令、Pi 命令。
@@ -651,7 +656,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | [分叉](#7-从某一轮分叉) | `session.fork` |
 | [共享速度](#其他功能与兼容性) | `speed.list`、`speed.set` |
 | [Dashboard](#其他订阅与数据) | `dashboard.subscribe`、`dashboard.unsubscribe` |
-| [插件命令](#插件命令与-dashboard-卡片) | `plugins.run` |
+| [插件命令](#插件命令与-dashboard-卡片) | `plugins.run`（可选返回字段 `forwardNative`） |
 | [卡片操作](#插件卡片操作) | `plugins.act` |
 | [摘要](#会话摘要) | `session.summary` |
 | [插件设置](#插件设置) | `plugins.list`、`plugins.setEnabled`、`plugins.reload` |

@@ -251,7 +251,7 @@ async function send(next = false) {
   if (!tab || readOnly.value) return
   const value = text.value
   const command = /^\/(\S+)/.exec(value.trimStart())?.[1]
-  if (command?.startsWith(pluginPrefix)) return runPlugin(tab, value, command)
+  if (command?.startsWith(pluginPrefix)) return runPlugin(tab, value, command, next)
   // Mogu's own commands send nothing, so they also run while a message is
   // still on its way (for instance one waiting for a dialog's answer).
   if (runCommand(value, tab)) {
@@ -263,7 +263,7 @@ async function send(next = false) {
       toast('warning', t('Client command unavailable; qualify the plugin as /id.' + command, '内置命令不可用，插件请使用 /id.' + command))
       return
     }
-    return runPlugin(tab, value, command)
+    return runPlugin(tab, value, command, next)
   }
   if (command === 'compact' || command === 'fork') {
     toast('warning', t('Command unavailable for this session', '该会话当前不支持此命令'))

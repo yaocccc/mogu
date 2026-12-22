@@ -466,8 +466,7 @@ func (m *Model) scroll(delta int) {
 // draft tab the first send creates a session and subscribes before submit.
 func (m *Model) send(follow bool) tea.Cmd {
 	t := m.cur
-	draft := t.editor.Value()
-	text := strings.TrimSpace(draft)
+	text := strings.TrimSpace(t.editor.Value())
 	if text == "" {
 		return nil
 	}
@@ -478,6 +477,13 @@ func (m *Model) send(follow bool) tea.Cmd {
 		}
 		return cmd
 	}
+	return m.submitDraft(follow, "")
+}
+
+// submitDraft bypasses local slash dispatch. A forwarded command changes only
+// the wire text and echo; recovery still owns the original editor draft.
+func (m *Model) submitDraft(follow bool, nativeText string) tea.Cmd {
+	t := m.cur
 	meta := t.meta()
 	switch {
 	case m.workspace != nil && t.unlisted():
@@ -499,8 +505,11 @@ func (m *Model) send(follow bool) tea.Cmd {
 		return m.warn(m.tr("Read-only; cannot send · draft kept", "只读，不能发送 · 草稿已保留"))
 	}
 	// Only images the text still refers to are sent, renumbered from 1.
-	draft, images := referencedImages(draft, t.images)
-	text = strings.TrimSpace(draft)
+	draft, images := referencedImages(t.editor.Value(), t.images)
+	text := strings.TrimSpace(draft)
+	if nativeText != "" {
+		text = nativeText
+	}
 	params := proto.SubmitParams{Session: t.session, Text: text, Images: images}
 	if promptTooLarge(params) {
 		return m.warn(fmt.Sprintf(m.tr("The message with its images exceeds the %d MiB limit · draft kept; remove some [imageN]", "消息连同图片超过 %d MiB 上限 · 草稿已保留，请删除部分 [imageN]"), promptFrameLimit>>20))

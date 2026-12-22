@@ -364,9 +364,10 @@ type PluginActParams struct {
 // PluginRunResult applies only to the requesting client. Editor is an
 // unsent draft, never a prompt or an instruction to execute another command.
 type PluginRunResult struct {
-	Open   *view.PluginView `json:"open,omitempty"`
-	Notify string           `json:"notify,omitempty"`
-	Editor string           `json:"editor,omitempty"`
+	Open          *view.PluginView `json:"open,omitempty"`
+	Notify        string           `json:"notify,omitempty"`
+	Editor        string           `json:"editor,omitempty"`
+	ForwardNative bool             `json:"forwardNative,omitempty"` // plugins.run only; no replacement text
 }
 
 // DashboardSubscribeParams: Passive receives the same snapshots and

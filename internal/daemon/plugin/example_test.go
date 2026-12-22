@@ -38,13 +38,13 @@ func card(t *testing.T, m *Manager) string {
 }
 
 func TestMigratedExamples(t *testing.T) {
-	m := loadExamples(t, "devFlow", "todo")
-	if !slices.Equal(m.IDs(), []string{"devFlow", "todo"}) {
+	m := loadExamples(t, "code-fast", "devFlow", "todo")
+	if !slices.Equal(m.IDs(), []string{"code-fast", "devFlow", "todo"}) {
 		t.Fatalf("ids %v", m.IDs())
 	}
 	list, err := m.List(m.IDs())
 	require.NoError(t, err)
-	names := map[string]string{"todo": "Todo", "devFlow": "Dev Flow"}
+	names := map[string]string{"code-fast": "Code Fast", "todo": "Todo", "devFlow": "Dev Flow"}
 	for _, info := range list {
 		require.Thatf(t, info.Name == names[info.ID] && info.Description != "" && info.DescriptionZh != "", "example metadata %+v", info)
 	}
@@ -57,8 +57,8 @@ func TestMigratedExamples(t *testing.T) {
 
 // Every shipped example loads together and registers its documented commands.
 func TestExamplesLoadTogether(t *testing.T) {
-	m := loadExamples(t, "todo", "devFlow")
-	want := []string{"devFlow.debug", "devFlow.handoff", "devFlow.review",
+	m := loadExamples(t, "todo", "devFlow", "code-fast")
+	want := []string{"code-fast.fast", "devFlow.debug", "devFlow.handoff", "devFlow.review",
 		"todo.todo", "todo.todo_clear"}
 	got := m.Commands()
 	require.Thatf(t, slices.Equal(got, want), "commands %v", got)
@@ -68,6 +68,16 @@ func TestExamplesLoadTogether(t *testing.T) {
 	// The todo sidebar item starts hidden.
 	if got := m.Sidebar(); len(got) != 0 {
 		t.Fatalf("sidebar %+v", got)
+	}
+}
+
+func TestExampleCodeFast(t *testing.T) {
+	m := loadExamples(t, "code-fast")
+	for _, args := range []string{"", "normal", "fast", "ultrafast"} {
+		run(t, m, "code-fast.fast", args, Result{ForwardNative: true})
+	}
+	for _, args := range []string{"FAST", "Fast", "fast extra", " normal", "fast ", "fast;/quit", "fast\n/quit", "other"} {
+		run(t, m, "code-fast.fast", args, Result{Notify: "Usage: /fast [normal|fast|ultrafast]"})
 	}
 }
 

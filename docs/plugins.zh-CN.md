@@ -8,18 +8,19 @@
 
 ## 示例插件
 
-仓库在 `examples/plugins/` 下提供 6 个相互独立的示例，可按需任选启用：
+仓库在 `examples/plugins/` 下提供 7 个相互独立的示例，可按需任选启用：
 
 | 示例 | 命令 | 作用 |
 | --- | --- | --- |
 | [`todo.lua`](../examples/plugins/todo.lua) | `/todo <内容>`、`/todo_clear [done]` | 首页和侧栏共享的 daemon 级待办清单（见[共享待办 Todo](#共享待办-todo)）。 |
+| [`code-fast.lua`](../examples/plugins/code-fast.lua) | `/fast`、`/fast normal`、`/fast fast`、`/fast ultrafast` | 校验参数，将命令转发给当前 Pi 的同名扩展一次。 |
 | [`devFlow.lua`](../examples/plugins/devFlow.lua) | `/review [重点]`、`/debug <日志>`、`/handoff [下一步]` | 评审改动、排障与交接的编码提示词模板。 |
 | [`context.lua`](../examples/plugins/context.lua) | [`/context`](#命令面板与快照)（绑定 `header.ctx_stat`） | 运行中或冷会话（Pi 与 Codex）的只读上下文分析 Modal。 |
 | [`worker.lua`](../examples/plugins/worker.lua) | — | 声明式 Pi Worker 批次卡片、按需任务 Inspector、会话摘要与用量投影（见[启用 Pi Worker](tool-views.zh-CN.md#启用-pi-worker)）。 |
 | [`updatePlan.lua`](../examples/plugins/updatePlan.lua) | — | 声明式 Pi `update_plan` 只读任务清单会话摘要（见[摘要来源](tool-views.zh-CN.md#优先级与摘要来源)）。 |
 | [`tgNotify.lua`](../examples/plugins/tgNotify.lua) | — | 通过 `mogu.http.post` 发送后台 Telegram 通知（见[通知](notifications.zh-CN.md)）。 |
 
-示例命令不会替你向模型发送消息。
+**使用 `/fast`。** 按下方步骤把 `todo.lua` 换成 `code-fast.lua`，启用 `code-fast`。当前 Pi 会话须已在运行、可写，并已公布 `/fast` 扩展命令。插件不安装 Pi 扩展，也不修改 Mogu 的 Fastmode 设置。参数不合法时只提示用法，不发送。短名冲突时可输入 `/code-fast.fast ultrafast`，实际转发 `/fast ultrafast`。
 
 ## 安装并启用
 
@@ -91,6 +92,7 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 - **事件。** 在 `onLoad` 中用 `mogu.on(name, fn)` 注册事件处理函数（每种事件每插件最多一个），支持 `turn.completed`、`turn.failed`、`turn.cancelled`、`input.required` 和 `approval.required`。默认回调仅收到 `event`、`backend` 与 `logicalId`（不含提示词、回复或凭据）。按事件改用 `mogu.on(name, fn, { payload = true })` 后，回调会额外获得 v1 事件表 `e.payload`（含会话正文，见[通知事件格式](notifications.zh-CN.md#事件格式)），并允许在本次回调内最多调用一次 `mogu.http.post`。每个订阅插件各得独立副本，事件经插件有界队列派发（队列满时丢弃新事件）。
 - **命令与操作。** 在 `onLoad` 中最多注册 16 个命令（`mogu.command(name, fn[, opts])`）及另计最多 16 个私有卡片操作（`mogu.action(name, fn)`）。命令名区分大小写，为 1–32 个任意文字的字母、数字、`_` 或 `-`；插件 ID 须匹配 `[a-z][a-zA-Z0-9_-]{0,31}`；卡片、侧栏和摘要名须匹配 `[a-z][a-z0-9_-]{0,31}`。通知、草稿与打开的视图仅返回给发起者（不自动发送也不重试），共享卡片则同步更新给所有客户端。
 - **上下文限制。** `ctx.args` 上限 4096 字节、`ctx:notify(text)` 上限 1024 字节、`ctx:set_editor(text)` 上限 8192 字节（UTF-8，控制字符仅允许 LF 和制表符）。结果方法只在本次命令或操作回调执行期间有效（不可在 `render` 中或事后复用）。
+- **转发原生命令。** 只有用户显式输入的斜杠命令可调用一次无参数的 `ctx:forward_native()`，请求客户端按用户原参数转发[同名原生命令](protocol.zh-CN.md#插件命令与-dashboard-卡片)。Lua 不能指定替代文本，也不能与 `ctx:notify`、`ctx:set_editor` 或 `ctx:open` 混用。卡片操作和宿主绑定不能转发。客户端无法确认同名扩展时不发送。
 - **优先级与路由。** 协议线上的命令始终为 `<id>.<命令>`。优先级为：客户端内置命令 > 插件命令 > 后端命令。两个插件注册同名命令时，短名 `/<命令>` 不会发出，请改用 `/<id>.<命令>`。当前连接内已卸载的命令仍不会误发为提示词，直到重连。旧写法 `/plugin:<id>.<命令>` 仍受支持且始终保留。
 
 ## 命令面板与快照

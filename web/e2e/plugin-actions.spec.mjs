@@ -1,11 +1,45 @@
 // Install plugins only in this suite's isolated state directory.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { browserFixture, sidebarAction, startDraft, showHome, closeSettings, holdRow, pairPage, send, shot, waitBeforeDeadline, Wire, installPlugins } from './helpers.mjs'
+import { browserFixture, sidebarAction, startDraft, showHome, closeSettings, holdRow, pairPage, send, sendSettled, shot, waitBeforeDeadline, Wire, installPlugins } from './helpers.mjs'
 
-const site = browserFixture(() => installPlugins(['todo']))
+const site = browserFixture(() => installPlugins(['todo', 'code-fast']))
+
+test('code-fast forwards only valid commands once to the same live Pi', { timeout: 30000 }, async t => {
+  const root = process.env.MOGU_TEST_DIR
+  const flag = join(root, 'fast-extension')
+  await writeFile(flag, '', { flag: 'wx' })
+  t.after(() => unlink(flag))
+  const { context, page, errors } = await site.open()
+  t.after(() => context.close())
+  page.setDefaultTimeout(6000)
+  const seed = 'start code-fast fixture'
+  await sendSettled(page, seed)
+  const prompts = async () => (await readFile(join(root, 'wire.jsonl'), 'utf8'))
+    .split('\n').slice(0, -1).map(line => JSON.parse(line))
+    .filter(r => r.kind === 'command' && r.command.type === 'prompt')
+  const initial = await prompts()
+  const start = initial.findIndex(r => r.command.message === seed)
+  assert.ok(start >= 0)
+  const received = async () => (await prompts()).slice(start).map(r => {
+    assert.equal(r.pid, initial[start].pid)
+    return r.command.message
+  })
+  const expected = [seed]
+  for (const mode of ['', 'normal', 'fast', 'ultrafast']) {
+    const text = mode ? '/fast ' + mode : '/fast'
+    await send(page, text)
+    expected.push(text)
+    await waitBeforeDeadline(async () => (await received()).length >= expected.length, 5000, text)
+    assert.deepEqual(await received(), expected)
+  }
+  await send(page, '/fast fast extra')
+  await page.getByTestId('toasts').getByText('「code-fast.fast」Usage: /fast [normal|fast|ultrafast]', { exact: true }).waitFor()
+  assert.deepEqual(await received(), expected)
+  assert.deepEqual(errors, [])
+})
 
 /** phonePage pairs a page on a touch phone; its page errors join the test's. */
 async function phonePage(t, errors, viewport, timeout, locale) {

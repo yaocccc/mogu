@@ -158,6 +158,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 
 - **Resume lists & lazy history (`/resume`).** Groups span **Current project**, **All projects**, **Archived**, and per-backend instances (`Tab`/`Shift+Tab` keeps the filter). Lists load 20/page (sidebars show 5 + **Load more**/**Show less**); filters search titles, first message, directory, and IDs across all pages. Archived items restore via `Enter` (and open) or `Ctrl+R` (restore only), or delete via `Delete`/`Ctrl+D`. Chats initially load ≤64 KiB / 100 items, prefetch ≤256 KiB / 256 items near the top, and lazy-load deferred oversized items on scroll (showing a compact card meanwhile; reopen the tab in TUI or click **Retry** in Web on failure).
 - **Plugin commands.** Invoke daemon [Lua plugin](plugins.md) commands via `/<cmd> [args]`, `/<id>.<cmd>`, or the legacy reserved `/plugin:<id>.<cmd>` syntax (also in drafts). Precedence is **built-in > plugin > backend** (ambiguous short names require `/<id>.<cmd>`); unknown `/commands` pass through to Pi unchanged.
+- **Optional `/fast` command.** With [code-fast](plugins.md#shipped-examples) enabled, use `/fast` alone or with `normal`, `fast` or `ultrafast` in a live Pi session that offers the extension. This is separate from Fastmode in `/model`.
 
 ## Client settings
 

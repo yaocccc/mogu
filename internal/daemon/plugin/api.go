@@ -154,12 +154,14 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 		result = nil
 		ctx.RawSetString("data", lua.LNil)
 	}()
+	var outputSet bool // Even an empty notice or draft excludes forwarding.
 	setter := func(name string, limit int) {
 		ctx.RawSetString(name, L.NewFunction(func(L *lua.LState) int {
 			s := L.CheckString(2)
-			if result == nil || L.Get(1) != ctx || !validText(s, limit) {
+			if result == nil || result.ForwardNative || L.Get(1) != ctx || !validText(s, limit) {
 				L.RaiseError("invalid command result")
 			}
+			outputSet = true
 			if name == "notify" {
 				result.Notify = s
 			} else {
@@ -170,6 +172,15 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 	}
 	setter("notify", 1024)
 	setter("set_editor", 8192)
+	if j.slash {
+		ctx.RawSetString("forward_native", L.NewFunction(func(L *lua.LState) int {
+			if result == nil || L.GetTop() != 1 || L.Get(1) != ctx || outputSet || result.ForwardNative {
+				L.RaiseError("invalid forward_native call")
+			}
+			result.ForwardNative = true
+			return 0
+		}))
+	}
 	if j.snapshot != nil {
 		data, err := jsonTable(L, j.snapshot)
 		if err != nil {
@@ -182,9 +193,10 @@ func (v *vm) callCommand(fn *lua.LFunction, j job, result *Result) error {
 	}
 	var invalid error
 	ctx.RawSetString("open", L.NewFunction(func(L *lua.LState) int {
-		if result == nil || L.GetTop() != 2 || L.Get(1) != ctx || result.Open != "" {
+		if result == nil || result.ForwardNative || L.GetTop() != 2 || L.Get(1) != ctx || result.Open != "" {
 			L.RaiseError("invalid open call")
 		}
+		outputSet = true
 		result.Open, invalid = parseOpen(L.Get(2))
 		if invalid != nil {
 			L.RaiseError("invalid display blocks")

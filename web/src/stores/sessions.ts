@@ -115,6 +115,8 @@ type Behavior = 'steer' | 'followUp'
 
 export interface SendOptions {
   onSubmit?: () => void
+  /** Plugin aliases aren't registered in commandOwners. Carry the original grant through catalog waits. */
+  nativeCommand?: { owner: string; current: () => boolean; onSubmit: () => void }
   behavior?: Behavior
   images?: Image[]
 }
@@ -1138,8 +1140,8 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   const meta = tabMeta(tab)
   if (meta?.readOnly) return refuse(t('Read-only; cannot send', '只读，不能发送'))
   const name = /^\/(\S+)/.exec(text.trimStart())?.[1]
-  const owner = name && rt(tab).commandOwners?.get(name)
-  if (owner && sessionAction(tab, 'commands')?.key !== owner) {
+  const owner = opts.nativeCommand?.owner ?? (name && rt(tab).commandOwners?.get(name))
+  if ((owner && sessionAction(tab, 'commands')?.key !== owner) || (opts.nativeCommand && !opts.nativeCommand.current())) {
     return refuse(t('Command unavailable for this session', '该会话当前不支持此命令'))
   }
   if (tab.receipt && uncertain(tab.receipt)) {
@@ -1487,7 +1489,7 @@ async function waitSubmitCatalog(tab: Tab, m: SessionMeta, key: string, routeId:
   return previews.value[key]
 }
 
-async function submitOperation(tab: Tab, text: string, { images, behavior, onSubmit }: SendOptions, commandOwner?: string): Promise<boolean> {
+async function submitOperation(tab: Tab, text: string, { images, behavior, onSubmit, nativeCommand }: SendOptions, commandOwner?: string): Promise<boolean> {
   const gen = connection.generation
   const check = () => {
     if (getTab(tab.id) !== tab || gen !== connection.generation || !isOpen()) throw new Error('connection changed')
@@ -1525,6 +1527,9 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
     }
     if (tabMeta(tab)?.readOnly || (commandOwner && sessionAction(tab, 'commands')?.key !== commandOwner)) {
       throw new Error(t('Session permissions changed before sending', '发送前会话权限已改变'))
+    }
+    if (nativeCommand && (!nativeCommand.current() || (model && model.backendId !== m.source))) {
+      throw new Error(t('The command is no longer current', '命令已失效'))
     }
     if (images && (!model?.available || model.routeId !== routeId || !model.images)) {
       throw new Error(t('This route cannot accept images', '该路由不支持图片'))
@@ -1579,6 +1584,10 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
         if (e instanceof MoguError && !e.local && e.code !== Codes.Unknown && tab.receipt?.operationId === submitted) void queryReceipt(tab,submitted)
         if (!tab.operations?.get(submitted) || uncertain(tab.operations.get(submitted)!))
           toast('warning', t('Submit reply unavailable · input held for receipt check, not retried', '未收到提交应答 · 输入待核对回执，未重发'))
+      } else if (nativeCommand) {
+        // The plugin caller owns the original spelling and any intervening edits.
+        restoreDraft(tab, '')
+        toast('warning', t('Command not sent: ', '命令未发送：') + errorMessage(e))
       } else sendFailed(tab, text, e)
       persist()
     }

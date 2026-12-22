@@ -838,6 +838,113 @@ describe('daemon plugins', () => {
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
   })
 
+  const extension = { commands: [{ name: 'fast', source: 'extension' }] }
+  const liveCommands = { ...routed, source: firstRoute.backendId, actions: { commands: true } }
+
+  it.each([
+    { input: '/code-fast.fast   ultrafast  ', args: 'ultrafast', body: '/fast ultrafast', cached: true },
+    { input: '/fast', args: '', body: '/fast', cached: false },
+    { input: '/plugin:code-fast.fast normal', args: 'normal', body: '/fast normal', cached: false },
+  ])('forwards a typed plugin command once to the live native extension: $input', async ({ input, args, body, cached }) => {
+    const env = await setup(false, ['code-fast.fast'])
+    const tab = await liveTab(env, 'h', { ...liveCommands, busy: true, intents: ['steer', 'next'] })
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+    if (cached) {
+      await type(w, '/')
+      await env.reply(Methods.SessionCommands, extension)
+    }
+    await type(w, input)
+    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: !args })
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect((await env.reply(Methods.PluginsRun, { forwardNative: true, futureField: 'ignored' })).params).toMatchObject({ name: 'code-fast.fast', args })
+    if (!cached) {
+      expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+      expect((await env.reply(Methods.SessionCommands, extension)).params).toMatchObject({ session: 'h' })
+    }
+    expect(await acceptSubmit(env)).toMatchObject({ session: 'h', routeId: 'r1', text: body, intent: args ? 'steer' : 'next' })
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(tab.draft).toBe('')
+  })
+
+  it('leaves an unconfirmed native submission to receipt recovery without restoring or retrying the plugin', async () => {
+    const env = await setup(false, ['tools.review'])
+    const tab = await liveTab(env, 'h', liveCommands)
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+    await type(w, '/tools.review  one  two ')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    await env.reply(Methods.PluginsRun, { forwardNative: true })
+    await env.reply(Methods.SessionCommands, { commands: [{ name: 'review', source: 'extension' }] })
+    const { text, operationId } = env.pending(Methods.SessionSubmit)!.params as SubmitParams
+    expect(text).toBe('/review one  two')
+    await env.fail(Methods.SessionSubmit, 'unknown')
+    expect(tab.receipt?.operationId).toBe(operationId)
+    expect(tab.draft).toBe('')
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+  })
+
+  it.each(['absent', 'skill', 'mixed', 'handoff', 'selection', 'other-owner', 'cold', 'draft'])('refuses native forwarding: %s', async reason => {
+    const env = await setup(false, ['code-fast.fast'])
+    const tab = reason === 'draft' ? env.store.activeTab.value! : await liveTab(env, 'h', {
+      ...liveCommands, source: reason === 'other-owner' ? 'other' : firstRoute.backendId,
+      phase: reason === 'cold' ? 'cold' : 'live', selectedRoute: reason === 'selection' ? 'r2' : 'r1',
+    })
+    if (reason === 'handoff') tab.staged = { routeId: 'r2' }
+    const w = mountComposer(env, tab)
+    if (env.pending(Methods.SessionModels)) await env.reply(Methods.SessionModels, catalog)
+    const input = '/code-fast.fast normal'
+    await type(w, input)
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    await env.reply(Methods.PluginsRun, reason === 'mixed' ? { forwardNative: true, editor: '/other' } : { forwardNative: true })
+    if (reason === 'absent') await env.reply(Methods.SessionCommands, { commands: [{ name: 'other', source: 'extension' }] })
+    if (reason === 'skill') await env.reply(Methods.SessionCommands, { commands: [{ name: 'fast', source: 'skill' }] })
+    if (reason === 'other-owner') await env.reply(Methods.SessionCommands, extension)
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    expect(tab.draft).toBe(input)
+    expect((await import('@/stores/ui')).ui.toasts.at(-1)?.level).toBe('warning')
+  })
+
+  it('does not acquire a replacement commands grant while the plugin runs', async () => {
+    const env = await setup(false, ['tools.review'])
+    const tab = await liveTab(env, 'h', liveCommands)
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+    await type(w, '/review file')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    env.sock().event('session.patch', { session: 'h', revision: 2, meta: meta('h', routed) })
+    env.sock().event('session.patch', { session: 'h', revision: 3, meta: meta('h', liveCommands) })
+    await env.reply(Methods.PluginsRun, { forwardNative: true })
+    expect(env.pending(Methods.SessionCommands)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(tab.draft).toBe('/review file')
+  })
+
+  it.each(['grant', 'draft', 'tab', 'image'])('rechecks native forwarding after the model catalog wait: %s', async change => {
+    const env = await setup(false, ['code-fast.fast'])
+    const tab = await liveTab(env, 'h', liveCommands)
+    const w = mountComposer(env, tab)
+    const input = '/code-fast.fast normal'
+    await type(w, input)
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    await env.reply(Methods.PluginsRun, { forwardNative: true })
+    await env.reply(Methods.SessionCommands, extension)
+    expect(tab.sending).toBe(true)
+    if (change === 'grant') env.sock().event('session.patch', { session: 'h', revision: 2, meta: meta('h', routed) })
+    if (change === 'draft') await type(w, 'later')
+    if (change === 'tab') env.store.newDraft('/other')
+    if (change === 'image') env.state.updateImages(tab, [{ id: '1', name: 'a', size: 3, data: 'AAAA', mimeType: 'image/png' }])
+    await env.reply(Methods.SessionModels, catalog)
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(tab.sending).toBe(false)
+    expect(tab.draft).toBe(change === 'draft' ? 'later' : change === 'image' ? '' : input)
+  })
+
   it('prefers builtins over plugins and plugins over Pi, including Alt+Enter while busy', async () => {
     const env = await setup(false, ['tools.new', 'tools.review'])
     const tab = await liveTab(env, 'h-plugins', { actions: { commands: true }, busy: true, intents: ['steer', 'next'] })

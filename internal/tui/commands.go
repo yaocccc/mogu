@@ -117,7 +117,7 @@ func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 		return nil, false
 	}
 	text = strings.TrimPrefix(text, "/")
-	if cmd, ok := m.pluginSlash(text); ok {
+	if cmd, ok := m.pluginSlash(text, follow); ok {
 		return cmd, true
 	}
 	name, arg, _ := strings.Cut(text, " ")

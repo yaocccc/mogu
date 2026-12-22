@@ -257,7 +257,7 @@ func (s *Server) withPluginSlot(p *peer, id uint64, budget time.Duration, run fu
 func (s *Server) runPlugin(p *peer, id uint64, run func(context.Context) (plugin.Result, error)) {
 	s.withPluginSlot(p, id, 2*time.Second, func(ctx context.Context) {
 		r, err := run(ctx)
-		out := proto.PluginRunResult{Notify: r.Notify, Editor: r.Editor}
+		out := proto.PluginRunResult{Notify: r.Notify, Editor: r.Editor, ForwardNative: r.ForwardNative}
 		if err == nil && r.Open != "" {
 			err = json.Unmarshal([]byte(r.Open), &out.Open)
 		}

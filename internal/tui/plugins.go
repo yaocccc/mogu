@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -65,7 +66,7 @@ func (m *Model) refreshSlash(t *tab) {
 }
 
 // The explicit plugin prefix is always reserved.
-func (m *Model) pluginSlash(text string) (tea.Cmd, bool) {
+func (m *Model) pluginSlash(text string, follow bool) (tea.Cmd, bool) {
 	name, args := text, ""
 	if i := strings.IndexFunc(text, unicode.IsSpace); i >= 0 {
 		name, args = text[:i], strings.TrimSpace(text[i:])
@@ -81,10 +82,36 @@ func (m *Model) pluginSlash(text string) (tea.Cmd, bool) {
 	if alias.target == "" || prefixed && alias.target != name {
 		return m.warn(m.tr("Plugin command unavailable · not sent", "插件命令不可用 · 未发送")), true
 	}
-	return m.runPlugin(alias.target, args), true
+	// Only a typed slash can authorize forwarding. The target was validated
+	// by setPluginCommands; neither the name nor arguments come from Lua.
+	f := &nativeForward{alias: name, target: alias.target, args: args, follow: follow,
+		route: m.nativeCommandRoute(m.cur), grant: m.cur.owner.commands}
+	return m.startPlugin(alias.target, args, f), true
+}
+
+type nativeForward struct {
+	alias, target, args, route string
+	grant                      uint64
+	follow                     bool
+}
+
+func (m *Model) nativeCommandRoute(t *tab) string {
+	s := &t.snapshot.Meta
+	if !t.actions().Commands || t.switchOp != "" || s.ActiveRoute == "" ||
+		s.SelectedRoute != s.ActiveRoute || t.meta().SelectedRoute != s.ActiveRoute {
+		return ""
+	}
+	if r, known := routeByID(m.routeRows(t), s.ActiveRoute); known && r.BackendID != s.Source {
+		return ""
+	}
+	return s.ActiveRoute
 }
 
 func (m *Model) runPlugin(name, args string) tea.Cmd {
+	return m.startPlugin(name, args, nil)
+}
+
+func (m *Model) startPlugin(name, args string, forward *nativeForward) tea.Cmd {
 	t := m.cur
 	if len(t.images) != 0 || t.pasting != 0 {
 		return m.warn(m.tr("Plugin commands require text only · draft kept", "插件命令只接受文本 · 草稿已保留"))
@@ -93,7 +120,7 @@ func (m *Model) runPlugin(name, args string) tea.Cmd {
 	t.setDraft("")
 	t.recall = -1
 	r := request{method: proto.MethodPluginsRun, tab: t.id, session: t.session, cwd: t.cwd,
-		logicalID: t.logicalID, epoch: t.epoch, version: t.editor.Revision(), draft: draft}
+		logicalID: t.logicalID, epoch: t.epoch, version: t.editor.Revision(), draft: draft, forward: forward}
 	m.pluginSeq++
 	r.pluginSeq = m.pluginSeq
 	params := proto.PluginRunParams{Name: name, Args: args}
@@ -118,6 +145,36 @@ func (t *tab) pluginDraftUnchanged(r request) bool {
 	return t.editor.Revision() == r.version && t.editor.Value() == "" && len(t.images) == 0 && t.pasting == 0
 }
 
+func (m *Model) forwardNative(t *tab, r request, v proto.PluginRunResult, unchanged bool) tea.Cmd {
+	f := r.forward
+	if f == nil { // Not invoked by a typed slash command.
+		return nil
+	}
+	if unchanged {
+		t.setDraft(r.draft)
+	}
+	if t != m.cur {
+		return nil
+	}
+	if !unchanged {
+		return m.warn(m.tr("Command not sent · draft changed", "草稿已修改 · 命令未发送"))
+	}
+	_, local, _ := strings.Cut(f.target, ".")
+	extension := t.commandsLoaded && slices.ContainsFunc(t.offlineCommands(), func(c proto.Command) bool {
+		return c.Name == local && c.Source == "extension"
+	})
+	if v.Editor != "" || v.Notify != "" || v.Open != nil || r.pluginSeq != m.pluginSeq ||
+		m.pluginNames[f.alias].target != f.target ||
+		f.route == "" || f.route != m.nativeCommandRoute(t) || f.grant != t.owner.commands || !extension {
+		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
+	}
+	text := "/" + local
+	if f.args != "" {
+		text += " " + f.args
+	}
+	return m.submitDraft(f.follow, text)
+}
+
 func (m *Model) pluginReply(r request, t *tab, msg client.Message) (tea.Cmd, error) {
 	if r.action == contextHost {
 		return m.contextReply(r, t, msg), nil
@@ -135,7 +192,10 @@ func (m *Model) pluginReply(r request, t *tab, msg client.Message) (tea.Cmd, err
 		}
 		return nil, nil
 	}
-	return updateJSON(msg.Result, func(v proto.PluginRunResult) {
+	return receiveJSON(msg.Result, func(v proto.PluginRunResult) tea.Cmd {
+		if v.ForwardNative {
+			return m.forwardNative(t, r, v, unchanged)
+		}
 		if v.Editor != "" && unchanged {
 			t.editor.ReplaceDraft(render.Clean(v.Editor))
 		}
@@ -149,6 +209,7 @@ func (m *Model) pluginReply(r request, t *tab, msg client.Message) (tea.Cmd, err
 				m.notice(v.Notify)
 			}
 		}
+		return nil
 	})
 }
 

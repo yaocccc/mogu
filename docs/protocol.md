@@ -451,6 +451,11 @@ These do not need a session:
 
 **Run a command.** For a slash command omit `binding` entirely (neither `null` nor `""`). Call `plugins.run` with the qualified `name` and optional plain-text `args`. Only the requester gets the result. Show `notify` as a notice and offer `editor` as an unsent draft; never submit it or run it as a command. A timeout, error or disconnect can leave the outcome unknown. Do not resend automatically.
 
+**Forward a native extension command.** Only a user-typed slash invocation of `plugins.run` can return `{"forwardNative":true}`. This optional boolean is exclusive with `notify`, `editor` and `open`; never forward a mixed result, a host binding or a `plugins.act` result. The daemon does not submit anything on the plugin’s behalf.
+
+- Before forwarding, recheck the original tab, draft, attachments, command mapping, writable live session, active route and `meta.actions.commands` grant. The same owner’s `session.commands` must list the exact local name with `source: "extension"`. If any check fails, do not send, wake or create a session, switch routes or fall back to a prompt.
+- For `id.name`, construct `/name` plus a single space and the original trimmed `args` if nonempty. Bypass local slash dispatch and use [`session.submit`](#routed-submissions) once with the original send intent. If delivery is uncertain, check the original `operationId` via `operations.get`; never replay either request.
+
 **Resolve slash commands in the client.** Plugin IDs match `[a-z][a-zA-Z0-9_-]{0,31}` and local command names match `[\p{L}\p{N}_-]{1,32}`; both are case-sensitive (`notes.记录` is valid). The wire always uses the qualified `id.name`. Official clients accept `/name [args]` for a short name or `/id.name [args]` to select a plugin explicitly.
 
 - Precedence: client built-ins, plugin commands, then Pi commands.
@@ -651,7 +656,7 @@ All methods, events and error codes defined in [proto.go](../internal/proto/prot
 | [Fork](#7-fork-from-a-turn) | `session.fork` |
 | [Shared speed](#other-features-and-compatibility) | `speed.list`, `speed.set` |
 | [Dashboard](#other-subscriptions-and-data) | `dashboard.subscribe`, `dashboard.unsubscribe` |
-| [Plugin commands](#plugin-commands-and-dashboard-cards) | `plugins.run` |
+| [Plugin commands](#plugin-commands-and-dashboard-cards) | `plugins.run` (optional `forwardNative` result) |
 | [Card actions](#plugin-card-actions) | `plugins.act` |
 | [Summaries](#session-summaries) | `session.summary` |
 | [Plugin settings](#plugin-settings) | `plugins.list`, `plugins.setEnabled`, `plugins.reload` |

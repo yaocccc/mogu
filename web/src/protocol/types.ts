@@ -302,6 +302,7 @@ export interface PluginActParams {
 }
 
 export interface PluginRunResult {
+  forwardNative?: boolean
   open?: PluginView
   notify?: string
   editor?: string

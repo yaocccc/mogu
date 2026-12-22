@@ -27,6 +27,7 @@ type Widget struct {
 type Result struct {
 	Notify, Editor string
 	Open           string // validated view JSON
+	ForwardNative  bool   // request client forwarding of the original slash command
 }
 
 var (
@@ -90,6 +91,7 @@ type job struct {
 	cardID, actionID string
 	bindingID        string
 	private          bool
+	slash            bool
 	name             string
 	args             string
 	snapshot         map[string]any
@@ -468,7 +470,7 @@ func (m *Manager) RunCommand(ctx context.Context, name, args, bindingID string, 
 	if p == nil || p.commands[local] == nil {
 		return Result{}, errors.New("unknown plugin command")
 	}
-	j := job{ctx: ctx, name: local, args: args, bindingID: bindingID}
+	j := job{ctx: ctx, name: local, args: args, bindingID: bindingID, slash: bindingID == ""}
 	if source, ok := p.snapshots[local]; ok {
 		j.unavailable = "no_session"
 		if read != nil {

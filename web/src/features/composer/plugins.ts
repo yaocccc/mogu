@@ -6,10 +6,11 @@ import { isUnknownOutcome } from '@/protocol/errors'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { pluginCommands, wasPluginCommand } from '@/stores/daemon'
-import { bindingKey } from '@/stores/routes'
-import { activeTab, getTab, setDraft, type Tab } from '@/stores/sessions'
+import { bindingKey, needsNextTurn } from '@/stores/routes'
+import { activeTab, getTab, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
-import { attachmentsOf, composer } from './state'
+import { submit } from './actions'
+import { attachmentsOf, composer, loadCommands, ownerCommands } from './state'
 import type { SlashSource } from './completion'
 
 export const pluginPrefix = 'plugin:'
@@ -32,7 +33,7 @@ export function pluginSources(query: string, builtins: Set<string>): SlashSource
   return out
 }
 
-export async function runPlugin(tab: Tab, text: string, command: string): Promise<void> {
+export async function runPlugin(tab: Tab, text: string, command: string, next?: boolean): Promise<void> {
   const full = command.startsWith(pluginPrefix)
   const name = full ? command.slice(pluginPrefix.length) : pluginCommands.value.get(command)
   if (name === null) {
@@ -50,9 +51,8 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
   const { cwd, logicalId } = tab
   const key = bindingKey(tab)
   const sameTab = () => getTab(tab.id) === tab && bindingKey(tab) === key && tab.cwd === cwd && tab.logicalId === logicalId
-  const current = () => sameTab() && connection.state === 'open' && pluginCommands.value.has(name) &&
-    !composer.panelTab
-  const request = viewRequest(current)
+  const request = viewRequest(() => sameTab() && connection.state === 'open' && pluginCommands.value.has(name) &&
+    !composer.panelTab)
   const scope = tab.phase === 'ready' && tab.session && tab.snapshot
     ? { session: tab.session, bindingEpoch: tab.snapshot.meta.bindingEpoch ?? 0 } : undefined
   setDraft(tab.id, '')
@@ -61,9 +61,38 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
   let edited = false
   const canInsert = () => !edited && !tab.draft && !attachmentsOf(tab.id).length
   const stop = watch(() => tab.draft, () => { edited = true }, { flush: 'sync', once: true })
+  // Only the typed slash path supplies a send intent. Pin its owner before Lua runs.
+  const owner = sessionAction(tab, 'commands')?.key
+  const route = tabMeta(tab)?.activeRoute
+  const eligible = () => {
+    const meta = tabMeta(tab)
+    return next !== undefined && !!owner && request.active() && activeTab.value === tab && canInsert() &&
+      pluginCommands.value.get(full ? name : command) === name && sessionAction(tab, 'commands')?.key === owner &&
+      !!logicalId && meta?.logicalId === logicalId &&
+      !!route && meta.activeRoute === route && meta.selectedRoute === route && !needsNextTurn(tab)
+  }
+  let valid = eligible()
+  const stopForward = watch(eligible, () => { valid = false }, { flush: 'sync', once: true })
+  let submitted = false
   try {
     const args = text.trim().slice(command.length + 1).trim()
     const result = await call(Methods.PluginsRun, { name, args, ...scope })
+    if (result.forwardNative === true) {
+      const local = name.split('.')[1]
+      const markerOnly = !result.editor && !result.notify && result.open == null
+      if (markerOnly && valid && eligible()) await loadCommands(tab)
+      const current = () => markerOnly && valid && eligible() &&
+        ownerCommands(tab).some(c => c.name === local && c.source === 'extension')
+      if (owner && current()) {
+        // Bypass slash dispatch. Once submitted, only normal receipt handling may recover input.
+        await submit(tab, '/' + local + (args ? ' ' + args : ''), next, {
+          owner, current, onSubmit: () => { submitted = true },
+        })
+        if (submitted) return
+      } else toast('warning', t('Native command unavailable; not sent', '原生命令不可用，未发送'))
+      if (sameTab() && canInsert()) setDraft(tab.id, text)
+      return
+    }
     if (activeTab.value !== tab || !sameTab() || !pluginCommands.value.has(name)) return
     const editor = plainLines(result.editor)
     const draftAvailable = canInsert()
@@ -79,13 +108,14 @@ export async function runPlugin(tab: Tab, text: string, command: string): Promis
   } catch (e) {
     // A transport loss rejects the request after leaving the open state.
     // Only restore the original text; never repeat a possibly executed command.
-    if (!sameTab()) return
+    if (submitted || !sameTab()) return
     if (canInsert()) setDraft(tab.id, text)
     toast('error', isUnknownOutcome(e)
       ? t('Plugin command outcome unknown; not retried', '插件命令结果未知，未重试')
       : t('Plugin command failed; not retried', '插件命令执行失败，未重试'))
   } finally {
     request.stop()
+    stopForward()
     stop()
   }
 }
