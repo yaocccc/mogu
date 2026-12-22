@@ -82,6 +82,7 @@ type Client struct {
 	incoming             chan Event
 	invalidBurst         bool // stdout reader only
 	done, stop, readDone chan struct{}
+	stopWrites           chan struct{}
 	writeDone            chan struct{}
 	stderrDone           chan struct{}
 	mu                   sync.Mutex
@@ -193,7 +194,7 @@ func startDirect(cfg Config) (*Client, error) {
 	in.r.Close()
 	out.w.Close()
 	diagnostics.w.Close()
-	c := &Client{cmd: cmd, sessionFile: cfg.SessionFile, stdin: in.w, stdout: out.r, stderr: diagnostics.r, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
+	c := &Client{cmd: cmd, sessionFile: cfg.SessionFile, stdin: in.w, stdout: out.r, stderr: diagnostics.r, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), stopWrites: make(chan struct{}), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
 	c.guard = guard
 	if guard == nil {
 		c.birth = processBirth(cmd.Process.Pid) // Sampled before Wait can reap it.
@@ -415,6 +416,11 @@ func (c *Client) awaitReply(ctx context.Context, ch <-chan reply, err error) (js
 }
 
 func (c *Client) Send(ctx context.Context, command map[string]any) error {
+	select {
+	case <-c.stopWrites:
+		return c.failure()
+	default:
+	}
 	if c.sessionFile != "" {
 		switch command["type"] {
 		case "new_session", "switch_session", "fork":
@@ -472,6 +478,8 @@ func (c *Client) writeLoop() {
 			return
 		case <-c.stop:
 			return
+		case <-c.stopWrites:
+			return
 		case r := <-c.writes:
 			r.mu.Lock()
 			if err := r.ctx.Err(); err != nil {
@@ -481,6 +489,9 @@ func (c *Client) writeLoop() {
 			}
 			select {
 			case <-c.stop:
+				r.mu.Unlock()
+				return
+			case <-c.stopWrites:
 				r.mu.Unlock()
 				return
 			default:
@@ -502,6 +513,18 @@ func (c *Client) writeLoop() {
 			r.result <- err
 			r.mu.Unlock()
 		}
+	}
+}
+
+// StopWrites is called once by the binding before cancelling its pump or
+// closing the client. Either can cancel the active write's context, so wait
+// for the writer to publish its result, never for the RPC reply.
+func (c *Client) StopWrites() {
+	close(c.stopWrites)
+	select {
+	case <-c.writeDone:
+	case <-time.After(writerExitGrace):
+		c.failWrite(context.DeadlineExceeded)
 	}
 }
 

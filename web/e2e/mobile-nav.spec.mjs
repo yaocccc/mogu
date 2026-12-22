@@ -225,6 +225,8 @@ test('phone drawer follows a pull from the middle and leaves the edges to the sy
     await pairPage(page, server.base)
     await input(page).waitFor()
     const cdp = await context.newCDPSession(page)
+    // Drop the fixture's initial about:blank so Chromium's edge-back gesture can't leave the app.
+    await cdp.send('Page.resetNavigationHistory')
     const point = (x, y = 420) => ({ x: side === 'left' ? x : width - x, y })
     const touch = (type, ...touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
     const drawer = page.locator('aside[aria-hidden]')

@@ -209,9 +209,18 @@ func TestSlowPreACKDialog(t *testing.T) {
 			}
 			r.config(t, cfg)
 			b := r.open(t, nil)
-			b.ackWait = 150 * time.Millisecond
 			ev, ack := pending(t, b)
-			wait := 2 * b.ackWait
+			// Shorten the watchdog only once the request is actionable so startup
+			// doesn't race it. Keep normal reply grace unless the ACK is withheld.
+			const short = 150 * time.Millisecond
+			b.mu.Lock()
+			b.ackBase = time.Now().Add(short)
+			if mode == "withdrawMissingACK" {
+				b.ackWait = short
+			}
+			b.signal()
+			b.mu.Unlock()
+			wait := 2 * short
 			require.That(t, time.Duration(ev.Dialog.TimeoutMS)*time.Millisecond > wait, "unusable dialog TTL")
 			select {
 			case err := <-ack:

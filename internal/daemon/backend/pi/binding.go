@@ -179,10 +179,11 @@ func (b *binding) Stop(ctx context.Context) error {
 }
 func (b *binding) Close() error {
 	b.once.Do(func() {
-		close(b.done)
 		if b.releaseMCP != nil {
 			b.releaseMCP()
 		}
+		b.c.StopWrites()
+		close(b.done)
 	})
 	err := b.c.Close()
 	<-b.joined

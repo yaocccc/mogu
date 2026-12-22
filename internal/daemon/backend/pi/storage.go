@@ -199,9 +199,11 @@ func visible(m message) string {
 	if m.ParentToolCallID != "" || m.Role != "user" && m.Role != "assistant" {
 		return ""
 	}
-	var s string
-	if json.Unmarshal(m.Content, &s) == nil {
-		return s
+	if len(m.Content) == 0 || m.Content[0] != '[' {
+		var s string
+		if json.Unmarshal(m.Content, &s) == nil {
+			return s
+		}
 	}
 	var parts []struct{ Type, Text string }
 	if json.Unmarshal(m.Content, &parts) != nil {

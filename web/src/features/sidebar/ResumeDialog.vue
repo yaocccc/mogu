@@ -16,7 +16,7 @@ import { ActionMenu, ListBox, Modal } from '@/ui'
 import { listStep } from '@/ui/keys'
 import { canDelete, clearArchive, rowTarget, sessionMenu } from './actions'
 import ConfirmDialog from './ConfirmDialog.vue'
-import { keyOf, summaryTitle, threadRows, type HistoryRow } from './history'
+import { keyOf, threadRows, type HistoryRow } from './history'
 
 /** /resume: browse current, cross-project or archived sessions. */
 const props = defineProps<{ cwd: string }>()
@@ -208,9 +208,15 @@ async function restore(row: HistoryRow): Promise<boolean> {
   }
 }
 
-function menu(row: HistoryRow) {
-  return sessionMenu(rowTarget(row, archived.value), archived.value ? () => restore(row) : undefined)
-}
+// ListBox rerenders its slots on cursor moves; derive actions only when their inputs change.
+const rowProps = computed(() => rows.value.map(row => {
+  const target = rowTarget(row, archived.value)
+  return {
+    title: target.title,
+    cwd: scope.value === 'current' ? '' : oneLine(row.summary.cwd),
+    entries: sessionMenu(target, archived.value ? () => restore(row) : undefined),
+  }
+}))
 
 async function choose(row: HistoryRow) {
   if (archived.value && !await restore(row)) return
@@ -330,17 +336,17 @@ function scrolled(e: Event) {
         @scroll.passive="scrolled"
         @wheel.passive="scrolled"
       >
-        <template #default="{ item }">
+        <template #default="{ item, index }">
           <div class="group flex items-center gap-2" :style="{ paddingLeft: item.depth * 12 + 'px' }">
             <span v-if="item.depth" class="text-dim">↳</span>
             <span v-if="item.state === 'waiting'" class="font-semibold text-warning">?</span>
-            <span class="min-w-0 flex-1 truncate" :class="item.state === 'working' && 'mg-sweep'">{{ summaryTitle(item.summary) }} {{ availability(item.summary.availability) }}</span>
-            <span v-if="scope !== 'current'" class="max-w-[35%] truncate text-meta text-muted" :title="oneLine(item.summary.cwd)">{{ oneLine(item.summary.cwd) }}</span>
+            <span class="min-w-0 flex-1 truncate" :class="item.state === 'working' && 'mg-sweep'">{{ rowProps[index].title }} {{ availability(item.summary.availability) }}</span>
+            <span v-if="scope !== 'current'" class="max-w-[35%] truncate text-meta text-muted" :title="rowProps[index].cwd">{{ rowProps[index].cwd }}</span>
             <span class="shrink-0 text-[11px] text-dim">{{ relativeTime(item.summary.modified, now) }}</span>
             <ActionMenu
               :key="item.summary.logicalId || item.summary.file"
               class="shrink-0 max-md:[&>button]:p-2"
-              :entries="menu(item)" :label="t('Session actions', '会话操作') + ' (Shift+F10)'"
+              :entries="rowProps[index].entries" :label="t('Session actions', '会话操作') + ' (Shift+F10)'"
               testid="resume-more"
               @mousedown.stop
             />

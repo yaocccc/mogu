@@ -1,11 +1,13 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,51 +104,81 @@ func TestBackupOfIndexBehindItsLog(t *testing.T) {
 	// An old index whose latest commits a crash left in the log only.
 	_, live := dirs("live")
 	s := testStore(t, filepath.Dir(live))
-	row := observe(t, s, "a", native("n", "keep", "/cwd"))
-	_, err := s.db.Exec(`PRAGMA user_version=5`)
+	require.NoError(t, s.checkpoint(ctx))
+	op := submitted(t, s, "send")
+	_, _, err := s.RegisterOperation(ctx, op, []byte("canonical"))
 	require.NoError(t, err)
-	crashed, sessions := dirs("crashed")
-	for _, name := range []string{"index.sqlite", "index.sqlite-wal"} {
-		clone(filepath.Join(live, name), filepath.Join(sessions, name))
+	advanceTestOperation(t, s, op.ID, "registered", "send_attempting", "")
+	advanceTestOperation(t, s, op.ID, "send_attempting", "accepted", "unsettled")
+	row, err := s.Get(ctx, op.LogicalID)
+	require.NoError(t, err)
+	_, err = s.db.Exec(`PRAGMA user_version=5`)
+	require.NoError(t, err)
+	crash := func(name string) (string, string) {
+		t.Helper()
+		state, sessions := dirs(name)
+		for _, file := range []string{"index.sqlite", "index.sqlite-wal"} {
+			clone(filepath.Join(live, file), filepath.Join(sessions, file))
+		}
+		return state, sessions
 	}
+	crashed, sessions := crash("crashed")
 	file, err := sql.Open("sqlite", "file:"+filepath.Join(sessions, "index.sqlite")+"?mode=ro&immutable=1")
 	require.NoError(t, err)
-	var known int
-	err = file.QueryRow(`SELECT count(*) FROM logical_sessions`).Scan(&known)
-	require.That(t, err == nil && known == 0, "fixture: the index file already holds the logged session", known, err)
+	var version, known int
+	require.NoError(t, file.QueryRow("PRAGMA user_version").Scan(&version))
+	require.NoError(t, file.QueryRow(`SELECT (SELECT count(*) FROM logical_sessions) + (SELECT count(*) FROM operations)`).Scan(&known))
+	require.That(t, version == schemaVersion && known == 0, "fixture: WAL commits already checkpointed", version, known)
 	require.NoError(t, file.Close())
 
-	refuse := func(state string) {
+	checkFresh := func(state string) {
 		t.Helper()
-		if opened, err := Open(state, testFormat.IndexFormat); err == nil {
-			opened.Close()
-			t.Fatal("lost a session committed in WAL")
-		}
+		fresh := testStore(t, state)
+		var count int
+		require.NoError(t, fresh.db.QueryRow("SELECT count(*) FROM operations").Scan(&count))
+		require.That(t, count == 0 && len(listing(t, fresh, "", false)) == 0 && !bytes.Equal(fresh.digestKey, s.digestKey), "imported old index state")
 	}
-	refuse(crashed)
+	checkFresh(crashed)
 	backups, err := filepath.Glob(filepath.Join(sessions, "backup-v5-*.sqlite"))
 	require.That(t, err == nil && len(backups) == 1, backups, err)
 
-	checkSession := func(path string) {
+	checkEvidence := func(path string) {
 		t.Helper()
 		db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
 		require.NoError(t, err)
 		defer db.Close()
 		kept, err := get(ctx, db, row.ID)
 		require.That(t, err == nil && kept == row, "lost WAL commit", kept, err)
+		var receipt string
+		require.NoError(t, db.QueryRow("PRAGMA user_version").Scan(&version))
+		require.NoError(t, db.QueryRow("SELECT native_receipt FROM operations WHERE operation_id='send'").Scan(&receipt))
+		require.That(t, version == 5 && receipt == "unsettled", version, receipt)
 	}
-	checkSession(backups[0])
+	require.NoError(t, privateFile(backups[0]))
+	checkEvidence(backups[0])
+
+	// Validation can checkpoint the WAL, but must leave the old evidence intact.
+	_, err = s.db.Exec("PRAGMA ignore_check_constraints=ON; INSERT INTO list_clock VALUES(2,1)")
+	require.NoError(t, err)
+	bad, invalid := crash("invalid")
+	if opened, err := Open(bad, testFormat.IndexFormat); err == nil {
+		opened.Close()
+		t.Fatal("accepted damaged index")
+	} else if !strings.Contains(err.Error(), "damaged index") {
+		t.Fatal(err)
+	}
+	checkEvidence(filepath.Join(invalid, "index.sqlite"))
+
 	// Crash after linking the backup, before unlinking its temporary name.
 	interrupted, sessions := dirs("interrupted")
-	clone(filepath.Join(crashed, "sessions", "index.sqlite"), filepath.Join(sessions, "index.sqlite"))
+	clone(backups[0], filepath.Join(sessions, "index.sqlite"))
 	published := filepath.Join(sessions, filepath.Base(backups[0]))
 	clone(backups[0], published)
 	unpublished := filepath.Join(sessions, "."+filepath.Base(backups[0][:len(backups[0])-len(".sqlite")]))
 	require.NoError(t, os.Link(published, unpublished))
 
-	refuse(interrupted)
-	checkSession(published)
-	checkSession(filepath.Join(sessions, "index.sqlite"))
+	checkFresh(interrupted)
+	checkEvidence(published)
 	_, err = os.Lstat(unpublished)
 	require.That(t, os.IsNotExist(err), "publication not completed", err)
 }

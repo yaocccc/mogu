@@ -202,7 +202,7 @@ describe('native handoff', () => {
     }
     expect(sock().sent.length).toBe(n)
     expect(tab.snapshot?.meta.selectedRoute).toBe('pi:m')
-    const sent = send(tab,'please continue',false,true)
+    const sent = send(tab,'please continue')
     const q = { operationId:submit().operationId, logicalId:'A', routeId:target.routeId, state:'queued', seq:2 }
     expect(pending(Methods.SessionSubmit)?.params).toMatchObject({
       session:'a',routeId:target.routeId,thinking:'low',intent:'next',expectedSelectionVersion:3,localRoute:true,
@@ -1455,9 +1455,8 @@ describe('routed operation recovery', () => {
   })
 
   it('explicit busy Steer remains strict when only next is offered',async () => {
-    const {tab,pending,fail,count} = await routeSetup({busy:true,intents:['next']})
-    const {submit} = await import('@/features/composer/actions')
-    const sent = submit(tab,'steer',false,true)
+    const {store,tab,pending,fail,count} = await routeSetup({busy:true,intents:['next']})
+    const sent = store.send(tab.id,'steer',{behavior:'steer'})
     expect(pending(Methods.SessionSubmit)?.params).toMatchObject({intent:'steer'})
     await fail(Methods.SessionSubmit,'unavailable','unsupported_intent')
     expect(await sent).toBe(false)

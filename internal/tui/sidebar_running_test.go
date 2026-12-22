@@ -13,6 +13,33 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func TestSideEntriesOrder(t *testing.T) {
+	var m Model
+	m.recent = []proto.SessionSummary{
+		{LogicalID: "a", Modified: 3},
+		{LogicalID: "b", Modified: 3},
+		{LogicalID: "c", Modified: 1},
+		{LogicalID: "waiting", Modified: 1},
+	}
+	m.recentPages.pages = []sessionPage{{start: 3, waiting: true}}
+	m.running = []proto.SessionInfo{{LogicalID: "waiting", Session: "pending", Modified: 5}}
+	check := func(first, second, third string) []sideEntry {
+		t.Helper()
+		rows := m.sideEntries()
+		require.That(t, len(rows) == 3 && rows[0].sum.LogicalID == first && rows[1].sum.LogicalID == second && rows[2].sum.LogicalID == third, rows)
+		return rows
+	}
+	check("a", "b", "c")
+	m.running = append(m.running, proto.SessionInfo{LogicalID: "c", Session: "live", Modified: 4, Name: "Updated"})
+	rows := check("c", "a", "b")
+	require.That(t, rows[0].name == "Updated" && rows[0].sum.Modified == 4 && m.recent[2].Modified == 1, rows[0])
+	m.running = m.running[:1]
+	m.recent[0].ParentLogicalID = "c"
+	m.recent[1].Modified = 2
+	rows = check("c", "a", "b")
+	require.That(t, rows[1].depth == 1, rows[1])
+}
+
 func TestActiveProjectRows(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.projects = []proto.Project{{Cwd: "/work/a", Name: "agent"}, {Cwd: "/work/b", Name: "mogu"}}

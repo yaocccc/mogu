@@ -141,6 +141,8 @@ test('queued next retains its submitted route, can be cancelled, and never reach
     await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
     await send(page,'hold this turn')
     await page.getByTestId('stop').waitFor()
+    // Stop can appear before the held turn is accepted by the backend.
+    await page.locator('[data-role="user"]').filter({hasText:'hold this turn'}).waitFor({timeout:15000})
     await page.getByTestId('composer-input').fill('queue then cancel')
     // Steer and next are both advertised: Send steers; only Alt+Enter queues, with no extra button.
     assert.match(await page.getByTestId('send').getAttribute('title'),/Steer/)

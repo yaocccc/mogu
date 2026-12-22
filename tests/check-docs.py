@@ -18,6 +18,10 @@ import unicodedata
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
+PROTOCOL_GUIDES = {
+    Path("docs/guide.md"): "Protocol overview",
+    Path("docs/guide.zh-CN.md"): "协议概览",
+}
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$")
 INLINE_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
@@ -96,6 +100,7 @@ class Document:
         self.scan((root / path).read_text(encoding="utf-8"))
 
     def scan(self, text):
+        collect_spans = self.path in PROTOCOL_GUIDES
         fence = None
         generated_anchors = set()
         table_width = None
@@ -127,7 +132,8 @@ class Document:
 
             for span in INLINE_CODE.finditer(line):
                 token = span[2].strip()
-                self.code_spans.append((number, token))
+                if collect_spans:
+                    self.code_spans.append((number, token))
                 terms = FLAG.findall(token)
                 if api := LUA_API.match(token):
                     terms.append(api[0])
@@ -206,11 +212,10 @@ def check_mirrors(documents):
         if not en:
             continue
         # The titles are translated; compare the outline below each title.
-        cn_headings = [(n, depth, text) for n, depth, text in cn.headings if depth > 1]
-        en_headings = [(n, depth, text) for n, depth, text in en.headings if depth > 1]
-        if [h[1] for h in cn_headings] != [h[1] for h in en_headings]:
-            cn.error(1, f"heading outline differs from {en.path}: "
-                     f"{[h[1] for h in cn_headings]} vs {[h[1] for h in en_headings]}")
+        cn_depths = [depth for _, depth, _ in cn.headings if depth > 1]
+        en_depths = [depth for _, depth, _ in en.headings if depth > 1]
+        if cn_depths != en_depths:
+            cn.error(1, f"heading outline differs from {en.path}: {cn_depths} vs {en_depths}")
         for doc, other in ((cn, en), (en, cn)):
             for term in sorted(doc.terms.keys() - other.terms.keys()):
                 doc.error(doc.terms[term], f"`{term}` missing from mirror {other.path}")
@@ -226,8 +231,7 @@ def check_protocol(root, documents, errors):
                 sources.setdefault(json.loads(match[2]), f"{path.relative_to(root)}:{number} ({match[1]})")
     if not sources:
         errors.append("internal/proto: no method, event or error-code declarations found")
-    for name, title in (("guide.md", "Protocol overview"), ("guide.zh-CN.md", "协议概览")):
-        path = Path("docs") / name
+    for path, title in PROTOCOL_GUIDES.items():
         doc = documents.get(path)
         if doc is None:
             errors.append(f"{path}: missing protocol guide")

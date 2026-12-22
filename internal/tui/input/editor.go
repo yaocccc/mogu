@@ -475,7 +475,7 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 	if action == "tui.editor.undo" {
 		if n := len(s.undo); n > 0 {
 			m.restoreEditor(s.undo[n-1])
-			s.undo = s.undo[:n-1]
+			s.undo = slices.Delete(s.undo, n-1, n)
 		}
 		s.breakGroup()
 		return nil

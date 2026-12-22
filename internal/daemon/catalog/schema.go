@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -32,7 +31,7 @@ var tableIdentifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
 func (f indexFormat) valid() bool { return tableIdentifier.MatchString(f.SettingsTable()) }
 
-// This is the entire format. The stored DDL must match exactly.
+// The stored application DDL must match exactly, excluding SQLite's own objects.
 func (f indexFormat) schema() []string {
 	return []string{
 		`CREATE TABLE logical_sessions(logical_id TEXT PRIMARY KEY NOT NULL, raw_cwd TEXT NOT NULL, cwd TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', parent_logical_id TEXT REFERENCES logical_sessions, selected_route TEXT NOT NULL DEFAULT '', selected_thinking TEXT NOT NULL DEFAULT '', selection_version INTEGER NOT NULL DEFAULT 0 CHECK(selection_version>=0), state TEXT NOT NULL CHECK(state IN ('creating','visible')), created INTEGER NOT NULL, activity INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN(0,1)))`,
@@ -61,49 +60,36 @@ type querier interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-// The v9 schema fingerprint allows proving an empty index
-// safe to discard without carrying its DDL or running an upgrade. No data
-// from an incompatible index is imported into the new one.
-const schemaV9Fingerprint = "uSAfEVi+FN2k7zLj7LGWYVVwQQOZS5aR4Vl3ScHN3aA="
-
 var errIndexSchema = errors.New("unrecognized or incomplete index schema; preserve and restore the index from backup")
 
-func (f indexFormat) checkSchema(ctx context.Context, q querier, version int) error {
+func (f indexFormat) checkSchema(ctx context.Context, q querier) error {
 	schema := f.schema()
 	expected := make(map[string]bool, len(schema))
 	for _, stmt := range schema {
 		expected[stmt] = true
 	}
-	rows, err := q.QueryContext(ctx, `SELECT type,name,tbl_name,coalesce(sql,'') FROM sqlite_schema ORDER BY name`)
+	rows, err := q.QueryContext(ctx, `SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	matches := true
-	h := sha256.New()
 	for rows.Next() {
-		var typ, name, table, stmt string
-		if err := rows.Scan(&typ, &name, &table, &stmt); err != nil {
+		var typ, name, stmt string
+		if err := rows.Scan(&typ, &name, &stmt); err != nil {
 			return err
 		}
-		if version == 9 {
-			fmt.Fprintf(h, "%q %q %q %q\n", typ, name, table, stmt)
-		}
-		if stmt == "" && typ == "index" && strings.HasPrefix(name, "sqlite_autoindex_") {
-			continue
-		}
 		if !expected[stmt] || typ == "table" && !strings.HasPrefix(stmt, "CREATE TABLE "+name+"(") {
-			matches = false
+			return errIndexSchema
 		}
 		delete(expected, stmt)
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if matches && len(expected) == 0 || version == 9 && base64.StdEncoding.EncodeToString(h.Sum(nil)) == schemaV9Fingerprint {
-		return nil
+	if len(expected) != 0 {
+		return errIndexSchema
 	}
-	return errIndexSchema
+	return nil
 }
 
 // SQLite integrity_check cannot require these two singleton rows.
@@ -150,20 +136,20 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 	}
 	switch {
 	case fresh && app == 0 && version == 0:
-		if err := s.createSchema(ctx, path, version); err != nil {
+		if err := s.createSchema(ctx, version); err != nil {
 			return err
 		}
 	case app != appID:
 		return fmt.Errorf("unrecognized index (schema %d); preserve it and restore a compatible backup", version)
 	case version == schemaVersion:
-		if err := s.format.checkSchema(ctx, s.db, version); err != nil {
+		if err := s.format.checkSchema(ctx, s.db); err != nil {
 			return err
 		}
 		if err := checkIntegrity(ctx, s.db); err != nil {
 			return err
 		}
 	default:
-		if err := s.replaceEmpty(ctx, path, version); err != nil {
+		if err := s.rebuild(ctx, path, version); err != nil {
 			return fmt.Errorf("incompatible index schema %d (expected %d): %w", version, schemaVersion, err)
 		}
 	}
@@ -173,7 +159,7 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 
 // Keep the exclusive lock through the durable backup, validation and schema
 // commit. The store is not yet published and has a single connection.
-func (s *Store) replaceEmpty(ctx context.Context, path string, version int) (retErr error) {
+func (s *Store) rebuild(ctx context.Context, path string, version int) (retErr error) {
 	// Keep this descriptor open until after releasing SQLite's locks: closing
 	// another descriptor for the same inode can release POSIX process locks.
 	src, err := os.Open(path)
@@ -208,20 +194,13 @@ func (s *Store) replaceEmpty(ctx context.Context, path string, version int) (ret
 	if err := backup(src, path, version); err != nil {
 		return fmt.Errorf("backup failed; index not rebuilt: %w", err)
 	}
-	const invalid = "backup saved for preservation only; cannot safely rebuild: %w"
-	if err := s.format.checkSchema(ctx, s.db, version); err != nil {
-		return fmt.Errorf(invalid, err)
+	if version < 1 || version >= schemaVersion {
+		return errors.New("backup saved; not an older index")
 	}
 	if err := checkIntegrity(ctx, s.db); err != nil {
-		return fmt.Errorf(invalid, err)
+		return fmt.Errorf("backup saved for preservation only; cannot safely rebuild: %w", err)
 	}
-	if _, err := indexIdentity(ctx, s.db); err != nil {
-		return fmt.Errorf(invalid, err)
-	}
-	if version < 1 || version >= schemaVersion {
-		return errors.New("backup saved; unknown format, cannot safely rebuild from native history")
-	}
-	return s.createSchema(ctx, path, version)
+	return s.createSchema(ctx, version)
 }
 
 func (s *Store) checkpoint(ctx context.Context) error {
@@ -235,13 +214,13 @@ func (s *Store) checkpoint(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) createSchema(ctx context.Context, path string, version int) error {
+func (s *Store) createSchema(ctx context.Context, version int) error {
 	return s.write(ctx, func(tx *writeTx) error {
 		if readOne(tx, scalar[int], `PRAGMA user_version`) != version {
 			return errors.New("index changed during open")
 		}
 		if version != 0 {
-			if err := tx.dropEmptyIndex(path, version); err != nil {
+			if err := tx.dropSchema(); err != nil {
 				return err
 			}
 		}
@@ -259,57 +238,28 @@ func (s *Store) createSchema(ctx context.Context, path string, version int) erro
 		if tx.err != nil {
 			return tx.err
 		}
-		return s.format.checkSchema(ctx, tx.raw, schemaVersion)
+		return s.format.checkSchema(ctx, tx.raw)
 	})
 }
 
-// Even a discovered session has a random logical ID. Native history cannot
-// recover that ID, aliases, root pins or receipts. Require every data table
-// to be empty; don't try to enumerate the kinds of irreplaceable rows.
-func (tx *writeTx) dropEmptyIndex(path string, version int) error {
-	tables, empty, err := tx.format.indexTables(tx.ctx, tx.raw, version)
+func (tx *writeTx) dropSchema() error {
+	// DROP TABLE deletes rows; defer foreign keys until all old tables are gone.
+	tx.exec(`PRAGMA defer_foreign_keys=ON`)
+	drops, err := collect(tx.ctx, tx.raw, nil, scalar[string], `
+		SELECT printf('DROP %s "%w"', type, name) FROM sqlite_schema
+		WHERE type IN ('view','table') AND name NOT GLOB 'sqlite_*' ORDER BY rowid DESC`)
 	if err != nil {
 		return err
 	}
-	if !empty {
-		stateDir := filepath.Dir(filepath.Dir(path))
-		return fmt.Errorf("backup saved; index has data not recoverable from native history; refusing to rebuild; run mogud --reset-index --state-dir '%s' to discard it", strings.ReplaceAll(stateDir, "'", `'\''`))
-	}
-	for _, name := range tables {
-		tx.exec(`DROP TABLE "` + name + `"`)
+	for _, stmt := range drops {
+		tx.exec(stmt)
 	}
 	return tx.err
 }
 
-func (f indexFormat) indexTables(ctx context.Context, db interface {
-	querier
-	reader
-}, version int) ([]string, bool, error) {
-	if err := f.checkSchema(ctx, db, version); err != nil {
-		return nil, false, err
-	}
-	// Only use names from the verified schema, in reverse creation order for FKs.
-	tables, err := collect(ctx, db, nil, scalar[string], `SELECT name FROM sqlite_schema WHERE type='table' ORDER BY rowid DESC`)
-	if err != nil {
-		return nil, false, err
-	}
-	for _, name := range tables {
-		if strings.ContainsRune(name, '"') {
-			return nil, false, errIndexSchema
-		}
-		if name != "installation" && name != "list_clock" {
-			found, err := scalar[bool](db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM main."`+name+`")`))
-			if err != nil || found {
-				return nil, false, err
-			}
-		}
-	}
-	return tables, true, nil
-}
-
 // A publication interrupted between link and unlink must be an exact copy
 // of the checkpointed index, not merely a matching name or installation key.
-func (f indexFormat) verifyBackupPair(index, backup, version string) error {
+func verifyBackupPair(index, backup, version string) error {
 	v, err := strconv.Atoi(version)
 	if err != nil || v == schemaVersion || strconv.Itoa(v) != version {
 		return errUnsafe
@@ -323,16 +273,6 @@ func (f indexFormat) verifyBackupPair(index, backup, version string) error {
 	}
 	if err = db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != v {
 		return errUnsafe
-	}
-	ctx := context.Background()
-	if err := f.checkSchema(ctx, db, ver); err != nil {
-		if !errors.Is(err, errIndexSchema) {
-			return errUnsafe
-		}
-	} else {
-		if _, err := indexIdentity(ctx, db); err != nil {
-			return errUnsafe
-		}
 	}
 	var expected [sha256.Size]byte
 	for _, path := range []string{index, backup} {

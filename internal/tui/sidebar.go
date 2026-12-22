@@ -62,13 +62,17 @@ func (m *Model) sideEntries() []sideEntry {
 			running[key] = s
 		}
 	}
-	seen := map[string]bool{}
-	var list []sideEntry
+	seen := make(map[string]bool, len(ws.recent))
+	waiting := ws.recentPages.waitingStart()
+	visible := len(ws.recent)
+	if waiting >= 0 {
+		visible = min(visible, waiting)
+	}
+	list := make([]sideEntry, 0, visible)
 	attach := func(e *sideEntry, s proto.SessionInfo) {
 		e.session, e.status = s.Session, runningStatus(s)
 		e.sum.Modified = max(e.sum.Modified, s.Modified)
 	}
-	waiting := ws.recentPages.waitingStart()
 	for i, s := range ws.recent {
 		key := historyKey(s.LogicalID, s.File)
 		if key == "" || seen[key] || ws.hidden[s.LogicalID] || running[key].Hidden {
@@ -99,6 +103,30 @@ func (m *Model) sideEntries() []sideEntry {
 		attach(&e, s)
 		list = append(list, e)
 	}
+	// Check after merging live activity. Equal timestamps keep input order.
+	for i := range list {
+		s := &list[i].sum
+		if s.ParentLogicalID != "" || s.ParentFile != "" || (i > 0 && s.Modified > list[i-1].sum.Modified) {
+			list = threadedSideEntries(list)
+			break
+		}
+	}
+	for i := range list {
+		e := &list[i]
+		e.name = m.summaryTitle(e.sum)
+		if t := firstMatch(ws.tabs, func(t *tab) bool { return sameFile(t.file, e.sum.File) }); t != nil && t.meta().Name != "" {
+			e.name = t.meta().Name
+		} else if e.session != "" {
+			live := firstMatch(ws.running, func(s proto.SessionInfo) bool { return s.Session == e.session })
+			if name := liveTitle(live); name != "" && (live.Name != "" || e.sum.Name == "") {
+				e.name = name
+			}
+		}
+	}
+	return list
+}
+
+func threadedSideEntries(list []sideEntry) []sideEntry {
 	// The wire identifies parents by logical ID or file, without a fork
 	// source-ID check.
 	nodes := make([]threads.Node, len(list))
@@ -110,13 +138,6 @@ func (m *Model) sideEntries() []sideEntry {
 	for _, row := range threads.Order(nodes) {
 		e := list[row.Index]
 		e.depth = row.Depth
-		e.name = m.summaryTitle(e.sum)
-		live := firstMatch(ws.running, func(s proto.SessionInfo) bool { return s.Session == e.session })
-		if t := firstMatch(ws.tabs, func(t *tab) bool { return sameFile(t.file, e.sum.File) }); t != nil && t.meta().Name != "" {
-			e.name = t.meta().Name
-		} else if name := liveTitle(live); e.session != "" && name != "" && (live.Name != "" || e.sum.Name == "") {
-			e.name = name
-		}
 		out = append(out, e)
 	}
 	return out
@@ -361,13 +382,19 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(ws.cwd), ws.cwd, len(ws.dirs)
 	}
 	entries := s.recent
-	if len(entries) == 0 && ws.recentPages.waitingStart() >= 0 {
+	if len(entries) > 0 {
+		ctx.History = make([]string, len(entries))
+	} else if ws.recentPages.waitingStart() >= 0 {
 		ctx.History = []string{m.tr("Loading titles…", "加载标题中…")}
 	}
-	for _, e := range entries {
-		ctx.History = append(ctx.History, e.name)
-		ctx.HistoryDepth = append(ctx.HistoryDepth, e.depth)
-		ctx.HistoryStatus = append(ctx.HistoryStatus, e.status)
+	for i, e := range entries {
+		ctx.History[i] = e.name
+		if e.depth != 0 || e.status != "" {
+			if ctx.HistoryMeta == nil {
+				ctx.HistoryMeta = make([]render.SidebarHistoryMeta, len(entries))
+			}
+			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Status: e.status}
+		}
 	}
 	_, inner := m.sideContent()
 	ctx.LayoutPlugins(inner, h, m.opts.Theme)
@@ -384,8 +411,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 				ctx.HistoryOffset = min(i, max(layout.HistoryOffset, i-layout.HistoryCount+1))
 				m.side.historyOffset = ctx.HistoryOffset
 			}
-			ctx.HistoryHovered = make([]bool, len(entries))
-			ctx.HistoryHovered[i] = true
+			ctx.HistoryHovered = m.choice
 		default:
 			open := m.choice - s.newRow() - 1
 			if open >= 0 && open < ctx.OpenCount && layout.OpenCount > 0 {
@@ -404,8 +430,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 			ctx.NewHover = render.SidebarNewChat // Mogu has no "more" menu
 		}
 		if row := y - layout.HistoryStart; len(entries) > 0 && row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
-			ctx.HistoryHovered = make([]bool, len(entries))
-			ctx.HistoryHovered[layout.HistoryOffset+row/render.SidebarHistoryRows] = true
+			ctx.HistoryHovered = layout.HistoryOffset + row/render.SidebarHistoryRows + 1
 		}
 	}
 	return ctx, s

@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, send, sendSettled, shot } from './helpers.mjs'
+import { assertExpandedInsets, browserFixture, env, pairedInto, pairPage, pickWidth, poll, send, sendSettled, shot } from './helpers.mjs'
 import { routeRPC } from './rpc.mjs'
 
 // A file in the sandbox project for "@" completion (never the repository).
@@ -92,8 +92,10 @@ test('completion, model panel, steering and stopping', async () => {
   await input.fill('')
 
   // Selecting in the routed picker stages a model/effort; it is not a native send.
-  const nativeSettings = async () => (await readFile(join(process.env.MOGU_E2E, 'wire.jsonl'), 'utf8'))
-    .trimEnd().split('\n').map(line => JSON.parse(line)).filter(r => r.kind === 'settings_at_prompt')
+  // The fixture may still be appending the final line.
+  const nativeLog = async () => (await readFile(join(process.env.MOGU_E2E, 'wire.jsonl'), 'utf8'))
+    .split('\n').slice(0, -1).map(line => JSON.parse(line))
+  const nativeSettings = async () => (await nativeLog()).filter(r => r.kind === 'settings_at_prompt')
   const initial = await nativeSettings()
   await input.fill('/model')
   await input.press('Enter')
@@ -126,8 +128,9 @@ test('completion, model panel, steering and stopping', async () => {
   await page.getByTestId('model-panel').waitFor({ state: 'hidden' })
   await modelIs(page, 'fixture-model', 'high')
 
-  // A slow run: Enter steers it, Esc stops it.
-  await send(page, '/mogu-slow')
+  // Keep streaming through the layout checks until Escape stops the turn.
+  const from = (await nativeLog()).length
+  await send(page, '/mogu-stream-until-abort')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await page.getByText('slow2').first().waitFor({ timeout: 10000 })
   await input.fill('steer me')
@@ -147,7 +150,12 @@ test('completion, model panel, steering and stopping', async () => {
   const working = await shot(page, 'composer-working')
   await input.press('Escape')
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
-  await page.waitForTimeout(400)
+  const turn = await poll(async () => {
+    const rows = (await nativeLog()).slice(from).filter(r => r.pid === settings[0].pid)
+    return rows.some(r => r.event?.type === 'agent_settled' && r.event.aborted) && rows
+  }, 5000, 'Escape did not abort the streaming turn')
+  const commands = turn.map(r => r.command).filter(c => c?.type === 'prompt' || c?.type === 'abort')
+  assert.deepEqual(commands.map(c => c.streamingBehavior ?? c.type), ['prompt', 'steer', 'abort'])
   assert.equal(await page.getByText('SLOW_DONE').count(), 0, 'the run was not stopped')
 
   // Images: attach a PNG through the file picker, then remove it.
@@ -361,6 +369,8 @@ test('a routed draft shows thinking and zero, one or two Fastmode bolts', async 
     }))
     const page = await context.newPage()
     await pairPage(page, site.base)
+    // The initial preview without a project is replaced when projects.list resolves.
+    await page.getByTestId('header-cwd').and(page.getByTitle(proj, { exact: true })).waitFor({ timeout: 15000 })
     const bolts = footer(page).getByTestId('model-fast').locator('svg')
     await bolts.first().waitFor()
     assert.equal(await bolts.count(), 1)
@@ -533,12 +543,14 @@ test('a read-only session: controls are off, the reason is shown', async () => {
         overflow: Math.max(h.scrollWidth - h.clientWidth, document.documentElement.scrollWidth - innerWidth),
         gap: b.left - r('[data-testid="header-ctx"] > span').right,
         right: b.right, top: b.top, ctxTop: r('[data-testid="header-ctx"]').top, title: r('[data-testid="tab-title"]').width,
-        truncated: name.scrollWidth > name.clientWidth,
+        project: r('[data-testid="header-project"]').width,
+        truncated: name.clientWidth > 0 && name.scrollWidth > name.clientWidth,
         cursor: getComputedStyle(h.querySelector('[data-testid="header-branch"]')).cursor,
       }
     })
     assert.ok(layout.overflow <= 0 && layout.right <= width, JSON.stringify(layout))
-    assert.ok(Math.abs(layout.top - layout.ctxTop) <= 1 && layout.title > 0, 'one row with a visible title: ' + JSON.stringify(layout))
+    assert.ok(Math.abs(layout.top - layout.ctxTop) <= 1 && layout.title >= 12 && layout.project >= 12,
+      'one row with room for title and project: ' + JSON.stringify(layout))
     assert.ok(Math.abs(layout.gap - 16) <= 1, 'phone gap ' + layout.gap)
     assert.ok(layout.truncated && layout.cursor === 'pointer')
     assert.match(await branch.getByTestId('header-git-changes').innerText(), /\+12\s*−4/)

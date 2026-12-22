@@ -84,7 +84,6 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	cwd := flags.String("cwd", "", "default project directory")
 	idle := flags.Duration("idle-timeout", daemon.DefaultIdleTimeout, "override idleTimeout in mogud.json (0 disables all automatic writer release)")
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
-	reset := flags.Bool("reset-index", false, "back up and reset an incompatible session index offline (requires confirmation)")
 	showVersion := flags.Bool("version", false, "show project version")
 	flags.Bool("pair", false, "open a pairing window on the running mogud and wait (see mogud --pair --help)")
 	noUsage := flags.Bool("no-plan-usage", false, "disable plan usage queries on all backends (account metadata is independent)")
@@ -100,13 +99,6 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	}
 	explicit := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
-	if *reset {
-		delete(explicit, "reset-index")
-		delete(explicit, "state-dir")
-		if flags.NArg() != 0 || len(explicit) != 0 {
-			return errors.New("--reset-index accepts only --state-dir")
-		}
-	}
 	if *showVersion {
 		fmt.Fprintln(out, "mogud", version.Build())
 		return nil
@@ -135,11 +127,6 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	}
 	if _, err := prepareStateDir(dir); err != nil {
 		return err
-	}
-	if *reset {
-		// Restore the default signal action while waiting for confirmation.
-		cancel()
-		return runResetIndex(dir, os.Stdin, out)
 	}
 	conf, err := daemon.LoadConfig(dir)
 	if err != nil {
