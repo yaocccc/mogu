@@ -118,12 +118,24 @@ async function refresh<T>(
   }
 }
 
+let projectsVersion = 0
+
 /** applyProjects takes the list returned by any projects.* mutation. */
 export function applyProjects(v: ProjectsResult): void {
+  projectsVersion++
   daemon.projects = v.projects ?? []
 }
 
-export const refreshProjects = () => refresh(call(Methods.ProjectsList), applyProjects, () => { daemon.projectsLoaded = true })
+export async function refreshProjects(): Promise<void> {
+  const version = ++projectsVersion
+  await refresh(
+    call(Methods.ProjectsList),
+    v => {
+      if (version === projectsVersion) applyProjects(v)
+    },
+    () => { daemon.projectsLoaded = true },
+  )
+}
 
 // List and set replies can arrive behind a newer change for the same instance.
 export function applySpeed(v: SpeedState) {
@@ -147,6 +159,7 @@ export const installDaemonStore = once(() => {
   })
   onReset(() => {
     liveVersion++
+    projectsVersion++
     previousPluginNames.clear()
     daemon.info = null
     daemon.skew = 0

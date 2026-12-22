@@ -79,6 +79,7 @@ function stopTimers() {
 watch([activeTab, () => activeTab.value?.phase, () => activeTab.value?.session, () => connection.generation, () => connection.state], () => {
   epoch++
   stopTimers()
+  historyRead.value = null
   nearby = []; retry = undefined
   pageProbes = 0
   attempts = new Map(); failures.clear()
@@ -120,9 +121,9 @@ async function run(tab: Tab, c: Candidate, probe = false): Promise<boolean> {
     } else if (current()) failures.add(c.key)
     return false
   } finally {
-    historyRead.value = null
-    if ((attempts.get(c.key) ?? 0) >= maxAttempts && keyFor(tab, c.index) === c.key) failures.add(c.key)
-    schedule()
+    if (historyRead.value === op) historyRead.value = null
+    if (attempts === budget && (attempts.get(c.key) ?? 0) >= maxAttempts && keyFor(tab, c.index) === c.key) failures.add(c.key)
+    if (tab === activeTab.value) schedule()
   }
 }
 
