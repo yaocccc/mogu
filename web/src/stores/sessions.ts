@@ -3,6 +3,7 @@ import { ActiveCache, activity } from './activeCache'
 import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
 import { lookup } from './lookup'
+import { refreshWorktrees } from './worktrees'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
@@ -19,7 +20,7 @@ import { tryWriteJSON } from '@/lib/storage'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
 import { daemon, initialLive, liveByLogicalId, liveSession, pluginCommands, wasPluginCommand } from './daemon'
 import { loadPref, prefKey } from './prefs'
-import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
+import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, selectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
 import { hasCreationImages, hasDraftImages, hasSessionImages } from './attachments'
 import { toast, ui } from './ui'
@@ -412,6 +413,22 @@ export function setDraftWorktree(tab: Tab, cwd: string): boolean {
   const project = draftProject(tab)
   if (!project || !cwd.trim() || projectDraft(project) !== tab || tab.phase !== 'draft' ||
       tab.file || tab.pending || tab.sending || tab.receipt) return false
+  if (cwd === tab.cwd) return true
+  // Another page may have saved a draft at the destination since this
+  // picker was loaded. A stale listed choice must still fail if consumed.
+  const listed = draftCheckouts(project).includes(cwd)
+  if (!listed) indexCheckouts(decodeViews(loadPref<unknown>('views', null, 'daemon')))
+  if (listed || draftCheckouts(project).includes(cwd)) {
+    // Never attach this draft's images to the recovered message.
+    if (hasDraftImages(project)) {
+      toast('warning', t('Remove attachments before switching drafts', '请先移除附件再切换草稿'))
+      return false
+    }
+    const saved = persist(undefined, { project, cwd })
+    if (!saved) return false
+    tab.draft = saved.draft
+    tab.staged = { ...saved.staged }
+  }
   // The synchronous image watcher must never see the checkout as the owner.
   if (cwd !== project) tab.projectCwd = project
   tab.cwd = cwd
@@ -441,7 +458,15 @@ function ensureProjectDraft(cwd: string): Tab {
     separateDraft(current)
     persist()
   }
-  const saved = takeSaved(stash.fresh, cwd)
+  let saved = takeSaved(stash.fresh, cwd)
+  // After a first send, load the remaining checkout only on demand: its
+  // original page may already have sent or cleared it.
+  if (!saved && draftCheckouts(cwd).length && previousViews) {
+    const latest = decodeViews(loadPref<unknown>('views', null, 'daemon'))
+    saved = latest?.fresh[cwd]
+    if (saved) previousViews.fresh[cwd] = saved
+    indexCheckouts(latest)
+  }
   return addTab(draftLocation(cwd, saved), saved)
 }
 
@@ -1475,7 +1500,7 @@ async function createSessionForTab(
   if (project) {
     // A removed checkout may now be an ordinary directory. Verify the exact
     // sibling just before creation, independently of the browsing cache.
-    const trees = (await call(Methods.WorktreesList, { cwd: project }).catch(() => null))?.worktrees
+    const trees = (await refreshWorktrees(project, call))?.worktrees
     checkDraft()
     if (!Array.isArray(trees)) {
       throw localError(Codes.Unavailable, t('Could not verify the selected worktree', '无法核实选中的工作树'))
@@ -1490,7 +1515,9 @@ async function createSessionForTab(
   tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId: route.routeId }
   persist()
   setAttempting(true)
-  const { session: info } = await call(Methods.SessionNew, { cwd, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined })
+  const { session: info } = await call(Methods.SessionNew, {
+    cwd, projectCwd: project, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined,
+  })
   check()
   if (!info.logicalId || !info.session) throw new Error('missing creation identity')
   claimCreation(tab, info)
@@ -1665,14 +1692,38 @@ export async function abort(id: string): Promise<void> {
 // ---- persistence ----
 
 /** Saved drafts of sessions not loaded (by logical ID) and of New sessions (by directory). */
-const stash = shallowReactive({ drafts: {} as Record<string, SavedDraft>, fresh: {} as Record<string, SavedDraft> })
+const stash = shallowReactive({
+  drafts: {} as Record<string, SavedDraft>, fresh: {} as Record<string, SavedDraft>,
+  checkouts: new Map<string, string[]>(),
+})
+
+export function draftCheckouts(project: string): string[] {
+  return stash.checkouts.get(project) ?? []
+}
+
+// Keep only paths for the picker. A selection must read the latest text from
+// storage; another page may already have sent or cleared a listed draft.
+function indexCheckouts(saved: SavedViews | null) {
+  const paths = new Map<string, string[]>()
+  for (const { project, data } of saved?.alternates ?? []) {
+    if (!paths.has(project)) paths.set(project, [])
+    paths.get(project)!.push(data.worktree ?? project)
+  }
+  for (const [project, data] of Object.entries(saved?.fresh ?? {})) {
+    const local = previousViews?.fresh[project]
+    if (data.draft.trim() && !data.receipt && (!local || local.worktree !== data.worktree)) {
+      paths.set(project, [...paths.get(project) ?? [], data.worktree ?? project])
+    }
+  }
+  stash.checkouts = paths
+}
 
 // Reading the indicator on Home must not open a tab or consume a saved draft.
 export const hasWorkspaceDraft = computed(() => {
   if (pinned.value) return pinned.value.hasDraft
   const cwd = workspace.cwd
   const tab = projectDraft(cwd)
-  return !!(tab ? tab.draft : stash.fresh[cwd]?.draft) || hasDraftImages(cwd)
+  return !!(tab ? tab.draft : stash.fresh[cwd]?.draft) || hasDraftImages(cwd) || draftCheckouts(cwd).length > 0
 })
 
 // Another page may have claimed this slot while session.new was pending.
@@ -1698,10 +1749,10 @@ const unsavedViews = new Map<string, { base: SavedViews | null; local: SavedView
 
 function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
   const worktree = tab.projectCwd && !tab.creationId && !tab.logicalId ? tab.cwd : undefined
-  return projectSavedDraft(tab, tab.logicalId ? routeOwner : undefined, previous, worktree)
+  return projectSavedDraft(tab, routeOwner, previous, worktree)
 }
 
-function persist(removed?: Set<string>): void {
+function persist(removed?: Set<string>, pick?: { project: string; cwd: string }): SavedDraft | undefined {
   if (restoring || !connection.url || !daemon.info) return
   const creations: NonNullable<SavedViews['creations']> = []
   const drafts = { ...stash.drafts }
@@ -1739,9 +1790,16 @@ function persist(removed?: Set<string>): void {
     for (const key of pending.removed) (removed ??= new Set()).add(key)
   }
   const merged = mergeSavedViews(base, views, loadPref<unknown>('views', null, 'daemon'), removed)
+  const selected = pick && selectSavedDraft(merged, pick.project, pick.cwd)
   previousViews = views
-  if (tryWriteJSON(prefKey('views', 'daemon'), merged)) unsavedViews.delete(connection.url)
-  else remember(unsavedViews, connection.url, { base, local: views, removed }, 8)
+  if (!tryWriteJSON(prefKey('views', 'daemon'), merged)) {
+    remember(unsavedViews, connection.url, { base, local: views, removed }, 8)
+    return
+  }
+  unsavedViews.delete(connection.url)
+  if (selected && pick) views.fresh[pick.project] = selected
+  indexCheckouts(merged)
+  return selected
 }
 
 /** Restore this page's tabs on a switch; reload only the viewed session and pending operations. */
@@ -1750,6 +1808,7 @@ function restore(info: DaemonInfo): void {
   try {
     const saved = decodeViews(unsavedViews.get(connection.url)?.local ?? loadPref<unknown>('views', null, 'daemon'))
     previousViews = saved
+    indexCheckouts(saved)
     stash.drafts = { ...saved?.drafts }
     stash.fresh = { ...saved?.fresh }
     for (const {cwd, projectCwd, id, released, data} of saved?.creations ?? []) {
@@ -1930,6 +1989,7 @@ export const installSessionStore = once(() => {
     readonlyViewports.clear()
     stash.drafts = {}
     stash.fresh = {}
+    stash.checkouts = new Map()
   })
 
   // The connection dropped: subscriptions ended with it; check again once ready.

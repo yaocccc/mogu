@@ -33,17 +33,20 @@ export function useWorktreeDiscovery() {
   onScopeDispose(() => { revision++ })
 }
 
-export async function refreshWorktrees(): Promise<void> {
-  const id = ++revision
-  const key = scope.value
-  const request = send.value
-  const socket = generation.value
-  const cwd = workspace.cwd
+// First send also needs a fresh list. Only publish it if this is still the
+// browsing workspace and nothing newer has changed its membership.
+export async function refreshWorktrees(cwd = workspace.cwd, request = send.value): Promise<WorktreesListResult | undefined> {
   if (!cwd || !request) return
+  const id = cwd === workspace.cwd && request === send.value ? ++revision : undefined
+  const key = scope.value
+  const socket = generation.value
   try {
     const result = await request(Methods.WorktreesList, { cwd })
-    if (id !== revision || key !== scope.value || request !== send.value || socket !== generation.value) return
-    snapshot.value = { scope: key, result }
+    if (!Array.isArray(result?.worktrees)) return
+    if (id === revision && key === scope.value && request === send.value && socket === generation.value) {
+      snapshot.value = { scope: key, result }
+    }
+    return result
   } catch {
     // Discovery is optional. Keep any known checkouts for this workspace.
   }

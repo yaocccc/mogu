@@ -27,6 +27,8 @@ export interface SavedViews {
   v: 2
   drafts: Record<string, SavedDraft>
   fresh: Record<string, SavedDraft>
+  /** Only simultaneous edits to different checkouts need extra slots. */
+  alternates?: { project: string; data: SavedDraft }[]
 }
 
 /** Drafts kept on disk beyond the ones in loaded views. */
@@ -53,7 +55,7 @@ function draftOf(raw: unknown, allOwners: boolean, keepEmpty = false): SavedDraf
   const receipt = include && r && typeof r.operationId === 'string' && typeof r.state === 'string' && !terminal(r) ? r : undefined
   const worktree = str(o.worktree) || undefined
   if (!keepEmpty && !draft.trim() && !staged && !receipt && !worktree) return
-  return { draft, staged, receipt, worktree, owner: str(o.owner) || undefined, at: typeof o.at === 'number' ? o.at : 0 }
+  return { draft, staged, receipt, worktree, owner: include ? str(o.owner) || undefined : undefined, at: typeof o.at === 'number' ? o.at : 0 }
 }
 
 function draftsOf(v: unknown, allOwners: boolean): Record<string, SavedDraft> {
@@ -86,6 +88,9 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
     creations: Array.isArray(o.creations) ? o.creations.flatMap(rawCreation => {
       const c = obj(rawCreation)
       if (!c || typeof c.cwd !== 'string' || typeof c.id !== 'string') return []
+      // Never query another page's creation or expose it as a sendable draft.
+      const owner = obj(c.data)?.owner
+      if (!allOwners && owner && owner !== routeOwner && !c.released) return []
       // An image-only draft can survive a daemon switch, never a page reload.
       const data = draftOf(c.data, allOwners, hasCreationImages(c.id))
       return data ? [{ cwd: c.cwd, projectCwd: str(c.projectCwd) || undefined, id: c.id, released: c.released === true && !data.receipt, data }] : []
@@ -94,6 +99,11 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
     draftViewed: o.draftViewed === true || undefined,
     drafts: draftsOf(o.drafts, allOwners),
     fresh: draftsOf(o.fresh, allOwners),
+    alternates: Array.isArray(o.alternates) ? o.alternates.flatMap(row => {
+      const entry = obj(row), project = str(entry?.project)
+      const data = draftOf(entry?.data, allOwners)
+      return project && data?.draft.trim() && !data.receipt ? [{ project, data }] : []
+    }).slice(0, MAX_SAVED_DRAFTS) : undefined,
   }
 }
 
@@ -112,29 +122,56 @@ export function hasDraft(data: SavedDraft) {
 
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
 
+type Alternates = NonNullable<SavedViews['alternates']>
+
+// The local page still edits its own checkout, even if another page has
+// claimed the primary. Only new text can create an alternate; later edits,
+// clears and sends must match the copy this page last saw.
+function mergeAlternate(rows: Alternates, project: string, before: SavedDraft | undefined, next: SavedDraft | undefined) {
+  const index = rows.findIndex(row => row.project === project && row.data.worktree === before?.worktree)
+  const matched = index >= 0 && rows[index].data.draft === before?.draft
+  if (next?.draft.trim() && !next.receipt) {
+    if (!matched && next.draft === before?.draft) return
+    if (rows.some((row, i) => i !== index && row.project === project && row.data.worktree === next.worktree)) return
+    if (!matched && index >= 0 && next.worktree === before?.worktree) return
+    // A text-only edit must not replace another page's private choices
+    // with this page's sanitized copy.
+    const data = matched && same(before?.staged, next.staged)
+      ? { ...next, staged: rows[index].data.staged, owner: rows[index].data.owner }
+      : next
+    rows.push({ project, data })
+  }
+  if (matched) rows.splice(index, 1)
+}
+
 // Apply only edits since this page's own last save. A page may still show an
 // old draft after another page has cleared it, or have never loaded it at all.
-function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts'], stored: SavedViews['drafts']) {
+function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts'], stored: SavedViews['drafts'], alternates?: Alternates) {
   for (const key of new Set([...Object.keys(previous), ...Object.keys(local)])) {
     const before = previous[key], next = local[key], current = stored[key]
     if (before === next) continue
-    if (!current && before?.worktree) {
-      // Another page consumed the slot. Only a real edit can reclaim it;
-      // a text-only edit must bring its checkout and staged choice with it.
-      if (next && (next.draft !== before.draft || next.worktree !== before.worktree || !same(next.staged, before.staged))) {
-        stored[key] = next
+    if (alternates) {
+      if (!current) {
+        // A consumed slot cannot be reclaimed by changing only the target.
+        if (next && (!before?.draft || before.draft !== next.draft)) stored[key] = next
+        continue
       }
-      continue
-    }
-    // Never apply a stale target to another page's text, or merge edits
-    // across different checkouts.
-    if (before?.worktree !== current?.worktree) continue
-    if (before?.worktree !== next?.worktree) {
-      if (before?.draft !== current?.draft ||
-          !same(before?.staged, current?.staged) || !same(before?.receipt, current?.receipt)) continue
-      if (next) stored[key] = next
-      else delete stored[key]
-      continue
+      const moved = before?.worktree !== next?.worktree
+      // Never move another page's newer text or receipt to a stale target.
+      if (before?.worktree !== current.worktree || (moved && before?.draft !== current.draft)) {
+        if (!next || next.worktree !== current.worktree) mergeAlternate(alternates, key, before, next)
+        continue
+      }
+      if (moved || !next) {
+        if (current.receipt || current.draft !== before?.draft) continue
+        if (next) stored[key] = next
+        else {
+          const index = alternates.findIndex(row => row.project === key)
+          if (index < 0) delete stored[key]
+          else stored[key] = alternates.splice(index, 1)[0].data
+        }
+        continue
+      }
     }
     const text = next?.draft ?? ''
     const edited = text !== (before?.draft ?? '')
@@ -163,7 +200,8 @@ export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, 
   // A confirmed permanent deletion also removes drafts this page never saw.
   if (removed) for (const key of removed) delete stored.drafts[key]
   const drafts = mergeDrafts(previous?.drafts ?? {}, local.drafts, stored.drafts)
-  const fresh = mergeDrafts(previous?.fresh ?? {}, local.fresh, stored.fresh)
+  const alternates = stored.alternates ?? []
+  const fresh = mergeDrafts(previous?.fresh ?? {}, local.fresh, stored.fresh, alternates)
   const creations = new Map(stored.creations?.map(c => [c.id, c]))
   const before = new Map(previous?.creations?.map(c => [c.id, c]))
   for (const row of local.creations ?? []) {
@@ -176,7 +214,23 @@ export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, 
   for (const tab of stored.logicalTabs ?? []) {
     if (drafts[identity(tab)]?.receipt && !tabs.has(tab.logicalId)) tabs.set(tab.logicalId, tab)
   }
-  return { ...local, drafts, fresh, creations: [...creations.values()], logicalTabs: [...tabs.values()] }
+  return { ...local, drafts, fresh, alternates: alternates.length ? alternates.slice(-MAX_SAVED_DRAFTS) : undefined,
+    creations: [...creations.values()], logicalTabs: [...tabs.values()] }
+}
+
+/** Swap on disk, then expose only choices owned by this page. */
+export function selectSavedDraft(views: SavedViews, project: string, cwd: string): SavedDraft | undefined {
+  const primary = views.fresh[project]
+  if (!primary || primary.receipt) return
+  if ((primary.worktree ?? project) !== cwd) {
+    const rows = views.alternates
+    const index = rows?.findIndex(a => a.project === project && (a.data.worktree ?? project) === cwd) ?? -1
+    if (!rows || index < 0) return
+    views.fresh[project] = rows[index].data
+    if (primary.draft.trim()) rows[index].data = primary
+    else rows.splice(index, 1)
+  }
+  return draftOf(views.fresh[project], false)
 }
 
 function textOf(tab: DraftSource): string {

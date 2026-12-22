@@ -1236,6 +1236,24 @@ describe('routed operation recovery', () => {
       expectNoReplay(page.sock())
     })
 
+    it('keeps the linked draft if session.new rejects a checkout replaced after discovery', async () => {
+      const { store, reply, pending, sock, fail } = await setup()
+      const draft = store.newDraft('/p')
+      store.setDraftWorktree(draft, '/tree')
+      draft.draft = 'keep'
+      const sent = store.send(draft.id, draft.draft)
+      await reply(Methods.ModelsPreview, preview)
+      await reply(Methods.WorktreesList, { worktrees: [{ cwd: '/p' }, { cwd: '/tree' }] })
+      expect(pending(Methods.SessionNew)?.params).toMatchObject({ cwd: '/tree', projectCwd: '/p' })
+      await fail(Methods.SessionNew, 'bad_request')
+      expect(await sent).toBe(false)
+      expect(store.newDraft('/p')).toBe(draft)
+      expect(draft).toMatchObject({ cwd: '/tree', projectCwd: '/p', draft: 'keep', sending: false })
+      expect(draft.creationId).toBeUndefined()
+      expect(draft.receipt).toBeUndefined()
+      expect(sock().methods().filter(m => m === Methods.SessionNew || m === Methods.SessionSubmit)).toEqual([Methods.SessionNew])
+    })
+
     it('sends a worktree draft with its images, then starts clean at the project', async () => {
       const { store, pending, reply, sock } = await setup()
       const state = await import('@/features/composer/state')
@@ -3284,6 +3302,175 @@ describe('saved views and drafts', () => {
     first.connection.disconnect()
     const page = await setup({}, true)
     expect(page.store.newDraft('/p')).toMatchObject({ cwd: '/tree', projectCwd: '/p', draft: 'new input', staged: { routeId: 'r' } })
+  })
+
+  async function splitDrafts(withChoices = false) {
+    const a = await setup()
+    const owner = sessionStorage.getItem(storageKey('routeOwner'))!
+    const first = a.store.newDraft('/p')
+    a.store.setDraftWorktree(first, '/w1')
+    await vi.advanceTimersByTimeAsync(300)
+    sessionStorage.clear()
+    const b = await setup({}, true)
+    const second = b.store.newDraft('/p')
+    a.store.setDraftWorktree(first, '/w2')
+    first.draft = 'from A'
+    first.staged.routeId = withChoices ? 'a' : 'r'
+    await vi.advanceTimersByTimeAsync(300)
+    expect(second.cwd).toBe('/w1')
+    second.draft = 'from B'
+    if (withChoices) second.staged.routeId = 'b'
+    await vi.advanceTimersByTimeAsync(300)
+    second.draft += ' twice'
+    await vi.advanceTimersByTimeAsync(300)
+    return { a, b, first, second, owner }
+  }
+
+  it('checks storage before moving an idle page onto a newly occupied checkout', async () => {
+    const { a, first } = await splitDrafts()
+    expect(a.store.setDraftWorktree(first, '/w1')).toBe(true)
+    expect(first).toMatchObject({ cwd: '/w1', draft: 'from B twice' })
+    expect(a.store.draftCheckouts('/p')).toEqual(['/w2'])
+    expect(a.store.setDraftWorktree(first, '/w2')).toBe(true)
+    expect(first).toMatchObject({ cwd: '/w2', draft: 'from A', staged: { routeId: 'r' } })
+  })
+
+  it('preserves the owner’s staged model on a text-only edit to an alternate', async () => {
+    const { a, first } = await splitDrafts()
+    const other = await setup({}, true)
+    const copy = other.store.newDraft('/p')
+    expect(copy.staged.routeId).toBeUndefined()
+    a.store.showHome()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(a.store.setDraftWorktree(first, '/w1')).toBe(true)
+    copy.draft = 'edited elsewhere'
+    await vi.advanceTimersByTimeAsync(300)
+    expect(a.store.setDraftWorktree(first, '/w2')).toBe(true)
+    expect(first).toMatchObject({ cwd: '/w2', draft: 'edited elsewhere', staged: { routeId: 'r' } })
+    expect(copy.staged.routeId).toBeUndefined()
+  })
+
+  it.each(['clear', 'send'])('does not reopen a promoted checkout draft after another page consumes it: %s', async mode => {
+    const { a, b, first, second } = await splitDrafts()
+    async function sendDraft(page: typeof a, draft: typeof first) {
+      const { cwd, draft: text } = draft
+      const sent = page.store.send(draft.id, text)
+      await page.reply(Methods.ModelsPreview, preview)
+      await page.reply(Methods.WorktreesList, { worktrees: [{ cwd: '/p' }, { cwd }] })
+      await page.reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L' + cwd, cwd } })
+      await page.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...routedMeta, logicalId: 'L' + cwd, cwd }))
+      expect(page.pending(Methods.SessionSubmit)?.params).toMatchObject({ text })
+      await page.reply(Methods.SessionSubmit, { operationId: draft.receipt!.operationId, logicalId: 'L' + cwd, state: 'completed' })
+      expect(await sent).toBe(true)
+    }
+    await sendDraft(a, first)
+    if (mode === 'clear') second.draft = ''
+    else await sendDraft(b, second)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(a.store.newDraft('/p').draft).toBe('')
+  })
+
+  it('recovers both checkout drafts after repeated edits on a stale page', async () => {
+    const { owner } = await splitDrafts(true)
+    const ownerKey = storageKey('routeOwner')
+
+    // Reload A, then B. Only the author sees that checkout's model choice.
+    const otherOwner = sessionStorage.getItem(ownerKey)!
+    sessionStorage.setItem(ownerKey, owner)
+    const page = await setup({}, true)
+    const draft = page.store.newDraft('/p')
+    const primary = { cwd: '/w2', projectCwd: '/p', draft: 'from A', staged: { routeId: 'a' } }
+    expect(draft).toMatchObject(primary)
+    expect(page.store.setDraftWorktree(draft, '/w1')).toBe(true)
+    expect(draft).toMatchObject({ cwd: '/w1', projectCwd: '/p', draft: 'from B twice' })
+    expect(draft.staged.routeId).toBeUndefined()
+    expect(page.store.setDraftWorktree(draft, '/w2')).toBe(true)
+    expect(draft).toMatchObject(primary)
+    sessionStorage.setItem(ownerKey, otherOwner)
+    const reload = await setup({}, true)
+    const restored = reload.store.newDraft('/p')
+    expect(restored.staged.routeId).toBeUndefined()
+    expect(reload.store.setDraftWorktree(restored, '/w1')).toBe(true)
+    expect(restored).toMatchObject({ draft: 'from B twice', staged: { routeId: 'b' } })
+  })
+
+  it.each(['clear', 'timeout', 'send'])('consumes only the alternate on %s and never revives it from a stale picker', async mode => {
+    const a = await setup()
+    const b = await setup({}, true)
+    const primary = a.store.newDraft('/p')
+    const alternate = b.store.newDraft('/p')
+    a.store.setDraftWorktree(primary, '/w2')
+    primary.draft = 'primary'
+    await vi.advanceTimersByTimeAsync(300)
+    b.store.setDraftWorktree(alternate, '/w1')
+    alternate.draft = 'alternate'
+    await vi.advanceTimersByTimeAsync(300)
+    const stale = await setup({}, true)
+    const untouched = stale.store.newDraft('/p')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(stale.store.draftCheckouts('/p')).toEqual(['/w1'])
+
+    if (mode === 'clear') alternate.draft = ''
+    else {
+      const sent = b.store.send(alternate.id, alternate.draft)
+      await b.reply(Methods.ModelsPreview, preview)
+      await b.reply(Methods.WorktreesList, { worktrees: [{ cwd: '/p' }, { cwd: '/w1' }] })
+      expect(b.pending(Methods.SessionNew)?.params).toMatchObject({ cwd: '/w1' })
+      if (mode === 'timeout') await b.fail(Methods.SessionNew, 'unknown')
+      else {
+        await b.reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L', cwd: '/w1' } })
+        await b.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...routedMeta, cwd: '/w1' }))
+        expect(b.pending(Methods.SessionSubmit)?.params).toMatchObject({ text: 'alternate' })
+        await b.reply(Methods.SessionSubmit, { operationId: alternate.receipt!.operationId, logicalId: 'L', state: 'completed' })
+      }
+      expect(await sent).toBe(mode === 'send')
+    }
+    await vi.advanceTimersByTimeAsync(300)
+    expect(stale.store.setDraftWorktree(untouched, '/w1')).toBe(false)
+    expect(untouched).toMatchObject({ cwd: '/w2', draft: 'primary' })
+    stale.connection.disconnect()
+    const page = await setup({}, true)
+    expect(page.store.newDraft('/p')).toMatchObject({ cwd: '/w2', draft: 'primary' })
+    expect(page.store.draftCheckouts('/p')).toEqual([])
+    if (mode === 'timeout') {
+      expect(page.pending(Methods.OperationsGet)?.params).toEqual({ operationId: alternate.creationId })
+      expect(page.store.sessions.tabs.find(t => t.creationId === alternate.creationId)).toMatchObject({ cwd: '/w1', draft: 'alternate' })
+    } else expect(page.store.sessions.tabs.some(t => t.draft === 'alternate')).toBe(false)
+    expect(page.sock().methods()).not.toContain(Methods.SessionNew)
+    expect(page.sock().methods()).not.toContain(Methods.SessionSubmit)
+  })
+
+  it('moves a recovered draft into creation only once, leaving the main draft available', async () => {
+    const a = await setup()
+    sessionStorage.clear()
+    const b = await setup({}, true)
+    const first = a.store.newDraft('/p')
+    first.draft = 'keep me'
+    await vi.advanceTimersByTimeAsync(300)
+    const second = b.store.newDraft('/p')
+    b.store.setDraftWorktree(second, '/tree')
+    second.draft = 'recover me'
+    second.staged = { routeId: 'private' }
+    await vi.advanceTimersByTimeAsync(300)
+    sessionStorage.clear()
+    const page = await setup({}, true)
+    const draft = page.store.newDraft('/p')
+    expect(page.store.setDraftWorktree(draft, '/tree')).toBe(true)
+    expect(draft.draft).toBe('recover me')
+    expect(draft.staged.routeId).toBeUndefined()
+    const sent = page.store.send(draft.id, draft.draft)
+    await page.reply(Methods.ModelsPreview, preview)
+    await page.reply(Methods.WorktreesList, { worktrees: [{ cwd: '/p' }, { cwd: '/tree' }] })
+    await page.fail(Methods.SessionNew, 'unknown')
+    expect(await sent).toBe(false)
+    expect(page.store.newDraft('/p')).toMatchObject({ cwd: '/p', draft: 'keep me' })
+    sessionStorage.clear()
+    const other = await setup({}, true)
+    expect(other.store.newDraft('/p')).toMatchObject({ cwd: '/p', draft: 'keep me' })
+    expect(other.store.draftCheckouts('/p')).toEqual([])
+    expect(other.pending(Methods.OperationsGet)).toBeUndefined()
+    expect(other.sock().methods()).not.toContain(Methods.SessionNew)
+    expect(other.sock().methods()).not.toContain(Methods.SessionSubmit)
   })
 
   it('does not apply a stale worktree switch to another page’s newer text', async () => {

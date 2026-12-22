@@ -21,6 +21,34 @@ async function boot() {
   return env
 }
 
+it.each([false, true])('applies first-send discovery to history unless superseded (newer checkout: %s)', async newer => {
+  const env = await boot()
+  const { worktrees, rememberWorktree } = await import('@/stores/worktrees')
+  await env.reply(Methods.WorktreesList, discovery)
+  const w = mount((await import('./Sidebar.vue')).default)
+  await vi.advanceTimersByTimeAsync(200)
+  await env.reply(Methods.SessionsList, {
+    sessions: [{ ...linked, logicalId: 'w', name: 'Removed checkout', modified: 1 }], next: 'more',
+  })
+  expect(w.text()).toContain('Removed checkout')
+  const draft = env.sessions.newDraft('/p')
+  env.sessions.setDraftWorktree(draft, linked.cwd)
+  draft.draft = 'keep'
+  const result = env.sessions.send(draft.id, draft.draft)
+  await env.reply(Methods.ModelsPreview, { routes: [{ routeId: 'r', available: true }], defaultRoute: 'r' })
+  if (newer) rememberWorktree('/p', { cwd: '/trees/new' })
+  await env.reply(Methods.WorktreesList, { worktrees: [project] })
+  expect(await result).toBe(false)
+  expect(env.pending(Methods.SessionNew)).toBeUndefined()
+  expect(draft.draft).toBe('keep')
+  await vi.advanceTimersByTimeAsync(200)
+  const expected = newer ? [linked.cwd, '/trees/new'] : []
+  expect(worktrees.value.worktrees.map(t => t.cwd)).toEqual(['/p', ...expected])
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(newer ? { ...plain, additionalCwds: expected } : plain)
+  await env.reply(Methods.SessionsList, { sessions: [] })
+  expect(w.text()).not.toContain('Removed checkout')
+})
+
 it('discovers worktrees with the sidebar hidden and lists their history together when shown', async () => {
   const env = await boot()
   expect(env.pending(Methods.WorktreesList)?.params).toEqual({ cwd: '/p' })

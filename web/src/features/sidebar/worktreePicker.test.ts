@@ -40,6 +40,48 @@ it('does not offer a worktree for a non-Git project', async () => {
   expect(find('draft-worktree').exists()).toBe(false)
 })
 
+it('recovers a missing checkout draft in the composer and switches back to the main draft', async () => {
+  const other = { name: 'Other', cwd: '/other' }
+  const projects = [project, other]
+  const a = await bootTestPage({}, { projects })
+  const b = await bootTestPage({}, { projects, keepStorage: true })
+  const alternate = b.sessions.newDraft()
+  b.sessions.setDraftWorktree(alternate, linked.cwd)
+  a.sessions.newDraft().draft = 'main text'
+  a.connection.disconnect()
+  alternate.draft = 'missing text'
+  b.connection.disconnect()
+
+  const env = await bootTestPage({}, { projects, keepStorage: true })
+  const { installFeatures } = await import('@/features')
+  installFeatures()
+  mount((await import('@/shell/AppShell.vue')).default, { attachTo: document.body })
+  await find('new-session').trigger('click')
+  await env.reply(Methods.WorktreesList, { worktrees: [] })
+  const text = () => (find('composer-input').element as HTMLTextAreaElement).value
+  expect(text()).toBe('main text')
+  expect(find('draft-worktree').text()).toMatch(/saved draft|已存草稿/i)
+  await find('draft-worktree').trigger('click')
+  expect(choices()[1].text()).toContain(linked.cwd)
+  expect(choices()[1].text()).toMatch(/missing|未找到/i)
+  await choices()[1].trigger('click')
+  expect(text()).toBe('missing text')
+  expect(env.sessions.activeTab.value).toMatchObject({ projectCwd: '/p', cwd: linked.cwd })
+  env.workspace.selectProject(other)
+  await flush()
+  expect(text()).toBe('')
+  env.workspace.selectProject(project)
+  await flush()
+  expect(text()).toBe('missing text')
+  await find('draft-worktree').trigger('click')
+  expect(choices()[0].text()).toMatch(/saved draft|已存草稿/i)
+  await choices()[0].trigger('click')
+  expect(text()).toBe('main text')
+  expect(env.sessions.activeTab.value?.cwd).toBe('/p')
+  expect(env.sock().methods()).not.toContain(Methods.SessionNew)
+  expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+})
+
 it('refreshes on open, switches only the draft directory and lets a missing checkout be deselected', async () => {
   const env = await boot()
   await find('draft-worktree').trigger('click')

@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { baseName, displayPath, oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { connection } from '@/stores/connection'
-import { activeTab, draftProject, isDraft, setDraftWorktree, type Tab } from '@/stores/sessions'
+import { activeTab, draftCheckouts, draftProject, isDraft, setDraftWorktree, type Tab } from '@/stores/sessions'
 import { openLayer } from '@/stores/ui'
 import { browsing, pinned, workspace } from '@/stores/workspace'
 import { refreshWorktrees, worktrees } from '@/stores/worktrees'
@@ -26,7 +26,12 @@ const linked = computed(() => props.tab.cwd !== project.value)
 const missing = computed(() => linked.value && !trees.value.some(tree => tree.cwd === props.tab.cwd))
 const label = (cwd: string) => cwd === project.value ? t('Main workspace', '主工作区') : oneLine(baseName(cwd))
 // The daemon may canonicalize the root; the draft still belongs to the original project path.
-const choices = computed(() => [{ ...trees.value[0], cwd: project.value }, ...trees.value.slice(1)])
+const drafts = computed(() => draftCheckouts(project.value).filter(cwd => cwd !== props.tab.cwd))
+const choices = computed(() => {
+  const listed = [{ ...trees.value[0], cwd: project.value }, ...trees.value.slice(1)]
+  const missing = drafts.value.filter(cwd => !listed.some(tree => tree.cwd === cwd))
+  return [...listed, ...missing.map(cwd => ({ cwd, branch: undefined }))]
+})
 
 watch([editable, () => connection.generation, project], () => { open.value = false })
 
@@ -84,7 +89,7 @@ function create() {
 </script>
 
 <template>
-  <Popover v-if="editable && (trees.length || linked)" v-model:open="open" :escape="false"
+  <Popover v-if="editable && (trees.length || linked || drafts.length)" v-model:open="open" :escape="false"
     class="mt-2 w-[25rem] max-w-full" width="25rem" panel-class="p-1.5">
     <template #trigger>
       <button ref="trigger" data-testid="draft-worktree" aria-haspopup="menu" :aria-expanded="open"
@@ -95,6 +100,7 @@ function create() {
         <span class="shrink-0" :class="!linked && 'text-muted'">{{ t('Worktree:', '工作树：') }}</span>
         <bdi class="truncate font-medium">{{ label(tab.cwd) }}</bdi>
         <span v-if="missing" class="shrink-0">({{ t('Missing', '未找到') }})</span>
+        <span v-if="drafts.length" class="shrink-0 text-xs">{{ t('Saved drafts', '已存草稿') }} · {{ drafts.length }}</span>
         <Icon name="chevron-down" :size="14" class="shrink-0" />
       </button>
     </template>
@@ -108,7 +114,9 @@ function create() {
         <span class="min-w-0 flex-1">
           <span class="flex items-center gap-2">
             <bdi class="truncate text-sm font-medium">{{ label(tree.cwd) }}</bdi>
-            <code v-if="trees.length" :title="oneLine(tree.branch)" class="flex min-w-0 items-center gap-1 text-xs text-muted">
+            <span v-if="drafts.includes(tree.cwd)" class="shrink-0 text-xs text-accent">{{ t('Saved draft', '已存草稿') }}</span>
+            <span v-if="tree.cwd !== project && !trees.some(t => t.cwd === tree.cwd)" class="text-xs text-warning">{{ t('Missing', '未找到') }}</span>
+            <code v-else-if="trees.length" :title="oneLine(tree.branch)" class="flex min-w-0 items-center gap-1 text-xs text-muted">
               <Icon name="branch" :size="13" class="shrink-0" />
               <bdi class="truncate">{{ oneLine(tree.branch) || t('Detached HEAD', '分离的 HEAD') }}</bdi>
             </code>

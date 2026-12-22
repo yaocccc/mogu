@@ -66,6 +66,8 @@ If the project path is a Git checkout root, you can start a session in another w
 
 By default, Mogu creates a branch with the worktree name from the project checkout’s `HEAD`. The new checkout goes in a directory of the same name under `<project-directory>-worktrees/` next to the project.
 
+If two Web pages edit drafts in different worktrees of the same project, reopen **Worktree** and choose the checkout marked **Saved draft** to recover its text. Remove attachments before switching between saved drafts.
+
 **Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu never automatically merges or deletes it. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
 
 On first send, Mogu checks that the chosen linked checkout still belongs to the repository. Existing sessions and operations stay where they are. Both clients’ **Recents** and the TUI’s `/resume` list for the current project include sessions in currently linked checkouts and label each with its worktree.
