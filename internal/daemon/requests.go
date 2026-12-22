@@ -36,11 +36,11 @@ func (h *handle) request(p *peer, f sessionCall) {
 				return
 			}
 			// A subscribe can race ahead of a pending tool view wakeup.
-			if len(h.subs) > 0 && h.display.registry != h.s.plugins.toolViews() {
+			if len(h.subs) > 0 && h.displayViews != h.s.plugins.toolViews() {
 				h.publish()
 			}
 			if len(h.subs) == 0 {
-				h.display = toolProjection{registry: h.s.plugins.toolViews()}
+				h.displayViews = h.s.plugins.toolViews()
 			}
 			snap := h.snapshot
 			snap.Meta = h.subscriptionMeta(p)

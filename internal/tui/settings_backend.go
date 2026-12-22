@@ -12,7 +12,6 @@ import (
 var backendToolName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$`)
 
 type backendToolsState struct {
-	list     *popup
 	selected backendToolRow
 	drafts   map[string]string
 }
@@ -34,17 +33,10 @@ func (s *backendToolsState) remember(p *popup) {
 }
 
 func (m *Model) settingsBackendTools(p *popup) tea.Cmd {
-	s := &backendToolsState{drafts: make(map[string]string)}
-	p.cancel = func(m *Model) tea.Cmd {
-		if s.list == nil {
-			return nil
-		}
-		p.options, p.selected, p.top = s.list.options, s.list.selected, s.list.top
-		s.list = nil
-		m.push(p)
-		return nil
-	}
-	return m.openDaemonSettings(p, &daemonSettingsPage{read: proto.MethodBackendTools, backend: s})
+	return m.openDaemonSettings(p, &daemonSettingsPage{
+		read:    proto.MethodBackendTools,
+		backend: &backendToolsState{drafts: make(map[string]string)},
+	})
 }
 
 func (m *Model) chooseBackendTool(p *popup, d *daemonSettingsPage, row backendToolRow) tea.Cmd {
@@ -77,11 +69,12 @@ func (m *Model) chooseBackendTool(p *popup, d *daemonSettingsPage, row backendTo
 	return nil
 }
 
-func (m *Model) showBackendTools(p *popup, s *backendToolsState, v proto.BackendTools) {
+func (m *Model) showBackendTools(p *popup, d *daemonSettingsPage, v proto.BackendTools) {
+	s := d.backend
 	s.remember(p)
 	list := p
-	if s.list != nil {
-		list = s.list
+	if d.list != nil {
+		list = d.list
 	}
 	list.options, list.selected = nil, 0
 	found := s.selected.id == ""
@@ -106,21 +99,21 @@ func (m *Model) showBackendTools(p *popup, s *backendToolsState, v proto.Backend
 		list.selected = len(list.options)
 		list.options = append(list.options, option{disabled: true, label: s.selected.identity + m.tr(" · Selection removed", " · 所选项已移除")})
 	}
-	if s.list != nil {
+	if d.list != nil {
 		entry := list.options[list.selected]
 		if inst, ok := entry.data.(proto.BackendToolSettings); ok {
-			m.backendToolDetail(p, s, inst, entry.label)
+			m.backendToolDetail(p, d, inst, entry.label)
 		} else {
-			p.options, p.selected, p.top = list.options, list.selected, list.top
-			s.list = nil
+			p.title, p.options, p.selected, p.top = list.title, list.options, list.selected, list.top
+			d.list = nil
 		}
 	}
 }
 
-func (m *Model) backendToolDetail(p *popup, s *backendToolsState, inst proto.BackendToolSettings, identity string) {
-	restore := s.list != nil
+func (m *Model) backendToolDetail(p *popup, d *daemonSettingsPage, inst proto.BackendToolSettings, identity string) {
+	restore := d.list != nil
 	if !restore {
-		s.list = &popup{options: p.options, selected: p.selected, top: p.top}
+		d.list = &popup{title: p.title, options: p.options, selected: p.selected, top: p.top}
 		p.top = 0
 	}
 	p.options, p.selected = nil, 0
@@ -128,7 +121,7 @@ func (m *Model) backendToolDetail(p *popup, s *backendToolsState, inst proto.Bac
 	found := !restore
 	add := func(name, label, detail, hint string, disabled bool) {
 		row := backendToolRow{id, name, identity, disabled}
-		if restore && name == s.selected.tool {
+		if restore && name == d.backend.selected.tool {
 			found = true
 			p.selected = len(p.options)
 		}

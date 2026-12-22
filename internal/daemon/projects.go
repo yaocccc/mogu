@@ -177,22 +177,7 @@ func (s *Server) projectDir(value string) (string, error) {
 	if path == "" {
 		return "", problem(proto.CodeBadRequest, "project directory required")
 	}
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		path = filepath.Join(s.info.Home, strings.TrimPrefix(path, "~"))
-	}
-	if !filepath.IsAbs(path) {
-		return "", problem(proto.CodeBadRequest, "expected absolute directory path")
-	}
-	// Check exactly the path that will be stored, even across symlink/..
-	path = filepath.Clean(path)
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	if !info.IsDir() {
-		return "", problem(proto.CodeBadRequest, "not a directory: "+path)
-	}
-	return path, nil
+	return s.existingDirectory(path)
 }
 
 func (s *Server) listProjects() ([]proto.Project, error) {

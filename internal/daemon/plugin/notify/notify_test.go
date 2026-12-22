@@ -27,7 +27,7 @@ func TestCheckURL(t *testing.T) {
 		"https://api.example.com/hooks/1:a/post", "https://example.com:8443/x?q=1", "https://8.8.8.8/x", "https://[2606:4700::1111]/",
 		"https://hook.example./p", "https://1e100.net/", "https://0x7f.example.com/", "https://例え.jp/hook",
 	} {
-		require.Thatf(t, CheckURL(u) == nil, "rejected %q", u)
+		require.Thatf(t, checkURL(u, false) == nil, "rejected %q", u)
 	}
 	for _, u := range []string{
 		"", "/relative", "http://example.com/", "ftp://example.com/", "https:opaque", "https://", "HTTPS://example.com/#x",
@@ -41,7 +41,7 @@ func TestCheckURL(t *testing.T) {
 		"https://127.1/", "https://2130706433/", "https://0x7f000001/", "https://0X7F.0.0.1/", "https://017700000001/", "https://0x/",
 		"https://127.0.0.1../", "https://localhost../", "https://example.123/",
 	} {
-		require.Thatf(t, CheckURL(u) != nil, "accepted %q", u)
+		require.Thatf(t, checkURL(u, false) != nil, "accepted %q", u)
 	}
 	var d *Dispatcher
 	require.That(t, !d.Post("https://example.com/", []byte(`{}`)), "nil dispatcher accepted a request")

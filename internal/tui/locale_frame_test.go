@@ -118,21 +118,6 @@ func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
 	})
 }
 
-// A Child task page explains the missing transcript in the UI language.
-func TestChildTaskReasonFollowsLanguage(t *testing.T) {
-	m, d, _, script := childSession(t, 160, 40)
-	m.setLanguage(i18n.English)
-	script.then(unavailable(proto.WorkerTranscriptNotRecorded))
-	clickTaskRow(t, m, d)
-	if !m.inspectorOpen() || !strings.Contains(screen(m), "No session recording was saved") || !strings.Contains(screen(m), "Brief details · Port cards") {
-		t.Fatalf("en task page\n%s", screen(m))
-	}
-	m.setLanguage(i18n.Chinese)
-	if !strings.Contains(screen(m), "未保存会话记录") || !strings.Contains(screen(m), "简要详情 · Port cards") {
-		t.Fatalf("zh task page\n%s", screen(m))
-	}
-}
-
 // The RECENTS tooltip's delete button is measured in the current language.
 func TestRecentDeleteLabelFollowsLanguage(t *testing.T) {
 	m, d := wideFixture(t)

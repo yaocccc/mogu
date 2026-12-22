@@ -37,7 +37,7 @@ func (r *Registry) card(driver string, item view.Item, binding Scope, target str
 	if t == nil || item.Role != "" && item.Role != "tool" && item.Role != "toolResult" {
 		return nil, nil
 	}
-	e := r.startDisplay(t, driver, item)
+	e := r.startDisplay(t, item)
 	if e == nil {
 		return nil, nil
 	}
@@ -77,20 +77,16 @@ func (r *Registry) card(driver string, item view.Item, binding Scope, target str
 	return d, e
 }
 
-func (r *Registry) startDisplay(t *Template, driver string, item view.Item) *displayEval {
+func (r *Registry) startDisplay(t *Template, item view.Item) *displayEval {
 	e := &displayEval{evaluation: t.start(item.Arguments, item.Details), output: item.Text}
 	if e.evaluation == nil {
 		return nil
-	}
-	if tr := r.lookup("transcript", driver, item.ToolName); tr != nil {
-		e.hideRefs(tr.root)
 	}
 	e.remaining = cardLimit
 	return e
 }
 
 // Summary evaluates only the newest matching call, never a stale fallback.
-// A nil registry still supports sources; there are no transcript refs to hide.
 func (r *Registry) Summary(t *Template, driver string, items []view.Item) []view.DisplayBlock {
 	if _, ok := drivers[driver]; !ok || t == nil || t.kind != "summary" {
 		return nil
@@ -107,7 +103,7 @@ func (r *Registry) Summary(t *Template, driver string, items []view.Item) []view
 		if item.DeferredBytes != 0 || item.ToolSummary {
 			return nil
 		}
-		e := r.startDisplay(t, driver, *item)
+		e := r.startDisplay(t, *item)
 		if e == nil || e.arguments.missing() && e.details.missing() && item.Text == "" {
 			return nil
 		}
@@ -116,82 +112,6 @@ func (r *Registry) Summary(t *Template, driver string, items []view.Item) []view
 			return nil
 		}
 		return blocks
-	}
-	return nil
-}
-
-// ProjectMessages decorates only the retained replay, newest first. Share a
-// work budget across the batch and never evict native text for a layout.
-func (r *Registry) ProjectMessages(driver, name string, items []view.Item, budget int) []view.Item {
-	t := r.lookup("transcript", driver, name)
-	if t == nil {
-		return items
-	}
-	messages := t.root.get("messages")
-	if messages == nil {
-		return items
-	}
-	e := displayEval{evaluation: newEvaluation()}
-	var out []view.Item
-	for i := len(items) - 1; i >= 0 && budget > 0; i-- {
-		m := messages.get(items[i].Role)
-		text := items[i].Text
-		if m == nil || len(text) > maxInput {
-			continue
-		}
-		e.remaining = detailLimit
-		if !e.spend(len(text)) {
-			break
-		}
-		row := e.messageObject(m, text)
-		if row == nil {
-			continue
-		}
-		e.output = string(row.raw)
-		detail := e.blocks(m.get("blocks"), scope{row: row})
-		if len(detail) == 0 || !e.ok() {
-			continue
-		}
-		d := &view.ToolDisplay{Plugin: t.plugin, Detail: detail}
-		raw, err := json.Marshal(d)
-		size := len(raw) + len(`,"display":`)
-		if err != nil || len(raw) > detailLimit || size > budget {
-			continue
-		}
-		if out == nil {
-			out = slices.Clone(items)
-		}
-		out[i].Display = d
-		budget -= size
-	}
-	if out == nil {
-		return items
-	}
-	return out
-}
-
-func (e *evaluation) messageObject(m *node, text string) *node {
-	match := func(s string) *node {
-		s = strings.Trim(s, " \t\r\n")
-		if !strings.HasPrefix(s, "{") || !strings.HasSuffix(s, "}") {
-			return nil
-		}
-		row, err := parseBudget([]byte(s), maxInput, &e.steps)
-		if err != nil || row.obj == nil || !e.matches(m.get("when"), row) {
-			return nil
-		}
-		return row
-	}
-	if m.get("source").str() == "json" {
-		return match(text)
-	}
-	for line := range strings.SplitSeq(text, "\n") {
-		if !e.spend(0) {
-			break
-		}
-		if row := match(line); row != nil {
-			return row
-		}
 	}
 	return nil
 }

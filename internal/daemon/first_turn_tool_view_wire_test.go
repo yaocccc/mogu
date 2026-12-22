@@ -58,7 +58,7 @@ func TestToolViewLiveWorkerOnFirstSubmit(t *testing.T) {
 				action := it.Display.Blocks[0].Rows[0].Action
 				require.That(t, action != nil)
 				page, body := readNamedView(t, w, proto.ToolViewParams{Session: i.Session, BindingEpoch: &s.Meta.BindingEpoch, Item: it.ID, Target: action.ID})
-				require.That(t, page.Open.Title == "Port worker cards" && page.Transcript == nil, page)
+				require.That(t, page.Open.Title == "Port worker cards", page)
 				require.That(t, strings.Contains(body, "Port worker cards objective") && !strings.Contains(body, "Verify inspector"), body)
 				opened = true
 			}

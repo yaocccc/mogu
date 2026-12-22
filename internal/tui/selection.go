@@ -37,8 +37,6 @@ type textPoint struct{ line, cell int }
 type paneKey struct {
 	tab        int
 	item, task string
-	child      *childPage
-	parent     *toolInspector
 }
 
 type mouseSelection struct {
@@ -181,7 +179,7 @@ func (m *Model) freezing(area selArea, tab int) bool {
 
 func (m *Model) currentPane() paneKey {
 	p := &m.inspector
-	return paneKey{p.tabID, p.itemID, p.task, p.child, p.parent}
+	return paneKey{p.tabID, p.itemID, p.task}
 }
 
 // beginSelection starts a gesture on the transcript, the inspector body or
@@ -288,15 +286,8 @@ func (m *Model) drag(v tea.Mouse) {
 	if s.end != s.anchor {
 		s.moved = true
 	}
-	if s.moved {
-		switch s.area {
-		case selTranscript:
-			t.follow = false
-		case selPane:
-			if w := m.inspector.child; w != nil {
-				w.follow = false
-			}
-		}
+	if s.moved && s.area == selTranscript {
+		t.follow = false
 	}
 }
 

@@ -1,5 +1,5 @@
 import { computed, reactive, shallowReactive, shallowRef, watch } from 'vue'
-import { baseName, oneLine } from '@/lib/format'
+import { baseName, oneLine, trimDir } from '@/lib/format'
 import { once } from '@/lib/once'
 import type { Project, ProjectRef } from '@/protocol/types'
 import { daemon, initialLive } from './daemon'
@@ -38,7 +38,6 @@ export function workspaceNow() {
 
 /** The saved project of a directory, else the directory's own name. */
 export function projectName(cwd: string, projects = daemon.projects): string {
-  const trimDir = (path: string) => path.replace(/\/+$/, '')
   return oneLine(projects.find((p) => trimDir(p.cwd) === trimDir(cwd))?.name) || oneLine(baseName(cwd))
 }
 
@@ -46,8 +45,8 @@ export function chatCwd(): string {
   return pinned.value ? daemon.info?.defaultCwd ?? '' : workspace.cwd
 }
 
-function same(a: ProjectRef | null, b: Project | ProjectRef): boolean {
-  return !!a && a.name === b.name && a.cwd === b.cwd
+export function sameProject(a: ProjectRef | null | undefined, b: Project | ProjectRef | null | undefined): boolean {
+  return !!a && !!b && a.name === b.name && a.cwd === b.cwd
 }
 
 /** Only the name and directory identify a project on the wire and on disk. */
@@ -74,14 +73,14 @@ export function setCwd(cwd: string): void {
 export function reconcileWorkspace(): void {
   const list = daemon.projects
   const cur = workspace.project
-  if (cur && list.some((p) => same(cur, p))) {
+  if (cur && list.some((p) => sameProject(cur, p))) {
     workspace.cwd = cur.cwd
     return
   }
   const byDir = cur ? list.find((p) => p.cwd === cur.cwd) : undefined
   if (byDir) return selectProject(byDir)
   const saved = loadPref<ProjectRef | null>('project', null, 'daemon')
-  const remembered = saved ? list.find((p) => same(saved, p)) : undefined
+  const remembered = saved ? list.find((p) => sameProject(saved, p)) : undefined
   if (remembered || list.length) selectProject(remembered ?? list[0])
   else setCwd(daemon.info?.defaultCwd || workspace.cwd)
 }

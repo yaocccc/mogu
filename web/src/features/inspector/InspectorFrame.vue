@@ -6,9 +6,8 @@ import { Icon, IconButton } from '@/ui'
 
 /**
  * The details pane: a stack of pages (ui.inspector). Only the top page is
- * shown, but the pages below stay mounted, so a sub-session keeps its
- * place and keeps reading while a tool opened from it is on top. Back (or
- * Esc, handled by the shell) closes the top page; × closes the pane. Text
+ * shown, while the pages below stay mounted so returning preserves their
+ * state. Back (or Esc, handled by the shell) closes the top page; × closes the pane. Text
  * in the pane can be selected and copied. The pane never touches the
  * conversation's scroll position or draft.
  */

@@ -65,26 +65,11 @@ func activityIdentity(k ActivityKey, kind string) string {
 // A missing file is normal. Invalid receipts trigger a replay, while damaged
 // shards must stop the refresh.
 func readLedgerJSON(path string, value any) (bool, error) {
-	st, e := os.Lstat(path)
-	if errors.Is(e, os.ErrNotExist) {
+	err := statefile.ReadJSON(path, activityShardLimit, nil, value)
+	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	if e != nil {
-		return false, e
-	}
-	if !st.Mode().IsRegular() || st.Size() > activityShardLimit {
-		return false, fmt.Errorf("invalid activity shard")
-	}
-	f, e := os.Open(path)
-	if e != nil {
-		return false, e
-	}
-	defer f.Close()
-	raw, e := io.ReadAll(io.LimitReader(f, activityShardLimit+1))
-	if e != nil {
-		return false, e
-	}
-	if len(raw) > activityShardLimit || json.Unmarshal(raw, value) != nil {
+	if err != nil {
 		return false, fmt.Errorf("invalid activity shard")
 	}
 	return true, nil

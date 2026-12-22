@@ -38,7 +38,7 @@ func TestToolDisplaySubscriptionOverWire(t *testing.T) {
 	require.That(t, item.Display != nil && item.Display.Plugin == "demo" && item.Display.Detail == nil && item.Display.Blocks[0].Action != nil)
 	req := proto.ToolViewParams{Session: sid, BindingEpoch: &complete.Meta.BindingEpoch, Item: item.ID, Target: item.Display.Blocks[0].Action.ID}
 	report := callResult[proto.ToolViewResult](full, proto.MethodSessionToolView, req)
-	require.That(t, report.Open.Title == "Plan" && report.Open.Blocks[0].Text == item.Text && report.Transcript == nil)
+	require.That(t, report.Open.Title == "Plan" && report.Open.Blocks[0].Text == item.Text)
 	plain.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
 	require.That(t, len(item.Details) > 0 && string(item.Details) == string(raw.Items[index].Details) && item.Text == raw.Items[index].Text)
 	// A zero budget still establishes a window, including tool projections on history reads.

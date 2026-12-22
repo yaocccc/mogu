@@ -107,6 +107,22 @@ var usageProviders = []string{"openai-codex", "anthropic"}
 // UsageProviders lists the logins UsageFor can poll; it performs no IO.
 func (d *Driver) UsageProviders() []string { return slices.Clone(usageProviders) }
 
+func fetchOrCached[T any](ctx context.Context, fetch func() (T, error), cached func() (T, bool)) (T, error) {
+	v, err := fetch()
+	if err == nil {
+		return v, nil
+	}
+	if ctx.Err() != nil {
+		var zero T
+		return zero, ctx.Err()
+	}
+	if v, ok := cached(); ok {
+		return v, nil
+	}
+	var zero T
+	return zero, driver.ErrUnavailable
+}
+
 // UsageFor polls one provider. The client owns only this poll's resources; a
 // failure falls back to the current login's fresh disk cache for that
 // provider. Without one it reports ErrUnavailable and no rows, so the daemon
@@ -123,22 +139,20 @@ func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQu
 		if d.cfg.UsageTransport != nil {
 			c.SetTransport(d.cfg.UsageTransport)
 		}
-		var cx codex.Snapshot
 		// Reject non-official origins, including per-model overrides. An
 		// unreadable models.json is a failure, not an opt-out.
 		id, ok, err := c.StartupIdentity("", "")
 		if err != nil {
 			return nil, driver.ErrUnavailable
 		}
+		var cx codex.Snapshot
 		if ok {
-			cx, err = c.FetchContext(ctx, id)
+			cx, err = fetchOrCached(ctx,
+				func() (codex.Snapshot, error) { return c.FetchContext(ctx, id) },
+				func() (codex.Snapshot, bool) { return c.LoadCached(id) },
+			)
 			if err != nil {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
-				}
-				if cx, ok = c.LoadCached(id); !ok {
-					return nil, driver.ErrUnavailable
-				}
+				return nil, err
 			}
 		}
 		plans = codexQuotas(cx)
@@ -148,15 +162,12 @@ func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQu
 		if d.cfg.UsageTransport != nil {
 			c.SetTransport(d.cfg.UsageTransport)
 		}
-		cl, err := c.FetchContext(ctx)
+		cl, err := fetchOrCached(ctx,
+			func() (claude.Snapshot, error) { return c.FetchContext(ctx) },
+			c.LoadCached,
+		)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			var ok bool
-			if cl, ok = c.LoadCached(); !ok {
-				return nil, driver.ErrUnavailable
-			}
+			return nil, err
 		}
 		plans = claudeQuotas(cl)
 	default:
@@ -205,13 +216,11 @@ func claudeQuotas(cl claude.Snapshot) []driver.PlanQuota {
 	return plans
 }
 
-var tokenLike = regexp.MustCompile(`[a-z0-9]{32,}`)
-
 // modelSlug derives a short key from a public model name. Anything that
 // looks like an opaque token collapses to a generic key.
 func modelSlug(name string) string {
 	slug := driver.UsageItemSlug(name, 48)
-	if slug == "" || tokenLike.MatchString(slug) {
+	if slug == "" || driver.LooksLikeToken(slug) {
 		return "model"
 	}
 	return slug

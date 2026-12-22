@@ -116,26 +116,17 @@ func (s Source) Walk(ctx context.Context, visit func(string, *os.File, os.FileIn
 			}
 		}
 		before, err := d.Info()
-		if err != nil || !before.Mode().IsRegular() {
-			return err
-		}
-		// A FIFO substituted after Info must not stall the shared scan.
-		f, err := sessions.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		opened, err := f.Stat()
-		if err != nil || !os.SameFile(before, opened) || !opened.Mode().IsRegular() {
-			return fmt.Errorf("rollout changed while opening")
-		}
-		if err := visit(name, f, opened); err != nil {
-			return err
-		}
-		if st, err := sessions.Lstat(name); err != nil || !os.SameFile(opened, st) {
-			return fmt.Errorf("rollout changed during activity scan")
-		}
-		return nil
+		// A FIFO substituted after Info must not stall the shared scan.
+		return scan.VisitRegular(
+			func() (*os.File, error) { return sessions.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0) },
+			before,
+			func() (os.FileInfo, error) { return sessions.Lstat(name) },
+			"rollout",
+			func(f *os.File, opened os.FileInfo) error { return visit(name, f, opened) },
+		)
 	})
 	if err != nil {
 		return err

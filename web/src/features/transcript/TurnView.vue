@@ -16,6 +16,7 @@ watchSyncEffect(() => {
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { touchOnly } from '@/lib/media'
 import type { TurnBlock } from './blocks'
 import { closeLayer, openLayer, ui } from '@/stores/ui'
 import FilePreview from './FilePreview.vue'
@@ -72,9 +73,8 @@ const last = computed(() => {
 // The actions show on hover or keyboard focus. Touch screens have no hover:
 // there a tap on the reply (not on a link or button) shows them.
 const revealed = ref(false)
-const touch = typeof window !== 'undefined' && !!window.matchMedia?.('(hover: none)').matches
 function tap(e: MouseEvent) {
-  if (!touch) return
+  if (!touchOnly.value) return
   if (!(e.target as HTMLElement | null)?.closest?.('a, button, pre, input, textarea')) revealed.value = !revealed.value
 }
 const lastIndex = computed(() => (last.value ? props.block.index + props.block.items.lastIndexOf(last.value) : -1))

@@ -25,7 +25,6 @@ package tui
 import (
 	"cmp"
 	"context"
-	"errors"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -89,35 +88,26 @@ type Options struct {
 type Dialer func(context.Context) (*client.Client, proto.DaemonInfo, error)
 
 type Model struct {
-	ctx      context.Context
-	dial     Dialer
-	conn     *client.Client
-	info     proto.DaemonInfo
-	opts     Options
-	terminal clientTerminal
+	daemonScope // foreground daemon state (parked as a whole on switch)
+	ctx         context.Context
+	dial        Dialer
+	conn        *client.Client
+	opts        Options
+	terminal    clientTerminal
 	// pluginNames also reserves removed names until the connection changes.
 	pluginNames            map[string]pluginAlias
 	pluginSeq              uint64             // latest one-shot view request, never replayed
 	pluginActions          map[pluginRow]bool // in-flight controls share the row lock
 	pluginHome, pluginSide pluginSurface
-	// language is this client's UI language (language.go); opts.Theme
-	// carries a copy to the renderers.
-	language i18n.Language
 
 	// Summaries are sidebar cards only, never part of transcript reattachment.
-	running    []proto.SessionInfo
-	openedLive bool
-	summaries  []*tab
-	activeSeq  int
+	summaries []*tab
+	activeSeq int
 	// daemonURL is the credential-free address dialed last (kept while
 	// reconnecting); daemonAliases are the names from tui.json, read at
 	// startup, when the daemon menu opens and after a rename.
 	daemonURL     string
 	daemonAliases map[string]string
-	recent        []proto.SessionSummary
-	recentPages   recentPager
-	tabs          []*tab // ordered; never empty
-	cur           *tab
 	nextID        int
 
 	// pairing is the add-daemon form's running attempt (daemon_pair.go);
@@ -137,8 +127,6 @@ type Model struct {
 	afterConnect   func() tea.Cmd // single workspace UI action awaiting connection
 	parked         map[string]*daemonScope
 	watches        map[string]*daemonWatch // live lists of visited or explicitly followed daemons
-	visited        bool
-	closedLive     map[string]string // closed cards in this workspace, while still running
 	startDial      Dialer
 	startKey       string
 	startURL       string
@@ -147,19 +135,9 @@ type Model struct {
 	routeSpeed     map[string]string // tui.json "routeSpeed": explicit nonshared speed
 	modelGroup     *string           // tui.json "modelGroup": nil unset, "" All, else a backend ID
 	modelGroupRead bool
-	needCwd        bool // the current daemon's project directory waits for daemon.info
 
-	// The daemon owns the project list; the client owns the selection.
-	// opts.Cwd is the selected project's directory. Without projects
-	// support the directory alone is used.
-	projects      []proto.Project
-	selected      proto.ProjectRef // zero: none selected
-	projectsKnown bool             // the daemon answered projects.list
-	launchCwd     string           // --cwd, the local working directory or the daemon's default
-	localCwd      string           // Options.LocalCwd: only a hint to find a project
-	picker        *cardSelection
-	form          *projectForm
-	askedSetup    bool
+	picker *cardSelection
+	form   *projectForm
 	// previews caches models.preview{cwd} for drafts, by directory.
 	previews map[string]*proto.ModelsPreviewResult
 	// Desired speeds and pending writes belong to instances on this connection.
@@ -182,9 +160,7 @@ type Model struct {
 	sideFocus  bool // keyboard focus is in the sidebar
 	choice     int
 	side       sideState
-	dirs       []string // recent project directories (sessions.dirs)
 	git        gitState
-	skew       time.Duration // daemon clock minus local clock
 	usageHover usageHoverState
 	// dash is the dashboard feed, worktree card and layout (dashboard.go).
 	dash dashState
@@ -193,7 +169,7 @@ type Model struct {
 	// inspector is the open tool details pane.
 	inspector toolInspector
 	toolFocus toolCardFocus
-	childGen  uint64 // last child session page (child_page.go)
+	namedGen  uint64 // pending named tool view requests (tool_view.go)
 	// sel is the one mouse selection (selection.go).
 	sel mouseSelection
 	// target opens clicked files and links (message_target.go).
@@ -201,25 +177,19 @@ type Model struct {
 	// resize is the dragged divider and the panes' widths (panel_resize.go).
 	resize panelResize
 
-	modals      []*popup
-	summary     *summaryState
-	summaryByID map[string]*summaryPrefs // logical sessions on the current daemon
-	answered    map[string]bool          // dialog keys answered locally, awaiting the patch
-	toast       toast
+	modals   []*popup
+	summary  *summaryState
+	answered map[string]bool // dialog keys answered locally, awaiting the patch
+	toast    toast
 
 	retry    time.Duration
 	retryAt  time.Time
 	attempts int
 
-	hidden                                   map[string]bool // successful hides on this connection, including pre-hidden-field daemons
 	generation, historyVersion, popupVersion uint64
-	startup                                  bool
-	// startupHistory: the startup history arrived before the first project
-	// list and waits for it (continueStartup).
-	startupHistory bool
-	frame          int
-	ticking        bool
-	lastClear      time.Time
+	frame                                    int
+	ticking                                  bool
+	lastClear                                time.Time
 	// manualPump: tests feed connection events themselves.
 	manualPump bool
 	// readClipboard reads the system clipboard (ReadClipboard; tests stub
@@ -234,19 +204,18 @@ func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dial
 	opts.TerminalWidth = cmp.Or(opts.TerminalWidth, config.DefaultTerminalPercent)
 	opts.TerminalHeight = cmp.Or(opts.TerminalHeight, config.DefaultTerminalPercent)
 	m := &Model{
-		ctx: ctx, conn: c, dial: dial, opts: opts, launchCwd: opts.Cwd, localCwd: opts.LocalCwd,
+		daemonScope: daemonScope{launchCwd: opts.Cwd, localCwd: opts.LocalCwd, startup: true, visited: c != nil},
+		ctx:         ctx, conn: c, dial: dial, opts: opts,
 		answered: map[string]bool{}, previews: map[string]*proto.ModelsPreviewResult{},
-		startup: true, retry: 250 * time.Millisecond,
+		retry: 250 * time.Millisecond,
 	}
 	m.opts.Dashboard = m.opts.Dashboard.Normalized()
-	m.language = render.Variant(opts.Theme.Language.Valid(), opts.Theme.Language, i18n.English)
-	m.opts.Theme.Language = m.language
+	m.opts.Theme.Language = render.Variant(opts.Theme.Language.Valid(), opts.Theme.Language, i18n.English)
 	m.setInfo(info)
 	m.rememberDaemon(c)
 	m.daemonAliases, _ = config.DaemonAliases()
 	m.parked = map[string]*daemonScope{}
 	m.watches = make(map[string]*daemonWatch)
-	m.visited = c != nil
 	m.startDial, m.startKey, m.startURL = dial, m.daemonKey(), m.daemonURL
 	m.cur = m.addTab(opts.Cwd) // the startup draft
 	m.cur.home = true
@@ -275,8 +244,6 @@ func daemonSkew(info proto.DaemonInfo) time.Duration {
 	return 0
 }
 
-func (m *Model) current() *tab { return m.cur }
-
 func (m *Model) sideLeft() bool { return !m.opts.SidebarRight }
 
 // sid is the focused tab's daemon handle, "" for a draft.
@@ -294,13 +261,6 @@ type tickMsg struct{ pluginOnly bool }
 
 // Animation sweeps assume 80ms frames.
 const frameEvery = 80 * time.Millisecond
-
-// needsTick reports whether anything on screen changes with time. An idle
-// client does not wake up.
-func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
-	_, every := m.nextTick(now)
-	return every > 0, every
-}
 
 func (m *Model) nextTick(now time.Time) (tickMsg, time.Duration) {
 	if ok, every := m.frameTick(now); ok {
@@ -343,9 +303,6 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 	if t.sending || t.creating || t.snapshot.Meta.Busy || t.snapshot.Meta.Compacting || t.scrollbarVisible(now) {
 		return true, frameEvery
 	}
-	if m.inspector.child.animatingTools() && m.inspectorOpen() {
-		return true, frameEvery
-	}
 	if m.dashboardPulsing() {
 		return true, frameEvery
 	}
@@ -375,7 +332,7 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 	if d := t.deferred; d != nil && !d.due.IsZero() && (!covered || d.manual) {
 		return true, max(time.Millisecond, d.due.Sub(now))
 	}
-	if t.doc.LiveSecond != 0 || m.inspector.liveTimer() {
+	if t.doc.LiveSecond != 0 {
 		return true, time.Second - time.Duration(now.Nanosecond())
 	}
 	return false, 0
@@ -403,7 +360,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.update(msg)
 	// The dashboard subscription follows what is on screen after every
 	// message (dashboard.go); tests drive m.update and reconcile explicitly.
-	return m, tea.Batch(cmd, m.ensureDashboard(), m.ensureTick(), m.ensureChildPoll(), m.updatePointer())
+	return m, tea.Batch(cmd, m.ensureDashboard(), m.ensureTick(), m.updatePointer())
 }
 
 // update handles one message, then loads what an open model panel lacks.
@@ -428,7 +385,6 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	}
 	m.reapPairing()
 	m.settleThemePreview()
-	m.syncLanguage()
 	m.syncInspector()
 	m.syncSelection()
 	m.usageValid()
@@ -453,8 +409,6 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		}
 	case namedRefresh:
 		return m.refreshNamed(v)
-	case childPollMsg:
-		return m.childPoll(v)
 	case dashboardMeterTick:
 		if v.gen == m.generation {
 			m.dash.meterTickPending = false
@@ -462,7 +416,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	case tickMsg:
 		m.ticking = false
 		m.frame++
-		return m.expireDialogs()
+		m.syncDialogs()
+		return nil
 	case watchMsg:
 		return m.receiveWatch(v)
 	case watchRecentMsg:
@@ -508,14 +463,6 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		if v.gen == m.generation {
 			if m.requestTab(v.req).staleAction(v.req) {
 				return nil
-			}
-			if v.req.method == proto.MethodSessionWorkerTranscript {
-				if m.settleChild(v.req) == nil {
-					return nil
-				}
-				if errors.Is(v.err, context.DeadlineExceeded) {
-					return m.warn(m.tr("Recording read timed out · retrying", "会话记录读取超时 · 将重试"))
-				}
 			}
 			m.fail(v.req.method + m.tr(": result unknown, not resent automatically · ", ": 结果未知，未自动重发 · ") + v.err.Error())
 			return m.disconnected()

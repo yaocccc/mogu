@@ -226,7 +226,7 @@ func TestTranscriptScrollbar(t *testing.T) {
 	wheelAt(m, m.lay.mainX+10, 5, false)
 	bar := lastColumn()
 	require.Thatf(t, !tb.follow && strings.Contains(bar, "┃") && strings.Count(bar, "┃")+strings.Count(bar, "│") == m.lay.bodyHeight, "bar after a wheel: %q", bar)
-	start, size := transcriptThumb(tb.doc.LineCount(), m.lay.bodyHeight, tb.offset)
+	start, size := render.ScrollThumb(tb.doc.LineCount(), m.lay.bodyHeight, tb.offset)
 	want := strings.Repeat("│", start) + strings.Repeat("┃", size) + strings.Repeat("│", m.lay.bodyHeight-start-size)
 	require.Thatf(t, bar == want, "thumb %q, want %q", bar, want)
 	if ok, _ := m.needsTick(time.Now()); !ok {
@@ -264,7 +264,7 @@ func TestTranscriptThumb(t *testing.T) {
 		{20, 10, 5, 2, 5},
 		{20, 10, 10, 5, 5},
 	} {
-		if start, size := transcriptThumb(c.total, c.height, c.offset); start != c.start || size != c.size {
+		if start, size := render.ScrollThumb(c.total, c.height, c.offset); start != c.start || size != c.size {
 			t.Fatalf("%+v: start=%d size=%d", c, start, size)
 		}
 	}

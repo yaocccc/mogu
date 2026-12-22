@@ -48,8 +48,8 @@ func TestMultiBackendPiProjectionSpans(t *testing.T) {
 	state.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"repeat","timestamp":1}}`))
 	alias := state.live[0].id
 	require.NoError(t, state.LoadEntries(json.RawMessage(`{"entries":[`+strings.Join(historyLines, ",")+`],"leafId":"repeat"}`)))
-	if state.Leaf() != "repeat" {
-		t.Fatal(state.Leaf())
+	if state.leaf != "repeat" {
+		t.Fatal(state.leaf)
 	}
 	header := Header{Type: "session", ID: "fixture", Cwd: "/fixture"}
 	seen := map[string]int{}
@@ -66,16 +66,23 @@ func TestMultiBackendPiProjectionSpans(t *testing.T) {
 	require.Thatf(t, slices.Equal(r.ItemEntries, []string{"image", "answer", "answer", "result", "compact"}) && r.MessageCount == 4, "owners=%v count=%d", r.ItemEntries, r.MessageCount)
 	require.That(t, r.Items[0].Images[0].Data == "fixture-image" && r.Items[1].Thinking == "fixture-reasoning" && r.Items[2].Text == "answer-text" && r.Items[3].Text == "tool-output" && r.Items[3].ToolID == "call-1" && string(r.Items[3].Arguments) == `{"path":"example"}` && string(r.Items[3].Details) == `{"ok":true}` && strings.Contains(r.Items[4].Text, "fixture summary"), "rich display lost data")
 	require.That(t, len(r.History.Records) == 2 && r.History.Records[0].Text == "see" && r.History.Records[1].Text == "answer-text", "handoff received display-only content", r.History.Records)
-	// A live suffix remains attributable after the record becomes persistent.
-	state.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"assistant","content":"stream"}}`))
-	items, count, err := state.ItemsAfter("compact")
-	require.That(t, err == nil && len(items) == 2 && count == 2 && items[0].Text == "repeat" && items[1].Text == "stream", items, count, err)
-	if _, _, err := state.ItemsAfter(alias); !errors.Is(err, driver.ErrHistory) {
-		t.Fatal("display alias used as boundary", err)
+}
+
+func prepareTestFileSpans(t *testing.T, p SnapshotPreparation, path string, spans []driver.Span) (Header, []shared.ProjectedSpan, error) {
+	t.Helper()
+	h, f, r, info, err := openPreview(path)
+	if err != nil {
+		return Header{}, nil, err
 	}
-	if _, _, err := state.ItemsAfter("sibling"); !errors.Is(err, driver.ErrHistory) {
-		t.Fatal("sibling boundary", err)
+	defer f.Close()
+	rows, err := p.PrepareSpans(t.Context(), h, path, r, spans, SpanOptions{Rich: true})
+	if err != nil {
+		return h, nil, err
 	}
+	if err := checkSessionFileVersion(path, info); err != nil {
+		return h, nil, err
+	}
+	return h, rows, nil
 }
 
 func TestMultiBackendPiBoundedFileIntegrity(t *testing.T) {
@@ -89,7 +96,7 @@ func TestMultiBackendPiBoundedFileIntegrity(t *testing.T) {
 	save(hdr + "\n" + body)
 	p := SnapshotPreparation{}
 	sp := driver.Span{After: "cut", Through: "compact"}
-	_, rows, err := p.PrepareFileSpans(t.Context(), path, []driver.Span{sp})
+	_, rows, err := prepareTestFileSpans(t, p, path, []driver.Span{sp})
 	require.NoError(t, err)
 	sp.Fingerprint = rows[0].History.Fingerprint
 	for _, tc := range []struct {
@@ -106,7 +113,7 @@ func TestMultiBackendPiBoundedFileIntegrity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			save(tc.header + "\n" + tc.body)
-			_, rows, err := p.PrepareFileSpans(t.Context(), path, []driver.Span{sp})
+			_, rows, err := prepareTestFileSpans(t, p, path, []driver.Span{sp})
 			if tc.valid {
 				require.That(t, err == nil && len(rows) == 1 && rows[0].History.Through == "compact", rows, err)
 			} else if rows != nil || !errors.Is(err, driver.ErrHistory) {

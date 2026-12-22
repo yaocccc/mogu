@@ -71,7 +71,7 @@ end}`
 	set(limit, 2)
 	set("", 3)
 	// Only the sidebar changes on a turn event.
-	m.Emit("turn.completed", map[string]string{"backend": "pi"})
+	m.emit("turn.completed", map[string]string{"backend": "pi"}, nil)
 	_, err := m.Run(t.Context(), "demo.sync", "")
 	require.NoError(t, err)
 	check("pi", "", 4)

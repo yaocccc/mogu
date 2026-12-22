@@ -1,3 +1,9 @@
+<script lang="ts">
+import { cardFold, foldChoices } from '@/ui/folds'
+
+const useCardFold = cardFold(foldChoices(2000))
+</script>
+
 <script setup lang="ts">
 import { computed, inject } from 'vue'
 import type { ToolCardProps } from '@/ext'
@@ -7,7 +13,6 @@ import { toolPreview } from '@/lib/format'
 import ToolDetailLoad from '@/ui/ToolDetailLoad.vue'
 import ToolDetailView from '@/ui/ToolDetailView.vue'
 import ToolFrame, { toolRowKey } from '@/ui/ToolFrame.vue'
-import { useCardFold } from './state'
 import { toolStatus, statusTitle } from './util'
 
 /**

@@ -26,7 +26,6 @@ func TestDirectoryTrustRequiresDriverOptIn(t *testing.T) {
 	fb := newDialogBackend("test", "codex")
 	cfg := routeWireConfig(t, root, driver.Instance{
 		ID: "test", Kind: "codex", Driver: fb, Health: driver.Ready,
-		Capabilities: driver.Capabilities{Approval: true},
 	})
 	f := fixture{}.serve(t, cfg)
 	w := f.connect(t)

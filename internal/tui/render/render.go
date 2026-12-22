@@ -3,6 +3,7 @@ package render
 
 import (
 	"cmp"
+	"fmt"
 	"html"
 	"iter"
 	"slices"
@@ -19,7 +20,6 @@ import (
 
 type Options struct {
 	ToolViews        bool
-	ProjectMessages  bool // Render child recording message details in their own bubbles.
 	ShowToolActivity bool // Open the latest group while the turn is active.
 	activityGroup    string
 	earlierTool      bool // Only the last call can use a card's default expansion.
@@ -228,13 +228,26 @@ func sequences(row string) iter.Seq2[string, int] {
 	}
 }
 
-// at returns the zero value when optional layout data is absent.
-func at[T any](values []T, i int) T {
+// At returns the zero value when optional layout data is absent.
+func At[T any](values []T, i int) T {
 	if i >= 0 && i < len(values) {
 		return values[i]
 	}
 	var zero T
 	return zero
+}
+
+func at[T any](values []T, i int) T { return At(values, i) }
+
+// ScrollThumb places a scrollbar thumb of at least one row; size is zero when
+// nothing overflows.
+func ScrollThumb(total, visible, offset int) (start, size int) {
+	if visible <= 0 || total <= visible {
+		return 0, 0
+	}
+	size = max(1, visible*visible/total)
+	start = min(max(0, offset), total-visible) * (visible - size) / (total - visible)
+	return start, size
 }
 
 // Variant selects between two already computed values (e.g. a marker or
@@ -246,11 +259,31 @@ func Variant[T any](active bool, on, off T) T {
 	return off
 }
 
+func colorRGBA(c string) [3]uint32 {
+	r, g, b, _ := lipgloss.Color(c).RGBA()
+	return [3]uint32{r, g, b}
+}
+
+func blendHex(a, b string, wa, wb uint32) string {
+	ca, cb := colorRGBA(a), colorRGBA(b)
+	total := wa + wb
+	mix := func(x, y uint32) uint32 { return (wa*x + wb*y) / total >> 8 }
+	return fmt.Sprintf("#%02x%02x%02x", mix(ca[0], cb[0]), mix(ca[1], cb[1]), mix(ca[2], cb[2]))
+}
+
 func foreground(color string) ansi.Style {
 	if fg := lipgloss.Color(color); fg != (lipgloss.NoColor{}) {
 		return ansi.Style{}.ForegroundColor(fg)
 	}
 	return nil
+}
+
+// Paint applies a foreground color using the fast ANSI path for single-line text.
+func Paint(s, color string) string {
+	if color == "" || s == "" {
+		return s
+	}
+	return paint(s, color)
 }
 
 func paint(s, color string) string {
@@ -263,13 +296,36 @@ func paint(s, color string) string {
 	}
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(s)
 }
-func oneLine(s string) string {
+
+// Bold renders bold text with an optional foreground color.
+func Bold(s, color string) string {
+	if s == "" {
+		return ""
+	}
+	if !strings.ContainsAny(s, "\t\n") {
+		st := ansi.Style{}.Bold()
+		if fg := lipgloss.Color(color); fg != (lipgloss.NoColor{}) {
+			st = st.ForegroundColor(fg)
+		}
+		return st.Styled(s)
+	}
+	st := lipgloss.NewStyle().Bold(true)
+	if color != "" {
+		st = st.Foreground(lipgloss.Color(color))
+	}
+	return st.Render(s)
+}
+
+// OneLine strips unsafe escapes and collapses whitespace into single spaces.
+func OneLine(s string) string {
 	s = Clean(s)
 	if !strings.ContainsFunc(s, unicode.IsSpace) {
 		return s
 	}
 	return strings.Join(strings.Fields(s), " ")
 }
+
+func oneLine(s string) string        { return OneLine(s) }
 func fit(s string, width int) string { return Truncate(s, width, "…") }
 
 // Truncate clips a sanitized row without splitting grapheme clusters, including
@@ -427,7 +483,7 @@ func isExpanded(id string, opts Options) bool {
 }
 
 func toolBody(item view.Item, theme config.Theme, opts Options, width int) []string {
-	tool := visualName(item.ToolName)
+	tool := toolShortName(item.ToolName)
 	if !item.ToolSummary && changeTool(tool) {
 		width = min(width, changeContentWidth+4) // Preserve the existing frame padding.
 	}
@@ -445,9 +501,6 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 	detail := toolDetailRows(item, theme, Variant(width >= 8, width-4, width))
 	if width >= 8 {
 		if tool == "codemode" {
-			// Its trusted styled title is built separately. Keep the border neutral
-			// even on errors; the original error state still colors status/output.
-			theme.Border, item.Error = "#71899f", false
 			detail = codemodeFrame(detail, item, theme, width)
 		} else {
 			name := cmp.Or(oneLine(item.ToolName), "tool")
@@ -459,27 +512,6 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 		}
 	}
 	return append(out, detail...)
-}
-
-func systemSynopsis(text string, theme config.Theme) string {
-	text = Clean(text)
-	for _, prefix := range []string{"Context compacted — earlier messages retained", "Branch summary"} {
-		if strings.HasPrefix(text, prefix) {
-			// The prefixes are session data; only the label is UI copy.
-			label := Variant(strings.HasPrefix(prefix, "Context"), tr(theme, "Context compacted", "上下文已压缩"), tr(theme, "Branch summary", "分支摘要"))
-			rest := strings.TrimSpace(strings.TrimPrefix(text, prefix))
-			// Skip Markdown-only headings rather than spend the row on 'Summary'.
-			for line := range strings.SplitSeq(rest, "\n") {
-				line = strings.TrimSpace(line)
-				if strings.HasPrefix(line, "#") || line == "" {
-					continue
-				}
-				return label + " · " + oneLine(line)
-			}
-			return label
-		}
-	}
-	return oneLine(text)
 }
 
 func userBubbleWidth(width int) int {
@@ -515,20 +547,6 @@ func contentSpan(row string, left int) ContentSpan {
 	return ContentSpan{Start: left, End: left + ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " ")), Content: true}
 }
 
-func (opts Options) messageBody(it view.Item, width int, theme config.Theme, md markdownFunc) (markdownBody, DisplayPage) {
-	if opts.ProjectMessages && HasMessageDetail(it) {
-		page := DisplayMessage(it, theme, width, opts.Expanded, "message:"+it.ID)
-		return markdownBody{rows: page.Lines}, page
-	}
-	return md(it.Text, width, theme, it.Role == "user"), DisplayPage{}
-}
-
-func (doc *Document) messageBlock(it view.Item, start, end int, page DisplayPage, offset int) {
-	doc.Blocks = append(doc.Blocks, Block{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, Start: start, End: end})
-	doc.Blocks = appendBlocks(doc.Blocks, page.Targets, offset)
-	doc.LiveSecond = max(doc.LiveSecond, page.LiveSecond)
-}
-
 // A section is a single message or one contiguous assistant/tool group.
 // Its row offsets are local until assemble joins the transcript.
 func renderSection(items []view.Item, theme config.Theme, opts Options, md markdownFunc, cache *turnCache) Document {
@@ -557,7 +575,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	case it.Role == "user":
 		owner = "user"
 		bubbleWidth := userBubbleWidth(width)
-		rendered, page := opts.messageBody(it, userBodyWidth(bubbleWidth, theme), theme, md)
+		rendered := md(it.Text, userBodyWidth(bubbleWidth, theme), theme, true)
 		body, targets := rendered.rows, rendered.targets
 		if len(body) == 0 {
 			return Document{}
@@ -571,7 +589,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 			rows, spans = frameContent(rows, title, bubbleWidth, "user", true, width, theme)
 			row, cell = 1, cell+spans[1].Start
 		}
-		doc.messageBlock(it, 0, len(rows), page, row)
+		doc.Blocks = append(doc.Blocks, Block{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, Start: 0, End: len(rows)})
 		labels = rendered.appendLabels(labels, row)
 		doc.messageTargets = appendMessageTargets(nil, targets, row, cell)
 		for i := range doc.ImageLinks {
@@ -581,7 +599,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 			link.End += cell
 		}
 	case it.Role == "historyMarker":
-		rows = []string{paint(ansi.Truncate(oneLine(it.Text), width, "…"), theme.Muted)}
+		rows = []string{paint(fit(oneLine(it.Text), width), theme.Muted)}
 		it.MessageIndex = 0
 	case it.Role == "system" || it.Role == "compaction" || it.Role == "branch_summary":
 		expanded := opts.Expanded[it.ID] // Summaries start folded, like the Web client.

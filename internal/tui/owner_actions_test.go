@@ -390,37 +390,6 @@ func TestOwnerDequeueTabAndDraft(t *testing.T) {
 	}
 }
 
-func TestOwnerRecordingNotGranted(t *testing.T) {
-	m, d, x, _ := childSession(t, 120, 36)
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.WorkerTranscript = false })
-	mx, my := taskRowCell(t, m)
-	clickDrain(t, m, mx, my)
-	onlyToolView(t, d, x, "w", "target-0")
-	mustContain(t, m, "Cards ported")
-	mustNotContain(t, m, "完整记录")
-	press(t, m, key(tea.KeyF8))
-	noQueuedRequest(t, d)
-}
-
-func TestOwnerRecordingRevoked(t *testing.T) {
-	m, d, x, script := childSession(t, 120, 36)
-	script.then(reply(proto.WorkerTranscript{Revision: 1, Busy: true}))
-	clickTaskRow(t, m, d)
-	w := m.inspector.child
-	require.That(t, m.ensureChildPoll() != nil)
-	tick := childPollMsg{w.gen}
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.ReadOnly = true })
-	drain(t, m, m.update(tick))
-	r := request{method: proto.MethodSessionWorkerTranscript, session: x.session, tab: x.id, version: tick.gen}
-	m.update(localFailure{gen: m.generation, req: r, err: context.Canceled})
-	noQueuedRequest(t, d)
-	require.That(t, m.conn != nil && m.ensureChildPoll() == nil && !m.canReadRecording())
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.ReadOnly = false })
-	drain(t, m, m.update(tick))
-	press(t, m, key(tea.KeyF8))
-	noQueuedRequest(t, d)
-}
-
 func TestOwnerDraftEffortWithdrawn(t *testing.T) {
 	m, d := modelFixture(t)
 	seedDraft(m)

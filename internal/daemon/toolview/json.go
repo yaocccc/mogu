@@ -9,14 +9,13 @@ import (
 	"unicode/utf8"
 )
 
-// Keep the original slices for native usage and child descriptors. Parsing once
-// also makes addressing an element independent of its siblings' payload sizes.
+// Keep the original slices for native usage extraction. Parsing once also
+// makes addressing an element independent of its siblings' payload sizes.
 type node struct {
 	obj    map[string]*node
 	list   []*node
 	scalar any
 	raw    json.RawMessage
-	hidden bool     // native recording reference, unavailable to display paths
 	path   []string // split once, only on compiled path literals
 }
 
@@ -66,19 +65,12 @@ type reader struct {
 }
 
 func parse(raw []byte, limit, nodes int) (*node, error) {
-	return parseBudget(raw, limit, &nodes)
-}
-
-// A replay can contain many candidate JSON lines. Charge even unsuccessful
-// parses to the same budget rather than starting a fresh one per line.
-func parseBudget(raw []byte, limit int, nodes *int) (*node, error) {
-	if len(raw) > limit || *nodes <= 0 || !utf8.Valid(raw) {
+	if len(raw) > limit || nodes <= 0 || !utf8.Valid(raw) {
 		return nil, errJSON
 	}
-	r := reader{json.NewDecoder(bytes.NewReader(raw)), raw, *nodes}
+	r := reader{json.NewDecoder(bytes.NewReader(raw)), raw, nodes}
 	r.UseNumber()
 	n, err := r.read(0)
-	*nodes = r.remaining
 	if err != nil {
 		return nil, err
 	}

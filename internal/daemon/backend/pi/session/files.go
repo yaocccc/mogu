@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	scan "github.com/yaocccc/mogu/internal/daemon/backend/activity"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
 
@@ -210,27 +211,7 @@ func readScanRecord(r *bufio.Reader, out []byte) ([]byte, error) {
 // JSON decoders copy retained raw messages so the caller can reuse out.
 // The LF delimiter is not part of the record or its byte budget.
 func readLine(r *bufio.Reader, out []byte, limit int, skipOversized bool) ([]byte, error) {
-	if cap(out) > 1<<20 {
-		out = nil // Don't pin an exceptional buffer for the rest of the scan.
-	}
-	oversized := false
-	for {
-		part, err := r.ReadSlice('\n')
-		if err == nil {
-			part = part[:len(part)-1]
-		}
-		if oversized || len(out)+len(part) > limit {
-			if !skipOversized {
-				return nil, fmt.Errorf("session JSONL record exceeds %d MiB", limit>>20)
-			}
-			oversized, out = true, nil
-		} else {
-			out = append(out, part...)
-		}
-		if !errors.Is(err, bufio.ErrBufferFull) {
-			return out, err
-		}
-	}
+	return scan.ReadLine(r, out, limit, skipOversized)
 }
 
 // List reads native session metadata without changing sessions or following
@@ -256,22 +237,13 @@ func walkSessionFiles(dir string, visit func(string, *os.File, os.FileInfo) erro
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() {
-			return nil
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		opened, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-			return fmt.Errorf("session file changed while opening: %s", path)
-		}
-		return visit(path, f, opened)
+		return scan.VisitRegular(
+			func() (*os.File, error) { return os.Open(path) },
+			info,
+			nil,
+			"session file "+path,
+			func(f *os.File, opened os.FileInfo) error { return visit(path, f, opened) },
+		)
 	})
 }
 

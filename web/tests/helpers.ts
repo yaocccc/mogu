@@ -76,7 +76,7 @@ export function scriptedSockets(setFactory: (factory: SocketFactory) => void) {
 }
 
 export function startTestDaemon(connection: typeof import('@/stores/connection'), sock: () => FakeSocket, over?: Record<string, unknown>, url = 'ws://127.0.0.1:8765/ws') {
-  const ready = connection.connect({ url, credential: 'mogu_dev_testcredential00000000', remember: false })
+  const ready = connection.connect({ url, credential: 'mogu_dev_testcredential00000000' })
   const s = sock()
   s.open()
   s.reply(s.request(Methods.DaemonInfo)!.id!, info(over))
@@ -160,7 +160,7 @@ export function answerDaemonBootstrap(s: FakeSocket, live: unknown[]) {
 export function info(over: Record<string, unknown> = {}) {
   return {
     version: '0.1.0',
-    protocol: 4,
+    protocol: 5,
     features: [],
     pid: 100,
     hostname: 'host',

@@ -23,16 +23,13 @@ func (h *handle) checkStopTarget(ref proto.SessionRef) error {
 	}
 	return nil
 }
-func (h *handle) stopFrameTarget(f sessionCall) error {
-	if f.Method != proto.MethodSessionClose && f.Method != proto.MethodSessionAbort {
-		return nil
-	}
-	if err := h.checkStopTarget(f.ref); err != nil {
+func (h *handle) checkCloseTarget(ref proto.SessionRef) error {
+	if err := h.checkStopTarget(ref); err != nil {
 		return err
 	}
 	// Logical native mutation keeps its admission fence through the file
 	// transaction, even after releasing the writer and its closing token.
-	if f.Method == proto.MethodSessionClose && (h.routes.closing() || h.routes.nativeMutationPending && h.routes.transition.Load()) {
+	if h.routes.closing() || h.routes.nativeMutationPending && h.routes.transition.Load() {
 		return logicalUnavailable("binding_closing")
 	}
 	return nil
@@ -203,7 +200,7 @@ func (h *handle) confirmRouteClose(p *peer, f proto.Frame) {
 	h.publish()
 	h.probeRouteIdle(p.ctx, nil, func(idle bool) {
 		if idle && !h.busy() && !h.routes.hasWork() {
-			h.releaseClosedRoute(func(err error) { p.reply(f.ID, nil, routeError(err)) })
+			h.releaseRouteWriter(releaseGraceful, func(err error) { p.reply(f.ID, nil, routeError(err)) })
 			return
 		}
 		if h.routes.finishClose(probe) {
@@ -212,12 +209,17 @@ func (h *handle) confirmRouteClose(p *peer, f proto.Frame) {
 		busy()
 	})
 }
-func (h *handle) releaseClosedRoute(reply func(error)) { h.releaseClosingRoute(false, reply) }
-func (h *handle) releaseClosingRoute(force bool, reply func(error)) {
-	h.releaseRouteWriter(force, false, reply)
-}
 
-func (h *handle) releaseRouteWriter(force, exited bool, reply func(error)) {
+type releaseMode uint8
+
+const (
+	releaseGraceful releaseMode = iota
+	releaseForce
+	releaseExited
+)
+
+func (h *handle) releaseRouteWriter(mode releaseMode, reply func(error)) {
+	force, exited := mode == releaseForce, mode == releaseExited
 	r := &h.routes
 	release, ok := r.beginRelease()
 	if !ok {

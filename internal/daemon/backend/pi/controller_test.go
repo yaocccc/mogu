@@ -21,7 +21,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func reservedFixture(t *testing.T) (*fixture, *liveBinding, string, context.Context) {
+func reservedFixture(t *testing.T) (*fixture, *binding, string, context.Context) {
 	t.Helper()
 	f := setup(t)
 	bin, e := filepath.Abs("../../testdata/handoff_pi.py")
@@ -34,7 +34,7 @@ func reservedFixture(t *testing.T) (*fixture, *liveBinding, string, context.Cont
 	t.Cleanup(cancel)
 	v, e := f.d.Open(ctx, driver.OpenRequest{CWD: f.cwd, CreatePath: rel, Epoch: 17})
 	require.NoError(t, e)
-	b := v.(*liveBinding)
+	b := v.(*binding)
 	t.Cleanup(func() { b.Close() })
 	require.That(t, nextEvent(t, ctx, b).Kind == driver.IdentityReady, "identity missing")
 	return f, b, rel, ctx
@@ -64,7 +64,7 @@ func TestPiMCPVerificationTimeout(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	b := writer.(*liveBinding)
+	b := writer.(*binding)
 	defer b.Close()
 	require.That(t, nextEvent(t, ctx, b).Kind == driver.IdentityReady)
 	done := make(chan error, 1)
@@ -102,7 +102,7 @@ func TestPiNativeIdleEvidence(t *testing.T) {
 func TestPiActivityStampRejectsOvertakenSample(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	b := setup(t).resume(t, ctx).(*liveBinding)
+	b := setup(t).resume(t, ctx).(*binding)
 	defer b.Close()
 	require.That(t, nextEvent(t, ctx, b).Kind == driver.IdentityReady)
 	// The fake emits session_info_changed before the reply. Both sides of
@@ -119,7 +119,7 @@ func TestPiActivityStampRejectsOvertakenSample(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	// Replay the stale offer followed by the pump's caught-up sample.
-	probe := liveBinding{binding: &binding{c: b.c, activity: samples}}
+	probe := binding{c: b.c, activity: samples}
 	serial, err := probe.activityStamp(ctx)
 	require.That(t, err == nil && serial > 0, "accepted stale idle sample", serial, err)
 }
@@ -139,7 +139,7 @@ func TestPiHandledNoEventsThenSubmit(t *testing.T) {
 	require.That(t, e == nil && r.State == driver.Accepted && r.Disposition == driver.Started, r, e)
 }
 
-func sendReservedMarkdown(t *testing.T, f *fixture, b *liveBinding, rel string, ctx context.Context) string {
+func sendReservedMarkdown(t *testing.T, f *fixture, b *binding, rel string, ctx context.Context) string {
 	t.Helper()
 	k := b.src.Key
 	lease, e := f.d.CreatedLease(k, f.cwd, rel)
@@ -342,7 +342,7 @@ func TestPiHandoffWithNativeSettings(t *testing.T) {
 			defer cancel()
 			v, err := f.d.Open(ctx, req)
 			require.NoError(t, err)
-			b := v.(*liveBinding)
+			b := v.(*binding)
 			defer b.Close()
 			k := b.Source().Key
 			h, err := b.ReadLiveHistory(ctx, "")

@@ -16,9 +16,6 @@ import (
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-// Leaf is the native entry cursor, never a display alias or a live-N ID.
-func (s *State) Leaf() string { return s.leaf }
-
 func owner(r record) string {
 	if r.entryID != "" {
 		return r.entryID
@@ -27,67 +24,6 @@ func owner(r record) string {
 		return r.id
 	}
 	return ""
-}
-
-// ItemsAfter returns the current display suffix, including unpersisted live
-// blocks, with segment-local message ordinals. The empty boundary is root.
-// Only stable entry IDs may select a boundary. Never slice by screen rows:
-// tools are merged, and a single message may own several display blocks.
-func (s *State) ItemsAfter(after string) ([]Item, int, error) {
-	if after == "" {
-		return slices.Clone(s.Items), s.MessageCount, nil
-	}
-	if s.entriesCache == nil || !s.entriesCache.pathIDs[after] {
-		return nil, 0, driver.ErrHistory
-	}
-	keep := map[string]bool{}
-	for _, e := range s.entriesCache.path {
-		if e.ID == after {
-			break
-		}
-		keep[e.ID] = true
-	}
-	cut := len(s.records)
-	for cut > 0 && keep[owner(s.records[cut-1])] {
-		cut--
-	}
-	sub := *s
-	sub.records = slices.Clone(s.records[cut:])
-	sub.live = slices.Clone(s.live)
-	sub.toolIDs = nil
-	sub.tools = nil
-	if len(s.tools) > 0 {
-		sub.tools = make(map[string]toolState)
-		for _, records := range [][]record{sub.records, sub.live} {
-			for _, r := range records {
-				if r.msg.Role != "assistant" {
-					continue
-				}
-				for _, b := range r.project().blocks {
-					if b.tool {
-						if overlay, ok := s.tools[b.item.ToolID]; ok {
-							sub.tools[b.item.ToolID] = overlay
-						}
-					}
-				}
-			}
-		}
-	}
-	// A completed or streaming tool overlay from the prefix must not be
-	// re-appended as an orphan. Keep a suffix-owned call/result and any truly
-	// unbound live tools (start before the assistant message).
-	// project appends these unbound overlays last, with no native ordinal.
-	// Looking only at that tail avoids visiting the sealed prefix per delta.
-	for i := len(s.Items) - 1; i >= 0 && s.Items[i].MessageIndex == 0; i-- {
-		id := s.Items[i].ToolID
-		if overlay, ok := s.tools[id]; ok {
-			sub.toolIDs = append(sub.toolIDs, id)
-			sub.tools[id] = overlay
-		}
-	}
-	slices.Reverse(sub.toolIDs)
-	sub.project()
-	return sub.Items, sub.MessageCount, nil
 }
 
 // SpanOptions separates cheap handoff reads from rich display preparation.
@@ -324,26 +260,4 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		out[i] = v
 	}
 	return out, nil
-}
-
-// PrepareFileSpans prepares rich read-only intervals from one trusted local
-// path. Daemon callers with a NativeKey should use Pi.ReadProjectedSpans for
-// its additional rooted-path and persistent inode checks.
-func (p SnapshotPreparation) PrepareFileSpans(ctx context.Context, path string, spans []driver.Span) (Header, []shared.ProjectedSpan, error) {
-	if err := ctx.Err(); err != nil {
-		return Header{}, nil, err
-	}
-	h, f, r, info, err := openPreview(path)
-	if err != nil {
-		return Header{}, nil, err
-	}
-	defer f.Close()
-	rows, err := p.PrepareSpans(ctx, h, path, r, spans, SpanOptions{Rich: true})
-	if err != nil {
-		return h, nil, err
-	}
-	if err := checkSessionFileVersion(path, info); err != nil {
-		return h, nil, err
-	}
-	return h, rows, nil
 }

@@ -1,6 +1,7 @@
 import type { Project, ProjectRef, SessionInfo, SessionSummary } from '@/protocol/types'
+import { sameProject } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
-import { oneLine, knownSummaryTitle } from '@/lib/format'
+import { oneLine, knownSummaryTitle, trimDir } from '@/lib/format'
 
 /**
  * Pure helpers of the sidebar (no store access), so they are unit tested
@@ -82,8 +83,8 @@ export function savedLive(s: SessionInfo): boolean {
 
 /** Include unpublished sessions in this directory so they can be attached. */
 export function unsavedLive(live: SessionInfo[], cwd: string): SessionInfo[] {
-  const dir = cwd.replace(/\/+$/, '')
-  return live.filter((l) => !l.hidden && !savedLive(l) && l.session && l.cwd.replace(/\/+$/, '') === dir)
+  const dir = trimDir(cwd)
+  return live.filter((l) => !l.hidden && !savedLive(l) && l.session && trimDir(l.cwd) === dir)
 }
 
 /** The part of a session view of this page the RECENTS list needs (no store access here). */
@@ -141,10 +142,6 @@ export function summaryTitle(s: SessionSummary): string {
 
 // ---- projects ----
 
-export function sameProject(a: ProjectRef | null | undefined, b: ProjectRef | null | undefined): boolean {
-  return !!a && !!b && a.name === b.name && a.cwd === b.cwd
-}
-
 /** projectIndex finds a project by name and directory; -1 when gone. */
 export function projectIndex(list: Project[], ref: ProjectRef | null | undefined): number {
   return ref ? list.findIndex((p) => sameProject(p, ref)) : -1
@@ -161,12 +158,6 @@ export function keepHighlight(list: Project[], ref: ProjectRef | null, fallback:
   return Math.max(0, Math.min(fallback, list.length - 1))
 }
 
-/** baseName of a directory, for a new project's default name. */
-export function dirName(path: string): string {
-  const p = path.replace(/[\\/]+$/, '')
-  return p.slice(p.lastIndexOf('/') + 1) || p
-}
-
 /** A path typed on the daemon host: absolute or "~"-relative. */
 export function typedPath(s: string): boolean {
   return s.startsWith('/') || s === '~' || s.startsWith('~/')
@@ -178,8 +169,8 @@ export function typedPath(s: string): boolean {
  */
 export function dirCandidates(typed: string, dir: string, entries: string[], home = ''): string[] {
   const prefix = typed.endsWith('/') ? '' : typed.slice(typed.lastIndexOf('/') + 1)
-  const base = dir.replace(/\/+$/, '')
-  const tilde = typed.startsWith('~') && home ? home.replace(/\/+$/, '') : ''
+  const base = trimDir(dir)
+  const tilde = typed.startsWith('~') && home ? trimDir(home) : ''
   const out: string[] = []
   for (const e of entries) {
     if (e.startsWith('.') && !prefix.startsWith('.')) continue

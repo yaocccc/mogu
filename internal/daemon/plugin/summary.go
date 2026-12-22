@@ -25,13 +25,17 @@ type summaryRegistration struct {
 	countRows bool
 }
 
+func summaryLine(v lua.LValue) (string, bool) {
+	text, ok := inlineText(v, 128, false)
+	return text, ok && strings.TrimSpace(text) != "" && !strings.ContainsAny(text, "\u2028\u2029")
+}
+
 func (v *vm) registerSummary(validate ToolViewValidator) lua.LGFunction {
 	return func(L *lua.LState) int {
 		name := L.CheckString(1)
 		spec := L.CheckTable(2)
-		title, ok := inlineText(spec.RawGetString("title"), 128, false)
-		if !v.registering || L.GetTop() != 2 || !validName.MatchString(name) ||
-			!ok || strings.TrimSpace(title) == "" || strings.ContainsAny(title, "\u2028\u2029") {
+		title, ok := summaryLine(spec.RawGetString("title"))
+		if !v.registering || L.GetTop() != 2 || !validName.MatchString(name) || !ok {
 			L.RaiseError("invalid summary registration")
 		}
 		var registration summaryRegistration
@@ -39,8 +43,8 @@ func (v *vm) registerSummary(validate ToolViewValidator) lua.LGFunction {
 			switch k {
 			case lua.LString("title"), lua.LString("render"), lua.LString("source"):
 			case lua.LString("emptyText"):
-				text, ok := inlineText(value, 128, false)
-				if !ok || strings.TrimSpace(text) == "" || strings.ContainsAny(text, "\u2028\u2029") {
+				text, ok := summaryLine(value)
+				if !ok {
 					L.RaiseError("invalid summary emptyText")
 				}
 				registration.emptyText = text

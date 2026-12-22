@@ -49,8 +49,8 @@ type pluginPanel struct {
 }
 
 func (m *Model) canOpenPluginView(t *tab) bool {
-	return t == m.cur && m.top() == nil && t.ask == nil && !t.footer.pinned &&
-		m.form == nil && m.picker == nil && !m.terminalVisible() && !m.inspectorFullscreen()
+	return t == m.cur && !m.hasOverlay() && t.ask == nil && !t.footer.pinned &&
+		!m.terminalVisible() && !m.inspectorFullscreen()
 }
 
 func (m *Model) openPluginView(t *tab, doc *view.PluginView, bound bool) bool {
@@ -431,13 +431,10 @@ func (p *popup) panelClick(g popupGeom, x, y int) {
 		return
 	}
 	if y == 1 {
-		tabX := x - g.optionLeft
-		for _, hit := range d.hits {
-			if tabX >= hit.x && tabX < hit.x+hit.width {
-				i, _ := strconv.Atoi(hit.id)
-				p.switchPanelGroup(i)
-				return
-			}
+		if id, ok := filterTabAt(d.hits, x-g.optionLeft); ok {
+			i, _ := strconv.Atoi(id)
+			p.switchPanelGroup(i)
+			return
 		}
 	}
 	if x < g.optionLeft || x >= g.optionLeft+d.width || y < g.optionY || y >= g.optionY+g.rows {
@@ -596,7 +593,7 @@ func (m *Model) renderPluginPanel(p *popup, w, avail int) ([]string, popupGeom) 
 	}
 	b, show := d.currentControl()
 	for i := range d.height {
-		s := rowAt(d.preview, d.detailTop+i)
+		s := render.At(d.preview, d.detailTop+i)
 		if d.split() {
 			s = fit(m.pluginPanelRow(d, i, now), d.listWidth()) + divider + s
 		} else if !d.detail {
@@ -650,7 +647,7 @@ func (m *Model) pluginPanelRow(d *pluginPanel, i int, now time.Time) string {
 	if header.LiveSecond != 0 {
 		m.lay.pluginTimer = true
 	}
-	label := ansi.Cut(rowAt(header.Lines, 0), 2, width)
+	label := ansi.Cut(render.At(header.Lines, 0), 2, width)
 	if j == d.selected {
 		return render.ActiveSessionRow(ansi.Strip(label), width, th)
 	}

@@ -9,17 +9,16 @@ import (
 
 // ---- UI language ----
 //
-// The language is a per-Model client preference. m.language is authoritative;
-// m.opts.Theme.Language carries it to the renderers, whose caches key on the
-// theme, so a change reflows every tab on its next render.
+// The language is a per-Model client preference carried on m.opts.Theme.Language
+// so theme-keyed renderer caches reflow every tab on change.
 
 // tr picks the English or Chinese form of Mogu's own UI copy.
 func (m *Model) tr(en, zh string) string { return m.opts.Theme.Language.Text(en, zh) }
 
 // setTheme installs a theme (preview, save or restore) without changing the
-// UI language.
+// UI language or message style.
 func (m *Model) setTheme(th config.Theme, name string) {
-	th.Language = m.language
+	th.Language = m.opts.Theme.Language
 	th.MessageStyle = m.opts.Theme.MessageStyle // a client preference, not part of the palette
 	m.opts.Theme, m.opts.ThemeName = th, name
 	m.invalidateViews()
@@ -30,7 +29,7 @@ func (m *Model) setLanguage(l i18n.Language) {
 	if !l.Valid() {
 		return
 	}
-	m.language, m.opts.Theme.Language = l, l
+	m.opts.Theme.Language = l
 	m.invalidateViews()
 }
 
@@ -39,15 +38,6 @@ func (m *Model) setLanguage(l i18n.Language) {
 func (m *Model) setMessageStyle(style string) {
 	m.opts.Theme.MessageStyle = style
 	m.invalidateViews()
-}
-
-// syncLanguage restores the instance language on the theme after any code
-// replaced the theme wholesale (a theme loaded from disk has none).
-func (m *Model) syncLanguage() {
-	if m.opts.Theme.Language != m.language {
-		m.opts.Theme.Language = m.language
-		m.invalidateViews()
-	}
 }
 
 // invalidateViews makes every tab, open or in the background, render

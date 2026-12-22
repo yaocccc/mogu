@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -40,10 +41,10 @@ func TestStableSpanRetriesOnlySameCodexRange(t *testing.T) {
 	key := driver.NativeKey{Kind: "codex"}
 	span := driver.Span{After: "a", Through: "b"}
 	d := new(delayedRouteReader)
-	data, err := readStableSpan(t.Context(), d, key, span)
+	data, err := readPreparedStableSpan(t.Context(), d, key, span, session.TimelinePreparation())
 	require.That(t, err == nil && data.History.Through == "b" && len(d.reads) == 2 && d.reads[0] == span && d.reads[1] == span, data, d.reads, err)
 	key.Kind = "pi"
 	d = new(delayedRouteReader)
-	_, err = readStableSpan(t.Context(), d, key, span)
+	_, err = readPreparedStableSpan(t.Context(), d, key, span, session.TimelinePreparation())
 	require.That(t, errors.Is(err, driver.ErrHistory) && len(d.reads) == 1, d.reads, err)
 }

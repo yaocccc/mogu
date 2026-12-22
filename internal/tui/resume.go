@@ -174,24 +174,14 @@ func (p *popup) mergeResumePage(cursor string, v proto.SessionsListResult, optio
 		// neither the incomplete options nor a route to a further page.
 		options, v.Next = nil, cursor
 	}
-	if at < 0 {
-		if cursor == "" {
-			p.options = nil
-		}
-		p.resumePages = append(p.resumePages, sessionPage{cursor: cursor, start: len(p.options), pending: v.TitlesPending, waiting: waiting})
-		p.options = append(p.options, options...)
+	existed := at >= 0
+	var truncated bool
+	at, truncated = mergeSessionPage(&p.resumePages, &p.options, at, cursor, v.Next, v.TitlesPending, waiting, options)
+	if truncated {
 		p.nextPage = v.Next
-		return -1
 	}
-	page := &p.resumePages[at]
-	page.pending, page.waiting = v.TitlesPending, waiting
-	end := page.start + len(options)
-	if at+1 < len(p.resumePages) && p.resumePages[at+1].cursor == v.Next && p.resumePages[at+1].start == end {
-		copy(p.options[page.start:end], options)
-	} else {
-		p.resumePages = p.resumePages[:at+1]
-		p.options = append(p.options[:page.start], options...)
-		p.nextPage = v.Next
+	if !existed {
+		return -1
 	}
 	if !v.TitlesPending || strings.TrimSpace(p.edit.Value()) == "" {
 		for i := at - 1; i >= 0; i-- {

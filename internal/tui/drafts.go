@@ -18,11 +18,6 @@ func (m *Model) requestPreview(cwd string) tea.Cmd {
 	return m.call(request{method: proto.MethodModelsPreview, cwd: cwd}, proto.ModelsPreviewParams{Cwd: cwd})
 }
 
-// previewFor returns the cached preview for an offline tab.
-func (m *Model) previewFor(t *tab) *proto.ModelsPreviewResult {
-	return m.previews[t.cwd]
-}
-
 // fetchPreview asks for the tab's preview and runs action when it arrives.
 func (m *Model) fetchPreview(t *tab) tea.Cmd {
 	r := request{method: proto.MethodModelsPreview, tab: t.id, action: actFooter}

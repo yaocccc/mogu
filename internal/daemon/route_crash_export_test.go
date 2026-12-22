@@ -24,7 +24,7 @@ func HoldCrashRedirect(s *Server, id string, key driver.NativeKey, hit func()) {
 	src := s.recoveryHandle(op.LogicalID)
 	if src == nil || !src.post(func() {
 		for s.ctx.Err() == nil {
-			if dst, err := s.index.Resolve(s.ctx, key); err == nil && s.index.CheckDelivery(s.ctx, dst.ID) == nil {
+			if dst, err := s.index.Resolve(s.ctx, key); err == nil && s.index.CheckTail(s.ctx, dst.ID) == nil {
 				hit()
 				return
 			}

@@ -4,8 +4,8 @@ import { useClock } from '@/ui/timing'
 import { DEFAULT_URL, tryNormalizeURL } from '@/stores/connection'
 import { addPairedDaemon, credentialOf, daemons, insecureHelp, profileById, profileByURL, profileLabel, switchFromUI } from '@/stores/daemons'
 import { toast } from '@/stores/ui'
-import { PIN_RE, isPlainRemoteURL } from '@/protocol/auth'
-import { PairError, defaultLabel, isPairable, pairDaemon, parsePairLink, type PairFailure, type PairTarget } from '@/lib/pairing'
+import { PIN_RE, isAllowedDaemonURL, isPlainRemoteURL } from '@/protocol/auth'
+import { PairError, defaultLabel, pairDaemon, parsePairLink, type PairFailure, type PairTarget } from '@/lib/pairing'
 import { hostPort } from '@/lib/daemonurl'
 import { messages, t } from '@/lib/i18n'
 import { Button, Icon, Spinner } from '@/ui'
@@ -111,7 +111,7 @@ async function submit() {
     )
     return
   }
-  if (!isPairable(url)) {
+  if (!isAllowedDaemonURL(url)) {
     error.value = insecureHelp(url)
     return
   }

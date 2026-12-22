@@ -62,7 +62,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return targetPointer(m.pickerBox().contains(x, y))
 	}
 	// The model panel and its open dropdown.
-	if m.footerPointer(m.current(), x-m.lay.mainX, y) {
+	if m.footerPointer(m.cur, x-m.lay.mainX, y) {
 		return pointerHand
 	}
 	// A divider being dragged keeps its shape off the column.
@@ -107,7 +107,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	case l.draftProject.contains(mx, y), l.sideToggle.contains(mx, y), l.sessionActions.contains(mx, y),
 		l.contextStat.contains(mx, y), l.gitStat.contains(mx, y), l.summaryStat.contains(mx, y):
 		return pointerHand
-	case l.model.contains(mx, y) && (!m.current().meta().ReadOnly || m.canSelectUnbound(m.current())):
+	case l.model.contains(mx, y) && (!m.cur.meta().ReadOnly || m.canSelectUnbound(m.cur)):
 		return pointerHand
 	case l.latest.contains(mx, y):
 		return pointerHand
@@ -132,7 +132,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if _, ok := m.transcriptTargetAt(x, y); ok {
 		return pointerHand
 	}
-	if t := m.current(); m.showDashboard(t) {
+	if t := m.cur; m.showDashboard(t) {
 		// Show the tooltip for the hovered heatmap day.
 		_, ok := m.activityHoverAt(t, mx, y)
 		return targetPointer(ok)
@@ -144,13 +144,12 @@ func (m *Model) pointerShapeAt(x, y int) string {
 // sidebarPointer shows a hand over the project selector, open
 // session cards (including their close button), history rows and "+ New session".
 func (m *Model) sidebarPointer(x, y int) string {
-	ctx, _ := m.sidebarContext(m.height)
-	layout := render.SidebarGeometry(m.height, ctx)
+	ctx, _, layout := m.sidebarLayout(m.height)
 	if !m.inSidebarRow(layout, x, y) {
 		return pointerText
 	}
 	if y == layout.UsageRow {
-		return targetPointer(m.pointerInteractive() && m.footerTarget(x, y) != "")
+		return targetPointer(m.pointerInteractive() && m.footerTargetIn(ctx, layout, x, y) != "")
 	}
 	if y >= 0 && y == layout.HistoryActionRow {
 		start, width := m.sideContent()

@@ -11,7 +11,7 @@ import (
 
 // The sidebar footer row: the daemon selector on the left and built-in
 // quota meters and settings on the right. Its cells come from
-// render.SidebarFooterGeometry so hit tests match the drawing.
+// render.SidebarFooterCellsFor so hit tests match the drawing.
 
 const (
 	footerDaemon   = "daemon"
@@ -25,8 +25,12 @@ func (m *Model) footerTarget(x, y int) string {
 	if y != m.height-1 || m.lay.sideW <= 0 || !m.inSideContent(x) {
 		return ""
 	}
-	ctx, _ := m.sidebarContext(m.height)
-	if y != render.SidebarGeometry(m.height, ctx).UsageRow {
+	ctx, _, layout := m.sidebarLayout(m.height)
+	return m.footerTargetIn(ctx, layout, x, y)
+}
+
+func (m *Model) footerTargetIn(ctx render.SidebarContext, layout render.SidebarLayout, x, y int) string {
+	if y != m.height-1 || m.lay.sideW <= 0 || !m.inSideContent(x) || y != layout.UsageRow {
 		return ""
 	}
 	start, inner := m.sideContent()
@@ -60,8 +64,8 @@ func (m *Model) overlayAnchoredPopup(rows []string) {
 	}
 	p := m.top()
 	m.trackDaemonHover(p)
-	ctx, _ := m.sidebarContext(m.height)
-	footer := render.SidebarGeometry(m.height, ctx).UsageRow
+	_, _, layout := m.sidebarLayout(m.height)
+	footer := layout.UsageRow
 	if footer < 0 {
 		footer = m.height
 	}

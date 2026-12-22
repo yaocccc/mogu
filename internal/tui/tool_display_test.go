@@ -20,22 +20,8 @@ func resolvedItem() view.Item {
 	}}
 }
 
-func tapDisplayRole(t *testing.T, m *Model, role string) {
-	t.Helper()
-	screen(m)
-	x, _ := m.inspectorContentBounds()
-	for y := 1; y < m.height; y++ {
-		if b, ok := m.displayTarget(x, y); ok && b.Role == role {
-			require.That(t, m.inspectorPointer(x, y), "missing hand cursor")
-			clickDrain(t, m, x, y)
-			return
-		}
-	}
-	t.Fatalf("no pane target %q in %s", role, screen(m))
-}
-
 func TestToolDisplayInspectorAndRaw(t *testing.T) {
-	m, d, tb, _ := childSession(t, 160, 40)
+	m, d, tb := toolViewSession(t, 160, 40)
 	item := resolvedItem()
 	item.Display.Detail = []view.DisplayBlock{{Kind: "text", Text: "LEGACY_DETAIL"}}
 	tb.snapshot.Items, tb.dirty = []view.Item{item}, true
@@ -70,7 +56,7 @@ func TestToolDisplayNestedTaskSublines(t *testing.T) {
 			Blocks: []view.DisplayBlock{{Kind: "line", Text: "InnerBody"}}}}},
 		{Kind: "line", Text: "OuterTail"},
 	}
-	m, d, tb, _ := childSession(t, 160, 40)
+	m, d, tb := toolViewSession(t, 160, 40)
 	tb.snapshot.Items, tb.dirty = []view.Item{item}, true
 	x, y := cellOf(t, m, "Toggle")
 	clickDrain(t, m, x, y)
@@ -89,71 +75,8 @@ func TestToolDisplayNestedTaskSublines(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestToolDisplayChildAndDetailBack(t *testing.T) {
-	m, d, tb, script := childSession(t, 160, 40)
-	item := resolvedItem()
-	tb.snapshot.Items, tb.dirty = []view.Item{item}, true
-	open := &view.DisplayOpen{Kind: "subsession", Task: 7, Intro: []view.DisplayBlock{{Kind: "section", Label: "Intro", Collapsed: true, Blocks: []view.DisplayBlock{
-		{Kind: "text", Text: "INTRO_BODY"},
-		{Kind: "list", Rows: []view.DisplayRow{{Spans: []view.PluginSpan{{Text: "elapsed"}}, Timer: &view.DisplayTimer{StartedAt: time.Now().Add(-time.Second).UnixMilli()}}}},
-	}}}}
-	d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) { return toolReply("Full title", "TASK_GOAL", open), nil })
-	nested := resolvedItem()
-	script.then(reply(proto.WorkerTranscript{Revision: 1, Busy: true, Items: []view.Item{nested}}))
-	x, y := taskRowCell(t, m)
-	clickDrain(t, m, x, y)
-	onlyToolView(t, d, tb, item.ID, "target-0")
-	mustContain(t, m, "TASK_GOAL")
-	x, y = cellOf(t, m, "完整记录")
-	clickDrain(t, m, x, y)
-	onlyRecording(t, d, tb, item.ToolID, 7, 0)
-	mustContain(t, m, "Intro")
-	mustNotContain(t, m, "INTRO_BODY", "elapsed")
-	tapDisplayRole(t, m, "displaySection")
-	mustContain(t, m, "INTRO_BODY", "elapsed")
-	require.That(t, m.inspector.liveTimer())
-	m.inspector.child.toggleTools()
-	screen(m)
-	rect := paneToolButton(t, m)
-	clickCell(m, rect.x, rect.y)
-	mustContain(t, m, "RAW_ARG", "RAW_DETAILS")
-	press(t, m, key(tea.KeyF8))
-	noQueuedRequest(t, d)
-	script.then(reply(proto.WorkerTranscript{Revision: 2, Ended: true, Items: []view.Item{nested, {ID: "last", Role: "assistant", Text: "PARENT_UPDATE"}}}))
-	pollPage(t, m)
-	onlyRecording(t, d, tb, item.ToolID, 7, 1)
-	mustContain(t, m, "RAW_ARG", "RAW_DETAILS")
-	press(t, m, key(tea.KeyEscape))
-	mustContain(t, m, "INTRO_BODY", "PARENT_UPDATE", "elapsed")
-	tapDisplayRole(t, m, "displaySection")
-	mustNotContain(t, m, "INTRO_BODY", "elapsed")
-	require.That(t, m.ensureChildPoll() == nil)
-	press(t, m, key(tea.KeyEscape))
-	mustContain(t, m, "TASK_GOAL")
-	press(t, m, key(tea.KeyEscape))
-	mustNotContain(t, m, "TASK_GOAL")
-	noQueuedRequest(t, d)
-}
-
-func TestToolDisplayFallbackIntroActions(t *testing.T) {
-	m, d, tb, script := childSession(t, 160, 40)
-	item := resolvedItem()
-	open := &view.DisplayOpen{Kind: "subsession", Intro: []view.DisplayBlock{{Kind: "section", Label: "Read more", Collapsed: true, Blocks: []view.DisplayBlock{{Kind: "text", Text: "INTRO_BODY"}}}}}
-	d.on(proto.MethodSessionToolView, func(proto.Frame) (any, *proto.Error) { return toolReply("ROW", "Brief", open), nil })
-	tb.snapshot.Items = []view.Item{item}
-	tb.dirty = true
-	script.then(unavailable(proto.WorkerTranscriptMissing))
-	clickTaskRow(t, m, d)
-	mustContain(t, m, "Read more", "记录文件不存在")
-	tapDisplayRole(t, m, "displaySection")
-	mustContain(t, m, "INTRO_BODY", "记录文件不存在")
-	tapDisplayRole(t, m, "displaySection")
-	mustNotContain(t, m, "INTRO_BODY")
-	noQueuedRequest(t, d)
-}
-
 func TestToolDisplayCompactPreviewDoesNotFetch(t *testing.T) {
-	m, d, tb, _ := childSession(t, 160, 40)
+	m, d, tb := toolViewSession(t, 160, 40)
 	item := resolvedItem()
 	item.ToolSummary = true
 	item.Display.Detail = nil
@@ -176,7 +99,7 @@ func TestToolDisplaySubscriptionAndSettings(t *testing.T) {
 	require.That(t, ref.ToolDisplay && ref.LazyToolDetails && ref.MaxBytes > 0, "subscription did not opt in")
 	m, d := wideFixture(t)
 	m.setInfo(proto.DaemonInfo{})
-	catalog := proto.PluginList{Plugins: []proto.PluginInfo{{ID: "example", Active: true, Available: true, ToolViews: []string{"pi:review", "codex:other"}, ToolViewRPCs: []string{"worker.transcript"}}}}
+	catalog := proto.PluginList{Plugins: []proto.PluginInfo{{ID: "example", Active: true, Available: true, ToolViews: []string{"pi:review", "codex:other"}}}}
 	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) { return catalog, nil })
 	openSetting(t, m)
 	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
@@ -186,5 +109,5 @@ func TestToolDisplaySubscriptionAndSettings(t *testing.T) {
 	expect(t, d, proto.MethodPluginsList, nil)
 	press(t, m, key(tea.KeyEnter, 0))
 	out := screen(m)
-	require.That(t, strings.Contains(out, "pi:review") && strings.Contains(out, "codex:other") && strings.Contains(out, "worker.transcript"), out)
+	require.That(t, strings.Contains(out, "pi:review") && strings.Contains(out, "codex:other"), out)
 }

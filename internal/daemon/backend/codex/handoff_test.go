@@ -14,7 +14,7 @@ import (
 )
 
 func TestSelectedModelBudgetEvidence(t *testing.T) {
-	m := budgetModel{Model: "other", InputModalities: []string{"text"}, ContextWindow: 8192}
+	m := model{Model: "other", InputModalities: []string{"text"}, ContextWindow: 8192}
 	for _, cfg := range []string{"default", ""} {
 		n, e := modelRoom(m, cfg, 0, 96)
 		require.That(t, e == nil && n == 4000, "per-model window ignored", n, e)

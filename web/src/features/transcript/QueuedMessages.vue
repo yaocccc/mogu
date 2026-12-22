@@ -5,12 +5,11 @@ import { Methods } from '@/protocol/types'
 import { errorMessage } from '@/protocol/errors'
 import { toast } from '@/stores/ui'
 import type { Tab } from '@/stores/sessions'
-import { pendingOperations, sessionAction, tabMeta, takeBackQueued } from '@/stores/sessions'
+import { pendingOperations, queuedTexts, sessionAction, tabMeta, takeBackQueued } from '@/stores/sessions'
 import { queuedInputs } from '@/stores/queuedInput'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { Icon } from '@/ui'
-import { queuedTexts } from './queued'
 import ImageStrip from './ImageStrip.vue'
 
 /**

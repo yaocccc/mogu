@@ -4,9 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -30,7 +28,7 @@ func TestDisplayHeaderInspect(t *testing.T) {
 	item.Display.Plugin = item.ToolName
 	item.Display.Timer = &view.DisplayTimer{StartedAt: 1000, FinishedAt: 15000}
 	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
-		m, d, tb, _ := childSession(t, 160, 40)
+		m, d, tb := toolViewSession(t, 160, 40)
 		tb.snapshot.Items = []view.Item{item}
 		m.opts.Theme.MessageStyle, tb.dirty = style, true
 		x, y := cellOf(t, m, "fixture CARD")
@@ -50,20 +48,6 @@ func TestDisplayHeaderInspect(t *testing.T) {
 		clickInspectTarget(t, m, false)
 		mustContain(t, m, "RAW_ARG", "ORIGINAL")
 	}
-
-	m, d, _, script := childSession(t, 160, 40)
-	script.then(reply(proto.WorkerTranscript{Revision: 1, Items: []view.Item{item}, Ended: true}))
-	clickTaskRow(t, m, d)
-	m.inspector.child.toggleTools()
-	x, y := cellOf(t, m, "fixture CARD")
-	for ; x < m.width; x++ {
-		if b, open, _ := m.paneTarget(x, y); open && b.ID == item.ID {
-			clickDrain(t, m, x, y)
-			mustContain(t, m, "RAW_ARG", "ORIGINAL")
-			return
-		}
-	}
-	t.Fatal("no inspector button on the nested card header")
 }
 
 func checkToolInspectorStyle(t *testing.T, style string, w int) {
@@ -97,8 +81,8 @@ func checkToolInspectorStyle(t *testing.T, style string, w int) {
 	clickCell(m, rect.x, rect.y)
 	require.Thatf(t, m.inspector.itemID != "", "%s/%d: click did not open the inspector", style, w)
 
-	// Child tasks keep their own buttons, on the task header row.
-	m2, d, _, _ := childSession(t, w, 40)
+	// Task rows keep their own buttons, on the task header row.
+	m2, d, _ := toolViewSession(t, w, 40)
 	m2.opts.Theme.MessageStyle = style
 	m2.cur.dirty = true
 	task := inspectTarget(t, m2, true)
@@ -107,41 +91,4 @@ func checkToolInspectorStyle(t *testing.T, style string, w int) {
 	clickDrain(t, m2, task.x, task.y)
 	onlyToolView(t, d, m2.cur, "w", "target-0")
 	require.Thatf(t, m2.inspector.itemID != "", "%s/%d: task click did not open the inspector", style, w)
-}
-
-// The Child recording pane finds its borderless buttons the same way.
-func TestChildPaneInspectorBorderless(t *testing.T) {
-	m, d, _, script := childSession(t, 160, 40)
-	m.opts.Theme.MessageStyle = config.MessageStyle3
-	items := append(childItems(1), view.Item{ID: "w1", Role: "tool", ToolName: "write", MessageIndex: 3, HasResult: true, Text: "Wrote file",
-		Arguments: raw(map[string]string{"path": "/tmp/child.go", "content": "package child\n"})},
-		view.Item{ID: "e1", Role: "tool", ToolName: "edit", MessageIndex: 4, HasResult: true, Text: "Edited file",
-			Arguments: raw(map[string]string{"path": "/tmp/edit.go"}), Details: raw(map[string]string{"diff": "-1 oldValue\n+1 newValue"})})
-	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: items, Ended: true, Status: "completed"}))
-	clickTaskRow(t, m, d)
-	screen(m)
-	left, _ := m.inspectorBounds()
-	move(m, left+4, 5)
-	press(t, m, key('o', tea.ModCtrl))
-	mustContain(t, m, "CHILD_REPLY_0", "/tmp/child.go", "package child", "/tmp/edit.go", "oldValue", "newValue")
-	for _, row := range m.inspectorView() {
-		pane := ansi.Strip(row)
-		if strings.Contains(pane, "package child") || strings.Contains(pane, "oldValue") || strings.Contains(pane, "newValue") {
-			require.Thatf(t, !strings.Contains(row, "48;2;"), "unexpected tool result background: %q", row)
-		}
-		// Write and edit keep the line-number separator inside the code grid.
-		body := strings.TrimSpace(strings.TrimPrefix(pane, "│ "))
-		require.Thatf(t, strings.HasPrefix(pane, "│ ") && strings.IndexAny(body, "▎│└") != 0, "unexpected guide in %q", pane)
-	}
-	for yy := m.inspectorBodyTop(); yy < m.height-1; yy++ {
-		for xx := left; xx < m.width; xx++ {
-			if _, rect, ok := m.paneInspectBlock(xx, yy); ok {
-				move(m, rect.x, rect.y)
-				clickCell(m, rect.x, rect.y)
-				mustContain(t, m, "← 返回 · ", "/tmp/child.go")
-				return
-			}
-		}
-	}
-	t.Fatalf("no button in the borderless recording\n%s", screen(m))
 }

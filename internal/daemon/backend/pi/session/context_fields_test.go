@@ -38,7 +38,7 @@ func TestContextFieldsCaptureBudget(t *testing.T) {
 	active, err := s.snapshotFromEntries(entries, "c", true)
 	require.NoError(t, err)
 	s.loadParsedEntries(active)
-	require.That(t, !active.replayOK && s.RecordedContext() == nil && s.Items[0].Text == "keep")
+	require.That(t, !active.replayOK && recordedContext(&s) == nil && s.Items[0].Text == "keep")
 }
 
 func TestAmbiguousContextFieldsDoNotReplaceHistory(t *testing.T) {
@@ -47,5 +47,5 @@ func TestAmbiguousContextFieldsDoNotReplaceHistory(t *testing.T) {
 	raw := json.RawMessage(`{"entries":[` + user + `,` + checkpoint + `],"entries":[` + user + `,{"type":"compaction","id":"c","parentId":"u"}]}`)
 	var s State
 	require.NoError(t, s.LoadEntries(raw))
-	require.That(t, s.RecordedContext() == nil && s.Items[0].Text == "keep")
+	require.That(t, recordedContext(&s) == nil && s.Items[0].Text == "keep")
 }

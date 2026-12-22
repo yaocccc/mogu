@@ -240,16 +240,16 @@ func TestBranchFromFSGitDropsStaleReplies(t *testing.T) {
 		return proto.FSGitResult{Git: &view.GitStatus{Branch: "br-" + baseName(p.Cwd)}}, nil
 	})
 	drain(t, m, m.requestGit())
-	if g := m.branch(m.current()); g == nil || g.Branch != "br-project" {
+	if g := m.branch(m.cur); g == nil || g.Branch != "br-project" {
 		t.Fatalf("no branch without a session: %+v", g)
 	}
 	// A reply for an older request (or another directory) is ignored.
 	m.gitReady(request{version: m.git.version - 1, cwd: "/project"}, proto.FSGitResult{Git: &view.GitStatus{Branch: "stale"}})
-	require.That(t, m.branch(m.current()).Branch == "br-project", "stale reply applied")
+	require.That(t, m.branch(m.cur).Branch == "br-project", "stale reply applied")
 	stale := request{version: m.git.version, cwd: m.git.cwd}
 	drain(t, m, m.setProject("/other"))
 	m.gitReady(stale, proto.FSGitResult{Git: &view.GitStatus{Branch: "stale"}})
-	if g := m.branch(m.current()); g == nil || g.Branch != "br-other" {
+	if g := m.branch(m.cur); g == nil || g.Branch != "br-other" {
 		t.Fatalf("project switch: %+v", g)
 	}
 	// A daemon without fs.git: no branch, no error toast.
@@ -258,7 +258,7 @@ func TestBranchFromFSGitDropsStaleReplies(t *testing.T) {
 	})
 	m.toast = toast{}
 	drain(t, m, m.requestGit())
-	require.That(t, m.branch(m.current()) == nil && !m.toastActive(time.Now()), "missing fs.git surfaced")
+	require.That(t, m.branch(m.cur) == nil && !m.toastActive(time.Now()), "missing fs.git surfaced")
 	// A session's own Meta.Git wins.
 	tb := focusLive(t, m, d, "a")
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Git = &view.GitStatus{Branch: "session-branch"} })

@@ -30,6 +30,13 @@ func raw(v any) json.RawMessage {
 	return b
 }
 
+func itoa(n int) string { return fmt.Sprint(n) }
+
+func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
+	_, every := m.nextTick(now)
+	return every > 0, every
+}
+
 func snapshot(id string) proto.Snapshot {
 	return proto.Snapshot{Revision: 3, Meta: proto.SessionMeta{
 		SessionInfo: proto.SessionInfo{Session: id, Cwd: "/project", Phase: proto.PhaseLive, Status: proto.StatusWorking, File: "/sessions/" + id + ".jsonl", Title: "Title " + id, Source: "pi", ActiveRoute: "fixture", SelectedRoute: "fixture", SelectedThinking: "medium", SelectionVersion: 1},

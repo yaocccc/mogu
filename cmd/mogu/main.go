@@ -45,8 +45,9 @@ func run(args []string, out, stderr io.Writer) error {
 	if f.NArg() != 0 || opts.File != "" && opts.Continue {
 		return errors.New("unexpected arguments (use --session or --continue, not both)")
 	}
-	// The UI language also covers the messages printed before the TUI starts.
-	lang := config.LoadLanguage()
+	// Read client preferences once; the UI language also covers pre-TUI errors.
+	appearance := config.ReadPreferences()
+	lang := appearance.Language()
 	// connectTarget dials one resolved target and checks its protocol.
 	connectTarget := func(ctx context.Context, target client.Target) (*client.Client, proto.DaemonInfo, error) {
 		var info proto.DaemonInfo
@@ -132,7 +133,6 @@ func run(args []string, out, stderr io.Writer) error {
 			}
 		}
 	}
-	appearance := config.ReadPreferences()
 	opts.Theme, opts.Keys, err = appearance.Load()
 	if err != nil {
 		return fmt.Errorf(lang.Text("load client preferences: %w", "读取客户端偏好失败：%w"), err)

@@ -21,29 +21,25 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 	case proto.MethodSessionsLive:
 		return receiveJSON(res, m.liveReady)
 	case proto.MethodSessionsList:
-		var l proto.SessionsListResult
-		if err := json.Unmarshal(res, &l); err != nil {
-			return nil, err
-		}
-		if r.activeCache != nil {
-			m.updateSideChoices(func() { m.restoreActive(nil, r.activeCache, l) })
-			return nil, nil
-		}
-		if r.titleTabs != nil {
-			m.acceptTabTitles(r, l.Sessions)
-			return nil, nil
-		}
-		if r.action == actResume {
-			return m.resumeReady(r, l), nil
-		}
-		return m.recentReady(r, l), nil
+		return receiveJSON(res, func(l proto.SessionsListResult) tea.Cmd {
+			if r.activeCache != nil {
+				m.updateSideChoices(func() { m.restoreActive(nil, r.activeCache, l) })
+				return nil
+			}
+			if r.titleTabs != nil {
+				m.acceptTabTitles(r, l.Sessions)
+				return nil
+			}
+			if r.action == actResume {
+				return m.resumeReady(r, l)
+			}
+			return m.recentReady(r, l)
+		})
 	case proto.MethodSessionFork:
 		return receiveJSON(res, func(v proto.SessionForked) tea.Cmd { return m.forkReady(r, v) })
 	case proto.MethodSessionToolView:
 		v, _ := decode[proto.ToolViewResult](res)
 		return m.namedReady(r, v), nil
-	case proto.MethodSessionWorkerTranscript:
-		return updateJSON(res, func(v proto.WorkerTranscript) { m.childReady(r, v) })
 	case proto.MethodSessionsDirs:
 		return updateJSON(res, func(v proto.DirsResult) { m.dirs = v.Dirs }) // the project count without projects support
 	case proto.MethodFSDirs:
@@ -283,7 +279,7 @@ func (m *Model) stopSession(id string, force bool) tea.Cmd {
 	if t := m.byHandle(id); force && t != nil {
 		p.BindingEpoch = t.stopEpoch()
 	}
-	return m.call(request{method: proto.MethodSessionClose, session: id, force: force}, p)
+	return m.call(request{method: proto.MethodSessionClose, session: id}, p)
 }
 
 // failed handles a daemon error response.
@@ -325,9 +321,6 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		return m.notifyCreation(t, levelError, m.tr("Acknowledgement failed · ", "确认知悉失败 · ")+m.creationUnconfirmed())
 	case r.method == proto.MethodSessionToolView:
 		return m.namedReady(r, proto.ToolViewResult{})
-	case r.action == actChild:
-		// The page explains it; not_found is about the recording, not the tab.
-		m.childFailed(r, e)
 	case r.method == proto.MethodSessionFork:
 		// A refused fork leaves the source tab alone, whatever the code.
 		m.forkFailed(r, e)

@@ -56,7 +56,7 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 	if err != nil || len(ops) == 0 {
 		return nil
 	}
-	instance, availability := s.describe([]catalog.Member{m})
+	instance, availability := s.describe(m, true)
 	if policy == driver.BranchEvidence {
 		instance = m.Instance
 	}

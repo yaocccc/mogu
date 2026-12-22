@@ -10,7 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestNestedForkCheckpoint(t *testing.T) {
+func TestNestedForkPrefixAndOrdinals(t *testing.T) {
 	const child = `{"type":"message","id":"r","parentId":"a","parentToolCallId":"p","message":{"role":"toolResult","toolCallId":"tool","details":{"value":1}}}`
 	const snapshot = `{"entries":[
 {"type":"message","id":"a","message":{"role":"user","content":"A"}},
@@ -19,22 +19,12 @@ func TestNestedForkCheckpoint(t *testing.T) {
 {"type":"message","id":"b","parentId":"reply","message":{"role":"user","content":"B"}}],"leafId":"b"}`
 	var state State
 	require.NoError(t, state.LoadEntries([]byte(snapshot)))
-	checkpoint := state.ForkCheckpoint()
 	plan, err := PrepareFork("a", []byte(snapshot))
 	require.NoError(t, err)
 	review := plan.Review()
-	if !review.ReplyCompleted || review.NextUserID != "b" || !checkpoint.Matches(review) {
-		t.Error("identical nested prefix did not match")
-	}
-	require.That(t, len(plan.preview.Prefix) == 3 && string(plan.preview.Prefix[1]) == child && checkpoint.SamePrefix(checkpoint, review), "lost native child prefix")
+	require.That(t, review.ReplyCompleted && review.NextUserID == "b", "unexpected review")
+	require.That(t, len(plan.preview.Prefix) == 3 && string(plan.preview.Prefix[1]) == child, "lost native child prefix")
 	require.That(t, len(state.Items) == 3 && state.Items[1].MessageIndex == 3 && state.Items[2].MessageIndex == 4, "lost native ordinals")
-	inner := strings.Replace(snapshot, `"parentToolCallId":"p","message":{`, `"message":{"parentToolCallId":"p",`, 1)
-	equivalent, err := PreviewFork("a", []byte(inner))
-	require.NoError(t, err)
-	require.That(t, checkpoint.Matches(equivalent), "equivalent message ownership did not match")
-	other, err := PreviewFork("a", []byte(strings.Replace(inner, `"value":1`, `"value":2`, 1)))
-	require.NoError(t, err)
-	require.That(t, !checkpoint.Matches(other), "changed child matched original checkpoint")
 }
 
 func TestNestedForkTurnEvidence(t *testing.T) {

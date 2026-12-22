@@ -169,7 +169,7 @@ func TestPluginChecklistSidebarPadding(t *testing.T) {
 		require.That(t, len(buttons) == 1 && buttons[0].X == 0 && buttons[0].Width == inner, buttons)
 		for _, x := range []int{0, tc.indent, inner - 1} {
 			ctx.PluginHoverX = x
-			hover := SidebarRows(nil, th, tc.width, height, ctx)[y]
+			hover := sidebarRows(nil, th, tc.width, height, ctx)[y]
 			bg, _, reset := strings.Cut(hover, "\x1b[49m")
 			require.That(t, strings.HasPrefix(hover, strings.Repeat(" ", start)+cardBackground(th)) && ansi.Strip(hover) == ansi.Strip(row), hover)
 			require.That(t, reset && ansi.StringWidth(bg) == start+inner, hover)
@@ -264,14 +264,14 @@ func TestPluginInlineThemeAndLiteralText(t *testing.T) {
 		"": th.Text, "default": th.Text, "muted": th.Muted, "accent": th.Accent,
 		"success": th.Success, "warning": th.Warning, "danger": th.Error,
 	} {
-		got := PluginInline(literal, []view.PluginSpan{{Text: literal, Tone: tone}}, th)
+		got := pluginInline(literal, []view.PluginSpan{{Text: literal, Tone: tone}}, th)
 		require.That(t, got == paint(literal, color), tone, got)
 	}
 	spans := []view.PluginSpan{
 		{Text: "B", Bold: true}, {Text: "I", Italic: true}, {Text: "U", Underline: true},
 		{Text: "S", Strike: true}, {Text: "中", Code: true}, {Text: "plain"},
 	}
-	got := PluginInline("BIUS中plain", spans, th)
+	got := pluginInline("BIUS中plain", spans, th)
 	require.That(t, ansi.Strip(got) == "BIUS中plain" && strings.HasSuffix(got, paint("plain", th.Text)), got)
 	for _, code := range []string{"1", "3", "4", "9", "48;2;18;52;86"} {
 		require.That(t, strings.Contains(got, "\x1b["+code+";") || strings.Contains(got, ";"+code+"m"), code, got)
@@ -301,8 +301,8 @@ func TestPluginInlineRejectsWholeInvalidProjection(t *testing.T) {
 		{strings.Repeat("x", len(many)), many},
 		{long, []view.PluginSpan{{Text: long, Tone: "success"}}},
 	} {
-		got := PluginInline(tc.text, tc.spans, th)
-		require.That(t, got == PluginInline(tc.text, nil, th), tc.text, got)
+		got := pluginInline(tc.text, tc.spans, th)
+		require.That(t, got == pluginInline(tc.text, nil, th), tc.text, got)
 		require.That(t, !strings.Contains(got, "EVIL") && !strings.Contains(got, "\x1b[2J") && !strings.ContainsAny(got, "\x00\u202e"), got)
 	}
 }
@@ -312,7 +312,7 @@ func TestPluginInlineCardWrapAndReset(t *testing.T) {
 	c := view.PluginCard{Text: "中文测试\n 下行\tend", Spans: []view.PluginSpan{
 		{Text: "中文测试\n", Tone: "success"}, {Text: " 下行\t", Tone: "warning"}, {Text: "end"},
 	}}
-	got := PluginInline(c.Text, c.Spans, th)
+	got := pluginInline(c.Text, c.Spans, th)
 	want := paint("中文测试", th.Success) + "\n" + paint(" 下行 ", th.Warning) + paint("end", th.Text)
 	require.That(t, got == want, got, want)
 	body := pluginWidget(c, nil).body(Dashboard{}, 4, th)
@@ -322,9 +322,14 @@ func TestPluginInlineCardWrapAndReset(t *testing.T) {
 	}
 	ctx := SidebarContext{Plugins: []view.PluginCard{c}}
 	y := SidebarGeometry(24, ctx).PluginStart
-	rows := SidebarRows(nil, th, 30, 24, ctx)
+	rows := sidebarRows(nil, th, 30, 24, ctx)
 	require.That(t, strings.Contains(rows[y+1], paint("中文测试", th.Success)) && strings.Contains(rows[y+2], paint(" 下行 ", th.Warning)), rows[y:y+3])
 	const emoji = "👩‍💻"
-	got = PluginInline(emoji+"x", []view.PluginSpan{{Text: "👩", Bold: true}, {Text: "‍💻x", Tone: "danger"}}, th)
+	got = pluginInline(emoji+"x", []view.PluginSpan{{Text: "👩", Bold: true}, {Text: "‍💻x", Tone: "danger"}}, th)
 	require.That(t, strings.Contains(got, emoji) && strings.HasSuffix(got, paint("x", th.Error)) && ansi.StringWidth(got) == 3, got)
+}
+
+func pluginInline(text string, spans []view.PluginSpan, th config.Theme) string {
+	rows := strings.Split(Clean(text), "\n")
+	return strings.Join(pluginInlineRows(text, spans, rows, th, false), "\n")
 }

@@ -67,8 +67,8 @@ func TestStableScanIsReadOnly(t *testing.T) {
 	require.That(t, scan(a), "missed activity or cwd change")
 	latest, err := s.Resolve(ctx, child.Key)
 	require.That(t, err == nil && latest.Activity == at && latest.ID == c.ID, latest, err)
-	members, err := s.Members(ctx, c.ID)
-	require.That(t, err == nil && members[0].Availability == "cwd_changed" && members[0].Instance == "a", members, err)
+	member, err := s.CurrentMember(ctx, c.ID)
+	require.That(t, err == nil && member.Availability == "cwd_changed" && member.Instance == "a", member, err)
 	child.CWD = c.CWD
 	require.That(t, scan(a) && !scan(a), "recovery did not settle")
 }
@@ -104,14 +104,14 @@ func TestScanSnapshotExcludesNewSessionsAndRechecksProbe(t *testing.T) {
 		return driver.Page{Entries: []driver.Metadata{newSession}}, nil
 	}
 	require.NoError(t, sc.scan(ctx, i, nil, func() {}))
-	ms, err := s.Members(ctx, l.ID)
-	require.That(t, err == nil && ms[0].Availability == "missing", ms, err)
+	m, err := s.CurrentMember(ctx, l.ID)
+	require.That(t, err == nil && m.Availability == "missing", m, err)
 	d.page = func(context.Context, string) (driver.Page, error) {
 		return driver.Page{Entries: []driver.Metadata{old, newSession}}, nil
 	}
 	require.NoError(t, sc.scan(ctx, i, nil, func() {}))
-	ms, err = s.Members(ctx, l.ID)
-	require.That(t, err == nil && ms[0].Availability == "available" && len(listing(t, s, "", false)) == 2, ms, err)
+	m, err = s.CurrentMember(ctx, l.ID)
+	require.That(t, err == nil && m.Availability == "available" && len(listing(t, s, "", false)) == 2, m, err)
 }
 
 func TestScanRestartKeepsRootAndOwner(t *testing.T) {

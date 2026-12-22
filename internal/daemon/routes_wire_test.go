@@ -194,7 +194,7 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	cwd := t.TempDir()
 	fake := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "store", Models: []driver.Model{{Provider: "p", ID: "a"}, {Provider: "p", ID: "b"}}})
 	capture := &captureRouteFake{fake, make(chan driver.Binding, 1)}
-	f, srv := fixture{}.listen(t, routeWireConfig(t, cwd, driver.Instance{ID: "local", Kind: "fake", Driver: capture, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true, FollowUp: true, SetModel: true}}))
+	f, srv := fixture{}.listen(t, routeWireConfig(t, cwd, driver.Instance{ID: "local", Kind: "fake", Driver: capture, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true, FollowUp: true}}))
 	defer f.s.Close()
 	defer srv.Close()
 	a, b := f.connect(t), f.connect(t)

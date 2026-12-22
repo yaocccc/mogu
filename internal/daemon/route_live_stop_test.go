@@ -106,7 +106,7 @@ func TestRouteLiveStopBinding(t *testing.T) {
 				// An event already in the mailbox must not interrupt a controlled release.
 				require.NoError(t, d.Emit(d.binding, driver.Event{Kind: driver.BindingError}))
 				late := nextCodexPost(t, h)
-				h.releaseClosedRoute(nil)
+				h.releaseRouteWriter(releaseGraceful, nil)
 				late()
 				require.That(t, !h.routes.paused && h.snapshot.Items[0].Running, "late event interrupted release")
 			}

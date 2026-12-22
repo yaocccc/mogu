@@ -4,10 +4,10 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 4):**
+**First connection (protocol 5):**
 
 1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 4 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+2. [Check the version](#version-check) on every connection. Protocol 5 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
 See the [method and event index](guide.md#protocol-overview). The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go) and [dashboard.go](../internal/view/dashboard.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.1.0 on myhost (protocol 4)
+mogud 0.1.0 on myhost (protocol 5)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.1.0 on myhost (protocol 4)
 | --- | --- | --- |
 | `GET /ws` | device credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":4,"auth":2}` |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":5,"auth":2}` |
 
 The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
@@ -65,9 +65,9 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 ### Transport encryption
 
-`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 4`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v4` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
+`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 5`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v5` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
 
-Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v4` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v5` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
 **`/ws` (paired device).**
 
@@ -109,7 +109,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.1.0","protocol":4,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.1.0","protocol":5,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -121,13 +121,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `4`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `5`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 4 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary.
+Protocol 5 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary.
 
 #### Listing and reopening sessions
 
@@ -316,7 +316,7 @@ The daemon can attach a resolved [`display`](../internal/view/tool_display.go) t
 
 - `plugin` identifies the source: an enabled plugin ID, or the reserved `@host` for [templates built into mogud](tool-views.md#built-in-templates-and-precedence). Do not treat `@host` as a plugin that can be listed or configured. The other fields are optional: `expanded` suggests initial expansion; `title` and `badge` are span arrays; `blocks` is the card body. Current tool cards set `genericDetail:true`: keep the host’s native tool details. They do not preload `detail` or named pages, even on a full item. A card or row may carry `timer:{startedAt,finishedAt?}` in Unix milliseconds. Tick locally until a finish is supplied.
 - Each span has `text`, optional `tone` (`default`, `muted`, `dim`, `accent`, `success`, `warning`, `danger`) and optional boolean `bold`, `italic`, `underline`, `strike`, `code`. Concatenate in order. Block `kind` selects `line`, `heading`, `text` or `field` with `spans` (and a plain `label` for fields); `code`, `output` or `markdown` with a `text` string; `section` with `label`, nested `blocks` and initial `collapsed`; `list` with `rows`; or `button` with `label`. `omitted` counts clipped lines or matching rows left out.
-- A row may have `spans`, `meta` (also spans), optional `marker` (spans: a leading mark or icon; if their concatenated text is exactly `[loading]`, with no extra whitespace, clients show an accent-colored animated loading indicator instead, or a static fallback if they cannot animate, regardless of tool name or `markerLabel`; elsewhere this text is literal), `markerLabel` (plain text: the marker's screen-reader and hover label, not shown separately), `hint` (spans after the title that may be truncated; it does not change the child page title), `timer` and nested `blocks`. `collapsed:true` initially folds the row’s blocks.
+- A row may have `spans`, `meta` (also spans), optional `marker` (spans: a leading mark or icon; if their concatenated text is exactly `[loading]`, with no extra whitespace, clients show an accent-colored animated loading indicator instead, or a static fallback if they cannot animate, regardless of tool name or `markerLabel`; elsewhere this text is literal), `markerLabel` (plain text: the marker's screen-reader and hover label, not shown separately), `hint` (spans after the title that may be truncated; it does not change the named view title), `timer` and nested `blocks`. `collapsed:true` initially folds the row’s blocks.
 - Treat all content as untrusted text. Only `markdown` allows inline emphasis, bold, strike and code; never execute HTML, links, terminal controls or commands. Skip unknown kinds. Keep the actual tool name, error state and access to the raw result. No template, callbacks or bridge instructions are needed. Missing or unusable views fall back to ordinary rendering.
 
 **Paging and replacement.** The daemon evaluates the [active declaration](tool-views.md) against the original item. The native payload and history remain authoritative. The encoded card is limited to 8 KiB. Text can be shortened; invalid, empty or over-budget cards are dropped. Display bytes also count toward page limits. A page can omit a card to fit. A lazy summary or placeholder with an actionable card is enough for a named read; `session.itemChunk` still loads the original item, not the named page. Never merge a previous display into a replacement. An output change can turn an append into a tail replacement, and changing or disabling a plugin can refresh already loaded items. Honor `windowReset` and invalidate cached full items as for any other replacement.
@@ -325,16 +325,15 @@ The daemon can attach a resolved [`display`](../internal/view/tool_display.go) t
 
 ```jsonl
 {"id":31,"method":"session.toolView","params":{"session":"X","bindingEpoch":0,"item":"item-7","target":"opaque-target"}}
-{"id":31,"result":{"open":{"container":"inspector","title":"Task 0","blocks":[{"kind":"text","spans":[{"text":"Tests passed"}]}]},"transcript":{"kind":"subsession","task":0}}}
+{"id":31,"result":{"open":{"container":"inspector","title":"Task 0","blocks":[{"kind":"text","spans":[{"text":"Tests passed"}]}]}}}
 ```
 
-This is a read-only snapshot, not a new subscription. Neither loading history nor rendering a card triggers a read or a click. The daemon rechecks the subscription, history access and writer epoch on every read. It locates a unique parent in the full native snapshot and evaluates the current card again. The target binds the registry generation, session, parent, named view and stable key; the epoch is checked separately. This read runs no Lua callback, starts no writer and fetches no recording. Missing required fields give `bad_request`; inaccessible or stale targets give `not_found`. The entire encoded result is limited to **64 KiB**. Text may be shortened; `unavailable` with reason `budget_exceeded` or `too_large` means the view could not be returned.
+This is a read-only snapshot, not a new subscription. Neither loading history nor rendering a card triggers a read or a click. The daemon rechecks the subscription, history access and writer epoch on every read. It locates a unique parent in the full native snapshot and evaluates the current card again. The target binds the registry generation, session, parent, named view and stable key; the epoch is checked separately. This read runs no Lua callback and starts no writer. Missing required fields give `bad_request`; inaccessible or stale targets give `not_found`. The entire encoded result is limited to **64 KiB**. Text may be shortened; `unavailable` with reason `budget_exceeded` or `too_large` means the view could not be returned.
 
-- `open` is a read-only [PluginView](#plugin-command-panels) with `container:"inspector"`. Optional `transcript` (`view.DisplayOpen`) offers a separate recording control, not messages, a native reference or permission. Only after another explicit user action call [`session.workerTranscript`](#7-subsession-conversations) with the parent’s `toolId` and `transcript.task`. Keep the inspector usable without a recording.
-- While the page is open, coalesce parent updates, avoid parallel reads of the same target on a slow link and discard replies for a superseded target or binding. After reconnecting, resubscribe first. Reread only for the same daemon, logical session, plugin and parent, using the unique matching row or button `key` on the new card and its **current** target and epoch. On missing or ambiguous identity, expiry or failure, show unavailability or native details. Never guess by position, initiate a recording read or replay `plugins.run` or `plugins.act` during recovery.
-- **Legacy wire format.** These fields remain available to clients that implement the old controls. The current TUI and Web clients do not invoke those controls. A legacy full item may supply inspector blocks in `detail` (up to 64 KiB, possibly shortened or omitted; otherwise use `blocks`); `genericDetail:true` still selects native details. A legacy `row.open` such as `{"kind":"subsession","task":0}` offers an explicit recording read using `open.task` instead of a named view. A legacy `collapsed:true` row has nested blocks instead of `open`. Look up the full detail row by task number first: only it may carry `open.header` and `open.intro` projected from `subsession.header` and `subsession.intro` when both rows refer to the same task. These read-only arrays (`[]DisplayBlock`) and the row body remain usable without a recording. For either recording control, show the header once before the intro in the scrolling page, even when a recorded user message replaces the intro; `open.collapseTools:true` on the old control or `transcript.collapseTools:true` on the new one initially folds recorded tool calls and results.
+- `open` is a read-only [PluginView](#plugin-command-panels) with `container:"inspector"`.
+- While the page is open, coalesce parent updates, avoid parallel reads of the same target on a slow link and discard replies for a superseded target or binding. After reconnecting, resubscribe first. Reread only for the same daemon, logical session, plugin and parent, using the unique matching row or button `key` on the new card and its **current** target and epoch. On missing or ambiguous identity, expiry or failure, show unavailability or native details. Never guess by position or replay `plugins.run` or `plugins.act` during recovery.
 
-**Usage is not display data.** A Pi [usage declaration](tool-views.md#usage-projection) can contribute live counters to `meta.working` and finalized activity to Dashboard statistics even for clients that omit `toolDisplay`. Use the daemon totals; do not add counters from the card or child transcript again. Built-in `@host` templates never count usage; without an enabled declaration, such as the Pi Worker example, usage reported inside tool details is not counted.
+**Usage is not display data.** A Pi [usage declaration](tool-views.md#usage-projection) can contribute live counters to `meta.working` and finalized activity to Dashboard statistics even for clients that omit `toolDisplay`. Use the daemon totals; do not add counters from the card again. Built-in `@host` templates never count usage; without an enabled declaration, such as the Pi Worker example, usage reported inside tool details is not counted.
 
 #### Native Codex file changes and unknown items
 
@@ -404,39 +403,7 @@ Use `method` to choose the dialog UI. Treat `title` and `placeholder` as display
 
 **Restoring the view:** If the session still exists, [reopen it](#listing-and-reopening-sessions) by `logicalId`. Subscribe again and replace the local snapshot. Check outstanding receipts by their original IDs, not by replaying inputs.
 
-### 7. Subsession conversations
-
-`session.workerTranscript` requires `meta.actions.workerTranscript` and an enabled plugin declaration. Neither native Pi nor Codex offers this capability. The [Worker example](tool-views.md#try-workerlua) displays task summaries from tool results; it does not read recordings.
-
-Address a task either by the parent item's `toolId` plus `transcript.task` (legacy `row.open.task`) or by a recording `id` (UUID). Never infer an ID from a row position or display text. Send exactly one form, never both (`bad_request`). The declaration, not this protocol, defines where tasks, indices and recording descriptors (`{"version":1,"id":"<uuid>"}`) live in `details`. The method returns that task's own conversation as ordinary display items, the same `view.Item` blocks as the session transcript (the history the task inherited from its fork is left out). A routed reader must be subscribed to the current writer; echo the snapshot's `bindingEpoch` (optional only on its first generation). A selection for the next turn does not redirect this read. Stale epochs and recordings not reported by a live tool on this writer cannot be read through another writer:
-
-```jsonl
-{"id":10,"method":"session.workerTranscript","params":{"session":"X5ND…","id":"<uuid>"}}
-{"id":11,"method":"session.workerTranscript","params":{"session":"X5ND…","toolId":"call_1","task":0,"revision":42}}
-```
-
-The result has `id`, `revision`, `items` (absent when empty), `omitted` (leading items left out to keep a reply below about 8 MiB), `model` (the task's model, such as `provider/id`), `busy` (the task is producing records), `ended` (no further records are expected), `status` (the recording's terminal status as reported by the provider) and `incomplete`, `reason`, `error` (see below).
-
-- **Message layouts.** Recorded `user` and `assistant` items may carry `item.display.detail` blocks from the active plugin. Show them with expandable original `item.text`, or use the text alone if absent or unsupported. The layout does not replace the text.
-- **Polling.** While `ended` is `false`, ask again (for example every 500 ms) with the last `revision`. If nothing changed the reply is only `{"id","revision","unchanged":true}` plus the current `busy` and `ended`. Revisions are unique within one daemon run. All clients share one read of a recording, at most about four reads a second; a finished recording is not read again.
-- **Temporary read failure.** With `incomplete:true`, `reason:"failed"` and `ended:false`, keep the displayed items and continue polling. The daemon retries from the last verified cursor after about two seconds. If a read times out locally, retry the same read on the same binding.
-- **Only the session's own recordings.** The daemon resolves the current top-level tool, its active declaration, task and recording, never a client-selected method or path. Every read also requires that the running backend reported this recording for this tool and declaration in a live update; history alone cannot grant access. A grant is tied to the declared method and tool name, so a different reader or a reused tool ID cannot inherit it; reloading the declarations restarts cursors. Unknown or undeclared recordings return `not_found`. The daemon reads through the backend, never from local files.
-- **No agent is started.** Without a running agent the request fails, and a recording read earlier is dropped once its agent stops.
-- **Incomplete recordings.** `incomplete:true` means the recording ended without a complete terminal record, the task ended without one, or a read failed after content was shown. Only in the last case `reason` is set (one of the reasons below); `error` is the backend's untranslated detail, if any.
-
-Failures use code `unavailable` and a machine-readable `reason` in the error object, for example `{"code":"unavailable","message":"…","reason":"missing"}`. Use `reason` to explain the cause in your own language; `message` is an untranslated detail:
-
-| `reason` | Meaning |
-| --- | --- |
-| `not_live` | The session has no running agent; nothing was started |
-| `unsupported` | The backend lacks the requested recording reader |
-| `not_recorded` | The task saved no recording (only when addressed by `toolId` and `task`) |
-| `missing` | The recording is gone or was cleaned up |
-| `denied` | The agent may not read the recording |
-| `invalid` | The descriptor, the reply or the records are malformed |
-| `failed` | The read failed or timed out; asking again retries after about 2 s |
-
-### 8. Fork from a turn
+### 7. Fork from a turn
 
 **Codex.** Pass the full user item ID from the transcript, not a turn ID:
 
@@ -569,7 +536,7 @@ Each `proto.PluginInfo` has `id` and the following settings and status:
 
 - Read `name`, `description`, `descriptionZh` and `version` from the response. Current daemons use the plugin’s returned metadata, not the old `-- @name`, `-- @description`, `-- @descriptionZh` or `-- @version` comments. Display the ID if the name is missing and allow an empty description. Prefer a nonempty `descriptionZh` for Simplified Chinese. Treat display text as untrusted and use the exact `id` for requests.
 - `enabled` means listed in `mogud.json`; `active` means running. `available` means the source is safe and readable, not that it will load successfully.
-- Optional `PluginInfo.toolViews` lists the running plugin's declared `driver:tool` keys, not templates or a guarantee of selection. The lexically first plugin ID wins each key independently for cards, usage and recordings. Overriding a card does not replace its usage or recording declaration. Optional `PluginInfo.toolViewRPCs` lists the distinct subsession method names from those declarations for display in settings. Clients cannot choose the RPC method.
+- Optional `PluginInfo.toolViews` lists the running plugin's declared `driver:tool` keys, not templates or a guarantee of selection. The lexically first plugin ID wins each key independently for cards and usage. Overriding a card does not replace its usage declaration.
 
 **Version and reload capability.** The optional fields on `proto.PluginInfo` distinguish the source version (`version`) from the loaded one (`activeVersion`). Missing versions are unknown. Use `sourceChanged` and `configChanged` for drift, even if the version strings match. The latter also covers an unreadable configuration. The last failed load can set `loadError` to `source`, `config`, `compile`, `setup` or `load`. The wire code `setup` still denotes initialization failure (`onLoad`). A running plugin keeps its loaded display metadata until replacement. The daemon never returns fingerprints, private settings or raw Lua diagnostics.
 
@@ -646,7 +613,7 @@ Ignore any of these if your client does not need them. A script that only sends 
 | `backend` | The agent rejected the command or failed | Show the message |
 | `unknown` | **The outcome is unknown** (timeout, agent exited) | **Never retry automatically**: the action may already have happened. Let the user decide |
 | `internal` | Daemon bug | Report it |
-| `unavailable` | The requested data cannot be provided; the error's optional `reason` says why (see [Subsession conversations](#7-subsession-conversations) and [Fork from a turn](#8-fork-from-a-turn)) | Explain `reason`; do not treat it as a failed action |
+| `unavailable` | The requested data cannot be provided; the error's optional `reason` says why (see [Fork from a turn](#7-fork-from-a-turn)) | Explain `reason`; do not treat it as a failed action |
 
 ## Compatibility
 

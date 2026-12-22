@@ -277,28 +277,31 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 	if h.routes.writer == nil && (!h.presentationWriterAvailable() || h.availability != "available") {
 		return catalog.Member{}, logicalUnavailable("history_unavailable")
 	}
-	ms, e := h.s.index.Members(p.ctx, h.logicalID)
+	m, e := h.s.index.CurrentMember(p.ctx, h.logicalID)
+	if errors.Is(e, sql.ErrNoRows) {
+		return catalog.Member{}, logicalUnavailable("handoff_required")
+	}
 	if e != nil {
 		return catalog.Member{}, e
 	}
 	if h.routes.transition.Load() {
 		return catalog.Member{}, logicalUnavailable("binding_changed")
 	}
-	if len(ms) == 1 && ms[0].Availability == "cwd_changed" {
+	if m.Availability == "cwd_changed" {
 		return catalog.Member{}, logicalUnavailable("cwd_changed")
 	}
-	if len(ms) != 1 || ms[0].Availability != "available" {
+	if m.Availability != "available" {
 		return catalog.Member{}, logicalUnavailable("handoff_required")
 	}
 	if h.file != "" {
-		if _, _, err := h.s.verifyFileMember(p.ctx, h.file, h.logicalID, ms[0].Key); err != nil {
+		if _, _, err := h.s.verifyFileMember(p.ctx, h.file, h.logicalID, m.Key); err != nil {
 			return catalog.Member{}, err
 		}
 	}
-	if !h.sameColdMember(ms) {
+	if h.coldMember != m {
 		return catalog.Member{}, logicalUnavailable("binding_changed")
 	}
-	return ms[0], nil
+	return m, nil
 }
 func (h *handle) routeRequest(p *peer, f sessionCall) {
 	if !h.routes.writeFenced() && (f.Method == proto.MethodSessionSubmit || f.Method == proto.MethodSessionSelectRoute) && h.deferRouteLookup(p, f) {
@@ -504,7 +507,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		if err = decode(f.Params, &v); err != nil {
 			break
 		}
-		if err = h.stopFrameTarget(f); err != nil {
+		if err = h.checkCloseTarget(f.ref); err != nil {
 			break
 		}
 		if err = h.prepareRouteClose(v.Force, tail); err != nil {
@@ -517,7 +520,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 				err = logicalUnavailable("reconciliation_required")
 			}
 		case v.Force:
-			h.releaseClosingRoute(true, func(e error) { p.reply(f.ID, nil, e) })
+			h.releaseRouteWriter(releaseForce, func(e error) { p.reply(f.ID, nil, e) })
 			return
 		default:
 			h.confirmRouteClose(p, f.Frame)

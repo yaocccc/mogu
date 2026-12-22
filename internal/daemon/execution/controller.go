@@ -142,6 +142,25 @@ func capability[T any](s *Session) (T, error) {
 	return binding, nil
 }
 
+func callCapability[T, R any](s *Session, fn func(T) (R, error)) (R, error) {
+	b, err := capability[T](s)
+	if err != nil {
+		var zero R
+		return zero, err
+	}
+	defer s.ops.Done()
+	return fn(b)
+}
+
+func doCapability[T any](s *Session, fn func(T) error) error {
+	b, err := capability[T](s)
+	if err != nil {
+		return err
+	}
+	defer s.ops.Done()
+	return fn(b)
+}
+
 // Actions intersects the declared ceiling with this exact live binding.
 // Never infer an action from a type assertion alone, or fall back to a cold
 // driver when a live binding lacks the corresponding interface.
@@ -160,38 +179,17 @@ func (s *Session) Actions(c driver.Capabilities) driver.Capabilities {
 	c.Commands = c.Commands && commands
 	_, rename := s.binding.(driver.LiveRenamer)
 	c.LiveRename = c.LiveRename && rename
-	_, recordings := s.binding.(driver.RecordingReader)
-	c.WorkerTranscript = c.WorkerTranscript && recordings
 	_, dequeue := s.binding.(driver.Dequeuer)
 	c.Dequeue = c.Dequeue && dequeue
 	return c
 }
 
 func (s *Session) RenameLive(ctx context.Context, name string, check func(context.Context) error) error {
-	b, err := capability[driver.LiveRenamer](s)
-	if err != nil {
-		return err
-	}
-	defer s.ops.Done()
-	return b.RenameLive(ctx, name, check)
+	return doCapability(s, func(b driver.LiveRenamer) error { return b.RenameLive(ctx, name, check) })
 }
 
 func (s *Session) Commands(ctx context.Context) ([]driver.Command, error) {
-	b, err := capability[driver.CommandSource](s)
-	if err != nil {
-		return nil, err
-	}
-	defer s.ops.Done()
-	return b.Commands(ctx)
-}
-
-func (s *Session) ReadRecording(ctx context.Context, req driver.RecordingRequest) (driver.RecordingPage, error) {
-	b, err := capability[driver.RecordingReader](s)
-	if err != nil {
-		return driver.RecordingPage{}, err
-	}
-	defer s.ops.Done()
-	return b.ReadRecording(ctx, req)
+	return callCapability(s, func(b driver.CommandSource) ([]driver.Command, error) { return b.Commands(ctx) })
 }
 
 // CheckNext is a read-only preflight before a next operation may leave
@@ -201,52 +199,34 @@ func (s *Session) CheckNext(ctx context.Context) error {
 	if _, ok := s.binding.(checker); !ok {
 		return nil
 	}
-	c, err := capability[checker](s)
-	if err != nil {
-		return err
-	}
-	defer s.ops.Done()
-	return c.CheckNext(ctx)
+	return doCapability(s, func(c checker) error { return c.CheckNext(ctx) })
 }
 
 func (s *Session) CanConfirmIdle() bool { _, ok := s.binding.(idleEvidence); return ok }
 func (s *Session) ConfirmIdle(ctx context.Context) (bool, error) {
-	p, err := capability[idleEvidence](s)
-	if err != nil {
-		return false, err
-	}
-	defer s.ops.Done()
-	return p.ConfirmIdle(ctx)
+	return callCapability(s, func(p idleEvidence) (bool, error) { return p.ConfirmIdle(ctx) })
 }
 
 // ConfirmRelease is stronger than the foreground proof used for settlement
 // and admitting the next turn. Some writers own additional native work.
 func (s *Session) ConfirmRelease(ctx context.Context) (bool, error) {
-	p, err := capability[idleEvidence](s)
-	if err != nil {
-		return false, err
-	}
-	defer s.ops.Done()
-	if ok, err := p.ConfirmIdle(ctx); !ok || err != nil {
-		return false, err
-	}
-	if guard, ok := p.(interface {
-		BackgroundIdle(context.Context) (bool, error)
-	}); ok {
-		return guard.BackgroundIdle(ctx)
-	}
-	return true, nil
+	return callCapability(s, func(p idleEvidence) (bool, error) {
+		if ok, err := p.ConfirmIdle(ctx); !ok || err != nil {
+			return false, err
+		}
+		if guard, ok := p.(interface {
+			BackgroundIdle(context.Context) (bool, error)
+		}); ok {
+			return guard.BackgroundIdle(ctx)
+		}
+		return true, nil
+	})
 }
 
 // ReadLiveHistory authenticates the selected leaf while this generation owns
 // its writer. Do not substitute a cold "latest" read if unsupported.
 func (s *Session) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
-	r, err := capability[driver.LiveHistoryReader](s)
-	if err != nil {
-		return driver.History{}, err
-	}
-	defer s.ops.Done()
-	return r.ReadLiveHistory(ctx, after)
+	return callCapability(s, func(r driver.LiveHistoryReader) (driver.History, error) { return r.ReadLiveHistory(ctx, after) })
 }
 
 // Fork reads an immutable prefix; it must not take the send or stop slot.
@@ -254,22 +234,12 @@ func (s *Session) Fork(ctx context.Context, req driver.ForkRequest) (driver.Fork
 	if req.Key != s.source.Key {
 		return driver.ForkResult{}, ErrIdentity
 	}
-	f, err := capability[driver.Forker](s)
-	if err != nil {
-		return driver.ForkResult{}, err
-	}
-	defer s.ops.Done()
-	return f.Fork(ctx, req)
+	return callCapability(s, func(f driver.Forker) (driver.ForkResult, error) { return f.Fork(ctx, req) })
 }
 
 // LiveModels consults only the currently owned binding. It is not a reason to acquire a writer.
 func (s *Session) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
-	c, err := capability[driver.LiveCatalog](s)
-	if err != nil {
-		return nil, err
-	}
-	defer s.ops.Done()
-	return c.LiveModels(ctx, display)
+	return callCapability(s, func(c driver.LiveCatalog) ([]driver.RouteModel, error) { return c.LiveModels(ctx, display) })
 }
 
 func (s *Session) CanReadPluginSnapshot() bool {
@@ -279,12 +249,7 @@ func (s *Session) CanReadPluginSnapshot() bool {
 
 // PluginSnapshot reads only this generation's already-owned binding.
 func (s *Session) PluginSnapshot(ctx context.Context, pluginID string) (json.RawMessage, error) {
-	r, err := capability[driver.PluginSnapshotReader](s)
-	if err != nil {
-		return nil, err
-	}
-	defer s.ops.Done()
-	return r.PluginSnapshot(ctx, pluginID)
+	return callCapability(s, func(r driver.PluginSnapshotReader) (json.RawMessage, error) { return r.PluginSnapshot(ctx, pluginID) })
 }
 
 // Answer is generation-scoped but deliberately independent of Send's ACK
@@ -293,12 +258,7 @@ func (s *Session) Answer(ctx context.Context, a driver.Answer) error {
 	if a.Source != s.source {
 		return driver.ErrClosed
 	}
-	r, err := capability[driver.Responder](s)
-	if err != nil {
-		return err
-	}
-	defer s.ops.Done()
-	return r.Answer(ctx, a)
+	return doCapability(s, func(r driver.Responder) error { return r.Answer(ctx, a) })
 }
 
 // InitialLeaf is the native selection confirmed during this acquisition,

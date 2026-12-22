@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/lipgloss/v2"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/tui/threads"
@@ -29,20 +28,19 @@ type sessionColors struct {
 }
 
 func sessionPalette(theme config.Theme) sessionColors {
-	r, g, b, _ := lipgloss.Color(theme.Text).RGBA()
-	mr, mg, mb, _ := lipgloss.Color(theme.Muted).RGBA()
+	tc, mc := colorRGBA(theme.Text), colorRGBA(theme.Muted)
 	mid := func(a, b uint32) uint32 { return ((a >> 8) + (b >> 8) + 1) / 2 }
 	return sessionColors{
 		text: workbenchColor(theme.Text), muted: workbenchColor(theme.Muted),
-		midpoint: fmt.Sprintf("%d;%d;%d", mid(r, mr), mid(g, mg), mid(b, mb)),
+		midpoint: fmt.Sprintf("%d;%d;%d", mid(tc[0], mc[0]), mid(tc[1], mc[1]), mid(tc[2], mc[2])),
 		accent:   workbenchAccent(theme), warning: workbenchColor(theme.Warning),
 		success: workbenchColor(theme.Success), failure: workbenchColor(theme.Error),
 	}
 }
 
 func workbenchColor(color string) string {
-	r, g, b, _ := lipgloss.Color(color).RGBA()
-	return fmt.Sprintf("%d;%d;%d", r>>8, g>>8, b>>8)
+	c := colorRGBA(color)
+	return fmt.Sprintf("%d;%d;%d", c[0]>>8, c[1]>>8, c[2]>>8)
 }
 
 // workbenchStyle resets only the attributes it changes; never paint a background.
@@ -177,11 +175,6 @@ func ProjectCard(name, path string, width int, active, focused, hovered, moreHov
 
 // ScrollbarMark retains the transcript and popup scroll palette.
 func ScrollbarMark(mark string) string { return workbenchStyle(mark, workbenchMuted, false) }
-
-// NewSessionLabel renders the sidebar navigation action.
-func NewSessionLabel(theme config.Theme) string {
-	return navLabel(false, false, false, theme)
-}
 
 func navLabel(home, selected, hovered bool, theme config.Theme) string {
 	label, icon := tr(theme, "New session", "新会话"), "+"

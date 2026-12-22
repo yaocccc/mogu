@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"time"
 )
@@ -29,123 +28,6 @@ type ForkPreview struct {
 	LeafID, NextUserID, Text, Reply, Timestamp string
 	Turn, ExcludedTurns                        int
 	ReplyCompleted                             bool
-	// Checkpoints compare only the copied prefix and next user boundary;
-	// later streaming messages are deliberately not part of this history.
-	history      []record
-	prefixIDs    []string
-	branchIDs    map[string]bool
-	snapshotLeaf string
-}
-
-// ForkCheckpoint is an immutable view of the currently displayed branch. Record
-// messages are replaced, not mutated in place, by State.Apply/LoadEntries.
-// Keeping both the request and response checkpoints detects changed history
-// without treating a delta in a later turn as a stale fork selection.
-type ForkCheckpoint struct {
-	records      []record
-	persisted    int
-	leaf, active string
-	pathIDs      map[string]bool
-}
-
-func (s *State) ForkCheckpoint() ForkCheckpoint {
-	return ForkCheckpoint{records: slices.Concat(s.records, s.live), persisted: len(s.records), leaf: s.leaf, active: s.active, pathIDs: s.pathIDs}
-}
-
-// ResolveUserID translates a display alias using the immutable request history.
-// Persisted records retain their native ID. A not-yet-reconciled live record is
-// matched by its exact ordered prefix (including timestamps), never by text.
-func (c ForkCheckpoint) ResolveUserID(selected string, snapshot json.RawMessage) (string, error) {
-	index := slices.IndexFunc(c.records, func(r record) bool { return r.id == selected && r.msg.Role == "user" })
-	if index < 0 {
-		// Choices obtained from get_fork_messages already carry native IDs;
-		// PreviewFork still checks their membership in the active branch.
-		return selected, nil
-	}
-	if id := c.records[index].entryID; id != "" {
-		return id, nil
-	}
-	var current State
-	if err := current.LoadEntries(snapshot); err != nil {
-		return "", err
-	}
-	stale := errors.New("selected user message is no longer on the active branch")
-	if len(current.records) <= index || (c.leaf != "" && !current.pathIDs[c.leaf]) {
-		return "", stale
-	}
-	for i, expected := range c.records[:index+1] {
-		actual := current.records[i]
-		if expected.msg.partial || expected.summary != actual.summary || !sameForkMessage(expected.msg, actual.msg) || (expected.entryID != "" && expected.entryID != actual.entryID) {
-			return "", stale
-		}
-	}
-	return current.records[index].entryID, nil
-}
-
-// Identical decoded messages are the usual case for persisted prefixes.
-// Compare their actual fields (not possibly stale keys); only canonicalize
-// both bodies when different representations might still be equivalent.
-func sameForkMessage(a, b message) bool {
-	return reflect.DeepEqual(a, b) || forkMessageKey(a) == forkMessageKey(b)
-}
-
-func forkMessageKey(m message) string {
-	// LoadEntries can enrich a persisted tool result with live UI details.
-	// Those details are not evidence that the persisted history changed.
-	if m.topLevelResult() {
-		m.Details = nil
-	}
-	return keyOf(m)
-}
-
-// Matches requires the same ordered history and user boundary on a compatible
-// active branch. A descendant leaf is normal while a later turn is streaming;
-// an ancestor/sibling navigation which removes the boundary cannot match.
-func (c ForkCheckpoint) Matches(p ForkPreview) bool {
-	return c.matchesPrefix(p, func(i int, actual record) bool {
-		expected := p.history[i]
-		return actual.summary == expected.summary && sameForkMessage(actual.msg, expected.msg)
-	})
-}
-
-func (c ForkCheckpoint) matchesPrefix(p ForkPreview, same func(int, record) bool) bool {
-	if p.NextUserID == "" || !p.ReplyCompleted || c.leaf == "" || (!p.branchIDs[c.leaf] && !c.pathIDs[p.snapshotLeaf]) || len(c.records) < len(p.history) {
-		return false
-	}
-	// Verify native ancestry up to the cached leaf as well as message content.
-	// The rest may be a live suffix which has not been reconciled with IDs yet.
-	for _, id := range p.prefixIDs {
-		if !c.pathIDs[id] {
-			return false
-		}
-		if id == c.leaf {
-			break
-		}
-	}
-	for i, expected := range p.history {
-		actual := c.records[i]
-		if actual.msg.partial || actual.id == c.active || !same(i, actual) {
-			return false
-		}
-		// A persisted record may have a live alias, but its native entry must
-		// remain on this branch. Live suffix records have no native ID yet;
-		// their exact ordered message content is the available identity.
-		if i < c.persisted && !c.pathIDs[expected.id] {
-			return false
-		}
-	}
-	return true
-}
-
-// SamePrefix proves that a previously verified checkpoint still describes the
-// copied prefix using already computed record identities, without reading or
-// hashing message bodies. A false result requires async Matches revalidation;
-// enriched tool details can change a key without changing forkable history.
-func (c ForkCheckpoint) SamePrefix(verified ForkCheckpoint, p ForkPreview) bool {
-	return len(verified.records) >= len(p.history) && c.matchesPrefix(p, func(i int, actual record) bool {
-		prior := verified.records[i]
-		return actual.summary == prior.summary && actual.key == prior.key && actual.msg.sameStreamVersion(prior.msg) && (actual.summary != "" || actual.key != "")
-	})
 }
 
 func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error) {
@@ -192,7 +74,6 @@ func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error)
 		}
 	}
 	slices.Reverse(branch)
-	out.branchIDs, out.snapshotLeaf = seen, data.LeafID
 	index := slices.Index(branch, selected)
 	if index < 0 || entries[selected].Type != "message" || !entries[selected].Message.topLevelUser() {
 		return out, errors.New("selected user message is no longer on the active branch")
@@ -212,22 +93,13 @@ func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error)
 			}
 		}
 	}
-	out.prefixIDs = branch[:end]
 	pendingTools := map[string]bool{}
 	invalidToolCall := false
 	for i, id := range branch[:end] {
 		e := entries[id]
 		out.Prefix = append(out.Prefix, e.raw)
 		out.LeafID = id
-		switch e.Type {
-		case "message":
-			out.history = append(out.history, record{id: id, msg: e.Message})
-		case "compaction":
-			out.history = append(out.history, record{id: id, summary: "Context compacted — earlier messages retained\n" + e.Summary})
-		case "branch_summary":
-			out.history = append(out.history, record{id: id, summary: "Branch summary\n" + e.Summary})
-		}
-		// Child messages remain in the native prefix and checkpoint history,
+		// Child messages remain in the native prefix,
 		// but cannot supply a reply or resolve a parent's pending tool.
 		if i <= index || e.Type != "message" || e.Message.ParentToolCallID != "" {
 			continue
@@ -247,9 +119,6 @@ func PreviewFork(selected string, snapshot json.RawMessage) (ForkPreview, error)
 			delete(pendingTools, m.ToolCallID)
 			out.ReplyCompleted = false // A final assistant reply must follow tools.
 		}
-	}
-	if out.NextUserID != "" {
-		out.history = append(out.history, record{id: out.NextUserID, msg: entries[out.NextUserID].Message})
 	}
 	return out, nil
 }

@@ -70,7 +70,7 @@ func TestReviewReplacementRequiresCurrentProof(t *testing.T) {
 			want = ErrStaleScan
 		}
 		require.That(t, hit && errors.Is(err, want), stale, hit, err)
-		ms, err := s.Members(ctx, row.ID)
-		require.That(t, err == nil && len(ms) == 1 && ms[0].Availability == "available" && ms[0].Key == old.Key, ms, err)
+		cur, err := s.CurrentMember(ctx, row.ID)
+		require.That(t, err == nil && cur.Availability == "available" && cur.Key == old.Key, cur, err)
 	}
 }

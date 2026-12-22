@@ -1,15 +1,14 @@
 package native
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
@@ -17,11 +16,11 @@ import (
 // Thread is an in-memory projection of one complete correlated read. An
 // observed leaf is not an idle certificate or an acknowledgement of a write.
 type Thread struct {
-	branch, root string
-	rows         []entry
-	positions    map[string]int
-	turns        map[string]turnEvidence
-	order        []string
+	root      string
+	rows      []entry
+	positions map[string]int
+	turns     map[string]turnEvidence
+	order     []string
 }
 type turnEvidence struct {
 	status  driver.TurnOutcome
@@ -82,11 +81,11 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 		}
 		t.Turns = turns
 	}
-	if t.ID != k.ID || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd || t.CWD != cwd || !token(t.SessionID) || t.Turns == nil || t.HistoryMode != "" && t.HistoryMode != "legacy" && !(hydrated && t.HistoryMode == "paginated") {
+	if t.ID != k.ID || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd || t.CWD != cwd || !ValidToken(t.SessionID) || t.Turns == nil || t.HistoryMode != "" && t.HistoryMode != "legacy" && !(hydrated && t.HistoryMode == "paginated") {
 		return nil, driver.ErrHistory
 	}
 	branch := digest("branch.v1", k.Namespace, k.ID, t.SessionID, t.ForkedFromID, t.ParentThreadID, cwd)
-	h := &Thread{branch: branch, root: digest("root.v1", branch), positions: map[string]int{"": 0}}
+	h := &Thread{root: digest("root.v1", branch), positions: map[string]int{"": 0}}
 	h.turns = make(map[string]turnEvidence, len(t.Turns))
 	for _, turn := range t.Turns {
 		if err := ctx.Err(); err != nil {
@@ -96,7 +95,7 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 		if turn.ItemsView != nil && (json.Unmarshal(turn.ItemsView, &coverage) != nil || coverage != "full") {
 			return nil, driver.ErrHistory
 		}
-		if !token(turn.ID) || h.turns[turn.ID].status != "" || turn.Items == nil {
+		if !ValidToken(turn.ID) || h.turns[turn.ID].status != "" || turn.Items == nil {
 			return nil, driver.ErrHistory
 		}
 		evidence := turnEvidence{status: driver.TurnOutcome(turn.Status)}
@@ -110,7 +109,7 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 				return nil, err
 			}
 			var tag struct{ Type, ID string }
-			if json.Unmarshal(raw, &tag) != nil || !token(tag.Type) {
+			if json.Unmarshal(raw, &tag) != nil || !ValidToken(tag.Type) {
 				return nil, driver.ErrHistory
 			}
 			i := wireItem{Type: tag.Type, ID: tag.ID}
@@ -164,7 +163,6 @@ func (h *Thread) LastTurn() string {
 	}
 	return h.order[len(h.order)-1]
 }
-func (h *Thread) Branch() string          { return h.branch }
 func (h *Thread) RootFingerprint() string { return h.root }
 func (h *Thread) add(raw json.RawMessage, id string, v session.Item, role, text string, compact bool) error {
 	if _, ok := h.positions[id]; ok {
@@ -177,17 +175,10 @@ func (h *Thread) add(raw json.RawMessage, id string, v session.Item, role, text 
 	}
 	// Ignore JSON member order/whitespace, not unknown fields. In particular a
 	// rewritten tool result invalidates the prefix even when not exported.
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	var value any
-	if e := d.Decode(&value); e != nil {
-		return driver.ErrHistory
-	}
-	b, e := json.Marshal(value)
+	sum, e := fsutil.CanonicalJSONDigest(raw, false)
 	if e != nil {
 		return driver.ErrHistory
 	}
-	sum := sha256.Sum256(b)
 	fp := digest("chain.v1", prev, id, hex.EncodeToString(sum[:]))
 	h.rows = append(h.rows, entry{driver.Record{ID: id, Parent: parent, Role: role, Text: text}, v, fp, compact})
 	h.positions[id] = len(h.rows)

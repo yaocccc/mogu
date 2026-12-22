@@ -79,7 +79,6 @@ func TestExactKeysDoNotImplyAuthority(t *testing.T) {
 	_, err = s.CommitCreate(ctx, i.OperationID, i.Instance, m)
 	require.NoError(t, err)
 	require.That(t, s.CheckNativeMutation(ctx, d.ID, m.Key) != nil &&
-		s.RecordNativeName(ctx, d.ID, m.Key, "changed") != nil &&
 		s.RecordScopedNativeName(ctx, d.ID, m.Key, "changed") != nil &&
 		s.RecordNativeDeletion(ctx, d.ID, m.Key) != nil, "mutation inferred from membership")
 	l, err := s.SelectRoute(ctx, d.ID, "route", "", 0)

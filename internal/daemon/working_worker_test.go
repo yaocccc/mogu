@@ -79,7 +79,7 @@ func TestWorkingWorkerUsage(t *testing.T) {
 	apply(`{"type":"tool_execution_update","toolName":"worker","partialResult":{"details":` + details(1, 7) + `}}`)
 	check(7, 16)
 	// Dismiss (idle reclamation of a running handle) also resets it.
-	working.Dismiss()
+	working.Reset()
 	project()
 	require.That(t, working.Extensions != nil, "dismiss dropped the usage observer")
 	check(0, 0)

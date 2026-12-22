@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 )
@@ -71,6 +73,13 @@ type Metadata struct {
 	Key NativeKey
 	CWD string
 }
+
+// ValidMetadataCWD checks the raw identity before any path cleaning.
+// Native histories may legitimately have an empty or relative CWD.
+func ValidMetadataCWD(cwd string) bool {
+	return len(cwd) <= 32768 && utf8.ValidString(cwd) && !strings.ContainsRune(cwd, 0)
+}
+
 type Page struct {
 	Entries []Metadata
 	Next    string
@@ -89,6 +98,16 @@ type History struct {
 }
 type HistoryReader interface {
 	ReadHistory(context.Context, NativeKey, Span) (History, error)
+}
+
+// PublicHistory authorizes only branch-authenticated conversation text.
+// The Markdown formatter masks credential values before copying any text.
+type PublicHistory interface {
+	PublicRecord(NativeKey, Record) bool
+}
+
+type LiveHistoryReader interface {
+	ReadLiveHistory(context.Context, string) (History, error)
 }
 type Driver interface {
 	HistoryReader
@@ -238,7 +257,6 @@ type Event struct {
 	HistoryFingerprint   string      // optional verified prefix for HistoryStable
 	Dialog               *Dialog     // ApprovalRequested / ApprovalEnded only
 	Display              *DisplayUpdate
-	Report               *ToolReport // live evidence, not a display-derived grant
 	// Live and State are display snapshots, never delivery receipts or
 	// evidence of native acceptance. Nil leaves the snapshot unchanged.
 	Live  *LiveFrame

@@ -9,18 +9,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// RecordedContext borrows the last complete branch's immutable estimate, not
-// live deltas. Callers must not modify the result, its map or its slice.
-func (s *State) RecordedContext() *driver.ContextBreakdown {
-	c := s.entriesCache
-	// A cold owner adopts the validated header identity after ApplySnapshot.
-	// LoadState invalidates the entire cache on subsequent identity changes.
-	if c == nil || c.leaf != s.leaf || (c.id != "" && c.id != s.ID) || (c.file != "" && c.file != s.File) {
-		return nil
-	}
-	return c.context
-}
-
 func (e *entry) contextBytes() int {
 	n := len(e.ID) + len(e.Type) + len(e.Message) + len(e.Summary)
 	if f := e.Fields; f != nil {

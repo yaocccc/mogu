@@ -23,17 +23,19 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 	apply := func(batch ...string) {
 		t.Helper()
 		records, raw := decodePiToolBatch(t, batch)
-		a, _ := got.ApplyActorRecords(records, &live, now, nil)
-		b, _ := want.ApplyActorBatch(raw, &replay, now, nil)
+		var a, b bool
+		for i, rec := range records {
+			r1, _ := got.ApplyRecord(rec, &live, now, nil)
+			r2, _ := applyPiRaw(&want, raw[i], &replay, now, nil)
+			a, b = a || r1, b || r2
+		}
 		require.Thatf(t, a == b && reflect.DeepEqual(got, want) && reflect.DeepEqual(live, replay), "shared decode diverged after %v: items %+v vs %+v; usage %v vs %v", batch, got.Items, want.Items, live.Extensions, replay.Extensions)
 	}
 	const update = `{"type":"tool_execution_update","toolName":"worker","toolCallId":"x",`
 	const usage = `{"toolCallId":"inner","details":{"kind":"worker-ui","tasks":[{"index":1,"usage":{"lastInput":42,"output":9}}]}}`
 	first := update + `"partialResult":` + usage + `}`
-	e, record, ok := decodePiActorEvent(first)
-	require.That(t, ok && record.Decoded != nil && e.ToolReport != nil && len(e.ToolReport.Details) > 0)
-	require.That(t, e.ToolReport.ToolName == "worker" && e.ToolReport.ToolID == "x")
-	require.That(t, &e.ToolReport.Details[0] == &record.Decoded.ToolDetails()[0], "report copied details")
+	_, record, ok := decodePiActorEvent(first)
+	require.That(t, ok && record.Decoded != nil && len(record.Decoded.ToolDetails()) > 0)
 	apply(first, update+`"partialResult":{"content":"tick","details":null}}`)
 	require.That(t, live.View().Input == 42 && live.View().Output == 9, "lost intermediate usage")
 	apply(update+`"partialResult":null}`, update+`"partialResult":{"content":null}}`)

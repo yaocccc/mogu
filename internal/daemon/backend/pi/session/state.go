@@ -177,20 +177,8 @@ func (s *State) init() {
 	}
 }
 
-// WriterStopped clears activity owned by the departed process. A replacement
-// may only supply metadata, leaving this State's visible history in place.
-func (s *State) WriterStopped() {
-	s.endRun(false)
-	s.Steering, s.FollowUp = nil, nil
-}
-
-func (s *State) endRun(dirty bool) {
-	// Settle the pending batch before another run can start in the same batch.
-	// Only a freshly projected slice is private to this call.
-	if dirty {
-		s.project()
-	}
-	private := dirty
+func (s *State) endRun() {
+	private := false
 	for i := range s.Items {
 		it := &s.Items[i]
 		if it.Role == "tool" && (it.Running || !it.HasResult) {
@@ -438,30 +426,6 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 	s.project()
 }
 
-// LoadMessages is only a compatibility fallback. Once full entries are loaded,
-// a compacted get_messages response must never erase that history.
-func (s *State) LoadMessages(raw json.RawMessage) error {
-	var v struct{ Messages []message }
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return err
-	}
-	s.init()
-	known := map[string]bool{}
-	for _, records := range [][]record{s.records, s.live} {
-		for _, r := range records {
-			known[r.key] = true
-		}
-	}
-	for _, m := range v.Messages {
-		parts := m.contentBlocks()
-		if k := m.key(parts); !known[k] {
-			s.appendLive("message", k, m).projectBlocks(parts)
-			known[k] = true
-		}
-	}
-	s.project()
-	return nil
-}
 func (s *State) nextLiveID(prefix string) string {
 	for {
 		s.serial++
@@ -505,7 +469,6 @@ type event struct {
 	Steering, FollowUp         []string
 	Name, Level                string
 	decoded                    *liveResult
-	raw                        json.RawMessage
 }
 
 // LiveEvent lets the actor classify an event and feed both projections with
@@ -549,156 +512,82 @@ func (u assistantUpdate) final() (json.RawMessage, bool) {
 	return u.Message, u.Type == "done"
 }
 
-// Batch-local state never escapes to a checkpoint or another projector.
-type eventBatch struct {
-	*State
-	dirty, refresh bool
-}
-
-func (s *State) Apply(raw json.RawMessage) bool {
-	return s.ApplyBatch([]json.RawMessage{raw})
-}
-
-// ApplyBatch observes every event in order, but only projects the final state.
-// Adjacent deltas for the same block can share one immutable replacement. A
-// snapshot, even one accompanying a delta, remains authoritative.
-func (s *State) ApplyBatch(events []json.RawMessage) bool {
-	refresh, _ := s.ApplyLiveBatch(events, nil, time.Time{})
-	return refresh
-}
-
-// ApplyLiveBatch feeds both projections in native order. Usage sees each
-// individual delta before transcript coalescing, including tool results.
-// The returned prefix belongs to the pre-batch Items and is unchanged in
-// the new projection. A full projection makes no such guarantee.
-func (s *State) ApplyLiveBatch(events []json.RawMessage, working *WorkingState, now time.Time) (refresh bool, unchanged []Item) {
-	refresh, change := s.ApplyActorBatch(events, working, now, nil)
-	return refresh, change.Unchanged
-}
-
 type ItemChange = shared.ItemChange
 
-// ApplyActorBatch may update the last item in owned, the actor's private
-// current projection. Pass nil if any reader retains this slice.
-func (s *State) ApplyActorBatch(events []json.RawMessage, working *WorkingState, now time.Time, owned []Item) (refresh bool, change ItemChange) {
-	return s.applyBatch(len(events), func(i int) ActorRecord { return ActorRecord{Raw: events[i]} }, working, now, owned)
-}
-
-// ApplyActorRecords shares the ownership contract of ApplyActorBatch.
-func (s *State) ApplyActorRecords(records []ActorRecord, working *WorkingState, now time.Time, owned []Item) (bool, ItemChange) {
-	return s.applyBatch(len(records), func(i int) ActorRecord { return records[i] }, working, now, owned)
-}
-
-func (s *State) applyBatch(count int, recordAt func(int) ActorRecord, working *WorkingState, now time.Time, owned []Item) (refresh bool, change ItemChange) {
-	batch := eventBatch{State: s}
-	var pending assistantUpdate
-	var deltas strings.Builder
-	pendingCount := 0
-	flush := func() {
-		if pending.Type != "" {
-			if count > 1 {
-				pending.Delta = deltas.String()
-			}
-			// Only a single run covering the entire batch can reuse its prefix.
-			if pendingCount != count || !s.appendTailDelta(pending, owned, &change) {
-				batch.updateBlock(pending)
-			}
-			pendingCount = 0
-			deltas.Reset()
-			pending = assistantUpdate{}
+// ApplyRecord feeds both the transcript and working-usage projections for a
+// single live event. It may update the last item in owned, the actor's private
+// current projection; pass nil if any reader retains this slice.
+func (s *State) ApplyRecord(record ActorRecord, working *WorkingState, now time.Time, owned []Item) (refresh bool, change ItemChange) {
+	var e event
+	if live := record.Decoded; live != nil {
+		e = live.event
+		e.decoded = live.result()
+	} else if json.Unmarshal(record.Raw, &e) != nil {
+		if working != nil {
+			working.Apply(record.Raw, now)
 		}
+		return false, ItemChange{}
+	}
+	if working != nil {
+		working.apply(e, now)
+	}
+	if e.ParentToolCallID != "" && (e.Type == "message_start" || e.Type == "message_update" || e.Type == "message_end") {
+		return false, ItemChange{}
+	}
+	s.init()
+	u := e.AssistantMessageEvent
+	if e.Type == "message_update" && (len(e.Message) == 0 || string(e.Message) == "null") && u.delta() {
+		if s.appendTailDelta(u, owned, &change) {
+			return false, change
+		}
+		if s.updateBlock(u) {
+			s.project()
+		}
+		return false, ItemChange{}
 	}
 	tail := s.runningToolTail(owned)
-	var e event
-	for i := range count {
-		record := recordAt(i)
-		if live := record.Decoded; live != nil {
-			e = live.event
-			e.decoded, e.raw = live.result(), record.Raw
-		} else {
-			// Reuse only the envelope, never slices held by an earlier event.
-			e = event{}
-			if json.Unmarshal(record.Raw, &e) != nil {
-				tail = nil
-				if working != nil {
-					working.Apply(record.Raw, now)
-				}
-				continue
-			}
-		}
-		if working != nil {
-			working.apply(e, now)
-		}
-		// Check the envelope before coalescing bare assistant deltas.
-		if e.ParentToolCallID != "" && (e.Type == "message_start" || e.Type == "message_update" || e.Type == "message_end") {
-			continue
-		}
-		if tail != nil && (e.Type != "tool_execution_update" || e.ParentToolCallID != "" || e.ToolCallID != tail.ToolID) {
-			tail = nil
-		}
-		s.init()
-		u := e.AssistantMessageEvent
-		if e.Type == "message_update" && (len(e.Message) == 0 || string(e.Message) == "null") && u.delta() {
-			if pending.Type != u.Type || pending.ContentIndex != u.ContentIndex {
-				flush()
-				pending = u
-			}
-			pendingCount++
-			if count > 1 {
-				deltas.WriteString(u.Delta)
-			}
-			continue
-		}
-		flush()
-		batch.applyEvent(e)
+	if tail != nil && (e.Type != "tool_execution_update" || e.ParentToolCallID != "" || e.ToolCallID != tail.ToolID) {
+		tail = nil
 	}
-	flush()
-	if batch.dirty {
+	dirty, refresh := s.applyEvent(e)
+	if dirty {
 		if tail != nil {
 			change = s.updateToolTail(tail)
 		} else {
 			s.project()
 		}
 	}
-	return batch.refresh, change
+	return refresh, change
 }
 
-func (s *eventBatch) applyEvent(e event) {
+func (s *State) applyEvent(e event) (dirty, refresh bool) {
 	switch e.Type {
 	case "agent_start":
-		s.markMetadata("isStreaming")
 		s.Busy = true
 		s.runActive = true
 	case "agent_end": // May be followed by retries or queue processing.
 	case "agent_settled":
-		s.markMetadata("isStreaming", "isCompacting")
-		s.endRun(s.dirty)
-		s.dirty = false
-		s.refresh = true
+		s.endRun()
+		return false, true
 	case "compaction_start", "compaction_end":
-		s.markMetadata("isCompacting")
 		s.Compacting = e.Type == "compaction_start"
-		s.refresh = s.refresh || !s.Compacting
+		return false, !s.Compacting
 	case "queue_update":
-		s.markMetadata("steering", "followUp")
 		s.Steering = e.Steering
 		s.FollowUp = e.FollowUp
 	case "session_info_changed":
-		s.markMetadata("sessionName")
 		s.Name = e.Name
 	case "thinking_level_changed":
-		s.markMetadata("thinkingLevel")
 		s.Thinking = e.Level
 	case "entry_appended":
-		s.refresh = true
+		return false, true
 	case "message_start", "message_end", "message_update":
 		// Older Pi versions can supply a whole snapshot even on an update.
 		if len(e.Message) > 0 && string(e.Message) != "null" {
 			var m message
 			if json.Unmarshal(e.Message, &m) == nil && (m.Role != "" || e.Type == "message_update") {
 				m.partial = m.Role == "assistant" && e.Type != "message_end"
-				s.upsert(m, e.Type == "message_end")
-				break
+				return s.upsert(m, e.Type == "message_end"), false
 			}
 		}
 		if e.Type != "message_update" {
@@ -711,11 +600,11 @@ func (s *eventBatch) applyEvent(e event) {
 				// This closes the current stream block, but a nested error
 				// does not by itself end the assistant attempt.
 				m.partial = m.Role == "assistant" && u.Type == "error"
-				s.upsert(m, true)
+				return s.upsert(m, true), false
 			}
 			break
 		}
-		s.updateBlock(u)
+		return s.updateBlock(u), false
 	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
 		// Nested calls belong to their parent's result/details, not the
 		// transcript. Caching them here leaves orphan tools at the end of
@@ -760,18 +649,19 @@ func (s *eventBatch) applyEvent(e event) {
 		}
 		t.estimate()
 		s.tools[e.ToolCallID] = t
-		s.dirty = true
+		return true, false
 	}
+	return false, false
 }
 
-func (s *eventBatch) upsert(m message, finished bool) {
+func (s *State) upsert(m message, finished bool) bool {
 	if m.ParentToolCallID != "" {
-		return
+		return false
 	}
 	s.streamText = nil
 	if m.Role == "toolResult" {
 		if !finished && s.stoppedTools[m.ToolCallID] {
-			return
+			return false
 		}
 		m.partial = !finished
 	}
@@ -781,7 +671,7 @@ func (s *eventBatch) upsert(m message, finished bool) {
 		if r.key == k || (m.Role == "assistant" && r.id == s.active) || (m.Role == "toolResult" && r.msg.topLevelResult() && m.ToolCallID != "" && m.ToolCallID == r.msg.ToolCallID) {
 			if m.Role == "toolResult" {
 				if !r.msg.partial && !finished {
-					return
+					return false
 				}
 				if len(m.Details) == 0 {
 					m.Details = r.msg.Details
@@ -800,21 +690,20 @@ func (s *eventBatch) upsert(m message, finished bool) {
 			if finished && r.id == s.active {
 				s.active = ""
 			}
-			s.dirty = true
-			return
+			return true
 		}
 	}
 	for i := range s.records {
 		r := &s.records[i]
 		if r.key == k || (m.partial && m.ToolCallID != "" && r.msg.topLevelResult() && r.msg.ToolCallID == m.ToolCallID) {
-			return
+			return false
 		}
 	}
 	r := s.appendLive("live", k, m)
 	if m.Role == "assistant" && !finished {
 		s.active = r.id
 	}
-	s.dirty = true
+	return true
 }
 
 // A new snapshot or a different block can replace the prefix between batches.
@@ -830,9 +719,9 @@ func (s *State) appendDelta(prefix, delta string) string {
 	return s.streamText.String()
 }
 
-func (s *eventBatch) updateBlock(u assistantUpdate) {
+func (s *State) updateBlock(u assistantUpdate) bool {
 	if !u.validIndex() {
-		return
+		return false
 	}
 	var r *record
 	for i := len(s.live) - 1; i >= 0; i-- {
@@ -891,7 +780,7 @@ func (s *eventBatch) updateBlock(u assistantUpdate) {
 	}
 	r.msg.Content, r.msg.stream = nil, b
 	r.projection = nil
-	s.dirty = true
+	return true
 }
 
 // A preparation may be reused concurrently. Build new containers only when
@@ -1027,13 +916,6 @@ func (m message) MarshalJSON() ([]byte, error) {
 		}
 	}
 	return json.Marshal(wire)
-}
-
-// Same backing storage proves the immutable streamed content version is still
-// the same. A record's canonical key is not recomputed for every delta.
-func (m message) sameStreamVersion(other message) bool {
-	return (m.stream == nil) == (other.stream == nil) && len(m.stream) == len(other.stream) &&
-		(len(m.stream) == 0 || &m.stream[0] == &other.stream[0])
 }
 
 // contentBlocks returns a read-only view. A delta must copy a streamed slice

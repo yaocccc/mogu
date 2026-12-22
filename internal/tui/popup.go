@@ -94,6 +94,9 @@ func (m *Model) top() *popup {
 	return nil
 }
 
+// hasOverlay reports whether a modal popup, project picker, or project form owns input.
+func (m *Model) hasOverlay() bool { return m.top() != nil || m.form != nil || m.picker != nil }
+
 func (m *Model) pop(p *popup) {
 	m.modals = slices.DeleteFunc(m.modals, func(q *popup) bool { return q == p })
 }
@@ -320,14 +323,13 @@ type popupGeom struct {
 	screen           bool // x, y are screen cells (anchored to the sidebar), not main-pane cells
 	optionY, rows    int
 	optionLines      []int // wrapped screen row to visible option ordinal (inline cards)
-	optionStride     int   // screen lines per option; zero means one
 	optionLeft       int   // first clickable column relative to x
 	optionRight      int   // exclusive right edge relative to x; zero uses the full box
 	first            int   // first visible option ordinal
 	editX, editY     int
 	editRows, editW  int
 	active, editable bool
-	settingGroups    []settingGroupHit
+	settingTabs      []filterTab
 	pluginRows       []option // visible switches in the editor or its preview
 	previewEntry     *option  // catalog entry that owns the preview
 	previewLeft      int
@@ -563,7 +565,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 	}
 	rows := m.boxFrame(body, pw, min(len(body)+2, maxH), false)
 	if p.tag == "resume" && len(vis) > optRows {
-		start, size := transcriptThumb(len(vis), optRows, p.top)
+		start, size := render.ScrollThumb(len(vis), optRows, p.top)
 		for i := 0; i < optRows; i++ {
 			mark := render.Variant(i >= start && i < start+size, "┃", "│")
 			overlay(rows, []string{render.ScrollbarMark(mark)}, pw-2, g.optionY+i, pw)

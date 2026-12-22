@@ -173,7 +173,7 @@ func (m *Model) terminalHeader(cols int) string {
 func (m *Model) drawTerminal(rows []string, cols, x, y int) *tea.Cursor {
 	lines, cur := m.terminal.shell.Screen()
 	for i := range rows {
-		rows[i] = fit(rowAt(lines, i), cols)
+		rows[i] = fit(render.At(lines, i), cols)
 	}
 	if cur == nil || cur.X < 0 || cur.X >= cols || cur.Y < 0 || cur.Y >= len(rows) {
 		return nil

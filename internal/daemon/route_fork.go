@@ -6,12 +6,49 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 )
+
+var forkTimeout = 30 * time.Second
+
+func forkProblem(reason, msg string) *proto.Error {
+	return &proto.Error{Code: proto.CodeUnavailable, Message: msg, Reason: reason}
+}
+
+func (s *Server) forkSession(p *peer, f proto.Frame) {
+	v, ok := requestParams[proto.SessionForkParams](p, f)
+	if !ok {
+		return
+	}
+	if v.Session == "" || v.Entry == "" || strings.HasPrefix(v.Entry, "/") {
+		p.reply(f.ID, nil, problem(proto.CodeBadRequest, "session and entry are required"))
+		return
+	}
+	h := s.lookupHandle(v.Session)
+	if h != nil {
+		if err := s.handleAccess(p, h, f.Method); err != nil {
+			p.reply(f.ID, nil, err)
+			return
+		}
+	}
+	gone := problem(proto.CodeNotFound, "unknown session")
+	if h == nil || !h.deliver(p, f.ID, len(f.Params), gone, func() {
+		if err := h.checkActionTarget(v.Target); err != nil {
+			p.reply(f.ID, nil, err)
+		} else if !h.ownerCapabilities().Fork {
+			p.reply(f.ID, nil, logicalUnavailable("unsupported_fork"))
+		} else if err := h.forkRoute(p, f.ID, v); err != nil {
+			p.reply(f.ID, nil, err)
+		}
+	}) {
+		p.reply(f.ID, nil, gone)
+	}
+}
 
 // Only verified native history contributes cursors. Stream aliases, message
 // ordinals and matching text are not evidence of a user entry.
@@ -85,7 +122,7 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 	}
 	var f driver.Forker
 	if w := r.writer; w != nil {
-		if h.phase != proto.PhaseLive || w.Source().Key != m.Key || w.Source().Epoch != r.epoch || cmp.Or(r.writerInstance, h.source) != m.Instance {
+		if h.phase != proto.PhaseLive || !h.writerMatchesMember(m) {
 			return forkProblem(proto.ForkChanged, "the source writer changed")
 		}
 		f = w
@@ -159,8 +196,8 @@ func (s *Server) visibleForkSource(ctx context.Context, id string, want catalog.
 }
 
 func (s *Server) singleForkMember(ctx context.Context, id string, want catalog.Member) bool {
-	ms, err := s.index.Members(ctx, id)
-	return err == nil && len(ms) == 1 && ms[0] == want
+	m, err := s.index.CurrentMember(ctx, id)
+	return err == nil && m == want
 }
 
 // Discovery may have observed the child first. Require the same independent

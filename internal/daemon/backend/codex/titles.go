@@ -2,11 +2,8 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
 	"time"
-	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
@@ -16,7 +13,7 @@ import (
 // immutable scope namespace is compared. ReadTitles verifies the scope.
 func (d *Driver) CachedTitle(req driver.TitleRequest) (driver.Title, bool) {
 	k := req.Key
-	if req.CWD == "" || k.Kind != "codex" || k.Namespace == "" || k.Namespace != d.scope.Namespace() || k.Discriminator != "" || !valid(k.ID) || !utf8.ValidString(k.ID) {
+	if req.CWD == "" || k.Kind != "codex" || k.Namespace == "" || k.Namespace != d.scope.Namespace() || k.Discriminator != "" || !valid(k.ID) {
 		return driver.Title{}, false
 	}
 	return d.titles.Cached(req)
@@ -49,14 +46,13 @@ func (d *Driver) ReadTitles(ctx context.Context, page []driver.TitleRequest) map
 			if ctx.Err() != nil {
 				break
 			}
-			var raw json.RawMessage
 			var r struct {
 				Thread struct {
 					thread
 					Preview string
 				}
 			}
-			if _, e := c.Call(ctx, "thread/read", map[string]any{"threadId": req.Key.ID, "includeTurns": false}, &raw); e != nil || native.DecodeUnique(ctx, raw, &r) != nil || r.Thread.check(req.Key.ID, req.CWD) != nil {
+			if _, e := callUnique(ctx, c, "thread/read", map[string]any{"threadId": req.Key.ID, "includeTurns": false}, &r); e != nil || r.Thread.check(req.Key.ID, req.CWD) != nil {
 				continue
 			}
 			if r.Thread.ForkedFromID != "" {

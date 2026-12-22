@@ -17,7 +17,6 @@ type routeLive struct {
 	frame        *driver.LiveFrame
 	state        driver.StateUpdate
 	pausePreview bool
-	reports      *liveChildReports // only reports awaiting turn acceptance
 
 	shown  bool
 	parts  []livePart
@@ -141,15 +140,6 @@ func (h *handle) liveUpdate(e driver.Event) {
 		s.live.displayTurn = e.TurnID
 		s.live.setFrame(e.Live, h.state.MessageCount)
 	}
-	if e.Report != nil {
-		if owner == liveObserved {
-			// A reused ID must not inherit an earlier call's recording access.
-			delete(h.childReports.grants, e.Report.ToolID)
-			delete(h.childReports.names, e.Report.ToolID)
-		} else {
-			h.recordLiveReport(&s.live.routeLive, e)
-		}
-	}
 	s.live.update(e.State)
 	// Diagnostics can be retried. Only a finished reply or turn can preview
 	// a pause; settlement alone decides what happens to waiting inputs.
@@ -183,9 +173,6 @@ func (h *handle) updatePanel(u *driver.PanelUpdate) {
 func (h *handle) showLive(publish bool) {
 	r := &h.routes
 	l := &r.stream.live.routeLive
-	if r.stream.live.owner == liveCorrelated {
-		h.commitLiveReports(l)
-	}
 	l.shown = true
 	changed := r.live.frame != l.frame
 	r.live = *l

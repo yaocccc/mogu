@@ -4,27 +4,9 @@
  */
 const NS = 'mogu.web.v1'
 
-/**
- * Keys written while this client lived in web2/ used the "mogu.web2.v1"
- * namespace. Move them once, so saved daemons, tokens, tabs and preferences
- * survive the rename. A key that already exists under the new name wins.
- */
 function keysWithPrefix(storage: Storage, prefix: string) {
   return Array.from({ length: storage.length }, (_, i) => storage.key(i))
     .filter((key): key is string => !!key && key.startsWith(prefix))
-}
-
-function adoptOldNamespace(s: Storage | null): void {
-  if (!s) return
-  const old = 'mogu.web2.v1:'
-  try {
-    for (const k of keysWithPrefix(s, old)) {
-      const to = NS + ':' + k.slice(old.length)
-      const v = s.getItem(k)
-      if (v != null && s.getItem(to) == null) s.setItem(to, v)
-      s.removeItem(k)
-    }
-  } catch { /* private mode or a full quota: start clean */ }
 }
 
 export type StorageArea = 'local' | 'session'
@@ -35,11 +17,6 @@ function area(which: StorageArea): Storage | null {
   } catch {
     return null
   }
-}
-
-if (typeof window !== 'undefined') {
-  adoptOldNamespace(area('local'))
-  adoptOldNamespace(area('session'))
 }
 
 export function storageKey(...parts: string[]): string {

@@ -248,7 +248,6 @@ func TestLiveTranscriptMatchesFullLayout(t *testing.T) {
 		check(5)
 	}
 	require.That(t, held.FullText() == before, "streaming mutated selection rows")
-	require.That(t, held.WithLine(0, "changed").Line(0) == "changed" && held.FullText() == before, "prefix edit leaked")
 	items = items[:4]
 	check(4)
 	items = append(items, view.Item{ID: "reply", Role: "assistant", Text: "again"})

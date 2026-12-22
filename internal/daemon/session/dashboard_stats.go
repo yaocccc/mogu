@@ -2,11 +2,9 @@ package session
 
 import (
 	"cmp"
-	"encoding/json"
 	"maps"
 	"math"
 	"slices"
-	"strconv"
 	"time"
 )
 
@@ -61,28 +59,6 @@ const (
 type ActivityUsage struct {
 	Values [4]int64
 	Known  TokenFields
-}
-
-// Early shards stored named totals but not field presence. A positive
-// measured value is recoverable; a zero needs confirmation from its source.
-func (u *ActivityUsage) UnmarshalJSON(raw []byte) error {
-	type stored ActivityUsage
-	if err := json.Unmarshal(raw, (*stored)(u)); err != nil {
-		return err
-	}
-	if u.Known == 0 {
-		var old struct{ Input, Output, CacheRead, CacheWrite json.RawMessage }
-		if err := json.Unmarshal(raw, &old); err != nil {
-			return err
-		}
-		for i, field := range [...]json.RawMessage{old.Input, old.Output, old.CacheRead, old.CacheWrite} {
-			if n, err := strconv.ParseInt(string(field), 10, 64); err == nil && n > 0 {
-				u.Values[i] = n
-				u.Known |= 1 << i
-			}
-		}
-	}
-	return nil
 }
 
 // Give locally present parents priority over inherited fork records. Copies

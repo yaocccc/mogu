@@ -227,11 +227,11 @@ describe('built-in tool cards', () => {
     expect(page.text()).toContain('Command')
   })
 
-  it('View ↗ in a read-only recording opens on top, and in a session replaces the pages', async () => {
+  it('View ↗ in a read-only view opens on top, and in a session replaces the pages', async () => {
     const item: Item = { id: 'tool:n', role: 'tool', toolName: 'bash', arguments: { command: 'ls' }, text: 'a', hasResult: true }
-    ui.inspector.push({ key: 'subsession:1', title: 'Task', component: GenericToolDetail })
+    ui.inspector.push({ key: 'parent:1', title: 'Task', component: GenericToolDetail })
     await card(item).find('[data-testid="tool-view"]').trigger('click')
-    expect(ui.inspector.map((p) => p.key)).toEqual(['subsession:1', 'tool:tool:n'])
+    expect(ui.inspector.map((p) => p.key)).toEqual(['parent:1', 'tool:tool:n'])
     const spec = resolveToolCard(item)!
     const live = mount(spec.card as Component, { props: { item, tab: { id: 'tab1' } as never, session: 'h1', readonly: false }, attachTo: document.body })
     await live.find('[data-testid="tool-view"]').trigger('click')

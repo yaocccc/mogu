@@ -30,6 +30,22 @@ export function closeSocket(socket: SocketLike | null, reason: string) {
   } catch { /* already closed */ }
 }
 
+/** Applies a plugin live-update event to a DaemonInfo snapshot in place. */
+export function patchDaemonPluginInfo(info: DaemonInfo, event: string, data: unknown): void {
+  if (event === Events.PluginCommandsChanged) {
+    const change = data as PluginCommands | undefined
+    info.pluginCommands = change?.commands ?? []
+    info.pluginBindings = change?.bindings
+  } else if (event === Events.PluginsChanged) {
+    const widgets = (data as EventPayloads['plugins.changed'] | undefined)?.widgets
+    if (Array.isArray(widgets)) info.pluginWidgets = widgets
+  } else if (event === Events.PluginSidebarChanged) {
+    const sidebar = data as PluginSidebar | undefined
+    info.pluginSidebar = Array.isArray(sidebar?.items) ? sidebar.items : []
+    info.pluginFooter = sidebar?.footer ?? undefined
+  }
+}
+
 export type ClientState =
   | 'idle' // not started
   | 'connecting' // first attempt in progress
@@ -420,22 +436,7 @@ export class MoguClient {
     const f = parseJSON(raw) as Frame
     if (!f || typeof f !== 'object') return
     if (typeof f.event === 'string' && f.event) {
-      if (this.openingInfo) {
-        if (f.event === Events.PluginCommandsChanged) {
-          const change = f.data as PluginCommands
-          this.openingInfo.pluginCommands = change?.commands ?? []
-          this.openingInfo.pluginBindings = change?.bindings
-        }
-        if (f.event === Events.PluginsChanged) {
-          const widgets = (f.data as EventPayloads['plugins.changed'])?.widgets
-          if (Array.isArray(widgets)) this.openingInfo.pluginWidgets = widgets
-        }
-        if (f.event === Events.PluginSidebarChanged) {
-          this.openingInfo.pluginSidebar = (f.data as PluginSidebar)?.items ?? []
-          this.openingInfo.pluginFooter = (f.data as PluginSidebar)?.footer
-        }
-
-      }
+      if (this.openingInfo) patchDaemonPluginInfo(this.openingInfo, f.event, f.data)
       this.events.dispatch(f.event, f.data)
       return
     }

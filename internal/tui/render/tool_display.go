@@ -113,13 +113,16 @@ func (l *displayLayout) timer(t *view.DisplayTimer) string {
 	return (time.Duration(seconds) * time.Second).String()
 }
 
-func spanText(spans []view.PluginSpan) string {
+// SpanText concatenates the plain text of plugin spans.
+func SpanText(spans []view.PluginSpan) string {
 	var s strings.Builder
 	for _, span := range spans {
 		s.WriteString(span.Text)
 	}
 	return s.String()
 }
+
+func spanText(spans []view.PluginSpan) string { return SpanText(spans) }
 
 func (l *displayLayout) add(depth int, heading bool, spans ...view.PluginSpan) {
 	start := len(l.Lines)
@@ -216,7 +219,7 @@ func displayCard(item view.Item, th config.Theme, opts Options, width int) ([]st
 	heading, name := l.heading(item)
 	marker := toolCallMarker(item, expanded, th)
 	text := spanText(heading)
-	title := PluginInlineRows(text, heading, []string{oneLine(text)}, th, false)[0]
+	title := pluginInlineRows(text, heading, []string{oneLine(text)}, th, false)[0]
 	badge := ""
 	if !expanded {
 		badge = paint("["+oneLine(d.Plugin)+"]", th.Muted)
@@ -252,8 +255,8 @@ func displayCard(item view.Item, th config.Theme, opts Options, width int) ([]st
 	return append([]string{header}, body...), appendBlocks([]Block{root}, l.Targets, offset)
 }
 
-// RawTool shows the unprojected fields regardless of the plugin's card.
-func RawTool(item view.Item, th config.Theme, width int) []string {
+// rawTool shows the unprojected fields regardless of the plugin's card.
+func rawTool(item view.Item, th config.Theme, width int) []string {
 	l := displayLayout{theme: th, width: width}
 	// Execution status belongs to the host, even on raw or empty projections.
 	status := tr(th, "Done", "完成")
@@ -278,30 +281,8 @@ func RawTool(item view.Item, th config.Theme, width int) []string {
 	return l.Lines
 }
 
-func DisplayIntro(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool) DisplayPage {
-	return DisplayBlocks(blocks, th, width, folds, "intro")
-}
-
-// HasMessageDetail distinguishes a message projection from a tool's inspector.
-func HasMessageDetail(item view.Item) bool {
-	return (item.Role == "user" || item.Role == "assistant") && item.Display != nil && len(item.Display.Detail) > 0
-}
-
-// DisplayMessage keeps the original text behind an independent local fold.
-func DisplayMessage(item view.Item, th config.Theme, width int, folds map[string]bool, path string) DisplayPage {
-	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
-	l.blocks(item.Display.Detail, 0, path+"/view")
-	if item.Text != "" {
-		raw := view.DisplayBlock{Kind: "section", Label: tr(th, "Original", "原文"), Collapsed: true,
-			Blocks: []view.DisplayBlock{{Kind: "text", Text: item.Text}}}
-		l.blocks([]view.DisplayBlock{raw}, 0, path+"/raw")
-	}
-	return l.DisplayPage
-}
-
-// DisplayBlocks renders a read-only projection. The path scopes local folds;
-// without a parent tool there are no recording actions.
-func DisplayBlocks(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool, path string) DisplayPage {
+// displayBlocks renders a read-only projection. The path scopes local folds.
+func displayBlocks(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool, path string) DisplayPage {
 	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
 	l.blocks(blocks, 0, path)
 	return l.DisplayPage
@@ -430,7 +411,7 @@ func (l *displayLayout) blocks(blocks []view.DisplayBlock, depth int, path strin
 			l.tabs(b.Tabs, depth, id)
 		case "table":
 			indent := l.indent(depth)
-			for _, line := range DisplayTable(b.Table, l.width-len(indent), l.theme) {
+			for _, line := range displayTable(b.Table, l.width-len(indent), l.theme) {
 				l.Lines = append(l.Lines, indent+line)
 			}
 			l.leaf(start, id, b.Action)
@@ -519,7 +500,7 @@ func readOnlyChecklist(b view.DisplayBlock) (int, bool) {
 	}
 	done := 0
 	for _, r := range b.Rows {
-		if r.Checked != nil || r.Action != nil || len(r.Actions) != 0 || r.Open != nil ||
+		if r.Checked != nil || r.Action != nil || len(r.Actions) != 0 ||
 			r.Collapsed || len(r.Blocks) != 0 || r.Timer != nil || len(r.Meta)+len(r.Hint) != 0 ||
 			len(r.Marker) == 0 || strings.TrimSpace(spanText(r.Spans)) == "" {
 			return 0, false
@@ -595,13 +576,8 @@ func rowMarker(marker []view.PluginSpan, open bool) []view.PluginSpan {
 	return out
 }
 
-// DisplayFoldHeader lets a flat log use the same local target and header as
-// a plugin row while retaining its native body layout. No ID means no body.
-func DisplayFoldHeader(row view.DisplayRow, th config.Theme, width int, folds map[string]bool, id string) DisplayPage {
-	return DisplayFoldHeaderAt(row, th, width, folds, id, time.Now())
-}
-
-// DisplayFoldHeaderAt lets a plugin browser share its daemon clock with the preview.
+// DisplayFoldHeaderAt lets a flat log or plugin browser share its clock with
+// a local fold header while retaining its native body layout. No ID means no body.
 func DisplayFoldHeaderAt(row view.DisplayRow, th config.Theme, width int, folds map[string]bool, id string, now time.Time) DisplayPage {
 	l := displayLayout{theme: th, width: width, second: now.Unix(), folds: folds}
 	l.foldHeader(row, 0, id)
@@ -723,7 +699,7 @@ func (l *displayLayout) inlineLine(spans []view.PluginSpan) string {
 	if text == "" {
 		return ""
 	}
-	return PluginInlineRows(raw, spans, []string{text}, l.theme, false)[0]
+	return pluginInlineRows(raw, spans, []string{text}, l.theme, false)[0]
 }
 
 // fitTidy avoids a dangling separator or space before the ellipsis.
@@ -738,7 +714,7 @@ func fitTidy(s string, width int) string {
 func summaryStatsRow(r view.DisplayRow) bool {
 	return len(r.Marker) > 0 && len(r.Spans) > 0 && (len(r.Meta) > 0 || r.Timer != nil) &&
 		len(r.Hint) == 0 && len(r.Blocks) == 0 && !r.Collapsed && r.Checked == nil &&
-		r.Action == nil && len(r.Actions) == 0 && r.Open == nil
+		r.Action == nil && len(r.Actions) == 0
 }
 
 func (l *displayLayout) summaryRow(row view.DisplayRow) {

@@ -539,9 +539,9 @@ Mogu 不再使用跨进程会话锁。状态目录中的 `daemon.lock` 只防止
 
 **网络接口。** daemon 没有内置 TLS。回环和[私网直连](#私网直连)的 WebSocket 都会加密，不保护通过 HTTP 加载的网页。跨不可信网络请用可信的 HTTPS/WSS 反向代理或 SSH 隧道。
 
-- TCP [加密传输](protocol.zh-CN.md#传输加密)：`GET /ws` 必须按序且仅提供 `mogu.noise.v1, mogu.rpc.v4`，`GET /pair` 只提供 `mogu.noise.v1`，两者都选中 `mogu.noise.v1`。不要在 `Authorization`、子协议或 URL 查询参数中携带凭据；这会导致升级请求被拒（HTTP 401）。
+- TCP [加密传输](protocol.zh-CN.md#传输加密)：`GET /ws` 必须按序且仅提供 `mogu.noise.v1, mogu.rpc.v5`，`GET /pair` 只提供 `mogu.noise.v1`，两者都选中 `mogu.noise.v1`。不要在 `Authorization`、子协议或 URL 查询参数中携带凭据；这会导致升级请求被拒（HTTP 401）。
 - `/ws` 仅接受在加密通道内证明身份的已配对设备，不接受本机私有 token。未知设备的连接会以 `4401` 关闭；该信号未经认证，不能据此删除凭据。
-- `GET /healthz` 无需认证，返回 `{"ok":true,"protocol":4,"auth":2}`。
+- `GET /healthz` 无需认证，返回 `{"ok":true,"protocol":5,"auth":2}`。
 
 ### 套餐额度与账号（对外请求）
 
@@ -1013,7 +1013,7 @@ Pi 的 stdout 每行最多 272 MiB。`mogud` 会跳过超限或无法解码的�
 
 TUI 在 `session.abort` 中带上已显示的写者代次（若有）和正在运行的操作 ID（若能唯一确定）。强制 `session.close` 也可指定代次。若不再匹配，不停止任何内容；TUI 仅提示，不重试，也不改动队列或草稿。
 
-协议 4 的[连接](protocol.zh-CN.md#连接)、[消息](protocol.zh-CN.md#消息)和[客户端流程](protocol.zh-CN.md#客户端的典型流程)见协议指南。**遇到 `unknown` 绝不自动重发。**
+协议 5 的[连接](protocol.zh-CN.md#连接)、[消息](protocol.zh-CN.md#消息)和[客户端流程](protocol.zh-CN.md#客户端的典型流程)见协议指南。**遇到 `unknown` 绝不自动重发。**
 
 | 协议指南 | 方法 |
 | --- | --- |
@@ -1031,8 +1031,7 @@ TUI 在 `session.abort` 中带上已显示的写者代次（若有）和正在�
 | [对话框](protocol.zh-CN.md#5-回答对话框) | `session.dialog` |
 | [问卷](protocol.zh-CN.md#5-回答对话框) | 通过 `session.dialog` 切题、逐题保存、核对并显式提交 |
 | [离开](protocol.zh-CN.md#6-离开) | `session.unsubscribe`、`session.close` |
-| [子会话](protocol.zh-CN.md#7-子会话记录) | `session.workerTranscript` |
-| [分叉](protocol.zh-CN.md#8-从某一轮分叉) | `session.fork` |
+| [分叉](protocol.zh-CN.md#7-从某一轮分叉) | `session.fork` |
 | [共享速度](protocol.zh-CN.md#其他功能与兼容性) | `speed.list`、`speed.set` |
 | [Dashboard](protocol.zh-CN.md#其他订阅与数据) | `dashboard.subscribe`、`dashboard.unsubscribe` |
 | [插件命令](protocol.zh-CN.md#插件命令与-dashboard-卡片) | `plugins.run` |

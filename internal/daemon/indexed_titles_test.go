@@ -55,8 +55,8 @@ func (st *titleProbeCounter) Sys() any {
 func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 	s := &Server{}
 	h := newHandle(s, "", "")
-	bindChildHistory(t, h)
-	openChildWriter(t, h, h.coldMember.Key)
+	bindColdPiHistory(t, h)
+	openLivePiWriter(t, h, h.coldMember.Key)
 	s.handles = map[string]*handle{h.id: h}
 	s.update(h, proto.SessionInfo{Session: h.id, LogicalID: h.logicalID, File: h.file, Phase: h.phase})
 	require.That(t, len(s.live) == 1)
@@ -93,7 +93,7 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 		}
 		checkBoth("title-only refresh")
 		// The removed direct-file reconciler explicitly excluded controllers.
-		s.discoveryChanged()
+		s.notifyIndexedSessions()
 		checkBoth("native discovery")
 	})
 }

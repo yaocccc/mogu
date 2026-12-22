@@ -34,7 +34,7 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 	expectUsageRequest(t, d, "backend.tools", `{}`)
 	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
 	expect(t, d, proto.MethodPluginsList, nil)
-	page, ok := p.stash.(*pluginsPage)
+	page, ok := p.stash.(*daemonSettingsPage)
 	require.That(t, ok && page.list == nil && p.options[0].value == "lua/example", "Shift+Tab did not open the catalog")
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, page.list != nil && p.options[0].value == "enabled", "Enter did not open the plugin")
@@ -48,7 +48,7 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 	// Right leaves an open plugin for the next group without toggling it.
 	press(t, m, key(tea.KeyRight))
 	expect(t, d, proto.MethodPluginsList, nil)
-	page = p.stash.(*pluginsPage)
+	page = p.stash.(*daemonSettingsPage)
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, page.list != nil, "Enter did not open the plugin")
 	press(t, m, key(tea.KeyRight))
@@ -175,7 +175,7 @@ func TestSettingPluginColumns(t *testing.T) {
 			before, list := render()
 			require.That(t, nav.w == list.w && nav.h == list.h, lang, size, nav, list)
 			require.That(t, list.optionLeft == 3 && list.optionLeft == nav.optionLeft, "content moved", lang, nav, list)
-			require.That(t, slices.Equal(list.settingGroups, nav.settingGroups), "group tabs moved", lang, nav, list)
+			require.That(t, slices.Equal(list.settingTabs, nav.settingTabs), "group tabs moved", lang, nav, list)
 			require.That(t, strings.Contains(before[1], m.tr("Plugins", "插件")), "tabs missing", before[1])
 			x := list.optionRight + 3
 			column := func(rows []string, start, end int) string {
@@ -289,7 +289,7 @@ func TestSettingPluginEmptyAndScrolling(t *testing.T) {
 		require.That(t, g.first+g.rows == 12 && strings.Contains(ansi.Strip(rows[last]), "plugin11"), size, g)
 		require.That(t, strings.Contains(strings.Join(rows, "\n"), "暂无描述") == (size[0] >= 60), size, g)
 		drain(t, m, m.popupClick(p, g, g.optionLeft, g.optionY))
-		detail := p.stash.(*pluginsPage)
+		detail := p.stash.(*daemonSettingsPage)
 		require.That(t, detail.list != nil && p.title == list.Plugins[g.first].ID, size, g)
 		rows, editor := m.renderPopup(p, size[0], size[1])
 		require.That(t, strings.Contains(strings.Join(rows, "\n"), "暂无描述"), size, g)

@@ -58,11 +58,10 @@ export interface WidgetPref {
   id: WidgetId
   hidden?: boolean
 }
-type StoredWidget = { id: WidgetId; hidden?: boolean }
 
 /** Keep valid plugin positions even while the owning plugin is offline. */
-export function normalizeLayout(raw: unknown): StoredWidget[] {
-  const entries = new Map<StoredWidget['id'], StoredWidget>()
+export function normalizeLayout(raw: unknown): WidgetPref[] {
+  const entries = new Map<WidgetId, WidgetPref>()
   for (const row of Array.isArray(raw) ? raw : []) {
     const id = row?.id
     if (typeof id !== 'string' || !(isBuiltin(id) || isDashboardPluginId(id))) continue
@@ -73,7 +72,7 @@ export function normalizeLayout(raw: unknown): StoredWidget[] {
 }
 
 /** Fresh meters precede Shortcuts. Other plugin cards follow the built-ins. */
-function withPlugins(layout: StoredWidget[], keys: string[]): StoredWidget[] {
+function withPlugins(layout: WidgetPref[], keys: string[]): WidgetPref[] {
   const rows = layout.slice()
   const seen = new Set(rows.map(w => w.id))
   const meters: WidgetPref[] = []
@@ -89,12 +88,9 @@ function withPlugins(layout: StoredWidget[], keys: string[]): StoredWidget[] {
   return rows
 }
 
-function available(w: StoredWidget): w is WidgetPref {
-  return isBuiltin(w.id) || pluginWidgets.value.has(w.id)
-}
-
 /** The active layout also lists empty registrations so they can be configured. */
 const resolved = computed(() => withPlugins(dashPrefs.layout, [...pluginWidgets.value.keys()]))
+const available = (w: WidgetPref) => isBuiltin(w.id) || pluginWidgets.value.has(w.id)
 export const activeLayout = computed(() => resolved.value.filter(available))
 
 /** The default welcome text; a saved message is the user's own and never translated. */
@@ -129,7 +125,7 @@ export function loadDashboardPrefs(): void {
   dashPrefs.welcome = typeof w === 'string' ? w.slice(0, MAX_WELCOME) : null
 }
 
-export function setLayout(layout: StoredWidget[]): void {
+export function setLayout(layout: WidgetPref[]): void {
   dashPrefs.layout = normalizeLayout(layout)
   savePref(LAYOUT_KEY, dashPrefs.layout)
 

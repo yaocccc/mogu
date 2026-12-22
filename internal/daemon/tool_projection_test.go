@@ -48,20 +48,20 @@ func TestToolDisplayCoalescedReload(t *testing.T) {
 
 func TestToolDisplayLastSubscriber(t *testing.T) {
 	h := newHandle(&Server{ctx: t.Context()}, "", "/fixture")
-	h.display.registry = displayRegistry(t)
+	h.displayViews = displayRegistry(t)
 	display, plain := &peer{}, &peer{}
 	h.subscribeTestPeer(display, proto.SessionRef{ToolDisplay: true})
 	h.subscribeTestPeer(plain, proto.SessionRef{MaxBytes: minHistoryBytes})
 	h.snapshot.Revision = 2
-	require.That(t, h.removeSubscriber(display) && h.display.registry != nil, "detaching one reader dropped the shared projection")
-	require.That(t, h.removeSubscriber(plain) && h.display.registry == nil, "last removal kept the projection")
+	require.That(t, h.removeSubscriber(display) && h.displayViews != nil, "detaching one reader dropped the shared projection")
+	require.That(t, h.removeSubscriber(plain) && h.displayViews == nil, "last removal kept the projection")
 	require.That(t, h.snapshot.Revision == 2, "detach changed the canonical snapshot")
 }
 
 func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	h.coldMember.Key.Kind = "pi"
-	h.display.registry = displayRegistry(t)
+	h.displayViews = displayRegistry(t)
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "i", Role: "tool", ToolName: "inspect", Running: true, Details: json.RawMessage(`{"title":"Preview","echo":true}`), Text: "start"}}}
 	readers := map[*peer]bool{}
 	for _, budget := range []int{minHistoryBytes, defaultHistoryBytes} {
@@ -107,7 +107,7 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 func TestToolDisplayBudgetAndChunks(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	h.coldMember.Key.Kind = "pi"
-	h.display.registry = displayRegistry(t)
+	h.displayViews = displayRegistry(t)
 	v := view.Item{ID: "tool", ToolName: "inspect", Role: "tool", Details: json.RawMessage(`{"title":"a <&>"}`), Text: strings.Repeat("x", 40000)}
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{v}}
 	for _, enabled := range []bool{true, false} {
@@ -142,7 +142,7 @@ func TestToolDisplayBudgetAndChunks(t *testing.T) {
 func TestToolDisplayDeferredIdentity(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	h.coldMember.Key.Kind = "pi"
-	h.display.registry = displayRegistry(t)
+	h.displayViews = displayRegistry(t)
 	big := strings.Repeat("i", 2*minHistoryBytes)
 	mid := strings.Repeat("m", 450)
 	for _, tc := range []struct {
@@ -192,7 +192,7 @@ func TestToolDisplayDeferredIdentity(t *testing.T) {
 
 func TestToolDisplayNativeDriver(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
-	h.display.registry = displayRegistry(t)
+	h.displayViews = displayRegistry(t)
 	h.snapshot.Items = []view.Item{{Role: "tool", Source: "first", ToolName: "inspect", Text: "ok"}}
 	for kind, plugin := range map[string]string{"pi": "one", "codex": "two"} {
 		h.coldMember.Key.Kind = kind

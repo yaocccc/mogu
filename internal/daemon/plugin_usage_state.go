@@ -1,13 +1,11 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
-	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
 	"github.com/yaocccc/mogu/internal/daemon/quota"
@@ -65,10 +63,7 @@ func readPluginUsage(path string) (pluginUsageState, bool) {
 		return pluginUsageState{}, errors.Is(err, os.ErrNotExist)
 	}
 	var state pluginUsageState
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	ok := utf8.Valid(raw) && configShape(json.NewDecoder(bytes.NewReader(raw)), 0) == nil && dec.Decode(&state) == nil && state.valid()
-	return state, ok
+	return state, decodeStrictJSON(raw, &state) == nil && state.valid()
 }
 
 // Startup only. Bind the directory and filters before initUsage evaluates
@@ -86,7 +81,7 @@ func (s *Server) restorePluginUsage() {
 		return
 	}
 	s.pluginUsage = state
-	s.restoreUsageItems(state.Items)
+	s.savedUsage = slices.Clone(state.Items)
 	s.quotaAvailable = err == nil && s.canSaveQuota()
 }
 

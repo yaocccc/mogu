@@ -39,7 +39,7 @@ func (s *Store) FinishClientCreate(ctx context.Context, id string, request []byt
 }
 
 func (s *Store) CheckTail(ctx context.Context, logicalID string) error {
-	return s.CheckDelivery(ctx, logicalID)
+	return noUncertainDelivery(ctx, s.rd, logicalID)
 }
 
 // Acknowledgement ends business waiting. It cannot release a create reservation,

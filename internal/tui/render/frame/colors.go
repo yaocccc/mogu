@@ -69,7 +69,7 @@ func Outline(kind string, rows []string, width int, rounded bool, title string, 
 		rows[len(rows)-1] = Border(kind, "bottom", rows[len(rows)-1])
 		return rows
 	}
-	return gradient(kind, rows, width, false, themes)
+	return Gradient(kind, rows, width, themes...)
 }
 
 // Panel fits the body to a fixed rectangle. Height includes both borders.

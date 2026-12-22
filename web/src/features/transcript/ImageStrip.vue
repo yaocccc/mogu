@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import type { Image } from '@/protocol/types'
 import { openLayer } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import { displayImages } from './images'
+import { displayImages } from '@/lib/images'
 import ImageViewer from './ImageViewer.vue'
 
 /** Thumbnails of a message's images; a click opens the image at full size. */

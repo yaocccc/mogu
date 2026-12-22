@@ -28,9 +28,6 @@ func TestToolViewInvalidDeclarations(t *testing.T) {
 		`"card":{"blocks":[{"kind":"list","each":"details.a","row":{"spans":"x"},"max_rows":65}]}`,
 		`"card":{"blocks":[{"kind":"list","each":"details.a","row":{"blocks":[{"kind":"list","each":".a","row":{"blocks":[{"kind":"list","each":".a","row":{"spans":"x"}}]}}]}}]}`,
 		`"card":{"blocks":[{"kind":"table"}]}`, `"card":{"blocks":[{"kind":"section","blocks":[]}]}`,
-		`"card":{"blocks":[{"kind":"list","each":"details.a","row":{"open":{"subsession":{"ref":".ref"}}}}]}`,
-		`"card":{"title":"x"},"subsession":{"rpc":"unsafe.delete"}`, `"card":{"title":"x"},"subsession":{"rpc":"undotted"}`,
-		`"card":{"title":"x"},"subsession":{"rpc":"ok.transcript","intro":[{"kind":"list","each":".more","row":{"open":{"subsession":{"ref":".ref"}}}}]}`,
 		`"card":{"title":"x"},"usage":{"each":"details.items","index":".index","final":{"usage":[".usage"]}}`,
 		`"card":{"title":"x"},"usage":{"each":"details.items","index":".index","batch":[".batch"],"live":{"input":".i","output":".o","turns":".t"}}`,
 		`"card":{"title":[` + strings.Repeat(`"x",`, 256) + `"x"]}`,
@@ -79,9 +76,6 @@ func TestToolViewRegistryAndFailure(t *testing.T) {
 		if r.Has("pi", item.ToolName) || r.Display("pi", item) != nil {
 			t.Fatal("empty registry")
 		}
-		if rpc, c := r.Children("pi", item.ToolName, nil); rpc != "" || c != nil {
-			t.Fatal("empty children")
-		}
 		if l, f := r.Usage("pi", item.ToolName, "id", nil); l != nil || f != nil {
 			t.Fatal("empty usage")
 		}
@@ -92,7 +86,7 @@ func TestToolViewRegistryAndFailure(t *testing.T) {
 			t.Fatal("wrong winner or inexact match")
 		}
 	}
-	r := toolview.New(a, compile(t, "tools", workerView), usage(t, "tools", workerUsage), transcript(t, "reports", workerTranscript))
+	r := toolview.New(a, compile(t, "tools", workerView), usage(t, "tools", workerUsage))
 	for _, raw := range []string{`{"x":`, `{} []`, `{"x":1,"x":2}`, strings.Repeat("[", 80) + strings.Repeat("]", 80), strings.Repeat(" ", 2<<20) + `{}`, `[0` + strings.Repeat(",0", 65536) + `]`} {
 		item.Details = json.RawMessage(raw)
 		if r.Display("pi", item) != nil {
@@ -103,9 +97,6 @@ func TestToolViewRegistryAndFailure(t *testing.T) {
 	item.Details = json.RawMessage(`{"kind":"other"}`)
 	if d := r.Display("pi", item); d != nil {
 		t.Fatal("condition did not gate display")
-	}
-	if rpc, ch := r.Children("pi", item.ToolName, item.Details); rpc != "" || len(ch) != 0 {
-		t.Fatal("condition did not gate children")
 	}
 	if l, f := r.Usage("pi", item.ToolName, "call", item.Details); len(l)+len(f) != 0 {
 		t.Fatal("condition did not gate usage")
@@ -160,13 +151,13 @@ func TestToolViewGenericDetail(t *testing.T) {
 		if button.Kind != "button" || button.Key != "report" || button.Label != "Read" || button.Action.Label != "Read review" {
 			t.Fatal(button)
 		}
-		blocks, o := inspect(t, r, "pi", item, button.Action)
-		if blocks[0].Text != "body" || o != nil {
+		blocks := inspect(t, r, "pi", item, button.Action)
+		if blocks[0].Text != "body" {
 			t.Fatal("review view")
 		}
 		other := item
 		other.Details = []byte(`{"hidden":true}`)
-		if _, _, err := r.Named("pi", other, toolview.Scope{}, button.Action.ID); err != toolview.ErrTarget {
+		if _, err := r.Named("pi", other, toolview.Scope{}, button.Action.ID); err != toolview.ErrTarget {
 			t.Fatal("hidden button")
 		}
 	}
@@ -197,20 +188,18 @@ func TestToolViewGenericDetailCardBudget(t *testing.T) {
 }
 
 func TestOversizedReportKeepsTaskIndex(t *testing.T) {
-	raw := strings.Replace(auditRecord, `"rpc":`, `"intro":[{"kind":"text","value":{"path":".title"}}],"rpc":`, 1)
-	r := toolview.New(compile(t, "tools", auditCard), transcript(t, "reader", raw))
+	r := toolview.New(compile(t, "tools", auditCard))
 	for _, report := range []string{strings.Repeat("x", 70<<10), strings.Repeat("<", 12<<10)} {
-		item := view.Item{ID: "parent", ToolName: "audit", Details: []byte(`{"jobs":[{"slot":0,"title":"first","ref":` + descriptor + `,"report":"` + report + `"},{"slot":1,"title":"second","ref":` + descriptor + `,"report":"ok"}]}`)}
+		item := view.Item{ID: "parent", ToolName: "audit", Details: []byte(`{"jobs":[{"slot":0,"title":"first","report":"` + report + `"},{"slot":1,"title":"second","report":"ok"}]}`)}
 		d := r.Display("pi", item)
-		_, children := r.Children("pi", item.ToolName, item.Details)
-		if len(d.Blocks[0].Rows) != 2 || len(children) != 2 {
+		if len(d.Blocks[0].Rows) != 2 {
 			t.Fatal("lost index")
 		}
 		for i, row := range d.Blocks[0].Rows {
-			blocks, o := inspect(t, r, "pi", item, row.Action)
+			blocks := inspect(t, r, "pi", item, row.Action)
 			body := fixtureText(blocks[0].Spans)
-			if o == nil || o.Task != i || len(o.Intro) == 0 || row.Open != nil || children[i].Index != i || len(children[i].Ref) == 0 || i == 0 && !strings.HasSuffix(body, "…") || i == 1 && body != "ok" {
-				t.Fatalf("lost recording %d: %+v", i, o)
+			if i == 0 && !strings.HasSuffix(body, "…") || i == 1 && body != "ok" {
+				t.Fatalf("unexpected report %d: %q", i, body)
 			}
 		}
 	}
@@ -226,7 +215,7 @@ func TestToolViewBoundedWorkAndWireSize(t *testing.T) {
 	item.ID = "parent"
 	item.Text = strings.Repeat("x", 65536)
 	d := r.Display("pi", item)
-	blocks, _ := inspect(t, r, "pi", item, d.Blocks[0].Action)
+	blocks := inspect(t, r, "pi", item, d.Blocks[0].Action)
 	if d == nil || len(d.Title) == 0 || d.Detail != nil || len(blocks) != 1 || !strings.HasSuffix(blocks[0].Text, "…") {
 		t.Fatal("oversize view removed card or exceeded budget")
 	}
@@ -241,12 +230,9 @@ func TestToolViewBoundedWorkAndWireSize(t *testing.T) {
 		items[i] = i
 	}
 	item.Details, _ = json.Marshal(map[string]any{"items": items})
-	r = toolview.New(compile(t, "tools", fmt.Sprintf(list, `"x"`)), transcript(t, "reports", `{"driver":["pi"],"tool":"inspect","each":"details.items","index":".","ref":".ref","rpc":"demo.transcript"}`))
+	r = toolview.New(compile(t, "tools", fmt.Sprintf(list, `"x"`)))
 	if d := r.Display("pi", item); d == nil || len(d.Blocks[0].Rows) != 64 || d.Blocks[0].Omitted != 4936 {
 		t.Fatalf("row cap %+v", d)
-	}
-	if _, children := r.Children("pi", item.ToolName, item.Details); len(children) != 64 || children[63].Index != 63 {
-		t.Fatal("undeclared child or incorrect index")
 	}
 	r = toolview.New(compile(t, "tools", fmt.Sprintf(list, `{"count":"details.items","where":{"path":".id","exists":false}}`)))
 	if d := r.Display("pi", item); d != nil {

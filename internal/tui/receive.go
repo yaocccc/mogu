@@ -107,7 +107,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 				}
 				m.syncDashboardWidgets()
 			}
-			return tea.Batch(m.pluginSettingsChanged(), m.refreshSummary(true))
+			return tea.Batch(m.daemonSettingsChanged(proto.MethodPluginsList), m.refreshSummary(true))
 		})
 	case proto.EventPluginCommandsChanged:
 		return updateJSON(f.Data, func(v proto.PluginCommands) {
@@ -140,7 +140,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		})
 	case proto.EventSessionNotify:
 		return updateJSON(f.Data, func(v proto.Notify) {
-			text := localizedNotice(v, m.language)
+			text := localizedNotice(v, m.opts.Theme.Language)
 			if v.Session != m.sid() {
 				if t := m.byHandle(v.Session); t != nil && t.meta().Title != "" {
 					text = "「" + t.meta().Title + "」" + text
@@ -222,11 +222,6 @@ func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 		m.resetBinding(t)
 		t.dirty = true // A metadata-only patch can clear historical assistant stats.
 		t.comp = completion{}
-		for w := range m.childPages {
-			if w.session == t.session {
-				w.halted, w.pending = true, false
-			}
-		}
 	}
 	if t.logicalID != "" || meta.File != "" {
 		t.file = meta.File
@@ -313,11 +308,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	}
 	switch r.method {
 	case proto.MethodBackendTools, proto.MethodBackendSetToolDisabled,
-		proto.MethodUsageSettings, proto.MethodUsageSetEnabled, proto.MethodUsageSetSource:
-		return m.daemonSettingsReply(r, msg), nil
-	}
-	if r.method == proto.MethodPluginsList || r.method == proto.MethodPluginsReload || r.method == proto.MethodPluginsSetEnabled {
-		return m.pluginSettingsReply(r, msg)
+		proto.MethodUsageSettings, proto.MethodUsageSetEnabled, proto.MethodUsageSetSource,
+		proto.MethodPluginsList, proto.MethodPluginsReload, proto.MethodPluginsSetEnabled:
+		return m.daemonSettingsReply(r, msg)
 	}
 	t := m.requestTab(r)
 	// Check ownership before clearing flags or restoring input. A draft's
@@ -347,7 +340,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	}
 	if t != nil && r.epoch != t.epoch {
 		switch r.method {
-		case proto.MethodSessionModels, proto.MethodSessionWorkerTranscript, proto.MethodModelsPreview:
+		case proto.MethodSessionModels, proto.MethodModelsPreview:
 			return nil, nil
 		}
 	}

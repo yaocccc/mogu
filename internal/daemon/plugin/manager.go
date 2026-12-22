@@ -407,12 +407,8 @@ func (m *Manager) Registry() ([]string, map[string]HostBinding) {
 	return names, maps.Clone(m.bindings)
 }
 
-// Emit only takes read-only event metadata, not prompts or results. The
+// emit only takes read-only event metadata, not prompts or results. The
 // caller must not mutate data afterwards. A full queue drops the new event.
-func (m *Manager) Emit(event string, data map[string]string) {
-	m.emit(event, data, nil)
-}
-
 func (m *Manager) emit(event string, data map[string]string, n *notice) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

@@ -34,10 +34,10 @@ func (a Preferences) DaemonBookmarks() ([]string, error) {
 	if a.err != nil {
 		return nil, prefError(a.err)
 	}
-	list, err := optional[[]string](a.raw.DaemonBookmarks)
-	if err != nil {
+	if a.raw.DaemonBookmarks.err != nil {
 		return nil, errors.New("tui.json: daemonBookmarks must be a list of ws:// or wss:// addresses")
 	}
+	list := slices.Clone(a.raw.DaemonBookmarks.value)
 	for i, raw := range list {
 		u, err := normalizeDaemonURL(raw)
 		if err != nil {

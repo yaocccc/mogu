@@ -4,10 +4,19 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/maputil"
 )
+
+// Load the immutable registry at run start, not when the writer opens.
+// Capture the writer's native kind, never the actor's selected route.
+func (b *pluginBridge) newToolUsage(kind string) func() driver.ToolUsageObserver {
+	return func() driver.ToolUsageObserver {
+		return newToolUsage(b.toolViews(), kind)
+	}
+}
 
 // Each run holds its declarations until reset so reloads never mix
 // different keys or counters.

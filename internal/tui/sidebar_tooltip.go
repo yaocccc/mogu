@@ -76,9 +76,8 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 	if !m.inSideContent(s.pointerX) {
 		return sidebarTooltip{}, false
 	}
-	ctx, choices := m.sidebarContext(m.height)
+	ctx, choices, layout := m.sidebarLayout(m.height)
 	entries := choices.recent
-	layout := render.SidebarGeometry(m.height, ctx)
 	index := ctx.HistoryHovered - 1
 	if index < 0 || index >= len(entries) {
 		return sidebarTooltip{}, false

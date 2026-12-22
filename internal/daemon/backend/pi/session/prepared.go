@@ -50,12 +50,6 @@ func (p *PreparedSnapshot) LiveFields() (provider, model string, thinking *strin
 
 func (p *PreparedSnapshot) HasEntries() bool { return p.hasEntries }
 
-// HistoryIncomplete distinguishes a missing or truncated history from a
-// complete one with no declarations or an exhausted replay budget.
-func (p *PreparedSnapshot) HistoryIncomplete() bool {
-	return !p.hasEntries || p.state.entriesCache.gap
-}
-
 func (s historyState) clone() historyState {
 	s.streamText, s.tailBase = nil, nil
 	s.records = slices.Clone(s.records)
@@ -70,60 +64,10 @@ func (s historyState) clone() historyState {
 
 func detachedState(s State) State {
 	s.historyState = s.historyState.clone()
-	s.metadataChanges = maps.Clone(s.metadataChanges)
 	s.Items = slices.Clone(s.Items)
 	s.Steering = slices.Clone(s.Steering)
 	s.FollowUp = slices.Clone(s.FollowUp)
 	return s
-}
-
-// Detached captures an independent state for ordered background replay. Call it
-// on the owner's goroutine. Native record versions are immutable; mutable
-// containers are copied.
-// Treat exported item payloads as read-only, just as with the original State.
-func (s *State) Detached() State { return detachedState(*s) }
-
-// PreparedTail is an immutable replacement for the last live record and item
-// of a fixed replay snapshot. Only a full detach needs to copy their prefixes.
-type PreparedTail struct {
-	live record
-	item Item
-}
-
-func (t *PreparedTail) Item() Item { return t.item }
-
-// PrepareTailDelta requires a fixed visibility policy and an unchanged base
-// since previous was prepared. A nil result requires ordinary batch replay.
-func (s State) PrepareTailDelta(raw json.RawMessage, previous *PreparedTail) *PreparedTail {
-	if len(s.live) == 0 || len(s.Items) == 0 || s.tailBase != &s.Items[0] {
-		return nil
-	}
-	var e event
-	if json.Unmarshal(raw, &e) != nil || e.Type != "message_update" || len(e.Message) != 0 && string(e.Message) != "null" {
-		return nil
-	}
-	next := &PreparedTail{}
-	if previous != nil {
-		*next = *previous
-	} else {
-		next.live, next.item = s.live[len(s.live)-1], s.Items[len(s.Items)-1]
-	}
-	s.live, s.Items = []record{next.live}, []Item{next.item}
-	s.tailBase, s.streamText = &s.Items[0], nil
-	if !s.appendTailDelta(e.AssistantMessageEvent, s.Items, &ItemChange{}) {
-		return nil
-	}
-	next.live, next.item = s.live[0], s.Items[0]
-	return next
-}
-
-// DetachedWithTail folds the pending version into a private copy of its base.
-func (s *State) DetachedWithTail(t *PreparedTail) State {
-	next := s.Detached()
-	if t != nil {
-		next.live[len(next.live)-1], next.Items[len(next.Items)-1] = t.live, t.item
-	}
-	return next
 }
 
 func (s *State) SnapshotPreparation() SnapshotPreparation {

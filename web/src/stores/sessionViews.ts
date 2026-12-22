@@ -1,5 +1,5 @@
 import type { OperationStatus, SessionNewParams } from '@/protocol/types'
-import { str, type Obj } from '@/lib/values'
+import { obj, str } from '@/lib/values'
 import { identity, routeOwner, terminal } from './routes'
 import { hasCreationImages } from './attachments'
 
@@ -23,8 +23,6 @@ export interface SavedViews {
   viewed?: string
   draftViewed?: boolean
   v: 2
-  daemon: { pid: number; startedAt: number } | null
-  active: { file: string; session: string; cwd: string } | null
   drafts: Record<string, SavedDraft>
   fresh: Record<string, SavedDraft>
 }
@@ -32,22 +30,20 @@ export interface SavedViews {
 /** Drafts kept on disk beyond the ones in loaded views. */
 export const MAX_SAVED_DRAFTS = 100
 
-
-const storedObject = (v: unknown): v is Obj => v !== null && typeof v === 'object'
-
 export function stagedOf(v: unknown): Staged | undefined {
-  if (!storedObject(v)) return
+  const m = obj(v)
+  if (!m) return
   const st: Staged = {}
   for (const key of stagedFields) {
-    const value = str(v[key])
+    const value = str(m[key])
     if (value) st[key] = value
   }
   return Object.keys(st).length ? st : undefined
 }
 
-
-function draftOf(o: unknown, allOwners: boolean, keepEmpty = false): SavedDraft | undefined {
-  if (!storedObject(o)) return
+function draftOf(raw: unknown, allOwners: boolean, keepEmpty = false): SavedDraft | undefined {
+  const o = obj(raw)
+  if (!o) return
   const draft = str(o.draft)
   const include = !o.owner || o.owner === routeOwner || (allOwners && typeof o.owner === 'string')
   const staged = include ? stagedOf(o.staged) : undefined
@@ -59,36 +55,33 @@ function draftOf(o: unknown, allOwners: boolean, keepEmpty = false): SavedDraft 
 
 function draftsOf(v: unknown, allOwners: boolean): Record<string, SavedDraft> {
   const out: Record<string, SavedDraft> = {}
-  if (!storedObject(v)) return out
-  for (const [key, value] of Object.entries(v)) {
+  const m = obj(v)
+  if (!m) return out
+  for (const [key, value] of Object.entries(m)) {
     const data = draftOf(value, allOwners)
     if (data) out[key] = data
   }
   return out
 }
 
-function viewHeader(daemon: unknown, active: unknown): Pick<SavedViews, 'v' | 'daemon' | 'active'> {
-  return {
-    v: 2,
-    daemon: storedObject(daemon) && typeof daemon.pid === 'number' && typeof daemon.startedAt === 'number'
-      ? { pid: daemon.pid, startedAt: daemon.startedAt } : null,
-    active: storedObject(active) ? { file: str(active.file), session: str(active.session), cwd: str(active.cwd) } : null,
-  }
-}
-
 export function decodeViews(o: unknown): SavedViews | null {
   return readViews(o, false)
 }
 
-function readViews(o: unknown, allOwners: boolean): SavedViews | null {
-  if (!storedObject(o) || o.v !== 2) return null
+function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
+  const o = obj(raw)
+  if (!o || o.v !== 2) return null
   return {
-    ...viewHeader(o.daemon, o.active),
+    v: 2,
     logicalTabs: Array.isArray(o.logicalTabs) ? o.logicalTabs
-      .filter(x => x && typeof x.logicalId === 'string' && x.logicalId && typeof x.cwd === 'string')
-      .slice(0, MAX_SAVED_DRAFTS)
-      .map(x => ({ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file) })) : [],
-    creations: Array.isArray(o.creations) ? o.creations.flatMap(c => {
+      .flatMap(rawTab => {
+        const x = obj(rawTab)
+        return x && typeof x.logicalId === 'string' && x.logicalId && typeof x.cwd === 'string'
+          ? [{ logicalId: x.logicalId, cwd: x.cwd, file: str(x.file) }] : []
+      })
+      .slice(0, MAX_SAVED_DRAFTS) : [],
+    creations: Array.isArray(o.creations) ? o.creations.flatMap(rawCreation => {
+      const c = obj(rawCreation)
       if (!c || typeof c.cwd !== 'string' || typeof c.id !== 'string') return []
       // An image-only draft can survive a daemon switch, never a page reload.
       const data = draftOf(c.data, allOwners, hasCreationImages(c.id))
@@ -115,8 +108,6 @@ export function hasDraft(data: SavedDraft) {
 }
 
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
-type Choices = Pick<SavedDraft, 'staged'>
-const sameChoices = (a?: Choices, b?: Choices) => same(a?.staged, b?.staged)
 
 // Apply only edits since this page's own last save. A page may still show an
 // old draft after another page has cleared it, or have never loaded it at all.
@@ -126,7 +117,7 @@ function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts']
     if (before === next) continue
     const text = next?.draft ?? ''
     const edited = text !== (before?.draft ?? '')
-    const optionsChanged = !sameChoices(before, next) || !same(before?.receipt, next?.receipt)
+    const optionsChanged = !same(before?.staged, next?.staged) || !same(before?.receipt, next?.receipt)
     if (!edited && !optionsChanged) continue
     // A stale clear must not discard newer text. A text-only edit must
     // preserve the submitting page's private model choice and receipt.
@@ -168,12 +159,12 @@ export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, 
 }
 
 function textOf(tab: DraftSource): string {
-  return tab.pending ? (tab.draft ? tab.pending + '\n' + tab.draft : tab.pending) : tab.draft
+  return [tab.pending, tab.draft].filter(Boolean).join('\n')
 }
 
 export function projectSavedDraft(tab: DraftSource, owner: SavedDraft['owner'], previous?: SavedDraft): SavedDraft {
   const draft = textOf(tab), staged = stagedOf(tab.staged), receipt = tab.receipt && !terminal(tab.receipt) ? tab.receipt : undefined
-  if (previous && previous.draft === draft && sameChoices(previous, { staged })) {
+  if (previous && previous.draft === draft && same(previous.staged, staged)) {
     return same(previous.receipt, receipt) ? previous : { ...previous, receipt, owner }
   }
   return { draft, staged, receipt, owner, at: Date.now() }

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,9 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
+
+// Codex dialog-display predicate. History export uses the shared handoff policy.
+var sensitive = regexp.MustCompile(`(?i)(password|passphrase|passwd|credential|api[ _-]?key|private[ _-]?key|secret|authorization|bearer|\btoken\s*[:=]|access[ _-]?token|refresh[ _-]?token|session[ _-]?cookie|ssh-(?:rsa|ed25519)|seed phrase|mnemonic|-----BEGIN|://[^\s/]+@|[A-Za-z0-9+/=_-]{32,}|\b(?:sk-|gh[pousr]_|xox[baprs]-)|密码|密钥|口令|助记词|凭据)`)
 
 type fileScope struct{ summary string }
 
@@ -134,19 +138,30 @@ func (b *binding) request(ev rpc.Event) bool {
 	}
 	return b.publish(driver.Event{Kind: driver.ApprovalRequested, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id, CanApproveOnce: q.canApproveOnce(), ApprovalType: approval, Reason: p.Reason, Title: q.title, Question: cmp.Or(q.message, q.title), Message: q.message, Method: q.method, Options: slices.Clone(q.options), TimeoutMS: int((remaining + time.Millisecond - 1) / time.Millisecond)}})
 }
+func (b *binding) endDialog(id string, d *pendingDialog) bool {
+	b.mu.Lock()
+	d.timer.Stop()
+	delete(b.dialogs, id)
+	b.replyGrace()
+	b.mu.Unlock()
+	return b.publish(driver.Event{Kind: driver.ApprovalEnded, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id}})
+}
+
 func (b *binding) resolved(nativeID json.RawMessage) bool {
 	b.mu.Lock()
-	for id, d := range b.dialogs {
+	var id string
+	var found *pendingDialog
+	for key, d := range b.dialogs {
 		if d.req.MatchesID(nativeID) {
-			d.timer.Stop()
-			delete(b.dialogs, id)
-			b.replyGrace()
-			b.mu.Unlock()
-			return b.publish(driver.Event{Kind: driver.ApprovalEnded, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id}})
+			id, found = key, d
+			break
 		}
 	}
 	b.mu.Unlock()
-	return true
+	if found == nil {
+		return true
+	}
+	return b.endDialog(id, found)
 }
 func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	if strings.HasPrefix(a.ID, "mcp:") {
@@ -355,12 +370,7 @@ func (b *binding) setFile(turn, item string, scope *fileScope) bool {
 		if err != nil && !errors.Is(err, driver.ErrNotFound) {
 			return false
 		}
-		b.mu.Lock()
-		d.timer.Stop()
-		delete(b.dialogs, id)
-		b.replyGrace()
-		b.mu.Unlock()
-		if !b.publish(driver.Event{Kind: driver.ApprovalEnded, TurnID: turn, ItemID: item, Dialog: &driver.Dialog{ID: id}}) {
+		if !b.endDialog(id, d) {
 			return false
 		}
 	}

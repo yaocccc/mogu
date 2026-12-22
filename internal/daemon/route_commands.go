@@ -10,12 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// explicitOwner checks settings-dependent native actions. In particular a
-// model picker or the presence of a cold history never starts a writer.
-func (h *handle) explicitOwner(p *peer) (catalog.Member, error) {
-	return h.nativeOwner(p, true)
-}
-
 // Withdrawing already admitted input does not depend on the next selection.
 func (h *handle) nativeOwner(p *peer, requireSettings bool) (catalog.Member, error) {
 	r := &h.routes
@@ -77,7 +71,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 	if r.control.opensWriter() {
 		return driver.ErrBusy
 	}
-	m, err := h.explicitOwner(p)
+	m, err := h.nativeOwner(p, true)
 	if err != nil {
 		return err
 	}
@@ -87,8 +81,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 			r.control = routeControl{}
 		}
 		w, epoch := r.writer, r.epoch
-		if err == nil && (w == nil || w.Source().Key != m.Key || w.Source().Epoch != epoch ||
-			version != r.version || !h.ownerCapabilities().Commands) {
+		if err == nil && (!h.writerMatchesMember(m) || version != r.version || !h.ownerCapabilities().Commands) {
 			err = logicalUnavailable("binding_changed")
 		}
 		if err != nil {

@@ -3,17 +3,17 @@ import { Codes, Methods, type Project, type ProjectRef } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError, LocalCodes, type MoguError } from '@/protocol/errors'
 import { inWorkspace } from '@/stores/daemons'
 import { call, connection, isOpen } from '@/stores/connection'
-import { applyProjects, daemon } from '@/stores/daemon'
-import { closeSession, forgetSession, tabByLogicalId, type Tab } from '@/stores/sessions'
+import { applyProjects, daemon, liveSession } from '@/stores/daemon'
+import { closeSession, forgetSession, tabByLogicalId, tabLive, type Tab } from '@/stores/sessions'
 import { forgetSessionImages } from '@/stores/attachments'
-import { projectRef, selectProject, workspace } from '@/stores/workspace'
+import { projectRef, sameProject, selectProject, workspace } from '@/stores/workspace'
 import { openLayer, revealSidebar, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import ConfirmDialog from './ConfirmDialog.vue'
 import NameForm from './NameForm.vue'
 import ResumeDialog from './ResumeDialog.vue'
 import type { MenuEntry } from '@/ui'
-import { sameProject, summaryTitle, type HistoryRow } from './history'
+import { summaryTitle, type HistoryRow } from './history'
 
 /**
  * Sidebar state shared by its components and commands, and the actions on
@@ -108,7 +108,7 @@ export interface SessionTarget {
 
 export function tabTarget(tab: Tab | null | undefined, title: string): SessionTarget | null {
   if (!tab) return null
-  const info = daemon.live.find(s => (tab.session && s.session === tab.session) || (tab.logicalId && s.logicalId === tab.logicalId)) ?? tab.snapshot?.meta
+  const info = (tab.session ? liveSession(tab.session) : undefined) ?? tabLive(tab) ?? tab.snapshot?.meta
   return { logicalId: tab.logicalId, archived: info?.hidden, nativeDelete: info?.nativeDelete, deleteAll: info?.deleteAll, file: tab.snapshot?.meta.file || tab.file || info?.file || '', session: tab.session, title }
 }
 

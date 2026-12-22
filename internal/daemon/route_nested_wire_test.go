@@ -51,7 +51,6 @@ func TestNestedMessageWire(t *testing.T) {
 			var page proto.SessionHistoryPage
 			err := p.call(proto.MethodSessionHistory, proto.SessionHistoryParams{Session: p.h, Revision: final.Revision, Before: len(final.Items)}, &page)
 			require.That(t, err == nil && page.ItemBase == 0 && page.Revision == final.Revision && len(page.Items) == 3 && reflect.DeepEqual(page.Items, final.Items), err, page)
-			require.That(t, !final.Meta.Actions.WorkerTranscript, final.Meta.Actions)
 
 			// Drop both subscriptions so open must rebuild from native history.
 			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)

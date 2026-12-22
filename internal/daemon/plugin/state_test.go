@@ -59,7 +59,7 @@ func TestPluginStateCommit(t *testing.T) {
 		run(t, m, "memo.read", "", Result{Notify: "中文"})
 	}
 	require.That(t, m.Cards()[0].Text == "中文")
-	m.Emit("turn.completed", map[string]string{"backend": "codex"})
+	m.emit("turn.completed", map[string]string{"backend": "codex"}, nil)
 	run(t, m, "memo.read", "", Result{Notify: "codex"})
 	run(t, m, "other.read", "", Result{Notify: "codex"})
 	require.NoError(t, m.Reload(nil))

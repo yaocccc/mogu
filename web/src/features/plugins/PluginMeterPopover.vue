@@ -58,12 +58,13 @@ const colors = {
   warning: { text: 'text-warning', bar: 'bg-warning' },
   ok: { text: 'text-fg', bar: 'bg-meter' },
 }
+const meterRows = computed(() => props.meters.map(m => ({ ...m, countdown: quotaCountdown(m.resetAt, now.value) })))
 const details = computed(() => {
   if (props.mode === 'none' || !Array.isArray(props.details)) return []
   return props.details.flatMap(d => {
     if (!d || typeof d.label !== 'string' || typeof d.value !== 'string') return []
     const label = oneLine(d.label)
-    return label ? [{ ...d, label, value: oneLine(d.value) }] : []
+    return label ? [{ ...d, label, value: oneLine(d.value), countdown: quotaCountdown(d.resetAt, now.value) }] : []
   })
 })
 const summary = computed(() => props.title + ': ' + [
@@ -100,7 +101,7 @@ const summary = computed(() => props.title + ': ' + [
     >
       <h3 class="pb-2.5 text-caption font-semibold uppercase tracking-wider text-dim">{{ title }}</h3>
       <ul class="space-y-3">
-        <li v-for="(m, i) in meters" :key="i" class="text-meta">
+        <li v-for="(m, i) in meterRows" :key="i" class="text-meta">
           <div class="flex items-baseline gap-2">
             <span class="min-w-0 flex-1 text-fg">{{ m.label }}</span>
             <span class="font-mono font-medium tabular-nums" :class="colors[tone(m.tone)].text">{{ Math.round(m.percent) }}%</span>
@@ -108,8 +109,8 @@ const summary = computed(() => props.title + ': ' + [
           <div class="mt-1.5 h-1 overflow-hidden rounded-full bg-meter-track">
             <div class="h-full rounded-full" :class="colors[tone(m.tone)].bar" :style="{ width: m.percent + '%' }" />
           </div>
-          <div v-if="quotaCountdown(m.resetAt, now)" class="mt-1 text-caption text-dim">
-            {{ t('Resets in', '重置倒计时') }} <span class="font-mono tabular-nums">{{ quotaCountdown(m.resetAt, now) }}</span>
+          <div v-if="m.countdown" class="mt-1 text-caption text-dim">
+            {{ t('Resets in', '重置倒计时') }} <span class="font-mono tabular-nums">{{ m.countdown }}</span>
           </div>
         </li>
         <li
@@ -122,8 +123,8 @@ const summary = computed(() => props.title + ': ' + [
               <PluginSpans :text="d.value" :spans="d.spans" />
             </span>
           </div>
-          <div v-if="quotaCountdown(d.resetAt, now)" class="mt-1 text-caption text-dim">
-            {{ t('Resets in', '重置倒计时') }} <span class="font-mono tabular-nums">{{ quotaCountdown(d.resetAt, now) }}</span>
+          <div v-if="d.countdown" class="mt-1 text-caption text-dim">
+            {{ t('Resets in', '重置倒计时') }} <span class="font-mono tabular-nums">{{ d.countdown }}</span>
           </div>
         </li>
       </ul>

@@ -36,6 +36,23 @@ func TestDashboardPrefsDefaultsAndRoundTrip(t *testing.T) {
 	require.Thatf(t, json.Unmarshal(data, &prefs) == nil && string(prefs["custom"]) != "", "other keys lost: %s", data)
 }
 
+func TestDashboardPrefsRepeatedFieldReplacesLayout(t *testing.T) {
+	file := filepath.Join(bookmarkDir(t), "tui.json")
+	data := `{"Dashboard": [{"id":"today","hidden":true}], "dashboard": [{"id":"activity"}]}`
+	require.NoError(t, os.WriteFile(file, []byte(data), 0600))
+
+	got, _ := ReadPreferences().DashboardPrefs()
+	want := DashboardLayout{{ID: "activity"}}.Normalized()
+	require.Thatf(t, slices.Equal(got, want), "got %+v, want %+v", got, want)
+
+	// Also distinguish replacement from falling back to the default order.
+	data = `{"Dashboard":[{"id":"today","hidden":true}],"dashboard":[{"id":"worktree"},{"id":"activity","hidden":true}]}`
+	require.NoError(t, os.WriteFile(file, []byte(data), 0600))
+	got, _ = ReadPreferences().DashboardPrefs()
+	want = DashboardLayout{{ID: "worktree"}, {ID: "activity", Hidden: true}}.Normalized()
+	require.Thatf(t, slices.Equal(got, want), "got %+v, want %+v", got, want)
+}
+
 func TestDashboardIgnoresLegacyMeterPrefsAndKeepsDormantWidgets(t *testing.T) {
 	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")

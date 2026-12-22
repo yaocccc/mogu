@@ -47,10 +47,9 @@ func TestPiDraftHistoryLeaf(t *testing.T) {
 			// An active writer is present, but neither it nor its identity guard
 			// has an RPC client. Selection must be proved from disk alone.
 			guard := &identityGuard{disk: func() error { return nil }}
-			f.d.active.Store(f.k, &liveBinding{
-				binding: newBinding(nil, driver.Source{Key: f.k}, guard.check),
-				d:       f.d, cwd: f.cwd, guard: guard,
-			})
+			b := newBinding(nil, driver.Source{Key: f.k}, guard.check)
+			b.d, b.cwd, b.guard = f.d, f.cwd, guard
+			f.d.active.Store(f.k, b)
 			m, ready, err := f.d.InspectDraftLeaf(ctx, f.k, f.cwd, tc.leaf)
 			require.That(t, ready == tc.selected && (err != nil) == tc.invalid && (err != nil || m.Key == f.k && m.CWD == f.cwd), "selected leaf", tc.leaf, ready, err)
 			got, err := os.ReadFile(f.file)

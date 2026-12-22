@@ -61,7 +61,7 @@ func (t *tab) historyItem(i int) historyTarget {
 
 func (m *Model) scrollTranscript(delta int) tea.Cmd {
 	m.scroll(delta)
-	t := m.current()
+	t := m.cur
 	if delta < 0 && t.offset == 0 && t.snapshot.ItemBase > 0 {
 		t.follow = false // even short windows have a top
 		if t.historyFailed[historyTarget{index: -t.snapshot.ItemBase}] {
@@ -113,10 +113,10 @@ func (m *Model) loadToolDetails(t *tab, id string) tea.Cmd {
 }
 
 // Expanding a live card only reveals its projection. Only the batch
-// inspector needs its full payload, never a child recording or a fold.
+// inspector needs its full payload, never a named view or a fold.
 func (m *Model) loadInspectorDetails(t *tab) tea.Cmd {
 	p := &m.inspector
-	if p.parent != nil || p.named != nil || t != m.cur || !t.ready || m.conn == nil {
+	if p.named != nil || t != m.cur || !t.ready || m.conn == nil {
 		return nil
 	}
 	i, ok := t.toolIndex(p.itemID)
@@ -156,7 +156,7 @@ func (m *Model) openToolSummary(t *tab) (string, bool) {
 		it := &t.snapshot.Items[i]
 		return it.Display == nil || !m.freezing(selTranscript, t.id)
 	}
-	if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.named == nil && p.itemID != "" && pending(p.itemID) {
+	if p := &m.inspector; p.tabID == t.id && p.named == nil && p.itemID != "" && pending(p.itemID) {
 		return p.itemID, true
 	}
 	if t.needsLayout() || !t.expanded && len(t.folds) == 0 {
@@ -273,7 +273,7 @@ func (m *Model) pollDeferred(now time.Time) tea.Cmd {
 	if d != nil && (d.summary || d.card) {
 		id := summaryID(d.id, d.index)
 		p := &m.inspector
-		needed := p.tabID == t.id && p.itemID == id && p.named == nil && p.parent == nil && p.child == nil
+		needed := p.tabID == t.id && p.itemID == id && p.named == nil
 		if d.summary && !t.projectedCard(id) {
 			needed = needed || t.toolExpanded(id)
 		}
@@ -397,7 +397,7 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 		t.renameGroup(marker, item.ID)
 		if (placeholder.ToolSummary || d.card) && placeholder.ID == "" {
 			// Preserve the open inspector, card and group when restoring a clipped ID.
-			if p := &m.inspector; p.tabID == t.id && p.parent == nil && p.itemID == marker && placeholder.Display != nil {
+			if p := &m.inspector; p.tabID == t.id && p.itemID == marker && placeholder.Display != nil {
 				p.itemID = item.ID
 			}
 		}

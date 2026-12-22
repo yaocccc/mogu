@@ -197,7 +197,7 @@ func TestIndexReadOffTheActor(t *testing.T) {
 		f.exitFixture.request(2, 1, f.gone, func() { f.handled = append(f.handled, "second") })
 		f.release()
 		result := f.callback()
-		f.h.releaseClosedRoute(func(err error) {
+		f.h.releaseRouteWriter(releaseGraceful, func(err error) {
 			require.NoError(t, err)
 			f.handled = append(f.handled, "closed")
 		})

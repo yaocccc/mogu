@@ -71,6 +71,6 @@ func (s *Store) RecordMissingDeletion(ctx context.Context, row Logical, m Member
 			AND NOT EXISTS(SELECT 1 FROM create_intents WHERE driver=n.driver AND namespace=n.namespace AND reserved_key=?)
 		)`, row.ID, row.Hidden, keyID(k), k.Kind, k.Namespace, m.Instance, rootID, path)
 		tx.requireResolved(row.ID)
-		return tx.recordMemberDeletion(row.ID, k, 1)
+		return tx.recordMemberDeletion(row.ID, k)
 	})
 }

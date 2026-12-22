@@ -42,9 +42,9 @@ func TestPluginToolReport(t *testing.T) {
 		lazy.ToolSummary = true
 		card := registry.Display(driver, lazy)
 		require.That(t, card != nil && card.GenericDetail && card.Detail == nil && string(marshal(card)) == string(marshal(d)), card)
-		report, recording, err := registry.Named(driver, item, toolview.Scope{}, button.Action.ID)
+		report, err := registry.Named(driver, item, toolview.Scope{}, button.Action.ID)
 		require.NoError(t, err)
-		require.That(t, recording == nil && report.Container == "inspector" && report.Title == "Review report" && len(report.Blocks) == 4 && report.Blocks[3].Text == item.Text, report)
+		require.That(t, report.Container == "inspector" && report.Title == "Review report" && len(report.Blocks) == 4 && report.Blocks[3].Text == item.Text, report)
 		require.That(t, report.Blocks[0].Label == "Target" && report.Blocks[1].Label == "Focus" && len(report.Blocks[2].Rows) == 1, report)
 	}
 	plain := registry.Display("codex", view.Item{ID: "plain", ToolName: "review", Text: "No issues."})

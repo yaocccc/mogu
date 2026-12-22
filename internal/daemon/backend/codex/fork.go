@@ -2,7 +2,6 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
@@ -80,8 +79,11 @@ func (d *Driver) fork(ctx context.Context, req driver.ForkRequest, sessionID str
 			}
 		}
 		params := map[string]any{"threadId": req.Key.ID, "lastTurnId": turn, "excludeTurns": true}
-		var raw json.RawMessage
-		written, err := c.Call(ctx, "thread/fork", params, &raw)
+		var reply struct {
+			Thread thread
+			Cwd    string
+		}
+		written, err := callUnique(ctx, c, "thread/fork", params, &reply)
 		if remote, ok := errors.AsType[*rpc.RemoteError](err); ok && (remote.Code == -32600 || remote.Code == -32601 || remote.Code == -32602) {
 			return none, driver.ErrUnavailable
 		}
@@ -89,11 +91,7 @@ func (d *Driver) fork(ctx context.Context, req driver.ForkRequest, sessionID str
 		if err != nil {
 			return none, err
 		}
-		var reply struct {
-			Thread thread
-			Cwd    string
-		}
-		if native.DecodeUnique(ctx, raw, &reply) != nil || reply.Cwd != req.CWD {
+		if reply.Cwd != req.CWD {
 			return none, driver.ErrHistory
 		}
 		child := reply.Thread

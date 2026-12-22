@@ -38,10 +38,6 @@ func TestToolHistoryDetailsAndFallback(t *testing.T) {
 	require.That(t, strings.Contains(string(it.Details), "patch") && it.EstimatedTokens == before, "refresh erased details or counted details as payload")
 	loadToolHistory(t, &s, `,"details":null`)
 	require.That(t, string(toolItem(t, &s, "edit1").Details) == "null", "explicit null must clear details")
-	var fallback State
-	require.NoError(t, fallback.LoadMessages([]byte(`{"messages":[{"role":"toolResult","toolCallId":"x","content":"legacy","details":{"diff":"+1 legacy"},"isError":true}]}`)))
-	it = toolItem(t, &fallback, "x")
-	require.Thatf(t, it.HasResult && it.Error && strings.Contains(string(it.Details), "legacy"), "fallback lost details: %#v", it)
 }
 func TestToolPartialFinalAndMessageProjection(t *testing.T) {
 	var s State
@@ -90,7 +86,10 @@ func TestHistoricalToolTokenEstimateUTF16AndImages(t *testing.T) {
 	require.Thatf(t, it.EstimatedTokens == 1205, "expected ceil(14/4)+ceil(4803/4)=1205, got %d", it.EstimatedTokens)
 	require.That(t, !strings.Contains(it.Text, "AAAA") && strings.Contains(it.Text, "[image]"), "image must retain placeholder, not base64")
 	var saved State
-	require.NoError(t, saved.LoadMessages([]byte(`{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read","arguments":{"path":"😀中"}}]},{"role":"toolResult","toolCallId":"x","content":[{"type":"text","text":"😀"},{"type":"text","text":"中"},{"type":"image","mimeType":"image/png","data":"AAAA"}],"details":{"mimeType":"image/png"}}]}`)))
+	loadTestMessages(t, &saved,
+		`{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read","arguments":{"path":"😀中"}}]}`,
+		`{"role":"toolResult","toolCallId":"x","content":[{"type":"text","text":"😀"},{"type":"text","text":"中"},{"type":"image","mimeType":"image/png","data":"AAAA"}],"details":{"mimeType":"image/png"}}`,
+	)
 	if got := toolItem(t, &saved, "x"); got.EstimatedTokens != it.EstimatedTokens || !strings.Contains(string(got.Details), "image/png") {
 		t.Fatalf("history/live estimate mismatch: %#v", got)
 	}
@@ -100,7 +99,7 @@ func TestHistoricalToolTokenEstimateUTF16AndImages(t *testing.T) {
 		}
 	}
 	var bash State
-	require.NoError(t, bash.LoadMessages([]byte(`{"messages":[{"role":"bashExecution","command":"echo 😀","output":"ok\n","exitCode":7}]}`)))
+	loadTestMessages(t, &bash, `{"role":"bashExecution","command":"echo 😀","output":"ok\n","exitCode":7}`)
 	it = bash.Items[0]
 	require.Thatf(t, it.EstimatedTokens == 3 && it.HasResult && it.Error && strings.Contains(string(it.Details), "7"), "bash estimate/details: %#v", it)
 }
@@ -129,48 +128,36 @@ func TestNestedToolEventsDoNotLeakIntoLaterTurns(t *testing.T) {
 }
 
 func TestRunEndFreezesPartialToolsAndAssistant(t *testing.T) {
-	for _, mode := range []string{"writer", "settled", "batch"} {
-		t.Run(mode, func(t *testing.T) {
-			var s State
-			events := []json.RawMessage{
-				[]byte(`{"type":"agent_start"}`),
-				[]byte(`{"type":"message_start","message":{"role":"assistant","content":[{"type":"text","text":"answer"},{"type":"toolCall","id":"call","name":"read","arguments":{}}]}}`),
-				[]byte(`{"type":"tool_execution_update","toolCallId":"exec","partialResult":{"content":"partial","details":{"line":1}}}`),
-				[]byte(`{"type":"message_start","message":{"role":"toolResult","toolCallId":"result","content":"unfinished"}}`),
-			}
-			settled := []byte(`{"type":"agent_settled"}`)
-			if mode == "batch" {
-				require.That(t, s.ApplyBatch(append(events, settled)))
-			} else {
-				s.ApplyBatch(events)
-				old, checkpoint := s.Items, s.Detached()
-				if mode == "writer" {
-					s.WriterStopped()
-				} else {
-					require.That(t, s.Apply(settled))
-				}
-				for _, it := range old {
-					require.Thatf(t, it.Running, "changed earlier item %q", it.ID)
-				}
-				assertFreshProjection(t, &checkpoint)
-			}
-			require.That(t, !s.Busy && len(s.Items) == 4 && s.Items[0].Text == "answer")
-			for _, it := range s.Items {
-				require.Thatf(t, !it.Running, "%q still running", it.ID)
-			}
-			require.That(t, s.ForkCheckpoint().records[1].msg.partial, "partial result became forkable")
-			assertFreshProjection(t, &s)
-			apply(&s, `{"type":"agent_start"}`)
-			apply(&s, `{"type":"tool_execution_update","toolCallId":"exec","partialResult":{"content":"late"}}`)
-			apply(&s, `{"type":"tool_execution_start","toolCallId":"new"}`)
-			it := toolItem(t, &s, "exec")
-			require.That(t, !it.Running && it.Text == "partial" && string(it.Details) == `{"line":1}`)
-			it = toolItem(t, &s, "call")
-			require.That(t, !it.Running && !it.HasResult && toolItem(t, &s, "new").Running)
-			it = toolItem(t, &s, "result")
-			require.That(t, !it.Running && it.Text == "unfinished")
-		})
+	var s State
+	for _, ev := range []json.RawMessage{
+		[]byte(`{"type":"agent_start"}`),
+		[]byte(`{"type":"message_start","message":{"role":"assistant","content":[{"type":"text","text":"answer"},{"type":"toolCall","id":"call","name":"read","arguments":{}}]}}`),
+		[]byte(`{"type":"tool_execution_update","toolCallId":"exec","partialResult":{"content":"partial","details":{"line":1}}}`),
+		[]byte(`{"type":"message_start","message":{"role":"toolResult","toolCallId":"result","content":"unfinished"}}`),
+	} {
+		s.Apply(ev)
 	}
+	old, checkpoint := s.Items, s.Detached()
+	require.That(t, s.Apply([]byte(`{"type":"agent_settled"}`)))
+	for _, it := range old {
+		require.Thatf(t, it.Running, "changed earlier item %q", it.ID)
+	}
+	assertFreshProjection(t, &checkpoint)
+	require.That(t, !s.Busy && len(s.Items) == 4 && s.Items[0].Text == "answer")
+	for _, it := range s.Items {
+		require.Thatf(t, !it.Running, "%q still running", it.ID)
+	}
+	require.That(t, s.live[1].msg.partial, "partial result became final")
+	assertFreshProjection(t, &s)
+	apply(&s, `{"type":"agent_start"}`)
+	apply(&s, `{"type":"tool_execution_update","toolCallId":"exec","partialResult":{"content":"late"}}`)
+	apply(&s, `{"type":"tool_execution_start","toolCallId":"new"}`)
+	it := toolItem(t, &s, "exec")
+	require.That(t, !it.Running && it.Text == "partial" && string(it.Details) == `{"line":1}`)
+	it = toolItem(t, &s, "call")
+	require.That(t, !it.Running && !it.HasResult && toolItem(t, &s, "new").Running)
+	it = toolItem(t, &s, "result")
+	require.That(t, !it.Running && it.Text == "unfinished")
 }
 
 func TestPersistedToolsReleaseOnlyRedundantOverlays(t *testing.T) {
@@ -196,7 +183,7 @@ func TestPersistedToolsReleaseOnlyRedundantOverlays(t *testing.T) {
 func TestReleasedToolRejectsLateProgress(t *testing.T) {
 	var s State
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"edit1"}`)
-	_, change := s.ApplyActorBatch([]json.RawMessage{[]byte(`{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"working"}}`)}, nil, time.Time{}, s.Items)
+	_, change := s.ApplyRecord(ActorRecord{Raw: []byte(`{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"working"}}`)}, nil, time.Time{}, s.Items)
 	require.That(t, change.Previous != nil && s.Items[0].Running)
 	apply(&s, `{"type":"tool_execution_end","toolCallId":"edit1","result":{"content":"done"}}`)
 	loadToolHistory(t, &s, "")
@@ -205,7 +192,7 @@ func TestReleasedToolRejectsLateProgress(t *testing.T) {
 	raw := []byte(`{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"late","isError":true,"details":{"diff":"stale"}}}`)
 	var event LiveEvent
 	require.NoError(t, json.Unmarshal(raw, &event))
-	_, change = s.ApplyActorRecords([]ActorRecord{{Raw: raw, Decoded: &event}}, nil, time.Time{}, s.Items)
+	_, change = s.ApplyRecord(ActorRecord{Raw: raw, Decoded: &event}, nil, time.Time{}, s.Items)
 	require.That(t, change.Previous == nil)
 	it := toolItem(t, &s, "edit1")
 	require.Thatf(t, !it.Running && !it.Error && it.Text == "saved" && len(it.Details) == 0, "late progress changed saved tool: %+v", it)
@@ -225,7 +212,7 @@ func TestStoppedToolsAcceptOnlyFinalResults(t *testing.T) {
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"tool_execution_update","toolCallId":"x","partialResult":{"content":"partial","details":{"line":1}}}`)
 	apply(&s, `{"type":"message_start","message":{"role":"toolResult","toolCallId":"y","content":"partial"}}`)
-	s.WriterStopped()
+	apply(&s, `{"type":"agent_settled"}`)
 	require.That(t, !s.tools["x"].final && !s.tools["x"].Running)
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"message_start","message":{"role":"toolResult","toolCallId":"y","content":"late"}}`)
@@ -242,7 +229,7 @@ func TestStoppedToolsAcceptOnlyFinalResults(t *testing.T) {
 func TestStoppedToolDoesNotRestartAfterPersistence(t *testing.T) {
 	var s State
 	apply(&s, `{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"pending","isError":true}}`)
-	s.WriterStopped()
+	apply(&s, `{"type":"agent_settled"}`)
 	loadToolHistory(t, &s, "")
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"late","isError":false}}`)

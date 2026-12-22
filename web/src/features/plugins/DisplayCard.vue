@@ -1,12 +1,12 @@
 <script lang="ts">
-import { foldChoices, foldScope, TOOL_FOLD_KEY, type ToolFold } from '@/ui/folds'
+import { cardFold, foldChoices } from '@/ui/folds'
 
-const choices = foldChoices(2000)
+const useDisplayFold = cardFold(foldChoices(2000), p => !!p.item.display?.expanded)
 let serial = 0
 </script>
 
 <script setup lang="ts">
-import { computed, inject, toRaw, watch } from 'vue'
+import { computed, toRaw, watch } from 'vue'
 import { statusTitle, toolStatus } from '@/lib/toolStatus'
 import type { ToolCardProps } from '@/ext'
 import { oneLine } from '@/lib/format'
@@ -28,10 +28,7 @@ const props = defineProps<ToolCardProps>()
 const display = computed(() => props.item.display!)
 // The transcript tracks live expansion and the post-run grace period.
 // A standalone card has no group, so use the display's initial hint.
-const group = inject<ToolFold | null>(TOOL_FOLD_KEY, null)
-const rowId = computed(() => group?.rowId ?? props.item.id)
-const key = computed(() => (group?.scope || foldScope(props)) + rowId.value)
-const expanded = computed(() => choices.get(key.value, group ? group.auto(rowId.value) : !!display.value.expanded))
+const { open: expanded, toggle } = useDisplayFold(props)
 const title = computed(() => oneLine(displayText(display.value.title)))
 const status = computed(() => toolStatus(props.item))
 // The tool name already identifies a same-named plugin. Without a badge,
@@ -78,7 +75,7 @@ const links = computed<ToolLinks | undefined>(() => {
     class="@container [&>.h-row]:h-auto [&>.h-row]:min-h-row"
     :name="item.toolName" :fallback-name="t('Tool', '工具')" icon="tool" :status="status" :status-title="statusTitle(status)"
     :title="title" :open="display.blocks?.length ? expanded : undefined"
-    @toggle="choices.set(key, !expanded)" @view="inspectTool(props, title, ToolDetailView)"
+    @toggle="toggle" @view="inspectTool(props, title, ToolDetailView)"
   >
     <template #summary>
       <span :class="inline ? 'contents' : 'flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 py-1 @md:contents'">

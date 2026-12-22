@@ -21,7 +21,7 @@ func (u *usageProbe) Totals() (float64, float64) { return 3, 4 }
 func TestPiLiveUnnamedToolUsage(t *testing.T) {
 	var run runEvents
 	var probe usageProbe
-	run.setToolUsageFactory(func() driver.ToolUsageObserver { return &probe })
+	run.live.working.NewExtensions = func() driver.ToolUsageObserver { return &probe }
 	translated(t, &run, `{"type":"agent_start"}`)
 	const update = `{"type":"tool_execution_update","toolCallId":"call","partialResult":{"details":{"count":1}}}`
 	_, ok := run.translate([]byte(update))
@@ -30,20 +30,20 @@ func TestPiLiveUnnamedToolUsage(t *testing.T) {
 	translated(t, &run, `{"type":"tool_execution_start","toolCallId":"call","toolName":"inspect","args":{}}`)
 	const details = `{"background":true,"originToolCallId":"call","batchId":"b","revision":1}`
 	progress := translated(t, &run, `{"type":"tool_execution_update","toolCallId":"call","partialResult":{"details":`+details+`}}`)
-	require.That(t, progress.Live != nil && progress.Live.Items[0].Running && progress.Report != nil && string(progress.Report.Details) == details, progress)
+	require.That(t, progress.Live != nil && progress.Live.Items[0].Running, progress)
 	e := translated(t, &run, `{"type":"tool_execution_end","toolCallId":"call","result":{"details":`+details+`}}`)
 	require.That(t, probe == (usageProbe{"inspect", "call", details}), probe)
 	require.That(t, e.Kind == driver.ToolUpdated && e.State.Working != nil && e.Display != nil && e.Display.Finished &&
-		e.Display.ToolName == "inspect" && e.Report != nil && e.Report.End && string(e.Report.Details) == details, e)
+		e.Display.ToolName == "inspect", e)
 }
 
 func TestPiLiveToolUsage(t *testing.T) {
 	var run runEvents
 	var probe *usageProbe
-	run.setToolUsageFactory(func() driver.ToolUsageObserver {
+	run.live.working.NewExtensions = func() driver.ToolUsageObserver {
 		probe = &usageProbe{}
 		return probe
-	})
+	}
 	require.That(t, probe == nil, "opening a writer must not pin the declarations yet")
 	translated(t, &run, `{"type":"agent_start"}`)
 	translated(t, &run, `{"type":"tool_execution_end","toolName":"inspect","toolCallId":"outer","result":{"toolCallId":"inner","details":{"count":1}}}`)

@@ -72,14 +72,10 @@ func (s *Server) handoffText(ctx context.Context, cwd string, j *routeInput, w *
 	return handoff.Markdown(records, j.v.Text, budget)
 }
 
-func (h *handle) startTransfer(j *routeInput) {
-	h.proveTransfer(j, time.Now().Add(startTimeout), true)
-}
-
 func (h *handle) proveTransfer(j *routeInput, deadline time.Time, retry bool) {
 	w := h.routes.writer
 	if h.creation != nil || j.op.Intent != "next" || !h.canTransfer(j) || h.busy() || len(h.routes.turns) > 0 || w != nil && w.Source().Key != j.member.Key {
-		h.transferFailed(j, "handoff_unavailable")
+		h.routeNotWritten(j, "handoff_unavailable")
 		return
 	}
 	id, cwd, activity := h.logicalID, h.state.Cwd, h.routes.activity
@@ -98,12 +94,12 @@ func (h *handle) proveTransfer(j *routeInput, deadline time.Time, retry bool) {
 				return
 			}
 			if unverified {
-				h.transferFailed(j, "handoff_unverified")
+				h.routeNotWritten(j, "handoff_unverified")
 				return
 			}
 			if err != nil || h.busy() || w != h.routes.writer || h.routes.writeFenced() || h.routes.paused ||
 				w != nil && w.Source().Epoch != h.routes.epoch {
-				h.transferFailed(j, transferReason(err))
+				h.routeNotWritten(j, transferReason(err))
 				return
 			}
 			if h.routes.activity != activity {
@@ -116,7 +112,7 @@ func (h *handle) proveTransfer(j *routeInput, deadline time.Time, retry bool) {
 					h.proveTransfer(j, deadline, false)
 					return
 				}
-				h.transferFailed(j, "handoff_unverified")
+				h.routeNotWritten(j, "handoff_unverified")
 				return
 			}
 			h.createDestination(j, cwd, text)
@@ -139,12 +135,12 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 		}
 		h.post(func() {
 			if dst == nil {
-				h.transferFailed(j, "target_unverified")
+				h.routeNotWritten(j, "target_unverified")
 				return
 			}
 			if !h.routes.preparing(j) || h.routes.paused || h.s.index.Redirect(h.s.ctx, h.logicalID, target, []catalog.Operation{j.op}) != nil {
 				dst.post(func() { dst.routes.first = "" })
-				h.transferFailed(j, "dispatch_fenced")
+				h.routeNotWritten(j, "dispatch_fenced")
 				return
 			}
 			next := *j

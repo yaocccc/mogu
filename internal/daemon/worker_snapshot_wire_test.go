@@ -47,11 +47,6 @@ func checkWorkerSnapshotAuthority(t *testing.T, index int) {
 				i, ok := toolItem(s.Items, "worker")
 				require.That(t, ok && i.ToolID == "parent" && i.HasResult && !i.Running, i)
 				p.requirePayload(i.Details, receipt)
-				require.That(t, !s.Meta.Actions.WorkerTranscript, s.Meta.Actions)
-				for n, id := range []string{firstID, secondID} {
-					p.w.fails(proto.CodeUnavailable, proto.MethodSessionWorkerTranscript, proto.WorkerTranscriptParams{Session: p.h, ToolID: i.ToolID, Task: &n, BindingEpoch: &s.Meta.BindingEpoch})
-					p.w.fails(proto.CodeUnavailable, proto.MethodSessionWorkerTranscript, proto.WorkerTranscriptParams{Session: p.h, ID: id, BindingEpoch: &s.Meta.BindingEpoch})
-				}
 			}
 			check(s)
 			// A late partial must not reopen an already finished tool.

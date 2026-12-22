@@ -125,8 +125,8 @@ func TestMultiBackendDraftReceipt(t *testing.T) {
 	}
 	checkNoReceipt()
 	require.NoError(t, s.RecordDraft(ctx, i.OperationID, i.Instance, m))
-	members, err := s.Members(ctx, d.ID)
-	require.That(t, err == nil && len(members) == 0 && len(listing(t, s, "", false)) == 0, members, err)
+	_, err = s.CurrentMember(ctx, d.ID)
+	require.That(t, errors.Is(err, sql.ErrNoRows) && len(listing(t, s, "", false)) == 0, err)
 	replay, err := s.LookupClientCreate(ctx, i.OperationID, req)
 	require.That(t, err == nil && !replay.Dispatch && replay.Stage == "creating" && replay.ClientResult == "pending", replay, err)
 	p, err := s.PendingCreates(ctx)
@@ -179,12 +179,11 @@ func TestDraftTailRequiresDispatchAndReceipt(t *testing.T) {
 			before, err := s.Operation(ctx, op.ID)
 			require.NoError(t, err)
 			_, err = s.CommitDraftTail(ctx, i.OperationID, i.Instance, m)
-			ms, readErr := s.Members(ctx, d.ID)
-			require.NoError(t, readErr)
+			cur, readErr := s.CurrentMember(ctx, d.ID)
 			if tc == "accepted" || tc == "acknowledged" {
-				require.That(t, err == nil && len(ms) == 1 && ms[0].Key == m.Key, err, ms)
+				require.That(t, err == nil && readErr == nil && cur.Key == m.Key, err, readErr, cur)
 			} else {
-				require.That(t, err != nil && len(ms) == 0, "unexpected promotion", err, ms)
+				require.That(t, err != nil && errors.Is(readErr, sql.ErrNoRows), "unexpected promotion", err, readErr)
 			}
 			after, err := s.Operation(ctx, op.ID)
 			require.That(t, err == nil && before == after, before, after, err)

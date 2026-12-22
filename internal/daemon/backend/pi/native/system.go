@@ -34,7 +34,7 @@ func (t *declaration) UnmarshalJSON(raw []byte) error {
 	if v.Name == "" {
 		return errors.New("missing tool name")
 	}
-	*t = declaration{Name: v.Name, Description: description(v.Description), Tokens: tokens(chars(string(raw)))}
+	*t = declaration{Name: v.Name, Description: description(v.Description), Tokens: tokens(UTF16Len(string(raw)))}
 	return nil
 }
 
@@ -108,7 +108,7 @@ func (p *delta) decode(raw []byte) error {
 				}
 				sec := section{key: name, drop: v == nil}
 				if v != nil {
-					sec.n = chars(*v)
+					sec.n = UTF16Len(*v)
 				}
 				p.sections = append(p.sections, sec)
 				return nil

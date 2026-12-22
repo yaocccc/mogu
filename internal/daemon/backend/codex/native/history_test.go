@@ -152,12 +152,13 @@ func TestScopeIdentity(t *testing.T) {
 
 func TestCodexPublicTextForHandoff(t *testing.T) {
 	const body = `[{"type":"text","text":"question"},{"type":"image","url":"data:image/png;base64,YWJj"},{"type":"localImage","path":"/not-read"},{"type":"unknown","text":"private"}]`
-	_, role, text, err := project(wireItem{Type: "userMessage", Content: json.RawMessage(body)}, "user")
+	w := wireItem{Type: "userMessage", Content: json.RawMessage(body)}
+	_, role, text, err := w.project("user")
 	require.That(t, err == nil && role == "user" && text == "question", "unexpected user history", role, text, err)
 	answer, private := "answer", "private"
 	var reply wireItem
 	require.NoError(t, json.Unmarshal([]byte(`{"type":"agentMessage","text":"answer","questions":[{"title":"private","options":["private"]}]}`), &reply))
-	_, role, text, err = project(reply, "assistant")
+	_, role, text, err = reply.project("assistant")
 	require.That(t, err == nil && role == "assistant" && text == answer, "unexpected assistant history", role, text, err)
 	for _, item := range []wireItem{
 		{Type: "reasoning", Summary: []string{private}},
@@ -166,7 +167,7 @@ func TestCodexPublicTextForHandoff(t *testing.T) {
 		{Type: "contextCompaction", Text: &private},
 		{Type: "plan", Text: &private},
 	} {
-		_, role, text, err = project(item, "other")
+		_, role, text, err = item.project("other")
 		require.That(t, err == nil && role != "user" && role != "assistant" && text == "", "unexpected public text", item.Type, role, text, err)
 	}
 }
@@ -196,7 +197,8 @@ func TestOpaqueItemsShowOnlyTypeAndPosition(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, len(opaque.Items) == 2 && len(opaque.ItemEntries) == 2 && opaque.Items[0].Text == p.Items[1].Text && len(opaque.History.Records) == 2 && opaque.MessageCount == 2)
 	for _, kind := range []string{"/secret.cfg", "sk-test-private", "hello world", strings.Repeat("a", 65)} {
-		item, _, _, err := project(wireItem{Type: kind}, "id")
+		w := wireItem{Type: kind}
+		item, _, _, err := w.project("id")
 		require.That(t, err == nil && item.Text == "[unsupported Codex item]", item)
 	}
 	span.Fingerprint = opaque.History.Fingerprint

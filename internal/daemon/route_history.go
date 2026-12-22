@@ -85,7 +85,7 @@ func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 // The grant belongs to the displayed native owner, never a selected route.
 func (h *handle) wholeRecordedRoute(key driver.NativeKey) bool {
 	return backend.ProjectionFor(key.Kind).RecordedContext && h.coldMember.Key == key &&
-		h.availability == "available" && !h.historyGap && !h.routes.transition.Load()
+		h.availability == "available" && !h.routes.transition.Load()
 }
 
 func (h *handle) routePreparation(key driver.NativeKey) session.SnapshotPreparation {
@@ -129,10 +129,6 @@ func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, s
 
 // A separate metadata process may still see the version before the writer's
 // HistoryStable event. Retry the same bounded read, never an unbounded tail.
-func readStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span) (session.ProjectedSpan, error) {
-	return readPreparedStableSpan(ctx, d, key, span, session.TimelinePreparation())
-}
-
 func readPreparedStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	data, err := readRouteSpan(ctx, d, key, span, prep)
 	if !errors.Is(err, driver.ErrHistory) || !backend.ProjectionFor(key.Kind).EventualHistory {

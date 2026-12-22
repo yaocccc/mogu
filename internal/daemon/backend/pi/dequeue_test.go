@@ -116,7 +116,7 @@ func TestPiDequeueFences(t *testing.T) {
 	mode(t, f, `{"steering":["stale"],"followUp":[]}`)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	b := f.resume(t, ctx).(*liveBinding)
+	b := f.resume(t, ctx).(*binding)
 	defer b.Close()
 	verify := b.verify
 	// Retire the owner while get_state is outstanding, first before the

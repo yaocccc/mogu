@@ -13,7 +13,7 @@ import (
 
 // CheckNext runs before the dispatch permit. Only a known busy writer or
 // overtaken read may return to the queue; no setter has been attempted yet.
-func (b *liveBinding) CheckNext(ctx context.Context) error {
+func (b *binding) CheckNext(ctx context.Context) error {
 	if !b.d.cfg.FileAliases {
 		return nil
 	}
@@ -26,7 +26,7 @@ type readActivity struct {
 	busy             bool
 }
 
-func (b *liveBinding) activityStamp(ctx context.Context) (uint64, error) {
+func (b *binding) activityStamp(ctx context.Context) (uint64, error) {
 	// Responses bypass the event queue. The pump may already be offering
 	// a sample computed before the last event preceding our RPC reply.
 	through := b.c.EnqueuedEvents()
@@ -51,9 +51,31 @@ func (b *liveBinding) activityStamp(ctx context.Context) (uint64, error) {
 	}
 }
 
+func (b *binding) decodeVerifiedSnapshot(snapshot *session.PreparedSnapshot, err error, markDrift bool) (session.State, error) {
+	var identity *pirpc.IdentityError
+	if errors.As(err, &identity) {
+		if markDrift {
+			b.guard.drift.Store(true)
+		}
+		return session.State{}, driver.ErrHistory
+	}
+	if err != nil {
+		return session.State{}, err
+	}
+	var state session.State
+	state.ApplySnapshot(snapshot)
+	if state.Cwd != "" && (!filepath.IsAbs(state.Cwd) || filepath.Clean(state.Cwd) != b.cwd) {
+		if markDrift {
+			b.guard.drift.Store(true)
+		}
+		return session.State{}, driver.ErrHistory
+	}
+	return state, nil
+}
+
 // Bracket the reads with the running pump, the sole consumer of Events.
 // As at startup, the deadline bounds retries, not the first read.
-func (b *liveBinding) nextSnapshot(ctx context.Context) (runState, error) {
+func (b *binding) nextSnapshot(ctx context.Context) (runState, error) {
 	deadline := time.Now().Add(2 * time.Second)
 	metadataOnly := false
 	for remaining := 3; ; remaining-- {
@@ -62,19 +84,9 @@ func (b *liveBinding) nextSnapshot(ctx context.Context) (runState, error) {
 			return runState{}, err
 		}
 		snapshot, err := pirpc.QuerySnapshot(ctx, b.c, b.guard.path, b.guard.id, session.SnapshotPreparation{}, metadataOnly)
-		var identity *pirpc.IdentityError
-		if errors.As(err, &identity) {
-			b.guard.drift.Store(true)
-			return runState{}, driver.ErrHistory
-		}
+		state, err := b.decodeVerifiedSnapshot(snapshot, err, true)
 		if err != nil {
 			return runState{}, err
-		}
-		var state session.State
-		state.ApplySnapshot(snapshot)
-		if state.Cwd != "" && (!filepath.IsAbs(state.Cwd) || filepath.Clean(state.Cwd) != b.cwd) {
-			b.guard.drift.Store(true)
-			return runState{}, driver.ErrHistory
 		}
 		// Recheck disk identity and require explicit activity fields, including
 		// the pending count that the display snapshot does not preserve.

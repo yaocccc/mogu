@@ -16,31 +16,6 @@ import (
 
 var _ driver.DraftStore = (*Driver)(nil)
 
-type draftBinding struct{ *liveBinding }
-
-func (b *draftBinding) Close() error {
-	return b.closeWriter(true)
-}
-
-func (b *liveBinding) closeWriter(draft bool) error {
-	err := b.binding.Close()
-	// Fence the authenticated identity before relinquishing the active
-	// writer. Neither a late write nor a replacement path can clear it.
-	if err != nil || draft && b.guard.drift.Load() {
-		b.d.FenceDraft(b.src.Key)
-	}
-	if err != nil && !b.c.Reaped() {
-		return err
-	}
-	// Report the failed shutdown on release. A retry for this generation
-	// has no resources left to free; it cannot remove the storage fence
-	// or the active entry of a replacement.
-	if b.d.active.CompareAndDelete(b.src.Key, b) && err != nil {
-		return driver.ErrUnconfirmedExit
-	}
-	return nil
-}
-
 func (d *Driver) FenceDraft(key driver.NativeKey) { d.suspect.Store(key, struct{}{}) }
 
 func (d *Driver) MutationFenced(k driver.NativeKey) bool {
@@ -100,7 +75,7 @@ func (d *Driver) checkDraft(ctx context.Context, k driver.NativeKey, cwd string,
 		if discard {
 			return false, driver.ErrBusy
 		}
-		b := v.(*liveBinding)
+		b := v.(*binding)
 		if b.cwd != cwd || b.guard.drift.Load() || b.check(ctx) != nil {
 			return false, driver.ErrHistory
 		}

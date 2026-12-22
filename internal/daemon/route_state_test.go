@@ -56,8 +56,8 @@ func TestDequeueOnlyMatchesQueueTailBeforeClear(t *testing.T) {
 	}
 	same := sha256.Sum256([]byte("same"))
 	queued := map[string][sha256.Size]byte{"consumed": same, "withdrawn": same, "other-intent": same}
-	result := proto.DequeueResult{FollowUp: []string{"same", "not routed"}}
-	taken, rest := dequeuedOps(ops, queued, result)
+	result := driver.QueueSnapshot{FollowUp: []string{"same", "not routed"}}
+	taken, rest := matchNativeQueue(ops, queued, result)
 	require.Thatf(t, slices.Equal(taken, ops[1:2]) && slices.Equal(rest, []catalog.Operation{ops[0], ops[2], ops[3]}), "taken %v, remaining %v", taken, rest)
 }
 

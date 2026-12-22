@@ -240,7 +240,7 @@ func (e targetEnv) resolve(seq uint64, cwd, raw string) targetResolved {
 
 // clickTarget handles a completed click, never a drag selection.
 func (m *Model) clickTarget(action render.MessageAction, cwd string) tea.Cmd {
-	if m.top() != nil || m.form != nil || m.picker != nil {
+	if m.hasOverlay() {
 		return nil
 	}
 	if action.CopyOnly || m.opts.LinkClick == config.LinkClickCopy {
@@ -330,14 +330,4 @@ func (m *Model) overlayCopy(rows []string) {
 			rows[i] = render.HoverCopy(rows[i], a.Start, a.End, m.opts.Theme)
 		}
 	}
-}
-
-// paneTargetAt is the action under a screen cell of a child session's
-// conversation. Tool details carry no targets.
-func (m *Model) paneTargetAt(x, y int) (render.MessageAction, bool) {
-	col, row, ok := m.paneDocCell(x, y)
-	if !ok {
-		return render.MessageAction{}, false
-	}
-	return m.inspector.child.doc.MessageTargetAt(row, col)
 }

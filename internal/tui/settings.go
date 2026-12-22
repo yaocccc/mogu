@@ -2,6 +2,7 @@ package tui
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -14,7 +15,7 @@ import (
 // ---- settings (/setting) ----
 
 // Keep an unsaved dashboard draft while moving between groups. Plugin
-// catalogs, in contrast, belong to only one visit (see pluginSettingsReply).
+// catalogs, in contrast, belong to only one visit (see daemonSettingsReply).
 type settingsState struct {
 	group     string
 	dashboard *dashboardPage
@@ -100,7 +101,7 @@ func (m *Model) refreshSettings(p *popup, selected string) {
 	p.options = []option{
 		{value: "theme", label: m.tr("Theme", "主题"), detail: m.opts.ThemeName, hint: m.tr("Browse color palettes", "浏览配色方案")},
 		{value: "sidebar", label: m.tr("Sidebar position", "侧栏位置"), detail: side, hint: m.tr("Dock the sidebar on either edge", "切换侧栏停靠方向")},
-		{value: "language", label: m.tr("Language", "语言"), detail: languageName(m.language), hint: m.tr("Switch the interface language", "切换界面显示语言")},
+		{value: "language", label: m.tr("Language", "语言"), detail: languageName(m.opts.Theme.Language), hint: m.tr("Switch the interface language", "切换界面显示语言")},
 		{value: "messages", label: m.tr("Message style", "消息列表样式"), detail: m.messageStyleName(), hint: m.tr("Cycle conversation layouts", "切换对话消息的排版")},
 		{value: "links", label: m.tr("File and link clicks", "点击文件和链接"), detail: m.linkClickName(m.opts.LinkClick), hint: m.tr("Choose what a click does", "选择单击时打开还是复制")},
 	}
@@ -153,11 +154,11 @@ func (m *Model) settingDetails(o option, width, height int) []string {
 // messageStyleName describes the message list style.
 func (m *Model) messageStyleName() string {
 	style := slices.Index(config.MessageStyles(), m.opts.Theme.MessageStyle)
-	return "style " + itoa(max(1, style+1))
+	return "style " + strconv.Itoa(max(1, style+1))
 }
 
 func (m *Model) nextLanguage() i18n.Language {
-	return render.Variant(m.language == i18n.Chinese, i18n.English, i18n.Chinese)
+	return render.Variant(m.opts.Theme.Language == i18n.Chinese, i18n.English, i18n.Chinese)
 }
 
 func (m *Model) nextLinkClick() string {
@@ -215,11 +216,10 @@ func (m *Model) settingsArrow(p *popup, right bool) tea.Cmd {
 // settingDetail reports a page that Esc returns from rather than closes.
 func settingDetail(p *popup) bool {
 	if d, ok := p.stash.(*daemonSettingsPage); ok {
-		return d.backend != nil && d.backend.list != nil
+		return d.list != nil
 	}
-	plugins, _ := p.stash.(*pluginsPage)
 	_, theme := p.stash.(*themePage)
-	return theme || plugins != nil && plugins.list != nil
+	return theme
 }
 
 func (m *Model) settingSaved(err error, notice string) {

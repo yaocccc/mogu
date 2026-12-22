@@ -4,13 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/quota"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/statefile"
 )
@@ -86,8 +86,7 @@ func (c *contextCache) load(dir string) {
 	}
 	path := filepath.Join(dir, contextCacheFile)
 	var rows []contextReading
-	private := func(mode os.FileMode) bool { return mode.Perm()&0077 == 0 }
-	if statefile.ReadJSON(path, 256<<10, private, &rows) == nil && len(rows) <= contextCacheMax {
+	if statefile.ReadJSON(path, 256<<10, quota.PrivateMode, &rows) == nil && len(rows) <= contextCacheMax {
 		c.rows = rows
 	}
 }

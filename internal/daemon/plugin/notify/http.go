@@ -147,13 +147,10 @@ func (d *Dispatcher) Post(rawURL string, body []byte) bool {
 	}
 }
 
-// CheckURL accepts an absolute https URL of at most MaxURL bytes without
+// checkURL accepts an absolute https URL of at most MaxURL bytes without
 // credentials or a fragment, whose host is a public IP literal or a name
 // that is not localhost and does not end in a number. Names are checked
-// again on the dialed IP.
-func CheckURL(raw string) error { return checkURL(raw, false) }
-
-// checkURL is CheckURL. With proxied nothing checks the dialed IP, so the
+// again on the dialed IP. With proxied nothing checks the dialed IP, so the
 // host must also be ASCII: the HTTP client maps other characters to ASCII
 // (IDNA) after this check, which can spell localhost or an IP literal.
 func checkURL(raw string, proxied bool) error {

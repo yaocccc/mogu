@@ -124,8 +124,6 @@ func (d *Driver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQu
 	return out, nil
 }
 
-var tokenLike = regexp.MustCompile(`[a-z0-9]{32,}`)
-
 // bucketItem is the public Item prefix of a native bucket: "codex" for the
 // default bucket, else "codex." plus a slug of the ID. IDs that are unsafe or
 // collide after slugging use a short digest so the raw ID never leaves.
@@ -140,7 +138,7 @@ func bucketItem(id string, used map[string]bool) string {
 	switch {
 	case slug == "" || slug == "codex":
 		item = "codex"
-	case len(slug) > maxSlug || tokenLike.MatchString(slug) || sensitive.MatchString(id):
+	case len(slug) > maxSlug || driver.LooksLikeToken(slug) || sensitive.MatchString(id):
 		item = "codex.b" + digest()
 	}
 	if used[item] {

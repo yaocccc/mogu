@@ -24,8 +24,8 @@ func limitedActions(t *testing.T) edgeFixture {
 		cd := newWireCodex(t, b.Root, b.Bin)
 		var err error
 		c.Backends, err = driver.NewRegistry(
-			driver.Instance{ID: a.ID, Kind: a.Driver, Driver: pd, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true, Compact: true}},
-			driver.Instance{ID: b.ID, Kind: b.Driver, Driver: cd, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true}},
+			driver.Instance{ID: a.ID, Kind: a.Driver, Driver: pd, Health: driver.Ready, Capabilities: driver.Capabilities{Compact: true}},
+			driver.Instance{ID: b.ID, Kind: b.Driver, Driver: cd, Health: driver.Ready},
 		)
 		require.NoError(t, err)
 		c.BackendConfigs = nil
@@ -93,7 +93,7 @@ func TestActionCeilingIsNotABinding(t *testing.T) {
 	fake := drivertest.New(drivertest.Config{Kind: "custom", Namespace: "one", Models: []driver.Model{{Provider: "p", ID: "m"}}})
 	cfg := routeWireConfig(t, t.TempDir(), driver.Instance{
 		ID: "other", Kind: "custom", Driver: fake, Health: driver.Ready,
-		Capabilities: driver.Capabilities{Fork: true, Compact: true, CompactInstructions: true, Commands: true, WorkerTranscript: true, Dequeue: true},
+		Capabilities: driver.Capabilities{Fork: true, Compact: true, CompactInstructions: true, Commands: true, Dequeue: true},
 	})
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)

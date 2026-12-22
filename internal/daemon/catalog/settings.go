@@ -12,7 +12,7 @@ import (
 const selectionMember = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.availability='available')`
 
 func (s *Store) SelectionApplied(ctx context.Context, id string, k driver.NativeKey) bool {
-	ok, err := scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN `+s.format.SettingsTable()+` a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+selectionMember+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.logical_id=l.logical_id AND o.kind IN `+submitKinds+` AND o.stage IN ('registered','queued','send_attempting','accepted','unknown')))`, id, keyID(k), keyID(k)))
+	ok, err := scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN `+s.format.SettingsTable()+` a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+selectionMember+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND `+mutationSettled+`)`, id, keyID(k), keyID(k)))
 	return err == nil && ok
 }
 

@@ -90,16 +90,3 @@ func TestSummarySourceIndependent(t *testing.T) {
 		t.Fatal("inexact MCP address matched")
 	}
 }
-
-func TestSummarySourceHidesRefs(t *testing.T) {
-	r := toolview.New(transcript(t, "reader", `{"driver":["pi"],"tool":"inspect","each":"details.rows","index":".id","ref":".child.ref","rpc":"reader.transcript"}`))
-	s := summarySource(t, `{"driver":["pi"],"tool":"inspect","card":{"blocks":[
-		{"kind":"text","value":{"path":"details","format":"json"}},
-		{"kind":"list","each":"details.rows","row":{"spans":[{"path":".name"},{"path":".child.ref.secret"},{"path":".child","format":"json"}]}}
-	]}}`)
-	item := view.Item{Role: "tool", ToolName: "inspect", Details: json.RawMessage(`{"rows":[{"id":1,"name":"public","child":{"ref":{"secret":"PRIVATE"}}}]}`)}
-	got, err := json.Marshal(r.Summary(s, "pi", []view.Item{item}))
-	if err != nil || !strings.Contains(string(got), "public") || strings.Contains(string(got), "PRIVATE") {
-		t.Fatalf("redaction: %s (%v)", got, err)
-	}
-}
