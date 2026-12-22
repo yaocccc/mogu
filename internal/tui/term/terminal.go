@@ -189,9 +189,11 @@ func (t *Terminal) disconnect() {
 // cannot hold up TUI shutdown; its Wait goroutine still reaps it.
 func (t *Terminal) Close() {
 	t.disconnect()
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
 	select {
 	case <-t.done:
-	case <-time.After(150 * time.Millisecond):
+	case <-timer.C:
 		_ = t.shell.Kill()
 	}
 }

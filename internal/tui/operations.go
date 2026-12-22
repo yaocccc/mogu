@@ -230,11 +230,55 @@ func (t *tab) runningOperation() string {
 	return running
 }
 
+const maxLatestOperations = 128
+
 func (t *tab) rememberStatus(s proto.OperationStatus) {
 	if s.Seq != 0 || s.State == "acknowledged" {
 		maputil.Put(&t.latest, s.OperationID, s)
+		t.pruneLatest(s.OperationID)
 	} else {
 		delete(t.latest, s.OperationID)
+	}
+}
+
+// Keep recent sequence high-water marks while preventing unbounded growth on
+// long-lived tabs. Never evict active, pending, or uncertain operations.
+func (t *tab) pruneLatest(keep string) {
+	if len(t.latest) <= maxLatestOperations {
+		return
+	}
+	pending := make(map[string]bool, len(t.meta().PendingOperations))
+	for _, op := range t.meta().PendingOperations {
+		pending[op.OperationID] = true
+	}
+	var settled []proto.OperationStatus
+	for id, op := range t.latest {
+		if id == keep || id == t.sendingOp || id == t.switchOp || id == t.creationID || pending[id] {
+			continue
+		}
+		if _, ok := t.operations[id]; ok {
+			continue
+		}
+		if _, ok := t.unsent[id]; ok {
+			continue
+		}
+		if _, ok := t.uncertain[id]; ok {
+			continue
+		}
+		if operationOutstanding(op) {
+			continue
+		}
+		settled = append(settled, op)
+	}
+	if len(settled) == 0 {
+		return
+	}
+	slices.SortFunc(settled, func(a, b proto.OperationStatus) int {
+		return cmp.Or(cmp.Compare(a.Seq, b.Seq), cmp.Compare(a.OperationID, b.OperationID))
+	})
+	drop := len(t.latest) - maxLatestOperations/2
+	for _, op := range settled[:min(drop, len(settled))] {
+		delete(t.latest, op.OperationID)
 	}
 }
 
