@@ -396,6 +396,8 @@ func (t *tab) clearRequestFlags(r request, staleSubmit bool) {
 		t.opening = false
 	case proto.MethodSessionNew:
 		t.creating = false
+	case proto.MethodFSGitWorktreeAdd:
+		t.creatingWorktree = false
 	}
 }
 

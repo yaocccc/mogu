@@ -25,8 +25,15 @@ const meta = computed(() => tabMeta(tab.value))
 const cwd = computed(() => tab.value?.cwd || meta.value?.cwd || (tab.value ? '' : chatCwd()))
 const project = computed(() => projectName(cwd.value))
 const where = computed(() => displayPath(cwd.value, daemon.info?.home))
-const opening = computed(() => tab.value?.phase === 'opening')
-const state = computed(() => opening.value ? t('Opening…', '正在打开…') : meta.value?.readOnly ? t('Read-only', '只读') : '')
+const opening = computed(() => tab.value?.phase === 'opening' || !!tab.value?.creatingWorktree)
+const state = computed(() => tab.value?.creatingWorktree
+  ? t('Creating worktree…', '正在创建 Worktree…')
+  : tab.value?.phase === 'opening'
+    ? t('Opening…', '正在打开…')
+    : meta.value?.readOnly
+      ? t('Read-only', '只读')
+      : '')
+const pendingWorktree = computed(() => tab.value?.worktree?.mode === 'create' ? tab.value.worktree : null)
 
 const sidebarShown = computed(() => (narrow.value ? ui.drawerOpen : !ui.sidebarHidden))
 const sidebarLabel = computed(() => sidebarShown.value ? t('Hide the sidebar', '隐藏侧栏') : t('Show the sidebar', '显示侧栏'))
@@ -111,6 +118,12 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
           :title="cwd"
           data-testid="header-cwd"
         ><bdi>{{ where }}</bdi></span>
+        <span
+          v-if="!narrow && pendingWorktree"
+          class="shrink-0 rounded-control border border-dashed border-accent/50 bg-accent-soft/40 px-1.5 font-mono text-caption text-accent"
+          :title="t('New worktree will be created on first send', '发送首条消息时将自动创建 Worktree')"
+          data-testid="header-worktree-pending"
+        >+{{ pendingWorktree.branch || 'worktree' }}</span>
         <Icon name="chevron-down" :size="14" class="shrink-0 text-muted" />
       </HeaderMenu>
     </h1>

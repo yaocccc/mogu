@@ -3,7 +3,7 @@ package backend
 import "github.com/yaocccc/mogu/internal/daemon/driver"
 
 // This shared settings certificate table has a historical physical name.
-// It belongs to the fixed v10 format, not to any one adapter or instance.
+// It belongs to the fixed v11 format, not to any one adapter or instance.
 const settingsTableV10 = "pi_applied"
 
 func IndexFormat() driver.IndexFormat {

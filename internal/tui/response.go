@@ -52,6 +52,10 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 				m.gitReady(r, v)
 			}
 		})
+	case proto.MethodFSGitWorktrees:
+		return updateJSON(res, func(v proto.FSGitWorktreesResult) { m.worktreesReady(r, v) })
+	case proto.MethodFSGitWorktreeAdd:
+		return receiveJSON(res, func(v proto.FSGitWorktreeAddResult) tea.Cmd { return m.worktreeAdded(r, t, v) })
 	case proto.MethodDashboardSubscribe:
 		return updateJSON(res, func(v view.Dashboard) {
 			if r.version == m.dash.version {
@@ -287,7 +291,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	if (r.method == proto.MethodSessionAbort || r.method == proto.MethodSessionClose) && e.Code == proto.CodeUnavailable && (e.Reason == "stale_binding" || e.Reason == "stale_operation") {
 		return m.warn(m.tr("Run changed; nothing was stopped", "运行已变化，未停止任何内容"))
 	}
-	if t != nil && r.method == proto.MethodSessionNew && r.op == t.creationID && (commonAdmissionRefusal(e) || e.Code == proto.CodeUnavailable && e.Reason == "reconciliation_required") {
+	if t != nil && r.method == proto.MethodSessionNew && r.op == t.creationID && (commonAdmissionRefusal(e) || e.Code == proto.CodeUnavailable && e.Reason == "reconciliation_required" || e.Code == proto.CodeConflict && e.Reason == "worktree_mismatch") {
 		t.creationID, t.creationState = "", ""
 	}
 	if t != nil && r.method == proto.MethodSessionSubmit && inputRejectedBeforeWrite(e) {
@@ -324,6 +328,10 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.method == proto.MethodSessionFork:
 		// A refused fork leaves the source tab alone, whatever the code.
 		m.forkFailed(r, e)
+	case r.method == proto.MethodFSGitWorktrees:
+		return m.worktreesFailed(r, e)
+	case r.method == proto.MethodFSGitWorktreeAdd:
+		return m.worktreeAddFailed(r, t, e)
 	case r.method == proto.MethodSessionSubmit || r.method == proto.MethodSessionNew ||
 		(t != nil && r.action == actCreate && r.method == proto.MethodSessionSubscribe):
 		return m.sendFailed(r, t, e, lost)
@@ -488,6 +496,9 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 		// Look up the original creation once. Never repeat session.new or submit.
 		notify(levelWarning, m.tr("Draft restored · checking creation receipt…", "草稿已恢复 · 正在查询创建回执…"))
 		return m.queryOperation(t, r.op, true)
+	}
+	if r.method == proto.MethodSessionNew && e.Reason == "worktree_mismatch" {
+		return notify(levelWarning, m.tr("Selected worktree is no longer valid for this project · choose again with /worktree; draft restored", "所选 Worktree 已失效或不属于当前项目 · 请用 /worktree 重新选择；草稿已恢复"))
 	}
 	if e.Reason == "unsupported_images" || e.Reason == "unsupported_thinking" {
 		return notify(levelWarning, m.unsentWarning(t, e.Reason))

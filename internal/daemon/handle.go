@@ -25,6 +25,7 @@ type handle struct {
 	s                                         *Server
 	id, file                                  string
 	logicalID, parentID, source, availability string
+	project                                   string            // project directory the logical session is bound to
 	coldMember                                catalog.Member    // native identity selected for this view
 	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
 	jobs                                      chan func()

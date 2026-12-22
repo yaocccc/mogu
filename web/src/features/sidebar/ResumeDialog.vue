@@ -336,7 +336,14 @@ function scrolled(e: Event) {
             <span v-if="item.depth" class="text-dim">↳</span>
             <span v-if="item.state === 'waiting'" class="font-semibold text-warning">?</span>
             <span class="min-w-0 flex-1 truncate" :class="item.state === 'working' && 'mg-sweep'">{{ rowProps[index].title }} {{ availability(item.summary.availability) }}</span>
-            <span v-if="scope !== 'current'" class="max-w-[35%] truncate text-meta text-muted" :title="rowProps[index].cwd">{{ rowProps[index].cwd }}</span>
+            <span
+              v-if="scope === 'current' && item.summary.worktree"
+              class="max-w-[30%] shrink-0 truncate rounded bg-hover/80 px-1.5 font-mono text-[10px] text-muted"
+              :class="item.summary.worktree.removed && 'line-through opacity-70'"
+              :title="(item.summary.worktree.removed ? t('Worktree removed · ', 'Worktree 已移除 · ') : 'Worktree · ') + item.summary.worktree.label"
+              data-testid="resume-worktree-badge"
+            >{{ item.summary.worktree.label }}</span>
+            <span v-else-if="scope !== 'current'" class="max-w-[35%] truncate text-meta text-muted" :title="rowProps[index].cwd">{{ rowProps[index].cwd }}</span>
             <span class="shrink-0 text-[11px] text-dim">{{ relativeTime(item.summary.modified, now) }}</span>
             <ActionMenu
               :key="item.summary.logicalId || item.summary.file"

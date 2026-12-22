@@ -64,6 +64,8 @@ export const Methods = {
   FSFiles: 'fs.files',
   FSPreview: 'fs.preview',
   FSGit: 'fs.git',
+  FSGitWorktrees: 'fs.gitWorktrees',
+  FSGitWorktreeAdd: 'fs.gitWorktreeAdd',
 
   SessionNew: 'session.new',
   SessionOpen: 'session.open',
@@ -379,7 +381,16 @@ export interface SessionIdentity {
   nativeId: string
   file: string
   cwd: string
+  /** Project the session was created for; absent when unknown. */
+  projectCwd?: string
+  /** Set when cwd differs from projectCwd. */
+  worktree?: SessionWorktree
   modified: number
+}
+
+export interface SessionWorktree {
+  label: string
+  removed?: boolean
 }
 
 export interface SessionHandle {
@@ -776,6 +787,49 @@ export interface FSGitResult {
   git?: GitStatus
 }
 
+export interface FSGitWorktreesParams {
+  cwd: string
+}
+
+export interface GitWorktree {
+  path: string
+  /** Session directory inside the worktree; absent when unavailable. */
+  cwd?: string
+  branch?: string
+  head?: string
+  current?: boolean
+  locked?: boolean
+  unavailable?: 'missing' | 'no_subdir' | string
+}
+
+export interface GitRef {
+  ref: string
+  name: string
+  kind: 'local' | 'remote' | string
+  current?: boolean
+  checkedOutAt?: string
+}
+
+export interface FSGitWorktreesResult {
+  isGit: boolean
+  defaultBase?: string
+  canCreate?: boolean
+  cannotReason?: string
+  worktrees?: GitWorktree[]
+  refs?: GitRef[]
+}
+
+export interface FSGitWorktreeAddParams {
+  cwd: string
+  branch?: string
+  base?: string
+}
+
+export interface FSGitWorktreeAddResult {
+  worktree: GitWorktree
+  cwd: string
+}
+
 /**
  * fs.files searches a session's cwd, or `cwd` when `session` is empty (a
  * client draft; absolute or "~", empty = DaemonInfo.defaultCwd). Older
@@ -800,6 +854,7 @@ export interface SessionNewParams {
   routeId: string
   cwd: string
   thinking?: string
+  project?: string
 }
 
 export interface SessionOpenParams {
@@ -1259,6 +1314,8 @@ interface Calls {
   [Methods.FSFiles]: [FSFilesParams, FSFilesResult]
   [Methods.FSPreview]: [FSPreviewParams, FSPreviewResult]
   [Methods.FSGit]: [FSGitParams, FSGitResult]
+  [Methods.FSGitWorktrees]: [FSGitWorktreesParams, FSGitWorktreesResult]
+  [Methods.FSGitWorktreeAdd]: [FSGitWorktreeAddParams, FSGitWorktreeAddResult]
   [Methods.SessionNew]: [SessionNewParams, SessionOpened]
   [Methods.SessionOpen]: [SessionOpenParams, SessionOpened]
   [Methods.SessionClose]: [SessionCloseParams]

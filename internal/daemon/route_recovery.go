@@ -50,12 +50,18 @@ func (s *Server) recoverCreates(ctx context.Context) error {
 // selected route after creation, expanded provider/model and native path are
 // deliberately not part of the original client request.
 func clientCreateRequest(v proto.SessionNewParams) []byte {
+	if v.Project != "" {
+		return marshal([5]string{"session.new:v2", v.Cwd, v.RouteID, v.Thinking, v.Project})
+	}
 	return marshal([4]string{"session.new:v1", v.Cwd, v.RouteID, v.Thinking})
 }
 
 func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 	// Replay precedes mutable preconditions, including disk/model discovery.
 	v.Cwd = filepath.Clean(s.expandCwd(v.Cwd))
+	if v.Project != "" {
+		v.Project = filepath.Clean(s.expandCwd(v.Project))
+	}
 	if replay, err := s.replayClientCreate(p, id, v); replay {
 		if err != nil {
 			p.reply(id, nil, routeError(err))
@@ -65,7 +71,22 @@ func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 	var r proto.ModelRoute
 	var result any
 	var err error
-	if v.Cwd, err = s.existingDirectory(v.Cwd); err == nil {
+	worktree := v.Project != "" && v.Project != v.Cwd
+	if v.Project != "" && !filepath.IsAbs(v.Project) {
+		err = problem(proto.CodeBadRequest, "expected absolute project path")
+	}
+	if err == nil {
+		var dir string
+		if dir, err = s.existingDirectory(v.Cwd); err == nil {
+			v.Cwd = dir
+			if worktree {
+				err = s.verifyWorktreeTarget(p.ctx, v.Project, v.Cwd)
+			}
+		} else if worktree && filepath.IsAbs(v.Cwd) {
+			err = problemReason(proto.CodeConflict, "worktree_mismatch", "target worktree is no longer valid for this project")
+		}
+	}
+	if err == nil {
 		r, err = s.findRoute(p.ctx, v.Cwd, v.RouteID, v.Thinking)
 	}
 	if err == nil {

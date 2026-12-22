@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin"
@@ -63,6 +64,8 @@ type FileConfig struct {
 
 	// PluginHTTPProxy sends plugin HTTP through this proxy (notify.ParseProxy).
 	PluginHTTPProxy string `json:"pluginHttpProxy,omitempty"`
+	// WorktreeRoot overrides the default <state-dir>/worktrees root for Mogu-managed Git worktrees.
+	WorktreeRoot string `json:"worktreeRoot,omitempty"`
 }
 
 // listenList accepts an array of addresses or one comma-separated string.
@@ -290,5 +293,22 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 	if _, err := notify.ParseProxy(c.PluginHTTPProxy); err != nil {
 		return c, fmt.Errorf("%s: pluginHttpProxy: %w", path, err)
 	}
+	if c.WorktreeRoot != "" && !validWorktreeRootConfig(c.WorktreeRoot) {
+		return c, fmt.Errorf("%s: worktreeRoot requires a clean absolute or ~/ directory path", path)
+	}
 	return c, nil
+}
+
+func validWorktreeRootConfig(raw string) bool {
+	if raw == "" || strings.TrimSpace(raw) != raw || !utf8.ValidString(raw) || strings.ContainsFunc(raw, unicode.IsControl) {
+		return false
+	}
+	if raw == "~" || raw == "/" {
+		return false
+	}
+	if strings.HasPrefix(raw, "~/") {
+		rest := raw[2:]
+		return rest != "" && filepath.Clean(rest) == rest && filepath.IsLocal(rest)
+	}
+	return filepath.IsAbs(raw) && filepath.Clean(raw) == raw
 }

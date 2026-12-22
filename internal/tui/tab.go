@@ -40,7 +40,10 @@ type tab struct {
 	id                                               int                              // local, stable for the client's lifetime
 	session                                          string                           // daemon handle; "" for a draft or while (re)opening
 	file                                             string                           // session file; a lost handle is reopened by it
-	cwd                                              string                           // project directory
+	cwd                                              string                           // effective directory (project dir or selected worktree)
+	projectCwd                                       string                           // owning project directory for a draft tab
+	worktree                                         *draftWorktree                   // selected/pending worktree for a draft tab
+	creatingWorktree                                 bool                             // fs.gitWorktreeAdd in flight before session.new
 	// explicit: listed in the sidebar while still a draft (New session);
 	// the startup draft stays unlisted.
 	explicit      bool
@@ -166,7 +169,7 @@ func (t *tab) unlisted() bool { return !t.explicit && t.draftOnly() }
 // empty reports a draft nobody has typed into; opening a recent session
 // reuses it instead of adding a tab.
 func (t *tab) empty() bool {
-	return t.unlisted() && t.editor.Value() == "" && t.draftThinking == "" && t.draftRoute == "" && len(t.images) == 0 && !t.sending && t.pasting == 0
+	return t.unlisted() && t.editor.Value() == "" && t.draftThinking == "" && t.draftRoute == "" && t.worktree == nil && len(t.images) == 0 && !t.sending && t.pasting == 0
 }
 
 // offline reports a tab without a running backend: a draft, or a cold or failed

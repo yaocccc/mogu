@@ -18,7 +18,7 @@ function imageKey(kind: 'logical' | 'file' | 'draft' | 'creation', id: string) {
 export function attachmentKey(tab: Tab) {
   if (tab.logicalId) return imageKey('logical', tab.logicalId)
   if (tab.file) return imageKey('file', tab.file)
-  return tab.creationId ? imageKey('creation', tab.creationId) : imageKey('draft', tab.cwd)
+  return tab.creationId ? imageKey('creation', tab.creationId) : imageKey('draft', tab.projectCwd || tab.cwd)
 }
 export function hasDraftImages(cwd: string) {
   return memoryImages.has(imageKey('draft', cwd))

@@ -61,6 +61,8 @@ func (s *Store) NoteParent(ctx context.Context, child, parent driver.NativeKey) 
 		}
 		tx.require(false, errors.New("cyclic logical ancestry"), `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT parent_logical_id FROM logical_sessions JOIN ancestors ON logical_id=id WHERE parent_logical_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)`, p, c)
 		tx.exec(`UPDATE logical_sessions SET parent_logical_id=? WHERE logical_id=?`, p, c)
+		// A fork or spawned thread stays in its parent's project.
+		tx.exec(`UPDATE logical_sessions SET project_cwd=(SELECT project_cwd FROM logical_sessions WHERE logical_id=?) WHERE logical_id=? AND project_cwd=''`, p, c)
 		changed = true
 		return tx.err
 	})

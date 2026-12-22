@@ -168,10 +168,12 @@ const (
 	MethodSpeedList = "speed.list" // - -> []SpeedState
 	MethodSpeedSet  = "speed.set"  // SpeedSetParams -> SpeedState
 
-	MethodFSDirs    = "fs.dirs"    // FSDirsParams -> FSDirsResult   (directory completion on the daemon host)
-	MethodFSFiles   = "fs.files"   // FSFilesParams -> FSFilesResult (@file completion inside a session cwd)
-	MethodFSPreview = "fs.preview" // FSPreviewParams -> FSPreviewResult
-	MethodFSGit     = "fs.git"     // FSGitParams -> FSGitResult     (work tree summary of a directory, no session needed)
+	MethodFSDirs           = "fs.dirs"           // FSDirsParams -> FSDirsResult   (directory completion on the daemon host)
+	MethodFSFiles          = "fs.files"          // FSFilesParams -> FSFilesResult (@file completion inside a session cwd)
+	MethodFSPreview        = "fs.preview"        // FSPreviewParams -> FSPreviewResult
+	MethodFSGit            = "fs.git"            // FSGitParams -> FSGitResult     (work tree summary of a directory, no session needed)
+	MethodFSGitWorktrees   = "fs.gitWorktrees"   // FSGitWorktreesParams -> FSGitWorktreesResult
+	MethodFSGitWorktreeAdd = "fs.gitWorktreeAdd" // FSGitWorktreeAddParams -> FSGitWorktreeAddResult
 
 	MethodSessionNew         = "session.new"         // SessionNewParams -> SessionOpened
 	MethodSessionOpen        = "session.open"        // SessionOpenParams -> SessionOpened (idempotent per file)
@@ -472,9 +474,13 @@ type SessionInfo struct {
 	Name      string `json:"name"`     // user/auto assigned name; may be empty
 	Title     string `json:"title"`    // display title: name, else first user message, else "New session"
 	Cwd       string `json:"cwd"`
-	Phase     Phase  `json:"phase"`
-	Status    Status `json:"status"`
-	Error     string `json:"error,omitempty"`
+	// ProjectCwd is the project the session was created for; empty when
+	// unknown (for example, discovered from native history).
+	ProjectCwd string           `json:"projectCwd,omitempty"`
+	Worktree   *SessionWorktree `json:"worktree,omitempty"` // set when Cwd differs from ProjectCwd
+	Phase      Phase            `json:"phase"`
+	Status     Status           `json:"status"`
+	Error      string           `json:"error,omitempty"`
 	// ReadOnly: the session cannot be written now (no usable native writer,
 	// history gap). Writes by other processes are not detected.
 	ReadOnly bool  `json:"readOnly,omitempty"`
@@ -649,7 +655,7 @@ type SessionsListParams struct {
 	Hidden  bool   `json:"hidden,omitempty"`
 	Cursor  string `json:"cursor,omitempty"`
 	Refresh bool   `json:"refresh,omitempty"`
-	Cwd     string `json:"cwd,omitempty"`   // only sessions of this project directory; empty = all
+	Cwd     string `json:"cwd,omitempty"`   // only sessions of this project: bound to it at creation or running in it; empty = all
 	Limit   int    `json:"limit,omitempty"` // newest first; 0 = daemon default
 }
 
@@ -774,6 +780,12 @@ type ModelsPreviewResult struct {
 	Available    []ModelPreview `json:"available,omitempty"` // full catalog for the all-models view
 }
 
+// SessionWorktree labels a session running in a worktree of its project.
+type SessionWorktree struct {
+	Label   string `json:"label"`             // worktree directory name
+	Removed bool   `json:"removed,omitempty"` // the directory no longer exists
+}
+
 // SessionSummary describes a session file on disk.
 type SessionSummary struct {
 	SelectedRoute    string `json:"selectedRoute,omitempty"`
@@ -786,13 +798,15 @@ type SessionSummary struct {
 	NativeDelete bool `json:"nativeDelete,omitempty"`
 	// DeleteAll is an opaque confirmation value for permanent deletion of
 	// all native members, including Codex-spawned descendant threads.
-	DeleteAll    string `json:"deleteAll,omitempty"`
-	File         string `json:"file"`
-	NativeID     string `json:"nativeId"`
-	Name         string `json:"name,omitempty"`
-	FirstMessage string `json:"firstMessage,omitempty"`
-	Cwd          string `json:"cwd"`
-	Modified     int64  `json:"modified"` // Unix milliseconds
+	DeleteAll    string           `json:"deleteAll,omitempty"`
+	File         string           `json:"file"`
+	NativeID     string           `json:"nativeId"`
+	Name         string           `json:"name,omitempty"`
+	FirstMessage string           `json:"firstMessage,omitempty"`
+	Cwd          string           `json:"cwd"`
+	ProjectCwd   string           `json:"projectCwd,omitempty"` // see SessionInfo.ProjectCwd
+	Worktree     *SessionWorktree `json:"worktree,omitempty"`   // set when Cwd differs from ProjectCwd
+	Modified     int64            `json:"modified"`             // Unix milliseconds
 	// ParentFile is the session file this one was forked from, if any. Clients
 	// use it to group a list into threads.
 	ParentFile string `json:"parentFile,omitempty"`
@@ -858,6 +872,53 @@ type FSGitResult struct {
 	Git *view.GitStatus `json:"git,omitempty"` // nil when not a Git work tree
 }
 
+type FSGitWorktreesParams struct {
+	Cwd string `json:"cwd"` // absolute or "~"-prefixed directory on the daemon host; empty = DaemonInfo.DefaultCwd
+}
+
+// GitWorktree is one non-bare worktree of the repository containing the
+// requested project directory.
+type GitWorktree struct {
+	Path        string `json:"path"`                  // worktree root
+	Cwd         string `json:"cwd,omitempty"`         // session directory: Path plus the project's repo subdirectory; empty when unavailable
+	Branch      string `json:"branch,omitempty"`      // local branch; empty when detached
+	Head        string `json:"head,omitempty"`        // short commit hash
+	Current     bool   `json:"current,omitempty"`     // Cwd is the requested project directory
+	Locked      bool   `json:"locked,omitempty"`      // display only
+	Unavailable string `json:"unavailable,omitempty"` // "missing" (directory gone) or "no_subdir" (lacks the project subdirectory)
+}
+
+type GitRef struct {
+	Ref          string `json:"ref"`                    // full ref to pass back as a base, e.g. "refs/heads/main"
+	Name         string `json:"name"`                   // display name, e.g. "main" or "origin/main"
+	Kind         string `json:"kind"`                   // "local" or "remote"
+	Current      bool   `json:"current,omitempty"`      // checked out at the requested directory
+	CheckedOutAt string `json:"checkedOutAt,omitempty"` // worktree path where this local branch is checked out
+}
+
+type FSGitWorktreesResult struct {
+	IsGit        bool          `json:"isGit"`
+	DefaultBase  string        `json:"defaultBase,omitempty"`  // full ref of the checked-out branch, or "HEAD" when detached
+	CanCreate    bool          `json:"canCreate,omitempty"`    // false when the repository has no commits yet
+	CannotReason string        `json:"cannotReason,omitempty"` // machine-readable reason when CanCreate is false
+	Worktrees    []GitWorktree `json:"worktrees,omitempty"`
+	Refs         []GitRef      `json:"refs,omitempty"` // current branch first, then local, then remote; at most 200
+}
+
+// FSGitWorktreeAddParams creates a managed worktree. An existing local
+// branch not checked out elsewhere is checked out; otherwise Branch (an
+// automatic name when empty) is created from Base.
+type FSGitWorktreeAddParams struct {
+	Cwd    string `json:"cwd"`              // project directory inside the target Git repository
+	Branch string `json:"branch,omitempty"` // empty = new automatic branch name
+	Base   string `json:"base,omitempty"`   // start point for a new branch, preferably a GitRef.Ref; empty = HEAD
+}
+
+type FSGitWorktreeAddResult struct {
+	Worktree GitWorktree `json:"worktree"`
+	Cwd      string      `json:"cwd"` // session directory inside the new worktree
+}
+
 // FSPreviewParams requires a current subscription on this connection.
 type FSPreviewParams struct {
 	Session      string  `json:"session"`
@@ -901,6 +962,10 @@ type SessionNewParams struct {
 	RouteID    string `json:"routeId"`
 	Cwd        string `json:"cwd"` // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
 	Thinking   string `json:"thinking,omitempty"`
+	// Project binds the session to a project directory for sessions.list.
+	// When it differs from Cwd, Cwd must be an active worktree directory of
+	// the project's repository (conflict/worktree_mismatch otherwise).
+	Project string `json:"project,omitempty"`
 }
 
 type SessionOpenParams struct {

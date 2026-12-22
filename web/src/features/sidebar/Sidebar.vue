@@ -25,7 +25,7 @@ import PluginPanel from './PluginPanel.vue'
 import SidebarRowAction from './SidebarRowAction.vue'
 import { useHoldMenu } from './holdMenu'
 import { openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { RECENT_PREVIEW as recentPreview, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
+import { RECENT_PREVIEW as recentPreview, inProject, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
 
 /**
  * RECENTS lists the project's threaded history (including unsaved sessions).
@@ -43,7 +43,7 @@ const rows = computed(() => {
   // Keep saved, working sessions reachable even when their history page
   // hasn't been loaded. threadRows deduplicates by logical ID or file.
   const active = (next.value || waiting.value) && live ? live
-    .filter(s => !s.hidden && savedLive(s) && stateOf(s.status) && trimDir(s.cwd) === trimDir(workspace.cwd))
+    .filter(s => !s.hidden && savedLive(s) && stateOf(s.status) && inProject(s, workspace.cwd))
     .map(s => ({ ...s, name: liveTitle(s) }))
     .filter(s => !waiting.value || knownSummaryTitle(s)) : []
   return threadRows([...history.value, ...active], live)
@@ -165,7 +165,8 @@ const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id,
   })
   // Avoid a second question mark in the drawer when Active already shows it.
   const showWaiting = state === 'waiting' && (!narrow.value || folded.value.active || !id || !shownActive.value.some(r => r.key === id))
-  return [{ key, row, live, state, showWaiting, title, hint, indent, open, menu: entryMenu(tab, row, title) }]
+  const wt = row?.summary.worktree ?? live?.worktree
+  return [{ key, row, live, state, showWaiting, title, hint, indent, wt, open, menu: entryMenu(tab, row, title) }]
 }))
 
 // ---- ACTIVE ----
@@ -385,6 +386,13 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
                 :data-testid="e.row ? 'history-title' : 'entry-title'"
                 >{{ e.title }} {{ availability(e.row?.summary.availability || e.live?.availability) }}</span
               >
+              <span
+                v-if="e.wt"
+                class="max-w-[32%] shrink-0 truncate rounded bg-hover px-1 font-mono text-caption"
+                :class="e.wt.removed ? 'text-dim line-through' : 'text-muted'"
+                :title="(e.wt.removed ? t('Worktree removed · ', 'Worktree 已移除 · ') : 'Worktree · ') + e.wt.label"
+                data-testid="history-worktree"
+              >{{ e.wt.label }}</span>
               <span
                 v-if="e.showWaiting" class="w-3.5 shrink-0 text-center font-semibold text-warning"
                 :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark" aria-hidden="true"

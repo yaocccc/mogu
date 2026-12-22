@@ -51,7 +51,7 @@ type layout struct {
 	detailX, detailW                  int
 	paneHeader, columnHeader          string
 	sideToggle, sessionActions        hitRect
-	draftProject                      hitRect
+	draftProject, draftWorktree       hitRect
 	contextStat, gitStat, summaryStat hitRect
 	model                             hitRect // backend, model, thinking and Fastmode in the editor footer
 }
@@ -547,7 +547,7 @@ func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 func (m *Model) welcome(t *tab, w, h int) []string {
 	th := m.opts.Theme
 	meta := t.meta()
-	projectRow := -1
+	projectRow, worktreeRow := -1, -1
 	var lines []string
 	switch {
 	case m.conn == nil && t.draftOnly():
@@ -567,11 +567,12 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 		}
 		label := bold(render.Truncate(title, w-ansi.StringWidth(suffix), "…"), th.Text) + suffix
 		lines = append(lines, label, render.Truncate(line(m.displayPath(t.cwd)), w, "…"))
-		if branch := m.draftGit(t, w); branch != "" && len(lines) < h {
+		if wtLabel, _ := m.draftWorktreeLabel(t, w); wtLabel != "" && len(lines) < h {
 			if len(lines)+1 < h {
 				lines = append(lines, "")
 			}
-			lines = append(lines, branch)
+			worktreeRow = len(lines)
+			lines = append(lines, wtLabel)
 		}
 	case !t.ready:
 		lines = []string{m.tr("Syncing the session…", "正在同步会话…")}
@@ -590,6 +591,9 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 		pad := max(0, (w-ansi.StringWidth(l))/2)
 		if i == projectRow {
 			m.lay.draftProject = hitRect{pad, m.lay.bodyTop + top + i, ansi.StringWidth(l)}
+		}
+		if i == worktreeRow {
+			m.lay.draftWorktree = hitRect{pad, m.lay.bodyTop + top + i, ansi.StringWidth(l)}
 		}
 		out[top+i] = strings.Repeat(" ", pad) + paint(l, th.Muted)
 	}
@@ -824,6 +828,8 @@ func (m *Model) workingLine(t *tab) string {
 	var out string
 	wk := meta.Working
 	switch {
+	case t.creatingWorktree:
+		out = render.AnimateWorkingLine(m.tr("Creating worktree…", "正在创建 Worktree…"), m.frame)
 	case t.creating || (t.sending && !t.ready):
 		out = render.AnimateWorkingLine("1 turn · 0s", m.frame)
 	case t.session == "" || !t.ready:

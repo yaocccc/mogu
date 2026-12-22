@@ -174,7 +174,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 从 `models.preview` 或 `session.models` 读取 `routes`。把 `routeId` 当作不透明标识。新草稿未选模型时，`models.preview` 可通过 `defaultRoute` 提示默认路由。它来自 `defaultBackend`（未配置时取首个启用实例），对应路由不可用时省略。
 
-用 `session.new {creationId,cwd,routeId,thinking?}` 创建会话。结果不明时，查询 `operations.get {operationId: creationId}`。**不要换 ID 重建。**
+用 `session.new {creationId,cwd,routeId,thinking?,project?}` 创建会话。结果不明时，查询 `operations.get {operationId: creationId}`。**不要换 ID 重建。** `project` 把会话绑定到项目目录：即使会话在别处运行，`sessions.list` 也把它列在该项目下；分叉与交接继承该绑定。`project` 与 `cwd` 不同时，daemon 仍优先重放原 `creationId` 的创建回执；否则在新建写者前核验 `cwd` 仍是该项目仓库中有效 worktree 的对应目录且子目录一致，不符时返回 `conflict/worktree_mismatch`。
 
 - [在标签内选路由](#交接摘要)。使用共享选择时，`session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` 只改**下一轮**的选择。会话元数据分别记录选择版本和实际活动路由。遇到 `unavailable/selection_conflict`，保留草稿并刷新选择，不自动改投。
 - 校验已选实例时，`unavailable/model_catalog_timeout` 和 `unavailable/model_catalog_unavailable` 表示未能核实模型目录，与 `route_unavailable` 不同，不能据此认定模型已下架。不会改投其他路由或自动重发。
@@ -241,7 +241,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 ### 1. 发现
 
 - `sessions.live`：daemon 上当前正在运行的会话（有 agent 进程）。
-- `sessions.list` `{"cwd":"...","limit":N}`：磁盘上的会话历史，最新的在前；两个字段都可省略。可由 daemon 分页和搜索（见上文索引列表）。
+- `sessions.list` `{"cwd":"...","limit":N}`：磁盘上的会话历史，最新的在前；各字段均可省略。`cwd` 选定项目：包括为该项目创建的会话（`projectCwd`，含在其 Git worktree 中运行的会话）以及在该目录运行的会话。不在项目目录运行的会话带 `worktree: {label, removed?}`；`sessions.live` 条目同样带 `projectCwd` 与 `worktree`。可由 daemon 分页和搜索（见上文索引列表）。
 - `projects.list`：命名的项目目录。置顶项目在前，其余按最近使用排在前（`lastUsed` 降序；相同值保持存储顺序）。所有 `projects.*` 回复和 `projects.changed` 都用这个顺序；它只是发送列表的顺序，不改变存储文件中的顺序。`sessions.dirs`：最近使用的目录。
 - 项目引用使用名称和目录的组合。同一目录可用不同名称。新增或改名造成重复、修改时引用有歧义，或写入后列表会超过 4 MiB 时，返回 `bad_request`，保留原列表。
 
@@ -591,7 +591,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 - **账号**。`accounts.list`、`accounts.unsubscribe` 与 `accounts.changed` 用法相同。条目是按实例和提供方的公开登录元数据：`driver`、`type`（`oauth` 或 `api_key`）及可选 `username`。用户名或邮箱对所有订阅的客户端可见；密钥、令牌、账号 ID 和文件路径从不发送。
 - 对声明 `sharedSpeed` 的路由，`speed.list` 返回各实例偏好，`speed.set` 接收 `backendId` 和取自 `speeds` 的 `level`，变化由 `speed.changed` 广播。同一连接内按实例保留最新修订。`SessionMeta.speed` 是已核实的实时档位，不是偏好。
 - **daemon 主机辅助功能**还包括 `models.preview` 和 `fs.dirs`（目录补全）。
-- **Git 工作区**使用 `fs.git` 按目录查询，不需要会话。默认只返回轻量状态。请求 `withLines:true` 可获得 Dashboard 统计，同一目录的查询可共享两秒内的缓存。状态列表被截断时（`truncated:true`），改动文件数只是下限。仅当 `linesKnown:true` 时，才可把省略的增删行数按零处理。行数合计已暂存和未暂存的文本差异，排除未跟踪文件和子模块。
+- **Git 工作区与 Worktree**使用 `fs.git` 按目录查询轻量状态，不需要会话。请求 `withLines:true` 可获得 Dashboard 统计，同一目录的查询可共享两秒内的缓存。状态列表被截断时（`truncated:true`），改动文件数只是下限。仅当 `linesKnown:true` 时，才可把省略的增删行数按零处理。行数合计已暂存和未暂存的文本差异，排除未跟踪文件和子模块。`fs.gitWorktrees`（`{"cwd":"..."}`）列出项目所属仓库的非裸 worktree 及各自对应的会话目录 `cwd`（worktree 根目录加项目在仓库内的子目录；不可用时为空，并以 `unavailable` 标明 `missing` 或 `no_subdir`），用 `current` 标记项目自身所在的 worktree，并返回候选分支 `refs`（完整 `ref` 与显示名 `name`）及完整引用形式的 `defaultBase`；非 Git 目录返回 `isGit:false`。`fs.gitWorktreeAdd`（`{"cwd":"...","branch":"...","base":"..."}`）在托管目录（默认 `<状态目录>/worktrees`，可在 `mogud.json` 中用 `worktreeRoot` 覆写）下创建 worktree：本地已有且未在别处检出的分支直接检出，否则以 `base` 为起点新建 `branch`（留空自动命名），并返回会话目录 `cwd`。新 worktree 缺少项目子目录时（如稀疏检出），daemon 会移除它并只删除本次新建的分支；无法清理的残留会写入错误信息。错误通过 `reason` 区分（`not_git_repo`、`unborn_head`、`invalid_branch`、`branch_exists`、`branch_checked_out`、`invalid_base_ref`、`path_exists`、`missing_subdir`、`worktree_failed`）。删除或归档会话不会删除磁盘上的 Git worktree。
 - **文件补全**使用 `fs.files`。传入 `session` 使用会话工作目录，草稿将其留空并指定 `cwd`。查询不会启动 Pi。路径相对于搜索根目录，目录名以 `/` 结尾。默认按路径子串匹配，忽略大小写。请求并收到 `fuzzy:true` 时按有序子序列匹配，忽略大小写，文件名优先。未回显时仍按子串匹配处理。
   当前 daemon 最多检查 20,000 个条目。非空模糊查询先排序再截取，空查询保留遍历顺序。`limit` 非正或省略时返回最多 80 项，正数上限为 2,000。结果达到上限时，继续输入应重新查询。工作目录本身可以是符号链接，遍历时不进入其内部的符号链接。同一连接、同一根目录的并发非空模糊查询可共用一次遍历。过载时可能返回 `busy`。客户端只应显示对应标签最新输入的结果。
 - **项目与历史**。`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete`、`sessions.rename`、`sessions.delete`。
@@ -639,7 +639,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | [会话列表](#列表与重开) | `sessions.live`、`sessions.list`、`sessions.dirs` |
 | [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
-| [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
+| [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git`、`fs.gitWorktrees`、`fs.gitWorktreeAdd` |
 | [文件预览](#助手回复中的文件预览) | `fs.preview` |
 | [会话句柄](#2-获取会话句柄) | `session.new`、`session.open` |
 | [订阅与历史](#3-订阅并跟随) | `session.subscribe`、`session.history`、`session.itemChunk` |

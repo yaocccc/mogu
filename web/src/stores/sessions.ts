@@ -19,8 +19,9 @@ import { tryWriteJSON } from '@/lib/storage'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
 import { daemon, initialLive, liveByLogicalId, liveSession, pluginCommands, wasPluginCommand } from './daemon'
 import { loadPref, prefKey } from './prefs'
-import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
-export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
+import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type DraftWorktree, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
+export { MAX_SAVED_DRAFTS, type DraftWorktree, type Staged } from './sessionViews'
+import { worktreeAddErrorMessage } from './worktrees'
 import { hasCreationImages, hasDraftImages, hasSessionImages } from './attachments'
 import { toast, ui } from './ui'
 import { chatCwd, pinned, workspace } from './workspace'
@@ -94,6 +95,12 @@ export interface Tab {
   /** Only an explicit file selection can retry its first open by path. Never persisted. */
   importingFile?: boolean
   cwd: string
+  /** Owning workspace project directory for a draft tab (differs from cwd when targeting a worktree). */
+  projectCwd?: string
+  /** Target Git worktree selection for a draft tab; undefined uses the project directory directly. */
+  worktree?: DraftWorktree
+  /** True while deferred fs.gitWorktreeAdd is running before session.new. */
+  creatingWorktree?: boolean
   phase: TabPhase
   /** Latest snapshot (immutable, not deeply reactive). */
   snapshot: Snapshot | null
@@ -399,13 +406,28 @@ function fallbackDraft(cwd?: string) {
   else if (connection.url === pinned.value.url) newDraft(workspace.cwd) // return handshake
 }
 
+export function draftProjectCwd(tab: Pick<Tab, 'cwd' | 'projectCwd'>): string {
+  return tab.projectCwd || tab.cwd
+}
+
+/** Update a draft tab's target worktree without losing its text, images or staged model. */
+export function setDraftWorktree(tab: Tab, worktree: DraftWorktree | undefined): void {
+  if (!isDraft(tab) || tab.sending || tab.creationId) return
+  const base = draftProjectCwd(tab) || chatCwd() || daemon.info?.defaultCwd || ''
+  tab.projectCwd = base
+  tab.worktree = worktree
+  tab.cwd = worktree?.mode === 'existing' ? worktree.path : base
+  persist()
+}
+
 // Keep the slot through preview or session.new until another draft needs it.
-const projectDraft = lookup(tabs, t => isDraft(t) && !t.creationId ? t.cwd : undefined)
+const projectDraft = lookup(tabs, t => isDraft(t) && !t.creationId ? draftProjectCwd(t) : undefined)
 
 // A second draft may have taken the project's slot while creation was pending.
 // In that case keep the old ID as a storage key only, never as a new request ID.
 function releaseCreation(tab: Tab) {
-  if (projectDraft(tab.cwd) || recoverySlotTaken('fresh', tab.cwd)) tab.creationReleased = true
+  const slot = draftProjectCwd(tab)
+  if (projectDraft(slot) || recoverySlotTaken('fresh', slot)) tab.creationReleased = true
   else tab.creationId = undefined
 }
 
@@ -423,7 +445,9 @@ function ensureProjectDraft(cwd: string): Tab {
     separateDraft(current)
     persist()
   }
-  return addTab({ cwd }, takeSaved(stash.fresh, cwd))
+  const saved = takeSaved(stash.fresh, cwd)
+  const effectiveCwd = saved?.worktree?.mode === 'existing' ? saved.worktree.path : cwd
+  return addTab({ cwd: effectiveCwd, projectCwd: cwd, worktree: saved?.worktree }, saved)
 }
 
 /**
@@ -969,6 +993,8 @@ async function reopen(tab: Tab, recoveringCreation?: string): Promise<void> {
     }
     cur.session = handle
     cur.logicalId = v.session.logicalId
+    cur.worktree = undefined
+    cur.projectCwd = undefined
     cur.importingFile = false
     cur.at = activity(v.session) || cur.at
     cur.file = v.session.file || ''
@@ -1401,7 +1427,7 @@ function admissionRefusal(e: MoguError, submit: boolean) {
   if ([Codes.BadRequest, Codes.ReadOnly, Codes.UnknownMethod].some(code => code === e.code)) return true
   const knownReason = ['reconciliation_required','selection_conflict','queue_limit','unsupported_images',
     'unsupported_intent','active_route_mismatch','unsupported_thinking','settings_pending','handoff_required',
-    'route_unavailable','model_catalog_timeout','model_catalog_unavailable'].includes(e.reason)
+    'route_unavailable','model_catalog_timeout','model_catalog_unavailable','worktree_mismatch'].includes(e.reason)
   if (!submit) return e.code === Codes.NotFound || knownReason // unchanged session.new recovery
   if (e.code === Codes.Conflict || e.code === Codes.Busy) return true
   if (e.code === Codes.NotFound) return ['no such session','session closed','unknown session','record not found'].includes(e.message)
@@ -1420,23 +1446,54 @@ async function createSessionForTab(
   check: () => void,
   setAttempting: (v: boolean) => void,
 ): Promise<ModelRoute> {
-  const cwd = creationCwd(tab)
+  const projectCwd = draftProjectCwd(tab) || chatCwd() || daemon.info?.defaultCwd || ''
+  const previewCwd = tab.worktree?.mode === 'existing' ? tab.worktree.path : projectCwd
   const staged = { ...tab.staged }
   persist()
-  const catalog = await call(Methods.ModelsPreview, { cwd })
+  const catalog = await call(Methods.ModelsPreview, { cwd: previewCwd })
   check()
   const route = initialRoute(catalog, { staged })
   if (!route) {
     throw new Error(catalog.routes?.some(r => r.available) ? chooseModel() : `${noUsableModels()}. ${checkModelHost()}`)
   }
   if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
+  // Phase 1: deferred Git worktree creation runs only after route validation
+  // and before touching the session.new creation ledger.
+  if (tab.worktree?.mode === 'create') {
+    const spec = tab.worktree
+    tab.creatingWorktree = true
+    try {
+      const added = await call(Methods.FSGitWorktreeAdd, {
+        cwd: projectCwd,
+        ...(spec.branch ? { branch: spec.branch } : {}),
+        ...(spec.base ? { base: spec.base } : {}),
+      })
+      check()
+      tab.cwd = added.cwd
+      tab.worktree = { mode: 'existing', path: added.cwd }
+      persist()
+    } catch (e) {
+      throw new Error(worktreeAddErrorMessage(e))
+    } finally {
+      tab.creatingWorktree = false
+    }
+  }
+  const cwd = creationCwd(tab)
   const creationId = newOperationId()
   tab.creationReleased = false
   tab.creationId = creationId
   tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId: route.routeId }
   persist()
   setAttempting(true)
-  const { session: info } = await call(Methods.SessionNew, { cwd, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined })
+  // A session in a worktree stays listed under its project.
+  const project = projectCwd && cwd !== projectCwd ? projectCwd : undefined
+  const { session: info } = await call(Methods.SessionNew, {
+    cwd,
+    creationId,
+    routeId: route.routeId,
+    thinking: preferredThinking(route, staged.thinking) || undefined,
+    ...(project ? { project } : {}),
+  })
   check()
   if (!info.logicalId || !info.session) throw new Error('missing creation identity')
   claimCreation(tab, info)
@@ -1445,6 +1502,8 @@ async function createSessionForTab(
   tab.file = info.file || ''
   tab.session = info.session
   tab.staged = {}
+  tab.worktree = undefined
+  tab.projectCwd = undefined
   tab.creationId = undefined
   tab.receipt = undefined
   setAttempting(false)
@@ -1570,9 +1629,13 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
         if (submitted) resolveQueued(tab, {operationId: submitted, logicalId: tab.logicalId!, state:'interrupted_unsent'})
         else restoreDraft(tab, text)
         tab.sending = false
-        toast('warning', e.reason === 'reconciliation_required'
-          ? t('Write blocked: an outcome is unconfirmed or native history has not been verified · draft restored', '写入被阻止：存在结果未确认的操作或原生历史尾部尚未核验 · 草稿已恢复')
-          : t('Not submitted · draft restored: ', '未提交 · 草稿已恢复：') + (e.reason === 'unsupported_images' ? failureMessage(e.reason) : routeLabel(errorMessage(e))))
+        if (!submitted && e.reason === 'worktree_mismatch') {
+          toast('warning', t('Selected worktree is no longer valid for this project; choose another worktree · draft restored', '所选 Worktree 已失效或不属于当前项目，请重新选择 Worktree · 草稿已恢复'))
+        } else {
+          toast('warning', e.reason === 'reconciliation_required'
+            ? t('Write blocked: an outcome is unconfirmed or native history has not been verified · draft restored', '写入被阻止：存在结果未确认的操作或原生历史尾部尚未核验 · 草稿已恢复')
+            : t('Not submitted · draft restored: ', '未提交 · 草稿已恢复：') + (e.reason === 'unsupported_images' ? failureMessage(e.reason) : routeLabel(errorMessage(e))))
+        }
       } else if (submitted) {
         tab.pending = ''
         tab.sending = false
@@ -1655,14 +1718,16 @@ function persist(removed?: Set<string>): void {
     if (!key && tab.creationId) {
       const data = savedDraft(tab, previousViews?.creations?.find(c => c.id === tab.creationId)?.data)
       if (hasDraft(data) || hasCreationImages(tab.creationId)) {
-        creations.push({ cwd: tab.cwd, id: tab.creationId, released: tab.creationReleased, data })
+        const projectCwd = tab.projectCwd && tab.projectCwd !== tab.cwd ? tab.projectCwd : undefined
+        creations.push({ cwd: tab.cwd, ...(projectCwd ? { projectCwd } : {}), id: tab.creationId, released: tab.creationReleased, data })
       }
       continue
     }
-    if (!key && projectDraft(tab.cwd) !== tab) continue
-    const data = savedDraft(tab, key ? previousViews?.drafts[key] : previousViews?.fresh[tab.cwd])
+    const slot = draftProjectCwd(tab)
+    if (!key && projectDraft(slot) !== tab) continue
+    const data = savedDraft(tab, key ? previousViews?.drafts[key] : previousViews?.fresh[slot])
     const target = key ? drafts : fresh
-    const name = key || tab.cwd
+    const name = key || slot
     if (hasDraft(data)) target[name] = data
     else delete target[name]
   }
@@ -1696,14 +1761,15 @@ function restore(info: DaemonInfo): void {
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
     stash.fresh = { ...saved?.fresh }
-    for (const {cwd, id, released, data} of saved?.creations ?? []) {
-      addTab({ cwd, creationId: id, creationReleased: released }, data)
+    for (const { cwd, projectCwd, id, released, data } of saved?.creations ?? []) {
+      addTab({ cwd, ...(projectCwd ? { projectCwd } : {}), ...(data.worktree ? { worktree: data.worktree } : {}), creationId: id, creationReleased: released }, data)
     }
     // Older clients stored an unresolved creation in the unique project slot.
-    for (const [cwd, data] of Object.entries(stash.fresh)) {
+    for (const [slot, data] of Object.entries(stash.fresh)) {
       if (!data.receipt || !['creating','create_unknown'].includes(data.receipt.state)) continue
-      delete stash.fresh[cwd]
-      addTab({ cwd, creationId: data.receipt.operationId }, data)
+      delete stash.fresh[slot]
+      const effectiveCwd = data.worktree?.mode === 'existing' ? data.worktree.path : slot
+      addTab({ cwd: effectiveCwd, ...(effectiveCwd !== slot ? { projectCwd: slot } : {}), ...(data.worktree ? { worktree: data.worktree } : {}), creationId: data.receipt.operationId }, data)
     }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
@@ -1902,7 +1968,8 @@ export const installSessionStore = once(() => {
       if (!cwd) return
       const tab = activeTab.value
       for (const d of sessions.tabs) {
-        if (!isDraft(d) || d.creationId || d.sending || d.cwd || projectDraft(cwd)) continue
+        if (!isDraft(d) || d.creationId || d.sending || draftProjectCwd(d) || projectDraft(cwd)) continue
+        d.projectCwd = cwd
         d.cwd = cwd
         // Made before the project was known (as after a reload): take the project's saved text.
         const saved = takeSaved(stash.fresh, cwd)
@@ -1910,10 +1977,13 @@ export const installSessionStore = once(() => {
           d.draft = saved.draft
           d.receipt = saved.receipt
           if (saved.staged) d.staged = { ...saved.staged, ...d.staged }
-
+          if (saved.worktree && !d.worktree) {
+            d.worktree = saved.worktree
+            if (saved.worktree.mode === 'existing') d.cwd = saved.worktree.path
+          }
         }
       }
-      if (tab && isDraft(tab) && !tab.sending && tab.cwd !== cwd) newDraft(cwd)
+      if (tab && isDraft(tab) && !tab.sending && draftProjectCwd(tab) !== cwd) newDraft(cwd)
     },
   )
 
@@ -1929,7 +1999,9 @@ export const installSessionStore = once(() => {
     () => [sessions.activeId, sessions.tabs.map(t => [
       t.logicalId, t.session, t.file, t.cwd, t.draft, t.pending, t.creationId,
       t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
-      t.staged.routeId, t.staged.thinking,
+      t.staged.routeId, t.staged.thinking, t.projectCwd,
+      t.worktree?.mode, t.worktree?.mode === 'existing' ? t.worktree.path : t.worktree?.branch,
+      t.worktree?.mode === 'create' ? t.worktree.base : undefined,
     ])],
     () => {
       clearTimeout(timer)

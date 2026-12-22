@@ -43,6 +43,7 @@ type Store struct {
 }
 type Logical struct {
 	ID, RawCWD, CWD, Name, ParentID, SelectedRoute, Thinking string
+	Project                                                  string // project directory bound at creation; "" when unknown
 	SelectionVersion                                         uint64
 	Hidden                                                   bool
 	Created, Activity                                        int64
@@ -232,7 +233,7 @@ func validate(instance string, m driver.Metadata) error {
 
 // A single NUL cannot be a valid raw CWD. It records a known empty CWD
 // without treating discarded or ambiguous legacy empty text as evidence.
-const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,name,coalesce(parent_logical_id,''),selected_route,selected_thinking,selection_version,hidden,created,activity`
+const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,name,coalesce(parent_logical_id,''),selected_route,selected_thinking,selection_version,hidden,created,activity,project_cwd`
 
 type row interface{ Scan(...any) error }
 
@@ -277,7 +278,7 @@ func scanMember(r row) (m Member, err error) {
 }
 
 func logicalDest(v *Logical) []any {
-	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.Hidden, &v.Created, &v.Activity}
+	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.Hidden, &v.Created, &v.Activity, &v.Project}
 }
 
 // Reuse scan destinations within one query. Logical has only scalar fields,
@@ -313,9 +314,10 @@ func listWhere(cwd string, hidden bool) (string, []any) {
 	if hidden {
 		where += " AND " + restorable
 	}
+	// A project lists the sessions bound to it and those running in it.
 	if cwd != "" {
-		where += " AND cwd=?"
-		args = append(args, canon(cwd))
+		where += " AND (cwd=? OR project_cwd=?)"
+		args = append(args, canon(cwd), canon(cwd))
 	}
 	return where, args
 }
@@ -324,7 +326,7 @@ func selectLogicalRows(ctx context.Context, q querier, where string, args ...any
 	return collect(ctx, q, []Logical{}, logicalScanner(), `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
-	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)
+	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT CASE project_cwd WHEN '' THEN cwd ELSE project_cwd END AS dir FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY dir`)
 }
 func affected(r sql.Result, err error) (int64, error) {
 	if err != nil {

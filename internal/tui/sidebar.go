@@ -2,7 +2,6 @@ package tui
 
 import (
 	"cmp"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -91,13 +90,13 @@ func (m *Model) sideEntries() []sideEntry {
 	}
 	for _, s := range ws.running {
 		key := historyKey(s.LogicalID, s.File)
-		if s.Hidden || ws.hidden[s.LogicalID] || filepath.Clean(s.Cwd) != filepath.Clean(ws.cwd) || (key != "" && seen[key]) {
+		if s.Hidden || ws.hidden[s.LogicalID] || !inProject(s.Cwd, s.ProjectCwd, ws.cwd) || (key != "" && seen[key]) {
 			continue
 		}
 		if key != "" {
 			seen[key] = true
 		}
-		e := sideEntry{sum: proto.SessionSummary{NativeDelete: s.NativeDelete, DeleteAll: s.DeleteAll, LogicalID: s.LogicalID, ParentLogicalID: s.ParentLogicalID, File: s.File, NativeID: s.NativeID, Name: s.Name, Cwd: s.Cwd, Modified: s.Modified}}
+		e := sideEntry{sum: proto.SessionSummary{NativeDelete: s.NativeDelete, DeleteAll: s.DeleteAll, LogicalID: s.LogicalID, ParentLogicalID: s.ParentLogicalID, File: s.File, NativeID: s.NativeID, Name: s.Name, Cwd: s.Cwd, ProjectCwd: s.ProjectCwd, Worktree: s.Worktree, Modified: s.Modified}}
 		if s.Title != "New session" {
 			e.sum.FirstMessage = s.Title
 		}
@@ -526,11 +525,16 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	for i, e := range entries {
 		ctx.History[i] = e.name
 		age := recentAge(now, e.sum.Modified)
-		if e.depth != 0 || e.status != "" || age != "" {
+		var tag string
+		var removed bool
+		if w := e.sum.Worktree; w != nil {
+			tag, removed = w.Label, w.Removed
+		}
+		if e.depth != 0 || e.status != "" || age != "" || tag != "" {
 			if ctx.HistoryMeta == nil {
 				ctx.HistoryMeta = make([]render.SidebarHistoryMeta, len(entries))
 			}
-			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Age: age, Status: e.status}
+			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Age: age, Status: e.status, Tag: tag, TagRemoved: removed}
 		}
 	}
 	_, inner := m.sideContent()

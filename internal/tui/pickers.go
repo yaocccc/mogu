@@ -272,6 +272,14 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 			continue
 		}
 		detail := render.Variant(p.scopeAll, m.displayPath(s.Cwd), "")
+		if detail == "" && s.Worktree != nil {
+			if tag, removed := s.Worktree.Label, s.Worktree.Removed; tag != "" {
+				detail = "[" + tag + "]"
+				if removed {
+					detail += m.tr(" (removed)", "（已移除）")
+				}
+			}
+		}
 		key := historyKey(s.LogicalID, s.File)
 		page = append(page, option{label: m.summaryTitle(s), detail: detail, meta: relTime(s.Modified, now), value: key, data: s, current: key != "" && key == viewing})
 	}

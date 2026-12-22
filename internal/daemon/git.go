@@ -313,7 +313,7 @@ func gitEnvironment() []string {
 }
 
 func gitQuery(ctx context.Context, cwd string, args ...string) ([]byte, bool, error) {
-	argv := append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-C", cwd}, args...)
+	argv := append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "core.quotepath=false", "-C", cwd}, args...)
 	cmd := exec.CommandContext(ctx, "git", argv...)
 	cmd.Env = gitEnvironment()
 	if len(args) > 0 && args[0] == "diff" {

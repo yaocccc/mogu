@@ -124,7 +124,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		}
 		ctx = s.ctx
 	}
-	d, e := s.index.BeginClientCreate(ctx, catalog.Intent{OperationID: v.CreationID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ReservedPath: path}, clientCreateRequest(v))
+	d, e := s.index.BeginClientCreate(ctx, catalog.Intent{OperationID: v.CreationID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, Project: v.Project, ReservedPath: path}, clientCreateRequest(v))
 	if e != nil {
 		return proto.SessionOpened{}, e
 	}
@@ -132,6 +132,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		return proto.SessionOpened{}, logicalUnavailable("query_creation_operation")
 	}
 	h := newHandle(s, "", v.Cwd)
+	h.project = d.Project
 	defer func() { resultErr = h.recordCreateResult(v, resultErr) }()
 	h.routes.first = first
 	h.logicalID = d.ID

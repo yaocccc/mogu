@@ -87,6 +87,15 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 	if entry.sum.Modified > 0 {
 		detail = time.UnixMilli(entry.sum.Modified).Local().Format("2006-01-02 15:04:05")
 	}
+	var wtNote string
+	if w := entry.sum.Worktree; w != nil {
+		if tag, removed := w.Label, w.Removed; tag != "" {
+			wtNote = m.tr("Worktree: ", "Worktree：") + tag
+			if removed {
+				wtNote += m.tr(" (removed)", "（目录已移除）")
+			}
+		}
+	}
 	itemY := layout.HistoryStart + (index-layout.HistoryOffset)*render.SidebarHistoryRows
 	width := min(40, m.lay.sideW-2)
 	if width < 12 {
@@ -114,6 +123,9 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 		titleRows = append(titleRows, strings.Split(ansi.Hardwrap(rest, inner, false), "\n")...)
 	}
 	detailRows := strings.Split(ansi.Hardwrap(detail, inner, false), "\n")
+	if wtNote != "" {
+		detailRows = append(detailRows, strings.Split(ansi.Hardwrap(wtNote, inner, false), "\n")...)
+	}
 	maxTitleRows := m.height - 2 - len(detailRows) - 3 // frame and blank separator
 	if maxTitleRows < 1 {
 		return sidebarTooltip{}, false

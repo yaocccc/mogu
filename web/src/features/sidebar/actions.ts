@@ -7,6 +7,7 @@ import { applyProjects, daemon, liveSession } from '@/stores/daemon'
 import { closeSession, forgetSession, tabByLogicalId, tabLive, type Tab } from '@/stores/sessions'
 import { forgetSessionImages } from '@/stores/attachments'
 import { projectRef, sameProject, selectProject, workspace } from '@/stores/workspace'
+import { trimDir } from '@/lib/format'
 import { openLayer, revealSidebar, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import ConfirmDialog from './ConfirmDialog.vue'
@@ -102,6 +103,7 @@ export interface SessionTarget {
   deleteAll?: string
   logicalId?: string
   file: string
+  cwd?: string
   session?: string
   title: string
 }
@@ -109,12 +111,17 @@ export interface SessionTarget {
 export function tabTarget(tab: Tab | null | undefined, title: string): SessionTarget | null {
   if (!tab) return null
   const info = (tab.session ? liveSession(tab.session) : undefined) ?? tabLive(tab) ?? tab.snapshot?.meta
-  return { logicalId: tab.logicalId, archived: info?.hidden, nativeDelete: info?.nativeDelete, deleteAll: info?.deleteAll, file: tab.snapshot?.meta.file || tab.file || info?.file || '', session: tab.session, title }
+  return { logicalId: tab.logicalId, archived: info?.hidden, nativeDelete: info?.nativeDelete, deleteAll: info?.deleteAll, file: tab.snapshot?.meta.file || tab.file || info?.file || '', cwd: tab.snapshot?.meta.cwd || tab.cwd || info?.cwd, session: tab.session, title }
 }
 
 export function rowTarget(row: HistoryRow, archived = false): SessionTarget {
-  const { logicalId, nativeDelete, deleteAll, file } = row.summary
-  return { logicalId, nativeDelete, deleteAll, file, archived, session: row.session, title: summaryTitle(row.summary) }
+  const { logicalId, nativeDelete, deleteAll, file, cwd } = row.summary
+  return { logicalId, nativeDelete, deleteAll, file, cwd, archived, session: row.session, title: summaryTitle(row.summary) }
+}
+
+function worktreeKeepNote(cwd?: string): string {
+  if (!cwd || !workspace.cwd || trimDir(cwd) === trimDir(workspace.cwd)) return ''
+  return t(' The Git worktree directory and files are kept.', ' 不会删除对应 Git Worktree 及目录文件。')
 }
 
 export function canDelete(target: SessionTarget): boolean {
@@ -129,7 +136,7 @@ export function sessionMenu(target: SessionTarget, restore?: () => void): MenuEn
   ]
   if (logicalId) {
     if (restore) menu.push({ id: 'restore', label: t('Restore', '恢复'), icon: 'back', run: restore })
-    else menu.push({ id: 'archive', label: t('Archive…', '归档…'), icon: 'archive', run: () => inWorkspace(() => askArchive(logicalId)) })
+    else menu.push({ id: 'archive', label: t('Archive…', '归档…'), icon: 'archive', run: () => inWorkspace(() => askArchive(logicalId, undefined, target.cwd)) })
   }
   menu.push({
     id: 'delete', label: t('Delete…', '删除…'), icon: 'trash',
@@ -156,11 +163,11 @@ export async function renameSession(target: SessionTarget, name: string): Promis
 export function askArchive(logicalId: string, message = t(
   'The native history is kept. Restore the session from Archived in the session picker.',
   '保留原生历史，可在会话搜索的「已归档」中恢复。',
-)): void {
+), cwd?: string): void {
   if (!logicalId) return
   const generation = connection.generation
   openLayer(ConfirmDialog, {
-    title: t('Archive this session?', '归档此会话？'), message, confirm: t('Archive', '归档'),
+    title: t('Archive this session?', '归档此会话？'), message: message + worktreeKeepNote(cwd), confirm: t('Archive', '归档'),
     run: async () => {
       if (generation !== connection.generation) return
       try {
@@ -179,10 +186,11 @@ export function askDelete(target: SessionTarget | null): void {
   if (!target) return
   const generation = connection.generation
   const logical = target.logicalId
+  const keepWorktree = worktreeKeepNote(target.cwd)
   if (logical && target.deleteAll) {
     openLayer(ConfirmDialog, {
       title: t('Delete all session history?', '删除全部会话历史？'),
-      message: t(`Permanently delete all native histories for “${target.title}”, including all spawned subthreads? This cannot be undone.`, `永久删除“${target.title}”的全部原生会话及派生的所有子线程？此操作不可撤销。`),
+      message: t(`Permanently delete all native histories for “${target.title}”, including all spawned subthreads? This cannot be undone.`, `永久删除“${target.title}”的全部原生会话及派生的所有子线程？此操作不可撤销。`) + keepWorktree,
       confirm: t('Delete all', '全部删除'),
       run: () => deleteSession({ ...target, file: '' }, generation),
     })
@@ -190,7 +198,7 @@ export function askDelete(target: SessionTarget | null): void {
   }
   if (!target.file && logical && !target.nativeDelete) {
     if (target.archived) toast('warning', t('Permanent deletion is not supported for this session.', '此会话不支持永久删除。'))
-    else askArchive(logical)
+    else askArchive(logical, undefined, target.cwd)
     return
   }
   if (!target.file && !logical) {
@@ -199,7 +207,7 @@ export function askDelete(target: SessionTarget | null): void {
   }
   openLayer(ConfirmDialog, {
     title: t('Delete session?', '删除会话？'),
-    message: t(`“${target.title}” and its file are deleted permanently.`, `将永久删除“${target.title}”及其会话文件。`),
+    message: t(`“${target.title}” and its file are deleted permanently.`, `将永久删除“${target.title}”及其会话文件。`) + keepWorktree,
     confirm: t('Delete', '删除'),
     run: () => deleteSession(target, generation),
   })

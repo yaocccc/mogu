@@ -64,8 +64,9 @@ type Config struct {
 	// its fallback cache in StateDir/cache; when empty it has no disk cache.
 	// The project list is StateDir/projects.json; when empty it lives in a
 	// temporary directory removed on Close.
-	StateDir string
-	Plugins  []string // explicitly enabled IDs in StateDir/plugins
+	StateDir     string
+	WorktreeRoot string   // optional override for Mogu-managed Git worktrees (default StateDir/worktrees)
+	Plugins      []string // explicitly enabled IDs in StateDir/plugins
 	// PluginHTTPProxy is mogud.json's pluginHttpProxy (notify.ParseProxy):
 	// the host's explicit proxy for plugin HTTP. Empty connects directly.
 	PluginHTTPProxy string
@@ -77,48 +78,51 @@ type Config struct {
 const DefaultColdGrace = 30 * time.Second
 
 type Server struct {
-	queueMemory  atomic.Int64
-	idle         idleQueue
-	contexts     contextCache
-	routeCleanup map[*execution.Session]string
-	cfg          Config
-	fileSlots    chan struct{} // concurrent directory walks and rankings
-	previewSlots chan struct{} // bounded through the final socket write
-	backends     *driver.Registry
-	mcp          writerMCP
-	index        *catalog.Store // always open before serving, even without a persistent state directory
-	ledger       routeLedger
-	scanner      *catalog.Scanner
-	titles       titleQueue
-	byLogical    map[string]*handle
-	opening      map[string]chan struct{}
-	info         proto.DaemonInfo
-	ctx          context.Context
-	cancel       context.CancelFunc
-	mu           sync.Mutex // serializes membership, published summaries and live broadcasts
-	peers        map[*peer]bool
-	rpcSlots     chan struct{} // bounded unauthenticated TCP handshakes
-	pairSlots    chan struct{} // separate pool; a user may be waiting for approval
-	handles      map[string]*handle
-	files        map[string]*handle
-	live         []proto.SessionInfo
-	disk         sync.Mutex // orders selection, closed-file mutations and creation
-	wg           sync.WaitGroup
-	cleanupErr   error
-	gitMu        sync.Mutex
-	gitFlights   map[string]*gitFlight
-	projectsMu   sync.Mutex // orders this daemon's project list edits; the file lock orders other processes
-	projectsTemp string     // private project list directory when no StateDir is configured (under projectsMu)
-	usage        *usageFeed[view.PlanQuota]
-	usageGroups  []usageGroup     // registry order; items guarded by usage.mu
-	savedUsage   []usageItem      // startup only, consumed by initUsage
-	pluginUsage  pluginUsageState // last committed preferences and directory, under reloadMu
-	accounts     *usageFeed[view.Account]
-	dashboard    *dashboardFeed
-	plugins      pluginBridge
-	pairing      *pairing   // paired devices and the host-opened pairing window
-	reloadMu     sync.Mutex // serializes reloads, plugin settings snapshots/changes and shutdown
-	settings     atomic.Pointer[hotSettings]
+	queueMemory   atomic.Int64
+	idle          idleQueue
+	contexts      contextCache
+	routeCleanup  map[*execution.Session]string
+	cfg           Config
+	fileSlots     chan struct{} // concurrent directory walks and rankings
+	previewSlots  chan struct{} // bounded through the final socket write
+	backends      *driver.Registry
+	mcp           writerMCP
+	index         *catalog.Store // always open before serving, even without a persistent state directory
+	ledger        routeLedger
+	scanner       *catalog.Scanner
+	titles        titleQueue
+	byLogical     map[string]*handle
+	opening       map[string]chan struct{}
+	info          proto.DaemonInfo
+	ctx           context.Context
+	cancel        context.CancelFunc
+	mu            sync.Mutex // serializes membership, published summaries and live broadcasts
+	peers         map[*peer]bool
+	rpcSlots      chan struct{} // bounded unauthenticated TCP handshakes
+	pairSlots     chan struct{} // separate pool; a user may be waiting for approval
+	handles       map[string]*handle
+	files         map[string]*handle
+	live          []proto.SessionInfo
+	disk          sync.Mutex // orders selection, closed-file mutations and creation
+	wg            sync.WaitGroup
+	cleanupErr    error
+	gitMu         sync.Mutex
+	gitFlights    map[string]*gitFlight
+	projectsMu    sync.Mutex // orders this daemon's project list edits; the file lock orders other processes
+	projectsTemp  string     // private project list directory when no StateDir is configured (under projectsMu)
+	worktreesMu   sync.Mutex // guards worktreesTemp and per-repository worktree add locks
+	worktreesTemp string     // private worktree root when neither WorktreeRoot nor StateDir is configured
+	worktreeLocks map[string]*sync.Mutex
+	usage         *usageFeed[view.PlanQuota]
+	usageGroups   []usageGroup     // registry order; items guarded by usage.mu
+	savedUsage    []usageItem      // startup only, consumed by initUsage
+	pluginUsage   pluginUsageState // last committed preferences and directory, under reloadMu
+	accounts      *usageFeed[view.Account]
+	dashboard     *dashboardFeed
+	plugins       pluginBridge
+	pairing       *pairing   // paired devices and the host-opened pairing window
+	reloadMu      sync.Mutex // serializes reloads, plugin settings snapshots/changes and shutdown
+	settings      atomic.Pointer[hotSettings]
 
 	backendToolsMu sync.Mutex // orders tool settings edits and writer snapshots
 
@@ -233,6 +237,7 @@ func (s *Server) Close() error {
 	s.contexts.save(s.cfg.StateDir)
 	indexErr := s.index.Close()
 	s.removeProjectsTemp()
+	s.removeWorktreesTemp()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return errors.Join(indexErr, writersErr, mcpErr, s.cleanupErr)
@@ -729,6 +734,26 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 			s.gitStatusFor(cwd, v.WithLines, func(g *view.GitStatus) { p.reply(f.ID, proto.FSGitResult{Git: g}, nil) })
 			return
 		}
+	case proto.MethodFSGitWorktrees:
+		v, ok := requestParams[proto.FSGitWorktreesParams](p, f)
+		if !ok {
+			return
+		}
+		s.wg.Go(func() {
+			res, err := s.gitWorktrees(p.ctx, v)
+			p.reply(f.ID, res, err)
+		})
+		return
+	case proto.MethodFSGitWorktreeAdd:
+		v, ok := requestParams[proto.FSGitWorktreeAddParams](p, f)
+		if !ok {
+			return
+		}
+		s.wg.Go(func() {
+			res, err := s.gitWorktreeAdd(s.ctx, v)
+			p.reply(f.ID, res, err)
+		})
+		return
 	case proto.MethodDaemonShutdown: // attempt to flush the acknowledgement before cancellation
 		p.send(outgoing{marshal(proto.Frame{ID: f.ID, Result: json.RawMessage(`{}`)}), s.cancel})
 		time.AfterFunc(time.Second, s.cancel)

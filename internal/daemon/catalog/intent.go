@@ -16,7 +16,9 @@ import (
 // not a guess based on a displayed title or the newest file in the directory.
 type Intent struct {
 	OperationID, LogicalID, Instance, Kind, Namespace, CWD string
-	Reserved                                               *driver.NativeKey
+	// Project is the project directory the session is bound to.
+	Project  string `json:",omitempty"`
+	Reserved *driver.NativeKey
 	// ReservedPath is a trusted, canonical path relative to a native namespace.
 	// It fences publication but is not evidence of a file, object or native ID.
 	ReservedPath string `json:",omitempty"`
@@ -104,6 +106,9 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 			return err
 		}
 		id = tx.create(i.CWD, "creating")
+		if p := canon(i.Project); p != "" {
+			tx.exec(`UPDATE logical_sessions SET project_cwd=? WHERE logical_id=?`, p, id)
+		}
 		v.Logical = tx.logical(id)
 		if v.CWD != cwd {
 			return ErrConflict

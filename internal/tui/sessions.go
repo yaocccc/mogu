@@ -57,7 +57,7 @@ func (m *Model) addTab(cwd string) *tab {
 func (m *Model) allocTab(cwd string) *tab {
 	m.nextID++
 	t := newTab()
-	t.id, t.cwd = m.nextID, cwd
+	t.id, t.cwd, t.projectCwd = m.nextID, cwd, cwd
 	return t
 }
 
@@ -87,7 +87,7 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	if m.cur != nil && m.cur != t {
 		// A separate slash input can itself become an unsent message. Keep
 		// it reachable even when another draft owns this project's New row.
-		if m.cur.unlisted() && !m.cur.empty() && m.findDraft(m.cur.cwd) != m.cur {
+		if m.cur.unlisted() && !m.cur.empty() && m.findDraft(m.cur.draftProjectCwd()) != m.cur {
 			m.cur.explicit = true
 		}
 		m.closeImage()
@@ -161,7 +161,7 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 }
 
 func (m *Model) findDraft(cwd string) *tab {
-	return firstMatch(m.tabs, func(t *tab) bool { return t.draftOnly() && t.cwd == cwd })
+	return firstMatch(m.tabs, func(t *tab) bool { return t.draftOnly() && t.draftProjectCwd() == cwd })
 }
 
 // Each project's unsent work stays local. Home shares the project draft's
@@ -455,18 +455,25 @@ func (m *Model) closeCard(s *daemonScope, t *tab) tea.Cmd {
 
 // target describes a session for rename, archive or deletion, open or not.
 type target struct {
-	session, file, title, logicalID, deleteAll string
-	nativeDelete, archived                     bool
-	tabID                                      int // tab targeted when delete/hide started
+	session, file, title, logicalID, deleteAll, cwd string
+	nativeDelete, archived                          bool
+	tabID                                           int // tab targeted when delete/hide started
 }
 
 func (t *tab) target() target {
 	meta := t.meta()
-	return target{nativeDelete: meta.NativeDelete, deleteAll: meta.DeleteAll, logicalID: t.logicalID, session: t.session, file: cmp.Or(meta.File, t.file), title: meta.Title}
+	return target{nativeDelete: meta.NativeDelete, deleteAll: meta.DeleteAll, logicalID: t.logicalID, session: t.session, file: cmp.Or(meta.File, t.file), title: meta.Title, cwd: cmp.Or(meta.Cwd, t.cwd)}
 }
 
 func summaryTarget(s proto.SessionSummary, session, title string) target {
-	return target{nativeDelete: s.NativeDelete, deleteAll: s.DeleteAll, logicalID: s.LogicalID, session: session, file: s.File, title: title}
+	return target{nativeDelete: s.NativeDelete, deleteAll: s.DeleteAll, logicalID: s.LogicalID, session: session, file: s.File, title: title, cwd: s.Cwd}
+}
+
+func (m *Model) worktreeKeepNote(cwd string) string {
+	if cwd == "" || m.opts.Cwd == "" || filepath.Clean(cwd) == filepath.Clean(m.opts.Cwd) {
+		return ""
+	}
+	return m.tr(" The Git worktree directory and files are kept.", " 不会删除对应 Git Worktree 及目录文件。")
 }
 
 func (m *Model) rename(tg target, name string) tea.Cmd {
@@ -518,7 +525,7 @@ func (m *Model) askArchive(tg target) tea.Cmd {
 	}
 	title := cmp.Or(tg.title, m.tr("Untitled session", "未命名会话"))
 	message := m.tr("Archive “%s” and keep its native history? Restore it under Archived in /resume.", "归档「%s」并保留原生历史？可在 /resume 的已归档中恢复。")
-	return m.confirmArchive(tg.logicalID, tg.tabID, fmt.Sprintf(message, line(title)))
+	return m.confirmArchive(tg.logicalID, tg.tabID, fmt.Sprintf(message, line(title))+m.worktreeKeepNote(tg.cwd))
 }
 
 func (m *Model) confirmArchive(id string, tabID int, message string) tea.Cmd {
@@ -542,7 +549,7 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 	if tg.logicalID != "" && tg.deleteAll != "" {
 		gen := m.generation
 		message := m.tr("Permanently delete all native histories for “%s”, including all spawned subthreads? This cannot be undone.", "永久删除「%s」的全部原生会话及派生的所有子线程？此操作不可撤销。")
-		m.confirm("", m.tr("Delete all session history", "删除全部会话历史"), fmt.Sprintf(message, line(tg.title)), func(m *Model) tea.Cmd {
+		m.confirm("", m.tr("Delete all session history", "删除全部会话历史"), fmt.Sprintf(message, line(tg.title))+m.worktreeKeepNote(tg.cwd), func(m *Model) tea.Cmd {
 			if gen != m.generation {
 				return nil
 			}
@@ -558,7 +565,7 @@ func (m *Model) askDelete(tg target) tea.Cmd {
 	}
 	title := cmp.Or(tg.title, baseName(tg.file))
 	gen := m.generation
-	m.confirm("", m.tr("Delete session", "删除会话"), fmt.Sprintf(m.tr("Permanently delete the history of \"%s\"? This cannot be undone.", "永久删除「%s」的历史记录？此操作不可撤销。"), line(title)), func(m *Model) tea.Cmd {
+	m.confirm("", m.tr("Delete session", "删除会话"), fmt.Sprintf(m.tr("Permanently delete the history of \"%s\"? This cannot be undone.", "永久删除「%s」的历史记录？此操作不可撤销。"), line(title))+m.worktreeKeepNote(tg.cwd), func(m *Model) tea.Cmd {
 		if gen != m.generation {
 			return nil
 		}

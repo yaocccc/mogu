@@ -283,14 +283,16 @@ func (m *Model) setProject(cwd string) tea.Cmd {
 func (m *Model) setDraftCwd(cwd string) tea.Cmd {
 	m.opts.Cwd = cwd
 	t := m.cur
-	if !t.draftOnly() || t.cwd == cwd {
+	if !t.draftOnly() || t.draftProjectCwd() == cwd {
 		return nil
 	}
 	t.comp = completion{}
 	// An unresolved startup directory can still be filled in. Never retarget
 	// existing input to another project, including when hidden behind Home.
 	if t.cwd == "" || (t.empty() && m.findDraft(cwd) == nil) {
+		t.projectCwd = cwd
 		t.cwd = cwd
+		t.worktree = nil
 		return nil
 	}
 	home := m.showDashboard(t)

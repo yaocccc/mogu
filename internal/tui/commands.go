@@ -38,6 +38,7 @@ func init() {
 		{"new", text{}, text{"New session (a local draft; the session file is created on first send)", "新建会话（本地草稿，首次发送时才创建会话文件）"}, func(m *Model, _ string) tea.Cmd { return m.newDraft() }},
 		{"project", text{}, text{"Choose, add or manage projects in the sidebar", "在侧栏选择、添加或管理项目"}, func(m *Model, _ string) tea.Cmd { return m.openProjectPicker() }},
 		{"resume", text{}, text{"Browse and resume past sessions", "浏览并恢复历史会话"}, func(m *Model, _ string) tea.Cmd { return m.openResume(false) }},
+		{"worktree", text{}, text{"Choose or create a Git worktree for this new session", "为当前新会话选择或新建 Git Worktree"}, func(m *Model, _ string) tea.Cmd { return m.openWorktreePicker() }},
 		{"model", text{}, text{"Open the model panel (model, thinking level, Fastmode)", "打开模型面板（模型、思考档位、Fastmode）"}, func(m *Model, _ string) tea.Cmd { return m.openFooter(m.cur) }},
 		{"name", text{"[name]", "[名称]"}, text{"Rename the current session", "重命名当前会话"}, func(m *Model, arg string) tea.Cmd {
 			if arg == "" {

@@ -337,7 +337,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 	positions := make(map[driver.NativeKey]int, len(rows))
 	for _, v := range rows {
 		m, hasMember := members[v.ID]
-		a := proto.SessionSummary{SelectedRoute: v.SelectedRoute, SelectionVersion: v.SelectionVersion, LogicalID: v.ID, ParentLogicalID: v.ParentID, Cwd: v.CWD, Name: v.Name, Modified: v.Activity}
+		a := proto.SessionSummary{SelectedRoute: v.SelectedRoute, SelectionVersion: v.SelectionVersion, LogicalID: v.ID, ParentLogicalID: v.ParentID, Cwd: v.CWD, ProjectCwd: v.Project, Name: v.Name, Modified: v.Activity}
 		a.Source, a.Availability = s.describe(m, hasMember)
 		if params.Source != "" && params.Source != a.Source {
 			continue
@@ -349,6 +349,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 			r.Sessions = append(r.Sessions, a)
 			continue
 		}
+		a.Worktree = sessionWorktree(v.CWD, v.Project, true)
 		if hasMember {
 			a.NativeID = m.Key.ID
 			// A missing file's old path could now identify another session.
@@ -549,6 +550,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	}
 	h := newHandle(s, file, row.CWD)
 	h.logicalID, h.parentID, h.source, h.availability = row.ID, row.ParentID, source, availability
+	h.project = row.Project
 	h.setSelection(row)
 	h.coldMember = m
 	h.modified = row.Activity

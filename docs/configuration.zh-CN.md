@@ -88,10 +88,11 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 - `planUsage`：布尔值，控制 daemon 级[套餐额度](#套餐额度与账号)跟踪（默认 `false`）。
 - `plugins`：最多 16 个区分大小写且不重复的 Lua 插件 ID，匹配 `[a-z][a-zA-Z0-9_-]{0,31}`（无效时拒绝启动；见 [Lua 插件](plugins.zh-CN.md)）。Telegram 通知由 `tgNotify` 插件经 `plugins/config.json` 配置（见[通知](notifications.zh-CN.md)）；`mogud.json` 不含 `notify` 键。
 - `pluginHttpProxy`：可选代理地址（`http`、`https`、`socks5` 或 `socks5h`，须带主机与端口，不支持凭据、路径或查询；无效值阻止启动）。默认不设置——插件的 `mogu.http.post` 直连并忽略环境代理变量。**设置后地址检查保证会改变：**`mogud` 只连代理（可位于回环或私网），由代理解析主机名并拨号目的地，因此 `mogud` 不再校验解析/拨号 IP 是否为公网。不变的是：URL 仍须为 `https://`，仍拒绝字面 `localhost` 或非公网 IP，仍校验目的主机 TLS 证书，主机名须为 ASCII（国际化域名写 `xn--`），超时、队列及不重试/不重定向限制照旧。仅转发隧道的代理可见主机与端口；使用本机信任 CA 解密 TLS 的代理可读取路径与正文。请只填可信代理并按需在代理侧限制目的地。仅作用于插件 HTTP（套餐额度仍直连）；修改需重启，设置期间启动会打印提示。
+- `worktreeRoot`：可选，指定通过新会话创建的 Mogu 托管 Git worktree 的根目录（默认 `<状态目录>/worktrees`，即 `~/.config/mogu/worktrees`）。须为规范绝对路径或 `~/` 开头路径（不能为 `~` 或 `/`）；修改后须重启 `mogud`。
 - `trustedDirectories`：daemon 主机上的精确规范绝对路径（不含子目录或符号链接别名），由「信任(mogu)」在成功批准后追加；复用同一路径的新会话会继承该规则。
 - `trustAll`（默认 `false`）：设为 `true` 时**自动批准所有目录、所有客户端的受支持 Codex 审批**，即使目录列表为空。两项设置覆盖命令、联网、文件修改和权限请求；目录仅筛选匹配的会话，**不限制操作影响范围**。两者均不自动回答普通提问，也不作用于 Pi。
 
-**热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories` 与 `trustAll` 在每次新 Codex 审批时重新读取（撤销不收回已提交答复或原生 Codex 授权）。其余键（`listen`、`backends`、`defaultBackend`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
+**热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories` 与 `trustAll` 在每次新 Codex 审批时重新读取（撤销不收回已提交答复或原生 Codex 授权）。其余键（`listen`、`backends`、`defaultBackend`、空闲回收参数、`pluginHttpProxy`、`worktreeRoot`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
 
 ## mogu 参数
 
@@ -213,6 +214,7 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 | `paired-devices.json` | Daemon | `0600`，≤1 MiB；设备 ID、名称、批准时间及**保密**凭据哈希（不含 PIN、校验码和明文凭据）。 |
 | `sessions/index.sqlite` | Daemon | `0600`，位于 `sessions/`（`0700`）；会话身份、元数据与操作回执，以及 `-wal`、`-shm`、`-journal` 和 `backup-v*` 文件。 |
 | `projects.json`（+ `projects.json.lock`） | Daemon | `0600`，≤4 MiB；唯一项目名与路径列表，持锁后原子替换。 |
+| `worktrees/` | Daemon | `0700`；Mogu 托管的 Git worktree 检出目录（`<repo>-<hash>/<slug>`）；不含私密凭据，停机备份状态目录时可按需排除。 |
 | `backend-tools.json` | Daemon | 按实例 ID 与后端类型保存的禁用工具列表。 |
 | `plugin-usage.json` | Daemon | 禁用的套餐额度来源及最近上报目录（不含额度值与账号信息）。 |
 | `plugins/` | Daemon | `0700`；Lua 插件源码（`<id>.lua` 或 `<id>/init.lua`，`0600`）。 |
@@ -268,7 +270,7 @@ systemctl --user status mogud.service
 3. **在独立目录恢复。** 保留原目录不动，新建私有目录（`0700`）恢复完整离线快照。若恢复升级前独立快照，复制为 `sessions/index.sqlite`（`0600`）且不要混入其他库的 `-wal`、`-shm` 或 `-journal`；勿用临时 `.backup-v*` 文件或运行中数据库的主文件单独恢复。
 4. **先只读核验。** 用匹配版本的 daemon 与对应原生历史核对会话 ID、对话正文与操作回执，无误后再开放写入。
 
-- **WAL 与 schema 10 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v9）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 10 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
+- **WAL 与 schema 11 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v10）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 11 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
 - **拒绝启动与调整后端。** 遇到损坏、无版本号、非 Mogu、未来 schema 索引，或索引缺失但残留备份、临时快照或日志时，`mogud` 会拒绝启动。切勿删库或原地降级；可用 [`tests/multi-backend/rollback.sh`](../tests/multi-backend/rollback.sh) 演练离线回退。仅需停用某后端时保留现有二进制与索引，设 `"enabled": false`、更新或省略 `defaultBackend` 并重启；仅改实例 ID 时经核验的单成员会话仍可按旧 ID 只读打开，发送前重新选路由即可。
 
 ## 升级、回退与卸载

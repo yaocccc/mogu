@@ -9,7 +9,7 @@ import { call, connection } from '@/stores/connection'
 
 import { dash } from '@/stores/dashboard'
 import { bindingKey } from '@/stores/routes'
-import { activeTab, isDraft, newDraft, onHome, sessions, setDraft } from '@/stores/sessions'
+import { activeTab, draftProjectCwd, isDraft, newDraft, onHome, sessions, setDraft } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
 import { browsing, pinned, workspace } from '@/stores/workspace'
 import { attachmentsOf } from '../composer/state'
@@ -71,7 +71,7 @@ async function activate(action: DisplayAction, event: MouseEvent) {
   const project = workspace.project
   const url = connection.url
   const logical = tab?.logicalId
-  const draft = home ? sessions.tabs.find(t => isDraft(t) && !t.creationId && t.cwd === cwd) : tab
+  const draft = home ? sessions.tabs.find(t => isDraft(t) && !t.creationId && draftProjectCwd(t) === cwd) : tab
   // Keep the draft untouched while the action runs. A reply cannot insert
   // into a different host or replace typing, even after the text was erased.
   let edited = !!draft?.draft || !!attachmentsOf(draft?.id).length

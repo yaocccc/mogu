@@ -13,10 +13,10 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestIndexFormatV10(t *testing.T) {
+func TestIndexFormatV11(t *testing.T) {
 	// DDL in creation order, joined by newlines, before format injection.
 	sum := sha256.Sum256([]byte(strings.Join(testFormat.schema(), "\n")))
-	require.That(t, schemaVersion == 10 && base64.StdEncoding.EncodeToString(sum[:]) == "psT7MN/2jU+t+qBEpjQ6z9xjtiTc+7M7UwMFxrDTMsA=", "v10 DDL changed")
+	require.That(t, schemaVersion == 11 && base64.StdEncoding.EncodeToString(sum[:]) == "BGWSCYZ5Hk6MOgE7wnkU0wmx5Gy323uFDBCEFfawka0=", "v11 DDL changed")
 	ctx := t.Context()
 	state := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, state)

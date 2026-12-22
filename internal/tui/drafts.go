@@ -2,6 +2,7 @@ package tui
 
 import (
 	"cmp"
+	"path/filepath"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -60,8 +61,9 @@ func (m *Model) shownSettings(t *tab) (view.ModelInfo, string) {
 	return t.meta().Model, t.meta().Thinking
 }
 
-// create turns a draft into a session on its first send: session.new (with
-// staged settings), then subscribe and submit in that order (see created).
+// create turns a draft into a session on its first send. If the draft targets
+// a new worktree, Phase 1 creates it first via fs.gitWorktreeAdd, then Phase 2
+// runs session.new -> subscribe -> submit.
 func (m *Model) create(t *tab, draft string) tea.Cmd {
 	// Retry starts a new attempt; the previous receipt no longer applies.
 	t.pendingCreation = nil
@@ -72,9 +74,29 @@ func (m *Model) create(t *tab, draft string) tea.Cmd {
 		t.order = m.newOrder()
 	}
 	t.creating, t.explicit = true, true
+	if wt := t.worktree; wt != nil && wt.mode == "create" {
+		t.creatingWorktree = true
+		projectCwd := cmp.Or(t.draftProjectCwd(), m.opts.Cwd)
+		return m.call(request{
+			method: proto.MethodFSGitWorktreeAdd,
+			tab:    t.id,
+			cwd:    projectCwd,
+			draft:  draft,
+			action: actCreate,
+		}, proto.FSGitWorktreeAddParams{Cwd: projectCwd, Branch: wt.branch, Base: wt.base})
+	}
+	return m.createSession(t, draft)
+}
+
+func (m *Model) createSession(t *tab, draft string) tea.Cmd {
 	r, level := m.selectedRoute(t)
 	t.creationID, t.creationState = operationID(), "" // a previous receipt says nothing about this ID
-	return m.call(request{method: proto.MethodSessionNew, tab: t.id, op: t.creationID, model: r.RouteID, cwd: t.cwd, draft: draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, Thinking: level, RouteID: r.RouteID, CreationID: t.creationID})
+	params := proto.SessionNewParams{Cwd: t.cwd, Thinking: level, RouteID: r.RouteID, CreationID: t.creationID}
+	// A session in a worktree stays listed under its project.
+	if proj := t.draftProjectCwd(); proj != "" && filepath.Clean(proj) != filepath.Clean(t.cwd) {
+		params.Project = proj
+	}
+	return m.call(request{method: proto.MethodSessionNew, tab: t.id, op: t.creationID, model: r.RouteID, cwd: t.cwd, draft: draft, action: actCreate}, params)
 }
 
 // created binds the new handle and sends the waiting prompt.
@@ -87,6 +109,7 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 		return m.stopSession(info.Session, false)
 	}
 	t.session, t.logicalID, t.creationID, t.creationState, t.draftThinking = info.Session, info.LogicalID, "", "", ""
+	t.worktree, t.projectCwd, t.creatingWorktree = nil, "", false
 	m.saveTab(t, info.Modified)
 	t.draftRoute = ""
 	t.cwd = cmp.Or(info.Cwd, t.cwd)

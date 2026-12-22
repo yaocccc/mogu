@@ -92,8 +92,8 @@ For send eligibility across executing/queued/unsettled states, async actor epoch
 
 Native backends own conversation transcripts; `mogud` never writes transcript bodies into its own database or splices histories together.
 
-- `sessions/index.sqlite` (schema v10, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences.
-- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v9) are backed up atomically before rebuilding a clean empty v10 index from native history.
+- `sessions/index.sqlite` (schema v11, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences.
+- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v10) are backed up atomically before rebuilding a clean empty v11 index from native history.
 
 ### Delivery ledger and crash recovery
 

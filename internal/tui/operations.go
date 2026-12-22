@@ -653,7 +653,7 @@ func (m *Model) detachInput(t *tab) {
 			m.holdOperation(t, id)
 		}
 	}
-	t.sending, t.creating, t.sendingOp, t.echo = false, false, "", nil
+	t.sending, t.creating, t.creatingWorktree, t.sendingOp, t.echo = false, false, false, "", nil
 }
 
 func (m *Model) recoverInput(t *tab, id string) tea.Cmd {

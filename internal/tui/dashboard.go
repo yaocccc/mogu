@@ -508,14 +508,15 @@ func (m *Model) dashboardWidgetName(id string) string {
 }
 
 func (m *Model) projectTitle(t *tab) string {
-	if i := m.projectIndex(); i >= 0 && m.projects[i].Cwd == t.cwd && m.projects[i].Name != "" {
+	cwd := t.draftProjectCwd()
+	if i := m.projectIndex(); i >= 0 && m.projects[i].Cwd == cwd && m.projects[i].Name != "" {
 		return line(m.projects[i].Name)
 	}
-	if i := workspaceProject(m.projects, t.cwd); i >= 0 && m.projects[i].Name != "" {
+	if i := workspaceProject(m.projects, cwd); i >= 0 && m.projects[i].Name != "" {
 		return line(m.projects[i].Name)
 	}
-	if t.cwd != "" {
-		return line(baseName(t.cwd))
+	if cwd != "" {
+		return line(baseName(cwd))
 	}
 	return m.tr("New session", "新会话")
 }

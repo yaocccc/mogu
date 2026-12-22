@@ -171,6 +171,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend,
 		HandoffBytes: budget, NoPlanUsage: *noUsage,
 		Plugins: conf.Plugins, PluginHTTPProxy: conf.PluginHTTPProxy,
+		WorktreeRoot: conf.WorktreeRoot,
 	})
 	if err != nil {
 		return err

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
@@ -28,9 +29,11 @@ type SessionRow struct {
 }
 
 type SidebarHistoryMeta struct {
-	Depth  int
-	Age    string
-	Status string // Working titles sweep with Frame; input shows a question mark.
+	Depth      int
+	Age        string
+	Status     string // Working titles sweep with Frame; input shows a question mark.
+	Tag        string // Compact Git worktree label when different from main project cwd.
+	TagRemoved bool
 }
 
 // HistoryPreview is the collapsed Recents window supplied by the controller.
@@ -387,8 +390,27 @@ func (v *sidebarView) history() {
 		} else {
 			age = ""
 		}
+		var tag string
+		if meta.Tag != "" {
+			rightPad := Variant(age == "", ActiveSessionRightPadding, 0)
+			if maxTag := min(12, room-10-rightPad); maxTag >= 4 {
+				tagText := "[" + Truncate(oneLine(meta.Tag), maxTag-2, "…") + "]"
+				room -= ansi.StringWidth(tagText) + 1 + rightPad
+				color := Variant(meta.TagRemoved, v.theme.Dim, v.theme.Muted)
+				if meta.TagRemoved {
+					tag = lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Strikethrough(true).Render(tagText)
+				} else {
+					tag = paint(tagText, color)
+				}
+			}
+		}
 		line := v.colors.historyRow(v.ctx.History[i], room, meta.Depth, meta.Status, v.ctx.Frame)
-		if age != "" {
+		if tag != "" {
+			line += strings.Repeat(" ", max(1, room+1-ansi.StringWidth(line))) + tag
+			if age != "" {
+				line += " " + paint(age, v.theme.Dim)
+			}
+		} else if age != "" {
 			line += strings.Repeat(" ", max(1, room+1-ansi.StringWidth(line))) + paint(age, v.theme.Dim)
 		}
 

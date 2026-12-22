@@ -86,8 +86,25 @@ func (m *Model) headerGit(t *tab) *view.GitStatus {
 func (m *Model) branchLabel(t *tab, budget int) string {
 	const prefix = " "
 	room := budget - ansi.StringWidth(prefix)
+	if room < 1 {
+		return ""
+	}
+	if t != nil && t.draftOnly() && t.worktree != nil {
+		wt := t.worktree
+		var text string
+		if wt.mode == "create" {
+			text = "+" + cmp.Or(wt.branch, m.tr("worktree", "worktree"))
+		} else {
+			text = cmp.Or(wt.branch, baseName(wt.path))
+		}
+		name := render.Truncate(line(text), min(24, room), "…")
+		if name == "" {
+			return ""
+		}
+		return paint(prefix+name, m.opts.Theme.Accent)
+	}
 	g := m.headerGit(t)
-	if g == nil || room < 1 {
+	if g == nil {
 		return ""
 	}
 	name := render.Truncate(line(g.Branch), min(24, room), "…")
