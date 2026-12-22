@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
@@ -106,13 +107,49 @@ func markdown(source string, width int, theme config.Theme, preserveLines bool) 
 	return r.render(source)
 }
 
+type markdownPoolKey struct {
+	width         int
+	theme         config.Theme
+	preserveLines bool
+}
+
+var (
+	markdownPoolMu sync.Mutex
+	markdownPools  = make(map[markdownPoolKey]*sync.Pool)
+)
+
+func markdownPoolFor(key markdownPoolKey) *sync.Pool {
+	markdownPoolMu.Lock()
+	p := markdownPools[key]
+	if p == nil {
+		if len(markdownPools) >= 64 {
+			clear(markdownPools)
+		}
+		k := key
+		p = &sync.Pool{New: func() any {
+			return newMarkdownRenderer(k.width, k.theme, k.preserveLines)
+		}}
+		markdownPools[key] = p
+	}
+	markdownPoolMu.Unlock()
+	return p
+}
+
 func (r *markdownRenderer) render(input string) markdownBody {
 	input = strings.Map(sourceRune, stripCommands(input))
 	if strings.TrimSpace(input) == "" {
 		return markdownBody{}
 	}
+	var pool *sync.Pool
 	if r.term == nil {
-		r.term = newMarkdownRenderer(r.width, r.theme, r.preserveLines)
+		pool = markdownPoolFor(markdownPoolKey{r.width, r.theme, r.preserveLines})
+		r.term = pool.Get().(goldmark.Markdown)
+		defer func() {
+			if r.term != nil {
+				pool.Put(r.term)
+				r.term = nil
+			}
+		}()
 	}
 	source := []byte(guardEntities(input))
 	doc := r.term.Parser().Parse(text.NewReader(source))

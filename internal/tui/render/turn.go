@@ -96,9 +96,10 @@ func (b *turnBlock) measure(compact bool, inner, cell int, theme config.Theme) {
 		b.cells = make([]int, len(b.rows))
 	}
 	for i, row := range b.rows {
-		b.spans[i] = contentSpan(row, 0)
+		sw, cells := measureRow(row)
+		b.spans[i] = ContentSpan{End: sw, Content: true}
 		if compact {
-			b.cells[i] = ansi.StringWidth(row)
+			b.cells[i] = cells
 		}
 	}
 }
