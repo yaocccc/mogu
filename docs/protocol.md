@@ -176,7 +176,9 @@ Protocol support does not verify login, model availability or permission to perf
 
 Use `models.preview` or `session.models` to get `routes`. Treat `routeId` as opaque. For a new draft without a user selection, `models.preview` may suggest a `defaultRoute` from `defaultBackend` (first enabled instance if unset). If that route is unavailable, the hint is omitted.
 
-To create the session, send `session.new {creationId,cwd,routeId,thinking?}`. If the outcome is unclear, query `operations.get {operationId: creationId}`. **Do not create again with a new ID.**
+To create the session, send `session.new {creationId,cwd,routeId,thinking?,projectCwd?}`. If the outcome is unclear, query `operations.get {operationId: creationId}`. **Do not create again with a new ID.**
+
+For a linked [Git worktree](#git-worktrees), pass the selected project's absolute checkout root as `projectCwd` and the other checkout's canonical path from `worktrees.list` as `cwd`. Omit `projectCwd` for ordinary sessions. It is part of the creation fingerprint. The daemon checks the original receipt first. Before starting a new writer it verifies that `cwd` is still a distinct checkout registered to that project; a mismatch returns `bad_request` without creating a session. This check does not lock out concurrent filesystem or Git changes.
 
 - Keep the selection [in the tab](#handoff-disclosure). For shared selection, `session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` changes only the **next** selection. Session metadata distinguishes its version from the active route. On `unavailable/selection_conflict`, refresh the selection and keep the draft. Do not reroute.
 - When checking a selected instance, `unavailable/model_catalog_timeout` and `unavailable/model_catalog_unavailable` mean the model directory could not be verified. Unlike `route_unavailable`, these are not evidence that the model disappeared. No fallback or automatic resend is performed.

@@ -16,11 +16,12 @@ import (
 )
 
 const maxProjectWorktrees = 1 + 256 // project plus SessionsListParams.AdditionalCwds
+const worktreeReadTimeout = 5 * time.Second
 
 // Keep both filesystem checks and Git off the request reader. An admitted
 // checkout belongs to the daemon: losing the connection must not abort it.
 func (s *Server) requestWorktrees(p *peer, f proto.Frame) {
-	slots, parent, timeout := s.treeReads, p.ctx, 5*time.Second
+	slots, parent, timeout := s.treeReads, p.ctx, worktreeReadTimeout
 	if f.Method == proto.MethodWorktreesCreate {
 		slots, parent, timeout = s.treeWrite, s.ctx, 60*time.Second
 	}
@@ -114,6 +115,40 @@ func checkoutCommonDir(ctx context.Context, root string) (string, error) {
 	return strings.TrimSuffix(dir, "\n"), nil
 }
 
+// A copied .git file can name another checkout in the same repository.
+// Ask Git for the per-worktree backlink rather than guessing an admin path
+// from the checkout name. One admin directory can point back to only one root.
+func checkoutBacklink(ctx context.Context, root, common, main string) (bool, error) {
+	if filepath.Join(root, ".git") == common {
+		return root == main, nil
+	}
+	out, err := worktreeGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-path", "gitdir")
+	if err != nil {
+		return false, problem(proto.CodeBackend, "cannot inspect worktree identity")
+	}
+	path := strings.TrimSuffix(out, "\n")
+	if !filepath.IsAbs(path) {
+		return false, problem(proto.CodeBackend, "invalid worktree identity")
+	}
+	admin := filepath.Dir(path)
+	if admin == common || root == main {
+		return admin == common && root == main, nil
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 64<<10 {
+		return false, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false, nil
+	}
+	marker := strings.TrimSuffix(string(data), "\n")
+	if !filepath.IsAbs(marker) { // Git also supports relative worktree links.
+		marker = filepath.Join(admin, marker)
+	}
+	return marker == filepath.Join(root, ".git"), nil
+}
+
 func inspectWorktrees(ctx context.Context, cwd string) (worktreeProject, error) {
 	p := worktreeProject{WorktreesListResult: proto.WorktreesListResult{Worktrees: []proto.Worktree{}}}
 	if !filepath.IsAbs(cwd) {
@@ -139,24 +174,63 @@ func inspectWorktrees(ctx context.Context, cwd string) (worktreeProject, error) 
 		return p, problem(proto.CodeBackend, "cannot list Git worktrees")
 	}
 	p, err = parseWorktrees(root, data)
-	if err != nil || len(p.Worktrees) < 2 {
+	if err != nil || len(p.Worktrees) == 0 {
 		return p, err
 	}
 	// Probe only after enforcing the candidate limit. Even a locked entry
 	// can now point at an unrelated checkout. Keep registered intact so its
 	// path remains reserved even when it is no longer a project member.
-	members := p.Worktrees[:1]
-	for _, w := range p.Worktrees[1:] {
-		dir, err := checkoutCommonDir(ctx, w.Cwd)
+	members := p.Worktrees[:0]
+	for _, w := range p.Worktrees {
+		if w.Cwd != root {
+			dir, err := checkoutCommonDir(ctx, w.Cwd)
+			if err != nil {
+				return p, err
+			}
+			if dir != common {
+				continue
+			}
+		}
+		// Git lists the main worktree first, before our picker reorders it.
+		ok, err := checkoutBacklink(ctx, w.Cwd, common, p.registered[0])
 		if err != nil {
 			return p, err
 		}
-		if dir == common {
+		if ok {
 			members = append(members, w)
+		} else if w.Cwd == root {
+			p.Worktrees, p.DefaultDir = members, ""
+			return p, nil
 		}
 	}
 	p.Worktrees = members
 	return p, nil
+}
+
+// A worktrees.list reply is not a lease. Check the canonical selection again
+// before admitting a new writer, using the same read budget as the picker.
+func (s *Server) checkSessionWorktree(ctx context.Context, project, cwd string) error {
+	if !filepath.IsAbs(cwd) {
+		return problem(proto.CodeBadRequest, "explicit absolute worktree directory required")
+	}
+	select {
+	case s.treeReads <- struct{}{}:
+		defer func() { <-s.treeReads }()
+	default:
+		return problem(proto.CodeBusy, "worktree operation busy")
+	}
+	ctx, cancel := context.WithTimeout(ctx, worktreeReadTimeout)
+	defer cancel()
+	p, err := inspectWorktrees(ctx, project)
+	if err != nil {
+		return err
+	}
+	for i, w := range p.Worktrees {
+		if i != 0 && w.Cwd == cwd {
+			return nil
+		}
+	}
+	return problem(proto.CodeBadRequest, "expected a distinct registered project worktree")
 }
 
 func worktreeHash(s string) bool {
@@ -191,11 +265,16 @@ func parseWorktrees(root, data string) (worktreeProject, error) {
 			return p, problem(proto.CodeBackend, "invalid Git worktree record")
 		}
 		real, err := filepath.EvalSymlinks(w.Cwd)
-		p.registered = append(p.registered, cmp.Or(real, w.Cwd))
+		// Resolve aliases on caller input, not on registrations. A locked
+		// path replaced by a symlink must not relabel the real checkout.
+		p.registered = append(p.registered, w.Cwd)
+		if err == nil && real != w.Cwd {
+			p.registered = append(p.registered, real)
+			continue
+		}
 		if skip || err != nil || !checkoutMarker(real) {
 			continue
 		}
-		w.Cwd = real
 		if real == root {
 			project = w
 		} else {

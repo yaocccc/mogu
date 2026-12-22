@@ -825,6 +825,7 @@ export interface SessionNewParams {
   creationId: string
   routeId: string
   cwd: string
+  projectCwd?: string
   thinking?: string
 }
 

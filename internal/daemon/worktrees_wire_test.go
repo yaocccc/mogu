@@ -27,6 +27,12 @@ func TestWorktreesListWire(t *testing.T) {
 
 func worktreeFixture(t *testing.T) (*wire, string) {
 	t.Helper()
+	repo := worktreeRepo(t)
+	return setup(t, 0).connect(t), repo
+}
+
+func worktreeRepo(t *testing.T) string {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -36,7 +42,7 @@ func worktreeFixture(t *testing.T) (*wire, string) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "file"), []byte("first"), 0o600))
 	gitRun(t, repo, "add", "file")
 	gitRun(t, repo, "commit", "-qm", "first")
-	return setup(t, 0).connect(t), repo
+	return repo
 }
 
 func TestWorktreesSelectionWire(t *testing.T) {
@@ -90,6 +96,33 @@ func TestWorktreesReusedRegistrationWire(t *testing.T) {
 	}
 	require.NoError(t, os.Rename(stale, stale+"-independent"))
 	a.fails(proto.CodeConflict, proto.MethodWorktreesCreate, proto.WorktreeCreateParams{Cwd: linked, Name: "never", Path: stale})
+}
+
+func TestWorktreesLockedAliasWire(t *testing.T) {
+	a, repo := worktreeFixture(t)
+	root := filepath.Dir(repo)
+	stale, linked := filepath.Join(root, "stale"), filepath.Join(root, "linked")
+	gitRun(t, repo, "worktree", "add", "-q", "-b", "topic", stale)
+	gitRun(t, repo, "worktree", "lock", stale)
+	require.NoError(t, os.Rename(stale, stale+"-moved"))
+	require.NoError(t, os.Symlink(repo, stale))
+	list := func(cwd string) []proto.Worktree {
+		return callResult[proto.WorktreesListResult](a, proto.MethodWorktreesList, proto.WorktreesListParams{Cwd: cwd}).Worktrees
+	}
+	main := proto.Worktree{Cwd: repo, Branch: "main", Head: gitRun(t, repo, "rev-parse", "HEAD")}
+	got := list(repo)
+	require.Thatf(t, len(got) == 1 && got[0] == main, "stale alias replaced main: %+v", got)
+
+	gitRun(t, repo, "worktree", "add", "-q", "-b", "other", linked)
+	require.NoError(t, os.Remove(stale))
+	require.NoError(t, os.Symlink(linked, stale))
+	other := proto.Worktree{Cwd: linked, Branch: "other", Head: main.Head}
+	for _, cwd := range []string{repo, linked, stale} {
+		got := list(cwd)
+		require.Thatf(t, len(got) == 2 && slices.Contains(got, main) && slices.Contains(got, other), "stale alias via %s: %+v", cwd, got)
+	}
+	require.NoError(t, os.Remove(stale))
+	a.fails(proto.CodeConflict, proto.MethodWorktreesCreate, proto.WorktreeCreateParams{Cwd: repo, Name: "never", Path: stale})
 }
 
 func TestWorktreesCreateWire(t *testing.T) {

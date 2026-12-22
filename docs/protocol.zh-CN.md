@@ -176,7 +176,9 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 从 `models.preview` 或 `session.models` 读取 `routes`。把 `routeId` 当作不透明标识。新草稿未选模型时，`models.preview` 可通过 `defaultRoute` 提示默认路由。它来自 `defaultBackend`（未配置时取首个启用实例），对应路由不可用时省略。
 
-用 `session.new {creationId,cwd,routeId,thinking?}` 创建会话。结果不明时，查询 `operations.get {operationId: creationId}`。**不要换 ID 重建。**
+用 `session.new {creationId,cwd,routeId,thinking?,projectCwd?}` 创建会话。结果不明时，查询 `operations.get {operationId: creationId}`。**不要换 ID 重建。**
+
+使用关联的 [Git 工作树](#git-工作树)时，`projectCwd` 传所选项目工作树根目录的绝对路径，`cwd` 传 `worktrees.list` 返回的另一棵工作树的规范路径。普通会话省略 `projectCwd`。该字段参与创建请求指纹。daemon 先查原创建回执；启动新写者前，核实 `cwd` 仍是该项目登记的另一棵工作树。不匹配时返回 `bad_request`，不创建会话。此检查不会锁定外部 Git 或文件系统操作。
 
 - [在标签内选路由](#交接摘要)。使用共享选择时，`session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` 只改**下一轮**的选择。会话元数据分别记录选择版本和实际活动路由。遇到 `unavailable/selection_conflict`，保留草稿并刷新选择，不自动改投。
 - 校验已选实例时，`unavailable/model_catalog_timeout` 和 `unavailable/model_catalog_unavailable` 表示未能核实模型目录，与 `route_unavailable` 不同，不能据此认定模型已下架。不会改投其他路由或自动重发。

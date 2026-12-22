@@ -931,7 +931,8 @@ type FSFilesResult struct {
 type SessionNewParams struct {
 	CreationID string `json:"creationId"`
 	RouteID    string `json:"routeId"`
-	Cwd        string `json:"cwd"` // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
+	Cwd        string `json:"cwd"`                  // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
+	ProjectCwd string `json:"projectCwd,omitempty"` // require cwd to be a linked checkout of this project
 	Thinking   string `json:"thinking,omitempty"`
 }
 
