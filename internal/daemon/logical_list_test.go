@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -183,4 +184,107 @@ func TestIndexedSessionList(t *testing.T) {
 	require.That(t, d.reads == 0, d.reads)
 	legacy := list(proto.SessionsListParams{})
 	require.That(t, d.reads == 1 && len(legacy.Sessions) == 23 && legacy.Total == 23, legacy, d.reads)
+}
+
+func BenchmarkIndexedSessionListLarge(b *testing.B) {
+	const n = 5000
+	idx, err := catalog.Open("", backend.IndexFormat())
+	require.NoError(b, err)
+	d := new(benchTitleReader)
+	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
+	require.NoError(b, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{ctx: ctx, cancel: cancel, index: idx, backends: reg, scanner: catalog.NewScanner(reg, idx, nil)}
+	s.startIndexedTitles()
+	b.Cleanup(func() {
+		cancel()
+		s.wg.Wait()
+		idx.Close()
+	})
+	base := time.Now().Add(time.Hour).UnixMilli()
+	for i := range n {
+		key := driver.NativeKey{Kind: "fake", Namespace: "test", ID: fmt.Sprintf("item-%05d", i)}
+		_, _, err := idx.Observe(ctx, "main", driver.Metadata{Key: key, CWD: "/project"})
+		require.NoError(b, err)
+		at := base + int64(i)
+		_, err = idx.NoteActivity(ctx, key, at)
+		require.NoError(b, err)
+		msg := "ordinary prompt " + key.ID
+		if i == 0 {
+			msg = "needle prompt"
+		}
+		req := driver.TitleRequest{Key: key, CWD: "/project", Modified: at}
+		d.cache.Put(req, at, 0, driver.Title{FirstMessage: msg})
+	}
+	b.Run("search-5000-query", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			r, err := s.logicalList(ctx, proto.SessionsListParams{Query: "NEEDLE", Limit: 10})
+			require.Thatf(b, err == nil && r.Total == 1 && len(r.Sessions) == 1 && r.Sessions[0].NativeID == "item-00000", "err=%v r=%+v", err, r)
+		}
+	})
+	b.Run("search-5000-source", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			r, err := s.logicalList(ctx, proto.SessionsListParams{Source: "main", Limit: 20})
+			require.Thatf(b, err == nil && r.Total == n && len(r.Sessions) == 20 && r.Next != "", "err=%v total=%d len=%d", err, r.Total, len(r.Sessions))
+		}
+	})
+}
+
+func TestSearchListPageOneAtomicUnderConcurrentWrites(t *testing.T) {
+	ctx := t.Context()
+	idx, err := catalog.Open("", backend.IndexFormat())
+	require.NoError(t, err)
+	d := new(benchTitleReader)
+	reg, err := driver.NewRegistry(driver.Instance{ID: "main", Kind: "fake", Driver: d, Health: driver.Ready})
+	require.NoError(t, err)
+	sctx, cancel := context.WithCancel(ctx)
+	s := &Server{ctx: sctx, cancel: cancel, index: idx, backends: reg, scanner: catalog.NewScanner(reg, idx, nil)}
+	s.startIndexedTitles()
+	t.Cleanup(func() {
+		cancel()
+		s.wg.Wait()
+		idx.Close()
+	})
+	const n = 2500
+	base := time.Now().Add(time.Hour).UnixMilli()
+	var hotKey driver.NativeKey
+	for i := range n {
+		key := driver.NativeKey{Kind: "fake", Namespace: "test", ID: fmt.Sprintf("item-%04d", i)}
+		_, _, err := idx.Observe(ctx, "main", driver.Metadata{Key: key, CWD: "/project"})
+		require.NoError(t, err)
+		at := base + int64(i)
+		_, err = idx.NoteActivity(ctx, key, at)
+		require.NoError(t, err)
+		msg := "ordinary prompt " + key.ID
+		if i == 0 {
+			msg = "needle prompt"
+		}
+		d.cache.Put(driver.TitleRequest{Key: key, CWD: "/project", Modified: at}, at, 0, driver.Title{FirstMessage: msg})
+		hotKey = key
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for tick := int64(1); ; tick++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, _ = idx.NoteActivity(ctx, hotKey, base+n+tick)
+		}
+	}()
+	defer func() {
+		close(stop)
+		wg.Wait()
+	}()
+	for range 30 {
+		r, err := s.logicalList(ctx, proto.SessionsListParams{Query: "needle", Limit: 10})
+		require.NoError(t, err)
+		require.That(t, r.Total == 1 && len(r.Sessions) == 1 && r.Sessions[0].NativeID == "item-0000", r)
+	}
 }

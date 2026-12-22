@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 var ErrListChanged = errors.New("logical list changed")
@@ -170,4 +172,79 @@ func (s *Store) PageMembers(ctx context.Context, page []Logical) (map[string]Mem
 		out[id] = m
 	}
 	return out, rows.Err()
+}
+
+// FilteredRow pairs a logical session with its optional current native member
+// read from the same SQLite snapshot.
+type FilteredRow struct {
+	Logical   Logical
+	Member    Member
+	HasMember bool
+}
+
+const filteredSelect = `SELECT logical_sessions.logical_id,CASE logical_sessions.raw_cwd WHEN char(0) THEN '' ELSE logical_sessions.raw_cwd END,logical_sessions.cwd,logical_sessions.project_cwd,logical_sessions.name,coalesce(logical_sessions.parent_logical_id,''),logical_sessions.selected_route,logical_sessions.selected_thinking,logical_sessions.selection_version,logical_sessions.hidden,logical_sessions.created,logical_sessions.activity,ns.native_key IS NOT NULL,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),coalesce(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+
+// WalkFiltered streams all logical sessions matching f together with their
+// current native member in one read-only SQLite snapshot, avoiding repeated
+// OFFSET scans and mid-search generation drift.
+func (s *Store) WalkFiltered(ctx context.Context, f ListFilter, batchSize int, fn func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error) (int64, error) {
+	if batchSize <= 0 {
+		batchSize = 1000
+	}
+	conn, err := s.rd.Conn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var generation int64
+	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&generation); err != nil {
+		return 0, err
+	}
+	where, args := f.where()
+	rows, err := tx.QueryContext(ctx, filteredSelect+where+` ORDER BY logical_sessions.activity DESC, logical_sessions.logical_id`, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	aliases := func(k driver.NativeKey) ([]string, error) {
+		return collect(ctx, tx, nil, scalar[string], `SELECT instance FROM member_instances WHERE native_key=? ORDER BY instance`, keyID(k))
+	}
+	batch := make([]FilteredRow, 0, batchSize)
+	var cur FilteredRow
+	dest := []any{
+		&cur.Logical.ID, &cur.Logical.RawCWD, &cur.Logical.CWD, &cur.Logical.ProjectCWD,
+		&cur.Logical.Name, &cur.Logical.ParentID, &cur.Logical.SelectedRoute, &cur.Logical.Thinking,
+		&cur.Logical.SelectionVersion, &cur.Logical.Hidden, &cur.Logical.Created, &cur.Logical.Activity,
+		&cur.HasMember, &cur.Member.Instance, &cur.Member.Key.Kind, &cur.Member.Key.Namespace,
+		&cur.Member.Key.ID, &cur.Member.Key.Discriminator, &cur.Member.Availability,
+	}
+	for rows.Next() {
+		if err = rows.Scan(dest...); err != nil {
+			return 0, err
+		}
+		batch = append(batch, cur)
+		if len(batch) == batchSize {
+			if err = fn(batch, aliases); err != nil {
+				return 0, err
+			}
+			batch = batch[:0]
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return 0, err
+	}
+	if len(batch) > 0 {
+		if err = fn(batch, aliases); err != nil {
+			return 0, err
+		}
+	}
+	if err = rows.Close(); err != nil {
+		return 0, err
+	}
+	return generation, tx.Commit()
 }

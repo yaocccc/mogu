@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
@@ -245,7 +246,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 		rows, err = s.index.ListByIDs(ctx, v.LogicalIDs)
 		if err == nil {
 			r.Total = len(rows)
-			err = s.listSummaries(ctx, rows, v, &r, nil)
+			err = s.listSummaries(ctx, rows, v, &r)
 		}
 	case v.Query != "" || v.Source != "":
 		err = s.searchList(ctx, v, filter, &r)
@@ -258,7 +259,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 		page, err = s.index.ListFilteredPage(ctx, filter, limit(v.Limit, size), v.Cursor)
 		if err == nil {
 			r.Next, r.Total = page.Next, page.Total
-			err = s.listSummaries(ctx, page.Rows, v, &r, nil)
+			err = s.listSummaries(ctx, page.Rows, v, &r)
 		}
 	}
 	if errors.Is(err, catalog.ErrListChanged) {
@@ -270,15 +271,11 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 	return r, err
 }
 
-type searchBatch struct {
-	// Window bounds relative to the start of this batch of matches.
-	start, end int
-	members    map[string]catalog.Member
-}
-
-// Search batches catalog reads but retains only the requested window. Even
-// without a list_clock change, a new display title can alter the set of
-// matches, so authenticate the ordered matching IDs in the continuation.
+// Search streams the catalog in one read-only SQLite snapshot so page one
+// never fails with list_changed under concurrent writes, while retaining only
+// the requested window. Even without a list_clock change, a new display title
+// can alter the set of matches, so authenticate the ordered matching IDs in
+// the continuation.
 func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, filter catalog.ListFilter, r *proto.SessionsListResult) error {
 	w, err := catalog.ParseListWindow(limit(v.Limit, 20), v.Cursor)
 	if err != nil {
@@ -286,38 +283,166 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 	}
 	r.Sessions = make([]proto.SessionSummary, 0, w.Limit)
 	matches := sha256.New()
-	cursor := ""
-	for {
-		page, err := s.index.ListFilteredPage(ctx, filter, 1000, cursor)
-		if err != nil {
-			return err
+	var qbuf [128]byte
+	var batch []proto.SessionSummary
+	var batchMembers []catalog.Member
+	var batchHasMember []bool
+	var titleReqs map[string][]driver.TitleRequest
+	var titleIdxs map[string][]int
+
+	overlayAndTitles := func(rows []proto.SessionSummary, members []catalog.Member, hasMember []bool) {
+		s.mu.Lock()
+		if len(s.byLogical) > 0 || len(s.files) > 0 {
+			for idx := range rows {
+				a := &rows[idx]
+				h := s.byLogical[a.LogicalID]
+				if h == nil && len(s.files) > 0 && hasMember[idx] && members[idx].Availability != "missing" {
+					if a.File == "" {
+						a.File = s.primaryFilePath(members[idx])
+					}
+					if a.File != "" {
+						h = s.files[a.File]
+					}
+				}
+				if h != nil {
+					l := h.listed
+					if l.Source == "" && hasMember[idx] && members[idx].Availability != "missing" && a.File == "" {
+						a.File = s.primaryFilePath(members[idx])
+					}
+					single := hasMember[idx] && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
+					if single && running(l.Phase) {
+						a.Session, a.Status = l.Session, l.Status
+					}
+					if single && a.Name == "" {
+						a.Name = l.Name
+						if a.Name == "" && l.Title != "New session" {
+							a.FirstMessage = l.Title
+						}
+					}
+				}
+			}
 		}
-		start := w.Offset - r.Total
-		search := searchBatch{start: start, end: start + w.Limit}
-		var batch proto.SessionsListResult
-		if err := s.listSummaries(ctx, page.Rows, v, &batch, &search); err != nil {
-			return err
+		s.mu.Unlock()
+		for id := range titleReqs {
+			titleReqs[id] = titleReqs[id][:0]
+			titleIdxs[id] = titleIdxs[id][:0]
 		}
-		r.TitlesPending = r.TitlesPending || batch.TitlesPending
-		for _, row := range batch.Sessions {
-			if !matchesSummary(row, v.Query) {
+		for idx := range rows {
+			a := &rows[idx]
+			if hasMember[idx] && members[idx].Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
+				if titleReqs == nil {
+					titleReqs = make(map[string][]driver.TitleRequest, 2)
+					titleIdxs = make(map[string][]int, 2)
+				}
+				titleReqs[a.Source] = append(titleReqs[a.Source], driver.TitleRequest{Key: members[idx].Key, CWD: a.Cwd, Modified: a.Modified})
+				titleIdxs[a.Source] = append(titleIdxs[a.Source], idx)
+			}
+		}
+		for id, reqs := range titleReqs {
+			if len(reqs) == 0 {
 				continue
 			}
-			fmt.Fprintf(matches, "%q", row.LogicalID)
+			idxs := titleIdxs[id]
+			if s.fillIndexedTitles(id, reqs, v.Query != "", func(i int, t driver.Title) {
+				row := &rows[idxs[i]]
+				row.Name, row.FirstMessage = t.Name, t.FirstMessage
+			}) {
+				r.TitlesPending = true
+			}
+		}
+	}
+
+	populateWindowFields := func(a *proto.SessionSummary, hidden bool, m catalog.Member, hasMember bool) {
+		if hasMember {
+			if m.Availability != "missing" && a.File == "" {
+				a.File = s.primaryFilePath(m)
+			}
+			a.NativeDelete = a.File == "" && s.fileDeleteOwner(m) != nil
+		}
+		a.DeleteAll = s.deleteAllHint(a.LogicalID, hidden, m)
+	}
+
+	generation, err := s.index.WalkFiltered(ctx, filter, 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
+		if v.Query == "" {
+			// Source-only matches need IDs for every row, but titles and display
+			// fields only for rows inside the requested page window.
+			for i := range rows {
+				fr := &rows[i]
+				source, avail := s.describeWith(fr.Member, fr.HasMember, aliases)
+				if v.Source != "" && v.Source != source {
+					continue
+				}
+				matches.Write(strconv.AppendQuote(qbuf[:0], fr.Logical.ID))
+				if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
+					lv := &fr.Logical
+					a := proto.SessionSummary{
+						SelectedRoute: lv.SelectedRoute, SelectionVersion: lv.SelectionVersion,
+						LogicalID: lv.ID, ParentLogicalID: lv.ParentID, Cwd: lv.CWD, ProjectCwd: lv.ProjectCWD,
+						Name: lv.Name, Modified: lv.Activity, Source: source, Availability: avail,
+					}
+					if fr.HasMember {
+						a.NativeID = fr.Member.Key.ID
+					}
+					populateWindowFields(&a, v.Hidden, fr.Member, fr.HasMember)
+					r.Sessions = append(r.Sessions, a)
+					batchMembers = append(batchMembers, fr.Member)
+					batchHasMember = append(batchHasMember, fr.HasMember)
+				}
+				r.Total++
+			}
+			return nil
+		}
+
+		batch = batch[:0]
+		batchMembers = batchMembers[:0]
+		batchHasMember = batchHasMember[:0]
+		for i := range rows {
+			fr := &rows[i]
+			source, avail := s.describeWith(fr.Member, fr.HasMember, aliases)
+			if v.Source != "" && v.Source != source {
+				continue
+			}
+			lv := &fr.Logical
+			a := proto.SessionSummary{
+				SelectedRoute: lv.SelectedRoute, SelectionVersion: lv.SelectionVersion,
+				LogicalID: lv.ID, ParentLogicalID: lv.ParentID, Cwd: lv.CWD, ProjectCwd: lv.ProjectCWD,
+				Name: lv.Name, Modified: lv.Activity, Source: source, Availability: avail,
+			}
+			if fr.HasMember {
+				a.NativeID = fr.Member.Key.ID
+			}
+			batch = append(batch, a)
+			batchMembers = append(batchMembers, fr.Member)
+			batchHasMember = append(batchHasMember, fr.HasMember)
+		}
+		if len(batch) == 0 {
+			return nil
+		}
+		overlayAndTitles(batch, batchMembers, batchHasMember)
+		for i := range batch {
+			row := &batch[i]
+			if !matchesSummary(*row, v.Query) {
+				continue
+			}
+			matches.Write(strconv.AppendQuote(qbuf[:0], row.LogicalID))
 			if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
-				// Checking the native owner can touch disk and never affects matching.
-				row.DeleteAll = s.deleteAllHint(row.LogicalID, v.Hidden, search.members[row.LogicalID])
-				r.Sessions = append(r.Sessions, row)
+				out := *row
+				populateWindowFields(&out, v.Hidden, batchMembers[i], batchHasMember[i])
+				r.Sessions = append(r.Sessions, out)
 			}
 			r.Total++
 		}
-		if page.Next == "" {
-			scope := fmt.Sprintf("search:%s:%q:%q:%x", filter.Scope(), v.Source, v.Query, matches.Sum(nil))
-			r.Next, err = w.Next(s.index, page.Generation, scope, r.Total)
-			return err
-		}
-		cursor = page.Next
+		return nil
+	})
+	if err != nil {
+		return err
 	}
+	if v.Query == "" && len(r.Sessions) > 0 {
+		overlayAndTitles(r.Sessions, batchMembers, batchHasMember)
+	}
+	scope := fmt.Sprintf("search:%s:%q:%q:%x", filter.Scope(), v.Source, v.Query, matches.Sum(nil))
+	r.Next, err = w.Next(s.index, generation, scope, r.Total)
+	return err
 }
 
 func matchesSummary(row proto.SessionSummary, query string) bool {
@@ -329,13 +454,10 @@ func matchesSummary(row proto.SessionSummary, query string) bool {
 		containsFold(row.LogicalID, query)
 }
 
-func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, params proto.SessionsListParams, r *proto.SessionsListResult, search *searchBatch) error {
+func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, params proto.SessionsListParams, r *proto.SessionsListResult) error {
 	members, err := s.index.PageMembers(ctx, rows)
 	if err != nil {
 		return err
-	}
-	if search != nil {
-		search.members = members
 	}
 	r.Sessions = make([]proto.SessionSummary, 0, len(rows))
 	for _, v := range rows {
@@ -345,13 +467,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 		if params.Source != "" && params.Source != a.Source {
 			continue
 		}
-		if search == nil {
-			a.DeleteAll = s.deleteAllHint(v.ID, v.Hidden, m)
-		} else if params.Query == "" && (len(r.Sessions) < search.start || len(r.Sessions) >= search.end) {
-			// Source-only matches need IDs but not off-page titles.
-			r.Sessions = append(r.Sessions, a)
-			continue
-		}
+		a.DeleteAll = s.deleteAllHint(v.ID, v.Hidden, m)
 		if hasMember {
 			a.NativeID = m.Key.ID
 			// A missing file's old path could now identify another session.
@@ -368,9 +484,6 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 	s.mu.Lock()
 	if len(s.byLogical) > 0 || len(s.files) > 0 {
 		for idx := range r.Sessions {
-			if search != nil && params.Query == "" && (idx < search.start || idx >= search.end) {
-				continue
-			}
 			a := &r.Sessions[idx]
 			if h := s.logicalHandleLocked(a.LogicalID, a.File); h != nil {
 				_, hasMember := members[a.LogicalID]
@@ -390,39 +503,38 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 	}
 	s.mu.Unlock()
 	var titles map[string][]driver.TitleRequest
-	var positions map[driver.NativeKey]int
+	var positions map[string][]int
 	for idx := range r.Sessions {
-		if search != nil && params.Query == "" && (idx < search.start || idx >= search.end) {
-			continue
-		}
 		a := &r.Sessions[idx]
 		m, hasMember := members[a.LogicalID]
 		if hasMember && m.Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
 			if titles == nil {
-				titles = make(map[string][]driver.TitleRequest)
-				positions = make(map[driver.NativeKey]int, len(r.Sessions)-idx)
+				titles = make(map[string][]driver.TitleRequest, 2)
+				positions = make(map[string][]int, 2)
 			}
-			key := m.Key
-			titles[a.Source] = append(titles[a.Source], driver.TitleRequest{Key: key, CWD: a.Cwd, Modified: a.Modified})
-			positions[key] = idx
+			titles[a.Source] = append(titles[a.Source], driver.TitleRequest{Key: m.Key, CWD: a.Cwd, Modified: a.Modified})
+			positions[a.Source] = append(positions[a.Source], idx)
 		}
 	}
 	for id, page := range titles {
-		var found map[driver.NativeKey]driver.Title
+		idxs := positions[id]
 		if params.Indexed {
-			var pending bool
-			found, pending = s.indexedTitles(id, page, params.Query != "")
-			r.TitlesPending = r.TitlesPending || pending
+			if s.fillIndexedTitles(id, page, false, func(i int, t driver.Title) {
+				row := &r.Sessions[idxs[i]]
+				row.Name, row.FirstMessage = t.Name, t.FirstMessage
+			}) {
+				r.TitlesPending = true
+			}
 		} else {
 			instance, _ := s.backends.Lookup(id)
 			if reader, ok := instance.Driver.(driver.TitleReader); ok {
-				found = reader.ReadTitles(ctx, page)
-			}
-		}
-		for _, req := range page {
-			if t, ok := found[req.Key]; ok {
-				row := &r.Sessions[positions[req.Key]]
-				row.Name, row.FirstMessage = t.Name, t.FirstMessage
+				found := reader.ReadTitles(ctx, page)
+				for i, req := range page {
+					if t, ok := found[req.Key]; ok {
+						row := &r.Sessions[idxs[i]]
+						row.Name, row.FirstMessage = t.Name, t.FirstMessage
+					}
+				}
 			}
 		}
 	}
@@ -430,6 +542,12 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 }
 
 func (s *Server) describe(m catalog.Member, ok bool) (string, string) {
+	return s.describeWith(m, ok, func(k driver.NativeKey) ([]string, error) {
+		return s.index.Aliases(s.ctx, k)
+	})
+}
+
+func (s *Server) describeWith(m catalog.Member, ok bool, loadAliases func(driver.NativeKey) ([]string, error)) (string, string) {
 	if !ok {
 		return "", "history_unavailable"
 	}
@@ -437,7 +555,7 @@ func (s *Server) describe(m catalog.Member, ok bool) (string, string) {
 	if found && driverMatchesKey(i, m.Key, false) {
 		return m.Instance, m.Availability
 	}
-	aliases, err := s.index.Aliases(s.ctx, m.Key)
+	aliases, err := loadAliases(m.Key)
 	if err == nil {
 		for _, id := range aliases {
 			if candidate, on := s.backends.Lookup(id); on && driverMatchesKey(candidate, m.Key, true) {
