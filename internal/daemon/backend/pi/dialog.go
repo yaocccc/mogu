@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -149,7 +150,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 			b.releaseMCP()
 			return driver.ErrClosed
 		}
-		return b.questionCommand(ctx, questionCommand{answer: &a, retry: err != nil})
+		return b.questions.Send(ctx, questionnaire.Command{Answer: &a, Retry: err != nil}, b.done, b.joined)
 	}
 	if err != nil {
 		return err

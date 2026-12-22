@@ -338,7 +338,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		m.scroll(max(1, m.lay.bodyHeight-1))
 		return nil
 	case match("tui.altScreen.top"):
-		t.follow, t.offset, t.dashOffset = false, 0, 0
+		t.Viewport, t.dashOffset = Viewport{}, 0
 		t.noteScroll()
 		return m.previousHistory(t)
 	case match("tui.altScreen.bottom"):
@@ -455,16 +455,7 @@ func (m *Model) scroll(delta int) {
 		return
 	}
 	t.noteScroll()
-	last := max(0, t.transcriptLines()-m.lay.bodyHeight)
-	if t.follow {
-		t.offset = last
-	}
-	limit := last
-	if delta < 0 {
-		limit += t.historyPadding
-	}
-	t.offset = max(0, min(limit, t.offset+delta))
-	t.follow = t.offset == last
+	t.scrollBy(delta, t.transcriptLines(), m.lay.bodyHeight)
 	if !t.follow {
 		t.askFocus = false
 	}

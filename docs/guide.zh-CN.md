@@ -203,7 +203,7 @@ TUI 启动时查询终端是否支持 Kitty 图形协议，收到确认后优先
 | `/close` | 关闭当前标签（运行中的任务在 daemon 后台继续） |
 | `/compact [说明]` | 压缩上下文。Pi 可附加说明；Codex 不支持自定义说明，请直接输入 `/compact`。压缩完成后才提示成功。 |
 | `/abort` | 中止当前运行 |
-| `/setting [分组]` | 打开设置，与 Pi 的 `/settings` 不同。可用 `appearance`、`dashboard`、`quota`、`terminal`、`plugins` 或 `connection` 直达分组。参阅[设置操作](#客户端设置操作)和[插件设置](#管理插件与额度)。 |
+| `/setting [分组]` | 打开设置，与 Pi 的 `/settings` 不同。可用 `appearance`、`dashboard`、`quota`、`terminal`、`plugins`、`connection` 或 `backend-tools` 直达分组。参阅[设置操作](#客户端设置操作)和[插件设置](#管理插件与额度)。 |
 | `/terminal` | 显示/隐藏[终端](#快捷键)（仅限本机 daemon）。不带参数 |
 | `/reload` | 重载当前对话所在 daemon 的插件与可热更新设置，不带参数。参阅[重载范围](#重载插件与设置)。 |
 | `/help` | 快捷键与命令速查 |
@@ -215,14 +215,18 @@ TUI 启动时查询终端是否支持 Kitty 图形协议，收到确认后优先
 
 输入 `/setting` 打开设置。Web 端在弹窗内切换标签；在「侧栏」中可选择左右位置，拖动模块和分隔线设置顺序与上下分组。TUI 还支持直接跳到某一组，例如 `/setting appearance`、`/setting terminal` 或 `/setting connection`。
 
-- **切换分组。** 点击顶部标签，或按 `←` / `→` 或 `Shift+Tab` / `Tab`。在主题列表或插件详情中，`←` 返回上级，`→` 仍切到下一组。编辑欢迎语时，方向键移动光标。`Esc` 从详情返回，在分组主列表则关闭设置。
+- **切换分组。** 点击顶部标签，或按 `←` / `→` 或 `Shift+Tab` / `Tab`。在主题列表、插件详情或某个实例的工具列表中，`←` 返回上级，`→` 仍切到下一组。编辑欢迎语时，方向键移动光标。`Esc` 从详情返回，在分组主列表则关闭设置。
 - **外观与首页。** 浏览主题时，整个界面即时预览配色；`Enter` 保存，`Esc` 恢复原主题。首页可预览布局和欢迎语；`Ctrl+S` 一起保存，`Esc` 放弃草稿。在侧栏位置、语言、消息列表样式或点击文件和链接等选项上，按 `Enter` 切换并保存。
+- **后端工具。** 在「设置 → 后端工具」中按实例禁用工具，再选一次可撤销。TUI 输入 `/setting backend-tools` 可查看各实例及已禁用的工具数量。宽屏下，左栏选择实例，右栏同步显示工具，可直接点击工具切换。用键盘时，按 `Enter` 进入工具列表，再在工具上按 `Enter` 切换。窄屏下工具列表单独显示。按 `Esc` 或 `←` 返回原实例。更改自动保存，影响连接同一 daemon 的所有客户端。下次为该实例启动会话进程时生效，包括重新启动已回收的会话；继续向运行中的进程发消息不会生效。
+  - Pi 可选建议项，或输入区分大小写的完整工具名（如 `mcp__mogu__ask_question`）。不支持通配符。撤销只移除本设置的限制，不覆盖 Pi 启动参数。
+  - Codex 只列出原生开关：`web_search`、`update_plan`、`request_user_input`、`view_image` 和 `shell_tool`（同时控制 `exec_command`、`write_stdin`）。列表显示的是已保存的禁用项，不是实际可用工具清单，也不能替代权限隔离。
 - **终端与连接。** 在终端类型上按 `Enter` 可切换「悬浮」和「替换消息区」。悬浮宽高按 TUI 的宽高百分比计算（40–100%，默认 85%）；在宽高选项上按 `[` / `]` 调整 5 个百分点，`Enter` 增加 5，到 100 后回到 40。修改立即保存，已打开的终端随之调整。「连接」可查看状态并打开 daemon 管理菜单。
 
 ## 会话模型
 
 - **即使没有 writer，daemon 也记录会话归属。** `sessions.list` 包含冷历史，`sessions.live` 用于活动会话。多个客户端可同时连接同一运行中会话，看到的内容一致，扩展对话框先答先得。TUI 在消息区末尾显示可随对话滚动的提问卡片，不遮挡历史。卡片内按 `Tab` 可暂缓作答，按 `Esc` 取消；点击卡片或在空输入框按回车可继续。切换会话保留已选项和输入；其他客户端已答或超时后，卡片消失。
-- **Pi 问卷。** 使用 Pi 1.10.0 时，`mogud` 通过临时扩展注册 MCP 工具 `ask_question`，不修改 Pi 设置。TUI 和 Web 都按题显示标签（可用 `label` 命名），可选建议或点**自己输入…**。多选题（`multiSelect: true`）可混选建议、添加多条自填答案，再提交本题。TUI 用 ←/→ 切题、空格勾选、回车保存，Esc 退出输入框。在**总结确认**页选择任意一题可返回修改，TUI 用 Shift+↑/↓ 阅读长答案。即使只有一题，也要在核对页选择**确认提交**才会按题序返回答案：单选或文本题为字符串，多选题为数组。取消会丢弃整组答案。结果只返回原工具调用，不另发消息或启动新一轮推理。每个 writer 用独立凭据访问 daemon 的本机回环 MCP 服务，退出或回收时撤销。
+- **Pi 和 Codex 问卷。** `mogud` 为每个 writer 临时注册 MCP 工具 `ask_question`。Pi 1.10.0 使用临时扩展，Codex App Server 0.177.1 在新建或恢复线程时使用临时配置，不改写用户设置。Codex 如要求审批，会先单独询问是否允许这一次调用；目录信任不会代替审批。允许调用不会提交答案。Codex 原生的 `request_user_input` 保持不变，Mogu 问卷的 Codex 工具调用超时为 24 小时。
+- **填写和提交。** TUI 和 Web 都按题显示标签（可用 `label` 命名），可选建议或点**自己输入…**。多选题（`multiSelect: true`）可混选建议、添加多条自填答案，再提交本题。TUI 用 ←/→ 切题、空格勾选、回车保存，Esc 退出输入框。在**总结确认**页选择任意一题可返回修改，TUI 用 Shift+↑/↓ 阅读长答案。即使只有一题，也要在核对页选择**确认提交**才会按题序返回答案：单选或文本题为字符串，多选题为数组。取消会丢弃整组答案。结果只返回原工具调用，不另发消息或启动新一轮推理。每个 writer 用独立凭据访问 daemon 的本机回环 MCP 服务，退出或回收时撤销。
 - **打开了哪些会话由客户端自己管理**：标签、草稿、滚动、折叠都是客户端状态，daemon 不记录。
 - **新会话先是本地草稿**：`Ctrl+N`、`+ New session`、`/new` 不创建 daemon 会话；第一次发送时才在所选后端创建会话，草稿期间选的模型和思考档位随之生效。从未产生对话的会话文件会在其 Pi 停止时删除。
 - **冷开历史不启动写者**：Codex 可以使用独立的只读元数据连接；首次写操作才启动写者。其他 daemon 和程序（例如手动启动的 `pi`）无法被检测到，不要同时用它们写同一个会话。
@@ -503,6 +507,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | --- | --- |
 | `daemon.json` | 发现记录：PID、URL（首个回环地址，无回环时取首个监听地址）与 URLs（全部监听地址）、私有 socket 路径、token、agent 目录、启动时间。`0600`，daemon 正常退出时删除 |
 | `mogud.json` | 可选的 daemon 配置（见 [mogud.json](#mogudjson)） |
+| `backend-tools.json` | 按实例 ID 和后端类型保存的禁用工具名 |
 | `plugin-usage.json` | 禁用的套餐额度来源和最近上报的目录，不保存额度数值或账号信息 |
 | `plugin-data/<id>.json` | 插件按需保存的独立数据，由 daemon 管理。目录 `0700`，文件 `0600`。备份时按私密文件处理 |
 | `plugins/` | Lua 插件源码，`plugins/<id>.lua` 或 `plugins/<id>/init.lua`；只启用 `mogud.json` 中 `plugins` 列出的 ID |
@@ -1029,12 +1034,13 @@ TUI 在 `session.abort` 中带上已显示的写者代次（若有）和正在�
 | [卡片操作](protocol.zh-CN.md#插件卡片操作) | `plugins.act` |
 | [摘要](protocol.zh-CN.md#会话摘要) | `session.summary` |
 | [插件设置](protocol.zh-CN.md#插件设置) | `plugins.list`、`plugins.setEnabled`、`plugins.reload` |
+| [后端工具](protocol.zh-CN.md#后端工具设置) | `backend.tools`、`backend.setToolDisabled` |
 | [套餐设置](protocol.zh-CN.md#套餐额度设置) | `usage.settings`、`usage.setEnabled`、`usage.setSource` |
 | [额度与账号](protocol.zh-CN.md#其他功能与兼容性) | `usage.plans`、`usage.unsubscribe`、`accounts.list`、`accounts.unsubscribe` |
 
 | 接收方 | 事件 |
 | --- | --- |
-| 所有连接 | [`sessions.live`、`sessions.changed`、`projects.changed`](protocol.zh-CN.md#1-发现)、[`speed.changed`](protocol.zh-CN.md#其他功能与兼容性)、[`usage.settingsChanged`](protocol.zh-CN.md#套餐额度设置) |
+| 所有连接 | [`sessions.live`、`sessions.changed`、`projects.changed`](protocol.zh-CN.md#1-发现)、[`speed.changed`](protocol.zh-CN.md#其他功能与兼容性)、[`usage.settingsChanged`](protocol.zh-CN.md#套餐额度设置)、[`backend.toolsChanged`](protocol.zh-CN.md#后端工具设置) |
 | 所有连接（插件） | [`plugins.commandsChanged`](protocol.zh-CN.md#插件命令与-dashboard-卡片)、[`plugins.sidebarChanged`](protocol.zh-CN.md#插件侧栏与底栏)、[`plugins.summaryChanged`](protocol.zh-CN.md#会话摘要)、[`plugins.changed`](protocol.zh-CN.md#插件设置) |
 | 会话订阅者 | [`session.patch`](protocol.zh-CN.md#3-订阅并跟随)、[`session.operationChanged`](protocol.zh-CN.md#路由提交)、[`session.notify`、`session.editor`](protocol.zh-CN.md#5-回答对话框)、[`session.closed`](protocol.zh-CN.md#6-离开) |
 | Dashboard 订阅者 | [`dashboard.changed`](protocol.zh-CN.md#其他订阅与数据) |

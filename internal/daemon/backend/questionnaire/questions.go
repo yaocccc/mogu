@@ -1,4 +1,4 @@
-package pi
+package questionnaire
 
 import (
 	"context"
@@ -14,16 +14,30 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// The binding pump serializes questions, answers and withdrawals with Pi's
+// The binding pump serializes questions, answers and withdrawals with writer
 // lifecycle events. Neither the actor nor the pump waits for a user.
-type questionInbox chan questionCommand
+type Inbox chan Command
 
-type questionCommand struct {
+type Command struct {
 	start  *questionnaire
-	answer *driver.Answer // nil for a writer interrupt
+	Answer *driver.Answer // nil for a writer interrupt
 	ack    chan error
 	ctx    context.Context
-	retry  bool // verification failed before admission; never apply the answer
+	Retry  bool // verification failed before admission; never apply the answer
+}
+
+// StartCancelled reports whether a queued new call has been withdrawn.
+func (c Command) StartCancelled() bool {
+	return c.start != nil && c.start.ctx.Err() != nil
+}
+
+// Reject completes an unhandled command without touching the active call.
+func (c Command) Reject() {
+	if c.start != nil {
+		close(c.start.result)
+	} else if c.ack != nil {
+		c.ack <- driver.ErrClosed
+	}
 }
 
 type questionnaire struct {
@@ -38,7 +52,7 @@ type questionnaire struct {
 	current driver.Event
 }
 
-func (in questionInbox) ask(ctx context.Context, _ string, items []askquestion.Question) (askquestion.Response, error) {
+func (in Inbox) Ask(ctx context.Context, _ string, items []askquestion.Question) (askquestion.Response, error) {
 	q := &questionnaire{ctx: ctx, items: items, answers: make([][]string, len(items)), result: make(chan askquestion.Response, 1)}
 	for _, item := range items {
 		page := view.Question{Question: questionText(item.Text), Label: questionText(item.Label), MultiSelect: item.MultiSelect}
@@ -51,7 +65,7 @@ func (in questionInbox) ask(ctx context.Context, _ string, items []askquestion.Q
 		q.pages = append(q.pages, page)
 	}
 	select {
-	case in <- questionCommand{start: q}:
+	case in <- Command{start: q}:
 	case <-ctx.Done():
 		return askquestion.Response{}, ctx.Err()
 	}
@@ -66,63 +80,63 @@ func (in questionInbox) ask(ctx context.Context, _ string, items []askquestion.Q
 	}
 }
 
-func (b *binding) questionCommand(ctx context.Context, cmd questionCommand) error {
+func (in Inbox) Send(ctx context.Context, cmd Command, done, joined <-chan struct{}) error {
 	cmd.ack, cmd.ctx = make(chan error, 1), ctx
 	// Even after a verification timeout, only the pump knows if the exact
 	// occurrence is still pending and a manual retry can safely be offered.
 	var stop <-chan struct{}
-	if cmd.answer == nil {
+	if cmd.Answer == nil {
 		stop = ctx.Done()
 	}
 	select {
-	case b.questions <- cmd:
+	case in <- cmd:
 		select {
 		case err := <-cmd.ack:
 			return err
-		case <-b.joined:
+		case <-joined:
 			return driver.ErrClosed
 		}
 	case <-stop:
 		return ctx.Err()
-	case <-b.done:
+	case <-done:
 		return driver.ErrClosed
-	case <-b.joined:
+	case <-joined:
 		return driver.ErrClosed
 	}
 }
 
-func (q *questionnaire) cancelled() <-chan struct{} {
-	if q == nil {
+func (p *Pump) Cancelled() <-chan struct{} {
+	if p.active == nil {
 		return nil
 	}
-	return q.ctx.Done()
+	return p.active.ctx.Done()
 }
 
-type questionPump struct {
+type Pump struct {
 	active *questionnaire
-	emit   func(driver.Event) bool
+	Emit   func(driver.Event) bool
 }
 
-func (p *questionPump) withdraw() bool {
-	return p.handle(questionCommand{}, "")
+func (p *Pump) Withdraw() bool {
+	return p.Handle(Command{}, "")
 }
 
 // Only the pump changes the active occurrence. A new start may race the
 // previous call's context cancellation, but never its answer (Tool rejects
 // overlapping calls). Always withdraw the old occurrence before showing more.
-func (p *questionPump) handle(cmd questionCommand, turn string) bool {
+func (p *Pump) Handle(cmd Command, turn string) bool {
 	q, next := p.active, cmd.start
 	input := false
-	if cmd.answer != nil {
-		if err := q.validate(cmd.answer); err != nil {
+	if cmd.Answer != nil {
+		if err := q.validate(cmd.Answer); err != nil {
 			cmd.ack <- err
 			return true
 		}
-		if cmd.retry || cmd.ctx.Err() != nil {
+		if cmd.Retry || cmd.ctx.Err() != nil {
 			cmd.ack <- driver.ErrAnswerNotWritten
 			return true
 		}
-		if more, free := q.advance(cmd.answer); more {
+		if more, free := q.advance(cmd.Answer); more {
 			next, input, turn = q, free, q.current.TurnID
 		}
 	}
@@ -135,12 +149,12 @@ func (p *questionPump) handle(cmd questionCommand, turn string) bool {
 		}
 		end := q.current
 		end.Kind = driver.ApprovalEnded
-		if !p.emit(end) {
+		if !p.Emit(end) {
 			return false
 		}
 	}
 	p.active = next
-	return next == nil || p.emit(next.prompt(turn, input))
+	return next == nil || p.Emit(next.prompt(turn, input))
 }
 
 // The public dialog contract excludes format characters and bare CR.

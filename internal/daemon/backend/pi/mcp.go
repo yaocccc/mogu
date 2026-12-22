@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
+	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
@@ -17,9 +18,9 @@ var mcpExtension []byte
 
 // Keep the extension reloadable for the life of the writer. Its source,
 // argv and environment contain no credential, even if Pi logs them.
-func installMCP(cfg *rpc.Config, r driver.OpenRequest) (questionInbox, error) {
-	inbox := make(questionInbox)
-	endpoint, token, revoke, err := r.IssueMCP(inbox.ask)
+func installMCP(cfg *rpc.Config, r driver.OpenRequest) (questionnaire.Inbox, error) {
+	inbox := make(questionnaire.Inbox)
+	endpoint, token, revoke, err := r.IssueMCP(inbox.Ask)
 	if err != nil {
 		return nil, err
 	}

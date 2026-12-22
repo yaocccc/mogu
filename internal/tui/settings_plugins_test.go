@@ -29,6 +29,9 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 	catalog := proto.PluginList{Plugins: []proto.PluginInfo{{ID: "example", Available: true}}}
 	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) { return catalog, nil })
 	p := openSetting(t, m)
+	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	expectUsageRequest(t, d, "backend.tools", `{}`)
 	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
 	expect(t, d, proto.MethodPluginsList, nil)
 	page, ok := p.stash.(*pluginsPage)

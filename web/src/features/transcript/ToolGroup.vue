@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { tokenBadge } from '@/lib/format'
-import { computed, provide } from 'vue'
+import { computed, provide, watch } from 'vue'
 import type { Item } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
 import ToolRow from './ToolRow.vue'
 import { foldScope } from '@/ui/folds'
 import { t } from '@/lib/i18n'
 import { Icon, Spinner } from '@/ui'
-import { groupState } from './blocks'
-import { clearExpanded, isExpanded, setExpanded } from './folds'
+import { groupState, itemKey } from './blocks'
+import { clearExpanded, isExpanded, moveGroupFolds, setExpanded } from './folds'
 import { TOOL_FOLD_KEY, useAutoOpen, type ToolFold } from './autofold'
 
 /**
@@ -19,15 +19,28 @@ import { TOOL_FOLD_KEY, useAutoOpen, type ToolFold } from './autofold'
  * choice of the user made while it runs is kept. Read-only recordings never
  * open anything by themselves.
  */
-const props = defineProps<{ id: string; items: Item[]; tab: Tab | null; session: string; readonly: boolean }>()
+const props = defineProps<{ id: string; items: Item[]; indexes?: number[]; tab: Tab | null; session: string; readonly: boolean }>()
 const state = computed(() => groupState(props.items))
 
 /** Fold choices are kept per tab (or session), then per block. */
 const scope = computed(() => foldScope(props))
 const key = computed(() => scope.value + props.id)
 
+const rows = computed(() => props.items.map((item, i) => {
+  const index = props.indexes?.[i] ?? i
+  return { item, index, id: itemKey(item, index) }
+}))
+// A run may have absorbed previous headers on prepend, a visibility
+// change or a deferred replacement, including while this view was absent.
+watch([rows, scope], ([calls, prefix]) => {
+  for (const { id, index } of calls) {
+    moveGroupFolds(prefix, 'tools:' + id, props.id)
+    if (props.indexes) moveGroupFolds(prefix, 'tools:@' + index, props.id)
+  }
+}, { immediate: true })
+
 const auto = useAutoOpen(
-  () => props.items,
+  () => rows.value,
   () => !props.readonly,
   () => clearExpanded(key.value),
 )
@@ -43,8 +56,8 @@ function pin(id: string, expanded: boolean) {
   if (expanded) setExpanded(pinKey(id), true)
   else clearExpanded(pinKey(id))
 }
-const recent = computed(() => props.items.filter((it, i) =>
-  i >= props.items.length - recentLimit || it.running || it.error || auto.isOpen(it.id) || isExpanded(pinKey(it.id), false),
+const recent = computed(() => rows.value.filter(({ item, id }, i) =>
+  i >= props.items.length - recentLimit || item.running || item.error || auto.isOpen(id) || isExpanded(pinKey(id), false),
 ))
 const earlier = computed(() => props.items.length - recent.value.length)
 
@@ -63,7 +76,7 @@ provide(TOOL_FOLD_KEY, fold)
     :class="items.length > 1 && 'overflow-hidden rounded-tool border border-line bg-surface'"
     data-testid="tool-group" :data-count="items.length"
   >
-    <ToolRow v-if="items.length === 1" :item="items[0]" :grouped="false" :tab="tab" :session="session" :readonly="readonly" @pin="pin(items[0].id, $event)" />
+    <ToolRow v-if="items.length === 1" :item="items[0]" :row-id="rows[0].id" :grouped="false" :tab="tab" :session="session" :readonly="readonly" @pin="pin(rows[0].id, $event)" />
     <template v-else>
       <!-- The same header line as a tool card (see tools/ToolShell.vue): the
            whole line folds; a failure stays visible while folded. -->
@@ -97,10 +110,9 @@ provide(TOOL_FOLD_KEY, fold)
           <span class="truncate">{{ t(earlier + (earlier === 1 ? ' earlier call' : ' earlier calls'), '更早的 ' + earlier + ' 次调用') }}</span>
           <span class="shrink-0 text-accent underline">{{ showAll ? t('Hide', '收起') : t('Show', '显示') }}</span>
         </button>
-        <ToolRow
-          v-for="it in showAll ? items : recent" :key="it.id" :item="it" grouped
-          :tab="tab" :session="session" :readonly="readonly" @pin="pin(it.id, $event)"
-        />
+        <div v-for="row in showAll ? rows : recent" :key="row.id" :data-history-tool="row.id" :data-item-index="row.index">
+          <ToolRow :item="row.item" :row-id="row.id" grouped :tab="tab" :session="session" :readonly="readonly" @pin="pin(row.id, $event)" />
+        </div>
       </div>
     </template>
   </div>

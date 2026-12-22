@@ -29,8 +29,9 @@ const display = computed(() => props.item.display!)
 // The transcript tracks live expansion and the post-run grace period.
 // A standalone card has no group, so use the display's initial hint.
 const group = inject<ToolFold | null>(TOOL_FOLD_KEY, null)
-const key = computed(() => (group?.scope || foldScope(props)) + props.item.id)
-const expanded = computed(() => choices.get(key.value, group ? group.auto(props.item.id) : !!display.value.expanded))
+const rowId = computed(() => group?.rowId ?? props.item.id)
+const key = computed(() => (group?.scope || foldScope(props)) + rowId.value)
+const expanded = computed(() => choices.get(key.value, group ? group.auto(rowId.value) : !!display.value.expanded))
 const title = computed(() => oneLine(displayText(display.value.title)))
 const status = computed(() => toolStatus(props.item))
 // The tool name already identifies a same-named plugin. Without a badge,

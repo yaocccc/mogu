@@ -65,7 +65,7 @@ func init() {
 			}
 			return m.toggleTerminal()
 		}},
-		{"setting", text{"[group]", "[分组]"}, text{"Settings: appearance, Dashboard, quota, terminal, plugins and connection", "设置：外观、首页、额度、终端、插件与连接"}, (*Model).openSettings},
+		{"setting", text{"[group]", "[分组]"}, text{"Settings: appearance, Dashboard, quota, terminal, plugins, connection and backend-tools", "设置：外观、首页、额度、终端、插件、连接与后端工具"}, (*Model).openSettings},
 		{"help", text{}, text{"Key bindings and commands", "快捷键与命令速查"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
 		{"quit", text{}, text{"Quit the client (the daemon and tasks keep running)", "退出客户端（daemon 与任务继续运行）"}, func(m *Model, _ string) tea.Cmd { return m.quit() }},
 	}

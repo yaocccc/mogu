@@ -156,11 +156,11 @@ func TestBindingCloseQueueFence(t *testing.T) {
 	r := &h.routes
 	j := &routeInput{op: catalog.Operation{ID: "pending", Route: "model", Intent: "next", State: "queued"},
 		route: proto.ModelRoute{RouteID: "model", BackendID: h.source, Available: true}}
-	r.queue = []*routeInput{j}
+	enqueueInputs(t, &r.queue, j)
 	blocked := func(stage string) {
 		t.Helper()
 		h.pumpRoute()
-		require.That(t, r.sending == nil && len(r.queue) == 1 && r.queue[0] == j, "dequeued during", stage)
+		require.That(t, r.sending == nil && r.queue.len() == 1 && r.queue.head() == j, "dequeued during", stage)
 	}
 	_, ok := r.beginCloseProbe()
 	require.That(t, ok, "probe not admitted")
@@ -173,7 +173,7 @@ func TestBindingCloseQueueFence(t *testing.T) {
 	blocked("cleanup")
 	r.cleanupFenced = false
 	h.pumpRoute()
-	require.That(t, r.sending == j && len(r.queue) == 0, "queue not dispatchable without the fence")
+	require.That(t, r.sending == j && r.queue.len() == 0, "queue not dispatchable without the fence")
 }
 
 func TestCloseRespectsControllerAndNativeMutationR5(t *testing.T) {

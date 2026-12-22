@@ -28,6 +28,7 @@ func (m *Model) settingGroups() []option {
 		{value: "terminal", label: m.tr("Terminal", "终端")},
 		{value: "plugins", label: m.tr("Plugins", "插件")},
 		{value: "connection", label: m.tr("Connection", "连接")},
+		{value: "backend-tools", label: m.tr("Backend tools", "后端工具")},
 	}
 	return groups
 }
@@ -56,6 +57,8 @@ func (m *Model) switchSettings(p *popup, group string) tea.Cmd {
 	p.choose, p.cancel, p.move, p.extra = nil, nil, nil, nil
 	p.settings.group = group
 	switch group {
+	case "backend-tools":
+		return m.settingsBackendTools(p)
 	case "quota":
 		return m.settingsUsage(p)
 	case "dashboard":
@@ -201,7 +204,7 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 }
 
 // settingsArrow switches groups like Tab and Shift+Tab. On a detail page
-// (a theme list or one plugin), left first goes back like Esc instead.
+// (themes, plugin or backend tools), left first goes back like Esc instead.
 func (m *Model) settingsArrow(p *popup, right bool) tea.Cmd {
 	if !right && settingDetail(p) {
 		return m.closePopup(p)
@@ -211,6 +214,9 @@ func (m *Model) settingsArrow(p *popup, right bool) tea.Cmd {
 
 // settingDetail reports a page that Esc returns from rather than closes.
 func settingDetail(p *popup) bool {
+	if d, ok := p.stash.(*daemonSettingsPage); ok {
+		return d.backend != nil && d.backend.list != nil
+	}
 	plugins, _ := p.stash.(*pluginsPage)
 	_, theme := p.stash.(*themePage)
 	return theme || plugins != nil && plugins.list != nil

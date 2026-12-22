@@ -19,10 +19,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { TurnBlock } from './blocks'
 import { closeLayer, openLayer, ui } from '@/stores/ui'
 import FilePreview from './FilePreview.vue'
-import { t } from '@/lib/i18n'
-import { Icon, Markdown } from '@/ui'
-import ThinkingBlock from './ThinkingBlock.vue'
-import ToolGroup from './ToolGroup.vue'
+import TurnPart from './TurnPart.vue'
 import MessageActions from './MessageActions.vue'
 
 /**
@@ -85,22 +82,13 @@ const lastIndex = computed(() => (last.value ? props.block.index + props.block.i
 
 <template>
   <div v-if="block.parts.length || stats" class="group" :class="beforeBoundary ? '[&>[data-history-part]:nth-last-child(2)]:mb-0' : 'mb-3'" data-role="assistant" :data-id="block.key" @click="tap">
-    <template v-for="part in block.parts" :key="part.key">
-      <ThinkingBlock v-if="part.kind === 'thinking'" :part="part" :data-history-part="part.key" />
-      <ToolGroup v-else-if="part.kind === 'tools'" :id="part.key" :data-history-part="part.key" :items="part.items" :tab="tab" :session="session" :readonly="readonly" />
-      <div v-else-if="part.item.error" class="my-2 rounded-card border border-danger/30 bg-danger-soft px-3 py-2" data-role="error" :data-history-part="part.key">
-        <p class="mb-1 flex items-center gap-1.5 text-meta font-medium text-danger">
-          <Icon name="alert" :size="13" />{{ t('Response ended with an error', '回复因错误结束') }}
-        </p>
-        <Markdown v-if="part.item.text" :id="part.item.id" :text="part.item.text" :streaming="part.item.running" compact />
-      </div>
-      <div v-else class="my-1" data-role="reply" :data-history-part="part.key">
-        <Markdown
-          :id="part.item.id" :text="part.item.text ?? ''" :streaming="part.item.running"
-          :preview-files="!!previewTab" @preview-file="previewFile"
-        />
-      </div>
-    </template>
+    <TurnPart
+      v-for="part in block.parts" :key="part.key"
+      v-memo="[part, tab, session, readonly, !!previewTab]"
+      :part="part" :tab="tab" :session="session" :readonly="readonly"
+      :data-history-part="part.key" :data-item-index="part.index"
+      :preview-files="!!previewTab" @preview-file="previewFile"
+    />
     <!-- The action row supplies the full 1.5rem gap before a user message or summary.
          Keeping it in flow prevents movement on hover or keyboard focus. -->
     <div class="flex h-6 items-center gap-2" :class="!beforeBoundary && '-mt-1'">

@@ -468,24 +468,23 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	timerChanged := t.doc.LiveSecond != 0 && t.doc.LiveSecond != time.Now().Unix()
 	if (t.needsLayout() || t.docWidth != w || timerChanged) && !frozen {
 		// The current model does not identify the author of a historical item.
+		t.capture(t.doc)
 		items, unchanged := m.historyDisplayItems(t)
+		t.reconcileBlocks(items, unchanged)
+		if t.dirty {
+			unchanged = 0
+		}
 		t.cache.Update(&t.doc, items, m.opts.Theme, render.Options{
 			Width: w, MessageCount: meta.MessageCount, ToolViews: t.ready && m.conn != nil,
 			AssistantStats:   t.assistantStats,
 			ShowToolActivity: meta.Busy && !meta.Compacting, ShowThinking: t.thinking, ExpandTools: t.expanded, Expanded: t.folds,
 		}, unchanged)
 		t.indexHistoryMarkers()
-		t.restoreHistoryAnchor(h)
 		t.docWidth = w
 		t.dirty, t.patched = false, false
 	}
 	m.adoptRows(selTranscript, t.doc.DocumentRows)
-	last := max(0, t.transcriptLines()-h)
-	if t.follow {
-		t.offset, t.historyPadding = last, 0
-	} else {
-		t.offset = min(t.offset, last+t.historyPadding, max(0, t.transcriptLines()-1))
-	}
+	t.position(t.doc, t.transcriptLines(), h)
 	if (!t.hasItems() || t.doc.ByteLen() == 0) && t.transcriptLines() <= h {
 		// Keep the welcome/error above the queue if there's room for both.
 		m.lay.ask.y = h - len(card)

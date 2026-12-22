@@ -9,7 +9,7 @@ import (
 
 func TestBindingCloseOwnership(t *testing.T) {
 	w, other := new(execution.Session), new(execution.Session)
-	r := &routeState{writer: w, epoch: 7}
+	r := &sessionBinding{writer: w, epoch: 7}
 	first, ok := r.beginCloseProbe()
 	require.That(t, ok && r.finishClose(first), "busy probe did not return to idle")
 	probe, ok := r.beginCloseProbe()

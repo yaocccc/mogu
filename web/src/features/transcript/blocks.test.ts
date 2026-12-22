@@ -105,8 +105,16 @@ describe('buildBlocks', () => {
 
   it('keeps a run of tools together across message ordinals', () => {
     const items = [tool('a', 'read', 3), tool('b', 'bash', 4), tool('c', 'read', 0)]
-    expect(partsOf(items)).toEqual([{ kind: 'tools', key: 'tools:a', items }])
+    expect(partsOf(items)).toEqual([{ kind: 'tools', key: 'tools:a', index: 0, indexes: [0, 1, 2], items }])
     expect(partsOf([])).toEqual([])
+  })
+
+  it('uses absolute positions for clipped turn and group ids without aliasing real ids', () => {
+    const clipped = { id: '', role: 'tool', toolSummary: true }
+    const { blocks } = buildBlocks([clipped, user('u'), { ...clipped }, user('v'), { ...clipped, id: '@20' }], undefined, { itemBase: 20 })
+    const turns = blocks.filter(b => b.kind === 'turn')
+    expect(turns.map(t => t.key)).toEqual(['turn:@20', 'turn:@22', 'turn:@@20'])
+    expect(turns.map(t => t.parts[0].key)).toEqual(['tools:@20', 'tools:@22', 'tools:@@20'])
   })
 
   it('shows a thinking-role item and an error reply without text', () => {

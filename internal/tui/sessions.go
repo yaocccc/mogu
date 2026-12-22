@@ -93,6 +93,9 @@ func (m *Model) activate(t *tab) tea.Cmd {
 		m.closeImage()
 		m.clearSummary(m.cur)
 		m.dismissPluginPanel(m.cur)
+		if d := m.cur.deferred; d != nil && d.summary {
+			m.cur.dirty = true
+		}
 		m.cur.deferred = nil
 		m.cur.owner.wake = nil
 		if m.cur.historyTail != nil {
@@ -283,11 +286,12 @@ func (m *Model) resetBinding(t *tab) {
 func (m *Model) resetView(t *tab) {
 	t.draftSummary = nil // reusing an empty tab isn't a first send
 	m.resetBinding(t)
-	t.deferred, t.historyAnchor, t.historyPadding = nil, nil, 0
+	t.deferred, t.Viewport = nil, Viewport{follow: true}
+	t.transcriptProjection = transcriptProjection{}
 	t.listTitle = ""
 	t.snapshot, t.ready, t.subscribing = proto.Snapshot{}, false, false
 	m.syncOwner(t)
-	t.offset, t.follow, t.dirty = 0, true, true
+	t.dirty = true
 }
 
 // Follow only the submitting tab. Keep its editor, attachments and receipts,
@@ -309,7 +313,7 @@ func (m *Model) switchNative(t *tab, target string) tea.Cmd {
 		owner: t.owner, forkVersion: t.forkVersion,
 		localRoute: t.localRoute, localThinking: t.localThinking,
 		operations: t.operations, latest: t.latest, unsent: t.unsent, uncertain: t.uncertain,
-		thinking: t.thinking, expanded: t.expanded, folds: map[string]bool{}, follow: true, dirty: true, recall: -1,
+		thinking: t.thinking, expanded: t.expanded, folds: map[string]bool{}, Viewport: Viewport{follow: true}, dirty: true, recall: -1,
 	}
 	// Keep callback generations monotonic if a refusal returns this same
 	// tab to the original handle with the original wire target.

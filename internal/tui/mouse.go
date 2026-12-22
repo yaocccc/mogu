@@ -304,11 +304,27 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 		}
 	}
 	row := y - g.y - g.optionY
-	if g.previewPlugin != nil && x-g.x >= g.previewLeft && x-g.x < g.w-3 {
-		// A refresh or selection change may precede the next frame.
-		if d, ok := p.stash.(*pluginsPage); ok && d.list == nil && row >= 0 && row < len(g.pluginRows) &&
-			g.previewPlugin == &p.options[p.selected] {
-			return m.togglePluginSwitch(p, d, g.pluginRows[row])
+	preview := g.previewEntry != nil && x-g.x >= g.previewLeft && x-g.x < g.w-3
+	// A refresh or selection change may precede the next frame. Reject
+	// stale instance clicks too: the catalog may have been reordered.
+	_, remote := p.stash.(*daemonSettingsPage)
+	if g.previewEntry != nil && (preview || remote) && g.previewEntry != &p.options[p.selected] {
+		return nil
+	}
+	if preview {
+		if row < 0 || row >= len(g.pluginRows) {
+			return nil
+		}
+		o := g.pluginRows[row]
+		switch d := p.stash.(type) {
+		case *pluginsPage:
+			if d.list == nil {
+				return m.togglePluginSwitch(p, d, o)
+			}
+		case *daemonSettingsPage:
+			if tool, ok := o.data.(backendToolRow); ok && !o.disabled && !d.busy && d.backend.list == nil {
+				return m.chooseBackendTool(p, d, tool)
+			}
 		}
 		return nil
 	}
@@ -321,7 +337,7 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 			i = g.optionLines[row]
 		}
 		if i < len(vis) {
-			if g.previewPlugin == nil && len(g.pluginRows) > 0 && &p.options[vis[i]] != &g.pluginRows[row] {
+			if g.previewEntry == nil && len(g.pluginRows) > 0 && &p.options[vis[i]] != &g.pluginRows[row] {
 				return nil // the plugin editor was rebuilt since this frame
 			}
 			p.moveTo(m, i)

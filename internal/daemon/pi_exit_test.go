@@ -226,7 +226,7 @@ func TestPiCloseRechecksIdle(t *testing.T) {
 			case "busy":
 				h.inflight++
 			case "queued":
-				r.queue = []*routeInput{{}}
+				enqueueInputs(t, &r.queue, &routeInput{})
 			case "retry":
 				require.That(t, r.finishClose(r.close), "missing first probe")
 				_, ok := r.beginCloseProbe()

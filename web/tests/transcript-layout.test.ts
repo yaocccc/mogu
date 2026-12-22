@@ -1,7 +1,7 @@
 import { mount, shallowMount } from '@vue/test-utils'
 import { language } from '@/lib/i18n'
 import { markRaw, nextTick } from 'vue'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import TranscriptView, { layoutTranscript } from '@/features/transcript/TranscriptView.vue'
 import TurnView from '@/features/transcript/TurnView.vue'
 import { buildBlocks } from '@/features/transcript/blocks'
@@ -40,6 +40,45 @@ it('matches full layout across streaming, regrouping and window changes', () => 
     const { blocks, thinking } = layout
     expect({ blocks, thinking }, `step ${step}`).toStrictEqual(buildBlocks(items, undefined, opts))
   }
+})
+
+it('preserves a tool run when a hidden thought in the middle changes', () => {
+  const opts = { thinking: false, itemBase: 12 }
+  const items = [{ id: 'a', role: 'tool' }, { id: 'b', role: 'thinking', text: 'draft' }, { id: 'c', role: 'tool' }]
+  const first = layoutTranscript(items, undefined, opts)
+  items[1] = { ...items[1], text: 'updated' }
+  const before = first.blocks[0]
+  const after = layoutTranscript(items, first, opts).blocks[0]
+  if (before.kind !== 'turn' || after.kind !== 'turn') throw new Error('expected turn')
+  expect(after.parts[0]).toBe(before.parts[0])
+})
+
+it('does not regroup the stable prefix or replace unchanged parts on a streaming tail', () => {
+  const text = vi.fn(() => 'cached Markdown')
+  const items: Item[] = [
+    { id: 'reply', role: 'assistant', get text() { return text() } },
+    { id: 'call', role: 'tool' },
+    { id: 'last', role: 'assistant', thinking: 'plan', text: 'writing', running: true },
+  ]
+  const opts = { thinking: true, itemBase: 4 }
+  const previous = layoutTranscript(items, undefined, opts)
+  const old = previous.blocks[0]
+  text.mockClear()
+  items[2] = { ...items[2], text: 'writing more' }
+  const next = layoutTranscript(items, previous, opts)
+  expect(text).not.toHaveBeenCalled()
+  const turn = next.blocks[0]
+  if (old.kind !== 'turn' || turn.kind !== 'turn') throw new Error('expected turn')
+  expect(turn.parts.map(p => p.kind)).toEqual(['text', 'tools', 'thinking', 'text'])
+  for (let i = 0; i < 3; i++) expect(turn.parts[i]).toBe(old.parts[i])
+  expect(turn.parts[3]).not.toBe(old.parts[3])
+  expect(old.items[2].text).toBe('writing')
+
+  // A deferred boundary can split the turn and rejoin it on materialization.
+  const deferred = layoutTranscript([...items.slice(0, 2), { ...items[2], deferredBytes: 123 }], next, opts)
+  const restored = layoutTranscript(items, deferred, opts)
+  expect(text).not.toHaveBeenCalled()
+  expect(restored.blocks).toStrictEqual(buildBlocks(items, undefined, opts).blocks)
 })
 
 it('matches a fresh render as deferred rows move, translate and gain earlier rows', async () => {

@@ -179,6 +179,9 @@ func TestToolDisplaySubscriptionAndSettings(t *testing.T) {
 	catalog := proto.PluginList{Plugins: []proto.PluginInfo{{ID: "example", Active: true, Available: true, ToolViews: []string{"pi:review", "codex:other"}, ToolViewRPCs: []string{"worker.transcript"}}}}
 	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) { return catalog, nil })
 	openSetting(t, m)
+	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
+	press(t, m, key(tea.KeyTab, tea.ModShift))
+	expectUsageRequest(t, d, "backend.tools", `{}`)
 	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
 	expect(t, d, proto.MethodPluginsList, nil)
 	press(t, m, key(tea.KeyEnter, 0))

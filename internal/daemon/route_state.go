@@ -12,7 +12,7 @@ import (
 func (r *routeState) inFlight() bool {
 	return r.stopping || r.control.phase != controlIdle || r.sending != nil || len(r.turns) > 0
 }
-func (r *routeState) hasWork() bool { return r.inFlight() || len(r.queue) > 0 }
+func (r *routeState) hasWork() bool { return r.inFlight() || r.queue.len() > 0 }
 func (r *routeState) hasDebt() bool { return r.acceptedDebt != nil || r.terminalDebt != nil }
 func (r *routeState) awaitingReceipt() bool {
 	return r.sending != nil || r.acceptedDebt != nil || r.control.phase == controlWithdrawal
@@ -46,7 +46,7 @@ func (h *handle) activeIntentAvailable(route, thinking string) bool {
 	if h.observingRun() || r.writer != nil && r.writer.ExecutionPolicy().UnkeyedTurns && r.unkeyedSteerTarget() == "" {
 		return false
 	}
-	return r.control.phase != controlWithdrawal && !r.stopping && len(r.queue) == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
+	return r.control.phase != controlWithdrawal && !r.stopping && r.queue.len() == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
 }
 
 func (h *handle) routePresentation() (string, []string) {
@@ -54,7 +54,7 @@ func (h *handle) routePresentation() (string, []string) {
 	if h.logicalID == "" {
 		return "", nil
 	}
-	cache := h.presentationEvidence()
+	cache := &r.presentation
 	if r.acceptedDebt != nil || slices.ContainsFunc(r.pending, func(o proto.OperationStatus) bool {
 		return o.State == "unknown" || o.State == "create_unknown" || o.Reason == "terminal_unknown"
 	}) {
@@ -67,9 +67,9 @@ func (h *handle) routePresentation() (string, []string) {
 		if r.sending.op.State != "send_attempting" {
 			sw = "preparing"
 		}
-	case r.paused && len(r.queue) > 0:
+	case r.paused && r.queue.len() > 0:
 		sw = "blocked"
-	case len(r.queue) > 0:
+	case r.queue.len() > 0:
 		sw = "waiting"
 	}
 
@@ -108,7 +108,7 @@ func (h *handle) routePresentation() (string, []string) {
 	if route.BackendID != source && (h.creation != nil || !h.canTransfer(&routeInput{member: catalog.Member{Instance: source}, route: route})) {
 		return "blocked", nil
 	}
-	if !h.routeAdmissionBusy() && len(r.queue) == 0 || r.fitsQueue(1, 1) && h.s.queueMemory.Load() < serverQueueBytes {
+	if !h.routeAdmissionBusy() && r.queue.len() == 0 || r.queue.hasRoom() {
 		intents = append(intents, "next")
 	}
 	if h.activeIntentAvailable(r.selected, r.thinking) {
@@ -195,14 +195,17 @@ func (h *handle) primePresentation() {
 	r.presentation.record(ok, blocked, applied)
 }
 
-func (h *handle) presentationEvidence() *presentationCache {
+func (h *handle) schedulePresentationEvidence() {
+	if h.logicalID == "" {
+		return
+	}
 	c := &h.routes.presentation
 	k := presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: h.routes.epoch}
 	if c.key != k {
 		c.key = k
 		h.invalidateDelivery()
 	}
-	if c.read == evidenceDirty && k.id != "" {
+	if c.read == evidenceDirty {
 		c.read = evidenceLoading
 		c.reads++
 		requireProof := h.creation == nil && h.ownerCapabilities().RequireAppliedSelection
@@ -214,7 +217,6 @@ func (h *handle) presentationEvidence() *presentationCache {
 			})
 		})
 	}
-	return c
 }
 
 // Even an A -> B -> A change invalidates the sole outstanding read.

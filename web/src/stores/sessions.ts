@@ -134,8 +134,19 @@ export const onHome = computed(() => !activeTab.value && !pinned.value)
 /** The sessions of the Active list, in order. */
 export const activeTabs = computed<Tab[]>(() => sessions.active.map(getTab).filter((t): t is Tab => !!t))
 
-// Per-tab bookkeeping that the UI never renders.
+// Reading state survives the scrollport (empty screens, loading, remounts).
+// Keep only semantic coordinates and scalar tail metadata, never DOM or items.
+export interface SessionViewport {
+  logicalId?: string
+  following: boolean
+  unseen: boolean
+  anchor?: { kind: 'block' | 'part' | 'tool'; key: string; index: number; offset: number }
+  scrollTop: number
+  tail?: readonly unknown[]
+}
+
 interface Runtime {
+  viewport?: SessionViewport
   titleVersion?: number
   provisional?: string
   subToken?: { buffer?: Patch[], cancelWait?: () => void }
@@ -162,6 +173,22 @@ function rt(tab: Tab): Runtime {
     runtime.set(tab.id, r)
   }
   return r
+}
+
+// A session can acquire its first durable ID or a new subscription handle
+// without changing its view. A handoff to another logical session cannot.
+const recordings = new Map<string, SessionViewport>()
+export function sessionViewport(tab: Tab | null, recording = ''): SessionViewport {
+  const create = (): SessionViewport => shallowReactive({ following: true, unseen: false, scrollTop: 0 })
+  if (!tab) {
+    if (!recording) return create()
+    if (!recordings.has(recording)) recordings.set(recording, create())
+    return recordings.get(recording)!
+  }
+  const r = rt(tab)
+  if (!r.viewport || (r.viewport.logicalId && r.viewport.logicalId !== tab.logicalId)) r.viewport = create()
+  r.viewport.logicalId = tab.logicalId
+  return r.viewport
 }
 
 // ---- queries ----
@@ -479,6 +506,8 @@ function claimCreation(tab: Tab, info: SessionInfo) {
 }
 
 function replaceRow(other: Tab, tab: Tab) {
+  const viewport = rt(other).viewport
+  if (viewport) rt(tab).viewport = viewport
   const index = sessions.active.indexOf(other.id)
   if (index >= 0) sessions.active[index] = tab.id
   if (sessions.activeId === other.id) sessions.activeId = tab.id
@@ -924,6 +953,7 @@ async function reopen(tab: Tab, recoveringCreation?: string): Promise<void> {
       const wasActive = sessions.activeId === cur.id
       if (wasActive) sessions.activeId = ''
       if (!other.draft && cur.draft) other.draft = cur.draft
+      rt(other).viewport ??= r.viewport
       removeTab(cur.id)
       if (wasActive) activate(other.id)
       return
@@ -1819,6 +1849,7 @@ export const installSessionStore = once(() => {
     cache = undefined
     dismissedWork.clear()
     runtime.clear()
+    recordings.clear()
     stash.drafts = {}
     stash.fresh = {}
   })

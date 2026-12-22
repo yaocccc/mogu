@@ -111,9 +111,13 @@ func TestSettingGroupSwitchPreviewAndDraft(t *testing.T) {
 	require.That(t, p.stash.(*dashboardPage).layout[0].Hidden != first.Hidden && m.opts.Dashboard.Normalized()[0] == first)
 	press(t, m, key('s', tea.ModCtrl), key(' '))
 	require.That(t, m.opts.Dashboard.Normalized()[0].Hidden != first.Hidden, "draft mutated the saved layout")
+	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
 	press(t, m, key(tea.KeyTab, tea.ModShift), key(tea.KeyTab, tea.ModShift))
+	expectUsageRequest(t, d, "backend.tools", `{}`)
+	press(t, m, key(tea.KeyTab, tea.ModShift))
 	require.That(t, p.settings.group == "connection")
-	press(t, m, key(tea.KeyTab))
+	press(t, m, key(tea.KeyTab), key(tea.KeyTab))
+	expectUsageRequest(t, d, "backend.tools", `{}`)
 	require.That(t, p.settings.group == "appearance")
 	noQueuedRequest(t, d)
 }
@@ -249,6 +253,7 @@ func TestSettingArrowNavigation(t *testing.T) {
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	d.on(proto.MethodPluginsList, fixedReply(proto.PluginList{}, nil))
 	p := openSetting(t, m)
+	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
 	groups := m.settingGroups()
 	require.That(t, p.settings.group == "appearance" && len(p.options) == 5)
 
@@ -270,7 +275,10 @@ func TestSettingArrowNavigation(t *testing.T) {
 	}
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	expect(t, d, proto.MethodPluginsList, nil)
+	expectUsageRequest(t, d, "backend.tools", `{}`)
 	press(t, m, key(tea.KeyLeft))
+	expectUsageRequest(t, d, "backend.tools", `{}`)
+
 	require.That(t, p.settings.group == groups[len(groups)-1].value && m.top() == p, "left did not wrap")
 	press(t, m, key(tea.KeyTab))
 	require.That(t, p.settings.group == "appearance", "Tab did not wrap")

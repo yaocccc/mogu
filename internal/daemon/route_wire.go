@@ -106,6 +106,10 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if ns == "" {
 		return proto.SessionOpened{}, logicalUnavailable("unverified_identity")
 	}
+	disabled, e := s.disabledTools(i.ID, i.Kind)
+	if e != nil {
+		return proto.SessionOpened{}, e
+	}
 	path, e := reserveNativePath(i, v.Cwd)
 	if e != nil {
 		return proto.SessionOpened{}, e
@@ -131,8 +135,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	defer func() { resultErr = h.recordCreateResult(v, resultErr) }()
 	h.routes.first = first
 	h.logicalID = d.ID
-	h.routes.writerInstance = i.ID
-	h.routes.epoch = 1
+	epoch := h.routes.reserveCreation(i.ID)
 	row, e := s.index.SelectRoute(s.ctx, d.ID, r.RouteID, v.Thinking, d.SelectionVersion)
 	if e != nil {
 		_ = s.index.EndUnsentCreate(s.ctx, v.CreationID)
@@ -151,10 +154,11 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		}
 	}
 	req := driver.OpenRequest{
-		CWD: v.Cwd, Epoch: 1, CreatePath: path, RecordLease: recordLease,
+		CWD: v.Cwd, Epoch: epoch, CreatePath: path, RecordLease: recordLease,
 		AutoTitle: first == "", HasAlias: h.routes.aliased.Load,
-		NewToolUsage: s.plugins.newToolUsage(i.Kind),
-		IssueMCP:     s.mcp.issue,
+		DisabledTools: disabled,
+		NewToolUsage:  s.plugins.newToolUsage(i.Kind),
+		IssueMCP:      s.mcp.issue,
 	}
 	if isPrimary {
 		req.InitialModel = driver.Model{Provider: r.Provider, ID: r.Model}
@@ -169,7 +173,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		}
 		return proto.SessionOpened{}, e
 	}
-	h.routes.writer = w
+	h.routes.attachWriter(w)
 	// Reserve this logical actor across publication of the newly allocated key.
 	var key driver.NativeKey
 	release, e := s.reserveLogicalOpen(s.ctx, d.ID)
@@ -358,7 +362,7 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 				h.routeRequestReady(p, f)
 				return
 			}
-			if h.routes.writer != w || h.routes.epoch != epoch {
+			if !h.routes.matchesWriter(w, epoch) {
 				// The directory is that of a binding replaced during the read.
 				e = logicalUnavailable("binding_changed")
 			}

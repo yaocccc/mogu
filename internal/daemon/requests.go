@@ -102,9 +102,9 @@ func validTrustReply(raw json.RawMessage) bool {
 // answer is first-come-first-served: the dialog leaves Meta.Dialogs before the
 // response is written, so a concurrent answer gets not_found.
 func (h *handle) answer(p *peer, id uint64, v proto.DialogResponse) {
-	if r := h.routes.dialogs[v.Dialog]; r != nil {
+	if r := h.interaction.lookup(v.Dialog); r != nil {
 		h.answerRouteDialog(p, id, v, r)
 		return
 	}
-	p.reply(id, nil, problem(proto.CodeNotFound, "dialog no longer pending"))
+	p.reply(id, nil, errDialogNotPending)
 }

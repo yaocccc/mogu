@@ -579,6 +579,18 @@ Each `proto.PluginInfo` has `id` and the following settings and status:
 
 **Refresh and recover.** Plugin changes, reloads and changes to the built-in quota switch can send `plugins.changed` to every authenticated connection. Refetch `plugins.list` if displaying it. When the event contains a `widgets` array, replace `daemon.info.pluginWidgets` in full. An empty array clears registrations. An omitted field leaves them unchanged. If the outcome of a change is unknown, refetch the list and avoid automatic retries.
 
+### Backend tool settings
+
+`backend.tools` (no parameters) lists configurable instances and their saved exclusions. `backend.setToolDisabled` takes exactly `{"instanceId":"work","tool":"bash","disabled":true}`; use `false` to remove that exclusion. Each write sets one target state idempotently. Both methods return the same snapshot, for example:
+
+```json
+{"instances":[{"instanceId":"work","label":"Work","tools":["read","bash"],"customNames":true,"disabledTools":["bash"]}]}
+```
+
+All lists are arrays, even when empty. Only `instanceId` identifies a row; `label` is for display. Names are exact, case-sensitive and match `^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$`. If `customNames` is false, only names in `tools` are accepted; otherwise these are suggestions. Invalid parameters, unknown instances, unsupported tools or exceeding 128 exclusions per instance give `bad_request`. A full request queue gives `busy`; unreadable or unwritable settings give `unavailable`.
+
+Changes affect future session process starts and resumes, not running processes. The list is not a live inventory or a permission boundary. An actual change sends `{"event":"backend.toolsChanged","data":{}}` to all authenticated clients including the caller. Refresh with `backend.tools` on invalidation or if a write is unconfirmed.
+
 ### Plan usage settings
 
 These are daemon-wide RPCs for plan quotas across backend instances, not session or plugin commands. They use the daemon host's logins. Preferences apply to all clients. None of these calls changes the connection's `usage.changed` subscription.

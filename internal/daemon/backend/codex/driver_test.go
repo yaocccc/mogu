@@ -6,14 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
+	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -134,6 +137,76 @@ func TestWriterIgnoresLegacyLockDirectory(t *testing.T) {
 	require.NoError(t, proof.Close())
 	data, err := os.ReadFile(path)
 	require.That(t, err == nil && string(data) == "legacy", err)
+}
+
+func TestCodexDisabledTools(t *testing.T) {
+	r := setup(t)
+	// Observe requests without changing the offline peer's responses or argv checks.
+	wrapper := fmt.Sprintf(`#!/usr/bin/env python3
+import os, runpy, sys
+def record(stream):
+    with open(os.path.join(os.environ["CODEX_HOME"], "requests"), "a") as out:
+        for line in stream:
+            print(line, end="", file=out, flush=True)
+            yield line
+sys.stdin = record(sys.stdin)
+runpy.run_path(%q, run_name="__main__")
+`, r.d.bin)
+	r.d.bin = filepath.Join(r.root, "record")
+	require.NoError(t, os.WriteFile(r.d.bin, []byte(wrapper), 0700))
+	req := driver.OpenRequest{CWD: r.cwd, Epoch: 1, DisabledTools: []string{
+		"web_search", "update_plan", "request_user_input", "view_image", "shell_tool",
+		"features.unified_exec", "apply_patch", "--dangerously-bypass-approvals-and-sandbox",
+	}}
+	for range 3 {
+		b, err := r.d.Open(t.Context(), req)
+		require.NoError(t, err)
+		key := b.Source().Key
+		require.NoError(t, b.Close())
+		if req.Resume != nil {
+			req.DisabledTools = []string{"unknown"}
+			req.IssueMCP = nil
+		} else {
+			req.IssueMCP = func(askquestion.Host) (string, string, func(), error) {
+				return "http://127.0.0.1:1/mcp", "fixture", func() {}, nil
+			}
+		}
+		req.Resume = &key
+	}
+	f, err := os.Open(filepath.Join(r.home, "requests"))
+	require.NoError(t, err)
+	defer f.Close()
+	want := map[string]any{
+		"web_search":                "disabled",
+		"tools.update_plan.enabled": false,
+		"tools.experimental_request_user_input.enabled": false,
+		"features.view_image":                           false,
+		"features.shell_tool":                           false,
+	}
+	var methods []string
+	for dec := json.NewDecoder(f); dec.More(); {
+		var q struct {
+			Method string
+			Params map[string]any
+		}
+		require.NoError(t, dec.Decode(&q))
+		if q.Method == "thread/start" || q.Method == "thread/resume" {
+			methods = append(methods, q.Method)
+			if len(methods) == 2 {
+				config, _ := q.Params["config"].(map[string]any)
+				servers, _ := config["mcp_servers"].(map[string]any)
+				require.That(t, len(servers) == 1, "missing MCP server on resume")
+				delete(config, "mcp_servers")
+			}
+			if len(methods) <= 2 {
+				require.That(t, reflect.DeepEqual(q.Params["config"], want), q.Method, q.Params)
+				continue
+			}
+		}
+		_, set := q.Params["config"]
+		require.That(t, !set, "unexpected config", q.Method, q.Params)
+	}
+	require.That(t, reflect.DeepEqual(methods, []string{"thread/start", "thread/resume", "thread/resume"}), methods)
 }
 
 func TestNativeCatalogAndExecution(t *testing.T) {

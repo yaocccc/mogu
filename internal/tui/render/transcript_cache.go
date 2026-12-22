@@ -18,7 +18,7 @@ import (
 // concurrent layout job. Transcript only updates the receiving cache. It retains
 // only the latest document's sections, not every version of streaming output.
 // Completed bubbles reuse their layout; a changing assistant bubble additionally
-// reuses Markdown for its unchanged messages before recomputing its frame.
+// reuses measured thinking, tool and Markdown parts before recomputing its frame.
 type TranscriptCache struct {
 	theme    config.Theme
 	opts     Options
@@ -29,6 +29,7 @@ type cachedSection struct {
 	items    []transcriptItemKey
 	doc      Document
 	markdown map[markdownKey]markdownBody
+	turn     []turnItem
 }
 
 type markdownKey struct {
@@ -238,7 +239,19 @@ func (c *TranscriptCache) transcript(items []view.Item, theme config.Theme, opts
 				maputil.Put(&used, key, m)
 				return m
 			}
-			section.doc = renderSection(chunk, theme, opts, cachedMarkdown)
+			var turn *turnCache
+			if assistantRole(chunk[0].Role) && (len(chunk) > 1 || opts.ShowThinking && chunk[0].Thinking != "") {
+				turn = &turnCache{
+					old: section.turn, next: make([]turnItem, len(chunk)),
+					before: section.items, after: keys,
+					folds: previousFolds, foldsChanged: foldsChanged,
+				}
+			}
+			section.doc = renderSection(chunk, theme, opts, cachedMarkdown, turn)
+			section.turn = nil
+			if turn != nil {
+				section.turn = turn.next
+			}
 			section.items, section.markdown = keys, used
 		}
 		return section

@@ -329,7 +329,7 @@ type popupGeom struct {
 	active, editable bool
 	settingGroups    []settingGroupHit
 	pluginRows       []option // visible switches in the editor or its preview
-	previewPlugin    *option  // catalog entry that owns the preview
+	previewEntry     *option  // catalog entry that owns the preview
 	previewLeft      int
 	filters          []filterTab // /resume scope row, relative to the inner left edge
 	archiveSelection *option

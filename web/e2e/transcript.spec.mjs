@@ -577,6 +577,24 @@ test('appending live rows preserves each scroll step before and after scroll eve
     await transcript.locator('[data-id="line-' + count + '"]').waitFor({ state: 'attached' })
     assert.equal(await settledY(), expected, 'append restored the pre-scroll reading position')
     assert.deepEqual(moved, steps, 'wheel step lost during append')
+
+    // The empty screen unmounts the transcript, not the session.
+    const current = page.locator('[data-testid="active-row"] [data-active="true"]')
+    const title = await current.getByTestId('active-title').innerText()
+    const reopen = async () => {
+      await page.getByTestId('new-session').click()
+      await transcript.waitFor({ state: 'detached' })
+      await page.getByTestId('active-title').filter({ hasText: title }).click()
+      await line.waitFor({ state: 'attached' })
+    }
+    await reopen()
+    assert.ok(Math.abs(await settledY() - expected) <= 1, 'remount moved the reading line')
+    await page.getByTestId('latest').click()
+    await afterLayout(page)
+    await reopen()
+    await settledY()
+    assert.equal(await page.getByTestId('latest').count(), 0)
+    assert.ok(await transcript.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop <= 1))
     assert.deepEqual(errors, [])
   } finally { await context.close() }
 })
@@ -605,6 +623,11 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
           f.result.items = Array.from({ length: 100 }, (_, i) => [20, 21].includes(i)
             ? { id: inputs[i - 20].id, role: 'user', deferredBytes: bytes[i - 20].length }
             : { id: 'anchor-' + i, role: 'user', text: 'Reading line ' + i })
+          f.result.items.splice(75, 4,
+            { id: 'wide', role: 'assistant', text: 'Wrapping text before the reading point. '.repeat(25) },
+            { id: 'card1', role: 'tool', toolName: 'read', hasResult: true },
+            { id: 'card2', role: 'tool', toolName: 'read', hasResult: true },
+            { id: 'reading', role: 'assistant', text: 'Reading inside a turn.\n\nAnother paragraph.' })
           f.result.items.push({ id: 'notice', role: 'custom', text: 'Notice' }, { id: 'summary', role: 'system', text: 'Summary' })
           return f
         }
@@ -656,6 +679,21 @@ test('nearby history reads are serial, anchored and retry only on request', asyn
     await poll(() => reads.length === 3, 5000, 'timed out: explicit retry')
     reads[2].answer(true)
     await transcript.getByTestId('history-deferred').waitFor({ state: 'detached' })
+
+    // Keep the visible sub-block, not the top of its much taller turn.
+    const reading = transcript.locator('[data-history-part="text:reading"]')
+    await reading.evaluate(align, -8)
+    await afterLayout(page)
+    const offset = () => reading.evaluate(row => row.getBoundingClientRect().top -
+      row.closest('[data-testid="transcript"]').getBoundingClientRect().top)
+    const before = await offset()
+    await transcript.getByTestId('tool-group-toggle').evaluate(el => el.click())
+    await transcript.getByTestId('tool-group-body').waitFor({ state: 'attached' })
+    await afterLayout(page)
+    assert.ok(Math.abs(await offset() - before) < 4, 'opening calls moved the visible reply')
+    await page.setViewportSize({ width: 880, height: 680 })
+    await afterLayout(page)
+    assert.ok(Math.abs(await offset() - before) < 4, 'reflow moved the visible reply')
   } finally { await context.close() }
 })
 
