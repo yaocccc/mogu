@@ -103,7 +103,7 @@ func TestPrepareFileRejectsInvalidHistory(t *testing.T) {
 }
 
 func TestHistoryRecordLimit(t *testing.T) {
-	require.Thatf(t, recordLimit == 256<<20, "unexpected history budget: %d", recordLimit)
+	require.Thatf(t, recordLimit == 256<<20 && scanRecordLimit == 64<<20, "unexpected history budgets: %d / %d", recordLimit, scanRecordLimit)
 	// Exercise the exact boundary with small fragments, including a newline
 	// arriving in a separate read after the last allowed byte.
 	const limit = 1 << 20

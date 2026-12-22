@@ -160,15 +160,23 @@ trap 'exit 143' TERM
 set -m
 pids=()
 if (( ${#others[@]} )); then
-	sandbox go test "${flags[@]}" "${others[@]}" &
+	other_flags=("${flags[@]}")
+	if [[ $mode == test-race ]]; then
+		# Cap package and t.Parallel fan-out while hot -race shards share the
+		# same CPUs; targeted runs without hot packages exit above at full speed.
+		other_p=$(( jobs / 3 ))
+		if (( other_p < 1 )); then other_p=1; fi
+		other_flags+=(-p "$other_p" -parallel 2)
+		sandbox env GOMAXPROCS=2 go test "${other_flags[@]}" "${others[@]}" &
+	else
+		sandbox go test "${other_flags[@]}" "${others[@]}" &
+	fi
 	pids+=("$!")
 fi
 sandbox go test "${flags[@]}" -c -o "$work/" "${hot[@]}"
 for pkg in "${hot[@]}"; do
 	if [[ $pkg == ./internal/tui ]]; then
-		# The dashboard layout sweep alone takes a full shard under -race.
 		slots=$(( (jobs + 2) / 3 ))
-		if [[ $mode == test-race && $jobs -ge 5 && $slots -lt 3 ]]; then slots=3; fi
 		shard "$pkg" "$slots"
 	elif (( focused_slots )); then
 		shard "$pkg" "$focused_slots"

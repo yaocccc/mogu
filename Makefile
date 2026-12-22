@@ -1,4 +1,4 @@
-.PHONY: all build dev mogud tui web test test-race test-changed test-fast test-infra verify
+.PHONY: all build dev mogud tui web test test-race test-changed test-fast test-stress test-infra verify
 
 local_cpu := bash tests/local-cpu.sh
 
@@ -26,13 +26,17 @@ web/node_modules/.package-lock.json: web/package.json web/package-lock.json
 	cd web && exec bash ../tests/local-cpu.sh npm ci
 
 # Pass filters as literal data, including regexp anchors like '$'.
-test test-race test-changed test-fast: override export RUN := $(value RUN)
-test test-race: override export PKG := $(value PKG)
+test test-race test-changed test-fast test-stress: override export RUN := $(value RUN)
+test test-race test-stress: override export PKG := $(value PKG)
 test-changed test-fast: override export RACE := $(value RACE)
-test test-race test-changed test-fast: override export JOBS := $(value JOBS)
+test-changed test-fast: override export BASE := $(value BASE)
+test-changed: override export E2E := $(value E2E)
+test-stress: override export REPEAT := $(value REPEAT)
+test test-race test-changed test-fast test-stress: override export JOBS := $(value JOBS)
 test test-race:
 	@$(local_cpu) bash tests/go-test.sh $@
 
+# Merge-candidate verification: docs, Web unit+build, Go -race, and browser E2E.
 verify:
 	@$(local_cpu) python3 -u tests/verify.py
 
@@ -45,10 +49,14 @@ test-infra: mogud
 	@$(local_cpu) bash tests/e2e-env-test.sh
 	@echo 'Test infrastructure checks passed.'
 
-# Directly changed packages and known fixture consumers; no browser tests.
+# Incremental regression: changed packages, reverse Go deps, docs/infra, and Web unit tests (E2E=1 to run suggested specs).
 test-changed:
 	@$(local_cpu) bash tests/test-changed.sh
 
-# Opt-in: narrow the incremental selection where possible.
+# Fast inner loop during editing: directly changed focused Go tests and related Web unit tests.
 test-fast:
 	@$(local_cpu) bash tests/test-changed.sh --fast
+
+# On-demand stress, large-payload, benchmark, and repeat (-count=REPEAT) checks.
+test-stress:
+	@$(local_cpu) bash tests/test-stress.sh

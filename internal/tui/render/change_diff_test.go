@@ -16,6 +16,7 @@ func TestChangeContentWidthAndSingleLine(t *testing.T) {
 	long := strings.Repeat("中文👩‍💻 abc ", 60) + "HIDDEN-END"
 	for _, width := range []int{1, 4, 20, 70, 100, 240} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			t.Parallel()
 			rows := writtenGrid(long, "file.txt", width, testTheme())
 			require.Thatf(t, len(rows) == 2, "one source line wrapped into %d rows", len(rows))
 			checkWidth(t, strings.Join(rows, "\n"), min(width, 100))

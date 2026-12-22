@@ -43,7 +43,17 @@ func TestProcessLiveDuringReap(t *testing.T) {
 	}
 }
 
+func shortExitGrace(t *testing.T) {
+	t.Helper()
+	oldExit, oldDrain := writerExitGrace, stdoutDrainGrace
+	writerExitGrace, stdoutDrainGrace = 200*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() {
+		writerExitGrace, stdoutDrainGrace = oldExit, oldDrain
+	})
+}
+
 func TestLauncherExitBoundsPendingRPC(t *testing.T) {
+	shortExitGrace(t)
 	for _, n := range []int{1, eventQueueLimit + 2} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) {
 			c := testClient(t, "normal")
@@ -91,6 +101,7 @@ func TestLauncherExitBoundsPendingRPC(t *testing.T) {
 }
 
 func TestFinalReplyWithHeldStderr(t *testing.T) {
+	shortExitGrace(t)
 	c := testClient(t, "once")
 	held, err := os.OpenFile(fmt.Sprintf("/proc/%d/fd/2", c.PID()), os.O_WRONLY, 0)
 	require.NoError(t, err)

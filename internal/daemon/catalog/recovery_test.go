@@ -64,6 +64,7 @@ func TestMultiBackendStoreUnsafePaths(t *testing.T) {
 	}
 }
 func TestMultiBackendStoreRefusesUnknownIndex(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"future", "other_app", "missing_constraint", "corrupt", "empty", "foreign_key"} {
 		t.Run(name, func(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "state")
@@ -95,6 +96,7 @@ func TestMultiBackendStoreRefusesUnknownIndex(t *testing.T) {
 	}
 }
 func TestInvalidStateRefusedWithBackupOnVersionMismatch(t *testing.T) {
+	t.Parallel()
 	const mismatch = `PRAGMA user_version=9;`
 	for name, sqlText := range map[string]string{
 		"missingInstallation": `DELETE FROM installation`,

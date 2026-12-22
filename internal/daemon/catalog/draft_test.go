@@ -53,6 +53,7 @@ func TestMultiBackendDraftImmutable(t *testing.T) {
 }
 
 func TestMultiBackendDraftUnsettled(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	for _, steps := range [][]string{
 		{"registered"}, {"queued"}, {"send_attempting"}, {"send_attempting", "accepted"},
@@ -140,6 +141,7 @@ func TestMultiBackendDraftReceipt(t *testing.T) {
 }
 
 func TestDraftTailRequiresDispatchAndReceipt(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	for _, tc := range []string{"lease", "unknown", "missing-dispatch", "other-source", "lost-fence", "terminal", "accepted", "acknowledged"} {
 		t.Run(tc, func(t *testing.T) {

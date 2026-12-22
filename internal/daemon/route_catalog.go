@@ -47,7 +47,7 @@ func (s *Server) draftDefault(i driver.Instance, models []driver.RouteModel, row
 	return id
 }
 
-const (
+var (
 	modelProbeBudget         = 2 * time.Second
 	selectedModelProbeBudget = 5 * time.Second
 )

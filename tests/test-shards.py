@@ -24,18 +24,22 @@ def schedule(names, slots, cache):
     # Seed the cold run with the outliers. Other tests initially share a
     # package average; even a rounded 0.00s costs something to run.
     seconds = {
-        'TestCodexFirstSendModelCheck': 9,
-        'TestCodexFirstSendModelTimeout': 10,
-        'TestMultiBackendRichJourneyTrace': 4.5,
-        'TestRoutedPiStartedAckOrdering': 3.8,
-        'TestHandledReceiptRetries': 3.8,
-        'TestDashboardLayoutNeverOverflows': 20 if 'race' in cache.name else 2,
+        'TestNativeHandoffCrashReplay': 11 if 'race' in cache.name else 6.4,
+        'TestPiControllerScenarios': 10.5 if 'race' in cache.name else 8.6,
+        'TestPiVisibleOwnerMutation': 8.3 if 'race' in cache.name else 4.9,
+        'TestMultiBackendRichJourneyTrace': 6.0 if 'race' in cache.name else 4.4,
+        'TestPiForkOwnerEdges': 6.0 if 'race' in cache.name else 3.4,
+        'TestControllerPiAbortMissingAck': 5.4,
+        'TestReconcileRoutedPi': 4.9 if 'race' in cache.name else 3.7,
+        'TestHandledReceiptRetries': 3.6,
+        'TestCodexFirstSendModelCheck': 2.5,
+        'TestKittyDrawCellSize': 4.0 if 'race' in cache.name else 0.8,
+        'TestDashboardLayoutNeverOverflows': 1.5 if 'race' in cache.name else 0.3,
+        'TestNativeQueuePreviewReuse': 3.5 if 'race' in cache.name else 0.7,
         'TestSessionForcedCloseReportsFailureWithoutBlockingReopen': 2,
         'TestCloseReclaimsDescendants': 2,
-        'TestClientExitDiagnostic': 2,
-        'TestStartedWriteCancellationInvalidatesTransport': 1,
         'TestSlowPreACKDialog': 1.4,
-        'TestPreACKDialogRespectsCallerDeadline': 0.8,
+        'TestPreACKDialogRespectsCallerDeadline': 1.4,
     }
     seconds.update(history(cache))
 

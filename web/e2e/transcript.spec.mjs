@@ -204,13 +204,20 @@ test('transcript rendering, details, following and performance', async (t) => {
     await page.getByTestId('image-viewer').waitFor({ state: 'hidden' })
   })
 
-  // ---- 300+ messages ----
+  // ---- bulk multi-page history (stress mode runs 150 turns & 120 scroll frames) ----
+  const stress = process.env.MOGU_STRESS === '1'
+  const bulkCount = stress ? 150 : 80
+  const lastBulk = 'BULK_' + bulkCount
+  const bulkPad = stress ? '' : ' ' + 'history '.repeat(35)
   t0 = Date.now()
-  for (let i = 1; i <= 150; i++) await wire.submit('BULK_' + i)
+  for (let i = 1; i <= bulkCount; i++) {
+    const body = i === 1 || i === bulkCount ? 'BULK_' + i : 'BULK_' + i + bulkPad
+    await wire.submit(body)
+  }
   metrics.bulkSendMs = Date.now() - t0
   // While following, the newest message is in view.
-  await transcript.getByText('BULK_150', { exact: true }).waitFor({ timeout: 20000 })
-  await waitForTurn(page, 'BULK_150')
+  await transcript.getByText(lastBulk, { exact: true }).waitFor({ timeout: 20000 })
+  await waitForTurn(page, lastBulk)
   const atEnd = await transcript.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)
   assert.ok(atEnd < 40, 'did not follow the end: ' + atEnd)
   metrics.items = await page.evaluate(() => document.querySelectorAll('[data-role]').length)
@@ -218,9 +225,9 @@ test('transcript rendering, details, following and performance', async (t) => {
   // Opening the long session from scratch.
   t0 = Date.now()
   await page.reload()
-  await page.getByTestId('transcript').getByText('BULK_150', { exact: true }).waitFor({ timeout: 20000 })
+  await page.getByTestId('transcript').getByText(lastBulk, { exact: true }).waitFor({ timeout: 20000 })
   metrics.reloadToLastMessageMs = Date.now() - t0
-  await waitForTurn(page, 'BULK_150')
+  await waitForTurn(page, lastBulk)
   metrics.blocks = await page.evaluate(() => document.querySelectorAll('[data-testid="transcript"] [data-role]').length)
 
   // The initial window excludes the oldest message. Reaching its top loads
@@ -259,9 +266,8 @@ test('transcript rendering, details, following and performance', async (t) => {
   await page.waitForFunction(() => { const el = document.querySelector('[data-testid="transcript"]'); return el && el.scrollHeight - el.scrollTop - el.clientHeight < 30 })
 
   // Scrolling the whole conversation, one step per frame.
-  metrics.scroll = await page.evaluate(async () => {
+  metrics.scroll = await page.evaluate(async (steps) => {
     const el = document.querySelector('[data-testid="transcript"]')
-    const steps = 120
     const from = el.scrollTop
     const deltas = []
     let last = performance.now()
@@ -275,15 +281,15 @@ test('transcript rendering, details, following and performance', async (t) => {
     deltas.sort((a, b) => a - b)
     const avg = deltas.reduce((a, b) => a + b, 0) / deltas.length
     return { from, avgFrameMs: +avg.toFixed(1), p95FrameMs: +deltas[Math.floor(deltas.length * 0.95)].toFixed(1), maxFrameMs: +deltas[deltas.length - 1].toFixed(1) }
-  })
+  }, stress ? 120 : 30)
   assert.ok(metrics.scroll.p95FrameMs < 100, 'scrolling stalls: ' + JSON.stringify(metrics.scroll))
 
   // ---- following: scrolling up stops it, "Latest" resumes ----
   // Start with the same bounded window the daemon will publish on reset,
   // rather than comparing scrollTop across eviction of multiple old pages.
   await page.reload()
-  await transcript.getByText('BULK_150', { exact: true }).waitFor()
-  await waitForTurn(page, 'BULK_150')
+  await transcript.getByText(lastBulk, { exact: true }).waitFor()
+  await waitForTurn(page, lastBulk)
   await page.waitForFunction(() => { const el = document.querySelector('[data-testid="transcript"]'); return el && el.scrollHeight - el.scrollTop - el.clientHeight < 30 })
   await transcript.hover()
   await page.mouse.wheel(0, -600)

@@ -1300,14 +1300,16 @@ test('RECENTS previews five rows and keeps expanded rows on resize; ACTIVE resto
   await more.click()
   await waitBeforeDeadline(async () => (await recentCount()) >= files.length, 15000, 'all eleven new sessions appear on the first page')
   await page.setViewportSize({ width: 1440, height: 560 })
+  await afterLayout(page)
   assert.ok((await recentCount()) >= files.length, 'short windows scroll rather than truncate history')
   const recent = page.getByTestId('recent-list')
   const fixed = () => page.getByTestId('sidebar').evaluate(sidebar =>
     [...sidebar.querySelectorAll('[data-testid="active"], h2, [data-testid="sidebar-checklists"], footer')]
       .map(el => [el.getBoundingClientRect().top, el.scrollTop]))
   const positions = await fixed()
+  const scrollRange = await recent.evaluate(el => Math.max(1600, el.scrollHeight - el.clientHeight + 200))
   await recent.hover()
-  await page.mouse.wheel(0, 1600)
+  await page.mouse.wheel(0, scrollRange)
   await waitBeforeDeadline(() => recent.evaluate(el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 1), 3000, 'recent sessions scroll to the end')
   // Deliver the boundary wheel before reversing; otherwise Chromium can
   // coalesce both wheel deltas into one downward scroll.

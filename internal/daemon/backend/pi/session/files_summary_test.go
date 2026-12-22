@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/activity"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -65,16 +66,26 @@ func TestListSummaryFastPathMetadata(t *testing.T) {
 	}
 }
 
-// Pad a valid record to one byte past the 64 MiB scan budget. The strict
-// history reader must still be able to decode it.
+// Pad a valid record to one byte past the scan budget (1 MiB by default so
+// every reader still crosses multiple 64 KiB buffers; full 64 MiB under MOGU_STRESS=1).
+// The strict history reader must still be able to decode it.
 func oversizedRecordFixture(t *testing.T, root, name, prefix, record string, after ...string) string {
 	t.Helper()
+	limit := scanRecordLimit
+	if os.Getenv("MOGU_STRESS") != "1" {
+		limit = 1 << 20
+		oldScan, oldActivity := scanRecordLimit, activity.MaxRecordBytes
+		scanRecordLimit, activity.MaxRecordBytes = limit, limit
+		t.Cleanup(func() {
+			scanRecordLimit, activity.MaxRecordBytes = oldScan, oldActivity
+		})
+	}
 	path := writeSessionFixture(t, root, name, []byte(prefix))
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	require.NoError(t, err)
 	defer f.Close()
 	padding := strings.Repeat(" ", 64<<10)
-	for n := (64 << 20) + 1 - len(record); n > 0; n -= len(padding) {
+	for n := limit + 1 - len(record); n > 0; n -= len(padding) {
 		_, err = f.WriteString(padding[:min(n, len(padding))])
 		require.NoError(t, err)
 	}

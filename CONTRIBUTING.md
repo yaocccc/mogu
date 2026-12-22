@@ -72,20 +72,22 @@ Run at the repository root. Choose checks by risk; a narrower pass is not eviden
 
 | When | What to run |
 | --- | --- |
-| L1 · Editing | A focused test or `make test-fast`. For concurrency, use `make test-race` with the same filter or add `RACE=1` to incremental checks. |
-| L2 · Feature complete | `make test-changed` plus affected consumers and browser specs. For runner or sandbox changes, add `make test-infra` (selection, CPU split, scheduling, failure handling and sandbox lifecycle). |
-| L3 · Merge candidate | Run `make verify` once on the stable tree, without other heavy jobs. This covers the five checks below, not all of CI. |
-| L4 · CI or release | Check formatting, build, vet, infrastructure, first run, docs and the Web build (including type checking) as described below. For a release, also follow the release checklist. |
+| Docs only | Run `python3 tests/check-docs.py` only; skip Go and Web suites. |
+| L1 · Editing | A focused test (`make test PKG=... RUN=...`, a single Vitest or E2E spec) or `make test-fast`. For concurrency, use `make test-race` on the same filter or add `RACE=1`; avoid full suites while iterating. |
+| L2 · Feature complete | `make test-changed` (or `BASE=main` across committed branch changes): expands Go reverse dependencies, runs affected doc or `make test-infra` checks and Web unit tests, and prints affected browser specs. Add `E2E=1` or run the suggested `e2e/*.spec.mjs` when changing browser UI. |
+| L3 · Merge candidate | Run `make verify` once on the stable tree, without other heavy jobs. It runs docs, Web unit tests, Web build (with type checking), full Go `-race`, and browser E2E. |
+| L4 · CI or release | Also check formatting (`gofmt`), `make build test-infra`, `go vet ./...`, and `tests/first-run.sh`. For a release, also follow the release checklist. |
+| On-demand · Stress & repeat | `make test-stress` (large bursts, dense layout sweeps, long history/archive clicks, `MOGU_BENCH=1`), or `make test-stress PKG=... RUN=... REPEAT=10` for targeted flake investigation. |
 
 `make test` and `make test-race` run all Go packages by default. Filter by package and test name regex with `make test PKG=./internal/daemon RUN=Compact`, or check a subtree with `make test-race PKG=./internal/tui/...`.
 
-[Incremental checks](tests/test-changed.sh) compare the working tree with `HEAD`, including staged, unstaged and non-ignored new files. Run `npm ci` in `web/` first for Web checks.
+[Incremental checks](tests/test-changed.sh) compare the working tree with `HEAD` by default (staged, unstaged and non-ignored new files), or with `git merge-base` when `BASE=main` is set for multi-commit branches. Run `npm ci` in `web/` first for Web checks.
 
-- `make test-fast` selects related Go cases and Web unit tests where possible. Setting `RUN` replaces fast selection with a Go test name filter.
-- `make test-changed` runs directly changed Go packages and, for Web changes, all Web unit tests. Changes to Go module dependencies or test scripts under `tests/` trigger the full Go suite. Neither target traces reverse Go dependencies or runs browser tests. Test consumers separately when changing shared code.
-- Incremental checks normally skip `*.md`, `docs/` and root `LICENSE*` files. Check docs separately with `python3 tests/check-docs.py`.
+- `make test-fast` stays on directly changed focused Go cases and Vitest related tests without expanding Go reverse dependencies or running infra/browser checks. Setting `RUN` replaces fast selection with a Go test name filter.
+- `make test-changed` uses `go list` to expand Go reverse dependencies automatically, narrows `tests/` script edits to `make test-infra` or the relevant fake-backend consumers (only `go.mod`, `go.sum` or core sandbox edits run all Go packages), runs `python3 tests/check-docs.py` on doc/protocol edits, and reports affected `e2e/*.spec.mjs` specs (running them when `E2E=1` is set).
+- `make test-stress` opts into `MOGU_STRESS=1` and `MOGU_BENCH=1` (large streaming bursts, dense hover sweeps, heavy history/archive runs) or high-frequency race repeats via `REPEAT=N`; routine edits and PR CI skip these.
 
-[`make verify`](tests/verify.py) checks docs, Web unit tests, Go tests with and without race detection, and browser E2E. It ignores `PKG`, `RUN`, `JOBS` and `MOGU_E2E_JOBS`. Any failed check fails the command. Find each check’s log and exit code in the private temporary directory printed by the runner.
+[`make verify`](tests/verify.py) checks docs, Web unit tests, the Web build (including type checking), the full Go race suite (which runs every Go test without duplicating a separate non-race pass), and browser E2E. It ignores `PKG`, `RUN`, `JOBS` and `MOGU_E2E_JOBS`. Any failed check fails the command. Find each check’s log and exit code in the private temporary directory printed by the runner.
 
 Use `make test JOBS=1` to disable [Go test sharding](tests/test-shards.py) when debugging test order.
 
@@ -97,7 +99,7 @@ For reproduction, fix the [CPU budget](tests/local-cpu.sh), e.g. `make verify MO
 
 Run from the repository root in a **dedicated Bash shell**. [tests/e2e-env.sh](tests/e2e-env.sh) replaces the exported environment, preserves Go caches, clears client addresses and credentials and sets `PI_BIN` to the fake Pi. It isolates `HOME`, `MOGU_STATE_DIR`, `PI_CODING_AGENT_DIR` and `CODEX_HOME`. The Codex directory stays absent until a fixture creates it, so Pi tests cannot accidentally discover a local Codex installation.
 
-[CI](.github/workflows/ci.yml) checks formatting, builds the binaries and runs the infrastructure checks, vet and both Go test modes on pushes and pull requests. `make test-infra` builds the sandbox daemon and checks exit cleanup and PID validation with `tests/e2e-env-test.sh`; it does not need a browser. The tests need local sockets and a Linux filesystem with verifiable ownership of the sandbox and its ancestors.
+[CI](.github/workflows/ci.yml) triggers on `push` only for `main` and `v*` tags, on `pull_request` to `main`, and on manual `workflow_dispatch`, avoiding duplicate runs on PR branches and automatically cancelling superseded PR runs. Pull requests skip unaffected jobs by changed paths (docs-only runs `docs`, Web-only skips Go, TUI-only skips Web), while `main`, release tags and manual dispatches run the full suite. The Go job checks formatting, builds binaries, runs `make test-infra`, `go vet ./...`, sharded `make test-race MOGU_CPUS=all`, and `tests/first-run.sh`; the stress job runs only when `stress` is selected on `workflow_dispatch`. `make test-infra` builds the sandbox daemon and checks exit cleanup and PID validation with `tests/e2e-env-test.sh`; it does not need a browser. The tests need local sockets and a Linux filesystem with verifiable ownership of the sandbox and its ancestors.
 
 ```bash
 set -euo pipefail
@@ -106,8 +108,7 @@ set -euo pipefail
 test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
 make build test-infra
 go vet ./...
-go test -count=1 ./...
-GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
+make test-race
 ```
 
 Use [fake Pi](tests/fake_rpc.py), [fake Codex](tests/fake_codex_app_server.py), temporary data and fake HTTP transports. Never use live models, personal credentials, real quota endpoints or personal session data. Isolate `HOME` as well as `MOGU_STATE_DIR`.
@@ -168,13 +169,13 @@ npm test                 # unit tests, including the check of src/protocol/types
 npm run build            # type check, then the static site
 ```
 
-On every push and pull request, CI runs all `e2e/*.spec.mjs` with the runner’s Chrome, screenshots disabled and a two-CPU budget. The full run builds once and gives each suite its own sandboxed daemon and simulated Pi and Codex backends.
+On `main` pushes, release tags, and pull requests touching Web or daemon code, CI runs all `e2e/*.spec.mjs` with the runner’s Chrome, screenshots disabled and the runner’s full CPU budget (`MOGU_CPUS=all`). The full run builds once and gives each suite its own sandboxed daemon and simulated Pi and Codex backends.
 
-Run these commands from `web/`. Tests use cached Playwright Chromium or the executable in `MOGU_CHROMIUM` without downloading a browser. Set `MOGU_KEEP_E2E=1` to keep successful sandboxes.
+Run these commands from `web/`. Tests use cached Playwright Chromium or the executable in `MOGU_CHROMIUM` without downloading a browser. Set `MOGU_KEEP_E2E=1` to keep successful sandboxes. Heavy bulk-history and full-archive-click stress modes run only with `MOGU_STRESS=1`.
 
 ```bash
-# Full suite (same scope and budget as CI)
-MOGU_E2E_SHOTS=0 MOGU_CPUS=2 npm run e2e
+# Full suite (same scope as CI)
+MOGU_E2E_SHOTS=0 npm run e2e
 
 # Key regressions only (Bash, serial)
 npm run e2e -- e2e/{secure,archive,sidebar,daemons,plugin-actions,transcript,mobile-composer,mobile-nav,worker,themes,tools,thoughts,shell}.spec.mjs

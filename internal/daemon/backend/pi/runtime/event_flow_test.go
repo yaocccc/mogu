@@ -95,7 +95,11 @@ func largeNativeClient(t *testing.T) *Client {
 	return rpcFixtureClient(t, "TestLargeNativeBurstProcess", Config{NoSession: true})
 }
 func TestDirectLargeNativeBurstSurvivesSlowConsumer(t *testing.T) {
-	for _, mib := range []int{6, 20} {
+	sizes := []int{6}
+	if os.Getenv("MOGU_STRESS") == "1" {
+		sizes = append(sizes, 20)
+	}
+	for _, mib := range sizes {
 		t.Run(fmt.Sprint(mib), func(t *testing.T) {
 			c := largeNativeClient(t)
 			// Generous: the race detector on a small CI runner needs well over
@@ -122,8 +126,12 @@ func TestDirectBackpressureDoesNotBlockClose(t *testing.T) {
 	c := largeNativeClient(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	mib := 8
+	if os.Getenv("MOGU_STRESS") == "1" {
+		mib = 20
+	}
 	reply := make(chan error, 1)
-	go func() { _, err := c.Call(ctx, map[string]any{"type": "burst", "MiB": 20}); reply <- err }()
+	go func() { _, err := c.Call(ctx, map[string]any{"type": "burst", "MiB": mib}); reply <- err }()
 	// The second 20 MiB frame cannot fit in the pipe: writing it requires
 	// the reader to have handed off the first, already over the queue limit.
 	tick := time.NewTicker(10 * time.Millisecond)

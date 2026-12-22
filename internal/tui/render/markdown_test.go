@@ -2,6 +2,7 @@ package render
 
 import (
 	"math/rand/v2"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -110,9 +111,14 @@ func TestLiveMarkdownSplits(t *testing.T) {
 		{"html", "<div>\n\n**inner**\n\n</div>\n\n<!-- comment\n\nend -->\n\n\x1b[31mtext&#27;"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rng := rand.New(rand.NewPCG(17, 43))
+			stepMax := 60
+			if os.Getenv("MOGU_STRESS") == "1" {
+				stepMax = 27
+			}
 			var cuts []int
-			for i := 0; i < len(tc.body); i += 1 + rng.IntN(27) {
+			for i := 0; i < len(tc.body); i += 1 + rng.IntN(stepMax) {
 				cuts = append(cuts, i)
 			}
 			for _, token := range []string{"中", "👩", "```", "~~~", "- nested", "[id]:", "---"} {

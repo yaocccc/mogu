@@ -5,7 +5,9 @@ package daemon_test
 import (
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -17,18 +19,12 @@ type firstSendModelCase struct {
 }
 
 func TestCodexFirstSendModelCheck(t *testing.T) {
+	daemon.SetModelProbeBudgets(t, 400*time.Millisecond, 1500*time.Millisecond)
 	codexFirstSendModelCheck(t, []firstSendModelCase{
-		{"slow directory", map[string]any{"modelListDelay": 2.2}, ""},
+		{"slow directory", map[string]any{"modelListDelay": 0.45}, ""},
+		{"directory timeout", map[string]any{"modelListDelay": 1.8}, "model_catalog_timeout"},
 		{"directory error", map[string]any{"unavailable": []string{"model/list"}}, "model_catalog_unavailable"},
 		{"model removed", map[string]any{"removedModel": "codex-fixture"}, "route_unavailable"},
-	})
-}
-
-// The timeout case waits out the selected-model budget twice; keep it a
-// separate top-level test so sharded runs can schedule it independently.
-func TestCodexFirstSendModelTimeout(t *testing.T) {
-	codexFirstSendModelCheck(t, []firstSendModelCase{
-		{"directory timeout", map[string]any{"modelListDelay": 6}, "model_catalog_timeout"},
 	})
 }
 

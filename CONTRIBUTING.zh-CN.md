@@ -72,20 +72,22 @@ make build          # 生成 bin/mogu 和 bin/mogud
 
 | 时机 | 运行范围 |
 | --- | --- |
-| L1 · 编辑后 | 定向测试或 `make test-fast`。并发改动用相同筛选跑 `make test-race`，或给增量入口加 `RACE=1`。 |
-| L2 · 功能完成 | `make test-changed` 加受影响的消费者和浏览器用例。改测试脚本或沙箱时加 `make test-infra`（筛选、分核、调度、失败传递和沙箱生命周期）。 |
-| L3 · 合并候选 | 在稳定的候选树上跑一次 `make verify`，不同时另开重型检查。它覆盖下述五项，不等于完整 CI。 |
-| L4 · 复现 CI 或发布 | 按下文核对格式、构建、vet、设施自测、首次运行、文档和 Web 构建（含类型检查）。发布时另查发布清单。 |
+| 纯文档改动 | 只跑 `python3 tests/check-docs.py`，无需触发 Go 或 Web 测试。 |
+| L1 · 日常编辑 | 定向单测（`make test PKG=... RUN=...`、单文件 Vitest 或单文件 E2E）或 `make test-fast`。并发改动对相同范围跑 `make test-race` 或加 `RACE=1`，避免编辑期跑全量。 |
+| L2 · 阶段完成 | `make test-changed`（已提交多笔改动时用 `BASE=main`）：自动扩展 Go 反向依赖、受影响的文档/设施自测（`make test-infra`）和 Web 单测，并输出受影响的浏览器用例；涉及 UI 交互时加 `E2E=1` 或定向运行推荐的 `e2e/*.spec.mjs`。 |
+| L3 · 合并候选 | 在稳定的候选树上跑一次 `make verify`，不同时另开重型检查。它覆盖文档、Web 单测、Web 构建（含类型检查）、Go 全量竞态测试和浏览器 E2E。 |
+| L4 · 复现 CI 或发布 | 补充核对格式（`gofmt`）、`make build test-infra`、`go vet ./...`、`tests/first-run.sh`。发布时另查发布检查单。 |
+| 按需 · 压力与复跑 | `make test-stress`（大负载、高密度布局扫描、长历史与大归档、`MOGU_BENCH=1`），或 `make test-stress PKG=... RUN=... REPEAT=10` 定向复跑排查偶发问题。 |
 
 `make test` 和 `make test-race` 默认跑全部 Go 包。用 `make test PKG=./internal/daemon RUN=Compact` 按包和测试名正则筛选，或用 `make test-race PKG=./internal/tui/...` 检查整个子目录。
 
-[增量检查](tests/test-changed.sh)比较工作区与 `HEAD`，包括暂存、未暂存和未忽略的新文件。涉及 Web 时先在 `web/` 运行 `npm ci`。
+[增量检查](tests/test-changed.sh)默认比较工作区与 `HEAD`（含暂存、未暂存和未忽略的新文件），也可用 `BASE=main` 按 `git merge-base` 覆盖整个功能分支的提交。涉及 Web 时先在 `web/` 运行 `npm ci`。
 
-- `make test-fast` 尽量只跑相关 Go 用例和 Web 单测。指定 `RUN` 时改用 Go 测试名筛选。
-- `make test-changed` 跑直接改动的 Go 整包；改 Web 时跑全部 Web 单测。改 Go 模块依赖或 `tests/` 下的测试脚本会触发全量 Go 测试。两个入口都不追踪 Go 反向依赖，也不跑浏览器测试。改共享代码时请补测调用方。
-- 增量检查通常跳过 `*.md`、`docs/` 和根目录的 `LICENSE*`。文档另跑 `python3 tests/check-docs.py`。
+- `make test-fast` 只跑直接改动包的聚焦 Go 用例和 Vitest 相关单测，不做 Go 反向依赖扩展，也不跑测试设施或浏览器测试。指定 `RUN` 时改用 Go 测试名筛选。
+- `make test-changed` 通过 `go list` 自动追踪 Go 反向依赖并补测受影响的调用方；改 `tests/` 下的调度或脚本只触发 `make test-infra` 或对应假后端消费者（仅改 `go.mod`、`go.sum` 或核心沙箱才触发全量 Go）；改文档或协议自动跑 `python3 tests/check-docs.py`；改 Web 源码或 E2E 时列出受影响的 `e2e/*.spec.mjs`，传入 `E2E=1` 可自动执行。
+- `make test-stress` 按需开启 `MOGU_STRESS=1` 与 `MOGU_BENCH=1`（高负载流式突发、全密度布局扫描、长历史/全量点击归档），或通过 `REPEAT=N` 对指定包和用例做高频竞态复跑；常规开发和 PR CI 不默认执行。
 
-[`make verify`](tests/verify.py) 检查文档、Web 单测、Go 普通和竞态测试、浏览器 E2E，忽略 `PKG`、`RUN`、`JOBS` 和 `MOGU_E2E_JOBS`。任一项失败则命令失败；各项日志和退出码见输出中的私有临时目录。
+[`make verify`](tests/verify.py) 检查文档、Web 单测、Web 构建（含类型检查）、Go 全量竞态测试（覆盖全部 Go 用例，不重复执行非竞态整包）和浏览器 E2E，忽略 `PKG`、`RUN`、`JOBS` 和 `MOGU_E2E_JOBS`。任一项失败则命令失败；各项日志和退出码见输出中的私有临时目录。
 
 排查测试顺序时用 `make test JOBS=1` 关闭 [Go 测试分片](tests/test-shards.py)。
 
@@ -97,7 +99,7 @@ make build          # 生成 bin/mogu 和 bin/mogud
 
 在仓库根目录打开**独立的 Bash**，在同一 shell 内执行下面的命令。[tests/e2e-env.sh](tests/e2e-env.sh) 会重设导出的环境变量，保留 Go 缓存，清除客户端地址和凭据，将 `PI_BIN` 指向假 Pi，并隔离 `HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR` 和 `CODEX_HOME`。Codex 目录只由需要它的夹具创建，防止纯 Pi 测试意外发现本机 Codex。
 
-[CI](.github/workflows/ci.yml) 在 push 和 pull request 时检查格式、构建二进制并运行设施自测、vet、Go 普通测试与竞态测试。`make test-infra` 构建沙箱 daemon，通过 `tests/e2e-env-test.sh` 检查退出清理和进程身份核验，不需要浏览器。测试需要本地套接字，并需要能核验沙箱和上级目录属主的 Linux 文件系统。
+[CI](.github/workflows/ci.yml) 只在 `main` 分支和 `v*` 标签的 `push`、`pull_request` 以及手动 `workflow_dispatch` 时触发，消除 PR 分支上的重复运行，并在 PR 新提交到达时自动取消过时任务。PR 上按改动路径跳过无关任务（纯文档只跑 `docs`，纯 Web 跳过 Go，纯 TUI 跳过 Web）；`main`、标签和手动触发执行完整检查。Go 任务检查格式、构建二进制、运行 `make test-infra`、`go vet ./...`、分片竞态测试 `make test-race MOGU_CPUS=all` 和 `tests/first-run.sh`；压力套件仅在 `workflow_dispatch` 勾选 `stress` 时执行。`make test-infra` 构建沙箱 daemon，通过 `tests/e2e-env-test.sh` 检查退出清理和进程身份核验，不需要浏览器。测试需要本地套接字，并需要能核验沙箱和上级目录属主的 Linux 文件系统。
 
 ```bash
 set -euo pipefail
@@ -106,8 +108,7 @@ set -euo pipefail
 test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
 make build test-infra
 go vet ./...
-go test -count=1 ./...
-GORACE=atexit_sleep_ms=0 go test -race -count=1 ./... -timeout=600s
+make test-race
 ```
 
 使用[假 Pi](tests/fake_rpc.py)、[假 Codex](tests/fake_codex_app_server.py)、临时数据和假 HTTP transport。禁止调用真实模型、读取个人凭据或会话、访问真实额度接口。除 `MOGU_STATE_DIR` 外必须同时隔离 `HOME`。
@@ -168,13 +169,13 @@ npm test                 # 单元测试，包括 src/protocol/types.ts 与 Go �
 npm run build            # 类型检查，然后构建静态站点
 ```
 
-每次 push 和 pull request，CI 都用运行器的 Chrome 运行全部 `e2e/*.spec.mjs`，关闭截图，CPU 预算为 2。全量运行只构建一次，每个套件用独立的沙箱 daemon 和模拟的 Pi、Codex 后端。
+在 `main` 推送、标签发布及涉及 Web/daemon 的 pull request 上，CI 使用运行器的 Chrome 运行全部 `e2e/*.spec.mjs`，关闭截图，使用运行器全部 CPU 预算（`MOGU_CPUS=all`）。全量运行只构建一次，每个套件用独立的沙箱 daemon 和模拟的 Pi、Codex 后端。
 
-在 `web/` 下运行以下命令。默认使用缓存的 Playwright Chromium，也可用 `MOGU_CHROMIUM` 指定可执行文件，不会下载浏览器。用 `MOGU_KEEP_E2E=1` 保留成功套件的沙箱。
+在 `web/` 下运行以下命令。默认使用缓存的 Playwright Chromium，也可用 `MOGU_CHROMIUM` 指定可执行文件，不会下载浏览器。用 `MOGU_KEEP_E2E=1` 保留成功套件的沙箱；重负载历史和全量点击归档仅在 `MOGU_STRESS=1` 时启用。
 
 ```bash
-# 全量（与 CI 相同的范围和预算）
-MOGU_E2E_SHOTS=0 MOGU_CPUS=2 npm run e2e
+# 全量（与 CI 相同的范围）
+MOGU_E2E_SHOTS=0 npm run e2e
 
 # 仅运行关键集（Bash，串行）
 npm run e2e -- e2e/{secure,archive,sidebar,daemons,plugin-actions,transcript,mobile-composer,mobile-nav,worker,themes,tools,thoughts,shell}.spec.mjs

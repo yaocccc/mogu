@@ -116,6 +116,7 @@ The [E2E runner](scripts/e2e.sh) uses isolated daemons, browser profiles and fak
 
 - If Playwright has no cached Chromium, set `MOGU_CHROMIUM` to a local executable.
 - Set `MOGU_CPUS=4` or `MOGU_CPUS=all` for Vitest or E2E. Use `MOGU_E2E_JOBS` (1–8) to limit concurrent suites.
+- During iteration, run only affected specs (`npm run e2e -- e2e/<name>.spec.mjs`) or `make test-changed E2E=1` from the repository root; reserve full `npm run e2e` for merge candidates. Set `MOGU_STRESS=1` for heavy history/archive runs and `MOGU_BENCH=1` for `transcript-bench`.
 - Failed suites keep diagnostics and screenshots (`shots/`) under the printed path. Use `MOGU_KEEP_E2E=1 npm run e2e` to keep successful sandboxes too.
 
 Keep feature directories independent, reuse shared UI and translation helpers, and sanitize agent content before rendering. Update Web types alongside [public protocol](../docs/protocol.md) changes.
@@ -216,6 +217,7 @@ Mogu Web 使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite，通过[公开协
 
 - 若 Playwright 缓存没有 Chromium，将 `MOGU_CHROMIUM` 指向本机可执行文件。
 - 用 `MOGU_CPUS=4` 或 `MOGU_CPUS=all` 调整 Vitest 或 E2E 的 CPU 预算。`MOGU_E2E_JOBS`（1–8）限制并发套件数，设为 1 串行运行全套。
+- 日常迭代只跑受影响的用例（`npm run e2e -- e2e/<name>.spec.mjs`）或在仓库根目录跑 `make test-changed E2E=1`，合并前再跑全套 `npm run e2e`。大历史/全量点击归档按需加 `MOGU_STRESS=1`，`transcript-bench` 性能采样按需加 `MOGU_BENCH=1`。
 - 失败时在输出路径保留诊断文件和截图（`shots/`）。用 `MOGU_E2E_SHOTS=0` 关闭截图，`MOGU_KEEP_E2E=1 npm run e2e` 也保留成功的沙箱。
 
 保持各功能目录独立，复用公共组件和翻译工具，渲染前净化 agent 输出。修改[公开协议](../docs/protocol.zh-CN.md)时同步更新 Web 类型。

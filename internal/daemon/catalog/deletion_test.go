@@ -47,6 +47,7 @@ func TestVisibleDeletionAdvancesListOnce(t *testing.T) {
 }
 
 func TestDeleteAllRequiresTerminalOperation(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"completed", "failed", "unknown", "terminal_unknown"} {
 		t.Run(outcome, func(t *testing.T) {
 			ctx := t.Context()

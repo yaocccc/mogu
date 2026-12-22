@@ -13,6 +13,7 @@ import (
 )
 
 func TestIndexVersionMismatch(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"empty", "future", "unversioned", "older_layout", "settled", "unsettled", "create", "alias_hidden", "root_pin"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()

@@ -58,6 +58,7 @@ func TestExitDiagnosticChild(t *testing.T) {
 }
 
 func TestClientExitDiagnostic(t *testing.T) {
+	shortExitGrace(t)
 	for _, mode := range []string{"tail", "hang"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())

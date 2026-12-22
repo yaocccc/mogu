@@ -485,27 +485,35 @@ func TestDashboardLayoutNeverOverflows(t *testing.T) {
 	drain(t, m, m.bootstrap())
 	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "meter", ID: "plugin", Title: "Progress"}}})
 	syncDashboard(t, m)
+	dx, dy := 6, 4
+	if os.Getenv("MOGU_STRESS") == "1" {
+		dx, dy = 2, 3
+	}
 	sizes := [][2]int{{1, 1}, {20, 7}, {40, 12}, {80, 24}, {140, 40}}
 	for _, right := range []bool{false, true} {
 		m.opts.SidebarRight = right
 		for _, s := range sizes {
 			checkGeometry(t, m, s[0], s[1])
 			var previous string
-			for y := 0; y < s[1]; y += 3 {
-				for x := 0; x < s[0]; x += 2 {
-					m.update(tea.MouseMotionMsg{X: x, Y: y})
-					frame := m.View().Content
-					if (x != 0 || y != 0) && frame == previous {
-						continue
-					}
-					previous = frame
-					rows := strings.Split(ansi.Strip(frame), "\n")
-					require.Thatf(t, len(rows) == s[1], "%v rows", s)
-					for _, r := range rows {
-						require.Thatf(t, ansi.StringWidth(r) <= s[0], "%v hover at %d,%d: %q", s, x, y, r)
-					}
+			checkHover := func(x, y int) {
+				m.update(tea.MouseMotionMsg{X: x, Y: y})
+				frame := m.View().Content
+				if (x != 0 || y != 0) && frame == previous {
+					return
+				}
+				previous = frame
+				rows := strings.Split(ansi.Strip(frame), "\n")
+				require.Thatf(t, len(rows) == s[1], "%v rows", s)
+				for _, r := range rows {
+					require.Thatf(t, ansi.StringWidth(r) <= s[0], "%v hover at %d,%d: %q", s, x, y, r)
 				}
 			}
+			for y := 0; y < s[1]; y += dy {
+				for x := 0; x < s[0]; x += dx {
+					checkHover(x, y)
+				}
+			}
+			checkHover(s[0]-1, s[1]-1)
 		}
 		enterDashboardPage(t, m)
 		for _, s := range sizes {
