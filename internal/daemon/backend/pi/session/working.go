@@ -6,9 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"math"
-	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/view"
@@ -71,14 +71,9 @@ func workingNonnegative(n float64) float64 {
 func workingJSONChars(raw json.RawMessage) int {
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
-		return utf16Length(string(raw))
+		return native.UTF16Len(string(raw))
 	}
-	// Encoding without HTML escapes closely follows JSON.stringify's size.
-	var b strings.Builder
-	e := json.NewEncoder(&b)
-	e.SetEscapeHTML(false)
-	_ = e.Encode(v)
-	return utf16Length(strings.TrimSuffix(b.String(), "\n"))
+	return jsJSONLength(v)
 }
 func workingDecode(raw json.RawMessage) (workingMessage, bool) {
 	if len(raw) == 0 {
@@ -139,7 +134,7 @@ func workingParts(content json.RawMessage) (map[int]workingPart, bool) {
 		if d.Decode(&c) != nil {
 			return nil, false
 		}
-		p := workingPart{kind: c.Type, text: utf16Length(c.Text), thinking: utf16Length(c.Thinking), name: utf16Length(c.Name)}
+		p := workingPart{kind: c.Type, text: native.UTF16Len(c.Text), thinking: native.UTF16Len(c.Thinking), name: native.UTF16Len(c.Name)}
 		if c.Type == "toolCall" {
 			p.arguments = workingJSONChars(c.Arguments)
 		}
@@ -403,26 +398,26 @@ func (w *WorkingState) apply(event event, now time.Time) {
 		case "text_start":
 			p = workingPart{kind: "text"}
 		case "text_delta":
-			p.kind, p.text = "text", p.text+utf16Length(u.Delta)
+			p.kind, p.text = "text", p.text+native.UTF16Len(u.Delta)
 		case "text_end":
-			p.kind, p.text = "text", utf16Length(u.Content)
+			p.kind, p.text = "text", native.UTF16Len(u.Content)
 		case "thinking_start":
 			p = workingPart{kind: "thinking"}
 		case "thinking_delta":
-			p.kind, p.thinking = "thinking", p.thinking+utf16Length(u.Delta)
+			p.kind, p.thinking = "thinking", p.thinking+native.UTF16Len(u.Delta)
 		case "thinking_end":
-			p.kind, p.thinking = "thinking", utf16Length(u.Content)
+			p.kind, p.thinking = "thinking", native.UTF16Len(u.Content)
 		case "toolcall_start":
 			p = workingPart{kind: "toolCall"}
 		case "toolcall_delta":
-			p.kind, p.arguments = "toolCall", p.arguments+utf16Length(u.Delta)
+			p.kind, p.arguments = "toolCall", p.arguments+native.UTF16Len(u.Delta)
 		case "toolcall_end":
 			var call struct {
 				Name      string
 				Arguments json.RawMessage
 			}
 			if json.Unmarshal(u.ToolCall, &call) == nil {
-				p = workingPart{kind: "toolCall", name: utf16Length(call.Name), arguments: workingJSONChars(call.Arguments)}
+				p = workingPart{kind: "toolCall", name: native.UTF16Len(call.Name), arguments: workingJSONChars(call.Arguments)}
 			}
 		default:
 			return

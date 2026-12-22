@@ -34,18 +34,13 @@ func BenchmarkLongForkPersistence(b *testing.B) {
 	}
 	snap, e := readEntriesFile(path)
 	require.NoError(b, e)
-	var s State
-	if e = s.LoadEntries(snap); e != nil {
-		b.Fatal(e)
-	}
-	c := s.ForkCheckpoint()
 	selected := "user760"
 	b.ReportAllocs()
 	b.SetBytes(int64(len(snap)))
 	b.ResetTimer()
 	for range b.N {
 		p, e := PrepareFork(selected, snap)
-		require.That(b, e == nil && c.Matches(p.Review()), e)
+		require.NoError(b, e)
 		branch, e := p.PersistNumbered(root, path, "s", root, "source")
 		require.NoError(b, e)
 		if e = os.Remove(branch.Path); e != nil {

@@ -36,10 +36,8 @@ type State struct {
 	Busy, Compacting   bool
 	Steering, FollowUp []string
 	historyState
-	runActive        bool
-	loadedState      bool
-	metadataRevision uint64
-	metadataChanges  map[string]uint64
+	runActive   bool
+	loadedState bool
 }
 
 // Native history and its transient overlays are adopted together. The

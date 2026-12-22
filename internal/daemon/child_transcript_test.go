@@ -33,21 +33,30 @@ func childBackends(t testing.TB, id, agent string) *driver.Registry {
 // the test actor, without depending on a backend recording provider.
 type childEvents []json.RawMessage
 
+type testRecordingTail view.Item
+
+func (t testRecordingTail) Item() view.Item { return view.Item(t) }
+
 func (prev childEvents) ReplayRecording(events []json.RawMessage, reset bool) (driver.RecordingProjection, error) {
 	if reset {
 		prev = nil
 	}
 	next := append(prev[:len(prev):len(prev)], events...)
 	state, _ := newPiToolActor(nil)
-	if len(prev) > 0 {
-		state.ApplyBatch(prev)
-		if len(events) == 1 {
-			if tail := state.PrepareTailDelta(events[0], nil); tail != nil {
-				return driver.RecordingProjection{Next: next, Items: state.Items, MessageCount: state.MessageCount, Tail: tail}, nil
-			}
-		}
+	for _, raw := range prev {
+		applyPiRaw(&state, raw, nil, time.Time{}, nil)
 	}
-	state.ApplyBatch(events)
+	if len(prev) > 0 && len(events) == 1 {
+		base := append([]view.Item(nil), state.Items...)
+		_, change := applyPiRaw(&state, events[0], nil, time.Time{}, state.Items)
+		if change.Text != "" || change.Thinking != "" {
+			return driver.RecordingProjection{Next: next, Items: base, MessageCount: state.MessageCount, Tail: testRecordingTail(state.Items[len(state.Items)-1])}, nil
+		}
+		return driver.RecordingProjection{Next: next, Items: state.Items, MessageCount: state.MessageCount}, nil
+	}
+	for _, raw := range events {
+		applyPiRaw(&state, raw, nil, time.Time{}, nil)
+	}
 	return driver.RecordingProjection{Next: next, Items: state.Items, MessageCount: state.MessageCount}, nil
 }
 

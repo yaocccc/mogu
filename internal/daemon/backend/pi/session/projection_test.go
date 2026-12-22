@@ -48,11 +48,11 @@ func TestAssistantDiagnosticRequiresTerminalEvidence(t *testing.T) {
 
 func TestAssistantFailureProjection(t *testing.T) {
 	var s State
-	require.NoError(t, s.LoadMessages([]byte(`{"messages":[
-		{"role":"assistant","content":"done","stopReason":"stop","errorMessage":"not failure evidence"},
-		{"role":"assistant","content":"partial","stopReason":"error","errorMessage":{"message":"private"}},
-		{"role":"assistant","content":[],"stopReason":"error"}
-	]}`)))
+	loadTestMessages(t, &s,
+		`{"role":"assistant","content":"done","stopReason":"stop","errorMessage":"not failure evidence"}`,
+		`{"role":"assistant","content":"partial","stopReason":"error","errorMessage":{"message":"private"}}`,
+		`{"role":"assistant","content":[],"stopReason":"error"}`,
+	)
 	require.That(t, len(s.Items) == 4 && s.Items[0].Text == "done" && !s.Items[0].Error &&
 		s.Items[1].Text == "partial" && s.Items[1].Error, "optional diagnostic changed transcript content")
 	for i, item := range s.Items[2:] {
@@ -71,18 +71,15 @@ func TestRunningToolTailMatchesFullProjection(t *testing.T) {
 		`"args":{"path":"live"}`, `"args":null`, `"isError":false`, `"partialResult":{"isError":true}`,
 	}
 	for _, history := range []string{
-		`{"messages":[{"role":"user","content":"q"}]}`,
-		`{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read","arguments":{"path":"original"}}]}]}`,
+		`{"role":"user","content":"q"}`,
+		`{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read","arguments":{"path":"original"}}]}`,
 	} {
 		var s State
-		require.NoError(t, s.LoadMessages([]byte(history)))
+		loadTestMessages(t, &s, history)
 		apply(&s, `{"type":"tool_execution_start","toolCallId":"x"}`)
 		checkpoint := s.SnapshotPreparation()
 		for i := range 100 {
-			events := make([]json.RawMessage, 1+rng.IntN(4))
-			for j := range events {
-				events[j] = json.RawMessage(update + fields[rng.IntN(len(fields))] + `}`)
-			}
+			ev := json.RawMessage(update + fields[rng.IntN(len(fields))] + `}`)
 			old := s.Items
 			last := len(old) - 1
 			prev := old[last]
@@ -90,7 +87,7 @@ func TestRunningToolTailMatchesFullProjection(t *testing.T) {
 			if i%10 == 9 {
 				owned = nil
 			}
-			_, change := s.ApplyActorBatch(events, nil, time.Time{}, owned)
+			_, change := s.ApplyRecord(ActorRecord{Raw: ev}, nil, time.Time{}, owned)
 			if owned != nil {
 				require.That(t, &old[0] == &s.Items[0] && len(change.Unchanged) == last && reflect.DeepEqual(change.Previous, &prev))
 			} else {
@@ -99,30 +96,30 @@ func TestRunningToolTailMatchesFullProjection(t *testing.T) {
 			assertFreshProjection(t, &s)
 		}
 		require.That(t, !checkpoint.base.tools["x"].HasResult && !checkpoint.base.Items[len(s.Items)-1].HasResult)
-		_, change := s.ApplyActorBatch([]json.RawMessage{
-			json.RawMessage(update + `"partialResult":{"content":"tail"}}`),
-			json.RawMessage(`{"type":"tool_execution_update","toolCallId":"other"}`),
-		}, nil, time.Time{}, s.Items)
+		_, _ = s.ApplyRecord(ActorRecord{Raw: json.RawMessage(update + `"partialResult":{"content":"tail"}}`)}, nil, time.Time{}, s.Items)
+		_, change := s.ApplyRecord(ActorRecord{Raw: json.RawMessage(`{"type":"tool_execution_update","toolCallId":"other"}`)}, nil, time.Time{}, s.Items)
 		require.That(t, change.Previous == nil && s.Items[len(s.Items)-1].ToolID == "other")
 		assertFreshProjection(t, &s)
-		s.WriterStopped()
-		s.ApplyActorBatch([]json.RawMessage{json.RawMessage(update + `"partialResult":{"content":"late"}}`)}, nil, time.Time{}, s.Items)
+		apply(&s, `{"type":"agent_settled"}`)
+		s.ApplyRecord(ActorRecord{Raw: json.RawMessage(update + `"partialResult":{"content":"late"}}`)}, nil, time.Time{}, s.Items)
 		require.That(t, toolItem(t, &s, "x").Text == "tail" && !s.tools["x"].Running)
 		assertFreshProjection(t, &s)
 	}
 }
 
-func TestApplyLiveBatchTailPreservesHistoryAndCheckpoints(t *testing.T) {
+func TestApplyRecordTailPreservesHistoryAndCheckpoints(t *testing.T) {
 	var s State
-	require.NoError(t, s.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"},{"role":"assistant","content":[{"type":"toolCall","id":"t","name":"read","arguments":{}}]}]}`)))
+	loadTestMessages(t, &s, `{"role":"user","content":"question"}`, `{"role":"assistant","content":[{"type":"toolCall","id":"t","name":"read","arguments":{}}]}`)
 	delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}`)
 	var working WorkingState
 	now := time.Unix(1, 0)
-	s.ApplyLiveBatch([]json.RawMessage{json.RawMessage(`{"type":"agent_start"}`), delta}, &working, now)
+	s.ApplyRecord(ActorRecord{Raw: json.RawMessage(`{"type":"agent_start"}`)}, &working, now, nil)
+	s.ApplyRecord(ActorRecord{Raw: delta}, &working, now, nil)
 	old, checkpoint := s.Items, s.Detached()
-	s.ApplyLiveBatch([]json.RawMessage{delta, delta}, &working, now)
-	require.That(t, old[2].Text == "a" && checkpoint.live[2].msg.stream[0].Text == "a" && checkpoint.live[2].projection.blocks[0].item.Text == "a", "mutated published or checkpointed tail")
-	require.That(t, reflect.DeepEqual(old[:2], s.Items[:2]) && s.Items[2].Text == "aaa" && working.Parts[0].text == 3, "batch changed the prefix or lost a delta")
+	s.ApplyRecord(ActorRecord{Raw: delta}, &working, now, nil)
+	s.ApplyRecord(ActorRecord{Raw: delta}, &working, now, nil)
+	require.That(t, old[2].Text == "a" && checkpoint.live[0].msg.stream[0].Text == "a" && checkpoint.live[0].projection.blocks[0].item.Text == "a", "mutated published or checkpointed tail")
+	require.That(t, reflect.DeepEqual(old[:2], s.Items[:2]) && s.Items[2].Text == "aaa" && working.Parts[0].text == 3, "delta changed the prefix or lost a delta")
 	assertFreshProjection(t, &s)
 
 	// Busy can change without a transcript projection. The next delta must
@@ -138,12 +135,13 @@ func TestStreamAfterThinkingPreservesOnlyProvenPrefix(t *testing.T) {
 	streamTestDelta(&s, "thinking_delta", 0, "plan")
 	streamTestDelta(&s, "text_start", 1, "")
 	delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"答"}}`)
-	_, prefix := s.ApplyLiveBatch([]json.RawMessage{delta}, nil, time.Time{})
-	require.That(t, prefix == nil && len(s.Items) == 2, "first text must create its own item")
+	_, change := s.ApplyRecord(ActorRecord{Raw: delta}, nil, time.Time{}, nil)
+	require.That(t, change.Unchanged == nil && len(s.Items) == 2, "first text must create its own item")
 	old := s.Items
 	saved := s.Detached()
-	_, prefix = s.ApplyLiveBatch([]json.RawMessage{delta, delta}, nil, time.Time{})
-	require.That(t, len(prefix) == 1 && &prefix[0] == &old[0] && prefix[0].Thinking == "plan")
+	_, change = s.ApplyRecord(ActorRecord{Raw: delta}, nil, time.Time{}, nil)
+	require.That(t, len(change.Unchanged) == 1 && &change.Unchanged[0] == &old[0] && change.Unchanged[0].Thinking == "plan")
+	_, _ = s.ApplyRecord(ActorRecord{Raw: delta}, nil, time.Time{}, nil)
 	require.That(t, old[1].Text == "答" && s.Items[1].Text == "答答答")
 	assertFreshProjection(t, &saved)
 	assertFreshProjection(t, &s)
@@ -151,7 +149,7 @@ func TestStreamAfterThinkingPreservesOnlyProvenPrefix(t *testing.T) {
 
 func TestThinkingTailPreservesEarlierProjection(t *testing.T) {
 	var s State
-	require.NoError(t, s.LoadMessages([]byte(`{"messages":[{"role":"user","content":"question"}]}`)))
+	loadTestMessages(t, &s, `{"role":"user","content":"question"}`)
 	streamTestDelta(&s, "thinking_delta", 0, "one")
 	old := s.Items
 	for range 3 {
@@ -163,10 +161,14 @@ func TestThinkingTailPreservesEarlierProjection(t *testing.T) {
 
 func TestProjectionCacheReusesHistoryAndInvalidatesCurrentVersion(t *testing.T) {
 	var s State
-	require.NoError(t, s.LoadMessages(json.RawMessage(`{"messages":[{"role":"user","content":"history"},{"role":"assistant","content":[{"type":"toolCall","id":"old","name":"read","arguments":{"path":"a"}}]},{"role":"toolResult","toolCallId":"old","content":[{"type":"text","text":"result"}]}]}`)))
-	old := make([]*recordProjection, len(s.live))
-	for i := range s.live {
-		old[i] = s.live[i].projection
+	loadTestMessages(t, &s,
+		`{"role":"user","content":"history"}`,
+		`{"role":"assistant","content":[{"type":"toolCall","id":"old","name":"read","arguments":{"path":"a"}}]}`,
+		`{"role":"toolResult","toolCallId":"old","content":[{"type":"text","text":"result"}]}`,
+	)
+	old := make([]*recordProjection, len(s.records))
+	for i := range s.records {
+		old[i] = s.records[i].projection
 	}
 	events := []string{
 		`{"type":"agent_start"}`,
@@ -184,7 +186,7 @@ func TestProjectionCacheReusesHistoryAndInvalidatesCurrentVersion(t *testing.T) 
 		apply(&s, event)
 		assertFreshProjection(t, &s)
 		for i, p := range old {
-			require.Thatf(t, s.live[i].projection == p, "history %d reparsed after %s", i, event)
+			require.Thatf(t, s.records[i].projection == p, "history %d reparsed after %s", i, event)
 		}
 	}
 	require.That(t, strings.Contains(texts(&s), "done") && !strings.Contains(texts(&s), "replacement"), "stale active message projection")
@@ -195,11 +197,16 @@ func TestProjectionCacheReusesHistoryAndInvalidatesCurrentVersion(t *testing.T) 
 
 func TestProjectionCacheDynamicFlagsAndHiddenRecords(t *testing.T) {
 	var s State
-	require.NoError(t, s.LoadMessages(json.RawMessage(`{"messages":[{"role":"custom","display":false,"content":"hidden"},{"role":"assistant","content":[{"type":"text","text":"visible"},{"type":"thinking","thinking":"reason"},{"type":"toolCall","id":"t","name":"read","arguments":{"path":"a"}},{"type":"image"}]},{"role":"bashExecution","command":"echo 😀","output":"😀","exitCode":0},{"role":"compactionSummary","summary":"summary"}]}`)))
+	loadTestMessages(t, &s,
+		`{"role":"custom","display":false,"content":"hidden"}`,
+		`{"role":"assistant","content":[{"type":"text","text":"visible"},{"type":"thinking","thinking":"reason"},{"type":"toolCall","id":"t","name":"read","arguments":{"path":"a"}},{"type":"image"}]}`,
+		`{"role":"bashExecution","command":"echo 😀","output":"😀","exitCode":0}`,
+		`{"role":"compactionSummary","summary":"summary"}`,
+	)
 	s.Busy = true
-	s.active = s.live[1].id
+	s.active = s.records[1].id
 	s.project()
-	p := s.live[1].projection
+	p := s.records[1].projection
 	require.Thatf(t, s.MessageCount == 3, "hidden record counted: %d", s.MessageCount)
 	for _, item := range s.Items {
 		if item.Text == "visible" || item.Thinking == "reason" || item.ToolID == "t" {
@@ -209,7 +216,7 @@ func TestProjectionCacheDynamicFlagsAndHiddenRecords(t *testing.T) {
 	s.Busy = false
 	s.active = ""
 	s.project()
-	require.That(t, s.live[1].projection == p, "dynamic flags unnecessarily invalidated history")
+	require.That(t, s.records[1].projection == p, "dynamic flags unnecessarily invalidated history")
 	for _, item := range s.Items {
 		require.Thatf(t, !item.Running, "stale running: %+v", item)
 	}
@@ -244,15 +251,22 @@ func TestProjectionCacheReplacesArgumentEstimate(t *testing.T) {
 func BenchmarkApplyStreamingHistory(b *testing.B) {
 	for _, n := range []int{10, 100} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			messages := make([]map[string]any, 0, n*2)
+			entries := make([]map[string]any, 0, n*2)
 			payload := strings.Repeat("historical payload 😀 ", 1024)
+			var parent any
+			var leaf string
 			for i := 0; i < n; i++ {
 				id := fmt.Sprint(i)
-				messages = append(messages, map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": id, "name": "write", "arguments": map[string]any{"content": payload}}}}, map[string]any{"role": "toolResult", "toolCallId": id, "content": []any{map[string]any{"type": "text", "text": payload}}})
+				aID, rID := "a"+id, "r"+id
+				entries = append(entries,
+					map[string]any{"type": "message", "id": aID, "parentId": parent, "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": id, "name": "write", "arguments": map[string]any{"content": payload}}}}},
+					map[string]any{"type": "message", "id": rID, "parentId": aID, "message": map[string]any{"role": "toolResult", "toolCallId": id, "content": []any{map[string]any{"type": "text", "text": payload}}}},
+				)
+				parent, leaf = rID, rID
 			}
-			raw, _ := json.Marshal(map[string]any{"messages": messages})
+			raw, _ := json.Marshal(map[string]any{"entries": entries, "leafId": leaf})
 			var s State
-			require.NoError(b, s.LoadMessages(raw))
+			require.NoError(b, s.LoadEntries(raw))
 			event := json.RawMessage(`{"type":"message_update","message":{"role":"assistant","timestamp":123,"content":[{"type":"thinking","thinking":"current snapshot"}]}}`)
 			s.Apply(event)
 			b.ReportAllocs()
@@ -267,12 +281,10 @@ func BenchmarkApplyStreamingHistory(b *testing.B) {
 func TestNativeCustomMessageVisibility(t *testing.T) {
 	const notice = `{"role":"custom","customType":"fixture","display":false,"content":"fetch completed","timestamp":1}`
 	const other = `{"role":"custom","customType":"fixture","display":true,"content":"fetch failed","timestamp":2}`
-	for _, source := range []string{"messages", "entries", "live"} {
+	for _, source := range []string{"entries", "live"} {
 		t.Run(source, func(t *testing.T) {
 			var s State
 			switch source {
-			case "messages":
-				require.NoError(t, s.LoadMessages([]byte(`{"messages":[`+notice+`,`+other+`]}`)))
 			case "entries":
 				require.NoError(t, s.LoadEntries([]byte(`{"entries":[{"type":"message","id":"a","parentId":null,"message":`+notice+`},{"type":"message","id":"b","parentId":"a","message":`+other+`}],"leafId":"b"}`)))
 			case "live":

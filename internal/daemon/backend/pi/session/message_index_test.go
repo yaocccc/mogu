@@ -97,9 +97,13 @@ func TestMessageOrdinalsStreamingAndFallback(t *testing.T) {
 	require.That(t, s.Items[0].ID == liveID, "refresh changed a streaming block ID")
 	apply(&s, `{"type":"message_end","message":`+final+`}`)
 	apply(&s, `{"type":"agent_settled"}`)
-	ordinalEntries(t, &s, []map[string]any{ordinalEntry("a", nil, final)}, "a")
-	requireIndices(t, &s, 1, []int{1, 1})
-	require.NoError(t, s.LoadMessages([]byte(`{"messages":[`+final+`,{"role":"custom","display":false,"content":"hidden"},{"role":"custom","content":"visible"},{"role":"bashExecution","command":"pwd","output":"/tmp"},{"role":"branchSummary","summary":"branch"}]}`)))
+	ordinalEntries(t, &s, []map[string]any{
+		ordinalEntry("a", nil, final),
+		ordinalEntry("h", "a", `{"role":"custom","display":false,"content":"hidden"}`),
+		ordinalEntry("v", "h", `{"role":"custom","content":"visible"}`),
+		ordinalEntry("b", "v", `{"role":"bashExecution","command":"pwd","output":"/tmp"}`),
+		ordinalEntry("s", "b", `{"role":"branchSummary","summary":"branch"}`),
+	}, "s")
 	requireIndices(t, &s, 4, []int{1, 1, 2, 3, 4})
 	apply(&s, `{"type":"message_end","message":{"role":"custom","display":false,"timestamp":5,"content":"hidden again"}}`)
 	requireIndices(t, &s, 4, []int{1, 1, 2, 3, 4})

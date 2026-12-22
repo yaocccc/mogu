@@ -23,8 +23,12 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 	apply := func(batch ...string) {
 		t.Helper()
 		records, raw := decodePiToolBatch(t, batch)
-		a, _ := got.ApplyActorRecords(records, &live, now, nil)
-		b, _ := want.ApplyActorBatch(raw, &replay, now, nil)
+		var a, b bool
+		for i, rec := range records {
+			r1, _ := got.ApplyRecord(rec, &live, now, nil)
+			r2, _ := applyPiRaw(&want, raw[i], &replay, now, nil)
+			a, b = a || r1, b || r2
+		}
 		require.Thatf(t, a == b && reflect.DeepEqual(got, want) && reflect.DeepEqual(live, replay), "shared decode diverged after %v: items %+v vs %+v; usage %v vs %v", batch, got.Items, want.Items, live.Extensions, replay.Extensions)
 	}
 	const update = `{"type":"tool_execution_update","toolName":"worker","toolCallId":"x",`
