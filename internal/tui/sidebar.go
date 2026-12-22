@@ -2,7 +2,6 @@ package tui
 
 import (
 	"cmp"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"time"
@@ -92,13 +91,13 @@ func (m *Model) sideEntries() []sideEntry {
 	for _, s := range ws.running {
 		key := historyKey(s.LogicalID, s.File)
 		if s.Hidden || ws.hidden[s.LogicalID] || (key != "" && seen[key]) ||
-			(filepath.Clean(s.Cwd) != filepath.Clean(ws.cwd) && !ws.trees.contains(s.Cwd)) {
+			(!sameFile(s.Cwd, ws.cwd) && !sameFile(s.ProjectCwd, ws.cwd)) {
 			continue
 		}
 		if key != "" {
 			seen[key] = true
 		}
-		e := sideEntry{sum: proto.SessionSummary{NativeDelete: s.NativeDelete, DeleteAll: s.DeleteAll, LogicalID: s.LogicalID, ParentLogicalID: s.ParentLogicalID, File: s.File, NativeID: s.NativeID, Name: s.Name, Cwd: s.Cwd, Modified: s.Modified}}
+		e := sideEntry{sum: proto.SessionSummary{NativeDelete: s.NativeDelete, DeleteAll: s.DeleteAll, LogicalID: s.LogicalID, ParentLogicalID: s.ParentLogicalID, File: s.File, NativeID: s.NativeID, Name: s.Name, Cwd: s.Cwd, ProjectCwd: s.ProjectCwd, Modified: s.Modified}}
 		if s.Title != "New session" {
 			e.sum.FirstMessage = s.Title
 		}
@@ -159,14 +158,9 @@ type sideChoices struct {
 	remote  map[*tab]*daemonScope
 }
 
-func sidebarUnsent(t *tab) bool {
-	return t.editor.Value() != "" || len(t.images) > 0 || t.pasting > 0 || t.sending ||
-		len(t.unsent) > 0 || len(t.uncertain) > 0
-}
-
 func (m *Model) sideChoices() sideChoices {
 	ws := m.sidebarScope()
-	s := sideChoices{recent: m.sideEntries(), draft: firstMatch(ws.tabs, func(t *tab) bool { return t.draftOnly() && t.draftProject() == ws.cwd })}
+	s := sideChoices{recent: m.sideEntries(), draft: ws.newEditor()}
 	// Limit the merged, threaded list, not the raw daemon page.
 	long := len(s.recent) > render.HistoryPreview
 	s.preview = long && !ws.recentPages.expanded
@@ -181,13 +175,12 @@ func (m *Model) sideChoices() sideChoices {
 	if long && !s.preview {
 		s.actions = append(s.actions, render.HistoryLess)
 	}
-	// Only New's own draft is reachable through that shortcut. Keep
-	// other projects' unsent or configured drafts individually accessible.
+	// Pending creations and recovery tabs stay independently accessible.
 	for _, t := range m.tabs {
 		if t.activeHidden || t == s.draft {
 			continue
 		}
-		if t.draftOnly() && t.projectCwd == "" && !sidebarUnsent(t) && len(t.operations) == 0 && t.draftRoute == "" && t.draftThinking == "" {
+		if t.idleDraft() && !t.hasDraft() {
 			continue
 		}
 		s.open = append(s.open, t)
@@ -484,7 +477,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		HomeKey:      m.keyLabel("mogu.session.home"),
 		ResumeKey:    m.keyLabel("app.session.resume"),
 		NewSelected:  s.draft != nil && m.cur == s.draft && !m.showDashboard(m.cur),
-		Draft:        s.draft != nil && sidebarUnsent(s.draft),
+		Draft:        s.draft != nil && s.draft.hasDraft(),
 		OpenCount:    s.activeCount(), OpenOffset: m.side.openOffset,
 		HistoryOffset: m.side.historyOffset, Frame: m.frame,
 		Connected: m.workspaceOnline(), DaemonName: m.daemonName(),
@@ -526,7 +519,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	}
 	for i, e := range entries {
 		ctx.History[i] = e.name
-		if label := ws.trees.label(e.sum.Cwd); label != "" {
+		if label := checkoutLabel(ws.cwd, e.sum.Cwd); label != "" {
 			ctx.History[i] += " · " + label
 		}
 		age := recentAge(now, e.sum.Modified)

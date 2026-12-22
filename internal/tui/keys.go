@@ -268,7 +268,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	switch step := selectionStep(match); {
 	case match("app.exit"):
-		if len(m.tabs) == 1 && t.unlisted() && t.editor.Value() == "" {
+		if len(m.tabs) == 1 && t.empty() {
 			return m.quit()
 		}
 		return m.requestClose(t)
@@ -481,12 +481,6 @@ func (m *Model) send(follow bool) tea.Cmd {
 		}
 		return cmd
 	}
-	return m.sendInput(t, draft, follow, false)
-}
-
-// A linked draft resumes here only for the exact input checked by worktrees.list.
-// Don't dispatch slash commands again when an asynchronous reply arrives.
-func (m *Model) sendInput(t *tab, draft string, follow, checked bool) tea.Cmd {
 	meta := t.meta()
 	switch {
 	case m.workspace != nil && t.unlisted():
@@ -498,6 +492,8 @@ func (m *Model) sendInput(t *tab, draft string, follow, checked bool) tea.Cmd {
 		return m.warn(m.tr("Reading the clipboard, send again in a moment", "正在读取剪贴板，请稍后再发送"))
 	case t.sending || t.creating:
 		return m.warn(m.tr("The previous message is still being sent", "上一条消息仍在发送中"))
+	case t.draftOnly() && !t.freeDraft():
+		return m.warn(m.tr("Resolve pending input before sending · draft kept", "请先处理待决输入 · 草稿已保留"))
 	case t.session == "" && (t.opening || t.file != "" || t.logicalID != ""):
 		return m.warn(m.tr("Opening the session, please wait", "正在打开会话，请稍候"))
 	case t.session != "" && !t.ready:
@@ -509,16 +505,13 @@ func (m *Model) sendInput(t *tab, draft string, follow, checked bool) tea.Cmd {
 	}
 	// Only images the text still refers to are sent, renumbered from 1.
 	draft, images := referencedImages(draft, t.images)
-	text := strings.TrimSpace(draft)
+	text = strings.TrimSpace(draft)
 	params := proto.SubmitParams{Session: t.session, Text: text, Images: images}
 	if promptTooLarge(params) {
 		return m.warn(fmt.Sprintf(m.tr("The message with its images exceeds the %d MiB limit · draft kept; remove some [imageN]", "消息连同图片超过 %d MiB 上限 · 草稿已保留，请删除部分 [imageN]"), promptFrameLimit>>20))
 	}
 	if !m.checkRouteSend(t, images) {
 		return nil
-	}
-	if !checked && t.draftOnly() && t.projectCwd != "" {
-		return m.listDraftTrees(t, true)
 	}
 	intent := ""
 	bind := meta.SelectedRoute == ""

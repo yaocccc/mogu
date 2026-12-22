@@ -13,10 +13,10 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestIndexFormatV10(t *testing.T) {
+func TestIndexFormatV11(t *testing.T) {
 	// DDL in creation order, joined by newlines, before format injection.
 	sum := sha256.Sum256([]byte(strings.Join(testFormat.schema(), "\n")))
-	require.That(t, schemaVersion == 10 && base64.StdEncoding.EncodeToString(sum[:]) == "psT7MN/2jU+t+qBEpjQ6z9xjtiTc+7M7UwMFxrDTMsA=", "v10 DDL changed")
+	require.That(t, schemaVersion == 11 && base64.StdEncoding.EncodeToString(sum[:]) == "8f1UhHTRjtu9sJh5HRuv9JywE4BJqPGT3jlRfdnQHj0=", "v11 DDL changed")
 	ctx := t.Context()
 	state := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, state)
@@ -44,9 +44,9 @@ func TestIndexFormatV10(t *testing.T) {
 	}
 	s = testStore(t, state)
 	replay, err := s.BeginClientCreate(ctx, i, request)
-	require.That(t, err == nil && replay.ID == d.ID && !replay.Dispatch, replay, err)
+	require.That(t, err == nil && replay.ID == d.ID && replay.ProjectCWD == i.CWD && !replay.Dispatch, replay, err)
 	got, err := s.DraftReceipt(ctx, d.ID)
-	require.That(t, err == nil && got.Received != nil && *got.Received == m.Key, got, err)
+	require.That(t, err == nil && got.ProjectCWD == i.CWD && got.Received != nil && *got.Received == m.Key, got, err)
 }
 
 func TestIndexIdentifierValidation(t *testing.T) {

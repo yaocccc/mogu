@@ -83,7 +83,7 @@ func TestResumeChangedRefreshesScopedFirstPage(t *testing.T) {
 			drain(t, m, m.resumeScope(tc.all, tc.hidden))
 			scope := proto.SessionsListParams{Hidden: tc.hidden}
 			if !tc.all {
-				scope.Cwd = m.opts.Cwd
+				scope.ProjectCwd = m.opts.Cwd
 			}
 			wantPages(t, d, scope)
 			p := m.top()
@@ -113,7 +113,7 @@ func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{}, nil))
 	press(t, m, key('y'))
 	wantHide(t, d, row.LogicalID)
-	page := proto.SessionsListParams{Cwd: m.opts.Cwd}
+	page := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
 	wantPages(t, d, page, page)
 	visible := func() bool {
 		return slices.ContainsFunc(m.sideEntries(), func(e sideEntry) bool { return e.sum.LogicalID == row.LogicalID })

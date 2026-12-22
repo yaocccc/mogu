@@ -71,12 +71,14 @@ async function checkLayout(page, id, name) {
 
 test('linked checkouts belong to one project; only Send starts a session, and Recents reopens each checkout', async t => {
   const sessions = []
+  const worktreeRequests = []
   let discoveredPlain = false
   function onSocket(socket) {
     let discovery
     socket.on('framesent', ({ payload }) => {
       const { method, id, params } = JSON.parse(payload)
-      if (method === 'session.new') sessions.push(params.cwd)
+      if (method === 'session.new') sessions.push([params.cwd, params.projectCwd])
+      if (method === 'worktrees.list') worktreeRequests.push(params.cwd)
       if (method === 'worktrees.list' && params.cwd === plain) discovery = id
     })
     socket.on('framereceived', ({ payload }) => {
@@ -108,7 +110,7 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
     assert.equal((await byId('draft-project').innerText()).trim(), 'Orchard Web')
     await byId('empty-session').getByText(project, { exact: true }).waitFor()
     await checkProject()
-    assert.deepEqual(sessions, expected.map(([dir]) => dir), 'no session creation before Send')
+    assert.deepEqual(sessions, expected.map(([dir]) => [dir, project]), 'no session creation before Send')
   }
   async function recent(cwd) {
     const tag = byId('history-row').getByTestId('recent-worktree').filter({ hasText: basename(cwd) })
@@ -120,8 +122,10 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
   async function firstSend(cwd, message) {
     await checkDraft(cwd)
     assert.equal(await input.inputValue(), message)
+    const discoveries = worktreeRequests.length
     await byId('send').click()
     await byId('transcript').getByText('Fixture prompt completed').waitFor({ timeout: 15000 })
+    assert.equal(worktreeRequests.length, discoveries, 'first send does not preflight checkout membership')
     expected.push([cwd, message])
     assert.deepEqual(prompts(), expected)
     assert.equal(await byId('header-cwd').getAttribute('title'), cwd)
@@ -133,9 +137,11 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
     await picker.getByText('Main workspace').waitFor()
   }
 
+  assert.equal(await byId('draft-dot').count(), 0)
+  await input.fill('Review the current change')
   await addProject(page, project, 'Orchard Web')
   await checkDraft(project)
-  await input.fill('Review the current change')
+  assert.equal(await input.inputValue(), 'Review the current change')
   await picker.click()
   const option = byId('worktree-option').filter({ hasText: existing })
   await option.getByText('topic', { exact: true }).waitFor()
@@ -173,7 +179,7 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
     await checkProject()
   }
   await checkLayout(page, 'recent-list', 'desktop-reopened')
-  assert.deepEqual(sessions, [existing, created])
+  assert.deepEqual(sessions, [[existing, project], [created, project]])
   assert.deepEqual(prompts(), expected, 'reopening must not replay either first turn')
   assert.deepEqual(errors, [])
 })

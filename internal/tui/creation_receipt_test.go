@@ -121,6 +121,9 @@ func TestCreationReceiptPendingTab(t *testing.T) {
 		drain(t, m, m.activate(b))
 		require.That(t, m.toast.text == "" && a.editor.Value() == "A", m.toast, a.editor.Value())
 	}
+	b.setDraft("newer")
+	drain(t, m, m.newDraft())
+	require.That(t, m.cur == b && b.editor.Value() == "newer" && a.editor.Value() == "A")
 	noQueuedRequest(t, d)
 }
 

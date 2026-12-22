@@ -82,7 +82,7 @@ func TestHomeNavigationAndDraft(t *testing.T) {
 		require.That(t, m.pointerShapeAt(cell[0], cell[1]) == pointerHand)
 		clickAt(t, m, cell[0], cell[1])
 		require.That(t, m.top() == nil)
-		require.That(t, !m.showDashboard(m.cur) && m.cur.explicit && len(m.tabs) == 1)
+		require.That(t, !m.showDashboard(m.cur) && m.cur.unlisted() && len(m.tabs) == 1)
 		mustContain(t, m, "▄████▄", "project", "/project")
 		clickAt(t, m, cell[0], l.HomeRow)
 		require.That(t, m.showDashboard(m.cur) && !m.sideFocus)
@@ -140,9 +140,9 @@ func TestHomeKeepsWork(t *testing.T) {
 	drain(t, m, m.goHome())
 	m.setProject("/elsewhere")
 	typeText(t, m, "other")
-	require.That(t, m.cur.cwd == "/elsewhere" && m.cur.editor.Value() == "other", m.cur.editor.Value())
+	require.That(t, m.cur.cwd == "/elsewhere" && m.cur.editor.Value() == "savedother", m.cur.editor.Value())
 	m.setProject("/project")
-	require.That(t, m.cur == draft && draft.editor.Value() == "saved")
+	require.That(t, m.cur == draft && draft.editor.Value() == "savedother")
 }
 
 func TestHomeSlashFromLive(t *testing.T) {

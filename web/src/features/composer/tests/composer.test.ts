@@ -338,12 +338,13 @@ describe('composer keys', () => {
     expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: firstRoute.routeId, creationId: expect.any(String) })
   })
 
-  it('keeps a separate draft per session, and one New session per project', async () => {
+  it('keeps a separate draft per session, and one New session per daemon', async () => {
     const env = await setup()
     const a = env.store.activeTab.value!
     const w = mountComposer(env, a)
     await type(w, 'draft A')
-    expect(env.store.newDraft().id).toBe(a.id) // the project's one New session, text kept
+    expect(env.store.newDraft('/other')).toBe(a)
+    expect(a).toMatchObject({ cwd: '/other', draft: 'draft A' })
     const b = await liveTab(env, 'h-b')
     await w.setProps({ tab: b })
     await type(w, 'draft B')
@@ -1018,7 +1019,7 @@ describe('daemon plugins', () => {
     await type(w, input)
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(tab.draft).toBe('')
-    const other = env.store.newDraft('/other')
+    const other = await liveTab(env, 'other')
     env.store.setDraft(other.id, 'keep')
     env.sock().drop()
     await flush()
@@ -1059,11 +1060,15 @@ describe('daemon plugins', () => {
     await env.reply(Methods.PluginsRun, { editor: 'not my draft' })
     expect(tab.draft).toBe('')
     await run()
-    const other = env.store.newDraft('/other')
+    const other = await liveTab(env, 'other')
     await env.reply(Methods.PluginsRun, { notify: 'late', editor: 'late' })
     expect(other.draft).toBe('')
     expect(tab.draft).toBe('')
     env.store.activate(tab.id)
+    await run()
+    expect(env.store.newDraft('/other')).toBe(tab)
+    await env.reply(Methods.PluginsRun, { notify: 'late', editor: 'late' })
+    expect(tab.draft).toBe('')
     await run()
     env.connection.connection.generation++
     await env.reply(Methods.PluginsRun, { notify: 'late', editor: 'late' })

@@ -74,7 +74,7 @@ func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 	var r proto.ModelRoute
 	var result any
 	var err error
-	if v.ProjectCwd != "" {
+	if v.ProjectCwd != "" && v.ProjectCwd != v.Cwd {
 		err = s.checkSessionWorktree(p.ctx, v.ProjectCwd, v.Cwd)
 	} else {
 		v.Cwd, err = s.existingDirectory(v.Cwd)

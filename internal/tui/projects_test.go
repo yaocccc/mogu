@@ -112,7 +112,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	expect(t, d, proto.MethodProjectsUse, &use)
 	var list proto.SessionsListParams
 	expect(t, d, proto.MethodSessionsList, &list)
-	require.That(t, use.Name == "alpha" && m.opts.Cwd == "/home/u/alpha" && list.Cwd == "/home/u/alpha" && m.cur.cwd == "/home/u/alpha" && m.picker == nil, use, m.opts.Cwd, list)
+	require.That(t, use.Name == "alpha" && m.opts.Cwd == "/home/u/alpha" && list.ProjectCwd == "/home/u/alpha" && list.Cwd == "" && m.cur.cwd == "/home/u/alpha" && m.picker == nil, use, m.opts.Cwd, list)
 	mustProjectHeading(t, m, "alpha")
 	// Add Project: Name + Path with fs.dirs completion (hidden folders skipped).
 	drain(t, m, m.openProjectPicker())

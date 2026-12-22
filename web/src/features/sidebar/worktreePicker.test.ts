@@ -40,46 +40,54 @@ it('does not offer a worktree for a non-Git project', async () => {
   expect(find('draft-worktree').exists()).toBe(false)
 })
 
-it('recovers a missing checkout draft in the composer and switches back to the main draft', async () => {
-  const other = { name: 'Other', cwd: '/other' }
-  const projects = [project, other]
-  const a = await bootTestPage({}, { projects })
-  const b = await bootTestPage({}, { projects, keepStorage: true })
-  const alternate = b.sessions.newDraft()
-  b.sessions.setDraftWorktree(alternate, linked.cwd)
-  a.sessions.newDraft().draft = 'main text'
-  a.connection.disconnect()
-  alternate.draft = 'missing text'
-  b.connection.disconnect()
-
-  const env = await bootTestPage({}, { projects, keepStorage: true })
-  const { installFeatures } = await import('@/features')
-  installFeatures()
-  mount((await import('@/shell/AppShell.vue')).default, { attachTo: document.body })
-  await find('new-session').trigger('click')
-  await env.reply(Methods.WorktreesList, { worktrees: [] })
-  const text = () => (find('composer-input').element as HTMLTextAreaElement).value
-  expect(text()).toBe('main text')
-  expect(find('draft-worktree').text()).toMatch(/saved draft|已存草稿/i)
+it('keeps one composer across project and checkout switches without saved-draft rows', async () => {
+  const env = await boot()
+  expect(find('draft-dot').exists()).toBe(false)
+  await find('composer-input').setValue('unsent')
+  expect(find('draft-dot').exists()).toBe(true)
   await find('draft-worktree').trigger('click')
-  expect(choices()[1].text()).toContain(linked.cwd)
-  expect(choices()[1].text()).toMatch(/missing|未找到/i)
+  await env.reply(Methods.WorktreesList, discovery)
   await choices()[1].trigger('click')
-  expect(text()).toBe('missing text')
-  expect(env.sessions.activeTab.value).toMatchObject({ projectCwd: '/p', cwd: linked.cwd })
-  env.workspace.selectProject(other)
+  const text = () => (find('composer-input').element as HTMLTextAreaElement).value
+  expect(text()).toBe('unsent')
+  expect(env.tab.cwd).toBe(linked.cwd)
+  env.workspace.selectProject({ name: 'Other', cwd: '/other' })
   await flush()
-  expect(text()).toBe('')
+  expect(text()).toBe('unsent')
+  expect(env.tab.cwd).toBe('/other')
+  expect(env.pending(Methods.WorktreesList)?.params).toEqual({ cwd: '/other' })
   env.workspace.selectProject(project)
   await flush()
-  expect(text()).toBe('missing text')
+  await env.reply(Methods.WorktreesList, { worktrees: [{ cwd: '/other' }] })
+  await env.reply(Methods.WorktreesList, discovery)
+  expect(text()).toBe('unsent')
+  expect(env.tab.cwd).toBe('/p')
   await find('draft-worktree').trigger('click')
-  expect(choices()[0].text()).toMatch(/saved draft|已存草稿/i)
-  await choices()[0].trigger('click')
-  expect(text()).toBe('main text')
-  expect(env.sessions.activeTab.value?.cwd).toBe('/p')
+  expect(choices()).toHaveLength(discovery.worktrees.length)
+  expect(find('worktree-menu').text()).not.toMatch(/saved draft|已存草稿/i)
   expect(env.sock().methods()).not.toContain(Methods.SessionNew)
   expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+})
+
+it('discovers the restored checkout on entry even when projects arrive after the draft', async () => {
+  const first = await bootTestPage({}, { projects: [project] })
+  const draft = first.sessions.newDraft()
+  first.sessions.setDraftWorktree(draft, linked.cwd)
+  draft.draft = 'restore me'
+  first.connection.disconnect()
+  const env = await bootTestPage({}, { projects: [project], keepStorage: true })
+  const tab = env.sessions.activeTab.value!
+  expect(tab).toMatchObject({ cwd: linked.cwd, projectCwd: project.cwd, draft: 'restore me' })
+  expect(env.pending(Methods.WorktreesList)).toBeUndefined()
+  env.workspace.setCwd('')
+  const picker = mount((await import('./WorktreePicker.vue')).default, { props: { tab }, attachTo: document.body })
+  expect(env.pending(Methods.WorktreesList)).toBeUndefined()
+  env.workspace.selectProject(project)
+  await flush()
+  expect(env.pending(Methods.WorktreesList)?.params).toEqual({ cwd: project.cwd })
+  await env.reply(Methods.WorktreesList, discovery)
+  expect(picker.text()).toContain('docs-guide')
+  expect(picker.text()).not.toMatch(/missing|不存在|未找到/i)
 })
 
 it('refreshes on open, switches only the draft directory and lets a missing checkout be deselected', async () => {
@@ -177,6 +185,10 @@ it('ignores a late reply from a previous connection even in the same project', a
   await env.reply(Methods.WorktreesCreate, { cwd: '/stale/tree' })
   expect(find('worktree-name').exists()).toBe(false)
   expect(env.tab.cwd).toBe('/p')
+  expect(find('draft-worktree').exists()).toBe(false)
+  await env.reply(Methods.WorktreesList, { worktrees: [root, { cwd: '/stale/tree' }] }) // previous picker open
+  expect(find('draft-worktree').exists()).toBe(false)
+  await env.reply(Methods.WorktreesList, discovery)
   await find('draft-worktree').trigger('click')
   expect(find('worktree-menu').text()).not.toContain('/stale/tree')
   expect(env.creates()).toHaveLength(1)

@@ -105,28 +105,19 @@ func (m *Model) loadRecent(s *daemonScope, cursor string) tea.Cmd {
 		p.refresh = false
 	}
 	p.busy, p.cursor, p.version = true, cursor, m.historyVersion
-	q := proto.SessionsListParams{Cwd: cwd, Indexed: true, Limit: sessionPageSize, Cursor: cursor}
+	q := proto.SessionsListParams{ProjectCwd: cwd, Indexed: true, Limit: sessionPageSize, Cursor: cursor}
 	if s == nil {
-		if !m.startup || !m.opts.Continue {
-			q.AdditionalCwds = m.trees.paths
+		if m.startup && m.opts.Continue {
+			q.Cwd, q.ProjectCwd = cwd, ""
 		}
 		m.recentID++
 		return m.call(request{method: proto.MethodSessionsList, version: m.recentID, cwd: cwd, cursor: cursor}, q)
 	}
-	q.AdditionalCwds = s.trees.paths
-	discover := cursor == "" && s.trees.git && !s.trees.unsupported
 	life, c := m.ctx, w.conn
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(life, 10*time.Second)
 		defer cancel()
 		v := watchRecentMsg{watch: w, cursor: cursor, cwd: cwd}
-		if discover {
-			var list proto.WorktreesListResult
-			if c.Call(ctx, proto.MethodWorktreesList, proto.WorktreesListParams{Cwd: cwd}, &list) == nil && list.Worktrees != nil {
-				q.AdditionalCwds = treePaths(cwd, list)
-			}
-		}
-		v.paths = q.AdditionalCwds
 		v.err = c.Call(ctx, proto.MethodSessionsList, q, &v.list)
 		return v
 	}
@@ -134,7 +125,6 @@ func (m *Model) loadRecent(s *daemonScope, cursor string) tea.Cmd {
 
 type watchRecentMsg struct {
 	watch  *daemonWatch
-	paths  []string
 	cursor string
 	cwd    string
 	list   proto.SessionsListResult
@@ -146,15 +136,6 @@ func (m *Model) watchRecentReady(v watchRecentMsg) tea.Cmd {
 	// Drop replies superseded by a reconnect, a project change or a cancel.
 	if s == nil || m.watches[s.key] != v.watch || s.cwd != v.cwd || !s.recentPages.busy || s.recentPages.cursor != v.cursor {
 		return nil
-	}
-	if !slices.Equal(v.paths, s.trees.paths) {
-		m.updateSideChoices(func() {
-			s.trees.paths = v.paths
-			s.recent, s.recentPages = nil, recentPager{refresh: s.recentPages.refresh}
-			if s == m.workspace {
-				m.side.historyOffset = 0
-			}
-		})
 	}
 	if v.err != nil {
 		return m.recentFailed(s, v.cursor, v.err)

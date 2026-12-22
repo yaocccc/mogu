@@ -19,7 +19,7 @@
 ```text
 cmd/mogud           daemon 入口（手动启动，客户端绝不自动拉起）
 cmd/mogu            终端界面（纯协议客户端）
-internal/proto      公开 WebSocket 协议 v5：方法、事件、线格式 DTO
+internal/proto      公开 WebSocket 协议 v6：方法、事件、线格式 DTO
 internal/view       daemon 产出、客户端渲染的展示模型
 internal/endpoint   状态目录路径与本机发现记录（daemon.json）
 internal/secure     Noise NNpsk0 + CPace 加密传输与记录分片

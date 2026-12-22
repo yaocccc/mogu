@@ -15,7 +15,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-const maxProjectWorktrees = 1 + 256 // project plus SessionsListParams.AdditionalCwds
+const maxProjectWorktrees = 1 + 256 // project plus linked checkouts
 const worktreeReadTimeout = 5 * time.Second
 
 // Keep both filesystem checks and Git off the request reader. An admitted

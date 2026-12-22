@@ -123,7 +123,7 @@ func (h *handle) proveTransfer(j *routeInput, deadline time.Time, retry bool) {
 // The source retains its writer and queue until the first send is decided.
 // Only the destination actor can advance the operation after Redirect.
 func (h *handle) createDestination(j *routeInput, cwd, text string) {
-	v := proto.SessionNewParams{Cwd: cwd, RouteID: j.op.Route, Thinking: j.op.Thinking, CreationID: rand.Text()}
+	v := proto.SessionNewParams{Cwd: cwd, ProjectCwd: h.projectCWD, RouteID: j.op.Route, Thinking: j.op.Thinking, CreationID: rand.Text()}
 	sender, r, id := j.sender, j.route, j.op.ID
 	h.ops.Go(func() {
 		opened, err := h.s.createRoute(sender, v, r, id)

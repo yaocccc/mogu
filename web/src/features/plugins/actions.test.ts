@@ -101,7 +101,7 @@ describe('plugin actions', () => {
       { kind: 'text', text: 'Read only', action: { id: 'new', label: 'Bad' } },
     ] }
     await w.get(action).trigger('click')
-    const next = env.sessions.newDraft('/other-project')
+    const next = env.sessions.openSession({ session: 'other', cwd: '/other-project' })!
     expect(next.id).not.toBe(env.tab.id)
     env.sessions.activate(env.tab.id)
     await env.reply(Methods.PluginsAct, { open })

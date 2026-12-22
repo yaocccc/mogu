@@ -33,7 +33,22 @@ func TestWorktreeSessionRejectWire(t *testing.T) {
 	gitRun(t, repo, "worktree", "remove", linked)
 	gitRun(t, repo, "init", "-q", "-b", "independent", linked)
 	reject("replaced", list.Worktrees[1].Cwd)
-	reject("same", repo)
+}
+
+func TestWorktreeSessionOrdinaryWire(t *testing.T) {
+	cfg, fk := routedFakeConfig(t, "local", "store")
+	f, _ := recoveryDaemon(t, cfg)
+	a := f.connect(t)
+	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
+	for _, id := range []string{"default", "explicit"} {
+		v := proto.SessionNewParams{CreationID: id, RouteID: models.Routes[0].RouteID}
+		if id == "explicit" {
+			v.Cwd, v.ProjectCwd = cfg.Cwd, cfg.Cwd+"/."
+		}
+		got := callResult[proto.SessionOpened](a, proto.MethodSessionNew, v).Session
+		require.That(t, got.Cwd == cfg.Cwd && got.ProjectCwd == cfg.Cwd, got)
+	}
+	require.That(t, fk.Counts().Opened == 2, fk.Counts())
 }
 
 func TestWorktreeSessionDistinctWire(t *testing.T) {
@@ -68,6 +83,43 @@ func TestWorktreeSessionDistinctWire(t *testing.T) {
 	require.That(t, len(list.Worktrees) == 0 && list.DefaultDir == "", list)
 }
 
+func TestWorktreeSessionForkWire(t *testing.T) {
+	repo := worktreeRepo(t)
+	e := queueEdgeFixture(t)
+	linked := filepath.Join(e.root, "linked")
+	gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
+	v := proto.SessionNewParams{CreationID: "linked", RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
+	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
+	e.submitCompleted(t, h.Session, e.pi, "warm", "original task", h.SelectionVersion)
+	users := usersUntil(e.w, h.Session, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy })
+	fork := e.w.forked(h.Session, users[0])
+	page := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{ProjectCwd: repo})
+	require.That(t, page.Total == 2 && len(page.Sessions) == 2, page)
+	child := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{File: fork.File}).Session
+	require.That(t, child.ParentLogicalID == h.LogicalID && child.Cwd == linked && child.ProjectCwd == repo, child)
+	snap := e.w.snapshot(child.Session)
+	require.That(t, snap.Meta.ProjectCwd == repo, snap.Meta)
+}
+
+func TestWorktreeSessionHandoffWire(t *testing.T) {
+	repo := worktreeRepo(t)
+	e := queueEdgeFixture(t)
+	// The destination fixture only accepts execution directories inside its sandbox.
+	linked := filepath.Join(e.root, "linked")
+	gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
+	v := proto.SessionNewParams{CreationID: "linked", RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
+	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
+	require.That(t, e.w.snapshot(h.Session).Meta.ProjectCwd == repo, h)
+	e.submitCompleted(t, h.Session, e.pi, "warm", "original task", h.SelectionVersion)
+	m := e.w.until(h.Session, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Source == "pi" }).Meta
+	require.That(t, m.ProjectCwd == repo, m)
+	op := e.local(localInput(m, e.cx, "next", "continue"))
+	require.That(t, op.TargetLogicalID != "" && op.TargetLogicalID != h.LogicalID, op)
+	e.await(t, "next", "completed")
+	dst := coldEdge(t, e, op.TargetLogicalID)
+	require.That(t, dst.Cwd == linked && dst.ProjectCwd == repo, dst)
+}
+
 func TestWorktreeSessionReplayWire(t *testing.T) {
 	repo := worktreeRepo(t)
 	root := filepath.Dir(repo)
@@ -77,7 +129,7 @@ func TestWorktreeSessionReplayWire(t *testing.T) {
 	gitRun(t, repo, "worktree", "add", "-q", "-b", "topic", linked)
 	require.NoError(t, os.Symlink(project, alias))
 	cfg, fk := routedFakeConfig(t, "local", "store")
-	f, _ := recoveryDaemon(t, cfg)
+	f, stop := recoveryDaemon(t, cfg)
 	a, b := f.connect(t), f.connect(t)
 	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	v := proto.SessionNewParams{CreationID: "lost", RouteID: models.Routes[0].RouteID, ProjectCwd: alias + "/.", Cwd: linked + "/."}
@@ -88,16 +140,32 @@ func TestWorktreeSessionReplayWire(t *testing.T) {
 		return len(live) == 1
 	})
 	a.c.CloseNow()
-	require.That(t, live[0].Cwd == linked && live[0].LogicalID != "", live)
+	events := decodedWireEvents[proto.SessionsLive](t, b.events, proto.EventSessionsLive)
+	require.That(t, len(events) > 0 && len(events[len(events)-1].Sessions) == 1 && events[len(events)-1].Sessions[0].ProjectCwd == alias, events)
+	require.That(t, live[0].Cwd == linked && live[0].ProjectCwd == alias && live[0].LogicalID != "", live)
 	gitRun(t, repo, "worktree", "remove", linked)
 	require.NoError(t, os.Remove(alias))
 	v.ProjectCwd, v.Cwd = alias, linked
 	got := callResult[proto.SessionOpened](b, proto.MethodSessionNew, v).Session
-	require.That(t, got.Session == live[0].Session && got.LogicalID == live[0].LogicalID, got, live)
+	require.That(t, got.Session == live[0].Session && got.LogicalID == live[0].LogicalID && got.ProjectCwd == alias, got, live)
 	for _, changed := range []string{repo, ""} {
 		v.ProjectCwd = changed
 		b.fails(proto.CodeConflict, proto.MethodSessionNew, v)
 	}
 	counts := fk.Counts()
 	require.That(t, counts.Opened == 1 && counts.NativeSends == 0 && len(liveList(b)) == 1, counts)
+
+	stop()
+	reopened, _ := recoveryDaemon(t, cfg)
+	c := reopened.connect(t)
+	page := callResult[proto.SessionsListResult](c, proto.MethodSessionsList, proto.SessionsListParams{ProjectCwd: alias})
+	require.That(t, page.Total == 1 && len(page.Sessions) == 1, page)
+	row := page.Sessions[0]
+	require.That(t, row.LogicalID == got.LogicalID && row.Cwd == linked && row.ProjectCwd == alias, row)
+	tabs := callResult[proto.SessionsListResult](c, proto.MethodSessionsList, proto.SessionsListParams{LogicalIDs: []string{row.LogicalID}})
+	require.That(t, len(tabs.Sessions) == 1 && tabs.Sessions[0].ProjectCwd == alias, tabs)
+	resumed := callResult[proto.SessionOpened](c, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID}).Session
+	require.That(t, resumed.Cwd == linked && resumed.ProjectCwd == alias, resumed)
+	snap := c.snapshot(resumed.Session)
+	require.That(t, snap.Meta.ProjectCwd == alias && fk.Counts().Opened == 1, snap.Meta, fk.Counts())
 }

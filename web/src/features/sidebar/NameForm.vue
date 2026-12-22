@@ -115,7 +115,7 @@ async function save() {
   <Modal :title="title" :width="target ? '28rem' : rename ? '30rem' : '34rem'" @close="emit('close')">
     <form :class="target ? 'space-y-2' : 'space-y-4'" :data-testid="target ? undefined : 'project-form'" @submit.prevent="save">
       <p v-if="setup" class="text-sm text-muted">
-        {{ t('Projects name the directories you work in. Sessions, history and new drafts follow the selected project.', '项目为常用目录命名。会话、历史和新草稿都跟随所选项目。') }}
+        {{ t('Projects name the directories you work in. New sessions and history follow the selected project. Switching projects keeps your input.', '项目为常用目录命名。新会话和历史跟随所选项目，切换项目会保留输入。') }}
       </p>
       <div :class="target ? 'space-y-2' : 'space-y-1.5'">
         <label class="block text-xs font-medium text-muted" :for="target ? 'mg-session-name' : 'mg-project-name'">{{ t('Name', '名称') }}</label>

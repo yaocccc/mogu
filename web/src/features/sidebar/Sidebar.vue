@@ -9,7 +9,6 @@ import { daemon, liveSession, pluginFooterOf, sameDaemonInstance } from '@/store
 import { activate, activeTab, activeTabs, closeSession, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName, workspace } from '@/stores/workspace'
-import { worktrees } from '@/stores/worktrees'
 import { closeDrawer } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
 import { narrow, useSize } from '@/lib/media'
@@ -26,7 +25,7 @@ import PluginPanel from './PluginPanel.vue'
 import SidebarRowAction from './SidebarRowAction.vue'
 import { useHoldMenu } from './holdMenu'
 import { openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { RECENT_PREVIEW as recentPreview, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
+import { RECENT_PREVIEW as recentPreview, inProject, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
 
 /**
  * RECENTS lists the project's threaded history (including unsaved sessions).
@@ -39,28 +38,18 @@ const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s
 const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta.hidden
 const now = useClock(30_000)
 
-// The project is first. Only a change in the exact sibling paths should
-// invalidate a cursor chain, not updated branch metadata or list order.
-const additionalCwds = computed<string[]>((previous) => {
-  const project = trimDir(workspace.cwd)
-  const paths = worktrees.value.worktrees.slice(1).map(t => t.cwd).filter(cwd => cwd && trimDir(cwd) !== project)
-  const dirs = [...new Set(paths)].sort().slice(0, 256)
-  return previous && previous.length === dirs.length && previous.every((cwd, i) => cwd === dirs[i]) ? previous : dirs
-})
-const linked = computed(() => new Set(additionalCwds.value.map(trimDir)))
-
 const rows = computed(() => {
   const live = browsing.value.loaded ? browsing.value.live : null
   // Keep saved, working sessions reachable even when their history page
   // hasn't been loaded. threadRows deduplicates by logical ID or file.
   const active = (next.value || waiting.value) && live ? live
     .filter(s => !s.hidden && savedLive(s) && stateOf(s.status)
-      && (trimDir(s.cwd) === trimDir(workspace.cwd) || linked.value.has(trimDir(s.cwd))))
+      && inProject(s, workspace.cwd))
     .map(s => ({ ...s, name: liveTitle(s) }))
     .filter(s => !waiting.value || knownSummaryTitle(s)) : []
   return threadRows([...history.value, ...active], live)
 })
-const fresh = computed(() => unsavedLive(browsing.value.live, workspace.cwd, linked.value))
+const fresh = computed(() => unsavedLive(browsing.value.live, workspace.cwd))
 const tabFile = (x: Tab) => x.snapshot?.meta.file || x.file
 const entries = computed(() =>
   mergeRecents(
@@ -77,7 +66,7 @@ const draftViewed = computed(() => isDraft(activeTab.value))
 const recentLists = ref<HTMLElement[]>([])
 const recentList = computed(() => recentLists.value[0])
 const historyScope = [
-  () => workspace.cwd, additionalCwds, () => daemons.current, () => pinned.value?.url ?? connection.url,
+  () => workspace.cwd, () => daemons.current, () => pinned.value?.url ?? connection.url,
   () => browsing.value.info?.startedAt, () => browsing.value.info?.pid,
 ] as const
 watch(historyScope, () => {
@@ -97,8 +86,7 @@ watch(
     if (!cwd || (pin ? !pin.call : connection.state !== 'open')) return
     const timer = setTimeout(() => {
       attached = true
-      const extras = additionalCwds.value
-      void attach(extras.length ? { cwd, additionalCwds: extras } : { cwd }, pin?.call)
+      void attach({ projectCwd: cwd }, pin?.call)
     }, 150)
     cleanup(() => clearTimeout(timer))
   },
@@ -168,8 +156,9 @@ const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id,
   const title = tab && (knownTabTitle(tab) || !row) ? oneLine(tabTitle(tab))
     : row ? summaryTitle(row.summary) : oneLine(liveTitle(live)) || t('New session', '新会话')
   const hint = row ? row.summary.file || row.summary.logicalId || '' : t('Running, not saved yet', '运行中，尚未保存')
-  const cwd = row?.summary.cwd || live?.cwd || ''
-  const worktree = linked.value.has(trimDir(cwd)) ? oneLine(cwd) : ''
+  const info = row?.summary ?? live
+  const worktree = info?.cwd && inProject(info, workspace.cwd) && trimDir(info.cwd) !== trimDir(workspace.cwd)
+    ? oneLine(info.cwd) : ''
   const indent = Math.max(0, (row?.depth ?? 0) - 1) * 12
   const owner = browsing.value.info
   const open = () => inWorkspace(() => {

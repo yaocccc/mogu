@@ -3,28 +3,80 @@ package daemon
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"testing"
+	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestWorktreeForkAfterDiscovery(t *testing.T) {
+	s, _ := indexedTitleServer(t)
+	ctx := t.Context()
+	cwd, project := t.TempDir(), t.TempDir()
+	key := driver.NativeKey{Kind: "fake", Namespace: "test", ID: "parent"}
+	intent := catalog.Intent{OperationID: "create", Instance: "main", Kind: key.Kind, Namespace: key.Namespace, CWD: cwd, ProjectCWD: project}
+	_, err := s.index.BeginCreate(ctx, intent)
+	require.NoError(t, err)
+	parent, err := s.index.CommitCreate(ctx, intent.OperationID, intent.Instance, driver.Metadata{Key: key, CWD: cwd})
+	require.NoError(t, err)
+	src, err := s.index.CurrentMember(ctx, parent.ID)
+	require.NoError(t, err)
+
+	// Discovery can publish both the child and its native ancestry before
+	// the verified fork returns. Neither alone establishes project ownership.
+	meta := driver.Metadata{Key: driver.NativeKey{Kind: key.Kind, Namespace: key.Namespace, ID: "child"}, CWD: cwd}
+	_, _, err = s.index.Observe(ctx, src.Instance, meta)
+	require.NoError(t, err)
+	_, err = s.index.NoteParent(ctx, meta.Key, key)
+	require.NoError(t, err)
+	child, err := s.index.Resolve(ctx, meta.Key)
+	require.NoError(t, err)
+	require.That(t, child.ParentID == parent.ID && child.ProjectCWD == "", child)
+
+	s.cfg.ColdGrace = DefaultColdGrace
+	s.opening = make(map[string]chan struct{})
+	s.handles, s.byLogical = make(map[string]*handle), make(map[string]*handle)
+	h := newHandle(s, "", cwd)
+	h.logicalID, h.parentID = child.ID, child.ParentID
+	require.NoError(t, s.startHandle(h))
+	fork, ok := s.recordFork(ctx, parent.ID, src, cwd, driver.ForkResult{Metadata: meta, Turn: 1})
+	require.That(t, ok && fork.LogicalID == child.ID, fork)
+	row, err := s.index.Get(ctx, child.ID)
+	require.NoError(t, err)
+	require.That(t, row.ProjectCWD == project, row)
+	info, ok := askActor(ctx, h, func() proto.SessionInfo { return h.snapshot.Meta.SessionInfo })
+	require.That(t, ok && info.ProjectCwd == project && info.ParentLogicalID == parent.ID, info)
+}
+
 func TestWorktreeHistory(t *testing.T) {
 	s, _ := indexedTitleServer(t)
 	ctx := t.Context()
 	const tree = "/work'tree_%"
-	for i, item := range []struct{ id, cwd string }{
-		{"hit-old", "/project"}, {"hit-middle", tree}, {"other", "/project"}, {"hit-new", tree},
-		{"hit-child", "/project/child"}, {"hit-unknown", ""}, {"hit-hidden", tree},
+	const project = "/project"
+	activity := time.Now().Add(time.Hour).UnixMilli() // ahead of creation timestamps
+	for i, item := range []struct{ id, cwd, owner string }{
+		{"hit-old", project, ""}, {"hit-middle", tree, project}, {"other", project, project}, {"hit-new", tree, project},
+		{"hit-child", "/project/child", ""}, {"hit-unknown", "", ""}, {"hit-hidden", tree, project}, {"native", tree, ""},
 	} {
 		key := driver.NativeKey{Kind: "fake", Namespace: "test", ID: item.id}
-		row, _, err := s.index.Observe(ctx, "main", driver.Metadata{Key: key, CWD: item.cwd})
+		meta := driver.Metadata{Key: key, CWD: item.cwd}
+		if item.owner != "" {
+			intent := catalog.Intent{OperationID: item.id, Instance: "main", Kind: key.Kind, Namespace: key.Namespace, CWD: item.cwd, ProjectCWD: item.owner}
+			_, err := s.index.BeginClientCreate(ctx, intent, []byte(item.id))
+			require.NoError(t, err)
+			_, err = s.index.CommitCreate(ctx, item.id, "main", meta)
+			require.NoError(t, err)
+		}
+		// Native rediscovery must neither assign a project nor erase one.
+		row, _, err := s.index.Observe(ctx, "main", meta)
 		require.NoError(t, err)
+		require.That(t, row.ProjectCWD == item.owner, item.id, row)
 		require.NoError(t, s.index.Rename(ctx, row.ID, item.id))
-		_, err = s.index.NoteActivity(ctx, key, int64(i+1))
-		require.NoError(t, err)
+		changed, err := s.index.NoteActivity(ctx, key, activity+int64(i))
+		require.That(t, err == nil && changed, err)
 		if item.id == "hit-hidden" {
 			require.NoError(t, s.index.Hide(ctx, row.ID, true))
 		}
@@ -39,36 +91,42 @@ func TestWorktreeHistory(t *testing.T) {
 		}
 		return r.Next
 	}
-	list(proto.SessionsListParams{}, 6, "hit-unknown", "hit-child", "hit-new", "other", "hit-middle", "hit-old")
-	list(proto.SessionsListParams{Cwd: "/project"}, 2, "other", "hit-old")
-	list(proto.SessionsListParams{Cwd: "/project", AdditionalCwds: []string{tree}, Hidden: true}, 1, "hit-hidden")
-	list(proto.SessionsListParams{Cwd: "/missing", AdditionalCwds: []string{"/empty"}}, 0)
-	list(proto.SessionsListParams{Cwd: "/project", AdditionalCwds: []string{tree}, Source: "main"}, 4, "hit-new", "other", "hit-middle", "hit-old")
+	list(proto.SessionsListParams{}, 7, "native", "hit-unknown", "hit-child", "hit-new", "other", "hit-middle", "hit-old")
+	list(proto.SessionsListParams{Cwd: project}, 2, "other", "hit-old")
+	list(proto.SessionsListParams{Cwd: tree}, 3, "native", "hit-new", "hit-middle")
+	list(proto.SessionsListParams{ProjectCwd: tree}, 3, "native", "hit-new", "hit-middle")
+	list(proto.SessionsListParams{ProjectCwd: project, Hidden: true}, 1, "hit-hidden")
+	list(proto.SessionsListParams{ProjectCwd: "/missing"}, 0)
+	list(proto.SessionsListParams{ProjectCwd: project, Source: "main"}, 4, "hit-new", "other", "hit-middle", "hit-old")
 
 	for _, query := range []string{"", "/project"} {
-		v := proto.SessionsListParams{Cwd: "/project/.", Query: query, Limit: 1}
+		v := proto.SessionsListParams{Cwd: project + "/.", Query: query, Limit: 1}
 		v.Cursor = list(v, 2, "other")
 		require.That(t, v.Cursor != "", "missing continuation", query)
-		v.AdditionalCwds = []string{"/project"}
+		v.Cwd = project
 		require.That(t, list(v, 2, "hit-old") == "", "unexpected third page", query)
+		// Identical results must not make exact and project cursors interchangeable.
+		v.Cwd, v.ProjectCwd = "", project
+		_, err := s.logicalList(ctx, v)
+		var e *proto.Error
+		require.That(t, errors.As(err, &e) && e.Reason == "list_changed", query, err)
 	}
 
 	for _, query := range []string{"", "HIT-"} {
-		v := proto.SessionsListParams{Cwd: "/project", AdditionalCwds: []string{tree, "/empty"}, Query: query, Limit: 2}
+		v := proto.SessionsListParams{ProjectCwd: project, Query: query, Limit: 2}
 		want := []string{"hit-new", "other", "hit-middle", "hit-old"}
 		if query != "" {
 			want = []string{"hit-new", "hit-middle", "hit-old"}
 		}
 		v.Cursor = list(v, len(want), want[:2]...)
 		require.That(t, v.Cursor != "", "missing continuation", query)
-		// Even a directory with no matches is part of the cursor scope.
-		for _, dirs := range [][]string{nil, {tree, "/different"}} {
-			v.AdditionalCwds = dirs
-			_, err := s.logicalList(ctx, v)
+		for _, other := range []proto.SessionsListParams{{}, {ProjectCwd: tree}, {Cwd: project}} {
+			other.Cursor, other.Limit, other.Query = v.Cursor, v.Limit, query
+			_, err := s.logicalList(ctx, other)
 			var e *proto.Error
-			require.That(t, errors.As(err, &e) && e.Reason == "list_changed", query, dirs, err)
+			require.That(t, errors.As(err, &e) && e.Reason == "list_changed", query, other, err)
 		}
-		v.AdditionalCwds = []string{"/empty", tree + "/.", tree, "/project"}
+		v.ProjectCwd += "/."
 		require.That(t, list(v, len(want), want[2:]...) == "", "unexpected third page")
 	}
 }
@@ -76,36 +134,17 @@ func TestWorktreeHistory(t *testing.T) {
 func TestWorktreeHistoryParams(t *testing.T) {
 	s, _ := indexedTitleServer(t)
 	p := &peer{ctx: t.Context()}
-	call := func(raw string) (any, error) {
-		return s.sessions(p, proto.Frame{Method: proto.MethodSessionsList, Params: json.RawMessage(raw)})
-	}
 	for _, raw := range []string{
-		`{"additionalCwds":["/tree"]}`,
-		`{"cwd":"/project","additionalCwds":["/tree",""]}`,
-		`{"cwd":"/project","additionalCwds":["relative"]}`,
-		`{"cwd":"relative","additionalCwds":["/tree"]}`,
-		`{"cwd":"/project","additionalCwds":["/bad\u0000dir"]}`,
-		`{"cwd":"/project","additionalCwds":["/tree"],"logicalIds":["id"]}`,
-		`{"cwd":"/project","additionalCwds":"/tree"}`,
+		`{"projectCwd":"relative"}`,
+		`{"projectCwd":"/bad\u0000dir"}`,
+		`{"projectCwd":"/project","cwd":"/project"}`,
+		`{"projectCwd":"/project","logicalIds":["id"]}`,
+		`{"projectCwd":"/project","logicalIds":[]}`,
+		`{"projectCwd":["/tree"]}`,
+		`{"projectCwd":"/project","cursor":"bad"}`,
 	} {
-		_, err := call(raw)
+		_, err := s.sessions(p, proto.Frame{Method: proto.MethodSessionsList, Params: json.RawMessage(raw)})
 		var e *proto.Error
 		require.That(t, errors.As(err, &e) && e.Code == proto.CodeBadRequest, raw, err)
 	}
-	key := driver.NativeKey{Kind: "fake", Namespace: "test", ID: "last"}
-	_, _, err := s.index.Observe(p.ctx, "main", driver.Metadata{Key: key, CWD: "/tree255"})
-	require.NoError(t, err)
-	v := proto.SessionsListParams{Indexed: true, Cwd: "/project"}
-	for i := range 256 {
-		v.AdditionalCwds = append(v.AdditionalCwds, fmt.Sprintf("/tree%d", i))
-	}
-	raw, err := json.Marshal(v)
-	require.NoError(t, err)
-	result, err := call(string(raw))
-	require.NoError(t, err)
-	require.That(t, result.(proto.SessionsListResult).Total == 1, result)
-	v.AdditionalCwds = append(v.AdditionalCwds, "/tree255")
-	_, err = s.logicalList(p.ctx, v)
-	var e *proto.Error
-	require.That(t, errors.As(err, &e) && e.Code == proto.CodeBadRequest, err)
 }

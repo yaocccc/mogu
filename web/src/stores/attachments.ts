@@ -12,16 +12,17 @@ export interface Attachment extends Image {
 
 // Images survive closing or hiding a tab in this page. Nothing goes to disk.
 export const memoryImages = shallowReactive(new Map<string, Attachment[]>())
-function imageKey(kind: 'logical' | 'file' | 'draft' | 'creation', id: string) {
+function imageKey(kind: 'logical' | 'file' | 'draft' | 'creation' | 'handle', id: string) {
   return connection.url && JSON.stringify([connection.url, kind, id])
 }
 export function attachmentKey(tab: Tab) {
   if (tab.logicalId) return imageKey('logical', tab.logicalId)
   if (tab.file) return imageKey('file', tab.file)
-  return tab.creationId ? imageKey('creation', tab.creationId) : imageKey('draft', tab.projectCwd || tab.cwd)
+  if (tab.session || tab.summary) return imageKey('handle', tab.id)
+  return tab.creationId ? imageKey('creation', tab.creationId) : imageKey('draft', '')
 }
-export function hasDraftImages(cwd: string) {
-  return memoryImages.has(imageKey('draft', cwd))
+export function hasDraftImages() {
+  return memoryImages.has(imageKey('draft', ''))
 }
 export function hasCreationImages(id: string) {
   return memoryImages.has(imageKey('creation', id))

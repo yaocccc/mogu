@@ -309,7 +309,7 @@ func (m *Model) restoreActive(s *daemonScope, cache map[string]int64, list proto
 		if seen[id] || s.hidden[id] || s.closedLive[historyKey(id, "")] != "" {
 			continue
 		}
-		info := proto.SessionInfo{LogicalID: id, File: r.File, NativeID: r.NativeID, Source: r.Source, Name: r.Name, Title: r.FirstMessage, Cwd: r.Cwd, Modified: r.Modified, Status: proto.StatusIdle}
+		info := proto.SessionInfo{LogicalID: id, File: r.File, NativeID: r.NativeID, Source: r.Source, Name: r.Name, Title: r.FirstMessage, Cwd: r.Cwd, ProjectCwd: r.ProjectCwd, Modified: r.Modified, Status: proto.StatusIdle}
 		t := m.addSummary(s, info, verified[id])
 		t.cachedID = id
 	}

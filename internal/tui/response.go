@@ -45,11 +45,12 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 	case proto.MethodFSDirs:
 		return updateJSON(res, func(v proto.FSDirsResult) { m.formDirsReady(r, v) })
 	case proto.MethodFSGit:
-		return receiveJSON(res, func(v proto.FSGitResult) tea.Cmd {
+		return updateJSON(res, func(v proto.FSGitResult) {
 			if r.action == actDashGit {
-				return m.worktreeReady(r, v.Git)
+				m.worktreeReady(r, v.Git)
+			} else {
+				m.gitReady(r, v)
 			}
-			return m.gitReady(r, v)
 		})
 	case proto.MethodDashboardSubscribe:
 		return updateJSON(res, func(v view.Dashboard) {
@@ -168,7 +169,7 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 		m.creationNotice(t, v)
 		switch v.State {
 		case "acknowledged", "not_written", "discarded_empty":
-			t.creationID = ""
+			m.releaseCreation(t)
 		case "bound":
 			if v.LogicalID != "" {
 				t.creationID, t.logicalID, t.projectCwd = "", v.LogicalID, ""
@@ -287,7 +288,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		return m.warn(m.tr("Run changed; nothing was stopped", "运行已变化，未停止任何内容"))
 	}
 	if t != nil && r.method == proto.MethodSessionNew && r.op == t.creationID && (commonAdmissionRefusal(e) || e.Code == proto.CodeUnavailable && e.Reason == "reconciliation_required") {
-		t.creationID, t.creationState = "", ""
+		m.releaseCreation(t)
+		t.creationState = ""
 	}
 	if t != nil && r.method == proto.MethodSessionSubmit && inputRejectedBeforeWrite(e) {
 		delete(t.operations, r.op)

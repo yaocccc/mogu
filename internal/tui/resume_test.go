@@ -24,7 +24,7 @@ func TestResumeBackendScopes(t *testing.T) {
 	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 		q, _ := decode[proto.SessionsListParams](f.Params)
 		switch {
-		case q.Cwd != "":
+		case q.ProjectCwd != "":
 			return proto.SessionsListResult{
 				Discovery: []proto.ScanStatus{{Instance: "all"}, {Instance: "project"}, {Instance: ""}},
 				Sessions:  []proto.SessionSummary{{Source: "mixed"}, {Source: "old"}, {Source: ""}},
@@ -43,7 +43,7 @@ func TestResumeBackendScopes(t *testing.T) {
 		}
 	})
 	press(t, m, key('r', tea.ModCtrl))
-	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
 	p := m.top()
 	filters := m.resumeFilters(p)
 	want := []pickerFilter{{"backend:archived", "Pi (archived)"}, {"backend:all", "Pi (all)"}, {"backend:project", "project"}, {"backend:old", "old"}}
@@ -293,7 +293,7 @@ func wantPages(t *testing.T, d *fakeDaemon, pages ...proto.SessionsListParams) {
 func openProjectResume(t *testing.T, m *Model, d *fakeDaemon) *popup {
 	t.Helper()
 	drain(t, m, m.openResume(false))
-	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
 	return m.top()
 }
 
@@ -322,7 +322,7 @@ func historyTick(t *testing.T, m *Model) delayedHistory {
 // Only follow-up page loads care about the order of the returned cursors.
 func wantRefresh(t *testing.T, m *Model, d *fakeDaemon, pages ...proto.SessionsListParams) (cursors []string) {
 	t.Helper()
-	missing := append([]proto.SessionsListParams{{Cwd: m.opts.Cwd}}, pages...)
+	missing := append([]proto.SessionsListParams{{ProjectCwd: m.opts.Cwd}}, pages...)
 	dirs := 0
 	for _, f := range queued(d) {
 		if f.Method == proto.MethodSessionsDirs {
@@ -363,7 +363,7 @@ func TestResumeSearchAndTimeColumn(t *testing.T) {
 			{LogicalID: "c", Name: "Old", Cwd: "/srv/c", Modified: now.Add(-400 * 24 * time.Hour).UnixMilli()},
 			{LogicalID: "d", Name: "Timeless"},
 		}
-		if q.Indexed && q.Cwd == "" && q.Query != "" {
+		if q.Indexed && q.Cwd == "" && q.ProjectCwd == "" && q.Query != "" {
 			rows = slices.DeleteFunc(rows, func(s proto.SessionSummary) bool {
 				return !strings.Contains(strings.ToLower(s.Name), q.Query)
 			})
@@ -468,14 +468,14 @@ func TestResumeIndexedRefreshPreservesPages(t *testing.T) {
 	}
 	d.on(proto.MethodSessionsList, handler("before", true))
 	drain(t, m, m.history())
-	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
 	p := openProjectResume(t, m, d)
 	// Moving down away from the end loads nothing.
 	press(t, m, key(tea.KeyDown))
 	noQueuedRequest(t, d)
 	p.moveTo(m, 16)
 	press(t, m, key(tea.KeyDown))
-	more := proto.SessionsListParams{Cwd: m.opts.Cwd, Cursor: "more"}
+	more := proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "more"}
 	wantPages(t, d, more)
 	require.That(t, p.selected == 17, p.selected)
 	p.moveTo(m, 20)
@@ -509,7 +509,7 @@ func TestResumeScrollLoadsOnePage(t *testing.T) {
 	noQueuedRequest(t, d)
 	d.on(proto.MethodSessionsList, fixedReply(recentPage(20, "c"), nil))
 	drain(t, m, cmd)
-	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd, Cursor: "b"})
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "b"})
 	require.That(t, len(p.options) == 40 && p.selected == 19 && p.nextPage == "c" && !p.resumeBusy, len(p.options), p.selected)
 	require.That(t, m.resumeScrolled(p, 1) == nil, "loaded far from the end")
 	require.That(t, m.resumeScrolled(p, -1) == nil && m.resumeScrolled(nil, 1) == nil, "upward or missing popup loaded")

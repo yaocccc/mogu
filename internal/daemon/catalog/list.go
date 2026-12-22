@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -76,44 +75,30 @@ type ListPage struct {
 	Generation int64
 }
 
-// ListFilter keeps the directory set used for paging and search cursors identical.
+// ListFilter binds SQL membership and the cursor to the same directory scope.
 type ListFilter struct {
-	hidden bool
-	cwd    string
-	dirs   []string
+	hidden       bool
+	cwd, project string
 }
 
-func NewListFilter(cwd string, additional []string, hidden bool) (ListFilter, error) {
-	f := ListFilter{hidden: hidden, cwd: cwd}
-	if len(additional) == 0 {
-		return f, nil
-	}
-	if len(additional) > 256 {
-		return ListFilter{}, errors.New("too many additionalCwds")
-	}
-	// Never let a malformed directory select the unlocated (cwd='') bucket.
-	dirs := append([]string{cwd}, additional...)
-	for i, dir := range dirs {
-		dirs[i] = canon(dir)
-		if dirs[i] == "" {
-			return ListFilter{}, errors.New("additionalCwds requires nonempty absolute directories including cwd")
+func NewListFilter(cwd, project string, hidden bool) (ListFilter, error) {
+	if project != "" {
+		if cwd != "" {
+			return ListFilter{}, errors.New("projectCwd excludes cwd")
+		}
+		project = canon(project)
+		if project == "" {
+			return ListFilter{}, errors.New("projectCwd requires an absolute directory")
 		}
 	}
-	slices.Sort(dirs)
-	dirs = slices.Compact(dirs)
-	if len(dirs) == 1 {
-		f.cwd = dirs[0]
-	} else {
-		f.cwd, f.dirs = "", dirs
-	}
-	return f, nil
+	return ListFilter{hidden: hidden, cwd: cwd, project: project}, nil
 }
 
 func (f ListFilter) Scope() string {
-	if len(f.dirs) > 0 {
-		return fmt.Sprintf("%t:%q", f.hidden, f.dirs)
+	if f.project != "" {
+		return fmt.Sprintf("%t:project:%q", f.hidden, f.project)
 	}
-	// Match listWhere's canonical path, keeping invalid filters distinct from all directories.
+	// Keep invalid exact filters distinct from all directories.
 	return fmt.Sprintf("%t:%q", f.hidden, cmp.Or(canon(f.cwd), f.cwd))
 }
 
@@ -142,13 +127,7 @@ func (s *Store) ListFilteredPage(ctx context.Context, f ListFilter, limit int, c
 	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&p.Generation); err != nil {
 		return p, err
 	}
-	where, args := listWhere(f.cwd, f.hidden)
-	if len(f.dirs) > 0 {
-		where += " AND cwd IN (" + strings.Repeat("?,", len(f.dirs)-1) + "?)"
-		for _, dir := range f.dirs {
-			args = append(args, dir)
-		}
-	}
+	where, args := f.where()
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM logical_sessions WHERE `+where, args...).Scan(&p.Total); err != nil {
 		return p, err
 	}

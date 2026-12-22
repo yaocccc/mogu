@@ -41,15 +41,11 @@ func (m *Model) requestGit() tea.Cmd {
 	return m.call(request{method: proto.MethodFSGit, cwd: cwd, version: m.git.version}, proto.FSGitParams{Cwd: cwd})
 }
 
-func (m *Model) gitReady(r request, v proto.FSGitResult) tea.Cmd {
+func (m *Model) gitReady(r request, v proto.FSGitResult) {
 	if r.version != m.git.version || r.cwd != m.git.cwd {
-		return nil
+		return
 	}
 	m.git.status = v.Git
-	if v.Git != nil {
-		return m.projectGit(r.cwd)
-	}
-	return nil
 }
 
 // branch returns the Git status shown in the message header.

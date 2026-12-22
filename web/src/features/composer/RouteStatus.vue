@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Tab } from '@/stores/sessions'
-import { acknowledgeReceipt, queryReceipt, pendingOperations, unlistedReceipt, draftProject, newDraft, sessions, activate } from '@/stores/sessions'
+import { acknowledgeReceipt, queryReceipt, pendingOperations, unlistedReceipt, newDraft, sessions, activate } from '@/stores/sessions'
 import { recoverMissingInput } from '@/stores/queuedInput'
 import { connection } from '@/stores/connection'
 import { canAcknowledge, uncertain, routeLabel } from '@/stores/routes'
@@ -21,7 +21,7 @@ const receipts = computed(() => {
   const extra = unlistedReceipt(props.tab)
   return extra ? [...pending.value, extra] : pending.value
 })
-const otherCreations = computed(() => sessions.tabs.filter(x => !props.tab.session && x !== props.tab && !x.logicalId && x.creationId && draftProject(x) === draftProject(props.tab)))
+const otherCreations = computed(() => sessions.tabs.filter(x => !props.tab.session && x !== props.tab && !x.logicalId && x.creationId))
 const candidates = computed(() => [...new Set(pending.value.filter(o => o && canAcknowledge(o)).map(o => o!.operationId))])
 const armed = ref(''), saving = ref(false)
 const key = (id: string) => JSON.stringify([connection.generation,props.tab.id,props.tab.session,id])
@@ -34,7 +34,7 @@ function name(id?: string) { const r = composer.previews[previewKey(props.tab)]?
 </script>
 <template>
   <div class="max-h-28 overflow-auto break-words px-3 text-meta text-muted" aria-live="polite">
-    <button v-if="tab.creationId && !tab.logicalId" class="underline" @click="newDraft(draftProject(tab))">{{ t('Start a separate blank session', '另建空白会话') }}</button>
+    <button v-if="tab.creationId && !tab.logicalId" class="underline" @click="newDraft()">{{ t('Start a separate blank session', '另建空白会话') }}</button>
     <button v-for="other in otherCreations" :key="other.id" class="underline" @click="activate(other.id)">{{ t('Review earlier creation', '核对之前的创建请求') }} · {{ routeLabel(other.creationId) }}</button>
     <div v-for="op in receipts" :key="op.operationId">
       {{ t('Outcome unconfirmed · not retried', '结果未确认 · 未重发') }} · {{ name(op.routeId) }} {{ routeLabel(op.thinking) }} · {{ routeLabel(op.operationId) }}

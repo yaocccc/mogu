@@ -97,7 +97,7 @@ describe('session Summary', () => {
 
   it('renders a draft locally and starts reading when that tab subscribes, even without messages', async () => {
     const queue = { kind: 'summary', id: 'garden.queue', title: '  Seeds\n', emptyText: ' **No <img>** ', countRows: true }
-    const { sessions, socket, toggle, count, invalidate, reply, pending } = await setup([
+    const { sessions, tab, socket, toggle, count, invalidate, reply, pending } = await setup([
       queue, { ...queue, title: 'Duplicate' }, { ...widget, emptyText: 123 },
       { ...widget, id: 'garden.info', title: 'Info', emptyText: 'None', countRows: 'true' },
     ])
@@ -115,10 +115,15 @@ describe('session Summary', () => {
     pinButton('pin').click()
     folds()[0].click()
     await nextTick()
-    sessions.newDraft('/another')
+    expect(sessions.newDraft('/another')).toBe(draft)
+    await nextTick()
+    pinButton('unpin')
+    expect(expanded()).toEqual([false, true])
+    sessions.activate(tab.id)
     await nextTick()
     expect(panel()).toBeNull()
     await toggle()
+    await reply(method, { revision: 1, cards: [] })
     pinButton('pin')
     expect(expanded()).toEqual([true, true])
     sessions.activate(draft.id)
@@ -131,7 +136,7 @@ describe('session Summary', () => {
     void sessions.resubscribe(draft)
     await nextTick()
     expect(panel()?.textContent).toContain('None')
-    expect(count()).toBe(0)
+    expect(count()).toBe(1)
     await reply(Methods.SessionSubscribe, snapshot('h2', 1, [], { logicalId: 'garden', bindingEpoch: 3 }))
     expect(pending(method)?.params).toEqual({ session: 'h2', bindingEpoch: 3 })
     expect(panel()?.textContent).toContain('Loading')
@@ -140,7 +145,7 @@ describe('session Summary', () => {
     expect(panel()?.textContent).toContain('None')
     pinButton('pin')
     expect(expanded()).toEqual([false, true])
-    expect(count()).toBe(1)
+    expect(count()).toBe(2)
   })
 
   it('binds draft choices to the first logical session even if it is promoted in the background', async () => {

@@ -42,9 +42,9 @@ type tab struct {
 	file                                             string                           // session file; a lost handle is reopened by it
 	cwd                                              string                           // execution directory
 	projectCwd                                       string                           // owning project of a linked draft
-	// explicit: listed in the sidebar while still a draft (New session);
-	// the startup draft stays unlisted.
-	explicit      bool
+
+	explicit      bool // independent card (session, creation or recovered input)
+	slashInput    bool // temporary Home command editor, never the New composer
 	draftThinking string
 	draftSummary  *summaryPrefs
 	creating      bool // session.new in flight
@@ -160,14 +160,29 @@ func (t *tab) draftOnly() bool {
 	return t.logicalID == "" && t.creationID == "" && t.session == "" && t.file == "" && !t.creating && !t.opening
 }
 
-// unlisted is the startup draft: hidden from the open cards until the user
-// asks for a New session or sends from it.
-func (t *tab) unlisted() bool { return !t.explicit && t.draftOnly() }
+// A delivery or receipt stays with its original tab, even if the handle
+// is gone. Neither New nor the checkout picker may adopt it.
+func (t *tab) freeDraft() bool {
+	return t.draftOnly() && !t.sending && t.sendingOp == "" && t.echo == nil &&
+		len(t.unsent)+len(t.uncertain)+len(t.operations) == 0
+}
 
-// empty reports a draft nobody has typed into; opening a recent session
-// reuses it instead of adding a tab.
+// New and the temporary Home command input don't own an open card.
+func (t *tab) unlisted() bool { return !t.explicit && t.freeDraft() }
+
+func (s *daemonScope) newEditor() *tab {
+	return firstMatch(s.tabs, func(t *tab) bool { return t.unlisted() && !t.slashInput })
+}
+
+// Show a draft marker only for actual changes, not for opening New or
+// receiving a model preview.
+func (t *tab) hasDraft() bool {
+	return t.editor.Value() != "" || len(t.images) != 0 || t.projectCwd != "" || t.draftRoute != "" || t.draftThinking != ""
+}
+
+// Only an unused editor can be repurposed for an existing session.
 func (t *tab) empty() bool {
-	return t.unlisted() && t.projectCwd == "" && t.editor.Value() == "" && t.draftThinking == "" && t.draftRoute == "" && len(t.images) == 0 && !t.sending && t.pasting == 0
+	return t.unlisted() && !t.hasDraft() && t.pasting == 0 && t.pendingPlugin == nil
 }
 
 // offline reports a tab without a running backend: a draft, or a cold or failed

@@ -4,10 +4,10 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 5):**
+**First connection (protocol 6):**
 
 1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 5 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+2. [Check the version](#version-check) on every connection. Protocol 6 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
 See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go) and [dashboard.go](../internal/view/dashboard.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.2.1 on myhost (protocol 5)
+mogud 0.2.1 on myhost (protocol 6)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 5)
 | --- | --- | --- |
 | `GET /ws` | device credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":5,"auth":2}` |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":6,"auth":2}` |
 
 The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
@@ -65,9 +65,9 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 ### Transport encryption
 
-`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 5`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v5` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
+`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 6`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v6` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
 
-Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v5` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v6` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
 **`/ws` (paired device).**
 
@@ -107,7 +107,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":5,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":6,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `5`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `6`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 5 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary.
+Protocol 6 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v5; feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -137,9 +137,11 @@ Protocol 5 includes all current methods and events. `daemon.info.features` is `[
 - **Read without a writer.** Listing, opening and subscribing do not acquire a writer.
 - **Hidden sessions.** Snapshots and `sessions.live` mark hidden sessions with the optional `hidden:true`. A running hidden session stays in `sessions.live`; show it only in the hidden list. Hide/restore refreshes the list and live row without stopping the writer or changing native history.
 
-- **Indexed lists.** Send `indexed:true` to answer from the daemon's session index and in-memory titles without waiting for native history; the default page is 20. `query` or `source` implies `indexed`. Without `indexed`: 200 rows per page and titles read synchronously. `total` counts every match of the current `cwd`, `hidden`, `query` and `source`, including `0`. The search does not cover transcript bodies, and no body text is persisted. Untitled rows get their titles in the background, at best effort: `titlesPending:true` means titles are still loading, so a search may find more after the next `sessions.changed`. Very large searches have a bounded background budget, so a title not yet loaded can be missed. The continuation also covers the filters and the matching rows; when they change, restart at page one on `list_changed`.
+- **Indexed lists.** Send `indexed:true` to answer from the daemon's session index and in-memory titles without waiting for native history; the default page is 20. `query` or `source` implies `indexed`. Without `indexed`: 200 rows per page and titles read synchronously. `total` counts every match of the current directory filter, `hidden`, `query` and `source`, including `0`. The search does not cover transcript bodies, and no body text is persisted. Untitled rows get their titles in the background, at best effort: `titlesPending:true` means titles are still loading, so a search may find more after the next `sessions.changed`. Very large searches have a bounded background budget, so a title not yet loaded can be missed. The continuation also covers the filters and the matching rows; when they change, restart at page one on `list_changed`.
 
-`sessions.list {"cwd":"/app","additionalCwds":["/app-worktrees/fix"]}` groups history across exact directories. Omitting the array or sending `[]` changes nothing. A nonempty array requires `cwd`, excludes `logicalIds` and allows 256 entries before deduplication. Every path must be nonempty and absolute (valid UTF-8, no NUL, at most 32768 bytes each) or the request fails with `bad_request`. Paths are cleaned lexically and deduplicated, without recursion, symlink resolution, existence or repository checks. One filter, newest-first order, `total` and page sequence cover the set. For both listing and search, keep the same set, filters and page size across pages. Reordering or repeating paths is harmless; restart on a set change.
+`sessions.list {"projectCwd":"/app"}` matches one project path against either the recorded `projectCwd` or the actual `cwd`. This optional filter excludes both `cwd` and `logicalIds`. A `cwd` filter still matches only the exact working directory. Keep the project, filters and page size fixed across list and search pages.
+
+`SessionInfo` and `SessionSummary` expose optional `projectCwd`; default to `cwd` when absent. Match either path for Recents, current-project history and live updates. A child created by `session.fork` inherits its parent's project. Removing a worktree does not erase indexed ownership. No ownership is inferred for native sessions in independently managed worktrees.
 
 Use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200 sessions across projects without opening them. Combine it only with `indexed`. The result includes only visible, non-hidden sessions. Match by `logicalId` and ignore unrelated rows.
 
@@ -178,7 +180,7 @@ Use `models.preview` or `session.models` to get `routes`. Treat `routeId` as opa
 
 To create the session, send `session.new {creationId,cwd,routeId,thinking?,projectCwd?}`. If the outcome is unclear, query `operations.get {operationId: creationId}`. **Do not create again with a new ID.**
 
-For a linked [Git worktree](#git-worktrees), pass the selected project's absolute checkout root as `projectCwd` and the other checkout's canonical path from `worktrees.list` as `cwd`. Omit `projectCwd` for ordinary sessions. It is part of the creation fingerprint. The daemon checks the original receipt first. Before starting a new writer it verifies that `cwd` is still a distinct checkout registered to that project; a mismatch returns `bad_request` without creating a session. This check does not lock out concurrent filesystem or Git changes.
+For a linked [Git worktree](#git-worktrees), pass the selected project's absolute checkout root as `projectCwd` and the other checkout's canonical path from `worktrees.list` as `cwd`. For ordinary sessions omit `projectCwd` or set it equal to `cwd`. Clients need not rediscover worktrees on first send. It is part of the creation fingerprint. The daemon checks the original receipt first. Before starting a new writer it verifies that `cwd` is still a distinct checkout registered to that project; a mismatch returns `bad_request` without creating a session. This check does not lock out concurrent filesystem or Git changes.
 
 - Keep the selection [in the tab](#handoff-disclosure). For shared selection, `session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` changes only the **next** selection. Session metadata distinguishes its version from the active route. On `unavailable/selection_conflict`, refresh the selection and keep the draft. Do not reroute.
 - When checking a selected instance, `unavailable/model_catalog_timeout` and `unavailable/model_catalog_unavailable` mean the model directory could not be verified. Unlike `route_unavailable`, these are not evidence that the model disappeared. No fallback or automatic resend is performed.
@@ -263,7 +265,7 @@ Global events keep these lists fresh without polling: `sessions.live` (full repl
 
 Creation makes missing parents, the destination and a branch without upstream tracking, then checks out files. It creates no project or session. Git hooks and fetching are disabled; creation fails if smudge/process filters cannot be ruled out. Each daemon allows four concurrent lists (5 s) and one create (60 s); excess requests get `busy`. Missing roots return `not_found`, invalid inputs or excess checkouts `bad_request`, branch or path collisions `conflict`, and Git or filesystem failures can return `backend`. Errors do not expose Git output.
 
-Disconnecting does not cancel an admitted create. Failures can leave partial changes. On `unknown`, timeout or lost reply, **never retry or clean up automatically**. List again and inspect the branch and path before deciding. No protocol 5 negotiation is needed; older daemons may ignore `additionalCwds`. Treat `unknown_method` as unavailable.
+Disconnecting does not cancel an admitted create. Failures can leave partial changes. On `unknown`, timeout or lost reply, **never retry or clean up automatically**. List again and inspect the branch and path before deciding.
 
 ### 2. Get a session handle
 
@@ -649,18 +651,18 @@ The protocol is a public contract for third-party clients:
 
 ## Protocol index
 
-All methods, events and error codes defined in [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go) for protocol `5` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined in [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go) for protocol `6` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |
 | [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
-| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`additionalCwds`), `sessions.dirs` |
+| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`projectCwd`), `sessions.dirs` |
 | [Git worktrees](#git-worktrees) | `worktrees.list`, `worktrees.create` |
 | [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete`, `sessions.hide`, `sessions.restore` |
 | [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
 | [Host queries](#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |
 | [File preview](#assistant-file-previews) | `fs.preview` |
-| [Session handles](#2-get-a-session-handle) | `session.new`, `session.open` |
+| [Session handles](#2-get-a-session-handle) | `session.new` (`projectCwd`), `session.open` |
 | [Subscription & history](#3-subscribe-and-follow) | `session.subscribe`, `session.history`, `session.itemChunk` |
 | [Tool views](#declarative-tool-views) | `session.toolView` |
 | [Routing & recovery](#routed-submissions) | `session.selectRoute`, `session.submit`, `session.cancelPending`, `session.resumePending`, `operations.get`, `operations.acknowledge` |

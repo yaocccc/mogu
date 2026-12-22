@@ -259,8 +259,7 @@ func (m *Model) projectsFailed(r request, e *proto.Error) tea.Cmd {
 	return m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil)
 }
 
-// switchProject selects a project: RECENTS, the header, the branch and new
-// drafts follow its directory, and it becomes the most recently used.
+// switchProject also records the selection as most recently used.
 func (m *Model) switchProject(ref proto.ProjectRef) tea.Cmd {
 	m.selected = ref
 	m.picker = nil
@@ -269,52 +268,29 @@ func (m *Model) switchProject(ref proto.ProjectRef) tea.Cmd {
 }
 
 // setProject switches the current project directory: RECENTS, the project
-// header, the branch, drafts and their model preview follow it.
+// header, the branch and the New composer follow it.
 func (m *Model) setProject(cwd string) tea.Cmd {
 	if cwd == "" || cwd == m.opts.Cwd {
 		return nil
 	}
-	version := m.git.version
-	focus := m.setDraftCwd(cwd)
-	if version == m.git.version { // activating a saved draft may already have refreshed both
-		focus = tea.Batch(focus, m.refreshDraftContext())
-	}
+	m.setDraftCwd(cwd)
 	m.side.historyOffset = 0
 	m.recent, m.recentPages = nil, recentPager{}
-	// A restored draft may preview its execution tree instead of the project.
-	m.trees.git = m.previewCwd() != cwd && m.cur.draftProject() == cwd
 	m.startupHistory = false
-	return tea.Batch(focus, m.refreshLater(), m.restartProjectResume())
+	return tea.Batch(m.refreshDraftContext(), m.refreshLater(), m.restartProjectResume())
 }
 
-func (m *Model) setDraftCwd(cwd string) tea.Cmd {
-	if cwd != m.opts.Cwd {
-		m.dismissWorktree()
-		m.trees = projectTrees{version: m.trees.version + 1}
+func (m *Model) setDraftCwd(cwd string) {
+	if cwd == m.opts.Cwd {
+		return
 	}
+	m.dismissWorktree()
 	m.opts.Cwd = cwd
-	t := m.cur
-	if !t.draftOnly() || t.draftProject() == cwd {
-		return nil
+	// The composer can be behind Home or a live session. Move only its
+	// execution context; no pending operation or session follows the picker.
+	if t := m.newEditor(); t != nil {
+		t.setDraftTarget(cwd, cwd)
 	}
-	t.comp = completion{}
-	// An unresolved startup directory can still be filled in. Never retarget
-	// existing input to another project, including when hidden behind Home.
-	if t.cwd == "" || (t.empty() && m.findDraft(cwd) == nil) {
-		t.cwd = cwd
-		return nil
-	}
-	home := m.showDashboard(t)
-	if t.editor.Value() != "" || t.pasting > 0 || len(t.images) > 0 {
-		t.explicit = true
-	}
-	if home {
-		return m.goHome()
-	}
-	if t.explicit {
-		return m.newDraft()
-	}
-	return m.activate(m.projectDraft())
 }
 
 // ---- dropdown ----
@@ -330,11 +306,16 @@ func (m *Model) openProjectPickerAt(fromDraft bool) tea.Cmd {
 	if !m.projectsKnown {
 		return m.warn(m.tr("Project list unavailable · using the current directory ", "项目列表暂不可用 · 使用当前目录 ") + m.displayPath(m.opts.Cwd))
 	}
+	// /project from Home may have used a temporary command editor.
+	var focus tea.Cmd
+	if m.cur.slashInput && m.cur.empty() {
+		focus = m.newDraft()
+	}
 	m.modals = nil
 	m.sideFocus = false
 	sel := max(m.projectIndex(), 0)
 	m.picker = &cardSelection{selected: sel, more: -1, fromDraft: fromDraft}
-	return m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil)
+	return tea.Batch(focus, m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil))
 }
 
 func (m *Model) draftPicker() bool {

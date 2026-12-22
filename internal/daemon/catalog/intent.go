@@ -17,6 +17,7 @@ import (
 type Intent struct {
 	OperationID, LogicalID, Instance, Kind, Namespace, CWD string
 	Reserved                                               *driver.NativeKey
+	ProjectCWD                                             string `json:",omitempty"` // defaults to CWD; never used for native dispatch
 	// ReservedPath is a trusted, canonical path relative to a native namespace.
 	// It fences publication but is not evidence of a file, object or native ID.
 	ReservedPath string `json:",omitempty"`
@@ -51,6 +52,13 @@ func (s *Store) BeginClientCreate(ctx context.Context, i Intent, request []byte)
 
 func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) (v CreateDecision, err error) {
 	cwd := canon(i.CWD)
+	project := cwd
+	if i.ProjectCWD != "" {
+		project = canon(i.ProjectCWD)
+		if project == "" {
+			return v, errors.New("invalid project directory")
+		}
+	}
 	if i.OperationID == "" || !valid(i.OperationID, 256) || i.LogicalID != "" || i.Instance == "" || !valid(i.Instance, 256) || i.Kind == "" || !valid(i.Kind, 128) || i.Namespace == "" || !valid(i.Namespace, 8192) || cwd == "" {
 		return v, errors.New("invalid native creation intent")
 	}
@@ -103,7 +111,7 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 		if err := tx.checkReservations(i, cwd, rel); err != nil {
 			return err
 		}
-		id = tx.create(i.CWD, "creating")
+		id = tx.create(i.CWD, project, "creating")
 		v.Logical = tx.logical(id)
 		if v.CWD != cwd {
 			return ErrConflict
@@ -280,7 +288,7 @@ func (s *Store) CreatePending(ctx context.Context, m driver.Metadata) (bool, err
 	return s.format.blocked(ctx, s.rd, m, keyID(m.Key), path, lease)
 }
 
-const intentSelect = `SELECT i.operation_id,o.logical_id,i.instance,i.driver,i.namespace,i.cwd,i.reserved_key,o.native_receipt,o.target_native,
+const intentSelect = `SELECT i.operation_id,o.logical_id,i.instance,i.driver,i.namespace,i.cwd,l.project_cwd,i.reserved_key,o.native_receipt,o.target_native,
 	o.kind='create' AND o.stage IN ('creating','create_unknown') AND l.state='creating' AND l.cwd=i.cwd
 	FROM create_intents i JOIN operations o USING(operation_id) JOIN logical_sessions l USING(logical_id)`
 
@@ -304,7 +312,7 @@ func (f indexFormat) scanIntent(r row) (Intent, *driver.NativeKey, error) {
 	var reserved, receipt string
 	var target sql.NullString
 	var active bool
-	if e := r.Scan(&i.OperationID, &i.LogicalID, &i.Instance, &i.Kind, &i.Namespace, &i.CWD, &reserved, &receipt, &target, &active); e != nil {
+	if e := r.Scan(&i.OperationID, &i.LogicalID, &i.Instance, &i.Kind, &i.Namespace, &i.CWD, &i.ProjectCWD, &reserved, &receipt, &target, &active); e != nil {
 		return Intent{}, nil, e
 	}
 	if !active || i.Instance == "" || !valid(i.Instance, 256) {

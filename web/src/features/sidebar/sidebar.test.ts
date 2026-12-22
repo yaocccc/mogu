@@ -274,7 +274,7 @@ describe('Active across page loads', () => {
     vi.useFakeTimers()
     seed(['saved', 5])
     localStorage.setItem(storageKey('daemon', 'ws://127.0.0.1:8765/ws', 'views'), JSON.stringify({
-      v: 2, fresh: {}, drafts: { 'logical:saved': { draft: 'unsent', at: 1 } }, logicalTabs: [],
+      v: 3, drafts: { 'logical:saved': { draft: 'unsent', at: 1 } }, logicalTabs: [],
     }))
     const handle = live('fresh', '', 'working', { phase: 'starting' })
     const env = await bootTestPage({}, { keepStorage: true, live: [handle] })
@@ -305,7 +305,7 @@ describe('Active across page loads', () => {
     vi.useFakeTimers()
     seed(['viewed', 1], ['idle', 2])
     localStorage.setItem(storageKey('daemon', 'ws://127.0.0.1:8765/ws', 'views'), JSON.stringify({
-      v: 2, fresh: {}, drafts: {}, viewed: 'viewed', logicalTabs: [{ logicalId: 'viewed', cwd: '/p' }],
+      v: 3, drafts: {}, viewed: 'viewed', logicalTabs: [{ logicalId: 'viewed', cwd: '/p' }],
     }))
     const env = await bootTestPage({}, { keepStorage: true })
     await env.reply(Methods.SessionsList, { sessions: [row('idle', 10), row('viewed', 20)] })
@@ -536,11 +536,25 @@ it('archives the selected file-backed row by logical ID without deleting it', as
   sidebar.unmount()
 })
 
+it('shows the linked checkout in current project history and opens by identity', async () => {
+  const { picker, ...env } = await bootResume()
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ projectCwd: '/p', indexed: true, limit: 20 })
+  await env.reply(Methods.SessionsList, { sessions: [
+    sum('/a', { logicalId: 'linked', cwd: '/tree', projectCwd: '/p', name: 'Topic' }),
+  ] })
+  const row = picker.get('[role="option"]')
+  expect(row.text()).toContain('/tree')
+  await row.trigger('mousedown')
+  expect(env.pending(Methods.SessionOpen)?.params).toEqual({ logicalId: 'linked' })
+  expect(env.sock().methods()).not.toContain(Methods.WorktreesList)
+  picker.unmount()
+})
+
 it('debounces indexed search, scopes it on the daemon and refreshes title matches in place', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const { picker, ...env } = await bootResume()
   const input = picker.get('[data-testid="resume-filter"]')
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '/p', indexed: true, limit: 20 })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ projectCwd: '/p', indexed: true, limit: 20 })
   await env.reply(Methods.SessionsList, { total: 601, sessions: [sum('/a')], next: 'more', discovery: [{ instance: 'pi' }, { instance: 'cx' }] })
   // Neither a loaded/total count nor a load button: scrolling fetches more.
   expect(picker.find('[data-testid="resume-count"]').exists()).toBe(false)
@@ -551,7 +565,7 @@ it('debounces indexed search, scopes it on the daemon and refreshes title matche
   expect(env.pending(Methods.SessionsList)).toBeUndefined()
   await vi.advanceTimersByTimeAsync(220)
   const stale = env.pending(Methods.SessionsList)!
-  expect(stale.params).toEqual({ cwd: '/p', indexed: true, limit: 20, query: 'needle' })
+  expect(stale.params).toEqual({ projectCwd: '/p', indexed: true, limit: 20, query: 'needle' })
   await picker.get('[data-backend="pi"]').trigger('click')
   const last = env.sock().sent.at(-1)!
   const params = { cwd: '', indexed: true, limit: 20, query: 'needle', source: 'pi' }
@@ -614,7 +628,7 @@ it('keeps the resume selection until a complete title page arrives and releases 
 it('appends pages on demand, preserves them on background refresh and restarts a stale cursor once', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
   const { picker, ...env } = await bootResume()
-  const params = { cwd: '/p', indexed: true, limit: 20 }
+  const params = { projectCwd: '/p', indexed: true, limit: 20 }
   const first = { total: 3, next: 'page2', sessions: [sum('/a')] }
   await env.reply(Methods.SessionsList, first)
   // Opening the dialog fetches one page only. Scrolling to the end appends
@@ -713,7 +727,7 @@ it('preserves the query and ignores late results when switching resume scopes', 
   await picker.get('[data-testid="resume-archived"]').trigger('click')
   const requests = env.sock().sent.filter(f => f.method === Methods.SessionsList)
   expect(requests.map(f => f.params)).toEqual([
-    { cwd: '/p', limit: 20, indexed: true }, { cwd: '', limit: 20, indexed: true, query: 'find' },
+    { projectCwd: '/p', limit: 20, indexed: true }, { cwd: '', limit: 20, indexed: true, query: 'find' },
     { cwd: '', hidden: true, limit: 20, indexed: true, query: 'find' },
   ])
   env.sock().reply(requests[2].id!, { total: 1, sessions: [
@@ -848,7 +862,7 @@ it('forgets the old backend selection and results on reconnect', async () => {
   const { connection } = await import('@/stores/connection')
   connection.generation++
   await nextTick()
-  expect(env.pending(Methods.SessionsList)?.params).toEqual({ cwd: '/p', limit: 20, indexed: true })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ projectCwd: '/p', limit: 20, indexed: true })
   await env.reply(Methods.SessionsList, { discovery: [{ instance: 'current' }, { instance: 'other' }], sessions: [] })
   expect(picker.find('[data-backend="all"]').exists()).toBe(false)
   await picker.get('[data-backend="current"]').trigger('click')
@@ -1198,7 +1212,7 @@ describe('Sidebar component', () => {
     env.sock().event('sessions.live', { sessions: [] })
     const warm = { ...cold, titlesPending: false, sessions: [cold.sessions[0], { ...cold.sessions[1], firstMessage: 'Resolved' }] }
     await refresh()
-    expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cwd: '/p' })
+    expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ projectCwd: '/p' })
     await env.reply(Methods.SessionsList, warm)
     expect(titles()).toEqual(['Known', 'Resolved'])
     await refresh()
@@ -1293,7 +1307,7 @@ describe('Sidebar component', () => {
     await nextTick()
     expect(count()).toBe(0)
     await vi.advanceTimersByTimeAsync(200)
-    expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ cwd: '/other' })
+    expect(env.pending(Methods.SessionsList)?.params).toMatchObject({ projectCwd: '/other' })
     await env.reply(Methods.SessionsList, first)
     expect(count()).toBe(5)
     w.unmount()
@@ -1309,7 +1323,7 @@ describe('Sidebar component', () => {
     const env = await boot([{ name: 'P', cwd: '/p', lastUsed: 1 }], { })
     const w = await mountSidebar()
     const { ui, closeLayer } = await import('@/stores/ui')
-    const params = { cwd: '/p', indexed: true, limit: 20 }
+    const params = { projectCwd: '/p', indexed: true, limit: 20 }
     expect(env.pending(Methods.SessionsList)?.params).toEqual(params)
     const owner = { source: status === 'waiting' ? 'other' : undefined, availability: 'available', nativeDelete }
     const running = sum(file, { ...owner, logicalId, name: status === 'waiting' ? '' : 'In progress' })
@@ -1414,7 +1428,7 @@ describe('Sidebar component', () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj', lastUsed: 1 }])
     const w = await mountSidebar()
     const list = env.pending(Methods.SessionsList)!
-    expect(list.params).toMatchObject({ cwd: '/home/u/proj' })
+    expect(list.params).toMatchObject({ projectCwd: '/home/u/proj' })
     env.sock().event('sessions.live', {
       sessions: [live('h1', '/s/child.jsonl', 'working'), live('h2', '/s/root.jsonl', 'waiting'), live('h3', '', 'working', { cwd: '/home/u/proj', title: 'Fresh run' })],
     })
@@ -1530,7 +1544,7 @@ describe('Sidebar component', () => {
     // The active tab still opening also looks up its title by logical ID.
     expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, logicalIds: ['id-S12'] })
     await env.reply(Methods.SessionsList, { sessions: [sum('/s/S12.jsonl', { name: 'S12', logicalId: 'id-S12' })] })
-    expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, cwd: '/home/u/proj', limit: 20 })
+    expect(env.pending(Methods.SessionsList)?.params).toEqual({ indexed: true, projectCwd: '/home/u/proj', limit: 20 })
     await env.reply(Methods.SessionsList, { sessions: names.slice(0, 10).map((n) => sum('/s/' + n + '.jsonl', { name: n, logicalId: 'id-' + n })) })
     await nextTick()
     expect(w.findAll('[data-testid="session-entry"]')).toHaveLength(10)

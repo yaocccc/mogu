@@ -48,19 +48,38 @@ func (s *Store) RecordScopedNativeName(ctx context.Context, id string, k driver.
 // indexed yet the caller can retry on a later discovery pass. Never reparent
 // an existing child or construct a cycle.
 func (s *Store) NoteParent(ctx context.Context, child, parent driver.NativeKey) (bool, error) {
+	return s.noteParent(ctx, child, parent, false)
+}
+
+// NoteFork records a daemon-verified fork. Native ancestry alone does not
+// establish project ownership, even when discovery found the same link first.
+func (s *Store) NoteFork(ctx context.Context, child, parent driver.NativeKey) error {
+	_, err := s.noteParent(ctx, child, parent, true)
+	return err
+}
+
+func (s *Store) noteParent(ctx context.Context, child, parent driver.NativeKey, fork bool) (bool, error) {
 	var changed bool
 	err := s.write(ctx, func(tx *writeTx) error {
 		c := readOne(tx, scalar[string], ownerByKey, keyID(child))
 		p := readOne(tx, scalar[string], ownerByKey, keyID(parent))
 		l := tx.logical(c)
-		if l.ParentID == p {
-			return nil
-		}
-		if l.ParentID != "" {
+		if l.ParentID != "" && l.ParentID != p {
 			return ErrConflict
 		}
+		project := l.ProjectCWD
+		if fork {
+			src := tx.logical(p)
+			if src.CWD != l.CWD || project != "" && project != src.ProjectCWD {
+				return ErrConflict
+			}
+			project = src.ProjectCWD
+		}
+		if l.ParentID == p && l.ProjectCWD == project {
+			return nil
+		}
 		tx.require(false, errors.New("cyclic logical ancestry"), `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT parent_logical_id FROM logical_sessions JOIN ancestors ON logical_id=id WHERE parent_logical_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)`, p, c)
-		tx.exec(`UPDATE logical_sessions SET parent_logical_id=? WHERE logical_id=?`, p, c)
+		tx.exec(`UPDATE logical_sessions SET parent_logical_id=?,project_cwd=? WHERE logical_id=?`, p, project, c)
 		changed = true
 		return tx.err
 	})

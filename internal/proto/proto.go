@@ -47,13 +47,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 5
+	Version       = 6
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v5"
+	RPCSubprotocol = "mogu.rpc.v6"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -475,9 +475,11 @@ type SessionInfo struct {
 	Name      string `json:"name"`     // user/auto assigned name; may be empty
 	Title     string `json:"title"`    // display title: name, else first user message, else "New session"
 	Cwd       string `json:"cwd"`
-	Phase     Phase  `json:"phase"`
-	Status    Status `json:"status"`
-	Error     string `json:"error,omitempty"`
+	// ProjectCwd survives checkout removal and is independent of the running process.
+	ProjectCwd string `json:"projectCwd,omitempty"`
+	Phase      Phase  `json:"phase"`
+	Status     Status `json:"status"`
+	Error      string `json:"error,omitempty"`
 	// ReadOnly: the session cannot be written now (no usable native writer,
 	// history gap). Writes by other processes are not detected.
 	ReadOnly bool  `json:"readOnly,omitempty"`
@@ -652,11 +654,10 @@ type SessionsListParams struct {
 	Hidden  bool   `json:"hidden,omitempty"`
 	Cursor  string `json:"cursor,omitempty"`
 	Refresh bool   `json:"refresh,omitempty"`
-	Cwd     string `json:"cwd,omitempty"`   // only sessions of this project directory; empty = all
-	Limit   int    `json:"limit,omitempty"` // newest first; 0 = daemon default
-	// AdditionalCwds extends a non-empty Cwd with up to 256 other exact
-	// directories. All matching sessions share one ordering and cursor.
-	AdditionalCwds []string `json:"additionalCwds,omitempty"`
+	// Omit both directories for all sessions.
+	Cwd        string `json:"cwd,omitempty"`        // exact execution directory
+	ProjectCwd string `json:"projectCwd,omitempty"` // matches either the project or execution directory; excludes Cwd
+	Limit      int    `json:"limit,omitempty"`      // newest first; 0 = daemon default
 }
 
 // UsagePlans belongs to daemon-host logins, not a session. Each plan names
@@ -824,6 +825,7 @@ type SessionSummary struct {
 	Name         string `json:"name,omitempty"`
 	FirstMessage string `json:"firstMessage,omitempty"`
 	Cwd          string `json:"cwd"`
+	ProjectCwd   string `json:"projectCwd,omitempty"`
 	Modified     int64  `json:"modified"` // Unix milliseconds
 	// ParentFile is the session file this one was forked from, if any. Clients
 	// use it to group a list into threads.
@@ -932,7 +934,7 @@ type SessionNewParams struct {
 	CreationID string `json:"creationId"`
 	RouteID    string `json:"routeId"`
 	Cwd        string `json:"cwd"`                  // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
-	ProjectCwd string `json:"projectCwd,omitempty"` // require cwd to be a linked checkout of this project
+	ProjectCwd string `json:"projectCwd,omitempty"` // defaults to cwd; a different cwd must be a linked checkout
 	Thinking   string `json:"thinking,omitempty"`
 }
 

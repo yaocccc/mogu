@@ -3,7 +3,6 @@ package tui
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -24,14 +23,12 @@ func (m *Model) refreshDraftContext() tea.Cmd {
 	return tea.Batch(m.requestGit(), m.requestPreview(m.previewCwd()))
 }
 
-// A single foreground choice or first-send check. Navigation invalidates it,
+// A single foreground choice. Navigation invalidates it,
 // but cannot cancel an accepted write: treeCreate stays locked until its reply.
 type draftTree struct {
 	tab                  *tab
 	project, cwd         string
 	revision, epoch, gen uint64
-	checking             bool
-	route, thinking      string
 }
 
 func (m *Model) dismissWorktree() {
@@ -40,15 +37,14 @@ func (m *Model) dismissWorktree() {
 }
 
 func (t *tab) idleDraft() bool {
-	return t.draftOnly() && !t.sending && t.sendingOp == "" && t.pasting == 0 && t.pendingPlugin == nil &&
-		len(t.unsent)+len(t.uncertain) == 0
+	return t.freeDraft() && t.pasting == 0 && t.pendingPlugin == nil
 }
 
 func (m *Model) openDraftTree(arg string) tea.Cmd {
 	t := m.cur
 	// Home may have opened a separate slash input to protect unsent text.
-	if t.unlisted() {
-		t = m.findDraft(t.draftProject())
+	if t.slashInput && t.unlisted() {
+		t = m.newEditor()
 	}
 	if arg != "" || !m.cur.idleDraft() || len(m.cur.images) != 0 || t == nil || !t.idleDraft() ||
 		m.conn == nil || m.workspace != nil || m.tree != nil || m.treeCreate != nil ||
@@ -62,32 +58,22 @@ func (m *Model) openDraftTree(arg string) tea.Cmd {
 	if t != m.cur {
 		focus = m.activate(t)
 	}
-	return tea.Batch(focus, m.listDraftTrees(t, false))
-}
-
-func (m *Model) listDraftTrees(t *tab, checking bool) tea.Cmd {
 	f := &draftTree{
-		tab: t, project: t.draftProject(), cwd: t.cwd, checking: checking,
+		tab: t, project: t.draftProject(), cwd: t.cwd,
 		epoch: t.epoch, gen: m.generation, revision: t.editor.Revision(),
 	}
-	if checking {
-		route, level := m.selectedRoute(t)
-		f.route, f.thinking = route.RouteID, level
-	}
 	m.tree = f
-	if f.project == m.opts.Cwd {
-		m.trees.version++
-	}
-	return m.call(request{method: proto.MethodWorktreesList, version: m.trees.version, tree: f, tab: t.id, cwd: f.project}, proto.WorktreesListParams{Cwd: f.project})
+	list := m.call(request{method: proto.MethodWorktreesList, tree: f, tab: t.id, cwd: f.project}, proto.WorktreesListParams{Cwd: f.project})
+	return tea.Batch(focus, list)
 }
 
 func (f *draftTree) current(m *Model) bool {
 	t := f.tab
-	if !f.checking && (m.opts.Cwd != f.project || m.workspace != nil) {
+	if m.opts.Cwd != f.project || m.workspace != nil {
 		return false
 	}
 	return m.generation == f.gen && m.conn != nil && m.cur == t && t.epoch == f.epoch &&
-		t.draftOnly() && !t.sending && t.draftProject() == f.project && t.cwd == f.cwd
+		t.freeDraft() && t.draftProject() == f.project && t.cwd == f.cwd
 }
 
 func (f *draftTree) canChoose(m *Model) bool {
@@ -120,9 +106,7 @@ func (m *Model) treeReply(r request, msg client.Message) tea.Cmd {
 			return m.notice(m.tr("Worktree created but not selected: ", "工作树已创建，未切换：") + line(v.Cwd))
 		}
 		m.notice(m.tr("Worktree created: ", "工作树已创建：") + line(v.Cwd))
-		paths := slices.Concat(m.trees.paths, []string{v.Cwd})
-		slices.Sort(paths)
-		return tea.Batch(m.useDraftTree(f.tab, v.Cwd), m.setTreePaths(slices.Compact(paths)))
+		return m.useDraftTree(f.tab, v.Cwd)
 	}
 	if m.tree != f || m.treeCreate == f {
 		return nil
@@ -136,37 +120,23 @@ func (m *Model) treeReply(r request, msg client.Message) tea.Cmd {
 	if msg.Error != nil || err != nil {
 		return m.warn(m.tr("Cannot list worktrees · draft kept", "无法列出工作树 · 草稿已保留"))
 	}
-	var history tea.Cmd
-	if f.project == m.opts.Cwd && r.version == m.trees.version && v.Worktrees != nil {
-		history = m.setTreeList(v)
-	}
-	if f.checking {
-		// Never fall back to the project, or trust a directory just because it
-		// still exists. The first entry is the (possibly canonicalized) root.
-		for i, tree := range v.Worktrees {
-			if i > 0 && tree.Cwd == f.cwd {
-				route, level := m.selectedRoute(t)
-				if route.RouteID != f.route || level != f.thinking {
-					return tea.Batch(m.warn(m.tr("Model changed · draft kept", "模型已变化 · 草稿已保留")), history)
-				}
-				return tea.Batch(m.sendInput(t, t.editor.Value(), false, true), history)
-			}
-		}
-		return tea.Batch(m.warn(m.tr("Worktree missing · choose again with /worktree · draft kept", "工作树不存在 · 请用 /worktree 重新选择 · 草稿已保留")), history)
-	}
-	return tea.Batch(m.pickDraftTree(f, v), history)
+	return m.pickDraftTree(f, v)
 }
 
 func (m *Model) useDraftTree(t *tab, cwd string) tea.Cmd {
 	if cwd == t.cwd {
 		return nil
 	}
-	t.projectCwd = t.draftProject()
-	if cwd == t.projectCwd {
+	t.setDraftTarget(t.draftProject(), cwd)
+	return m.refreshDraftContext()
+}
+
+func (t *tab) setDraftTarget(project, cwd string) {
+	t.projectCwd = project
+	if cwd == project {
 		t.projectCwd = ""
 	}
 	t.cwd, t.comp, t.footer = cwd, completion{}, footerPanel{}
-	return m.refreshDraftContext()
 }
 
 func (m *Model) pickDraftTree(f *draftTree, v proto.WorktreesListResult) tea.Cmd {

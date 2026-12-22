@@ -67,7 +67,7 @@ func TestResumeDeleteConfirmationAndFrame(t *testing.T) {
 				press(t, m, key('y'))
 			}
 			wantHide(t, d, row.LogicalID)
-			page := proto.SessionsListParams{Cwd: m.opts.Cwd}
+			page := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
 			wantPages(t, d, page, page)
 		})
 	}
@@ -97,7 +97,7 @@ func TestLogicalLiveHideRefreshAndRestore(t *testing.T) {
 	wantHide(t, d, row.LogicalID)
 	sub := nextParams[proto.SessionRef](t, d, proto.MethodSessionUnsubscribe)
 	require.That(t, sub.Session == row.Session, sub)
-	project := proto.SessionsListParams{Cwd: m.opts.Cwd}
+	project := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
 	wantPages(t, d, project, project)
 	require.Thatf(t, p.version != old && m.top() == p && strings.Contains(m.toast.text, "已归档，原生历史保留") && m.byID(x.id) == nil, "hide result: %v %v", m.top(), m.toast)
 	require.That(t, len(m.sideEntries()) == 0 && m.hidden[row.LogicalID], "missing hide overlay while awaiting live refresh")
@@ -130,8 +130,8 @@ func TestResumeCursorAndListChanged(t *testing.T) {
 		return proto.SessionsListResult{Next: "more", Sessions: []proto.SessionSummary{{LogicalID: "first"}}}, nil
 	})
 	p := openProjectResume(t, m, d)
-	first := proto.SessionsListParams{Cwd: m.opts.Cwd}
-	more := proto.SessionsListParams{Cwd: m.opts.Cwd, Cursor: "more"}
+	first := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
+	more := proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Cursor: "more"}
 	old := p.version
 	// ^L no longer pages the resume list; only scrolling does.
 	press(t, m, key('l', tea.ModCtrl))
@@ -168,7 +168,7 @@ func rejectFirstSend(t *testing.T, m *Model, d *fakeDaemon, info proto.SessionIn
 	drain(t, m, m.send(false))
 	created := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
 	require.That(t, created.RouteID == "A" && created.Cwd == m.opts.Cwd && created.CreationID != "", created)
-	wantList(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
+	wantList(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
 	nextParams[proto.DirsParams](t, d, proto.MethodSessionsDirs)
 	var sub proto.SessionRef
 	viewRequest(t, d, proto.MethodSessionSubscribe, &sub)
@@ -219,7 +219,7 @@ func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
 	noQueuedRequest(t, d)
 	press(t, m, key('y'))
 	wantHide(t, d, "L")
-	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
 	mustContain(t, m, "待决输入")
 	press(t, m, key('n'))
 	require.That(t, m.cur == other && m.byID(x.id) == x && x.unsent["queued"].draft == "input" && m.hidden[x.logicalID], "closed or lost another tab")

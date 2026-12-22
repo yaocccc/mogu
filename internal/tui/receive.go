@@ -284,9 +284,6 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.tree != nil {
 		return m.treeReply(r, msg), nil
 	}
-	if r.method == proto.MethodWorktreesList {
-		return m.discoveredTrees(r, msg), nil
-	}
 	if r.method == proto.MethodSessionSummary {
 		return m.summaryReply(r, msg), nil
 	}
@@ -343,6 +340,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 		if msg.Error != nil || !t.actions().Commands {
 			return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留")), nil
 		}
+	}
+	if r.method == proto.MethodModelsPreview && t != nil && r.cwd != t.cwd {
+		return nil, nil // an earlier project or checkout no longer owns the panel
 	}
 	if t != nil && r.epoch != t.epoch {
 		switch r.method {
@@ -477,7 +477,6 @@ func (m *Model) continueStartup() tea.Cmd {
 	if !m.opts.Continue {
 		return nil
 	}
-	// The first page was project-only, even if discovery finished first.
 	var open tea.Cmd
 	if len(m.recent) > 0 && sameFile(m.recent[0].Cwd, m.opts.Cwd) {
 		s := m.recent[0]
@@ -485,10 +484,13 @@ func (m *Model) continueStartup() tea.Cmd {
 	} else {
 		open = m.notice(m.tr("No saved sessions in this project", "当前项目没有历史会话"))
 	}
-	if len(m.trees.paths) != 0 {
-		return tea.Batch(open, m.restartRecent(m.trees.paths))
-	}
-	return open
+	// --continue reads the exact execution directory. Its cursor cannot
+	// be used for the project sidebar, even when the first page is empty.
+	m.updateSideChoices(func() {
+		m.recent, m.recentPages = nil, recentPager{}
+		m.side.historyOffset = 0
+	})
+	return tea.Batch(open, m.history())
 }
 
 // settleStartup runs after the first project list when the directory did

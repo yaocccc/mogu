@@ -14,8 +14,8 @@
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (设备配对认证)  |
-          | mogu.rpc.v5            | mogu.noise.v1,         |
-          |                        | mogu.rpc.v5            |
+          | mogu.rpc.v6            | mogu.noise.v1,         |
+          |                        | mogu.rpc.v6            |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -32,7 +32,7 @@
             +---------------+                   +---------------+
 ```
 
-- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v5 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
+- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v6 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
 - **宿主安全与进程回收。** 状态目录权限为 `0700`，`daemon.json`、`token` 与 `paired-devices.json` 为 `0600`，凭据与认证哈希绝不进入日志或错误文本。在 Linux 上，每个 Pi 会话写者拥有独立的 child subreaper（通过 `/proc/self/exe` 启动），确保脱离进程组的子工具全部回收后才允许写者交接；无会话探测则直接执行。
 - **同级后端设计。** Pi 与原生 Codex App Server 在 `internal/daemon/backend` 中地位平等，Fake 后端仅用于测试。daemon 核心与客户端只依据能力声明判断支持范围，不按后端或模型提供方身份分支。
 
@@ -40,8 +40,8 @@
 
 | 传输方式 | 端点与子协议 | 认证与安全不变量 |
 | --- | --- | --- |
-| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v5` | 本机 TUI 使用主 token 认证，无需配对。 |
-| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v5`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
+| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v6` | 本机 TUI 使用主 token 认证，无需配对。 |
+| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v6`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
 
 | 归属方 | 状态与职责 |
 | --- | --- |
@@ -92,8 +92,8 @@ Mogu 将三种寿命不同的对象严格拆开：
 
 会话正文归创建它的原生后端所有，`mogud` 不把正文写入自有数据库，也不拼接多端历史：
 
-- `sessions/index.sqlite`（schema v10，`application_id = 0x4d4f4755`，WAL 模式，1 个写连接加最多 4 个只读连接）仅存会话身份、元数据、操作回执与尾部栅栏。
-- 损坏、应用标识不符或无法识别版本的索引会直接拒绝；可读的旧版本索引（v1–v9）先做原子备份，再基于原生历史重建空的 v10 索引。
+- `sessions/index.sqlite`（schema v11，`application_id = 0x4d4f4755`，WAL 模式，1 个写连接加最多 4 个只读连接）仅存会话身份、元数据、操作回执与尾部栅栏。
+- 损坏、应用标识不符或无法识别版本的索引会直接拒绝；可读的旧版本索引（v1–v10）先做原子备份，再基于原生历史重建空的 v11 索引。
 
 ### 投递账本与崩溃恢复
 

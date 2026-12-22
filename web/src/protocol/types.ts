@@ -12,7 +12,7 @@
 /** Raw JSON forwarded unchanged (Go json.RawMessage). */
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 5
+export const PROTOCOL_VERSION = 6
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -381,6 +381,7 @@ export interface SessionIdentity {
   nativeId: string
   file: string
   cwd: string
+  projectCwd?: string
   modified: number
 }
 
@@ -553,7 +554,7 @@ export interface SessionsListParams {
   cursor?: string
   refresh?: boolean
   cwd?: string
-  additionalCwds?: string[]
+  projectCwd?: string
   limit?: number
 }
 

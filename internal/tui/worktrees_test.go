@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func treeFixture(t *testing.T) (*Model, *fakeDaemon) {
@@ -16,7 +17,7 @@ func treeFixture(t *testing.T) (*Model, *fakeDaemon) {
 	m.setLanguage("en")
 	m.cur.home = false
 	seedDraft(m)
-	previewFixture(d)
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{DefaultRoute: "m1", Routes: []proto.ModelRoute{{RouteID: "m1", BackendID: "pi", Model: "m1", Available: true, Images: true}}}, nil))
 	d.on(proto.MethodWorktreesList, func(proto.Frame) (any, *proto.Error) {
 		return proto.WorktreesListResult{DefaultDir: "/trees", Worktrees: []proto.Worktree{
 			{Cwd: "/canonical", Branch: "main"}, {Cwd: "/trees/one", Branch: "one"},
@@ -110,7 +111,6 @@ func TestDraftWorktreeRouting(t *testing.T) {
 	drain(t, m, m.send(false))
 	noQueuedRequest(t, d)
 	drain(t, m, first)
-	require.That(t, req(t, d).Method == proto.MethodWorktreesList)
 	var n proto.SessionNewParams
 	f := req(t, d)
 	require.NoError(t, json.Unmarshal(f.Params, &n))
@@ -134,12 +134,11 @@ func TestDraftWorktreeRejected(t *testing.T) {
 		t.Run(code, func(t *testing.T) {
 			m, d := treeFixture(t)
 			pickTree(t, m, d)
-			m.trees.started = true // unchanged preflight must not restart Recents
 			d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: code}))
 			a := m.cur
-			a.setDraft("keep this")
+			a.setDraft("keep this [image1]")
+			a.images = []view.Image{imgA}
 			drain(t, m, m.send(false))
-			list := nextParams[proto.WorktreesListParams](t, d, proto.MethodWorktreesList)
 			n := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
 			noQueuedRequest(t, d)
 			// A creation ID conflict isn't a rejection of the checkout. Its
@@ -147,12 +146,30 @@ func TestDraftWorktreeRejected(t *testing.T) {
 			if code == proto.CodeConflict {
 				require.That(t, a.creationID == n.CreationID, a.creationID)
 			} else {
-				require.That(t, a.draftOnly(), a.creationID)
+				require.That(t, a.draftOnly() && m.sideChoices().draft == a, a.creationID)
 			}
-			require.That(t, !a.sending && a.editor.Value() == "keep this" && a.cwd == "/trees/one" && a.projectCwd == "/project", a.creationID)
-			require.That(t, list.Cwd == "/project" && n.ProjectCwd == list.Cwd && n.Cwd == a.cwd && n.CreationID != "", list, n)
+			require.That(t, !a.sending && a.editor.Value() == "keep this [image1]" && len(a.images) == 1 && a.images[0] == imgA && a.cwd == "/trees/one" && a.projectCwd == "/project", a.creationID)
+			require.That(t, n.ProjectCwd == "/project" && n.Cwd == a.cwd && n.CreationID != "", n)
 		})
 	}
+}
+
+func TestDraftWorktreeRejectedWithNewInput(t *testing.T) {
+	m, d := treeFixture(t)
+	pickTree(t, m, d)
+	x := m.cur
+	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeBadRequest}))
+	x.setDraft("first [image1]")
+	x.images = []view.Image{imgA}
+	create := m.send(false)
+	x.setDraft("second [image1]")
+	x.images = []view.Image{imgB}
+	drain(t, m, create)
+	n := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
+	require.That(t, n.Cwd == "/trees/one" && n.ProjectCwd == "/project")
+	drain(t, m, m.newDraft())
+	require.That(t, m.cur == x && x.editor.Value() == "first [image1]\n\nsecond [image2]" && len(x.images) == 2 && x.images[0] == imgA && x.images[1] == imgB)
+	noQueuedRequest(t, d)
 }
 
 func TestDraftWorktreeHomeSlash(t *testing.T) {
@@ -186,21 +203,31 @@ func TestDraftWorktreeNavigation(t *testing.T) {
 	m, d := treeFixture(t)
 	pickTree(t, m, d)
 	a := m.cur
+	a.setDraft("keep [image1]")
+	a.images = []view.Image{imgA}
 	require.That(t, m.sideChoices().draft == a)
-	drain(t, m, m.setDraftCwd("/trees/one"))
-	require.That(t, m.cur != a && m.cur.cwd == "/trees/one")
-	drain(t, m, m.setDraftCwd("/project"))
+	m.setDraftCwd("/trees/one")
+	require.That(t, m.cur == a && a.cwd == "/trees/one" && a.projectCwd == "")
+	m.setDraftCwd("/project")
 	drain(t, m, m.goHome())
 	require.That(t, m.cur == a && a.home)
 	drain(t, m, m.newDraft())
-	require.That(t, m.cur == a && !a.home && a.cwd == "/trees/one")
-	queued(d)
-	openTrees(t, m, d)
+	require.That(t, m.cur == a && !a.home && a.cwd == "/project" && a.projectCwd == "" && a.editor.Value() == "keep [image1]" && len(a.images) == 1 && a.images[0] == imgA)
+	open := func() {
+		drain(t, m, m.goHome())
+		typeText(t, m, "/worktree")
+		press(t, m, key(tea.KeyEnter))
+		require.That(t, m.cur == a && m.top() != nil && m.top().tag == "worktree")
+	}
+	open()
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	require.That(t, a.cwd == "/trees/one" && a.editor.Value() == "keep [image1]")
+	open()
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, a.cwd == "/trees/one")
-	openTrees(t, m, d)
+	open()
 	press(t, m, key(tea.KeyEnter))
-	require.That(t, a.cwd == "/project" && a.draftOnly())
+	require.That(t, a.cwd == "/project" && a.draftOnly() && a.editor.Value() == "keep [image1]" && len(a.images) == 1 && a.images[0] == imgA)
 }
 
 func TestDraftWorktreeSwitchRefresh(t *testing.T) {
@@ -208,7 +235,7 @@ func TestDraftWorktreeSwitchRefresh(t *testing.T) {
 	pickTree(t, m, d)
 	for _, dir := range []string{"/other", "/project"} {
 		drain(t, m, m.setProject(dir))
-		var git, models, discovery int
+		var git, models int
 		for _, f := range queued(d) {
 			switch f.Method {
 			case proto.MethodFSGit, proto.MethodModelsPreview:
@@ -221,21 +248,13 @@ func TestDraftWorktreeSwitchRefresh(t *testing.T) {
 					models++
 				}
 			case proto.MethodSessionsList, proto.MethodSessionsDirs:
-			case proto.MethodWorktreesList:
-				q, err := decode[proto.WorktreesListParams](f.Params)
-				require.NoError(t, err)
-				require.That(t, dir == "/project" && q.Cwd == dir, q)
-				discovery++
 			default:
 				t.Fatalf("unexpected %s", f.Method)
 			}
 		}
 		require.That(t, git == 1 && models == 1, dir, git, models)
-		if dir == "/project" {
-			require.That(t, discovery == 1, discovery)
-		}
+		require.That(t, m.cur.cwd == dir && m.cur.projectCwd == "")
 	}
-	require.That(t, m.cur.cwd == "/trees/one")
 }
 
 func TestDraftWorktreeStaleList(t *testing.T) {
@@ -295,8 +314,8 @@ func TestDraftWorktreeCreate(t *testing.T) {
 				return
 			}
 			if mode == "stale" {
-				drain(t, m, m.setDraftCwd("/other"))
-				drain(t, m, m.setDraftCwd("/project"))
+				m.setDraftCwd("/other")
+				m.setDraftCwd("/project")
 			}
 			drain(t, m, create)
 			var got proto.WorktreeCreateParams
@@ -320,46 +339,96 @@ func TestDraftWorktreeCreate(t *testing.T) {
 	}
 }
 
-func TestDraftWorktreeCheckFailsClosed(t *testing.T) {
-	for _, mode := range []string{"missing", "error", "edited", "switched", "receipt", "route", "root"} {
-		t.Run(mode, func(t *testing.T) {
+func TestDraftWorktreeStalePreview(t *testing.T) {
+	m, d := treeFixture(t)
+	x := m.cur
+	old := m.fetchFooterPreview(x)
+	m.setDraftCwd("/other")
+	next := m.fetchFooterPreview(x)
+	d.on(proto.MethodModelsPreview, fixedReply(nil, &proto.Error{Code: proto.CodeBadRequest}))
+	drain(t, m, old)
+	require.That(t, x.footer.previewing && !x.footer.failed)
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{DefaultRoute: "new"}, nil))
+	drain(t, m, next)
+	require.That(t, !x.footer.previewing && !x.footer.failed && m.previews["/other"].DefaultRoute == "new")
+}
+
+func TestDraftWorktreeBehindSession(t *testing.T) {
+	m, d := treeFixture(t)
+	pickTree(t, m, d)
+	draft := m.cur
+	draft.setDraft("new [image1]")
+	draft.images = []view.Image{imgA}
+	draft.footer.previewing = true
+	live := focusLive(t, m, d, "live")
+	live.setDraft("session [image1]")
+	live.images = []view.Image{imgB}
+	cwd := live.cwd
+	drain(t, m, m.setProject("/other"))
+	require.That(t, m.cur == live && live.cwd == cwd && live.editor.Value() == "session [image1]" && len(live.images) == 1 && live.images[0] == imgB)
+	drain(t, m, m.newDraft())
+	require.That(t, m.cur == draft && draft.cwd == "/other" && draft.projectCwd == "" && !draft.footer.previewing)
+	require.That(t, draft.editor.Value() == "new [image1]" && len(draft.images) == 1 && draft.images[0] == imgA)
+	for _, f := range queued(d) {
+		require.That(t, f.Method != proto.MethodWorktreesList && f.Method != proto.MethodSessionNew && f.Method != proto.MethodSessionSubmit, f.Method)
+	}
+}
+
+func TestDraftWorktreeHeldInput(t *testing.T) {
+	for _, state := range []string{"unsent", "uncertain", "receipt"} {
+		t.Run(state, func(t *testing.T) {
 			m, d := treeFixture(t)
 			pickTree(t, m, d)
-			a := m.cur
-			a.setDraft("hold")
-			check := m.send(false)
-			want := "hold"
-			switch mode {
-			case "missing", "error":
-				d.on(proto.MethodWorktreesList, func(proto.Frame) (any, *proto.Error) {
-					if mode == "error" {
-						return nil, &proto.Error{Code: proto.CodeBusy}
-					}
-					return proto.WorktreesListResult{Worktrees: []proto.Worktree{{Cwd: "/project"}}}, nil
-				})
-			case "edited":
-				want = "different"
-				a.setDraft(want)
-			case "switched":
-				drain(t, m, m.setDraftCwd("/elsewhere"))
-				drain(t, m, m.setDraftCwd("/project"))
-				queued(d)
-			case "route":
-				a.draftRoute = "m2"
-			case "root":
-				d.on(proto.MethodWorktreesList, func(proto.Frame) (any, *proto.Error) {
-					return proto.WorktreesListResult{Worktrees: []proto.Worktree{{Cwd: a.cwd}}}, nil
-				})
+			old := m.cur
+			held := map[string]echo{"op": {draft: "held [image1]", images: []view.Image{imgA}}}
+			switch state {
+			case "unsent":
+				old.unsent = held
+			case "uncertain":
+				old.uncertain = held
 			case "receipt":
-				a.creationID = "other"
+				old.creationID = "creation"
 			}
-			drain(t, m, check)
-			require.That(t, req(t, d).Method == proto.MethodWorktreesList)
+			old.setDraft("later")
+			drain(t, m, m.send(false))
 			noQueuedRequest(t, d)
-			if mode == "receipt" {
-				require.That(t, a.creationID == "other")
+			m.setDraftCwd("/other")
+			drain(t, m, m.newDraft())
+			require.That(t, m.cur != old && m.cur.cwd == "/other" && m.cur.editor.Value() == "")
+			require.That(t, old.cwd == "/trees/one" && old.projectCwd == "/project" && old.editor.Value() == "later")
+			require.That(t, len(m.sideChoices().open) == 1 && m.sideChoices().open[0] == old)
+			if state == "receipt" {
+				require.That(t, old.creationID == "creation")
+			} else {
+				require.That(t, len(old.unsent)+len(old.uncertain) == 1 && held["op"].draft == "held [image1]")
 			}
-			require.That(t, a.editor.Value() == want && !a.sending && !a.creating && a.cwd == "/trees/one")
 		})
 	}
+}
+
+func TestDraftWorktreeDeliveryIsolation(t *testing.T) {
+	m, d := treeFixture(t)
+	pickTree(t, m, d)
+	origin := m.cur
+	origin.setDraft("first [image1]")
+	origin.images = []view.Image{imgA}
+	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeBadRequest}))
+	create := m.send(false)
+	require.That(t, origin.creating && origin.creationID != "")
+	m.setDraftCwd("/other")
+	drain(t, m, m.newDraft())
+	next := m.cur
+	require.That(t, next != origin && next.cwd == "/other" && next.editor.Value() == "")
+	next.setDraft("later")
+	for _, f := range queued(d) {
+		require.That(t, f.Method == proto.MethodFSGit || f.Method == proto.MethodModelsPreview, f)
+	}
+	drain(t, m, create)
+	n := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
+	require.That(t, n.Cwd == "/trees/one" && n.ProjectCwd == "/project")
+	require.That(t, origin.editor.Value() == "first [image1]" && len(origin.images) == 1 && origin.images[0] == imgA)
+	drain(t, m, m.newDraft())
+	require.That(t, m.cur == next && next.editor.Value() == "later" && len(next.images) == 0)
+	require.That(t, len(m.sideChoices().open) == 1 && m.sideChoices().open[0] == origin)
+	noQueuedRequest(t, d)
 }

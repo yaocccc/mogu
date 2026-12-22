@@ -225,10 +225,10 @@ func (h *handle) setHidden(hidden bool) {
 func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (proto.SessionsListResult, error) {
 	var r proto.SessionsListResult
 	filtered := v.Query != "" || v.Source != ""
-	if v.LogicalIDs != nil && (len(v.LogicalIDs) > 200 || v.Cwd != "" || len(v.AdditionalCwds) != 0 || v.Hidden || v.Refresh || v.Cursor != "" || v.Limit != 0 || filtered) {
+	if v.LogicalIDs != nil && (len(v.LogicalIDs) > 200 || v.Cwd != "" || v.ProjectCwd != "" || v.Hidden || v.Refresh || v.Cursor != "" || v.Limit != 0 || filtered) {
 		return r, problem(proto.CodeBadRequest, "logicalIds requires a standalone list of at most 200 IDs")
 	}
-	filter, err := catalog.NewListFilter(v.Cwd, v.AdditionalCwds, v.Hidden)
+	filter, err := catalog.NewListFilter(v.Cwd, v.ProjectCwd, v.Hidden)
 	if err != nil {
 		return r, problem(proto.CodeBadRequest, err.Error())
 	}
@@ -340,7 +340,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 	positions := make(map[driver.NativeKey]int, len(rows))
 	for _, v := range rows {
 		m, hasMember := members[v.ID]
-		a := proto.SessionSummary{SelectedRoute: v.SelectedRoute, SelectionVersion: v.SelectionVersion, LogicalID: v.ID, ParentLogicalID: v.ParentID, Cwd: v.CWD, Name: v.Name, Modified: v.Activity}
+		a := proto.SessionSummary{SelectedRoute: v.SelectedRoute, SelectionVersion: v.SelectionVersion, LogicalID: v.ID, ParentLogicalID: v.ParentID, Cwd: v.CWD, ProjectCwd: v.ProjectCWD, Name: v.Name, Modified: v.Activity}
 		a.Source, a.Availability = s.describe(m, hasMember)
 		if params.Source != "" && params.Source != a.Source {
 			continue
@@ -551,6 +551,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		}
 	}
 	h := newHandle(s, file, row.CWD)
+	h.projectCWD = row.ProjectCWD
 	h.logicalID, h.parentID, h.source, h.availability = row.ID, row.ParentID, source, availability
 	h.setSelection(row)
 	h.coldMember = m
@@ -600,7 +601,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	if err != nil {
 		return err
 	}
-	if current.SelectionVersion != row.SelectionVersion || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || currentMember != m {
+	if current.SelectionVersion != row.SelectionVersion || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || current.ProjectCWD != row.ProjectCWD || currentMember != m {
 		return logicalUnavailable("binding_changed")
 	}
 	h.primePresentation()

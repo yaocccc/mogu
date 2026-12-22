@@ -52,7 +52,6 @@ type daemonScope struct {
 	needCwd                   bool
 	recent                    []proto.SessionSummary
 	recentPages               recentPager
-	trees                     projectTrees
 	running                   []proto.SessionInfo
 	hidden                    map[string]bool
 	dirs                      []string
