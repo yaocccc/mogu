@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -74,9 +75,53 @@ type ListPage struct {
 	Generation int64
 }
 
+// ListFilter keeps the directory set used for paging and search cursors identical.
+type ListFilter struct {
+	hidden bool
+	cwd    string
+	dirs   []string
+}
+
+func NewListFilter(cwd string, additional []string, hidden bool) (ListFilter, error) {
+	f := ListFilter{hidden: hidden, cwd: cwd}
+	if len(additional) == 0 {
+		return f, nil
+	}
+	if len(additional) > 256 {
+		return ListFilter{}, errors.New("too many additionalCwds")
+	}
+	// Never let a malformed directory select the unlocated (cwd='') bucket.
+	dirs := append([]string{cwd}, additional...)
+	for i, dir := range dirs {
+		dirs[i] = canon(dir)
+		if dirs[i] == "" {
+			return ListFilter{}, errors.New("additionalCwds requires nonempty absolute directories including cwd")
+		}
+	}
+	slices.Sort(dirs)
+	dirs = slices.Compact(dirs)
+	if len(dirs) == 1 {
+		f.cwd = dirs[0]
+	} else {
+		f.cwd, f.dirs = "", dirs
+	}
+	return f, nil
+}
+
+func (f ListFilter) Scope() string {
+	if len(f.dirs) > 0 {
+		return fmt.Sprintf("%t:%q", f.hidden, f.dirs)
+	}
+	return fmt.Sprintf("%t:%q", f.hidden, f.cwd)
+}
+
 // ListPage reads the count and requested rows in one SQLite snapshot.
 // Callers resolve membership and titles only after closing the transaction.
 func (s *Store) ListPage(ctx context.Context, cwd string, hidden bool, limit int, cursor string) (ListPage, error) {
+	return s.ListFilteredPage(ctx, ListFilter{cwd: cwd, hidden: hidden}, limit, cursor)
+}
+
+func (s *Store) ListFilteredPage(ctx context.Context, f ListFilter, limit int, cursor string) (ListPage, error) {
 	var p ListPage
 	w, err := ParseListWindow(limit, cursor)
 	if err != nil {
@@ -95,11 +140,17 @@ func (s *Store) ListPage(ctx context.Context, cwd string, hidden bool, limit int
 	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&p.Generation); err != nil {
 		return p, err
 	}
-	where, args := listWhere(cwd, hidden)
+	where, args := listWhere(f.cwd, f.hidden)
+	if len(f.dirs) > 0 {
+		where += " AND cwd IN (" + strings.Repeat("?,", len(f.dirs)-1) + "?)"
+		for _, dir := range f.dirs {
+			args = append(args, dir)
+		}
+	}
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM logical_sessions WHERE `+where, args...).Scan(&p.Total); err != nil {
 		return p, err
 	}
-	p.Next, err = w.Next(s, p.Generation, fmt.Sprintf("%t:%s", hidden, cwd), p.Total)
+	p.Next, err = w.Next(s, p.Generation, f.Scope(), p.Total)
 	if err != nil {
 		return p, err
 	}

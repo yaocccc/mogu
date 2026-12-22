@@ -225,8 +225,12 @@ func (h *handle) setHidden(hidden bool) {
 func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (proto.SessionsListResult, error) {
 	var r proto.SessionsListResult
 	filtered := v.Query != "" || v.Source != ""
-	if v.LogicalIDs != nil && (len(v.LogicalIDs) > 200 || v.Cwd != "" || v.Hidden || v.Refresh || v.Cursor != "" || v.Limit != 0 || filtered) {
+	if v.LogicalIDs != nil && (len(v.LogicalIDs) > 200 || v.Cwd != "" || len(v.AdditionalCwds) != 0 || v.Hidden || v.Refresh || v.Cursor != "" || v.Limit != 0 || filtered) {
 		return r, problem(proto.CodeBadRequest, "logicalIds requires a standalone list of at most 200 IDs")
+	}
+	filter, err := catalog.NewListFilter(v.Cwd, v.AdditionalCwds, v.Hidden)
+	if err != nil {
+		return r, problem(proto.CodeBadRequest, err.Error())
 	}
 	v.Indexed = v.Indexed || filtered
 	v.Query = strings.ToLower(strings.TrimSpace(v.Query))
@@ -236,7 +240,6 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 	// Capture scan progress before reading individual member states. A
 	// scan completing during title lookups may already have replaced them.
 	r.Discovery = s.scanState()
-	var err error
 	switch {
 	case v.LogicalIDs != nil:
 		var rows []catalog.Logical
@@ -246,14 +249,14 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 			err = s.listSummaries(ctx, rows, v, &r, nil)
 		}
 	case v.Query != "" || v.Source != "":
-		err = s.searchList(ctx, v, &r)
+		err = s.searchList(ctx, v, filter, &r)
 	default:
 		size := 200
 		if v.Indexed {
 			size = 20
 		}
 		var page catalog.ListPage
-		page, err = s.index.ListPage(ctx, v.Cwd, v.Hidden, limit(v.Limit, size), v.Cursor)
+		page, err = s.index.ListFilteredPage(ctx, filter, limit(v.Limit, size), v.Cursor)
 		if err == nil {
 			r.Next, r.Total = page.Next, page.Total
 			err = s.listSummaries(ctx, page.Rows, v, &r, nil)
@@ -277,7 +280,7 @@ type searchBatch struct {
 // Search batches catalog reads but retains only the requested window. Even
 // without a list_clock change, a new display title can alter the set of
 // matches, so authenticate the ordered matching IDs in the continuation.
-func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, r *proto.SessionsListResult) error {
+func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, filter catalog.ListFilter, r *proto.SessionsListResult) error {
 	w, err := catalog.ParseListWindow(limit(v.Limit, 20), v.Cursor)
 	if err != nil {
 		return err
@@ -286,7 +289,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, r *
 	matches := sha256.New()
 	cursor := ""
 	for {
-		page, err := s.index.ListPage(ctx, v.Cwd, v.Hidden, 1000, cursor)
+		page, err := s.index.ListFilteredPage(ctx, filter, 1000, cursor)
 		if err != nil {
 			return err
 		}
@@ -310,7 +313,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, r *
 			r.Total++
 		}
 		if page.Next == "" {
-			scope := fmt.Sprintf("search:%t:%q:%q:%q:%x", v.Hidden, v.Cwd, v.Source, v.Query, matches.Sum(nil))
+			scope := fmt.Sprintf("search:%s:%q:%q:%x", filter.Scope(), v.Source, v.Query, matches.Sum(nil))
 			r.Next, err = w.Next(s.index, page.Generation, scope, r.Total)
 			return err
 		}

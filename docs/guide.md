@@ -1020,7 +1020,8 @@ For protocol 5, see [connecting](protocol.md#connecting), [messages](protocol.md
 | Protocol guide | Methods |
 | --- | --- |
 | [Daemon](protocol.md#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](protocol.md#other-features-and-compatibility), [`daemon.shutdown`](protocol.md#6-leave) |
-| [Session lists](protocol.md#listing-and-reopening-sessions) | `sessions.live`, `sessions.list`, `sessions.dirs` |
+| [Session lists](protocol.md#listing-and-reopening-sessions) | `sessions.live`, `sessions.list` (`additionalCwds`), `sessions.dirs` |
+| [Git worktrees](protocol.md#git-worktrees) | `worktrees.list`, `worktrees.create` |
 | [History](protocol.md#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete`, `sessions.hide`, `sessions.restore` |
 | [Projects](protocol.md#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
 | [Host queries](protocol.md#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |

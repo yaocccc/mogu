@@ -1,0 +1,323 @@
+package daemon
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/yaocccc/mogu/internal/proto"
+)
+
+const maxProjectWorktrees = 1 + 256 // project plus SessionsListParams.AdditionalCwds
+
+// Keep both filesystem checks and Git off the request reader. An admitted
+// checkout belongs to the daemon: losing the connection must not abort it.
+func (s *Server) requestWorktrees(p *peer, f proto.Frame) {
+	slots, parent, timeout := s.treeReads, p.ctx, 5*time.Second
+	if f.Method == proto.MethodWorktreesCreate {
+		slots, parent, timeout = s.treeWrite, s.ctx, 60*time.Second
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil {
+		return
+	}
+	select {
+	case slots <- struct{}{}:
+	default:
+		p.reply(f.ID, nil, problem(proto.CodeBusy, "worktree operation busy"))
+		return
+	}
+	s.wg.Go(func() {
+		ctx, cancel := context.WithTimeout(parent, timeout)
+		defer cancel()
+		var result any
+		var err error
+		if f.Method == proto.MethodWorktreesCreate {
+			var v proto.WorktreeCreateParams
+			if err = decode(f.Params, &v); err == nil {
+				result, err = createWorktree(ctx, v)
+			}
+		} else {
+			var v proto.WorktreesListParams
+			if err = decode(f.Params, &v); err == nil {
+				var project worktreeProject
+				project, err = inspectWorktrees(ctx, v.Cwd)
+				result = project.WorktreesListResult
+			}
+		}
+		<-slots
+		p.reply(f.ID, result, err)
+	})
+}
+
+// Unlike status queries, these commands can check out files. Disable hooks,
+// user/system config, transports and implicit fetches even in child Git commands.
+// Never forward stderr, partial output or exec errors to the client.
+func worktreeGit(ctx context.Context, cwd string, args ...string) (string, error) {
+	argv := []string{"-C", cwd, "-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false",
+		"-c", "gc.auto=0", "-c", "submodule.recurse=false",
+		// Config-based hooks are independent of core.hooksPath.
+		"-c", "hook.reference-transaction.enabled=false", "-c", "hook.post-index-change.enabled=false",
+		"-c", "hook.post-checkout.enabled=false"}
+	cmd := exec.CommandContext(ctx, "git", append(argv, args...)...)
+	cmd.Env = append(gitEnvironment(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=")
+	out := &cappedGitOutput{limit: 2 << 20}
+	cmd.Stdout = out
+	cmd.WaitDelay = 250 * time.Millisecond
+	if err := cmd.Run(); err != nil {
+		return "", err
+	}
+	if out.truncated {
+		return "", errors.New("worktree output too large")
+	}
+	return out.buf.String(), nil
+}
+
+func gitExited(err error, code int) bool {
+	e, ok := errors.AsType[*exec.ExitError](err)
+	return ok && e.ExitCode() == code
+}
+
+type worktreeProject struct {
+	proto.WorktreesListResult
+	registered []string // includes bare and stale entries; never reuse their paths
+}
+
+func checkoutMarker(root string) bool {
+	i, err := os.Lstat(filepath.Join(root, ".git"))
+	return err == nil && (i.IsDir() || i.Mode().IsRegular())
+}
+
+func inspectWorktrees(ctx context.Context, cwd string) (worktreeProject, error) {
+	p := worktreeProject{WorktreesListResult: proto.WorktreesListResult{Worktrees: []proto.Worktree{}}}
+	if !filepath.IsAbs(cwd) {
+		return p, problem(proto.CodeBadRequest, "absolute project directory required")
+	}
+	root, err := filepath.EvalSymlinks(cwd)
+	if errors.Is(err, os.ErrNotExist) {
+		return p, problem(proto.CodeNotFound, "project directory not found")
+	}
+	if info, statErr := os.Stat(root); err != nil || statErr != nil || !info.IsDir() {
+		return p, problem(proto.CodeBadRequest, "invalid project directory")
+	}
+	// No upward discovery from a subdirectory or Git administrative path.
+	if !checkoutMarker(root) {
+		return p, nil
+	}
+	where, err := worktreeGit(ctx, root, "rev-parse", "--is-inside-work-tree", "--show-prefix")
+	if gitExited(err, 128) || err == nil && where != "true\n\n" {
+		return p, nil
+	}
+	if err != nil {
+		return p, problem(proto.CodeBackend, "cannot inspect project checkout")
+	}
+	data, err := worktreeGit(ctx, root, "worktree", "list", "--porcelain", "-z")
+	if err != nil || !strings.HasSuffix(data, "\x00\x00") {
+		return p, problem(proto.CodeBackend, "cannot list Git worktrees")
+	}
+	return parseWorktrees(root, data)
+}
+
+func worktreeHash(s string) bool {
+	return (len(s) == 40 || len(s) == 64) && isGitHash(s)
+}
+
+func parseWorktrees(root, data string) (worktreeProject, error) {
+	var p worktreeProject
+	var project proto.Worktree
+	for record := range strings.SplitSeq(data, "\x00\x00") {
+		if record == "" {
+			continue
+		}
+		var w proto.Worktree
+		var skip bool
+		for field := range strings.SplitSeq(record, "\x00") {
+			key, value, _ := strings.Cut(field, " ")
+			switch key {
+			case "worktree":
+				w.Cwd = value
+			case "HEAD":
+				if strings.Trim(value, "0") != "" { // all zeroes for an unborn branch
+					w.Head = value
+				}
+			case "branch":
+				w.Branch = strings.TrimPrefix(value, "refs/heads/")
+			case "bare", "prunable":
+				skip = true
+			}
+		}
+		if !filepath.IsAbs(w.Cwd) || !utf8.ValidString(w.Cwd) || !utf8.ValidString(w.Branch) || w.Head != "" && !worktreeHash(w.Head) {
+			return p, problem(proto.CodeBackend, "invalid Git worktree record")
+		}
+		real, err := filepath.EvalSymlinks(w.Cwd)
+		p.registered = append(p.registered, cmp.Or(real, w.Cwd))
+		if skip || err != nil || !checkoutMarker(real) {
+			continue
+		}
+		w.Cwd = real
+		if real == root {
+			project = w
+		} else {
+			p.Worktrees = append(p.Worktrees, w)
+		}
+	}
+	// A gitfile alone is not proof that this is a registered checkout.
+	if project.Cwd == "" {
+		p.Worktrees = []proto.Worktree{}
+		return p, nil
+	}
+	p.Worktrees = append([]proto.Worktree{project}, p.Worktrees...)
+	if len(p.Worktrees) > maxProjectWorktrees {
+		return p, worktreeLimitError()
+	}
+	p.DefaultDir = filepath.Join(filepath.Dir(root), filepath.Base(root)+"-worktrees")
+	return p, nil
+}
+
+func worktreeLimitError() error {
+	return problem(proto.CodeBadRequest, "at most 256 additional worktrees are supported")
+}
+
+// Git cannot store both a branch and a namespace of the same name. Check
+// both directions before creating any directories. -b remains the final guard.
+func (p worktreeProject) checkBranch(ctx context.Context, branch string) error {
+	root := p.Worktrees[0].Cwd
+	if branch == "HEAD" || strings.HasPrefix(branch, "-") || strings.ContainsFunc(branch, unicode.IsControl) {
+		return problem(proto.CodeBadRequest, "invalid branch")
+	}
+	// Check the literal ref, not --branch's previous-checkout shorthand.
+	if _, err := worktreeGit(ctx, root, "check-ref-format", "refs/heads/"+branch); err != nil {
+		if gitExited(err, 1) {
+			return problem(proto.CodeBadRequest, "invalid branch")
+		}
+		return problem(proto.CodeBackend, "cannot validate branch")
+	}
+	conflicts := func(other string) bool {
+		return branch == other || strings.HasPrefix(other, branch+"/") || strings.HasPrefix(branch, other+"/")
+	}
+	for _, w := range p.Worktrees { // unborn branches have no ref yet
+		if conflicts(w.Branch) {
+			return problem(proto.CodeConflict, "branch conflicts with a checkout")
+		}
+	}
+	first, _, _ := strings.Cut(branch, "/")
+	refs, err := worktreeGit(ctx, root, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"+first)
+	if err != nil {
+		return problem(proto.CodeBackend, "cannot check branch")
+	}
+	for other := range strings.SplitSeq(refs, "\n") {
+		if conflicts(other) {
+			return problem(proto.CodeConflict, "branch conflicts with an existing ref")
+		}
+	}
+	return nil
+}
+
+func createWorktree(ctx context.Context, v proto.WorktreeCreateParams) (proto.Worktree, error) {
+	var zero proto.Worktree
+	if strings.TrimSpace(v.Name) == "" || v.Name == "." || v.Name == ".." || strings.EqualFold(v.Name, ".git") ||
+		strings.ContainsAny(v.Name, `/\`) || strings.ContainsFunc(v.Name, unicode.IsControl) {
+		return zero, problem(proto.CodeBadRequest, "expected one worktree directory name")
+	}
+	p, err := inspectWorktrees(ctx, v.Cwd)
+	if err != nil {
+		return zero, err
+	}
+	if len(p.Worktrees) == 0 {
+		return zero, problem(proto.CodeBadRequest, "project must be a Git checkout root")
+	}
+	if len(p.Worktrees) == maxProjectWorktrees {
+		return zero, worktreeLimitError()
+	}
+	root := p.Worktrees[0].Cwd
+	path, err := p.destination(cmp.Or(v.Path, filepath.Join(p.DefaultDir, v.Name)))
+	if err != nil {
+		return zero, err
+	}
+	branch := cmp.Or(v.Branch, v.Name)
+	if err := p.checkBranch(ctx, branch); err != nil {
+		return zero, err
+	}
+	base := cmp.Or(v.Base, "HEAD")
+	if strings.HasPrefix(base, "-") || strings.ContainsFunc(base, unicode.IsControl) {
+		return zero, problem(proto.CodeBadRequest, "invalid base")
+	}
+	out, err := worktreeGit(ctx, root, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
+	head := strings.TrimSuffix(out, "\n")
+	if err != nil && !gitExited(err, 128) {
+		return zero, problem(proto.CodeBackend, "cannot resolve base")
+	}
+	if !worktreeHash(head) {
+		return zero, problem(proto.CodeBadRequest, "base must resolve to a local commit")
+	}
+	// Repository-local filters can run arbitrary commands during checkout.
+	if _, err := worktreeGit(ctx, root, "config", "--name-only", "--get-regexp", `^filter\..*\.(smudge|process)$`); !gitExited(err, 1) {
+		return zero, problem(proto.CodeBackend, "cannot guarantee a filter-free checkout")
+	}
+	// Git accepts existing empty directories. Claim this one exclusively
+	// before handing it to Git; never clean up or retry a failed operation.
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return zero, problem(proto.CodeBackend, "cannot prepare worktree parent")
+	}
+	if err := os.Mkdir(path, 0o755); errors.Is(err, os.ErrExist) {
+		return zero, problem(proto.CodeConflict, "worktree path already exists")
+	} else if err != nil {
+		return zero, problem(proto.CodeBackend, "cannot create worktree directory")
+	}
+	if _, err := worktreeGit(ctx, root, "worktree", "add", "--quiet", "--no-track", "-b", branch, "--", path, head); err != nil {
+		if ctx.Err() != nil {
+			return zero, problem(proto.CodeUnknown, "worktree creation outcome unknown; inspect before retrying")
+		}
+		return zero, problem(proto.CodeBackend, "Git worktree creation failed; inspect branch and path")
+	}
+	return proto.Worktree{Cwd: path, Branch: branch, Head: head}, nil
+}
+
+// Resolve the existing prefix before checking containment, including symlinks
+// above missing parent directories. Never follow an existing final symlink.
+func (p worktreeProject) destination(path string) (string, error) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsFunc(path, unicode.IsControl) {
+		return "", problem(proto.CodeBadRequest, "expected an absolute worktree path")
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return "", problem(proto.CodeConflict, "worktree path already exists")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", problem(proto.CodeBadRequest, "invalid worktree path")
+	}
+	parent, tail := filepath.Dir(path), filepath.Base(path)
+	for {
+		real, err := filepath.EvalSymlinks(parent)
+		if err == nil {
+			path = filepath.Join(real, tail)
+			break
+		}
+		if !errors.Is(err, os.ErrNotExist) || parent == filepath.Dir(parent) {
+			return "", problem(proto.CodeBadRequest, "invalid worktree parent")
+		}
+		tail = filepath.Join(filepath.Base(parent), tail)
+		parent = filepath.Dir(parent)
+	}
+	for part := range strings.SplitSeq(path, string(filepath.Separator)) {
+		if strings.EqualFold(part, ".git") {
+			return "", problem(proto.CodeBadRequest, "invalid worktree path")
+		}
+	}
+	for _, dir := range p.registered {
+		if dir == path {
+			return "", problem(proto.CodeConflict, "worktree path already registered")
+		}
+		if rel, err := filepath.Rel(dir, path); err == nil && filepath.IsLocal(rel) {
+			return "", problem(proto.CodeBadRequest, "worktree path inside existing checkout")
+		}
+	}
+	return path, nil
+}

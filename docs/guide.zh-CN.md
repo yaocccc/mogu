@@ -1018,7 +1018,8 @@ TUI 在 `session.abort` 中带上已显示的写者代次（若有）和正在�
 | 协议指南 | 方法 |
 | --- | --- |
 | [守护进程](protocol.zh-CN.md#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](protocol.zh-CN.md#其他功能与兼容性)、[`daemon.shutdown`](protocol.zh-CN.md#6-离开) |
-| [会话列表](protocol.zh-CN.md#列表与重开) | `sessions.live`、`sessions.list`、`sessions.dirs` |
+| [会话列表](protocol.zh-CN.md#列表与重开) | `sessions.live`、`sessions.list`（`additionalCwds`）、`sessions.dirs` |
+| [Git 工作树](protocol.zh-CN.md#git-工作树) | `worktrees.list`、`worktrees.create` |
 | [历史管理](protocol.zh-CN.md#改名删除与隐藏) | `sessions.rename`、`sessions.delete`、`sessions.hide`、`sessions.restore` |
 | [项目](protocol.zh-CN.md#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | [主机查询](protocol.zh-CN.md#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |

@@ -44,6 +44,8 @@ export const Methods = {
   ProjectsRename: 'projects.rename',
   ProjectsPin: 'projects.pin',
   ProjectsDelete: 'projects.delete',
+  WorktreesList: 'worktrees.list',
+  WorktreesCreate: 'worktrees.create',
 
   ModelsPreview: 'models.preview',
   BackendTools: 'backend.tools',
@@ -551,6 +553,7 @@ export interface SessionsListParams {
   cursor?: string
   refresh?: boolean
   cwd?: string
+  additionalCwds?: string[]
   limit?: number
 }
 
@@ -613,6 +616,29 @@ export interface Account {
 
 export interface Accounts {
   accounts: Account[]
+}
+
+export interface Worktree {
+  cwd: string
+  branch?: string
+  head?: string
+}
+
+export interface WorktreesListParams {
+  cwd: string
+}
+
+export interface WorktreesListResult {
+  worktrees: Worktree[]
+  defaultDir?: string
+}
+
+export interface WorktreeCreateParams {
+  cwd: string
+  name: string
+  base?: string
+  branch?: string
+  path?: string
 }
 
 export interface Project extends ProjectRef {
@@ -1241,6 +1267,8 @@ interface Calls {
   [Methods.ProjectsRename]: [ProjectRenameParams, ProjectsResult]
   [Methods.ProjectsPin]: [ProjectPinParams, ProjectsResult]
   [Methods.ProjectsDelete]: [ProjectRef, ProjectsResult]
+  [Methods.WorktreesList]: [WorktreesListParams, WorktreesListResult]
+  [Methods.WorktreesCreate]: [WorktreeCreateParams, Worktree]
   [Methods.ModelsPreview]: [ModelsPreviewParams, ModelsPreviewResult]
   [Methods.BackendTools]: [undefined, BackendTools]
   [Methods.BackendSetToolDisabled]: [BackendSetToolDisabledParams, BackendTools]

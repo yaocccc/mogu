@@ -82,6 +82,8 @@ type Server struct {
 	contexts     contextCache
 	routeCleanup map[*execution.Session]string
 	cfg          Config
+	treeReads    chan struct{}
+	treeWrite    chan struct{} // serialize worktree preflight and checkout
 	fileSlots    chan struct{} // concurrent directory walks and rankings
 	previewSlots chan struct{} // bounded through the final socket write
 	backends     *driver.Registry
@@ -170,6 +172,7 @@ func New(cfg Config) (*Server, error) {
 			Home: home, AgentDir: cfg.fileRoot, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli()},
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
 		live: []proto.SessionInfo{}, pairing: paired,
+		treeReads: make(chan struct{}, 4), treeWrite: make(chan struct{}, 1),
 		fileSlots: make(chan struct{}, 4), rpcSlots: make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
 	}
 	s.index, err = catalog.Open(cfg.StateDir, backend.IndexFormat())
@@ -717,6 +720,9 @@ func (s *Server) dispatch(p *peer, f proto.Frame) {
 				return s.plugins.manager.Act(ctx, v.CardID, v.ActionID)
 			})
 		}
+		return
+	case proto.MethodWorktreesList, proto.MethodWorktreesCreate:
+		s.requestWorktrees(p, f)
 		return
 	case proto.MethodFSGit:
 		var v proto.FSGitParams

@@ -136,6 +136,9 @@ const (
 	MethodProjectsPin    = "projects.pin"    // ProjectPinParams -> ProjectsResult
 	MethodProjectsDelete = "projects.delete" // ProjectRef -> ProjectsResult (forgets the project; files are untouched)
 
+	MethodWorktreesList   = "worktrees.list"   // WorktreesListParams -> WorktreesListResult
+	MethodWorktreesCreate = "worktrees.create" // WorktreeCreateParams -> Worktree
+
 	// MethodModelsPreview needs no Pi instance. It serves drafts and cold
 	// sessions; entries are hints until a running session confirms them.
 	MethodModelsPreview = "models.preview"
@@ -652,6 +655,9 @@ type SessionsListParams struct {
 	Refresh bool   `json:"refresh,omitempty"`
 	Cwd     string `json:"cwd,omitempty"`   // only sessions of this project directory; empty = all
 	Limit   int    `json:"limit,omitempty"` // newest first; 0 = daemon default
+	// AdditionalCwds extends a non-empty Cwd with up to 256 other exact
+	// directories. All matching sessions share one ordering and cursor.
+	AdditionalCwds []string `json:"additionalCwds,omitempty"`
 }
 
 // UsagePlans belongs to daemon-host logins, not a session. Each plan names
@@ -713,6 +719,32 @@ type UsageSetSourceParams struct {
 // No credentials, account IDs or file paths. Empty when none are known.
 type Accounts struct {
 	Accounts []view.Account `json:"accounts"`
+}
+
+// Worktree is a Git checkout on the daemon host. Branch is absent for
+// detached HEAD, Head is absent before the first commit.
+type Worktree struct {
+	Cwd    string `json:"cwd"`
+	Branch string `json:"branch,omitempty"`
+	Head   string `json:"head,omitempty"`
+}
+
+type WorktreesListParams struct {
+	Cwd string `json:"cwd"`
+}
+
+type WorktreesListResult struct {
+	// Project checkout first. Empty outside Git worktree roots.
+	Worktrees  []Worktree `json:"worktrees"`
+	DefaultDir string     `json:"defaultDir,omitempty"` // parent for new worktrees
+}
+
+type WorktreeCreateParams struct {
+	Cwd    string `json:"cwd"`              // project checkout
+	Name   string `json:"name"`             // one directory component
+	Base   string `json:"base,omitempty"`   // local start point, default HEAD
+	Branch string `json:"branch,omitempty"` // new branch, default Name
+	Path   string `json:"path,omitempty"`   // absolute, default DefaultDir/Name
 }
 
 // Project is a named directory on the daemon host.

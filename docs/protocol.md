@@ -141,6 +141,8 @@ Protocol 5 includes all current methods and events. `daemon.info.features` is `[
 
 - **Indexed lists.** Send `indexed:true` to answer from the daemon's session index and in-memory titles without waiting for native history; the default page is 20. `query` or `source` implies `indexed`. Without `indexed`: 200 rows per page and titles read synchronously. `total` counts every match of the current `cwd`, `hidden`, `query` and `source`, including `0`. The search does not cover transcript bodies, and no body text is persisted. Untitled rows get their titles in the background, at best effort: `titlesPending:true` means titles are still loading, so a search may find more after the next `sessions.changed`. Very large searches have a bounded background budget, so a title not yet loaded can be missed. The continuation also covers the filters and the matching rows; when they change, restart at page one on `list_changed`.
 
+`sessions.list {"cwd":"/app","additionalCwds":["/app-worktrees/fix"]}` groups history across exact directories. Omitting the array or sending `[]` changes nothing. A nonempty array requires `cwd`, excludes `logicalIds` and allows 256 entries before deduplication. Every path must be nonempty and absolute (valid UTF-8, no NUL, at most 32768 bytes each) or the request fails with `bad_request`. Paths are cleaned lexically and deduplicated, without recursion, symlink resolution, existence or repository checks. One filter, newest-first order, `total` and page sequence cover the set. For both listing and search, keep the same set, filters and page size across pages. Reordering or repeating paths is harmless; restart on a set change.
+
 Use `sessions.list {"logicalIds":["id1","id2"]}` to read summaries for up to 200 sessions across projects without opening them. Combine it only with `indexed`. The result includes only visible, non-hidden sessions. Match by `logicalId` and ignore unrelated rows.
 
 #### Renaming, deleting and hiding sessions
@@ -248,6 +250,20 @@ Use a distinct ID for each scope.
 - A project reference combines its name and directory. Several names may share a directory. An edit that creates a duplicate pair, addresses an ambiguous pair or would exceed the 4 MiB file limit returns `bad_request` and preserves the stored list.
 
 Global events keep these lists fresh without polling: `sessions.live` (full replacement), `sessions.changed` (history changed; call `sessions.list` again) and `projects.changed` (full replacement).
+
+#### Git worktrees
+
+`worktrees.list {cwd}` checks only the given absolute directory on the daemon host, resolving symlinks but never searching parents. Outside a checkout root (including ordinary subdirectories and bare repositories), it returns `{"worktrees":[]}`. Otherwise it returns `{worktrees,defaultDir}`, skipping bare, prunable and missing entries. **The selected checkout comes first**, even when linked. Each row is `{cwd,branch?,head?}`: resolved absolute path, short branch name (absent for detached HEAD) and commit hash (absent before the first commit). `defaultDir` is a sibling of the root, e.g. `/app-worktrees` for `/app`. More than 256 other checkouts is an error, not a truncated list.
+
+`worktrees.create {cwd,name,base?,branch?,path?}` requires such a checkout root and returns the new worktree object directly. Creation is rejected at the list limit.
+
+- `name` is required: one nonblank directory component other than `.`, `..` or `.git`. Neither the name nor the optional fields may contain control characters.
+- `base` defaults to the selected checkout’s `HEAD` and must resolve locally to a commit. `branch` defaults to `name` and must be a valid new branch without namespace conflicts, not `HEAD`. Neither may start with `-`.
+- `path` defaults to `defaultDir/name`. It must be a clean absolute path that does not exist, even as a symlink. After resolving existing parent symlinks, it must contain no `.git` component and must not equal or fall inside any registered checkout of this repository.
+
+Creation makes missing parents, the destination and a branch without upstream tracking, then checks out files. It creates no project or session. Git hooks and fetching are disabled; creation fails if smudge/process filters cannot be ruled out. Each daemon allows four concurrent lists (5 s) and one create (60 s); excess requests get `busy`. Missing roots return `not_found`, invalid inputs or excess checkouts `bad_request`, branch or path collisions `conflict`, and Git or filesystem failures can return `backend`. Errors do not expose Git output.
+
+Disconnecting does not cancel an admitted create. Failures can leave partial changes. On `unknown`, timeout or lost reply, **never retry or clean up automatically**. List again and inspect the branch and path before deciding. No protocol 5 negotiation is needed; older daemons may ignore `additionalCwds`. Treat `unknown_method` as unavailable.
 
 ### 2. Get a session handle
 
