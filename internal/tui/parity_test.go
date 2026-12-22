@@ -99,6 +99,9 @@ func testSidebarTargets(t *testing.T, right bool) {
 	expect(t, d, proto.MethodSessionOpen, &open)
 	require.That(t, open.LogicalID == "old" && open.File == "", open)
 	expect(t, d, proto.MethodSessionSubscribe, nil)
+	// The history window follows the growing list of active cards.
+	_, layout = sideLayout(m)
+	require.That(t, strings.Contains(rowsOf(m)[layout.HistoryStart], "Beta"))
 	// A running session with a file opens the same (shared) handle.
 	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.HistoryStart, Button: tea.MouseLeft}))
 	expect(t, d, proto.MethodSessionOpen, &open)
@@ -106,6 +109,8 @@ func testSidebarTargets(t *testing.T, right bool) {
 	expect(t, d, proto.MethodSessionSubscribe, nil)
 	// Clicking it again focuses the existing tab.
 	drain(t, m, focusTab(m, "a"))
+	_, layout = sideLayout(m)
+	require.That(t, strings.Contains(rowsOf(m)[layout.HistoryStart], "Beta"))
 	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.HistoryStart, Button: tea.MouseLeft}))
 	require.That(t, m.sid() == "b" && len(m.tabs) == 3, "second open added a tab")
 	// Cards are this client's tabs: clicking focuses; hovering reveals 关闭
@@ -144,6 +149,7 @@ func testSidebarWheel(t *testing.T, right bool) {
 	for i := range 30 {
 		m.recent = append(m.recent, proto.SessionSummary{File: "/s/" + itoa(i) + ".jsonl", Name: "talk " + itoa(i), Modified: int64(1000 - i)})
 	}
+	drain(t, m, recentButton(t, m, render.HistoryMore))
 	_, layout := sideLayout(m)
 	x := m.sideX() + 3
 	m.update(tea.MouseWheelMsg{X: x, Y: layout.HistoryStart, Button: tea.MouseWheelDown})
@@ -377,12 +383,14 @@ func testPointerRules(t *testing.T, right bool) {
 	wantShape(t, m, sx, layout.OpenStart, pointerHand, "session title")
 	wantShape(t, m, sx, layout.OpenStart+1, pointerHand, "session details")
 	wantShape(t, m, sx, layout.NewRow, pointerHand, "+ New session")
-	// Blank sidebar rows are text; the sidebar border resizes it. On the
-	// footer only the daemon selector is a target; the old settings cell is text.
+	// The daemon selector and settings are separate targets at the footer edges.
 	wantShape(t, m, sx, m.height-2, pointerText, "blank sidebar row")
 	start, inner := m.sideContent()
+	wantShape(t, m, start-1, layout.NewRow, pointerHand, "New session left padding")
+	wantShape(t, m, start-1, layout.HomeRow, pointerHand, "Home left padding")
+	wantShape(t, m, start-1, layout.OpenStart, pointerText, "session left margin")
 	wantShape(t, m, start, m.height-1, pointerHand, "daemon button")
-	wantShape(t, m, start+inner-1, m.height-1, pointerText, "former settings cell")
+	wantShape(t, m, start+inner-1, m.height-1, pointerHand, "settings button")
 	wantShape(t, m, start+inner/2, m.height-1, pointerText, "footer gap")
 	border := render.Variant(right, m.sideX(), m.sideX()+m.lay.sideW-1)
 	wantShape(t, m, border, layout.ProjectRow, pointerResize, "sidebar border")

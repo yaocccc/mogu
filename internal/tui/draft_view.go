@@ -1,35 +1,30 @@
 package tui
 
 import (
-	"strings"
+	"image/color"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
-// Keep the warmer palette local to Home and new sessions.
-func (m *Model) draftAccent() string {
-	if m.opts.ThemeName == "" || m.opts.ThemeName == config.DefaultThemeName {
-		return "#f4bc76"
-	}
-	return m.opts.Theme.Accent
-}
-
 func (m *Model) mushroom() []string {
-	amber, cream := m.draftAccent(), "#f4e2c6"
-	cap := func(s string) string { return paint(s, amber) }
-	stem := func(s string) string { return paint(s, cream) }
-	// Fill the opposite half of each spot with cap color, not terminal background.
-	spot := lipgloss.NewStyle().Background(lipgloss.Color(amber)).Foreground(lipgloss.Color(cream)).Render
+	th := m.opts.Theme
+	// Blend the large solid cap toward the background so the project stays prominent.
+	ar, ag, ab, _ := lipgloss.Color(th.Accent).RGBA()
+	br, bg, bb, _ := lipgloss.Color(th.Background).RGBA()
+	mix := func(a, b uint32) uint8 { return uint8((7*(a>>8) + 3*(b>>8) + 5) / 10) }
+	tint := color.RGBA{R: mix(ar, br), G: mix(ag, bg), B: mix(ab, bb), A: 255}
+	cap := lipgloss.NewStyle().Foreground(tint).Render
+	stemStyle := lipgloss.NewStyle().Foreground(lipgloss.Color(th.Muted))
+	stem := stemStyle.Render
+	onCap := stemStyle.Background(tint).Render
 	return []string{
-		cap("▄▄████▄▄"),
-		cap("█") + spot("▄█") + cap("████") + spot("▀▄") + cap("█"),
-		cap("███████") + spot("██") + cap("███"),
-		cap("█") + spot("▀▀") + cap("█████████"),
-		stem("▀██▀██▀██▀"),
-		stem("██▄██▄██"),
-		stem("▀▀▀▀▀▀"),
+		cap("▄▄▄████▄▄▄"),
+		cap("▄██") + onCap("▄█") + cap("█████") + onCap("▀▄") + cap("█▄"),
+		cap("█") + onCap("▀▀") + cap("████") + onCap("██") + cap("████") + onCap("▄▄") + cap("█"),
+		cap("▀██") + onCap("▄▄▄▄▄▄▄▄▄▄") + cap("██▀"),
+		stem("███ ██ ███"),
+		stem("▀▀▀▀▀▀▀▀"),
 	}
 }
 
@@ -50,18 +45,4 @@ func (m *Model) draftGit(t *tab, w int) string {
 		branch += paint(" · "+state, m.opts.Theme.Muted)
 	}
 	return branch
-}
-
-// Retain the framed editor's two-cell inset and footer row for hit testing.
-func (m *Model) draftFrame(body []string, footer string, w int) []string {
-	rule := paint(strings.Repeat("─", w), m.opts.Theme.Border)
-	rows := []string{rule}
-	for i, row := range body {
-		prefix := "  "
-		if i == 0 {
-			prefix = paint("❯ ", m.draftAccent())
-		}
-		rows = append(rows, prefix+row+"  ")
-	}
-	return append(rows, rule, "  "+footer, "")
 }

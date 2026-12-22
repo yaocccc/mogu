@@ -380,9 +380,7 @@ func (m *Model) dashboardDoc(t *tab, w, h int) render.DashboardDoc {
 		d.model.PluginTime = model.PluginTime
 	}
 	if !d.built || d.docTab != t.id || d.key != k || !reflect.DeepEqual(d.model, model) {
-		theme := m.opts.Theme
-		theme.Accent = m.draftAccent()
-		d.doc, d.docTab, d.key, d.model, d.built = model.Document(w, h, theme), t.id, k, model, true
+		d.doc, d.docTab, d.key, d.model, d.built = model.Document(w, h, m.opts.Theme), t.id, k, model, true
 	}
 	return d.doc
 }

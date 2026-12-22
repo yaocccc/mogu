@@ -191,7 +191,7 @@ func TestMultiDaemonActive(t *testing.T) {
 	require.That(t, params.Indexed && params.Limit == 20, params)
 	mustNotContain(t, m, "1/2", "^R more")
 	require.Thatf(t, params.Cwd == "/project" && ws.ProjectName == "Renamed B" && slices.Contains(ws.History, "Updated B") && ws.Connected && ws.DaemonName == "Bee", "workspace was not updated: %+v", ws)
-	drain(t, m, m.sidebarWheel(layout.HistoryStart, 3))
+	drain(t, m, recentButton(t, m, render.HistoryMore))
 	expect(t, b, proto.MethodSessionsList, &params)
 	require.That(t, params.Cursor == "more-b" && params.Cwd == "/project" && params.Indexed && params.Limit == 20, params)
 	ws, layout = sideLayout(m)
@@ -287,6 +287,7 @@ func TestActiveKeepsWorkspace(t *testing.T) {
 	drain(t, m, chooseKey(t, m, keyB))
 	bTab := focusLive(t, m, b, "a")
 	drain(t, m, chooseKey(t, m, keyA))
+	drain(t, m, recentButton(t, m, render.HistoryMore))
 	m.side.historyOffset = 3
 	before, _ := sideLayout(m)
 	require.Thatf(t, before.ProjectName == "Project /project" && before.DaemonName == "Host A" && len(before.History) == 30 && before.HistoryOffset == 3, "workspace fixture: %+v", before)

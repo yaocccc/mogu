@@ -144,13 +144,17 @@ func (m *Model) pointerShapeAt(x, y int) string {
 // sidebarPointer shows a hand over the project selector, open
 // session cards (including their close button), history rows and "+ New session".
 func (m *Model) sidebarPointer(x, y int) string {
-	if !m.inSideContent(x) {
-		return pointerText
-	}
 	ctx, _ := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
+	if !m.inSidebarRow(layout, x, y) {
+		return pointerText
+	}
 	if y == layout.UsageRow {
 		return targetPointer(m.pointerInteractive() && m.footerTarget(x, y) != "")
+	}
+	if y >= 0 && y == layout.HistoryActionRow {
+		start, width := m.sideContent()
+		return targetPointer(render.HistoryActionAt(ctx, width, x-start) != 0)
 	}
 	if y == layout.ProjectRow || (y == layout.ProjectRow+1 && ctx.ProjectCwd != "") {
 		return pointerHand

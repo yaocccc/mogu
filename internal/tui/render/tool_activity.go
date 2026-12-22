@@ -141,7 +141,7 @@ func AnimateToolActivity(row string, theme config.Theme, frame int) string {
 
 // AnimateWorkingLine brightens dim text, reversing the RECENTS sweep.
 func AnimateWorkingLine(row string, frame int) string {
-	return sweepText(ansi.Strip(row), frame, workbenchMuted, workbenchText)
+	return sweepText(ansi.Strip(row), frame, workbenchMuted, workbenchText, "177;179;184")
 }
 
 func animateForeground(row string, theme config.Theme, frame, start, end int) string {

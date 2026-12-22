@@ -105,7 +105,7 @@ func (m *Model) messageHeader(t *tab, w int) string {
 		}
 		project := m.projectTitle(t)
 		if ansi.StringWidth(title+" · "+project)+gap <= x {
-			left = bold(title, th.Text) + paint(" · ", dim) + paint(project, m.draftAccent())
+			left = bold(title, th.Text) + paint(" · ", dim) + paint(project, th.Accent)
 		} else {
 			if !m.showDashboard(t) {
 				title = project

@@ -27,8 +27,15 @@ func TestSidebarFooterCellsMatchRendering(t *testing.T) {
 			cut := func(r FooterRange) string { return ansi.Cut(plain, r.Start, r.End) }
 			require.Thatf(t, inner <= 0 || cut(c.Daemon)[:len("●")] == "●", "inner %d daemon %q in %q", inner, cut(c.Daemon), plain)
 			require.Thatf(t, inner < 3 || cut(c.Daemon) == "● ›", "inner %d daemon %q", inner, cut(c.Daemon))
-			require.Thatf(t, !strings.ContainsAny(plain, "☰⚙"), "inner %d shows a settings button: %q", inner, plain)
-			require.Thatf(t, c.Usage.Empty() || (c.Usage.Start > c.Daemon.End && c.Usage.End == inner), "inner %d usage overlaps buttons: %+v", inner, c)
+			minWidth := 3
+			if quotas != nil {
+				minWidth = 7
+			}
+			require.That(t, c.Settings.Empty() == (inner <= minWidth))
+			if !c.Settings.Empty() {
+				require.Thatf(t, c.Settings.End == inner && c.Settings.Start >= c.Daemon.End && cut(c.Settings) == strings.Repeat(" ", min(2, inner-minWidth-1))+"󰒓", "inner %d: %+v %q", inner, c, plain)
+			}
+			require.Thatf(t, c.Usage.Empty() || (c.Usage.Start > c.Daemon.End && c.Usage.End == inner-(c.Settings.End-c.Settings.Start)), "inner %d usage overlaps buttons: %+v", inner, c)
 			// Usage never spills outside its own range.
 			outside := ansi.Cut(plain, 0, c.Daemon.End)
 			require.Thatf(t, !strings.Contains(outside, "%"), "inner %d usage outside its range: %q", inner, plain)
@@ -45,13 +52,13 @@ func TestSidebarFooterUsageForms(t *testing.T) {
 		want  string
 	}{
 		{40, "24% | 32% | 43%"}, // one form at every width
-		{19, "24% | 32% | 43%"},
-		{17, "24% | 32% | …"},
-		{12, "24% | …"},
-		{8, "24%"},
+		{22, "24% | 32% | 43%"},
+		{20, "24% | 32% | …"},
+		{15, "24% | …"},
+		{11, "24%"},
 	} {
 		plain := ansi.Strip(SidebarFooterLine(SidebarContext{Usage: quotas, Connected: true}, tc.inner, theme))
-		require.Thatf(t, strings.Contains(plain, tc.want) && strings.HasSuffix(plain, tc.want) && strings.HasPrefix(plain, "● ›"), "inner %d: %q, want %q", tc.inner, plain, tc.want)
+		require.Thatf(t, strings.Contains(plain, tc.want) && strings.HasSuffix(plain, tc.want+"  󰒓") && strings.HasPrefix(plain, "● ›"), "inner %d: %q, want %q", tc.inner, plain, tc.want)
 	}
 	// Narrow footers show whole shares or none: never a partial number.
 	for inner := 4; inner < 8; inner++ {
@@ -65,8 +72,8 @@ func TestSidebarFooterCompactColors(t *testing.T) {
 	theme := testTheme()
 	theme.Error, theme.Warning, theme.Dim = "#ff0000", "#ffaa00", "#555555"
 	quotas := []PlanQuota{{Short: "Cx", RemainingPercent: 5, Tone: "danger"}, {Short: "Cl", RemainingPercent: 20, Tone: "warning"}, {Short: "Fb", RemainingPercent: 90}}
-	line := SidebarFooterLine(SidebarContext{Usage: quotas, Connected: true}, 19, theme)
-	require.Thatf(t, strings.HasSuffix(ansi.Strip(line), "5% | 20% | 90%"), "compact form %q", ansi.Strip(line))
+	line := SidebarFooterLine(SidebarContext{Usage: quotas, Connected: true}, 22, theme)
+	require.Thatf(t, strings.HasSuffix(ansi.Strip(line), "5% | 20% | 90%  󰒓"), "compact form %q", ansi.Strip(line))
 	mustHave(t, line, paint("5%", theme.Error), paint("20%", theme.Warning), paint("90%", theme.Text), paint(" | ", theme.Dim))
 	theme.Dim = ""
 	if line := PlanUsageLine(quotas, 14, theme); !strings.Contains(line, paint(" | ", theme.Muted)) {
@@ -86,9 +93,9 @@ func TestSidebarFooterDaemonName(t *testing.T) {
 	}{
 		{"cc", nil, 27, "● cc ›"},
 		{"cc", footerQuotas(), 27, "● cc ›"},
-		{"一个很长很长很长的服务器名字", nil, 27, "● 一个很长很长很长的服务… ›"},
-		{"一个很长很长很长的服务器名字", footerQuotas(), 27, "● 一个很… ›"},
-		{"production-build-box", footerQuotas(), 27, "● produc… ›"},
+		{"一个很长很长很长的服务器名字", nil, 27, "● 一个很长很长很长的… ›"},
+		{"一个很长很长很长的服务器名字", footerQuotas(), 27, "● 一… ›"},
+		{"production-build-box", footerQuotas(), 27, "● pro… ›"},
 		{"cc", footerQuotas(), 7, "● ›"}, // too narrow: the name is dropped
 	} {
 		ctx := SidebarContext{Usage: tc.quotas, Connected: true, DaemonName: tc.name}
@@ -96,7 +103,7 @@ func TestSidebarFooterDaemonName(t *testing.T) {
 		plain := ansi.Strip(line)
 		c := SidebarFooterGeometry(tc.inner, tc.quotas, tc.name)
 		require.Thatf(t, ansi.StringWidth(line) == tc.inner && ansi.Cut(plain, c.Daemon.Start, c.Daemon.End) == tc.want, "%q inner %d: %q daemon %+v, want %q", tc.name, tc.inner, plain, c.Daemon, tc.want)
-		require.Thatf(t, !strings.ContainsAny(plain, "☰⚙"), "%q: settings button shown: %q", tc.name, plain)
+		require.Thatf(t, strings.HasSuffix(plain, "󰒓") == !c.Settings.Empty(), "%q: settings position: %q", tc.name, plain)
 		if len(tc.quotas) > 0 && tc.inner >= 27 {
 			require.Thatf(t, !c.Usage.Empty() && c.Usage.Start > c.Daemon.End && strings.Contains(ansi.Cut(plain, c.Usage.Start, c.Usage.End), "24%"), "%q: usage squeezed out: %q %+v", tc.name, plain, c)
 		}
@@ -129,6 +136,9 @@ func TestSidebarFooterSeparatorClusters(t *testing.T) {
 
 func TestSidebarFooterConnectionColor(t *testing.T) {
 	theme := testTheme()
+	theme.Accent, theme.Muted = "#abcdef", "#555555"
+	require.That(t, strings.Contains(SidebarFooterLine(SidebarContext{SettingsHover: true}, 20, theme), paint("󰒓", theme.Accent)))
+	require.That(t, strings.Contains(SidebarFooterLine(SidebarContext{}, 20, theme), paint("󰒓", theme.Muted)))
 	theme.Success, theme.Error = "#00ff00", "#ff0000"
 	on := SidebarFooterLine(SidebarContext{Connected: true}, 20, theme)
 	off := SidebarFooterLine(SidebarContext{}, 20, theme)
@@ -147,7 +157,7 @@ func TestSidebarFooterAlwaysPinned(t *testing.T) {
 				require.Thatf(t, layout.UsageRow == -1, "height %d kept the footer", height)
 				continue
 			}
-			require.Thatf(t, layout.UsageRow == height-1 && strings.Contains(rows[height-1], "● ›") && !strings.ContainsAny(rows[height-1], "☰⚙"), "left=%v height %d footer %+v %q", left, height, layout, rows[height-1])
+			require.Thatf(t, layout.UsageRow == height-1 && strings.Contains(rows[height-1], "● ›") && strings.Contains(rows[height-1], "󰒓"), "left=%v height %d footer %+v %q", left, height, layout, rows[height-1])
 			start, _ := SidebarContentBounds(24, left)
 			got := ansi.Cut(rows[height-1], start, start+3)
 			require.Thatf(t, got == "● ›", "left=%v daemon not at content start: %q", left, rows[height-1])
@@ -298,8 +308,8 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	for _, left := range []bool{true, false} {
 		ctx.OnLeft = left
 		raw := strings.Split(Sidebar(make([]SessionRow, 3), theme, 36, 30, ctx), "\n")
-		require.Thatf(t, strings.HasSuffix(strings.TrimRight(ansi.Strip(raw[29]), " │"), full) && !strings.Contains(raw[29], "\x1b[48;") && len(raw) == 30, "left=%v usage row %q", left, raw[29])
-		require.Thatf(t, !strings.Contains(ansi.Strip(raw[28]), "─"), "unexpected separator above the usage row: %q", raw[28])
+		require.Thatf(t, strings.HasSuffix(strings.TrimRight(ansi.Strip(raw[29]), " │"), full+"  󰒓") && !strings.Contains(raw[29], "\x1b[48;") && len(raw) == 30, "left=%v usage row %q", left, raw[29])
+		require.Thatf(t, strings.Trim(ansi.Strip(raw[28]), " │") == "", "unexpected row above usage: %q", raw[28])
 		checkWidth(t, strings.Join(raw, "\n"), 36)
 	}
 	require.That(t, SidebarGeometry(4, ctx).UsageRow == -1, "tiny sidebar kept the footer row")
