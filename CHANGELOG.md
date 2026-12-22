@@ -2,13 +2,21 @@
 
 ## Unreleased
 
+## v0.2.1 (2026-12-22)
+
 ### English
 
-- **Session index rebuild.** [Stop writes and back up](docs/guide.md#stop-back-up-and-restore) before upgrading. When the index version increases, `mogud` automatically backs up the old Mogu index and creates a new one. The `--reset-index` command is gone. Discovery finds only available native histories; it cannot reassemble mixed sessions. Old logical IDs, index metadata, receipts and deduplication records remain only in backups. Check uncertain deliveries against native history; never resend automatically.
+- **Breaking CLI change in this patch:** `mogud --reset-index` has been removed. Remove calls to it from upgrade scripts. RPC v4 and index schema 10 are unchanged; a valid v0.2.0 index is not rebuilt.
+- **Older indexes.** [Stop writes and back up](docs/guide.md#stop-back-up-and-restore) before upgrading. At startup, `mogud` backs up a valid older-schema Mogu index before creating an empty one. Discovery assigns new logical IDs to available native histories; it cannot reassemble mixed sessions. Old IDs, index metadata, receipts and deduplication records remain only in backups. Check uncertain deliveries against native history; never resend automatically.
+- **Pi shutdown.** Let an in-flight RPC write report its result before stopping the event pump, so a completed write is not mistaken for a failed one.
+- **TUI.** Skip unnecessary path scoring in `@file` completion and reduce allocations when rendering recent sessions.
 
 ### 简体中文
 
-- **会话索引重建。** 升级前请[停写并备份](docs/guide.zh-CN.md#停写备份与恢复)。索引版本升级时，`mogud` 会自动备份旧索引并重建，不再需要手动删除。已移除 `--reset-index` 命令。重新扫描只能发现仍可访问的原生历史，无法重新拼合混合会话。原逻辑会话 ID、索引元数据、操作收据和防重记录仅保留在备份中。发送结果不明时，请对照原生历史核实，切勿自动重发。
+- **本补丁含不兼容的命令行变更：** 已移除 `mogud --reset-index`，请从升级脚本中删除该调用。RPC v4 和索引 schema 10 不变，v0.2.0 的有效索引不会重建。
+- **旧版索引。** 升级前请[停写并备份](docs/guide.zh-CN.md#停写备份与恢复)。启动时，`mogud` 会先备份使用旧版 schema 的有效 Mogu 索引，再新建空索引。重新扫描会为仍可访问的原生历史分配新的逻辑会话 ID，无法重新拼合混合会话。原逻辑会话 ID、索引元数据、操作收据和防重记录仅保留在备份中。发送结果不明时，请对照原生历史核实，切勿自动重发。
+- **Pi 关闭。** 停止事件处理前，先等待正在写入的 RPC 请求返回写入结果，避免将已完成的写入误判为失败。
+- **TUI。** `@file` 补全跳过不必要的路径评分，最近会话列表渲染减少内存分配。
 
 ## v0.2.0 (2026-12-22)
 

@@ -38,7 +38,7 @@ cd mogu
 make build
 ```
 
-**Alternatively, install with Go.** `@latest` selects the latest module version, not your checkout. To pin v0.2.0, replace `@latest` with `@v0.2.0` in **both** commands.
+**Alternatively, install with Go.** `@latest` selects the latest module version, not your checkout. To pin v0.2.1, replace `@latest` with `@v0.2.1` in **both** commands.
 
 ```sh
 go install github.com/yaocccc/mogu/cmd/mogu@latest

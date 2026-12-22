@@ -38,7 +38,7 @@ cd mogu
 make build
 ```
 
-**也可以用 Go 安装。** `@latest` 选择最新的模块版本，不使用本地源码。要固定到 v0.2.0，请把下面两条命令中的 `@latest` 都换成 `@v0.2.0`。
+**也可以用 Go 安装。** `@latest` 选择最新的模块版本，不使用本地源码。要固定到 v0.2.1，请把下面两条命令中的 `@latest` 都换成 `@v0.2.1`。
 
 ```sh
 go install github.com/yaocccc/mogu/cmd/mogu@latest
