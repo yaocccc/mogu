@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -112,7 +113,8 @@ func (f ListFilter) Scope() string {
 	if len(f.dirs) > 0 {
 		return fmt.Sprintf("%t:%q", f.hidden, f.dirs)
 	}
-	return fmt.Sprintf("%t:%q", f.hidden, f.cwd)
+	// Match listWhere's canonical path, keeping invalid filters distinct from all directories.
+	return fmt.Sprintf("%t:%q", f.hidden, cmp.Or(canon(f.cwd), f.cwd))
 }
 
 // ListPage reads the count and requested rows in one SQLite snapshot.

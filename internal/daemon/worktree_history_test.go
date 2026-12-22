@@ -45,6 +45,14 @@ func TestWorktreeHistory(t *testing.T) {
 	list(proto.SessionsListParams{Cwd: "/missing", AdditionalCwds: []string{"/empty"}}, 0)
 	list(proto.SessionsListParams{Cwd: "/project", AdditionalCwds: []string{tree}, Source: "main"}, 4, "hit-new", "other", "hit-middle", "hit-old")
 
+	for _, query := range []string{"", "/project"} {
+		v := proto.SessionsListParams{Cwd: "/project/.", Query: query, Limit: 1}
+		v.Cursor = list(v, 2, "other")
+		require.That(t, v.Cursor != "", "missing continuation", query)
+		v.AdditionalCwds = []string{"/project"}
+		require.That(t, list(v, 2, "hit-old") == "", "unexpected third page", query)
+	}
+
 	for _, query := range []string{"", "HIT-"} {
 		v := proto.SessionsListParams{Cwd: "/project", AdditionalCwds: []string{tree, "/empty"}, Query: query, Limit: 2}
 		want := []string{"hit-new", "other", "hit-middle", "hit-old"}
