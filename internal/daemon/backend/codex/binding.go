@@ -21,6 +21,7 @@ type binding struct {
 	cwd, sessionID, defaultModel string
 	events                       chan driver.Event
 	outbox                       []driver.Event // pump-owned, after the channel's single slot
+	outHead                      int
 	deltaTail                    bool
 	done                         chan struct{}
 	mu                           sync.Mutex

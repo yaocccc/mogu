@@ -146,6 +146,19 @@ func (p *Pump) Withdraw() bool {
 	return p.Handle(Command{}, "")
 }
 
+// Close releases any staged or active commands when the pump exits without
+// emitting events onto a closing stream. Safe to call after Withdraw.
+func (p *Pump) Close() {
+	if p.staged != nil {
+		p.staged.Reject()
+		p.staged = nil
+	}
+	if p.active != nil {
+		close(p.active.result)
+		p.active = nil
+	}
+}
+
 // Only the pump changes the active occurrence. A new start may race the
 // previous call's context cancellation, but never its answer (Tool rejects
 // overlapping calls). Always withdraw the old occurrence before showing more.

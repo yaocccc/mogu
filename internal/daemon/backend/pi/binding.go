@@ -242,6 +242,7 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 		return
 	}
 	questions := questionnaire.Pump{Emit: emit}
+	defer questions.Close()
 	publish := func(e driver.Event, received time.Time, settled bool) bool {
 		if e.Kind == driver.ApprovalRequested {
 			var ok bool
