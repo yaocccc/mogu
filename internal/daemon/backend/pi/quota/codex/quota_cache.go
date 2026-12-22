@@ -2,7 +2,6 @@ package codex
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -49,7 +48,7 @@ func (c *Client) StartupIdentity(provider, model string) (Identity, bool, error)
 		return Identity{}, false, nil
 	}
 	id := Identity{Provider: "openai-codex", BaseURL: "https://chatgpt.com/backend-api"}
-	obj, err := piquota.ReadObject(filepath.Join(c.AgentDir, "models.json"))
+	obj, err := c.readConfig("models.json")
 	if err != nil {
 		return Identity{}, false, err
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -44,6 +45,18 @@ func officialOrigin(value string) bool {
 	return err == nil && u.Opaque == "" && u.User == nil && strings.EqualFold(u.Scheme, "https") && strings.EqualFold(u.Hostname(), "chatgpt.com") && (u.Port() == "" || u.Port() == "443")
 }
 
+// readConfig follows links for Pi settings and models only, never credentials.
+func (c *Client) readConfig(name string) (map[string]json.RawMessage, error) {
+	path, err := filepath.EvalSymlinks(filepath.Join(c.AgentDir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]json.RawMessage{}, nil
+	}
+	if err != nil {
+		return nil, errConfig
+	}
+	return piquota.ReadObject(path)
+}
+
 func (c *Client) configured(id Identity) (bool, error) {
 	if id.Provider != "openai-codex" || !officialOrigin(id.BaseURL) {
 		return false, nil
@@ -51,7 +64,7 @@ func (c *Client) configured(id Identity) (bool, error) {
 	if strings.TrimSpace(c.AgentDir) == "" {
 		return false, errConfig
 	}
-	models, err := piquota.ReadObject(filepath.Join(c.AgentDir, "models.json"))
+	models, err := c.readConfig("models.json")
 	if err != nil {
 		return false, errConfig
 	}
@@ -64,7 +77,11 @@ func (c *Client) configured(id Identity) (bool, error) {
 	if base := providers["openai-codex"].BaseURL; base != "" && !officialOrigin(base) {
 		return false, nil
 	}
-	return c.SettingsEnabled()
+	settings, err := c.readConfig("settings.json")
+	if err != nil {
+		return false, errConfig
+	}
+	return piquota.UsageEnabled(settings["usageDisplay"]), nil
 }
 
 func (c *Client) credentials(now time.Time) (piquota.OAuthRecord, bool, error) {

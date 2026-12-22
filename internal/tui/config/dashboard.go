@@ -2,6 +2,7 @@ package config
 
 import (
 	"cmp"
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +21,17 @@ type DashboardWidget struct {
 // DashboardLayout stores widget preferences in display order. Its zero value
 // enables all widgets in the default order.
 type DashboardLayout []DashboardWidget
+
+// UnmarshalJSON replaces the layout so repeated dashboard keys cannot
+// inherit omitted widget fields from reused slice elements.
+func (l *DashboardLayout) UnmarshalJSON(data []byte) error {
+	var widgets []DashboardWidget
+	if err := json.Unmarshal(data, &widgets); err != nil {
+		return err
+	}
+	*l = widgets
+	return nil
+}
 
 var dashboardDefaults = [...]struct{ id, name string }{
 	{"activity", "Activity"},

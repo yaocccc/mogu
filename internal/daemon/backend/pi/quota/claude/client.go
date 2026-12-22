@@ -3,11 +3,15 @@ package claude
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	piquota "github.com/yaocccc/mogu/internal/daemon/backend/pi/quota"
 	"github.com/yaocccc/mogu/internal/daemon/quota"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 const usageURL = "https://api.anthropic.com/api/oauth/usage"
@@ -26,11 +30,14 @@ func New(agentDir, cacheDir string) *Client {
 }
 
 func (c *Client) credentials() (piquota.OAuthRecord, bool, error) {
-	enabled, err := c.SettingsEnabled()
-	if err != nil {
+	if strings.TrimSpace(c.AgentDir) == "" {
 		return piquota.OAuthRecord{}, false, errUnavailable
 	}
-	if !enabled {
+	var settings struct{ UsageDisplay *struct{ Show *bool } }
+	if err := statefile.ReadJSON(filepath.Join(c.AgentDir, "settings.json"), piquota.MaxBody, nil, &settings); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return piquota.OAuthRecord{}, false, errUnavailable
+	}
+	if d := settings.UsageDisplay; d != nil && d.Show != nil && !*d.Show {
 		return piquota.OAuthRecord{}, false, nil
 	}
 	r, in, err := c.ReadOAuth("anthropic", c.Now())

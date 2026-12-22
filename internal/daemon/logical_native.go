@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
@@ -141,7 +142,7 @@ func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m ca
 		return logicalUnavailable("unverified_identity")
 	}
 	selected = session.SelectedMutationIdentity(file, st)
-	if _, err := d.CreatedLease(m.Key, row.CWD, rel); err != nil {
+	if _, err := d.CreatedLease(m.Key, cmp.Or(row.CWD, row.RawCWD), rel); err != nil {
 		return logicalUnavailable("unverified_identity")
 	}
 	current, err := os.Lstat(file)

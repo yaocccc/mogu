@@ -65,6 +65,28 @@ func TestFixedOriginAndWeeklyLimits(t *testing.T) {
 	got, ok = c.LoadCached()
 	require.That(t, !ok && got.LoggedIn && got.Weekly.RemainingPercent == nil, "account cache leak")
 }
+
+func TestUsageDisplayOptOutAndMalformed(t *testing.T) {
+	c := clientFixture(t)
+	auth(t, c, `{"type":"oauth","access":"local-fixture"}`)
+	c.SetTransport(roundTrip(func(*http.Request) (*http.Response, error) {
+		t.Fatal("unexpected quota request")
+		return nil, nil
+	}))
+	path := filepath.Join(c.AgentDir, "settings.json")
+	for _, tc := range []struct {
+		settings string
+		wantErr  error
+	}{
+		{`{"usageDisplay":{"show":false}}`, nil},
+		{`{"usageDisplay":{"show":"false"}}`, errUnavailable},
+	} {
+		require.NoError(t, os.WriteFile(path, []byte(tc.settings), 0600))
+		s, err := c.FetchContext(t.Context())
+		require.That(t, err == tc.wantErr && !s.LoggedIn && s.Weekly.RemainingPercent == nil && len(s.Models) == 0, tc.settings, s, err)
+	}
+}
+
 func TestUnavailableAndExpiredCredentials(t *testing.T) {
 	c := clientFixture(t)
 	c.HTTP.Transport = roundTrip(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected network"); return nil, nil })

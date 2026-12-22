@@ -34,7 +34,14 @@ func (d *Driver) CreatedLease(k driver.NativeKey, cwd, rel string) (string, erro
 		}
 	}
 	hdr, st, e := d.inspect(p)
-	if e != nil || !d.matches(k, rel, hdr.ID, st) || filepath.Clean(hdr.Cwd) != cwd {
+	if e != nil || !d.matches(k, rel, hdr.ID, st) {
+		return "", driver.ErrHistory
+	}
+	headerCWD := hdr.Cwd
+	if filepath.IsAbs(headerCWD) {
+		headerCWD = filepath.Clean(headerCWD)
+	}
+	if headerCWD != cwd {
 		return "", driver.ErrHistory
 	}
 	return tag, nil

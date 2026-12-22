@@ -62,6 +62,72 @@ func TestFetchWeeklyQuotaAndCredits(t *testing.T) {
 	snapshot, err := c.FetchContext(context.Background(), official)
 	require.Thatf(t, err == nil && snapshot.LoggedIn && snapshot.RemainingPercent != nil && *snapshot.RemainingPercent == 80.2 && snapshot.Credits != nil && *snapshot.Credits == 82334 && snapshot.ResetAt.Unix() == 1800000000 && snapshot.FetchedAt == c.Now() && requests == 1, "invalid quota snapshot: %+v, %v, calls=%d", snapshot, err, requests)
 }
+
+func TestCodexSettingsFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings string
+		symlink        bool
+		requests       int
+		wantErr        error
+	}{
+		{"regular", `{"usageDisplay":{"show":true}}`, false, 1, nil},
+		{"symlink", `{"usageDisplay":{"show":true}}`, true, 1, nil},
+		{"symlink-disabled", `{"usageDisplay":{"show":false}}`, true, 0, nil},
+		// A dangling link, like a missing optional settings file, has no display override.
+		{"dangling", "", true, 1, nil},
+		{"malformed", "{", true, 0, errConfig},
+		{"oversized", "{}" + strings.Repeat(" ", responseLimit), true, 0, errConfig},
+		{"case-sensitive", `{"usageDisplay":{"Show":false}}`, false, 1, nil},
+		{"invalid-show", `{"usageDisplay":{"show":"false"}}`, false, 0, nil},
+		{"null-show", `{"usageDisplay":{"show":null}}`, false, 0, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fixture(t)
+			path := filepath.Join(c.AgentDir, "settings.json")
+			if tc.symlink {
+				target := filepath.Join(t.TempDir(), "dotfile.json")
+				require.NoError(t, os.Symlink(target, path))
+				path = target
+			}
+			if tc.settings != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tc.settings), 0600))
+			}
+			requests := 0
+			c.HTTP.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				requests++
+				require.That(t, r.URL.String() == usageURL, "unexpected quota endpoint")
+				return response(200, goodPayload), nil
+			})
+			s, err := c.FetchContext(t.Context(), official)
+			require.Thatf(t, requests == tc.requests && err == tc.wantErr && s.LoggedIn == (tc.requests == 1),
+				"requests=%d loggedIn=%t err=%v", requests, s.LoggedIn, err)
+			if s.LoggedIn {
+				require.That(t, s.RemainingPercent != nil && *s.RemainingPercent == 80.2, s)
+			}
+		})
+	}
+}
+
+func TestCodexConfigLinksDoNotBypassOriginOrCredentialChecks(t *testing.T) {
+	c := fixture(t) // No request is allowed.
+	target := filepath.Join(t.TempDir(), "models.json")
+	require.NoError(t, os.Symlink(target, filepath.Join(c.AgentDir, "models.json")))
+	require.NoError(t, os.WriteFile(target, []byte(`{"providers":{"openai-codex":{"baseUrl":"https://example.invalid"}}}`), 0600))
+	_, ok, err := c.StartupIdentity("", "")
+	require.That(t, !ok && err == nil, ok, err)
+	s, err := c.FetchContext(t.Context(), official)
+	require.That(t, !s.LoggedIn && err == nil, s, err)
+}
+
+func TestCodexRejectsLinkedCredentials(t *testing.T) {
+	c := fixture(t)
+	path := filepath.Join(c.AgentDir, "auth.json")
+	require.NoError(t, os.Rename(path, path+".real"))
+	require.NoError(t, os.Symlink(path+".real", path))
+	s, err := c.FetchContext(t.Context(), official)
+	require.That(t, !s.LoggedIn && err == errCredentials, s, err)
+}
+
 func TestEligibilityNeverContactsOtherOriginsOrAPIKeys(t *testing.T) {
 	for _, id := range []Identity{{"other", official.BaseURL}, {"openai-codex", ""}, {"openai-codex", "http://chatgpt.com"}, {"openai-codex", "https://chatgpt.com.evil.invalid"}, {"openai-codex", "https://chatgpt.com:8443"}, {"openai-codex", "https://user@chatgpt.com"}, {"openai-codex", "not a url"}} {
 		c := fixture(t)

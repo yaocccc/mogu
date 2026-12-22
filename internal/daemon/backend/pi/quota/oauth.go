@@ -93,18 +93,6 @@ func UsageEnabled(raw json.RawMessage) bool {
 	return json.Unmarshal(show, &value) == nil && value
 }
 
-// SettingsEnabled checks agentDir/settings.json for usageDisplay opt-out.
-func (c *Client) SettingsEnabled() (bool, error) {
-	if strings.TrimSpace(c.AgentDir) == "" {
-		return false, ErrConfig
-	}
-	settings, err := ReadObject(filepath.Join(c.AgentDir, "settings.json"))
-	if err != nil {
-		return false, ErrConfig
-	}
-	return UsageEnabled(settings["usageDisplay"]), nil
-}
-
 type OAuthRecord struct {
 	Type      string          `json:"type"`
 	Access    string          `json:"access"`
