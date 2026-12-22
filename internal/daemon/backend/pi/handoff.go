@@ -34,7 +34,7 @@ func (d *Driver) CreatedLease(k driver.NativeKey, cwd, rel string) (string, erro
 		}
 	}
 	hdr, st, e := d.inspect(p)
-	if e != nil || !d.matches(k, rel, hdr.ID, st) {
+	if e != nil || !d.matches(k, rel, hdr.ID, st) || !driver.ValidMetadataCWD(hdr.Cwd) {
 		return "", driver.ErrHistory
 	}
 	headerCWD := hdr.Cwd

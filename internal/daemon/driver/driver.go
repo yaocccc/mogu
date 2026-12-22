@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 )
@@ -71,6 +73,13 @@ type Metadata struct {
 	Key NativeKey
 	CWD string
 }
+
+// ValidMetadataCWD checks the raw identity before any path cleaning.
+// Native histories may legitimately have an empty or relative CWD.
+func ValidMetadataCWD(cwd string) bool {
+	return len(cwd) <= 32768 && utf8.ValidString(cwd) && !strings.ContainsRune(cwd, 0)
+}
+
 type Page struct {
 	Entries []Metadata
 	Next    string

@@ -7,15 +7,71 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestColdPiInvalidCWDMutationWire(t *testing.T) {
+	for _, tc := range []struct{ name, original, replacement string }{
+		{"overlong", strings.Repeat("é", 16384) + "x", ""},
+		{"nul", "a\x00b", ""},
+		{"nul_before_clean", "/project", "/bad\x00/../project"},
+	} {
+		// Pad the shorter JSON value so only the CWD changes, not the file size.
+		original, err := json.Marshal(tc.original)
+		require.NoError(t, err)
+		replacement, err := json.Marshal(tc.replacement)
+		require.NoError(t, err)
+		body := func(cwd []byte) string {
+			padding := strings.Repeat(" ", max(len(original), len(replacement))-len(cwd))
+			return `{"type":"session","version":3,"id":"native","cwd":` + string(cwd) + padding + "}\n" +
+				`{"type":"message","id":"msg","parentId":null,"message":{"role":"user","content":"seed"}}` + "\n"
+		}
+		for _, visibility := range []string{"visible", "hidden"} {
+			for _, action := range []string{"rename", "delete"} {
+				t.Run(tc.name+"/"+visibility+"/"+action, func(t *testing.T) {
+					cfg := recoveryPiConfig(t)
+					dir := filepath.Join(cfg.BackendConfigs[0].Root, "sessions", "cold")
+					require.NoError(t, os.MkdirAll(dir, 0700))
+					path := filepath.Join(dir, "native.jsonl")
+					require.NoError(t, os.WriteFile(path, []byte(body(original)), 0600))
+					f, _ := recoveryDaemon(t, cfg)
+					w := recoveryPeer(t, f)
+					row := singleDiscoveredRow(t, w)
+					require.That(t, row.File == path && row.NativeID == "native" && row.LogicalID != "")
+					if visibility == "hidden" {
+						w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: row.LogicalID}, nil)
+					}
+					initial, err := os.Stat(path)
+					require.NoError(t, err)
+					before := body(replacement)
+					require.NoError(t, os.WriteFile(path, []byte(before), 0600))
+					current, err := os.Stat(path)
+					require.NoError(t, err)
+					require.That(t, os.SameFile(initial, current) && initial.Size() == current.Size())
+
+					var reply *proto.Error
+					if action == "rename" {
+						reply = w.wait(w.send(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: row.LogicalID, Name: "new title"}), nil)
+					} else {
+						reply = w.wait(w.send(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: row.LogicalID}), nil)
+					}
+					after, err := os.ReadFile(path)
+					require.Thatf(t, err == nil && string(after) == before, "mutation changed file: %d -> %d bytes, err=%v reply=%v", len(before), len(after), err, reply)
+					require.That(t, reply != nil && reply.Code == proto.CodeUnavailable, reply)
+				})
+			}
+		}
+	}
+}
+
 func TestColdPiNativeMutationWire(t *testing.T) {
 	for _, tc := range []struct{ name, reason string }{
 		{"empty", ""}, {"relative", ""}, {"absolute", ""},
+		{"boundary", ""}, {"hidden_boundary", ""}, {"hidden_empty", ""}, {"hidden_absolute", ""},
 		{"hidden_relative", ""}, {"hidden_changed_cwd", "unverified_identity"},
 		{"replaced", "unverified_identity"}, {"changed_id", "unverified_identity"}, {"changed_cwd", "cwd_changed"},
 	} {
@@ -24,7 +80,9 @@ func TestColdPiNativeMutationWire(t *testing.T) {
 				cfg := recoveryPiConfig(t)
 				cwd := cfg.Cwd
 				switch tc.name {
-				case "empty":
+				case "boundary", "hidden_boundary":
+					cwd = strings.Repeat("é", 16384) // exactly 32768 bytes
+				case "empty", "hidden_empty":
 					cwd = ""
 				case "relative", "changed_cwd", "hidden_relative", "hidden_changed_cwd":
 					cwd = "project"
@@ -35,7 +93,7 @@ func TestColdPiNativeMutationWire(t *testing.T) {
 				row := singleDiscoveredRow(t, w)
 				require.That(t, row.LogicalID != "" && row.NativeID == "native" && row.File != "" && row.Session == "", row)
 				// Hidden mutations use the logical owner directly, without a file alias check.
-				if tc.name == "hidden_relative" || tc.name == "hidden_changed_cwd" {
+				if strings.HasPrefix(tc.name, "hidden_") {
 					w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: row.LogicalID}, nil)
 				}
 				before, err := os.ReadFile(row.File)

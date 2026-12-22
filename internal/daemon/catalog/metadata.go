@@ -21,13 +21,13 @@ const inFlightSubmitStages = `('registered','queued','send_attempting','accepted
 const mutationSettled = `NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN ` + submitKinds + ` AND stage IN ` + inFlightSubmitStages + `)`
 
 // CheckNativeMutation admits a logical native mutation only for an authenticated
-// sole native reference, without pending delivery. The daemon
+// sole native reference with a known CWD and no pending delivery. The daemon
 // serializes the check with local opens and the member's actor.
 func (s *Store) CheckNativeMutation(ctx context.Context, id string, k driver.NativeKey) error {
 	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
 		return ErrConflict
 	}
-	if err := checkPredicate(ctx, s.rd, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+availableNativeMember+` AND `+mutationSettled+`)`, id, keyID(k), k.Kind); err != nil {
+	if err := checkPredicate(ctx, s.rd, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND l.raw_cwd<>'' AND `+availableNativeMember+` AND `+mutationSettled+`)`, id, keyID(k), k.Kind); err != nil {
 		return err
 	}
 	return noUncertainDelivery(ctx, s.rd, id)

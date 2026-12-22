@@ -208,7 +208,7 @@ func (s *Store) Digest(input []byte) []byte {
 	return h.Sum(nil)
 }
 func canon(s string) string {
-	if !filepath.IsAbs(s) || !valid(s, 32768) {
+	if !filepath.IsAbs(s) || !driver.ValidMetadataCWD(s) {
 		return ""
 	}
 	return filepath.Clean(s)
@@ -230,7 +230,9 @@ func validate(instance string, m driver.Metadata) error {
 	return nil
 }
 
-const logicalFields = `logical_id,raw_cwd,cwd,name,coalesce(parent_logical_id,''),selected_route,selected_thinking,selection_version,hidden,created,activity`
+// A single NUL cannot be a valid raw CWD. It records a known empty CWD
+// without treating discarded or ambiguous legacy empty text as evidence.
+const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,name,coalesce(parent_logical_id,''),selected_route,selected_thinking,selection_version,hidden,created,activity`
 
 type row interface{ Scan(...any) error }
 
@@ -370,7 +372,9 @@ func (tx *writeTx) create(cwd, state string) string {
 	}
 	id := rand.Text()
 	now := time.Now().UnixMilli()
-	if !valid(cwd, 32768) {
+	if cwd == "" {
+		cwd = "\x00" // decoded by logicalFields
+	} else if !driver.ValidMetadataCWD(cwd) {
 		cwd = ""
 	}
 	// Import order is arbitrary and must not look like user activity.

@@ -109,7 +109,7 @@ func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (c
 			err = logicalUnavailable("identity_pending")
 		}
 	}
-	if err == nil && cwd != v.RawCWD && (v.CWD == "" || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != v.CWD) {
+	if err == nil && cwd != v.RawCWD && (v.CWD == "" || !driver.ValidMetadataCWD(cwd) || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != v.CWD) {
 		// A header ID alone does not authorize moving an indexed task into
 		// another project, even on the same inode.
 		return v, m, logicalUnavailable("cwd_changed")
