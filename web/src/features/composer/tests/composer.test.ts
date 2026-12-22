@@ -1134,6 +1134,25 @@ describe('completion', () => {
     expect(env.store.getTab(tab.id)!.sending).toBe(true)
   })
 
+  it('invalidates @ completion on a worktree change without changing the mention or tab', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const env = await setup()
+    const tab = env.store.newDraft()
+    const w = mountComposer(env, tab)
+    await type(w, '@src')
+    vi.advanceTimersByTime(130)
+    await env.reply(Methods.FSFiles, { files: ['src/main.ts'] })
+    expect(w.text()).toContain('src/main.ts')
+    expect((await env.reply(Methods.ModelsPreview, catalog)).params).toEqual({ cwd: tab.cwd })
+    env.store.setDraftWorktree(tab, '/tree')
+    await flush()
+    expect(w.text()).not.toContain('src/main.ts')
+    expect(env.pending(Methods.ModelsPreview)?.params).toEqual({ cwd: '/tree' })
+    vi.advanceTimersByTime(130)
+    expect((await env.reply(Methods.FSFiles, { files: ['src/tree.ts'] })).params).toMatchObject({ cwd: '/tree', query: 'src' })
+    expect(w.text()).toContain('src/tree.ts')
+  })
+
   it('asks fs.files for @ files by session, or by directory for a draft, and drops stale answers', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const env = await setup()

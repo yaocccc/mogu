@@ -94,6 +94,8 @@ export interface Tab {
   /** Only an explicit file selection can retry its first open by path. Never persisted. */
   importingFile?: boolean
   cwd: string
+  /** Original project while a draft targets a different checkout. */
+  projectCwd?: string
   phase: TabPhase
   /** Latest snapshot (immutable, not deeply reactive). */
   snapshot: Snapshot | null
@@ -399,13 +401,29 @@ function fallbackDraft(cwd?: string) {
   else if (connection.url === pinned.value.url) newDraft(workspace.cwd) // return handshake
 }
 
+export function draftProject(tab: Tab): string {
+  return tab.projectCwd || tab.cwd
+}
+
 // Keep the slot through preview or session.new until another draft needs it.
-const projectDraft = lookup(tabs, t => isDraft(t) && !t.creationId ? t.cwd : undefined)
+const projectDraft = lookup(tabs, t => isDraft(t) && !t.creationId ? draftProject(t) : undefined)
+
+export function setDraftWorktree(tab: Tab, cwd: string): boolean {
+  const project = draftProject(tab)
+  if (!project || !cwd.trim() || projectDraft(project) !== tab || tab.phase !== 'draft' ||
+      tab.file || tab.pending || tab.sending || tab.receipt) return false
+  // The synchronous image watcher must never see the checkout as the owner.
+  if (cwd !== project) tab.projectCwd = project
+  tab.cwd = cwd
+  if (cwd === project) delete tab.projectCwd
+  return true
+}
 
 // A second draft may have taken the project's slot while creation was pending.
 // In that case keep the old ID as a storage key only, never as a new request ID.
 function releaseCreation(tab: Tab) {
-  if (projectDraft(tab.cwd) || recoverySlotTaken('fresh', tab.cwd)) tab.creationReleased = true
+  const project = draftProject(tab)
+  if (projectDraft(project) || recoverySlotTaken('fresh', project)) tab.creationReleased = true
   else tab.creationId = undefined
 }
 
@@ -423,7 +441,15 @@ function ensureProjectDraft(cwd: string): Tab {
     separateDraft(current)
     persist()
   }
-  return addTab({ cwd }, takeSaved(stash.fresh, cwd))
+  const saved = takeSaved(stash.fresh, cwd)
+  return addTab(draftLocation(cwd, saved), saved)
+}
+
+// Restore the exact target, even if the checkout is no longer in the list.
+function draftLocation(project: string, saved?: SavedDraft) {
+  return saved?.worktree && saved.worktree !== project
+    ? { projectCwd: project, cwd: saved.worktree }
+    : { cwd: project }
 }
 
 /**
@@ -576,6 +602,11 @@ function retire(tab: Tab): void {
 // Keep unsent text on its original host, never in another host's composer.
 function keepUnsent(cwd: string, text: string) {
   const d = ensureProjectDraft(cwd)
+  if (d.cwd !== cwd) {
+    // A lost session's input must not be appended to a different checkout.
+    addTab({ cwd, draft: text, creationId: localId('draft'), creationReleased: true })
+    return
+  }
   d.draft = d.draft ? text + '\n' + d.draft : text
 }
 
@@ -1355,10 +1386,13 @@ async function recoverCreation(tab: Tab, logicalId: string) {
     openSession(target, true)
     return
   }
-  const id = tab.creationId
+  const { creationId, projectCwd } = tab
   tab.logicalId = logicalId
+  delete tab.projectCwd
   tab.creationId = undefined
-  await reopen(tab, id)
+  await reopen(tab, creationId)
+  // A handle collision can return this tab to a separate draft.
+  if (!tab.logicalId && projectCwd) tab.projectCwd = projectCwd
   if (getTab(tab.id) === tab) follow(tab)
 }
 
@@ -1441,6 +1475,7 @@ async function createSessionForTab(
   if (!info.logicalId || !info.session) throw new Error('missing creation identity')
   claimCreation(tab, info)
   tab.logicalId = info.logicalId
+  delete tab.projectCwd
   tab.at = activity(info)
   tab.file = info.file || ''
   tab.session = info.session
@@ -1642,7 +1677,8 @@ let previousViews: SavedViews | null = null
 const unsavedViews = new Map<string, { base: SavedViews | null; local: SavedViews; removed?: Set<string> }>()
 
 function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
-  return projectSavedDraft(tab, tab.logicalId ? routeOwner : undefined, previous)
+  const worktree = tab.projectCwd && !tab.creationId && !tab.logicalId ? tab.cwd : undefined
+  return projectSavedDraft(tab, tab.logicalId ? routeOwner : undefined, previous, worktree)
 }
 
 function persist(removed?: Set<string>): void {
@@ -1655,14 +1691,14 @@ function persist(removed?: Set<string>): void {
     if (!key && tab.creationId) {
       const data = savedDraft(tab, previousViews?.creations?.find(c => c.id === tab.creationId)?.data)
       if (hasDraft(data) || hasCreationImages(tab.creationId)) {
-        creations.push({ cwd: tab.cwd, id: tab.creationId, released: tab.creationReleased, data })
+        creations.push({ cwd: tab.cwd, projectCwd: tab.projectCwd, id: tab.creationId, released: tab.creationReleased, data })
       }
       continue
     }
-    if (!key && projectDraft(tab.cwd) !== tab) continue
-    const data = savedDraft(tab, key ? previousViews?.drafts[key] : previousViews?.fresh[tab.cwd])
+    const name = key || draftProject(tab)
+    if (!key && projectDraft(name) !== tab) continue
+    const data = savedDraft(tab, key ? previousViews?.drafts[key] : previousViews?.fresh[name])
     const target = key ? drafts : fresh
-    const name = key || tab.cwd
     if (hasDraft(data)) target[name] = data
     else delete target[name]
   }
@@ -1696,14 +1732,14 @@ function restore(info: DaemonInfo): void {
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
     stash.fresh = { ...saved?.fresh }
-    for (const {cwd, id, released, data} of saved?.creations ?? []) {
-      addTab({ cwd, creationId: id, creationReleased: released }, data)
+    for (const {cwd, projectCwd, id, released, data} of saved?.creations ?? []) {
+      addTab({ cwd, ...(projectCwd && { projectCwd }), creationId: id, creationReleased: released }, data)
     }
     // Older clients stored an unresolved creation in the unique project slot.
     for (const [cwd, data] of Object.entries(stash.fresh)) {
       if (!data.receipt || !['creating','create_unknown'].includes(data.receipt.state)) continue
       delete stash.fresh[cwd]
-      addTab({ cwd, creationId: data.receipt.operationId }, data)
+      addTab({ ...draftLocation(cwd, data), creationId: data.receipt.operationId }, data)
     }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
@@ -1903,17 +1939,21 @@ export const installSessionStore = once(() => {
       const tab = activeTab.value
       for (const d of sessions.tabs) {
         if (!isDraft(d) || d.creationId || d.sending || d.cwd || projectDraft(cwd)) continue
-        d.cwd = cwd
-        // Made before the project was known (as after a reload): take the project's saved text.
+        // Input entered before project discovery was never aimed at a saved checkout.
+        if (stash.fresh[cwd]?.worktree && (hasDraft(savedDraft(d)) || hasDraftImages(d.cwd))) {
+          separateDraft(d)
+          d.cwd = cwd
+          continue
+        }
         const saved = takeSaved(stash.fresh, cwd)
         if (saved && !d.draft.trim()) {
+          Object.assign(d, draftLocation(cwd, saved))
           d.draft = saved.draft
           d.receipt = saved.receipt
           if (saved.staged) d.staged = { ...saved.staged, ...d.staged }
-
-        }
+        } else d.cwd = cwd
       }
-      if (tab && isDraft(tab) && !tab.sending && tab.cwd !== cwd) newDraft(cwd)
+      if (tab && isDraft(tab) && !tab.sending && draftProject(tab) !== cwd) newDraft(cwd)
     },
   )
 
@@ -1927,7 +1967,7 @@ export const installSessionStore = once(() => {
   })
   watch(
     () => [sessions.activeId, sessions.tabs.map(t => [
-      t.logicalId, t.session, t.file, t.cwd, t.draft, t.pending, t.creationId,
+      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId,
       t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
       t.staged.routeId, t.staged.thinking,
     ])],

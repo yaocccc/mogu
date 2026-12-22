@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { connection, retryNow } from '@/stores/connection'
 import { openDaemonPanel } from '@/stores/daemons'
+import { useWorktreeDiscovery } from '@/stores/worktrees'
 import { activeTab, isEmptyTab, onHome } from '@/stores/sessions'
 import { PANE, backInspector, closeLayer, resetPaneWidth, setPaneWidth, ui } from '@/stores/ui'
 import { compact, narrow, useSize } from '@/lib/media'
@@ -11,6 +12,8 @@ import { useDrawerSwipe } from './useDrawerSwipe'
 import PaneResizer from './PaneResizer.vue'
 import MainHeader from './MainHeader.vue'
 import TranscriptSkeleton from './TranscriptSkeleton.vue'
+
+useWorktreeDiscovery()
 
 const tab = activeTab
 const empty = computed(() => isEmptyTab(tab.value))

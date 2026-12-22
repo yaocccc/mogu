@@ -81,10 +81,10 @@ export function savedLive(s: SessionInfo): boolean {
   return !!(s.file || (s.logicalId && (s.source || s.availability || s.nativeDelete)))
 }
 
-/** Include unpublished sessions in this directory so they can be attached. */
-export function unsavedLive(live: SessionInfo[], cwd: string): SessionInfo[] {
+/** Include unpublished sessions in the project and its linked checkouts. */
+export function unsavedLive(live: SessionInfo[], cwd: string, linked?: ReadonlySet<string>): SessionInfo[] {
   const dir = trimDir(cwd)
-  return live.filter((l) => !l.hidden && !savedLive(l) && l.session && trimDir(l.cwd) === dir)
+  return live.filter((l) => !l.hidden && !savedLive(l) && l.session && (trimDir(l.cwd) === dir || linked?.has(trimDir(l.cwd))))
 }
 
 /** The part of a session view of this page the RECENTS list needs (no store access here). */
