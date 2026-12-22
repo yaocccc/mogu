@@ -39,10 +39,10 @@ func TestDialLocalUsesOnlyTheSocket(t *testing.T) {
 	socket := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth.Store(r.Header.Get("Authorization"))
 		path.Store(r.URL.Path)
-		if r.Header.Get("Sec-WebSocket-Protocol") != "mogu.rpc.v5" {
+		if r.Header.Get("Sec-WebSocket-Protocol") != "mogu.rpc.v6" {
 			t.Error("unexpected local protocol offer")
 		}
-		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"mogu.rpc.v5"}})
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"mogu.rpc.v6"}})
 		if err != nil {
 			return
 		}
@@ -81,7 +81,7 @@ func TestDialLocalUsesOnlyTheSocket(t *testing.T) {
 }
 
 func TestDialLocalRequiresRPCVersion(t *testing.T) {
-	for _, selected := range []string{"", "mogu.rpc.v1", "MOGU.RPC.V2", "mogu.rpc.v3", "mogu.rpc.v4", "MOGU.RPC.V5"} {
+	for _, selected := range []string{"", "mogu.rpc.v1", "MOGU.RPC.V2", "mogu.rpc.v3", "mogu.rpc.v4", "mogu.rpc.v5", "MOGU.RPC.V6"} {
 		socket := unixServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if selected != "" {
 				w.Header().Set("Sec-WebSocket-Protocol", selected)

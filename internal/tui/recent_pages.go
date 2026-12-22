@@ -74,6 +74,12 @@ func (m *Model) moreRecent() tea.Cmd {
 	return m.loadRecent(m.workspace, p.next)
 }
 
+// A membership change can replace an in-flight page without invalidating
+// unrelated title reads or the debounced history refresh.
+func (m *Model) currentRecent(r request) bool {
+	return r.version == m.recentID && r.cwd == m.opts.Cwd && m.recentPages.version == m.historyVersion
+}
+
 // A nil scope means the foreground connection (even when a different
 // daemon owns the sidebar). Watch requests never use that connection.
 func (m *Model) loadRecent(s *daemonScope, cursor string) tea.Cmd {
@@ -99,9 +105,13 @@ func (m *Model) loadRecent(s *daemonScope, cursor string) tea.Cmd {
 		p.refresh = false
 	}
 	p.busy, p.cursor, p.version = true, cursor, m.historyVersion
-	q := proto.SessionsListParams{Cwd: cwd, Indexed: true, Limit: sessionPageSize, Cursor: cursor}
+	q := proto.SessionsListParams{ProjectCwd: cwd, Indexed: true, Limit: sessionPageSize, Cursor: cursor}
 	if s == nil {
-		return m.call(request{method: proto.MethodSessionsList, version: p.version, cwd: cwd, cursor: cursor}, q)
+		if m.startup && m.opts.Continue {
+			q.Cwd, q.ProjectCwd = cwd, ""
+		}
+		m.recentID++
+		return m.call(request{method: proto.MethodSessionsList, version: m.recentID, cwd: cwd, cursor: cursor}, q)
 	}
 	life, c := m.ctx, w.conn
 	return func() tea.Msg {

@@ -61,7 +61,7 @@ func (m *Model) allocTab(cwd string) *tab {
 	return t
 }
 
-// listedTabs excludes the unlisted startup draft and hidden sessions.
+// listedTabs excludes local editors and hidden sessions.
 func (m *Model) listedTabs() []*tab {
 	return slices.DeleteFunc(slices.Clone(m.tabs), func(t *tab) bool { return t.unlisted() || t.activeHidden })
 }
@@ -86,10 +86,11 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	}
 	if m.cur != nil && m.cur != t {
 		// A separate slash input can itself become an unsent message. Keep
-		// it reachable even when another draft owns this project's New row.
-		if m.cur.unlisted() && !m.cur.empty() && m.findDraft(m.cur.cwd) != m.cur {
+		// it reachable without replacing New.
+		if m.cur.slashInput && m.cur.unlisted() && !m.cur.empty() {
 			m.cur.explicit = true
 		}
+		m.dismissWorktree()
 		m.closeImage()
 		m.clearSummary(m.cur)
 		m.dismissPluginPanel(m.cur)
@@ -117,6 +118,9 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	m.syncDialogs()
 	if t.session != "" && !t.ready {
 		return m.subscribe(t)
+	}
+	if t.draftOnly() && m.conn != nil && m.git.cwd != t.cwd && (t.projectCwd != "" || m.git.cwd != "") {
+		return m.refreshDraftContext()
 	}
 	return tea.Batch(m.loadCommands(t), m.sessionPreview(t))
 }
@@ -160,14 +164,10 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 	return m.fetchFooterModels(t)
 }
 
-func (m *Model) findDraft(cwd string) *tab {
-	return firstMatch(m.tabs, func(t *tab) bool { return t.draftOnly() && t.cwd == cwd })
-}
-
-// Each project's unsent work stays local. Home shares the project draft's
-// context without creating a session or adding a navigation card.
-func (m *Model) projectDraft() *tab {
-	if t := m.findDraft(m.opts.Cwd); t != nil {
+// New and Home share one local editor per daemon. An in-flight creation
+// already belongs to its own card, even before a handle exists.
+func (m *Model) composer() *tab {
+	if t := m.newEditor(); t != nil {
 		return t
 	}
 	return m.addTab(m.opts.Cwd)
@@ -177,10 +177,11 @@ func (m *Model) goHome() tea.Cmd {
 	if m.workspace != nil {
 		return m.inWorkspace(false, m.goHome)
 	}
-	t := m.projectDraft()
+	t := m.composer()
 	cmd := m.activate(t)
 	// An earlier clipboard read must not edit a now-hidden draft, even
 	// when navigation returned to the same tab.
+	m.dismissWorktree()
 	t.cancelPaste()
 	t.home = true
 	t.comp = completion{}
@@ -195,14 +196,16 @@ func (m *Model) startInput(text string) tea.Cmd {
 		return nil
 	}
 	t.home = false
-	if !strings.HasPrefix(text, "/") || t.editor.Value() == "" {
+	if !strings.HasPrefix(text, "/") || t.editor.Value() == "" && len(t.images) == 0 {
 		return nil
 	}
-	t.explicit = true
-	next := firstMatch(m.tabs, func(other *tab) bool { return other.cwd == t.cwd && other.empty() })
+	project := t.draftProject()
+	next := firstMatch(m.tabs, func(other *tab) bool { return other.slashInput && other.empty() })
 	if next == nil {
-		next = m.addTab(t.cwd)
+		next = m.addTab(project)
+		next.slashInput = true
 	}
+	next.setDraftTarget(project, project)
 	return m.activate(next)
 }
 
@@ -212,12 +215,7 @@ func (m *Model) newDraft() tea.Cmd {
 	if m.workspace != nil {
 		return m.inWorkspace(false, m.newDraft)
 	}
-	t := m.projectDraft()
-	if t.unlisted() {
-		t.order = m.newOrder()
-	}
-	t.explicit = true
-	return m.activate(t)
+	return m.activate(m.composer())
 }
 
 // A RECENTS row is identified by logical ID or a live handle. The file

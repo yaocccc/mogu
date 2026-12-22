@@ -25,7 +25,7 @@ func TestArchiveCommand(t *testing.T) {
 	require.That(t, m.byID(x.id) == nil, "archived tab is still open")
 	sub := nextParams[proto.SessionRef](t, d, proto.MethodSessionUnsubscribe)
 	require.That(t, sub.Session == "h", sub)
-	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
 }
 
 func TestArchiveUnavailable(t *testing.T) {
@@ -60,7 +60,7 @@ func TestArchiveFromRecentTooltip(t *testing.T) {
 		press(t, m, key('y'))
 		wantHide(t, d, "other")
 		require.That(t, m.cur == current, "archive switched tabs")
-		wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd}, proto.SessionsListParams{LogicalIDs: []string{"L"}})
+		wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd}, proto.SessionsListParams{LogicalIDs: []string{"L"}})
 	})
 }
 
@@ -124,7 +124,7 @@ func TestResumeArchiveTabs(t *testing.T) {
 	m, d := modelFixture(t)
 	typeText(t, m, "draft")
 	press(t, m, key('r', tea.ModCtrl))
-	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
 	p := m.findPopup("resume")
 	require.That(t, p != nil, "Ctrl+R did not open the picker")
 	p.edit.SetValue("find")
@@ -249,7 +249,7 @@ func TestArchivedPickerActions(t *testing.T) {
 			require.That(t, m.top() == p && p.hidden && p.edit.Value() == "tar" && m.cur == current, "action opened a new tab or changed the picker")
 			switch {
 			case tc.refusal == nil:
-				wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd}, filtered)
+				wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd}, filtered)
 			case tc.refusal.Code == proto.CodeBusy:
 				wantRefresh(t, m, d, filtered)
 			default:
@@ -306,7 +306,7 @@ func TestResumeFixedGeometry(t *testing.T) {
 	}
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Total: len(many), Sessions: many}, nil))
 	drain(t, m, m.refreshResume())
-	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd})
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
 	mustContain(t, m, "Session 6", "Session 7")
 	require.That(t, geom() == loading, "long list resized the picker")
 	mustNotContain(t, m, "1-8/30")
@@ -323,7 +323,7 @@ func TestResumeFixedGeometry(t *testing.T) {
 	require.That(t, gutter() == "││││││┃┃", gutter())
 	d.on(proto.MethodSessionsList, fixedReply(proto.SessionsListResult{Total: 1, Sessions: many[7:8]}, nil))
 	resumeInput(t, m, tea.PasteMsg{Content: "Session 7"})
-	wantPages(t, d, proto.SessionsListParams{Cwd: m.opts.Cwd, Query: "Session 7"})
+	wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd, Query: "Session 7"})
 	require.That(t, len(p.options) == 1 && p.options[0].label == "Session 7", p.options)
 	mustContain(t, m, "▎ Session 7")
 	mustNotContain(t, m, "Session 6", "Session 29")

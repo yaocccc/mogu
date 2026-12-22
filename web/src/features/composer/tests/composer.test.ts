@@ -338,12 +338,13 @@ describe('composer keys', () => {
     expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: firstRoute.routeId, creationId: expect.any(String) })
   })
 
-  it('keeps a separate draft per session, and one New session per project', async () => {
+  it('keeps a separate draft per session, and one New session per daemon', async () => {
     const env = await setup()
     const a = env.store.activeTab.value!
     const w = mountComposer(env, a)
     await type(w, 'draft A')
-    expect(env.store.newDraft().id).toBe(a.id) // the project's one New session, text kept
+    expect(env.store.newDraft('/other')).toBe(a)
+    expect(a).toMatchObject({ cwd: '/other', draft: 'draft A' })
     const b = await liveTab(env, 'h-b')
     await w.setProps({ tab: b })
     await type(w, 'draft B')
@@ -1018,7 +1019,7 @@ describe('daemon plugins', () => {
     await type(w, input)
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     expect(tab.draft).toBe('')
-    const other = env.store.newDraft('/other')
+    const other = await liveTab(env, 'other')
     env.store.setDraft(other.id, 'keep')
     env.sock().drop()
     await flush()
@@ -1059,11 +1060,15 @@ describe('daemon plugins', () => {
     await env.reply(Methods.PluginsRun, { editor: 'not my draft' })
     expect(tab.draft).toBe('')
     await run()
-    const other = env.store.newDraft('/other')
+    const other = await liveTab(env, 'other')
     await env.reply(Methods.PluginsRun, { notify: 'late', editor: 'late' })
     expect(other.draft).toBe('')
     expect(tab.draft).toBe('')
     env.store.activate(tab.id)
+    await run()
+    expect(env.store.newDraft('/other')).toBe(tab)
+    await env.reply(Methods.PluginsRun, { notify: 'late', editor: 'late' })
+    expect(tab.draft).toBe('')
     await run()
     env.connection.connection.generation++
     await env.reply(Methods.PluginsRun, { notify: 'late', editor: 'late' })
@@ -1132,6 +1137,25 @@ describe('completion', () => {
     expect(env.store.activeTab.value!.id).not.toBe(tab.id)
     expect(env.store.activeTab.value!.session).toBe('')
     expect(env.store.getTab(tab.id)!.sending).toBe(true)
+  })
+
+  it('invalidates @ completion on a worktree change without changing the mention or tab', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const env = await setup()
+    const tab = env.store.newDraft()
+    const w = mountComposer(env, tab)
+    await type(w, '@src')
+    vi.advanceTimersByTime(130)
+    await env.reply(Methods.FSFiles, { files: ['src/main.ts'] })
+    expect(w.text()).toContain('src/main.ts')
+    expect((await env.reply(Methods.ModelsPreview, catalog)).params).toEqual({ cwd: tab.cwd })
+    env.store.setDraftWorktree(tab, '/tree')
+    await flush()
+    expect(w.text()).not.toContain('src/main.ts')
+    expect(env.pending(Methods.ModelsPreview)?.params).toEqual({ cwd: '/tree' })
+    vi.advanceTimersByTime(130)
+    expect((await env.reply(Methods.FSFiles, { files: ['src/tree.ts'] })).params).toMatchObject({ cwd: '/tree', query: 'src' })
+    expect(w.text()).toContain('src/tree.ts')
   })
 
   it('asks fs.files for @ files by session, or by directory for a draft, and drops stale answers', async () => {

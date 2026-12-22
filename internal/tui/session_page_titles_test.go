@@ -22,7 +22,7 @@ func TestSidebarTitlesWaitForWholePage(t *testing.T) {
 	}
 	serve("", true)
 	drain(t, m, m.history())
-	project := proto.SessionsListParams{Cwd: m.opts.Cwd}
+	project := proto.SessionsListParams{ProjectCwd: m.opts.Cwd}
 	wantPages(t, d, project)
 	mustContain(t, m, "加载标题中")
 	mustNotContain(t, m, "未命名会话", "Already named", "cold.jsonl")
@@ -73,7 +73,7 @@ func TestResumeTitlesWaitForWholePage(t *testing.T) {
 	serve := func(title string, pending bool) {
 		d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
 			q, _ := decode[proto.SessionsListParams](f.Params)
-			if q.Cwd != "" { // Keep the separate sidebar out of the result.
+			if q.ProjectCwd != "" { // Keep the separate sidebar out of the result.
 				return proto.SessionsListResult{}, nil
 			}
 			return titlePage(title, pending), nil

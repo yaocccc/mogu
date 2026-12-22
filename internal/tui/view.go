@@ -51,7 +51,7 @@ type layout struct {
 	detailX, detailW                  int
 	paneHeader, columnHeader          string
 	sideToggle, sessionActions        hitRect
-	draftProject                      hitRect
+	draftProject, draftWorktree       hitRect
 	contextStat, gitStat, summaryStat hitRect
 	model                             hitRect // backend, model, thinking and Fastmode in the editor footer
 }
@@ -547,7 +547,7 @@ func (m *Model) fullscreenInspector(w, h int) ([]string, *tea.Cursor) {
 func (m *Model) welcome(t *tab, w, h int) []string {
 	th := m.opts.Theme
 	meta := t.meta()
-	projectRow := -1
+	projectRow, worktreeRow := -1, -1
 	var lines []string
 	switch {
 	case m.conn == nil && t.draftOnly():
@@ -571,6 +571,12 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 			if len(lines)+1 < h {
 				lines = append(lines, "")
 			}
+			if t.idleDraft() && len(t.images) == 0 && m.workspace == nil && t.draftProject() == m.opts.Cwd {
+				worktreeRow = len(lines)
+				if ansi.StringWidth(branch)+2 <= w {
+					branch += " ⌄"
+				}
+			}
 			lines = append(lines, branch)
 		}
 	case !t.ready:
@@ -587,9 +593,13 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 		if top+i >= h {
 			break
 		}
-		pad := max(0, (w-ansi.StringWidth(l))/2)
-		if i == projectRow {
-			m.lay.draftProject = hitRect{pad, m.lay.bodyTop + top + i, ansi.StringWidth(l)}
+		width := ansi.StringWidth(l)
+		pad := max(0, (w-width)/2)
+		switch i {
+		case projectRow:
+			m.lay.draftProject = hitRect{pad, m.lay.bodyTop + top + i, width}
+		case worktreeRow:
+			m.lay.draftWorktree = hitRect{pad, m.lay.bodyTop + top + i, width}
 		}
 		out[top+i] = strings.Repeat(" ", pad) + paint(l, th.Muted)
 	}

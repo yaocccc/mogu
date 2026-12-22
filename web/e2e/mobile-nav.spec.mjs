@@ -1,5 +1,5 @@
 // Phone navigation against sandbox mogud (fake Pi): actions-only menu,
-// project drafts, touch-sized drawer, and the active daemon's identity
+// a shared New session draft, touch-sized drawer, and the active daemon's identity
 // in the accessible header description when viewing a different machine.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -114,13 +114,14 @@ test('phone draft switches projects in a centered dialog without opening the dra
     await page.getByTestId('project-save').tap()
     await page.getByTestId('project-form').waitFor({ state: 'detached' })
     await trigger.filter({ hasText: 'Iris' }).waitFor()
-    assert.equal(await input(page).inputValue(), '')
+    assert.equal(await input(page).inputValue(), 'unsent')
+    await input(page).fill('edited on Iris')
     await trigger.tap()
     await picker.getByRole('button', { name: /Orchid/ }).waitFor()
     await shot(page, 'mobile-draft-picker')
     await picker.getByRole('button', { name: /Orchid/ }).tap()
     await picker.waitFor({ state: 'detached' })
-    assert.equal(await input(page).inputValue(), 'unsent')
+    assert.equal(await input(page).inputValue(), 'edited on Iris')
     assert.equal(await input(page).evaluate(el => el === document.activeElement), true)
     assert.equal(await page.getByTestId('active-entry').count(), 0)
     await openDrawer(page)
@@ -153,7 +154,7 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
   for (const id of ['show-sidebar', 'header-menu', 'header-menu-new']) await assertTouch(page.getByTestId(id), id)
   await page.keyboard.press('Escape')
 
-  // A session, then New session from the header: the composer is the project's draft.
+  // A session, then New session from the header: the composer is the daemon's draft.
   assert.equal(await input(page).count(), 0)
   await startNew(page)
   await send(page, 'PHONE_FIRST')

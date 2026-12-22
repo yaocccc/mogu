@@ -71,7 +71,7 @@ async function activate(action: DisplayAction, event: MouseEvent) {
   const project = workspace.project
   const url = connection.url
   const logical = tab?.logicalId
-  const draft = home ? sessions.tabs.find(t => isDraft(t) && !t.creationId && t.cwd === cwd) : tab
+  const draft = home ? sessions.tabs.find(t => isDraft(t) && !t.creationId) : tab
   // Keep the draft untouched while the action runs. A reply cannot insert
   // into a different host or replace typing, even after the text was erased.
   let edited = !!draft?.draft || !!attachmentsOf(draft?.id).length

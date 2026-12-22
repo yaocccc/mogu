@@ -46,6 +46,7 @@ type Logical struct {
 	SelectionVersion                                         uint64
 	Hidden                                                   bool
 	Created, Activity                                        int64
+	ProjectCWD                                               string // empty for imported native sessions
 }
 type Member struct {
 	Instance     string
@@ -232,7 +233,7 @@ func validate(instance string, m driver.Metadata) error {
 
 // A single NUL cannot be a valid raw CWD. It records a known empty CWD
 // without treating discarded or ambiguous legacy empty text as evidence.
-const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,name,coalesce(parent_logical_id,''),selected_route,selected_thinking,selection_version,hidden,created,activity`
+const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,project_cwd,name,coalesce(parent_logical_id,''),selected_route,selected_thinking,selection_version,hidden,created,activity`
 
 type row interface{ Scan(...any) error }
 
@@ -277,7 +278,7 @@ func scanMember(r row) (m Member, err error) {
 }
 
 func logicalDest(v *Logical) []any {
-	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.Hidden, &v.Created, &v.Activity}
+	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.ProjectCWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.Hidden, &v.Created, &v.Activity}
 }
 
 // Reuse scan destinations within one query. Logical has only scalar fields,
@@ -307,15 +308,18 @@ func get(ctx context.Context, q reader, id string) (Logical, error) {
 }
 func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return get(ctx, s.rd, id) }
 
-func listWhere(cwd string, hidden bool) (string, []any) {
+func (f ListFilter) where() (string, []any) {
 	where := `hidden=? AND state='visible'`
-	args := []any{hidden}
-	if hidden {
+	args := []any{f.hidden}
+	if f.hidden {
 		where += " AND " + restorable
 	}
-	if cwd != "" {
+	if f.project != "" {
+		where += " AND (cwd=? OR project_cwd=?)"
+		args = append(args, f.project, f.project)
+	} else if f.cwd != "" {
 		where += " AND cwd=?"
-		args = append(args, canon(cwd))
+		args = append(args, canon(f.cwd))
 	}
 	return where, args
 }
@@ -366,7 +370,7 @@ func (s *Store) Hide(ctx context.Context, id string, hidden bool) error {
 func (s *Store) CurrentMember(ctx context.Context, id string) (Member, error) {
 	return scanMember(s.rd.QueryRowContext(ctx, memberSelect+` WHERE logical_id=?`, id))
 }
-func (tx *writeTx) create(cwd, state string) string {
+func (tx *writeTx) create(cwd, project, state string) string {
 	if tx.err != nil {
 		return ""
 	}
@@ -382,7 +386,7 @@ func (tx *writeTx) create(cwd, state string) string {
 	if state == "creating" {
 		activity = now
 	}
-	tx.exec(`INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) VALUES(?,?,?,?,?,?)`, id, cwd, canon(cwd), state, now, activity)
+	tx.exec(`INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,project_cwd,state,created,activity) VALUES(?,?,?,?,?,?,?)`, id, cwd, canon(cwd), project, state, now, activity)
 	return id
 }
 
@@ -467,7 +471,7 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 				tx.exec(`INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd)
 				return tx.err
 			}
-			id = tx.create(m.CWD, "visible")
+			id = tx.create(m.CWD, "", "visible")
 			if err := tx.attach(id, instance, m); err != nil {
 				return err
 			}

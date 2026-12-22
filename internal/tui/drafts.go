@@ -68,13 +68,20 @@ func (m *Model) create(t *tab, draft string) tea.Cmd {
 	if m.toast.creationTab == t.id {
 		m.toast = toast{}
 	}
-	if t.unlisted() {
+	if !t.explicit {
 		t.order = m.newOrder()
 	}
 	t.creating, t.explicit = true, true
 	r, level := m.selectedRoute(t)
 	t.creationID, t.creationState = operationID(), "" // a previous receipt says nothing about this ID
-	return m.call(request{method: proto.MethodSessionNew, tab: t.id, op: t.creationID, model: r.RouteID, cwd: t.cwd, draft: draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, Thinking: level, RouteID: r.RouteID, CreationID: t.creationID})
+	return m.call(request{method: proto.MethodSessionNew, tab: t.id, op: t.creationID, model: r.RouteID, cwd: t.cwd, draft: draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, ProjectCwd: t.projectCwd, Thinking: level, RouteID: r.RouteID, CreationID: t.creationID})
+}
+
+// Once definitively rejected, the original editor can return to New.
+// Never replace a newer editor or silently change the rejected target.
+func (m *Model) releaseCreation(t *tab) {
+	t.explicit = t.draftProject() != m.opts.Cwd || m.newEditor() != nil
+	t.creationID = ""
 }
 
 // created binds the new handle and sends the waiting prompt.
@@ -88,7 +95,7 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 	}
 	t.session, t.logicalID, t.creationID, t.creationState, t.draftThinking = info.Session, info.LogicalID, "", "", ""
 	m.saveTab(t, info.Modified)
-	t.draftRoute = ""
+	t.draftRoute, t.projectCwd = "", ""
 	t.cwd = cmp.Or(info.Cwd, t.cwd)
 	if t.echo == nil || !t.sending {
 		// Disconnected and reconnected meanwhile: just attach.

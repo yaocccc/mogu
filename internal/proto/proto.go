@@ -47,13 +47,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 5
+	Version       = 6
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v5"
+	RPCSubprotocol = "mogu.rpc.v6"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -135,6 +135,9 @@ const (
 	MethodProjectsRename = "projects.rename" // ProjectRenameParams -> ProjectsResult
 	MethodProjectsPin    = "projects.pin"    // ProjectPinParams -> ProjectsResult
 	MethodProjectsDelete = "projects.delete" // ProjectRef -> ProjectsResult (forgets the project; files are untouched)
+
+	MethodWorktreesList   = "worktrees.list"   // WorktreesListParams -> WorktreesListResult
+	MethodWorktreesCreate = "worktrees.create" // WorktreeCreateParams -> Worktree
 
 	// MethodModelsPreview needs no Pi instance. It serves drafts and cold
 	// sessions; entries are hints until a running session confirms them.
@@ -472,9 +475,11 @@ type SessionInfo struct {
 	Name      string `json:"name"`     // user/auto assigned name; may be empty
 	Title     string `json:"title"`    // display title: name, else first user message, else "New session"
 	Cwd       string `json:"cwd"`
-	Phase     Phase  `json:"phase"`
-	Status    Status `json:"status"`
-	Error     string `json:"error,omitempty"`
+	// ProjectCwd survives checkout removal and is independent of the running process.
+	ProjectCwd string `json:"projectCwd,omitempty"`
+	Phase      Phase  `json:"phase"`
+	Status     Status `json:"status"`
+	Error      string `json:"error,omitempty"`
 	// ReadOnly: the session cannot be written now (no usable native writer,
 	// history gap). Writes by other processes are not detected.
 	ReadOnly bool  `json:"readOnly,omitempty"`
@@ -649,8 +654,10 @@ type SessionsListParams struct {
 	Hidden  bool   `json:"hidden,omitempty"`
 	Cursor  string `json:"cursor,omitempty"`
 	Refresh bool   `json:"refresh,omitempty"`
-	Cwd     string `json:"cwd,omitempty"`   // only sessions of this project directory; empty = all
-	Limit   int    `json:"limit,omitempty"` // newest first; 0 = daemon default
+	// Omit both directories for all sessions.
+	Cwd        string `json:"cwd,omitempty"`        // exact execution directory
+	ProjectCwd string `json:"projectCwd,omitempty"` // matches either the project or execution directory; excludes Cwd
+	Limit      int    `json:"limit,omitempty"`      // newest first; 0 = daemon default
 }
 
 // UsagePlans belongs to daemon-host logins, not a session. Each plan names
@@ -712,6 +719,32 @@ type UsageSetSourceParams struct {
 // No credentials, account IDs or file paths. Empty when none are known.
 type Accounts struct {
 	Accounts []view.Account `json:"accounts"`
+}
+
+// Worktree is a Git checkout on the daemon host. Branch is absent for
+// detached HEAD, Head is absent before the first commit.
+type Worktree struct {
+	Cwd    string `json:"cwd"`
+	Branch string `json:"branch,omitempty"`
+	Head   string `json:"head,omitempty"`
+}
+
+type WorktreesListParams struct {
+	Cwd string `json:"cwd"`
+}
+
+type WorktreesListResult struct {
+	// Project checkout first. Empty outside Git worktree roots.
+	Worktrees  []Worktree `json:"worktrees"`
+	DefaultDir string     `json:"defaultDir,omitempty"` // parent for new worktrees
+}
+
+type WorktreeCreateParams struct {
+	Cwd    string `json:"cwd"`              // project checkout
+	Name   string `json:"name"`             // one directory component
+	Base   string `json:"base,omitempty"`   // local start point, default HEAD
+	Branch string `json:"branch,omitempty"` // new branch, default Name
+	Path   string `json:"path,omitempty"`   // absolute, default DefaultDir/Name
 }
 
 // Project is a named directory on the daemon host.
@@ -792,6 +825,7 @@ type SessionSummary struct {
 	Name         string `json:"name,omitempty"`
 	FirstMessage string `json:"firstMessage,omitempty"`
 	Cwd          string `json:"cwd"`
+	ProjectCwd   string `json:"projectCwd,omitempty"`
 	Modified     int64  `json:"modified"` // Unix milliseconds
 	// ParentFile is the session file this one was forked from, if any. Clients
 	// use it to group a list into threads.
@@ -899,7 +933,8 @@ type FSFilesResult struct {
 type SessionNewParams struct {
 	CreationID string `json:"creationId"`
 	RouteID    string `json:"routeId"`
-	Cwd        string `json:"cwd"` // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
+	Cwd        string `json:"cwd"`                  // must exist on the daemon host; empty = DaemonInfo.DefaultCwd
+	ProjectCwd string `json:"projectCwd,omitempty"` // defaults to cwd; a different cwd must be a linked checkout
 	Thinking   string `json:"thinking,omitempty"`
 }
 

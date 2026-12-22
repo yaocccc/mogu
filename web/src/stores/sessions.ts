@@ -26,8 +26,8 @@ import { toast, ui } from './ui'
 import { chatCwd, pinned, workspace } from './workspace'
 
 /**
- * The sessions this page has looked at, and the New session draft of each
- * project. There are no tabs to open or close: the sidebar lists sessions,
+ * The sessions this page has looked at, and its daemon-wide New session
+ * draft. There are no tabs to open or close: the sidebar lists sessions,
  * the one being viewed is `activeTab`, and everything else is managed here
  * without the user's help. (Code names such as Tab stay for brevity: a Tab
  * is one session's view state in this page.)
@@ -51,7 +51,7 @@ import { chatCwd, pinned, workspace } from './workspace'
  * idle one seen longest ago goes first). Releasing only unsubscribes (never
  * session.close) and parks the view independently of the writer's idle timer. Its
  * draft, attachments and fold choices stay, and viewing it again reopens it
- * by logical ID. Each project has exactly one New session draft; it becomes a
+ * by logical ID. Each daemon has one editable New session draft; it becomes a
  * listed session with its first send.
  *
  * Active includes sessions viewed or created here and visible sessions working
@@ -94,6 +94,8 @@ export interface Tab {
   /** Only an explicit file selection can retry its first open by path. Never persisted. */
   importingFile?: boolean
   cwd: string
+  /** Original project while a draft targets a different checkout. */
+  projectCwd?: string
   phase: TabPhase
   /** Latest snapshot (immutable, not deeply reactive). */
   snapshot: Snapshot | null
@@ -153,6 +155,7 @@ interface Runtime {
   recoverAfter?: number
   openToken: number
   submittingId?: string
+  defaultAtCreation?: string
   receiptReads?: Map<string, number>
   commandOwners?: Map<string, string>
 
@@ -394,50 +397,81 @@ export function closeSession(id: string): void {
 
 // A guest connection may only send to existing sessions. Leave the composer
 // without a target until the daemon store restores the workspace connection.
-function fallbackDraft(cwd?: string) {
-  if (!pinned.value) newDraft(cwd)
+function fallbackDraft() {
+  if (!pinned.value) newDraft()
   else if (connection.url === pinned.value.url) newDraft(workspace.cwd) // return handshake
 }
 
-// Keep the slot through preview or session.new until another draft needs it.
-const projectDraft = lookup(tabs, t => isDraft(t) && !t.creationId ? t.cwd : undefined)
+export function draftProject(tab: Tab): string {
+  return tab.projectCwd || tab.cwd
+}
 
-// A second draft may have taken the project's slot while creation was pending.
-// In that case keep the old ID as a storage key only, never as a new request ID.
+// Pending creations retain their own immutable destination and recovery key.
+const freshDraft = computed(() => sessions.tabs.find(tab => isDraft(tab) && !tab.creationId))
+
+function editable(tab: Tab) {
+  return tab.phase === 'draft' && !tab.file && !tab.pending && !tab.sending && !tab.receipt
+}
+
+export function setDraftWorktree(tab: Tab, cwd: string): boolean {
+  const project = draftProject(tab)
+  if (!project || !cwd.trim() || freshDraft.value !== tab || !editable(tab)) return false
+  if (cwd !== project) tab.projectCwd = project
+  else delete tab.projectCwd
+  tab.cwd = cwd
+  return true
+}
+
+// Do not let a late refusal replace a newer draft, even on another page.
 function releaseCreation(tab: Tab) {
-  if (projectDraft(tab.cwd) || recoverySlotTaken('fresh', tab.cwd)) tab.creationReleased = true
+  const saved = decodeViews(loadPref<unknown>('views', null, 'daemon'))
+  // An explicit directory can differ from the workspace default. Only return
+  // it to New while that workspace is unchanged and no project supersedes it.
+  const cwd = chatCwd()
+  const moved = draftProject(tab) !== cwd && (workspace.project || rt(tab).defaultAtCreation !== cwd)
+  if (moved || freshDraft.value || stash.fresh || !saved || saved.fresh || hasDraftImages()) tab.creationReleased = true
   else tab.creationId = undefined
 }
 
-// Move text and images off the cwd before another draft can claim it.
+// Isolate an outstanding first send before a new input can claim its images.
 // This local key is neither a receipt nor a request ID.
 function separateDraft(tab: Tab) {
   tab.creationReleased = true
   tab.creationId ??= localId('draft')
 }
 
-function ensureProjectDraft(cwd: string): Tab {
-  const current = projectDraft(cwd)
+function targetProject(tab: Tab, cwd: string) {
+  if (!cwd || draftProject(tab) === cwd || !editable(tab)) return
+  delete tab.projectCwd
+  tab.cwd = cwd
+}
+
+function ensureDraft(cwd: string): Tab {
+  const current = freshDraft.value
   if (current) {
-    if (!current.sending && !current.pending) return current
+    if (editable(current)) {
+      targetProject(current, cwd)
+      return current
+    }
     separateDraft(current)
     persist()
   }
-  return addTab({ cwd }, takeSaved(stash.fresh, cwd))
+  const saved = stash.fresh
+  stash.fresh = undefined
+  // A reload may restore the view before projects.list supplies the project.
+  const project = cwd || saved?.projectCwd || ''
+  return addTab(saved?.worktree && project === saved.projectCwd
+    ? { projectCwd: project, cwd: saved.worktree } : { cwd: project }, saved)
 }
 
-/**
- * newDraft views the project's New session: one draft per project, which
- * keeps its text, attachments and staged model until its first send.
- */
+/** View this daemon's one editable New session. */
 export function newDraft(cwd = chatCwd()): Tab {
-  const tab = ensureProjectDraft(cwd)
+  const tab = ensureDraft(cwd)
   activate(tab.id)
-  if (tab.receipt && uncertain(tab.receipt)) void queryReceipt(tab)
-  return getTab(tab.id)!
+  return tab
 }
 
-/** Home leaves subscriptions and per-project drafts intact. */
+/** Home leaves subscriptions and input intact. */
 export function showHome(): void {
   const tab = activeTab.value
   if (tab) rt(tab).leftAt = Date.now()
@@ -554,13 +588,13 @@ function removeTab(id: string): void {
   unsubscribe(tab.session)
   if (sessions.activeId === id) {
     sessions.activeId = ''
-    fallbackDraft(tab.cwd || chatCwd())
+    fallbackDraft()
   }
 }
 
 /**
  * retire drops the view of a session that no longer exists (never saved, or
- * its file is gone). Its unsent text moves to the project's New session,
+ * its file is gone). Its unsent text moves to New session or recovery,
  * which is viewed instead when the session was.
  */
 function retire(tab: Tab): void {
@@ -569,19 +603,24 @@ function retire(tab: Tab): void {
   const wasActive = sessions.activeId === tab.id
   if (wasActive) sessions.activeId = ''
   removeTab(tab.id)
-  if (text) keepUnsent(cwd, text)
-  if (wasActive) fallbackDraft(cwd)
+  const recovered = text && keepUnsent(cwd, text)
+  if (wasActive && recovered && !pinned.value) activate(recovered.id)
+  else if (wasActive) fallbackDraft()
 }
 
 // Keep unsent text on its original host, never in another host's composer.
 function keepUnsent(cwd: string, text: string) {
-  const d = ensureProjectDraft(cwd)
+  const d = ensureDraft(chatCwd() || cwd)
+  if (d.cwd !== cwd) {
+    // A lost session's input must not be appended to a different checkout.
+    return addTab({ cwd, draft: text, creationId: localId('draft'), creationReleased: true })
+  }
   d.draft = d.draft ? text + '\n' + d.draft : text
 }
 
 /**
  * forgetSession drops every view of a deleted session and its saved draft.
- * Viewing it at the time shows the project's New session instead.
+ * Viewing it at the time shows New session instead.
  */
 export function forgetSession(target: Omit<OpenTarget, 'cwd'>): void {
   if (target.logicalId) cache?.forget(target.logicalId)
@@ -996,7 +1035,7 @@ async function reopen(tab: Tab, recoveringCreation?: string): Promise<void> {
 /**
  * lost: the daemon no longer knows the handle. A saved session is reopened
  * by logical ID (or parked when not viewed); one that was never saved is gone, and
- * its unsent text moves to the project's New session.
+ * its unsent text moves to New session.
  */
 function lost(tab: Tab, quiet = false): void {
   if (identity(tab)) {
@@ -1130,6 +1169,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   if (!isOpen()) return refuse(t('Not connected to the daemon · not sent', '未连接 daemon · 未发送'))
   if (pinned.value && isDraft(tab)) return refuse(t('Reconnect to the workspace before starting a session', '请先重新连接工作区再新建会话'))
   if (tab.sending) return refuse(t('The previous message is still being sent', '上一条消息仍在发送'))
+  if (isDraft(tab) && !tab.cwd) return refuse(t('Wait for the project directory before sending', '请等待项目目录加载后再发送'))
   if (!tab.session && tab.creationId && !tab.creationReleased && !tab.receipt) {
     return refuse(t('Start a separate blank session for a new request', '请另建空白会话以提交新请求'))
   }
@@ -1350,15 +1390,18 @@ async function recoverCreation(tab: Tab, logicalId: string) {
   const target = { logicalId, cwd: tab.cwd }
   const key = identity(target)
   const existing = tabByLogicalId(logicalId)
-  if (existing || recoverySlotTaken('drafts', key) || hasSessionImages(logicalId)) {
+  if (existing || recoverySlotTaken(key) || hasSessionImages(logicalId)) {
     keepRecoveredDraft(tab)
     openSession(target, true)
     return
   }
-  const id = tab.creationId
+  const { creationId, projectCwd } = tab
   tab.logicalId = logicalId
+  delete tab.projectCwd
   tab.creationId = undefined
-  await reopen(tab, id)
+  await reopen(tab, creationId)
+  // A handle collision can return this tab to a separate draft.
+  if (!tab.logicalId && projectCwd) tab.projectCwd = projectCwd
   if (getTab(tab.id) === tab) follow(tab)
 }
 
@@ -1412,19 +1455,25 @@ function admissionRefusal(e: MoguError, submit: boolean) {
   ].includes(e.reason))
 }
 
-const creationCwd = (tab: Tab) => tab.cwd || chatCwd() || daemon.info?.defaultCwd || ''
-
 async function createSessionForTab(
   tab: Tab,
   images: Image[] | undefined,
   check: () => void,
   setAttempting: (v: boolean) => void,
 ): Promise<ModelRoute> {
-  const cwd = creationCwd(tab)
+  const { cwd, projectCwd: project } = tab
   const staged = { ...tab.staged }
+  // Move pending text, follow-up edits and images out of New before the
+  // first await. This local key is never sent to the daemon.
+  rt(tab).defaultAtCreation = !project && !workspace.project ? chatCwd() || undefined : undefined
+  tab.creationId = 'preview-' + newOperationId()
   persist()
   const catalog = await call(Methods.ModelsPreview, { cwd })
   check()
+  if (pinned.value || !isDraft(tab) || tab.receipt || !tab.sending ||
+      tab.projectCwd !== project || tab.cwd !== cwd) {
+    throw new Error(t('Worktree selection changed before sending', '发送前工作树选择已改变'))
+  }
   const route = initialRoute(catalog, { staged })
   if (!route) {
     throw new Error(catalog.routes?.some(r => r.available) ? chooseModel() : `${noUsableModels()}. ${checkModelHost()}`)
@@ -1436,11 +1485,14 @@ async function createSessionForTab(
   tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId: route.routeId }
   persist()
   setAttempting(true)
-  const { session: info } = await call(Methods.SessionNew, { cwd, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined })
+  const { session: info } = await call(Methods.SessionNew, {
+    cwd, projectCwd: project, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined,
+  })
   check()
   if (!info.logicalId || !info.session) throw new Error('missing creation identity')
   claimCreation(tab, info)
   tab.logicalId = info.logicalId
+  delete tab.projectCwd
   tab.at = activity(info)
   tab.file = info.file || ''
   tab.session = info.session
@@ -1579,7 +1631,10 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
         if (e instanceof MoguError && !e.local && e.code !== Codes.Unknown && tab.receipt?.operationId === submitted) void queryReceipt(tab,submitted)
         if (!tab.operations?.get(submitted) || uncertain(tab.operations.get(submitted)!))
           toast('warning', t('Submit reply unavailable · input held for receipt check, not retried', '未收到提交应答 · 输入待核对回执，未重发'))
-      } else sendFailed(tab, text, e)
+      } else {
+        if (tab.creationId && !tab.receipt && !attempting) releaseCreation(tab)
+        sendFailed(tab, text, e)
+      }
       persist()
     }
     return false
@@ -1609,24 +1664,28 @@ export async function abort(id: string): Promise<void> {
 
 // ---- persistence ----
 
-/** Saved drafts of sessions not loaded (by logical ID) and of New sessions (by directory). */
-const stash = shallowReactive({ drafts: {} as Record<string, SavedDraft>, fresh: {} as Record<string, SavedDraft> })
-
-// Reading the indicator on Home must not open a tab or consume a saved draft.
-export const hasWorkspaceDraft = computed(() => {
-  if (pinned.value) return pinned.value.hasDraft
-  const cwd = workspace.cwd
-  const tab = projectDraft(cwd)
-  return !!(tab ? tab.draft : stash.fresh[cwd]?.draft) || hasDraftImages(cwd)
+/** Inputs of sessions not currently loaded, plus an unopened New session. */
+const stash = shallowReactive({
+  drafts: {} as Record<string, SavedDraft>,
+  fresh: undefined as SavedDraft | undefined,
 })
 
-// Another page may have claimed this slot while session.new was pending.
-function recoverySlotTaken(kind: 'drafts' | 'fresh', key: string) {
-  if (stash[kind][key]) return true
+// Display only. Opening an empty composer or selecting a project isn't an edit.
+export const hasWorkspaceDraft = computed(() => {
+  if (pinned.value) return pinned.value.hasDraft
+  const tab = freshDraft.value
+  return hasDraftImages() || (tab
+    ? !!(tab.draft || tab.staged.routeId || tab.staged.thinking || tab.projectCwd)
+    : !!stash.fresh)
+})
+
+// Another page may have claimed this logical session during creation.
+function recoverySlotTaken(key: string) {
+  if (stash.drafts[key]) return true
   const saved = decodeViews(loadPref<unknown>('views', null, 'daemon'))
-  if (!saved) return true // Keep a separate draft until storage can be read again.
-  const data = saved[kind][key]
-  if (data) stash[kind][key] = data
+  if (!saved) return true
+  const data = saved.drafts[key]
+  if (data) stash.drafts[key] = data
   return !!data
 }
 
@@ -1642,39 +1701,46 @@ let previousViews: SavedViews | null = null
 const unsavedViews = new Map<string, { base: SavedViews | null; local: SavedViews; removed?: Set<string> }>()
 
 function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
-  return projectSavedDraft(tab, tab.logicalId ? routeOwner : undefined, previous)
+  const worktree = tab.projectCwd && !tab.creationId && !tab.logicalId ? tab.cwd : undefined
+  return projectSavedDraft(tab, routeOwner, previous, worktree, worktree ? tab.projectCwd : undefined)
 }
 
 function persist(removed?: Set<string>): void {
   if (restoring || !connection.url || !daemon.info) return
   const creations: NonNullable<SavedViews['creations']> = []
   const drafts = { ...stash.drafts }
-  const fresh = { ...stash.fresh }
+  let fresh = stash.fresh
   for (const tab of sessions.tabs) {
     const key = identity(tab)
     if (!key && tab.creationId) {
       const data = savedDraft(tab, previousViews?.creations?.find(c => c.id === tab.creationId)?.data)
       if (hasDraft(data) || hasCreationImages(tab.creationId)) {
-        creations.push({ cwd: tab.cwd, id: tab.creationId, released: tab.creationReleased, data })
+        const preview = tab.sending && !tab.receipt
+        creations.push({
+          cwd: tab.cwd, projectCwd: tab.projectCwd, id: tab.creationId,
+          preview, released: !preview && tab.creationReleased, data,
+        })
       }
       continue
     }
-    if (!key && projectDraft(tab.cwd) !== tab) continue
-    const data = savedDraft(tab, key ? previousViews?.drafts[key] : previousViews?.fresh[tab.cwd])
-    const target = key ? drafts : fresh
-    const name = key || tab.cwd
-    if (hasDraft(data)) target[name] = data
-    else delete target[name]
+    if (key) {
+      const data = savedDraft(tab, previousViews?.drafts[key])
+      if (hasDraft(data)) drafts[key] = data
+      else delete drafts[key]
+    } else if (freshDraft.value === tab) {
+      const data = savedDraft(tab, previousViews?.fresh)
+      fresh = hasDraft(data) ? data : undefined
+    }
   }
   const views: SavedViews = {
-    v: 2,
+    v: 3,
     logicalTabs: sessions.tabs.filter(x => x.logicalId && (x.id === sessions.activeId || x.receipt))
       .map(x => ({ logicalId: x.logicalId!, cwd: x.cwd, file: x.file || undefined })),
     viewed: activeTab.value?.logicalId,
     draftViewed: isDraft(activeTab.value) || undefined,
     creations,
     drafts: newestDrafts(drafts),
-    fresh: newestDrafts(fresh),
+    fresh,
   }
   // Retry all local edits since the last successful write on quota recovery.
   const pending = unsavedViews.get(connection.url)
@@ -1684,8 +1750,11 @@ function persist(removed?: Set<string>): void {
   }
   const merged = mergeSavedViews(base, views, loadPref<unknown>('views', null, 'daemon'), removed)
   previousViews = views
-  if (tryWriteJSON(prefKey('views', 'daemon'), merged)) unsavedViews.delete(connection.url)
-  else remember(unsavedViews, connection.url, { base, local: views, removed }, 8)
+  if (!tryWriteJSON(prefKey('views', 'daemon'), merged)) {
+    remember(unsavedViews, connection.url, { base, local: views, removed }, 8)
+    return
+  }
+  unsavedViews.delete(connection.url)
 }
 
 /** Restore this page's tabs on a switch; reload only the viewed session and pending operations. */
@@ -1695,15 +1764,9 @@ function restore(info: DaemonInfo): void {
     const saved = decodeViews(unsavedViews.get(connection.url)?.local ?? loadPref<unknown>('views', null, 'daemon'))
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
-    stash.fresh = { ...saved?.fresh }
-    for (const {cwd, id, released, data} of saved?.creations ?? []) {
-      addTab({ cwd, creationId: id, creationReleased: released }, data)
-    }
-    // Older clients stored an unresolved creation in the unique project slot.
-    for (const [cwd, data] of Object.entries(stash.fresh)) {
-      if (!data.receipt || !['creating','create_unknown'].includes(data.receipt.state)) continue
-      delete stash.fresh[cwd]
-      addTab({ cwd, creationId: data.receipt.operationId }, data)
+    stash.fresh = saved?.fresh
+    for (const {cwd, projectCwd, id, released, preview, data} of saved?.creations ?? []) {
+      addTab({ cwd, ...(projectCwd && { projectCwd }), creationId: id, creationReleased: released || preview }, data)
     }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
@@ -1851,7 +1914,7 @@ export const installSessionStore = once(() => {
         release(tab, true)
       }
     }
-    // No viewed session means Home unless this daemon last showed a project draft.
+    // No viewed session means Home unless this daemon last showed New session.
     if (first && !activeTab.value && previousViews?.draftViewed && !pinned.value) newDraft()
     if (!first) {
       if (restarted && gone > 0) toast('warning', t('The daemon restarted · sessions that were never saved are gone; their unsent text is in New session', 'daemon 已重启 · 未保存的会话已不存在，未发送的文字已移到新会话'))
@@ -1873,7 +1936,7 @@ export const installSessionStore = once(() => {
     runtime.clear()
     readonlyViewports.clear()
     stash.drafts = {}
-    stash.fresh = {}
+    stash.fresh = undefined
   })
 
   // The connection dropped: subscriptions ended with it; check again once ready.
@@ -1893,29 +1956,16 @@ export const installSessionStore = once(() => {
     })
   }
 
-  // Each project has its own New session: choosing another project while
-  // viewing one shows the other's. A draft made before any project was known
-  // takes the first one.
-  watch(
-    chatCwd,
-    (cwd) => {
-      if (!cwd) return
-      const tab = activeTab.value
-      for (const d of sessions.tabs) {
-        if (!isDraft(d) || d.creationId || d.sending || d.cwd || projectDraft(cwd)) continue
-        d.cwd = cwd
-        // Made before the project was known (as after a reload): take the project's saved text.
-        const saved = takeSaved(stash.fresh, cwd)
-        if (saved && !d.draft.trim()) {
-          d.draft = saved.draft
-          d.receipt = saved.receipt
-          if (saved.staged) d.staged = { ...saved.staged, ...d.staged }
-
-        }
-      }
-      if (tab && isDraft(tab) && !tab.sending && tab.cwd !== cwd) newDraft(cwd)
-    },
-  )
+  // Reset the checkout, not the input. Never redirect an outstanding send.
+  watch(chatCwd, cwd => {
+    if (!cwd || pinned.value) return
+    const tab = freshDraft.value
+    if (tab) targetProject(tab, cwd)
+    else if (stash.fresh?.worktree && stash.fresh.projectCwd !== cwd) {
+      const data = { ...stash.fresh, projectCwd: undefined, worktree: undefined }
+      stash.fresh = hasDraft(data) ? data : undefined
+    }
+  })
 
   // Save drafts and the viewed session (debounced) whenever they change, and
   // at once when leaving a daemon (a switch or a disconnect), before its
@@ -1923,11 +1973,15 @@ export const installSessionStore = once(() => {
   let timer: ReturnType<typeof setTimeout> | undefined
   onLeave(() => {
     clearTimeout(timer)
+    // Disconnect cancels preview before a creation request could be sent.
+    for (const tab of sessions.tabs) {
+      if (tab.creationId && tab.sending && !tab.receipt && isDraft(tab)) releaseCreation(tab)
+    }
     persist()
   })
   watch(
-    () => [sessions.activeId, sessions.tabs.map(t => [
-      t.logicalId, t.session, t.file, t.cwd, t.draft, t.pending, t.creationId,
+    () => [sessions.activeId, stash.fresh, sessions.tabs.map(t => [
+      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId,
       t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
       t.staged.routeId, t.staged.thinking,
     ])],

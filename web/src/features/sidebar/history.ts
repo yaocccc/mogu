@@ -81,10 +81,14 @@ export function savedLive(s: SessionInfo): boolean {
   return !!(s.file || (s.logicalId && (s.source || s.availability || s.nativeDelete)))
 }
 
-/** Include unpublished sessions in this directory so they can be attached. */
-export function unsavedLive(live: SessionInfo[], cwd: string): SessionInfo[] {
+/** A checkout can be browsed directly and via its recorded project. */
+export function inProject(info: Pick<SessionInfo, 'cwd' | 'projectCwd'>, cwd: string): boolean {
   const dir = trimDir(cwd)
-  return live.filter((l) => !l.hidden && !savedLive(l) && l.session && trimDir(l.cwd) === dir)
+  return trimDir(info.cwd) === dir || (!!info.projectCwd && trimDir(info.projectCwd) === dir)
+}
+
+export function unsavedLive(live: SessionInfo[], cwd: string): SessionInfo[] {
+  return live.filter(l => !l.hidden && !savedLive(l) && l.session && inProject(l, cwd))
 }
 
 /** The part of a session view of this page the RECENTS list needs (no store access here). */

@@ -169,7 +169,7 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 	}
 	for _, s := range list.Sessions {
 		cwd, ok := want[s.NativeID]
-		require.That(t, ok && cwd == s.Cwd, s)
+		require.That(t, ok && cwd == s.Cwd && s.ProjectCwd == "", s)
 	}
 	checkPeers := func() {
 		t.Helper()
@@ -186,7 +186,11 @@ func TestMultiBackendDiscoveryWorktreesWire(t *testing.T) {
 			}
 			for cwd, n := range map[string]int{repo: 2, tree: 2, alias: 1} {
 				page := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd})
-				require.That(t, len(discoveryIDs(t, page.Sessions)) == n, cwd, page)
+				exact := discoveryIDs(t, page.Sessions)
+				require.That(t, len(exact) == n, cwd, page)
+				// A registered sibling alone never associates imported history.
+				project := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{ProjectCwd: cwd})
+				require.That(t, project.Total == n && reflect.DeepEqual(exact, discoveryIDs(t, project.Sessions)), cwd, project)
 				for _, s := range page.Sessions {
 					require.That(t, want[s.NativeID] == cwd && ids[s.NativeID] == s.LogicalID, s)
 				}

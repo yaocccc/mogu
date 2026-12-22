@@ -25,7 +25,7 @@ import PluginPanel from './PluginPanel.vue'
 import SidebarRowAction from './SidebarRowAction.vue'
 import { useHoldMenu } from './holdMenu'
 import { openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { RECENT_PREVIEW as recentPreview, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
+import { RECENT_PREVIEW as recentPreview, inProject, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
 
 /**
  * RECENTS lists the project's threaded history (including unsaved sessions).
@@ -43,7 +43,8 @@ const rows = computed(() => {
   // Keep saved, working sessions reachable even when their history page
   // hasn't been loaded. threadRows deduplicates by logical ID or file.
   const active = (next.value || waiting.value) && live ? live
-    .filter(s => !s.hidden && savedLive(s) && stateOf(s.status) && trimDir(s.cwd) === trimDir(workspace.cwd))
+    .filter(s => !s.hidden && savedLive(s) && stateOf(s.status)
+      && inProject(s, workspace.cwd))
     .map(s => ({ ...s, name: liveTitle(s) }))
     .filter(s => !waiting.value || knownSummaryTitle(s)) : []
   return threadRows([...history.value, ...active], live)
@@ -85,7 +86,7 @@ watch(
     if (!cwd || (pin ? !pin.call : connection.state !== 'open')) return
     const timer = setTimeout(() => {
       attached = true
-      void attach({ cwd }, pin?.call)
+      void attach({ projectCwd: cwd }, pin?.call)
     }, 150)
     cleanup(() => clearTimeout(timer))
   },
@@ -155,6 +156,9 @@ const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id,
   const title = tab && (knownTabTitle(tab) || !row) ? oneLine(tabTitle(tab))
     : row ? summaryTitle(row.summary) : oneLine(liveTitle(live)) || t('New session', '新会话')
   const hint = row ? row.summary.file || row.summary.logicalId || '' : t('Running, not saved yet', '运行中，尚未保存')
+  const info = row?.summary ?? live
+  const worktree = info?.cwd && inProject(info, workspace.cwd) && trimDir(info.cwd) !== trimDir(workspace.cwd)
+    ? oneLine(info.cwd) : ''
   const indent = Math.max(0, (row?.depth ?? 0) - 1) * 12
   const owner = browsing.value.info
   const open = () => inWorkspace(() => {
@@ -165,7 +169,7 @@ const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id,
   })
   // Avoid a second question mark in the drawer when Active already shows it.
   const showWaiting = state === 'waiting' && (!narrow.value || folded.value.active || !id || !shownActive.value.some(r => r.key === id))
-  return [{ key, row, live, state, showWaiting, title, hint, indent, open, menu: entryMenu(tab, row, title) }]
+  return [{ key, row, live, state, showWaiting, title, hint, worktree, indent, open, menu: entryMenu(tab, row, title) }]
 }))
 
 // ---- ACTIVE ----
@@ -371,7 +375,8 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
             :data-depth="e.row?.depth ?? 0"
           >
             <button
-              class="mg-sidebar-entry gap-2 text-fg max-md:h-10"
+              class="mg-sidebar-entry gap-2 text-fg"
+              :class="e.worktree ? 'h-auto py-1' : 'max-md:h-10'"
               :style="{ paddingLeft: 12 + e.indent + 'px' }"
               :title="e.hint"
               data-testid="session-entry"
@@ -379,12 +384,17 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
               @click="pick(e.open)"
             >
               <span v-if="e.row?.depth" class="w-3 shrink-0 text-muted" aria-hidden="true">↳</span>
-              <span
-                class="min-w-0 flex-1 truncate"
-                :class="e.state === 'working' && 'mg-sweep'"
-                :data-testid="e.row ? 'history-title' : 'entry-title'"
-                >{{ e.title }} {{ availability(e.row?.summary.availability || e.live?.availability) }}</span
-              >
+              <span class="min-w-0 flex-1">
+                <span
+                  class="block truncate"
+                  :class="e.state === 'working' && 'mg-sweep'"
+                  :data-testid="e.row ? 'history-title' : 'entry-title'"
+                >{{ e.title }} {{ availability(e.row?.summary.availability || e.live?.availability) }}</span>
+                <span v-if="e.worktree" class="flex items-center gap-1 text-meta text-muted" :title="e.worktree" data-testid="recent-worktree">
+                  <Icon name="branch" :size="12" class="shrink-0" />
+                  <span class="truncate">{{ baseName(e.worktree) }}</span>
+                </span>
+              </span>
               <span
                 v-if="e.showWaiting" class="w-3.5 shrink-0 text-center font-semibold text-warning"
                 :title="t('Waiting for an answer', '等待应答')" data-testid="waiting-mark" aria-hidden="true"

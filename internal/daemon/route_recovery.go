@@ -50,12 +50,21 @@ func (s *Server) recoverCreates(ctx context.Context) error {
 // selected route after creation, expanded provider/model and native path are
 // deliberately not part of the original client request.
 func clientCreateRequest(v proto.SessionNewParams) []byte {
-	return marshal([4]string{"session.new:v1", v.Cwd, v.RouteID, v.Thinking})
+	fields := []string{"session.new:v1", v.Cwd, v.RouteID, v.Thinking}
+	if v.ProjectCwd != "" {
+		fields = append(fields, v.ProjectCwd)
+	}
+	return marshal(fields)
 }
 
 func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 	// Replay precedes mutable preconditions, including disk/model discovery.
-	v.Cwd = filepath.Clean(s.expandCwd(v.Cwd))
+	if v.ProjectCwd != "" {
+		v.ProjectCwd = filepath.Clean(s.expandCwd(v.ProjectCwd))
+	}
+	if v.Cwd != "" || v.ProjectCwd == "" {
+		v.Cwd = filepath.Clean(s.expandCwd(v.Cwd))
+	}
 	if replay, err := s.replayClientCreate(p, id, v); replay {
 		if err != nil {
 			p.reply(id, nil, routeError(err))
@@ -65,7 +74,12 @@ func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 	var r proto.ModelRoute
 	var result any
 	var err error
-	if v.Cwd, err = s.existingDirectory(v.Cwd); err == nil {
+	if v.ProjectCwd != "" && v.ProjectCwd != v.Cwd {
+		err = s.checkSessionWorktree(p.ctx, v.ProjectCwd, v.Cwd)
+	} else {
+		v.Cwd, err = s.existingDirectory(v.Cwd)
+	}
+	if err == nil {
 		r, err = s.findRoute(p.ctx, v.Cwd, v.RouteID, v.Thinking)
 	}
 	if err == nil {

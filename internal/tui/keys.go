@@ -268,7 +268,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	}
 	switch step := selectionStep(match); {
 	case match("app.exit"):
-		if len(m.tabs) == 1 && t.unlisted() && t.editor.Value() == "" {
+		if len(m.tabs) == 1 && t.empty() {
 			return m.quit()
 		}
 		return m.requestClose(t)
@@ -466,6 +466,9 @@ func (m *Model) scroll(delta int) {
 // draft tab the first send creates a session and subscribes before submit.
 func (m *Model) send(follow bool) tea.Cmd {
 	t := m.cur
+	if m.tree != nil && m.tree.tab == t || m.treeCreate != nil && m.treeCreate.tab == t {
+		return m.warn(m.tr("Worktree request pending · draft kept", "工作树请求处理中 · 草稿已保留"))
+	}
 	draft := t.editor.Value()
 	text := strings.TrimSpace(draft)
 	if text == "" {
@@ -489,6 +492,8 @@ func (m *Model) send(follow bool) tea.Cmd {
 		return m.warn(m.tr("Reading the clipboard, send again in a moment", "正在读取剪贴板，请稍后再发送"))
 	case t.sending || t.creating:
 		return m.warn(m.tr("The previous message is still being sent", "上一条消息仍在发送中"))
+	case t.draftOnly() && !t.freeDraft():
+		return m.warn(m.tr("Resolve pending input before sending · draft kept", "请先处理待决输入 · 草稿已保留"))
 	case t.session == "" && (t.opening || t.file != "" || t.logicalID != ""):
 		return m.warn(m.tr("Opening the session, please wait", "正在打开会话，请稍候"))
 	case t.session != "" && !t.ready:

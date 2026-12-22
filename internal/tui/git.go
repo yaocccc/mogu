@@ -12,7 +12,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// gitState caches the branch of the project directory, read on the daemon
+// gitState caches the branch of the draft or project directory, read on the daemon
 // host with fs.git. A session's own SessionMeta.Git takes precedence.
 type gitState struct {
 	cwd     string
@@ -20,11 +20,11 @@ type gitState struct {
 	version uint64
 }
 
-// requestGit asks for the project directory's branch; older replies are
+// requestGit asks for the preview directory's branch; older replies are
 // discarded by version. A daemon without fs.git leaves the branch hidden.
 func (m *Model) requestGit() tea.Cmd {
 	m.git.version++
-	cwd := m.opts.Cwd
+	cwd := m.previewCwd()
 	if m.git.cwd != cwd {
 		m.git.cwd, m.git.status = cwd, nil
 		if m.dash.gitCwd == cwd && !m.dash.gitPending {

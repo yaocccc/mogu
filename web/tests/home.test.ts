@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { Methods } from '@/protocol/types'
 import { bootTestPage, flush, snapshot } from './helpers'
 
-it('keeps Home, project drafts and even a zero-message conversation distinct', async () => {
+it('keeps Home, the shared New session and even a zero-message conversation distinct', async () => {
   const projects = [{ name: 'Orchid', cwd: '/a' }, { name: 'Iris', cwd: '/b' }]
   const { sessions, workspace, sock, reply } = await bootTestPage({}, { projects })
   const { installFeatures } = await import('@/features')
@@ -62,9 +62,11 @@ it('keeps Home, project drafts and even a zero-message conversation distinct', a
       await dialog().findAll('button').find(b => b.text().includes(p.name))!.trigger('click')
       await flush()
       expect(find('draft-project').text()).toBe(p.name)
-      expect(dot()).toBe(p.cwd === '/b')
+      expect(dot()).toBe(true)
+      expect(sessions.activeTab.value).toBe(draft)
+      expect(draft.cwd).toBe(p.cwd)
       expect(document.activeElement).toBe(find('composer-input').element)
-      expect((find('composer-input').element as HTMLTextAreaElement).value).toBe(p.cwd === '/a' ? '' : 'keep me')
+      expect((find('composer-input').element as HTMLTextAreaElement).value).toBe('keep me')
       await reply(Methods.ProjectsUse, { projects })
     }
     await find('draft-project').trigger('click')
@@ -76,6 +78,7 @@ it('keeps Home, project drafts and even a zero-message conversation distinct', a
     await reply(Methods.ProjectsAdd, added)
     await reply(Methods.ProjectsUse, added)
     expect(find('draft-project').text()).toBe('Rose')
+    expect(draft).toMatchObject({ cwd: '/c', draft: 'keep me' })
     expect(document.activeElement).toBe(find('composer-input').element)
     await find('draft-project').trigger('click')
     await dialog().findAll('button').find(b => b.text().includes('Iris'))!.trigger('click')

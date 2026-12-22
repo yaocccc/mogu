@@ -4,10 +4,10 @@
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-**首次接入（协议 5）：**
+**首次接入（协议 6）：**
 
 1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
-2. 每次连接都要[检查版本](#版本检查)。协议 5 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
+2. 每次连接都要[检查版本](#版本检查)。协议 6 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用文末[协议索引](#协议索引)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
@@ -30,7 +30,7 @@
 示例输出：
 
 ```text
-mogud 0.2.1 on myhost (protocol 5)
+mogud 0.2.1 on myhost (protocol 6)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 5)
 | --- | --- | --- |
 | `GET /ws` | 设备凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
 | `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":5,"auth":2}` |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":6,"auth":2}` |
 
 daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
@@ -65,9 +65,9 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 ### 传输加密
 
-`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 5`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v5`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
+`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 6`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v6`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
 
-TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v5`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
+TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v6`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
 
 **`/ws`（已配对设备）**
 
@@ -107,7 +107,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":5,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":6,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `5`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `6`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
 ### 能力协商
 
-协议 5 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。
+协议 6 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。握手拒绝 v5，不通过能力协商回退。
 
 #### 列表与重开
 
@@ -137,7 +137,11 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 - **只读历史。** 列表、打开和订阅均不获取写者。
 - **隐藏会话。** 快照及 `sessions.live` 用可选的 `hidden:true` 标记已隐藏会话。运行中的隐藏会话仍在 `sessions.live` 中，客户端只在隐藏列表展示；隐藏或恢复会话会更新历史列表和运行中会话行，不停止写者、不改原生历史。
 
-- **索引列表。** 传 `indexed:true`，daemon 只查会话索引和内存中的标题，不等待原生历史，默认每页 20 条；传 `query` 或 `source` 即启用。不传 `indexed` 时，每页 200 条，同步读取标题。`total` 是当前 `cwd`、`hidden`、`query`、`source` 下的全部匹配数，`0` 也返回。搜索不含对话正文，也不持久化正文。未命名会话的标题由后台尽力补齐：`titlesPending:true` 表示仍在加载，下次 `sessions.changed` 后搜索可能命中更多。超大搜索的后台预算有上限，尚未加载标题的会话可能漏匹配。续页游标同时绑定筛选条件和匹配结果，变化时返回 `list_changed`，从第一页重取。
+- **索引列表。** 传 `indexed:true`，daemon 只查会话索引和内存中的标题，不等待原生历史，默认每页 20 条；传 `query` 或 `source` 即启用。不传 `indexed` 时，每页 200 条，同步读取标题。`total` 是当前目录筛选条件、`hidden`、`query`、`source` 下的全部匹配数，`0` 也返回。搜索不含对话正文，也不持久化正文。未命名会话的标题由后台尽力补齐：`titlesPending:true` 表示仍在加载，下次 `sessions.changed` 后搜索可能命中更多。超大搜索的后台预算有上限，尚未加载标题的会话可能漏匹配。续页游标同时绑定筛选条件和匹配结果，变化时返回 `list_changed`，从第一页重取。
+
+`sessions.list {"projectCwd":"/app"}` 按单个项目路径匹配已记录的 `projectCwd` 或实际 `cwd`。可选的 `projectCwd` 不能与 `cwd` 或 `logicalIds` 同用。单传 `cwd` 仍只精确匹配实际目录。列表和搜索翻页时保持项目、筛选条件和页大小不变。
+
+`SessionInfo` 和 `SessionSummary` 的 `projectCwd` 可省略，缺省按 `cwd` 处理。最近会话、当前项目历史和实时列表都按上述任一路径匹配。通过 `session.fork` 创建的子会话继承原会话的项目归属。删除工作树不会清除索引中的归属；不为独立管理的原生工作树会话推断归属。
 
 可传 `sessions.list {"logicalIds":["id1","id2"]}`，批量读取不同项目中最多 200 个会话的摘要。此参数只能与 `indexed` 组合。只返回可见且未隐藏的会话。客户端按 `logicalId` 匹配，忽略不在请求中的行。读取摘要不打开会话。
 
@@ -174,7 +178,9 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 从 `models.preview` 或 `session.models` 读取 `routes`。把 `routeId` 当作不透明标识。新草稿未选模型时，`models.preview` 可通过 `defaultRoute` 提示默认路由。它来自 `defaultBackend`（未配置时取首个启用实例），对应路由不可用时省略。
 
-用 `session.new {creationId,cwd,routeId,thinking?}` 创建会话。结果不明时，查询 `operations.get {operationId: creationId}`。**不要换 ID 重建。**
+用 `session.new {creationId,cwd,routeId,thinking?,projectCwd?}` 创建会话。结果不明时，查询 `operations.get {operationId: creationId}`。**不要换 ID 重建。**
+
+使用关联的 [Git 工作树](#git-工作树)时，`projectCwd` 传所选项目工作树根目录的绝对路径，`cwd` 传 `worktrees.list` 返回的另一棵工作树的规范路径。普通会话可省略 `projectCwd` 或传与 `cwd` 相同的值。客户端首次发送时无需重新发现工作树。该字段参与创建请求指纹。daemon 先查原创建回执；启动新写者前，核实 `cwd` 仍是该项目登记的另一棵工作树。不匹配时返回 `bad_request`，不创建会话。此检查不会锁定外部 Git 或文件系统操作。
 
 - [在标签内选路由](#交接摘要)。使用共享选择时，`session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` 只改**下一轮**的选择。会话元数据分别记录选择版本和实际活动路由。遇到 `unavailable/selection_conflict`，保留草稿并刷新选择，不自动改投。
 - 校验已选实例时，`unavailable/model_catalog_timeout` 和 `unavailable/model_catalog_unavailable` 表示未能核实模型目录，与 `route_unavailable` 不同，不能据此认定模型已下架。不会改投其他路由或自动重发。
@@ -246,6 +252,20 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 - 项目引用使用名称和目录的组合。同一目录可用不同名称。新增或改名造成重复、修改时引用有歧义，或写入后列表会超过 4 MiB 时，返回 `bad_request`，保留原列表。
 
 全局事件会让这些列表保持最新，无需轮询：`sessions.live`（整体替换）、`sessions.changed`（历史有变化，重新调用 `sessions.list`）和 `projects.changed`（整体替换）。
+
+#### Git 工作树
+
+`worktrees.list {cwd}` 只检查 daemon 主机上的指定绝对目录，解析符号链接但不向上查找。非 Git 工作树根目录（包括普通子目录、裸仓库）返回 `{"worktrees":[]}`。否则返回 `{worktrees,defaultDir}`，跳过裸仓库、可清理或失效的记录。**指定的工作树排第一**，即使它是链接工作树。每项为 `{cwd,branch?,head?}`：实际绝对路径、短分支名（分离 HEAD 时省略）、提交哈希（首次提交前省略）。`defaultDir` 是根目录的同级目录，如 `/app-worktrees` 对应 `/app`。最多返回指定工作树和另外 256 个，超限报错，不截断。
+
+`worktrees.create {cwd,name,base?,branch?,path?}` 要求同样的工作树根目录，成功直接返回新工作树对象。达到上述上限后不能再创建。
+
+- `name` 必填且不能全为空白，只能是单个目录名，不得为 `.`、`..` 或 `.git`。名称、可选参数均禁用控制字符。
+- `base` 默认取指定工作树的 `HEAD`，必须在本地解析为提交。`branch` 默认取 `name`，必须是新的合法分支名，不得为 `HEAD` 或与已有分支发生层级冲突。两者均不得以 `-` 开头。
+- `path` 默认为 `defaultDir/name`，必须是规范的绝对路径，目标不得存在（包括符号链接）。解析已有父目录的符号链接后，不得含 `.git` 路径段，也不得等于或位于本仓库已登记的工作树路径内。
+
+创建会补建父目录、新建目标目录和无上游分支并检出文件，不创建项目或会话。禁用 Git 钩子和远程拉取；无法排除 smudge/process 过滤器时拒绝创建。每个 daemon 最多并发 4 个列表请求（5 秒）、1 个创建请求（60 秒），满载返回 `busy`。目录不存在返回 `not_found`，参数无效或超限为 `bad_request`，分支或路径冲突为 `conflict`，Git 或文件操作失败可返回 `backend`；不透传 Git 输出。
+
+断线不会取消已受理的创建。失败可能留下部分改动；收到 `unknown`、超时或丢失回复时，**不要自动重试或清理**。重新列出工作树并核查分支和路径后再决定。
 
 ### 2. 获取会话句柄
 
@@ -631,17 +651,18 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 
 ## 协议索引
 
-协议 `5` 在 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go) 中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
+协议 `6` 在 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go) 中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
 
 | 章节 | 方法 |
 | --- | --- |
 | [守护进程](#版本检查) | `daemon.info`、`client.enableFeatures`、[`daemon.reload`](#其他功能与兼容性)、[`daemon.shutdown`](#6-离开) |
-| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`、`sessions.dirs` |
+| [会话列表](#列表与重开) | `sessions.live`、`sessions.list`（`projectCwd`）、`sessions.dirs` |
+| [Git 工作树](#git-工作树) | `worktrees.list`、`worktrees.create` |
 | [历史管理](#改名删除与隐藏) | `sessions.rename`、`sessions.delete`、`sessions.hide`、`sessions.restore` |
 | [项目](#1-发现) | `projects.list`、`projects.add`、`projects.use`、`projects.rename`、`projects.pin`、`projects.delete` |
 | [主机查询](#其他功能与兼容性) | `models.preview`、`fs.dirs`、`fs.files`、`fs.git` |
 | [文件预览](#助手回复中的文件预览) | `fs.preview` |
-| [会话句柄](#2-获取会话句柄) | `session.new`、`session.open` |
+| [会话句柄](#2-获取会话句柄) | `session.new`（`projectCwd`）、`session.open` |
 | [订阅与历史](#3-订阅并跟随) | `session.subscribe`、`session.history`、`session.itemChunk` |
 | [工具视图](#声明式工具视图) | `session.toolView` |
 | [路由与恢复](#路由提交) | `session.selectRoute`、`session.submit`、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge` |

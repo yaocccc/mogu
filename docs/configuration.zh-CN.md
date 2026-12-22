@@ -101,7 +101,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 | `--token` | 显式地址使用的已配对设备凭据（`mogu_dev_…`）；覆盖 `MOGU_TOKEN`（推荐环境变量）。均未设置时使用为该地址精确保存的凭据；本机私有 token 绝不发往显式地址。 |
 | `--cwd` | daemon 主机上的项目目录；指定时唯一决定启动项目。默认：本机发现取当前目录；远程/显式地址取 daemon 默认目录，若已登记项目包含客户端当前目录则优先选它（见[侧栏](guide.zh-CN.md#侧栏)）。 |
 | `--session` | 按 daemon 主机文件路径打开 Pi 会话，重开用 `logicalId`；其他原生会话用 `/resume` 浏览。 |
-| `--continue`、`-c` | 打开当前项目最近的会话（不可与 `--session` 同用）。 |
+| `--continue`、`-c` | 打开`cwd` 与当前项目路径完全匹配的最近会话（不可与 `--session` 同用）。 |
 | `--check` | 仅检查连接后退出，不进入界面。 |
 | `--version` | 打印项目版本、可选构建修订号与协议版本。 |
 
@@ -228,7 +228,7 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 - **Mogu 不是沙箱。** 已认证客户端能以 daemon 用户权限运行已启用 agent 及其工具（读写文件、执行命令）。只配对可信设备，遗失及时撤销。
 - **按私钥保护凭据哈希。** `paired-devices.json` 中的哈希也用于向设备证明 `mogud` 身份，泄露后攻击者可冒充 daemon 窃取设备凭据。token 与凭据绝不进入日志、报错或 `--help`。
 - **无跨进程会话锁。** `daemon.lock` 只防两个 daemon 共用同一状态目录；切勿用其他 daemon 或独立原生 CLI 并发写同一会话。
-- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v5`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":5,"auth":2}`。
+- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v6`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":6,"auth":2}`。
 
 ## 套餐额度与账号
 
@@ -268,7 +268,7 @@ systemctl --user status mogud.service
 3. **在独立目录恢复。** 保留原目录不动，新建私有目录（`0700`）恢复完整离线快照。若恢复升级前独立快照，复制为 `sessions/index.sqlite`（`0600`）且不要混入其他库的 `-wal`、`-shm` 或 `-journal`；勿用临时 `.backup-v*` 文件或运行中数据库的主文件单独恢复。
 4. **先只读核验。** 用匹配版本的 daemon 与对应原生历史核对会话 ID、对话正文与操作回执，无误后再开放写入。
 
-- **WAL 与 schema 10 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v9）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 10 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
+- **WAL 与 schema 11 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v10）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 11 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
 - **拒绝启动与调整后端。** 遇到损坏、无版本号、非 Mogu、未来 schema 索引，或索引缺失但残留备份、临时快照或日志时，`mogud` 会拒绝启动。切勿删库或原地降级；可用 [`tests/multi-backend/rollback.sh`](../tests/multi-backend/rollback.sh) 演练离线回退。仅需停用某后端时保留现有二进制与索引，设 `"enabled": false`、更新或省略 `defaultBackend` 并重启；仅改实例 ID 时经核验的单成员会话仍可按旧 ID 只读打开，发送前重新选路由即可。
 
 ## 升级、回退与卸载
@@ -321,7 +321,7 @@ systemctl --user status mogud.service
 | 构建 | Go 1.26+ 与 `make`；[Web 构建与测试](testing.zh-CN.md#web-测试与-e2e)另需 Node.js（`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`）与 npm。 |
 | 后端（Pi / Codex） | [后端集成检查](testing.zh-CN.md#pty-与多后端集成检查)使用模拟原生进程；离线检查覆盖 CLI 初始化（`get_state` / App Server init），不验证登录或真实推理，不承诺固定 CLI 版本范围。 |
 | 浏览器 | CI 使用 Chrome，本地套件使用 Chromium（见 [Web 测试与 E2E](testing.zh-CN.md#web-测试与-e2e)）；不保证其他浏览器。 |
-| 客户端 | 匹配**协议 `5`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
+| 客户端 | 匹配**协议 `6`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
 | 插件 | 试用阶段 [Lua API](plugins.zh-CN.md)；升级前请用目标版本测试插件。 |
 
 ## 已知限制

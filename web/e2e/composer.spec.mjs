@@ -39,8 +39,7 @@ test('disconnecting an untouched second page preserves the first page’s draft'
     }
     await page.reload()
     await pairedInto(page, env.url)
-    // Project drafts are restored when projects.list selects the directory,
-    // not when the connection opens. Check the value once, without polling it.
+    // Wait for the workspace selection before inspecting the shared composer.
     await page.getByTestId('header-cwd').and(page.getByTitle(proj, { exact: true })).waitFor({ timeout: 15000 })
     // The untouched page may have saved Home as the last view.
     if (await page.getByTestId('home').isVisible()) await startDraft(page)

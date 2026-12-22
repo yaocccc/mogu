@@ -12,6 +12,7 @@ import PaneResizer from './PaneResizer.vue'
 import MainHeader from './MainHeader.vue'
 import TranscriptSkeleton from './TranscriptSkeleton.vue'
 
+
 const tab = activeTab
 const empty = computed(() => isEmptyTab(tab.value))
 // Never cover a usable snapshot (including during reconnect), or an optimistic first turn.

@@ -281,6 +281,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if !ok {
 		return nil, errors.New("missing response tag")
 	}
+	if r.tree != nil {
+		return m.treeReply(r, msg), nil
+	}
 	if r.method == proto.MethodSessionSummary {
 		return m.summaryReply(r, msg), nil
 	}
@@ -337,6 +340,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 		if msg.Error != nil || !t.actions().Commands {
 			return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留")), nil
 		}
+	}
+	if r.method == proto.MethodModelsPreview && t != nil && r.cwd != t.cwd {
+		return nil, nil // an earlier project or checkout no longer owns the panel
 	}
 	if t != nil && r.epoch != t.epoch {
 		switch r.method {
@@ -430,7 +436,7 @@ func (m *Model) listedVisible(rows []proto.SessionSummary) {
 const maxBackground = 8
 
 func (m *Model) liveReady(l proto.SessionsLive) tea.Cmd {
-	cmds := []tea.Cmd{m.acceptLive(l.Sessions), m.history(), m.requestDirs(), m.requestGit(), m.requestPreview(m.opts.Cwd)}
+	cmds := []tea.Cmd{m.acceptLive(l.Sessions), m.history(), m.requestDirs(), m.refreshDraftContext()}
 	if m.startup && m.opts.File != "" {
 		m.startup = false
 		t := m.cur
@@ -443,7 +449,7 @@ func (m *Model) liveReady(l proto.SessionsLive) tea.Cmd {
 }
 
 func (m *Model) recentReady(r request, l proto.SessionsListResult) tea.Cmd {
-	if r.version != m.historyVersion || r.cwd != m.opts.Cwd {
+	if !m.currentRecent(r) {
 		return nil
 	}
 	m.listedVisible(l.Sessions)
@@ -471,11 +477,20 @@ func (m *Model) continueStartup() tea.Cmd {
 	if !m.opts.Continue {
 		return nil
 	}
-	if len(m.recent) > 0 {
+	var open tea.Cmd
+	if len(m.recent) > 0 && sameFile(m.recent[0].Cwd, m.opts.Cwd) {
 		s := m.recent[0]
-		return m.openRecent(recentTarget{logicalID: s.LogicalID, file: s.File, cwd: s.Cwd})
+		open = m.openRecent(recentTarget{logicalID: s.LogicalID, file: s.File, cwd: s.Cwd})
+	} else {
+		open = m.notice(m.tr("No saved sessions in this project", "当前项目没有历史会话"))
 	}
-	return m.notice(m.tr("No saved sessions in this project", "当前项目没有历史会话"))
+	// --continue reads the exact execution directory. Its cursor cannot
+	// be used for the project sidebar, even when the first page is empty.
+	m.updateSideChoices(func() {
+		m.recent, m.recentPages = nil, recentPager{}
+		m.side.historyOffset = 0
+	})
+	return tea.Batch(open, m.history())
 }
 
 // settleStartup runs after the first project list when the directory did

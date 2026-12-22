@@ -94,7 +94,7 @@ watch(() => connection.generation, () => {
 
 function load() {
   void start({
-    cwd: scope.value === 'current' ? props.cwd : '',
+    ...(scope.value === 'current' ? { projectCwd: props.cwd } : { cwd: '' }),
     ...(archived.value ? { hidden: true } : {}),
     ...(query.value ? { query: query.value } : {}),
     ...(backend.value ? { source: backend.value } : {}),
@@ -208,7 +208,7 @@ const rowProps = computed(() => rows.value.map(row => {
   const target = rowTarget(row, archived.value)
   return {
     title: target.title,
-    cwd: scope.value === 'current' ? '' : oneLine(row.summary.cwd),
+    cwd: scope.value === 'current' && row.summary.cwd === props.cwd ? '' : oneLine(row.summary.cwd),
     entries: sessionMenu(target, archived.value ? () => restore(row) : undefined),
   }
 }))
@@ -336,7 +336,7 @@ function scrolled(e: Event) {
             <span v-if="item.depth" class="text-dim">↳</span>
             <span v-if="item.state === 'waiting'" class="font-semibold text-warning">?</span>
             <span class="min-w-0 flex-1 truncate" :class="item.state === 'working' && 'mg-sweep'">{{ rowProps[index].title }} {{ availability(item.summary.availability) }}</span>
-            <span v-if="scope !== 'current'" class="max-w-[35%] truncate text-meta text-muted" :title="rowProps[index].cwd">{{ rowProps[index].cwd }}</span>
+            <span v-if="rowProps[index].cwd" class="max-w-[35%] truncate text-meta text-muted" :title="rowProps[index].cwd">{{ rowProps[index].cwd }}</span>
             <span class="shrink-0 text-[11px] text-dim">{{ relativeTime(item.summary.modified, now) }}</span>
             <ActionMenu
               :key="item.summary.logicalId || item.summary.file"

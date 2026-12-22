@@ -63,7 +63,7 @@ func TestSidebarNewSessionOpensDraft(t *testing.T) {
 	layout := render.SidebarGeometry(m.height, ctx)
 	drain(t, m, m.update(tea.MouseClickMsg{X: side + 3, Y: layout.NewRow, Button: tea.MouseLeft}))
 	noRequest(t, d)
-	require.That(t, m.sid() == "" && m.cur.explicit, "New session did not open a draft")
+	require.That(t, m.sid() == "" && m.cur.unlisted() && !m.showDashboard(m.cur), "New session did not open a draft")
 }
 
 func TestUnknownExtensionLeavesTranscriptAndEditorUnchanged(t *testing.T) {

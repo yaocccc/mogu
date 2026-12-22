@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### English
+
+- **Git worktrees.** Choose or create a worktree for a new session in the TUI (`/worktree`) or Web. Both clients label linked worktrees in Recents, as does the TUI’s `/resume` list for the current project. One new-session draft per client and daemon follows project and worktree changes. Project history matches recorded ownership or the actual working directory.
+- **Breaking:** Upgrade clients and daemon together (RPC v6, `mogu.rpc.v6`). Schema 11 automatically backs up and rebuilds indexes from versions 1–10 without migration. Web saved views now use v3; finish pending sends and save draft text before upgrading.
+
+### 简体中文
+
+- **Git 工作树。** 在 TUI（`/worktree`）或 Web 中为新会话选择或创建工作树。两端的最近会话和 TUI 的 `/resume` 当前项目列表都会标注会话所在的关联工作树。每个客户端在每台 daemon 上只有一份新会话草稿，随项目和工作树切换。项目历史按记录的归属或实际工作目录匹配。
+- **不兼容变更：** 请同时升级客户端与 daemon（RPC v6，`mogu.rpc.v6`）。schema 11 会自动备份并重建版本 1–10 的索引，不做迁移。Web 本地视图改用 v3；升级前请先确认未完成的发送并另存草稿。
+
 ## v0.2.1 (2026-12-22)
 
 ### English

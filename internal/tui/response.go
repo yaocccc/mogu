@@ -169,10 +169,10 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 		m.creationNotice(t, v)
 		switch v.State {
 		case "acknowledged", "not_written", "discarded_empty":
-			t.creationID = ""
+			m.releaseCreation(t)
 		case "bound":
 			if v.LogicalID != "" {
-				t.creationID, t.logicalID = "", v.LogicalID
+				t.creationID, t.logicalID, t.projectCwd = "", v.LogicalID, ""
 				m.saveTab(t, 0)
 				return m.reopenFor(t, actCreateCheck), nil
 			}
@@ -288,7 +288,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		return m.warn(m.tr("Run changed; nothing was stopped", "运行已变化，未停止任何内容"))
 	}
 	if t != nil && r.method == proto.MethodSessionNew && r.op == t.creationID && (commonAdmissionRefusal(e) || e.Code == proto.CodeUnavailable && e.Reason == "reconciliation_required") {
-		t.creationID, t.creationState = "", ""
+		m.releaseCreation(t)
+		t.creationState = ""
 	}
 	if t != nil && r.method == proto.MethodSessionSubmit && inputRejectedBeforeWrite(e) {
 		delete(t.operations, r.op)
@@ -418,7 +419,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			m.warn(m.tr("Could not load sessions: ", "无法加载会话：") + line(e.Message))
 		}
 	case r.action == "" && r.method == proto.MethodSessionsList:
-		if r.activeCache == nil && r.titleTabs == nil && r.version == m.historyVersion && r.cwd == m.opts.Cwd {
+		if r.activeCache == nil && r.titleTabs == nil && m.currentRecent(r) {
 			return m.recentFailed(nil, r.cursor, e)
 		}
 	case r.action == "" && r.method == proto.MethodSessionsDirs:

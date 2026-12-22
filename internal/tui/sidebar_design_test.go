@@ -49,8 +49,8 @@ func TestSidebarDraftTargets(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.newDraft()
 	draft := m.cur
-	if len(m.sideChoices().open) != 0 {
-		t.Fatal("duplicate New draft")
+	if ctx, _ := sideLayout(m); ctx.Draft || len(m.sideChoices().open) != 0 {
+		t.Fatal("fresh New showed a draft marker or duplicate card")
 	}
 	typeText(t, m, "unsent")
 	m.goHome()
@@ -61,12 +61,12 @@ func TestSidebarDraftTargets(t *testing.T) {
 	}
 	m.setDraftCwd("/other")
 	ctx, l = sideLayout(m)
-	if ctx.Draft || ctx.OpenCount != 1 || m.sideChoices().open[0] != draft {
-		t.Fatal("project change lost or misattributed the draft")
+	if !ctx.Draft || ctx.OpenCount != 0 || m.sideChoices().draft != draft {
+		t.Fatal("project change split the New draft")
 	}
-	m.sidebarClick(m.sideX()+3, l.OpenStart)
-	if m.cur != draft || draft.editor.Value() != "unsent" || m.showDashboard(draft) || m.activeChoice() != sideOpen {
-		t.Fatal("card did not return to the other project's input")
+	m.sidebarClick(m.sideX()+3, l.NewRow)
+	if m.cur != draft || draft.cwd != "/other" || draft.editor.Value() != "unsent" || m.showDashboard(draft) || m.activeChoice() != sideNew {
+		t.Fatal("New did not return to the shared input")
 	}
 }
 

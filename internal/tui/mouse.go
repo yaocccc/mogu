@@ -85,6 +85,8 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		return m.popupClick(t.ask, l.ask, x, y)
 	case l.draftProject.contains(x, y):
 		return m.openProjectPickerAt(true)
+	case l.draftWorktree.contains(x, y):
+		return m.openDraftTree("")
 	case l.sideToggle.contains(x, y):
 		m.sideHidden = l.sideW > 0
 		if width, _ := m.sideWidth(m.width, m.height); !m.sideHidden && width == 0 {

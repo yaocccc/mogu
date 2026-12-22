@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -74,9 +75,40 @@ type ListPage struct {
 	Generation int64
 }
 
+// ListFilter binds SQL membership and the cursor to the same directory scope.
+type ListFilter struct {
+	hidden       bool
+	cwd, project string
+}
+
+func NewListFilter(cwd, project string, hidden bool) (ListFilter, error) {
+	if project != "" {
+		if cwd != "" {
+			return ListFilter{}, errors.New("projectCwd excludes cwd")
+		}
+		project = canon(project)
+		if project == "" {
+			return ListFilter{}, errors.New("projectCwd requires an absolute directory")
+		}
+	}
+	return ListFilter{hidden: hidden, cwd: cwd, project: project}, nil
+}
+
+func (f ListFilter) Scope() string {
+	if f.project != "" {
+		return fmt.Sprintf("%t:project:%q", f.hidden, f.project)
+	}
+	// Keep invalid exact filters distinct from all directories.
+	return fmt.Sprintf("%t:%q", f.hidden, cmp.Or(canon(f.cwd), f.cwd))
+}
+
 // ListPage reads the count and requested rows in one SQLite snapshot.
 // Callers resolve membership and titles only after closing the transaction.
 func (s *Store) ListPage(ctx context.Context, cwd string, hidden bool, limit int, cursor string) (ListPage, error) {
+	return s.ListFilteredPage(ctx, ListFilter{cwd: cwd, hidden: hidden}, limit, cursor)
+}
+
+func (s *Store) ListFilteredPage(ctx context.Context, f ListFilter, limit int, cursor string) (ListPage, error) {
 	var p ListPage
 	w, err := ParseListWindow(limit, cursor)
 	if err != nil {
@@ -95,11 +127,11 @@ func (s *Store) ListPage(ctx context.Context, cwd string, hidden bool, limit int
 	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&p.Generation); err != nil {
 		return p, err
 	}
-	where, args := listWhere(cwd, hidden)
+	where, args := f.where()
 	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM logical_sessions WHERE `+where, args...).Scan(&p.Total); err != nil {
 		return p, err
 	}
-	p.Next, err = w.Next(s, p.Generation, fmt.Sprintf("%t:%s", hidden, cwd), p.Total)
+	p.Next, err = w.Next(s, p.Generation, f.Scope(), p.Total)
 	if err != nil {
 		return p, err
 	}

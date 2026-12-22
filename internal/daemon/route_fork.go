@@ -212,16 +212,30 @@ func (s *Server) recordFork(ctx context.Context, parent string, src catalog.Memb
 	if err != nil || child.ID == "" || child.ID == parent || child.CWD != cwd || child.Hidden {
 		return none, false
 	}
+	// Serialize with a discovery-first open until its actor has the same
+	// ancestry and project ownership as the catalog.
+	release, err := s.reserveLogicalOpen(ctx, child.ID)
+	if err != nil {
+		return none, false
+	}
+	defer release()
 	dst := catalog.Member{Instance: src.Instance, Key: m.Key, Availability: "available"}
 	if !s.singleForkMember(ctx, child.ID, dst) || !s.singleForkMember(ctx, parent, src) {
 		return none, false
 	}
-	if _, err := s.index.NoteParent(ctx, m.Key, src.Key); err != nil {
+	if err := s.index.NoteFork(ctx, m.Key, src.Key); err != nil {
 		return none, false
 	}
 	row, err := s.index.Resolve(ctx, m.Key)
 	if err != nil || row.ID != child.ID || row.ParentID != parent {
 		return none, false
+	}
+	if h := s.recoveryHandle(row.ID); h != nil {
+		askActor(s.ctx, h, func() struct{} {
+			h.parentID, h.projectCWD = row.ParentID, row.ProjectCWD
+			h.publish()
+			return struct{}{}
+		})
 	}
 	out := proto.SessionForked{NativeID: m.Key.ID, Name: cmp.Or(result.Name, row.Name), Cwd: row.CWD, Turn: result.Turn}
 	if file := s.primaryFilePath(dst); file != "" {

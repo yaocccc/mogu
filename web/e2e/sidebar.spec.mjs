@@ -426,7 +426,7 @@ test('RECENTS can return to five entries before or after loading the last page',
   const { context, page } = await site.open({ width: 1024, height: 580 }, { routeRPC: () => ({
     request({ id, method, params }) {
       if (method === 'projects.list') return { id, result: { projects: [{ name: 'proj', cwd: projDir }] } }
-      if (method !== 'sessions.list' || !params.cwd || params.logicalIds) return
+      if (method !== 'sessions.list' || !params.projectCwd || params.logicalIds) return
       return { id, result: params.cursor ? { sessions: rows.slice(20), total: 21 } : { sessions: rows.slice(0, 20), next: '2', total: 21 } }
     },
   }) })
@@ -472,7 +472,7 @@ test('resume opens the keyboard selection after an older parent arrives on page 
         opened = params.logicalId
         return { id, error: { code: 'not_found', message: 'fixture' } }
       }
-      if (method !== 'sessions.list' || params.cwd || params.logicalIds) return
+      if (method !== 'sessions.list' || params.projectCwd || params.logicalIds) return
       if (!params.cursor) return { id, result: { total: 21, next: 'page2', sessions } }
       await second
       return { id, result: { total: 21, sessions: [{ logicalId: 'parent', name: 'Parent', cwd: '/p', modified: 2 }] } }
@@ -522,8 +522,8 @@ test('resume keeps its geometry during loads and clears the entire archive', asy
           && (!params.query || s.name.includes(params.query)))
         return { id, result: { sessions, total: sessions.length } }
       }
-      if (!params.cwd) await slow
-      const sessions = params.cwd ? [] : Array.from({ length: params.limit }, (_, i) => ({
+      if (!params.projectCwd) await slow
+      const sessions = params.projectCwd ? [] : Array.from({ length: params.limit }, (_, i) => ({
         logicalId: 'session-' + i, name: 'Session ' + i, cwd: '/p', source: i ? 'pi-one' : longBackend,
       })).filter(s => !params.source || s.source === params.source)
       return { id, result: { sessions, discovery, total: sessions.length } }

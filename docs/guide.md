@@ -8,7 +8,7 @@
 
 **Never write concurrently to the same native session** from another daemon or standalone CLI (`pi` or `codex`); Mogu enforces at most one writer per session within a single daemon and takes no cross-process lock.
 
-- **Daily use** · [First-run recap](#first-run-recap) · [Dashboard](#dashboard-home) · [Sidebar](#sidebar) · [Model picker](#model-picker) · [Tool results](#tool-results-and-views) · [Fork](#fork-from-a-turn) · [Questionnaires](#questionnaires-and-dialogs)
+- **Daily use** · [First-run recap](#first-run-recap) · [Dashboard](#dashboard-home) · [Sidebar](#sidebar) · [Worktrees](#worktrees-for-new-sessions) · [Model picker](#model-picker) · [Tool results](#tool-results-and-views) · [Fork](#fork-from-a-turn) · [Questionnaires](#questionnaires-and-dialogs)
 - **TUI reference** · [Key bindings](#key-bindings) · [Slash commands](#slash-commands) · [Client settings](#client-settings) · [`tui.json`](#client-configuration-tuijson) · **Other guides:** [Configuration](configuration.md) · [Protocol](protocol.md#protocol-index)
 
 ## First-run recap
@@ -33,7 +33,7 @@ For backend setup, CLI flags, pairing, remote access, state security, backups, a
 
 The TUI opens on Home unless you launch directly into a session. Switching between Home and drafts preserves unsent input and never stops running tasks.
 
-- **Home vs drafts.** Press `Ctrl+N` to open the selected project's draft, `Ctrl+H` to return to Home, or `Ctrl+R` to search history. A dot beside **New session** marks an unsent draft; click the centered project name on New session to switch projects in place (restoring that project's draft and focusing the composer). Typing or pasting on Home edits the draft; `/` opens commands.
+- **Home vs drafts.** Press `Ctrl+N` to open the new-session draft, `Ctrl+H` to return to Home, or `Ctrl+R` to search history. A dot beside **New session** marks an unsent draft; click the centered project name on New session to switch projects in place (keeping your input and focusing the composer). Typing or pasting on Home edits the draft; `/` opens commands.
 - **Widgets.** Shown only on Home (not drafts or empty sessions): activity heatmap (hover for date and turns), today's stats, current project Git worktree, 7-day model and token usage, project activity, weekly activity, shortcuts, built-in [plan quota](configuration.md#plan-usage-and-accounts) (when enabled), and [plugin cards](plugins.md) (hidden when returning no blocks). Wide terminals place cards side by side; narrow ones stack in one column.
 - **History scope & caching.** History statistics aggregate **all enabled Pi and native Codex instances** on the daemon (using daemon local calendar days; identical working directories merge into one project while sessions remain separated by store). All Dashboard viewers share one cached background scan refreshed at most about once a minute; viewing never launches Pi or Codex or calls a model. Switching to a chat or disconnecting unsubscribes. Hiding every history widget keeps a passive subscription (no scan) so plugin cards and built-in quota still update.
 - **Codex scan limits.** Scans `rollout-*.jsonl` and `.jsonl.zst` under each `CODEX_HOME/sessions/` (excluding archived directories; archiving or deleting later does not erase counted activity), skipping damaged archives and files needing >8 MiB decompression window or expanding beyond 512 MiB.
@@ -45,7 +45,7 @@ The TUI opens on Home unless you launch directly into a session. Switching betwe
 Shown on the left by default (`sidebarPosition` in `tui.json` or `/setting`). From top to bottom:
 
 - **Project header.** Shows the active project and session count. Click (or run `/project`) to switch, pin/rename/delete (`→` or `⋯`), or add a directory on the daemon host. Projects live in daemon `projects.json`, while the active selection is client-local. On startup, the client selects the project matching the launch directory or its deepest parent (with a remote address and no `--cwd`, tries local cwd first and daemon default second without auto-registering local paths; otherwise opens **Set up a project**, and `--continue` waits for it).
-- **New session / Home.** Open the current project's local draft or return to the Dashboard without closing sessions.
+- **New session / Home.** Open the new-session draft or return to the Dashboard without closing sessions.
 - **Active sessions.** Two rows per session: title (`✓` unread completion, `?` awaiting input/approval, sweeping dim band while running, hover **Close**) and project. Multi-daemon/multi-backend lists annotate `host · ` (followed hosts always show host; custom aliases override hostnames) and ` · backend`, plus elapsed time on the right (requires `workingStartedAt` in `sessions.live`).
   - On startup, combines visible running/waiting sessions from foreground and followed daemons with verified local entries (idle sessions held only by other clients are excluded). Auto-subscribes up to 8 foreground running/waiting sessions (others remain summaries until selected).
   - Closing removes a row and unsubscribes without stopping the task (reappears on next startup if still running, or as a summary on a new prompt). Selecting another daemon's session switches only the chat, keeping the workspace daemon, project header, and Recents unchanged. See [Follow on startup](configuration.md#follow-on-startup).
@@ -56,6 +56,21 @@ Shown on the left by default (`sidebarPosition` in `tui.json` or `/setting`). Fr
 **Native Codex auto-titles.** After Codex accepts the first message containing text in a new unnamed session, Mogu runs one background inference in a read-only temporary thread (first ≤960 bytes of text, no images; may use quota) and saves the title to the native thread. Manual renames take precedence; resuming, forking, and handoffs do not trigger naming.
 
 **Narrow terminals & resizing.** The sidebar hides automatically on narrow screens; click `◫` in the header for a full-screen sidebar. `Tab` does not focus the sidebar by default—bind `mogu.sidebar.focus` for keyboard focus. Drag the divider to resize (≥24 cols sidebar, ≥40 cols chat; session-local, not saved).
+
+## Worktrees for new sessions
+
+If the project path is a Git checkout root, you can start a session in another worktree without changing the selected project or switching branches in the original checkout.
+
+- **TUI:** In a connected, idle new-session draft not yet bound to a session, click the Git branch status below the project path or enter `/worktree` without arguments. Choose **Main workspace**, an existing checkout, or **New worktree**. To create one, enter a name such as `fix-login`, then review or edit the optional branch, base, and absolute path in the list and confirm.
+- **Web:** In **New session**, click the **Current directory · branch** worktree button below the project path. Choose an existing checkout or select **New worktree**, enter a name, adjust the same fields under advanced options if needed, and select **Create and use**.
+
+By default, Mogu creates a branch with the worktree name from the project checkout’s `HEAD`. The new checkout goes in a directory of the same name under `<project-directory>-worktrees/` next to the project.
+
+Each client has one editable new-session draft per daemon. Opening a blank page alone shows no draft marker. Your input follows project and worktree changes; switching projects resets the target to the new project’s main workspace. Pending creations, receipts and existing sessions’ input stay with their original targets.
+
+**Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu never automatically merges or deletes it. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
+
+At session creation the daemon checks receipts before validating linked worktree ownership. Clients do not rediscover worktrees on first send. Recents in both clients, current-project history in TUI `/resume` and live updates match either the recorded project or the actual working directory and label linked worktrees. Removing a worktree preserves indexed ownership; independently managed native worktree sessions are not automatically grouped. `--continue` matches only the exact working directory.
 
 ## Model picker
 
@@ -106,7 +121,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | | `Alt+R` | Check receipts, retrieve held input, acknowledge uncertainty, or resume a paused queue |
 | | `↑` (empty input) | Recall sent messages |
 | | `Tab` | Accept active completion |
-| Session | `Ctrl+N` | New session draft in the current project |
+| Session | `Ctrl+N` | Open the new-session draft |
 | | `Ctrl+H` | Return to Home without discarding drafts or stopping tasks |
 | | `Ctrl+R` | Open session picker (`/resume`) from the input without clearing the draft |
 | | `Ctrl+↑` / `Ctrl+↓` | Previous / next open session |
@@ -137,7 +152,8 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 
 | Command | Description |
 | --- | --- |
-| `/new` | Start a local draft in the current project |
+| `/new` | Open the new-session draft |
+| `/worktree` | Choose or create a Git worktree for a new session |
 | `/home` | Return to the Dashboard |
 | `/project` | Choose, add, pin, rename, or delete projects in the sidebar |
 | `/summary` | Show read-only plugin summaries for the current session |

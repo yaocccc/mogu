@@ -10,6 +10,22 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+func TestDraftProjectHomeCommand(t *testing.T) {
+	m, d := wideFixture(t)
+	projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/alpha"}, {Name: "project", Cwd: "/project"}})
+	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
+	expect(t, d, proto.MethodProjectsList, nil)
+	saved := m.cur
+	typeText(t, m, "unsent")
+	drain(t, m, m.goHome())
+	typeText(t, m, "/project")
+	press(t, m, key(tea.KeyEnter))
+	expect(t, d, proto.MethodProjectsList, nil)
+	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
+	expect(t, d, proto.MethodProjectsUse, nil)
+	require.That(t, m.opts.Cwd == "/alpha" && m.cur == saved && saved.cwd == "/alpha" && saved.editor.Value() == "unsent")
+}
+
 func TestDraftProjectPicker(t *testing.T) {
 	bothSides(t, func(t *testing.T, right bool) {
 		m, d := wideFixture(t)
@@ -21,8 +37,7 @@ func TestDraftProjectPicker(t *testing.T) {
 		projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/alpha"}, {Name: "project", Cwd: "/project"}})
 		drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 		expect(t, d, proto.MethodProjectsList, nil)
-		saved := m.addTab("/alpha")
-		saved.editor.SetValue("saved")
+		saved := m.cur
 		press(t, m, key('n', tea.ModCtrl))
 		open := func(w, h int) (int, int) {
 			checkGeometry(t, m, w, h)
@@ -52,10 +67,11 @@ func TestDraftProjectPicker(t *testing.T) {
 		require.That(t, m.picker == nil)
 		m.sideHidden = false
 		x, y := open(106, 36)
+		saved.editor.SetValue("saved")
 		press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 		expect(t, d, proto.MethodProjectsUse, nil)
 		expect(t, d, proto.MethodSessionsList, nil)
-		require.That(t, m.picker == nil && m.cur == saved && saved.editor.Value() == "saved" && m.View().Cursor != nil)
+		require.That(t, m.picker == nil && m.cur == saved && saved.editor.Value() == "saved" && saved.cwd == "/alpha" && m.View().Cursor != nil)
 		require.That(t, m.pointerShapeAt(x, y) != pointerHand)
 		clickAt(t, m, x, y)
 		require.That(t, m.picker == nil)

@@ -260,7 +260,7 @@ func TestResumeRenameDelete(t *testing.T) {
 		var p proto.SessionsListParams
 		_ = json.Unmarshal(f.Params, &p)
 		rows := []proto.SessionSummary{{LogicalID: "one", File: "/s/one.jsonl", Name: "One", Cwd: "/project", Modified: time.Now().UnixMilli()}}
-		if p.Cwd == "" {
+		if p.Cwd == "" && p.ProjectCwd == "" {
 			rows = append(rows, proto.SessionSummary{LogicalID: "b", File: "/sessions/b.jsonl", FirstMessage: "Elsewhere", Cwd: "/other", Session: "b", Status: proto.StatusWorking})
 		}
 		return proto.SessionsListResult{Sessions: rows}, nil
@@ -270,14 +270,14 @@ func TestResumeRenameDelete(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var lp proto.SessionsListParams
 	viewRequest(t, d, proto.MethodSessionsList, &lp)
-	require.That(t, lp.Cwd == "/project", lp)
+	require.That(t, lp.ProjectCwd == "/project" && lp.Cwd == "", lp)
 	mustContain(t, m, "当前项目", "按标题或目录搜索…", "One")
 	mustNotContain(t, m, "恢复会话")
 	mustNotContain(t, m, "Elsewhere")
 	press(t, m, key(tea.KeyTab))
 	lp = proto.SessionsListParams{}
 	viewRequest(t, d, proto.MethodSessionsList, &lp)
-	require.That(t, lp.Cwd == "", lp)
+	require.That(t, lp.ProjectCwd == "" && lp.Cwd == "", lp)
 	mustContain(t, m, "Elsewhere", "/other", "全部项目")
 	mustNotContain(t, m, "working")
 	// Rename from the picker.

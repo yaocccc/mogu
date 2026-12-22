@@ -14,7 +14,7 @@ func IndexPolicy() driver.IndexPolicy {
 	}
 }
 
-// These prefixes are persisted v10 data. An inode lease follows a rename;
+// These prefixes are persisted v11 data. An inode lease follows a rename;
 // it can fence discovery but never authenticate a creation response.
 const (
 	pathPrefix  = "pi-path:"

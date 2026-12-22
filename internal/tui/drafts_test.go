@@ -58,7 +58,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	// New session sends nothing: no Pi, no file.
 	press(t, m, key('n', tea.ModCtrl))
 	noRequest(t, d)
-	require.That(t, m.sid() == "" && m.cur.explicit && len(m.listedTabs()) == 1, "New session did not open a listed draft")
+	require.That(t, m.sid() == "" && m.cur.unlisted() && len(m.listedTabs()) == 0, "Fresh New must not save a draft")
 	mustContain(t, m, "New session", "m1 high")
 	// Ctrl+N again reuses the empty draft.
 	press(t, m, key('n', tea.ModCtrl))

@@ -303,6 +303,10 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 			if strings.TrimSpace(t.editor.Value()) == strings.TrimSpace(item.insert) {
 				return nil, false
 			}
+			if item.label == "/worktree" && t.editor.Value() != "/"+c.query {
+				// The caret may be before pasted arguments. Never replace the whole draft.
+				return m.warn(m.tr("Use /worktree without arguments · input kept", "请单独使用 /worktree · 输入已保留")), true
+			}
 			if cmd, builtin := m.findBuiltin(strings.TrimPrefix(item.label, "/")); builtin && cmd.args.en == "" {
 				t.setDraft(strings.TrimSpace(item.insert))
 				return m.send(false), true
