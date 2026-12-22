@@ -427,7 +427,7 @@ func isExpanded(id string, opts Options) bool {
 }
 
 func toolBody(item view.Item, theme config.Theme, opts Options, width int) []string {
-	tool := visualName(item.ToolName)
+	tool := toolShortName(item.ToolName)
 	if !item.ToolSummary && changeTool(tool) {
 		width = min(width, changeContentWidth+4) // Preserve the existing frame padding.
 	}
@@ -445,9 +445,6 @@ func toolBody(item view.Item, theme config.Theme, opts Options, width int) []str
 	detail := toolDetailRows(item, theme, Variant(width >= 8, width-4, width))
 	if width >= 8 {
 		if tool == "codemode" {
-			// Its trusted styled title is built separately. Keep the border neutral
-			// even on errors; the original error state still colors status/output.
-			theme.Border, item.Error = "#71899f", false
 			detail = codemodeFrame(detail, item, theme, width)
 		} else {
 			name := cmp.Or(oneLine(item.ToolName), "tool")
@@ -581,7 +578,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 			link.End += cell
 		}
 	case it.Role == "historyMarker":
-		rows = []string{paint(ansi.Truncate(oneLine(it.Text), width, "…"), theme.Muted)}
+		rows = []string{paint(fit(oneLine(it.Text), width), theme.Muted)}
 		it.MessageIndex = 0
 	case it.Role == "system" || it.Role == "compaction" || it.Role == "branch_summary":
 		expanded := opts.Expanded[it.ID] // Summaries start folded, like the Web client.

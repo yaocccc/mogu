@@ -712,36 +712,15 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 	if focus > 0 {
 		cursor = -1 // the highlight moves to a settings row
 	}
-	body := make([]string, header+count)
-	loading := f.loading || (!ready && !f.failed && (f.previewing || !t.offline()))
-	switch {
-	case loading:
-		body[header] = m.tr("Loading…", "正在加载…")
-	case t.meta().Phase == proto.PhaseStarting:
-		body[header] = m.tr("Opening session…", "正在打开会话…")
-	case f.failed && m.conn != nil:
-		body[header] = m.tr("mogud doctor · load failed", "mogud doctor · 加载失败")
-	case len(opts) == 0 && !ready:
-		body[header] = m.tr("No model preview", "没有模型预览")
-	case len(opts) == 0:
-		body[header] = m.emptyModelList(t)
-	default:
-		for row, o := range opts[start:min(len(opts), start+count)] {
-			prefix := "    "
-			if o.heading {
-				prefix = ""
-			} else if start+row == cursor {
-				prefix = "  ▎ "
-			}
-			body[header+row] = prefix + line(o.label)
-		}
-	}
 	inner := box.w - 2*footerInset
-	for i, l := range body {
-		body[i] = " " + ansi.Truncate(l, inner, "…")
+	blank := strings.Repeat(" ", box.w-2)
+	frame := make([]string, 2+header+count+1+box.settings+min(header, 1))
+	for i := 1; i < len(frame)-1; i++ {
+		frame[i] = blank
 	}
-	details := make([]string, box.settings+min(header, 1)) // shortcuts when tabbed
-	frame := render.SidebarDetailFrame(body, details, box.w, th)
+	setRow := func(row int, s string) {
+		frame[row] = "  " + clip(s, inner) + "  "
+	}
 	px, py := m.side.pointerX-m.lay.mainX, m.side.pointerY
 	menu, menuOpen := m.settingMenu(t)
 	if header > 0 {
@@ -752,42 +731,51 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 				models++
 			}
 		}
-		m.paintBackendTabs(t, frame, box.w, models, hover)
+		setRow(1, m.backendTabsRow(t, inner, models, hover))
 		hint := m.tr("tab/←→ backend · space pick · ", "tab/←→ 后端 · 空格选中 · ") + m.popupConfirmKey() + m.tr(" apply", " 确认")
-		footerFrameRow(frame, len(frame)-2, box.w, paint(hint, th.Dim))
+		setRow(len(frame)-2, paint(hint, th.Dim))
 	}
 	divider := paint(strings.Repeat("─", inner), th.Border)
 	if header == 2 {
-		footerFrameRow(frame, 2, box.w, divider)
+		setRow(2, divider)
+	}
+	loading := f.loading || (!ready && !f.failed && (f.previewing || !t.offline()))
+	hover := py - box.y - 1 - header
+	hoverRow := -1
+	if m.side.pointerKnown && !menuOpen && !f.loading && ready && box.contains(px, py) && hover >= 0 && hover < count && start+hover < len(opts) && !opts[start+hover].heading && start+hover != cursor {
+		hoverRow = start + hover
+	}
+	switch {
+	case loading:
+		setRow(1+header, paint(m.tr("Loading…", "正在加载…"), th.Text))
+	case t.meta().Phase == proto.PhaseStarting:
+		setRow(1+header, paint(m.tr("Opening session…", "正在打开会话…"), th.Text))
+	case f.failed && m.conn != nil:
+		setRow(1+header, paint(m.tr("mogud doctor · load failed", "mogud doctor · 加载失败"), th.Text))
+	case len(opts) == 0 && !ready:
+		setRow(1+header, paint(m.tr("No model preview", "没有模型预览"), th.Text))
+	case len(opts) == 0:
+		setRow(1+header, paint(m.emptyModelList(t), th.Text))
+	default:
+		m.paintRouteRows(setRow, opts, inner, header, start, count, cursor, hoverRow)
 	}
 	if ready && !loading && !f.failed && len(opts) > 0 &&
 		!slices.ContainsFunc(opts, func(o footerOption) bool { return !o.heading && !o.disabled }) {
 		divider = paint(m.emptyModelList(t), th.Muted)
 	}
-	footerFrameRow(frame, 1+header+count, box.w, divider)
-	if ready && !loading && t.meta().Phase != proto.PhaseStarting && !f.failed {
-		m.paintRouteRows(frame, opts, box.w, header, start, count, cursor)
-	}
+	setRow(1+header+count, divider)
 	for i := range box.settings {
 		row := box.firstSetting + i
+		text := m.settingLine(t, inner, i > 0)
 		if focus == i+1 {
-			footerFrameRow(frame, row, box.w, render.SidebarHoverRow(m.settingLine(t, inner, i > 0), inner, th))
-			continue
-		}
-		footerFrameRow(frame, row, box.w, m.settingLine(t, inner, i > 0))
-		if !menuOpen && m.side.pointerKnown && box.setting(i).contains(px, py) && m.settingRow(t, i > 0).enabled() {
-			frame[row] = hoverInner(frame[row], box.w, th)
-		}
-	}
-	hover := py - box.y - 1 - header
-	if m.side.pointerKnown && !menuOpen && !f.loading && ready && box.contains(px, py) && hover >= 0 && hover < count && start+hover < len(opts) && !opts[start+hover].heading {
-		i := hover + 1 + header
-		if start+hover != cursor {
-			row := frame[i]
-			content := ansi.Cut(row, footerInset, box.w-footerInset)
-			footerFrameRow(frame, i, box.w, render.SidebarHoverRow(content, inner, th))
+			setRow(row, render.SidebarHoverRow(text, inner, th))
+		} else if !menuOpen && m.side.pointerKnown && box.setting(i).contains(px, py) && m.settingRow(t, i > 0).enabled() {
+			frame[row] = render.SidebarHoverText("  "+clip(text, inner)+"  ", th)
+		} else {
+			setRow(row, text)
 		}
 	}
+	frame = frames.Outline("sidebar", frame, box.w, true, "", th)
 	overlay(rows, frame, box.x, box.y, w)
 	if menuOpen {
 		overlay(rows, m.settingMenuBox(menu, px, py), menu.x, menu.y, w)

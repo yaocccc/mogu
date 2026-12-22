@@ -27,7 +27,7 @@ func TestAdaptersDoNotImportHostImplementationsOrIO(t *testing.T) {
 		for _, spec := range file.Imports {
 			name, _ := strconv.Unquote(spec.Path.Value)
 			switch name {
-			case "github.com/yaocccc/mogu/internal/tui/render", "github.com/yaocccc/mogu/internal/tui/render/tooldetail", "github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/daemon", "os", "os/exec", "net/http":
+			case "github.com/yaocccc/mogu/internal/tui/render", "github.com/yaocccc/mogu/internal/tui", "github.com/yaocccc/mogu/internal/daemon", "os", "os/exec", "net/http":
 				t.Errorf("%s imports host implementation or IO %s", path, name)
 			}
 		}

@@ -47,7 +47,7 @@ func toolActivityDefaultExpanded(item view.Item) bool {
 	if hasDisplayCard(item.Display) {
 		return item.Display.Expanded
 	}
-	return changeTool(visualName(item.ToolName))
+	return changeTool(toolShortName(item.ToolName))
 }
 
 func changeTool(name string) bool {

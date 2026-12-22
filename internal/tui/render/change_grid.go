@@ -9,7 +9,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -104,7 +103,7 @@ func changeGrid(diff, path string, width int, theme config.Theme, recorded bool)
 				indices = append(indices, i)
 			}
 		}
-		styled := highlightedLines(strings.Join(source, "\n"), path, "", theme)
+		styled := highlightClean(strings.Join(source, "\n"), path, "", theme)
 		for i, index := range indices {
 			lines[index].styled = lines[index].text
 			if i < len(styled) {
@@ -230,14 +229,14 @@ func changeDiffRows(item view.Item, theme config.Theme, width int) []string {
 		}
 		return rows
 	}
-	args := visualMap(item.Arguments)
-	path := visualString(args, "path")
-	write := visualName(item.ToolName) == "write"
+	args := decodeToolMap(item.Arguments)
+	path := toolStringField(args, "path")
+	write := toolShortName(item.ToolName) == "write"
 	if write {
 		status := Variant(item.HasResult && !item.Running, "written", "writing")
 		line("↳ "+status+" "+oneLine(cmp.Or(path, "(awaiting path)")), theme.Muted)
 	}
-	if diff := visualString(visualMap(item.Details), "diff", "patch"); diff != "" {
+	if diff := toolStringField(decodeToolMap(item.Details), "diff", "patch"); diff != "" {
 		if item.Running || !item.HasResult {
 			line("Diff · completion not confirmed", theme.Muted)
 		}
@@ -249,7 +248,7 @@ func changeDiffRows(item view.Item, theme config.Theme, width int) []string {
 		}
 		return rows
 	}
-	edits := tooldata.EditArguments(args)
+	edits := editArguments(args)
 	if len(edits) == 0 {
 		line("(no recorded diff)", theme.Muted)
 		return rows
@@ -266,8 +265,8 @@ func changeDiffRows(item view.Item, theme config.Theme, width int) []string {
 		if i > 0 {
 			chunks = append(chunks, "...")
 		}
-		add("-", visualString(edit, "oldText"))
-		add("+", visualString(edit, "newText"))
+		add("-", toolStringField(edit, "oldText"))
+		add("+", toolStringField(edit, "newText"))
 	}
 	if len(chunks) > 0 {
 		rows = append(rows, changeGrid(strings.Join(chunks, "\n"), path, width, theme, false)...)

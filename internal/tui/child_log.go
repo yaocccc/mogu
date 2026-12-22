@@ -11,7 +11,6 @@ import (
 
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -233,8 +232,7 @@ func (l *childLog) toolHint(item view.Item, key logEntryKey) string {
 	}
 	const maxHintArgs = 4 << 10
 	if len(item.Arguments) <= maxHintArgs {
-		fields := tooldata.DecodeMap(item.Arguments)
-		if target := tooldata.StringField(fields, "command", "cmd", "path", "file_path", "filePath", "filename", "query", "pattern", "url"); target != "" {
+		if target := render.ToolArgumentTarget(item.Arguments, "command", "cmd", "path", "file_path", "filePath", "filename", "query", "pattern", "url"); target != "" {
 			return logPreview(target)
 		}
 	}

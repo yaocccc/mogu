@@ -198,9 +198,7 @@ func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source
 		// Assistant blocks also have a right padding cell.
 		wrapWidth -= Variant(r.preserveLines, 1, 2)
 	}
-	rows := highlightedLines(code, "", lang, r.theme)
-	// Some lexers append a newline. Retain only the original source lines.
-	for _, line := range rows[:min(len(rows), strings.Count(code, "\n")+1)] {
+	for _, line := range highlightCleanExact(cleanCode(code), "", lang, r.theme) {
 		for _, part := range visualWrap(line, wrapWidth) {
 			if decorated && part != "" {
 				part = " " + part

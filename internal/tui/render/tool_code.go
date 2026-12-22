@@ -11,7 +11,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/rivo/uniseg"
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 )
 
 // visualWrap never splits a grapheme or emits an over-wide terminal row. A
@@ -143,6 +142,14 @@ func highlightClean(source, path, language string, theme config.Theme) []string 
 	return append(rows, line.String())
 }
 
+// highlightCleanExact drops any lexer-appended trailing newline beyond the
+// original line count of an already-cleaned source string.
+func highlightCleanExact(cleanSource, path, language string, theme config.Theme) []string {
+	rows := highlightClean(cleanSource, path, language, theme)
+	expected := strings.Count(cleanSource, "\n") + 1
+	return rows[:min(len(rows), expected)]
+}
+
 // codeRows uses source line numbers, not terminal rows. Wrapped continuations
 // retain an empty gutter; replacement previews pass zero for relative numbering.
 func codeRows(source, path, language string, start, width int, theme config.Theme) []string {
@@ -151,10 +158,7 @@ func codeRows(source, path, language string, start, width int, theme config.Them
 		return visualWrap(paint("(empty)", visualDim(theme)), width)
 	}
 	source = strings.TrimSuffix(source, "\n")
-	rows := highlightClean(source, path, language, theme)
-	// Lexer-added trailing newlines are not part of the saved source.
-	expected := strings.Count(source, "\n") + 1
-	rows = rows[:min(len(rows), expected)]
+	rows := highlightCleanExact(source, path, language, theme)
 	start = max(1, start)
 	digits := len(strconv.Itoa(start + len(rows) - 1))
 	gutter := digits + 3
@@ -175,20 +179,25 @@ func codeRows(source, path, language string, start, width int, theme config.Them
 	}
 	return out
 }
+func diffLineColors(kind byte, theme config.Theme, dotColor string) (textColor, railColor string) {
+	switch kind {
+	case '@':
+		return theme.Accent, theme.Accent
+	case '+':
+		return theme.Success, theme.Success
+	case '-':
+		return theme.Error, theme.Error
+	case '.':
+		return dotColor, theme.Muted
+	default:
+		return theme.Text, theme.Muted
+	}
+}
+
 func diffRows(diff string, width int, theme config.Theme) []string {
 	var out []string
-	for kind, line := range tooldata.DiffLines(cleanCode(diff)) {
-		color := theme.Text
-		switch kind {
-		case '@':
-			color = theme.Accent
-		case '+':
-			color = theme.Success
-		case '-':
-			color = theme.Error
-		case '.':
-			color = visualDim(theme)
-		}
+	for kind, line := range diffLines(cleanCode(diff)) {
+		color, _ := diffLineColors(kind, theme, visualDim(theme))
 		out = append(out, visualWrap(paint(line, color), width)...)
 	}
 	return out
