@@ -165,7 +165,7 @@ func sidebarUnsent(t *tab) bool {
 
 func (m *Model) sideChoices() sideChoices {
 	ws := m.sidebarScope()
-	s := sideChoices{recent: m.sideEntries(), draft: firstMatch(ws.tabs, func(t *tab) bool { return t.draftOnly() && t.cwd == ws.cwd })}
+	s := sideChoices{recent: m.sideEntries(), draft: firstMatch(ws.tabs, func(t *tab) bool { return t.draftOnly() && t.draftProject() == ws.cwd })}
 	// Limit the merged, threaded list, not the raw daemon page.
 	long := len(s.recent) > render.HistoryPreview
 	s.preview = long && !ws.recentPages.expanded
@@ -186,7 +186,7 @@ func (m *Model) sideChoices() sideChoices {
 		if t.activeHidden || t == s.draft {
 			continue
 		}
-		if t.draftOnly() && !sidebarUnsent(t) && len(t.operations) == 0 && t.draftRoute == "" && t.draftThinking == "" {
+		if t.draftOnly() && t.projectCwd == "" && !sidebarUnsent(t) && len(t.operations) == 0 && t.draftRoute == "" && t.draftThinking == "" {
 			continue
 		}
 		s.open = append(s.open, t)

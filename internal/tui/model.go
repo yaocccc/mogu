@@ -94,6 +94,8 @@ type Model struct {
 	conn        *client.Client
 	opts        Options
 	terminal    clientTerminal
+
+	tree, treeCreate *draftTree // current draft action and outstanding daemon write
 	// pluginNames also reserves removed names until the connection changes.
 	pluginNames            map[string]pluginAlias
 	pluginSeq              uint64             // latest one-shot view request, never replayed

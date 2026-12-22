@@ -87,9 +87,10 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	if m.cur != nil && m.cur != t {
 		// A separate slash input can itself become an unsent message. Keep
 		// it reachable even when another draft owns this project's New row.
-		if m.cur.unlisted() && !m.cur.empty() && m.findDraft(m.cur.cwd) != m.cur {
+		if m.cur.unlisted() && !m.cur.empty() && m.findDraft(m.cur.draftProject()) != m.cur {
 			m.cur.explicit = true
 		}
+		m.dismissWorktree()
 		m.closeImage()
 		m.clearSummary(m.cur)
 		m.dismissPluginPanel(m.cur)
@@ -117,6 +118,9 @@ func (m *Model) activate(t *tab) tea.Cmd {
 	m.syncDialogs()
 	if t.session != "" && !t.ready {
 		return m.subscribe(t)
+	}
+	if t.draftOnly() && m.conn != nil && m.git.cwd != t.cwd && (t.projectCwd != "" || m.git.cwd != "") {
+		return m.refreshDraftContext()
 	}
 	return tea.Batch(m.loadCommands(t), m.sessionPreview(t))
 }
@@ -161,7 +165,7 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 }
 
 func (m *Model) findDraft(cwd string) *tab {
-	return firstMatch(m.tabs, func(t *tab) bool { return t.draftOnly() && t.cwd == cwd })
+	return firstMatch(m.tabs, func(t *tab) bool { return t.draftOnly() && t.draftProject() == cwd })
 }
 
 // Each project's unsent work stays local. Home shares the project draft's
@@ -181,6 +185,7 @@ func (m *Model) goHome() tea.Cmd {
 	cmd := m.activate(t)
 	// An earlier clipboard read must not edit a now-hidden draft, even
 	// when navigation returned to the same tab.
+	m.dismissWorktree()
 	t.cancelPaste()
 	t.home = true
 	t.comp = completion{}
@@ -199,9 +204,9 @@ func (m *Model) startInput(text string) tea.Cmd {
 		return nil
 	}
 	t.explicit = true
-	next := firstMatch(m.tabs, func(other *tab) bool { return other.cwd == t.cwd && other.empty() })
+	next := firstMatch(m.tabs, func(other *tab) bool { return other.draftProject() == t.draftProject() && other.empty() })
 	if next == nil {
-		next = m.addTab(t.cwd)
+		next = m.addTab(t.draftProject())
 	}
 	return m.activate(next)
 }

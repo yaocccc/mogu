@@ -39,6 +39,7 @@ func init() {
 		{"project", text{}, text{"Choose, add or manage projects in the sidebar", "在侧栏选择、添加或管理项目"}, func(m *Model, _ string) tea.Cmd { return m.openProjectPicker() }},
 		{"resume", text{}, text{"Browse and resume past sessions", "浏览并恢复历史会话"}, func(m *Model, _ string) tea.Cmd { return m.openResume(false) }},
 		{"model", text{}, text{"Open the model panel (model, thinking level, Fastmode)", "打开模型面板（模型、思考档位、Fastmode）"}, func(m *Model, _ string) tea.Cmd { return m.openFooter(m.cur) }},
+		{"worktree", text{}, text{"Choose or create a Git worktree for this draft", "为当前草稿选择或创建 Git 工作树"}, (*Model).openDraftTree},
 		{"name", text{"[name]", "[名称]"}, text{"Rename the current session", "重命名当前会话"}, func(m *Model, arg string) tea.Cmd {
 			if arg == "" {
 				return m.askRename(m.cur.target())
@@ -121,12 +122,12 @@ func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 		return cmd, true
 	}
 	name, arg, _ := strings.Cut(text, " ")
-	// Reserved owner actions must never fall through to an ordinary input,
+	// Reserved actions must never fall through to an ordinary input,
 	// including pasted instructions separated by a tab or newline.
 	token := name
 	if i := strings.IndexFunc(text, unicode.IsSpace); i >= 0 {
 		token = text[:i]
-		if token == "compact" || token == "fork" {
+		if token == "compact" || token == "fork" || token == "worktree" {
 			name, arg = token, text[i:]
 		}
 	}
@@ -152,6 +153,8 @@ func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 	arg = strings.TrimSpace(arg)
 	a := m.cur.actions()
 	switch {
+	case name == "worktree":
+		return c.run(m, arg), true // validate before consuming the command
 	case name == "compact" && (!a.Compact || arg != "" && !a.CompactInstructions):
 		return m.warn(m.tr("Compaction unavailable with these options · draft kept", "当前不支持此压缩操作 · 草稿已保留")), true
 	case name == "fork" && !a.Fork:

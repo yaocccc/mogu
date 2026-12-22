@@ -258,7 +258,7 @@ func (m *Model) worktreeReady(r request, g *view.GitStatus) {
 		return
 	}
 	d.git, d.gitReady, d.gitPending = g, true, false
-	if r.cwd == m.opts.Cwd {
+	if r.cwd == m.previewCwd() {
 		// Keep the project branch when the shared query replaces a plain
 		// one. Only the active worktree cache owns the line totals.
 		m.git.version++
@@ -508,6 +508,9 @@ func (m *Model) dashboardWidgetName(id string) string {
 }
 
 func (m *Model) projectTitle(t *tab) string {
+	if t.projectCwd != "" {
+		return line(m.displayPath(t.cwd))
+	}
 	if i := m.projectIndex(); i >= 0 && m.projects[i].Cwd == t.cwd && m.projects[i].Name != "" {
 		return line(m.projects[i].Name)
 	}

@@ -281,6 +281,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if !ok {
 		return nil, errors.New("missing response tag")
 	}
+	if r.tree != nil {
+		return m.treeReply(r, msg), nil
+	}
 	if r.method == proto.MethodSessionSummary {
 		return m.summaryReply(r, msg), nil
 	}
@@ -430,7 +433,7 @@ func (m *Model) listedVisible(rows []proto.SessionSummary) {
 const maxBackground = 8
 
 func (m *Model) liveReady(l proto.SessionsLive) tea.Cmd {
-	cmds := []tea.Cmd{m.acceptLive(l.Sessions), m.history(), m.requestDirs(), m.requestGit(), m.requestPreview(m.opts.Cwd)}
+	cmds := []tea.Cmd{m.acceptLive(l.Sessions), m.history(), m.requestDirs(), m.refreshDraftContext()}
 	if m.startup && m.opts.File != "" {
 		m.startup = false
 		t := m.cur

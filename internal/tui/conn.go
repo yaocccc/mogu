@@ -32,6 +32,7 @@ type delayedHistory struct{ gen, version uint64 }
 // request tags an ordered call; its response is handled in receive.go in
 // wire order with patches. Fields beyond method/session are follow-up context.
 type request struct {
+	tree                     *draftTree
 	wake                     *commandWake
 	preview                  *imagePreview // one fs.preview click, not just a tab or path
 	activeCache              map[string]int64
@@ -67,7 +68,9 @@ func (m *Model) call(r request, p any) tea.Cmd {
 	c, gen, life := m.conn, m.generation, m.ctx
 	return func() tea.Msg {
 		timeout := 45 * time.Second
-		if r.method == proto.MethodSessionCompact {
+		if r.method == proto.MethodWorktreesCreate {
+			timeout = 75 * time.Second // daemon allows 60s for creation
+		} else if r.method == proto.MethodSessionCompact {
 			// The daemon waits for the native compaction turn to finish.
 			timeout = 6 * time.Minute
 		}
@@ -205,7 +208,11 @@ func (m *Model) dropConnection() {
 		m.detachInput(t)
 		t.dirty = true
 	}
-	if uncertain {
+	m.tree = nil
+	if m.treeCreate != nil {
+		m.treeCreate = nil
+		m.treeUnknown()
+	} else if uncertain {
 		m.warn(m.tr("Disconnected before receipt · not resent · ", "回执前断线 · 未自动重发 · ") + m.keyLabel("mogu.session.pending"))
 	} else if forking {
 		m.warn(m.tr("Disconnected from the daemon · the fork result is unknown and was not retried; check the history list", "与 daemon 断开 · 分叉结果未知，未自动重试；请查看历史列表"))

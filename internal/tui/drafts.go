@@ -88,7 +88,7 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 	}
 	t.session, t.logicalID, t.creationID, t.creationState, t.draftThinking = info.Session, info.LogicalID, "", "", ""
 	m.saveTab(t, info.Modified)
-	t.draftRoute = ""
+	t.draftRoute, t.projectCwd = "", ""
 	t.cwd = cmp.Or(info.Cwd, t.cwd)
 	if t.echo == nil || !t.sending {
 		// Disconnected and reconnected meanwhile: just attach.

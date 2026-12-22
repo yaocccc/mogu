@@ -172,7 +172,7 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 			t.creationID = ""
 		case "bound":
 			if v.LogicalID != "" {
-				t.creationID, t.logicalID = "", v.LogicalID
+				t.creationID, t.logicalID, t.projectCwd = "", v.LogicalID, ""
 				m.saveTab(t, 0)
 				return m.reopenFor(t, actCreateCheck), nil
 			}

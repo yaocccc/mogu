@@ -274,16 +274,23 @@ func (m *Model) setProject(cwd string) tea.Cmd {
 	if cwd == "" || cwd == m.opts.Cwd {
 		return nil
 	}
+	version := m.git.version
 	focus := m.setDraftCwd(cwd)
+	if version == m.git.version { // activating a saved draft may already have refreshed both
+		focus = tea.Batch(focus, m.refreshDraftContext())
+	}
 	m.side.historyOffset = 0
 	m.recent, m.recentPages = nil, recentPager{}
-	return tea.Batch(focus, m.refreshLater(), m.requestGit(), m.requestPreview(cwd))
+	return tea.Batch(focus, m.refreshLater())
 }
 
 func (m *Model) setDraftCwd(cwd string) tea.Cmd {
+	if cwd != m.opts.Cwd {
+		m.dismissWorktree()
+	}
 	m.opts.Cwd = cwd
 	t := m.cur
-	if !t.draftOnly() || t.cwd == cwd {
+	if !t.draftOnly() || t.draftProject() == cwd {
 		return nil
 	}
 	t.comp = completion{}

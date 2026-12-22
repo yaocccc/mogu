@@ -466,6 +466,9 @@ func (m *Model) scroll(delta int) {
 // draft tab the first send creates a session and subscribes before submit.
 func (m *Model) send(follow bool) tea.Cmd {
 	t := m.cur
+	if m.tree != nil && m.tree.tab == t || m.treeCreate != nil && m.treeCreate.tab == t {
+		return m.warn(m.tr("Worktree request pending · draft kept", "工作树请求处理中 · 草稿已保留"))
+	}
 	draft := t.editor.Value()
 	text := strings.TrimSpace(draft)
 	if text == "" {
@@ -478,6 +481,12 @@ func (m *Model) send(follow bool) tea.Cmd {
 		}
 		return cmd
 	}
+	return m.sendInput(t, draft, follow, false)
+}
+
+// A linked draft resumes here only for the exact input checked by worktrees.list.
+// Don't dispatch slash commands again when an asynchronous reply arrives.
+func (m *Model) sendInput(t *tab, draft string, follow, checked bool) tea.Cmd {
 	meta := t.meta()
 	switch {
 	case m.workspace != nil && t.unlisted():
@@ -500,13 +509,16 @@ func (m *Model) send(follow bool) tea.Cmd {
 	}
 	// Only images the text still refers to are sent, renumbered from 1.
 	draft, images := referencedImages(draft, t.images)
-	text = strings.TrimSpace(draft)
+	text := strings.TrimSpace(draft)
 	params := proto.SubmitParams{Session: t.session, Text: text, Images: images}
 	if promptTooLarge(params) {
 		return m.warn(fmt.Sprintf(m.tr("The message with its images exceeds the %d MiB limit · draft kept; remove some [imageN]", "消息连同图片超过 %d MiB 上限 · 草稿已保留，请删除部分 [imageN]"), promptFrameLimit>>20))
 	}
 	if !m.checkRouteSend(t, images) {
 		return nil
+	}
+	if !checked && t.draftOnly() && t.projectCwd != "" {
+		return m.listDraftTrees(t, true)
 	}
 	intent := ""
 	bind := meta.SelectedRoute == ""
