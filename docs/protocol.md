@@ -1,6 +1,6 @@
 # The Mogu Protocol: Write Your Own Client
 
-[简体中文](protocol.zh-CN.md) · [Back to README](../README.md) · [User guide](guide.md) · [Roadmap](../README.md#roadmap) · [Documentation](../README.md#documentation)
+[简体中文](protocol.zh-CN.md) · [Documentation](../README.md#documentation) · [User guide](guide.md) · [Architecture](architecture.md) · [Protocol index](#protocol-index)
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
@@ -10,7 +10,7 @@ Build a client in any language: the terminal UI, a web page, a mobile app, an ed
 2. [Check the version](#version-check) on every connection. Protocol 5 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
-See the [method and event index](guide.md#protocol-overview). The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go) and [dashboard.go](../internal/view/dashboard.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
+See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go) and [dashboard.go](../internal/view/dashboard.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
 
 ## A complete example
 
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.1.0 on myhost (protocol 5)
+mogud 0.2.1 on myhost (protocol 5)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -58,7 +58,7 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 **Where the URL and credential come from.**
 
-- A client on another machine (and any browser) gets its credential by pairing; the user supplies the URL. The official client reads `MOGU_URL` and `MOGU_TOKEN` (the device credential); doing the same keeps your client familiar. See [Pairing](guide.md#pairing).
+- A client on another machine (and any browser) gets its credential by pairing; the user supplies the URL. The official client reads `MOGU_URL` and `MOGU_TOKEN` (the device credential); doing the same keeps your client familiar. See [Pairing and remote access](configuration.md#pairing-and-remote-access).
 - Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url` (first loopback listener, otherwise the first listener), `urls` (all listen addresses), `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
 
 **Message size.** Snapshots of long sessions can be several megabytes. Limits apply to each decrypted JSON message: the daemon accepts up to 16 MiB on `/ws` and 1 KiB on `/pair`; official clients accept 128 MiB and 4 KiB.
@@ -87,9 +87,7 @@ Close code `4401` is unauthenticated. Report it as "credential not accepted", bu
 
 **Records.** Each direction uses its Noise transport cipher (counter nonces, empty associated data). A JSON message is split into chunks of at most 65,518 bytes. Each chunk gets one leading flag byte (`1` = more follows, `0` = last) and is encrypted into one binary WebSocket message of at most 65,535 bytes. Non-final chunks must be full. Empty messages, other flags, oversize messages and failed decryption (tampering, replay, reordering, truncation) end the connection; never reuse its keys. Deliver a message only after all of its chunks authenticate.
 
-**Protects** the PIN, credential and every frame from eavesdropping and modification on the network path, with fresh ephemeral keys per connection. **Does not protect:** traffic metadata (addresses, timing, sizes, path) or `/healthz`; a browser page whose code can be altered (for example served over plain `http://`); a credential that has already leaked, such as one sent over plain `ws://` by earlier versions (revoke it and pair again). The hashes in `paired-devices.json` authenticate the daemon: whoever holds them can impersonate the daemon to those devices and receive their credentials, so protect that file as a secret. This design has not been independently audited.
-
-**Compatibility and upgrade.** Auth 1 and auth 2 do not interoperate in either direction, and clients do not fall back. Upgrade `mogud`, local and remote TUIs, the WebUI assets and custom clients together. Existing pairings keep working: credentials and `paired-devices.json` are unchanged, and the WebUI keeps its saved credentials at the same page origin and daemon address, so no pairing is needed again.
+**Protects** the PIN, credential and every frame from eavesdropping and modification on the network path, with fresh ephemeral keys per connection. **Does not protect:** traffic metadata (addresses, timing, sizes, path) or `/healthz`; a browser page whose code can be altered (for example served over plain `http://`); an already leaked credential (revoke it and pair again). The hashes in `paired-devices.json` authenticate the daemon: whoever holds them can impersonate the daemon to those devices and receive their credentials, so protect that file as a secret. This design has not been independently audited.
 
 ## Messages
 
@@ -109,7 +107,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.1.0","protocol":5,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":5,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -217,7 +215,7 @@ After reconnecting, query each outstanding receipt with `operations.get {operati
 - Operation responses, `session.operationChanged` and `meta.pendingOperations` include an optional `seq` (nondecreasing for one operation ID). Ignore a lower sequence; if either value is absent or zero, use the previous status handling.
 - `operations.acknowledge {operationId}` records that a person has seen the uncertain outcome. It does not resend input, lift the independent tail fence or authorize another write.
 
-For a read-only recovery example, run [minimal-client](../examples/minimal-client/main.go) with the paired connection settings and `MOGU_OPERATION_ID` set to the **original** ID. It verifies that the reply contains the requested `operationId` and a nonempty `state`. It never submits input. An old server, a lookup error or `not_found` does not grant a retry. See [backup and restore](guide.md#stop-back-up-and-restore) before changing server versions.
+For a read-only recovery example, run [minimal-client](../examples/minimal-client/main.go) with the paired connection settings and `MOGU_OPERATION_ID` set to the **original** ID. It verifies that the reply contains the requested `operationId` and a nonempty `state`. It never submits input. An old server, a lookup error or `not_found` does not grant a retry. See [backup and restore](configuration.md#backup-and-restore) before changing server versions.
 
 **Identify a write barrier**
 
@@ -300,7 +298,7 @@ See [`Snapshot.Apply`](../internal/proto/apply.go) for the reference implementat
 **Paged history.** The `maxBytes` budget defaults to 64 KiB if omitted or zero. It covers encoded transcript items, not metadata or the entire WebSocket message. Snapshot `itemBase` is the absolute index of the first returned item (default 0).
 
 - At the top of the loaded history, call `session.history` with `{session,before,revision,maxBytes}`, using the current base as the exclusive `before`. The result `{revision,itemBase,items}` covers exactly `[itemBase,before)`. Prepend it only if the session, revision and boundary still match. A stale revision conflicts: discard the page rather than mixing revisions. At base 0 there is no earlier page.
-- An item too large for a page is represented by a placeholder with `deferredBytes`. To load it on demand, call `session.itemChunk` with `{session,index,revision,offset}` (absolute item index; start at byte offset 0). Each reply is `{revision,data,next,done}`. Base64-decode each `data` separately, append the bytes and use `next` as the next offset until `done`. Parse the assembled item JSON only then; never combine chunks from different revisions. `deferredBytes` is the length of exactly those assembled bytes, including any complete `display`. With `toolDisplay`, a placeholder for a tool, including a running tool, can carry a compact `display` without `detail`, evaluated from the original item. It then also carries the item's `toolName` and `toolId` when each fits whole in the page budget; identifiers that do not fit are omitted, never truncated, and the card and item `id` take precedence. Show an available compact card in place of an older cached card while the full item loads. For a recording read by task, use only the placeholder's or full item's own `toolId`; never derive an ID or tool name from display text. Without a compact card, the placeholder has no tool identity.
+- An item too large for a page is represented by a placeholder with `deferredBytes`. To load it on demand, call `session.itemChunk` with `{session,index,revision,offset}` (absolute item index; start at byte offset 0). Each reply is `{revision,data,next,done}`. Base64-decode each `data` separately, append the bytes and use `next` as the next offset until `done`. Parse the assembled item JSON only then; never combine chunks from different revisions. `deferredBytes` is the length of exactly those assembled bytes, including any complete `display`. With `toolDisplay`, a placeholder for a tool, including a running tool, can carry a compact `display` without `detail`, evaluated from the original item. It then also carries the item's `toolName` and `toolId` when each fits whole in the page budget; identifiers that do not fit are omitted, never truncated, and the card and item `id` take precedence. Show an available compact card in place of an older cached card while the full item loads. Without a compact card, the placeholder has no tool identity.
 - Add `"lazyToolDetails":true` to a paged subscription to receive finished tools, including those with a tool view, as summaries: `toolSummary: true`, an argument hint `toolHint`, a short output preview in `text`, plus identity, status and source fields, without arguments, details, attachments or thinking. Snapshots, history pages and patches budget the summary size, so a large Bash output, file or diff no longer fills a page; summaries are never `deferredBytes` placeholders and advertise no full size. Running tools keep streaming within the page budget. A replacement can contain a `deferredBytes` placeholder for an oversized tool alongside later items. When the tool finishes, a later patch replaces it with a summary. Fetch the original only when the user expands it or opens native details, through the same `session.itemChunk` call using the item's absolute index and the current revision. Clients may cache the full item and show it in place of the summary until a patch replaces that item or the client resubscribes.
 - Patch indices remain absolute; for a loaded item subtract the current base before indexing the local array. On `windowReset: true`, resubscribe with the same byte budget instead of applying the patch. Clients may hold different amounts of history at the same revision.
 
@@ -314,7 +312,7 @@ The daemon can attach a resolved [`display`](../internal/view/tool_display.go) t
 {"plugin":"review","genericDetail":true,"title":[{"text":"Review · "},{"text":"src/parser.go","code":true}],"badge":[{"text":"Approved","tone":"success"}],"blocks":[{"kind":"output","text":"No issues."}]}
 ```
 
-- `plugin` identifies the source: an enabled plugin ID, or the reserved `@host` for [templates built into mogud](tool-views.md#built-in-templates-and-precedence). Do not treat `@host` as a plugin that can be listed or configured. The other fields are optional: `expanded` suggests initial expansion; `title` and `badge` are span arrays; `blocks` is the card body. Current tool cards set `genericDetail:true`: keep the host’s native tool details. They do not preload `detail` or named pages, even on a full item. A card or row may carry `timer:{startedAt,finishedAt?}` in Unix milliseconds. Tick locally until a finish is supplied.
+- `plugin` identifies the source: an enabled plugin ID, or the reserved `@host` for [templates built into mogud](tool-views.md#worker-and-built-in-templates). Do not treat `@host` as a plugin that can be listed or configured. The other fields are optional: `expanded` suggests initial expansion; `title` and `badge` are span arrays; `blocks` is the card body. Current tool cards set `genericDetail:true`: keep the host’s native tool details. They do not preload `detail` or named pages, even on a full item. A card or row may carry `timer:{startedAt,finishedAt?}` in Unix milliseconds. Tick locally until a finish is supplied.
 - Each span has `text`, optional `tone` (`default`, `muted`, `dim`, `accent`, `success`, `warning`, `danger`) and optional boolean `bold`, `italic`, `underline`, `strike`, `code`. Concatenate in order. Block `kind` selects `line`, `heading`, `text` or `field` with `spans` (and a plain `label` for fields); `code`, `output` or `markdown` with a `text` string; `section` with `label`, nested `blocks` and initial `collapsed`; `list` with `rows`; or `button` with `label`. `omitted` counts clipped lines or matching rows left out.
 - A row may have `spans`, `meta` (also spans), optional `marker` (spans: a leading mark or icon; if their concatenated text is exactly `[loading]`, with no extra whitespace, clients show an accent-colored animated loading indicator instead, or a static fallback if they cannot animate, regardless of tool name or `markerLabel`; elsewhere this text is literal), `markerLabel` (plain text: the marker's screen-reader and hover label, not shown separately), `hint` (spans after the title that may be truncated; it does not change the named view title), `timer` and nested `blocks`. `collapsed:true` initially folds the row’s blocks.
 - Treat all content as untrusted text. Only `markdown` allows inline emphasis, bold, strike and code; never execute HTML, links, terminal controls or commands. Skip unknown kinds. Keep the actual tool name, error state and access to the raw result. No template, callbacks or bridge instructions are needed. Missing or unusable views fall back to ordinary rendering.
@@ -389,7 +387,7 @@ The Codex response deadline also covers waiting for the transport and writing th
 
 Supported native Codex approvals (`confirm` or `select`) may include `"trustDirectory":"/home/me/work/mogu"`. Display the full path and a non-default **Trust (mogu)** action. Send `"trustDirectory":true` with the session, dialog and `bindingEpoch`, without `value`, `confirmed` or `cancelled`. Clients never choose a path. The daemon rejects unadvertised grants. Native choices such as allowing a specific command or host for a session are separate.
 
-Only a successful one-time answer can persist the bound working directory in [mogud.json](guide.md#mogudjson). If saving fails the current approval may already have taken effect. The daemon automatically submits one-time answers for eligible pending and future approvals in Codex sessions with that exact cwd, across clients and restarts. Claimed, withdrawn and expired requests and ordinary questions are excluded. Commands, network access, file changes and permissions can affect resources outside that directory. Global `trustAll` is configurable only on the daemon host.
+Only a successful one-time answer can persist the bound working directory in [mogud.json](configuration.md#mogudjson). If saving fails the current approval may already have taken effect. The daemon automatically submits one-time answers for eligible pending and future approvals in Codex sessions with that exact cwd, across clients and restarts. Claimed, withdrawn and expired requests and ordinary questions are excluded. Commands, network access, file changes and permissions can affect resources outside that directory. Global `trustAll` is configurable only on the daemon host.
 
 Use `method` to choose the dialog UI. Treat `title` and `placeholder` as display text, not as a protocol. Codex user input requests must fit a single blocking `input` or `select` dialog. For `input`, `options` are suggestions: accept a label or free text. For `select`, the answer must match an offered label. Unsupported requests are rejected; asynchronous assistant messages do not open dialogs or send user input.
 
@@ -440,7 +438,7 @@ A running session is read through its agent, so earlier turns can be forked whil
 
 These do not need a session:
 
-- **Dashboard.** `dashboard.subscribe` returns the full current statistics (`view.Dashboard`) at once; after that, `dashboard.changed` events carry full replacements to subscribed connections only. `dashboard.unsubscribe` stops them. Both are idempotent, per connection. `revision` only compares within one daemon lifetime, so subscribe again after reconnecting. `{"passive":true}` subscribes without starting or keeping history scans: the connection gets the same snapshots and events, including `pluginCards` and `pluginMeters`. Use it when no history widget is shown, or after a full subscription failed with `unavailable/no_pi_history`; passive subscriptions succeed without history sources, with `failed` set. Subscribing again switches the mode.
+- **Dashboard.** `dashboard.subscribe` returns the full current statistics (`view.Dashboard`) at once; after that, `dashboard.changed` events carry full replacements to subscribed connections only. `dashboard.unsubscribe` stops them. Both are idempotent, per connection. `revision` only compares within one daemon lifetime, so subscribe again after reconnecting. `{"passive":true}` subscribes without starting or keeping history scans: the connection gets the same snapshots and events, including `pluginCards` and `pluginMeters`. Use it when no history widget is shown, or after a full subscription failed with `unavailable/no_history_store`; passive subscriptions succeed without history sources, with `failed` set. Subscribing again switches the mode.
   The activity heatmap covers 36 weeks including the current week. `window.counts` contains 252 daily counts starting on the daemon-local Monday `window.start`; `todayIndex` indexes that array. For N visible weeks use `window.stats.byWeeks[N-1]` when available (unique sessions and projects, not a sum).
 
 ### Plugin commands and Dashboard cards
@@ -486,7 +484,7 @@ For `plugins.run` from an existing subscription, you can include `session` and t
 
 Present the result only in the still-current originating view. Browse, select and scroll locally. Ignore unsupported views without losing `notify` or `editor`. Use native controls, not plugin renderer code. Discard late replies after navigation, a binding change or disconnect; do not rerun a command to reopen its view.
 
-The [optional snapshot](guide.md#command-panels-and-snapshots) is input to the Lua command, not a client field. Clients cannot select a provider or supply its arguments. The daemon checks the subscription, epoch and history access before sharing data. The command may still return a fallback if the snapshot is unavailable.
+The [optional snapshot](plugins.md#command-panels-and-snapshots) is input to the Lua command, not a client field. Clients cannot select a provider or supply its arguments. The daemon checks the subscription, epoch and history access before sharing data. The command may still return a fallback if the snapshot is unavailable.
 
 ### Plugin card actions
 
@@ -534,7 +532,7 @@ Both displays belong to the daemon host shown in the sidebar workspace, not to t
 
 Each `proto.PluginInfo` has `id` and the following settings and status:
 
-- Read `name`, `description`, `descriptionZh` and `version` from the response. Current daemons use the plugin’s returned metadata, not the old `-- @name`, `-- @description`, `-- @descriptionZh` or `-- @version` comments. Display the ID if the name is missing and allow an empty description. Prefer a nonempty `descriptionZh` for Simplified Chinese. Treat display text as untrusted and use the exact `id` for requests.
+- Read `name`, `description`, `descriptionZh` and `version` from the response. Display the ID if the name is missing and allow an empty description. Prefer a nonempty `descriptionZh` for Simplified Chinese. Treat display text as untrusted and use the exact `id` for requests.
 - `enabled` means listed in `mogud.json`; `active` means running. `available` means the source is safe and readable, not that it will load successfully.
 - Optional `PluginInfo.toolViews` lists the running plugin's declared `driver:tool` keys, not templates or a guarantee of selection. The lexically first plugin ID wins each key independently for cards and usage. Overriding a card does not replace its usage declaration.
 
@@ -630,3 +628,43 @@ The protocol is a public contract for third-party clients:
 - **Everything else comes from the daemon over the protocol.** A client never reads files on the daemon host and never starts agents. It may run on a different machine, and the official client works the same way.
 - **A device credential is powerful.** Anyone holding it can make the daemon run the agent and its tools (read and write files, run commands) as the daemon user. Store it like a password, and do not log it or put it in URLs that end up in logs. Dashboard subscribers also see aggregate statistics for every project on the daemon host.
 - **No built-in TLS, but encrypted WebSockets.** The daemon listens on loopback and, optionally, on literal private IPv4 addresses; every TCP WebSocket uses the [encrypted transport](#transport-encryption). Use a trusted TLS reverse proxy (`wss://`) or an SSH tunnel across the internet, and pair the client.
+
+## Protocol index
+
+All methods, events and error codes defined in [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go) for protocol `5` (validated by `tests/check-docs.py`).
+
+| Section | Methods |
+| --- | --- |
+| [Daemon](#version-check) | `daemon.info`, `client.enableFeatures`, [`daemon.reload`](#other-features-and-compatibility), [`daemon.shutdown`](#6-leave) |
+| [Session lists](#listing-and-reopening-sessions) | `sessions.live`, `sessions.list`, `sessions.dirs` |
+| [History management](#renaming-deleting-and-hiding-sessions) | `sessions.rename`, `sessions.delete`, `sessions.hide`, `sessions.restore` |
+| [Projects](#1-discover) | `projects.list`, `projects.add`, `projects.use`, `projects.rename`, `projects.pin`, `projects.delete` |
+| [Host queries](#other-features-and-compatibility) | `models.preview`, `fs.dirs`, `fs.files`, `fs.git` |
+| [File preview](#assistant-file-previews) | `fs.preview` |
+| [Session handles](#2-get-a-session-handle) | `session.new`, `session.open` |
+| [Subscription & history](#3-subscribe-and-follow) | `session.subscribe`, `session.history`, `session.itemChunk` |
+| [Tool views](#declarative-tool-views) | `session.toolView` |
+| [Routing & recovery](#routed-submissions) | `session.selectRoute`, `session.submit`, `session.cancelPending`, `session.resumePending`, `operations.get`, `operations.acknowledge` |
+| [Session actions](#4-act) | `session.abort`, `session.dequeue`, `session.compact`, `session.models`, `session.commands` |
+| [Dialogs & questionnaires](#5-answer-dialogs) | `session.dialog` |
+| [Leave](#6-leave) | `session.unsubscribe`, `session.close` |
+| [Fork](#7-fork-from-a-turn) | `session.fork` |
+| [Shared speed](#other-features-and-compatibility) | `speed.list`, `speed.set` |
+| [Dashboard](#other-subscriptions-and-data) | `dashboard.subscribe`, `dashboard.unsubscribe` |
+| [Plugin commands](#plugin-commands-and-dashboard-cards) | `plugins.run` |
+| [Card actions](#plugin-card-actions) | `plugins.act` |
+| [Summaries](#session-summaries) | `session.summary` |
+| [Plugin settings](#plugin-settings) | `plugins.list`, `plugins.setEnabled`, `plugins.reload` |
+| [Backend tools](#backend-tool-settings) | `backend.tools`, `backend.setToolDisabled` |
+| [Plan usage settings](#plan-usage-settings) | `usage.settings`, `usage.setEnabled`, `usage.setSource` |
+| [Plan usage & accounts](#other-features-and-compatibility) | `usage.plans`, `usage.unsubscribe`, `accounts.list`, `accounts.unsubscribe` |
+
+| Audience | Events |
+| --- | --- |
+| All connections | [`sessions.live`, `sessions.changed`, `projects.changed`](#1-discover), [`speed.changed`](#other-features-and-compatibility), [`usage.settingsChanged`](#plan-usage-settings), [`backend.toolsChanged`](#backend-tool-settings) |
+| All connections (plugins) | [`plugins.commandsChanged`](#plugin-commands-and-dashboard-cards), [`plugins.sidebarChanged`](#plugin-sidebar-and-footer), [`plugins.summaryChanged`](#session-summaries), [`plugins.changed`](#plugin-settings) |
+| Session subscribers | [`session.patch`](#3-subscribe-and-follow), [`session.operationChanged`](#routed-submissions), [`session.notify`, `session.editor`](#5-answer-dialogs), [`session.closed`](#6-leave) |
+| Dashboard subscribers | [`dashboard.changed`](#other-subscriptions-and-data) |
+| Usage / account subscribers | [`usage.changed`, `accounts.changed`](#other-features-and-compatibility) |
+
+[Error codes](#errors): `bad_request`, `conflict`, `unknown_method`, `not_found`, `busy`, `read_only`, `backend`, `unknown`, `internal`, `unavailable`

@@ -1,0 +1,169 @@
+# 后端接入指南
+
+[English](backends.md) · [文档导航](../README.zh-CN.md#文档) · [架构设计](architecture.zh-CN.md) · [贡献指南](../CONTRIBUTING.zh-CN.md) · [测试指南](testing.zh-CN.md)
+
+本文面向维护 Pi / Codex 适配器或在 `mogud` 中接入新原生后端（如 Claude Code、ACP 或自定义 agent）的开发者，说明核心契约、工厂注册点、常见陷阱与边界约束。修改派发、结算或空闲回收逻辑前，请同时查阅[会话状态机](design/session-state-machine.zh-CN.md)。
+
+## 同级后端模型
+
+- **同一目录树下的同级实现。** 所有生产后端（`pi`、`codex` 及未来适配器）都在 `internal/daemon/backend/` 下实现同一套中性契约。假驱动（[fake.go](../internal/daemon/driver/drivertest/fake.go)、[fake_rpc.py](../tests/fake_rpc.py)、[fake_codex_app_server.py](../tests/fake_codex_app_server.py)、[fake_daemon_blank.py](../tests/fake_daemon_blank.py)）仅用于测试，绝不在生产环境注册。
+- **核心与客户端不按后端名分支。** 核心 daemon（`backend/` 之外的 `internal/daemon`）、TUI 和 Web 仅按声明的 `driver.Capabilities`、`Factory.Projection`、`Factory.Storage` 及可选接口判断能力，绝不依赖后端 kind 字符串或模型提供方名称。
+- **自动边界门禁。** [backend_boundary_test.go](../internal/archtest/backend_boundary_test.go) 禁止非适配 Go 代码导入 `internal/daemon/backend/<kind>`（`tooldefs` 及三处显式测试装配文件除外），并禁止在生产 Go 代码字面量中出现后端或模型提供方名称；[backend_test.go](../internal/archtest/backend_test.go) 禁止在 `driver`、`execution`、`catalog` 中构造原生协议帧；[backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 在 Web 源码中执行同样的名称禁令。
+
+## 核心接口
+
+所有适配器必须实现 [driver.go](../internal/daemon/driver/driver.go) 中的两个核心接口：
+
+- **`driver.Driver`**：内嵌 `driver.HistoryReader`（`ReadHistory`），并实现 `Models`、`Discover`、`Open`。
+- **`driver.Binding`**：代表单个活跃原生写者句柄，提供 `Source()`（返回包含 `driver.NativeKey` 与单调递增绑定代次的 `{Key, Epoch}`）、`Send(ctx, Input) (Receipt, error)`、`Stop(ctx)`、`Events() <-chan Event` 与 `Close()`。
+
+任何实现都必须满足以下六条不变量：
+
+1. **冷读绝不获取写者。** `ReadHistory`、`Discover`、`Models` 都是只读冷读，绝不能启动或恢复写者进程、改写原生存储或依赖活跃绑定。
+2. **准确区分投递证据（`Receipt.State` 与 `Disposition`）。** `Send` 必须在 `Receipt.State` 中准确区分 `Accepted`、`Rejected`、`NotWritten` 和 `Unknown`，并在 `Disposition` 中区分 `Started`、`Queued` 和 `Handled`。超时、取消或传输错误都不能证明请求未写入：只要结果不确定，就必须返回 `Unknown`（保留 `driver.ErrDeliveryUnknown`），绝不能返回 `NotWritten`，也绝不能自动重发。同理，`Open` 只有在明确证明尚未尝试创建原生会话时才能返回 `driver.ErrCreateNotWritten`。daemon 会将不确定结果记入投递账本，后续按回执对账。
+3. **设置校验且禁止静默降级。** 写入提示词前必须核验请求的模型、提供方、思考档位、速度档位与图片能力（核验通过后调用 `Input.ConfirmSettings`），绝不静默回退到其他模型或丢弃不支持的思考/压缩参数；不满足时应在写入前拒绝并返回 `NotWritten`。
+4. **幂等 `Close()` 与清理围栏。** `Close()` 必须可重复调用，能够中断阻塞中的调用并关闭 `Events()`。若清理失败或无法确认写者退出，daemon 会保持写者槽位处于围栏状态（[binding_close.go](../internal/daemon/binding_close.go) 中的 `cleanupFenced`），在清理成功前阻止新发送和写者替换。
+5. **仅发布带归属的类型化事件。** 每条 `driver.Event` 都携带固定的 `Source`（`{Key, Epoch}`）和单调 `Seq`。`DisplayUpdate` 只能包含投影后的原生归属字段，绝不透传原始原生协议帧、无归属回显、累加型 Token 增量（Token 必须是原生快照）或图片本地路径（仅允许校验后的内联数据）。`Live` 与 `State` 帧只是展示快照，绝非投递回执。
+6. **活跃能力取交集。** [controller.go](../internal/daemon/execution/controller.go) 中的 `execution.Session.Actions(driver.Capabilities)` 会将工厂声明的 `driver.Capabilities` 上限（[registry.go](../internal/daemon/driver/registry.go)）与活跃 `driver.Binding` 实际实现的接口取交集；只声明标志而未实现接口不会启用操作，反之亦然。
+
+## 可选能力接口
+
+适配器通过按职责拆分的小接口声明额外能力，由 daemon 或执行控制器按需检查。
+
+### 路由、模型与速度
+
+| 接口 | 方法 | 位置 | 职责 |
+| --- | --- | --- | --- |
+| `driver.RouteCatalog` | `RouteModels` | [driver.go](../internal/daemon/driver/driver.go) | 返回可选模型、默认选择、思考档位、图片输入支持与速度档位。 |
+| `driver.LiveCatalog` | `LiveModels` | [driver.go](../internal/daemon/driver/driver.go) | 从已持有的绑定查询可选模型，不启动新进程。 |
+| `driver.SpeedProvider` / `driver.SpeedPreference` | `SpeedPreference` / `State`, `Watch`, `Set` | [driver.go](../internal/daemon/driver/driver.go) | 实例级共享速度偏好及修订序。 |
+
+### 执行与生命周期
+
+| 接口 | 方法 | 位置 | 职责 |
+| --- | --- | --- | --- |
+| `driver.ExecutionPolicyProvider` | `ExecutionPolicy` | [execution.go](../internal/daemon/driver/execution.go) | 声明稳定的原生写者语义（`DeferNextSelection`、`UnkeyedTurns`、`PrimaryStopQueue`、`LateTurnReceipt`、`DelayedHistoryStable`、`EOF`、`FenceCleanupFailure`、`ResetFailureOnOpen`、`RetireUnwatched`）。 |
+| `driver.WriteBarrier` | `SendWritten` | [driver.go](../internal/daemon/driver/driver.go) | 原生写入尝试完成或被排除后关闭 `written`，在收到 ACK 前为后续写入定序。 |
+| `idleEvidence` 与后台检查 | `ConfirmIdle`, `BackgroundIdle` | [controller.go](../internal/daemon/execution/controller.go) | 活跃绑定空闲检查；空闲回收前 `ConfirmRelease` 会同时核验两者，无法确认空闲时保留写者。 |
+| `CheckNext` 预检 | `CheckNext` | [controller.go](../internal/daemon/execution/controller.go) | 出队下一条待派发操作前的只读预检。 |
+| `driver.DraftStore` | `InspectDraft`, `InspectDraftLeaf`, `FenceDraft`, `DiscardEmptyDraft` | [driver.go](../internal/daemon/driver/driver.go) | 校验草稿磁盘身份与叶节点、加围栏及清理空草稿（Pi）。 |
+
+接入新后端时 `driver.ExecutionPolicy` 的关键选择：
+
+- **轮次关联：** 若原生事件没有稳定轮次 ID（如 Pi，需配对起止边并依赖独立空闲证明），设 `UnkeyedTurns: true`；若被中断的 `Send` 仍可能返回原生轮次 ID（如 Codex），设 `LateTurnReceipt: true`。
+- **流结束与清理围栏：** 按需在 `driver.RetainOnEOF`（默认：标记失败并保留槽位）、`driver.ReleaseOnEOF`（Codex：标记失败并在未关闭时释放）和 `driver.FencedReleaseOnEOF`（Pi：将 `driver.BindingExited` 并入 EOF 并在清理期间维持围栏）之间选择 `EOF`；若清理失败必须继续围栏槽位，同时设 `FenceCleanupFailure: true`。
+- **预检与回收：** `DeferNextSelection`、`PrimaryStopQueue`、`DelayedHistoryStable`、`ResetFailureOnOpen` 和 `RetireUnwatched` 仅在原生写者确有对应语义时启用（零值 `driver.ExecutionPolicy` 不启用任何特殊处理）。
+
+### 历史、标题与对账
+
+| 接口 | 方法 | 位置 | 职责 |
+| --- | --- | --- | --- |
+| `driver.SpanReader` | `ReadSpans` | [spans.go](../internal/daemon/driver/spans.go) | 在同一原生版本下批量读取多个 `driver.Span` 区间。 |
+| `driver.LiveHistoryReader` | `ReadLiveHistory` | [driver.go](../internal/daemon/driver/driver.go) | 直接从已持有的活跃绑定读取历史。 |
+| `driver.TitleReader` / `driver.CachedTitleReader` | `ReadTitles`, `CachedTitle` | [titles.go](../internal/daemon/driver/titles.go) | 为列表页提供只读展示标题（不持久化进逻辑会话索引）。 |
+| `driver.TurnEvidenceReader` | `ReadTurnEvidence` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | 冷读已持久化轮次回执，不启动写者（`driver.ReceiptEvidence`，Codex）。 |
+| `driver.IdleProver` / `driver.IdleProof` | `AcquireIdle` / `Check`, `Close` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | 跨越观测与提交的原生存储空闲证明（`driver.BranchEvidence`，Pi）。 |
+| `projectedReader` | `ReadProjectedSpans` | [route_history.go](../internal/daemon/route_history.go) | 提供包含工具输出、推理与图片的展示投影（高于仅含可公开文本的 `Record.Text`）。 |
+| `incrementalDriver`, `metadataProbe`, `identifiedRoot` | `NewMetadataWalk`, `ProbeMetadata`, `DiscoveryNamespace`, `DiscoveryFingerprint` | [scanner.go](../internal/daemon/catalog/scanner.go) | 单次遍历目录扫描、缺失项探测与规范存储身份。 |
+
+### 会话操作与交互对话
+
+| 接口 | 方法 | 位置 | 职责 |
+| --- | --- | --- | --- |
+| `driver.Responder` | `Answer` | [dialog.go](../internal/daemon/driver/dialog.go) | 向活跃绑定提交待处理审批、输入提示和问卷回复；必须校验适配器自有的 `Dialog.ID`、作用域与过期时间，在源头拒绝不支持的请求，并仅在明确未写入且原请求仍待答复时返回 `driver.ErrAnswerNotWritten`。 |
+| `driver.Forker` | `Fork` | [fork.go](../internal/daemon/driver/fork.go) | 按用户轮次游标分叉，可在驱动和/或活跃绑定实现；活跃绑定未实现 `Forker` 时绝不回退到冷 `Fork`。 |
+| `driver.Compactor` | `CompactWritten` | [actions.go](../internal/daemon/driver/actions.go) | 原生上下文压缩，并在写入边界关闭 `written`。 |
+| `driver.CommandSource` | `Commands` | [actions.go](../internal/daemon/driver/actions.go) | 列出当前活跃会话的斜杠命令（含目录扩展）。 |
+| `driver.LiveRenamer` | `RenameLive` | [actions.go](../internal/daemon/driver/actions.go) | 复核调用方变更围栏后原地重命名活跃写者。 |
+| `driver.Dequeuer` | `Dequeue` | [actions.go](../internal/daemon/driver/actions.go) | 一次性撤回原生队列；结果不确定时返回 `driver.ErrDeliveryUnknown`。 |
+| `driver.PluginSnapshotReader` | `PluginSnapshot` | [driver.go](../internal/daemon/driver/driver.go) | 从已持有的绑定读取对核心不透明的 JSON 插件快照。 |
+
+### 交接、Dashboard、额度与信任
+
+| 接口 | 方法 | 位置 | 职责 |
+| --- | --- | --- | --- |
+| `driver.PublicHistory` + `historyBudget` | `PublicRecord` + `PrefixBudget` | [driver.go](../internal/daemon/driver/driver.go)、[native_handoff.go](../internal/daemon/native_handoff.go) | 过滤可公开的分支文本并计算跨实例交接新建会话时的 Markdown 摘要预算。 |
+| `dashboardProvider` | `DashboardSource` | [dashboard_disk.go](../internal/daemon/dashboard_disk.go) | 提供 Dashboard 历史活动扫描源；使用指针相等校验（`owner == d`），防止包装类型通过内嵌提升方法越权。 |
+| `driver.AccountProvider` 与 `driver.UsageProvider` | `Accounts`, `UsageProviders`, `UsageFor` | [usage.go](../internal/daemon/driver/usage.go) | 只读账号与套餐额度快照；绝不打开会话、占用写者或刷新凭据。 |
+| `directoryTrustDriver` | `SupportsDirectoryTrust` | [directory_trust.go](../internal/daemon/directory_trust.go) | 带指针相等校验的目录持续信任开关（仅 Codex）。 |
+
+### 存储角色
+
+存储写权限必须通过 `Factory.Storage`（[factory.go](../internal/daemon/backend/factory.go)）在装配层显式授予，不凭普通类型断言放行：
+
+- **`Storage.Files` -> `nativeFileStore`**（[logical_alias.go](../internal/daemon/logical_alias.go)）：仅由 [backends.go](../internal/daemon/backends.go) 的 `fileStore` 授予，向 Pi 开放单文件历史与文件变更权限。
+- **`Storage.Deletion` -> `nativeDeleter`**（[logical_delete.go](../internal/daemon/logical_delete.go)）：仅由 [backends.go](../internal/daemon/backends.go) 的 `deletionStore` 授予，向 Codex 开放线程及子线程删除权限。
+
+每个工厂的 `storage` 回调都只匹配具体的驱动指针类型（如 `*pi.Driver`、`*codex.Driver`），避免任何外层包装结构体通过方法提升获得原生存储权限。
+
+## 工厂注册与发现
+
+- **工厂契约（[factory.go](../internal/daemon/backend/factory.go)）：** 每个适配器注册一个 `backend.Factory`，声明 `Kind`、`Name`、`Implicit`、`Detect`、`Capabilities`、`Projection`、`Index`、`Tools`、`CustomNames`、`Check` 及包内 `args`/`configure`/`storage` 钩子。`configure` 接收 `backend.Options` 并返回 `backend.Result`，只做本地路径检查和内存对象构造，不得探测远端服务或启动写者。
+- **投影标志：** `Factory.Projection` 在实例离线时也能描述历史与事件形态，但绝不能用来授权打开、写入或结算轮次：
+  - `RecordedContext`：对照完整原生分支核验上下文用量（Pi）。
+  - `EventualHistory`：冷读元数据可能滞后于写者的稳定游标（Codex）。
+  - `LiveContext`：上下文用量仅能从活跃 Token 观测获取（Codex）。
+  - `TurnProgress`：按带键事件而非原生帧推导运行进度（Codex）。
+- **索引策略（[index.go](../internal/daemon/backend/index.go)）：** `backend.IndexFormat()` 汇总所有已注册 `Factory.Index`（即 [index.go](../internal/daemon/driver/index.go) 中的 `driver.IndexPolicy`，包含 `LocatorPolicy`、`NativeMutation`、`MissingDeletion` 和 `IdleEvidence`），生成 `driver.IndexFormat`。
+- **关键文件名约定：** 每个链接进来的后端**必须**在 `internal/daemon/backend/<kind>.go` 的 `init()` 中调用 `register(Factory{...})`。[factory_test.go](../internal/daemon/backend/factory_test.go)、[backend_boundary_test.go](../internal/archtest/backend_boundary_test.go) 与 [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 都会直接扫描 `internal/daemon/backend/*.go`（排除 `factory.go`、`index.go` 和 `*_test.go`）来自动发现全部后端 kind，而无需导入适配包。
+- **自动发现与命令行覆盖（[backends.go](../internal/daemon/backends.go)）：** 当 [mogud.json](configuration.zh-CN.md#mogudjson) 省略 `backends` 时，唯一声明 `Implicit: true` 的工厂（`pi`）会被启用；若 `--auto-backends` 为真（默认），还会加入所有 `Detect()` 返回 `true` 的可选工厂。若候选项配置失败、`Health != driver.Ready`，或规范化后的 `Root` 与已分配的原生存储冲突，则自动跳过。一旦 `mogud.json` 显式配置了 `backends`（哪怕是 `[]`），自动发现即完全关闭。启动参数 `--backend-bin ID=BIN`、`--backend-root ID=ABS_DIR` 和 `--backend-arg ID=VALUE` 只能覆盖已启用实例，不能启用或参与发现。`Factory.Check` 为 `mogud doctor` 提供只读本地检查，不启动后端进程也不打开索引目录。
+
+```json
+{
+  "defaultBackend": "codex",
+  "backends": [
+    {"id": "pi", "driver": "pi", "enabled": true},
+    {"id": "codex", "driver": "codex", "enabled": true, "bin": "/usr/local/bin/codex", "root": "/home/user/.codex"}
+  ]
+}
+```
+- **按实例禁用工具（[backend_tools.go](../internal/daemon/backend_tools.go)）：** `Factory.Tools` 将可禁用工具列表暴露给 `backend.tools` 和 `backend.setToolDisabled`，按 `(instanceId, kind)` 持久化到状态目录下的 `backend-tools.json`。开启 `Factory.CustomNames` 后，`Tools` 仅作建议列表，允许输入任意合法工具名。打开写者时，daemon 会将当前禁用列表拍成快照写入 `OpenRequest.DisabledTools`，避免并发修改影响进行中的打开操作。
+
+## 参考实现（Pi 与 Codex）
+
+两个内置适配器代表了不同的原生架构与可复用设计模式：
+
+| 维度 | Pi（[pi.go](../internal/daemon/backend/pi.go)、`backend/pi/`） | Codex（[codex.go](../internal/daemon/backend/codex.go)、`backend/codex/`） |
+| --- | --- | --- |
+| 存储与索引 | 单文件 JSONL 会话；`Storage.Files: true`；`driver.BranchEvidence`；`Projection{RecordedContext: true}` | App Server stdio JSON-RPC；`Storage.Deletion: true`；`driver.ReceiptEvidence`；`Projection{EventualHistory: true, LiveContext: true, TurnProgress: true}` |
+| 进程模型 | 每个活跃写者一个受监管 RPC 进程；冷读直接解析本地 JSONL | 每个活跃会话一个专用写者子进程；冷读使用 30 秒短生命周期元数据子进程（[driver.go](../internal/daemon/backend/codex/driver.go)） |
+| 进程清理 | Linux 子收割进程：重执行 `/proc/self/exe`（`argv[0] = "mogud-pi-reaper"`、`PR_SET_CHILD_SUBREAPER`），stdio 直连 `mogud`，在写者交接/关闭前收割脱离的工具子进程（[supervisor_linux.go](../internal/daemon/backend/pi/runtime/supervisor_linux.go)） | 独立进程组（`Setpgid: true`），配合 Linux `waitid(WNOWAIT)` 检测主进程退出并以进程组 `SIGKILL` 清理（[proc_linux.go](../internal/daemon/backend/codex/rpc/proc_linux.go)、[proc_unix.go](../internal/daemon/backend/codex/rpc/proc_unix.go)）；空闲回收前 `BackgroundIdle` 检查 `thread/loaded/list`（[binding.go](../internal/daemon/backend/codex/binding.go)） |
+| 工具开关 | `CustomNames: true`；白名单 `StartupArgs`，合并重复 `--exclude-tools` / `-xt` 与 `OpenRequest.DisabledTools`（[args.go](../internal/daemon/backend/pi/args.go)） | 5 个固定原生开关（`shell_tool`、`request_user_input`、`update_plan`、`view_image`、`web_search`，见 [capabilities.go](../internal/daemon/backend/codex/capabilities.go)） |
+| 问卷（`ask_question`） | 临时 `--extension` 脚本 + `0600` 权限 `connection.json`（不经 argv/环境变量传凭据）访问回环 MCP，退出时回收并删除临时目录（[mcp.go](../internal/daemon/backend/pi/mcp.go)） | 通过 stdio 注入临时 `"mogu_<rand>"` MCP 配置（`tool_timeout_sec: 86400`）+ 严格校验线程、轮次和精确问题负载的 `mcpServer/elicitation/request` 审批围栏（[mcp.go](../internal/daemon/backend/codex/mcp.go)）；内置 `@host` 协作卡片（[card-collab.json](../internal/daemon/backend/tooldefs/codex/card-collab.json)） |
+
+编写新适配器时值得复用的关键细节：
+
+- **按写者隔离后代收割。** Pi 为每个写者分配独立 subreaper，而不是把 `mogud` 自身设为 subreaper，防止一个写者误收养或误杀其他绑定的工具进程。Codex 借助 `waitid(WNOWAIT)`，避免继承了 stdout 的后台辅助进程掩盖主进程退出，随后按进程组 `SIGKILL` 彻底清理。
+- **凭据不进 argv、环境变量或持久配置。** Pi 使用临时 `0600` 权限的 `connection.json`；Codex 仅通过私有 stdio 的 `thread/start` / `thread/resume` 配置下发 Bearer token，并在 MCP 审批对话框保持 `CanApproveOnce: false`（防止目录信任自动放行 `ask_question`），同时回复中省略 `_meta` 避免持久化永久批准。
+- **处理滞后回读而不重试 `Send`。** 若原生元数据可能滞后于 ACK（`Projection{EventualHistory: true}`），请用 `driver.AwaitReadback`（[readback.go](../internal/daemon/driver/readback.go)）做只读重试，绝不重放写请求。
+
+### 共享适配辅助包
+
+- **`internal/daemon/backend/activity`**（[reader.go](../internal/daemon/backend/activity/reader.go)）：支持取消、上限 64 MiB 的 JSONL 行读取器（`ReadRecord`、`ReadLine`）及校验 inode 的常规文件访问器（`VisitRegular`）。
+- **`internal/daemon/backend/fsutil`**（[root.go](../internal/daemon/backend/fsutil/root.go)、[json.go](../internal/daemon/backend/fsutil/json.go)）：基于 `os.OpenRoot` 的防符号链接有界读文件工具（`ReadRootFile`）和 `CanonicalJSONDigest`。
+- **`internal/daemon/backend/questionnaire`**（[questions.go](../internal/daemon/backend/questionnaire/questions.go)）：与写者生命周期事件串行化的多步 MCP 问卷状态机（`Inbox`）。
+- **`internal/daemon/backend/tooldefs`**（[files.go](../internal/daemon/backend/tooldefs/files.go)）：纯数据内嵌 `*/tools.json` 与 `*/card-*.json`，供 `internal/daemon/toolview` 加载（[defaults.go](../internal/daemon/toolview/defaults.go)）。
+
+## 新增后端检查单
+
+1. **实现适配包。** 新建 `internal/daemon/backend/<kind>/`，实现 `driver.Driver`、`driver.Binding`、`driver.Capabilities`、`driver.ExecutionPolicy` 及原生协议能够可靠支持的可选接口；确保冷读无副作用并遵守 `Receipt.State`、`Input.ConfirmSettings` 与 `Close()` 不变量。
+2. **添加工厂注册文件。** 新建 `internal/daemon/backend/<kind>.go`，在 `init()` 中调用 `register(Factory{...})`；配置 `Kind`、`Name`、可选 `Detect`（不要设置 `Implicit: true`，默认后端只能有一个）、`Check`、`Index`、`Projection`、`Storage`（仅匹配具体驱动指针）以及 `Tools` / `CustomNames`。
+3. **提供内嵌工具声明。** 新建 `internal/daemon/backend/tooldefs/<kind>/tools.json`（[声明式工具视图](tool-views.zh-CN.md)识别 `<kind>` 目标所必需；若工具使用 `server/tool` 寻址，设置 `{"qualifiedNames":true}`），按需附带 `card-*.json` `@host` 模板。
+4. **按需接入 `ask_question`。** 若支持交互式问卷，通过 `OpenRequest.IssueMCP` 接入 daemon 的 `writerMCP`（[mcp.go](../internal/daemon/mcp.go)）与 `internal/daemon/backend/questionnaire`，在启动失败、退出和 `Close()` 时撤销授权，并遵守 `OpenRequest.DisabledTools`（以及任何命令行排除开关）。
+5. **核对配置与自检。** 确认 `mogud.json` 的 `backends`（`"driver": "<kind>"`）、命令行覆盖项（`--backend-bin`、`--backend-root`、`--backend-arg`）以及 `mogud doctor` 无需改动核心 daemon、TUI 或 Web 代码即可工作。
+6. **补充假进程夹具与门禁测试。** 在 `tests/` 下添加隔离的假进程夹具，在 `internal/daemon/backend/<kind>/` 中补齐单元与契约测试，确认后端测试、架构门禁与 Web 边界测试全部通过。
+
+## 一致性测试
+
+- **适配器契约套件：** [contract.go](../internal/daemon/driver/drivertest/contract.go) 中的 `drivertest.RunContract(t, fixture)` 对每个适配器夹具运行三组中性用例（参考 [contract_test.go](../internal/daemon/backend/codex/contract_test.go) 与 [driver_test.go](../internal/daemon/backend/pi/driver_test.go)）：
+  - `cold-open-send-stop`：冷读 `ReadHistory` 可见种子叶节点文本，带 `Resume` 的 `Open` 保持 `{Key, Epoch}`，`Send` 返回 `Accepted`，且 `Stop` 正常完成。
+  - `create-close`：新建 `Open` 分配独立且非空的 `Key.ID`，`Close()` 正常返回，随后再次 `Send` 返回错误并标记 `NotWritten`。
+  - `missing-cold-session`：对格式合法但不存在的键执行冷读 `ReadHistory` 返回 `driver.ErrNotFound`。
+- **daemon 装配测试：** 使用 [fake.go](../internal/daemon/driver/drivertest/fake.go) 中的可编程内存假驱动验证执行策略、投递回执、空闲回收与交接逻辑，无需拉起真实进程。
+- **边界与分层验证：** 每次新增或重命名后端 kind 时同步运行 `internal/archtest` 与 Web 边界测试；隔离测试环境与分层验证命令见[测试指南](testing.zh-CN.md)。
+
+```sh
+make test PKG=./internal/daemon/backend/...
+make test PKG=./internal/archtest
+(cd web && npm test)
+```

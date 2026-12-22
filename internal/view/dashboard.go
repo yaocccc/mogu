@@ -34,8 +34,8 @@ type PluginCard struct {
 	Spans  []PluginSpan   `json:"spans,omitempty"`
 }
 
-// PluginMeterCard is a Dashboard meter group. ID is "quota" for the built-in
-// group or the contributing plugin ID.
+// PluginMeterCard is a Dashboard meter group. The host currently publishes
+// the built-in "quota" group here; plugins render meter blocks in ordinary cards.
 type PluginMeterCard struct {
 	ID      string               `json:"id"`
 	Title   string               `json:"title"`

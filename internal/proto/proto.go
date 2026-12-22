@@ -244,7 +244,7 @@ const (
 )
 
 // ReloadResult is returned to the caller after rereading the daemon's own
-// mogud.json and local plugins. Only plugins, notify and handoff.maxBytes
+// mogud.json and local plugins. Only plugins, planUsage and handoff.maxBytes
 // are reapplied. A bad configuration returns an error without changes.
 type ReloadResult struct {
 	Plugins []string `json:"plugins"` // sorted active IDs, including retained older versions
@@ -267,7 +267,7 @@ type PluginCommands struct {
 // Only static presentation metadata is advertised. Session data is fetched on demand.
 type PluginWidget struct {
 	Kind    string `json:"kind"` // card (Dashboard), meter (Dashboard), sidebar, or summary
-	ID      string `json:"id"`   // pluginId.name for cards, sidebar and summary; pluginId or quota for meters
+	ID      string `json:"id"`   // pluginId.name for cards, sidebar and summary; "quota" for built-in meters
 	Title   string `json:"title"`
 	TitleZh string `json:"titleZh,omitempty"`
 
@@ -517,10 +517,9 @@ type SessionMeta struct {
 	QueuePaused    bool                     `json:"queuePaused,omitempty"`
 	// SwitchState is the short-lived routing state of the logical session:
 	// "waiting" (a queued input waits for the current turn), "preparing"
-	// (the target binding is being prepared), "transferring" (a handoff is in
-	// flight), "dispatching" (an input is being sent), "blocked" (the queue
-	// is paused or writes are refused) or "unknown" (an operation's outcome
-	// is unconfirmed). Empty when none applies.
+	// (the target binding is being prepared), "dispatching" (an input is
+	// being sent), "blocked" (the queue is paused or writes are refused) or
+	// "unknown" (an operation's outcome is unconfirmed). Empty when none applies.
 	SwitchState string `json:"switchState,omitempty"`
 	// Intents lists what a plain input may be submitted as right now, a
 	// subset of "steer", "followUp" and "next". Absent when unknown: a

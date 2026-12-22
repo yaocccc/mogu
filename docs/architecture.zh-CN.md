@@ -1,0 +1,167 @@
+# Mogu 架构
+
+[English](architecture.md) · [文档导航](../README.zh-CN.md#文档) · [贡献指南](../CONTRIBUTING.zh-CN.md) · [后端接入](backends.zh-CN.md) · [协议](protocol.zh-CN.md)
+
+本文说明 Mogu 的运行拓扑、受测试守护的依赖边界、会话与投递不变量、本机 MCP 服务以及插件与工具视图的职责拆分。重点记录架构契约和易误解的边界行为，不重复代码本身已表达的实现细节。
+
+## 系统拓扑
+
+每个状态目录只允许运行一个由人工或 systemd 启动的 `mogud` 进程，通过 `daemon.lock` 互斥；客户端绝不拉起或托管 daemon。
+
+```text
++--------------------+   +--------------------+   +--------------------+
+|  mogu (Go TUI)     |   |  web/ (Vue 3 SPA)  |   |  第三方客户端       |
++---------+----------+   +---------+----------+   +---------+----------+
+          | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
+          | daemon.sock            | + /pair (设备配对认证)  |
+          | mogu.rpc.v5            | mogu.noise.v1,         |
+          |                        | mogu.rpc.v5            |
+          +------------------------+------------------------+
+                                   v
++----------------------------------------------------------------------+
+| mogud (每个状态目录单实例，由 daemon.lock 保护)                        |
+|  - 执行调度与投递账本 (index.sqlite, WAL)                             |
+|  - 同级后端适配: Pi RPC | 原生 Codex App Server                       |
+|  - Lua 5.1 插件宿主 + Go 声明式工具视图求值器                         |
+|  - 按需启停的本机 MCP 服务 (127.0.0.1:0 /mcp -> ask_question)         |
++-------------------+-----------------------------------+--------------+
+                    | 原生 RPC / JSONL                  | stdio / JSONL
+                    v                                   v
+            +---------------+                   +---------------+
+            | Pi 进程       |                   | Codex 进程    |
+            +---------------+                   +---------------+
+```
+
+- **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v5 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
+- **宿主安全与进程回收。** 状态目录权限为 `0700`，`daemon.json`、`token` 与 `paired-devices.json` 为 `0600`，凭据与认证哈希绝不进入日志或错误文本。在 Linux 上，每个 Pi 会话写者拥有独立的 child subreaper（通过 `/proc/self/exe` 启动），确保脱离进程组的子工具全部回收后才允许写者交接；无会话探测则直接执行。
+- **同级后端设计。** Pi 与原生 Codex App Server 在 `internal/daemon/backend` 中地位平等，Fake 后端仅用于测试。daemon 核心与客户端只依据能力声明判断支持范围，不按后端或模型提供方身份分支。
+
+### 传输方式与状态归属
+
+| 传输方式 | 端点与子协议 | 认证与安全不变量 |
+| --- | --- | --- |
+| 本机 Unix socket | `daemon.sock`（`0600`）、`mogu.rpc.v5` | 本机 TUI 使用主 token 认证，无需配对。 |
+| 远程 / 浏览器 TCP | `/ws`（`mogu.noise.v1`、`mogu.rpc.v5`） | Noise `NNpsk0` 加密搭配已配对设备凭据（`AuthVersion = 2`，经 `/pair` 配对）。绝不回退明文，客户端也不会因未认证的 `4401` 关闭而删除凭据。详见[传输加密](protocol.zh-CN.md#传输加密)。 |
+
+| 归属方 | 状态与职责 |
+| --- | --- |
+| `mogud` | 原生 agent 进程、项目登记、SQLite 会话索引（`sessions/index.sqlite`）、操作回执与尾部栅栏、Lua 插件及插件状态、后端工具禁用项、套餐额度开关与共享历史快照。 |
+| 客户端（`mogu`、`web/`） | 打开的标签、未发送草稿、滚动与折叠位置、主题、模型/思考/速度偏好、活跃视图缓存，以及首页（Dashboard）、侧栏与详情面板（Inspector）的本地布局。 |
+
+## 模块与依赖边界
+
+依赖方向与后端中立性由 `internal/archtest/`（[`deps_test.go`](../internal/archtest/deps_test.go)、[`backend_test.go`](../internal/archtest/backend_test.go)、[`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go)）以及 [`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts) 中的自动化测试强制校验。
+
+| 层级 / 规则 | 强制契约 |
+| --- | --- |
+| 共享契约 | `internal/view` 零模块依赖；`internal/proto` 只导入 `internal/view`；`internal/endpoint` 与 `internal/secure` 只导入 `internal/proto` 和 `internal/view`。 |
+| 叶子工具包 | `internal/filematch`、`internal/maputil`、`internal/statefile`、`internal/version`、`internal/require`、`internal/tui/threads`、`internal/daemon/handoff`、`internal/daemon/plugin/...`、`internal/daemon/backend/tooldefs`、`internal/daemon/driver/contextdata` 以及 `examples/...` 均零模块依赖。仅有的白名单例外：`internal/daemon/quota` -> `internal/statefile`；`internal/daemon/toolview` -> `internal/view`、`internal/daemon/backend/tooldefs`；`internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`。 |
+| daemon / 客户端隔离 | `cmd/mogud` 与 `internal/daemon/...` 禁止导入 `internal/client`、`internal/tui` 或 Bubble Tea。`cmd/mogu`、`internal/tui/...` 与 `internal/client` 禁止导入 `internal/daemon`；`internal/client` 同时排除 `internal/tui` 与 Bubble Tea，便于非 Go 客户端镜像其结构。 |
+| 单一归属依赖 | `modernc.org/sqlite` 仅限 `internal/daemon/catalog`（以及 `internal/daemon` 和 `cmd/mogud`）。`gopher-lua` 仅限 `internal/daemon/plugin/...`，且只有 `internal/daemon` 可导入 `internal/daemon/plugin/...`。生产包禁止导入测试辅助包（`internal/require`、`internal/secure/securetest`）。 |
+| 中立 daemon 核心 | `internal/daemon/driver`、`internal/daemon/execution` 与 `internal/daemon/catalog` 不得（含传递依赖）导入 `backend`、`runtime` 或 `session`，并由 AST 检查禁止在中立包中拼装原始 `"type"` 键的 map 线格式信封。 |
+| 后端与提供方隔离 | 非后端 Go 文件禁止导入 `internal/daemon/backend/<subpkg>`，仅 `tooldefs` 与三处测试夹具白名单（`native_assembly_test.go`、`wire_assembly_test.go`、`activity_assembly_test.go`）例外。`internal/daemon/backend/` 之外的生产 Go 文件与全部生产 Web 文件（TS/JS/Vue/HTML/CSS）禁止出现后端标识（自动扫描 `internal/daemon/backend/*.go`）与硬编码提供方名称（`openai`、`claude`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`mistral`、`gpt`、`google`）。 |
+
+校验方式：
+
+- `deps_test.go` 遍历整个模块的 `go list -deps` 传递依赖闭包。
+- `backend_test.go` 与 `backend_boundary_test.go` 直接解析 Go 源码 AST（覆盖未跟踪文件与非当前构建标签）。
+- `backend-boundary.test.ts` 解析全部生产 Web 源码中的未编译 Vue SFC、HTML、CSS 与 TypeScript AST。
+
+新增包时同步核对 `internal/archtest`。
+
+### 1.0 前演进策略
+
+1.0 之前不保留旧存储格式、旧协议兼容回退或原地迁移代码：
+
+- 不兼容的协议变更直接提升 `proto.Version` 并在握手阶段拒绝版本不符的连接；同一版本内，接收方忽略未知字段和事件。
+- 无论怎么演进都必须守住三条底线：保持读取 Pi 与 Codex 原生历史文件、保留投递账本、在任何破坏性索引重建前先做原子备份。
+
+## 会话模型与投递账本
+
+### 三种生命周期：逻辑会话、句柄与写者
+
+Mogu 将三种寿命不同的对象严格拆开：
+
+- **逻辑会话（`logicalId`）。** 索引库中的持久身份，跨重启与重连标识同一段对话谱系。
+- **句柄（`session`）。** 面向客户端的临时绑定，承接 RPC 与事件订阅；句柄寿命可长于写者，在下次写入时重新挂载写者。
+- **原生写者（`execution.Session`）。** 附带单调递增 `bindingEpoch`（绑定代次）的活跃后端进程。同一 daemon 内每个原生会话最多一个写者，冷读绝不启动或恢复写者。Mogu 只假定单 daemon，不加跨进程会话锁。
+
+执行中/排队中/待结算下的发送资格、异步代次校验以及派发与停止竞态，详见[会话状态机设计笔记](design/session-state-machine.zh-CN.md)。
+
+### 存储归属与索引库
+
+会话正文归创建它的原生后端所有，`mogud` 不把正文写入自有数据库，也不拼接多端历史：
+
+- `sessions/index.sqlite`（schema v10，`application_id = 0x4d4f4755`，WAL 模式，1 个写连接加最多 4 个只读连接）仅存会话身份、元数据、操作回执与尾部栅栏。
+- 损坏、应用标识不符或无法识别版本的索引会直接拒绝；可读的旧版本索引（v1–v9）先做原子备份，再基于原生历史重建空的 v10 索引。
+
+### 投递账本与崩溃恢复
+
+超时或写者崩溃绝不代表用户输入没有送达：
+
+- 派发前，`RegisterOperation` 写入带密钥的 HMAC-SHA256 `request_digest` 用于幂等登记。
+- 进入 `send_attempting` 后若写者退出或超时，回执会落为 `unknown`（或 `accepted` 叠加 `terminal_unknown`），并阻塞该会话后续写入。
+- 解除阻塞只能依赖冷读历史核对（Pi 使用 `driver.BranchEvidence`，Codex 使用 `driver.ReceiptEvidence`），或显式人工确认叠加原生空闲证明。`mogud` 绝不自动重发结果不明的输入。
+
+### 跨实例交接
+
+跨不同后端实例发送消息由 `internal/daemon/handoff` 与 `internal/daemon/native_handoff.go` 处理，且只支持 `next` 模式：
+
+- 交接会在目标实例新建独立的逻辑会话与原生会话，绝不跨实例复用写者或同步历史。
+- 上下文以长度受限且经净化的 Markdown 摘要传递（默认 `32 KiB`，可通过 `handoff.maxBytes` 配置），自动脱敏凭据并将存在歧义的消息替换为 `[redacted]`。详见[交接摘要](protocol.zh-CN.md#交接摘要)。
+
+### 空闲写者回收
+
+写者寿命与客户端订阅完全解耦：退订不会停止正在执行的轮次，保持订阅也不会保活空闲写者。
+
+- 写者默认在空闲 `2h` 后进入可回收状态；当空闲写者数量超过 `20` 个时按 FIFO 提前施压回收（至少满足 `minIdleDuration = 1h`）。
+- 回收采用失败封闭策略：关闭写者前复查队列、待答对话框、未结算回执以及原生空闲状态（`ConfirmIdle`，Codex 额外核查 `BackgroundIdle`）；只要无法确认空闲，就保留写者。
+
+## 本机 MCP 服务（ask_question）
+
+Mogu 通过 daemon 托管的单一回环 MCP 服务（`internal/daemon/mcp/`、`internal/daemon/mcp/httpmcp/service.go`、`internal/daemon/mcp.go`）向原生后端提供交互式多题问卷能力。
+
+### 传输与安全
+
+- **按需启停的回环监听。** 单一 HTTP 监听绑定在 `127.0.0.1:0`、路径为 `/mcp`；在首个写者获得授权时启动，在最后一个授权撤销后关闭。
+- **Streamable HTTP MCP。** 基于 `github.com/modelcontextprotocol/go-sdk/mcp` 实现，支持有状态的 `2025-06-18`、`2025-11-25` 以及无状态的 `2026-07-28`。
+- **严格请求校验。** 请求的 `Host` 必须严格匹配监听地址，且不得携带 `Origin` 头。每个获得授权的写者拥有独立的不透明会话 ID 与 32 字节随机 Bearer token，采用 SHA-256 常量时间比对校验。
+- **即时取消。** 一旦 HTTP 连接断开，或写者退出/关闭导致授权撤销，进行中的工具调用会立即取消。
+
+### 问卷契约与处理泵
+
+`internal/daemon/mcp/askquestion/question.go` 仅注册一个工具 `ask_question`，经由共享的 `internal/daemon/backend/questionnaire` 泵处理：
+
+| 维度 | 契约 |
+| --- | --- |
+| 题目结构 | 每次调用 1–16 题；`question` ≤ 4 KiB；可选 `label` ≤ 128 B；可选 1–16 个 `options`（每项 ≤ 1 KiB）；可选 `multiSelect`（最多 64 个答案）。 |
+| 体积与并发 | 原始工具入参 ≤ 16 KiB；清洗后回答载荷 ≤ 64 KiB；拒绝同一会话上的并发 `ask_question` 调用。 |
+| 超时与保活 | 等待人工回答无内置超时；只要调用方携带 `progressToken`，每 20s 推送一次 `notifications/progress`。 |
+| 确认与隐私 | 共用问卷泵以内部的 `"Review answers"` 确认步骤收尾；问卷答案绝不发往通知插件。 |
+
+### Pi 与 Codex 接入差异
+
+- **Pi**（`internal/daemon/backend/pi/mcp.go`、`internal/daemon/backend/pi/mcp.mjs`）：
+  - 通过 `--extension` 注入临时的 `mogu.js` 扩展与 `0600` 权限的 `connection.json`（若排除了 `mcp__mogu__ask_question` 或设置了 `--no-mcp` 则跳过）。
+  - 注册隐藏服务 `"mogu"` 并直接暴露 `ask_question`，触发时直接弹出问卷，无需额外审批。
+- **Codex**（`internal/daemon/backend/codex/mcp.go`、`internal/daemon/backend/codex/mcp_approval.go`）：
+  - 在 `thread/start` 与 `thread/resume` 时通过 `config.mcp_servers` 注入临时随机服务名 `"mogu_<rand>"`，并将 `tool_timeout_sec` 设为 `86400`（24 小时）。
+  - 通过 `_meta`（`threadId`、`turn_id`、`callId`）与参数深度匹配关联当前活跃的 `mcpCall`。
+  - 将 `mcpServer/elicitation/request` 转为一次性 5 分钟确认框（`CanApproveOnce: false`，确保目录级信任不会自动放行），且回复省略 `_meta`，防止 Codex 持久化永久授权。
+
+## 插件、工具视图与 Worker
+
+扩展体系让受控求值停留在 `mogud` 侧、让 TUI 与 Web 保持纯声明式渲染。编写指南见 [Lua 插件](plugins.zh-CN.md)、[工具视图](tool-views.zh-CN.md) 与 [通知](notifications.zh-CN.md)。
+
+- **受限 Lua 宿主。** 插件在 `mogud` 内的 Lua 5.1（`gopher-lua`）沙箱中运行，须在 `mogud.json` 中显式启用；仅开放受限标准库，单次操作限时 100ms，配置与状态文件严格限定为 `0600` 属主权限。插件只产出语义内容块（首页（Dashboard）卡片、详情面板（Inspector）/命令面板页面、侧栏/底栏条目、会话摘要），布局、焦点与键盘导航归客户端所有。
+- **预编译声明式工具视图。** `internal/daemon/toolview` 在 `onLoad` 阶段将声明一次性编译为静态匹配与投影规则，读取实时轮次或冷读历史时全部在 Go 侧求值，渲染期间绝不回调 Lua。提供者选择先于条件求值（已启用插件声明同一后端和工具时，即使条件未命中也会覆盖内置 `@host` 卡片），且客户端始终保留独立查看原始工具入参与输出的能力。
+- **Worker 拆分。** 原生 Codex 协作调用使用唯一的内置 `@host` 模板（[`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)）。Pi Worker 没有内置视图，启用可选的声明式插件 [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) 后即可获得批次卡片、按需加载的任务详情页、会话摘要与用量投影。
+
+## 设计笔记
+
+关键子系统的深入取舍记录在 `docs/design/`（均为简体中文）：
+
+- [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) — 执行中/排队中/待结算下的发送资格、异步代次校验、派发与停止竞态、空闲写者回收。
+- [`design/tool-views.zh-CN.md`](design/tool-views.zh-CN.md) — 声明式工具视图如何将工具结果与客户端渲染及用量统计解耦。
+- [`design/plugin-ui.zh-CN.md`](design/plugin-ui.zh-CN.md) — 默认看摘要、按需取详情的交互模型，以及刷新与重连时的上下文过期核对。
+- [`design/device-auth.zh-CN.md`](design/device-auth.zh-CN.md) — 未实施的评估稿，对比当前 `NNpsk0` + `CPace` 与每设备静态密钥（`Noise_XK`）方案。

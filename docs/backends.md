@@ -1,0 +1,169 @@
+# Backend integration guide
+
+[简体中文](backends.zh-CN.md) · [Documentation](../README.md#documentation) · [Architecture](architecture.md) · [Contributing](../CONTRIBUTING.md) · [Testing](testing.md)
+
+This guide covers the contracts, registration hooks, subtle pitfalls, and boundary rules for maintaining the Pi and Codex adapters or implementing a new native backend (such as Claude Code, ACP, or a custom agent) inside `mogud`. Before changing dispatch, settlement, or idle release behavior, also review the [session state machine](design/session-state-machine.zh-CN.md).
+
+## Peer backend model
+
+- **Equal peers under one tree.** Every production adapter (`pi`, `codex`, and any future backend) lives under `internal/daemon/backend/` and implements the same neutral contracts. Fake drivers ([fake.go](../internal/daemon/driver/drivertest/fake.go), [fake_rpc.py](../tests/fake_rpc.py), [fake_codex_app_server.py](../tests/fake_codex_app_server.py), [fake_daemon_blank.py](../tests/fake_daemon_blank.py)) exist only for tests and are never registered in production.
+- **No backend-name branching outside adapters.** Core daemon code (`internal/daemon` outside `backend/`), the TUI, and the Web client branch only on declared `driver.Capabilities`, `Factory.Projection`, `Factory.Storage`, and optional interface checks — never on backend kind strings or model provider names.
+- **Automated boundary guards.** [backend_boundary_test.go](../internal/archtest/backend_boundary_test.go) blocks non-adapter Go imports of `internal/daemon/backend/<kind>` (except `tooldefs` and three explicit test assembly files) and rejects backend or provider string literals in production Go code. [backend_test.go](../internal/archtest/backend_test.go) keeps native wire envelopes out of `driver`, `execution`, and `catalog`. [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) enforces the same literal ban across Web sources.
+
+## Core interfaces
+
+All adapters implement two required interfaces defined in [driver.go](../internal/daemon/driver/driver.go):
+
+- **`driver.Driver`**: embeds `driver.HistoryReader` (`ReadHistory`) and adds `Models`, `Discover`, and `Open`.
+- **`driver.Binding`**: owns one live native writer generation and exposes `Source()` (`{Key, Epoch}` carrying `driver.NativeKey` and the monotonic binding epoch), `Send(ctx, Input) (Receipt, error)`, `Stop(ctx)`, `Events() <-chan Event`, and `Close()`.
+
+Every implementation must uphold six behavioral invariants:
+
+1. **Cold reads never acquire writers.** `ReadHistory`, `Discover`, and `Models` are strictly read-only cold reads. They must never start or resume a writer process, mutate native storage, or depend on an active binding.
+2. **Accurate delivery evidence (`Receipt.State` and `Disposition`).** `Send` must accurately distinguish `Accepted`, `Rejected`, `NotWritten`, and `Unknown` in `Receipt.State`, plus `Started`, `Queued`, and `Handled` in `Disposition`. A timeout, context cancellation, or transport failure never proves a prompt was not written: whenever write outcome is uncertain, return `Unknown` (wrapping `driver.ErrDeliveryUnknown`) — never `NotWritten`, and never auto-replay. Similarly, `Open` may return `driver.ErrCreateNotWritten` only with positive proof that no native creation was attempted. The daemon records uncertain writes in the delivery ledger and reconciles via receipts instead.
+3. **No silent downgrade on settings.** Verify requested model, provider, thinking level, speed tier, and images before writing a prompt (invoking `Input.ConfirmSettings` once verified). Never silently fall back to another model or drop unsupported thinking or compaction instructions; reject before writing and return `NotWritten`.
+4. **Idempotent `Close()` and cleanup fencing.** `Close()` must be safe to call more than once, interrupt pending calls, and close `Events()`. If cleanup fails or writer exit cannot be confirmed, the daemon keeps the writer slot fenced (`cleanupFenced` in [binding_close.go](../internal/daemon/binding_close.go)) and blocks new sends or replacement writers until cleanup succeeds.
+5. **Typed, attributed events only.** Every `driver.Event` carries fixed `Source` (`{Key, Epoch}`) and monotonic `Seq`. `DisplayUpdate` must contain only projected, native-attributed fields — never raw native envelopes, unattributed echoes, additive token deltas (tokens are native snapshots), or filesystem paths for images (inline validated data only). `Live` and `State` frames are display snapshots, never delivery receipts.
+6. **Live capability intersection.** `execution.Session.Actions(driver.Capabilities)` in [controller.go](../internal/daemon/execution/controller.go) intersects the instance's declared `driver.Capabilities` ceiling ([registry.go](../internal/daemon/driver/registry.go)) with the interfaces actually implemented by the live `driver.Binding`. Declaring a flag without implementing the binding interface disables the action, and implementing an interface without declaring the ceiling does not grant it.
+
+## Optional capabilities
+
+Adapters opt into richer behavior through small, orthogonal interfaces checked by the daemon or execution controller.
+
+### Routing, models, and speed
+
+| Interface | Methods | Location | Responsibility |
+| --- | --- | --- | --- |
+| `driver.RouteCatalog` | `RouteModels` | [driver.go](../internal/daemon/driver/driver.go) | Selectable models, default choice, thinking levels, image input support, and speed tiers. |
+| `driver.LiveCatalog` | `LiveModels` | [driver.go](../internal/daemon/driver/driver.go) | Queries selectable models from an already-owned binding without starting a process. |
+| `driver.SpeedProvider` / `driver.SpeedPreference` | `SpeedPreference` / `State`, `Watch`, `Set` | [driver.go](../internal/daemon/driver/driver.go) | Instance-scoped shared speed default with revision ordering. |
+
+### Execution and lifecycle
+
+| Interface | Methods | Location | Responsibility |
+| --- | --- | --- | --- |
+| `driver.ExecutionPolicyProvider` | `ExecutionPolicy` | [execution.go](../internal/daemon/driver/execution.go) | Stable native writer semantics (`DeferNextSelection`, `UnkeyedTurns`, `PrimaryStopQueue`, `LateTurnReceipt`, `DelayedHistoryStable`, `EOF`, `FenceCleanupFailure`, `ResetFailureOnOpen`, `RetireUnwatched`). |
+| `driver.WriteBarrier` | `SendWritten` | [driver.go](../internal/daemon/driver/driver.go) | Closes `written` once the native write attempt finishes or is ruled out, ordering subsequent writes before ACK. |
+| `idleEvidence` & background guard | `ConfirmIdle`, `BackgroundIdle` | [controller.go](../internal/daemon/execution/controller.go) | Live-binding idle checks; `ConfirmRelease` requires both before releasing an idle writer and keeps the writer if idle state cannot be confirmed. |
+| `CheckNext` preflight | `CheckNext` | [controller.go](../internal/daemon/execution/controller.go) | Read-only preflight on the live binding before dequeuing the next queued operation. |
+| `driver.DraftStore` | `InspectDraft`, `InspectDraftLeaf`, `FenceDraft`, `DiscardEmptyDraft` | [driver.go](../internal/daemon/driver/driver.go) | Authenticates, fences, and discards unpopulated draft files (Pi). |
+
+Key `driver.ExecutionPolicy` choices for new adapters:
+
+- **Turn correlation:** Set `UnkeyedTurns: true` if native events lack stable turn IDs (like Pi, pairing start/end edges with independent idle proof); set `LateTurnReceipt: true` if an interrupted `Send` can still return a native turn ID (like Codex).
+- **Stream EOF & cleanup:** Choose `EOF` among `driver.RetainOnEOF` (default: fail and keep slot), `driver.ReleaseOnEOF` (Codex: fail and release unless already closing), and `driver.FencedReleaseOnEOF` (Pi: fold `driver.BindingExited` into EOF and fence through cleanup). Pair with `FenceCleanupFailure: true` when failed cleanup must keep the slot fenced.
+- **Preflight & retirement:** Use `DeferNextSelection`, `PrimaryStopQueue`, `DelayedHistoryStable`, `ResetFailureOnOpen`, and `RetireUnwatched` only when native writer semantics specifically require them (the zero `driver.ExecutionPolicy` opts into no special handling).
+
+### History, titles, and reconciliation
+
+| Interface | Methods | Location | Responsibility |
+| --- | --- | --- | --- |
+| `driver.SpanReader` | `ReadSpans` | [spans.go](../internal/daemon/driver/spans.go) | Reads multiple `driver.Span` intervals of one native session at a single version. |
+| `driver.LiveHistoryReader` | `ReadLiveHistory` | [driver.go](../internal/daemon/driver/driver.go) | Reads current history directly from an owned live binding. |
+| `driver.TitleReader` / `driver.CachedTitleReader` | `ReadTitles`, `CachedTitle` | [titles.go](../internal/daemon/driver/titles.go) | Optional read-only display titles for catalog pages (never persisted in the logical session index). |
+| `driver.TurnEvidenceReader` | `ReadTurnEvidence` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | Cold observation of a persisted turn receipt without opening a writer (`driver.ReceiptEvidence`, Codex). |
+| `driver.IdleProver` / `driver.IdleProof` | `AcquireIdle` / `Check`, `Close` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | Storage-backed idle proof spanning observation and commit (`driver.BranchEvidence`, Pi). |
+| `projectedReader` | `ReadProjectedSpans` | [route_history.go](../internal/daemon/route_history.go) | Rich display projection (tool output, reasoning, images) beyond disclosure-safe `Record.Text`. |
+| `incrementalDriver`, `metadataProbe`, `identifiedRoot` | `NewMetadataWalk`, `ProbeMetadata`, `DiscoveryNamespace`, `DiscoveryFingerprint` | [scanner.go](../internal/daemon/catalog/scanner.go) | Single-pass catalog scanning, absent-entry probes, and canonical store identity. |
+
+### Session actions and dialogs
+
+| Interface | Methods | Location | Responsibility |
+| --- | --- | --- | --- |
+| `driver.Responder` | `Answer` | [dialog.go](../internal/daemon/driver/dialog.go) | Delivers user replies to pending approvals, prompts, and questionnaires; must validate adapter-owned `Dialog.ID`, scope, and expiry, deny unsupported requests at source, and return `driver.ErrAnswerNotWritten` only when definitely unwritten and still pending. |
+| `driver.Forker` | `Fork` | [fork.go](../internal/daemon/driver/fork.go) | Forks from a user turn cursor on the driver and/or live binding; a live binding lacking `Forker` never falls back to cold `Fork`. |
+| `driver.Compactor` | `CompactWritten` | [actions.go](../internal/daemon/driver/actions.go) | Native context compaction that closes `written` at the write boundary. |
+| `driver.CommandSource` | `Commands` | [actions.go](../internal/daemon/driver/actions.go) | Lists live session slash commands, including directory-specific extensions. |
+| `driver.LiveRenamer` | `RenameLive` | [actions.go](../internal/daemon/driver/actions.go) | Renames a live writer after rechecking the caller's mutation fence. |
+| `driver.Dequeuer` | `Dequeue` | [actions.go](../internal/daemon/driver/actions.go) | Withdraws native queues once; returns `driver.ErrDeliveryUnknown` if uncertain. |
+| `driver.PluginSnapshotReader` | `PluginSnapshot` | [driver.go](../internal/daemon/driver/driver.go) | Reads opaque JSON plugin state from an already-owned binding. |
+
+### Handoff, dashboard, quota, and trust
+
+| Interface | Methods | Location | Responsibility |
+| --- | --- | --- | --- |
+| `driver.PublicHistory` + `historyBudget` | `PublicRecord` + `PrefixBudget` | [driver.go](../internal/daemon/driver/driver.go), [native_handoff.go](../internal/daemon/native_handoff.go) | Authorizes branch-authenticated text and computes the Markdown prefix budget for cross-instance handoff into a new session. |
+| `dashboardProvider` | `DashboardSource` | [dashboard_disk.go](../internal/daemon/dashboard_disk.go) | Supplies historical activity scans for the Dashboard; pointer-equality guarded (`owner == d`) so wrappers cannot inherit store access. |
+| `driver.AccountProvider` & `driver.UsageProvider` | `Accounts`, `UsageProviders`, `UsageFor` | [usage.go](../internal/daemon/driver/usage.go) | Read-only account and plan-quota snapshots; must never open sessions, take a writer, or refresh tokens. |
+| `directoryTrustDriver` | `SupportsDirectoryTrust` | [directory_trust.go](../internal/daemon/directory_trust.go) | Pointer-equality guarded opt-in for continuing directory trust (Codex only). |
+
+### Storage roles
+
+Storage authority is **assembly-gated** through `Factory.Storage` ([factory.go](../internal/daemon/backend/factory.go)), never inferred from bare type assertions:
+
+- **`Storage.Files` -> `nativeFileStore`** ([logical_alias.go](../internal/daemon/logical_alias.go)): granted only via `fileStore` in [backends.go](../internal/daemon/backends.go), giving Pi single-file history access and file mutation authority.
+- **`Storage.Deletion` -> `nativeDeleter`** ([logical_delete.go](../internal/daemon/logical_delete.go)): granted only via `deletionStore` in [backends.go](../internal/daemon/backends.go), giving Codex thread and descendant deletion authority.
+
+Each factory's `storage` callback checks the exact concrete driver pointer (e.g., `*pi.Driver`, `*codex.Driver`), preventing wrapper structs with promoted methods from claiming native storage authority.
+
+## Factory and discovery
+
+- **Factory contract ([factory.go](../internal/daemon/backend/factory.go)):** Each adapter registers a `backend.Factory` defining `Kind`, `Name`, `Implicit`, `Detect`, `Capabilities`, `Projection`, `Index`, `Tools`, `CustomNames`, `Check`, and unexported `args`/`configure`/`storage` hooks. `configure` receives `backend.Options` and returns `backend.Result`; it must only validate local paths and construct in-memory values without probing remote services or starting writers.
+- **Projection flags:** `Factory.Projection` describes read and event shape even while an instance is offline, and never authorizes opening, writing, or settling a turn:
+  - `RecordedContext`: verifies context usage against a complete native branch (Pi).
+  - `EventualHistory`: cold metadata reader can lag the writer's stable cursor (Codex).
+  - `LiveContext`: context usage is available only from live token observations (Codex).
+  - `TurnProgress`: derives working progress from keyed events rather than native frames (Codex).
+- **Index policy ([index.go](../internal/daemon/backend/index.go)):** `backend.IndexFormat()` assembles `driver.IndexFormat` from every registered `Factory.Index` (`driver.IndexPolicy` with `LocatorPolicy`, `NativeMutation`, `MissingDeletion`, and `IdleEvidence` in [index.go](../internal/daemon/driver/index.go)).
+- **Filename convention (critical):** Every linked backend **must** live in `internal/daemon/backend/<kind>.go` and call `register(Factory{...})` inside `init()`. [factory_test.go](../internal/daemon/backend/factory_test.go), [backend_boundary_test.go](../internal/archtest/backend_boundary_test.go), and [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) all scan `internal/daemon/backend/*.go` (excluding `factory.go`, `index.go`, and `*_test.go`) to discover backend kinds automatically without importing adapter packages.
+- **Auto-discovery and CLI overrides ([backends.go](../internal/daemon/backends.go)):** When [mogud.json](configuration.md#mogudjson) omits `backends`, the single `Implicit: true` factory (`pi`) is enabled along with any optional factory whose `Detect()` returns `true` while `--auto-backends` is enabled (the default). Auto-detected candidates are skipped if configuration fails, `Health != driver.Ready`, or their canonical `Root` collides with an already-assigned native store. Supplying an explicit `backends` array in `mogud.json` (even `[]`) disables auto-discovery completely. Runtime flags `--backend-bin ID=BIN`, `--backend-root ID=ABS_DIR`, and `--backend-arg ID=VALUE` override only already-enabled instances and never create or discover one. `Factory.Check` powers `mogud doctor` without spawning the backend or opening the catalog.
+
+```json
+{
+  "defaultBackend": "codex",
+  "backends": [
+    {"id": "pi", "driver": "pi", "enabled": true},
+    {"id": "codex", "driver": "codex", "enabled": true, "bin": "/usr/local/bin/codex", "root": "/home/user/.codex"}
+  ]
+}
+```
+- **Per-instance tool disabling ([backend_tools.go](../internal/daemon/backend_tools.go)):** `Factory.Tools` exposes disableable tool names to `backend.tools` and `backend.setToolDisabled`, persisted per `(instanceId, kind)` in `backend-tools.json` under the state directory. Setting `Factory.CustomNames` treats `Tools` as suggestions and allows any valid custom tool name. Before opening a writer, the daemon snapshots the saved list into `OpenRequest.DisabledTools` so concurrent edits never mutate an in-flight open.
+
+## Reference adapters (Pi and Codex)
+
+The two built-in adapters illustrate contrasting native designs and reusable patterns:
+
+| Aspect | Pi ([pi.go](../internal/daemon/backend/pi.go), `backend/pi/`) | Codex ([codex.go](../internal/daemon/backend/codex.go), `backend/codex/`) |
+| --- | --- | --- |
+| Storage & index | Single-file JSONL sessions; `Storage.Files: true`; `driver.BranchEvidence`; `Projection{RecordedContext: true}` | App Server stdio JSON-RPC; `Storage.Deletion: true`; `driver.ReceiptEvidence`; `Projection{EventualHistory: true, LiveContext: true, TurnProgress: true}` |
+| Process model | One supervised RPC process per open writer; cold reads parse JSONL directly | One dedicated writer subprocess per open session; short-lived 30s metadata subprocesses ([driver.go](../internal/daemon/backend/codex/driver.go)) for cold reads |
+| Process cleanup | Linux child subreaper via `/proc/self/exe` (`argv[0] = "mogud-pi-reaper"`, `PR_SET_CHILD_SUBREAPER`) passing stdio directly to `mogud` while reaping detached tool descendants before writer handoff ([supervisor_linux.go](../internal/daemon/backend/pi/runtime/supervisor_linux.go)) | Process group (`Setpgid: true`) with Linux `waitid(WNOWAIT)` leader-exit detection and process-group `SIGKILL` ([proc_linux.go](../internal/daemon/backend/codex/rpc/proc_linux.go), [proc_unix.go](../internal/daemon/backend/codex/rpc/proc_unix.go)); `BackgroundIdle` checks `thread/loaded/list` before release ([binding.go](../internal/daemon/backend/codex/binding.go)) |
+| Tool switches | `CustomNames: true`; allowlisted `StartupArgs` merging repeated `--exclude-tools` / `-xt` with `OpenRequest.DisabledTools` ([args.go](../internal/daemon/backend/pi/args.go)) | 5 fixed native switches (`shell_tool`, `request_user_input`, `update_plan`, `view_image`, `web_search` in [capabilities.go](../internal/daemon/backend/codex/capabilities.go)) |
+| Questionnaires (`ask_question`) | Ephemeral `--extension` script + `0600` `connection.json` (no token in argv/env) talking to loopback MCP; temp dir removed on exit ([mcp.go](../internal/daemon/backend/pi/mcp.go)) | Ephemeral `"mogu_<rand>"` MCP config over stdio (`tool_timeout_sec: 86400`) + strict `mcpServer/elicitation/request` approval fence matching thread, turn, and exact questions ([mcp.go](../internal/daemon/backend/codex/mcp.go)); built-in `@host` collab card ([card-collab.json](../internal/daemon/backend/tooldefs/codex/card-collab.json)) |
+
+Subtle adapter lessons worth carrying into new backends:
+
+- **Isolate descendant reaping per writer.** Pi gives each writer its own subreaper rather than making `mogud` itself a subreaper, so one writer can never adopt or signal another binding's tools. Codex uses `waitid(WNOWAIT)` so a background helper inheriting stdout cannot mask the app-server leader's exit before `SIGKILL` cleans the process group.
+- **Keep credentials off argv, env, and persistent config.** Pi writes a temporary `0600` `connection.json`; Codex sends the Bearer token only over the private stdio `thread/start` / `thread/resume` config payload, keeps `CanApproveOnce: false` on MCP elicitation dialogs so directory trust never auto-approves `ask_question`, and omits `_meta` on replies so Codex never saves permanent approval.
+- **Handle eventual readback without retrying `Send`.** When native metadata can lag ACK (`Projection{EventualHistory: true}`), use `driver.AwaitReadback` ([readback.go](../internal/daemon/driver/readback.go)) for read-only retries while never replaying the write.
+
+### Shared adapter helpers
+
+- **`internal/daemon/backend/activity`** ([reader.go](../internal/daemon/backend/activity/reader.go)): cancellable, bounded 64 MiB JSONL reader (`ReadRecord`, `ReadLine`) and inode-checked regular-file visitor (`VisitRegular`).
+- **`internal/daemon/backend/fsutil`** ([root.go](../internal/daemon/backend/fsutil/root.go), [json.go](../internal/daemon/backend/fsutil/json.go)): `os.OpenRoot`-based symlink-free bounded file reads (`ReadRootFile`) and `CanonicalJSONDigest`.
+- **`internal/daemon/backend/questionnaire`** ([questions.go](../internal/daemon/backend/questionnaire/questions.go)): shared multi-step MCP questionnaire state machine (`Inbox`) serialized with writer lifecycle events.
+- **`internal/daemon/backend/tooldefs`** ([files.go](../internal/daemon/backend/tooldefs/files.go)): embedded data-only `*/tools.json` and `*/card-*.json` assets consumed by `internal/daemon/toolview` ([defaults.go](../internal/daemon/toolview/defaults.go)).
+
+## Adding a new backend
+
+1. **Implement the adapter package.** Create `internal/daemon/backend/<kind>/` implementing `driver.Driver`, `driver.Binding`, `driver.Capabilities`, `driver.ExecutionPolicy`, and only the optional interfaces supported cleanly by your native protocol. Keep cold reads side-effect-free and obey the `Receipt.State`, `Input.ConfirmSettings`, and `Close()` invariants.
+2. **Register the factory file.** Add `internal/daemon/backend/<kind>.go` calling `register(Factory{...})` in `init()`. Set `Kind`, `Name`, optional `Detect` (do not set `Implicit: true`; only one implicit default is allowed), `Check`, `Index`, `Projection`, `Storage` (matching only your concrete driver pointer), and `Tools` / `CustomNames`.
+3. **Add embedded tool definitions.** Create `internal/daemon/backend/tooldefs/<kind>/tools.json` (required for [declarative tool views](tool-views.md) to accept `<kind>` as a target; set `{"qualifiedNames":true}` if tools use `server/tool` addressing) and optional `card-*.json` `@host` templates.
+4. **Wire `ask_question` (optional).** If your backend supports interactive questionnaires, pass a host handler to `OpenRequest.IssueMCP` (backed by daemon `writerMCP` in [mcp.go](../internal/daemon/mcp.go)), reuse `internal/daemon/backend/questionnaire`, revoke the grant on launch failure, exit, and `Close()`, and honor `OpenRequest.DisabledTools` (plus any CLI exclusion flags).
+5. **Verify configuration and diagnostics.** Confirm `mogud.json` `backends` (`"driver": "<kind>"`), CLI overrides (`--backend-bin`, `--backend-root`, `--backend-arg`), and `mogud doctor` work end-to-end without editing core daemon, TUI, or Web code.
+6. **Add fixtures and run guards.** Add an isolated fake process fixture under `tests/` and unit/contract tests under `internal/daemon/backend/<kind>/`. Verify backend tests, architecture guards, and Web boundary tests all pass.
+
+## Conformance testing
+
+- **Adapter contract suite:** `drivertest.RunContract(t, fixture)` in [contract.go](../internal/daemon/driver/drivertest/contract.go) exercises three neutral scenarios against every adapter fixture — wired in [contract_test.go](../internal/daemon/backend/codex/contract_test.go) and [driver_test.go](../internal/daemon/backend/pi/driver_test.go):
+  - `cold-open-send-stop`: cold `ReadHistory` returns the seeded leaf text, `Open` with `Resume` preserves `{Key, Epoch}`, `Send` returns `Accepted`, and `Stop` succeeds cleanly.
+  - `create-close`: fresh `Open` allocates a distinct non-empty `Key.ID`, `Close()` succeeds, and a subsequent `Send` returns an error with `NotWritten`.
+  - `missing-cold-session`: cold `ReadHistory` on a well-formed absent key returns `driver.ErrNotFound`.
+- **Daemon wiring tests:** Use the programmable in-memory driver in [fake.go](../internal/daemon/driver/drivertest/fake.go) to test execution policies, delivery receipts, idle release, and handoffs without spawning real binaries.
+- **Boundary and broader verification:** Run `internal/archtest` alongside the Web boundary test whenever adding or renaming a backend kind. See the [testing guide](testing.md) for isolated test environments and tiered verification commands.
+
+```sh
+make test PKG=./internal/daemon/backend/...
+make test PKG=./internal/archtest
+(cd web && npm test)
+```
