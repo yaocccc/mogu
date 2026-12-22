@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 func TestHomeFirstInput(t *testing.T) {
@@ -26,21 +26,68 @@ func TestHomeFirstInput(t *testing.T) {
 	noRequest(t, d)
 }
 
+func TestTabKeepsHomeAndDraftFocus(t *testing.T) {
+	for name, width := range map[string]int{"wide": 120, "narrow": 50} {
+		t.Run(name, func(t *testing.T) {
+			m, d := modelFixture(t)
+			m.update(tea.WindowSizeMsg{Width: width, Height: 36})
+			press(t, m, key(tea.KeyTab))
+			require.That(t, m.showDashboard(m.cur) && !m.sideFocus && m.View().Cursor == nil)
+			typeText(t, m, "keep")
+			draft := m.cur
+			press(t, m, key(tea.KeyTab))
+			require.That(t, !m.sideFocus && m.View().Cursor != nil && draft.editor.Value() == "keep")
+			press(t, m, key('h', tea.ModCtrl))
+			require.That(t, m.showDashboard(m.cur) && !m.sideFocus)
+			press(t, m, key('n', tea.ModCtrl))
+			require.That(t, m.cur == draft && draft.editor.Value() == "keep")
+			press(t, m, key('u', tea.ModCtrl))
+			typeText(t, m, "/mo")
+			press(t, m, key(tea.KeyTab))
+			require.That(t, !m.sideFocus && draft.editor.Value() == "/model ", draft.editor.Value())
+			noRequest(t, d)
+		})
+	}
+}
+
+func TestHomeShortcut(t *testing.T) {
+	m, d := wideFixture(t)
+	m.setLanguage("en")
+	_, l := sideLayout(m)
+	rows := rowsOf(m)
+	n, h := strings.Index(rows[l.NewRow], "^N"), strings.Index(rows[l.HomeRow], "^H")
+	require.That(t, n >= 0 && h >= 0, rows[l.NewRow], rows[l.HomeRow])
+	require.That(t, ansi.StringWidth(rows[l.NewRow][:n]) == ansi.StringWidth(rows[l.HomeRow][:h]))
+	typeText(t, m, "keep!")
+	press(t, m, key(tea.KeyBackspace))
+	require.That(t, !m.showDashboard(m.cur) && m.cur.editor.Value() == "keep")
+	press(t, m, key('h', tea.ModCtrl))
+	require.That(t, m.showDashboard(m.cur) && m.View().Cursor == nil)
+	press(t, m, key('n', tea.ModCtrl))
+	require.That(t, !m.showDashboard(m.cur) && m.cur.editor.Value() == "keep")
+	bindSidebarTab(t, m)
+	press(t, m, key(tea.KeyTab), key('h', tea.ModCtrl))
+	require.That(t, m.showDashboard(m.cur) && !m.sideFocus)
+	noRequest(t, d)
+}
+
 func TestHomeNavigationAndDraft(t *testing.T) {
 	m, d := wideFixture(t)
 	m.setLanguage("en")
-	mustContain(t, m, "Type to start", "Ctrl+R", "/ Commands", "Ctrl+N", "Home")
+	mustContain(t, m, "Type to start", "^R", "/ Commands", "+ New session", "Home")
 	_, l := sideLayout(m)
 	x, width := m.sideContent()
-	require.That(t, l.HomeRow == l.NewRow+2 && l.NewRow > l.ProjectRow+1)
-	for _, y := range []int{l.NewRow - 1, l.NewRow, l.NewRow + 1} {
-		require.That(t, m.pointerShapeAt(x, y) == pointerHand)
-		clickAt(t, m, x, y)
+	require.That(t, l.HomeRow == l.NewRow+1 && l.NewRow > l.ProjectRow+1)
+	for _, cell := range [][2]int{{x, l.NewRow - 1}, {x - 1, l.NewRow}, {x, l.NewRow}, {x + width - 1, l.NewRow}} {
+		require.That(t, m.pointerShapeAt(cell[0], cell[1]) == pointerHand)
+		clickAt(t, m, cell[0], cell[1])
+		require.That(t, m.top() == nil)
 		require.That(t, !m.showDashboard(m.cur) && m.cur.explicit && len(m.tabs) == 1)
 		mustContain(t, m, "▄████▄", "project", "/project")
-		clickAt(t, m, x, l.HomeRow)
+		clickAt(t, m, cell[0], l.HomeRow)
 		require.That(t, m.showDashboard(m.cur) && !m.sideFocus)
 	}
+	bindSidebarTab(t, m)
 	press(t, m, key(tea.KeyTab), key(tea.KeyUp), key(tea.KeyEnter))
 	require.That(t, !m.showDashboard(m.cur) && !m.sideFocus)
 	press(t, m, key(tea.KeyTab), key(tea.KeyDown), key(tea.KeyEnter))
@@ -66,7 +113,7 @@ func TestHomeNavigationAndDraft(t *testing.T) {
 	require.That(t, m.cur == draft && !m.showDashboard(draft) && draft.editor.Value() == "界🙂\nsecond!")
 	noRequest(t, d)
 	_, l = sideLayout(m)
-	clickAt(t, m, x+render.SidebarMoreStart(width), l.NewRow)
+	clickAt(t, m, x+width-1, l.UsageRow)
 	require.That(t, m.top() != nil && m.top().tag == "setting")
 	press(t, m, key(tea.KeyEscape))
 	drain(t, m, m.goHome())

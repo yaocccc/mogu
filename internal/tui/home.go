@@ -1,10 +1,6 @@
 package tui
 
-import (
-	"strings"
-
-	tea "charm.land/bubbletea/v2"
-)
+import tea "charm.land/bubbletea/v2"
 
 func (m *Model) projectTitle(t *tab) string {
 	if i := m.projectIndex(); i >= 0 && m.projects[i].Cwd == t.cwd && m.projects[i].Name != "" {
@@ -17,13 +13,6 @@ func (m *Model) projectTitle(t *tab) string {
 		return line(baseName(t.cwd))
 	}
 	return m.tr("New session", "新会话")
-}
-
-func (m *Model) navKey(action string) string {
-	if m.top() != nil {
-		return m.keyLabel(action)
-	}
-	return strings.Replace(m.keyLabel(action), "^", "Ctrl+", 1)
 }
 
 func (m *Model) homeView(t *tab, w, h int) ([]string, *tea.Cursor) {
@@ -52,9 +41,9 @@ func (m *Model) homeView(t *tab, w, h int) ([]string, *tea.Cursor) {
 	if top < bottom {
 		copy(rows[top:bottom], m.dashboardRows(t, w, bottom-top))
 	}
-	hint := m.tr("Type to start", "输入即新建") + " · " + m.navKey("app.session.resume") + m.tr(" Resume · / Commands", " 恢复 · / 命令")
+	hint := m.tr("Type to start", "输入即新建") + " · " + m.keyLabel("app.session.resume") + m.tr(" Resume · / Commands", " 恢复 · / 命令")
 	if w < 38 {
-		hint = m.tr("Type", "输入") + " · " + m.navKey("app.session.resume") + " · /"
+		hint = m.tr("Type", "输入") + " · " + m.keyLabel("app.session.resume") + " · /"
 	}
 	rows[bottom] = paint(clip("  "+hint, w), m.opts.Theme.Muted)
 	rows = fitRows(rows, w, h)

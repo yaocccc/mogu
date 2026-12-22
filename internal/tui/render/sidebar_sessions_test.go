@@ -9,6 +9,11 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
+func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.Theme, frame int) []string {
+	v := sidebarView{ctx: SidebarContext{Frame: frame}, theme: theme, colors: sessionPalette(theme)}
+	return v.sessionCards(sessions, width, height)
+}
+
 func TestSidebarKeycapsDoNotOverflowActions(t *testing.T) {
 	theme := testTheme()
 	name := strings.Repeat("1️⃣", 20)
@@ -28,7 +33,7 @@ func TestSidebarKeycapsDoNotOverflowActions(t *testing.T) {
 	}
 }
 
-func TestSidebarSessionCardsWorkbenchPalette(t *testing.T) {
+func TestSidebarSessionCardsPalette(t *testing.T) {
 	sessions := []SessionRow{{ID: "1", Name: "当前会话", Status: "input +2"}, {ID: "2", Name: "other", Status: "idle"}}
 	rows := sidebarSessionCards(sessions, 28, 5, testTheme(), 0)
 	require.Thatf(t, len(rows) == 4, "expected two complete cards, got %d rows", len(rows))
@@ -36,30 +41,59 @@ func TestSidebarSessionCardsWorkbenchPalette(t *testing.T) {
 		got := ansi.Strip(rows[i*SidebarSessionRows])
 		require.Thatf(t, got == want, "row %d: %q, want %q", i, got, want)
 	}
-	for _, want := range []string{"38;2;200;200;204", "38;2;221;190;112"} {
+	for _, want := range []string{"38;2;" + workbenchColor(testTheme().Text), "38;2;" + workbenchColor(testTheme().Warning)} {
 		require.Thatf(t, strings.Contains(strings.Join(rows, "\n"), want), "missing style %q", want)
 	}
 	for _, row := range append(rows, NewSessionLabel(testTheme())) {
 		require.Thatf(t, !strings.Contains(row, "\x1b[48;") && !strings.Contains(row, "\x1b[0m"), "background/global reset: %q", row)
 	}
-	require.That(t, strings.Contains(NewSessionLabel(testTheme()), "38;2;183;145;95"), "section labels do not match workbench palette")
 }
 
-func TestSidebarSectionAccents(t *testing.T) {
+func TestSidebarThemeColors(t *testing.T) {
+	for _, name := range []string{config.DefaultThemeName, "gradient-amber"} {
+		th, err := config.LoadTheme(name)
+		require.NoError(t, err)
+		check := func(row, label, color string) {
+			t.Helper()
+			if !strings.Contains(row, workbenchStyle(label, workbenchColor(color), false)) {
+				t.Errorf("%s: expected %q in %s: %q", name, label, color, row)
+			}
+		}
+		colors := sessionPalette(th)
+		check(colors.historyRow("recent", 24, 0, "input", 0), "?", th.Warning)
+		check(colors.historyRow("recent", 24, 0, "", 0), "recent", th.Text)
+		sweep := colors.workingTitle("abc", 0)
+		check(sweep, "a", th.Muted)
+		check(sweep, "b", map[string]string{config.DefaultThemeName: "#aaaaaa", "gradient-amber": "#c2c7cb"}[name])
+		check(sweep, "c", th.Text)
+		check(NewSessionLabel(th), "+", th.Accent)
+		check(navLabel(false, true, false, th), "+", th.Accent)
+		check(NewSessionLabel(th), "New session", th.Text)
+		home := navLabel(true, false, false, th)
+		check(home, "⌂", th.Text)
+		check(home, "Home", th.Text)
+		project := ProjectCard("repo", "/repo", 24, false, false, true, false, th)
+		check(project[0], "repo", th.Text)
+		check(project[1], "/repo", th.Muted)
+		for _, tc := range []struct{ state, mark, color string }{{"input", "?", th.Warning}, {"done", "✓", th.Success}, {"error", "●", th.Error}} {
+			row := sidebarSessionCards([]SessionRow{{Name: "title", Status: tc.state}}, 24, 2, th, 19)[0]
+			check(row, tc.mark, tc.color)
+			check(row, "title", th.Text)
+		}
+	}
+}
+
+func TestSidebarNewAccent(t *testing.T) {
 	classic, err := config.LoadTheme(config.DefaultThemeName)
 	require.NoError(t, err)
 	classic.Language = zhTheme().Language
 	for _, th := range []config.Theme{classic, zhTheme()} {
 		want := th.Accent
-		if th.Accent == classic.Accent {
-			want = "#f4bc76"
-		}
 		ctx := SidebarContext{NewSelected: true}
 		l := SidebarGeometry(30, ctx)
 		rows := SidebarRows(nil, th, 30, 30, ctx)
-		for y, label := range map[int]string{l.OpenHeader: "已打开", l.HistoryHeader: "最近会话", l.NewRow: "新会话"} {
-			require.That(t, strings.Contains(rows[y], label) && strings.Contains(rows[y], "38;2;"+workbenchColor(want)+"m"), rows[y])
-		}
+		row := rows[l.NewRow]
+		require.That(t, strings.Contains(row, "新会话") && strings.Contains(row, "38;2;"+workbenchColor(want)+"m"), row)
 	}
 }
 
@@ -68,7 +102,7 @@ func TestSidebarActionsAndHoverFollowTheme(t *testing.T) {
 		theme := testTheme()
 		theme.Accent = tc.accent
 		for _, line := range []string{
-			NewSessionLabel(theme), SidebarHoverText("+ Add Project…", theme),
+			navLabel(false, false, true, theme), SidebarHoverText("+ Add Project…", theme),
 			ProjectCard("Project", "/project", 24, true, false, false, false, theme)[0],
 		} {
 			require.Thatf(t, strings.Contains(line, tc.sgr), "missing theme accent %s on %q", tc.accent, line)
@@ -114,7 +148,7 @@ func TestCardFocus(t *testing.T) {
 }
 
 func TestSidebarSessionCapacityAndWidth(t *testing.T) {
-	for _, tc := range []struct{ height, want int }{{0, 0}, {6, 1}, {7, 1}, {8, 2}, {9, 2}, {10, 3}, {11, 3}, {36, 10}} { // one row for the footer
+	for _, tc := range []struct{ height, want int }{{0, 0}, {6, 1}, {7, 1}, {8, 1}, {9, 1}, {10, 1}, {11, 1}, {16, 2}, {36, 10}} { // one row for the footer
 		// Measure the viewport without limiting it to existing tabs.
 		got := SidebarGeometry(tc.height, SidebarContext{OpenCount: 10}).OpenCount
 		require.Thatf(t, got == tc.want, "capacity(%d)=%d, want %d", tc.height, got, tc.want)
@@ -134,7 +168,7 @@ func TestSidebarSessionCapacityAndWidth(t *testing.T) {
 func TestSelectedSessionCard(t *testing.T) {
 	theme := testTheme()
 	rows := sidebarSessionCards([]SessionRow{{Name: "会话故障修复", Status: "idle", Selected: true}}, 26, 2, theme, 0)
-	require.Thatf(t, len(rows) == 2 && strings.TrimRight(ansi.Strip(rows[0]), " ") == "▎ 会话故障修复" && strings.HasPrefix(rows[0], cardBackground(theme)) && ansi.StringWidth(rows[0]) == 26 && strings.Contains(rows[0], workbenchStyle("▎", sidebarAccent(theme), false)) && strings.HasPrefix(rows[1], cardBackground(theme)+workbenchStyle("▎ ", sidebarAccent(theme), false)), "wrong selected row: %q", rows)
+	require.Thatf(t, len(rows) == 2 && strings.TrimRight(ansi.Strip(rows[0]), " ") == "▎ 会话故障修复" && strings.HasPrefix(rows[0], cardBackground(theme)) && ansi.StringWidth(rows[0]) == 26 && strings.Contains(rows[0], workbenchStyle("▎", workbenchAccent(theme), false)) && strings.HasPrefix(rows[1], cardBackground(theme)+workbenchStyle("▎ ", workbenchAccent(theme), false)), "wrong selected row: %q", rows)
 }
 
 func TestCardDetailHostProjectBackend(t *testing.T) {
@@ -165,33 +199,80 @@ func TestSidebarSessionHoverKeepsNameAndStatus(t *testing.T) {
 		row := sidebarSessionCards([]SessionRow{session}, width, SidebarSessionRows, testTheme(), 0)[0]
 		require.Thatf(t, strings.HasPrefix(row, cardBackground(testTheme())) && ansi.StringWidth(row) == width, "width %d: %q", width, row)
 		require.Thatf(t, strings.HasPrefix(ansi.Strip(row), " "), "unselected running title should have an empty gutter: %q", row)
-		require.That(t, strings.HasSuffix(ansi.Strip(row), "Close ") == (ActiveSessionCloseStart(width) >= 0), "wrong close label visibility")
+		showClose := ActiveSessionCloseStart(width) >= 0
+		require.That(t, strings.HasSuffix(ansi.Strip(row), "Close ") == showClose, "wrong close label visibility")
+		require.That(t, !strings.Contains(row, ""), row)
+	}
+}
+
+func TestSidebarActiveHeightFollowsCards(t *testing.T) {
+	for _, height := range []int{24, 36} {
+		ctx := SidebarContext{ProjectCwd: "/project", History: make([]string, 12)}
+		ctx.History[0] = "recent"
+		for count := 0; count <= 3; count++ {
+			ctx.OpenCount = count
+			l := SidebarGeometry(height, ctx)
+			rows := SidebarRows(make([]SessionRow, count), zhTheme(), 30, height, ctx)
+			require.That(t, l.OpenCount == count && l.OpenStart == l.HomeRow+Variant(count == 0, 3, 4), l)
+			if count == 0 {
+				require.That(t, strings.Contains(rows[l.OpenStart+1], "暂无活跃会话"), rows[l.OpenStart+1])
+			}
+			require.That(t, strings.Contains(rows[l.HistoryStart], "recent") && l.UsageRow == height-1, l)
+			require.That(t, strings.Contains(strings.Join(rows, ""), "暂无活跃会话") == (count == 0), rows)
+		}
+	}
+	short := SidebarGeometry(14, SidebarContext{History: []string{"a", "b", "c", "d"}})
+	require.That(t, short.HistoryCount == 4 && short.UsageRow == 13, short)
+}
+
+func TestSidebarActiveRecentsGap(t *testing.T) {
+	for _, height := range []int{20, 30, 36} {
+		for _, count := range []int{2, 3, 6, 15} {
+			ctx := SidebarContext{OpenCount: count, History: []string{"recent"}}
+			layout := SidebarGeometry(height, ctx)
+			rows := SidebarRows(make([]SessionRow, count), testTheme(), 36, height, ctx)
+			require.That(t, layout.HistoryStart == 10+2*layout.OpenCount && layout.NewRow == 2 && layout.HomeRow == 3 && layout.OpenStart == 7, layout)
+			require.That(t, layout.HistoryCount == 1 && strings.Contains(rows[layout.HistoryStart], "recent"), layout)
+			for _, y := range []int{1, 4, 6, layout.HistoryHeader + 1} {
+				require.That(t, strings.Trim(ansi.Strip(rows[y]), " │") == "", rows[y])
+			}
+			require.That(t, strings.Contains(rows[layout.OpenHeader], "Active") && strings.Contains(rows[layout.HistoryHeader], "Recents"), layout)
+			for _, label := range []string{"^R", "⌕"} {
+				require.That(t, !strings.Contains(strings.Join(rows, ""), label), label)
+			}
+		}
 	}
 }
 
 func TestSidebarNewRowActionsMatchHits(t *testing.T) {
 	for width := 1; width <= 48; width++ {
-		idle := navRow(width, false, false, "", "Ctrl+N", testTheme())
+		idle := navRow(width, false, false, false, testTheme(), false)
 		plain := ansi.Strip(idle)
 		require.That(t, width < 3 || strings.HasPrefix(plain, "+ "), plain)
-		require.That(t, strings.HasSuffix(plain, projectMoreLabel) == (width >= sidebarNewActionsWidth), plain)
-		for _, hover := range []string{SidebarNewChat, SidebarNewMore} {
-			row := navRow(width, false, false, hover, "Ctrl+N", testTheme())
-			require.That(t, ansi.StringWidth(row) == width && ansi.Strip(row) == plain && !strings.Contains(row, "\x1b[48;"), row)
-			if width >= sidebarNewActionsWidth {
-				require.That(t, row != idle, "missing hover", hover)
-			}
+		require.That(t, !strings.Contains(plain, projectMoreLabel), plain)
+		row := navRow(width, false, false, true, testTheme(), false)
+		require.That(t, ansi.StringWidth(row) == width && ansi.Strip(row) == plain && !strings.Contains(row, "\x1b[48;"), row)
+		if width >= 3 {
+			require.That(t, row != idle, "missing hover")
 		}
 	}
 }
 
 func TestSidebarNewRowKeepsLayout(t *testing.T) {
 	for _, left := range []bool{false, true} {
-		ctx := SidebarContext{OnLeft: left, NewKey: "Ctrl+N", History: []string{"recent"}}
+		ctx := SidebarContext{OnLeft: left, History: []string{"recent"}}
 		layout := SidebarGeometry(30, ctx)
 		rows := SidebarRows(nil, testTheme(), 36, 30, ctx)
-		require.That(t, layout.NewRow == SidebarNewRow && layout.HomeRow == layout.NewRow+2 && layout.HistoryStart > layout.HomeRow, layout)
-		require.That(t, strings.Contains(ansi.Strip(rows[layout.NewRow]), "+ New session") && strings.Contains(rows[layout.NewRow], "Ctrl+N") && strings.Contains(rows[layout.HomeRow], "Home"))
+		require.That(t, layout.HistoryStart == 12 && layout.NewRow == 2 && layout.HomeRow == layout.NewRow+1, layout)
+		require.That(t, strings.Contains(ansi.Strip(rows[layout.NewRow]), "+ New session") && !strings.Contains(rows[layout.NewRow], "^N") && strings.Contains(rows[layout.HomeRow], "Home"))
+		checkSelected := func(y int, row string) {
+			t.Helper()
+			require.That(t, !strings.Contains(row, "▎") && strings.Contains(row, cardBackground(testTheme())), row)
+			require.That(t, ansi.Strip(row) == ansi.Strip(rows[y]) && ansi.StringWidth(row) == 36, row)
+		}
+		ctx.NewSelected = true
+		checkSelected(layout.NewRow, SidebarRows(nil, testTheme(), 36, 30, ctx)[layout.NewRow])
+		ctx.NewSelected = false
 		ctx.HomeHover = true
 		hovered := SidebarRows(nil, testTheme(), 36, 30, ctx)
 		ctx.HomeHover, ctx.HomeSelected = false, true
@@ -199,11 +280,13 @@ func TestSidebarNewRowKeepsLayout(t *testing.T) {
 		for i, row := range rows {
 			home := i == layout.HomeRow
 			require.That(t, (row != hovered[i]) == home && (row != selected[i]) == home, i)
-			require.That(t, ansi.Strip(row) == ansi.Strip(hovered[i]) && ansi.Strip(row) == strings.Replace(ansi.Strip(selected[i]), "▎", " ", 1), i)
+			require.That(t, ansi.Strip(row) == ansi.Strip(hovered[i]), i)
 			if home {
-				require.That(t, strings.Contains(selected[i], "▎") && strings.Contains(selected[i], cardBackground(testTheme())), i)
+				checkSelected(i, selected[i])
+				require.That(t, strings.Contains(hovered[i], cardBackground(testTheme())), i)
 			}
-			require.That(t, ansi.StringWidth(row) == 36 && layout.NewHit(i) == (i >= layout.NewRow-1 && i <= layout.NewRow+1), i)
+			require.That(t, ansi.StringWidth(row) == 36 && layout.NewHit(i) == (i >= layout.NewRow-1 && i <= layout.NewRow), i)
+			require.That(t, layout.HomeHit(i) == (i == layout.HomeRow || i == layout.HomeRow+1), i)
 			if layout.NewHit(i) && i != layout.NewRow {
 				require.That(t, strings.Trim(ansi.Strip(row), "│ ") == "", row)
 			}
@@ -264,10 +347,10 @@ func TestActiveTitleSweepMatchesRecents(t *testing.T) {
 		for frame := 0; frame <= 26; frame++ {
 			got := row(frame)
 			require.Thatf(t, ansi.Strip(got) == ansi.Strip(base) && ansi.StringWidth(got) == width, "working title shifted at width %d frame %d: %q", width, frame, got)
-			require.Thatf(t, width != 36 || strings.Contains(got, workingTitle(title, frame)), "ACTIVE title differs from RECENTS at frame %d", frame)
+			require.Thatf(t, width != 36 || strings.Contains(got, sessionPalette(theme).workingTitle(title, frame)), "ACTIVE title differs from RECENTS at frame %d", frame)
 		}
 		if width == 36 {
-			for _, fixed := range []string{workbenchStyle("+2", sidebarAccent(theme), false), workbenchStyle("Close", workbenchMuted, false)} {
+			for _, fixed := range []string{workbenchStyle("+2", workbenchAccent(theme), false), workbenchStyle("Close", workbenchColor(theme.Muted), false)} {
 				require.Thatf(t, strings.Contains(row(0), fixed) && strings.Contains(base, fixed), "non-title cells changed: %q", fixed)
 			}
 		}

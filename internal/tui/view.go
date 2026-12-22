@@ -864,22 +864,13 @@ func (m *Model) editorFrame(t *tab, w, contentH, top int) []string {
 	body := fitRows(strings.Split(t.draftView.body, "\n"), inner, contentH)
 	m.editorHighlight(t, body)
 	footer := m.inputFooter(t, inner, top+contentH+2)
-	var rows []string
-	draft := t.draftOnly() && w >= 6
-	if draft {
-		rows = m.draftFrame(body, footer, w)
-	} else {
-		rows = frames.Box("input", append(body, "", footer), w, m.opts.Theme)
-	}
+	rows := frames.Box("input", append(body, "", footer), w, m.opts.Theme)
 	if offset, total := t.draftView.offset, t.draftView.total; total > contentH && w >= 4 {
 		thumb := max(1, contentH*contentH/total)
 		start := offset * (contentH - thumb) / (total - contentH)
 		for i := 0; i < contentH && i+1 < len(rows); i++ {
 			if i >= start && i < start+thumb {
-				edge := paint("┃", m.opts.Theme.Muted)
-				if !draft {
-					edge = strings.Replace(ansi.Cut(rows[i+1], w-1, w), "│", "┃", 1)
-				}
+				edge := strings.Replace(ansi.Cut(rows[i+1], w-1, w), "│", "┃", 1)
 				rows[i+1] = ansi.Cut(rows[i+1], 0, w-1) + edge
 			}
 		}

@@ -17,14 +17,33 @@ import (
 )
 
 // footerCells returns the screen row of the sidebar footer and the screen
-// columns of its daemon button, a gap cell and the last content cell, where
-// the removed settings button used to be.
+// columns of its daemon button, a gap cell and the last content cell (settings).
 func footerCells(t *testing.T, m *Model) (y, daemon, gap, end int) {
 	t.Helper()
 	screen(m)
 	start, inner := m.sideContent()
 	require.Thatf(t, inner >= 5, "sidebar too narrow: %d", inner)
 	return m.height - 1, start, start + inner/2, start + inner - 1
+}
+
+func TestSidebarFooterSettingsWithUsage(t *testing.T) {
+	bothSides(t, func(t *testing.T, right bool) {
+		m, d := wideFixture(t)
+		m.opts.SidebarRight = right
+		focusLive(t, m, d, "a")
+		y, _, _, end := footerCells(t, m)
+		// The padded gear target remains separate from plugin meters.
+		setFooter(m, fixtureFooter())
+		require.That(t, m.footerTarget(end-3, y) == footerUsage)
+		for x := end - 2; x <= end; x++ {
+			m.update(tea.MouseMotionMsg{X: x, Y: y})
+			ctx, _ := m.sidebarContext(m.height)
+			require.That(t, ctx.SettingsHover && !m.usageHover.on && m.pointerShapeAt(x, y) == pointerHand)
+		}
+		clickAt(t, m, end-2, y)
+		require.That(t, m.top() != nil && m.top().tag == "setting")
+		press(t, m, key(tea.KeyEscape))
+	})
 }
 
 func TestSidebarFooterButtonsWithoutUsage(t *testing.T) {
@@ -35,16 +54,13 @@ func TestSidebarFooterButtonsWithoutUsage(t *testing.T) {
 		focusLive(t, m, d, "a")
 		y, daemon, gap, end := footerCells(t, m)
 		row := lastRow(m)
-		require.Thatf(t, strings.Contains(row, "●") && !(strings.ContainsAny(row, "☰⚙")), "footer %q", row)
-		require.That(t, m.footerTarget(daemon, y) == footerDaemon && m.footerTarget(end, y) == "" && m.footerTarget(gap, y) == "", "footer targets")
+		require.Thatf(t, strings.Contains(row, "●") && strings.Contains(row, "󰒓"), "footer %q", row)
+		require.That(t, m.footerTarget(daemon, y) == footerDaemon && m.footerTarget(end, y) == footerSettings && m.footerTarget(gap, y) == "", "footer targets")
 		// No plans: hovering never arms the usage detail.
 		require.That(t, m.trackUsageHover(gap, y) == nil && !m.usageHover.on, "usage hover without plans")
 		// A gap is not a button.
 		clickAt(t, m, gap, y)
 		require.That(t, m.top() == nil, "gap opened a popup")
-		// The former settings cell opens nothing.
-		clickAt(t, m, end, y)
-		require.Thatf(t, m.top() == nil, "footer end opened %+v", m.top())
 		// The daemon selector lists the current daemon as a two-line card
 		// (name, then address and status) and a separate add button.
 		clickAt(t, m, daemon, y)
@@ -124,6 +140,8 @@ func TestSidebarFooterKeepsDialog(t *testing.T) {
 	q := m.cur.ask
 	y, daemon, _, end := footerCells(t, m)
 	clickAt(t, m, end, y)
+	require.That(t, m.top() != nil && m.top().tag == "setting" && m.cur.ask == q)
+	press(t, m, key(tea.KeyEscape))
 	clickAt(t, m, daemon, y)
 	p := m.top()
 	require.That(t, p != nil && p.tag == "daemon" && q != nil && m.cur.ask == q, "footer menu should open without discarding the answer draft")
@@ -218,7 +236,7 @@ func TestSidebarDaemonMenuAnchored(t *testing.T) {
 	})
 }
 
-// The full-screen sidebar of narrow terminals: the footer end opens nothing.
+// The full-screen sidebar of narrow terminals: the footer end opens settings.
 // Without a visible sidebar the menu falls back to an ordinary popup, which
 // opens the pairing form too.
 func TestSidebarDaemonMenuNarrowFallback(t *testing.T) {
@@ -230,7 +248,8 @@ func TestSidebarDaemonMenuNarrowFallback(t *testing.T) {
 	require.That(t, m.lay.fullSide, "not full screen")
 	clickAt(t, m, end, y)
 	p := m.top()
-	require.Thatf(t, p == nil, "footer end opened %+v", p)
+	require.Thatf(t, p != nil && p.tag == "setting", "footer end opened %+v", p)
+	press(t, m, key(tea.KeyEscape))
 	for _, add := range []bool{false, true} {
 		m.sideFocus = true
 		y, daemon, _, _ := footerCells(t, m)

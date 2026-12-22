@@ -11,10 +11,11 @@ import (
 )
 
 // The foreground and a parked workspace each own their own cursor chain.
-// Only scroll input may extend it; change hints refresh already loaded pages.
+// Only Load more extends it; change hints refresh already loaded pages.
 type recentPager struct {
-	pages []sessionPage
-	next  string
+	pages    []sessionPage
+	next     string
+	expanded bool
 
 	version             uint64
 	cursor              string
@@ -45,7 +46,7 @@ func retainPageTitle(s *proto.SessionSummary, old proto.SessionSummary) {
 }
 
 // Keep raw rows available for --continue and for refreshing their cursor, but
-// don't publish a partial page or let another scroll fetch past it.
+// don't publish a partial page or allow paging past it.
 func (p *recentPager) waitingStart() int {
 	for _, page := range p.pages {
 		if page.waiting {
@@ -59,16 +60,17 @@ func (p *recentPager) cancel() {
 	p.busy, p.more, p.refresh = false, false, false
 }
 
-func (m *Model) moreRecent() tea.Cmd {
-	p := &m.recentPages
+// The current sidebarScope is a snapshot; mutate the actual pager instead.
+func (m *Model) sidebarRecent() (*recentPager, *[]proto.SessionSummary) {
 	if m.workspace != nil {
-		p = &m.workspace.recentPages
+		return &m.workspace.recentPages, &m.workspace.recent
 	}
-	if p.next == "" || p.waitingStart() >= 0 {
-		return nil
-	}
-	if p.busy {
-		p.more = p.cursor != p.next
+	return &m.recentPages, &m.recent
+}
+
+func (m *Model) moreRecent() tea.Cmd {
+	p, _ := m.sidebarRecent()
+	if p.busy || p.next == "" || p.waitingStart() >= 0 {
 		return nil
 	}
 	return m.loadRecent(m.workspace, p.next)
@@ -94,7 +96,7 @@ func (m *Model) loadRecent(s *daemonScope, cursor string) tea.Cmd {
 			return nil
 		}
 		// A newer refresh invalidated the in-flight reply. Preserve the
-		// user's scroll intent until the first page validates its cursor.
+		// user's Load more request until the first page validates its cursor.
 		p.more = p.more || p.cursor != "" && p.cursor == p.next
 		p.refresh = false
 	}

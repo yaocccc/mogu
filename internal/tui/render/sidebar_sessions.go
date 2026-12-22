@@ -23,11 +23,21 @@ const (
 
 func workbenchAccent(theme config.Theme) string { return workbenchColor(theme.Accent) }
 
-func sidebarAccent(theme config.Theme) string {
-	if theme.FramePreset == "" && theme.Accent == "#5fd7ff" {
-		return workbenchColor("#f4bc76")
+// Convert once per sidebar, not per row or animated grapheme.
+type sessionColors struct {
+	text, muted, midpoint, accent, warning, success, failure string
+}
+
+func sessionPalette(theme config.Theme) sessionColors {
+	r, g, b, _ := lipgloss.Color(theme.Text).RGBA()
+	mr, mg, mb, _ := lipgloss.Color(theme.Muted).RGBA()
+	mid := func(a, b uint32) uint32 { return ((a >> 8) + (b >> 8) + 1) / 2 }
+	return sessionColors{
+		text: workbenchColor(theme.Text), muted: workbenchColor(theme.Muted),
+		midpoint: fmt.Sprintf("%d;%d;%d", mid(r, mr), mid(g, mg), mid(b, mb)),
+		accent:   workbenchAccent(theme), warning: workbenchColor(theme.Warning),
+		success: workbenchColor(theme.Success), failure: workbenchColor(theme.Error),
 	}
-	return workbenchAccent(theme)
 }
 
 func workbenchColor(color string) string {
@@ -154,40 +164,23 @@ func ProjectCard(name, path string, width int, active, focused, hovered, moreHov
 	name = fit(oneLine(name), nameWidth)
 	path = fit(oneLine(path), max(0, width-2))
 	gutter, _ := cardGutter(width, active, workbenchAccent(theme))
-	heading := gutter + workbenchStyle(name, workbenchText, active)
+	heading := gutter + workbenchStyle(name, workbenchColor(theme.Text), active)
 	if moreWidth > 0 {
-		color := Variant(moreHovered, workbenchAccent(theme), workbenchMuted)
+		color := workbenchColor(Variant(moreHovered, theme.Accent, theme.Muted))
 		heading += strings.Repeat(" ", width-moreWidth-1-ansi.StringWidth(heading)) + workbenchStyle(projectMoreLabel, color, false) + " "
 	}
 	return []string{
 		cardHighlight(heading, width, active, hovered || focused, theme),
-		cardHighlight(gutter+workbenchStyle(path, workbenchMuted, active), width, active, hovered || focused, theme),
+		cardHighlight(gutter+workbenchStyle(path, workbenchColor(theme.Muted), active), width, active, hovered || focused, theme),
 	}
 }
 
-// ScrollbarMark shares the muted palette between RECENTS and the transcript.
+// ScrollbarMark retains the transcript and popup scroll palette.
 func ScrollbarMark(mark string) string { return workbenchStyle(mark, workbenchMuted, false) }
 
-// NewSessionLabel uses the workbench palette.
+// NewSessionLabel renders the sidebar navigation action.
 func NewSessionLabel(theme config.Theme) string {
 	return navLabel(false, false, false, theme)
-}
-
-// Actions on the New session row.
-const (
-	SidebarNewChat = "chat"
-	SidebarNewMore = "more"
-)
-
-// Narrow rows reserve all cells for the navigation label.
-const (
-	sidebarNewMoreCells    = 4
-	sidebarNewActionsWidth = 10
-)
-
-// SidebarMoreStart marks the persistent settings action on the label row.
-func SidebarMoreStart(width int) int {
-	return Variant(width < sidebarNewActionsWidth, width, width-sidebarNewMoreCells)
 }
 
 func navLabel(home, selected, hovered bool, theme config.Theme) string {
@@ -195,59 +188,45 @@ func navLabel(home, selected, hovered bool, theme config.Theme) string {
 	if home {
 		label, icon = tr(theme, "Home", "首页"), "⌂"
 	}
-	color := Variant(selected || hovered, workbenchText, workbenchMuted)
-	accent := Variant(!home || selected || hovered, sidebarAccent(theme), color)
+	color := workbenchColor(theme.Text)
+	accent := Variant(!home || selected || hovered, workbenchAccent(theme), color)
 	return workbenchStyle(icon, accent, hovered) + " " + workbenchStyle(label, color, selected)
 }
 
-func navRow(width int, home, selected bool, hover, key string, theme config.Theme) string {
-	return navRowWithDraft(width, home, selected, hover, key, theme, false)
-}
-
-func navRowWithDraft(width int, home, selected bool, hover, key string, theme config.Theme, draft bool) string {
+func navRow(width int, home, selected, hovered bool, theme config.Theme, draft bool) string {
 	if width <= 0 {
 		return ""
 	}
-	suffix := ""
-	if !home && SidebarMoreStart(width) < width {
-		suffix = strings.Repeat(" ", sidebarNewMoreCells-1) + workbenchStyle(projectMoreLabel, Variant(hover == SidebarNewMore, sidebarAccent(theme), workbenchMuted), false)
-	}
-	room := width - ansi.StringWidth(suffix)
 	dot := ""
-	if draft && room >= 4 {
-		dot = " " + workbenchStyle("●", sidebarAccent(theme), false)
+	if draft && width >= 4 {
+		dot = " " + workbenchStyle("●", workbenchAccent(theme), false)
 	}
-	line := fit(navLabel(home, selected, hover == SidebarNewChat, theme), room-ansi.StringWidth(dot)) + dot
-	pad := room - ansi.StringWidth(line)
-	if key != "" && ansi.StringWidth(key) < pad {
-		pad -= ansi.StringWidth(key)
-		suffix = workbenchStyle(key, workbenchMuted, false) + suffix
-	}
-	return line + strings.Repeat(" ", max(0, pad)) + suffix
+	line := fit(navLabel(home, selected, hovered, theme), width-ansi.StringWidth(dot)) + dot
+	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
 }
 
 // Status never shifts a history title.
-func sidebarHistoryRow(name string, width, depth int, status string, frame int) string {
+func (c sessionColors) historyRow(name string, width, depth int, status string, frame int) string {
 	prefix := threads.Prefix(depth)
 	indent := strings.Repeat(" ", min(2, max(0, width)))
 	line := fit(prefix+oneLine(name), max(0, width-len(indent)))
 	if status == "input" && width >= 4 {
-		mark, color := sessionMarker(status, "")
+		mark, color := c.sessionMarker(status)
 		indent = workbenchStyle(mark, color, false) + " "
 	}
 	if status == "working" && strings.HasPrefix(line, prefix) {
-		return indent + workbenchStyle(prefix, workbenchText, false) + workingTitle(line[len(prefix):], frame)
+		return indent + workbenchStyle(prefix, c.text, false) + c.workingTitle(line[len(prefix):], frame)
 	}
-	return indent + workbenchStyle(line, workbenchText, false)
+	return indent + workbenchStyle(line, c.text, false)
 }
 
 // Move a narrow dim band across the normal title. Step by cells,
 // but style whole graphemes so wide characters and emoji stay intact.
-func workingTitle(title string, frame int) string {
-	return sweepText(title, frame, workbenchText, workbenchMuted)
+func (c sessionColors) workingTitle(title string, frame int) string {
+	return sweepText(title, frame, c.text, c.muted, c.midpoint)
 }
 
-func sweepText(title string, frame int, base, band string) string {
+func sweepText(title string, frame int, base, band, midpoint string) string {
 	center, active := sweepCenter(frame, ansi.StringWidth(title))
 	if !active {
 		return workbenchStyle(title, base, false)
@@ -260,7 +239,7 @@ func sweepText(title string, frame int, base, band string) string {
 		case cell <= center+1 && cell+w > center-1:
 			color = band
 		case cell <= center+2 && cell+w > center-2:
-			color = "177;179;184" // halfway between muted and normal
+			color = midpoint
 		}
 		out.WriteString(workbenchStyle(ch, color, false))
 		cell += w
@@ -268,20 +247,20 @@ func sweepText(title string, frame int, base, band string) string {
 	return out.String()
 }
 
-func sessionMarker(state, runningColor string) (mark, color string) {
+func (c sessionColors) sessionMarker(state string) (mark, color string) {
 	switch state {
 	case "", "idle":
-		return " ", workbenchMuted
+		return " ", c.muted
 	case ">_", "working", "running":
-		return " ", runningColor
+		return " ", c.accent
 	case "blocked", "input", "ask", "waiting":
-		return "?", "221;190;112"
+		return "?", c.warning
 	case "done":
-		return "✓", "113;181;166"
+		return "✓", c.success
 	case "error", "fail":
-		return "●", "218;126;126"
+		return "●", c.failure
 	default:
-		return "●", workbenchMuted
+		return "●", c.muted
 	}
 }
 
@@ -299,18 +278,19 @@ func ActiveSessionCloseStart(width int, langs ...i18n.Language) int {
 	return width - ActiveSessionRightPadding - ansi.StringWidth(sessionCloseLabel(at(langs, 0)))
 }
 
-func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.Theme, frame int) []string {
+func (v *sidebarView) sessionCards(sessions []SessionRow, width, height int) []string {
 	if width <= 0 || height < SidebarSessionRows {
 		return nil
 	}
-	accent := sidebarAccent(theme)
+	c, theme := v.colors, v.theme
+	accent := c.accent
 	dim := workbenchColor(visualDim(theme))
 	count := min(len(sessions), height/SidebarSessionRows)
 	rows := make([]string, 0, count*SidebarSessionRows)
 	closeAt := ActiveSessionCloseStart(width, theme.Language)
 	for _, s := range sessions[:count] {
 		state, unread, _ := strings.Cut(oneLine(s.Status), " ")
-		mark, color := sessionMarker(state, accent)
+		mark, color := c.sessionMarker(state)
 		marker := workbenchStyle(mark, color, false)
 		if s.Selected && mark == " " {
 			marker = workbenchStyle("▎", accent, false)
@@ -327,13 +307,13 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, theme config.
 		title := fit(oneLine(s.Name), room)
 		switch state {
 		case ">_", "working", "running":
-			title = workingTitle(title, frame)
+			title = c.workingTitle(title, v.ctx.Frame)
 		default:
-			title = workbenchStyle(title, workbenchText, false)
+			title = workbenchStyle(title, c.text, false)
 		}
 		line := marker + space + title + suffix
 		if showClose {
-			line += strings.Repeat(" ", closeAt-ansi.StringWidth(line)) + workbenchStyle(sessionCloseLabel(theme.Language), workbenchMuted, false)
+			line += strings.Repeat(" ", closeAt-ansi.StringWidth(line)) + workbenchStyle(sessionCloseLabel(theme.Language), c.muted, false)
 		}
 		rows = append(rows, cardHighlight(line, width, s.Selected, s.Hovered, theme))
 

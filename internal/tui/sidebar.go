@@ -148,12 +148,14 @@ func liveTitle(s proto.SessionInfo) string {
 	return sessionTitle(s.Name, s.Title, s.NativeID, s.LogicalID, s.Session)
 }
 
-// The sidebar keyboard order is project, New session, Home, Open, Recents.
+// The sidebar keyboard order is project, New session, Home, Active, Recents.
 type sideChoices struct {
-	draft  *tab // exact tab reached via New in the selected workspace
-	recent []sideEntry
-	open   []*tab
-	remote map[*tab]*daemonScope
+	draft   *tab // exact tab reached via New in the selected workspace
+	recent  []sideEntry
+	actions []render.HistoryAction
+	preview bool
+	open    []*tab
+	remote  map[*tab]*daemonScope
 }
 
 func sidebarUnsent(t *tab) bool {
@@ -164,6 +166,20 @@ func sidebarUnsent(t *tab) bool {
 func (m *Model) sideChoices() sideChoices {
 	ws := m.sidebarScope()
 	s := sideChoices{recent: m.sideEntries(), draft: firstMatch(ws.tabs, func(t *tab) bool { return t.draftOnly() && t.cwd == ws.cwd })}
+	// Limit the merged, threaded list, not the raw daemon page.
+	long := len(s.recent) > render.HistoryPreview
+	s.preview = long && !ws.recentPages.expanded
+	if s.preview {
+		s.recent = s.recent[:render.HistoryPreview]
+	}
+	// Even the last page stays behind the loading control until its
+	// titles are visible. Don't move Show less under the pointer early.
+	if s.preview || ws.recentPages.next != "" || ws.recentPages.waitingStart() > 0 {
+		s.actions = append(s.actions, render.HistoryMore)
+	}
+	if long && !s.preview {
+		s.actions = append(s.actions, render.HistoryLess)
+	}
 	// Only New's own draft is reachable through that shortcut. Keep
 	// other projects' unsent or configured drafts individually accessible.
 	for _, t := range m.tabs {
@@ -202,7 +218,45 @@ const (
 func (s sideChoices) openStart() int   { return sideOpen }
 func (s sideChoices) recentStart() int { return sideOpen + len(s.open) }
 func (s sideChoices) activeCount() int { return len(s.open) }
-func (s sideChoices) last() int        { return s.recentStart() + len(s.recent) - 1 }
+func (s sideChoices) actionStart() int { return s.recentStart() + len(s.recent) }
+func (s sideChoices) last() int        { return s.actionStart() + len(s.actions) - 1 }
+
+func (s sideChoices) actionAt(choice int) render.HistoryAction {
+	if i := choice - s.actionStart(); i >= 0 && i < len(s.actions) {
+		return s.actions[i]
+	}
+	return 0
+}
+
+func (m *Model) recentAction(s sideChoices, action render.HistoryAction) tea.Cmd {
+	p, rows := m.sidebarRecent()
+	if p.busy || p.waitingStart() >= 0 {
+		return nil
+	}
+	switch action {
+	case render.HistoryMore:
+		p.expanded = true
+		if s.preview {
+			// The button's index now points to the first revealed item.
+			m.choice = s.actionStart()
+			return nil
+		}
+		// Keep focus on the button while loading so repeated Enter cannot
+		// activate a session underneath it.
+		return m.moreRecent()
+	case render.HistoryLess:
+		p.expanded = false
+		m.side.historyOffset = 0
+		// Restore the first page and its continuation without a request.
+		if len(p.pages) > 1 {
+			p.next = p.pages[1].cursor
+			*rows = slices.Delete(*rows, p.pages[1].start, len(*rows))
+			p.pages = slices.Delete(p.pages, 1, len(p.pages))
+		}
+		m.choice = min(s.recentStart(), m.sideChoices().last())
+	}
+	return nil
+}
 
 // All navigation uses the same sorted cards as rendering and hit testing.
 func (s sideChoices) activeAt(i int) (*tab, *proto.SessionInfo) {
@@ -242,6 +296,17 @@ func (m *Model) updateSideChoices(update func()) {
 		m.choice = sideNew
 		if i := slices.Index(after.open, t); i >= 0 {
 			m.choice = after.openStart() + i
+		}
+	case at >= before.actionStart():
+		// A page arrived under Load more. Focus its first new row rather
+		// than following the button straight to the end of the new page.
+		if before.actionAt(at) == render.HistoryMore && len(after.recent) > len(before.recent) {
+			m.choice = after.recentStart() + len(before.recent)
+			return
+		}
+		m.choice = sideNew
+		if i := slices.Index(after.actions, before.actionAt(at)); i >= 0 {
+			m.choice = after.actionStart() + i
 		}
 	default:
 		key := before.recent[at-before.recentStart()].key()
@@ -304,10 +369,16 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 	}
 	s := m.sideChoices()
 	if delta != 0 {
-		target := min(max(0, m.choice+delta), s.last())
-		m.choice = target
-		if delta > 0 && target >= s.recentStart() && s.last()-target <= 3 {
-			return m.moreRecent()
+		last := s.last()
+		if delta > 1 && m.choice < s.actionStart()-1 {
+			last = s.actionStart() - 1
+		}
+		m.choice = min(max(0, m.choice+delta), last)
+		return nil
+	}
+	if action := s.actionAt(m.choice); action != 0 {
+		if confirm {
+			return m.recentAction(s, action)
 		}
 		return nil
 	}
@@ -323,7 +394,7 @@ func (m *Model) sidebarKey(ch string) tea.Cmd {
 		return m.newDraft()
 	case i == sideHome && confirm:
 		return m.goHome()
-	case i >= s.recentStart() && i <= s.last():
+	case i >= s.recentStart() && i < s.actionStart():
 		e := s.recent[i-s.recentStart()]
 		if confirm {
 			return m.selectEntry(e)
@@ -379,6 +450,13 @@ func (m *Model) inSideContent(x int) bool {
 	return m.lay.sideW > 0 && x >= s && x < s+w
 }
 
+// Navigation and section headers include the left cell of the highlight.
+func (m *Model) inSidebarRow(l render.SidebarLayout, x, y int) bool {
+	start, width := m.sideContent()
+	padded := l.NewHit(y) || l.HomeHit(y) || y >= 0 && (y == l.OpenHeader || y == l.HistoryHeader)
+	return width > 0 && x < start+width && (x >= start || x == start-1 && padded)
+}
+
 // sidebarContext builds the render context for a sidebar of height h.
 func recentAge(now time.Time, modified int64) string {
 	if modified <= 0 {
@@ -400,9 +478,10 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	ws := m.sidebarScope()
 	ctx := render.SidebarContext{
 		OnLeft: m.sideLeft() || m.lay.fullSide, Home: ws.info.Home,
-		ResumeKey:    m.navKey("app.session.resume"),
-		NewKey:       m.navKey("app.session.new"),
 		HomeSelected: m.showDashboard(m.cur),
+		NewKey:       m.keyLabel("app.session.new"),
+		HomeKey:      m.keyLabel("mogu.session.home"),
+		ResumeKey:    m.keyLabel("app.session.resume"),
 		NewSelected:  s.draft != nil && m.cur == s.draft && !m.showDashboard(m.cur),
 		Draft:        s.draft != nil && sidebarUnsent(s.draft),
 		OpenCount:    s.activeCount(), OpenOffset: m.side.openOffset,
@@ -434,6 +513,10 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(ws.cwd), ws.cwd, len(ws.dirs)
 	}
 	now := time.Now().Add(ws.skew)
+	for _, a := range s.actions {
+		ctx.HistoryActions |= a
+	}
+	ctx.HistoryBusy = ws.recentPages.busy || ws.recentPages.waitingStart() >= 0
 	entries := s.recent
 	if len(entries) > 0 {
 		ctx.History = make([]string, len(entries))
@@ -462,9 +545,15 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 			ctx.FocusRow = max(0, layout.HomeRow+1)
 		case m.choice == sideNew:
 			ctx.FocusRow = max(0, layout.NewRow+1)
-		case i >= 0 && i < len(entries):
-			if layout.HistoryCount > 0 {
-				ctx.HistoryOffset = min(i, max(layout.HistoryOffset, i-layout.HistoryCount+1))
+		case i >= len(entries):
+			ctx.HistoryHover = s.actionAt(m.choice)
+			if ctx.HistoryHover != 0 && layout.HistoryVisible > 0 {
+				ctx.HistoryOffset = layout.HistoryTotal - layout.HistoryVisible
+				m.side.historyOffset = ctx.HistoryOffset
+			}
+		case i >= 0:
+			if layout.HistoryVisible > 0 {
+				ctx.HistoryOffset = min(i, max(layout.HistoryOffset, i-layout.HistoryVisible+1))
 				m.side.historyOffset = ctx.HistoryOffset
 			}
 			ctx.HistoryHovered = i + 1
@@ -481,15 +570,18 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		return ctx, s
 	}
 	x, y := m.side.pointerX, m.side.pointerY
-	if m.inSideContent(x) && y < h {
+	if m.inSidebarRow(layout, x, y) && y < h {
+		ctx.OpenHover = y >= 0 && y == layout.OpenHeader
+		ctx.ResumeHover = y >= 0 && y == layout.HistoryHeader
 		ctx.HomeHover = layout.HomeHit(y)
-		ctx.ResumeHover = y == layout.HistoryHeader && y >= 0
-		if layout.NewHit(y) {
-			ctx.NewHover = render.SidebarNewChat
+		ctx.NewHover = layout.NewHit(y)
+		if y >= 0 && y == layout.HistoryActionRow {
 			start, width := m.sideContent()
-			if y == layout.NewRow && x-start >= render.SidebarMoreStart(width) {
-				ctx.NewHover = render.SidebarNewMore
-			}
+			ctx.HistoryHover = render.HistoryActionAt(ctx, width, x-start)
+		}
+		if y == layout.UsageRow {
+			start, width := m.sideContent()
+			ctx.SettingsHover = render.SidebarFooterCellsFor(width, ctx).Settings.Contains(x - start)
 		}
 		if row := y - layout.HistoryStart; len(entries) > 0 && row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
 			ctx.HistoryHovered = layout.HistoryOffset + row/render.SidebarHistoryRows + 1
@@ -696,12 +788,20 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 	ctx, choices := m.sidebarContext(m.height)
 	entries := choices.recent
 	layout := render.SidebarGeometry(m.height, ctx)
-	hovered := m.cardHoverIndex(layout) // hover before the press
-	m.sideFocus = false
-	if !m.inSideContent(x) {
+	if y >= 0 && y == layout.OpenHeader {
 		return nil
 	}
-	if m.footerTarget(x, y) == footerDaemon {
+	hovered := m.cardHoverIndex(layout) // hover before the press
+	if !(m.lay.fullSide && y >= 0 && y == layout.HistoryActionRow) {
+		m.sideFocus = false
+	}
+	if !m.inSidebarRow(layout, x, y) {
+		return nil
+	}
+	switch m.footerTarget(x, y) {
+	case footerSettings:
+		return m.openSettings("")
+	case footerDaemon:
 		m.openDaemonMenu()
 		return nil
 	}
@@ -709,14 +809,13 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 	switch {
 	case y == layout.ProjectRow || (y == layout.ProjectRow+1 && ctx.ProjectCwd != ""):
 		return m.openProjectPicker()
+	case y >= 0 && y == layout.HistoryActionRow:
+		return m.recentAction(choices, render.HistoryActionAt(ctx, width, x-start))
 	case y >= 0 && y == layout.HistoryHeader:
 		return m.openResume(false)
 	case layout.HomeHit(y):
 		return m.goHome()
 	case layout.NewHit(y):
-		if y == layout.NewRow && x-start >= render.SidebarMoreStart(width) {
-			return m.openSettings("")
-		}
 		return m.newDraft()
 	}
 	if row := y - layout.OpenStart; row >= 0 && row < layout.OpenCount*render.SidebarSessionRows {
@@ -749,17 +848,24 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 
 // sidebarWheel scrolls the list under the pointer.
 func (m *Model) sidebarWheel(y, delta int) tea.Cmd {
-	ctx, _ := m.sidebarContext(m.height)
+	ctx, choices := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
 	switch {
 	case layout.PluginCount > 0 && y >= layout.PluginRow && y < layout.PluginStart+layout.PluginCount:
 		m.side.pluginOffset = min(max(0, layout.PluginOffset+delta), layout.PluginTotal-layout.PluginCount)
 	case y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows:
 		m.side.openOffset = min(max(0, layout.OpenOffset+delta), max(0, ctx.OpenCount-layout.OpenCount))
-	case layout.HistoryCount > 0 && y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows:
-		m.side.historyOffset = min(max(0, layout.HistoryOffset+delta), max(0, len(ctx.History)-layout.HistoryCount))
-		if delta > 0 && len(ctx.History)-layout.HistoryCount-m.side.historyOffset <= 3 {
-			return m.moreRecent()
+	case y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryVisible:
+		offset := min(max(0, layout.HistoryOffset+delta), layout.HistoryTotal-layout.HistoryVisible)
+		if offset == layout.HistoryOffset {
+			return nil
+		}
+		m.side.historyOffset = offset
+		// On the full-screen sidebar, don't let keyboard focus undo the wheel.
+		if m.sideFocus && m.choice >= choices.recentStart() {
+			first := choices.recentStart() + offset
+			last := min(first+layout.HistoryVisible-1, choices.actionStart()-1)
+			m.choice = min(max(first, m.choice), max(first, last))
 		}
 	}
 	return nil

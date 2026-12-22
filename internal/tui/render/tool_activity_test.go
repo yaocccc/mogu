@@ -384,11 +384,14 @@ func TestActiveCallsMarkerUsesToolRunningColor(t *testing.T) {
 }
 
 func TestWorkingSweepReversesRecents(t *testing.T) {
+	theme := testTheme()
+	theme.Text, theme.Muted = "#c8c8cc", "#999ea3" // transcript palette
+	colors := sessionPalette(theme)
 	const text = "运行中 👩‍💻 · ↑35k ↓1k · 28s"
 	for frame := range 27 {
 		row := AnimateWorkingLine(text, frame)
 		require.That(t, ansi.Strip(row) == text, "working sweep changed text")
-		want := strings.NewReplacer(workbenchMuted, workbenchText, workbenchText, workbenchMuted).Replace(workingTitle(text, frame))
+		want := strings.NewReplacer(workbenchMuted, workbenchText, workbenchText, workbenchMuted).Replace(colors.workingTitle(text, frame))
 		require.Thatf(t, row == want, "working sweep did not reverse RECENTS colors at frame %d", frame)
 	}
 }

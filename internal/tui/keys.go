@@ -33,6 +33,7 @@ var keymap = []keyHelp{
 	{text{"Input", "输入"}, "app.message.dequeue", text{"Move queued messages back into the input", "取回排队消息到输入框"}},
 	{text{"Input", "输入"}, "tui.select.up", text{"Recall sent messages when the input is empty", "输入为空时回溯已发送消息"}},
 	{text{"Sessions", "会话"}, "app.session.new", text{"New session in the current project (created on first send)", "在当前项目新建会话（首次发送时才创建）"}},
+	{text{"Sessions", "会话"}, "mogu.session.home", text{"Return to Home (/home)", "返回首页（/home）"}},
 	{text{"Sessions", "会话"}, "app.session.resume", text{"Open the session picker from the input (/resume)", "从输入框打开会话列表（/resume）"}},
 	{text{"Sessions", "会话"}, "app.session.previous", text{"Switch to the previous open session", "切换到上一个已打开会话"}},
 	{text{"Sessions", "会话"}, "app.session.next", text{"Switch to the next open session", "切换到下一个已打开会话"}},
@@ -197,6 +198,8 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case match("app.session.new"):
 		return m.newDraft()
+	case match("mogu.session.home"):
+		return m.goHome()
 	case match("app.session.previous"):
 		return m.cycle(-1)
 	case match("app.session.next"):

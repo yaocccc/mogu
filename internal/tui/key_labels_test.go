@@ -52,6 +52,33 @@ func TestHelpDefaultDirectionLabels(t *testing.T) {
 	}
 }
 
+func bindSidebarTab(t *testing.T, m *Model) {
+	t.Helper()
+	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"mogu.sidebar.focus":"tab"}}`), 0600))
+	_, keys, err := config.ReadPreferences().Load()
+	require.NoError(t, err)
+	m.opts.Keys = keys
+}
+
+func TestSidebarFocusHelpLabel(t *testing.T) {
+	m, _ := modelFixture(t)
+	m.setLanguage(i18n.English)
+	check := func(want string) {
+		t.Helper()
+		for row := range strings.SplitSeq(m.helpText(), "\n") {
+			if label, _, ok := strings.Cut(row, "Focus the sidebar"); ok {
+				require.That(t, strings.TrimSpace(label) == want, row)
+				return
+			}
+		}
+		t.Fatal("missing sidebar focus action")
+	}
+	check("—")
+	bindSidebarTab(t, m)
+	check("tab")
+}
+
 func TestHelpWrappedColumns(t *testing.T) {
 	rows := wrapHelp("  /name [名称]  Rename the current session without closing it", 34)
 	require.That(t, len(rows) >= 2 && strings.HasPrefix(rows[0], "  /name [名称]  Rename"), rows)

@@ -10,12 +10,13 @@ import (
 )
 
 // The sidebar footer row: the daemon selector on the left and built-in
-// quota meters after it. Its cells come from
+// quota meters and settings on the right. Its cells come from
 // render.SidebarFooterGeometry so hit tests match the drawing.
 
 const (
-	footerDaemon = "daemon"
-	footerUsage  = "usage"
+	footerDaemon   = "daemon"
+	footerUsage    = "usage"
+	footerSettings = "settings"
 )
 
 // footerTarget names the footer button under screen cell (x, y), or "".
@@ -33,6 +34,8 @@ func (m *Model) footerTarget(x, y int) string {
 	switch cx := x - start; {
 	case cells.Daemon.Contains(cx):
 		return footerDaemon
+	case cells.Settings.Contains(cx):
+		return footerSettings
 	case cells.Usage.Contains(cx):
 		if f := m.pluginFooter(); f != nil && f.Popover != "none" {
 			return footerUsage

@@ -384,6 +384,7 @@ func TestSidebarStatusesAndKeyboard(t *testing.T) {
 	// Sidebar order: project header, New session, Home, cards, RECENTS.
 	mustProjectHeading(t, m, "project")
 	mustContain(t, m, "Old talk", "+ New session", "Home", "  Alpha", "? Beta")
+	bindSidebarTab(t, m)
 	press(t, m, key(tea.KeyTab))
 	require.That(t, m.sideFocus, "tab did not focus sidebar")
 	// From the first card, traverse the second and enter RECENTS.

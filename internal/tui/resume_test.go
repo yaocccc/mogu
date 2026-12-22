@@ -379,6 +379,8 @@ func TestResumeSearchAndTimeColumn(t *testing.T) {
 		rows := strings.Split(m.View().Content, "\n")
 		rowOf := func(title string) (string, string) {
 			for _, r := range rows {
+				// A sidebar divider may share the search field's screen row.
+				r = ansi.Cut(r, m.lay.paneX, m.lay.paneX+m.lay.paneW)
 				if s := ansi.Strip(r); strings.Contains(s, title) && !strings.Contains(s, "─") {
 					return r, s
 				}
@@ -407,7 +409,7 @@ func TestResumeSearchAndTimeColumn(t *testing.T) {
 		require.Thatf(t, strings.Contains(plainField, "│ "+m.tr("Search titles", "按标题")), "%d: field: %q", width, plainField)
 		require.Thatf(t, !strings.Contains(field, "🔍") && !strings.Contains(field, "48;2;"), "%d: field style: %q", width, field)
 		cur := m.View().Cursor
-		require.Thatf(t, cur != nil && ansi.StringWidth(plainField[:strings.Index(plainField, m.tr("Search", "按标题"))]) == cur.X, "%d: cursor %+v in %q", width, cur, plainField)
+		require.Thatf(t, cur != nil && m.lay.paneX+ansi.StringWidth(plainField[:strings.Index(plainField, m.tr("Search", "按标题"))]) == cur.X, "%d: cursor %+v in %q", width, cur, plainField)
 	}
 	// Typing filters on the same field and keeps the scope.
 	resumeInput(t, m, key('o'), key('l'), key('d'))

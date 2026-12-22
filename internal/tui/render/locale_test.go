@@ -104,9 +104,9 @@ func TestSidebarCopyAndCloseHitFollowLanguage(t *testing.T) {
 		require.Thatf(t, got == tc.close, "%q close at the wrong cell: %q", tc.lang, got)
 		require.That(t, len(rows) == SidebarSessionRows, "expected one complete session card")
 	}
-	got := ansi.Strip(navRow(width, false, false, "", "", zhTheme()))
+	got := ansi.Strip(navRow(width, false, false, false, zhTheme(), false))
 	require.That(t, strings.Contains(got, "+ 新会话"), got)
-	got = ansi.Strip(navRow(width, false, false, "", "", testTheme()))
+	got = ansi.Strip(navRow(width, false, false, false, testTheme(), false))
 	require.That(t, strings.Contains(got, "+ New session"), got)
 	zh := ansi.Strip(Sidebar(nil, zhTheme(), 40, 30, SidebarContext{}))
 	mustHave(t, zh, "选择…", "+ 新会话")

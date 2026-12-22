@@ -17,16 +17,29 @@ func TestSidebarDesign(t *testing.T) {
 	m.recent = []proto.SessionSummary{{LogicalID: "session1", Name: "past", Modified: time.Now().Add(-12 * time.Minute).UnixMilli()}}
 	ctx, l := sideLayout(m)
 	rows := render.SidebarRows(m.sessionRows(m.sideChoices(), l), m.opts.Theme, m.lay.sideW, m.height, ctx)
-	if !(l.HomeRow < l.OpenHeader && l.OpenHeader < l.OpenStart && l.OpenStart+render.SidebarSessionRows <= l.HistoryHeader && l.HistoryHeader < l.HistoryStart) {
+	if !(l.NewRow < l.HomeRow && l.HomeRow < l.OpenHeader && l.OpenHeader < l.OpenStart && l.OpenStart+render.SidebarSessionRows <= l.HistoryHeader && l.HistoryHeader < l.HistoryStart) {
 		t.Fatal(l)
 	}
-	for y, want := range map[int][]string{l.OpenHeader: {"Open", "1"}, l.HistoryHeader: {"Recents", "Ctrl+R"}, l.HistoryStart: {"past", "12m"}} {
-		row := ansi.Strip(rows[y])
-		if !strings.HasSuffix(strings.Trim(row, " │"), want[1]) || !strings.Contains(row, want[0]) {
-			t.Errorf("row %d: %q", y, row)
+	for y, label := range map[int]string{l.HistoryStart: "past", l.NewRow: "+ New session", l.HomeRow: "⌂ Home", l.OpenHeader: "Active", l.HistoryHeader: "Recents"} {
+		if !strings.Contains(ansi.Strip(rows[y]), label) {
+			t.Errorf("row %d: %q", y, ansi.Strip(rows[y]))
 		}
 	}
-	m.sidebarClick(m.sideX()+3, l.HistoryHeader)
+	if strings.Trim(ansi.Strip(rows[l.OpenHeader]), " │") != "Active" || strings.Contains(rows[l.HistoryHeader], "(") || !strings.HasSuffix(strings.Trim(ansi.Strip(rows[l.HistoryHeader]), " │"), "^R") || !strings.HasSuffix(strings.Trim(ansi.Strip(rows[l.HistoryStart]), " │"), "12m") {
+		t.Fatal(rows[l.HistoryHeader], rows[l.HistoryStart])
+	}
+	start, _ := m.sideContent()
+	current := m.cur
+	wantShape(t, m, start-1, l.OpenHeader, pointerText, "Active is not clickable")
+	ctx, _ = sideLayout(m)
+	if !ctx.OpenHover || ctx.ResumeHover {
+		t.Fatal("Active hover not set independently")
+	}
+	if m.sidebarClick(start-1, l.OpenHeader) != nil || m.cur != current || m.top() != nil {
+		t.Fatal("Active header triggered a click")
+	}
+	wantShape(t, m, start-1, l.HistoryHeader, pointerHand, "Recents left padding")
+	m.sidebarClick(start-1, l.HistoryHeader)
 	if m.findPopup("resume") == nil {
 		t.Fatal("Recents did not open resume search")
 	}
