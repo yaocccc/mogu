@@ -12,17 +12,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// Observer is deliberately metadata-only. A scan cannot acquire a writer or
-// request a history to decide whether a session is still present.
-type Observer interface {
-	Observe(context.Context, string, driver.Metadata) (Logical, bool, error)
-}
-type scanJournal interface {
-	BeginScan(context.Context, string, string) (ScanToken, error)
-	ObserveScan(context.Context, ScanToken, driver.Metadata) (Logical, bool, error)
-	FinishScan(context.Context, ScanToken, bool) error
-}
-
 // Local adapters may walk a snapshot of directory entries once instead of
 // re-enumerating directories for every page. The closure and its incremental
 // header cache belong to ONE scanner worker. It must not retain the callback.
@@ -89,7 +78,7 @@ type DiscoveryStatus struct {
 type Scanner struct {
 	models   modelDirectory
 	registry *driver.Registry
-	store    Observer
+	store    *Store
 	onChange func()
 	changed  chan struct{}
 	slots    chan struct{}
@@ -101,7 +90,7 @@ type Scanner struct {
 	wg       sync.WaitGroup
 }
 
-func NewScanner(registry *driver.Registry, store Observer, onChange func()) *Scanner {
+func NewScanner(registry *driver.Registry, store *Store, onChange func()) *Scanner {
 	s := &Scanner{registry: registry, store: store, onChange: onChange, changed: make(chan struct{}, 1), slots: make(chan struct{}, scanConcurrency)}
 	for _, i := range registry.Instances() {
 		s.states = append(s.states, DiscoveryStatus{Instance: i.ID, State: "pending"})
@@ -253,24 +242,23 @@ func (s *Scanner) worker(ctx context.Context, n int, i driver.Instance) {
 }
 
 func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalker, change func()) (res error) {
-	j, _ := s.store.(scanJournal)
-	st, _ := s.store.(*Store)
+	st := s.store
 	root, _ := i.Driver.(identifiedRoot)
 	var rootID string
 	tokens := map[string]ScanToken{}
 	begin := func(ns string) error {
-		if _, ok := tokens[ns]; j == nil || ok {
+		if _, ok := tokens[ns]; st == nil || ok {
 			return nil
 		}
 		var t ScanToken
 		var e error
-		if root != nil && st != nil {
+		if root != nil {
 			if ns != root.DiscoveryNamespace() {
 				return driver.ErrHistory
 			}
 			t, e = st.beginRootScan(ctx, i, ns, rootID)
 		} else {
-			t, e = j.BeginScan(ctx, i.ID, ns)
+			t, e = st.BeginScan(ctx, i.ID, ns)
 		}
 		if e == nil {
 			tokens[ns] = t
@@ -280,7 +268,7 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 	// Even an empty pass must finish the namespaces already in the index. Treat
 	// an adapter failure as incomplete, never as an empty successful page.
 	defer func() {
-		if j == nil {
+		if st == nil {
 			return
 		}
 		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -295,15 +283,13 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		}
 		complete := res == nil && ctx.Err() == nil
 		for _, t := range tokens {
-			if st != nil {
-				defer st.releaseScan(t)
-			}
-			if e := j.FinishScan(end, t, complete); e != nil {
+			defer st.releaseScan(t)
+			if e := st.FinishScan(end, t, complete); e != nil {
 				res = errors.Join(res, e)
 			}
 		}
 		p, ok := i.Driver.(metadataProbe)
-		if res != nil || !complete || !ok || st == nil {
+		if res != nil || !complete || !ok {
 			return
 		}
 		if root != nil {
@@ -345,24 +331,23 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		if e := ctx.Err(); e != nil {
 			return e
 		}
-		var l Logical
-		var ch bool
-		var e error
 		if m.Key.Kind != i.Kind {
 			return errors.New("discovered key has wrong driver kind")
 		}
-		if j == nil {
-			l, ch, e = s.store.Observe(ctx, i.ID, m)
-		} else if e = begin(m.Key.Namespace); e == nil {
-			l, ch, e = j.ObserveScan(ctx, tokens[m.Key.Namespace], m)
+		if st == nil {
+			return nil
 		}
+		if e := begin(m.Key.Namespace); e != nil {
+			return e
+		}
+		l, ch, e := st.ObserveScan(ctx, tokens[m.Key.Namespace], m)
 		if e != nil {
 			return e
 		}
 		if ch {
 			change()
 		}
-		if st != nil && l.ID != "" {
+		if l.ID != "" {
 			if at > l.Activity {
 				ch, e = st.NoteActivity(ctx, m.Key, at)
 				if e != nil {

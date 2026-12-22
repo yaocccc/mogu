@@ -81,7 +81,7 @@ func TestWorkerRecordingBinding(t *testing.T) {
 	require.That(t, workerExampleText(row.Spans) == "Port worker cards" && row.Timer != nil && row.Timer.FinishedAt == 5000, row)
 	workerExampleMarker(t, row, "✓", "success", "completed")
 	scope := toolview.Scope{Session: h.id}
-	task, recording := workerExampleTaskFor(t, h.display.registry, h.snapshot.Items[1], row, scope)
+	task, recording := workerExampleTaskFor(t, h.displayViews, h.snapshot.Items[1], row, scope)
 	require.That(t, recording == nil, recording)
 	workerExampleContains(t, task, "Cards ported")
 	visible := string(marshal([]any{ack, task}))
@@ -92,7 +92,7 @@ func TestWorkerRecordingBinding(t *testing.T) {
 	require.That(t, workerExampleText(main.Title) == "2 implement", main.Title)
 	row = main.Blocks[0].Rows[0]
 	require.That(t, row.Open == nil && row.Key == "7" && row.Action != nil && row.Action.Label == "Open task", row)
-	task, recording, err := h.display.registry.Named("pi", h.snapshot.Items[0], scope, row.Action.ID)
+	task, recording, err := h.displayViews.Named("pi", h.snapshot.Items[0], scope, row.Action.ID)
 	require.NoError(t, err)
 	require.That(t, task.Container == "inspector" && task.Title == workerExampleText(row.Spans), task)
 	require.That(t, recording != nil && recording.Kind == "subsession" && recording.CollapseTools && recording.Task == 7, recording)

@@ -40,25 +40,27 @@ func (t *Template) SubsessionRPC() string { return t.root.get("rpc").str() }
 
 // Compile validates one declaration, including branches that might never render.
 func Compile(plugin string, raw []byte) (*Template, error) {
-	return compile(plugin, raw, "card")
+	return CompileKind(plugin, "card", raw)
 }
 
 // CompileUsage validates an independent live and/or final usage projection.
 func CompileUsage(plugin string, raw []byte) (*Template, error) {
-	return compile(plugin, raw, "usage")
+	return CompileKind(plugin, "usage", raw)
 }
 
 // CompileSummary validates a standalone, read-only session summary source.
 func CompileSummary(plugin string, raw []byte) (*Template, error) {
-	return compile(plugin, raw, "summary")
+	return CompileKind(plugin, "summary", raw)
 }
 
 // CompileTranscript validates a child reader and its optional replay layouts.
 func CompileTranscript(plugin string, raw []byte) (*Template, error) {
-	return compile(plugin, raw, "transcript")
+	return CompileKind(plugin, "transcript", raw)
 }
 
-func compile(plugin string, raw []byte, kind string) (*Template, error) {
+// CompileKind validates a tool view declaration of kind ("card", "summary",
+// "usage", or "transcript").
+func CompileKind(plugin, kind string, raw []byte) (*Template, error) {
 	if !identifier.MatchString(plugin) {
 		return nil, errors.New("invalid tool view plugin id")
 	}
@@ -66,17 +68,21 @@ func compile(plugin string, raw []byte, kind string) (*Template, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := compiler{summary: kind == "summary"}
+	c := compiler{summary: kind == "summary", detailsOnly: kind == "usage" || kind == "transcript"}
 	var messages *node
-	required, optional := "card", "expanded views"
+	var required, optional string
 	switch kind {
+	case "card":
+		required, optional = "card", "expanded views"
 	case "summary":
-		optional = ""
+		required = "card"
 	case "usage":
 		required, optional = "each index", "batch live final"
 	case "transcript":
 		required, optional = "each index ref rpc", "active model header intro collapseTools messages"
 		messages = n.get("messages")
+	default:
+		return nil, errors.New("invalid tool view kind")
 	}
 	c.checkTree(n, messages)
 	if !c.fields(n, "driver tool "+required, "when "+optional) {
@@ -116,7 +122,6 @@ func compile(plugin string, raw []byte, kind string) (*Template, error) {
 		}
 	case "usage":
 		c.usage(n)
-		c.detailsOnly(n)
 	case "transcript":
 		rpc := t.SubsessionRPC()
 		if len(t.keys) != 1 || !ValidRecordingMethod(rpc) {
@@ -127,12 +132,12 @@ func compile(plugin string, raw []byte, kind string) (*Template, error) {
 		c.relative(n.get("ref"))
 		c.path(n.get("model"), 1)
 		c.condition(n.get("active"), 1)
-		c.detailsOnly(n)
 		if messages != nil {
 			if err := compileMessages(messages); err != nil {
 				return nil, err
 			}
 		}
+		c.detailsOnly = false
 		c.blocks(n.get("header"), 1)
 		c.blocks(n.get("intro"), 1)
 	}
@@ -224,12 +229,13 @@ func compileMessages(messages *node) error {
 }
 
 type compiler struct {
-	summary bool
-	message bool
-	err     error
-	nodes   int
-	views   *node
-	buttons map[string]bool
+	summary     bool
+	message     bool
+	detailsOnly bool
+	err         error
+	nodes       int
+	views       *node
+	buttons     map[string]bool
 }
 
 func (c *compiler) fail(msg string) {
@@ -333,23 +339,11 @@ func (c *compiler) path(n *node, depth int) {
 			return
 		}
 	}
-	n.path = p
-}
-
-// Only inspect compiled paths: comparison literals may also look like paths.
-func (c *compiler) detailsOnly(n *node) {
-	if n == nil || c.err != nil {
+	if c.detailsOnly && p[0] == "arguments" {
+		c.fail("usage and transcript extraction cannot depend on arguments")
 		return
 	}
-	if len(n.path) > 0 && n.path[0] == "arguments" {
-		c.fail("usage and transcript extraction cannot depend on arguments")
-	}
-	for _, child := range n.obj {
-		c.detailsOnly(child)
-	}
-	for _, child := range n.list {
-		c.detailsOnly(child)
-	}
+	n.path = p
 }
 
 func (c *compiler) condition(n *node, depth int) {
@@ -447,10 +441,7 @@ func (c *compiler) value(v *node, depth int) {
 		}
 		c.condition(v.get("when"), depth)
 		c.path(v.get("countBy"), depth)
-		c.path(v.get("key"), depth+1)
-		if p := v.get("key").path; c.err == nil && p[0] != "" {
-			c.fail("key must be a relative path")
-		}
+		c.relative(v.get("key"))
 		if m := v.get("missing"); m != nil && !identifier.MatchString(m.str()) {
 			c.fail("missing must be a short identifier")
 		}
@@ -461,10 +452,7 @@ func (c *compiler) value(v *node, depth int) {
 		}
 		c.path(v.get("last"), depth)
 		c.condition(v.get("where"), depth+1)
-		c.path(v.get("select"), depth+1)
-		if p := v.get("select").path; c.err == nil && p[0] != "" {
-			c.fail("select must be a relative path")
-		}
+		c.relative(v.get("select"))
 		c.format(v.get("format"))
 	case v.get("first") != nil:
 		if !c.fields(v, "first", styles) || v.get("first").list == nil {

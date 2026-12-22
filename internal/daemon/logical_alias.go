@@ -148,11 +148,8 @@ func (s *Server) primaryFilePath(m catalog.Member) string {
 	}
 	return filepath.Join(d.DiscoveryNamespace(), rel)
 }
-func (s *Server) hasFileAlias(v catalog.Logical, ms []catalog.Member) bool {
-	return len(ms) == 1 && !v.Hidden && s.primaryFilePath(ms[0]) != ""
-}
-func (h *handle) sameColdMember(ms []catalog.Member) bool {
-	return len(ms) == 1 && h.coldMember == ms[0]
+func (s *Server) hasFileAlias(v catalog.Logical, m catalog.Member) bool {
+	return !v.Hidden && s.primaryFilePath(m) != ""
 }
 
 func readsHistory(method string) bool {
@@ -191,11 +188,14 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 	}
 	switch {
 	case reading:
-		ms, err := s.index.Members(ctx, id)
+		m, err := s.index.CurrentMember(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return logicalUnavailable("binding_changed")
+		}
 		if err != nil {
 			return err
 		}
-		if !h.sameColdMember(ms) {
+		if h.coldMember != m {
 			return logicalUnavailable("binding_changed")
 		}
 		return nil
@@ -204,12 +204,15 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 		if err != nil {
 			return err
 		}
-		ms, err := s.index.Members(ctx, id)
+		m, err := s.index.CurrentMember(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return logicalUnavailable("logical_session_required")
+		}
 		if err != nil {
 			return err
 		}
-		if !s.hasFileAlias(row, ms) || !h.sameColdMember(ms) ||
-			fileSearch && !s.index.SelectionApplied(ctx, id, ms[0].Key) {
+		if !s.hasFileAlias(row, m) || h.coldMember != m ||
+			fileSearch && !s.index.SelectionApplied(ctx, id, m.Key) {
 			return logicalUnavailable("logical_session_required")
 		}
 		return nil

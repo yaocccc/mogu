@@ -337,9 +337,7 @@ func (p *blockParser) blocks(raw lua.LValue, parent string, depth int) []block {
 			p.require(ok && n >= 0 && n <= 100 && b.Label != "")
 			b.Percent = new(float64(n))
 			b.ResetAt = p.integer(t, "resetAt", maxDisplayTime)
-			if p.area != container {
-				p.lines = append(p.lines, fmt.Sprintf("%s: %.4g%%", b.Label, n))
-			}
+			p.cardLine(fmt.Sprintf("%s: %.4g%%", b.Label, n))
 			b.Action = p.primary(t, b.Label)
 		case "line", "heading", "field", "text", "markdown", "code", "output", "button":
 			fields = append(fields, "text", "markdown", "spans", "on")
@@ -406,9 +404,7 @@ func (p *blockParser) matrix(raw lua.LValue) [][]string {
 			cells = append(cells, s)
 		}
 		p.require(len(cells) > 0 && (len(out) == 0 || len(cells) == len(out[0])))
-		if p.area != container {
-			p.lines = append(p.lines, strings.Join(cells, " | "))
-		}
+		p.cardLine(strings.Join(cells, " | "))
 		out = append(out, cells)
 	}
 	p.require(len(out) > 0)

@@ -29,7 +29,6 @@ type doctorReport struct {
 
 type pluginCheck struct {
 	ID      string `json:"id"`
-	Version string `json:"version,omitempty"`
 	Problem string `json:"problem,omitempty"`
 }
 
@@ -77,7 +76,7 @@ func runDoctor(args []string, out, stderr io.Writer) error {
 			if p.Problem != "" {
 				status = p.Problem + " check failed"
 			}
-			fmt.Fprintf(out, "  Plugin %s%s: %s\n", p.ID, optionalVersion(p.Version), status)
+			fmt.Fprintf(out, "  Plugin %s: %s\n", p.ID, status)
 		}
 		if !r.OK {
 			fmt.Fprintln(out, "Problem:", r.Problem)
@@ -88,13 +87,6 @@ func runDoctor(args []string, out, stderr io.Writer) error {
 		return errDoctorIssues
 	}
 	return nil
-}
-
-func optionalVersion(v string) string {
-	if v == "" {
-		return ""
-	}
-	return " " + v
 }
 
 // Do not reuse daemon startup here: even taking the lock creates a file.
@@ -126,8 +118,8 @@ func (r *doctorReport) check(override string) string {
 	r.Config = proto.DaemonConfigFile
 	var pluginFailure bool
 	for _, id := range conf.Plugins {
-		version, problem := daemon.CheckPlugin(dir, id)
-		r.Plugins = append(r.Plugins, pluginCheck{ID: id, Version: version, Problem: problem})
+		problem := daemon.CheckPlugin(dir, id)
+		r.Plugins = append(r.Plugins, pluginCheck{ID: id, Problem: problem})
 		pluginFailure = pluginFailure || problem != ""
 	}
 	if _, err := os.Lstat(filepath.Join(dir, proto.DaemonConfigFile)); errors.Is(err, os.ErrNotExist) {

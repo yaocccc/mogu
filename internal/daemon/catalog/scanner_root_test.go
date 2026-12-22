@@ -72,8 +72,8 @@ func TestMultiBackendScannerReplacedRoot(t *testing.T) {
 	}
 	l, e := s.Resolve(ctx, m.Key)
 	require.NoError(t, e)
-	ms, e := s.Members(ctx, l.ID)
-	require.That(t, e == nil && len(ms) == 1 && ms[0].Availability == "available", ms, e)
+	cur, e := s.CurrentMember(ctx, l.ID)
+	require.That(t, e == nil && cur.Availability == "available", cur, e)
 	d.fingerprint = "original"
 	e = scan.scan(ctx, i, nil, func() {})
 	require.That(t, e == nil && probes == 1, "confirmed absence after restoration", probes, e)

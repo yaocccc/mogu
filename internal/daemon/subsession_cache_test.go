@@ -19,7 +19,7 @@ import (
 
 func TestToolProjectionRequiresNativeOwner(t *testing.T) {
 	h, _ := childFixture(t)
-	h.display.registry = displayRegistry(t)
+	h.displayViews = displayRegistry(t)
 	item := view.Item{Role: "tool", ToolName: "inspect"}
 	require.That(t, h.toolDisplay(item) != nil, "writer before native member publication")
 	h.routes.writer = nil

@@ -222,11 +222,14 @@ func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) 
 	if expected != "" && expected != row.ID {
 		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("unverified_identity")
 	}
-	ms, err := s.index.Members(ctx, row.ID)
+	m, err := s.index.CurrentMember(ctx, row.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("unverified_identity")
+	}
 	if err != nil {
 		return catalog.Logical{}, catalog.Member{}, err
 	}
-	if len(ms) != 1 || ms[0].Instance != member.Instance || ms[0].Key != member.Key || s.primaryFilePath(ms[0]) != file {
+	if m.Instance != member.Instance || m.Key != member.Key || s.primaryFilePath(m) != file {
 		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("unverified_identity")
 	}
 	if s.mutationWriterBlocked(member) || s.index.CheckNativeMutation(ctx, row.ID, member.Key) != nil {

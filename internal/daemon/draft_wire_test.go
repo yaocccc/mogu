@@ -4,6 +4,7 @@ package daemon_test
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"os"
 	"slices"
@@ -176,8 +177,8 @@ func TestPiDraftUnconfirmedExit(t *testing.T) {
 			defer idx.Close()
 			op, err := idx.Operation(t.Context(), "create")
 			require.That(t, err == nil && (op.State == "creating" || op.State == "create_unknown"), op, err)
-			ms, err := idx.Members(t.Context(), op.LogicalID)
-			require.That(t, err == nil && len(ms) == 0, "used an unconfirmed shutdown as history proof", ms, err)
+			_, err = idx.CurrentMember(t.Context(), op.LogicalID)
+			require.That(t, errors.Is(err, sql.ErrNoRows), "used an unconfirmed shutdown as history proof", err)
 		})
 	}
 }

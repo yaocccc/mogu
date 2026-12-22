@@ -196,8 +196,8 @@ func (s *Server) visibleForkSource(ctx context.Context, id string, want catalog.
 }
 
 func (s *Server) singleForkMember(ctx context.Context, id string, want catalog.Member) bool {
-	ms, err := s.index.Members(ctx, id)
-	return err == nil && len(ms) == 1 && ms[0] == want
+	m, err := s.index.CurrentMember(ctx, id)
+	return err == nil && m == want
 }
 
 // Discovery may have observed the child first. Require the same independent

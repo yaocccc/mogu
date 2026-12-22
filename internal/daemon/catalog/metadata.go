@@ -15,8 +15,10 @@ func (s *Store) Aliases(ctx context.Context, k driver.NativeKey) ([]string, erro
 
 const availableNativeMember = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.driver=? AND n.availability='available')`
 
+const inFlightSubmitStages = `('registered','queued','send_attempting','accepted','unknown')`
+
 // mutationSettled requires an outer logical_sessions l without pending submits.
-const mutationSettled = `NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN ` + submitKinds + ` AND stage IN ('registered','queued','send_attempting','accepted','unknown'))`
+const mutationSettled = `NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN ` + submitKinds + ` AND stage IN ` + inFlightSubmitStages + `)`
 
 // CheckNativeMutation admits a logical native mutation only for an authenticated
 // sole native reference, without pending delivery. The daemon
@@ -28,7 +30,7 @@ func (s *Store) CheckNativeMutation(ctx context.Context, id string, k driver.Nat
 	if err := checkPredicate(ctx, s.rd, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND `+availableNativeMember+` AND `+mutationSettled+`)`, id, keyID(k), k.Kind); err != nil {
 		return err
 	}
-	return s.CheckDelivery(ctx, id)
+	return noUncertainDelivery(ctx, s.rd, id)
 }
 
 func (s *Store) RecordScopedNativeName(ctx context.Context, id string, k driver.NativeKey, name string) error {

@@ -30,7 +30,7 @@ func (s *Server) sessionToolView(p *peer, f proto.Frame) error {
 // Actor only. Re-resolve from the full native snapshot, never the reader's
 // window, a chunk cache, a tool call ID, or a client-provided row position.
 func (h *handle) readToolView(p *peer, v proto.ToolViewParams) (json.RawMessage, error) {
-	w, r := h.subs[p], h.display.registry
+	w, r := h.subs[p], h.displayViews
 	if w == nil || !w.toolDisplay || r == nil || r != h.s.plugins.toolViews() || !h.readableEpoch(p.ctx, p, *v.BindingEpoch) {
 		return nil, toolViewNotFound()
 	}

@@ -19,7 +19,7 @@ func workerViewReader(t *testing.T) (*handle, *peer) {
 	s.plugins.views.Store(workerUsageServer(t).plugins.toolViews())
 	h := newHandle(s, "", "/fixture")
 	bindChildHistory(t, h)
-	h.display.registry = s.plugins.toolViews()
+	h.displayViews = s.plugins.toolViews()
 	p := &peer{ctx: t.Context()}
 	h.subscribeTestPeer(p, proto.SessionRef{ToolDisplay: true})
 	return h, p
@@ -54,8 +54,8 @@ func TestToolViewRecordingBudget(t *testing.T) {
 	reader, err := toolview.CompileTranscript("demo", []byte(`{"driver":["pi"],"tool":"audit","rpc":"demo.transcript",
 		"each":"details.tasks","ref":".transcript","index":".index","intro":[{"kind":"text","value":{"path":".objective"}}]}`))
 	require.NoError(t, err)
-	h.display.registry = toolview.New(card, reader)
-	h.s.plugins.views.Store(h.display.registry)
+	h.displayViews = toolview.New(card, reader)
+	h.s.plugins.views.Store(h.displayViews)
 	// The task brief fits alone, but not twice with the recording intro.
 	objective := strings.Repeat("x", 40<<10)
 	item := view.Item{ID: "parent", Role: "tool", ToolName: "audit", ToolID: "call", Source: "first",

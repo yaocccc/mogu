@@ -361,7 +361,7 @@ func (e *evaluation) countBy(v, row *node) (string, bool) {
 		if !e.spend(0) {
 			return "", false
 		}
-		if item.scalar == nil && item.obj == nil && item.list == nil {
+		if item.missing() {
 			continue
 		}
 		key := ""

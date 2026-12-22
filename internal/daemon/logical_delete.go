@@ -17,15 +17,14 @@ type nativeDeleter interface {
 }
 
 // Bind confirmation to the exact native owner. File stores use their own mutation path.
-func (s *Server) deleteAllHint(id string, hidden bool, ms []catalog.Member) string {
-	if s.index == nil || s.backends == nil || len(ms) != 1 {
+func (s *Server) deleteAllHint(id string, hidden bool, m catalog.Member) string {
+	if s.index == nil || s.backends == nil || m.Key.ID == "" {
 		return ""
 	}
-	m := ms[0]
 	if m.Availability != "available" && !(hidden && m.Availability == "missing") || s.deletionOwner(m) == nil {
 		return ""
 	}
-	return hex.EncodeToString(s.index.Digest(marshal([]any{"deleteAll.v1", id, ms})))
+	return hex.EncodeToString(s.index.Digest(marshal([]any{"deleteAll.v1", id, [1]catalog.Member{m}})))
 }
 
 func (s *Server) deletionOwner(m catalog.Member) nativeDeleter {
@@ -42,12 +41,12 @@ func deletionIncomplete(err error) bool {
 	return errors.As(err, &e) && (e.Reason == "delete_partial" || e.Reason == "delete_unknown")
 }
 
-func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalog.Member, confirmation string) error {
-	if confirmation == "" || s.deleteAllHint(row.ID, row.Hidden, ms) != confirmation {
+func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.Member, confirmation string) error {
+	if confirmation == "" || s.deleteAllHint(row.ID, row.Hidden, m) != confirmation {
 		return logicalUnavailable("delete_changed")
 	}
 	check := func(ctx context.Context) error {
-		return s.index.CheckDeleteAll(ctx, row.ID, ms)
+		return s.index.CheckDeleteAll(ctx, row.ID, m)
 	}
 	mutate := func(commit nativeCommit) error {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -55,7 +54,6 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalo
 		if check(ctx) != nil {
 			return logicalUnavailable("native_mutation_unavailable")
 		}
-		m := ms[0]
 		if s.blockedRouteWriter(m.Instance, m.Key) {
 			return logicalUnavailable("cleanup_pending")
 		}
@@ -84,7 +82,7 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, ms []catalo
 			}
 			removed = true
 			if err := commit.record(func() error {
-				return s.index.RecordMemberDeletion(s.ctx, row.ID, m.Key, 1)
+				return s.index.RecordMemberDeletion(s.ctx, row.ID, m.Key)
 			}); err != nil {
 				return driver.ErrDeliveryUnknown
 			}

@@ -304,14 +304,6 @@ func get(ctx context.Context, q reader, id string) (Logical, error) {
 	return logical(q.QueryRowContext(ctx, logicalByID, id))
 }
 func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return get(ctx, s.rd, id) }
-func (s *Store) List(ctx context.Context, cwd string, hidden bool, offset, limit int) ([]Logical, error) {
-	if offset < 0 || limit < 0 {
-		return nil, errors.New("invalid list bounds")
-	}
-	limit = min(2000, cmp.Or(limit, 200))
-	where, args := listWhere(cwd, hidden)
-	return selectLogicalRows(ctx, s.rd, where, append(args, limit, offset)...)
-}
 
 func listWhere(cwd string, hidden bool) (string, []any) {
 	where := `hidden=? AND state='visible'`
@@ -352,26 +344,13 @@ func (s *Store) Rename(ctx context.Context, id, name string) error {
 	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET name=? WHERE logical_id=?`, name, id))
 }
 
-// RecordNativeName mirrors a confirmed native rename only while the exact
-// member is still the sole visible owner. A late native result must not
-// replace the display name of a different or hidden conversation.
-func (s *Store) RecordNativeName(ctx context.Context, id string, k driver.NativeKey, name string) error {
-	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
-		return ErrConflict
-	}
-	if !valid(name, 4096) {
-		return errors.New("invalid logical name")
-	}
-	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions AS l SET name=? WHERE l.logical_id=? AND l.hidden=0 AND `+availableNativeMember, name, id, keyID(k), k.Kind))
-}
-
 // RecordNativeDeletion records a confirmed unlink, not a restorable archive.
 // Discovery may already have marked this member missing after the unlink.
 func (s *Store) RecordNativeDeletion(ctx context.Context, id string, k driver.NativeKey) error {
 	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
 		return sql.ErrNoRows
 	}
-	return s.RecordMemberDeletion(ctx, id, k, 1)
+	return s.RecordMemberDeletion(ctx, id, k)
 }
 
 // A permanent native deletion retains ownership and receipts but cannot
@@ -381,9 +360,6 @@ const restorable = `NOT EXISTS(SELECT 1 FROM native_sessions n
 
 func (s *Store) Hide(ctx context.Context, id string, hidden bool) error {
 	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET hidden=? WHERE logical_id=? AND `+restorable, hidden, id))
-}
-func (s *Store) Members(ctx context.Context, id string) ([]Member, error) {
-	return collect(ctx, s.rd, []Member{}, scanMember, memberSelect+` WHERE logical_id=?`, id)
 }
 func (s *Store) CurrentMember(ctx context.Context, id string) (Member, error) {
 	return scanMember(s.rd.QueryRowContext(ctx, memberSelect+` WHERE logical_id=?`, id))

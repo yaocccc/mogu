@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 
@@ -127,11 +128,14 @@ func (s *Server) filePreview(d nativeFileStore, v proto.ModelsPreviewParams) (pr
 		if e != nil {
 			return empty, e
 		}
-		ms, e := s.index.Members(s.ctx, row.ID)
+		cur, e := s.index.CurrentMember(s.ctx, row.ID)
+		if errors.Is(e, sql.ErrNoRows) {
+			return empty, logicalUnavailable("binding_changed")
+		}
 		if e != nil {
 			return empty, e
 		}
-		if len(ms) != 1 || ms[0].Key != m.Key {
+		if cur.Key != m.Key {
 			return empty, logicalUnavailable("binding_changed")
 		}
 		file, err := s.sessionPath(v.File, false)

@@ -179,7 +179,7 @@ func (c *presentationCache) record(cwdOK, blocked, applied bool) {
 
 func (s *Server) readPresentation(k presentationKey, requireProof bool) (ok, blocked, applied bool) {
 	ok = validExecutionCWD(k.cwd)
-	blocked = s.index.CheckDelivery(s.ctx, k.id) != nil
+	blocked = s.index.CheckTail(s.ctx, k.id) != nil
 	if requireProof && !blocked {
 		member, err := s.index.CurrentMember(s.ctx, k.id)
 		applied = err == nil && s.index.SelectionApplied(s.ctx, k.id, member.Key)

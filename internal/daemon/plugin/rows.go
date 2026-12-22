@@ -88,9 +88,7 @@ func (p *blockParser) rowSpans(t *lua.LTable, key string, limit int) []Span {
 	if s, ok := inlineText(v, limit, false); ok {
 		return []Span{{Text: s}}
 	}
-	wrapper := &lua.LTable{}
-	wrapper.RawSetString("spans", v)
-	_, spans, ok := readInline(wrapper, limit, false)
+	_, spans, ok := readSpanList(v, "", limit, false)
 	p.require(ok)
 	return spans
 }

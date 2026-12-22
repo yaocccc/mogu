@@ -574,7 +574,7 @@ func TestWorkerExampleLongBatch(t *testing.T) {
 func TestWorkerExampleDeferredRunningCard(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
 	h.coldMember.Key.Kind = "pi"
-	h.display.registry = workerUsageServer(t).plugins.toolViews()
+	h.displayViews = workerUsageServer(t).plugins.toolViews()
 	objective := strings.Repeat("Long objective text. ", 1<<10)
 	var tasks []map[string]any
 	for i := range 4 {
@@ -588,7 +588,7 @@ func TestWorkerExampleDeferredRunningCard(t *testing.T) {
 	require.That(t, full != nil && full.GenericDetail && full.Detail == nil && len(objective)*len(tasks) > 64<<10)
 	rows := full.Blocks[0].Rows
 	require.That(t, len(rows) == len(tasks) && rows[3].Key == "3" && rows[3].Action != nil, "lost task action")
-	task, recording := workerExampleTaskFor(t, h.display.registry, item, rows[0], toolview.Scope{Session: h.id})
+	task, recording := workerExampleTaskFor(t, h.displayViews, item, rows[0], toolview.Scope{Session: h.id})
 	require.That(t, recording == nil && len(marshal(task)) <= 64<<10, task)
 	workerExampleContains(t, task, "Long objective text.")
 	w := &transcriptWindow{budget: defaultHistoryBytes, toolDisplay: true, lazyToolDetails: true}

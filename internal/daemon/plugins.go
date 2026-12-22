@@ -45,10 +45,29 @@ func validatePlugins(cfg Config) error {
 	return plugin.ValidateIDs(cfg.Plugins)
 }
 
-// CheckPlugin returns a public source version and a bounded problem code.
+// CheckPlugin returns a bounded problem code for a plugin source.
 // Checks are local, read-only and do not execute the plugin.
-func CheckPlugin(dir, id string) (version, problem string) {
+func CheckPlugin(dir, id string) string {
 	return plugin.Check(dir, id)
+}
+
+// Compile during setup, but only expose the complete set of templates once
+// the manager commits its staged VMs. Readers never need a plugin lock.
+func bindToolViews(m *plugin.Manager, dst *atomic.Pointer[toolview.Registry]) {
+	m.SetToolViewHost(func(id, kind string, raw []byte) (plugin.ToolView, error) {
+		return toolview.CompileKind(id, kind, raw)
+	}, func(views []plugin.ToolView) {
+		if len(views) == 0 {
+			dst.Store(nil)
+			return
+		}
+		templates := make([]*toolview.Template, len(views))
+		for i, v := range views {
+			// Only the validator above can produce these declarations.
+			templates[i] = v.(*toolview.Template)
+		}
+		dst.Store(toolview.WithDefaults(templates...))
+	})
 }
 
 // PluginHTTPProxy is the host:port of the proxy that carries plugin HTTP

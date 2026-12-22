@@ -11,6 +11,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -54,7 +55,9 @@ type handle struct {
 	gracefulExit                              atomic.Bool   // Graceful exit in progress, for deliver
 	index                                     indexRead
 
-	display      toolProjection
+	// Actor-owned, pinned until publication. The canonical snapshot, retained
+	// plugin snapshots and the raw item size cache never contain presentations.
+	displayViews *toolview.Registry
 	toolViewWake chan struct{} // coalesced tool view registry changes
 	git          *view.GitStatus
 	gitAsked     uint64                      // requestGit sequence
@@ -293,7 +296,7 @@ func (h *handle) removeSubscriber(p *peer) bool {
 	}
 	delete(h.subs, p)
 	if len(h.subs) == 0 {
-		h.display = toolProjection{}
+		h.displayViews = nil
 	}
 	return true
 }

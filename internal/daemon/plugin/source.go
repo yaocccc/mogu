@@ -16,9 +16,11 @@ func safe(info os.FileInfo) bool {
 // Never surface OS errors, which may contain private state paths.
 var invalidSource = errors.New("missing, ambiguous or unsafe plugin source")
 
-// Discovery and activation must enforce the same directory checks.
-func pluginRoot(dir string) (*os.Root, error) {
-	if st, err := os.Lstat(dir); err != nil || !safe(st) || !st.IsDir() {
+// openSubdirRoot validates dir and opens dir/sub inside a bounded os.Root,
+// checking ownership, permissions, and post-open inode identity.
+func openSubdirRoot(dir, sub string, private, create bool) (*os.Root, error) {
+	info, err := os.Lstat(dir)
+	if err != nil || !safe(info) || !info.IsDir() {
 		return nil, invalidSource
 	}
 	root, err := os.OpenRoot(dir)
@@ -26,19 +28,43 @@ func pluginRoot(dir string) (*os.Root, error) {
 		return nil, invalidSource
 	}
 	defer root.Close()
-	st, err := root.Lstat("plugins")
-	if err != nil || !safe(st) || !st.IsDir() {
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
 		return nil, invalidSource
 	}
-	plugins, err := root.OpenRoot("plugins")
+	st, err := root.Lstat(sub)
+	if errors.Is(err, os.ErrNotExist) {
+		if !create {
+			return nil, os.ErrNotExist
+		}
+		if err = root.Mkdir(sub, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, invalidSource
+		}
+		st, err = root.Lstat(sub)
+	}
+	validDir := func(fi os.FileInfo) bool {
+		return fi.IsDir() && safe(fi) && (!private || fi.Mode().Perm() == 0700)
+	}
+	if err != nil || !validDir(st) {
+		return nil, invalidSource
+	}
+	child, err := root.OpenRoot(sub)
 	if err != nil {
 		return nil, invalidSource
 	}
-	if current, err := plugins.Stat("."); err != nil || !safe(current) || !os.SameFile(st, current) {
-		plugins.Close()
+	if opened, err := child.Stat("."); err != nil || !validDir(opened) || !os.SameFile(st, opened) {
+		child.Close()
 		return nil, invalidSource
 	}
-	return plugins, nil
+	return child, nil
+}
+
+// Discovery and activation must enforce the same directory checks.
+func pluginRoot(dir string) (*os.Root, error) {
+	r, err := openSubdirRoot(dir, "plugins", false, false)
+	if err != nil {
+		return nil, invalidSource
+	}
+	return r, nil
 }
 
 func source(dir, id string) ([]byte, error) {

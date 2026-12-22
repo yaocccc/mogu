@@ -4,7 +4,9 @@ package daemon_test
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -67,11 +69,12 @@ func inspectCrashDestination(t *testing.T, root, source, native, pendingState st
 	require.NoError(t, err)
 	defer func() { require.NoError(t, idx.Close()) }()
 	ctx := t.Context()
-	ms, err := idx.Members(ctx, source)
+	m, err := idx.CurrentMember(ctx, source)
 	src := driver.NativeKey{Kind: "fake", Namespace: "source", ID: "stable"}
-	require.That(t, err == nil && len(ms) == 1 && ms[0].Instance == "source" && ms[0].Key == src, ms, err)
-	rows, err := idx.List(ctx, root, false, 0, 10)
+	require.That(t, err == nil && m.Instance == "source" && m.Key == src, m, err)
+	page, err := idx.ListPage(ctx, root, false, 10, "")
 	require.NoError(t, err)
+	rows := page.Rows
 	intents, err := idx.PendingCreates(ctx)
 	require.NoError(t, err)
 	ns := filepath.Join(root, "agent", "sessions")
@@ -82,10 +85,10 @@ func inspectCrashDestination(t *testing.T, root, source, native, pendingState st
 		}
 		require.That(t, rows[0].ID == source && rows[1].ID != source, rows)
 		id := rows[1].ID
-		ms, err = idx.Members(ctx, id)
-		require.That(t, err == nil && len(ms) == 1 && ms[0].Instance == "pi" && ms[0].Key.Kind == "pi" &&
-			ms[0].Key.Namespace == ns && native != "" && ms[0].Key.ID == native, ms, err, native)
-		return crashDestination{id: id, key: ms[0].Key}
+		m, err = idx.CurrentMember(ctx, id)
+		require.That(t, err == nil && m.Instance == "pi" && m.Key.Kind == "pi" &&
+			m.Key.Namespace == ns && native != "" && m.Key.ID == native, m, err, native)
+		return crashDestination{id: id, key: m.Key}
 	}
 	require.That(t, len(rows) == 1 && rows[0].ID == source, rows)
 	if len(intents) == 0 {
@@ -96,8 +99,8 @@ func inspectCrashDestination(t *testing.T, root, source, native, pendingState st
 	i := intents[0]
 	require.That(t, i.LogicalID != "" && i.LogicalID != source && i.Instance == "pi" && i.Kind == "pi" &&
 		i.Namespace == ns && i.CWD == root && i.ReservedPath != "" && i.Reserved == nil, i)
-	ms, err = idx.Members(ctx, i.LogicalID)
-	require.That(t, err == nil && len(ms) == 0, "guessed native ownership", ms, err)
+	_, err = idx.CurrentMember(ctx, i.LogicalID)
+	require.That(t, errors.Is(err, sql.ErrNoRows), "guessed native ownership", err)
 	op, err := idx.Operation(ctx, i.OperationID)
 	require.That(t, err == nil && op.Kind == "create" && op.State == pendingState && op.LogicalID == i.LogicalID, op, err)
 	data, err := os.ReadFile(filepath.Join(ns, i.ReservedPath))
