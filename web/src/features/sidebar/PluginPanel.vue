@@ -5,13 +5,12 @@ import { foldedChecklists as folded, sidebarCards } from './sections'
 import PluginCardBody from '../plugins/PluginCardBody.vue'
 import SectionHeading from './SectionHeading.vue'
 
-const props = defineProps<{ section?: string; checklists?: boolean }>()
+const props = defineProps<{ section?: string }>()
 function toggle(id: string) {
   folded.value = folded.value.includes(id) ? folded.value.filter(key => key !== id) : [...folded.value, id]
 }
 
-const items = computed(() => sidebarCards.value.filter(c => sidebarVisible(c.id) &&
-  (props.section ? 'sidebar:' + c.id === props.section : (c.content?.progress !== undefined) === props.checklists)))
+const items = computed(() => sidebarCards.value.filter(c => sidebarVisible(c.id) && (!props.section || 'sidebar:' + c.id === props.section)))
 const isChecklist = computed(() => items.value[0]?.content?.progress !== undefined)
 const interactive = computed(() => items.value.some(item => item.content?.actions.size))
 </script>

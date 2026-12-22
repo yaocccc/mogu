@@ -198,6 +198,13 @@ export const tabBySession = lookup(tabs, tab => tab.session || undefined)
 export const tabByLogicalId = lookup(tabs, tab => tab.logicalId)
 export const tabMeta = (tab?: Tab | null): SessionMeta | null => tab?.snapshot?.meta ?? null
 
+/** Resolves a tab's live daemon entry by logical ID or active/summary handle. */
+export function tabLive(tab: Pick<Tab, 'logicalId' | 'session' | 'summary'>): SessionInfo | undefined {
+  if (tab.logicalId) return liveByLogicalId(tab.logicalId)
+  const session = tab.summary?.session || tab.session
+  return session ? liveSession(session) : undefined
+}
+
 /** Lists queued messages in delivery order (steering, then follow-ups), skipping blanks. */
 export function queuedTexts(meta: { steering?: string[] | null; followUp?: string[] | null } | null | undefined): string[] {
   return [...(meta?.steering ?? []), ...(meta?.followUp ?? [])].filter((s) => typeof s === 'string' && s.trim() !== '')
@@ -249,7 +256,7 @@ export function isEmptyTab(tab: Tab | null | undefined): boolean {
 }
 
 function directTabTitle(tab: Tab): string {
-  const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : tab.session ? liveSession(tab.session) : undefined
+  const live = tabLive(tab)
   const name = liveTitle(tabMeta(tab)) || liveTitle(live || tab.summary)
   if (name) return name
   const first = !tab.snapshot?.itemBase && tab.snapshot?.items.find(i => i.role === 'user')?.text
@@ -366,7 +373,7 @@ function follow(tab: Tab): void {
 export function closeSession(id: string): void {
   const tab = getTab(id)
   if (!tab || isDraft(tab)) return
-  const live = tab.summary ?? (tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.session))
+  const live = tab.summary ?? tabLive(tab)
   const status = isLiveWork(live) ? workStatus(live) : tabMeta(tab)?.status
   if (status && isLiveWork({ status })) dismissedWork.set(workKey(tab.summary ?? tab), status)
   const i = sessions.active.indexOf(id)
@@ -621,7 +628,7 @@ export function dismissSummary(s: SessionInfo) {
 let cache: ActiveCache | undefined
 
 function tabTime(tab: Tab) {
-  const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.session)
+  const live = tabLive(tab)
   return activity(live) || activity(tabMeta(tab)) || tab.at || cache?.time(tab.logicalId) || 0
 }
 
@@ -669,7 +676,7 @@ export function parkActive(info: DaemonInfo): ParkedList {
   const rows: ParkedRow[] = []
   let viewed = ''
   for (const tab of activeTabs.value) {
-    const live = tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.session)
+    const live = tabLive(tab)
     const meta = tabMeta(tab)
     if (isDraft(tab) || tab.importingFile || meta?.hidden || live?.hidden) continue
     const row = {
@@ -1094,16 +1101,15 @@ function restoreDraft(tab: Tab, text: string): void {
   tab.pending = ''
   tab.sending = false
   if (!text) return
-  tab.draft = tab.draft ? text + '\n' + tab.draft : text
+  tab.draft = [text, tab.draft].filter(Boolean).join('\n')
 }
 
 function sendFailed(tab: Tab, text: string, e: unknown): void {
   restoreDraft(tab, text)
-  const [en, zh] = ['Send', '发送']
   if (errorCode(e) === Codes.Unknown) {
-    toast('error', t(`${en} result unknown; not retried. Draft restored, check before sending again · `, `${zh}结果未知，未自动重发；草稿已恢复，请确认后再发送 · `) + errorMessage(e))
+    toast('error', t('Send result unknown; not retried. Draft restored, check before sending again · ', '发送结果未知，未自动重发；草稿已恢复，请确认后再发送 · ') + errorMessage(e))
   } else {
-    toast('error', t(`${en} failed (${errorCode(e)}): `, `${zh}失败（${errorCode(e)}）：`) + errorMessage(e) + t(' · draft restored', ' · 草稿已恢复'))
+    toast('error', t(`Send failed (${errorCode(e)}): `, `发送失败（${errorCode(e)}）：`) + errorMessage(e) + t(' · draft restored', ' · 草稿已恢复'))
   }
 }
 
@@ -1409,6 +1415,79 @@ function admissionRefusal(e: MoguError, submit: boolean) {
 
 const creationCwd = (tab: Tab) => tab.cwd || chatCwd() || daemon.info?.defaultCwd || ''
 
+async function createSessionForTab(
+  tab: Tab,
+  images: Image[] | undefined,
+  check: () => void,
+  setAttempting: (v: boolean) => void,
+): Promise<ModelRoute> {
+  const cwd = creationCwd(tab)
+  const staged = { ...tab.staged }
+  persist()
+  const catalog = await call(Methods.ModelsPreview, { cwd })
+  check()
+  const route = initialRoute(catalog, { staged })
+  if (!route) {
+    throw new Error(catalog.routes?.some(r => r.available) ? chooseModel() : `${noUsableModels()}. ${checkModelHost()}`)
+  }
+  if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
+  const creationId = newOperationId()
+  tab.creationReleased = false
+  tab.creationId = creationId
+  tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId: route.routeId }
+  persist()
+  setAttempting(true)
+  const { session: info } = await call(Methods.SessionNew, { cwd, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined })
+  check()
+  if (!info.logicalId || !info.session) throw new Error('missing creation identity')
+  claimCreation(tab, info)
+  tab.logicalId = info.logicalId
+  tab.at = activity(info)
+  tab.file = info.file || ''
+  tab.session = info.session
+  tab.staged = {}
+  tab.creationId = undefined
+  tab.receipt = undefined
+  setAttempting(false)
+  follow(tab)
+  persist()
+  await subscribeTab(tab)
+  check()
+  if (tab.snapshot?.meta.selectedRoute !== route.routeId || (info.selectionVersion ?? 0) !== (tab.snapshot.meta.selectionVersion ?? 0)) {
+    throw new Error(t('Selection changed before the first send', '首发前选择已改变'))
+  }
+  return route
+}
+
+async function authenticateHistoryRoute(tab: Tab, m: SessionMeta, check: () => void): Promise<ModelRoute> {
+  const session = tab.session
+  const version = m.selectionVersion ?? 0
+  const { routes } = await call(Methods.SessionModels, { session })
+  check()
+  const route = historyRoute(m, routes)
+  const now = tab.snapshot?.meta
+  if (!route || !now || tab.phase !== 'ready' || tab.session !== session || nextRoute(tab).routeId ||
+      now.logicalId !== m.logicalId || now.bindingEpoch !== m.bindingEpoch || now.thinking !== m.thinking ||
+      historyRoute(now, routes)?.routeId !== route.routeId || (now.selectionVersion ?? 0) !== version) {
+    throw new Error(t('Select an available model before sending', '请先选择可用模型再发送'))
+  }
+  return route
+}
+
+async function waitSubmitCatalog(tab: Tab, m: SessionMeta, key: string, routeId: string, required: boolean, check: () => void) {
+  const staged = tab.staged
+  const result = await (pendingPreview(tab) ?? loadPreview(tab))
+  check()
+  const now = tabMeta(tab)
+  if (key !== previewKey(tab) || tab.phase !== 'ready' || !now || now.logicalId !== m.logicalId ||
+      now.selectionVersion !== m.selectionVersion || now.selectedThinking !== m.selectedThinking ||
+      tab.staged !== staged || nextRoute(tab).routeId !== routeId) {
+    throw new Error(t('Selection changed before sending', '发送前选择已改变'))
+  }
+  if (required && !result) throw new Error(chooseModel())
+  return previews.value[key]
+}
+
 async function submitOperation(tab: Tab, text: string, { images, behavior, onSubmit }: SendOptions, commandOwner?: string): Promise<boolean> {
   const gen = connection.generation
   const check = () => {
@@ -1416,86 +1495,29 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
   }
   let attempting = false
   let submitted = ''
-  let model: ModelRoute | undefined
   try {
-    if (!tab.session) {
-      const cwd = creationCwd(tab)
-      const staged = { ...tab.staged }
-      persist()
-      const catalog = await call(Methods.ModelsPreview, { cwd })
-      check()
-      const route = initialRoute(catalog, { staged })
-      if (!route) {
-        throw new Error(catalog.routes?.some(r => r.available) ? chooseModel() : `${noUsableModels()}. ${checkModelHost()}`)
-      }
-      if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
-      model = route
-      const creationId = newOperationId()
-      tab.creationReleased = false
-      tab.creationId = creationId
-      tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId: route.routeId }
-      persist()
-      attempting = true
-      const { session: info } = await call(Methods.SessionNew, { cwd, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined })
-      check()
-      if (!info.logicalId || !info.session) throw new Error('missing creation identity')
-      claimCreation(tab, info)
-      tab.logicalId = info.logicalId
-      tab.at = activity(info)
-      tab.file = info.file || ''
-      tab.session = info.session
-      tab.staged = {}
-      tab.creationId = undefined
-      tab.receipt = undefined
-      attempting = false
-      follow(tab)
-      persist()
-      await subscribeTab(tab)
-      check()
-      if (tab.snapshot?.meta.selectedRoute !== route.routeId || (info.selectionVersion ?? 0) !== (tab.snapshot.meta.selectionVersion ?? 0)) throw new Error(t('Selection changed before the first send', '首发前选择已改变'))
-    }
+    let model = tab.session ? undefined : await createSessionForTab(tab, images, check, v => { attempting = v })
     const m = tab.snapshot?.meta
     let { routeId, thinking } = nextRoute(tab)
     // For imported sessions, authenticate the native route at send time.
     if (m && !routeId && m.logicalId && m.logicalId === tab.logicalId && m.model?.id && !behavior) {
-      const session = tab.session
-
-      const version = m.selectionVersion ?? 0
-      const { routes } = await call(Methods.SessionModels, { session })
-      check()
-      const route = historyRoute(m, routes)
-      const now = tab.snapshot?.meta
-      if (!route || !now || tab.phase !== 'ready' || tab.session !== session || nextRoute(tab).routeId ||
-          now.logicalId !== m.logicalId || now.bindingEpoch !== m.bindingEpoch || now.thinking !== m.thinking ||
-          historyRoute(now, routes)?.routeId !== route.routeId || (now.selectionVersion ?? 0) !== version) {
-        throw new Error(t('Select an available model before sending', '请先选择可用模型再发送'))
-      }
-      model = route
-      routeId = route.routeId
+      model = await authenticateHistoryRoute(tab, m, check)
+      routeId = model.routeId
       thinking = m.thinking
-
     }
-    if (!routeId || !m?.logicalId || m.logicalId !== tab.logicalId || tab.phase !== 'ready') throw new Error(t('Choose a route before sending', '发送前请选择路由'))
-    const intent = behavior === 'steer' ? 'steer' : behavior === 'followUp' ? 'followUp' : 'next'
+    if (!routeId || !m?.logicalId || m.logicalId !== tab.logicalId || tab.phase !== 'ready') {
+      throw new Error(t('Choose a route before sending', '发送前请选择路由'))
+    }
+    const intent = behavior ?? 'next'
     // Images and thinking are declarations of the actual submission route,
     // including steering. A plain text send does not require a new lookup.
     if (!model) {
       const key = previewKey(tab)
-      const staged = tab.staged
       const required = !!(images || thinking)
       let catalog = previews.value[key]
       const pending = pendingPreview(tab)
       if ((required && (!catalog || pending)) || (intent === 'next' && !catalog && pending)) {
-        const result = await (pending ?? loadPreview(tab))
-        check()
-        const now = tabMeta(tab)
-        if (key !== previewKey(tab) || tab.phase !== 'ready' || !now || now.logicalId !== m.logicalId ||
-            now.selectionVersion !== m.selectionVersion || now.selectedThinking !== m.selectedThinking ||
-            tab.staged !== staged || nextRoute(tab).routeId !== routeId) {
-          throw new Error(t('Selection changed before sending', '发送前选择已改变'))
-        }
-        if (required && !result) throw new Error(chooseModel())
-        catalog = previews.value[key]
+        catalog = await waitSubmitCatalog(tab, m, key, routeId, required, check)
       }
       model = catalog?.routes?.find(r => r.routeId === routeId)
       // Restored local preferences may predate the catalog. Never rewrite
@@ -1749,7 +1771,7 @@ export const installSessionStore = once(() => {
     const reminders = new Set(dismissedWork.keys())
     pruneDismissed(dismissedWork, work)
     for (const tab of activeTabs.value) {
-      const s = tab.logicalId ? liveByLogicalId(tab.logicalId) : liveSession(tab.summary?.session || tab.session)
+      const s = tabLive(tab)
       if (s?.hidden) {
         const index = sessions.active.indexOf(tab.id)
         if (index >= 0) sessions.active.splice(index, 1)

@@ -17,7 +17,7 @@ async function setup(keepLocal = false, plugins?: string[]) {
   const actions = await import('../actions')
   const Composer = (await import('../Composer.vue')).default
   const ModelControls = (await import('../ModelControls.vue')).default
-  const StatusBar = (await import('../StatusBar.vue')).default
+  const HeaderStatus = (await import('../HeaderStatus.vue')).default
   daemonStore.installDaemonStore()
   workspace.installWorkspaceStore()
   store.installSessionStore()
@@ -30,7 +30,7 @@ async function setup(keepLocal = false, plugins?: string[]) {
   await reply(Methods.ProjectsList, { projects: [] })
   if (!keepLocal) store.newDraft()
   await reply(Methods.SpeedList, [{ backendId: firstRoute.backendId, level: 'normal', revision: 1 }])
-  return { connection, daemonStore, store, ext, state, actions, Composer, ModelControls, StatusBar, sock, reply, fail, pending }
+  return { connection, daemonStore, store, ext, state, actions, Composer, ModelControls, HeaderStatus, sock, reply, fail, pending }
 }
 
 type Env = Awaited<ReturnType<typeof setup>>
@@ -2024,7 +2024,7 @@ describe('controls inside the box, state under it', () => {
     for (const id of ['header-ctx', 'header-branch', 'footer-hint']) expect(box.find(`[data-testid="${id}"]`).exists()).toBe(false)
     const status = w.get('[data-testid="composer-status"]')
     expect(status.findAll('button')).toHaveLength(0)
-    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
     const ctx = header.get('[data-testid="header-ctx"]')
     expect(status.find('[data-testid="header-ctx"]').exists()).toBe(false)
@@ -2047,7 +2047,7 @@ describe('controls inside the box, state under it', () => {
   ] as const)('shows Codex context with %i used and window %i without a supplied percentage', async (contextTokens, contextWindow, label, level) => {
     const env = await setup()
     const tab = await liveTab(env, 'cx', { source: 'codex', stats: { contextTokens, contextWindow } as never })
-    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
     const ctx = header.get('[data-testid="header-ctx"]')
     expect(ctx.text()).toContain(label)
@@ -2060,7 +2060,7 @@ describe('controls inside the box, state under it', () => {
     const tab = await liveTab(env, 'h21', { busy: true, status: 'working', git: { branch: 'dev' } })
     const w = mountComposer(env, tab)
     const status = w.get('[data-testid="composer-status"]')
-    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
     expect(header.find('[data-testid="header-ctx"]').exists()).toBe(false)
     expect(header.get('[data-testid="header-branch"]').text()).toBe('dev')
@@ -2072,7 +2072,7 @@ describe('controls inside the box, state under it', () => {
   it('asks fs.git for line counts the session meta lacks and shows them in green and red', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h22', { cwd: '/p', git: { branch: 'main', modified: 2 } })
-    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
     expect(header.get('[data-testid="header-branch"]').text()).toBe('main')
     expect(header.find('[data-testid="header-git-changes"]').exists()).toBe(false)
@@ -2090,7 +2090,7 @@ describe('controls inside the box, state under it', () => {
   it('hides zero line counts and does not ask again once they are known', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h24', { cwd: '/p', git: { branch: 'main', modified: 1, deletedLines: 3, linesKnown: true } })
-    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
     expect(header.get('[data-testid="header-git-changes"]').text()).toBe('−3')
     expect(header.find('.text-success').exists()).toBe(false)
@@ -2106,7 +2106,7 @@ describe('controls inside the box, state under it', () => {
   it('drops a reply for an older work tree and never invents unknown counts', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h23', { cwd: '/p', git: { branch: 'main', modified: 1 } })
-    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
     const first = env.pending(Methods.FSGit)!
     env.sock().event('session.patch', { session: 'h23', revision: 2, meta: { ...snapshot('h23', 1, [], { cwd: '/p' }).meta, git: { branch: 'dev', modified: 1 } } })
@@ -2126,7 +2126,7 @@ describe('controls inside the box, state under it', () => {
     const env = await setup()
     const tab = await liveTab(env, 'h24', { cwd: '/p', git: { branch: 'main' } })
     mountComposer(env, tab)
-    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
     await flush()
     expect(header.get('[data-testid="header-branch"]').text()).toBe('main')
@@ -2153,7 +2153,7 @@ describe('/context on Codex sessions', () => {
   ] as const)('runs from the composer on a %s session with its binding', async (_, handle, over, epoch) => {
     const env = await setup(false, ['context.context'])
     const tab = await liveTab(env, handle, { source: 'codex', ...over })
-    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
     // The usage button appears only with usage; the command stays available.
     expect(header.find('[data-testid="header-ctx"]').exists()).toBe('stats' in over)
@@ -2166,7 +2166,7 @@ describe('/context on Codex sessions', () => {
 
   async function openDetail(env: Env, tab: Awaited<ReturnType<typeof liveTab>>) {
     const { ui, closeLayer } = await import('@/stores/ui')
-    const header = mount(env.StatusBar, { props: { tab, header: true } })
+    const header = mount(env.HeaderStatus, { props: { tab } })
     wrappers.push(header)
     await header.get('[data-testid="header-ctx"]').trigger('click')
     expect(ui.layers).toHaveLength(1)

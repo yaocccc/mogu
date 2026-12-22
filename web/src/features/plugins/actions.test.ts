@@ -205,7 +205,7 @@ describe('plugin actions', () => {
 
   it('uses only the current snapshot even before Vue patches reused rows and detached controls', async () => {
     const env = await setup()
-    const w = mount(env.panel, { props: { checklists: true } })
+    const w = mount(env.panel, { props: { section: 'sidebar:' + card.id } })
     const publish = (id: string) => env.sock().event(Events.PluginSidebarChanged, { items: [{
       ...card, blocks: [list([task('same', 'Same', false, id, id + '-more')])],
     }] })
@@ -306,7 +306,7 @@ describe('plugin actions', () => {
       blocks: [{ kind: 'button', action: { id: 'child', label: 'Details' } }],
     }
     env.sock().event(Events.PluginSidebarChanged, { items: [{ ...card, blocks: [list([row])] }] })
-    const w = mount(env.panel, { props: { checklists: true } })
+    const w = mount(env.panel, { props: { section: 'sidebar:' + card.id } })
     const acts = () => env.sock().methods().filter(m => m === Methods.PluginsAct)
     const check = async (actionId: string) => {
       expect((await env.reply(Methods.PluginsAct, {})).params).toEqual({ cardId: card.id, actionId })
@@ -468,7 +468,7 @@ describe('plugin actions', () => {
 
   it('keeps completed rows without an action read-only and counts checked rows', async () => {
     const env = await setup()
-    const w = mount(env.panel, { props: { checklists: true } })
+    const w = mount(env.panel, { props: { section: 'sidebar:' + card.id } })
     const publish = (checked: boolean) => env.sock().event(Events.PluginSidebarChanged, { items: [{
       ...card, blocks: [list([
         task('1', 'Find the input', true),
@@ -506,7 +506,7 @@ describe('plugin actions', () => {
 
   it('reopens an opted-in task, waits for the new snapshot and preserves the draft', async () => {
     const env = await setup()
-    const w = mount(env.panel, { props: { checklists: true }, attachTo: document.body })
+    const w = mount(env.panel, { props: { section: 'sidebar:' + card.id }, attachTo: document.body })
     env.sessions.setDraft(env.tab.id, 'keep')
     const publish = (checked: boolean) => env.sock().event(Events.PluginSidebarChanged, { items: [{
       ...card, blocks: [list([task('1', 'Deploy', checked, checked ? 'reopen' : 'complete')])],
@@ -565,7 +565,7 @@ describe('plugin actions', () => {
 
   it('deletes only the requested row and blocks its checkbox while waiting for a reply', async () => {
     const env = await setup()
-    const w = mount(env.panel, { props: { checklists: true } })
+    const w = mount(env.panel, { props: { section: 'sidebar:' + card.id } })
     const publish = (rows: DisplayRow[]) => env.sock().event(Events.PluginSidebarChanged, { items: [
       { ...card, blocks: [list(rows)] },
     ] })
@@ -610,7 +610,7 @@ describe('plugin actions', () => {
 
   it('keeps keyboard focus on a remaining checkbox without stealing a later selection', async () => {
     const env = await setup()
-    const w = mount(env.panel, { props: { checklists: true }, attachTo: document.body })
+    const w = mount(env.panel, { props: { section: 'sidebar:' + card.id }, attachTo: document.body })
     const publish = (rows: DisplayRow[]) => env.sock().event(Events.PluginSidebarChanged, { items: [
       { ...card, blocks: [list(rows)] },
     ] })

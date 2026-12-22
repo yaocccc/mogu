@@ -9,7 +9,7 @@ import { chatCwd } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
 
 import { listStep } from '@/ui/keys'
-import { Icon, IconButton, Spinner } from '@/ui'
+import { Icon, IconButton, Region, Spinner } from '@/ui'
 import { busyIntent, submit, warnImageLimit } from './actions'
 import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugins'
 import { fileItems, fileScope, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
@@ -20,7 +20,6 @@ import { attachmentKey, attachmentsOf, composer, loadCommands, ownerCommands, se
 import ModelControls from './ModelControls.vue'
 import { bindingKey } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
-import StatusBar from './StatusBar.vue'
 import { narrow, useSize } from '@/lib/media'
 
 /**
@@ -576,7 +575,10 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         </div>
       </div>
       <RouteStatus v-if="tab" :tab="tab" />
-      <StatusBar v-if="!narrow" :tab="tab" />
+      <div v-if="!narrow" class="flex min-h-6 min-w-0 items-center gap-3 px-1 pt-1.5 text-meta text-dim empty:hidden" data-testid="composer-status">
+        <Region id="composer.footer" :tab="tab" />
+        <span v-if="offline" class="ml-auto shrink-0 text-warning">{{ t('Not connected', '未连接') }}</span>
+      </div>
     </div>
     </div>
   </div>

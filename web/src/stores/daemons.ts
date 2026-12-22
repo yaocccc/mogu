@@ -1,7 +1,7 @@
 import { reactive, shallowReactive, watch } from 'vue'
 import { once } from '@/lib/once'
 import { finite, obj, str } from '@/lib/values'
-import { reachable, type ClientState } from '@/protocol/client'
+import { patchDaemonPluginInfo, reachable, type ClientState } from '@/protocol/client'
 import { LocalCodes, MoguError, errorMessage } from '@/protocol/errors'
 import { Events, Methods, Phases, Statuses, type DaemonInfo, type SessionInfo } from '@/protocol/types'
 import { readJSON, removeKey, renamePrefix, storageKey, writeJSON } from '@/lib/storage'
@@ -117,14 +117,28 @@ function newId(): string {
   return 'd' + r[0].toString(36) + r[1].toString(36)
 }
 
+function makeProfile(url: string, over: Partial<DaemonProfile> = {}): DaemonProfile {
+  return {
+    id: over.id ?? newId(),
+    url,
+    name: over.name ?? '',
+    remember: over.remember ?? false,
+    ...(over.followAtStartup !== undefined ? { followAtStartup: over.followAtStartup } : {}),
+    hostname: over.hostname ?? '',
+    version: over.version ?? '',
+    lastUsed: over.lastUsed ?? 0,
+    deviceId: over.deviceId ?? '',
+    legacy: over.legacy ?? false,
+  }
+}
+
 function clean(v: unknown): DaemonProfile | null {
   const o = obj(v)
   if (!o || typeof o.id !== 'string' || !o.id || typeof o.url !== 'string') return null
   const url = tryNormalizeURL(o.url)
   if (!url) return null
-  return {
+  return makeProfile(url, {
     id: o.id,
-    url,
     name: str(o.name).trim(),
     remember: o.remember === true,
     followAtStartup: o.followAtStartup === true,
@@ -133,7 +147,7 @@ function clean(v: unknown): DaemonProfile | null {
     lastUsed: finite(o.lastUsed) ?? 0,
     deviceId: str(o.deviceId),
     legacy: o.legacy === true,
-  }
+  })
 }
 
 // On disk `current` is the last verified target, not this tab's pending selection.
@@ -262,7 +276,7 @@ export function loadDaemons(): void {
   if (!list && typeof oldURL === 'string' && oldURL) {
     const url = tryNormalizeURL(oldURL)
     if (url) {
-      const p: DaemonProfile = { id: newId(), url, name: '', remember: false, hostname: '', version: '', lastUsed: Date.now(), deviceId: '', legacy: true }
+      const p = makeProfile(url, { lastUsed: Date.now(), legacy: true })
       daemons.profiles = [p]
       daemons.current = p.id
     }
@@ -300,7 +314,7 @@ export interface ProfileInput {
 export function addProfile(input: ProfileInput): DaemonProfile {
   const url = normalizeURL(input.url)
   if (profileByURL(url)) throw new Error('duplicate')
-  const p: DaemonProfile = { id: newId(), url, name: (input.name ?? '').trim(), remember: false, hostname: '', version: '', lastUsed: 0, deviceId: '', legacy: false }
+  const p = makeProfile(url, { name: (input.name ?? '').trim() })
   daemons.profiles.push(p)
   save()
   return p
@@ -475,7 +489,8 @@ function observe(id: string, startup = false) {
     c.on(Events.PluginSidebarChanged, data => {
       if (!current() || !authenticated || c.state !== 'open' || !known) return
       // A full replacement; a new object so readers of sidebar.info update.
-      known = { ...known, pluginSidebar: Array.isArray(data?.items) ? data.items : [], pluginFooter: data?.footer ?? undefined }
+      known = { ...known }
+      patchDaemonPluginInfo(known, Events.PluginSidebarChanged, data)
       if (published && browsing() && sidebar) sidebar.info = known
     })
     c.onState(state => {
@@ -702,6 +717,13 @@ export function cancelChatSwitch() {
   pendingChat = undefined
 }
 
+function leaveForegroundUI(opts: { panel?: boolean; drawer?: boolean } = {}): void {
+  closeAllLayers()
+  closeInspector()
+  if (opts.panel) daemons.panel = false
+  if (opts.drawer) ui.drawerOpen = false
+}
+
 // Authenticate first. A failed/offline destination must not tear down either
 // the current chat or the workspace that owns Projects and Recents.
 async function focusChat(id: string, url: string, credential: string, target?: ParkedRow) {
@@ -734,10 +756,7 @@ async function focusChat(id: string, url: string, credential: string, target?: P
     feed.stop?.()
     old.list = parkActive(daemon.info)
     if (!pinned.value) pinWorkspace(connection.url, hasWorkspaceDraft.value)
-    closeAllLayers()
-    closeInspector()
-    daemons.panel = false
-    if (target) ui.drawerOpen = false
+    leaveForegroundUI({ panel: true, drawer: !!target })
     attachClient(url, c, info)
     if (id === daemons.current) {
       // Keep the selected project through the return handshake. The
@@ -828,10 +847,7 @@ export async function switchTo(id: string, target?: ParkedRow, freshPairing = fa
     const old = activeHosts.get(previous)
     if (old && old.url === connection.url && daemon.info) old.list = parkActive(daemon.info)
   }
-  closeAllLayers()
-  closeInspector()
-  ui.drawerOpen = false
-  daemons.panel = false
+  leaveForegroundUI({ panel: true, drawer: true })
   daemons.current = id
   daemons.failure = null
   daemons.switching = id
@@ -864,8 +880,7 @@ export function disconnectDaemon(forget = false): void {
   switchSequence++
   daemons.switching = ''
   clearHosts()
-  closeAllLayers()
-  closeInspector()
+  leaveForegroundUI()
   disconnect()
   if (forget && daemons.current) forgetCredential(daemons.current)
 }
