@@ -76,9 +76,9 @@ func TestNativeHandoffIndependentHistory(t *testing.T) {
 		meta     proto.SessionMeta
 		instance daemon.BackendConfig
 	}{{a, pi}, {b, cx}, {c, pi}} {
-		ms, err := index.Members(t.Context(), want.meta.LogicalID)
-		require.That(t, err == nil && len(ms) == 1 && ms[0].Instance == want.instance.ID &&
-			ms[0].Key.Kind == want.instance.Driver && ms[0].Key.ID == want.meta.NativeID, ms, err, want.meta)
+		m, err := index.CurrentMember(t.Context(), want.meta.LogicalID)
+		require.That(t, err == nil && m.Instance == want.instance.ID &&
+			m.Key.Kind == want.instance.Driver && m.Key.ID == want.meta.NativeID, m, err, want.meta)
 	}
 	require.NoError(t, index.Close())
 	restartEdge(t, &e)

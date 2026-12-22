@@ -128,13 +128,11 @@ func (m *Model) overlayToast(rows []string) {
 		return
 	}
 	th := m.opts.Theme
-	rule, edge := strings.Repeat("─", width+2), paint("│", th.Dim)
-	box := make([]string, len(lines)+2)
-	box[0] = paint("╭"+rule+"╮", th.Dim)
+	styled := make([]string, len(lines))
 	for i, line := range lines {
-		box[i+1] = edge + " " + paint(fit(line, width), th.Text) + " " + edge
+		styled[i] = paint(fit(line, width), th.Text)
 	}
-	box[len(box)-1] = paint("╰"+rule+"╯", th.Dim)
+	box := plainBox(styled, width+4, " ", th.Dim)
 	x := (w - width - 4) / 2
 	l.toast = popupGeom{x: x, y: top, w: width + 4, h: len(box), active: true}
 	overlay(rows, box, l.mainX+x, top, m.width)

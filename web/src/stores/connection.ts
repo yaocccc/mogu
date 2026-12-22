@@ -26,8 +26,6 @@ export interface ConnectionTarget {
   url: string
   /** This browser's device credential from pairing (protocol/auth.ts). */
   credential: string
-  /** Unused here; kept so older callers compile (the daemons store saves credentials). */
-  remember?: boolean
 }
 
 export const connection = reactive({

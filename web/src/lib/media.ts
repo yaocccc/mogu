@@ -15,6 +15,7 @@ export const compact = query('(width < 64rem)')
 
 /** Soft keyboard behavior only. Never use this to choose a layout. */
 export const phoneKeyboard = query('(pointer: coarse) and (max-width: 768px), (pointer: coarse) and (max-height: 768px)')
+export const touchOnly = query('(hover: none)')
 
 /** Observe the mounted element, including replacements. A nonzero fallback
  * keeps the last measured size while the element is hidden. */

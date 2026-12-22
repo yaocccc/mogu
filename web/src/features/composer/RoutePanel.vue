@@ -2,9 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Tab } from '@/stores/sessions'
 import type { ModelRoute } from '@/protocol/types'
-import { chooseRoute, routeLabel as oneLine } from '@/stores/routes'
+import { checkModelHost, chooseRoute, disambiguateLabels, noUsableModels, routeLabel as oneLine } from '@/stores/routes'
 import { t } from '@/lib/i18n'
-import { checkModelHost, noUsableModels } from '@/lib/i18nModels'
 import { loadPref, savePref } from '@/stores/prefs'
 import { Icon } from '@/ui'
 import { sortLevels, type FastRow } from './models'
@@ -21,13 +20,7 @@ const cursor = ref(0)
 const setting = ref<SettingRow>()
 const root = ref<HTMLElement>()
 const backend = ref('') // empty = all
-const labels = computed(() => {
-  const names = new Map(props.routes.map(r => [r.backendId, oneLine(r.backendName) || oneLine(r.backendId)]))
-  const seen = new Set<string>(), duplicates = new Set<string>()
-  for (const name of names.values()) { if (seen.has(name)) duplicates.add(name); seen.add(name) }
-  for (const [id, name] of names) if (duplicates.has(name)) names.set(id, `${name} (${oneLine(id)})`)
-  return names
-})
+const labels = computed(() => disambiguateLabels(props.routes.map(r => [r.backendId, r.backendName])))
 const filters = computed(() => ['', ...labels.value.keys()])
 const several = computed(() => labels.value.size > 1)
 const valid = (id: string) => id === '' || labels.value.has(id)

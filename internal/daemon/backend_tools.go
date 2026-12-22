@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -56,9 +55,7 @@ func (s *Server) readBackendTools() (backendToolState, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err != nil || configShape(json.NewDecoder(bytes.NewReader(raw)), 0) != nil || dec.Decode(&state) != nil || state.Instances == nil {
+	if err != nil || decodeStrictJSON(raw, &state) != nil || state.Instances == nil {
 		return backendToolState{}, invalid
 	}
 	for i, row := range state.Instances {
@@ -100,9 +97,9 @@ func (s *Server) disabledTools(id, kind string) ([]string, error) {
 
 func (s *Server) backendToolChange(raw json.RawMessage) (proto.BackendSetToolDisabledParams, error) {
 	var change proto.BackendSetToolDisabledParams
-	var fields map[string]any
 	bad := problem(proto.CodeBadRequest, "expected a configured instanceId, supported tool and boolean disabled")
-	if configShape(json.NewDecoder(bytes.NewReader(raw)), 0) != nil || json.Unmarshal(raw, &fields) != nil || len(fields) != 3 {
+	fields, err := decodeStrictObject(raw)
+	if err != nil || len(fields) != 3 {
 		return change, bad
 	}
 	change.InstanceID, _ = fields["instanceId"].(string)

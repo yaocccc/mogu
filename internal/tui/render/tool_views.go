@@ -4,7 +4,6 @@ import (
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
-	"github.com/yaocccc/mogu/internal/tui/render/tooldetail"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -24,32 +23,18 @@ func toolLayout(item view.Item, theme config.Theme, opts Options, width int) ([]
 // bypasses transcript snippets, tail limits and single-line code truncation.
 func ToolResultRows(item view.Item, theme config.Theme, width int) []string {
 	if item.Display != nil && !item.Display.GenericDetail && IsTool(item.Role) {
-		return RawTool(item, theme, width)
+		return rawTool(item, theme, width)
 	}
 	return nativeToolRows(item, theme, width)
-}
-
-func nativeToolRows(item view.Item, theme config.Theme, width int) []string {
-	return tooldetail.Render(item, theme, width, tooldetail.Hooks{
-		Line: func(text, color string, width int) []string {
-			var rows []string
-			// Style source lines separately: multiline styling pads short rows.
-			for line := range strings.SplitSeq(cleanCode(text), "\n") {
-				rows = append(rows, visualWrap(paint(line, color), width)...)
-			}
-			return rows
-		},
-		Clean: Clean, CodeRows: codeRows, DiffRows: diffRows, DiffCounts: diffCounts,
-	})
 }
 
 func ToolResultTitle(item view.Item) string {
 	if item.Display != nil && IsTool(item.Role) {
 		return oneLine(item.ToolName)
 	}
-	if visualName(item.ToolName) == "filechange" {
+	if toolShortName(item.ToolName) == "filechange" {
 		return strings.TrimSpace(oneLine(item.ToolName + " " + toolPreview(item)))
 	}
-	path := visualString(visualMap(item.Arguments), "path")
+	path := toolStringField(decodeToolMap(item.Arguments), "path")
 	return strings.TrimSpace(oneLine(item.ToolName + " " + path))
 }

@@ -77,7 +77,7 @@ func TestSnapshotCacheExplicitLeaf(t *testing.T) {
 		p, err := s.SnapshotPreparation().Prepare(nil, json.RawMessage(entries+tc.suffix), nil)
 		require.NoError(t, err)
 		s.ApplySnapshot(p)
-		require.That(t, s.Leaf() == tc.display && s.ExplicitLeaf() == tc.selected, tc.suffix, s.Leaf(), s.ExplicitLeaf())
+		require.That(t, s.leaf == tc.display && s.ExplicitLeaf() == tc.selected, tc.suffix, s.leaf, s.ExplicitLeaf())
 	}
 }
 

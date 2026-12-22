@@ -130,7 +130,7 @@ func TestDoctorPluginsWithoutExecution(t *testing.T) {
 	} {
 		require.NoError(t, os.WriteFile(source, []byte(code), 0600))
 		r := doctorJSON(t, true)
-		require.That(t, len(r.Plugins) == 1 && r.Plugins[0].Version == "" && r.Plugins[0].Problem == "", r)
+		require.That(t, len(r.Plugins) == 1 && r.Plugins[0].Problem == "", r)
 	}
 	data := filepath.Join(dir, "plugin-data")
 	_, err := os.Stat(data)

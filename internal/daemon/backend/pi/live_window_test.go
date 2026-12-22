@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -131,7 +131,7 @@ func TestPiLiveWindowToolTail(t *testing.T) {
 func TestPiLiveRetryWorking(t *testing.T) {
 	var r runEvents
 	var runs int
-	r.live.working.NewExtensions = func() session.WorkingUsageObserver {
+	r.live.working.NewExtensions = func() driver.ToolUsageObserver {
 		runs++
 		return nil
 	}

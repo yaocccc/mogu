@@ -148,7 +148,7 @@ func TestPiDisabledTools(t *testing.T) {
 			b, err := f.d.Open(t.Context(), req)
 			require.NoError(t, err)
 			require.NoError(t, b.Close())
-			require.That(t, slices.Equal(f.d.Config().Args, args), "mutated instance arguments")
+			require.That(t, slices.Equal(f.d.cfg.Args, args), "mutated instance arguments")
 			raw, err := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
 			require.NoError(t, err)
 			var start struct{ Argv []string }
@@ -225,9 +225,7 @@ func TestPiNativeBindingCapabilities(t *testing.T) {
 	b := f.resume(t, t.Context())
 	defer b.Close()
 	_, snapshots := b.(driver.PluginSnapshotReader)
-	_, recordings := b.(driver.RecordingReader)
-	_, replay := any(f.d).(driver.RecordingProjector)
-	require.That(t, !snapshots && !recordings && !replay, "private extension capabilities advertised")
+	require.That(t, !snapshots, "private extension capabilities advertised")
 }
 
 func TestMultiBackendPiActiveBindingAndUnacknowledgedSend(t *testing.T) {

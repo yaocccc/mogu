@@ -15,7 +15,7 @@ import (
 
 // The daemon supplies the window (view types); the document is a DashboardDoc.
 
-const allTokenFields = tokenInput | tokenOutput | tokenCacheRead | tokenCacheWrite
+const allTokenFields = tokenInput | tokenOutput | tokenCacheRead
 
 func TestDashboardActivityMatrix(t *testing.T) {
 	window := NewActivityWindow(time.Date(2026, 4, 30, 0, 0, 0, 0, time.UTC))
@@ -32,7 +32,7 @@ func TestDashboardActivityMatrix(t *testing.T) {
 			weekday := (int(date.Weekday()) + 6) % 7
 			col := day/7 - firstWeek
 			row, x := a.gridRow+weekday, a.left+a.stride*col
-			require.That(t, ansi.Cut(ansi.Strip(doc.Line(row)), x, x+1) == activityGlyph, "missing weekday tile", date)
+			require.That(t, ansi.Cut(ansi.Strip(doc.line(row)), x, x+1) == activityGlyph, "missing weekday tile", date)
 			got, ok := doc.ActivityAt(row, x)
 			require.Thatf(t, ok && got.Count == want && got.Date.Equal(date), "bad daily tooltip: %+v", got)
 			if col+1 < tc.cols && day+7 <= window.TodayIndex {
@@ -44,7 +44,7 @@ func TestDashboardActivityMatrix(t *testing.T) {
 		// The window ends Thursday: future days are empty, not zero-count tiles.
 		for _, p := range [][2]int{{view.ActivityWeeks - 1, 4}, {view.ActivityWeeks - 1, 5}, {view.ActivityWeeks - 1, 6}} {
 			row, x := a.gridRow+p[1], a.left+a.stride*(p[0]-firstWeek)
-			if _, ok := doc.ActivityAt(row, x); ok || ansi.Cut(ansi.Strip(doc.Line(row)), x, x+1) == activityGlyph {
+			if _, ok := doc.ActivityAt(row, x); ok || ansi.Cut(ansi.Strip(doc.line(row)), x, x+1) == activityGlyph {
 				t.Fatal("unexpected tile outside date window", p)
 			}
 		}
@@ -74,8 +74,8 @@ func TestDashboardPulseChangesOnlyLoadingGrid(t *testing.T) {
 	w := NewActivityWindow(time.Now())
 	doc := (Dashboard{Activity: &w, ActivityLoading: true}).Document(80, 2, testTheme())
 	a := doc.activity
-	require.That(t, doc.Loading(), "not loading")
-	visible := []string{doc.Line(a.gridRow)}
+	require.That(t, doc.loading(), "not loading")
+	visible := []string{doc.line(a.gridRow)}
 	old := visible[0]
 	doc.Pulse(visible, a.gridRow, 8)
 	require.Thatf(t, visible[0] != old && ansi.Strip(visible[0]) == ansi.Strip(old), "pulse changed geometry: %q -> %q", ansi.Strip(old), ansi.Strip(visible[0]))
@@ -159,7 +159,7 @@ func TestDashboardConfiguredFlowAndHeatmap(t *testing.T) {
 	d.Layout = config.DashboardLayout{{ID: "today"}, {ID: "worktree", Hidden: true}, {ID: "activity"}}
 	doc := d.Document(124, 45, testTheme())
 	a := doc.activity
-	head := ansi.Strip(doc.Line(a.gridRow - 2))
+	head := ansi.Strip(doc.line(a.gridRow - 2))
 	today := strings.Index(head, "TODAY")
 	require.Thatf(t, today >= 0 && strings.Index(head, "ACTIVITY") >= today && !(strings.Contains(ansi.Strip(doc.Text()), "WORKTREE")) && a.columns == 23 && strings.Contains(head, "23 weeks"), "hidden/reordered widgets left holes: %s", head)
 	x := a.left + (a.columns-1)*a.stride
@@ -180,7 +180,7 @@ func TestEmptyWelcomeOmitsOnlyTheGreetingRow(t *testing.T) {
 	blank := ""
 	d.Welcome = &blank
 	doc := d.Document(72, 8, testTheme())
-	require.That(t, doc.LineCount() == original.LineCount()-1 && strings.TrimSpace(ansi.Strip(doc.Line(0))) == d.Date.Format("Monday, January 2"), "hidden greeting left a placeholder or removed the date")
+	require.That(t, doc.LineCount() == original.LineCount()-1 && strings.TrimSpace(ansi.Strip(doc.line(0))) == d.Date.Format("Monday, January 2"), "hidden greeting left a placeholder or removed the date")
 }
 
 func TestDashboardWelcomePreservesSafeMultilineText(t *testing.T) {
@@ -189,12 +189,12 @@ func TestDashboardWelcomePreservesSafeMultilineText(t *testing.T) {
 	d.Welcome = &text
 	doc := d.Document(44, 24, testTheme())
 	for i := 0; i < doc.LineCount(); i++ {
-		if strings.TrimSpace(ansi.Strip(doc.Line(i))) != "第一行" {
+		if strings.TrimSpace(ansi.Strip(doc.line(i))) != "第一行" {
 			continue
 		}
 		for j, want := range []string{"第一行", "", "line  two", "下一行"} {
-			line := ansi.Strip(doc.Line(i + j))
-			require.That(t, strings.TrimSpace(line) == want && !strings.Contains(doc.Line(i+j), "\x1b[31m"), line)
+			line := ansi.Strip(doc.line(i + j))
+			require.That(t, strings.TrimSpace(line) == want && !strings.Contains(doc.line(i+j), "\x1b[31m"), line)
 		}
 		return
 	}
@@ -205,7 +205,7 @@ func TestDashboardResponsiveBandsAndNeverOverflows(t *testing.T) {
 	d := dashboardFixture()
 	for _, tc := range []struct{ width, cols int }{{32, 1}, {67, 1}, {68, 2}, {74, 2}, {106, 2}, {240, 2}} {
 		doc := d.Document(tc.width, 1, testTheme())
-		line := ansi.Strip(doc.Line(3))
+		line := ansi.Strip(doc.line(3))
 		for i, widget := range dashboardWidgets {
 			require.Thatf(t, strings.Contains(line, widget.title) == (i < tc.cols), "width %d headings: %s", tc.width, line)
 		}
@@ -215,7 +215,7 @@ func TestDashboardResponsiveBandsAndNeverOverflows(t *testing.T) {
 	for width := 1; width <= 134; width++ {
 		doc := d.Document(width, 4, testTheme())
 		for i := 0; i < doc.LineCount(); i++ {
-			l := doc.Line(i)
+			l := doc.line(i)
 			require.Thatf(t, ansi.StringWidth(l) <= width && !strings.Contains(l, "pwn"), "width %d: %q", width, l)
 		}
 	}

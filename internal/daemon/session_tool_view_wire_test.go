@@ -35,11 +35,11 @@ func TestToolViewWorkerOverWire(t *testing.T) {
 	})
 	item, ok := toolItem(s.Items, "worker")
 	require.That(t, ok && item.ToolSummary && len(item.Details) == 0 && item.ToolID != "" && item.ID != item.ToolID)
-	require.That(t, !s.Meta.Actions.WorkerTranscript && item.Display != nil && len(item.Display.Blocks) == 1, s.Meta.Actions, item)
+	require.That(t, item.Display != nil && len(item.Display.Blocks) == 1, item)
 	rows := item.Display.Blocks[0].Rows
 	require.That(t, item.Display.GenericDetail && item.Display.Detail == nil && len(rows) == 2, item.Display)
 	for _, row := range rows {
-		require.That(t, row.Action != nil && row.Open == nil, row)
+		require.That(t, row.Action != nil, row)
 	}
 	req := proto.ToolViewParams{Session: i.Session, BindingEpoch: &s.Meta.BindingEpoch, Item: item.ID, Target: rows[1].Action.ID}
 	other.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
@@ -52,11 +52,11 @@ func TestToolViewWorkerOverWire(t *testing.T) {
 	fullRows := parent.Display.Blocks[0].Rows
 	require.That(t, len(fullRows) == len(rows), fullRows)
 	for j, row := range fullRows {
-		require.That(t, row.Action != nil && row.Open == nil && row.Action.ID == rows[j].Action.ID, row)
+		require.That(t, row.Action != nil && row.Action.ID == rows[j].Action.ID, row)
 	}
 	for _, p := range []*wire{w, other} {
 		r, wireData := readNamedView(t, p, req)
-		require.That(t, r.Open.Container == "inspector" && r.Open.Title == "Verify inspector" && r.Transcript == nil, r)
+		require.That(t, r.Open.Container == "inspector" && r.Open.Title == "Verify inspector", r)
 		require.That(t, strings.Contains(wireData, "WORKER_TASK_TWO_DONE") && !strings.Contains(wireData, "WORKER_TASK_ONE_DONE") && !strings.Contains(wireData, "00000000-0000-4000"), wireData)
 	}
 	for _, field := range []string{"session", "item", "target", "bindingEpoch"} {
@@ -87,12 +87,12 @@ func TestToolViewWorkerOverWire(t *testing.T) {
 	require.That(t, idx >= 0)
 	other.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: i.Session, RouteID: models.Routes[idx].RouteID, ExpectedSelectionVersion: &full.Meta.SelectionVersion}, nil)
 	retained, _ := readNamedView(t, w, req)
-	require.That(t, retained.Open.Title == "Verify inspector" && retained.Transcript == nil)
+	require.That(t, retained.Open.Title == "Verify inspector")
 	w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: i.Session}, nil)
 	w.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
 	req.Target = rows[0].Action.ID
 	r := callResult[proto.ToolViewResult](other, proto.MethodSessionToolView, req)
-	require.That(t, r.Open.Title == "Port worker cards" && r.Transcript == nil)
+	require.That(t, r.Open.Title == "Port worker cards")
 	other.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: i.Session}, nil)
 	other.fails(proto.CodeNotFound, proto.MethodSessionToolView, req)
 	_, inputs := (edgeFixture{fixture: f}).piCalls(t)
@@ -145,7 +145,7 @@ func TestToolViewReviewHistoryAndWriterEpoch(t *testing.T) {
 	read := func() {
 		t.Helper()
 		r, wireData := readNamedView(t, w, req)
-		require.That(t, r.Transcript == nil && r.Open.Title == "Review report" && len(r.Open.Blocks) == 4 && strings.Contains(wireData, "selected issue"))
+		require.That(t, r.Open.Title == "Review report" && len(r.Open.Blocks) == 4 && strings.Contains(wireData, "selected issue"))
 		require.That(t, strings.HasPrefix(r.Open.Blocks[3].Text, "Report <&>") && len(r.Open.Blocks[3].Text) > len(it.Text))
 	}
 	read() // No itemChunk: the inspector must use the complete native item.

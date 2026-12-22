@@ -1,7 +1,6 @@
 package render
 
 import (
-	"slices"
 	"sort"
 	"strings"
 )
@@ -30,7 +29,6 @@ type rowPart struct {
 }
 
 func PlainRows(lines []string) DocumentRows { return RowsWithSpans(lines, nil) }
-func TextRows(text string) DocumentRows     { return PlainRows(strings.Split(text, "\n")) }
 
 // RowsWithSpans takes ownership of both slices; neither may be modified after publication.
 func RowsWithSpans(lines []string, spans []ContentSpan) DocumentRows {
@@ -110,7 +108,7 @@ func (r DocumentRows) FullText() string {
 }
 func (idx *rowIndex) append(r DocumentRows, start int) {
 	if r.index == nil {
-		r = TextRows("")
+		r = PlainRows([]string{""})
 	}
 	for j := range len(r.index.prefix) + len(r.index.parts) {
 		p := r.index.at(j)
@@ -121,16 +119,4 @@ func (idx *rowIndex) append(r DocumentRows, start int) {
 	if start > 0 {
 		idx.bytes++
 	}
-}
-
-// WithLine changes one display row.
-func (r DocumentRows) WithLine(y int, s string) DocumentRows {
-	idx := *r.index
-	idx.parts = slices.Concat(idx.prefix, idx.parts)
-	idx.prefix = nil
-	p := &idx.parts[r.part(y)]
-	p.lines = slices.Clone(p.lines)
-	idx.bytes += len(s) - len(p.lines[y-p.start])
-	p.lines[y-p.start] = s
-	return DocumentRows{&idx}
 }

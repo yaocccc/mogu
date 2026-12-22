@@ -210,5 +210,5 @@ func (p *piScenarioRun) workers() {
 	require.NoError(p.t, json.Unmarshal(item.Details, &details))
 	require.That(p.t, item.HasResult && !item.Running && details.Kind == "worker-ui" && len(details.Tasks) == 1 &&
 		details.Tasks[0].Title == "Inspect cards" && details.Tasks[0].Status == "completed", item)
-	require.That(p.t, details.Tasks[0].Usage["output"] == 45 && !final.Meta.Actions.WorkerTranscript, details, final.Meta.Actions)
+	require.That(p.t, details.Tasks[0].Usage["output"] == 45, details)
 }

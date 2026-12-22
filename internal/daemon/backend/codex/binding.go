@@ -127,11 +127,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		Cwd, Model    string
 		ModelProvider any // Optional metadata must not invalidate a writer receipt.
 	}
-	var receipt json.RawMessage
-	w, e := b.c.Call(ctx, method, p, &receipt)
-	if e == nil {
-		e = native.DecodeUnique(ctx, receipt, &result)
-	}
+	w, e := callUnique(ctx, b.c, method, p, &result)
 	if e != nil {
 		if w || errors.Is(e, rpc.ErrUnknown) {
 			e = errors.Join(driver.ErrDeliveryUnknown, e)
@@ -268,12 +264,14 @@ func (b *binding) BackgroundIdle(ctx context.Context) (bool, error) {
 			seenOwner = true
 			return nil
 		}
-		var raw json.RawMessage
-		if _, err := b.c.Call(ctx, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &raw); err != nil {
+		var r struct{ Thread thread }
+		if _, err := callUnique(ctx, b.c, "thread/read", map[string]any{"threadId": id, "includeTurns": false}, &r); err != nil {
+			if errors.Is(err, driver.ErrHistory) {
+				return rpc.ErrProtocol
+			}
 			return err
 		}
-		var r struct{ Thread thread }
-		if native.DecodeUnique(ctx, raw, &r) != nil || r.Thread.ID != id {
+		if r.Thread.ID != id {
 			return rpc.ErrProtocol
 		}
 		if r.Thread.Status.Type != "idle" {

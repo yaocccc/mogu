@@ -139,9 +139,6 @@ func (s *sessionProjection) advance(m proto.SessionMeta, items []view.Item, chan
 	}
 	if change.Previous != nil {
 		diffItem(&p, len(change.Unchanged), change.Previous, next)
-	} else if change.Text != "" || change.Thinking != "" {
-		last := len(next) - 1
-		p.Deltas = []proto.ItemDelta{{Index: last, ID: next[last].ID, Text: change.Text, Thinking: change.Thinking}}
 	} else {
 		diffItems(&p, old.Items, next, change.Unchanged)
 	}

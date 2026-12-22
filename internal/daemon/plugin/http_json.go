@@ -16,8 +16,11 @@ var errPostJSON = errors.New("invalid or oversized JSON table")
 // payloadTable receives a bounded event object. Absent optional fields are
 // omitted by the event encoder; no JSON null sentinel is needed in Lua.
 func payloadTable(L *lua.LState, data []byte) (*lua.LTable, error) {
-	var obj map[string]any
-	if len(data) > notify.MaxBody || json.Unmarshal(data, &obj) != nil || obj == nil {
+	if len(data) > notify.MaxBody {
+		return nil, errPostJSON
+	}
+	obj := decodeJSONObject(data, maxJSONDepth)
+	if obj == nil {
 		return nil, errPostJSON
 	}
 	return jsonTable(L, obj)
@@ -64,8 +67,6 @@ func jsonTable(L *lua.LState, obj map[string]any) (*lua.LTable, error) {
 				return nil
 			}
 			return lua.LNumber(n)
-		case float64:
-			return lua.LNumber(v)
 		case bool:
 			return lua.LBool(v)
 		}

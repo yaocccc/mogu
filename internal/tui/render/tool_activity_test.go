@@ -309,14 +309,14 @@ func TestToolGroupSpacingAroundProse(t *testing.T) {
 func TestRunningHeadingGradientMovesWithoutLayoutChanges(t *testing.T) {
 	theme := testTheme()
 	row := paint("│", theme.Border) + " › 3 calls " + paint("│", theme.Border)
-	first := AnimateToolActivity(row, theme, 0)
-	next := AnimateToolActivity(row, theme, 3)
+	first := animateToolActivity(row, theme, 0)
+	next := animateToolActivity(row, theme, 3)
 	require.That(t, first != next, "heading gradient does not move")
 	for _, value := range []string{first, next} {
 		require.That(t, ansi.Strip(value) == ansi.Strip(row) && ansi.StringWidth(value) == ansi.StringWidth(row), "animation changed text or geometry")
 		require.That(t, !strings.Contains(value, "[48;") && !strings.Contains(value, "[0m"), "animation changed background or reset styles")
 	}
-	require.That(t, AnimateToolActivity("Run…", theme, 2) == "Run…", "clipped heading changed")
+	require.That(t, animateToolActivity("Run…", theme, 2) == "Run…", "clipped heading changed")
 }
 
 func activityTestColors(row string) [][3]int {
@@ -346,7 +346,7 @@ func TestRunningHighlightPreservesBaseColorsAndIncludesSuffix(t *testing.T) {
 	base := activityTestColors(row)
 	changedTail := false
 	for frame := range sweepActive {
-		value := AnimateToolActivity(row, theme, frame)
+		value := animateToolActivity(row, theme, frame)
 		require.That(t, ansi.Strip(value) == ansi.Strip(row), "animation changed text")
 		colors := activityTestColors(value)
 		require.That(t, len(colors) == len(base), "animation changed geometry")
@@ -361,7 +361,7 @@ func TestRunningHighlightPreservesBaseColorsAndIncludesSuffix(t *testing.T) {
 	}
 	require.That(t, changedTail, "tool counts, failures and token suffix never highlighted")
 	for frame := sweepActive; frame < sweepPeriod; frame++ {
-		require.That(t, AnimateToolActivity(row, theme, frame) == row, "pause must preserve original ANSI colors exactly")
+		require.That(t, animateToolActivity(row, theme, frame) == row, "pause must preserve original ANSI colors exactly")
 	}
 }
 
@@ -369,8 +369,8 @@ func TestActiveCallsMarkerUsesToolRunningColor(t *testing.T) {
 	items := []view.Item{{ID: "t", Role: "tool", ToolName: "read", Running: true}}
 	for _, expanded := range []bool{false, true} {
 		row := toolGroupHeader(items, expanded, testTheme(), 80, true)
-		first := AnimateToolActivity(row, testTheme(), 1)
-		second := AnimateToolActivity(row, testTheme(), 2)
+		first := animateToolActivity(row, testTheme(), 1)
+		second := animateToolActivity(row, testTheme(), 2)
 		arrow := "›"
 		if expanded {
 			arrow = "⌄"

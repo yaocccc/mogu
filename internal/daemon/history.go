@@ -294,7 +294,7 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 	var withDisplay proto.Patch
 	for peer, w := range h.subs {
 		p := patch
-		display := w.toolDisplay && (refresh || h.display.registry != nil)
+		display := w.toolDisplay && (refresh || h.displayViews != nil)
 		if display {
 			if !projected {
 				withDisplay, projected = h.displayPatch(patch, refresh), true

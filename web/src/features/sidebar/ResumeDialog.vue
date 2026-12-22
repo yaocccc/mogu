@@ -3,7 +3,7 @@ import { archiveSnapshot, availability, nearEnd, useSessionPages } from './list'
 import { call, connection } from '@/stores/connection'
 import { Methods, type SessionSummary } from '@/protocol/types'
 import { computed, onUnmounted, watch, ref } from 'vue'
-import { routeLabel } from '@/stores/routes'
+import { disambiguateLabels, routeLabel } from '@/stores/routes'
 import { errorMessage } from '@/protocol/errors'
 import { daemon, initialLive } from '@/stores/daemon'
 import { activeTab, openSession } from '@/stores/sessions'
@@ -41,24 +41,20 @@ const scopes = computed(() => {
     { id: 'all', label: t('All projects', '全部项目') },
   ]
   items.push({ id: 'archived', label: t('Archived', '已归档') })
-  const names = new Map<string, string>()
+  const entries: [string, string | undefined][] = []
   if (activeTab.value) {
     const preview = previews.value[previewKey(activeTab.value)]
     for (const r of preview?.routes ?? []) {
-      if (r.backendId) names.set(r.backendId, oneLine(r.backendName) || oneLine(r.backendId))
+      if (r.backendId && r.backendId !== 'mixed') entries.push([r.backendId, r.backendName])
     }
   }
   for (const id of [...instances.value, ...sources.value, backend.value]) {
-    if (id && !names.has(id)) names.set(id, oneLine(id))
+    if (id && id !== 'mixed') entries.push([id, undefined])
   }
-  names.delete('mixed')
+  const names = disambiguateLabels(entries)
   // One instance needs no filter; a selected one stays visible until reset.
   if (names.size < 2 && !backend.value) return items
-  const counts = new Map<string, number>()
-  for (const label of names.values()) counts.set(label, (counts.get(label) ?? 0) + 1)
-  for (const [id, label] of names) {
-    items.push({ id: `backend:${id}`, backendId: id, label: counts.get(label) === 1 ? label : `${label} (${oneLine(id)})` })
-  }
+  for (const [id, label] of names) items.push({ id: `backend:${id}`, backendId: id, label })
   return items
 })
 watch([scope, scopes], () => {
@@ -133,12 +129,11 @@ function archiveRows(list: SessionSummary[], waitingForTitles = false) {
 
 const serverSearch = computed(() => !!query.value)
 const searching = computed(() => serverSearch.value && pending.value)
-const unfiltered = computed(() => {
+const rows = computed(() => {
   const list = backend.value ? all.value.filter(s => s.source === backend.value) : all.value
   if (archived.value && !serverSearch.value) return archiveRows(list, waiting.value)
   return threadRows(list, initialLive.value === null ? null : daemon.live, archived.value)
 })
-const rows = unfiltered
 
 // No matches are not proof of an empty archive. Only a successful deletion
 // of the complete selection can establish that, until history changes.
@@ -146,13 +141,13 @@ const clearedVersion = ref<number>()
 const needSnapshot = computed(() => serverSearch.value || !!next.value || (total.value != null && all.value.length !== total.value))
 const canClear = computed(() => archived.value && !loading.value && !error.value && !busy.value &&
   !restoring.value && !clearing.value && !preparing.value &&
-  ((needSnapshot.value && clearedVersion.value !== daemon.historyVersion) || unfiltered.value.some(row => row.summary.logicalId && canDelete(rowTarget(row, true)))))
+  ((needSnapshot.value && clearedVersion.value !== daemon.historyVersion) || rows.value.some(row => row.summary.logicalId && canDelete(rowTarget(row, true)))))
 
 async function askClear() {
   if (!canClear.value) return
   const generation = connection.generation
   const current = () => !closed && generation === connection.generation && archived.value
-  let snapshot = unfiltered.value
+  let snapshot = rows.value
   if (needSnapshot.value) {
     preparing.value = true
     try {

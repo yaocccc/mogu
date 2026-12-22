@@ -77,7 +77,7 @@ const line = computed<Line>(() => {
   </div>
   <div v-else-if="narrow && isBusy(tab)" class="min-w-0 shrink-0" :class="COLUMN_CLASS" data-testid="task-row">
     <div class="px-1 py-0.5">
-      <Region id="composer.metrics" single :tab="tab" inline />
+      <Region id="composer.metrics" single :tab="tab" />
     </div>
   </div>
 </template>

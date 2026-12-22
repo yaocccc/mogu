@@ -1,4 +1,5 @@
 import { watch } from 'vue'
+import { once } from '@/lib/once'
 import { Events, Methods, type Dashboard, type GitStatus } from '@/protocol/types'
 import { call, connection, isOpen, onEvent, onReady, onReset } from '@/stores/connection'
 import { dash } from '@/stores/dashboard'
@@ -134,12 +135,8 @@ export function refreshGit(cwd: string, force = false, now = Date.now()): void {
   call(Methods.FSGit, { cwd, withLines: true }).then(res => finish(res?.git ?? null), () => finish(null))
 }
 
-let installed = false
-
 /** installDashboardState wires events and connection hooks (once). */
-export function installDashboardState(): void {
-  if (installed) return
-  installed = true
+export const installDashboardState = once((): void => {
   onEvent(Events.DashboardChanged, (v) => accept(v as Dashboard))
   onReady((_info, ctx) => {
     if (ctx.restarted) forgetDaemon()
@@ -152,4 +149,4 @@ export function installDashboardState(): void {
   })
   // Showing or hiding every history widget changes whether a subscription is needed.
   watch(needsHistory, () => reconcile())
-}
+})

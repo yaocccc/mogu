@@ -64,7 +64,7 @@ func TestPluginTimerClock(t *testing.T) {
 }
 
 func TestPluginTimerNamedInspector(t *testing.T) {
-	m, d, tb, _ := childSession(t, 52, 21)
+	m, d, tb := toolViewSession(t, 52, 21)
 	card := timerCard(time.Date(2000, 1, 1, 0, 0, 25, 0, time.UTC)) // synctest epoch + 25s
 	d.on(proto.MethodSessionToolView, fixedReply(proto.ToolViewResult{Open: view.PluginView{Container: "inspector", Title: "Report", Blocks: card.Blocks}}, nil))
 	press(t, m, key(tea.KeyF7), key(tea.KeyEnter))

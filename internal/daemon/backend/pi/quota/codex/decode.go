@@ -1,31 +1,13 @@
 package codex
 
 import (
-	"bytes"
 	"encoding/json"
 	"math"
-	"strconv"
-	"strings"
 	"time"
+
+	piquota "github.com/yaocccc/mogu/internal/daemon/backend/pi/quota"
 )
 
-func number(raw json.RawMessage) (float64, bool) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
-		return 0, false
-	}
-	var text string
-	if raw[0] == '"' {
-		if json.Unmarshal(raw, &text) != nil {
-			return 0, false
-		}
-		text = strings.TrimSpace(text)
-	} else {
-		text = string(raw)
-	}
-	value, err := strconv.ParseFloat(text, 64)
-	return value, err == nil && !math.IsNaN(value) && !math.IsInf(value, 0)
-}
 func object(raw json.RawMessage) map[string]json.RawMessage {
 	var value map[string]json.RawMessage
 	if json.Unmarshal(raw, &value) != nil {
@@ -46,25 +28,25 @@ func decode(data []byte, now time.Time) (Snapshot, error) {
 	}
 	// A missing display flag matches the existing pi extension's default. An
 	// explicit false opt-out never becomes a numeric quota or credit estimate.
-	if !enabled(root["usageDisplay"]) {
+	if !piquota.UsageEnabled(root["usageDisplay"]) {
 		return snapshot, nil
 	}
 	limits := object(root["rate_limit"])
-	if enabled(limits["usageDisplay"]) {
+	if piquota.UsageEnabled(limits["usageDisplay"]) {
 		for _, key := range []string{"secondary_window", "primary_window"} {
 			window := object(limits[key])
-			if window == nil || !enabled(window["usageDisplay"]) {
+			if window == nil || !piquota.UsageEnabled(window["usageDisplay"]) {
 				continue
 			}
-			seconds, ok := number(window["limit_window_seconds"])
+			seconds, ok := piquota.Number(window["limit_window_seconds"])
 			if !ok || seconds != 604800 {
 				continue
 			}
-			used, ok := number(window["used_percent"])
+			used, ok := piquota.Number(window["used_percent"])
 			if !ok {
 				continue
 			}
-			reset, ok := number(window["reset_at"])
+			reset, ok := piquota.Number(window["reset_at"])
 			if !ok || reset <= 0 || reset > 253402300799 {
 				continue
 			}
@@ -74,10 +56,10 @@ func decode(data []byte, now time.Time) (Snapshot, error) {
 			break
 		}
 	}
-	if credits := object(root["credits"]); credits != nil && enabled(credits["usageDisplay"]) {
+	if credits := object(root["credits"]); credits != nil && piquota.UsageEnabled(credits["usageDisplay"]) {
 		if trueValue(credits["unlimited"]) {
 			snapshot.UnlimitedCredits = true
-		} else if balance, ok := number(credits["balance"]); ok && balance >= 0 {
+		} else if balance, ok := piquota.Number(credits["balance"]); ok && balance >= 0 {
 			// has_credits=false may accompany a zero balance; contradictory positive
 			// balances are unknown rather than fabricated as either positive or zero.
 			if raw, exists := credits["has_credits"]; !exists || trueValue(raw) || balance == 0 {

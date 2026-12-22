@@ -86,6 +86,15 @@ type filterTab struct {
 	x, width int
 }
 
+func filterTabAt(tabs []filterTab, col int) (string, bool) {
+	for _, tab := range tabs {
+		if col >= tab.x && col < tab.x+tab.width {
+			return tab.id, true
+		}
+	}
+	return "", false
+}
+
 func (m *Model) backendTabs(t *tab, width int) []filterTab {
 	return filterTabs(m.backendFilters(t), t.footer.backend, width)
 }
@@ -167,33 +176,26 @@ func (m *Model) filterRow(tabs []filterTab, active string, hover int) string {
 	return row.String()
 }
 
-func (m *Model) paintBackendTabs(t *tab, frame []string, width, count, hover int) {
-	row := m.filterRow(m.backendTabs(t, width-2*footerInset), t.footer.backend, hover)
+func (m *Model) backendTabsRow(t *tab, inner, count, hover int) string {
+	row := m.filterRow(m.backendTabs(t, inner), t.footer.backend, hover)
 	total := strconv.Itoa(count) + " model"
 	if count != 1 {
 		total += "s"
 	}
-	if gap := width - 2*footerInset - ansi.StringWidth(row) - len(total); gap >= 2 {
+	if gap := inner - ansi.StringWidth(row) - len(total); gap >= 2 {
 		row += strings.Repeat(" ", gap) + paint(total, m.opts.Theme.Dim)
 	}
-	footerFrameRow(frame, 1, width, row)
+	return row
 }
 
-// Paint the inner cells after framing so that frame text styles don't
-// override muted source labels or the currently selected route.
-func footerFrameRow(frame []string, row, width int, s string) {
-	inner := width - 2*footerInset
-	frame[row] = ansi.Cut(frame[row], 0, footerInset) + clip(s, inner) + ansi.Cut(frame[row], width-footerInset, width)
-}
-func (m *Model) paintRouteRows(frame []string, opts []footerOption, width, header, start, count, cursor int) {
+func (m *Model) paintRouteRows(setRow func(int, string), opts []footerOption, rowWidth, header, start, count, cursor, hoverRow int) {
 	th := m.opts.Theme
-	rowWidth := width - 2*footerInset
 	indent := render.Variant(len(opts) > 0 && opts[0].heading, " ", "")
 	for i := start; i < min(len(opts), start+count); i++ {
 		o := opts[i]
 		row := 1 + header + i - start
 		if o.heading {
-			footerFrameRow(frame, row, width, bold(o.label, th.Muted))
+			setRow(row, bold(o.label, th.Muted))
 			continue
 		}
 		color := render.Variant(o.disabled, th.Muted, th.Text)
@@ -213,7 +215,9 @@ func (m *Model) paintRouteRows(frame []string, opts []footerOption, width, heade
 		s := "  " + content
 		if i == cursor {
 			s = render.ActiveSessionRow(content, rowWidth, th)
+		} else if i == hoverRow {
+			s = render.SidebarHoverRow(s, rowWidth, th)
 		}
-		footerFrameRow(frame, row, width, s)
+		setRow(row, s)
 	}
 }

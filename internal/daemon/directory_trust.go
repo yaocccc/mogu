@@ -9,8 +9,6 @@ import (
 	"unicode"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
-	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // Rules name exact paths, not subtrees. Never use the command's cwd or
@@ -77,22 +75,13 @@ func (d trustDirectory) save(stateDir string) error {
 	if stateDir == "" || !d.current() {
 		return errors.New("invalid trust directory")
 	}
-	path := filepath.Join(stateDir, proto.DaemonConfigFile)
-	unlock, err := statefile.LockPreferences(path + ".lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	data, err := readConfigData(path)
-	if err != nil {
-		return err
-	}
-	cfg, err := decodeConfig(path, data)
-	if err != nil || slices.Contains(cfg.TrustedDirectories, d.path) {
-		return err
-	}
-	dirs := append(cfg.TrustedDirectories, d.path)
-	return writeConfigList(path, data, "trustedDirectories", dirs, func(check FileConfig) bool {
-		return check.TrustAll == cfg.TrustAll && slices.Equal(check.TrustedDirectories, dirs) && d.current()
+	return withLockedConfig(stateDir, func(path string, data []byte, cfg FileConfig) error {
+		if slices.Contains(cfg.TrustedDirectories, d.path) {
+			return nil
+		}
+		dirs := append(cfg.TrustedDirectories, d.path)
+		return writeConfigField(path, data, "trustedDirectories", dirs, func(check FileConfig) bool {
+			return check.TrustAll == cfg.TrustAll && slices.Equal(check.TrustedDirectories, dirs) && d.current()
+		})
 	})
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -32,9 +33,61 @@ type liveRun struct {
 }
 
 type liveReport struct {
-	name    string // empty once recording authority is revoked
+	name    string
 	ended   bool
 	otherID bool // execution result attributed to an inner call
+}
+
+func (r *runEvents) invalidRecord(raw json.RawMessage) (driver.Event, bool) {
+	var v struct{ Type, ToolCallID, ParentToolCallID string }
+	if r.active && json.Unmarshal(raw, &v) == nil && v.ParentToolCallID == "" && v.ToolCallID != "" {
+		switch v.Type {
+		case "tool_execution_start", "tool_execution_update", "tool_execution_end":
+			return driver.Event{}, false
+		}
+	}
+	return driver.Event{Kind: driver.BindingError, Text: "invalid Pi event"}, true
+}
+
+func (r *runEvents) toolOccurrence(record session.ActorRecord) (driver.Event, bool) {
+	m := record.Decoded
+	id := m.ToolCallID
+	if id == "" || len(id) > 4096 || len(record.Raw) > maxLiveBytes {
+		return driver.Event{}, false
+	}
+	start := m.Type == "tool_execution_start"
+	end := m.Type == "tool_execution_end"
+	l := &r.live
+	prior, retained := l.reported[id]
+	name := prior.name
+	if start {
+		name = ""
+	} else if prior.ended {
+		// Do not project or charge a second result for an already finished execution.
+		return driver.Event{}, false
+	}
+	if m.ToolName == "" && name != "" {
+		// Resolve missing names within a live occurrence.
+		copy := *m
+		copy.ToolName = name
+		record.Decoded, m = &copy, &copy
+	}
+	e, ok := r.displayEvent(record)
+	if !ok {
+		return driver.Event{}, false
+	}
+	if end {
+		name = ""
+	} else if m.ToolName != "" && len(m.ToolName) <= 4096 {
+		name = m.ToolName
+	}
+	if retained || len(l.reported) < maxLiveRows {
+		prior.name = name
+		prior.ended = end
+		prior.otherID = end && m.Result != nil && m.Result.ToolCallID != "" && m.Result.ToolCallID != id
+		maputil.Put(&l.reported, id, prior)
+	}
+	return e, true
 }
 
 // Pi can echo an execution result as a transcript message. Keep its
@@ -67,7 +120,7 @@ func (r *runEvents) apply(record session.ActorRecord, e *driver.Event) {
 	if e.Kind == driver.ToolUpdated && l.repeatsToolUsage(record.Decoded, e.ItemID) {
 		working = nil
 	}
-	l.state.ApplyActorRecords([]session.ActorRecord{record}, working, time.Now(), l.state.Items)
+	l.state.ApplyRecord(record, working, time.Now(), l.state.Items)
 	e.State.Working = new(l.working.View())
 }
 
@@ -113,7 +166,7 @@ func (l *liveRun) admit(record session.ActorRecord) bool {
 }
 
 func (l *liveRun) frame(parent string) *driver.LiveFrame {
-	// ApplyActorRecords can reuse its private tail. Publish fresh item headers;
+	// ApplyRecord can reuse its private tail. Publish fresh item headers;
 	// strings and the session's immutable payloads are shared across frames.
 	items := l.state.Items
 	items = items[max(0, len(items)-maxLiveRows):]

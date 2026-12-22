@@ -4,10 +4,10 @@
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-**首次接入（协议 4）：**
+**首次接入（协议 5）：**
 
 1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
-2. 每次连接都要[检查版本](#版本检查)。协议 4 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
+2. 每次连接都要[检查版本](#版本检查)。协议 5 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用[手册索引](guide.zh-CN.md#协议概览)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
@@ -30,7 +30,7 @@
 示例输出：
 
 ```text
-mogud 0.1.0 on myhost (protocol 4)
+mogud 0.1.0 on myhost (protocol 5)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.1.0 on myhost (protocol 4)
 | --- | --- | --- |
 | `GET /ws` | 设备凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
 | `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":4,"auth":2}` |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":5,"auth":2}` |
 
 daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
@@ -65,9 +65,9 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 ### 传输加密
 
-`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 4`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v4`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
+`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 5`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v5`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
 
-TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v4`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
+TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v5`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
 
 **`/ws`（已配对设备）**
 
@@ -109,7 +109,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.1.0","protocol":4,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.1.0","protocol":5,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -121,13 +121,13 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `4`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `5`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
 ### 能力协商
 
-协议 4 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。
+协议 5 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。
 
 #### 列表与重开
 
@@ -316,7 +316,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 - `plugin` 标识来源：已启用插件的 ID，或保留值 `@host`，表示 [mogud 内置模板](tool-views.zh-CN.md#内置模板与优先级)。不要把 `@host` 当作可列出或可配置的插件。其余字段可选。`expanded` 建议初始展开状态；`title`、`badge` 是文本片段数组；`blocks` 是卡片正文。当前工具卡片设置 `genericDetail:true`，保留宿主原生工具详情；即使是完整项，也不预先生成 `detail` 或命名页面。卡片或列表行可带 `timer:{startedAt,finishedAt?}`，单位为 Unix 毫秒。没有结束时间时由客户端本地计时。
 - 每个片段含 `text`，可选 `tone`（`default`、`muted`、`dim`、`accent`、`success`、`warning`、`danger`）和布尔值 `bold`、`italic`、`underline`、`strike`、`code`，按顺序拼接。块的 `kind` 为 `line`、`heading`、`text` 或 `field` 时用 `spans`（字段另有纯文本 `label`）；`code`、`output`、`markdown` 用字符串 `text`；`section` 用 `label`、嵌套 `blocks` 和初始折叠状态 `collapsed`；`list` 用 `rows`。`button` 用 `label` 标注按钮。`omitted` 是裁掉的文本行数或省略的匹配行数。
-- 列表行可含 `spans`、`meta`（也是片段数组）、可选的 `marker`（片段数组，前置标记或图标；拼接文本精确为 `[loading]`、不含多余空白时，客户端改显示主题色加载动效，不能动画时可静态回退，与工具名或 `markerLabel` 无关；其它位置的该文本按原样显示）、`markerLabel`（纯文本，作为标记的读屏和悬停标签，不额外显示）、`hint`（片段数组，标题后可截短的附加信息，不影响子会话标题）、`timer` 和嵌套的 `blocks`。`collapsed:true` 让行内块初始折叠。
+- 列表行可含 `spans`、`meta`（也是片段数组）、可选的 `marker`（片段数组，前置标记或图标；拼接文本精确为 `[loading]`、不含多余空白时，客户端改显示主题色加载动效，不能动画时可静态回退，与工具名或 `markerLabel` 无关；其它位置的该文本按原样显示）、`markerLabel`（纯文本，作为标记的读屏和悬停标签，不额外显示）、`hint`（片段数组，标题后可截短的附加信息，不影响命名视图标题）、`timer` 和嵌套的 `blocks`。`collapsed:true` 让行内块初始折叠。
 - 一律按不可信文本处理。仅 `markdown` 支持行内斜体、粗体、删除线和代码；不执行 HTML、链接、终端控制序列或命令。跳过未知类型，保留真实工具名、错误状态和查看原始结果的入口。客户端不需要模板、回调或桥调用指令。缺失或不可用时按原有方式展示。
 
 **分页与替换。** daemon 对原始数据应用[生效的声明](tool-views.zh-CN.md)。原生数据和历史仍是事实来源。卡片编码后限 8 KiB，可截短文本，无效、空或超预算的卡片会被舍弃。展示数据也计入分页预算。页预算不足时可去掉卡片。摘要或占位条目只要带有可操作的卡片，就能读取命名视图；`session.itemChunk` 仍用于读取原条目，不返回命名页面。替换时不能合并旧视图。输出变化可能让追加变成尾部替换，变更或停用插件也可能刷新已加载的项。照常处理 `windowReset` 并使被替换项的完整缓存失效。
@@ -325,16 +325,15 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 ```jsonl
 {"id":31,"method":"session.toolView","params":{"session":"X","bindingEpoch":0,"item":"item-7","target":"opaque-target"}}
-{"id":31,"result":{"open":{"container":"inspector","title":"Task 0","blocks":[{"kind":"text","spans":[{"text":"Tests passed"}]}]},"transcript":{"kind":"subsession","task":0}}}
+{"id":31,"result":{"open":{"container":"inspector","title":"Task 0","blocks":[{"kind":"text","spans":[{"text":"Tests passed"}]}]}}}
 ```
 
-这是只读快照，不是新订阅。加载历史或渲染卡片不会触发命名读取或点击操作。daemon 每次读取都重新核验订阅、历史读取权限和写者代次，从完整原生快照定位唯一父项，重新求值当前卡片。目标绑定注册代次、会话、父项、命名视图和稳定键；写者代次单独校验。读取不调用 Lua 回调、不启动写者，也不读取记录。缺少必填字段返回 `bad_request`；无权访问或目标过期返回 `not_found`。整个结果编码后最多 **64 KiB**，文本可截短；`unavailable` 且原因为 `budget_exceeded` 或 `too_large` 表示无法返回该视图。
+这是只读快照，不是新订阅。加载历史或渲染卡片不会触发命名读取或点击操作。daemon 每次读取都重新核验订阅、历史读取权限和写者代次，从完整原生快照定位唯一父项，重新求值当前卡片。目标绑定注册代次、会话、父项、命名视图和稳定键；写者代次单独校验。读取不调用 Lua 回调，也不启动写者。缺少必填字段返回 `bad_request`；无权访问或目标过期返回 `not_found`。整个结果编码后最多 **64 KiB**，文本可截短；`unavailable` 且原因为 `budget_exceeded` 或 `too_large` 表示无法返回该视图。
 
-- `open` 是 `container:"inspector"` 的只读 [PluginView](#插件命令面板)。可选的 `transcript`（`view.DisplayOpen`）只提供独立的记录入口，不含消息或原生引用，也不代表授权。必须等用户再次主动点击，才用父项的 `toolId` 和 `transcript.task` 调用 [`session.workerTranscript`](#7-子会话记录)。没有记录时仍可查看命名视图。
-- 页面打开期间合并父项更新，弱网下避免并发重复读取同一目标，丢弃目标或绑定已变化的应答。断线重连后先重新订阅。只有确认是同一 daemon、逻辑会话、插件和父项，且新卡片上有唯一匹配的行或按钮 `key`，才能用**当前**目标和代次重读。身份缺失或歧义、目标过期或读取失败时提示不可用，或显示原生详情。恢复时不按位置猜测，不发起新的记录读取，也不重放 `plugins.run` 或 `plugins.act`。
-- **旧视图的线协议。** 以下字段供仍实现旧版入口的客户端使用。当前 TUI 和 Web 不再执行旧入口。旧版完整项可在 `detail` 提供详情块（最多 64 KiB，可截短或省略；没有则用 `blocks`）；`genericDetail:true` 仍表示显示原生详情。旧版 `row.open` 如 `{"kind":"subsession","task":0}`，由用户主动用 `open.task` 打开记录，不经过命名视图。旧版 `collapsed:true` 行展示嵌套块，不提供 `open`。优先按任务号查找完整详情行：卡片和详情指向同一任务时，只有详情行可能携带由 `subsession.header` 和 `subsession.intro` 投影的 `open.header` 和 `open.intro`。即使记录不可用，也可展示这两组只读块（`[]DisplayBlock`）和行正文。两种记录入口都在滚动页顶部、介绍之前只显示一次页首，即便已有用户消息而省略介绍也保留页首。旧入口的 `open.collapseTools:true` 或新入口的 `transcript.collapseTools:true` 让记录中的工具调用和结果初始折叠。
+- `open` 是 `container:"inspector"` 的只读 [PluginView](#插件命令面板)。
+- 页面打开期间合并父项更新，弱网下避免并发重复读取同一目标，丢弃目标或绑定已变化的应答。断线重连后先重新订阅。只有确认是同一 daemon、逻辑会话、插件和父项，且新卡片上有唯一匹配的行或按钮 `key`，才能用**当前**目标和代次重读。身份缺失或歧义、目标过期或读取失败时提示不可用，或显示原生详情。恢复时不按位置猜测，也不重放 `plugins.run` 或 `plugins.act`。
 
-**用量不属于展示数据。** 即使客户端省略 `toolDisplay`，Pi [用量声明](tool-views.zh-CN.md#用量投影)也可把实时计数纳入 `meta.working`，把已结算的活动纳入首页统计。请使用 daemon 的统计结果，不要再加上卡片或子会话中的数字。内置 `@host` 模板从不计入用量；没有已启用的声明（例如 Pi Worker 示例）时，工具详情中上报的用量不会计入。
+**用量不属于展示数据。** 即使客户端省略 `toolDisplay`，Pi [用量声明](tool-views.zh-CN.md#用量投影)也可把实时计数纳入 `meta.working`，把已结算的活动纳入首页统计。请使用 daemon 的统计结果，不要再加上卡片中的数字。内置 `@host` 模板从不计入用量；没有已启用的声明（例如 Pi Worker 示例）时，工具详情中上报的用量不会计入。
 
 #### 原生 Codex 文件变更与未知条目
 
@@ -404,39 +403,7 @@ Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超�
 
 **恢复界面：** 若会话仍在，按 `logicalId` [重开](#列表与重开)。重新订阅并替换本地快照。按原操作 ID 查询未决回执，不重放输入。
 
-### 7. 子会话记录
-
-`session.workerTranscript` 要求 `meta.actions.workerTranscript` 为真且有已启用的插件声明。原生 Pi 和 Codex 都不提供此能力。[Worker 示例](tool-views.zh-CN.md#试用-workerlua)只根据工具结果显示任务摘要，不读取任务记录。
-
-使用父工具项的 `toolId` 加 `transcript.task`（旧版用 `row.open.task`；不要用列表位置或从展示文本解析 ID），或使用记录 `id`（UUID）。两者只能选一种，混用返回 `bad_request`。任务、编号和记录描述符（`{"version":1,"id":"<uuid>"}`）在 `details` 中的位置由声明决定，而非本协议。`session.workerTranscript` 以普通显示项返回该任务自己的会话，与会话记录相同的 `view.Item`（任务从 fork 继承的历史不包含在内）。路由客户端须已订阅当前写者，并回传快照的 `bindingEpoch`（仅首代可省略）。选择下轮模型不改变读取目标；过期代次及未经本代活动工具上报的记录不能通过其他写者读取：
-
-```jsonl
-{"id":10,"method":"session.workerTranscript","params":{"session":"X5ND…","id":"<uuid>"}}
-{"id":11,"method":"session.workerTranscript","params":{"session":"X5ND…","toolId":"call_1","task":0,"revision":42}}
-```
-
-结果包含 `id`、`revision`、`items`（为空时省略）、`omitted`（为使单次回复不超过约 8 MiB 而省略的开头项数）、`model`（任务模型，如 `provider/id`）、`busy`（任务仍在产生记录）、`ended`（不会再有新记录）、`status`（提供方报告的记录终止状态），以及 `incomplete`、`reason`、`error`（见下文）。
-
-- **消息布局。** 记录中的 `user` 和 `assistant` 项可带有已启用插件生成的 `item.display.detail` 块。展示时保留可展开的原始 `item.text`；没有布局或不支持时直接显示原文。布局不替换原文。
-- **轮询**。`ended` 为 `false` 时，用上次的 `revision` 再次请求（例如每 500 ms）。没有变化时只回复 `{"id","revision","unchanged":true}` 以及当前的 `busy` 与 `ended`。`revision` 在同一次 daemon 运行内唯一。所有客户端共享同一份读取，每条记录每秒最多读约四次；已结束的记录不再重复读取。
-- **临时读取失败。** 收到 `incomplete:true`、`reason:"failed"` 且 `ended:false` 时，保留已有内容并继续轮询。daemon 约两秒后从上次验证成功的位置重试。若客户端本地等待超时，可在相同绑定下重试这次只读请求。
-- **只限本会话的记录**。daemon 从当前顶层工具项及其生效的声明解析任务与记录，不接受客户端指定方法或路径。每次读取都要求运行中的后端曾在实时更新中为该工具和该声明上报这条记录，仅凭历史不能授权。授权与声明的方法和工具名绑定，换成其他读取器或复用工具 ID 都不能沿用；重载声明会使游标从头开始。未知或未声明的记录返回 `not_found`。daemon 通过后端读取，不直接读磁盘。
-- **不会启动 agent**。没有运行中的 agent 时请求失败；agent 停止后，之前读取的记录也会被丢弃。
-- **不完整的记录**。`incomplete:true` 表示记录结束时没有完整的终止记录、任务结束却没有终止记录，或已有内容后读取失败。只有最后一种情况会设置 `reason`（下表之一）；`error` 是后端未翻译的详情（如有）。
-
-失败时错误码为 `unavailable`，错误对象中带机器可读的 `reason`，例如 `{"code":"unavailable","message":"…","reason":"missing"}`。请根据 `reason` 用自己的语言说明原因；`message` 是未翻译的详情：
-
-| `reason` | 含义 |
-| --- | --- |
-| `not_live` | 会话没有运行中的 agent，未启动任何进程 |
-| `unsupported` | 后端缺少所请求的记录读取能力 |
-| `not_recorded` | 该任务没有保存记录（仅在用 `toolId` 与 `task` 指定时出现） |
-| `missing` | 记录不存在或已被清理 |
-| `denied` | agent 无权读取该记录 |
-| `invalid` | 描述符、回复或记录格式无效 |
-| `failed` | 读取失败或超时；约 2 秒后再请求会重试 |
-
-### 8. 从某一轮分叉
+### 7. 从某一轮分叉
 
 **Codex**：`entry` 传转录中用户消息的完整条目 ID，不是原生轮次 ID：
 
@@ -569,7 +536,7 @@ daemon 在执行时根据已发布的快照解析命令或专用回调及其参�
 
 - 从应答中读取 `name`、`description`、`descriptionZh` 和 `version`。当前 daemon 使用插件返回的元数据，不读取旧版 `-- @name`、`-- @description`、`-- @descriptionZh` 或 `-- @version` 注释。名称缺失时用 ID，简介可为空。简体中文界面优先使用非空的 `descriptionZh`。展示文本一律按不可信内容处理，操作请求仍使用精确的 `id`。
 - `enabled` 表示已列入 `mogud.json`，`active` 表示正在运行。`available` 表示源码安全且可读，不保证能成功加载。
-- 可选的 `PluginInfo.toolViews` 列出运行中插件声明的 `driver:tool` 键，不含模板，也不保证选中。卡片、用量和记录分别按键取插件 ID 字典序第一名。覆盖卡片不会替换用量或记录声明。可选的 `PluginInfo.toolViewRPCs` 列出这些声明中去重后的子会话方法名，仅用于设置页展示，客户端不能指定调用方法。
+- 可选的 `PluginInfo.toolViews` 列出运行中插件声明的 `driver:tool` 键，不含模板，也不保证选中。卡片和用量分别按键取插件 ID 字典序第一名。覆盖卡片不会替换用量声明。
 
 **版本与重载能力。** `proto.PluginInfo` 的可选字段 `version` 和 `activeVersion` 分别表示文件版本和运行版本，缺失表示未知。即使版本号一致，也应通过 `sourceChanged` 和 `configChanged` 判断变化。配置不可读时后者也为真。最近一次加载失败可设置 `loadError` 为 `source`、`config`、`compile`、`setup` 或 `load`。`setup` 仍是初始化（`onLoad`）失败的协议代码。运行中的插件保留加载时的展示信息，直到成功替换。协议不返回指纹、私有配置或原始 Lua 报错。
 
@@ -646,7 +613,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | `backend` | agent 拒绝了命令或执行失败 | 展示错误信息 |
 | `unknown` | **结果未知**（超时、agent 退出） | **绝不自动重试**：操作可能已经生效，交给用户决定 |
 | `internal` | daemon 内部错误 | 请报告问题 |
-| `unavailable` | 无法提供请求的数据；错误对象中可选的 `reason` 说明原因（见 [子会话记录](#7-子会话记录) 与 [从某一轮分叉](#8-从某一轮分叉)） | 根据 `reason` 说明原因，不要当作操作失败 |
+| `unavailable` | 无法提供请求的数据；错误对象中可选的 `reason` 说明原因（见[从某一轮分叉](#7-从某一轮分叉)） | 根据 `reason` 说明原因，不要当作操作失败 |
 
 ## 兼容性
 

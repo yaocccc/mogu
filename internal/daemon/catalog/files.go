@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"strings"
 )
@@ -50,8 +49,8 @@ func privateFile(path string) error {
 	if err != nil {
 		return err
 	}
-	own, _, single := ownership(st)
-	if !own || !single || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
+	own, _, nlink := ownership(st)
+	if !own || nlink != 1 || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
 		return errUnsafe
 	}
 	return nil
@@ -73,19 +72,11 @@ func recoverPublication(dir, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	own, _, single := ownership(st)
-	if single {
+	own, _, nlink := ownership(st)
+	if nlink == 1 {
 		return false, nil
 	}
-	if !own || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
-		return false, errUnsafe
-	}
-	sys := reflect.Indirect(reflect.ValueOf(st.Sys()))
-	if sys.Kind() != reflect.Struct {
-		return false, errUnsafe
-	}
-	n := sys.FieldByName("Nlink")
-	if !n.CanUint() || n.Uint() != 2 {
+	if !own || nlink != 2 || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
 		return false, errUnsafe
 	}
 	dst := filepath.Join(dir, name[1:]+".sqlite")

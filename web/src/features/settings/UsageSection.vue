@@ -1,20 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { hostPort } from '@/lib/daemonurl'
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
-import { errorMessage } from '@/protocol/errors'
 import { Events, Methods, type UsageSettings, type UsageSource } from '@/protocol/types'
-import { call, connection, onEvent } from '@/stores/connection'
+import { call, connection } from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
-import { toast } from '@/stores/ui'
 import { enabled, toggleWidget } from '../dashboard/layout'
+import { useRemoteSettings } from './useRemoteSettings'
 
-const open = computed(() => connection.state === 'open')
-const generation = computed(() => open.value ? connection.generation : null)
-const settings = ref<UsageSettings>()
-const saving = ref(false)
-const error = ref('')
+const { open, generation, data: settings, saving, error, refresh, mutate } = useRemoteSettings<UsageSettings>({
+  load: () => call(Methods.UsageSettings),
+  event: Events.UsageSettingsChanged,
+  writeErrorPrefix: () => t('Quota change not confirmed: ', '未能确认额度设置更改：'),
+})
+
 const host = computed(() => {
   const name = oneLine(daemon.info?.hostname)
   const address = hostPort(connection.url)
@@ -22,77 +22,17 @@ const host = computed(() => {
 })
 const sourceId = (s: UsageSource) => [s.instanceId, s.provider, s.item].map(oneLine).join(' / ')
 
-// A write can supersede a pending read. Keep its read slot until it settles
-// and coalesce invalidations during either operation into one fresh snapshot.
-let request = 0
-let reading = 0
-let invalidated = false
-async function refresh() {
-  if (generation.value === null) return
-  if (reading || saving.value) {
-    invalidated = true
-    return
-  }
-  invalidated = false
-  const id = ++request
-  reading = id
-  error.value = ''
-  try {
-    const result = await call(Methods.UsageSettings)
-    if (id === request && !invalidated) settings.value = result
-  } catch (e) {
-    if (id !== request || invalidated) return
-    settings.value = undefined
-    error.value = oneLine(errorMessage(e))
-  } finally {
-    if (reading === id) {
-      reading = 0
-      if (invalidated) void refresh()
-    }
-  }
-}
-
 async function toggle(event: Event, source?: UsageSource) {
   if (!settings.value) return
   const checked = (source ?? settings.value).enabled
   ;(event.target as HTMLInputElement).checked = checked
   if (generation.value === null || !settings.value.available || saving.value) return
-  const id = ++request
-  saving.value = true
-  try {
-    const result = source
-      ? await call(Methods.UsageSetSource, {
-          instanceId: source.instanceId, provider: source.provider, item: source.item, enabled: !checked,
-        })
-      : await call(Methods.UsageSetEnabled, { enabled: !checked })
-    if (id === request) settings.value = result
-  } catch (e) {
-    if (id !== request) return
-    toast('warning', t('Quota change not confirmed: ', '未能确认额度设置更改：') + errorMessage(e))
-    invalidated = true
-  } finally {
-    if (id === request) {
-      saving.value = false
-      if (invalidated) void refresh()
-    }
-  }
+  await mutate(() => (source
+    ? call(Methods.UsageSetSource, {
+        instanceId: source.instanceId, provider: source.provider, item: source.item, enabled: !checked,
+      })
+    : call(Methods.UsageSetEnabled, { enabled: !checked })))
 }
-
-watch(generation, () => {
-  request++
-  reading = 0
-  saving.value = false
-  invalidated = false
-  settings.value = undefined
-  error.value = ''
-  void refresh()
-}, { immediate: true })
-const unsubscribe = onEvent(Events.UsageSettingsChanged, refresh)
-onBeforeUnmount(() => {
-  request++
-  reading = 0
-  unsubscribe()
-})
 </script>
 
 <template>

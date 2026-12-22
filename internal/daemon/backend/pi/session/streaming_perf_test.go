@@ -28,7 +28,7 @@ func BenchmarkStreamingWireBatch(b *testing.B) {
 				history[i] = fmt.Sprintf(`{"role":"user","content":"history %d","timestamp":%d}`, i, i)
 			}
 			var base State
-			require.NoError(b, base.LoadMessages(json.RawMessage(`{"messages":[`+strings.Join(history, ",")+`]}`)))
+			loadTestMessages(b, &base, history...)
 			base.Apply(json.RawMessage(`{"type":"message_start","message":` + message(prefix) + `}`))
 			events := make([]json.RawMessage, count)
 			want := prefix
@@ -44,14 +44,18 @@ func BenchmarkStreamingWireBatch(b *testing.B) {
 				total += len(events[i])
 			}
 			check := base.Detached()
-			check.ApplyBatch(events)
+			for _, ev := range events {
+				check.Apply(ev)
+			}
 			require.That(b, check.Items[len(check.Items)-1].Text == want, "wire form did not produce the expected final text")
 			b.ReportAllocs()
 			for b.Loop() {
 				b.StopTimer()
 				state := base.Detached()
 				b.StartTimer()
-				state.ApplyBatch(events)
+				for _, ev := range events {
+					state.Apply(ev)
+				}
 			}
 			b.ReportMetric(float64(total), "wire-B/op")
 		})

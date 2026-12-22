@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"cmp"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -43,7 +42,7 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 	if err := checkCompact(caps, v); err != nil {
 		return err
 	}
-	m, err := h.explicitOwner(p)
+	m, err := h.nativeOwner(p, true)
 	if err != nil {
 		return err
 	}
@@ -96,7 +95,7 @@ func (h *handle) runCompact(m catalog.Member) {
 	r := &h.routes
 	w, epoch, id := r.writer, r.epoch, h.logicalID
 	caps, request := h.ownerCapabilities(), r.control.compact
-	if w.Source().Key != m.Key || w.Source().Epoch != epoch || cmp.Or(r.writerInstance, h.source) != m.Instance {
+	if !h.writerMatchesMember(m) {
 		h.finishCompact(logicalUnavailable("binding_changed"))
 		return
 	}

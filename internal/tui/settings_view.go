@@ -10,11 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render/frame"
 )
 
-type settingGroupHit struct {
-	id          string
-	x, y, width int
-}
-
 // Group tabs sit on top like the model picker's backend tabs, so the
 // content keeps the full width and the frame stays put between groups.
 func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
@@ -25,7 +20,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	bw := min(100, w-2)
 	remote, _ := p.stash.(*daemonSettingsPage)
 	var title string
-	if remote != nil {
+	if remote != nil && !remote.isPlugins() {
 		// Keep the target visible even when a click acts on an unselected row.
 		title = m.settingsHost()
 		need := ansi.StringWidth(title) + 5 // frame.Outline adds "╭─ " and " ╮"
@@ -43,14 +38,16 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	inner := bw - 6 // frame and two cells of padding on either side
 	height := min(settingDetailRows, avail-6)
 	wide := w >= 60 && avail >= 12
-	plugins, _ := p.stash.(*pluginsPage)
 	var catalog *popup
-	if wide && plugins != nil && p.options[0].value != "refresh" {
-		catalog = cmp.Or(plugins.list, p)
-	} else if wide && remote != nil && remote.backend != nil {
-		list := cmp.Or(remote.backend.list, p)
-		if _, ok := list.options[list.selected].data.(proto.BackendToolSettings); ok {
+	if wide && remote != nil {
+		list := cmp.Or(remote.list, p)
+		switch {
+		case remote.isPlugins() && p.options[0].value != "refresh":
 			catalog = list
+		case remote.backend != nil:
+			if _, ok := list.options[list.selected].data.(proto.BackendToolSettings); ok {
+				catalog = list
+			}
 		}
 	}
 	t := m.opts.Theme
@@ -61,10 +58,6 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 	rule := body(paint(strings.Repeat("─", inner), t.Border))
 	listW := max(15, (inner-3)*2/5) // at least 15 cells for IDs and 18 for controls
 	tabs := filterTabs(groups, p.settings.group, inner)
-	hits := make([]settingGroupHit, len(tabs))
-	for i, tab := range tabs {
-		hits[i] = settingGroupHit{tab.id, 3 + tab.x, 1, tab.width}
-	}
 	if catalog != nil {
 		width := inner - listW - 3
 		// Both columns share the catalog's viewport while focus moves between
@@ -78,15 +71,15 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		editor := p
 		if catalog == p {
 			editor = &popup{stash: p.stash}
-			if plugins != nil {
-				m.pluginDetail(editor, plugins, entry, "enabled")
+			if remote.isPlugins() {
+				m.pluginDetail(editor, entry, "enabled")
 			} else {
-				m.backendToolDetail(editor, &backendToolsState{}, entry.data.(proto.BackendToolSettings), entry.label)
+				m.backendToolDetail(editor, &daemonSettingsPage{backend: &backendToolsState{}}, entry.data.(proto.BackendToolSettings), entry.label)
 			}
 		} else {
 			i := catalog.selected - g.first
 			label := ansi.Strip(middle[i])
-			if remote != nil {
+			if !remote.isPlugins() {
 				label = "› " + strings.TrimPrefix(label, "  ")
 			}
 			middle[i] = bold(label, t.Accent)
@@ -94,7 +87,7 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		detail := editor.settingsWindow(bw, 3, settingSwitchRoom(height))
 		detail.active = catalog != p
 		detail.optionLeft = g.optionRight + 3
-		if plugins != nil {
+		if remote.isPlugins() {
 			right = m.pluginSettingRows(editor, entry, &detail, width, height)
 		} else {
 			right = m.settingEditor(editor, &detail, w, width, height)
@@ -107,20 +100,20 @@ func (m *Model) renderSettings(p *popup, w, avail int) ([]string, popupGeom) {
 		}
 	} else {
 		room := height
-		if remote != nil || plugins != nil && (plugins.list != nil || p.options[0].value == "refresh") {
+		if remote != nil && (!remote.isPlugins() || remote.list != nil || p.options[0].value == "refresh") {
 			room = settingSwitchRoom(height)
 		}
 		g = p.settingsWindow(bw, 3, room)
 		g.optionLeft = 3
 		right = m.settingEditor(p, &g, w, inner, height)
 	}
-	g.settingGroups = hits
+	g.settingTabs = tabs
 	// The frame's top border replaces rows[0], so the tabs are its first row.
 	rows := []string{"", body(m.filterRow(tabs, p.settings.group, -1)), rule}
 	for i := range height {
-		row := rowAt(right, i)
+		row := render.At(right, i)
 		if catalog != nil {
-			row = fit(rowAt(middle, i), listW) + paint(" │ ", t.Border) + row
+			row = fit(render.At(middle, i), listW) + paint(" │ ", t.Border) + row
 		}
 		rows = append(rows, body(row))
 	}
@@ -163,6 +156,13 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 	var preview []string
 	switch page := p.stash.(type) {
 	case *daemonSettingsPage:
+		if page.isPlugins() {
+			var entry option
+			if page.list != nil {
+				entry = page.list.options[page.list.selected]
+			}
+			return m.pluginSettingRows(p, entry, g, width, height)
+		}
 		g.optionRight = g.optionLeft + width
 		g.pluginRows = p.options[g.first : g.first+g.rows]
 		rows := m.settingRows(p, *g, width, true)
@@ -178,13 +178,7 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 			return m.settingSwitchDetails(rows, o.hint, hint, width, height)
 		}
 		return m.settingSwitchDetails(rows, m.usageScope(o, width), o.hint, width, height)
-	case *pluginsPage:
-		var entry option
-		if page.list != nil {
-			entry = page.list.options[page.list.selected]
-		}
-		return m.pluginSettingRows(p, entry, g, width, height)
-	case nil, *terminalPage:
+	case nil:
 		if width >= 46 && p.settings.group == "appearance" {
 			listW = 22
 			preview = m.settingDetails(p.options[p.selected], width-listW-3, height)
@@ -213,7 +207,7 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 	if preview != nil {
 		rows = append(rows, make([]string, height-len(rows))...)
 		for i, row := range rows {
-			rows[i] = fit(row, listW) + paint(" │ ", t.Border) + rowAt(preview, i)
+			rows[i] = fit(row, listW) + paint(" │ ", t.Border) + render.At(preview, i)
 		}
 	}
 	return rows
@@ -226,9 +220,11 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 	cancel := m.keyLabel("tui.select.cancel")
 	help := p.help
 	switch page := p.stash.(type) {
-	case *pluginsPage:
-		help = m.pluginSettingsHelp(p, page)
 	case *daemonSettingsPage:
+		if page.isPlugins() {
+			help = m.pluginSettingsHelp(p, page)
+			break
+		}
 		help = m.tr("r refresh", "r 刷新")
 		if page.busy {
 			help = m.tr("Syncing…", "同步中…")
@@ -250,7 +246,7 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 		if ansi.StringWidth(tabPrefix+help) > width {
 			help = m.tr("^S save · ", "^S 保存 · ") + cancel + m.tr(" close", " 关闭")
 		}
-	case nil, *terminalPage:
+	case nil:
 		act := m.tr("switch", "切换")
 		if value == "theme" || value == "daemon" {
 			act = m.tr("open", "打开")

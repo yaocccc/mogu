@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -60,12 +61,9 @@ func (p *recentPager) cancel() {
 	p.busy, p.more, p.refresh = false, false, false
 }
 
-// The current sidebarScope is a snapshot; mutate the actual pager instead.
 func (m *Model) sidebarRecent() (*recentPager, *[]proto.SessionSummary) {
-	if m.workspace != nil {
-		return &m.workspace.recentPages, &m.workspace.recent
-	}
-	return &m.recentPages, &m.recent
+	ws := m.sidebarScope()
+	return &ws.recentPages, &ws.recent
 }
 
 func (m *Model) moreRecent() tea.Cmd {
@@ -136,10 +134,7 @@ func (m *Model) watchRecentReady(v watchRecentMsg) tea.Cmd {
 }
 
 func (m *Model) recentFailed(s *daemonScope, cursor string, err error) tea.Cmd {
-	p := &m.recentPages
-	if s != nil {
-		p = &s.recentPages
-	}
+	p := &cmp.Or(s, &m.daemonScope).recentPages
 	p.cancel()
 	var e *proto.Error
 	if cursor != "" && errors.As(err, &e) && e.Reason == "list_changed" {
@@ -149,39 +144,49 @@ func (m *Model) recentFailed(s *daemonScope, cursor string, err error) tea.Cmd {
 	return nil
 }
 
-func (m *Model) mergeRecent(s *daemonScope, cursor string, l proto.SessionsListResult) tea.Cmd {
-	p, rows := &m.recentPages, &m.recent
-	if s != nil {
-		p, rows = &s.recentPages, &s.recent
+// mergeSessionPage updates cursor-chained page metadata and item slices in place
+// when the next cursor and span still match, or truncates later pages otherwise.
+func mergeSessionPage[T any](pages *[]sessionPage, items *[]T, at int, cursor, next string, pending, waiting bool, incoming []T) (idx int, truncated bool) {
+	if at < 0 {
+		if cursor == "" {
+			*items = nil
+		}
+		at = len(*pages)
+		*pages = append(*pages, sessionPage{cursor: cursor, start: len(*items)})
 	}
+	page := &(*pages)[at]
+	page.pending, page.waiting = pending, waiting
+	end := page.start + len(incoming)
+	// An unchanged next cursor authenticates the remaining pages.
+	if at+1 < len(*pages) && (*pages)[at+1].cursor == next && (*pages)[at+1].start == end {
+		copy((*items)[page.start:end], incoming)
+		return at, false
+	}
+	*pages = slices.Delete(*pages, at+1, len(*pages))
+	*items = slices.Replace(*items, page.start, len(*items), incoming...)
+	return at, true
+}
+
+func (m *Model) mergeRecent(s *daemonScope, cursor string, l proto.SessionsListResult) tea.Cmd {
+	scope := cmp.Or(s, &m.daemonScope)
+	p, rows := &scope.recentPages, &scope.recent
 	p.busy = false
 	at := slices.IndexFunc(p.pages, func(page sessionPage) bool { return page.cursor == cursor })
 	m.updateSideChoices(func() {
-		if at < 0 {
-			if cursor == "" {
-				*rows = nil
-			}
-			at = len(p.pages)
-			p.pages = append(p.pages, sessionPage{cursor: cursor, start: len(*rows)})
-		}
-		page := &p.pages[at]
-		page.pending = l.TitlesPending
-		end := page.start + len(l.Sessions)
-		if l.TitlesPending && end <= len(*rows) {
-			for i, old := range (*rows)[page.start:end] {
-				retainPageTitle(&l.Sessions[i], old)
+		if at >= 0 && l.TitlesPending {
+			if start, end := p.pages[at].start, p.pages[at].start+len(l.Sessions); end <= len(*rows) {
+				for i, old := range (*rows)[start:end] {
+					retainPageTitle(&l.Sessions[i], old)
+				}
 			}
 		}
-		page.waiting = waitingForTitles(l)
-		// An unchanged next cursor authenticates the remaining pages.
-		if at+1 < len(p.pages) && p.pages[at+1].cursor == l.Next && p.pages[at+1].start == end {
-			copy((*rows)[page.start:end], l.Sessions)
-		} else {
-			if at+1 < len(p.pages) || p.next != l.Next {
+		hadLater := at >= 0 && at+1 < len(p.pages)
+		var truncated bool
+		at, truncated = mergeSessionPage(&p.pages, rows, at, cursor, l.Next, l.TitlesPending, waitingForTitles(l), l.Sessions)
+		if truncated {
+			if hadLater || p.next != l.Next {
 				p.more = false // queued input belonged to a different cursor
 			}
-			p.pages = slices.Delete(p.pages, at+1, len(p.pages))
-			*rows = slices.Replace(*rows, page.start, len(*rows), l.Sessions...)
 			p.next = l.Next
 		}
 	})

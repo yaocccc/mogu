@@ -32,15 +32,15 @@ func (s *Server) deleteMissingFile(ctx context.Context, file, id string) error {
 	if err != nil || row.Hidden {
 		return logicalUnavailable("delete_changed")
 	}
-	ms, err := s.index.Members(ctx, id)
-	if err != nil || len(ms) != 1 || s.primaryFilePath(ms[0]) != file {
+	m, err := s.index.CurrentMember(ctx, id)
+	if err != nil || s.primaryFilePath(m) != file {
 		return logicalUnavailable("unverified_identity")
 	}
-	d := s.missingFileOwner(ctx, ms[0])
+	d := s.missingFileOwner(ctx, m)
 	if d == nil {
 		return logicalUnavailable("unverified_identity")
 	}
-	return s.confirmMissingFile(ctx, row, ms[0], d, byFile)
+	return s.confirmMissingFile(ctx, row, m, d, byFile)
 }
 
 func (s *Server) missingFileOwner(ctx context.Context, m catalog.Member) nativeFileStore {

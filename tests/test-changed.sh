@@ -67,7 +67,6 @@ classify_web_e2e() {
 	web/src/features/inspector/*) add_e2e e2e/tools.spec.mjs e2e/file-preview.spec.mjs ;;
 	web/src/features/settings/* | web/src/styles/*) add_e2e e2e/themes.spec.mjs ;;
 	web/src/features/fork/*) add_e2e e2e/transcript.spec.mjs e2e/sidebar.spec.mjs ;;
-	web/src/features/subsession/*) add_e2e e2e/worker.spec.mjs ;;
 	web/src/features/notices/*) add_e2e e2e/dialogs.spec.mjs ;;
 	web/src/protocol/*) add_e2e e2e/secure.spec.mjs e2e/smoke.spec.mjs ;;
 	web/src/shell/*) add_e2e e2e/shell.spec.mjs e2e/viewport.spec.mjs ;;

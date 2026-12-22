@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { connection } from '@/stores/connection'
 import { activeHosts, closeParked, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
-import { daemon, liveSession, pluginFooterOf } from '@/stores/daemon'
+import { daemon, liveSession, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
 import { activate, activeTab, activeTabs, closeSession, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName, workspace } from '@/stores/workspace'
@@ -13,7 +13,7 @@ import { closeDrawer } from '@/stores/ui'
 import { findCommand, runCommand } from '@/ext'
 import { narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
-import { oneLine, relativeTime, knownSummaryTitle } from '@/lib/format'
+import { baseName, oneLine, relativeTime, knownSummaryTitle, trimDir } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
 import { type MenuEntry, Icon, IconButton, Region, Spinner } from '@/ui'
 import PluginFooter from './PluginFooter.vue'
@@ -25,7 +25,7 @@ import PluginPanel from './PluginPanel.vue'
 import SidebarRowAction from './SidebarRowAction.vue'
 import { useHoldMenu } from './holdMenu'
 import { openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { RECENT_PREVIEW as recentPreview, dirName, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
+import { RECENT_PREVIEW as recentPreview, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
 
 /**
  * RECENTS lists the project's threaded history (including unsaved sessions).
@@ -38,7 +38,6 @@ const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s
 const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta.hidden
 const now = useClock(30_000)
 
-const trimDir = (d: string) => d.replace(/\/+$/, '')
 const rows = computed(() => {
   const live = browsing.value.loaded ? browsing.value.live : null
   // Keep saved, working sessions reachable even when their history page
@@ -159,7 +158,7 @@ const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id,
   const indent = Math.max(0, (row?.depth ?? 0) - 1) * 12
   const owner = browsing.value.info
   const open = () => inWorkspace(() => {
-    const same = owner === daemon.info || (owner?.startedAt && owner.startedAt === daemon.info?.startedAt && owner.pid === daemon.info.pid)
+    const same = owner === daemon.info || sameDaemonInstance(owner, daemon.info)
     if (id) activate(id)
     else if (row) openSession({ ...row.summary, session: same ? row.session || undefined : undefined })
     else if (live && same) openSession(live)
@@ -227,7 +226,7 @@ const shownActive = computed(() => {
       rows.push({
         key: id + ':' + workKey(item), current: false, state, unread: item.unread && !state,
         opening: false, file: item.file, cwd: item.cwd, project: projectName(item.cwd, list.projects), host,
-        title: oneLine(item.title) || oneLine(dirName(item.file)) || t('Untitled session', '未命名会话'),
+        title: oneLine(item.title) || oneLine(baseName(item.file)) || t('Untitled session', '未命名会话'),
         open: () => { void switchTo(id, item).catch(() => {}) },
         close: () => closeParked(list, item),
       })

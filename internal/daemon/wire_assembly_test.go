@@ -54,7 +54,7 @@ func codexPiTransferConfig(t *testing.T) (daemon.Config, string) {
 	// Use the controller, not the primary Pi alias: this peer has no
 	// session header until its first non-handled prompt.
 	type deferredPi struct{ *pi.Driver }
-	caps := driver.Capabilities{SetModel: true, Steer: true}
+	caps := driver.Capabilities{Steer: true}
 	reg, err := driver.NewRegistry(
 		driver.Instance{ID: "cx", Kind: "codex", Health: driver.Ready, Driver: cd, Capabilities: caps},
 		driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: deferredPi{pd}, Capabilities: caps},
@@ -79,7 +79,7 @@ func setupMetadataHandoff(t *testing.T) (fixture, *pi.Driver, *pi.Driver) {
 		src = newWirePi(t, source.Root, source.Bin)
 		dst = newWirePi(t, targetDir, source.Bin, "--fixture-reserved")
 		var err error
-		c.Backends, err = driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: src, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true, LiveRename: true}}, driver.Instance{ID: "other", Kind: "pi", Driver: dst, Health: driver.Ready, Capabilities: driver.Capabilities{SetModel: true}})
+		c.Backends, err = driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: src, Health: driver.Ready, Capabilities: driver.Capabilities{LiveRename: true}}, driver.Instance{ID: "other", Kind: "pi", Driver: dst, Health: driver.Ready})
 		require.NoError(t, err)
 	})
 	return f, src, dst

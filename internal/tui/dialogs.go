@@ -67,11 +67,6 @@ func (m *Model) syncDialogs() {
 	}
 }
 
-func (m *Model) expireDialogs() tea.Cmd {
-	m.syncDialogs()
-	return nil
-}
-
 func (m *Model) answer(session, id string, r proto.DialogResponse) tea.Cmd {
 	if t := m.byHandle(session); t != nil {
 		for _, d := range t.meta().Dialogs {

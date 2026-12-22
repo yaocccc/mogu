@@ -10,16 +10,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
-	"github.com/yaocccc/mogu/internal/tui/render/tooldata"
 	"github.com/yaocccc/mogu/internal/view"
 )
-
-var diffCounts = tooldata.DiffCounts
-var visualJSON = tooldata.DecodeJSON
-var visualMap = tooldata.DecodeMap
-var visualString = tooldata.StringField
-var visualInt = tooldata.IntField
-var visualName = tooldata.ToolName
 
 func visualLabel(key string) string {
 	var b strings.Builder
@@ -43,7 +35,7 @@ func visualLabel(key string) string {
 	return Clean(string(r))
 }
 func visualScalar(v any) string {
-	return tooldata.Scalar(v, Clean, "yes", "no")
+	return formatScalar(v, "yes", "no")
 }
 
 type toolVisual struct {
@@ -80,14 +72,14 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 			return
 		}
 		// Image payloads are binary attachments, not useful text or source code.
-		mimeType := visualString(x, "mimeType", "mime_type")
+		mimeType := toolStringField(x, "mimeType", "mime_type")
 		_, hasData := x["data"]
 		imagePayload := strings.HasPrefix(mimeType, "image/") && hasData
 		if imagePayload {
 			v.line(indent+"Image attachment · "+mimeType+" · binary data retained in history", v.theme.Accent)
 		}
-		path := tooldata.Path(x)
-		for _, key := range tooldata.Keys(x) {
+		path := toolPath(x)
+		for _, key := range sortedKeys(x) {
 			if imagePayload && (key == "data" || key == "mimeType" || key == "mime_type") {
 				continue
 			}
@@ -119,7 +111,7 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 		if !isString {
 			text = visualScalar(value)
 		} else {
-			if nested, ok := tooldata.NestedJSON(text); ok {
+			if nested, ok := decodeNestedJSON(text); ok {
 				v.structured(nested, depth, label)
 				return
 			}
@@ -141,7 +133,7 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 }
 
 func (v *toolVisual) output(text string) {
-	if value, ok := tooldata.DecodeText(text); ok {
+	if value, ok := decodeToolText(text); ok {
 		v.structured(value, 0, "")
 	} else {
 		v.literal(text)
@@ -186,7 +178,7 @@ func toolDetailRows(item view.Item, theme config.Theme, width int) []string {
 	if width <= 0 {
 		return nil
 	}
-	name := visualName(item.ToolName)
+	name := toolShortName(item.ToolName)
 	switch name {
 	case "read":
 		return readDetailRows(item, theme, width)
@@ -200,9 +192,9 @@ func toolDetailRows(item view.Item, theme config.Theme, width int) []string {
 		return changeDiffRows(item, theme, width)
 	case "shell", "powershell":
 		v := toolVisual{theme: theme, width: width}
-		value, valid := visualJSON(item.Arguments)
+		value, valid := decodeToolJSON(item.Arguments)
 		args, _ := value.(map[string]any)
-		if command := visualString(args, "command", "cmd", "script"); command != "" {
+		if command := toolStringField(args, "command", "cmd", "script"); command != "" {
 			v.heading("Command")
 			v.source(command, "", Variant(name == "powershell", "powershell", "bash"), 1)
 		}
@@ -212,7 +204,7 @@ func toolDetailRows(item view.Item, theme config.Theme, width int) []string {
 		delete(args, "script")
 		v.section("Parameters", "Parameters unavailable · incomplete or invalid payload", value, valid)
 		v.result(item)
-		details, valid := visualJSON(item.Details)
+		details, valid := decodeToolJSON(item.Details)
 		m, _ := details.(map[string]any)
 		trunc, _ := m["truncation"].(map[string]any)
 		delete(trunc, "content")
@@ -229,9 +221,9 @@ func toolPreview(item view.Item) string {
 	if item.ToolSummary {
 		return item.ToolHint
 	}
-	name := visualName(item.ToolName)
+	name := toolShortName(item.ToolName)
 	if name == "filechange" {
-		if files := tooldata.FileChanges(item.Arguments); len(files) > 0 {
+		if files := decodeFileChanges(item.Arguments); len(files) > 0 {
 			path := oneLine(files[0].Path)
 			if len(files) > 1 {
 				return fmt.Sprintf("%s · +%d", path, len(files)-1)
@@ -240,29 +232,29 @@ func toolPreview(item view.Item) string {
 		}
 		return oneLine(item.Text)
 	}
-	args := visualMap(item.Arguments)
-	target := visualString(args, "path", "file_path", "filePath", "filename", "command", "cmd", "query", "pattern", "url", "code")
+	args := decodeToolMap(item.Arguments)
+	target := toolStringField(args, "path", "file_path", "filePath", "filename", "command", "cmd", "query", "pattern", "url", "code")
 	var summary string
 	switch {
 	case item.Error: // Show the error instead of the requested change.
 	case name == "edit":
-		if diff := visualString(visualMap(item.Details), "diff", "patch"); diff != "" {
+		if diff := toolStringField(decodeToolMap(item.Details), "diff", "patch"); diff != "" {
 			a, d := diffCounts(diff)
 			summary = fmt.Sprintf("+%d / −%d", a, d)
-		} else if edits := tooldata.EditArguments(args); len(edits) > 0 {
+		} else if edits := editArguments(args); len(edits) > 0 {
 			summary = fmt.Sprintf("%d replacement(s)", len(edits))
 		}
 	case name == "write":
 		if content, ok := args["content"].(string); ok {
-			summary = fmt.Sprintf("%d lines · %d bytes", tooldata.SourceLineCount(content), len(content))
+			summary = fmt.Sprintf("%d lines · %d bytes", sourceLineCount(content), len(content))
 		}
 	case name == "read":
-		if offset := visualInt(args, "offset", 0); offset > 0 {
+		if offset := toolIntField(args, "offset", 0); offset > 0 {
 			summary = fmt.Sprintf("from line %d", offset)
 		}
 	}
 	if summary == "" && item.Text != "" && (!item.Error || strings.TrimSpace(Clean(item.Text)) != "") {
-		if obj, ok := tooldata.DecodeText(item.Text); ok {
+		if obj, ok := decodeToolText(item.Text); ok {
 			summary = resultSynopsis(obj)
 		} else {
 			text := strings.TrimSpace(Clean(item.Text))
@@ -283,7 +275,7 @@ func toolPreview(item view.Item) string {
 		}
 	}
 	if target == "" && summary == "" {
-		target = visualString(args, "question", "prompt")
+		target = toolStringField(args, "question", "prompt")
 	}
 	target, summary = oneLine(target), oneLine(summary)
 	if target != "" && summary != "" {
@@ -296,7 +288,7 @@ const genericOutputRows = 8
 
 func genericToolRows(item view.Item, theme config.Theme, width int) []string {
 	var rows []string
-	if args, valid := visualJSON(item.Arguments); !valid {
+	if args, valid := decodeToolJSON(item.Arguments); !valid {
 		rows = append(rows, fit(paint(tr(theme, "Parameters unavailable", "参数不可用"), theme.Warning), width))
 	} else if args != nil {
 		// Reuse the safe field renderer, then collapse parameters to one dim line.
@@ -331,8 +323,8 @@ func genericToolRows(item view.Item, theme config.Theme, width int) []string {
 const readPreviewRows = 8
 
 func readDetailRows(item view.Item, theme config.Theme, width int) []string {
-	args := visualMap(item.Arguments)
-	path := tooldata.Path(args)
+	args := decodeToolMap(item.Arguments)
+	path := toolPath(args)
 	header := oneLine(path)
 	var params []string
 	for _, key := range []string{"offset", "limit"} {
@@ -349,15 +341,15 @@ func readDetailRows(item view.Item, theme config.Theme, width int) []string {
 	}
 	var content []string
 	truncated := false
-	source, note := tooldata.ReadSource(item.Text, visualMap(item.Details))
+	source, note := readSource(item.Text, decodeToolMap(item.Details))
 	switch {
 	case item.Error:
-		content = visualWrap(paint("Error: "+Clean(item.Text), theme.Error), width)
-	case strings.TrimSpace(item.Text) == "[image]" || strings.HasPrefix(item.Text, "Read image file"):
-		content = visualWrap(paint("Image attachment · "+oneLine(item.Text), theme.Muted), width)
+		content = StyledLines("Error: "+Clean(item.Text), theme.Error, width)
+	case isReadImageText(item.Text):
+		content = StyledLines("Image attachment · "+oneLine(item.Text), theme.Muted, width)
 	case item.Text == "":
 		text := Variant(item.Running, tr(theme, "Waiting for output…", "等待输出…"), tr(theme, "(no output)", "（无输出）"))
-		content = visualWrap(paint(text, theme.Muted), width)
+		content = StyledLines(text, theme.Muted, width)
 	default:
 		lines := strings.SplitN(strings.TrimSuffix(source, "\n"), "\n", readPreviewRows+1)
 		if len(lines) > readPreviewRows {
@@ -372,7 +364,7 @@ func readDetailRows(item view.Item, theme config.Theme, width int) []string {
 			}
 			lines[i] = head
 		}
-		content = codeRows(strings.Join(lines, "\n"), path, "", visualInt(args, "offset", 1), width, theme)
+		content = codeRows(strings.Join(lines, "\n"), path, "", toolIntField(args, "offset", 1), width, theme)
 	}
 	if len(content) > readPreviewRows {
 		content = content[:readPreviewRows]
@@ -393,16 +385,16 @@ const bashOutputRows = 8
 func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 	width = max(1, width)
 	v := toolVisual{theme: theme, width: width}
-	value, valid := visualJSON(item.Arguments)
+	value, valid := decodeToolJSON(item.Arguments)
 	args, _ := value.(map[string]any)
 	var parameters []string
-	for _, key := range tooldata.Keys(args) {
+	for _, key := range sortedKeys(args) {
 		if key != "command" && key != "cmd" && key != "script" {
 			parameters = append(parameters, visualLabel(key)+": "+oneLine(visualScalar(args[key])))
 		}
 	}
 	var commandRows []string
-	if command := visualString(args, "command", "cmd", "script"); command != "" {
+	if command := toolStringField(args, "command", "cmd", "script"); command != "" {
 		commandRows = highlightedLines(command, "", "bash", theme)
 	}
 	if len(parameters) > 0 {
@@ -448,10 +440,10 @@ func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 		}
 	}
 	// Preserve useful saved exit/truncation metadata without a section heading.
-	details := visualMap(item.Details)
+	details := decodeToolMap(item.Details)
 	if len(details) > 0 {
 		v.gap()
-		for _, key := range tooldata.Keys(details) {
+		for _, key := range sortedKeys(details) {
 			v.structured(details[key], 0, key)
 		}
 	}
@@ -460,15 +452,10 @@ func bashDetailRows(item view.Item, theme config.Theme, width int) []string {
 
 func fileChangeRows(item view.Item, theme config.Theme, width int) []string {
 	v := toolVisual{theme: theme, width: max(width, 1)}
-	details := visualMap(item.Details)
-	color := theme.Muted
-	if item.Error {
-		color = theme.Error
-	} else if item.HasResult && !item.Running {
-		color = theme.Success
-	}
-	v.line(tooldata.FileStatus(item, details, theme.Language), color)
-	files := tooldata.FileChanges(item.Arguments)
+	details := decodeToolMap(item.Details)
+	status, color := fileChangeStatus(item, details, theme)
+	v.line(status, color)
+	files := decodeFileChanges(item.Arguments)
 	if details["deferred"] == true {
 		v.line(tr(theme, "Large patch · available in history", "大补丁 · 完整差异稍后从历史加载"), theme.Muted)
 	} else if len(files) == 0 {
@@ -512,7 +499,7 @@ func (v *toolVisual) table(items []any, indent string) bool {
 	if !ok || len(first) < 2 || len(first) > 6 {
 		return false
 	}
-	keys := tooldata.Keys(first)
+	keys := sortedKeys(first)
 	remaining := v.width - ansi.StringWidth(indent) - (len(keys)-1)*3
 	widths := make([]int, len(keys))
 	headers := make([]string, len(keys))
@@ -545,7 +532,7 @@ func (v *toolVisual) table(items []any, indent string) bool {
 			case map[string]any, []any:
 				return false
 			case string:
-				if _, nested := tooldata.NestedJSON(x); nested || strings.ContainsAny(x, "\n\r\t") {
+				if _, nested := decodeNestedJSON(x); nested || strings.ContainsAny(x, "\n\r\t") {
 					return false
 				}
 			}
@@ -579,15 +566,15 @@ func (v *toolVisual) table(items []any, indent string) bool {
 func resultSynopsis(value any) string {
 	switch x := value.(type) {
 	case map[string]any:
-		if mime := visualString(x, "mimeType", "mime_type"); strings.HasPrefix(mime, "image/") {
+		if mime := toolStringField(x, "mimeType", "mime_type"); strings.HasPrefix(mime, "image/") {
 			if _, exists := x["data"]; exists {
 				return "Image attachment · " + mime
 			}
 		}
-		if s := visualString(x, "error", "message", "summary", "status"); s != "" {
+		if s := toolStringField(x, "error", "message", "summary", "status"); s != "" {
 			return s
 		}
-		keys := tooldata.Keys(x)
+		keys := sortedKeys(x)
 		parts := make([]string, 0, 4)
 		for _, key := range keys[:min(3, len(keys))] {
 			parts = append(parts, visualLabel(key)+": "+fieldSynopsis(x[key]))
@@ -630,7 +617,7 @@ func codemodeArgs(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	value, ok := tooldata.DecodeText(raw)
+	value, ok := decodeToolText(raw)
 	if !ok {
 		if strings.HasPrefix(strings.TrimSpace(raw), "{") || strings.HasPrefix(strings.TrimSpace(raw), "[") {
 			return "parameters (incomplete preview)"
@@ -640,7 +627,7 @@ func codemodeArgs(raw string) string {
 	switch args := value.(type) {
 	case map[string]any:
 		var parts []string
-		for _, k := range tooldata.Keys(args) {
+		for _, k := range sortedKeys(args) {
 			parts = append(parts, oneLine(k)+": "+oneLine(fieldSynopsis(args[k])))
 		}
 		return strings.Join(parts, " · ")
@@ -664,33 +651,19 @@ func codemodeRows(item view.Item, theme config.Theme, width int) []string {
 	if width <= 0 {
 		return nil
 	}
-	args := visualMap(item.Arguments)
-	var rows []string
+	v := toolVisual{theme: theme, width: width}
+	args := decodeToolMap(item.Arguments)
 	code, valid := args["code"].(string)
 	if !valid {
 		code, valid = args["script"].(string)
 	}
 	if valid {
 		// Unlike file previews, script rows deliberately have no line-number gutter.
-		highlighted := highlightedLines(code, "", "javascript", theme)
-		expected := strings.Count(cleanCode(code), "\n") + 1
-		if len(highlighted) > expected {
-			highlighted = highlighted[:expected]
-		}
-		for _, line := range highlighted {
-			rows = append(rows, visualWrap(line, width)...)
+		for _, line := range highlightCleanExact(cleanCode(code), "", "javascript", theme) {
+			v.rows = append(v.rows, visualWrap(line, width)...)
 		}
 	} else {
-		rows = append(rows, visualWrap(paint("Script unavailable · incomplete arguments", theme.Muted), width)...)
-	}
-	appendSection := func(section []string) {
-		if len(section) == 0 {
-			return
-		}
-		if len(rows) > 0 && rows[len(rows)-1] != "" {
-			rows = append(rows, "")
-		}
-		rows = append(rows, section...)
+		v.line("Script unavailable · incomplete arguments", theme.Muted)
 	}
 	var details struct {
 		Calls          []json.RawMessage
@@ -698,7 +671,8 @@ func codemodeRows(item view.Item, theme config.Theme, width int) []string {
 	}
 	if len(item.Details) > 0 && string(item.Details) != "null" {
 		if json.Unmarshal(item.Details, &details) != nil {
-			appendSection(visualWrap(paint("Call trace unavailable · invalid metadata", theme.Muted), width))
+			v.gap()
+			v.line("Call trace unavailable · invalid metadata", theme.Muted)
 		}
 	}
 	var calls []string
@@ -706,7 +680,7 @@ func codemodeRows(item view.Item, theme config.Theme, width int) []string {
 	for _, raw := range details.Calls {
 		var call codemodeCall
 		if json.Unmarshal(raw, &call) != nil || call.Name == "" {
-			calls = append(calls, visualWrap(paint("? Call trace entry unavailable", theme.Muted), width)...)
+			calls = append(calls, StyledLines("? Call trace entry unavailable", theme.Muted, width)...)
 			continue
 		}
 		symbol, color := "○", theme.Muted
@@ -753,7 +727,7 @@ func codemodeRows(item view.Item, theme config.Theme, width int) []string {
 		}
 		calls = append(calls, line)
 		if call.Error != "" {
-			for _, line := range visualWrap(paint(Clean(call.Error), theme.Error), max(1, width-2)) {
+			for _, line := range StyledLines(Clean(call.Error), theme.Error, max(1, width-2)) {
 				if width > 2 {
 					line = "  " + line
 				}
@@ -762,29 +736,34 @@ func codemodeRows(item view.Item, theme config.Theme, width int) []string {
 		}
 	}
 	if priced > 1 {
-		calls = append(calls, visualWrap(paint("Model calls: "+codemodeCost(total), theme.Muted), width)...)
+		calls = append(calls, StyledLines("Model calls: "+codemodeCost(total), theme.Muted, width)...)
 	}
-	appendSection(calls)
+	if len(calls) > 0 {
+		v.gap()
+		v.rows = append(v.rows, calls...)
+	}
 	// The native renderer also retains the script's explicit output after its
 	// trace. Only its generated header is removed, never substantive output.
-	output, state, _ := tooldata.ScriptOutput(item.Text)
+	output, state, _ := scriptOutput(item.Text)
 	if state != "" {
 		output = strings.TrimPrefix(output, "\n")
 	}
 	if strings.TrimSpace(output) != "" {
-		v := toolVisual{theme: theme, width: width}
+		v.gap()
 		v.output(output)
-		appendSection(v.rows)
 	}
 	if item.Error || state == "failed" {
-		appendSection(visualWrap(paint(tr(theme, "Script failed", "脚本失败"), theme.Error), width))
+		v.gap()
+		v.line(tr(theme, "Script failed", "脚本失败"), theme.Error)
 	} else if item.Running && len(details.Calls) == 0 {
-		appendSection(visualWrap(paint(tr(theme, "○ Running", "○ 运行中"), visualDim(theme)), width))
+		v.gap()
+		v.line(tr(theme, "○ Running", "○ 运行中"), visualDim(theme))
 	}
 	if details.FullOutputPath != "" {
-		appendSection(visualWrap(paint("Full output: "+oneLine(details.FullOutputPath), theme.Muted), width))
+		v.gap()
+		v.line("Full output: "+oneLine(details.FullOutputPath), theme.Muted)
 	}
-	return rows
+	return v.rows
 }
 
 // A dedicated, trusted styled title avoids relaxing frame's untrusted-title
@@ -793,17 +772,19 @@ func codemodeFrame(body []string, item view.Item, theme config.Theme, width int)
 	if minimalStyle(theme) || toolGutter(theme) {
 		return frame(body, "", width, "tool", false, width, theme)
 	}
-	border := Variant(item.Error, theme.Error, theme.Border)
-	rows := frame(body, "", width, border, false, width)
+	width = max(4, width)
 	title := paint("codemode", theme.Muted)
 	if badge := tokenBadge(item.EstimatedTokens, theme); badge != "" {
 		title += " " + badge
 	}
 	title = fit(title, max(0, width-6))
-	rows[0] = paint("┌─ ", border) + title + paint(" "+strings.Repeat("─", max(0, width-5-ansi.StringWidth(title)))+"┐", border)
-	rows[len(rows)-1] = paint("└"+strings.Repeat("─", max(0, width-2))+"┘", border)
-	kind := Variant(item.Error, "error", "codemode")
-	rows = frames.Gradient(kind, rows, width, theme)
+	rows := make([]string, 1, len(body)+2)
+	for _, row := range body {
+		for _, part := range frameParts(row, width-4) {
+			rows = append(rows, " "+part+strings.Repeat(" ", max(1, width-3-ansi.StringWidth(part))))
+		}
+	}
+	rows = frames.Outline("codemode", append(rows, ""), width, false, ansi.Strip(title), theme)
 	// Keep the semantic token badge colors inside the gradient border.
 	rows[0] = ansi.Cut(rows[0], 0, 3) + title + ansi.Cut(rows[0], 3+ansi.StringWidth(title), width)
 	return rows

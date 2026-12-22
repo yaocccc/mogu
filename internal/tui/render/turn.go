@@ -153,10 +153,9 @@ func (part *turnItem) message(it view.Item, theme config.Theme, opts Options, in
 	if part.body == nil {
 		b := &turnBlock{}
 		if it.Role != "thinking" {
-			m, page := opts.messageBody(it, inner, theme, md)
+			m := md(it.Text, inner, theme, false)
 			b.rows, b.labels, b.width = slices.Clone(m.rows), m.labels, m.compactWidth
 			b.doc.messageTargets = appendMessageTargets(nil, m.targets, 0, cell)
-			b.doc.Blocks, b.doc.LiveSecond = page.Targets, page.LiveSecond
 		}
 		if it.Error {
 			b.rows = appendWrapped(b.rows, tr(theme, "Response ended with an error", "回复因错误结束"), theme.Error, inner)
@@ -164,7 +163,7 @@ func (part *turnItem) message(it view.Item, theme config.Theme, opts Options, in
 		}
 		b.measure(compact, inner, cell, theme)
 		part.body = b
-	} else if it.Role != "thinking" && !(opts.ProjectMessages && HasMessageDetail(it)) {
+	} else if it.Role != "thinking" {
 		// Keep the unchanged Markdown entry in this generation's cache.
 		md(it.Text, inner, theme, false)
 	}

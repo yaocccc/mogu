@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
 )
 
 // AssistantFailureText returns only fixed messages: native diagnostics may contain credentials.
@@ -165,7 +167,7 @@ func (r *record) projectBlocks(parts []content) *recordProjection {
 			t.Details, _ = json.Marshal(map[string]int{"exitCode": *m.ExitCode})
 		}
 		t.Arguments, _ = json.Marshal(map[string]string{"command": m.Command})
-		addTool(t, toolFields{final: true, bashExecution: true, contentKnown: true, resultChars: utf16Length(m.Output), errorKnown: m.ExitCode != nil}, false)
+		addTool(t, toolFields{final: true, bashExecution: true, contentKnown: true, resultChars: native.UTF16Len(m.Output), errorKnown: m.ExitCode != nil}, false)
 		return p
 	}
 	if m.Role == "compactionSummary" || m.Role == "branchSummary" {

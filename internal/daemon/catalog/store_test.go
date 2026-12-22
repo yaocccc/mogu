@@ -38,9 +38,9 @@ func observe(t *testing.T, s *Store, instance string, m driver.Metadata) Logical
 }
 func listing(t *testing.T, s *Store, cwd string, hidden bool) []Logical {
 	t.Helper()
-	l, e := s.List(t.Context(), cwd, hidden, 0, 0)
+	p, e := s.ListPage(t.Context(), cwd, hidden, 200, "")
 	require.NoError(t, e)
-	return l
+	return p.Rows
 }
 func TestMultiBackendStoreOwnership(t *testing.T) {
 	t.Parallel()
@@ -62,10 +62,8 @@ func TestMultiBackendStoreOwnership(t *testing.T) {
 	require.That(t, len(before) == 5 && len(listing(t, s, "/work/repo", false)) == 3, before)
 	dirs, err := s.Dirs(ctx)
 	require.That(t, err == nil && reflect.DeepEqual(dirs, []string{"", "/tree/repo", "/work/repo"}), dirs, err)
-	found, err := s.Members(ctx, l.ID)
-	require.That(t, err == nil && len(found) == 1 && found[0].Key == a.Key, found, err)
 	current, err := s.CurrentMember(ctx, l.ID)
-	require.That(t, err == nil && current == found[0], current, err)
+	require.That(t, err == nil && current.Key == a.Key, current, err)
 	_, err = s.BeginCreate(ctx, Intent{OperationID: "duplicate", Instance: "alias", Kind: c.Key.Kind, Namespace: c.Key.Namespace, CWD: c.CWD, Reserved: &c.Key})
 	require.That(t, errors.Is(err, ErrOwnership), err)
 	require.NoError(t, s.Rename(ctx, l.ID, "edited"))
@@ -82,10 +80,12 @@ func TestMultiBackendStoreOwnership(t *testing.T) {
 	require.That(t, len(hidden) == 1 && hidden[0].ID == l.ID && hidden[0].Name == "edited" && len(listing(t, s, "", false)) == 4, hidden)
 	require.NoError(t, s.Hide(ctx, l.ID, false))
 	after := listing(t, s, "", false)
+	cursor := ""
 	for i, x := range before {
 		require.That(t, x.ID == after[i].ID, "list order changed")
-		page, err := s.List(ctx, "", false, i, 1)
-		require.That(t, err == nil && len(page) == 1 && page[0].ID == x.ID, page, err)
+		page, err := s.ListPage(ctx, "", false, 1, cursor)
+		require.That(t, err == nil && len(page.Rows) == 1 && page.Rows[0].ID == x.ID, page, err)
+		cursor = page.Next
 	}
 	// Independent of Go, a second native session cannot join this owner.
 	_, err = s.db.Exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance) VALUES('new',?,'test','other','new','','inst')`, l.ID)
@@ -214,8 +214,8 @@ func TestMultiBackendStoreScanEvidence(t *testing.T) {
 	require.That(t, e != nil, "timeout accepted as missing")
 	ch, e := s.NoteMissing(ctx, y, m.Key, driver.ErrNotFound)
 	require.That(t, e == nil && ch, ch, e)
-	ms, e := s.Members(ctx, l.ID)
-	require.That(t, e == nil && len(ms) == 1 && ms[0].Availability == "missing", ms, e)
+	cur, e := s.CurrentMember(ctx, l.ID)
+	require.That(t, e == nil && cur.Availability == "missing", cur, e)
 	_, ch, e = s.Observe(ctx, "a", m)
 	require.That(t, ch && e == nil, ch, e)
 	ch, e = s.NoteMissing(ctx, y, m.Key, driver.ErrNotFound)

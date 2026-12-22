@@ -141,7 +141,7 @@ func TestRouteLiveStateSnapshots(t *testing.T) {
 	h.displayUpdate(w, e)
 	m := h.snapshot.Meta
 	require.That(t, m.Compacting && m.Model.ID == "model" && m.Thinking == "high" && m.Stats.Output == 4 && m.Working.Active, m)
-	require.That(t, len(m.Steering) == 1 && len(m.FollowUp) == 1 && len(h.state.Steering)+len(h.state.FollowUp) == 0 && !h.state.Compacting, m)
+	require.That(t, len(m.Steering) == 1 && len(m.FollowUp) == 1, m)
 	e.Kind, e.State = driver.TurnEnded, &driver.StateUpdate{Queue: &driver.QueueSnapshot{}, Compacting: new(false), Failed: true, Working: &view.Working{Present: true}}
 	h.displayUpdate(w, e)
 	m = h.snapshot.Meta

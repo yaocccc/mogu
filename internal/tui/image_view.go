@@ -223,7 +223,7 @@ func (m *Model) imageVisible() bool {
 	if m.preview == nil {
 		return false
 	}
-	if m.cur == nil || m.cur.id != m.preview.tab || m.top() != nil || m.terminalVisible() || m.form != nil || m.picker != nil {
+	if m.cur == nil || m.cur.id != m.preview.tab || m.hasOverlay() || m.terminalVisible() {
 		m.closeImage()
 		return false
 	}

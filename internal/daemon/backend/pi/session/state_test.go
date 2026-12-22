@@ -2,13 +2,36 @@ package session
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func (s *State) Apply(raw json.RawMessage) bool {
+	refresh, _ := s.ApplyRecord(ActorRecord{Raw: raw}, nil, time.Time{}, nil)
+	return refresh
+}
+
+func (s *State) Detached() State { return detachedState(*s) }
+
+func loadTestMessages(t testing.TB, s *State, msgs ...string) {
+	t.Helper()
+	entries := make([]string, len(msgs))
+	parent := "null"
+	leaf := ""
+	for i, m := range msgs {
+		id := fmt.Sprintf("m%d", i+1)
+		entries[i] = fmt.Sprintf(`{"type":"message","id":%q,"parentId":%s,"message":%s}`, id, parent, m)
+		parent = fmt.Sprintf("%q", id)
+		leaf = id
+	}
+	require.NoError(t, s.LoadEntries([]byte(fmt.Sprintf(`{"entries":[%s],"leafId":%q}`, strings.Join(entries, ","), leaf))))
+}
 
 func apply(s *State, v string) bool { return s.Apply(json.RawMessage(v)) }
 func texts(s *State) string {
@@ -49,7 +72,7 @@ func TestNestedMessageReconciliation(t *testing.T) {
 		}
 		raw := `{"entries":[{"type":"message","id":"one",` + owner + `"message":` + msg + `}],"leafId":"one"}`
 		require.NoError(t, s.LoadEntries([]byte(raw)))
-		require.That(t, s.Leaf() == "one" && s.MessageCount == 1 && len(s.Items) == want, owner, s.Items)
+		require.That(t, s.leaf == "one" && s.MessageCount == 1 && len(s.Items) == want, owner, s.Items)
 	}
 }
 
@@ -62,8 +85,6 @@ func TestFullBranchKeepsCompactedMessages(t *testing.T) {
 		require.Thatf(t, strings.Contains(out, want), "lost %s: %s", want, out)
 	}
 	require.That(t, !strings.Contains(out, "WRONG"), "sibling leaked")
-	require.NoError(t, s.LoadMessages([]byte(`{"messages":[{"role":"compactionSummary","summary":"fallback"}]}`)))
-	require.That(t, strings.Contains(texts(&s), "old answer"), "fallback erased history")
 	require.NoError(t, s.LoadEntries([]byte(`{"entries":[],"leafId":null}`)))
 	require.Thatf(t, len(s.Items) == 0, "null leaf not empty: %+v", s.Items)
 }

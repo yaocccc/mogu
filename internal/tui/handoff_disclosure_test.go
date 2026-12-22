@@ -9,7 +9,7 @@ import (
 )
 
 func TestToolDetailsCannotPublishHistoryOrActions(t *testing.T) {
-	m, d, tb, _ := childSession(t, 80, 24)
+	m, d, tb := toolViewSession(t, 80, 24)
 	item := resolvedItem()
 	item.Details = raw(map[string]any{
 		"handoff": map[string]any{"status": "complete", "target": "first", "included": map[string]int{"records": 1}},

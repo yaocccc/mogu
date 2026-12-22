@@ -23,8 +23,8 @@ import OtherView from './OtherView.vue'
 import QueuedMessages from './QueuedMessages.vue'
 
 /**
- * The conversation. Props are frozen (TranscriptProps in src/ext): sub-session
- * recordings reuse this view read-only, without a tab.
+ * The conversation. Props are frozen (TranscriptProps in src/ext): read-only
+ * views reuse this component without a tab.
  *
  * Items are laid out into blocks (blocks.ts) that keep their identity while
  * unchanged, so streaming re-renders only the block that grows. The view
@@ -82,7 +82,6 @@ function rowMemo(block: Block, i: number) {
 
 // ---- scrolling ----
 
-// Only an anonymous recording has no session to own its position.
 const anonymous = sessionViewport(null)
 const viewport = computed(() => {
   if (tab.value) return sessionViewport(tab.value)

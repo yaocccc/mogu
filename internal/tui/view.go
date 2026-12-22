@@ -190,7 +190,7 @@ func (m *Model) View() tea.View {
 			} else {
 				line = before + line + after
 			}
-			rows[i] = rowAt(left, i) + line + rowAt(detail, i) + rowAt(right, i)
+			rows[i] = render.At(left, i) + line + render.At(detail, i) + render.At(right, i)
 		}
 	}
 	m.overlayUsagePopup(rows)
@@ -285,7 +285,7 @@ func (m *Model) layoutDraft(t *tab, width, limit int) *tea.Cursor {
 
 // mainView renders the conversation pane of width w and height h.
 func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
-	t := m.current()
+	t := m.cur
 	if m.showDashboard(t) {
 		return m.homeView(t, w, h)
 	}
@@ -865,9 +865,7 @@ func (m *Model) editorFrame(t *tab, w, contentH, top int) []string {
 	m.editorHighlight(t, body)
 	footer := m.inputFooter(t, inner, top+contentH+2)
 	rows := frames.Box("input", append(body, "", footer), w, m.opts.Theme)
-	if offset, total := t.draftView.offset, t.draftView.total; total > contentH && w >= 4 {
-		thumb := max(1, contentH*contentH/total)
-		start := offset * (contentH - thumb) / (total - contentH)
+	if start, thumb := render.ScrollThumb(t.draftView.total, contentH, t.draftView.offset); thumb > 0 && w >= 4 {
 		for i := 0; i < contentH && i+1 < len(rows); i++ {
 			if i >= start && i < start+thumb {
 				edge := strings.Replace(ansi.Cut(rows[i+1], w-1, w), "│", "┃", 1)
@@ -991,24 +989,13 @@ func (t *tab) noteScroll() { t.scrollbarUntil = time.Now().Add(scrollbarShown) }
 // scrollbarVisible reports whether t's bar is still shown at now.
 func (t *tab) scrollbarVisible(now time.Time) bool { return now.Before(t.scrollbarUntil) }
 
-// transcriptThumb places a thumb of at least one row; its position follows
-// offset over the scrollable range. size is zero when nothing overflows.
-func transcriptThumb(total, height, offset int) (start, size int) {
-	if height <= 0 || total <= height {
-		return 0, 0
-	}
-	size = max(1, height*height/total)
-	start = min(max(0, offset), total-height) * (height - size) / (total - height)
-	return start, size
-}
-
 // overlayScrollbar draws the bar over the last column of the visible
 // transcript rows (main-pane coordinates, w cells wide).
 func (m *Model) overlayScrollbar(t *tab, rows []string, w int, now time.Time) {
 	if w < 2 || !t.scrollbarVisible(now) {
 		return
 	}
-	start, size := transcriptThumb(t.transcriptLines(), len(rows), t.offset)
+	start, size := render.ScrollThumb(t.transcriptLines(), len(rows), t.offset)
 	if size == 0 {
 		return
 	}

@@ -6,11 +6,38 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
+
+func bindColdPiHistory(t *testing.T, h *handle) {
+	t.Helper()
+	bindTestPiHistory(t, h)
+	m, err := h.s.index.CurrentMember(t.Context(), h.logicalID)
+	require.NoError(t, err)
+	h.coldMember, h.source, h.availability, h.phase = m, m.Instance, m.Availability, proto.PhaseCold
+}
+
+func openLivePiWriter(t *testing.T, h *handle, key driver.NativeKey) {
+	t.Helper()
+	instance, err := h.s.backends.Writer(h.source)
+	require.NoError(t, err)
+	fake := drivertest.New(drivertest.Config{Kind: key.Kind, Namespace: key.Namespace})
+	fakeKey := fake.Seed(key.ID, h.state.Cwd, "", nil)
+	instance.Driver = fake
+	reg, err := driver.NewRegistry(instance)
+	require.NoError(t, err)
+	w, err := h.routes.controller.Open(t.Context(), reg, h.source, driver.OpenRequest{
+		Epoch: h.routes.epoch + 1, CWD: h.state.Cwd, Resume: &fakeKey,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = w.Close() })
+	h.routes.writer, h.routes.epoch, h.routes.writerInstance = w, w.Source().Epoch, h.source
+	h.phase = proto.PhaseLive
+}
 
 func workerViewReader(t *testing.T) (*handle, *peer) {
 	t.Helper()
@@ -18,8 +45,8 @@ func workerViewReader(t *testing.T) (*handle, *peer) {
 	s := &Server{}
 	s.plugins.views.Store(workerUsageServer(t).plugins.toolViews())
 	h := newHandle(s, "", "/fixture")
-	bindChildHistory(t, h)
-	h.display.registry = s.plugins.toolViews()
+	bindColdPiHistory(t, h)
+	h.displayViews = s.plugins.toolViews()
 	p := &peer{ctx: t.Context()}
 	h.subscribeTestPeer(p, proto.SessionRef{ToolDisplay: true})
 	return h, p
@@ -39,58 +66,13 @@ func controllerToolReader(t *testing.T, h *handle, kind string) {
 	h.source = h.coldMember.Instance
 }
 
-func TestToolViewRecordingBudget(t *testing.T) {
-	h, p := workerViewReader(t)
-	// This test backend supports recordings; native Pi and the Worker example do not.
-	instance, err := h.s.backends.Writer(h.source)
-	require.NoError(t, err)
-	instance.Capabilities.WorkerTranscript = true
-	h.s.backends, err = driver.NewRegistry(instance)
-	require.NoError(t, err)
-	card, err := toolview.Compile("demo", []byte(`{"driver":["pi"],"tool":"audit",
-		"card":{"blocks":[{"kind":"list","each":"details.tasks","row":{"key":".index","spans":"Inspect","on":{"click":{"view":"task","label":"Open"}}}}]},
-		"views":{"task":{"each":"details.tasks","key":".index","title":"Audit","blocks":[{"kind":"field","label":"Task","value":{"path":".objective"}}]}}}`))
-	require.NoError(t, err)
-	reader, err := toolview.CompileTranscript("demo", []byte(`{"driver":["pi"],"tool":"audit","rpc":"demo.transcript",
-		"each":"details.tasks","ref":".transcript","index":".index","intro":[{"kind":"text","value":{"path":".objective"}}]}`))
-	require.NoError(t, err)
-	h.display.registry = toolview.New(card, reader)
-	h.s.plugins.views.Store(h.display.registry)
-	// The task brief fits alone, but not twice with the recording intro.
-	objective := strings.Repeat("x", 40<<10)
-	item := view.Item{ID: "parent", Role: "tool", ToolName: "audit", ToolID: "call", Source: "first",
-		Details: json.RawMessage(`{"tasks":[{"index":0,"objective":"` + objective + `","transcript":{"version":1,"id":"00000000-0000-4000-8000-000000000001"}}]}`)}
-	h.snapshot.Items = []view.Item{item}
-	req := proto.ToolViewParams{Session: h.id, BindingEpoch: new(uint64), Item: item.ID, Target: h.toolDisplay(item).Blocks[0].Rows[0].Action.ID}
-	read := func(recording bool) {
-		t.Helper()
-		data, err := h.readToolView(p, req)
-		require.NoError(t, err)
-		t.Logf("recording=%t result=%d", recording, len(data))
-		require.That(t, len(data) <= 64<<10, len(data))
-		var result proto.ToolViewResult
-		require.NoError(t, json.Unmarshal(data, &result))
-		require.That(t, (result.Transcript != nil) == recording)
-		if !recording {
-			got := workerExampleText(workerExampleBlock(t, &result.Open, "Task").Spans)
-			require.Thatf(t, got == objective, "objective: got %d bytes, want %d", len(got), len(objective))
-		}
-	}
-	read(false) // A recording descriptor in history alone is not an action.
-	openChildWriter(t, h, h.coldMember.Key)
-	req.BindingEpoch = new(h.routes.epoch)
-	h.state.Items = h.snapshot.Items
-	read(false) // A writer without an occurrence grant cannot expose it either.
-	h.observeToolReports(item.ToolName, item.ToolID, item.Details)
-	read(true)
-	h.snapshot.Items[0].ToolID = ""
-	read(false)
-	h.snapshot.Items[0] = item
-	require.NoError(t, h.routes.writer.Close())
-	h.phase, h.routes.writer = proto.PhaseCold, nil
-	read(false) // the native history is still readable after writer release
-	controllerToolReader(t, h, "pi")
-	read(false)
+func TestToolProjectionRequiresNativeOwner(t *testing.T) {
+	h := liveDisplayHandle(t)
+	h.displayViews = displayRegistry(t)
+	item := view.Item{Role: "tool", ToolName: "inspect"}
+	require.That(t, h.toolDisplay(item) != nil, "writer before native member publication")
+	h.routes.writer = nil
+	require.That(t, h.toolDisplay(item) == nil, "ownerless item inherited a native card")
 }
 
 func TestToolViewWorkerSnapshotLimits(t *testing.T) {
@@ -145,7 +127,7 @@ func TestToolViewWorkerSnapshotLimits(t *testing.T) {
 func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	s := workerUsageServer(t)
 	h := newHandle(s, "", "/fixture")
-	bindChildHistory(t, h)
+	bindColdPiHistory(t, h)
 	s.handles = map[string]*handle{h.id: h}
 	p := &peer{ctx: t.Context(), out: make(chan outgoing, 1)}
 	h.subscribeTestPeer(p, proto.SessionRef{ToolDisplay: true})
@@ -195,13 +177,13 @@ func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	read(proto.CodeNotFound)
 	h.coldMember = member
 	r := read("")
-	require.That(t, r.Open.Title == "Port worker cards" && r.Transcript == nil)
+	require.That(t, r.Open.Title == "Port worker cards")
 	controllerToolReader(t, h, "codex")
 	read(proto.CodeNotFound)
 	piTarget := req.Target
 	req.Target = projected().Display.Blocks[0].Rows[0].Action.ID
 	r = read("")
-	require.That(t, r.Open.Title == "Port worker cards" && r.Transcript == nil)
+	require.That(t, r.Open.Title == "Port worker cards")
 	req.Target = piTarget
 	controllerToolReader(t, h, "pi")
 	s.plugins.views.Store(displayRegistry(t)) // before the actor gets the reload wakeup

@@ -38,7 +38,7 @@ func startUsageGroups(t *testing.T, m *plugin.Manager, saved []usageItem, instan
 		s.wg.Wait()
 		m.Close()
 	})
-	s.restoreUsageItems(saved)
+	s.savedUsage = slices.Clone(saved)
 	s.initUsage()
 	return s
 }

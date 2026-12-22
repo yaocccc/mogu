@@ -1,7 +1,7 @@
 // Package toolview compiles one JSON declaration at a time. driver is a
 // nonempty array of registered tool drivers. Tool matches after the last dot,
 // except for qualified server/tool names on drivers that support them.
-// Card, usage and transcript declarations have independent winners.
+// Card, summary and usage declarations have independent winners.
 // Compile takes a card {title,badge,blocks}, optional expanded, when and views.
 // Unknown fields, duplicate keys, nulls and empty containers are invalid.
 //
@@ -23,13 +23,11 @@
 // each and key for a row; a button opens a view without either. DisplayFor
 // signs visible actions for a parent ID and Scope. Named resolves the same
 // target on the current card and renders a read-only Inspector on demand.
-// Cards fit 8 KiB; the Inspector with optional transcript entry fits 64 KiB.
+// Cards fit 8 KiB; the Inspector fits 64 KiB.
 // Each native JSON input is capped at 2 MiB/65536 nodes.
 //
-// CompileTranscript (opt-in) takes each, index, ref, rpc and optional model,
-// active, header, intro, collapseTools and messages. The method is a lowercase
-// identifier followed by .transcript. CompileUsage takes each, index, batch,
-// live {input,output,turns}, final {when,usage,model,at}; batch, usage, model
-// and at accept a path or ordered fallback paths. Children and Usage only
-// receive details, so their guards and paths cannot rely on arguments.
+// CompileUsage takes each, index, batch, live {input,output,turns}, final
+// {when,usage,model,at}; batch, usage, model and at accept a path or ordered
+// fallback paths. Usage only receives details, so its guards and paths cannot
+// rely on arguments.
 package toolview

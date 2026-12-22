@@ -4,10 +4,9 @@ import { t } from '@/lib/i18n'
 import { displayPath } from '@/lib/format'
 import type { Project } from '@/protocol/types'
 import { startDraft } from '@/stores/sessions'
-import { browsing, workspace } from '@/stores/workspace'
+import { browsing, sameProject, workspace } from '@/stores/workspace'
 import { Icon, Modal } from '@/ui'
 import { chooseProject } from './actions'
-import { sameProject } from './history'
 import NameForm from './NameForm.vue'
 
 const props = defineProps<{ trigger: HTMLElement }>()

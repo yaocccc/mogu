@@ -131,9 +131,6 @@ function togglePlugin(e: Event, p: PluginInfo) {
           <p v-if="p.toolViews?.length" class="mt-1 ml-6 text-meta text-muted [overflow-wrap:anywhere]" data-tool-views>
             {{ t('Tool views', '工具视图') }}: <code>{{ p.toolViews.map(v => oneLine(v)).join(', ') }}</code>
           </p>
-          <p v-if="p.toolViewRPCs?.length" class="mt-0.5 ml-6 text-meta text-muted [overflow-wrap:anywhere]" data-tool-view-rpcs>
-            {{ t('Subsession RPC', '子会话 RPC') }}: <code>{{ p.toolViewRPCs.map(v => oneLine(v)).join(', ') }}</code>
-          </p>
           <label v-for="w in widgetControls.get(p.id)" :key="w.kind + ':' + w.id"
             class="ml-6 flex min-h-8 cursor-pointer items-center gap-2 text-[13px] max-md:min-h-11" :title="w.id">
             <input type="checkbox" class="size-4 shrink-0 accent-accent"

@@ -60,12 +60,6 @@ func usageLabel(label, item string) string {
 	return label
 }
 
-// Startup only, before initUsage and before the server accepts requests.
-// Bind saved items to registered groups before enabling even the first poll.
-func (s *Server) restoreUsageItems(saved []usageItem) {
-	s.savedUsage = slices.Clone(saved)
-}
-
 func (s *Server) usageItems() []usageItem {
 	if s.usage == nil {
 		return nil

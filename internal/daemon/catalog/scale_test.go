@@ -102,14 +102,16 @@ func BenchmarkMultiBackendCatalog3000(b *testing.B) {
 		b.ResetTimer()
 		for range b.N {
 			seen := make(map[string]bool, 3000)
-			for offset := 0; offset < 3000; offset += 200 {
-				rows, err := st.List(b.Context(), "", false, offset, 200)
-				require.That(b, err == nil && len(rows) == 200, len(rows), err)
-				for _, r := range rows {
+			cursor := ""
+			for range 15 {
+				page, err := st.ListPage(b.Context(), "", false, 200, cursor)
+				require.That(b, err == nil && len(page.Rows) == 200, len(page.Rows), err)
+				for _, r := range page.Rows {
 					seen[r.ID] = true
 				}
+				cursor = page.Next
 			}
-			require.That(b, len(seen) == 3000, "aliased IDs", len(seen))
+			require.That(b, len(seen) == 3000 && cursor == "", "aliased IDs", len(seen), cursor)
 		}
 		b.StopTimer()
 		require.That(b, ds[0].Counts() == beforeA && ds[1].Counts() == beforeB, "stable listing touched native sources")
@@ -125,8 +127,8 @@ func BenchmarkMultiBackendCatalog3000(b *testing.B) {
 			wait(b, [2]int{a.DiscoveryPages + 16, c.DiscoveryPages + 15})
 		}
 		b.StopTimer()
-		rows, err := st.List(b.Context(), "/project/00", false, 0, 200)
-		require.That(b, err == nil && len(rows) == 101, len(rows), err)
+		page, err := st.ListPage(b.Context(), "/project/00", false, 200, "")
+		require.That(b, err == nil && len(page.Rows) == 101, len(page.Rows), err)
 	})
 	for _, d := range ds {
 		if c := d.Counts(); c.Opened != 0 || c.HistoryReads != 0 {

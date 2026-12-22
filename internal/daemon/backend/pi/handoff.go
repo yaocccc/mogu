@@ -25,7 +25,7 @@ func (d *Driver) CreatedLease(k driver.NativeKey, cwd, rel string) (string, erro
 		return "", driver.ErrHistory
 	}
 	if v, ok := d.active.Load(k); ok {
-		b := v.(*liveBinding)
+		b := v.(*binding)
 		if b.cwd != cwd || b.check(context.Background()) != nil || b.verify(context.Background()) != nil {
 			return "", driver.ErrHistory
 		}
@@ -34,7 +34,14 @@ func (d *Driver) CreatedLease(k driver.NativeKey, cwd, rel string) (string, erro
 		}
 	}
 	hdr, st, e := d.inspect(p)
-	if e != nil || !d.matches(k, rel, hdr.ID, st) || filepath.Clean(hdr.Cwd) != cwd {
+	if e != nil || !d.matches(k, rel, hdr.ID, st) || !driver.ValidMetadataCWD(hdr.Cwd) {
+		return "", driver.ErrHistory
+	}
+	headerCWD := hdr.Cwd
+	if filepath.IsAbs(headerCWD) {
+		headerCWD = filepath.Clean(headerCWD)
+	}
+	if headerCWD != cwd {
 		return "", driver.ErrHistory
 	}
 	return tag, nil

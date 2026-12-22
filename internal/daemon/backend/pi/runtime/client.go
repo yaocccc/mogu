@@ -78,9 +78,6 @@ type Client struct {
 	writes               chan *writeRequest
 	enqueued             atomic.Uint64
 	events               chan Event
-	eventBatches         chan []Event
-	batchNotify          chan struct{}
-	batchMode            atomic.Bool
 	incoming             chan Event
 	invalidBurst         bool // stdout reader only
 	done, stop, readDone chan struct{}
@@ -196,7 +193,7 @@ func startDirect(cfg Config) (*Client, error) {
 	in.r.Close()
 	out.w.Close()
 	diagnostics.w.Close()
-	c := &Client{cmd: cmd, exitGrace: writerExitGrace, drainGrace: stdoutDrainGrace, sessionFile: cfg.SessionFile, stdin: in.w, stdout: out.r, stderr: diagnostics.r, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), stopWrites: make(chan struct{}), events: make(chan Event), eventBatches: make(chan []Event), batchNotify: make(chan struct{}), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
+	c := &Client{cmd: cmd, exitGrace: writerExitGrace, drainGrace: stdoutDrainGrace, sessionFile: cfg.SessionFile, stdin: in.w, stdout: out.r, stderr: diagnostics.r, stderrDone: make(chan struct{}), writes: make(chan *writeRequest, 32), stopWrites: make(chan struct{}), events: make(chan Event), incoming: make(chan Event), done: make(chan struct{}), stop: make(chan struct{}), readDone: make(chan struct{}), writeDone: make(chan struct{}), closeDone: make(chan struct{}), pending: make(map[string]pendingCall)}
 	c.guard = guard
 	if guard == nil {
 		c.birth = processBirth(cmd.Process.Pid) // Sampled before Wait can reap it.
@@ -276,25 +273,16 @@ func (c *Client) PID() int {
 }
 func (c *Client) SessionFile() string { return c.sessionFile }
 
-// Events and EventBatches consume the same ordered stream. A consumer should
-// choose one API, not read both concurrently.
+// ResponseError is an explicit negative Pi acknowledgement, as opposed to an
+// unknown outcome (timeout, EOF or interrupted write). No request is retried.
+type ResponseError struct{ Command, Message string }
+
+func (e *ResponseError) Error() string { return fmt.Sprintf("pi %s: %s", e.Command, e.Message) }
+
 func (c *Client) Events() <-chan Event { return c.events }
 
-// EventBatches delivers up to 64 queued events or 256 KiB without waiting to fill
-// a batch. One legal oversized event is delivered alone. Payloads are not copied;
-// each returned slice remains valid after subsequent reads. Like Events, closing
-// this channel means the stream ended; Err retains its final failure.
-func (c *Client) EventBatches() <-chan []Event {
-	// Existing single-event consumers need not allocate and copy queue prefixes.
-	// Wake a loop already waiting to deliver Events when batching is first used.
-	if c.eventBatches != nil && c.batchMode.CompareAndSwap(false, true) && c.batchNotify != nil {
-		close(c.batchNotify)
-	}
-	return c.eventBatches
-}
-
-// Err reports why the transport ended. Call it after Events or EventBatches
-// closes to recover terminal failures that could not be queued for delivery.
+// Err reports why the transport ended. Call it after Events closes to recover
+// terminal failures that could not be queued for delivery.
 func (c *Client) Err() error {
 	select {
 	case <-c.readDone:
@@ -328,25 +316,8 @@ func (c *Client) failure() error {
 
 // Call returns response.data, not the outer response record. The caller owns its deadline.
 func (c *Client) Call(ctx context.Context, command map[string]any) (json.RawMessage, error) {
-	return c.CallWritten(ctx, command, nil)
-}
-
-// CallWritten closes written after the write attempt, before waiting for an
-// acknowledgement. The actor can order admissions without serializing long
-// running replies (which may themselves wait for another command).
-func (c *Client) CallWritten(ctx context.Context, command map[string]any, written chan<- struct{}) (json.RawMessage, error) {
-	data, _, err := c.CallWrittenID(ctx, command, written)
+	data, _, err := c.CallNotified(ctx, command, nil)
 	return data, err
-}
-
-// CallWrittenID exposes the native request correlation ID along with the
-// validated response. The ID on its own is never a delivery receipt.
-func (c *Client) CallWrittenID(ctx context.Context, command map[string]any, written chan<- struct{}) (json.RawMessage, string, error) {
-	return c.CallNotified(ctx, command, func() {
-		if written != nil {
-			close(written)
-		}
-	})
 }
 
 // CallNotified invokes notify synchronously once after the write attempt,
@@ -711,26 +682,14 @@ func (c *Client) emit(e Event) {
 // soft byte limit; at most one further frame remains in readLoop.
 func (c *Client) eventLoop() {
 	defer close(c.events)
-	if c.eventBatches != nil {
-		defer close(c.eventBatches)
-	}
 	in := c.incoming
-	batchNotify := c.batchNotify
 	var queue eventBacklog[Event]
-	var batch []Event
 	for in != nil || queue.count > 0 {
 		var out chan Event
-		var batches chan []Event
 		var next Event
 		if queue.count > 0 {
 			out = c.events
 			next = queue.first()
-			if c.batchMode.Load() {
-				if batch == nil {
-					batch = queue.batch()
-				}
-				batches = c.eventBatches
-			}
 		}
 		input := in
 		if queue.count >= eventQueueLimit || queue.bytes >= eventQueueBytes {
@@ -739,8 +698,6 @@ func (c *Client) eventLoop() {
 		select {
 		case <-c.stop:
 			return
-		case <-batchNotify:
-			batchNotify = nil
 		case e, ok := <-input:
 			if !ok {
 				in = nil
@@ -753,12 +710,6 @@ func (c *Client) eventLoop() {
 			}
 		case out <- next:
 			queue.remove()
-			batch = nil
-		case batches <- batch:
-			for range batch {
-				queue.remove()
-			}
-			batch = nil
 		}
 	}
 }

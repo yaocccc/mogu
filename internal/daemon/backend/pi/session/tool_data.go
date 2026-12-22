@@ -7,15 +7,10 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf16"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
 )
 
-func utf16Length(s string) int {
-	n := 0
-	for _, r := range s {
-		n += utf16.RuneLen(r)
-	}
-	return n
-}
 func jsStringLength(s string) int {
 	n := 2
 	for _, r := range s {
@@ -77,7 +72,7 @@ func argumentChars(raw json.RawMessage) int {
 	}
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
-		return utf16Length(string(raw))
+		return native.UTF16Len(string(raw))
 	}
 	return jsJSONLength(v)
 }
@@ -86,7 +81,7 @@ func toolResultContent(content []content) (string, int) {
 	for _, b := range content {
 		switch b.Type {
 		case "text":
-			n += utf16Length(b.Text)
+			n += native.UTF16Len(b.Text)
 		case "image":
 			n += 4800
 		}
@@ -98,7 +93,7 @@ func (t *toolState) estimate() {
 		if t.bashExecution {
 			var args struct{ Command string }
 			_ = json.Unmarshal(t.Arguments, &args)
-			t.argumentChars = utf16Length(args.Command)
+			t.argumentChars = native.UTF16Len(args.Command)
 		} else {
 			t.argumentChars = argumentChars(t.Arguments)
 		}

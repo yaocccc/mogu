@@ -13,13 +13,11 @@ import (
 // transcript and working projections consume records in batches; an
 // unrecognized event must not get dropped by this classifier.
 type Event struct {
-	UI, RunStarted, RunFailed, Settled, MetadataChanged bool
-	InvalidateStats, RequestStats, InvalidateHistory    bool
-	ErrorMessage                                        string
-	AssistantEnded, RetryStarted                        bool
-	Outcome                                             driver.TurnOutcome
-	ToolReport                                          *driver.ToolReport
-	ToolResultID                                        string // message_end, not a live execution report
+	UI, RunStarted, RunFailed, Settled bool
+	InvalidateStats, RequestStats      bool
+	ErrorMessage                       string
+	AssistantEnded                     bool
+	Outcome                            driver.TurnOutcome
 }
 
 // MaxToolDetails bounds the Pi tool data decoded for a projected view.
@@ -40,8 +38,8 @@ func AssistantOutcome(stop string) driver.TurnOutcome {
 }
 
 type eventHeader struct {
-	Type, ToolName, ParentToolCallID string
-	Aborted                          bool
+	Type, ParentToolCallID string
+	Aborted                bool
 }
 
 func DecodeEvent(raw json.RawMessage) (Event, bool) {
@@ -49,7 +47,7 @@ func DecodeEvent(raw json.RawMessage) (Event, bool) {
 	if json.Unmarshal(raw, &header) != nil {
 		return Event{}, false
 	}
-	return classifyEvent(header, raw, nil), true
+	return classifyEvent(header, raw), true
 }
 
 func DecodeActorEvent(raw json.RawMessage) (Event, session.ActorRecord, bool) {
@@ -61,29 +59,18 @@ func DecodeActorEvent(raw json.RawMessage) (Event, session.ActorRecord, bool) {
 		return e, record, ok
 	}
 	record.Decoded = &live
-	header := eventHeader{live.Type, live.ToolName, live.ParentToolCallID, live.Aborted}
-	return classifyEvent(header, raw, &live), record, true
+	header := eventHeader{live.Type, live.ParentToolCallID, live.Aborted}
+	return classifyEvent(header, raw), record, true
 }
 
-func classifyEvent(header eventHeader, raw json.RawMessage, live *session.LiveEvent) Event {
+func classifyEvent(header eventHeader, raw json.RawMessage) Event {
 	var e Event
-	// A stats refresh doesn't confirm the recorded branch. Only invalidate
-	// it for changes that may affect the history, not metadata or UI events.
-	switch header.Type {
-	case "agent_start", "agent_settled", "compaction_start", "compaction_end",
-		"entry_appended", "message_start", "message_update", "message_end":
-		e.InvalidateHistory = true
-	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
-		e.InvalidateHistory = header.ParentToolCallID == "" // nested calls aren't transcript items
-	}
 	switch header.Type {
 	case "extension_ui_request":
 		e.UI = true
 	case "agent_start":
 		e.RunStarted = true
 		e.InvalidateStats = true
-	case "auto_retry_start":
-		e.RetryStarted = true
 	case "agent_settled":
 		e.Settled = true
 		e.RunFailed = header.Aborted
@@ -91,41 +78,6 @@ func classifyEvent(header eventHeader, raw json.RawMessage, live *session.LiveEv
 			e.Outcome = driver.TurnInterrupted
 		}
 		e.InvalidateStats = true
-	case "tool_execution_start", "tool_execution_update", "tool_execution_end":
-		if header.ParentToolCallID != "" {
-			break
-		}
-		r := &driver.ToolReport{ToolName: header.ToolName, Start: header.Type == "tool_execution_start", End: header.Type == "tool_execution_end"}
-		// An invalid end must still close the live call and revoke prior
-		// grants. Withhold only the report payload, not the display record.
-		if r.End {
-			if live == nil {
-				live = new(session.LiveEvent)
-				if json.Unmarshal(raw, live) != nil {
-					live.Result = nil
-				}
-			}
-			r.ToolID = live.ToolCallID
-			if result := live.Result; result != nil && !live.Aborted &&
-				(live.IsError == nil || !*live.IsError) && (result.IsError == nil || !*result.IsError) &&
-				(result.ToolCallID == "" || result.ToolCallID == r.ToolID) {
-				r.Details = result.Details
-			}
-		} else if live != nil {
-			r.ToolID, r.Details = live.ToolCallID, live.ToolDetails()
-		} else {
-			var t struct {
-				ToolCallID    string
-				PartialResult struct{ Details json.RawMessage }
-			}
-			if json.Unmarshal(raw, &t) == nil {
-				r.Details = t.PartialResult.Details
-			}
-			r.ToolID = t.ToolCallID
-		}
-		e.ToolReport = r
-	case "session_info_changed":
-		e.MetadataChanged = true
 	case "turn_end":
 		e.RequestStats = true
 	case "compaction_start":
@@ -135,22 +87,13 @@ func classifyEvent(header eventHeader, raw json.RawMessage, live *session.LiveEv
 		e.RequestStats = true
 	case "message_end":
 		var m struct {
-			ToolCallID json.RawMessage
-			Message    struct {
+			Message struct {
 				Role, StopReason, ParentToolCallID string
-				ErrorMessage, ToolCallID           json.RawMessage
+				ErrorMessage                       json.RawMessage
 			}
 		}
 		if header.ParentToolCallID != "" || json.Unmarshal(raw, &m) != nil || m.Message.ParentToolCallID != "" {
 			break
-		}
-		if m.Message.Role == "toolResult" {
-			// Match WorkingState's fallback without making assistant outcomes
-			// depend on the type of a tool-only field.
-			_ = json.Unmarshal(m.Message.ToolCallID, &e.ToolResultID)
-			if e.ToolResultID == "" {
-				_ = json.Unmarshal(m.ToolCallID, &e.ToolResultID)
-			}
 		}
 		if m.Message.Role == "assistant" {
 			e.AssistantEnded = true

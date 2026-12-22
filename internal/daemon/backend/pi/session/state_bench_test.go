@@ -29,7 +29,7 @@ func BenchmarkApplyTailDelta(b *testing.B) {
 				messages[i] = fmt.Sprintf(tc.message, i+1)
 			}
 			var s State
-			require.NoError(b, s.LoadMessages([]byte(`{"messages":[`+strings.Join(messages, ",")+`]}`)))
+			loadTestMessages(b, &s, messages...)
 			n := len(s.Items)
 			delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}`)
 			s.Apply(delta)
@@ -56,7 +56,9 @@ func BenchmarkStreamAppend(b *testing.B) {
 			batch := []json.RawMessage{event("ab"), event("cd")}
 			b.ReportAllocs()
 			for b.Loop() {
-				s.ApplyBatch(batch)
+				for _, ev := range batch {
+					s.Apply(ev)
+				}
 			}
 			c := s.live[0].msg.stream[0]
 			require.That(b, len(c.Text)+len(c.Thinking)+len(c.Data) == n+4*b.N, "lost streamed data")

@@ -27,8 +27,9 @@ import (
 // Store ledgers survive reordering, renaming, adding or disabling instances.
 // A snapshot, unlike its component ledgers, belongs to the exact source set.
 const (
-	dashboardCacheDir   = "dashboard"
-	dashboardCacheLimit = 256 << 10
+	dashboardCacheDir     = "dashboard"
+	dashboardCacheLimit   = 256 << 10
+	dashboardCacheVersion = 1
 )
 
 // A read-only activity source is an optional driver capability. Pass the
@@ -71,14 +72,12 @@ func dashboardSources(s *Server) (string, []session.DashboardSource) {
 }
 
 type storedActivity struct {
-	Day           string                  `json:"day"`
-	Counts        []int                   `json:"counts"`
-	AsOf          time.Time               `json:"asOf"`
-	Zone          string                  `json:"zone,omitempty"`
-	Stats         *session.DashboardStats `json:"stats,omitempty"`
-	TokenCoverage bool                    `json:"tokenCoverage,omitempty"`
-	ModelDays     int                     `json:"modelDays,omitempty"`
-	TokenDays     int                     `json:"tokenDays,omitempty"`
+	Version int                     `json:"version,omitempty"`
+	Day     string                  `json:"day"`
+	Counts  []int                   `json:"counts"`
+	AsOf    time.Time               `json:"asOf"`
+	Zone    string                  `json:"zone,omitempty"`
+	Stats   *session.DashboardStats `json:"stats,omitempty"`
 }
 
 // loadActivityWindow reads a snapshot; nil when absent, invalid or from the
@@ -107,14 +106,8 @@ func loadActivityWindow(path string, now time.Time) *session.ActivityWindow {
 	window.AsOf = s.AsOf.In(now.Location())
 	_, offset := s.AsOf.Zone()
 	_, localOffset := window.AsOf.Zone()
-	if s.Zone == now.Location().String() && offset == localOffset && sameActivityDate(window.AsOf, now) && s.TokenDays == session.TokenUsageDays && s.Stats != nil && validActivityStats(s.Stats) {
-		if s.ModelDays != session.TokenUsageDays {
-			s.Stats.Models = nil
-		}
-		if !s.TokenCoverage {
-			s.Stats.Input, s.Stats.Output, s.Stats.CacheRead, s.Stats.CacheWrite = 0, 0, 0, 0
-			s.Stats.TokenKnown, s.Stats.UsageRecorded, s.Stats.CacheHit = 0, false, nil
-		}
+	if s.Version == dashboardCacheVersion && s.Zone == now.Location().String() && offset == localOffset &&
+		sameActivityDate(window.AsOf, now) && s.Stats != nil && validActivityStats(s.Stats) {
 		window.Stats = s.Stats
 	}
 	return &window
@@ -162,11 +155,9 @@ func saveActivityWindow(path string, w session.ActivityWindow) error {
 		Day: w.Start.AddDate(0, 0, w.TodayIndex).Format(time.DateOnly), Counts: w.Counts[:], AsOf: w.AsOf,
 	}
 	if w.Stats != nil && !w.AsOf.IsZero() && validActivityStats(w.Stats) {
+		data.Version = dashboardCacheVersion
 		data.Zone = w.AsOf.Location().String()
 		data.Stats = w.Stats
-		data.TokenDays = session.TokenUsageDays
-		data.ModelDays = session.TokenUsageDays
-		data.TokenCoverage = true
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {

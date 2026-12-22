@@ -16,16 +16,15 @@ func TestPlanToolIsOrdinaryTranscriptData(t *testing.T) {
 	const result = `{"role":"toolResult","toolName":"update_plan","toolCallId":"call","content":[{"type":"text","text":"updated"}],"details":` + details + `}`
 	const history = `{"entries":[` + private + `,{"type":"message","id":"tool","parentId":"state","message":` + result + `}],"leafId":"tool"}`
 
-	var live, restored, fallback State
+	var live, restored State
 	live.Apply(json.RawMessage(`{"type":"entry_appended","entry":` + private + `}`))
 	require.That(t, len(live.Items) == 0 && live.MessageCount == 0, "private entry created a display item")
 	live.Apply(json.RawMessage(`{"type":"tool_execution_end","toolName":"update_plan","toolCallId":"child","parentToolCallId":"parent","result":{"details":` + details + `}}`))
 	require.That(t, len(live.Items) == 0, "nested tool result leaked into the parent transcript")
 	live.Apply(json.RawMessage(`{"type":"message_end","message":` + result + `}`))
-	require.NoError(t, fallback.LoadMessages(json.RawMessage(`{"messages":[`+result+`]}`)))
 	require.NoError(t, restored.LoadEntries(json.RawMessage(history)))
-	for _, s := range []*State{&live, &restored, &fallback} {
-		require.Thatf(t, len(s.Items) == 1 && s.MessageCount == 1 && reflect.DeepEqual(s.Items, fallback.Items), "custom entry changed native transcript: %+v", s.Items)
+	for _, s := range []*State{&live, &restored} {
+		require.Thatf(t, len(s.Items) == 1 && s.MessageCount == 1 && reflect.DeepEqual(s.Items, restored.Items), "custom entry changed native transcript: %+v", s.Items)
 		item := s.Items[0]
 		require.Thatf(t, item.Role == "tool" && item.ToolName == "update_plan" && item.Text == "updated" && string(item.Details) == details, "tool result lost: %+v", item)
 	}

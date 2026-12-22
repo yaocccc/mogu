@@ -11,7 +11,7 @@ export function readOnlyChecklist(block: DisplayBlock) {
   if (block.kind !== 'list' || !block.rows?.length) return
   let done = 0
   for (const row of block.rows) {
-    if (row.checked !== undefined || row.action || row.actions?.length || row.open || row.collapsed ||
+    if (row.checked !== undefined || row.action || row.actions?.length || row.collapsed ||
         row.blocks?.length || row.timer || row.meta?.length || row.hint?.length ||
         !displayText(row.spans).trim() || !Array.isArray(row.marker)) return
     const marker = row.marker.map(span => span?.text).join('')

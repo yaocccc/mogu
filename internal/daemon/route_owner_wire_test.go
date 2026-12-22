@@ -94,7 +94,7 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 			cold := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
 				return s.Meta.Phase == proto.PhaseCold && s.Meta.Actions.Commands
 			}).Meta
-			require.That(t, cold.Actions.Compact && cold.Actions.Fork && !cold.Actions.WorkerTranscript && !cold.Actions.Dequeue &&
+			require.That(t, cold.Actions.Compact && cold.Actions.Fork && !cold.Actions.Dequeue &&
 				len(p.journal("start")) == 1 && cold.NativeID == m.NativeID, cold)
 			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(ready)})
 			require.That(t, len(p.journal("start")) == 1, "stale live command restarted the cold writer")

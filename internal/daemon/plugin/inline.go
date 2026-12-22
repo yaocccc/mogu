@@ -63,6 +63,10 @@ func readInline(t *lua.LTable, limit int, multiline bool) (string, []Span, bool)
 		}
 		return inlineMarkdown(s, tone)
 	}
+	return readSpanList(raw, tone, limit, multiline)
+}
+
+func readSpanList(raw lua.LValue, tone string, limit int, multiline bool) (string, []Span, bool) {
 	list, ok := raw.(*lua.LTable)
 	if !ok {
 		return "", nil, false

@@ -17,8 +17,7 @@ import (
 // Scope is supplied by the host. Writer epochs are checked per read, not
 // signed into historical cards that survive writer activation.
 type Scope struct {
-	Session       string
-	SkipRecording bool // Named only; never changes action identity or ref redaction.
+	Session string
 }
 
 var (
@@ -79,14 +78,14 @@ func (a *actions) issue(on *node, key any, row *node) *view.DisplayAction {
 }
 
 // Named replays the current bounded card before evaluating one selected view.
-// It never reads a recording, invokes plugin code, or authorizes a later RPC.
-func (r *Registry) Named(driver string, item view.Item, binding Scope, target string) (*view.PluginView, *view.DisplayOpen, error) {
+// It never invokes plugin code or authorizes a later RPC.
+func (r *Registry) Named(driver string, item view.Item, binding Scope, target string) (*view.PluginView, error) {
 	if len(target) != base64.RawURLEncoding.EncodedLen(sha256.Size) {
-		return nil, nil, ErrTarget
+		return nil, ErrTarget
 	}
 	_, card := r.card(driver, item, binding, target)
 	if card == nil || card.actions == nil || card.actions.selected == nil {
-		return nil, nil, ErrTarget
+		return nil, ErrTarget
 	}
 	v, row := card.actions.selected, card.actions.row
 	e := card.inspector()
@@ -98,19 +97,13 @@ func (r *Registry) Named(driver string, item view.Item, binding Scope, target st
 	}
 	open.Blocks = e.blocks(v.get("blocks"), s)
 	if !e.ok() {
-		return nil, nil, ErrBudget
+		return nil, ErrBudget
 	}
 	if len(open.Blocks) == 0 {
 		open.Blocks = []view.DisplayBlock{}
 	}
-	var recording *view.DisplayOpen
-	if !binding.SkipRecording && row != nil {
-		if tr := r.lookup("transcript", driver, item.ToolName); tr != nil {
-			recording = card.recording(tr.root, v, row)
-		}
-	}
-	fitInspector(open, recording)
-	return open, recording, nil
+	fitInspector(open)
+	return open, nil
 }
 
 func (e *displayEval) inspector() *displayEval {
@@ -120,33 +113,24 @@ func (e *displayEval) inspector() *displayEval {
 	return child
 }
 
-// Charge the actual result, including framing, escaping, title and optional
-// transcript metadata. Short fields and list keys survive large reports.
-func fitInspector(open *view.PluginView, recording *view.DisplayOpen) {
+// Charge the actual result, including framing, escaping and title.
+// Short fields and list keys survive large reports.
+func fitInspector(open *view.PluginView) {
 	result := struct {
-		Open       *view.PluginView  `json:"open"`
-		Transcript *view.DisplayOpen `json:"transcript,omitempty"`
-	}{open, recording}
+		Open *view.PluginView `json:"open"`
+	}{open}
 	for limit := 8192; limit >= 64; limit /= 2 {
 		if fits(result, detailLimit) {
 			return
 		}
 		open.Title = excerpt(open.Title, limit)
 		clipBlocks(open.Blocks, limit)
-		if recording != nil {
-			clipBlocks(recording.Header, limit)
-			clipBlocks(recording.Intro, limit)
-		}
 	}
 	if fits(result, detailLimit) {
 		return
 	}
 	// Nested lists can exceed the envelope on framing alone. Preserve a
 	// readable prefix with omission counts before falling back to a marker.
-	if recording != nil {
-		recording.Header = nil
-		recording.Intro = nil
-	}
 	for limit := maxRows / 2; limit > 0; limit /= 2 {
 		if fits(result, detailLimit) {
 			return

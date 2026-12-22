@@ -12,15 +12,14 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// Plan usage appears in the sidebar's compact row (PlanUsageLine),
-// hover detail (PlanUsageFrame) and dashboard body (meterRows).
+// Plan usage appears in the sidebar's compact row (planUsageLine),
+// hover detail (PlanUsageFrameIn) and dashboard body (meterRows).
 // The daemon supplies titles, labels, values and alert colors.
 
 // PlanQuota contains presentation data only. The caller supplies Now (the
 // daemon's clock); rendering never reads the clock, credentials or network.
 type PlanQuota struct {
 	Label            string
-	Short            string  // Compact name for the sidebar status line; derived when empty.
 	RemainingPercent float64 // Known, finite shares only.
 	ResetAt          time.Time
 	Now              time.Time
@@ -47,7 +46,7 @@ func PluginMeters(meters []view.PluginMeter, now time.Time) []PlanQuota {
 		if label == "" || !(v.Percent >= 0 && v.Percent <= 100) {
 			continue
 		}
-		q := PlanQuota{Label: label, Short: oneLine(v.Short), RemainingPercent: v.Percent, Tone: v.Tone, Now: now}
+		q := PlanQuota{Label: label, RemainingPercent: v.Percent, Tone: v.Tone, Now: now}
 		if v.ResetAt > 0 {
 			q.ResetAt = time.UnixMilli(v.ResetAt)
 		}
@@ -83,13 +82,13 @@ func PluginDetails(details []view.PluginFooterDetail, now time.Time) []PlanDetai
 	return out
 }
 
-// PlanUsageLine is the sidebar summary: meter percentages only, joined
+// planUsageLine is the sidebar summary: meter percentages only, joined
 // by dim separators ("12% | 42% | 12%"). When they do not all fit, the
 // leading whole percentages are kept and " | …" marks the rest (only the
 // first share alone may appear without the mark when nothing more fits). Percentages
 // keep their tone colors and are never cut; it returns "" when not even one
 // fits. The caller aligns it.
-func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
+func planUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 	if width <= 0 || len(quotas) == 0 {
 		return ""
 	}
@@ -139,23 +138,15 @@ func planUsageMinWidth(quotas []PlanQuota) int {
 	return w
 }
 
-// PlanUsageFrame is the framed detail shown for the sidebar summary: the
-// footer title, one row per meter, then one text row per detail, at
-// exactly the given outer width.
-func PlanUsageFrame(title string, quotas []PlanQuota, width int, t config.Theme, details ...PlanDetail) []string {
-	rows, _ := PlanUsageFrameIn(title, quotas, width, math.MaxInt, 0, t, details...)
-	return rows
-}
-
-// PlanUsageFrameIn is PlanUsageFrame limited to height rows. A taller detail
-// keeps its title and border and shows the rows from top, clamped and
-// returned, with a position hint in place of the blank line. It is nil when
-// even one row cannot fit.
+// PlanUsageFrameIn renders the framed detail shown for the sidebar summary,
+// limited to height rows. A taller detail keeps its title and border and shows
+// the rows from top, clamped and returned, with a position hint in place of
+// the blank line. It is nil when even one row cannot fit.
 func PlanUsageFrameIn(title string, quotas []PlanQuota, width, height, top int, t config.Theme, details ...PlanDetail) ([]string, int) {
 	width = max(5, width)
 	inner := width - 4
 	body := planUsageRows(quotas, inner, t, details)
-	head := "\x1b[1m" + paint(fit(oneLine(title), inner), t.Text) + "\x1b[22m"
+	head := Bold(fit(oneLine(title), inner), t.Text)
 	if len(body)+4 <= height {
 		return sidebarBox(append([]string{head, ""}, body...), width, t, true, nil), 0
 	}
@@ -182,7 +173,7 @@ func planUsageRows(quotas []PlanQuota, inner int, t config.Theme, details []Plan
 		// Lay out plain text first. The countdown is not part of the value spans.
 		th := t
 		th.Text = color
-		rows := PluginInlineRows(d.Value, d.Spans, widgetLines(d.Value, inner, ""), th, false)
+		rows := pluginInlineRows(d.Value, d.Spans, widgetLines(d.Value, inner, ""), th, false)
 		if len(rows) == 0 {
 			continue
 		}
@@ -194,14 +185,7 @@ func planUsageRows(quotas []PlanQuota, inner int, t config.Theme, details []Plan
 				rows = append(rows, widgetLines(reset, inner, color)...)
 			}
 		}
-		if gap := inner - ansi.StringWidth(d.Label) - ansi.StringWidth(rows[0]); len(rows) == 1 && gap > 0 {
-			content = append(content, paint(d.Label, t.Muted)+strings.Repeat(" ", gap)+rows[0])
-			continue
-		}
-		content = append(content, widgetLines(d.Label, inner, t.Muted)...)
-		for _, row := range rows {
-			content = append(content, strings.Repeat(" ", max(0, inner-ansi.StringWidth(row)))+row)
-		}
+		content = append(content, alignValueRows(d.Label, rows, inner, t)...)
 	}
 	return content
 }
@@ -266,7 +250,7 @@ func meterRows(quotas []PlanQuota, w int, t config.Theme) []string {
 			reset = strings.Repeat(" ", resetWidth-ansi.StringWidth(item.reset)+2) + paint(item.reset, t.Muted)
 		}
 		rows = append(rows, paint(label, t.Text)+strings.Repeat(" ", labelWidth-ansi.StringWidth(label)+1)+
-			paint(strings.Repeat("━", filled), accent)+paint(strings.Repeat("─", cells-filled), t.Border)+
+			meterRail(filled, cells, accent, t.Border)+
 			strings.Repeat(" ", shareWidth-ansi.StringWidth(item.share)+1)+paint(item.share, shareColor)+reset)
 	}
 	return rows
@@ -306,14 +290,26 @@ func tokenRow(label, value string, w int, t config.Theme) []string {
 	return valueRow(label, value, w, t, Variant(value == "—", t.Muted, t.Text))
 }
 
+func meterRail(filled, total int, accent, border string) string {
+	return paint(strings.Repeat("━", filled), accent) + paint(strings.Repeat("─", total-filled), border)
+}
+
 func valueRow(label, value string, w int, t config.Theme, color string) []string {
-	gap := w - ansi.StringWidth(label) - ansi.StringWidth(value)
-	if gap >= 1 {
+	if gap := w - ansi.StringWidth(label) - ansi.StringWidth(value); gap >= 1 {
 		return []string{paint(label, t.Muted) + strings.Repeat(" ", gap) + paint(value, color)}
 	}
+	return alignValueRows(label, widgetLines(value, w, color), w, t)
+}
+
+func alignValueRows(label string, styledRows []string, w int, t config.Theme) []string {
+	if len(styledRows) == 1 {
+		if gap := w - ansi.StringWidth(label) - ansi.StringWidth(styledRows[0]); gap >= 1 {
+			return []string{paint(label, t.Muted) + strings.Repeat(" ", gap) + styledRows[0]}
+		}
+	}
 	rows := widgetLines(label, w, t.Muted)
-	for _, line := range widgetLines(value, w, color) {
-		rows = append(rows, strings.Repeat(" ", max(0, w-ansi.StringWidth(line)))+line)
+	for _, row := range styledRows {
+		rows = append(rows, strings.Repeat(" ", max(0, w-ansi.StringWidth(row)))+row)
 	}
 	return rows
 }

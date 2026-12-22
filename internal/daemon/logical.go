@@ -17,10 +17,6 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-func (s *Server) discoveryChanged() {
-	s.notifyIndexedSessions()
-}
-
 func (s *Server) notifyIndexedSessions() {
 	s.broadcast(proto.EventSessionsChanged, struct{}{})
 }
@@ -85,15 +81,15 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			err = problem(proto.CodeBadRequest, "provide logicalId only")
 			break
 		}
-		ms, e := s.index.Members(p.ctx, v.LogicalID)
-		if e != nil {
-			err = e
-			break
-		}
-		if len(ms) == 0 {
+		m, e := s.index.CurrentMember(p.ctx, v.LogicalID)
+		if errors.Is(e, sql.ErrNoRows) {
 			if _, err = s.index.Get(p.ctx, v.LogicalID); err == nil {
 				err = logicalUnavailable("identity_pending")
 			}
+			break
+		}
+		if e != nil {
+			err = e
 			break
 		}
 		if editFile {
@@ -110,16 +106,16 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 				break
 			}
 			if f.Method == proto.MethodSessionsDelete && v.DeleteAll != "" {
-				err = s.deleteAll(p.ctx, row, ms, v.DeleteAll)
+				err = s.deleteAll(p.ctx, row, m, v.DeleteAll)
 				break
 			}
-			if len(ms) == 1 && backend.IndexPolicy(ms[0].Key.Kind).NativeMutation {
-				if file := s.primaryFilePath(ms[0]); file != "" && !row.Hidden {
+			if backend.IndexPolicy(m.Key.Kind).NativeMutation {
+				if file := s.primaryFilePath(m); file != "" && !row.Hidden {
 					v.File, v.LogicalID = file, row.ID
 					s.mutate(p, f.ID, v)
 					return
 				}
-				err = s.mutateLogicalFile(p.ctx, row, ms[0], v.rename, v.Name, nil)
+				err = s.mutateLogicalFile(p.ctx, row, m, v.rename, v.Name, nil)
 				break
 			}
 			if f.Method == proto.MethodSessionsDelete {
@@ -275,7 +271,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 type searchBatch struct {
 	// Window bounds relative to the start of this batch of matches.
 	start, end int
-	members    map[string][]catalog.Member
+	members    map[string]catalog.Member
 }
 
 // Search batches catalog reads but retains only the requested window. Even
@@ -340,36 +336,34 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 	titles := make(map[string][]driver.TitleRequest)
 	positions := make(map[driver.NativeKey]int, len(rows))
 	for _, v := range rows {
-		ms := members[v.ID]
+		m, hasMember := members[v.ID]
 		a := proto.SessionSummary{SelectedRoute: v.SelectedRoute, SelectionVersion: v.SelectionVersion, LogicalID: v.ID, ParentLogicalID: v.ParentID, Cwd: v.CWD, Name: v.Name, Modified: v.Activity}
-		a.Source, a.Availability = s.describe(ms)
+		a.Source, a.Availability = s.describe(m, hasMember)
 		if params.Source != "" && params.Source != a.Source {
 			continue
 		}
 		if search == nil {
-			a.DeleteAll = s.deleteAllHint(v.ID, v.Hidden, ms)
+			a.DeleteAll = s.deleteAllHint(v.ID, v.Hidden, m)
 		} else if params.Query == "" && (len(r.Sessions) < search.start || len(r.Sessions) >= search.end) {
 			// Source-only matches need IDs but not off-page titles.
 			r.Sessions = append(r.Sessions, a)
 			continue
 		}
-		var titleMember catalog.Member
-		if len(ms) == 1 {
-			titleMember = ms[0]
-			a.NativeID = ms[0].Key.ID
+		if hasMember {
+			a.NativeID = m.Key.ID
 			// A missing file's old path could now identify another session.
 			// Have clients delete the indexed owner by logical ID instead.
-			if ms[0].Availability != "missing" {
-				a.File = s.primaryFilePath(ms[0])
+			if m.Availability != "missing" {
+				a.File = s.primaryFilePath(m)
 			}
-			a.NativeDelete = a.File == "" && s.nativeFileOwner(ms[0])
+			a.NativeDelete = a.File == "" && s.fileDeleteOwner(m) != nil
 		}
 		// Reuse an opened reader's bounded display title without parsing
 		// native history during enumeration or treating cold views as live.
 		s.mu.Lock()
 		if h := s.logicalHandleLocked(v.ID, a.File); h != nil {
 			l := h.listed
-			single := len(ms) == 1 && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
+			single := hasMember && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
 			if single && running(l.Phase) {
 				a.Session, a.Status = l.Session, l.Status
 			}
@@ -381,8 +375,8 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 			}
 		}
 		s.mu.Unlock()
-		if titleMember.Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
-			key := titleMember.Key
+		if hasMember && m.Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
+			key := m.Key
 			titles[a.Source] = append(titles[a.Source], driver.TitleRequest{Key: key, CWD: a.Cwd, Modified: a.Modified})
 			positions[key] = len(r.Sessions)
 		}
@@ -410,34 +404,23 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 	return nil
 }
 
-func (s *Server) describe(ms []catalog.Member) (string, string) {
-	if len(ms) != 1 {
+func (s *Server) describe(m catalog.Member, ok bool) (string, string) {
+	if !ok {
 		return "", "history_unavailable"
 	}
-	m := ms[0]
-	i, ok := s.backends.Lookup(m.Instance)
-	matches := func(i driver.Instance, alias bool) bool {
-		if i.Kind != m.Key.Kind || i.Driver == nil {
-			return false
-		}
-		ns, scoped := i.Driver.(interface{ DiscoveryNamespace() string })
-		if scoped {
-			return ns.DiscoveryNamespace() == m.Key.Namespace
-		}
-		return !alias
-	}
-	if ok && matches(i, false) {
+	i, found := s.backends.Lookup(m.Instance)
+	if found && driverMatchesKey(i, m.Key, false) {
 		return m.Instance, m.Availability
 	}
 	aliases, err := s.index.Aliases(s.ctx, m.Key)
 	if err == nil {
 		for _, id := range aliases {
-			if candidate, on := s.backends.Lookup(id); on && matches(candidate, true) {
+			if candidate, on := s.backends.Lookup(id); on && driverMatchesKey(candidate, m.Key, true) {
 				return id, m.Availability
 			}
 		}
 	}
-	if !ok {
+	if !found {
 		return m.Instance, "disabled"
 	}
 	return m.Instance, "unavailable"
@@ -467,11 +450,8 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		return err
 	}
 	defer release()
-	ms, err := s.index.Members(p.ctx, row.ID)
-	if err != nil {
-		return err
-	}
-	if len(ms) == 0 {
+	m, err := s.index.CurrentMember(p.ctx, row.ID)
+	if errors.Is(err, sql.ErrNoRows) {
 		// A writer may acknowledge a prompt before publishing its first native
 		// entry. Only its creator can follow that live reservation.
 		if h := s.recoveryHandle(row.ID); h != nil && h.post(func() {
@@ -492,21 +472,21 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		}
 		return logicalUnavailable("identity_pending")
 	}
-	if len(ms) != 1 {
-		return logicalUnavailable("binding_changed")
+	if err != nil {
+		return err
 	}
-	if ms[0].Availability == "deleted" {
+	if m.Availability == "deleted" {
 		return problem(proto.CodeNotFound, "session deleted")
 	}
-	source, availability := s.describe(ms)
-	if availability == "cwd_changed" && s.primaryFilePath(ms[0]) != "" {
+	source, availability := s.describe(m, true)
+	if availability == "cwd_changed" && s.primaryFilePath(m) != "" {
 		// Discovery already observed the same drift as verifyFileMember.
 		// Do not replace the selected file handle with a fileless reader.
 		return logicalUnavailable("cwd_changed")
 	}
 	var file string
 	if availability == "available" {
-		file = s.primaryFilePath(ms[0])
+		file = s.primaryFilePath(m)
 	}
 	var previous *handle
 	for {
@@ -525,7 +505,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		// A cold reader owns no native resources. Reopen from current evidence
 		// when a read failed or ownership changed; never recycle an old
 		// snapshot as if it described the new membership.
-		if h.file != file || h.availability != availability || !h.sameColdMember(ms) {
+		if h.file != file || h.availability != availability || h.coldMember != m {
 			s.mu.Lock()
 			isLive := running(h.listed.Phase)
 			s.mu.Unlock()
@@ -544,7 +524,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			continue
 		}
 		if file != "" {
-			current, _, err := s.verifyFileMember(p.ctx, file, row.ID, ms[0].Key)
+			current, _, err := s.verifyFileMember(p.ctx, file, row.ID, m.Key)
 			if err != nil {
 				return err
 			}
@@ -570,14 +550,14 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	h := newHandle(s, file, row.CWD)
 	h.logicalID, h.parentID, h.source, h.availability = row.ID, row.ParentID, source, availability
 	h.setSelection(row)
-	h.coldMember = ms[0]
+	h.coldMember = m
 	h.modified = row.Activity
 	// Read native history outside membership locks and without creating a writer.
 	if file != "" {
 		if _, err := s.sessionPath(file, false); err != nil {
 			return err
 		}
-		checked, _, err := s.verifyFileMember(p.ctx, file, row.ID, ms[0].Key)
+		checked, _, err := s.verifyFileMember(p.ctx, file, row.ID, m.Key)
 		if err != nil {
 			return err
 		}
@@ -586,13 +566,13 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	if availability == "available" {
 		h.refreshSelectedFile()
 		i, _ := s.backends.Lookup(source) // authenticated read locator, not a send selection
-		span, err := readRouteSpan(p.ctx, i.Driver, ms[0].Key, driver.Span{}, h.routePreparation(ms[0].Key))
+		span, err := readRouteSpan(p.ctx, i.Driver, m.Key, driver.Span{}, h.routePreparation(m.Key))
 		if err != nil {
 			h.availability = "history_unavailable"
 		} else {
 			h.installRouteHistory(span)
-			s.contexts.restore(&h.state.Stats, ms[0].Key, span.History.Fingerprint)
-			h.state.ID = ms[0].Key.ID
+			s.contexts.restore(&h.state.Stats, m.Key, span.History.Fingerprint)
+			h.state.ID = m.Key.ID
 		}
 	}
 	s.reconcileOpen(p.ctx, row.ID, file, h.selected)
@@ -610,11 +590,14 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	if err != nil {
 		return err
 	}
-	members, err := s.index.Members(p.ctx, row.ID)
+	currentMember, err := s.index.CurrentMember(p.ctx, row.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return logicalUnavailable("binding_changed")
+	}
 	if err != nil {
 		return err
 	}
-	if current.SelectionVersion != row.SelectionVersion || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || !slices.Equal(members, ms) {
+	if current.SelectionVersion != row.SelectionVersion || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || currentMember != m {
 		return logicalUnavailable("binding_changed")
 	}
 	h.primePresentation()

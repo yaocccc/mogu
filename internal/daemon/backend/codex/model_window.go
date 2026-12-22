@@ -2,11 +2,12 @@ package codex
 
 import (
 	"context"
-	"io"
+	"errors"
 	"os"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 )
 
 // Some App Server versions advertise a model but omit its window. Only use
@@ -26,29 +27,16 @@ func (d *Driver) cachedWindow(ctx context.Context, model string) int {
 func readModelWindow(ctx context.Context, dir, model string) int {
 	const name = "models_cache.json"
 	const limit = 4 << 20
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return 0
-	}
-	defer root.Close()
-	st, err := root.Lstat(name)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0022 != 0 || st.Size() > limit {
-		return 0
-	}
-	if age := time.Since(st.ModTime()); age < 0 || age > 24*time.Hour {
-		return 0
-	}
-	f, err := root.Open(name)
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !os.SameFile(st, info) || !info.Mode().IsRegular() {
-		return 0
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil || int64(len(data)) != st.Size() {
+	data, info, err := fsutil.ReadRootFile(dir, name, limit, func(st os.FileInfo) error {
+		if st.Mode().Perm()&0022 != 0 {
+			return errors.New("untrusted permissions")
+		}
+		if age := time.Since(st.ModTime()); age < 0 || age > 24*time.Hour {
+			return errors.New("stale cache")
+		}
+		return nil
+	})
+	if err != nil || int64(len(data)) != info.Size() {
 		return 0
 	}
 	var cache struct {

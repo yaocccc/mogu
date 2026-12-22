@@ -41,7 +41,8 @@ type Counts struct {
 	partial               bool
 }
 
-func chars(s string) int {
+// UTF16Len counts UTF-16 code units, matching JavaScript's String.length.
+func UTF16Len(s string) int {
 	n := 0
 	for _, r := range s {
 		n += utf16.RuneLen(r)
@@ -63,13 +64,13 @@ func Measure(parts []Block, err error) Counts {
 func (c *Counts) add(b *Block) {
 	switch b.Type {
 	case "text":
-		c.body += chars(b.Text)
+		c.body += UTF16Len(b.Text)
 	case "image":
 		c.body += 4800
 	case "thinking":
-		c.thinking += chars(b.Thinking)
+		c.thinking += UTF16Len(b.Thinking)
 	case "toolCall":
-		c.calls += chars(b.Name) + chars(string(b.Arguments))
+		c.calls += UTF16Len(b.Name) + UTF16Len(string(b.Arguments))
 		c.partial = c.partial || b.Name == "" || len(b.Arguments) == 0
 	default:
 		c.partial = true
@@ -81,7 +82,7 @@ func content(raw json.RawMessage) Counts {
 	if len(raw) > 0 && raw[0] == '"' {
 		var s string
 		err := json.Unmarshal(raw, &s)
-		return Counts{body: chars(s), partial: err != nil}
+		return Counts{body: UTF16Len(s), partial: err != nil}
 	}
 	// Stream optional arrays: even a small malformed edit can contain
 	// millions of empty elements. Never allocate a Block slice for them.
@@ -167,9 +168,9 @@ func ReplayPrefix(path []Entry) (*contextdata.ContextBreakdown, bool) {
 			if edited || (len(e.SystemMessage) != 0 && !prompt.apply(e.SystemMessage)) {
 				return nil, false
 			}
-			out.add("compacted", chars(e.Summary))
+			out.add("compacted", UTF16Len(e.Summary))
 		case "branch_summary":
-			out.add("compacted", chars(e.Summary))
+			out.add("compacted", UTF16Len(e.Summary))
 		case "message", "custom_message":
 			if e.Type == "custom_message" {
 				e.Role, e.Counts = "custom", content(e.Content)
@@ -224,11 +225,11 @@ func (d *breakdown) message(e Entry) {
 		if json.Unmarshal(e.Message, &bash) != nil {
 			d.Partial = true
 		} else if !bash.ExcludeFromContext {
-			d.add("other", chars(bash.Command)+chars(bash.Output))
+			d.add("other", UTF16Len(bash.Command)+UTF16Len(bash.Output))
 		}
 		return
 	case "branchSummary", "compactionSummary":
-		d.add("compacted", chars(e.Summary))
+		d.add("compacted", UTF16Len(e.Summary))
 		return
 	default:
 		d.add("other", c.body)

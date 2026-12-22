@@ -11,7 +11,6 @@ import (
 
 type driverRules struct {
 	QualifiedNames bool
-	Transcripts    bool
 }
 
 // An adapter without tool declarations is not a valid plugin target.

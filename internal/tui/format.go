@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
@@ -43,7 +42,7 @@ func padded(s string, w int, marker string) string {
 }
 
 // line makes untrusted backend text safe for a single terminal row.
-func line(s string) string { return strings.Join(strings.Fields(render.Clean(s)), " ") }
+func line(s string) string { return render.OneLine(s) }
 
 // wrapText cleans untrusted text and wraps it to w cells, keeping paragraphs.
 func wrapText(s string, w int) []string {
@@ -62,28 +61,28 @@ func paintWrapped(rows []string, text string, width int, color string) []string 
 	return rows
 }
 
-func paint(s, c string) string {
-	if c == "" || s == "" {
-		return s
-	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Render(s)
-}
-
-func bold(s, c string) string {
-	st := lipgloss.NewStyle().Bold(true)
-	if c != "" {
-		st = st.Foreground(lipgloss.Color(c))
-	}
-	return st.Render(s)
-}
+func paint(s, c string) string { return render.Paint(s, c) }
+func bold(s, c string) string  { return render.Bold(s, c) }
 
 // fitRows returns exactly h rows, each exactly w cells wide.
 func fitRows(rows []string, w, h int) []string {
 	out := make([]string, max(0, h))
 	for i := range out {
-		out[i] = fit(rowAt(rows, i), w)
+		out[i] = fit(render.At(rows, i), w)
 	}
 	return out
+}
+
+// plainBox frames styled lines in a single-color rounded border of outer width w.
+func plainBox(lines []string, w int, pad, borderColor string) []string {
+	rule, edge := strings.Repeat("─", w-2), paint("│", borderColor)
+	inner := w - 2 - 2*len(pad)
+	box := make([]string, len(lines)+2)
+	box[0], box[len(box)-1] = paint("╭"+rule+"╮", borderColor), paint("╰"+rule+"╯", borderColor)
+	for i, s := range lines {
+		box[i+1] = edge + pad + fit(s, inner) + pad + edge
+	}
+	return box
 }
 
 // backdrop keeps screen columns [left,right) of a styled row. A wide glyph
@@ -170,13 +169,4 @@ func tokens(v float64) string {
 		return fmt.Sprintf("%.0f", v)
 	}
 	return "0"
-}
-
-func itoa(n int) string { return fmt.Sprint(n) }
-
-func rowAt(rows []string, i int) string {
-	if i >= 0 && i < len(rows) {
-		return rows[i]
-	}
-	return ""
 }

@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, type VueWrapper } from '@vue/test-utils'
-import type { Tab } from '@/stores/sessions'
+import { queuedTexts, type Tab } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { language } from '@/lib/i18n'
 import { meta, readyTab } from '../../../tests/helpers'
 import QueuedMessages from './QueuedMessages.vue'
-import { queuedTexts } from './queued'
 
 // Stands in for the store's session.dequeue (tested with the composer).
 const taken = vi.hoisted(() => [] as string[])

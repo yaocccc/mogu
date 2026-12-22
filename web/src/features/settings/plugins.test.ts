@@ -35,7 +35,7 @@ async function setup(infoFields: Record<string, unknown> = {}) {
     sock().reply(sock().request(Methods.DaemonInfo)!.id!, info(over))
     await flush(10)
   }
-  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000', remember: false })
+  const ready = connection.connect({ url: 'ws://127.0.0.1:8765/ws', credential: 'mogu_dev_testcredential00000000' })
   await open()
   await ready
   const count = (method: string) => sock().sent.filter((f) => f.method === method).length
@@ -286,12 +286,9 @@ describe('plugin settings', () => {
     const w = await show()
     const data = list()
     data.plugins[1].toolViews = ['pi:review', 'codex:report']
-    data.plugins[1].toolViewRPCs = ['worker.transcript']
     await reply(Methods.PluginsList, data)
     expect(w.findAll('[data-tool-views]')).toHaveLength(1)
     expect(w.get('[data-plugin="quota"] [data-tool-views]').text()).toContain('pi:review, codex:report')
-    expect(w.findAll('[data-tool-view-rpcs]')).toHaveLength(1)
-    expect(w.get('[data-plugin="quota"] [data-tool-view-rpcs]').text()).toContain('worker.transcript')
     w.unmount()
   })
 

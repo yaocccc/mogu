@@ -145,7 +145,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		h.routes.acceptedDebt = &acceptedDebt{
 			op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch,
 			lateTurnReceipt: w != nil && w.ExecutionPolicy().LateTurnReceipt,
-			mode:            liveReceipt, receipt: r, retry: time.After(time.Second),
+			mode:            liveReceipt, receipt: r, retryBackoff: retryBackoff{retry: time.After(time.Second)},
 		}
 		e = catalog.ErrUnresolved
 	}
@@ -178,13 +178,6 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	}
 	j.respond(statusOf(j.op), e)
 	h.publish()
-}
-func (h *handle) finishTurn(turn string, ok bool) {
-	ops := h.routes.turns[turn]
-	if len(ops) == 0 {
-		return
-	}
-	h.finishRouteOps(turn, ok, ops, nil)
 }
 func (h *handle) finishRouteOps(turn string, ok bool, ops, remaining []catalog.Operation) {
 	reason := ""
@@ -230,25 +223,10 @@ func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Op
 
 // preflightRetry backs off a requeued next input. It never proves idle:
 // the writer must check again before dispatch.
-type preflightRetry struct {
-	delay time.Duration
-	retry <-chan time.Time
-}
-
-func (p *preflightRetry) retryChan() <-chan time.Time {
-	if p == nil {
-		return nil
-	}
-	return p.retry
-}
+type preflightRetry = retryBackoff
 
 func (h *handle) clearPreflightRetry() {
 	h.routes.preflightRetry = nil
-}
-
-func (h *handle) deferPreflightRetry(p *preflightRetry) {
-	p.delay = min(max(100*time.Millisecond, p.delay*2), 10*time.Second)
-	p.retry = time.After(p.delay)
 }
 
 func (h *handle) retryPreflight() {
@@ -258,11 +236,47 @@ func (h *handle) retryPreflight() {
 	}
 	p.retry = nil
 	if h.routes.queue.len() > 0 && !h.routes.paused && h.busy() {
-		h.deferPreflightRetry(p)
+		p.backoff(100*time.Millisecond, 10*time.Second)
 		return
 	}
 	h.clearPreflightRetry()
 	h.pumpRoute()
+}
+
+// A next input can lose its idle slot while the preflight read is in
+// progress. Keep the original operation ahead of later inputs. This is only
+// safe before any setter or prompt has been attempted.
+func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
+	r := &h.routes
+	if !r.preparing(j) {
+		return
+	}
+	if j.op.Intent != "next" || j.op.State != "registered" && j.op.State != "queued" ||
+		j.op.OriginID != "" || r.transition.Load() || h.creation != nil || j.member.Key.ID == "" {
+		h.routeNotWritten(j, reason)
+		return
+	}
+	if !r.queue.reserve(j) {
+		h.routeNotWritten(j, reason) // a known not-written reason clients restore
+		return
+	}
+	if j.op.State == "registered" && h.advance(j, "queued", "", "") != nil {
+		// Keep the reservation until readback or shutdown.
+		h.readFailedTransition(j, readRequeue, reason)
+		return
+	}
+	r.sending = nil
+	r.queue.restoreReserved(j)
+	// The timer is only a wakeup. A head can run early or be replaced;
+	// another input's timer does not give this one retry eligibility.
+	if r.preflightRetry == nil {
+		p := &preflightRetry{delay: j.preflightBackoff}
+		r.preflightRetry = p
+		p.backoff(100*time.Millisecond, 10*time.Second)
+		j.retry, j.preflightBackoff = preflightRequeued, p.delay
+	}
+	h.publish()
+	j.respond(statusOf(j.op), nil)
 }
 
 // Losing a binding after the dispatch boundary is never a negative receipt.

@@ -4,11 +4,12 @@ package activity
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
+
+	scan "github.com/yaocccc/mogu/internal/daemon/backend/activity"
 )
 
 type Source struct{ AgentDir string }
@@ -37,36 +38,12 @@ func (s Source) Walk(ctx context.Context, visit func(string, *os.File, os.FileIn
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() {
-			return nil
-		}
-		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		opened, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
-			return fmt.Errorf("session file changed while opening: %s", path)
-		}
-		if err := visit(path, f, opened); err != nil {
-			return err
-		}
-		return checkSessionFileIdentity(path, opened)
+		return scan.VisitRegular(
+			func() (*os.File, error) { return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) },
+			info,
+			func() (os.FileInfo, error) { return os.Lstat(path) },
+			"session file "+path,
+			func(f *os.File, opened os.FileInfo) error { return visit(path, f, opened) },
+		)
 	})
-}
-
-// Reject path replacement, but allow the active writer to append.
-func checkSessionFileIdentity(path string, opened os.FileInfo) error {
-	current, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !current.Mode().IsRegular() || !os.SameFile(opened, current) {
-		return fmt.Errorf("session file changed while reading: %s", path)
-	}
-	return nil
 }

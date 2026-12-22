@@ -23,7 +23,7 @@ type Registry struct {
 }
 
 func New(templates ...*Template) *Registry {
-	r := &Registry{templates: map[string]map[string]*Template{"card": {}, "usage": {}, "transcript": {}}}
+	r := &Registry{templates: map[string]map[string]*Template{"card": {}, "usage": {}}}
 	rand.Read(r.secret[:])
 	for _, t := range templates {
 		if t == nil || t.kind == "summary" {
@@ -111,14 +111,8 @@ func (e *evaluation) lookup(path, row *node) *node {
 	case "details":
 		n = e.details
 	}
-	if n != nil && n.hidden {
-		return nil
-	}
 	for _, key := range path.path[1:] {
 		n = n.get(key)
-		if n != nil && n.hidden {
-			return nil
-		}
 	}
 	if n.missing() {
 		return nil
@@ -231,9 +225,6 @@ func (e *evaluation) format(n *node, format string) string {
 		// A title-sized excerpt, without formatting an entire report as JSON.
 		if len(n.list) > 0 {
 			n = n.list[0]
-			if n.hidden {
-				return ""
-			}
 		}
 		line, _, more := strings.Cut(strings.TrimSpace(clean(n.str())), "\n")
 		count := 0
@@ -299,9 +290,6 @@ func (e *evaluation) format(n *node, format string) string {
 
 // Keep structured values intact without recursively expanding nested arrays.
 func lineValue(n *node) string {
-	if n.hidden {
-		return ""
-	}
 	if s, ok := n.scalar.(string); ok {
 		s = clean(s)
 		if strings.TrimSpace(s) == "" {
@@ -361,7 +349,7 @@ func (e *evaluation) countBy(v, row *node) (string, bool) {
 		if !e.spend(0) {
 			return "", false
 		}
-		if item.scalar == nil && item.obj == nil && item.list == nil {
+		if item.missing() {
 			continue
 		}
 		key := ""

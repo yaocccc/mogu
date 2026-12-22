@@ -31,8 +31,7 @@ func TestNativeSessionExcludesExtensionImplementations(t *testing.T) {
 		for _, spec := range f.Imports {
 			path, err := strconv.Unquote(spec.Path.Value)
 			require.NoError(t, err)
-			if path == "github.com/yaocccc/mogu/internal/daemon/extensionapi" ||
-				path == "github.com/yaocccc/mogu/internal/daemon/extensions" || strings.HasPrefix(path, "github.com/yaocccc/mogu/internal/daemon/extensions/") {
+			if path == "github.com/yaocccc/mogu/internal/daemon/extensions" || strings.HasPrefix(path, "github.com/yaocccc/mogu/internal/daemon/extensions/") {
 				t.Errorf("session must not import extension implementations: %s -> %s", name, path)
 			}
 		}

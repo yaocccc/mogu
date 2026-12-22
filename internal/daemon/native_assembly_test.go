@@ -53,7 +53,6 @@ func bindTestPiHistory(t *testing.T, h *handle) {
 		h.state.ID = "s"
 	}
 	h.file = filepath.Join(d.StorageRoot(), "sessions", "test.jsonl")
-	h.state.File = h.file
 	require.NoError(t, os.MkdirAll(filepath.Dir(h.file), 0700))
 	header := marshal(map[string]string{"type": "session", "id": h.state.ID, "cwd": h.state.Cwd})
 	require.NoError(t, os.WriteFile(h.file, append(header, '\n'), 0600))
@@ -98,6 +97,10 @@ func newPiToolActor(u *toolUsage) (pisession.State, pisession.WorkingState) {
 	return pisession.State{}, pisession.WorkingState{Active: true, Extensions: u}
 }
 
+func applyPiRaw(s *pisession.State, raw json.RawMessage, w *pisession.WorkingState, now time.Time, owned []pisession.Item) (bool, pisession.ItemChange) {
+	return s.ApplyRecord(pisession.ActorRecord{Raw: raw}, w, now, owned)
+}
+
 func decodePiActorEvent(data string) (pirpc.Event, pisession.ActorRecord, bool) {
 	return pirpc.DecodeActorEvent([]byte(data))
 }
@@ -119,7 +122,7 @@ func decodePiToolBatch(t *testing.T, batch []string) ([]pisession.ActorRecord, [
 }
 
 func newPiTestWorking(s *Server) pisession.WorkingState {
-	w := pisession.WorkingState{NewExtensions: func() pisession.WorkingUsageObserver {
+	w := pisession.WorkingState{NewExtensions: func() driver.ToolUsageObserver {
 		return newToolUsage(s.plugins.toolViews(), "pi")
 	}}
 	w.Reset()
@@ -138,7 +141,7 @@ func checkToolUsageActorAndReplay(t *testing.T) func(string, float64, float64) {
 		t.Helper()
 		_, record, ok := decodePiActorEvent(raw)
 		require.That(t, ok, raw)
-		actor.ApplyActorRecords([]pisession.ActorRecord{record}, &live, now, nil)
+		actor.ApplyRecord(record, &live, now, nil)
 		replay.Apply(json.RawMessage(raw), now)
 		for _, state := range []*pisession.WorkingState{&live, &replay} {
 			w := state.View()

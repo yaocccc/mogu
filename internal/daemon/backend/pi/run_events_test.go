@@ -97,16 +97,10 @@ func TestPiTerminalEvidenceIndependentOfDisplay(t *testing.T) {
 }
 
 func TestPiAssistantText(t *testing.T) {
-	msg := []byte(`{"message":{"role":"assistant","content":[{"type":"thinking","text":"secret"},{"type":"toolCall","text":"args"},{"type":"text","text":"answer"}]}}`)
-	got := AssistantText(msg)
+	got := visible(message{Role: "assistant", Content: json.RawMessage(`[{"type":"thinking","text":"secret"},{"type":"toolCall","text":"args"},{"type":"text","text":"answer"}]`)})
 	require.That(t, got == "answer", got)
-	require.That(t, AssistantText([]byte(`{"message":{"role":"toolResult","content":"secret"}}`)) == "", "tool output emitted")
-	for _, child := range []string{
-		`{"parentToolCallId":"p","message":{"role":"assistant","content":"child"}}`,
-		`{"message":{"role":"assistant","parentToolCallId":"p","content":"child"}}`,
-	} {
-		require.That(t, AssistantText([]byte(child)) == "", "child output emitted")
-	}
+	require.That(t, visible(message{Role: "toolResult", Content: json.RawMessage(`"secret"`)}) == "", "tool output emitted")
+	require.That(t, visible(message{Role: "assistant", ParentToolCallID: "p", Content: json.RawMessage(`"child"`)}) == "", "child output emitted")
 }
 
 func TestLargeFrameIsNotTerminalEvidence(t *testing.T) {

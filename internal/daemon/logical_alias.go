@@ -109,7 +109,7 @@ func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (c
 			err = logicalUnavailable("identity_pending")
 		}
 	}
-	if err == nil && cwd != v.RawCWD && (v.CWD == "" || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != v.CWD) {
+	if err == nil && cwd != v.RawCWD && (v.CWD == "" || !driver.ValidMetadataCWD(cwd) || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != v.CWD) {
 		// A header ID alone does not authorize moving an indexed task into
 		// another project, even on the same inode.
 		return v, m, logicalUnavailable("cwd_changed")
@@ -148,11 +148,8 @@ func (s *Server) primaryFilePath(m catalog.Member) string {
 	}
 	return filepath.Join(d.DiscoveryNamespace(), rel)
 }
-func (s *Server) hasFileAlias(v catalog.Logical, ms []catalog.Member) bool {
-	return len(ms) == 1 && !v.Hidden && s.primaryFilePath(ms[0]) != ""
-}
-func (h *handle) sameColdMember(ms []catalog.Member) bool {
-	return len(ms) == 1 && h.coldMember == ms[0]
+func (s *Server) hasFileAlias(v catalog.Logical, m catalog.Member) bool {
+	return !v.Hidden && s.primaryFilePath(m) != ""
 }
 
 func readsHistory(method string) bool {
@@ -179,7 +176,7 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 	s.mu.Unlock()
 	if creation != nil {
 		// An unbound reservation isn't an alias or a general-purpose handle.
-		if (p != creation.creator && method != proto.MethodSessionSubscribe) || method == proto.MethodSessionOpen || method == proto.MethodSessionFork {
+		if (p != creation.creator && method != proto.MethodSessionSubscribe) || method == proto.MethodSessionFork {
 			return logicalUnavailable("identity_pending")
 		}
 		if reading || fileSearch {
@@ -191,32 +188,35 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 	}
 	switch {
 	case reading:
-		ms, err := s.index.Members(ctx, id)
+		m, err := s.index.CurrentMember(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return logicalUnavailable("binding_changed")
+		}
 		if err != nil {
 			return err
 		}
-		if !h.sameColdMember(ms) {
+		if h.coldMember != m {
 			return logicalUnavailable("binding_changed")
 		}
 		return nil
-	case fileSearch, method == proto.MethodSessionWorkerTranscript && h.file != "" && creation == nil:
+	case fileSearch:
 		row, err := s.index.Get(ctx, id)
 		if err != nil {
 			return err
 		}
-		ms, err := s.index.Members(ctx, id)
+		m, err := s.index.CurrentMember(ctx, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return logicalUnavailable("logical_session_required")
+		}
 		if err != nil {
 			return err
 		}
-		if !s.hasFileAlias(row, ms) || !h.sameColdMember(ms) ||
-			fileSearch && !s.index.SelectionApplied(ctx, id, ms[0].Key) {
+		if !s.hasFileAlias(row, m) || h.coldMember != m || !s.index.SelectionApplied(ctx, id, m.Key) {
 			return logicalUnavailable("logical_session_required")
 		}
 		return nil
-	case method == proto.MethodSessionDialog || method == proto.MethodSessionWorkerTranscript:
+	case method == proto.MethodSessionDialog:
 		return nil // actor checks subscription, live occurrence and binding epoch
-	case method == proto.MethodSessionClose:
-		return nil
 	case method == proto.MethodSessionFork:
 		return nil // actor checks ownership and the selected cursor
 	}

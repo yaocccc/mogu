@@ -7,15 +7,26 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/tui/toolviews/cards"
 )
+
+// Shared speed multipliers are presentation-only; the route supplies the levels.
+var speedMultipliers = map[string]string{"normal": "x1", "fast": "x2.5", "ultrafast": "x8"}
+
+func speedMultiplier(mode string) string { return speedMultipliers[mode] }
+
+func speedLabel(mode string) string {
+	if x := speedMultiplier(mode); x != "" {
+		return mode + " " + x
+	}
+	return "normal x1"
+}
 
 // fastSuffix is the footer's multiplier; normal has none.
 func fastSuffix(mode string) string {
 	if mode == "normal" {
 		return ""
 	}
-	return cards.SpeedMultiplier(mode)
+	return speedMultiplier(mode)
 }
 
 type fastState struct {

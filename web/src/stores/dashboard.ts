@@ -9,7 +9,7 @@ export const dash = reactive({
   active: false as false | 'history' | 'passive',
   inflight: false,
   /** History refused on this connection. Plugin cards can still subscribe passively. */
-  off: '' as '' | 'unsupported' | 'failed',
+  off: '' as '' | 'failed',
   /** Worktree card of `gitCwd`. */
   gitCwd: '',
   git: null as GitStatus | null,

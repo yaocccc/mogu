@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
 	rpc "github.com/yaocccc/mogu/internal/daemon/backend/pi/runtime"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
@@ -78,19 +79,11 @@ func (g *identityGuard) state(ctx context.Context) (json.RawMessage, error) {
 	return raw, q.Err()
 }
 
-type liveBinding struct {
-	*binding
-	d        *Driver
-	cwd      string
-	guard    *identityGuard
-	reserved bool
-}
-
 // HistorySelection pins a lower bound for edits of a watched history.
 // While a writer is present only use its authenticated observations.
 func (d *Driver) HistorySelection(k driver.NativeKey) os.FileInfo {
 	if v, ok := d.active.Load(k); ok {
-		st, _ := v.(*liveBinding).guard.selected.Load().(os.FileInfo)
+		st, _ := v.(*binding).guard.selected.Load().(os.FileInfo)
 		return st
 	}
 	_, rel, err := d.locator(k)
@@ -104,12 +97,8 @@ func (d *Driver) HistorySelection(k driver.NativeKey) os.FileInfo {
 	return st
 }
 
-func (b *liveBinding) Close() error {
-	return b.closeWriter(false)
-}
-
 // Only the reserved, still-active writer may attest an unpersisted empty root.
-func (b *liveBinding) emptyRoot() (driver.History, error) {
+func (b *binding) emptyRoot() (driver.History, error) {
 	if !b.reserved {
 		return driver.History{}, driver.ErrHistory
 	}
@@ -137,7 +126,7 @@ func nativeIdle(raw json.RawMessage) (bool, error) {
 // ConfirmIdle brackets the authenticated native state with the event pump so
 // a stale reply cannot certify idle over a run or compaction transition.
 // The controller still serializes this point-in-time check with dispatch.
-func (b *liveBinding) ConfirmIdle(ctx context.Context) (bool, error) {
+func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
 	if err := b.check(ctx); err != nil {
 		return false, err
 	}
@@ -180,7 +169,7 @@ func (b *liveBinding) ConfirmIdle(ctx context.Context) (bool, error) {
 // The caller must serialize sealing with dispatch and establish quiescence. A
 // successful probe authenticates a point in time, not a promise of future idle.
 // Never substitute the last JSONL entry for an absent or unpersisted live leaf.
-func (b *liveBinding) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
+func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
 	var zero driver.History
 	if err := b.check(ctx); err != nil {
 		return zero, err
@@ -320,15 +309,9 @@ func branchDigests(q context.Context, leaf string, records []json.RawMessage) (m
 // native records structurally without rounding JSON numbers to float64. The
 // durable range fingerprint still uses the original persisted bytes.
 func entryDigest(raw []byte) ([sha256.Size]byte, error) {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	var value map[string]any
-	if err := d.Decode(&value); err != nil {
-		return [sha256.Size]byte{}, driver.ErrHistory
-	}
-	canonical, err := json.Marshal(value)
+	sum, err := fsutil.CanonicalJSONDigest(raw, true)
 	if err != nil {
 		return [sha256.Size]byte{}, driver.ErrHistory
 	}
-	return sha256.Sum256(canonical), nil
+	return sum, nil
 }

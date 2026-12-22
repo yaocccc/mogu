@@ -147,7 +147,7 @@ func TestBlockLimits(t *testing.T) {
 		{dashboard, `{{kind="meter",label="n",percent=-1}}`},
 		{dashboard, `{{kind="meter",label="n",percent=1,resetAt=1.2}}`},
 		{dashboard, `{{kind="list",rows={{text="a",timer={startedAt=2,finishedAt=1}}}}}`},
-		{dashboard, `{{kind="list",rows={{text="a",open={kind="subsession",task=1}}}}}`},
+		{dashboard, `{{kind="list",rows={{text="a",open={kind="unknown",task=1}}}}}`},
 		{dashboard, `{{kind="section",label="t",blocks={{kind="tabs",tabs={{key="a",title="A",blocks={}}}}}}}`},
 		{sidebar, `{{kind="list",rows={{text="x",blocks={{kind="table",table={{"x"}}}}}}}}`},
 		{dashboard, `{{kind="table",table={{"x","y"},{"z"}}}}`},

@@ -19,8 +19,8 @@ import (
 type Command struct{ payload map[string]any }
 
 func simple(typ string) Command { return Command{map[string]any{"type": typ}} }
-func (c Command) Write(ctx context.Context, client *rpc.Client, written chan<- struct{}) (json.RawMessage, error) {
-	return client.CallWritten(ctx, c.payload, written)
+func (c Command) Write(ctx context.Context, client *rpc.Client) (json.RawMessage, error) {
+	return client.Call(ctx, c.payload)
 }
 
 // WriteNotified releases controller admission after the write attempt,

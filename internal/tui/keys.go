@@ -173,24 +173,21 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	if cmd, ok := m.selectionKey(match); ok {
 		return cmd
 	}
-	t := m.current()
+	t := m.cur
 	// The model panel handles its bindings first; other keys pass through.
 	if cmd, ok := m.footerKey(t, match, ch, k.Code == tea.KeyEscape); ok {
 		return cmd
 	}
 	pane := m.focusedPluginPane()
-	if pane != nil && !pane.hasEdit && ch == "f8" && m.canReadRecording() {
-		return m.openRecording()
-	}
 	if pane != nil && (pane.hasEdit || k.Code == tea.KeyEscape) {
 		return m.pluginPanelKey(pane, k, ch)
 	}
-	// Esc closes nested pages before leaving the tool inspector.
+	// Esc closes the tool inspector (or backs out of a nested plugin detail view).
 	if k.Code == tea.KeyEscape && !m.sideFocus && m.inspectorOpen() {
 		m.backInspector()
 		return nil
 	}
-	// Thinking and tool expansion act on an open recording under the pointer.
+	// Scroll shortcuts act on a tool display inspector under the pointer.
 	if !m.sideFocus && m.inspectorToggle(match) {
 		return nil
 	}
@@ -445,13 +442,13 @@ func (m *Model) paste(content string) tea.Cmd {
 		return nil
 	}
 	start := m.startInput(content)
-	t := m.current()
+	t := m.cur
 	cmd := t.editor.Update("", tea.PasteMsg{Content: content})
 	return tea.Batch(start, cmd, m.updateCompletion(t))
 }
 
 func (m *Model) scroll(delta int) {
-	t := m.current()
+	t := m.cur
 	if m.showDashboard(t) {
 		// The dashboard scrolls on its own; clamped when drawn.
 		t.dashOffset = max(0, min(t.dashOffset+delta, m.dash.doc.LineCount()-max(0, m.lay.bodyHeight-t.askHeight)))

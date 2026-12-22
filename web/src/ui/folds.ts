@@ -27,13 +27,13 @@ export const foldScope = (p: TranscriptAfterProps) =>
   (p.tab?.id || p.session || (p.readonly ? 'readonly' : '')) + '|'
 
 /** A card follows its group's auto-open state until the user makes a choice. */
-export function cardFold(choices: ReturnType<typeof foldChoices>, followGroup = true) {
+export function cardFold(choices: ReturnType<typeof foldChoices>, fallback?: (p: ToolCardProps) => boolean) {
   return (p: ToolCardProps) => {
-    const ctx = inject<ToolFold>(TOOL_FOLD_KEY, { auto: () => false, scope: '' })
-    const id = computed(() => ctx.rowId ?? p.item.id)
-    const key = computed(() => (ctx.scope || foldScope(p)) + id.value)
+    const ctx = inject<ToolFold | null>(TOOL_FOLD_KEY, null)
+    const id = computed(() => ctx?.rowId ?? p.item.id)
+    const key = computed(() => (ctx?.scope || foldScope(p)) + id.value)
     const automatic = computed(() => !choices.has(key.value))
-    const open = computed(() => choices.get(key.value, automatic.value && followGroup && ctx.auto(id.value)))
+    const open = computed(() => choices.get(key.value, automatic.value && (ctx ? ctx.auto(id.value) : !!fallback?.(p))))
     return { open, automatic, toggle: () => choices.set(key.value, !open.value) }
   }
 }

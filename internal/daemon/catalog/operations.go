@@ -185,9 +185,6 @@ func (tx *writeTx) requireResolved(id string) {
 	}
 }
 
-func (s *Store) CheckDelivery(ctx context.Context, id string) error {
-	return noUncertainDelivery(ctx, s.rd, id)
-}
 func noUncertainDelivery(ctx context.Context, q reader, id string) error {
 	return checkPredicate(ctx, q, false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND ((kind IN `+submitKinds+` AND `+unresolvedSubmit+`) OR (kind='create' AND (stage='create_unknown' OR stage IN ('bound','creating') AND `+unconfirmedCreate+`)))) OR EXISTS(SELECT 1 FROM tail_fences WHERE logical_id=?)`, id, id)
 }
@@ -284,7 +281,7 @@ func (s *Store) RecoverOperations(ctx context.Context) error {
 }
 
 func (s *Store) PendingOperations(ctx context.Context, id string) ([]Operation, error) {
-	return collect(ctx, s.rd, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND (stage IN ('creating','create_unknown') OR stage='bound' AND `+unconfirmedCreate+`) AND NOT EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id)) OR (kind IN `+submitKinds+` AND stage IN ('registered','queued','send_attempting','unknown','accepted'))) ORDER BY rowid`, id)
+	return collect(ctx, s.rd, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND (stage IN ('creating','create_unknown') OR stage='bound' AND `+unconfirmedCreate+`) AND NOT EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id)) OR (kind IN `+submitKinds+` AND stage IN `+inFlightSubmitStages+`)) ORDER BY rowid`, id)
 }
 
 func (o Operation) SubmittedID() string {

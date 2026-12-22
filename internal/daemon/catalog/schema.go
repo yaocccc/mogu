@@ -126,12 +126,17 @@ func checkIntegrity(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr error) {
-	var app, version int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); err != nil {
-		return err
+func readIndexHeader(ctx context.Context, q reader) (app, version int, err error) {
+	if err = q.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); err != nil {
+		return 0, 0, err
 	}
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	err = q.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+	return app, version, err
+}
+
+func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr error) {
+	app, version, err := readIndexHeader(ctx, s.db)
+	if err != nil {
 		return err
 	}
 	switch {
@@ -174,11 +179,8 @@ func (s *Store) rebuild(ctx context.Context, path string, version int) (retErr e
 		_, e := s.db.ExecContext(context.Background(), `PRAGMA locking_mode=NORMAL; SELECT 1 FROM sqlite_schema`)
 		retErr = errors.Join(retErr, e)
 	}()
-	var app, now int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA application_id").Scan(&app); err != nil {
-		return err
-	}
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&now); err != nil {
+	app, now, err := readIndexHeader(ctx, s.db)
+	if err != nil {
 		return err
 	}
 	if app != appID || now != version {
@@ -267,11 +269,7 @@ func verifyBackupPair(index, backup, version string) error {
 	u := url.URL{Scheme: "file", Path: filepath.ToSlash(index), RawQuery: "mode=ro&immutable=1&_pragma=trusted_schema(0)"}
 	db := sql.OpenDB(indexConnector(u.String()))
 	defer db.Close()
-	var app, ver int
-	if err = db.QueryRow("PRAGMA application_id").Scan(&app); err != nil || app != appID {
-		return errUnsafe
-	}
-	if err = db.QueryRow("PRAGMA user_version").Scan(&ver); err != nil || ver != v {
+	if app, ver, err := readIndexHeader(context.Background(), db); err != nil || app != appID || ver != v {
 		return errUnsafe
 	}
 	var expected [sha256.Size]byte

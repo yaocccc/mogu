@@ -24,14 +24,14 @@ func (d *Driver) Fork(ctx context.Context, req driver.ForkRequest) (driver.ForkR
 	return d.fork(ctx, req, nil)
 }
 
-func (b *liveBinding) Fork(ctx context.Context, req driver.ForkRequest) (driver.ForkResult, error) {
+func (b *binding) Fork(ctx context.Context, req driver.ForkRequest) (driver.ForkResult, error) {
 	if req.Key != b.src.Key || req.CWD != b.cwd {
 		return driver.ForkResult{}, driver.ErrHistory
 	}
 	return b.d.fork(ctx, req, b)
 }
 
-func (d *Driver) forkOwner(ctx context.Context, key driver.NativeKey, b *liveBinding) error {
+func (d *Driver) forkOwner(ctx context.Context, key driver.NativeKey, b *binding) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -120,7 +120,7 @@ func validForkEntry(raw []byte) bool {
 	return e.valid(false)
 }
 
-func (d *Driver) prepareFork(ctx context.Context, req driver.ForkRequest, path string, st os.FileInfo, b *liveBinding) (*forkProof, error) {
+func (d *Driver) prepareFork(ctx context.Context, req driver.ForkRequest, path string, st os.FileInfo, b *binding) (*forkProof, error) {
 	var snapshot json.RawMessage
 	var err error
 	if b == nil {
@@ -253,7 +253,7 @@ func (d *Driver) verifyForkPrefix(ctx context.Context, req driver.ForkRequest, p
 	return safeBindingError(d.checkDraftVersion(rel, st))
 }
 
-func (d *Driver) fork(ctx context.Context, req driver.ForkRequest, b *liveBinding) (driver.ForkResult, error) {
+func (d *Driver) fork(ctx context.Context, req driver.ForkRequest, b *binding) (driver.ForkResult, error) {
 	var none driver.ForkResult
 	_, rel, err := d.locator(req.Key)
 	if err != nil || !filepath.IsAbs(req.CWD) || filepath.Clean(req.CWD) != req.CWD || strings.TrimSpace(req.Entry) == "" ||

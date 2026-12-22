@@ -6,9 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"math"
-	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -35,18 +36,6 @@ type workingMessage struct {
 	Usage            *struct{ Input, Output, CacheRead, CacheWrite float64 }
 }
 
-// WorkingUsageObserver accounts for optional tool results in the current run.
-type WorkingUsageObserver interface {
-	Apply(json.RawMessage, string)
-	Totals() (float64, float64)
-}
-
-// Named observers receive the same details and effective call ID on the
-// shared live decode and on independent replays.
-type toolDetailsObserver interface {
-	ApplyToolDetails(name, callID string, details json.RawMessage)
-}
-
 // WorkingState is an event-derived running-usage accumulator with a bounded
 // main-message ledger. Its owner serializes Apply/Reset/View; it has no timers,
 // I/O or UI dependencies. Each local writer owns one instance.
@@ -61,8 +50,8 @@ type WorkingState struct {
 	Finished                              map[[32]byte]workingFinished
 	Order                                 [][32]byte
 	toolNames                             map[string]string
-	Extensions                            WorkingUsageObserver
-	NewExtensions                         func() WorkingUsageObserver
+	Extensions                            driver.ToolUsageObserver
+	NewExtensions                         func() driver.ToolUsageObserver
 }
 
 func (w *WorkingState) Reset() {
@@ -82,14 +71,9 @@ func workingNonnegative(n float64) float64 {
 func workingJSONChars(raw json.RawMessage) int {
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
-		return utf16Length(string(raw))
+		return native.UTF16Len(string(raw))
 	}
-	// Encoding without HTML escapes closely follows JSON.stringify's size.
-	var b strings.Builder
-	e := json.NewEncoder(&b)
-	e.SetEscapeHTML(false)
-	_ = e.Encode(v)
-	return utf16Length(strings.TrimSuffix(b.String(), "\n"))
+	return jsJSONLength(v)
 }
 func workingDecode(raw json.RawMessage) (workingMessage, bool) {
 	if len(raw) == 0 {
@@ -150,7 +134,7 @@ func workingParts(content json.RawMessage) (map[int]workingPart, bool) {
 		if d.Decode(&c) != nil {
 			return nil, false
 		}
-		p := workingPart{kind: c.Type, text: utf16Length(c.Text), thinking: utf16Length(c.Thinking), name: utf16Length(c.Name)}
+		p := workingPart{kind: c.Type, text: native.UTF16Len(c.Text), thinking: native.UTF16Len(c.Thinking), name: native.UTF16Len(c.Name)}
 		if c.Type == "toolCall" {
 			p.arguments = workingJSONChars(c.Arguments)
 		}
@@ -293,7 +277,7 @@ func (w *WorkingState) toolName(id, name string) string {
 	return name
 }
 
-func (w *WorkingState) observeToolDetails(e *event, observer toolDetailsObserver) {
+func (w *WorkingState) observeToolDetails(e *event, observer driver.ToolUsageObserver) {
 	switch e.Type {
 	case "message_start", "message_end":
 		var m struct {
@@ -353,22 +337,8 @@ func (w *WorkingState) apply(event event, now time.Time) {
 	if !w.Active {
 		return
 	}
-	if observer, ok := w.Extensions.(toolDetailsObserver); ok {
-		w.observeToolDetails(&event, observer)
-	} else if w.Extensions != nil {
-		switch event.Type {
-		case "tool_execution_update", "tool_execution_end":
-			if event.raw != nil {
-				// A raw-only observer still receives the exact original result.
-				w.Apply(event.raw, now)
-			} else if event.Type == "tool_execution_update" {
-				w.Extensions.Apply(event.PartialResult, event.ToolCallID)
-			} else {
-				w.Extensions.Apply(event.Result, event.ToolCallID)
-			}
-		case "message_end":
-			w.Extensions.Apply(event.Message, "")
-		}
+	if w.Extensions != nil {
+		w.observeToolDetails(&event, w.Extensions)
 	}
 	switch event.Type {
 	case "agent_settled":
@@ -428,26 +398,26 @@ func (w *WorkingState) apply(event event, now time.Time) {
 		case "text_start":
 			p = workingPart{kind: "text"}
 		case "text_delta":
-			p.kind, p.text = "text", p.text+utf16Length(u.Delta)
+			p.kind, p.text = "text", p.text+native.UTF16Len(u.Delta)
 		case "text_end":
-			p.kind, p.text = "text", utf16Length(u.Content)
+			p.kind, p.text = "text", native.UTF16Len(u.Content)
 		case "thinking_start":
 			p = workingPart{kind: "thinking"}
 		case "thinking_delta":
-			p.kind, p.thinking = "thinking", p.thinking+utf16Length(u.Delta)
+			p.kind, p.thinking = "thinking", p.thinking+native.UTF16Len(u.Delta)
 		case "thinking_end":
-			p.kind, p.thinking = "thinking", utf16Length(u.Content)
+			p.kind, p.thinking = "thinking", native.UTF16Len(u.Content)
 		case "toolcall_start":
 			p = workingPart{kind: "toolCall"}
 		case "toolcall_delta":
-			p.kind, p.arguments = "toolCall", p.arguments+utf16Length(u.Delta)
+			p.kind, p.arguments = "toolCall", p.arguments+native.UTF16Len(u.Delta)
 		case "toolcall_end":
 			var call struct {
 				Name      string
 				Arguments json.RawMessage
 			}
 			if json.Unmarshal(u.ToolCall, &call) == nil {
-				p = workingPart{kind: "toolCall", name: utf16Length(call.Name), arguments: workingJSONChars(call.Arguments)}
+				p = workingPart{kind: "toolCall", name: native.UTF16Len(call.Name), arguments: workingJSONChars(call.Arguments)}
 			}
 		default:
 			return
@@ -475,6 +445,3 @@ func (w *WorkingState) View() view.Working {
 	// Even individually finite counters can overflow when added together.
 	return view.Working{Active: w.Active, Present: w.Present, Started: w.Started, Ended: w.Ended, Turn: w.Turn, Input: workingNonnegative(input), Output: workingNonnegative(output)}
 }
-
-// Dismiss clears completed local statistics.
-func (w *WorkingState) Dismiss() { w.Reset() }

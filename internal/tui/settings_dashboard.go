@@ -150,7 +150,7 @@ func (m *Model) editDashboardWelcomeDraft(d *dashboardPage) {
 	p.hasEdit = true
 	p.message = m.tr("One line per row. Leave blank to hide the heading.", "每行一段。留空可隐藏标题。")
 	p.help = m.tr("^S keep in draft · ", "^S 更新草稿 · ") + m.keyLabel("tui.select.cancel") + m.tr(" cancel", " 取消")
-	initial := render.DashboardWelcomeText(d.welcome, m.language)
+	initial := render.DashboardWelcomeText(d.welcome, m.opts.Theme.Language)
 	p.edit.SetValue(initial)
 	p.submit = func(_ *Model, value string) tea.Cmd {
 		if strings.TrimSpace(value) == "" {
@@ -182,7 +182,7 @@ func (m *Model) dashboardSample(d *dashboardPage, w, rw, height int) []string {
 		heading = m.tr("Preview", "布局预览")
 	}
 	sample := []string{paint(fmt.Sprintf("%s %d/%d", heading, len(names), count), t.Muted)}
-	if s := line(render.DashboardWelcomeText(d.welcome, m.language)); s != "" {
+	if s := line(render.DashboardWelcomeText(d.welcome, m.opts.Theme.Language)); s != "" {
 		sample = append(sample, bold(clip(s, rw), t.Accent))
 	}
 	// Mirror the Dashboard grid when there is room for readable names.

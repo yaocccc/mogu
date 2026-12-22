@@ -26,40 +26,17 @@ type pluginState struct {
 }
 
 func (s *pluginState) root(create bool) (*os.Root, error) {
-	info, err := os.Lstat(s.dir)
-	if err != nil || !safe(info) || !info.IsDir() || !validID.MatchString(s.id) {
+	if !validID.MatchString(s.id) {
 		return nil, errState
 	}
-	root, err := os.OpenRoot(s.dir)
-	if err != nil {
-		return nil, errState
-	}
-	defer root.Close()
-	if opened, err := root.Stat("."); err != nil || !os.SameFile(info, opened) {
-		return nil, errState
-	}
-	st, err := root.Lstat(stateDirectory)
+	r, err := openSubdirRoot(s.dir, stateDirectory, true, create)
 	if errors.Is(err, os.ErrNotExist) {
-		if !create {
-			return nil, os.ErrNotExist
-		}
-		if err = root.Mkdir(stateDirectory, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, errState
-		}
-		st, err = root.Lstat(stateDirectory)
+		return nil, os.ErrNotExist
 	}
-	if err != nil || !st.IsDir() || !safe(st) || st.Mode().Perm() != 0700 {
-		return nil, errState
-	}
-	data, err := root.OpenRoot(stateDirectory)
 	if err != nil {
 		return nil, errState
 	}
-	if opened, err := data.Stat("."); err != nil || !os.SameFile(st, opened) || opened.Mode().Perm() != 0700 {
-		data.Close()
-		return nil, errState
-	}
-	return data, nil
+	return r, nil
 }
 
 func (s *pluginState) current(root *os.Root) ([]byte, error) {

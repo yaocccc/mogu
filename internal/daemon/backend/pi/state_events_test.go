@@ -109,7 +109,7 @@ for line in sys.stdin:
 	defer cancel()
 	b := f.resume(t, ctx)
 	defer b.Close()
-	initial := b.(*liveBinding).InitialState()
+	initial := b.(*binding).InitialState()
 	require.That(t, initial.Model != nil && initial.Model.ID == "m" && (initial.Stats == nil) == (mode == "unanswered"), initial)
 	encoded, encodeErr := json.Marshal(initial.Model)
 	require.NoError(t, encodeErr)

@@ -336,7 +336,7 @@ func (h *handle) sendRoute(j *routeInput) {
 		j.member = m
 	}
 	if r.BackendID != j.member.Instance {
-		h.startTransfer(j)
+		h.proveTransfer(j, time.Now().Add(startTimeout), true)
 		return
 	}
 	// A retryable preflight can still return this input to the queue.
@@ -437,7 +437,7 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 	// A paused retry can resume with the same input on a new writer.
 	w, epoch := h.routes.writer, h.routes.epoch
-	h.fetchRouteModels(func(models proto.ModelsResult, e error) {
+	done := func(models proto.ModelsResult, e error) {
 		if !h.routes.preparing(j) || !h.routes.matchesWriter(w, epoch) {
 			return
 		}
@@ -455,7 +455,12 @@ func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 			return
 		}
 		ready()
-	})
+	}
+	if h.routes.sending == nil || h.routes.sending.route.BackendID == "" {
+		done(proto.ModelsResult{}, logicalUnavailable("route_unavailable"))
+		return
+	}
+	h.fetchModelDirectory(h.routes.sending.route.BackendID, nil, done)
 }
 func nativeInput(j *routeInput) driver.Input {
 	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.v.Intent}

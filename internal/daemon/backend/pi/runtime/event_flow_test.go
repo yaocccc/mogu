@@ -22,7 +22,8 @@ func TestDirectEventQueueAppliesBackpressure(t *testing.T) {
 	}{{6, 3}, {20, 1}} {
 		t.Run(fmt.Sprint(tc.mib), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				c := eventLoopFixture(t, true)
+				c := &Client{incoming: make(chan Event), events: make(chan Event), stop: make(chan struct{})}
+				go c.eventLoop()
 				const total = 5
 				size := tc.mib << 20
 				// Overlapping read-only windows keep one payload allocation per case.
@@ -41,15 +42,9 @@ func TestDirectEventQueueAppliesBackpressure(t *testing.T) {
 				require.Thatf(t, c.EnqueuedEvents() == tc.limit, "admitted %d events before draining, want %d", c.EnqueuedEvents(), tc.limit)
 
 				received := 0
-				for {
-					batch, ok := readEventBatch(t, c)
-					if !ok {
-						break
-					}
-					for _, event := range batch {
-						require.Thatf(t, len(event.Data) == size && int(event.Data[0]) == received, "missing or out-of-order event %d", received)
-						received++
-					}
+				for event := range c.Events() {
+					require.Thatf(t, len(event.Data) == size && int(event.Data[0]) == received, "missing or out-of-order event %d", received)
+					received++
 				}
 				require.Thatf(t, received == total, "received %d events, want %d", received, total)
 			})

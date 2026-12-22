@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
-	"errors"
-	"io"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -27,40 +25,8 @@ const previewFileLimit = 4 << 20
 // Keep reads inside the configured agent or project. Project-controlled links
 // (including .pi itself) are not preview sources. Inspect the descriptor too.
 func readLimited(dir, local string) ([]byte, error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	for p := filepath.Dir(local); p != "."; p = filepath.Dir(p) {
-		st, err := root.Lstat(p)
-		if err != nil {
-			return nil, err
-		}
-		if !st.IsDir() {
-			return nil, errors.New("invalid preview directory")
-		}
-	}
-	before, err := root.Lstat(local)
-	if err != nil {
-		return nil, err
-	}
-	if !before.Mode().IsRegular() {
-		return nil, errors.New("invalid preview source")
-	}
-	f, err := root.Open(local)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	if st, err := f.Stat(); err != nil || !os.SameFile(st, before) || !st.Mode().IsRegular() || st.Size() > previewFileLimit {
-		return nil, errors.New("unreadable preview source")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, previewFileLimit+1))
-	if err != nil || len(raw) > previewFileLimit {
-		return nil, errors.New("unreadable preview source")
-	}
-	return raw, nil
+	raw, _, err := fsutil.ReadRootFile(dir, local, previewFileLimit, nil)
+	return raw, err
 }
 
 type catalogModel struct {
@@ -267,20 +233,33 @@ func (c PreviewConfig) Apply(s *session.State) {
 	}
 }
 
+func matchesEnabledPattern(model view.ModelInfo, pattern string) bool {
+	if j := strings.LastIndex(pattern, ":"); j >= 0 {
+		pattern = pattern[:j]
+	}
+	pattern = strings.ToLower(pattern)
+	a, _ := filepath.Match(pattern, strings.ToLower(model.Provider+"/"+model.ID))
+	b, _ := filepath.Match(pattern, strings.ToLower(model.ID))
+	return a || b
+}
+
+func matchesEnabledModel(model view.ModelInfo, patterns []string) bool {
+	for _, pattern := range patterns {
+		if matchesEnabledPattern(model, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
 // ConfiguredModels filters models by enabledModels patterns.
 func ConfiguredModels(models []view.ModelInfo, patterns []string) []view.ModelInfo {
 	var filtered []view.ModelInfo
 	seen := map[string]bool{}
 	for _, pattern := range patterns {
-		if j := strings.LastIndex(pattern, ":"); j >= 0 {
-			pattern = pattern[:j]
-		}
-		pattern = strings.ToLower(pattern)
 		for _, model := range models {
 			full := model.Provider + "/" + model.ID
-			a, _ := filepath.Match(pattern, strings.ToLower(full))
-			b, _ := filepath.Match(pattern, strings.ToLower(model.ID))
-			if (a || b) && !seen[full] {
+			if matchesEnabledPattern(model, pattern) && !seen[full] {
 				filtered = append(filtered, model)
 				seen[full] = true
 			}

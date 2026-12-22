@@ -1,17 +1,14 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/statefile"
 )
 
 // Exact keys matter: the zero value of an absent enabled is not a request
@@ -22,8 +19,8 @@ func usageChange(method string, raw json.RawMessage) (proto.UsageSetSourceParams
 	if method == proto.MethodUsageSettings && len(raw) == 0 {
 		return change, nil
 	}
-	var fields map[string]any
-	if configShape(json.NewDecoder(bytes.NewReader(raw)), 0) != nil || json.Unmarshal(raw, &fields) != nil {
+	fields, err := decodeStrictObject(raw)
+	if err != nil {
 		return change, invalid
 	}
 	if method == proto.MethodUsageSettings && len(fields) == 0 {
@@ -135,34 +132,31 @@ func (s *Server) setQuotaEnabled(enabled bool) error {
 	if !s.quotaAvailable || !s.canSaveQuota() {
 		return problem(proto.CodeUnavailable, "usage settings unavailable")
 	}
-	path := filepath.Join(s.cfg.StateDir, proto.DaemonConfigFile)
-	unlock, err := statefile.LockPreferences(path + ".lock")
-	if err != nil {
-		return errors.New("could not lock mogud.json")
-	}
-	defer unlock()
 	failed := errors.New("could not save usage settings")
-	data, err := readConfigData(path)
-	if err != nil {
-		return failed
-	}
-	cfg, err := decodeConfig(path, data)
-	if err != nil || !s.usageStateCurrent() {
-		return failed
-	}
-	if cfg.quotaEnabled() != enabled {
-		err = writeConfigField(path, data, "planUsage", enabled, func(check FileConfig) bool {
-			return s.ctx.Err() == nil && check.quotaEnabled() == enabled && slices.Equal(check.Plugins, cfg.Plugins)
-		})
-		if err != nil {
+	err := withLockedConfig(s.cfg.StateDir, func(path string, data []byte, cfg FileConfig) error {
+		if !s.usageStateCurrent() {
 			return failed
 		}
+		if cfg.quotaEnabled() != enabled {
+			if err := writeConfigField(path, data, "planUsage", enabled, func(check FileConfig) bool {
+				return s.ctx.Err() == nil && check.quotaEnabled() == enabled && slices.Equal(check.Plugins, cfg.Plugins)
+			}); err != nil {
+				return failed
+			}
+		}
+		if s.quotaEnabled != enabled {
+			s.quotaEnabled = enabled
+			s.refreshQuota()
+			s.publishPluginRegistry()
+			s.broadcast(proto.EventUsageSettingsChanged, struct{}{})
+		}
+		return nil
+	})
+	if errors.Is(err, errConfigLock) {
+		return errConfigLock
 	}
-	if s.quotaEnabled != enabled {
-		s.quotaEnabled = enabled
-		s.refreshQuota()
-		s.publishPluginRegistry()
-		s.broadcast(proto.EventUsageSettingsChanged, struct{}{})
+	if err != nil {
+		return failed
 	}
 	return nil
 }

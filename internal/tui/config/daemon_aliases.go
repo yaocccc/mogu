@@ -67,10 +67,10 @@ func (a Preferences) DaemonAliases() (map[string]string, error) {
 	if a.err != nil {
 		return nil, prefError(a.err)
 	}
-	saved, err := optional[map[string]string](a.raw.DaemonAliases)
-	if err != nil {
+	if a.raw.DaemonAliases.err != nil {
 		return nil, errors.New("tui.json: daemonAliases must map daemon addresses to names")
 	}
+	saved := a.raw.DaemonAliases.value
 	out := make(map[string]string, len(saved))
 	for k, v := range saved {
 		key := canonicalAliasKey(k)

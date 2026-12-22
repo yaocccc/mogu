@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fileItems, fileRef, fileScope, fuzzyScore, mention, rankFiles, replaceRange, slashItems, slashQuery } from '../completion'
-import { queued } from '../queue'
-import { mergeDraft } from '@/stores/sessions'
+import { mergeDraft, queuedTexts } from '@/stores/sessions'
 import { fastRow, fastSuffix, isOnline, sortLevels } from '../models'
 import { contextLevel, gitChanges, withLines } from '../status'
 import { MAX_IMAGE_BYTES, dataURL, discardLegacyImageDatabase, readImage, sniffType, totalBytes } from '../images'
@@ -95,8 +94,8 @@ describe('queue', () => {
     expect(mergeDraft({ steering: ['s1'], followUp: ['f1', 'f2'] }, 'draft')).toBe('s1\n\nf1\n\nf2\n\ndraft')
     expect(mergeDraft({}, 'draft')).toBe('draft')
     expect(mergeDraft(null, '')).toBe('')
-    expect(queued({ steering: ['a', ' '], followUp: ['b'] })).toEqual(['a', 'b'])
-    expect(queued(null)).toEqual([])
+    expect(queuedTexts({ steering: ['a', ' '], followUp: ['b'] })).toEqual(['a', 'b'])
+    expect(queuedTexts(null)).toEqual([])
   })
 })
 

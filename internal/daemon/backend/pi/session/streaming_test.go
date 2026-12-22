@@ -12,22 +12,6 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestSamePrefixDetectsStreamVersionChange(t *testing.T) {
-	message := message{Role: "assistant", StopReason: "stop", stream: []content{{Type: "text", Text: "before"}}}
-	reply := record{id: "reply", key: keyOf(message), msg: message}
-	verified := ForkCheckpoint{records: []record{reply}, leaf: "boundary", pathIDs: map[string]bool{"reply": true}}
-	plan := ForkPreview{NextUserID: "boundary", ReplyCompleted: true, history: []record{reply}, prefixIDs: []string{"reply"}, branchIDs: map[string]bool{"boundary": true}}
-	require.That(t, verified.Matches(plan) && verified.SamePrefix(verified, plan), "unchanged immutable stream version failed verification")
-	current := verified
-	current.records = append([]record(nil), verified.records...)
-	current.records[0].msg.stream = []content{{Type: "text", Text: "after"}}
-	// Delta updates intentionally do not recompute the canonical record key.
-	require.That(t, !current.SamePrefix(verified, plan) && !current.Matches(plan), "changed streamed content accepted via its old key")
-	current.records[0].msg.stream = nil
-	current.records[0].msg.Content = json.RawMessage(`[{"type":"text","text":"after"}]`)
-	require.That(t, !current.SamePrefix(verified, plan), "replacement snapshot accepted as the old stream version")
-}
-
 func streamTestDelta(s *State, kind string, index int, value any) {
 	event := map[string]any{"type": kind, "contentIndex": index}
 	switch kind {
@@ -126,9 +110,8 @@ func TestStreamedBlocksPrepareAndCheckpointRemainImmutable(t *testing.T) {
 	streamTestDelta(&state, "thinking_delta", 1, "thought")
 	streamTestDelta(&state, "toolcall_start", 2, "")
 	streamTestDelta(&state, "toolcall_delta", 2, `{"content":"old`)
-	checkpoint := state.ForkCheckpoint()
 	preparation := state.SnapshotPreparation()
-	captured := checkpoint.records[len(checkpoint.records)-1].msg
+	captured := state.live[len(state.live)-1].msg
 	before, err := json.Marshal(captured)
 	require.NoError(t, err)
 	beforeKey := keyOf(captured)

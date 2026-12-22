@@ -83,6 +83,11 @@ export function relativeTime(when: number, now: number): string {
   return new Date(when).toLocaleDateString()
 }
 
+/** Removes trailing path slashes. */
+export function trimDir(path: string): string {
+  return path.replace(/\/+$/, '')
+}
+
 /** The last path element, for directories shown as project names. */
 export function baseName(path: string): string {
   const parts = path.replace(/[\\/]+$/, '').split(/[\\/]/)
@@ -91,7 +96,8 @@ export function baseName(path: string): string {
 
 /** Replaces the home directory prefix with ~. */
 export function displayPath(path: string, home: string | undefined): string {
-  if (home && (path === home || path.startsWith(home.replace(/\/$/, '') + '/'))) return '~' + path.slice(home.replace(/\/$/, '').length)
+  const base = home ? trimDir(home) : ''
+  if (base && (path === home || path.startsWith(base + '/'))) return '~' + path.slice(base.length)
   return path
 }
 
@@ -118,16 +124,7 @@ export function prettyJSON(v: unknown): string {
   }
 }
 
-// Terminal escapes (CSI, OSC, other ESC sequences) and control characters.
-// eslint-disable-next-line no-control-regex
-const TERMINAL_CONTROLS = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[@-Z\\-_]|[\u0000-\u0008\u000b-\u001f\u007f\u0080-\u009f]/g
-
 /** cleanText removes terminal escapes and control characters, keeping line breaks and tabs. */
 export function cleanText(s: string | undefined | null): string {
-  return (s ?? '').replace(/\r\n?/g, '\n').replace(TERMINAL_CONTROLS, '').trim()
-}
-
-/** plainLine makes extension text one safe line: escapes and control characters removed. */
-export function plainLine(s: string | undefined | null): string {
-  return (s ?? '').replace(TERMINAL_CONTROLS, '').replace(/[\t\n\r]+/g, ' ').replace(/\s+/g, ' ').trim()
+  return plainLines((s ?? '').replace(/\r\n?/g, '\n')).trim()
 }

@@ -5,12 +5,13 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 type nestedToolProbe struct{ name, id, details string }
 
-func (*nestedToolProbe) Apply(json.RawMessage, string) {}
-func (*nestedToolProbe) Totals() (float64, float64)    { return 0, 0 }
+func (*nestedToolProbe) Totals() (float64, float64) { return 0, 0 }
 func (p *nestedToolProbe) ApplyToolDetails(name, id string, details json.RawMessage) {
 	*p = nestedToolProbe{name, id, string(details)}
 }
@@ -21,11 +22,11 @@ func TestNestedWorkingUsage(t *testing.T) {
 	for _, mode := range []string{"live", "replay"} {
 		t.Run(mode, func(t *testing.T) {
 			apply := func(events ...string) *WorkingState {
-				w := WorkingState{NewExtensions: func() WorkingUsageObserver { return &nestedToolProbe{} }}
+				w := WorkingState{NewExtensions: func() driver.ToolUsageObserver { return &nestedToolProbe{} }}
 				var s State
 				for _, raw := range events {
 					if mode == "live" {
-						s.ApplyActorBatch([]json.RawMessage{[]byte(raw)}, &w, time.Time{}, nil)
+						s.ApplyRecord(ActorRecord{Raw: []byte(raw)}, &w, time.Time{}, nil)
 					} else {
 						w.Apply([]byte(raw), time.Time{})
 					}
@@ -61,8 +62,8 @@ func TestNestedWorkingUsage(t *testing.T) {
 
 type overflowingUsage struct{}
 
-func (overflowingUsage) Apply(json.RawMessage, string) {}
-func (overflowingUsage) Totals() (float64, float64)    { return math.Inf(1), 1e308 }
+func (overflowingUsage) ApplyToolDetails(string, string, json.RawMessage) {}
+func (overflowingUsage) Totals() (float64, float64)                       { return math.Inf(1), 1e308 }
 
 func TestWorkingUsageOverflowStillEncodes(t *testing.T) {
 	w := WorkingState{Active: true, Extensions: overflowingUsage{}}

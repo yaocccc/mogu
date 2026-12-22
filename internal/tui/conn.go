@@ -48,7 +48,7 @@ type request struct {
 	model                    string // selected route
 	speedBackend             string // owner of a speed.set request
 	step                     int
-	force, deleteAll         bool
+	deleteAll                bool
 }
 
 // step holds a submission and its response context.
@@ -181,7 +181,7 @@ func (m *Model) dropConnection() {
 	m.dropModals(func(p *popup) bool { return true })
 	m.answered = map[string]bool{}
 	m.speeds, m.speedSetting = nil, nil
-	m.childDisconnected()
+	m.namedDisconnected()
 	uncertain, forking, plugin := false, false, false
 	for _, t := range m.tabs {
 		if r := t.pendingPlugin; r != nil && t.finishPlugin(*r) {
@@ -226,13 +226,6 @@ func (m *Model) retried(v retryMsg) tea.Cmd {
 		return m.connectFailed(v.err)
 	}
 	restarted := m.info.PID != 0 && (v.info.StartedAt != m.info.StartedAt || v.info.PID != m.info.PID)
-	// Transcript revisions are local to one daemon lifetime. An unknown
-	// lifetime cannot justify an unchanged response from a new connection.
-	if restarted || m.info.PID == 0 || m.info.StartedAt == 0 {
-		for w := range m.childPages {
-			w.revision = 0
-		}
-	}
 	m.conn, m.retry, m.attempts = v.c, 250*time.Millisecond, 0
 	m.setInfo(v.info)
 	m.rememberDaemon(v.c)

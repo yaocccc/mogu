@@ -12,7 +12,7 @@
 /** Raw JSON forwarded unchanged (Go json.RawMessage). */
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 4
+export const PROTOCOL_VERSION = 5
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -89,7 +89,6 @@ export const Methods = {
   SessionCommands: 'session.commands',
   SessionDialog: 'session.dialog',
   SessionToolView: 'session.toolView',
-  SessionWorkerTranscript: 'session.workerTranscript',
   SessionFork: 'session.fork',
 } as const
 export type Method = (typeof Methods)[keyof typeof Methods]
@@ -149,17 +148,6 @@ export const Statuses = {
 } as const
 export type Status = (typeof Statuses)[keyof typeof Statuses]
 
-
-/** Error.reason values of session.workerTranscript (code `unavailable`). */
-export const WorkerTranscriptReasons = {
-  NotLive: 'not_live',
-  Unsupported: 'unsupported',
-  NotRecorded: 'not_recorded',
-  Missing: 'missing',
-  Denied: 'denied',
-  Invalid: 'invalid',
-  Failed: 'failed',
-} as const
 
 /** Error.reason values of session.fork (code `unavailable`). */
 export const ForkReasons = {
@@ -332,7 +320,6 @@ export interface PluginInfo {
   version?: string
   activeVersion?: string
   toolViews?: string[]
-  toolViewRPCs?: string[]
   sourceChanged?: boolean
   configChanged?: boolean
   loadError?: string
@@ -433,7 +420,6 @@ export interface SessionActions {
   compactInstructions?: boolean
   commands?: boolean
   dequeue?: boolean
-  workerTranscript?: boolean
 }
 
 export interface ActionTarget {
@@ -895,30 +881,6 @@ export interface ToolViewParams extends SessionHandle {
 
 export interface ToolViewResult {
   open: PluginView
-  transcript?: DisplayOpen
-}
-
-export interface WorkerTranscriptParams extends SessionHandle {
-  id?: string
-  toolId?: string
-  task?: number
-  bindingEpoch?: number
-  revision?: number
-}
-
-export interface WorkerTranscript {
-  id: string
-  revision: number
-  unchanged?: boolean
-  items?: Item[]
-  omitted?: number
-  model?: string
-  busy: boolean
-  ended: boolean
-  status?: string
-  incomplete?: boolean
-  reason?: string
-  error?: string
 }
 
 export interface SessionForkParams extends SessionHandle {
@@ -1071,7 +1033,7 @@ export interface Working {
 /** Resolved by the daemon; clients never evaluate declarations or data paths. */
 export interface ToolDisplay {
   plugin: string
-  /** Use the native tool inspector; detail may still supply sub-session rows. */
+  /** Use the native tool inspector. */
   genericDetail?: boolean
   expanded?: boolean
   title?: PluginSpan[]
@@ -1138,23 +1100,12 @@ export interface DisplayRow {
   /** Secondary text; omitted when blank. */
   hint?: PluginSpan[]
   timer?: DisplayTimer
-  open?: DisplayOpen
   blocks?: DisplayBlock[]
 }
 
 export interface DisplayTimer {
   startedAt: number
   finishedAt?: number
-}
-
-export interface DisplayOpen {
-  kind: 'subsession'
-  task: number
-  /** Shown before the introduction even when the recording includes a user message. */
-  header?: DisplayBlock[]
-  intro?: DisplayBlock[]
-  /** Initially fold native tool entries in this recording. */
-  collapseTools?: boolean
 }
 
 /**
@@ -1331,7 +1282,6 @@ interface Calls {
   [Methods.SessionCommands]: [SessionRef, CommandsResult]
   [Methods.SessionDialog]: [DialogResponse]
   [Methods.SessionToolView]: [ToolViewParams, ToolViewResult]
-  [Methods.SessionWorkerTranscript]: [WorkerTranscriptParams, WorkerTranscript]
   [Methods.SessionFork]: [SessionForkParams, SessionForked]
 }
 

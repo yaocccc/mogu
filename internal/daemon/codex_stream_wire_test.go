@@ -41,7 +41,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				"choiceOptions": true, "isOther": true, "expectedInput": value,
 			})
 			src := codexStreamSource()
-			instances := []driver.Instance{{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready, Capabilities: driver.Capabilities{Images: true, Approval: true, SetModel: true}}}
+			instances := []driver.Instance{{ID: "cx", Kind: "codex", Driver: d, Health: driver.Ready, Capabilities: driver.Capabilities{Images: true}}}
 			if handoff {
 				instances = append(instances, driver.Instance{ID: "source", Kind: "fake", Driver: src, Health: driver.Ready})
 			}

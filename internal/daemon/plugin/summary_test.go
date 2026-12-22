@@ -78,7 +78,7 @@ func TestSummaryRender(t *testing.T) {
 		check("session2", "cfg: none:7:3:2", 1)
 		_, err = m.Act(t.Context(), card.ID, cardBlocks(t, card)[0].Action.ID)
 		require.NoError(t, err)
-		m.Emit("turn.completed", map[string]string{"backend": "pi"})
+		m.emit("turn.completed", map[string]string{"backend": "pi"}, nil)
 		check("session1", "cfg: pi:8:3:4", 3)
 	})
 }
@@ -145,7 +145,7 @@ func TestSummaryBusyVM(t *testing.T) {
 		end}`)
 		require.NoError(t, m.Reload([]string{"busy", "quick", "src"}))
 		pause.Store(true)
-		m.Emit("turn.completed", nil)
+		m.emit("turn.completed", nil, nil)
 		synctest.Wait() // busy is blocked publishing its dashboard, before the summary job.
 		ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 		defer cancel()

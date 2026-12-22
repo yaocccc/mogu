@@ -6,7 +6,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
@@ -23,8 +22,6 @@ type namedToolView struct {
 	pending, timer             uint64
 	last                       time.Time
 	reconnect                  bool
-	allowRecording             bool // retired on revocation, even during an inspector read
-	recording                  *view.DisplayOpen
 }
 
 type namedRefresh uint64
@@ -83,12 +80,19 @@ func toolAction(blocks []view.DisplayBlock, key string) string {
 }
 
 func (m *Model) namedPane() *toolInspector {
-	for p := &m.inspector; p != nil; p = p.parent {
-		if p.named != nil {
-			return p
-		}
+	if m.inspector.named != nil {
+		return &m.inspector
 	}
 	return nil
+}
+
+func (m *Model) namedDisconnected() {
+	m.toolFocus = toolCardFocus{}
+	if p := m.namedPane(); p != nil {
+		n := p.named
+		n.pending, n.timer, n.reconnect = 0, 0, true
+		n.display, n.target = nil, ""
+	}
 }
 
 // Raw details also support synthetic history markers. A daemon read must
@@ -148,10 +152,9 @@ func (m *Model) openNamedTool(t *tab, b render.Block) tea.Cmd {
 
 func (m *Model) readNamed(p *toolInspector, d *view.ToolDisplay, target string) tea.Cmd {
 	n := p.named
-	m.childGen++
-	n.pending, n.timer, n.last = m.childGen, 0, time.Now()
+	m.namedGen++
+	n.pending, n.timer, n.last = m.namedGen, 0, time.Now()
 	n.display, n.target = d, target
-	n.allowRecording = m.cur.actions().WorkerTranscript
 	return m.call(request{method: proto.MethodSessionToolView, session: n.session, tab: p.tabID, version: n.pending}, proto.ToolViewParams{Session: n.session, BindingEpoch: &n.epoch, Item: p.itemID, Target: target})
 }
 
@@ -208,15 +211,14 @@ func (m *Model) reconcileNamed(p *toolInspector, d *view.ToolDisplay, target str
 	}
 	if n.target != "" && target != n.target {
 		// Even an A -> B -> A transition retires the original request.
-		n.recording, n.target = nil, ""
-		m.pauseChildReads()
+		n.target = ""
 	}
 	if n.pending != 0 || n.timer != 0 {
 		return nil
 	}
 	if wait := time.Until(n.last.Add(250 * time.Millisecond)); wait > 0 {
-		m.childGen++
-		id := m.childGen
+		m.namedGen++
+		id := m.namedGen
 		n.timer = id
 		return tea.Tick(wait, func(time.Time) tea.Msg { return namedRefresh(id) })
 	}
@@ -254,61 +256,7 @@ func (m *Model) namedReady(r request, v proto.ToolViewResult) tea.Cmd {
 	}
 	next.restorePanel(p.plugin)
 	p.plugin, p.title = next, next.title
-	n.recording = nil
-	if o := v.Transcript; n.allowRecording && m.cur.actions().WorkerTranscript && o != nil && o.Kind == "subsession" && o.Task >= 0 && strings.TrimSpace(n.toolID) != "" {
-		n.recording = o
-	}
-	var resume tea.Cmd
-	for w := range m.childPages {
-		if n.recording == nil || n.recording.Task != w.open.Task {
-			m.inspector = *p
-			break
-		}
-		w.open, w.dirty = n.recording, true
-		if w.halted || w.connGen != m.generation {
-			w.connGen, w.session = m.generation, n.session
-			w.pending, w.ticking, w.halted = false, false, false
-			resume = m.requestChild(w)
-		}
-	}
-	return tea.Batch(resume, m.reconcileNamed(p, d, target))
-}
-
-func (m *Model) canReadRecording() bool {
-	return m.authorizedRecording(&m.inspector)
-}
-
-func (m *Model) authorizedRecording(p *toolInspector) bool {
-	if p.named == nil || p.named.reconnect || p.named.recording == nil || m.cur == nil || !m.cur.actions().WorkerTranscript {
-		return false
-	}
-	_, target := m.currentNamed(p)
-	return target != "" && target == p.named.target
-}
-
-func (m *Model) recordingTarget(x, y int) bool {
-	if y != m.height-1 || y <= 0 || !m.canReadRecording() {
-		return false
-	}
-	left, w := m.inspectorContentBounds()
-	return x >= left && x < left+min(w, ansi.StringWidth(m.tr("F8 · Full recording", "F8 · 完整记录")))
-}
-
-func (m *Model) openRecording() tea.Cmd {
-	if !m.authorizedRecording(&m.inspector) {
-		return nil
-	}
-	parent := m.inspector
-	it, _, ok := m.inspectorItem(&parent)
-	if !ok {
-		return nil
-	}
-	w := m.newChildPage(m.cur, it, parent.named.recording)
-	if w == nil {
-		return nil
-	}
-	m.inspector = toolInspector{tabID: parent.tabID, itemID: parent.itemID, parent: &parent, child: w, task: parent.task, title: parent.title}
-	return m.requestChild(w)
+	return m.reconcileNamed(p, d, target)
 }
 
 // A control can span multiple runs around nested rows. Offer it once,

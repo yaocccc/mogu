@@ -342,8 +342,8 @@ func (m *Model) projectDialogWidth() (x, width int) {
 }
 
 func (m *Model) projectRow() int {
-	ctx, _ := m.sidebarContext(m.height)
-	return render.SidebarGeometry(m.height, ctx).ProjectRow
+	_, _, layout := m.sidebarLayout(m.height)
+	return layout.ProjectRow
 }
 
 func (m *Model) projectDialogY(height int) int {

@@ -2,7 +2,6 @@ package session
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/require"
@@ -52,63 +51,6 @@ func TestForkReplyCompletion(t *testing.T) {
 			raw := forkStatusSnapshot(t, tc.messages...)
 			plan, err := PreviewFork("a", raw)
 			require.Thatf(t, err == nil && plan.ReplyCompleted == tc.complete && plan.NextUserID != "", "completion=%v, next=%q, err=%v", plan.ReplyCompleted, plan.NextUserID, err)
-			var state State
-			require.NoError(t, state.LoadEntries(raw))
-			require.That(t, state.ForkCheckpoint().Matches(plan) == tc.complete, "checkpoint completion disagrees with authoritative snapshot")
 		})
 	}
-}
-
-func TestForkCheckpointPreservesMetadataAndEnrichedTools(t *testing.T) {
-	_, raw := forkSource(t)
-	raw = json.RawMessage(strings.Replace(string(raw), `"stopReason":"error"`, `"stopReason":"stop"`, 1))
-	plan, err := PreviewFork("u1", raw)
-	require.NoError(t, err)
-	var state State
-	require.NoError(t, state.LoadEntries(raw))
-	require.That(t, state.ForkCheckpoint().Matches(plan), "compaction/custom metadata broke matching history")
-	// Message contents remain identical, but a copied native ancestor was removed.
-	changed := json.RawMessage(strings.Replace(string(raw), `"parentId":"label"`, `"parentId":"a1"`, 1))
-	require.NoError(t, state.LoadEntries(changed))
-	require.That(t, !state.ForkCheckpoint().Matches(plan), "removed copied ancestor was accepted")
-
-	raw = forkStatusSnapshot(t,
-		map[string]any{"role": "assistant", "content": []map[string]any{{"type": "toolCall", "id": "t", "name": "read"}}, "stopReason": "toolUse"},
-		map[string]any{"role": "toolResult", "toolCallId": "t", "content": "result"},
-		map[string]any{"role": "assistant", "content": "finished", "stopReason": "stop"})
-	plan, err = PreviewFork("a", raw)
-	require.NoError(t, err)
-	state = State{}
-	require.NoError(t, state.LoadEntries(raw))
-	state.records[2].msg.Details = json.RawMessage(`{"ui":"enriched"}`)
-	require.That(t, state.ForkCheckpoint().Matches(plan), "UI-only enrichment invalidated persisted tool history")
-}
-
-func TestForkCheckpointAcceptsLiveBoundaryAndRemainsImmutable(t *testing.T) {
-	raw := forkStatusSnapshot(t, map[string]any{"role": "assistant", "content": "answer", "stopReason": "stop"})
-	plan, err := PreviewFork("a", raw)
-	require.NoError(t, err)
-	var data struct {
-		Entries []json.RawMessage `json:"entries"`
-		LeafID  string            `json:"leafId"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &data))
-	prior, _ := json.Marshal(map[string]any{"entries": data.Entries[:2], "leafId": "b"})
-	var state State
-	require.NoError(t, state.LoadEntries(prior))
-	state.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"later"}}`))
-	checkpoint := state.ForkCheckpoint()
-	require.That(t, checkpoint.Matches(plan), "live next-user boundary was not recognized")
-	state.Apply(json.RawMessage(`{"type":"message_start","message":{"role":"assistant","content":[],"timestamp":100}}`))
-	state.Apply(json.RawMessage(`{"type":"message_update","message":{"role":"assistant","content":[{"type":"text","text":"later delta"}],"timestamp":100}}`))
-	require.That(t, checkpoint.Matches(plan) && state.ForkCheckpoint().Matches(plan), "later stream invalidated the completed prefix")
-	// A live partial tool result inserted into copied history is not complete.
-	broken := checkpoint
-	broken.records = append([]record(nil), checkpoint.records...)
-	broken.records[1].msg.partial = true
-	require.That(t, !broken.Matches(plan), "partial copied history accepted")
-	broken = checkpoint
-	broken.records = append([]record(nil), checkpoint.records...)
-	broken.records[1].msg.Content = json.RawMessage(`"changed"`)
-	require.That(t, !broken.Matches(plan) && checkpoint.Matches(plan), "history comparison lost immutability")
 }

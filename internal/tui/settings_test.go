@@ -29,8 +29,7 @@ func openTerminalSetting(t *testing.T, m *Model) *popup {
 	t.Helper()
 	drain(t, m, m.openSettings("terminal"))
 	p := m.top()
-	_, page := p.stash.(*terminalPage)
-	require.That(t, page && len(m.modals) == 1, "terminal page not opened inside settings")
+	require.That(t, p != nil && p.settings != nil && p.settings.group == "terminal" && len(m.modals) == 1, "terminal page not opened inside settings")
 	return p
 }
 
@@ -142,7 +141,7 @@ func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 				require.That(t, g.optionRight == 0 || g.optionRight == g.w-3, "expected inline values", g)
 				continue
 			}
-			require.That(t, g.optionRight > 0 && g.optionStride <= 1, "expected a split panel")
+			require.That(t, g.optionRight > 0, "expected a split panel")
 			for i, o := range p.options[g.first : g.first+g.rows] {
 				left := ansi.Cut(ansi.Strip(box[g.optionY+i]), g.optionLeft, g.optionRight)
 				require.Thatf(t, strings.TrimSpace(strings.TrimPrefix(left, "▎")) == o.label, "%dx%d: expected only %q in navigation, got %q", w, h, o.label, left)
@@ -266,7 +265,7 @@ func TestSettingArrowNavigation(t *testing.T) {
 		press(t, m, key(tea.KeyLeft))
 		require.That(t, m.top() == p && p.settings.group == "appearance" && p.stash == nil, v)
 	}
-	require.That(t, m.opts.Theme.MessageStyle == style && m.opts.LinkClick == links && m.language == i18n.Chinese && !m.opts.SidebarRight)
+	require.That(t, m.opts.Theme.MessageStyle == style && m.opts.LinkClick == links && m.opts.Theme.Language == i18n.Chinese && !m.opts.SidebarRight)
 
 	// Both directions wrap, the same as Tab and Shift+Tab.
 	for i := range groups {
@@ -307,8 +306,7 @@ func TestSettingArrowNavigation(t *testing.T) {
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	require.That(t, p.settings.group == "quota")
 	press(t, m, key(tea.KeyRight))
-	_, ok := p.stash.(*terminalPage)
-	require.That(t, ok, "right did not open the terminal group")
+	require.That(t, p.settings.group == "terminal", "right did not open the terminal group")
 	w, h, _ := config.ReadPreferences().TerminalSize()
 	mode, _ := config.ReadPreferences().TerminalMode()
 	for _, v := range []string{"terminalMode", "terminalWidth", "terminalHeight"} {
@@ -392,14 +390,14 @@ func TestSettingSectionsStayInPlace(t *testing.T) {
 				// Like the model picker, narrow tabs scroll to keep the active
 				// one visible: click the tab when shown, otherwise press Tab.
 				_, cur := m.renderPopup(p, size[0], size[1])
-				i := slices.IndexFunc(cur.settingGroups, func(h settingGroupHit) bool { return h.id == group.value })
+				i := slices.IndexFunc(cur.settingTabs, func(h filterTab) bool { return h.id == group.value })
 				if i >= 0 {
-					drain(t, m, m.popupClick(p, cur, cur.settingGroups[i].x, cur.settingGroups[i].y))
+					drain(t, m, m.popupClick(p, cur, cur.x+3+cur.settingTabs[i].x, cur.y+1))
 				} else {
 					press(t, m, key(tea.KeyTab))
 				}
 				require.That(t, p.settings.group == group.value && m.top() == p, size, group.value)
-				hit := settingGroupHit{id: group.value}
+				hit := group.value
 				check := func() popupGeom {
 					t.Helper()
 					rows, g := m.renderPopup(p, size[0], size[1])
@@ -407,7 +405,7 @@ func TestSettingSectionsStayInPlace(t *testing.T) {
 					require.That(t, g.optionY == 3 && strings.Contains(ansi.Strip(rows[2]), strings.Repeat("─", g.w-6)), "expected a divider directly below the tabs", size, hit, rows[2])
 					help := ansi.Strip(rows[g.h-2])
 					require.That(t, strings.Contains(help, "tab"), size, hit, help)
-					if hit.id == "dashboard" {
+					if hit == "dashboard" {
 						require.That(t, strings.Contains(help, "^S"), size, help)
 					}
 					require.That(t, strings.Count(ansi.Strip(strings.Join(rows, "\n")), "╭") == 1, "nested settings frame", size, hit)
@@ -416,11 +414,11 @@ func TestSettingSectionsStayInPlace(t *testing.T) {
 						require.That(t, ansi.StringWidth(row) == root.w, size, hit, row)
 					}
 					active := false
-					for _, h := range g.settingGroups {
-						require.That(t, h.y == 1 && h.x >= 3 && h.x+h.width <= g.w-3, size, hit, h)
+					for _, h := range g.settingTabs {
+						require.That(t, h.x >= 0 && 3+h.x+h.width <= g.w-3, size, hit, h)
 						active = active || h.id == p.settings.group
 					}
-					require.That(t, active, "active tab hidden", size, hit, g.settingGroups)
+					require.That(t, active, "active tab hidden", size, hit, g.settingTabs)
 					return g
 				}
 				g := check()
@@ -429,7 +427,7 @@ func TestSettingSectionsStayInPlace(t *testing.T) {
 					drain(t, m, m.popupClick(p, g, 1, g.optionY+1))
 					require.That(t, p.selected == 0 && m.top() == p)
 				}
-				if hit.id == "appearance" {
+				if hit == "appearance" {
 					press(t, m, key(tea.KeyEnter))
 					g = check()
 					drain(t, m, m.popupClick(p, g, g.optionLeft+1, g.optionY+1))
@@ -437,7 +435,7 @@ func TestSettingSectionsStayInPlace(t *testing.T) {
 				}
 				p.moveTo(m, len(p.options)-1)
 				check()
-				if hit.id == "appearance" {
+				if hit == "appearance" {
 					press(t, m, key(tea.KeyEscape))
 					back := check()
 					require.That(t, back.first == 0 && p.options[p.selected].value == "theme", size, hit, root, back)

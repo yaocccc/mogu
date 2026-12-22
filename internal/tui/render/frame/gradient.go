@@ -11,10 +11,6 @@ import (
 // Gradient changes only the outer border, before any alignment padding.
 // Body ANSI styles, terminal-cell geometry and transparent backgrounds survive.
 func Gradient(kind string, rows []string, width int, themes ...config.Theme) []string {
-	return gradient(kind, rows, width, true, themes)
-}
-
-func gradient(kind string, rows []string, width int, framed bool, themes []config.Theme) []string {
 	preset := ""
 	if len(themes) > 0 {
 		preset = themes[0].FramePreset
@@ -63,9 +59,6 @@ func gradient(kind string, rows []string, width int, framed bool, themes []confi
 			line.Grow(27)
 			paintAt("│", 0)
 		} else {
-			if framed {
-				row = ansi.Cut(row, 1, width-1)
-			}
 			line.Grow(len(row) + 54)
 			paintAt("│", 0)
 			line.WriteString(row)

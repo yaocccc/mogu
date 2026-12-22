@@ -38,7 +38,7 @@ it('drops a middle frame, subscribes once and ignores old buffered revisions and
   store.installSessionStore()
   const sock = new FakeSocket('ws://localhost:8765/ws')
   conn.setSocketFactory(() => sock)
-  const ready = conn.connect({url:sock.url, credential:'mogu_dev_testcredential00000000', remember:false})
+  const ready = conn.connect({url:sock.url, credential:'mogu_dev_testcredential00000000'})
   sock.open(); sock.reply(sock.request('daemon.info')!.id!,info()); await ready
   const h = trace.initial.meta.session
   const tab = store.openSession({session:h})!

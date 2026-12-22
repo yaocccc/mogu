@@ -33,7 +33,7 @@ function register<T>(list: T[], entry: T): Unregister {
 /** Props every tool card and tool detail component receives. */
 export interface ToolCardProps {
   item: Item
-  /** The tab whose transcript shows the card; null in read-only recordings. */
+  /** The tab whose transcript shows the card; null in read-only views. */
   tab: Tab | null
   /** The session handle the item belongs to ('' when unknown). */
   session: string
@@ -127,9 +127,9 @@ export function messageActions(ctx: MessageActionContext): MessageAction[] {
  *   transcript       single  TranscriptView (props: TranscriptProps)
  *   transcript.after list    end of the transcript's scrolling column, after
  *                            the messages (props: TranscriptAfterProps); not
- *                            shown in read-only recordings
+ *                            shown in read-only views
  *   transcript.overlay list  positioned over the active chat viewport,
- *                            outside its scrolling column (not in recordings)
+ *                            outside its scrolling column (not in read-only views)
  *   composer         single  the input area of the active tab
  *   composer.metrics single  phone run statistics on a separate line
  *   composer.above   list    between transcript and composer (queues, widgets)
@@ -183,9 +183,9 @@ export function regionComponents(id: RegionId): Component[] {
 /** Props of the 'transcript' region (TranscriptView). Frozen. */
 export interface TranscriptProps {
   items: Item[]
-  /** Hide actions that change anything (sub-session recordings, read-only sessions). */
+  /** Hide actions that change anything (read-only sessions). */
   readonly?: boolean
-  /** Session handle of the items ('' for recordings without one). */
+  /** Session handle of the items ('' when none). */
   session?: string
 }
 

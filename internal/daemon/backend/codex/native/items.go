@@ -56,11 +56,44 @@ func imageURL(url string) (session.Image, bool) {
 
 // LiveUser uses the same display whitelist as the durable projection.
 func LiveUser(content json.RawMessage) (session.Item, error) {
-	v, _, _, err := project(wireItem{Type: "userMessage", Content: content}, "")
+	w := wireItem{Type: "userMessage", Content: content}
+	v, _, _, err := w.project("")
 	return v, err
 }
 
-func project(i wireItem, id string) (session.Item, string, string, error) { return i.project(id) }
+// ToolStatus classifies a Codex tool item status shared by live and durable views.
+func ToolStatus(status string) (running, done, failed bool) {
+	switch status {
+	case "inProgress":
+		return true, false, false
+	case "completed":
+		return false, true, false
+	case "failed", "declined", "interrupted":
+		return false, true, true
+	default:
+		return false, false, false
+	}
+}
+
+// ToolName resolves the public tool name for a Codex tool item kind.
+func ToolName(kind, server, tool string) (string, bool) {
+	switch kind {
+	case "commandExecution":
+		return "bash", true
+	case "fileChange":
+		return "fileChange", true
+	case "dynamicToolCall":
+		return tool, ValidToken(tool)
+	case "mcpToolCall":
+		if !ValidToken(server) || !ValidToken(tool) {
+			return "", false
+		}
+		return server + "/" + tool, true
+	default:
+		return "", false
+	}
+}
+
 func (i *wireItem) project(id string) (v session.Item, role, text string, err error) {
 	v = session.Item{ID: id, Role: "custom"}
 	role = "other"
@@ -69,15 +102,7 @@ func (i *wireItem) project(id string) (v session.Item, role, text string, err er
 		v.Role = "tool"
 		v.ToolID = id
 		v.ToolName = name
-		switch i.Status {
-		case "inProgress":
-			v.Running = true
-		case "completed":
-			v.HasResult = true
-		case "failed", "declined", "interrupted":
-			v.HasResult = true
-			v.Error = true
-		}
+		v.Running, v.HasResult, v.Error = ToolStatus(i.Status)
 		role = "tool"
 	}
 	switch i.Type {
@@ -157,15 +182,9 @@ func (i *wireItem) project(id string) (v session.Item, role, text string, err er
 		}
 		v.Arguments, v.Details, v.Text = FileResult(changes, i.Status, "", 0)
 	case "mcpToolCall", "dynamicToolCall":
-		if !token(i.Tool) || i.Arguments == nil || i.Status == "" {
+		name, ok := ToolName(i.Type, i.Server, i.Tool)
+		if !ok || i.Arguments == nil || i.Status == "" {
 			return bad()
-		}
-		name := i.Tool
-		if i.Type == "mcpToolCall" {
-			if !token(i.Server) {
-				return bad()
-			}
-			name = i.Server + "/" + i.Tool
 		}
 		tool(name)
 		v.Arguments = i.Arguments
@@ -192,7 +211,7 @@ func (i *wireItem) project(id string) (v session.Item, role, text string, err er
 		}
 		v.Text = strings.Join(out, "\n")
 	case "functionCallOutput":
-		if i.Output == nil || !token(i.Name) {
+		if i.Output == nil || !ValidToken(i.Name) {
 			return bad()
 		}
 		tool(i.Name)

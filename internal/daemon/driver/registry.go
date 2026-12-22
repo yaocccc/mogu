@@ -28,9 +28,9 @@ const (
 // Capabilities describes an instance ceiling, not a promise that every model
 // or binding can perform an operation. An unreported feature is unsupported.
 type Capabilities struct {
-	SetModel, SetThinking, Images, Steer, FollowUp, Dequeue bool
-	Approval, Compact, CompactInstructions, Fork, Commands  bool
-	Extensions, InjectContext, WorkerTranscript, LiveRename bool
+	SetThinking, Images, Steer, FollowUp, Dequeue bool
+	Compact, CompactInstructions, Fork, Commands  bool
+	LiveRename                                    bool
 	// Commands and compaction on saved history require a verified selection.
 	RequireAppliedSelection bool
 	SharedSpeed             bool // instance-wide default in addition to turn overrides

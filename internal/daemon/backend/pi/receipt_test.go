@@ -95,7 +95,7 @@ func TestMultiBackendPiWriteBarrier(t *testing.T) {
 	defer cancel()
 	b := f.resume(t, ctx)
 	defer b.Close()
-	live := b.(*liveBinding)
+	live := b.(*binding)
 	verify := live.verify
 	pre, release := make(chan struct{}), make(chan struct{})
 	first := true

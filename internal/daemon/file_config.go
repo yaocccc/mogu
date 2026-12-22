@@ -146,12 +146,63 @@ func LoadConfig(dir string) (FileConfig, error) {
 	return decodeConfig(path, data)
 }
 
-// The caller holds the mogud.json lock. Change just one field, retaining the
-// original key spelling and all other fields (including explicit empty lists).
-func writeConfigList(path string, data []byte, key string, values []string, valid func(FileConfig) bool) error {
-	return writeConfigField(path, data, key, values, valid)
+var (
+	errConfigLock = errors.New("could not lock mogud.json")
+	errConfigRead = errors.New("invalid or unreadable mogud.json")
+)
+
+func decodeStrictJSON(raw []byte, dst any) error {
+	if !utf8.Valid(raw) {
+		return errors.New("invalid UTF-8")
+	}
+	if err := configShape(json.NewDecoder(bytes.NewReader(raw)), 0); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("unexpected data after the JSON object")
+	}
+	return nil
 }
 
+func decodeStrictObject(raw []byte) (map[string]any, error) {
+	if !utf8.Valid(raw) {
+		return nil, errors.New("invalid UTF-8")
+	}
+	if err := configShape(json.NewDecoder(bytes.NewReader(raw)), 0); err != nil {
+		return nil, err
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	return fields, nil
+}
+
+func withLockedConfig(stateDir string, fn func(path string, data []byte, cfg FileConfig) error) error {
+	path := filepath.Join(stateDir, proto.DaemonConfigFile)
+	unlock, err := statefile.LockPreferences(path + ".lock")
+	if err != nil {
+		return fmt.Errorf("%w: %w", errConfigLock, err)
+	}
+	defer unlock()
+	data, err := readConfigData(path)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errConfigRead, err)
+	}
+	cfg, err := decodeConfig(path, data)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errConfigRead, err)
+	}
+	return fn(path, data, cfg)
+}
+
+// The caller holds the mogud.json lock. Change just one field, retaining the
+// original key spelling and all other fields (including explicit empty lists).
 func writeConfigField(path string, data []byte, key string, value any, valid func(FileConfig) bool) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(data, &fields); err != nil {
@@ -219,19 +270,8 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 		MaxIdleInstances: 20,
 		MinIdleDuration:  configDuration(time.Hour),
 	}
-	if !utf8.Valid(data) {
-		return c, fmt.Errorf("%s: invalid UTF-8", path)
-	}
-	if err := configShape(json.NewDecoder(bytes.NewReader(data)), 0); err != nil {
-		return c, fmt.Errorf("%s: %w", path, err)
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&c); err != nil {
+	if err := decodeStrictJSON(data, &c); err != nil {
 		return FileConfig{}, fmt.Errorf("%s: %w", path, err)
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return FileConfig{}, fmt.Errorf("%s: unexpected data after the JSON object", path)
 	}
 	if c.MaxIdleInstances < 0 {
 		return c, fmt.Errorf("%s: maxIdleInstances must be non-negative", path)

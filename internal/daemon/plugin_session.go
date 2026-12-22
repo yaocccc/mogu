@@ -46,7 +46,7 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 	if h.logicalID == "" && h.creation == nil && h.s.index != nil {
 		return sessionRead{}
 	}
-	if !h.pluginReadable(ctx, p, epoch) || s.Revision == 0 || s.ItemBase != 0 || m.Session != h.id ||
+	if !h.readableEpoch(ctx, p, epoch) || s.Revision == 0 || s.ItemBase != 0 || m.Session != h.id ||
 		m.BindingEpoch != epoch || m.Phase != h.phase || m.NativeID != h.state.ID || m.LogicalID != h.logicalID ||
 		m.Source != h.source || m.Availability != h.availability || m.Availability != "" && m.Availability != "available" {
 		return sessionRead{}

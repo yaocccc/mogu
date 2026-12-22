@@ -30,7 +30,7 @@ func TestWorkingLocalRunAndBoundedLedger(t *testing.T) {
 	if v := state.View(); v.Active || !v.Ended.Equal(start.Add(27*time.Second)) {
 		t.Fatalf("settled: %+v", v)
 	}
-	state.Dismiss()
+	state.Reset()
 	require.That(t, !state.View().Present, "dismiss retained local presentation")
 	apply(`{"type":"agent_start"}`, time.Minute)
 	if v := state.View(); !v.Active || !v.Present || v.Input != 0 || v.Output != 0 {

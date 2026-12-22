@@ -84,10 +84,35 @@ func systemHeading(item view.Item, width int, theme config.Theme, expanded bool)
 	return rows
 }
 
+var systemPrefixes = [...]struct{ prefix, en, zh string }{
+	{"Context compacted — earlier messages retained", "Context compacted", "上下文已压缩"},
+	{"Branch summary", "Branch summary", "分支摘要"},
+}
+
+func systemSynopsis(text string, theme config.Theme) string {
+	text = Clean(text)
+	for _, p := range systemPrefixes {
+		if rest, ok := strings.CutPrefix(text, p.prefix); ok {
+			// The prefixes are session data; only the label is UI copy.
+			label := tr(theme, p.en, p.zh)
+			// Skip Markdown-only headings rather than spend the row on 'Summary'.
+			for line := range strings.SplitSeq(strings.TrimSpace(rest), "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "#") || line == "" {
+					continue
+				}
+				return label + " · " + oneLine(line)
+			}
+			return label
+		}
+	}
+	return oneLine(text)
+}
+
 // systemSummary is the summary body without the checkpoint prefix.
 func systemSummary(text string) string {
-	for _, prefix := range []string{"Context compacted — earlier messages retained", "Branch summary"} {
-		if rest, ok := strings.CutPrefix(text, prefix); ok {
+	for _, p := range systemPrefixes {
+		if rest, ok := strings.CutPrefix(text, p.prefix); ok {
 			return strings.TrimSpace(rest)
 		}
 	}

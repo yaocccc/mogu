@@ -73,7 +73,7 @@ func TestToolSummaryExpandAndCache(t *testing.T) {
 	clickToolHeader(t, m, full.ID)
 	clickToolHeader(t, m, full.ID)
 	drain(t, m, m.openInspector(tb, render.Block{ID: full.ID}))
-	it, _, ok := m.inspectedTool()
+	it, ok := m.inspectedTool()
 	require.That(t, ok && it.Text == full.Text, "inspector did not reuse cached detail")
 	noQueuedRequest(t, d)
 }

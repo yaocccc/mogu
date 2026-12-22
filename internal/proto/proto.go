@@ -47,13 +47,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 4
+	Version       = 5
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v4"
+	RPCSubprotocol = "mogu.rpc.v5"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -71,7 +71,7 @@ type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	// Reason optionally refines Code with a machine-readable cause, so a
-	// client can explain it in its own language (e.g. WorkerTranscript*).
+	// client can explain it in its own language (e.g. Fork*).
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -190,8 +190,6 @@ const (
 	MethodSessionDialog   = "session.dialog"   // DialogResponse -> -
 	// Read a named view from the current tool card.
 	MethodSessionToolView = "session.toolView" // ToolViewParams -> ToolViewResult
-	// Read-only child conversation of one Worker task; never starts Pi.
-	MethodSessionWorkerTranscript = "session.workerTranscript" // WorkerTranscriptParams -> WorkerTranscript
 	// Copy the conversation up to the end of one turn into a new session
 	// file. The source session and its Pi are untouched; no Pi is started.
 	MethodSessionFork = "session.fork" // SessionForkParams -> SessionForked
@@ -316,8 +314,7 @@ type PluginSidebar struct {
 // Active means a VM is running, Available means a safe readable source
 // exists (which does not guarantee it loads).
 type PluginInfo struct {
-	ToolViews     []string `json:"toolViews,omitempty"`    // active declarations as driver:tool, not source code
-	ToolViewRPCs  []string `json:"toolViewRPCs,omitempty"` // unique subsession RPC methods of active declarations
+	ToolViews     []string `json:"toolViews,omitempty"` // active declarations as driver:tool, not source code
 	ID            string   `json:"id"`
 	Name          string   `json:"name"`
 	Description   string   `json:"description"`
@@ -500,15 +497,13 @@ type ExtensionView struct {
 
 // SessionActions describes native owner operations available to this peer.
 // A staged model route does not change that owner. Fork still requires an
-// eligible boundary; WorkerTranscript still requires a grant on the original
-// tool occurrence. The daemon rechecks every request, including its target.
+// eligible boundary. The daemon rechecks every request, including its target.
 type SessionActions struct {
 	Fork                bool `json:"fork,omitempty"`
 	Compact             bool `json:"compact,omitempty"`
 	CompactInstructions bool `json:"compactInstructions,omitempty"`
 	Commands            bool `json:"commands,omitempty"`
 	Dequeue             bool `json:"dequeue,omitempty"`
-	WorkerTranscript    bool `json:"workerTranscript,omitempty"`
 }
 
 // SessionMeta is everything about a session except its transcript items.
@@ -1004,63 +999,8 @@ type ToolViewParams struct {
 }
 
 type ToolViewResult struct {
-	Open       view.PluginView   `json:"open"`
-	Transcript *view.DisplayOpen `json:"transcript,omitempty"` // offer a separate, explicit recording read
+	Open view.PluginView `json:"open"`
 }
-
-// WorkerTranscriptParams addresses one Worker task recording of a running
-// session, either by its descriptor ID (details.tasks[].transcript.id of a
-// Worker tool item in the session's transcript) or by ToolID (the item's
-// ToolID) and Task (details.tasks[].index). Only recordings declared by the
-// session's current transcript are served; no path is ever accepted.
-type WorkerTranscriptParams struct {
-	Session string `json:"session"`
-	ID      string `json:"id,omitempty"`
-	ToolID  string `json:"toolId,omitempty"`
-	Task    *int   `json:"task,omitempty"`
-	// BindingEpoch identifies the writer displayed by a routed client. Required after rebinding.
-	BindingEpoch *uint64 `json:"bindingEpoch,omitempty"`
-	// Revision is the last one the client holds; 0 asks for everything.
-	Revision uint64 `json:"revision,omitempty"`
-}
-
-// WorkerTranscript is the task's own conversation as display items (the
-// fork's inherited history is left out). Poll with the last Revision while
-// Ended is false; an unchanged recording replies only {id, revision,
-// unchanged:true} with the current Busy and Ended. Revisions are unique
-// within one daemon run.
-type WorkerTranscript struct {
-	ID        string `json:"id"`
-	Revision  uint64 `json:"revision"`
-	Unchanged bool   `json:"unchanged,omitempty"`
-	// Items is absent when unchanged or still empty. Omitted counts leading
-	// items left out to keep the reply bounded.
-	Items   []view.Item `json:"items,omitempty"`
-	Omitted int         `json:"omitted,omitempty"`
-	Model   string      `json:"model,omitempty"`  // task model, e.g. "provider/id"
-	Busy    bool        `json:"busy"`             // the task is producing records
-	Ended   bool        `json:"ended"`            // no further records are expected
-	Status  string      `json:"status,omitempty"` // terminal status of the recording, as Worker reports it
-	// Incomplete marks a recording without a complete terminal record or
-	// whose reading failed after content was shown; Reason (a
-	// WorkerTranscript* value) is set for a failed read, Error is the
-	// backend's untranslated detail.
-	Incomplete bool   `json:"incomplete,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	Error      string `json:"error,omitempty"`
-}
-
-// Error.Reason values of session.workerTranscript (Code CodeUnavailable),
-// also used in WorkerTranscript.Reason.
-const (
-	WorkerTranscriptNotLive     = "not_live"     // the session has no running Pi; nothing was started
-	WorkerTranscriptUnsupported = "unsupported"  // Pi lacks the extension bridge or the Worker reader
-	WorkerTranscriptNotRecorded = "not_recorded" // the task saved no recording
-	WorkerTranscriptMissing     = "missing"      // the recording is gone or was cleaned up
-	WorkerTranscriptDenied      = "denied"       // the backend may not read the recording
-	WorkerTranscriptInvalid     = "invalid"      // malformed descriptor, response or records
-	WorkerTranscriptFailed      = "failed"       // the read failed or timed out
-)
 
 // SessionForkParams names the turn to fork from by its user message: Entry
 // is that message's item ID in the session's transcript (the part before

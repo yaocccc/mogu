@@ -88,13 +88,6 @@ func SetUsage(rt http.RoundTripper, interval time.Duration) (restore func()) {
 	return func() { usageTransport, usagePollInterval = oldRT, oldInterval }
 }
 
-// SetSubsessionTranscriptTimeout shortens subsession recording reads.
-func SetSubsessionTranscriptTimeout(d time.Duration) (restore func()) {
-	old := subsessionTranscriptTimeout
-	subsessionTranscriptTimeout = d
-	return func() { subsessionTranscriptTimeout = old }
-}
-
 // ProjectsTemp reports the temporary project list directory ("" when none).
 func (s *Server) ProjectsTemp() string {
 	s.projectsMu.Lock()

@@ -23,12 +23,6 @@ func (h *handle) canTransfer(j *routeInput) bool {
 	_, target := b.Driver.(historyBudget)
 	return export && target
 }
-func (h *handle) transferFailed(j *routeInput, reason string) {
-	if h.routes.sending != j {
-		return
-	}
-	h.routeNotWritten(j, reason)
-}
 
 type pathCreation interface {
 	ReserveCreatePath(string) (string, error)

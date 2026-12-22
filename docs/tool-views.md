@@ -8,9 +8,8 @@ A tool view describes an **existing tool call**. It does not install a tool, run
 | --- | --- |
 | `mogu.tools.register` | A summary card and optional [named views](#cards-and-named-views) for Pi or Codex. |
 | `mogu.tools.usage` | [Working and Dashboard totals](#usage-projection) from Pi snapshots, independent of display. |
-| `mogu.tools.transcript` | A [read-only subsession](#read-only-subsession) reader and optional message layouts. |
 
-**Migration.** Replace `setup` and `mogu.tools.view` with `onLoad` and `mogu.tools.register`. Move prebuilt `detail` content into named `views` and replace `row.open` with `row.on.click`. Remove `genericDetail`: the host always keeps its native tool details. Register embedded `usage` and `subsession` separately with `mogu.tools.usage` and `mogu.tools.transcript`. There is no compatibility adapter.
+**Migration.** Replace `setup` and `mogu.tools.view` with `onLoad` and `mogu.tools.register`. Move prebuilt `detail` content into named `views` and declare click actions with `row.on.click`. Remove `genericDetail`: the host always keeps its native tool details. Register embedded `usage` separately with `mogu.tools.usage`. There is no compatibility adapter.
 
 ## Try worker.lua
 
@@ -19,7 +18,7 @@ A tool view describes an **existing tool call**. It does not install a tool, run
 1. **Batch card.** Counts tasks by mode, shows control errors and lists up to 12 tasks. The status marker, title and last activity preview sit beside preset, turns, latest input (`↑`, `.usage.lastInput`), cumulative output (`↓`) and elapsed time. The preview may be a result or other activity, not necessarily arguments. Timers prefer saved finish or snapshot times.
 2. **Select a task.** The Inspector uses its saved `.index`, not its position in `details.tasks`. It shows the objective, status, model, thinking level, usage, constraints, activity counts, last five activities and selected report fields as available. Activities use `.id` for identity. Expand their text locally.
 
-The example reads tool snapshots, not recordings. Background task receipts do not update earlier cards. Separately, live usage contributes to working totals; `completed`, `failed`, `blocked` and `cancelled` tasks can contribute to Dashboard history. Mogu does not install or enable this example automatically. Without these or equivalent declarations, Pi `worker` uses a generic card without task usage. Codemode nested calls retain their ordinary presentation. Codex collaboration uses a separate [built-in template](#built-in-templates-and-precedence).
+The example reads tool snapshots. Background task receipts do not update earlier cards. Separately, live usage contributes to working totals; `completed`, `failed`, `blocked` and `cancelled` tasks can contribute to Dashboard history. Mogu does not install or enable this example automatically. Without these or equivalent declarations, Pi `worker` uses a generic card without task usage. Codemode nested calls retain their ordinary presentation. Codex collaboration uses a separate [built-in template](#built-in-templates-and-precedence).
 
 ## Register a view
 
@@ -76,17 +75,17 @@ return {
 }
 ```
 
-- The plugin must return its `id` (the file stem) and `description`. Each registration function takes exactly one data table during `onLoad` and returns nothing. Use string keys for objects and dense arrays starting at 1. Avoid functions, cycles, empty tables and mixed keys. Reusing local tables is fine; changes after registration have no effect.
+- The plugin must return its `id` (the file stem) and `description`. Both registration functions take exactly one data table during `onLoad` and return nothing. Use string keys for objects and dense arrays starting at 1. Avoid functions, cycles, empty tables and mixed keys. Reusing local tables is fine; changes after registration have no effect.
 - Every declaration has its own `driver`, `tool` and optional `when` guard. Use a nonempty array of distinct drivers (`"pi"`, `"codex"`). Match the item's driver, not the next model choice.
 - `tool` matches the case-sensitive name after the last dot: `acme.review` matches `review`. Identifiers match `[A-Za-z0-9_-]{1,128}`. Only Codex accepts an exact MCP address `server/tool`; both parts must be identifiers and neither is stripped.
 
 ## Built-in templates and precedence
 
-Each plugin can register **16 declarations in total**. Within a plugin, repeating a `driver:tool` key **for the same kind** is an error, even with different guards. Across plugins the lexically smallest plugin ID wins for each kind and key **before** testing `when`. A false guard does not try the runner-up. One plugin can supply the card, another the usage and a third the recording reader. A card grants neither permission to read recordings nor access to session history.
+Each plugin can register **16 declarations in total**. Within a plugin, repeating a `driver:tool` key **for the same kind** is an error, even with different guards. Across plugins the lexically smallest plugin ID wins for each kind and key **before** testing `when`. A false guard does not try the runner-up. One plugin can supply the card and another the usage. A card does not grant access to session history.
 
-The only built-in template is [Codex collaboration](../internal/daemon/backend/tooldefs/codex/card-collab.json): `codex:worker` with `details.kind` equal to `worker-ui`. It supplies a card and a named task view, not usage or recordings. Its source `@host` is reserved, not a configurable plugin. A winning plugin card replaces the entire template even if its guard fails. No other tool, including `pi:worker`, has a built-in template. Clients still render diffs and images natively.
+The only built-in template is [Codex collaboration](../internal/daemon/backend/tooldefs/codex/card-collab.json): `codex:worker` with `details.kind` equal to `worker-ui`. It supplies a card and a named task view, not usage. Its source `@host` is reserved, not a configurable plugin. A winning plugin card replaces the entire template even if its guard fails. No other tool, including `pi:worker`, has a built-in template. Clients still render diffs and images natively.
 
-Settings list declared keys and RPC names, including shadowed ones. To keep a plugin's other features, set its group in `plugins/config.json`, for example `{"worker":{"toolViews":false}}`, then run `/reload`. This removes all three kinds for that plugin, as does disabling the plugin. Other winners or the built-in card can take over.
+Settings list declared keys, including shadowed ones. To keep a plugin's other features, set its group in `plugins/config.json`, for example `{"worker":{"toolViews":false}}`, then run `/reload`. This removes both kinds for that plugin, as does disabling the plugin. Other winners or the built-in card can take over.
 
 **Session summary sources.** [updatePlan.lua](../examples/plugins/updatePlan.lua) uses `source = {driver = {"pi"}, tool = "update_plan", card = {blocks = blocks}}` instead of a Lua renderer in `mogu.summary.register`. A top-level `when` is optional. Sources count against the separate summary limit and do not compete for the keys above. `toolViews:false` disables sources but not Lua summaries.
 
@@ -102,7 +101,7 @@ The host selects only the newest call to that tool among the last 8192 items, wi
 
 Use a stable source ID, never an array position. A row key may resolve to a nonnegative integer or a nonblank, control-free string of at most 128 bytes. Keep its type stable: `7` and `"7"` collide for uniqueness, but changing type invalidates the old target. Uniqueness is checked across the **entire source array**, including filtered and omitted rows. Missing, invalid or duplicate keys leave rows readable but unkeyed, with no click target. Unkeyed activity rows can expand locally but must not inherit fold state across snapshots.
 
-On click, the daemon rechecks the subscription, current binding, history access and parent item, then reevaluates the card to verify the target is still visible. It evaluates **only the requested view** against current data in a read-only Inspector, without starting a writer or reading a recording. Reordering does not change task identity. After updates or reconnects, use the current card for the same session, plugin, parent and key. A hidden, stale or unauthorized target cannot be recovered by guessing a position. Native tool details remain a separate way to inspect the original.
+On click, the daemon rechecks the subscription, current binding, history access and parent item, then reevaluates the card to verify the target is still visible. It evaluates **only the requested view** against current data in a read-only Inspector, without starting a writer. Reordering does not change task identity. After updates or reconnects, use the current card for the same session, plugin, parent and key. A hidden, stale or unauthorized target cannot be recovered by guessing a position. Native tool details remain a separate way to inspect the original.
 
 ## Paths, conditions and values
 
@@ -126,7 +125,7 @@ A **value** is a literal string, an ordered array of values to concatenate, or o
 
 ## Blocks
 
-Use block arrays in cards, named views, sections, rows, recording headers, introductions and message layouts. Each block requires `kind` and accepts an optional `when`. Tool declarations support only the following kinds:
+Use block arrays in cards, named views, sections and rows. Each block requires `kind` and accepts an optional `when`. Tool declarations support only the following kinds:
 
 | `kind` | Fields |
 | --- | --- |
@@ -137,26 +136,15 @@ Use block arrays in cards, named views, sections, rows, recording headers, intro
 | `button` | Card only: `key`, `on.click` and optional `label`. |
 | `list` | `each` (array path), `row` table, optionally `max_rows` or `tail`, never both. |
 
-Lists filter by `row.when` first. `max_rows` takes the first matches (default 64); `tail=5` takes the last five matches **in source order**, without sorting by time. Both limits accept 1–64. Use at most two list levels. A row-scoped view, recording header or introduction starts one level down.
+Lists filter by `row.when` first. `max_rows` takes the first matches (default 64); `tail=5` takes the last five matches **in source order**, without sorting by time. Both limits accept 1–64. Use at most two list levels. A row-scoped view starts one level down.
 
 - `spans` supplies the row title, `meta` secondary text, `marker` a leading icon and `hint` a short preview. All take value expressions. `markerLabel` becomes the marker's plain-text hover and accessibility label. Only an exact `[loading]` in `marker` requests a loading indicator; elsewhere it is literal text.
 - Clients render a list as a read-only checklist only if every row contains just body text and a marker, with no actions or other content. Every marker must be exactly `✓`, `☐`, or `[loading]`. The first two display as checked and unchecked boxes; `[loading]` replaces the box with a loading indicator. Only untruncated summary cards containing just one read-only checklist show completion progress. Both clients can collapse any summary card.
 - `row.key` identifies the row. Choose `row.on.click` for a named view or `row.collapsed=true` with required `spans` to fold existing `blocks`. They cannot be combined. Expanding an activity reveals data already loaded; there is no per-activity read.
 
-## Read-only subsession
-
-`mogu.tools.transcript` is independent of the card. Reading [subsession conversations](protocol.md#7-subsession-conversations) requires a backend that offers `meta.actions.workerTranscript`. Neither native Pi nor Codex offers this capability. The reader does not itself create a button.
-
-- **Find the task.** Supply `each`, relative `index` and `ref` paths, and a fixed `rpc` matching `^[a-z][a-z0-9_]*\.transcript$` (at most 128 bytes). Extraction, including the top-level `when`, optional `active` condition and `model` path, can depend only on `details` and its rows. Mark tasks that may still produce messages as active; the default is inactive.
-- **Offer a recording.** The selected view's `each` and `key` must match the reader's `each` and `index`. The row must be among the first 64 source entries, with an explicit nonnegative integer index unique across the whole array. No positional fallback. `ref` must point to a native v1 recording descriptor, not a filename. The daemon hides this reference from display paths. An eligible task can offer a separate full recording action; missing or malformed references do not prevent inspecting the task.
-- **Read only on explicit selection.** The Inspector contains no recording messages. The reader checks permission, session binding and descriptor again. A read requires a matching grant from the current running session. History alone cannot grant access, and opening a card or view never starts a backend process. If replay is unavailable or incomplete, the snapshot and original tool details remain independent.
-- **Page layout.** Optional `header` and `intro` are display blocks scoped to the selected task, so they can also use `arguments`. The header precedes the introduction and remains visible on the page even when a recorded user message makes the introduction redundant. Set `collapseTools=true` to fold recorded tool calls and results initially.
-
-`messages` may define `user`, `assistant` or both. Each requires `source`, `when` and `blocks`. Use `json` for a whole message that is one matching JSON object, or `json_line` for the first line that is a matching object. Paths must be relative to that object or nested rows; `output` means the matched JSON. No parent arguments, snapshot access or click actions. Original text remains available and is the fallback for unmatched, empty or over-budget layouts.
-
 ## Usage projection
 
-`mogu.tools.usage` maps snapshots, not deltas. Use `driver = { "pi" }` for accounting. All extraction paths and conditions must use `details` or its rows. The daemon accounts for Pi events and history even if nobody opens a card. This neither reads recordings nor subscribes to plan quotas or changes native Codex statistics.
+`mogu.tools.usage` maps snapshots, not deltas. Use `driver = { "pi" }` for accounting. All extraction paths and conditions must use `details` or its rows. The daemon accounts for Pi events and history even if nobody opens a card. This neither subscribes to plan quotas nor changes native Codex statistics.
 
 - Require `each`, `index` and at least one of `live` or `final`. Use stable, unique nonnegative integer indices. The key uses tool name, first nonempty `batch` string (otherwise tool call ID) and index. Without either ID nothing counts. IDs must be safe and at most 4,096 bytes. Missing indices default to zero for live data only; invalid indices are skipped.
 - `live` requires `input`, `output` and `turns` paths. During a run, working totals use the latest input (can shrink), highest cumulative output, and ignore snapshots with a lower turn count. Counters must be nonnegative integers; missing or invalid values read as zero. The observer uses the declarations selected at run reset.
@@ -166,8 +154,7 @@ Lists filter by `row.when` first. `max_rows` takes the first matches (default 64
 
 ## Limits and troubleshooting
 
-- Each declaration: 64 KiB encoded, at most 2,048 JSON values and 256 declaration nodes (including array entries and literal map spans), JSON encoder depth 32. Only the 256-node limit is counted separately for `messages` (both roles together). Unknown fields, unsupported types, unsafe control characters and invalid branches fail registration even if hidden by a condition. An uncaught registration error appears as a `onLoad` failure. Check [plugin status and reload](guide.md#reload-plugins-and-settings). A failed reload keeps the previous working plugin; a failed first load provides no view.
-- Each input JSON document (`arguments`, `details`): 2 MiB, 65,536 values, depth 64. Evaluation has a 65,536-step and 4 MiB work budget. Encoded limits: **8 KiB per card**, **64 KiB per Inspector result** including recording metadata. Limit rows and lines early. The daemon can compact repeated styles, shorten text or omit rows. If a card still does not fit, is empty, or fails to match, the client keeps native rendering. A failed view read does not change the original result.
-- Recording layouts: the daemon tries retained messages newest first (up to 2 MiB of text per message), sharing 65,536 steps and 4 MiB of work across the batch. Each encoded `display` must fit 64 KiB and the remaining recording reply budget. Layouts never displace original text.
+- Each declaration: 64 KiB encoded, at most 2,048 JSON values and 256 declaration nodes (including array entries and literal map spans), JSON encoder depth 32. Unknown fields, unsupported types, unsafe control characters and invalid branches fail registration even if hidden by a condition. An uncaught registration error appears as a `onLoad` failure. Check [plugin status and reload](guide.md#reload-plugins-and-settings). A failed reload keeps the previous working plugin; a failed first load provides no view.
+- Each input JSON document (`arguments`, `details`): 2 MiB, 65,536 values, depth 64. Evaluation has a 65,536-step and 4 MiB work budget. Encoded limits: **8 KiB per card**, **64 KiB per Inspector result**. Limit rows and lines early. The daemon can compact repeated styles, shorten text or omit rows. If a card still does not fit, is empty, or fails to match, the client keeps native rendering. A failed view read does not change the original result.
 
-Implementation: [registration](../internal/daemon/plugin/tool_views.go), [declaration grammar](../internal/daemon/toolview/compile.go), [named views](../internal/daemon/toolview/named.go), [recordings](../internal/daemon/toolview/transcript.go), [usage](../internal/daemon/toolview/usage.go), [wire types](../internal/view/tool_display.go).
+Implementation: [registration](../internal/daemon/plugin/tool_views.go), [declaration grammar](../internal/daemon/toolview/compile.go), [named views](../internal/daemon/toolview/named.go), [usage](../internal/daemon/toolview/usage.go), [wire types](../internal/view/tool_display.go).

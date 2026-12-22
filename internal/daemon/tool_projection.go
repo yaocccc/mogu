@@ -22,21 +22,15 @@ func (s *Server) wakeToolProjections() {
 	}
 }
 
-// Actor-owned, pinned until publication. The canonical snapshot, retained
-// plugin snapshots and the raw item size cache never contain presentations.
-type toolProjection struct {
-	registry *toolview.Registry
-}
-
 func (h *handle) refreshToolProjection() bool {
 	if len(h.subs) == 0 || h.s == nil {
 		return false
 	}
 	r := h.s.plugins.toolViews()
-	if r == h.display.registry {
+	if r == h.displayViews {
 		return false
 	}
-	h.display = toolProjection{registry: r}
+	h.displayViews = r
 	for _, w := range h.subs {
 		if w.toolDisplay && len(h.snapshot.Items) != 0 {
 			return true
@@ -64,7 +58,7 @@ func (h *handle) toolScope() toolview.Scope {
 }
 
 func (h *handle) toolDisplay(item view.Item) *view.ToolDisplay {
-	r := h.display.registry
+	r := h.displayViews
 	if r == nil || item.ToolName == "" {
 		return nil
 	}

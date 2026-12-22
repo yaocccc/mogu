@@ -12,8 +12,6 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
@@ -313,27 +311,4 @@ func TestCopyModeAndSetting(t *testing.T) {
 	if mode, _ := config.ReadPreferences().LinkClick(); mode != config.LinkClickOpen || m.opts.LinkClick != config.LinkClickOpen {
 		t.Fatalf("switch back: %q", mode)
 	}
-}
-
-func TestChildConversationTargets(t *testing.T) {
-	m, d, _, script := childSession(t, 160, 40)
-	m.opts.LinkClick = config.LinkClickCopy
-	items := append(childItems(1), view.Item{ID: "a9", Role: "assistant", Text: "Child wrote pkg/child.go here", MessageIndex: 9})
-	script.then(reply(proto.WorkerTranscript{ID: "rec", Revision: 1, Items: items, Model: "test/fixture-child", Ended: true}))
-	clickTaskRow(t, m, d)
-	screen(m)
-	left, _ := m.inspectorBounds()
-	var cx, cy int
-	for i, row := range rowsOf(m) {
-		if j := strings.Index(row, "pkg/child.go"); j >= 0 && ansi.StringWidth(row[:j]) > left {
-			cx, cy = ansi.StringWidth(row[:j])+2, i
-		}
-	}
-	if cy == 0 {
-		t.Fatalf("no child path:\n%s", screen(m))
-	}
-	require.That(t, m.inspectorPointer(cx, cy), "no hand over the child's path")
-	pressAt(m, cx, cy)
-	clips, _ := settle(t, m, releaseAt(m, cx, cy))
-	require.Thatf(t, reflect.DeepEqual(clips, []string{"pkg/child.go"}), "child path copied %q", clips)
 }

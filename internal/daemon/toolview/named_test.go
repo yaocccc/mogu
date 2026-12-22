@@ -19,38 +19,27 @@ func usage(t *testing.T, plugin, raw string) *toolview.Template {
 	return tpl
 }
 
-func transcript(t *testing.T, plugin, raw string) *toolview.Template {
-	t.Helper()
-	tpl, err := toolview.CompileTranscript(plugin, []byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tpl
-}
-
 const auditCard = `{"driver":["pi"],"tool":"audit","card":{"title":"Audit","blocks":[
  {"kind":"list","each":"details.jobs","max_rows":3,"row":{"key":".slot","spans":{"path":".title"},"when":{"path":".hide","ne":true},"on":{"click":{"view":"job","label":"Inspect"}}}}]},
  "views":{"job":{"each":"details.jobs","key":".slot","title":{"path":".title"},"blocks":[
  {"kind":"text","value":{"path":".report"}},
  {"kind":"list","each":".activity","tail":5,"row":{"key":".id","spans":{"path":".text"},"collapsed":true}}
  ]}}}`
-const descriptor = `{"version":1,"id":"12345678-1234-1234-1234-123456789abc"}`
-const auditRecord = `{"driver":["pi"],"tool":"audit","each":"details.jobs","index":".slot","ref":".ref","rpc":"audit.transcript"}`
 
-func inspect(t *testing.T, r *toolview.Registry, driver string, item view.Item, action *view.DisplayAction) ([]view.DisplayBlock, *view.DisplayOpen) {
+func inspect(t *testing.T, r *toolview.Registry, driver string, item view.Item, action *view.DisplayAction) []view.DisplayBlock {
 	t.Helper()
 	if action == nil {
 		t.Fatal("no action")
 	}
-	v, o, err := r.Named(driver, item, toolview.Scope{}, action.ID)
+	v, err := r.Named(driver, item, toolview.Scope{}, action.ID)
 	if err != nil || v == nil || v.Container != "inspector" || v.Title == "" {
 		t.Fatalf("inspector: %+v %v", v, err)
 	}
-	wire, err := json.Marshal(map[string]any{"open": v, "transcript": o})
-	if err != nil || len(wire) > 64<<10 || strings.Contains(string(wire), "123456789abc") {
+	wire, err := json.Marshal(map[string]any{"open": v})
+	if err != nil || len(wire) > 64<<10 {
 		t.Fatalf("unsafe wire: %d %v", len(wire), err)
 	}
-	return v.Blocks, o
+	return v.Blocks
 }
 
 func TestNamedIdentity(t *testing.T) {
@@ -62,7 +51,7 @@ func TestNamedIdentity(t *testing.T) {
 	item := view.Item{ID: "parent", ToolName: "audit", Details: []byte(`{"jobs":[` + a + "," + b + `]}`)}
 	d := r.DisplayFor("pi", item, s)
 	row := d.Blocks[0].Rows[0]
-	if row.Action == nil || row.Key != "7" || row.Action.Label != "Inspect" || row.Open != nil || len(d.Detail) != 0 || !d.GenericDetail {
+	if row.Action == nil || row.Key != "7" || row.Action.Label != "Inspect" || len(d.Detail) != 0 || !d.GenericDetail {
 		t.Fatalf("card: %+v", row)
 	}
 	target := row.Action.ID
@@ -70,13 +59,13 @@ func TestNamedIdentity(t *testing.T) {
 	if r.DisplayFor("pi", item, s).Blocks[0].Rows[1].Action.ID != target {
 		t.Fatal("unstable target")
 	}
-	v, o, err := r.Named("pi", item, s, target)
-	if err != nil || o != nil || v.Title != "one" || v.Blocks[0].Spans[0].Text != "updated" {
+	v, err := r.Named("pi", item, s, target)
+	if err != nil || v.Title != "one" || v.Blocks[0].Spans[0].Text != "updated" {
 		t.Fatalf("wrong row: %+v %v", v, err)
 	}
 	deny := func(r *toolview.Registry, item view.Item, s toolview.Scope, id string) {
 		t.Helper()
-		if v, o, err := r.Named("pi", item, s, id); err != toolview.ErrTarget || v != nil || o != nil {
+		if v, err := r.Named("pi", item, s, id); err != toolview.ErrTarget || v != nil {
 			t.Fatalf("accepted stale or forged target: %v", err)
 		}
 	}
@@ -104,34 +93,33 @@ func TestNamedIdentity(t *testing.T) {
 
 func TestNamedTailLargeAndIndependent(t *testing.T) {
 	tpl := compile(t, "beta", auditCard)
-	tr := transcript(t, "z", auditRecord)
 	u := usage(t, "c", `{"driver":["pi"],"tool":"audit","each":"details.jobs","index":".slot","live":{"turns":".turns","input":".input","output":".output"}}`)
-	if tpl.Kind() != "card" || tr.Kind() != "transcript" || u.Kind() != "usage" || tr.SubsessionRPC() != "audit.transcript" || tpl.SubsessionRPC() != "" {
+	if tpl.Kind() != "card" || u.Kind() != "usage" {
 		t.Fatal("declaration kinds")
 	}
-	r := toolview.New(tr, tpl, u)
+	r := toolview.New(tpl, u)
 	const activity = `[{"id":"old","text":"omit"},{"id":11,"text":"new"},{"id":"same","text":"x"},{"id":"same","text":"y"},{"text":"no key"},{"id":"latest","text":"end"}]`
 	for _, large := range []string{strings.Repeat("界", 200000), strings.Repeat("<&", 5500)} {
-		item := view.Item{ID: "i", ToolName: "audit", Details: []byte(`{"jobs":[{"slot":2,"ref":` + descriptor + `,"turns":4,"title":"first","report":"prefix` + large + `","activity":` + activity + `},{"slot":1,"title":"second","report":"ok","ref":"bad"}]}`)}
+		item := view.Item{ID: "i", ToolName: "audit", Details: []byte(`{"jobs":[{"slot":2,"turns":4,"title":"first","report":"prefix` + large + `","activity":` + activity + `},{"slot":1,"title":"second","report":"ok"}]}`)}
 		for _, summary := range []bool{true, false} {
 			item.ToolSummary = summary
 			d := r.Display("pi", item)
 			wire, _ := json.Marshal(d)
-			if len(wire) > 8192 || strings.Contains(string(wire), "prefix") || strings.Contains(string(wire), "123456789abc") || len(d.Detail) > 0 {
+			if len(wire) > 8192 || strings.Contains(string(wire), "prefix") || len(d.Detail) > 0 {
 				t.Fatal("eager or oversize card")
 			}
 			rows := d.Blocks[0].Rows
-			blocks, o := inspect(t, r, "pi", item, rows[0].Action)
-			if o == nil || o.Task != 2 || !strings.HasPrefix(blocks[0].Spans[0].Text, "prefix") || !strings.HasSuffix(blocks[0].Spans[0].Text, "…") {
-				t.Fatal("lost recording or readable excerpt")
+			blocks := inspect(t, r, "pi", item, rows[0].Action)
+			if !strings.HasPrefix(blocks[0].Spans[0].Text, "prefix") || !strings.HasSuffix(blocks[0].Spans[0].Text, "…") {
+				t.Fatal("lost readable excerpt")
 			}
 			list := blocks[1]
 			if list.Omitted != 1 || len(list.Rows) != 5 || list.Rows[0].Key != "11" || list.Rows[1].Key != "" || list.Rows[2].Key != "" || list.Rows[3].Key != "" || list.Rows[4].Key != "latest" || !list.Rows[4].Collapsed {
 				t.Fatalf("tail: %+v", list)
 			}
-			blocks, o = inspect(t, r, "pi", item, rows[1].Action)
-			if o != nil || blocks[0].Spans[0].Text != "ok" {
-				t.Fatal("unselected data or malformed descriptor")
+			blocks = inspect(t, r, "pi", item, rows[1].Action)
+			if blocks[0].Spans[0].Text != "ok" {
+				t.Fatal("unselected data")
 			}
 		}
 		if l, _ := r.Usage("pi", "audit", "id", item.Details); len(l) != 2 || l[0].Turns != 4 {
@@ -146,11 +134,11 @@ func TestNamedOnlySelectedWork(t *testing.T) {
 	item := view.Item{ID: "i", ToolName: "audit", Details: []byte(`{"jobs":[{"slot":1,"items":[{}]},{"slot":2,"items":[{}` + strings.Repeat(",{}", 63) + `]}],"large":[{}` + strings.Repeat(",{}", 4999) + `]}`)}
 	r := toolview.New(compile(t, "card", card))
 	rows := r.Display("pi", item).Blocks[0].Rows
-	blocks, _ := inspect(t, r, "pi", item, rows[0].Action)
+	blocks := inspect(t, r, "pi", item, rows[0].Action)
 	if len(blocks) != 1 || fixtureText(blocks[0].Rows[0].Spans) != "2" {
 		t.Fatal(blocks)
 	}
-	if v, o, err := r.Named("pi", item, toolview.Scope{}, rows[1].Action.ID); err != toolview.ErrBudget || v != nil || o != nil {
+	if v, err := r.Named("pi", item, toolview.Scope{}, rows[1].Action.ID); err != toolview.ErrBudget || v != nil {
 		t.Fatalf("budget: %v", err)
 	}
 }
@@ -181,7 +169,7 @@ func TestNamedWorkerColdAndHot(t *testing.T) {
 			if hot.Blocks[0].Rows[i].Action.ID != row.Action.ID {
 				t.Error("unstable action")
 			}
-			blocks, _ := inspect(t, r, "pi", item, row.Action)
+			blocks := inspect(t, r, "pi", item, row.Action)
 			if len(blocks) != 2 || !strings.HasPrefix(blocks[0].Text, fmt.Sprintf("report %d:", i)) || len(blocks[1].Rows) != 5 {
 				t.Errorf("wrong task %d", i)
 			}
@@ -189,40 +177,24 @@ func TestNamedWorkerColdAndHot(t *testing.T) {
 	}
 }
 
-func TestIndependentWinnersAndPrivateRefs(t *testing.T) {
+func TestIndependentWinners(t *testing.T) {
 	const raw = `{"driver":["pi"],"tool":"audit","each":"details.jobs","index":".slot","live":{"input":".in","output":".out","turns":".turns"}}`
 	u := usage(t, "beta", raw)
 	otherU := usage(t, "z", strings.Replace(raw, ".turns", ".other", 1))
-	tr := transcript(t, "gamma", auditRecord)
-	otherT := transcript(t, "z", strings.Replace(auditRecord, "audit.transcript", "other.transcript", 1))
-	card := strings.Replace(auditCard, `"spans":{"path":".title"}`, `"spans":[{"path":".ref.id"},{"path":"details","format":"json"},{"path":"details.jobs","format":"lines"},{"path":".title"}]`, 1)
-	card = strings.Replace(card, `"path":".report"`, `"path":".","format":"json"`, 1)
-	winner := compile(t, "a", card)
-	other := compile(t, "z", auditCard)
-	item := view.Item{ID: "parent", ToolName: "audit", Details: []byte(`{"jobs":[{"slot":7,"title":"read","ref":` + descriptor + `,"turns":3}]}`)}
-	for _, r := range []*toolview.Registry{toolview.New(other, otherU, otherT, winner, u, tr), toolview.New(tr, winner, u, otherT, otherU, other)} {
+	winner := compile(t, "a", auditCard)
+	other := compile(t, "z", strings.Replace(auditCard, `"Audit"`, `"Other"`, 1))
+	item := view.Item{ID: "parent", ToolName: "audit", Details: []byte(`{"jobs":[{"slot":7,"title":"read","turns":3}]}`)}
+	for _, r := range []*toolview.Registry{toolview.New(other, otherU, winner, u), toolview.New(winner, u, otherU, other)} {
 		d := r.Display("pi", item)
 		row := d.Blocks[0].Rows[0]
 		if d.Plugin != "a" || fixtureText(row.Spans) != "read" {
-			t.Fatal("wrong card or private reference")
+			t.Fatal("wrong card winner")
 		}
-		_, o := inspect(t, r, "pi", item, row.Action)
-		rpc, ch := r.Children("pi", "audit", item.Details)
+		inspect(t, r, "pi", item, row.Action)
 		l, _ := r.Usage("pi", "audit", "id", item.Details)
-		if !r.HasChildren("pi", "audit") || o == nil || rpc != "audit.transcript" || len(ch) != 1 || string(ch[0].Ref) != descriptor || len(l) != 1 || l[0].Turns != 3 {
+		if len(l) != 1 || l[0].Turns != 3 {
 			t.Fatal("coupled declarations")
 		}
-	}
-	for _, rule := range []string{strings.Replace(auditRecord, `"rpc":`, `"when":{"path":"details.flag","eq":true},"rpc":`, 1), strings.Replace(auditRecord, ".slot", ".other", 1), strings.Replace(auditRecord, "details.jobs", "details.other", 1)} {
-		r := toolview.New(other, transcript(t, "reader", rule))
-		_, o := inspect(t, r, "pi", item, r.Display("pi", item).Blocks[0].Rows[0].Action)
-		if o != nil {
-			t.Fatalf("mismatched reader %s", rule)
-		}
-	}
-	r := toolview.New(tr)
-	if _, ch := r.Children("pi", "audit", []byte(`{"jobs":[{"slot":-1},{"slot":0}]}`)); len(ch) != 1 || ch[0].Index != 0 {
-		t.Fatal("invalid child", ch)
 	}
 }
 
@@ -232,7 +204,7 @@ func TestNamedStructuralOverflowKeepsReadableRows(t *testing.T) {
 	tpl := compile(t, "review", strings.Replace(reviewView, `{"kind":"output"}`, list, 1))
 	item := view.Item{ID: "i", ToolName: "inspect", Details: []byte(`{"rows":["first"` + strings.Repeat(`,"later"`, 63) + `]}`)}
 	r := toolview.New(tpl)
-	blocks, _ := inspect(t, r, "pi", item, r.Display("pi", item).Blocks[0].Action)
+	blocks := inspect(t, r, "pi", item, r.Display("pi", item).Blocks[0].Action)
 	if len(blocks) == 0 || len(blocks[0].Rows) == 0 || fixtureText(blocks[0].Rows[0].Spans) != "first" || len(blocks[0].Rows)+blocks[0].Omitted != 64 {
 		t.Fatal("lost entire list instead of omitting overflow")
 	}
@@ -258,7 +230,7 @@ func TestNamedButtonLabel(t *testing.T) {
 	if b.Label != "Read" || b.Action == nil || b.Action.Label != "Read" {
 		t.Fatalf("button: %+v", b)
 	}
-	blocks, _ := inspect(t, r, "pi", item, b.Action)
+	blocks := inspect(t, r, "pi", item, b.Action)
 	if blocks[0].Text != "review" {
 		t.Fatal(blocks)
 	}
@@ -269,7 +241,7 @@ func TestNamedButtonLabel(t *testing.T) {
 
 func TestNamedRejectsLegacyAndInvalidLinks(t *testing.T) {
 	for _, bad := range []string{
-		`"detail":[{"kind":"output"}]`, `"genericDetail":true`, `"usage":{"each":"details.x"}`, `"subsession":{"rpc":"audit.transcript"}`,
+		`"detail":[{"kind":"output"}]`, `"genericDetail":true`, `"usage":{"each":"details.x"}`,
 	} {
 		if _, err := toolview.Compile("p", []byte(strings.TrimSuffix(simple, "}")+","+bad+"}")); err == nil {
 			t.Error(bad)

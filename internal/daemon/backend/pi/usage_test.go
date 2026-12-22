@@ -149,6 +149,50 @@ func TestUsagePerLoginFallback(t *testing.T) {
 	require.That(t, cl == nil && errors.Is(err, driver.ErrUnavailable), cl, err)
 }
 
+func TestUsageClaudeSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings string
+		requests       int
+		wantErr        error
+	}{
+		{"missing-file", "", 1, nil},
+		{"missing-display", "{}", 1, nil},
+		{"missing-show", `{"usageDisplay":{}}`, 1, nil},
+		{"null-root", "null", 1, nil},
+		{"null-display", `{"usageDisplay":null}`, 1, nil},
+		{"null-show", `{"usageDisplay":{"show":null}}`, 1, nil},
+		{"enabled", `{"usageDisplay":{"show":true}}`, 1, nil},
+		{"disabled", `{"usageDisplay":{"show":false}}`, 0, nil},
+		{"capital-show", `{"usageDisplay":{"Show":false}}`, 0, nil},
+		{"capital-display", `{"UsageDisplay":{"show":false}}`, 0, nil},
+		{"invalid-show", `{"usageDisplay":{"show":"false"}}`, 0, driver.ErrUnavailable},
+		{"invalid-display", `{"usageDisplay":false}`, 0, driver.ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(agent, "auth.json"), []byte(usageAuth), 0600))
+			if tc.settings != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(agent, "settings.json"), []byte(tc.settings), 0600))
+			}
+			requests := 0
+			rt := usageTransport(func(r *http.Request) (*http.Response, error) {
+				requests++
+				require.That(t, r.URL.Host == "api.anthropic.com", "unexpected quota host")
+				body := `{"seven_day":{"utilization":30,"resets_at":"2096-10-02T07:06:40Z"}}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			d, err := New(Config{AgentDir: agent, UsageCacheDir: t.TempDir(), UsageTransport: rt})
+			require.NoError(t, err)
+			got, err := d.UsageFor(t.Context(), "anthropic")
+			require.Thatf(t, requests == tc.requests && errors.Is(err, tc.wantErr) && len(got) == tc.requests,
+				"requests=%d rows=%d err=%v", requests, len(got), err)
+			if len(got) != 0 {
+				require.That(t, got[0].Item == "claude" && got[0].RemainingPercent != nil && *got[0].RemainingPercent == 70, got)
+			}
+		})
+	}
+}
+
 // A malformed models.json fails without a request; an explicit unofficial
 // origin is a successful, empty report.
 func TestUsageCodexModelsConfig(t *testing.T) {

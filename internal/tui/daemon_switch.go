@@ -77,27 +77,26 @@ type daemonItem struct {
 	ready bool // connectable without pairing (local, or a credential here)
 }
 
-// sidebarScope is read-only. Only an explicit daemon selection moves the
-// project header, RECENTS, the footer and their actions to another host.
+// sidebarScope returns the active sidebar daemon without copying.
 func (m *Model) sidebarScope() *daemonScope {
 	if m.workspace != nil {
 		return m.workspace
 	}
-	return m.currentScope()
+	return m.syncCurrentScope()
+}
+
+func (m *Model) syncCurrentScope() *daemonScope {
+	m.daemonScope.key = m.daemonKey()
+	m.daemonScope.url = m.daemonURL
+	m.daemonScope.local = m.opts.DaemonLocal
+	m.daemonScope.cwd = m.opts.Cwd
+	m.daemonScope.historyOffset = m.side.historyOffset
+	return &m.daemonScope
 }
 
 func (m *Model) currentScope() *daemonScope {
-	return &daemonScope{
-		key: m.daemonKey(), url: m.daemonURL, local: m.opts.DaemonLocal, info: m.info, tabs: m.tabs, cur: m.cur,
-		cwd: m.opts.Cwd, launchCwd: m.launchCwd, localCwd: m.localCwd, needCwd: m.needCwd,
-		recent: m.recent, recentPages: m.recentPages, projects: m.projects, selected: m.selected,
-		running: m.running, hidden: m.hidden, dirs: m.dirs, skew: m.skew,
-		projectsKnown: m.projectsKnown, askedSetup: m.askedSetup,
-		startup: m.startup, startupHistory: m.startupHistory,
-		summaryByID:   m.summaryByID,
-		historyOffset: m.side.historyOffset,
-		visited:       m.visited, openedLive: m.openedLive, closedLive: m.closedLive,
-	}
+	s := *m.syncCurrentScope()
+	return &s
 }
 
 func (m *Model) parkScope() *daemonScope {
@@ -118,8 +117,10 @@ func (m *Model) parkScope() *daemonScope {
 }
 
 func (m *Model) loadScope(s *daemonScope) {
-	m.daemonURL, m.opts.DaemonLocal, m.info = s.url, s.local, s.info
-	m.tabs, m.summaries, m.cur = nil, nil, s.cur
+	m.daemonScope = *s
+	m.daemonScope.cards, m.daemonScope.watchOnly = nil, false
+	m.daemonURL, m.opts.DaemonLocal, m.opts.Cwd, m.side.historyOffset = s.url, s.local, s.cwd, s.historyOffset
+	m.tabs, m.summaries = nil, nil
 	for _, t := range s.tabs {
 		if t.summary != nil {
 			m.summaries = append(m.summaries, t)
@@ -127,17 +128,7 @@ func (m *Model) loadScope(s *daemonScope) {
 			m.tabs = append(m.tabs, t)
 		}
 	}
-	m.opts.Cwd, m.launchCwd, m.localCwd, m.needCwd = s.cwd, s.launchCwd, s.localCwd, s.needCwd
-	m.recent, m.recentPages = s.recent, s.recentPages
 	m.recentPages.cancel()
-	m.projects, m.selected = s.projects, s.selected
-	m.running, m.dirs, m.skew = s.running, s.dirs, s.skew
-	m.hidden = s.hidden
-	m.summaryByID = s.summaryByID
-	m.projectsKnown, m.askedSetup = s.projectsKnown, s.askedSetup
-	m.startup, m.startupHistory = s.startup, s.startupHistory
-	m.side.historyOffset = s.historyOffset
-	m.visited, m.openedLive, m.closedLive = s.visited, s.openedLive, s.closedLive
 	if s.watchOnly {
 		// Give the first foreground visit the usual unlisted draft.
 		// activateCard may select one of the live rows immediately after.

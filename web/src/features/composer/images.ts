@@ -1,11 +1,11 @@
-import type { Image } from '@/protocol/types'
 import type { Attachment } from '@/stores/attachments'
 import { localId } from '@/lib/id'
+import { IMAGE_TYPES, imageURL as dataURL } from '@/lib/images'
 
 export type { Attachment }
+export { IMAGE_TYPES, dataURL }
 
 /** Image attachments of a prompt: PNG, JPEG, GIF or WebP, 8 MiB in total. */
-export const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 
 // Do not open the legacy database to inspect its contents or wait for other
@@ -57,11 +57,6 @@ export async function readImage(file: Blob & { name?: string }, used: number): P
 /** totalBytes is the decoded size of the attachments. */
 export function totalBytes(list: readonly Attachment[]): number {
   return list.reduce((n, a) => n + a.size, 0)
-}
-
-/** dataURL previews an attachment (allowed by the page's img-src data:). */
-export function dataURL(a: Image): string {
-  return (IMAGE_TYPES as readonly string[]).includes(a.mimeType) ? 'data:' + a.mimeType + ';base64,' + a.data : ''
 }
 
 /** imageFiles picks the image files of a paste or drop. */

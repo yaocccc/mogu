@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { NoticeCodes } from '@/protocol/types'
-import { cleanText, plainLine } from '@/lib/format'
+import { cleanText, oneLine } from '@/lib/format'
 import { goFixed, localizedNotice, noticeFacts, noticeLevel, noticeText } from '../notice'
 import { extensionStatuses, plainKeepSpaces, widgetLines } from '../extension'
 
@@ -91,7 +91,7 @@ describe('localized notices', () => {
     expect(noticeLevel('info')).toBe('info')
     expect(noticeLevel(undefined)).toBe('info')
     expect(cleanText('\u001b[31mred\u001b[0m\r\nnext\u0007 <b>x</b>')).toBe('red\nnext <b>x</b>')
-    expect(plainLine(' a\n\tb \u001b]8;;http://x\u0007link\u001b]8;;\u0007 ')).toBe('a b link')
+    expect(oneLine(' a\n\tb \u001b]8;;http://x\u0007link\u001b]8;;\u0007 ')).toBe('a b link')
   })
 })
 

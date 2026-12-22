@@ -52,11 +52,28 @@ func (h *handle) writeTerminal(j *routeInput, state, receipt, reason string) err
 	return err
 }
 
+type retryBackoff struct {
+	delay time.Duration
+	retry <-chan time.Time
+}
+
+func (b *retryBackoff) retryChan() <-chan time.Time {
+	if b == nil {
+		return nil
+	}
+	return b.retry
+}
+
+func (b *retryBackoff) backoff(base, limit time.Duration) {
+	b.delay = min(max(base, b.delay*2), limit)
+	b.retry = time.After(b.delay)
+}
+
 // All outstanding writes share one retry. Drop the batch with its last
 // entry, before a readback can publish or defer the same operation again.
 type terminalDebt struct {
 	writes map[string]terminalWrite
-	retry  <-chan time.Time
+	retryBackoff
 }
 
 func (d *terminalDebt) reading(id string) bool {
@@ -136,8 +153,7 @@ type acceptedDebt struct {
 	receipt         driver.Receipt
 	lateTurnReceipt bool // survives writer detachment before a receipt retry
 	mode            receiptMode
-	delay           time.Duration
-	retry           <-chan time.Time
+	retryBackoff
 }
 
 func (d *acceptedDebt) detach() {
@@ -174,10 +190,6 @@ func (h *handle) retryAccepted() {
 	if d.mode == awaitLateReceipt {
 		return
 	}
-	again := func() {
-		d.delay = min(max(time.Second, d.delay*2), 10*time.Second)
-		d.retry = time.After(d.delay)
-	}
 	j := routeInput{op: d.op}
 	if j.op.State != "accepted" {
 		reason := ""
@@ -194,7 +206,7 @@ func (h *handle) retryAccepted() {
 				return
 			}
 			if e != nil || row.State != "accepted" || row.Receipt != d.receipt.TurnID {
-				again()
+				d.backoff(time.Second, 10*time.Second)
 				return
 			}
 			j.op = row
@@ -265,7 +277,9 @@ func (h *handle) operationTurn(id string) (string, bool) {
 // observed native run/settle pair and an independent idle certificate.
 func (h *handle) settleRouteTurn(w *execution.Session, turn string, ok bool) {
 	if turn != "" || w == nil || !w.ExecutionPolicy().UnkeyedTurns {
-		h.finishTurn(turn, ok)
+		if ops := h.routes.turns[turn]; len(ops) > 0 {
+			h.finishRouteOps(turn, ok, ops, nil)
+		}
 		return
 	}
 	h.beginRouteSettlement(w, turn, ok)
@@ -294,8 +308,7 @@ type routeSettlement struct {
 	primaryQueue bool // primary stop semantics; secondary idle proof is independent of abort ACK
 	stopQueue    *driver.QueueSnapshot
 	retained     bool // keep a stopped turn idle on screen through the post-clear probe
-	delay        time.Duration
-	retry        <-chan time.Time
+	retryBackoff
 }
 
 func (p *routeSettlement) retryChan() <-chan time.Time {
@@ -419,8 +432,8 @@ func (h *handle) probeRouteSettlement() {
 		return
 	}
 	again := func() {
-		p.delay = min(max(100*time.Millisecond, 2*p.delay), 5*time.Second)
-		p.probe, p.retry = probeBackoff, time.After(p.delay)
+		p.probe = probeBackoff
+		p.backoff(100*time.Millisecond, 5*time.Second)
 	}
 	if h.routes.awaitingReceipt() {
 		again()

@@ -593,7 +593,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 // pointerInteractive is false while a popup or project dialog owns the
 // screen.
 func (m *Model) pointerInteractive() bool {
-	return len(m.modals) == 0 && !m.sideFocus && m.picker == nil && m.form == nil && !m.resize.dragging
+	return !m.hasOverlay() && !m.sideFocus && !m.resize.dragging
 }
 
 // Prefer the session's current writer over the selection for the next send.
@@ -764,10 +764,14 @@ func (m *Model) cardHoverIndex(layout render.SidebarLayout) int {
 	return -1
 }
 
+func (m *Model) sidebarLayout(h int) (render.SidebarContext, sideChoices, render.SidebarLayout) {
+	ctx, choices := m.sidebarContext(h)
+	return ctx, choices, render.SidebarGeometry(h, ctx)
+}
+
 // sidebarView renders the sidebar (w×h cells) as rows.
 func (m *Model) sidebarView(w, h int) []string {
-	ctx, choices := m.sidebarContext(h)
-	layout := render.SidebarGeometry(h, ctx)
+	ctx, choices, layout := m.sidebarLayout(h)
 	m.side.openOffset, m.side.historyOffset = layout.OpenOffset, layout.HistoryOffset
 	m.side.pluginOffset = layout.PluginOffset
 	m.lay.sideTimer = ctx.PluginTimerVisible(layout.PluginOffset, layout.PluginCount)
@@ -785,9 +789,8 @@ func (m *Model) sidebarView(w, h int) []string {
 
 // sidebarClick handles a left click inside the sidebar.
 func (m *Model) sidebarClick(x, y int) tea.Cmd {
-	ctx, choices := m.sidebarContext(m.height)
+	ctx, choices, layout := m.sidebarLayout(m.height)
 	entries := choices.recent
-	layout := render.SidebarGeometry(m.height, ctx)
 	if y >= 0 && y == layout.OpenHeader {
 		return nil
 	}
@@ -798,7 +801,7 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 	if !m.inSidebarRow(layout, x, y) {
 		return nil
 	}
-	switch m.footerTarget(x, y) {
+	switch m.footerTargetIn(ctx, layout, x, y) {
 	case footerSettings:
 		return m.openSettings("")
 	case footerDaemon:
@@ -848,8 +851,7 @@ func (m *Model) sidebarClick(x, y int) tea.Cmd {
 
 // sidebarWheel scrolls the list under the pointer.
 func (m *Model) sidebarWheel(y, delta int) tea.Cmd {
-	ctx, choices := m.sidebarContext(m.height)
-	layout := render.SidebarGeometry(m.height, ctx)
+	ctx, choices, layout := m.sidebarLayout(m.height)
 	switch {
 	case layout.PluginCount > 0 && y >= layout.PluginRow && y < layout.PluginStart+layout.PluginCount:
 		m.side.pluginOffset = min(max(0, layout.PluginOffset+delta), layout.PluginTotal-layout.PluginCount)

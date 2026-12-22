@@ -114,7 +114,32 @@ func (p *Pump) Cancelled() <-chan struct{} {
 
 type Pump struct {
 	active *questionnaire
+	staged *Command
+	fence  uint64
 	Emit   func(driver.Event) bool
+}
+
+// Inbox yields in when no command is staged behind an event fence.
+func (p *Pump) Inbox(in Inbox) Inbox {
+	if p.staged != nil {
+		return nil
+	}
+	return in
+}
+
+// Stage holds a command until the pump's ingress counter reaches fence.
+func (p *Pump) Stage(cmd Command, fence uint64) {
+	p.staged, p.fence = &cmd, fence
+}
+
+// TakeReady returns and clears the staged command once processed reaches its fence.
+func (p *Pump) TakeReady(processed uint64) *Command {
+	if p.staged == nil || processed < p.fence {
+		return nil
+	}
+	cmd := p.staged
+	p.staged = nil
+	return cmd
 }
 
 func (p *Pump) Withdraw() bool {

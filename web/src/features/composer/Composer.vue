@@ -3,25 +3,23 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { abort, getTab, isBusy, sessionAction, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
+import { abort, getTab, isBusy, queuedTexts, sessionAction, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
 import { toast, ui } from '@/stores/ui'
 import { chatCwd } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
 
 import { listStep } from '@/ui/keys'
-import { Icon, IconButton, Spinner } from '@/ui'
+import { Icon, IconButton, Region, Spinner } from '@/ui'
 import { busyIntent, submit, warnImageLimit } from './actions'
 import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugins'
 import { fileItems, fileScope, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
-import { queued } from './queue'
 import { recallStep, type Recall } from './recall'
 import { attachmentKey, attachmentsOf, composer, loadCommands, ownerCommands, selectedModelRoute, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
 import { bindingKey } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
-import StatusBar from './StatusBar.vue'
 import { narrow, useSize } from '@/lib/media'
 
 /**
@@ -60,7 +58,7 @@ const canAttach = computed(() => {
   return !readOnly.value && !!route?.available && !!route.images
 })
 const attachments = computed(() => attachmentsOf(props.tab?.id))
-const queue = computed(() => queued(meta.value))
+const queue = computed(() => queuedTexts(meta.value))
 const intent = computed(() => busyIntent(props.tab))
 const canSend = computed(
   () => !!props.tab && (!!text.value.trim() || attachments.value.length > 0) && !props.tab.sending && !readOnly.value && !offline.value,
@@ -577,7 +575,10 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         </div>
       </div>
       <RouteStatus v-if="tab" :tab="tab" />
-      <StatusBar v-if="!narrow" :tab="tab" />
+      <div v-if="!narrow" class="flex min-h-6 min-w-0 items-center gap-3 px-1 pt-1.5 text-meta text-dim empty:hidden" data-testid="composer-status">
+        <Region id="composer.footer" :tab="tab" />
+        <span v-if="offline" class="ml-auto shrink-0 text-warning">{{ t('Not connected', '未连接') }}</span>
+      </div>
     </div>
     </div>
   </div>

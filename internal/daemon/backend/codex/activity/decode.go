@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	scan "github.com/yaocccc/mogu/internal/daemon/backend/activity"
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
@@ -136,7 +137,7 @@ func readCodexActivityFile(ctx context.Context, r io.Reader, zone *time.Location
 		return f, nil
 	}
 	meta := header.Payload
-	if meta.ID == "" || len(meta.ID) > 1024 || strings.IndexFunc(meta.ID, unicode.IsControl) >= 0 {
+	if !native.ValidToken(meta.ID) {
 		return f, nil
 	}
 	f.ID = meta.ID

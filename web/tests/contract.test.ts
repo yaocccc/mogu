@@ -172,8 +172,6 @@ export function missing(go: string, ts: string, values: Record<string, Record<st
     ['Code', values.Codes],
     ['Phase', values.Phases],
     ['Status', values.Statuses],
-
-    ['WorkerTranscript', values.WorkerTranscriptReasons],
     ['Fork', values.ForkReasons],
     ['Notice', values.NoticeCodes],
   ]
@@ -198,8 +196,6 @@ const tables = {
   Codes: wire.Codes,
   Phases: wire.Phases,
   Statuses: wire.Statuses,
-
-  WorkerTranscriptReasons: wire.WorkerTranscriptReasons,
   ForkReasons: wire.ForkReasons,
   NoticeCodes: wire.NoticeCodes,
 } as unknown as Record<string, Record<string, string>>

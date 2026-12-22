@@ -90,12 +90,6 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 				key.displaySecond = opts.displaySecond
 			}
 		}
-		if opts.ProjectMessages && HasMessageDetail(*it) {
-			key.display = it.Display
-			if blocksLive(it.Display.Detail) {
-				key.displaySecond = opts.displaySecond
-			}
-		}
 		if it.Compaction != nil {
 			key.compaction = *it.Compaction
 		}
@@ -126,7 +120,7 @@ func visibleItems(items []view.Item, opts *Options) []view.Item {
 	for i := range items {
 		it := &items[i]
 		opts.MessageCount = max(opts.MessageCount, it.MessageIndex)
-		if HiddenItem(it, opts.ShowThinking) && !(opts.ProjectMessages && HasMessageDetail(*it)) {
+		if HiddenItem(it, opts.ShowThinking) {
 			if visible == nil {
 				visible = append(make([]view.Item, 0, len(items)), items[:i]...)
 			}
@@ -180,7 +174,7 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 
 func (c *TranscriptCache) sameLayout(theme config.Theme, opts Options) bool {
 	return c.theme == theme && c.opts.Width == opts.Width &&
-		c.opts.ProjectMessages == opts.ProjectMessages && c.opts.AssistantTitle == opts.AssistantTitle &&
+		c.opts.AssistantTitle == opts.AssistantTitle &&
 		c.opts.ShowThinking == opts.ShowThinking && c.opts.ExpandTools == opts.ExpandTools
 }
 

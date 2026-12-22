@@ -1,6 +1,7 @@
 import { computed, reactive, shallowRef } from 'vue'
 import { lookup } from './lookup'
 import { once } from '@/lib/once'
+import { patchDaemonPluginInfo } from '@/protocol/client'
 import { Events, Methods } from '@/protocol/types'
 import type { DaemonInfo, SpeedState, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
 import { call, connection, onEvent, onReady, onReset } from './connection'
@@ -28,9 +29,12 @@ export function daemonNow(): number {
   return Date.now() + daemon.skew
 }
 
+export function sameDaemonInstance(a: Pick<DaemonInfo, 'pid' | 'startedAt'> | null | undefined, b: Pick<DaemonInfo, 'pid' | 'startedAt'> | null | undefined): boolean {
+  return !!a?.startedAt && a.startedAt === b?.startedAt && a.pid === b?.pid
+}
+
 const live = () => daemon.live
 export const liveSession = lookup(live, s => s.session)
-export const liveByFile = lookup(live, s => s.file || undefined)
 export const liveByLogicalId = lookup(live, s => s.logicalId)
 
 
@@ -156,20 +160,15 @@ export const installDaemonStore = once(() => {
     daemon.historyVersion++
   })
   onEvent(Events.PluginsChanged, (v) => {
-    if (connection.state === 'open' && daemon.info && Array.isArray(v?.widgets)) {
-      daemon.info.pluginWidgets = v.widgets
-    }
+    if (connection.state === 'open' && daemon.info) patchDaemonPluginInfo(daemon.info, Events.PluginsChanged, v)
   })
   onEvent(Events.PluginCommandsChanged, (v) => {
     if (connection.state !== 'open' || !daemon.info) return
     for (const name of pluginCommands.value.keys()) previousPluginNames.add(name)
-    daemon.info.pluginCommands = v?.commands ?? []
-    daemon.info.pluginBindings = v?.bindings
+    patchDaemonPluginInfo(daemon.info, Events.PluginCommandsChanged, v)
   })
   onEvent(Events.PluginSidebarChanged, (v) => {
-    if (connection.state !== 'open' || !daemon.info) return
-    daemon.info.pluginSidebar = Array.isArray(v?.items) ? v.items : []
-    daemon.info.pluginFooter = v?.footer ?? undefined
+    if (connection.state === 'open' && daemon.info) patchDaemonPluginInfo(daemon.info, Events.PluginSidebarChanged, v)
   })
   onEvent(Events.SessionsLive, (v) => applyLive(v?.sessions ?? []))
   onEvent(Events.ProjectsChanged, (v) => applyProjects(v ?? { projects: [] }))

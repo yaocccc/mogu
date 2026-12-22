@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
@@ -22,7 +21,7 @@ import (
 const SidebarHistoryRows = 1
 
 type SessionRow struct {
-	ID, Name, Status  string
+	Name, Status      string
 	Host, Project     string // Host: the daemon, shown before the project
 	Elapsed, Backend  string
 	Selected, Hovered bool
@@ -90,7 +89,7 @@ type SidebarLayout struct {
 	ProjectRow                       int
 	OpenStart, OpenCount, OpenOffset int
 	// UsageRow is the pinned footer row (daemon selector and plan usage; see
-	// SidebarFooterGeometry), or -1 when the sidebar is too low.
+	// SidebarFooterCellsFor), or -1 when the sidebar is too low.
 	NewRow, HomeRow, UsageRow                                      int
 	HistoryStart, HistoryCount, HistoryOffset                      int
 	HistoryVisible, HistoryTotal                                   int // Content rows including any gap and actions.
@@ -251,26 +250,13 @@ func (v *sidebarView) sidebarListScroll(line string, width, row, offset, visible
 }
 
 func (v *sidebarView) sidebarScrollMark(y, row, offset, visible, total int) string {
-	thumb := max(1, visible*visible/total)
-	start := offset * (visible - thumb) / (total - visible)
+	start, thumb := ScrollThumb(total, visible, offset)
 	// Preserve the frame's exact color at this screen row, including gradients.
 	mark := v.divider[y]
 	if row >= start && row < start+thumb {
 		return strings.Replace(mark, "│", "┃", 1)
 	}
 	return mark
-}
-
-// Sidebar draws its divider on the edge facing the main pane.
-func Sidebar(sessions []SessionRow, theme config.Theme, width, height int, contexts ...SidebarContext) string {
-	return strings.Join(SidebarRows(sessions, theme, width, height, at(contexts, 0)), "\n")
-}
-
-// SidebarRows lets the compositor use the finished rows without joining
-// and then splitting an entire styled sidebar on every frame.
-func SidebarRows(sessions []SessionRow, theme config.Theme, width, height int, ctx SidebarContext) []string {
-	rows, _ := SidebarRowsWithButtons(sessions, theme, width, height, ctx)
-	return rows
 }
 
 // SidebarRowsWithButtons lays out the rows and their hit targets together.
@@ -362,13 +348,10 @@ func (v *sidebarView) nav(y int, key string, selected, hover bool) {
 }
 
 func (v *sidebarView) project() {
-	title := func(s string) string {
-		return lipgloss.NewStyle().Foreground(lipgloss.Color(v.theme.Text)).Bold(true).Render(s)
-	}
 	name := cmp.Or(oneLine(v.ctx.ProjectName), tr(v.theme, "Select…", "选择…"))
 	suffix := fmt.Sprintf("%d ⌄", v.ctx.ProjectCount)
 	remaining := v.inner - ansi.StringWidth(suffix)
-	label := title(fit(name, remaining-1))
+	label := Bold(fit(name, remaining-1), v.theme.Text)
 	v.rows = append(v.rows, v.cell(label+strings.Repeat(" ", max(0, remaining-ansi.StringWidth(label)))+paint(suffix, v.theme.Dim)))
 	if v.ctx.ProjectCwd != "" {
 		path := oneLine(DisplayPath(v.ctx.ProjectCwd, v.ctx.Home))
@@ -537,7 +520,7 @@ func (v *sidebarView) finish() []string {
 		if v.layout.footerRule {
 			v.rows[v.layout.UsageRow-1] = v.separator()
 		}
-		v.rows[v.layout.UsageRow] = v.cell(SidebarFooterLine(v.ctx, v.inner, v.theme))
+		v.rows[v.layout.UsageRow] = v.cell(sidebarFooterLine(v.ctx, v.inner, v.theme))
 	}
 	// Put the scrollbar in the outermost column, sharing the divider on
 	// left sidebars and using the outside padding on right sidebars.
@@ -622,16 +605,8 @@ const (
 	footerGear        = "󰒓"
 )
 
-// SidebarFooterGeometry lays out a footer of inner content cells. The
-// optional name is the daemon's display name ("● name ›"); with plans the
-// name is truncated so the usage slot keeps room for its compact percentages.
-func SidebarFooterGeometry(inner int, quotas []PlanQuota, name ...string) SidebarFooterCells {
-	c, _ := footerLayout(inner, quotas, false, name...)
-	return c
-}
-
-// SidebarFooterCellsFor is SidebarFooterGeometry for a full context, including
-// a hover-only detail entry.
+// SidebarFooterCellsFor lays out a footer of inner content cells for a full
+// context, including optional daemon name and hover-only detail entry.
 func SidebarFooterCellsFor(inner int, ctx SidebarContext) SidebarFooterCells {
 	c, _ := footerLayout(inner, ctx.Usage, ctx.UsageMore, ctx.DaemonName)
 	return c
@@ -685,10 +660,10 @@ func footerLayout(inner int, quotas []PlanQuota, more bool, names ...string) (Si
 	return c, ""
 }
 
-// SidebarFooterLine renders the footer at exactly the cells reported by
+// sidebarFooterLine renders the footer at exactly the cells reported by
 // SidebarFooterCellsFor(inner, ctx). The daemon dot is
 // green while connected and uses the error color otherwise.
-func SidebarFooterLine(ctx SidebarContext, inner int, t config.Theme) string {
+func sidebarFooterLine(ctx SidebarContext, inner int, t config.Theme) string {
 	c, name := footerLayout(inner, ctx.Usage, ctx.UsageMore, ctx.DaemonName)
 	if inner <= 0 {
 		return ""
@@ -712,7 +687,7 @@ func SidebarFooterLine(ctx SidebarContext, inner int, t config.Theme) string {
 		if len(ctx.Usage) == 0 {
 			usage = paint(footerMore, t.Muted)
 		} else {
-			usage = PlanUsageLine(ctx.Usage, c.Usage.End-c.Usage.Start, t)
+			usage = planUsageLine(ctx.Usage, c.Usage.End-c.Usage.Start, t)
 		}
 	}
 	var settings string

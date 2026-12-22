@@ -8,22 +8,22 @@ import (
 
 // Check is an offline check for one configured plugin. Never open a live
 // manager or execute a chunk to learn its version in doctor.
-func Check(dir, id string) (version, problem string) {
+func Check(dir, id string) string {
 	b, err := source(dir, id)
 	if err != nil {
-		return "", "source"
+		return "source"
 	}
 	if _, err := readConfig(dir); err != nil {
-		return "", "config"
+		return "config"
 	}
 	state := pluginState{dir: dir, id: id}
 	if _, err := state.read(); err != nil {
-		return "", "state"
+		return "state"
 	}
 	L := lua.NewState(lua.Options{SkipOpenLibs: true})
 	defer L.Close()
 	if _, err := L.Load(bytes.NewReader(b), id); err != nil {
-		return "", "compile"
+		return "compile"
 	}
-	return "", ""
+	return ""
 }

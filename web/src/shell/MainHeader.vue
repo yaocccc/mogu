@@ -119,7 +119,7 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
       <Spinner v-if="opening" />
       {{ state }}
     </span>
-    <Region v-if="showSession" id="header.context" single :tab="tab" header />
+    <Region v-if="showSession" id="header.context" single :tab="tab" />
     <SessionSummary :obscured="!showSession" />
   </header>
 </template>

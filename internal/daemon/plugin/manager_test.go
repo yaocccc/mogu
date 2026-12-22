@@ -72,7 +72,7 @@ func TestPluginLifecycle(t *testing.T) {
 	}
 	show("0")
 	require.That(t, n.Load() == 1, "unexpected change")
-	m.Emit("turn.completed", map[string]string{"backend": "pi", "event": "spoof"})
+	m.emit("turn.completed", map[string]string{"backend": "pi", "event": "spoof"}, nil)
 	show("1")
 	_, err := m.Run(t.Context(), "demo.add", "")
 	require.That(t, err == nil && m.Cards()[1].Text == "Count:\n2", "command did not update cards", err)
@@ -230,7 +230,7 @@ end, onUnload=function() while true do end end}`)
 	require.That(t, err == context.Canceled, err)
 	start := time.Now()
 	for range 256 {
-		m.Emit("input.required", nil)
+		m.emit("input.required", nil, nil)
 	}
 	_, err = m.Run(t.Context(), "demo.ok", "")
 	require.That(t, err != nil, "expected full queue")
@@ -270,7 +270,7 @@ func TestConcurrentClose(t *testing.T) {
 	for range 8 {
 		wg.Go(func() {
 			for range 100 {
-				m.Emit("turn.completed", nil)
+				m.emit("turn.completed", nil, nil)
 				_, _ = m.Run(t.Context(), "demo.show", "")
 				m.Cards()
 				m.Commands()

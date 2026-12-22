@@ -132,7 +132,7 @@ describe('tools in a lazy window', () => {
     call.mockResolvedValueOnce(chunk({
       ...base, text: '{"out":"<script>"}', arguments: '{"nested":[1]}', details: { result: 'ok' },
       display: { ...display, genericDetail: true, detail: [{ kind: 'list', rows: [{
-        spans: [{ text: 'reserved row' }], open: { kind: 'subsession', task: 3 },
+        spans: [{ text: 'reserved row' }],
       }] }] },
     }))
     await group.get('[data-testid="tool-view"]').trigger('click')
@@ -141,7 +141,7 @@ describe('tools in a lazy window', () => {
     await flush(12)
     expect(call.mock.calls).toEqual([[Methods.SessionItemChunk, { session: 's', revision: 3, index: 41, offset: 0 }]])
     expect(pane.get('[data-testid="tool-detail-output"]').text()).toBe('{\n  "out": "<script>"\n}')
-    expect(pane.find('script,[data-display-raw],[data-subsession-task]').exists()).toBe(false)
+    expect(pane.find('script,[data-display-raw]').exists()).toBe(false)
     expect(pane.text()).not.toContain('reserved row')
     await pane.findAll('button').find(b => b.text() === 'Arguments')!.trigger('click')
     expect(pane.text()).toContain('"nested": [\n    1')

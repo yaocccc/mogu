@@ -16,13 +16,11 @@ type Item = view.Item
 
 // State is the actor's display projection, never a native history or replay cache.
 type State struct {
-	ID, File, Name, Cwd, Thinking string
-	Model                         ModelInfo
-	Stats                         Stats
-	Items                         []Item
-	MessageCount                  int
-	Busy, Compacting              bool
-	Steering, FollowUp            []string
+	ID, Name, Cwd, Thinking string
+	Model                   ModelInfo
+	Stats                   Stats
+	Items                   []Item
+	MessageCount            int
 }
 
 // WorkingState holds display counters for a locally assembled stream.

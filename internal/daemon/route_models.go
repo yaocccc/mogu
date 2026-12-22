@@ -3,23 +3,13 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 )
-
-// Dispatch must revalidate only the frozen target. The picker explicitly asks
-// for all instances; an unrelated unavailable model/list is not a send fence.
-func (h *handle) fetchRouteModels(done func(proto.ModelsResult, error)) {
-	j := h.routes.sending
-	if j == nil || j.route.BackendID == "" {
-		done(proto.ModelsResult{}, logicalUnavailable("route_unavailable"))
-		return
-	}
-	h.fetchModelDirectory(j.route.BackendID, nil, done)
-}
 
 // done runs on the actor. If the actor is gone, only lost may run on the worker.
 func (h *handle) fetchModelDirectory(only string, lost func(), done func(proto.ModelsResult, error)) {
@@ -118,7 +108,7 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 		v.Cwd, err = row.CWD, e
 	}
 	if err == nil {
-		v.Cwd, err = s.gitDirectory(v.Cwd)
+		v.Cwd, err = s.existingDirectory(v.Cwd)
 	}
 	if err != nil {
 		p.reply(f.ID, nil, routeError(err))
@@ -138,11 +128,14 @@ func (s *Server) filePreview(d nativeFileStore, v proto.ModelsPreviewParams) (pr
 		if e != nil {
 			return empty, e
 		}
-		ms, e := s.index.Members(s.ctx, row.ID)
+		cur, e := s.index.CurrentMember(s.ctx, row.ID)
+		if errors.Is(e, sql.ErrNoRows) {
+			return empty, logicalUnavailable("binding_changed")
+		}
 		if e != nil {
 			return empty, e
 		}
-		if len(ms) != 1 || ms[0].Key != m.Key {
+		if cur.Key != m.Key {
 			return empty, logicalUnavailable("binding_changed")
 		}
 		file, err := s.sessionPath(v.File, false)
@@ -151,7 +144,7 @@ func (s *Server) filePreview(d nativeFileStore, v proto.ModelsPreviewParams) (pr
 		}
 		return d.PreviewFile(file)
 	}
-	cwd, err := s.gitDirectory(v.Cwd) // absolute or "~", existing; empty = default
+	cwd, err := s.existingDirectory(v.Cwd) // absolute or "~", existing; empty = default
 	if err != nil {
 		return empty, err
 	}
