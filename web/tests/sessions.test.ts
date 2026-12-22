@@ -16,6 +16,25 @@ it('starts on Home without creating a tab', async () => {
   expect(sessions.sessions.tabs).toEqual([])
 })
 
+it('leaves v2 views intact while saving and reopening a new draft', async () => {
+  const oldKey = storageKey('daemon', URL, 'views')
+  const old = JSON.stringify({
+    v: 2, drafts: { L: { draft: 'session text', at: 1 } },
+    fresh: { '/p': { draft: 'old New', worktree: '/tree', at: 2 } },
+  })
+  localStorage.clear()
+  sessionStorage.clear()
+  localStorage.setItem(oldKey, old)
+  const first = await bootTestPage({}, { keepStorage: true })
+  expect(first.sessions.newDraft().draft).toBe('')
+  first.sessions.newDraft().draft = 'new text'
+  first.connection.disconnect()
+  expect(localStorage.getItem(oldKey)).toBe(old)
+  const next = await bootTestPage({}, { keepStorage: true })
+  expect(next.sessions.newDraft().draft).toBe('new text')
+  expect(localStorage.getItem(oldKey)).toBe(old)
+})
+
 it('shares one edited draft across projects and restores only its selected checkout', async () => {
   const projects = [{ name: 'Original', cwd: '/p' }, { name: 'Also a project', cwd: '/tree' }]
   const { sessions, workspace } = await bootTestPage({}, { projects })
@@ -84,7 +103,7 @@ it('does not mark a fresh visit or a project switch as an edit', async () => {
   expect(sessions.activeTab.value).toBe(draft)
   expect(sessions.hasWorkspaceDraft.value).toBe(false)
   await vi.advanceTimersByTimeAsync(300)
-  const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views'))!)
+  const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views:v3'))!)
   expect(saved.fresh).toBeUndefined()
   expect(saved.draftViewed).toBe(true) // navigation is independent of draft content
   expect(sessions.setDraftWorktree(draft, '/tree')).toBe(true)
@@ -491,7 +510,7 @@ describe('native handoff', () => {
     expect(other.sock().sent.filter(f=>f.method===Methods.SessionOpen).map(f=>f.params)).toEqual([{logicalId:'A'}])
     other.store.newDraft('/other').draft = 'unrelated'
     other.connection.disconnect()
-    const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views'))!)
+    const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views:v3'))!)
     expect(saved.drafts['logical:A']).toMatchObject({ staged: { routeId: target.routeId }, receipt: op })
     expect(saved.logicalTabs).toContainEqual(expect.objectContaining({ logicalId: 'A' }))
   })
@@ -525,7 +544,7 @@ describe('native handoff', () => {
 describe('routed operation recovery', () => {
   it('drops a persisted acknowledged receipt and submits a fresh ID', async () => {
     localStorage.clear()
-    localStorage.setItem(storageKey('daemon',URL,'views'),JSON.stringify({v:3,drafts:{
+    localStorage.setItem(storageKey('daemon',URL,'views:v3'),JSON.stringify({v:3,drafts:{
       'logical:L':{draft:'new',at:1,receipt:{operationId:'old',logicalId:'L',state:'acknowledged'}}
     }}))
     const {tab,store,reply,submitId} = await routeSetup({},true)
@@ -637,7 +656,7 @@ describe('routed operation recovery', () => {
     const draft = store.newDraft('/draft')
     store.setDraft(draft.id,'keep me')
     await vi.advanceTimersByTimeAsync(300)
-    const views = () => JSON.parse(localStorage.getItem(storageKey('daemon',URL,'views'))!)
+    const views = () => JSON.parse(localStorage.getItem(storageKey('daemon',URL,'views:v3'))!)
     const at = views().fresh.at
     const sent = store.send(tab.id,'other')
     await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'completed'})
@@ -1222,7 +1241,7 @@ describe('routed operation recovery', () => {
   describe('first send before submit', () => {
     const preview = { routes: [{ routeId: 'r', available: true, images: true }], defaultRoute: 'r' }
     const image = { id: 'one', name: 'first.png', size: 3, mimeType: 'image/png', data: 'AQID' }
-    const key = storageKey('daemon', URL, 'views')
+    const key = storageKey('daemon', URL, 'views:v3')
     function expectNoReplay(sock: FakeSocket) {
       for (const method of [Methods.ModelsPreview, Methods.OperationsGet, Methods.SessionNew, Methods.SessionSubmit]) {
         expect(sock.methods()).not.toContain(method)
@@ -1301,6 +1320,75 @@ describe('routed operation recovery', () => {
       expect(page.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
       page.connection.disconnect()
       await retry
+    })
+
+    async function previewPage() {
+      // Module resets share one window; only hide the page under test.
+      const listeners = vi.spyOn(window, 'addEventListener')
+      const first = await bootTestPage({}, { projects })
+      const hides = listeners.mock.calls.filter(([name]) => name === 'pagehide')
+      listeners.mockRestore()
+      const hide = (persisted: boolean) => {
+        const event = Object.assign(new Event('pagehide'), { persisted })
+        for (const [, fn] of hides) if (typeof fn === 'function') fn.call(window, event)
+      }
+      const draft = first.sessions.newDraft()
+      expect(first.sessions.setDraftWorktree(draft, checkout.cwd)).toBe(true)
+      draft.staged.routeId = 'r'
+      const sent = first.sessions.send(draft.id, 'for Alpha')
+      expect(first.pending(Methods.ModelsPreview)?.params).toEqual({ cwd: checkout.cwd })
+      draft.draft = 'follow-up'
+      return { ...first, hide, draft, sent }
+    }
+
+    it.each([false, true])('recovers a closed page preview for a new owner without replay (newer draft: %s)', async newer => {
+      const first = await previewPage()
+      if (newer) {
+        first.workspace.selectProject(projects[1])
+        first.sessions.newDraft().draft = 'newer Beta'
+      }
+      first.hide(false)
+      sessionStorage.clear()
+      const page = await bootTestPage({}, { projects, keepStorage: true })
+      expect(page.sessions.newDraft()).toMatchObject(newer
+        ? { cwd: '/beta', draft: 'newer Beta' }
+        : { cwd: '/alpha', draft: '' })
+      const recovered = page.sessions.sessions.tabs.find(t => t.draft === 'for Alpha\nfollow-up')!
+      expect(recovered).toMatchObject({ ...checkout, sending: false, creationReleased: true })
+      expect(recovered.receipt).toBeUndefined()
+      expect(recovered.staged).toEqual({})
+      expectNoReplay(page.sock())
+
+      await first.reply(Methods.ModelsPreview, preview)
+      expect(await first.sent).toBe(false)
+      expect(first.draft.draft).toBe(recovered.draft)
+      expect(first.sock().methods()).not.toContain(Methods.SessionNew)
+      const retry = page.sessions.send(recovered.id, recovered.draft)
+      expect((await page.reply(Methods.ModelsPreview, preview)).params).toEqual({ cwd: checkout.cwd })
+      expect(page.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
+      page.connection.disconnect()
+      await retry
+    })
+
+    it('does not release a cached page preview or a closed page creation with a receipt', async () => {
+      const first = await previewPage()
+      first.hide(true)
+      sessionStorage.clear()
+      const other = await bootTestPage({}, { projects, keepStorage: true })
+      expect(other.sessions.sessions.tabs.some(t => t.draft.includes('for Alpha'))).toBe(false)
+      expectNoReplay(other.sock())
+      await first.reply(Methods.ModelsPreview, preview)
+      expect(first.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
+      first.hide(false)
+      sessionStorage.clear()
+      const page = await bootTestPage({}, { projects, keepStorage: true })
+      expect(page.sessions.sessions.tabs.some(t => t.draft.includes('for Alpha'))).toBe(false)
+      expectNoReplay(page.sock())
+      expect(JSON.parse(localStorage.getItem(key)!).creations).toMatchObject([
+        { ...checkout, data: { receipt: { operationId: first.draft.creationId, state: 'creating' } } },
+      ])
+      first.connection.disconnect()
+      await first.sent
     })
 
     it('keeps preview follow-up text separate from a newer New edit on another page', async () => {
@@ -2131,7 +2219,7 @@ describe('routed operation recovery', () => {
     idle.staged = { routeId: 'later' }
     first.store.activate(first.tab.id)
     await vi.advanceTimersByTimeAsync(300)
-    const key = storageKey('daemon', URL, 'views')
+    const key = storageKey('daemon', URL, 'views:v3')
     const saved = JSON.parse(localStorage.getItem(key)!)
     expect(saved.viewed).toBe('L')
     expect(saved.logicalTabs).toEqual([{ logicalId: 'L', cwd: first.tab.cwd, file: '/p/a.jsonl' }])
@@ -2157,7 +2245,7 @@ describe('routed operation recovery', () => {
   it('checks background receipts without reopening idle rows or replaying input', async () => {
     localStorage.clear()
     const receipt = { operationId: 'op', logicalId: 'pending', state: 'send_attempting' }
-    localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
+    localStorage.setItem(storageKey('daemon', URL, 'views:v3'), JSON.stringify({
       v: 3, drafts: { 'logical:pending': { draft: 'later', at: 1, receipt } },
       logicalTabs: ['pending', 'gone'].map(logicalId => ({ logicalId, cwd: '/p' })),
     }))
@@ -2192,7 +2280,7 @@ describe('routed operation recovery', () => {
     await reply(Methods.SessionsList, { sessions: [{ logicalId: 'untitled' }] })
     expect(store.activeTabs.value.map(tab => tab.logicalId)).toEqual(['pending','untitled'])
     await vi.advanceTimersByTimeAsync(260)
-    const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views'))!)
+    const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views:v3'))!)
     expect(saved.drafts['logical:gone'].draft).toBe('unsent')
     expect(saved.drafts['logical:pending'].receipt.operationId).toBe('op')
   })
@@ -2216,7 +2304,7 @@ describe('routed operation recovery', () => {
 
   it('does not append lost session input to an unrelated worktree draft', async () => {
     localStorage.clear()
-    localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
+    localStorage.setItem(storageKey('daemon', URL, 'views:v3'), JSON.stringify({
       v: 3, fresh: { draft: 'feature', projectCwd: '/p', worktree: '/tree' },
       drafts: { 'logical:gone': { draft: 'main only' } },
       viewed: 'gone', logicalTabs: [{ logicalId: 'gone', cwd: '/p' }],
@@ -2229,7 +2317,7 @@ describe('routed operation recovery', () => {
 
   it('retires a deleted logical session when reopening the viewed tab and recovers its text', async () => {
     localStorage.clear()
-    localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
+    localStorage.setItem(storageKey('daemon', URL, 'views:v3'), JSON.stringify({
       v: 3, drafts: { 'logical:gone': { draft: 'unsent', at: 1 } },
       viewed: 'gone', logicalTabs: [{ logicalId: 'gone', cwd: '/p' }],
     }))
@@ -2242,7 +2330,7 @@ describe('routed operation recovery', () => {
 
   it('stops loading when reopening is refused while connected, and Retry sync opens it again', async () => {
     localStorage.clear()
-    localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
+    localStorage.setItem(storageKey('daemon', URL, 'views:v3'), JSON.stringify({
       v: 3, drafts: { 'logical:kept': { draft: 'unsent', at: 1 } },
       viewed: 'kept', logicalTabs: [{ logicalId: 'kept', cwd: '/p' }],
     }))
@@ -2365,7 +2453,7 @@ describe('routed operation recovery', () => {
     env.store.setDraft(blank.id,'separate')
     await flush()
     await vi.advanceTimersByTimeAsync(300)
-    expect(JSON.parse(localStorage.getItem(storageKey('daemon',URL,'views'))!).fresh.draft).toBe('separate')
+    expect(JSON.parse(localStorage.getItem(storageKey('daemon',URL,'views:v3'))!).fresh.draft).toBe('separate')
     const reloaded = await setup({},true)
     expect(reloaded.store.newDraft('/p').draft).toBe('separate')
     expect(reloaded.store.sessions.tabs.find(t=>t.creationId===first.creationId)?.draft).toBe('first')
@@ -3432,7 +3520,7 @@ describe('saved views and drafts', () => {
     await vi.advanceTimersByTimeAsync(300)
     second.store.showHome()
     await vi.advanceTimersByTimeAsync(300)
-    const key = storageKey('daemon', URL, 'views')
+    const key = storageKey('daemon', URL, 'views:v3')
     expect(JSON.parse(localStorage.getItem(key)!).fresh).toBeUndefined()
     copy.draft = 'new input'
     await vi.advanceTimersByTimeAsync(300)
@@ -3491,7 +3579,7 @@ describe('saved views and drafts', () => {
     b.store.newDraft('/revised').draft = '' // A stale clear must not remove A's edit.
     await vi.advanceTimersByTimeAsync(300)
     b.connection.disconnect()
-    const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views'))!)
+    const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views:v3'))!)
     expect(saved.fresh.draft).toBe('newer text')
     expect(saved.drafts[`logical:${session.logicalId}`].draft).toBe('revised')
     a.connection.disconnect()
@@ -3514,7 +3602,7 @@ describe('saved views and drafts', () => {
     tab.draft = 'delete only this'
     b.store.newDraft('/other').draft = 'keep another project'
     await vi.advanceTimersByTimeAsync(300)
-    const key = storageKey('daemon', URL, 'views')
+    const key = storageKey('daemon', URL, 'views:v3')
     const storage = window.localStorage
     expect(storage.getItem(key)).toContain('delete only this')
     const deny = vi.spyOn(window, 'localStorage', 'get')
@@ -3562,7 +3650,7 @@ describe('saved views and drafts', () => {
     sessionStorage.clear()
     const obsolete = JSON.stringify({ tabs: [{ session: 'gone', file: '', draft: 'unsaved: dropped' }] })
     localStorage.setItem(storageKey('daemon', URL, 'tabs'), obsolete)
-    localStorage.setItem(storageKey('daemon', URL, 'views'), JSON.stringify({
+    localStorage.setItem(storageKey('daemon', URL, 'views:v3'), JSON.stringify({
       v: 3, daemon: { pid: 100, startedAt: 1000 },
       drafts: { 'logical:old': { draft: 'old draft', at: 1 }, junk: 'junk', malformed: { draft: 3 } },
       fresh: { draft: 'old new-session text', at: 1 },

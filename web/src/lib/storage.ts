@@ -62,8 +62,8 @@ export function renamePrefix(from: string, to: string): void {
   try {
     for (const k of keysWithPrefix(s, from)) {
       const v = s.getItem(k)
-      s.removeItem(k)
       if (to && v !== null) s.setItem(to + k.slice(from.length), v)
+      s.removeItem(k)
     }
   } catch {
     /* best effort */

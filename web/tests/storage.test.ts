@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { readJSON, removeKey, renamePrefix, storageKey, tryWriteJSON, writeJSON } from '@/lib/storage'
 
 describe('storage', () => {
@@ -26,6 +26,19 @@ describe('storage', () => {
     expect(localStorage.getItem(key)).toBeNull()
     removeKey(key, 'session')
     expect(sessionStorage.getItem(key)).toBeNull()
+  })
+
+  it('preserves the source when writing a renamed key fails', () => {
+    const key = storageKey('daemon', 'ws://old/ws', 'views')
+    const old = JSON.stringify({ v: 2, fresh: { '/p': { draft: 'unsent' } } })
+    localStorage.setItem(key, old)
+    const full = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('full', 'QuotaExceededError')
+    })
+    try {
+      renamePrefix(storageKey('daemon', 'ws://old/ws') + ':', storageKey('daemon', 'ws://new/ws') + ':')
+      expect(localStorage.getItem(key)).toBe(old)
+    } finally { full.mockRestore() }
   })
 
   it('renames and deletes keys by prefix without touching unrelated entries', () => {
