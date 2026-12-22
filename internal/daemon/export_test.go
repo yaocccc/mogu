@@ -13,6 +13,9 @@ import (
 	"github.com/yaocccc/mogu/internal/maputil"
 )
 
+// PeerOutCap exposes the per-connection outbound queue capacity for backlog tests.
+const PeerOutCap = peerOutCap
+
 // SubscriberCount observes a view without subscribing or resetting its grace timer.
 func (s *Server) SubscriberCount(id string) (int, bool) {
 	h := s.lookupHandle(id)

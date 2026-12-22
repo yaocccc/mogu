@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -91,13 +92,13 @@ func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
 	}
 
 	// Pi can batch many deltas into a single patch. Synchronize only with
-	// the healthy peer to force more than 64 distinct revisions.
+	// the healthy peer to force more than PeerOutCap distinct revisions.
 	var burst []string
 	for range 16 {
 		burst = append(burst, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"ok"}}`)
 	}
 	var tail string
-	for range 80 {
+	for range daemon.PeerOutCap + 16 {
 		f.control(t, i, burst...)
 		tail += strings.Repeat("ok", len(burst))
 		waitForTail(tail)

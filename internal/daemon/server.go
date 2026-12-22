@@ -374,11 +374,28 @@ type messageConn interface {
 	Write(context.Context, websocket.MessageType, []byte) error
 }
 
+type peerConn interface {
+	Ping(context.Context) error
+	CloseNow() error
+}
+
+const (
+	peerOutCap       = 512
+	peerOutByteLimit = 32 << 20
+	peerPingInterval = 25 * time.Second
+	peerPingTimeout  = 10 * time.Second
+)
+
 // Only the Unix socket passes a raw WebSocket as the message stream.
 // On TCP, c is for ping and close only; all application I/O uses wire.
 func (s *Server) serveWS(c *websocket.Conn, wire messageConn, device string) {
 	ctx, cancel := context.WithCancel(s.ctx)
-	p := &peer{s: s, c: c, wire: wire, ctx: ctx, cancel: cancel, out: make(chan outgoing, 64), device: device}
+	p := &peer{
+		s: s, c: c, wire: wire, ctx: ctx, cancel: cancel,
+		out: make(chan outgoing, peerOutCap), outLimit: peerOutByteLimit,
+		pingInterval: peerPingInterval, pingTimeout: peerPingTimeout,
+		device: device,
+	}
 	s.mu.Lock()
 	// Re-check under mu: a revocation removes the device first and then
 	// closes its peers under mu, so no connection survives it.
@@ -396,6 +413,7 @@ func (s *Server) serveWS(c *websocket.Conn, wire messageConn, device string) {
 	q := make(chan proto.Frame, 32)
 	var loops sync.WaitGroup
 	loops.Go(p.writeLoop)
+	loops.Go(p.pingLoop)
 	loops.Go(func() {
 		for {
 			select {
@@ -434,33 +452,31 @@ type outgoing struct {
 type peer struct {
 	usagePending int // native settings reads and writes, under s.mu
 
-	fileMu      sync.Mutex
-	fileQueries map[string][]fileQuery // fuzzy requests sharing this connection and cwd
-	s           *Server
-	c           *websocket.Conn
-	wire        messageConn
-	ctx         context.Context
-	cancel      context.CancelFunc
-	out         chan outgoing
-	device      string // paired device ID; "" on the local socket
+	fileMu       sync.Mutex
+	fileQueries  map[string][]fileQuery // fuzzy requests sharing this connection and cwd
+	s            *Server
+	c            peerConn
+	wire         messageConn
+	ctx          context.Context
+	cancel       context.CancelFunc
+	out          chan outgoing
+	outLimit     int64
+	outBytes     atomic.Int64
+	pingInterval time.Duration
+	pingTimeout  time.Duration
+	device       string // paired device ID; "" on the local socket
 }
 
 func (p *peer) writeLoop() {
 	defer p.cancel()
-	tick := time.NewTicker(25 * time.Second)
-	defer tick.Stop()
 	for {
 		select {
 		case <-p.ctx.Done():
 			return
-		case <-tick.C:
-			ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
-			err := p.c.Ping(ctx)
-			cancel()
-			if err != nil {
-				return
-			}
 		case msg := <-p.out:
+			if p.outLimit > 0 {
+				p.outBytes.Add(-int64(len(msg.data)))
+			}
 			ctx, cancel := context.WithTimeout(p.ctx, 10*time.Second)
 			err := p.wire.Write(ctx, websocket.MessageText, msg.data)
 			cancel()
@@ -473,15 +489,55 @@ func (p *peer) writeLoop() {
 		}
 	}
 }
+
+func (p *peer) pingLoop() {
+	defer p.cancel()
+	interval := p.pingInterval
+	if interval <= 0 {
+		interval = peerPingInterval
+	}
+	timeout := p.pingTimeout
+	if timeout <= 0 {
+		timeout = peerPingTimeout
+	}
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-tick.C:
+			ctx, cancel := context.WithTimeout(p.ctx, timeout)
+			err := p.c.Ping(ctx)
+			cancel()
+			if err != nil {
+				return
+			}
+		}
+	}
+}
+
 func (p *peer) send(msg outgoing) {
 	if msg.data == nil {
 		p.cancel()
 		return
 	} // Never skip an unencodable revision silently.
+	size := int64(len(msg.data))
+	if p.outLimit > 0 && p.outBytes.Add(size) > p.outLimit {
+		p.outBytes.Add(-size)
+		p.cancel()
+		return
+	}
 	select {
 	case <-p.ctx.Done():
+		if p.outLimit > 0 {
+			p.outBytes.Add(-size)
+		}
 	case p.out <- msg:
 	default:
+		if p.outLimit > 0 {
+			p.outBytes.Add(-size)
+		}
 		p.cancel()
 	}
 }
