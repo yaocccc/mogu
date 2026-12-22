@@ -2047,3 +2047,42 @@ describe('commands', () => {
     expect(names).not.toContain('sidebar')
   })
 })
+
+it('cancels a pending historyVersion refresh timer when switching resume scope and retries archiveSnapshot once on list_changed', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const env = await boot([], {})
+  const { ui, closeLayer } = await import('@/stores/ui')
+  const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
+  await env.reply(Methods.SessionsList, { sessions: [sum('/a', { logicalId: 'a' })] })
+  // Bump historyVersion on the previous scope (arming the 150ms debounce timer),
+  // then switch directly to Archived before the timer fires.
+  env.daemonStore.daemon.historyVersion++
+  await picker.get('[data-testid="resume-archived"]').trigger('click')
+  const scope = { cwd: '', limit: 20, indexed: true, hidden: true }
+  const first = sum('/a', { logicalId: 'A', name: 'Alpha' })
+  const second = sum('/b', { logicalId: 'B', name: 'Beta' })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(scope)
+  await env.reply(Methods.SessionsList, { total: 2, sessions: [first], next: 'p2' })
+
+  // Advancing past 150ms must NOT fire a stale refresh from before the scope switch.
+  await vi.advanceTimersByTimeAsync(200)
+  expect(env.pending(Methods.SessionsList)).toBeUndefined()
+
+  // Clicking Clear fetches archiveSnapshot; if page 2 fails with list_changed, it restarts cleanly once.
+  const clear = picker.get('[data-testid="resume-clear"]')
+  expect(clear.attributes('disabled')).toBeUndefined()
+  await clear.trigger('click')
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(scope)
+  await env.reply(Methods.SessionsList, { total: 2, sessions: [first], next: 'stale-cursor' })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, cursor: 'stale-cursor' })
+  await env.fail(Methods.SessionsList, 'conflict', 'list_changed', 'snapshot rotated')
+  // Retried from page 1 cleanly.
+  expect(env.pending(Methods.SessionsList)?.params).toEqual(scope)
+  await env.reply(Methods.SessionsList, { total: 2, sessions: [first], next: 'fresh-cursor' })
+  expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, cursor: 'fresh-cursor' })
+  await env.reply(Methods.SessionsList, { total: 2, sessions: [second] })
+  expect(ui.layers).toHaveLength(1)
+  expect(ui.layers[0].props.message).toMatch(/2 archived sessions/)
+  closeLayer()
+  picker.unmount()
+})

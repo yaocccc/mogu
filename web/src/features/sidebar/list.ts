@@ -146,19 +146,26 @@ export function useSessionPages() {
 /** Only an explicit archive-clear operation may enumerate the whole scope.
  * Never confirm a partial result or mix generations after a reconnect. */
 export async function archiveSnapshot(current: () => boolean) {
-  const out: SessionSummary[] = []
-  const seen = new Set<string>()
-  let cursor: string | undefined
-  do {
-    const page = await call(Methods.SessionsList, { ...indexed, cwd: '', hidden: true, ...(cursor ? { cursor } : {}) })
-    if (!current()) return
-    out.push(...(page.sessions ?? []))
-    cursor = page.next
-    if (cursor && seen.has(cursor)) throw new Error('repeated archive cursor')
-    if (cursor) seen.add(cursor)
-    if (!cursor && page.total != null && (page.total !== out.length || new Set(out.map(s => s.logicalId)).size !== page.total)) {
-      throw new Error('incomplete archive')
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const out: SessionSummary[] = []
+    const seen = new Set<string>()
+    let cursor: string | undefined
+    try {
+      do {
+        const page = await call(Methods.SessionsList, { ...indexed, cwd: '', hidden: true, ...(cursor ? { cursor } : {}) })
+        if (!current()) return
+        out.push(...(page.sessions ?? []))
+        cursor = page.next
+        if (cursor && seen.has(cursor)) throw new Error('repeated archive cursor')
+        if (cursor) seen.add(cursor)
+        if (!cursor && page.total != null && (page.total !== out.length || new Set(out.map(s => s.logicalId)).size !== page.total)) {
+          throw new Error('incomplete archive')
+        }
+      } while (cursor)
+      return out
+    } catch (e) {
+      if (attempt === 0 && changed(e) && current()) continue
+      throw e
     }
-  } while (cursor)
-  return out
+  }
 }
