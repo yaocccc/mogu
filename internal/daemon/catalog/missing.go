@@ -11,7 +11,10 @@ func (s *Store) MissingFileOwner(ctx context.Context, instance, kind, ns, rel st
 	return s.format.missingFileOwner(ctx, s.rd, instance, kind, ns, rel)
 }
 
-func (f indexFormat) missingFileOwner(ctx context.Context, q querier, instance, kind, ns, rel string) (string, error) {
+func (f indexFormat) missingFileOwner(ctx context.Context, q interface {
+	querier
+	reader
+}, instance, kind, ns, rel string) (string, error) {
 	policy := f.Policy(kind)
 	if !policy.MissingDeletion {
 		return "", ErrConflict

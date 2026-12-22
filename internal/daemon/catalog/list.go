@@ -27,7 +27,7 @@ func (s *Store) ListByIDs(ctx context.Context, ids []string) ([]Logical, error) 
 		args = append(args, id)
 	}
 	where := "hidden=0 AND state='visible' AND " + sessionIDs(len(ids))
-	return selectLogicalRows(ctx, s.rd, where, append(args, len(ids), 0)...)
+	return selectLogicalRows(ctx, s.rd, len(ids), where, append(args, len(ids), 0)...)
 }
 
 // ListWindow parses an offset for collecting a bounded result. Call Next
@@ -135,7 +135,7 @@ func (s *Store) ListFilteredPage(ctx context.Context, f ListFilter, limit int, c
 	if err != nil {
 		return p, err
 	}
-	p.Rows, err = selectLogicalRows(ctx, tx, where, append(args, limit, w.Offset)...)
+	p.Rows, err = selectLogicalRows(ctx, tx, min(limit, max(0, p.Total-w.Offset)), where, append(args, limit, w.Offset)...)
 	if err != nil {
 		return p, err
 	}

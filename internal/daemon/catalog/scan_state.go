@@ -22,6 +22,7 @@ type scanScope struct{ instance, namespace string }
 type scanPass struct {
 	rootID                string
 	generation, published int64
+	lastCount             int
 	rows                  map[driver.NativeKey]*scanEntry
 }
 
@@ -85,17 +86,28 @@ func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns strin
 		return t, err
 	}
 	defer rows.Close()
-	snapshot := make(map[driver.NativeKey]*scanEntry)
+	snapshot := make(map[driver.NativeKey]*scanEntry, p.lastCount)
+	var slab []scanEntry
+	if p.lastCount > 0 {
+		slab = make([]scanEntry, p.lastCount)
+	}
+	used := 0
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
 			return t, err
 		}
-		entry := v
-		snapshot[k] = &entry
+		if used == len(slab) {
+			slab = make([]scanEntry, 64)
+			used = 0
+		}
+		slab[used] = v
+		snapshot[k] = &slab[used]
+		used++
 	}
 	if err := rows.Err(); err != nil {
 		return t, err
 	}
+	p.lastCount = len(snapshot)
 	p.rows = snapshot
 	return t, nil
 }
