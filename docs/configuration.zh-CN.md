@@ -131,7 +131,7 @@ bin/mogud pair revoke DEVICE_ID
 
 ### 启动时关注
 
-按 daemon 单独开启（TUI 与 [Web](../web/README.md#会话与输入) 偏好独立）：在侧栏 daemon 菜单对主机选 `⋯` 或 `→` →「启动时关注」（标记 `★`）。远端主机需有已保存配对（仅凭 `--token`/`MOGU_TOKEN` 不可开启）；本机始终走 `daemon.sock`。后台连接只跟踪会话列表、不订阅对话，在菜单显示运行中（`▶`）和待答（`?`）计数，并在侧栏汇总活跃或待答会话。各连接独立重试（配对被拒后停止重试但不删凭据）；取消关注立即断开仅由关注建立的连接。TUI 将关注列表存在 `tui.json`（`daemonFollowAtStartup`），并在 `tui-active.json` 中为每台 daemon 最多缓存 200 条逻辑会话 ID 与时间戳（启动时向 daemon 校验，不单凭缓存展示）。`mogu --check` 从不启动关注连接。
+按 daemon 单独开启（TUI 与 [Web](../web/README.md#会话与交互) 偏好独立）：在侧栏 daemon 菜单对主机选 `⋯` 或 `→` →「启动时关注」（标记 `★`）。远端主机需有已保存配对（仅凭 `--token`/`MOGU_TOKEN` 不可开启）；本机始终走 `daemon.sock`。后台连接只跟踪会话列表、不订阅对话，在菜单显示运行中（`▶`）和待答（`?`）计数，并在侧栏汇总活跃或待答会话。各连接独立重试（配对被拒后停止重试但不删凭据）；取消关注立即断开仅由关注建立的连接。TUI 将关注列表存在 `tui.json`（`daemonFollowAtStartup`），并在 `tui-active.json` 中为每台 daemon 最多缓存 200 条逻辑会话 ID 与时间戳（启动时向 daemon 校验，不单凭缓存展示）。`mogu --check` 从不启动关注连接。
 
 ### 私网直连
 
@@ -211,7 +211,7 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 | `daemon.sock` | Daemon | `0600`；私有 Unix socket，供本机客户端与主机端配对控制使用。 |
 | `daemon.lock` | Daemon | 单实例锁（每个状态目录仅允许一个 `mogud`，不是跨进程会话锁）。 |
 | `paired-devices.json` | Daemon | `0600`，≤1 MiB；设备 ID、名称、批准时间及**保密**凭据哈希（不含 PIN、校验码和明文凭据）。 |
-| `sessions/index.sqlite` | Daemon | `0600`，位于 `sessions/`（`0700`）；会话身份、元数据与操作收据，以及 `-wal`、`-shm`、`-journal` 和 `backup-v*` 文件。 |
+| `sessions/index.sqlite` | Daemon | `0600`，位于 `sessions/`（`0700`）；会话身份、元数据与操作回执，以及 `-wal`、`-shm`、`-journal` 和 `backup-v*` 文件。 |
 | `projects.json`（+ `projects.json.lock`） | Daemon | `0600`，≤4 MiB；唯一项目名与路径列表，持锁后原子替换。 |
 | `backend-tools.json` | Daemon | 按实例 ID 与后端类型保存的禁用工具列表。 |
 | `plugin-usage.json` | Daemon | 禁用的套餐额度来源及最近上报目录（不含额度值与账号信息）。 |
@@ -261,14 +261,14 @@ systemctl --user status mogud.service
 
 ## 停写、备份与恢复
 
-索引保存会话身份、元数据与收据，Pi 与 Codex 保存对话正文。**两者须在同一时间点备份：**
+索引保存会话身份、元数据与回执，Pi 与 Codex 保存对话正文。**两者须在同一时间点备份：**
 
 1. **停写。** 暂停输入，等待活动任务完成，记录未决操作 ID，停止 `mogud`，确认后端写者全部退出，并避免独立 CLI 写入。
 2. **离线备份。** 保留权限复制**整个状态目录**——确保 `sessions/index.sqlite` 与同目录的 `index.sqlite-wal`、`index.sqlite-shm`（如存在）一起备份（正常停机会将 WAL 并入 `index.sqlite`；崩溃后最新写入可能只在 WAL 中）——并分别备份所有原生存储目录（`PI_CODING_AGENT_DIR`、`CODEX_HOME` 或配置的 `root`）。按凭据标准保管备份。
 3. **在独立目录恢复。** 保留原目录不动，新建私有目录（`0700`）恢复完整离线快照。若恢复升级前独立快照，复制为 `sessions/index.sqlite`（`0600`）且不要混入其他库的 `-wal`、`-shm` 或 `-journal`；勿用临时 `.backup-v*` 文件或运行中数据库的主文件单独恢复。
-4. **先只读核验。** 用匹配版本的 daemon 与对应原生历史核对会话 ID、对话正文与操作收据，无误后再开放写入。
+4. **先只读核验。** 用匹配版本的 daemon 与对应原生历史核对会话 ID、对话正文与操作回执，无误后再开放写入。
 
-- **WAL 与 schema 10 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v9）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 10 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、收据与去重账本（仅留在备份中）。
+- **WAL 与 schema 10 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v9）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 10 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
 - **拒绝启动与调整后端。** 遇到损坏、无版本号、非 Mogu、未来 schema 索引，或索引缺失但残留备份、临时快照或日志时，`mogud` 会拒绝启动。切勿删库或原地降级；可用 [`tests/multi-backend/rollback.sh`](../tests/multi-backend/rollback.sh) 演练离线回退。仅需停用某后端时保留现有二进制与索引，设 `"enabled": false`、更新或省略 `defaultBackend` 并重启；仅改实例 ID 时经核验的单成员会话仍可按旧 ID 只读打开，发送前重新选路由即可。
 
 ## 升级、回退与卸载
@@ -302,7 +302,7 @@ systemctl --user status mogud.service
 | --- | --- |
 | `mogud init` 拒绝写入 | 核查实际[状态目录](#状态目录与安全)归属与权限；已有 `mogud.json` 请直接编辑，勿替换整个目录。 |
 | TUI 连的不是 `--check` 测试的 daemon | 检查 [`--url` 与 `MOGU_URL`](#mogu-参数)；都未设时仅 TUI 记住上次连接，请在[侧栏](guide.zh-CN.md#侧栏)底部切换 daemon。 |
-| 重建索引后历史缺失 | 核对 daemon、项目与[后端存储访问](#选择后端)。重新扫描不能恢复仅存索引的元数据与收据；见[停写、备份与恢复](#停写备份与恢复)，勿自动重发。 |
+| 重建索引后历史缺失 | 核对 daemon、项目与[后端存储访问](#选择后端)。重新扫描不能恢复仅存索引的元数据与回执；见[停写、备份与恢复](#停写备份与恢复)，勿自动重发。 |
 | `mogu --check` 无法连接 | 确认 `mogud` 已启动并比对 `--url`/`MOGU_URL`；本机发现要求同一账号与状态目录。 |
 | 已连接但模型列表为空 | 运行 [`mogud doctor`](#mogud-doctor)，核查服务 `PATH` 与原生目录，在各启用 CLI 中确认登录与模型权限后重开 `/model`。 |
 | 仅装了 Codex 但默认仍是 Pi | 用 [`mogud init --backend codex --dry-run`](#mogud-init) 预览并合并到 `mogud.json` 后重启（自动发现不改默认后端）。 |

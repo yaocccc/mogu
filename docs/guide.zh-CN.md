@@ -1,4 +1,4 @@
-# Mogu 使用手册
+# Mogu 使用指南
 
 [English](guide.md) · [文档导航](../README.zh-CN.md#文档) · [配置与运维](configuration.zh-CN.md) · [浏览器客户端](../web/README.md#简体中文) · [Lua 插件](plugins.zh-CN.md)
 
@@ -164,7 +164,7 @@ bin/mogu --check && bin/mogu
 通过 `/setting [分组]`（TUI 快捷键 `Ctrl+S`）或底栏齿轮 `󰒓` 打开设置；Web 端提供分组弹窗（含侧栏模块拖拽排序）。
 
 - **TUI 导航。** 分组包括 `appearance`、`dashboard`、`quota`、`terminal`、`plugins`、`connection`、`backend-tools`。用 `←`/`→` 或 `Shift+Tab`/`Tab` 切换分组，`Enter` 切换或进入子列表，`Esc` 返回或关闭。浏览主题时实时预览（`Enter` 保存、`Esc` 恢复）；首页布局先写入草稿直至 `Ctrl+S` 保存；悬浮终端宽高可用 `[`/`]` 或 `Enter` 以 5% 步进调整。
-- **客户端本地 vs daemon 全局。** `appearance`、`dashboard`、`terminal`、`connection` 中的书签/别名/关注以及各客户端插件卡片与侧栏显隐保存在本地（TUI 存 `tui.json`，Web 存浏览器存储）。插件启停（`plugins`）、内置[套餐额度](configuration.zh-CN.md#套餐额度与账号)总开关与来源（`quota`）以及后端禁用工具（`backend-tools`）保存到 [`mogud.json`](configuration.zh-CN.md#mogudjson)，对同一 daemon 的所有客户端生效。
+- **客户端本地 vs daemon 全局。** `appearance`、`dashboard`、`terminal`、`connection` 中的书签/别名/关注以及各客户端插件卡片与侧栏显隐保存在本地（TUI 存 `tui.json`，Web 存浏览器存储）。插件启停（`plugins`）、内置[套餐额度](configuration.zh-CN.md#套餐额度与账号)总开关与来源（`quota`）以及后端禁用工具（`backend-tools`）保存在 daemon 状态目录（`mogud.json`、`plugin-usage.json` 与 `backend-tools.json`），对同一 daemon 的所有客户端生效。
 - **后端工具（`backend-tools`）。** 按后端实例禁用工具（宽屏 TUI 左栏选实例、右栏切工具；窄屏独立展开），在**下次启动写者**时生效（包括重开已回收会话，不影响运行中的写者）。Pi 支持建议项或区分大小写的精确工具名（如 `mcp__mogu__ask_question`，不支持通配符；撤销不覆盖 Pi 启动参数）；Codex 提供 5 个原生开关（`web_search`、`update_plan`、`request_user_input`、`view_image` 及同时控制 `exec_command` 与 `write_stdin` 的 `shell_tool`）。该选项仅作工具过滤，不是安全沙箱。
 
 ## 客户端配置 tui.json

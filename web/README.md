@@ -27,7 +27,6 @@ Open the URL Vite prints (normally `http://127.0.0.1:5174/`). To deploy, run `np
 - **Transport:** Use HTTPS + `wss://` (via a trusted TLS proxy) across untrusted networks. HTTPS pages allow `ws://` only for `localhost`/loopback (e.g., an [SSH tunnel](../docs/configuration.md#ssh-tunnel)). HTTP pages can connect to remote `ws://` (WebSockets still use [Noise encryption](../docs/protocol.md#transport-encryption), but HTTP HTML/JS is unprotected), so use HTTP only on a trusted LAN or local tunnel.
 - **Credentials & security:** Paired browsers run tools with the daemon user's privileges, never receive the master token, and never fall back to plaintext. Credentials bind to the daemon address in `localStorage` (falling back to tab-only `sessionStorage` with a warning if persistent storage is blocked). Changing the address requires re-pairing; removing locally forgets it, while `mogud pair revoke ID` on the host revokes access. Connection failures never delete credentials: close code `4401` is only a rejection hint, and unauthenticated `/healthz` only checks HTTP reachability. The page CSP blocks inline scripts, remote images, and remote fonts.
 
-<a id="what-it-does"></a>
 ## Sessions and controls
 
 - **Daemons & Home:** Switch workspaces via the sidebar switcher or `/daemon [name]` (probes saved daemons every ~10s while open; reload returns to the last connected daemon with a valid credential). A fresh page opens **Home** (Dashboard, no composer); **+ New session** focuses the project draft (a dot marks unsent text/images; click the project name in a draft to switch or add a project), and closing the last conversation returns to Home.
@@ -116,7 +115,6 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 - **连接安全：** 跨不可信网络用 HTTPS 页面配 `wss://`（经可信 TLS 代理）。HTTPS 页面仅对 `localhost`/回环 IP 允许 `ws://`（如 [SSH 隧道](../docs/configuration.zh-CN.md#ssh-隧道)）。HTTP 页面可连远程 `ws://`（WebSocket 仍走 [Noise 加密](../docs/protocol.zh-CN.md#传输加密)，但 HTTP 下发的 HTML/JS 不受保护），故仅限可信局域网或本机隧道。
 - **凭据与权限：** 已配对浏览器拥有 daemon 用户的工具执行权限，绝不接收主 token，也不回退明文。凭据按 daemon 地址绑定并存于同源 `localStorage`（受阻时警告并回退至仅当前标签页的 `sessionStorage`）。改地址须重配；本地移除仅忘记条目，主机执行 `mogud pair revoke ID` 才真正撤销。连接失败不删凭据：关闭码 `4401` 仅提示拒绝，未认证的 `/healthz` 只查 HTTP 可达性。页面 CSP 禁止内联脚本、远程图片与远程字体。
 
-<a id="会话与输入"></a>
 ### 会话与交互
 
 - **Daemon 切换与首页：** 用侧栏切换器或 `/daemon [名称]` 切工作区（面板打开期间约每 10 秒探测已保存 daemon；刷新回到上次成功连接且凭据有效的条目）。新页面打开**首页**（Dashboard，无输入框）；**＋ 新会话**聚焦当前项目草稿（旁侧圆点提示未发送文字/图片；点击草稿中项目名可切换或新增项目），关闭最后一个会话后回到首页。
@@ -125,7 +123,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 - **草稿与阅读：** 各项目「新会话」与已有会话各有草稿；`/` 触发命令、`@` 补全项目文件（文件名优先），可粘贴/拖放/附加 PNG/JPEG/GIF/WebP 合计最多 8 MiB（文字刷新可保留，图片仅在内存）。历史首屏加载最多 64 KiB，近顶预取最多 256 KiB 或 256 条旧项（「最新」回到底部，「重新同步」重载失败订阅）。代码块带语法高亮与吸顶「复制」按钮；收起的工具卡片仅在预览中截断超 8,192 UTF-16 码元的单行（详情看全文）；Codex `fileChange` 卡片按文件展示差异（点「查看」看完整 diff），未知条目安全保留。
 - **对话框、分叉、Todo 与 Worker：** 审批与提问位于对话末尾（切换会话保留已填内容，多端先答先得，断线禁用；Codex 目录信任仅对完全相同的工作目录生效且无沙箱，撤销见 [`mogud.json`](../docs/configuration.zh-CN.md#mogudjson)）。用 `/fork` 或「从此轮分叉」开启分支且不改原会话。共享待办在首页与侧栏抽屉提供交互行（[共享待办 Todo](../docs/plugins.zh-CN.md#共享待办-todo)）。启用 Worker 后，点击任务行按需加载 Inspector，同时保留原始工具详情（`Esc`/返回退出，[Worker 与内置模板](../docs/tool-views.zh-CN.md#worker-与内置模板)）。
 - **模型面板与路由：** 多后端时模型按钮依次展示后端名、速度（`⚡` fast / `⚡⚡` ultrafast）、模型与思考档位。`/model`（或 `Ctrl+L`）用 `Tab`/`Shift+Tab` 或 `←`/`→` 切后端组，调 Thinking 滑条与 Fastmode（`Space` 应用、`Enter` 应用并关闭、`Esc` 关闭），按 daemon/实例/提供方/模型记住思考档位（默认尝试 `high` → `medium` → `xhigh`），Codex 速度仅作用于 `next`（`auto` 清除）。
-- **跨实例交接与回执恢复：** 选模仅影响本视图：跨实例发送会新建独立原生会话（仅发起视图跟随），首条消息可能附带公开文本节选（不含旧图、工具输出或内部推理；[选择后端](../docs/configuration.zh-CN.md#选择后端)、[使用手册](../docs/guide.zh-CN.md)）。创建或发送结果不明时，先「查询回执」，查无结果再结合原生历史「取回输入，不发送」（仅确认送达前失败才自动恢复；「核对之前的创建请求」将恢复稿与新草稿隔离；[故障恢复](../docs/configuration.zh-CN.md#故障恢复)）。
+- **跨实例交接与回执恢复：** 选模仅影响本视图：跨实例发送会新建独立原生会话（仅发起视图跟随），首条消息可能附带公开文本节选（不含旧图、工具输出或内部推理；[选择后端](../docs/configuration.zh-CN.md#选择后端)、[使用指南](../docs/guide.zh-CN.md)）。创建或发送结果不明时，先「查询回执」，查无结果再结合原生历史「取回输入，不发送」（仅确认送达前失败才自动恢复；「核对之前的创建请求」将恢复稿与新草稿隔离；[故障恢复](../docs/configuration.zh-CN.md#故障恢复)）。
 - **归档、恢复与删除：** `/resume` →「已归档」跨项目按原始后端分组查看（`Tab`/`Shift+Tab` 保留筛选）；点击恢复并打开，**⋯**（`Shift+F10`）仅恢复或归档/改名/删除。归档保留原生历史与草稿；永久删除清除该 daemon 在各页面的历史与草稿（Codex 确认涵盖原生成员及派生子线程，不支持时询问改为归档）。「清空」确认后永久删除所有项目中受支持的归档会话（含筛选外条目，跳过已恢复项）。
 - **响应式布局与顶栏：** 小于 `48rem`（768px）时，侧栏转为可滑动抽屉（屏幕中部左右滑开合，点会话标题下拉箭头开菜单），输入框固定两排（失焦也保持输入区在按钮上方；运行时显示统计与停止/发送）。小于 `64rem` 时详情面板覆盖对话区。拖动或用 `←`/`→` 调侧栏/详情宽度（双击/`Enter` 重置）。点击顶栏上下文用量打开「上下文」（执行 `header.ctx_stat` 或回退 token 统计；见[命令面板与快照](../docs/plugins.zh-CN.md#命令面板与快照)），其旁显示 Git 分支与 `+`/`−` 行数（≥`48rem` 另显目录）。
 - **设置（`/setting`）：** 全部 7 个分区即时保存（插件可追加分区）：

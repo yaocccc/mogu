@@ -39,7 +39,7 @@ Mogu 只内置一份工具视图模板：原生 Codex 协作（`codex:worker`）
 
 2. **启用 `worker`（Worker）。**
    - TUI：运行 `/setting plugins`，选择 **Worker** 并打开第一项开关（立即生效）。
-   - Web：打开 **Settings → Plugins**，选择 **Worker** 并启用。
+   - Web：打开「设置 → 插件」，选择 **Worker** 并启用。
    - 或在 `mogud.json` 的 `plugins` 列表中加入 `"worker"`，然后[重载](plugins.zh-CN.md#重载)（`/reload`）或重启 `mogud`。
 3. **确认生效。** 插件详情中应列出 `pi:worker`。`worker.lua` 中的各项声明均检查 `details.kind == "worker-ui"`；快照字段由 Pi 扩展定义，不由 Mogu 定义。
 
@@ -50,7 +50,7 @@ Mogu 只内置一份工具视图模板：原生 Codex 协作（`codex:worker`）
 3. **`WORKERS` 会话摘要。** 显示最新批次中正在运行的任务，最多 12 项。每项占两行：第一行显示加载图标和任务标题，第二行用淡色在左侧显示预设和角色，有计时数据时在右侧显示耗时。没有运行中的任务时显示 **WORKERS 0** 和 `No running worker`。
 4. **用量统计。** 独立将实时快照计入运行中统计；`completed`、`failed`、`blocked` 和 `cancelled` 任务可计入首页历史。
 
-若想保留插件但去掉卡片、摘要来源和用量规则，可在 `<state-dir>/plugins/config.json` 中设置 `{"worker":{"toolViews":false}}` 并执行 `/reload`；若要彻底移除，请在 `/setting plugins` 或 Web **Settings → Plugins** 中关闭 **Worker**。两种情况下 Pi `worker` 调用都会恢复为通用卡片，并不再统计任务用量。
+若想保留插件但去掉卡片、摘要来源和用量规则，可在 `<state-dir>/plugins/config.json` 中设置 `{"worker":{"toolViews":false}}` 并执行 `/reload`；若要彻底移除，请在 `/setting plugins` 或 Web「设置 → 插件」中关闭 **Worker**。两种情况下 Pi `worker` 调用都会恢复为通用卡片，并不再统计任务用量。
 
 ## 注册视图
 
@@ -192,7 +192,7 @@ return {
 | 摘要来源扫描窗口 | 最近 **8,192** 项中最新一次匹配调用。 |
 | 用量投影 | 实时 + 最终共 256 条记录、原始和编码后 JSON 各 64 KiB、模型名 256 B、单 token 计数 10 亿、轮数 100 万。 |
 
-- **注册失败。** 未知字段、不支持的类型、不安全的控制字符和无效分支都会导致注册失败，即使分支被 `when` 条件隐藏也一样。未捕获的注册错误显示为 `onLoad` 失败。请在 `/setting plugins`（或 Web **Settings → Plugins**）检查插件状态并[重载](plugins.zh-CN.md#重载)。重载失败保留原来可用的插件；首次加载失败则没有视图。
+- **注册失败。** 未知字段、不支持的类型、不安全的控制字符和无效分支都会导致注册失败，即使分支被 `when` 条件隐藏也一样。未捕获的注册错误显示为 `onLoad` 失败。请在 `/setting plugins`（或 Web「设置 → 插件」）检查插件状态并[重载](plugins.zh-CN.md#重载)。重载失败保留原来可用的插件；首次加载失败则没有视图。
 - **展示回退。** 尽早限制行数（`max_rows` / `tail`）和文本行（`max_lines`）。`mogud` 可合并重复样式、截短文字或省略行以满足 8 KiB 卡片或 64 KiB Inspector 上限。卡片仍超限、为空或不匹配时，客户端沿用原生渲染。视图读取失败不会改变原始工具结果。
 
 设计说明：[声明式工具视图设计笔记](design/tool-views.zh-CN.md)。实现：[注册](../internal/daemon/plugin/tool_views.go)、[声明语法](../internal/daemon/toolview/compile.go)、[命名视图](../internal/daemon/toolview/named.go)、[用量](../internal/daemon/toolview/usage.go)、[协议类型](../internal/view/tool_display.go)。
