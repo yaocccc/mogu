@@ -654,7 +654,7 @@ func (v *streamItem) preview(e *driver.Event, delta string, remaining int) int {
 		} else {
 			if v.buffer == nil {
 				v.buffer = new(strings.Builder)
-				v.buffer.Grow(size)
+				v.buffer.Grow(min(limit, max(size, 4096)))
 				v.buffer.WriteString(e.Text)
 			}
 			v.buffer.WriteString(delta)

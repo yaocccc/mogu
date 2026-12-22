@@ -110,7 +110,7 @@ func readPreviewHistory(path string) (Header, previewHistory, error) {
 		return header, previewHistory{}, err
 	}
 	defer f.Close()
-	var history previewHistory
+	history := previewHistory{entries: make([]entry, 0, min(max(int(opened.Size()/512), 16), 8192))}
 	var e entry
 	var budget contextBudget
 	history.incomplete, err = readHistory(r, path, func(raw []byte) error {

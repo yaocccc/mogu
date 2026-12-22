@@ -813,7 +813,7 @@ func (s *State) project() {
 		index  int
 		fields toolFields
 	}
-	toolIndex := map[string]slot{}
+	toolIndex := make(map[string]slot, len(s.persistedTools)+len(s.toolIDs))
 	appendTool := func(t toolState) {
 		at, found := toolIndex[t.ToolID]
 		if found {
