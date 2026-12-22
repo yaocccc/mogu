@@ -44,13 +44,16 @@ func (s *Server) requestWorktrees(p *peer, f proto.Frame) {
 		if f.Method == proto.MethodWorktreesCreate {
 			var v proto.WorktreeCreateParams
 			if err = decode(f.Params, &v); err == nil {
-				result, err = createWorktree(ctx, v)
+				result, err = createWorktree(ctx, s.cfg.StateDir, v)
 			}
 		} else {
 			var v proto.WorktreesListParams
 			if err = decode(f.Params, &v); err == nil {
 				var project worktreeProject
 				project, err = inspectWorktrees(ctx, v.Cwd)
+				if len(project.Worktrees) > 0 {
+					project.DefaultDir = defaultWorktreeDir(s.cfg.StateDir)
+				}
 				result = project.WorktreesListResult
 			}
 		}
@@ -199,7 +202,7 @@ func inspectWorktrees(ctx context.Context, cwd string) (worktreeProject, error) 
 		if ok {
 			members = append(members, w)
 		} else if w.Cwd == root {
-			p.Worktrees, p.DefaultDir = members, ""
+			p.Worktrees = members
 			return p, nil
 		}
 	}
@@ -290,7 +293,6 @@ func parseWorktrees(root, data string) (worktreeProject, error) {
 	if len(p.Worktrees) > maxProjectWorktrees {
 		return p, worktreeLimitError()
 	}
-	p.DefaultDir = filepath.Join(filepath.Dir(root), filepath.Base(root)+"-worktrees")
 	return p, nil
 }
 
@@ -333,7 +335,28 @@ func (p worktreeProject) checkBranch(ctx context.Context, branch string) error {
 	return nil
 }
 
-func createWorktree(ctx context.Context, v proto.WorktreeCreateParams) (proto.Worktree, error) {
+func defaultWorktreeDir(stateDir string) string {
+	if !filepath.IsAbs(stateDir) {
+		return ""
+	}
+	return filepath.Join(stateDir, "worktrees")
+}
+
+// Unlike explicit paths, the daemon-managed parent must not redirect checkout.
+func checkWorktreeParent(dir string, allowMissing bool) error {
+	for _, path := range []string{filepath.Dir(dir), dir} {
+		info, err := os.Lstat(path)
+		if allowMissing && path == dir && errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil || !info.IsDir() || !ownedByUser(info) || info.Mode().Perm()&0o022 != 0 {
+			return problem(proto.CodeBackend, "unsafe worktree parent")
+		}
+	}
+	return nil
+}
+
+func createWorktree(ctx context.Context, stateDir string, v proto.WorktreeCreateParams) (proto.Worktree, error) {
 	var zero proto.Worktree
 	if strings.TrimSpace(v.Name) == "" || v.Name == "." || v.Name == ".." || strings.EqualFold(v.Name, ".git") ||
 		strings.ContainsAny(v.Name, `/\`) || strings.ContainsFunc(v.Name, unicode.IsControl) {
@@ -350,7 +373,18 @@ func createWorktree(ctx context.Context, v proto.WorktreeCreateParams) (proto.Wo
 		return zero, worktreeLimitError()
 	}
 	root := p.Worktrees[0].Cwd
-	path, err := p.destination(cmp.Or(v.Path, filepath.Join(p.DefaultDir, v.Name)))
+	dest := v.Path
+	if dest == "" {
+		dir := defaultWorktreeDir(stateDir)
+		if dir == "" {
+			return zero, problem(proto.CodeBadRequest, "explicit worktree path required")
+		}
+		if err := checkWorktreeParent(dir, true); err != nil {
+			return zero, err
+		}
+		dest = filepath.Join(dir, v.Name)
+	}
+	path, err := p.destination(dest)
 	if err != nil {
 		return zero, err
 	}
@@ -376,7 +410,15 @@ func createWorktree(ctx context.Context, v proto.WorktreeCreateParams) (proto.Wo
 	}
 	// Git accepts existing empty directories. Claim this one exclusively
 	// before handing it to Git; never clean up or retry a failed operation.
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	if v.Path == "" {
+		dir := filepath.Dir(dest)
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+			return zero, problem(proto.CodeBackend, "cannot prepare worktree parent")
+		}
+		if err := checkWorktreeParent(dir, false); err != nil {
+			return zero, err
+		}
+	} else if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return zero, problem(proto.CodeBackend, "cannot prepare worktree parent")
 	}
 	if err := os.Mkdir(path, 0o755); errors.Is(err, os.ErrExist) {

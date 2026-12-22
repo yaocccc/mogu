@@ -9,7 +9,7 @@ import { afterLayout, browserFixture, shot, startDraft, waitBeforeDeadline } fro
 const root = process.env.MOGU_E2E ?? ''
 const project = join(root, 'orchard')
 const existing = join(root, 'review')
-const created = join(root, 'orchard-worktrees', 'fix-login')
+const created = join(root, 'state', 'worktrees', 'fix-login')
 const plain = join(root, 'notes')
 const desktop = { width: 1440, height: 900 }
 

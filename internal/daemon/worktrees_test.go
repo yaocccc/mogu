@@ -44,7 +44,7 @@ func TestWorktreesIgnoreInheritedGitEnvironment(t *testing.T) {
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "filter.test.smudge")
 	t.Setenv("GIT_CONFIG_VALUE_0", "false")
-	w, err := createWorktree(t.Context(), proto.WorktreeCreateParams{Cwd: repo, Name: "topic", Path: filepath.Join(t.TempDir(), "checkout")})
+	w, err := createWorktree(t.Context(), "", proto.WorktreeCreateParams{Cwd: repo, Name: "topic", Path: filepath.Join(t.TempDir(), "checkout")})
 	require.NoError(t, err)
 	data, err := os.ReadFile(filepath.Join(w.Cwd, "b.txt"))
 	require.NoError(t, err)

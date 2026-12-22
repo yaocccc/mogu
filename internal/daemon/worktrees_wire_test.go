@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -17,7 +18,8 @@ func TestWorktreesListWire(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	a := setup(t, 0).connect(t)
+	state := filepath.Join(t.TempDir(), "state")
+	a := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state }).connect(t)
 	repo := t.TempDir()
 	gitRun(t, repo, "init", "-q", "-b", "main")
 	got := callResult[proto.WorktreesListResult](a, proto.MethodWorktreesList, proto.WorktreesListParams{Cwd: repo})
@@ -28,7 +30,8 @@ func TestWorktreesListWire(t *testing.T) {
 func worktreeFixture(t *testing.T) (*wire, string) {
 	t.Helper()
 	repo := worktreeRepo(t)
-	return setup(t, 0).connect(t), repo
+	state := filepath.Join(filepath.Dir(repo), "state")
+	return setupWith(t, "", func(c *daemon.Config) { c.StateDir = state }).connect(t), repo
 }
 
 func worktreeRepo(t *testing.T) string {
@@ -62,10 +65,12 @@ func TestWorktreesSelectionWire(t *testing.T) {
 	for _, cwd := range []string{linked, alias} {
 		got := list(cwd)
 		want := proto.Worktree{Cwd: linked, Branch: "topic/one", Head: head}
-		require.Thatf(t, got.DefaultDir == linked+"-worktrees" && len(got.Worktrees) == 3 && got.Worktrees[0] == want &&
+		require.Thatf(t, got.DefaultDir == filepath.Join(root, "state", "worktrees") && len(got.Worktrees) == 3 && got.Worktrees[0] == want &&
 			slices.Contains(got.Worktrees, proto.Worktree{Cwd: repo, Branch: "main", Head: head}) &&
 			slices.Contains(got.Worktrees, proto.Worktree{Cwd: detached, Head: head}), "linked selection: %+v", got)
 	}
+	_, err := os.Lstat(filepath.Join(root, "state", "worktrees"))
+	require.That(t, errors.Is(err, os.ErrNotExist), "list created default parent")
 	sub, bare := filepath.Join(repo, "sub"), filepath.Join(root, "bare")
 	require.NoError(t, os.Mkdir(sub, 0o700))
 	gitRun(t, root, "init", "-q", "--bare", bare)
@@ -150,7 +155,11 @@ func TestWorktreesCreateWire(t *testing.T) {
 		return callResult[proto.Worktree](a, proto.MethodWorktreesCreate, v)
 	}
 	one := create(proto.WorktreeCreateParams{Cwd: repo, Name: "topic"})
-	require.Thatf(t, one == (proto.Worktree{Cwd: filepath.Join(repo+"-worktrees", "topic"), Branch: "topic", Head: head}), "default: %+v", one)
+	require.Thatf(t, one == (proto.Worktree{Cwd: filepath.Join(root, "state", "worktrees", "topic"), Branch: "topic", Head: head}), "default: %+v", one)
+	info, err := os.Lstat(filepath.Dir(one.Cwd))
+	require.NoError(t, err)
+	require.That(t, info.IsDir() && info.Mode().Perm() == 0o700, "default parent not private")
+	a.fails(proto.CodeConflict, proto.MethodWorktreesCreate, proto.WorktreeCreateParams{Cwd: repo, Name: "topic", Branch: "unused"})
 	other := filepath.Join(root, "more", "custom path")
 	two := create(proto.WorktreeCreateParams{Cwd: one.Cwd, Name: "other", Branch: "feature/new", Base: "HEAD~1", Path: other})
 	require.Thatf(t, two == (proto.Worktree{Cwd: other, Branch: "feature/new", Head: first}), "advanced: %+v", two)
@@ -170,6 +179,28 @@ func TestWorktreesCreateWire(t *testing.T) {
 		_, err := os.Lstat(path)
 		require.Thatf(t, errors.Is(err, os.ErrNotExist), "unexpected checkout side effect: %s", path)
 	}
+}
+
+func TestWorktreesNoStateWire(t *testing.T) {
+	repo := worktreeRepo(t)
+	a := setup(t, 0).connect(t)
+	got := callResult[proto.WorktreesListResult](a, proto.MethodWorktreesList, proto.WorktreesListParams{Cwd: repo})
+	require.That(t, len(got.Worktrees) == 1 && got.DefaultDir == "", "unexpected fallback directory")
+	v := proto.WorktreeCreateParams{Cwd: repo, Name: "topic"}
+	a.fails(proto.CodeBadRequest, proto.MethodWorktreesCreate, v)
+	v.Path = filepath.Join(t.TempDir(), "custom")
+	w := callResult[proto.Worktree](a, proto.MethodWorktreesCreate, v)
+	require.That(t, w.Cwd == v.Path, "explicit path ignored")
+}
+
+func TestWorktreesRedirectedParentWire(t *testing.T) {
+	a, repo := worktreeFixture(t)
+	outside := t.TempDir()
+	require.NoError(t, os.Symlink(outside, filepath.Join(filepath.Dir(repo), "state", "worktrees")))
+	a.fails(proto.CodeBackend, proto.MethodWorktreesCreate, proto.WorktreeCreateParams{Cwd: repo, Name: "topic"})
+	entries, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	require.That(t, len(entries) == 0, "followed redirected parent")
 }
 
 func TestWorktreesNonblockingWire(t *testing.T) {
@@ -234,6 +265,6 @@ func TestWorktreesRejectedWire(t *testing.T) {
 	gitRun(t, repo, "config", "filter.private-value.smudge", "false")
 	reject(proto.CodeBackend, proto.WorktreeCreateParams{Name: "topic"})
 	require.That(t, gitRun(t, repo, "branch", "--format=%(refname:short)") == "feature/other\nmain\ntaken", "branches changed")
-	_, err := os.Stat(repo + "-worktrees")
+	_, err := os.Lstat(filepath.Join(root, "state", "worktrees"))
 	require.That(t, errors.Is(err, os.ErrNotExist), "default parent created")
 }
