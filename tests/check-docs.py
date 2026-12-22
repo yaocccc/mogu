@@ -19,8 +19,8 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL_GUIDES = {
-    Path("docs/guide.md"): "Protocol overview",
-    Path("docs/guide.zh-CN.md"): "协议概览",
+    Path("docs/protocol.md"): "Protocol index",
+    Path("docs/protocol.zh-CN.md"): "协议索引",
 }
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$")

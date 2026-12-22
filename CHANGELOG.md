@@ -7,14 +7,14 @@
 ### English
 
 - **Breaking CLI change in this patch:** `mogud --reset-index` has been removed. Remove calls to it from upgrade scripts. RPC v4 and index schema 10 are unchanged; a valid v0.2.0 index is not rebuilt.
-- **Older indexes.** [Stop writes and back up](docs/guide.md#stop-back-up-and-restore) before upgrading. At startup, `mogud` backs up a valid older-schema Mogu index before creating an empty one. Discovery assigns new logical IDs to available native histories; it cannot reassemble mixed sessions. Old IDs, index metadata, receipts and deduplication records remain only in backups. Check uncertain deliveries against native history; never resend automatically.
+- **Older indexes.** [Stop writes and back up](docs/configuration.md#backup-and-restore) before upgrading. At startup, `mogud` backs up a valid older-schema Mogu index before creating an empty one. Discovery assigns new logical IDs to available native histories; it cannot reassemble mixed sessions. Old IDs, index metadata, receipts and deduplication records remain only in backups. Check uncertain deliveries against native history; never resend automatically.
 - **Pi shutdown.** Let an in-flight RPC write report its result before stopping the event pump, so a completed write is not mistaken for a failed one.
 - **TUI.** Skip unnecessary path scoring in `@file` completion and reduce allocations when rendering recent sessions.
 
 ### 简体中文
 
 - **本补丁含不兼容的命令行变更：** 已移除 `mogud --reset-index`，请从升级脚本中删除该调用。RPC v4 和索引 schema 10 不变，v0.2.0 的有效索引不会重建。
-- **旧版索引。** 升级前请[停写并备份](docs/guide.zh-CN.md#停写备份与恢复)。启动时，`mogud` 会先备份使用旧版 schema 的有效 Mogu 索引，再新建空索引。重新扫描会为仍可访问的原生历史分配新的逻辑会话 ID，无法重新拼合混合会话。原逻辑会话 ID、索引元数据、操作收据和防重记录仅保留在备份中。发送结果不明时，请对照原生历史核实，切勿自动重发。
+- **旧版索引。** 升级前请[停写并备份](docs/configuration.zh-CN.md#停写备份与恢复)。启动时，`mogud` 会先备份使用旧版 schema 的有效 Mogu 索引，再新建空索引。重新扫描会为仍可访问的原生历史分配新的逻辑会话 ID，无法重新拼合混合会话。原逻辑会话 ID、索引元数据、操作收据和防重记录仅保留在备份中。发送结果不明时，请对照原生历史核实，切勿自动重发。
 - **Pi 关闭。** 停止事件处理前，先等待正在写入的 RPC 请求返回写入结果，避免将已完成的写入误判为失败。
 - **TUI。** `@file` 补全跳过不必要的路径评分，最近会话列表渲染减少内存分配。
 
@@ -22,7 +22,7 @@
 
 ### English
 
-- **Before upgrading, stop all writes.** Let active work finish, record unresolved operation IDs, stop mogud and confirm all writers have exited. [Back up](docs/guide.md#stop-back-up-and-restore) the **entire Mogu state directory**, including `sessions/index.sqlite` and any WAL and SHM files. Separately back up **every native backend directory and its history**.
+- **Before upgrading, stop all writes.** Let active work finish, record unresolved operation IDs, stop mogud and confirm all writers have exited. [Back up](docs/configuration.md#backup-and-restore) the **entire Mogu state directory**, including `sessions/index.sqlite` and any WAL and SHM files. Separately back up **every native backend directory and its history**.
 - **Session index and rollback.** Only schema 10 is supported. On a mismatch mogud backs up a readable index and rebuilds only a recognized, provably empty index. Otherwise it refuses to start. Do not delete the index. To roll back, restore the complete pre-upgrade backup separately with the matching release and native histories. Verify session IDs, history and receipts before resuming writes.
 - **Optional offline reset.** If mogud refuses a recognized, nonempty older index, check unsettled receipts against native history first. Never automatically resend uncertain input. With all writers stopped, run `mogud --reset-index` against the same state directory. Type `RESET` only if you accept losing logical session IDs, index-only names, archive status, model and thinking level selections, parent-child links and unsettled receipts. The command saves a consistent backup, then creates an empty index. It imports nothing. Restart mogud to rediscover native histories.
 - **Breaking change: [RPC v4](docs/protocol.md).** Upgrade and restart mogud and update all TUI, Web and third-party clients together. Rebuild and reload static Web assets. For `/ws`, offer `mogu.rpc.v4` on a private Unix socket, or `mogu.noise.v1, mogu.rpc.v4` in that order over TCP. Authentication (v2), Noise and pairing are unchanged. There is no fallback or data migration. The title-based questionnaire flow has been removed. Tier notices now use `tier.settings-saved`, `tier.settings-invalid-level` and `tier.settings-error` instead of the `codex.` prefix. Update checks for `not_primary_pi` and `no_pi_history` to `not_primary_store` and `no_history_store`. In TUI settings, replace old theme names `pi`, `claude` and `codex` with `gradient-classic`, `gradient-clay` and `gradient-mint`, respectively.
@@ -38,17 +38,17 @@
 - **Session summaries.** In the TUI and Web, pin or hide the summary and fold individual sections. Drafts preview plugin placeholders without opening a session. The `updatePlan` and `worker` examples provide summaries; the `review.lua` example has been removed.
 - **Pi sessions.** Restart mogud after upgrading. The first Pi instance now uses the same controller as every other instance. Existing native histories need no migration. Client authors: remove references to the unused `shutting_down` error and the private model field `baseUrl`.
 - **Deletion and approval permissions.** Stop a busy writer separately before deleting its history. A file delete can no longer force a stop. Stay subscribed and use the current dialog’s one-time ID and binding epoch to answer an approval, even after archiving. A verified idle Pi writer can be stopped to rename or delete archived history.
-- **[Todo](docs/guide.md#shared-todo-list)** pre-fills `/todo ` after a bare command or a successful addition so you can enter the next task right away. Checklist counts replace the separate progress bar.
-- **Breaking change for [Lua plugins](docs/guide.md#lua-plugins-trial).** Back up local scripts, disable unmigrated plugins, upgrade and restart mogud, then update the TUI and Web clients. Merge your changes into the matching examples: return metadata and `onLoad` / `onUnload` instead of `setup` / `teardown`, render cards as blocks (including `meter`), and use `ctx:open` for read-only views. The old plan placement, backend and account subscriptions are gone. Replace `mogu.tools.view` with [separate declarations](docs/tool-views.md) for cards, usage and recordings. Worker opens a task first and reads the full recording only on request.
-- **[Plan quota](docs/guide.md#plan-usage-and-accounts-outbound-requests) is built in.** New installations start with quota off. No `quota.lua` is needed. Enable quota and choose sources for the daemon in the TUI (`/setting quota`, `Ctrl+S` → **Quota**) or Web (**Settings → Plan quota**). The sidebar footer and Dashboard keep their quota details; hiding the card remains local. Direct `usage.plans` subscriptions bypass these settings, but not `--no-plan-usage`. Lua no longer exposes `mogu.usage` or `mogu.sidebar.footer`.
-- **Plugin HTTP through a proxy.** Plugin requests (`mogu.http.post`, including Telegram notifications) still connect directly and ignore environment proxy variables by default. To send them through a proxy you trust, set [`pluginHttpProxy`](docs/guide.md#mogudjson) in `mogud.json` and restart. The proxy then resolves and connects to each destination, so mogud no longer checks that the connected address is public, and host names must be ASCII; the other request rules are unchanged. With or without a proxy, a host that ends in a number without being a dotted IPv4 address, such as `127.1`, is now refused when the request is queued. See [notification troubleshooting](docs/notifications.md#troubleshooting). Remove the key before rolling back to an older mogud, which refuses to start on unknown keys.
+- **[Todo](docs/plugins.md#shared-todo-list)** pre-fills `/todo ` after a bare command or a successful addition so you can enter the next task right away. Checklist counts replace the separate progress bar.
+- **Breaking change for [Lua plugins](docs/plugins.md).** Back up local scripts, disable unmigrated plugins, upgrade and restart mogud, then update the TUI and Web clients. Merge your changes into the matching examples: return metadata and `onLoad` / `onUnload` instead of `setup` / `teardown`, render cards as blocks (including `meter`), and use `ctx:open` for read-only views. The old plan placement, backend and account subscriptions are gone. Replace `mogu.tools.view` with [separate declarations](docs/tool-views.md) for cards, usage and recordings. Worker opens a task first and reads the full recording only on request.
+- **[Plan quota](docs/configuration.md#plan-usage-and-accounts) is built in.** New installations start with quota off. No `quota.lua` is needed. Enable quota and choose sources for the daemon in the TUI (`/setting quota`, `Ctrl+S` → **Quota**) or Web (**Settings → Plan quota**). The sidebar footer and Dashboard keep their quota details; hiding the card remains local. Direct `usage.plans` subscriptions bypass these settings, but not `--no-plan-usage`. Lua no longer exposes `mogu.usage` or `mogu.sidebar.footer`.
+- **Plugin HTTP through a proxy.** Plugin requests (`mogu.http.post`, including Telegram notifications) still connect directly and ignore environment proxy variables by default. To send them through a proxy you trust, set [`pluginHttpProxy`](docs/configuration.md#mogudjson) in `mogud.json` and restart. The proxy then resolves and connects to each destination, so mogud no longer checks that the connected address is public, and host names must be ASCII; the other request rules are unchanged. With or without a proxy, a host that ends in a number without being a dotted IPv4 address, such as `127.1`, is now refused when the request is queued. See [notification troubleshooting](docs/notifications.md#troubleshooting). Remove the key before rolling back to an older mogud, which refuses to start on unknown keys.
 - **One slow session no longer holds a client's other sessions.** While a session's Pi is slow to exit, or the session index is slow to read or busy with a write, requests for other sessions on the same connection are answered without waiting. Requests for the slow session itself keep their order and are answered afterwards; beyond 32 waiting requests the daemon answers `unavailable/binding_closing` or `busy` (see [`session.close`](docs/protocol.md#6-leave)). A write to the index that a request needs can still delay that session.
 - **Reopening the session index.** When a write or a request for a page of sessions is cancelled, mogud waits for the transaction to roll back. Previously, reopening the index immediately after shutdown could fail while that cleanup was still running.
-- **Session index uses a write-ahead log.** While mogud runs, and after a crash, `sessions/index.sqlite` has `index.sqlite-wal` and `index.sqlite-shm` beside it; they belong to the index. Every change is still synced to disk before it is confirmed. [Back up and restore](docs/guide.md#stop-back-up-and-restore) the whole state directory with mogud stopped, as before.
+- **Session index uses a write-ahead log.** While mogud runs, and after a crash, `sessions/index.sqlite` has `index.sqlite-wal` and `index.sqlite-shm` beside it; they belong to the index. Every change is still synced to disk before it is confirmed. [Back up and restore](docs/configuration.md#backup-and-restore) the whole state directory with mogud stopped, as before.
 
 ### 简体中文
 
-- **升级前先停写。** 等待任务结束，记下未结算的操作 ID，停止 mogud 并确认所有写者已退出。[备份](docs/guide.zh-CN.md#停写备份与恢复)**整个 Mogu 状态目录**，包括 `sessions/index.sqlite` 及可能存在的 WAL 和 SHM 文件。另行备份**每个后端的原生目录及全部历史**。
+- **升级前先停写。** 等待任务结束，记下未结算的操作 ID，停止 mogud 并确认所有写者已退出。[备份](docs/configuration.zh-CN.md#停写备份与恢复)**整个 Mogu 状态目录**，包括 `sessions/index.sqlite` 及可能存在的 WAL 和 SHM 文件。另行备份**每个后端的原生目录及全部历史**。
 - **会话索引与回滚。** 仅支持 schema 10。版本不符时，mogud 先备份可读索引，只重建可识别且确认无数据的空库，否则拒绝启动。不要删除索引。回滚时在独立目录恢复升级前的完整备份，配套使用对应版本和原生历史。核对会话 ID、历史和回执后再恢复写入。
 - **可选的离线重置。** 若因可识别的非空旧版索引而拒绝启动，先对照原生历史核对未结算回执，结果不明时切勿自动重发。保持停写，对同一状态目录运行 `mogud --reset-index`。仅在接受丢失逻辑会话 ID、仅存于索引的名称、归档状态、所选模型与思考级别、父子关系和未结算回执后，输入 `RESET` 确认。命令先保存一致备份，再创建空索引，不导入任何数据。重启 mogud 后从原生历史重新发现会话。
 - **不兼容升级：[RPC v4](docs/protocol.zh-CN.md)。** 升级并重启 mogud，同步升级所有 TUI、Web 和第三方客户端，重新构建并加载 Web 静态资源。连接 `/ws` 时，私有 Unix socket 使用 `mogu.rpc.v4`，TCP 须按顺序提供 `mogu.noise.v1, mogu.rpc.v4`。认证（v2）、Noise 和配对不变。无旧版回退，不做数据迁移。移除通过标题识别的问卷交互。档位通知不再用 `codex.` 前缀，改用 `tier.settings-saved`、`tier.settings-invalid-level` 和 `tier.settings-error`。将 `not_primary_pi`、`no_pi_history` 判断改为 `not_primary_store`、`no_history_store`。TUI 设置中的旧主题名 `pi`、`claude`、`codex` 分别换成 `gradient-classic`、`gradient-clay`、`gradient-mint`。
@@ -64,37 +64,37 @@
 - **会话摘要。** TUI 和 Web 可按会话固定或隐藏摘要、单独折叠各区块。草稿可预览插件占位内容，不会因此启动会话。`updatePlan` 和 `worker` 示例提供摘要，移除 `review.lua` 示例。
 - **Pi 会话。** 升级后重启 mogud。首个 Pi 实例与其他实例统一由控制器执行，无需迁移原生历史。客户端请移除对已无来源的 `shutting_down` 错误和模型私有字段 `baseUrl` 的引用。
 - **删除和审批权限。** 删除前须先单独确认停止忙碌写者，不能再按文件强删。归档不撤销仍有效的审批，须保持订阅并使用本次对话框的一次性 ID 和绑定代次作答。归档后仍可在核实 Pi 写者空闲后安全停机改名或删除。
-- **[Todo](docs/guide.zh-CN.md#共享待办-todo)** 支持连续录入：单独输入 `/todo` 或添加成功后，输入框自动预填 `/todo `。清单保留完成数，不再单独显示进度条。
-- **[Lua 插件](docs/guide.zh-CN.md#lua-插件试用)不兼容升级。** 先备份本地脚本、停用未迁移的插件，升级并重启 mogud，再更新 TUI 和 Web。将定制合入配套示例：返回元数据和 `onLoad` / `onUnload`，不再使用 `setup` / `teardown`；卡片返回块数组，仪表改用 `meter` 块，只读视图用 `ctx:open`。移除旧计划占位、后端和账号订阅。将 `mogu.tools.view` 拆成卡片、用量和记录的[独立声明](docs/tool-views.zh-CN.md)。Worker 先打开任务，用户明确点击后才读取完整记录。
-- **[套餐额度](docs/guide.zh-CN.md#套餐额度与账号对外请求)已内置。** 新安装默认关闭，无需安装 `quota.lua`。在 TUI 的 `/setting quota`（`Ctrl+S` → 额度）或 Web 的「设置 → 套餐额度」为整个 daemon 启用额度并选择来源。侧栏底栏和首页保留原有额度详情，首页卡片显隐仍由各客户端决定。第三方通过 `usage.plans` 直接订阅不受上述设置影响，但仍受 `--no-plan-usage` 限制。Lua 移除 `mogu.usage` 和 `mogu.sidebar.footer`。
-- **插件 HTTP 可经代理发出。** 插件请求（`mogu.http.post`，包括 Telegram 通知）默认仍直接连接并忽略环境代理变量。需要经你信任的代理发出时，在 `mogud.json` 中设置 [`pluginHttpProxy`](docs/guide.zh-CN.md#mogudjson) 并重启。此时由代理解析并连接目的地，mogud 不再核对实际连接的是否为公网地址，主机名须为 ASCII，其他请求规则不变。无论是否使用代理，以数字结尾却不是点分 IPv4 地址的主机（如 `127.1`）现在在请求入队时即被拒绝。见[通知排障](docs/notifications.zh-CN.md#排障)。回退到旧版 mogud 前请先移除此键，旧版遇到未知键会拒绝启动。
+- **[Todo](docs/plugins.zh-CN.md#共享待办-todo)** 支持连续录入：单独输入 `/todo` 或添加成功后，输入框自动预填 `/todo `。清单保留完成数，不再单独显示进度条。
+- **[Lua 插件](docs/plugins.zh-CN.md)不兼容升级。** 先备份本地脚本、停用未迁移的插件，升级并重启 mogud，再更新 TUI 和 Web。将定制合入配套示例：返回元数据和 `onLoad` / `onUnload`，不再使用 `setup` / `teardown`；卡片返回块数组，仪表改用 `meter` 块，只读视图用 `ctx:open`。移除旧计划占位、后端和账号订阅。将 `mogu.tools.view` 拆成卡片、用量和记录的[独立声明](docs/tool-views.zh-CN.md)。Worker 先打开任务，用户明确点击后才读取完整记录。
+- **[套餐额度](docs/configuration.zh-CN.md#套餐额度与账号)已内置。** 新安装默认关闭，无需安装 `quota.lua`。在 TUI 的 `/setting quota`（`Ctrl+S` → 额度）或 Web 的「设置 → 套餐额度」为整个 daemon 启用额度并选择来源。侧栏底栏和首页保留原有额度详情，首页卡片显隐仍由各客户端决定。第三方通过 `usage.plans` 直接订阅不受上述设置影响，但仍受 `--no-plan-usage` 限制。Lua 移除 `mogu.usage` 和 `mogu.sidebar.footer`。
+- **插件 HTTP 可经代理发出。** 插件请求（`mogu.http.post`，包括 Telegram 通知）默认仍直接连接并忽略环境代理变量。需要经你信任的代理发出时，在 `mogud.json` 中设置 [`pluginHttpProxy`](docs/configuration.zh-CN.md#mogudjson) 并重启。此时由代理解析并连接目的地，mogud 不再核对实际连接的是否为公网地址，主机名须为 ASCII，其他请求规则不变。无论是否使用代理，以数字结尾却不是点分 IPv4 地址的主机（如 `127.1`）现在在请求入队时即被拒绝。见[通知排障](docs/notifications.zh-CN.md#排障)。回退到旧版 mogud 前请先移除此键，旧版遇到未知键会拒绝启动。
 - **单个会话变慢不再拖住同一客户端的其他会话。** 某个会话的 Pi 退出缓慢，或会话索引读取缓慢、正忙于写入时，同一连接上发给其他会话的请求不必等待即可应答。发给该会话本身的请求保持顺序，随后应答；等待的请求超过 32 个时，daemon 返回 `unavailable/binding_closing` 或 `busy`（见 [`session.close`](docs/protocol.zh-CN.md#6-离开)）。请求所需的索引写入仍可能让该会话自身等待。
 - **重新打开会话索引。** 取消写入或会话列表的分页请求后，mogud 会等待事务回滚完成。此前，停机后立即重新打开索引可能因回滚尚未结束而失败。
-- **会话索引改用预写日志。** mogud 运行期间和崩溃之后，`sessions/index.sqlite` 旁会有 `index.sqlite-wal` 与 `index.sqlite-shm`，它们是索引的一部分。每次改动仍在落盘后才确认。[备份与恢复](docs/guide.zh-CN.md#停写备份与恢复)仍是在 mogud 停止后复制整个状态目录。
+- **会话索引改用预写日志。** mogud 运行期间和崩溃之后，`sessions/index.sqlite` 旁会有 `index.sqlite-wal` 与 `index.sqlite-shm`，它们是索引的一部分。每次改动仍在落盘后才确认。[备份与恢复](docs/configuration.zh-CN.md#停写备份与恢复)仍是在 mogud 停止后复制整个状态目录。
 
 ## v0.1.4 (2026-12-18)
 
 ### English
 
-- **Pi Worker moves to a plugin.** Batch cards, read-only task recordings and task usage now come from [worker.lua](examples/plugins/worker.lua) 1.0.4 instead of being built in. Restart the updated mogud first, then copy the plugin to `<state-dir>/plugins/worker.lua` and enable **Worker** in `/setting plugins` (see the [Pi Worker example](docs/guide.md#pi-worker-example)). Without it, Pi Worker calls show as generic tool cards. Native Codex collaboration cards still work without the plugin.
+- **Pi Worker moves to a plugin.** Batch cards, read-only task recordings and task usage now come from [worker.lua](examples/plugins/worker.lua) 1.0.4 instead of being built in. Restart the updated mogud first, then copy the plugin to `<state-dir>/plugins/worker.lua` and enable **Worker** in `/setting plugins` (see the [Pi Worker example](docs/tool-views.md#pi-worker-setup)). Without it, Pi Worker calls show as generic tool cards. Native Codex collaboration cards still work without the plugin.
 - **Tool views.** Plugins can declare cards, details, read-only subsession recordings and usage for a tool with [`mogu.tools.view`](docs/tool-views.md); the TUI and Web share them. The new `review.lua` example shows a `review` tool's target, verdict and findings. Set `"toolViews": false` under the plugin's ID in `plugins/config.json` to turn off its views.
 - **Plan panel removed.** Official clients no longer show a session plan, and `examples/plugins/plan.lua` is gone. Turn off and remove old `plan` and `planTodos` copies if you no longer need them. `ask_question` history uses the generic card and details; the questionnaire itself works as before.
 - **Large items.** While a large tool item, such as a running Worker batch, waits to load, the TUI shows the compact card sent with it instead of an older card.
 - **Long sessions and queues.** Long Codex sessions keep their live preview updating, and the Web resubscribes after gaps or resets. Queued inputs keep their order when dispatch fails, and uncertain receipts recover after reconnects and handoffs.
 - **Web.** Drafts and attachments stay separate across pages and recovery. The next-turn button is removed; use Alt+Enter. The header hides zero Git line counts. Images, questionnaires, IME input and scroll position are more reliable.
 - **`/context` for Pi and Codex.** Restart this mogud, then enable the matching [context.lua](examples/plugins/context.lua) 0.4.0 to inspect live or cold sessions in the TUI and Web. No Pi extension or running Pi is required; `/reload` alone does not update mogud. When newer Pi sessions record it, the panel estimates the last recorded context by category and lists recorded tool definitions with filtered descriptions. Otherwise, as with Codex or older Pi, it falls back to history and tool block estimates. It flags incomplete estimates and distinguishes missing usage from zero.
-- **Plugins.** Commands can opt in with `{ snapshot = "session" }` to receive [session statistics](docs/guide.md#command-panels-and-snapshots) as `ctx.data`: counts, estimated tokens and sanitized labels, never message text. `{ snapshot = "context" }` adds optional recorded estimates and filtered, untrusted tool descriptions. `{ snapshot = true }` works as before; the example Pi extension (`examples/pi/context.ts`) has been removed. Protocol v1 is unchanged.
+- **Plugins.** Commands can opt in with `{ snapshot = "session" }` to receive [session statistics](docs/plugins.md#command-panels-and-snapshots) as `ctx.data`: counts, estimated tokens and sanitized labels, never message text. `{ snapshot = "context" }` adds optional recorded estimates and filtered, untrusted tool descriptions. `{ snapshot = true }` works as before; the example Pi extension (`examples/pi/context.ts`) has been removed. Protocol v1 is unchanged.
 
 ### 简体中文
 
-- **Pi Worker 改为插件。** 批次卡片、只读任务记录和任务用量改由 [worker.lua](examples/plugins/worker.lua) 1.0.4 提供，不再内置。请先升级并重启 mogud，再把插件复制到 `<state-dir>/plugins/worker.lua`，在 `/setting plugins` 中启用 **Worker**（见 [Pi Worker 示例](docs/guide.zh-CN.md#pi-worker-示例)）。未安装时，Pi Worker 调用显示为通用工具卡片。Codex 原生协作卡片无需该插件，仍照常显示。
+- **Pi Worker 改为插件。** 批次卡片、只读任务记录和任务用量改由 [worker.lua](examples/plugins/worker.lua) 1.0.4 提供，不再内置。请先升级并重启 mogud，再把插件复制到 `<state-dir>/plugins/worker.lua`，在 `/setting plugins` 中启用 **Worker**（见 [Pi Worker 示例](docs/tool-views.zh-CN.md#启用-pi-worker)）。未安装时，Pi Worker 调用显示为通用工具卡片。Codex 原生协作卡片无需该插件，仍照常显示。
 - **工具视图。** 插件可用 [`mogu.tools.view`](docs/tool-views.zh-CN.md) 为工具声明卡片、详情、只读子会话记录和用量，TUI 与 Web 共用。新增 `review.lua` 示例，显示 `review` 工具的目标、结论和发现。在 `plugins/config.json` 中对应的插件 ID 下设置 `"toolViews": false` 可关闭单个插件的工具视图。
 - **移除计划面板。** 官方客户端不再显示会话计划，`examples/plugins/plan.lua` 已删除。如不再需要，请关闭并删除旧的 `plan` 和 `planTodos` 副本。`ask_question` 的历史记录改用通用卡片和详情，问答流程不变。
 - **大条目。** 大型工具条目（如运行中的 Worker 批次）等待加载时，TUI 显示随占位下发的紧凑卡片，而非旧卡片。
 - **长会话与队列。** 长时间运行的 Codex 会话实时预览持续更新，Web 在断档或重置后会重新订阅。派发失败时队列保持原有顺序，结果不确定的回执在重连和交接后可恢复。
 - **Web。** 草稿和附件在切换页面和恢复连接时互不串扰。移除「下一轮」按钮，改用 Alt+Enter。顶栏不再显示为零的 Git 行数。图片、问答、输入法输入和滚动位置更加稳定。
 - **`/context` 支持 Pi 与 Codex。** 重启本版 mogud 后启用配套的 [context.lua](examples/plugins/context.lua) 0.4.0，即可在 TUI 和 Web 查看运行中或未运行的会话，无需 Pi 扩展，也无需 Pi 在运行；仅 `/reload` 不会更新 mogud。较新的 Pi 会话有记录时，面板按类别估算最后记录的上下文，并列出已记录的工具定义及过滤后的说明；否则（如 Codex 或旧版 Pi）回退为历史与工具块估算。估算不完整时会有提示，缺失的读数不会显示为零。
-- **插件。** 命令可用 `{ snapshot = "session" }` 显式请求[会话统计](docs/guide.zh-CN.md#命令面板与快照)，经 `ctx.data` 获得计数、估算 token 和清洗后的标签，不含消息正文。`{ snapshot = "context" }` 另附可选的已记录估算和经过过滤、仍不可信的工具说明。`{ snapshot = true }` 保持原样；示例 Pi 扩展（`examples/pi/context.ts`）已移除。协议 v1 不变。
+- **插件。** 命令可用 `{ snapshot = "session" }` 显式请求[会话统计](docs/plugins.zh-CN.md#命令面板与快照)，经 `ctx.data` 获得计数、估算 token 和清洗后的标签，不含消息正文。`{ snapshot = "context" }` 另附可选的已记录估算和经过过滤、仍不可信的工具说明。`{ snapshot = true }` 保持原样；示例 Pi 扩展（`examples/pi/context.ts`）已移除。协议 v1 不变。
 
 ## v0.1.3 (2026-12-16)
 
@@ -120,12 +120,12 @@
 
 ### English
 
-**Before upgrading**, save any tasks or notes kept only in memory while your old plugins are still running. Back up [Mogu state and native histories](docs/guide.md#stop-back-up-and-restore). Upgrade mogud, the TUI and Web together. Mogu leaves installed Lua scripts and their data in place. See the [plugin migration guide](docs/guide.md#shared-todo-list).
+**Before upgrading**, save any tasks or notes kept only in memory while your old plugins are still running. Back up [Mogu state and native histories](docs/configuration.md#backup-and-restore). Upgrade mogud, the TUI and Web together. Mogu leaves installed Lua scripts and their data in place. See the [plugin migration guide](docs/plugins.md#shared-todo-list).
 
 - **Plugins.** In `/setting plugins`, compare the loaded and on-disk versions, see source and configuration changes, and reload a single enabled plugin. A failed replacement keeps the previous version running. `mogud doctor` checks enabled plugins offline without executing them.
 - **Todo.** The [Todo example](examples/plugins/todo.lua) shares a persistent list across sessions on one daemon. Use `/todo` to add a task. Click to check or reopen it in place, use the trailing cross to delete one item, or run `/todo_clear done` to clear completed tasks. `/todo_clear` clears the entire list.
 - **Dashboard and sidebar.** Move or hide each Dashboard widget independently. Choose where Todo appears on each client. Its Dashboard card shows completed and total counts. The Plan and Quota examples use the IDs `plan` and `quota` in place of `planTodos` and `planUsage`.
-- **Multiple hosts.** The TUI can [follow selected daemons at startup](docs/guide.md#follow-on-startup). The daemon menu shows running and waiting counts. Open a conversation marked `?` in Active to answer a request without switching workspaces.
+- **Multiple hosts.** The TUI can [follow selected daemons at startup](docs/configuration.md#follow-on-startup). The daemon menu shows running and waiting counts. Open a conversation marked `?` in Active to answer a request without switching workspaces.
 - **Codex.** Both clients show per-file changes, moves and outcomes for `fileChange`. Inspect the full diff or review a declined patch. Unknown history items remain visible with their position and a safe type name when available.
 - **Navigation.** Both model pickers remember the backend group. Space applies a model and keeps the panel open. Enter applies and closes. Left and Right switch groups on the model list and adjust the focused Thinking or Fastmode setting. History pages wait for titles and preserve selection. Archive and Delete stay aligned in TUI tooltips.
 - **Development.** Test sandboxes are cleaned up on success and keep diagnostics on failure. Set `MOGU_KEEP_E2E=1` to retain a sandbox for inspection.
@@ -133,12 +133,12 @@
 
 ### 简体中文
 
-**升级前**，请在旧插件仍运行时，先另存仅保存在内存中的任务和笔记，并[一起备份 Mogu 状态和原生历史](docs/guide.zh-CN.md#停写备份与恢复)。建议同步更新 mogud、TUI 和 Web。Mogu 不会自动替换已安装的 Lua 脚本或迁移插件数据。详见[插件迁移说明](docs/guide.zh-CN.md#共享待办-todo)。
+**升级前**，请在旧插件仍运行时，先另存仅保存在内存中的任务和笔记，并[一起备份 Mogu 状态和原生历史](docs/configuration.zh-CN.md#停写备份与恢复)。建议同步更新 mogud、TUI 和 Web。Mogu 不会自动替换已安装的 Lua 脚本或迁移插件数据。详见[插件迁移说明](docs/plugins.zh-CN.md#共享待办-todo)。
 
 - **插件管理。** 在 `/setting plugins` 中核对运行版本和文件版本，查看源码与配置变化，单独重载已启用的插件。替换失败时旧版继续运行。`mogud doctor` 支持离线检查，不执行插件代码。
 - **Todo。** [示例插件](examples/plugins/todo.lua)在同一台 daemon 的会话间共享持久化清单。用 `/todo` 添加任务，点击任务即可原地勾选或恢复，点击行尾叉号删除单项。`/todo_clear done` 清理已完成项，`/todo_clear` 清空全部。
 - **首页和侧栏。** 首页的插件组件可独立排序和隐藏。每个客户端可分别设置 Todo 在首页和侧栏的显隐，首页卡片显示已完成数和总数。Plan 和 Quota 示例的 ID 分别由 `planTodos`、`planUsage` 改为 `plan`、`quota`。
-- **多机关注。** TUI 支持[启动时关注指定主机](docs/guide.zh-CN.md#启动时关注)。主机列表显示运行中和待答数量。从「活跃」中打开标有 `?` 的会话即可答复，当前工作区保持不变。
+- **多机关注。** TUI 支持[启动时关注指定主机](docs/configuration.zh-CN.md#启动时关注)。主机列表显示运行中和待答数量。从「活跃」中打开标有 `?` 的会话即可答复，当前工作区保持不变。
 - **Codex。** 两端都支持逐文件展示 `fileChange` 的变更、移动路径和执行结果，可查看完整差异或已拒绝的补丁。未知历史条目逐条保留，显示所在位置和可安全展示的类型名。
 - **导航。** 两端的模型面板会记住后端分组。空格应用并保留面板，回车应用并关闭。左右键在模型列表中切换分组，在 Thinking 或 Fastmode 行调整对应设置。历史分页等标题就绪后再显示并保留选择。TUI 最近会话浮窗的归档、删除按钮保持对齐。
 - **开发测试。** 测试成功后自动清理沙箱，失败时保留诊断文件。设置 `MOGU_KEEP_E2E=1` 可保留沙箱以供检查。
@@ -148,7 +148,7 @@
 
 ### English
 
-**Before upgrading**, stop writes and [back up the state directory and native histories together](docs/guide.md#stop-back-up-and-restore). The daemon checks supported older indexes and saves a consistent index backup before migrating to schema 9. For rollback, restore a matching stopped backup with a compatible daemon. Keep the original index. Protocol v1 is unchanged.
+**Before upgrading**, stop writes and [back up the state directory and native histories together](docs/configuration.md#backup-and-restore). The daemon checks supported older indexes and saves a consistent index backup before migrating to schema 9. For rollback, restore a matching stopped backup with a compatible daemon. Keep the original index. Protocol v1 is unchanged.
 
 - The terminal and Web clients support Pi and native Codex App Server, independent native sessions, cross-instance handoff, device pairing and multiple daemons. Experimental Lua plugins provide commands, notifications, dashboard content and session plans.
 - Added archive and restore, backend filters and indexed search across pages of 20 sessions. Unchanged discovery scans avoid index writes. Missing native histories require verification before their archived entries can be removed.
@@ -162,11 +162,11 @@
 - Both `mogud --version` and `mogu --version` now show the project version. `mogu` also shows the protocol version. Update scripts that match the old `mogu --version` output exactly.
 - Added `make dev` to try Mogu with simulated Pi in a temporary workspace, without using real accounts, and templates for issues and pull requests.
 
-See the [release checklist](CONTRIBUTING.md#source-release-checklist) and [maintenance guide](docs/guide.md#recovery-and-maintenance).
+See the [release checklist](CONTRIBUTING.md#source-release-checklist) and [maintenance guide](docs/configuration.md#recovery).
 
 ### 简体中文
 
-**升级前**请停写并[一起备份状态目录和原生历史](docs/guide.zh-CN.md#停写备份与恢复)。daemon 会检查受支持的旧索引，先保存一致的索引备份，再升级到 schema 9。回退时请保留原索引，用兼容的 daemon 恢复同一时间点的完整停机备份。协议仍为 v1。
+**升级前**请停写并[一起备份状态目录和原生历史](docs/configuration.zh-CN.md#停写备份与恢复)。daemon 会检查受支持的旧索引，先保存一致的索引备份，再升级到 schema 9。回退时请保留原索引，用兼容的 daemon 恢复同一时间点的完整停机备份。协议仍为 v1。
 
 - TUI 和 Web 支持 Pi 与原生 Codex App Server、独立原生会话、跨实例交接、设备配对和多机管理。试用中的 Lua 插件可提供命令、通知、Dashboard 内容和会话计划。
 - 新增归档与恢复、后端筛选和索引搜索，每页加载 20 条会话，支持跨页查找。扫描结果不变时避免写入索引。清理原生历史缺失的归档项前须核实缺失状态。
@@ -180,4 +180,4 @@ See the [release checklist](CONTRIBUTING.md#source-release-checklist) and [maint
 - `mogud --version` 和 `mogu --version` 现在都显示项目版本，`mogu` 仍附带协议版本。请更新精确匹配旧版 `mogu --version` 输出的脚本。
 - 新增 `make dev`，可在临时工作区用模拟 Pi 体验 Mogu，无需真实账号；同时新增 Issue 和 PR 模板。
 
-参阅[源码发布检查单](CONTRIBUTING.zh-CN.md#源码发布检查单)和[故障恢复与维护](docs/guide.zh-CN.md#故障恢复与维护)。
+参阅[源码发布检查单](CONTRIBUTING.zh-CN.md#源码发布检查单)和[故障恢复与维护](docs/configuration.zh-CN.md#故障恢复)。

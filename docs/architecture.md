@@ -1,0 +1,167 @@
+# Mogu Architecture
+
+[简体中文](architecture.zh-CN.md) · [Documentation](../README.md#documentation) · [Contributing](../CONTRIBUTING.md) · [Backends](backends.md) · [Protocol](protocol.md)
+
+This document describes Mogu's runtime topology, enforced dependency boundaries, session and delivery invariants, local MCP service, and plugin/tool-view split. It captures architectural contracts and subtle failure modes rather than repeating implementation code.
+
+## System topology
+
+`mogud` runs as a single long-lived process per state directory, enforced by `daemon.lock`. Operators or systemd start `mogud` explicitly; clients never spawn or manage the daemon process.
+
+```text
++--------------------+   +--------------------+   +--------------------+
+|  mogu (Go TUI)     |   |  web/ (Vue 3 SPA)  |   |  3rd-party client  |
++---------+----------+   +---------+----------+   +---------+----------+
+          | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
+          | daemon.sock            | + /pair (device auth)  |
+          | mogu.rpc.v5            | mogu.noise.v1,         |
+          |                        | mogu.rpc.v5            |
+          +------------------------+------------------------+
+                                   v
++----------------------------------------------------------------------+
+| mogud (single daemon per state directory via daemon.lock)            |
+|  - Execution coordinator & delivery ledger (index.sqlite, WAL)       |
+|  - Peer backend adapters: Pi RPC | native Codex App Server           |
+|  - Lua 5.1 plugin host + Go declarative toolview evaluator           |
+|  - Lazy loopback MCP server (127.0.0.1:0 /mcp -> ask_question)       |
++-------------------+-----------------------------------+--------------+
+                    | native RPC / JSONL                | stdio / JSONL
+                    v                                   v
+            +---------------+                   +---------------+
+            | Pi processes  |                   | Codex server  |
+            +---------------+                   +---------------+
+```
+
+- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v5 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
+- **Host security and process hygiene.** The state directory is `0700`; `daemon.json`, `token`, and `paired-devices.json` are `0600`, and credentials or auth hashes never enter logs or errors. On Linux, each Pi session writer runs under its own child subreaper launched via `/proc/self/exe` so detached tool descendants are reaped before writer handoff; sessionless probes run directly.
+- **Peer backends.** Pi and native Codex App Server are first-class peers under `internal/daemon/backend`; Fake backends exist only for tests. Daemon core and clients inspect declared capabilities rather than branching on backend or model-provider identity.
+
+### Transports and state ownership
+
+| Transport | Endpoint & subprotocol | Authentication & invariants |
+| --- | --- | --- |
+| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v5` | Master token for local TUI; no pairing required. |
+| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v5`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
+
+| Owner | State and responsibilities |
+| --- | --- |
+| `mogud` | Native agent processes, registered projects, SQLite session catalog (`sessions/index.sqlite`), operation receipts and tail fences, Lua plugins and plugin state, backend tool disables, plan quota toggles, and shared history snapshots. |
+| Clients (`mogu`, `web/`) | Open tabs, unsent drafts, scroll and fold positions, themes, model/thinking/speed preferences, active view caches, and local layout for Dashboard, Sidebar, and Inspector. |
+
+## Module boundaries
+
+Dependency direction and backend neutrality are verified automatically by `internal/archtest/` ([`deps_test.go`](../internal/archtest/deps_test.go), [`backend_test.go`](../internal/archtest/backend_test.go), [`backend_boundary_test.go`](../internal/archtest/backend_boundary_test.go)) and [`web/tests/backend-boundary.test.ts`](../web/tests/backend-boundary.test.ts).
+
+| Layer / rule | Enforced contract |
+| --- | --- |
+| Shared contracts | `internal/view` has zero module dependencies. `internal/proto` imports only `internal/view`. `internal/endpoint` and `internal/secure` import only `internal/proto` and `internal/view`. |
+| Utility leaves | `internal/filematch`, `internal/maputil`, `internal/statefile`, `internal/version`, `internal/require`, `internal/tui/threads`, `internal/daemon/handoff`, `internal/daemon/plugin/...`, `internal/daemon/backend/tooldefs`, `internal/daemon/driver/contextdata`, and `examples/...` have zero module dependencies. Narrow allowlist exceptions: `internal/daemon/quota` -> `internal/statefile`; `internal/daemon/toolview` -> `internal/view`, `internal/daemon/backend/tooldefs`; `internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`. |
+| Daemon / client isolation | `cmd/mogud` and `internal/daemon/...` never import `internal/client`, `internal/tui`, or Bubble Tea. `cmd/mogu`, `internal/tui/...`, and `internal/client` never import `internal/daemon`; `internal/client` also excludes `internal/tui` and Bubble Tea so non-Go clients can mirror it. |
+| Single-home dependencies | `modernc.org/sqlite` is confined to `internal/daemon/catalog` (plus `internal/daemon` and `cmd/mogud`). `gopher-lua` is confined to `internal/daemon/plugin/...`, and only `internal/daemon` may import `internal/daemon/plugin/...`. Test helpers (`internal/require`, `internal/secure/securetest`) are forbidden in production packages. |
+| Neutral daemon core | `internal/daemon/driver`, `internal/daemon/execution`, and `internal/daemon/catalog` cannot import `backend`, `runtime`, or `session` (even transitively), and an AST check forbids constructing raw `"type"` map wire envelopes in neutral packages. |
+| Backend & provider isolation | Non-backend Go files cannot import `internal/daemon/backend/<subpkg>` except `tooldefs` and three test fixture allowlists (`native_assembly_test.go`, `wire_assembly_test.go`, `activity_assembly_test.go`). Production Go outside `internal/daemon/backend/` and all production Web files (TS/JS/Vue/HTML/CSS) forbid backend kind tokens (auto-scanned from `internal/daemon/backend/*.go`) and hardcoded provider names (`openai`, `claude`, `anthropic`, `gemini`, `openrouter`, `deepseek`, `mistral`, `gpt`, `google`). |
+
+How the guards work:
+
+- `deps_test.go` walks transitive `go list -deps` closures across the entire module.
+- `backend_test.go` and `backend_boundary_test.go` parse Go source ASTs directly (covering untracked files and non-matching build tags).
+- `backend-boundary.test.ts` parses uncompiled Vue SFCs, HTML, CSS, and TypeScript ASTs across production Web sources.
+
+Update `internal/archtest` whenever introducing a new package.
+
+### Pre-1.0 evolution policy
+
+Before 1.0, Mogu does not keep legacy storage formats, protocol compatibility fallbacks, or in-place migration code:
+
+- Incompatible protocol changes bump `proto.Version` and reject mismatched connections at handshake; within a version, receivers ignore unknown fields and events.
+- Three invariants are never broken across changes: reading native Pi and Codex history files, preserving the delivery ledger, and taking an atomic backup before any destructive catalog rebuild.
+
+## Session model and delivery ledger
+
+### Lifecycles: logical session, handle, and writer
+
+Mogu separates three concepts that have different lifetimes:
+
+- **Logical session (`logicalId`).** Persistent identity in the catalog representing a conversation lineage across restarts and reconnects.
+- **Handle (`session`).** Temporary client-facing binding that routes RPCs and event subscriptions; handles can outlive a writer and reattach on the next write.
+- **Native writer (`execution.Session`).** Live backend process attached with a monotonically increasing `bindingEpoch`. Within `mogud`, each native session permits at most one writer, and cold reads never start or revive a writer. Mogu assumes a single daemon per state directory and holds no cross-process session lock.
+
+For send eligibility across executing/queued/unsettled states, async actor epochs, and dispatch/stop races, see [the session state machine design note](design/session-state-machine.zh-CN.md).
+
+### Storage ownership and catalog
+
+Native backends own conversation transcripts; `mogud` never writes transcript bodies into its own database or splices histories together.
+
+- `sessions/index.sqlite` (schema v10, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences.
+- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v9) are backed up atomically before rebuilding a clean empty v10 index from native history.
+
+### Delivery ledger and crash recovery
+
+A timeout or writer crash never proves that user input was not delivered:
+
+- Before dispatching, `RegisterOperation` records an idempotency entry keyed by an HMAC-SHA256 `request_digest`.
+- If the writer exits or times out after entering `send_attempting`, the receipt settles to `unknown` (or `accepted` paired with `terminal_unknown`), fencing further writes on that session.
+- Unblocking requires either cold history reconciliation (`driver.BranchEvidence` for Pi, `driver.ReceiptEvidence` for Codex) or explicit user acknowledgement combined with native idle proof. `mogud` never auto-resends ambiguous prompts.
+
+### Cross-instance handoff
+
+Sending a turn to a different backend instance is implemented in `internal/daemon/handoff` and `internal/daemon/native_handoff.go` (mode `next` only):
+
+- Handoff creates a brand-new logical and native session on the target instance — it never shares a writer or synchronizes transcripts across instances.
+- Context is transferred as a bounded, sanitized Markdown excerpt (default `32 KiB`, configured via `handoff.maxBytes`). Credentials are redacted, and ambiguous messages are replaced with `[redacted]`. See [Handoff disclosure](protocol.md#handoff-disclosure).
+
+### Idle writer release
+
+Writer lifetime is completely decoupled from client subscriptions: unsubscribing never cancels an active turn, and holding a subscription never keeps an idle writer alive.
+
+- Writers become eligible for release after a `2h` default idle timeout, or earlier under FIFO pressure eviction when more than `20` idle writers are open (respecting `minIdleDuration = 1h`).
+- Release is fail-closed: before shutting down a writer, `mogud` re-verifies queues, pending dialogs, unsettled receipts, and native idle state (`ConfirmIdle`, plus Codex `BackgroundIdle`). If native idle cannot be confirmed, the writer is retained.
+
+## Local MCP server (ask_question)
+
+Mogu exposes interactive multi-question prompts to backends via a single daemon-hosted loopback MCP server (`internal/daemon/mcp/`, `internal/daemon/mcp/httpmcp/service.go`, `internal/daemon/mcp.go`).
+
+### Transport and security
+
+- **Lazy loopback lifecycle.** A single HTTP listener binds `127.0.0.1:0` serving `/mcp`. It starts on the first writer grant and shuts down as soon as the last grant is revoked.
+- **Streamable HTTP MCP.** Built on `github.com/modelcontextprotocol/go-sdk/mcp`, supporting stateful `2025-06-18` and `2025-11-25` sessions as well as stateless `2026-07-28`.
+- **Strict request validation.** Every request must carry a `Host` matching the bound listener address and no `Origin` header. Each writer grant gets a unique opaque session ID and a 32-byte random Bearer token checked via SHA-256 constant-time comparison.
+- **Immediate cancellation.** In-flight tool calls cancel immediately if the HTTP connection drops or the writer grant is revoked when the writer exits or closes.
+
+### Question contract and pump
+
+`internal/daemon/mcp/askquestion/question.go` exposes one tool, `ask_question`, backed by the shared `internal/daemon/backend/questionnaire` pump:
+
+| Aspect | Contract |
+| --- | --- |
+| Question schema | 1–16 questions per call; `question` ≤ 4 KiB; optional `label` ≤ 128 B; optional 1–16 `options` (each ≤ 1 KiB); optional `multiSelect` (up to 64 answers). |
+| Payload & concurrency | Raw tool input ≤ 16 KiB; cleaned answer payload ≤ 64 KiB; parallel `ask_question` calls on the same session are rejected. |
+| Timeout & progress | No built-in human answer timeout; emits `notifications/progress` every 20s whenever the caller supplies a `progressToken`. |
+| Confirmation & privacy | Shared questionnaire pump ends with an internal `"Review answers"` confirmation step; questionnaire answers are never sent to notification plugins. |
+
+### Pi vs Codex integration
+
+- **Pi** (`internal/daemon/backend/pi/mcp.go`, `internal/daemon/backend/pi/mcp.mjs`):
+  - Injects an ephemeral `mogu.js` extension and a `0600` `connection.json` via `--extension` (skipped if `mcp__mogu__ask_question` is excluded or `--no-mcp` is set).
+  - Registers a hidden server `"mogu"` exposing `ask_question` directly and opens the questionnaire without an extra approval prompt.
+- **Codex** (`internal/daemon/backend/codex/mcp.go`, `internal/daemon/backend/codex/mcp_approval.go`):
+  - Injects an ephemeral random server name `"mogu_<rand>"` via `config.mcp_servers` on `thread/start` and `thread/resume` with `tool_timeout_sec` set to `86400` (24h).
+  - Correlates `_meta` (`threadId`, `turn_id`, `callId`) and deep-matches arguments against the active `mcpCall`.
+  - Translates `mcpServer/elicitation/request` into a one-time 5-minute confirmation dialog (`CanApproveOnce: false` so directory trust never auto-approves it) and replies without `_meta` so Codex never persists permanent approval.
+
+## Plugins, tool views, and Worker
+
+Extensibility keeps evaluation deterministic and bounded inside `mogud` while keeping TUI and Web purely declarative. See [Plugins](plugins.md), [Tool views](tool-views.md), and [Notifications](notifications.md).
+
+- **Sandboxed Lua host.** Plugins run on Lua 5.1 (`gopher-lua`) inside `mogud` with explicit opt-in in `mogud.json`, a restricted standard library, a 100ms per-operation CPU budget, and strict `0600` ownership on config and state files. Plugins return semantic content blocks (Dashboard cards, Inspector/command pages, sidebar/footer entries, summaries); clients own layout, focus, and keyboard navigation.
+- **Compiled declarative tool views.** `internal/daemon/toolview` compiles tool-view declarations once at `onLoad` into static match and projection rules, then evaluates them purely in Go for both live turns and cold history reads — never executing Lua during read or render. Provider selection precedes condition matching (an enabled plugin declaring the same backend and tool overrides any built-in `@host` card even when its condition misses), and clients can always inspect raw tool arguments and output independently.
+- **Worker split.** Native Codex collaboration uses the sole built-in `@host` template ([`card-collab.json`](../internal/daemon/backend/tooldefs/codex/card-collab.json)). Pi Worker has no built-in view; enabling the opt-in declarative plugin [`examples/plugins/worker.lua`](../examples/plugins/worker.lua) adds batch cards, on-demand task inspector pages, session summaries, and usage projection.
+
+## Design notes
+
+In-depth design notes live in `docs/design/` (currently written in Simplified Chinese):
+
+- [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) — send eligibility across executing/queued/unsettled states, async actor epochs, dispatch/stop races, and idle writer release.
+- [`design/tool-views.zh-CN.md`](design/tool-views.zh-CN.md) — why declarative views decouple tool results from client rendering and usage accounting.
+- [`design/plugin-ui.zh-CN.md`](design/plugin-ui.zh-CN.md) — summary-first UI, on-demand details, and context staleness checks across refreshes and reconnects.
+- [`design/device-auth.zh-CN.md`](design/device-auth.zh-CN.md) — unimplemented evaluation RFC comparing current `NNpsk0` + `CPace` device auth against per-device static keys (`Noise_XK`).
