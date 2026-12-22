@@ -40,7 +40,7 @@ func (st runState) canDispatch(in driver.Input) error {
 	return nil
 }
 
-func (b *liveBinding) runState(ctx context.Context) (runState, error) {
+func (b *binding) runState(ctx context.Context) (runState, error) {
 	var st runState
 	raw, err := b.guard.state(ctx)
 	if err != nil {
@@ -51,8 +51,8 @@ func (b *liveBinding) runState(ctx context.Context) (runState, error) {
 	}
 	return st, nil
 }
-func (b *liveBinding) levels(ctx context.Context) ([]string, error) {
-	raw, err := pirpc.ThinkingLevels().Write(ctx, b.c, nil)
+func (b *binding) levels(ctx context.Context) ([]string, error) {
+	raw, err := pirpc.ThinkingLevels().Write(ctx, b.c)
 	if err != nil {
 		return nil, err
 	}
@@ -63,8 +63,8 @@ func (b *liveBinding) levels(ctx context.Context) ([]string, error) {
 	return resp.Levels, nil
 }
 
-func (b *liveBinding) modelRows(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
-	raw, err := pirpc.Models().Write(ctx, b.c, nil)
+func (b *binding) modelRows(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
+	raw, err := pirpc.Models().Write(ctx, b.c)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func (b *liveBinding) modelRows(ctx context.Context, display *driver.ModelList) 
 		if display != nil {
 			display.Models = append(display.Models, info)
 		}
-		if len(scope) > 0 && len(ConfiguredModels([]view.ModelInfo{info}, scope)) == 0 {
+		if len(scope) > 0 && !matchesEnabledModel(info, scope) {
 			continue
 		}
 		out = append(out, driver.RouteModel{Model: driver.Model{ID: m.ID, Provider: m.Provider, Name: m.Name}, Images: slices.Contains(m.Input, "image"), Thinking: m.SupportedThinkingLevels()})
@@ -112,7 +112,7 @@ func (d *Driver) CatalogContext(ctx context.Context, current driver.Model) conte
 	return context.WithValue(ctx, catalogModelKey{}, current)
 }
 
-func (b *liveBinding) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
+func (b *binding) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	current, ok := ctx.Value(catalogModelKey{}).(driver.Model)
 	if !ok {
 		st, err := b.runState(ctx)
@@ -142,7 +142,7 @@ func (b *liveBinding) LiveModels(ctx context.Context, display *driver.ModelList)
 
 // Fail before the prompt write, even if an earlier setting change succeeded.
 // Setter ACKs alone do not prove Pi actually selected the requested target.
-func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
+func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 	if in.Model == "" || in.Provider == "" {
 		return errors.New("Pi route requires provider and model")
 	}
@@ -178,7 +178,7 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 		}
 	}
 	if changed {
-		if _, err = pirpc.SetModel(in.Provider, in.Model).Write(ctx, b.c, nil); err != nil {
+		if _, err = pirpc.SetModel(in.Provider, in.Model).Write(ctx, b.c); err != nil {
 			return err
 		}
 		before, err = b.runState(ctx)
@@ -202,7 +202,7 @@ func (b *liveBinding) prepareRoute(ctx context.Context, in driver.Input) error {
 		}
 		if *before.ThinkingLevel != in.Thinking {
 			changed = true
-			if _, err = pirpc.SetThinking(in.Thinking).Write(ctx, b.c, nil); err != nil {
+			if _, err = pirpc.SetThinking(in.Thinking).Write(ctx, b.c); err != nil {
 				return err
 			}
 		}

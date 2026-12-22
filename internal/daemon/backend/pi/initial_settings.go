@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"path/filepath"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
@@ -15,20 +14,20 @@ import (
 
 // InitialLeaf comes from the same identity-checked, non-overtaken
 // get_entries response as creation. A disk read still has to verify this leaf.
-func (b *liveBinding) InitialLeaf() string { return b.initialLeaf }
+func (b *binding) InitialLeaf() string { return b.initialLeaf }
 
 // A new routed writer stays private until a complete, current snapshot
 // confirms its settings. Only the read may be retried, never the setters.
-func (b *liveBinding) applyInitialSettings(ctx context.Context, events *runEvents, staged []stagedEvent, model driver.Model, thinking string) ([]stagedEvent, error) {
+func (b *binding) applyInitialSettings(ctx context.Context, events *runEvents, staged []stagedEvent, model driver.Model, thinking string) ([]stagedEvent, error) {
 	if model.Provider == "" || model.ID == "" {
 		return nil, driver.ErrUnavailable
 	}
 	_, staged, err := startupRead(ctx, b.c, events, staged, nil, func(ctx context.Context) (json.RawMessage, error) {
-		if _, err := pirpc.SetModel(model.Provider, model.ID).Write(ctx, b.c, nil); err != nil {
+		if _, err := pirpc.SetModel(model.Provider, model.ID).Write(ctx, b.c); err != nil {
 			return nil, err
 		}
 		if thinking != "" {
-			return pirpc.SetThinking(thinking).Write(ctx, b.c, nil)
+			return pirpc.SetThinking(thinking).Write(ctx, b.c)
 		}
 		return nil, nil
 	})
@@ -47,17 +46,9 @@ func (b *liveBinding) applyInitialSettings(ctx context.Context, events *runEvent
 			snapshot, err = pirpc.QuerySnapshot(ctx, b.c, b.guard.path, b.guard.id, session.SnapshotPreparation{}, metadataOnly)
 			return nil, err
 		})
-		var identity *pirpc.IdentityError
-		if errors.As(err, &identity) {
-			return nil, driver.ErrHistory
-		}
+		state, err := b.decodeVerifiedSnapshot(snapshot, err, false)
 		if err != nil {
 			return nil, err
-		}
-		var state session.State
-		state.ApplySnapshot(snapshot)
-		if state.Cwd != "" && (!filepath.IsAbs(state.Cwd) || filepath.Clean(state.Cwd) != b.cwd) {
-			return nil, driver.ErrHistory
 		}
 		if err := b.guard.disk(); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 			return nil, err

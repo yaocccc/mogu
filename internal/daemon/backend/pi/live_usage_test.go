@@ -21,7 +21,7 @@ func (u *usageProbe) Totals() (float64, float64) { return 3, 4 }
 func TestPiLiveUnnamedToolUsage(t *testing.T) {
 	var run runEvents
 	var probe usageProbe
-	run.setToolUsageFactory(func() driver.ToolUsageObserver { return &probe })
+	run.live.working.NewExtensions = func() driver.ToolUsageObserver { return &probe }
 	translated(t, &run, `{"type":"agent_start"}`)
 	const update = `{"type":"tool_execution_update","toolCallId":"call","partialResult":{"details":{"count":1}}}`
 	_, ok := run.translate([]byte(update))
@@ -40,10 +40,10 @@ func TestPiLiveUnnamedToolUsage(t *testing.T) {
 func TestPiLiveToolUsage(t *testing.T) {
 	var run runEvents
 	var probe *usageProbe
-	run.setToolUsageFactory(func() driver.ToolUsageObserver {
+	run.live.working.NewExtensions = func() driver.ToolUsageObserver {
 		probe = &usageProbe{}
 		return probe
-	})
+	}
 	require.That(t, probe == nil, "opening a writer must not pin the declarations yet")
 	translated(t, &run, `{"type":"agent_start"}`)
 	translated(t, &run, `{"type":"tool_execution_end","toolName":"inspect","toolCallId":"outer","result":{"toolCallId":"inner","details":{"count":1}}}`)

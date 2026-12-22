@@ -6,20 +6,21 @@ import (
 	"strings"
 	"time"
 
+	piquota "github.com/yaocccc/mogu/internal/daemon/backend/pi/quota"
 	"github.com/yaocccc/mogu/internal/daemon/quota"
 )
 
 const quotaCacheTTL = 24 * time.Hour
 const quotaCacheLimit = 4096
 
-func (c *Client) quotaCachePath(record oauthRecord) string {
+func (c *Client) quotaCachePath(record piquota.OAuthRecord) string {
 	// Prefer the stable account across OAuth refreshes. When no account ID is
 	// available, fail closed across token changes. Only the digest is persisted.
 	scope := "account\x00" + record.AccountID
 	if strings.TrimSpace(record.AccountID) == "" {
 		scope = "access\x00" + record.Access
 	}
-	return quota.CachePath(c.cacheDir, "quota-v1", c.agentDir, scope)
+	return quota.CachePath(c.CacheDir, "quota-v1", c.AgentDir, scope)
 }
 
 func cacheFresh(s Snapshot, now time.Time) bool {
@@ -48,7 +49,7 @@ func (c *Client) StartupIdentity(provider, model string) (Identity, bool, error)
 		return Identity{}, false, nil
 	}
 	id := Identity{Provider: "openai-codex", BaseURL: "https://chatgpt.com/backend-api"}
-	obj, err := readObject(filepath.Join(c.agentDir, "models.json"))
+	obj, err := piquota.ReadObject(filepath.Join(c.AgentDir, "models.json"))
 	if err != nil {
 		return Identity{}, false, err
 	}
@@ -99,7 +100,7 @@ func (c *Client) LoadCached(identity Identity) (Snapshot, bool) {
 	if ok, err := c.configured(identity); !ok || err != nil {
 		return Snapshot{}, false
 	}
-	now := c.now()
+	now := c.Now()
 	record, loggedIn, err := c.credentials(now)
 	empty := Snapshot{LoggedIn: loggedIn}
 	if !loggedIn || err != nil {

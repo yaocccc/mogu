@@ -64,10 +64,6 @@ type discovered struct {
 // A header is bounded, and discovery never decodes the first prompt or scans
 // the tail. Keep read-ahead small even if the session has a huge first item.
 func (d *Driver) inspectDiscovery(rel string) (discovered, error) {
-	return d.inspectMetadata(rel, false)
-}
-
-func (d *Driver) inspectMetadata(rel string, live bool) (discovered, error) {
 	f, st, e := d.openFile(rel)
 	if e != nil {
 		return discovered{}, e
@@ -79,12 +75,12 @@ func (d *Driver) inspectMetadata(rel string, live bool) (discovered, error) {
 		return v, nil
 	}
 	r := bufio.NewReaderSize(f, 512)
-	if !live && foreignRecord(r) {
+	if foreignRecord(r) {
 		v.shell = true
 	} else {
 		v.hdr, e = header(r)
 		if e != nil {
-			if live || v.hdr.Type == "" || v.hdr.Type == "session" {
+			if v.hdr.Type == "" || v.hdr.Type == "session" {
 				return discovered{}, e
 			}
 			v.shell = true
@@ -106,9 +102,7 @@ func (d *Driver) inspectMetadata(rel string, live bool) (discovered, error) {
 	if e != nil {
 		return discovered{}, e
 	}
-	// Discovery caches an exact stamp. A live creator authenticates only
-	// the inode and header: an append by the active writer isn't drift.
-	if !current.Mode().IsRegular() || !os.SameFile(st, current) || current.Size() < st.Size() || !live && (current.Size() != st.Size() || !current.ModTime().Equal(st.ModTime())) {
+	if !current.Mode().IsRegular() || !os.SameFile(st, current) || current.Size() != st.Size() || !current.ModTime().Equal(st.ModTime()) {
 		return discovered{}, driver.ErrHistory
 	}
 	v.info = current
@@ -160,32 +154,6 @@ func prefixRecordType(line []byte) string {
 		}
 	}
 	return ""
-}
-
-// CreatedMetadata checks the inode captured at startup,
-// the live get_state receipt and the durable header on that very file. A blank
-// file (Pi has not saved yet) or a header-only shell is not publishable.
-func (d *Driver) CreatedMetadata(ctx context.Context, rel, liveID, cwd string, selected os.FileInfo) (driver.Metadata, bool, error) {
-	if err := ctx.Err(); err != nil {
-		return driver.Metadata{}, false, err
-	}
-	if selected == nil || selected.Size() != 0 || liveID == "" || !validRelative(rel) {
-		return driver.Metadata{}, false, driver.ErrHistory
-	}
-	v, err := d.inspectMetadata(rel, true)
-	if err != nil {
-		return driver.Metadata{}, false, err
-	}
-	if !shared.SingleLink(v.info) || !os.SameFile(selected, v.info) || v.info.Size() != 0 && (v.hdr.Type != "session" || v.hdr.ID != liveID || !filepath.IsAbs(v.hdr.Cwd) || filepath.Clean(v.hdr.Cwd) != cwd) {
-		return driver.Metadata{}, false, driver.ErrHistory
-	}
-	if v.info.Size() == 0 {
-		// get_state and the selected empty inode identify this writer, not
-		// a publishable history. Retain that response across the first write.
-		k, err := d.key(rel, liveID, v.info)
-		return driver.Metadata{Key: k, CWD: cwd}, false, err
-	}
-	return v.meta, !v.shell, nil
 }
 
 // ProbeMetadata authenticates a specific locator without opening an execution

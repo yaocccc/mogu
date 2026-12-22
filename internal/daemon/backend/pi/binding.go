@@ -19,6 +19,9 @@ import (
 
 type binding struct {
 	c       *rpc.Client
+	d       *Driver
+	cwd     string
+	guard   *identityGuard
 	src     driver.Source
 	verify  func(context.Context) error
 	prepare func(context.Context, driver.Input) error
@@ -39,6 +42,8 @@ type binding struct {
 	settings    chan *driver.StateUpdate
 	activity    chan readActivity
 	refresh     func(context.Context, *stateRead, view.Stats) driver.StateUpdate
+	reserved    bool
+	draft       bool
 }
 
 func newBinding(c *rpc.Client, src driver.Source, verify func(context.Context) error) *binding {
@@ -73,11 +78,7 @@ func safeBindingError(e error) error {
 	}
 	return driver.ErrUnavailable
 }
-func (b *binding) Send(ctx context.Context, input driver.Input) (driver.Receipt, error) {
-	return b.SendWritten(ctx, input, nil)
-}
-func (b *binding) SendWritten(ctx context.Context, input driver.Input, written chan<- struct{}) (driver.Receipt, error) {
-	// Release admission at the write boundary, even on a preflight failure.
+func (b *binding) acquireWrite(ctx context.Context, written chan<- struct{}) (func(), error) {
 	locked := false
 	release := sync.OnceFunc(func() {
 		if locked {
@@ -87,14 +88,27 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 			close(written)
 		}
 	})
-	defer release()
-	notWritten := driver.Receipt{State: driver.NotWritten}
 	if err := b.check(ctx); err != nil {
-		return notWritten, err
+		release()
+		return nil, err
 	}
 	if locked = b.sending.TryLock(); !locked {
-		return notWritten, driver.ErrBusy
+		release()
+		return nil, driver.ErrBusy
 	}
+	return release, nil
+}
+func (b *binding) Send(ctx context.Context, input driver.Input) (driver.Receipt, error) {
+	return b.SendWritten(ctx, input, nil)
+}
+func (b *binding) SendWritten(ctx context.Context, input driver.Input, written chan<- struct{}) (driver.Receipt, error) {
+	notWritten := driver.Receipt{State: driver.NotWritten}
+	// Release admission at the write boundary, even on a preflight failure.
+	release, err := b.acquireWrite(ctx, written)
+	if err != nil {
+		return notWritten, err
+	}
+	defer release()
 	if input.OperationID == "" || strings.TrimSpace(input.Text) == "" && len(input.Images) == 0 {
 		return notWritten, errors.New("Pi input requires operation ID and content")
 	}
@@ -165,7 +179,7 @@ func (b *binding) Stop(ctx context.Context) error {
 	for _, end := range ends {
 		b.endedDialog(end)
 	}
-	_, err := pirpc.Abort().Write(ctx, b.c, nil)
+	_, err := pirpc.Abort().Write(ctx, b.c)
 	if err == nil {
 		s.Lock()
 		for nativeID, id := range aborted {
@@ -185,9 +199,26 @@ func (b *binding) Close() error {
 		b.c.StopWrites()
 		close(b.done)
 	})
-	err := b.c.Close()
+	err := safeBindingError(b.c.Close())
 	<-b.joined
-	return safeBindingError(err)
+	if b.d == nil {
+		return err
+	}
+	// Fence the authenticated identity before relinquishing the active
+	// writer. Neither a late write nor a replacement path can clear it.
+	if err != nil || b.draft && b.guard.drift.Load() {
+		b.d.FenceDraft(b.src.Key)
+	}
+	if err != nil && !b.c.Reaped() {
+		return err
+	}
+	// Report the failed shutdown on release. A retry for this generation
+	// has no resources left to free; it cannot remove the storage fence
+	// or the active entry of a replacement.
+	if b.d.active.CompareAndDelete(b.src.Key, b) && err != nil {
+		return driver.ErrUnconfirmedExit
+	}
+	return nil
 }
 func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 	events.pumping = true

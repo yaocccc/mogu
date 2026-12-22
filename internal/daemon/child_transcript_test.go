@@ -667,7 +667,7 @@ func TestChildTranscriptDraftAccess(t *testing.T) {
 	require.NoError(t, err)
 	d, ok := owner.Driver.(interface {
 		driver.DraftStore
-		CreatedMetadata(context.Context, string, string, string, os.FileInfo) (driver.Metadata, bool, error)
+		FileKey(string, string, os.FileInfo) (driver.NativeKey, error)
 	})
 	require.That(t, ok)
 	const rel = "draft.jsonl"
@@ -676,11 +676,10 @@ func TestChildTranscriptDraftAccess(t *testing.T) {
 	require.NoError(t, os.WriteFile(h.file, nil, 0600))
 	h.selected, err = os.Stat(h.file)
 	require.NoError(t, err)
-	meta, ready, err := d.CreatedMetadata(t.Context(), rel, h.state.ID, agent, h.selected)
+	key, err := d.FileKey(rel, h.state.ID, h.selected)
 	require.NoError(t, err)
-	require.That(t, !ready)
-	h.creation = &sessionCreation{creator: creator, store: d, key: meta.Key, cwd: agent, instance: h.source}
-	openChildWriter(t, h, meta.Key)
+	h.creation = &sessionCreation{creator: creator, store: d, key: key, cwd: agent, instance: h.source}
+	openChildWriter(t, h, key)
 	q.BindingEpoch = new(h.routes.epoch)
 
 	denied := func(p *peer, code, reason string) {

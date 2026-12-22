@@ -43,10 +43,6 @@ type Driver struct {
 
 var _ driver.Driver = (*Driver)(nil)
 
-// Config supplies a detached copy to the daemon composition root. Direct
-// file-based sessions must use the same native bin, arguments and store.
-func (d *Driver) Config() Config { cfg := d.cfg; cfg.Args = slices.Clone(cfg.Args); return cfg }
-
 func New(cfg Config) (*Driver, error) {
 	agent, err := rpc.SessionAgentDir(cfg.AgentDir)
 	if err != nil {
@@ -232,7 +228,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	q, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var events runEvents
-	events.setToolUsageFactory(r.NewToolUsage)
+	events.live.working.NewExtensions = r.NewToolUsage
 	data, initial, err := startupRead(q, c, &events, nil, nil, func(ctx context.Context) (json.RawMessage, error) {
 		return pirpc.State(ctx, c)
 	})
@@ -308,8 +304,8 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		return nil
 	}
 	b := newBinding(c, driver.Source{Key: key, Epoch: r.Epoch}, guard.check)
-	live := &liveBinding{binding: b, d: d, cwd: cwd, guard: guard}
-	b.prepare = live.prepareRoute
+	b.d, b.cwd, b.guard, b.draft = d, cwd, guard, recordLease
+	b.prepare = b.prepareRoute
 	b.dialogs.isolateConflicts = d.cfg.FileAliases
 	b.initial, events.initialName = initialDisplay(data)
 	if b.initial != nil && b.initial.Model != nil {
@@ -328,7 +324,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		b.initial.Stats = fullStats(raw, events.window)
 	}
 	if r.Resume == nil && (r.InitialModel.Provider != "" || r.InitialModel.ID != "") {
-		initial, err = live.applyInitialSettings(q, &events, initial, r.InitialModel, r.InitialThinking)
+		initial, err = b.applyInitialSettings(q, &events, initial, r.InitialModel, r.InitialThinking)
 		if err != nil {
 			cleanup, failure := fail(err)
 			if cleanup == nil && recordLease && !errors.Is(err, driver.ErrHistory) && r.CheckDiscard != nil && r.CheckDiscard() == nil {
@@ -346,20 +342,17 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	if b.initial != nil && b.initial.Model != nil {
 		events.window = b.initial.Model.ContextWindow
-		b.refresh = live.refreshState
+		b.refresh = b.refreshState
 	}
-	live.reserved = r.CreatePath != "" && info.Size() == 0
-	b.history = live.ReadLiveHistory
-	if _, loaded := d.active.LoadOrStore(key, live); loaded {
+	b.reserved = r.CreatePath != "" && info.Size() == 0
+	b.history = b.ReadLiveHistory
+	if _, loaded := d.active.LoadOrStore(key, b); loaded {
 		return fail(driver.ErrBusy)
 	}
 	b.questions, b.releaseMCP = inbox, cfg.OnExit
 	opened = true
 	go b.pump(initial, &events)
-	if recordLease {
-		return &draftBinding{live}, nil
-	}
-	return live, nil
+	return b, nil
 }
 
 // A subprocess may publish events before any startup reply. Drain that
@@ -402,11 +395,11 @@ func startupRead(ctx context.Context, c *rpc.Client, events *runEvents, staged [
 			}
 			// As in the direct actor, non-UI records can invalidate a read
 			// even when the controller has no display event for them.
-			if overtaken != nil && !*overtaken {
-				e, valid := pirpc.DecodeEvent(raw.Data)
-				*overtaken = valid && !e.UI
-			}
+			before := events.activity
 			e, ok, err := events.translateFrame(raw)
+			if overtaken != nil && events.activity != before {
+				*overtaken = true
+			}
 			if err != nil {
 				return nil, nil, err
 			}

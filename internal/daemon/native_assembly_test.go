@@ -118,7 +118,7 @@ func decodePiToolBatch(t *testing.T, batch []string) ([]pisession.ActorRecord, [
 }
 
 func newPiTestWorking(s *Server) pisession.WorkingState {
-	w := pisession.WorkingState{NewExtensions: func() pisession.WorkingUsageObserver {
+	w := pisession.WorkingState{NewExtensions: func() driver.ToolUsageObserver {
 		return newToolUsage(s.plugins.toolViews(), "pi")
 	}}
 	w.Reset()

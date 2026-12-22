@@ -97,7 +97,7 @@ func (r *runEvents) finishRead(req *stateRead, update *driver.StateUpdate) {
 	}
 }
 
-func (b *liveBinding) refreshState(ctx context.Context, req *stateRead, previous view.Stats) driver.StateUpdate {
+func (b *binding) refreshState(ctx context.Context, req *stateRead, previous view.Stats) driver.StateUpdate {
 	ctx, cancel := context.WithTimeout(ctx, statsTimeout)
 	defer cancel()
 	var update driver.StateUpdate

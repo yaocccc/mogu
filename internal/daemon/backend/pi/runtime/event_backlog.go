@@ -3,8 +3,6 @@ package runtime
 const (
 	eventQueueBytes = 16 * 1024 * 1024
 	eventQueueLimit = 1024
-	eventBatchLimit = 64
-	eventBatchBytes = 256 * 1024
 	// Covers queue slots, retained slice/string headers and growth overhead even
 	// for empty events; tiny frames cannot bypass the memory bound by count.
 	backlogEventOverhead = 256
@@ -35,23 +33,6 @@ func (q *eventBacklog[T]) append(value T, payloadBytes int) {
 }
 
 func (q *eventBacklog[T]) first() T { return q.items[q.head].value }
-
-// batch snapshots only headers, leaving the payloads in the charged queue until
-// delivery. The caller may cache this prefix across appends, but must discard it
-// after removing any item. The returned slice does not alias the queue's slots.
-func (q *eventBacklog[T]) batch() []T {
-	var bytes int
-	batch := make([]T, 0, min(q.count, eventBatchLimit))
-	for i := range cap(batch) {
-		item := q.items[(q.head+i)%len(q.items)]
-		if i > 0 && item.bytes > eventBatchBytes-bytes {
-			break
-		}
-		batch = append(batch, item.value)
-		bytes += item.bytes
-	}
-	return batch
-}
 
 func (q *eventBacklog[T]) remove() {
 	q.bytes -= q.items[q.head].bytes

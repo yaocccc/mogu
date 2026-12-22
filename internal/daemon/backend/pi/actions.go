@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
@@ -13,7 +12,14 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-func (b *liveBinding) actionOwner(ctx context.Context) error {
+func actionWriteError(err error) error {
+	if _, rejected := errors.AsType[*rpc.ResponseError](err); rejected {
+		return driver.ErrUnavailable
+	}
+	return driver.ErrDeliveryUnknown
+}
+
+func (b *binding) actionOwner(ctx context.Context) error {
 	if err := b.check(ctx); err != nil {
 		return err
 	}
@@ -25,7 +31,7 @@ func (b *liveBinding) actionOwner(ctx context.Context) error {
 
 // Identity verification itself waits for get_state. A reply from a retired
 // writer cannot authorize a request or authenticate its result.
-func (b *liveBinding) verifyAction(ctx context.Context) error {
+func (b *binding) verifyAction(ctx context.Context) error {
 	if err := b.actionOwner(ctx); err != nil {
 		return err
 	}
@@ -37,7 +43,7 @@ func (b *liveBinding) verifyAction(ctx context.Context) error {
 }
 
 // RenameLive never retries a write, even if the confirmation read fails.
-func (b *liveBinding) RenameLive(ctx context.Context, name string, check func(context.Context) error) error {
+func (b *binding) RenameLive(ctx context.Context, name string, check func(context.Context) error) error {
 	if check == nil || !b.sending.TryLock() {
 		return driver.ErrBusy
 	}
@@ -51,11 +57,8 @@ func (b *liveBinding) RenameLive(ctx context.Context, name string, check func(co
 	if err := b.actionOwner(ctx); err != nil {
 		return err
 	}
-	if _, err := pirpc.Rename(name).Write(ctx, b.c, nil); err != nil {
-		if _, rejected := errors.AsType[*rpc.ResponseError](err); rejected {
-			return driver.ErrUnavailable
-		}
-		return driver.ErrDeliveryUnknown
+	if _, err := pirpc.Rename(name).Write(ctx, b.c); err != nil {
+		return actionWriteError(err)
 	}
 	raw, err := b.guard.state(ctx)
 	var state struct{ SessionName string }
@@ -65,11 +68,11 @@ func (b *liveBinding) RenameLive(ctx context.Context, name string, check func(co
 	return nil
 }
 
-func (b *liveBinding) Commands(ctx context.Context) ([]driver.Command, error) {
+func (b *binding) Commands(ctx context.Context) ([]driver.Command, error) {
 	if err := b.verifyAction(ctx); err != nil {
 		return nil, err
 	}
-	raw, err := pirpc.Commands().Write(ctx, b.c, nil)
+	raw, err := pirpc.Commands().Write(ctx, b.c)
 	if check := b.verifyAction(ctx); check != nil {
 		return nil, check
 	}
@@ -88,7 +91,7 @@ func (b *liveBinding) Commands(ctx context.Context) ([]driver.Command, error) {
 	return catalog.Commands, nil
 }
 
-func (b *liveBinding) Dequeue(ctx context.Context) (driver.QueueSnapshot, error) {
+func (b *binding) Dequeue(ctx context.Context) (driver.QueueSnapshot, error) {
 	var zero driver.QueueSnapshot
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -99,12 +102,9 @@ func (b *liveBinding) Dequeue(ctx context.Context) (driver.QueueSnapshot, error)
 	if err := b.verifyAction(ctx); err != nil {
 		return zero, err
 	}
-	raw, err := pirpc.Dequeue().Write(ctx, b.c, nil)
+	raw, err := pirpc.Dequeue().Write(ctx, b.c)
 	if err != nil {
-		if _, rejected := errors.AsType[*rpc.ResponseError](err); rejected {
-			return zero, driver.ErrUnavailable
-		}
-		return zero, driver.ErrDeliveryUnknown
+		return zero, actionWriteError(err)
 	}
 	q, decodeErr := pirpc.DequeueReceipt(raw)
 	if err := b.verifyAction(ctx); err != nil {
@@ -113,39 +113,25 @@ func (b *liveBinding) Dequeue(ctx context.Context) (driver.QueueSnapshot, error)
 	return q, decodeErr
 }
 
-func (b *liveBinding) CompactWritten(ctx context.Context, instructions string, written chan<- struct{}) error {
+func (b *binding) CompactWritten(ctx context.Context, instructions string, written chan<- struct{}) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	// Share SendWritten's admission slot through the write, not through the
 	// potentially long reply. The controller can then interrupt this operation.
-	locked := false
-	release := sync.OnceFunc(func() {
-		if locked {
-			b.sending.Unlock()
-		}
-		if written != nil {
-			close(written)
-		}
-	})
-	defer release()
-	if err := b.check(ctx); err != nil {
+	release, err := b.acquireWrite(ctx, written)
+	if err != nil {
 		return err
 	}
-	if locked = b.sending.TryLock(); !locked {
-		return driver.ErrBusy
-	}
+	defer release()
 	if err := b.verifyAction(ctx); err != nil {
 		return err
 	}
-	_, _, err := pirpc.Compact(instructions).WriteNotified(ctx, b.c, release)
+	_, _, err = pirpc.Compact(instructions).WriteNotified(ctx, b.c, release)
 	if check := b.verifyAction(ctx); check != nil {
 		return errors.Join(driver.ErrDeliveryUnknown, check)
 	}
 	if err != nil {
-		if _, rejected := errors.AsType[*rpc.ResponseError](err); rejected {
-			return driver.ErrUnavailable
-		}
-		return driver.ErrDeliveryUnknown
+		return actionWriteError(err)
 	}
 	return nil
 }

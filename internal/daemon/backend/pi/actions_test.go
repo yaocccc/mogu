@@ -149,7 +149,7 @@ func TestPiOwnerActionsCompactReceipt(t *testing.T) {
 
 func TestPiCompactBoundsNativeWait(t *testing.T) {
 	f := setup(t)
-	b := f.resume(t, t.Context()).(*liveBinding)
+	b := f.resume(t, t.Context()).(*binding)
 	defer b.Close()
 	// The daemon normally supplies its own lifetime, not a request timeout.
 	// The same bounded context must cover the write and the ACK.
@@ -172,7 +172,7 @@ func TestPiOwnerActionsCompactBarrier(t *testing.T) {
 	b := f.resume(t, ctx)
 	defer b.Close()
 	_, c := ownerActions(t, b)
-	live := b.(*liveBinding)
+	live := b.(*binding)
 	verify := live.verify
 	pre, release := make(chan struct{}), make(chan struct{})
 	first := true
@@ -245,7 +245,7 @@ func TestPiOwnerActionsFences(t *testing.T) {
 				}
 				return err
 			}
-			live := b.(*liveBinding)
+			live := b.(*binding)
 			f.d.active.Delete(f.k)
 			require.That(t, errors.Is(call(), driver.ErrClosed), "detached writer admitted")
 			f.d.active.Store(f.k, live)

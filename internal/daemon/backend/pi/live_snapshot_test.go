@@ -29,7 +29,7 @@ func TestPiLiveToolCompletion(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var r runEvents
 			var usage countedUsage
-			r.setToolUsageFactory(func() driver.ToolUsageObserver { return &usage })
+			r.live.working.NewExtensions = func() driver.ToolUsageObserver { return &usage }
 			translated(t, &r, `{"type":"agent_start"}`)
 			translated(t, &r, start)
 			result := `"content":"first","details":` + details
@@ -66,7 +66,7 @@ func TestPiLiveToolResultReplay(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var r runEvents
 			var usage countedUsage
-			r.setToolUsageFactory(func() driver.ToolUsageObserver { return &usage })
+			r.live.working.NewExtensions = func() driver.ToolUsageObserver { return &usage }
 			translated(t, &r, `{"type":"agent_start"}`)
 			translated(t, &r, `{"type":"tool_execution_end","toolCallId":"call","toolName":"inspect","result":{"details":`+details+`}}`)
 			const message = `{"type":"message_end","message":{"role":"toolResult","toolCallId":"call","details":`
@@ -84,7 +84,7 @@ func TestPiLiveToolResultReplay(t *testing.T) {
 func TestPiLiveToolResultDifferentID(t *testing.T) {
 	var r runEvents
 	var usage countedUsage
-	r.setToolUsageFactory(func() driver.ToolUsageObserver { return &usage })
+	r.live.working.NewExtensions = func() driver.ToolUsageObserver { return &usage }
 	translated(t, &r, `{"type":"agent_start"}`)
 	end := translated(t, &r, `{"type":"tool_execution_end","toolName":"inspect","toolCallId":"outer","result":{"toolCallId":"inner","details":{"count":1}}}`)
 	require.That(t, usage.id == "inner" && end.Report != nil && len(end.Report.Details) == 0, end, usage)

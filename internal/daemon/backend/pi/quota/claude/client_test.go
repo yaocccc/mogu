@@ -32,7 +32,7 @@ func clientFixture(t *testing.T) *Client {
 }
 func auth(t *testing.T, c *Client, r string) {
 	t.Helper()
-	require.NoError(t, os.WriteFile(filepath.Join(c.agentDir, "auth.json"), []byte(`{"anthropic":`+r+`}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(c.AgentDir, "auth.json"), []byte(`{"anthropic":`+r+`}`), 0600))
 }
 func response(code int, body string) *http.Response {
 	return &http.Response{StatusCode: code, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
@@ -41,9 +41,9 @@ func TestFixedOriginAndWeeklyLimits(t *testing.T) {
 	c := clientFixture(t)
 	auth(t, c, `{"type":"oauth","access":"local-fixture"}`)
 	t.Setenv("HTTPS_PROXY", "http://bad.example:1234")
-	require.That(t, c.http.Transport.(*http.Transport).Proxy == nil, "proxy enabled")
+	require.That(t, c.HTTP.Transport.(*http.Transport).Proxy == nil, "proxy enabled")
 	reset := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
-	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+	c.HTTP.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		require.That(t, r.URL.String() == usageURL && r.URL.Host == "api.anthropic.com" && r.Method == "GET" && r.Header.Get("Authorization") == "Bearer local-fixture" && r.Header.Get("anthropic-beta") == "oauth-2025-04-20" && r.Header.Get("Accept") == "application/json", "incorrect target or headers")
 		return response(200, fmt.Sprintf(fixture, reset, reset)), nil
 	})
@@ -52,7 +52,7 @@ func TestFixedOriginAndWeeklyLimits(t *testing.T) {
 	got, ok := c.LoadCached()
 	require.That(t, ok && got.FetchedAt.Equal(s.FetchedAt), "missing fresh account cache")
 	calls := 0
-	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+	c.HTTP.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		calls++
 		require.That(t, r.URL.String() == usageURL, "redirect received credential")
 		resp := response(302, "")
@@ -67,7 +67,7 @@ func TestFixedOriginAndWeeklyLimits(t *testing.T) {
 }
 func TestUnavailableAndExpiredCredentials(t *testing.T) {
 	c := clientFixture(t)
-	c.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected network"); return nil, nil })
+	c.HTTP.Transport = roundTrip(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected network"); return nil, nil })
 	for _, tc := range []struct {
 		record string
 		in     bool
@@ -95,8 +95,8 @@ func TestWeeklyFallbackAndInvalidValues(t *testing.T) {
 }
 func TestQuotaTransportDeadlines(t *testing.T) {
 	c := clientFixture(t)
-	tr := c.http.Transport.(*http.Transport)
-	require.That(t, tr.DialContext != nil && tr.TLSHandshakeTimeout > 0 && tr.ResponseHeaderTimeout > 0 && tr.TLSHandshakeTimeout <= c.http.Timeout, "dial, TLS or header phase has no bound")
+	tr := c.HTTP.Transport.(*http.Transport)
+	require.That(t, tr.DialContext != nil && tr.TLSHandshakeTimeout > 0 && tr.ResponseHeaderTimeout > 0 && tr.TLSHandshakeTimeout <= c.HTTP.Timeout, "dial, TLS or header phase has no bound")
 }
 
 func TestLateFetchCannotChangeCurrentCache(t *testing.T) {
@@ -106,12 +106,12 @@ func TestLateFetchCannotChangeCurrentCache(t *testing.T) {
 			auth(t, c, `{"type":"oauth","access":"fixture"}`)
 			reset := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
 			body := fmt.Sprintf(fixture, reset, reset)
-			c.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(200, body), nil })
+			c.HTTP.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(200, body), nil })
 			_, err := c.FetchContext(context.Background())
 			require.NoError(t, err)
 			entered, release := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
-			c.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
+			c.HTTP.Transport = roundTrip(func(*http.Request) (*http.Response, error) {
 				if calls.Add(1) == 1 {
 					close(entered)
 					<-release // a late response can race cancellation
@@ -139,12 +139,12 @@ func TestLateFetchCannotChangeCurrentCache(t *testing.T) {
 func TestAuthorizationFailureAndCancellation(t *testing.T) {
 	c := clientFixture(t)
 	auth(t, c, `{"type":"oauth","access":"fixture"}`)
-	c.http.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(403, "fixture"), nil })
+	c.HTTP.Transport = roundTrip(func(*http.Request) (*http.Response, error) { return response(403, "fixture"), nil })
 	s, e := c.FetchContext(context.Background())
 	require.That(t, e != nil && s.LoggedIn && s.Weekly.RemainingPercent == nil && !strings.Contains(e.Error(), "fixture"), "request failure must preserve placeholder without leaking secrets")
 	started := make(chan struct{})
 	done := make(chan error, 1)
-	c.http.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+	c.HTTP.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
 		close(started)
 		<-r.Context().Done()
 		return nil, context.Canceled

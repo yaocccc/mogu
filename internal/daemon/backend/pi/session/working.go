@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -35,18 +36,6 @@ type workingMessage struct {
 	Usage            *struct{ Input, Output, CacheRead, CacheWrite float64 }
 }
 
-// WorkingUsageObserver accounts for optional tool results in the current run.
-type WorkingUsageObserver interface {
-	Apply(json.RawMessage, string)
-	Totals() (float64, float64)
-}
-
-// Named observers receive the same details and effective call ID on the
-// shared live decode and on independent replays.
-type toolDetailsObserver interface {
-	ApplyToolDetails(name, callID string, details json.RawMessage)
-}
-
 // WorkingState is an event-derived running-usage accumulator with a bounded
 // main-message ledger. Its owner serializes Apply/Reset/View; it has no timers,
 // I/O or UI dependencies. Each local writer owns one instance.
@@ -61,8 +50,8 @@ type WorkingState struct {
 	Finished                              map[[32]byte]workingFinished
 	Order                                 [][32]byte
 	toolNames                             map[string]string
-	Extensions                            WorkingUsageObserver
-	NewExtensions                         func() WorkingUsageObserver
+	Extensions                            driver.ToolUsageObserver
+	NewExtensions                         func() driver.ToolUsageObserver
 }
 
 func (w *WorkingState) Reset() {
@@ -293,7 +282,7 @@ func (w *WorkingState) toolName(id, name string) string {
 	return name
 }
 
-func (w *WorkingState) observeToolDetails(e *event, observer toolDetailsObserver) {
+func (w *WorkingState) observeToolDetails(e *event, observer driver.ToolUsageObserver) {
 	switch e.Type {
 	case "message_start", "message_end":
 		var m struct {
@@ -353,22 +342,8 @@ func (w *WorkingState) apply(event event, now time.Time) {
 	if !w.Active {
 		return
 	}
-	if observer, ok := w.Extensions.(toolDetailsObserver); ok {
-		w.observeToolDetails(&event, observer)
-	} else if w.Extensions != nil {
-		switch event.Type {
-		case "tool_execution_update", "tool_execution_end":
-			if event.raw != nil {
-				// A raw-only observer still receives the exact original result.
-				w.Apply(event.raw, now)
-			} else if event.Type == "tool_execution_update" {
-				w.Extensions.Apply(event.PartialResult, event.ToolCallID)
-			} else {
-				w.Extensions.Apply(event.Result, event.ToolCallID)
-			}
-		case "message_end":
-			w.Extensions.Apply(event.Message, "")
-		}
+	if w.Extensions != nil {
+		w.observeToolDetails(&event, w.Extensions)
 	}
 	switch event.Type {
 	case "agent_settled":
@@ -475,6 +450,3 @@ func (w *WorkingState) View() view.Working {
 	// Even individually finite counters can overflow when added together.
 	return view.Working{Active: w.Active, Present: w.Present, Started: w.Started, Ended: w.Ended, Turn: w.Turn, Input: workingNonnegative(input), Output: workingNonnegative(output)}
 }
-
-// Dismiss clears completed local statistics.
-func (w *WorkingState) Dismiss() { w.Reset() }

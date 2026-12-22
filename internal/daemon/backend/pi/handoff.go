@@ -25,7 +25,7 @@ func (d *Driver) CreatedLease(k driver.NativeKey, cwd, rel string) (string, erro
 		return "", driver.ErrHistory
 	}
 	if v, ok := d.active.Load(k); ok {
-		b := v.(*liveBinding)
+		b := v.(*binding)
 		if b.cwd != cwd || b.check(context.Background()) != nil || b.verify(context.Background()) != nil {
 			return "", driver.ErrHistory
 		}

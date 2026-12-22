@@ -22,7 +22,7 @@ func TestPiThinkingProof(t *testing.T) {
 			require.NoError(t, err)
 			f.d.cfg.Bin = bin
 			ctx := t.Context()
-			b := f.resume(t, ctx).(*liveBinding)
+			b := f.resume(t, ctx).(*binding)
 			defer b.Close()
 			initial := b.InitialState()
 			confirmed := false

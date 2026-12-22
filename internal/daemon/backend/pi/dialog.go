@@ -182,4 +182,4 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	return safeBindingError(err)
 }
 
-var _ driver.Responder = (*liveBinding)(nil)
+var _ driver.Responder = (*binding)(nil)

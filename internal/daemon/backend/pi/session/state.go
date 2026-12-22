@@ -505,7 +505,6 @@ type event struct {
 	Steering, FollowUp         []string
 	Name, Level                string
 	decoded                    *liveResult
-	raw                        json.RawMessage
 }
 
 // LiveEvent lets the actor classify an event and feed both projections with
@@ -614,7 +613,7 @@ func (s *State) applyBatch(count int, recordAt func(int) ActorRecord, working *W
 		record := recordAt(i)
 		if live := record.Decoded; live != nil {
 			e = live.event
-			e.decoded, e.raw = live.result(), record.Raw
+			e.decoded = live.result()
 		} else {
 			// Reuse only the envelope, never slices held by an earlier event.
 			e = event{}
