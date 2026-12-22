@@ -8,7 +8,7 @@ Mogu Web is a Vue 3, Tailwind CSS v4, TypeScript and Vite client. It connects to
 
 ## Use
 
-Start [`mogud`](../README.md#build-and-run) separately. With [Node.js and npm](../CONTRIBUTING.md#web-client) installed, run these commands from `web/`:
+Start [`mogud`](../README.md#build-and-run) separately. Use a checkout matching its version. With [Node.js and npm](../CONTRIBUTING.md#web-client) installed, run these commands from `web/`:
 
 ```sh
 npm ci
@@ -19,9 +19,11 @@ Open the URL Vite prints (normally `http://127.0.0.1:5174/`). To deploy, run `np
 
 ### Pair a browser
 
-1. On the daemon host, run `mogud --pair`. Even a browser on that host needs its own pairing. Use `--web-url` to make the generated link and QR code open the Web page instead of pointing directly to the daemon. See [pairing options](../docs/guide.md#pairing).
+1. Open another terminal on the daemon host. Run `bin/mogud --pair` from the repository root (not `web/`), or `mogud --pair` from any directory if installed on `PATH`. Even a browser on that host needs its own pairing. Use `--web-url` to make the generated link and QR code open the Web page instead of pointing directly to the daemon. See [pairing options](../docs/guide.md#pairing).
 2. In Mogu Web, choose **Add daemon**. Paste the link or enter the daemon address and seven-digit PIN, then name this device. A pairing link only fills the form; verify the daemon address before submitting. The browser removes the pairing fragment from the page URL and ignores old token links.
 3. Compare the six-digit check code on the page and the daemon host. Approve that code on the host only if they match. The page saves its device credential and goes straight to the paired workspace. The browser strips any pairing query or fragment before connecting to the daemon.
+4. In **Set up a project**, check the path on the daemon host and the project name, then choose **Create project**. If projects already exist, select one in the sidebar.
+5. Choose **New session**, select a model with `/model`, and send “Reply with hello without using tools.” The first send creates the session and may incur charges.
 
 On a phone, scan a QR code containing the Web page link with the system camera. The in-page scanner requires a secure context, camera access and `BarcodeDetector`; it processes video on-device and stops after reading a code or closing. If unavailable, paste the link or enter the address and PIN manually.
 
@@ -133,10 +135,12 @@ Mogu Web 使用 Vue 3、Tailwind CSS v4、TypeScript 和 Vite，通过[公开协
 
 ### 启动与配对
 
-1. 按[构建与运行](../README.zh-CN.md#构建与运行)启动 `mogud`。安装 [Node.js 和 npm](../CONTRIBUTING.zh-CN.md#web-客户端)，在 `web/` 中执行 `npm ci`、`npm run dev`，打开 Vite 显示的地址（通常是 `http://127.0.0.1:5174/`）。部署时执行 `npm run build`，在与 daemon 不同的端口只提供 `dist/`；本机可用 `npm run preview` 预览。升级 daemon 时同步重新构建网页，并对照[当前示例](../examples/plugins)迁移旧 Lua 脚本。构建时无须指定 daemon 地址。
-2. 在 daemon 主机执行 `mogud --pair`；本机浏览器也需要独立配对。用 `--web-url` 可让链接和二维码打开 Web 页面，而不是直接指向 daemon。见[配对选项](../docs/guide.zh-CN.md#配对)。
+1. 按[构建与运行](../README.zh-CN.md#构建与运行)启动 `mogud`，使用与其版本一致的源码。安装 [Node.js 和 npm](../CONTRIBUTING.zh-CN.md#web-客户端)，在 `web/` 中执行 `npm ci`、`npm run dev`，打开 Vite 显示的地址（通常是 `http://127.0.0.1:5174/`）。部署时执行 `npm run build`，在与 daemon 不同的端口只提供 `dist/`；本机可用 `npm run preview` 预览。升级 daemon 时同步重新构建网页，并对照[当前示例](../examples/plugins)迁移旧 Lua 脚本。构建时无须指定 daemon 地址。
+2. 在 daemon 主机另开终端，从仓库根目录（不是 `web/`）运行 `bin/mogud --pair`。若 `mogud` 已在 `PATH` 中，可在任意目录运行 `mogud --pair`。本机浏览器也需要独立配对。用 `--web-url` 可让链接和二维码打开 Web 页面，而不是直接指向 daemon。见[配对选项](../docs/guide.zh-CN.md#配对)。
 3. 在网页选择「添加 daemon」，粘贴链接或填写地址与 7 位 PIN，再输入设备名。链接只预填表单；提交前核对 daemon 地址。页面会清除地址栏中的配对片段，不接受旧 token 链接。
 4. 对比网页与主机显示的 6 位校验码，一致时在主机输入该码批准。页面保存设备凭据后直接进入该工作区。连接时不会把链接中的配对查询参数或片段发给 daemon。
+5. 在「设置项目」中核对 daemon 主机上的路径和项目名，点击「创建项目」。已有项目时，直接在侧栏选择。
+6. 点击「新会话」，用 `/model` 选择模型，发送「只回复你好，不要使用工具」。首次发送才创建会话，请求可能计费。
 
 手机可用系统相机扫描带 Web 页面链接的二维码。网页内扫码需要安全上下文、相机权限及 `BarcodeDetector`，识别只在本机进行，读到码或关闭后停止摄像头。不支持时可粘贴链接，或手动填写地址与 PIN。
 

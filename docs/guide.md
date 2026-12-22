@@ -29,7 +29,9 @@ bin/mogu --check
 bin/mogu
 ```
 
-Check the project in the [sidebar](#sidebar). Select a model with `/model` if needed, then ask for a short reply without tools. A reply confirms this route works; the request may incur charges. Neither [offline checks](#mogud-doctor) nor a successful connection proves a model can answer.
+Without `--url` or `MOGU_URL`, `--check` tests the local daemon but the TUI may reconnect to the last daemon. If **Set up a project** appears, check the directory on the daemon host, edit the name if needed, and press `Enter` to create the project. To start in another directory, use `--cwd`. The nearest parent project can match.
+
+Click the daemon selector at the bottom of the [sidebar](#sidebar) to verify the address. In the message box, use `/project` to switch projects or add another directory on that host. Select a model with `/model` if needed, then ask for a short reply without tools. A reply confirms this route works; the request may incur charges. Neither [offline checks](#mogud-doctor) nor a successful connection proves a model can answer.
 
 `mogu` never starts the daemon. If local discovery finds no daemon, the client asks you to start `mogud` and exits with status 1. On success, `--check` prints the `daemon.info` JSON and exits with 0 without opening a session. It checks `--url` or `MOGU_URL`, otherwise the local daemon, without reading or changing the last connection preference.
 
@@ -875,6 +877,8 @@ Run host checks where `mogud` runs. A remote client has its own settings and cre
 | Symptom | Next step |
 |---|---|
 | `mogud init` refuses to write | Check the effective [state directory](#state-directory-and-security) and ownership. Edit an existing file; do not replace the directory. |
+| The TUI opened a different daemon than `--check` tested | Check [`--url` and `MOGU_URL`](#mogu-flags). Without either, only the TUI remembers the last daemon. Use the daemon selector at the bottom of the [sidebar](#sidebar) to switch workspaces. |
+| History is missing after an index rebuild | Verify the daemon and project, then check [backend access to native history](#choosing-backends). Discovery cannot restore index-only data. See [recovery](#stop-back-up-and-restore); never automatically resend an uncertain request. |
 | `mogu --check` cannot connect | Start the daemon, then compare the client’s `--url` or `MOGU_URL` with the intended target. For local discovery use the same account and state directory. |
 | Connection works but there are no models | Run [`mogud doctor`](#mogud-doctor). Check the service’s `PATH` and native directories. Verify login and model access in each enabled CLI, then reopen `/model`. An empty list alone does not establish a login problem. |
 | Only Codex is installed, but Pi is the default | Preview the settings with [`mogud init --backend codex --dry-run`](#mogud-init), merge them into `mogud.json` and restart. Discovery does not change the default. |
@@ -932,7 +936,7 @@ Use `systemctl --user enable mogud.service` only if you want startup with the us
    bin/mogu --version
    ```
 
-2. **Upgrade.** Read the target version’s migration notes. [Stop writes and back up](#stop-back-up-and-restore) before first launch. Replace both programs, rebuild and deploy the [Web client](../web/README.md) if used, and check the configuration with `mogud doctor`. Start just one daemon. An older Mogu index is backed up and rebuilt automatically. Old receipts stay in the backup. Run `mogu --check`, verify history and reconcile unresolved operations before resuming writes.
+2. **Upgrade.** Read the target version’s migration notes. [Stop writes and back up](#stop-back-up-and-restore) before first launch. Replace both programs, rebuild and deploy the [Web client](../web/README.md) if used, and check the configuration with `mogud doctor`. Start just one daemon. In [Unreleased](../CHANGELOG.md#unreleased), a valid older-schema Mogu index is backed up and rebuilt automatically. After a rebuild, old receipts remain only in the backup. Run `mogu --check`, verify history and reconcile unresolved operations before resuming writes.
 3. **Roll back.** Stop the new daemon and save the current data separately. Revert the programs and Web files together. Restore the matching pre-upgrade configuration, index and native stores offline as described below. Restoring a snapshot does not include later work.
 4. **Uninstall.** Revoke any pairings for retiring devices, then stop the daemon. If installed, disable the user service, remove only its unit file and run `systemctl --user daemon-reload`. Remove the installed binaries and any separately hosted Web files. This leaves state and native history intact. Keep private backups; do not delete Pi or Codex data or discard the index as part of uninstalling Mogu.
 
@@ -984,7 +988,8 @@ The index stores session identities, names, paths and receipts. Pi and Codex sto
 **Upgrades, rollback and damaged indexes**
 
 - The daemon compares indexed sessions with the backend list in memory, without writing scan generations to the index. Only after a successful full scan does it check unlisted sessions individually. It marks confirmed absences as missing and preserves session ownership.
-- **Automatic rebuild.** When the index version increases, `mogud` saves a consistent snapshot of the old Mogu index (including committed WAL changes) to `sessions/backup-v<version>-*.sqlite`, then creates an empty index. No manual deletion or migration is needed. If the backup fails, startup stops without replacing the index.
+- **Version boundary.** v0.2.0 still offered an offline reset option. [Unreleased](../CHANGELOG.md#unreleased) removes it. Both use schema 10, so upgrading a valid v0.2.0 index alone does not trigger a rebuild.
+- **Automatic rebuild (Unreleased).** For a valid Mogu index with an older schema, `mogud` saves a consistent snapshot of the old Mogu index (including committed WAL changes) to `sessions/backup-v<version>-*.sqlite`, then creates an empty index. No manual deletion or migration is needed. If the backup fails, startup stops without replacing the index.
 - **Discovery, not recovery.** Normal discovery repopulates the index only from available native histories. It does not import the old index, replay operations or reassemble mixed sessions. Old logical session IDs, index-only names, archive status, model and thinking level selections, parent-child links, receipts and deduplication records remain only in backups. Check uncertain deliveries against native history; never resend automatically.
 - The index keeps a write-ahead log (WAL), so reading it does not wait for a write in progress. Every change is still synced to disk before it is confirmed. While the daemon runs, and after a crash, `index.sqlite-wal` and `index.sqlite-shm` belong to the index. Never delete them or copy the index without them.
 - **Startup refusal.** The daemon refuses a damaged, unversioned, non-Mogu or newer index, or a missing index with a remaining backup, temporary snapshot or journal. Preserve the files and backups. Never delete the index, downgrade it in place or substitute an empty one. For rollback, restore the matching pre-upgrade backup in a separate private directory.

@@ -30,13 +30,22 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 ### 1. 从源码构建
 
-克隆仓库，构建 daemon 和终端客户端：
+**从本地源码构建：** `make build` 用当前检出的代码构建两个程序，放在 `bin/` 下。克隆后通常位于默认分支。要构建特定版本，请在运行 `make build` 前检出对应的提交。
 
 ```sh
 git clone https://github.com/yaocccc/mogu.git
 cd mogu
 make build
 ```
+
+**也可以用 Go 安装。** `@latest` 选择最新的模块版本，不使用本地源码。要固定到 v0.2.0，请把下面两条命令中的 `@latest` 都换成 `@v0.2.0`。
+
+```sh
+go install github.com/yaocccc/mogu/cmd/mogu@latest
+go install github.com/yaocccc/mogu/cmd/mogud@latest
+```
+
+将 `$GOBIN`（未设置时为 `$(go env GOPATH)/bin`）加入 `PATH`，后续命令省略 `bin/` 前缀。
 
 ### 2. 选择后端
 
@@ -66,20 +75,17 @@ bin/mogud doctor && bin/mogud
 bin/mogu --check && bin/mogu
 ```
 
-本机客户端通过私有 Unix socket 连接，无需配对。连接检查不能确认模型能否回复，客户端也不会自动启动 daemon。要打开其他项目，可用 `bin/mogu --cwd /path/to/project`。
+未指定 `--url` 且未设置 `MOGU_URL` 时，`--check` 检查本机 daemon（通过私有 Unix socket 连接，无需配对），交互启动时则可能连回上次使用的 daemon。两者都不会启动 daemon 或测试模型。
 
-选择或添加项目，按 `Ctrl+L` 打开模型列表，从想用的后端选一个模型，按 `Enter` 应用。发送一条简单消息，例如「只回复你好，不要使用工具」。首次发送才创建会话。收到回复才说明这个模型的整条链路可用；真实请求可能计费。用 `/resume` 重新打开会话，或用 `/help` 查看快捷键。
+如果出现「设置项目」，核对 daemon 主机上的目录，按需修改项目名，按 `Enter` 创建项目。要从其他目录启动，用 `bin/mogu --cwd /path/to/project`。如果上级目录已登记为项目，可能会选中该项目。
 
-也可以用 Go 安装，然后直接从 `PATH` 运行 `mogu` 和 `mogud`，不再加 `bin/` 前缀。Go 将程序装到 `$GOBIN`，未设置时装到 `$(go env GOPATH)/bin`。
+发送前，点击[侧栏](docs/guide.zh-CN.md#侧栏)底部的 daemon 选择器核对地址。要切换项目或添加这台主机上的其他目录，在消息输入框中输入 `/project`。
 
-```sh
-go install github.com/yaocccc/mogu/cmd/mogu@latest
-go install github.com/yaocccc/mogu/cmd/mogud@latest
-```
+按 `Ctrl+L` 打开模型列表，从想用的后端选一个模型，按 `Enter` 应用。发送一条简单消息，例如「只回复你好，不要使用工具」。首次发送才创建会话。收到回复才说明这个模型的整条链路可用；真实请求可能计费。用 `/resume` 重新打开会话，或用 `/help` 查看快捷键。
 
 ### 启动浏览器客户端
 
-保持 `mogud` 运行。安装[受支持的 Node.js 版本](CONTRIBUTING.zh-CN.md#web-客户端)和 npm 后，在仓库根目录执行：
+保持 `mogud` 运行，使用与 daemon 版本一致的源码。安装[受支持的 Node.js 版本](CONTRIBUTING.zh-CN.md#web-客户端)和 npm 后，在仓库根目录执行：
 
 ```sh
 cd web
@@ -87,7 +93,7 @@ npm ci
 npm run dev
 ```
 
-打开 Vite 打印的地址（通常是 `http://127.0.0.1:5174/`）。另开终端，在仓库根目录运行 `bin/mogud --pair`。在浏览器选择「添加 daemon」并填入配对信息，核对浏览器与 daemon 主机上的校验码，再在主机批准。即使浏览器在本机也要配对。静态部署和远程访问见 [Web 指南](web/README.md#简体中文)。
+打开 Vite 打印的地址（通常是 `http://127.0.0.1:5174/`）。在 daemon 主机另开终端，从仓库根目录运行 `bin/mogud --pair`。若 `mogud` 已在 `PATH` 中，运行 `mogud --pair` 即可。在浏览器选择「添加 daemon」并填入配对信息，核对浏览器与 daemon 主机上的校验码，再在主机批准。即使浏览器在本机也要配对。静态部署和远程访问见 [Web 指南](web/README.md#简体中文)。
 
 ## 功能
 

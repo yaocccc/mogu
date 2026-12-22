@@ -30,13 +30,22 @@ Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`).
 
 ### 1. Build from source
 
-Clone the repository and build the daemon and terminal client:
+**From a checkout:** `make build` builds both programs in `bin/` from the checked-out revision. A fresh clone starts on the default branch. For a specific revision, check it out before running `make build`.
 
 ```sh
 git clone https://github.com/yaocccc/mogu.git
 cd mogu
 make build
 ```
+
+**Alternatively, install with Go.** `@latest` selects the latest module version, not your checkout. To pin v0.2.0, replace `@latest` with `@v0.2.0` in **both** commands.
+
+```sh
+go install github.com/yaocccc/mogu/cmd/mogu@latest
+go install github.com/yaocccc/mogu/cmd/mogud@latest
+```
+
+Put `$GOBIN` (or `$(go env GOPATH)/bin` if unset) on `PATH` and omit `bin/` below.
 
 ### 2. Choose a backend
 
@@ -66,20 +75,17 @@ In a second terminal, from the same directory, check that the daemon is running 
 bin/mogu --check && bin/mogu
 ```
 
-The local client connects over a private Unix socket without pairing. The connection check does not tell you whether a model can reply, and the client does not start the daemon. To open a different project, use `bin/mogu --cwd /path/to/project`.
+Without `--url` or `MOGU_URL`, `--check` tests the local daemon (private Unix socket, no pairing), but the interactive client may reconnect to the last daemon. Neither starts the daemon or tests a model.
 
-Choose or add a project. Press `Ctrl+L`, choose a model from the backend you want, and press `Enter` to apply it. Send a simple prompt such as “Reply with hello without using tools.” The first send creates the session. Seeing a reply confirms the full setup works for that model; a real request may incur charges. Use `/resume` to reopen the session or `/help` to find shortcuts.
+If **Set up a project** appears, check the directory on the daemon host, edit the name if needed, and press `Enter` to create the project. To start elsewhere, use `bin/mogu --cwd /path/to/project`. An existing parent project can match.
 
-Prefer installing with Go? Run the following and use `mogu` and `mogud` from your `PATH` instead of the `bin/` paths above. Go installs them in `$GOBIN`, or in `$(go env GOPATH)/bin` if unset.
+Before sending, click the daemon selector at the bottom of the [sidebar](docs/guide.md#sidebar) to verify the address. In the message box, use `/project` to switch projects or add another directory on that host.
 
-```sh
-go install github.com/yaocccc/mogu/cmd/mogu@latest
-go install github.com/yaocccc/mogu/cmd/mogud@latest
-```
+Press `Ctrl+L`, choose a model from the backend you want, and press `Enter` to apply it. Send a simple prompt such as “Reply with hello without using tools.” The first send creates the session. Seeing a reply confirms the full setup works for that model; a real request may incur charges. Use `/resume` to reopen the session or `/help` to find shortcuts.
 
 ### Run the browser client
 
-Leave `mogud` running. With npm and a [supported Node.js version](CONTRIBUTING.md#web-client), run these commands from the repository root:
+Leave `mogud` running. Use a checkout matching the daemon version. With npm and a [supported Node.js version](CONTRIBUTING.md#web-client), run these commands from the repository root:
 
 ```sh
 cd web
@@ -87,7 +93,7 @@ npm ci
 npm run dev
 ```
 
-Open the URL Vite prints (usually `http://127.0.0.1:5174/`). In another terminal at the repository root, run `bin/mogud --pair`. In the browser, choose **Add daemon** and enter the pairing details. Compare the check code in the browser and on the daemon host before approving on the host. Even a local browser must pair. See the [Web guide](web/README.md#use) for static builds and remote access.
+Open the URL Vite prints (usually `http://127.0.0.1:5174/`). In another terminal on the daemon host, run `bin/mogud --pair` from the repository root or `mogud --pair` on `PATH`. In the browser, choose **Add daemon** and enter the pairing details. Compare the check code in the browser and on the daemon host before approving on the host. Even a local browser must pair. See the [Web guide](web/README.md#use) for static builds and remote access.
 
 ## Features
 
