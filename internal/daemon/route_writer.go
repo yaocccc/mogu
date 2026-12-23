@@ -346,7 +346,10 @@ func (s *Server) blockedRouteWriter(instance string, key driver.NativeKey) bool 
 	return false
 }
 func (h *handle) endRoutes() {
-	h.cancelHandoff(problem(proto.CodeNotFound, "unknown session"))
+	if h.routes.handoffCancel != nil {
+		h.routes.handoffCancel()
+		h.routes.handoffCancel = nil
+	}
 	if j := h.routes.sending; j != nil {
 		j.endPreflight()
 	}

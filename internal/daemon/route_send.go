@@ -65,7 +65,7 @@ type routeState struct {
 	routeHistory
 	routeTrust
 	routeDisplay
-	handoff *handoffFlight
+	handoffCancel context.CancelFunc
 }
 
 // A nil sending slot is empty. The actor owns the phase; the ledger state

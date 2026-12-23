@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -14,119 +13,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/proto"
 )
-
-type handoffWaiter struct {
-	peer          *peer
-	id            uint64
-	targetBackend string
-	target        *proto.ActionTarget
-	gone          error
-	stopWatch     func() bool
-}
-
-// handoffFlight deduplicates concurrent read-only handoff preparations on one
-// session snapshot and ties cancellation to requester and handle lifetimes.
-type handoffFlight struct {
-	logicalID, cwd, projectCwd string
-	member                     catalog.NativeRef
-	writer                     *execution.Session
-	epoch, activity            uint64
-	cancel                     context.CancelFunc
-	waiters                    []*handoffWaiter
-}
-
-func (f *handoffFlight) matches(logicalID, cwd string, m catalog.NativeRef, w *execution.Session, epoch, activity uint64) bool {
-	return f.logicalID == logicalID && f.cwd == cwd && f.member == m && f.writer == w && f.epoch == epoch && f.activity == activity
-}
-
-func (h *handle) addHandoffWaiter(flight *handoffFlight, p *peer, id uint64, targetBackend string, target *proto.ActionTarget, gone error) {
-	waiter := &handoffWaiter{
-		peer:          p,
-		id:            id,
-		targetBackend: targetBackend,
-		target:        target,
-		gone:          gone,
-	}
-	waiter.stopWatch = context.AfterFunc(p.ctx, func() {
-		h.post(func() { h.dropHandoffWaiter(flight, waiter) })
-	})
-	flight.waiters = append(flight.waiters, waiter)
-}
-
-func (h *handle) dropHandoffWaiter(flight *handoffFlight, waiter *handoffWaiter) {
-	if h.routes.handoff != flight {
-		return
-	}
-	idx := slices.Index(flight.waiters, waiter)
-	if idx < 0 {
-		return
-	}
-	flight.waiters = slices.Delete(flight.waiters, idx, idx+1)
-	if len(flight.waiters) == 0 {
-		h.routes.handoff = nil
-		flight.cancel()
-	}
-}
-
-func (h *handle) cancelHandoff(err error) {
-	flight := h.routes.handoff
-	if flight == nil {
-		return
-	}
-	h.routes.handoff = nil
-	flight.cancel()
-	for _, waiter := range flight.waiters {
-		if waiter.stopWatch != nil {
-			waiter.stopWatch()
-		}
-		replyErr := err
-		if replyErr == nil {
-			replyErr = waiter.gone
-		}
-		waiter.peer.reply(waiter.id, nil, replyErr)
-	}
-	flight.waiters = nil
-}
-
-func (h *handle) finishHandoff(flight *handoffFlight, text string, err error) {
-	if h.routes.handoff != flight {
-		return
-	}
-	h.routes.handoff = nil
-	waiters := flight.waiters
-	flight.waiters = nil
-	for _, waiter := range waiters {
-		if waiter.stopWatch != nil {
-			waiter.stopWatch()
-		}
-	}
-	stale := h.retired || h.hidden || h.logicalID != flight.logicalID || h.nativeRef != flight.member ||
-		h.source != flight.member.Instance || h.state.Cwd != flight.cwd ||
-		h.routes.writer != flight.writer || (flight.writer != nil && flight.writer.Source().Epoch != flight.epoch) ||
-		(flight.writer == nil && h.phase != proto.PhaseCold) ||
-		h.routes.activity != flight.activity || h.busy() || h.routeAdmissionBusy() || h.routes.settle != nil ||
-		h.routes.ownerBlocked()
-	for _, waiter := range waiters {
-		if err != nil {
-			waiter.peer.reply(waiter.id, nil, err)
-			continue
-		}
-		if stale || h.checkActionTarget(waiter.target) != nil {
-			waiter.peer.reply(waiter.id, nil, logicalUnavailable(proto.HandoffUnverified))
-			continue
-		}
-		if _, wErr := h.s.backends.Writer(waiter.targetBackend); wErr != nil {
-			waiter.peer.reply(waiter.id, nil, logicalUnavailable(proto.HandoffTargetUnavailable))
-			continue
-		}
-		waiter.peer.reply(waiter.id, proto.SessionHandoffResult{
-			TargetBackend: waiter.targetBackend,
-			Cwd:           flight.cwd,
-			ProjectCwd:    flight.projectCwd,
-			Text:          text,
-		}, nil)
-	}
-}
 
 func (h *handle) canHandoffSource() bool {
 	source := h.ownerInstance()
@@ -207,7 +93,7 @@ func (h *handle) handoffRoute(p *peer, id uint64, v proto.SessionHandoffParams, 
 		return logicalUnavailable("reconciliation_required")
 	case r.writeFenced() || r.mutating():
 		return logicalUnavailable(proto.HandoffUnverified)
-	case h.busy() || h.routeAdmissionBusy() || r.settle != nil:
+	case h.busy() || h.routeAdmissionBusy() || r.settle != nil || r.handoffCancel != nil:
 		return logicalUnavailable(proto.HandoffBusy)
 	case !validExecutionCWD(h.state.Cwd):
 		return logicalUnavailable("unlocated_cwd")
@@ -250,46 +136,54 @@ func (h *handle) handoffRoute(p *peer, id uint64, v proto.SessionHandoffParams, 
 		projectCwd = ""
 	}
 	epoch, activity := r.epoch, r.activity
-	if flight := r.handoff; flight != nil {
-		if !flight.matches(logicalID, cwd, m, w, epoch, activity) {
-			return logicalUnavailable(proto.HandoffBusy)
-		}
-		h.addHandoffWaiter(flight, p, id, dst.ID, v.Target, gone)
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(s.ctx, startTimeout)
-	flight := &handoffFlight{
-		logicalID:  logicalID,
-		cwd:        cwd,
-		projectCwd: projectCwd,
-		member:     m,
-		writer:     w,
-		epoch:      epoch,
-		activity:   activity,
-		cancel:     cancel,
-	}
-	h.addHandoffWaiter(flight, p, id, dst.ID, v.Target, gone)
-	r.handoff = flight
+	// p.ctx cancels on requester disconnect and daemon shutdown; endRoutes cancels on handle exit.
+	ctx, cancel := context.WithTimeout(p.ctx, startTimeout)
+	r.handoffCancel = cancel
 	h.ops.Go(func() {
 		defer cancel()
-		var text string
-		var err error
-		acquired := true
-		if slots := s.handoffSlots; slots != nil {
-			select {
-			case slots <- struct{}{}:
-				defer func() { <-slots }()
-			case <-ctx.Done():
-				acquired = false
-				err = logicalUnavailable(proto.HandoffUnverified)
+		text, err := s.runHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w)
+		if !h.post(func() {
+			h.routes.handoffCancel = nil
+			if err != nil {
+				p.reply(id, nil, err)
+				return
 			}
+			if h.retired || h.hidden || h.logicalID != logicalID || h.nativeRef != m ||
+				h.source != m.Instance || h.state.Cwd != cwd ||
+				h.routes.writer != w || (w != nil && w.Source().Epoch != epoch) ||
+				(w == nil && h.phase != proto.PhaseCold) ||
+				h.routes.activity != activity || h.busy() || h.routeAdmissionBusy() ||
+				h.routes.settle != nil || h.routes.ownerBlocked() || h.checkActionTarget(v.Target) != nil {
+				p.reply(id, nil, logicalUnavailable(proto.HandoffUnverified))
+				return
+			}
+			if _, wErr := s.backends.Writer(dst.ID); wErr != nil {
+				p.reply(id, nil, logicalUnavailable(proto.HandoffTargetUnavailable))
+				return
+			}
+			p.reply(id, proto.SessionHandoffResult{
+				TargetBackend: dst.ID,
+				Cwd:           cwd,
+				ProjectCwd:    projectCwd,
+				Text:          text,
+			}, nil)
+		}) {
+			p.reply(id, nil, gone)
 		}
-		if acquired {
-			text, err = s.prepareHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w)
-		}
-		h.post(func() { h.finishHandoff(flight, text, err) })
 	})
 	return nil
+}
+
+func (s *Server) runHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session) (string, error) {
+	if slots := s.handoffSlots; slots != nil {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-ctx.Done():
+			return "", logicalUnavailable(proto.HandoffUnverified)
+		}
+	}
+	return s.prepareHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w)
 }
 
 func (s *Server) prepareHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session) (string, error) {

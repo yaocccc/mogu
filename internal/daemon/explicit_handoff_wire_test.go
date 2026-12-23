@@ -650,8 +650,10 @@ func (g *gatedHandoffFake) ReadHistory(ctx context.Context, key driver.NativeKey
 }
 
 func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
-	t.Run("codex_dedups_8_concurrent_previews", func(t *testing.T) {
+	t.Run("codex_rejects_concurrent_previews_with_busy", func(t *testing.T) {
 		e := queueEdgeFixture(t)
+		// Name the native thread so background auto-title does not issue unrelated thread/read calls.
+		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"nativeName": "named"})
 		s := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
 			Cwd:        e.root,
 			CreationID: "create-cx-r5",
@@ -659,10 +661,10 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 		}).Session
 		e.submit(s.Session, e.cx, "cx-turn", "codex concurrent handoff", s.SelectionVersion, "accepted")
 		e.await(t, "cx-turn", "completed")
-		e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: s.Session}, nil)
-		e.w.until(s.Session, 3*time.Second, func(snap proto.Snapshot) bool {
-			return snap.Meta.Phase == proto.PhaseCold
-		})
+		e.stop()
+		restartEdge(t, &e)
+		cold := coldEdge(t, e, s.LogicalID)
+		require.That(t, cold.Phase == proto.PhaseCold && cold.Actions.Handoff, cold)
 
 		before := e.cxCount(t, "thread/read")
 		gate := filepath.Join(e.cxHome, "hold-read")
@@ -672,33 +674,28 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 		ids := make([]uint64, n)
 		for i := range n {
 			ids[i] = e.w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{
-				Session:       s.Session,
+				Session:       cold.Session,
 				TargetBackend: "pi",
 			})
+		}
+		// Requests 2..8 must be rejected immediately with handoff_busy while request 1 is gated.
+		for i := 1; i < n; i++ {
+			err := e.w.wait(ids[i], nil)
+			require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffBusy, i, err)
 		}
 		waitFor(t, 3*time.Second, "first cold thread/read entered", func() bool {
 			return e.cxCount(t, "thread/read") > before
 		})
-		time.Sleep(50 * time.Millisecond)
-		require.Thatf(t, e.cxCount(t, "thread/read")-before == 1, "expected 1 active metadata read while gated, got %d", e.cxCount(t, "thread/read")-before)
 		require.NoError(t, os.Remove(gate))
-		var firstText string
-		for i := range n {
-			var res proto.SessionHandoffResult
-			err := e.w.wait(ids[i], &res)
-			require.That(t, err == nil && res.TargetBackend == "pi" && strings.Contains(res.Text, "codex concurrent handoff"), err, res)
-			if i == 0 {
-				firstText = res.Text
-			} else {
-				require.That(t, res.Text == firstText, res.Text)
-			}
-		}
-		// One cold Codex ReadHistory executes 2 thread/read calls inside 1 metadata subprocess.
+		var first proto.SessionHandoffResult
+		err := e.w.wait(ids[0], &first)
+		require.That(t, err == nil && first.TargetBackend == "pi" && strings.Contains(first.Text, "codex concurrent handoff"), err, first)
+		// Only request 1 executed a metadata read (2 thread/read calls inside 1 metadata subprocess).
 		delta := e.cxCount(t, "thread/read") - before
-		require.Thatf(t, delta == 2, "expected 1 shared metadata read (2 thread/read calls), got %d", delta)
+		require.Thatf(t, delta == 2, "expected single cold metadata read (2 thread/read calls), got %d", delta)
 	})
 
-	t.Run("dedup_cancel_and_server_bound", func(t *testing.T) {
+	t.Run("single_request_cancel_and_server_bound", func(t *testing.T) {
 		cwd := t.TempDir()
 		srcInner := &captureRouteFake{
 			Fake: drivertest.New(drivertest.Config{
@@ -758,7 +755,7 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 			return h
 		}
 
-		// 1. 8 concurrent requests on 1 cold session coalesce into 1 read.
+		// 1. Single-session mutual exclusion: 1st request runs, concurrent 2..8 return handoff_busy.
 		h0 := makeCold("s0")
 		entered := make(chan struct{}, 16)
 		release := make(chan struct{})
@@ -768,17 +765,18 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 			ids[i] = w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h0, TargetBackend: "dst"})
 		}
 		<-entered
-		time.Sleep(50 * time.Millisecond)
-		require.Thatf(t, src.calls.Load() == 1 && src.maxActive.Load() == 1, "expected 1 coalesced read, got calls=%d maxActive=%d", src.calls.Load(), src.maxActive.Load())
-		close(release)
-		for _, id := range ids {
-			var res proto.SessionHandoffResult
-			err := w.wait(id, &res)
-			require.That(t, err == nil && strings.Contains(res.Text, "cold context"), err, res)
+		for i := 1; i < len(ids); i++ {
+			rpcErr := w.wait(ids[i], nil)
+			require.That(t, rpcErr != nil && rpcErr.Code == proto.CodeUnavailable && rpcErr.Reason == proto.HandoffBusy, i, rpcErr)
 		}
+		require.Thatf(t, src.calls.Load() == 1 && src.maxActive.Load() == 1, "expected 1 active read, got calls=%d maxActive=%d", src.calls.Load(), src.maxActive.Load())
+		close(release)
+		var res proto.SessionHandoffResult
+		rpcErr := w.wait(ids[0], &res)
+		require.That(t, rpcErr == nil && strings.Contains(res.Text, "cold context"), rpcErr, res)
 		src.setGate(nil, nil, nil)
 
-		// 2. Requester disconnect cancels the in-flight cold read and releases resources.
+		// 2. Requester disconnect cancels the in-flight cold read and frees the session for subsequent requests.
 		p2 := recoveryPeer(t, f)
 		entered = make(chan struct{}, 4)
 		release = make(chan struct{})
@@ -794,6 +792,9 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 		}
 		waitFor(t, 2*time.Second, "active handoff reads drain to 0", func() bool { return src.active.Load() == 0 })
 		src.setGate(nil, nil, nil)
+		// Session slot must be released so a later request succeeds.
+		afterDisconnect := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h0, TargetBackend: "dst"})
+		require.That(t, strings.Contains(afterDisconnect.Text, "cold context"), afterDisconnect)
 
 		// 3. Server-wide concurrency across 6 distinct cold sessions stays bounded (<=4).
 		sessions := make([]string, 6)
