@@ -25,6 +25,7 @@ type queueTestDriver struct {
 	mu           sync.Mutex
 	openGate     drivertest.Gate
 	openCount    atomic.Int32
+	catalogCtxFn func(context.Context, driver.Model) context.Context
 	liveGate     drivertest.Gate
 	liveModelsFn func(context.Context, *driver.ModelList) ([]driver.RouteModel, error)
 	checkNext    func(context.Context) error
@@ -58,6 +59,22 @@ func (d *queueTestDriver) setLiveModelsFn(fn func(context.Context, *driver.Model
 	d.mu.Lock()
 	d.liveModelsFn = fn
 	d.mu.Unlock()
+}
+
+func (d *queueTestDriver) setCatalogCtxFn(fn func(context.Context, driver.Model) context.Context) {
+	d.mu.Lock()
+	d.catalogCtxFn = fn
+	d.mu.Unlock()
+}
+
+func (d *queueTestDriver) CatalogContext(ctx context.Context, m driver.Model) context.Context {
+	d.mu.Lock()
+	fn := d.catalogCtxFn
+	d.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, m)
+	}
+	return ctx
 }
 
 func (d *queueTestDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {

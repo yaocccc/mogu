@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -77,6 +78,13 @@ const (
 	dispatchRedirected // only the destination can now advance the operation
 )
 
+// preflightAttempt identifies one asynchronous preflight operation (writer open,
+// LiveModels, or CheckNext) for a routeInput. Pointer identity isolates later
+// preflights of the same operation even on the same writer and epoch.
+type preflightAttempt struct {
+	cancel context.CancelFunc
+}
+
 type routeInput struct {
 	sender             *peer
 	dispatch           dispatchPhase
@@ -91,21 +99,33 @@ type routeInput struct {
 	selectionPublished bool // shared selection already published for this operation
 	selectionVersion   uint64
 	preflightBackoff   time.Duration
-	preflightCancel    context.CancelFunc // cancels read-only preflight probes/checks owned by this input
+	preflight          *preflightAttempt // active read-only preflight or open attempt owned by this input
 	reply              func(any, error)
 }
 
-func (j *routeInput) beginPreflight(parent context.Context) context.Context {
+func (j *routeInput) beginPreflight(parent context.Context) (*preflightAttempt, context.Context) {
 	j.endPreflight()
 	ctx, cancel := context.WithCancel(parent)
-	j.preflightCancel = cancel
-	return ctx
+	a := &preflightAttempt{cancel: cancel}
+	j.preflight = a
+	return a, ctx
+}
+
+// beginOpenAttempt tracks an asynchronous writer open without attaching a
+// context cancel, because the shared writer open must finish cleanly.
+func (j *routeInput) beginOpenAttempt() *preflightAttempt {
+	j.endPreflight()
+	a := &preflightAttempt{}
+	j.preflight = a
+	return a
 }
 
 func (j *routeInput) endPreflight() {
-	if cancel := j.preflightCancel; cancel != nil {
-		j.preflightCancel = nil
-		cancel()
+	if a := j.preflight; a != nil {
+		j.preflight = nil
+		if a.cancel != nil {
+			a.cancel()
+		}
 	}
 }
 
@@ -240,6 +260,11 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 		h.notifyOperation(o)
 		h.publish()
 		j.respond(statusOf(o), nil)
+		// If this input queued only behind an exiting preflight probe (no
+		// backoff timer pending), arm the wakeup or dispatch immediately.
+		if h.routes.preflightRetry == nil {
+			h.pumpRoute()
+		}
 		return nil
 	}
 	if j.op.Intent == "next" {
@@ -254,6 +279,10 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 func (d *routeDelivery) preparing(j *routeInput) bool {
 	return j != nil && d.sending == j && j.dispatch == dispatchPreparing &&
 		!d.terminalDebt.reading(j.op.ID)
+}
+
+func (d *routeDelivery) activePreflight(j *routeInput, a *preflightAttempt) bool {
+	return d.preparing(j) && a != nil && j.preflight == a
 }
 
 // queuedHeadPreparing reports whether r.sending holds a queued same-instance
@@ -372,8 +401,9 @@ func (h *handle) sendRoute(j *routeInput) {
 		h.routeNotWritten(j, "cleanup_pending")
 		return
 	}
+	openAttempt := j.beginOpenAttempt()
 	h.openRouteWriter(j.member, func(err error) {
-		if !h.routes.preparing(j) {
+		if !h.routes.activePreflight(j, openAttempt) {
 			if err != nil && h.routes.writer != nil {
 				h.routes.paused = true
 			}
@@ -382,6 +412,12 @@ func (h *handle) sendRoute(j *routeInput) {
 			return
 		}
 		if err != nil {
+			if h.routes.paused && h.routes.queuedHeadPreparing() && h.routes.writer == nil &&
+				!writerIdentityLost(err) && !h.routes.writeFenced() &&
+				(errors.Is(err, driver.ErrClosed) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				h.requeueBeforeDispatch(j, "dispatch_paused")
+				return
+			}
 			h.routeNotWritten(j, "writer_unavailable")
 			return
 		}
@@ -443,12 +479,12 @@ func (h *handle) dispatchBound(j *routeInput) {
 }
 
 func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
-	preflightCtx := j.beginPreflight(h.s.ctx)
+	attempt, preflightCtx := j.beginPreflight(h.s.ctx)
 	h.goWithTimeout(preflightCtx, startTimeout, func(ctx context.Context) {
 		err := w.CheckNext(ctx)
 		h.post(func() {
 			r := &h.routes
-			if !r.preparing(j) || !r.matchesWriter(w, w.Source().Epoch) {
+			if !r.activePreflight(j, attempt) || !r.matchesWriter(w, w.Source().Epoch) {
 				return
 			}
 			switch {
@@ -481,8 +517,13 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 	// A paused retry can resume with the same input on a new writer.
 	w, epoch := h.routes.writer, h.routes.epoch
+	if h.routes.sending != j || j.route.BackendID == "" {
+		h.routeNotWritten(j, "route_unavailable")
+		return
+	}
+	attempt, preflightCtx := j.beginPreflight(h.s.ctx)
 	done := func(models proto.ModelsResult, e error) {
-		if !h.routes.preparing(j) || !h.routes.matchesWriter(w, epoch) {
+		if !h.routes.activePreflight(j, attempt) || !h.routes.matchesWriter(w, epoch) {
 			return
 		}
 		if e != nil && h.routes.queuedHeadPreparing() && !writerIdentityLost(e) {
@@ -514,17 +555,15 @@ func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 		}
 		ready()
 	}
-	if h.routes.sending == nil || h.routes.sending.route.BackendID == "" {
-		done(proto.ModelsResult{}, logicalUnavailable("route_unavailable"))
-		return
-	}
-	preflightCtx := j.beginPreflight(h.s.ctx)
-	onProbe := func(delta int) {
-		if h.routes.preflightProbes.Add(int32(delta)) == 0 && delta < 0 && h.routes.preflightWake.Swap(false) {
+	// Register preflight worker ownership synchronously on the actor BEFORE
+	// spawning background work so concurrent cancellations cannot pile up probes.
+	h.routes.preflightProbes.Add(1)
+	doneProbe := sync.OnceFunc(func() {
+		if h.routes.preflightProbes.Add(-1) == 0 && h.routes.preflightWake.Swap(false) {
 			h.post(func() { h.pumpRoute() })
 		}
-	}
-	h.fetchModelDirectoryCtx(preflightCtx, h.routes.sending.route.BackendID, onProbe, nil, done)
+	})
+	h.fetchModelDirectoryCtx(preflightCtx, j.route.BackendID, doneProbe, nil, done)
 }
 func nativeInput(j *routeInput) driver.Input {
 	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.v.Intent}

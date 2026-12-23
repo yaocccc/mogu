@@ -142,6 +142,9 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 // Even force must wait for a pending dispatch to reach its delivery boundary.
 func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 	r := &h.routes
+	if r.opening != "" {
+		return problem(proto.CodeBusy, "writer opening")
+	}
 	if !force {
 		switch {
 		case r.hasDebt():

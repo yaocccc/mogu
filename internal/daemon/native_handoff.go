@@ -144,7 +144,7 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 				return
 			}
 			next := *j
-			next.preflightCancel = nil
+			next.preflight = nil
 			next.handoffLeader = true
 			next.selectionPublished = false
 			next.selectionVersion = 0

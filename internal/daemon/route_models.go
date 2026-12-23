@@ -26,7 +26,7 @@ func (h *handle) fetchModelDirectory(only string, lost func(), done func(proto.M
 	h.fetchModelDirectoryCtx(h.s.ctx, only, nil, lost, done)
 }
 
-func (h *handle) fetchModelDirectoryCtx(parent context.Context, only string, onProbe func(int), lost func(), done func(proto.ModelsResult, error)) {
+func (h *handle) fetchModelDirectoryCtx(parent context.Context, only string, doneProbe func(), lost func(), done func(proto.ModelsResult, error)) {
 	w, epoch := h.routes.writer, h.routes.epoch
 	cwd := h.state.Cwd
 	instance := h.source
@@ -43,6 +43,12 @@ func (h *handle) fetchModelDirectoryCtx(parent context.Context, only string, onP
 		live = w
 	}
 	h.ops.Go(func() {
+		handedOff := false
+		defer func() {
+			if !handedOff && doneProbe != nil {
+				doneProbe()
+			}
+		}()
 		ctx := parent
 		if w != nil {
 			i, _ := h.s.backends.Lookup(instance)
@@ -52,7 +58,13 @@ func (h *handle) fetchModelDirectoryCtx(parent context.Context, only string, onP
 				ctx = d.CatalogContext(ctx, driver.Model{Provider: current.Provider, ID: current.ID})
 			}
 		}
-		dir, e := h.s.catalogForTracked(ctx, cwd, instance, live, only, onProbe)
+		var dir routeDirectory
+		var e error
+		if ctx.Err() != nil {
+			e = ctx.Err()
+		} else {
+			dir, e, handedOff = h.s.catalogForTracked(ctx, cwd, instance, live, only, doneProbe)
+		}
 		out := proto.ModelsResult{Current: current, Models: dir.display.Models, Scoped: dir.display.Scoped}
 		out.Routes = dir.rows
 		if !h.post(func() {

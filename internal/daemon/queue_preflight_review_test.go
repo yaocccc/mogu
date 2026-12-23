@@ -1128,3 +1128,583 @@ func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) 
 		require.That(t, f.d.Counts().NativeSends == 1 && f.s.queueMemory.Load() == 0, f.d.Counts(), f.s.queueMemory.Load())
 	})
 }
+
+// B11: Cancelling the sole queued preflight head while its old model probe is
+// still exiting must still automatically dispatch a subsequent submission once
+// the old probe finishes (zero lost wakeup).
+func TestUnifiedQueueCancelOnlyHeadAutoDispatchesNext(t *testing.T) {
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
+	v1 := uint64(1)
+	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
+		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
+		ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+	})
+	require.NoError(t, err)
+	require.That(t, st.State == "accepted", st)
+
+	q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
+		OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
+		ExpectedSelectionVersion: &v1, Intent: "next", Text: "only-head",
+	})
+	require.NoError(t, err)
+	require.That(t, q1.State == "queued", q1)
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	var liveCalls atomic.Int32
+	f.d.setLiveModelsFn(func(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
+		if liveCalls.Add(1) == 1 {
+			entered <- struct{}{}
+			// Keep the first probe exiting slowly (ignoring ctx.Done) until q2 is submitted.
+			<-release
+			return f.d.Fake.RouteModels(context.Background(), f.cwd)
+		}
+		return f.d.Fake.RouteModels(ctx, f.cwd)
+	})
+
+	f.settleTurn(t, "run")
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("q1 did not enter LiveModels")
+	}
+
+	// Cancel q1 while the waiting queue is otherwise empty and q1's probe is still running.
+	cancelRes, ok := askActor(t.Context(), f.h, func() (out struct {
+		st  any
+		err error
+	}) {
+		out.st, out.err = f.h.cancelRoute("q1")
+		return out
+	})
+	require.That(t, ok && cancelRes.err == nil && cancelRes.st.(proto.OperationStatus).State == "cancelled", ok, cancelRes)
+
+	// Submit q2 BEFORE q1's old probe finishes; q2 must queue behind the live probe.
+	q2, err := f.submitAs(t, f.p1, proto.SubmitParams{
+		OperationID: "q2", RouteID: f.routes["model-a"].RouteID,
+		ExpectedSelectionVersion: &v1, Intent: "next", Text: "must-auto-dispatch",
+	})
+	require.NoError(t, err)
+	require.That(t, q2.State == "queued", q2)
+
+	// Releasing q1's probe must wake and dispatch q2 automatically without any extra user action.
+	unblock()
+	f.settleTurn(t, "q2")
+
+	q1Op, err := f.s.index.Operation(t.Context(), "q1")
+	require.NoError(t, err)
+	q2Op, err := f.s.index.Operation(t.Context(), "q2")
+	require.NoError(t, err)
+	require.That(t, q1Op.State == "cancelled" && q2Op.State == "completed", q1Op, q2Op)
+
+	var ids []string
+	for _, in := range f.d.Dispatches() {
+		ids = append(ids, in.OperationID)
+	}
+	require.That(t, slices.Equal(ids, []string{"run", "q2"}), ids)
+	require.That(t, f.h.routes.preflightProbes.Load() == 0 && f.s.queueMemory.Load() == 0,
+		f.h.routes.preflightProbes.Load(), f.s.queueMemory.Load())
+}
+
+// B12: When the same routeInput is requeued and re-enters preflight on the SAME
+// writer and SAME epoch (e.g. after a non-terminal BindingError), a late callback
+// from the superseded CheckNext attempt must neither fail (context.Canceled) nor
+// prematurely authorize dispatch (nil) of the new attempt.
+func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
+	for _, staleReturnsNil := range []bool{false, true} {
+		name := "old_returns_canceled"
+		if staleReturnsNil {
+			name = "old_returns_nil"
+		}
+		t.Run(name, func(t *testing.T) {
+			check1Entered := make(chan struct{}, 1)
+			check1Release := make(chan struct{})
+			check1Exited := make(chan struct{})
+			check2Entered := make(chan struct{}, 1)
+			check2Release := make(chan struct{})
+			var release1Once, release2Once sync.Once
+			unblock1 := func() { release1Once.Do(func() { close(check1Release) }) }
+			unblock2 := func() { release2Once.Do(func() { close(check2Release) }) }
+
+			var armed atomic.Bool
+			var checkCalls atomic.Int32
+			checkNext := func(ctx context.Context) error {
+				if !armed.Load() {
+					return nil
+				}
+				switch checkCalls.Add(1) {
+				case 1:
+					defer close(check1Exited)
+					check1Entered <- struct{}{}
+					<-check1Release
+					if staleReturnsNil {
+						return nil
+					}
+					return ctx.Err()
+				case 2:
+					check2Entered <- struct{}{}
+					<-check2Release
+					return nil
+				default:
+					return nil
+				}
+			}
+
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{DeferNextSelection: true}, driver.Capabilities{SetThinking: true}, checkNext, nil)
+			t.Cleanup(unblock1)
+			t.Cleanup(unblock2)
+			v1 := uint64(1)
+			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
+				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
+				ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+			})
+			require.NoError(t, err)
+			require.That(t, st.State == "accepted", st)
+
+			q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
+				OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
+				ExpectedSelectionVersion: &v1, Intent: "next", Text: "rechecked-same-writer",
+			})
+			require.NoError(t, err)
+			require.That(t, q1.State == "queued", q1)
+
+			armed.Store(true)
+			f.settleTurn(t, "run")
+			select {
+			case <-check1Entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("q1 did not enter CheckNext #1")
+			}
+
+			// Emit non-terminal BindingError on the SAME live writer -> requeues q1 paused while keeping writer/epoch=1.
+			f.d.Emit(f.d.latestBinding(), driver.Event{Kind: driver.BindingError, Text: "transient decode error"})
+			waitQueueCondition(t, f.h, "q1 paused on same writer epoch=1", func() bool {
+				return f.h.routes.writer != nil && f.h.routes.epoch == 1 && f.h.routes.paused &&
+					f.h.routes.sending == nil && f.h.routes.queue.len() == 1 && f.h.routes.queue.head().op.ID == "q1"
+			})
+
+			// Resume queue: same routeInput enters CheckNext #2 on the same writer & epoch=1.
+			resErr, ok := askActor(t.Context(), f.h, func() error {
+				return f.h.resumeQueue(func() error { return f.s.index.CheckTail(t.Context(), f.h.logicalID) })
+			})
+			require.That(t, ok && resErr == nil, ok, resErr)
+			select {
+			case <-check2Entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("q1 did not enter CheckNext #2")
+			}
+
+			// Release superseded CheckNext #1 and verify it neither fails nor dispatches q1.
+			unblock1()
+			select {
+			case <-check1Exited:
+			case <-time.After(3 * time.Second):
+				t.Fatal("CheckNext #1 did not exit")
+			}
+			// Drive an actor round-trip after CheckNext #1 exited, then inspect state.
+			state, ok := askActor(t.Context(), f.h, func() (out struct {
+				sendingID string
+				dispatch  dispatchPhase
+				state     string
+				epoch     uint64
+			}) {
+				if f.h.routes.sending != nil {
+					out.sendingID = f.h.routes.sending.op.ID
+					out.dispatch = f.h.routes.sending.dispatch
+					out.state = f.h.routes.sending.op.State
+				}
+				out.epoch = f.h.routes.epoch
+				return out
+			})
+			require.That(t, ok && state.sendingID == "q1" && state.dispatch == dispatchPreparing &&
+				state.state == "queued" && state.epoch == 1 && f.d.Counts().NativeSends == 1,
+				"stale CheckNext polluted active attempt:", state, f.d.Counts())
+
+			// Release CheckNext #2 -> q1 dispatches cleanly once on epoch 1.
+			unblock2()
+			f.settleTurn(t, "q1")
+
+			q1Op, err := f.s.index.Operation(t.Context(), "q1")
+			require.NoError(t, err)
+			require.That(t, q1Op.State == "completed" && f.d.Counts().Opened == 1 && f.d.Counts().NativeSends == 2, q1Op, f.d.Counts())
+			require.That(t, f.s.queueMemory.Load() == 0, f.s.queueMemory.Load())
+		})
+	}
+}
+
+// B13: After cancelling a queued head while its replacement writer is opening,
+// a force session.close MUST NOT falsely succeed while the Open reservation is
+// still in flight and later attach a live writer.
+func TestUnifiedQueueForceCloseDuringOpenRefusesUntilAttached(t *testing.T) {
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
+	v1 := uint64(1)
+	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
+		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
+		ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+	})
+	require.NoError(t, err)
+	require.That(t, st.State == "accepted", st)
+
+	_, ok := askActor(t.Context(), f.h, func() bool {
+		f.h.routes.paused = true
+		return true
+	})
+	require.That(t, ok)
+
+	q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
+		OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
+		ExpectedSelectionVersion: &v1, Intent: "next", Text: "cancel-before-force-close",
+	})
+	require.NoError(t, err)
+	require.That(t, q1.State == "queued", q1)
+
+	f.settleTurn(t, "run")
+	require.NoError(t, f.d.latestBinding().Close())
+	waitQueueCondition(t, f.h, "writer #1 released while paused", func() bool {
+		return f.h.routes.writer == nil && f.h.routes.paused && !f.h.routes.closing()
+	})
+
+	openEntered := make(chan struct{}, 2)
+	openRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(openRelease) }) }
+	t.Cleanup(unblock)
+	f.d.setOpenGate(drivertest.Gate{Entered: openEntered, Release: openRelease})
+
+	resErr, ok := askActor(t.Context(), f.h, func() error {
+		return f.h.resumeQueue(func() error { return f.s.index.CheckTail(t.Context(), f.h.logicalID) })
+	})
+	require.That(t, ok && resErr == nil, ok, resErr)
+	select {
+	case <-openEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("replacement Open did not start")
+	}
+
+	// Cancel q1 while Open is still blocked.
+	cancelRes, ok := askActor(t.Context(), f.h, func() (out struct {
+		epoch uint64
+		st    any
+		err   error
+	}) {
+		out.epoch = f.h.routes.epoch
+		out.st, out.err = f.h.cancelRoute("q1")
+		return out
+	})
+	require.That(t, ok && cancelRes.err == nil && cancelRes.st.(proto.OperationStatus).State == "cancelled", ok, cancelRes)
+
+	// Force close while r.opening != "" must return busy (never falsely succeed).
+	closePeer := &peer{s: f.s, ctx: f.s.ctx, cancel: func() {}, out: make(chan outgoing, 8)}
+	epoch := cancelRes.epoch
+	closeParams := marshal(proto.SessionCloseParams{Session: f.h.id, Force: true, BindingEpoch: &epoch})
+	_, ok = askActor(t.Context(), f.h, func() bool {
+		f.h.routeRequestReady(closePeer, sessionCall{
+			Frame: proto.Frame{ID: 135, Method: proto.MethodSessionClose, Params: closeParams},
+			ref:   proto.SessionRef{Session: f.h.id, BindingEpoch: &epoch},
+		})
+		return true
+	})
+	require.That(t, ok)
+	select {
+	case msg := <-closePeer.out:
+		var fr proto.Frame
+		require.NoError(t, decode(msg.data, &fr))
+		require.That(t, fr.Error != nil && fr.Error.Code == proto.CodeBusy, "force close succeeded while writer opening:", fr)
+	case <-time.After(3 * time.Second):
+		t.Fatal("force close during open did not reply")
+	}
+
+	// Release Open -> writer #2 attaches cleanly, then a subsequent force close releases it for real.
+	f.d.setOpenGate(drivertest.Gate{})
+	unblock()
+	waitQueueCondition(t, f.h, "writer #2 attached", func() bool {
+		return f.h.routes.writer != nil && f.h.routes.opening == "" && f.h.routes.epoch == epoch
+	})
+
+	_, ok = askActor(t.Context(), f.h, func() bool {
+		f.h.routeRequestReady(closePeer, sessionCall{
+			Frame: proto.Frame{ID: 136, Method: proto.MethodSessionClose, Params: closeParams},
+			ref:   proto.SessionRef{Session: f.h.id, BindingEpoch: &epoch},
+		})
+		return true
+	})
+	require.That(t, ok)
+	select {
+	case msg := <-closePeer.out:
+		var fr proto.Frame
+		require.NoError(t, decode(msg.data, &fr))
+		require.That(t, fr.Error == nil, "force close after attach failed:", fr)
+	case <-time.After(3 * time.Second):
+		t.Fatal("force close after attach did not reply")
+	}
+
+	waitQueueCondition(t, f.h, "writer #2 closed cleanly", func() bool {
+		return f.h.routes.writer == nil && f.h.phase == proto.PhaseCold
+	})
+	require.That(t, f.d.Counts().Writers == 0 && f.d.Counts().NativeSends == 1 && f.s.queueMemory.Load() == 0,
+		f.d.Counts(), f.s.queueMemory.Load())
+}
+
+// B14: Preflight probe ownership must be registered synchronously on the actor
+// BEFORE launching background CatalogContext / LiveModels work, and already-cancelled
+// preflight contexts must never acquire model probe slots or invoke LiveModels.
+func TestUnifiedQueuePreflightProbesRegisteredBeforeCatalogContext(t *testing.T) {
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
+	v1 := uint64(1)
+	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
+		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
+		ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+	})
+	require.NoError(t, err)
+	require.That(t, st.State == "accepted", st)
+
+	catEntered := make(chan struct{}, 16)
+	catRelease := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(catRelease) }) }
+	t.Cleanup(unblock)
+
+	var catCalls atomic.Int32
+	var cancelledLiveCalls atomic.Int32
+	f.d.setCatalogCtxFn(func(ctx context.Context, _ driver.Model) context.Context {
+		if catCalls.Add(1) == 1 {
+			catEntered <- struct{}{}
+			<-catRelease
+		}
+		return ctx
+	})
+	f.d.setLiveModelsFn(func(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
+		if ctx.Err() != nil {
+			cancelledLiveCalls.Add(1)
+		}
+		return f.d.Fake.RouteModels(context.Background(), f.cwd)
+	})
+
+	for i := 1; i <= 8; i++ {
+		id := "q" + strconv.Itoa(i)
+		q, err := f.submitAs(t, f.p1, proto.SubmitParams{
+			OperationID: id, RouteID: f.routes["model-a"].RouteID,
+			ExpectedSelectionVersion: &v1, Intent: "next", Text: id,
+		})
+		require.NoError(t, err)
+		require.That(t, q.State == "queued", id, q)
+	}
+
+	f.settleTurn(t, "run")
+	select {
+	case <-catEntered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("q1 did not enter CatalogContext")
+	}
+
+	// Cancel q1..q8 while q1 is still blocked in CatalogContext (before BeginModelProbe),
+	// then enqueue q9. Because probe ownership was registered synchronously on the actor,
+	// no additional workers are launched for q2..q9.
+	for i := 1; i <= 8; i++ {
+		id := "q" + strconv.Itoa(i)
+		cancelRes, ok := askActor(t.Context(), f.h, func() (out struct {
+			st  any
+			err error
+		}) {
+			out.st, out.err = f.h.cancelRoute(id)
+			return out
+		})
+		require.That(t, ok && cancelRes.err == nil && cancelRes.st.(proto.OperationStatus).State == "cancelled", id, ok, cancelRes)
+	}
+	q9, err := f.submitAs(t, f.p1, proto.SubmitParams{
+		OperationID: "q9", RouteID: f.routes["model-a"].RouteID,
+		ExpectedSelectionVersion: &v1, Intent: "next", Text: "after-catalog-ctx-cancels",
+	})
+	require.NoError(t, err)
+	require.That(t, q9.State == "queued", q9)
+
+	require.That(t, catCalls.Load() == 1 && f.h.routes.preflightProbes.Load() == 1,
+		catCalls.Load(), f.h.routes.preflightProbes.Load())
+
+	// An unrelated client's model lookup succeeds immediately.
+	dir, err := f.s.catalogFor(t.Context(), f.cwd, "", nil, "worker")
+	require.NoError(t, err)
+	require.That(t, len(dir.rows) == 3, dir.rows)
+
+	// Releasing q1's CatalogContext must NOT call LiveModels with a cancelled ctx,
+	// must free the preflight registration, and must automatically dispatch q9.
+	unblock()
+	f.settleTurn(t, "q9")
+
+	require.That(t, cancelledLiveCalls.Load() == 0, "cancelled context reached LiveModels:", cancelledLiveCalls.Load())
+	require.That(t, f.h.routes.preflightProbes.Load() == 0 && f.s.queueMemory.Load() == 0,
+		f.h.routes.preflightProbes.Load(), f.s.queueMemory.Load())
+	var ids []string
+	for _, in := range f.d.Dispatches() {
+		ids = append(ids, in.OperationID)
+	}
+	require.That(t, slices.Equal(ids, []string{"run", "q9"}), ids)
+}
+
+// B15: Abort racing with recoverable Open failures (DeadlineExceeded, ErrClosed,
+// context.Canceled) or LiveModels returning context.Canceled must preserve the
+// undispatched queued head in the paused queue, while identity loss fails closed.
+func TestUnifiedQueueAbortBeforeWritePreservesHeadAcrossErrors(t *testing.T) {
+	openCases := []struct {
+		name      string
+		err       error
+		preserved bool
+	}{
+		{name: "open_deadline_exceeded", err: context.DeadlineExceeded, preserved: true},
+		{name: "open_err_closed", err: driver.ErrClosed, preserved: true},
+		{name: "open_context_canceled", err: context.Canceled, preserved: true},
+		{name: "open_identity_loss_fail_closed", err: driver.ErrHistory, preserved: false},
+	}
+	for _, tc := range openCases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
+			v1 := uint64(1)
+			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
+				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
+				ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+			})
+			require.NoError(t, err)
+			require.That(t, st.State == "accepted", st)
+
+			_, ok := askActor(t.Context(), f.h, func() bool {
+				f.h.routes.paused = true
+				return true
+			})
+			require.That(t, ok)
+
+			q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
+				OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
+				ExpectedSelectionVersion: &v1, Intent: "next", Text: "abort-during-open",
+			})
+			require.NoError(t, err)
+			require.That(t, q1.State == "queued", q1)
+
+			f.settleTurn(t, "run")
+			require.NoError(t, f.d.latestBinding().Close())
+			waitQueueCondition(t, f.h, "writer #1 closed", func() bool {
+				return f.h.routes.writer == nil && f.h.routes.paused && !f.h.routes.closing()
+			})
+
+			openEntered := make(chan struct{}, 2)
+			openRelease := make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(openRelease) }) }
+			t.Cleanup(unblock)
+			f.d.setOpenGate(drivertest.Gate{Entered: openEntered, Release: openRelease, Err: tc.err})
+
+			resErr, ok := askActor(t.Context(), f.h, func() error {
+				return f.h.resumeQueue(func() error { return f.s.index.CheckTail(t.Context(), f.h.logicalID) })
+			})
+			require.That(t, ok && resErr == nil, ok, resErr)
+			select {
+			case <-openEntered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("replacement Open did not start")
+			}
+
+			// Abort sets paused before Open returns its error.
+			abortPeer := &peer{s: f.s, ctx: f.s.ctx, cancel: func() {}, out: make(chan outgoing, 4)}
+			_, ok = askActor(t.Context(), f.h, func() bool {
+				f.h.routeRequestReady(abortPeer, sessionCall{Frame: proto.Frame{ID: 1, Method: proto.MethodSessionAbort}})
+				return true
+			})
+			require.That(t, ok)
+			f.d.setOpenGate(drivertest.Gate{})
+			unblock()
+
+			if tc.preserved {
+				waitQueueCondition(t, f.h, "q1 preserved paused after Open error", func() bool {
+					return f.h.routes.paused && f.h.routes.sending == nil && f.h.routes.opening == "" &&
+						f.h.routes.queue.len() == 1 && f.h.routes.queue.head().op.ID == "q1"
+				})
+				op, err := f.s.index.Operation(t.Context(), "q1")
+				require.NoError(t, err)
+				require.That(t, op.State == "queued" && op.Reason == "", op)
+				require.That(t, f.d.Counts().NativeSends == 1, f.d.Counts())
+
+				// Explicit resume opens a fresh writer and dispatches q1 once.
+				resErr, ok = askActor(t.Context(), f.h, func() error {
+					return f.h.resumeQueue(func() error { return f.s.index.CheckTail(t.Context(), f.h.logicalID) })
+				})
+				require.That(t, ok && resErr == nil, ok, resErr)
+				f.settleTurn(t, "q1")
+				require.That(t, f.d.Counts().NativeSends == 2 && f.s.queueMemory.Load() == 0, f.d.Counts(), f.s.queueMemory.Load())
+			} else {
+				waitQueueCondition(t, f.h, "q1 failed closed on Open identity loss", func() bool {
+					return f.h.routes.sending == nil && f.h.routes.opening == "" && f.h.routes.queue.len() == 0
+				})
+				op, err := f.s.index.Operation(t.Context(), "q1")
+				require.NoError(t, err)
+				require.That(t, op.State == "failed" && op.Reason == "writer_unavailable", op)
+				require.That(t, f.d.Counts().NativeSends == 1 && f.s.queueMemory.Load() == 0, f.d.Counts(), f.s.queueMemory.Load())
+			}
+		})
+	}
+
+	t.Run("live_models_context_canceled", func(t *testing.T) {
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
+		v1 := uint64(1)
+		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
+			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
+			ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+		})
+		require.NoError(t, err)
+		require.That(t, st.State == "accepted", st)
+
+		q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
+			OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
+			ExpectedSelectionVersion: &v1, Intent: "next", Text: "abort-during-live-canceled",
+		})
+		require.NoError(t, err)
+		require.That(t, q1.State == "queued", q1)
+
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		unblock := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(unblock)
+		var first atomic.Bool
+		first.Store(true)
+		f.d.setLiveModelsFn(func(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
+			if first.CompareAndSwap(true, false) {
+				entered <- struct{}{}
+				<-release
+				return nil, context.Canceled
+			}
+			return f.d.Fake.RouteModels(ctx, f.cwd)
+		})
+
+		f.settleTurn(t, "run")
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			t.Fatal("q1 did not enter LiveModels")
+		}
+
+		abortPeer := &peer{s: f.s, ctx: f.s.ctx, cancel: func() {}, out: make(chan outgoing, 4)}
+		_, ok := askActor(t.Context(), f.h, func() bool {
+			f.h.routeRequestReady(abortPeer, sessionCall{Frame: proto.Frame{ID: 1, Method: proto.MethodSessionAbort}})
+			return true
+		})
+		require.That(t, ok)
+		unblock()
+
+		waitQueueCondition(t, f.h, "q1 preserved paused after LiveModels context.Canceled", func() bool {
+			return f.h.routes.paused && f.h.routes.sending == nil && f.h.routes.queue.len() == 1 && f.h.routes.queue.head().op.ID == "q1"
+		})
+		op, err := f.s.index.Operation(t.Context(), "q1")
+		require.NoError(t, err)
+		require.That(t, op.State == "queued" && op.Reason == "", op)
+		require.That(t, f.d.Counts().NativeSends == 1, f.d.Counts())
+
+		resErr, ok := askActor(t.Context(), f.h, func() error {
+			return f.h.resumeQueue(func() error { return f.s.index.CheckTail(t.Context(), f.h.logicalID) })
+		})
+		require.That(t, ok && resErr == nil, ok, resErr)
+		f.settleTurn(t, "q1")
+		require.That(t, f.d.Counts().NativeSends == 2 && f.s.queueMemory.Load() == 0, f.d.Counts(), f.s.queueMemory.Load())
+	})
+}
