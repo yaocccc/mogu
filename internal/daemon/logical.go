@@ -462,12 +462,7 @@ func (s *Server) fillSummaryTitles(ctx context.Context, scratch *summaryTitleScr
 				scratch.reqs = make(map[string][]driver.TitleRequest, 2)
 				scratch.idxs = make(map[string][]int, 2)
 			}
-			reqs := scratch.reqs[a.Source]
-			if reqs == nil {
-				reqs = make([]driver.TitleRequest, 0, len(rows)-idx)
-				scratch.idxs[a.Source] = make([]int, 0, len(rows)-idx)
-			}
-			scratch.reqs[a.Source] = append(reqs, driver.TitleRequest{Key: members[idx].Key, CWD: a.Cwd, Modified: a.Modified})
+			scratch.reqs[a.Source] = append(scratch.reqs[a.Source], driver.TitleRequest{Key: members[idx].Key, CWD: a.Cwd, Modified: a.Modified})
 			scratch.idxs[a.Source] = append(scratch.idxs[a.Source], idx)
 		}
 	}
