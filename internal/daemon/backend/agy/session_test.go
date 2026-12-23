@@ -402,7 +402,49 @@ func TestOpenHandlesReverseRequestsAndPreservesBootstrapEventOrder(t *testing.T)
 	require.NoError(t, err)
 	pOver.writeConfig(t, string(overCfg))
 	wOver, overErr := aOver.Open(t.Context(), driver.OpenRequest{CWD: pOver.cfg.Dir, Epoch: 1})
-	require.That(t, wOver == nil && errors.Is(overErr, ErrLimit), wOver, overErr)
+	require.That(t, wOver == nil && errors.Is(overErr, ErrLimit) && errors.Is(overErr, driver.ErrUnavailable) && !errors.Is(overErr, driver.ErrCreateNotWritten) && pOver.countMethod(t, "session/new") == 1, wOver, overErr, pOver.countMethod(t, "session/new"))
+
+	// 4. Invalid final bootstrap notification fails projection without advancing the
+	// processed watermark, never publishes a writer, and cleans up with no duplicate creation.
+	aBadLast, pBadLast := newTestAdapter(t)
+	pBadLast.writeConfig(t, `{"updatesBeforeOpenReply":[{"sessionUpdate":"config_option_update","configOptions":[]}],"emitInitialUpdates":false}`)
+	wBadLast, badLastErr := aBadLast.Open(t.Context(), driver.OpenRequest{CWD: pBadLast.cfg.Dir, Epoch: 1})
+	require.That(t, wBadLast == nil && errors.Is(badLastErr, driver.ErrUnavailable) && errors.Is(badLastErr, ErrProtocol) && !errors.Is(badLastErr, driver.ErrCreateNotWritten) && pBadLast.countMethod(t, "session/new") == 1, wBadLast, badLastErr, pBadLast.countMethod(t, "session/new"))
+
+	// Direct watermark check: a failed projection must never advance processedCount.
+	aWatermark, pWatermark := newTestAdapter(t)
+	pWatermark.writeConfig(t, `{"emitInitialUpdates":false}`)
+	wWatermark, err := aWatermark.Open(t.Context(), driver.OpenRequest{CWD: pWatermark.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	beforeProc := wWatermark.processedCount()
+	_, projErr := wWatermark.projectNotification(Event{
+		Method: "session/update",
+		Params: json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":{"sessionUpdate":"config_option_update","configOptions":[]}}`, wWatermark.Source().Key.ID)),
+		Seq:    99,
+	})
+	require.That(t, errors.Is(projErr, ErrProtocol) && wWatermark.processedCount() == beforeProc, projErr, beforeProc, wWatermark.processedCount())
+	require.NoError(t, wWatermark.Close())
+
+	// 5. Pre-publish outQ staging overflow on the final early notification (256 text chunks +
+	// 1 IdentityReady = 257 > maxPrePublishOutEvents) fails closed before advancing processed,
+	// never publishes a writer, and cleans up with no duplicate creation.
+	aStageOver, pStageOver := newTestAdapter(t)
+	var stageUpdates []any
+	for i := range maxPrePublishOutEvents {
+		stageUpdates = append(stageUpdates, map[string]any{
+			"sessionUpdate": "agent_message_chunk",
+			"messageId":     fmt.Sprintf("early_msg_%d", i),
+			"content":       map[string]string{"type": "text", "text": "x"},
+		})
+	}
+	stageCfg, err := json.Marshal(map[string]any{
+		"updatesBeforeOpenReply": stageUpdates,
+		"emitInitialUpdates":     false,
+	})
+	require.NoError(t, err)
+	pStageOver.writeConfig(t, string(stageCfg))
+	wStageOver, stageErr := aStageOver.Open(t.Context(), driver.OpenRequest{CWD: pStageOver.cfg.Dir, Epoch: 1})
+	require.That(t, wStageOver == nil && errors.Is(stageErr, driver.ErrUnavailable) && errors.Is(stageErr, ErrLimit) && !errors.Is(stageErr, driver.ErrCreateNotWritten) && pStageOver.countMethod(t, "session/new") == 1, wStageOver, stageErr, pStageOver.countMethod(t, "session/new"))
 }
 
 func TestModelSwitchThinkingResetSilentFallbackAndConfirmSettings(t *testing.T) {
@@ -1234,4 +1276,342 @@ func TestThreeFakeBackendsOperateIndependently(t *testing.T) {
 	for _, e := range codexEntries {
 		require.That(t, !strings.Contains(e.Name(), "antigravity") && !strings.Contains(e.Name(), "agy"), "Agy polluted Codex directory", e.Name())
 	}
+}
+
+func TestDelayedPreMutationConfigAndNoReplyInvalidationBounds(t *testing.T) {
+	fullConfigFrame := func(sid, thinking, mode string) []byte {
+		return []byte(fmt.Sprintf(
+			`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]},{"id":"thought_level","type":"select","currentValue":%q,"options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]},{"id":"mode","type":"select","currentValue":%q,"options":[{"value":"default","name":"Default"},{"value":"accept-edits","name":"Accept"}]}]}}}`,
+			sid, thinking, mode,
+		))
+	}
+	modeDeltaFrame := func(sid, mode string) []byte {
+		return []byte(fmt.Sprintf(
+			`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"current_mode_update","currentModeId":%q}}}`,
+			sid, mode,
+		))
+	}
+
+	// 1. Locatable failed setter response (meta.FrameSeq > 0): delayed pre-mutation full
+	// snapshot and mode delta must not clear optionsDirty or trigger confirmation.
+	a, p := newTestAdapter(t)
+	p.writeConfig(t, `{"emitInitialUpdates":false}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	w, err := a.Open(ctx, driver.OpenRequest{CWD: p.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer w.Close()
+	<-w.Events()
+	p.writeConfig(t, `{"models":[{"id":"gemini-4-neon","name":"","thinking":["low","high"],"defaultThinking":"high"}]}`)
+
+	<-w.client.gate
+	first := make(chan error, 1)
+	go func() {
+		_, e := w.SubmitPrompt(ctx, driver.Input{OperationID: "one", Text: "x", Thinking: "low"}, nil)
+		first <- e
+	}()
+	for {
+		w.client.mu.Lock()
+		waiting := len(w.client.pending) == 1
+		w.client.mu.Unlock()
+		if waiting {
+			break
+		}
+		if ctx.Err() != nil {
+			w.client.gate <- struct{}{}
+			t.Fatal(ctx.Err())
+		}
+		runtime.Gosched()
+	}
+
+	w.proj.mu.Lock()
+	require.NoError(t, w.client.frame(fullConfigFrame(w.Source().Key.ID, "high", "default")))
+	require.NoError(t, w.client.frame(modeDeltaFrame(w.Source().Key.ID, "default")))
+	w.client.gate <- struct{}{}
+	err = <-first
+	w.proj.mu.Unlock()
+	require.That(t, errors.Is(err, driver.ErrSettingsUnconfirmed) && p.countMethod(t, "session/set_config_option") == 1, err)
+	require.NoError(t, w.drainThrough(ctx, w.client.Received()))
+
+	p.writeConfig(t, `{}`)
+	witness := ""
+	out, err := w.SubmitPrompt(ctx, driver.Input{
+		OperationID: "two",
+		Text:        "y",
+		ConfirmSettings: func(_ context.Context, v string) error {
+			witness = v
+			return nil
+		},
+	}, nil)
+	require.That(t, witness == "" && p.countMethod(t, "session/prompt") == 0 && out.State == driver.NotWritten && errors.Is(err, driver.ErrSettingsUnconfirmed), witness, out, err)
+
+	// Fresh full snapshot arriving after the failure boundary restores truth and unlocks delivery.
+	_, err = w.client.Call(ctx, "fixture/pushSessionUpdate", map[string]any{
+		"sessionId": w.Source().Key.ID,
+		"update": map[string]any{
+			"sessionUpdate": "config_option_update",
+			"configOptions": []any{
+				map[string]any{"id": "model", "type": "select", "currentValue": "gemini-4-neon", "options": []any{map[string]string{"value": "gemini-4-neon", "name": "Neon"}}},
+				map[string]any{"id": "thought_level", "type": "select", "currentValue": "low", "options": []any{map[string]string{"value": "low", "name": "Low"}, map[string]string{"value": "high", "name": "High"}}},
+				map[string]any{"id": "mode", "type": "select", "currentValue": "default", "options": []any{map[string]string{"value": "default", "name": "Default"}}},
+			},
+		},
+	}, nil)
+	require.NoError(t, err)
+	outRec, errRec := w.SubmitPrompt(ctx, driver.Input{
+		OperationID: "three-recovered",
+		Text:        "z",
+		ConfirmSettings: func(_ context.Context, v string) error {
+			witness = v
+			return nil
+		},
+	}, nil)
+	require.That(t, errRec == nil && outRec.State == driver.Accepted && witness == "low" && p.countMethod(t, "session/prompt") == 1, outRec, errRec, witness)
+	var effective any
+	for _, entry := range p.journalEntries(t) {
+		if entry["method"] == "session/prompt:state" {
+			effective = entry["thinking"]
+		}
+	}
+	require.That(t, effective == "low", effective)
+
+	// 2. Mode setter failure: delayed pre-mutation mode delta and full snapshot must not unlock modeDirty.
+	aMode, pMode := newTestAdapter(t)
+	pMode.writeConfig(t, `{"emitInitialUpdates":false}`)
+	wMode, err := aMode.Open(ctx, driver.OpenRequest{CWD: pMode.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer wMode.Close()
+	<-wMode.Events()
+	_, err = wMode.client.Call(ctx, "fixture/pushSessionUpdate", map[string]any{
+		"sessionId": wMode.Source().Key.ID,
+		"update":    map[string]string{"sessionUpdate": "current_mode_update", "currentModeId": "accept-edits"},
+	}, nil)
+	require.NoError(t, err)
+	pMode.writeConfig(t, `{"models":[{"id":"gemini-4-neon","name":"","thinking":["low","high"],"defaultThinking":"high"}]}`)
+
+	<-wMode.client.gate
+	modeFirst := make(chan error, 1)
+	go func() {
+		_, e := wMode.SubmitPrompt(ctx, driver.Input{OperationID: "m1", Text: "x"}, nil)
+		modeFirst <- e
+	}()
+	for {
+		wMode.client.mu.Lock()
+		waiting := len(wMode.client.pending) == 1
+		wMode.client.mu.Unlock()
+		if waiting {
+			break
+		}
+		runtime.Gosched()
+	}
+	wMode.proj.mu.Lock()
+	require.NoError(t, wMode.client.frame(modeDeltaFrame(wMode.Source().Key.ID, "default")))
+	require.NoError(t, wMode.client.frame(fullConfigFrame(wMode.Source().Key.ID, "high", "default")))
+	wMode.client.gate <- struct{}{}
+	err = <-modeFirst
+	wMode.proj.mu.Unlock()
+	require.That(t, errors.Is(err, driver.ErrSettingsUnconfirmed), err)
+	require.NoError(t, wMode.drainThrough(ctx, wMode.client.Received()))
+
+	pMode.writeConfig(t, `{}`)
+	modeWitness := false
+	modeOut, modeErr := wMode.SubmitPrompt(ctx, driver.Input{
+		OperationID: "m2",
+		Text:        "y",
+		ConfirmSettings: func(context.Context, string) error {
+			modeWitness = true
+			return nil
+		},
+	}, nil)
+	require.That(t, !modeWitness && pMode.countMethod(t, "session/prompt") == 0 && modeOut.State == driver.NotWritten && errors.Is(modeErr, driver.ErrSettingsUnconfirmed), modeWitness, modeOut, modeErr)
+
+	// 3. No locatable setter reply (meta.FrameSeq == 0): already-queued old snapshot and old
+	// mode delta must not unlock dirty, while a subsequent fresh full snapshot recovers.
+	aNoRep, pNoRep := newTestAdapter(t)
+	pNoRep.writeConfig(t, `{"emitInitialUpdates":false,"dropSetConfigReply":true,"models":[{"id":"gemini-4-neon","name":"Neon","thinking":["low","high"],"defaultThinking":"high"}]}`)
+	wNoRep, err := aNoRep.Open(ctx, driver.OpenRequest{CWD: pNoRep.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer wNoRep.Close()
+	<-wNoRep.Events()
+
+	<-wNoRep.client.gate
+	shortCtx, shortCancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	defer shortCancel()
+	noRepFirst := make(chan error, 1)
+	go func() {
+		_, e := wNoRep.SubmitPrompt(shortCtx, driver.Input{OperationID: "nr1", Text: "x", Thinking: "low"}, nil)
+		noRepFirst <- e
+	}()
+	for {
+		wNoRep.client.mu.Lock()
+		waiting := len(wNoRep.client.pending) == 1
+		wNoRep.client.mu.Unlock()
+		if waiting {
+			break
+		}
+		runtime.Gosched()
+	}
+	wNoRep.proj.mu.Lock()
+	require.NoError(t, wNoRep.client.frame(fullConfigFrame(wNoRep.Source().Key.ID, "high", "default")))
+	require.NoError(t, wNoRep.client.frame(modeDeltaFrame(wNoRep.Source().Key.ID, "default")))
+	wNoRep.client.gate <- struct{}{}
+	err = <-noRepFirst
+	wNoRep.proj.mu.Unlock()
+	require.That(t, errors.Is(err, driver.ErrSettingsUnconfirmed), err)
+	require.NoError(t, wNoRep.drainThrough(ctx, wNoRep.client.Received()))
+
+	pNoRep.writeConfig(t, `{"models":[{"id":"gemini-4-neon","name":"Neon","thinking":["low","high"],"defaultThinking":"high"}]}`)
+	noRepWitness := ""
+	noRepOut, noRepErr := wNoRep.SubmitPrompt(ctx, driver.Input{
+		OperationID: "nr2",
+		Text:        "y",
+		ConfirmSettings: func(_ context.Context, v string) error {
+			noRepWitness = v
+			return nil
+		},
+	}, nil)
+	require.That(t, noRepWitness == "" && pNoRep.countMethod(t, "session/prompt") == 0 && noRepOut.State == driver.NotWritten && errors.Is(noRepErr, driver.ErrSettingsUnconfirmed), noRepWitness, noRepOut, noRepErr)
+
+	_, err = wNoRep.client.Call(ctx, "fixture/pushSessionUpdate", map[string]any{
+		"sessionId": wNoRep.Source().Key.ID,
+		"update": map[string]any{
+			"sessionUpdate": "config_option_update",
+			"configOptions": []any{
+				map[string]any{"id": "model", "type": "select", "currentValue": "gemini-4-neon", "options": []any{map[string]string{"value": "gemini-4-neon", "name": "Neon"}}},
+				map[string]any{"id": "thought_level", "type": "select", "currentValue": "low", "options": []any{map[string]string{"value": "low", "name": "Low"}, map[string]string{"value": "high", "name": "High"}}},
+				map[string]any{"id": "mode", "type": "select", "currentValue": "default", "options": []any{map[string]string{"value": "default", "name": "Default"}}},
+			},
+		},
+	}, nil)
+	require.NoError(t, err)
+	noRepRecOut, noRepRecErr := wNoRep.SubmitPrompt(ctx, driver.Input{
+		OperationID: "nr3-recovered",
+		Text:        "z",
+		ConfirmSettings: func(_ context.Context, v string) error {
+			noRepWitness = v
+			return nil
+		},
+	}, nil)
+	require.That(t, noRepRecErr == nil && noRepRecOut.State == driver.Accepted && noRepWitness == "low" && pNoRep.countMethod(t, "session/prompt") == 1, noRepRecOut, noRepRecErr, noRepWitness)
+
+	// 4. Late reply to a timed-out setter arriving after an intervening pre-mutation push
+	// still invalidates or updates ConfigController at the late response's FrameSeq.
+	aLate, pLate := newTestAdapter(t)
+	pLate.writeConfig(t, `{"emitInitialUpdates":false,"dropSetConfigReply":true,"models":[{"id":"gemini-4-neon","name":"Neon","thinking":["low","high"],"defaultThinking":"high"}]}`)
+	wLate, err := aLate.Open(ctx, driver.OpenRequest{CWD: pLate.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer wLate.Close()
+	<-wLate.Events()
+
+	lateShortCtx, lateShortCancel := context.WithTimeout(ctx, 35*time.Millisecond)
+	defer lateShortCancel()
+	_, lateFirstErr := wLate.SubmitPrompt(lateShortCtx, driver.Input{OperationID: "late-1", Text: "x", Thinking: "low"}, nil)
+	require.That(t, errors.Is(lateFirstErr, driver.ErrSettingsUnconfirmed), lateFirstErr)
+
+	wLate.client.mu.Lock()
+	var lateReqID int64
+	for id := range wLate.client.late {
+		lateReqID = id
+	}
+	wLate.client.mu.Unlock()
+	require.That(t, lateReqID > 0, "expected late setter callback to be registered")
+
+	// Simulate a pre-mutation "high" notification arriving after timeout, followed by the
+	// late malformed setter response for lateReqID.
+	require.NoError(t, wLate.client.frame(fullConfigFrame(wLate.Source().Key.ID, "high", "default")))
+	require.NoError(t, wLate.drainThrough(ctx, wLate.client.Received()))
+	require.NoError(t, wLate.client.frame([]byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"configOptions":[]}}`, lateReqID))))
+
+	lateWitness := ""
+	lateSecondOut, lateSecondErr := wLate.SubmitPrompt(ctx, driver.Input{
+		OperationID: "late-2",
+		Text:        "y",
+		ConfirmSettings: func(_ context.Context, v string) error {
+			lateWitness = v
+			return nil
+		},
+	}, nil)
+	require.That(t, lateWitness == "" && pLate.countMethod(t, "session/prompt") == 0 && lateSecondOut.State == driver.NotWritten && errors.Is(lateSecondErr, driver.ErrSettingsUnconfirmed), lateWitness, lateSecondOut, lateSecondErr)
+}
+
+func TestMultiTurnSettingsSwitchPreservesConversationHistory(t *testing.T) {
+	a, p := newTestAdapter(t)
+	w, err := a.Open(t.Context(), driver.OpenRequest{CWD: p.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer w.Close()
+
+	sid := w.Source().Key.ID
+	convFile := filepath.Join(p.cfg.Home, ".gemini", "antigravity-cli", "conversations", sid+".json")
+
+	turns := []struct {
+		op       string
+		text     string
+		thinking string
+	}{
+		{op: "turn-1", text: "first-low", thinking: "low"},
+		{op: "turn-2", text: "second-high", thinking: "high"},
+	}
+	for i, tc := range turns {
+		out, e := w.SubmitPrompt(t.Context(), driver.Input{
+			OperationID: tc.op,
+			Text:        tc.text,
+			Thinking:    tc.thinking,
+			Intent:      "next",
+		}, nil)
+		require.That(t, e == nil && out.State == driver.Accepted, i, out, e)
+
+		data, e := os.ReadFile(convFile)
+		require.NoError(t, e)
+		var state struct {
+			Title    string `json:"title"`
+			Listed   bool   `json:"listed"`
+			Thinking string `json:"thinking"`
+			Messages []struct {
+				Role     string `json:"role"`
+				Text     string `json:"text"`
+				Thinking string `json:"thinking"`
+				Mode     string `json:"mode"`
+			} `json:"messages"`
+		}
+		require.NoError(t, json.Unmarshal(data, &state))
+		require.That(t, state.Listed && state.Title == "first-low" && state.Thinking == tc.thinking && len(state.Messages) == 2*(i+1), i, state)
+	}
+
+	// Verify exact native delivery sequence in journal and exact persisted message order.
+	var deliveredThinking []string
+	for _, entry := range p.journalEntries(t) {
+		if entry["method"] == "session/prompt:state" {
+			th, _ := entry["thinking"].(string)
+			deliveredThinking = append(deliveredThinking, th)
+		}
+	}
+	require.That(t, len(deliveredThinking) == 2 && deliveredThinking[0] == "low" && deliveredThinking[1] == "high", deliveredThinking)
+
+	data, err := os.ReadFile(convFile)
+	require.NoError(t, err)
+	var finalState struct {
+		Title    string `json:"title"`
+		Listed   bool   `json:"listed"`
+		Messages []struct {
+			Role     string `json:"role"`
+			Text     string `json:"text"`
+			Thinking string `json:"thinking"`
+		} `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal(data, &finalState))
+	require.That(t, finalState.Title == "first-low" && finalState.Listed && len(finalState.Messages) == 4, finalState)
+	require.That(t, finalState.Messages[0].Role == "user" && finalState.Messages[0].Text == "first-low" && finalState.Messages[0].Thinking == "low", finalState.Messages[0])
+	require.That(t, finalState.Messages[1].Role == "assistant" && finalState.Messages[1].Text == "reply:first-low" && finalState.Messages[1].Thinking == "low", finalState.Messages[1])
+	require.That(t, finalState.Messages[2].Role == "user" && finalState.Messages[2].Text == "second-high" && finalState.Messages[2].Thinking == "high", finalState.Messages[2])
+	require.That(t, finalState.Messages[3].Role == "assistant" && finalState.Messages[3].Text == "reply:second-high" && finalState.Messages[3].Thinking == "high", finalState.Messages[3])
+
+	var listRes struct {
+		Sessions []struct {
+			SessionID string `json:"sessionId"`
+			Title     string `json:"title"`
+		} `json:"sessions"`
+	}
+	_, err = w.client.Call(t.Context(), "session/list", map[string]string{"cwd": p.cfg.Dir}, &listRes)
+	require.NoError(t, err)
+	require.That(t, len(listRes.Sessions) == 1 && listRes.Sessions[0].SessionID == sid && listRes.Sessions[0].Title == "first-low", listRes)
 }

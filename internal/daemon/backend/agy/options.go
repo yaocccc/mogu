@@ -221,17 +221,19 @@ type ConfirmedTicket struct {
 // stdout arrival order, merging full snapshots with partial mode deltas and
 // invalidating cached state whenever a written setter lacks a verified reply.
 type ConfigController struct {
-	mu            sync.Mutex
-	snap          ConfigSnapshot
-	knownThinking map[string][]string
-	optionsSeq    uint64
-	modeSeq       uint64
-	modeObserved  bool
-	currentMode   string
-	optionsDirty  bool
-	modeDirty     bool
-	version       uint64
-	confirmed     *ConfirmedTicket
+	mu              sync.Mutex
+	snap            ConfigSnapshot
+	knownThinking   map[string][]string
+	optionsSeq      uint64
+	modeSeq         uint64
+	optionsDirtySeq uint64
+	modeDirtySeq    uint64
+	modeObserved    bool
+	currentMode     string
+	optionsDirty    bool
+	modeDirty       bool
+	version         uint64
+	confirmed       *ConfirmedTicket
 }
 
 func NewConfigController(initial ConfigSnapshot) *ConfigController {
@@ -290,9 +292,25 @@ func (cc *ConfigController) RouteModels() ([]driver.RouteModel, error) {
 	return RouteModelsFromSnapshot(snap, known)
 }
 
+func (cc *ConfigController) canApplyOptionsLocked(seq uint64) bool {
+	floor := max(cc.optionsSeq, cc.optionsDirtySeq)
+	if seq == 0 {
+		return !cc.optionsDirty || floor == 0
+	}
+	return seq > floor
+}
+
+func (cc *ConfigController) canApplyModeLocked(seq uint64) bool {
+	floor := max(cc.modeSeq, cc.modeDirtySeq)
+	if seq == 0 {
+		return !cc.modeDirty || floor == 0
+	}
+	return seq > floor
+}
+
 func (cc *ConfigController) applyFullSnapshotLocked(snap ConfigSnapshot, seq uint64) {
 	changed := false
-	if seq == 0 || seq > cc.optionsSeq {
+	if cc.canApplyOptionsLocked(seq) {
 		cc.snap.HasModel = snap.HasModel
 		cc.snap.CurrentModel = snap.CurrentModel
 		cc.snap.Models = slices.Clone(snap.Models)
@@ -308,7 +326,7 @@ func (cc *ConfigController) applyFullSnapshotLocked(snap ConfigSnapshot, seq uin
 		}
 		changed = true
 	}
-	if snap.HasMode && (seq == 0 || seq > cc.modeSeq) {
+	if snap.HasMode && cc.canApplyModeLocked(seq) {
 		cc.modeObserved = true
 		cc.currentMode = snap.CurrentMode
 		cc.snap.CurrentMode = snap.CurrentMode
@@ -346,7 +364,7 @@ func (cc *ConfigController) ObserveModeAt(mode string, seq uint64) {
 	}
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
-	if seq > 0 && seq <= cc.modeSeq {
+	if !cc.canApplyModeLocked(seq) {
 		return
 	}
 	cc.modeObserved = true
@@ -366,12 +384,24 @@ func (cc *ConfigController) ObserveResponse(snap ConfigSnapshot, meta CallMeta) 
 	cc.applyFullSnapshotLocked(snap, meta.FrameSeq)
 }
 
-func (cc *ConfigController) markDirty(configID string) {
+func (cc *ConfigController) markDirty(configID string, seqBound uint64) {
 	cc.mu.Lock()
 	if configID == "mode" {
 		cc.modeDirty = true
+		if seqBound > cc.modeDirtySeq {
+			cc.modeDirtySeq = seqBound
+		}
+		if seqBound > cc.modeSeq {
+			cc.modeSeq = seqBound
+		}
 	} else {
 		cc.optionsDirty = true
+		if seqBound > cc.optionsDirtySeq {
+			cc.optionsDirtySeq = seqBound
+		}
+		if seqBound > cc.optionsSeq {
+			cc.optionsSeq = seqBound
+		}
 	}
 	cc.version++
 	cc.confirmed = nil
@@ -450,18 +480,49 @@ func (cc *ConfigController) ApplySelection(
 		return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 	}
 
+	dirtyBound := func(meta CallMeta) uint64 {
+		if meta.FrameSeq > 0 {
+			return meta.FrameSeq
+		}
+		if client != nil {
+			return client.FrameSeq()
+		}
+		return 0
+	}
+	onLateSetter := func(configID string) func(json.RawMessage, CallMeta, error) {
+		return func(raw json.RawMessage, lateMeta CallMeta, lateErr error) {
+			if lateErr != nil {
+				cc.markDirty(configID, lateMeta.FrameSeq)
+				return
+			}
+			var body struct {
+				ConfigOptions json.RawMessage `json:"configOptions"`
+			}
+			if json.Unmarshal(raw, &body) != nil {
+				cc.markDirty(configID, lateMeta.FrameSeq)
+				return
+			}
+			parsed, pErr := ParseConfigOptions(body.ConfigOptions)
+			if pErr != nil || (configID == "mode" && !parsed.HasMode) {
+				cc.markDirty(configID, lateMeta.FrameSeq)
+				return
+			}
+			cc.ObserveResponse(parsed, lateMeta)
+		}
+	}
+
 	setOption := func(configID, value string) (ConfigSnapshot, error) {
 		var res struct {
 			ConfigOptions json.RawMessage `json:"configOptions"`
 		}
-		status, meta, err := client.CallStatusFence(ctx, "session/set_config_option", map[string]any{
+		status, meta, err := client.CallStatusFenceLate(ctx, "session/set_config_option", map[string]any{
 			"sessionId": sessionID,
 			"configId":  configID,
 			"value":     value,
-		}, &res)
+		}, &res, onLateSetter(configID))
 		if err != nil {
 			if status != WriteNone || errors.Is(err, ErrUnknown) {
-				cc.markDirty(configID)
+				cc.markDirty(configID, dirtyBound(meta))
 			} else {
 				cc.RevokeConfirmed()
 			}
@@ -469,16 +530,16 @@ func (cc *ConfigController) ApplySelection(
 		}
 		parsed, err := ParseConfigOptions(res.ConfigOptions)
 		if err != nil {
-			cc.markDirty(configID)
+			cc.markDirty(configID, dirtyBound(meta))
 			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
 		}
 		if configID == "mode" && !parsed.HasMode {
-			cc.markDirty("mode")
+			cc.markDirty("mode", dirtyBound(meta))
 			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
 		}
 		if drainThrough != nil {
 			if err := drainThrough(ctx, meta.EventsBefore); err != nil {
-				cc.markDirty(configID)
+				cc.markDirty(configID, dirtyBound(meta))
 				return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
 			}
 		}

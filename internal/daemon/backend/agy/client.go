@@ -126,6 +126,7 @@ type Client struct {
 	frameSeq           uint64
 	received           uint64
 	pending            map[int64]*pendingCall
+	late               map[int64]func(json.RawMessage, CallMeta, error)
 	answered           map[int64]struct{}
 	requests           map[string]*Request
 	seen               map[string]struct{}
@@ -223,6 +224,7 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 		discard:    make(chan struct{}), gate: make(chan struct{}, 1),
 		events: make(chan Event), incoming: make(chan Event),
 		pending:  make(map[int64]*pendingCall),
+		late:     make(map[int64]func(json.RawMessage, CallMeta, error)),
 		answered: make(map[int64]struct{}),
 		requests: make(map[string]*Request),
 		seen:     make(map[string]struct{}),
@@ -338,6 +340,7 @@ func (c *Client) AuthMethods() []AuthMethod       { return slices.Clone(c.auth) 
 func (c *Client) Done() <-chan struct{}           { return c.done }
 func (c *Client) Events() <-chan Event            { return c.events }
 func (c *Client) Err() error                      { c.mu.Lock(); defer c.mu.Unlock(); return c.err }
+func (c *Client) FrameSeq() uint64                { c.mu.Lock(); defer c.mu.Unlock(); return c.frameSeq }
 func (c *Client) Received() uint64                { c.mu.Lock(); defer c.mu.Unlock(); return c.received }
 func (c *Client) SawStderr() bool                 { return c.stderrActive.Load() }
 
@@ -426,10 +429,14 @@ func (c *Client) CallFence(ctx context.Context, method string, params, result an
 }
 
 func (c *Client) CallStatusFence(ctx context.Context, method string, params, result any) (WriteStatus, CallMeta, error) {
+	return c.CallStatusFenceLate(ctx, method, params, result, nil)
+}
+
+func (c *Client) CallStatusFenceLate(ctx context.Context, method string, params, result any, onLate func(json.RawMessage, CallMeta, error)) (WriteStatus, CallMeta, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var meta CallMeta
-	st, err := c.callStatusWritten(ctx, method, params, result, nil, nil, &meta)
+	st, err := c.callStatusWritten(ctx, method, params, result, nil, nil, &meta, onLate)
 	return st, meta, err
 }
 
@@ -441,7 +448,7 @@ func (c *Client) CallWritten(ctx context.Context, method string, params, result 
 func (c *Client) CallStatusWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}) (WriteStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return c.callStatusWritten(ctx, method, params, result, barrier, nil, nil)
+	return c.callStatusWritten(ctx, method, params, result, barrier, nil, nil, nil)
 }
 
 // CallStreamWritten executes a long-lived request (such as session/prompt)
@@ -454,7 +461,7 @@ func (c *Client) CallStreamWritten(ctx context.Context, method string, params, r
 // CallStreamStatusChecked executes a long-lived request with an optional pre-write
 // check evaluated under the client's serialized write gate right before pipe write.
 func (c *Client) CallStreamStatusChecked(ctx context.Context, method string, params, result any, barrier chan<- struct{}, preCheck func() error) (WriteStatus, error) {
-	return c.callStatusWritten(ctx, method, params, result, barrier, preCheck, nil)
+	return c.callStatusWritten(ctx, method, params, result, barrier, preCheck, nil, nil)
 }
 
 func (c *Client) NotifyWritten(ctx context.Context, method string, params any, barrier chan<- struct{}) (bool, error) {
@@ -494,7 +501,7 @@ func (c *Client) CancelSessionChecked(ctx context.Context, sessionID string, pre
 	return c.NotifyStatusChecked(ctx, "session/cancel", map[string]string{"sessionId": sessionID}, nil, preCheck)
 }
 
-func (c *Client) callStatusWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}, preCheck func() error, meta *CallMeta) (WriteStatus, error) {
+func (c *Client) callStatusWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}, preCheck func() error, meta *CallMeta, onLate func(json.RawMessage, CallMeta, error)) (WriteStatus, error) {
 	signal := func() {
 		if barrier != nil {
 			close(barrier)
@@ -518,7 +525,14 @@ func (c *Client) callStatusWritten(ctx context.Context, method string, params, r
 	call := &pendingCall{reply: ch}
 	c.pending[id] = call
 	c.mu.Unlock()
-	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
+	cleanupPending := true
+	defer func() {
+		if cleanupPending {
+			c.mu.Lock()
+			delete(c.pending, id)
+			c.mu.Unlock()
+		}
+	}()
 
 	if params == nil {
 		params = struct{}{}
@@ -560,9 +574,25 @@ func (c *Client) callStatusWritten(ctx context.Context, method string, params, r
 		err = c.Err()
 	}
 	if err != nil {
+		c.mu.Lock()
 		select {
 		case res = <-ch:
+			delete(c.pending, id)
+			cleanupPending = false
+			c.mu.Unlock()
 		default:
+			delete(c.pending, id)
+			cleanupPending = false
+			if onLate != nil && c.err == nil {
+				if len(c.late) < maxPending {
+					c.late[id] = onLate
+				} else {
+					c.mu.Unlock()
+					c.stop(ErrLimit)
+					return WriteComplete, errors.Join(ErrUnknown, err)
+				}
+			}
+			c.mu.Unlock()
 			return WriteComplete, errors.Join(ErrUnknown, err)
 		}
 	}

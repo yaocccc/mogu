@@ -247,6 +247,7 @@ type SessionWriter struct {
 	procMu     sync.Mutex
 	procCond   *sync.Cond
 	processed  uint64
+	procErr    error
 	pumpExited bool
 }
 
@@ -468,10 +469,11 @@ func (a *Adapter) Open(ctx context.Context, req driver.OpenRequest) (*SessionWri
 
 	if err := w.drainThrough(ctx, w.client.Received()); err != nil {
 		closeErr := w.Close()
-		if req.Resume == nil {
-			return nil, errors.Join(driver.ErrUnavailable, err, closeErr)
-		}
 		return nil, errors.Join(driver.ErrUnavailable, err, closeErr)
+	}
+	if pErr := w.pumpErr(); pErr != nil {
+		closeErr := w.Close()
+		return nil, errors.Join(driver.ErrUnavailable, pErr, closeErr)
 	}
 	if cErr := w.client.Err(); cErr != nil {
 		closeErr := w.Close()
@@ -510,6 +512,22 @@ func (w *SessionWriter) markProcessed() {
 	w.procMu.Unlock()
 }
 
+func (w *SessionWriter) failPump(err error) {
+	w.client.stop(err)
+	w.procMu.Lock()
+	if w.procErr == nil {
+		w.procErr = err
+	}
+	w.procCond.Broadcast()
+	w.procMu.Unlock()
+}
+
+func (w *SessionWriter) pumpErr() error {
+	w.procMu.Lock()
+	defer w.procMu.Unlock()
+	return w.procErr
+}
+
 func (w *SessionWriter) processedCount() uint64 {
 	w.procMu.Lock()
 	defer w.procMu.Unlock()
@@ -526,8 +544,11 @@ func (w *SessionWriter) drainThrough(ctx context.Context, target uint64) error {
 
 	w.procMu.Lock()
 	defer w.procMu.Unlock()
-	for w.processed < target && !w.pumpExited && ctx.Err() == nil {
+	for w.processed < target && w.procErr == nil && !w.pumpExited && ctx.Err() == nil {
 		w.procCond.Wait()
+	}
+	if w.procErr != nil {
+		return w.procErr
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -544,39 +565,32 @@ func (w *SessionWriter) drainThrough(ctx context.Context, target uint64) error {
 func (w *SessionWriter) processReverseRequest(ev Event, setupDone bool) []driver.Event {
 	handled, _ := RejectUnsupported(context.Background(), ev)
 	if handled {
-		w.markProcessed()
 		return nil
 	}
 	if ev.Method == "session/request_permission" {
 		if !setupDone || w.proj == nil {
 			_ = ev.Request.CancelPermission(context.Background())
-			w.markProcessed()
 			return nil
 		}
 		dlgEv, _ := w.proj.HandlePermission(context.Background(), ev.Request, ev.Params, "")
-		w.markProcessed()
 		if dlgEv != nil {
 			return []driver.Event{*dlgEv}
 		}
 		return nil
 	}
 	_ = ev.Request.Reject(context.Background(), -32601)
-	w.markProcessed()
 	return nil
 }
 
-func (w *SessionWriter) projectNotification(ev Event) ([]driver.Event, bool) {
+func (w *SessionWriter) projectNotification(ev Event) ([]driver.Event, error) {
 	if ev.Method == "session/update" {
 		out, err := w.proj.HandleUpdateAt(ev.Params, ev.Seq)
-		w.markProcessed()
 		if err != nil {
-			w.client.stop(ErrProtocol)
-			return nil, false
+			return nil, ErrProtocol
 		}
-		return out, true
+		return out, nil
 	}
-	w.markProcessed()
-	return nil, true
+	return nil, nil
 }
 
 func (w *SessionWriter) pumpEvents() {
@@ -610,7 +624,7 @@ func (w *SessionWriter) pumpEvents() {
 			limit = maxPrePublishOutEvents
 		}
 		if (len(outQ)-outHead)+len(items) > limit {
-			w.client.stop(ErrLimit)
+			w.failPump(ErrLimit)
 			return false
 		}
 		outQ = append(outQ, items...)
@@ -641,14 +655,17 @@ func (w *SessionWriter) pumpEvents() {
 			return false
 		}
 		for _, prev := range earlyRaw {
-			items, ok := w.projectNotification(prev)
-			if !ok {
+			items, err := w.projectNotification(prev)
+			if err != nil {
 				earlyRaw = nil
-				return true
-			}
-			if !enqueueOut(items...) {
+				w.failPump(err)
 				return false
 			}
+			if !enqueueOut(items...) {
+				earlyRaw = nil
+				return false
+			}
+			w.markProcessed()
 		}
 		earlyRaw = nil
 		earlyBytes = 0
@@ -745,24 +762,30 @@ func (w *SessionWriter) pumpEvents() {
 				if !enqueueOut(items...) {
 					return
 				}
+				w.markProcessed()
 				continue
 			}
 			if !setupDone {
 				earlyBytes += len(ev.Params)
 				if len(earlyRaw) >= maxBootstrapEvents || earlyBytes > maxBootstrapBytes {
-					w.client.stop(ErrLimit)
+					w.failPump(ErrLimit)
 					return
 				}
 				earlyRaw = append(earlyRaw, ev)
 				continue
 			}
-			items, okProj := w.projectNotification(ev)
-			if !okProj {
+			items, projErr := w.projectNotification(ev)
+			if projErr != nil {
+				w.failPump(projErr)
+				if !published {
+					return
+				}
 				continue
 			}
 			if !enqueueOut(items...) {
 				return
 			}
+			w.markProcessed()
 		}
 	}
 }

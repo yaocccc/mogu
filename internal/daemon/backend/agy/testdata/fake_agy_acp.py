@@ -182,6 +182,13 @@ def save_conv(data: dict) -> None:
     tmp.replace(p)
 
 
+def current_conv_locked(session_id: str) -> dict | None:
+    sess = active_sessions.get(session_id)
+    if sess is not None:
+        return sess
+    return load_conv(session_id)
+
+
 def catalog_models(cfg: dict) -> list[dict]:
     return cfg.get("models", DEFAULT_MODELS)
 
@@ -333,11 +340,10 @@ def run_prompt(req_id, sid: str, prompt_blocks: list, cfg: dict) -> None:
         # /usage returns usage text without listing an empty conversation.
         is_usage_cmd = user_text.strip() == "/usage"
         with cond:
-            conv = load_conv(sid)
-            sess_live = active_sessions.get(sid) or conv or {}
-            eff_model = sess_live.get("model", "")
-            eff_thinking = sess_live.get("thinking", "")
-            eff_mode = sess_live.get("mode", "")
+            conv = current_conv_locked(sid)
+            eff_model = (conv or {}).get("model", "")
+            eff_thinking = (conv or {}).get("thinking", "")
+            eff_mode = (conv or {}).get("mode", "")
             if conv is not None and not is_usage_cmd:
                 conv["model"] = eff_model
                 conv["thinking"] = eff_thinking
@@ -366,11 +372,17 @@ def run_prompt(req_id, sid: str, prompt_blocks: list, cfg: dict) -> None:
             os._exit(1)
 
         if cfg.get("emitTitleUpdate") and not is_usage_cmd:
+            new_title = cfg.get("titleOverride", user_text[:40] or "Conversation")
+            with cond:
+                conv = current_conv_locked(sid)
+                if conv is not None:
+                    conv["title"] = new_title
+                    save_conv(conv)
             notify_update(
                 sid,
                 {
                     "sessionUpdate": "session_info_update",
-                    "title": cfg.get("titleOverride", user_text[:40] or "Conversation"),
+                    "title": new_title,
                     "updatedAt": "2026-12-23T00:00:01Z",
                 },
             )
@@ -531,9 +543,17 @@ def run_prompt(req_id, sid: str, prompt_blocks: list, cfg: dict) -> None:
         stop_reason = cfg.get("stopReason", "end_turn")
         if not is_usage_cmd and stop_reason == "end_turn":
             with cond:
-                conv = load_conv(sid)
+                conv = current_conv_locked(sid)
                 if conv is not None:
-                    conv["messages"].append({"role": "assistant", "text": "".join(str(c) for c in chunks)})
+                    conv["messages"].append(
+                        {
+                            "role": "assistant",
+                            "text": "".join(str(c) for c in chunks),
+                            "model": eff_model,
+                            "thinking": eff_thinking,
+                            "mode": eff_mode,
+                        }
+                    )
                     save_conv(conv)
 
         if cfg.get("lostPromptReply"):
@@ -726,11 +746,27 @@ def handle_request(msg: dict) -> None:
         pupd = params["update"]
         if isinstance(pupd, dict):
             with cond:
-                psess = active_sessions.get(psid)
+                psess = current_conv_locked(psid)
                 if psess is not None:
                     if pupd.get("sessionUpdate") == "current_mode_update" and pupd.get("currentModeId"):
                         psess["mode"] = pupd["currentModeId"]
                         save_conv(psess)
+                    elif pupd.get("sessionUpdate") == "config_option_update" and isinstance(pupd.get("configOptions"), list):
+                        mutated = False
+                        for opt in pupd["configOptions"]:
+                            if isinstance(opt, dict) and isinstance(opt.get("currentValue"), str) and opt["currentValue"]:
+                                oid = opt.get("id")
+                                if oid == "model":
+                                    psess["model"] = opt["currentValue"]
+                                    mutated = True
+                                elif oid == "thought_level":
+                                    psess["thinking"] = opt["currentValue"]
+                                    mutated = True
+                                elif oid == "mode":
+                                    psess["mode"] = opt["currentValue"]
+                                    mutated = True
+                        if mutated:
+                            save_conv(psess)
         notify_update(psid, pupd)
         reply_ok(req_id, {"pushed": True})
         return
@@ -1038,6 +1074,8 @@ def handle_request(msg: dict) -> None:
                 return
             save_conv(sess)
             opts = build_config_options(sess, cfg)
+        if cfg.get("dropSetConfigReply"):
+            return
         if cfg.get("pushConflictingConfigUpdate") and cid == "thought_level":
             reply_ok(req_id, {"configOptions": opts})
             with cond:

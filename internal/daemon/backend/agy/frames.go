@@ -288,15 +288,17 @@ func (c *Client) frame(line []byte) error {
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if n > c.next {
+		c.mu.Unlock()
 		return ErrProtocol
 	}
 	if _, already := c.answered[n]; already {
+		c.mu.Unlock()
 		return ErrProtocol
 	}
 	if call := c.pending[n]; call != nil {
 		if !call.writing {
+			c.mu.Unlock()
 			return ErrProtocol
 		}
 		c.answered[n] = struct{}{}
@@ -305,11 +307,26 @@ func (c *Client) frame(line []byte) error {
 		res.seq = c.frameSeq
 		call.reply <- res
 		delete(c.pending, n)
+		c.mu.Unlock()
 		return nil
 	}
 	c.frameSeq++
+	res.received = c.received
+	res.seq = c.frameSeq
 	if len(c.answered) < 65536 {
 		c.answered[n] = struct{}{}
+	}
+	hook := c.late[n]
+	if hook != nil {
+		delete(c.late, n)
+	}
+	c.mu.Unlock()
+	if hook != nil {
+		var rErr error
+		if res.err != nil {
+			rErr = res.err
+		}
+		hook(res.result, CallMeta{EventsBefore: res.received, FrameSeq: res.seq}, rErr)
 	}
 	return nil
 }
