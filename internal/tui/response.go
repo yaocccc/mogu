@@ -37,6 +37,8 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		})
 	case proto.MethodSessionFork:
 		return receiveJSON(res, func(v proto.SessionForked) tea.Cmd { return m.forkReady(r, v) })
+	case proto.MethodSessionHandoff:
+		return receiveJSON(res, func(v proto.SessionHandoffResult) tea.Cmd { return m.handoffReady(r, v) })
 	case proto.MethodSessionToolView:
 		v, _ := decode[proto.ToolViewResult](res)
 		return m.namedReady(r, v), nil
@@ -247,11 +249,7 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 		t.footer.invalidateModels()
 	}
 	t.snapshot, t.ready, t.dirty = s, true, true
-	var release tea.Cmd
-	if t.switchOp == "" {
-		release = m.releasePrevious(t)
-	}
-	cmd := tea.Batch(release, m.snapshotChanged(t, true), m.sessionPreview(t))
+	cmd := tea.Batch(m.snapshotChanged(t, true), m.sessionPreview(t))
 	if r.action == actCreate && r.input != nil && t.sending {
 		// The route directory can change during creation. Don't submit the
 		// frozen input with withdrawn image support or a substituted effort.
@@ -325,6 +323,9 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.method == proto.MethodSessionFork:
 		// A refused fork leaves the source tab alone, whatever the code.
 		m.forkFailed(r, e)
+	case r.method == proto.MethodSessionHandoff:
+		// A refused handoff leaves the source tab alone, whatever the code.
+		m.handoffFailed(r, e)
 	case r.method == proto.MethodSessionSubmit || r.method == proto.MethodSessionNew ||
 		(t != nil && r.action == actCreate && r.method == proto.MethodSessionSubscribe):
 		return m.sendFailed(r, t, e, lost)
@@ -349,7 +350,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 		if t != nil && r.logicalID != "" {
 			m.warn(m.tr("Session unavailable · tab and draft retained", "会话不可用 · 已保留标签和草稿"))
-			return m.releasePrevious(t)
+			return nil
 		}
 		return m.fail(m.tr("Opening the session failed ("+e.Code+"): ", "打开会话失败（"+e.Code+"）：") + e.Message)
 	case r.action == actArchivedEdit && r.method == proto.MethodSessionsRestore:
@@ -390,6 +391,10 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.method == proto.MethodSpeedSet:
 		m.fail(m.tr("Fastmode failed (", "Fastmode 设置失败（") + e.Code + m.tr("): ", "）：") + e.Message)
 	case r.method == proto.MethodModelsPreview:
+		if r.action == actHandoff {
+			m.warn(m.tr("Could not load available backends for handoff", "无法加载可用的目标后端列表"))
+			return nil
+		}
 		if r.action == "" && r.step == 0 {
 			r.step++ // Retry only the background directory read, never the send.
 			return m.call(r, proto.ModelsPreviewParams{Cwd: r.cwd})

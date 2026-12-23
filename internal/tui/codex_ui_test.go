@@ -127,9 +127,9 @@ func TestCodexHandoffReason(t *testing.T) {
 	step := m.submitStep(x, "pi", 2, "next", "continue", "continue", nil)
 	m.operationUpdate(x, proto.OperationStatus{
 		OperationID: step.r.op, LogicalID: x.logicalID, State: "failed",
-		Reason: "handoff_credential_material", Seq: 7,
+		Reason: proto.HandoffRequired, Seq: 7,
 	})
-	require.That(t, x.editor.Value() == "continue" && strings.Contains(m.toast.text, "sensitive data") && strings.Contains(m.toast.text, "Switch back") && !strings.Contains(m.toast.text, "handoff_"), "handoff failure did not explain the restored draft", m.toast.text)
+	require.That(t, x.editor.Value() == "continue" && strings.Contains(m.toast.text, "/handoff") && !strings.Contains(m.toast.text, "handoff_"), "cross-backend refusal did not explain /handoff", m.toast.text)
 }
 
 func TestCrossProjectTabTitles(t *testing.T) {
@@ -170,13 +170,17 @@ func TestImportedModelExactRoute(t *testing.T) {
 
 func TestHandoffFailureHints(t *testing.T) {
 	m := &Model{}
+	require.That(t, failedBeforeWrite("unsupported_images") && strings.Contains(m.unsentReason("unsupported_images"), "accepts images"))
+	require.That(t, failedBeforeWrite(proto.HandoffRequired) && strings.Contains(m.unsentReason(proto.HandoffRequired), "/handoff"))
 	for reason, hint := range map[string]string{
-		"unsupported_images":         "accepts images",
-		"handoff_unextractable_text": "usable text",
-		"source_tail_unverified":     "source history",
-		"target_unverified":          "target session",
-		"handoff_unverified":         "verify the handoff",
+		proto.HandoffCredentialMaterial: "sensitive data",
+		proto.HandoffBudget:             "handoff limit",
+		proto.HandoffUnextractableText:  "usable text",
+		proto.HandoffUnverified:         "consistent history",
+		proto.HandoffBusy:               "current turn",
+		proto.HandoffEmpty:              "history",
 	} {
-		require.That(t, failedBeforeWrite(reason) && strings.Contains(m.unsentReason(reason), hint), reason, m.unsentReason(reason))
+		msg := m.handoffReason(reason, "")
+		require.That(t, strings.Contains(msg, hint) && !strings.Contains(msg, "handoff_"), reason, msg)
 	}
 }

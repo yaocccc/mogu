@@ -23,7 +23,7 @@ func choosePending(t *testing.T, m *Model, action string) {
 
 func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 	for _, tc := range []struct{ state, reason string }{
-		{"unknown", "target_receipt_missing"}, {"error", "reconciliation_required"}, {"failed", "unrecognized_failure"},
+		{"unknown", "writer_unavailable"}, {"error", "reconciliation_required"}, {"failed", "unrecognized_failure"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
 			m, d, x := boundFixture(t)
@@ -61,7 +61,7 @@ func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
 		state, reason string
 		restore       bool
 	}{
-		{"failed", "writer_unavailable", true}, {"failed", "target_receipt_missing", true},
+		{"failed", "writer_unavailable", true}, {"failed", proto.HandoffRequired, true},
 		{"failed", "turn_failed", false}, {"failed", "interrupted", false}, {"accepted", "terminal_unknown", false},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
@@ -90,7 +90,7 @@ func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
 }
 
 func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
-	for _, reason := range []string{"history_checkpoint_unverified", "source_tail_unverified", "handoff_budget", "handoff_model_unconfirmed", "handoff_model_window_unconfirmed", "handoff_model_text_input_unconfirmed", "handoff_image_readback_unsupported"} {
+	for _, reason := range []string{"history_checkpoint_unverified", proto.HandoffRequired, "route_unavailable", "unsupported_images", "unsupported_thinking", "dispatch_paused"} {
 		t.Run(reason, func(t *testing.T) {
 			m, d, x := boundFixture(t)
 			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}

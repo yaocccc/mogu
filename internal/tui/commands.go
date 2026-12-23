@@ -47,6 +47,7 @@ func init() {
 			return m.rename(m.cur.target(), arg)
 		}},
 		{"fork", text{}, text{"Fork from a turn into a new session (opens in a new tab)", "从某一轮分叉出新会话（在新标签打开）"}, func(m *Model, _ string) tea.Cmd { return m.openForkPicker() }},
+		{"handoff", text{}, text{"Prepare a handoff draft for another backend (opens a new draft tab)", "为其他后端准备交接草稿（在新草稿标签打开）"}, func(m *Model, _ string) tea.Cmd { return m.openHandoffPicker() }},
 		{"archive", text{}, text{"Archive the current session (asks first)", "归档当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askArchive(m.cur.target()) }},
 		{"delete", text{}, text{"Delete the current session permanently (asks first)", "永久删除当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askDelete(m.cur.target()) }},
 		{"close", text{}, text{"Close the current tab (a running task continues in the daemon)", "关闭当前标签（运行中的任务在 daemon 后台继续）"}, func(m *Model, _ string) tea.Cmd { return m.requestClose(m.cur) }},
@@ -76,7 +77,7 @@ var summaryCommand = command{"summary", text{}, text{"Show the current session s
 
 // listing applies the same grants to Help and slash completion.
 func (c command) listing(a proto.SessionActions) (command, bool) {
-	if c.name == "fork" && !a.Fork || c.name == "compact" && !a.Compact {
+	if c.name == "fork" && !a.Fork || c.name == "handoff" && !a.Handoff || c.name == "compact" && !a.Compact {
 		return c, false
 	}
 	if c.name == "compact" && !a.CompactInstructions {
@@ -127,7 +128,7 @@ func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 	token := name
 	if i := strings.IndexFunc(text, unicode.IsSpace); i >= 0 {
 		token = text[:i]
-		if token == "compact" || token == "fork" || token == "worktree" {
+		if token == "compact" || token == "fork" || token == "handoff" || token == "worktree" {
 			name, arg = token, text[i:]
 		}
 	}
@@ -159,6 +160,8 @@ func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 		return m.warn(m.tr("Compaction unavailable with these options · draft kept", "当前不支持此压缩操作 · 草稿已保留")), true
 	case name == "fork" && !a.Fork:
 		return m.openForkPicker(), true // explain the refusal without clearing the editor
+	case name == "handoff" && !a.Handoff:
+		return m.openHandoffPicker(), true // explain the refusal without clearing the editor
 	}
 	// The command text is not a draft: clear it first, so a command that
 	// looks at the input (/close asks before discarding one) sees it empty.

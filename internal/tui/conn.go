@@ -200,7 +200,6 @@ func (m *Model) dropConnection() {
 		uncertain = uncertain || t.sending
 		t.ready = false
 		m.syncOwner(t)
-		t.oldSession = ""
 		t.subscribing, t.opening = false, false
 		if t.comp.kind == '@' {
 			t.comp = completion{}

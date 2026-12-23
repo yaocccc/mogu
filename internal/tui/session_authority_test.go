@@ -38,7 +38,7 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 		require.That(t, p.Cwd == x.cwd, p)
 	}
 	noQueuedRequest(t, d)
-	x.snapshot.Meta.Busy, x.snapshot.Meta.SwitchState = true, "transferring"
+	x.snapshot.Meta.Busy, x.snapshot.Meta.SwitchState = true, "dispatching"
 	x.snapshot.Meta.Intents = []string{"next"}
 	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", ""))
 	send := func(intent string) {

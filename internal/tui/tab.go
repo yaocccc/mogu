@@ -29,7 +29,6 @@ type tab struct {
 	logicalID, draftRoute, creationID, creationState string
 	pendingCreation                                  *toast // latest unseen creation notice, shown once on activation
 	localRoute, localThinking                        string // next choice in this tab, independent of shared snapshots
-	switchOp, oldSession                             string // first delivery awaiting a receipt, previous subscription
 	listTitle                                        string // session-list fallback, scoped to this tab
 	epoch                                            uint64
 	sendingOp                                        string
@@ -99,6 +98,9 @@ type tab struct {
 	// forking: a session.fork request of version forkVersion is in flight.
 	forking     bool
 	forkVersion uint64
+	// handoffing: a session.handoff request of version handoffVersion is in flight.
+	handoffing     bool
+	handoffVersion uint64
 	// images are pasted attachments, referenced as [imageN] in the editor;
 	// pasting counts native clipboard reads in flight, pasteGen discards
 	// them after a clear (attach.go).

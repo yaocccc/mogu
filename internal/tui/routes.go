@@ -13,10 +13,10 @@ import (
 
 func (m *Model) routeRows(t *tab) []proto.ModelRoute {
 	if t.session != "" && t.footer.modelsFor == t.session {
-		return t.footer.models.Routes
+		return filterSessionRoutes(t, t.footer.models.Routes)
 	}
 	if pv := m.previews[t.cwd]; pv != nil {
-		return pv.Routes
+		return filterSessionRoutes(t, pv.Routes)
 	}
 	return nil
 }
@@ -164,8 +164,15 @@ func backendName(r proto.ModelRoute) string {
 // A single backend is not named: every model belongs to it.
 func (m *Model) footerBackend(t *tab) string {
 	r, _ := m.selectedRoute(t)
-	filters := m.backendFilters(t)
-	if r.RouteID == "" || r.BackendID == "" || len(filters) == 0 {
+	if r.RouteID == "" || r.BackendID == "" {
+		return ""
+	}
+	all := m.routeRows(t)
+	if pv := m.previews[t.cwd]; pv != nil && len(pv.Routes) > 0 {
+		all = pv.Routes
+	}
+	filters := backendChoices(all, nil)
+	if len(filters) < 2 && !t.actions().Handoff {
 		return ""
 	}
 	for _, b := range filters {
@@ -272,6 +279,9 @@ func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 	if !ok || !r.Available {
 		return m.warn(m.tr("Route unavailable", "路由不可用"))
 	}
+	if (t.session != "" || t.logicalID != "") && t.meta().Source != "" && r.BackendID != t.meta().Source {
+		return m.warn(m.tr("Cannot switch backends in an existing session · use /handoff", "已有会话不能切换后端 · 请使用 /handoff"))
+	}
 	explicit := level != ""
 	if !explicit {
 		level = m.preferredThinking(r)
@@ -298,22 +308,6 @@ func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 		m.rememberThinking(m.thinkingKey(r), level)
 	}
 	return nil
-}
-
-// Derive the hint from this tab's next route so it disappears on a switch
-// back or when the tab follows the destination receipt.
-func (m *Model) handoffHint(t *tab) string {
-	if !t.ready || t.session == "" {
-		return ""
-	}
-	meta := t.meta()
-	rows := m.routeRows(t)
-	next, ok := routeByID(rows, meta.SelectedRoute)
-	if !ok || !next.Available || meta.Source == "" || next.BackendID == "" || next.BackendID == meta.Source {
-		return ""
-	}
-	target := line(next.BackendID)
-	return m.tr("Next send → ", "下次发送 → ") + target + m.tr(" · New session with history excerpt · Reconnecting won't follow the queued handoff", " · 新建会话并带上历史节选 · 重连后不跟随原排队交接")
 }
 
 func nextThinking(levels []string, current string) string {

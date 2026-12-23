@@ -46,6 +46,9 @@ func (m *Model) previewReady(r request, v proto.ModelsPreviewResult) tea.Cmd {
 	if t == nil || r.action == "" || t != m.cur {
 		return nil
 	}
+	if r.action == actHandoff && t.handoffVersion == r.version {
+		return m.showHandoffPicker(t, v.Routes)
+	}
 	if t.footer.pinned {
 		m.focusFooterRoute(t, cursorRoute)
 	}

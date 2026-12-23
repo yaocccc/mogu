@@ -135,13 +135,9 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 	if t.footer.loading {
 		return nil
 	}
-	// A preview can identify the model but cannot certify live thinking
-	// levels. During a handoff wait for the destination's active binding.
+	// A preview can identify the model but cannot certify live thinking levels.
 	if meta.Phase == proto.PhaseLive && (meta.SelectedRoute != "" || meta.Model.ID != "") {
-		awaitingTarget := meta.ActiveRoute == "" && slices.ContainsFunc(meta.PendingOperations, func(op proto.OperationStatus) bool {
-			return op.TargetLogicalID != "" && op.TargetLogicalID == t.logicalID
-		})
-		if t.footer.modelsFor != t.session && !awaitingTarget {
+		if t.footer.modelsFor != t.session {
 			return m.fetchFooterModels(t)
 		}
 		if meta.SelectedRoute == "" && t.footer.modelsFor == t.session {
@@ -292,46 +288,6 @@ func (m *Model) resetView(t *tab) {
 	t.dirty = true
 }
 
-// Follow only the submitting tab. Keep its editor, attachments and receipts,
-// but start with a clean transcript, stop target, dialogs and model catalog.
-func (m *Model) switchNative(t *tab, target string) tea.Cmd {
-	if target == "" || target == t.logicalID || m.byLogical(target) != nil {
-		return nil
-	}
-	m.clearSummary(t)
-	if t.session != "" {
-		m.dropModals(func(p *popup) bool { return p.session == t.session })
-	}
-	if m.sel.tab == t.id {
-		m.sel = mouseSelection{}
-	}
-	*t = tab{
-		id: t.id, order: t.order, cachedID: t.cachedID, cwd: t.cwd, explicit: true, logicalID: target, oldSession: t.session, switchOp: t.switchOp,
-		editor: t.editor, images: t.images, pasting: t.pasting, pasteGen: t.pasteGen,
-		owner: t.owner, forkVersion: t.forkVersion,
-		localRoute: t.localRoute, localThinking: t.localThinking,
-		operations: t.operations, latest: t.latest, unsent: t.unsent, uncertain: t.uncertain,
-		thinking: t.thinking, expanded: t.expanded, folds: map[string]bool{}, Viewport: Viewport{follow: true}, dirty: true, recall: -1,
-	}
-	// Keep callback generations monotonic if a refusal returns this same
-	// tab to the original handle with the original wire target.
-	m.syncOwner(t)
-	m.saveTab(t, 0)
-	m.syncInspector()
-	return tea.Batch(m.reopen(t), m.refreshLater())
-}
-
-// Keep the previous subscription until the new snapshot covers events
-// emitted during session.open, including requests for pre-acceptance approval.
-func (m *Model) releasePrevious(t *tab) tea.Cmd {
-	old := t.oldSession
-	t.oldSession = ""
-	if old == "" || m.byHandle(old) != nil {
-		return nil
-	}
-	return m.call(request{method: proto.MethodSessionUnsubscribe, session: old}, proto.SessionRef{Session: old})
-}
-
 // Only --session and a new file-based fork import a file. Keep the path
 // even on failure: this tab is not an empty draft and must not start a session.
 func (m *Model) importFile(t *tab, file string) tea.Cmd {
@@ -418,7 +374,7 @@ func (m *Model) closeTab(t *tab) tea.Cmd {
 	if m.cur.unlisted() && m.workspace != nil && (t.session == "" || m.conn == nil) {
 		return m.followChat(m.workspace.item())
 	}
-	return tea.Batch(cmd, m.releasePrevious(t))
+	return cmd
 }
 
 // requestClose asks before discarding unsent typing.
@@ -575,7 +531,7 @@ func (m *Model) closedByDaemon(t *tab) tea.Cmd {
 	}
 	if t.editor.Value() != "" || len(t.images) > 0 || len(t.uncertain) > 0 {
 		t.session, t.file, t.logicalID, t.ready, t.subscribing = "", "", "", false, false
-		t.localRoute, t.localThinking, t.switchOp = "", "", ""
+		t.localRoute, t.localThinking = "", ""
 		t.snapshot = proto.Snapshot{}
 		m.syncOwner(t)
 		t.dirty = true
