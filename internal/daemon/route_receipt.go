@@ -337,11 +337,17 @@ func (h *handle) interruptRouteOperations() error {
 	}
 	if j := h.routes.sending; j != nil && j.dispatch != dispatchRedirected {
 		j.endPreflight()
-		to := "failed"
-		if j.op.State == "send_attempting" {
-			to = "unknown"
+		if j.op.State != "send_attempting" {
+			// Definite non-delivery before the dispatch permit: delegate
+			// terminal persistence (with commit-lost readback and retry debt)
+			// to writeTerminal so the actor never wedges with a dead sending.
+			e := h.writeTerminal(j, "failed", "", "writer_closed")
+			h.routes.sending = nil
+			h.routes.queue.releaseHeld(j)
+			j.respond(statusOf(j.op), e)
+			return e
 		}
-		e := h.advance(j, to, "", "writer_closed")
+		e := h.advance(j, "unknown", "", "writer_closed")
 		j.respond(statusOf(j.op), e)
 		if e != nil {
 			return e

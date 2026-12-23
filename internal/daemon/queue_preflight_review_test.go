@@ -1209,10 +1209,13 @@ func TestUnifiedQueueCancelOnlyHeadAutoDispatchesNext(t *testing.T) {
 		f.h.routes.preflightProbes.Load(), f.s.queueMemory.Load())
 }
 
-// B12: When the same routeInput is requeued and re-enters preflight on the SAME
-// writer and SAME epoch (e.g. after a non-terminal BindingError), a late callback
-// from the superseded CheckNext attempt must neither fail (context.Canceled) nor
-// prematurely authorize dispatch (nil) of the new attempt.
+// B12 / B18: When the same routeInput is requeued and re-enters preflight on
+// the SAME writer and SAME epoch (e.g. after a non-terminal BindingError), a
+// late callback from the superseded CheckNext attempt must neither fail
+// (context.Canceled) nor prematurely authorize dispatch (nil) of the new attempt.
+// Uses manual actor-mailbox stepping so the stale CheckNext callback closure is
+// captured and invoked synchronously while CheckNext #2 is still blocked (zero
+// scheduling window, zero sleep).
 func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 	for _, staleReturnsNil := range []bool{false, true} {
 		name := "old_returns_canceled"
@@ -1220,30 +1223,24 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 			name = "old_returns_nil"
 		}
 		t.Run(name, func(t *testing.T) {
-			check1Entered := make(chan struct{}, 1)
+			ctx := t.Context()
+			cwd := t.TempDir()
 			check1Release := make(chan struct{})
-			check1Exited := make(chan struct{})
 			check2Entered := make(chan struct{}, 1)
 			check2Release := make(chan struct{})
 			var release1Once, release2Once sync.Once
 			unblock1 := func() { release1Once.Do(func() { close(check1Release) }) }
 			unblock2 := func() { release2Once.Do(func() { close(check2Release) }) }
 
-			var armed atomic.Bool
 			var checkCalls atomic.Int32
-			checkNext := func(ctx context.Context) error {
-				if !armed.Load() {
-					return nil
-				}
+			checkNext := func(cctx context.Context) error {
 				switch checkCalls.Add(1) {
 				case 1:
-					defer close(check1Exited)
-					check1Entered <- struct{}{}
 					<-check1Release
 					if staleReturnsNil {
 						return nil
 					}
-					return ctx.Err()
+					return cctx.Err()
 				case 2:
 					check2Entered <- struct{}{}
 					<-check2Release
@@ -1253,84 +1250,121 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 				}
 			}
 
-			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{DeferNextSelection: true}, driver.Capabilities{SetThinking: true}, checkNext, nil)
-			t.Cleanup(unblock1)
-			t.Cleanup(unblock2)
-			v1 := uint64(1)
-			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
-				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
-			})
-			require.NoError(t, err)
-			require.That(t, st.State == "accepted", st)
-
-			q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
-				OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "rechecked-same-writer",
-			})
-			require.NoError(t, err)
-			require.That(t, q1.State == "queued", q1)
-
-			armed.Store(true)
-			f.settleTurn(t, "run")
-			select {
-			case <-check1Entered:
-			case <-time.After(3 * time.Second):
-				t.Fatal("q1 did not enter CheckNext #1")
+			models := []driver.RouteModel{
+				{Model: driver.Model{Provider: "prov", ID: "model-a"}, Thinking: []string{"low", "high"}},
 			}
+			fake := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "scope", RouteModels: models})
+			key := fake.Seed("sess-1", cwd, "", nil)
+			drv := &queueTestDriver{
+				Fake:      fake,
+				policy:    driver.ExecutionPolicy{DeferNextSelection: true},
+				checkNext: checkNext,
+			}
+			reg, err := driver.NewRegistry(driver.Instance{
+				ID: "worker", Kind: "fake", Driver: drv, Health: driver.Ready,
+				Capabilities: driver.Capabilities{SetThinking: true},
+			})
+			require.NoError(t, err)
+			idx, err := catalog.Open("", backend.IndexFormat())
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = idx.Close() })
 
-			// Emit non-terminal BindingError on the SAME live writer -> requeues q1 paused while keeping writer/epoch=1.
-			f.d.Emit(f.d.latestBinding(), driver.Event{Kind: driver.BindingError, Text: "transient decode error"})
-			waitQueueCondition(t, f.h, "q1 paused on same writer epoch=1", func() bool {
-				return f.h.routes.writer != nil && f.h.routes.epoch == 1 && f.h.routes.paused &&
-					f.h.routes.sending == nil && f.h.routes.queue.len() == 1 && f.h.routes.queue.head().op.ID == "q1"
+			s := &Server{
+				ctx: ctx, backends: reg, index: idx, ledger: idx,
+				scanner: catalog.NewScanner(reg, idx, nil),
+				handles: map[string]*handle{}, files: map[string]*handle{}, byLogical: map[string]*handle{},
+				opening: map[string]chan struct{}{}, peers: map[*peer]bool{},
+			}
+			row, _, err := idx.Observe(ctx, "worker", driver.Metadata{Key: key, CWD: cwd})
+			require.NoError(t, err)
+			member, err := idx.CurrentMember(ctx, row.ID)
+			require.NoError(t, err)
+			dir, err := s.catalogFor(ctx, cwd, "", nil, "worker")
+			require.NoError(t, err)
+			row, err = idx.SelectRoute(ctx, row.ID, dir.rows[0].RouteID, "low", 0)
+			require.NoError(t, err)
+
+			h := newHandle(s, "", cwd)
+			h.logicalID, h.source, h.availability = row.ID, "worker", "available"
+			h.nativeRef = member
+			h.state.ID = key.ID
+			h.setSelection(row)
+			h.routes.catalog = dir.rows
+			h.routes.presentation.read = evidenceLoading // keep presentation reads off h.inbox
+			h.routes.presentation.verdict = evidenceAllowed
+			w, err := h.routes.controller.Open(ctx, reg, "worker", driver.OpenRequest{Epoch: 1, CWD: cwd, Resume: &key})
+			require.NoError(t, err)
+			h.routes.writer, h.routes.writerInstance, h.routes.epoch = w, "worker", 1
+			h.phase = proto.PhaseLive
+			h.watchRoute(w)
+			nextCodexPost(t, h)() // drain initial IdentityReady event
+			t.Cleanup(func() {
+				unblock1()
+				unblock2()
+				close(h.done)
+				_ = w.Close()
+				h.ops.Wait()
 			})
 
-			// Resume queue: same routeInput enters CheckNext #2 on the same writer & epoch=1.
-			resErr, ok := askActor(t.Context(), f.h, func() error {
-				return f.h.resumeQueue(func() error { return f.s.index.CheckTail(t.Context(), f.h.logicalID) })
-			})
-			require.That(t, ok && resErr == nil, ok, resErr)
+			// Enqueue q1 directly as queued and take it into CheckNext #1 via pumpRoute.
+			j := &routeInput{
+				op: catalog.Operation{
+					ID: "q1", LogicalID: row.ID, Route: dir.rows[0].RouteID,
+					Thinking: "low", Version: row.SelectionVersion, Intent: "next", Kind: "submit", State: "queued",
+				},
+				member: member,
+				route:  dir.rows[0],
+				v:      proto.SubmitParams{Intent: "next", Text: "rechecked-same-writer"},
+				bytes:  16,
+			}
+			j.op, _, err = idx.RegisterOperation(ctx, j.op, []byte("rechecked-same-writer"))
+			require.NoError(t, err)
+			require.That(t, h.routes.queue.reserve(j))
+			h.routes.queue.appendReserved(j)
+
+			h.pumpRoute()
+			// Step LiveModels #1 callback so q1 enters CheckNext #1.
+			nextCodexPost(t, h)()
+			require.That(t, h.routes.sending == j && j.dispatch == dispatchPreparing && h.routes.epoch == 1)
+
+			// Interrupt on the SAME live writer (same as BindingError handler): requeues q1 paused.
+			require.NoError(t, h.interruptRouteOperations())
+			h.routes.paused = true
+			require.That(t, h.routes.writer == w && h.routes.epoch == 1 && h.routes.sending == nil &&
+				h.routes.queue.len() == 1 && h.routes.queue.head() == j)
+
+			// Release CheckNext #1 and capture its EXACT actor callback closure off h.inbox.
+			unblock1()
+			staleCheck1 := nextCodexPost(t, h)
+
+			// Resume q1 on the SAME writer & epoch=1: step LiveModels #2 so q1 blocks in CheckNext #2.
+			require.NoError(t, h.resumeQueue(func() error { return idx.CheckTail(ctx, row.ID) }))
+			nextCodexPost(t, h)() // LiveModels #2 -> enters CheckNext #2
 			select {
 			case <-check2Entered:
 			case <-time.After(3 * time.Second):
 				t.Fatal("q1 did not enter CheckNext #2")
 			}
 
-			// Release superseded CheckNext #1 and verify it neither fails nor dispatches q1.
-			unblock1()
-			select {
-			case <-check1Exited:
-			case <-time.After(3 * time.Second):
-				t.Fatal("CheckNext #1 did not exit")
-			}
-			// Drive an actor round-trip after CheckNext #1 exited, then inspect state.
-			state, ok := askActor(t.Context(), f.h, func() (out struct {
-				sendingID string
-				dispatch  dispatchPhase
-				state     string
-				epoch     uint64
-			}) {
-				if f.h.routes.sending != nil {
-					out.sendingID = f.h.routes.sending.op.ID
-					out.dispatch = f.h.routes.sending.dispatch
-					out.state = f.h.routes.sending.op.State
-				}
-				out.epoch = f.h.routes.epoch
-				return out
-			})
-			require.That(t, ok && state.sendingID == "q1" && state.dispatch == dispatchPreparing &&
-				state.state == "queued" && state.epoch == 1 && f.d.Counts().NativeSends == 1,
-				"stale CheckNext polluted active attempt:", state, f.d.Counts())
+			// Synchronously execute the captured superseded CheckNext #1 callback while CheckNext #2 is blocked!
+			staleCheck1()
 
-			// Release CheckNext #2 -> q1 dispatches cleanly once on epoch 1.
+			// q1 MUST still be waiting in dispatchPreparing on epoch 1 with 0 native sends.
+			require.That(t, h.routes.sending == j && j.dispatch == dispatchPreparing && j.op.State == "queued" &&
+				h.routes.epoch == 1 && drv.Counts().NativeSends == 0,
+				"stale CheckNext polluted active attempt:", j.dispatch, j.op, drv.Counts())
+
+			// Release CheckNext #2 -> step its callback -> q1 enters send_attempting and sends once.
 			unblock2()
-			f.settleTurn(t, "q1")
-
-			q1Op, err := f.s.index.Operation(t.Context(), "q1")
+			nextCodexPost(t, h)() // CheckNext #2 -> writeBound
+			require.That(t, h.routes.sending == j && j.dispatch == dispatchAwaitReceipt && j.op.State == "send_attempting", j.op)
+			for h.routes.sending == j {
+				nextCodexPost(t, h)() // ACK (possibly preceded by TurnStarted)
+			}
+			op, err := idx.Operation(ctx, "q1")
 			require.NoError(t, err)
-			require.That(t, q1Op.State == "completed" && f.d.Counts().Opened == 1 && f.d.Counts().NativeSends == 2, q1Op, f.d.Counts())
-			require.That(t, f.s.queueMemory.Load() == 0, f.s.queueMemory.Load())
+			require.That(t, op.State == "accepted" && drv.Counts().Opened == 1 && drv.Counts().NativeSends == 1 &&
+				s.queueMemory.Load() == 0, op, drv.Counts(), s.queueMemory.Load())
 		})
 	}
 }
@@ -1707,4 +1741,352 @@ func TestUnifiedQueueAbortBeforeWritePreservesHeadAcrossErrors(t *testing.T) {
 		f.settleTurn(t, "q1")
 		require.That(t, f.d.Counts().NativeSends == 2 && f.s.queueMemory.Load() == 0, f.d.Counts(), f.s.queueMemory.Load())
 	})
+}
+
+// failingAdvanceLedger injects either an uncommitted write failure or a
+// commit-lost write failure (commit succeeds in SQLite, error returned) on
+// AdvanceOperation for a specific operation ID and target state.
+type failingAdvanceLedger struct {
+	routeLedger
+	id         string
+	to         string
+	commitLost bool
+	remaining  atomic.Int32 // <0 fails indefinitely; >0 fails that many times
+	attempts   atomic.Int32
+}
+
+func (l *failingAdvanceLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (catalog.Operation, error) {
+	if id == l.id && to == l.to {
+		l.attempts.Add(1)
+		rem := l.remaining.Load()
+		if rem < 0 || (rem > 0 && l.remaining.CompareAndSwap(rem, rem-1)) {
+			if l.commitLost {
+				_, _ = l.routeLedger.AdvanceOperation(ctx, id, from, to, receipt, reason)
+			}
+			return catalog.Operation{}, errors.New("injected advance failure")
+		}
+	}
+	return l.routeLedger.AdvanceOperation(ctx, id, from, to, receipt, reason)
+}
+
+// B16: When an undispatched input (registered, before send_attempting) is
+// interrupted during preflight (CheckNext or LiveModels) and the ledger write
+// fails (uncommitted or commit-lost) or keeps failing, interruptRouteOperations
+// must take explicit terminal-persistence ownership via writeTerminal/terminalDebt
+// rather than leaving r.sending wedged after endPreflight() invalidates the old
+// callback.
+func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
+	cases := []struct {
+		name         string
+		stage        string // "check_next" or "live_models"
+		faultCount   int32  // 0 = normal control, 1 = once, -1 = persistent until reset
+		commitLost   bool
+		expectFenced bool
+	}{
+		{name: "normal_interrupt_control", stage: "check_next", faultCount: 0},
+		{name: "check_next_write_uncommitted", stage: "check_next", faultCount: 1, commitLost: false},
+		{name: "check_next_commit_lost", stage: "check_next", faultCount: 1, commitLost: true},
+		{name: "live_models_write_uncommitted", stage: "live_models", faultCount: 1, commitLost: false},
+		{name: "live_models_commit_lost", stage: "live_models", faultCount: 1, commitLost: true},
+		{name: "persistent_write_failure_keeps_fence", stage: "check_next", faultCount: -1, commitLost: false, expectFenced: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			entered := make(chan struct{}, 1)
+			exited := make(chan struct{})
+			var exitedOnce sync.Once
+			markExited := func() { exitedOnce.Do(func() { close(exited) }) }
+
+			var checkNext func(context.Context) error
+			policy := driver.ExecutionPolicy{}
+			if tc.stage == "check_next" {
+				policy.DeferNextSelection = true
+				var first atomic.Bool
+				first.Store(true)
+				checkNext = func(ctx context.Context) error {
+					if first.CompareAndSwap(true, false) {
+						defer markExited()
+						entered <- struct{}{}
+						<-ctx.Done()
+						return ctx.Err()
+					}
+					return nil
+				}
+			}
+
+			f := newUnifiedQueueFixture(t, policy, driver.Capabilities{SetThinking: true}, checkNext, nil)
+			if tc.stage == "live_models" {
+				var first atomic.Bool
+				first.Store(true)
+				f.d.setLiveModelsFn(func(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
+					if first.CompareAndSwap(true, false) {
+						defer markExited()
+						entered <- struct{}{}
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return f.d.Fake.RouteModels(ctx, f.cwd)
+				})
+			}
+
+			// Submit a direct (registered, non-queued) ordinary next input "first".
+			v1 := uint64(1)
+			var replyCount atomic.Int32
+			replyCh := make(chan struct {
+				st  proto.OperationStatus
+				err error
+			}, 4)
+			firstParams := proto.SubmitParams{
+				OperationID: "first", RouteID: f.routes["model-a"].RouteID,
+				ExpectedSelectionVersion: &v1, Intent: "next", Text: "interrupted-preflight",
+			}
+			require.That(t, f.h.post(func() {
+				if err := f.h.submitInput(f.p1, sessionCall{submit: &firstParams}, func(a any, err error) {
+					replyCount.Add(1)
+					var st proto.OperationStatus
+					if a != nil {
+						st = a.(proto.OperationStatus)
+					}
+					replyCh <- struct {
+						st  proto.OperationStatus
+						err error
+					}{st, err}
+				}); err != nil {
+					replyCount.Add(1)
+					replyCh <- struct {
+						st  proto.OperationStatus
+						err error
+					}{err: err}
+				}
+			}))
+
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("first did not enter %s", tc.stage)
+			}
+
+			var fault *failingAdvanceLedger
+			if tc.faultCount != 0 {
+				fault = &failingAdvanceLedger{
+					routeLedger: f.ledger.base,
+					id:          "first",
+					to:          "failed",
+					commitLost:  tc.commitLost,
+				}
+				fault.remaining.Store(tc.faultCount)
+				f.ledger.set(fault)
+			}
+
+			// Inject non-terminal BindingError while first is blocked in preflight.
+			f.d.Emit(f.d.latestBinding(), driver.Event{Kind: driver.BindingError, Text: "transient transport error"})
+
+			// Preflight worker must observe context cancellation and exit cleanly.
+			select {
+			case <-exited:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("%s preflight worker did not exit on interrupt", tc.stage)
+			}
+
+			// First submit must receive exactly one reply.
+			select {
+			case rep := <-replyCh:
+				if tc.faultCount == 0 || tc.commitLost {
+					require.That(t, rep.err == nil && rep.st.State == "failed" && rep.st.Reason == "writer_closed", rep)
+				} else {
+					require.That(t, rep.err != nil, "expected error reply on uncommitted write failure", rep)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("first submit never received a reply")
+			}
+
+			// In ALL cases, r.sending must be released immediately (never wedged),
+			// queue memory must be 0, and NativeSends must be 0.
+			snap, ok := askActor(t.Context(), f.h, func() (out struct {
+				sendingNil bool
+				hasDebt    bool
+				probes     int32
+				queueBytes int64
+			}) {
+				out.sendingNil = f.h.routes.sending == nil
+				out.hasDebt = f.h.routes.terminalDebt != nil
+				out.probes = f.h.routes.preflightProbes.Load()
+				out.queueBytes = f.h.routes.queue.bytes
+				return out
+			})
+			require.That(t, ok && snap.sendingNil && snap.queueBytes == 0 && f.s.queueMemory.Load() == 0 && f.d.Counts().NativeSends == 0,
+				snap, f.s.queueMemory.Load(), f.d.Counts())
+
+			if tc.faultCount == 0 || tc.commitLost {
+				// Terminal state already durable -> no debt needed.
+				require.That(t, !snap.hasDebt, "unexpected terminalDebt after confirmed terminal state", snap)
+				op, err := f.s.index.Operation(t.Context(), "first")
+				require.NoError(t, err)
+				require.That(t, op.State == "failed" && op.Reason == "writer_closed", op)
+			} else {
+				// Uncommitted write failure -> explicit terminalDebt MUST fence unsafe sends.
+				require.That(t, snap.hasDebt, "missing terminalDebt after uncommitted interrupt write failure")
+				_, err := f.submitAs(t, f.p1, proto.SubmitParams{
+					OperationID: "blocked-during-debt", RouteID: f.routes["model-a"].RouteID,
+					ExpectedSelectionVersion: &v1, Intent: "next", Text: "must-be-fenced",
+				})
+				require.That(t, errors.Is(err, catalog.ErrUnresolved), "expected unresolved fence during debt:", err)
+				require.That(t, f.d.Counts().NativeSends == 0, f.d.Counts())
+
+				if tc.expectFenced {
+					// Trigger retry while fault is STILL active -> debt & fence stay intact, zero native sends.
+					stillFenced, ok := askActor(t.Context(), f.h, func() bool {
+						f.h.retryTerminal()
+						return f.h.routes.terminalDebt != nil && f.h.routes.sending == nil
+					})
+					require.That(t, ok && stillFenced, "persistent failure dropped terminalDebt fence")
+					require.That(t, fault.attempts.Load() >= 2 && f.d.Counts().NativeSends == 0, fault.attempts.Load(), f.d.Counts())
+					f.ledger.reset()
+				}
+
+				// Now trigger terminal retry with healthy ledger -> persists failed/writer_closed and clears debt.
+				cleared, ok := askActor(t.Context(), f.h, func() bool {
+					f.h.retryTerminal()
+					return f.h.routes.terminalDebt == nil && f.h.routes.sending == nil
+				})
+				require.That(t, ok && cleared, "retryTerminal did not clear debt after ledger recovered")
+				op, err := f.s.index.Operation(t.Context(), "first")
+				require.NoError(t, err)
+				require.That(t, op.State == "failed" && op.Reason == "writer_closed", op)
+			}
+
+			// Wait until any exiting probe releases preflightProbes cleanly.
+			waitQueueCondition(t, f.h, "preflightProbes drained", func() bool {
+				return f.h.routes.preflightProbes.Load() == 0
+			})
+
+			// Session MUST be fully recoverable: submit a new message, settle it, and close cleanly.
+			st2, err := f.submitAs(t, f.p1, proto.SubmitParams{
+				OperationID: "second", RouteID: f.routes["model-a"].RouteID,
+				ExpectedSelectionVersion: &v1, Intent: "next", Text: "session-recovered",
+			})
+			require.NoError(t, err)
+			require.That(t, st2.State == "accepted", st2)
+			f.settleTurn(t, "second")
+			waitQueueCondition(t, f.h, "actor idle after second turn", func() bool {
+				return len(f.h.routes.turns) == 0 && f.h.routes.settle == nil && f.h.routes.sending == nil
+			})
+
+			closePeer := &peer{s: f.s, ctx: f.s.ctx, cancel: func() {}, out: make(chan outgoing, 8)}
+			epoch := uint64(1)
+			closeParams := marshal(proto.SessionCloseParams{Session: f.h.id, Force: true, BindingEpoch: &epoch})
+			require.That(t, f.h.post(func() {
+				f.h.routeRequestReady(closePeer, sessionCall{
+					Frame: proto.Frame{ID: 200, Method: proto.MethodSessionClose, Params: closeParams},
+					ref:   proto.SessionRef{Session: f.h.id, BindingEpoch: &epoch},
+				})
+			}))
+			select {
+			case msg := <-closePeer.out:
+				var fr proto.Frame
+				require.NoError(t, decode(msg.data, &fr))
+				require.That(t, fr.Error == nil, "session close failed after recovery:", fr)
+			case <-time.After(3 * time.Second):
+				t.Fatal("session close timed out after recovery")
+			}
+			waitQueueCondition(t, f.h, "writer closed cleanly after recovery", func() bool {
+				return f.h.routes.writer == nil && f.h.phase == proto.PhaseCold
+			})
+			require.That(t, f.d.Counts().Writers == 0, f.d.Counts())
+
+			require.That(t, replyCount.Load() == 1, "first submit received unexpected reply count:", replyCount.Load())
+			require.That(t, f.d.Counts().NativeSends == 1 && f.s.queueMemory.Load() == 0, f.d.Counts(), f.s.queueMemory.Load())
+		})
+	}
+}
+
+// B17: When LiveModels returns a composite error containing both writer identity
+// loss (driver.ErrHistory) and context.DeadlineExceeded, identity loss MUST take
+// precedence over timeout so the compromised writer fails closed instead of
+// requeuing and reusing the same writer.
+func TestUnifiedQueueAbortLiveModelsIdentityPriority(t *testing.T) {
+	cases := []struct {
+		name      string
+		err       error
+		preserved bool
+	}{
+		{name: "err_history", err: driver.ErrHistory, preserved: false},
+		{name: "err_history_and_closed", err: errors.Join(driver.ErrHistory, driver.ErrClosed), preserved: false},
+		{name: "deadline_exceeded", err: context.DeadlineExceeded, preserved: true},
+		{name: "err_history_and_deadline_exceeded", err: errors.Join(driver.ErrHistory, context.DeadlineExceeded), preserved: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
+			v1 := uint64(1)
+			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
+				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
+				ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+			})
+			require.NoError(t, err)
+			require.That(t, st.State == "accepted", st)
+
+			q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
+				OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
+				ExpectedSelectionVersion: &v1, Intent: "next", Text: "identity-vs-timeout",
+			})
+			require.NoError(t, err)
+			require.That(t, q1.State == "queued", q1)
+
+			entered := make(chan struct{}, 1)
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(unblock)
+			var first atomic.Bool
+			first.Store(true)
+			f.d.setLiveModelsFn(func(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
+				if first.CompareAndSwap(true, false) {
+					entered <- struct{}{}
+					<-release
+					return nil, tc.err
+				}
+				return f.d.Fake.RouteModels(ctx, f.cwd)
+			})
+
+			f.settleTurn(t, "run")
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("q1 did not enter LiveModels")
+			}
+
+			abortPeer := &peer{s: f.s, ctx: f.s.ctx, cancel: func() {}, out: make(chan outgoing, 4)}
+			_, ok := askActor(t.Context(), f.h, func() bool {
+				f.h.routeRequestReady(abortPeer, sessionCall{Frame: proto.Frame{ID: 1, Method: proto.MethodSessionAbort}})
+				return true
+			})
+			require.That(t, ok)
+			unblock()
+
+			if tc.preserved {
+				waitQueueCondition(t, f.h, "q1 preserved paused on pure deadline", func() bool {
+					return f.h.routes.paused && f.h.routes.sending == nil && f.h.routes.queue.len() == 1 && f.h.routes.queue.head().op.ID == "q1"
+				})
+				op, err := f.s.index.Operation(t.Context(), "q1")
+				require.NoError(t, err)
+				require.That(t, op.State == "queued" && op.Reason == "", op)
+				resErr, ok := askActor(t.Context(), f.h, func() error {
+					return f.h.resumeQueue(func() error { return f.s.index.CheckTail(t.Context(), f.h.logicalID) })
+				})
+				require.That(t, ok && resErr == nil, ok, resErr)
+				f.settleTurn(t, "q1")
+				require.That(t, f.d.Counts().NativeSends == 2 && f.s.queueMemory.Load() == 0, f.d.Counts(), f.s.queueMemory.Load())
+			} else {
+				waitQueueCondition(t, f.h, "q1 failed closed and identity-lost writer detached", func() bool {
+					return f.h.routes.sending == nil && f.h.routes.queue.len() == 0 && f.h.routes.writer == nil
+				})
+				op, err := f.s.index.Operation(t.Context(), "q1")
+				require.NoError(t, err)
+				require.That(t, op.State == "failed" && f.d.Counts().NativeSends == 1 && f.s.queueMemory.Load() == 0, op, f.d.Counts(), f.s.queueMemory.Load())
+			}
+		})
+	}
 }

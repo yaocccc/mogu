@@ -142,9 +142,11 @@ func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live
 			// check, however, cannot establish that a selected model is absent.
 			if only != "" {
 				switch {
+				case writerIdentityLost(err):
+					r.invalid = errors.Join(logicalUnavailable("model_catalog_unavailable"), err)
 				case errors.Is(err, context.DeadlineExceeded) || probe.Err() == context.DeadlineExceeded:
 					r.invalid = logicalUnavailable("model_catalog_timeout")
-				case errors.Is(err, driver.ErrClosed) || errors.Is(err, context.Canceled) || writerIdentityLost(err):
+				case errors.Is(err, driver.ErrClosed) || errors.Is(err, context.Canceled):
 					r.invalid = errors.Join(logicalUnavailable("model_catalog_unavailable"), err)
 				case err != nil || r.invalid != nil:
 					r.invalid = logicalUnavailable("model_catalog_unavailable")
@@ -186,6 +188,9 @@ wait:
 				}
 			}
 		}
+	}
+	if writerIdentityLost(invalid) {
+		return routeDirectory{}, invalid, handedOff
 	}
 	if only != "" && probe.Err() == context.DeadlineExceeded && (pending > 0 || ctx.Err() != nil) {
 		return routeDirectory{}, logicalUnavailable("model_catalog_timeout"), handedOff
