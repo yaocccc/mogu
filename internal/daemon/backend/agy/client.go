@@ -32,7 +32,25 @@ var (
 	ErrStale    = errors.New("agy acp reverse request no longer pending")
 	ErrUnknown  = errors.New("agy acp request delivery or result unknown")
 	ErrVersion  = errors.New("unsupported agy acp protocol version")
+
+	errNeedDrain = errors.New("agy acp drain pending before write")
 )
+
+// WriteStatus distinguishes zero-byte non-writes from partial (short) writes
+// and complete frame writes on the outbound pipe.
+type WriteStatus uint8
+
+const (
+	WriteNone WriteStatus = iota
+	WritePartial
+	WriteComplete
+)
+
+// CallMeta records causal stdout ordering metadata for a received RPC response.
+type CallMeta struct {
+	EventsBefore uint64
+	FrameSeq     uint64
+}
 
 // RemoteError exposes only sanitized JSON-RPC error codes and classifications.
 // Raw backend messages, local paths, tokens, and stderr output never leave.
@@ -105,6 +123,7 @@ type Client struct {
 	gate               chan struct{}
 	mu                 sync.Mutex
 	next               int64
+	frameSeq           uint64
 	received           uint64
 	pending            map[int64]*pendingCall
 	answered           map[int64]struct{}
@@ -130,6 +149,7 @@ type response struct {
 	result   json.RawMessage
 	err      *RemoteError
 	received uint64
+	seq      uint64
 }
 
 func Start(ctx context.Context, cfg Config) (*Client, error) {
@@ -401,26 +421,48 @@ func (c *Client) Call(ctx context.Context, method string, params, result any) (b
 }
 
 func (c *Client) CallFence(ctx context.Context, method string, params, result any) (bool, uint64, error) {
+	status, meta, err := c.CallStatusFence(ctx, method, params, result)
+	return status == WriteComplete, meta.EventsBefore, err
+}
+
+func (c *Client) CallStatusFence(ctx context.Context, method string, params, result any) (WriteStatus, CallMeta, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	var fence uint64
-	w, err := c.callWritten(ctx, method, params, result, nil, &fence)
-	return w, fence, err
+	var meta CallMeta
+	st, err := c.callStatusWritten(ctx, method, params, result, nil, nil, &meta)
+	return st, meta, err
 }
 
 func (c *Client) CallWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}) (bool, error) {
+	st, err := c.CallStatusWritten(ctx, method, params, result, barrier)
+	return st == WriteComplete, err
+}
+
+func (c *Client) CallStatusWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}) (WriteStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return c.callWritten(ctx, method, params, result, barrier, nil)
+	return c.callStatusWritten(ctx, method, params, result, barrier, nil, nil)
 }
 
 // CallStreamWritten executes a long-lived request (such as session/prompt)
 // without imposing a short control RPC timeout; cancellation is governed by ctx and Close.
 func (c *Client) CallStreamWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}) (bool, error) {
-	return c.callWritten(ctx, method, params, result, barrier, nil)
+	st, err := c.CallStreamStatusChecked(ctx, method, params, result, barrier, nil)
+	return st == WriteComplete, err
+}
+
+// CallStreamStatusChecked executes a long-lived request with an optional pre-write
+// check evaluated under the client's serialized write gate right before pipe write.
+func (c *Client) CallStreamStatusChecked(ctx context.Context, method string, params, result any, barrier chan<- struct{}, preCheck func() error) (WriteStatus, error) {
+	return c.callStatusWritten(ctx, method, params, result, barrier, preCheck, nil)
 }
 
 func (c *Client) NotifyWritten(ctx context.Context, method string, params any, barrier chan<- struct{}) (bool, error) {
+	st, err := c.NotifyStatusChecked(ctx, method, params, barrier, nil)
+	return st == WriteComplete, err
+}
+
+func (c *Client) NotifyStatusChecked(ctx context.Context, method string, params any, barrier chan<- struct{}, preCheck func() error) (WriteStatus, error) {
 	signal := func() {
 		if barrier != nil {
 			close(barrier)
@@ -431,23 +473,28 @@ func (c *Client) NotifyWritten(ctx context.Context, method string, params any, b
 	if params == nil {
 		params = struct{}{}
 	}
-	written, err := c.writeChecked(ctx, map[string]any{
+	status, err := c.writeChecked(ctx, map[string]any{
 		"jsonrpc": "2.0",
 		"method":  method,
 		"params":  params,
-	}, nil)
+	}, preCheck)
 	signal()
-	return written, err
+	return status, err
 }
 
 func (c *Client) CancelSession(ctx context.Context, sessionID string) (bool, error) {
-	if sessionID == "" {
-		return false, ErrProtocol
-	}
-	return c.NotifyWritten(ctx, "session/cancel", map[string]string{"sessionId": sessionID}, nil)
+	st, err := c.CancelSessionChecked(ctx, sessionID, nil)
+	return st == WriteComplete, err
 }
 
-func (c *Client) callWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}, before *uint64) (bool, error) {
+func (c *Client) CancelSessionChecked(ctx context.Context, sessionID string, preCheck func() error) (WriteStatus, error) {
+	if sessionID == "" {
+		return WriteNone, ErrProtocol
+	}
+	return c.NotifyStatusChecked(ctx, "session/cancel", map[string]string{"sessionId": sessionID}, nil, preCheck)
+}
+
+func (c *Client) callStatusWritten(ctx context.Context, method string, params, result any, barrier chan<- struct{}, preCheck func() error, meta *CallMeta) (WriteStatus, error) {
 	signal := func() {
 		if barrier != nil {
 			close(barrier)
@@ -459,11 +506,11 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 	if c.err != nil {
 		err := c.err
 		c.mu.Unlock()
-		return false, err
+		return WriteNone, err
 	}
 	if len(c.pending) >= maxPending {
 		c.mu.Unlock()
-		return false, ErrLimit
+		return WriteNone, ErrLimit
 	}
 	c.next++
 	id := c.next
@@ -476,12 +523,17 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 	if params == nil {
 		params = struct{}{}
 	}
-	written, err := c.writeChecked(ctx, map[string]any{
+	status, err := c.writeChecked(ctx, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
 		"method":  method,
 		"params":  params,
 	}, func() error {
+		if preCheck != nil {
+			if err := preCheck(); err != nil {
+				return err
+			}
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.err != nil {
@@ -490,10 +542,15 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 		call.writing = true
 		return nil
 	})
-	signal()
 	if err != nil {
-		return written, err
+		if errors.Is(err, errNeedDrain) && status == WriteNone {
+			barrier = nil
+			return status, err
+		}
+		signal()
+		return status, err
 	}
+	signal()
 	var res response
 	select {
 	case res = <-ch:
@@ -506,54 +563,54 @@ func (c *Client) callWritten(ctx context.Context, method string, params, result 
 		select {
 		case res = <-ch:
 		default:
-			return true, errors.Join(ErrUnknown, err)
+			return WriteComplete, errors.Join(ErrUnknown, err)
 		}
 	}
-	if before != nil {
-		*before = res.received
+	if meta != nil {
+		*meta = CallMeta{EventsBefore: res.received, FrameSeq: res.seq}
 	}
 	if res.err != nil {
-		return true, res.err
+		return WriteComplete, res.err
 	}
 	if raw, ok := result.(*json.RawMessage); ok && raw != nil {
 		*raw = res.result
-		return true, nil
+		return WriteComplete, nil
 	}
 	if result != nil && json.Unmarshal(res.result, result) != nil {
-		return true, errors.Join(ErrUnknown, ErrProtocol)
+		return WriteComplete, errors.Join(ErrUnknown, ErrProtocol)
 	}
-	return true, nil
+	return WriteComplete, nil
 }
 
-func (c *Client) writeChecked(ctx context.Context, msg any, check func() error) (bool, error) {
+func (c *Client) writeChecked(ctx context.Context, msg any, check func() error) (WriteStatus, error) {
 	select {
 	case <-ctx.Done():
-		return false, ctx.Err()
+		return WriteNone, ctx.Err()
 	case <-c.done:
-		return false, c.Err()
+		return WriteNone, c.Err()
 	case <-c.gate:
 	}
 	defer func() { c.gate <- struct{}{} }()
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return WriteNone, err
 	}
 	if err := c.Err(); err != nil {
-		return false, err
+		return WriteNone, err
 	}
 	b, err := json.Marshal(msg)
 	if err != nil {
-		return false, ErrProtocol
+		return WriteNone, ErrProtocol
 	}
 	if len(b) >= maxFrame {
-		return false, ErrLimit
+		return WriteNone, ErrLimit
 	}
 	b = append(b, '\n')
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return WriteNone, err
 	}
 	if check != nil {
 		if err := check(); err != nil {
-			return false, err
+			return WriteNone, err
 		}
 	}
 	end := time.Now().Add(15 * time.Second)
@@ -561,7 +618,7 @@ func (c *Client) writeChecked(ctx context.Context, msg any, check func() error) 
 		end = d
 	}
 	if c.in.SetWriteDeadline(end) != nil {
-		return false, ErrClosed
+		return WriteNone, ErrClosed
 	}
 	cancelled := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() { _ = c.in.SetWriteDeadline(time.Now()); close(cancelled) })
@@ -572,10 +629,14 @@ func (c *Client) writeChecked(ctx context.Context, msg any, check func() error) 
 	_ = c.in.SetWriteDeadline(time.Time{})
 	if err != nil || n != len(b) {
 		c.stop(ErrClosed)
+		writeErr := errors.Join(ErrClosed, err, ctx.Err())
 		if n > 0 {
-			return n == len(b), errors.Join(ErrUnknown, ErrClosed)
+			if n < len(b) {
+				return WritePartial, errors.Join(ErrUnknown, writeErr)
+			}
+			return WriteComplete, errors.Join(ErrUnknown, writeErr)
 		}
-		return false, ErrClosed
+		return WriteNone, writeErr
 	}
-	return true, nil
+	return WriteComplete, nil
 }

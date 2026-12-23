@@ -109,6 +109,7 @@ client_caps = {}
 active_sessions = {}
 pending_prompts = {}
 reverse_waiters = {}
+cancelled_reverse_keys = set()
 held_calls = []
 next_reverse_id = 100
 
@@ -271,7 +272,7 @@ def extract_mcp_summary(mcp_servers) -> tuple[int, bool, list[str]]:
     return len(mcp_servers), has_auth, markers
 
 
-def send_reverse_request(method: str, params: dict, force_id=None) -> tuple[object, dict]:
+def start_reverse_request(method: str, params: dict, force_id=None) -> tuple[object, str, dict]:
     global next_reverse_id
     with cond:
         if force_id is not None:
@@ -280,14 +281,36 @@ def send_reverse_request(method: str, params: dict, force_id=None) -> tuple[obje
             next_reverse_id += 1
             rid = next_reverse_id
         key = json.dumps(rid)
-        box = {"done": False, "msg": None}
+        box = {"done": False, "cancelled": False, "msg": None, "method": method}
         reverse_waiters[key] = box
     emit({"id": rid, "method": method, "params": params})
+    return rid, key, box
+
+
+def cancel_reverse_request(rid, key: str, box: dict) -> bool:
+    with cond:
+        if box["done"]:
+            return False
+        box["cancelled"] = True
+        box["done"] = True
+        reverse_waiters.pop(key, None)
+        cancelled_reverse_keys.add(key)
+        cond.notify_all()
+    emit({"method": "$/cancel_request", "params": {"requestId": rid}})
+    return True
+
+
+def await_reverse_request(key: str, box: dict) -> dict | None:
     with cond:
         while not box["done"]:
             cond.wait()
         reverse_waiters.pop(key, None)
-        return rid, box["msg"]
+        return box["msg"]
+
+
+def send_reverse_request(method: str, params: dict, force_id=None) -> tuple[object, dict]:
+    rid, key, box = start_reverse_request(method, params, force_id=force_id)
+    return rid, await_reverse_request(key, box)
 
 
 def run_prompt(req_id, sid: str, prompt_blocks: list, cfg: dict) -> None:
@@ -337,7 +360,16 @@ def run_prompt(req_id, sid: str, prompt_blocks: list, cfg: dict) -> None:
             params = dict(rev.get("params", {}))
             params.setdefault("sessionId", sid)
             force_id = rev.get("id")
-            rid, resp = send_reverse_request(method, params, force_id=force_id)
+            rid, rkey, rbox = start_reverse_request(method, params, force_id=force_id)
+            if rev.get("cancelBeforeReply"):
+                delay_s = float(rev.get("cancelAfterMs", 25)) / 1000.0
+                with cond:
+                    if not rbox["done"]:
+                        cond.wait(timeout=delay_s)
+                if cancel_reverse_request(rid, rkey, rbox):
+                    record_call("reverse_cancelled", {"reverseMethod": method, "id": rid})
+                    continue
+            resp = await_reverse_request(rkey, rbox)
             record_call(
                 "reverse_response",
                 {
@@ -347,8 +379,6 @@ def run_prompt(req_id, sid: str, prompt_blocks: list, cfg: dict) -> None:
                     "result": (resp or {}).get("result"),
                 },
             )
-            if rev.get("cancelBeforeReply"):
-                emit({"method": "$/cancel_request", "params": {"requestId": rid}})
 
         if cfg.get("requestPermission"):
             perm_cfg = cfg["requestPermission"]
@@ -492,6 +522,10 @@ def run_prompt(req_id, sid: str, prompt_blocks: list, cfg: dict) -> None:
                     cond.wait()
             return
 
+        if "rawPromptResult" in cfg:
+            emit({"id": req_id, "result": cfg["rawPromptResult"]})
+            return
+
         reply_ok(req_id, {"stopReason": stop_reason})
     finally:
         with cond:
@@ -510,12 +544,20 @@ def handle_request(msg: dict) -> None:
     # Response to a reverse request issued by this fixture.
     if method is None:
         key = json.dumps(req_id)
+        unexpected = False
         with cond:
             box = reverse_waiters.get(key)
-            if box is not None:
+            if box is not None and not box["done"]:
                 box["msg"] = msg
                 box["done"] = True
                 cond.notify_all()
+            else:
+                unexpected = True
+        if unexpected:
+            record_call(
+                "unexpected_reverse_response",
+                {"id": req_id, "wasCancelled": key in cancelled_reverse_keys},
+            )
         return
 
     # Notification from client.
@@ -659,6 +701,10 @@ def handle_request(msg: dict) -> None:
                 cond.wait()
         reply_ok(req_id, {"held": True})
         return
+    if method == "fixture/pushSessionUpdate":
+        notify_update(params["sessionId"], params["update"])
+        reply_ok(req_id, {"pushed": True})
+        return
     if method == "fixture/blockStdin":
         reply_ok(req_id, {"blocking": True})
         signal.pause()
@@ -799,26 +845,49 @@ def handle_request(msg: dict) -> None:
         with cond:
             active_sessions[sid] = sess
             save_conv(sess)
-        reply_ok(
-            req_id,
-            {
-                "sessionId": sid,
-                "configOptions": build_config_options(sess, cfg),
-                "modes": build_modes(sess),
-            },
-        )
-        if cfg.get("emitInitialUpdates", True):
-            notify_update(
-                sid,
+
+        def _finish_new():
+            for rev in cfg.get("reverseRequestsOnOpen", []):
+                rmethod = rev["method"]
+                rparams = dict(rev.get("params", {}))
+                rparams.setdefault("sessionId", sid)
+                _, rresp = send_reverse_request(rmethod, rparams, force_id=rev.get("id"))
+                record_call(
+                    "open_reverse_response",
+                    {
+                        "reverseMethod": rmethod,
+                        "hasError": "error" in (rresp or {}),
+                        "errorCode": (rresp or {}).get("error", {}).get("code"),
+                        "result": (rresp or {}).get("result"),
+                    },
+                )
+            for early_upd in cfg.get("updatesBeforeOpenReply", []):
+                notify_update(sid, early_upd)
+            reply_ok(
+                req_id,
                 {
-                    "sessionUpdate": "available_commands_update",
-                    "availableCommands": [
-                        {"name": "usage", "description": "Display quota usage"},
-                        {"name": "compact", "description": "Summarize context"},
-                        {"name": "plan", "description": "Draft plan"},
-                    ],
+                    "sessionId": sid,
+                    "configOptions": build_config_options(sess, cfg),
+                    "modes": build_modes(sess),
                 },
             )
+            if cfg.get("emitInitialUpdates", True):
+                notify_update(
+                    sid,
+                    {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            {"name": "usage", "description": "Display quota usage"},
+                            {"name": "compact", "description": "Summarize context"},
+                            {"name": "plan", "description": "Draft plan"},
+                        ],
+                    },
+                )
+
+        if cfg.get("reverseRequestsOnOpen"):
+            threading.Thread(target=_finish_new, daemon=True).start()
+        else:
+            _finish_new()
         return
 
     if method in {"session/resume", "session/load"}:
@@ -845,24 +914,45 @@ def handle_request(msg: dict) -> None:
         with cond:
             active_sessions[sid] = conv
             save_conv(conv)
-        if method == "session/load":
-            for idx, item in enumerate(conv.get("messages", [])):
-                kind = "user_message_chunk" if item["role"] == "user" else "agent_message_chunk"
-                notify_update(
-                    sid,
+
+        def _finish_reopen():
+            for rev in cfg.get("reverseRequestsOnOpen", []):
+                rmethod = rev["method"]
+                rparams = dict(rev.get("params", {}))
+                rparams.setdefault("sessionId", sid)
+                _, rresp = send_reverse_request(rmethod, rparams, force_id=rev.get("id"))
+                record_call(
+                    "open_reverse_response",
                     {
-                        "sessionUpdate": kind,
-                        "messageId": f"replay_{idx}",
-                        "content": {"type": "text", "text": item["text"]},
+                        "reverseMethod": rmethod,
+                        "hasError": "error" in (rresp or {}),
+                        "errorCode": (rresp or {}).get("error", {}).get("code"),
+                        "result": (rresp or {}).get("result"),
                     },
                 )
-        reply_ok(
-            req_id,
-            {
+            if method == "session/load":
+                for idx, item in enumerate(conv.get("messages", [])):
+                    kind = "user_message_chunk" if item["role"] == "user" else "agent_message_chunk"
+                    notify_update(
+                        sid,
+                        {
+                            "sessionUpdate": kind,
+                            "messageId": f"replay_{idx}",
+                            "content": {"type": "text", "text": item["text"]},
+                        },
+                    )
+            res_body = {
                 "configOptions": build_config_options(conv, cfg),
                 "modes": build_modes(conv),
-            },
-        )
+            }
+            if not cfg.get("omitResumeSessionId"):
+                res_body["sessionId"] = cfg.get("resumeSessionIdOverride", conv["sessionId"])
+            reply_ok(req_id, res_body)
+
+        if cfg.get("reverseRequestsOnOpen"):
+            threading.Thread(target=_finish_reopen, daemon=True).start()
+        else:
+            _finish_reopen()
         return
 
     if method == "session/close":

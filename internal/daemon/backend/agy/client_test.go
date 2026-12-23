@@ -278,18 +278,50 @@ func TestReverseRequestIDSpaceSeparationAndCancel(t *testing.T) {
 
 func TestCancelRequestNotificationInvalidatesPendingReverseRequest(t *testing.T) {
 	p := newSandboxPeer(t)
+	p.writeConfig(t, `{"reverseRequests":[{"id":"rev-pend-77","method":"terminal/create","params":{"command":"ls"},"cancelBeforeReply":true,"cancelAfterMs":20}]}`)
 	p.open(t)
 
-	// Inject a reverse request and an immediate $/cancel_request directly via frame()
-	// to verify deterministic token revocation without timing races.
-	require.NoError(t, p.c.frame([]byte(`{"jsonrpc":"2.0","id":"rev-77","method":"terminal/create","params":{"command":"ls"}}`)))
-	ev := p.waitEvent(t, "terminal/create")
-	require.That(t, ev.Request != nil && ev.Request.Pending(), "reverse request not tracked")
+	var newRes struct {
+		SessionID string `json:"sessionId"`
+	}
+	_, err := p.c.Call(t.Context(), "session/new", map[string]any{"cwd": p.cfg.Dir, "mcpServers": []any{}}, &newRes)
+	require.NoError(t, err)
 
-	require.NoError(t, p.c.frame([]byte(`{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":"rev-77"}}`)))
-	_ = p.waitEvent(t, "$/cancel_request")
+	promptDone := make(chan error, 1)
+	go func() {
+		var promptRes struct {
+			StopReason string `json:"stopReason"`
+		}
+		_, callErr := p.c.CallStreamWritten(t.Context(), "session/prompt", map[string]any{
+			"sessionId": newRes.SessionID,
+			"prompt":    []map[string]string{{"type": "text", "text": "await pending cancel"}},
+		}, &promptRes, nil)
+		if callErr == nil && promptRes.StopReason != "end_turn" {
+			callErr = fmt.Errorf("unexpected stopReason %q", promptRes.StopReason)
+		}
+		promptDone <- callErr
+	}()
+
+	// Receive reverse request and hold it unanswered until the fixture emits $/cancel_request.
+	ev := p.waitEvent(t, "terminal/create")
+	require.That(t, ev.Request != nil && ev.Request.MatchesID(json.RawMessage(`"rev-pend-77"`)) && ev.Request.Pending(), "reverse request not tracked")
+
+	cancelEv := p.waitEvent(t, "$/cancel_request")
+	require.That(t, strings.Contains(string(cancelEv.Params), `"rev-pend-77"`), string(cancelEv.Params))
 	require.That(t, !ev.Request.Pending(), "$/cancel_request did not revoke pending request")
+
+	// Late replies for the cancelled ID must fail locally with ErrStale without writing to wire.
 	require.That(t, errors.Is(ev.Request.Reply(t.Context(), map[string]any{}), ErrStale), "replied to cancelled reverse request")
+	require.That(t, errors.Is(ev.Request.Reject(t.Context(), -32601), ErrStale), "rejected cancelled reverse request")
+	require.NoError(t, <-promptDone)
+
+	// Subsequent RPCs must continue unimpeded, with zero unexpected wire replies recorded.
+	var listRes struct {
+		Sessions []any `json:"sessions"`
+	}
+	_, err = p.c.Call(t.Context(), "session/list", map[string]any{}, &listRes)
+	require.That(t, err == nil && len(listRes.Sessions) == 1, err, listRes)
+	require.That(t, p.countMethod(t, "reverse_cancelled") == 1 && p.countMethod(t, "unexpected_reverse_response") == 0, p.journalEntries(t))
 }
 
 func TestInterleavedCorrelationBackpressureAndNaturalExit(t *testing.T) {
@@ -386,7 +418,7 @@ time.sleep(0.5)
 	p.open(t)
 
 	barrier := make(chan struct{})
-	w, err := p.c.CallWritten(t.Context(), "session/prompt", map[string]string{
+	st, err := p.c.CallStatusWritten(t.Context(), "session/prompt", map[string]string{
 		"blob": strings.Repeat("p", 2<<20),
 	}, nil, barrier)
 	select {
@@ -394,5 +426,9 @@ time.sleep(0.5)
 	default:
 		t.Fatal("write barrier not closed on partial write")
 	}
-	require.That(t, !w && errors.Is(err, ErrUnknown), "partial write must report ErrUnknown", w, err)
+	require.That(t, st == WritePartial && errors.Is(err, ErrUnknown), "partial write must report WritePartial + ErrUnknown", st, err)
+
+	// Subsequent pre-write failure on closed client must report WriteNone without ErrUnknown.
+	stAfter, errAfter := p.c.CallStatusWritten(t.Context(), "session/list", nil, nil, nil)
+	require.That(t, stAfter == WriteNone && errors.Is(errAfter, ErrClosed) && !errors.Is(errAfter, ErrUnknown), stAfter, errAfter)
 }

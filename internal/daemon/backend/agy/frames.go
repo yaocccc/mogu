@@ -15,6 +15,7 @@ import (
 // Event is an inbound ACP server notification or reverse request.
 // The transport layer never auto-approves permissions or fabricates replies.
 type Event struct {
+	Seq     uint64
 	Method  string
 	Params  json.RawMessage
 	Request *Request
@@ -225,7 +226,9 @@ func (c *Client) frame(line []byte) error {
 			}
 			c.seen[key] = struct{}{}
 			c.requests[key] = r
+			c.frameSeq++
 			c.received++
+			ev.Seq = c.frameSeq
 			c.mu.Unlock()
 			ev.Request = r
 		} else {
@@ -245,7 +248,9 @@ func (c *Client) frame(line []byte) error {
 				c.mu.Unlock()
 			}
 			c.mu.Lock()
+			c.frameSeq++
 			c.received++
+			ev.Seq = c.frameSeq
 			c.mu.Unlock()
 		}
 		select {
@@ -295,11 +300,14 @@ func (c *Client) frame(line []byte) error {
 			return ErrProtocol
 		}
 		c.answered[n] = struct{}{}
+		c.frameSeq++
 		res.received = c.received
+		res.seq = c.frameSeq
 		call.reply <- res
 		delete(c.pending, n)
 		return nil
 	}
+	c.frameSeq++
 	if len(c.answered) < 65536 {
 		c.answered[n] = struct{}{}
 	}
