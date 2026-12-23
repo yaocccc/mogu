@@ -850,7 +850,14 @@ func (m *Model) workingLine(t *tab) string {
 			out = paint(status, th.Muted)
 		}
 	case meta.Phase == proto.PhaseFailed:
-		out = paint(m.tr("Backend exited: ", "后端已退出：")+line(meta.Error)+m.tr(" · send a message to retry", " · 发送消息以重试"), th.Error)
+		status := m.tr("Backend exited: ", "后端已退出：") + line(meta.Error)
+		switch {
+		case meta.SwitchState == "unknown":
+			status += m.tr(" · check receipt first", " · 请先核对回执")
+		case meta.SwitchState != "blocked" && slices.Contains(meta.Intents, "next"):
+			status += m.tr(" · send a new message to continue", " · 发送新消息以继续")
+		}
+		out = paint(status, th.Error)
 	case meta.Compacting:
 		out = render.AnimateWorkingLine(m.tr("Compacting…", "正在压缩…"), m.frame)
 	case wk.Active:

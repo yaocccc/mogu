@@ -311,6 +311,42 @@ describe('native handoff', () => {
     return {...env, tab, chooseRoute, submit}
   }
 
+  it('shows failed writer guidance on the working line only for the current receipt and intents', async () => {
+    const { tab } = await ready({ phase:'failed', error:'writer exited', switchState:'unknown', intents:['next'] })
+    const { mount } = await import('@vue/test-utils')
+    const { default: WorkingLine } = await import('@/features/transcript/WorkingLine.vue')
+    const { narrow } = await import('@/lib/media')
+    const { language } = await import('@/lib/i18n')
+    const original = { narrow:narrow.value, language:language.value }
+    const w = mount(WorkingLine, { props:{ tab } })
+    try {
+      language.value = 'zh'
+      narrow.value = true
+      await flush()
+      const status = () => w.get('[data-testid="working"]').text()
+      expect(status()).toBe('后端已退出 · 请先核对回执')
+      expect(w.get('span[title]').attributes('title')).toContain('writer exited')
+      narrow.value = false
+      language.value = 'en'
+      await flush()
+      expect(status()).toBe('Backend exited: writer exited · check receipt first')
+      const meta = tab.snapshot!.meta
+      tab.snapshot = snapshot('a', 2, [], { ...meta, switchState:'blocked' })
+      await flush()
+      expect(status()).toBe('Backend exited: writer exited')
+      tab.snapshot = snapshot('a', 3, [], { ...meta, switchState:'', intents:['steer'] })
+      await flush()
+      expect(status()).toBe('Backend exited: writer exited')
+      tab.snapshot = snapshot('a', 4, [], { ...meta, switchState:'', intents:['next'] })
+      await flush()
+      expect(status()).toBe('Backend exited: writer exited · send a new message to continue')
+    } finally {
+      w.unmount()
+      narrow.value = original.narrow
+      language.value = original.language
+    }
+  })
+
   it('keeps the handoff hint directly above the working line only for a different instance', async () => {
     const { tab, chooseRoute } = await ready({busy:true})
     const { mount } = await import('@vue/test-utils')

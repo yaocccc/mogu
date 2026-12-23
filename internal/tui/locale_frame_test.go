@@ -46,15 +46,28 @@ func TestFrameCopyFollowsLanguage(t *testing.T) {
 	if s := ansi.Strip(m.workingLine(tb)); s != "只读 · read_only" {
 		t.Fatalf("zh read-only %q", s)
 	}
-	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
-		meta.ReadOnly, meta.Availability, meta.Phase, meta.Error = false, "", proto.PhaseFailed, "pi exited 7"
-	})
-	if s := ansi.Strip(m.workingLine(tb)); s != "后端已退出：pi exited 7 · 发送消息以重试" {
-		t.Fatalf("zh failed %q", s)
-	}
-	m.setLanguage(i18n.English)
-	if s := ansi.Strip(m.workingLine(tb)); s != "Backend exited: pi exited 7 · send a message to retry" {
-		t.Fatalf("en failed %q", s)
+	for _, c := range []struct {
+		state   string
+		intents []string
+		zh, en  string
+	}{
+		{"unknown", []string{"next"}, " · 请先核对回执", " · check receipt first"},
+		{"blocked", []string{"next"}, "", ""},
+		{"", nil, "", ""},
+		{"", []string{"next"}, " · 发送新消息以继续", " · send a new message to continue"},
+	} {
+		patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
+			meta.ReadOnly, meta.Availability, meta.Phase, meta.Error = false, "", proto.PhaseFailed, "pi exited 7"
+			meta.SwitchState, meta.Intents = c.state, c.intents
+		})
+		m.setLanguage(i18n.Chinese)
+		if s := ansi.Strip(m.workingLine(tb)); s != "后端已退出：pi exited 7"+c.zh {
+			t.Fatalf("zh failed %+v: %q", c, s)
+		}
+		m.setLanguage(i18n.English)
+		if s := ansi.Strip(m.workingLine(tb)); s != "Backend exited: pi exited 7"+c.en {
+			t.Fatalf("en failed %+v: %q", c, s)
+		}
 	}
 	// Disconnected: the reconnect line.
 	m.conn = nil

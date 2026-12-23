@@ -25,7 +25,7 @@ const meta = computed(() => tabMeta(props.tab))
 
 const now = useClock(1000, daemonNow, () => !narrow.value && !!(meta.value?.working?.active || meta.value?.busy))
 
-type Line = { kind: 'spin' | 'done' | 'error' | 'muted'; text: string; parts?: string[] } | null
+type Line = { kind: 'spin' | 'done' | 'error' | 'muted'; text: string; title?: string; parts?: string[] } | null
 
 const metrics = (kind: 'spin' | 'done', parts: string[]): Line => ({ kind, text: parts.join(' · '), parts })
 
@@ -42,7 +42,17 @@ const line = computed<Line>(() => {
     const text = t('Read-only', '只读')
     return { kind: m.busy ? 'spin' : 'muted', text }
   }
-  if (m.phase === 'failed') return { kind: 'error', text: t('Backend exited: ', '后端已退出：') + oneLine(m.error) + t(' · send a message to retry', ' · 发送消息以重试') }
+  if (m.phase === 'failed') {
+    let hint = ''
+    if (m.switchState === 'unknown') hint = t(' · check receipt first', ' · 请先核对回执')
+    else if (m.switchState !== 'blocked' && m.intents?.includes('next')) {
+      hint = narrow.value ? t(' · send a new message', ' · 发送新消息') : t(' · send a new message to continue', ' · 发送新消息以继续')
+    }
+    const status = t('Backend exited', '后端已退出')
+    const detail = oneLine(m.error)
+    const title = status + (detail ? t(': ', '：') + detail : '') + hint
+    return { kind: 'error', text: narrow.value ? status + hint : title, title }
+  }
   if (narrow.value) return null
   if (m.compacting) return { kind: 'spin', text: t('Compacting context…', '正在压缩上下文…') }
   const w = m.working
@@ -65,7 +75,7 @@ const line = computed<Line>(() => {
       <!-- No spinner or tick in front: the line starts with "n turns" (a
            running line sweeps instead). Only an error keeps its icon. -->
       <Icon v-if="line.kind === 'error'" name="alert" :size="13" class="shrink-0" />
-      <span class="min-w-0 truncate font-mono tabular-nums" :class="line.kind === 'spin' && 'mg-sweep'" :title="line.text"
+      <span class="min-w-0 truncate font-mono tabular-nums" :class="line.kind === 'spin' && 'mg-sweep'" :title="line.title ?? line.text"
         ><template v-if="line.parts"
           ><template v-for="(p, i) in line.parts" :key="i"
             ><span v-if="i" class="px-1.5" :class="line.kind !== 'spin' && 'text-dim'" aria-hidden="true">·</span

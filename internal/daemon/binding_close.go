@@ -108,7 +108,7 @@ func writerReleased(err error) bool {
 // dropped the old writer's display and dialogs. A failed Close normally
 // retains the slot for retry. Forced cleanup fences writes even when the
 // execution policy doesn't turn the failure into a terminal writer exit.
-func (b *sessionBinding) applyRelease(err error, force, exited, recoverQueue bool) (failed bool) {
+func (b *sessionBinding) applyRelease(err error, force, exited, saved bool) (failed bool) {
 	fenceFailure := b.writer.ExecutionPolicy().FenceCleanupFailure
 	if writerReleased(err) {
 		b.detachWriter()
@@ -116,7 +116,9 @@ func (b *sessionBinding) applyRelease(err error, force, exited, recoverQueue boo
 	if force || fenceFailure {
 		b.cleanupFenced = exited || err != nil
 	}
-	if exited && err == driver.ErrUnconfirmedExit && recoverQueue {
+	if exited && err == driver.ErrUnconfirmedExit && saved {
+		// Reaping releases the runtime fence, not the delivery ledger,
+		// the queue pause or the backend's native mutation fence.
 		b.cleanupFenced = false
 	}
 	return exited || fenceFailure && err != nil

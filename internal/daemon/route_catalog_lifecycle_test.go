@@ -91,6 +91,42 @@ func (b *retryCatalogBinding) Close() error {
 	return driver.ErrUnconfirmedExit
 }
 
+func TestPiExitFencesUnsettledDispatch(t *testing.T) {
+	ctx := t.Context()
+	d := &retryCatalogDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}})}
+	f := newCatalogActor(t, d)
+	h, r := f.h, &f.h.routes
+	h.file = "" // Saved logical member without a primary file alias.
+	dir, err := h.s.catalogFor(ctx, h.state.Cwd, h.source, r.writer, h.source)
+	require.NoError(t, err)
+	row, err := h.s.index.SelectRoute(ctx, h.logicalID, dir.rows[0].RouteID, "", 0)
+	require.NoError(t, err)
+	h.setSelection(row)
+	op, _, err := h.s.index.RegisterOperation(ctx, catalog.Operation{
+		ID: "sent", LogicalID: row.ID, Route: r.selected, Intent: "next", Version: r.version,
+	}, []byte("once"))
+	require.NoError(t, err)
+	j := &routeInput{op: op, member: h.coldMember, route: dir.rows[0], v: proto.SubmitParams{Intent: "next", Text: "once"}}
+	r.sending = j
+	d.Plan(op.ID, drivertest.Script{AfterWrite: drivertest.Gate{Err: driver.ErrClosed}})
+	h.writeBound(j, r.writer)
+	receipt := nextCodexPost(t, h) // Delay the send result until after detach.
+	InstallReviewFault(h.s, op.ID, "unknown")
+	require.NoError(t, d.first.Close())
+	nextCodexPost(t, h)() // EOF: writer_closed cannot be recorded.
+	nextCodexPost(t, h)() // Reaped with ErrUnconfirmedExit.
+	receipt()
+
+	saved, err := h.s.index.Operation(ctx, op.ID)
+	require.NoError(t, err)
+	require.That(t, r.writer == nil && r.sending == j && saved.State == "send_attempting", saved)
+	err = h.submitInput(f.p, sessionCall{submit: &proto.SubmitParams{
+		OperationID: "fresh", Intent: "next", Text: "fresh", RouteID: r.selected, ExpectedSelectionVersion: &r.version,
+	}}, nil)
+	require.That(t, err != nil && wireErr(err).Reason == "binding_closing", err, r.queue.len())
+	require.That(t, r.cleanupFenced && r.queue.len() == 0 && d.Counts().NativeSends == 1, d.Counts())
+}
+
 func TestPiRetryCatalogAfterResume(t *testing.T) {
 	ctx := t.Context()
 	d := &retryCatalogDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{{Provider: "p", ID: "m"}}})}

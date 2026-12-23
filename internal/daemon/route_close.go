@@ -264,12 +264,13 @@ func (h *handle) releaseRouteWriter(mode releaseMode, reply func(error)) {
 				h.stopLiveDisplay(true)
 				h.dropRouteDialogs(w)
 			}
-			// Only an already bound queue with no ambiguous dispatch may
-			// resume after reaping. The native mutation fence is separate.
-			recoverQueue := exited && e == driver.ErrUnconfirmedExit && h.creation == nil &&
-				r.queue.len() > 0 && !r.hasDebt() && !r.inFlight() && !r.unresolved()
-			if r.applyRelease(e, force, exited, recoverQueue) {
+			// If writer_closed failed to settle a send, its callback cannot
+			// clear it after detach. Keep new submissions fenced.
+			saved := r.sending == nil && h.creation == nil && h.logicalID != "" &&
+				h.coldMember.Key.ID != "" && h.coldMember.Key == w.Source().Key
+			if r.applyRelease(e, force, exited, saved) {
 				h.phase, h.failure = proto.PhaseFailed, "writer exited"
+				h.reconcileIdleTail()
 				h.publish()
 			} else if e == nil {
 				h.refreshSelectedFile()
