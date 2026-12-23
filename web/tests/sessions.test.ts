@@ -460,25 +460,31 @@ describe('native handoff', () => {
     expect(createdReq?.params).toMatchObject({ routeId: target.routeId })
     await other.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 } })
     await other.reply(Methods.SessionSubscribe, { revision: 1, meta: { session: 'H2', logicalId: 'B', source: target.backendId, phase: 'live', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 }, items: [] })
-    await other.reply(Methods.SessionSubmit, { operationId: (other.pending(Methods.SessionSubmit)!.params as { operationId: string }).operationId, logicalId: 'B', state: 'accepted', seq: 5 })
+    const firstSubmit = other.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
+    expect(firstSubmit.handoff).toBe(true)
+    await other.reply(Methods.SessionSubmit, { operationId: firstSubmit.operationId, logicalId: 'B', state: 'accepted', seq: 5 })
     expect(await sent).toBe(true)
+    expect(restored!.handoffBackend).toBeUndefined()
 
-    // Defense-in-depth: a restored handoff draft missing handoffBackend must also block silent fallback.
-    other.connection.disconnect()
-    sessionStorage.clear()
-    localStorage.setItem(storageKey('daemon', URL, 'views:v3'), JSON.stringify({
-      v: 3,
-      creations: [{ cwd: '/project', id: 'legacy-handoff', released: true, data: { draft: handoffText, at: 1 } }],
-      drafts: {},
-    }))
-    const legacy = await setup({}, true)
-    const orphan = legacy.store.sessions.tabs.find(t => t.creationId === 'legacy-handoff')
-    expect(orphan).toBeDefined()
-    legacy.store.activate(orphan!.id)
-    const legacyBlocked = legacy.store.send(orphan!.id, handoffText + 'check')
-    await legacy.reply(Methods.ModelsPreview, { routes: [source], defaultRoute: source.routeId, current: { id: 'm1' }, thinking: '', models: [] })
-    expect(await legacyBlocked).toBe(false)
-    expect(legacy.sock().methods()).not.toContain(Methods.SessionNew)
+    // Second ordinary turn on the created session must not pass handoff=true.
+    const follow = other.store.send(restored!.id, 'normal follow-up')
+    const secondSubmit = other.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
+    expect(secondSubmit.handoff).toBeUndefined()
+    await other.reply(Methods.SessionSubmit, { operationId: secondSubmit.operationId, logicalId: 'B', state: 'accepted', seq: 6 })
+    expect(await follow).toBe(true)
+
+    // Ordinary New drafts whose text starts with the same Markdown headings are NOT misclassified as handoffs.
+    const ordinary = other.store.newDraft('/project')
+    other.store.activate(ordinary.id)
+    const ordinarySend = other.store.send(ordinary.id, handoffText + 'ordinary message')
+    await other.reply(Methods.ModelsPreview, { routes: [source], defaultRoute: source.routeId, current: { id: 'm1' }, thinking: '', models: [] })
+    expect(other.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: source.routeId })
+    await other.reply(Methods.SessionNew, { session: { session: 'H3', logicalId: 'C', cwd: '/project', selectedRoute: source.routeId, selectionVersion: 1 } })
+    await other.reply(Methods.SessionSubscribe, { revision: 1, meta: { session: 'H3', logicalId: 'C', source: source.backendId, phase: 'live', cwd: '/project', selectedRoute: source.routeId, selectionVersion: 1 }, items: [] })
+    const ordinarySubmit = other.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
+    expect(ordinarySubmit.handoff).toBeUndefined()
+    await other.reply(Methods.SessionSubmit, { operationId: ordinarySubmit.operationId, logicalId: 'C', state: 'accepted', seq: 7 })
+    expect(await ordinarySend).toBe(true)
   })
 
   it('opens a background handoff draft without stealing active tab or input focus', async () => {

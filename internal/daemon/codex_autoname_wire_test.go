@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,26 +92,52 @@ func TestCodexAutoName(t *testing.T) {
 }
 
 func TestCodexAutoNameSkipsHandoffDraft(t *testing.T) {
-	const generated = "Unexpected handoff title"
-	e := queueEdgeFixture(t)
-	src := e.warmPi(t, "pi-src", "private source context")
-	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
-		Session: src.Session, TargetBackend: "cx",
+	const generated = "Generated title"
+	t.Run("handoff_flag_suppresses_autoname_even_if_edited", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		src := e.warmPi(t, "pi-src", "private source context")
+		draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
+			Session: src.Session, TargetBackend: "cx",
+		})
+		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
+			"autoTitle": generated, "writerProvider": "custom",
+		})
+		s := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx-handoff", RouteID: e.cx}).Session
+		edited := strings.Replace(draft.Text, "# Conversation Handoff", "Context summary", 1) + "Continue on Codex"
+		v := s.SelectionVersion
+		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{
+			Session: s.Session, RouteID: e.cx, ExpectedSelectionVersion: &v,
+			OperationID: "first-handoff", Text: edited, Intent: "next", Handoff: true,
+		})
+		require.That(t, op.State == "accepted", op)
+		e.await(t, "first-handoff", "completed")
+		// Neither the handoff turn nor a subsequent ordinary turn may trigger auto-naming.
+		e.submit(s.Session, e.cx, "second-normal", "next request", s.SelectionVersion, "accepted")
+		e.await(t, "second-normal", "completed")
+		snap := e.w.snapshot(s.Session)
+		require.That(t, snap.Meta.Name == "" && !strings.Contains(stringify(snap.Items), generated), snap)
+		require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 2)
+		e.stop()
+		require.That(t, e.cxCount(t, "title") == 0 && e.cxCount(t, "titleTurn") == 0 && e.cxCount(t, "thread/name/set") == 0,
+			"handoff draft triggered unexpected auto-title inference",
+			e.cxCount(t, "title"), e.cxCount(t, "titleTurn"), e.cxCount(t, "thread/name/set"))
 	})
-	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
-		"autoTitle": generated, "writerProvider": "custom",
+
+	t.Run("ordinary_message_with_handoff_heading_still_autonames", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		text := "# Conversation Handoff\n\n## Current Request\n\nInvestigate the cache bug"
+		quoted, err := json.Marshal(text)
+		require.NoError(t, err)
+		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
+			"autoTitle": generated, "titleInput": string(quoted), "writerProvider": "custom",
+		})
+		s := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx-ordinary", RouteID: e.cx}).Session
+		e.submit(s.Session, e.cx, "ordinary-heading", text, s.SelectionVersion, "accepted")
+		e.await(t, "ordinary-heading", "completed")
+		waitFor(t, 5*time.Second, "ordinary message auto-title completes", func() bool {
+			return e.cxCount(t, "thread/name/set") == 1
+		})
+		e.stop()
+		require.That(t, e.cxCount(t, "title") == 1 && e.cxCount(t, "titleTurn") == 1 && e.cxCount(t, "thread/name/set") == 1)
 	})
-	s := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx-handoff", RouteID: e.cx}).Session
-	e.submit(s.Session, e.cx, "first-handoff", draft.Text+"Continue on Codex", s.SelectionVersion, "accepted")
-	e.await(t, "first-handoff", "completed")
-	// Neither the handoff turn nor a subsequent ordinary turn may trigger auto-naming.
-	e.submit(s.Session, e.cx, "second-normal", "next request", s.SelectionVersion, "accepted")
-	e.await(t, "second-normal", "completed")
-	snap := e.w.snapshot(s.Session)
-	require.That(t, snap.Meta.Name == "" && !strings.Contains(stringify(snap.Items), generated), snap)
-	require.That(t, e.cxCount(t, "create") == 1 && e.cxCount(t, "turn/start") == 2)
-	e.stop()
-	require.That(t, e.cxCount(t, "title") == 0 && e.cxCount(t, "titleTurn") == 0 && e.cxCount(t, "thread/name/set") == 0,
-		"handoff draft triggered unexpected auto-title inference",
-		e.cxCount(t, "title"), e.cxCount(t, "titleTurn"), e.cxCount(t, "thread/name/set"))
 }

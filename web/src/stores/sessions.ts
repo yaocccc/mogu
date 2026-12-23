@@ -7,7 +7,7 @@ import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetQueued, keepQueued, queuedIds, resolveQueued } from './queuedInput'
-import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, historyRoute, identity, initialRoute, isHandoffDraftText, matchesSession, newOperationId, nextRoute, noUsableModels, preferredSpeed, preferredThinking, routeOwner, uncertain } from './routes'
+import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, historyRoute, identity, initialRoute, matchesSession, newOperationId, nextRoute, noUsableModels, preferredSpeed, preferredThinking, routeOwner, uncertain } from './routes'
 import { loadPreview, pendingPreview, previewKey, previews } from './modelPreviews'
 import type { DaemonInfo, SessionInfo, DequeueResult, ModelRoute, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
@@ -1440,17 +1440,13 @@ async function createSessionForTab(
       tab.projectCwd !== project || tab.cwd !== cwd) {
     throw new Error(t('Worktree selection changed before sending', '发送前工作树选择已改变'))
   }
-  const handoffText = tab.pending || tab.draft
-  const route = initialRoute(catalog, { staged, handoffBackend: tab.handoffBackend, draft: handoffText })
+  const route = initialRoute(catalog, { staged, handoffBackend: tab.handoffBackend })
   if (!route) {
     if (!catalog.routes?.some(r => r.available)) {
       throw new Error(`${noUsableModels()}. ${checkModelHost()}`)
     }
     if (tab.handoffBackend) {
       throw new Error(t('Handoff target backend is unavailable. Choose a model in /model before sending.', '交接目标后端当前不可用，请在 /model 中重新选择模型后再发送。'))
-    }
-    if (isHandoffDraftText(handoffText)) {
-      throw new Error(t('Handoff target backend is missing. Choose a model in /model before sending.', '缺少交接目标后端，请在 /model 中重新选择模型后再发送。'))
     }
     throw new Error(chooseModel())
   }
@@ -1473,7 +1469,6 @@ async function createSessionForTab(
   tab.file = info.file || ''
   tab.session = info.session
   tab.staged = {}
-  delete tab.handoffBackend
   tab.creationId = undefined
   tab.receipt = undefined
   setAttempting(false)
@@ -1576,11 +1571,13 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
     persist()
     attempting = true
     const membership = tab.pendingIds
-    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, localRoute: true, thinking: thinking ?? '', expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
+    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, localRoute: true, ...(tab.handoffBackend ? { handoff: true } : {}), thinking: thinking ?? '', expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
     check()
     if (op.logicalId !== m.logicalId || op.operationId !== operationId) throw new Error('receipt identity mismatch')
     attempting = false
     const latest = mergeOperation(tab, op, membership === tab.pendingIds)
+    const admitted = !!latest && ['accepted','completed','settled','queued'].includes(latest.state)
+    if (admitted || (latest && uncertain(latest))) delete tab.handoffBackend
     if (latest?.state === 'queued') {
       if (!idleSend) toast('info', t('Queued for the next turn', '已排入下轮队列'))
       void queryReceipt(tab, operationId)
@@ -1588,7 +1585,7 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
     tab.pending = ''
     tab.sending = false
     persist()
-    return !!latest && ['accepted','completed','settled','queued'].includes(latest.state)
+    return admitted
   } catch (e) {
     if (getTab(tab.id)) {
       if (tab.firstEcho?.operationId === submitted) tab.firstEcho = undefined
@@ -1603,6 +1600,7 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
           ? t('Write blocked: an outcome is unconfirmed or native history has not been verified · draft restored', '写入被阻止：存在结果未确认的操作或原生历史尾部尚未核验 · 草稿已恢复')
           : t('Not submitted · draft restored: ', '未提交 · 草稿已恢复：') + (e.reason === 'unsupported_images' ? failureMessage(e.reason) : routeLabel(errorMessage(e))))
       } else if (submitted) {
+        delete tab.handoffBackend
         tab.pending = ''
         tab.sending = false
         if (e instanceof MoguError && !e.local && e.code !== Codes.Unknown && tab.receipt?.operationId === submitted) void queryReceipt(tab,submitted)

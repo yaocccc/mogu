@@ -79,14 +79,9 @@ export function sessionRoutes(tab: Tab | null | undefined, routes?: ModelRoute[]
   if (!source || source === 'mixed') return list
   return list.filter(r => r.backendId === source)
 }
-/** Reports whether text begins with an explicit handoff draft envelope. */
-export function isHandoffDraftText(text?: string): boolean {
-  return /^[ \t\r\n]*# Conversation Handoff[ \t]*(?:\r?\n|$)/.test(text ?? '')
-}
-
 export function initialRoute(
   catalog: ModelsPreviewResult,
-  tab: Pick<Tab, 'staged'> & Partial<Pick<Tab, 'handoffBackend' | 'draft'>>,
+  tab: Pick<Tab, 'staged'> & Partial<Pick<Tab, 'handoffBackend'>>,
 ): ModelRoute | undefined {
   const list = catalog.routes ?? []
   if (tab.staged.routeId) {
@@ -98,10 +93,6 @@ export function initialRoute(
       if (def) return def
     }
     return list.find(r => r.available && r.backendId === tab.handoffBackend)
-  }
-  if (isHandoffDraftText(tab.draft)) {
-    // Defense-in-depth: never silently route a handoff draft without a known target to defaultRoute.
-    return undefined
   }
   const id = catalog.defaultRoute
   return id ? list.find(r => r.available && r.routeId === id) : undefined
@@ -160,7 +151,7 @@ export async function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
     if (meta.source && meta.source !== 'mixed' && route.backendId !== meta.source) return false
   }
   tab.staged = { routeId: route.routeId, thinking }
-  if (!tab.session && !tab.logicalId && (tab.handoffBackend || isHandoffDraftText(tab.draft))) {
+  if (!tab.session && !tab.logicalId && tab.handoffBackend) {
     tab.handoffBackend = route.backendId
   }
   if (key) {

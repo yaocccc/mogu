@@ -29,24 +29,6 @@ const (
 var reservedHeading = regexp.MustCompile(`(?m)^(### User|### Assistant|## Current Request)$`)
 var messageHeading = regexp.MustCompile("(?m)^(?:" + userHeading + "|" + assistantHeading + ")")
 var requestHeading = regexp.MustCompile("(?m)^" + request)
-var handoffHeader = regexp.MustCompile(`^[ \t\r\n]*# Conversation Handoff[ \t]*(?:\r?\n|$)`)
-var currentRequestLine = regexp.MustCompile(`(?m)^## Current Request[ \t]*(?:\r?\n|$)`)
-
-// CurrentRequest extracts only the user's new request from an explicit handoff
-// draft. When text starts with the handoff envelope header, it fails closed and
-// never exposes carried-over history even if the draft was manually edited or
-// its request heading was removed.
-func CurrentRequest(text string) (string, bool) {
-	if !handoffHeader.MatchString(text) {
-		return text, false
-	}
-	locs := currentRequestLine.FindAllStringIndex(text, -1)
-	if len(locs) == 0 {
-		return "", true
-	}
-	last := locs[len(locs)-1]
-	return strings.TrimLeft(text[last[1]:], "\r\n"), true
-}
 
 type message struct {
 	heading, body string

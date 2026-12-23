@@ -26,7 +26,10 @@ func (h *handle) beginRouteNotice(j *routeInput) {
 	if j.op.Intent != "next" {
 		return
 	}
-	input, _ := handoff.CurrentRequest(j.v.Text)
+	input := j.v.Text
+	if j.v.Handoff {
+		input = ""
+	}
 	h.routes.notice = h.newNotice(input)
 	if n := h.routes.notice; n != nil {
 		n.op = j.op.ID

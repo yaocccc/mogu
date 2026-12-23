@@ -123,7 +123,7 @@ No `mogud: notify:` line means no request failed, not that one was sent: `2xx` r
 
 Handle absent optional fields as `nil` in Lua; omitted `multiSelect` means false. Free-form questions omit `options`, and oversized events can drop trailing questions or options. `mogud` clips long text with an ellipsis (at most 32 KiB per field and 256 KiB per event).
 
-The payload excludes reasoning traces, full tool arguments and results, configuration credentials, system prompts and handoff draft history prefixes (explicit handoff drafts expose only the request after `## Current Request`, failing closed if that heading is missing). Codex confirmations can include the backend's reason; approval choice lists omit the description to avoid disclosing commands or hostnames.
+The payload excludes reasoning traces, full tool arguments and results, configuration credentials, system prompts and explicit handoff draft inputs (`session.submit` with `handoff:true` omits `turn.input` so carried-over history never leaks even if edited; ordinary messages are not parsed for Markdown headings). Codex confirmations can include the backend's reason; approval choice lists omit the description to avoid disclosing commands or hostnames.
 
 Ignore unknown fields and event types; they can be added without bumping `version`. Treat `error.type` and `approval.type` as descriptive values rather than an exhaustive list.
 

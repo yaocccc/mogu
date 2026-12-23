@@ -167,8 +167,8 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 当 `meta.actions.handoff` 为 `true` 时，客户端可调用 `session.handoff {"session","targetBackend","target"?}` 显式准备跨后端草稿。daemon 读取源会话经核验一致的历史快照，返回 `{"targetBackend","cwd","projectCwd"?,"text"}`，其中 `text` 为以 `## Current Request` 结尾、受容量上限约束的 Markdown 摘要：
 
-1. `session.handoff` 严格只读：不启动目标写者、不创建会话、不提交 prompt、不迁移排队消息，也不修改源会话。同一冷会话的并发预览共享单次只读快照，受服务端有界并发约束，并在所有请求方断开或会话退出时及时取消。
-2. 客户端须核验返回的 `targetBackend` 与请求一致，并在新的独立可编辑草稿中独立固定 `targetBackend`（及 `cwd` / `projectCwd`），目标不可用时不得静默回退到其他后端的 `defaultRoute`。仅在用户核对并显式提交后，客户端才在目标后端调用 `session.new` 和 `session.submit`；最终发出的首条消息按普通用户消息渲染即可。
+1. `session.handoff` 严格只读：不启动目标写者、不创建会话、不提交 prompt、不迁移排队消息，也不修改源会话。每个会话同时最多执行一个 `session.handoff` 请求（并发请求直接返回 `unavailable/handoff_busy`），受服务端有界并发约束，并在请求方断开或会话退出时及时取消。
+2. 客户端须核验返回的 `targetBackend` 与请求一致，并在新的独立可编辑草稿中独立固定 `targetBackend`（及 `cwd` / `projectCwd`），目标不可用时不得静默回退到其他后端的 `defaultRoute`。仅在用户核对并显式提交后，客户端才在目标后端调用 `session.new` 和 `session.submit`（带上 `handoff:true`）；最终发出的首条消息按普通用户消息渲染即可。
 3. 复制的历史会静默遮住常见凭据值并保留普通词语；遇到续行或转义导致凭据边界不明确时，将该条历史消息替换为 `[redacted]`。被拒时返回 `unavailable`，可能的原因包括 `handoff_unsupported`、`handoff_target_unavailable`、`handoff_busy`、`handoff_empty`、`handoff_budget`、`handoff_credential_material`、`handoff_unextractable_text`、`handoff_unverified` 或 `cwd_changed`。
 
 
@@ -190,7 +190,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 **提交输入**
 
-`session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,thinking?}` 在当前会话所属后端实例上支持 `next`、`steer` 和 `followUp`（指定其他实例的路由会返回 `unavailable/handoff_required`）。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
+`session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,handoff?,thinking?}` 在当前会话所属后端实例上支持 `next`、`steer` 和 `followUp`（指定其他实例的路由会返回 `unavailable/handoff_required`）。显式提交交接草稿时设置 `handoff:true`，以显式元数据省略通知中的 `turn.input` 并跳过自动标题推理，避免解析可编辑的 Markdown 正文。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
 
 - `switchState` 描述路由状态（`waiting`、`preparing`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
 - `intents` 列出当前普通输入可用的意图。空闲时提交 `next`；运行中且目标路由与思考档位与当前活动轮次一致时，客户端按 `steer` → `next` → `followUp` 优先选择已声明的意图；若目标路由或思考档位已变更，则始终提交 `next`。

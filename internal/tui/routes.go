@@ -182,11 +182,11 @@ func (m *Model) footerBackend(t *tab) string {
 		all = pv.Routes
 	}
 	var sources []string
-	if r.RouteID == "" && t.handoffBackend != "" {
+	if r.RouteID == "" && t.session == "" && t.handoffBackend != "" {
 		sources = []string{t.handoffBackend}
 	}
 	filters := backendChoices(all, sources)
-	if len(filters) < 2 && !t.actions().Handoff && t.handoffBackend == "" {
+	if len(filters) < 2 && !t.actions().Handoff && !(t.session == "" && t.handoffBackend != "") {
 		return ""
 	}
 	for _, b := range filters {

@@ -109,7 +109,7 @@ func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft stri
 	maputil.Put(&t.unsent, op, echo{source: t.logicalID, draft: draft, images: images})
 	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"})
 	speed := m.submitSpeed(t, id, intent)
-	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images}
+	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images, Handoff: t.handoffBackend != ""}
 	p.LocalRoute = true
 	_, p.Thinking = m.selectedRoute(t)
 	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: draft, op: op}, p}
@@ -384,9 +384,12 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 			delete(t.uncertain, s.OperationID)
 			m.warn(m.unsentWarning(t, s.Reason))
 		}
-	case delivered:
-		delete(t.unsent, s.OperationID)
-		delete(t.uncertain, s.OperationID)
+	case delivered, s.State == "queued":
+		t.handoffBackend = ""
+		if delivered {
+			delete(t.unsent, s.OperationID)
+			delete(t.uncertain, s.OperationID)
+		}
 	case s.State == "unknown" || s.State == "failed" || s.State == "acknowledged":
 		m.holdOperation(t, s.OperationID)
 	}
@@ -666,6 +669,7 @@ func (m *Model) holdInput(t *tab, id string, body echo) {
 }
 
 func (m *Model) holdOperation(t *tab, id string) {
+	t.handoffBackend = ""
 	if body, ok := t.unsent[id]; ok {
 		delete(t.unsent, id)
 		m.holdInput(t, id, body)

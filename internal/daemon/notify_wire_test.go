@@ -280,9 +280,14 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 	})
 	next := e.newEdgeSession(e.cx, "notify-cx")
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command", "input"}, "choiceOptions": true})
-	e.submit(next.Session, e.cx, "transfer", draft.Text+"public input", next.SelectionVersion, "accepted")
+	v := next.SelectionVersion
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: next.Session, RouteID: e.cx, ExpectedSelectionVersion: &v,
+		OperationID: "transfer", Text: draft.Text + "public input", Intent: "next", Handoff: true,
+	})
+	require.That(t, op.State == "accepted", op)
 	approval := events.next(t, "approval.required")
-	require.That(t, approval.Approval != nil && approval.Approval.Type == "commandExecution" && approval.Turn != nil && approval.Turn.Input == "public input", approval)
+	require.That(t, approval.Approval != nil && approval.Approval.Type == "commandExecution" && approval.Turn != nil && approval.Turn.Input == "", approval)
 	rawApproval, _ := json.Marshal(approval)
 	require.That(t, !strings.Contains(string(rawApproval), "fixture action") && !strings.Contains(string(rawApproval), "private history") && !strings.Contains(string(rawApproval), "Conversation Handoff"), approval)
 	target := coldEdge(t, e, approval.Session.LogicalID)
@@ -291,17 +296,22 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 	edgeAnswer(e.w, target.Session, dialogs[0])
 	input := events.next(t, "input.required")
 	require.That(t, len(input.Questions) == 1 && input.Questions[0].Question == "Which?" && len(input.Questions[0].Options) == 2, input)
-	require.That(t, input.Turn != nil && input.Turn.Input == "public input" && !strings.Contains(stringify(input), "private history") && !strings.Contains(stringify(input), "Conversation Handoff"), input)
+	require.That(t, input.Turn != nil && input.Turn.Input == "" && !strings.Contains(stringify(input), "private history") && !strings.Contains(stringify(input), "Conversation Handoff"), input)
 	view := e.w.until(target.Session, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 && s.Meta.Dialogs[0].Method == "select" })
 	d := view.Meta.Dialogs[0]
 	e.w.call("session.dialog", proto.DialogResponse{Session: target.Session, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: &d.Options[0]}, nil)
 	event := events.next(t, "turn.completed")
-	require.That(t, event.Backend == "codex" && event.Turn != nil && event.Turn.Input == "public input" && event.Turn.Output == "fixture answer", event)
+	require.That(t, event.Backend == "codex" && event.Turn != nil && event.Turn.Input == "" && event.Turn.Output == "fixture answer", event)
 	require.That(t, !strings.Contains(stringify(event), "private history") && !strings.Contains(stringify(event), "Conversation Handoff"), event)
+	// A subsequent ordinary message in the same session still reports turn.input normally.
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
+	e.submit(next.Session, e.cx, "follow-up", "public follow-up", next.SelectionVersion, "accepted")
+	follow := events.next(t, "turn.completed")
+	require.That(t, follow.Turn != nil && follow.Turn.Input == "public follow-up", follow)
 	events.quiet(t)
 }
 
-func TestNotifyHandoffEditedAndFailClosed(t *testing.T) {
+func TestNotifyHandoffMetadataDecoupledFromMarkdown(t *testing.T) {
 	e, events := notifyFixture(t)
 	m := e.warmPi(t, "first", "private history")
 	events.next(t, "turn.completed")
@@ -309,17 +319,24 @@ func TestNotifyHandoffEditedAndFailClosed(t *testing.T) {
 		Session: m.Session, TargetBackend: "cx",
 	})
 
-	edited := strings.Replace(draft.Text, "### Assistant\n\nFixture prompt completed\n\n", "", 1) + "edited request"
+	// 1. Even if the user strips all handoff Markdown headings, Handoff=true never leaks history.
+	edited := strings.NewReplacer("# Conversation Handoff", "Notes", "## Current Request\n\n", "").Replace(draft.Text) + "edited request"
 	next := e.newEdgeSession(e.cx, "notify-cx-edited")
-	e.submit(next.Session, e.cx, "edited", edited, next.SelectionVersion, "accepted")
+	v := next.SelectionVersion
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: next.Session, RouteID: e.cx, ExpectedSelectionVersion: &v,
+		OperationID: "edited", Text: edited, Intent: "next", Handoff: true,
+	})
+	require.That(t, op.State == "accepted", op)
 	ev := events.next(t, "turn.completed")
-	require.That(t, ev.Turn != nil && ev.Turn.Input == "edited request" && !strings.Contains(stringify(ev), "private history") && !strings.Contains(stringify(ev), "Conversation Handoff"), ev)
+	require.That(t, ev.Turn != nil && ev.Turn.Input == "" && !strings.Contains(stringify(ev), "private history"), ev)
 
-	noHeading := strings.Replace(draft.Text, "## Current Request\n\n", "", 1) + "missing heading"
-	next2 := e.newEdgeSession(e.cx, "notify-cx-noheading")
-	e.submit(next2.Session, e.cx, "noheading", noHeading, next2.SelectionVersion, "accepted")
+	// 2. An ordinary user message starting with identical Markdown headings is NOT misclassified as handoff.
+	ordinary := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nuser notes\n\n## Current Request\n\nkeep full text"
+	next2 := e.newEdgeSession(e.cx, "notify-cx-ordinary")
+	e.submit(next2.Session, e.cx, "ordinary", ordinary, next2.SelectionVersion, "accepted")
 	ev2 := events.next(t, "turn.completed")
-	require.That(t, ev2.Turn != nil && ev2.Turn.Input == "" && !strings.Contains(stringify(ev2), "private history") && !strings.Contains(stringify(ev2), "Conversation Handoff"), ev2)
+	require.That(t, ev2.Turn != nil && ev2.Turn.Input == ordinary, ev2)
 	events.quiet(t)
 }
 

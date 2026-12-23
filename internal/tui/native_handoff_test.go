@@ -229,17 +229,65 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 		drain(t, m, m.send(false))
 		noQueuedRequest(t, d)
 
-		// Restoring cx lets the handoff draft send explicitly to cx.
+		// Restoring cx lets the handoff draft send explicitly to cx with Handoff=true.
 		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "B"}
 
+		createdSnap := snapshot("new-cx")
+		createdSnap.Meta.LogicalID = "L-cx"
+		createdSnap.Meta.Source = "cx"
+		createdSnap.Meta.SelectedRoute = "A"
+		createdSnap.Meta.SelectedThinking = "high"
+		createdSnap.Meta.SelectionVersion = 0
+		createdSnap.Meta.Busy = false
+		createdSnap.Meta.Intents = []string{"next"}
 		d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new-cx", LogicalID: "L-cx", SelectedRoute: "A"}}, nil))
-		d.on(proto.MethodSessionSubscribe, fixedReply(snapshot("new-cx"), nil))
+		d.on(proto.MethodSessionSubscribe, fixedReply(createdSnap, nil))
+		d.on(proto.MethodSessionSubmit, func(f proto.Frame) (any, *proto.Error) {
+			p, _ := decode[proto.SubmitParams](f.Params)
+			lid := "L-cx"
+			if p.Session == "new-pi" {
+				lid = "L-pi"
+			}
+			return proto.OperationStatus{LogicalID: lid, OperationID: p.OperationID, RouteID: p.RouteID, State: "accepted"}, nil
+		})
 		drain(t, m, m.send(false))
 		f := req(t, d)
 		require.That(t, f.Method == proto.MethodSessionNew, f.Method)
 		var createParams proto.SessionNewParams
 		require.NoError(t, json.Unmarshal(f.Params, &createParams))
 		require.That(t, createParams.RouteID == "A", createParams)
+		var firstSubmit proto.SubmitParams
+		expect(t, d, proto.MethodSessionSubmit, &firstSubmit)
+		require.That(t, firstSubmit.Handoff && firstSubmit.RouteID == "A", firstSubmit)
+		require.That(t, nt.handoffBackend == "", "handoff flag should clear after first accepted submit", nt.handoffBackend)
+
+		// Second ordinary turn on the created session must not set Handoff.
+		nt.setDraft("ordinary follow-up")
+		drain(t, m, m.send(false))
+		var secondSubmit proto.SubmitParams
+		expect(t, d, proto.MethodSessionSubmit, &secondSubmit)
+		require.That(t, !secondSubmit.Handoff && secondSubmit.Text == "ordinary follow-up", secondSubmit)
+
+		// Ordinary draft starting with the same Markdown heading is NOT treated as a handoff draft.
+		ordinary := m.addTab(x.cwd)
+		m.cur = ordinary
+		ordinary.setDraft(handoffText + "ordinary user note")
+		ordRoute, _ := m.selectedRoute(ordinary)
+		require.That(t, ordRoute.RouteID == "B" && ordRoute.BackendID == "pi", ordRoute)
+		ordSnap := snapshot("new-pi")
+		ordSnap.Meta.LogicalID = "L-pi"
+		ordSnap.Meta.Source = "pi"
+		ordSnap.Meta.SelectedRoute = "B"
+		ordSnap.Meta.SelectedThinking = ""
+		ordSnap.Meta.SelectionVersion = 0
+		ordSnap.Meta.Busy = false
+		ordSnap.Meta.Intents = []string{"next"}
+		d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new-pi", LogicalID: "L-pi", SelectedRoute: "B"}}, nil))
+		d.on(proto.MethodSessionSubscribe, fixedReply(ordSnap, nil))
+		drain(t, m, m.send(false))
+		var ordSubmit proto.SubmitParams
+		expect(t, d, proto.MethodSessionSubmit, &ordSubmit)
+		require.That(t, !ordSubmit.Handoff && ordSubmit.RouteID == "B", ordSubmit)
 	})
 }
 

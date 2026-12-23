@@ -743,6 +743,7 @@ export interface SelectRouteParams extends SessionHandle {
 }
 export interface SubmitParams extends SelectRouteParams {
   localRoute?: boolean
+  handoff?: boolean
   speed?: string
   operationId: string
   intent: 'next' | 'steer' | 'followUp'

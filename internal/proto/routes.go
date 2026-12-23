@@ -40,8 +40,11 @@ type SelectionResult struct {
 }
 type SubmitParams struct {
 	// A local selection is frozen by this request, independent of other tabs.
-	LocalRoute bool   `json:"localRoute,omitempty"`
-	Thinking   string `json:"thinking,omitempty"`
+	LocalRoute bool `json:"localRoute,omitempty"`
+	// Handoff marks an explicit handoff draft submission carrying carried-over
+	// context. Notifications omit turn.input and backends skip auto-title inference.
+	Handoff  bool   `json:"handoff,omitempty"`
+	Thinking string `json:"thinking,omitempty"`
 	// Speed applies only to this next turn. Empty inherits backend settings.
 	Speed                    string       `json:"speed,omitempty"`
 	Session                  string       `json:"session"`
