@@ -21,19 +21,67 @@ import (
 
 type queueTestDriver struct {
 	*drivertest.Fake
-	policy    driver.ExecutionPolicy
-	mu        sync.Mutex
-	liveGate  drivertest.Gate
-	checkNext func(context.Context) error
-	dequeue   func(context.Context) (driver.QueueSnapshot, error)
-	sendDisp  func(driver.Input) driver.Disposition
-	idleFn    func(context.Context) (bool, error)
-	bindings  []driver.Binding
+	policy       driver.ExecutionPolicy
+	mu           sync.Mutex
+	openGate     drivertest.Gate
+	openCount    atomic.Int32
+	liveGate     drivertest.Gate
+	liveModelsFn func(context.Context, *driver.ModelList) ([]driver.RouteModel, error)
+	checkNext    func(context.Context) error
+	dequeue      func(context.Context) (driver.QueueSnapshot, error)
+	sendDisp     func(driver.Input) driver.Disposition
+	idleFn       func(context.Context) (bool, error)
+	bindings     []driver.Binding
 }
 
 func (d *queueTestDriver) ExecutionPolicy() driver.ExecutionPolicy { return d.policy }
 
+func (d *queueTestDriver) setIdleFn(fn func(context.Context) (bool, error)) {
+	d.mu.Lock()
+	d.idleFn = fn
+	d.mu.Unlock()
+}
+
+func (d *queueTestDriver) setSendDisp(fn func(driver.Input) driver.Disposition) {
+	d.mu.Lock()
+	d.sendDisp = fn
+	d.mu.Unlock()
+}
+
+func (d *queueTestDriver) setOpenGate(g drivertest.Gate) {
+	d.mu.Lock()
+	d.openGate = g
+	d.mu.Unlock()
+}
+
+func (d *queueTestDriver) setLiveModelsFn(fn func(context.Context, *driver.ModelList) ([]driver.RouteModel, error)) {
+	d.mu.Lock()
+	d.liveModelsFn = fn
+	d.mu.Unlock()
+}
+
 func (d *queueTestDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	d.openCount.Add(1)
+	d.mu.Lock()
+	g := d.openGate
+	d.mu.Unlock()
+	if g.Entered != nil {
+		select {
+		case g.Entered <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if g.Release != nil {
+		select {
+		case <-g.Release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if g.Err != nil {
+		return nil, g.Err
+	}
 	b, err := d.Fake.Open(ctx, req)
 	if err != nil {
 		return nil, err
@@ -73,8 +121,12 @@ type queueTestBinding struct {
 
 func (b *queueTestBinding) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	b.d.mu.Lock()
+	fn := b.d.liveModelsFn
 	g := b.d.liveGate
 	b.d.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, display)
+	}
 	if g.Entered != nil {
 		select {
 		case g.Entered <- struct{}{}:
@@ -101,8 +153,11 @@ func (b *queueTestBinding) Send(ctx context.Context, in driver.Input) (driver.Re
 
 func (b *queueTestBinding) SendWritten(ctx context.Context, in driver.Input, written chan<- struct{}) (driver.Receipt, error) {
 	r, err := b.Binding.(driver.WriteBarrier).SendWritten(ctx, in, written)
-	if err == nil && r.State == driver.Accepted && b.d.sendDisp != nil {
-		if disp := b.d.sendDisp(in); disp != "" {
+	b.d.mu.Lock()
+	sendDisp := b.d.sendDisp
+	b.d.mu.Unlock()
+	if err == nil && r.State == driver.Accepted && sendDisp != nil {
+		if disp := sendDisp(in); disp != "" {
 			r.Disposition = disp
 		}
 		if b.d.policy.UnkeyedTurns {
@@ -113,8 +168,11 @@ func (b *queueTestBinding) SendWritten(ctx context.Context, in driver.Input, wri
 }
 
 func (b *queueTestBinding) ConfirmIdle(ctx context.Context) (bool, error) {
-	if b.d.idleFn != nil {
-		return b.d.idleFn(ctx)
+	b.d.mu.Lock()
+	idleFn := b.d.idleFn
+	b.d.mu.Unlock()
+	if idleFn != nil {
+		return idleFn(ctx)
 	}
 	return b.Binding.(interface {
 		ConfirmIdle(context.Context) (bool, error)
@@ -142,12 +200,46 @@ func (b *queueTestFullBinding) Dequeue(ctx context.Context) (driver.QueueSnapsho
 	return b.d.dequeue(ctx)
 }
 
+type syncQueueLedger struct {
+	mu   sync.RWMutex
+	base routeLedger
+	cur  routeLedger
+}
+
+func (l *syncQueueLedger) current() routeLedger {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.cur
+}
+
+func (l *syncQueueLedger) set(next routeLedger) {
+	l.mu.Lock()
+	l.cur = next
+	l.mu.Unlock()
+}
+
+func (l *syncQueueLedger) reset() { l.set(l.base) }
+
+func (l *syncQueueLedger) RegisterOperation(ctx context.Context, op catalog.Operation, raw []byte) (catalog.Operation, bool, error) {
+	return l.current().RegisterOperation(ctx, op, raw)
+}
+
+func (l *syncQueueLedger) AdvanceOperation(ctx context.Context, id, from, to, receipt, reason string) (catalog.Operation, error) {
+	return l.current().AdvanceOperation(ctx, id, from, to, receipt, reason)
+}
+
+func (l *syncQueueLedger) CheckTail(ctx context.Context, id string) error {
+	return l.current().CheckTail(ctx, id)
+}
+
 type unifiedQueueFixture struct {
 	s      *Server
 	h      *handle
 	d      *queueTestDriver
+	ledger *syncQueueLedger
 	p1, p2 *peer
 	routes map[string]proto.ModelRoute
+	dbPath string
 	cwd    string
 	key    driver.NativeKey
 }
@@ -172,8 +264,9 @@ func newUnifiedQueueFixture(t *testing.T, policy driver.ExecutionPolicy, caps dr
 	require.NoError(t, err)
 	idx, err := catalog.Open(dbPath, backend.IndexFormat())
 	require.NoError(t, err)
+	ledger := &syncQueueLedger{base: idx, cur: idx}
 	s := &Server{
-		ctx: ctx, cancel: cancel, backends: reg, index: idx, ledger: idx,
+		ctx: ctx, cancel: cancel, backends: reg, index: idx, ledger: ledger,
 		scanner: catalog.NewScanner(reg, idx, nil),
 		handles: map[string]*handle{}, files: map[string]*handle{}, byLogical: map[string]*handle{},
 		opening: map[string]chan struct{}{}, peers: map[*peer]bool{},
@@ -212,15 +305,17 @@ func newUnifiedQueueFixture(t *testing.T, policy driver.ExecutionPolicy, caps dr
 	h.watchRoute(w)
 	require.NoError(t, s.startHandle(h))
 
-	p1 := &peer{s: s, ctx: ctx, cancel: cancel, device: "dev-1", out: make(chan outgoing, 128)}
-	p2 := &peer{s: s, ctx: ctx, cancel: cancel, device: "dev-2", out: make(chan outgoing, 128)}
+	p1Ctx, p1Cancel := context.WithCancel(ctx)
+	p2Ctx, p2Cancel := context.WithCancel(ctx)
+	p1 := &peer{s: s, ctx: p1Ctx, cancel: p1Cancel, device: "dev-1", out: make(chan outgoing, 128)}
+	p2 := &peer{s: s, ctx: p2Ctx, cancel: p2Cancel, device: "dev-2", out: make(chan outgoing, 128)}
 	_, ok := askActor(ctx, h, func() bool {
 		h.subs[p1] = &transcriptWindow{}
 		h.subs[p2] = &transcriptWindow{}
 		return true
 	})
 	require.That(t, ok, "subscribe peers failed")
-	return &unifiedQueueFixture{s: s, h: h, d: drv, p1: p1, p2: p2, routes: byModel, cwd: cwd, key: key}
+	return &unifiedQueueFixture{s: s, h: h, d: drv, ledger: ledger, p1: p1, p2: p2, routes: byModel, dbPath: dbPath, cwd: cwd, key: key}
 }
 
 func (f *unifiedQueueFixture) submitAs(t *testing.T, p *peer, v proto.SubmitParams) (proto.OperationStatus, error) {
@@ -672,13 +767,13 @@ func TestUnifiedQueueNativeConsumptionRacesWithdrawal(t *testing.T) {
 			var idleReady atomic.Bool
 			f := newUnifiedQueueFixture(t, policy, caps, nil, dequeueFn)
 			t.Cleanup(unblock)
-			f.d.idleFn = func(context.Context) (bool, error) { return idleReady.Load(), nil }
-			f.d.sendDisp = func(in driver.Input) driver.Disposition {
+			f.d.setIdleFn(func(context.Context) (bool, error) { return idleReady.Load(), nil })
+			f.d.setSendDisp(func(in driver.Input) driver.Disposition {
 				if in.Intent == "steer" || in.Intent == "followUp" {
 					return driver.Queued
 				}
 				return driver.Started
-			}
+			})
 
 			v1 := uint64(1)
 			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
@@ -851,14 +946,13 @@ func TestUnifiedQueueLedgerFailureOnRegistration(t *testing.T) {
 		require.NoError(t, err)
 		require.That(t, st.State == "accepted", st)
 
-		origLedger := f.s.ledger
-		f.s.ledger = failingRegLedger{routeLedger: origLedger, failID: "q-fail", err: errors.New("sqlite busy")}
+		f.ledger.set(failingRegLedger{routeLedger: f.ledger.base, failID: "q-fail", err: errors.New("sqlite busy")})
 		_, err = f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "q-fail", RouteID: f.routes["model-a"].RouteID,
 			ExpectedSelectionVersion: &v1, Intent: "next", Text: "rolled back",
 		})
 		require.That(t, err != nil, "expected registration error")
-		f.s.ledger = origLedger
+		f.ledger.reset()
 
 		_, ok := askActor(t.Context(), f.h, func() bool {
 			require.That(t, f.h.routes.queue.len() == 0 && f.h.routes.queue.bytes == 0 && !f.h.routes.paused)
@@ -878,11 +972,12 @@ func TestUnifiedQueueLedgerFailureOnRegistration(t *testing.T) {
 		require.NoError(t, err)
 		require.That(t, st.State == "accepted", st)
 
-		InstallReviewFault(f.s, "q-lost", "registration_commit")
+		f.ledger.set(&reviewFaultLedger{routeLedger: f.ledger.base, id: "q-lost", state: "registration_commit"})
 		q, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "q-lost", RouteID: f.routes["model-a"].RouteID,
 			ExpectedSelectionVersion: &v1, Intent: "next", Text: "preserved body",
 		})
+		f.ledger.reset()
 		require.NoError(t, err)
 		require.That(t, q.State == "queued", q)
 
@@ -996,8 +1091,6 @@ func TestUnifiedQueueWriterReplacementDuringRecovery(t *testing.T) {
 // reads durable receipts and idempotent submission returns the existing outcome.
 func TestUnifiedQueueConnectionLossAndReceiptLookup(t *testing.T) {
 	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
-	p1Ctx, p1Cancel := context.WithCancel(f.s.ctx)
-	f.p1.ctx, f.p1.cancel = p1Ctx, p1Cancel
 
 	v1 := uint64(1)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
@@ -1016,7 +1109,7 @@ func TestUnifiedQueueConnectionLossAndReceiptLookup(t *testing.T) {
 	require.That(t, q.State == "queued", q)
 
 	// Simulate p1 disconnecting before q dispatches.
-	p1Cancel()
+	f.p1.cancel()
 	_, ok := askActor(t.Context(), f.h, func() bool {
 		f.h.removeSubscriber(f.p1)
 		return true
@@ -1269,7 +1362,7 @@ func TestUnifiedQueueMemoryAccountingAndPreflightHeadroom(t *testing.T) {
 	require.That(t, f.s.queueMemory.Load() == fullBytes && f.d.Counts().NativeSends == 1)
 
 	// Failed cancel keeps exact bytes; successful cancel deducts exact bytes; teardown zeros global.
-	InstallReviewFault(f.s, "q2", "cancelled")
+	f.ledger.set(&reviewFaultLedger{routeLedger: f.ledger.base, id: "q2", state: "cancelled"})
 	_, ok = askActor(t.Context(), f.h, func() bool {
 		f.h.routes.paused = true
 		f.h.clearPreflightRetry()
@@ -1282,6 +1375,7 @@ func TestUnifiedQueueMemoryAccountingAndPreflightHeadroom(t *testing.T) {
 		require.That(t, f.h.routes.queue.bytes == fullBytes-q2Bytes && f.s.queueMemory.Load() == fullBytes-q2Bytes)
 		return true
 	})
+	f.ledger.reset()
 	require.That(t, ok)
 
 	// Shut down server and confirm teardown releases all remaining queue memory cleanly to 0.
