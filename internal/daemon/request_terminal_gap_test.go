@@ -299,10 +299,12 @@ func TestRequestLevelTerminalPromptContractGap(t *testing.T) {
 		// Writer EOF before request-level terminal reply records `unknown` with sends == 1.
 		_ = b.Close()
 		var submitStatus proto.OperationStatus
-		_ = c1.wait(submitReq, &submitStatus)
+		c1.mustWait(submitReq, &submitStatus)
+		require.That(t, submitStatus.State == "unknown" && submitStatus.OperationID == "op-reqterm-1" && submitStatus.LogicalID == open1.Session.LogicalID, submitStatus)
+
 		gotOp := callResult[proto.OperationStatus](c2, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-reqterm-1"})
 		creates, resumes, totalSends = store.counts()
-		require.That(t, gotOp.State == "unknown" && creates == 1 && resumes == 0 && totalSends == 1 && store.opSends("op-reqterm-1") == 1, gotOp, creates, resumes, totalSends)
+		require.That(t, gotOp.State == "unknown" && gotOp.OperationID == "op-reqterm-1" && gotOp.LogicalID == open1.Session.LogicalID && creates == 1 && resumes == 0 && totalSends == 1 && store.opSends("op-reqterm-1") == 1, gotOp, creates, resumes, totalSends)
 
 		dupOp := callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, proto.SubmitParams{
 			Session:                  meta.Session,
@@ -313,7 +315,7 @@ func TestRequestLevelTerminalPromptContractGap(t *testing.T) {
 			Text:                     "run task needing permission",
 		})
 		_, resumes, totalSends = store.counts()
-		require.That(t, dupOp.State == "unknown" && resumes == 0 && totalSends == 1, "duplicate operationId opened new binding or resent prompt", dupOp, resumes, totalSends)
+		require.That(t, dupOp.State == "unknown" && dupOp.OperationID == "op-reqterm-1" && dupOp.LogicalID == open1.Session.LogicalID && resumes == 0 && totalSends == 1, "duplicate operationId opened new binding or resent prompt", dupOp, resumes, totalSends)
 
 		// Peer backend A operates independently, handles competing dialog answers, and tests restart recovery.
 		captureA := &dialogBackend{
@@ -437,7 +439,8 @@ func TestRequestLevelTerminalPromptContractGap(t *testing.T) {
 			Text:                     "run task needing permission",
 		})
 		creates, resumes, totalSends = store.counts()
-		require.That(t, afterUnknown.State == "unknown" && replaySubmit.State == "unknown", afterUnknown, replaySubmit)
+		require.That(t, afterUnknown.State == "unknown" && afterUnknown.OperationID == "op-reqterm-1" && afterUnknown.LogicalID == open1.Session.LogicalID, afterUnknown)
+		require.That(t, replaySubmit.State == "unknown" && replaySubmit.OperationID == "op-reqterm-1" && replaySubmit.LogicalID == open1.Session.LogicalID, replaySubmit)
 		require.That(t, creates == 1 && resumes == 0 && totalSends == 1 && store.opSends("op-reqterm-1") == 1, "restart opened new binding or resent operation", creates, resumes, totalSends)
 
 		afterAccepted := callResult[proto.OperationStatus](c3, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-peer-accepted"})
