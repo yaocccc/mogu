@@ -67,17 +67,11 @@ func reviewGuardPost(t *testing.T, h *handle) {
 	}
 }
 
-type delayedHistoryDriver struct{ *reviewIdleDriver }
-
-func (delayedHistoryDriver) ExecutionPolicy() driver.ExecutionPolicy {
-	return driver.ExecutionPolicy{DelayedHistoryStable: true}
-}
-
 func TestPiDuplicateHistoryIdle(t *testing.T) {
 	for _, leaf := range []string{"current", "new"} {
 		t.Run(leaf, func(t *testing.T) {
 			d := &reviewIdleDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"}), entered: make(chan struct{}), release: make(chan struct{})}
-			reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "pi", Driver: delayedHistoryDriver{d}, Health: driver.Ready})
+			reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "pi", Driver: d, Health: driver.Ready})
 			require.NoError(t, err)
 			h := newHandle(&Server{ctx: t.Context(), backends: reg}, "", t.TempDir())
 			w, err := h.routes.controller.Open(t.Context(), reg, "local", driver.OpenRequest{Epoch: 1, CWD: h.state.Cwd})

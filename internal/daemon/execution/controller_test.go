@@ -47,12 +47,12 @@ func TestExecutionPolicySnapshot(t *testing.T) {
 
 	// Wrapping the binding hides its idle proof. A policy doesn't supply
 	// missing operations, and a missing optional next check remains a no-op.
-	want := driver.ExecutionPolicy{DeferNextSelection: true, UnkeyedTurns: true}
+	want := driver.ExecutionPolicy{UnkeyedTurns: true, FenceCleanupFailure: true}
 	d := &policyDriver{Driver: wrap{f, func(b driver.Binding) driver.Binding { return struct{ driver.Binding }{b} }}, policy: want}
 	r := registry(t, d)
 	s := open(t, &c, r, 2)
 	d.policy = driver.ExecutionPolicy{LateTurnReceipt: true}
-	require.That(t, s.ExecutionPolicy() == want && !s.CanConfirmIdle(), s.ExecutionPolicy())
+	require.That(t, s.ExecutionPolicy() == want && !s.CanConfirmIdle() && !s.CanCheckNext(), s.ExecutionPolicy())
 	require.NoError(t, s.CheckNext(t.Context()))
 	idle, err := s.ConfirmIdle(t.Context())
 	require.That(t, !idle && errors.Is(err, driver.ErrUnavailable), idle, err)
