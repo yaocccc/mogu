@@ -139,6 +139,7 @@ npm run dev
 | **插件、Worker 与通知** | [Lua 插件](docs/plugins.zh-CN.md) · [工具视图与 Worker](docs/tool-views.zh-CN.md) · [Telegram 通知](docs/notifications.zh-CN.md) |
 | **编写客户端与协议规范** | [协议指南与索引](docs/protocol.zh-CN.md) · [最小 Go 客户端](examples/minimal-client/main.go) |
 | **架构设计与新增后端** | [架构设计与 MCP](docs/architecture.zh-CN.md) · [后端接入指南](docs/backends.zh-CN.md) · [贡献指南](CONTRIBUTING.zh-CN.md) |
+| **会话重构任务** | [02 身份与索引](tasks/02-session-identity.zh-CN.md) · [03 消息队列](tasks/03-message-queue.zh-CN.md) · [04 投递与结算](tasks/04-delivery-settlement.zh-CN.md) · [05 后端契约](tasks/05-backend-contract.zh-CN.md) · [06 第三方后端评估（暂停）](tasks/06-third-backend-evaluation.zh-CN.md) |
 | **测试回归与 AI 开发上下文** | [测试指南](docs/testing.zh-CN.md) · [AGENTS.md](AGENTS.md) |
 | **安全与版本记录** | [安全政策](SECURITY.md) · [变更记录](CHANGELOG.md) |
 
