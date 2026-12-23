@@ -165,6 +165,9 @@ func TestPiCompactRejectsConcurrentRequestsAndNoPipeline(t *testing.T) {
 	ready := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.Actions.Compact && s.Meta.Actions.CompactInstructions
 	}).Meta
+	observer := e.connect(t)
+	obsReady := observer.snapshot(m.Session).Meta
+	require.That(t, !obsReady.Busy && obsReady.Actions.Compact && obsReady.Actions.CompactInstructions, obsReady)
 
 	gate := filepath.Join(e.root, "hold-compact")
 	entered := filepath.Join(e.root, "compact-entered")
@@ -197,6 +200,21 @@ func TestPiCompactRejectsConcurrentRequestsAndNoPipeline(t *testing.T) {
 	} {
 		e.w.fails(proto.CodeBusy, method, params)
 	}
+	// A second subscribed client observes the compacting patch and receives
+	// busy immediately on a racing compact against the original owner target.
+	obsDuring := observer.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Compacting && !s.Meta.Actions.Compact && !s.Meta.Actions.Fork
+	}).Meta
+	require.That(t, obsDuring.Compacting && obsDuring.Busy && !obsDuring.Actions.Compact, obsDuring)
+	observer.fails(proto.CodeBusy, proto.MethodSessionCompact, proto.CompactParams{
+		Session: m.Session, Target: observedOwner(obsReady), Instructions: "client-b",
+	})
+	// session.fork during active compaction explicitly rejects immediately with
+	// unavailable / fork_changed (without queuing) rather than busy.
+	forkErr := e.w.wait(e.w.send(proto.MethodSessionFork, proto.SessionForkParams{
+		Session: m.Session, Entry: "u1",
+	}), nil)
+	require.That(t, forkErr != nil && forkErr.Code == proto.CodeUnavailable && forkErr.Reason == proto.ForkChanged, forkErr)
 	// A third plain compact also returns busy immediately.
 	e.w.fails(proto.CodeBusy, proto.MethodSessionCompact, proto.CompactParams{Session: m.Session})
 

@@ -452,7 +452,7 @@ A running session is read through its agent, so earlier turns can be forked whil
 | `delivery_unknown` | A fork may have been created. Check history; never retry automatically. |
 | `fork_busy_turn` | That turn is still running (the last turn can be forked once the session is idle) |
 | `fork_incomplete_reply` | An earlier Pi turn lacks a completed reply or has an unresolved tool call, or the selected Codex turn did not complete successfully |
-| `fork_changed` | The conversation changed while reading; choose the turn again |
+| `fork_changed` | The conversation changed while reading, or a compaction/writer open is in progress (concurrent `session.fork` is rejected immediately with `unavailable` / `fork_changed` rather than `busy` and never queues); choose the turn again |
 | `fork_no_turn` | `entry` is not a user message of this session |
 | `fork_failed` | Reading the source or creating the fork failed; `message` has the detail |
 

@@ -219,6 +219,8 @@ func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {
 	}
 	require.That(t, errors.Is(h.routeCommands(f.p, 3), driver.ErrBusy), "commands during compact did not return busy")
 	require.That(t, errors.Is(h.routeDequeue(f.p, 4), driver.ErrBusy), "dequeue during compact did not return busy")
+	forkErr := wireErr(h.forkRoute(f.p, 6, proto.SessionForkParams{Session: h.id, Entry: "u1"}))
+	require.That(t, forkErr != nil && forkErr.Code == proto.CodeUnavailable && forkErr.Reason == proto.ForkChanged, forkErr)
 	require.That(t, d.compactCalls.Load() == 1 && d.commandsCalls.Load() == 0 && d.dequeues.Load() == 0,
 		d.compactCalls.Load(), d.commandsCalls.Load(), d.dequeues.Load())
 
@@ -263,6 +265,8 @@ func TestCompactColdOpenRejectsDuplicateAndReleasesOnFailure(t *testing.T) {
 	require.That(t, h.routes.control.phase == controlCompact && meta.Compacting && meta.Busy && !meta.Actions.Compact && !meta.Actions.Commands && !meta.Actions.Fork, meta)
 	require.That(t, errors.Is(h.compactRoute(f.p, 2, proto.CompactParams{}), driver.ErrBusy), "duplicate compact during cold open did not return busy")
 	require.That(t, errors.Is(h.routeCommands(f.p, 3), driver.ErrBusy), "commands during cold compact open did not return busy")
+	forkErr := wireErr(h.forkRoute(f.p, 5, proto.SessionForkParams{Session: h.id, Entry: "u1"}))
+	require.That(t, forkErr != nil && forkErr.Code == proto.CodeUnavailable && forkErr.Reason == proto.ForkChanged, forkErr)
 
 	close(openRelease)
 	drainControlIdle(t, h)

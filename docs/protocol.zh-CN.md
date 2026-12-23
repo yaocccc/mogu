@@ -452,7 +452,7 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 | `delivery_unknown` | 可能已创建分支；请查看历史列表，不要自动重试 |
 | `fork_busy_turn` | 该轮仍在运行（会话空闲后可以分叉最后一轮） |
 | `fork_incomplete_reply` | 较早的 Pi 轮次缺少完整回复或有工具调用尚无结果，或所选 Codex 轮次未成功完成 |
-| `fork_changed` | 读取期间对话发生了变化，请重新选择 |
+| `fork_changed` | 读取期间对话发生了变化，或当前正在执行压缩/打开写者（并发 `session.fork` 立即返回 `unavailable` / `fork_changed` 而非 `busy` 且不排队），请重新选择 |
 | `fork_no_turn` | `entry` 不是该会话的用户消息 |
 | `fork_failed` | 读取源会话或创建分支失败，详情见 `message` |
 
