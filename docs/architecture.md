@@ -82,8 +82,8 @@ Before 1.0, Mogu does not keep legacy storage formats, protocol compatibility fa
 
 Mogu separates three concepts that have different lifetimes:
 
-- **Logical session (`logicalId`).** Persistent identity in the catalog representing a conversation lineage across restarts and reconnects.
-- **Handle (`session`).** Temporary client-facing binding that routes RPCs and event subscriptions; handles can outlive a writer and reattach on the next write.
+- **Logical session (`logicalId`).** Persistent identity in the catalog representing a conversation lineage across restarts and reconnects. Each logical session holds at most one optional native reference (`catalog.NativeRef`, enforced by `UNIQUE(logical_id)` on `native_sessions`); an unpublished draft may temporarily have none, and multiple configured instance aliases never create multiple native sessions.
+- **Handle (`session`).** Temporary client-facing binding that routes RPCs and event subscriptions; handles can outlive a writer and reattach on the next write. Runtime lookup indexes (`handles`, `byLogical`, and `files` managed in [`handle_registry.go`](../internal/daemon/handle_registry.go)) are kept separate from display projections (`live`, `listed`); unpublished private drafts stay out of `byLogical` and remain reachable only through `recoveryHandle` or `files` for recovery and conflict guards.
 - **Native writer (`execution.Session`).** Live backend process attached with a monotonically increasing `bindingEpoch`. Within `mogud`, each native session permits at most one writer, and cold reads never start or revive a writer. Mogu assumes a single daemon per state directory and holds no cross-process session lock.
 
 For send eligibility across executing/queued/unsettled states, async actor epochs, and dispatch/stop races, see [the session state machine design note](design/session-state-machine.zh-CN.md).
