@@ -174,11 +174,8 @@ func TestHandleLoopAlarmReuse(t *testing.T) {
 	}
 }
 
-func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
-	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: 40 * time.Millisecond, NoPlanUsage: true})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-
+func startBlockedColdMutation(t *testing.T, s *Server) (*handle, func(), <-chan error, <-chan struct{}) {
+	t.Helper()
 	const logicalID = "logical-cold-mut"
 	h := newHandle(s, "", s.cfg.Cwd)
 	h.logicalID = logicalID
@@ -191,11 +188,13 @@ func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
 	// Register unblock after s.Close so LIFO cleanup releases a blocked worker
 	// before Server.Close waits on handle goroutines if an assertion fails early.
 	t.Cleanup(unblock)
+	callbackDone := make(chan struct{})
 	mutDone := make(chan error, 1)
 	go func() {
 		mutDone <- s.withLogicalMutation(t.Context(), catalog.Logical{ID: logicalID}, false, nil, func(nativeCommit) error {
 			close(entered)
 			<-release
+			close(callbackDone)
 			return errors.New("abort mutation")
 		})
 	}()
@@ -206,13 +205,30 @@ func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
 		t.Fatal("mutation did not enter worker")
 	}
 
-	// Outlive ColdGrace while the mutation is active and force a SessionInfo
-	// publication; the cold handle must stay alive in PhaseCold and never leak
-	// into Server.live.
-	time.Sleep(60 * time.Millisecond)
-	ok := false
+	// A missing handle would run the callback inline, outside the actor's workers.
+	active, ok := askActor(t.Context(), h, func() bool {
+		return h.routes.mutating() && !h.retired
+	})
+	require.That(t, ok && active, "mutation did not acquire the actor fence")
+	s.mu.Lock()
+	registered := s.byLogical[logicalID] == h
+	s.mu.Unlock()
+	require.That(t, registered, "cold handle was not registered during mutation")
+	return h, unblock, mutDone, callbackDone
+}
+
+func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
+	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, NoPlanUsage: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	h, unblock, mutDone, _ := startBlockedColdMutation(t, s)
 	phase, cold, mutating, retired := proto.Phase(""), true, false, true
-	_, ok = askActor(t.Context(), h, func() bool {
+	_, ok := askActor(t.Context(), h, func() bool {
+		// Make the deadline due only after admission. The actor must ignore
+		// expiry now and re-arm the overdue alarm when the mutation finishes.
+		h.last = time.Now().Add(-s.cfg.ColdGrace)
+		h.expire()
 		h.state.Name = "updated-during-cold-mutation"
 		h.publish()
 		phase, cold, mutating, retired = h.phase, h.coldCandidate(), h.routes.mutating(), h.retired
@@ -243,8 +259,8 @@ func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
 }
 
 func TestColdMutationCleanupUnblocksBlockedWorker(t *testing.T) {
-	var mutDone chan error
-	var callbackDone chan struct{}
+	var mutDone <-chan error
+	var callbackDone <-chan struct{}
 	closed := false
 	t.Run("early_return_unblocks_before_close", func(t *testing.T) {
 		// Use a long ColdGrace so the unwatched handle cannot retire before
@@ -256,46 +272,7 @@ func TestColdMutationCleanupUnblocksBlockedWorker(t *testing.T) {
 			closed = true
 		})
 
-		const logicalID = "logical-cold-mut-cleanup"
-		h := newHandle(s, "", s.cfg.Cwd)
-		h.logicalID = logicalID
-		h.availability = "available"
-		require.NoError(t, s.startHandle(h))
-
-		entered := make(chan struct{})
-		release := make(chan struct{})
-		callbackDone = make(chan struct{})
-		unblock := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(unblock)
-
-		mutDone = make(chan error, 1)
-		go func() {
-			mutDone <- s.withLogicalMutation(t.Context(), catalog.Logical{ID: logicalID}, false, nil, func(nativeCommit) error {
-				close(entered)
-				<-release
-				close(callbackDone)
-				return errors.New("abort mutation")
-			})
-		}()
-
-		select {
-		case <-entered:
-		case <-time.After(time.Second):
-			t.Fatal("mutation did not enter worker")
-		}
-
-		// Prove the callback is genuinely executing on the actor-owned h.ops
-		// worker (not the h == nil fallback path) before exiting early.
-		mutating, retired := false, true
-		_, ok := askActor(t.Context(), h, func() bool {
-			mutating, retired = h.routes.mutating(), h.retired
-			return true
-		})
-		require.That(t, ok && mutating && !retired, ok, mutating, retired)
-		s.mu.Lock()
-		registered := s.byLogical[logicalID] == h
-		s.mu.Unlock()
-		require.That(t, registered, "cold handle was not registered during mutation")
+		_, _, mutDone, callbackDone = startBlockedColdMutation(t, s)
 		// Exit without calling unblock() to verify LIFO cleanup releases the
 		// blocked worker before Server.Close waits on handle goroutines.
 	})
