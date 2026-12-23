@@ -1409,7 +1409,7 @@ function admissionRefusal(e: MoguError, submit: boolean) {
   if (e.code === Codes.NotFound) return ['no such session','session closed','unknown session','record not found'].includes(e.message)
   if (e.code === Codes.Backend) return ['unknown backend instance','backend unavailable for execution'].includes(e.message)
   return e.code === Codes.Unavailable && (knownReason || [
-    'binding_closing','unlocated_cwd','identity_pending','binding_changed','logical_session_required',
+    'binding_closing','settings_pending','unlocated_cwd','identity_pending','binding_changed','logical_session_required',
     'history_unavailable','history_checkpoint_unverified','not_primary_store','unverified_identity','cwd_changed',
   ].includes(e.reason))
 }
@@ -1452,9 +1452,9 @@ async function createSessionForTab(
   if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
   const creationId = newOperationId()
   tab.creationReleased = false
-  const thinking = preferredThinking(route, staged.thinking) || undefined
+  const thinking = (staged.thinking ?? preferredThinking(route)) || undefined
   const speed = shown ? shownSpeed : preferredSpeed(route)
-  if (speed && !route.speeds?.includes(speed)) throw new Error(chooseModel())
+  if ((thinking && !route.thinking?.includes(thinking)) || (speed && !route.speeds?.includes(speed))) throw new Error(chooseModel())
   tab.creationId = creationId
   tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId: route.routeId }
   persist()
@@ -1496,12 +1496,11 @@ async function authenticateHistoryRoute(tab: Tab, m: SessionMeta, check: () => v
   return route
 }
 
-async function waitSubmitCatalog(tab: Tab, m: SessionMeta, key: string, active: boolean, required: boolean, check: () => void) {
+async function waitSubmitCatalog(tab: Tab, m: SessionMeta, key: string, required: boolean, check: () => void) {
   const result = await (pendingPreview(tab) ?? loadPreview(tab))
   check()
   const now = tabMeta(tab)
-  if (key !== previewKey(tab) || tab.phase !== 'ready' || !now || now.logicalId !== m.logicalId ||
-      (active && (now.activeRoute !== m.activeRoute || now.activeThinking !== m.activeThinking))) {
+  if (key !== previewKey(tab) || tab.phase !== 'ready' || !now || now.logicalId !== m.logicalId) {
     throw new Error(t('Session changed before sending', '发送前会话已改变'))
   }
   if (required && !result) throw new Error(chooseModel())
@@ -1522,14 +1521,16 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
     let { routeId, thinking } = behavior
       ? { routeId: m?.activeRoute, thinking: m?.activeThinking }
       : created ? { routeId: created.route.routeId, thinking: created.thinking } : nextRoute(tab)
-    const staged = tab.staged.routeId
     let speed = created?.speed
-    // For imported sessions, authenticate the native route at send time.
+    // Authenticate imported history without replacing the displayed route or speed.
     if (m && !routeId && m.logicalId && m.logicalId === tab.logicalId && m.model?.id && !behavior) {
+      const shown = historyRoute(m, previews.value[previewKey(tab)]?.routes)
+      if (shown) speed = preferredSpeed(shown)
       model = await authenticateHistoryRoute(tab, m, check)
+      if (shown && shown.routeId !== model.routeId) throw new Error(chooseModel())
       routeId = model.routeId
       thinking = m.thinking
-      speed = preferredSpeed(model)
+      if (!shown) speed = preferredSpeed(model)
     }
     if (!routeId || !m?.logicalId || m.logicalId !== tab.logicalId || tab.phase !== 'ready') {
       throw new Error(t('Choose a route before sending', '发送前请选择路由'))
@@ -1544,22 +1545,18 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
       const shown = catalog?.routes?.find(r => r.routeId === routeId)
       if (!behavior && shown) speed = preferredSpeed(shown)
       const pending = pendingPreview(tab)
-      if ((required && (!catalog || pending)) || (intent === 'next' && !catalog && pending)) {
-        catalog = await waitSubmitCatalog(tab, m, key, !!behavior, required, check)
+      // Never defer steer: a later turn can reuse the same binding, route and thinking.
+      if (intent === 'next' && (required ? !catalog || pending : !catalog && pending)) {
+        catalog = await waitSubmitCatalog(tab, m, key, required, check)
       }
       model = catalog?.routes?.find(r => r.routeId === routeId)
       if (catalog?.routes && !model) throw new Error(chooseModel())
       if (!behavior && !shown && model) speed = preferredSpeed(model)
-      if (!behavior && staged && model?.available && thinking) thinking = preferredThinking(model, thinking)
     }
     if (model && (!model.available || (m.source && m.source !== 'mixed' && model.backendId !== m.source))) {
       throw new Error(chooseModel())
     }
     const current = tabMeta(tab)
-    if (behavior && (!canSteer(tab) || tab.session !== m.session || current?.bindingEpoch !== m.bindingEpoch ||
-        current?.activeRoute !== routeId || current?.activeThinking !== thinking)) {
-      throw new Error(t('Active turn changed · not sent', '当前轮次已改变 · 未发送'))
-    }
     if (current?.readOnly || (commandOwner && sessionAction(tab, 'commands')?.key !== commandOwner)) {
       throw new Error(t('Session permissions changed before sending', '发送前会话权限已改变'))
     }
