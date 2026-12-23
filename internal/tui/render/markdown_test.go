@@ -246,8 +246,8 @@ func TestAssistantCodeSurfacesAndButtons(t *testing.T) {
 }
 
 func TestCodeFoldTargetsAndCache(t *testing.T) {
-	preview := strings.Repeat("row\n", 7) + "eight"
-	code := preview + "\nnine\na.go"
+	preview := strings.Repeat("row\n", 17) + "eighteen"
+	code := preview + "\nnineteen\na.go"
 	block := "```go\n" + code + "\n```\n\n"
 	text := block + "```\n" + preview + "\n```\n\n" + block + "[after](https://example.org)"
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
@@ -286,7 +286,7 @@ func TestCodeFoldTargetsAndCache(t *testing.T) {
 						require.Thatf(t, label == want || width == 20 && label == short, "misaligned %s: %q", want, button)
 						require.Thatf(t, strings.HasPrefix(button, " "+label), "missing footer padding: %q", button)
 						require.That(t, strings.Contains(d.Line(hit.row), paint(label, theme.Muted)), "footer not muted")
-						prev := Variant(expanded, "a.go", "eight")
+						prev := Variant(expanded, "a.go", "eighteen")
 						require.Thatf(t, strings.Contains(ansi.Strip(d.Line(hit.row-1)), prev), "footer not below %s:\n%s", prev, plain)
 						span, _ := d.Span(hit.row)
 						require.That(t, !span.Content, "folding control is selectable")
@@ -299,7 +299,7 @@ func TestCodeFoldTargetsAndCache(t *testing.T) {
 				}
 				require.That(t, undo == Variant(open, 1, 0), "missing or unnecessary header undo")
 				require.Thatf(t, copies == 2 && len(ids) == 2 && ids[0] != ids[1] && (link || role == "compaction"), "%s/%s: targets %v, copies=%d, link=%v\n%s", style, role, ids, copies, link, plain)
-				require.Thatf(t, strings.Count(plain, "eight") == 3 && strings.Count(plain, "nine") == Variant(open, 1, 0), "incorrect preview:\n%s", plain)
+				require.Thatf(t, strings.Count(plain, "eighteen") == 3 && strings.Count(plain, "nineteen") == Variant(open, 1, 0), "incorrect preview:\n%s", plain)
 				return ids[1]
 			}
 			id := check(80, false)
@@ -323,12 +323,12 @@ func TestCodeFooterAlignedWithCode(t *testing.T) {
 		for _, open := range []bool{false, true} {
 			doc := Transcript(items, theme, opts)
 			footer := doc.messageTargets[len(doc.messageTargets)-1]
-			require.That(t, footer.foldID != "" && footer.foldOffset == Variant(open, 41, 9), "footer moved off the code surface")
+			require.That(t, footer.foldID != "" && footer.foldOffset == Variant(open, 41, 19), "footer moved off the code surface")
 			row := ansi.Strip(doc.Line(footer.row))
 			label := ansi.Cut(row, footer.start, footer.end)
-			want := Variant(open, "Collapse", "Show 32 more lines")
+			want := Variant(open, "Collapse", "Show 22 more lines")
 			if lang == "zh" {
-				want = Variant(open, "收起", "展开剩余 32行")
+				want = Variant(open, "收起", "展开剩余 22行")
 			}
 			pad := footer.end - footer.start - ansi.StringWidth(want) - 1
 			require.Thatf(t, pad > 0 && label == " "+want+strings.Repeat(" ", pad), "incorrect footer padding: %q", label)
@@ -342,7 +342,7 @@ func TestCodeFooterAlignedWithCode(t *testing.T) {
 func TestCodeFoldWrappedRowCount(t *testing.T) {
 	theme := testTheme()
 	theme.Language = i18n.Chinese
-	items := []view.Item{{ID: "one", Role: MarkdownRole, Text: "```\n" + strings.Repeat("row\n", 8) + strings.Repeat("x", 60)}}
+	items := []view.Item{{ID: "one", Role: MarkdownRole, Text: "```\n" + strings.Repeat("row\n", 18)}}
 	var cache TranscriptCache
 	check := func(width int, want string) {
 		t.Helper()
@@ -351,6 +351,12 @@ func TestCodeFoldWrappedRowCount(t *testing.T) {
 		checkWidth(t, plain, width)
 		require.Thatf(t, strings.Contains(plain, want), "missing %q in %s", want, plain)
 	}
+	doc := cache.Transcript(items, theme, Options{Width: 80})
+	require.That(t, strings.Count(ansi.Strip(doc.FullText()), "row") == 18, "expected all 18 rows")
+	for _, target := range doc.messageTargets {
+		require.That(t, target.foldID == "", "unexpected toggle at 18 rows")
+	}
+	items[0].Text += strings.Repeat("x", 60)
 	check(80, "展开剩余 1行")
 	check(45, "展开剩余 2行")
 	items[0].Text += "\nmore"
@@ -358,7 +364,7 @@ func TestCodeFoldWrappedRowCount(t *testing.T) {
 }
 
 func TestStreamingCodeFoldsByMessage(t *testing.T) {
-	text := "```go\n" + strings.Repeat("row\n", 8) + "tail"
+	text := "```go\n" + strings.Repeat("row\n", 18) + "tail"
 	items := []view.Item{{ID: "one", Role: "assistant", Text: text}, {ID: "two", Role: "assistant", Text: text}}
 	var cache TranscriptCache
 	opts := Options{Width: 60, Expanded: map[string]bool{}}

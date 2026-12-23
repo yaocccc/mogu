@@ -171,7 +171,7 @@ describe('TranscriptView', () => {
 
   it('copies the complete folded code and localizes the toggle without losing expansion', async () => {
     const copy = vi.spyOn(uiStore, 'copy').mockResolvedValue(undefined)
-    const source = 'line\n'.repeat(8) + '    hidden\n'
+    const source = 'line\n'.repeat(18) + '    hidden\n'
     const w = view([{ id: 'long', role: 'assistant', text: '```\n' + source + '```' }])
     await nextTick()
     const fold = () => w.get('button[data-code-fold]')
@@ -192,6 +192,19 @@ describe('TranscriptView', () => {
     await fold().trigger('click')
     await w.setProps({ session: 'another' })
     expect(fold().attributes('aria-expanded')).toBe('false')
+  })
+
+  it('keeps following while wheel and keyboard input scroll the code preview', async () => {
+    const w = view([{ id: 'scroll', role: 'assistant', text: '```js\n' + 'const n = 1\n'.repeat(40) + '```' }])
+    await nextTick()
+    const code = w.get('pre code')
+    code.element.scrollTop = 90
+    await code.get('.hljs-keyword').trigger('wheel', { deltaY: -40 })
+    await code.trigger('keydown', { key: 'ArrowUp' })
+    expect(w.find('[data-testid="latest"]').exists()).toBe(false)
+    code.element.scrollTop = 0
+    await code.trigger('wheel', { deltaY: -40 })
+    expect(w.find('[data-testid="latest"]').exists()).toBe(true)
   })
 
   it('renders finished Markdown once', async () => {

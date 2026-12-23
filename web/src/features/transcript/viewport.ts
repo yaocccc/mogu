@@ -128,7 +128,13 @@ export function useViewport(
   function intent() {
     intentAt = performance.now()
   }
+  // Only change transcript following when the gesture reaches this viewport.
+  function scrollingCode(target: EventTarget | null, up: boolean) {
+    const code = target instanceof Element && target.closest<HTMLElement>('[data-code-preview]')
+    return code && (up ? code.scrollTop > 0 : distance(code) > 0)
+  }
   function onWheel(e: WheelEvent) {
+    if (scrollingCode(e.target, e.deltaY < 0)) return
     intent()
     if (e.deltaY < 0) view.following = false
     else if (e.deltaY > 0 && content.value?.style.marginBottom) toBottom()
@@ -150,8 +156,10 @@ export function useViewport(
       if (control && scroller.value?.contains(control)) return
       if (e.key === ' ' && e.target.closest('button, [role="button"]')) return
     }
+    const up = ['PageUp', 'ArrowUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)
+    if (scrollingCode(e.target, up)) return
     intent()
-    if (['PageUp', 'ArrowUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey)) view.following = false
+    if (up) view.following = false
     else if (content.value?.style.marginBottom) toBottom()
   }
   function onScroll() {

@@ -72,48 +72,24 @@ export function nextFrame(fn: () => void): () => void {
 
 const COPY_ATTR = 'data-code-copy'
 
-const PREVIEW_LINES = 8
+const PREVIEW_LINES = 18
 
-// Wrap the overflow without flattening highlighted spans. Hidden text remains
-// part of code.textContent for Copy, but not the visible selection.
-function codeTail(code: HTMLElement) {
-  const existing = code.querySelector<HTMLElement>('[data-code-tail]')
-  if (existing) return existing
-  const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT)
-  let lines = 0
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const text = node.textContent ?? ''
-    let offset = 0
-    while (lines < PREVIEW_LINES) {
-      const newline = text.indexOf('\n', offset)
-      if (newline < 0) break
-      lines++
-      offset = newline + 1
-    }
-    if (lines < PREVIEW_LINES || offset === text.length) continue
-    const range = document.createRange()
-    range.selectNodeContents(code)
-    range.setStart(node, offset)
-    const tail = document.createElement('span')
-    tail.setAttribute('data-code-tail', '')
-    tail.append(range.extractContents())
-    code.append(tail)
-    return tail
-  }
+function extraLines(code: HTMLElement) {
+  // Count blank rows too, but not a phantom row after the final newline.
+  const text = code.textContent ?? ''
+  let lines = text.endsWith('\n') ? 0 : 1
+  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) lines++
+  return lines - PREVIEW_LINES
 }
 
-function showCode(fold: HTMLButtonElement, tail: HTMLElement, open: boolean) {
-  tail.hidden = !open
+function showCode(fold: HTMLButtonElement, code: HTMLElement, open: boolean, extra = extraLines(code)) {
+  code.toggleAttribute('data-code-preview', !open)
+  code.style.maxHeight = open ? '' : `${PREVIEW_LINES}lh`
+  if (open) code.removeAttribute('tabindex')
+  else code.tabIndex = 0
   fold.setAttribute('aria-expanded', String(open))
-  if (open) {
-    fold.textContent = t('Collapse', '收起')
-    return
-  }
-  // Count blank rows too, but not a phantom row after the final newline.
-  const text = tail.textContent ?? ''
-  let hidden = text.endsWith('\n') ? 0 : 1
-  for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) hidden++
-  fold.textContent = t(`Show ${hidden} more ${hidden === 1 ? 'line' : 'lines'}`, `展开剩余 ${hidden}行`)
+  fold.textContent = open ? t('Collapse', '收起')
+    : t(`Show ${extra} more ${extra === 1 ? 'line' : 'lines'}`, `展开剩余 ${extra}行`)
 }
 
 // Keep buttons connected between native press and release. Descend only
@@ -129,10 +105,13 @@ function patchFold(current: ChildNode, next: ChildNode): boolean {
   const old = current.querySelector('code')
   const code = next.querySelector('code')
   if (!old || !code || old.className !== code.className) return false
-  const tail = codeTail(code)
-  if (!tail) return false
-  showCode(fold, tail, fold.getAttribute('aria-expanded') === 'true')
-  old.replaceWith(code)
+  const extra = extraLines(code)
+  if (extra <= 0) return false
+  // Retain the scrollport, including its offset and keyboard focus.
+  const range = document.createRange()
+  range.selectNodeContents(code)
+  old.replaceChildren(range.extractContents())
+  showCode(fold, old, fold.getAttribute('aria-expanded') === 'true', extra)
   return true
 }
 
@@ -179,8 +158,8 @@ export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expa
     bar.appendChild(button)
     pre.prepend(bar)
 
-    const tail = code && codeTail(code)
-    if (tail) {
+    const extra = code ? extraLines(code) : 0
+    if (code && extra > 0) {
       const fold = document.createElement('button')
       fold.type = 'button'
       fold.setAttribute('data-code-fold', '')
@@ -193,11 +172,9 @@ export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expa
       collapse.setAttribute('data-code-collapse', '')
       collapse.className = 'text-muted ' + buttonClass
       collapse.textContent = t('Collapse', '收起')
-      showCode(fold, tail, expanded.has(index))
-      if (!tail.hidden) button.before(collapse)
+      showCode(fold, code, expanded.has(index), extra)
+      if (expanded.has(index)) button.before(collapse)
       const toggle = (e: MouseEvent) => {
-        // A stream patch can replace the tail without replacing this button.
-        const current = pre.querySelector<HTMLElement>('[data-code-tail]')!
         const open = !expanded.has(index)
         if (open) {
           expanded.add(index)
@@ -206,7 +183,7 @@ export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expa
           expanded.delete(index)
           collapse.remove()
         }
-        showCode(fold, current, open)
+        showCode(fold, code, open)
         if (!open && e.currentTarget === fold) pre.scrollIntoView?.({ block: 'nearest' })
         // Keep keyboard focus on the nearby action, not at the far end of the block.
         if (e.detail === 0) (open ? collapse : fold).focus({ preventScroll: true })

@@ -16,9 +16,9 @@ function dom(html: string) {
 
 describe('streaming Markdown', () => {
   it('folds long blocks independently and keeps their controls through streaming and completion', async () => {
-    const eight = 'const x = 1\n'.repeat(8)
-    const long = '```js\n' + eight + 'const y = 2\n'
-    const text = '```\n' + eight + '```\n\n' + long + '```\n\n' + long
+    const preview = 'const x = 1\n'.repeat(18)
+    const long = '```js\n' + preview + 'const y = 2\n'
+    const text = '```\n' + preview + '```\n\n' + long + '```\n\n' + long
     const w = mount(Markdown, { props: { id: 'one', text, streaming: true } })
     await nextTick()
     const toggles = () => w.findAll('button[data-code-fold]')
@@ -26,15 +26,18 @@ describe('streaming Markdown', () => {
     expect(w.findAll('pre > code + button[data-code-fold]')).toHaveLength(2)
     expect(w.find('[data-code-bar] [data-code-collapse]').exists()).toBe(false)
     const blocks = w.findAll('pre code')
-    expect(blocks[1].get('[hidden]').element.textContent).toBe('const y = 2\n')
-    expect(blocks[1].find('[hidden] .hljs-keyword').exists()).toBe(true)
+    expect(blocks[0].attributes('tabindex')).toBeUndefined()
+    expect(blocks[1].attributes('tabindex')).toBe('0')
+    expect(blocks[1].element.textContent).toBe(preview + 'const y = 2\n')
+    expect(blocks[1].findAll('.hljs-keyword')).toHaveLength(19)
     const fold = toggles()[1].element
     expect(toggles()[1].text()).toBe('Show 1 more line')
     await w.setProps({ text: text + '\nmore' })
     await vi.waitFor(() => expect(toggles()[1].text()).toBe('Show 3 more lines'))
     expect(toggles()[1].element).toBe(fold)
     await toggles()[1].trigger('click')
-    expect(w.findAll('pre code')[2].find('[hidden]').exists()).toBe(false)
+    expect(w.findAll('pre code')[2].element).toBe(blocks[2].element)
+    expect(blocks[2].attributes('tabindex')).toBeUndefined()
     const states = () => toggles().map(b => b.attributes('aria-expanded'))
     expect(states()).toEqual(['false', 'true'])
     const collapse = w.get('[data-code-collapse]').element
@@ -59,17 +62,17 @@ describe('streaming Markdown', () => {
   })
 
   it('keeps the same fold when a nested fence grows without adding a line', async () => {
-    const text = '> ~~~\n' + '> line\n'.repeat(8) + '> part'
+    const text = '> ~~~\n' + '> line\n'.repeat(18) + '> part'
     const w = mount(Markdown, { props: { text, streaming: true } })
     try {
       await nextTick()
       const fold = w.get('[data-code-fold]').element
       await w.setProps({ text: text + 'ial' })
-      await vi.waitFor(() => expect(w.get('[data-code-tail]').text()).toBe('partial'))
+      await vi.waitFor(() => expect(w.get('pre code').text()).toMatch(/partial$/))
       expect(w.get('[data-code-fold]').element).toBe(fold)
       expect(fold.textContent).toBe('Show 1 more line')
       await w.get('[data-code-fold]').trigger('click')
-      expect(w.get('[data-code-tail]').attributes('hidden')).toBeUndefined()
+      expect(fold.getAttribute('aria-expanded')).toBe('true')
     } finally {
       w.unmount()
     }
