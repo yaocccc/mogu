@@ -23,6 +23,8 @@ type controlDriver struct {
 	openErr                  error
 	initialState             *driver.StateUpdate
 	admitted, release        chan struct{}
+	admittedClosed           bool
+	releaseClosed            bool
 	compactErr               error
 	compactCalls             atomic.Int32
 	dequeues                 atomic.Int32
@@ -64,21 +66,41 @@ func (d *controlDriver) Open(ctx context.Context, req driver.OpenRequest) (drive
 	return &controlBinding{Binding: b, d: d, initial: initial}, nil
 }
 
+func (d *controlDriver) markAdmitted() {
+	d.mu.Lock()
+	ch := d.admitted
+	closeCh := ch != nil && !d.admittedClosed
+	if closeCh {
+		d.admittedClosed = true
+	}
+	d.mu.Unlock()
+	if closeCh {
+		close(ch)
+	}
+}
+
+func (d *controlDriver) releaseCompact() {
+	d.mu.Lock()
+	ch := d.release
+	closeCh := ch != nil && !d.releaseClosed
+	if closeCh {
+		d.releaseClosed = true
+	}
+	d.mu.Unlock()
+	if closeCh {
+		close(ch)
+	}
+}
+
 func (b *controlBinding) CompactWritten(ctx context.Context, _ string, written chan<- struct{}) error {
 	b.d.compactCalls.Add(1)
 	if written != nil {
 		close(written)
 	}
 	b.d.mu.Lock()
-	admitted, release, compactErr := b.d.admitted, b.d.release, b.d.compactErr
+	release, compactErr := b.d.release, b.d.compactErr
 	b.d.mu.Unlock()
-	if admitted != nil {
-		select {
-		case <-admitted:
-		default:
-			close(admitted)
-		}
-	}
+	b.d.markAdmitted()
 	if release != nil {
 		select {
 		case <-release:
@@ -94,16 +116,7 @@ func (b *controlBinding) CompactWritten(ctx context.Context, _ string, written c
 
 func (b *controlBinding) Stop(ctx context.Context) error {
 	b.d.stopCalls.Add(1)
-	b.d.mu.Lock()
-	release := b.d.release
-	b.d.mu.Unlock()
-	if release != nil {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}
+	b.d.releaseCompact()
 	return b.Binding.Stop(ctx)
 }
 
@@ -119,16 +132,7 @@ func (b *controlBinding) Dequeue(context.Context) (driver.QueueSnapshot, error) 
 
 func (b *controlBinding) Close() error {
 	b.closed.Store(true)
-	b.d.mu.Lock()
-	release := b.d.release
-	b.d.mu.Unlock()
-	if release != nil {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	}
+	b.d.releaseCompact()
 	return b.Binding.Close()
 }
 
@@ -165,7 +169,7 @@ func TestControlSlotRejectsDequeueDuringCompact(t *testing.T) {
 	require.That(t, d.dequeues.Load() == 0, "native dequeue during compact")
 	require.That(t, len(f.replies()) == 0, "reply before compact completed")
 
-	close(d.release)
+	d.releaseCompact()
 	nextCodexPost(t, h)()
 	replies := f.replies()
 	result, ok := replies[1]
@@ -224,7 +228,7 @@ func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {
 	require.That(t, d.compactCalls.Load() == 1 && d.commandsCalls.Load() == 0 && d.dequeues.Load() == 0,
 		d.compactCalls.Load(), d.commandsCalls.Load(), d.dequeues.Load())
 
-	close(d.release)
+	d.releaseCompact()
 	drainControlIdle(t, h)
 	replies := f.replies()
 	require.That(t, len(replies) == 1 && replies[1] == nil, replies)
@@ -233,7 +237,9 @@ func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {
 	require.That(t, !after.Compacting && !after.Busy && after.Actions.Compact && after.Actions.CompactInstructions, after)
 
 	// A subsequent sequential compaction succeeds cleanly without lingering state.
-	d.admitted, d.release = nil, nil
+	d.mu.Lock()
+	d.admitted, d.release, d.admittedClosed, d.releaseClosed = nil, nil, false, false
+	d.mu.Unlock()
 	require.NoError(t, h.compactRoute(f.p, 5, proto.CompactParams{Instructions: "sequential"}))
 	drainControlIdle(t, h)
 	replies = f.replies()
@@ -313,7 +319,7 @@ func TestCompactFailureAbortAndWriterExitReleaseControlState(t *testing.T) {
 
 			switch mode {
 			case "failure":
-				close(d.release)
+				d.releaseCompact()
 				drainControlIdle(t, h)
 			case "abort":
 				h.abortRouteWriter(f.p, sessionCall{Frame: proto.Frame{ID: 3}})
@@ -328,7 +334,9 @@ func TestCompactFailureAbortAndWriterExitReleaseControlState(t *testing.T) {
 			require.That(t, replies[1] != nil && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
 			require.That(t, h.routes.control.phase == controlIdle && !h.meta().Compacting && !h.meta().Busy, h.routes.control, h.meta())
 			if mode != "writer_exit" {
-				d.admitted, d.release, d.compactErr = nil, nil, nil
+				d.mu.Lock()
+				d.admitted, d.release, d.admittedClosed, d.releaseClosed, d.compactErr = nil, nil, false, false, nil
+				d.mu.Unlock()
 				require.NoError(t, h.compactRoute(f.p, 4, proto.CompactParams{}))
 				drainControlIdle(t, h)
 				nextReplies := f.replies()
@@ -396,4 +404,37 @@ func TestCompactColdOpenRejectsWhenInitialStateCompacting(t *testing.T) {
 	drainControlIdle(t, h)
 	replies = f.replies()
 	require.That(t, len(replies) == 1 && replies[2] == nil && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
+}
+
+func TestControlBindingConcurrentStopAndClose(t *testing.T) {
+	ctx := t.Context()
+	for range 128 {
+		d := &controlDriver{
+			Fake:    drivertest.New(drivertest.Config{Kind: "pi"}),
+			release: make(chan struct{}),
+		}
+		b, err := d.Open(ctx, driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
+		require.NoError(t, err)
+		cb := b.(*controlBinding)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = cb.Stop(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = cb.Close()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			d.releaseCompact()
+		}()
+		close(start)
+		wg.Wait()
+	}
 }
