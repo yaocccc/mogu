@@ -26,7 +26,7 @@ func (s *Server) ExecutionPath(id string) string {
 	path, _ := askActor(s.ctx, h, func() string {
 		r := &h.routes
 		if w := r.writer; w != nil {
-			if src := w.Source(); h.phase == proto.PhaseLive && src.Epoch == r.epoch && src.Key == h.coldMember.Key {
+			if src := w.Source(); h.phase == proto.PhaseLive && src.Epoch == r.epoch && src.Key == h.nativeRef.Key {
 				return "controller"
 			}
 		} else if h.phase == proto.PhaseCold {

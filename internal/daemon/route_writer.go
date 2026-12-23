@@ -61,9 +61,7 @@ func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 				h.source = m.Instance
 				h.state.ID = m.Key.ID
 				h.phase = proto.PhaseLive
-				if w.ExecutionPolicy().ResetFailureOnOpen {
-					h.failure = ""
-				}
+				h.failure = ""
 				h.routes.trustDir = dir
 				h.watchRoute(w)
 				if drift || proofErr != nil {
@@ -126,7 +124,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 	if !h.routes.trustDir.current() || h.routes.trustDir.path != h.state.Cwd {
 		h.routes.trustDir = trustDirectory{}
 	}
-	if !backend.ProjectionFor(key.Kind).LiveContext || key != h.coldMember.Key || h.routes.transition.Load() {
+	if !backend.ProjectionFor(key.Kind).LiveContext || key != h.nativeRef.Key || h.routes.mutating() {
 		h.state.Stats = session.Stats{}
 	}
 	h.ops.Go(func() {
@@ -221,7 +219,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 					h.finishDisplay(ev)
 					h.readRouteThrough(ev.ItemID)
 				case driver.MessageUpdated:
-					if ev.Display != nil || ev.Live != nil || h.routes.transition.Load() {
+					if ev.Display != nil || ev.Live != nil || h.routes.mutating() {
 						return
 					}
 					if ev.ItemID != "" && ev.TurnID != "" && len(h.routes.turns[ev.TurnID]) > 0 {
@@ -282,7 +280,7 @@ func (h *handle) failRouteIdentity(w *execution.Session, done func()) {
 	r := &h.routes
 	var release bindingClose
 	var ok bool
-	if h.phase == proto.PhaseLive && !r.transition.Load() {
+	if h.phase == proto.PhaseLive && !r.mutating() {
 		release, ok = r.beginIdentityRelease(w)
 	}
 	if !ok {
@@ -364,8 +362,7 @@ func (h *handle) endRoutes() {
 func (h *handle) neutralIdleCandidate() bool {
 	r := &h.routes
 	return r.writer != nil && r.writer.CanConfirmIdle() &&
-		h.phase == proto.PhaseLive && !r.writeFenced() && !r.nativeMutationPending && !r.transition.Load() &&
-		!h.busy() && !r.hasWork() && !r.hasDebt() && r.settle == nil
+		h.phase == proto.PhaseLive && !h.mutationBlocked() && r.settle == nil
 }
 func (h *handle) confirmNeutralIdle() {
 	period := &h.routes.idle

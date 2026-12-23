@@ -16,7 +16,7 @@ func (h *handle) nativeDeleteHint(file string) (bool, string) {
 	if file != "" || h.logicalID == "" || h.creation != nil {
 		return false, ""
 	}
-	return h.s.fileDeleteOwner(h.coldMember) != nil, h.s.deleteAllHint(h.logicalID, h.hidden, h.coldMember)
+	return h.s.fileDeleteOwner(h.nativeRef) != nil, h.s.deleteAllHint(h.logicalID, h.hidden, h.nativeRef)
 }
 
 func (s *Server) fileDeleteOwner(m catalog.Member) nativeFileStore {
@@ -85,7 +85,7 @@ func (s *Server) deleteLogicalFile(ctx context.Context, row catalog.Logical, m c
 		}
 		return err
 	}
-	return s.withLogicalMutation(ctx, row, deleteNativeFile, check, mutate)
+	return s.withLogicalMutation(ctx, row, false, check, mutate)
 }
 
 func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m catalog.Member, selected session.MutationIdentity, floor os.FileInfo, run func(session.FileMutation) error) error {
@@ -126,15 +126,7 @@ type nativeCommit struct {
 	record   func(func() error) error
 }
 
-type mutationKind uint8
-
-const (
-	deleteNativeFile mutationKind = iota
-	deleteAllMembers
-	confirmMissingFile
-)
-
-func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, kind mutationKind, check func(context.Context) error, mutate func(nativeCommit) error) error {
+func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, confirmMissing bool, check func(context.Context) error, mutate func(nativeCommit) error) error {
 	id := row.ID
 	release, err := s.reserveLogicalOpen(ctx, id)
 	if err != nil {
@@ -160,20 +152,18 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 	done := make(chan error, 1)
 	if h.post(func() {
 		// A missing file never authorizes closing or forcing a writer.
-		if kind == confirmMissingFile && h.scopedMutationBusy() {
+		if confirmMissing && h.scopedMutationBusy() {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
-		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routes.hasWork() || h.busy() || h.routes.hasDebt() || h.routes.writeFenced() || h.routes.nativeMutationPending {
+		if h.logicalID != id || h.mutationBlocked() {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
 		w, epoch := h.routes.writer, h.routes.epoch
-		h.routes.nativeMutationPending = true // submit admission fence, independent of the close generation
-		h.routes.transition.Store(true)
+		h.routes.nativeMutation.Store(true) // submit admission fence, independent of the close generation
 		finish := func(err error) {
-			h.routes.nativeMutationPending = false
-			h.routes.transition.Store(false)
+			h.routes.nativeMutation.Store(false)
 			if err == nil {
 				if h.retired || !h.routes.matchesWriter(nil, epoch) {
 					err = logicalUnavailable("stale_binding")
@@ -200,14 +190,13 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 				finish(err)
 				return
 			}
-			// The cold grace timer cannot retire this reader before the file
-			// worker hands its transaction back. New submissions remain fenced.
-			prior, floor := h.phase, h.selected
-			h.phase = proto.PhaseStopping
+			// coldCandidate() checks !mutating(), so this cold handle stays alive
+			// until the transaction returns without faking a running writer phase.
+			floor := h.selected
 			h.ops.Go(func() {
 				e := mutate(nativeCommit{selected: floor, record: func(record func() error) error {
 					err, ok := askActor(context.Background(), h, func() error {
-						if h.retired || !h.routes.matchesWriter(nil, epoch) || h.logicalID != id || !h.routes.transition.Load() {
+						if h.retired || !h.routes.matchesWriter(nil, epoch) || h.logicalID != id || !h.routes.mutating() {
 							return logicalUnavailable("stale_binding")
 						}
 						return record()
@@ -217,7 +206,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 					}
 					return err
 				}})
-				h.post(func() { h.phase = prior; finish(e) })
+				h.post(func() { finish(e) })
 			})
 		}
 		if w == nil {

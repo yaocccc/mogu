@@ -36,8 +36,7 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	live := h.phase == proto.PhaseLive
 	draft := h.creation != nil
 	if m.ReadOnly || h.logicalID == "" || !live && h.phase != proto.PhaseCold ||
-		c.verdict != evidenceAllowed || r.writeFenced() || r.transition.Load() ||
-		r.nativeMutationPending || r.hasDebt() || r.unresolved() || h.retired ||
+		c.verdict != evidenceAllowed || r.ownerBlocked() || h.retired ||
 		draft && !live || !draft && h.availability != "available" {
 		return proto.SessionActions{}
 	}
@@ -59,7 +58,7 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 
 func (h *handle) compactBusy() bool {
 	r := &h.routes
-	return r.hasWork() || r.settle != nil || r.nativeMutationPending || h.busy()
+	return r.hasWork() || r.settle != nil || r.mutating() || h.busy()
 }
 
 func checkCompact(c driver.Capabilities, v proto.CompactParams) error {

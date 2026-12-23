@@ -271,89 +271,13 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 	var batchHasMember []bool
 	var windowMembers []catalog.Member
 	var windowHasMember []bool
-	var titleReqs map[string][]driver.TitleRequest
-	var titleIdxs map[string][]int
+	var titles summaryTitleScratch
 
 	overlayAndTitles := func(rows []proto.SessionSummary, members []catalog.Member, hasMember []bool) {
-		s.mu.Lock()
-		if len(s.byLogical) > 0 || len(s.files) > 0 {
-			for idx := range rows {
-				a := &rows[idx]
-				h := s.byLogical[a.LogicalID]
-				if h == nil && len(s.files) > 0 && hasMember[idx] && members[idx].Availability != "missing" {
-					if a.File == "" {
-						a.File = s.primaryFilePath(members[idx])
-					}
-					if a.File != "" {
-						h = s.files[a.File]
-					}
-				}
-				if h != nil {
-					l := h.listed
-					if l.Source == "" && hasMember[idx] && members[idx].Availability != "missing" && a.File == "" {
-						a.File = s.primaryFilePath(members[idx])
-					}
-					single := hasMember[idx] && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
-					if single && running(l.Phase) {
-						a.Session, a.Status = l.Session, l.Status
-					}
-					if single && a.Name == "" {
-						a.Name = l.Name
-						if a.Name == "" && l.Title != "New session" {
-							a.FirstMessage = l.Title
-						}
-					}
-				}
-			}
+		s.overlaySummaryHandles(rows, members, hasMember)
+		if s.fillSummaryTitles(ctx, &titles, rows, members, hasMember, true, v.Query != "") {
+			r.TitlesPending = true
 		}
-		s.mu.Unlock()
-		for id := range titleReqs {
-			titleReqs[id] = titleReqs[id][:0]
-			titleIdxs[id] = titleIdxs[id][:0]
-		}
-		for idx := range rows {
-			a := &rows[idx]
-			if hasMember[idx] && members[idx].Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
-				if titleReqs == nil {
-					titleReqs = make(map[string][]driver.TitleRequest, 2)
-					titleIdxs = make(map[string][]int, 2)
-				}
-				reqs := titleReqs[a.Source]
-				if reqs == nil {
-					reqs = make([]driver.TitleRequest, 0, len(rows)-idx)
-					titleIdxs[a.Source] = make([]int, 0, len(rows)-idx)
-				}
-				titleReqs[a.Source] = append(reqs, driver.TitleRequest{Key: members[idx].Key, CWD: a.Cwd, Modified: a.Modified})
-				titleIdxs[a.Source] = append(titleIdxs[a.Source], idx)
-			}
-		}
-		for id, reqs := range titleReqs {
-			if len(reqs) == 0 {
-				continue
-			}
-			idxs := titleIdxs[id]
-			if s.fillIndexedTitles(id, reqs, v.Query != "", func(i int, t driver.Title) {
-				row := &rows[idxs[i]]
-				row.Name, row.FirstMessage = t.Name, t.FirstMessage
-			}) {
-				r.TitlesPending = true
-			}
-		}
-	}
-
-	populateWindowFields := func(a *proto.SessionSummary, lv catalog.Logical, m catalog.Member, hasMember bool) {
-		a.SelectedRoute, a.SelectionVersion = lv.SelectedRoute, lv.SelectionVersion
-		a.ParentLogicalID, a.Cwd, a.ProjectCwd, a.Modified = lv.ParentID, lv.CWD, lv.ProjectCWD, lv.Activity
-		if a.Name == "" {
-			a.Name = lv.Name
-		}
-		if hasMember {
-			if m.Availability != "missing" && a.File == "" {
-				a.File = s.primaryFilePath(m)
-			}
-			a.NativeDelete = a.File == "" && s.fileDeleteOwner(m) != nil
-		}
-		a.DeleteAll = s.deleteAllHint(a.LogicalID, lv.Hidden, m)
 	}
 
 	generation, err := s.index.WalkFiltered(ctx, filter, v.Query != "", 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
@@ -439,7 +363,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 		}
 		for i := range r.Sessions {
 			if lv, ok := loaded[r.Sessions[i].LogicalID]; ok {
-				populateWindowFields(&r.Sessions[i], lv, windowMembers[i], windowHasMember[i])
+				s.populateSummaryFields(&r.Sessions[i], lv, windowMembers[i], windowHasMember[i])
 			}
 		}
 		return nil
@@ -464,89 +388,137 @@ func matchesSummary(row proto.SessionSummary, query string) bool {
 		containsFold(row.LogicalID, query)
 }
 
+type summaryTitleScratch struct {
+	reqs map[string][]driver.TitleRequest
+	idxs map[string][]int
+}
+
+func (s *Server) populateSummaryFields(a *proto.SessionSummary, lv catalog.Logical, m catalog.Member, hasMember bool) {
+	a.SelectedRoute, a.SelectionVersion = lv.SelectedRoute, lv.SelectionVersion
+	a.ParentLogicalID, a.Cwd, a.ProjectCwd, a.Modified = lv.ParentID, lv.CWD, lv.ProjectCWD, lv.Activity
+	if a.Name == "" {
+		a.Name = lv.Name
+	}
+	if hasMember {
+		a.NativeID = m.Key.ID
+		// A missing file's old path could now identify another session.
+		// Have clients delete the indexed owner by logical ID instead.
+		if m.Availability != "missing" && a.File == "" {
+			a.File = s.primaryFilePath(m)
+		}
+		a.NativeDelete = a.File == "" && s.fileDeleteOwner(m) != nil
+	}
+	a.DeleteAll = s.deleteAllHint(a.LogicalID, lv.Hidden, m)
+}
+
+// Reuse an opened reader's bounded display title without parsing
+// native history during enumeration or treating cold views as live.
+func (s *Server) overlaySummaryHandles(rows []proto.SessionSummary, members []catalog.Member, hasMember []bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.byLogical) == 0 && len(s.files) == 0 {
+		return
+	}
+	for idx := range rows {
+		a := &rows[idx]
+		h := s.byLogical[a.LogicalID]
+		if h == nil && len(s.files) > 0 && hasMember[idx] && members[idx].Availability != "missing" {
+			if a.File == "" {
+				a.File = s.primaryFilePath(members[idx])
+			}
+			if a.File != "" {
+				h = s.files[a.File]
+			}
+		}
+		if h == nil {
+			continue
+		}
+		l := h.listed
+		if l.Source == "" && hasMember[idx] && members[idx].Availability != "missing" && a.File == "" {
+			a.File = s.primaryFilePath(members[idx])
+		}
+		single := hasMember[idx] && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
+		if single && running(l.Phase) {
+			a.Session, a.Status = l.Session, l.Status
+		}
+		if single && a.Name == "" {
+			a.Name = l.Name
+			if a.Name == "" && l.Title != "New session" {
+				a.FirstMessage = l.Title
+			}
+		}
+	}
+}
+
+func (s *Server) fillSummaryTitles(ctx context.Context, scratch *summaryTitleScratch, rows []proto.SessionSummary, members []catalog.Member, hasMember []bool, indexed, search bool) bool {
+	for id := range scratch.reqs {
+		scratch.reqs[id] = scratch.reqs[id][:0]
+		scratch.idxs[id] = scratch.idxs[id][:0]
+	}
+	for idx := range rows {
+		a := &rows[idx]
+		if hasMember[idx] && members[idx].Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
+			if scratch.reqs == nil {
+				scratch.reqs = make(map[string][]driver.TitleRequest, 2)
+				scratch.idxs = make(map[string][]int, 2)
+			}
+			scratch.reqs[a.Source] = append(scratch.reqs[a.Source], driver.TitleRequest{Key: members[idx].Key, CWD: a.Cwd, Modified: a.Modified})
+			scratch.idxs[a.Source] = append(scratch.idxs[a.Source], idx)
+		}
+	}
+	pending := false
+	for id, reqs := range scratch.reqs {
+		if len(reqs) == 0 {
+			continue
+		}
+		idxs := scratch.idxs[id]
+		if indexed {
+			if s.fillIndexedTitles(id, reqs, search, func(i int, t driver.Title) {
+				row := &rows[idxs[i]]
+				row.Name, row.FirstMessage = t.Name, t.FirstMessage
+			}) {
+				pending = true
+			}
+		} else {
+			instance, _ := s.backends.Lookup(id)
+			if reader, ok := instance.Driver.(driver.TitleReader); ok {
+				found := reader.ReadTitles(ctx, reqs)
+				for i, req := range reqs {
+					if t, ok := found[req.Key]; ok {
+						row := &rows[idxs[i]]
+						row.Name, row.FirstMessage = t.Name, t.FirstMessage
+					}
+				}
+			}
+		}
+	}
+	return pending
+}
+
 func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, params proto.SessionsListParams, r *proto.SessionsListResult) error {
 	members, err := s.index.PageMembers(ctx, rows)
 	if err != nil {
 		return err
 	}
 	r.Sessions = make([]proto.SessionSummary, 0, len(rows))
+	rowMembers := make([]catalog.Member, 0, len(rows))
+	rowHasMember := make([]bool, 0, len(rows))
 	for _, v := range rows {
 		m, hasMember := members[v.ID]
-		a := proto.SessionSummary{SelectedRoute: v.SelectedRoute, SelectionVersion: v.SelectionVersion, LogicalID: v.ID, ParentLogicalID: v.ParentID, Cwd: v.CWD, ProjectCwd: v.ProjectCWD, Name: v.Name, Modified: v.Activity}
-		a.Source, a.Availability = s.describe(m, hasMember)
-		if params.Source != "" && params.Source != a.Source {
+		source, avail := s.describe(m, hasMember)
+		if params.Source != "" && params.Source != source {
 			continue
 		}
-		a.DeleteAll = s.deleteAllHint(v.ID, v.Hidden, m)
-		if hasMember {
-			a.NativeID = m.Key.ID
-			// A missing file's old path could now identify another session.
-			// Have clients delete the indexed owner by logical ID instead.
-			if m.Availability != "missing" {
-				a.File = s.primaryFilePath(m)
-			}
-			a.NativeDelete = a.File == "" && s.fileDeleteOwner(m) != nil
-		}
+		a := proto.SessionSummary{LogicalID: v.ID, Source: source, Availability: avail}
+		s.populateSummaryFields(&a, v, m, hasMember)
 		r.Sessions = append(r.Sessions, a)
+		rowMembers = append(rowMembers, m)
+		rowHasMember = append(rowHasMember, hasMember)
 	}
-	// Reuse an opened reader's bounded display title without parsing
-	// native history during enumeration or treating cold views as live.
-	s.mu.Lock()
-	if len(s.byLogical) > 0 || len(s.files) > 0 {
-		for idx := range r.Sessions {
-			a := &r.Sessions[idx]
-			if h := s.logicalHandleLocked(a.LogicalID, a.File); h != nil {
-				_, hasMember := members[a.LogicalID]
-				l := h.listed
-				single := hasMember && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
-				if single && running(l.Phase) {
-					a.Session, a.Status = l.Session, l.Status
-				}
-				if single && a.Name == "" {
-					a.Name = l.Name
-					if a.Name == "" && l.Title != "New session" {
-						a.FirstMessage = l.Title
-					}
-				}
-			}
-		}
-	}
-	s.mu.Unlock()
-	var titles map[string][]driver.TitleRequest
-	var positions map[string][]int
-	for idx := range r.Sessions {
-		a := &r.Sessions[idx]
-		m, hasMember := members[a.LogicalID]
-		if hasMember && m.Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
-			if titles == nil {
-				titles = make(map[string][]driver.TitleRequest, 2)
-				positions = make(map[string][]int, 2)
-			}
-			titles[a.Source] = append(titles[a.Source], driver.TitleRequest{Key: m.Key, CWD: a.Cwd, Modified: a.Modified})
-			positions[a.Source] = append(positions[a.Source], idx)
-		}
-	}
-	for id, page := range titles {
-		idxs := positions[id]
-		if params.Indexed {
-			if s.fillIndexedTitles(id, page, false, func(i int, t driver.Title) {
-				row := &r.Sessions[idxs[i]]
-				row.Name, row.FirstMessage = t.Name, t.FirstMessage
-			}) {
-				r.TitlesPending = true
-			}
-		} else {
-			instance, _ := s.backends.Lookup(id)
-			if reader, ok := instance.Driver.(driver.TitleReader); ok {
-				found := reader.ReadTitles(ctx, page)
-				for i, req := range page {
-					if t, ok := found[req.Key]; ok {
-						row := &r.Sessions[idxs[i]]
-						row.Name, row.FirstMessage = t.Name, t.FirstMessage
-					}
-				}
-			}
-		}
+	s.overlaySummaryHandles(r.Sessions, rowMembers, rowHasMember)
+	var titles summaryTitleScratch
+	if s.fillSummaryTitles(ctx, &titles, r.Sessions, rowMembers, rowHasMember, params.Indexed, false) {
+		r.TitlesPending = true
 	}
 	return nil
 }
@@ -655,14 +627,14 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		}
 		// Retry only if the registry lookup made progress (including when a
 		// post raced actor shutdown). Never spin while holding the reservation.
-		if h == previous || h.routes.transition.Load() {
+		if h == previous || h.routes.mutating() {
 			return logicalUnavailable("binding_changed")
 		}
 		previous = h
 		// A cold reader owns no native resources. Reopen from current evidence
 		// when a read failed or ownership changed; never recycle an old
 		// snapshot as if it described the new membership.
-		if h.file != file || hAvailability != availability || h.coldMember != m {
+		if h.file != file || hAvailability != availability || h.nativeRef != m {
 			s.mu.Lock()
 			isLive := running(h.listed.Phase)
 			s.mu.Unlock()
@@ -690,7 +662,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			row.Hidden = current.Hidden
 		}
 		if h.post(func() {
-			if h.routes.transition.Load() {
+			if h.routes.mutating() {
 				p.reply(request, nil, logicalUnavailable("binding_changed"))
 				return
 			}
@@ -708,7 +680,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	h.projectCWD = row.ProjectCWD
 	h.logicalID, h.parentID, h.source, h.availability = row.ID, row.ParentID, source, availability
 	h.setSelection(row)
-	h.coldMember = m
+	h.nativeRef = m
 	h.modified = row.Activity
 	// Read native history outside membership locks and without creating a writer.
 	if file != "" {

@@ -8,13 +8,11 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
-	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -40,51 +38,30 @@ func (c routeControl) opensWriter() bool {
 	return c.phase == controlOpening || c.phase == controlCompact
 }
 
-// The controller synchronizes native IO; the embedded binding is actor-only.
+// routeDelivery owns in-flight dispatch, Mogu's pending input queue,
+// ledger retry debt and native queue tracking for one session actor.
+type routeDelivery struct {
+	first        string // first operation reserved while publishing a new destination
+	sending      *routeInput
+	queue        InputQueue
+	paused       bool
+	pending      []proto.OperationStatus
+	terminalDebt *terminalDebt
+	acceptedDebt *acceptedDebt
+	nativeQueued map[string][sha256.Size]byte
+}
+
+// routeState composes one session actor's cohesive domain sub-states.
+// Only controller (mutex), nativeMutation and aliased (atomic) are read off-actor.
 // An operation keeps the submitted route and thinking, not a pointer to selection.
 type routeState struct {
 	sessionBinding
-	first                                      string // first operation reserved while publishing a new destination
-	transition                                 atomic.Bool
-	aliased                                    atomic.Bool // also read by the background title job
-	stream                                     routeStream
-	live                                       routeLive
-	trustDir                                   trustDirectory
-	trustPending                               int // explicit approvals still in flight
-	declining                                  int // bounded fallback native cancellations
-	tail                                       string
-	stableN                                    int
-	stableIDBase                               *session.Item
-	stableIDLen                                int
-	stableIDs                                  map[string]struct{}
-	forkEntries                                map[string]string // stable user item -> authenticated native cursor
-	forkPrefix                                 driver.Span
-	history                                    historyRead
-	pending                                    []proto.OperationStatus
-	presentation                               presentationCache
-	terminalDebt                               *terminalDebt
-	acceptedDebt                               *acceptedDebt
-	settle                                     *routeSettlement
-	wasBusy                                    bool
-	nativeQueued                               map[string][sha256.Size]byte
-	startedInput                               string // last unkeyed steer/follow-up with a Started ACK
-	preflightRetry                             *preflightRetry
-	notice                                     *turnNotice
-	catalog                                    []proto.ModelRoute
-	catalogWriter                              *execution.Session
-	controller                                 execution.Controller
-	selected, thinking, active, activeThinking string
-	version                                    uint64
-	nativeMutationPending                      bool
-	paused                                     bool
-	stopping                                   bool // transient send fence until StopChecked returns
-	control                                    routeControl
-	compactions                                []compactRequest
-	sending                                    *routeInput
-	queue                                      InputQueue
-	turns                                      map[string][]catalog.Operation
-	earlyEnd                                   map[string]bool
-	unkeyedStarted                             bool
+	routeSelection
+	routeExecution
+	routeDelivery
+	routeHistory
+	routeTrust
+	routeDisplay
 }
 
 // A nil sending slot is empty. The actor owns the phase; the ledger state
@@ -164,12 +141,12 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return logicalUnavailable("binding_closing")
 	case h.routes.control.phase != controlIdle:
 		return driver.ErrBusy
-	case h.routes.nativeMutationPending:
+	case h.routes.mutating():
 		return logicalUnavailable("settings_pending")
 	case !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected):
 		return catalog.ErrSelectionConflict
 	}
-	if h.file != "" && h.routes.writer == nil && !h.routes.transition.Load() {
+	if h.file != "" && h.routes.writer == nil {
 		if err := h.s.index.CheckTail(p.ctx, h.logicalID); err != nil {
 			return err
 		}
@@ -262,9 +239,9 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 
 // A failed permit or requeue with unknown outcome can only resume its
 // readback. Do not reenter preflight or repeat the CAS in the meantime.
-func (r *routeState) preparing(j *routeInput) bool {
-	return j != nil && r.sending == j && j.dispatch == dispatchPreparing &&
-		!r.terminalDebt.reading(j.op.ID)
+func (d *routeDelivery) preparing(j *routeInput) bool {
+	return j != nil && d.sending == j && j.dispatch == dispatchPreparing &&
+		!d.terminalDebt.reading(j.op.ID)
 }
 
 // pumpRoute temporarily takes the head out of the queue for each retry.
@@ -272,7 +249,7 @@ func (r *routeState) preparing(j *routeInput) bool {
 func (r *routeState) retryingNext() bool {
 	j := r.sending
 	return r.preparing(j) && j.retry == preflightRequeued && j.op.State == "queued" && !r.hasDebt() &&
-		r.writer != nil && r.writer.Source().Key == j.member.Key && !r.transition.Load()
+		r.writer != nil && r.writer.Source().Key == j.member.Key && !r.mutating()
 }
 
 func (h *handle) cancelRoute(id string) (any, error) {

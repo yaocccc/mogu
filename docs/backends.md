@@ -42,7 +42,7 @@ Adapters opt into richer behavior through small, orthogonal interfaces checked b
 
 | Interface | Methods | Location | Responsibility |
 | --- | --- | --- | --- |
-| `driver.ExecutionPolicyProvider` | `ExecutionPolicy` | [execution.go](../internal/daemon/driver/execution.go) | Stable native writer semantics (`DeferNextSelection`, `UnkeyedTurns`, `PrimaryStopQueue`, `LateTurnReceipt`, `DelayedHistoryStable`, `EOF`, `FenceCleanupFailure`, `ResetFailureOnOpen`, `RetireUnwatched`). |
+| `driver.ExecutionPolicyProvider` | `ExecutionPolicy` | [execution.go](../internal/daemon/driver/execution.go) | Stable native writer semantics (`DeferNextSelection`, `UnkeyedTurns`, `PrimaryStopQueue`, `LateTurnReceipt`, `EOF`, `FenceCleanupFailure`, `RetireUnwatched`). |
 | `driver.WriteBarrier` | `SendWritten` | [driver.go](../internal/daemon/driver/driver.go) | Closes `written` once the native write attempt finishes or is ruled out, ordering subsequent writes before ACK. |
 | `idleEvidence` & background guard | `ConfirmIdle`, `BackgroundIdle` | [controller.go](../internal/daemon/execution/controller.go) | Live-binding idle checks; `ConfirmRelease` requires both before releasing an idle writer and keeps the writer if idle state cannot be confirmed. |
 | `CheckNext` preflight | `CheckNext` | [controller.go](../internal/daemon/execution/controller.go) | Read-only preflight on the live binding before dequeuing the next queued operation. |
@@ -52,7 +52,7 @@ Key `driver.ExecutionPolicy` choices for new adapters:
 
 - **Turn correlation:** Set `UnkeyedTurns: true` if native events lack stable turn IDs (like Pi, pairing start/end edges with independent idle proof); set `LateTurnReceipt: true` if an interrupted `Send` can still return a native turn ID (like Codex).
 - **Stream EOF & cleanup:** Choose `EOF` among `driver.RetainOnEOF` (default: fail and keep slot), `driver.ReleaseOnEOF` (Codex: fail and release unless already closing), and `driver.FencedReleaseOnEOF` (Pi: fold `driver.BindingExited` into EOF and fence through cleanup). Pair with `FenceCleanupFailure: true` when failed cleanup must keep the slot fenced.
-- **Preflight & retirement:** Use `DeferNextSelection`, `PrimaryStopQueue`, `DelayedHistoryStable`, `ResetFailureOnOpen`, and `RetireUnwatched` only when native writer semantics specifically require them (the zero `driver.ExecutionPolicy` opts into no special handling).
+- **Preflight & retirement:** Use `DeferNextSelection`, `PrimaryStopQueue`, and `RetireUnwatched` only when native writer semantics specifically require them (the zero `driver.ExecutionPolicy` opts into no special handling). Duplicate `HistoryStable` filtering and failure reset on healthy open are built-in daemon rules.
 
 ### History, titles, and reconciliation
 

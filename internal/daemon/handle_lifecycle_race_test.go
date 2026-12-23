@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -170,5 +171,121 @@ func TestHandleLoopAlarmReuse(t *testing.T) {
 	case <-h.done:
 	case <-time.After(time.Second):
 		t.Fatal("handle did not retire after reused ColdGrace timer expired")
+	}
+}
+
+func startBlockedColdMutation(t *testing.T, s *Server) (*handle, func(), <-chan error, <-chan struct{}) {
+	t.Helper()
+	const logicalID = "logical-cold-mut"
+	h := newHandle(s, "", s.cfg.Cwd)
+	h.logicalID = logicalID
+	h.availability = "available"
+	require.NoError(t, s.startHandle(h))
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	// Register unblock after s.Close so LIFO cleanup releases a blocked worker
+	// before Server.Close waits on handle goroutines if an assertion fails early.
+	t.Cleanup(unblock)
+	callbackDone := make(chan struct{})
+	mutDone := make(chan error, 1)
+	go func() {
+		mutDone <- s.withLogicalMutation(t.Context(), catalog.Logical{ID: logicalID}, false, nil, func(nativeCommit) error {
+			close(entered)
+			<-release
+			close(callbackDone)
+			return errors.New("abort mutation")
+		})
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("mutation did not enter worker")
+	}
+
+	// A missing handle would run the callback inline, outside the actor's workers.
+	active, ok := askActor(t.Context(), h, func() bool {
+		return h.routes.mutating() && !h.retired
+	})
+	require.That(t, ok && active, "mutation did not acquire the actor fence")
+	s.mu.Lock()
+	registered := s.byLogical[logicalID] == h
+	s.mu.Unlock()
+	require.That(t, registered, "cold handle was not registered during mutation")
+	return h, unblock, mutDone, callbackDone
+}
+
+func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
+	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, NoPlanUsage: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	h, unblock, mutDone, _ := startBlockedColdMutation(t, s)
+	phase, cold, mutating, retired := proto.Phase(""), true, false, true
+	_, ok := askActor(t.Context(), h, func() bool {
+		// Make the deadline due only after admission. The actor must ignore
+		// expiry now and re-arm the overdue alarm when the mutation finishes.
+		h.last = time.Now().Add(-s.cfg.ColdGrace)
+		h.expire()
+		h.state.Name = "updated-during-cold-mutation"
+		h.publish()
+		phase, cold, mutating, retired = h.phase, h.coldCandidate(), h.routes.mutating(), h.retired
+		return true
+	})
+	require.That(t, ok, "cold handle retired while mutation was in progress")
+	require.That(t, !retired && mutating && !cold && phase == proto.PhaseCold, phase, cold, mutating, retired)
+
+	s.mu.Lock()
+	liveCount := len(s.live)
+	s.mu.Unlock()
+	require.That(t, liveCount == 0, "cold handle leaked into sessions.live during mutation")
+
+	unblock()
+	select {
+	case err := <-mutDone:
+		require.That(t, err != nil && err.Error() == "abort mutation", err)
+	case <-time.After(time.Second):
+		t.Fatal("mutation did not finish")
+	}
+
+	// Once the mutation completes, ColdGrace resumes and retires the unwatched handle.
+	select {
+	case <-h.done:
+	case <-time.After(time.Second):
+		t.Fatal("cold handle did not retire after mutation cleared")
+	}
+}
+
+func TestColdMutationCleanupUnblocksBlockedWorker(t *testing.T) {
+	var mutDone <-chan error
+	var callbackDone <-chan struct{}
+	closed := false
+	t.Run("early_return_unblocks_before_close", func(t *testing.T) {
+		// Use a long ColdGrace so the unwatched handle cannot retire before
+		// withLogicalMutation acquires actor ownership (h.ops.Go).
+		s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, NoPlanUsage: true})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = s.Close()
+			closed = true
+		})
+
+		_, _, mutDone, callbackDone = startBlockedColdMutation(t, s)
+		// Exit without calling unblock() to verify LIFO cleanup releases the
+		// blocked worker before Server.Close waits on handle goroutines.
+	})
+	require.That(t, closed, "server did not close during subtest cleanup")
+	select {
+	case <-callbackDone:
+	case <-time.After(time.Second):
+		t.Fatal("blocked mutation callback did not unblock during cleanup")
+	}
+	select {
+	case err := <-mutDone:
+		require.That(t, err != nil, "expected aborted or closed mutation error during cleanup")
+	case <-time.After(time.Second):
+		t.Fatal("blocked mutation worker did not exit during cleanup")
 	}
 }

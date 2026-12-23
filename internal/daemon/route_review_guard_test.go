@@ -67,29 +67,23 @@ func reviewGuardPost(t *testing.T, h *handle) {
 	}
 }
 
-type delayedHistoryDriver struct{ *reviewIdleDriver }
-
-func (delayedHistoryDriver) ExecutionPolicy() driver.ExecutionPolicy {
-	return driver.ExecutionPolicy{DelayedHistoryStable: true}
-}
-
 func TestPiDuplicateHistoryIdle(t *testing.T) {
 	for _, leaf := range []string{"current", "new"} {
 		t.Run(leaf, func(t *testing.T) {
 			d := &reviewIdleDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"}), entered: make(chan struct{}), release: make(chan struct{})}
-			reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "pi", Driver: delayedHistoryDriver{d}, Health: driver.Ready})
+			reg, err := driver.NewRegistry(driver.Instance{ID: "local", Kind: "pi", Driver: d, Health: driver.Ready})
 			require.NoError(t, err)
 			h := newHandle(&Server{ctx: t.Context(), backends: reg}, "", t.TempDir())
 			w, err := h.routes.controller.Open(t.Context(), reg, "local", driver.OpenRequest{Epoch: 1, CWD: h.state.Cwd})
 			require.NoError(t, err)
 			defer func() { close(h.done); _ = w.Close(); h.ops.Wait() }()
 			h.routes.epoch, h.routes.writer, h.routes.tail = 1, w, "current"
-			h.coldMember = catalog.Member{Instance: "local", Key: w.Source().Key}
+			h.nativeRef = catalog.Member{Instance: "local", Key: w.Source().Key}
 			h.watchRoute(w)
 			reviewGuardPost(t, h) // initial identity
 			_, ok := h.routes.beginCloseProbe()
 			require.That(t, ok, "rename probe not admitted")
-			h.routes.transition.Store(true) // rename owns the mutation slot
+			h.routes.nativeMutation.Store(true) // mutation owns the admission slot
 			result := make(chan bool, 1)
 			h.probeRouteIdle(t.Context(), nil, func(idle bool) { result <- idle })
 			select {
@@ -163,6 +157,62 @@ func TestWriterIdleDeadline(t *testing.T) {
 		delete(h.routes.turns, "turn")
 		require.That(t, h.nextAlarm().Equal(time.Now().Add(idle)), "did not wait a full interval after settlement")
 	})
+}
+
+func TestIdleTimeoutRespectsPausedQueueAndDebt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := reviewGuardHandle(t)
+		const idle = 30 * time.Minute
+		h.s.cfg.IdleTimeout = idle
+		require.That(t, !h.nextAlarm().IsZero(), "idle writer had no initial alarm")
+
+		// A paused queue with pending work suppresses idle release.
+		j := &routeInput{op: catalog.Operation{ID: "queued-1", Intent: "next"}, bytes: 16}
+		require.That(t, h.routes.queue.reserve(j), "queue reserve failed")
+		h.routes.queue.appendReserved(j)
+		h.routes.paused = true
+		require.That(t, !h.neutralIdleCandidate() && h.nextAlarm().IsZero(), "paused queue allowed idle alarm")
+		h.routes.queue.teardown()
+		h.routes.paused = false
+		require.That(t, h.neutralIdleCandidate() && h.nextAlarm().Equal(time.Now().Add(idle)), "clearing queue did not arm full idle interval")
+
+		// Pending ledger retry debt also suppresses idle release until settled.
+		h.routes.acceptedDebt = &acceptedDebt{op: catalog.Operation{ID: "debt-1"}}
+		require.That(t, !h.neutralIdleCandidate() && h.nextAlarm().IsZero(), "acceptedDebt allowed idle alarm")
+		h.routes.acceptedDebt = nil
+		h.routes.terminalDebt = &terminalDebt{}
+		require.That(t, !h.neutralIdleCandidate() && h.nextAlarm().IsZero(), "terminalDebt allowed idle alarm")
+		h.routes.terminalDebt = nil
+		require.That(t, h.neutralIdleCandidate() && h.nextAlarm().Equal(time.Now().Add(idle)), "clearing debt did not arm full idle interval")
+	})
+}
+
+func TestRefreshPresentationDoesNotTriggerLifecycleTransitions(t *testing.T) {
+	h, d := reviewGuardHandle(t)
+	defer func() {
+		close(h.done)
+		close(d.release)
+		h.ops.Wait()
+	}()
+	h.routes.wasBusy = true
+	h.routes.live.pausePreview = true
+	j := &routeInput{op: catalog.Operation{ID: "queued-1", Intent: "next"}, bytes: 16}
+	require.That(t, h.routes.queue.reserve(j), "queue reserve failed")
+	h.routes.queue.appendReserved(j)
+	defer h.routes.queue.teardown()
+
+	// Pure presentation refreshes (e.g. git, toolViewWake, evidence cache)
+	// must update the snapshot without starting settlement or mutating lifecycle state.
+	h.state.Name = "refreshed-title"
+	h.refreshPresentation()
+	require.That(t, h.snapshot.Meta.Name == "refreshed-title", "snapshot not updated")
+	require.That(t, h.routes.wasBusy && h.routes.live.pausePreview && h.routes.settle == nil,
+		"presentation refresh triggered lifecycle transitions", h.routes.wasBusy, h.routes.live.pausePreview, h.routes.settle)
+
+	// Full publish advances lifecycle transitions as expected.
+	h.publish()
+	require.That(t, !h.routes.wasBusy && !h.routes.live.pausePreview && h.routes.settle != nil,
+		"publish did not advance lifecycle transitions")
 }
 
 func TestIdleProbeObservesActivityGeneration(t *testing.T) {

@@ -115,7 +115,7 @@ func codexDisplayAttempt(t *testing.T, id string) (*handle, catalog.Operation) {
 	require.NoError(t, err)
 	h.id, h.logicalID, h.phase = "session", logical.ID, proto.PhaseLive
 	h.state.ID, h.source, h.availability = key.ID, "cx", "available"
-	h.coldMember = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
+	h.nativeRef = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
 	return h, op
 }
 
@@ -123,7 +123,7 @@ func TestCodexDisplayReceiptRetry(t *testing.T) {
 	h, op := codexDisplayAttempt(t, "write-failure")
 	w := h.routes.writer
 	InstallAcceptedWriteFailure(h.s)
-	h.routes.sending = &routeInput{op: op, member: h.coldMember}
+	h.routes.sending = &routeInput{op: op, member: h.nativeRef}
 	h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: "fast"}, "")
 	d := h.routes.acceptedDebt
 	require.That(t, d != nil && h.routes.sending == nil && len(h.routes.turns) == 0, "expected receipt retry")
@@ -227,10 +227,10 @@ func TestStreamScopedItemBoundaries(t *testing.T) {
 	h := acceptedCodexDisplay(t)
 	src := h.routes.writer.Source()
 	e := driver.Event{Source: src, TurnID: "t", Kind: driver.ToolUpdated, ItemID: "call", Display: &driver.DisplayUpdate{ToolName: "bash", Command: "ls"}}
-	h.routes.transition.Store(true)
+	h.routes.nativeMutation.Store(true)
 	h.displayUpdate(h.routes.writer, e)
 	require.That(t, len(h.state.Items) == 0, "stream published during mutation")
-	h.routes.transition.Store(false)
+	h.routes.nativeMutation.Store(false)
 	h.replayDisplay()
 	require.That(t, len(h.state.Items) == 1, h.state.Items)
 	v := h.state.Items[0]

@@ -18,7 +18,7 @@ func bindColdPiHistory(t *testing.T, h *handle) {
 	bindTestPiHistory(t, h)
 	m, err := h.s.index.CurrentMember(t.Context(), h.logicalID)
 	require.NoError(t, err)
-	h.coldMember, h.source, h.availability, h.phase = m, m.Instance, m.Availability, proto.PhaseCold
+	h.nativeRef, h.source, h.availability, h.phase = m, m.Instance, m.Availability, proto.PhaseCold
 }
 
 func openLivePiWriter(t *testing.T, h *handle, key driver.NativeKey) {
@@ -61,9 +61,9 @@ func controllerToolReader(t *testing.T, h *handle, kind string) {
 	row, _, err := index.Observe(t.Context(), "other-"+kind, driver.Metadata{Key: key, CWD: "/fixture"})
 	require.NoError(t, err)
 	h.file, h.logicalID, h.availability = "", row.ID, "available"
-	h.coldMember, err = index.CurrentMember(t.Context(), row.ID)
+	h.nativeRef, err = index.CurrentMember(t.Context(), row.ID)
 	require.NoError(t, err)
-	h.source = h.coldMember.Instance
+	h.source = h.nativeRef.Instance
 }
 
 func TestToolProjectionRequiresNativeOwner(t *testing.T) {
@@ -165,17 +165,17 @@ func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	h.snapshot.Items[0].Role = "assistant"
 	read(proto.CodeNotFound)
 	h.snapshot.Items[0] = item
-	h.routes.transition.Store(true)
+	h.routes.nativeMutation.Store(true)
 	read(proto.CodeNotFound)
-	h.routes.transition.Store(false)
+	h.routes.nativeMutation.Store(false)
 	h.routes.cleanupFenced = true
 	read(proto.CodeNotFound)
 	h.routes.cleanupFenced = false
 	controllerToolReader(t, h, "pi")
-	member := h.coldMember
-	h.coldMember.Key.ID = "stale"
+	member := h.nativeRef
+	h.nativeRef.Key.ID = "stale"
 	read(proto.CodeNotFound)
-	h.coldMember = member
+	h.nativeRef = member
 	r := read("")
 	require.That(t, r.Open.Title == "Port worker cards")
 	controllerToolReader(t, h, "codex")

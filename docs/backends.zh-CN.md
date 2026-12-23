@@ -42,7 +42,7 @@
 
 | 接口 | 方法 | 位置 | 职责 |
 | --- | --- | --- | --- |
-| `driver.ExecutionPolicyProvider` | `ExecutionPolicy` | [execution.go](../internal/daemon/driver/execution.go) | 声明稳定的原生写者语义（`DeferNextSelection`、`UnkeyedTurns`、`PrimaryStopQueue`、`LateTurnReceipt`、`DelayedHistoryStable`、`EOF`、`FenceCleanupFailure`、`ResetFailureOnOpen`、`RetireUnwatched`）。 |
+| `driver.ExecutionPolicyProvider` | `ExecutionPolicy` | [execution.go](../internal/daemon/driver/execution.go) | 声明稳定的原生写者语义（`DeferNextSelection`、`UnkeyedTurns`、`PrimaryStopQueue`、`LateTurnReceipt`、`EOF`、`FenceCleanupFailure`、`RetireUnwatched`）。 |
 | `driver.WriteBarrier` | `SendWritten` | [driver.go](../internal/daemon/driver/driver.go) | 原生写入尝试完成或被排除后关闭 `written`，在收到 ACK 前为后续写入定序。 |
 | `idleEvidence` 与后台检查 | `ConfirmIdle`, `BackgroundIdle` | [controller.go](../internal/daemon/execution/controller.go) | 活跃绑定空闲检查；空闲回收前 `ConfirmRelease` 会同时核验两者，无法确认空闲时保留写者。 |
 | `CheckNext` 预检 | `CheckNext` | [controller.go](../internal/daemon/execution/controller.go) | 出队下一条待派发操作前的只读预检。 |
@@ -52,7 +52,7 @@
 
 - **轮次关联：** 若原生事件没有稳定轮次 ID（如 Pi，需配对起止边并依赖独立空闲证明），设 `UnkeyedTurns: true`；若被中断的 `Send` 仍可能返回原生轮次 ID（如 Codex），设 `LateTurnReceipt: true`。
 - **流结束与清理围栏：** 按需在 `driver.RetainOnEOF`（默认：标记失败并保留槽位）、`driver.ReleaseOnEOF`（Codex：标记失败并在未关闭时释放）和 `driver.FencedReleaseOnEOF`（Pi：将 `driver.BindingExited` 并入 EOF 并在清理期间维持围栏）之间选择 `EOF`；若清理失败必须继续围栏槽位，同时设 `FenceCleanupFailure: true`。
-- **预检与回收：** `DeferNextSelection`、`PrimaryStopQueue`、`DelayedHistoryStable`、`ResetFailureOnOpen` 和 `RetireUnwatched` 仅在原生写者确有对应语义时启用（零值 `driver.ExecutionPolicy` 不启用任何特殊处理）。
+- **预检与回收：** `DeferNextSelection`、`PrimaryStopQueue` 和 `RetireUnwatched` 仅在原生写者确有对应语义时启用（零值 `driver.ExecutionPolicy` 不启用任何特殊处理）。重复 `HistoryStable` 过滤与重开健康写者清除旧错均由 daemon 统一内置处理。
 
 ### 历史、标题与对账
 

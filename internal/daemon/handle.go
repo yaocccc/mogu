@@ -26,7 +26,7 @@ type handle struct {
 	id, file                                  string
 	logicalID, parentID, source, availability string
 	projectCWD                                string            // immutable catalog ownership, independent of writer state
-	coldMember                                catalog.Member    // native identity selected for this view
+	nativeRef                                 catalog.Member    // native identity selected for this view
 	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
 	onStart                                   func()            // runs on the actor before initial publish and select
 	jobs                                      chan func()
@@ -67,12 +67,18 @@ type handle struct {
 	gitSeen      uint64 // sequence of the applied git status
 }
 
-func (h *handle) publish() { h.publishAfter(session.ItemChange{}) }
+func (h *handle) publish()             { h.publishAfter(session.ItemChange{}) }
+func (h *handle) refreshPresentation() { h.renderAndPublish(session.ItemChange{}) }
 
-// Coordinate actor transitions first (idle and settlement), then refresh
-// tools and evidence before reading metadata. Commit the projection before
-// updating the session list and finally emitting to subscribers.
+// Advance actor lifecycle transitions before deriving and broadcasting
+// presentation. Pure presentation refreshes call refreshPresentation directly
+// so they never trigger settlement or mutate idle tracking.
 func (h *handle) publishAfter(change session.ItemChange) {
+	h.reconcileLifecycle()
+	h.renderAndPublish(change)
+}
+
+func (h *handle) reconcileLifecycle() {
 	// Don't count a visibly busy writer while its actor is still handling
 	// the request (for example resolving a newly dispatched route).
 	if h.routes.idle.wake != nil && !h.neutralIdleCandidate() {
@@ -86,13 +92,20 @@ func (h *handle) publishAfter(change session.ItemChange) {
 			h.beginRouteSettlement(h.routes.writer, "", true)
 		}
 	}
+	// Once settlement takes over, a later resume must not revive the preview.
+	routeBusy, _, _ := h.routeDisplayBusy()
+	if h.routes.paused || !routeBusy {
+		h.routes.live.pausePreview = false
+	}
+}
+
+// Derive presentation from current actor facts, commit the projection, update
+// the live session summary and emit patches to subscribers. Never initiates
+// business transitions.
+func (h *handle) renderAndPublish(change session.ItemChange) {
 	refresh := h.refreshToolProjection()
 	h.schedulePresentationEvidence()
 	m := h.meta()
-	// Once settlement takes over, a later resume must not revive the preview.
-	if h.routes.paused || !m.Busy {
-		h.routes.live.pausePreview = false
-	}
 	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo
 	p, changed := h.sessionProjection.advance(&m, h.state.Items, change, refresh)
 	if !changed {
@@ -234,7 +247,7 @@ func (h *handle) loop() {
 			h.turn-- // only the alarm changed
 		case <-h.toolViewWake:
 			if len(h.subs) > 0 {
-				h.publish()
+				h.refreshPresentation()
 			}
 		case <-h.routes.terminalDebt.retryChan():
 			h.retryTerminal()
@@ -288,13 +301,7 @@ func (h *handle) nextAlarm() time.Time {
 // outlives its last subscriber only by ColdGrace (open-to-subscribe gap,
 // reconnects); later requests get not_found and clients re-open by file.
 func (h *handle) coldCandidate() bool {
-	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && !running(h.phase) && len(h.subs) == 0
-}
-
-// saved reports whether the session file exists on disk.
-func (h *handle) saved() bool {
-	_, err := os.Lstat(h.file)
-	return err == nil
+	return !h.routes.hasDebt() && !h.routes.mutating() && h.routes.writer == nil && !h.routes.hasWork() && !running(h.phase) && len(h.subs) == 0
 }
 
 // Drop the projection cache when the last reader leaves, including forced closes.
@@ -314,18 +321,6 @@ func (h *handle) removeSubscriber(p *peer) bool {
 func (h *handle) lastLeft() {
 	if h.coldCandidate() && !(h.routes.notice != nil && h.routes.preflightRetry != nil) {
 		h.retire("")
-	}
-}
-
-// released settles a handle whose writer stopped cleanly. A session
-// without a saved conversation has nothing to show and goes (its subscribers
-// get session.closed); a saved one stays a read-only view while watched.
-func (h *handle) released(why string) {
-	if h.routes.writer != nil || running(h.phase) || h.retired {
-		return
-	}
-	if !h.saved() || len(h.subs) == 0 {
-		h.retire(why)
 	}
 }
 
@@ -559,8 +554,8 @@ func (h *handle) refreshSelectedFile() {
 	var st os.FileInfo
 	if h.file != "" && h.selected != nil {
 		st, _ = os.Lstat(h.file)
-	} else if d := h.s.fileDeleteOwner(h.coldMember); d != nil {
-		st = d.HistorySelection(h.coldMember.Key)
+	} else if d := h.s.fileDeleteOwner(h.nativeRef); d != nil {
+		st = d.HistorySelection(h.nativeRef.Key)
 	}
 	if st != nil && (h.selected == nil || os.SameFile(st, h.selected) && st.Size() >= h.selected.Size()) {
 		h.selected = st

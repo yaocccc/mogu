@@ -56,7 +56,7 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 	s := &Server{}
 	h := newHandle(s, "", "")
 	bindColdPiHistory(t, h)
-	openLivePiWriter(t, h, h.coldMember.Key)
+	openLivePiWriter(t, h, h.nativeRef.Key)
 	s.handles = map[string]*handle{h.id: h}
 	s.update(h, proto.SessionInfo{Session: h.id, LogicalID: h.logicalID, File: h.file, Phase: h.phase})
 	require.That(t, len(s.live) == 1)
@@ -69,9 +69,9 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 		s.ctx, h.selected = probe, selected
 		_, store, ok := s.primaryFileInstance()
 		require.That(t, ok)
-		require.NoError(t, store.ProbeMetadata(s.ctx, h.coldMember.Key))
+		require.NoError(t, store.ProbeMetadata(s.ctx, h.nativeRef.Key))
 		require.That(t, probe.calls.Swap(0) > 0, "metadata probe was not observed")
-		require.That(t, h.matchesNativeFile(h.coldMember.Key) && selected.calls.Swap(0) > 0, "live alias check was not observed")
+		require.That(t, h.matchesNativeFile(h.nativeRef.Key) && selected.calls.Swap(0) > 0, "live alias check was not observed")
 
 		a := &peer{ctx: ctx, out: make(chan outgoing, 2)}
 		b := &peer{ctx: ctx, out: make(chan outgoing, 2)}
@@ -211,13 +211,14 @@ func TestIndexedTitlesBurstLimitAndShutdown(t *testing.T) {
 	s.titles.mu.Lock()
 	s.titles.searched["main"] = titleSearchBudget - 1
 	s.titles.mu.Unlock()
-	_, pending := s.indexedTitles("main", req, true)
+	noop := func(int, driver.Title) {}
+	pending := s.fillIndexedTitles("main", req, true, noop)
 	require.That(t, pending, "missing last search job")
 	batch := waitIndexedTitle(t, d.batches, time.Second, "no background read")
 	require.That(t, len(batch) == 1 && batch[0] == req[0], batch)
-	_, pending = s.indexedTitles("main", req[1:], true)
+	pending = s.fillIndexedTitles("main", req[1:], true, noop)
 	require.That(t, !pending, "search would loop on eviction")
-	_, pending = s.indexedTitles("main", req[1:], false)
+	pending = s.fillIndexedTitles("main", req[1:], false, noop)
 	require.That(t, pending, "search budget blocked visible page")
 	s.cancel() // reader is still waiting on d.release
 	done := make(chan struct{})
@@ -239,7 +240,7 @@ func TestIndexedTitlesLargeSearchBatches(t *testing.T) {
 	}
 	for range 2 {
 		for i := 0; i < len(requests); i += 1000 {
-			_, pending := s.indexedTitles("main", requests[i:i+1000], true)
+			pending := s.fillIndexedTitles("main", requests[i:i+1000], true, func(int, driver.Title) {})
 			require.That(t, pending, i)
 		}
 	}
@@ -259,9 +260,10 @@ func TestIndexedTitlesLargeSearchBatches(t *testing.T) {
 		}
 	}
 	for {
-		found, pending := s.indexedTitles("main", requests, true)
+		found := 0
+		pending := s.fillIndexedTitles("main", requests, true, func(int, driver.Title) { found++ })
 		if !pending {
-			require.That(t, len(found) == len(requests) && len(d.batches) == 0, len(found))
+			require.That(t, found == len(requests) && len(d.batches) == 0, found)
 			break
 		}
 		select {
@@ -270,4 +272,130 @@ func TestIndexedTitlesLargeSearchBatches(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
+}
+
+type staticTitleReader struct {
+	driver.Driver
+	source string
+	calls  atomic.Int32
+}
+
+func (r *staticTitleReader) ReadTitles(_ context.Context, page []driver.TitleRequest) map[driver.NativeKey]driver.Title {
+	r.calls.Add(1)
+	found := make(map[driver.NativeKey]driver.Title, len(page))
+	for _, req := range page {
+		found[req.Key] = driver.Title{FirstMessage: fmt.Sprintf("title:%s:%s", r.source, req.Key.ID)}
+	}
+	return found
+}
+
+func TestFillSummaryTitlesCapacityAndReuse(t *testing.T) {
+	const pageSize = 2000
+
+	newServer := func(sources int) (*Server, []*staticTitleReader) {
+		t.Helper()
+		instances := make([]driver.Instance, sources)
+		readers := make([]*staticTitleReader, sources)
+		for i := range sources {
+			id := fmt.Sprintf("src-%02d", i)
+			readers[i] = &staticTitleReader{source: id}
+			instances[i] = driver.Instance{ID: id, Kind: "fake", Driver: readers[i], Health: driver.Ready}
+		}
+		reg, err := driver.NewRegistry(instances...)
+		require.NoError(t, err)
+		return &Server{backends: reg}, readers
+	}
+
+	makeRows := func(n, sources int, prefix string) ([]proto.SessionSummary, []catalog.Member, []bool) {
+		rows := make([]proto.SessionSummary, n)
+		members := make([]catalog.Member, n)
+		hasMember := make([]bool, n)
+		for i := range n {
+			src := fmt.Sprintf("src-%02d", i%sources)
+			nativeID := fmt.Sprintf("%s-%04d", prefix, i)
+			rows[i] = proto.SessionSummary{
+				LogicalID:    fmt.Sprintf("logical-%s-%04d", prefix, i),
+				Source:       src,
+				NativeID:     nativeID,
+				Availability: "available",
+				Cwd:          "/project",
+				Modified:     int64(i + 1),
+			}
+			members[i] = catalog.Member{
+				Instance:     src,
+				Key:          driver.NativeKey{Kind: "fake", Namespace: src, ID: nativeID},
+				Availability: "available",
+			}
+			hasMember[i] = true
+		}
+		return rows, members, hasMember
+	}
+
+	totalCap := func(sc *summaryTitleScratch) (reqCap, idxCap int) {
+		for id, reqs := range sc.reqs {
+			reqCap += cap(reqs)
+			idxCap += cap(sc.idxs[id])
+		}
+		return reqCap, idxCap
+	}
+
+	for _, sources := range []int{1, 8, 64} {
+		t.Run(fmt.Sprintf("sources_%d", sources), func(t *testing.T) {
+			s, _ := newServer(sources)
+			rows, members, hasMember := makeRows(pageSize, sources, "page")
+			var scratch summaryTitleScratch
+			pending := s.fillSummaryTitles(t.Context(), &scratch, rows, members, hasMember, false, false)
+			require.That(t, !pending)
+
+			reqCap, idxCap := totalCap(&scratch)
+			// Capacity must stay proportional to the actual request count rather
+			// than scaling as O(rows * sources) across interleaved instances.
+			require.That(t, reqCap <= 2*pageSize, "reserved request capacity too large", sources, reqCap)
+			require.That(t, idxCap <= 2*pageSize, "reserved index capacity too large", sources, idxCap)
+
+			for i, row := range rows {
+				want := fmt.Sprintf("title:%s:page-%04d", row.Source, i)
+				require.That(t, row.FirstMessage == want, i, row.FirstMessage, want)
+			}
+		})
+	}
+
+	t.Run("search_batch_reuse", func(t *testing.T) {
+		s, readers := newServer(4)
+		var scratch summaryTitleScratch
+
+		// Batch 1 touches all 4 sources (25 requests each).
+		rows1, members1, has1 := makeRows(100, 4, "b1")
+		require.That(t, !s.fillSummaryTitles(t.Context(), &scratch, rows1, members1, has1, false, true))
+		for i, row := range rows1 {
+			require.That(t, row.FirstMessage == fmt.Sprintf("title:%s:b1-%04d", row.Source, i), i, row.FirstMessage)
+		}
+		capSrc0 := cap(scratch.reqs["src-00"])
+		capSrc1 := cap(scratch.reqs["src-01"])
+		for i, r := range readers {
+			require.That(t, r.calls.Load() == 1, i, r.calls.Load())
+		}
+
+		// Batch 2 touches only src-00 and src-01 (15 unnamed rows each, plus pre-named rows).
+		rows2, members2, has2 := makeRows(40, 2, "b2")
+		for i := 0; i < 10; i++ {
+			rows2[i].Name = fmt.Sprintf("manual-%d", i)
+		}
+		require.That(t, !s.fillSummaryTitles(t.Context(), &scratch, rows2, members2, has2, false, true))
+
+		// Scratch slices are reused without growing backing arrays, and unused
+		// sources from batch 1 are not queried again.
+		require.That(t, cap(scratch.reqs["src-00"]) == capSrc0 && cap(scratch.reqs["src-01"]) == capSrc1,
+			cap(scratch.reqs["src-00"]), capSrc0, cap(scratch.reqs["src-01"]), capSrc1)
+		require.That(t, readers[0].calls.Load() == 2 && readers[1].calls.Load() == 2, readers[0].calls.Load(), readers[1].calls.Load())
+		require.That(t, readers[2].calls.Load() == 1 && readers[3].calls.Load() == 1, readers[2].calls.Load(), readers[3].calls.Load())
+
+		for i, row := range rows2 {
+			if i < 10 {
+				require.That(t, row.Name == fmt.Sprintf("manual-%d", i) && row.FirstMessage == "", i, row)
+			} else {
+				require.That(t, row.FirstMessage == fmt.Sprintf("title:%s:b2-%04d", row.Source, i), i, row.FirstMessage)
+			}
+		}
+	})
 }

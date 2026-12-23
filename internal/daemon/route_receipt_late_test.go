@@ -81,7 +81,7 @@ func sendFirstDuringMutation(t *testing.T, h *handle, target catalog.Logical) (*
 	s.opening = make(map[string]chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- s.withLogicalMutation(ctx, target, deleteAllMembers, nil, func(nativeCommit) error {
+		done <- s.withLogicalMutation(ctx, target, false, nil, func(nativeCommit) error {
 			return errors.New("unexpected mutation")
 		})
 	}()
@@ -130,7 +130,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			l, _, err := idx.Observe(ctx, "cx", driver.Metadata{Key: key, CWD: cwd})
 			require.NoError(t, err)
 			s := &Server{ctx: ctx, backends: reg, index: idx, ledger: idx}
-			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, coldMember: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
+			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, nativeRef: catalog.Member{Instance: "cx", Key: key, Availability: "available"}}
 			defer func() { cancel(); h.ops.Wait() }()
 			h.routes.presentation.read = evidenceLoading // keep unrelated presentation reads off the mailbox
 			w, err := h.routes.controller.Open(ctx, reg, "cx", driver.OpenRequest{Epoch: 1, CWD: cwd, Resume: &key})
@@ -148,7 +148,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 				require.NoError(t, err)
 				op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}, []byte("once"))
 				require.NoError(t, err)
-				j = &routeInput{op: op, member: h.coldMember, route: proto.ModelRoute{Provider: "p", Model: "m"}, v: proto.SubmitParams{Text: "once", Intent: "next"}}
+				j = &routeInput{op: op, member: h.nativeRef, route: proto.ModelRoute{Provider: "p", Model: "m"}, v: proto.SubmitParams{Text: "once", Intent: "next"}}
 				h.routes.sending = j
 				gate := drivertest.Gate{Entered: entered, Release: make(chan struct{})}
 				switch mode {
@@ -284,7 +284,7 @@ func TestPiPreflightQueueCommitLost(t *testing.T) {
 			_, err = h.s.index.AdvanceOperation(t.Context(), op.ID, "registered", "queued", "", "")
 			require.NoError(t, err)
 			InstallReviewFault(h.s, op.ID, "queued")
-			j := &routeInput{op: op, member: h.coldMember, bytes: 91, v: proto.SubmitParams{Text: "preserved"}}
+			j := &routeInput{op: op, member: h.nativeRef, bytes: 91, v: proto.SubmitParams{Text: "preserved"}}
 			h.routes.sending = j
 			var restore func()
 			if delayed {
@@ -344,7 +344,7 @@ func TestMixedTerminalDebt(t *testing.T) {
 				ID: "head", LogicalID: prior.LogicalID, Route: prior.Route, Version: prior.Version, Intent: "next",
 			}, []byte("head"))
 			require.NoError(t, err)
-			j := &routeInput{op: op, member: h.coldMember, bytes: 91}
+			j := &routeInput{op: op, member: h.nativeRef, bytes: 91}
 			r.sending = j
 			InstallReviewFault(h.s, op.ID, "queued")
 			InstallReviewFault(h.s, prior.ID, "failed")

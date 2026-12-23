@@ -72,7 +72,7 @@ func TestPiEvidenceReleasedOnDiscard(t *testing.T) {
 						h.retired = true
 					} else {
 						h.routes.epoch++
-						h.routes.transition.Store(true)
+						h.routes.nativeMutation.Store(true)
 					}
 					must(proof.Check()) // still usable until the actor discards it
 					cb()

@@ -93,13 +93,13 @@ func (h *handle) forkDisplayUser(entry string) (id string, stable bool) {
 // Fork the displayed native history, never the prospective model route. The
 // actor captures the source; the driver verifies the cursor in a fresh read.
 func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error {
-	r, m := &h.routes, h.coldMember
+	r, m := &h.routes, h.nativeRef
 	switch {
 	case h.hidden:
 		return logicalUnavailable("logical_session_required")
 	case r.unresolved() || r.hasDebt():
 		return logicalUnavailable("reconciliation_required")
-	case r.transition.Load() || r.writeFenced() || r.control.phase == controlCompact || r.sending != nil:
+	case r.mutating() || r.writeFenced() || r.control.phase == controlCompact || r.sending != nil:
 		return forkProblem(proto.ForkChanged, "the session is changing; choose the turn again")
 	case h.logicalID == "" || h.state.ID != m.Key.ID || h.source != m.Instance || h.availability != "available" || m.Availability != "available":
 		return logicalUnavailable("unsupported_fork")
@@ -142,10 +142,10 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 		}
 		err, ok := askActor(ctx, h, func() error {
 			current, stable := h.forkDisplayUser(v.Entry)
-			if h.retired || h.hidden || h.logicalID != parent || h.coldMember != m || h.source != m.Instance ||
+			if h.retired || h.hidden || h.logicalID != parent || h.nativeRef != m || h.source != m.Instance ||
 				r.writer != writer || r.epoch != epoch || !stable || current != display || r.forkEntries[display] != entry ||
-				r.writeFenced() || r.transition.Load() || r.hasDebt() || r.unresolved() ||
-				r.control.phase == controlCompact || r.nativeMutationPending || !h.ownerCapabilities().Fork || h.checkActionTarget(v.Target) != nil {
+				r.ownerBlocked() ||
+				r.control.phase == controlCompact || !h.ownerCapabilities().Fork || h.checkActionTarget(v.Target) != nil {
 				return driver.ErrHistory
 			}
 			if latest && (h.routeAdmissionBusy() || r.forkPrefix != prefix) {

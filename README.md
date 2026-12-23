@@ -139,6 +139,7 @@ See [CHANGELOG.md](CHANGELOG.md) for released changes and [known limitations](do
 | **Plugins, Worker & notifications** | [Lua plugins](docs/plugins.md) · [Tool views & Worker](docs/tool-views.md) · [Telegram notifications](docs/notifications.md) |
 | **Third-party clients & wire spec** | [Protocol guide & index](docs/protocol.md) · [Minimal Go client](examples/minimal-client/main.go) |
 | **Architecture & adding a backend** | [Architecture & MCP](docs/architecture.md) · [Backend integration](docs/backends.md) · [Contributing](CONTRIBUTING.md) |
+| **Session refactoring tasks** | [02 Identity and indexes](tasks/02-session-identity.md) · [03 Message queue](tasks/03-message-queue.md) · [04 Delivery and settlement](tasks/04-delivery-settlement.md) · [05 Backend contract](tasks/05-backend-contract.md) · [06 Third-party backend assessment (paused)](tasks/06-third-backend-evaluation.md) |
 | **Testing & AI agent context** | [Testing guide](docs/testing.md) · [AGENTS.md](AGENTS.md) |
 | **Security & releases** | [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) |
 

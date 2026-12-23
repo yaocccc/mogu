@@ -310,11 +310,8 @@ func sessionName(name string) (string, error) {
 
 // Actor-local vetoes in addition to the catalog and identity checks.
 func (h *handle) scopedMutationBusy() bool {
-	r := &h.routes
-	return h.retired || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
-		r.writer != nil || r.transition.Load() ||
-		r.writeFenced() || r.nativeMutationPending || r.hasDebt() || r.hasWork() ||
-		h.busy()
+	return h.mutationBlocked() || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
+		h.routes.writer != nil
 }
 
 func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {
@@ -351,14 +348,14 @@ func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {
 	}
 	s.mu.Unlock()
 	if h != nil {
-		if logicalID != row.ID || h.coldMember.Key != member.Key {
+		if logicalID != row.ID || h.nativeRef.Key != member.Key {
 			s.disk.Unlock()
 			p.reply(id, nil, problem(proto.CodeBadRequest, "session file was replaced on disk; reopen it"))
 			return
 		}
 		// Don't queue another mutation behind a slow native command and
 		// then apply it to the writer that happens to remain afterwards.
-		if h.routes.transition.Load() {
+		if h.routes.mutating() {
 			s.disk.Unlock()
 			p.reply(id, nil, problem(proto.CodeBusy, "writer busy"))
 			return

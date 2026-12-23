@@ -198,10 +198,10 @@ func TestFilePreviewDeferred(t *testing.T) {
 				h.state.Cwd = t.TempDir()
 			case "membership":
 				// Change only the catalog; the actor still holds the original selection.
-				require.NoError(t, s.index.RecordNativeDeletion(ctx, h.logicalID, h.coldMember.Key))
+				require.NoError(t, s.index.RecordNativeDeletion(ctx, h.logicalID, h.nativeRef.Key))
 				current, err := s.index.CurrentMember(ctx, h.logicalID)
 				require.NoError(t, err)
-				require.That(t, current.Availability == "deleted" && h.coldMember.Availability == "available")
+				require.That(t, current.Availability == "deleted" && h.nativeRef.Availability == "available")
 			}
 			finish()
 			if change == "disconnect" {

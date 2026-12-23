@@ -8,8 +8,18 @@ import (
 	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
 )
+
+// routeSelection holds catalog selection, active writer settings and the
+// cached model directory for one session actor.
+type routeSelection struct {
+	selected, thinking, active, activeThinking string
+	version                                    uint64
+	catalog                                    []proto.ModelRoute
+	catalogWriter                              *execution.Session
+}
 
 // done runs on the actor. If the actor is gone, only lost may run on the worker.
 func (h *handle) fetchModelDirectory(only string, lost func(), done func(proto.ModelsResult, error)) {

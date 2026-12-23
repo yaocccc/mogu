@@ -55,7 +55,7 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 	t.Cleanup(func() { _ = w.Close() })
 	key := w.Source().Key
 	h.routes.writer, h.routes.epoch = w, 1
-	h.coldMember = catalog.Member{Key: key, Instance: "second", Availability: "available"}
+	h.nativeRef = catalog.Member{Key: key, Instance: "second", Availability: "available"}
 	row, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
 	require.NoError(t, err)
 	h.applyRouteHistory(row, true)
@@ -145,7 +145,7 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 func TestPluginSessionContextRoute(t *testing.T) {
 	h, p := pluginColdFixture(t, privateStateDir(t))
 	read := pluginContextRead(t, h, p)
-	key := h.coldMember.Key
+	key := h.nativeRef.Key
 	h.routeContext = nil
 	d := pluginRouteDriver(t, h)
 	before := d.reads
@@ -173,12 +173,12 @@ func TestPluginSessionContextRoute(t *testing.T) {
 	h.routes.tail = "other"
 	fallback()
 	h.routes.tail = row.History.Through
-	h.coldMember.Key.Namespace = "other"
+	h.nativeRef.Key.Namespace = "other"
 	read(plugin.SnapshotContext, "unavailable", nil)
-	h.coldMember.Key = key
-	h.coldMember.Key.Kind = "codex"
+	h.nativeRef.Key = key
+	h.nativeRef.Key.Kind = "codex"
 	read(plugin.SnapshotContext, "unavailable", nil)
-	h.coldMember.Key = key
+	h.nativeRef.Key = key
 	h.routeContext = h.routeContext.WithoutRecorded()
 	fallback()
 	h.routeContext = nil
