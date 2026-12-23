@@ -405,15 +405,18 @@ exec "$MOGU_TEST_FAKE_PI" "$@"
 	start := a.send(proto.MethodSessionCommands, ref)
 	b.until(ref.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseStarting })
 	rename := proto.SessionsRenameParams{File: i.File, Name: "new name"}
-	b.fails(proto.CodeBusy, proto.MethodSessionsRename, rename)
+	b.call(proto.MethodSessionsRename, rename, nil)
+	require.That(t, b.snapshot(ref.Session).Meta.Name == rename.Name, "alias missing during startup")
 	after, err := os.ReadFile(i.File)
 	require.NoError(t, err)
 	require.That(t, string(after) == string(before), "rename appended to the file during startup")
 
 	require.NoError(t, os.Remove(gate))
 	a.mustWait(start, nil)
+	require.That(t, a.snapshot(ref.Session).Meta.Name == rename.Name, "startup lost alias")
+	rename.Name = "live alias"
 	b.call(proto.MethodSessionsRename, rename, nil)
-	require.That(t, commands(t, f.root, "set_session_name") == 1 && a.snapshot(ref.Session).Meta.Name == rename.Name, "live rename not confirmed by Pi")
+	require.That(t, commands(t, f.root, "set_session_name") == 0 && a.snapshot(ref.Session).Meta.Name == rename.Name, "live alias reached Pi")
 }
 
 func TestColdOpenMutationAndMethodsWithoutSessionLocks(t *testing.T) {
@@ -466,7 +469,9 @@ func TestColdOpenMutationAndMethodsWithoutSessionLocks(t *testing.T) {
 	a.fails(proto.CodeBadRequest, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: link})
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "offline"}, nil)
 	raw, err := os.ReadFile(i.File)
-	require.That(t, err == nil && strings.Count(string(raw), `"name":"offline"`) == 1, "rename not applied exactly once")
+	require.That(t, err == nil && !strings.Contains(string(raw), "offline"), "offline rename reached native history")
+	list = callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{Cwd: f.root})
+	require.That(t, len(list.Sessions) == 1 && list.Sessions[0].Name == "offline", list)
 	a.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: i.File}, nil)
 	_, err = os.Stat(i.File)
 	require.That(t, os.IsNotExist(err), "file not deleted")

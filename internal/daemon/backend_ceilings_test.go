@@ -29,7 +29,7 @@ func TestConfiguredBackendCeilings(t *testing.T) {
 	native := controller
 	controller.RequireAppliedSelection = true
 	controller.Fork, controller.Compact, controller.CompactInstructions = true, true, true
-	controller.Commands, controller.CompactInPlace, controller.LiveRename = true, true, true
+	controller.Commands, controller.CompactInPlace = true, true
 	controller.Dequeue, controller.FollowUp = true, true
 	native.Fork, native.Compact = true, true
 	for id, want := range map[string]driver.Capabilities{"native": native, "first": controller, "pi": controller} {

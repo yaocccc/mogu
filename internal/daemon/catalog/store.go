@@ -392,8 +392,10 @@ func updateOne(r sql.Result, err error) error {
 	}
 	return err
 }
+
+// Rename stores a local alias. An empty name restores the native title.
 func (s *Store) Rename(ctx context.Context, id, name string) error {
-	if !valid(name, 4096) {
+	if name != "" && !valid(name, 4096) {
 		return errors.New("invalid logical name")
 	}
 	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET name=? WHERE logical_id=?`, name, id))

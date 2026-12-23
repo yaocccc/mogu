@@ -33,16 +33,6 @@ func (s *Store) CheckNativeMutation(ctx context.Context, id string, k driver.Nat
 	return noUncertainDelivery(ctx, s.rd, id)
 }
 
-func (s *Store) RecordScopedNativeName(ctx context.Context, id string, k driver.NativeKey, name string) error {
-	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
-		return ErrConflict
-	}
-	if !valid(name, 4096) {
-		return errors.New("invalid logical name")
-	}
-	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions AS l SET name=? WHERE l.logical_id=? AND `+availableNativeMember, name, id, keyID(k), k.Kind))
-}
-
 // NoteParent records a verified native parent reference, not an inferred
 // relationship between similarly named sessions. If either reference is not
 // indexed yet the caller can retry on a later discovery pass. Never reparent

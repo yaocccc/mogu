@@ -141,9 +141,12 @@ func (h *handle) watchRoute(w *execution.Session) {
 					return
 				}
 				if ev.Kind == driver.IdentityReady || ev.Kind == driver.NameUpdated {
-					changed := (ev.Text != "" || ev.Kind == driver.NameUpdated) && ev.Text != h.state.Name && !h.routes.aliased.Load()
-					if changed {
+					changed := false
+					if ev.Kind == driver.NameUpdated && !ev.FallbackName {
+						changed = h.applyNativeName(ev.Text)
+					} else if ev.Text != "" && ev.Text != h.state.Name && !h.routes.aliased.Load() {
 						h.state.Name = ev.Text
+						changed = true
 					}
 					if ev.State != nil {
 						h.displayUpdate(w, ev)

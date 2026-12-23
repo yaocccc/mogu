@@ -37,7 +37,7 @@ func Capabilities() driver.Capabilities {
 	return driver.Capabilities{
 		SetThinking: true, Images: true, Steer: true,
 		Fork: true, Compact: true, CompactInstructions: true, CompactInPlace: true,
-		Commands: true, LiveRename: true, Dequeue: true, FollowUp: true,
+		Commands: true, Dequeue: true, FollowUp: true,
 
 		RequireAppliedSelection: true,
 	}

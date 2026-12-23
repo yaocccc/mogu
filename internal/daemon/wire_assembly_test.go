@@ -79,7 +79,7 @@ func setupMetadataHandoff(t *testing.T) (fixture, *pi.Driver, *pi.Driver) {
 		src = newWirePi(t, source.Root, source.Bin)
 		dst = newWirePi(t, targetDir, source.Bin, "--fixture-reserved")
 		var err error
-		c.Backends, err = driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: src, Health: driver.Ready, Capabilities: driver.Capabilities{LiveRename: true}}, driver.Instance{ID: "other", Kind: "pi", Driver: dst, Health: driver.Ready})
+		c.Backends, err = driver.NewRegistry(driver.Instance{ID: "pi", Kind: "pi", Driver: src, Health: driver.Ready}, driver.Instance{ID: "other", Kind: "pi", Driver: dst, Health: driver.Ready})
 		require.NoError(t, err)
 	})
 	return f, src, dst

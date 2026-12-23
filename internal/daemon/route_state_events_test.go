@@ -60,6 +60,9 @@ func TestPiControllerNativeQueueWire(t *testing.T) {
 func TestPiControllerLiveStateWire(t *testing.T) {
 	p := piScenarioFixture(t, "Compact", 1)
 	p.hold()
+	err := p.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: p.view.Meta.LogicalID, Name: "Local alias"}, nil)
+	require.That(t, err == nil, err)
+	p.check("alias during run", func(s proto.Snapshot) bool { return s.Meta.Name == "Local alias" })
 	p.emit(`{"type":"session_info_changed","name":"Live title"}`,
 		`{"type":"thinking_level_changed","level":"high"}`,
 		`{"type":"compaction_start"}`,

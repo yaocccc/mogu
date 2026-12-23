@@ -74,7 +74,6 @@ Key `driver.ExecutionPolicy` choices for new adapters:
 | `driver.Forker` | `Fork` | [fork.go](../internal/daemon/driver/fork.go) | Forks from a user turn cursor on the driver and/or live binding; a live binding lacking `Forker` never falls back to cold `Fork`. |
 | `driver.Compactor` | `CompactWritten` | [actions.go](../internal/daemon/driver/actions.go) | Native context compaction that closes `written` at the write boundary. |
 | `driver.CommandSource` | `Commands` | [actions.go](../internal/daemon/driver/actions.go) | Lists live session slash commands, including directory-specific extensions. |
-| `driver.LiveRenamer` | `RenameLive` | [actions.go](../internal/daemon/driver/actions.go) | Renames a live writer after rechecking the caller's mutation fence. |
 | `driver.Dequeuer` | `Dequeue` | [actions.go](../internal/daemon/driver/actions.go) | Withdraws native queues once; returns `driver.ErrDeliveryUnknown` if uncertain. |
 | `driver.PluginSnapshotReader` | `PluginSnapshot` | [driver.go](../internal/daemon/driver/driver.go) | Reads opaque JSON plugin state from an already-owned binding. |
 

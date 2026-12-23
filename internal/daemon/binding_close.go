@@ -9,7 +9,7 @@ type bindingClosePhase uint8
 
 const (
 	closeIdle    bindingClosePhase = iota
-	closeProbing                   // fences writes through a live rename
+	closeProbing                   // fences writes during the idle probe
 	closeReleasing
 )
 

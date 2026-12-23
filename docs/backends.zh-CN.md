@@ -74,7 +74,6 @@
 | `driver.Forker` | `Fork` | [fork.go](../internal/daemon/driver/fork.go) | 按用户轮次游标分叉，可在驱动和/或活跃绑定实现；活跃绑定未实现 `Forker` 时绝不回退到冷 `Fork`。 |
 | `driver.Compactor` | `CompactWritten` | [actions.go](../internal/daemon/driver/actions.go) | 原生上下文压缩，并在写入边界关闭 `written`。 |
 | `driver.CommandSource` | `Commands` | [actions.go](../internal/daemon/driver/actions.go) | 列出当前活跃会话的斜杠命令（含目录扩展）。 |
-| `driver.LiveRenamer` | `RenameLive` | [actions.go](../internal/daemon/driver/actions.go) | 复核调用方变更围栏后原地重命名活跃写者。 |
 | `driver.Dequeuer` | `Dequeue` | [actions.go](../internal/daemon/driver/actions.go) | 一次性撤回原生队列；结果不确定时返回 `driver.ErrDeliveryUnknown`。 |
 | `driver.PluginSnapshotReader` | `PluginSnapshot` | [driver.go](../internal/daemon/driver/driver.go) | 从已持有的绑定读取对核心不透明的 JSON 插件快照。 |
 

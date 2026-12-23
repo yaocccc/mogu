@@ -131,10 +131,12 @@ func TestReviewSecondPiMutation(t *testing.T) {
 	head, _ := readFork(t, paths[0])
 	require.That(t, head.ID == child.NativeID && head.ParentSession == files[1] &&
 		head.Fork.SourceID == o.Session.NativeID && head.Fork.UserEntryID == "p1", head, child)
+	original, err := os.ReadFile(files[1])
+	require.NoError(t, err)
 	p := proto.SessionsRenameParams{LogicalID: row.LogicalID, Name: "second root"}
 	w.call("sessions.rename", p, nil)
 	after, err := os.ReadFile(files[1])
-	require.Thatf(t, err == nil && bytes.Contains(after, []byte(`"name":"second root"`)), "missing native rename: %v", err)
+	require.That(t, err == nil && bytes.Equal(after, original) && w.snapshot(o.Session.Session).Meta.Name == p.Name, "alias changed native history", err)
 	require.That(t, w.wait(w.send("sessions.delete", map[string]string{"file": files[1]}), nil) != nil, "legacy file whitelist expanded")
 	w.call("sessions.delete", map[string]string{"logicalId": row.LogicalID}, nil)
 	_, err = os.Lstat(files[1])
@@ -167,9 +169,8 @@ func TestReviewPiScanReplacement(t *testing.T) {
 		require.That(t, r.Availability == want, r)
 	}
 	require.That(t, marked == 1, "old logical owner disappeared", marked)
-	for _, method := range []string{proto.MethodSessionsRename, proto.MethodSessionsDelete} {
-		w.fails(proto.CodeUnavailable, method, map[string]any{"logicalId": old.LogicalID, "name": "wrong inode", "force": true})
-	}
+	w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: old.LogicalID, Name: "old session"}, nil)
+	w.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: old.LogicalID, Force: true})
 	again, err := os.ReadFile(files[1])
 	require.That(t, err == nil && bytes.Equal(raw, again), "replacement was mutated", err)
 }

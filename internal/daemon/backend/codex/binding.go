@@ -47,6 +47,7 @@ type binding struct {
 	dialogs                      map[string]*pendingDialog
 	name                         string
 	titleProvider                string
+	pendingTitle                 string // expected automatic name echo, guarded by mu
 	hasAlias                     func() bool
 	cancelTitle                  context.CancelFunc
 	titleJob                     sync.WaitGroup

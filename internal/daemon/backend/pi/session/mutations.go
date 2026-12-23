@@ -2,17 +2,12 @@ package session
 
 import (
 	"bufio"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-
-	"strings"
-	"time"
 
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
@@ -25,8 +20,6 @@ type MutationFile struct {
 	path, id string
 	info     os.FileInfo
 	digest   [32]byte
-	leaf     *string
-	ids      map[string]bool
 }
 
 type MutationIdentity = shared.MutationIdentity
@@ -71,7 +64,8 @@ func InspectMutationFile(path, expectedID string) (*MutationFile, error) {
 	}
 	hash := sha256.New()
 	r := bufio.NewReader(io.TeeReader(io.LimitReader(f, info.Size()+1), hash))
-	out := &MutationFile{path: path, info: info, ids: map[string]bool{}}
+	out := &MutationFile{path: path, info: info}
+	ids := map[string]bool{}
 	var raw []byte
 	for line := 0; ; line++ {
 		raw, err = readLine(r, raw[:0], recordLimit, false)
@@ -98,15 +92,13 @@ func InspectMutationFile(path, expectedID string) (*MutationFile, error) {
 				return nil, errors.New("selected session identity changed")
 			}
 		} else {
-			if e.Type == "session" || e.Type == "" || e.ID == "" || out.ids[e.ID] {
+			if e.Type == "session" || e.Type == "" || e.ID == "" || ids[e.ID] {
 				return nil, errors.New("invalid or duplicate native session entry")
 			}
-			if e.ParentID != nil && !out.ids[*e.ParentID] {
+			if e.ParentID != nil && !ids[*e.ParentID] {
 				return nil, errors.New("session entry references a missing parent")
 			}
-			out.ids[e.ID] = true
-			id := e.ID
-			out.leaf = &id
+			ids[e.ID] = true
 		}
 	}
 	if out.id == "" {
@@ -137,52 +129,6 @@ func (f *MutationFile) unchanged() error {
 		return errors.New("session changed since validation; retry")
 	}
 	return nil
-}
-func (f *MutationFile) Rename(name string) error {
-	if err := f.unchanged(); err != nil {
-		return err
-	}
-	name = strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(name))
-	var id string
-	for {
-		b := make([]byte, 4)
-		if _, err := rand.Read(b); err != nil {
-			return err
-		}
-		id = hex.EncodeToString(b)
-		if !f.ids[id] {
-			break
-		}
-	}
-	// Native field spellings are lowercase; preserve the pre-existing bytes.
-	raw, err := json.Marshal(map[string]any{"type": "session_info", "id": id, "parentId": f.leaf, "timestamp": time.Now().UTC().Format(time.RFC3339Nano), "name": name})
-	if err != nil {
-		return err
-	}
-	handle, err := os.OpenFile(f.path, os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
-		return err
-	}
-	defer handle.Close()
-	info, err := handle.Stat()
-	if err != nil {
-		return err
-	}
-	if !shared.SameFileVersion(f.info, info) {
-		return errors.New("session changed before append")
-	}
-	if _, err = regularSessionPath(f.path); err != nil {
-		return err
-	}
-	raw = append(raw, '\n')
-	n, err := handle.Write(raw)
-	if err != nil {
-		return err
-	}
-	if n != len(raw) {
-		return io.ErrShortWrite
-	}
-	return handle.Sync()
 }
 func (f *MutationFile) Delete() error {
 	if err := f.unchanged(); err != nil {

@@ -42,32 +42,6 @@ func (b *binding) verifyAction(ctx context.Context) error {
 	return safeBindingError(err)
 }
 
-// RenameLive never retries a write, even if the confirmation read fails.
-func (b *binding) RenameLive(ctx context.Context, name string, check func(context.Context) error) error {
-	if check == nil || !b.sending.TryLock() {
-		return driver.ErrBusy
-	}
-	defer b.sending.Unlock()
-	if err := b.verifyAction(ctx); err != nil {
-		return err
-	}
-	if err := check(ctx); err != nil {
-		return err
-	}
-	if err := b.actionOwner(ctx); err != nil {
-		return err
-	}
-	if _, err := pirpc.Rename(name).Write(ctx, b.c); err != nil {
-		return actionWriteError(err)
-	}
-	raw, err := b.guard.state(ctx)
-	var state struct{ SessionName string }
-	if err != nil || b.actionOwner(ctx) != nil || json.Unmarshal(raw, &state) != nil || state.SessionName != name {
-		return driver.ErrDeliveryUnknown
-	}
-	return nil
-}
-
 func (b *binding) Commands(ctx context.Context) ([]driver.Command, error) {
 	if err := b.verifyAction(ctx); err != nil {
 		return nil, err

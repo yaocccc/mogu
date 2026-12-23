@@ -84,9 +84,6 @@ func SetThinking(level string) Command {
 	return Command{map[string]any{"type": "set_thinking_level", "level": level}}
 }
 func Commands() Command { return simple("get_commands") }
-func Rename(name string) Command {
-	return Command{map[string]any{"type": "set_session_name", "name": name}}
-}
 
 // DialogReply is a one-way message, not a command awaiting an RPC reply.
 type DialogReply struct{ payload map[string]any }

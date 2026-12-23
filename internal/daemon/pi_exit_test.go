@@ -277,27 +277,6 @@ func TestPiIdentityFailureDuringClose(t *testing.T) {
 		"identity failure lost", called, h.phase, h.failure)
 }
 
-// Hold the rename's failed preflight at the mailbox while EOF takes over.
-func TestPiLateRenameDuringRelease(t *testing.T) {
-	f := newExitFixture(t)
-	h, r := f.h, &f.h.routes
-	probe, ok := r.beginCloseProbe()
-	require.That(t, ok, "rename probe not admitted")
-	r.nativeMutationPending = true
-	r.transition.Store(true)
-	var result error
-	h.renameOwnedFile(f.p.ctx, probe, "late", func(context.Context) error {
-		return driver.ErrBusy
-	}, func(err error) { result = err })
-	require.That(t, result == nil && r.ownsProbe(probe) && r.aliased.Load(), "rename not pending", result)
-	late := f.callback()
-	h.releaseRouteWriter(releaseExited, nil)
-	f.event(late)
-	require.That(t, result != nil && wireErr(result).Code == proto.CodeBusy && !r.aliased.Load(), "rename failure lost", result)
-	require.That(t, r.releasing(probe.writer) && r.cleanupFenced, "late rename cleared EOF release")
-	f.exited()
-}
-
 // Requests behind a graceful exit keep their order and are each answered:
 // replayed, refused past the bound, or told the session is gone.
 func TestRequestsBehindPiExit(t *testing.T) {
