@@ -267,7 +267,7 @@ func (h *handle) releaseRouteWriter(mode releaseMode, reply func(error)) {
 			// If writer_closed failed to settle a send, its callback cannot
 			// clear it after detach. Keep new submissions fenced.
 			saved := r.sending == nil && h.creation == nil && h.logicalID != "" &&
-				h.coldMember.Key.ID != "" && h.coldMember.Key == w.Source().Key
+				h.nativeRef.Key.ID != "" && h.nativeRef.Key == w.Source().Key
 			if r.applyRelease(e, force, exited, saved) {
 				h.phase, h.failure = proto.PhaseFailed, "writer exited"
 				h.reconcileIdleTail()

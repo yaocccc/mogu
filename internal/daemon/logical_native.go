@@ -16,7 +16,7 @@ func (h *handle) nativeDeleteHint(file string) (bool, string) {
 	if file != "" || h.logicalID == "" || h.creation != nil {
 		return false, ""
 	}
-	return h.s.fileDeleteOwner(h.coldMember) != nil, h.s.deleteAllHint(h.logicalID, h.hidden, h.coldMember)
+	return h.s.fileDeleteOwner(h.nativeRef) != nil, h.s.deleteAllHint(h.logicalID, h.hidden, h.nativeRef)
 }
 
 func (s *Server) fileDeleteOwner(m catalog.Member) nativeFileStore {

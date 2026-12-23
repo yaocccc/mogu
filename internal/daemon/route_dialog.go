@@ -9,6 +9,14 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+// routeTrust owns directory-trust state and bounded approval/decline counters
+// for one session actor.
+type routeTrust struct {
+	trustDir     trustDirectory
+	trustPending int // explicit approvals still in flight
+	declining    int // bounded fallback native cancellations
+}
+
 func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 	r, action := h.interaction.receive(w, ev, h.dialogTrust)
 	switch action {

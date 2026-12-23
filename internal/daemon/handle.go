@@ -26,7 +26,7 @@ type handle struct {
 	id, file                                  string
 	logicalID, parentID, source, availability string
 	projectCWD                                string            // immutable catalog ownership, independent of writer state
-	coldMember                                catalog.Member    // native identity selected for this view
+	nativeRef                                 catalog.Member    // native identity selected for this view
 	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
 	onStart                                   func()            // runs on the actor before initial publish and select
 	jobs                                      chan func()
@@ -554,8 +554,8 @@ func (h *handle) refreshSelectedFile() {
 	var st os.FileInfo
 	if h.file != "" && h.selected != nil {
 		st, _ = os.Lstat(h.file)
-	} else if d := h.s.fileDeleteOwner(h.coldMember); d != nil {
-		st = d.HistorySelection(h.coldMember.Key)
+	} else if d := h.s.fileDeleteOwner(h.nativeRef); d != nil {
+		st = d.HistorySelection(h.nativeRef.Key)
 	}
 	if st != nil && (h.selected == nil || os.SameFile(st, h.selected) && st.Size() >= h.selected.Size()) {
 		h.selected = st

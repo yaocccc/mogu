@@ -131,7 +131,7 @@ func (s *Server) verifyFileMember(ctx context.Context, file, id string, key driv
 // namespace checks are independent of the handle's cached selection.
 func (h *handle) matchesNativeFile(key driver.NativeKey) bool {
 	i, d, ok := h.s.primaryFileInstance()
-	return ok && i.ID == h.coldMember.Instance && i.Kind == key.Kind &&
+	return ok && i.ID == h.nativeRef.Instance && i.Kind == key.Kind &&
 		h.state.ID == key.ID && h.selected != nil && d.MatchesFile(key, h.selected)
 }
 
@@ -195,7 +195,7 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 		if err != nil {
 			return err
 		}
-		if h.coldMember != m {
+		if h.nativeRef != m {
 			return logicalUnavailable("binding_changed")
 		}
 		return nil
@@ -211,7 +211,7 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 		if err != nil {
 			return err
 		}
-		if !s.hasFileAlias(row, m) || h.coldMember != m || !s.index.SelectionApplied(ctx, id, m.Key) {
+		if !s.hasFileAlias(row, m) || h.nativeRef != m || !s.index.SelectionApplied(ctx, id, m.Key) {
 			return logicalUnavailable("logical_session_required")
 		}
 		return nil

@@ -56,7 +56,7 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 	s := &Server{}
 	h := newHandle(s, "", "")
 	bindColdPiHistory(t, h)
-	openLivePiWriter(t, h, h.coldMember.Key)
+	openLivePiWriter(t, h, h.nativeRef.Key)
 	s.handles = map[string]*handle{h.id: h}
 	s.update(h, proto.SessionInfo{Session: h.id, LogicalID: h.logicalID, File: h.file, Phase: h.phase})
 	require.That(t, len(s.live) == 1)
@@ -69,9 +69,9 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 		s.ctx, h.selected = probe, selected
 		_, store, ok := s.primaryFileInstance()
 		require.That(t, ok)
-		require.NoError(t, store.ProbeMetadata(s.ctx, h.coldMember.Key))
+		require.NoError(t, store.ProbeMetadata(s.ctx, h.nativeRef.Key))
 		require.That(t, probe.calls.Swap(0) > 0, "metadata probe was not observed")
-		require.That(t, h.matchesNativeFile(h.coldMember.Key) && selected.calls.Swap(0) > 0, "live alias check was not observed")
+		require.That(t, h.matchesNativeFile(h.nativeRef.Key) && selected.calls.Swap(0) > 0, "live alias check was not observed")
 
 		a := &peer{ctx: ctx, out: make(chan outgoing, 2)}
 		b := &peer{ctx: ctx, out: make(chan outgoing, 2)}

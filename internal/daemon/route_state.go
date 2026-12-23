@@ -9,24 +9,41 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
+// routeExecution owns active native turns, control-slot operations,
+// settlement probes and transient send fences for one session actor.
+type routeExecution struct {
+	turns          map[string][]catalog.Operation
+	earlyEnd       map[string]bool
+	unkeyedStarted bool
+	stopping       bool // transient send fence until StopChecked returns
+	control        routeControl
+	compactions    []compactRequest
+	settle         *routeSettlement
+	wasBusy        bool
+	startedInput   string // last unkeyed steer/follow-up with a Started ACK
+	preflightRetry *preflightRetry
+	notice         *turnNotice
+}
+
 // Keep native work separate from receipt writes. A finished turn may
 // still have a pending ledger update, and a queue can outlive the writer.
 func (r *routeState) inFlight() bool {
 	return r.stopping || r.control.phase != controlIdle || r.sending != nil || len(r.turns) > 0
 }
-func (r *routeState) mutating() bool { return r.nativeMutation.Load() }
-func (r *routeState) hasWork() bool  { return r.inFlight() || r.queue.len() > 0 }
-func (r *routeState) hasDebt() bool { return r.acceptedDebt != nil || r.terminalDebt != nil }
+func (r *routeState) hasWork() bool { return r.inFlight() || r.queue.len() > 0 }
+func (d *routeDelivery) hasDebt() bool {
+	return d.acceptedDebt != nil || d.terminalDebt != nil
+}
 func (r *routeState) awaitingReceipt() bool {
 	return r.sending != nil || r.acceptedDebt != nil || r.control.phase == controlWithdrawal
 }
-func (r *routeState) unresolved() bool {
-	return slices.ContainsFunc(r.pending, func(o proto.OperationStatus) bool {
+func (d *routeDelivery) unresolved() bool {
+	return slices.ContainsFunc(d.pending, func(o proto.OperationStatus) bool {
 		return o.State == "unknown" || o.Reason == "terminal_unknown"
 	})
 }
-func (r *routeState) hasUnknown() bool {
-	return r.unresolved() || slices.ContainsFunc(r.pending, func(o proto.OperationStatus) bool {
+func (d *routeDelivery) hasUnknown() bool {
+	return d.unresolved() || slices.ContainsFunc(d.pending, func(o proto.OperationStatus) bool {
 		return o.State == "create_unknown"
 	})
 }
@@ -296,7 +313,7 @@ func (h *handle) presentationWriterAvailable() bool {
 	if h.routes.writer != nil {
 		return true
 	}
-	m := h.coldMember
+	m := h.nativeRef
 	if m.Key.ID == "" || m.Availability != "available" {
 		return false
 	}

@@ -27,7 +27,7 @@ func TestToolDisplayCoalescedReload(t *testing.T) {
 	reader := &peer{ctx: t.Context()}
 	for _, id := range []string{"one", "two"} {
 		h := newHandle(s, id, "/fixture")
-		h.coldMember.Key.Kind = "pi"
+		h.nativeRef.Key.Kind = "pi"
 		h.snapshot.Items = []view.Item{{ID: "i", Role: "tool", ToolName: "inspect", Details: json.RawMessage(`{"title":"Latest"}`)}}
 		snap := h.subscribeTestPeer(reader, proto.SessionRef{ToolDisplay: true})
 		require.That(t, len(snap.Items) == 1 && snap.Items[0].Display == nil)
@@ -60,7 +60,7 @@ func TestToolDisplayLastSubscriber(t *testing.T) {
 
 func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
-	h.coldMember.Key.Kind = "pi"
+	h.nativeRef.Key.Kind = "pi"
 	h.displayViews = displayRegistry(t)
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{{ID: "i", Role: "tool", ToolName: "inspect", Running: true, Details: json.RawMessage(`{"title":"Preview","echo":true}`), Text: "start"}}}
 	readers := map[*peer]bool{}
@@ -106,7 +106,7 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 
 func TestToolDisplayBudgetAndChunks(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
-	h.coldMember.Key.Kind = "pi"
+	h.nativeRef.Key.Kind = "pi"
 	h.displayViews = displayRegistry(t)
 	v := view.Item{ID: "tool", ToolName: "inspect", Role: "tool", Details: json.RawMessage(`{"title":"a <&>"}`), Text: strings.Repeat("x", 40000)}
 	h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{v}}
@@ -141,7 +141,7 @@ func TestToolDisplayBudgetAndChunks(t *testing.T) {
 // card and the original item ID take precedence over tool identifiers.
 func TestToolDisplayDeferredIdentity(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
-	h.coldMember.Key.Kind = "pi"
+	h.nativeRef.Key.Kind = "pi"
 	h.displayViews = displayRegistry(t)
 	big := strings.Repeat("i", 2*minHistoryBytes)
 	mid := strings.Repeat("m", 450)
@@ -195,7 +195,7 @@ func TestToolDisplayNativeDriver(t *testing.T) {
 	h.displayViews = displayRegistry(t)
 	h.snapshot.Items = []view.Item{{Role: "tool", Source: "first", ToolName: "inspect", Text: "ok"}}
 	for kind, plugin := range map[string]string{"pi": "one", "codex": "two"} {
-		h.coldMember.Key.Kind = kind
+		h.nativeRef.Key.Kind = kind
 		snap := h.subscribeTestPeer(&peer{ctx: t.Context()}, proto.SessionRef{ToolDisplay: true})
 		require.That(t, len(snap.Items) == 1 && snap.Items[0].Display != nil && snap.Items[0].Display.Plugin == plugin && h.snapshot.Items[0].Display == nil)
 	}

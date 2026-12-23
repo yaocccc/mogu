@@ -126,7 +126,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 	if !h.routes.trustDir.current() || h.routes.trustDir.path != h.state.Cwd {
 		h.routes.trustDir = trustDirectory{}
 	}
-	if !backend.ProjectionFor(key.Kind).LiveContext || key != h.coldMember.Key || h.routes.mutating() {
+	if !backend.ProjectionFor(key.Kind).LiveContext || key != h.nativeRef.Key || h.routes.mutating() {
 		h.state.Stats = session.Stats{}
 	}
 	h.ops.Go(func() {

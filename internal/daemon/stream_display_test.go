@@ -115,7 +115,7 @@ func codexDisplayAttempt(t *testing.T, id string) (*handle, catalog.Operation) {
 	require.NoError(t, err)
 	h.id, h.logicalID, h.phase = "session", logical.ID, proto.PhaseLive
 	h.state.ID, h.source, h.availability = key.ID, "cx", "available"
-	h.coldMember = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
+	h.nativeRef = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
 	return h, op
 }
 
@@ -123,7 +123,7 @@ func TestCodexDisplayReceiptRetry(t *testing.T) {
 	h, op := codexDisplayAttempt(t, "write-failure")
 	w := h.routes.writer
 	InstallAcceptedWriteFailure(h.s)
-	h.routes.sending = &routeInput{op: op, member: h.coldMember}
+	h.routes.sending = &routeInput{op: op, member: h.nativeRef}
 	h.finishRoute(h.routes.sending, driver.Receipt{State: driver.Accepted, Disposition: driver.Started, TurnID: "fast"}, "")
 	d := h.routes.acceptedDebt
 	require.That(t, d != nil && h.routes.sending == nil && len(h.routes.turns) == 0, "expected receipt retry")

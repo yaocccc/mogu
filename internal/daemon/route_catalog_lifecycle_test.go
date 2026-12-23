@@ -46,9 +46,9 @@ func newCatalogActor(t *testing.T, live driver.Driver, others ...driver.Instance
 	row, _, err := idx.Observe(ctx, "worker", driver.Metadata{Key: w.Source().Key, CWD: cwd})
 	require.NoError(t, err)
 	h.logicalID, h.source, h.phase = row.ID, "worker", proto.PhaseLive
-	h.coldMember, err = idx.CurrentMember(ctx, row.ID)
+	h.nativeRef, err = idx.CurrentMember(ctx, row.ID)
 	require.NoError(t, err)
-	h.state.ID, h.availability = h.coldMember.Key.ID, h.coldMember.Availability
+	h.state.ID, h.availability = h.nativeRef.Key.ID, h.nativeRef.Availability
 	h.routes.presentation.read = evidenceLoading // keep unrelated presentation reads off the mailbox
 	h.watchRoute(w)
 	nextCodexPost(t, h)() // IdentityReady
@@ -106,7 +106,7 @@ func TestPiExitFencesUnsettledDispatch(t *testing.T) {
 		ID: "sent", LogicalID: row.ID, Route: r.selected, Intent: "next", Version: r.version,
 	}, []byte("once"))
 	require.NoError(t, err)
-	j := &routeInput{op: op, member: h.coldMember, route: dir.rows[0], v: proto.SubmitParams{Intent: "next", Text: "once"}}
+	j := &routeInput{op: op, member: h.nativeRef, route: dir.rows[0], v: proto.SubmitParams{Intent: "next", Text: "once"}}
 	r.sending = j
 	d.Plan(op.ID, drivertest.Script{AfterWrite: drivertest.Gate{Err: driver.ErrClosed}})
 	h.writeBound(j, r.writer)

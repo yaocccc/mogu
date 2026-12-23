@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"sync/atomic"
+
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 )
@@ -9,6 +11,7 @@ import (
 // controller owns the native slot; this is the actor's authority to use it.
 // Neither the last epoch nor the close generation resets on detach.
 type sessionBinding struct {
+	controller     execution.Controller
 	writer         *execution.Session
 	writerInstance string
 	opening        string // instance reserved until Controller.Open returns
@@ -17,7 +20,10 @@ type sessionBinding struct {
 	close          bindingClose
 	cleanupFenced  bool
 	idle           bindingIdle
+	nativeMutation atomic.Bool // also read off-actor during file/open conflict checks
 }
+
+func (b *sessionBinding) mutating() bool { return b.nativeMutation.Load() }
 
 // Creation has no previous owner. Reserve the instance before selecting a
 // route so even a partially opened, unidentified writer is cleaned up there.

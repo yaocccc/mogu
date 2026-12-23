@@ -81,7 +81,7 @@ func TestPluginSessionContextColdPrefix(t *testing.T) {
 `
 	for _, tail := range []string{`{"type":"session","id":"other"}`, `{"type":"message"`, ""} {
 		h, read := pluginContextFixture(t)
-		key := h.coldMember.Key
+		key := h.nativeRef.Key
 		h.routeContext = nil
 		row, err := readRouteSpan(t.Context(), &contextRouteReader{body: body + tail}, key, driver.Span{}, h.routePreparation(key))
 		if tail != "" {
@@ -115,7 +115,7 @@ func TestPluginSessionContext(t *testing.T) {
 	for _, phase := range []proto.Phase{proto.PhaseCold, proto.PhaseLive} {
 		if phase == proto.PhaseLive {
 			h, read = livePluginContextFixture(t)
-			h.installRouteHistory(pluginBranch(t, h.coldMember.Key, strings.Replace(contextEntries, "Search files", "New search", 1)))
+			h.installRouteHistory(pluginBranch(t, h.nativeRef.Key, strings.Replace(contextEntries, "Search files", "New search", 1)))
 			h.publish()
 		}
 		raw := read(plugin.SnapshotContext, "", nil)
@@ -288,7 +288,7 @@ func watchPluginContext(t *testing.T) (*handle, *peer, func(driver.Event) func()
 	fake := &streamBenchDriver{Fake: d.Driver.(*drivertest.Fake)}
 	d.Driver = fake
 	w, err := h.routes.controller.Open(t.Context(), h.s.backends, h.source, driver.OpenRequest{
-		Epoch: 1, CWD: h.state.Cwd, Resume: &h.coldMember.Key,
+		Epoch: 1, CWD: h.state.Cwd, Resume: &h.nativeRef.Key,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -340,7 +340,7 @@ func testPluginPiCompaction(t *testing.T, compacting bool) {
 	raw := read(plugin.SnapshotContext, "", nil)
 	require.That(t, bytes.Contains(raw, []byte(`"partial":true`)) && !bytes.Contains(raw, []byte(`"recorded"`)) &&
 		bytes.Equal(raw, read(plugin.SnapshotSession, "", nil)), "standalone compaction exposed the old branch")
-	require.That(t, h.snapshot.Meta.Compacting == compacting && h.pendingHistorySeq != 0 && h.routeContext.RecordedContext(h.coldMember.Key, h.routes.tail) == nil)
+	require.That(t, h.snapshot.Meta.Compacting == compacting && h.pendingHistorySeq != 0 && h.routeContext.RecordedContext(h.nativeRef.Key, h.routes.tail) == nil)
 	if compacting {
 		pending := h.pendingHistorySeq
 		edge(false)()
@@ -422,7 +422,7 @@ for line in sys.stdin:
 			key := w.Source().Key
 			row, _, err := h.s.index.Observe(ctx, h.source, driver.Metadata{Key: key, CWD: root})
 			require.NoError(t, err)
-			h.logicalID, h.coldMember.Key, h.state.Cwd, h.routeContext = row.ID, key, root, nil
+			h.logicalID, h.nativeRef.Key, h.state.Cwd, h.routeContext = row.ID, key, root, nil
 			span, err := readRouteSpan(ctx, d, key, driver.Span{}, h.routePreparation(key))
 			require.NoError(t, err)
 			h.installRouteHistory(span)
@@ -475,7 +475,7 @@ func TestPluginSessionContextPrivateNames(t *testing.T) {
 	h, read := pluginContextFixture(t)
 	// Names hidden from the declaration list must not reappear as observed
 	// usage or model labels.
-	h.installRouteHistory(pluginBranch(t, h.coldMember.Key, `{"id":"s","type":"message","message":{"role":"system","toolsAdded":[{"name":"ghp_12345678"},{"name":"sk-123456789"},{"name":"find","description":"Connect to 10.23.45.67:8443"},{"name":"grep","description":"Never logs tokens; v1.2.3 via [::1]:80"},{"name":"ls","description":"Lists entries. Does not print tokens."}]}}`))
+	h.installRouteHistory(pluginBranch(t, h.nativeRef.Key, `{"id":"s","type":"message","message":{"role":"system","toolsAdded":[{"name":"ghp_12345678"},{"name":"sk-123456789"},{"name":"find","description":"Connect to 10.23.45.67:8443"},{"name":"grep","description":"Never logs tokens; v1.2.3 via [::1]:80"},{"name":"ls","description":"Lists entries. Does not print tokens."}]}}`))
 	h.snapshot.Items = []view.Item{{Role: "tool", ToolName: "ghp_12345678", EstimatedTokens: 1}, {Role: "tool", ToolName: "sk-123456789", EstimatedTokens: 1}, {Role: "tool", ToolName: "ls", EstimatedTokens: 1}}
 	h.routes.stableN = len(h.snapshot.Items)
 	for _, model := range []string{"sk-123456789", "10.23.45.67:8443"} {
@@ -501,7 +501,7 @@ func TestPluginSessionContextFences(t *testing.T) {
 	h, read := pluginContextFixture(t)
 	// Change only the cached branch, keeping the same writer, key, tail,
 	// revision and epoch. The new branch no longer declares the tool.
-	sibling := pluginBranch(t, h.coldMember.Key, strings.Replace(contextEntries, `"parentId":"system"`, `"parentId":"side"`, 1))
+	sibling := pluginBranch(t, h.nativeRef.Key, strings.Replace(contextEntries, `"parentId":"system"`, `"parentId":"side"`, 1))
 	require.That(t, sibling.History.Through == h.routes.tail)
 	read(plugin.SnapshotContext, "unavailable", func() { h.routeContext = sibling.RouteContext })
 	var side sessionStats
@@ -514,7 +514,7 @@ func TestPluginSessionContextFences(t *testing.T) {
 			h, read := pluginContextFixture(t)
 			switch change {
 			case "foreign owner":
-				key := h.coldMember.Key
+				key := h.nativeRef.Key
 				key.Namespace = "other"
 				h.routeContext = pluginBranch(t, key, contextEntries).RouteContext
 				require.That(t, h.routeContext.RecordedContext(key, h.routes.tail) != nil)
@@ -526,7 +526,7 @@ func TestPluginSessionContextFences(t *testing.T) {
 			case "gap":
 				h.pendingHistorySeq = 1
 			case "no system":
-				h.installRouteHistory(pluginBranch(t, h.coldMember.Key, `{"type":"message","id":"u","message":{"role":"user","content":"text"}}`))
+				h.installRouteHistory(pluginBranch(t, h.nativeRef.Key, `{"type":"message","id":"u","message":{"role":"user","content":"text"}}`))
 				h.publish()
 			}
 			raw := read(plugin.SnapshotContext, "", nil)
@@ -548,7 +548,7 @@ func loadContextLimitTools(t *testing.T, h *handle, clipped bool) []driver.Conte
 	}
 	encoded, err := json.Marshal(defs)
 	require.NoError(t, err)
-	h.installRouteHistory(pluginBranch(t, h.coldMember.Key, `{"id":"s","type":"message","message":{"role":"system","toolsAdded":`+string(encoded)+`}}`))
+	h.installRouteHistory(pluginBranch(t, h.nativeRef.Key, `{"id":"s","type":"message","message":{"role":"system","toolsAdded":`+string(encoded)+`}}`))
 	return defs
 }
 
@@ -566,7 +566,7 @@ func TestPluginSessionContextSize(t *testing.T) {
 	var got sessionStats
 	require.NoError(t, json.Unmarshal(raw, &got))
 	require.That(t, got.Partial && len(got.Tools) == 65 && got.Recorded != nil && !got.Recorded.Partial && len(got.Recorded.Tools) == 64)
-	require.That(t, reflect.DeepEqual(got.Recorded, h.routeContext.RecordedContext(h.coldMember.Key, h.routes.tail)))
+	require.That(t, reflect.DeepEqual(got.Recorded, h.routeContext.RecordedContext(h.nativeRef.Key, h.routes.tail)))
 	require.That(t, strings.HasSuffix(got.Recorded.Tools[0].Description, "…"))
 	for _, d := range got.Recorded.Tools {
 		require.That(t, len(d.Name) == 128 && len(d.Description) == 512)
