@@ -601,6 +601,62 @@ test('a bounded resubscription follows layout growth but respects a reader movin
   } finally { await context.close() }
 })
 
+test('a code fold click survives a streaming Markdown patch', async (t) => {
+  let armed = false, session, revision
+  const item = { id: 'stream-code', role: 'assistant', running: true,
+    text: '~~~python\n' + Array.from({ length: 17 }, (_, i) => `print(${i + 1})\n`).join('') }
+  const { context, page, errors } = await site.open({ width: 1100, height: 760 }, {
+    routeRPC: () => ({
+      response(f) {
+        if (!armed || !f.result?.meta || !Array.isArray(f.result.items)) return
+        session = f.result.meta.session
+        revision = f.result.revision
+        f.result.itemBase = 0
+        f.result.items = [{ id: 'question', role: 'user', text: 'Show Python' }, item]
+        return f
+      },
+    }),
+  })
+  t.after(() => context.close())
+  await send(page, 'Streaming code fixture')
+  await waitForTurn(page, 'Streaming code fixture')
+  await page.addInitScript(() => { window.__onRPCSocket = push => { window.pushRPC = push } })
+  armed = true
+  await page.reload()
+  const append = text => page.evaluate(data => window.pushRPC({ event: 'session.patch', data }), {
+    session, revision: ++revision, deltas: [{ index: 1, id: item.id, text }],
+  })
+  const pre = page.getByTestId('transcript').locator('pre', { hasText: 'print(1)' })
+  const fold = pre.locator('[data-code-fold]')
+  await fold.filter({ hasText: /\b9\b/ }).hover()
+  await page.mouse.down()
+  await append('print(18)\n')
+  await fold.filter({ hasText: /\b10\b/ }).waitFor()
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false')
+  await page.mouse.up()
+  await afterLayout(page)
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+  const tail = pre.locator('[data-code-tail]')
+  await tail.filter({ hasText: 'print(18)' }).waitFor()
+  await append('print(19)\n')
+  await tail.filter({ hasText: 'print(19)' }).waitFor()
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+
+  // The last patch replaces the running item and closes the fence.
+  await pre.locator('[data-code-collapse]').click()
+  await fold.hover()
+  await page.mouse.down()
+  const finished = { ...item, running: false, text: item.text + 'print(18)\nprint(19)\nprint(20)\n~~~' }
+  await page.evaluate(data => window.pushRPC({ event: 'session.patch', data }), {
+    session, revision: ++revision, items: { start: 1, items: [finished] },
+  })
+  await fold.filter({ hasText: /\b12\b/ }).waitFor()
+  await page.mouse.up()
+  await tail.filter({ hasText: 'print(20)' }).waitFor()
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+  assert.deepEqual(errors, [])
+})
+
 test('appending live rows preserves each scroll step before and after scroll events', async () => {
   let armed = false, stream
   const { context, page, errors } = await site.open({ width: 1100, height: 760 }, {

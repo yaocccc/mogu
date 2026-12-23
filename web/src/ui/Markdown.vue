@@ -4,7 +4,7 @@ import { language } from '@/lib/i18n'
 import { renderMarkdown, renderMarkdownStream, type MarkdownCursor } from '@/lib/markdown'
 import { previewPath } from '@/lib/fileLinks'
 import { ensureFenceLanguages, languageVersion } from '@/lib/highlight'
-import { addCodeButtons, cachedMarkdown, markdownStats, nextFrame, onCodeCopyClick, streamDelay } from './markdownView'
+import { addCodeButtons, cachedMarkdown, markdownStats, nextFrame, onCodeCopyClick, patchCodeStream, streamDelay } from './markdownView'
 
 /**
  * Untrusted text as sanitized Markdown (only through src/lib/markdown.ts).
@@ -28,11 +28,19 @@ function fenceVersion(text: string) {
   return languageVersion.value
 }
 
+// Don't let v-html tear down a pressed button on the final chunk either.
+// A later edit or highlighting change returns to ordinary cached rendering.
+const keepStream = ref(false)
+watch([() => props.streaming, () => props.id, () => props.text, () => props.previewFiles, languageVersion],
+  ([running, id], [wasRunning, previous]) => {
+    keepStream.value = !!wasRunning && !running && id === previous && !!root.value?.querySelector('[data-code-fold]')
+  })
+
 // While streaming, keep Vue's binding empty and patch sanitized DOM nodes
 // directly. Wrappers around blocks would change .md's child selectors.
 const html = computed(() => {
   const { id, previewFiles } = props
-  const text = props.streaming ? '' : props.text
+  const text = props.streaming || keepStream.value ? '' : props.text
   const version = fenceVersion(text)
   return id && text ? cachedMarkdown(id, text, version, previewFiles) : renderMarkdown(text, previewFiles)
 })
@@ -44,14 +52,17 @@ function render() {
   const { text, previewFiles } = props
   markdownStats.renders++
   const update = renderMarkdownStream(text, previewFiles, fenceVersion(text), cursor)
-  cursor = update.cursor
   const hasCode = update.fragment.querySelector('pre')
-  if (update.reuse) {
+  if (hasCode && cursor && (update.reuse || text.startsWith(cursor.src))) {
+    // A lone fence has no reusable prefix, but is still the same live block.
+    patchCodeStream(el, update.reuse ? el.lastElementChild : el.firstChild, update.fragment)
+  } else if (update.reuse) {
     // Each top-level block emits one element followed by a newline.
     const last = el.lastElementChild!
     while (last.nextSibling) last.nextSibling.remove()
     last.replaceWith(update.fragment)
   } else el.replaceChildren(update.fragment)
+  cursor = update.cursor
   // Index across the entire message, not just the replaced streaming tail.
   if (hasCode) addCodeButtons(el, expanded)
 }
@@ -60,9 +71,16 @@ function schedule() {
   if (!props.streaming) {
     cancel?.()
     cancel = null
+    if (keepStream.value) {
+      const { id, text, previewFiles } = props
+      const version = fenceVersion(text)
+      if (cursor?.src !== text || cursor.previewFiles !== previewFiles || cursor.version !== version) render()
+      if (id && text) cachedMarkdown(id, text, version, previewFiles)
+    } else {
+      if (!html.value) root.value?.replaceChildren()
+      addCodeButtons(root.value, expanded)
+    }
     cursor = undefined
-    if (!html.value) root.value?.replaceChildren()
-    addCodeButtons(root.value, expanded)
     return
   }
   if (!cursor) return render()
