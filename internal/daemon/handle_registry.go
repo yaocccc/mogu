@@ -151,15 +151,15 @@ func (s *Server) openTargetHandle(id, file string) *handle {
 	return s.openTargetHandleLocked(id, file)
 }
 
-// fileFirstHandle checks the primary file index before byLogical so a delete
-// addressed by file path detects an existing handle holding an older session
-// at the same path after an external file replacement.
+// fileFirstHandle checks the primary file index before durable/draft handle
+// lookup so a delete addressed by file path detects an existing handle holding
+// an older session at the same path after an external file replacement.
 func (s *Server) fileFirstHandle(file, logicalID string) (*handle, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := s.files[file]
 	if h == nil {
-		h = s.byLogical[logicalID]
+		h = s.recoveryHandleLocked(logicalID)
 	}
 	if h == nil {
 		return nil, ""

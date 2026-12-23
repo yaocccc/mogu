@@ -178,7 +178,7 @@ func (s *Server) logicalDirs(ctx context.Context) ([]string, error) {
 // reservation until the actor has applied the visibility change, even
 // when the requesting peer disconnected before receiving its reply.
 func (s *Server) publishLogicalEdit(id, method string) {
-	if h := s.logicalHandle(id); h != nil {
+	if h := s.recoveryHandle(id); h != nil {
 		askActor(s.ctx, h, func() struct{} {
 			h.setHidden(method == proto.MethodSessionsHide)
 			h.publish()
@@ -593,7 +593,7 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 				return logicalUnavailable("binding_changed")
 			}
 			if retired, ok := askActor(p.ctx, h, func() bool {
-				if running(h.phase) || h.routes.writer != nil || h.routes.mutating() || h.creation != nil {
+				if !h.coldReopenable() {
 					return false
 				}
 				h.retire("binding_changed")

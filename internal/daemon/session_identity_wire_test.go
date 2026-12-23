@@ -4,6 +4,8 @@ package daemon_test
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -22,20 +25,42 @@ func TestConcurrentFileAndLogicalOpenKeepsBothSubscribers(t *testing.T) {
 	require.That(t, i.LogicalID != "" && i.File != "" && starts(t, f.root) == 1, i)
 	require.That(t, len(liveList(a)) == 0, "saved session unexpectedly live")
 
-	// Open the same cold session concurrently by file and by logicalId.
+	// Open the same cold session concurrently by file and by logicalId without
+	// calling testing.T.Fatal from worker goroutines.
+	encodeOpen := func(w *wire, params proto.SessionOpenParams) (uint64, []byte) {
+		w.next++
+		raw, err := json.Marshal(params)
+		require.NoError(t, err)
+		frame, err := json.Marshal(proto.Frame{ID: w.next, Method: proto.MethodSessionOpen, Params: raw})
+		require.NoError(t, err)
+		return w.next, frame
+	}
+	idA, frameA := encodeOpen(a, proto.SessionOpenParams{File: i.File})
+	idB, frameB := encodeOpen(b, proto.SessionOpenParams{LogicalID: i.LogicalID})
+
 	gate := make(chan struct{})
+	var errA, errB error
 	var wg sync.WaitGroup
-	var openA, openB proto.SessionOpened
 	wg.Go(func() {
 		<-gate
-		a.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}, &openA)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		errA = a.c.Write(ctx, websocket.MessageText, frameA)
 	})
 	wg.Go(func() {
 		<-gate
-		b.call(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID}, &openB)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		errB = b.c.Write(ctx, websocket.MessageText, frameB)
 	})
 	close(gate)
 	wg.Wait()
+	require.NoError(t, errA)
+	require.NoError(t, errB)
+
+	var openA, openB proto.SessionOpened
+	a.mustWait(idA, &openA)
+	b.mustWait(idB, &openB)
 
 	require.That(t, openA.Session.Session != "" && openA.Session.Session == openB.Session.Session,
 		"concurrent file and logical opens produced separate handles", openA.Session, openB.Session)
@@ -64,6 +89,8 @@ func TestConcurrentFileAndLogicalOpenKeepsBothSubscribers(t *testing.T) {
 	waitFor(t, 3*time.Second, "writer released to cold", func() bool {
 		return len(liveList(a)) == 0
 	})
+	// Drain b's socket so any queued session.closed event is observed before asserting.
+	require.That(t, len(liveList(b)) == 0, "second subscriber still saw live session")
 	subCount, present = f.s.SubscriberCount(handleID)
 	require.That(t, present && subCount == 2, "writer release dropped subscribers", subCount, present)
 	require.That(t, !hasEvent(a.events, proto.EventSessionClosed) && !hasEvent(b.events, proto.EventSessionClosed),
@@ -90,13 +117,17 @@ func TestReplacedFileBlocksDeleteAndRename(t *testing.T) {
 	require.NoError(t, os.WriteFile(tmp, replacement, 0600))
 	require.NoError(t, os.Rename(tmp, i.File))
 
-	// Neither delete nor rename by path may act on the replacement file while
-	// the open handle still refers to the original inode/identity.
+	// Neither delete (by path or logicalId) nor rename by path may act on the
+	// replacement file while the open handle still refers to the original inode/identity.
 	delErr := a.wait(a.send(proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: i.File, Force: true}), nil)
-	require.That(t, delErr != nil, "delete succeeded on replaced file")
+	require.That(t, delErr != nil && delErr.Code == proto.CodeBadRequest, "expected bad_request deleting replaced file by path", delErr)
+
+	delLogicalErr := a.wait(a.send(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: i.LogicalID, Force: true}), nil)
+	require.That(t, delLogicalErr != nil && delLogicalErr.Code == proto.CodeUnavailable && delLogicalErr.Reason == "unverified_identity",
+		"expected unavailable/unverified_identity deleting replaced file by logicalId", delLogicalErr)
 
 	renErr := a.wait(a.send(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "hijacked"}), nil)
-	require.That(t, renErr != nil, "rename succeeded on replaced file")
+	require.That(t, renErr != nil && renErr.Code == proto.CodeBadRequest, "expected bad_request renaming replaced file", renErr)
 
 	after, err := os.ReadFile(i.File)
 	require.NoError(t, err)
@@ -127,9 +158,9 @@ func TestReplacedFileEvictsColdHandleAndProtectsLiveHandle(t *testing.T) {
 		snapB := a.snapshot(openedB.Session.Session)
 		require.That(t, snapB.Meta.Phase == proto.PhaseCold && len(snapB.Items) == 1 && snapB.Items[0].Text == "fresh replacement", snapB)
 		require.That(t, starts(t, f.root) == 1 && len(liveList(a)) == 0, "cold replacement reopen started a writer")
-		waitFor(t, 2*time.Second, "old cold handle closed", func() bool {
-			return hasEvent(a.events, proto.EventSessionClosed)
-		})
+		for !hasEvent(a.events, proto.EventSessionClosed) {
+			a.read()
+		}
 	})
 
 	t.Run("live_file_handle_blocks_replacement_open", func(t *testing.T) {

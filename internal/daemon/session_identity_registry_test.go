@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -308,6 +309,207 @@ func TestOpenDuringMidPublicationDraftReturnsBindingChanged(t *testing.T) {
 			require.That(t, fk.Counts().Opened == 0 && fk.Counts().Created == 0, fk.Counts())
 		})
 	}
+}
+
+func TestMidPublicationDraftGuardsMutationAndAppliesHide(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	root := t.TempDir()
+	fk := drivertest.New(drivertest.Config{})
+	key := fk.Seed("draft-mut", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "draft turn"}})
+	reg, err := driver.NewRegistry(driver.Instance{ID: "inst", Kind: "fake", Driver: fk, Health: driver.Ready})
+	require.NoError(t, err)
+
+	s, err := New(Config{Token: "test-token", StateDir: filepath.Join(root, "state"), Cwd: root, Backends: reg, ColdGrace: time.Hour, NoPlanUsage: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	intent := catalog.Intent{OperationID: "create-mut", Instance: "inst", Kind: key.Kind, Namespace: key.Namespace, CWD: root}
+	_, err = s.index.BeginCreate(ctx, intent)
+	require.NoError(t, err)
+	row, err := s.index.CommitCreate(ctx, intent.OperationID, intent.Instance, driver.Metadata{Key: key, CWD: root})
+	require.NoError(t, err)
+
+	creator := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 8)}
+	h := newHandle(s, "", root)
+	h.logicalID = row.ID
+	h.phase = proto.PhaseLive
+	h.nativeRef = catalog.NativeRef{Instance: "inst", Key: key, Availability: "available"}
+	h.creation = &sessionCreation{op: intent.OperationID, instance: "inst", cwd: root, creator: creator, key: key}
+	require.NoError(t, s.startHandle(h))
+	_, ok := askActor(ctx, h, func() bool { return true })
+	require.That(t, ok)
+
+	// In the post-CommitCreate / pre-publishHandle window, withLogicalMutation
+	// must still find the draft via recoveryHandle and refuse without mutating.
+	mutated := false
+	err = s.withLogicalMutation(ctx, row, false, nil, func(nativeCommit) error {
+		mutated = true
+		return nil
+	})
+	var problem *proto.Error
+	require.That(t, errors.As(err, &problem) && problem.Code == proto.CodeUnavailable && problem.Reason == "writer_busy", err)
+	require.That(t, !mutated, "withLogicalMutation bypassed mid-publication draft actor")
+
+	// publishLogicalEdit must also reach the draft handle so h.hidden does not
+	// drift from SQLite once publishHandle promotes h into byLogical.
+	s.publishLogicalEdit(row.ID, proto.MethodSessionsHide)
+	hidden, ok := askActor(ctx, h, func() bool { return h.hidden })
+	require.That(t, ok && hidden, "publishLogicalEdit dropped hide on mid-publication draft")
+}
+
+func TestOpenRefusesRetiringColdHandleWithInFlightWork(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*handle)
+	}{
+		{
+			name:  "opening_writer",
+			setup: func(h *handle) { h.routes.opening = "inst" },
+		},
+		{
+			name: "queued_input",
+			setup: func(h *handle) {
+				j := &routeInput{op: catalog.Operation{ID: "queued-1"}, bytes: 16}
+				if !h.routes.queue.reserve(j) {
+					panic("queue reserve failed")
+				}
+				h.routes.queue.appendReserved(j)
+			},
+		},
+		{
+			name:  "cleanup_fenced",
+			setup: func(h *handle) { h.routes.cleanupFenced = true },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			root := t.TempDir()
+			fk := drivertest.New(drivertest.Config{})
+			key := fk.Seed("cold-work-"+tc.name, root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "hello"}})
+			reg, err := driver.NewRegistry(driver.Instance{ID: "inst", Kind: "fake", Driver: fk, Health: driver.Ready})
+			require.NoError(t, err)
+
+			s, err := New(Config{Token: "test-token", StateDir: filepath.Join(root, "state"), Cwd: root, Backends: reg, ColdGrace: time.Hour, NoPlanUsage: true})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = s.Close() })
+
+			row, _, err := s.index.Observe(ctx, "inst", driver.Metadata{Key: key, CWD: root})
+			require.NoError(t, err)
+
+			// Cold handle whose cached availability mismatches current catalog,
+			// but which holds pending open / queued input / cleanup fence.
+			h := newHandle(s, "", root)
+			h.logicalID = row.ID
+			h.phase = proto.PhaseCold
+			h.availability = "history_unavailable"
+			h.nativeRef = catalog.NativeRef{Instance: "inst", Key: key, Availability: "available"}
+			tc.setup(h)
+			require.NoError(t, s.startHandle(h))
+			_, ok := askActor(ctx, h, func() bool { return true })
+			require.That(t, ok)
+
+			caller := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 8)}
+			err = s.openLogical(caller, 1, row.ID)
+			var problem *proto.Error
+			require.That(t, errors.As(err, &problem) && problem.Code == proto.CodeUnavailable && problem.Reason == "binding_changed", err)
+
+			retired, ok := askActor(ctx, h, func() bool { return h.retired })
+			require.That(t, ok && !retired, "openLogical retired cold handle with in-flight work")
+			require.That(t, s.logicalHandle(row.ID) == h, "handle evicted from byLogical")
+		})
+	}
+}
+
+func TestOpenDistinguishesPendingMissingAndUnavailable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	root := t.TempDir()
+	fkReady := drivertest.New(drivertest.Config{Namespace: "ns-ready"})
+	fkBroken := drivertest.New(drivertest.Config{Namespace: "ns-broken"})
+	reg, err := driver.NewRegistry(
+		driver.Instance{ID: "ready", Kind: "fake", Driver: fkReady, Health: driver.Ready},
+		driver.Instance{ID: "broken", Kind: "fake", Driver: fkBroken, Health: driver.Unavailable},
+	)
+	require.NoError(t, err)
+
+	s, err := New(Config{Token: "test-token", StateDir: filepath.Join(root, "state"), Cwd: root, Backends: reg, ColdGrace: time.Hour, NoPlanUsage: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	s.scanner.Close() // keep manual BeginScan/NoteMissing deterministic without concurrent scan passes
+
+	keyMissing := fkReady.Seed("missing-1", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "missing"}})
+	keyUnavailable := fkBroken.Seed("unavail-1", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "unavail"}})
+
+	// 1. Pending identity (unbound draft): boundSession and non-creator open both
+	// report unavailable/identity_pending. Use a separate namespace so the active
+	// creation fence does not block observing keyMissing below.
+	draft, err := s.index.BeginCreate(ctx, catalog.Intent{
+		OperationID: "create-pending", Instance: "ready", Kind: "fake", Namespace: "ns-draft", CWD: root,
+	})
+	require.NoError(t, err)
+	_, err = s.boundSession(ctx, draft.ID)
+	var problem *proto.Error
+	require.That(t, errors.As(err, &problem) && problem.Code == proto.CodeUnavailable && problem.Reason == "identity_pending", err)
+
+	creator := &peer{s: s, ctx: ctx, cancel: cancel, device: "dev-a", out: make(chan outgoing, 8)}
+	other := &peer{s: s, ctx: ctx, cancel: cancel, device: "dev-b", out: make(chan outgoing, 8)}
+	dh := newHandle(s, "", root)
+	dh.logicalID = draft.ID
+	dh.phase = proto.PhaseLive
+	dh.creation = &sessionCreation{op: "create-pending", instance: "ready", cwd: root, creator: creator}
+	require.NoError(t, s.startHandle(dh))
+	_, ok := askActor(ctx, dh, func() bool { return true })
+	require.That(t, ok)
+
+	require.NoError(t, s.openLogical(other, 1, draft.ID))
+	select {
+	case msg := <-other.out:
+		body := string(msg.data)
+		require.That(t, strings.Contains(body, `"unavailable"`) && strings.Contains(body, `"identity_pending"`), body)
+	case <-time.After(time.Second):
+		t.Fatal("missing identity_pending reply for non-creator open")
+	}
+
+	// 2. Missing native file vs unavailable backend vs disabled backend.
+	missingRow, _, err := s.index.Observe(ctx, "ready", driver.Metadata{Key: keyMissing, CWD: root})
+	require.NoError(t, err)
+	tok, err := s.index.BeginScan(ctx, "ready", keyMissing.Namespace)
+	require.NoError(t, err)
+	require.NoError(t, s.index.FinishScan(ctx, tok, true))
+	changed, err := s.index.NoteMissing(ctx, tok, keyMissing, driver.ErrNotFound)
+	require.NoError(t, err)
+	require.That(t, changed)
+	missingRef, err := s.index.NativeRef(ctx, missingRow.ID)
+	require.NoError(t, err)
+	src, avail := s.describe(missingRef)
+	require.That(t, src == "ready" && avail == "missing", src, avail)
+
+	unavailRow, _, err := s.index.Observe(ctx, "broken", driver.Metadata{Key: keyUnavailable, CWD: root})
+	require.NoError(t, err)
+	unavailRef, err := s.index.NativeRef(ctx, unavailRow.ID)
+	require.NoError(t, err)
+	// When the configured instance still matches the native key (even if writer
+	// health is Unavailable), cold history stays readable; when the instance's
+	// configured driver/namespace no longer matches, describe reports "unavailable".
+	src, avail = s.describe(unavailRef)
+	require.That(t, src == "broken" && avail == "available", src, avail)
+	mismatchReg, err := driver.NewRegistry(
+		driver.Instance{ID: "ready", Kind: "fake", Driver: fkReady, Health: driver.Ready},
+		driver.Instance{ID: "broken", Kind: "other", Driver: fkBroken, Health: driver.Unavailable},
+	)
+	require.NoError(t, err)
+	s.backends = mismatchReg
+	src, avail = s.describe(unavailRef)
+	require.That(t, src == "broken" && avail == "unavailable", src, avail)
+
+	disabledRef := catalog.NativeRef{Instance: "removed", Key: keyUnavailable, Availability: "available"}
+	src, avail = s.describe(disabledRef)
+	require.That(t, src == "removed" && avail == "disabled", src, avail)
 }
 
 // Compile-time check that backend.IndexFormat remains usable without schema changes.

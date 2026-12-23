@@ -143,7 +143,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 			return logicalUnavailable("delete_changed")
 		}
 	}
-	h := s.logicalHandle(id)
+	h := s.recoveryHandle(id)
 	if h == nil {
 		return mutate(nativeCommit{record: func(record func() error) error { return record() }})
 	}
@@ -154,7 +154,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
-		if h.logicalID != id || h.mutationBlocked() {
+		if h.logicalID != id || h.creation != nil || h.mutationBlocked() {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}

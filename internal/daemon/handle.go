@@ -284,6 +284,14 @@ func (h *handle) coldCandidate() bool {
 	return !h.routes.hasDebt() && !h.routes.mutating() && h.routes.writer == nil && !h.routes.hasWork() && !running(h.phase) && len(h.subs) == 0
 }
 
+// coldReopenable reports whether a handle owns no live writer, pending open,
+// queued or in-flight work, unsettled debt, cleanup fence, mutation barrier, or
+// unpublished draft, so openLogical may safely retire and reopen it.
+func (h *handle) coldReopenable() bool {
+	r := &h.routes
+	return !running(h.phase) && r.writer == nil && r.opening == "" && !r.hasWork() && !r.hasDebt() && !r.writeFenced() && !r.mutating() && h.creation == nil
+}
+
 // Drop the projection cache when the last reader leaves, including forced closes.
 func (h *handle) removeSubscriber(p *peer) bool {
 	if _, ok := h.subs[p]; !ok {
