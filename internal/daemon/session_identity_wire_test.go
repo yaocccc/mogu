@@ -248,3 +248,44 @@ func TestReviewSameIDReplacementList(t *testing.T) {
 	openErr := a.wait(a.send(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: replaced.LogicalID}), nil)
 	require.That(t, openErr != nil && openErr.Code == proto.CodeUnavailable && openErr.Reason == "binding_changed", openErr)
 }
+
+func TestReviewStaleOpenEvictsCurrentReader(t *testing.T) {
+	f := setup(t, 0)
+	a, b := f.connectLogicalPair(t)
+	i := saved(t, a)
+	require.That(t, i.LogicalID != "" && i.File != "" && starts(t, f.root) == 1, i)
+
+	// 1. Hide old session A so its catalog native row still points to i.File.
+	a.call(proto.MethodSessionsHide, proto.SessionsDeleteParams{LogicalID: i.LogicalID}, nil)
+
+	// 2. Replace i.File on disk with a new file for session B.
+	replacement := []byte(fmt.Sprintf(
+		"{\"type\":\"session\",\"id\":\"replacement-current-reader\",\"cwd\":%q}\n{\"type\":\"message\",\"id\":\"u-b\",\"message\":{\"role\":\"user\",\"content\":\"session B content\"}}\n",
+		f.root,
+	))
+	tmp := filepath.Join(filepath.Dir(i.File), "current-reader.tmp")
+	require.NoError(t, os.WriteFile(tmp, replacement, 0600))
+	require.NoError(t, os.Rename(tmp, i.File))
+
+	// 3. Client a opens replacement session B and keeps a cold subscription.
+	openedB := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	require.That(t, openedB.Session.Session != "" && openedB.Session.LogicalID != "" && openedB.Session.LogicalID != i.LogicalID, openedB, i)
+	snapB := a.snapshot(openedB.Session.Session)
+	require.That(t, snapB.Meta.Phase == proto.PhaseCold && len(snapB.Items) == 1 && snapB.Items[0].Text == "session B content", snapB)
+	subCount, present := f.s.SubscriberCount(openedB.Session.Session)
+	require.That(t, present && subCount == 1, subCount, present)
+
+	// 4. Client b tries to open stale hidden session A by its old logicalId.
+	a.events = nil
+	errA := b.wait(b.send(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: i.LogicalID}), nil)
+	require.That(t, errA != nil && errA.Code == proto.CodeUnavailable && errA.Reason == "unverified_identity",
+		"expected unverified_identity for stale hidden session A", errA)
+
+	// Drain a's socket before checking events: B's subscriber must never be closed.
+	require.That(t, len(liveList(a)) == 0, "stale open unexpectedly started a writer")
+	require.That(t, !hasEvent(a.events, proto.EventSessionClosed),
+		"stale open of A evicted valid cold handle for B", a.events)
+	subCount, present = f.s.SubscriberCount(openedB.Session.Session)
+	require.That(t, present && subCount == 1, "B's handle or subscriber was lost", subCount, present)
+	require.That(t, starts(t, f.root) == 1, "stale open started a writer")
+}

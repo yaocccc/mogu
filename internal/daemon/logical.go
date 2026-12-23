@@ -603,8 +603,18 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 		previous = h
 		// A cold reader owns no native resources. Reopen from current evidence
 		// when a read failed or ownership changed; never recycle an old
-		// snapshot as if it described the new native reference.
+		// snapshot as if it described the new native reference. Before retiring
+		// a conflicting file handle, confirm the requested target file identity
+		// is actually valid so a stale open cannot evict a current reader.
 		if hLogicalID != row.ID || h.file != file || hAvailability != availability || h.nativeRef != m {
+			if isLive && hLogicalID == row.ID {
+				return logicalUnavailable("binding_changed")
+			}
+			if file != "" {
+				if _, _, err := s.verifyFileMember(p.ctx, file, row.ID, m.Key); err != nil {
+					return err
+				}
+			}
 			if isLive {
 				return logicalUnavailable("binding_changed")
 			}
