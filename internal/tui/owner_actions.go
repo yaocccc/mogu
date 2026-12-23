@@ -37,24 +37,26 @@ type ownerScope struct {
 // Independently retire callbacks on revoke, even across a revoke/regrant
 // with the same wire target. A queue change must not cancel a fork, etc.
 type ownerState struct {
-	wake                                      *commandWake
-	compactReq                                *compactCall
-	retiredCommands                           map[string]bool
-	scope                                     ownerScope
-	actions                                   proto.SessionActions
-	commands, dequeue, compact, customCompact uint64
+	wake              *commandWake
+	compactReq        *compactCall
+	retiredCommands   map[string]bool
+	scope             ownerScope
+	actions           proto.SessionActions
+	commands, dequeue uint64
 }
 
 // compactCall tracks one in-flight session.compact request independently of
-// advertised Compact/CompactInstructions availability on the same owner target.
+// volatile Compact/CompactInstructions capability toggles. It stays valid for
+// the same writable owner (including one cold-writer open) until its reply
+// arrives or the session, writer, selection, or connection changes.
 type compactCall struct {
-	scope        ownerScope
-	instructions bool
+	scope  ownerScope
+	opened bool
 }
 
 func (c *compactCall) accepts(scope ownerScope) bool {
 	if scope == c.scope {
-		return true
+		return !c.opened
 	}
 	if c.scope.target.Phase != proto.PhaseCold {
 		return false
@@ -66,12 +68,13 @@ func (c *compactCall) accepts(scope ownerScope) bool {
 	}
 	epoch := c.scope.target.BindingEpoch
 	switch target.Phase {
-	case proto.PhaseCold:
-		return target.BindingEpoch == epoch || target.BindingEpoch == epoch+1
-	case proto.PhaseStarting:
-		return target.BindingEpoch == epoch || target.BindingEpoch == epoch+1
+	case proto.PhaseCold, proto.PhaseStarting:
+		return !c.opened && (target.BindingEpoch == epoch || target.BindingEpoch == epoch+1)
 	case proto.PhaseLive:
-		return target.BindingEpoch == epoch+1
+		if target.BindingEpoch == epoch+1 {
+			c.opened = true
+			return true
+		}
 	}
 	return false
 }
@@ -136,7 +139,7 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 	if w := o.wake; w != nil && (!t.writableOwner() || !w.accepts(scope, s.Actions.Commands)) {
 		o.wake = nil
 	}
-	if c := o.compactReq; c != nil && (!t.ready || !c.accepts(scope)) {
+	if c := o.compactReq; c != nil && (!t.writableOwner() || !c.accepts(scope)) {
 		o.compactReq = nil
 	}
 	changed := scope != o.scope || !t.ready
@@ -161,19 +164,6 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 	if changed || !t.writableOwner() || old.Dequeue != a.Dequeue && !drained {
 		o.dequeue++
 	}
-	// Starting a compaction or busy run revokes the compact grant before a
-	// racing session.compact receives its busy reply. Keep that grant version
-	// only while compacting/busy holds the grant closed; retire it on regrant,
-	// any non-busy revocation, or an incompatible owner change.
-	compactBusy := t.writableOwner() && (s.Compacting || s.Busy)
-	coldCompact := o.compactReq != nil && o.compactReq.accepts(scope)
-	compactScopeChanged := changed && !(coldCompact && compactBusy)
-	if compactScopeChanged || !t.writableOwner() || (!a.Compact && !compactBusy) || (a.Compact && !old.Compact) {
-		o.compact++
-	}
-	if compactScopeChanged || !t.writableOwner() || (!a.CompactInstructions && !compactBusy) || (a.CompactInstructions && !old.CompactInstructions) {
-		o.customCompact++
-	}
 	if (changed || !a.Fork) && (old.Fork || t.forking) {
 		t.forking = false
 		t.forkVersion++
@@ -192,10 +182,10 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 
 // Check before processing errors or clearing a newer request's flags.
 func (t *tab) staleAction(r request) bool {
-	return t.staleActionResult(r, &proto.Error{})
+	return t.staleActionResult(r, false)
 }
 
-func (t *tab) staleActionResult(r request, err *proto.Error) bool {
+func (t *tab) staleActionResult(r request, success bool) bool {
 	wrongOwner := t == nil || t.id != r.tab || t.epoch != r.epoch
 	switch r.method {
 	case proto.MethodSessionCommands:
@@ -204,19 +194,9 @@ func (t *tab) staleActionResult(r request, err *proto.Error) bool {
 		}
 		return wrongOwner || !t.actions().Commands || r.version != t.owner.commands
 	case proto.MethodSessionDequeue:
-		return wrongOwner || r.version != t.owner.dequeue || err != nil && !t.actions().Dequeue
+		return wrongOwner || r.version != t.owner.dequeue || !success && !t.actions().Dequeue
 	case proto.MethodSessionCompact:
-		if t == nil || t.id != r.tab {
-			return true
-		}
-		sameOwner := t.epoch == r.epoch || r.compact != nil && r.compact.accepts(t.owner.scope)
-		allowed, version := t.actions().Compact, t.owner.compact
-		if r.action == "instructions" {
-			allowed, version = t.actions().CompactInstructions, t.owner.customCompact
-		}
-		busySameTarget := err != nil && err.Code == proto.CodeBusy &&
-			t.writableOwner() && (t.snapshot.Meta.Compacting || t.snapshot.Meta.Busy)
-		return !sameOwner || r.version != version || (!allowed && !busySameTarget)
+		return t == nil || t.id != r.tab || r.compact == nil || t.owner.compactReq != r.compact
 	case proto.MethodSessionFork:
 		return wrongOwner || !t.actions().Fork || !t.forking || r.version != t.forkVersion
 	}

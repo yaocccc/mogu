@@ -1,11 +1,11 @@
-import { reactive } from 'vue'
+import { markRaw, reactive } from 'vue'
 import { Methods } from '@/protocol/types'
 import { errorCode, errorMessage } from '@/protocol/errors'
 import { call, connection } from '@/stores/connection'
 import { needsNextTurn } from '@/stores/routes'
 import { applySpeed } from '@/stores/daemon'
 import type { FastRow } from './models'
-import { actionOwner, getTab, isBusy, send, sessionAction, tabMeta } from '@/stores/sessions'
+import { getTab, isBusy, send, sessionAction, tabMeta } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
@@ -84,15 +84,44 @@ export async function chooseFast(row: FastRow, level: string) {
   }
 }
 
-const compactRequests = reactive(new Map<string, number>())
+interface CompactOwner {
+  id: number
+  subscription: NonNullable<Tab['actionVersions']>
+  scopeKey: string
+  target: { bindingEpoch: number; phase: string; selectionVersion: number }
+}
 
-function compactKey(tab: Tab) {
-  return `${tab.id}\0${tab.session ?? ''}`
+let compactSeq = 0
+const compactRequests = reactive(new Map<string, CompactOwner>())
+
+function compactOwner(tab: Tab | null | undefined, id = 0): CompactOwner | undefined {
+  const meta = tabMeta(tab)
+  if (!tab?.session || tab.phase !== 'ready' || connection.state !== 'open' || !tab.actionVersions ||
+      !meta?.phase || meta.session !== tab.session || meta.readOnly) return
+  if (meta.logicalId && tab.logicalId && meta.logicalId !== tab.logicalId) return
+  const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase, selectionVersion: meta.selectionVersion ?? 0 }
+  const scopeKey = JSON.stringify([connection.generation, tab.id, tab.session, tab.logicalId, meta.logicalId, meta.source])
+  return markRaw({ id, subscription: tab.actionVersions, scopeKey, target })
+}
+
+function sameCompactOwner(initial: CompactOwner, current: CompactOwner | undefined) {
+  if (!current || current.subscription !== initial.subscription || current.scopeKey !== initial.scopeKey) return false
+  if (current.target.selectionVersion !== initial.target.selectionVersion) return false
+  if (current.target.phase === initial.target.phase && current.target.bindingEpoch === initial.target.bindingEpoch) {
+    return true
+  }
+  if (initial.target.phase !== 'cold') return false
+  const epoch = initial.target.bindingEpoch
+  if (current.target.phase === 'cold' || current.target.phase === 'starting') {
+    return current.target.bindingEpoch === epoch || current.target.bindingEpoch === epoch + 1
+  }
+  return current.target.phase === 'live' && current.target.bindingEpoch === epoch + 1
 }
 
 function compactGrant(tab: Tab | null, instructions: string) {
   if (!tab || getTab(tab.id) !== tab || tabMeta(tab)?.compacting) return
-  if (compactRequests.get(compactKey(tab)) === connection.generation) return
+  const active = compactRequests.get(tab.id)
+  if (active && sameCompactOwner(active, compactOwner(tab))) return
   return sessionAction(tab, instructions ? 'compactInstructions' : 'compact')
 }
 
@@ -100,52 +129,23 @@ export function canCompact(tab: Tab | null, instructions: string) {
   return !!compactGrant(tab, instructions)
 }
 
-function sameColdOpenTarget(
-  initial: { bindingEpoch: number; phase: string; selectionVersion: number },
-  current: { bindingEpoch: number; phase: string; selectionVersion: number },
-) {
-  if (initial.phase !== 'cold' || current.selectionVersion !== initial.selectionVersion) return false
-  const epoch = initial.bindingEpoch
-  if (current.phase === 'cold' || current.phase === 'starting') {
-    return current.bindingEpoch === epoch || current.bindingEpoch === epoch + 1
-  }
-  return current.phase === 'live' && current.bindingEpoch === epoch + 1
-}
-
-function sameCompactBusyTarget(
-  tab: Tab,
-  action: 'compact' | 'compactInstructions',
-  grant: NonNullable<ReturnType<typeof actionOwner>>,
-) {
-  if (getTab(tab.id) !== tab) return false
-  const now = tabMeta(tab)
-  if (!(now?.compacting || now?.busy)) return false
-  const owner = actionOwner(tab, action)
-  if (!owner || owner.baseKey !== grant.baseKey) return false
-  return owner.key === grant.key || sameColdOpenTarget(grant.params.target, owner.params.target)
-}
-
 /** compact compacts the session's context. */
 export async function compact(tab: Tab | null, instructions: string): Promise<void> {
-  const action = instructions ? 'compactInstructions' : 'compact'
   const grant = compactGrant(tab, instructions)
-  if (!grant || !tab) return
-  const key = compactKey(tab)
-  const gen = connection.generation
-  compactRequests.set(key, gen)
+  const owner = compactOwner(tab, ++compactSeq)
+  if (!grant || !owner || !tab) return
+  compactRequests.set(tab.id, owner)
   try {
     await call(Methods.SessionCompact, { ...grant.params, instructions: instructions || undefined })
   } catch (e) {
-    if (compactRequests.get(key) === gen) compactRequests.delete(key)
-    const current = compactGrant(tab, instructions)?.key === grant.key
-    const busySameTarget = !current && errorCode(e) === 'busy' && sameCompactBusyTarget(tab, action, grant)
-    if (current || busySameTarget) {
+    if (compactRequests.get(tab.id)?.id === owner.id) compactRequests.delete(tab.id)
+    if (getTab(tab.id) === tab && sameCompactOwner(owner, compactOwner(tab))) {
       const msg = errorCode(e) === 'busy'
         ? t('Session is busy; wait for the current operation to finish before compacting', '会话正忙，请等待当前操作完成后再压缩')
         : errorMessage(e)
       toast('error', t('Compaction failed: ', '压缩失败：') + msg)
     }
   } finally {
-    if (compactRequests.get(key) === gen) compactRequests.delete(key)
+    if (compactRequests.get(tab.id)?.id === owner.id) compactRequests.delete(tab.id)
   }
 }

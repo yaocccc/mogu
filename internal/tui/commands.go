@@ -52,13 +52,10 @@ func init() {
 		{"close", text{}, text{"Close the current tab (a running task continues in the daemon)", "关闭当前标签（运行中的任务在 daemon 后台继续）"}, func(m *Model, _ string) tea.Cmd { return m.requestClose(m.cur) }},
 		{"compact", text{"[instructions]", "[说明]"}, text{"Compact the context", "压缩上下文"}, func(m *Model, arg string) tea.Cmd {
 			t := m.cur
-			c := &compactCall{scope: t.owner.scope, instructions: arg != ""}
+			c := &compactCall{scope: t.owner.scope}
 			t.owner.compactReq = c
-			r := request{method: proto.MethodSessionCompact, session: t.session, tab: t.id, version: t.owner.compact, compact: c}
-			if arg != "" {
-				r.action, r.version = "instructions", t.owner.customCompact
-			}
-			return m.call(r, proto.CompactParams{Session: t.session, Target: t.actionTarget(), Instructions: arg})
+			return m.call(request{method: proto.MethodSessionCompact, session: t.session, tab: t.id, compact: c},
+				proto.CompactParams{Session: t.session, Target: t.actionTarget(), Instructions: arg})
 		}},
 		{"abort", text{}, text{"Abort the current run", "中止当前运行"}, func(m *Model, _ string) tea.Cmd { return m.abort() }},
 		{"reload", text{}, text{"Reload mogud plugins and config for every client (listen and backends need a restart)", "为所有客户端重载 mogud 插件与配置（监听地址和后端需重启）"}, (*Model).reload},

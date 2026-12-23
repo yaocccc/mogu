@@ -246,27 +246,69 @@ func TestOwnerCompactKey(t *testing.T) {
 }
 
 func TestOwnerRetiredCompactFailure(t *testing.T) {
-	m, d, x := ownerFixture(t)
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Compact, s.Actions.CompactInstructions = true, true })
-	x.editor.SetValue("/compact keep names")
-	d.on(proto.MethodSessionCompact, fixedReply(nil, &proto.Error{Code: proto.CodeNotFound}))
-	cmd := m.key(key(tea.KeyEnter))
-	require.That(t, cmd != nil && cmd() == nil)
-	onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.CompactInstructions = false })
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.CompactInstructions = true })
-	x.editor.SetValue("new draft")
-	select {
-	case msg := <-m.conn.Events():
-		r := msg.Tag.(request)
-		drain(t, m, m.receive(msg))
-		// A stale local timeout must not disconnect the replacement owner either.
-		m.update(localFailure{gen: m.generation, req: r, err: context.DeadlineExceeded})
-	case <-time.After(2 * time.Second):
-		t.Fatal("no compact reply")
+	for _, tc := range []struct {
+		name   string
+		retire func(t *testing.T, m *Model, x *tab)
+	}{
+		{
+			name: "writer_replaced",
+			retire: func(t *testing.T, m *Model, x *tab) {
+				s := x.snapshot.Meta
+				s.BindingEpoch++
+				event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 1, Meta: &s})
+			},
+		},
+		{
+			name: "selection_changed",
+			retire: func(t *testing.T, m *Model, x *tab) {
+				s := x.snapshot.Meta
+				s.SelectionVersion++
+				event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 1, Meta: &s})
+			},
+		},
+		{
+			name: "read_only_roundtrip",
+			retire: func(t *testing.T, m *Model, x *tab) {
+				s := x.snapshot.Meta
+				s.ReadOnly = true
+				event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 1, Meta: &s})
+				s.ReadOnly = false
+				event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 1, Meta: &s})
+			},
+		},
+		{
+			name: "session_rebound",
+			retire: func(t *testing.T, m *Model, x *tab) {
+				s := x.snapshot.Meta
+				s.LogicalID = "other-logical"
+				event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 1, Meta: &s})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, d, x := ownerFixture(t)
+			patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Compact, s.Actions.CompactInstructions = true, true })
+			x.editor.SetValue("/compact keep names")
+			d.on(proto.MethodSessionCompact, fixedReply(nil, &proto.Error{Code: proto.CodeNotFound}))
+			cmd := m.key(key(tea.KeyEnter))
+			require.That(t, cmd != nil && cmd() == nil)
+			onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
+			tc.retire(t, m, x)
+			require.That(t, x.owner.compactReq == nil, "owner retirement did not clear compactReq")
+			x.editor.SetValue("new draft")
+			select {
+			case msg := <-m.conn.Events():
+				r := msg.Tag.(request)
+				drain(t, m, m.receive(msg))
+				// A stale local timeout must not disconnect the replacement owner either.
+				m.update(localFailure{gen: m.generation, req: r, err: context.DeadlineExceeded})
+			case <-time.After(2 * time.Second):
+				t.Fatal("no compact reply")
+			}
+			require.That(t, m.conn != nil && x.ready && x.editor.Value() == "new draft")
+			noQueuedRequest(t, d)
+		})
 	}
-	require.That(t, m.conn != nil && x.ready && x.editor.Value() == "new draft")
-	noQueuedRequest(t, d)
 }
 
 func TestOwnerCompactSingleInFlightAndBusyWarning(t *testing.T) {
@@ -315,7 +357,7 @@ func TestOwnerCompactSingleInFlightAndBusyWarning(t *testing.T) {
 func TestOwnerCompactLifecycleIndependentOfCapabilityChanges(t *testing.T) {
 	m, d, x := ownerFixture(t)
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Compact, s.Actions.CompactInstructions = true, true })
-	d.on(proto.MethodSessionCompact, fixedReply(nil, &proto.Error{Code: proto.CodeNotFound}))
+	d.on(proto.MethodSessionCompact, fixedReply(map[string]any{}, nil))
 
 	// Start one compact request; capability toggles must NOT release the in-flight guard.
 	x.editor.SetValue("/compact keep")
@@ -340,14 +382,15 @@ func TestOwnerCompactLifecycleIndependentOfCapabilityChanges(t *testing.T) {
 	require.That(t, strings.Contains(m.toast.text, "Compaction already in progress") || strings.Contains(m.toast.text, "压缩正在进行中"), m.toast.text)
 	noQueuedRequest(t, d)
 
-	// Once the retired RPC reply arrives, the stale error is ignored AND the in-flight guard releases.
+	// Once the RPC reply arrives, the notice is preserved AND the in-flight guard releases.
 	select {
 	case msg := <-m.conn.Events():
 		drain(t, m, m.receive(msg))
 	case <-time.After(2 * time.Second):
 		t.Fatal("no compact reply")
 	}
-	require.That(t, m.conn != nil && x.ready)
+	require.That(t, m.conn != nil && x.ready && x.owner.compactReq == nil)
+	require.That(t, strings.Contains(m.toast.text, "Context compacted") || strings.Contains(m.toast.text, "上下文已压缩"), m.toast.text)
 
 	// Now a new /compact succeeds cleanly.
 	d.on(proto.MethodSessionCompact, fixedReply(map[string]any{}, nil))
@@ -427,43 +470,7 @@ func TestOwnerCompactBusyFeedbackAfterCompactingPatchAndStaleFilter(t *testing.T
 			wantToast: true,
 		},
 		{
-			name:     "stale_busy_filtered_after_regrant",
-			cmd:      "/compact",
-			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
-			patches: func(t *testing.T, m *Model, x *tab) {
-				applyPatch(t, m, x, func(s *proto.SessionMeta) {
-					s.Compacting, s.Busy = true, true
-					s.Actions.Compact, s.Actions.CompactInstructions = false, false
-				})
-				applyPatch(t, m, x, func(s *proto.SessionMeta) {
-					s.Compacting, s.Busy = false, false
-					s.Actions.Compact, s.Actions.CompactInstructions = true, true
-				})
-				applyPatch(t, m, x, func(s *proto.SessionMeta) {
-					s.Compacting, s.Busy = true, true
-					s.Actions.Compact, s.Actions.CompactInstructions = false, false
-				})
-			},
-			wantToast: false,
-		},
-		{
-			name:     "stale_busy_filtered_after_non_busy_revoke",
-			cmd:      "/compact",
-			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
-			patches: func(t *testing.T, m *Model, x *tab) {
-				applyPatch(t, m, x, func(s *proto.SessionMeta) {
-					s.Compacting, s.Busy = false, false
-					s.Actions.Compact, s.Actions.CompactInstructions = false, false
-				})
-				applyPatch(t, m, x, func(s *proto.SessionMeta) {
-					s.Compacting, s.Busy = true, true
-					s.Actions.Compact, s.Actions.CompactInstructions = false, false
-				})
-			},
-			wantToast: false,
-		},
-		{
-			name:     "stale_busy_filtered_after_target_change",
+			name:     "stale_busy_filtered_after_writer_replacement",
 			cmd:      "/compact",
 			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
 			patches: func(t *testing.T, m *Model, x *tab) {
@@ -476,13 +483,50 @@ func TestOwnerCompactBusyFeedbackAfterCompactingPatchAndStaleFilter(t *testing.T
 			wantToast: false,
 		},
 		{
-			name:     "stale_non_busy_filtered_during_compacting",
+			name:     "stale_busy_filtered_after_selection_change",
 			cmd:      "/compact",
-			replyErr: &proto.Error{Code: proto.CodeNotFound, Message: "gone"},
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
 			patches: func(t *testing.T, m *Model, x *tab) {
 				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.SelectionVersion++
 					s.Compacting, s.Busy = true, true
 					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+			},
+			wantToast: false,
+		},
+		{
+			name:     "stale_busy_filtered_after_read_only",
+			cmd:      "/compact",
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
+			patches: func(t *testing.T, m *Model, x *tab) {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.ReadOnly = true
+					s.Actions = proto.SessionActions{}
+				})
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.ReadOnly = false
+					s.Actions.Compact, s.Actions.CompactInstructions = true, true
+				})
+			},
+			wantToast: false,
+		},
+		{
+			name:     "stale_busy_filtered_after_cold_writer_exit",
+			cold:     true,
+			cmd:      "/compact",
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
+			patches: func(t *testing.T, m *Model, x *tab) {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Phase = proto.PhaseLive
+					s.BindingEpoch++
+					s.Compacting, s.Busy = true, true
+					s.Actions = proto.SessionActions{}
+				})
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Phase = proto.PhaseCold
+					s.Compacting, s.Busy = false, false
+					s.Actions.Compact = true
 				})
 			},
 			wantToast: false,
@@ -526,6 +570,103 @@ func TestOwnerCompactBusyFeedbackAfterCompactingPatchAndStaleFilter(t *testing.T
 			}
 		})
 	}
+}
+
+func TestOwnerCompactReplySurvivesGetCommandsBusyAndCompletionPatch(t *testing.T) {
+	applyPatch := func(t *testing.T, m *Model, x *tab, edit func(*proto.SessionMeta)) {
+		t.Helper()
+		meta := x.snapshot.Meta
+		edit(&meta)
+		event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 1, Meta: &meta})
+	}
+
+	t.Run("R6_get_commands_busy_with_idle_meta_flags", func(t *testing.T) {
+		m, d, x := ownerFixture(t)
+		applyPatch(t, m, x, func(s *proto.SessionMeta) {
+			s.Actions.Compact, s.Actions.CompactInstructions = true, true
+		})
+		d.on(proto.MethodSessionCompact, fixedReply(nil, &proto.Error{Code: proto.CodeBusy, Message: "writer busy"}))
+		x.editor.SetValue("/compact")
+		cmd := m.key(key(tea.KeyEnter))
+		require.That(t, cmd != nil && cmd() == nil)
+		onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
+
+		// During cold get_commands opening, Meta.Busy and Compacting are both false while Actions are cleared.
+		applyPatch(t, m, x, func(s *proto.SessionMeta) {
+			s.Busy, s.Compacting = false, false
+			s.Actions = proto.SessionActions{}
+		})
+		m.toast = toast{}
+		select {
+		case msg := <-m.conn.Events():
+			drain(t, m, m.receive(msg))
+		case <-time.After(2 * time.Second):
+			t.Fatal("no compact busy reply")
+		}
+		require.That(t, x.owner.compactReq == nil)
+		require.That(t, strings.Contains(m.toast.text, "Session busy") || strings.Contains(m.toast.text, "会话正忙"), "missing busy warning during get_commands:", m.toast.text)
+	})
+
+	t.Run("R8_completion_patch_before_success_reply", func(t *testing.T) {
+		m, d, x := ownerFixture(t)
+		applyPatch(t, m, x, func(s *proto.SessionMeta) {
+			s.Actions.Compact, s.Actions.CompactInstructions = true, true
+		})
+		d.on(proto.MethodSessionCompact, fixedReply(map[string]any{}, nil))
+		x.editor.SetValue("/compact keep")
+		cmd := m.key(key(tea.KeyEnter))
+		require.That(t, cmd != nil && cmd() == nil)
+		onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
+
+		// Daemon publishes start (Actions cleared) and completion (Actions restored) BEFORE replying to RPC.
+		applyPatch(t, m, x, func(s *proto.SessionMeta) {
+			s.Compacting, s.Busy = true, true
+			s.Actions = proto.SessionActions{}
+		})
+		applyPatch(t, m, x, func(s *proto.SessionMeta) {
+			s.Compacting, s.Busy = false, false
+			s.Actions.Compact, s.Actions.CompactInstructions = true, true
+		})
+		m.toast = toast{}
+		select {
+		case msg := <-m.conn.Events():
+			drain(t, m, m.receive(msg))
+		case <-time.After(2 * time.Second):
+			t.Fatal("no compact success reply")
+		}
+		require.That(t, x.owner.compactReq == nil)
+		require.That(t, strings.Contains(m.toast.text, "Context compacted") || strings.Contains(m.toast.text, "上下文已压缩"), "success notice lost after completion patch:", m.toast.text)
+	})
+
+	t.Run("R8_completion_patch_before_failure_reply", func(t *testing.T) {
+		m, d, x := ownerFixture(t)
+		applyPatch(t, m, x, func(s *proto.SessionMeta) {
+			s.Actions.Compact, s.Actions.CompactInstructions = true, true
+		})
+		d.on(proto.MethodSessionCompact, fixedReply(nil, &proto.Error{Code: proto.CodeBackend, Message: "compact boom"}))
+		x.editor.SetValue("/compact")
+		cmd := m.key(key(tea.KeyEnter))
+		require.That(t, cmd != nil && cmd() == nil)
+		onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
+
+		applyPatch(t, m, x, func(s *proto.SessionMeta) {
+			s.Compacting, s.Busy = true, true
+			s.Actions = proto.SessionActions{}
+		})
+		applyPatch(t, m, x, func(s *proto.SessionMeta) {
+			s.Compacting, s.Busy = false, false
+			s.Actions.Compact, s.Actions.CompactInstructions = true, true
+		})
+		m.toast = toast{}
+		select {
+		case msg := <-m.conn.Events():
+			drain(t, m, m.receive(msg))
+		case <-time.After(2 * time.Second):
+			t.Fatal("no compact failure reply")
+		}
+		require.That(t, x.owner.compactReq == nil)
+		require.That(t, strings.Contains(m.toast.text, "compact boom"), "failure feedback lost after completion patch:", m.toast.text)
+	})
 }
 
 func TestOwnerForkShortcut(t *testing.T) {
