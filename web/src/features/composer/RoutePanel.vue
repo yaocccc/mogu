@@ -8,7 +8,6 @@ import { loadPref, savePref } from '@/stores/prefs'
 import { Icon } from '@/ui'
 import { sortLevels, type FastRow } from './models'
 import ModelOptions from './ModelOptions.vue'
-import { chooseFast } from './actions'
 import { cycle, focusedSetting, panelKey, settingRows, type SettingRow } from './panelNav'
 
 const GROUP_PREF = 'modelGroup'
@@ -96,7 +95,7 @@ function key(e: KeyboardEvent) {
     pick: (i, close) => void pick(rows.value[i], '', close),
     step: (row, d) => {
       if (row === 'thinking') level(cycle(levels.value, props.thinking, d))
-      else if (props.fast && !busy.value) void chooseFast(props.fast, cycle(props.fast.levels, props.fast.value, d))
+      else if (props.fast && !busy.value) props.fast.chooseNative(cycle(props.fast.levels, props.fast.value, d))
     },
     close: () => emit('close'),
   }, e.target === root.value)

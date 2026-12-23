@@ -62,12 +62,12 @@ func TestCodexMCPAskQuestion(t *testing.T) {
 			grant, server := codexMCP(t, e, "start")
 			turns := 1
 			if tc.name == "resume" {
-				e.submitCompleted(t, h, e.cx, "seed", "first turn", m.SelectionVersion)
+				e.submitCompleted(t, h, e.cx, "seed", "first turn")
 				w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
 				turns++
 			}
 			writeJSON(t, config, map[string]string{"mcp": tc.mode})
-			e.submit(h, e.cx, "ask", "ask me", m.SelectionVersion, "accepted")
+			e.submit(h, e.cx, "ask", "ask me", "accepted")
 			if tc.name == "resume" {
 				old := grant
 				grant, server = codexMCP(t, e, "resume")
@@ -154,7 +154,7 @@ func TestCodexMCPAskQuestion(t *testing.T) {
 			if tc.name == "abort" {
 				// A new turn can reuse the exact call ID and arguments. Replaying
 				// the first turn's HTTP request must not claim its successor.
-				e.submit(h, e.cx, "again", "ask again", m.SelectionVersion, "accepted")
+				e.submit(h, e.cx, "again", "ask again", "accepted")
 				turns++
 				require.That(t, waitCall("again") != turn, "reused turn id")
 				reject(meta, args)

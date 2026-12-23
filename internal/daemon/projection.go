@@ -121,7 +121,7 @@ func (h *handle) meta() proto.SessionMeta {
 	title, hasStableUser := h.sessionTitle()
 	m := proto.SessionMeta{SwitchState: sw, Intents: intents,
 		PendingOperations: h.routes.pending, QueuedPreviews: h.routes.queue.previews(h.snapshot.Meta.QueuedPreviews), QueuePaused: h.routes.paused,
-		SessionInfo: proto.SessionInfo{SelectedRoute: h.routes.selected, SelectedThinking: h.routes.thinking, SelectionVersion: h.routes.version, ActiveRoute: h.routes.active, BindingEpoch: h.routes.epoch,
+		SessionInfo: proto.SessionInfo{ActiveRoute: h.routes.active, ActiveThinking: h.routes.activeThinking, BindingEpoch: h.routes.epoch,
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd, ProjectCwd: h.projectCWD,
 			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, Availability: h.availability,
 			Name: s.Name, Title: title, Phase: h.phase, Status: status,

@@ -140,7 +140,7 @@ func TestPiHiddenUnselectedApproval(t *testing.T) {
 			opened := callResult[proto.SessionOpened](p.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logical})
 			p.watch(opened.Session.Session)
 			m := p.view.Meta
-			require.That(t, m.Phase == proto.PhaseCold && m.SelectedRoute == "" && m.Actions.Commands, m)
+			require.That(t, m.Phase == proto.PhaseCold && m.Actions.Commands, m)
 			p.w.call(proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(m)}, nil)
 			p.emit(`{"type":"extension_ui_request","id":"unselected","method":"confirm","title":"Approve?"}`)
 			m = p.check("pending", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta

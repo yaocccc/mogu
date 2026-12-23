@@ -72,7 +72,7 @@ func TestPiControllerScenarios(t *testing.T) {
 					m := p.view.Meta
 					require.That(t, m.Session == p.h && m.LogicalID == draft.LogicalID && m.NativeID == draft.NativeID &&
 						m.Cwd == p.root && m.File == draft.File && m.NativeDelete == (index == 1) && m.Source == p.owner.ID &&
-						m.SelectedRoute == p.pi && m.SelectionVersion == p.v && m.BindingEpoch > 0 && !m.Busy, m.SessionInfo)
+						m.BindingEpoch > 0 && !m.Busy, m.SessionInfo)
 					checkControllerReceipts(p, tc.name)
 					checkControllerEvents(p, tc.name, draft)
 				})
@@ -107,7 +107,6 @@ func checkControllerDraft(p *piScenarioRun, index int, file string) {
 	}
 	require.That(p.t, opened.Session == p.h && draft.Session == p.h && opened.NativeID != "" && opened.NativeID == draft.NativeID &&
 		opened.File == alias && draft.File == alias && !opened.NativeDelete && !draft.NativeDelete && opened.Cwd == p.root &&
-		opened.SelectedRoute == p.pi && opened.SelectionVersion == p.v && p.v > 0 &&
 		opened.BindingEpoch == draft.BindingEpoch && draft.BindingEpoch > 0, opened, draft.SessionInfo)
 }
 
@@ -115,7 +114,7 @@ func checkControllerAck(p *piScenarioRun, ack proto.OperationStatus, intent, sta
 	p.t.Helper()
 	require.That(p.t, ack.State == state && ack.Seq > 0 && ack.OperationID != "" && ack.Intent == intent &&
 		ack.LogicalID == p.view.Meta.LogicalID && ack.RouteID == p.pi &&
-		ack.SelectionVersion == p.v && ack.Reason == "" && ack.NativeReceipt == "", ack)
+		ack.Reason == "" && ack.NativeReceipt == "", ack)
 }
 
 func checkControllerEnd(p *piScenarioRun, ack, end proto.OperationStatus, state, reason string) {
@@ -193,7 +192,7 @@ func checkControllerEvents(p *piScenarioRun, scenario string, draft proto.Sessio
 		start, end := edge("compressing").Compacting, edge("compressed").Compacting
 		require.That(t, start != nil && *start && end != nil && !*end, "wrong compaction edges")
 	case "Model":
-		require.That(t, p.v > draft.SelectionVersion && p.view.Meta.SelectedThinking == "low", p.view.Meta.SessionInfo)
+		require.That(t, p.view.Meta.Thinking == "low" && p.view.Meta.Model.ID == "fixture-second", p.view.Meta.SessionInfo)
 	case "Reopen":
 		opened := controllerReply[proto.SessionOpened](p, proto.MethodSessionOpen)
 		subscribed := controllerNote[proto.Snapshot](p, "view:cold subscribe")

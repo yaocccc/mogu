@@ -367,7 +367,7 @@ func TestMultiBackendLogicalPiSourceAndProject(t *testing.T) {
 	checkDrift := func() {
 		t.Helper()
 		creator.call(proto.MethodSessionModels, ref, nil)
-		denied := creator.wait(creator.send(proto.MethodSessionSubmit, submitParams(s.Meta.SessionInfo, "wrong project")), nil)
+		denied := creator.wait(creator.send(proto.MethodSessionSubmit, creator.submitParams(s.Meta.SessionInfo, "wrong project")), nil)
 		require.That(t, denied != nil && denied.Code == proto.CodeUnavailable && denied.Reason == "cwd_changed", denied)
 		require.That(t, before == starts(t, f.root), "project drift started a writer")
 	}

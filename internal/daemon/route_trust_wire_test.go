@@ -23,7 +23,7 @@ func TestCodexDirectoryTrustWire(t *testing.T) {
 	})
 	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
 	h := o.Session.Session
-	m := e.w.snapshot(h).Meta
+	e.w.snapshot(h)
 	dialog := func(kind string) proto.Dialog {
 		t.Helper()
 		events.next(t, kind+".required")
@@ -32,7 +32,7 @@ func TestCodexDirectoryTrustWire(t *testing.T) {
 	trust := func(d proto.Dialog) proto.DialogResponse {
 		return proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustDirectory: true}
 	}
-	e.submit(h, e.cx, "one", "first turn", m.SelectionVersion, "accepted")
+	e.submit(h, e.cx, "one", "first turn", "accepted")
 	d := dialog("approval")
 	require.That(t, d.TrustDirectory == e.root && d.Method == "select" && len(d.Options) == 3, d)
 	// A native host grant must not implicitly trust the writer.
@@ -79,18 +79,18 @@ func TestCodexDirectoryTrustWire(t *testing.T) {
 	writeJSON(t, config, map[string]any{"requests": []string{"command"}, "localDecisions": true, "approvalBeforeAck": true})
 	e.w = recoveryPeer(t, e.fixture)
 	e.w.snapshot(h)
-	e.submit(h, e.cx, "two", "second turn", m.SelectionVersion, "accepted")
+	e.submit(h, e.cx, "two", "second turn", "accepted")
 	events.next(t, "turn.completed")
 	e.await(t, "two", "completed")
 	require.That(t, e.cxCount(t, "command-accepted") == 3 && e.cxCount(t, "command-session") == 1, "trusted reply was not one-time")
 	e.w.call("session.close", proto.SessionCloseParams{Session: h}, nil)
 	writeJSON(t, config, map[string]any{"requests": []string{"command"}, "localDecisions": true})
-	e.submit(h, e.cx, "three", "new binding", m.SelectionVersion, "accepted")
+	e.submit(h, e.cx, "three", "new binding", "accepted")
 	events.next(t, "turn.completed")
 	e.await(t, "three", "completed")
 	// Revocation takes effect on an already-open writer.
 	writeJSON(t, filepath.Join(e.root, "state", proto.DaemonConfigFile), map[string]any{"trustedDirectories": []string{}})
-	e.submit(h, e.cx, "four", "revoked", m.SelectionVersion, "accepted")
+	e.submit(h, e.cx, "four", "revoked", "accepted")
 	fresh := dialog("approval")
 	require.That(t, fresh.TrustDirectory == e.root && fresh.Method == "confirm" && fresh.BindingEpoch != d.BindingEpoch, fresh)
 	e.w.fails(proto.CodeNotFound, "session.dialog", v)
@@ -115,8 +115,8 @@ func TestCodexDirectoryTrustAcrossTypes(t *testing.T) {
 		writeJSON(t, config, map[string]any{"requests": requests, "pathPermissions": true})
 		o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "types-" + start, RouteID: e.cx})
 		h := o.Session.Session
-		m := e.w.snapshot(h).Meta
-		e.submit(h, e.cx, "op-"+start, "trust from "+start, m.SelectionVersion, "accepted")
+		e.w.snapshot(h)
+		e.submit(h, e.cx, "op-"+start, "trust from "+start, "accepted")
 		events.next(t, "approval.required")
 		d := e.w.singleRouteDialog(h, 2*time.Second)
 		// Without native acceptForSession the host approval is a one-time confirm.
@@ -189,7 +189,7 @@ func TestPiRejectsDirectoryTrust(t *testing.T) {
 	i := w.create()
 	h := i.Session
 	w.snapshot(h)
-	q := submitParams(i, "/ask")
+	q := w.submitParams(i, "/ask")
 	id := w.send(proto.MethodSessionSubmit, q)
 	d := w.singleRouteDialog(h, 2*time.Second)
 	require.That(t, d.TrustDirectory == "" && d.Method == "confirm", d)

@@ -184,7 +184,7 @@ func TestBackendToolsWriterSnapshots(t *testing.T) {
 	require.That(t, first.Resume == nil && slices.Equal(first.DisabledTools, []string{before}) && fake.Counts().Writers == 1 && fake.Counts().Opened == 1, first.DisabledTools, fake.Counts())
 	a.snapshot(info.Session)
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: info.Session}, nil)
-	a.call(proto.MethodSessionSubmit, submitParams(info, "resume"), nil)
+	a.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: info.Session, OperationID: "resume", Text: "resume", RouteID: create.RouteID, Intent: "next"}, nil)
 	require.That(t, len(fake.opened) == 1, fake.Counts())
 	resumed := <-fake.opened
 	require.That(t, resumed.Resume != nil && slices.Equal(resumed.DisabledTools, []string{after}), resumed.DisabledTools)

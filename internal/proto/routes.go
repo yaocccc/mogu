@@ -3,7 +3,6 @@ package proto
 import "github.com/yaocccc/mogu/internal/view"
 
 const (
-	MethodSessionSelectRoute     = "session.selectRoute"
 	MethodSessionSubmit          = "session.submit"
 	MethodSessionHandoff         = "session.handoff"
 	MethodOperationsGet          = "operations.get"
@@ -14,10 +13,8 @@ const (
 )
 
 type ModelRoute struct {
-	// Speeds lists permitted next-turn overrides. SharedSpeed also permits
-	// changing this instance’s default via speed.set instead of a local override.
+	// Speeds lists permitted overrides for a single next turn.
 	Speeds      []string `json:"speeds,omitempty"`
-	SharedSpeed bool     `json:"sharedSpeed,omitempty"`
 	RouteID     string   `json:"routeId"`
 	BackendID   string   `json:"backendId"`
 	BackendName string   `json:"backendName"`
@@ -29,31 +26,21 @@ type ModelRoute struct {
 	Images      bool     `json:"images"`
 	Available   bool     `json:"available"`
 }
-type SelectRouteParams struct {
-	Session                  string  `json:"session"`
-	RouteID                  string  `json:"routeId"`
-	Thinking                 string  `json:"thinking,omitempty"`
-	ExpectedSelectionVersion *uint64 `json:"expectedSelectionVersion"`
-}
-type SelectionResult struct {
-	SelectionVersion uint64 `json:"selectionVersion"`
-}
+
+// SubmitParams fixes the execution parameters of one input at admission.
 type SubmitParams struct {
-	// A local selection is frozen by this request, independent of other tabs.
-	LocalRoute bool `json:"localRoute,omitempty"`
 	// Handoff marks an explicit handoff draft submission carrying carried-over
 	// context. Notifications omit turn.input and backends skip auto-title inference.
 	Handoff  bool   `json:"handoff,omitempty"`
 	Thinking string `json:"thinking,omitempty"`
 	// Speed applies only to this next turn. Empty inherits backend settings.
-	Speed                    string       `json:"speed,omitempty"`
-	Session                  string       `json:"session"`
-	RouteID                  string       `json:"routeId"`
-	ExpectedSelectionVersion *uint64      `json:"expectedSelectionVersion"`
-	OperationID              string       `json:"operationId"`
-	Intent                   string       `json:"intent"`
-	Text                     string       `json:"text"`
-	Images                   []view.Image `json:"images,omitempty"`
+	Speed       string       `json:"speed,omitempty"`
+	Session     string       `json:"session"`
+	RouteID     string       `json:"routeId"`
+	OperationID string       `json:"operationId"`
+	Intent      string       `json:"intent"`
+	Text        string       `json:"text"`
+	Images      []view.Image `json:"images,omitempty"`
 }
 type OperationRef struct {
 	Session     string `json:"session,omitempty"`
@@ -63,16 +50,15 @@ type OperationStatus struct {
 	// Seq orders the states of one operation: it never decreases as the
 	// operation advances. A receiver keeps the status with the larger Seq and
 	// ignores an older reply or event; 0 means the sender does not report it.
-	Seq              uint64 `json:"seq,omitempty"`
-	Intent           string `json:"intent,omitempty"`
-	NativeReceipt    string `json:"nativeReceipt,omitempty"`
-	SelectionVersion uint64 `json:"selectionVersion,omitempty"`
-	OperationID      string `json:"operationId"`
-	LogicalID        string `json:"logicalId"`
-	State            string `json:"state"`
-	RouteID          string `json:"routeId,omitempty"`
-	Thinking         string `json:"thinking,omitempty"`
-	Reason           string `json:"reason,omitempty"`
+	Seq           uint64 `json:"seq,omitempty"`
+	Intent        string `json:"intent,omitempty"`
+	NativeReceipt string `json:"nativeReceipt,omitempty"`
+	OperationID   string `json:"operationId"`
+	LogicalID     string `json:"logicalId"`
+	State         string `json:"state"`
+	RouteID       string `json:"routeId,omitempty"`
+	Thinking      string `json:"thinking,omitempty"`
+	Reason        string `json:"reason,omitempty"`
 }
 
 // SessionHandoffParams prepares a read-only sanitized Markdown draft targeting

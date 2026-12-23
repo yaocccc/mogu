@@ -28,7 +28,9 @@ models=[dict(provider='p',id=i,input=['text','image']) for i in ('m1','m2','hidd
 for line in sys.stdin:
  q=json.loads(line); t=q['type']; d={}
  with (root/'log').open('a') as out:out.write(line)
- if t=='get_state': d=dict(sessionFile=path,sessionId='seed-id',model=model,thinkingLevel=level,isStreaming=busy,isCompacting=False,pendingMessageCount=0)
+ if t=='get_state':
+  d=dict(sessionFile=path,sessionId='seed-id',model=model,thinkingLevel=level,isStreaming=busy,isCompacting=False,pendingMessageCount=0)
+  if (root/'drift').exists():d.update(json.loads((root/'drift').read_text()))
  elif t=='get_available_models':
   d={'models':models}
   if (root/'end-during-preflight').exists():busy=False
@@ -94,6 +96,30 @@ for line in sys.stdin:
 	require.NoError(t, <-done)
 	in.Intent = "followUp"
 	send(in, true)
+	// Keep the requested route valid and change only the native observation.
+	// Neither active intent may repair it, even for a supported level.
+	drift := filepath.Join(f.root, "drift")
+	for _, state := range []map[string]any{
+		{"model": driver.Model{Provider: "other", ID: "m2"}},
+		{"model": driver.Model{Provider: "p", ID: "m1"}},
+		{"thinkingLevel": "low"},
+	} {
+		write(t, drift, state)
+		in.Intent = "steer"
+		send(in, false)
+		in.Intent = "followUp"
+		send(in, false)
+	}
+	implicit := in
+	implicit.Thinking = ""
+	var observed string
+	implicit.ConfirmSettings = func(_ context.Context, level string) error {
+		observed = level
+		return nil
+	}
+	send(implicit, true)
+	require.That(t, observed == "low", observed)
+	require.NoError(t, os.Remove(drift))
 	in.Intent = "next"
 	send(in, false)
 	in.Intent = "steer"
@@ -131,5 +157,5 @@ for line in sys.stdin:
 			require.That(t, len(cmd.Images) == 1 && cmd.Images[0].Data == "eA==" && cmd.Images[0].MIMEType == "image/png" && cmd.Images[0].Type == "image", cmd)
 		}
 	}
-	require.That(t, slices.Equal(seen, []string{"model:p/m2", "model:p/m2", "level:high", "prompt:", "prompt:steer", "prompt:followUp"}), seen)
+	require.That(t, slices.Equal(seen, []string{"model:p/m2", "model:p/m2", "level:high", "prompt:", "prompt:steer", "prompt:followUp", "prompt:followUp"}), seen)
 }

@@ -19,7 +19,7 @@ import {
   type HandoffDeps,
 } from './handoff'
 
-const target = { phase: 'live' as const, selectionVersion: 3, bindingEpoch: 7 }
+const target = { phase: 'live' as const, bindingEpoch: 7 }
 
 const routeA: ModelRoute = {
   routeId: 'alpha:m1',

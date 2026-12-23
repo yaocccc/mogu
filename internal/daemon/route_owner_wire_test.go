@@ -15,7 +15,7 @@ import (
 )
 
 func observedOwner(m proto.SessionMeta) *proto.ActionTarget {
-	return &proto.ActionTarget{Phase: m.Phase, BindingEpoch: m.BindingEpoch, SelectionVersion: m.SelectionVersion}
+	return &proto.ActionTarget{Phase: m.Phase, BindingEpoch: m.BindingEpoch}
 }
 
 func (p *piScenarioRun) ownerCommands(m proto.SessionMeta) {
@@ -48,8 +48,7 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
 		t.Run(path, func(t *testing.T) {
 			p := piScenarioFixture(t, "Commands", i)
-			// A native member and selected route are not evidence that the
-			// saved session has applied that version. Confirm it on a new turn.
+			// The private draft has no durable settings proof until a bound turn.
 			m := p.turn("first", "first").Meta
 			before := len(p.journal("get_commands"))
 			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h})
@@ -63,7 +62,7 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 			ready := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
 				return !s.Meta.Busy && s.Meta.Actions.Commands && s.Meta.Actions.CompactInstructions && len(s.Items) == 4
 			}).Meta
-			require.That(t, ready.SelectedRoute == p.second && ready.Model.ID == "fixture-second" && ready.Thinking == "high", ready)
+			require.That(t, ready.Model.ID == "fixture-second" && ready.Thinking == "high", ready)
 			p.ownerCommands(ready)
 			var pending []uint64
 			for n := range 16 {

@@ -29,7 +29,7 @@ func TestSettleBeforeSubmitReply(t *testing.T) {
 	gate := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	fake.Plan("early", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: gate}})
-	request := a.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h.Session, RouteID: route, OperationID: "early", ExpectedSelectionVersion: &h.SelectionVersion, Intent: "next", Text: "one"})
+	request := a.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h.Session, RouteID: route, OperationID: "early", Intent: "next", Text: "one"})
 	select {
 	case <-entered:
 	case <-time.After(3 * time.Second):

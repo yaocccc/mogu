@@ -22,7 +22,7 @@ func TestNativeDeleteByOwningPiRoot(t *testing.T) {
 	for _, source := range []string{"secondary", "pi", "cx"} {
 		var info proto.SessionInfo
 		if source == "secondary" {
-			e.submitCompleted(t, m.Session, e.pi, "wake-secondary", "hello", m.SelectionVersion)
+			e.submitCompleted(t, m.Session, e.pi, "wake-secondary", "hello")
 			info = e.w.snapshot(m.Session).Meta.SessionInfo
 		} else {
 			var route string
@@ -35,7 +35,7 @@ func TestNativeDeleteByOwningPiRoot(t *testing.T) {
 			require.That(t, route != "", "missing route", source)
 			info = e.newEdgeSession(route, "create-"+source)
 			if source == "pi" {
-				e.submitCompleted(t, info.Session, route, "save-primary", "hello", info.SelectionVersion)
+				e.submitCompleted(t, info.Session, route, "save-primary", "hello")
 			}
 		}
 		check := func(file string, flag bool) {
@@ -280,12 +280,12 @@ func deleteHandoffSource(t *testing.T, mode string) {
 	e := queueEdgeFixture(t)
 	info := e.newEdgeSession(e.cx, "create-cx")
 	h := info.Session
-	e.submitCompleted(t, h, e.cx, "first", "hello", info.SelectionVersion)
+	e.submitCompleted(t, h, e.cx, "first", "hello")
 	m := e.w.snapshot(h).Meta
 	require.That(t, m.DeleteAll != "", "no Codex confirmation")
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "pi"})
 	next := e.newEdgeSession(e.pi, "create-pi")
-	e.submitCompleted(t, next.Session, e.pi, "second", draft.Text+"world", next.SelectionVersion)
+	e.submitCompleted(t, next.Session, e.pi, "second", draft.Text+"world")
 	target := coldEdge(t, e, next.LogicalID)
 	require.That(t, target.File != "" && target.DeleteAll == "", target)
 	if mode == "restart" {
@@ -335,7 +335,7 @@ func TestDeleteAllCodexBusyAndLostReply(t *testing.T) {
 	h := info.Session
 	config := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, config, map[string]any{"requests": []string{"command"}})
-	e.submit(h, e.cx, "busy", "hello", info.SelectionVersion, "accepted")
+	e.submit(h, e.cx, "busy", "hello", "accepted")
 	m := e.w.until(h, 4*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta
 	del := proto.SessionsDeleteParams{LogicalID: m.LogicalID, DeleteAll: m.DeleteAll, Force: true}
 	require.That(t, del.DeleteAll != "", "no confirmation")
@@ -362,7 +362,7 @@ func TestDeleteHandoffConfirmationBoundToOwner(t *testing.T) {
 	for _, step := range []struct{ id, backend, route string }{{"to-codex", "cx", e.cx}, {"back-to-pi", "pi", e.pi}, {"another-codex", "cx", e.cx}} {
 		draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: step.backend})
 		next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "create-" + step.id, Cwd: draft.Cwd, RouteID: step.route}).Session
-		e.submitCompleted(t, next.Session, step.route, step.id, draft.Text+"new user message", next.SelectionVersion)
+		e.submitCompleted(t, next.Session, step.route, step.id, draft.Text+"new user message")
 		target := coldEdge(t, e, next.LogicalID)
 		targets = append(targets, target)
 		h = target.Session

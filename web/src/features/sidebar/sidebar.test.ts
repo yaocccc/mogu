@@ -782,9 +782,9 @@ it('groups by exact source across pages and projects, retaining search and isola
   expect(backends()[0].attributes('aria-pressed')).toBe('true')
   expect(picker.find('[data-testid="resume-clear"]').exists()).toBe(false)
   const scope = { cwd: '', limit: 20, indexed: true, query: 'find' }
-  const pi = sum('/pi', { logicalId: 'one', source: 'pi', selectedRoute: 'r1', name: 'Find Pi' })
+  const pi = sum('/pi', { logicalId: 'one', source: 'pi', name: 'Find Pi' })
   const pi2 = sum('/pi2', { logicalId: 'two', cwd: '/r', source: 'pi', name: 'Find Pi 2' })
-  const cross = sum('/elsewhere', { logicalId: 'three', cwd: '/q', source: 'archived', selectedRoute: 'r3', name: 'Find cross-project' })
+  const cross = sum('/elsewhere', { logicalId: 'three', cwd: '/q', source: 'archived', name: 'Find cross-project' })
   const prefix = sum('/prefix', { logicalId: 'four', source: 'pi-secondary', name: 'Find prefix' })
   expect(env.pending(Methods.SessionsList)?.params).toEqual({ ...scope, source: 'archived' })
   await env.reply(Methods.SessionsList, { next: 'more', sessions: [cross] })

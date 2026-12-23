@@ -108,7 +108,7 @@ func TestMultiBackendPartialPiHeader(t *testing.T) {
 	gate := filepath.Join(f.root, "partial")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
 	i := a.create()
-	require.That(t, a.wait(a.send(proto.MethodSessionSubmit, submitParams(i, "not yet")), nil) != nil,
+	require.That(t, a.wait(a.send(proto.MethodSessionSubmit, a.submitParams(i, "not yet")), nil) != nil,
 		"partial header authorized input")
 	b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
 	require.NoError(t, os.Remove(gate))
@@ -132,7 +132,7 @@ func TestMultiBackendRenamedPiDraftCannotBind(t *testing.T) {
 		b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: p})
 		b.fails(proto.CodeUnavailable, proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: p, Force: true})
 	}
-	require.That(t, a.wait(a.send(proto.MethodSessionSubmit, submitParams(i, "refuse")), nil) != nil, "replacement accepted")
+	require.That(t, a.wait(a.send(proto.MethodSessionSubmit, a.submitParams(i, "refuse")), nil) != nil, "replacement accepted")
 	_, err := os.Stat(filepath.Join(f.root, "native-prompt-"+i.NativeID))
 	require.That(t, os.IsNotExist(err), "unexpected native dispatch", err)
 	ls := callResult[proto.SessionsListResult](b, proto.MethodSessionsList, nil)
@@ -151,14 +151,14 @@ func TestMultiBackendDelayedPiDoubleDraft(t *testing.T) {
 	rows := callResult[proto.SessionsListResult](watch, proto.MethodSessionsList, nil)
 	require.That(t, len(rows.Sessions) == 0, "published empty draft", rows)
 	b.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{File: x.File})
-	err := b.wait(b.send(proto.MethodSessionSubmit, submitParams(x, "not mine")), nil)
+	err := b.wait(b.send(proto.MethodSessionSubmit, b.submitParams(x, "not mine")), nil)
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "identity_pending", err)
 	st, e := os.Stat(x.File)
 	require.That(t, e == nil && st.Size() == 0, "foreign prompt wrote", e)
 	// This fixture saves the header and acknowledges handled without
 	// starting a native turn. No terminal event will follow.
 	for w, i := range map[*wire]proto.SessionInfo{a: x, b: y} {
-		q := submitParams(i, "owned")
+		q := w.submitParams(i, "owned")
 		op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, q)
 		require.That(t, op.OperationID == q.OperationID && op.State == "completed", op)
 	}

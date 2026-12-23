@@ -152,9 +152,10 @@ func TestRoutedQueuePreview(t *testing.T) {
 	x := newTab()
 	x.logicalID = "L"
 	x.session = "h"
+	x.snapshot.Meta.Source = "codex"
 	x.footer.modelsFor = "h"
 	x.footer.models.Routes = []proto.ModelRoute{{RouteID: "r", BackendID: "codex", Model: "m"}}
-	id := m.submitStep(x, "r", 1, "next", "第一条", "第一条", nil).r.op
+	id := m.submitStep(x, turnSettings{route: "r"}, "next", "第一条", "第一条", nil).r.op
 	local := proto.OperationStatus{OperationID: id, LogicalID: "L", RouteID: "r", State: "queued", Thinking: "high", Seq: 2}
 	remote := proto.OperationStatus{OperationID: "other", LogicalID: "L", RouteID: "r", State: "queued", Seq: 2}
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{local, remote}

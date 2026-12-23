@@ -353,25 +353,24 @@ test('controls in the box, desktop metrics around it, no idle run metrics on pho
 })
 
 // The button names the backend only when the catalog lists several.
-const sharedSpeed = { sharedSpeed: true, speeds: ['normal', 'fast', 'ultrafast'] }
+const speedOptions = { speeds: ['normal', 'fast', 'ultrafast'] }
 const second = { routeId: 'other:m', backendId: 'other', backendName: 'Other', model: 'other-model', provider: 'test', available: true }
 
 test('a routed draft shows thinking and zero, one or two Fastmode bolts', async () => {
   const context = await site.browser.newContext({ viewport: { width: 960, height: 720 }, colorScheme: 'light' })
   try {
-    // Supply discovery and speed replies without changing the real preference.
-    let revision = 1
     await routeRPC(context, site.base, () => ({
       request(f) {
-        if (f.method === 'speed.list') return { id: f.id, result: [{ backendId: 'cx', level: 'fast', revision }] }
-        if (f.method === 'speed.set') return { id: f.id, result: { ...f.params, revision: ++revision } }
-        if (f.method === 'models.preview') return { id: f.id, result: { thinking: 'medium', defaultRoute: 'cx:m', routes: [{ ...sharedSpeed, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }
+        if (f.method === 'models.preview') return { id: f.id, result: { thinking: 'medium', defaultRoute: 'cx:m', routes: [{ ...speedOptions, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model: 'fixture-model', name: 'Fixture model', provider: 'openai-codex', available: true, thinking: ['low', 'medium', 'high'] }] } }
       },
     }))
     const page = await context.newPage()
     await pairPage(page, site.base)
     // The initial preview without a project is replaced when projects.list resolves.
     await page.getByTestId('header-cwd').and(page.getByTitle(proj, { exact: true })).waitFor({ timeout: 15000 })
+    await footer(page).click()
+    await page.locator('[data-speed="fast"]').click()
+    await page.keyboard.press('Escape')
     const bolts = footer(page).getByTestId('model-fast').locator('svg')
     await bolts.first().waitFor()
     assert.equal(await bolts.count(), 1)
@@ -386,13 +385,13 @@ test('a routed draft shows thinking and zero, one or two Fastmode bolts', async 
     assert.doesNotMatch(await footer(page).innerText(), /x2\.5/)
     await footer(page).click()
     const fast = page.getByTestId('fastmode').locator('[aria-pressed="true"]')
-    assert.equal((await fast.textContent()).trim(), 'fast x2.5')
+    assert.equal((await fast.textContent()).trim(), 'fast')
     // A fresh routed draft prefers high even when the preview reports medium.
     const slider = page.getByTestId('model-panel').getByRole('slider')
     assert.equal(await slider.getAttribute('aria-valuetext'), 'high')
     await slider.click() // middle of the three stops
     assert.equal(await slider.getAttribute('aria-valuetext'), 'medium')
-    assert.equal((await fast.textContent()).trim(), 'fast x2.5')
+    assert.equal((await fast.textContent()).trim(), 'fast')
     assert.equal(await page.getByTestId('backend-filters').count(), 0)
     await shot(page, 'route-single-fast')
     // Dragging previews a stop; only release updates the selected level.
@@ -421,9 +420,8 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
   try {
     await routeRPC(context, site.base, () => ({
       request(f) {
-        if (f.method === 'speed.list') return { id: f.id, result: [{ backendId: 'cx', level: 'ultrafast', revision: 1 }] }
         if (f.method === 'models.preview') return { id: f.id, result: { defaultRoute: 'cx:m', routes: [
-          { ...sharedSpeed, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model, provider: 'openai-codex', available: true, thinking: ['low', 'high'] },
+          { ...speedOptions, routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', model, provider: 'openai-codex', available: true, thinking: ['low', 'high'] },
           second,
         ] } }
       },
@@ -431,6 +429,9 @@ test('full model name, speed and thinking fit at desktop and phone widths', asyn
     const page = await context.newPage()
     await pairPage(page, site.base)
     await modelIs(page, model, 'high')
+    await footer(page).click()
+    await page.locator('[data-speed="ultrafast"]').click()
+    await page.keyboard.press('Escape')
     await footer(page).getByTestId('model-fast').waitFor()
     for (const width of [1280, 390, 320, 960]) {
       await page.setViewportSize({ width, height: 800 })
@@ -472,7 +473,7 @@ test('320px: a long backend and speed icons leave room for the model beside Stop
         return f
       }
       if (!f.result?.routes) return
-      for (const route of f.result.routes) Object.assign(route, sharedSpeed, { backendName: 'Codex 工作帐号', provider: 'openai-codex' })
+      for (const route of f.result.routes) Object.assign(route, speedOptions, { backendName: 'Codex 工作帐号', provider: 'openai-codex' })
       f.result.routes.push(second)
       return f
     },
@@ -481,6 +482,9 @@ test('320px: a long backend and speed icons leave room for the model beside Stop
   await send(page, '/mogu-stream-until-abort')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await modelIs(page, 'fixture-model', 'medium')
+  await footer(page).click()
+  await page.locator('[data-speed="ultrafast"]').click()
+  await page.keyboard.press('Escape')
   assert.equal(await page.getByTestId('model-backend').innerText(), 'Codex 工作帐号')
   assert.equal(await page.getByTestId('model-fast').locator('svg').count(), 2)
   const name = await page.getByTestId('model-name').evaluate(el => ({

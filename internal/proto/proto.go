@@ -47,13 +47,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 7
+	Version       = 8
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v7"
+	RPCSubprotocol = "mogu.rpc.v8"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -167,10 +167,6 @@ const (
 	MethodDashboardSubscribe   = "dashboard.subscribe"   // [DashboardSubscribeParams] -> view.Dashboard
 	MethodDashboardUnsubscribe = "dashboard.unsubscribe" // - -> -
 
-	// Shared speed preferences do not require opening a session.
-	MethodSpeedList = "speed.list" // - -> []SpeedState
-	MethodSpeedSet  = "speed.set"  // SpeedSetParams -> SpeedState
-
 	MethodFSDirs    = "fs.dirs"    // FSDirsParams -> FSDirsResult   (directory completion on the daemon host)
 	MethodFSFiles   = "fs.files"   // FSFilesParams -> FSFilesResult (@file completion inside a session cwd)
 	MethodFSPreview = "fs.preview" // FSPreviewParams -> FSPreviewResult
@@ -230,7 +226,6 @@ const (
 	EventUsageSettingsChanged = "usage.settingsChanged" // {}
 	// EventAccountsChanged replaces the whole Accounts list, subscribed peers only.
 	EventAccountsChanged  = "accounts.changed"  // Accounts
-	EventSpeedChanged     = "speed.changed"     // SpeedState
 	EventDashboardChanged = "dashboard.changed" // view.Dashboard, subscribed peers only
 	// EventSessionsChanged hints that history on disk changed (created,
 	// renamed, deleted, new activity). Clients re-run sessions.list.
@@ -449,15 +444,13 @@ const (
 
 // SessionInfo is the light summary used in lists.
 type SessionInfo struct {
-	SelectedRoute    string `json:"selectedRoute,omitempty"`
-	SelectedThinking string `json:"selectedThinking,omitempty"`
-	ActiveRoute      string `json:"activeRoute,omitempty"`
-	SelectionVersion uint64 `json:"selectionVersion,omitempty"`
-	BindingEpoch     uint64 `json:"bindingEpoch,omitempty"`
-	LogicalID        string `json:"logicalId,omitempty"`
-	ParentLogicalID  string `json:"parentLogicalId,omitempty"`
-	Source           string `json:"source,omitempty"`
-	Availability     string `json:"availability,omitempty"`
+	ActiveRoute     string `json:"activeRoute,omitempty"`
+	ActiveThinking  string `json:"activeThinking,omitempty"` // requested level of the active input, not a preference
+	BindingEpoch    uint64 `json:"bindingEpoch,omitempty"`
+	LogicalID       string `json:"logicalId,omitempty"`
+	ParentLogicalID string `json:"parentLogicalId,omitempty"`
+	Source          string `json:"source,omitempty"`
+	Availability    string `json:"availability,omitempty"`
 	// Hidden: the logical session is hidden (sessions.hide). A running hidden
 	// session still appears in sessions.live; clients list it only with the
 	// hidden sessions.
@@ -588,9 +581,8 @@ type Widget struct {
 // a live action must not restart a writer after the handle returns to cold.
 // A request without a target acts on the current owner at admission.
 type ActionTarget struct {
-	BindingEpoch     uint64 `json:"bindingEpoch"`
-	Phase            Phase  `json:"phase"`
-	SelectionVersion uint64 `json:"selectionVersion"`
+	BindingEpoch uint64 `json:"bindingEpoch"`
+	Phase        Phase  `json:"phase"`
 }
 
 type SessionRef struct {
@@ -810,12 +802,10 @@ type ModelsPreviewResult struct {
 
 // SessionSummary describes a session file on disk.
 type SessionSummary struct {
-	SelectedRoute    string `json:"selectedRoute,omitempty"`
-	SelectionVersion uint64 `json:"selectionVersion,omitempty"`
-	LogicalID        string `json:"logicalId,omitempty"`
-	ParentLogicalID  string `json:"parentLogicalId,omitempty"`
-	Source           string `json:"source,omitempty"`
-	Availability     string `json:"availability,omitempty"`
+	LogicalID       string `json:"logicalId,omitempty"`
+	ParentLogicalID string `json:"parentLogicalId,omitempty"`
+	Source          string `json:"source,omitempty"`
+	Availability    string `json:"availability,omitempty"`
 	// NativeDelete has the meaning of SessionInfo.NativeDelete.
 	NativeDelete bool `json:"nativeDelete,omitempty"`
 	// DeleteAll is an opaque confirmation value for permanent deletion of
@@ -1002,20 +992,6 @@ type CompactParams struct {
 	Session      string        `json:"session"`
 	Target       *ActionTarget `json:"target,omitempty"`
 	Instructions string        `json:"instructions,omitempty"`
-}
-
-// SpeedState is the desired preference for one backend instance. A higher
-// revision supersedes older replies within the same connection. An empty
-// level means no known default. ModelRoute.Speeds determines valid choices.
-type SpeedState struct {
-	BackendID string `json:"backendId"`
-	Level     string `json:"level"`
-	Revision  uint64 `json:"revision"`
-}
-
-type SpeedSetParams struct {
-	BackendID string `json:"backendId"`
-	Level     string `json:"level"`
 }
 
 type ModelsResult struct {

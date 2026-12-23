@@ -86,8 +86,6 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return m.refreshLater(), nil
 	case proto.EventProjectsChanged:
 		return updateJSON(f.Data, m.projectsReady)
-	case proto.EventSpeedChanged:
-		return updateJSON(f.Data, m.speedReady)
 	case proto.EventUsageSettingsChanged:
 		return m.daemonSettingsChanged(proto.MethodUsageSettings), nil
 	case proto.EventBackendToolsChanged:
@@ -159,7 +157,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 				return nil
 			}
 			t.deferred.cancelRead() // a new revision invalidates any in-flight page or chunk
-			routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.SelectedRoute != t.snapshot.Meta.SelectedRoute)
+			routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.Source != t.snapshot.Meta.Source)
 			modelChanged := p.Meta != nil && liveModelChanged(&t.snapshot.Meta, p.Meta)
 			if t.snapshot.Apply(p) != nil {
 				return m.subscribe(t)
@@ -202,6 +200,9 @@ func liveModelChanged(prev, next *proto.SessionMeta) bool {
 func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	meta := t.meta()
 	t.logicalID = cmp.Or(meta.LogicalID, t.logicalID)
+	if meta.Source != "" || t.logicalID != t.unpublishedID {
+		t.unpublishedID = ""
+	}
 	if t.draftSummary != nil {
 		m.summaryPreferences(t) // a first send can finish in the background
 	}
@@ -355,9 +356,6 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if t != nil {
 		t.clearRequestFlags(r, staleSubmit)
 	}
-	if r.method == proto.MethodSpeedSet {
-		delete(m.speedSetting, r.speedBackend)
-	}
 	if r.method == proto.MethodDashboardSubscribe || r.method == proto.MethodDashboardUnsubscribe {
 		m.dashboardSettled(r, msg.Error)
 	}
@@ -370,7 +368,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			return nil, nil
 		}
 		t.footer.loading = false
-		if r.model != t.meta().SelectedRoute {
+		if r.model != t.nextID() {
 			return m.sessionPreview(t), nil
 		}
 		if msg.Error != nil && !t.footer.pinned {

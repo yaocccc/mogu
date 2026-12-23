@@ -504,9 +504,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 		return m.warn(m.tr("Opening the session, please wait", "正在打开会话，请稍候"))
 	case t.session != "" && !t.ready:
 		return m.warn(m.tr("Syncing the session, please wait", "正在同步会话，请稍候"))
-	case meta.ReadOnly && m.canSelectUnbound(t) && meta.SelectedRoute == "":
-		return m.warn(m.tr("Select a route in /model before the first send · draft kept", "首发前请先在 /model 选择路由 · 草稿已保留"))
-	case meta.ReadOnly && !m.canSelectUnbound(t):
+	case meta.ReadOnly:
 		return m.warn(m.tr("Read-only; cannot send · draft kept", "只读，不能发送 · 草稿已保留"))
 	}
 	// Only images the text still refers to are sent, renumbered from 1.
@@ -516,27 +514,25 @@ func (m *Model) send(follow bool) tea.Cmd {
 	if promptTooLarge(params) {
 		return m.warn(fmt.Sprintf(m.tr("The message with its images exceeds the %d MiB limit · draft kept; remove some [imageN]", "消息连同图片超过 %d MiB 上限 · 草稿已保留，请删除部分 [imageN]"), promptFrameLimit>>20))
 	}
-	if !m.checkRouteSend(t, images) {
-		return nil
-	}
-	intent := ""
-	bind := meta.SelectedRoute == ""
-	if t.session != "" && !bind {
-		_, level := m.selectedRoute(t)
-		if level != meta.SelectedThinking {
-			// The directory invalidated the selection. A different level cannot
-			// steer the active turn.
-			intent = "next"
-		} else {
-			intent = routedIntent(t, follow)
+	intent := "next"
+	if t.session != "" {
+		intent = routedIntent(t, follow)
+		if intent != "" && intent != "next" && t.nextRouteID != "" {
+			if _, level := m.nextRoute(t); level != meta.ActiveThinking {
+				intent = nextIntent(meta.Intents)
+			}
 		}
 		if intent == "" {
 			return m.warn(m.tr("Requested input intent unavailable · draft kept", "当前不支持此输入意图 · 草稿已保留"))
 		}
 	}
+	settings := m.turnSettings(t, intent)
+	if !m.checkRouteSend(t, settings, intent, images) {
+		return nil
+	}
 	t.pendingPlugin = nil // a later submission supersedes pending plugin results
 	t.sending = true
-	t.echo = &echo{text: text, draft: draft, from: -1, images: images, handoff: t.handoffDraft}
+	t.echo = &echo{settings: settings, text: text, draft: draft, from: -1, images: images, handoff: t.handoffDraft}
 	t.setDraft("")
 	t.images = nil
 	t.recall = -1
@@ -545,15 +541,10 @@ func (m *Model) send(follow bool) tea.Cmd {
 	if t.session == "" {
 		return m.create(t, draft)
 	}
-	if bind {
-		r, _ := m.selectedRoute(t)
-		v := meta.SelectionVersion
-		send := m.submitStep(t, r.RouteID, v, "next", text, draft, images)
-		return m.call(send.r, send.p)
-	}
+
 	if intent == "next" && meta.Busy {
-		m.notice(m.tr("Submitting for the next turn · frozen route: ", "正在提交下轮输入 · 冻结路由：") + m.routeLabel(t, meta.SelectedRoute))
+		m.notice(m.tr("Submitting for the next turn · frozen route: ", "正在提交下轮输入 · 冻结路由：") + m.routeLabel(t, settings.route))
 	}
-	send := m.submitStep(t, meta.SelectedRoute, meta.SelectionVersion, intent, text, draft, images)
+	send := m.submitStep(t, settings, intent, text, draft, images)
 	return m.call(send.r, send.p)
 }

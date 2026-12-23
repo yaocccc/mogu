@@ -85,7 +85,7 @@ func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
 	drain(t, m, cmd)
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.Thatf(t, p.Intent == "steer" && p.OperationID != "" && p.LocalRoute && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && tb.echo == nil, "%+v %q", p, tb.editor.Value())
+	require.Thatf(t, p.Intent == "steer" && p.OperationID != "" && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && tb.echo == nil, "%+v %q", p, tb.editor.Value())
 	press(t, m, key(tea.KeyEnter, tea.ModAlt))
 	expect(t, d, proto.MethodSessionSubmit, &p)
 	require.That(t, p.Intent == "followUp" && tb.editor.Value() == "", p)
@@ -410,7 +410,7 @@ func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
 			other := view.Item{ID: "other", Role: "user", Text: draft, Images: []view.Image{imgA}}
 			switch scenario {
 			case "staged":
-				require.That(t, tb.localThinking == "low")
+				require.That(t, tb.nextThinking == "low")
 				other.Text = "earlier"
 			case "window":
 				tb.snapshot.ItemBase = 9
@@ -441,7 +441,7 @@ func TestEchoStartsAfterCreationSnapshot(t *testing.T) {
 	tb.settleEcho()
 	require.That(t, tb.echo != nil, "a setup-time message retired the prompt")
 	tb.session, tb.logicalID = "n", "n"
-	m.submitStep(tb, "fixture", 1, "next", "hello", "hello", nil)
+	m.submitStep(tb, turnSettings{route: "fixture"}, "next", "hello", "hello", nil)
 	tb.settleEcho()
 	require.That(t, tb.echo != nil, "a subscription-time message retired the prompt")
 	noQueuedRequest(t, d)

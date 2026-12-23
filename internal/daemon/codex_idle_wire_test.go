@@ -31,7 +31,7 @@ func TestCodexReleaseRequiresNativeBackgroundIdle(t *testing.T) {
 			case "unknown":
 				config(map[string]any{"unavailable": []string{"thread/loaded/list"}})
 			}
-			e.submitCompleted(t, m.Session, e.cx, "first", "foreground", m.SelectionVersion)
+			e.submitCompleted(t, m.Session, e.cx, "first", "foreground")
 			s := e.w.snapshot(m.Session).Meta
 			require.That(t, !s.Busy && !s.Working.Active && s.Phase == proto.PhaseLive, s)
 			require.That(t, e.cxCount(t, "thread/loaded/list") == 0, "release probe used for settlement")
@@ -40,7 +40,7 @@ func TestCodexReleaseRequiresNativeBackgroundIdle(t *testing.T) {
 			switch kind {
 			case "command":
 				config(map[string]any{"finishCommand": "wrongTurn"})
-				e.submitCompleted(t, m.Session, e.cx, "second", "next foreground", s.SelectionVersion)
+				e.submitCompleted(t, m.Session, e.cx, "second", "next foreground")
 				e.w.fails(proto.CodeBusy, proto.MethodSessionClose, closeRequest)
 				config(map[string]any{"finishCommand": "matching"})
 			case "child-command":
@@ -62,7 +62,7 @@ func TestCodexSubscribedIdleRelease(t *testing.T) {
 	})
 	m := discoveredCodex(t, e)
 	h := m.Session
-	e.submitCompleted(t, h, e.cx, "first", "before idle", m.SelectionVersion)
+	e.submitCompleted(t, h, e.cx, "first", "before idle")
 	live := func() bool {
 		result := callResult[proto.SessionsLive](e.w, proto.MethodSessionsLive, nil)
 		return slices.ContainsFunc(result.Sessions, func(s proto.SessionInfo) bool { return s.Session == h })
@@ -98,7 +98,7 @@ func TestCodexSubscribedIdleRelease(t *testing.T) {
 	}
 	cold := checkHistory("CLI input", "before idle")
 	require.That(t, cold.Phase == proto.PhaseCold, cold)
-	e.submitCompleted(t, h, e.cx, "second", "after idle", cold.SelectionVersion)
+	e.submitCompleted(t, h, e.cx, "second", "after idle")
 	require.That(t, e.cxCount(t, "thread/resume") == resumes+1, "expected one more native resume")
 	checkHistory("CLI input", "before idle", "after idle")
 }

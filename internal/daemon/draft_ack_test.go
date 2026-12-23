@@ -23,7 +23,7 @@ func TestDraftAcknowledgeRechecksOwner(t *testing.T) {
 	d, err := idx.BeginCreate(ctx, intent)
 	require.NoError(t, err)
 	queued, _, err := idx.RegisterOperation(ctx, catalog.Operation{
-		ID: "later", LogicalID: d.ID, Route: "route", LocalRoute: true, Intent: "next", State: "queued",
+		ID: "later", LogicalID: d.ID, Route: "route", Intent: "next", State: "queued",
 	}, []byte("later"))
 	require.NoError(t, err)
 	require.NoError(t, idx.MarkCreateUnknown(ctx, intent.OperationID))

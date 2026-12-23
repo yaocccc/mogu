@@ -90,7 +90,7 @@ func TestWorktreeSessionForkWire(t *testing.T) {
 	gitRun(t, repo, "worktree", "add", "-q", "--detach", linked)
 	v := proto.SessionNewParams{CreationID: "linked", RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
 	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
-	e.submitCompleted(t, h.Session, e.pi, "warm", "original task", h.SelectionVersion)
+	e.submitCompleted(t, h.Session, e.pi, "warm", "original task")
 	users := usersUntil(e.w, h.Session, 1, func(s proto.Snapshot) bool { return !s.Meta.Busy })
 	fork := e.w.forked(h.Session, users[0])
 	page := callResult[proto.SessionsListResult](e.w, proto.MethodSessionsList, proto.SessionsListParams{ProjectCwd: repo})
@@ -110,7 +110,7 @@ func TestWorktreeSessionHandoffWire(t *testing.T) {
 	v := proto.SessionNewParams{CreationID: "linked", RouteID: e.pi, ProjectCwd: repo, Cwd: linked}
 	h := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, v).Session
 	require.That(t, e.w.snapshot(h.Session).Meta.ProjectCwd == repo, h)
-	e.submitCompleted(t, h.Session, e.pi, "warm", "original task", h.SelectionVersion)
+	e.submitCompleted(t, h.Session, e.pi, "warm", "original task")
 	m := e.w.until(h.Session, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Source == "pi" }).Meta
 	require.That(t, m.ProjectCwd == repo, m)
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
@@ -120,7 +120,7 @@ func TestWorktreeSessionHandoffWire(t *testing.T) {
 	dst := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
 		CreationID: "linked-handoff", RouteID: e.cx, ProjectCwd: draft.ProjectCwd, Cwd: draft.Cwd,
 	}).Session
-	e.submitCompleted(t, dst.Session, e.cx, "next", draft.Text+"continue", dst.SelectionVersion)
+	e.submitCompleted(t, dst.Session, e.cx, "next", draft.Text+"continue")
 	reopened := coldEdge(t, e, dst.LogicalID)
 	require.That(t, reopened.Cwd == linked && reopened.ProjectCwd == repo && reopened.LogicalID != h.LogicalID, reopened)
 }

@@ -74,8 +74,8 @@ func TestMultiBackendClientTrace(t *testing.T) {
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": e.root, "routeId": e.pi, "creationId": "trace-create"})
 	h := o.Session.Session
-	v := w.snapshot(h).Meta.SelectionVersion
-	e.submit(h, e.pi, "trace-a", "first task\n"+strings.Repeat("line for the reading anchor. ", 80), v, "accepted")
+	w.snapshot(h)
+	e.submit(h, e.pi, "trace-a", "first task\n"+strings.Repeat("line for the reading anchor. ", 80), "accepted")
 	e.await(t, "trace-a", "completed")
 	e.await(t, "trace-create", "bound")
 	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
@@ -84,8 +84,9 @@ func TestMultiBackendClientTrace(t *testing.T) {
 	o2 := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
 		Cwd: draft.Cwd, RouteID: e.cx, CreationID: "trace-handoff",
 	})
-	h, v = o2.Session.Session, w.snapshot(o2.Session.Session).Meta.SelectionVersion
-	e.submit(h, e.cx, "trace-b", draft.Text+"second task", v, "accepted")
+	h = o2.Session.Session
+	w.snapshot(h)
+	e.submit(h, e.cx, "trace-b", draft.Text+"second task", "accepted")
 	s := w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
 		return len(s.Meta.Dialogs) == 1 && slices.ContainsFunc(s.Items, func(i view.Item) bool {
 			return strings.HasSuffix(i.Text, "second task") && strings.Contains(i.Text, "first task")
@@ -98,7 +99,7 @@ func TestMultiBackendClientTrace(t *testing.T) {
 	e.await(t, "trace-b", "completed")
 	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
-	e.submit(h, e.cx, "trace-c", "third task", v, "accepted")
+	e.submit(h, e.cx, "trace-c", "third task", "accepted")
 	e.await(t, "trace-c", "completed")
 	w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(it view.Item) bool { return s.Meta.Source == "cx" && it.Text == "third task" }) && len(s.Items) > 0 && s.Items[len(s.Items)-1].Role == "assistant"
@@ -151,7 +152,7 @@ func redactClientTrace(t *testing.T, tr clientTrace, root string) []byte {
 					return a
 				}
 				return time.Unix(0, 0).UTC().Add(v.Sub(tr.Initial.Meta.Working.Started)).Format(time.RFC3339Nano)
-			case "session", "logicalId", "nativeId", "id", "toolId", "entryId", "selectedRoute", "activeRoute", "routeId", "file", "nativeReceipt", "deleteAll":
+			case "session", "logicalId", "nativeId", "id", "toolId", "entryId", "activeRoute", "routeId", "file", "nativeReceipt", "deleteAll":
 				if ids[a] == "" {
 					ids[a] = fmt.Sprintf("ref-%03d", len(ids)+1)
 				}

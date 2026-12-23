@@ -67,14 +67,12 @@ const settled = async (id) => until(async () => {
       ['completed', 'registered', 'queued', 'accepted', 'send_attempting'].includes(v.state), v.state);
   return v.state;
 }, v => v === 'completed', 'turn settlement');
-async function submit(session, text, finish = true, routeId) {
-  const m = await meta(session), operationId = randomUUID();
+async function submit(session, text, routeId, finish = true) {
+  const operationId = randomUUID();
   await call('session.submit', {
     session,
     operationId,
-    routeId: routeId ?? m.selectedRoute,
-    localRoute: true,
-    expectedSelectionVersion: m.selectionVersion ?? 0,
+    routeId,
     text,
     intent: 'next'
   });
@@ -86,7 +84,7 @@ async function explicitHandoff(sourceSession, targetBackend, routeId, nextText) 
   assert.ok(draft.text.startsWith('# Conversation Handoff\n'));
   const openedSession = await call('session.new', {cwd: draft.cwd, creationId: randomUUID(), routeId});
   const nextSession = openedSession.session.session;
-  await submit(nextSession, draft.text + nextText, true, routeId);
+  await submit(nextSession, draft.text + nextText, routeId);
   return {logicalId: openedSession.session.logicalId, session: nextSession};
 }
 function checkTurns(snapshot, d, n, texts) {
@@ -116,8 +114,7 @@ try {
     for (const d of ['p','c']) for (const [n,id] of saved.ids[d].entries()) {
       const h = await opened(id), v = await snap(h)
       assert.equal(v.meta.logicalId,id)
-      assert.equal(v.meta.selectedRoute,rt[(d==='p') !== (n===1) ? 'pi':'cx'],
-        `cold selection ${d}[${n}] ${id}: ${v.meta.selectedRoute}`)
+      assert.equal(v.meta.source, (d==='p') !== (n===1) ? 'pi' : 'cx')
       checkTurns(v,d,n,saved.texts[d])
       assert.equal(hash(v.items), saved.items[id], `cold items ${d}[${n}] ${id}`)
     }
@@ -135,7 +132,7 @@ try {
     await shot(page, 'p7-cold');
     assert.deepEqual(activity(), before);
     console.log(
-        'restart: directory, 2 x (10 + 5 + 3) native histories, sources, selection, and writer counters verified');
+        'restart: directory, 2 x (10 + 5 + 3) native histories, sources, and writer counters verified');
   } else {
     const initial = await until(list, v => v.length === 3, 'two Pi + one Codex history'), ids = {
       p: initial.find(v => v.nativeId === s.p)?.logicalId,
@@ -187,8 +184,8 @@ try {
     await page.getByTestId('session-entry').and(page.locator(`[title="${seedFile}"]`)).first().click();
     await page.locator('[data-role="user"]').filter({hasText: 'orchard task'}).waitFor();
     const h = await opened(ids.p);
-    for (let i = 1; i < 9; i++) await submit(h, texts.p[i],true,rt.pi);
-    const slow = await submit(h, texts.p[9], false);
+    for (let i = 1; i < 9; i++) await submit(h, texts.p[i], rt.pi);
+    const slow = await submit(h, texts.p[9], rt.pi, false);
     await page.getByTestId('stop').waitFor();
     const before = activity();
     await page.getByTestId('model-button').click();
@@ -210,11 +207,11 @@ try {
     await page.locator('[data-role="user"]').filter({hasText:texts.p[10]}).waitFor();
     assert.equal((await snap(h)).items.filter(i=>i.role==='user').length,10);
     assert.doesNotMatch(await ui.screen(),/把前面的改动补齐测试/);
-    for (let i = 11; i < 15; i++) await submit(mid,texts.p[i]);
+    for (let i = 11; i < 15; i++) await submit(mid,texts.p[i],rt.cx);
     await ui.resume(middle);
     await ui.wait(/p round 15/);
     await ui.handoff('pi');
-    assert.equal((await meta(mid)).selectedRoute,rt.cx);
+    assert.equal((await meta(mid)).source, 'cx');
     await ui.keys(texts.p[15]+'\r');
     const lastPi = await until(async () => (await list()).find(v=>v.logicalId!==middle && !firstList.includes(v.logicalId)),
       v=>v?.logicalId,'fresh return session');
@@ -223,7 +220,7 @@ try {
       const {items,meta} = await snap(last)
       return !meta.busy && !meta.pendingOperations?.length && items.some(i=>i.role==='user' && i.text.endsWith(texts.p[15]))
     },Boolean,'TUI return submit');
-    for (let i = 16; i < 18; i++) await submit(last,texts.p[i]);
+    for (let i = 16; i < 18; i++) await submit(last,texts.p[i],rt.pi);
     await ui.wait(/p round 18/);
     await shot(page,'p7-return');
     await ui.save('p7-return');
@@ -243,7 +240,7 @@ try {
         ids.c.push(next.logicalId);
         ch = next.session;
       } else {
-        await submit(ch, texts.c[i], true, i >= 10 && i < 15 ? rt.pi : rt.cx);
+        await submit(ch, texts.c[i], i >= 10 && i < 15 ? rt.pi : rt.cx);
       }
     }
     for (const d of ['p','c']) for (const [n,id] of ids[d].entries()) {
@@ -259,7 +256,7 @@ try {
       // predates this writer; each new turn adds one user and one reply.
       let turn = d === 'p' && n === 0 ? -1 : 0
       items[id] = hash(v.items.map((item, i) => {
-        if (v.meta.selectedRoute !== rt.pi) return item
+        if (v.meta.source !== 'pi') return item
         if (item.role === 'user') turn++
         if (turn < 1 || item.role !== 'assistant') return item
         const live = turn === 1 ? 'live-2/0' : `pi:display:${turn}:live-2/0`

@@ -78,7 +78,7 @@ describe('MoguClient', () => {
     })
     try {
       void new MoguClient({ url: 'ws://127.0.0.1:8765/ws', credential: CRED }).connect()
-      expect(opened).toEqual([{ url: 'ws://127.0.0.1:8765/ws', protocols: ['mogu.noise.v1', 'mogu.rpc.v7'] }])
+      expect(opened).toEqual([{ url: 'ws://127.0.0.1:8765/ws', protocols: ['mogu.noise.v1', 'mogu.rpc.v8'] }])
       expect(JSON.stringify(opened)).not.toContain(CRED)
     } finally {
       vi.unstubAllGlobals()
@@ -103,7 +103,7 @@ describe('MoguClient', () => {
     const s = sockets[0]
     expect(s.url).not.toContain('mogu_dev_')
     await opened(c, s)
-    await expect(ready).resolves.toMatchObject({ protocol: 7 })
+    await expect(ready).resolves.toMatchObject({ protocol: 8 })
     expect(c.state).toBe('open')
     expect(c.generation).toBe(1)
 
@@ -141,7 +141,7 @@ describe('MoguClient', () => {
     c.onReady((_, gen) => ready.push(gen))
     void c.connect()
     await opened(c, sockets[0])
-    const p = c.call(Methods.SessionSubmit, { session: 's', text: 'hi', operationId: 'op', intent: 'next', routeId: 'r', expectedSelectionVersion: 1 })
+    const p = c.call(Methods.SessionSubmit, { session: 's', text: 'hi', operationId: 'op', intent: 'next', routeId: 'r' })
     sockets[0].drop()
     await expect(p).rejects.toMatchObject({ code: Codes.Unknown })
     expect(c.state).toBe('reconnecting')

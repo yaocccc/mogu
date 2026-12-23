@@ -137,7 +137,7 @@ func heldNoticePi(t *testing.T) (edgeFixture, proto.SessionMeta, notifications) 
 	t.Helper()
 	e, events := notifyFixture(t)
 	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "active", "/fixture-hold", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.pi, "active", "/fixture-hold", "accepted")
 	return e, m, events
 }
 
@@ -166,8 +166,8 @@ func TestNotifyBackgroundPi(t *testing.T) {
 func TestNotifyPiQueue(t *testing.T) {
 	e, events := notifyFixture(t)
 	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "one", "/fixture-hold", m.SelectionVersion, "accepted")
-	e.submit(m.Session, e.pi, "two", "second", m.SelectionVersion, "queued")
+	e.submit(m.Session, e.pi, "one", "/fixture-hold", "accepted")
+	e.submit(m.Session, e.pi, "two", "second", "queued")
 	e.control(t, e.piControlRef(t),
 		`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"first answer"}]}}`,
 		`{"type":"agent_settled"}`)
@@ -186,7 +186,7 @@ func TestNotifyFollowsPluginSwitch(t *testing.T) {
 	m := openEdgePi(e)
 	turn := func(id string) {
 		t.Helper()
-		e.submitCompleted(t, m.Session, e.pi, id, id, m.SelectionVersion)
+		e.submitCompleted(t, m.Session, e.pi, id, id)
 	}
 	set := func(on bool) {
 		t.Helper()
@@ -255,7 +255,7 @@ func TestNotifyCodexMultipleQuestionsRejected(t *testing.T) {
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"input"}, "multipleQuestions": true})
 	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
 	m := e.w.snapshot(o.Session.Session).Meta
-	e.submit(m.Session, e.cx, "test", "hello", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.cx, "test", "hello", "accepted")
 	events.next(t, "turn.cancelled")
 	require.That(t, e.cxCount(t, "input-rpc-error") == 1 && e.cxCount(t, "input-accepted") == 0 && e.cxCount(t, "turn/start") == 1, "expected a rejection, not an answer or a new turn")
 	events.quiet(t)
@@ -264,8 +264,8 @@ func TestNotifyCodexMultipleQuestionsRejected(t *testing.T) {
 func TestNotifyPiHandledThenRedacted(t *testing.T) {
 	e, events := notifyFixture(t)
 	m := e.newEdgeSession(e.pi, "pi-create")
-	e.submit(m.Session, e.pi, "handled", "/fixture-handled", m.SelectionVersion, "completed")
-	e.submit(m.Session, e.pi, "check", "check token=supersecret", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.pi, "handled", "/fixture-handled", "completed")
+	e.submit(m.Session, e.pi, "check", "check token=supersecret", "accepted")
 	v := events.next(t, "turn.completed")
 	require.That(t, v.Turn != nil && strings.HasPrefix(v.Turn.Input, "check ") && !strings.Contains(v.Turn.Input, "supersecret") && v.Turn.Output == "Fixture prompt completed", v)
 	events.quiet(t)
@@ -281,9 +281,8 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 	})
 	next := e.newEdgeSession(e.cx, "notify-cx")
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command", "input"}, "choiceOptions": true})
-	v := next.SelectionVersion
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: next.Session, RouteID: e.cx, ExpectedSelectionVersion: &v,
+		Session: next.Session, RouteID: e.cx,
 		OperationID: "transfer", Text: draft.Text + "public input", Intent: "next", Handoff: true,
 	})
 	require.That(t, op.State == "accepted", op)
@@ -306,7 +305,7 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 	require.That(t, !strings.Contains(stringify(event), "private history") && !strings.Contains(stringify(event), "Conversation Handoff"), event)
 	// A subsequent ordinary message in the same session still reports turn.input normally.
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
-	e.submit(next.Session, e.cx, "follow-up", "public follow-up", next.SelectionVersion, "accepted")
+	e.submit(next.Session, e.cx, "follow-up", "public follow-up", "accepted")
 	follow := events.next(t, "turn.completed")
 	require.That(t, follow.Turn != nil && follow.Turn.Input == "public follow-up", follow)
 	events.quiet(t)
@@ -324,9 +323,8 @@ func TestNotifyHandoffMetadataDecoupledFromMarkdown(t *testing.T) {
 	// 1. Even if the user strips all handoff Markdown headings, Handoff=true never leaks history.
 	edited := strings.NewReplacer("# Conversation Handoff", "Notes", "## Current Request\n\n", "").Replace(draft.Text) + "edited request"
 	next := e.newEdgeSession(e.cx, "notify-cx-edited")
-	v := next.SelectionVersion
 	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: next.Session, RouteID: e.cx, ExpectedSelectionVersion: &v,
+		Session: next.Session, RouteID: e.cx,
 		OperationID: "edited", Text: edited, Intent: "next", Handoff: true,
 	})
 	require.That(t, op.State == "accepted", op)
@@ -336,7 +334,7 @@ func TestNotifyHandoffMetadataDecoupledFromMarkdown(t *testing.T) {
 	// 2. An ordinary user message starting with identical Markdown headings is NOT misclassified as handoff.
 	ordinary := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nuser notes\n\n## Current Request\n\nkeep full text"
 	next2 := e.newEdgeSession(e.cx, "notify-cx-ordinary")
-	e.submit(next2.Session, e.cx, "ordinary", ordinary, next2.SelectionVersion, "accepted")
+	e.submit(next2.Session, e.cx, "ordinary", ordinary, "accepted")
 	ev2 := events.next(t, "turn.completed")
 	require.That(t, ev2.Turn != nil && ev2.Turn.Input == ordinary, ev2)
 	events.quiet(t)
@@ -349,7 +347,7 @@ func TestNotifyCodexSessionApproval(t *testing.T) {
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "sessionApproval": scope})
 			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
 			m := e.w.snapshot(o.Session.Session).Meta
-			e.submit(m.Session, e.cx, "test", "hello", m.SelectionVersion, "accepted")
+			e.submit(m.Session, e.cx, "test", "hello", "accepted")
 			v := events.next(t, "approval.required")
 			require.That(t, v.Approval != nil && v.Approval.Type == "commandExecution" && len(v.Questions) == 0, v)
 			raw, _ := json.Marshal(v)
@@ -371,7 +369,7 @@ func TestNotifyCodexTerminal(t *testing.T) {
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]bool{test.option: true})
 			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
 			m := e.w.snapshot(o.Session.Session).Meta
-			e.submit(m.Session, e.cx, "test", "hello", m.SelectionVersion, "accepted")
+			e.submit(m.Session, e.cx, "test", "hello", "accepted")
 			if test.option == "holdTurn" {
 				e.w.call("session.abort", proto.SessionRef{Session: m.Session}, nil)
 			}

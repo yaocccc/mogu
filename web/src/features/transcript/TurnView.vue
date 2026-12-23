@@ -56,8 +56,7 @@ function previewFile(path: string) {
   // Even switching away and back within one tick retires the request. Ordinary
   // transcript revisions don't invalidate a preview of the same binding.
   watch([current, previewTab, () => connection.generation, () => tab.session, () => tab.logicalId,
-    () => tab.cwd, () => meta()?.cwd, () => meta()?.bindingEpoch ?? 0, () => tab.staged.routeId,
-    () => meta()?.activeRoute, () => meta()?.selectedRoute, () => meta()?.selectionVersion],
+    () => tab.cwd, () => meta()?.cwd, () => meta()?.bindingEpoch ?? 0],
   () => closeLayer(id), { flush: 'sync', once: true })
 }
 onBeforeUnmount(() => { if (layer) closeLayer(layer) })

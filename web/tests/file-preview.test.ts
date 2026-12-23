@@ -196,13 +196,21 @@ describe('assistant file preview', () => {
     expect(buttons()).toHaveLength(3)
   })
 
+  it('keeps pending file reads on the same binding across model changes', async () => {
+    const { w, click, tab, reply } = await setup()
+    await click()
+    tab.staged = { routeId: 'other', thinking: 'high' }
+    tab.snapshot = snapshot('s1', 2, [], { activeRoute: 'running', activeThinking: 'low' })
+    await reply('fs.preview', html('<p>current</p>'))
+    expect(w.get('iframe').attributes('srcdoc')).toContain('<p>current</p>')
+  })
+
   it('retires pending requests even across a same-tick switch away and back', async () => {
     const { w, click, tab, reply } = await setup()
     for (const invalidate of [
       () => { sessions.activeId = ''; sessions.activeId = tab.id },
       () => { tab.cwd = '/other' }, () => { client.connection.generation++ },
       () => { tab.snapshot = snapshot('s1', 2, [], { bindingEpoch: 2 }) },
-      () => { tab.staged.routeId = 'other' },
     ]) {
       await click()
       invalidate()

@@ -20,7 +20,7 @@ func TestFollowUpStartsAfterSettlement(t *testing.T) {
 			t.Run(path+"/"+ack, func(t *testing.T) {
 				p := piScenarioFixture(t, "Queues", index)
 				p.hold()
-				input := proto.SubmitParams{Session: p.h, RouteID: p.pi, ExpectedSelectionVersion: &p.v,
+				input := proto.SubmitParams{Session: p.h, RouteID: p.pi,
 					OperationID: "second", Text: "/fixture-overlap", Intent: "followUp"}
 				id := p.w.send(proto.MethodSessionSubmit, input)
 				marker := func(name string) {

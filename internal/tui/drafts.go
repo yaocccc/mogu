@@ -57,7 +57,7 @@ func (m *Model) previewReady(r request, v proto.ModelsPreviewResult) tea.Cmd {
 
 // Prefer the selected route, falling back to the actual session metadata.
 func (m *Model) shownSettings(t *tab) (view.ModelInfo, string) {
-	if r, level := m.selectedRoute(t); r.RouteID != "" {
+	if r, level := m.nextRoute(t); r.Model != "" {
 		return routeModel(r), level
 	}
 	return t.meta().Model, t.meta().Thinking
@@ -75,9 +75,11 @@ func (m *Model) create(t *tab, draft string) tea.Cmd {
 		t.order = m.newOrder()
 	}
 	t.creating, t.explicit = true, true
-	r, level := m.selectedRoute(t)
+	settings := t.echo.settings
+	// A late bound receipt may reopen this session without passing through created.
+	t.nextBackend, t.nextRouteID, t.nextThinking = settings.backend, settings.route, settings.thinking
 	t.creationID, t.creationState = operationID(), "" // a previous receipt says nothing about this ID
-	return m.call(request{method: proto.MethodSessionNew, tab: t.id, op: t.creationID, model: r.RouteID, cwd: t.cwd, draft: draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, ProjectCwd: t.projectCwd, Thinking: level, RouteID: r.RouteID, CreationID: t.creationID})
+	return m.call(request{method: proto.MethodSessionNew, tab: t.id, op: t.creationID, cwd: t.cwd, draft: draft, action: actCreate}, proto.SessionNewParams{Cwd: t.cwd, ProjectCwd: t.projectCwd, Thinking: settings.thinking, RouteID: settings.route, CreationID: t.creationID})
 }
 
 // Once definitively rejected, the original editor can return to New.
@@ -85,6 +87,7 @@ func (m *Model) create(t *tab, draft string) tea.Cmd {
 func (m *Model) releaseCreation(t *tab) {
 	t.explicit = t.handoffBackend != "" || t.draftProject() != m.opts.Cwd || m.newEditor() != nil
 	t.creationID = ""
+	t.nextBackend, t.nextRouteID, t.nextThinking = "", "", ""
 }
 
 // created binds the new handle and sends the waiting prompt.
@@ -97,6 +100,9 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 		return m.stopSession(info.Session, false)
 	}
 	t.session, t.logicalID, t.creationID, t.creationState, t.draftThinking = info.Session, info.LogicalID, "", "", ""
+	if info.Source == "" {
+		t.unpublishedID = info.LogicalID
+	}
 	m.saveTab(t, info.Modified)
 	t.draftRoute, t.handoffBackend, t.projectCwd = "", "", ""
 	t.cwd = cmp.Or(info.Cwd, t.cwd)
@@ -105,12 +111,5 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 		return m.subscribe(t)
 	}
 	t.ready, t.subscribing = false, true
-	if info.SelectedRoute == "" || info.SelectedRoute != r.model {
-		t.restoreInput(r.draft, t.echo.images, t.echo.handoff)
-		t.echo = nil
-		t.sending = false
-		t.subscribing = false
-		return m.subscribe(t)
-	}
-	return tea.Batch(m.refreshLater(), m.call(request{method: proto.MethodSessionSubscribe, session: t.session, logicalID: info.LogicalID, tab: t.id, model: info.SelectedRoute, version: info.SelectionVersion, action: actCreate, draft: r.draft, input: t.echo}, windowSubscription(t.session)))
+	return tea.Batch(m.refreshLater(), m.call(request{method: proto.MethodSessionSubscribe, session: t.session, logicalID: info.LogicalID, tab: t.id, action: actCreate, draft: r.draft, input: t.echo}, windowSubscription(t.session)))
 }

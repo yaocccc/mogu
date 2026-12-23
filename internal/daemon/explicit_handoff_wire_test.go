@@ -88,84 +88,58 @@ func TestCrossInstanceOrdinarySubmissionRejected(t *testing.T) {
 	}
 
 	// Same-instance submission works.
-	v := snap.Meta.SelectionVersion
 	first := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-first",
-		RouteID:                  routes["src-1"],
-		ExpectedSelectionVersion: &v,
-		Intent:                   "next",
-		Text:                     "initial prompt",
+		Session:     h,
+		OperationID: "op-first",
+		RouteID:     routes["src-1"],
+		Intent:      "next",
+		Text:        "initial prompt",
 	})
 	require.That(t, first.State == "accepted", first)
 	srcBinding := <-src.opened
 	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt}))
 	w.waitCompleted(t, &first, "op-first", 3*time.Second, "first turn completes")
 
-	// Cross-instance session.selectRoute is explicitly rejected.
-	snap = w.snapshot(h)
-	v = snap.Meta.SelectionVersion
-	err := w.wait(w.send(proto.MethodSessionSelectRoute, proto.SelectRouteParams{
-		Session:                  h,
-		RouteID:                  routes["dst-1"],
-		ExpectedSelectionVersion: &v,
-	}), nil)
-	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffRequired, "expected cross-instance selectRoute rejection", err)
-
-	// Cross-instance session.submit (localRoute=true, intent=next) is explicitly rejected
-	// and never starts a destination writer or creates a destination session.
-	err = w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-cross",
-		RouteID:                  routes["dst-1"],
-		LocalRoute:               true,
-		ExpectedSelectionVersion: &v,
-		Intent:                   "next",
-		Text:                     "must not migrate",
+	// Cross-instance submission must not spawn the destination writer.
+	err := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
+		Session:     h,
+		OperationID: "op-cross",
+		RouteID:     routes["dst-1"],
+		Intent:      "next",
+		Text:        "must not migrate",
 	}), nil)
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffRequired, "expected cross-instance submit rejection", err)
 	require.That(t, dst.Counts().Opened == 0 && dst.Counts().NativeSends == 0, dst.Counts())
 
-	// Same-instance model switching (both shared selectRoute and localRoute submit) continues to work.
-	sel := callResult[proto.SelectionResult](w, proto.MethodSessionSelectRoute, proto.SelectRouteParams{
-		Session:                  h,
-		RouteID:                  routes["src-2"],
-		ExpectedSelectionVersion: &v,
-	})
-	require.That(t, sel.SelectionVersion == v+1, sel)
+	// Switching models on the same instance needs only one submit.
 	second := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-same-model-switch",
-		RouteID:                  routes["src-2"],
-		ExpectedSelectionVersion: &sel.SelectionVersion,
-		Intent:                   "next",
-		Text:                     "same instance follow-up",
+		Session:     h,
+		OperationID: "op-same-model-switch",
+		RouteID:     routes["src-2"],
+		Intent:      "next",
+		Text:        "same instance follow-up",
 	})
 	require.That(t, second.LogicalID == snap.Meta.LogicalID && second.State == "accepted", second)
 
 	// Multi-client isolation: while peer 1 has an active turn and a queued same-instance message,
 	// peer 2 attempting cross-instance submission is rejected without affecting peer 1's queue.
 	queued := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-queued-same",
-		RouteID:                  routes["src-1"],
-		LocalRoute:               true,
-		ExpectedSelectionVersion: &sel.SelectionVersion,
-		Intent:                   "next",
-		Text:                     "queued same instance",
+		Session:     h,
+		OperationID: "op-queued-same",
+		RouteID:     routes["src-1"],
+		Intent:      "next",
+		Text:        "queued same instance",
 	})
 	require.That(t, queued.State == "queued", queued)
 
 	peer2 := recoveryPeer(t, f)
 	defer peer2.c.CloseNow()
 	err = peer2.wait(peer2.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-peer2-cross",
-		RouteID:                  routes["dst-1"],
-		LocalRoute:               true,
-		ExpectedSelectionVersion: &sel.SelectionVersion,
-		Intent:                   "next",
-		Text:                     "peer2 cross attempt",
+		Session:     h,
+		OperationID: "op-peer2-cross",
+		RouteID:     routes["dst-1"],
+		Intent:      "next",
+		Text:        "peer2 cross attempt",
 	}), nil)
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffRequired, "expected peer2 cross-instance rejection", err)
 	require.That(t, dst.Counts().Opened == 0 && dst.Counts().NativeSends == 0, dst.Counts())
@@ -194,15 +168,13 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 	})
 	h := opened.Session.Session
 	snap := w.snapshot(h)
-	v := snap.Meta.SelectionVersion
 
 	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-secret",
-		RouteID:                  routes["src-1"],
-		ExpectedSelectionVersion: &v,
-		Intent:                   "next",
-		Text:                     secretPrompt,
+		Session:     h,
+		OperationID: "op-secret",
+		RouteID:     routes["src-1"],
+		Intent:      "next",
+		Text:        secretPrompt,
 	})
 	srcBinding := <-src.opened
 	require.NoError(t, src.AppendAssistant(srcBinding.Source().Key, op.NativeReceipt, "a1", publicReply))
@@ -214,16 +186,15 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 		return s.Meta.Actions.Handoff && !s.Meta.Busy
 	})
 	beforeItems := len(snap.Items)
-	beforeRoute := snap.Meta.SelectedRoute
+	beforeModel := snap.Meta.Model
 
 	// Live handoff prepares a sanitized Markdown draft without starting dst or modifying src.
 	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 		Session:       h,
 		TargetBackend: "dst",
 		Target: &proto.ActionTarget{
-			BindingEpoch:     snap.Meta.BindingEpoch,
-			Phase:            snap.Meta.Phase,
-			SelectionVersion: snap.Meta.SelectionVersion,
+			BindingEpoch: snap.Meta.BindingEpoch,
+			Phase:        snap.Meta.Phase,
 		},
 	})
 	require.That(t, draft.TargetBackend == "dst" && draft.Cwd == cwd && draft.ProjectCwd == "", draft)
@@ -238,7 +209,7 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 	require.That(t, dst.Counts().Opened == 0 && dst.Counts().Created == 0 && dst.Counts().NativeSends == 0, dst.Counts())
 	// Source session remains untouched.
 	afterSnap := w.snapshot(h)
-	require.That(t, len(afterSnap.Items) == beforeItems && afterSnap.Meta.SelectedRoute == beforeRoute && src.Counts().NativeSends == 1, afterSnap.Meta, src.Counts())
+	require.That(t, len(afterSnap.Items) == beforeItems && afterSnap.Meta.Model == beforeModel && src.Counts().NativeSends == 1, afterSnap.Meta, src.Counts())
 
 	// Cold handoff (after closing the source writer) reads cold history without starting either writer.
 	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
@@ -250,9 +221,8 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 		Session:       h,
 		TargetBackend: "dst",
 		Target: &proto.ActionTarget{
-			BindingEpoch:     coldSnap.Meta.BindingEpoch,
-			Phase:            coldSnap.Meta.Phase,
-			SelectionVersion: coldSnap.Meta.SelectionVersion,
+			BindingEpoch: coldSnap.Meta.BindingEpoch,
+			Phase:        coldSnap.Meta.Phase,
 		},
 	})
 	require.That(t, coldDraft.Text == draft.Text, coldDraft.Text)
@@ -264,16 +234,14 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 		Cwd:        coldDraft.Cwd,
 		RouteID:    routes["dst-1"],
 	})
-	dstSnap := w.snapshot(dstOpen.Session.Session)
-	dv := dstSnap.Meta.SelectionVersion
+	w.snapshot(dstOpen.Session.Session)
 	finalText := coldDraft.Text + "Continue fixing the config."
 	sent := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  dstOpen.Session.Session,
-		OperationID:              "op-dst-explicit",
-		RouteID:                  routes["dst-1"],
-		ExpectedSelectionVersion: &dv,
-		Intent:                   "next",
-		Text:                     finalText,
+		Session:     dstOpen.Session.Session,
+		OperationID: "op-dst-explicit",
+		RouteID:     routes["dst-1"],
+		Intent:      "next",
+		Text:        finalText,
 	})
 	require.That(t, sent.State == "accepted" && dst.Counts().NativeSends == 1, sent, dst.Counts())
 	require.That(t, len(dst.Dispatches()) == 1 && dst.Dispatches()[0].Text == finalText, dst.Dispatches())
@@ -289,25 +257,22 @@ func TestExplicitHandoffPreservesPausedSourcePendingMessages(t *testing.T) {
 	})
 	h := opened.Session.Session
 	snap := w.snapshot(h)
-	v := snap.Meta.SelectionVersion
 
 	// Start turn 1 and queue turn 2 behind it.
 	op1 := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-turn1",
-		RouteID:                  routes["src-1"],
-		ExpectedSelectionVersion: &v,
-		Intent:                   "next",
-		Text:                     "first turn",
+		Session:     h,
+		OperationID: "op-turn1",
+		RouteID:     routes["src-1"],
+		Intent:      "next",
+		Text:        "first turn",
 	})
 	srcBinding := <-src.opened
 	op2 := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-queued",
-		RouteID:                  routes["src-1"],
-		ExpectedSelectionVersion: &v,
-		Intent:                   "next",
-		Text:                     "queued stay",
+		Session:     h,
+		OperationID: "op-queued",
+		RouteID:     routes["src-1"],
+		Intent:      "next",
+		Text:        "queued stay",
 	})
 	require.That(t, op2.State == "queued", op2)
 
@@ -374,9 +339,8 @@ func TestExplicitHandoffRejections(t *testing.T) {
 			Session:       h,
 			TargetBackend: "dst",
 			Target: &proto.ActionTarget{
-				BindingEpoch:     snap.Meta.BindingEpoch + 99,
-				Phase:            snap.Meta.Phase,
-				SelectionVersion: snap.Meta.SelectionVersion,
+				BindingEpoch: snap.Meta.BindingEpoch + 99,
+				Phase:        snap.Meta.Phase,
 			},
 		}), nil)
 		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "stale_binding", err)
@@ -393,14 +357,13 @@ func TestExplicitHandoffRejections(t *testing.T) {
 			RouteID:    routes["src-1"],
 		})
 		h := opened.Session.Session
-		v := w.snapshot(h).Meta.SelectionVersion
+		w.snapshot(h)
 		op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session:                  h,
-			OperationID:              "op-b",
-			RouteID:                  routes["src-1"],
-			ExpectedSelectionVersion: &v,
-			Intent:                   "next",
-			Text:                     "first task",
+			Session:     h,
+			OperationID: "op-b",
+			RouteID:     routes["src-1"],
+			Intent:      "next",
+			Text:        "first task",
 		})
 		srcBinding := <-src.opened
 		require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
@@ -424,14 +387,13 @@ func TestExplicitHandoffRejections(t *testing.T) {
 			RouteID:    routes["src-1"],
 		})
 		h := opened.Session.Session
-		v := w.snapshot(h).Meta.SelectionVersion
+		w.snapshot(h)
 		op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session:                  h,
-			OperationID:              "op-cold",
-			RouteID:                  routes["src-1"],
-			ExpectedSelectionVersion: &v,
-			Intent:                   "next",
-			Text:                     "cold prompt",
+			Session:     h,
+			OperationID: "op-cold",
+			RouteID:     routes["src-1"],
+			Intent:      "next",
+			Text:        "cold prompt",
 		})
 		srcBinding := <-src.opened
 		require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
@@ -448,88 +410,6 @@ func TestExplicitHandoffRejections(t *testing.T) {
 	})
 }
 
-func TestCrossInstanceLocalRouteFalseReturnsHandoffRequired(t *testing.T) {
-	cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{"seed prompt"}, nil)
-	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "create-r9",
-		Cwd:        cwd,
-		RouteID:    routes["src-1"],
-	})
-	h := opened.Session.Session
-	snap := w.snapshot(h)
-	v := snap.Meta.SelectionVersion
-
-	first := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-r9-first",
-		RouteID:                  routes["src-1"],
-		ExpectedSelectionVersion: &v,
-		Intent:                   "next",
-		Text:                     "seed prompt",
-	})
-	srcBinding := <-src.opened
-	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt}))
-	w.waitCompleted(t, &first, "op-r9-first", 3*time.Second, "seed turn completes")
-
-	snap = w.snapshot(h)
-	v = snap.Meta.SelectionVersion
-
-	// Cross-instance submission with localRoute omitted/false must return handoff_required
-	// rather than selection_conflict (both with matching and stale selection versions).
-	for _, ver := range []uint64{v, v + 99} {
-		ver := ver
-		err := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-			Session:                  h,
-			OperationID:              "op-r9-cross-" + string(rune('a'+ver%26)),
-			RouteID:                  routes["dst-1"],
-			ExpectedSelectionVersion: &ver,
-			Intent:                   "next",
-			Text:                     "cross without localRoute",
-		}), nil)
-		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffRequired, "expected handoff_required for cross-instance submit", err)
-	}
-	require.That(t, dst.Counts().Opened == 0 && dst.Counts().NativeSends == 0, dst.Counts())
-
-	// Same-instance version or route mismatch with localRoute=false still returns selection_conflict.
-	err := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-r9-same-route-mismatch",
-		RouteID:                  routes["src-2"],
-		ExpectedSelectionVersion: &v,
-		Intent:                   "next",
-		Text:                     "same instance wrong shared route",
-	}), nil)
-	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "selection_conflict", err)
-
-	stale := v + 5
-	err = w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-r9-same-stale-ver",
-		RouteID:                  routes["src-1"],
-		ExpectedSelectionVersion: &stale,
-		Intent:                   "next",
-		Text:                     "same instance stale version",
-	}), nil)
-	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "selection_conflict", err)
-
-	// Switching same-instance model bumps selection version, yet replaying the original
-	// operationId still returns its original receipt before any conflict/handoff check.
-	callResult[proto.SelectionResult](w, proto.MethodSessionSelectRoute, proto.SelectRouteParams{
-		Session:                  h,
-		RouteID:                  routes["src-2"],
-		ExpectedSelectionVersion: &v,
-	})
-	replay := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session:                  h,
-		OperationID:              "op-r9-first",
-		RouteID:                  routes["src-1"],
-		ExpectedSelectionVersion: &v,
-		Intent:                   "next",
-		Text:                     "seed prompt",
-	})
-	require.That(t, replay.OperationID == "op-r9-first" && replay.State == "completed", replay)
-}
-
 func TestColdHandoffRejectsChangedNativeCWD(t *testing.T) {
 	t.Run("codex", func(t *testing.T) {
 		e := queueEdgeFixture(t)
@@ -538,7 +418,7 @@ func TestColdHandoffRejectsChangedNativeCWD(t *testing.T) {
 			CreationID: "create-cx-r4",
 			RouteID:    e.cx,
 		}).Session
-		e.submit(s.Session, e.cx, "cx-turn", "codex source task", s.SelectionVersion, "accepted")
+		e.submit(s.Session, e.cx, "cx-turn", "codex source task", "accepted")
 		e.await(t, "cx-turn", "completed")
 		e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: s.Session}, nil)
 		e.w.until(s.Session, 3*time.Second, func(snap proto.Snapshot) bool {
@@ -660,7 +540,7 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 			CreationID: "create-cx-r5",
 			RouteID:    e.cx,
 		}).Session
-		e.submit(s.Session, e.cx, "cx-turn", "codex concurrent handoff", s.SelectionVersion, "accepted")
+		e.submit(s.Session, e.cx, "cx-turn", "codex concurrent handoff", "accepted")
 		e.await(t, "cx-turn", "completed")
 		e.stop()
 		restartEdge(t, &e)
@@ -739,14 +619,13 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 				RouteID:    srcRoute,
 			})
 			h := opened.Session.Session
-			v := w.snapshot(h).Meta.SelectionVersion
+			w.snapshot(h)
 			op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
-				Session:                  h,
-				OperationID:              "op-" + tag,
-				RouteID:                  srcRoute,
-				ExpectedSelectionVersion: &v,
-				Intent:                   "next",
-				Text:                     "cold context",
+				Session:     h,
+				OperationID: "op-" + tag,
+				RouteID:     srcRoute,
+				Intent:      "next",
+				Text:        "cold context",
 			})
 			b := <-src.opened
 			require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))

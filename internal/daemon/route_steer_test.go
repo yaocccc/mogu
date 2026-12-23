@@ -35,9 +35,7 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 			route := rows[0]
 			l, _, err := idx.Observe(ctx, inst.ID, driver.Metadata{Key: key, CWD: cwd})
 			require.NoError(t, err)
-			l, err = idx.SelectRoute(ctx, l.ID, route.RouteID, "", 0)
-			require.NoError(t, err)
-			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "steer", LogicalID: l.ID, Route: route.RouteID, Intent: "steer", Version: l.SelectionVersion}, []byte("once"))
+			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "steer", LogicalID: l.ID, Route: route.RouteID, Intent: "steer"}, []byte("once"))
 			require.NoError(t, err)
 			s := &Server{ctx: ctx, backends: reg, index: idx, ledger: idx}
 			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, source: inst.ID}
@@ -47,7 +45,6 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 			w, err := r.controller.Open(ctx, reg, inst.ID, driver.OpenRequest{Epoch: 1, CWD: cwd, Resume: &key})
 			require.NoError(t, err)
 			defer w.Close()
-			defer func() { cancel(); h.ops.Wait() }()
 			r.writer, r.epoch, r.active = w, 1, route.RouteID
 			r.turns = map[string][]catalog.Operation{"": {{ID: "original"}}}
 			j := &routeInput{op: op, member: catalog.NativeRef{Instance: inst.ID, Key: key}, route: route, v: proto.SubmitParams{Text: "once", Intent: "steer"}}

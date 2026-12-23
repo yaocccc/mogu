@@ -15,7 +15,7 @@ import (
 type preflightDriver struct{ *drivertest.Fake }
 
 func (preflightDriver) ExecutionPolicy() driver.ExecutionPolicy {
-	return driver.ExecutionPolicy{DeferNextSelection: true, EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true}
+	return driver.ExecutionPolicy{EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true}
 }
 
 type preflightBinding struct {
@@ -65,11 +65,9 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 			key := w.Source().Key
 			logical, _, err := index.Observe(ctx, "worker", driver.Metadata{Key: key, CWD: h.state.Cwd})
 			require.NoError(t, err)
-			logical, err = index.SelectRoute(ctx, logical.ID, "route", "", 0)
-			require.NoError(t, err)
 			h.logicalID = logical.ID
 			input := func(id string) *routeInput {
-				op := catalog.Operation{ID: id, LogicalID: logical.ID, Route: "route", Intent: "next", Version: logical.SelectionVersion}
+				op := catalog.Operation{ID: id, LogicalID: logical.ID, Route: "route", Intent: "next"}
 				return &routeInput{op: op, member: catalog.NativeRef{Key: key, Instance: "worker"}, bytes: int64(len(id))}
 			}
 			head := input("head")

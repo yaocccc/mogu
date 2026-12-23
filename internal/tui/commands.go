@@ -135,8 +135,8 @@ func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 		case m.cur.hasNativeCommand(token):
 			// A catalog belongs to the owner, not a staged handoff route.
 			s := m.cur.meta()
-			r, known := routeByID(m.routeRows(m.cur), s.SelectedRoute)
-			if known && r.BackendID != s.Source || !known && s.SelectedRoute != s.ActiveRoute {
+			r, known := routeByID(m.routeRows(m.cur), m.cur.nextID())
+			if known && r.BackendID != s.Source || !known && m.cur.nextID() != s.ActiveRoute {
 				return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留")), true
 			}
 			return nil, false

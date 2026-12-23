@@ -13,7 +13,7 @@ import { failureText, forkChoices, forking, reasonText, requestFork, type ForkDe
 const user = (id: string, text: string): Item => ({ id, role: 'user', text })
 const reply = (id: string, text: string): Item => ({ id, role: 'assistant', text })
 
-const target = { phase: 'live' as const, selectionVersion: 3, bindingEpoch: 7 }
+const target = { phase: 'live' as const, bindingEpoch: 7 }
 
 function addTab(over: Partial<Tab> = {}, busy = false): Tab {
   const tab = {
@@ -103,11 +103,11 @@ describe('fork', () => {
 
   test('admits an advertised cold owner without guessing a backend from storage IDs', async () => {
     const tab = addTab({ file: '', logicalId: undefined })
-    Object.assign(tab.snapshot!.meta, { phase: 'cold', selectionVersion: undefined, bindingEpoch: undefined })
+    Object.assign(tab.snapshot!.meta, { phase: 'cold', bindingEpoch: undefined })
     const d = deps(async () => forked)
     await requestFork(tab, 'e1/0', d)
     expect(d.call).toHaveBeenCalledWith('session.fork', {
-      session: 'S1', entry: 'e1/0', target: { phase: 'cold', bindingEpoch: 0, selectionVersion: 0 },
+      session: 'S1', entry: 'e1/0', target: { phase: 'cold', bindingEpoch: 0 },
     })
     expect(d.open).toHaveBeenCalledWith({ file: forked.file, cwd: '/p' })
   })
@@ -134,7 +134,7 @@ describe('fork', () => {
     expect(d.call).not.toHaveBeenCalled()
     tab.snapshot!.meta.actions = { fork: true }
     const stale = deps(async () => {
-      tab.snapshot!.meta.selectionVersion = 4
+      tab.snapshot!.meta.bindingEpoch = 8
       return forked
     })
     await requestFork(tab, 'e1/0', stale)

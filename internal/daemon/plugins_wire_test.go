@@ -49,7 +49,7 @@ func TestPluginEventsAndDashboardWithoutBodies(t *testing.T) {
 	fs.waitStart(t)
 	sidebar := sidebarChanges(e.w)
 	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "op", "private input", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.pi, "op", "private input", "accepted")
 	want := "turn.completed:pi:" + m.LogicalID
 	d, skip := nextPluginCardText(w, 0, want)
 	require.That(t, d.Revision > first.Revision && d.Loading, d)

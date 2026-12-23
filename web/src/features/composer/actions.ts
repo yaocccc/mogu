@@ -2,8 +2,6 @@ import { Methods } from '@/protocol/types'
 import { errorCode, errorMessage } from '@/protocol/errors'
 import { call, connection } from '@/stores/connection'
 import { needsNextTurn } from '@/stores/routes'
-import { applySpeed } from '@/stores/daemon'
-import type { FastRow } from './models'
 import { getTab, isBusy, send, sessionAction, tabMeta } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
@@ -62,25 +60,6 @@ export async function submit(tab: Tab, text: string, next = false): Promise<bool
     if (images.length) updateImages(tab, attachmentsOf(id).filter(a => !attachments.some(sent => sent.id === a.id)))
   }
   return send(id, text, { images: images.length ? images : undefined, behavior, onSubmit: detach })
-}
-
-const speedRequests = new Map<string, number>()
-
-export async function chooseFast(row: FastRow, level: string) {
-  if (row.chooseNative) return row.chooseNative(level)
-  const { backendId } = row
-  const gen = connection.generation
-  if (!backendId || !row.levels.includes(level) || speedRequests.get(backendId) === gen) return
-  speedRequests.set(backendId, gen)
-  try {
-    const value = await call(Methods.SpeedSet, { backendId, level })
-    if (gen === connection.generation && value.backendId === backendId) applySpeed(value)
-  } catch (e) {
-    if (gen !== connection.generation || connection.state !== 'open') return
-    toast('error', t('Cannot set Fastmode (', '无法设置 Fastmode（') + errorCode(e) + t('): ', '）：') + errorMessage(e))
-  } finally {
-    if (speedRequests.get(backendId) === gen) speedRequests.delete(backendId)
-  }
 }
 
 function compactGrant(tab: Tab | null, instructions: string) {

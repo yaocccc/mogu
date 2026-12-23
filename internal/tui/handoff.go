@@ -232,7 +232,7 @@ func (m *Model) handoffReason(reason, detail string) string {
 		return m.tr("Resolve unconfirmed operations before preparing a handoff", "存在未确认的操作结果，请先核对回执后再交接")
 	case "identity_pending":
 		return m.tr("The session is not saved yet; send a message first", "会话尚未保存，请先发送消息")
-	case "stale_binding", "selection_conflict":
+	case "stale_binding":
 		return m.tr("The session state changed meanwhile; run /handoff again", "会话状态已变化，请重新运行 /handoff")
 	case "unlocated_cwd":
 		return m.tr("This session has no valid working directory for handoff", "当前会话缺少有效工作目录，无法交接")
@@ -250,9 +250,9 @@ func filterSessionRoutes(t *tab, rows []proto.ModelRoute) []proto.ModelRoute {
 	if t == nil || (t.session == "" && t.logicalID == "") {
 		return rows
 	}
-	source := t.meta().Source
+	source := t.routeOwner()
 	if source == "" || source == "mixed" {
-		return rows
+		return nil
 	}
 	if !slices.ContainsFunc(rows, func(r proto.ModelRoute) bool { return r.BackendID != source }) {
 		return rows

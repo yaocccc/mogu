@@ -100,7 +100,7 @@ func (m *Model) queryOperations(t *tab, inspect bool) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft string, images []view.Image) step {
+func (m *Model) submitStep(t *tab, settings turnSettings, intent, text, draft string, images []view.Image) step {
 	handoff := false
 	if t.echo != nil {
 		t.echo.from = t.snapshot.ItemBase + len(t.snapshot.Items)
@@ -108,12 +108,9 @@ func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft stri
 	}
 	op := operationID()
 	t.sendingOp = op
-	maputil.Put(&t.unsent, op, echo{source: t.logicalID, draft: draft, images: images, handoff: handoff})
-	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"})
-	speed := m.submitSpeed(t, id, intent)
-	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images, Handoff: handoff}
-	p.LocalRoute = true
-	_, p.Thinking = m.selectedRoute(t)
+	maputil.Put(&t.unsent, op, echo{settings: settings, source: t.logicalID, draft: draft, images: images, handoff: handoff})
+	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: settings.route, Thinking: settings.thinking, Intent: intent, State: "submitting"})
+	p := proto.SubmitParams{Speed: settings.speed, Session: t.session, RouteID: settings.route, Thinking: settings.thinking, OperationID: op, Intent: intent, Text: text, Images: images, Handoff: handoff}
 	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: draft, op: op}, p}
 }
 func inputRejectedBeforeWrite(e *proto.Error) bool {
@@ -133,7 +130,7 @@ func commonAdmissionRefusal(e *proto.Error) bool {
 		return true
 	}
 	return e.Code == proto.CodeUnavailable && slices.Contains([]string{"binding_closing", "identity_pending", "history_unavailable", "binding_changed", "cleanup_pending",
-		"selection_conflict", "unsupported_images", "queue_limit", "active_route_mismatch", "unsupported_intent",
+		"unsupported_images", "queue_limit", "active_route_mismatch", "unsupported_intent",
 		"handoff_required", "unlocated_cwd", "settings_pending", "unsupported_thinking", "route_unavailable",
 		"model_catalog_timeout", "model_catalog_unavailable"}, e.Reason)
 }
@@ -402,46 +399,28 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 	}
 	return nil
 }
-func (m *Model) canSelectUnbound(t *tab) bool {
-	s := t.snapshot.Meta
-	return t.ready && t.logicalID != "" && s.SelectedRoute == "" && s.Availability == "available"
-}
 
-// needsNextTurn reports whether this tab's effective route or thinking choice
-// differs from the active turn's configuration, matching Web's needsNextTurn.
-func (t *tab) needsNextTurn() bool {
-	s := t.meta()
-	if s.SelectedRoute != "" && s.SelectedRoute != s.ActiveRoute {
-		return true
+func nextIntent(intents []string) string {
+	if intents == nil || slices.Contains(intents, "next") {
+		return "next"
 	}
-	return t.localRoute != "" && t.localThinking != t.snapshot.Meta.SelectedThinking
+	return ""
 }
 
 func routedIntent(t *tab, follow bool) string {
 	s := t.meta()
-	// Advertised steering and follow-up capabilities concern the active
-	// selection only. A different route or effort must wait its turn.
-	if t.needsNextTurn() {
-		return "next"
+	// A different local route or effort must wait its turn.
+	if s.ActiveRoute == "" || t.nextRouteID != "" && (t.nextRouteID != s.ActiveRoute || t.nextThinking != s.ActiveThinking) {
+		return nextIntent(s.Intents)
 	}
 	if follow {
 		if slices.Contains(s.Intents, "followUp") {
 			return "followUp"
 		}
-		if s.Intents == nil || slices.Contains(s.Intents, "next") {
-			return "next"
-		}
-		return ""
+		return nextIntent(s.Intents)
 	}
-	if !s.Busy {
-		if s.Intents == nil || slices.Contains(s.Intents, "next") {
-			return "next"
-		}
-		return ""
-	}
-	// While running, share Web's priority order: steer -> next -> followUp.
-	if s.Intents == nil {
-		return "next"
+	if !s.Busy || s.Intents == nil {
+		return nextIntent(s.Intents)
 	}
 	for _, candidate := range []string{"steer", "next", "followUp"} {
 		if slices.Contains(s.Intents, candidate) {
@@ -451,7 +430,19 @@ func routedIntent(t *tab, follow bool) string {
 	return ""
 }
 
-func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
+func (m *Model) turnSettings(t *tab, intent string) turnSettings {
+	if intent != "next" {
+		meta := t.meta()
+		return turnSettings{route: meta.ActiveRoute, backend: t.routeOwner(), thinking: meta.ActiveThinking}
+	}
+	r, level := m.nextRoute(t)
+	if t.session == "" && t.draftThinking != "" {
+		level = t.draftThinking
+	}
+	return turnSettings{route: r.RouteID, backend: r.BackendID, thinking: level, speed: m.preferredSpeed(r)}
+}
+
+func (m *Model) checkRouteSend(t *tab, settings turnSettings, intent string, images []view.Image) bool {
 	if t.creationID != "" {
 		m.notifyCreation(t, levelWarning, m.creationUnconfirmed())
 		return false
@@ -460,21 +451,24 @@ func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 		m.warn(m.tr("Session unavailable or unresolved · draft kept", "会话不可用或结果待核实 · 草稿已保留"))
 		return false
 	}
-	// Validate the effective effort, including a staged live selection while
-	// only preview data is available. Don't silently create a new session at
-	// a different effort if the preview withdrew the user's choice.
-	r, level := m.selectedRoute(t)
-	if t.session == "" && t.draftThinking != "" {
-		level = t.draftThinking
-	}
-	if level != "" && (r.RouteID != "" || t.localRoute != "") && !slices.Contains(r.Thinking, level) {
-		m.warn(m.tr("Choose a supported thinking level in /model · draft kept", "请在 /model 选择支持的思考档位 · 草稿已保留"))
+	r, known := routeByID(m.catalogRows(t), settings.route)
+	owner := t.routeOwner()
+	wrongOwner := t.session != "" && (owner == "" || owner == "mixed" || owner != settings.backend)
+	if settings.route != "" && (wrongOwner || known && settings.backend != r.BackendID) {
+		m.warn(m.tr("Route does not match session owner · draft kept", "路由与会话所属后端不符 · 草稿已保留"))
 		return false
 	}
-	// The directory describes choices and capabilities, not write permission
-	// for plain text on an already selected route.
-	if t.session != "" && t.meta().SelectedRoute != "" && len(images) == 0 {
-		return true
+	if settings.route != "" && settings.backend != "" {
+		// The accepted turn, not a preview, authorizes active text input.
+		if t.session != "" && len(images) == 0 && (intent != "next" || !m.routeCatalogReady(t)) {
+			return true
+		}
+		if intent == "next" && known && (settings.thinking != "" && !slices.Contains(r.Thinking, settings.thinking) || settings.speed != "" && !slices.Contains(r.Speeds, settings.speed)) {
+			m.warn(m.tr("Choose supported settings in /model · draft kept", "请在 /model 选择支持的档位 · 草稿已保留"))
+			return false
+		}
+	} else {
+		r = proto.ModelRoute{}
 	}
 	if !r.Available || len(images) > 0 && !r.Images {
 		switch {
@@ -683,7 +677,7 @@ func (m *Model) detachInput(t *tab) {
 	case t.sendingOp != "":
 		m.holdOperation(t, t.sendingOp)
 	case t.creating || t.sending:
-		// Create/selection/subscription, before building the submit step.
+		// Create/subscription, before building the submit step.
 		if t.echo != nil {
 			t.restoreInput(t.echo.draft, t.echo.images, t.echo.handoff)
 		}

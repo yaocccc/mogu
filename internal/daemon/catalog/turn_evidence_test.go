@@ -27,9 +27,7 @@ func TestResolveReceiptedTurn(t *testing.T) {
 			m := native("scope", "thread", "/project")
 			m.Key.Kind = "codex"
 			l := observe(t, s, "cx", m)
-			l, e := s.SelectRoute(ctx, l.ID, "route", "", 0)
-			require.NoError(t, e)
-			op := Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}
+			op := Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next"}
 			stageTestTurn(t, s, op, "input", "turn")
 			require.NoError(t, s.RecoverOperations(ctx))
 			ops, e := s.TurnCandidates(ctx, l.ID)
@@ -57,9 +55,7 @@ func TestAcceptedTurnWithoutReceipt(t *testing.T) {
 			m := native("scope", "thread", "/project")
 			m.Key.Kind = kind
 			l := observe(t, s, "one", m)
-			l, err := s.SelectRoute(ctx, l.ID, "route", "", 0)
-			require.NoError(t, err)
-			op := Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}
+			op := Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next"}
 			stageTestTurn(t, s, op, "input", "")
 			advanceTestOperation(t, s, op.ID, "send_attempting", "accepted", "")
 			require.NoError(t, s.RecoverOperations(ctx))

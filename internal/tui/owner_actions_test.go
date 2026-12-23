@@ -22,7 +22,7 @@ func ownerFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	m, d, x := boundFixture(t)
 	x.epoch, x.snapshot.Meta.BindingEpoch = 4, 4
 	x.snapshot.Meta.Phase, x.snapshot.Meta.ActiveRoute = proto.PhaseLive, "A"
-	x.localRoute = "different-next-model"
+	x.nextRouteID = "different-next-model"
 	return m, d, x
 }
 
@@ -33,7 +33,7 @@ func onlyOwnerAction(t *testing.T, d *fakeDaemon, x *tab, method string) proto.F
 	noQueuedRequest(t, d)
 	ref, err := decode[proto.SessionRef](f.Params)
 	s := x.snapshot.Meta
-	want := proto.ActionTarget{BindingEpoch: s.BindingEpoch, Phase: s.Phase, SelectionVersion: s.SelectionVersion}
+	want := proto.ActionTarget{BindingEpoch: s.BindingEpoch, Phase: s.Phase}
 	require.Thatf(t, err == nil && ref.Session == x.session && ref.Target != nil && *ref.Target == want, "want %v on %s, got %s", want, method, f.Params)
 	return f
 }
@@ -59,7 +59,8 @@ func TestColdCommandRevalidation(t *testing.T) {
 	for _, outcome := range []string{"present", "gone", "edited", "restored", "error", "revoked", "cold-epoch", "other-route"} {
 		t.Run(outcome, func(t *testing.T) {
 			m, d, x := ownerFixture(t)
-			x.localRoute = ""
+			x.nextRouteID = ""
+			x.snapshot.Meta.Source = "local"
 			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{{RouteID: "A", BackendID: "local", Available: true}}}
 			catalog := proto.CommandsResult{Commands: []proto.Command{{Name: "owner-only"}}}
 			d.on(proto.MethodSessionCommands, fixedReply(catalog, nil))
@@ -69,7 +70,7 @@ func TestColdCommandRevalidation(t *testing.T) {
 			onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
 			patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Phase = proto.PhaseCold })
 			if outcome == "other-route" {
-				x.localRoute = "B"
+				x.nextRouteID = "B"
 				m.previews[x.cwd].Routes = append(m.previews[x.cwd].Routes, proto.ModelRoute{RouteID: "B", BackendID: "other", Available: true})
 			}
 			draft := "/owner-only private arguments"
@@ -181,7 +182,9 @@ func TestOwnerStaleCommandReply(t *testing.T) {
 	require.That(t, x.commandsLoading && !x.commandsLoaded && len(x.commands) == 0)
 	drain(t, m, nextToolReply(t, m))
 	require.That(t, !x.commandsLoading && x.commandsLoaded && len(x.commands) == 1 && x.commands[0].Name == "fresh")
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.SelectionVersion++ })
+	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.BindingEpoch++ })
+	expect(t, d, proto.MethodSessionModels, nil)
+	expect(t, d, proto.MethodModelsPreview, nil)
 	require.That(t, !x.commandsLoaded && len(x.commands) == 0)
 	typeText(t, m, "/fre")
 	onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
@@ -399,14 +402,6 @@ func TestOwnerCompactReplyIndependentOfCapabilityAndPatchOrder(t *testing.T) {
 			},
 			wantToast: []string{"target changed"},
 		},
-		{
-			name:     "selection_conflict_reported_without_retry",
-			replyErr: &proto.Error{Code: proto.CodeUnavailable, Reason: "selection_conflict", Message: "target changed"},
-			patches: []func(*proto.SessionMeta){
-				func(s *proto.SessionMeta) { s.SelectionVersion++; s.Actions.Compact = true },
-			},
-			wantToast: []string{"target changed"},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d, x := ownerFixture(t)
@@ -505,7 +500,7 @@ func TestOwnerForkShortcut(t *testing.T) {
 
 func TestOwnerForkMouseAndPicker(t *testing.T) {
 	m, d, x := forkFixture(t, false, i18n.English)
-	x.localRoute = "next"
+	x.nextRouteID = "next"
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Busy, s.Actions.Fork = true, true })
 	mx, my := userHeader(t, m, "first question")
 	_, rect, ok := m.forkTarget(mx, my+1)
@@ -621,10 +616,10 @@ func TestOwnerUnsupportedInput(t *testing.T) {
 		m, d, x := thinkingFixture(t)
 		r := &m.previews[x.cwd].Routes[0]
 		r.Images = false
-		x.localRoute, x.localThinking = "A", "unsupported"
+		x.nextRouteID, x.nextThinking = "A", "unsupported"
 		draft := "keep"
 		if image {
-			x.localThinking = "high"
+			x.nextThinking = "high"
 			x.images = []view.Image{imgA}
 			draft += " [image1]"
 		}

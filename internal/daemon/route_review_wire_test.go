@@ -20,28 +20,27 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func reviewHandoff(t *testing.T, e edgeFixture) (proto.SessionMeta, uint64) {
+func reviewHandoff(t *testing.T, e edgeFixture) proto.SessionMeta {
 	m := e.warmPi(t, "warm", "warm")
 	e.await(t, "pi-create", "bound")
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "cx"})
 	next := e.newEdgeSession(e.cx, "review-cx")
-	e.submitCompleted(t, next.Session, e.cx, "switch", draft.Text+"switch", next.SelectionVersion)
-	target := coldEdge(t, e, next.LogicalID)
-	return target, target.SelectionVersion
+	e.submitCompleted(t, next.Session, e.cx, "switch", draft.Text+"switch")
+	return coldEdge(t, e, next.LogicalID)
 }
 func TestCodexSteerCompletionBeforeAck(t *testing.T) {
 	e := queueEdgeFixture(t)
-	m, v := reviewHandoff(t, e)
+	m := reviewHandoff(t, e)
 	path := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, path, map[string]any{"holdTurn": true, "completeBeforeSteerAck": true})
 	// The fake reads holdTurn after the start ACK. Let the steer itself
 	// complete the held turn before it acknowledges the steer.
-	e.submit(m.Session, e.cx, "held", "held", v, "accepted")
-	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v, Text: "steer"})
+	e.submit(m.Session, e.cx, "held", "held", "accepted")
+	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", Intent: "steer", RouteID: e.cx, Text: "steer"})
 	e.await(t, "steer", "completed")
 	e.await(t, "held", "completed")
 	writeJSON(t, path, map[string]any{"completeBeforeSteerAck": true})
-	e.submitCompleted(t, m.Session, e.cx, "after", "after", v)
+	e.submitCompleted(t, m.Session, e.cx, "after", "after")
 	require.That(t, e.cxCount(t, "turn/start") == 3 && e.cxCount(t, "turn/steer") == 1, "native send count")
 }
 func TestSharedTurnSettlementRetries(t *testing.T) {
@@ -51,10 +50,10 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	path := filepath.Join(e.cxHome, "fixture.json")
 	writeJSON(t, path, map[string]any{"holdTurn": true, "completeBeforeSteerAck": true, "holdSteerAck": true})
 	o := e.newEdgeSession(e.cx, "create")
-	h, v := o.Session, o.SelectionVersion
-	e.submit(h, e.cx, "root", "first", v, "accepted")
+	h := o.Session
+	e.submit(h, e.cx, "root", "first", "accepted")
 	b := recoveryPeer(t, e.fixture)
-	params := proto.SubmitParams{Session: h, OperationID: "steer", Text: "steer", Intent: "steer", RouteID: e.cx, ExpectedSelectionVersion: &v}
+	params := proto.SubmitParams{Session: h, OperationID: "steer", Text: "steer", Intent: "steer", RouteID: e.cx}
 	r := b.send(proto.MethodSessionSubmit, params)
 	// Wait for durable settlement of the first operation while the steer RPC
 	// is still waiting for its ACK. This isn't dependent on actor scheduling.
@@ -64,18 +63,18 @@ func TestSharedTurnSettlementRetries(t *testing.T) {
 	e.await(t, "steer", "completed")
 	b.call(proto.MethodSessionSubmit, params, nil)
 	writeJSON(t, path, map[string]any{})
-	e.submitCompleted(t, h, e.cx, "after", "after", v)
+	e.submitCompleted(t, h, e.cx, "after", "after")
 	require.That(t, e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "turn/steer") == 1, "duplicate send")
 }
 func TestColdHandoffTargetSubmit(t *testing.T) {
 	e := queueEdgeFixture(t)
-	m, v := reviewHandoff(t, e)
+	m := reviewHandoff(t, e)
 	e.stop()
 	restartEdge(t, &e)
 	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID})
 	snap := e.w.snapshot(o.Session.Session)
 	require.That(t, !snap.Meta.ReadOnly && snap.Meta.Phase == proto.PhaseCold && snap.Meta.BindingEpoch == 0, snap.Meta)
-	e.submitCompleted(t, o.Session.Session, e.cx, "cold-next", "cold-next", v)
+	e.submitCompleted(t, o.Session.Session, e.cx, "cold-next", "cold-next")
 	s := e.w.until(o.Session.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return slices.ContainsFunc(s.Items, func(it view.Item) bool { return it.Text == "cold-next" })
 	})
@@ -94,7 +93,7 @@ func TestColdHandoffTargetSubmit(t *testing.T) {
 	})
 	require.That(t, o.Session.Phase == proto.PhaseCold && o.Session.ReadOnly, o.Session)
 	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubscribe, proto.SessionRef{Session: o.Session.Session})
-	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: o.Session.Session, RouteID: e.cx, OperationID: "missing", Text: "no", Intent: "next", ExpectedSelectionVersion: &v})
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: o.Session.Session, RouteID: e.cx, OperationID: "missing", Text: "no", Intent: "next"})
 	require.That(t, e.cxCount(t, "turn/start") == 2, "dispatched to a missing history")
 }
 
@@ -114,8 +113,7 @@ func TestHandledReceiptRetries(t *testing.T) {
 				state = "accepted"
 			}
 			daemon.InstallReviewFault(e.s, "handled", state)
-			v := m.SelectionVersion
-			params := proto.SubmitParams{Session: m.Session, OperationID: "handled", Intent: "next", RouteID: e.pi, ExpectedSelectionVersion: &v, Text: "/fixture-handled"}
+			params := proto.SubmitParams{Session: m.Session, OperationID: "handled", Intent: "next", RouteID: e.pi, Text: "/fixture-handled"}
 			_ = e.w.wait(e.w.send(proto.MethodSessionSubmit, params), nil)
 			e.await(t, "handled", "completed")
 			e.w.call(proto.MethodSessionSubmit, params, nil)
@@ -128,7 +126,7 @@ func TestHandledReceiptRetries(t *testing.T) {
 func TestPiStopPreconditions(t *testing.T) {
 	e := queueEdgeFixture(t)
 	info := e.newEdgeSession(e.pi, "source")
-	e.submitCompleted(t, info.Session, e.pi, "first", "first question", info.SelectionVersion)
+	e.submitCompleted(t, info.Session, e.pi, "first", "first question")
 	peer := e.connect(t)
 	m := peer.snapshot(info.Session).Meta
 	require.That(t, m.LogicalID != "" && m.LogicalID == info.LogicalID && !m.ReadOnly, m)
@@ -151,7 +149,7 @@ func TestPiStopPreconditions(t *testing.T) {
 func TestPresentationBurstUsesCache(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := openEdgePi(e)
-	e.submit(m.Session, e.pi, "stream", "/fixture-hold", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.pi, "stream", "/fixture-hold", "accepted")
 	waitFor(t, time.Second, "presentation cache", func() bool {
 		ready, n := daemon.PresentationBurst(e.s, m.Session)
 		require.That(t, !ready || n == 0, n)
@@ -205,11 +203,11 @@ func TestForceCloseDoesNotBlockSubscriber(t *testing.T) {
 	route := pv.Routes[0].RouteID
 	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cwd, RouteID: route, CreationID: "c"})
 	h := o.Session.Session
-	v := a.snapshot(h).Meta.SelectionVersion
+	a.snapshot(h)
 	c.snapshot(h)
 	entered := make(chan struct{}, 1)
 	d.Plan("one", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: make(chan struct{})}})
-	params := proto.SubmitParams{Session: h, RouteID: route, Intent: "next", OperationID: "one", ExpectedSelectionVersion: &v, Text: "once"}
+	params := proto.SubmitParams{Session: h, RouteID: route, Intent: "next", OperationID: "one", Text: "once"}
 	ack := a.send(proto.MethodSessionSubmit, params)
 	waitRouteSignal(t, entered, 3*time.Second, "no write")
 	closeID := b.send(proto.MethodSessionClose, proto.SessionCloseParams{Session: h, Force: true})

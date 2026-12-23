@@ -29,7 +29,6 @@ async function setup(keepLocal = false, plugins?: string[]) {
   await reply(Methods.SessionsLive, { sessions: [] })
   await reply(Methods.ProjectsList, { projects: [] })
   if (!keepLocal) store.newDraft()
-  await reply(Methods.SpeedList, [{ backendId: firstRoute.backendId, level: 'normal', revision: 1 }])
   return { connection, daemonStore, store, ext, state, actions, Composer, ModelControls, HeaderStatus, sock, reply, fail, pending }
 }
 
@@ -41,7 +40,7 @@ const firstRoute: ModelRoute = {
 }
 const secondRoute = { ...firstRoute, routeId: 'r2', model: 'fixture-second', name: 'Two' }
 const catalog = { defaultRoute: firstRoute.routeId, routes: [firstRoute, secondRoute] }
-const routed = { logicalId: 'L', selectedRoute: firstRoute.routeId, activeRoute: firstRoute.routeId }
+const routed = { logicalId: 'L', activeRoute: firstRoute.routeId }
 
 async function acceptSubmit(env: Env) {
   const params = env.pending(Methods.SessionSubmit)!.params as SubmitParams
@@ -93,7 +92,7 @@ async function type(w: VueWrapper, text: string) {
 }
 
 describe('owner actions', () => {
-  const target = { phase: 'live' as const, bindingEpoch: 7, selectionVersion: 3 }
+  const target = { phase: 'live' as const, bindingEpoch: 7 }
 
   it.each([{}, { phase: 'cold' as const, actions: { commands: true } }, { readOnly: true, actions: { commands: true } }])('never probes commands from completion or help: %j', async over => {
     const env = await setup()
@@ -199,7 +198,7 @@ describe('owner actions', () => {
     expect(help.text()).not.toContain('[instructions]')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     expect((await env.reply(Methods.SessionCompact, {})).params).toEqual({
-      session: 'h', target: { phase: 'live', bindingEpoch: 0, selectionVersion: 0 },
+      session: 'h', target: { phase: 'live', bindingEpoch: 0 },
     })
     expect(env.pending(Methods.SessionCommands)).toBeUndefined()
   })
@@ -354,21 +353,33 @@ describe('owner actions', () => {
     expect(env.state.attachmentsOf(tab.id)).toEqual([image])
   })
 
-  it('rejects a send if the route changes during thinking discovery', async () => {
+  it.each(['steer', 'followUp'] as const)('targets the accepted input on explicit %s', async behavior => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { ...routed, selectedThinking: 'high' })
+    const tab = await liveTab(env, 'h', { ...routed, busy: true, activeThinking: 'medium', thinking: 'off' })
+    tab.staged = { routeId: secondRoute.routeId, thinking: 'high' }
+    const sent = env.store.send(tab.id, 'continue', { behavior })
+    await env.reply(Methods.SessionModels, catalog)
+    const request = await acceptSubmit(env)
+    expect(request).toMatchObject({ intent: behavior, routeId: firstRoute.routeId, thinking: 'medium' })
+    expect(request).not.toHaveProperty('speed')
+    expect(await sent).toBe(true)
+    expect(tab.staged).toEqual({ routeId: secondRoute.routeId, thinking: 'high' })
+  })
+
+  it('keeps the original input when the next route changes during thinking discovery', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, activeThinking: 'high' })
     const sent = env.actions.submit(tab, 'draft')
     tab.staged = { routeId: secondRoute.routeId }
     await env.reply(Methods.SessionModels, catalog)
-    expect(await sent).toBe(false)
-    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
-    expect(tab.draft).toBe('draft')
+    expect(await acceptSubmit(env)).toMatchObject({ routeId: firstRoute.routeId, thinking: 'high', text: 'draft' })
+    expect(await sent).toBe(true)
     expect(tab.staged).toEqual({ routeId: secondRoute.routeId })
   })
 
-  it.each(['next', 'steer'] as const)('does not send an unsupported shared thinking choice on %s', async intent => {
+  it.each(['next', 'steer'] as const)('does not send an unsupported active thinking choice on %s', async intent => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { ...routed, busy: intent === 'steer', selectedThinking: 'unsupported' })
+    const tab = await liveTab(env, 'h', { ...routed, busy: intent === 'steer', activeThinking: 'unsupported' })
     const sent = env.store.send(tab.id, 'draft', { behavior: intent === 'steer' ? 'steer' : undefined })
     await env.reply(Methods.SessionModels, catalog)
     expect(await sent).toBe(false)
@@ -538,6 +549,26 @@ describe('input history', () => {
 })
 
 describe('first send and staged settings', () => {
+  it('pins the displayed model and speed through a change of default and later edits', async () => {
+    const env = await setup()
+    const tab = env.store.activeTab.value!
+    const route = { ...firstRoute, speeds: ['normal', 'fast'] }
+    const { rememberSpeed } = await import('@/stores/routes')
+    const loading = env.state.loadPreview(tab)
+    await env.reply(Methods.ModelsPreview, { ...catalog, routes: [route, secondRoute] })
+    await loading
+    rememberSpeed(route, 'fast')
+    const sent = env.actions.submit(tab, 'pinned')
+    rememberSpeed(route, 'normal')
+    await env.reply(Methods.ModelsPreview, { defaultRoute: secondRoute.routeId, routes: [route, secondRoute] })
+    const session = { session: 'new', logicalId: 'L' }
+    const request = await env.reply(Methods.SessionNew, { session })
+    expect(request.params).toMatchObject({ routeId: route.routeId, thinking: 'high' })
+    await env.reply(Methods.SessionSubscribe, snapshot('new', 1, [], { ...session, activeRoute: secondRoute.routeId }))
+    expect(await acceptSubmit(env)).toMatchObject({ routeId: route.routeId, thinking: 'high', speed: 'fast' })
+    expect(await sent).toBe(true)
+  })
+
   it('passes the staged route and level through creation and the first submission', async () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
@@ -546,26 +577,25 @@ describe('first send and staged settings', () => {
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
     const sent = env.actions.submit(tab, 'go')
     await env.reply(Methods.ModelsPreview, catalog)
-    const session = { session: 'h1', logicalId: 'L', selectedRoute: 'r2', selectedThinking: 'medium', cwd: tab.cwd }
+    const session = { session: 'h1', logicalId: 'L', cwd: tab.cwd }
     const f = await env.reply(Methods.SessionNew, { session })
     expect(f.params).toEqual({ cwd: tab.cwd, routeId: 'r2', creationId: expect.any(String), thinking: 'medium' })
     await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, [], session))
     expect(await acceptSubmit(env)).toMatchObject({ session: 'h1', routeId: 'r2', thinking: 'medium', text: 'go', intent: 'next' })
     await expect(sent).resolves.toBe(true)
-    expect(env.store.getTab(tab.id)!.staged).toEqual({})
+    expect(env.store.getTab(tab.id)!.staged).toEqual({ routeId: 'r2', thinking: 'medium' })
   })
 
-  it('submits a saved session’s staged route with its text, without changing the shared selection', async () => {
+  it('submits a saved session’s staged route with its text, without changing the active input', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'c1', { ...routed, phase: 'cold', file: '/s/c1.jsonl', selectionVersion: 3 })
+    const tab = await liveTab(env, 'c1', { ...routed, phase: 'cold', file: '/s/c1.jsonl' })
     const { chooseRoute } = await import('@/stores/routes')
     expect(await chooseRoute(tab, secondRoute)).toBe(true)
-    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     const sent = env.actions.submit(tab, 'go')
     await env.reply(Methods.SessionModels, catalog)
     expect(await acceptSubmit(env)).toMatchObject({
-      session: 'c1', routeId: 'r2', localRoute: true, expectedSelectionVersion: 3, intent: 'next', text: 'go',
+      session: 'c1', routeId: 'r2', intent: 'next', text: 'go',
     })
     await expect(sent).resolves.toBe(true)
   })
@@ -582,7 +612,6 @@ describe('first send and staged settings', () => {
     await expect(sent).resolves.toBe(false)
     expect(tab.draft).toBe('go')
     expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
-    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
   })
 
   it('does not create or submit when the staged route becomes unavailable', async () => {
@@ -624,7 +653,7 @@ describe('running sessions', () => {
 
   async function routedBusy(over: Partial<SessionMeta>) {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r', busy: true, status: 'working', ...over })
+    const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r', busy: true, status: 'working', ...over })
     return { env, tab, w: mountComposer(env, tab) }
   }
   const submitted = (env: Env) => env.pending(Methods.SessionSubmit)?.params as { operationId: string; intent: string; text: string } | undefined
@@ -704,7 +733,7 @@ describe('running sessions', () => {
   })
 
   it('a staged thinking change forces next instead of steering the active turn', async () => {
-    const { env, tab, w } = await routedBusy({ intents: ['steer', 'next', 'followUp'], selectedThinking: 'low' })
+    const { env, tab, w } = await routedBusy({ intents: ['steer', 'next', 'followUp'], activeThinking: 'low' })
     tab.staged = { routeId: 'r', thinking: 'high' }
     await type(w, 'deeper')
     expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/next turn/)
@@ -746,7 +775,7 @@ describe('running sessions', () => {
     void env.store.takeBackQueued(env.store.getTab(tab.id)!)
     await flush()
     const f = await env.reply(Methods.SessionDequeue, { steering: ['first'], followUp: ['second'] })
-    expect(f.params).toEqual({ session: 'h6', target: { phase: 'live', bindingEpoch: 0, selectionVersion: 0 } })
+    expect(f.params).toEqual({ session: 'h6', target: { phase: 'live', bindingEpoch: 0 } })
     expect(env.store.getTab(tab.id)!.draft).toBe('first\n\nsecond\n\nmine')
   })
 
@@ -1438,7 +1467,7 @@ describe('completion', () => {
 describe('session.editor and the model panel', () => {
   it('stages a local model on the owning backend and hides foreign backends', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'pi-a', { logicalId: 'A', source: 'pi', selectedRoute: 'pi', activeRoute: 'pi', busy: true, intents: ['steer', 'next'], actions: { handoff: true } })
+    const tab = await liveTab(env, 'pi-a', { logicalId: 'A', source: 'pi', activeRoute: 'pi', busy: true, intents: ['steer', 'next'], actions: { handoff: true } })
     const w = mountComposer(env, tab)
     const model = { routeId: 'pi', model: 'm', backendId: 'pi', backendName: 'Pi', available: true, thinking: ['low', 'high'] }
     const second = { ...model, routeId: 'pi-2', model: 'm2' }
@@ -1464,12 +1493,11 @@ describe('session.editor and the model panel', () => {
     slide(0)
     await flush()
     expect(w.get('[data-testid=model-thinking]').text()).toBe('low')
-    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
     await type(w, 'next request')
     await w.get('[data-testid=send]').trigger('click')
     expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({
-      session: 'pi-a', text: 'next request', routeId: 'pi-2', thinking: 'low', intent: 'next', localRoute: true,
+      session: 'pi-a', text: 'next request', routeId: 'pi-2', thinking: 'low', intent: 'next',
     })
     await env.fail(Methods.SessionSubmit, 'bad_request')
     expect(tab.draft).toBe('next request')
@@ -1529,7 +1557,6 @@ describe('session.editor and the model panel', () => {
     await flush()
     expect(tab.staged).toEqual({ routeId: 'r2', thinking: 'high' })
     expect(w.get('[data-testid="model-name"]').text()).toBe('fixture-second')
-    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     expect(env.state.composer.panelTab).toBe('')
     const sent = env.actions.submit(tab, 'go')
     expect(await acceptSubmit(env)).toMatchObject({ session: 'h9', routeId: 'r2', thinking: 'high', intent: 'next' })
@@ -1582,7 +1609,6 @@ describe('session.editor and the model panel', () => {
     click('[data-model="p2"]')
     await flush()
     expect(tab.staged).toEqual({ routeId: 'r2', thinking: '' })
-    expect(env.sock().methods()).not.toContain(Methods.SessionSelectRoute)
     expect(env.sock().methods()).not.toContain(Methods.SessionNew)
     expect(w.get('[data-testid="model-name"]').text()).toBe('p2')
     expect(w.find('[data-testid="model-thinking"]').exists()).toBe(false)
@@ -1591,41 +1617,7 @@ describe('session.editor and the model panel', () => {
     expect(document.querySelector('[data-testid="thinking-levels"]')).toBeNull()
   })
 
-  it('shows live shared speed, keeps the preference on failure and hides unavailable levels', async () => {
-    const env = await setup()
-    const tab = await liveTab(env, 'h10', { ...routed, model: { id: 'gpt-x', provider: 'openai-codex' }, thinking: 'high', speed: 'fast' })
-    const route = { ...firstRoute, model: 'gpt-x', provider: 'openai-codex', thinking: ['high'], sharedSpeed: true, speeds: ['normal', 'fast', 'ultrafast'] }
-    env.sock().event('speed.changed', { backendId: route.backendId, level: 'fast', revision: 2 })
-    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
-    wrappers.push(w)
-    await env.reply(Methods.SessionModels, { routes: [route] })
-    expect(w.get('[data-testid="model-name"]').text()).toBe('gpt-x')
-    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
-    expect(w.get('[data-testid="model-thinking"]').text()).toBe('high')
-    env.state.openPanel(tab)
-    await flush()
-    await env.reply(Methods.SessionModels, { routes: [route] })
-    const row = document.querySelector('[data-testid="fastmode"]')!
-    ;(row.querySelectorAll('button')[2] as HTMLButtonElement).click()
-    await flush()
-    expect(env.pending(Methods.SpeedSet)?.params).toEqual({ backendId: route.backendId, level: 'ultrafast' })
-    await env.fail(Methods.SpeedSet, 'backend')
-    expect(env.daemonStore.daemon.speeds.get(route.backendId)?.level).toBe('fast')
-    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
-    env.sock().event('speed.changed', { backendId: route.backendId, level: 'normal', revision: 3 })
-    await flush()
-    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
-    const live = tab.snapshot!.meta
-    tab.snapshot = snapshot('h10', 2, [], { ...live, speed: undefined })
-    await flush()
-    expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
-    tab.snapshot = snapshot('h10', 3, [], live)
-    await flush()
-    expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
-    env.state.composer.previews[env.state.previewKey(tab)].routes = [{ ...route, speeds: [] }]
-    await flush()
-    expect(document.querySelector('[data-testid="fastmode"]')).toBeNull()
-  })
+
 })
 
 describe('route panel', () => {
@@ -1651,24 +1643,7 @@ describe('route panel', () => {
     expect(label.classes()).toContain('wrap-anywhere')
   })
 
-  it('edits a shared speed for the selected instance despite another instance and a late event', async () => {
-    const env = await setup()
-    const tab = env.store.newDraft()
-    const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
-    wrappers.push(w)
-    const work = { ...firstRoute, backendId: 'work', sharedSpeed: true, speeds: ['normal', 'fast'] }
-    const home = { ...work, backendId: 'home', routeId: 'h' }
-    env.sock().event('speed.changed', { backendId: 'work', level: 'fast', revision: 3 })
-    env.sock().event('speed.changed', { backendId: 'work', level: 'normal', revision: 2 })
-    env.sock().event('speed.changed', { backendId: 'home', level: 'normal', revision: 4 })
-    await env.reply(Methods.ModelsPreview, { routes: [work, home], defaultRoute: work.routeId })
-    await w.get('[data-testid="model-button"]').trigger('click')
-    const row = document.querySelector('[data-testid="fastmode"]')!
-    expect(row.querySelector('[aria-pressed="true"]')!.textContent?.trim()).toBe('fast x2.5')
-    ;(row.querySelector('button') as HTMLButtonElement).click()
-    await flush()
-    expect(env.pending(Methods.SpeedSet)?.params).toEqual({ backendId: 'work', level: 'normal' })
-  })
+
 
   it('labels inherited speed and only offers the tiers in the Codex catalog', async () => {
     const env = await setup()
@@ -1707,12 +1682,12 @@ describe('route panel', () => {
     const fresh = env.store.newDraft('/other')
     const first = env.store.send(fresh.id, 'first')
     await env.reply(Methods.ModelsPreview, { defaultRoute: 'r', routes: [route] })
-    await env.reply(Methods.SessionNew, { session: { session: 'new', logicalId: 'N', selectedRoute: 'r' } })
-    await env.reply(Methods.SessionSubscribe, snapshot('new', 1, [], { logicalId: 'N', selectedRoute: 'r' }))
+    await env.reply(Methods.SessionNew, { session: { session: 'new', logicalId: 'N' } })
+    await env.reply(Methods.SessionSubscribe, snapshot('new', 1, [], { logicalId: 'N', activeRoute: 'r' }))
     await submit('N', 'fast')
     expect(await first).toBe(true)
 
-    const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
+    const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r' })
     const w = mount(env.ModelControls, { props: { tab } })
     wrappers.push(w)
     const second = env.store.send(tab.id, 'second')
@@ -1720,11 +1695,16 @@ describe('route panel', () => {
     expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
     await submit('L', 'fast')
     expect(await second).toBe(true)
+    tab.staged = { routeId: 'later', thinking: 'high' }
     for (const behavior of ['steer', 'followUp'] as const) {
       const sent = env.store.send(tab.id, 'continue', { behavior })
+      const params = env.pending(Methods.SessionSubmit)?.params
+      expect(params).toMatchObject({ intent: behavior, routeId: 'r' })
+      expect(params).not.toHaveProperty('thinking')
       await submit('L')
       expect(await sent).toBe(true)
     }
+    tab.staged = {}
     env.state.nativeSpeedRow(tab)!.chooseNative!('normal')
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('normal')
     const standard = env.store.send(tab.id, 'standard')
@@ -1748,7 +1728,7 @@ describe('route panel', () => {
 
   it('isolates speed by daemon, backend, provider and model, ignores unsupported tiers and clears on auto', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
+    const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r' })
     const route = { routeId: 'r', provider: 'codex', model: 'm', backendId: 'cx', backendName: 'Codex', name: 'M', images: false, available: true, speeds: ['normal', 'fast', 'ultrafast'] }
     const { chooseRoute, preferredSpeed } = await import('@/stores/routes')
     const other = { ...route, backendId: 'other', routeId: 'b' }
@@ -1756,7 +1736,7 @@ describe('route panel', () => {
     env.state.composer.previews[key] = { current: { id: 'm' }, models: [], thinking: '', routes: [route, other] }
     env.state.nativeSpeedRow(tab)!.chooseNative!('ultrafast')
     expect(preferredSpeed(route)).toBe('ultrafast')
-    expect(preferredSpeed({ ...route, sharedSpeed: true })).toBeUndefined()
+
     expect(preferredSpeed({ ...route, provider: 'another' })).toBeUndefined()
     expect(preferredSpeed({ ...route, model: 'another' })).toBeUndefined()
     await chooseRoute(tab, other)
@@ -1781,7 +1761,7 @@ describe('route panel', () => {
 
   it('uses the advertised native speed for the next Codex request without calling Pi', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
+    const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r', speed: 'normal', model: { id: 'live-model' } })
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     const model = { routeId: 'r', provider: 'codex', model: 'test', backendId: 'cx', available: true, speeds: ['normal','fast','ultrafast'] }
@@ -1796,7 +1776,7 @@ describe('route panel', () => {
     click('[data-speed="ultrafast"]')
     await flush()
     expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(2)
-    expect(env.pending(Methods.SpeedSet)).toBeUndefined()
+    expect(w.get('[data-testid="model-button"]').attributes('title')).toMatch(/test.*ultrafast\n.*live-model.*normal/)
     const sent = env.store.send(tab.id, 'hello')
     const req = env.pending(Methods.SessionSubmit)?.params as {operationId:string;speed:string}
     expect(req.speed).toBe('ultrafast')
@@ -1816,9 +1796,9 @@ describe('route panel', () => {
     expect(w.get('[data-testid="model-thinking"]').text()).toBe('high')
     const sent = env.store.send(tab.id, 'draft')
     await env.reply(Methods.ModelsPreview, { routes: [{ ...route, thinking: ['medium'] }] })
-    const created = await env.reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L', selectedRoute: 'r' } })
+    const created = await env.reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L' } })
     expect(created.params).toMatchObject({ routeId: 'r', thinking: 'medium' })
-    await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L', selectedRoute: 'r', selectedThinking: 'medium' }))
+    await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L', activeRoute: 'r', activeThinking: 'medium' }))
     const req = env.pending(Methods.SessionSubmit)?.params as { operationId: string }
     expect(req).toMatchObject({ routeId: 'r', thinking: 'medium' })
     await env.reply(Methods.SessionSubmit, { logicalId: 'L', operationId: req.operationId, state: 'accepted' })
@@ -1827,7 +1807,7 @@ describe('route panel', () => {
 
   it('revalidates a live choice when the pending catalog arrives without changing the active turn', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r', selectedRoute: 'r', selectedThinking: 'high', thinking: 'high' })
+    const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r', activeThinking: 'high', thinking: 'high' })
     tab.staged = { routeId: 'r', thinking: 'xhigh' }
     const w = mount(env.ModelControls, { props: { tab } })
     wrappers.push(w)
@@ -1836,10 +1816,11 @@ describe('route panel', () => {
     await env.reply(Methods.SessionModels, { routes: [{ ...route, thinking: ['off'] }] })
     expect(w.find('[data-testid="model-thinking"]').exists()).toBe(false)
     const req = env.pending(Methods.SessionSubmit)?.params as { operationId: string }
-    expect(req).toMatchObject({ routeId: 'r', thinking: '', intent: 'next' })
+    expect(req).toMatchObject({ routeId: 'r', intent: 'next' })
+    expect(req).not.toHaveProperty('thinking')
     await env.reply(Methods.SessionSubmit, { logicalId: 'L', operationId: req.operationId, state: 'accepted' })
     expect(await sent).toBe(true)
-    expect(tab.snapshot?.meta.selectedThinking).toBe('high')
+    expect(tab.snapshot?.meta.activeThinking).toBe('high')
   })
 
   it('refreshes cached Pi models when the panel opens without staging a choice', async () => {
@@ -1857,24 +1838,24 @@ describe('route panel', () => {
     expect(tab.staged.routeId).toBeUndefined()
   })
 
-  it('shows the authoritative thinking slider and Codex Fastmode pills and multiplier on a routed draft', async () => {
+  it('shows the authoritative thinking slider and Codex Fastmode pills and speed label on a routed draft', async () => {
     const env = await setup()
-    env.sock().event('speed.changed', { backendId: 'cx', level: 'fast', revision: 1 })
     const tab = env.store.newDraft()
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     const codex = { routeId: 'cx:m', backendId: 'cx', backendName: 'Codex', name: 'M', model: 'm', provider: 'openai-codex', available: true, thinking: ['low', 'high'] }
     const pi = { ...codex, routeId: 'pi:m', backendId: 'pi', backendName: 'Pi', provider: 'other' }
-    const shared = { ...codex, sharedSpeed: true, speeds: ['normal', 'fast', 'ultrafast'] }
-    await env.reply(Methods.ModelsPreview, { routes: [shared, pi], defaultRoute: codex.routeId, thinking: 'low' })
+    const local = { ...codex, images: false, speeds: ['normal', 'fast', 'ultrafast'] }
+    ;(await import('@/stores/routes')).rememberSpeed(local, 'fast')
+    await env.reply(Methods.ModelsPreview, { routes: [local, pi], defaultRoute: codex.routeId, thinking: 'low' })
     await w.get('[data-testid="model-button"]').trigger('click')
     const trigger = w.get('[data-testid="model-button"]')
     expect(trigger.element.firstElementChild).toBe(trigger.get('[data-testid="model-backend"]').element)
     expect(trigger.get('[data-testid="model-backend"]').text()).toBe('Codex')
     expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
-    expect(w.get('[data-testid="model-button"]').attributes('title')).toContain('x2.5')
+    expect(w.get('[data-testid="model-button"]').attributes('title')).toContain('fast')
     const selected = (selector: string) => document.querySelector(selector + ' [aria-pressed="true"]')!
-    expect(selected('[data-testid="fastmode"]').textContent?.trim()).toBe('fast x2.5')
+    expect(selected('[data-testid="fastmode"]').textContent?.trim()).toBe('fast')
     expect(selected('[data-testid="fastmode"]').classList.contains('border-accent')).toBe(true)
     expect(slider().getAttribute('aria-valuetext')).toBe('high')
     slide(0); await flush()
@@ -1903,7 +1884,7 @@ describe('route panel', () => {
 
   it('restores only successful choices on routed sessions and checks current support', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' })
+    const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r' })
     const { chooseRoute, preferredThinking } = await import('@/stores/routes')
     const route = { routeId: 'r', backendId: 'cx', backendName: 'Codex', name: 'M', model: 'm', provider: 'p', available: true, images: false, thinking: ['low', 'xhigh', 'medium', 'high'] }
     expect(await chooseRoute(tab, route)).toBe(true)
@@ -1914,7 +1895,6 @@ describe('route panel', () => {
     expect(tab.staged.thinking).toBe('low')
     expect(await chooseRoute(tab, { ...route, routeId: 'new-id' })).toBe(true)
     expect(tab.staged).toEqual({ routeId: 'new-id', thinking: 'low' })
-    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     expect(preferredThinking({ ...route, thinking: ['xhigh', 'medium'] })).toBe('medium')
     expect(preferredThinking({ ...route, thinking: ['xhigh'] })).toBe('xhigh')
     expect(preferredThinking({ ...route, thinking: [] })).toBe('')
@@ -1968,7 +1948,6 @@ describe('route panel', () => {
     await panel.trigger('keydown', { key: 'Tab', shiftKey: true })
     expect([filter(), focused()]).toEqual(['cx', 'other'])
     expect(tab.staged.routeId).toBeUndefined()
-    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     await panel.trigger('keydown', { key: 'ArrowUp' })
     expect(panel.get('[data-focused]').text()).toMatch(/Thinking|思考档位/)
     await panel.trigger('keydown', { key: 'ArrowUp' })
@@ -2129,7 +2108,6 @@ describe('model panel keys and remembered group', () => {
     await press('Tab') // All: both models are now in the same list.
     expect(panel.querySelectorAll('[role="option"]')).toHaveLength(2)
     expect(tab.staged).toEqual({})
-    expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     await press('ArrowDown')
     expect(document.activeElement).toBe(panel)
     await press(' ')

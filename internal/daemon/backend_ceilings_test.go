@@ -27,7 +27,7 @@ func TestConfiguredBackendCeilings(t *testing.T) {
 
 	controller := driver.Capabilities{SetThinking: true, Images: true, Steer: true}
 	native := controller
-	controller.RequireAppliedSelection = true
+	controller.RequireVerifiedSettings = true
 	controller.Fork, controller.Compact, controller.CompactInstructions = true, true, true
 	controller.Commands = true
 	controller.Dequeue, controller.FollowUp = true, true

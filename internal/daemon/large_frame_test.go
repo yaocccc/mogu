@@ -142,10 +142,10 @@ func testSessionCall(t testing.TB, f proto.Frame) sessionCall {
 }
 
 func TestSubmitCallSeparatesHandleAndDurableBody(t *testing.T) {
-	frame := proto.Frame{Method: proto.MethodSessionSubmit, Params: json.RawMessage(`{"session":"h","operationId":"op","expectedSelectionVersion":0,"images":[{"mimeType":"image/png","data":"YQ=="}],"future":1}`)}
+	frame := proto.Frame{Method: proto.MethodSessionSubmit, Params: json.RawMessage(`{"session":"h","operationId":"op","images":[{"mimeType":"image/png","data":"YQ=="}],"future":1}`)}
 	c := testSessionCall(t, frame)
 	v := c.submit
-	require.That(t, c.ref.Session == "h" && c.Params == nil && v != nil && v.Session == "" && v.OperationID == "op" && v.ExpectedSelectionVersion != nil && len(v.Images) == 1 && v.Images[0].Data == "YQ==", "lost submit body or retained transient data")
+	require.That(t, c.ref.Session == "h" && c.Params == nil && v != nil && v.Session == "" && v.OperationID == "op" && len(v.Images) == 1 && v.Images[0].Data == "YQ==", "lost submit body or retained transient data")
 	// Submit-specific errors wait until after the normal handle check.
 	frame.Params = json.RawMessage(`{"session":"h","images":42}`)
 	c = testSessionCall(t, frame)

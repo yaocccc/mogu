@@ -107,9 +107,7 @@ func codexDisplayAttempt(t *testing.T, id string) (*handle, catalog.Operation) {
 	key := w.Source().Key
 	logical, _, err := index.Observe(ctx, "cx", driver.Metadata{Key: key, CWD: "/fixture"})
 	require.NoError(t, err)
-	logical, err = index.SelectRoute(ctx, logical.ID, "route", "", 0)
-	require.NoError(t, err)
-	op, _, err := index.RegisterOperation(ctx, catalog.Operation{ID: id, LogicalID: logical.ID, Route: "route", Intent: "next", Version: logical.SelectionVersion}, []byte("once"))
+	op, _, err := index.RegisterOperation(ctx, catalog.Operation{ID: id, LogicalID: logical.ID, Route: "route", Intent: "next"}, []byte("once"))
 	require.NoError(t, err)
 	op, err = index.AdvanceOperation(ctx, op.ID, "registered", "send_attempting", "", "")
 	require.NoError(t, err)
@@ -356,15 +354,12 @@ func TestCodexWorkingCallProgress(t *testing.T) {
 func TestCodexWorkingThinkingTracksAcceptedTurn(t *testing.T) {
 	h := codexDisplayHandle(t)
 	h.routes.sending = nil
-	h.routes.selected, h.routes.active = "r", "r"
-	h.routes.thinking, h.routes.activeThinking = "high", "high"
+	h.routes.active = "r"
+	h.routes.activeThinking = "high"
 	h.routes.turns = map[string][]catalog.Operation{"a": {{ID: "first"}}}
 	h.beginRouteWork("a")
 	m := h.meta()
-	require.Thatf(t, m.Thinking == "high" && m.SelectedThinking == "high", "missing accepted effort: %q / %q", m.Thinking, m.SelectedThinking)
-	h.routes.thinking = "low"
-	m = h.meta()
-	require.That(t, m.Thinking == "high" && m.SelectedThinking == "low", "selection changed the running turn")
+	require.That(t, m.Thinking == "high" && m.ActiveThinking == "high", m.Thinking, m.ActiveThinking)
 	h.endRouteWork()
 	h.routes.activeThinking = ""
 	h.routes.turns = map[string][]catalog.Operation{"b": {{ID: "next"}}}

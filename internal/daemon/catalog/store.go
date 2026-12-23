@@ -42,11 +42,10 @@ type Store struct {
 	scans  map[scanScope]*scanPass
 }
 type Logical struct {
-	ID, RawCWD, CWD, Name, ParentID, SelectedRoute, Thinking string
-	SelectionVersion                                         uint64
-	Hidden                                                   bool
-	Created, Activity                                        int64
-	ProjectCWD                                               string // empty for imported native sessions
+	ID, RawCWD, CWD, Name, ParentID string
+	Hidden                          bool
+	Created, Activity               int64
+	ProjectCWD                      string // empty for imported native sessions
 }
 
 // MatchesCWD reports whether a native metadata CWD still matches this logical
@@ -302,7 +301,7 @@ func validate(instance string, m driver.Metadata) error {
 
 // A single NUL cannot be a valid raw CWD. It records a known empty CWD
 // without treating discarded or ambiguous legacy empty text as evidence.
-const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,project_cwd,name,coalesce(parent_logical_id,''),selected_route,selected_thinking,selection_version,hidden,created,activity`
+const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,project_cwd,name,coalesce(parent_logical_id,''),hidden,created,activity`
 
 type row interface{ Scan(...any) error }
 
@@ -352,7 +351,7 @@ func scanNativeRef(r row) (ref NativeRef, err error) {
 }
 
 func logicalDest(v *Logical) []any {
-	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.ProjectCWD, &v.Name, &v.ParentID, &v.SelectedRoute, &v.Thinking, &v.SelectionVersion, &v.Hidden, &v.Created, &v.Activity}
+	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.ProjectCWD, &v.Name, &v.ParentID, &v.Hidden, &v.Created, &v.Activity}
 }
 
 // Reuse scan destinations within one query. Logical has only scalar fields,

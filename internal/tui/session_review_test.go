@@ -177,7 +177,7 @@ func rejectFirstSend(t *testing.T, m *Model, d *fakeDaemon, info proto.SessionIn
 
 func TestRoutedFirstSubscribeFailure(t *testing.T) {
 	m, d, x := routedFixture(t)
-	info := proto.SessionInfo{Session: "h", LogicalID: "L", SelectedRoute: "A", SelectionVersion: 4}
+	info := proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx"}
 	d.on(proto.MethodSessionSubscribe, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable}))
 	x.editor.SetValue("first [image1]")
 	x.images = []view.Image{{MimeType: "image/png", Data: "AQID"}}
@@ -196,15 +196,15 @@ func TestRoutedFirstSubscribeFailure(t *testing.T) {
 	require.That(t, p.Text == "first [image1]" && len(p.Images) == 1 && p.OperationID != "" && x.operations[p.OperationID].State == "accepted" && len(x.unsent) == 0, p)
 }
 
-func TestFirstSubscribeRejectsChangedSelection(t *testing.T) {
+func TestFirstSubscribeRejectsChangedOwner(t *testing.T) {
 	m, d, x := routedFixture(t)
-	info := proto.SessionInfo{Session: "h", LogicalID: "L", SelectedRoute: "A", SelectionVersion: 2}
+	info := proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx"}
 	changed := info
-	changed.SelectionVersion++
+	changed.Source = "pi"
 	d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: proto.SessionMeta{SessionInfo: changed}}, nil))
 	x.editor.SetValue("confirm route")
 	rejectFirstSend(t, m, d, info)
-	require.That(t, x.editor.Value() == "confirm route" && len(x.operations) == 0 && !x.sending, "submitted against changed selection")
+	require.That(t, x.editor.Value() == "confirm route" && len(x.operations) == 0 && !x.sending, "submitted against changed owner")
 }
 
 func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
@@ -246,7 +246,7 @@ func TestRoutedReceiptOrderingAndSendGate(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
 	x.session, x.logicalID, x.ready = "h", "L", true
-	x.snapshot.Meta.SelectedRoute = "A"
+	x.nextRouteID, x.snapshot.Meta.Source = "A", "cx"
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	o := proto.OperationStatus{OperationID: "op", LogicalID: "L", State: "accepted", Reason: "terminal_unknown", Seq: 1}
 	x.operations = map[string]proto.OperationStatus{"op": o}
@@ -274,7 +274,6 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 	}{{proto.CodeUnavailable, "reconciliation_required", false}, {proto.CodeUnavailable, "binding_closing", true}, {proto.CodeUnavailable, "identity_pending", true}, {proto.CodeUnavailable, "binding_changed", true}, {proto.CodeUnavailable, "history_unavailable", true}, {proto.CodeNotFound, "", true}, {proto.CodeUnknown, "", false}} {
 		t.Run(test.code+test.reason, func(t *testing.T) {
 			m, d, x := boundFixture(t)
-			x.snapshot.Meta.SelectionVersion = 0
 			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 			d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: test.code, Reason: test.reason}))
 			info := x.meta()
@@ -325,7 +324,7 @@ func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
 	x.logicalID, x.session, x.ready = "L", "h", true
-	x.snapshot.Meta.SelectedRoute = "A"
+	x.nextRouteID, x.snapshot.Meta.Source = "A", "cx"
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	x.editor.SetValue("original")
 	cmd := m.send(false)
@@ -366,14 +365,14 @@ func TestRouteDefaultsLabelsIntentsAndAvailability(t *testing.T) {
 	rows[1].Provider = "providerB"
 	pv := &proto.ModelsPreviewResult{DefaultRoute: "B", Routes: rows}
 	m.previews[x.cwd] = pv
-	r, _ := m.selectedRoute(x)
+	r, _ := m.nextRoute(x)
 	require.That(t, r.RouteID == "B", r)
 	pv.DefaultRoute = "invalid"
-	if r, _ := m.selectedRoute(x); r.RouteID != "" {
+	if r, _ := m.nextRoute(x); r.RouteID != "" {
 		t.Fatal("guessed ambiguous default")
 	}
 	pv.Current = routeModel(rows[0])
-	if r, _ := m.selectedRoute(x); r.RouteID != "" {
+	if r, _ := m.nextRoute(x); r.RouteID != "" {
 		t.Fatal("Pi model hint replaced an invalid routed default")
 	}
 	opts, _, _ := m.routeOptions(x)

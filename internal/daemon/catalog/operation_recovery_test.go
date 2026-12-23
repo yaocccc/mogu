@@ -136,10 +136,12 @@ func TestMultiBackendFrozenQueueAndReceipt(t *testing.T) {
 	op.State = "queued"
 	_, _, err := s.RegisterOperation(ctx, op, []byte("a"))
 	require.NoError(t, err)
-	_, err = s.SelectRoute(ctx, op.LogicalID, "later", "", 1)
+	later := op
+	later.ID, later.Route, later.Thinking = "two", "later", ""
+	_, _, err = s.RegisterOperation(ctx, later, []byte("b"))
 	require.NoError(t, err)
 	dispatched, err := s.AdvanceOperation(ctx, op.ID, "queued", "send_attempting", "", "")
-	require.That(t, err == nil && dispatched.Route == op.Route && dispatched.Thinking == op.Thinking && dispatched.Version == op.Version, dispatched, err)
+	require.That(t, err == nil && dispatched.Route == op.Route && dispatched.Thinking == op.Thinking, dispatched, err)
 	_, err = s.AdvanceOperation(ctx, op.ID, "send_attempting", "accepted", "{\"nativePayload\":true}", "")
 	require.That(t, errors.Is(err, ErrConflict), err)
 	advanceTestOperation(t, s, op.ID, "send_attempting", "accepted", "turn:1")
@@ -152,8 +154,8 @@ func TestMultiBackendFrozenQueueAndReceipt(t *testing.T) {
 	require.That(t, err == nil && pending.Receipt == "turn:1", pending, err)
 	finished, err := s.AdvanceOperation(ctx, op.ID, "accepted", "completed", "", "")
 	require.That(t, err == nil && finished.Receipt == "turn:1", finished, err)
-	logical, err := s.Get(ctx, op.LogicalID)
-	require.That(t, err == nil && logical.SelectedRoute == "later" && logical.Thinking == "" && logical.SelectionVersion == 2, logical, err)
+	queued, err := s.Operation(ctx, later.ID)
+	require.That(t, err == nil && queued.State == "queued" && queued.Route == later.Route && queued.Thinking == "", queued, err)
 	// Equal low-entropy submissions in independent installations cannot be compared.
 	other := testStore(t, "")
 	require.That(t, !bytes.Equal(s.Digest([]byte("Y")), other.Digest([]byte("Y"))), "shared installation key")

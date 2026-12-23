@@ -50,7 +50,7 @@ export function selectedModelRoute(tab: Tab | null) {
 }
 
 export function nativeSpeedRow(tab: Tab | null, route = selectedModelRoute(tab)): FastRow | null {
-  if (!tab || route?.sharedSpeed || !route?.speeds?.length) return null
+  if (!tab || !route?.speeds?.length) return null
   const levels = ['auto', ...nativeSpeeds.filter(l => route.speeds?.includes(l))]
   return {
     value: preferredSpeed(route) ?? 'auto',

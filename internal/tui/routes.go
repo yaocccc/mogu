@@ -13,11 +13,15 @@ import (
 )
 
 func (m *Model) routeRows(t *tab) []proto.ModelRoute {
+	return filterSessionRoutes(t, m.catalogRows(t))
+}
+
+func (m *Model) catalogRows(t *tab) []proto.ModelRoute {
 	if t.session != "" && t.footer.modelsFor == t.session {
-		return filterSessionRoutes(t, t.footer.models.Routes)
+		return t.footer.models.Routes
 	}
 	if pv := m.previews[t.cwd]; pv != nil {
-		return filterSessionRoutes(t, pv.Routes)
+		return pv.Routes
 	}
 	return nil
 }
@@ -67,7 +71,7 @@ func (m *Model) speedPrefs() map[string]string {
 // preferredSpeed is this client's saved native speed for the route, or ""
 // (auto) when none is saved or the model no longer offers it.
 func (m *Model) preferredSpeed(r proto.ModelRoute) string {
-	if r.SharedSpeed || r.RouteID == "" || len(r.Speeds) == 0 {
+	if r.RouteID == "" || len(r.Speeds) == 0 {
 		return ""
 	}
 	if level := m.speedPrefs()[m.thinkingKey(r)]; level != "auto" && slices.Contains(r.Speeds, level) {
@@ -81,21 +85,10 @@ func (m *Model) rememberSpeed(r proto.ModelRoute, level string) error {
 	return config.RouteSpeed.Save(&m.routeSpeed, m.thinkingKey(r), level)
 }
 
-// submitSpeed validates the saved speed against the catalog route being sent.
-func (m *Model) submitSpeed(t *tab, id, intent string) string {
-	if intent != "next" {
-		return ""
-	}
-	// routeRows already uses the workspace preview until the session's
-	// own catalog is available. Never override a narrower live catalog.
-	r, _ := routeByID(m.routeRows(t), id)
-	return m.preferredSpeed(r)
-}
-
-func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
+func (m *Model) nextRoute(t *tab) (proto.ModelRoute, string) {
 	rows := m.routeRows(t)
 	meta := t.meta()
-	id, level := meta.SelectedRoute, meta.SelectedThinking
+	id, level := t.nextID(), t.nextThinking
 	if t.session == "" && t.logicalID == "" {
 		id, level = t.draftRoute, t.draftThinking
 		if id == "" {
@@ -109,24 +102,31 @@ func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 			}
 		}
 	}
+	owner := t.routeOwner()
+	if t.session != "" && (owner == "" || owner == "mixed" || t.nextBackend != "" && t.nextBackend != owner) {
+		return proto.ModelRoute{}, ""
+	}
 	if t.session != "" && id == "" {
-		// Imported sessions may have no Mogu selection. Only a unique route
-		// on the original instance can inherit the recorded native model.
+		// A tab with no local preference can infer only a unique route
+		// for the recorded native model on its original instance.
 		var match proto.ModelRoute
-		if meta.Source == "" || meta.Model.ID == "" || meta.Model.Provider == "" {
+		if meta.Model.ID == "" || meta.Model.Provider == "" {
 			return match, ""
 		}
 		for _, r := range rows {
-			if r.Available && r.BackendID == meta.Source && r.Provider == meta.Model.Provider && r.Model == meta.Model.ID && (meta.Thinking == "" || slices.Contains(r.Thinking, meta.Thinking)) {
+			if r.Available && r.Provider == meta.Model.Provider && r.Model == meta.Model.ID {
 				if match.RouteID != "" {
 					return proto.ModelRoute{}, ""
 				}
 				match = r
 			}
 		}
-		return match, meta.Thinking
+		return match, m.preferredThinking(match)
 	}
-	r, _ := routeByID(rows, id)
+	r, ok := routeByID(rows, id)
+	if !ok && t.session != "" && !m.routeCatalogReady(t) && (id == meta.ActiveRoute || t.nextBackend == owner) {
+		return proto.ModelRoute{RouteID: id, BackendID: owner}, level
+	}
 	if t.handoffBackend != "" && r.BackendID != t.handoffBackend {
 		return proto.ModelRoute{}, level
 	}
@@ -138,7 +138,7 @@ func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 	// A project preview can identify a live model, not certify its levels.
 	known := r.RouteID != "" && (meta.Phase != proto.PhaseLive || t.footer.modelsFor == t.session)
 	unsupported := known && level != "" && !slices.Contains(r.Thinking, level)
-	if unsupported || t.session == "" && level == "" {
+	if unsupported || level == "" && (t.session == "" || t.nextRouteID == "") {
 		level = m.preferredThinking(r)
 	}
 	return r, level
@@ -170,7 +170,7 @@ func backendName(r proto.ModelRoute) string {
 // The footer follows the next selection, not the writer of the current turn.
 // A single backend is not named: every model belongs to it.
 func (m *Model) footerBackend(t *tab) string {
-	r, _ := m.selectedRoute(t)
+	r, _ := m.nextRoute(t)
 	backendID := cmp.Or(r.BackendID, t.handoffBackend)
 	if backendID == "" {
 		return ""
@@ -244,7 +244,7 @@ func (m *Model) routeOptions(t *tab) ([]footerOption, int, bool) {
 	if grouped {
 		groups = make(map[string][]footerOption, len(filters)-1)
 	}
-	selected, _ := m.selectedRoute(t)
+	selected, _ := m.nextRoute(t)
 	counts := map[[2]string]int{}
 	for _, r := range rows {
 		counts[routeLabelKey(r)]++
@@ -284,17 +284,20 @@ func (m *Model) routeOptions(t *tab) ([]footerOption, int, bool) {
 }
 func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 	// Even selecting a model implicitly stages a preferred thinking level.
+	if t.meta().ReadOnly {
+		return m.warn(m.tr("Read-only; cannot switch models", "只读，不能切换模型"))
+	}
 	if t.meta().Phase == proto.PhaseLive && t.footer.modelsFor != t.session {
 		if t.footer.loading {
 			return m.warn(m.tr("Loading thinking levels…", "正在加载思考档位…"))
 		}
-		return m.openFooter(t)
+		return m.warn(m.tr("Open /model to load models · draft kept", "请在 /model 加载模型 · 草稿已保留"))
 	}
-	r, ok := routeByID(m.routeRows(t), id)
+	r, ok := routeByID(m.catalogRows(t), id)
 	if !ok || !r.Available {
 		return m.warn(m.tr("Route unavailable", "路由不可用"))
 	}
-	if (t.session != "" || t.logicalID != "") && t.meta().Source != "" && r.BackendID != t.meta().Source {
+	if owner := t.routeOwner(); (t.session != "" || t.logicalID != "") && (owner == "" || owner == "mixed" || r.BackendID != owner) {
 		return m.warn(m.tr("Cannot switch backends in an existing session · use /handoff", "已有会话不能切换后端 · 请使用 /handoff"))
 	}
 	explicit := level != ""
@@ -321,7 +324,7 @@ func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 	if !t.ready {
 		return nil
 	}
-	t.localRoute, t.localThinking = id, level
+	t.nextBackend, t.nextRouteID, t.nextThinking = r.BackendID, id, level
 	if explicit {
 		m.rememberThinking(m.thinkingKey(r), level)
 	}
@@ -341,7 +344,7 @@ func (m *Model) cycleRoute(t *tab, step int) tea.Cmd {
 	if len(rows) == 0 {
 		return m.openFooter(t)
 	}
-	r, _ := m.selectedRoute(t)
+	r, _ := m.nextRoute(t)
 	i := slices.IndexFunc(rows, func(x proto.ModelRoute) bool { return x.RouteID == r.RouteID })
 	for k := 1; k <= len(rows); k++ {
 		x := rows[((i+k*step)%len(rows)+len(rows))%len(rows)]
@@ -352,7 +355,7 @@ func (m *Model) cycleRoute(t *tab, step int) tea.Cmd {
 	return nil
 }
 func (m *Model) routeLevel(t *tab, level string) tea.Cmd {
-	r, cur := m.selectedRoute(t)
+	r, cur := m.nextRoute(t)
 	if level == actCycle {
 		if len(r.Thinking) == 0 {
 			return nil

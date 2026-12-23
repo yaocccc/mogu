@@ -59,10 +59,9 @@ type routeDelivery struct {
 
 // routeState composes one session actor's cohesive domain sub-states.
 // Only controller (mutex), nativeMutation and aliased (atomic) are read off-actor.
-// An operation keeps the submitted route and thinking, not a pointer to selection.
 type routeState struct {
 	sessionBinding
-	routeSelection
+	routeModels
 	routeExecution
 	routeDelivery
 	routeHistory
@@ -89,19 +88,17 @@ type preflightAttempt struct {
 }
 
 type routeInput struct {
-	sender             *peer
-	dispatch           dispatchPhase
-	admitted           chan struct{} // Stop barrier, not evidence of acceptance
-	op                 catalog.Operation
-	member             catalog.NativeRef
-	route              proto.ModelRoute
-	v                  proto.SubmitParams
-	bytes              int64
-	selectionPublished bool // shared selection already published for this operation
-	selectionVersion   uint64
-	preflightBackoff   time.Duration
-	preflight          *preflightAttempt // active read-only preflight or open attempt owned by this input
-	reply              func(any, error)
+	sender           *peer
+	dispatch         dispatchPhase
+	admitted         chan struct{} // Stop barrier, not evidence of acceptance
+	op               catalog.Operation
+	member           catalog.NativeRef
+	route            proto.ModelRoute
+	v                proto.SubmitParams
+	bytes            int64
+	preflightBackoff time.Duration
+	preflight        *preflightAttempt // active read-only preflight or open attempt owned by this input
+	reply            func(any, error)
 }
 
 func (j *routeInput) beginPreflight(parent context.Context) (*preflightAttempt, context.Context) {
@@ -142,7 +139,7 @@ func (j *routeInput) respond(result any, err error) {
 // submitInput admits a submission to the actor or returns its existing receipt.
 func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) error {
 	v := *f.submit
-	if v.ExpectedSelectionVersion == nil || v.OperationID == "" || v.RouteID == "" || strings.TrimSpace(v.Text) == "" && len(v.Images) == 0 || v.Intent != "next" && v.Intent != "steer" && v.Intent != "followUp" {
+	if v.OperationID == "" || v.RouteID == "" || strings.TrimSpace(v.Text) == "" && len(v.Images) == 0 || v.Intent != "next" && v.Intent != "steer" && v.Intent != "followUp" {
 		return problem(proto.CodeBadRequest, "invalid submit parameters")
 	}
 	for _, img := range v.Images {
@@ -156,10 +153,8 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	// Handle IDs are transient; they are excluded from the durable fingerprint.
 	v.Session = ""
 	raw := marshal(v)
-	j := &routeInput{sender: p, v: v, bytes: int64(len(raw)), op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: h.routes.thinking, Version: *v.ExpectedSelectionVersion, Intent: v.Intent, Kind: "submit"}, reply: reply}
-	if v.LocalRoute {
-		j.op.LocalRoute = true
-		j.op.Thinking = v.Thinking
+	j := &routeInput{sender: p, v: v, bytes: int64(len(raw)), reply: reply,
+		op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: v.Thinking, Intent: v.Intent, Kind: "submit"},
 	}
 	if prev, e := h.s.index.LookupSubmission(p.ctx, j.op, raw); e == nil {
 		j.respond(statusOf(prev), nil)
@@ -181,9 +176,6 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		if inst := h.s.scanner.RouteInstance(v.RouteID); inst != "" && inst != owner {
 			return logicalUnavailable(proto.HandoffRequired)
 		}
-	}
-	if !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected) {
-		return catalog.ErrSelectionConflict
 	}
 	if h.file != "" && h.routes.writer == nil {
 		if err := h.s.index.CheckTail(p.ctx, h.logicalID); err != nil {
@@ -221,7 +213,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return e
 	}
 	if v.Intent != "next" {
-		if !h.activeIntentAvailable(v.RouteID, j.op.Thinking) {
+		if !h.activeIntentAvailable() || v.RouteID != h.routes.active || v.Thinking != h.routes.activeThinking {
 			return logicalUnavailable("active_route_mismatch")
 		}
 		caps := inst.Capabilities
@@ -382,7 +374,8 @@ func (h *handle) sendRoute(j *routeInput) {
 	}
 	if h.creation == nil {
 		m, e := h.s.index.NativeRef(h.s.ctx, h.logicalID)
-		if e != nil || !m.Present() || m.Availability != "available" {
+		if e != nil || !m.Present() || m.Availability != "available" || m.Instance != j.member.Instance ||
+			j.member.Key.ID != "" && m.Key != j.member.Key {
 			h.routeNotWritten(j, "binding_changed")
 			return
 		}
@@ -391,18 +384,6 @@ func (h *handle) sendRoute(j *routeInput) {
 	}
 	if r.BackendID != j.member.Instance {
 		h.routeNotWritten(j, proto.HandoffRequired)
-		return
-	}
-	// A retryable preflight can still return this input to the queue.
-	// Other writers publish settings even if opening subsequently fails.
-	var policy driver.ExecutionPolicy
-	if w := h.routes.writer; w != nil {
-		policy = w.ExecutionPolicy()
-	} else {
-		instance, _ := h.s.backends.Lookup(j.member.Instance)
-		policy = instance.ExecutionPolicy()
-	}
-	if !policy.DeferNextSelection && !h.selectDispatchRoute(j) {
 		return
 	}
 	if h.routes.writer != nil {
@@ -441,52 +422,30 @@ func (h *handle) sendRoute(j *routeInput) {
 	})
 }
 
-// Publish same-instance settings at most once per operation, after queueing. A
-// cross-instance choice never changes the source session's selection, and
-// resuming a paused input never overwrites a later explicit selection.
-func (h *handle) selectDispatchRoute(j *routeInput) bool {
-	if j.selectionPublished {
-		return true
-	}
-	if j.v.LocalRoute && j.op.Intent == "next" {
-		if h.routes.selected != j.op.Route || h.routes.thinking != j.op.Thinking {
-			row, err := h.s.index.SelectRoute(h.s.ctx, h.logicalID, j.op.Route, j.op.Thinking, h.routes.version)
-			if err != nil {
-				h.routeNotWritten(j, "settings_unconfirmed")
-				return false
-			}
-			h.setSelection(row)
-			h.publish()
-		}
-		j.selectionPublished = true
-		j.selectionVersion = h.routes.version
-	}
-	return true
-}
-
 func (h *handle) dispatchBound(j *routeInput) {
 	w := h.routes.writer
-	if w.Source().Key != j.member.Key {
+	if !h.writerMatchesRef(j.member) {
 		h.routeNotWritten(j, "binding_changed")
 		return
 	}
 	_, unkeyed := h.routes.turns[""]
 	target := h.routes.unkeyedSteerTarget()
-	h.checkRouteModel(j, j.op.Thinking, func() {
+	h.checkRouteModel(j, func() {
 		// A live model result fences the writer and epoch, not the run.
-		if j.v.Intent != "next" && unkeyed && (target == "" || h.routes.unkeyedSteerTarget() != target) {
+		if j.op.Intent != "next" && (len(h.routes.turns) == 0 || h.routes.stopping ||
+			h.routes.active != j.op.Route || h.routes.activeThinking != j.op.Thinking ||
+			unkeyed && (target == "" || h.routes.unkeyedSteerTarget() != target)) {
 			h.routeNotWritten(j, "active_route_mismatch")
 			return
 		}
-		if j.op.Intent == "next" && h.routes.paused {
-			h.requeueBeforeDispatch(j, "dispatch_paused")
-			return
-		}
-		if j.op.Intent != "next" || !w.ExecutionPolicy().DeferNextSelection {
+		switch {
+		case j.op.Intent != "next":
 			h.writeBound(j, w)
-			return
+		case h.routes.paused:
+			h.requeueBeforeDispatch(j, "dispatch_paused")
+		default:
+			h.checkBoundNext(j, w)
 		}
-		h.checkBoundNext(j, w)
 	})
 }
 
@@ -518,15 +477,14 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 					reason = "dispatch_paused"
 				}
 				h.requeueBeforeDispatch(j, reason)
-			case h.selectDispatchRoute(j):
+			default:
 				h.writeBound(j, w)
 			}
 		})
 	})
 }
 
-// The writer verifies the thinking level after applying the selected model.
-func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
+func (h *handle) checkRouteModel(j *routeInput, ready func()) {
 	// A paused retry can resume with the same input on a new writer.
 	w, epoch := h.routes.writer, h.routes.epoch
 	if h.routes.sending != j || j.route.BackendID == "" {
@@ -549,7 +507,7 @@ func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 				return
 			}
 		}
-		checked, err := findInRoutes(models.Routes, j.op.Route, thinking)
+		checked, err := findInRoutes(models.Routes, j.op.Route, j.op.Thinking)
 		if e != nil || err != nil || checked.BackendID != j.member.Instance {
 			h.routeNotWritten(j, modelCheckReason(e, "route_unavailable"))
 			if writerIdentityLost(e) {
@@ -578,7 +536,7 @@ func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 	h.fetchModelDirectoryCtx(preflightCtx, j.route.BackendID, doneProbe, nil, done)
 }
 func nativeInput(j *routeInput) driver.Input {
-	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.v.Intent, SkipAutoTitle: j.v.Handoff}
+	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.op.Intent, SkipAutoTitle: j.v.Handoff}
 	for _, i := range j.v.Images {
 		in.Images = append(in.Images, driver.Image{Data: i.Data, MIMEType: i.MimeType})
 	}
@@ -590,26 +548,17 @@ func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 		return
 	}
 	in := nativeInput(j)
-	if h.creation == nil && h.ownerCapabilities().RequireAppliedSelection {
-		id, key, route, version := h.logicalID, j.member.Key, j.route.RouteID, h.routes.version
+	if h.creation == nil && h.ownerCapabilities().RequireVerifiedSettings {
+		id, key, route := h.logicalID, j.member.Key, j.op.Route
+		// Fence before any setter. Only the driver's checked readback can
+		// certify the actual level, including when no override was requested.
+		h.invalidateDelivery()
 		if err := h.s.index.FenceSettings(h.s.ctx, id, key); err != nil {
 			h.routeNotWritten(j, "binding_changed")
 			return
 		}
-		h.routes.presentation.applied = false
-		// An admitted input keeps its frozen settings, but cannot certify
-		// a later choice. ConfirmSettings also checks the version at commit.
-		current := j.v.LocalRoute && (!j.selectionPublished || j.selectionVersion == version) ||
-			!j.v.LocalRoute && j.op.Version == version
 		in.ConfirmSettings = func(ctx context.Context, thinking string) error {
-			if !current {
-				return nil
-			}
-			_, err := h.s.index.ConfirmSettings(ctx, id, key, route, thinking, version)
-			if errors.Is(err, catalog.ErrSelectionConflict) {
-				return nil
-			}
-			return err
+			return h.s.index.ConfirmSettings(ctx, id, key, route, thinking)
 		}
 	}
 	if !h.attemptRoute(j) {

@@ -61,7 +61,7 @@ func TestUndeclaredActions(t *testing.T) {
 	t.Run("saved", func(t *testing.T) {
 		e := limitedActions(t)
 		m := e.newEdgeSession(e.pi, "limited")
-		e.submitCompleted(t, m.Session, e.pi, "ask", "first", m.SelectionVersion)
+		e.submitCompleted(t, m.Session, e.pi, "ask", "first")
 		user := usersUntil(e.w, m.Session, 1, func(s proto.Snapshot) bool {
 			return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available"
 		})[0]
@@ -73,11 +73,11 @@ func TestUndeclaredActions(t *testing.T) {
 		err := e.w.wait(e.w.send(proto.MethodSessionFork, proto.SessionForkParams{Session: m.Session, Entry: user}), nil)
 		require.That(t, err != nil && err.Reason == "unsupported_fork" && len(p.journal("get_entries")) == before, err, before, len(p.journal("get_entries")))
 
-		e.submit(m.Session, e.pi, "active", "/controller-hold", m.SelectionVersion, "accepted")
-		in := proto.SubmitParams{Session: m.Session, RouteID: e.pi, ExpectedSelectionVersion: &m.SelectionVersion, OperationID: "later", Intent: "followUp", Text: "unavailable"}
+		e.submit(m.Session, e.pi, "active", "/controller-hold", "accepted")
+		in := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "later", Intent: "followUp", Text: "unavailable"}
 		err = e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
 		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "unsupported_intent", err)
-		e.submit(m.Session, e.pi, "later", "after", m.SelectionVersion, "queued")
+		e.submit(m.Session, e.pi, "later", "after", "queued")
 		_, inputs := e.piCalls(t)
 		require.That(t, slices.Equal(inputs, []string{"first", "/controller-hold"}), inputs)
 	})
@@ -102,8 +102,7 @@ func TestActionCeilingIsNotABinding(t *testing.T) {
 	w := recoveryPeer(t, f)
 	r := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, nil).Routes[0]
 	h := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "new", RouteID: r.RouteID}).Session.Session
-	// Finish the asynchronous create check before fetching models. The
-	// directory change itself must make the selected route's intents visible.
+	// Intents reflect the owner, not whether this tab has opened the model picker.
 	waitFor(t, 3*time.Second, "delivery evidence", func() bool {
 		ready, _ := daemon.PresentationBurst(f.s, h)
 		return ready
@@ -111,8 +110,8 @@ func TestActionCeilingIsNotABinding(t *testing.T) {
 	before := w.snapshot(h)
 	w.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, nil)
 	m := w.snapshot(h).Meta
-	require.That(t, len(before.Meta.Intents) == 0 && len(m.Intents) == 1 && m.Intents[0] == "next",
-		"stale session after directory fetch", before.Meta.Intents, m.Intents)
+	require.That(t, slices.Equal(before.Meta.Intents, []string{"next"}) && slices.Equal(m.Intents, before.Meta.Intents),
+		"fetching the directory changed the owner’s allowed intents", before.Meta.Intents, m.Intents)
 	updates := decodedWireEvents[proto.Patch](t, w.events, proto.EventSessionPatch)
 	for _, p := range updates {
 		if p.Session == h && p.Revision > before.Revision {
@@ -145,32 +144,18 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 		require.That(t, p.view.Revision > start && p.view.Revision == s.Revision && p.view.Meta.Actions.Fork &&
 			!p.view.Meta.ReadOnly && p.view.Meta.Source == p.owner.ID, p.view.Meta)
 	})
-	t.Run("selection", func(t *testing.T) {
+	t.Run("verified settings", func(t *testing.T) {
 		f := setup(t, 0)
 		a, b, h, alternate := piRoutePair(t, f)
-		pick := pickPiRoute(a, h, alternate.RouteID, "")
-		requirePiFenced(b, h.Session)
-		m := b.snapshot(h.Session).Meta
-		require.That(t, m.SelectionVersion == pick.SelectionVersion && !m.Actions.Commands && !m.Actions.Compact, m.Actions)
-		op := a.turn(pick, "confirm")
+		input := a.submitParams(h, "confirm")
+		input.RouteID = alternate.RouteID
+		op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, input)
 		a.waitCompleted(t, &op, op.OperationID, 5*time.Second, "confirmed choice")
 		ready := b.until(h.Session, 3*time.Second, func(s proto.Snapshot) bool {
 			return s.Meta.Actions.Commands && s.Meta.Actions.CompactInstructions
 		}).Meta
 		require.That(t, ready.Actions.Compact && ready.Actions.Fork && !ready.Actions.Dequeue, ready.Actions)
 		b.call(proto.MethodSessionCommands, proto.SessionRef{Session: h.Session}, nil)
-		// A staged change fences commands/compact, not a completed fork.
-		b.events = nil
-		next := pickPiRoute(a, pick, h.SelectedRoute, "")
-		for {
-			patch := readWireEvent[proto.Patch](b, proto.EventSessionPatch)
-			if patch.Session == h.Session && patch.Meta != nil && patch.Meta.SelectionVersion == next.SelectionVersion {
-				c := patch.Meta.Actions
-				require.That(t, c.Fork && !c.Compact && !c.CompactInstructions && !c.Commands, c)
-				break
-			}
-		}
-		requirePiFenced(b, h.Session)
 	})
 	t.Run("cold", func(t *testing.T) {
 		e := queueEdgeFixture(t)
@@ -190,20 +175,19 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 		m := e.newEdgeSession(e.pi, "partial")
 		draft := e.w.snapshot(m.Session).Meta.Actions
 		require.That(t, !draft.Compact && !draft.Handoff, draft)
-		e.submitCompleted(t, m.Session, e.pi, "publish", "first", m.SelectionVersion)
+		e.submitCompleted(t, m.Session, e.pi, "publish", "first")
 		s := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Actions.Compact })
 		require.That(t, s.Meta.Actions == (proto.SessionActions{Compact: true, Handoff: true}), s.Meta.Actions)
 	})
 }
 
 func TestStaleNativeActions(t *testing.T) {
-	// The handle can survive writer replacement, a return to cold, or a
-	// different selection. A click on the old view must NOT act on the new one.
+	// A stale click must not act on a different writer or a cold session.
 	for _, tc := range []struct {
 		method, native, stale, reason string
 	}{
 		{proto.MethodSessionCommands, "get_commands", "bindingEpoch", "stale_binding"},
-		{proto.MethodSessionCompact, "compact", "selectionVersion", "selection_conflict"},
+		{proto.MethodSessionCompact, "compact", "phase", "stale_binding"},
 		{proto.MethodSessionDequeue, "clear_queue", "phase", "stale_binding"},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
@@ -216,12 +200,10 @@ func TestStaleNativeActions(t *testing.T) {
 			m := p.w.snapshot(p.h).Meta
 			require.That(t, m.Phase == proto.PhaseLive && !m.ReadOnly, m)
 			before := len(p.journal(tc.native))
-			target := map[string]any{"bindingEpoch": m.BindingEpoch, "phase": m.Phase, "selectionVersion": m.SelectionVersion}
+			target := map[string]any{"bindingEpoch": m.BindingEpoch, "phase": m.Phase}
 			switch tc.stale {
 			case "bindingEpoch":
 				target[tc.stale] = m.BindingEpoch + 1
-			case "selectionVersion":
-				target[tc.stale] = m.SelectionVersion + 1
 			case "phase":
 				target[tc.stale] = proto.PhaseCold
 			}
@@ -229,7 +211,7 @@ func TestStaleNativeActions(t *testing.T) {
 			err := p.w.wait(p.w.send(tc.method, args), nil)
 			count := len(p.journal(tc.native)) - before
 			require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == tc.reason && count == 0, err, "native requests:", count)
-			args["target"] = map[string]any{"bindingEpoch": m.BindingEpoch, "phase": m.Phase, "selectionVersion": m.SelectionVersion}
+			args["target"] = map[string]any{"bindingEpoch": m.BindingEpoch, "phase": m.Phase}
 			p.w.call(tc.method, args, nil)
 			require.That(t, len(p.journal(tc.native)) == before+1, p.journal(tc.native))
 		})
@@ -239,7 +221,7 @@ func TestStaleNativeActions(t *testing.T) {
 		m := discoveredCodex(t, e)
 		require.That(t, m.Phase == proto.PhaseCold && !m.ReadOnly, m)
 		args := map[string]any{"session": m.Session, "target": map[string]any{
-			"bindingEpoch": m.BindingEpoch, "phase": proto.PhaseLive, "selectionVersion": m.SelectionVersion,
+			"bindingEpoch": m.BindingEpoch, "phase": proto.PhaseLive,
 		}}
 		err := e.w.wait(e.w.send(proto.MethodSessionCompact, args), nil)
 		resume, compact := e.cxCount(t, "thread/resume"), e.cxCount(t, "thread/compact/start")
@@ -249,7 +231,7 @@ func TestStaleNativeActions(t *testing.T) {
 		e := queueEdgeFixture(t)
 		s, v := codexForkSource(t, e)
 		args := map[string]any{"session": v.Session, "entry": v.Entry, "target": map[string]any{
-			"bindingEpoch": s.Meta.BindingEpoch + 1, "phase": s.Meta.Phase, "selectionVersion": s.Meta.SelectionVersion,
+			"bindingEpoch": s.Meta.BindingEpoch + 1, "phase": s.Meta.Phase,
 		}}
 		err := e.w.wait(e.w.send(proto.MethodSessionFork, args), nil)
 		checkCodexForkCalls(t, e, s.Meta.NativeID, 2, 0)

@@ -18,7 +18,7 @@ func boundFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	m, d := modelFixture(t)
 	x := m.cur
 	x.session, x.logicalID, x.ready = "h", "L", true
-	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", SelectedRoute: "A", SelectionVersion: 7}
+	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx", ActiveRoute: "A"}
 	return m, d, x
 }
 
@@ -47,13 +47,13 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 		drain(t, m, m.send(false))
 		var p proto.SubmitParams
 		viewRequest(t, d, proto.MethodSessionSubmit, &p)
-		require.That(t, p.Session == "h" && p.RouteID == "A" && p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == 7 && p.Intent == intent && p.Text == intent+" text" && x.editor.Value() == "", p)
+		require.That(t, p.Session == "h" && p.RouteID == "A" && p.Intent == intent && p.Text == intent+" text" && x.editor.Value() == "", p)
 	}
 	send("next")
 	// Steering on the active selection does not depend on preview succeeding.
 	meta := &x.snapshot.Meta
 	meta.SwitchState, meta.Intents = "", []string{"next", "steer"}
-	meta.File, meta.Source, meta.ActiveRoute = "/remote/session.jsonl", "pi", meta.SelectedRoute
+	meta.File, meta.Source, meta.ActiveRoute = "/remote/session.jsonl", "pi", "A"
 	send("steer")
 
 	// Missing capabilities cannot authorize an attachment, or pick a route for a new session.

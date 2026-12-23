@@ -101,10 +101,8 @@ func TestEventFloodDoesNotStallStartOrRefresh(t *testing.T) {
 	a.snapshot(i.Session)
 	f.overrideRPC(t, map[string]any{"flood": 3000})
 	start = time.Now()
-	selection := a.secondPiRoute(i)
-	result := callResult[proto.SelectionResult](a, proto.MethodSessionSelectRoute, selection)
-	i.SelectedRoute, i.SelectionVersion = selection.RouteID, result.SelectionVersion
-	a.turn(i, "refresh under flood")
+	input := a.secondPiInput(i, "refresh under flood")
+	a.call(proto.MethodSessionSubmit, input, nil)
 	d = time.Since(start)
 	require.Thatf(t, d <= 5*time.Second, "refresh took %v", d)
 	a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool {
@@ -127,8 +125,8 @@ func TestIdentityDriftStopsWriter(t *testing.T) {
 			f.overrideRPC(t, map[string]any{"state": state})
 			// A routed settings change must detect drift during its preflight
 			// refresh, before applying the level or delivering the prompt.
-			q := submitParams(i, "during drift")
-			q.LocalRoute, q.Thinking = true, "high"
+			q := a.submitParams(i, "during drift")
+			q.Thinking = "high"
 			op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, q)
 			require.That(t, op.OperationID == q.OperationID && op.State == "failed", op)
 			s := a.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseFailed })
@@ -137,7 +135,7 @@ func TestIdentityDriftStopsWriter(t *testing.T) {
 			require.That(t, commands(t, f.root, "prompt") == 0 && commands(t, f.root, "set_thinking_level") == 0, "wrote after identity drift")
 			// The next write starts from disk; the drift is detected again
 			// before any prompt reaches Pi.
-			q = submitParams(s.Meta.SessionInfo, "after drift")
+			q = a.submitParams(s.Meta.SessionInfo, "after drift")
 			op = callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, q)
 			require.That(t, op.OperationID == q.OperationID && op.State == "failed" && starts(t, f.root) == 2, op)
 			require.That(t, commands(t, f.root, "prompt") == 0, "prompt reached a Pi with an unexpected identity")

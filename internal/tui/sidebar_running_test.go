@@ -91,7 +91,7 @@ func TestActiveCardBackend(t *testing.T) {
 		{RouteID: "A", BackendID: "studio", BackendName: "Studio"}, {RouteID: "B", BackendID: "remote", BackendName: "Remote Lab"},
 	}
 	b.snapshot.Meta.Source = "mixed"
-	b.snapshot.Meta.ActiveRoute, b.snapshot.Meta.SelectedRoute = "A", "B"
+	b.snapshot.Meta.ActiveRoute, b.nextRouteID = "A", "B"
 	cards := func() []render.SessionRow { return m.sessionRows(m.sideChoices(), render.SidebarLayout{}) }
 	rows := cards()
 	require.That(t, rows[0].Backend == "" && rows[1].Backend == "", "catalog and next selection should not count as another active backend")

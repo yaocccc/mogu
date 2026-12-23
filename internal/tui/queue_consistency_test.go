@@ -12,45 +12,42 @@ import (
 
 func TestTUIRoutedIntentMatrix(t *testing.T) {
 	cases := []struct {
-		name             string
-		busy             bool
-		activeRoute      string
-		selectedRoute    string
-		selectedThinking string
-		localRoute       string
-		localThinking    string
-		intents          []string
-		follow           bool
-		want             string
+		name           string
+		busy           bool
+		activeRoute    string
+		activeThinking string
+		nextRouteID    string
+		nextThinking   string
+		intents        []string
+		follow         bool
+		want           string
 	}{
-		{name: "idle enter next", busy: false, activeRoute: "A", selectedRoute: "A", intents: []string{"next"}, want: "next"},
-		{name: "idle enter blocked empty", busy: false, activeRoute: "A", selectedRoute: "A", intents: []string{}, want: ""},
-		{name: "idle enter nil intents", busy: false, activeRoute: "A", selectedRoute: "A", intents: nil, want: "next"},
-		{name: "busy enter steer over next and followUp", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"next", "steer", "followUp"}, want: "steer"},
-		{name: "busy enter steer over next", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"steer", "next"}, want: "steer"},
-		{name: "busy enter next when steer unsupported", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"next"}, want: "next"},
-		{name: "busy enter followUp fallback matches web", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"followUp"}, want: "followUp"},
-		{name: "busy enter empty intents refused", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{}, want: ""},
-		{name: "busy alt+enter explicit followUp", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"next", "steer", "followUp"}, follow: true, want: "followUp"},
-		{name: "busy alt+enter falls back to next", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"steer", "next"}, follow: true, want: "next"},
-		{name: "busy alt+enter steer only refused", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"steer"}, follow: true, want: ""},
-		{name: "local route change forces next on enter", busy: true, activeRoute: "A", selectedRoute: "A", localRoute: "B", intents: []string{"steer", "followUp", "next"}, want: "next"},
-		{name: "local route change forces next on alt+enter", busy: true, activeRoute: "A", selectedRoute: "A", localRoute: "B", intents: []string{"steer", "followUp", "next"}, follow: true, want: "next"},
-		{name: "local thinking change forces next", busy: true, activeRoute: "A", selectedRoute: "A", selectedThinking: "low", localRoute: "A", localThinking: "high", intents: []string{"steer", "followUp", "next"}, want: "next"},
-		{name: "shared route mismatch forces next", busy: true, activeRoute: "A", selectedRoute: "B", intents: []string{"steer", "next"}, want: "next"},
-		{name: "empty active route with selected route forces next", busy: true, activeRoute: "", selectedRoute: "A", intents: []string{"steer", "next"}, want: "next"},
+		{name: "idle enter next", busy: false, activeRoute: "A", intents: []string{"next"}, want: "next"},
+		{name: "idle enter blocked empty", busy: false, activeRoute: "A", intents: []string{}, want: ""},
+		{name: "idle enter nil intents", busy: false, activeRoute: "A", intents: nil, want: "next"},
+		{name: "busy enter steer over next and followUp", busy: true, activeRoute: "A", intents: []string{"next", "steer", "followUp"}, want: "steer"},
+		{name: "busy enter steer over next", busy: true, activeRoute: "A", intents: []string{"steer", "next"}, want: "steer"},
+		{name: "busy enter next when steer unsupported", busy: true, activeRoute: "A", intents: []string{"next"}, want: "next"},
+		{name: "busy enter followUp fallback matches web", busy: true, activeRoute: "A", intents: []string{"followUp"}, want: "followUp"},
+		{name: "busy enter empty intents refused", busy: true, activeRoute: "A", intents: []string{}, want: ""},
+		{name: "busy alt+enter explicit followUp", busy: true, activeRoute: "A", intents: []string{"next", "steer", "followUp"}, follow: true, want: "followUp"},
+		{name: "busy alt+enter falls back to next", busy: true, activeRoute: "A", intents: []string{"steer", "next"}, follow: true, want: "next"},
+		{name: "busy alt+enter steer only refused", busy: true, activeRoute: "A", intents: []string{"steer"}, follow: true, want: ""},
+		{name: "local route change forces next on enter", busy: true, activeRoute: "A", nextRouteID: "B", intents: []string{"steer", "followUp", "next"}, want: "next"},
+		{name: "local route change forces next on alt+enter", busy: true, activeRoute: "A", nextRouteID: "B", intents: []string{"steer", "followUp", "next"}, follow: true, want: "next"},
+		{name: "local thinking change forces next", busy: true, activeRoute: "A", activeThinking: "low", nextRouteID: "A", nextThinking: "high", intents: []string{"steer", "followUp", "next"}, want: "next"},
+		{name: "empty active route with selected route forces next", busy: true, activeRoute: "", intents: []string{"steer", "next"}, want: "next"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			x := newTab()
-			x.localRoute, x.localThinking = tc.localRoute, tc.localThinking
+			x.nextRouteID, x.nextThinking = tc.nextRouteID, tc.nextThinking
 			x.snapshot.Meta = proto.SessionMeta{
 				Busy:    tc.busy,
 				Intents: slices.Clone(tc.intents),
 				SessionInfo: proto.SessionInfo{
-					ActiveRoute:      tc.activeRoute,
-					SelectedRoute:    tc.selectedRoute,
-					SelectedThinking: tc.selectedThinking,
+					ActiveRoute:    tc.activeRoute,
+					ActiveThinking: tc.activeThinking,
 				},
 			}
 			got := routedIntent(x, tc.follow)

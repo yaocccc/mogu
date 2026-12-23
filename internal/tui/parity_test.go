@@ -187,8 +187,8 @@ func focusAstra(t *testing.T, m *Model, d *fakeDaemon) *tab {
 	s := snapshot("a")
 	s.Meta.Model = routeModel(route)
 	s.Meta.Model.ContextWindow = 1000000
-	s.Meta.ActiveRoute, s.Meta.SelectedRoute = route.RouteID, route.RouteID
-	s.Meta.Thinking, s.Meta.SelectedThinking = "high", "high"
+	s.Meta.ActiveRoute = route.RouteID
+	s.Meta.Thinking, s.Meta.ActiveThinking = "high", "high"
 	d.on(proto.MethodSessionSubscribe, fixedReply(s, nil))
 	return focusLive(t, m, d, "a")
 }
@@ -501,7 +501,7 @@ func TestBranchLineCountsLayout(t *testing.T) {
 		tab.snapshot.Meta.Git = &view.GitStatus{Branch: "main", AddedLines: tc.added, DeletedLines: tc.removed, LinesKnown: tc.known}
 		full := m.messageHeader(tab, 86)
 		require.That(t, strings.HasSuffix(ansi.Strip(full), " "+tc.want), full)
-		require.That(t, strings.HasSuffix(ansi.Strip(m.inputFooter(tab, 86, 9)), "   fixture medium"), "model missing")
+		require.That(t, strings.HasSuffix(ansi.Strip(m.inputFooter(tab, 86, 9)), "   fixture high"), "model missing")
 		if tc.added == 12 && tc.known {
 			require.That(t, strings.Contains(full, paint("+12", m.opts.Theme.Success)) && strings.Contains(full, paint("-3", m.opts.Theme.Error)), full)
 		}

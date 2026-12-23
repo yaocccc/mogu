@@ -70,7 +70,7 @@ func (m *Model) initialGroup(t *tab, rows []proto.ModelRoute) string {
 	if g := m.savedModelGroup(); g != nil && (*g == "" || slices.ContainsFunc(rows, func(r proto.ModelRoute) bool { return r.BackendID == *g })) {
 		return *g
 	}
-	selected, _ := m.selectedRoute(t)
+	selected, _ := m.nextRoute(t)
 	return selected.BackendID
 }
 

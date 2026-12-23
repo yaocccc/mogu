@@ -66,7 +66,7 @@ func TestFixtureWorkerBatch(t *testing.T) {
 	i := a.create()
 	s := a.snapshot(i.Session)
 	a.events = nil
-	q := submitParams(i, "/mogu-worker")
+	q := a.submitParams(i, "/mogu-worker")
 	id := a.send(proto.MethodSessionSubmit, q)
 
 	// The fixture runs the batch in the background like a real Pi, so the

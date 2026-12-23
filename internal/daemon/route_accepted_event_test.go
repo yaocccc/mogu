@@ -14,7 +14,7 @@ func TestControllerPiDisplayACK(t *testing.T) {
 	for _, result := range []string{"failed", "accepted"} {
 		t.Run(result, func(t *testing.T) {
 			e, m := controllerPi(t)
-			h, v := m.Session, m.SelectionVersion
+			h := m.Session
 			observer := recoveryPeer(t, e.fixture)
 			// Name updates cross the same event FIFO but do not require a turn ACK.
 			noDraft := func(marker string) {
@@ -46,7 +46,7 @@ func TestControllerPiDisplayACK(t *testing.T) {
 				return
 			}
 
-			e.submit(h, e.pi, "next", "/controller-late-start", v, "accepted")
+			e.submit(h, e.pi, "next", "/controller-late-start", "accepted")
 			e.control(t, ref,
 				`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" late text"}}`,
 				`{"type":"session_info_changed","name":"late sent"}`)

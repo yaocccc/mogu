@@ -42,7 +42,6 @@ const reasonLabel = messages({
   reconciliation_required: ['Resolve unconfirmed operations before preparing a handoff', '存在未确认的操作结果，请先核对回执后再交接'],
   identity_pending: ['The session is not saved yet; send a message first', '会话尚未保存，请先发送消息'],
   stale_binding: ['The session state changed meanwhile; run /handoff again', '会话状态已变化，请重新运行 /handoff'],
-  selection_conflict: ['The session state changed meanwhile; run /handoff again', '会话状态已变化，请重新运行 /handoff'],
   unlocated_cwd: ['This session has no valid working directory for handoff', '当前会话缺少有效工作目录，无法交接'],
   cwd_changed: ['The session working directory changed on disk; reopen and verify before handoff', '会话工作目录在磁盘上已变化，请重新打开核验后再交接'],
 })

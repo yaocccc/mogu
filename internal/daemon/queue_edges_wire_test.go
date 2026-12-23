@@ -108,18 +108,14 @@ func (e edgeFixture) newEdgeSession(route, id string) proto.SessionInfo {
 	return callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: e.root, RouteID: route, CreationID: id}).Session
 }
 
-func (e edgeFixture) pick(h, r string, v uint64) uint64 {
-	res := callResult[proto.SelectionResult](e.w, "session.selectRoute", proto.SelectRouteParams{Session: h, RouteID: r, ExpectedSelectionVersion: &v})
-	return res.SelectionVersion
-}
-func (e edgeFixture) submit(h, r, id, text string, v uint64, want string) {
+func (e edgeFixture) submit(h, r, id, text, want string) {
 	e.w.t.Helper()
-	op := callResult[proto.OperationStatus](e.w, "session.submit", proto.SubmitParams{Session: h, RouteID: r, ExpectedSelectionVersion: &v, OperationID: id, Text: text, Intent: "next"})
+	op := callResult[proto.OperationStatus](e.w, "session.submit", proto.SubmitParams{Session: h, RouteID: r, OperationID: id, Text: text, Intent: "next"})
 	require.That(e.w.t, op.State == want && op.RouteID == r, id, op)
 }
-func (e edgeFixture) submitCompleted(t *testing.T, h, route, id, text string, version uint64) {
+func (e edgeFixture) submitCompleted(t *testing.T, h, route, id, text string) {
 	t.Helper()
-	e.submit(h, route, id, text, version, "accepted")
+	e.submit(h, route, id, text, "accepted")
 	e.await(t, id, "completed")
 }
 func (e edgeFixture) op(id string) proto.OperationStatus {
@@ -216,7 +212,7 @@ func reopenPiAfterText(t *testing.T) (edgeFixture, proto.SessionMeta) {
 	t.Helper()
 	e := queueEdgeFixture(t)
 	info := e.newEdgeSession(e.pi, "new-pi")
-	e.submitCompleted(t, info.Session, e.pi, "text", "hello", info.SelectionVersion)
+	e.submitCompleted(t, info.Session, e.pi, "text", "hello")
 	e.await(t, "new-pi", "bound")
 	e.stop()
 	restartEdge(t, &e)
@@ -226,7 +222,7 @@ func reopenPiAfterText(t *testing.T) (edgeFixture, proto.SessionMeta) {
 func TestReopenedPiImageWithIncompletePreview(t *testing.T) {
 	e, m := reopenPiAfterText(t)
 	img := view.Image{MimeType: "image/png", Data: journeyPNG}
-	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, ExpectedSelectionVersion: &m.SelectionVersion, OperationID: "image", Text: "see attached", Images: []view.Image{img}, Intent: "next"})
+	callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "image", Text: "see attached", Images: []view.Image{img}, Intent: "next"})
 	e.await(t, "image", "completed")
 	e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return slices.ContainsFunc(s.Items, func(i view.Item) bool {
@@ -238,7 +234,7 @@ func TestReopenedPiImageWithIncompletePreview(t *testing.T) {
 func TestPiLiveImageRefusalOverridesIncompletePreview(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
 	e, m := reopenPiAfterText(t)
-	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, ExpectedSelectionVersion: &m.SelectionVersion, OperationID: "image", Text: "do not send", Images: []view.Image{{MimeType: "image/png", Data: journeyPNG}}, Intent: "next"})
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "image", Text: "do not send", Images: []view.Image{{MimeType: "image/png", Data: journeyPNG}}, Intent: "next"})
 	_, prompts := e.piCalls(t)
 	require.That(t, op.State == "failed" && op.Reason == "unsupported_images" && slices.Equal(prompts, []string{"hello"}), op, prompts)
 }
@@ -256,7 +252,7 @@ func TestMultiBackendQueueRoundTripNativeFollowUp(t *testing.T) {
 	require.That(t, opened.Session.Session == h && opened.Session.NativeID == original.NativeID, opened)
 	held := writer.turn(original, "/fixture-hold")
 	writer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
-	follow := submitParams(original, "native followup")
+	follow := writer.submitParams(original, "native followup")
 	follow.Intent = "followUp"
 	receipt := callResult[proto.OperationStatus](writer, proto.MethodSessionSubmit, follow)
 	require.That(t, receipt.OperationID == follow.OperationID && receipt.State == "accepted", receipt)
@@ -265,9 +261,8 @@ func TestMultiBackendQueueRoundTripNativeFollowUp(t *testing.T) {
 	})
 	srcPID, initial := e.piCalls(t)
 	require.That(t, slices.Equal(initial, []string{"prior question", "/fixture-hold", "native followup"}), initial)
-	v := s.Meta.SelectionVersion
-	e.submit(h, e.pi, "m1", "message one", v, "queued")
-	e.submit(h, e.pi, "next", "queued behind native followup", v, "queued")
+	e.submit(h, e.pi, "m1", "message one", "queued")
+	e.submit(h, e.pi, "next", "queued behind native followup", "queued")
 	checkHeld := func() {
 		t.Helper()
 		_, got := e.piCalls(t)
@@ -284,8 +279,8 @@ func TestMultiBackendQueueRoundTripNativeFollowUp(t *testing.T) {
 	_, got := e.piCalls(t)
 	require.That(t, slices.Equal(got, []string{"prior question", "/fixture-hold", "native followup", "message one", "queued behind native followup"}) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0 && alive(srcPID) && starts(t, e.root) == 1, "wrong dispatch order or unexpected backend start", got)
 	// A native failure must survive unkeyed agent_settled and pause dependent work.
-	e.submit(h, e.pi, "resumed", "/fixture-hold", v, "accepted")
-	e.submit(h, e.pi, "tail", "dependent on active turn", v, "queued")
+	e.submit(h, e.pi, "resumed", "/fixture-hold", "accepted")
+	e.submit(h, e.pi, "tail", "dependent on active turn", "queued")
 	e.control(t, e.piControlRef(t), `{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}`, `{"type":"agent_end"}`, `{"type":"agent_settled"}`)
 	e.await(t, "resumed", "failed")
 	require.That(t, e.op("tail").State == "queued" && e.w.snapshot(h).Meta.QueuePaused, "Pi failed to pause dependent work")
@@ -305,9 +300,9 @@ func piAbortBarrier(t *testing.T, earlyIdle bool) {
 	e := queueEdgeFixture(t)
 	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi})
 	h := o.Session.Session
-	v := e.w.snapshot(h).Meta.SelectionVersion
-	e.submit(h, e.pi, "active", "/fixture-hold", v, "accepted")
-	e.submit(h, e.pi, "dependent", "must not send", v, "queued")
+	e.w.snapshot(h)
+	e.submit(h, e.pi, "active", "/fixture-hold", "accepted")
+	e.submit(h, e.pi, "dependent", "must not send", "queued")
 	allow := func(name string) {
 		require.NoError(t, os.WriteFile(filepath.Join(e.root, name), nil, 0600))
 	}
@@ -344,14 +339,14 @@ func TestMultiBackendQueueStopEdges(t *testing.T) {
 			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.pi})
 			h := o.Session.Session
 			s := e.w.snapshot(h)
-			v, id := s.Meta.SelectionVersion, s.Meta.LogicalID
-			e.submitCompleted(t, h, e.pi, "prior", "already confirmed", v)
+			id := s.Meta.LogicalID
+			e.submitCompleted(t, h, e.pi, "prior", "already confirmed")
 			prior := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Items) == 2 && s.Items[1].Text == "Fixture prompt completed" }).Items
 			prefix, err := os.ReadFile(o.Session.File)
 			require.That(t, err == nil && strings.Contains(string(prefix), "already confirmed") && strings.Contains(string(prefix), "Fixture prompt completed"), "initial native history not confirmed", err)
-			e.submit(h, e.pi, "active", "/fixture-hold", v, "accepted")
+			e.submit(h, e.pi, "active", "/fixture-hold", "accepted")
 			ref := e.piControlRef(t)
-			e.submit(h, e.pi, "dependent", "must not send", v, "queued")
+			e.submit(h, e.pi, "dependent", "must not send", "queued")
 			switch mode {
 			case "failed":
 				e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error"}}`, `{"type":"agent_settled"}`)

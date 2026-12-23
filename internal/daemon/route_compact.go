@@ -52,7 +52,7 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 		if err == nil && (!current.Present() || current != m) {
 			err = logicalUnavailable("binding_changed")
 		}
-		if err == nil && caps.RequireAppliedSelection && !h.s.index.SelectionApplied(ctx, id, m.Key) {
+		if err == nil && caps.RequireVerifiedSettings && !h.s.index.SettingsVerified(ctx, id, m.Key) {
 			err = logicalUnavailable("logical_session_required")
 		}
 		if err == nil {

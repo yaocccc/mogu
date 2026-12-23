@@ -174,7 +174,7 @@ async function setup(over: Record<string, unknown> = {}, keepStorage = false, li
 
 const route = { routeId: 'r', backendId: 'cx', backendName: 'Codex', provider: 'codex', model: 'm', name: 'M', available: true, images: true, thinking: ['low', 'high'], speeds: ['normal', 'fast'] }
 const preview = { routes: [route], defaultRoute: 'r' }
-const routedMeta = { logicalId: 'L', selectedRoute: 'r', activeRoute: 'r' }
+const routedMeta = { logicalId: 'L', activeRoute: 'r' }
 
 // These store tests submit against a catalog already loaded by the composer.
 async function declareModels(tab: Tab, routes: ModelRoute[] = [route]) {
@@ -185,7 +185,7 @@ async function declareModels(tab: Tab, routes: ModelRoute[] = [route]) {
 async function routeSetup(meta: Partial<SessionMeta> = {}, keepStorage = false) {
   const env = await setup({},keepStorage)
   const tab = env.store.openSession({session:'h',logicalId:'L',cwd:'/p'})!
-  await env.reply(Methods.SessionSubscribe, snapshot('h',1,[],{logicalId:'L', selectedRoute:'r', activeRoute:'r', ...meta}))
+  await env.reply(Methods.SessionSubscribe, snapshot('h',1,[],{logicalId:'L', activeRoute:'r', ...meta}))
   const submitId = () => (env.pending(Methods.SessionSubmit)?.params as {operationId:string}).operationId
   const count = () => env.sock().methods().filter(m=>m===Methods.SessionSubmit).length
   return {...env,tab,submitId,count}
@@ -214,7 +214,7 @@ describe('native owner actions', () => {
     const { default: Actions } = await import('@/features/transcript/MessageActions.vue')
     ;(await import('@/features/fork')).install()
     const tab = env.store.openSession({ session: 'h' })!
-    const target = { phase: 'live' as const, bindingEpoch: 2, selectionVersion: 6 }
+    const target = { phase: 'live' as const, bindingEpoch: 2 }
     await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [
       { id: 'entry/0', role: 'user', text: 'question' }, { id: 'reply', role: 'assistant', text: 'complete' },
       { id: 'entry/2', role: 'user', text: 'next' }, { id: 'tail', role: 'assistant', running: true },
@@ -236,7 +236,7 @@ describe('native owner actions', () => {
 
   it.each(['same owner', 'replaced tab', 'new connection', 'new logical session', 'new binding'])(
     'handles an empty queue patch before the dequeue reply: %s', async (scenario) => {
-      const target = { phase: 'live' as const, bindingEpoch: 2, selectionVersion: 6 }
+      const target = { phase: 'live' as const, bindingEpoch: 2 }
       const { store, tab, sock, pending, reply, connection, ui } = await routeSetup({
         ...target, actions: { dequeue: true }, steering: ['preview'], followUp: ['another preview'],
       })
@@ -276,7 +276,7 @@ describe('native owner actions', () => {
   it.each(['omitted actions', 'other actions present'] as const)(
     'restores dequeued text when withdrawal-start patch revokes dequeue while queue is still non-empty (%s)',
     async (wireShape) => {
-      const target = { phase: 'live' as const, bindingEpoch: 2, selectionVersion: 6 }
+      const target = { phase: 'live' as const, bindingEpoch: 2 }
       const { store, tab, sock, pending, reply, ui } = await routeSetup({
         ...target, actions: { dequeue: true, fork: true }, steering: ['queued msg'], followUp: ['follow up'],
       })
@@ -337,7 +337,7 @@ describe('native handoff', () => {
     const env = await setup()
     const tab = env.store.openSession({session:'a',logicalId:'A'})!
     await env.reply(Methods.SessionSubscribe,snapshot('a',1,items('old'),{
-      logicalId:'A', source:'pi', selectedRoute:source.routeId, selectionVersion:3,
+      logicalId:'A', source:'pi',
       activeRoute:source.routeId, file:'old.jsonl', ...meta,
     }))
     await declareModels(tab, [source, sourceSecond, target])
@@ -398,12 +398,12 @@ describe('native handoff', () => {
     expect(await chooseRoute(tab, sourceSecond, 'low')).toBe(true)
     expect(controls.selectedModelRoute(tab)?.routeId).toBe(sourceSecond.routeId)
     expect(sock().sent.length).toBe(n)
-    expect(tab.snapshot?.meta.selectedRoute).toBe('pi:m')
+    expect(tab.snapshot?.meta.activeRoute).toBe('pi:m')
 
     const sent = send(tab, 'same instance switch')
     const q = { operationId: submit().operationId, logicalId: 'A', routeId: sourceSecond.routeId, state: 'queued', seq: 2 }
     expect(pending(Methods.SessionSubmit)?.params).toMatchObject({
-      session: 'a', routeId: sourceSecond.routeId, thinking: 'low', intent: 'next', expectedSelectionVersion: 3, localRoute: true,
+      session: 'a', routeId: sourceSecond.routeId, thinking: 'low', intent: 'next',
     })
     await reply(Methods.SessionSubmit, q)
     expect(await sent).toBe(true)
@@ -413,7 +413,6 @@ describe('native handoff', () => {
     // Switching back to the active route before sending continues on the original handle.
     expect(await chooseRoute(tab, source)).toBe(true)
     expect(tab.staged).toEqual({ routeId: source.routeId, thinking: 'high' })
-    expect(sock().methods()).not.toContain(Methods.SessionSelectRoute)
     expect(sock().methods()).not.toContain(Methods.SessionNew)
   })
 
@@ -492,8 +491,8 @@ describe('native handoff', () => {
     await other.reply(Methods.ModelsPreview, { routes: [source, target], defaultRoute: source.routeId, current: { id: 'm1' }, thinking: '', models: [] })
     const createdReq = other.pending(Methods.SessionNew)
     expect(createdReq?.params).toMatchObject({ routeId: target.routeId })
-    await other.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 } })
-    await other.reply(Methods.SessionSubscribe, { revision: 1, meta: { session: 'H2', logicalId: 'B', source: target.backendId, phase: 'live', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 }, items: [] })
+    await other.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
+    await other.reply(Methods.SessionSubscribe, { revision: 1, meta: { session: 'H2', logicalId: 'B', source: target.backendId, phase: 'live', cwd: '/project', activeRoute: target.routeId }, items: [] })
     const firstSubmit = other.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
     expect(firstSubmit.handoff).toBe(true)
     await other.reply(Methods.SessionSubmit, { operationId: firstSubmit.operationId, logicalId: 'B', state: 'accepted', seq: 5 })
@@ -501,6 +500,7 @@ describe('native handoff', () => {
     expect(restored!.handoffBackend).toBeUndefined()
 
     // Second ordinary turn on the created session must not pass handoff=true.
+    await declareModels(restored!, [target])
     const follow = other.store.send(restored!.id, 'normal follow-up')
     const secondSubmit = other.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
     expect(secondSubmit.handoff).toBeUndefined()
@@ -513,8 +513,8 @@ describe('native handoff', () => {
     const ordinarySend = other.store.send(ordinary.id, handoffText + 'ordinary message')
     await other.reply(Methods.ModelsPreview, { routes: [source], defaultRoute: source.routeId, current: { id: 'm1' }, thinking: '', models: [] })
     expect(other.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: source.routeId })
-    await other.reply(Methods.SessionNew, { session: { session: 'H3', logicalId: 'C', cwd: '/project', selectedRoute: source.routeId, selectionVersion: 1 } })
-    await other.reply(Methods.SessionSubscribe, { revision: 1, meta: { session: 'H3', logicalId: 'C', source: source.backendId, phase: 'live', cwd: '/project', selectedRoute: source.routeId, selectionVersion: 1 }, items: [] })
+    await other.reply(Methods.SessionNew, { session: { session: 'H3', logicalId: 'C', cwd: '/project' } })
+    await other.reply(Methods.SessionSubscribe, { revision: 1, meta: { session: 'H3', logicalId: 'C', source: source.backendId, phase: 'live', cwd: '/project', activeRoute: source.routeId }, items: [] })
     const ordinarySubmit = other.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
     expect(ordinarySubmit.handoff).toBeUndefined()
     await other.reply(Methods.SessionSubmit, { operationId: ordinarySubmit.operationId, logicalId: 'C', state: 'accepted', seq: 7 })
@@ -571,7 +571,7 @@ describe('native handoff', () => {
     afterPreviewFail.store.activate(restoredDraft!.id)
     const subscribeFails = afterPreviewFail.store.send(restoredDraft!.id, handoffText)
     await afterPreviewFail.reply(Methods.ModelsPreview, { routes: [source, target], defaultRoute: source.routeId, current: { id: 'm1' }, thinking: '', models: [] })
-    await afterPreviewFail.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 } })
+    await afterPreviewFail.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
     await afterPreviewFail.fail(Methods.SessionSubscribe, 'unavailable')
     expect(await subscribeFails).toBe(false)
     expect(restoredDraft!.logicalId).toBe('B')
@@ -582,13 +582,14 @@ describe('native handoff', () => {
 
     const afterReload = await setup({}, true)
     const reopened = afterReload.store.openSession({ logicalId: 'B', cwd: '/project' })!
-    await afterReload.reply(Methods.SessionOpen, { session: { session: 'H2', logicalId: 'B', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 } })
-    await afterReload.reply(Methods.SessionSubscribe, { revision: 1, meta: { session: 'H2', logicalId: 'B', source: target.backendId, phase: 'live', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 }, items: [] })
+    await afterReload.reply(Methods.SessionOpen, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
+    await afterReload.reply(Methods.SessionSubscribe, { revision: 1, meta: { session: 'H2', logicalId: 'B', source: target.backendId, phase: 'live', cwd: '/project', activeRoute: target.routeId }, items: [] })
     expect(reopened.draft).toBe(handoffText)
     expect(reopened.handoff).toBe(true)
 
     // 3a. First submit fails with unknown outcome -> held in queuedInput with handoff=true, composer handoff cleared;
     // receipt proving interrupted_unsent restores body + handoff=true via resolveQueued/restoreBody.
+    await declareModels(reopened, [target])
     const lostSend = afterReload.store.send(reopened.id, handoffText)
     const submit1 = afterReload.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
     expect(submit1.handoff).toBe(true)
@@ -906,7 +907,7 @@ describe('routed operation recovery', () => {
   })
 
   it.each(['', 'high'])('avoids a spurious current level for Codex with reported effort %s', async thinking => {
-    const { tab, reply } = await routeSetup({ busy: true, thinking, selectedThinking: 'high' })
+    const { tab, reply } = await routeSetup({ busy: true, model: { id: 'gpt-6.3-astra' }, thinking, activeThinking: 'high' })
     const { mount } = await import('@vue/test-utils')
     const { default: Controls } = await import('@/features/composer/ModelControls.vue')
     const w = mount(Controls, { props: { tab } })
@@ -932,7 +933,7 @@ describe('routed operation recovery', () => {
   })
 
   it('shows the next level on the button and both levels in its tooltip when they differ',async () => {
-    const {tab,reply} = await routeSetup({busy:true,thinking:'low',selectedThinking:'high'})
+    const {tab,reply} = await routeSetup({busy:true,thinking:'low',activeThinking:'high'})
     const {mount} = await import('@vue/test-utils')
     const {default:Controls} = await import('@/features/composer/ModelControls.vue')
     const w = mount(Controls,{props:{tab}})
@@ -969,7 +970,7 @@ describe('routed operation recovery', () => {
   })
 
   it('shows queued Codex input in the transcript and retires each bubble by operation ID', async () => {
-    const { tab, store, reply, submitId, sock, count } = await routeSetup({ busy: true, source: 'codex' })
+    const { tab, store, reply, submitId, sock, count } = await routeSetup({ busy: true, source: route.backendId })
     const { mount } = await import('@vue/test-utils')
     const { default: Transcript } = await import('@/features/transcript/TranscriptView.vue')
     const w = mount(Transcript, { props: { session: tab.session, items: [] } })
@@ -1161,7 +1162,7 @@ describe('routed operation recovery', () => {
       await flush()
       expect(w.text()).toMatch(/Outcome unconfirmed|结果未确认/)
       const sync = store.resubscribe(tab)
-      await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',selectedRoute:'r'}))
+      await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',activeRoute:'r'}))
       await sync
       await flush()
       expect(w.text()).not.toMatch(/Outcome unconfirmed|结果未确认/)
@@ -1177,7 +1178,7 @@ describe('routed operation recovery', () => {
       expect(w.text()).toMatch(/Check receipt|查询回执/)
       const check = store.queryReceipt(tab,remote.operationId)
       const sync = store.resubscribe(tab)
-      await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',selectedRoute:'r'}))
+      await reply(Methods.SessionSubscribe,snapshot('h',8,[],{logicalId:'L',activeRoute:'r'}))
       await sync
       await reply(Methods.OperationsGet,remote)
       await check
@@ -1902,7 +1903,7 @@ describe('routed operation recovery', () => {
       await env.reply(Methods.SessionNew, { session: target })
       expect(env.pending(Methods.SessionSubscribe)).toBeDefined()
       env.store.closeSession(env.tab.id)
-      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L', selectedRoute: 'r' }))
+      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { logicalId: 'L', activeRoute: 'r' }))
       expect(await env.sent).toBe(false)
       expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
       const reopened = env.store.openSession(target)!
@@ -2273,9 +2274,9 @@ describe('routed operation recovery', () => {
     check()
     await reply(Methods.ModelsPreview,{defaultRoute:'r',routes:[{routeId:'r',available:true}]})
     check()
-    await reply(Methods.SessionNew,{session:{session:'h',logicalId:'L',selectedRoute:'r'}})
+    await reply(Methods.SessionNew,{session:{session:'h',logicalId:'L'}})
     check()
-    await reply(Methods.SessionSubscribe,snapshot('h',1,[],{logicalId:'L',selectedRoute:'r'}))
+    await reply(Methods.SessionSubscribe,snapshot('h',1,[],{logicalId:'L',activeRoute:'r'}))
     check()
     const operationId = (pending(Methods.SessionSubmit)!.params as {operationId:string}).operationId
     await reply(Methods.SessionSubmit,{operationId,logicalId:'L',state:'accepted',seq:5})
@@ -2293,7 +2294,7 @@ describe('routed operation recovery', () => {
     async function ready() {
       const env = await setup()
       const tab = env.store.openSession({session:'h',logicalId:'L',cwd:'/p'})!
-      await env.reply(Methods.SessionSubscribe,{...snapshot('h',1,history,{logicalId:'L',selectedRoute:'r',activeRoute:'r'}),itemBase:10})
+      await env.reply(Methods.SessionSubscribe,{...snapshot('h',1,history,{logicalId:'L',activeRoute:'r'}),itemBase:10})
       const user = (rev: number) => env.sock().event('session.patch',{session:'h',revision:rev,items:{start:13,items:[{id:'u1',role:'user',text:'hello',images:[{data:'x',mimeType:'image/png'}]}]}})
       return {...env, tab, user, submitId: () => (env.pending(Methods.SessionSubmit)?.params as {operationId:string}).operationId}
     }
@@ -2537,7 +2538,7 @@ describe('routed operation recovery', () => {
 
   it('shows the imported model before preview and binds only its exact route on send', async () => {
     const { tab, store, pending, reply, submitId } = await routeSetup({
-      source:'cx', phase:'cold', selectedRoute:undefined, activeRoute:undefined, model:{ provider:'codex', id:'native' }, thinking:'high',
+      source:'cx', phase:'cold', activeRoute:undefined, model:{ provider:'codex', id:'native' }, thinking:'high',
     })
     const { mount } = await import('@vue/test-utils')
     const { default: Controls } = await import('@/features/composer/ModelControls.vue')
@@ -2552,11 +2553,9 @@ describe('routed operation recovery', () => {
       expect(w.get('[data-testid="model-name"]').text()).toBe('native')
       expect(w.get('[data-testid="model-backend"]').text()).toBe('Original')
       expect(w.get('[data-testid="model-button"]').attributes('title')).toContain('Original · native')
-      expect(pending(Methods.SessionSelectRoute)).toBeUndefined()
       const sending = store.send(tab.id,'continue')
       await reply(Methods.SessionModels, { routes })
-      expect(pending(Methods.SessionSelectRoute)).toBeUndefined()
-      expect(pending(Methods.SessionSubmit)?.params).toMatchObject({routeId:'match', localRoute:true, thinking:'high', expectedSelectionVersion:0})
+      expect(pending(Methods.SessionSubmit)?.params).toMatchObject({routeId:'match', thinking:'high'})
       await reply(Methods.SessionSubmit, { operationId:submitId(),logicalId:'L',state:'accepted' })
       expect(await sending).toBe(true)
     } finally { w.unmount() }
@@ -2564,7 +2563,7 @@ describe('routed operation recovery', () => {
 
   it('never substitutes another instance for a missing historical route', async () => {
     const {tab,store,pending,reply} = await routeSetup({
-      source:'cx', phase:'cold', selectedRoute:undefined, activeRoute:undefined, model:{ provider:'codex', id:'same' }, thinking:'high',
+      source:'cx', phase:'cold', activeRoute:undefined, model:{ provider:'codex', id:'same' }, thinking:'high',
     })
     const sending = store.send(tab.id,'keep this')
     await reply(Methods.SessionModels, { routes: [
@@ -2572,7 +2571,6 @@ describe('routed operation recovery', () => {
     ] })
     expect(await sending).toBe(false)
     expect(tab.draft).toBe('keep this')
-    expect(pending(Methods.SessionSelectRoute)).toBeUndefined()
     expect(pending(Methods.SessionSubmit)).toBeUndefined()
   })
 
@@ -2597,15 +2595,15 @@ describe('routed operation recovery', () => {
     [{intents:['followUp']}, 'followUp'],
     [{intents:['next']}, 'next'],
     [{intents:['steer'],file:'/pi'}, 'steer'],
-    [{intents:['steer','next'],file:'/pi',selectedRoute:'other'}, 'next'],
     [{intents:['steer'],file:'/pi',bindingEpoch:2,thinking:'medium'}, 'steer'], // a later binding epoch is not a route change
-    [{intents:['steer'],file:'/pi',selectedThinking:'high'}, 'steer'],
+    [{intents:['steer'],file:'/pi',activeThinking:'high'}, 'steer'],
     [{intents:['steer','next'],file:'/pi',activeRoute:''}, 'next'],
     [{intents:['next'],file:'/pi',pendingOperations:[{logicalId:'L',operationId:'q',state:'queued',intent:'next'}]}, 'next'],
   ] as const)('chooses busy Enter intent from the snapshot %j',async (fields,intent) => {
     const {tab,reply,submitId,pending} = await routeSetup({busy:true,...JSON.parse(JSON.stringify(fields))})
     const {submit} = await import('@/features/composer/actions')
     await declareModels(tab)
+    if (!tab.snapshot?.meta.activeRoute) tab.staged = { routeId: 'r' }
     const sent = submit(tab,'input')
     expect(pending(Methods.SessionSubmit)?.params).toMatchObject({intent})
     await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'accepted'})
@@ -3302,7 +3300,7 @@ describe('session store', () => {
   })
 
   it('submits a staged route and thinking atomically and keeps the local choice', async () => {
-    const { store, sock, tab, reply, submitId, pending } = await routeSetup({ selectionVersion: 2 })
+    const { store, sock, tab, reply, submitId, pending } = await routeSetup({})
     const { chooseRoute } = await import('@/stores/routes')
     await declareModels(tab, [route, { ...route, routeId: 'other' }])
     expect(await chooseRoute(tab, { ...route, routeId: 'other' }, 'high')).toBe(true)
@@ -3310,7 +3308,7 @@ describe('session store', () => {
     await flush()
     expect(pending(Methods.SessionSubmit)?.params).toEqual({
       session: 'h', operationId: submitId(), intent: 'next', text: 'go',
-      routeId: 'other', localRoute: true, thinking: 'high', expectedSelectionVersion: 2,
+      routeId: 'other', thinking: 'high',
     })
     await reply(Methods.SessionSubmit, { operationId: submitId(), logicalId: 'L', state: 'completed' })
     await expect(sent).resolves.toBe(true)
@@ -3320,7 +3318,7 @@ describe('session store', () => {
 
   it('keeps the draft when another client posts during native route lookup', async () => {
     const { store, tab, sock, fail, pending } = await routeSetup({
-      phase: 'cold', selectedRoute: undefined, activeRoute: undefined, model: { provider: 'test', id: 'm2' },
+      phase: 'cold', activeRoute: undefined, model: { provider: 'test', id: 'm2' },
     })
     const sent = store.send(tab.id, 'same text')
     expect(pending(Methods.SessionModels)).toBeDefined()

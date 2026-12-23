@@ -74,7 +74,7 @@ func TestPluginSessionCodexWire(t *testing.T) {
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "streamWhilePending": true})
 	const prompt = "private session prompt"
 	// Keep the prompt itself below the page budget but push the first user block off the page.
-	e.submit(cold.Session, e.cx, "first", prompt+strings.Repeat("x", 700), cold.SelectionVersion, "accepted")
+	e.submit(cold.Session, e.cx, "first", prompt+strings.Repeat("x", 700), "accepted")
 	live := e.w.until(cold.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return len(s.Meta.Dialogs) == 1 && s.Meta.Dialogs[0].Method == "confirm" && s.Meta.Stats.ContextTokens != nil && s.Meta.Model.ID == "codex-fixture-mini"
 	}).Meta
@@ -176,7 +176,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	check(cold, proto.PhaseCold, "1")
 	require.That(t, len(edgeRows(t, filepath.Join(e.root, "wire.jsonl"))) == 0, "cold context started Pi")
 
-	e.submitCompleted(t, cold.Session, e.pi, "next", "LIVE_PRIVATE", cold.SelectionVersion)
+	e.submitCompleted(t, cold.Session, e.pi, "next", "LIVE_PRIVATE")
 	live := e.w.until(cold.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.MessageCount == cold.MessageCount+2 &&
 			e.s.SessionRefreshIdle(cold.Session) && contextRefreshReplies(t, e, 1)
@@ -184,7 +184,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	check(live, proto.PhaseLive, "4")
 
 	// Rejection without a native start leaves the recorded branch current.
-	e.submit(live.Session, e.pi, "reject", "/reject-steer", live.SelectionVersion, "failed")
+	e.submit(live.Session, e.pi, "reject", "/reject-steer", "failed")
 	// The failed receipt precedes the asynchronous restoration of Pi actions.
 	// Wait for that revision before the plugin captures its snapshot twice.
 	rejected := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
@@ -194,7 +194,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: live.Session}, nil)
 
 	// The native run started, but no display delta or history proof exists yet.
-	e.submit(live.Session, e.pi, "held", "/controller-hold", live.SelectionVersion, "accepted")
+	e.submit(live.Session, e.pi, "held", "/controller-hold", "accepted")
 	held := e.w.snapshot(live.Session).Meta
 	require.That(t, held.Busy && held.MessageCount == live.MessageCount, held)
 	tabs := sessionContextTabs(t, e, held, "secondary_list", "Recorded context estimates")
@@ -211,7 +211,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 
 	// The writer still proves its identity and idle state, but its native
 	// branch cannot be confirmed against this interrupted file.
-	e.submit(live.Session, e.pi, "stop", "/controller-hold", live.SelectionVersion, "accepted")
+	e.submit(live.Session, e.pi, "stop", "/controller-hold", "accepted")
 	appendNativeFixture(t, path, `{"type":"message"`)
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: live.Session, BindingEpoch: &live.BindingEpoch, Operation: "stop"}, nil)
 	e.await(t, "stop", "failed")

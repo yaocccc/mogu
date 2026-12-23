@@ -18,10 +18,10 @@ func TestAbortQueueStatus(t *testing.T) {
 		t.Run(intent, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := openEdgePi(e)
-			h, v := m.Session, m.SelectionVersion
-			e.submit(h, e.pi, "run", "/fixture-hold", v, "accepted")
+			h := m.Session
+			e.submit(h, e.pi, "run", "/fixture-hold", "accepted")
 			input := proto.SubmitParams{
-				Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v,
+				Session: h, RouteID: e.pi,
 				OperationID: "native", Intent: intent, Text: "keep this text",
 			}
 			op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, input)
@@ -77,7 +77,7 @@ func TestAbortQueueStatus(t *testing.T) {
 				p.OperationID, p.Intent, p.Text = "stale-"+stale, stale, "must not steer"
 				e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, p)
 			}
-			e.submit(h, e.pi, "later", "must not run", v, "queued")
+			e.submit(h, e.pi, "later", "must not run", "queued")
 			e.w.fails(proto.CodeUnavailable, proto.MethodSessionResumePending, ref)
 			e.w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: h, OperationID: "later"}, nil)
 
@@ -85,7 +85,7 @@ func TestAbortQueueStatus(t *testing.T) {
 			require.That(t, matchesQueue(d.Steering, d.FollowUp), d)
 			run, native := e.await(t, "run", "failed"), e.await(t, "native", "failed")
 			require.That(t, run.Reason == "turn_failed" && native.Reason == "dequeued", run, native)
-			e.submitNext(h, "fresh", "fresh", v)
+			e.submitNext(h, "fresh", "fresh")
 			e.await(t, "fresh", "completed")
 			require.That(t, e.op("run") == run && e.op("native") == native, "fresh turn changed old receipts")
 			_, prompts := e.piCalls(t)

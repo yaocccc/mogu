@@ -31,8 +31,7 @@ type Capabilities struct {
 	SetThinking, Images, Steer, FollowUp, Dequeue bool
 	Compact, CompactInstructions, Fork, Commands  bool
 	// Commands and compaction on saved history require a verified selection.
-	RequireAppliedSelection bool
-	SharedSpeed             bool // instance-wide default in addition to turn overrides
+	RequireVerifiedSettings bool
 }
 
 // Instance identifies a configured adapter, not a native store or a model.

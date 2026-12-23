@@ -25,7 +25,7 @@ func TestSameSessionMetaMatchesReflectDeepEqual(t *testing.T) {
 		SwitchState:       "waiting",
 		Intents:           []string{"steer", "next"},
 		SessionInfo: proto.SessionInfo{
-			SelectedRoute: "r1", SelectedThinking: "high", SelectionVersion: 3, ActiveRoute: "r1", BindingEpoch: 2,
+			ActiveRoute: "r1", ActiveThinking: "high", BindingEpoch: 2,
 			Session: "s1", NativeID: "n1", File: "/tmp/f", Name: "demo", Title: "demo", Cwd: "/work", ProjectCwd: "/proj",
 			Phase: proto.PhaseLive, Status: proto.StatusWorking, Error: "", ReadOnly: false, Modified: 1000, WorkingStartedAt: 999,
 			Hidden: false, LogicalID: "L1", ParentLogicalID: "L0", Source: "src1", Availability: "available", NativeDelete: true, DeleteAll: "all",

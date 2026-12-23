@@ -2,8 +2,7 @@
 import { computed, ref } from 'vue'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
-import { chooseFast } from './actions'
-import { speedMultiplier, type FastRow } from './models'
+import type { FastRow } from './models'
 import type { SettingRow } from './panelNav'
 
 const props = defineProps<{ levels: string[]; thinking: string; busy: boolean; fast: FastRow | null; staged: boolean; focused?: SettingRow }>()
@@ -24,8 +23,7 @@ function commit(e: Event) {
   if (level && !props.busy && level !== props.thinking) emit('level', level)
 }
 
-function speedLabel(row: FastRow, level: string) {
-  if (!row.chooseNative) return level + ' ' + speedMultiplier(level)
+function speedLabel(level: string) {
   return level === 'auto' ? t('auto · use thread setting', 'auto · 跟随会话') : level
 }
 
@@ -84,9 +82,9 @@ const ratio = computed(() => props.levels.length > 1 ? Math.max(0, index.value) 
         :disabled="busy"
         :aria-pressed="level === fast.value"
         :data-speed="level"
-        @click="chooseFast(fast, level)"
+        @click="fast.chooseNative(level)"
       >
-        {{ speedLabel(fast, level) }}
+        {{ speedLabel(level) }}
       </button>
     </div>
   </div>

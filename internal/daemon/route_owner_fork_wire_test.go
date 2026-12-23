@@ -98,9 +98,6 @@ func TestPiDisplayedForkWire(t *testing.T) {
 				p.w.forkFails(proto.CodeUnavailable, proto.ForkNoTurn, p.h, s.Items[1].ID)
 				files, err := filepath.Glob(filepath.Join(filepath.Dir(parent), "*.jsonl"))
 				require.That(t, err == nil && slices.Equal(files, []string{parent}), files, err)
-				// Staging another choice does not change the displayed owner.
-				p.pick(p.h, p.second, s.Meta.SelectionVersion)
-				s = p.w.snapshot(p.h)
 				fork, _ := p.verifyFork(s, 2)
 				o := callResult[proto.SessionOpened](p.observer, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: fork.LogicalID, File: fork.File})
 				child := p.observer.snapshot(o.Session.Session)

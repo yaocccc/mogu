@@ -118,6 +118,11 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   assert.equal(steering.length, 1)
   assert.equal(steering[0].intent, 'steer', JSON.stringify(steering[0]))
   assert.ok(steering[0].operationId)
+  const running = prompts.find(p => p.text === '/mogu-stream-until-abort')
+  assert.ok(running?.routeId)
+  assert.equal(steering[0].routeId, running.routeId)
+  assert.equal(steering[0].thinking, running.thinking)
+  assert.equal(steering[0].speed, undefined)
   assert.ok(await page.getByTestId('stop').isVisible(), 'the run goes on')
   // Send kept the editor focused; one tap on the model still opens its panel.
   assert.ok(await input.evaluate(el => el === document.activeElement))

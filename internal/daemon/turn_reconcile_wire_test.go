@@ -28,21 +28,20 @@ func discoveredCodex(t *testing.T, e edgeFixture) proto.SessionMeta {
 	snap := e.w.snapshot(opened.Session.Session)
 	require.That(t, len(snap.Items) == 1 && snap.Items[0].Text == "CLI input", snap.Items)
 	m := snap.Meta
-	require.That(t, m.Phase == proto.PhaseCold && !m.ReadOnly && m.SelectedRoute == "", m)
-	m.SelectionVersion = e.pick(m.Session, e.cx, m.SelectionVersion)
+	require.That(t, m.Phase == proto.PhaseCold && !m.ReadOnly, m)
 	return m
 }
 func TestColdDiscoveredCodexSubmit(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
-	e.submit(m.Session, e.cx, "first", "from cli", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.cx, "first", "from cli", "accepted")
 	e.await(t, "first", "completed")
 }
 func TestAcceptedIndexWriteFence(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
 	daemon.InstallAcceptedWriteFailure(e.s)
-	v := proto.SubmitParams{Session: m.Session, ExpectedSelectionVersion: &m.SelectionVersion, Intent: "next", Text: "once", RouteID: e.cx, OperationID: "write-failure"}
+	v := proto.SubmitParams{Session: m.Session, Intent: "next", Text: "once", RouteID: e.cx, OperationID: "write-failure"}
 	for _, method := range []string{proto.MethodSessionSubmit, proto.MethodSessionResumePending, proto.MethodSessionSubmit} {
 		er := e.w.wait(e.w.send(method, v), nil)
 		require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "reconciliation_required", method, er)
@@ -57,7 +56,7 @@ func TestReconcileCodexRestart(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := discoveredCodex(t, e)
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"withholdTerminal": true})
-			e.submit(m.Session, e.cx, "tail", "before", m.SelectionVersion, "accepted")
+			e.submit(m.Session, e.cx, "tail", "before", "accepted")
 			path := filepath.Join(e.cxHome, "fixture-threads", m.NativeID+".json")
 			waitFor(t, 3*time.Second, "native turn completed before daemon stop", func() bool {
 				var thread struct{ Turns []struct{ Status string } }
@@ -92,7 +91,7 @@ func TestReconcileCodexRestart(t *testing.T) {
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 				release()
 				if mode == "cleanup_pending_submit" {
-					checkReconcileBlocked(t, e, h, m.SelectionVersion)
+					checkReconcileBlocked(t, e, h)
 				} else {
 					er := e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: h}), nil)
 					require.That(t, er != nil && er.Reason == "reconciliation_required", er)
@@ -103,21 +102,21 @@ func TestReconcileCodexRestart(t *testing.T) {
 				require.That(t, op.State == "accepted" && op.Reason == "terminal_unknown", op)
 				er := e.w.wait(e.w.send(proto.MethodSessionResumePending, proto.SessionRef{Session: h}), nil)
 				require.That(t, er != nil && er.Reason == "reconciliation_required", er)
-				checkReconcileBlocked(t, e, h, m.SelectionVersion)
+				checkReconcileBlocked(t, e, h)
 				ackAndWaitForWritable(t, e, h)
 			}
 			require.That(t, (mode != "completed" || op.State == "completed") && (mode != "ack_first" || op.State == "acknowledged"), op)
 			require.That(t, e.cxCount(t, "turn/start") == 1, "reconciliation sent input")
-			e.submit(h, e.cx, "fresh", "after", m.SelectionVersion, "accepted")
+			e.submit(h, e.cx, "fresh", "after", "accepted")
 			e.await(t, "fresh", "completed")
 			require.That(t, e.cxCount(t, "turn/start") == 2, "unexpected native dispatch count")
 		})
 	}
 }
 
-func checkReconcileBlocked(t *testing.T, e edgeFixture, h string, v uint64) {
+func checkReconcileBlocked(t *testing.T, e edgeFixture, h string) {
 	t.Helper()
-	p := proto.SubmitParams{Session: h, RouteID: e.cx, ExpectedSelectionVersion: &v, OperationID: "blocked", Intent: "next", Text: "blocked"}
+	p := proto.SubmitParams{Session: h, RouteID: e.cx, OperationID: "blocked", Intent: "next", Text: "blocked"}
 	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, p), nil)
 	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "reconciliation_required", er)
 }
@@ -141,7 +140,7 @@ func TestReconcileCodexWriterReleased(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true, "processLocalRun": true})
-	e.submit(m.Session, e.cx, "tail", "before", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.cx, "tail", "before", "accepted")
 	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session, Force: true}, nil)
 	e.await(t, "tail", "failed") // operations.get is not a reconciliation trigger
 	op := e.op("tail")
@@ -159,7 +158,7 @@ func TestReconcileCodexAbandonedTurn(t *testing.T) {
 			if mode != "in_progress" {
 				want = "unknown"
 			}
-			e.submit(m.Session, e.cx, "tail", "before", m.SelectionVersion, want)
+			e.submit(m.Session, e.cx, "tail", "before", want)
 			e.stop()
 			data, err := os.ReadFile(filepath.Join(e.cxHome, "fixture-threads", m.NativeID+".json"))
 			require.NoError(t, err)
@@ -186,16 +185,16 @@ func TestReconcileCodexAbandonedTurn(t *testing.T) {
 				require.That(t, op.State == "failed" && op.Reason == "interrupted", op)
 			} else if release != nil {
 				require.That(t, op.State == "acknowledged" && op.NativeReceipt == "", op)
-				checkReconcileBlocked(t, e, h, m.SelectionVersion)
+				checkReconcileBlocked(t, e, h)
 				release()
 				waitForAcknowledgedRelease(t, e, h)
 			} else {
 				require.That(t, op.State == "unknown" && op.NativeReceipt == "", op)
-				checkReconcileBlocked(t, e, h, m.SelectionVersion)
+				checkReconcileBlocked(t, e, h)
 				ackAndWaitForWritable(t, e, h)
 			}
 			require.That(t, e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "thread/resume") == resumes, "reconciliation opened a writer or dispatched")
-			e.submit(h, e.cx, "fresh", "after", m.SelectionVersion, "accepted")
+			e.submit(h, e.cx, "fresh", "after", "accepted")
 			e.await(t, "fresh", "completed")
 			require.That(t, e.cxCount(t, "turn/start") == 2, "unexpected native dispatch count")
 		})

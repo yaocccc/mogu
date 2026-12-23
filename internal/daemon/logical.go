@@ -190,7 +190,7 @@ func (s *Server) publishLogicalEdit(id, method string) {
 func (h *handle) setHidden(hidden bool) {
 	// A settings check made while hidden cannot certify the restored
 	// session. Drop even an in-flight read of that state.
-	if h.hidden && !hidden && h.ownerCapabilities().RequireAppliedSelection {
+	if h.hidden && !hidden && h.ownerCapabilities().RequireVerifiedSettings {
 		h.invalidateDelivery()
 	}
 	h.hidden = hidden
@@ -374,7 +374,6 @@ type summaryTitleScratch struct {
 }
 
 func (s *Server) populateSummaryFields(a *proto.SessionSummary, lv catalog.Logical, ref catalog.NativeRef) {
-	a.SelectedRoute, a.SelectionVersion = lv.SelectedRoute, lv.SelectionVersion
 	a.ParentLogicalID, a.Cwd, a.ProjectCwd, a.Modified = lv.ParentID, lv.CWD, lv.ProjectCWD, lv.Activity
 	if a.Name == "" {
 		a.Name = lv.Name
@@ -658,7 +657,6 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 	h := newHandle(s, file, row.CWD)
 	h.projectCWD = row.ProjectCWD
 	h.logicalID, h.parentID, h.source, h.availability = row.ID, row.ParentID, source, availability
-	h.setSelection(row)
 	h.nativeRef = m
 	h.modified = row.Activity
 	// Read native history outside membership locks and without creating a writer.
@@ -671,7 +669,7 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 	}
 	if availability == "available" {
 		h.refreshSelectedFile()
-		i, _ := s.backends.Lookup(source) // authenticated read locator, not a send selection
+		i, _ := s.backends.Lookup(source) // authenticated read locator
 		span, err := readRouteSpan(p.ctx, i.Driver, m.Key, driver.Span{}, h.routePreparation(m.Key))
 		if err != nil {
 			h.availability = "history_unavailable"
@@ -696,7 +694,7 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 	if err != nil {
 		return err
 	}
-	if !current.Native.Present() || current.SelectionVersion != row.SelectionVersion || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || current.ProjectCWD != row.ProjectCWD || current.Native != m {
+	if !current.Native.Present() || current.Hidden != row.Hidden || current.CWD != row.CWD || current.ProjectCWD != row.ProjectCWD || current.Native != m {
 		return logicalUnavailable("binding_changed")
 	}
 	h.primePresentation()

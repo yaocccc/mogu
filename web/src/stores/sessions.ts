@@ -234,7 +234,7 @@ function actionOwner(tab: Tab | null | undefined, name: keyof SessionActions) {
   if (meta.logicalId && tab.logicalId && meta.logicalId !== tab.logicalId) return
   if (name === 'commands' && meta.phase !== 'live') return
   if (name === 'compactInstructions' && meta.actions?.compact !== true) return
-  const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase, selectionVersion: meta.selectionVersion ?? 0 }
+  const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase }
   const key = JSON.stringify([connection.generation, tab.actionVersions?.[name], tab.id, tab.session, tab.logicalId, meta.logicalId, meta.source, target])
   return { key, params: { session: tab.session, target } }
 }
@@ -1123,7 +1123,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   if (!patch) tab.actionVersions = {}
   if (tab.actionVersions && m?.actions && (!patch || patch.meta)) {
     const sameTarget = patch && previous && !previous.readOnly && previous.phase === m.phase &&
-      previous.bindingEpoch === m.bindingEpoch && previous.selectionVersion === m.selectionVersion
+      previous.bindingEpoch === m.bindingEpoch
     for (const name of Object.keys(m.actions) as (keyof SessionActions)[]) {
       if (m.actions[name] && !(sameTarget && previous?.actions?.[name])) tab.actionVersions[name] = ++actionVersion
     }
@@ -1433,8 +1433,8 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
 function admissionRefusal(e: MoguError, submit: boolean) {
   if (e.local) return e.code === LocalCodes.NotConnected
   if ([Codes.BadRequest, Codes.ReadOnly, Codes.UnknownMethod].some(code => code === e.code)) return true
-  const knownReason = ['reconciliation_required','selection_conflict','queue_limit','unsupported_images',
-    'unsupported_intent','active_route_mismatch','unsupported_thinking','settings_pending','handoff_required',
+  const knownReason = ['reconciliation_required','queue_limit','unsupported_images',
+    'unsupported_intent','active_route_mismatch','unsupported_thinking','unsupported_speed','handoff_required',
     'route_unavailable','model_catalog_timeout','model_catalog_unavailable'].includes(e.reason)
   if (!submit) return e.code === Codes.NotFound || knownReason // unchanged session.new recovery
   if (e.code === Codes.Conflict || e.code === Codes.Busy) return true
@@ -1451,9 +1451,15 @@ async function createSessionForTab(
   images: Image[] | undefined,
   check: () => void,
   setAttempting: (v: boolean) => void,
-): Promise<ModelRoute> {
+) {
   const { cwd, projectCwd: project } = tab
-  const staged = { ...tab.staged }
+  const preview = previews.value[previewKey(tab)]
+  const shown = preview && initialRoute(preview, tab)
+  // Recheck availability, but never substitute a new default for what was shown.
+  const staged = shown
+    ? { routeId: shown.routeId, thinking: preferredThinking(shown, tab.staged.thinking) }
+    : { ...tab.staged }
+  const shownSpeed = shown && preferredSpeed(shown)
   // Move pending text, follow-up edits and images out of New before the
   // first await. This local key is never sent to the daemon.
   rt(tab).defaultAtCreation = !project && !workspace.project ? chatCwd() || undefined : undefined
@@ -1478,12 +1484,15 @@ async function createSessionForTab(
   if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
   const creationId = newOperationId()
   tab.creationReleased = false
+  const thinking = preferredThinking(route, staged.thinking) || undefined
+  const speed = shown ? shownSpeed : preferredSpeed(route)
+  if (speed && !route.speeds?.includes(speed)) throw new Error(chooseModel())
   tab.creationId = creationId
   tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId: route.routeId }
   persist()
   setAttempting(true)
   const { session: info } = await call(Methods.SessionNew, {
-    cwd, projectCwd: project, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined,
+    cwd, projectCwd: project, creationId, routeId: route.routeId, thinking,
   })
   check()
   if (!info.logicalId || !info.session) throw new Error('missing creation identity')
@@ -1493,7 +1502,7 @@ async function createSessionForTab(
   tab.at = activity(info)
   tab.file = info.file || ''
   tab.session = info.session
-  tab.staged = {}
+  tab.staged = { routeId: route.routeId, thinking }
   delete tab.handoffBackend
   tab.creationId = undefined
   tab.receipt = undefined
@@ -1502,36 +1511,30 @@ async function createSessionForTab(
   persist()
   await subscribeTab(tab)
   check()
-  if (tab.snapshot?.meta.selectedRoute !== route.routeId || (info.selectionVersion ?? 0) !== (tab.snapshot.meta.selectionVersion ?? 0)) {
-    throw new Error(t('Selection changed before the first send', '首发前选择已改变'))
-  }
-  return route
+  return { route, thinking, speed }
 }
 
 async function authenticateHistoryRoute(tab: Tab, m: SessionMeta, check: () => void): Promise<ModelRoute> {
   const session = tab.session
-  const version = m.selectionVersion ?? 0
   const { routes } = await call(Methods.SessionModels, { session })
   check()
   const route = historyRoute(m, routes)
   const now = tab.snapshot?.meta
   if (!route || !now || tab.phase !== 'ready' || tab.session !== session || nextRoute(tab).routeId ||
       now.logicalId !== m.logicalId || now.bindingEpoch !== m.bindingEpoch || now.thinking !== m.thinking ||
-      historyRoute(now, routes)?.routeId !== route.routeId || (now.selectionVersion ?? 0) !== version) {
+      historyRoute(now, routes)?.routeId !== route.routeId) {
     throw new Error(t('Select an available model before sending', '请先选择可用模型再发送'))
   }
   return route
 }
 
-async function waitSubmitCatalog(tab: Tab, m: SessionMeta, key: string, routeId: string, required: boolean, check: () => void) {
-  const staged = tab.staged
+async function waitSubmitCatalog(tab: Tab, m: SessionMeta, key: string, active: boolean, required: boolean, check: () => void) {
   const result = await (pendingPreview(tab) ?? loadPreview(tab))
   check()
   const now = tabMeta(tab)
   if (key !== previewKey(tab) || tab.phase !== 'ready' || !now || now.logicalId !== m.logicalId ||
-      now.selectionVersion !== m.selectionVersion || now.selectedThinking !== m.selectedThinking ||
-      tab.staged !== staged || nextRoute(tab).routeId !== routeId) {
-    throw new Error(t('Selection changed before sending', '发送前选择已改变'))
+      (active && (now.activeRoute !== m.activeRoute || now.activeThinking !== m.activeThinking))) {
+    throw new Error(t('Session changed before sending', '发送前会话已改变'))
   }
   if (required && !result) throw new Error(chooseModel())
   return previews.value[key]
@@ -1545,14 +1548,21 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
   let attempting = false
   let submitted = ''
   try {
-    let model = tab.session ? undefined : await createSessionForTab(tab, images, check, v => { attempting = v })
+    if (behavior && !tab.session) throw new Error(chooseModel())
+    const created = tab.session ? undefined : await createSessionForTab(tab, images, check, v => { attempting = v })
     const m = tab.snapshot?.meta
-    let { routeId, thinking } = nextRoute(tab)
+    let model = created?.route
+    let { routeId, thinking } = behavior
+      ? { routeId: m?.activeRoute, thinking: m?.activeThinking }
+      : created ? { routeId: created.route.routeId, thinking: created.thinking } : nextRoute(tab)
+    const staged = tab.staged.routeId
+    let speed = created?.speed
     // For imported sessions, authenticate the native route at send time.
     if (m && !routeId && m.logicalId && m.logicalId === tab.logicalId && m.model?.id && !behavior) {
       model = await authenticateHistoryRoute(tab, m, check)
       routeId = model.routeId
       thinking = m.thinking
+      speed = preferredSpeed(model)
     }
     if (!routeId || !m?.logicalId || m.logicalId !== tab.logicalId || tab.phase !== 'ready') {
       throw new Error(t('Choose a route before sending', '发送前请选择路由'))
@@ -1564,14 +1574,19 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
       const key = previewKey(tab)
       const required = !!(images || thinking)
       let catalog = previews.value[key]
+      const shown = catalog?.routes?.find(r => r.routeId === routeId)
+      if (!behavior && shown) speed = preferredSpeed(shown)
       const pending = pendingPreview(tab)
       if ((required && (!catalog || pending)) || (intent === 'next' && !catalog && pending)) {
-        catalog = await waitSubmitCatalog(tab, m, key, routeId, required, check)
+        catalog = await waitSubmitCatalog(tab, m, key, !!behavior, required, check)
       }
       model = catalog?.routes?.find(r => r.routeId === routeId)
-      // Restored local preferences may predate the catalog. Never rewrite
-      // a peer's explicit shared selection to an unrelated default.
-      if (tab.staged.routeId && model?.available && thinking) thinking = preferredThinking(model, thinking)
+      if (catalog?.routes && !model) throw new Error(chooseModel())
+      if (!behavior && !shown && model) speed = preferredSpeed(model)
+      if (!behavior && staged && model?.available && thinking) thinking = preferredThinking(model, thinking)
+    }
+    if (model && (!model.available || (m.source && m.source !== 'mixed' && model.backendId !== m.source))) {
+      throw new Error(chooseModel())
     }
     if (tabMeta(tab)?.readOnly || (commandOwner && sessionAction(tab, 'commands')?.key !== commandOwner)) {
       throw new Error(t('Session permissions changed before sending', '发送前会话权限已改变'))
@@ -1582,9 +1597,9 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
     if (thinking && (!model?.available || model.routeId !== routeId || !model.thinking?.includes(thinking))) {
       throw new Error(t('Cannot confirm this thinking level for the selected route', '所选路由未确认支持该思考档位'))
     }
-    const speed = intent === 'next' && model?.routeId === routeId ? preferredSpeed(model) : undefined
+    if (speed && !model?.speeds?.includes(speed)) throw new Error(chooseModel())
     const operationId = newOperationId()
-    tab.receipt = { operationId, logicalId: m.logicalId, routeId, state: 'send_attempting' }
+    tab.receipt = { operationId, logicalId: m.logicalId, routeId, thinking, state: 'send_attempting' }
     submitted = operationId
     rt(tab).submittingId = operationId
     if (tab.firstEcho?.operationId === '') tab.firstEcho.operationId = operationId
@@ -1598,7 +1613,7 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
     persist()
     attempting = true
     const membership = tab.pendingIds
-    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, localRoute: true, ...(handoff ? { handoff: true } : {}), thinking: thinking ?? '', expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
+    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, ...(handoff ? { handoff: true } : {}), thinking: thinking || undefined, session: tab.session, intent, text, images })
     check()
     if (op.logicalId !== m.logicalId || op.operationId !== operationId) throw new Error('receipt identity mismatch')
     attempting = false

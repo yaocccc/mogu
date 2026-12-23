@@ -32,8 +32,7 @@ func TestPiDraftAcknowledgeWire(t *testing.T) {
 			require.NoError(t, err)
 			for _, id := range []string{"lost", "later"} {
 				_, fresh, err := idx.RegisterOperation(ctx, catalog.Operation{
-					ID: id, LogicalID: row.ID, Route: row.SelectedRoute, Version: row.SelectionVersion,
-					Thinking: row.Thinking, Intent: "next", State: "queued",
+					ID: id, LogicalID: row.ID, Route: p.pi, Intent: "next", State: "queued",
 				}, []byte(id))
 				require.That(t, err == nil && fresh, id, err)
 			}

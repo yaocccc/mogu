@@ -134,7 +134,7 @@ type Model struct {
 	startURL       string
 	link           daemonLink
 	routeThinking  map[string]string
-	routeSpeed     map[string]string // tui.json "routeSpeed": explicit nonshared speed
+	routeSpeed     map[string]string // tui.json "routeSpeed": explicit speed
 	modelGroup     *string           // tui.json "modelGroup": nil unset, "" All, else a backend ID
 	modelGroupRead bool
 
@@ -142,9 +142,7 @@ type Model struct {
 	form   *projectForm
 	// previews caches models.preview{cwd} for drafts, by directory.
 	previews map[string]*proto.ModelsPreviewResult
-	// Desired speeds and pending writes belong to instances on this connection.
-	speeds        map[string]proto.SpeedState
-	speedSetting  map[string]bool
+
 	footerVersion uint64
 
 	width, height int

@@ -164,8 +164,8 @@ export class RoutedWire extends Wire {
   }
   async bind(session) {
     const { meta } = await this.call('session.subscribe', { session, maxBytes: 64 * 1024, toolDisplay: true })
-    assert.ok(meta.logicalId && meta.selectedRoute, 'browser writer has no selected logical route')
-    this.target = { session, routeId: meta.selectedRoute, expectedSelectionVersion: meta.selectionVersion ?? 0 }
+    assert.ok(meta.logicalId && meta.activeRoute, 'browser writer has no active logical route')
+    this.target = { session, routeId: meta.activeRoute, thinking: meta.activeThinking }
   }
   async submit(text, images) {
     const operationId = crypto.randomUUID()

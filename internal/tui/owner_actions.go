@@ -26,7 +26,7 @@ func (t *tab) actions() proto.SessionActions {
 
 func (t *tab) actionTarget() *proto.ActionTarget {
 	s := &t.snapshot.Meta
-	return &proto.ActionTarget{BindingEpoch: s.BindingEpoch, Phase: s.Phase, SelectionVersion: s.SelectionVersion}
+	return &proto.ActionTarget{BindingEpoch: s.BindingEpoch, Phase: s.Phase}
 }
 
 type ownerScope struct {
@@ -82,7 +82,7 @@ func (m *Model) wakeCommand(t *tab, name string, follow bool) tea.Cmd {
 	if !t.writableOwner() || s.Phase != proto.PhaseCold || !s.Actions.Commands || m.conn == nil {
 		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
 	}
-	w := &commandWake{t.owner.scope, name, s.SelectedRoute, t.editor.Revision(), follow}
+	w := &commandWake{t.owner.scope, name, t.nextID(), t.editor.Revision(), follow}
 	t.owner.wake = w
 	return m.call(request{method: proto.MethodSessionCommands, session: t.session, tab: t.id, wake: w},
 		proto.SessionRef{Session: t.session, Target: t.actionTarget()})
@@ -90,7 +90,7 @@ func (m *Model) wakeCommand(t *tab, name string, follow bool) tea.Cmd {
 
 func (m *Model) resumeCommand(t *tab, w *commandWake) tea.Cmd {
 	if t != m.cur || !t.hasNativeCommand(w.name) || t.editor.Revision() != w.revision ||
-		t.meta().SelectedRoute != w.route {
+		t.nextID() != w.route {
 		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
 	}
 	return m.send(w.follow)

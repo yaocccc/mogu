@@ -53,7 +53,7 @@ func TestLogicalDeleteNeverForcesRunningPiSubmit(t *testing.T) {
 func TestColdPiRecoversAcknowledgedNextSteerAndAccepted(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := e.warmPi(t, "warm", "warm")
-	e.submit(m.Session, e.pi, "ordinary", "/fixture-hold", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.pi, "ordinary", "/fixture-hold", "accepted")
 	e.stop()
 	// Seed acknowledged receipts while the daemon is offline. The ordinary accepted
 	// row has no terminal_unknown category until startup recovery.
@@ -75,13 +75,13 @@ func TestColdPiRecoversAcknowledgedNextSteerAndAccepted(t *testing.T) {
 	if len(m.PendingOperations) != 0 || m.QueuePaused || e.op("ordinary").Reason != "interrupted" || e.op("old-next").State != "acknowledged" || e.op("old-steer").State != "acknowledged" {
 		t.Fatal(m, e.op("ordinary"))
 	}
-	e.submitCompleted(t, m.Session, e.pi, "new", "fresh", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.pi, "new", "fresh")
 	e.requirePiInputs(t, "warm", "/fixture-hold", "fresh")
 }
 
 func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 	e, m := controllerPi(t)
-	e.submitCompleted(t, m.Session, e.pi, "wake", "hello", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.pi, "wake", "hello")
 	pid, _ := e.piCalls(t)
 	gate := filepath.Join(e.root, "hold-controller-idle")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
@@ -104,7 +104,7 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 	for _, mode := range []string{"cold", "ack_cold", "ack_handle", "submit", "resume", "release"} {
 		t.Run(mode, func(t *testing.T) {
 			e, m := controllerPi(t)
-			e.submit(m.Session, e.pi, "old", "/controller-hold", m.SelectionVersion, "accepted")
+			e.submit(m.Session, e.pi, "old", "/controller-hold", "accepted")
 			if mode == "release" {
 				e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session, Force: true}, nil)
 			} else {
@@ -141,13 +141,13 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 				require.That(t, op.Reason == "interrupted", op)
 			}
 			m = coldEdge(t, e, m.LogicalID)
-			e.submitCompleted(t, m.Session, e.pi, "new", "fresh", m.SelectionVersion)
+			e.submitCompleted(t, m.Session, e.pi, "new", "fresh")
 		})
 	}
 }
 func checkReconcileBlockedSecondary(t *testing.T, e edgeFixture, m proto.SessionMeta) {
 	t.Helper()
-	v := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "must-not-send", Intent: "next", Text: "blocked", ExpectedSelectionVersion: &m.SelectionVersion}
+	v := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "must-not-send", Intent: "next", Text: "blocked"}
 	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
 	require.That(t, err != nil && err.Reason == "reconciliation_required", err)
 }
@@ -160,21 +160,19 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 			e.await(t, "pi-create", "bound")
 			draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "cx"})
 			next := e.newEdgeSession(e.cx, "handoff-cx")
-			e.submitCompleted(t, next.Session, e.cx, "handoff", draft.Text+"to codex", next.SelectionVersion)
+			e.submitCompleted(t, next.Session, e.cx, "handoff", draft.Text+"to codex")
 			m = coldEdge(t, e, next.LogicalID)
-			v := m.SelectionVersion
 			r, text, want := e.cx, "interrupted connection", "completed"
 			if target == "pi" {
 				r, text, want = e.pi, "/controller-hold", "failed"
 				backDraft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "pi"})
 				back := e.newEdgeSession(e.pi, "handoff-pi")
-				e.submitCompleted(t, back.Session, r, "back", backDraft.Text+"to pi", back.SelectionVersion)
+				e.submitCompleted(t, back.Session, r, "back", backDraft.Text+"to pi")
 				m = coldEdge(t, e, back.LogicalID)
-				v = m.SelectionVersion
 			} else {
 				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"withholdTerminal": true})
 			}
-			e.submit(m.Session, r, "in-flight", text, v, "accepted")
+			e.submit(m.Session, r, "in-flight", text, "accepted")
 			if target == "codex" {
 				// The first turn is the handoff. Crash only after the second is
 				// durable in Codex but still unsettled in the daemon ledger.
@@ -199,7 +197,7 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 			require.That(t, (target != "pi" || op.Reason == "interrupted") && len(m.PendingOperations) == 0 && !m.QueuePaused && !m.ReadOnly, m, op)
 			_, after := e.piCalls(t)
 			require.That(t, slices.Equal(after, inputs) && e.cxCount(t, "turn/start") == cx, "replayed on reopen")
-			e.submitCompleted(t, m.Session, r, "new", "fresh", v)
+			e.submitCompleted(t, m.Session, r, "new", "fresh")
 			_, after = e.piCalls(t)
 			require.That(t, !(target == "pi" && !slices.Equal(after, append(inputs, "fresh"))) && !(target == "codex" && e.cxCount(t, "turn/start") != cx+1), "unexpected native dispatches", after)
 		})

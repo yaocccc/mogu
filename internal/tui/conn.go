@@ -47,7 +47,6 @@ type request struct {
 	file, cwd, logicalID, op string
 	epoch                    uint64
 	model                    string // selected route
-	speedBackend             string // owner of a speed.set request
 	step                     int
 	deleteAll                bool
 }
@@ -113,7 +112,7 @@ func (m *Model) bootRequests() tea.Cmd {
 		m.afterConnect = nil
 		action = ready()
 	}
-	return tea.Batch(m.call(request{method: proto.MethodSessionsLive}, nil), m.call(request{method: proto.MethodProjectsList}, nil), m.requestSpeeds(), action)
+	return tea.Batch(m.call(request{method: proto.MethodSessionsLive}, nil), m.call(request{method: proto.MethodProjectsList}, nil), action)
 }
 
 // requestDirs refreshes the recent project directories (project count).
@@ -183,7 +182,6 @@ func (m *Model) dropConnection() {
 	m.hidden = nil
 	m.dropModals(func(p *popup) bool { return true })
 	m.answered = map[string]bool{}
-	m.speeds, m.speedSetting = nil, nil
 	m.namedDisconnected()
 	uncertain, forking, plugin := false, false, false
 	for _, t := range m.tabs {

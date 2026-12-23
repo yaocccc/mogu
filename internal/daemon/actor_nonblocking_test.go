@@ -40,7 +40,7 @@ func TestSlowPiExitKeepsOtherSessionsResponsive(t *testing.T) {
 		}
 	}
 	// The model catalog can be read cold. A submit needs a live Pi.
-	q := submitParams(a, "after close")
+	q := w.submitParams(a, "after close")
 	behind := w.send(proto.MethodSessionSubmit, q)
 	var other proto.Snapshot
 	w.mustWait(w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: b.Session}), &other)
@@ -111,12 +111,11 @@ func TestSlowIndexWriteKeepsOtherSessionsResponsive(t *testing.T) {
 	f := setupWith(t, "", func(c *daemon.Config) { c.StateDir = state })
 	w := f.connect(t)
 	a, b := w.create(), w.create()
-	selection := w.secondPiRoute(a)
+	input := w.secondPiInput(a, "blocked submit")
 	lockIndex(t, state)
 
-	// The selection must commit to the index, so it waits for the lock
-	// and then fails. Read the other session throughout.
-	writing := w.send(proto.MethodSessionSelectRoute, selection)
+	// Registration waits on the locked ledger. Other sessions remain readable.
+	writing := w.send(proto.MethodSessionSubmit, input)
 	var slowest time.Duration
 	for done := false; !done; _, done = w.replies[writing] {
 		start := time.Now()
@@ -124,11 +123,11 @@ func TestSlowIndexWriteKeepsOtherSessionsResponsive(t *testing.T) {
 		slowest = max(slowest, time.Since(start))
 	}
 	err := w.wait(writing, nil)
-	require.That(t, err != nil && err.Code == proto.CodeBackend, "selection did not fail on the locked index", err)
+	require.That(t, err != nil && err.Code == proto.CodeBackend, "submission did not fail on the locked index", err)
 	require.Thatf(t, slowest < time.Second, "another session waited %v for an index write", slowest)
 }
 
-// The selection write to the index is made on its session's actor. While
+// The submission is registered on its session's actor. While
 // it waits the actor takes nothing, so the next frame for that session used
 // to hold the dispatcher, and with it every later frame of the connection.
 func TestBlockedActorKeepsOtherSessionsResponsive(t *testing.T) {
@@ -138,11 +137,11 @@ func TestBlockedActorKeepsOtherSessionsResponsive(t *testing.T) {
 	a, b := w.create(), w.create()
 	// Warm the directory first so the actor blocks on the write itself,
 	// not on an asynchronous catalog lookup that later requests could pass.
-	selection := w.secondPiRoute(a)
+	input := w.secondPiInput(a, "recover")
 	lockIndex(t, state)
 
 	behind := []uint64{
-		w.send(proto.MethodSessionSelectRoute, selection),
+		w.send(proto.MethodSessionSubmit, input),
 		w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: a.Session}),
 		w.send(proto.MethodSessionSubscribe, proto.SessionRef{Session: a.Session}),
 	}
@@ -157,7 +156,7 @@ func TestBlockedActorKeepsOtherSessionsResponsive(t *testing.T) {
 
 	// The requests behind the write are answered once it gives up the lock.
 	err := w.wait(behind[0], nil)
-	require.That(t, err != nil && err.Code == proto.CodeBackend, "selection did not fail on the locked index", err)
+	require.That(t, err != nil && err.Code == proto.CodeBackend, "submission did not fail on the locked index", err)
 	w.mustWait(behind[1], nil)
 	w.mustWait(behind[2], nil)
 }

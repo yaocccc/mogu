@@ -223,7 +223,7 @@ func TestActiveFirstSend(t *testing.T) {
 	drain(t, m, m.newDraft())
 	require.That(t, len(config.ActiveSessions(m.daemonKey())) == 0 && len(queued(d)) == 0)
 	seedDraft(m)
-	info := proto.SessionInfo{Session: "tmp", LogicalID: "stable", Modified: 18, Phase: proto.PhaseCold, SelectedRoute: "fixture", SelectionVersion: 1}
+	info := proto.SessionInfo{Session: "tmp", LogicalID: "stable", Modified: 18, Phase: proto.PhaseCold, Source: "pi"}
 	d.on(proto.MethodSessionNew, func(proto.Frame) (any, *proto.Error) { return proto.SessionOpened{Session: info}, nil })
 	m.cur.editor.SetValue("private message")
 	drain(t, m, m.send(false))

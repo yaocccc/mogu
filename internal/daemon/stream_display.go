@@ -131,8 +131,7 @@ func (h *handle) beginRouteWork(turn string) {
 	if w == nil || !backend.ProjectionFor(w.Source().Key.Kind).TurnProgress || turn == "" || len(h.routes.turns[turn]) != 1 {
 		return
 	}
-	// Show the effort accepted for this turn. A later selection applies
-	// only to the next submission.
+	// Display the effort accepted for this turn, not any client’s next choice.
 	h.state.Thinking = h.routes.activeThinking
 	h.working.Reset()
 	h.working.Active, h.working.Present = true, true

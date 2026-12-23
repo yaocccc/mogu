@@ -81,11 +81,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	require.That(t, slow != "" && pi != "" && second != "", all.Routes)
 	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{RouteID: pi, CreationID: "healthy", Cwd: root})
 	h := o.Session.Session
-	base := a.snapshot(h).Meta.SelectionVersion
-	var version proto.SelectionResult
-	selectRoute := func(id string, v uint64) proto.SelectRouteParams {
-		return proto.SelectRouteParams{Session: h, RouteID: id, ExpectedSelectionVersion: &v}
-	}
+	a.snapshot(h)
 	require.That(t, count("model/list") == 1, "create consulted unrelated model/list")
 	// The same connection can subscribe and answer an approval while its preview
 	// remains outstanding. Select and send each revalidate the Pi instance only.
@@ -93,8 +89,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	require.NoError(t, os.WriteFile(hold, nil, 0600))
 	picker := a.send(proto.MethodModelsPreview, preview)
 	waitFor(t, time.Second, "native model/list entered", func() bool { return count("model/list") == 2 })
-	a.call(proto.MethodSessionSelectRoute, selectRoute(second, base), &version)
-	submit := a.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: second, Intent: "next", ExpectedSelectionVersion: &version.SelectionVersion, OperationID: "ask-on-pi", Text: "/ask"})
+	submit := a.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: second, Intent: "next", OperationID: "ask-on-pi", Text: "/ask"})
 	waitFor(t, time.Second, "Pi approval before hanging catalog returns", func() bool { return len(b.snapshot(h).Meta.Dialogs) == 1 })
 	yes := true
 	dialog := b.snapshot(h).Meta.Dialogs[0]
@@ -109,17 +104,16 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	e = a.wait(picker, &partial)
 	require.That(t, e == nil && len(partial.Routes) == 2 && !slices.ContainsFunc(partial.Routes, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }),
 		e, partial.Routes)
-	// Cross-instance selection and session.models never consult the slow foreign instance.
-	a.fails(proto.CodeUnavailable, proto.MethodSessionSelectRoute, selectRoute(slow, version.SelectionVersion))
+	// Cross-instance submission and session.models never consult the slow foreign instance.
+	a.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: slow, Intent: "next", OperationID: "wrong-owner", Text: "blocked"})
 	var sessionModels proto.ModelsResult
 	b.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, &sessionModels)
 	require.That(t, len(sessionModels.Routes) == 2 && !slices.ContainsFunc(sessionModels.Routes, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }), sessionModels.Routes)
-	b.call(proto.MethodSessionSelectRoute, selectRoute(pi, version.SelectionVersion), &version)
-	require.That(t, count("model/list") == 2, "session.models or foreign selectRoute consulted slow backend")
+	b.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, nil)
+	require.That(t, count("model/list") == 2, "session.models or foreign submit consulted slow backend")
 	require.NoError(t, os.Remove(hold))
 	meta := a.snapshot(h).Meta
-	require.That(t, meta.SelectedRoute == pi && meta.SelectionVersion == version.SelectionVersion && count("turn/start") == 0,
-		meta.SelectedRoute, meta.SelectionVersion)
+	require.That(t, meta.Model.ID == "fixture-second" && count("turn/start") == 0, meta.Model)
 	var unknown, located proto.SessionSummary
 	waitFor(t, time.Second, "unlocated and following native page", func() bool {
 		list := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{})
@@ -138,7 +132,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	require.That(t, o.Session.Cwd == "" && o.Session.ReadOnly && o.Session.LogicalID != located.LogicalID, o)
 	before := count("model/list")
 	a.fails(proto.CodeUnavailable, proto.MethodSessionModels, proto.SessionRef{Session: o.Session.Session})
-	a.fails(proto.CodeUnavailable, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: o.Session.Session, RouteID: pi, ExpectedSelectionVersion: &o.Session.SelectionVersion})
+	a.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{Session: o.Session.Session, RouteID: pi, Intent: "next", OperationID: "unlocated", Text: "blocked"})
 	require.That(t, before == count("model/list") && count("thread/start") == 0 && count("thread/resume") == 0 && count("turn/start") == 0,
 		"unlocated row acquired a writer")
 }

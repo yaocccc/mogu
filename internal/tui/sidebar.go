@@ -695,14 +695,14 @@ func (m *Model) pointerInteractive() bool {
 func (m *Model) cardBackend(t *tab) string {
 	meta := t.snapshot.Meta
 	if meta.ActiveRoute != "" {
-		if r, ok := routeByID(m.routeRows(t), meta.ActiveRoute); ok {
+		if r, ok := routeByID(m.catalogRows(t), meta.ActiveRoute); ok {
 			return r.BackendID
 		}
 	}
 	if meta.Source != "" && meta.Source != "mixed" {
 		return meta.Source
 	}
-	r, _ := m.selectedRoute(t)
+	r, _ := m.nextRoute(t)
 	return r.BackendID
 }
 
@@ -711,7 +711,7 @@ func (m *Model) cardBackendLabel(t *tab, id string) string {
 	if id == "" {
 		return ""
 	}
-	for _, route := range m.routeRows(t) {
+	for _, route := range m.catalogRows(t) {
 		if route.BackendID == id {
 			return backendName(route)
 		}

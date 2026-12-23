@@ -96,7 +96,7 @@ func (r *routeState) unkeyedSteerTarget() string {
 	return ""
 }
 
-func (h *handle) activeIntentAvailable(route, thinking string) bool {
+func (h *handle) activeIntentAvailable() bool {
 	r := &h.routes
 	if h.observingRun() || r.writer == nil || len(r.turns) == 0 ||
 		r.control.phase != controlIdle || r.stopping || r.writeFenced() {
@@ -105,7 +105,7 @@ func (h *handle) activeIntentAvailable(route, thinking string) bool {
 	if r.writer.ExecutionPolicy().UnkeyedTurns && r.unkeyedSteerTarget() == "" {
 		return false
 	}
-	return r.queue.len() == 0 && r.sending == nil && r.active == route && r.activeThinking == thinking
+	return r.queue.len() == 0 && r.sending == nil && r.active != ""
 }
 
 func (h *handle) routePresentation() (string, []string) {
@@ -141,42 +141,24 @@ func (h *handle) routePresentation() (string, []string) {
 	if cache.verdict == evidenceBlocked {
 		return "blocked", nil
 	}
-	if r.selected == "" {
+	source := h.ownerInstance()
+	if source == "" || h.s.backends == nil {
 		return sw, nil
+	}
+	owner, err := h.s.backends.Writer(source)
+	if err != nil {
+		return "blocked", nil
 	}
 	var intents []string
-	source := h.source
-	if h.creation != nil && h.phase == proto.PhaseLive {
-		// A draft may be live before the first turn binds h.source. Use the
-		// reserved instance for presentation, just as routeMember does.
-		source = h.creation.instance
-	}
-	if _, e := h.s.backends.Writer(source); e != nil {
-		return "blocked", nil
-	}
-	// Missing picker metadata is unknown, not authority for a steer or handoff.
-	route, e := h.resolveRoute(h.s.ctx, r.selected, r.thinking)
-	if e != nil {
-		return sw, nil
-	}
-	if _, e := h.s.backends.Writer(route.BackendID); e != nil {
-		return "blocked", nil
-	}
-	if route.BackendID != source {
-		return "blocked", nil
-	}
 	if !h.nextMustQueue() || r.queue.hasRoom() {
 		intents = append(intents, "next")
 	}
-	if h.activeIntentAvailable(r.selected, r.thinking) {
-		if i, e := h.s.backends.Writer(source); e == nil {
-			caps := i.Capabilities
-			if caps.Steer {
-				intents = append(intents, "steer")
-			}
-			if caps.FollowUp {
-				intents = append(intents, "followUp")
-			}
+	if h.activeIntentAvailable() {
+		if owner.Capabilities.Steer {
+			intents = append(intents, "steer")
+		}
+		if owner.Capabilities.FollowUp {
+			intents = append(intents, "followUp")
 		}
 	}
 	return sw, intents
@@ -237,7 +219,7 @@ func (s *Server) readPresentation(k presentationKey, requireProof bool) (ok, blo
 	blocked = s.index.CheckTail(s.ctx, k.id) != nil
 	if requireProof && !blocked {
 		ref, err := s.index.NativeRef(s.ctx, k.id)
-		applied = err == nil && ref.Present() && s.index.SelectionApplied(s.ctx, k.id, ref.Key)
+		applied = err == nil && ref.Present() && s.index.SettingsVerified(s.ctx, k.id, ref.Key)
 	}
 	return
 }
@@ -247,7 +229,7 @@ func (s *Server) readPresentation(k presentationKey, requireProof bool) (ok, blo
 func (h *handle) primePresentation() {
 	r := &h.routes
 	k := presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: r.epoch}
-	ok, blocked, applied := h.s.readPresentation(k, h.ownerCapabilities().RequireAppliedSelection)
+	ok, blocked, applied := h.s.readPresentation(k, h.ownerCapabilities().RequireVerifiedSettings)
 	r.presentation = presentationCache{key: k, reads: 1}
 	r.presentation.record(ok, blocked, applied)
 }
@@ -265,7 +247,7 @@ func (h *handle) schedulePresentationEvidence() {
 	if c.read == evidenceDirty {
 		c.read = evidenceLoading
 		c.reads++
-		requireProof := h.creation == nil && h.ownerCapabilities().RequireAppliedSelection
+		requireProof := h.creation == nil && h.ownerCapabilities().RequireVerifiedSettings
 		h.ops.Go(func() {
 			ok, blocked, applied := h.s.readPresentation(k, requireProof)
 			h.post(func() {

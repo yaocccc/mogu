@@ -175,7 +175,7 @@ func TestMissingPiDeletePreservesPendingTurn(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := e.warmPi(t, "warm", "warm")
 	e.await(t, "pi-create", "bound")
-	e.submit(m.Session, e.pi, "held", "/fixture-hold", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.pi, "held", "/fixture-hold", "accepted")
 	e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
 	require.NoError(t, os.Remove(m.File))
 	refuseMissingPiDelete(t, e.w, proto.SessionsDeleteParams{File: m.File})

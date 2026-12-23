@@ -29,7 +29,7 @@ func TestCodexCompactColdRejectedAndLiveSucceeds(t *testing.T) {
 	require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "thread/compact/start") == 0, "cold compact started a writer")
 
 	// Resume normal execution first so compaction runs against an active live writer.
-	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live")
 	live := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
 	})
@@ -49,13 +49,13 @@ func TestCodexCompactColdRejectedAndLiveSucceeds(t *testing.T) {
 		require.That(t, s.Meta.Phase == proto.PhaseLive && s.Meta.NativeID == m.NativeID && s.Items[0].Text == "CLI input" && s.Items[baseItems+n-1].Role == "compaction", s)
 	}
 	require.That(t, e.cxCount(t, "thread/resume") == 1 && e.cxCount(t, "thread/compact/start") == 2 && e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "create") == 0, "wrong native calls")
-	e.submitCompleted(t, m.Session, e.cx, "after", "after compact", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.cx, "after", "after compact")
 }
 
 func TestCodexCompactBusyAndAbort(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
-	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live")
 	e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
 	})
@@ -70,7 +70,7 @@ func TestCodexCompactBusyAndAbort(t *testing.T) {
 	for method, params := range map[string]any{
 		proto.MethodSessionCompact: p,
 		proto.MethodSessionClose:   proto.SessionCloseParams{Session: m.Session},
-		proto.MethodSessionSubmit:  proto.SubmitParams{Session: m.Session, OperationID: "overlap", Intent: "next", RouteID: e.cx, Text: "overlap", ExpectedSelectionVersion: &m.SelectionVersion},
+		proto.MethodSessionSubmit:  proto.SubmitParams{Session: m.Session, OperationID: "overlap", Intent: "next", RouteID: e.cx, Text: "overlap"},
 	} {
 		e.w.fails(proto.CodeBusy, method, params)
 	}
@@ -78,8 +78,8 @@ func TestCodexCompactBusyAndAbort(t *testing.T) {
 	require.That(t, e.w.wait(id, nil) != nil, "interruption reported success")
 	require.That(t, !e.w.snapshot(m.Session).Meta.Compacting && e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "thread/compact/start") == 1, "overlap or stale status")
 
-	e.submit(m.Session, e.cx, "active", "active", m.SelectionVersion, "accepted")
-	e.submit(m.Session, e.cx, "queued", "queued", m.SelectionVersion, "queued")
+	e.submit(m.Session, e.cx, "active", "active", "accepted")
+	e.submit(m.Session, e.cx, "queued", "queued", "queued")
 	err := e.w.wait(e.w.send(proto.MethodSessionCompact, p), nil)
 	require.That(t, err != nil && err.Code == proto.CodeBusy && e.cxCount(t, "thread/compact/start") == 1, err)
 }
@@ -87,7 +87,7 @@ func TestCodexCompactBusyAndAbort(t *testing.T) {
 func TestCodexCompactSurvivesDisconnect(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
-	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live")
 	e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
 	})
@@ -105,7 +105,7 @@ func TestCodexCompactSurvivesDisconnect(t *testing.T) {
 
 func TestCodexCompactHandoffTarget(t *testing.T) {
 	e := queueEdgeFixture(t)
-	m, v := reviewHandoff(t, e)
+	m := reviewHandoff(t, e)
 	e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
 	// The native result can precede its projection. Activity arriving during
 	// the close probe invalidates it, even when the writer is already idle.
@@ -113,7 +113,7 @@ func TestCodexCompactHandoffTarget(t *testing.T) {
 		return !s.Meta.Compacting && !s.Meta.Busy && len(s.Items) > 0 && s.Items[len(s.Items)-1].Role == "compaction"
 	})
 	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session}, nil)
-	e.submitCompleted(t, m.Session, e.cx, "resume", "after compact", v)
+	e.submitCompleted(t, m.Session, e.cx, "resume", "after compact")
 	require.That(t, e.cxCount(t, "thread/compact/start") == 1, "unexpected compact count")
 }
 
@@ -135,7 +135,7 @@ func TestCodexCompactFailure(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := discoveredCodex(t, e)
-			e.submitCompleted(t, m.Session, e.cx, "resume", "resume live", m.SelectionVersion)
+			e.submitCompleted(t, m.Session, e.cx, "resume", "resume live")
 			e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
 				return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
 			})
@@ -184,8 +184,8 @@ func TestPiCompactColdRejectedAndLiveExclusivity(t *testing.T) {
 	p := piScenarioRun{t: t, edgeFixture: e}
 	readySession := func(name string) proto.SessionMeta {
 		m := e.newEdgeSession(e.pi, name)
-		e.submitCompleted(t, m.Session, e.pi, name+"-seed", name+" seed", m.SelectionVersion)
-		e.submitCompleted(t, m.Session, e.pi, name+"-cert", name+" certify", m.SelectionVersion)
+		e.submitCompleted(t, m.Session, e.pi, name+"-seed", name+" seed")
+		e.submitCompleted(t, m.Session, e.pi, name+"-cert", name+" certify")
 		return e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
 			return !s.Meta.Busy && s.Meta.Actions.Compact && s.Meta.Actions.CompactInstructions
 		}).Meta
@@ -203,10 +203,10 @@ func TestPiCompactColdRejectedAndLiveExclusivity(t *testing.T) {
 	require.That(t, len(p.journal("start")) == startsBefore && len(p.journal("compact")) == 0, "cold compact started a writer")
 
 	// Resume session A via a normal turn; cache its model catalog and prepare unrelated session B.
-	e.submitCompleted(t, a.Session, e.pi, "a-resume", "a resume", a.SelectionVersion)
-	liveA := e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
+	e.submitCompleted(t, a.Session, e.pi, "a-resume", "a resume")
+	e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact && s.Meta.Actions.CompactInstructions
-	}).Meta
+	})
 	e.w.call(proto.MethodSessionModels, proto.SessionRef{Session: a.Session}, nil)
 	b := readySession("sess-b")
 	observer := e.connect(t)
@@ -237,7 +237,7 @@ func TestPiCompactColdRejectedAndLiveExclusivity(t *testing.T) {
 		proto.MethodSessionClose:    proto.SessionCloseParams{Session: a.Session},
 		proto.MethodSessionSubmit: proto.SubmitParams{
 			Session: a.Session, OperationID: "overlap", Intent: "next",
-			RouteID: e.pi, Text: "overlap", ExpectedSelectionVersion: &liveA.SelectionVersion,
+			RouteID: e.pi, Text: "overlap",
 		},
 	} {
 		e.w.fails(proto.CodeBusy, method, params)
@@ -254,7 +254,7 @@ func TestPiCompactColdRejectedAndLiveExclusivity(t *testing.T) {
 	require.That(t, forkErr != nil && forkErr.Code == proto.CodeUnavailable && forkErr.Reason == proto.ForkChanged, forkErr)
 
 	// Unrelated session B stays unaffected while A is compacting.
-	e.submitCompleted(t, b.Session, e.pi, "b-during", "b during a compact", b.SelectionVersion)
+	e.submitCompleted(t, b.Session, e.pi, "b-during", "b during a compact")
 
 	require.NoError(t, os.Remove(gate))
 	e.w.mustWait(firstID, nil)
@@ -269,7 +269,7 @@ func TestPiCompactColdRejectedAndLiveExclusivity(t *testing.T) {
 	e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: a.Session, Instructions: "after"}, nil)
 	calls = p.journal("compact")
 	require.That(t, len(calls) == 2 && calls[1]["customInstructions"] == "after", calls)
-	e.submitCompleted(t, a.Session, e.pi, "post", "after compact", liveA.SelectionVersion)
+	e.submitCompleted(t, a.Session, e.pi, "post", "after compact")
 	_, prompts := e.piCalls(t)
 	require.That(t, slices.Equal(prompts, []string{"sess-a seed", "sess-a certify", "a resume", "sess-b seed", "sess-b certify", "b during a compact", "after compact"}), prompts)
 }

@@ -95,10 +95,10 @@ func TestNativeFollowUpAdmission(t *testing.T) {
 func TestRoutedPiDequeue(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := e.warmPi(t, "warm", "first")
-	h, v := m.Session, m.SelectionVersion
-	e.submit(h, e.pi, "run", "/fixture-hold", v, "accepted")
+	h := m.Session
+	e.submit(h, e.pi, "run", "/fixture-hold", "accepted")
 	for _, intent := range []string{"steer", "followUp"} {
-		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, ExpectedSelectionVersion: &v, OperationID: intent, Intent: intent, Text: intent})
+		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: intent, Intent: intent, Text: intent})
 		require.That(t, op.State == "accepted", op)
 	}
 	s := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {

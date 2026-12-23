@@ -39,7 +39,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 				t.Setenv("MOGU_TEST_PI_ACK", "gated")
 				msg = "persisted reply"
 			}
-			e.submit(h.Session, e.pi, "before", msg, h.SelectionVersion, "accepted")
+			e.submit(h.Session, e.pi, "before", msg, "accepted")
 			if mode == "force" {
 				e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h.Session, Force: true}, nil)
 			} else {
@@ -103,7 +103,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 					appendNativeFixture(t, h.File, `{"type":"message"`)
 				}
 				if negative {
-					submit := proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: "after", Intent: "next", ExpectedSelectionVersion: &h.SelectionVersion, Text: "blocked"}
+					submit := proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: "after", Intent: "next", Text: "blocked"}
 					for _, method := range []string{proto.MethodSessionSubmit, proto.MethodSessionResumePending} {
 						er := e.w.wait(e.w.send(method, submit), nil)
 						require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "reconciliation_required", method, er)
@@ -131,7 +131,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 			}
 			m := e.w.snapshot(h.Session).Meta
 			require.That(t, !m.QueuePaused && len(m.PendingOperations) == 0, m)
-			e.submitCompleted(t, h.Session, e.pi, "after", "new", h.SelectionVersion)
+			e.submitCompleted(t, h.Session, e.pi, "after", "new")
 			e.requirePiInputs(t, "warm", msg, "new")
 		})
 	}
@@ -143,16 +143,16 @@ func TestRoutedPiPauseAndSeq(t *testing.T) {
 			queued := name == "queued"
 			e := queueEdgeFixture(t)
 			h := openEdgePi(e)
-			e.submit(h.Session, e.pi, "first", "/fixture-hold", h.SelectionVersion, "accepted")
+			e.submit(h.Session, e.pi, "first", "/fixture-hold", "accepted")
 			if queued {
-				e.submit(h.Session, e.pi, "second", "second", h.SelectionVersion, "queued")
+				e.submit(h.Session, e.pi, "second", "second", "queued")
 			}
 			e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h.Session}, nil)
 			e.await(t, "first", "failed")
 			if !queued {
-				e.submit(h.Session, e.pi, "second", "second", h.SelectionVersion, "accepted")
+				e.submit(h.Session, e.pi, "second", "second", "accepted")
 			} else {
-				e.submit(h.Session, e.pi, "third", "third", h.SelectionVersion, "queued")
+				e.submit(h.Session, e.pi, "third", "third", "queued")
 				m := e.w.snapshot(h.Session).Meta
 				require.That(t, m.QueuePaused && len(m.PendingOperations) == 2 && m.PendingOperations[0].Seq == 2 && m.PendingOperations[1].Seq == 2, m)
 				e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h.Session}, nil)
@@ -210,17 +210,16 @@ func openEdgePi(e edgeFixture) proto.SessionMeta {
 func (e edgeFixture) warmPi(t *testing.T, id, text string) proto.SessionMeta {
 	t.Helper()
 	m := openEdgePi(e)
-	e.submitCompleted(t, m.Session, e.pi, id, text, m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.pi, id, text)
 	return m
 }
 
 func TestRoutedPiHandledPromptCompletes(t *testing.T) {
 	e := queueEdgeFixture(t)
 	h := openEdgePi(e)
-	v := h.SelectionVersion
-	e.submit(h.Session, e.pi, "extension", "/fixture-handled", v, "completed")
+	e.submit(h.Session, e.pi, "extension", "/fixture-handled", "completed")
 	require.That(t, e.op("extension").State == "completed")
-	e.submitCompleted(t, h.Session, e.pi, "normal", "plain", v)
+	e.submitCompleted(t, h.Session, e.pi, "normal", "plain")
 	m := e.w.snapshot(h.Session).Meta
 	require.That(t, !m.Busy && !m.QueuePaused && len(m.PendingOperations) == 0, m)
 }
@@ -229,16 +228,15 @@ func TestRoutedPiStartedAckOrdering(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_ACK", "started")
 	e := queueEdgeFixture(t)
 	h := openEdgePi(e)
-	v := h.SelectionVersion
 	intents := []string{"next", "steer", "followUp"}
 	for _, intent := range intents {
-		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: intent, ExpectedSelectionVersion: &v, Text: intent, Intent: intent})
+		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: intent, Text: intent, Intent: intent})
 		require.That(t, op.State == "accepted", op)
 	}
 	for _, id := range intents {
 		e.await(t, id, "completed")
 	}
-	e.submitCompleted(t, h.Session, e.pi, "again", "again", v)
+	e.submitCompleted(t, h.Session, e.pi, "again", "again")
 	var prompts []string
 	for _, row := range edgeRows(t, filepath.Join(e.root, "wire.jsonl")) {
 		cmd, ok := row["command"].(map[string]any)

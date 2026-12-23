@@ -32,7 +32,7 @@ func TestPiExitRecoveryAccepted(t *testing.T) {
 	require.That(t, op.Reason == "interrupted", op)
 	require.That(t, p.w.snapshot(p.h).Meta.Phase == proto.PhaseFailed, "writer exit was not reported")
 	p.requirePiInputs(t, "warm", "/controller-hold")
-	p.submitCompleted(t, p.h, p.pi, "fresh", "fresh", p.v)
+	p.submitCompleted(t, p.h, p.pi, "fresh", "fresh")
 	p.requirePiInputs(t, "warm", "/controller-hold", "fresh")
 }
 
@@ -55,6 +55,6 @@ func TestPiExitRecoveryUnknown(t *testing.T) {
 		return slices.Contains(p.w.snapshot(p.h).Meta.Intents, "next")
 	})
 	p.requirePiInputs(t, "warm", "/crash-fixture")
-	p.submitCompleted(t, p.h, p.pi, "fresh", "fresh", p.v)
+	p.submitCompleted(t, p.h, p.pi, "fresh", "fresh")
 	p.requirePiInputs(t, "warm", "/crash-fixture", "fresh")
 }

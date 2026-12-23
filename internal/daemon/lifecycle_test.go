@@ -52,7 +52,7 @@ func TestInterruptedPromptNotRetried(t *testing.T) {
 	a := f.connect(t)
 	i := a.create()
 	a.snapshot(i.Session)
-	q := submitParams(i, "/crash-fixture")
+	q := a.submitParams(i, "/crash-fixture")
 	op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, q)
 	require.That(t, op.OperationID == q.OperationID && op.State == "unknown", op)
 	snap := a.until(i.Session, time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseFailed })

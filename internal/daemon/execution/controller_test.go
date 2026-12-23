@@ -47,7 +47,7 @@ func TestExecutionPolicySnapshot(t *testing.T) {
 
 	// Wrapping the binding hides its idle proof. A policy doesn't supply
 	// missing operations, and a missing optional next check remains a no-op.
-	want := driver.ExecutionPolicy{DeferNextSelection: true, UnkeyedTurns: true}
+	want := driver.ExecutionPolicy{UnkeyedTurns: true}
 	d := &policyDriver{Driver: wrap{f, func(b driver.Binding) driver.Binding { return struct{ driver.Binding }{b} }}, policy: want}
 	r := registry(t, d)
 	s := open(t, &c, r, 2)

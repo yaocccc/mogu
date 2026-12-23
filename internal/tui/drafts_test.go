@@ -87,10 +87,16 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	// The first send creates the session with the staged settings, then
 	// subscribes and submits, in that order. A second Enter meanwhile does
 	// not create another session.
+	route := &m.previews[m.cur.cwd].Routes[1]
+	route.Speeds = []string{"fast", "normal"}
+	m.setNativeSpeed(m.cur, "fast")
+	noQueuedRequest(t, d)
 	typeText(t, m, "hello")
 	first := m.update(key(tea.KeyEnter))
 	require.That(t, m.cur.editor.Value() == "" && m.cur.creating, "editor not cleared at once")
 	mustContain(t, m, "hello")
+	require.NoError(t, m.rememberSpeed(*route, "normal"))
+	m.rememberThinking(m.thinkingKey(*route), "off")
 	typeText(t, m, "again")
 	press(t, m, key(tea.KeyEnter))
 	require.That(t, m.toast.text == "The previous message is still being sent", "second send not refused")
@@ -100,7 +106,7 @@ func TestDraftIsLocalUntilFirstSend(t *testing.T) {
 	require.NoError(t, json.Unmarshal(f.Params, &n))
 	require.That(t, n.Cwd == "/project" && n.RouteID == "m2" && n.CreationID != "" && n.Thinking == "high", n)
 	p := firstSubscribedSubmit(t, d)
-	require.That(t, p.Session == "n" && p.Text == "hello" && p.LocalRoute && p.RouteID == n.RouteID && p.OperationID != "" && p.Thinking == n.Thinking, p)
+	require.That(t, p.Session == "n" && p.Text == "hello" && p.RouteID == n.RouteID && p.OperationID != "" && p.Thinking == n.Thinking && p.Speed == "fast", p)
 	require.That(t, m.sid() == "n" && m.cur.draftRoute == "" && m.cur.draftThinking == "" && m.cur.editor.Value() == "again", m.sid(), m.cur.draftRoute, m.cur.draftThinking, m.cur.editor.Value())
 }
 
@@ -141,7 +147,7 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 		s := snapshot(ref.Session)
 		s.Meta.Phase, s.Meta.Status, s.Meta.Busy = proto.PhaseCold, proto.StatusIdle, false
 		s.Meta.Model, s.Meta.Thinking = view.ModelInfo{ID: "hist", Provider: "p"}, "low"
-		s.Meta.ActiveRoute, s.Meta.SelectedRoute, s.Meta.SelectedThinking = "hist", "hist", "low"
+		s.Meta.ActiveRoute, s.Meta.ActiveThinking = "hist", "low"
 		return s, nil
 	})
 	tb := focusLive(t, m, d, "a")
@@ -170,7 +176,7 @@ func TestColdSessionPickersNeverStartPi(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var p proto.SubmitParams
 	require.NoError(t, json.Unmarshal(nextOf(t, d, proto.MethodSessionSubmit).Params, &p))
-	require.That(t, p.Session == "a" && p.Text == "go" && p.LocalRoute && p.RouteID == "m1" && p.Thinking == "medium", p)
+	require.That(t, p.Session == "a" && p.Text == "go" && p.RouteID == "m1" && p.Thinking == "medium", p)
 }
 
 func TestRecentsMarkLaterLiveSessionsWithoutAddingTabs(t *testing.T) {

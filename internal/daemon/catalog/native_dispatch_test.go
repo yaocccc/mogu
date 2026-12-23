@@ -16,7 +16,7 @@ func TestNativeDispatchRecovery(t *testing.T) {
 			s := testStore(t, dir)
 			from := observe(t, s, "one", native("one", "a", "/proj"))
 			other := observe(t, s, "two", native("two", "b", "/proj"))
-			req := Operation{ID: "request", LogicalID: from.ID, Kind: "submit", State: "queued", Route: "first", Intent: "next", LocalRoute: true}
+			req := Operation{ID: "request", LogicalID: from.ID, Kind: "submit", State: "queued", Route: "first", Intent: "next"}
 			raw := []byte("private input")
 			op, fresh, err := s.RegisterOperation(ctx, req, raw)
 			require.That(t, fresh && err == nil, err)

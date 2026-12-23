@@ -16,22 +16,22 @@ func TestCodexNativeSpeedAndFirstEcho(t *testing.T) {
 	t.Setenv(proto.EnvStateDir, t.TempDir())
 	x := newTab()
 	x.id, x.session, x.logicalID, x.ready = 1, "h", "l", true
-	x.snapshot.Meta.SelectedRoute = "r"
-	m := &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}, previews: map[string]*proto.ModelsPreviewResult{"": {Routes: []proto.ModelRoute{{RouteID: "r", Provider: "codex", Available: true, Speeds: []string{"normal", "fast", "ultrafast"}}}}}}
+	x.snapshot.Meta.Source, x.snapshot.Meta.ActiveRoute = "cx", "r"
+	m := &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}, previews: map[string]*proto.ModelsPreviewResult{"": {Routes: []proto.ModelRoute{{RouteID: "r", BackendID: "cx", Provider: "codex", Available: true, Speeds: []string{"normal", "fast", "ultrafast"}}}}}}
 	row := m.settingRow(x, true)
 	require.That(t, len(row.values) == 4 && row.labels[3] == "ultrafast", row)
 	m.setNativeSpeed(x, "ultrafast")
 	require.That(t, m.preferredSpeed(m.previews[""].Routes[0]) == "ultrafast", m.routeSpeed)
 	x.echo = &echo{text: "hello", draft: "hello"}
 	x.sending = true
-	step := m.submitStep(x, "r", 1, "next", "hello", "hello", nil)
+	step := m.submitStep(x, m.turnSettings(x, "next"), "next", "hello", "hello", nil)
 	require.That(t, step.p.(proto.SubmitParams).Speed == "ultrafast", step.p)
 	_, err := m.response(client.Message{Tag: step.r, Frame: proto.Frame{Result: raw(proto.OperationStatus{OperationID: step.r.op, LogicalID: "l", State: "accepted", Seq: 5})}})
 	require.That(t, err == nil && !m.showDashboard(x) && len(x.items()) == 1 && x.items()[0].Text == "hello", err, x.items())
 	x.snapshot.Items = []view.Item{{ID: "native", Role: "user", Text: "hello"}}
 	x.settleEcho()
 	require.That(t, x.echo == nil && len(x.items()) == 1, "duplicated user item")
-	require.That(t, m.submitStep(x, "r", 1, "steer", "other", "other", nil).p.(proto.SubmitParams).Speed == "", "speed on steer")
+	require.That(t, m.submitStep(x, m.turnSettings(x, "steer"), "steer", "other", "other", nil).p.(proto.SubmitParams).Speed == "", "speed on steer")
 }
 
 func TestCodexNativeSpeedPersists(t *testing.T) {
@@ -44,7 +44,7 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 	session := func() (*Model, *tab) {
 		x := newTab()
 		x.id, x.cwd, x.session, x.logicalID, x.ready = 1, "/w", "h", "l", true
-		x.snapshot.Meta.SelectedRoute = "r"
+		x.snapshot.Meta.Source, x.snapshot.Meta.ActiveRoute = "cx", "r"
 		return &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}, previews: preview}, x
 	}
 	m, x := session()
@@ -56,42 +56,36 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 	// A restarted client reads tui.json: existing sessions and new drafts.
 	m, x = session()
 	row, _ := m.fastRow(x)
-	require.That(t, row.value == "fast" && m.submitStep(x, "r", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "fast", row)
-	require.That(t, m.submitStep(x, "r", 1, "followUp", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "speed on followUp")
+	require.That(t, row.value == "fast" && m.submitStep(x, m.turnSettings(x, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "fast", row)
+	require.That(t, m.submitStep(x, m.turnSettings(x, "followUp"), "followUp", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "speed on followUp")
 	draft := newTab()
 	draft.id, draft.cwd = 2, "/w"
 	row, _ = m.fastRow(draft)
 	require.That(t, row.value == "fast", row)
 	// First send of a new session: no session catalog yet, only the preview.
 	draft.session, draft.logicalID, draft.ready = "h2", "l2", true
-	require.That(t, m.submitStep(draft, "r", 0, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "fast", "first turn")
+	draft.snapshot.Meta.Source, draft.nextRouteID = "cx", "r"
+	require.That(t, m.submitStep(draft, m.turnSettings(draft, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "fast", "first turn")
 	// Once loaded, the live catalog takes precedence over an older preview.
 	draft.footer.modelsFor, draft.footer.models.Routes = draft.session, []proto.ModelRoute{other}
-	require.That(t, m.submitSpeed(draft, "r", "next") == "", "route missing from live catalog")
-	// A route becoming shared must not inherit a saved per-turn override.
-	shared := fast
-	shared.SharedSpeed = true
-	draft.snapshot.Meta.SelectedRoute = shared.RouteID
-	draft.footer.models.Routes = []proto.ModelRoute{shared}
-	require.That(t, m.submitStep(draft, "r", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "native preference on shared route")
-	m.setNativeSpeed(draft, "auto")
-	require.That(t, m.preferredSpeed(fast) == "fast", "shared route erased native preference")
+	require.That(t, m.turnSettings(draft, "next").speed == "", "route missing from live catalog")
+
 	// Other instance and a model without tiers are unaffected.
-	require.That(t, m.submitStep(x, "o", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "other instance")
-	require.That(t, m.submitStep(x, "p", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "no speed tier")
+	require.That(t, m.preferredSpeed(other) == "", "other instance")
+	require.That(t, m.preferredSpeed(plain) == "", "no speed tier")
 	// A saved level the model no longer offers is ignored.
 	m.speedPrefs()[m.thinkingKey(fast)] = "ultrafast"
-	require.That(t, m.submitStep(x, "r", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "unsupported level")
+	require.That(t, m.submitStep(x, m.turnSettings(x, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "unsupported level")
 
 	// Choosing auto clears the saved choice on disk.
 	m, x = session()
 	m.setNativeSpeed(x, "normal")
 	m, x = session()
-	require.That(t, m.submitStep(x, "r", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "normal", "explicit normal")
+	require.That(t, m.submitStep(x, m.turnSettings(x, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "normal", "explicit normal")
 	m.setNativeSpeed(x, "auto")
 	m, x = session()
 	row, _ = m.fastRow(x)
-	require.That(t, row.value == "auto" && len(m.speedPrefs()) == 0 && m.submitStep(x, "r", 1, "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", m.routeSpeed)
+	require.That(t, row.value == "auto" && len(m.speedPrefs()) == 0 && m.submitStep(x, m.turnSettings(x, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "", m.routeSpeed)
 
 	// A broken state path must not lose the choice or mask the warning.
 	t.Setenv(proto.EnvStateDir, filepath.Join(state, "tui.json"))
@@ -124,7 +118,7 @@ func TestCodexHandoffReason(t *testing.T) {
 	x := newTab()
 	x.logicalID = "logical"
 	m := &Model{daemonScope: daemonScope{cur: x, tabs: []*tab{x}}}
-	step := m.submitStep(x, "pi", 2, "next", "continue", "continue", nil)
+	step := m.submitStep(x, turnSettings{route: "pi"}, "next", "continue", "continue", nil)
 	m.operationUpdate(x, proto.OperationStatus{
 		OperationID: step.r.op, LogicalID: x.logicalID, State: "failed",
 		Reason: proto.HandoffRequired, Seq: 7,
@@ -159,10 +153,10 @@ func TestImportedModelExactRoute(t *testing.T) {
 	other.BackendID, other.RouteID = "other", "wrong-id"
 	pv := &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{other, match}, DefaultRoute: other.RouteID, Current: view.ModelInfo{ID: "unrelated"}}
 	m := &Model{daemonScope: daemonScope{cur: x}, previews: map[string]*proto.ModelsPreviewResult{"": pv}}
-	r, level := m.selectedRoute(x)
+	r, level := m.nextRoute(x)
 	require.That(t, r.RouteID == "original-id" && level == "high", r, level)
 	pv.Routes = pv.Routes[:1]
-	r, _ = m.selectedRoute(x)
+	r, _ = m.nextRoute(x)
 	require.That(t, r.RouteID == "", "guessed same model on different instance")
 	model, level := m.shownSettings(x)
 	require.That(t, model.ID == "same" && level == "high", model, level)

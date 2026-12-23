@@ -32,7 +32,7 @@ func TestCancelledQueueCommitReadback(t *testing.T) {
 	h.routes.sending = nil
 	op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
 		ID: "waiting", LogicalID: active.LogicalID, Route: active.Route,
-		Version: active.Version, Intent: "next", State: "queued",
+		Intent: "next", State: "queued",
 	}, []byte("waiting"))
 	require.NoError(t, err)
 	j := &routeInput{op: op, bytes: 100, v: proto.SubmitParams{Text: "waiting"}}
@@ -83,9 +83,7 @@ func TestCodexReceiptAfterWriterExit(t *testing.T) {
 			defer w.Close()
 			h.routes.writer, h.routes.epoch = w, 1
 			entered := make(chan struct{}, 1)
-			l, err = idx.SelectRoute(ctx, l.ID, "route", "", 0)
-			require.NoError(t, err)
-			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}, []byte("once"))
+			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next"}, []byte("once"))
 			require.NoError(t, err)
 			j := &routeInput{op: op, member: h.nativeRef, route: proto.ModelRoute{Provider: "p", Model: "m"}, v: proto.SubmitParams{Text: "once", Intent: "next"}}
 			h.routes.sending = j
@@ -210,7 +208,7 @@ func TestPiPreflightQueueCommitLost(t *testing.T) {
 		t.Run(map[bool]string{false: "immediate", true: "delayed"}[delayed], func(t *testing.T) {
 			h, active := codexDisplayAttempt(t, "other")
 			op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
-				ID: "preflight", LogicalID: active.LogicalID, Route: active.Route, Version: active.Version, Intent: "next",
+				ID: "preflight", LogicalID: active.LogicalID, Route: active.Route, Intent: "next",
 			}, []byte("preflight"))
 			require.NoError(t, err)
 			// The ledger committed the preflight requeue. Return a write error
@@ -245,7 +243,7 @@ func TestTerminalDebtPartialRetry(t *testing.T) {
 	h, first := codexDisplayAttempt(t, "first")
 	h.routes.sending = nil
 	second, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
-		ID: "second", LogicalID: first.LogicalID, Route: first.Route, Intent: "next", Version: first.Version,
+		ID: "second", LogicalID: first.LogicalID, Route: first.Route, Intent: "next",
 	}, []byte("second"))
 	require.NoError(t, err)
 	InstallReviewFault(h.s, first.ID, "failed")
@@ -275,7 +273,7 @@ func TestMixedTerminalDebt(t *testing.T) {
 			h, prior := codexDisplayAttempt(t, "prior")
 			r := &h.routes
 			op, _, err := h.s.index.RegisterOperation(t.Context(), catalog.Operation{
-				ID: "head", LogicalID: prior.LogicalID, Route: prior.Route, Version: prior.Version, Intent: "next",
+				ID: "head", LogicalID: prior.LogicalID, Route: prior.Route, Intent: "next",
 			}, []byte("head"))
 			require.NoError(t, err)
 			j := &routeInput{op: op, member: h.nativeRef, bytes: 91}

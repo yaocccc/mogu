@@ -28,8 +28,9 @@ type tab struct {
 	inlineDialog
 	logicalID, draftRoute, handoffBackend, creationID, creationState string
 	handoffDraft                                                     bool
+	unpublishedID                                                    string // logical session created here, before its source is published
 	pendingCreation                                                  *toast // latest unseen creation notice, shown once on activation
-	localRoute, localThinking                                        string // next choice in this tab, independent of shared snapshots
+	nextBackend, nextRouteID, nextThinking                           string // next choice in this tab, independent of shared snapshots
 	listTitle                                                        string // session-list fallback, scoped to this tab
 	epoch                                                            uint64
 	sendingOp                                                        string
@@ -131,9 +132,15 @@ func (t *tab) saveAssistantStats() {
 	}
 }
 
+// turnSettings freezes one input independently of later picker or snapshot changes.
+type turnSettings struct {
+	route, backend, thinking, speed string
+}
+
 // echo shows a just-sent prompt until the daemon's transcript or response
 // takes over. Only user items at or after from can settle it.
 type echo struct {
+	settings    turnSettings
 	source      string // submitted session, retained for delayed queue cancellations
 	acceptedOp  string // accepted next input waiting for its native user item
 	text, draft string
@@ -152,11 +159,25 @@ func newTab() *tab {
 }
 
 func (t *tab) meta() proto.SessionMeta {
-	m := t.snapshot.Meta
-	if t.localRoute != "" {
-		m.SelectedRoute, m.SelectedThinking = t.localRoute, t.localThinking
+	return t.snapshot.Meta
+}
+
+// An unpublished draft has a reserved backend but no public source yet.
+// Only the creating tab can use that reservation to send the first input.
+func (t *tab) routeOwner() string {
+	m := t.meta()
+	if m.Source == "" && m.Phase == proto.PhaseLive && !m.ReadOnly && m.Session == t.session &&
+		t.unpublishedID != "" && m.LogicalID == t.unpublishedID {
+		return t.nextBackend
 	}
-	return m
+	return m.Source
+}
+
+func (t *tab) nextID() string {
+	if t.nextRouteID != "" {
+		return t.nextRouteID
+	}
+	return t.snapshot.Meta.ActiveRoute
 }
 
 // draftOnly reports whether the tab has no session yet.
