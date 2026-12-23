@@ -310,11 +310,8 @@ func sessionName(name string) (string, error) {
 
 // Actor-local vetoes in addition to the catalog and identity checks.
 func (h *handle) scopedMutationBusy() bool {
-	r := &h.routes
-	return h.retired || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
-		r.writer != nil || r.mutating() ||
-		r.writeFenced() || r.hasDebt() || r.hasWork() ||
-		h.busy()
+	return h.mutationBlocked() || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
+		h.routes.writer != nil
 }
 
 func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {

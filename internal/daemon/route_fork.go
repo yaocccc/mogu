@@ -144,7 +144,7 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 			current, stable := h.forkDisplayUser(v.Entry)
 			if h.retired || h.hidden || h.logicalID != parent || h.coldMember != m || h.source != m.Instance ||
 				r.writer != writer || r.epoch != epoch || !stable || current != display || r.forkEntries[display] != entry ||
-				r.writeFenced() || r.mutating() || r.hasDebt() || r.unresolved() ||
+				r.ownerBlocked() ||
 				r.control.phase == controlCompact || !h.ownerCapabilities().Fork || h.checkActionTarget(v.Target) != nil {
 				return driver.ErrHistory
 			}
