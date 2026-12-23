@@ -464,7 +464,11 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		return m.queryFiles(v)
 	case localFailure:
 		if v.gen == m.generation {
-			if m.requestTab(v.req).staleAction(v.req) {
+			t := m.requestTab(v.req)
+			if t != nil && v.req.method == proto.MethodSessionCompact && v.req.compact != nil && t.owner.compactReq == v.req.compact {
+				t.owner.compactReq = nil
+			}
+			if t.staleAction(v.req) {
 				return nil
 			}
 			m.fail(v.req.method + m.tr(": result unknown, not resent automatically · ", ": 结果未知，未自动重发 · ") + v.err.Error())

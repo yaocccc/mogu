@@ -292,7 +292,7 @@ func TestOwnerCompactSingleInFlightAndBusyWarning(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no compact busy reply")
 	}
-	require.That(t, !x.owner.compacting, "busy reply left compacting flag set")
+	require.That(t, x.owner.compactReq == nil, "busy reply left compacting flag set")
 	require.That(t, strings.Contains(m.toast.text, "Session busy") || strings.Contains(m.toast.text, "会话正忙"), m.toast.text)
 
 	// After release, a new /compact succeeds; while daemon reports Meta.Compacting, /compact is blocked locally.
@@ -300,7 +300,7 @@ func TestOwnerCompactSingleInFlightAndBusyWarning(t *testing.T) {
 	x.editor.SetValue("/compact next")
 	press(t, m, key(tea.KeyEnter))
 	onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
-	require.That(t, !x.owner.compacting && x.editor.Value() == "")
+	require.That(t, x.owner.compactReq == nil && x.editor.Value() == "")
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) {
 		s.Compacting = true
 		s.Actions.Compact, s.Actions.CompactInstructions = false, false
@@ -310,6 +310,61 @@ func TestOwnerCompactSingleInFlightAndBusyWarning(t *testing.T) {
 	require.That(t, x.editor.Value() == "/compact blocked", x.editor.Value())
 	require.That(t, strings.Contains(m.toast.text, "Compaction already in progress") || strings.Contains(m.toast.text, "压缩正在进行中"), m.toast.text)
 	noQueuedRequest(t, d)
+}
+
+func TestOwnerCompactLifecycleIndependentOfCapabilityChanges(t *testing.T) {
+	m, d, x := ownerFixture(t)
+	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Compact, s.Actions.CompactInstructions = true, true })
+	d.on(proto.MethodSessionCompact, fixedReply(nil, &proto.Error{Code: proto.CodeNotFound}))
+
+	// Start one compact request; capability toggles must NOT release the in-flight guard.
+	x.editor.SetValue("/compact keep")
+	cmd := m.key(key(tea.KeyEnter))
+	require.That(t, cmd != nil && cmd() == nil)
+	onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
+
+	// Revoking CompactInstructions while Compact stays true must not permit a second /compact.
+	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.CompactInstructions = false })
+	x.editor.SetValue("/compact")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, x.editor.Value() == "/compact", "revoking CompactInstructions released in-flight compact:", x.editor.Value())
+	require.That(t, strings.Contains(m.toast.text, "Compaction already in progress") || strings.Contains(m.toast.text, "压缩正在进行中"), m.toast.text)
+	noQueuedRequest(t, d)
+
+	// Revoking and restoring both capabilities before the RPC replies must still block overlap.
+	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Compact, s.Actions.CompactInstructions = false, false })
+	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Compact, s.Actions.CompactInstructions = true, true })
+	x.editor.SetValue("/compact overlap")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, x.editor.Value() == "/compact overlap", "regranting compact released in-flight guard early:", x.editor.Value())
+	require.That(t, strings.Contains(m.toast.text, "Compaction already in progress") || strings.Contains(m.toast.text, "压缩正在进行中"), m.toast.text)
+	noQueuedRequest(t, d)
+
+	// Once the retired RPC reply arrives, the stale error is ignored AND the in-flight guard releases.
+	select {
+	case msg := <-m.conn.Events():
+		drain(t, m, m.receive(msg))
+	case <-time.After(2 * time.Second):
+		t.Fatal("no compact reply")
+	}
+	require.That(t, m.conn != nil && x.ready)
+
+	// Now a new /compact succeeds cleanly.
+	d.on(proto.MethodSessionCompact, fixedReply(map[string]any{}, nil))
+	x.editor.SetValue("/compact after-reply")
+	press(t, m, key(tea.KeyEnter))
+	onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
+	require.That(t, x.editor.Value() == "")
+
+	// Disconnect must also clear any in-flight compact request so reconnect is never stuck.
+	x.editor.SetValue("/compact before-drop")
+	cmd = m.key(key(tea.KeyEnter))
+	require.That(t, cmd != nil && cmd() == nil)
+	onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
+	m.dropConnection()
+	x.ready = true
+	m.syncOwner(x)
+	require.That(t, x.owner.compactReq == nil)
 }
 
 func TestOwnerForkShortcut(t *testing.T) {

@@ -52,8 +52,9 @@ func init() {
 		{"close", text{}, text{"Close the current tab (a running task continues in the daemon)", "关闭当前标签（运行中的任务在 daemon 后台继续）"}, func(m *Model, _ string) tea.Cmd { return m.requestClose(m.cur) }},
 		{"compact", text{"[instructions]", "[说明]"}, text{"Compact the context", "压缩上下文"}, func(m *Model, arg string) tea.Cmd {
 			t := m.cur
-			t.owner.compacting = true
-			r := request{method: proto.MethodSessionCompact, session: t.session, tab: t.id, version: t.owner.compact}
+			c := &compactCall{scope: t.owner.scope, instructions: arg != ""}
+			t.owner.compactReq = c
+			r := request{method: proto.MethodSessionCompact, session: t.session, tab: t.id, version: t.owner.compact, compact: c}
 			if arg != "" {
 				r.action, r.version = "instructions", t.owner.customCompact
 			}
@@ -156,7 +157,7 @@ func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 	switch {
 	case name == "worktree":
 		return c.run(m, arg), true // validate before consuming the command
-	case name == "compact" && (m.cur.owner.compacting || m.cur.meta().Compacting):
+	case name == "compact" && (m.cur.owner.compactReq != nil || m.cur.meta().Compacting):
 		return m.warn(m.tr("Compaction already in progress · draft kept", "压缩正在进行中 · 草稿已保留")), true
 	case name == "compact" && (!a.Compact || arg != "" && !a.CompactInstructions):
 		return m.warn(m.tr("Compaction unavailable with these options · draft kept", "当前不支持此压缩操作 · 草稿已保留")), true

@@ -38,11 +38,42 @@ type ownerScope struct {
 // with the same wire target. A queue change must not cancel a fork, etc.
 type ownerState struct {
 	wake                                      *commandWake
+	compactReq                                *compactCall
 	retiredCommands                           map[string]bool
 	scope                                     ownerScope
 	actions                                   proto.SessionActions
 	commands, dequeue, compact, customCompact uint64
-	compacting                                bool
+}
+
+// compactCall tracks one in-flight session.compact request independently of
+// advertised Compact/CompactInstructions availability on the same owner target.
+type compactCall struct {
+	scope        ownerScope
+	instructions bool
+}
+
+func (c *compactCall) accepts(scope ownerScope) bool {
+	if scope == c.scope {
+		return true
+	}
+	if c.scope.target.Phase != proto.PhaseCold {
+		return false
+	}
+	target := scope.target
+	scope.target.Phase, scope.target.BindingEpoch = c.scope.target.Phase, c.scope.target.BindingEpoch
+	if scope != c.scope {
+		return false
+	}
+	epoch := c.scope.target.BindingEpoch
+	switch target.Phase {
+	case proto.PhaseCold:
+		return target.BindingEpoch == epoch || target.BindingEpoch == epoch+1
+	case proto.PhaseStarting:
+		return target.BindingEpoch == epoch || target.BindingEpoch == epoch+1
+	case proto.PhaseLive:
+		return target.BindingEpoch == epoch+1
+	}
+	return false
 }
 
 // Only explicit execution may carry a command lookup across a cold open.
@@ -105,6 +136,9 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 	if w := o.wake; w != nil && (!t.writableOwner() || !w.accepts(scope, s.Actions.Commands)) {
 		o.wake = nil
 	}
+	if c := o.compactReq; c != nil && (!t.ready || !c.accepts(scope)) {
+		o.compactReq = nil
+	}
 	changed := scope != o.scope || !t.ready
 	old := o.actions
 	o.scope, o.actions = scope, a
@@ -129,11 +163,9 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 	}
 	if changed || old.Compact != a.Compact {
 		o.compact++
-		o.compacting = false
 	}
 	if changed || old.CompactInstructions != a.CompactInstructions {
 		o.customCompact++
-		o.compacting = false
 	}
 	if (changed || !a.Fork) && (old.Fork || t.forking) {
 		t.forking = false

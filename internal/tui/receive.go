@@ -332,6 +332,9 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.method == proto.MethodPluginsRun {
 		return m.pluginReply(r, t, msg)
 	}
+	if t != nil && r.method == proto.MethodSessionCompact && r.compact != nil && t.owner.compactReq == r.compact {
+		t.owner.compactReq = nil
+	}
 	if t.staleActionResult(r, msg.Error == nil) {
 		return nil, nil
 	}
@@ -398,8 +401,6 @@ func (t *tab) clearRequestFlags(r request, staleSubmit bool) {
 		}
 	case proto.MethodSessionCommands:
 		t.commandsLoading = false
-	case proto.MethodSessionCompact:
-		t.owner.compacting = false
 	case proto.MethodSessionOpen:
 		t.opening = false
 	case proto.MethodSessionNew:
