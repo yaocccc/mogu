@@ -71,6 +71,6 @@ func TestRouteHistoryDuringRelease(t *testing.T) {
 	_, ok := h.routes.beginRelease()
 	require.That(t, ok)
 	late()
-	require.That(t, !h.routes.history.active() && h.routes.tail == "user" && h.routeContext.RecordedContext(h.coldMember.Key, "reply") == nil,
+	require.That(t, !h.routes.history.active() && h.routes.tail == "user" && h.routeContext.RecordedContext(h.nativeRef.Key, "reply") == nil,
 		"release allowed late history to advance the display")
 }

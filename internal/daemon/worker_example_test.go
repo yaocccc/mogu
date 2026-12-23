@@ -569,7 +569,7 @@ func TestWorkerExampleLongBatch(t *testing.T) {
 // still fits. The deferred marker keeps the compact card and tool identity.
 func TestWorkerExampleDeferredRunningCard(t *testing.T) {
 	h := newHandle(&Server{}, "", "/fixture")
-	h.coldMember.Key.Kind = "pi"
+	h.nativeRef.Key.Kind = "pi"
 	h.displayViews = workerUsageServer(t).plugins.toolViews()
 	objective := strings.Repeat("Long objective text. ", 1<<10)
 	var tasks []map[string]any

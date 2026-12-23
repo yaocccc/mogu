@@ -24,6 +24,19 @@ type historyRead struct {
 	next  string // latest queued cursor, only in deferred or readingAgain
 }
 
+// routeHistory owns verified history cursors, stable item ID caches and
+// authenticated fork boundaries for one session actor.
+type routeHistory struct {
+	tail         string
+	stableN      int
+	stableIDBase *session.Item
+	stableIDLen  int
+	stableIDs    map[string]struct{}
+	forkEntries  map[string]string // stable user item -> authenticated native cursor
+	forkPrefix   driver.Span
+	history      historyRead
+}
+
 func (r historyRead) active() bool {
 	return r.phase == historyReading || r.phase == historyReadingAgain
 }
@@ -84,7 +97,7 @@ func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 
 // The grant belongs to the displayed native owner, never a selected route.
 func (h *handle) wholeRecordedRoute(key driver.NativeKey) bool {
-	return backend.ProjectionFor(key.Kind).RecordedContext && h.coldMember.Key == key &&
+	return backend.ProjectionFor(key.Kind).RecordedContext && h.nativeRef.Key == key &&
 		h.availability == "available" && !h.routes.mutating()
 }
 
@@ -148,7 +161,7 @@ func readPreparedStableSpan(ctx context.Context, d driver.Driver, key driver.Nat
 // prefix for verification, but fence out reads queued before this event.
 func (h *handle) observeRouteHistory(ev driver.Event) {
 	r := &h.routes
-	if ev.Source.Key != h.coldMember.Key || !backend.ProjectionFor(ev.Source.Key.Kind).RecordedContext {
+	if ev.Source.Key != h.nativeRef.Key || !backend.ProjectionFor(ev.Source.Key.Kind).RecordedContext {
 		return
 	}
 	if ev.Kind == driver.TurnDiagnostic && !r.unkeyedStarted && len(r.turns) == 0 {
@@ -182,7 +195,7 @@ func (h *handle) readRouteThrough(through string) {
 	prefix := h.routeContext.WithoutRecorded()
 	h.routeContext = prefix
 	prep := h.routePreparation(key)
-	i, ok := h.s.backends.Lookup(h.coldMember.Instance)
+	i, ok := h.s.backends.Lookup(h.nativeRef.Instance)
 	if !ok || i.Driver == nil {
 		return
 	}
@@ -202,7 +215,7 @@ func (h *handle) readRouteThrough(through string) {
 				// An extension or checkpoint can follow the reply.
 				// Only advance the display cursor on the same verified owner;
 				// never synthesize a public record or ACK from that cursor.
-				if publicTip || h.routeContext == prefix && h.coldMember.Instance == i.ID &&
+				if publicTip || h.routeContext == prefix && h.nativeRef.Instance == i.ID &&
 					h.wholeRecordedRoute(key) && prep.VerifiedNonMessageLeaf(key, data) {
 					h.applyRouteHistory(data, rich)
 				}
@@ -416,7 +429,7 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 	}
 	h.routes.recordForkCursors(data)
 	h.routes.tail = data.History.Through
-	if h.wholeRecordedRoute(h.coldMember.Key) {
+	if h.wholeRecordedRoute(h.nativeRef.Key) {
 		h.routeContext = data.RouteContext
 		if h.routeContext != nil {
 			h.pendingHistorySeq = 0

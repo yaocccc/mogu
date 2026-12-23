@@ -45,7 +45,7 @@ func pluginColdFixture(t *testing.T, root string) (*handle, *peer) {
 	row, _, err := index.Observe(t.Context(), h.source, driver.Metadata{Key: key, CWD: "/fixture"})
 	require.NoError(t, err)
 	h.state.ID, h.state.Cwd, h.logicalID = key.ID, row.CWD, row.ID
-	h.coldMember = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
+	h.nativeRef = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
 	// Read the displayed owner, not the next selection. Keep unrelated
 	// presentation jobs off the mailbox used for deterministic captures.
 	h.routes.selected = "codex"
@@ -62,7 +62,7 @@ func pluginControllerFixture(t *testing.T, root string) (*handle, *peer) {
 	t.Helper()
 	h, p := pluginColdFixture(t, root)
 	w, err := h.routes.controller.Open(t.Context(), h.s.backends, h.source, driver.OpenRequest{
-		Epoch: 1, CWD: h.state.Cwd, Resume: &h.coldMember.Key,
+		Epoch: 1, CWD: h.state.Cwd, Resume: &h.nativeRef.Key,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })

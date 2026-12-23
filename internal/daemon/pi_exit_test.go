@@ -66,7 +66,7 @@ func newExitFixture(t *testing.T) *exitFixture {
 	row, m, err := s.fileMember(ctx, file, true)
 	require.NoError(t, err)
 	require.That(t, m.Instance == i.ID && m.Key == w.Source().Key, "unexpected writer", m, w.Source())
-	h.logicalID, h.coldMember, h.source, h.availability = row.ID, m, m.Instance, m.Availability
+	h.logicalID, h.nativeRef, h.source, h.availability = row.ID, m, m.Instance, m.Availability
 	h.state.ID, h.phase, h.routes.epoch = m.Key.ID, proto.PhaseLive, w.Source().Epoch
 	h.setSelection(row)
 	h.refreshSelectedFile()
@@ -208,7 +208,7 @@ func TestFailureDuringPiExit(t *testing.T) {
 
 func TestKnownWriterCleanupIsolation(t *testing.T) {
 	h := newExitFixture(t).h
-	key := h.coldMember.Key
+	key := h.nativeRef.Key
 	s := Server{routeCleanup: map[*execution.Session]string{h.routes.writer: h.source}}
 	require.That(t, key.ID != "" && s.blockedRouteWriter("other", key), "same native writer admitted via another instance")
 	require.That(t, s.blockedRouteWriter(h.source, driver.NativeKey{}), "creation admitted during cleanup")

@@ -225,7 +225,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		_, e = s.index.CommitCreate(s.ctx, v.CreationID, i.ID, m)
 		h.source, h.availability = i.ID, "available"
 	}
-	h.coldMember = catalog.Member{Instance: i.ID, Key: key, Availability: "available"}
+	h.nativeRef = catalog.Member{Instance: i.ID, Key: key, Availability: "available"}
 	if e == nil && initial.Through != "" && h.creation == nil {
 		span, err := readRouteSpan(openCtx, i.Driver, key, initial, h.routePreparation(key))
 		if err == nil {
@@ -240,7 +240,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		return proto.SessionOpened{}, e
 	}
 	h.state.ID = key.ID
-	h.file = s.primaryFilePath(h.coldMember)
+	h.file = s.primaryFilePath(h.nativeRef)
 	h.refreshSelectedFile()
 	h.phase = proto.PhaseLive
 	ch := make(chan proto.SessionInfo, 1)
@@ -302,7 +302,7 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 			return catalog.Member{}, err
 		}
 	}
-	if h.coldMember != m {
+	if h.nativeRef != m {
 		return catalog.Member{}, logicalUnavailable("binding_changed")
 	}
 	return m, nil

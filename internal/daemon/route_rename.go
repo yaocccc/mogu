@@ -70,7 +70,7 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 				return problem(proto.CodeBadRequest, "session file was replaced on disk; reopen it")
 			}
 		}
-		if h.retired || h.logicalID != id || h.coldMember.Key != m.Key {
+		if h.retired || h.logicalID != id || h.nativeRef.Key != m.Key {
 			return logicalUnavailable("binding_changed")
 		}
 		if err := s.index.Rename(ctx, id, name); err != nil {

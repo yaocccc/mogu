@@ -42,7 +42,7 @@ func (h *handle) refreshToolProjection() bool {
 func (h *handle) itemDriver() string {
 	// A draft can have a writer before publication of its native member.
 	// A selected route is only a future destination, never the item's owner.
-	kind := h.coldMember.Key.Kind
+	kind := h.nativeRef.Key.Kind
 	if w := h.routes.writer; w != nil {
 		active := w.Source().Key.Kind
 		if kind != "" && kind != active {

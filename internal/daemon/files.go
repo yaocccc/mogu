@@ -348,7 +348,7 @@ func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {
 	}
 	s.mu.Unlock()
 	if h != nil {
-		if logicalID != row.ID || h.coldMember.Key != member.Key {
+		if logicalID != row.ID || h.nativeRef.Key != member.Key {
 			s.disk.Unlock()
 			p.reply(id, nil, problem(proto.CodeBadRequest, "session file was replaced on disk; reopen it"))
 			return

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -12,6 +13,15 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
+
+// routeDisplay owns streaming display buffers, cached advisory presentation
+// verdicts and the local display-alias flag for one session actor.
+type routeDisplay struct {
+	stream       routeStream
+	live         routeLive
+	presentation presentationCache
+	aliased      atomic.Bool // also read by the background title job
+}
 
 type streamTerminal uint8
 
