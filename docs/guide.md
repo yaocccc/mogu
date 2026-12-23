@@ -164,7 +164,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | `/model` | Open the model picker (model, thinking, Fastmode) |
 | `/name [name]` | Rename the current session (prompts if omitted) |
 | `/fork` | Fork from a chosen turn into a new tab |
-| `/handoff` | Prepare a sanitized handoff draft for another backend in a new independent draft tab |
+| `/handoff` | Prepare a sanitized handoff draft for another backend in a new independent draft tab (no arguments) |
 | `/archive` | Confirm archiving the current session (keeps native history; restorable from **Archived**) |
 | `/delete` | Confirm permanent deletion of all native histories and Codex subthreads |
 | `/close` | Close the current tab (running tasks continue on the daemon) |
