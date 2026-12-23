@@ -11,6 +11,15 @@ import (
 
 const actHandoff = "handoff"
 
+// openHandoffCommand rejects unexpected arguments and preserves the editor on
+// refusal, cancellation, or failure; bare /handoff clears only once prepared.
+func (m *Model) openHandoffCommand(arg string) tea.Cmd {
+	if arg != "" {
+		return m.warn(m.tr("/handoff takes no arguments · draft kept", "/handoff 不接受参数 · 草稿已保留"))
+	}
+	return m.openHandoffPicker()
+}
+
 // openHandoffPicker lists other ready backend instances for /handoff; choosing
 // one prepares a sanitized draft via session.handoff and opens it in a new
 // independent draft tab without modifying the source session.
@@ -152,13 +161,14 @@ func (m *Model) handoffReady(r request, v proto.SessionHandoffResult) tea.Cmd {
 	if t == nil {
 		return nil
 	}
-	if v.TargetBackend == "" || strings.TrimSpace(v.Text) == "" {
+	if v.TargetBackend == "" || (r.model != "" && v.TargetBackend != r.model) || strings.TrimSpace(v.Text) == "" {
 		return m.warn(m.handoffReason(proto.HandoffUnverified, ""))
 	}
 	cwd := cmp.Or(v.Cwd, t.cwd)
 	nt := m.addTab(cwd)
 	nt.explicit = true
 	nt.order = m.newOrder()
+	nt.handoffBackend = v.TargetBackend
 	if v.ProjectCwd != "" && v.ProjectCwd != cwd {
 		nt.projectCwd = v.ProjectCwd
 	}
@@ -166,11 +176,23 @@ func (m *Model) handoffReady(r request, v proto.SessionHandoffResult) tea.Cmd {
 		nt.draftRoute, nt.draftThinking = route, thinking
 	}
 	nt.setDraft(v.Text)
-	m.notice(m.tr("Handoff draft ready · review and send explicitly when ready", "交接草稿已准备 · 请核对后手动发送"))
-	if m.previews[cwd] == nil && m.conn != nil {
-		return tea.Batch(m.activate(nt), m.requestPreview(cwd))
+	if strings.TrimSpace(t.editor.Value()) == "/handoff" {
+		t.setDraft("")
 	}
-	return m.activate(nt)
+	var preview tea.Cmd
+	if (m.previews[cwd] == nil || nt.draftRoute == "") && m.conn != nil {
+		preview = m.requestPreview(cwd)
+	}
+	if m.cur == t {
+		m.notice(m.tr("Handoff draft ready · review and send explicitly when ready", "交接草稿已准备 · 请核对后手动发送"))
+		if preview != nil {
+			return tea.Batch(m.activate(nt), preview)
+		}
+		return m.activate(nt)
+	}
+	nt.unread = true
+	m.notice(m.tr("Handoff draft ready in a new tab · switch when ready", "交接草稿已在新标签准备就绪 · 就绪后可切换查看"))
+	return preview
 }
 
 func (m *Model) handoffFailed(r request, e *proto.Error) {
@@ -213,6 +235,8 @@ func (m *Model) handoffReason(reason, detail string) string {
 		return m.tr("The session state changed meanwhile; run /handoff again", "会话状态已变化，请重新运行 /handoff")
 	case "unlocated_cwd":
 		return m.tr("This session has no valid working directory for handoff", "当前会话缺少有效工作目录，无法交接")
+	case "cwd_changed":
+		return m.tr("The session working directory changed on disk; reopen and verify before handoff", "会话工作目录在磁盘上已变化，请重新打开核验后再交接")
 	}
 	text := m.tr("Handoff failed: could not prepare a safe history summary", "准备交接失败：无法生成安全的历史摘要")
 	if detail != "" {

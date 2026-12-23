@@ -482,6 +482,8 @@ func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 			m.warn(m.noModelsHint() + m.tr(" · draft kept", " · 草稿已保留"))
 		case !m.routeCatalogReady(t):
 			m.warn(m.tr("Open /model to load models · draft kept", "请在 /model 加载模型 · 草稿已保留"))
+		case t.session == "" && t.handoffBackend != "" && !r.Available:
+			m.warn(m.tr("Handoff target backend unavailable · choose a model in /model · draft kept", "交接目标后端当前不可用 · 请在 /model 中重新选择模型 · 草稿已保留"))
 		case len(images) == 0:
 			m.warn(m.tr("Choose a model in /model before sending · draft kept", "发送前请在 /model 中选择模型 · 草稿已保留"))
 		default:

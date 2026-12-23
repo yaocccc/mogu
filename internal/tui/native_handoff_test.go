@@ -162,3 +162,203 @@ func TestExplicitHandoffGuardsAndFailures(t *testing.T) {
 	noQueuedRequest(t, d)
 	_ = tea.KeyEnter
 }
+
+func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
+	handoffText := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nprior\n\n## Current Request\n\n"
+
+	t.Run("rejects_mismatched_target_backend", func(t *testing.T) {
+		m, d, x := boundFixture(t)
+		x.snapshot.Meta.Source = "pi"
+		x.snapshot.Meta.Actions.Handoff = true
+		m.syncOwner(x)
+		m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "B"}
+		beforeTabs := len(m.tabs)
+		d.on(proto.MethodSessionHandoff, fixedReply(proto.SessionHandoffResult{
+			TargetBackend: "other",
+			Cwd:           x.cwd,
+			Text:          handoffText,
+		}, nil))
+
+		drain(t, m, m.requestHandoff(x, "cx"))
+		expect(t, d, proto.MethodSessionHandoff, nil)
+		require.That(t, len(m.tabs) == beforeTabs && m.cur == x && !x.handoffing && m.toast.text != "", len(m.tabs), m.toast.text)
+	})
+
+	t.Run("never_falls_back_to_default_backend_when_target_unavailable", func(t *testing.T) {
+		m, d, x := boundFixture(t)
+		x.snapshot.Meta.Source = "pi"
+		x.snapshot.Meta.Actions.Handoff = true
+		m.syncOwner(x)
+		piOnly := []proto.ModelRoute{routeRowsFixture()[1]} // route B on pi
+		// Preview currently lacks cx and defaults to pi (B).
+		m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: piOnly, DefaultRoute: "B"}
+		d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: piOnly, DefaultRoute: "B"}, nil))
+		d.on(proto.MethodSessionHandoff, fixedReply(proto.SessionHandoffResult{
+			TargetBackend: "cx",
+			Cwd:           x.cwd,
+			Text:          handoffText,
+		}, nil))
+
+		drain(t, m, m.requestHandoff(x, "cx"))
+		expect(t, d, proto.MethodSessionHandoff, nil)
+		_ = queued(d)
+
+		nt := m.cur
+		require.That(t, nt != x && nt.draftOnly() && nt.handoffBackend == "cx" && nt.draftRoute == "" && nt.editor.Value() == handoffText, nt)
+		r, _ := m.selectedRoute(nt)
+		require.That(t, r.RouteID == "" && r.BackendID == "", "handoff draft silently fell back to default backend", r)
+		require.That(t, m.footerBackend(nt) == "cx", m.footerBackend(nt))
+
+		// Sending while target backend is unavailable must be blocked without silent fallback.
+		nt.setDraft(handoffText + "follow up")
+		drain(t, m, m.send(false))
+		noQueuedRequest(t, d)
+		require.That(t, nt.editor.Value() == handoffText+"follow up" && strings.Contains(m.toast.text, "/model"), nt.editor.Value(), m.toast.text)
+
+		// When preview refreshes with cx available again (even though DefaultRoute is still B on pi),
+		// the handoff draft automatically targets cx rather than pi.
+		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "B"}
+		r, level := m.selectedRoute(nt)
+		require.That(t, r.RouteID == "A" && r.BackendID == "cx" && level == "high", r, level)
+
+		// If cx disappears again after choosing A, send must still be blocked (no fallback to pi).
+		m.chooseRoute(nt, "A", "high")
+		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: piOnly, DefaultRoute: "B"}
+		r, _ = m.selectedRoute(nt)
+		require.That(t, r.RouteID == "", r)
+		drain(t, m, m.send(false))
+		noQueuedRequest(t, d)
+
+		// Restoring cx lets the handoff draft send explicitly to cx.
+		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "B"}
+
+		d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new-cx", LogicalID: "L-cx", SelectedRoute: "A"}}, nil))
+		d.on(proto.MethodSessionSubscribe, fixedReply(snapshot("new-cx"), nil))
+		drain(t, m, m.send(false))
+		f := req(t, d)
+		require.That(t, f.Method == proto.MethodSessionNew, f.Method)
+		var createParams proto.SessionNewParams
+		require.NoError(t, json.Unmarshal(f.Params, &createParams))
+		require.That(t, createParams.RouteID == "A", createParams)
+	})
+}
+
+func TestHandoffLateResponseDoesNotStealFocus(t *testing.T) {
+	handoffText := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nprior\n\n## Current Request\n\n"
+	m, d, x := boundFixture(t)
+	x.snapshot.Meta.Source = "pi"
+	x.snapshot.Meta.Actions.Handoff = true
+	m.syncOwner(x)
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "A"}
+
+	other := m.addTab(x.cwd)
+	other.explicit = true
+	other.setDraft("working in another tab")
+	m.cur = x
+	x.setDraft("/handoff")
+
+	// Start handoff while on x, then switch focus to other before daemon replies.
+	d.on(proto.MethodSessionHandoff, fixedReply(proto.SessionHandoffResult{
+		TargetBackend: "cx",
+		Cwd:           x.cwd,
+		Text:          handoffText,
+	}, nil))
+	cmd := m.requestHandoff(x, "cx")
+	require.That(t, cmd != nil)
+	require.That(t, cmd() == nil)
+	m.activate(other)
+	require.That(t, m.cur == other)
+
+	// Deliver the queued request and its reply after the user already switched tabs.
+	expect(t, d, proto.MethodSessionHandoff, nil)
+	drain(t, m, m.receive(<-m.conn.Events()))
+
+	// User must remain on other tab; new handoff draft tab exists in background as unread.
+	require.That(t, m.cur == other && other.editor.Value() == "working in another tab", m.cur, other.editor.Value())
+	var nt *tab
+	for _, tb := range m.tabs {
+		if tb != x && tb != other && tb.editor.Value() == handoffText {
+			nt = tb
+			break
+		}
+	}
+	require.That(t, nt != nil && nt.explicit && nt.draftOnly() && nt.unread, nt)
+	require.That(t, x.editor.Value() == "", "bare /handoff on source tab should clear once draft is prepared", x.editor.Value())
+	// Also verify switching to Home before the reply arrives does not steal focus from Home.
+	m.activate(x)
+	cmd = m.requestHandoff(x, "cx")
+	require.That(t, cmd != nil && cmd() == nil)
+	m.goHome()
+	home := m.cur
+	require.That(t, home != x && home.home)
+	expect(t, d, proto.MethodSessionHandoff, nil)
+	drain(t, m, m.receive(<-m.conn.Events()))
+	require.That(t, m.cur == home && home.home, "late handoff reply stole focus from Home", m.cur)
+}
+
+func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
+	handoffText := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nprior\n\n## Current Request\n\n"
+	m, d, x := boundFixture(t)
+	x.snapshot.Meta.Source = "pi"
+	x.snapshot.Meta.Actions.Handoff = true
+	m.syncOwner(x)
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "A"}
+
+	// 1. Single-line arg and multiline user body after /handoff must be refused with full editor preserved.
+	for _, body := range []string{"/handoff cx", "/handoff\nline 2\nline 3", "/handoff \t extra\nmore"} {
+		m.toast = toast{}
+		x.setDraft(body)
+		before := x.editor.Value()
+		cmd, handled := m.slash(before, false)
+		require.That(t, handled && cmd == nil && m.top() == nil && x.editor.Value() == before && m.toast.text != "", body, x.editor.Value(), m.toast.text)
+		noQueuedRequest(t, d)
+	}
+
+	// 2. Canceling the picker preserves original editor content.
+	x.setDraft("/handoff")
+	cmd, handled := m.slash("/handoff", false)
+	require.That(t, handled && cmd == nil && m.top() != nil && m.top().tag == "handoff")
+	m.pop(m.top())
+	require.That(t, x.editor.Value() == "/handoff", "canceling handoff picker cleared editor", x.editor.Value())
+	noQueuedRequest(t, d)
+
+	// 3. Failed models.preview preserves original editor content.
+	delete(m.previews, x.cwd)
+	d.on(proto.MethodModelsPreview, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "preview down"}
+	})
+	x.setDraft("/handoff")
+	cmd, handled = m.slash("/handoff", false)
+	require.That(t, handled)
+	drain(t, m, cmd)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	require.That(t, m.top() == nil && x.editor.Value() == "/handoff", x.editor.Value())
+
+	// 4. Failed session.handoff preserves original editor content.
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "A"}
+	d.on(proto.MethodSessionHandoff, func(proto.Frame) (any, *proto.Error) {
+		return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: proto.HandoffBusy, Message: "busy"}
+	})
+	x.setDraft("/handoff")
+	cmd, handled = m.slash("/handoff", false)
+	require.That(t, handled && cmd == nil && m.top() != nil && m.top().tag == "handoff")
+	picker := m.top()
+	m.pop(picker)
+	drain(t, m, picker.choose(m, picker.options[0]))
+	expect(t, d, proto.MethodSessionHandoff, nil)
+	require.That(t, x.editor.Value() == "/handoff" && !x.handoffing, x.editor.Value())
+
+	// 5. Successful session.handoff clears bare /handoff on source and opens draft.
+	d.on(proto.MethodSessionHandoff, fixedReply(proto.SessionHandoffResult{
+		TargetBackend: "cx",
+		Cwd:           x.cwd,
+		Text:          handoffText,
+	}, nil))
+	cmd, handled = m.slash("/handoff", false)
+	require.That(t, handled && m.top() != nil)
+	picker = m.top()
+	m.pop(picker)
+	drain(t, m, picker.choose(m, picker.options[0]))
+	expect(t, d, proto.MethodSessionHandoff, nil)
+	require.That(t, x.editor.Value() == "" && m.cur != x && m.cur.editor.Value() == handoffText, x.editor.Value(), m.cur.editor.Value())
+}
