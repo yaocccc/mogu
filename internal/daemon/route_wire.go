@@ -288,7 +288,7 @@ func (h *handle) routeMember(p *peer) (catalog.Member, error) {
 	if e != nil {
 		return catalog.Member{}, e
 	}
-	if h.routes.transition.Load() {
+	if h.routes.mutating() {
 		return catalog.Member{}, logicalUnavailable("binding_changed")
 	}
 	if m.Availability == "cwd_changed" {
@@ -560,7 +560,7 @@ func (h *handle) selectRoute(p *peer, v proto.SelectRouteParams) (any, error) {
 	case !validExecutionCWD(h.state.Cwd):
 		return nil, logicalUnavailable("unlocated_cwd")
 	}
-	if h.routes.transition.Load() {
+	if h.routes.mutating() {
 		return nil, catalog.ErrUnresolved
 	}
 	_, err := h.routeMember(p)

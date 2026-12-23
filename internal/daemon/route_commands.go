@@ -14,7 +14,7 @@ import (
 func (h *handle) nativeOwner(p *peer, requireSettings bool) (catalog.Member, error) {
 	r := &h.routes
 	switch {
-	case r.writeFenced() || r.transition.Load() || r.nativeMutationPending:
+	case r.writeFenced() || r.mutating():
 		return catalog.Member{}, logicalUnavailable("binding_closing")
 	case r.hasDebt() || r.unresolved():
 		return catalog.Member{}, catalog.ErrUnresolved

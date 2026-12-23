@@ -93,11 +93,9 @@ func (s *State) appendTailDelta(u assistantUpdate, owned []Item, change *ItemCha
 	case u.Type == "text_delta" && block.Type == "text" && block.Text != "":
 		block.Text = s.appendDelta(block.Text, u.Delta)
 		next.item.Text = block.Text
-		change.Text = u.Delta
 	case u.Type == "thinking_delta" && block.Type == "thinking":
 		block.Thinking = s.appendDelta(block.Thinking, u.Delta)
 		next.item.Thinking = block.Thinking
-		change.Thinking = u.Delta
 	default:
 		return false
 	}

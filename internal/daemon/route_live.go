@@ -77,13 +77,13 @@ func (h *handle) canObserveStart(e driver.Event) bool {
 	r := &h.routes
 	return e.Kind == driver.TurnStarted && e.TurnID == "" &&
 		h.phase == proto.PhaseLive && !h.retired && !r.writeFenced() &&
-		!r.nativeMutationPending && r.first == "" && !r.hasWork() && !r.hasDebt() &&
+		!r.mutating() && r.first == "" && !r.hasWork() && !r.hasDebt() &&
 		r.settle == nil && len(r.pending) == 0 && (r.stream.live == nil || r.stream.ended() && r.stream.live.shown)
 }
 
 func (h *handle) liveUpdate(e driver.Event) {
 	r := &h.routes
-	if r.transition.Load() || e.Source.Epoch != r.epoch || e.Live != nil && e.Live.ParentToolID != "" {
+	if r.mutating() || e.Source.Epoch != r.epoch || e.Live != nil && e.Live.ParentToolID != "" {
 		return
 	}
 	s := &r.stream

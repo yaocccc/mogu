@@ -193,12 +193,10 @@ func TestCloseRespectsControllerAndNativeMutationR5(t *testing.T) {
 	release, ok := h.routes.beginRelease()
 	require.That(t, ok, "release not admitted")
 	check("binding_closing")
-	h.routes.nativeMutationPending = true // logical rename/delete retains admission until commit
-	h.routes.transition.Store(true)
+	h.routes.nativeMutation.Store(true) // logical delete retains admission until commit
 	require.That(t, h.routes.finishClose(release), "release not completed")
 	h.routes.writer = nil
 	check("binding_closing")
-	h.routes.transition.Store(false)
-	h.routes.nativeMutationPending = false
+	h.routes.nativeMutation.Store(false)
 	check("")
 }

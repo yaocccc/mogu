@@ -312,8 +312,8 @@ func sessionName(name string) (string, error) {
 func (h *handle) scopedMutationBusy() bool {
 	r := &h.routes
 	return h.retired || h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping ||
-		r.writer != nil || r.transition.Load() ||
-		r.writeFenced() || r.nativeMutationPending || r.hasDebt() || r.hasWork() ||
+		r.writer != nil || r.mutating() ||
+		r.writeFenced() || r.hasDebt() || r.hasWork() ||
 		h.busy()
 }
 
@@ -358,7 +358,7 @@ func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {
 		}
 		// Don't queue another mutation behind a slow native command and
 		// then apply it to the writer that happens to remain afterwards.
-		if h.routes.transition.Load() {
+		if h.routes.mutating() {
 			s.disk.Unlock()
 			p.reply(id, nil, problem(proto.CodeBusy, "writer busy"))
 			return

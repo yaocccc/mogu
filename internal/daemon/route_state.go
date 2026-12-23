@@ -14,7 +14,8 @@ import (
 func (r *routeState) inFlight() bool {
 	return r.stopping || r.control.phase != controlIdle || r.sending != nil || len(r.turns) > 0
 }
-func (r *routeState) hasWork() bool { return r.inFlight() || r.queue.len() > 0 }
+func (r *routeState) mutating() bool { return r.nativeMutation.Load() }
+func (r *routeState) hasWork() bool  { return r.inFlight() || r.queue.len() > 0 }
 func (r *routeState) hasDebt() bool { return r.acceptedDebt != nil || r.terminalDebt != nil }
 func (r *routeState) awaitingReceipt() bool {
 	return r.sending != nil || r.acceptedDebt != nil || r.control.phase == controlWithdrawal
@@ -75,7 +76,7 @@ func (h *handle) routePresentation() (string, []string) {
 		sw = "waiting"
 	}
 
-	if r.control.phase != controlIdle || r.writeFenced() || r.terminalDebt != nil || r.nativeMutationPending || !h.ownerAvailable() {
+	if r.control.phase != controlIdle || r.writeFenced() || r.terminalDebt != nil || r.mutating() || !h.ownerAvailable() {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without

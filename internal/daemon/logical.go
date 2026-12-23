@@ -655,7 +655,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 		}
 		// Retry only if the registry lookup made progress (including when a
 		// post raced actor shutdown). Never spin while holding the reservation.
-		if h == previous || h.routes.transition.Load() {
+		if h == previous || h.routes.mutating() {
 			return logicalUnavailable("binding_changed")
 		}
 		previous = h
@@ -690,7 +690,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			row.Hidden = current.Hidden
 		}
 		if h.post(func() {
-			if h.routes.transition.Load() {
+			if h.routes.mutating() {
 				p.reply(request, nil, logicalUnavailable("binding_changed"))
 				return
 			}

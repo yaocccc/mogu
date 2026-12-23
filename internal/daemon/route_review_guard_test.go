@@ -89,7 +89,7 @@ func TestPiDuplicateHistoryIdle(t *testing.T) {
 			reviewGuardPost(t, h) // initial identity
 			_, ok := h.routes.beginCloseProbe()
 			require.That(t, ok, "rename probe not admitted")
-			h.routes.transition.Store(true) // rename owns the mutation slot
+			h.routes.nativeMutation.Store(true) // mutation owns the admission slot
 			result := make(chan bool, 1)
 			h.probeRouteIdle(t.Context(), nil, func(idle bool) { result <- idle })
 			select {

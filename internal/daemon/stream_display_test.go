@@ -227,10 +227,10 @@ func TestStreamScopedItemBoundaries(t *testing.T) {
 	h := acceptedCodexDisplay(t)
 	src := h.routes.writer.Source()
 	e := driver.Event{Source: src, TurnID: "t", Kind: driver.ToolUpdated, ItemID: "call", Display: &driver.DisplayUpdate{ToolName: "bash", Command: "ls"}}
-	h.routes.transition.Store(true)
+	h.routes.nativeMutation.Store(true)
 	h.displayUpdate(h.routes.writer, e)
 	require.That(t, len(h.state.Items) == 0, "stream published during mutation")
-	h.routes.transition.Store(false)
+	h.routes.nativeMutation.Store(false)
 	h.replayDisplay()
 	require.That(t, len(h.state.Items) == 1, h.state.Items)
 	v := h.state.Items[0]

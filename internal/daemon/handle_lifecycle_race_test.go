@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -170,5 +171,69 @@ func TestHandleLoopAlarmReuse(t *testing.T) {
 	case <-h.done:
 	case <-time.After(time.Second):
 		t.Fatal("handle did not retire after reused ColdGrace timer expired")
+	}
+}
+
+func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
+	s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: 40 * time.Millisecond, NoPlanUsage: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+
+	const logicalID = "logical-cold-mut"
+	h := newHandle(s, "", s.cfg.Cwd)
+	h.logicalID = logicalID
+	h.availability = "available"
+	require.NoError(t, s.startHandle(h))
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	mutDone := make(chan error, 1)
+	go func() {
+		mutDone <- s.withLogicalMutation(t.Context(), catalog.Logical{ID: logicalID}, false, nil, func(nativeCommit) error {
+			close(entered)
+			<-release
+			return errors.New("abort mutation")
+		})
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("mutation did not enter worker")
+	}
+
+	// Outlive ColdGrace while the mutation is active and force a SessionInfo
+	// publication; the cold handle must stay alive in PhaseCold and never leak
+	// into Server.live.
+	time.Sleep(60 * time.Millisecond)
+	ok := false
+	phase, cold, mutating, retired := proto.Phase(""), true, false, true
+	_, ok = askActor(t.Context(), h, func() bool {
+		h.state.Name = "updated-during-cold-mutation"
+		h.publish()
+		phase, cold, mutating, retired = h.phase, h.coldCandidate(), h.routes.mutating(), h.retired
+		return true
+	})
+	require.That(t, ok, "cold handle retired while mutation was in progress")
+	require.That(t, !retired && mutating && !cold && phase == proto.PhaseCold, phase, cold, mutating, retired)
+
+	s.mu.Lock()
+	liveCount := len(s.live)
+	s.mu.Unlock()
+	require.That(t, liveCount == 0, "cold handle leaked into sessions.live during mutation")
+
+	close(release)
+	select {
+	case err := <-mutDone:
+		require.That(t, err != nil && err.Error() == "abort mutation", err)
+	case <-time.After(time.Second):
+		t.Fatal("mutation did not finish")
+	}
+
+	// Once the mutation completes, ColdGrace resumes and retires the unwatched handle.
+	select {
+	case <-h.done:
+	case <-time.After(time.Second):
+		t.Fatal("cold handle did not retire after mutation cleared")
 	}
 }

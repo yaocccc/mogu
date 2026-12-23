@@ -165,9 +165,9 @@ func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	h.snapshot.Items[0].Role = "assistant"
 	read(proto.CodeNotFound)
 	h.snapshot.Items[0] = item
-	h.routes.transition.Store(true)
+	h.routes.nativeMutation.Store(true)
 	read(proto.CodeNotFound)
-	h.routes.transition.Store(false)
+	h.routes.nativeMutation.Store(false)
 	h.routes.cleanupFenced = true
 	read(proto.CodeNotFound)
 	h.routes.cleanupFenced = false

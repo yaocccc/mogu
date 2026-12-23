@@ -85,7 +85,7 @@ func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 // The grant belongs to the displayed native owner, never a selected route.
 func (h *handle) wholeRecordedRoute(key driver.NativeKey) bool {
 	return backend.ProjectionFor(key.Kind).RecordedContext && h.coldMember.Key == key &&
-		h.availability == "available" && !h.routes.transition.Load()
+		h.availability == "available" && !h.routes.mutating()
 }
 
 func (h *handle) routePreparation(key driver.NativeKey) session.SnapshotPreparation {
@@ -163,7 +163,7 @@ func (h *handle) observeRouteHistory(ev driver.Event) {
 // row from an input or an ACK: show the bounded native range only if it can be
 // read back. An explicit history-stable notification may retry a missed read.
 func (h *handle) readRouteThrough(through string) {
-	if h.routes.transition.Load() {
+	if h.routes.mutating() {
 		return
 	}
 	w := h.routes.writer
@@ -195,7 +195,7 @@ func (h *handle) readRouteThrough(through string) {
 		h.post(func() {
 			h.routes.history.finish()
 			current := h.pendingHistorySeq == pending
-			if current && h.routes.writer == w && !h.routes.releasing(w) && !h.routes.transition.Load() &&
+			if current && h.routes.writer == w && !h.routes.releasing(w) && !h.routes.mutating() &&
 				h.routes.epoch == w.Source().Epoch && h.routes.tail == after && e == nil && data.History.Through == through {
 				records := data.History.Records
 				publicTip := len(records) > 0 && records[len(records)-1].ID == through
