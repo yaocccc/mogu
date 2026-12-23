@@ -39,13 +39,18 @@ func TestPiDraftOwnerActionsWire(t *testing.T) {
 			for _, instructions := range []string{"", "keep exact  spaces\nand case"} {
 				p.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: observedOwner(m), Instructions: instructions}, nil)
 			}
+			var sawCompacting, lastCompacting bool
 			for _, patch := range decodedWireEvents[proto.Patch](t, p.w.events, proto.EventSessionPatch) {
-				// The fixture only sent an end event. Sending an in-place
-				// command is not evidence that compaction actually started.
 				if patch.Session == p.h && patch.Meta != nil {
-					require.That(t, !patch.Meta.Compacting, "invented a native compaction", patch.Meta)
+					if patch.Meta.Compacting {
+						sawCompacting = true
+					}
+					lastCompacting = patch.Meta.Compacting
 				}
 			}
+			require.That(t, sawCompacting && !lastCompacting, "explicit compaction did not enter and release compacting state", sawCompacting, lastCompacting)
+			after := p.w.snapshot(p.h).Meta
+			require.That(t, !after.Compacting && !after.Busy && after.Actions.Compact && after.Actions.CompactInstructions, after)
 			calls := p.journal("compact")
 			require.That(t, len(calls) == 2 && calls[0]["customInstructions"] == nil &&
 				calls[1]["customInstructions"] == "keep exact  spaces\nand case", calls)
@@ -82,13 +87,23 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 					Session: p.h, Target: observedOwner(ready), Instructions: fmt.Sprint(n),
 				}))
 			}
-			for _, id := range pending {
-				p.w.mustWait(id, nil)
+			var accepted []string
+			for n, id := range pending {
+				if err := p.w.wait(id, nil); err == nil {
+					accepted = append(accepted, fmt.Sprint(n))
+				} else {
+					require.Thatf(t, err.Code == proto.CodeBusy, "overlapping compact %d returned %v instead of busy", n, err)
+				}
 			}
+			require.That(t, len(accepted) >= 1, "at least one compaction must succeed")
+			p.w.call(proto.MethodSessionCompact, proto.CompactParams{
+				Session: p.h, Target: observedOwner(ready), Instructions: "after-burst",
+			}, nil)
+			accepted = append(accepted, "after-burst")
 			cs := p.journal("compact")
-			require.That(t, len(cs) == len(pending), "missing or extra compaction", cs)
+			require.That(t, len(cs) == len(accepted), "missing or extra compaction", len(cs), len(accepted), cs)
 			for n, c := range cs {
-				require.That(t, c["customInstructions"] == fmt.Sprint(n), n, c)
+				require.That(t, c["customInstructions"] == accepted[n], n, c, accepted[n])
 			}
 			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
 			cold := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
