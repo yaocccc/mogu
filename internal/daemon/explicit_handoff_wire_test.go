@@ -3,8 +3,14 @@
 package daemon_test
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -439,5 +445,408 @@ func TestExplicitHandoffRejections(t *testing.T) {
 		}), nil)
 		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffUnverified, err)
 		require.That(t, dst.Counts().Opened == 0, dst.Counts())
+	})
+}
+
+func TestCrossInstanceLocalRouteFalseReturnsHandoffRequired(t *testing.T) {
+	cwd, src, dst, _, w, routes := explicitHandoffFakes(t, []string{"seed prompt"}, nil)
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "create-r9",
+		Cwd:        cwd,
+		RouteID:    routes["src-1"],
+	})
+	h := opened.Session.Session
+	snap := w.snapshot(h)
+	v := snap.Meta.SelectionVersion
+
+	first := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session:                  h,
+		OperationID:              "op-r9-first",
+		RouteID:                  routes["src-1"],
+		ExpectedSelectionVersion: &v,
+		Intent:                   "next",
+		Text:                     "seed prompt",
+	})
+	srcBinding := <-src.opened
+	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt}))
+	w.waitCompleted(t, &first, "op-r9-first", 3*time.Second, "seed turn completes")
+
+	snap = w.snapshot(h)
+	v = snap.Meta.SelectionVersion
+
+	// Cross-instance submission with localRoute omitted/false must return handoff_required
+	// rather than selection_conflict (both with matching and stale selection versions).
+	for _, ver := range []uint64{v, v + 99} {
+		ver := ver
+		err := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
+			Session:                  h,
+			OperationID:              "op-r9-cross-" + string(rune('a'+ver%26)),
+			RouteID:                  routes["dst-1"],
+			ExpectedSelectionVersion: &ver,
+			Intent:                   "next",
+			Text:                     "cross without localRoute",
+		}), nil)
+		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffRequired, "expected handoff_required for cross-instance submit", err)
+	}
+	require.That(t, dst.Counts().Opened == 0 && dst.Counts().NativeSends == 0, dst.Counts())
+
+	// Same-instance version or route mismatch with localRoute=false still returns selection_conflict.
+	err := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
+		Session:                  h,
+		OperationID:              "op-r9-same-route-mismatch",
+		RouteID:                  routes["src-2"],
+		ExpectedSelectionVersion: &v,
+		Intent:                   "next",
+		Text:                     "same instance wrong shared route",
+	}), nil)
+	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "selection_conflict", err)
+
+	stale := v + 5
+	err = w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
+		Session:                  h,
+		OperationID:              "op-r9-same-stale-ver",
+		RouteID:                  routes["src-1"],
+		ExpectedSelectionVersion: &stale,
+		Intent:                   "next",
+		Text:                     "same instance stale version",
+	}), nil)
+	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "selection_conflict", err)
+
+	// Switching same-instance model bumps selection version, yet replaying the original
+	// operationId still returns its original receipt before any conflict/handoff check.
+	callResult[proto.SelectionResult](w, proto.MethodSessionSelectRoute, proto.SelectRouteParams{
+		Session:                  h,
+		RouteID:                  routes["src-2"],
+		ExpectedSelectionVersion: &v,
+	})
+	replay := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session:                  h,
+		OperationID:              "op-r9-first",
+		RouteID:                  routes["src-1"],
+		ExpectedSelectionVersion: &v,
+		Intent:                   "next",
+		Text:                     "seed prompt",
+	})
+	require.That(t, replay.OperationID == "op-r9-first" && replay.State == "completed", replay)
+}
+
+func TestColdHandoffRejectsChangedNativeCWD(t *testing.T) {
+	t.Run("codex", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		s := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
+			Cwd:        e.root,
+			CreationID: "create-cx-r4",
+			RouteID:    e.cx,
+		}).Session
+		e.submit(s.Session, e.cx, "cx-turn", "codex source task", s.SelectionVersion, "accepted")
+		e.await(t, "cx-turn", "completed")
+		e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: s.Session}, nil)
+		e.w.until(s.Session, 3*time.Second, func(snap proto.Snapshot) bool {
+			return snap.Meta.Phase == proto.PhaseCold
+		})
+
+		// Keep native thread ID unchanged on disk, mutate only its cwd.
+		matches, err := filepath.Glob(filepath.Join(e.cxHome, "fixture-threads", "*.json"))
+		require.NoError(t, err)
+		require.That(t, len(matches) == 1, matches)
+		raw, err := os.ReadFile(matches[0])
+		require.NoError(t, err)
+		var thread map[string]any
+		require.NoError(t, json.Unmarshal(raw, &thread))
+		otherDir := t.TempDir()
+		thread["cwd"] = otherDir
+		updated, err := json.Marshal(thread)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(matches[0], updated, 0600))
+
+		rpcErr := e.w.wait(e.w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{
+			Session:       s.Session,
+			TargetBackend: "pi",
+		}), nil)
+		require.That(t, rpcErr != nil && rpcErr.Code == proto.CodeUnavailable && rpcErr.Reason == "cwd_changed", "expected cwd_changed rejection for cold codex handoff", rpcErr)
+	})
+
+	t.Run("pi", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		m := e.warmPi(t, "pi-turn", "pi source task")
+		e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session}, nil)
+		snap := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
+			return s.Meta.Phase == proto.PhaseCold && s.Meta.File != ""
+		})
+
+		otherDir := t.TempDir()
+		raw, err := os.ReadFile(snap.Meta.File)
+		require.NoError(t, err)
+		oldCWD, err := json.Marshal(e.root)
+		require.NoError(t, err)
+		newCWD, err := json.Marshal(otherDir)
+		require.NoError(t, err)
+		mutated := strings.Replace(string(raw), string(oldCWD), string(newCWD), 1)
+		require.That(t, mutated != string(raw), "failed to replace pi header cwd")
+		require.NoError(t, os.WriteFile(snap.Meta.File, []byte(mutated), 0600))
+
+		rpcErr := e.w.wait(e.w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{
+			Session:       m.Session,
+			TargetBackend: "cx",
+		}), nil)
+		require.That(t, rpcErr != nil && rpcErr.Code == proto.CodeUnavailable && rpcErr.Reason == "cwd_changed", "expected cwd_changed rejection for cold pi handoff", rpcErr)
+	})
+}
+
+type gatedHandoffFake struct {
+	*captureRouteFake
+	mu        sync.Mutex
+	block     bool
+	entered   chan struct{}
+	release   chan struct{}
+	canceled  chan struct{}
+	active    atomic.Int32
+	maxActive atomic.Int32
+	calls     atomic.Int32
+}
+
+func (g *gatedHandoffFake) setGate(entered, release, canceled chan struct{}) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.block = entered != nil || release != nil
+	g.entered, g.release, g.canceled = entered, release, canceled
+}
+
+func (g *gatedHandoffFake) ReadHistory(ctx context.Context, key driver.NativeKey, span driver.Span) (driver.History, error) {
+	g.mu.Lock()
+	block, entered, release, canceled := g.block, g.entered, g.release, g.canceled
+	g.mu.Unlock()
+	if block {
+		g.calls.Add(1)
+		cur := g.active.Add(1)
+		for {
+			prev := g.maxActive.Load()
+			if cur <= prev || g.maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer g.active.Add(-1)
+		if entered != nil {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+		}
+		if release != nil {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				if canceled != nil {
+					select {
+					case canceled <- struct{}{}:
+					default:
+					}
+				}
+				return driver.History{}, ctx.Err()
+			}
+		}
+	}
+	return g.captureRouteFake.ReadHistory(ctx, key, span)
+}
+
+func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
+	t.Run("codex_dedups_8_concurrent_previews", func(t *testing.T) {
+		e := queueEdgeFixture(t)
+		s := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
+			Cwd:        e.root,
+			CreationID: "create-cx-r5",
+			RouteID:    e.cx,
+		}).Session
+		e.submit(s.Session, e.cx, "cx-turn", "codex concurrent handoff", s.SelectionVersion, "accepted")
+		e.await(t, "cx-turn", "completed")
+		e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: s.Session}, nil)
+		e.w.until(s.Session, 3*time.Second, func(snap proto.Snapshot) bool {
+			return snap.Meta.Phase == proto.PhaseCold
+		})
+
+		before := e.cxCount(t, "thread/read")
+		gate := filepath.Join(e.cxHome, "hold-read")
+		require.NoError(t, os.WriteFile(gate, nil, 0600))
+		t.Cleanup(func() { _ = os.Remove(gate) })
+		const n = 8
+		ids := make([]uint64, n)
+		for i := range n {
+			ids[i] = e.w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{
+				Session:       s.Session,
+				TargetBackend: "pi",
+			})
+		}
+		waitFor(t, 3*time.Second, "first cold thread/read entered", func() bool {
+			return e.cxCount(t, "thread/read") > before
+		})
+		time.Sleep(50 * time.Millisecond)
+		require.Thatf(t, e.cxCount(t, "thread/read")-before == 1, "expected 1 active metadata read while gated, got %d", e.cxCount(t, "thread/read")-before)
+		require.NoError(t, os.Remove(gate))
+		var firstText string
+		for i := range n {
+			var res proto.SessionHandoffResult
+			err := e.w.wait(ids[i], &res)
+			require.That(t, err == nil && res.TargetBackend == "pi" && strings.Contains(res.Text, "codex concurrent handoff"), err, res)
+			if i == 0 {
+				firstText = res.Text
+			} else {
+				require.That(t, res.Text == firstText, res.Text)
+			}
+		}
+		// One cold Codex ReadHistory executes 2 thread/read calls inside 1 metadata subprocess.
+		delta := e.cxCount(t, "thread/read") - before
+		require.Thatf(t, delta == 2, "expected 1 shared metadata read (2 thread/read calls), got %d", delta)
+	})
+
+	t.Run("dedup_cancel_and_server_bound", func(t *testing.T) {
+		cwd := t.TempDir()
+		srcInner := &captureRouteFake{
+			Fake: drivertest.New(drivertest.Config{
+				Namespace:     "src",
+				PublicHistory: []string{"cold context"},
+				Models:        []driver.Model{{Provider: "p", ID: "src-1", Name: "Source 1"}},
+			}),
+			opened: make(chan driver.Binding, 16),
+		}
+		src := &gatedHandoffFake{captureRouteFake: srcInner}
+		dst := &captureRouteFake{
+			Fake: drivertest.New(drivertest.Config{
+				Namespace: "dst",
+				Models:    []driver.Model{{Provider: "p", ID: "dst-1", Name: "Dest 1"}},
+			}),
+			opened: make(chan driver.Binding, 4),
+		}
+		reg, err := driver.NewRegistry(
+			driver.Instance{ID: "src", Kind: "fake", Label: "Source", Health: driver.Ready, Driver: src},
+			driver.Instance{ID: "dst", Kind: "fake", Label: "Destination", Health: driver.Ready, Driver: dst},
+		)
+		require.NoError(t, err)
+		f, srv := recoveryDaemon(t, daemon.Config{
+			Token:       "secret",
+			Cwd:         cwd,
+			StateDir:    cwd + "/state",
+			Backends:    reg,
+			NoPlanUsage: true,
+		})
+		w := recoveryPeer(t, f)
+		t.Cleanup(func() { _ = w.c.CloseNow() })
+		preview := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+		srcRoute := routeIDFor(preview, "src", "src-1")
+		require.That(t, srcRoute != "", preview)
+
+		makeCold := func(tag string) string {
+			opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+				CreationID: "create-" + tag,
+				Cwd:        cwd,
+				RouteID:    srcRoute,
+			})
+			h := opened.Session.Session
+			v := w.snapshot(h).Meta.SelectionVersion
+			op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
+				Session:                  h,
+				OperationID:              "op-" + tag,
+				RouteID:                  srcRoute,
+				ExpectedSelectionVersion: &v,
+				Intent:                   "next",
+				Text:                     "cold context",
+			})
+			b := <-src.opened
+			require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+			w.waitCompleted(t, &op, "op-"+tag, 3*time.Second, "turn completes")
+			w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
+			w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
+			return h
+		}
+
+		// 1. 8 concurrent requests on 1 cold session coalesce into 1 read.
+		h0 := makeCold("s0")
+		entered := make(chan struct{}, 16)
+		release := make(chan struct{})
+		src.setGate(entered, release, nil)
+		ids := make([]uint64, 8)
+		for i := range ids {
+			ids[i] = w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h0, TargetBackend: "dst"})
+		}
+		<-entered
+		time.Sleep(50 * time.Millisecond)
+		require.Thatf(t, src.calls.Load() == 1 && src.maxActive.Load() == 1, "expected 1 coalesced read, got calls=%d maxActive=%d", src.calls.Load(), src.maxActive.Load())
+		close(release)
+		for _, id := range ids {
+			var res proto.SessionHandoffResult
+			err := w.wait(id, &res)
+			require.That(t, err == nil && strings.Contains(res.Text, "cold context"), err, res)
+		}
+		src.setGate(nil, nil, nil)
+
+		// 2. Requester disconnect cancels the in-flight cold read and releases resources.
+		p2 := recoveryPeer(t, f)
+		entered = make(chan struct{}, 4)
+		release = make(chan struct{})
+		canceled := make(chan struct{}, 4)
+		src.setGate(entered, release, canceled)
+		p2.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h0, TargetBackend: "dst"})
+		<-entered
+		_ = p2.c.CloseNow()
+		select {
+		case <-canceled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("cold handoff read was not canceled when requester disconnected")
+		}
+		waitFor(t, 2*time.Second, "active handoff reads drain to 0", func() bool { return src.active.Load() == 0 })
+		src.setGate(nil, nil, nil)
+
+		// 3. Server-wide concurrency across 6 distinct cold sessions stays bounded (<=4).
+		sessions := make([]string, 6)
+		sessions[0] = h0
+		for i := 1; i < len(sessions); i++ {
+			sessions[i] = makeCold("s" + string(rune('0'+i)))
+		}
+		src.maxActive.Store(0)
+		src.calls.Store(0)
+		entered = make(chan struct{}, 16)
+		release = make(chan struct{})
+		src.setGate(entered, release, nil)
+		multi := make([]uint64, len(sessions))
+		for i, h := range sessions {
+			multi[i] = w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "dst"})
+		}
+		for range 4 {
+			<-entered
+		}
+		time.Sleep(50 * time.Millisecond)
+		require.Thatf(t, src.maxActive.Load() <= 4 && src.active.Load() <= 4, "server handoff concurrency exceeded bound: active=%d maxActive=%d", src.active.Load(), src.maxActive.Load())
+		close(release)
+		for _, id := range multi {
+			var res proto.SessionHandoffResult
+			err := w.wait(id, &res)
+			require.That(t, err == nil && strings.Contains(res.Text, "cold context"), err, res)
+		}
+		waitFor(t, 2*time.Second, "all bounded handoff reads released", func() bool { return src.active.Load() == 0 })
+		src.setGate(nil, nil, nil)
+
+		// 4. Session/server exit while a cold handoff read is in flight cancels the read and drains resources.
+		entered = make(chan struct{}, 4)
+		release = make(chan struct{})
+		canceled = make(chan struct{}, 4)
+		src.setGate(entered, release, canceled)
+		w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h0, TargetBackend: "dst"})
+		<-entered
+		closed := make(chan struct{})
+		go func() {
+			srv()
+			close(closed)
+		}()
+		select {
+		case <-canceled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("in-flight handoff read was not canceled on server/session exit")
+		}
+		select {
+		case <-closed:
+		case <-time.After(3 * time.Second):
+			t.Fatal("server close hung waiting on in-flight handoff read")
+		}
+		require.That(t, src.active.Load() == 0, src.active.Load())
+		src.setGate(nil, nil, nil)
 	})
 }

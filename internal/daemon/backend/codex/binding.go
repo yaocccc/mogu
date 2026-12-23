@@ -306,6 +306,7 @@ func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.His
 		return driver.History{}, native.ErrOwnership
 	}
 	p, e := s.projection.Project(driver.Span{After: after})
+	p.History.CWD = s.header.Cwd
 	return p.History, e
 }
 func (b *binding) Send(ctx context.Context, in driver.Input) (driver.Receipt, error) {

@@ -86,6 +86,7 @@ type Server struct {
 	treeWrite    chan struct{} // serialize worktree preflight and checkout
 	fileSlots    chan struct{} // concurrent directory walks and rankings
 	previewSlots chan struct{} // bounded through the final socket write
+	handoffSlots chan struct{} // bounded read-only cold/live handoff preparations
 	backends     *driver.Registry
 	mcp          writerMCP
 	index        *catalog.Store // always open before serving, even without a persistent state directory
@@ -173,7 +174,8 @@ func New(cfg Config) (*Server, error) {
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
 		live: []proto.SessionInfo{}, pairing: paired,
 		treeReads: make(chan struct{}, 4), treeWrite: make(chan struct{}, 1),
-		fileSlots: make(chan struct{}, 4), rpcSlots: make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
+		fileSlots: make(chan struct{}, 4), handoffSlots: make(chan struct{}, 4),
+		rpcSlots: make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
 	}
 	s.index, err = catalog.Open(cfg.StateDir, backend.IndexFormat())
 	if err != nil {

@@ -93,6 +93,7 @@ type Record struct{ ID, Parent, Role, Text string }
 type History struct {
 	Records              []Record
 	Through, Fingerprint string
+	CWD                  string
 	// Native context may have discarded part of this prefix despite readable history.
 	Compacted bool
 }

@@ -65,6 +65,7 @@ type routeState struct {
 	routeHistory
 	routeTrust
 	routeDisplay
+	handoff *handoffFlight
 }
 
 // A nil sending slot is empty. The actor owns the phase; the ledger state
@@ -172,7 +173,13 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return driver.ErrBusy
 	case h.routes.mutating():
 		return logicalUnavailable("settings_pending")
-	case !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected):
+	}
+	if owner := h.ownerInstance(); owner != "" && h.s.scanner != nil {
+		if inst := h.s.scanner.RouteInstance(v.RouteID); inst != "" && inst != owner {
+			return logicalUnavailable(proto.HandoffRequired)
+		}
+	}
+	if !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected) {
 		return catalog.ErrSelectionConflict
 	}
 	if h.file != "" && h.routes.writer == nil {
