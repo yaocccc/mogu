@@ -165,6 +165,62 @@ func TestWriterIdleDeadline(t *testing.T) {
 	})
 }
 
+func TestIdleTimeoutRespectsPausedQueueAndDebt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := reviewGuardHandle(t)
+		const idle = 30 * time.Minute
+		h.s.cfg.IdleTimeout = idle
+		require.That(t, !h.nextAlarm().IsZero(), "idle writer had no initial alarm")
+
+		// A paused queue with pending work suppresses idle release.
+		j := &routeInput{op: catalog.Operation{ID: "queued-1", Intent: "next"}, bytes: 16}
+		require.That(t, h.routes.queue.reserve(j), "queue reserve failed")
+		h.routes.queue.appendReserved(j)
+		h.routes.paused = true
+		require.That(t, !h.neutralIdleCandidate() && h.nextAlarm().IsZero(), "paused queue allowed idle alarm")
+		h.routes.queue.teardown()
+		h.routes.paused = false
+		require.That(t, h.neutralIdleCandidate() && h.nextAlarm().Equal(time.Now().Add(idle)), "clearing queue did not arm full idle interval")
+
+		// Pending ledger retry debt also suppresses idle release until settled.
+		h.routes.acceptedDebt = &acceptedDebt{op: catalog.Operation{ID: "debt-1"}}
+		require.That(t, !h.neutralIdleCandidate() && h.nextAlarm().IsZero(), "acceptedDebt allowed idle alarm")
+		h.routes.acceptedDebt = nil
+		h.routes.terminalDebt = &terminalDebt{}
+		require.That(t, !h.neutralIdleCandidate() && h.nextAlarm().IsZero(), "terminalDebt allowed idle alarm")
+		h.routes.terminalDebt = nil
+		require.That(t, h.neutralIdleCandidate() && h.nextAlarm().Equal(time.Now().Add(idle)), "clearing debt did not arm full idle interval")
+	})
+}
+
+func TestRefreshPresentationDoesNotTriggerLifecycleTransitions(t *testing.T) {
+	h, d := reviewGuardHandle(t)
+	defer func() {
+		close(h.done)
+		close(d.release)
+		h.ops.Wait()
+	}()
+	h.routes.wasBusy = true
+	h.routes.live.pausePreview = true
+	j := &routeInput{op: catalog.Operation{ID: "queued-1", Intent: "next"}, bytes: 16}
+	require.That(t, h.routes.queue.reserve(j), "queue reserve failed")
+	h.routes.queue.appendReserved(j)
+	defer h.routes.queue.teardown()
+
+	// Pure presentation refreshes (e.g. git, toolViewWake, evidence cache)
+	// must update the snapshot without starting settlement or mutating lifecycle state.
+	h.state.Name = "refreshed-title"
+	h.refreshPresentation()
+	require.That(t, h.snapshot.Meta.Name == "refreshed-title", "snapshot not updated")
+	require.That(t, h.routes.wasBusy && h.routes.live.pausePreview && h.routes.settle == nil,
+		"presentation refresh triggered lifecycle transitions", h.routes.wasBusy, h.routes.live.pausePreview, h.routes.settle)
+
+	// Full publish advances lifecycle transitions as expected.
+	h.publish()
+	require.That(t, !h.routes.wasBusy && !h.routes.live.pausePreview && h.routes.settle != nil,
+		"publish did not advance lifecycle transitions")
+}
+
 func TestIdleProbeObservesActivityGeneration(t *testing.T) {
 	h, d := reviewGuardHandle(t)
 	h.confirmNeutralIdle()

@@ -156,7 +156,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
-		if h.retired || h.logicalID != id || h.routes.mutating() || h.routes.hasWork() || h.busy() || h.routes.hasDebt() || h.routes.writeFenced() {
+		if h.logicalID != id || h.mutationBlocked() {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}

@@ -25,6 +25,36 @@ func (r *routeState) unresolved() bool {
 		return o.State == "unknown" || o.Reason == "terminal_unknown"
 	})
 }
+func (r *routeState) hasUnknown() bool {
+	return r.unresolved() || slices.ContainsFunc(r.pending, func(o proto.OperationStatus) bool {
+		return o.State == "create_unknown"
+	})
+}
+func (r *routeState) ownerBlocked() bool {
+	return r.writeFenced() || r.mutating() || r.hasDebt() || r.unresolved()
+}
+
+// mutationBlocked reports actor-local activity or fences that preclude idle
+// release or starting a native deletion transaction.
+func (h *handle) mutationBlocked() bool {
+	r := &h.routes
+	return h.retired || r.mutating() || r.writeFenced() || r.hasDebt() || r.hasWork() || h.busy()
+}
+
+// routeDisplayBusy derives the user-facing run/compaction busy flags without
+// mutating actor state, shared by lifecycle cleanup and metadata projection.
+func (h *handle) routeDisplayBusy() (routeBusy, turnCompact, stopped bool) {
+	r := &h.routes
+	turnCompact = r.control.phase == controlCompact && !r.control.compact.inPlace
+	routeBusy = r.stopping || r.sending != nil || len(r.turns) != 0 || turnCompact
+	if p := r.settle; p != nil && p.retained && !r.unkeyedStarted && p.next == nil {
+		// Only the terminated run is idle. Its receipts still fence admission.
+		stopped = true
+		routeBusy = r.stopping || r.sending != nil || turnCompact
+	}
+	routeBusy = routeBusy || h.observingRun()
+	return routeBusy, turnCompact, stopped
+}
 
 func (h *handle) routeAdmissionBusy() bool {
 	return h.routes.inFlight() || h.dialogOrRunActive()
@@ -58,9 +88,7 @@ func (h *handle) routePresentation() (string, []string) {
 		return "", nil
 	}
 	cache := &r.presentation
-	if r.acceptedDebt != nil || slices.ContainsFunc(r.pending, func(o proto.OperationStatus) bool {
-		return o.State == "unknown" || o.State == "create_unknown" || o.Reason == "terminal_unknown"
-	}) {
+	if r.acceptedDebt != nil || r.hasUnknown() {
 		return "unknown", nil
 	}
 	sw := ""
@@ -216,7 +244,7 @@ func (h *handle) schedulePresentationEvidence() {
 			ok, blocked, applied := h.s.readPresentation(k, requireProof)
 			h.post(func() {
 				c.loaded(k, ok, blocked, applied)
-				h.publish()
+				h.refreshPresentation()
 			})
 		})
 	}

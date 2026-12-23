@@ -67,12 +67,18 @@ type handle struct {
 	gitSeen      uint64 // sequence of the applied git status
 }
 
-func (h *handle) publish() { h.publishAfter(session.ItemChange{}) }
+func (h *handle) publish()             { h.publishAfter(session.ItemChange{}) }
+func (h *handle) refreshPresentation() { h.renderAndPublish(session.ItemChange{}) }
 
-// Coordinate actor transitions first (idle and settlement), then refresh
-// tools and evidence before reading metadata. Commit the projection before
-// updating the session list and finally emitting to subscribers.
+// Advance actor lifecycle transitions before deriving and broadcasting
+// presentation. Pure presentation refreshes call refreshPresentation directly
+// so they never trigger settlement or mutate idle tracking.
 func (h *handle) publishAfter(change session.ItemChange) {
+	h.reconcileLifecycle()
+	h.renderAndPublish(change)
+}
+
+func (h *handle) reconcileLifecycle() {
 	// Don't count a visibly busy writer while its actor is still handling
 	// the request (for example resolving a newly dispatched route).
 	if h.routes.idle.wake != nil && !h.neutralIdleCandidate() {
@@ -86,13 +92,20 @@ func (h *handle) publishAfter(change session.ItemChange) {
 			h.beginRouteSettlement(h.routes.writer, "", true)
 		}
 	}
+	// Once settlement takes over, a later resume must not revive the preview.
+	routeBusy, _, _ := h.routeDisplayBusy()
+	if h.routes.paused || !routeBusy {
+		h.routes.live.pausePreview = false
+	}
+}
+
+// Derive presentation from current actor facts, commit the projection, update
+// the live session summary and emit patches to subscribers. Never initiates
+// business transitions.
+func (h *handle) renderAndPublish(change session.ItemChange) {
 	refresh := h.refreshToolProjection()
 	h.schedulePresentationEvidence()
 	m := h.meta()
-	// Once settlement takes over, a later resume must not revive the preview.
-	if h.routes.paused || !m.Busy {
-		h.routes.live.pausePreview = false
-	}
 	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo
 	p, changed := h.sessionProjection.advance(&m, h.state.Items, change, refresh)
 	if !changed {
@@ -234,7 +247,7 @@ func (h *handle) loop() {
 			h.turn-- // only the alarm changed
 		case <-h.toolViewWake:
 			if len(h.subs) > 0 {
-				h.publish()
+				h.refreshPresentation()
 			}
 		case <-h.routes.terminalDebt.retryChan():
 			h.retryTerminal()

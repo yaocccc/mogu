@@ -36,8 +36,7 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	live := h.phase == proto.PhaseLive
 	draft := h.creation != nil
 	if m.ReadOnly || h.logicalID == "" || !live && h.phase != proto.PhaseCold ||
-		c.verdict != evidenceAllowed || r.writeFenced() || r.mutating() ||
-		r.hasDebt() || r.unresolved() || h.retired ||
+		c.verdict != evidenceAllowed || r.ownerBlocked() || h.retired ||
 		draft && !live || !draft && h.availability != "available" {
 		return proto.SessionActions{}
 	}

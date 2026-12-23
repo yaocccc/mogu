@@ -108,15 +108,8 @@ func defaultTitle(text string) string {
 }
 func (h *handle) meta() proto.SessionMeta {
 	s := &h.state
-	turnCompact := h.routes.control.phase == controlCompact && !h.routes.control.compact.inPlace
-	routeBusy := h.routes.stopping || h.routes.sending != nil || len(h.routes.turns) != 0 || turnCompact
+	routeBusy, turnCompact, stopped := h.routeDisplayBusy()
 	p := h.routes.settle
-	stopped := p != nil && p.retained && !h.routes.unkeyedStarted && p.next == nil
-	if stopped {
-		// Only the terminated run is idle. Its receipts still fence admission.
-		routeBusy = h.routes.stopping || h.routes.sending != nil || turnCompact
-	}
-	routeBusy = routeBusy || h.observingRun()
 	status := proto.StatusIdle
 	switch {
 	case routeBusy:

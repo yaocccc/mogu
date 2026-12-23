@@ -90,7 +90,7 @@ func (h *handle) requestGit() {
 			h.gitSeen = seq
 			if !reflect.DeepEqual(h.git, g) {
 				h.git = g
-				h.publish()
+				h.refreshPresentation()
 			}
 		})
 	})

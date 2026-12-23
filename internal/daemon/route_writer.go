@@ -364,8 +364,7 @@ func (h *handle) endRoutes() {
 func (h *handle) neutralIdleCandidate() bool {
 	r := &h.routes
 	return r.writer != nil && r.writer.CanConfirmIdle() &&
-		h.phase == proto.PhaseLive && !r.writeFenced() && !r.mutating() &&
-		!h.busy() && !r.hasWork() && !r.hasDebt() && r.settle == nil
+		h.phase == proto.PhaseLive && !h.mutationBlocked() && r.settle == nil
 }
 func (h *handle) confirmNeutralIdle() {
 	period := &h.routes.idle
