@@ -54,8 +54,16 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 				return
 			}
 		}
-	case proto.MethodSessionsHide, proto.MethodSessionsRestore, proto.MethodSessionsRename, proto.MethodSessionsDelete:
-		var v sessionMutation
+	case proto.MethodSessionsRename:
+		var v proto.SessionsRenameParams
+		if err = decode(f.Params, &v); err == nil {
+			err = s.renameAlias(p.ctx, v)
+			if err == nil {
+				s.changed()
+			}
+		}
+	case proto.MethodSessionsHide, proto.MethodSessionsRestore, proto.MethodSessionsDelete:
+		var v proto.SessionsDeleteParams
 		if err = decode(f.Params, &v); err != nil {
 			break
 		}
@@ -71,10 +79,8 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			err = problem(proto.CodeBadRequest, "deleteAll requires logicalId only")
 			break
 		}
-		v.rename = f.Method == proto.MethodSessionsRename
-		editFile := v.rename || f.Method == proto.MethodSessionsDelete
-		if editFile && v.LogicalID == "" {
-			s.mutate(p, f.ID, v)
+		if f.Method == proto.MethodSessionsDelete && v.LogicalID == "" {
+			s.deleteFile(p, f.ID, v)
 			return
 		}
 		if v.LogicalID == "" || v.File != "" {
@@ -92,11 +98,7 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			err = e
 			break
 		}
-		if editFile {
-			if v.rename && strings.TrimSpace(v.Name) == "" {
-				err = problem(proto.CodeBadRequest, "empty session name")
-				break
-			}
+		if f.Method == proto.MethodSessionsDelete {
 			var row catalog.Logical
 			if row, err = s.index.Get(p.ctx, v.LogicalID); err != nil {
 				break
@@ -105,24 +107,20 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 				err = logicalUnavailable("delete_changed")
 				break
 			}
-			if f.Method == proto.MethodSessionsDelete && v.DeleteAll != "" {
+			if v.DeleteAll != "" {
 				err = s.deleteAll(p.ctx, row, m, v.DeleteAll)
 				break
 			}
 			if backend.IndexPolicy(m.Key.Kind).NativeMutation {
 				if file := s.primaryFilePath(m); file != "" && !row.Hidden {
 					v.File, v.LogicalID = file, row.ID
-					s.mutate(p, f.ID, v)
+					s.deleteFile(p, f.ID, v)
 					return
 				}
-				err = s.mutateLogicalFile(p.ctx, row, m, v.rename, v.Name, nil)
+				err = s.deleteLogicalFile(p.ctx, row, m, nil)
 				break
 			}
-			if f.Method == proto.MethodSessionsDelete {
-				err = logicalUnavailable("hide_only")
-				break
-			}
-			err = s.index.Rename(p.ctx, v.LogicalID, v.Name)
+			err = logicalUnavailable("hide_only")
 		} else {
 			release, e := s.reserveLogicalOpen(p.ctx, v.LogicalID)
 			if e != nil {
@@ -184,28 +182,12 @@ func (s *Server) logicalHandleLocked(id, file string) *handle {
 // reservation until the actor has applied the visibility change, even
 // when the requesting peer disconnected before receiving its reply.
 func (s *Server) publishLogicalEdit(id, method string) {
-	var name string
-	if method == proto.MethodSessionsRename {
-		row, err := s.index.Get(s.ctx, id)
-		if err != nil {
-			return
-		}
-		name = row.Name
-	}
 	s.mu.Lock()
 	h := s.byLogical[id]
 	s.mu.Unlock()
 	if h != nil {
 		askActor(s.ctx, h, func() struct{} {
-			switch method {
-			case proto.MethodSessionsRename:
-				if name != "" {
-					h.routes.aliased.Store(true)
-					h.state.Name = name
-				}
-			case proto.MethodSessionsHide, proto.MethodSessionsRestore:
-				h.setHidden(method == proto.MethodSessionsHide)
-			}
+			h.setHidden(method == proto.MethodSessionsHide)
 			h.publish()
 			return struct{}{}
 		})

@@ -81,7 +81,7 @@ func sendFirstDuringMutation(t *testing.T, h *handle, target catalog.Logical) (*
 	s.opening = make(map[string]chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- s.withLogicalMutation(ctx, target, deleteAllMembers, "", nil, func(nativeCommit) error {
+		done <- s.withLogicalMutation(ctx, target, deleteAllMembers, nil, func(nativeCommit) error {
 			return errors.New("unexpected mutation")
 		})
 	}()

@@ -147,7 +147,9 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 #### 改名、删除与隐藏
 
-`sessions.rename` 接受 `logicalId,name`；任何 Pi 实例上的单原生纯 Pi 会话都会写入原生名称；非 Pi 会话仅更新 Mogu 别名。`sessions.delete {logicalId}` 删除该单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。无论按 `file` 还是 `logicalId` 删除，`force` 都不能绕过忙碌或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。删除须先确认已绑定的写者空闲。按 `logicalId` 或 `file` 改名、删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲。单是 `session.selectRoute` 不会使客户端失去此权限。
+`sessions.rename` 接受 `logicalId,name`，有公开文件路径的会话也可用 `file,name`。所有后端都只设置 Mogu 索引中的别名，运行中也可改名，不停止写者、不写入原生历史。当前绑定的写者发出原生改名事件后，别名失效，恢复显示原生标题。初始标题、重连和兜底标题不会清除别名。离线期间的改名不会同步。
+
+`sessions.delete {logicalId}` 删除任一 Pi 实例上的单一 Pi 原生历史；无 `file` 的行以 `nativeDelete` 提示此能力。此提示表示会话形态，不保证当前可删。无论按 `file` 还是 `logicalId` 删除，`force` 都不能绕过忙碌或未决操作检查；拒绝时不中止运行，可返回 `busy` 或 `unavailable`（例如 `writer_busy`、`native_mutation_unavailable`）。删除须先确认已绑定的写者空闲。按 `logicalId` 或 `file` 删除默认 Pi 实例的单原生会话时，核对的是确切成员、文件身份、未决操作及写者是否空闲。单是 `session.selectRoute` 不会使客户端失去此权限。
 
 若单原生 Pi 会话的 `.jsonl` 已丢失，仍可用 `sessions.delete` 永久删除该条目。列表中已确认缺失的条目不再提供旧路径，而以 `nativeDelete` 提示按 `logicalId` 删除；归档条目用 `archivedId`。缓存的默认 Pi `file` 必须唯一匹配一条未归档记录才能用于清理缺失条目。原实例须在核实原存储根目录后确认文件缺失。仅凭列表状态、根目录不可用、符号链接、文件替换或权限错误不能判定缺失。若仍有写者或未决操作，即使 `force` 也会拒绝。成功后仅在索引中标记永久删除，保留归属和回执，不删除任何文件。
 
@@ -157,7 +159,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 daemon 在删除前核对归属、空闲状态和未决操作，然后再删除。旧 Codex 不支持删除且尚未删除任何成员时返回 `hide_only`；若 Codex 因分支或附属线程仍引用历史而拒绝删除，则返回 `delete_referenced`。两种情况下客户端均可另行询问是否隐藏。若收到 `delete_partial`，已确认删除的成员不会再删，刷新并重新确认后可删除剩余成员。若收到 `delete_unknown`，需核查原生历史，切勿自动重试。部分删除或结果未知时，原句柄可收到 `session.closed`（`history_changed`）。全部删除成功后，会话不再出现在普通或已隐藏列表中。
 
-`sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件，也不会撤销当前订阅者尚可回答的审批。答复须带当前对话框 ID 和绑定代次。对已隐藏的 Pi 会话，daemon 必须先核验归属和投递状态、确认写者空闲，才能停机改名或删除。恢复会话后以刷新的操作授权为准。
+`sessions.hide`、`sessions.restore` 接受 `logicalId`，通过 `sessions.list({"hidden":true})` 查找隐藏项。隐藏不会删除原生文件，也不会撤销当前订阅者尚可回答的审批。答复须带当前对话框 ID 和绑定代次。对已隐藏的 Pi 会话，daemon 必须先核验归属和投递状态、确认写者空闲，才能停机删除。恢复会话后以刷新的操作授权为准。
 
 #### 交接摘要
 
@@ -414,7 +416,7 @@ Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超�
 ### 6. 离开
 
 - `session.unsubscribe` `{"session"}`：本客户端不再订阅该会话。退订和断线都不会停止正在执行的任务，也不会重置写者的空闲计时。
-- `session.close` `{"session","force"?}`：为**所有**客户端停止 agent。忙碌会话需要 `"force":true`。即使是纯 Pi 句柄，强制关闭可带所显示的 `bindingEpoch`。写者代次已变化时不停止任何内容，返回 `unavailable/stale_binding`；省略代次则保持原行为。若强制关闭抢先于正在核验空闲的普通 Pi 关闭，后者返回 `unavailable/stale_binding`，不执行停止。控制器释放写者期间或按 `logicalId` 的原生改名、删除尚未完成时，并发关闭返回 `unavailable/binding_closing`。强制关闭后等待原生进程退出时，其他订阅者仍可读历史，但新写入被拒。有序退出（包括空闲回收）期间，发给该会话的请求在进程退出后按顺序应答；最多等待 32 个请求（参数合计 16 MiB），超出的返回 `unavailable/binding_closing`。其他会话的请求不受延迟。某个请求等待 daemon 读取会话索引时，以及会话正忙、尚未处理已收到的请求时，适用同样的上限，发给该会话的超出部分返回 `busy`。写者清理失败返回 `unavailable/cleanup_pending` 并保持写入屏障。未能确认结果的在途发送保留不确定状态，不会自动重发。
+- `session.close` `{"session","force"?}`：为**所有**客户端停止 agent。忙碌会话需要 `"force":true`。即使是纯 Pi 句柄，强制关闭可带所显示的 `bindingEpoch`。写者代次已变化时不停止任何内容，返回 `unavailable/stale_binding`；省略代次则保持原行为。若强制关闭抢先于正在核验空闲的普通 Pi 关闭，后者返回 `unavailable/stale_binding`，不执行停止。控制器释放写者期间或按 `logicalId` 的原生删除尚未完成时，并发关闭返回 `unavailable/binding_closing`。强制关闭后等待原生进程退出时，其他订阅者仍可读历史，但新写入被拒。有序退出（包括空闲回收）期间，发给该会话的请求在进程退出后按顺序应答；最多等待 32 个请求（参数合计 16 MiB），超出的返回 `unavailable/binding_closing`。其他会话的请求不受延迟。某个请求等待 daemon 读取会话索引时，以及会话正忙、尚未处理已收到的请求时，适用同样的上限，发给该会话的超出部分返回 `busy`。写者清理失败返回 `unavailable/cleanup_pending` 并保持写入屏障。未能确认结果的在途发送保留不确定状态，不会自动重发。
 - 即使仍有订阅者，daemon 也会尝试回收前台持续空闲的写者。默认空闲满 `2h` 回收；全局空闲写者超过 `20` 个时，优先回收最早空闲且已满 `1h` 的写者。`--idle-timeout=0` 禁用两种自动回收。订阅和读取历史不延长时限。daemon 复查前台运行、队列、待答对话框和未结算操作，无法确认前台空闲时保留写者。普通关闭和自动回收还检查 Codex 原生命令生命周期和已加载线程。命令尚无匹配的完成事件、子线程忙或检查结果不确定时保留写者，不阻塞前台结算。Pi RPC 没有通用后台任务清单。检查不解析工具输出，原生协议不可见的后台任务仍可能被中断。该会话从 `sessions.live` 消失；已保存会话的订阅者保留原句柄，状态转为 `cold`。下次写入时重新启动写者。
 - `session.closed` 表示句柄已失效（例如会话被删除，或无对话的会话已停止）。后续请求若返回 `not_found`，丢弃旧句柄。
 - `daemon.shutdown` 请求关闭整个 daemon，影响所有客户端。仅在用户明确要求停服时调用。

@@ -273,7 +273,6 @@ func fileResults(paths []string, v proto.FSFilesParams) proto.FSFilesResult {
 }
 
 // A logical request names an owner, not whoever next occupies the path.
-// Keep that identity across the actor queue and native ACK.
 func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) (catalog.Logical, catalog.Member, error) {
 	row, member, err := s.fileMember(ctx, file, expected == "")
 	if expected != "" && errors.Is(err, sql.ErrNoRows) {
@@ -301,7 +300,7 @@ func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) 
 	return row, member, nil
 }
 
-func nativeSessionName(name string) (string, error) {
+func sessionName(name string) (string, error) {
 	name = strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(name))
 	if name == "" || len(name) > 4096 || strings.ContainsRune(name, 0) {
 		return "", problem(proto.CodeBadRequest, "invalid session name")
@@ -318,22 +317,8 @@ func (h *handle) scopedMutationBusy() bool {
 		h.busy()
 }
 
-// Decode once for both the logical and file paths. Only the dispatcher
-// chooses the operation and resolves a logical session to a native file.
-type sessionMutation struct {
-	LogicalID, ArchivedID, File, Name, DeleteAll string
-	Force                                        bool
-	rename                                       bool
-}
-
-func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
+func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {
 	var err error
-	if v.rename {
-		if v.Name, err = nativeSessionName(v.Name); err != nil {
-			p.reply(id, nil, err)
-			return
-		}
-	}
 	s.disk.Lock()
 	var identity session.MutationIdentity
 	var row catalog.Logical
@@ -342,7 +327,7 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 	if v.File, err = s.sessionPath(file, false); err == nil {
 		identity, err = session.CaptureMutationIdentity(v.File)
 	}
-	if !v.rename && errors.Is(err, os.ErrNotExist) && file == filepath.Clean(file) {
+	if errors.Is(err, os.ErrNotExist) && file == filepath.Clean(file) {
 		s.disk.Unlock() // the logical reservation must precede the disk lock
 		p.reply(id, nil, s.deleteMissingFile(p.ctx, file, v.LogicalID))
 		return
@@ -384,24 +369,7 @@ func (s *Server) mutate(p *peer, id uint64, v sessionMutation) {
 	}
 	s.disk.Unlock()
 	if err == nil {
-		err = s.mutateLogicalFile(p.ctx, row, member, v.rename, v.Name, &identity)
+		err = s.deleteLogicalFile(p.ctx, row, member, &identity)
 	}
 	p.reply(id, nil, err)
-}
-
-// selectedIdentity checks that the file at the handle's path is still the
-// one the handle opened (same inode, not truncated) and returns its identity.
-func (h *handle) selectedIdentity(current session.MutationIdentity) (session.MutationIdentity, error) {
-	if h.selected == nil {
-		return session.MutationIdentity{}, problem(proto.CodeBadRequest, "session file not yet created")
-	}
-	st, err := os.Lstat(h.file)
-	if err != nil {
-		return session.MutationIdentity{}, err
-	}
-	if !current.Matches(st) || !os.SameFile(st, h.selected) || st.Size() < h.selected.Size() {
-		return session.MutationIdentity{}, problem(proto.CodeBadRequest, "session file was replaced on disk; reopen it")
-	}
-	h.selected = st
-	return session.SelectedMutationIdentity(h.file, st), nil
 }

@@ -3,6 +3,8 @@
 package daemon_test
 
 import (
+	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +48,13 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	require.NoError(t, err)
 	history, err := src.ReadHistory(ctx, m.Key, driver.Span{})
 	require.NoError(t, err)
-	w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: opened.Session.File, Name: "live metadata"}, nil)
+	// Simulate the native writer recording a name, not a local Mogu alias.
+	rows := edgeRows(t, opened.Session.File)
+	file, err := os.OpenFile(opened.Session.File, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = fmt.Fprintf(file, "{\"type\":\"session_info\",\"id\":\"rename\",\"parentId\":%q,\"name\":\"live metadata\"}\n", rows[len(rows)-1]["id"])
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 	suffix, err := src.ReadHistory(ctx, m.Key, driver.Span{After: history.Through})
 	require.NoError(t, err)
 	require.That(t, starts(t, f.root) == 1 && w.snapshot(handle).Meta.Phase == proto.PhaseLive &&

@@ -2,13 +2,6 @@ package driver
 
 import "context"
 
-// LiveRenamer changes a name on this writer without reopening it. Verify
-// ownership and check the caller's mutation fence before the one native
-// write. A successful return requires confirmation from this same writer.
-type LiveRenamer interface {
-	RenameLive(ctx context.Context, name string, check func(context.Context) error) error
-}
-
 // CommandSource lists the commands of this live session, including any
 // directory-specific extensions. A model directory is not a command source.
 type CommandSource interface {

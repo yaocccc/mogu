@@ -9,12 +9,29 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestPiAliasDuringRun(t *testing.T) {
+	for i, path := range []string{"first", "secondary"} {
+		t.Run(path, func(t *testing.T) {
+			p := piScenarioFixture(t, "Dialogs", i)
+			m := p.turn("warm", "warm").Meta
+			p.hold()
+			file := p.writerFile()
+			before, err := os.ReadFile(file)
+			require.NoError(t, err)
+			p.w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "Local title"}, nil)
+			p.check("renamed while busy", func(s proto.Snapshot) bool { return s.Meta.Busy && s.Meta.Name == "Local title" })
+			require.That(t, p.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: m.LogicalID}, nil) != nil)
+			after, err := os.ReadFile(file)
+			require.That(t, err == nil && bytes.Equal(before, after) && len(p.journal("set_session_name")) == 0, err)
+		})
+	}
+}
 
 func TestPiMutationDuringWriterCleanup(t *testing.T) {
 	for i, path := range []string{"first", "secondary"} {
@@ -36,7 +53,7 @@ func TestPiMutationDuringWriterCleanup(t *testing.T) {
 			n := p.call(proto.MethodSessionsRename, rename, nil)
 			d := p.call(proto.MethodSessionsDelete, remove, nil)
 			after, err := os.ReadFile(file)
-			require.That(t, n != nil && d != nil && err == nil && bytes.Equal(before, after), n, d, err)
+			require.That(t, n == nil && d != nil && err == nil && bytes.Equal(before, after), n, d, err)
 			release()
 			p.w.call(proto.MethodSessionsRename, rename, nil)
 			p.w.call(proto.MethodSessionsDelete, remove, nil)
@@ -60,7 +77,7 @@ func TestPiMutationAfterFailedCleanup(t *testing.T) {
 	n := p.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "unsafe"}, nil)
 	d := p.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: m.File}, nil)
 	after, err := os.ReadFile(m.File)
-	require.That(t, n != nil && d != nil && err == nil && bytes.Equal(before, after), n, d, err)
+	require.That(t, n == nil && d != nil && err == nil && bytes.Equal(before, after), n, d, err)
 	require.NoError(t, os.Remove(m.File))
 	missing := p.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: m.LogicalID}, nil)
 	require.That(t, missing != nil, "missing file cleared an unresolved cleanup")
@@ -119,7 +136,7 @@ func TestPiDormantOwnerShortened(t *testing.T) {
 				n := p.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "unsafe"}, nil)
 				d := p.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{ArchivedID: m.LogicalID}, nil)
 				after, err := os.ReadFile(file)
-				require.That(t, n != nil && d != nil && err == nil && bytes.Equal(b[:end], after), n, d, err)
+				require.That(t, n == nil && d != nil && err == nil && bytes.Equal(b[:end], after), n, d, err)
 			})
 		}
 	}
@@ -127,21 +144,15 @@ func TestPiDormantOwnerShortened(t *testing.T) {
 
 func TestPiVisibleOwnerMutation(t *testing.T) {
 	for _, path := range []string{"direct-file", "direct-logical", "controller-logical"} {
-		for _, action := range []string{"rename", "delete"} {
-			for _, scenario := range []string{"control", "drift", "shortened", "exit"} {
-				// A live direct rename goes through Pi without closing it.
-				if scenario == "exit" && action == "rename" && path != "controller-logical" {
-					continue
-				}
-				t.Run(path+"/"+action+"/"+scenario, func(t *testing.T) {
-					visibleOwnerMutation(t, path, action, scenario)
-				})
-			}
+		for _, scenario := range []string{"control", "drift", "shortened", "exit"} {
+			t.Run(path+"/"+scenario, func(t *testing.T) {
+				visibleOwnerDelete(t, path, scenario)
+			})
 		}
 	}
 }
 
-func visibleOwnerMutation(t *testing.T, path, action, scenario string) {
+func visibleOwnerDelete(t *testing.T, path, scenario string) {
 	index := 0
 	if path == "controller-logical" {
 		index = 1
@@ -171,11 +182,7 @@ func visibleOwnerMutation(t *testing.T, path, action, scenario string) {
 		require.That(t, m.File == file, m.File, file)
 		id, public = "", m.File
 	}
-	const name = "Visible name"
 	mutate := func() *proto.Error {
-		if action == "rename" {
-			return p.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: public, LogicalID: id, Name: name}, nil)
-		}
 		return p.call(proto.MethodSessionsDelete, proto.SessionsDeleteParams{File: public, LogicalID: id}, nil)
 	}
 
@@ -218,10 +225,10 @@ func visibleOwnerMutation(t *testing.T, path, action, scenario string) {
 	st, statErr := os.Lstat(file)
 	same := statErr == nil && os.SameFile(selected, st)
 	live := alive(pid)
-	t.Logf("%s/%s/%s error=%s journal=%v set_session_name=%d pid=%d live=%t", path, action, scenario, stringify(reply), journal, len(names), pid, live)
-	t.Logf("sameInode=%t missing=%t bytes=%d->%d fullPrefix=%t userPrefix=%t exactUserPrefix=%t appendedName=%t",
+	t.Logf("%s/%s error=%s journal=%v set_session_name=%d pid=%d live=%t", path, scenario, stringify(reply), journal, len(names), pid, live)
+	t.Logf("sameInode=%t missing=%t bytes=%d->%d fullPrefix=%t userPrefix=%t exactUserPrefix=%t",
 		same, os.IsNotExist(statErr), len(before), len(after), bytes.HasPrefix(after, before), bytes.HasPrefix(after, prefix),
-		bytes.Equal(after, prefix), bytes.Contains(after, []byte(name)))
+		bytes.Equal(after, prefix))
 	_, inputs := p.piCalls(t)
 	require.That(t, len(p.journal("start")) == 1 && slices.Equal(inputs, []string{"warm"}), inputs)
 	if scenario != "control" {
@@ -244,18 +251,5 @@ func visibleOwnerMutation(t *testing.T, path, action, scenario string) {
 		return
 	}
 	require.That(t, reply == nil, reply)
-	if action == "delete" {
-		require.That(t, !live && len(names) == 0 && os.IsNotExist(statErr), statErr)
-		return
-	}
-	require.NoError(t, statErr)
-	rows := edgeRows(t, file)
-	require.That(t, same && bytes.HasPrefix(after, before) && len(rows) == 4 && rows[3]["type"] == "session_info" && rows[3]["name"] == name, rows)
-	if index == 0 {
-		require.That(t, live && len(names) == 1 && names[0]["name"] == name, names)
-		p.check("rename published", func(s proto.Snapshot) bool { return s.Meta.Name == name })
-		waitFor(t, 3*time.Second, "rename refresh drained", func() bool { return p.s.SessionRefreshIdle(p.h) })
-	} else {
-		require.That(t, !live && len(names) == 0, names)
-	}
+	require.That(t, !live && len(names) == 0 && os.IsNotExist(statErr), statErr)
 }

@@ -61,7 +61,12 @@ func TestColdPiInvalidCWDMutationWire(t *testing.T) {
 					}
 					after, err := os.ReadFile(path)
 					require.Thatf(t, err == nil && string(after) == before, "mutation changed file: %d -> %d bytes, err=%v reply=%v", len(before), len(after), err, reply)
-					require.That(t, reply != nil && reply.Code == proto.CodeUnavailable, reply)
+					if action == "rename" {
+						ls := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: visibility == "hidden"})
+						require.That(t, reply == nil && len(ls.Sessions) == 1 && ls.Sessions[0].Name == "new title", reply, ls)
+					} else {
+						require.That(t, reply != nil && reply.Code == proto.CodeUnavailable, reply)
+					}
 				})
 			}
 		}
@@ -95,6 +100,9 @@ func TestColdPiNativeMutationWire(t *testing.T) {
 				// Hidden mutations use the logical owner directly, without a file alias check.
 				if strings.HasPrefix(tc.name, "hidden_") {
 					w.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: row.LogicalID}, nil)
+					if action == "rename" {
+						w.fails(proto.CodeUnavailable, proto.MethodSessionsRename, proto.SessionsRenameParams{File: row.File, Name: "not public"})
+					}
 				}
 				before, err := os.ReadFile(row.File)
 				require.NoError(t, err)
@@ -122,25 +130,22 @@ func TestColdPiNativeMutationWire(t *testing.T) {
 				require.That(t, len(liveList(w)) == 0, "mutation restored a session")
 				_, err = os.Stat(filepath.Join(f.root, "wire.jsonl"))
 				require.That(t, os.IsNotExist(err), "mutation started Pi", err)
-				if tc.reason != "" {
+				if action == "rename" || tc.reason != "" {
 					for _, path := range paths {
 						after, err := os.ReadFile(path)
 						require.That(t, err == nil && bytes.Equal(before, after), "rejected mutation changed", path, err)
 					}
-					require.That(t, reply != nil && reply.Code == proto.CodeUnavailable && reply.Reason == tc.reason, reply)
+					if action == "rename" {
+						ls := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Hidden: strings.HasPrefix(tc.name, "hidden_")})
+						require.That(t, reply == nil && len(ls.Sessions) == 1 && ls.Sessions[0].Name == "new title", reply, ls)
+					} else {
+						require.That(t, reply != nil && reply.Code == proto.CodeUnavailable && reply.Reason == tc.reason, reply)
+					}
 					return
 				}
 				require.That(t, reply == nil, reply)
-				if action == "delete" {
-					requireMemberDeleted(t, row.File)
-					w.fails(proto.CodeNotFound, proto.MethodSessionsRestore, proto.LogicalRef{LogicalID: row.LogicalID})
-					return
-				}
-				after, err := os.ReadFile(row.File)
-				require.That(t, err == nil && bytes.HasPrefix(after, before), "rename rewrote history", err)
-				var entry struct{ Type, Name string }
-				require.NoError(t, json.Unmarshal(after[len(before):], &entry))
-				require.That(t, entry.Type == "session_info" && entry.Name == "new title", entry)
+				requireMemberDeleted(t, row.File)
+				w.fails(proto.CodeNotFound, proto.MethodSessionsRestore, proto.LogicalRef{LogicalID: row.LogicalID})
 			})
 		}
 	}

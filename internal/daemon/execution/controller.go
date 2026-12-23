@@ -177,15 +177,9 @@ func (s *Session) Actions(c driver.Capabilities) driver.Capabilities {
 	c.Compact = c.Compact && compact
 	c.CompactInstructions = c.Compact && c.CompactInstructions
 	c.Commands = c.Commands && commands
-	_, rename := s.binding.(driver.LiveRenamer)
-	c.LiveRename = c.LiveRename && rename
 	_, dequeue := s.binding.(driver.Dequeuer)
 	c.Dequeue = c.Dequeue && dequeue
 	return c
-}
-
-func (s *Session) RenameLive(ctx context.Context, name string, check func(context.Context) error) error {
-	return doCapability(s, func(b driver.LiveRenamer) error { return b.RenameLive(ctx, name, check) })
 }
 
 func (s *Session) Commands(ctx context.Context) ([]driver.Command, error) {

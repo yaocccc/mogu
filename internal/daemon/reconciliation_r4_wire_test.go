@@ -88,16 +88,16 @@ func TestControllerPiLogicalMutationRequiresNativeIdle(t *testing.T) {
 	path := filepath.Join(e.root, "secondary", "sessions", "proj", "existing.jsonl")
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
-	for _, method := range []string{proto.MethodSessionsRename, proto.MethodSessionsDelete} {
-		require.That(t, e.w.wait(e.w.send(method, map[string]any{"logicalId": m.LogicalID, "name": "refused", "force": true}), nil) != nil, "ignored idle refusal", method)
-		after, err := os.ReadFile(path)
-		require.That(t, err == nil && string(before) == string(after) && alive(pid), "changed writer/history", method, err)
-	}
+	e.w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "while busy"}, nil)
+	require.That(t, e.w.snapshot(m.Session).Meta.Name == "while busy", "busy alias missing")
+	require.That(t, e.w.wait(e.w.send(proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: m.LogicalID, Force: true}), nil) != nil, "ignored idle refusal")
+	after, err := os.ReadFile(path)
+	require.That(t, err == nil && string(before) == string(after) && alive(pid), "changed writer/history", err)
 	_, err = os.Stat(filepath.Join(e.root, "controller-idle-probed"))
 	require.That(t, err == nil, "no native probe", err)
 	require.NoError(t, os.Remove(gate))
 	e.w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "renamed"}, nil)
-	require.That(t, !alive(pid) && e.w.snapshot(m.Session).Meta.Name == "renamed", "idle writer not released before rename")
+	require.That(t, alive(pid) && e.w.snapshot(m.Session).Meta.Name == "renamed", "rename disturbed live writer")
 }
 
 func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {

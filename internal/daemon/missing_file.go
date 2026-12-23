@@ -84,7 +84,7 @@ func (s *Server) confirmMissingFile(ctx context.Context, row catalog.Logical, m 
 			return nil
 		})
 	}
-	err := s.withLogicalMutation(ctx, row, confirmMissingFile, "", nil, mutate)
+	err := s.withLogicalMutation(ctx, row, confirmMissingFile, nil, mutate)
 	if err == nil {
 		s.changed()
 	}

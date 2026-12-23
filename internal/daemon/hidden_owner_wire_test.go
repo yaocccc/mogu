@@ -77,27 +77,27 @@ func TestPiHiddenMutation(t *testing.T) {
 				// No foreground work, but native state still reports busy.
 				hold := filepath.Join(p.root, "hold-controller-idle")
 				require.NoError(t, os.WriteFile(hold, nil, 0600))
-				refused := mutate()
+				reply := mutate()
 				after, err := os.ReadFile(file)
 				require.NoError(t, err)
-				require.That(t, refused != nil && bytes.Equal(before, after) && alive(pid), refused)
+				require.That(t, bytes.Equal(before, after) && alive(pid), reply)
 				require.NoError(t, os.Remove(hold))
-				reply := mutate()
-				require.That(t, reply == nil && !alive(pid), "idle mutation did not release the writer", reply)
+				if action == "rename" {
+					require.That(t, reply == nil, reply)
+					renamed := p.check("renamed", func(s proto.Snapshot) bool { return s.Meta.Name == "Archived name" }).Meta
+					require.That(t, renamed.Hidden && renamed.LogicalID == m.LogicalID && renamed.Phase == proto.PhaseLive, renamed)
+				} else {
+					require.That(t, reply != nil, "busy delete succeeded")
+					reply = mutate()
+					require.That(t, reply == nil && !alive(pid), "idle mutation did not release the writer", reply)
+				}
 				_, inputs := p.piCalls(t)
 				require.That(t, slices.Equal(inputs, []string{"warm"}) && len(p.journal("start")) == 1, inputs)
 				if action == "delete" {
 					_, err := os.Stat(file)
 					require.That(t, os.IsNotExist(err), err)
 					p.w.fails(proto.CodeNotFound, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID})
-					return
 				}
-				rows := edgeRows(t, file)
-				after, err = os.ReadFile(file)
-				require.NoError(t, err)
-				require.That(t, bytes.HasPrefix(after, before) && len(rows) == 4 && rows[3]["type"] == "session_info" && rows[3]["name"] == "Archived name", rows)
-				renamed := p.check("renamed", func(s proto.Snapshot) bool { return s.Meta.Name == "Archived name" }).Meta
-				require.That(t, renamed.Hidden && renamed.LogicalID == m.LogicalID && renamed.Phase == proto.PhaseCold, renamed)
 			})
 		}
 	}

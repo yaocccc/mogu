@@ -15,10 +15,10 @@ func TestMultiBackendPiMutationConfirmation(t *testing.T) {
 	row := observe(t, s, "pi", a)
 	wrong := a.Key
 	wrong.Discriminator = "another inode"
-	require.That(t, s.RecordScopedNativeName(ctx, row.ID, wrong, "wrong") != nil && s.RecordNativeDeletion(ctx, row.ID, wrong) != nil, "other file confirmed a mutation")
-	require.NoError(t, s.RecordScopedNativeName(ctx, row.ID, a.Key, "pure Pi"))
+	require.That(t, s.CheckNativeMutation(ctx, row.ID, wrong) != nil && s.RecordNativeDeletion(ctx, row.ID, wrong) != nil, "other file confirmed a mutation")
+	require.NoError(t, s.Rename(ctx, row.ID, "pure Pi"))
 	other := observe(t, s, "other", native("root2", "other", "/work"))
-	require.That(t, s.RecordScopedNativeName(ctx, other.ID, a.Key, "late") != nil && s.RecordNativeDeletion(ctx, other.ID, a.Key) != nil, "stale Pi confirmation changed a different session")
+	require.That(t, s.CheckNativeMutation(ctx, other.ID, a.Key) != nil && s.RecordNativeDeletion(ctx, other.ID, a.Key) != nil, "stale Pi confirmation changed a different session")
 	got, err := s.Get(ctx, row.ID)
 	require.That(t, err == nil && got.Name == "pure Pi" && !got.Hidden, got, err)
 }

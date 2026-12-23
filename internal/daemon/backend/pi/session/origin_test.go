@@ -28,9 +28,11 @@ func TestForkProvenanceRoundTripAndNested(t *testing.T) {
 	nh, err := ReadHeader(nested.Path, nested.ID)
 	require.Thatf(t, err == nil && nh.ParentSession == fork.Path && nh.Fork.SourceID == fork.ID, "not direct parent: %+v %v", nh, err)
 	// Native append-only name changes retain UI metadata in the header.
-	f, err := InspectMutationFile(fork.Path, fork.ID)
+	f, err := os.OpenFile(fork.Path, os.O_WRONLY|os.O_APPEND, 0)
 	require.NoError(t, err)
-	require.NoError(t, f.Rename("renamed"))
+	_, err = f.WriteString(`{"type":"session_info","id":"external","name":"renamed"}` + "\n")
+	require.NoError(t, f.Close())
+	require.NoError(t, err)
 	renamed, err := ReadHeader(fork.Path, fork.ID)
 	require.Thatf(t, err == nil && reflect.DeepEqual(renamed, h), "rename lost origin: %+v %v", renamed, err)
 }

@@ -38,23 +38,8 @@ func (s *Server) mutationWriterBlocked(m catalog.Member) bool {
 
 // Never use a caller's file, or an instance alias, to authorize mutation.
 // Only the original instance can supply the storage namespace and locator.
-func (s *Server) mutateLogicalFile(ctx context.Context, row catalog.Logical, m catalog.Member, rename bool, name string, selected *session.MutationIdentity) error {
-	kind := deleteNativeFile
-	if rename {
-		kind = renameNativeFile
-		if selected != nil {
-			// Only the public file dispatcher supplies an alias selection.
-			if row.Hidden || s.primaryFilePath(m) == "" {
-				return logicalUnavailable("unverified_identity")
-			}
-			kind = renameFile
-		}
-		var err error
-		name, err = nativeSessionName(name)
-		if err != nil {
-			return err
-		}
-	} else if d := s.missingFileOwner(ctx, m); d != nil {
+func (s *Server) deleteLogicalFile(ctx context.Context, row catalog.Logical, m catalog.Member, selected *session.MutationIdentity) error {
+	if d := s.missingFileOwner(ctx, m); d != nil {
 		return s.confirmMissingFile(ctx, row, m, d, false)
 	}
 	// A writer may flush on close, but must not replace or truncate the
@@ -72,29 +57,12 @@ func (s *Server) mutateLogicalFile(ctx context.Context, row catalog.Logical, m c
 		selected = &identity
 	}
 	check := func(ctx context.Context) error {
-		if kind == renameFile {
-			file := s.primaryFilePath(m)
-			_, target, err := s.fileMutationTarget(ctx, file, row.ID)
-			if err != nil || target.Key != m.Key {
-				return logicalUnavailable("unverified_identity")
-			}
-			st, err := os.Lstat(file)
-			if err != nil || !selected.Matches(st) {
-				return logicalUnavailable("unverified_identity")
-			}
-			return nil
-		}
 		if s.mutationWriterBlocked(m) {
 			return logicalUnavailable("writer_busy")
 		}
 		return s.index.CheckNativeMutation(ctx, row.ID, m.Key)
 	}
-	record := func() error {
-		if rename {
-			return s.index.RecordScopedNativeName(s.ctx, row.ID, m.Key, name)
-		}
-		return s.index.RecordNativeDeletion(s.ctx, row.ID, m.Key)
-	}
+	record := func() error { return s.index.RecordNativeDeletion(s.ctx, row.ID, m.Key) }
 	mutate := func(commit nativeCommit) error {
 		if commit.selected == nil {
 			s.disk.Lock()
@@ -107,11 +75,7 @@ func (s *Server) mutateLogicalFile(ctx context.Context, row catalog.Logical, m c
 			if err := check(ctx); err != nil {
 				return logicalUnavailable("native_mutation_unavailable")
 			}
-			if rename {
-				if err := f.Rename(name); err != nil {
-					return err
-				}
-			} else if err := f.Delete(); err != nil {
+			if err := f.Delete(); err != nil {
 				return err
 			}
 			return commit.record(record)
@@ -121,7 +85,7 @@ func (s *Server) mutateLogicalFile(ctx context.Context, row catalog.Logical, m c
 		}
 		return err
 	}
-	return s.withLogicalMutation(ctx, row, kind, name, check, mutate)
+	return s.withLogicalMutation(ctx, row, deleteNativeFile, check, mutate)
 }
 
 func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m catalog.Member, selected session.MutationIdentity, floor os.FileInfo, run func(session.FileMutation) error) error {
@@ -166,22 +130,19 @@ type mutationKind uint8
 
 const (
 	deleteNativeFile mutationKind = iota
-	renameNativeFile
-	renameFile
 	deleteAllMembers
 	confirmMissingFile
 )
 
-func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, kind mutationKind, name string, check func(context.Context) error, mutate func(nativeCommit) error) error {
+func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, kind mutationKind, check func(context.Context) error, mutate func(nativeCommit) error) error {
 	id := row.ID
 	release, err := s.reserveLogicalOpen(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer release()
-	// Hide and restore take the same reservation. A public alias cannot
-	// authorize a live rename if the row was hidden while we waited.
-	if row.Hidden || kind == renameFile {
+	// Hide and restore take the same reservation.
+	if row.Hidden {
 		current, err := s.index.Get(ctx, id)
 		if err != nil {
 			return err
@@ -203,32 +164,19 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
-		if kind == renameFile && (h.phase == proto.PhaseStarting || h.phase == proto.PhaseStopping) {
-			done <- problem(proto.CodeBusy, "writer busy")
-			return
-		}
 		if h.retired || h.logicalID != id || h.routes.transition.Load() || h.routes.hasWork() || h.busy() || h.routes.hasDebt() || h.routes.writeFenced() || h.routes.nativeMutationPending {
 			done <- logicalUnavailable("writer_busy")
 			return
 		}
 		w, epoch := h.routes.writer, h.routes.epoch
-		// A public rename retains its writer. All other native edits
-		// require the writer to have been released before commit.
-		wantWriter := w
-		if kind != renameFile {
-			wantWriter = nil
-		}
 		h.routes.nativeMutationPending = true // submit admission fence, independent of the close generation
 		h.routes.transition.Store(true)
 		finish := func(err error) {
 			h.routes.nativeMutationPending = false
 			h.routes.transition.Store(false)
 			if err == nil {
-				if h.retired || !h.routes.matchesWriter(wantWriter, epoch) {
+				if h.retired || !h.routes.matchesWriter(nil, epoch) {
 					err = logicalUnavailable("stale_binding")
-				} else if kind == renameNativeFile || kind == renameFile {
-					h.state.Name = name
-					h.refreshSelectedFile()
 				} else {
 					h.retire("deleted")
 				}
@@ -238,9 +186,6 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 			}
 			if !h.retired {
 				h.publish()
-			}
-			if err == nil && wantWriter != nil {
-				s.changed()
 			}
 			done <- err
 		}
@@ -290,10 +235,6 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, k
 		}
 		h.probeRouteIdle(ctx, check, func(idle bool) {
 			if idle && !h.busy() && !h.routes.inFlight() {
-				if kind == renameFile {
-					h.renameOwnedFile(ctx, probe, name, check, finish)
-					return
-				}
 				h.releaseRouteWriter(releaseGraceful, afterClose)
 				return
 			}

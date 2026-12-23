@@ -253,6 +253,7 @@ type Event struct {
 	Seq                  uint64
 	Kind                 EventKind
 	TurnID, ItemID, Text string
+	FallbackName         bool        // NameUpdated from automatic naming; never supersedes an alias
 	Outcome              TurnOutcome // native evidence at TurnEnded; empty if unknown
 	HistoryFingerprint   string      // optional verified prefix for HistoryStable
 	Dialog               *Dialog     // ApprovalRequested / ApprovalEnded only

@@ -168,11 +168,11 @@ func TestMultiBackendColdPiRenameWire(t *testing.T) {
 	// The replacement has the same path, CWD, native header ID and bytes.
 	// It is not the selected native resource, even before discovery runs.
 	before, err := os.ReadFile(file)
-	require.Thatf(t, err == nil && bytes.Count(before, []byte(`"type":"session_info"`)) == 1, "native rename record: %q, %v", before, err)
+	require.Thatf(t, err == nil && !bytes.Contains(before, []byte(name)), "alias changed native name: %q, %v", before, err)
 	require.NoError(t, os.Rename(file, file+".away"))
 	require.NoError(t, os.WriteFile(file, before, 0600))
-	w.fails(proto.CodeUnavailable, proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: id, Name: "wrong owner"})
+	w.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: id, Name: "local only"}, nil)
 	after, err := os.ReadFile(file)
-	require.That(t, err == nil && bytes.Equal(after, before) && list(id).Name == name && starts(t, root) == 0,
-		"stale selection mutated history, catalog, or started a writer", err)
+	require.That(t, err == nil && bytes.Equal(after, before) && list(id).Name == "local only" && starts(t, root) == 0,
+		"alias changed history or started a writer", err)
 }

@@ -146,7 +146,7 @@ func TestR5SelectedDefaultPiNativeMutation(t *testing.T) {
 				rename.LogicalID, del.LogicalID = m.LogicalID, m.LogicalID
 			}
 			e.connect(t).call(proto.MethodSessionsRename, rename, nil)
-			if data, err := os.ReadFile(file); err != nil || !bytes.Contains(data, []byte(`"name":"scoped native"`)) {
+			if data, err := os.ReadFile(file); err != nil || !bytes.Equal(data, []byte(raw)) {
 				t.Fatal(string(data), err)
 			}
 			e.w.call(proto.MethodSessionsDelete, del, nil)

@@ -45,10 +45,8 @@ func TestNativeSessionRequiresExactSuffix(t *testing.T) {
 			_, err = plan.PersistNumbered(t.TempDir(), path, "original", "/tmp", "Original")
 			reject("fork", err)
 
-			reject("rename", file.Rename("changed"))
-			other, _ := movedMutationFixture(t, suffix)
-			reject("delete", other.Delete())
-			_, err = os.Lstat(other.path)
+			reject("delete", file.Delete())
+			_, err = os.Lstat(path)
 			require.NoError(t, err)
 			entries, err := os.ReadDir(filepath.Dir(path))
 			require.NoError(t, err)

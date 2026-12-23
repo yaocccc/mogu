@@ -42,6 +42,10 @@ func (b *binding) startTitleLocked(provider, model, text string) {
 		}
 		b.mu.Lock()
 		ok := b.unnamedLocked()
+		if ok && h.Name == "" {
+			// A matching notification can reach the pump before the RPC reply.
+			b.pendingTitle = name
+		}
 		b.mu.Unlock()
 		if !ok {
 			return
@@ -51,6 +55,9 @@ func (b *binding) startTitleLocked(provider, model, text string) {
 		} else {
 			params := map[string]string{"threadId": b.src.Key.ID, "name": name}
 			if _, err := b.c.Call(ctx, "thread/name/set", params, &struct{}{}); err != nil {
+				b.mu.Lock()
+				b.pendingTitle = ""
+				b.mu.Unlock()
 				return // a missing reply does not authorize another write
 			}
 		}
@@ -65,6 +72,12 @@ func (b *binding) startTitleLocked(provider, model, text string) {
 func (b *binding) updateName(name string, fallback bool) bool {
 	name = driver.DisplayTitle(name, "").Name
 	b.mu.Lock()
+	// Only a matching echo or the ACK consumes the pending title. Other
+	// native renames can arrive in between and must stay authoritative.
+	automatic := fallback || name != "" && name == b.pendingTitle
+	if automatic {
+		b.pendingTitle = ""
+	}
 	if name == "" || name == b.name || fallback && b.name != "" {
 		b.mu.Unlock()
 		return true
@@ -74,5 +87,5 @@ func (b *binding) updateName(name string, fallback bool) bool {
 	if !fallback {
 		b.d.titles.Forget(b.src.Key)
 	}
-	return b.publish(driver.Event{Kind: driver.NameUpdated, Text: name})
+	return b.publish(driver.Event{Kind: driver.NameUpdated, Text: name, FallbackName: automatic})
 }

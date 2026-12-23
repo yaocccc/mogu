@@ -1,10 +1,8 @@
 package session
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
@@ -17,27 +15,6 @@ func mutationFixture(t *testing.T) (string, []byte) {
 	original := []byte(`{"type":"session","version":3,"id":"test-id","cwd":"/tmp"}` + "\n" + `{"type":"message","id":"root","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"hello"}]}}` + "\n")
 	require.NoError(t, os.WriteFile(path, original, 0600))
 	return path, original
-}
-func TestMutationRenameAppendsNativeSessionInfoWithoutRewriting(t *testing.T) {
-	path, before := mutationFixture(t)
-	file, err := InspectMutationFile(path, "test-id")
-	require.NoError(t, err)
-	require.NoError(t, file.Rename("  新名称\nnext  "))
-	after, _ := os.ReadFile(path)
-	require.That(t, strings.HasPrefix(string(after), string(before)), "history bytes rewritten")
-	var entry map[string]any
-	require.NoError(t, json.Unmarshal(after[len(before):], &entry))
-	require.Thatf(t, entry["type"] == "session_info" && entry["parentId"] == "root" && entry["name"] == "新名称 next" && len(entry["id"].(string)) == 8, "invalid native entry: %v", entry)
-	read, err := readEntriesFile(path)
-	require.NoError(t, err)
-	var decoded struct {
-		LeafID string `json:"leafId"`
-	}
-	_ = json.Unmarshal(read, &decoded)
-	require.That(t, decoded.LeafID == entry["id"], "new metadata is not native leaf")
-	file, err = InspectMutationFile(path, "test-id")
-	require.NoError(t, err)
-	require.NoError(t, file.Rename(""))
 }
 func TestMutationRejectsInvalidReplacedAndSymlinkFiles(t *testing.T) {
 	for _, content := range []string{"", `{"type":"session","version":3,"id":"test-id"}`, "{}\n", `{"type":"session","version":2,"id":"test-id"}` + "\n", `{"type":"session","version":3,"id":"test-id"}` + "\n" + `{"type":"message","id":"one","parentId":"missing"}` + "\n"} {
@@ -64,9 +41,6 @@ func TestMutationRejectsInvalidReplacedAndSymlinkFiles(t *testing.T) {
 	if err := file.Delete(); err == nil {
 		t.Fatal("deleted replaced inode")
 	}
-	if err := file.Rename("bad"); err == nil {
-		t.Fatal("renamed replaced inode")
-	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal("replacement disappeared")
 	}
@@ -79,9 +53,6 @@ func TestMutationRechecksContentAndDeletesOnlySelectedFile(t *testing.T) {
 	_ = handle.Close()
 	if err := file.Delete(); err == nil {
 		t.Fatal("deleted concurrently changed history")
-	}
-	if err := file.Rename("bad"); err == nil {
-		t.Fatal("appended to concurrently changed history")
 	}
 	next, err := InspectMutationFile(path, "test-id")
 	require.NoError(t, err)
@@ -115,7 +86,7 @@ func TestMutationSelectedIdentityRejectsReplacement(t *testing.T) {
 	_ = handle.Close()
 	file, err := InspectSelectedMutationFile(path, "test-id", selected)
 	require.Thatf(t, err == nil, "append to the selected file rejected: %v", err)
-	require.NoError(t, file.Rename("renamed"))
+	require.That(t, file.info.Size() > int64(len(original)), "missing appended record")
 	// A valid backup with the same session ID takes over the selected path.
 	kept := path + ".selected"
 	require.NoError(t, os.Rename(path, kept))
