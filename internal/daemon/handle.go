@@ -127,26 +127,6 @@ func newHandle(s *Server, file, cwd string) *handle {
 	return h
 }
 
-// startHandle publishes the lookup keys and registers the actor with Close
-// under the same lock. A file-backed creation has no durable alias until CommitCreate.
-func (s *Server) startHandle(h *handle) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.ctx.Err(); err != nil {
-		return err
-	}
-	if h.file != "" {
-		s.files[h.file] = h
-	}
-	if h.logicalID != "" && h.creation == nil {
-		s.byLogical[h.logicalID] = h
-	}
-	s.handles[h.id] = h
-	s.wg.Add(1)
-	go h.loop()
-	return nil
-}
-
 // Start the timeout when the worker runs. The parent is the daemon for
 // accepted operations and the requesting peer for cancellable probes.
 // As with h.ops.Go, return state changes to the actor through post.
@@ -549,6 +529,23 @@ func offActor[T any](h *handle, p *peer, f sessionCall, again func(), read func(
 	})
 	return none, false
 }
+
+// ownerInstance returns the backend instance that owns this handle's native
+// history, falling back to the reserved creation instance before publication.
+func (h *handle) ownerInstance() string {
+	if c := h.creation; c != nil {
+		return c.instance
+	}
+	return h.source
+}
+
+// sameOrGrownFile reports whether current is the same file inode as base and
+// has not been truncated. Use session.SameFileVersion when exact size and mtime
+// equality are required instead.
+func sameOrGrownFile(base, current os.FileInfo) bool {
+	return base != nil && current != nil && os.SameFile(base, current) && current.Size() >= base.Size()
+}
+
 func (h *handle) refreshSelectedFile() {
 	// Remember growth, never replacement or truncation, across reads and exit.
 	var st os.FileInfo
@@ -557,7 +554,7 @@ func (h *handle) refreshSelectedFile() {
 	} else if d := h.s.fileDeleteOwner(h.nativeRef); d != nil {
 		st = d.HistorySelection(h.nativeRef.Key)
 	}
-	if st != nil && (h.selected == nil || os.SameFile(st, h.selected) && st.Size() >= h.selected.Size()) {
+	if st != nil && (h.selected == nil || sameOrGrownFile(h.selected, st)) {
 		h.selected = st
 	}
 }

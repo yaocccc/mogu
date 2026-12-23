@@ -586,15 +586,6 @@ func replyMessage(id uint64, v any, err error) outgoing {
 	return outgoing{data: marshal(f)}
 }
 
-// Copy membership under mu. Posting to a handle must wait until after unlock.
-func (s *Server) handlesLocked() []*handle {
-	hs := make([]*handle, 0, len(s.handles))
-	for _, h := range s.handles {
-		hs = append(hs, h)
-	}
-	return hs
-}
-
 func (s *Server) detach(p *peer) {
 	s.usage.leave(p)
 	s.accounts.leave(p)
@@ -660,22 +651,6 @@ func (s *Server) update(h *handle, i proto.SessionInfo) {
 	}
 	s.broadcastLiveLocked()
 }
-func (s *Server) remove(h *handle) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	delete(s.handles, h.id)
-	if s.byLogical[h.logicalID] == h {
-		delete(s.byLogical, h.logicalID)
-	}
-	if s.files[h.file] == h {
-		delete(s.files, h.file)
-	}
-	n := len(s.live)
-	s.live = slices.DeleteFunc(s.live, func(i proto.SessionInfo) bool { return i.Session == h.id })
-	if n != len(s.live) {
-		s.broadcastLiveLocked()
-	}
-}
 
 // Caller holds mu.
 func (s *Server) liveForLocked(p *peer) proto.SessionsLive {
@@ -736,12 +711,6 @@ func requestParams[T any](p *peer, f proto.Frame) (T, bool) {
 		p.reply(f.ID, nil, err)
 	}
 	return v, err == nil
-}
-
-func (s *Server) lookupHandle(id string) *handle {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.handles[id]
 }
 
 func (s *Server) dispatch(p *peer, f proto.Frame) {
@@ -946,13 +915,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	// Even read-like native operations may call ensureLive. Do not open or
 	// fork an uncertain writer on the strength of a human acknowledgement.
 	if checkTail && err == nil {
-		s.mu.Lock()
-		var id string
-		if h := s.handles[call.ref.Session]; h != nil {
-			id = h.logicalID
-		}
-		s.mu.Unlock()
-		if id != "" {
+		if id := s.handleLogicalID(call.ref.Session); id != "" {
 			if e := s.index.CheckTail(p.ctx, id); e != nil {
 				return routeError(e)
 			}

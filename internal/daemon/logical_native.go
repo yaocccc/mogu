@@ -102,7 +102,7 @@ func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m ca
 	if err != nil || !d.MatchesFile(m.Key, st) || !session.SingleLink(st) {
 		return logicalUnavailable("unverified_identity")
 	}
-	if !selected.Matches(st) || floor != nil && (!os.SameFile(st, floor) || st.Size() < floor.Size()) {
+	if !selected.Matches(st) || floor != nil && !sameOrGrownFile(floor, st) {
 		return logicalUnavailable("unverified_identity")
 	}
 	selected = session.SelectedMutationIdentity(file, st)
@@ -143,9 +143,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 			return logicalUnavailable("delete_changed")
 		}
 	}
-	s.mu.Lock()
-	h := s.byLogical[id]
-	s.mu.Unlock()
+	h := s.logicalHandle(id)
 	if h == nil {
 		return mutate(nativeCommit{record: func(record func() error) error { return record() }})
 	}

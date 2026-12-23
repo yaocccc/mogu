@@ -24,10 +24,7 @@ type routeSelection struct {
 func (h *handle) fetchModelDirectory(only string, lost func(), done func(proto.ModelsResult, error)) {
 	w, epoch := h.routes.writer, h.routes.epoch
 	cwd := h.state.Cwd
-	instance := h.source
-	if h.creation != nil {
-		instance = h.creation.instance
-	}
+	instance := h.ownerInstance()
 	current := h.state.Model
 	if m := h.routes.live.state.Model; w != nil && m != nil {
 		current = *m

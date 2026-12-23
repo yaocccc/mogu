@@ -24,13 +24,8 @@ type branchProof interface {
 
 // Caller owns reserveLogicalOpen. Check native evidence without starting a writer.
 func (s *Server) reconcileOpen(ctx context.Context, id, file string, selected os.FileInfo) {
-	if file != "" {
-		s.mu.Lock()
-		owned := s.files[file] != nil
-		s.mu.Unlock()
-		if owned {
-			return
-		}
+	if file != "" && s.hasFileHandle(file) {
+		return
 	}
 	ev := s.inspectIdleTurns(ctx, id, selected)
 	s.commitIdleTurns(ctx, ev)

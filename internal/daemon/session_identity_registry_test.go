@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -143,7 +144,7 @@ func TestColdHandleReplacedOnReopenWithoutLeakingStaleEntry(t *testing.T) {
 	require.NoError(t, s.startHandle(stale))
 
 	p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 8)}
-	require.NoError(t, s.openLogical(p, 1, row))
+	require.NoError(t, s.openLogical(p, 1, row.ID))
 
 	select {
 	case <-stale.done:
@@ -222,7 +223,7 @@ func TestAliasSharesLogicalSessionWithoutSecondWriter(t *testing.T) {
 	require.That(t, listed.Sessions[0].Source == "alias" && listed.Sessions[0].Availability == "available", listed.Sessions[0])
 
 	p := &peer{s: s, ctx: ctx, out: make(chan outgoing, 8)}
-	require.NoError(t, s.openLogical(p, 1, first))
+	require.NoError(t, s.openLogical(p, 1, first.ID))
 	select {
 	case <-p.out:
 	case <-time.After(time.Second):
@@ -236,6 +237,77 @@ func TestAliasSharesLogicalSessionWithoutSecondWriter(t *testing.T) {
 	meta, ok := askActor(ctx, h, func() proto.SessionMeta { return h.snapshot.Meta })
 	require.That(t, ok && meta.ReadOnly && meta.Phase == proto.PhaseCold && meta.Source == "alias", meta)
 	require.That(t, fk.Counts().Opened == 0 && fk.Counts().Created == 0, "alias cold open started a writer", fk.Counts())
+}
+
+func TestOpenDuringMidPublicationDraftReturnsBindingChanged(t *testing.T) {
+	for _, phase := range []proto.Phase{proto.PhaseLive, proto.PhaseCold} {
+		t.Run(string(phase), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+
+			root := t.TempDir()
+			fk := drivertest.New(drivertest.Config{})
+			key := fk.Seed("draft-1", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "draft turn"}})
+			reg, err := driver.NewRegistry(driver.Instance{ID: "inst", Kind: "fake", Driver: fk, Health: driver.Ready})
+			require.NoError(t, err)
+
+			s, err := New(Config{Token: "test-token", StateDir: filepath.Join(root, "state"), Cwd: root, Backends: reg, ColdGrace: time.Hour, NoPlanUsage: true})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = s.Close() })
+
+			intent := catalog.Intent{OperationID: "create-" + string(phase), Instance: "inst", Kind: key.Kind, Namespace: key.Namespace, CWD: root}
+			_, err = s.index.BeginCreate(ctx, intent)
+			require.NoError(t, err)
+			row, err := s.index.CommitCreate(ctx, intent.OperationID, intent.Instance, driver.Metadata{Key: key, CWD: root})
+			require.NoError(t, err)
+
+			// Simulate the window after CommitCreate persisted native_sessions
+			// but before attachCreation promotes this fileless draft into byLogical.
+			creator := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 8)}
+			h := newHandle(s, "", root)
+			h.logicalID = row.ID
+			h.phase = phase
+			h.nativeRef = catalog.NativeRef{Instance: "inst", Key: key, Availability: "available"}
+			h.creation = &sessionCreation{op: intent.OperationID, instance: "inst", cwd: root, creator: creator, key: key}
+			require.NoError(t, s.startHandle(h))
+			_, ok := askActor(ctx, h, func() bool { return true })
+			require.That(t, ok)
+
+			caller := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 8)}
+			err = s.openLogical(caller, 1, row.ID)
+			var problem *proto.Error
+			require.That(t, errors.As(err, &problem) && problem.Code == proto.CodeUnavailable && problem.Reason == "binding_changed", err)
+
+			s.mu.Lock()
+			countBefore := len(s.handles)
+			inByLogicalBefore := s.byLogical[row.ID] != nil
+			s.mu.Unlock()
+			retiredBefore, ok := askActor(ctx, h, func() bool { return h.retired })
+			require.That(t, ok && !retiredBefore && countBefore == 1 && !inByLogicalBefore,
+				"mid-publication open retired or duplicated draft", retiredBefore, countBefore, inByLogicalBefore)
+
+			// Once attachCreation finishes, openLogical reuses the same handle.
+			_, ok = askActor(ctx, h, func() bool {
+				h.attachCreation(row)
+				return h.creation == nil
+			})
+			require.That(t, ok)
+
+			require.NoError(t, s.openLogical(caller, 2, row.ID))
+			select {
+			case <-caller.out:
+			case <-time.After(time.Second):
+				t.Fatal("missing SessionOpened reply after draft publication")
+			}
+
+			s.mu.Lock()
+			published := s.byLogical[row.ID]
+			countAfter := len(s.handles)
+			s.mu.Unlock()
+			require.That(t, published == h && countAfter == 1, published, h, countAfter)
+			require.That(t, fk.Counts().Opened == 0 && fk.Counts().Created == 0, fk.Counts())
+		})
+	}
 }
 
 // Compile-time check that backend.IndexFormat remains usable without schema changes.

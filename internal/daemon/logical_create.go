@@ -21,6 +21,12 @@ type sessionCreation struct {
 	nextProbe         time.Time
 }
 
+// canAdopt reports whether p is a reconnect from the original draft creator's
+// device after the creator's connection closed.
+func (c *sessionCreation) canAdopt(p *peer) bool {
+	return c != nil && c.creator != p && c.creator.ctx.Err() != nil && c.creator.device == p.device
+}
+
 func (h *handle) draftMetadata(ctx context.Context) (driver.Metadata, error) {
 	c, w := h.creation, h.routes.writer
 	if c.store == nil || w == nil || w.Source().Key != c.key {
@@ -47,15 +53,7 @@ func (h *handle) publishCreation(ctx context.Context, m driver.Metadata) error {
 }
 
 func (h *handle) attachCreation(v catalog.Logical) {
-	c := h.creation
-	h.s.mu.Lock()
-	h.logicalID = v.ID
-	h.source, h.availability = c.instance, "available"
-	if h.s.handles[h.id] == h {
-		h.s.byLogical[v.ID] = h
-	}
-	h.creation = nil
-	h.s.mu.Unlock()
+	h.s.publishHandle(h, v.ID, h.creation.instance)
 	h.s.changed()
 }
 

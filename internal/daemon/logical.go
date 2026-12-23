@@ -42,14 +42,14 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			err = problem(proto.CodeBadRequest, "provide exactly one of file or logicalId")
 			break
 		}
-		var row catalog.Logical
-		if v.LogicalID != "" {
-			row, err = s.index.Get(p.ctx, v.LogicalID)
-		} else {
+		id := v.LogicalID
+		if id == "" {
+			var row catalog.Logical
 			row, _, err = s.fileMember(p.ctx, v.File, true)
+			id = row.ID
 		}
 		if err == nil {
-			err = s.openLogical(p, f.ID, row)
+			err = s.openLogical(p, f.ID, id)
 			if err == nil {
 				return
 			}
@@ -174,23 +174,11 @@ func (s *Server) logicalDirs(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// Prefer the durable identity. The file is only a fallback for a draft
-// that has not published its logical alias yet. Caller holds s.mu.
-func (s *Server) logicalHandleLocked(id, file string) *handle {
-	if h := s.byLogical[id]; h != nil || file == "" {
-		return h
-	}
-	return s.files[file]
-}
-
 // Once committed, publication belongs to the daemon. Keep the open
 // reservation until the actor has applied the visibility change, even
 // when the requesting peer disconnected before receiving its reply.
 func (s *Server) publishLogicalEdit(id, method string) {
-	s.mu.Lock()
-	h := s.byLogical[id]
-	s.mu.Unlock()
-	if h != nil {
+	if h := s.logicalHandle(id); h != nil {
 		askActor(s.ctx, h, func() struct{} {
 			h.setHidden(method == proto.MethodSessionsHide)
 			h.publish()
@@ -543,54 +531,19 @@ func (s *Server) describeWith(ref catalog.NativeRef, loadAliases func(driver.Nat
 	return ref.Instance, "unavailable"
 }
 
-func (s *Server) reserveLogicalOpen(ctx context.Context, id string) (func(), error) {
-	for {
-		s.mu.Lock()
-		wait := s.opening[id]
-		if wait == nil {
-			wait = make(chan struct{})
-			s.opening[id] = wait
-			s.mu.Unlock()
-			return func() { s.mu.Lock(); delete(s.opening, id); close(wait); s.mu.Unlock() }, nil
-		}
-		s.mu.Unlock()
-		select {
-		case <-wait:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-}
-func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error {
-	release, err := s.reserveLogicalOpen(p.ctx, row.ID)
+func (s *Server) openLogical(p *peer, request uint64, id string) error {
+	release, err := s.reserveLogicalOpen(p.ctx, id)
 	if err != nil {
 		return err
 	}
 	defer release()
-	m, err := s.index.NativeRef(p.ctx, row.ID)
+	sess, err := s.index.GetSession(p.ctx, id)
 	if err != nil {
 		return err
 	}
+	row, m := sess.Logical, sess.Native
 	if !m.Present() {
-		// A writer may acknowledge a prompt before publishing its first native
-		// entry. Only its creator can follow that live reservation.
-		if h := s.recoveryHandle(row.ID); h != nil && h.post(func() {
-			if c := h.creation; c != nil && !c.handoff {
-				p.reply(request, nil, logicalUnavailable("identity_pending"))
-				return
-			} else if c != nil && c.creator != p {
-				if c.creator.ctx.Err() == nil || c.creator.device != p.device {
-					p.reply(request, nil, logicalUnavailable("identity_pending"))
-					return
-				}
-				h.adoptDraft(p)
-			}
-			h.touch()
-			p.reply(request, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
-		}) {
-			return nil
-		}
-		return logicalUnavailable("identity_pending")
+		return s.openPendingDraft(p, request, row.ID)
 	}
 	if m.Availability == "deleted" {
 		return problem(proto.CodeNotFound, "session deleted")
@@ -608,32 +561,41 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	var previous *handle
 	for {
 		s.mu.Lock()
-		h := s.logicalHandleLocked(row.ID, file)
-		var hAvailability string
+		h := s.openTargetHandleLocked(row.ID, file)
+		var (
+			hLogicalID    string
+			hAvailability string
+			hCreating     bool
+			isLive        bool
+		)
 		if h != nil {
+			hLogicalID = h.logicalID
 			hAvailability = h.availability
+			hCreating = h.creation != nil
+			isLive = running(h.listed.Phase)
 		}
 		s.mu.Unlock()
 		if h == nil {
 			break
 		}
 		// Retry only if the registry lookup made progress (including when a
-		// post raced actor shutdown). Never spin while holding the reservation.
-		if h == previous || h.routes.mutating() {
+		// post raced actor shutdown). Never spin while holding the reservation,
+		// and never retire or duplicate a draft mid-publication.
+		if h == previous || hCreating || h.routes.mutating() {
 			return logicalUnavailable("binding_changed")
 		}
 		previous = h
 		// A cold reader owns no native resources. Reopen from current evidence
 		// when a read failed or ownership changed; never recycle an old
-		// snapshot as if it described the new membership.
-		if h.file != file || hAvailability != availability || h.nativeRef != m {
-			s.mu.Lock()
-			isLive := running(h.listed.Phase)
-			s.mu.Unlock()
+		// snapshot as if it described the new native reference.
+		if hLogicalID != row.ID || h.file != file || hAvailability != availability || h.nativeRef != m {
 			if isLive {
 				return logicalUnavailable("binding_changed")
 			}
 			if retired, ok := askActor(p.ctx, h, func() bool {
+				if running(h.phase) || h.routes.writer != nil || h.routes.mutating() || h.creation != nil {
+					return false
+				}
 				h.retire("binding_changed")
 				return h.retired
 			}); ok && !retired {
@@ -649,8 +611,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			if err != nil {
 				return err
 			}
-			// The initial lookup can precede a hide or restore. Use the
-			// visibility verified under the logical open reservation.
+			// Use the visibility verified under the logical open reservation.
 			row.Hidden = current.Hidden
 		}
 		if h.post(func() {
@@ -676,9 +637,6 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	h.modified = row.Activity
 	// Read native history outside membership locks and without creating a writer.
 	if file != "" {
-		if _, err := s.sessionPath(file, false); err != nil {
-			return err
-		}
 		checked, _, err := s.verifyFileMember(p.ctx, file, row.ID, m.Key)
 		if err != nil {
 			return err

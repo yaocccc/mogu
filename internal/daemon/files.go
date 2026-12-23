@@ -334,16 +334,7 @@ func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {
 		p.reply(id, nil, err)
 		return
 	}
-	s.mu.Lock()
-	h := s.files[v.File]
-	if h == nil {
-		h = s.byLogical[row.ID]
-	}
-	var logicalID string
-	if h != nil {
-		logicalID = h.logicalID
-	}
-	s.mu.Unlock()
+	h, logicalID := s.fileFirstHandle(v.File, row.ID)
 	if h != nil {
 		if logicalID != row.ID || h.nativeRef.Key != member.Key {
 			s.disk.Unlock()

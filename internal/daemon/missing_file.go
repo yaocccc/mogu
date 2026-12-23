@@ -57,11 +57,7 @@ func (s *Server) confirmMissingFile(ctx context.Context, row catalog.Logical, m 
 		s.disk.Lock()
 		defer s.disk.Unlock()
 		rel := d.RelativeFile(m.Key)
-		s.mu.Lock()
-		alias := s.files[filepath.Join(d.DiscoveryNamespace(), rel)]
-		conflict := alias != nil && alias != s.byLogical[row.ID]
-		s.mu.Unlock()
-		if conflict {
+		if s.hasConflictingFileHandle(filepath.Join(d.DiscoveryNamespace(), rel), row.ID) {
 			return logicalUnavailable("writer_busy")
 		}
 		if s.mutationWriterBlocked(m) {

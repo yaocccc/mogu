@@ -230,7 +230,7 @@ func (s *Server) recordFork(ctx context.Context, parent string, src catalog.Nati
 	if err != nil || row.ID != child.ID || row.ParentID != parent {
 		return none, false
 	}
-	if h := s.recoveryHandle(row.ID); h != nil {
+	if h := s.logicalHandle(row.ID); h != nil {
 		askActor(s.ctx, h, func() struct{} {
 			h.parentID, h.projectCWD = row.ParentID, row.ProjectCWD
 			h.publish()

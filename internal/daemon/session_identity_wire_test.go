@@ -102,3 +102,57 @@ func TestReplacedFileBlocksDeleteAndRename(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, bytes.Equal(after, replacement), "replacement file was altered or removed")
 }
+
+func TestReplacedFileEvictsColdHandleAndProtectsLiveHandle(t *testing.T) {
+	t.Run("cold_reopen_evicts_old_file_handle", func(t *testing.T) {
+		f := setup(t, 0)
+		a := f.connect(t)
+		i := saved(t, a)
+		openedA := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+		a.snapshot(openedA.Session.Session)
+		require.That(t, starts(t, f.root) == 1 && len(liveList(a)) == 0)
+
+		replacement := []byte(fmt.Sprintf(
+			"{\"type\":\"session\",\"id\":\"replacement-cold\",\"cwd\":%q}\n{\"type\":\"message\",\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"fresh replacement\"}}\n",
+			f.root,
+		))
+		tmp := filepath.Join(filepath.Dir(i.File), "replacement-cold.tmp")
+		require.NoError(t, os.WriteFile(tmp, replacement, 0600))
+		require.NoError(t, os.Rename(tmp, i.File))
+
+		a.events = nil
+		openedB := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+		require.That(t, openedB.Session.Session != "" && openedB.Session.Session != openedA.Session.Session, openedA, openedB)
+		require.That(t, openedB.Session.LogicalID != "" && openedB.Session.LogicalID != i.LogicalID, openedB, i)
+		snapB := a.snapshot(openedB.Session.Session)
+		require.That(t, snapB.Meta.Phase == proto.PhaseCold && len(snapB.Items) == 1 && snapB.Items[0].Text == "fresh replacement", snapB)
+		require.That(t, starts(t, f.root) == 1 && len(liveList(a)) == 0, "cold replacement reopen started a writer")
+		waitFor(t, 2*time.Second, "old cold handle closed", func() bool {
+			return hasEvent(a.events, proto.EventSessionClosed)
+		})
+	})
+
+	t.Run("live_file_handle_blocks_replacement_open", func(t *testing.T) {
+		f := setup(t, 0)
+		a := f.connect(t)
+		i := saved(t, a)
+		openedA := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+		snapA := a.snapshot(openedA.Session.Session)
+		a.call(proto.MethodSessionModels, proto.SessionRef{Session: openedA.Session.Session}, nil)
+		op := a.turn(snapA.Meta.SessionInfo, "make handle live")
+		a.waitPiTurn(op)
+		require.That(t, len(liveList(a)) == 1 && liveList(a)[0].Session == openedA.Session.Session)
+
+		replacement := []byte(fmt.Sprintf(
+			"{\"type\":\"session\",\"id\":\"replacement-live\",\"cwd\":%q}\n{\"type\":\"message\",\"id\":\"u1\",\"message\":{\"role\":\"user\",\"content\":\"blocked replacement\"}}\n",
+			f.root,
+		))
+		tmp := filepath.Join(filepath.Dir(i.File), "replacement-live.tmp")
+		require.NoError(t, os.WriteFile(tmp, replacement, 0600))
+		require.NoError(t, os.Rename(tmp, i.File))
+
+		err := a.wait(a.send(proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File}), nil)
+		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "binding_changed", err)
+		require.That(t, len(liveList(a)) == 1 && liveList(a)[0].Session == openedA.Session.Session, "live handle was evicted")
+	})
+}

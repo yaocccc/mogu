@@ -8,10 +8,7 @@ import (
 // Native actions belong to the history owner, not the model a tab has
 // selected for a future turn. A draft has no published source yet.
 func (h *handle) ownerCapabilities() driver.Capabilities {
-	source := h.source
-	if c := h.creation; c != nil {
-		source = c.instance
-	}
+	source := h.ownerInstance()
 	if source == "" || h.s.backends == nil {
 		return driver.Capabilities{}
 	}

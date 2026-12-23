@@ -65,7 +65,7 @@ func TestLogicalOpenCancelledWaiter(t *testing.T) {
 	s := &Server{opening: map[string]chan struct{}{"busy": owner}}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := s.openLogical(&peer{ctx: ctx}, 1, catalog.Logical{ID: "busy"})
+	err := s.openLogical(&peer{ctx: ctx}, 1, "busy")
 	require.That(t, errors.Is(err, context.Canceled) && s.opening["busy"] == owner, "cancelled open disturbed the holder", err)
 }
 
@@ -104,7 +104,7 @@ func TestR5ReopenRetirementRefused(t *testing.T) {
 			}
 		}
 	}()
-	err = s.openLogical(p, 1, row)
+	err = s.openLogical(p, 1, row.ID)
 	close(end)
 	n := <-count
 	var problem *proto.Error
