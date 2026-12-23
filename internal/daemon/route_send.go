@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -40,23 +41,16 @@ func (c routeControl) opensWriter() bool {
 // routeDelivery owns in-flight dispatch, Mogu's pending input queue,
 // ledger retry debt and isolated native-queue withdrawal tracking for one actor.
 type routeDelivery struct {
-	first        string // first operation reserved while publishing a new destination
-	sending      *routeInput
-	queue        InputQueue
-	paused       bool
-	pending      []proto.OperationStatus
-	terminalDebt *terminalDebt
-	acceptedDebt *acceptedDebt
-	nativeQueue  nativeQueue
-}
-
-// preflightHeadroom returns session queue capacity to hold back while a
-// previously queued next head is still in preflight and can return to the queue.
-func (d *routeDelivery) preflightHeadroom() (int, int64) {
-	if j := d.sending; j != nil && j.dispatch == dispatchPreparing && j.op.Intent == "next" && j.op.State == "queued" {
-		return 1, j.bytes
-	}
-	return 0, 0
+	first           string // first operation reserved while publishing a new destination
+	sending         *routeInput
+	queue           InputQueue
+	paused          bool
+	pending         []proto.OperationStatus
+	terminalDebt    *terminalDebt
+	acceptedDebt    *acceptedDebt
+	nativeQueue     nativeQueue
+	preflightProbes atomic.Int32 // live background model probes launched on behalf of preflight inputs
+	preflightWake   atomic.Bool  // pumpRoute waiting for an abandoned preflight probe to exit
 }
 
 // routeState composes one session actor's cohesive domain sub-states.
@@ -83,26 +77,36 @@ const (
 	dispatchRedirected // only the destination can now advance the operation
 )
 
-type retryKind uint8
-
-const (
-	preflightInitial retryKind = iota
-	preflightRequeued
-)
-
 type routeInput struct {
-	sender           *peer
-	dispatch         dispatchPhase
-	admitted         chan struct{} // Stop barrier, not evidence of acceptance
-	op               catalog.Operation
-	member           catalog.Member
-	route            proto.ModelRoute
-	v                proto.SubmitParams
-	publicInput      string // notification text excludes the history sent to a new destination
-	bytes            int64
-	retry            retryKind
-	preflightBackoff time.Duration
-	reply            func(any, error)
+	sender             *peer
+	dispatch           dispatchPhase
+	admitted           chan struct{} // Stop barrier, not evidence of acceptance
+	op                 catalog.Operation
+	member             catalog.Member
+	route              proto.ModelRoute
+	v                  proto.SubmitParams
+	publicInput        string // notification text excludes the history sent to a new destination
+	bytes              int64
+	handoffLeader      bool // first cross-instance send owing a Redirect reply to source actor
+	selectionPublished bool // shared selection already published for this operation
+	selectionVersion   uint64
+	preflightBackoff   time.Duration
+	preflightCancel    context.CancelFunc // cancels read-only preflight probes/checks owned by this input
+	reply              func(any, error)
+}
+
+func (j *routeInput) beginPreflight(parent context.Context) context.Context {
+	j.endPreflight()
+	ctx, cancel := context.WithCancel(parent)
+	j.preflightCancel = cancel
+	return ctx
+}
+
+func (j *routeInput) endPreflight() {
+	if cancel := j.preflightCancel; cancel != nil {
+		j.preflightCancel = nil
+		cancel()
+	}
 }
 
 // Only the actor may consume a pending reply. A queued input already
@@ -200,8 +204,7 @@ func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) e
 	queued := j.op.Intent == "next" && h.nextMustQueue()
 	j.op.State = "registered"
 	if queued {
-		extraCount, extraBytes := h.routes.preflightHeadroom()
-		if !h.routes.queue.reserveWithHeadroom(j, extraCount, extraBytes) {
+		if !h.routes.queue.reserve(j) {
 			return logicalUnavailable("queue_limit")
 		}
 		j.op.State = "queued"
@@ -254,20 +257,16 @@ func (d *routeDelivery) preparing(j *routeInput) bool {
 }
 
 // queuedHeadPreparing reports whether r.sending holds a queued same-instance
-// next head still before the dispatch permit boundary. Until send_attempting,
-// it remains owned by Mogu (cancellable without native side effects and
-// preserved on the paused queue if the writer closes while only reading).
+// next head still before the dispatch permit boundary (including while a
+// replacement writer is opening). Until send_attempting, it remains owned by
+// Mogu: cancellable without dispatching a native prompt and preserved on the
+// paused queue if the writer closes while only reading.
 func (r *routeState) queuedHeadPreparing() bool {
 	j := r.sending
 	return r.preparing(j) && j.op.Intent == "next" && j.op.State == "queued" &&
-		j.reply == nil && (j.route.BackendID == "" || j.route.BackendID == j.member.Instance) && !r.hasDebt() &&
-		r.writer != nil && r.writer.Source().Key == j.member.Key && !r.mutating()
-}
-
-// pumpRoute temporarily takes the head out of the queue for each retry.
-// It remains cancellable until the actor grants the dispatch permit.
-func (r *routeState) retryingNext() bool {
-	return r.queuedHeadPreparing() && r.sending.retry == preflightRequeued
+		!j.handoffLeader && j.reply == nil &&
+		(j.route.BackendID == "" || j.route.BackendID == j.member.Instance) && !r.hasDebt() &&
+		!r.mutating() && (r.writer == nil || r.writer.Source().Key == j.member.Key)
 }
 
 func (h *handle) cancelRoute(id string) (any, error) {
@@ -276,7 +275,9 @@ func (h *handle) cancelRoute(id string) (any, error) {
 		if err := h.advance(j, "cancelled", "", ""); err != nil {
 			return nil, err
 		}
+		j.endPreflight()
 		r.sending = nil
+		r.queue.releaseHeld(j)
 		if r.queue.len() == 0 {
 			h.clearPreflightRetry()
 		}
@@ -305,7 +306,14 @@ func (h *handle) pumpRoute() {
 		r.paused || r.inFlight() || r.queue.len() == 0 || h.busy() {
 		return
 	}
-	h.sendRoute(r.queue.pop())
+	if r.preflightProbes.Load() > 0 {
+		r.preflightWake.Store(true)
+		if r.preflightProbes.Load() > 0 {
+			return
+		}
+		r.preflightWake.Store(false)
+	}
+	h.sendRoute(r.queue.takeHead())
 }
 
 // A rejected start must not let a late frame borrow the next ACK.
@@ -366,6 +374,11 @@ func (h *handle) sendRoute(j *routeInput) {
 	}
 	h.openRouteWriter(j.member, func(err error) {
 		if !h.routes.preparing(j) {
+			if err != nil && h.routes.writer != nil {
+				h.routes.paused = true
+			}
+			h.publish()
+			h.pumpRoute()
 			return
 		}
 		if err != nil {
@@ -380,17 +393,25 @@ func (h *handle) sendRoute(j *routeInput) {
 	})
 }
 
-// Publish same-instance settings only at dispatch, after queueing. A
-// cross-instance choice never changes the source session's selection.
+// Publish same-instance settings at most once per operation, after queueing. A
+// cross-instance choice never changes the source session's selection, and
+// resuming a paused input never overwrites a later explicit selection.
 func (h *handle) selectDispatchRoute(j *routeInput) bool {
-	if j.v.LocalRoute && j.op.Intent == "next" && (h.routes.selected != j.op.Route || h.routes.thinking != j.op.Thinking) {
-		row, err := h.s.index.SelectRoute(h.s.ctx, h.logicalID, j.op.Route, j.op.Thinking, h.routes.version)
-		if err != nil {
-			h.routeNotWritten(j, "settings_unconfirmed")
-			return false
+	if j.selectionPublished {
+		return true
+	}
+	if j.v.LocalRoute && j.op.Intent == "next" {
+		if h.routes.selected != j.op.Route || h.routes.thinking != j.op.Thinking {
+			row, err := h.s.index.SelectRoute(h.s.ctx, h.logicalID, j.op.Route, j.op.Thinking, h.routes.version)
+			if err != nil {
+				h.routeNotWritten(j, "settings_unconfirmed")
+				return false
+			}
+			h.setSelection(row)
+			h.publish()
 		}
-		h.setSelection(row)
-		h.publish()
+		j.selectionPublished = true
+		j.selectionVersion = h.routes.version
 	}
 	return true
 }
@@ -422,7 +443,8 @@ func (h *handle) dispatchBound(j *routeInput) {
 }
 
 func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
-	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
+	preflightCtx := j.beginPreflight(h.s.ctx)
+	h.goWithTimeout(preflightCtx, startTimeout, func(ctx context.Context) {
 		err := w.CheckNext(ctx)
 		h.post(func() {
 			r := &h.routes
@@ -430,18 +452,24 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 				return
 			}
 			switch {
+			case writerIdentityLost(err):
+				h.routeNotWritten(j, "writer_unavailable")
+				h.failRouteIdentity(w, nil)
 			case errors.Is(err, driver.ErrClosed) && r.queuedHeadPreparing():
 				// The read can report closure before stream EOF. Preserve
 				// the paused head just as interruptRouteOperations does.
 				r.paused = true
 				h.requeueBeforeDispatch(j, "writer_closed")
+			case r.paused && r.queuedHeadPreparing() && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)):
+				h.requeueBeforeDispatch(j, "dispatch_paused")
 			case err != nil && !errors.Is(err, driver.ErrBusy):
 				h.routeNotWritten(j, "writer_unavailable")
-				if writerIdentityLost(err) {
-					h.failRouteIdentity(w, nil)
-				}
 			case err != nil || r.paused || h.busy():
-				h.requeueBeforeDispatch(j, "writer_busy")
+				reason := "writer_busy"
+				if r.paused {
+					reason = "dispatch_paused"
+				}
+				h.requeueBeforeDispatch(j, reason)
 			case h.selectDispatchRoute(j):
 				h.writeBound(j, w)
 			}
@@ -457,9 +485,23 @@ func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 		if !h.routes.preparing(j) || !h.routes.matchesWriter(w, epoch) {
 			return
 		}
+		if e != nil && h.routes.queuedHeadPreparing() && !writerIdentityLost(e) {
+			switch {
+			case errors.Is(e, driver.ErrClosed):
+				h.routes.paused = true
+				h.requeueBeforeDispatch(j, "writer_closed")
+				return
+			case h.routes.paused && (errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) || modelCheckReason(e, "") == "model_catalog_timeout"):
+				h.requeueBeforeDispatch(j, "dispatch_paused")
+				return
+			}
+		}
 		checked, err := findInRoutes(models.Routes, j.op.Route, thinking)
 		if e != nil || err != nil || checked.BackendID != j.member.Instance {
 			h.routeNotWritten(j, modelCheckReason(e, "route_unavailable"))
+			if writerIdentityLost(e) {
+				h.failRouteIdentity(w, nil)
+			}
 			return
 		}
 		if j.v.Speed != "" && !slices.Contains(checked.Speeds, j.v.Speed) {
@@ -476,7 +518,13 @@ func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 		done(proto.ModelsResult{}, logicalUnavailable("route_unavailable"))
 		return
 	}
-	h.fetchModelDirectory(h.routes.sending.route.BackendID, nil, done)
+	preflightCtx := j.beginPreflight(h.s.ctx)
+	onProbe := func(delta int) {
+		if h.routes.preflightProbes.Add(int32(delta)) == 0 && delta < 0 && h.routes.preflightWake.Swap(false) {
+			h.post(func() { h.pumpRoute() })
+		}
+	}
+	h.fetchModelDirectoryCtx(preflightCtx, h.routes.sending.route.BackendID, onProbe, nil, done)
 }
 func nativeInput(j *routeInput) driver.Input {
 	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.v.Intent}
@@ -500,7 +548,8 @@ func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 		h.routes.presentation.applied = false
 		// An admitted input keeps its frozen settings, but cannot certify
 		// a later choice. ConfirmSettings also checks the version at commit.
-		current := j.v.LocalRoute || j.op.Version == version
+		current := j.v.LocalRoute && (!j.selectionPublished || j.selectionVersion == version) ||
+			!j.v.LocalRoute && j.op.Version == version
 		in.ConfirmSettings = func(ctx context.Context, thinking string) error {
 			if !current {
 				return nil
@@ -529,6 +578,8 @@ func (h *handle) attemptRoute(j *routeInput) bool {
 	if err := h.advance(j, "send_attempting", "", ""); err != nil {
 		h.dispatchWriteFailed(j, err)
 	} else {
+		j.endPreflight()
+		h.routes.queue.releaseHeld(j)
 		j.dispatch = dispatchPermitted
 		h.beginRouteNotice(j)
 		h.publish()
@@ -546,7 +597,7 @@ func (h *handle) dispatchWriteFailed(j *routeInput, cause error) {
 	// A rejected CAS cannot claim someone else's permit. Only immediate
 	// confirmation of our queued head can restore it.
 	row, err := h.s.index.Operation(h.s.ctx, j.op.ID)
-	if err != nil || !h.restoreReadback(j, row, false) {
+	if err != nil || !h.restoreReadback(j, row, h.routes.queue.isHeld(j)) {
 		h.routeNotWritten(j, "dispatch_fenced")
 	}
 }
@@ -562,7 +613,8 @@ func (h *handle) readFailedTransition(j *routeInput, kind terminalKind, reason s
 		h.publish()
 		return
 	}
-	reserved := kind == readRequeue
+	held := h.routes.queue.isHeld(j)
+	reserved := kind == readRequeue || held
 	if h.restoreReadback(j, row, reserved) {
 		return
 	}
@@ -571,7 +623,7 @@ func (h *handle) readFailedTransition(j *routeInput, kind terminalKind, reason s
 	if kind == readPermit && row.LogicalID == j.op.LogicalID && row.State == "send_attempting" {
 		j.op = row
 	}
-	if reserved {
+	if kind == readRequeue && !held {
 		h.routes.queue.release(j)
 	}
 	h.routeNotWritten(j, reason)
@@ -581,15 +633,21 @@ func (h *handle) restoreReadback(j *routeInput, row catalog.Operation, reserved 
 	if row.LogicalID != j.op.LogicalID || row.State != "queued" {
 		return false
 	}
+	held := h.routes.queue.isHeld(j)
 	// A handoff's first send still owes a reply to the source actor.
-	if !reserved && (j.op.State != "queued" || j.reply != nil || !h.routes.queue.reserve(j)) {
+	if !held && !reserved && (j.op.State != "queued" || j.handoffLeader || j.reply != nil || !h.routes.queue.reserve(j)) {
 		return false
 	}
+	j.endPreflight()
 	j.op = row
 	h.routes.sending = nil
-	h.routes.queue.restoreReserved(j)
+	if held {
+		h.routes.queue.restoreHeld(j)
+	} else {
+		h.routes.queue.restoreReserved(j)
+	}
 	h.routes.paused = true
-	if reserved {
+	if reserved && !held {
 		h.notifyOperation(row)
 	}
 	h.publish()

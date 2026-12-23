@@ -144,6 +144,12 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 				return
 			}
 			next := *j
+			next.preflightCancel = nil
+			next.handoffLeader = true
+			next.selectionPublished = false
+			next.selectionVersion = 0
+			j.endPreflight()
+			h.routes.queue.releaseHeld(j)
 			j.dispatch = dispatchRedirected
 			next.v.Text = text
 			next.v.LocalRoute = true

@@ -111,7 +111,9 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	if h.routes.sending != j {
 		return
 	}
+	j.endPreflight()
 	h.routes.sending = nil
+	h.routes.queue.releaseHeld(j)
 	handled := r.State == driver.Accepted && r.Disposition == driver.Handled
 	if r.State != driver.Accepted || handled {
 		h.routes.discardUnacceptedDisplay()
@@ -250,11 +252,12 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 		return
 	}
 	if j.op.Intent != "next" || j.op.State != "registered" && j.op.State != "queued" ||
-		j.op.OriginID != "" || r.mutating() || h.creation != nil || j.member.Key.ID == "" {
+		j.handoffLeader || r.mutating() || h.creation != nil || j.member.Key.ID == "" {
 		h.routeNotWritten(j, reason)
 		return
 	}
-	if !r.queue.reserve(j) {
+	held := r.queue.isHeld(j)
+	if !held && !r.queue.reserve(j) {
 		h.routeNotWritten(j, reason) // a known not-written reason clients restore
 		return
 	}
@@ -263,15 +266,20 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 		h.readFailedTransition(j, readRequeue, reason)
 		return
 	}
+	j.endPreflight()
 	r.sending = nil
-	r.queue.restoreReserved(j)
+	if held {
+		r.queue.restoreHeld(j)
+	} else {
+		r.queue.restoreReserved(j)
+	}
 	// The timer is only a wakeup. A head can run early or be replaced;
 	// another input's timer does not give this one retry eligibility.
 	if !r.paused && r.preflightRetry == nil {
 		p := &preflightRetry{delay: j.preflightBackoff}
 		r.preflightRetry = p
 		p.backoff(100*time.Millisecond, 10*time.Second)
-		j.retry, j.preflightBackoff = preflightRequeued, p.delay
+		j.preflightBackoff = p.delay
 	}
 	h.publish()
 	j.respond(statusOf(j.op), nil)
@@ -328,6 +336,7 @@ func (h *handle) interruptRouteOperations() error {
 		return catalog.ErrUnresolved
 	}
 	if j := h.routes.sending; j != nil && j.dispatch != dispatchRedirected {
+		j.endPreflight()
 		to := "failed"
 		if j.op.State == "send_attempting" {
 			to = "unknown"
@@ -338,6 +347,7 @@ func (h *handle) interruptRouteOperations() error {
 			return e
 		}
 		h.routes.sending = nil
+		h.routes.queue.releaseHeld(j)
 	}
 	return nil
 }

@@ -346,6 +346,9 @@ func (s *Server) blockedRouteWriter(instance string, key driver.NativeKey) bool 
 	return false
 }
 func (h *handle) endRoutes() {
+	if j := h.routes.sending; j != nil {
+		j.endPreflight()
+	}
 	if w := h.routes.writer; w != nil {
 		if err := h.releaseRoute(w); err == nil && h.creation != nil && !h.routes.cleanupFenced {
 			// Shutdown can join a release whose actor callback never ran.

@@ -15,39 +15,38 @@ const (
 )
 
 // InputQueue belongs to one session actor. Only the server-wide byte
-// counter is shared. Reservations count against both byte budgets even
-// while a requeue is waiting for ledger readback, but are not visible yet.
+// counter is shared. Reservations count against both byte budgets while
+// waiting, while a popped head is held in preflight, and while a requeue
+// waits for ledger readback.
 type InputQueue struct {
 	waiting []*routeInput
+	held    *routeInput
 	bytes   int64
 	global  *atomic.Int64
 }
 
 func (q *InputQueue) len() int { return len(q.waiting) }
 
+func (q *InputQueue) heldCount() int {
+	if q.held != nil {
+		return 1
+	}
+	return 0
+}
+
 func (q *InputQueue) fits(count int, bytes int64) bool {
-	return len(q.waiting)+count <= maxQueuedInputs && q.bytes+bytes <= sessionQueueBytes
+	return len(q.waiting)+q.heldCount()+count <= maxQueuedInputs && q.bytes+bytes <= sessionQueueBytes
 }
 
 // Presentation only: a real submission must reserve its full size.
 func (q *InputQueue) hasRoom() bool {
-	return q.hasRoomWithHeadroom(0, 0)
-}
-
-func (q *InputQueue) hasRoomWithHeadroom(extraCount int, extraBytes int64) bool {
-	return q.fits(1+extraCount, 1+extraBytes) && q.global.Load() < serverQueueBytes
+	return q.fits(1, 1) && q.global.Load() < serverQueueBytes
 }
 
 // A successful reservation ends in appendReserved, restoreReserved or
-// release. Teardown also covers a readback that never completed.
+// release. Teardown also covers a held preflight head or an incomplete readback.
 func (q *InputQueue) reserve(j *routeInput) bool {
-	return q.reserveWithHeadroom(j, 0, 0)
-}
-
-// reserveWithHeadroom charges j while preserving session-level capacity for a
-// queued head that is still in preflight and may need to return to the queue.
-func (q *InputQueue) reserveWithHeadroom(j *routeInput, extraCount int, extraBytes int64) bool {
-	if !q.fits(1+extraCount, j.bytes+extraBytes) {
+	if !q.fits(1, j.bytes) {
 		return false
 	}
 	if q.global.Add(j.bytes) > serverQueueBytes {
@@ -100,11 +99,41 @@ func (q *InputQueue) pop() *routeInput {
 	return j
 }
 
+// takeHead removes the next waiting input for preflight while retaining its
+// session slot and global byte quota until it is irreversibly dispatched,
+// cancelled, failed, redirected, or restored.
+func (q *InputQueue) takeHead() *routeInput {
+	j := q.waiting[0]
+	q.waiting = slices.Delete(q.waiting, 0, 1)
+	q.held = j
+	return j
+}
+
+func (q *InputQueue) isHeld(j *routeInput) bool {
+	return j != nil && q.held == j
+}
+
+func (q *InputQueue) restoreHeld(j *routeInput) {
+	if q.held != j {
+		return
+	}
+	q.held = nil
+	q.waiting = slices.Insert(q.waiting, 0, j)
+}
+
+func (q *InputQueue) releaseHeld(j *routeInput) {
+	if q.held != j {
+		return
+	}
+	q.held = nil
+	q.release(j)
+}
+
 func (q *InputQueue) teardown() {
 	if q.bytes > 0 {
 		q.global.Add(-q.bytes)
 	}
-	q.waiting, q.bytes = nil, 0
+	q.waiting, q.held, q.bytes = nil, nil, 0
 }
 
 // A batch is already charged globally. Snapshot operations and size before

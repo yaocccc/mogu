@@ -28,7 +28,7 @@ type routeExecution struct {
 // Keep native work separate from receipt writes. A finished turn may
 // still have a pending ledger update, and a queue can outlive the writer.
 func (r *routeState) inFlight() bool {
-	return r.stopping || r.control.phase != controlIdle || r.sending != nil || len(r.turns) > 0
+	return r.stopping || r.control.phase != controlIdle || r.sending != nil || r.opening != "" || len(r.turns) > 0
 }
 func (r *routeState) hasWork() bool { return r.inFlight() || r.queue.len() > 0 }
 func (d *routeDelivery) hasDebt() bool {
@@ -80,7 +80,7 @@ func (h *handle) routeAdmissionBusy() bool {
 // nextMustQueue reports whether an incoming ordinary next submission must join
 // the per-session FIFO instead of dispatching immediately.
 func (h *handle) nextMustQueue() bool {
-	return h.routeAdmissionBusy() || h.routes.settle != nil || h.routes.queue.len() > 0 || h.inflight > 0
+	return h.routeAdmissionBusy() || h.routes.settle != nil || h.routes.preflightProbes.Load() > 0 || h.routes.queue.len() > 0 || h.inflight > 0
 }
 
 // Without a turn ID the first accepted operation identifies the run even
@@ -166,8 +166,7 @@ func (h *handle) routePresentation() (string, []string) {
 	if route.BackendID != source && (h.creation != nil || !h.canTransfer(&routeInput{member: catalog.Member{Instance: source}, route: route})) {
 		return "blocked", nil
 	}
-	extraCount, extraBytes := r.preflightHeadroom()
-	if !h.nextMustQueue() || r.queue.hasRoomWithHeadroom(extraCount, extraBytes) {
+	if !h.nextMustQueue() || r.queue.hasRoom() {
 		intents = append(intents, "next")
 	}
 	if h.activeIntentAvailable(r.selected, r.thinking) {

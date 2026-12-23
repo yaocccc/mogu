@@ -55,6 +55,10 @@ var (
 // Probe in parallel, preserving registry order in the reply. Even an adapter
 // that ignores cancellation cannot delay the picker past the directory budget.
 func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string) (routeDirectory, error) {
+	return s.catalogForTracked(ctx, cwd, liveID, live, only, nil)
+}
+
+func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string, onProbe func(int)) (routeDirectory, error) {
 	instances := s.backends.Instances()
 	type result struct {
 		n int
@@ -84,11 +88,19 @@ func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver
 				continue
 			}
 		}
+		if onProbe != nil {
+			onProbe(1)
+		}
 		pending++
 		go func() {
-			if release != nil {
-				defer release()
-			}
+			defer func() {
+				if release != nil {
+					release()
+				}
+				if onProbe != nil {
+					onProbe(-1)
+				}
+			}()
 			var models []driver.RouteModel
 			var err error
 			r := result{n: n}
@@ -115,6 +127,8 @@ func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver
 				switch {
 				case errors.Is(err, context.DeadlineExceeded) || probe.Err() == context.DeadlineExceeded:
 					r.invalid = logicalUnavailable("model_catalog_timeout")
+				case errors.Is(err, driver.ErrClosed):
+					r.invalid = errors.Join(logicalUnavailable("model_catalog_unavailable"), err)
 				case err != nil || r.invalid != nil:
 					r.invalid = logicalUnavailable("model_catalog_unavailable")
 				}
