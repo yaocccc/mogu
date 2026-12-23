@@ -16,6 +16,9 @@ import (
 // PeerOutCap exposes the per-connection outbound queue capacity for backlog tests.
 const PeerOutCap = peerOutCap
 
+// StopDiscovery waits for the fixture's background scanner to exit.
+func (s *Server) StopDiscovery() { s.scanner.Close() }
+
 // SubscriberCount observes a view without subscribing or resetting its grace timer.
 func (s *Server) SubscriberCount(id string) (int, bool) {
 	h := s.lookupHandle(id)
