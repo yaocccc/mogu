@@ -208,7 +208,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 | 当前状态 | 客户端处理 |
 | --- | --- |
-| `queued` 且 `queuePaused` | 等用户选择。用 `session.cancelPending {session,operationId}` 撤销未派发的单条本地输入（含尚未进入 `send_attempting` 的预检队头）；待会话空闲且无未决回执后，用 `session.resumePending {session}` 继续暂停队列。`session.dequeue` 仅用于已由原生后端受理的队列。新 `next` 追加到队尾。 |
+| `queued` 且 `queuePaused` | 等用户选择。用 `session.cancelPending {session,operationId}` 撤销未派发的单条本地输入（含尚未进入 `send_attempting` 的写者打开或预检队头；撤销保证不发送原生 prompt，若非延迟写者在预检前已发布共享选模则保留该选模）；待会话空闲且无未决回执后，用 `session.resumePending {session}` 继续暂停队列。`session.dequeue` 仅用于已由原生后端受理的队列。新 `next` 追加到队尾。 |
 | 未收到撤销应答 | 查询原操作 ID。回执为 `cancelled` 才能确认撤销，不能凭预览消失判断是否送达。 |
 | `failed`，原因为 `dispatch_fenced` | 尚未向原生后端发送。可将保存的输入归还草稿，不自动重发。 |
 | 空闲、可写且队列为空 | 新 `next` 可直接派发，无需先继续队列。 |

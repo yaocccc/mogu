@@ -208,7 +208,7 @@ The daemon keeps queue bodies only in memory. **Keep a local copy until native a
 
 | Observed state | Client action |
 | --- | --- |
-| `queued` and `queuePaused` | Offer `session.cancelPending {session,operationId}` for an undispatched entry (including a queued head still in preflight before `send_attempting`) or `session.resumePending {session}` once idle with no unresolved receipt. Keep `session.dequeue` strictly for already-accepted native queues. A new `next` joins the back of the queue. |
+| `queued` and `queuePaused` | Offer `session.cancelPending {session,operationId}` for an undispatched entry (including a queued head still in writer open or preflight before `send_attempting`; cancellation prevents native prompt dispatch while keeping any shared selection already published before preflight) or `session.resumePending {session}` once idle with no unresolved receipt. Keep `session.dequeue` strictly for already-accepted native queues. A new `next` joins the back of the queue. |
 | Cancellation reply lost | Query the original ID. A `cancelled` receipt confirms withdrawal. A missing preview alone proves nothing about delivery. |
 | `failed` with `dispatch_fenced` | The native send did not start. Return the saved input to the draft without resending. |
 | Idle, writable and queue empty | A new `next` can dispatch without an explicit resume. |
