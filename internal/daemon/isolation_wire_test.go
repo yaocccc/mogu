@@ -3,7 +3,6 @@
 package daemon_test
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -110,17 +109,14 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	e = a.wait(picker, &partial)
 	require.That(t, e == nil && len(partial.Routes) == 2 && !slices.ContainsFunc(partial.Routes, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }),
 		e, partial.Routes)
-	// A late success from the slow instance cannot overwrite another selection.
-	late := a.send(proto.MethodSessionSelectRoute, selectRoute(slow, version.SelectionVersion))
-	waitFor(t, time.Second, "native selection lookup entered", func() bool { return count("model/list") == 3 })
-	latePicker := b.send(proto.MethodSessionModels, proto.SessionRef{Session: h})
-	waitFor(t, time.Second, "session picker entered", func() bool { return count("model/list") == 4 })
+	// Cross-instance selection and session.models never consult the slow foreign instance.
+	a.fails(proto.CodeUnavailable, proto.MethodSessionSelectRoute, selectRoute(slow, version.SelectionVersion))
+	var sessionModels proto.ModelsResult
+	b.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, &sessionModels)
+	require.That(t, len(sessionModels.Routes) == 2 && !slices.ContainsFunc(sessionModels.Routes, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }), sessionModels.Routes)
 	b.call(proto.MethodSessionSelectRoute, selectRoute(pi, version.SelectionVersion), &version)
+	require.That(t, count("model/list") == 2, "session.models or foreign selectRoute consulted slow backend")
 	require.NoError(t, os.Remove(hold))
-	e = a.wait(late, nil)
-	require.Thatf(t, e != nil && strings.Contains(fmt.Sprint(e), "selection_conflict"), "late selection: %v", e)
-	e = b.wait(latePicker, nil)
-	require.Thatf(t, e != nil && strings.Contains(fmt.Sprint(e), "selection_conflict"), "late picker: %v", e)
 	meta := a.snapshot(h).Meta
 	require.That(t, meta.SelectedRoute == pi && meta.SelectionVersion == version.SelectionVersion && count("turn/start") == 0,
 		meta.SelectedRoute, meta.SelectionVersion)

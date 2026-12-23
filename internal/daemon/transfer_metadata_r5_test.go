@@ -59,14 +59,25 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, starts(t, f.root) == 1 && w.snapshot(handle).Meta.Phase == proto.PhaseLive &&
 		suffix.Through != history.Through && len(suffix.Records) == 0, "expected live metadata beyond the last message")
-	sel := callResult[proto.SelectionResult](w, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: handle, RouteID: routes["other"], ExpectedSelectionVersion: &v})
-	v = sel.SelectionVersion
-	req := params("first", "other", "continue")
+	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
+		Session: handle, TargetBackend: "other",
+	})
+	require.That(t, draft.TargetBackend == "other" && draft.Cwd == f.root &&
+		!strings.Contains(draft.Text, pw) && strings.Count(draft.Text, "[redacted]") == 4 &&
+		strings.Contains(draft.Text, ordinary), draft)
+	next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "handoff-other", Cwd: draft.Cwd, RouteID: routes["other"],
+	}).Session
+	nextMeta := w.snapshot(next.Session).Meta
+	req := proto.SubmitParams{
+		Session: next.Session, OperationID: "first", Intent: "next", Text: draft.Text + "continue",
+		RouteID: routes["other"], ExpectedSelectionVersion: &nextMeta.SelectionVersion,
+	}
 	w.call(proto.MethodSessionSubmit, req, &op)
-	require.That(t, op.State == "accepted" && op.LogicalID == meta.LogicalID && op.TargetLogicalID != "" && op.TargetLogicalID != meta.LogicalID, op)
+	require.That(t, op.State == "accepted" && op.LogicalID == next.LogicalID && next.LogicalID != meta.LogicalID, op)
 	poll("first")
 	require.That(t, callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, req) == op, "replay changed receipt")
-	member, err := idx.NativeRef(ctx, op.TargetLogicalID)
+	member, err := idx.NativeRef(ctx, next.LogicalID)
 	require.That(t, err == nil && member.Instance == "other" && member.Key != m.Key, err, member)
 	target, err := dst.ReadHistory(ctx, member.Key, driver.Span{})
 	require.NoError(t, err)

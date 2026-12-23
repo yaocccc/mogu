@@ -239,8 +239,11 @@ func (d *Driver) ReadProjectedSpans(ctx context.Context, k driver.NativeKey, spa
 		out[i], e = s.projection.Project(p)
 		if e != nil {
 			out[i] = session.ProjectedSpan{Err: e}
-		} else if p.Through == "" {
-			s.header.displaySettings(&out[i])
+		} else {
+			out[i].History.CWD = s.header.Cwd
+			if p.Through == "" {
+				s.header.displaySettings(&out[i])
+			}
 		}
 	}
 	return out, nil

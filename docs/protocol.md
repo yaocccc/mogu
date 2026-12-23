@@ -4,10 +4,10 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 6):**
+**First connection (protocol 7):**
 
 1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 6 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+2. [Check the version](#version-check) on every connection. Protocol 7 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
 See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go) and [dashboard.go](../internal/view/dashboard.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.2.1 on myhost (protocol 6)
+mogud 0.2.1 on myhost (protocol 7)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 6)
 | --- | --- | --- |
 | `GET /ws` | device credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":6,"auth":2}` |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":7,"auth":2}` |
 
 The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
@@ -65,9 +65,9 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 ### Transport encryption
 
-`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 6`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v6` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
+`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 7`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v7` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
 
-Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v6` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v7` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
 **`/ws` (paired device).**
 
@@ -107,7 +107,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":6,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":7,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `6`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `7`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 6 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v5; feature negotiation cannot downgrade the protocol.
+Protocol 7 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v6; feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -163,13 +163,13 @@ The daemon verifies ownership, idleness and pending operations before deleting a
 
 #### Handoff disclosure
 
-Stage selections in the tab. Send `localRoute:true`, `routeId`, optional `thinking` and the current `expectedSelectionVersion` in `session.submit`. Local routes are independent of the shared selection version. Requests without `localRoute` still check the shared selection set by `session.selectRoute`.
+A logical session permanently belongs to one backend instance. Cross-instance `session.submit` and `session.selectRoute` requests are rejected with `unavailable/handoff_required`.
 
-Stay on the same handle for a same-instance send. A cross-instance `next` creates a separate native session. Its first user message contains the public history in Markdown and the current request; render it as an ordinary message.
+When `meta.actions.handoff` is `true`, a client may prepare an explicit cross-backend draft by calling `session.handoff {"session","targetBackend","target"?}`. The daemon reads a verified, consistent snapshot of the source history and returns `{"targetBackend","cwd","projectCwd"?,"text"}` containing a bounded Markdown excerpt ending with `## Current Request`:
 
-1. Read the receipt for the original `operationId`. Its `logicalId` identifies the source, `targetLogicalId` the destination. **Only the initiating tab** follows the destination using `session.open` and `session.subscribe`.
-2. Approval may be needed before the submit reply. If a `send_attempting` event identifies the destination, subscribe provisionally. Send approvals and stops to the actual destination handle. Return to the source on definite non-delivery.
-3. After a disconnect, query the original operation ID. Never resend automatically.
+1. `session.handoff` is strictly read-only: it never starts a destination writer, creates a session, submits a prompt, migrates queued messages or modifies the source session. At most one `session.handoff` request runs per session at a time (concurrent requests return `unavailable/handoff_busy`), bounded server-wide and cancelled on requester disconnect or session exit.
+2. Verify that the returned `targetBackend` matches the request, then open `text` in a new independent editable draft pinning `targetBackend` (and `cwd` / `projectCwd`) without silently falling back to another backend's `defaultRoute`. Only after explicit user submission does the client call `session.new` and `session.submit` (with `handoff:true`) on the destination backend; render the resulting first message as an ordinary user message.
+3. Copied history silently masks common credential values and preserves ordinary terminology. If line continuations or escapes make a credential boundary ambiguous, that historical message is replaced with `[redacted]`. Refusals return `unavailable` with reasons such as `handoff_unsupported`, `handoff_target_unavailable`, `handoff_busy`, `handoff_empty`, `handoff_budget`, `handoff_credential_material`, `handoff_unextractable_text`, `handoff_unverified` or `cwd_changed`.
 
 
 ### Routed submissions
@@ -178,29 +178,24 @@ Protocol support does not verify login, model availability or permission to perf
 
 **Choose a route and create a session**
 
-Use `models.preview` or `session.models` to get `routes`. Treat `routeId` as opaque. For a new draft without a user selection, `models.preview` may suggest a `defaultRoute` from `defaultBackend` (first enabled instance if unset). If that route is unavailable, the hint is omitted.
+Use `models.preview` for drafts and `session.models` for existing sessions to get `routes` (`session.models` returns only routes belonging to the session's owning backend instance). Treat `routeId` as opaque. For a new draft without a user selection, `models.preview` may suggest a `defaultRoute` from `defaultBackend` (first enabled instance if unset). If that route is unavailable, the hint is omitted.
 
 To create the session, send `session.new {creationId,cwd,routeId,thinking?,projectCwd?}`. If the outcome is unclear, query `operations.get {operationId: creationId}`. **Do not create again with a new ID.**
 
 For a linked [Git worktree](#git-worktrees), pass the selected project's absolute checkout root as `projectCwd` and the other checkout's canonical path from `worktrees.list` as `cwd`. For ordinary sessions omit `projectCwd` or set it equal to `cwd`. Clients need not rediscover worktrees on first send. It is part of the creation fingerprint. The daemon checks the original receipt first. Before starting a new writer it verifies that `cwd` is still a distinct checkout registered to that project; a mismatch returns `bad_request` without creating a session. This check does not lock out concurrent filesystem or Git changes.
 
-- Keep the selection [in the tab](#handoff-disclosure). For shared selection, `session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` changes only the **next** selection. Session metadata distinguishes its version from the active route. On `unavailable/selection_conflict`, refresh the selection and keep the draft. Do not reroute.
+- Stage same-instance model selections locally in the tab and pass `localRoute:true`, `routeId`, optional `thinking` and `expectedSelectionVersion` in `session.submit`. For shared selection on the owning instance, `session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` changes only the **next** selection. Cross-instance `session.selectRoute` returns `unavailable/handoff_required`; on `unavailable/selection_conflict`, refresh the selection and keep the draft. Do not reroute.
 - When checking a selected instance, `unavailable/model_catalog_timeout` and `unavailable/model_catalog_unavailable` mean the model directory could not be verified. Unlike `route_unavailable`, these are not evidence that the model disappeared. No fallback or automatic resend is performed.
 - Optional `routes[].speeds` lists supported speed overrides. Only a `next` submission may set `session.submit.speed` to a value from that list. Omission inherits the backend setting. `normal` requests standard speed. The queue preserves the choice and the writer checks support again before sending. An override never changes a shared default.
 
 **Submit an input**
 
-`session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,thinking?}` accepts `next`, `steer` or `followUp`. Check two optional hints in the session metadata at the current `revision`:
+`session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,handoff?,thinking?}` accepts `next`, `steer` or `followUp` on the session's owning backend instance (a route on any other instance is rejected with `unavailable/handoff_required`). Set `handoff:true` on the explicit submission of a prepared handoff draft so notifications omit `turn.input` and backends skip automatic title inference without parsing editable Markdown. Check two optional hints in the session metadata at the current `revision`:
 
 - `switchState` describes routing (`waiting`, `preparing`, `dispatching`, `blocked` or `unknown`). If absent, do not infer a state or permission to write.
 - `intents` lists the intents currently available for plain input. When idle, submit `next`; when busy with a matching active route and thinking level, clients prefer advertised `steer`, then `next`, then `followUp`; when the target route or thinking level differs from the active turn, always submit `next`.
 
-During handoff, route selections and `next` inputs can queue. The daemon refuses `steer` and `followUp`, which require a matching active configuration. If a Pi extension command or input hook handles the input (`handled`), the operation immediately becomes `completed` without a history entry.
-
-- Registration freezes the route, thinking level, speed and attachments. Only the head of the queue reads the source branch. After acceptance, consecutive queued messages from that connection to the same instance follow the new session. Only the first includes history. Other connections retain their queues.
-- If the entire follow-up batch would exceed the destination queue limit (8 pending inputs or 16 MiB of encoded submissions per session), all of those inputs remain queued on the paused source. Cancel or explicitly resume them there. The accepted first message stays at the destination.
-- Native handoffs silently mask common credential values in copied history and preserve ordinary terminology. If line continuations or escapes make the credential boundary ambiguous, the daemon replaces that historical message with `[redacted]`. A credential match produces no failure receipt or notification. Unverifiable history, unknown capacity or insufficient space can still yield `handoff_unverified`, `handoff_model_window_unconfirmed` or `handoff_budget`. The current request and attachments follow normal target rules.
-- If creation succeeded but the first send was refused, the destination retains its own identity and receipt. A persisted destination can be opened separately. Replaying the same submission never creates or sends again.
+Registration freezes the route, thinking level, speed and attachments in the session's in-memory FIFO queue (up to 8 pending inputs or 16 MiB of encoded submissions per session). If a Pi extension command or input hook handles the input (`handled`), the operation immediately becomes `completed` without a history entry. Cross-instance continuation uses explicit [`session.handoff`](#handoff-disclosure) instead of migrating queues or rewriting receipts.
 
 **Manage the queue**
 
@@ -377,14 +372,15 @@ Current daemons do not populate `SessionMeta.extensions` from `tool_result` or `
 
 ### 4. Act
 
-Use [`session.submit`](#routed-submissions) for routed input. Offer only actions granted by the latest `meta.actions`. For commands, compaction, withdrawal and fork, echo the displayed `target` (`phase`, `bindingEpoch`, `selectionVersion`) to reject stale requests.
+Use [`session.submit`](#routed-submissions) for routed input. Offer only actions granted by the latest `meta.actions`. For commands, compaction, withdrawal, handoff and fork, echo the displayed `target` (`phase`, `bindingEpoch`, `selectionVersion`) to reject stale requests.
 
 | Method | Params | Effect |
 | --- | --- | --- |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | Stop the current run. Even on a pure Pi handle, clients may pin the displayed writer generation and the running operation ID. A mismatch stops nothing and returns `unavailable` with `stale_binding` or `stale_operation`, respectively. Without either guard, the request applies to whatever is running. |
 | `session.dequeue` | `{"session","target"?}` | Take back Pi's native steering and follow-up messages without starting a writer. Clients can do this on a visible, Pi-only alias even while a turn is active. Matched submissions end as `failed` / `dequeued`; restore the returned text only once, not again from the receipt. |
 | `session.compact` | `{"session","instructions"?,"target"?}` | Compact the context on an existing live, idle, published writer. Cold sessions and unpublished drafts are rejected as `unavailable` without starting a writer. Pi accepts optional `instructions`; Codex does not support custom instructions, so omit the field. At most one compaction may be active per session; repeated or incompatible concurrent requests return `busy` immediately without queuing. Success is returned only after compaction finishes. |
-| `session.models` | `{"session"}` | List models |
+| `session.models` | `{"session"}` | List models on the session's owning backend instance |
+| `session.handoff` | `{"session","targetBackend","target"?}` | Prepare a read-only sanitized Markdown handoff draft for another ready backend instance ([Handoff disclosure](#handoff-disclosure)) |
 | `session.commands` | `{"session","target"?}` | Slash commands the agent offers |
 
 Progress is reported through patches, not through the response. Patches can arrive before the response to the request that caused them.
@@ -653,7 +649,7 @@ The protocol is a public contract for third-party clients:
 
 ## Protocol index
 
-All methods, events and error codes defined in [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go) for protocol `6` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined in [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go) for protocol `7` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |
@@ -667,7 +663,7 @@ All methods, events and error codes defined in [proto.go](../internal/proto/prot
 | [Session handles](#2-get-a-session-handle) | `session.new` (`projectCwd`), `session.open` |
 | [Subscription & history](#3-subscribe-and-follow) | `session.subscribe`, `session.history`, `session.itemChunk` |
 | [Tool views](#declarative-tool-views) | `session.toolView` |
-| [Routing & recovery](#routed-submissions) | `session.selectRoute`, `session.submit`, `session.cancelPending`, `session.resumePending`, `operations.get`, `operations.acknowledge` |
+| [Routing & recovery](#routed-submissions) | `session.selectRoute`, `session.submit`, [`session.handoff`](#handoff-disclosure), `session.cancelPending`, `session.resumePending`, `operations.get`, `operations.acknowledge` |
 | [Session actions](#4-act) | `session.abort`, `session.dequeue`, `session.compact`, `session.models`, `session.commands` |
 | [Dialogs & questionnaires](#5-answer-dialogs) | `session.dialog` |
 | [Leave](#6-leave) | `session.unsubscribe`, `session.close` |

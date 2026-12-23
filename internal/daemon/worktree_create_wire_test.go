@@ -113,11 +113,16 @@ func TestWorktreeSessionHandoffWire(t *testing.T) {
 	e.submitCompleted(t, h.Session, e.pi, "warm", "original task", h.SelectionVersion)
 	m := e.w.until(h.Session, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Source == "pi" }).Meta
 	require.That(t, m.ProjectCwd == repo, m)
-	op := e.local(localInput(m, e.cx, "next", "continue"))
-	require.That(t, op.TargetLogicalID != "" && op.TargetLogicalID != h.LogicalID, op)
-	e.await(t, "next", "completed")
-	dst := coldEdge(t, e, op.TargetLogicalID)
-	require.That(t, dst.Cwd == linked && dst.ProjectCwd == repo, dst)
+	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
+		Session: h.Session, TargetBackend: "cx",
+	})
+	require.That(t, draft.Cwd == linked && draft.ProjectCwd == repo && draft.TargetBackend == "cx", draft)
+	dst := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "linked-handoff", RouteID: e.cx, ProjectCwd: draft.ProjectCwd, Cwd: draft.Cwd,
+	}).Session
+	e.submitCompleted(t, dst.Session, e.cx, "next", draft.Text+"continue", dst.SelectionVersion)
+	reopened := coldEdge(t, e, dst.LogicalID)
+	require.That(t, reopened.Cwd == linked && reopened.ProjectCwd == repo && reopened.LogicalID != h.LogicalID, reopened)
 }
 
 func TestWorktreeSessionReplayWire(t *testing.T) {

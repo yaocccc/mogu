@@ -270,6 +270,11 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 	if err != nil {
 		return nil, err
 	}
+	for i := range rows {
+		if rows[i].Err == nil {
+			rows[i].History.CWD = h.Cwd
+		}
+	}
 	// Only a whole-owner projection has a verified route prefix. Timeline
 	// segments, handoff records and live reads must not inherit local hints.
 	if preview != nil && rows[0].Err == nil && rows[0].RoutePrefix() != nil {

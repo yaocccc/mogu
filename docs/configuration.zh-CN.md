@@ -8,7 +8,7 @@
 
 - **自动发现。** 当 `mogud.json` 省略 `backends` 时，`--auto-backends=true`（默认）保留默认 Pi，并在启动时于 `PATH` 中查找 `codex`。若 `codex` 可用且已有的 `CODEX_HOME`（默认 `~/.codex`）通过存储目录身份检查，`mogud` 会添加 Codex 并扫描其历史供已配对客户端浏览。自动发现不会写入配置或自动登录，传 `--auto-backends=false` 可关闭。
 - **显式实例。** 先在 daemon 主机上配置各原生 CLI（Pi 用 `PI_CODING_AGENT_DIR`；Codex 用已有的私有 `CODEX_HOME` 或 `~/.codex`）。Mogu 不复制凭据、不代为登录，也不修改原生沙箱。显式配置 `backends` 会关闭自动发现，空数组 `[]` 禁用全部实例。可用 [`mogud init --dry-run`](#mogud-init) 预览配置，先备份 `<state-dir>/mogud.json` 再合并并重启 `mogud`。实例可选的 `root`（绝对目录）与 `bin`（命令名或可信绝对路径）用于覆盖默认位置；不要让项目文件或网页决定这些设置，不要将凭据写入 JSON，也不要让不同实例指向同一原生库。
-- **跨实例切换与交接隐私。** 实例、模型和思考档位只在当前标签生效且发送前可随时修改（新草稿首次发送才创建会话，目标不可用时不会静默改投）。发往同实例时继续原生会话；发往不同实例时，会等待前序任务与原生队列结束后在当前标签新建独立会话（`Pi A → Codex B → Pi C` 留下三个独立会话，重开 A 仍可继续原任务）。新会话首条消息将公开对话的 Markdown 节选（受 `handoff.maxBytes`［默认 32 KiB］、目标上下文与传输帧限制，优先保留原任务、约束条件与近期对话）与本次输入合并做单次推理。[交接摘要](protocol.zh-CN.md#交接摘要)会自动遮盖复制历史中的常见凭据（替换值，或在无法安全分离时以 `[redacted]` 遮盖整条历史消息），不改动本次输入与源历史；但规则无法识别所有秘密，切换前请确认目标允许接收代码与敏感数据。历史图片、推理过程、工具调用与结果不会复制（本次图片按目标能力发送），再次切换会展开已有交接文本而不读取原会话，删除任一侧均不影响另一侧。
+- **显式跨实例交接与隐私。** 逻辑会话永久归属单一后端实例。已有会话中的 `/model` 仅在所属实例内调整模型和思考档位且只在当前标签生效（新建草稿在首次发送前仍可任选就绪实例，目标不可用时绝不静默改投）。需要换到其他后端实例继续时，运行 `/handoff`（Web 亦可用顶栏菜单「交接到其他后端…」）：`mogud` 读取一致的历史快照，在客户端新开独立可编辑草稿并填入受 `handoff.maxBytes`（默认 32 KiB，优先保留原任务、约束条件与近期对话）约束的 Markdown 节选，期间不启动目标写者、不迁移排队消息也不改动源会话（用户显式提交后，`Pi A → Codex B → Pi C` 留下三个独立会话，重开 A 仍可继续原任务）。[交接摘要](protocol.zh-CN.md#交接摘要)会自动遮盖复制历史中的常见凭据（替换值，或在无法安全分离时以 `[redacted]` 遮盖整条历史消息），不改动源历史；但规则无法识别所有秘密，提交前请审阅草稿并确认目标允许接收代码与敏感数据。历史图片、推理过程、工具调用与结果不会复制，后续交接会展开已有交接文本而不读取原会话，删除任一侧均不影响另一侧。
 - **归档与永久删除。** 归档保留原生历史（浏览器中仍按会话 ID 保留未发送草稿）；永久删除会不可逆地清除原生历史（同时清除草稿和内存附件）。历史文件已丢失的 Pi 会话仍可照常删除，无需重建文件。Codex 会话的一次确认涵盖所有原生成员及 Codex 派生的子线程（若旧版不支持删除或仍有分支/附属线程引用历史，可另行确认归档）。删除不会强停忙碌写者，请先停止再重试。Web「已归档」中的**清空**会无视搜索筛选，永久删除所有项目的已归档会话。
 - **Codex 上下文占用。** TUI 标题栏仅显示 Codex 最近一次上报的上下文占用百分比（未知时显示「上下文」，点击可看详情）。`mogud` 正常退出时将最近 512 个线程的读数缓存到 `<state-dir>/context-v1.json`（仅含身份/历史指纹哈希与用量数值），仅当线程身份与历史版本均匹配时才恢复显示。
 
@@ -84,7 +84,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 - `backends`：原生实例列表，含唯一 `id`、`driver`（`pi` 或 `codex`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`root`、`bin`。
 - `defaultBackend`：新草稿预选默认模型的已启用实例 `id`（默认取第一个启用项；不改变已有会话归属）。
 - `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；原生协议不可见的脱离后台任务仍可能被中断）。
-- `handoff.maxBytes`：跨实例发送复制历史的字节上限（默认 32 KiB；整数 `1`–`16777216`；受目标上下文与帧上限进一步约束）。
+- `handoff.maxBytes`：显式 `session.handoff` 草稿复制历史的字节上限（默认 32 KiB；整数 `1`–`16777216`；受传输帧上限进一步约束）。
 - `planUsage`：布尔值，控制 daemon 级[套餐额度](#套餐额度与账号)跟踪（默认 `false`）。
 - `plugins`：最多 16 个区分大小写且不重复的 Lua 插件 ID，匹配 `[a-z][a-zA-Z0-9_-]{0,31}`（无效时拒绝启动；见 [Lua 插件](plugins.zh-CN.md)）。Telegram 通知由 `tgNotify` 插件经 `plugins/config.json` 配置（见[通知](notifications.zh-CN.md)）；`mogud.json` 不含 `notify` 键。
 - `pluginHttpProxy`：可选代理地址（`http`、`https`、`socks5` 或 `socks5h`，须带主机与端口，不支持凭据、路径或查询；无效值阻止启动）。默认不设置——插件的 `mogu.http.post` 直连并忽略环境代理变量。**设置后地址检查保证会改变：**`mogud` 只连代理（可位于回环或私网），由代理解析主机名并拨号目的地，因此 `mogud` 不再校验解析/拨号 IP 是否为公网。不变的是：URL 仍须为 `https://`，仍拒绝字面 `localhost` 或非公网 IP，仍校验目的主机 TLS 证书，主机名须为 ASCII（国际化域名写 `xn--`），超时、队列及不重试/不重定向限制照旧。仅转发隧道的代理可见主机与端口；使用本机信任 CA 解密 TLS 的代理可读取路径与正文。请只填可信代理并按需在代理侧限制目的地。仅作用于插件 HTTP（套餐额度仍直连）；修改需重启，设置期间启动会打印提示。
@@ -228,7 +228,7 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 - **Mogu 不是沙箱。** 已认证客户端能以 daemon 用户权限运行已启用 agent 及其工具（读写文件、执行命令）。只配对可信设备，遗失及时撤销。
 - **按私钥保护凭据哈希。** `paired-devices.json` 中的哈希也用于向设备证明 `mogud` 身份，泄露后攻击者可冒充 daemon 窃取设备凭据。token 与凭据绝不进入日志、报错或 `--help`。
 - **无跨进程会话锁。** `daemon.lock` 只防两个 daemon 共用同一状态目录；切勿用其他 daemon 或独立原生 CLI 并发写同一会话。
-- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v6`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":6,"auth":2}`。
+- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v7`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":7,"auth":2}`。
 
 ## 套餐额度与账号
 
@@ -321,7 +321,7 @@ systemctl --user status mogud.service
 | 构建 | Go 1.26+ 与 `make`；[Web 构建与测试](testing.zh-CN.md#web-测试与-e2e)另需 Node.js（`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`）与 npm。 |
 | 后端（Pi / Codex） | [后端集成检查](testing.zh-CN.md#pty-与多后端集成检查)使用模拟原生进程；离线检查覆盖 CLI 初始化（`get_state` / App Server init），不验证登录或真实推理，不承诺固定 CLI 版本范围。 |
 | 浏览器 | CI 使用 Chrome，本地套件使用 Chromium（见 [Web 测试与 E2E](testing.zh-CN.md#web-测试与-e2e)）；不保证其他浏览器。 |
-| 客户端 | 匹配**协议 `6`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
+| 客户端 | 匹配**协议 `7`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
 | 插件 | 试用阶段 [Lua API](plugins.zh-CN.md)；升级前请用目标版本测试插件。 |
 
 ## 已知限制

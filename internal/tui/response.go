@@ -37,6 +37,8 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		})
 	case proto.MethodSessionFork:
 		return receiveJSON(res, func(v proto.SessionForked) tea.Cmd { return m.forkReady(r, v) })
+	case proto.MethodSessionHandoff:
+		return receiveJSON(res, func(v proto.SessionHandoffResult) tea.Cmd { return m.handoffReady(r, v) })
 	case proto.MethodSessionToolView:
 		v, _ := decode[proto.ToolViewResult](res)
 		return m.namedReady(r, v), nil
@@ -172,7 +174,7 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 			m.releaseCreation(t)
 		case "bound":
 			if v.LogicalID != "" {
-				t.creationID, t.logicalID, t.projectCwd = "", v.LogicalID, ""
+				t.creationID, t.logicalID, t.projectCwd, t.handoffBackend = "", v.LogicalID, "", ""
 				m.saveTab(t, 0)
 				return m.reopenFor(t, actCreateCheck), nil
 			}
@@ -247,18 +249,14 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 		t.footer.invalidateModels()
 	}
 	t.snapshot, t.ready, t.dirty = s, true, true
-	var release tea.Cmd
-	if t.switchOp == "" {
-		release = m.releasePrevious(t)
-	}
-	cmd := tea.Batch(release, m.snapshotChanged(t, true), m.sessionPreview(t))
+	cmd := tea.Batch(m.snapshotChanged(t, true), m.sessionPreview(t))
 	if r.action == actCreate && r.input != nil && t.sending {
 		// The route directory can change during creation. Don't submit the
 		// frozen input with withdrawn image support or a substituted effort.
 		_, level := m.selectedRoute(t)
 		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID || s.Meta.SelectedRoute != r.model || s.Meta.SelectionVersion != r.version ||
 			s.Meta.ReadOnly || level != s.Meta.SelectedThinking || !m.checkRouteSend(t, r.input.images) {
-			t.restoreDraft(r.draft, r.input.images)
+			t.restoreInput(r.draft, r.input.images, r.input.handoff)
 			t.sending, t.echo = false, nil
 			m.notifyCreation(t, levelWarning, m.tr("Selection changed · review before sending; draft kept", "选择已变化 · 请核对后发送；草稿已保留"))
 			return cmd, nil
@@ -325,6 +323,9 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.method == proto.MethodSessionFork:
 		// A refused fork leaves the source tab alone, whatever the code.
 		m.forkFailed(r, e)
+	case r.method == proto.MethodSessionHandoff:
+		// A refused handoff leaves the source tab alone, whatever the code.
+		m.handoffFailed(r, e)
 	case r.method == proto.MethodSessionSubmit || r.method == proto.MethodSessionNew ||
 		(t != nil && r.action == actCreate && r.method == proto.MethodSessionSubscribe):
 		return m.sendFailed(r, t, e, lost)
@@ -349,7 +350,7 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		}
 		if t != nil && r.logicalID != "" {
 			m.warn(m.tr("Session unavailable · tab and draft retained", "会话不可用 · 已保留标签和草稿"))
-			return m.releasePrevious(t)
+			return nil
 		}
 		return m.fail(m.tr("Opening the session failed ("+e.Code+"): ", "打开会话失败（"+e.Code+"）：") + e.Message)
 	case r.action == actArchivedEdit && r.method == proto.MethodSessionsRestore:
@@ -392,6 +393,10 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 	case r.method == proto.MethodSpeedSet:
 		m.fail(m.tr("Fastmode failed (", "Fastmode 设置失败（") + e.Code + m.tr("): ", "）：") + e.Message)
 	case r.method == proto.MethodModelsPreview:
+		if r.action == actHandoff {
+			m.warn(m.tr("Could not load available backends for handoff", "无法加载可用的目标后端列表"))
+			return nil
+		}
 		if r.action == "" && r.step == 0 {
 			r.step++ // Retry only the background directory read, never the send.
 			return m.call(r, proto.ModelsPreviewParams{Cwd: r.cwd})
@@ -443,7 +448,7 @@ func (m *Model) staleSubmitFailed(t *tab, op string, e *proto.Error) {
 	// one moves this tab. Restore only the rejected input by operation ID.
 	if body, held := t.unsent[op]; held {
 		if inputRejectedBeforeWrite(e) {
-			t.restoreDraft(body.draft, body.images)
+			t.restoreInput(body.draft, body.images, body.handoff)
 			delete(t.unsent, op)
 			delete(t.operations, op)
 			m.warn(m.unsentWarning(t, e.Reason))
@@ -464,20 +469,20 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 		return m.warn(m.tr("Input outcome unknown · not resent · ", "输入结果未知 · 未自动重发 · ") + m.keyLabel("mogu.session.pending") + " · " + line(e.Reason+" "+e.Message))
 	}
 	if t != nil {
-		draft, images := r.draft, []view.Image(nil)
+		draft, images, handoff := r.draft, []view.Image(nil), false
 		if r.input != nil {
-			images = r.input.images
+			images, handoff = r.input.images, r.input.handoff
 		}
 		if r.method == proto.MethodSessionSubmit {
 			// An earlier receipt may already have consumed this body.
 			held := t.unsent[r.op]
-			draft, images = held.draft, held.images
+			draft, images, handoff = held.draft, held.images, held.handoff
 			delete(t.unsent, r.op)
 		} else if t.echo != nil {
-			draft, images = t.echo.draft, t.echo.images
+			draft, images, handoff = t.echo.draft, t.echo.images, t.echo.handoff
 		}
 		t.echo, t.dirty, t.sending = nil, true, false
-		t.restoreDraft(draft, images)
+		t.restoreInput(draft, images, handoff)
 	}
 	notify := m.notify
 	if t != nil && (r.method == proto.MethodSessionNew || r.action == actCreate) {

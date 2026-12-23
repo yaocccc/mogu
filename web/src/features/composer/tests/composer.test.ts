@@ -225,6 +225,32 @@ describe('owner actions', () => {
     expect(env.pending(Methods.SessionCompact)).toBeUndefined()
   })
 
+  it('rejects /handoff with arguments or multiline input and preserves editor on cancel', async () => {
+    const env = await setup()
+    const { install: installHandoff } = await import('@/features/handoff')
+    const uiStore = await import('@/stores/ui')
+    installHandoff()
+    const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { handoff: true } })
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+
+    for (const body of ['/handoff beta', '/handoff\nline 2\nline 3']) {
+      await type(w, body)
+      await w.get('textarea').trigger('keydown', { key: 'Enter' })
+      expect(tab.draft).toBe(body)
+      expect(uiStore.ui.layers).toHaveLength(0)
+      expect(env.pending(Methods.SessionHandoff)).toBeUndefined()
+      expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    }
+
+    // Bare /handoff opens the picker without wiping the editor; canceling keeps /handoff.
+    await type(w, '/handoff')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(uiStore.ui.layers).toHaveLength(1)
+    uiStore.closeLayer()
+    expect(tab.draft).toBe('/handoff')
+  })
+
   it('submits compact directly when granted and reports daemon busy clearly', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { compact: true, compactInstructions: true } })
@@ -1410,41 +1436,42 @@ describe('completion', () => {
 })
 
 describe('session.editor and the model panel', () => {
-  it('stages a local model in the same panel and sends the chosen level without a shared selection', async () => {
+  it('stages a local model on the owning backend and hides foreign backends', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'pi-a', {logicalId:'A', selectedRoute:'pi', activeRoute:'pi',busy:true,intents:['steer','next']})
-    const w = mountComposer(env,tab)
-    const model = {routeId:'pi',model:'m',backendId:'pi',backendName:'Pi',available:true,thinking:['low','high']}
-    const catalog = {routes:[model,{...model,routeId:'cx',backendId:'cx',backendName:'Codex'}]}
-    await env.reply(Methods.SessionModels,catalog)
+    const tab = await liveTab(env, 'pi-a', { logicalId: 'A', source: 'pi', selectedRoute: 'pi', activeRoute: 'pi', busy: true, intents: ['steer', 'next'], actions: { handoff: true } })
+    const w = mountComposer(env, tab)
+    const model = { routeId: 'pi', model: 'm', backendId: 'pi', backendName: 'Pi', available: true, thinking: ['low', 'high'] }
+    const second = { ...model, routeId: 'pi-2', model: 'm2' }
+    const foreign = { ...model, routeId: 'cx', model: 'foreign', backendId: 'cx', backendName: 'Codex' }
+    const catalog = { routes: [model, second, foreign] }
+    await env.reply(Methods.SessionModels, catalog)
     expect(w.get('[data-testid=model-backend]').text()).toBe('Pi')
     await w.get('[data-testid=model-button]').trigger('click')
-    await env.reply(Methods.SessionModels,catalog)
-    click('[data-filter="cx"]')
+    await env.reply(Methods.SessionModels, catalog)
+    expect(document.querySelector('[data-testid="backend-filters"]')).toBeNull()
+    expect(document.querySelector('[data-backend="cx"]')).toBeNull()
+    click('[data-model="m2"]')
     await flush()
-    click('[data-backend="cx"]')
-    await flush()
-    expect(w.get('[data-testid=model-name]').text()).toBe('m')
+    expect(w.get('[data-testid=model-name]').text()).toBe('m2')
     const trigger = w.get('[data-testid=model-button]')
-    expect(trigger.get('[data-testid=model-backend]').text()).toBe('Codex')
-    expect(trigger.text()).not.toContain('Pi')
+    expect(trigger.get('[data-testid=model-backend]').text()).toBe('Pi')
     expect(trigger.attributes('aria-label')).toContain(trigger.attributes('title'))
-    expect(trigger.attributes('title')).toContain('Codex · m')
+    expect(trigger.attributes('title')).toContain('Pi · m2')
     expect(trigger.attributes('title')).toContain('Pi · m')
     await trigger.trigger('click')
-    await env.reply(Methods.SessionModels,catalog)
+    await env.reply(Methods.SessionModels, catalog)
     expect(document.querySelector('[data-testid=model-comparison]')?.textContent).toBe(trigger.attributes('title'))
     slide(0)
     await flush()
     expect(w.get('[data-testid=model-thinking]').text()).toBe('low')
     expect(env.pending(Methods.SessionSelectRoute)).toBeUndefined()
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
-    await type(w,'next request')
+    await type(w, 'next request')
     await w.get('[data-testid=send]').trigger('click')
     expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({
-      session:'pi-a',text:'next request',routeId:'cx',thinking:'low',intent:'next',localRoute:true,
+      session: 'pi-a', text: 'next request', routeId: 'pi-2', thinking: 'low', intent: 'next', localRoute: true,
     })
-    await env.fail(Methods.SessionSubmit,'bad_request')
+    await env.fail(Methods.SessionSubmit, 'bad_request')
     expect(tab.draft).toBe('next request')
   })
 

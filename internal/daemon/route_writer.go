@@ -346,6 +346,10 @@ func (s *Server) blockedRouteWriter(instance string, key driver.NativeKey) bool 
 	return false
 }
 func (h *handle) endRoutes() {
+	if h.routes.handoffCancel != nil {
+		h.routes.handoffCancel()
+		h.routes.handoffCancel = nil
+	}
 	if j := h.routes.sending; j != nil {
 		j.endPreflight()
 	}
@@ -388,4 +392,49 @@ func (h *handle) confirmNeutralIdle() {
 			h.releaseRouteWriter(releaseGraceful, nil)
 		}
 	})
+}
+
+type pathCreation interface {
+	ReserveCreatePath(string) (string, error)
+	CreatedLease(driver.NativeKey, string, string) (string, error)
+}
+
+// Fresh drafts with a file locator reserve a path before opening the writer.
+// Other backends allocate their own identities.
+func reserveNativePath(i driver.Instance, cwd string) (string, error) {
+	if backend.IndexPolicy(i.Kind).Locator == nil {
+		return "", nil
+	}
+	d, ok := i.Driver.(pathCreation)
+	if !ok {
+		return "", driver.ErrUnavailable
+	}
+	path, err := d.ReserveCreatePath(cwd)
+	if path == "" && err == nil {
+		return "", driver.ErrHistory
+	}
+	return path, err
+}
+
+func (s *Server) recordNativeLease(ctx context.Context, i driver.Instance, op, cwd, path string, key driver.NativeKey) error {
+	if backend.IndexPolicy(i.Kind).Locator == nil {
+		return nil
+	}
+	d, ok := i.Driver.(pathCreation)
+	if !ok || path == "" {
+		return driver.ErrHistory
+	}
+	lease, err := d.CreatedLease(key, cwd, path)
+	if err != nil {
+		return err
+	}
+	return s.index.RecordCreateLease(ctx, op, path, lease)
+}
+
+func checkWriterIdle(ctx context.Context, w *execution.Session) error {
+	ok, e := w.ConfirmIdle(ctx)
+	if e == nil && !ok {
+		return driver.ErrBusy
+	}
+	return e
 }

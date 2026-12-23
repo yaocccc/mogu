@@ -120,7 +120,7 @@ func (b *binding) emptyRoot() (driver.History, error) {
 	if e != nil || st.Size() != 0 {
 		return driver.History{}, driver.ErrHistory
 	}
-	return driver.History{Fingerprint: session.RootFingerprint(session.Header{ID: b.src.Key.ID, Cwd: b.cwd})}, nil
+	return driver.History{Fingerprint: session.RootFingerprint(session.Header{ID: b.src.Key.ID, Cwd: b.cwd}), CWD: b.cwd}, nil
 }
 
 // Native state must explicitly report all three activity facts. The field

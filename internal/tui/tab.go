@@ -26,22 +26,22 @@ type tab struct {
 	cachedID     string
 	reminder     bool // transient question from a closed run
 	inlineDialog
-	logicalID, draftRoute, creationID, creationState string
-	pendingCreation                                  *toast // latest unseen creation notice, shown once on activation
-	localRoute, localThinking                        string // next choice in this tab, independent of shared snapshots
-	switchOp, oldSession                             string // first delivery awaiting a receipt, previous subscription
-	listTitle                                        string // session-list fallback, scoped to this tab
-	epoch                                            uint64
-	sendingOp                                        string
-	operations                                       map[string]proto.OperationStatus
-	latest                                           map[string]proto.OperationStatus // ordered receipts, including terminal states
-	unsent                                           map[string]echo                  // local only; discarded on native acceptance
-	uncertain                                        map[string]echo                  // manual recovery only, separate from the active draft
-	id                                               int                              // local, stable for the client's lifetime
-	session                                          string                           // daemon handle; "" for a draft or while (re)opening
-	file                                             string                           // session file; a lost handle is reopened by it
-	cwd                                              string                           // execution directory
-	projectCwd                                       string                           // owning project of a linked draft
+	logicalID, draftRoute, handoffBackend, creationID, creationState string
+	handoffDraft                                                     bool
+	pendingCreation                                                  *toast // latest unseen creation notice, shown once on activation
+	localRoute, localThinking                                        string // next choice in this tab, independent of shared snapshots
+	listTitle                                                        string // session-list fallback, scoped to this tab
+	epoch                                                            uint64
+	sendingOp                                                        string
+	operations                                                       map[string]proto.OperationStatus
+	latest                                                           map[string]proto.OperationStatus // ordered receipts, including terminal states
+	unsent                                                           map[string]echo                  // local only; discarded on native acceptance
+	uncertain                                                        map[string]echo                  // manual recovery only, separate from the active draft
+	id                                                               int                              // local, stable for the client's lifetime
+	session                                                          string                           // daemon handle; "" for a draft or while (re)opening
+	file                                                             string                           // session file; a lost handle is reopened by it
+	cwd                                                              string                           // execution directory
+	projectCwd                                                       string                           // owning project of a linked draft
 
 	explicit      bool // independent card (session, creation or recovered input)
 	slashInput    bool // temporary Home command editor, never the New composer
@@ -99,6 +99,9 @@ type tab struct {
 	// forking: a session.fork request of version forkVersion is in flight.
 	forking     bool
 	forkVersion uint64
+	// handoffing: a session.handoff request of version handoffVersion is in flight.
+	handoffing     bool
+	handoffVersion uint64
 	// images are pasted attachments, referenced as [imageN] in the editor;
 	// pasting counts native clipboard reads in flight, pasteGen discards
 	// them after a clear (attach.go).
@@ -136,6 +139,7 @@ type echo struct {
 	text, draft string
 	from        int          // absolute transcript end when sent, -1 during setup
 	images      []view.Image // attachments, numbered as in draft
+	handoff     bool
 }
 
 const echoID = "mogu:local-echo"
@@ -237,6 +241,16 @@ func (t *tab) echoDelivered() bool {
 func (t *tab) setDraft(text string) {
 	t.comp = completion{}
 	t.editor.SetValue(text)
+	if strings.TrimSpace(text) == "" {
+		t.handoffDraft = false
+	}
+}
+
+func (t *tab) restoreInput(draft string, images []view.Image, handoff bool) {
+	t.restoreDraft(draft, images)
+	if handoff && strings.TrimSpace(draft) != "" {
+		t.handoffDraft = true
+	}
 }
 
 // restoreDraft puts a failed prompt and its images back without discarding

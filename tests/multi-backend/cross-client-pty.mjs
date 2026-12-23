@@ -72,6 +72,12 @@ export function terminal() {
       await keys('\r')
       await until(screen, s => !tabs.test(s), 'resume picker dismissed')
     },
+    async handoff(backendId) {
+      await keys('/handoff\r')
+      await until(screen, s => /Handoff to another backend|交接到其他后端/.test(s), 'handoff picker')
+      await keys(backendId + '\r')
+      await until(screen, s => s.includes('## Current Request'), 'handoff draft ready')
+    },
     selectCodex() { return this.select('cx · codex-fixture') },
     async select(label) {
       await keys('\x0c')

@@ -173,6 +173,7 @@ export function missing(go: string, ts: string, values: Record<string, Record<st
     ['Phase', values.Phases],
     ['Status', values.Statuses],
     ['Fork', values.ForkReasons],
+    ['Handoff', values.HandoffReasons],
     ['Notice', values.NoticeCodes],
   ]
   for (const [prefix, table] of groups) {
@@ -197,6 +198,7 @@ const tables = {
   Phases: wire.Phases,
   Statuses: wire.Statuses,
   ForkReasons: wire.ForkReasons,
+  HandoffReasons: wire.HandoffReasons,
   NoticeCodes: wire.NoticeCodes,
 } as unknown as Record<string, Record<string, string>>
 
@@ -301,6 +303,11 @@ describe('wire contract with the Go definitions', () => {
       operationId: input.operationId, logicalId: 'logical', state: 'queued', seq: 2, routeId: input.routeId,
     } satisfies wire.MethodResults['session.submit']
     void result
+  })
+
+  it('maps session.handoff to SessionHandoffParams and SessionHandoffResult', () => {
+    expectTypeOf<wire.MethodParams['session.handoff']>().toEqualTypeOf<wire.SessionHandoffParams>()
+    expectTypeOf<wire.MethodResults['session.handoff']>().toEqualTypeOf<wire.SessionHandoffResult>()
   })
 
   it('protocol version matches', () => {

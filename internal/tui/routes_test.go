@@ -567,9 +567,10 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	x.epoch = 1
 	x.commands = []proto.Command{{Name: "old"}}
 	x.commandsLoaded = true
-	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "ID", BindingEpoch: 2, SelectedRoute: "B", ActiveRoute: "A", Source: "pi", File: "/pi/file"}
-	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "queued", LogicalID: "ID", State: "queued", RouteID: "A", Thinking: "high"}}
-	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+	piSecond := proto.ModelRoute{RouteID: "B2", BackendID: "pi", BackendName: "main", Provider: "p", Model: "second", Available: true, Thinking: []string{"high"}}
+	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "ID", BindingEpoch: 2, SelectedRoute: "B2", ActiveRoute: "B", Source: "pi", File: "/pi/file"}
+	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "queued", LogicalID: "ID", State: "queued", RouteID: "B", Thinking: "high"}}
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: append(routeRowsFixture(), piSecond)}
 	m.snapshotChanged(x, true)
 	require.That(t, x.epoch == 2 && !x.commandsLoaded && len(x.commands) == 0, "cache survived epoch change")
 	m.receive(client.Message{Frame: proto.Frame{Result: raw(proto.CommandsResult{Commands: []proto.Command{{Name: "late"}}})}, Tag: request{method: proto.MethodSessionCommands, tab: x.id, session: x.session, epoch: 1}})
@@ -578,7 +579,7 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	m.receive(client.Message{Frame: proto.Frame{Event: proto.EventSessionEditor, Data: raw(proto.EditorText{Session: "h", Text: "old writer"})}})
 	require.That(t, x.editor.Value() == "safe", "unscoped editor replaced draft")
 	lines := strings.Join(append(m.queueLines(x, 80), m.extraLines(x, 80)...), "\n")
-	for _, s := range []string{"cx", "high", "pi"} {
+	for _, s := range []string{"shared", "second", "high", "pi"} {
 		require.That(t, strings.Contains(lines, s), lines)
 	}
 	press(t, m, dequeueKey(m))

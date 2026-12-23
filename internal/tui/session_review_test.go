@@ -392,8 +392,8 @@ func TestRouteDefaultsLabelsIntentsAndAvailability(t *testing.T) {
 	require.That(t, routedIntent(x, false) == "steer" && routedIntent(x, true) == "next", "ignored intents")
 	s.Intents = []string{"followUp"}
 	require.That(t, routedIntent(x, true) == "followUp", "ignored followUp")
-	s.SwitchState = "transferring"
-	require.That(t, strings.Contains(strings.Join(m.extraLines(x, 80), ""), "移交中"), "missing switch state")
+	s.SwitchState = "dispatching"
+	require.That(t, strings.Contains(strings.Join(m.extraLines(x, 80), ""), "派发中"), "missing switch state")
 }
 
 func TestApprovalKeyboardKeepsDraftAndImage(t *testing.T) {

@@ -643,6 +643,8 @@ def handle(frame):
         ack(i)
         return note('thread/deleted', threadId=tid)
     if m == 'thread/read':
+        while (HOME / 'hold-read').exists():
+            time.sleep(0.01)
         if tid in background and (mode := conf.get('finishCommand')):
             source, turn_id, command = background[tid]
             if mode == 'matching':

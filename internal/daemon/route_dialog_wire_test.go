@@ -86,7 +86,7 @@ func (f *dialogBackend) takeAnswer(t *testing.T, details ...any) driver.Answer {
 }
 
 func newDialogBackend(id, kind string) *dialogBackend {
-	return &dialogBackend{drivertest.New(drivertest.Config{Kind: kind, Namespace: id, PublicHistory: []string{"task", "result"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "local", ID: id}}}), make(chan *dialogWriter, 1), make(chan driver.Answer, 8), make(chan error, 2)}
+	return &dialogBackend{drivertest.New(drivertest.Config{Kind: kind, Namespace: id, PublicHistory: []string{"task", "result"}, Models: []driver.Model{{Provider: "local", ID: id}}}), make(chan *dialogWriter, 1), make(chan driver.Answer, 8), make(chan error, 2)}
 }
 func dialogFixture(t *testing.T, cwd string, instances ...driver.Instance) fixture {
 	t.Helper()
@@ -287,71 +287,4 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 		}
 	}
 	require.That(t, found, "no dialog patch")
-}
-
-// Only an explicit target subscription may answer a pre-ACK approval.
-func TestMultiBackendHandoffDialogBeforeAck(t *testing.T) {
-	cwd := t.TempDir()
-	src, dst := newDialogBackend("a", "fake"), newDialogBackend("b", "fake")
-	f := dialogFixture(t, cwd, driver.Instance{ID: "a", Kind: "fake", Health: driver.Ready, Driver: src}, driver.Instance{ID: "b", Kind: "fake", Health: driver.Ready, Driver: dst})
-	sender, answerer := f.connect(t), f.connect(t)
-	preview := callResult[proto.ModelsPreviewResult](sender, "models.preview", map[string]string{"cwd": cwd})
-	routes := map[string]string{}
-	for _, r := range preview.Routes {
-		routes[r.BackendID] = r.RouteID
-	}
-	opened := callResult[proto.SessionOpened](sender, "session.new", map[string]string{"cwd": cwd, "routeId": routes["a"], "creationId": "source"})
-	h := opened.Session.Session
-	meta := sender.snapshot(h).Meta
-	answerer.snapshot(h)
-	sw := <-src.opened
-	submit := func(target, txt string, v uint64) uint64 {
-		return sender.send("session.submit", map[string]any{"session": h, "routeId": routes[target], "operationId": target, "expectedSelectionVersion": v, "text": txt, "intent": "next"})
-	}
-	var op proto.OperationStatus
-	err := sender.wait(submit("a", "task", meta.SelectionVersion), &op)
-	require.That(t, err == nil && op.State == "accepted", op, err)
-	require.NoError(t, src.AppendAssistant(sw.Source().Key, op.NativeReceipt, "answer", "result"))
-	require.NoError(t, src.Emit(sw.Binding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
-	waitFor(t, 2*time.Second, "confirmed source", func() bool {
-		sender.call("operations.get", map[string]string{"operationId": "a"}, &op)
-		return op.State == "completed"
-	})
-	pick := callResult[proto.SelectionResult](sender, "session.selectRoute", map[string]any{"session": h, "routeId": routes["b"], "expectedSelectionVersion": meta.SelectionVersion})
-	entered, release := make(chan struct{}, 1), make(chan struct{})
-	dst.Plan("b", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release}})
-	id := submit("b", "new input", pick.SelectionVersion)
-	waitRouteSignal(t, entered, 3*time.Second, "no target send")
-	dw := <-dst.opened
-	d := driver.Dialog{ID: "42/occurrence-1", Method: "input", Title: "Tool input", Message: "Which fixture file?"}
-	require.NoError(t, dst.Emit(dw.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn-1", ItemID: "input-1", Dialog: &d}))
-	var pending proto.OperationStatus
-	answerer.call("operations.get", proto.OperationRef{OperationID: "b"}, &pending)
-	require.That(t, pending.TargetLogicalID != "" && pending.TargetLogicalID != meta.LogicalID && pending.State == "send_attempting", pending)
-	target := coldEdge(t, edgeFixture{fixture: f, w: answerer}, pending.TargetLogicalID)
-	q := answerer.singleRouteDialog(target.Session, 3*time.Second)
-	require.That(t, q.BindingEpoch == dw.Source().Epoch && q.Message == d.Message && len(answerer.snapshot(h).Meta.Dialogs) == 0, q)
-	choice := "fixture.txt"
-	v := proto.DialogResponse{Session: h, Dialog: q.ID, BindingEpoch: &meta.BindingEpoch, Value: &choice}
-	answerer.fails(proto.CodeNotFound, "session.dialog", v)
-	v.Session = target.Session
-	stale := q.BindingEpoch + 1
-	v.BindingEpoch = &stale
-	answerer.fails(proto.CodeUnavailable, "session.dialog", v)
-	v.BindingEpoch = &q.BindingEpoch
-	dst.results <- nil
-	answerer.call("session.dialog", v, nil)
-	got := <-dst.answers
-	require.That(t, got.Source == dw.Source() && got.ID == d.ID && got.Value != nil && *got.Value == choice, got)
-	select {
-	case extra := <-src.answers:
-		t.Fatal("source got target answer", extra)
-	default:
-	}
-	close(release)
-	err = sender.wait(id, &op)
-	require.That(t, err == nil && op.State == "accepted" && op.TargetLogicalID == target.LogicalID, op, err)
-	if dst.Counts().AcceptedTurns != 1 {
-		t.Fatal(dst.Counts())
-	}
 }

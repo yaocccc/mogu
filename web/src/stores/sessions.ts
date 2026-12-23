@@ -6,7 +6,7 @@ import { lookup } from './lookup'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
-import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
+import { forgetQueued, keepQueued, queuedIds, resolveQueued } from './queuedInput'
 import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, historyRoute, identity, initialRoute, matchesSession, newOperationId, nextRoute, noUsableModels, preferredSpeed, preferredThinking, routeOwner, uncertain } from './routes'
 import { loadPreview, pendingPreview, previewKey, previews } from './modelPreviews'
 import type { DaemonInfo, SessionInfo, DequeueResult, ModelRoute, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
@@ -79,6 +79,12 @@ export interface Tab {
   missingReceipts?: Set<string>
   creationId?: string
   creationReleased?: boolean
+  /** Destination backend pinned by explicit session.handoff before session creation. */
+  handoffBackend?: string
+  /** True while the unsent composer draft carries an explicit handoff context. */
+  handoff?: boolean
+  /** True while the in-flight pending input carries an explicit handoff context. */
+  pendingHandoff?: boolean
   logicalId?: string
   // Last unresolved client request, persisted before its first write.
   receipt?: OperationStatus
@@ -151,7 +157,6 @@ export interface SessionViewport {
 interface Runtime {
   viewport?: SessionViewport
   titleVersion?: number
-  provisional?: string
   subToken?: { buffer?: Patch[], cancelWait?: () => void }
   inFlight?: Promise<Snapshot>
   recoverAfter?: number
@@ -171,9 +176,6 @@ function rt(tab: Tab): Runtime {
   let r = runtime.get(tab.id)
   if (!r) {
     r = { openToken: 0, leftAt: 0, calmSince: 0 }
-    if (tab.receipt?.state === 'send_attempting' && tab.receipt.targetLogicalId === tab.logicalId) {
-      r.provisional = tab.receipt.operationId
-    }
     runtime.set(tab.id, r)
   }
   return r
@@ -337,6 +339,7 @@ function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
     phase: 'draft',
     snapshot: null,
     draft: saved?.draft ?? '',
+    handoff: saved?.handoff || undefined,
     pending: '',
     sending: false,
     unread: false,
@@ -437,7 +440,7 @@ function releaseCreation(tab: Tab) {
   // it to New while that workspace is unchanged and no project supersedes it.
   const cwd = chatCwd()
   const moved = draftProject(tab) !== cwd && (workspace.project || rt(tab).defaultAtCreation !== cwd)
-  if (moved || freshDraft.value || stash.fresh || !saved || saved.fresh || hasDraftImages()) tab.creationReleased = true
+  if (tab.handoffBackend || moved || freshDraft.value || stash.fresh || !saved || saved.fresh || hasDraftImages()) tab.creationReleased = true
   else tab.creationId = undefined
 }
 
@@ -495,6 +498,39 @@ export function startDraft(): void {
   })
 }
 
+/**
+ * Open an independent editable draft prepared by explicit session.handoff.
+ * Never overwrites the daemon's fresh New session draft or the source tab.
+ */
+export function openHandoffDraft(init: {
+  cwd: string
+  projectCwd?: string
+  draft: string
+  staged?: Staged
+  targetBackend: string
+  background?: boolean
+}): Tab {
+  const tab = addTab({
+    cwd: init.cwd || chatCwd(),
+    ...(init.projectCwd && init.projectCwd !== init.cwd ? { projectCwd: init.projectCwd } : {}),
+    draft: init.draft,
+    staged: init.staged ? { ...init.staged } : {},
+    handoffBackend: init.targetBackend,
+    handoff: true,
+    creationId: localId('draft'),
+    creationReleased: true,
+    unread: !!init.background,
+  })
+  if (!init.background) activate(tab.id)
+  persist()
+  if (!init.background) {
+    void nextTick(() => {
+      if (activeTab.value === tab) ui.inputFocus++
+    })
+  }
+  return tab
+}
+
 export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'session' | 'file' | 'cwd'>> {
   modified?: number
   workingStartedAt?: number
@@ -535,7 +571,10 @@ function identify(tab: Tab, logicalId: string) {
   if (tab.logicalId === logicalId) return
   const parked = !tab.logicalId && tabByLogicalId(logicalId)
   if (parked && parked.phase === 'parked' && !hasUnresolvedInput(parked)) {
-    tab.draft ||= parked.draft
+    if (!tab.draft && parked.draft) {
+      tab.draft = parked.draft
+      if (parked.handoff) tab.handoff = true
+    }
     tab.staged = { ...parked.staged, ...tab.staged }
 
     tab.file ||= parked.file
@@ -608,22 +647,24 @@ function removeTab(id: string): void {
 function retire(tab: Tab): void {
   const text = [tab.pending, tab.draft].filter((x) => x.trim()).join('\n')
   const cwd = tab.cwd || chatCwd()
+  const handoff = !!(tab.pendingHandoff || tab.handoff)
   const wasActive = sessions.activeId === tab.id
   if (wasActive) sessions.activeId = ''
   removeTab(tab.id)
-  const recovered = text && keepUnsent(cwd, text)
+  const recovered = text && keepUnsent(cwd, text, handoff)
   if (wasActive && recovered && !pinned.value) activate(recovered.id)
   else if (wasActive) fallbackDraft()
 }
 
 // Keep unsent text on its original host, never in another host's composer.
-function keepUnsent(cwd: string, text: string) {
+function keepUnsent(cwd: string, text: string, handoff = false) {
   const d = ensureDraft(chatCwd() || cwd)
   if (d.cwd !== cwd) {
     // A lost session's input must not be appended to a different checkout.
-    return addTab({ cwd, draft: text, creationId: localId('draft'), creationReleased: true })
+    return addTab({ cwd, draft: text, ...(handoff && { handoff: true }), creationId: localId('draft'), creationReleased: true })
   }
   d.draft = d.draft ? text + '\n' + d.draft : text
+  if (handoff) d.handoff = true
 }
 
 /**
@@ -820,7 +861,9 @@ function queueSweep(): void {
 
 export function setDraft(id: string, text: string): void {
   const tab = getTab(id)
-  if (tab) tab.draft = text
+  if (!tab) return
+  tab.draft = text
+  if (!text.trim()) delete tab.handoff
 }
 
 /**
@@ -1008,7 +1051,10 @@ async function reopen(tab: Tab, recoveringCreation?: string): Promise<void> {
       // Another view already shows it: keep one view per session.
       const wasActive = sessions.activeId === cur.id
       if (wasActive) sessions.activeId = ''
-      if (!other.draft && cur.draft) other.draft = cur.draft
+      if (!other.draft && cur.draft) {
+        other.draft = cur.draft
+        if (cur.handoff) other.handoff = true
+      }
       rt(other).viewport ??= r.viewport
       removeTab(cur.id)
       if (wasActive) activate(other.id)
@@ -1143,15 +1189,17 @@ function onPatch(p: Patch): void {
 
 // ---- sending ----
 
-function restoreDraft(tab: Tab, text: string): void {
+function restoreDraft(tab: Tab, text: string, handoff = false): void {
   tab.pending = ''
+  delete tab.pendingHandoff
   tab.sending = false
   if (!text) return
   tab.draft = [text, tab.draft].filter(Boolean).join('\n')
+  if (handoff) tab.handoff = true
 }
 
-function sendFailed(tab: Tab, text: string, e: unknown): void {
-  restoreDraft(tab, text)
+function sendFailed(tab: Tab, text: string, e: unknown, handoff = false): void {
+  restoreDraft(tab, text, handoff)
   if (errorCode(e) === Codes.Unknown) {
     toast('error', t('Send result unknown; not retried. Draft restored, check before sending again · ', '发送结果未知，未自动重发；草稿已恢复，请确认后再发送 · ') + errorMessage(e))
   } else {
@@ -1198,61 +1246,15 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
     }
     void queryReceipt(tab, tab.receipt.operationId) // independent of the new submit
   }
+  const handoff = !!tab.handoff
   tab.sending = true
   tab.pending = text
+  tab.pendingHandoff = handoff || undefined
   tab.draft = ''
+  delete tab.handoff
   // An idle next send shows its input until the native user item arrives.
   if (!meta?.busy && !opts.behavior) tab.firstEcho = { operationId: '', text, images, from: transcriptEnd(tab.snapshot) }
-  return submitOperation(tab, text, { ...opts, images }, owner)
-}
-
-// Keep the same local tab (including edits and attachments). Reopen by ID
-// with a new subscription so no source history or dialog crosses the boundary.
-function followSubmission(tab: Tab, op: OperationStatus) {
-  const target = op.targetLogicalId
-  if (!target || !ownsSubmission(op)) return
-  const r = rt(tab)
-  const rollback = unsent(op) && r.provisional === op.operationId
-  const delivered = op.state === 'failed' && (op.reason === 'turn_failed' || op.reason === 'interrupted')
-  if (!rollback && !delivered && !['send_attempting', 'accepted', 'completed', 'unknown'].includes(op.state)) return
-  // A backend can ask for approval before acknowledging the first message.
-  // A definite refusal at that point returns this tab to the source.
-  if (op.state === 'send_attempting' && tab.logicalId === op.logicalId) r.provisional = op.operationId
-  if (r.provisional === op.operationId && op.state !== 'send_attempting') r.provisional = undefined
-  const destination = rollback ? op.logicalId : target
-  if (tab.logicalId === destination) return
-  // A receipt can be nested in a snapshot. Finish installing that snapshot
-  // before detaching its handle, and ignore any superseded receipt.
-  queueMicrotask(() => {
-    if (getTab(tab.id) !== tab || tab.operations?.get(op.operationId)?.state !== op.state ||
-        !tab.logicalId || !matchesSession(op, tab.logicalId) || tab.logicalId === destination) return
-    const other = tabByLogicalId(destination)
-    if (other) {
-      // A reload may have seeded the new live handle before the receipt.
-      if (other.id === sessions.activeId || other.draft || other.sending) {
-        if (tab.id === sessions.activeId) activate(other.id)
-        return
-      }
-      if (sessions.active.includes(other.id)) follow(tab)
-      removeTab(other.id)
-    }
-    release(tab)
-    tab.logicalId = destination
-    tab.file = ''
-    tab.listTitle = undefined
-    tab.unread = false
-    // Keep receipt IDs of this author's waiting messages until the daemon
-    // either moves them or confirms cancellation. Do not show them as pending
-    // on the new handle until its own snapshot or event confirms membership.
-    const waiting = [...tab.operations?.values() ?? []].filter(o => o.state === 'queued' && ownsSubmission(o))
-    tab.operations = new Map(waiting.map(o => [o.operationId, o]))
-    tab.operations.set(op.operationId, op)
-    tab.receipt = terminal(op) ? undefined : op
-    tab.pendingIds = new Set(tab.receipt ? [op.operationId] : [])
-    tab.missingReceipts = undefined
-    persist()
-    wake(tab)
-  })
+  return submitOperation(tab, text, handoff, { ...opts, images }, owner)
 }
 
 // Keep recent high-water marks, but never evict a live or uncertain operation.
@@ -1286,20 +1288,7 @@ function pinReceipt(tab: Tab, id: string) {
 }
 
 function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) {
-  // A target may have been auto-subscribed before the handoff receipt arrives.
-  // Let the initiating view follow it before the target can consume its input.
-  if (op.targetLogicalId === tab.logicalId && op.logicalId !== tab.logicalId) {
-    const source = tabByLogicalId(op.logicalId)
-    if (source && (source.receipt?.operationId === op.operationId || source.operations?.has(op.operationId)) && ownsSubmission(op)) tab = source
-  }
-  if (tab.logicalId && !matchesSession(op, tab.logicalId)) {
-    restoreFollower(tab, op)
-    return
-  }
-  if (op.targetLogicalId && tab.logicalId !== op.targetLogicalId && !ownsSubmission(op)) {
-    tab.pendingIds?.delete(op.operationId)
-    return
-  }
+  if (tab.logicalId && !matchesSession(op, tab.logicalId)) return
   tab.missingReceipts?.delete(op.operationId)
   const known = tab.operations ??= new Map()
   const own = tab.receipt?.operationId === op.operationId
@@ -1318,7 +1307,6 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   if (!op.seq && previous?.seq) op = {...op, seq:previous.seq}
   known.set(op.operationId, op)
   if (own) tab.receipt = terminal(op) ? undefined : op
-  followSubmission(tab, op)
   resolveQueued(tab, op)
   pruneOperations(tab, op.operationId)
   if (op.state === 'failed' && op.reason !== 'dequeued') toast('warning', failureMessage(op.reason))
@@ -1328,24 +1316,15 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
 const failureLabel = messages({
   interrupted: ['Turn interrupted (input delivered, not retried)', '轮次被中断（输入已送达，未重发）'],
   turn_failed: ['Turn failed (input delivered, not retried)', '轮次失败（输入已送达，未重发）'],
-  handoff_credential_material: [
-    'Required history may contain sensitive data. Nothing was sent. Switch back to continue or start a new session on the target backend.',
-    '必要历史可能含敏感信息，未发送。可切回原后端继续，或在目标后端新建会话。',
-  ],
-  handoff_budget: ['Required history exceeds the handoff limit. Choose a model with more room or start a new session.', '必要历史超出交接容量，请选择上下文更大的模型或新建会话。'],
-  handoff_model_window_unconfirmed: ['Cannot verify the target model’s context size. Check the model settings.', '无法确认目标模型的上下文大小，请检查模型配置。'],
-  handoff_model_unconfirmed: ['Cannot verify the target model. Reopen the model menu to check available models.', '无法确认目标模型可用，请重新打开模型面板检查。'],
   unsupported_images: ['Choose a model that accepts images or remove the attachments.', '请选择支持图片的模型，或移除图片附件。'],
-  handoff_image_readback_unsupported: ['The target cannot verify image attachments during handoff. Send text first.', '交接时无法核验图片附件，请先发送纯文字。'],
-  handoff_unextractable_text: ['Required history has no usable text. Switch back or start a new session with the necessary context.', '必要历史中有无法提取的文字。可切回原后端，或新建会话补充上下文。'],
-  source_tail_unverified: ['The source history may have changed. Check its latest messages before sending again.', '原会话末尾可能有变化，请核对最新消息后再发送。'],
-  target_unverified: ['Cannot confirm the target session is ready. Switch back or start a new session on the target backend.', '无法确认目标会话已就绪。可切回原后端，或在目标后端新建会话。'],
-  handoff_unverified: ['Cannot verify the handoff. Reopen the source session and check its history.', '交接准备未通过核验，请重新打开原会话并检查历史。'],
+  handoff_required: [
+    'Cannot switch backends in an existing session. Use /handoff to prepare a draft on another backend.',
+    '已有会话不能直接切换后端。请使用 /handoff 为其他后端准备交接草稿。',
+  ],
 })
 
 function failureMessage(reason?: string) {
-  const key = reason === 'handoff_model_text_input_unconfirmed' ? 'handoff_model_unconfirmed' : reason
-  return failureLabel(key) ?? t('Operation failed: ', '操作失败：') + routeLabel(reason)
+  return failureLabel(reason) ?? t('Operation failed: ', '操作失败：') + routeLabel(reason)
 }
 
 export function pendingOperations(tab: Tab) {
@@ -1403,13 +1382,17 @@ async function recoverCreation(tab: Tab, logicalId: string) {
     openSession(target, true)
     return
   }
-  const { creationId, projectCwd } = tab
+  const { creationId, projectCwd, handoffBackend } = tab
   tab.logicalId = logicalId
   delete tab.projectCwd
   tab.creationId = undefined
+  delete tab.handoffBackend
   await reopen(tab, creationId)
   // A handle collision can return this tab to a separate draft.
-  if (!tab.logicalId && projectCwd) tab.projectCwd = projectCwd
+  if (!tab.logicalId) {
+    if (projectCwd) tab.projectCwd = projectCwd
+    if (handoffBackend) tab.handoffBackend = handoffBackend
+  }
   if (getTab(tab.id) === tab) follow(tab)
 }
 
@@ -1482,9 +1465,15 @@ async function createSessionForTab(
       tab.projectCwd !== project || tab.cwd !== cwd) {
     throw new Error(t('Worktree selection changed before sending', '发送前工作树选择已改变'))
   }
-  const route = initialRoute(catalog, { staged })
+  const route = initialRoute(catalog, { staged, handoffBackend: tab.handoffBackend })
   if (!route) {
-    throw new Error(catalog.routes?.some(r => r.available) ? chooseModel() : `${noUsableModels()}. ${checkModelHost()}`)
+    if (!catalog.routes?.some(r => r.available)) {
+      throw new Error(`${noUsableModels()}. ${checkModelHost()}`)
+    }
+    if (tab.handoffBackend) {
+      throw new Error(t('Handoff target backend is unavailable. Choose a model in /model before sending.', '交接目标后端当前不可用，请在 /model 中重新选择模型后再发送。'))
+    }
+    throw new Error(chooseModel())
   }
   if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
   const creationId = newOperationId()
@@ -1505,6 +1494,7 @@ async function createSessionForTab(
   tab.file = info.file || ''
   tab.session = info.session
   tab.staged = {}
+  delete tab.handoffBackend
   tab.creationId = undefined
   tab.receipt = undefined
   setAttempting(false)
@@ -1547,7 +1537,7 @@ async function waitSubmitCatalog(tab: Tab, m: SessionMeta, key: string, routeId:
   return previews.value[key]
 }
 
-async function submitOperation(tab: Tab, text: string, { images, behavior, onSubmit }: SendOptions, commandOwner?: string): Promise<boolean> {
+async function submitOperation(tab: Tab, text: string, handoff: boolean, { images, behavior, onSubmit }: SendOptions, commandOwner?: string): Promise<boolean> {
   const gen = connection.generation
   const check = () => {
     if (getTab(tab.id) !== tab || gen !== connection.generation || !isOpen()) throw new Error('connection changed')
@@ -1601,25 +1591,28 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
     // An idle send may be queued by the daemon while the backend briefly settles;
     // capture before merging, since a queued receipt clears firstEcho.
     const idleSend = tab.firstEcho?.operationId === operationId
-    keepQueued(tab.receipt, text, images)
+    keepQueued(tab.receipt, text, images, handoff)
     tab.pending = ''
+    delete tab.pendingHandoff
     onSubmit?.()
     persist()
     attempting = true
     const membership = tab.pendingIds
-    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, localRoute: true, thinking: thinking ?? '', expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
+    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, localRoute: true, ...(handoff ? { handoff: true } : {}), thinking: thinking ?? '', expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
     check()
     if (op.logicalId !== m.logicalId || op.operationId !== operationId) throw new Error('receipt identity mismatch')
     attempting = false
     const latest = mergeOperation(tab, op, membership === tab.pendingIds)
+    const admitted = !!latest && ['accepted','completed','settled','queued'].includes(latest.state)
     if (latest?.state === 'queued') {
       if (!idleSend) toast('info', t('Queued for the next turn', '已排入下轮队列'))
       void queryReceipt(tab, operationId)
     } else if (latest && uncertain(latest)) toast('warning', t('Outcome unconfirmed · not retried', '结果未确认 · 未重发'))
     tab.pending = ''
+    delete tab.pendingHandoff
     tab.sending = false
     persist()
-    return !!latest && ['accepted','completed','settled','queued'].includes(latest.state)
+    return admitted
   } catch (e) {
     if (getTab(tab.id)) {
       if (tab.firstEcho?.operationId === submitted) tab.firstEcho = undefined
@@ -1628,13 +1621,14 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
         tab.receipt = undefined
         if (!submitted) releaseCreation(tab)
         if (submitted) resolveQueued(tab, {operationId: submitted, logicalId: tab.logicalId!, state:'interrupted_unsent'})
-        else restoreDraft(tab, text)
+        else restoreDraft(tab, text, handoff)
         tab.sending = false
         toast('warning', e.reason === 'reconciliation_required'
           ? t('Write blocked: an outcome is unconfirmed or native history has not been verified · draft restored', '写入被阻止：存在结果未确认的操作或原生历史尾部尚未核验 · 草稿已恢复')
           : t('Not submitted · draft restored: ', '未提交 · 草稿已恢复：') + (e.reason === 'unsupported_images' ? failureMessage(e.reason) : routeLabel(errorMessage(e))))
       } else if (submitted) {
         tab.pending = ''
+        delete tab.pendingHandoff
         tab.sending = false
         if (e instanceof MoguError && !e.local && e.code !== Codes.Unknown && tab.receipt?.operationId === submitted) void queryReceipt(tab,submitted)
         if (!tab.operations?.get(submitted) || uncertain(tab.operations.get(submitted)!))
@@ -1643,7 +1637,7 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
         // A late preview reply must not restore the input a second time after pagehide.
         if (!tab.sending && tab.creationReleased) return false
         if (tab.creationId && !tab.receipt && !attempting) releaseCreation(tab)
-        sendFailed(tab, text, e)
+        sendFailed(tab, text, e, handoff)
       }
       persist()
     }
@@ -1728,6 +1722,7 @@ function persist(removed?: Set<string>): void {
         const preview = tab.sending && !tab.receipt
         creations.push({
           cwd: tab.cwd, projectCwd: tab.projectCwd, id: tab.creationId,
+          ...(tab.handoffBackend ? { handoffBackend: tab.handoffBackend } : {}),
           preview, released: !preview && tab.creationReleased, data,
         })
       }
@@ -1775,8 +1770,8 @@ function restore(info: DaemonInfo): void {
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
     stash.fresh = saved?.fresh
-    for (const {cwd, projectCwd, id, released, preview, data} of saved?.creations ?? []) {
-      addTab({ cwd, ...(projectCwd && { projectCwd }), creationId: id, creationReleased: released || preview }, data)
+    for (const {cwd, projectCwd, id, handoffBackend, released, preview, data} of saved?.creations ?? []) {
+      addTab({ cwd, ...(projectCwd && { projectCwd }), ...(handoffBackend && { handoffBackend }), creationId: id, creationReleased: released || preview }, data)
     }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
@@ -1887,7 +1882,7 @@ export const installSessionStore = once(() => {
     queueSweep() // the final idle live update may arrive after the last patch
   })
   onEvent(Events.SessionOperationChanged, op => {
-    const tab = (op.targetLogicalId && tabByLogicalId(op.targetLogicalId)) || tabByLogicalId(op.logicalId)
+    const tab = tabByLogicalId(op.logicalId)
       || sessions.tabs.find(x => x.operations?.has(op.operationId))
     if (!tab) return
     mergeOperation(tab, op)
@@ -1991,7 +1986,7 @@ export const installSessionStore = once(() => {
   })
   watch(
     () => [sessions.activeId, stash.fresh, sessions.tabs.map(t => [
-      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId,
+      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId, t.handoffBackend, t.handoff,
       t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
       t.staged.routeId, t.staged.thinking,
     ])],
@@ -2009,7 +2004,7 @@ export const installSessionStore = once(() => {
         for (const tab of sessions.tabs) {
           if (!previewingCreation(tab)) continue
           separateDraft(tab)
-          restoreDraft(tab, tab.pending)
+          restoreDraft(tab, tab.pending, !!tab.pendingHandoff)
         }
       }
       persist()

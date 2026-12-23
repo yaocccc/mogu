@@ -39,7 +39,7 @@ RACE_PACKAGE_PREFIXES = (
 RACE_FILE_PATTERNS = (
     re.compile(
         r"^internal/daemon/(?:server|handle|binding(?:_[^/]+)?|idle|logical(?:_[^/]+)?|"
-        r"route_[^/]+|native_handoff|transfer_dispatch|turn_reconcile|input_queue|"
+        r"route_[^/]+|native_handoff|turn_reconcile|input_queue|"
         r"interaction|projection|reload|requests)\.go$"
     ),
     re.compile(r"^internal/daemon/backend/pi/(?:binding|dialog|driver|idle_proof|live_history|mcp)\.go$"),
@@ -228,7 +228,7 @@ def map_web_e2e(path: str) -> tuple[bool, list[str]]:
         name = os.path.basename(path)
         if name in ("ContextDialog.vue", "HeaderStatus.vue"):
             return False, ["e2e/context.spec.mjs", "e2e/composer.spec.mjs"]
-        if name.startswith(("Route", "Model")) or name in ("HandoffHint.vue", "models.ts"):
+        if name.startswith(("Route", "Model")) or name == "models.ts":
             return False, ["e2e/composer.spec.mjs", "e2e/multi-backend.spec.mjs"]
         return False, ["e2e/composer.spec.mjs", "e2e/mobile-composer.spec.mjs"]
     if path.startswith("web/src/features/transcript/"):
@@ -263,6 +263,8 @@ def map_web_e2e(path: str) -> tuple[bool, list[str]]:
         return False, ["e2e/themes.spec.mjs"]
     if path.startswith("web/src/features/fork/"):
         return False, ["e2e/worker.spec.mjs", "e2e/transcript.spec.mjs", "e2e/sidebar.spec.mjs"]
+    if path.startswith("web/src/features/handoff/"):
+        return False, ["e2e/multi-backend.spec.mjs"]
     if path.startswith("web/src/shell/"):
         if os.path.basename(path) == "HeaderMenu.vue":
             return False, ["e2e/shell.spec.mjs", "e2e/archive.spec.mjs", "e2e/mobile-nav.spec.mjs"]
@@ -362,7 +364,6 @@ def map_go_e2e(path: str) -> list[str]:
         return ["e2e/codex-live.spec.mjs", "e2e/multi-backend.spec.mjs"]
     if path.startswith("internal/daemon/handoff/") or path in (
         "internal/daemon/native_handoff.go",
-        "internal/daemon/transfer_dispatch.go",
         "internal/daemon/route_models.go",
         "internal/daemon/speed.go",
     ):

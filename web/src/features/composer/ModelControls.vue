@@ -7,7 +7,7 @@ import { daemon } from '@/stores/daemon'
 import { ui } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
-import { bindingKey, nextRoute, preferredThinking, routeLabel as oneLine } from '@/stores/routes'
+import { bindingKey, nextRoute, preferredThinking, routeLabel as oneLine, sessionRoutes } from '@/stores/routes'
 import RoutePanel from './RoutePanel.vue'
 import { fastRow, fastSuffix } from './models'
 import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey, selectedModelRoute } from './state'
@@ -30,7 +30,8 @@ watch(
   { immediate: true },
 )
 
-const routes = computed(() => preview.value?.routes ?? [])
+const rawRoutes = computed(() => preview.value?.routes ?? [])
+const routes = computed(() => sessionRoutes(props.tab, rawRoutes.value))
 const selected = computed(() => selectedModelRoute(props.tab))
 const fast = computed(() => {
   const route = selected.value
@@ -47,11 +48,14 @@ const next = computed(() => nextRoute(props.tab))
 const switched = computed(() => !!meta.value?.activeRoute && !!next.value.routeId &&
   meta.value.activeRoute !== next.value.routeId)
 // A single backend is not named: every model belongs to it.
-const several = computed(() => new Set(routes.value.map(r => r.backendId)).size > 1)
+const several = computed(() => new Set(rawRoutes.value.map(r => r.backendId)).size > 1 || !!meta.value?.actions?.handoff || !!props.tab?.handoffBackend)
 const backend = computed(() => {
   if (!several.value) return ''
   const route = selected.value
   if (route) return oneLine(route.backendName) || oneLine(route.backendId)
+  if (!props.tab?.session && props.tab?.handoffBackend) {
+    return oneLine(rawRoutes.value.find(r => r.backendId === props.tab!.handoffBackend)?.backendName) || oneLine(props.tab.handoffBackend)
+  }
   // An imported model can be visible before its route catalog arrives.
   // Never associate a different next-turn selection with the session owner.
   const m = meta.value

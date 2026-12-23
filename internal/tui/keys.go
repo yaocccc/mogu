@@ -411,6 +411,9 @@ func (m *Model) editKey(t *tab, k tea.KeyPressMsg, ch string) tea.Cmd {
 	cmd := t.editor.Update(m.opts.Keys.EditorAction(ch, true), k)
 	if t.editor.Revision() != before {
 		t.recall = -1
+		if strings.TrimSpace(t.editor.Value()) == "" {
+			t.handoffDraft = false
+		}
 	}
 	return tea.Batch(cmd, m.updateCompletion(t))
 }
@@ -533,7 +536,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 	}
 	t.pendingPlugin = nil // a later submission supersedes pending plugin results
 	t.sending = true
-	t.echo = &echo{text: text, draft: draft, from: -1, images: images}
+	t.echo = &echo{text: text, draft: draft, from: -1, images: images, handoff: t.handoffDraft}
 	t.setDraft("")
 	t.images = nil
 	t.recall = -1

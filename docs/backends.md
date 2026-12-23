@@ -83,7 +83,7 @@ Key `driver.ExecutionPolicy` choices for new adapters:
 
 | Interface | Methods | Location | Responsibility |
 | --- | --- | --- | --- |
-| `driver.PublicHistory` + `historyBudget` | `PublicRecord` + `PrefixBudget` | [driver.go](../internal/daemon/driver/driver.go), [native_handoff.go](../internal/daemon/native_handoff.go) | Authorizes branch-authenticated text and computes the Markdown prefix budget for cross-instance handoff into a new session. |
+| `driver.PublicHistory` | `PublicRecord` | [driver.go](../internal/daemon/driver/driver.go), [native_handoff.go](../internal/daemon/native_handoff.go) | Authorizes branch-authenticated text for read-only explicit handoff drafts (`session.handoff`). |
 | `dashboardProvider` | `DashboardSource` | [dashboard_disk.go](../internal/daemon/dashboard_disk.go) | Supplies historical activity scans for the Dashboard; pointer-equality guarded (`owner == d`) so wrappers cannot inherit store access. |
 | `driver.AccountProvider` & `driver.UsageProvider` | `Accounts`, `UsageProviders`, `UsageFor` | [usage.go](../internal/daemon/driver/usage.go) | Read-only account and plan-quota snapshots; must never open sessions, take a writer, or refresh tokens. |
 | `directoryTrustDriver` | `SupportsDirectoryTrust` | [directory_trust.go](../internal/daemon/directory_trust.go) | Pointer-equality guarded opt-in for continuing directory trust (Codex only). |

@@ -9,14 +9,14 @@ import { matchesSession, routeOwner, terminal } from './routes'
 import type { Image, OperationStatus } from '@/protocol/types'
 import type { Tab } from './sessions'
 
-interface Saved { logicalId: string; text: string; owner?: string; targetLogicalId?: string }
+interface Saved { logicalId: string; text: string; owner?: string; handoff?: boolean }
 const memory = new Map<string, Map<string, Saved & {images?: Image[]}>>()
 const saved = () => loadPref<Record<string,Saved>>('queued-input',{},'daemon') || {}
 export const returned = reactive<Record<string,Image[]>>({})
 const accessible = (v?: Saved) => v && (!v.owner || v.owner === routeOwner)
 export function queuedIds(logicalId: string) {
   return [...new Map([...Object.entries(saved()), ...memory.get(connection.url) ?? []])]
-    .filter(([,v]) => accessible(v) && (v.targetLogicalId || v.logicalId) === logicalId).map(([id]) => id)
+    .filter(([,v]) => accessible(v) && v.logicalId === logicalId).map(([id]) => id)
 }
 function ownedInput(op: OperationStatus) {
   const ram = memory.get(connection.url)?.get(op.operationId)
@@ -40,8 +40,8 @@ export function queuedInputs(logicalId: string | undefined, pending: OperationSt
   })
 }
 
-export function keepQueued(op: OperationStatus, text: string, images?: Image[]) {
-  const body = {logicalId: op.logicalId, text, owner: routeOwner}
+export function keepQueued(op: OperationStatus, text: string, images?: Image[], handoff?: boolean) {
+  const body: Saved = { logicalId: op.logicalId, text, owner: routeOwner, ...(handoff ? { handoff: true } : {}) }
   if (!memory.has(connection.url)) memory.set(connection.url, new Map())
   memory.get(connection.url)!.set(op.operationId, {...body, images})
   savePref('queued-input',{...saved(), [op.operationId]: body},'daemon')
@@ -52,20 +52,18 @@ export function forgetQueued(id: string) {
   if (id in all) { delete all[id]; savePref('queued-input',all,'daemon') }
   memory.get(connection.url)?.delete(id)
 }
-// Explicit no-turn proofs from route_send and transfer_dispatch. In particular,
-// turn_failed/interrupted describe an already delivered input. writer_closed and
-// target_receipt_missing can also accompany unknown; only failed is a negative.
+// Explicit no-turn proofs from route_send. In particular, turn_failed and
+// interrupted describe an already delivered input. writer_closed can also
+// accompany unknown; only failed is a negative proof.
 const notWritten = new Set([
   'not_dispatched','not_accepted','route_unavailable','unsupported_images','binding_changed','history_unavailable',
   'cleanup_pending','writer_unavailable','preparation_failed','writer_busy','settings_unconfirmed',
   'unsupported_thinking','model_catalog_timeout','model_catalog_unavailable','dispatch_paused',
-  'handoff_unavailable','reconciliation_required','source_unavailable','source_unverified',
-  'source_tail_unverified','writer_closed','target_unverified','dispatch_fenced','target_receipt_missing','handoff_budget','handoff_unverified',
-  'handoff_credential_material','handoff_unextractable_text','handoff_model_unconfirmed',
-  'handoff_model_window_unconfirmed','handoff_model_text_input_unconfirmed','handoff_image_readback_unsupported',
+  'handoff_required','reconciliation_required','writer_closed','dispatch_fenced',
 ])
 function restoreBody(tab: Tab, body: Saved, images?: Image[]) {
   if (body.text) tab.draft = tab.draft ? body.text + '\n' + tab.draft : body.text
+  if (body.handoff) tab.handoff = true
   if (images) returned[tab.id] = [...returned[tab.id] ?? [], ...images]
 }
 
@@ -73,7 +71,7 @@ export function recoverMissingInput(tab: Tab, id: string) {
   if (!tab.logicalId || !tab.missingReceipts?.has(id)) return
   const ram = memory.get(connection.url)?.get(id)
   const body = ram ?? saved()[id]
-  if (!body || !accessible(body) || tab.logicalId !== (body.targetLogicalId || body.logicalId)) return
+  if (!body || !accessible(body) || tab.logicalId !== body.logicalId) return
   tab.missingReceipts.delete(id)
   restoreBody(tab, body, ram?.images)
   forgetQueued(id)
@@ -84,18 +82,6 @@ export function unsent(op: OperationStatus) {
   return ['cancelled','interrupted_unsent'].includes(op.state) || (op.state === 'failed' && notWritten.has(op.reason ?? ''))
 }
 
-// If the first dispatch fails, the daemon can cancel its followers on the
-// original handle after the author has already subscribed for approval.
-export function restoreFollower(tab: Tab, op: OperationStatus) {
-  const previous = tab.operations?.get(op.operationId)
-  if (!unsent(op) || previous?.state !== 'queued' || previous.logicalId !== op.logicalId) return
-  const input = ownedInput(op)
-  if (!input) return
-  restoreBody(tab,input.body,input.images)
-  forgetQueued(op.operationId)
-  tab.operations?.delete(op.operationId)
-}
-
 export function resolveQueued(tab: Tab, op: OperationStatus) {
   const ram = memory.get(connection.url)?.get(op.operationId)
   const body = ram ?? saved()[op.operationId]
@@ -103,11 +89,6 @@ export function resolveQueued(tab: Tab, op: OperationStatus) {
   if (unsent(op)) {
     restoreBody(tab, body, ram?.images)
   } else if (!terminal(op) && op.state !== 'accepted') {
-    if (op.targetLogicalId && body.targetLogicalId !== op.targetLogicalId) {
-      body.targetLogicalId = op.targetLogicalId
-      const { logicalId, text, owner, targetLogicalId } = body
-      savePref('queued-input',{...saved(), [op.operationId]: { logicalId, text, owner, targetLogicalId }},'daemon')
-    }
     return
   }
   forgetQueued(op.operationId)

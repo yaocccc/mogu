@@ -22,9 +22,11 @@ import (
 
 func reviewHandoff(t *testing.T, e edgeFixture) (proto.SessionMeta, uint64) {
 	m := e.warmPi(t, "warm", "warm")
-	v := e.pick(m.Session, e.cx, m.SelectionVersion)
-	e.submitCompleted(t, m.Session, e.cx, "switch", "switch", v)
-	target := e.handoffTarget(t, m.LogicalID, "switch")
+	e.await(t, "pi-create", "bound")
+	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "cx"})
+	next := e.newEdgeSession(e.cx, "review-cx")
+	e.submitCompleted(t, next.Session, e.cx, "switch", draft.Text+"switch", next.SelectionVersion)
+	target := coldEdge(t, e, next.LogicalID)
 	return target, target.SelectionVersion
 }
 func TestCodexSteerCompletionBeforeAck(t *testing.T) {

@@ -77,10 +77,15 @@ func TestMultiBackendClientTrace(t *testing.T) {
 	v := w.snapshot(h).Meta.SelectionVersion
 	e.submit(h, e.pi, "trace-a", "first task\n"+strings.Repeat("line for the reading anchor. ", 80), v, "accepted")
 	e.await(t, "trace-a", "completed")
-	v = e.pick(h, e.cx, v)
-	e.submit(h, e.cx, "trace-b", "second task", v, "accepted")
-	target := e.handoffTarget(t, o.Session.LogicalID, "trace-b")
-	h, v = target.Session, target.SelectionVersion
+	e.await(t, "trace-create", "bound")
+	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
+		Session: h, TargetBackend: "cx",
+	})
+	o2 := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+		Cwd: draft.Cwd, RouteID: e.cx, CreationID: "trace-handoff",
+	})
+	h, v = o2.Session.Session, w.snapshot(o2.Session.Session).Meta.SelectionVersion
+	e.submit(h, e.cx, "trace-b", draft.Text+"second task", v, "accepted")
 	s := w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
 		return len(s.Meta.Dialogs) == 1 && slices.ContainsFunc(s.Items, func(i view.Item) bool {
 			return strings.HasSuffix(i.Text, "second task") && strings.Contains(i.Text, "first task")
@@ -146,7 +151,7 @@ func redactClientTrace(t *testing.T, tr clientTrace, root string) []byte {
 					return a
 				}
 				return time.Unix(0, 0).UTC().Add(v.Sub(tr.Initial.Meta.Working.Started)).Format(time.RFC3339Nano)
-			case "session", "logicalId", "targetLogicalId", "nativeId", "id", "toolId", "entryId", "selectedRoute", "activeRoute", "routeId", "file", "nativeReceipt", "deleteAll":
+			case "session", "logicalId", "nativeId", "id", "toolId", "entryId", "selectedRoute", "activeRoute", "routeId", "file", "nativeReceipt", "deleteAll":
 				if ids[a] == "" {
 					ids[a] = fmt.Sprintf("ref-%03d", len(ids)+1)
 				}

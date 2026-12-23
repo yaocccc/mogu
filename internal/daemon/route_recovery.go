@@ -83,7 +83,7 @@ func (s *Server) clientCreate(p *peer, id uint64, v proto.SessionNewParams) {
 		r, err = s.findRoute(p.ctx, v.Cwd, v.RouteID, v.Thinking)
 	}
 	if err == nil {
-		result, err = s.createRoute(p, v, r, "")
+		result, err = s.createRoute(p, v, r)
 	}
 	p.reply(id, result, routeError(err))
 }
@@ -100,29 +100,6 @@ func (h *handle) recordCreateResult(v proto.SessionNewParams, cause error) error
 	}
 	h.post(func() { h.invalidateDelivery(); h.publish() })
 	return nil
-}
-
-// openPendingDraft handles session.open for a logical session whose native
-// reference has not been committed yet. Only a handoff draft's creator (or a
-// reconnected peer on the same device) may follow the live reservation.
-func (s *Server) openPendingDraft(p *peer, request uint64, id string) error {
-	if h := s.recoveryHandle(id); h != nil && h.post(func() {
-		if c := h.creation; c != nil && !c.handoff {
-			p.reply(request, nil, logicalUnavailable("identity_pending"))
-			return
-		} else if c != nil && c.creator != p {
-			if !c.canAdopt(p) {
-				p.reply(request, nil, logicalUnavailable("identity_pending"))
-				return
-			}
-			h.adoptDraft(p)
-		}
-		h.touch()
-		p.reply(request, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
-	}) {
-		return nil
-	}
-	return logicalUnavailable("identity_pending")
 }
 
 // Call only after verifying a reconnect from the original device.
@@ -215,7 +192,7 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 func (h *handle) canReclaimStoppedDraft(ctx context.Context) bool {
 	c, r := h.creation, &h.routes
 	if h.phase != proto.PhaseCold || r.writer != nil || r.hasDebt() || r.mutating() ||
-		!r.unresolved() || c.handoff || c.store == nil || c.key.ID == "" {
+		!r.unresolved() || c.store == nil || c.key.ID == "" {
 		return false
 	}
 	i, err := h.s.index.DraftReceipt(ctx, h.logicalID)
@@ -246,7 +223,6 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 	if err != nil || current.State == "acknowledged" {
 		return current, err
 	}
-	// Unsent operations can still move to a different actor via Redirect.
 	if current.LogicalID != op.LogicalID || current.State == "registered" || current.State == "queued" {
 		return catalog.Operation{}, catalog.ErrConflict
 	}
@@ -258,7 +234,7 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 			if h.retired || h.logicalID != op.LogicalID || !s.isCurrentHandle(h, op.LogicalID) {
 				return logicalUnavailable("binding_changed")
 			}
-			if c := h.creation; c != nil && !c.handoff && c.creator != p {
+			if c := h.creation; c != nil && c.creator != p {
 				return logicalUnavailable("identity_pending")
 			}
 			var err error

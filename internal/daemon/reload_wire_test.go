@@ -116,17 +116,18 @@ func TestDaemonReloadNotificationPlugin(t *testing.T) {
 func TestDaemonReloadHandoff(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := e.warmPi(t, "warm", "original task")
+	e.await(t, "pi-create", "bound")
 	file := filepath.Join(e.cfg.StateDir, proto.DaemonConfigFile)
 	require.NoError(t, os.WriteFile(file, []byte(`{"handoff":{"maxBytes":1}}`), 0600))
 	e.w.call(proto.MethodDaemonReload, nil, nil)
 	// The removed daemon-level notify section is now an unknown key.
 	require.NoError(t, os.WriteFile(file, []byte(`{"notify":{"webhook":{"url":"https://n.example/m"}}}`), 0600))
 	e.w.fails(proto.CodeBackend, proto.MethodDaemonReload, nil)
-	op := e.local(localInput(m, e.cx, "limited", "request"))
-	require.That(t, op.State == "failed" && op.TargetLogicalID == "" && e.cxCount(t, "create") == 0, op)
+	req := proto.SessionHandoffParams{Session: m.Session, TargetBackend: "cx"}
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionHandoff, req)
+	require.That(t, e.cxCount(t, "create") == 0, "handoff started destination on budget error")
 	require.NoError(t, os.WriteFile(file, []byte(`{}`), 0600))
 	require.NoError(t, e.s.Reload()) // SIGHUP uses the same code path
-	op = e.local(localInput(m, e.cx, "adaptive", "request"))
-	require.That(t, op.State == "accepted" && op.TargetLogicalID != "", op)
-	e.await(t, "adaptive", "completed")
+	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, req)
+	require.That(t, draft.TargetBackend == "cx" && strings.Contains(draft.Text, "original task") && e.cxCount(t, "create") == 0, draft)
 }

@@ -81,7 +81,7 @@ func (h *handle) canObserveStart(e driver.Event) bool {
 	r := &h.routes
 	return e.Kind == driver.TurnStarted && e.TurnID == "" &&
 		h.phase == proto.PhaseLive && !h.retired && !r.writeFenced() &&
-		!r.mutating() && r.first == "" && !r.hasWork() && !r.hasDebt() &&
+		!r.mutating() && !r.hasWork() && !r.hasDebt() &&
 		r.settle == nil && len(r.pending) == 0 && (r.stream.live == nil || r.stream.ended() && r.stream.live.shown)
 }
 

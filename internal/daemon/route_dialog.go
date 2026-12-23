@@ -53,7 +53,6 @@ func (h *handle) approveRouteDialog(r *routeDialog) {
 }
 
 func (h *handle) promptRouteDialog(r *routeDialog) {
-	h.notifySubmitter(h.routes.sending)
 	h.publish()
 	if !r.notified && !r.internal {
 		r.notified = true

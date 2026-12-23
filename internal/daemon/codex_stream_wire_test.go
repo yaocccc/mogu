@@ -22,7 +22,7 @@ import (
 )
 
 func codexStreamSource() *captureRouteFake {
-	return &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "source", PublicHistory: []string{"source question", "source answer"}, ContextBytes: 65536, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
+	return &captureRouteFake{drivertest.New(drivertest.Config{Namespace: "source", PublicHistory: []string{"source question", "source answer"}, Models: []driver.Model{{Provider: "p", ID: "A"}}}), make(chan driver.Binding, 2)}
 }
 
 // The native peer withholds assistant/tool deltas from thread/read until the
@@ -64,30 +64,35 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			id := snap.Meta.LogicalID
 			version := snap.Meta.SelectionVersion
 			var op proto.OperationStatus
+			var source *wire
+			var sourceSession string
+			promptText := "on cx"
 			if handoff {
 				w.call("session.submit", proto.SubmitParams{Session: h, OperationID: "one", Text: "source question", RouteID: from, ExpectedSelectionVersion: &version, Intent: "next"}, &op)
 				b := <-src.opened
 				require.NoError(t, src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"))
 				require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 				w.waitCompleted(t, &op, "one", 5*time.Second, "source done")
-				p := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": route, "expectedSelectionVersion": version})
-				version = p.SelectionVersion
+				draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "cx"})
+				promptText = draft.Text + "on cx"
+				// follow consumes patches from a single subscription. Keep the
+				// source reader attached separately to check approval isolation.
+				source, sourceSession = w, h
+				w = recoveryPeer(t, f)
+				o = callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, CreationID: "create-cx", RouteID: route})
+				h = o.Session.Session
+				snap = w.snapshot(h)
+				id = snap.Meta.LogicalID
+				version = snap.Meta.SelectionVersion
 			}
-			input := proto.SubmitParams{Session: h, OperationID: "cx-turn", Text: "on cx", RouteID: route, ExpectedSelectionVersion: &version, Intent: "next"}
+			input := proto.SubmitParams{Session: h, OperationID: "cx-turn", Text: promptText, RouteID: route, ExpectedSelectionVersion: &version, Intent: "next"}
 			if !handoff {
 				input.Images = []view.Image{{Data: journeyPNG, MimeType: "image/png"}}
 			}
 			w.call("session.submit", input, &op)
 			require.That(t, op.State == "accepted", op)
 			if handoff {
-				require.That(t, op.LogicalID == id && op.TargetLogicalID != "" && op.TargetLogicalID != id && len(w.snapshot(h).Meta.Dialogs) == 0, op)
-				// follow consumes patches from a single subscription. Keep the
-				// source reader attached separately to check approval isolation.
-				source, sourceSession := w, h
-				w = recoveryPeer(t, f)
-				id = op.TargetLogicalID
-				w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &o)
-				h = o.Session.Session
+				require.That(t, op.LogicalID == id && len(source.snapshot(sourceSession).Meta.Dialogs) == 0, op)
 				snap = w.snapshot(h)
 				require.That(t, snap.Meta.Source == "cx" && len(source.snapshot(sourceSession).Meta.Dialogs) == 0, snap.Meta)
 			}
@@ -95,7 +100,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				if !handoff {
 					return text == input.Text
 				}
-				return strings.HasPrefix(text, "# Conversation Handoff") && strings.Contains(text, "source question") && strings.Contains(text, "source answer") && strings.HasSuffix(text, input.Text)
+				return strings.HasPrefix(text, "# Conversation Handoff") && strings.Contains(text, "source question") && strings.Contains(text, "source answer") && strings.HasSuffix(text, "on cx")
 			}
 			has := func(role, body string) bool {
 				return slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == role && i.Text == body })

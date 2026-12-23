@@ -51,32 +51,32 @@ func TestModelPanelMouse(t *testing.T) { bothSides(t, testModelPanelMouse) }
 func testModelPanelMouse(t *testing.T, right bool) {
 	m, d, tb := wideSideFixture(t, right)
 	big := bigRoute()
+	big.BackendID = "pi"
+	foreign := bigRoute()
+	foreign.RouteID, foreign.Model = "other-foreign", "foreign"
 	m.rememberThinking(m.thinkingKey(big), "medium")
-	panelModels(d, big, fixtureRoute())
+	panelModels(d, foreign, big, fixtureRoute())
 	openPanel(t, m)
 	expectPanelModels(t, d, tb.session)
-	press(t, m, key(tea.KeyTab)) // from the active backend to All
-	// The panel sits on the footer target, inside the main pane.
+	// Existing sessions only show models on their owning backend instance.
 	box, start, count := m.footerGeom(tb)
 	r := m.lay.model
-	require.Thatf(t, box.w != 0 && box.y+box.h == r.y && box.x >= 0 && box.x+box.w <= m.lay.mainW && start == 0 && count == 4, "panel %+v start %d count %d, target %+v, main %d", box, start, count, r, m.lay.mainW)
+	require.Thatf(t, box.w != 0 && box.y+box.h == r.y && box.x >= 0 && box.x+box.w <= m.lay.mainW && start == 0 && count == 2, "panel %+v start %d count %d, target %+v, main %d", box, start, count, r, m.lay.mainW)
 	rows := strings.Split(screen(m), "\n")
 	cell := func(y int) string { return ansi.Cut(rows[y], m.lay.mainX+box.x, m.lay.mainX+box.x+box.w) }
 	first := box.y + 1 + box.header
-	if !strings.Contains(cell(first), "other") || !strings.Contains(cell(first+1), "big") || !strings.Contains(cell(first+3), "▎  fixture") {
-		t.Fatalf("panel rows:\n%s\n%s\n%s", cell(first), cell(first+1), cell(first+3))
+	if !strings.Contains(cell(first), "big") || !strings.Contains(cell(first+1), "▎ fixture") {
+		t.Fatalf("panel rows:\n%s\n%s", cell(first), cell(first+1))
 	}
+	mustNotContain(t, m, "foreign")
 	// Rows and the open dropdown are pointer targets; the transcript is not.
-	wantShape(t, m, m.lay.mainX+box.x+3, first+1, pointerHand, "model row")
+	wantShape(t, m, m.lay.mainX+box.x+3, first, pointerHand, "model row")
 	wantShape(t, m, m.lay.mainX+2, 1, pointerText, "transcript")
-	// A heading does nothing; a model row stages the local route.
+	// Clicking a model row stages the local route on the owning backend.
 	clickAt(t, m, m.lay.mainX+box.x+3, first)
 	noQueuedRequest(t, d)
-	require.That(t, tb.localRoute == "", tb.localRoute)
-	clickAt(t, m, m.lay.mainX+box.x+3, first+1)
-	noQueuedRequest(t, d)
 	require.That(t, tb.localRoute == big.RouteID && tb.footer.pinned, tb.localRoute, tb.footer.pinned)
-	mustContain(t, m, "▎  big", "big medium")
+	mustContain(t, m, "▎ big", "big medium")
 	// The Thinking row opens a dropdown upward, right-aligned with the row.
 	row := m.settingRect(tb, false)
 	clickAt(t, m, m.lay.mainX+row.x+1, row.y)
@@ -112,6 +112,23 @@ func testModelPanelMouse(t *testing.T, right bool) {
 	expectPanelModels(t, d, tb.session)
 	clickAt(t, m, m.lay.mainX+r.x, r.y)
 	require.That(t, !tb.footer.pinned, "footer target did not close the panel")
+	noQueuedRequest(t, d)
+
+	// New drafts still show all backends grouped under non-clickable headings.
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{DefaultRoute: fixtureRoute().RouteID, Routes: []proto.ModelRoute{foreign, fixtureRoute()}}, nil))
+	drain(t, m, m.newDraft())
+	draft := m.cur
+	m.previews[draft.cwd] = &proto.ModelsPreviewResult{DefaultRoute: fixtureRoute().RouteID, Routes: []proto.ModelRoute{foreign, fixtureRoute()}}
+	openPanel(t, m)
+	expect(t, d, proto.MethodModelsPreview, nil)
+	press(t, m, key(tea.KeyTab)) // from the active backend to All
+	box, start, count = m.footerGeom(draft)
+	require.Thatf(t, start == 0 && count == 4, "draft panel %+v start %d count %d", box, start, count)
+	first = box.y + 1 + box.header
+	clickAt(t, m, m.lay.mainX+box.x+3, first)
+	require.That(t, draft.draftRoute == "", "heading click changed draft route")
+	clickAt(t, m, m.lay.mainX+box.x+3, first+1)
+	require.That(t, draft.draftRoute == foreign.RouteID, draft.draftRoute)
 	noQueuedRequest(t, d)
 }
 

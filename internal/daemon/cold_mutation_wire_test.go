@@ -113,6 +113,8 @@ func TestColdPiNativeMutationWire(t *testing.T) {
 					require.NoError(t, os.Rename(row.File, row.File+".away"))
 					paths = append(paths, row.File+".away")
 				case "changed_id":
+					// A refresh could discover the new native key as a second logical row.
+					f.s.StopDiscovery()
 					before = bytes.Replace(before, []byte(`"native"`), []byte(`"another"`), 1)
 				case "changed_cwd", "hidden_changed_cwd":
 					before = bytes.Replace(before, []byte(`"project"`), []byte(`"another"`), 1)

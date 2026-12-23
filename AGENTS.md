@@ -1,6 +1,6 @@
 # Mogu Agent 开发上下文
 
-Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与会话状态，TUI（`mogu`）、Web（`web/`）及第三方客户端均通过公开 WebSocket JSON 协议（RPC v6）连接。核心保持小而清晰，详细信息按需查阅对应权威文档。
+Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与会话状态，TUI（`mogu`）、Web（`web/`）及第三方客户端均通过公开 WebSocket JSON 协议（RPC v7）连接。核心保持小而清晰，详细信息按需查阅对应权威文档。
 
 ## 按任务查阅
 
@@ -28,10 +28,10 @@ Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与�
 ## 会话、数据、MCP 与安全约束
 
 - **会话所有权与索引：** 对话正文归创建它的原生后端实例；一个原生会话最多一个写者；冷读不得启动或恢复写者。只假定单 daemon，不加跨进程会话锁。`sessions/index.sqlite`（schema v11，WAL）不存正文、不拼接历史；拒绝损坏索引；可读旧版索引先原子备份，仅在确认完整时重建空库。
-- **派发、交接与回收：** 改动前先查[会话状态机](docs/design/session-state-machine.zh-CN.md)。超时不等于未送达，结果未知时按原 `operationId`/`creationId` 查回执，严禁自动重发。跨实例 `next` 按[交接摘要](docs/protocol.zh-CN.md#交接摘要)新建独立会话并按 `handoff.maxBytes` 脱敏节选，不复用写者或同步历史。退订不停止任务，订阅也不保活写者；按[空闲回收配置](docs/configuration.zh-CN.md#mogudjson)回收前必须核验原生空闲状态，无法确认时保留写者（fail-closed）。
+- **派发、交接与回收：** 改动前先查[会话状态机](docs/design/session-state-machine.zh-CN.md)。超时不等于未送达，结果未知时按原 `operationId`/`creationId` 查回执，严禁自动重发。每个逻辑会话永久归属单一后端实例，跨实例普通提交与选模会被拒绝；跨后端交接通过只读 `session.handoff` 按[交接摘要](docs/protocol.zh-CN.md#交接摘要)与 `handoff.maxBytes` 准备脱敏 Markdown 草稿，在客户端新建独立草稿由用户显式提交，不启动目标写者、不迁移队列也不修改源会话。退订不停止任务，订阅也不保活写者；按[空闲回收配置](docs/configuration.zh-CN.md#mogudjson)回收前必须核验原生空闲状态，无法确认时保留写者（fail-closed）。
 - **本机 MCP（`ask_question`）：** 单一按需启动的 `127.0.0.1:0` `/mcp` 监听，校验 `Host`、拒绝 `Origin`、每写者独立 Bearer Token 并在退出时撤销。Codex 审批仅一次性授权，不透传持久化 `_meta`，目录信任不得代答 `ask_question`。
 - **数据边界与安全：** Mogu 自有数据仅放[状态目录](docs/configuration.zh-CN.md#状态目录与安全)（`0700`）；`daemon.json`、`token`、`paired-devices.json`（含可冒充 daemon 的验证哈希）、`plugins/config.json`、`daemon-tokens.json` 为 `0600`，所有凭据与哈希绝不进日志或错误。不自动安装扩展、改写 Pi/Codex 设置、复制凭据、代用户登录、扩大权限或默认批准对话框。
-- **传输与渲染净化：** 已认证客户端具备 daemon 宿主用户权限，默认仅监听回环地址（或显式私网 IPv4）。TCP 的 `/ws`（`mogu.noise.v1, mogu.rpc.v6`）与 `/pair`（`mogu.noise.v1`）必须走 `internal/secure`，禁止回退明文，禁止因未认证的 `4401` 删除凭据。所有后端与插件文本渲染前必须净化 ANSI 与控制字符。
+- **传输与渲染净化：** 已认证客户端具备 daemon 宿主用户权限，默认仅监听回环地址（或显式私网 IPv4）。TCP 的 `/ws`（`mogu.noise.v1, mogu.rpc.v7`）与 `/pair`（`mogu.noise.v1`）必须走 `internal/secure`，禁止回退明文，禁止因未认证的 `4401` 删除凭据。所有后端与插件文本渲染前必须净化 ANSI 与控制字符。
 
 ## 扩展入口
 

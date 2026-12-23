@@ -69,11 +69,32 @@ export const routeOwner = readJSON<string>(ownerKey, '', 'session') || newOperat
 writeJSON(ownerKey, routeOwner, 'session')
 
 export function matchesSession(op: OperationStatus, id: string) {
-  return op.logicalId === id || (!!id && op.targetLogicalId === id)
+  return op.logicalId === id
 }
-export function initialRoute(catalog: ModelsPreviewResult, tab: Pick<Tab, 'staged'>): ModelRoute | undefined {
+/** Restricts routes on an existing session to its owning backend instance. */
+export function sessionRoutes(tab: Tab | null | undefined, routes?: ModelRoute[]): ModelRoute[] {
+  const list = routes ?? []
+  if (!tab || (!tab.session && !tab.logicalId)) return list
+  const source = tab.snapshot?.meta.source
+  if (!source || source === 'mixed') return list
+  return list.filter(r => r.backendId === source)
+}
+export function initialRoute(
+  catalog: ModelsPreviewResult,
+  tab: Pick<Tab, 'staged'> & Partial<Pick<Tab, 'handoffBackend'>>,
+): ModelRoute | undefined {
   const list = catalog.routes ?? []
-  const id = tab.staged.routeId || catalog.defaultRoute
+  if (tab.staged.routeId) {
+    return list.find(r => r.available && r.routeId === tab.staged.routeId)
+  }
+  if (tab.handoffBackend) {
+    if (catalog.defaultRoute) {
+      const def = list.find(r => r.available && r.routeId === catalog.defaultRoute && r.backendId === tab.handoffBackend)
+      if (def) return def
+    }
+    return list.find(r => r.available && r.backendId === tab.handoffBackend)
+  }
+  const id = catalog.defaultRoute
   return id ? list.find(r => r.available && r.routeId === id) : undefined
 }
 // History can identify a route only on its exact native instance.
@@ -127,8 +148,12 @@ export async function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
   const meta = tab.snapshot?.meta
   if (identity(tab) || tab.session) {
     if (!tab.session || tab.phase !== 'ready' || !meta || meta.readOnly || !meta.logicalId) return false
+    if (meta.source && meta.source !== 'mixed' && route.backendId !== meta.source) return false
   }
   tab.staged = { routeId: route.routeId, thinking }
+  if (!tab.session && !tab.logicalId && tab.handoffBackend) {
+    tab.handoffBackend = route.backendId
+  }
   if (key) {
     writeJSON(key, thinking)
     thinkingChoices.set(key, thinking)

@@ -179,7 +179,7 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 			return s.Meta.Actions.Fork
 		}).Meta
 		require.That(t, ready.Phase == proto.PhaseCold && ready.Actions == (proto.SessionActions{
-			Fork: true,
+			Fork: true, Handoff: true,
 		}), ready)
 		err := e.w.wait(e.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}), nil)
 		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "writer_inactive", err)
@@ -188,10 +188,11 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 	t.Run("partial", func(t *testing.T) {
 		e := limitedActions(t)
 		m := e.newEdgeSession(e.pi, "partial")
-		require.That(t, !e.w.snapshot(m.Session).Meta.Actions.Compact, "unpublished draft advertised compact")
+		draft := e.w.snapshot(m.Session).Meta.Actions
+		require.That(t, !draft.Compact && !draft.Handoff, draft)
 		e.submitCompleted(t, m.Session, e.pi, "publish", "first", m.SelectionVersion)
 		s := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Actions.Compact })
-		require.That(t, s.Meta.Actions == (proto.SessionActions{Compact: true}), s.Meta.Actions)
+		require.That(t, s.Meta.Actions == (proto.SessionActions{Compact: true, Handoff: true}), s.Meta.Actions)
 	})
 }
 

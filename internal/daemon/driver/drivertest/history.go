@@ -33,7 +33,7 @@ func (f *Fake) ReadSpans(ctx context.Context, key driver.NativeKey, spans []driv
 		return nil, driver.ErrNotFound
 	}
 	s.reads++ // Seed replaces the slice and appends never modify its existing prefix.
-	records, leaf := s.records, s.leaf
+	records, leaf, cwd := s.records, s.leaf, s.cwd
 	f.mu.Unlock()
 	byID := make(map[string]driver.Record, len(records))
 	for _, r := range records {
@@ -47,7 +47,7 @@ func (f *Fake) ReadSpans(ctx context.Context, key driver.NativeKey, spans []driv
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		h, e := fakeSpan(byID, leaf, s)
+		h, e := fakeSpan(byID, leaf, cwd, s)
 		if e != nil {
 			return nil, e
 		}
@@ -55,7 +55,7 @@ func (f *Fake) ReadSpans(ctx context.Context, key driver.NativeKey, spans []driv
 	}
 	return out, nil
 }
-func fakeSpan(byID map[string]driver.Record, leaf string, span driver.Span) (driver.History, error) {
+func fakeSpan(byID map[string]driver.Record, leaf, cwd string, span driver.Span) (driver.History, error) {
 	through := span.Through
 	if through == "" {
 		through = leaf
@@ -91,5 +91,5 @@ func fakeSpan(byID map[string]driver.Record, leaf string, span driver.Span) (dri
 	if span.Fingerprint != "" && (span.Through == "" || span.Fingerprint != fp) {
 		return driver.History{}, driver.ErrHistory
 	}
-	return driver.History{Records: chain, Through: through, Fingerprint: fp}, nil
+	return driver.History{Records: chain, Through: through, Fingerprint: fp, CWD: cwd}, nil
 }

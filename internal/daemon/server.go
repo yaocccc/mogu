@@ -86,6 +86,7 @@ type Server struct {
 	treeWrite    chan struct{} // serialize worktree preflight and checkout
 	fileSlots    chan struct{} // concurrent directory walks and rankings
 	previewSlots chan struct{} // bounded through the final socket write
+	handoffSlots chan struct{} // bounded read-only cold/live handoff preparations
 	backends     *driver.Registry
 	mcp          writerMCP
 	index        *catalog.Store // always open before serving, even without a persistent state directory
@@ -173,7 +174,8 @@ func New(cfg Config) (*Server, error) {
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
 		live: []proto.SessionInfo{}, pairing: paired,
 		treeReads: make(chan struct{}, 4), treeWrite: make(chan struct{}, 1),
-		fileSlots: make(chan struct{}, 4), rpcSlots: make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
+		fileSlots: make(chan struct{}, 4), handoffSlots: make(chan struct{}, 4),
+		rpcSlots: make(chan struct{}, 16), pairSlots: make(chan struct{}, pairMaxUnauth),
 	}
 	s.index, err = catalog.Open(cfg.StateDir, backend.IndexFormat())
 	if err != nil {
@@ -903,7 +905,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	case proto.MethodSessionCancelPending, proto.MethodSessionResumePending, proto.MethodSessionSelectRoute, proto.MethodSessionSubmit,
 		proto.MethodSessionModels, proto.MethodSessionAbort, proto.MethodSessionClose:
 		routed = true
-	case proto.MethodSessionCompact, proto.MethodSessionDequeue, proto.MethodSessionFork, proto.MethodSessionCommands:
+	case proto.MethodSessionCompact, proto.MethodSessionDequeue, proto.MethodSessionFork, proto.MethodSessionHandoff, proto.MethodSessionCommands:
 		checkTail = true
 	case proto.MethodSessionSubscribe, proto.MethodSessionHistory,
 		proto.MethodSessionItemChunk, proto.MethodSessionUnsubscribe, proto.MethodFSFiles, proto.MethodSessionDialog:
@@ -923,6 +925,10 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	}
 	if f.Method == proto.MethodSessionFork {
 		s.forkSession(p, f) // validates its own params and ignores subscription fields
+		return nil
+	}
+	if f.Method == proto.MethodSessionHandoff {
+		s.handoffSession(p, f)
 		return nil
 	}
 	if err != nil {

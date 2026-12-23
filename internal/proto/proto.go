@@ -47,13 +47,13 @@ import (
 
 const (
 	// Version is bumped only for incompatible changes.
-	Version       = 6
+	Version       = 7
 	DefaultListen = "127.0.0.1:8765"
 	WSPath        = "/ws"
 	HealthPath    = "/healthz"
 
 	// RPCSubprotocol is offered after Noise on TCP /ws, and alone on Unix /ws.
-	RPCSubprotocol = "mogu.rpc.v6"
+	RPCSubprotocol = "mogu.rpc.v7"
 )
 
 // Frame is the single envelope for requests, responses and events.
@@ -509,6 +509,7 @@ type SessionActions struct {
 	CompactInstructions bool `json:"compactInstructions,omitempty"`
 	Commands            bool `json:"commands,omitempty"`
 	Dequeue             bool `json:"dequeue,omitempty"`
+	Handoff             bool `json:"handoff,omitempty"`
 }
 
 // SessionMeta is everything about a session except its transcript items.

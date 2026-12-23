@@ -134,7 +134,7 @@ func (h *handle) routePresentation() (string, []string) {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without
-	// asserting that a transient lookup is a blocked transfer.
+	// asserting that a transient lookup is blocked.
 	if cache.verdict == evidenceUnknown {
 		return sw, nil
 	}
@@ -162,7 +162,7 @@ func (h *handle) routePresentation() (string, []string) {
 	if _, e := h.s.backends.Writer(route.BackendID); e != nil {
 		return "blocked", nil
 	}
-	if route.BackendID != source && (h.creation != nil || !h.canTransfer(&routeInput{member: catalog.NativeRef{Instance: source}, route: route})) {
+	if route.BackendID != source {
 		return "blocked", nil
 	}
 	if !h.nextMustQueue() || r.queue.hasRoom() {

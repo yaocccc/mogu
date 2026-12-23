@@ -50,6 +50,7 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 		Compact:             compact,
 		CompactInstructions: compact && caps.CompactInstructions,
 		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && !r.control.blocksControl() && len(m.Steering)+len(m.FollowUp) > 0,
+		Handoff:             !draft && !h.hidden && !h.routeAdmissionBusy() && r.settle == nil && h.canHandoffSource(),
 	}
 }
 

@@ -528,31 +528,6 @@ func TestOwnerForkMouseAndPicker(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestOwnerForkPickerAfterReturn(t *testing.T) {
-	m, d, x := forkFixture(t, false, i18n.English)
-	drain(t, m, m.openForkPicker())
-	picker := m.top()
-	require.That(t, picker != nil && len(picker.options) == 2)
-	// A rejected handoff can return the same tab to the original handle,
-	// epoch and selection. A choice made before that is no longer current.
-	for _, id := range []string{"b", "a"} {
-		drain(t, m, m.switchNative(x, id))
-		var methods []string
-		for i, f := range queued(d) {
-			methods = append(methods, f.Method)
-			if i == 4 { // history arrived before the tab had its live title
-				p, err := decode[proto.SessionsListParams](f.Params)
-				require.That(t, err == nil && p.Indexed && slices.Equal(p.LogicalIDs, []string{id}), p)
-			}
-		}
-		want := []string{proto.MethodSessionOpen, proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodSessionSubscribe,
-			proto.MethodSessionsList, proto.MethodSessionUnsubscribe, proto.MethodSessionModels}
-		require.That(t, slices.Equal(methods, want) && x.ready && x.session == id, methods)
-	}
-	drain(t, m, picker.choose(m, picker.options[0]))
-	noQueuedRequest(t, d)
-}
-
 func TestOwnerDequeue(t *testing.T) {
 	m, d, x := ownerFixture(t)
 	x.snapshot.Meta.Steering = []string{"old"}

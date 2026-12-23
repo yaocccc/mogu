@@ -172,33 +172,37 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 				if n >= 11 && n <= 15 {
 					dest = other
 				}
-				if n == 11 || n == 16 {
-					v = e.pick(h, routes[dest], v)
-				}
 				text := fmt.Sprintf("turn %02d", n)
+				body := text
+				if n == 11 || n == 16 {
+					draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
+						Session: h, TargetBackend: dest,
+					})
+					opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+						CreationID: fmt.Sprintf("rich-handoff-%d", n), RouteID: routes[dest], Cwd: draft.Cwd,
+					}).Session
+					require.That(t, !slices.Contains(ids, opened.LogicalID), opened)
+					ids = append(ids, opened.LogicalID)
+					h, v = opened.Session, journeySnapshot(w, opened.Session).Meta.SelectionVersion
+					users = nil
+					body = draft.Text + text
+				}
 				toolTurn := n == 12
 				if toolTurn {
 					if dest == "pi" {
 						text = "/mogu-big"
+						body = text
 					} else {
 						writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 					}
 				}
 				op := fmt.Sprintf("rich-%d", n)
-				e.submit(h, routes[dest], op, text, v, "accepted")
+				e.submit(h, routes[dest], op, body, v, "accepted")
 				if toolTurn && dest == "cx" {
 					edgeAnswer(w, h, w.singleRouteDialog(h, 3*time.Second))
 				}
 				status := e.await(t, op, "completed")
-				if n == 11 || n == 16 {
-					require.That(t, status.LogicalID == ids[len(ids)-1] && status.TargetLogicalID != "" && !slices.Contains(ids, status.TargetLogicalID), status)
-					ids = append(ids, status.TargetLogicalID)
-					target := coldEdge(t, e, status.TargetLogicalID)
-					h, v = target.Session, target.SelectionVersion
-					users = nil
-				} else {
-					require.That(t, status.TargetLogicalID == "", status)
-				}
+				require.That(t, status.LogicalID == ids[len(ids)-1], status)
 				users = append(users, text)
 				if toolTurn && dest == "cx" {
 					writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})

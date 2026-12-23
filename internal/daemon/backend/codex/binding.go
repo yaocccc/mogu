@@ -306,6 +306,7 @@ func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.His
 		return driver.History{}, native.ErrOwnership
 	}
 	p, e := s.projection.Project(driver.Span{After: after})
+	p.History.CWD = s.header.Cwd
 	return p.History, e
 }
 func (b *binding) Send(ctx context.Context, in driver.Input) (driver.Receipt, error) {
@@ -445,7 +446,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	if r.State == driver.Accepted && in.Intent == "next" && b.titleProvider != "" {
 		provider := b.titleProvider
 		b.titleProvider = ""
-		if h.Name == "" {
+		if h.Name == "" && !in.SkipAutoTitle {
 			b.startTitleLocked(provider, in.Model, in.Text)
 		}
 	}

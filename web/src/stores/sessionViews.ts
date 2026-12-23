@@ -15,13 +15,14 @@ export interface SavedDraft {
   owner?: string
   receipt?: OperationStatus
   draft: string
+  handoff?: boolean
   staged?: Staged
   at: number
 }
 
 /** Per daemon: one New session draft, plus inputs by logical session. */
 export interface SavedViews {
-  creations?: {cwd: string; projectCwd?: string; id: string; released?: boolean; preview?: boolean; data: SavedDraft}[]
+  creations?: {cwd: string; projectCwd?: string; id: string; handoffBackend?: string; released?: boolean; preview?: boolean; data: SavedDraft}[]
   logicalTabs?: { logicalId: string; cwd: string; file?: string }[]
   viewed?: string
   draftViewed?: boolean
@@ -53,8 +54,9 @@ function draftOf(raw: unknown, allOwners: boolean, keepEmpty = false): SavedDraf
   const r = o.receipt as OperationStatus | undefined
   const receipt = include && r && typeof r.operationId === 'string' && typeof r.state === 'string' && !terminal(r) ? r : undefined
   const worktree = str(o.worktree) || undefined
+  const handoff = o.handoff === true && !!draft.trim() ? true : undefined
   if (!keepEmpty && !draft.trim() && !staged && !receipt && !worktree) return
-  return { draft, staged, receipt, worktree, projectCwd: str(o.projectCwd) || undefined, owner: include ? str(o.owner) || undefined : undefined, at: typeof o.at === 'number' ? o.at : 0 }
+  return { draft, ...(handoff ? { handoff } : {}), staged, receipt, worktree, projectCwd: str(o.projectCwd) || undefined, owner: include ? str(o.owner) || undefined : undefined, at: typeof o.at === 'number' ? o.at : 0 }
 }
 
 function draftsOf(v: unknown, allOwners: boolean): Record<string, SavedDraft> {
@@ -93,8 +95,10 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
       if (!allOwners && owner && owner !== routeOwner && !c.released) return []
       // An image-only draft can survive a daemon switch, never a page reload.
       const data = draftOf(c.data, allOwners, hasCreationImages(c.id))
+      const handoffBackend = str(c.handoffBackend) || undefined
       return data ? [{
         cwd: c.cwd, projectCwd: str(c.projectCwd) || undefined, id: c.id, data,
+        ...(handoffBackend ? { handoffBackend } : {}),
         released: c.released === true && !data.receipt,
         preview: c.preview === true && !data.receipt,
       }] : []
@@ -112,7 +116,7 @@ export function newestDrafts(map: Record<string, SavedDraft>): Record<string, Sa
   return Object.fromEntries(entries.sort(([, a], [, b]) => b.at - a.at).slice(0, MAX_SAVED_DRAFTS))
 }
 
-type DraftSource = Pick<SavedDraft, 'draft' | 'staged' | 'receipt'> & { pending: string }
+type DraftSource = Pick<SavedDraft, 'draft' | 'staged' | 'receipt' | 'handoff'> & { pending: string; pendingHandoff?: boolean }
 
 export function hasDraft(data: SavedDraft) {
   return !!(data.draft.trim() || data.staged || data.receipt || data.worktree)
@@ -143,17 +147,22 @@ function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts']
     if (before === next) continue
     const text = next?.draft ?? ''
     const edited = text !== (before?.draft ?? '')
+    const handoffChanged = (before?.handoff ?? false) !== (next?.handoff ?? false)
     const optionsChanged = !same(before?.staged, next?.staged) || !same(before?.receipt, next?.receipt)
-    if (!edited && !optionsChanged) continue
-    // A stale clear must not discard newer text. A text-only edit must
-    // preserve the submitting page's private model choice and receipt.
-    const replace = edited && (!!text || current?.draft === before?.draft)
+    if (!edited && !handoffChanged && !optionsChanged) continue
+    // A stale clear must not discard newer text, and draft text and handoff
+    // metadata must come from the same winning copy.
+    const replace = edited ? (!!text || current?.draft === before?.draft) : (handoffChanged && !!text && current?.draft === before?.draft)
+    const source = replace ? next : current
     const otherPending = current?.receipt && current.receipt.operationId !== before?.receipt?.operationId && !next?.receipt
-    const data = {
+    const draft = source?.draft ?? ''
+    const data: SavedDraft = {
       ...(optionsChanged && !otherPending ? next : current ?? { owner: next?.owner }),
-      draft: replace ? text : current?.draft ?? '',
+      draft,
       at: Math.max(next?.at ?? 0, current?.at ?? 0),
     }
+    if (draft.trim() && source?.handoff) data.handoff = true
+    else delete data.handoff
     if (hasDraft(data)) stored[key] = data
     else delete stored[key]
   }
@@ -173,8 +182,8 @@ export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, 
   const before = new Map(previous?.creations?.map(c => [c.id, c]))
   for (const row of local.creations ?? []) {
     const prior = before.get(row.id)
-    if (prior?.cwd !== row.cwd || prior.projectCwd !== row.projectCwd || prior.released !== row.released ||
-        prior.preview !== row.preview || !same(prior.data, row.data)) creations.set(row.id, row)
+    if (prior?.cwd !== row.cwd || prior.projectCwd !== row.projectCwd || prior.handoffBackend !== row.handoffBackend ||
+        prior.released !== row.released || prior.preview !== row.preview || !same(prior.data, row.data)) creations.set(row.id, row)
     before.delete(row.id)
   }
   for (const id of before.keys()) creations.delete(id)
@@ -192,8 +201,9 @@ function textOf(tab: DraftSource): string {
 
 export function projectSavedDraft(tab: DraftSource, owner: SavedDraft['owner'], previous?: SavedDraft, worktree?: string, projectCwd?: string): SavedDraft {
   const draft = textOf(tab), staged = stagedOf(tab.staged), receipt = tab.receipt && !terminal(tab.receipt) ? tab.receipt : undefined
-  if (previous && previous.projectCwd === projectCwd && previous.worktree === worktree && previous.draft === draft && same(previous.staged, staged)) {
+  const handoff = (tab.pendingHandoff || tab.handoff) && draft.trim() ? true : undefined
+  if (previous && previous.projectCwd === projectCwd && previous.worktree === worktree && previous.draft === draft && previous.handoff === handoff && same(previous.staged, staged)) {
     return same(previous.receipt, receipt) ? previous : { ...previous, receipt, owner }
   }
-  return { draft, staged, receipt, worktree, projectCwd, owner, at: Date.now() }
+  return { draft, ...(handoff ? { handoff } : {}), staged, receipt, worktree, projectCwd, owner, at: Date.now() }
 }

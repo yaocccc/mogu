@@ -4,10 +4,10 @@
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-**首次接入（协议 6）：**
+**首次接入（协议 7）：**
 
 1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
-2. 每次连接都要[检查版本](#版本检查)。协议 6 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
+2. 每次连接都要[检查版本](#版本检查)。协议 7 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用文末[协议索引](#协议索引)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
@@ -30,7 +30,7 @@
 示例输出：
 
 ```text
-mogud 0.2.1 on myhost (protocol 6)
+mogud 0.2.1 on myhost (protocol 7)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 6)
 | --- | --- | --- |
 | `GET /ws` | 设备凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
 | `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":6,"auth":2}` |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":7,"auth":2}` |
 
 daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
@@ -65,9 +65,9 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 ### 传输加密
 
-`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 6`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v6`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
+`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 7`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v7`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
 
-TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v6`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
+TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v7`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
 
 **`/ws`（已配对设备）**
 
@@ -107,7 +107,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":6,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":7,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `6`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `7`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
 ### 能力协商
 
-协议 6 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。握手拒绝 v5，不通过能力协商回退。
+协议 7 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。握手拒绝 v6，不通过能力协商回退。
 
 #### 列表与重开
 
@@ -163,13 +163,13 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 #### 交接摘要
 
-选模只修改标签本地状态。发送时在 `session.submit` 带上 `localRoute:true`、`routeId`、可选 `thinking` 和当前 `expectedSelectionVersion`。本地路由不与共享选择做版本比较。未指定 `localRoute` 的请求仍校验 `session.selectRoute` 的共享选择。
+每个逻辑会话永久归属单一后端实例。跨实例的 `session.submit` 和 `session.selectRoute` 请求一律返回 `unavailable/handoff_required`。
 
-同实例发送沿用当前句柄。跨实例 `next` 创建独立的原生会话。首条用户消息包含 Markdown 格式的公开历史和本次请求，按普通消息显示即可。
+当 `meta.actions.handoff` 为 `true` 时，客户端可调用 `session.handoff {"session","targetBackend","target"?}` 显式准备跨后端草稿。daemon 读取源会话经核验一致的历史快照，返回 `{"targetBackend","cwd","projectCwd"?,"text"}`，其中 `text` 为以 `## Current Request` 结尾、受容量上限约束的 Markdown 摘要：
 
-1. 查原 `operationId` 的回执。`logicalId` 指向源会话，`targetLogicalId` 指向目标。**只有发起操作的标签**用 `session.open` 和 `session.subscribe` 跟随目标。
-2. 首轮审批可能早于提交应答。收到带目标的 `send_attempting` 事件时，先临时订阅目标。审批和停止操作发给实际目标句柄。确认未送达时，回到源会话。
-3. 断线后按原操作 ID 查回执，禁止自动重发。
+1. `session.handoff` 严格只读：不启动目标写者、不创建会话、不提交 prompt、不迁移排队消息，也不修改源会话。每个会话同时最多执行一个 `session.handoff` 请求（并发请求直接返回 `unavailable/handoff_busy`），受服务端有界并发约束，并在请求方断开或会话退出时及时取消。
+2. 客户端须核验返回的 `targetBackend` 与请求一致，并在新的独立可编辑草稿中独立固定 `targetBackend`（及 `cwd` / `projectCwd`），目标不可用时不得静默回退到其他后端的 `defaultRoute`。仅在用户核对并显式提交后，客户端才在目标后端调用 `session.new` 和 `session.submit`（带上 `handoff:true`）；最终发出的首条消息按普通用户消息渲染即可。
+3. 复制的历史会静默遮住常见凭据值并保留普通词语；遇到续行或转义导致凭据边界不明确时，将该条历史消息替换为 `[redacted]`。被拒时返回 `unavailable`，可能的原因包括 `handoff_unsupported`、`handoff_target_unavailable`、`handoff_busy`、`handoff_empty`、`handoff_budget`、`handoff_credential_material`、`handoff_unextractable_text`、`handoff_unverified` 或 `cwd_changed`。
 
 
 ### 路由提交
@@ -178,29 +178,24 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 **选路由并创建会话**
 
-从 `models.preview` 或 `session.models` 读取 `routes`。把 `routeId` 当作不透明标识。新草稿未选模型时，`models.preview` 可通过 `defaultRoute` 提示默认路由。它来自 `defaultBackend`（未配置时取首个启用实例），对应路由不可用时省略。
+草稿从 `models.preview` 读取 `routes`，已有会话从 `session.models` 读取（`session.models` 仅返回当前会话所属后端实例的路由）。把 `routeId` 当作不透明标识。新草稿未选模型时，`models.preview` 可通过 `defaultRoute` 提示默认路由。它来自 `defaultBackend`（未配置时取首个启用实例），对应路由不可用时省略。
 
 用 `session.new {creationId,cwd,routeId,thinking?,projectCwd?}` 创建会话。结果不明时，查询 `operations.get {operationId: creationId}`。**不要换 ID 重建。**
 
 使用关联的 [Git 工作树](#git-工作树)时，`projectCwd` 传所选项目工作树根目录的绝对路径，`cwd` 传 `worktrees.list` 返回的另一棵工作树的规范路径。普通会话可省略 `projectCwd` 或传与 `cwd` 相同的值。客户端首次发送时无需重新发现工作树。该字段参与创建请求指纹。daemon 先查原创建回执；启动新写者前，核实 `cwd` 仍是该项目登记的另一棵工作树。不匹配时返回 `bad_request`，不创建会话。此检查不会锁定外部 Git 或文件系统操作。
 
-- [在标签内选路由](#交接摘要)。使用共享选择时，`session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` 只改**下一轮**的选择。会话元数据分别记录选择版本和实际活动路由。遇到 `unavailable/selection_conflict`，保留草稿并刷新选择，不自动改投。
+- 同实例选模优先在标签本地暂存，发送时在 `session.submit` 带上 `localRoute:true`、`routeId`、可选 `thinking` 和 `expectedSelectionVersion`。在所属实例上使用共享选择时，`session.selectRoute {session,routeId,thinking?,expectedSelectionVersion}` 只改**下一轮**的选择。跨实例调用 `session.selectRoute` 返回 `unavailable/handoff_required`；遇到 `unavailable/selection_conflict`，保留草稿并刷新选择，不自动改投。
 - 校验已选实例时，`unavailable/model_catalog_timeout` 和 `unavailable/model_catalog_unavailable` 表示未能核实模型目录，与 `route_unavailable` 不同，不能据此认定模型已下架。不会改投其他路由或自动重发。
 - 可选的 `routes[].speeds` 列出模型支持的速度档位。只有 `intent=next` 可指定 `session.submit.speed`，其值必须来自该路由的列表。省略时继承后端设置，`normal` 显式请求标准速度。队列保留提交时的选择，发送前重新核验模型能力。单轮覆盖不改变共享偏好。
 
 **提交输入**
 
-`session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,thinking?}` 支持 `next`、`steer` 和 `followUp`。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
+`session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,handoff?,thinking?}` 在当前会话所属后端实例上支持 `next`、`steer` 和 `followUp`（指定其他实例的路由会返回 `unavailable/handoff_required`）。显式提交交接草稿时设置 `handoff:true`，以显式元数据省略通知中的 `turn.input` 并跳过自动标题推理，避免解析可编辑的 Markdown 正文。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
 
 - `switchState` 描述路由状态（`waiting`、`preparing`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
 - `intents` 列出当前普通输入可用的意图。空闲时提交 `next`；运行中且目标路由与思考档位与当前活动轮次一致时，客户端按 `steer` → `next` → `followUp` 优先选择已声明的意图；若目标路由或思考档位已变更，则始终提交 `next`。
 
-交接期间，路由选择与 `next` 输入可以排队。`steer` 和 `followUp` 需要匹配当前活动配置，交接时会被拒绝。若 Pi 扩展命令或输入钩子已处理输入（`handled`），操作直接变为 `completed`，不产生历史条目。
-
-- 登记时固定路由、思考档位、速度及附件。跨实例输入等到队首才读取源原生分支。同一连接连续排给同目标实例的消息在首条接受后排入该目标，只有第一条含交接。其他连接保留原队列。
-- 如果后续整批输入会使目标队列超过单会话上限（8 条或编码后共 16 MiB），这批输入全部留在源会话，源队列暂停。用户可在那里撤销或显式继续。已接受的第一条消息仍属于目标会话。
-- 原生交接仅在复制的历史中静默遮住常见凭据值，保留普通词语。遇到续行或转义导致凭据边界不明确时，将该条历史消息整体替换为 `[redacted]`。识别到凭据时不产生失败回执或通知。历史无法核实、模型容量未知、空间不足仍可分别导致 `handoff_unverified`、`handoff_model_window_unconfirmed`、`handoff_budget`。本次输入及附件按目标的普通规则发送。
-- 目标已创建但明确拒绝首次输入时，保留其会话身份和失败回执。可单独打开已持久化的目标。原提交 ID 不会再触发创建或发送。
+登记时固定路由、思考档位、速度及附件，进入该会话内存 FIFO 队列（单会话上限 8 条或编码后共 16 MiB）。若 Pi 扩展命令或输入钩子已处理输入（`handled`），操作直接变为 `completed`，不产生历史条目。跨实例延续工作使用显式 [`session.handoff`](#交接摘要)，不再迁移队列或改写操作回执。
 
 **处理队列**
 
@@ -377,14 +372,15 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 ### 4. 操作
 
-路由输入使用 [`session.submit`](#路由提交)。只展示最新 `meta.actions` 授权的操作。查询命令、压缩、撤回和分叉时，用 `target` 回传当前显示的 `phase`、`bindingEpoch`、`selectionVersion`，以拒绝过期请求。
+路由输入使用 [`session.submit`](#路由提交)。只展示最新 `meta.actions` 授权的操作。查询命令、压缩、撤回、交接和分叉时，用 `target` 回传当前显示的 `phase`、`bindingEpoch`、`selectionVersion`，以拒绝过期请求。
 
 | 方法 | 参数 | 作用 |
 | --- | --- | --- |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | 中止当前运行。即使是纯 Pi 句柄也可指定所显示的写者代次和正在运行的操作 ID。不匹配时不停止任何内容，返回 `unavailable`，原因分别为 `stale_binding` 或 `stale_operation`。两者均省略时，请求作用于当前运行。 |
 | `session.dequeue` | `{"session","target"?}` | 取回 Pi 原生队列的插话和追加消息，不启动写者。客户端在当前轮运行期间也能对未隐藏的纯 Pi 别名执行此操作。匹配的提交以 `failed` / `dequeued` 终结；只恢复响应返回的正文，不要再按回执恢复一次。 |
 | `session.compact` | `{"session","instructions"?,"target"?}` | 在现有活跃、空闲且已发布的写者上压缩上下文。冷会话与未发布草稿会直接返回 `unavailable`，不会启动写者。Pi 可传 `instructions`；Codex 不支持自定义说明，请省略该字段。每个会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发请求会立即返回 `busy` 而不排队。压缩完成后才返回成功。 |
-| `session.models` | `{"session"}` | 列出模型 |
+| `session.models` | `{"session"}` | 列出当前会话所属后端实例的模型 |
+| `session.handoff` | `{"session","targetBackend","target"?}` | 为另一个就绪后端实例只读准备脱敏 Markdown 交接草稿（见[交接摘要](#交接摘要)） |
 | `session.commands` | `{"session","target"?}` | agent 提供的斜杠命令 |
 
 进度通过补丁报告，而不是通过响应。补丁可能先于触发它的请求的响应到达。
@@ -653,7 +649,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 
 ## 协议索引
 
-协议 `6` 在 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go) 中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
+协议 `7` 在 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go) 中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
 
 | 章节 | 方法 |
 | --- | --- |
@@ -667,7 +663,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | [会话句柄](#2-获取会话句柄) | `session.new`（`projectCwd`）、`session.open` |
 | [订阅与历史](#3-订阅并跟随) | `session.subscribe`、`session.history`、`session.itemChunk` |
 | [工具视图](#声明式工具视图) | `session.toolView` |
-| [路由与恢复](#路由提交) | `session.selectRoute`、`session.submit`、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge` |
+| [路由与恢复](#路由提交) | `session.selectRoute`、`session.submit`、[`session.handoff`](#交接摘要)、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge` |
 | [会话操作](#4-操作) | `session.abort`、`session.dequeue`、`session.compact`、`session.models`、`session.commands` |
 | [对话框与问卷](#5-回答对话框) | `session.dialog` |
 | [离开](#6-离开) | `session.unsubscribe`、`session.close` |

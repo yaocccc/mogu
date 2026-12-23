@@ -65,11 +65,11 @@ func (b *settlementBinding) ReadLiveHistory(ctx context.Context, after string) (
 func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 	for _, tc := range []struct {
 		name, wantReason string
-		missing, abort   bool
-	}{{name: "readable"}, {name: "still_missing", missing: true, wantReason: "handoff_unverified"}, {name: "abort_during_read", abort: true, wantReason: "handoff_unverified"}} {
+		missing, mutated bool
+	}{{name: "readable"}, {name: "still_missing", missing: true, wantReason: proto.HandoffUnverified}, {name: "mutated_during_read", mutated: true, wantReason: proto.HandoffUnverified}} {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd := t.TempDir()
-			mk := transferFakes([]string{"first", "answer"}, nil, 2)
+			mk := transferFakes([]string{"first", "answer", "concurrent"}, nil, 2)
 			a := mk("a")
 			b := &settlementReader{captureRouteFake: mk("b"), entered: make(chan struct{}, 1), release: make(chan struct{}), stillMissing: tc.missing}
 			f, _ := recoveryDaemon(t, fakeTransferConfig(t, cwd, a, b))
@@ -78,7 +78,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			w := recoveryPeer(t, f)
 			e := edgeFixture{fixture: f, w: w}
 			routes := w.routesByBackend(cwd)
-			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "settlement-new", "routeId": routes["a"], "cwd": cwd})
+			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "settlement-new", "routeId": routes["b"], "cwd": cwd})
 			h := o.Session.Session
 			v := w.snapshot(h).Meta.SelectionVersion
 			finish := func(d *captureRouteFake, x driver.Binding, op string) {
@@ -88,45 +88,24 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 				require.NoError(t, d.Emit(x, driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
 				e.await(t, op, "completed")
 			}
-			e.submit(h, routes["a"], "first", "first", v, "accepted")
-			finish(a, <-a.opened, "first")
-			v = e.pick(h, routes["b"], v)
-			e.submit(h, routes["b"], "second", "second", v, "accepted")
+			e.submit(h, routes["b"], "first", "first", v, "accepted")
 			x := <-b.opened
-			target := e.handoffTarget(t, o.Session.LogicalID, "second")
-			h = target.Session
-			v = e.pick(h, routes["a"], target.SelectionVersion)
-			finish(b.captureRouteFake, x, "second")
-			// No snapshot, idle poll or wait for history between completed and submit.
-			params := proto.SubmitParams{Session: h, RouteID: routes["a"], ExpectedSelectionVersion: &v, OperationID: "third", Text: "third", Intent: "next"}
-			request := w.send("session.submit", params)
-			waitRouteSignal(t, b.entered, 2*time.Second, "third handoff did not read native history")
-			before := e.op("third")
-			if before.State != "registered" || before.NativeReceipt != "" || a.Counts().NativeSends != 1 || b.Counts().NativeSends != 1 {
-				t.Fatalf("before history readback: %+v; sends=%d", before, b.Counts().NativeSends)
-			}
-			if tc.abort {
-				w.fails(proto.CodeUnavailable, "session.abort", map[string]string{"session": h})
+			finish(b.captureRouteFake, x, "first")
+			// No snapshot, idle poll or wait for history between completed and handoff.
+			params := proto.SessionHandoffParams{Session: h, TargetBackend: "a"}
+			request := w.send(proto.MethodSessionHandoff, params)
+			waitRouteSignal(t, b.entered, 2*time.Second, "handoff did not read native history")
+			require.That(t, a.Counts().Opened == 0 && a.Counts().NativeSends == 0 && b.Counts().NativeSends == 1, a.Counts(), b.Counts())
+			if tc.mutated {
+				e.submit(h, routes["b"], "concurrent", "concurrent", v, "accepted")
 			}
 			release()
-			var got proto.OperationStatus
-			w.mustWait(request, &got)
-			wantFinal := "completed"
+			var draft proto.SessionHandoffResult
+			err := w.wait(request, &draft)
 			if tc.wantReason != "" {
-				wantFinal = "failed"
-				if got.State != "failed" || got.Reason != tc.wantReason || got.NativeReceipt != "" || a.Counts().NativeSends != 1 || b.Counts().NativeSends != 1 {
-					t.Fatal(got, b.Counts())
-				}
+				require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == tc.wantReason && a.Counts().Opened == 0 && a.Counts().NativeSends == 0, err, a.Counts())
 			} else {
-				if got.State != "accepted" || got.NativeReceipt == "" || got.TargetLogicalID == "" || b.Counts().NativeSends != 1 || a.Counts().NativeSends != 2 {
-					t.Fatal(got, b.Counts())
-				}
-				finish(a, <-a.opened, "third")
-			}
-			beforeReplay := a.Counts().NativeSends
-			w.call("session.submit", params, &got)
-			if a.Counts().NativeSends != beforeReplay || b.Counts().NativeSends != 1 || got.State != wantFinal {
-				t.Fatal("replay", got, b.Counts())
+				require.That(t, err == nil && draft.TargetBackend == "a" && strings.Contains(draft.Text, "first") && strings.Contains(draft.Text, "answer") && a.Counts().Opened == 0 && a.Counts().NativeSends == 0, draft, err, a.Counts())
 			}
 		})
 	}
@@ -141,28 +120,31 @@ func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 	ids := []string{opened.Session.LogicalID}
 	v := e.pick(h, routes[dest], w.snapshot(h).Meta.SelectionVersion)
 	for n := 2; n <= 18; n++ {
+		id := fmt.Sprintf("immediate-%02d", n)
+		body := id
 		if n == 11 || n == 16 {
 			dest, other = other, dest
-			v = e.pick(h, routes[dest], v)
+			draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
+				Session: h, TargetBackend: dest,
+			})
+			o := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+				CreationID: fmt.Sprintf("immediate-handoff-%d", n), RouteID: routes[dest], Cwd: draft.Cwd,
+			})
+			require.That(t, !slices.Contains(ids, o.Session.LogicalID), o.Session)
+			ids = append(ids, o.Session.LogicalID)
+			h, v = o.Session.Session, o.Session.SelectionVersion
+			body = draft.Text + id
 		}
 		if n == 12 {
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 		}
-		id := fmt.Sprintf("immediate-%02d", n)
-		e.submit(h, routes[dest], id, id, v, "accepted")
+		e.submit(h, routes[dest], id, body, v, "accepted")
 		if n == 12 {
 			s := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
 			edgeAnswer(w, h, s.Meta.Dialogs[0])
 		}
 		op := e.await(t, id, "completed")
-		if n == 11 || n == 16 {
-			require.That(t, op.TargetLogicalID != "" && !slices.Contains(ids, op.TargetLogicalID), op)
-			ids = append(ids, op.TargetLogicalID)
-			o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: op.TargetLogicalID})
-			h, v = o.Session.Session, o.Session.SelectionVersion
-		} else {
-			require.That(t, op.TargetLogicalID == "", op)
-		}
+		require.That(t, op.LogicalID == ids[len(ids)-1], op)
 		if n == 12 {
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
 		}

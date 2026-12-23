@@ -157,16 +157,19 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 		t.Run(target, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := e.warmPi(t, "warm", "warm")
-			v := e.pick(m.Session, e.cx, m.SelectionVersion)
-			e.submitCompleted(t, m.Session, e.cx, "handoff", "to codex", v)
-			m = e.handoffTarget(t, m.LogicalID, "handoff")
-			v = m.SelectionVersion
+			e.await(t, "pi-create", "bound")
+			draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "cx"})
+			next := e.newEdgeSession(e.cx, "handoff-cx")
+			e.submitCompleted(t, next.Session, e.cx, "handoff", draft.Text+"to codex", next.SelectionVersion)
+			m = coldEdge(t, e, next.LogicalID)
+			v := m.SelectionVersion
 			r, text, want := e.cx, "interrupted connection", "completed"
 			if target == "pi" {
 				r, text, want = e.pi, "/controller-hold", "failed"
-				v = e.pick(m.Session, r, v)
-				e.submitCompleted(t, m.Session, r, "back", "to pi", v)
-				m = e.handoffTarget(t, m.LogicalID, "back")
+				backDraft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "pi"})
+				back := e.newEdgeSession(e.pi, "handoff-pi")
+				e.submitCompleted(t, back.Session, r, "back", backDraft.Text+"to pi", back.SelectionVersion)
+				m = coldEdge(t, e, back.LogicalID)
 				v = m.SelectionVersion
 			} else {
 				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"withholdTerminal": true})

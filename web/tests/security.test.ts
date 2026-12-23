@@ -82,7 +82,7 @@ describe('HTML sinks', () => {
     // Daemon sockets offer only the encrypted subprotocol: no credential in
     // a subprotocol, header or URL, and no plaintext fallback.
     const secure = sources.find((f) => f.path === 'protocol/secure.mjs')!.text
-    expect(secure).toContain("new WebSocket(url, pairing ? [protocol] : [protocol, 'mogu.rpc.v6'])")
+    expect(secure).toContain("new WebSocket(url, pairing ? [protocol] : [protocol, 'mogu.rpc.v7'])")
     expect(sources.some((f) => /mogu\.auth\./.test(f.text))).toBe(false)
     for (const path of ['protocol/client.ts', 'lib/pairing.ts']) expect(sources.find((f) => f.path === path)!.text, path).toContain('secureSocket(')
     // The one HTTP request: no credentials, no referrer, its answer never read.

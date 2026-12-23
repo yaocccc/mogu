@@ -56,10 +56,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		if e != nil {
 			return nil, e
 		}
-		t := m.byLogical(s.TargetLogicalID)
-		if t == nil {
-			t = m.byLogical(s.LogicalID)
-		}
+		t := m.byLogical(s.LogicalID)
 		for _, tab := range m.tabs {
 			if tab.ownsInput(s) {
 				t = tab
@@ -260,10 +257,8 @@ func (m *Model) requestTab(r request) *tab {
 	if t == nil {
 		return nil
 	}
-	// A submit sent through the source handle may be acknowledged
-	// after a pre-acceptance approval opened the target in this tab.
 	if r.method == proto.MethodSessionSubmit && r.op != "" {
-		if _, held := t.unsent[r.op]; held || t.switchOp == r.op {
+		if _, held := t.unsent[r.op]; held {
 			return t
 		}
 	}

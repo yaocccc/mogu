@@ -133,6 +133,13 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 			m.dropModals(func(p *popup) bool { return p.tag == "fork" })
 		}
 	}
+	if (changed || !a.Handoff) && (old.Handoff || t.handoffing) {
+		t.handoffing = false
+		t.handoffVersion++
+		if t == m.cur {
+			m.dropModals(func(p *popup) bool { return p.tag == "handoff" })
+		}
+	}
 	if changed || old != a {
 		m.refreshSlash(t)
 	}

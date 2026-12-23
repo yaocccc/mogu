@@ -289,10 +289,6 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	if m.showDashboard(t) {
 		return m.homeView(t, w, h)
 	}
-	var hint []string
-	if text := m.handoffHint(t); text != "" {
-		hint = []string{paint(clip(" "+text, w), m.opts.Theme.Muted)}
-	}
 	if h < 8 {
 		// Keep the input reachable when there is no room for chrome.
 		c := m.layoutDraft(t, max(1, w), max(1, h-1))
@@ -301,7 +297,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		if t.ask != nil {
 			status = m.tr("? Pending question", "? 待答提问")
 		}
-		rows := append(hint, " "+status)
+		rows := []string{" " + status}
 		if len(rows)+len(body) < h {
 			rows = append([]string{m.headerRow(t, w)}, rows...)
 		}
@@ -321,7 +317,7 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		}
 		return rows, cursor
 	}
-	c := m.layoutDraft(t, max(1, w-4), max(1, min(5, h-6-len(hint))))
+	c := m.layoutDraft(t, max(1, w-4), max(1, min(5, h-6)))
 	contentH := max(1, t.editor.Area.Height())
 	frameH := contentH + 4
 	editorTop := h - frameH
@@ -335,12 +331,12 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 		extras = append(extras, paint(clip(" "+label, w), m.opts.Theme.Accent))
 	}
 	comp := m.completionRows(t, w)
-	aboveHint := editorTop - 1 - len(hint)
+	aboveStatus := editorTop - 1
 	top := 1
 	if h >= 24 {
 		top++
 	}
-	available := aboveHint - top
+	available := aboveStatus - top
 	body := min(available, max(1, available-len(extras)-len(comp)))
 	m.lay.bodyTop, m.lay.bodyHeight = top, body
 	rows := make([]string, top, h)
@@ -350,16 +346,15 @@ func (m *Model) mainView(w, h int) ([]string, *tea.Cursor) {
 	m.lay.ask.y += top
 	rows = append(rows, extras...)
 	m.lay.pending.y = len(rows) - 1
-	if m.lay.pending.y >= aboveHint {
+	if m.lay.pending.y >= aboveStatus {
 		m.lay.pending = hitRect{}
 	}
-	m.lay.compY, m.lay.compRows = len(rows), min(len(comp), max(0, aboveHint-len(rows)))
+	m.lay.compY, m.lay.compRows = len(rows), min(len(comp), max(0, aboveStatus-len(rows)))
 	rows = append(rows, comp...)
-	rows = rows[:min(len(rows), max(0, aboveHint))]
-	for len(rows) < aboveHint {
+	rows = rows[:min(len(rows), max(0, aboveStatus))]
+	for len(rows) < aboveStatus {
 		rows = append(rows, "")
 	}
-	rows = append(rows, hint...)
 	rows = append(rows, m.statusLine(t, w, editorTop-1))
 	rows = append(rows, m.editorFrame(t, w, contentH, editorTop)...)
 	rows = fitRows(rows, w, h)
@@ -701,8 +696,6 @@ func (m *Model) extraLines(t *tab, w int) []string {
 		switch meta.SwitchState {
 		case "waiting":
 			state = m.tr("waiting", "等待")
-		case "transferring":
-			state = m.tr("transferring", "移交中")
 		case "dispatching":
 			state = m.tr("dispatching", "派发中")
 		case "blocked":

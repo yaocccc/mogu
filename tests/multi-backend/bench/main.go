@@ -48,17 +48,14 @@ func main() {
 	// recover those identities solely from receipts, then check each history.
 	verify := func(cold bool) {
 		seen := map[string]bool{}
-		var creation proto.OperationStatus
-		call("operations.get", proto.OperationRef{OperationID: "scale"}, &creation)
-		current := creation.LogicalID
 		for i := range 31 {
+			var creation proto.OperationStatus
+			call("operations.get", proto.OperationRef{OperationID: creationID(i)}, &creation)
+			current := creation.LogicalID
 			var op proto.OperationStatus
 			call("operations.get", proto.OperationRef{OperationID: turnID(i)}, &op)
-			if op.State != "completed" || op.LogicalID != current || (i == 0) != (op.TargetLogicalID == "") {
+			if op.State != "completed" || op.LogicalID != current {
 				panic("unexpected native operation receipt")
-			}
-			if i > 0 {
-				current = op.TargetLogicalID
 			}
 			if current == "" || seen[current] {
 				panic("duplicated native session")
@@ -112,7 +109,7 @@ func main() {
 		panic("expected both fixture routes")
 	}
 	var opened proto.SessionOpened
-	call("session.new", proto.SessionNewParams{CreationID: "scale", Cwd: root + "/proj", RouteID: r[0]}, &opened)
+	call("session.new", proto.SessionNewParams{CreationID: creationID(0), Cwd: root + "/proj", RouteID: r[0]}, &opened)
 	h := opened.Session.Session
 	v := opened.Session.SelectionVersion
 	selectRoute := func(i int) {
@@ -121,16 +118,25 @@ func main() {
 		v = s.SelectionVersion
 	}
 	start := time.Now()
-	for i := range 100 {
-		selectRoute((i + 1) % 2)
+	for range 100 {
+		selectRoute(0)
 	}
 	selected := time.Since(start)
 	start = time.Now()
 	for i := range 31 {
 		n := i % 2
 		id := turnID(i)
+		text := id
+		if i > 0 {
+			targetBackend, _ := owner(i)
+			var draft proto.SessionHandoffResult
+			call(proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: targetBackend}, &draft)
+			call("session.new", proto.SessionNewParams{CreationID: creationID(i), Cwd: draft.Cwd, RouteID: r[n]}, &opened)
+			h, v = opened.Session.Session, opened.Session.SelectionVersion
+			text = draft.Text + id
+		}
 		var op proto.OperationStatus
-		call("session.submit", proto.SubmitParams{Session: h, LocalRoute: true, OperationID: id, RouteID: r[n], ExpectedSelectionVersion: &v, Intent: "next", Text: id}, &op)
+		call("session.submit", proto.SubmitParams{Session: h, LocalRoute: true, OperationID: id, RouteID: r[n], ExpectedSelectionVersion: &v, Intent: "next", Text: text}, &op)
 		for op.State != "completed" {
 			if !slices.Contains([]string{"accepted", "queued", "send_attempting"}, op.State) {
 				panic(fmt.Sprintf("turn %d: %s/%s", i, op.State, op.Reason))
@@ -140,20 +146,14 @@ func main() {
 				time.Sleep(10 * time.Millisecond)
 			}
 		}
-		if i > 0 {
-			if op.TargetLogicalID == "" {
-				panic("missing new session")
-			}
-			call("session.open", proto.SessionOpenParams{LogicalID: op.TargetLogicalID}, &opened)
-			h, v = opened.Session.Session, opened.Session.SelectionVersion
-		}
 	}
 	dispatched := time.Since(start)
 	verify(false)
-	fmt.Printf("100 selections took %d ns. 31 terminal turns with 30 handoffs took %d ns. Verified 31 independent sessions.\n", selected.Nanoseconds(), dispatched.Nanoseconds())
+	fmt.Printf("100 selections took %d ns. 31 terminal turns with 30 explicit handoffs took %d ns. Verified 31 independent sessions.\n", selected.Nanoseconds(), dispatched.Nanoseconds())
 }
 
-func turnID(i int) string { return fmt.Sprintf("scale-turn-%02d", i) }
+func creationID(i int) string { return fmt.Sprintf("scale-%02d", i) }
+func turnID(i int) string     { return fmt.Sprintf("scale-turn-%02d", i) }
 
 func owner(i int) (string, string) {
 	if i%2 == 0 {

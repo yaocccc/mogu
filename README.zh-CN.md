@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 源码：<https://github.com/yaocccc/mogu>（Go 模块 `github.com/yaocccc/mogu`），构建两个程序：
 
-- **`mogud`**：daemon。负责管理 Pi RPC 和原生 Codex App Server 进程、维护运行中会话状态与操作回执、托管可选 Lua 插件，并提供统一 WebSocket 协议（RPC v6）。
+- **`mogud`**：daemon。负责管理 Pi RPC 和原生 Codex App Server 进程、维护运行中会话状态与操作回执、托管可选 Lua 插件，并提供统一 WebSocket 协议（RPC v7）。
 - **`mogu`**：终端界面，纯协议客户端。不读 daemon 主机文件，也不启动 agent，本机与远程连接方式一致。
 
 ## 环境要求

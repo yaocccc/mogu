@@ -1,11 +1,11 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
-	"crypto/rand"
-	"slices"
+	"errors"
+	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -14,15 +14,209 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// The destination receives Markdown as ordinary first input in a new session.
-type historyBudget interface {
-	PrefixBudget(context.Context, string, driver.Input) (int, error)
+func (h *handle) canHandoffSource() bool {
+	source := h.ownerInstance()
+	if source == "" || h.s.backends == nil {
+		return false
+	}
+	src, ok := h.s.backends.Lookup(source)
+	if !ok || src.Driver == nil {
+		return false
+	}
+	if _, ok := src.Driver.(driver.PublicHistory); !ok {
+		return false
+	}
+	for _, inst := range h.s.backends.Instances() {
+		if inst.ID != source && inst.Driver != nil && inst.Health == driver.Ready {
+			return true
+		}
+	}
+	return false
 }
 
-func (s *Server) handoffText(ctx context.Context, cwd string, j *routeInput, w *execution.Session) (string, error) {
-	src, _ := s.backends.Lookup(j.member.Instance)
-	dst, _ := s.backends.Lookup(j.route.BackendID)
-	key := j.member.Key
+func handoffReason(err error) string {
+	switch {
+	case errors.Is(err, driver.ErrBusy):
+		return proto.HandoffBusy
+	case errors.Is(err, handoff.ErrBudget):
+		return proto.HandoffBudget
+	case errors.Is(err, handoff.UnsafeCredentials):
+		return proto.HandoffCredentialMaterial
+	case errors.Is(err, handoff.UnsafeText):
+		return proto.HandoffUnextractableText
+	default:
+		return proto.HandoffUnverified
+	}
+}
+
+func (s *Server) handoffSession(p *peer, f proto.Frame) {
+	v, ok := requestParams[proto.SessionHandoffParams](p, f)
+	if !ok {
+		return
+	}
+	if v.Session == "" || v.TargetBackend == "" {
+		p.reply(f.ID, nil, problem(proto.CodeBadRequest, "session and targetBackend are required"))
+		return
+	}
+	h := s.lookupHandle(v.Session)
+	if h != nil {
+		if err := s.handleAccess(p, h, f.Method); err != nil {
+			p.reply(f.ID, nil, err)
+			return
+		}
+	}
+	gone := problem(proto.CodeNotFound, "unknown session")
+	if h == nil || !h.deliver(p, f.ID, len(f.Params), gone, func() {
+		if err := h.checkActionTarget(v.Target); err != nil {
+			p.reply(f.ID, nil, err)
+			return
+		}
+		if err := h.handoffRoute(p, f.ID, v, gone); err != nil {
+			p.reply(f.ID, nil, err)
+		}
+	}) {
+		p.reply(f.ID, nil, gone)
+	}
+}
+
+// handoffRoute prepares a read-only sanitized Markdown draft for a new
+// independent client tab. It never starts a destination writer, sends a prompt,
+// migrates queued inputs, or modifies the source session.
+func (h *handle) handoffRoute(p *peer, id uint64, v proto.SessionHandoffParams, gone error) error {
+	r, m := &h.routes, h.nativeRef
+	switch {
+	case h.hidden || h.logicalID == "":
+		return logicalUnavailable("logical_session_required")
+	case h.creation != nil:
+		return logicalUnavailable("identity_pending")
+	case r.unresolved() || r.hasDebt():
+		return logicalUnavailable("reconciliation_required")
+	case r.writeFenced() || r.mutating():
+		return logicalUnavailable(proto.HandoffUnverified)
+	case h.busy() || h.routeAdmissionBusy() || r.settle != nil || r.handoffCancel != nil:
+		return logicalUnavailable(proto.HandoffBusy)
+	case !validExecutionCWD(h.state.Cwd):
+		return logicalUnavailable("unlocated_cwd")
+	case !m.Present() || h.state.ID != m.Key.ID || h.source != m.Instance || h.availability != "available" || m.Availability != "available":
+		return logicalUnavailable(proto.HandoffUnverified)
+	}
+	src, ok := h.s.backends.Lookup(m.Instance)
+	if !ok || src.Driver == nil {
+		return logicalUnavailable(proto.HandoffUnverified)
+	}
+	export, ok := src.Driver.(driver.PublicHistory)
+	if !ok {
+		return logicalUnavailable(proto.HandoffUnsupported)
+	}
+	if v.TargetBackend == m.Instance {
+		return problem(proto.CodeBadRequest, "target backend must differ from the current session backend")
+	}
+	dst, err := h.s.backends.Writer(v.TargetBackend)
+	if err != nil {
+		return logicalUnavailable(proto.HandoffTargetUnavailable)
+	}
+	if h.s.blockedRouteWriter(m.Instance, m.Key) {
+		return logicalUnavailable(proto.HandoffUnverified)
+	}
+	w := r.writer
+	if w != nil {
+		if h.phase != proto.PhaseLive || !h.writerMatchesRef(m) {
+			return logicalUnavailable(proto.HandoffUnverified)
+		}
+	} else if h.phase != proto.PhaseCold {
+		return logicalUnavailable(proto.HandoffUnverified)
+	}
+
+	if p.ctx.Err() != nil {
+		return p.ctx.Err()
+	}
+	s := h.s
+	logicalID, cwd, projectCwd, file := h.logicalID, h.state.Cwd, h.projectCWD, h.file
+	if projectCwd == cwd {
+		projectCwd = ""
+	}
+	epoch, activity := r.epoch, r.activity
+	// p.ctx cancels on requester disconnect and daemon shutdown; endRoutes cancels on handle exit.
+	ctx, cancel := context.WithTimeout(p.ctx, startTimeout)
+	r.handoffCancel = cancel
+	h.ops.Go(func() {
+		defer cancel()
+		text, err := s.runHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w)
+		if !h.post(func() {
+			h.routes.handoffCancel = nil
+			if err != nil {
+				p.reply(id, nil, err)
+				return
+			}
+			if h.retired || h.hidden || h.logicalID != logicalID || h.nativeRef != m ||
+				h.source != m.Instance || h.state.Cwd != cwd ||
+				h.routes.writer != w || (w != nil && w.Source().Epoch != epoch) ||
+				(w == nil && h.phase != proto.PhaseCold) ||
+				h.routes.activity != activity || h.busy() || h.routeAdmissionBusy() ||
+				h.routes.settle != nil || h.routes.ownerBlocked() || h.checkActionTarget(v.Target) != nil {
+				p.reply(id, nil, logicalUnavailable(proto.HandoffUnverified))
+				return
+			}
+			if _, wErr := s.backends.Writer(dst.ID); wErr != nil {
+				p.reply(id, nil, logicalUnavailable(proto.HandoffTargetUnavailable))
+				return
+			}
+			p.reply(id, proto.SessionHandoffResult{
+				TargetBackend: dst.ID,
+				Cwd:           cwd,
+				ProjectCwd:    projectCwd,
+				Text:          text,
+			}, nil)
+		}) {
+			p.reply(id, nil, gone)
+		}
+	})
+	return nil
+}
+
+func (s *Server) runHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session) (string, error) {
+	if slots := s.handoffSlots; slots != nil {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-ctx.Done():
+			return "", logicalUnavailable(proto.HandoffUnverified)
+		}
+	}
+	return s.prepareHandoffDraft(ctx, logicalID, cwd, file, m, src, export, w)
+}
+
+func (s *Server) prepareHandoffDraft(ctx context.Context, logicalID, cwd, file string, m catalog.NativeRef, src driver.Instance, export driver.PublicHistory, w *execution.Session) (string, error) {
+	if err := s.ledger.CheckTail(ctx, logicalID); err != nil {
+		return "", routeError(err)
+	}
+	if !s.visibleHandoffSource(ctx, logicalID, m, cwd) || s.blockedRouteWriter(m.Instance, m.Key) {
+		return "", logicalUnavailable(proto.HandoffUnverified)
+	}
+	if file != "" {
+		if _, _, err := s.verifyFileMember(ctx, file, logicalID, m.Key); err != nil {
+			if pe, ok := errors.AsType[*proto.Error](err); ok && pe.Reason == "cwd_changed" {
+				return "", err
+			}
+			return "", logicalUnavailable(proto.HandoffUnverified)
+		}
+	}
+	return s.handoffDraftText(ctx, src, export, m.Key, cwd, w)
+}
+
+func (s *Server) visibleHandoffSource(ctx context.Context, id string, want catalog.NativeRef, wantCWD string) bool {
+	sess, err := s.index.GetSession(ctx, id)
+	return err == nil && !sess.Hidden && sess.CWD == wantCWD && sess.Native.Present() && sess.Native == want && sess.Native.Availability == "available"
+}
+
+func handoffCWDMatches(raw, want string) bool {
+	if !driver.ValidMetadataCWD(raw) || !filepath.IsAbs(raw) {
+		return false
+	}
+	return filepath.Clean(raw) == filepath.Clean(want)
+}
+
+func (s *Server) handoffDraftText(ctx context.Context, src driver.Instance, export driver.PublicHistory, key driver.NativeKey, cwd string, w *execution.Session) (string, error) {
 	var hist driver.History
 	var err error
 	if w != nil {
@@ -30,264 +224,47 @@ func (s *Server) handoffText(ctx context.Context, cwd string, j *routeInput, w *
 			hist, err = w.ReadLiveHistory(ctx, "")
 		}
 	} else {
-		// A cold handoff is a read. Do not start or resume the source.
-		if d, ok := src.Driver.(driver.IdleProver); ok {
-			proof, e := d.AcquireIdle(ctx, key)
+		// A cold handoff is a read. Never start or resume the source writer.
+		if prover, ok := src.Driver.(driver.IdleProver); ok {
+			proof, e := prover.AcquireIdle(ctx, key)
 			if e != nil || proof == nil {
-				return "", driver.ErrBusy
+				return "", logicalUnavailable(handoffReason(cmp.Or(e, driver.ErrBusy)))
 			}
 			hist, err = src.Driver.ReadHistory(ctx, key, driver.Span{})
 			if err == nil {
 				err = proof.Check()
 			}
-			if e = proof.Close(); e != nil {
-				return "", e
+			if closeErr := proof.Close(); err == nil {
+				err = closeErr
 			}
 		} else {
 			hist, err = src.Driver.ReadHistory(ctx, key, driver.Span{})
 		}
 	}
 	if err != nil {
-		return "", err
+		return "", logicalUnavailable(handoffReason(err))
 	}
-	export := src.Driver.(driver.PublicHistory)
+	if !handoffCWDMatches(hist.CWD, cwd) {
+		return "", logicalUnavailable("cwd_changed")
+	}
 	var records []handoff.Record
 	for _, r := range hist.Records {
 		if (r.Role != "user" && r.Role != "assistant") || strings.TrimSpace(r.Text) == "" {
 			continue
 		}
 		if export.PublicRecord(key, r) {
-			records = append(records, handoff.Record{Role: r.Role, Text: r.Text, PublicText: true, Required: r.Role == "user"})
+			records = append(records, handoff.Record{
+				Role: r.Role, Text: r.Text, PublicText: true, Required: r.Role == "user",
+			})
 		}
 	}
-	// Reserve the actual attachments in the transport envelope. They go through
-	// ordinary model/image checks, never through the historical text exporter.
-	in := nativeInput(j)
-	in.Images = nil
-	room, err := dst.Driver.(historyBudget).PrefixBudget(ctx, cwd, in)
+	if len(records) == 0 {
+		return "", logicalUnavailable(proto.HandoffEmpty)
+	}
+	budget := min(s.settings.Load().handoffLimit, ((16<<20)-4096)/6)
+	text, err := handoff.Markdown(records, "", budget)
 	if err != nil {
-		return "", err
+		return "", logicalUnavailable(handoffReason(err))
 	}
-	budget := min(room, s.settings.Load().handoffLimit, ((16<<20)-int(j.bytes)-4096)/6)
-	return handoff.Markdown(records, j.v.Text, budget)
-}
-
-func (h *handle) proveTransfer(j *routeInput, deadline time.Time, retry bool) {
-	w := h.routes.writer
-	if h.creation != nil || j.op.Intent != "next" || !h.canTransfer(j) || h.busy() || len(h.routes.turns) > 0 || w != nil && w.Source().Key != j.member.Key {
-		h.routeNotWritten(j, "handoff_unavailable")
-		return
-	}
-	id, cwd, activity := h.logicalID, h.state.Cwd, h.routes.activity
-	tail, reading := h.routes.tail, h.routes.history.active()
-	frozen := *j
-	h.goWithTimeout(h.s.ctx, time.Until(deadline), func(ctx context.Context) {
-		// The tail check and the history read share the fence below.
-		unverified := h.s.ledger.CheckTail(ctx, id) != nil
-		var text string
-		var err error
-		if !unverified {
-			text, err = h.s.handoffText(ctx, cwd, &frozen, w)
-		}
-		h.post(func() {
-			if !h.routes.preparing(j) {
-				return
-			}
-			if unverified {
-				h.routeNotWritten(j, "handoff_unverified")
-				return
-			}
-			if err != nil || h.busy() || w != h.routes.writer || h.routes.writeFenced() || h.routes.paused ||
-				w != nil && w.Source().Epoch != h.routes.epoch {
-				h.routeNotWritten(j, transferReason(err))
-				return
-			}
-			if h.routes.activity != activity {
-				// HistoryStable can arrive after turn settlement. A single
-				// new history read on this writer permits one fresh proof,
-				// never use of the raced text or a retry after Redirect.
-				newRead := !reading && (h.routes.history.active() || h.routes.tail != tail)
-				if retry && j.op.OriginID == "" && w != nil &&
-					h.routes.activity == activity+1 && newRead && time.Now().Before(deadline) {
-					h.proveTransfer(j, deadline, false)
-					return
-				}
-				h.routeNotWritten(j, "handoff_unverified")
-				return
-			}
-			h.createDestination(j, cwd, text)
-		})
-	})
-}
-
-// The source retains its writer and queue until the first send is decided.
-// Only the destination actor can advance the operation after Redirect.
-func (h *handle) createDestination(j *routeInput, cwd, text string) {
-	v := proto.SessionNewParams{Cwd: cwd, ProjectCwd: h.projectCWD, RouteID: j.op.Route, Thinking: j.op.Thinking, CreationID: rand.Text()}
-	sender, r, id := j.sender, j.route, j.op.ID
-	h.ops.Go(func() {
-		opened, err := h.s.createRoute(sender, v, r, id)
-		var dst *handle
-		var target string
-		if err == nil {
-			target = opened.Session.LogicalID
-			dst = h.s.recoveryHandle(target)
-		}
-		h.post(func() {
-			if dst == nil {
-				h.routeNotWritten(j, "target_unverified")
-				return
-			}
-			if !h.routes.preparing(j) || h.routes.paused || h.s.index.Redirect(h.s.ctx, h.logicalID, target, []catalog.Operation{j.op}) != nil {
-				dst.post(func() { dst.routes.first = "" })
-				h.routeNotWritten(j, "dispatch_fenced")
-				return
-			}
-			next := *j
-			next.preflight = nil
-			next.handoffLeader = true
-			next.selectionPublished = false
-			next.selectionVersion = 0
-			j.endPreflight()
-			h.routes.queue.releaseHeld(j)
-			j.dispatch = dispatchRedirected
-			next.v.Text = text
-			next.v.LocalRoute = true
-			next.op.OriginID, next.op.LogicalID = h.logicalID, target
-			next.reply = func(a any, e error) {
-				h.post(func() { h.destinationResult(j, dst, target, a, e) })
-			}
-			if !dst.post(func() {
-				if dst.routes.first != id || dst.logicalID != target || dst.phase != proto.PhaseLive {
-					saved, e := dst.s.index.AdvanceOperation(dst.s.ctx, id, next.op.State, "failed", "", "writer_closed")
-					next.respond(statusOf(saved), e)
-					return
-				}
-				dst.routes.first = ""
-				next.member = dst.handoffMember(r.BackendID)
-				dst.sendRoute(&next)
-			}) {
-				saved, e := h.s.index.AdvanceOperation(h.s.ctx, id, j.op.State, "failed", "", "writer_closed")
-				h.destinationResult(j, dst, target, statusOf(saved), e)
-			}
-		})
-	})
-}
-
-// On the destination actor, a private draft still has no catalog native reference.
-// Carry its authenticated key into dispatchBound's writer identity check.
-func (h *handle) handoffMember(instance string) catalog.NativeRef {
-	m := catalog.NativeRef{Instance: instance}
-	if c := h.creation; c != nil && c.instance == instance {
-		m.Key = c.key
-	}
-	return m
-}
-
-func (h *handle) forgetPending(ops ...catalog.Operation) {
-	h.routes.pending = slices.DeleteFunc(slices.Clone(h.routes.pending), func(o proto.OperationStatus) bool {
-		for i := range ops {
-			if ops[i].ID == o.OperationID {
-				return true
-			}
-		}
-		return false
-	})
-}
-
-// Move only this sender's consecutive submissions to the same instance.
-// Other clients' operations remain on the original actor. Do not copy the
-// envelope to the rest of the batch, including after an interrupted send.
-func (h *handle) destinationResult(j *routeInput, dst *handle, target string, a any, err error) {
-	if h.routes.sending != j || j.dispatch != dispatchRedirected {
-		return
-	}
-	h.routes.sending = nil
-	h.forgetPending(j.op)
-	status, _ := a.(proto.OperationStatus)
-	if status.OperationID == j.op.ID {
-		h.notifyReconnected(j.sender, status)
-	}
-	accepted := err == nil && status.OperationID == j.op.ID && (status.State == "accepted" || status.State == "completed")
-	// An abort during the first ACK cannot undo that send. Leave the
-	// rest on the paused source for cancellation or explicit resume.
-	var batch inputBatch
-	if !accepted || !h.routes.paused {
-		batch = h.routes.queue.batchFor(j)
-	}
-	if accepted && len(batch.ops) > 0 {
-		from := h.logicalID
-		// The destination was just created by this source. It cannot hand
-		// back to an existing session. Serialize admission and Redirect in
-		// that actor, and wait for ownership to be decided even on shutdown.
-		transferErr, ok := askActor(context.Background(), dst, func() error {
-			if dst.logicalID != target || !dst.routes.queue.fits(len(batch.ops), batch.bytes) {
-				return driver.ErrBusy
-			}
-			if err := dst.s.index.Redirect(dst.s.ctx, from, target, batch.ops); err != nil {
-				return err
-			}
-			dst.routes.queue.adopt(batch)
-			for _, q := range batch.inputs {
-				q.op.OriginID, q.op.LogicalID = from, target
-				q.member = dst.handoffMember(q.route.BackendID)
-				q.v.LocalRoute = true
-				dst.notifyOperation(q.op)
-			}
-			dst.publish()
-			dst.pumpRoute()
-			return nil
-		})
-		switch {
-		case !ok || transferErr == driver.ErrBusy:
-			h.routes.paused = true // Leave the entire batch cancellable at the source.
-		case transferErr != nil:
-			accepted = false
-		default:
-			h.routes.queue.detach(batch)
-			h.forgetPending(batch.ops...)
-		}
-	}
-	if !accepted {
-		// The destination's pause does not protect the remaining source queue.
-		if h.routes.queue.len() > len(batch.ops) {
-			h.routes.paused = true
-		}
-		for _, op := range batch.ops {
-			if _, e := h.cancelRoute(op.ID); e != nil {
-				// The input is still queued. Only an explicit resume may send it.
-				h.routes.paused = true
-			}
-		}
-	}
-	j.respond(a, err)
-	h.publish()
-	h.pumpRoute()
-	if len(h.subs) == 0 {
-		h.lastLeft()
-	}
-}
-
-// A client may have checked its queued receipt after reconnecting but
-// before a target existed. Deliver only operation metadata to that device.
-// Approval content still requires an explicit destination subscription.
-func (h *handle) notifyReconnected(sender *peer, status proto.OperationStatus) {
-	if sender.ctx.Err() != nil {
-		h.emitOperation(status, sender)
-	}
-}
-
-// Encode once for all eligible subscribers. Recovery updates are private
-// to the submitting device, even when another device shares the session.
-func (h *handle) emitOperation(status proto.OperationStatus, sender *peer) {
-	var msg outgoing
-	for p := range h.subs {
-		if sender != nil && p.device != sender.device {
-			continue
-		}
-		if msg.data == nil {
-			msg = event(proto.EventSessionOperationChanged, status)
-		}
-		p.send(msg)
-	}
+	return text, nil
 }

@@ -163,10 +163,12 @@ func TestRoutedPiFork(t *testing.T) {
 	e.w.forkFails(proto.CodeUnavailable, proto.ForkBusyTurn, h, users[1])
 }
 
-// Changing the tab's route without sending it does not hide fork.
+// A rejected cross-instance pick leaves fork available on the owning session.
 func TestRoutedPiForkAfterUnsentPick(t *testing.T) {
 	e, h, v, first := routedPiForkSource(t)
-	e.pick(h, e.cx, v)
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSelectRoute, proto.SelectRouteParams{
+		Session: h, RouteID: e.cx, ExpectedSelectionVersion: &v,
+	})
 	got := e.w.forked(h, first)
 	require.That(t, got.File != "" && got.Turn == 1, got)
 }

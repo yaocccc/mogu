@@ -191,28 +191,25 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	typeText(t, m, "/model")
 	press(t, m, key(tea.KeyEnter))
 	expectPanelModels(t, d, "a")
-	// Open on the active backend, then show all routes and return.
+	// Existing sessions only show their owning backend's models; foreign routes are hidden.
 	mustContain(t, m, "▎ fixture", "big", "Thinking", "‹ medium ›")
 	mustNotContain(t, m, "extra", "选择模型")
 	press(t, m, key(tea.KeyTab))
-	mustContain(t, m, "extra", "big", "▎  fixture")
-	press(t, m, key(tea.KeyTab, tea.ModShift))
 	mustNotContain(t, m, "extra")
 	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
 	noQueuedRequest(t, d)
 	require.That(t, !tb.footer.pinned, "Enter on Thinking left the panel open")
 	mustNotContain(t, m, "Thinking")
 
-	// On All, up and down skip backend headings.
+	// Switching models within the owning backend works via keyboard.
 	press(t, m, key('l', tea.ModCtrl))
 	expectPanelModels(t, d, "a")
-	press(t, m, key(tea.KeyTab), key(tea.KeyUp), key(tea.KeyUp))
-	mustContain(t, m, "▎  extra")
-	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	noQueuedRequest(t, d)
 	require.That(t, !tb.footer.pinned && tb.localRoute == big.RouteID && tb.session == "a", tb.localRoute, tb.session)
 	mustContain(t, m, "big medium")
 	mustNotContain(t, m, "Thinking")
+
 	// Only on the Thinking row do ←/→ step the level.
 	press(t, m, key('l', tea.ModCtrl))
 	expectPanelModels(t, d, "a")
@@ -226,13 +223,12 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	mustContain(t, m, "big low", "‹ low ›")
 	press(t, m, key(tea.KeyEscape))
 	mustNotContain(t, m, "Thinking")
-	// Cycle locally through the catalog, restoring big's saved level.
+	// Cycle locally through the owning backend's catalog, restoring big's saved level.
 	press(t, m, key('p', tea.ModCtrl))
 	mustContain(t, m, "fixture high")
 	press(t, m, key('p', tea.ModCtrl))
-	mustContain(t, m, "extra")
-	press(t, m, key('p', tea.ModCtrl))
 	mustContain(t, m, "big low")
+	mustNotContain(t, m, "extra")
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	mustContain(t, m, "big medium")
 	press(t, m, key(tea.KeyTab, tea.ModShift))
@@ -243,7 +239,7 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	expectPanelModels(t, d, "a")
 	require.That(t, tb.footer.pinned, "/model did not open the panel")
-	mustContain(t, m, "▎  big", "‹ high ›")
+	mustContain(t, m, "▎ big", "‹ high ›")
 	press(t, m, key(tea.KeyEscape))
 	typeText(t, m, "use the selected model")
 	press(t, m, key(tea.KeyEnter))
@@ -252,6 +248,21 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	require.NoError(t, json.Unmarshal(f.Params, &p))
 	require.That(t, f.Method == proto.MethodSessionSubmit && p.Session == "a" && p.Intent == "next" && p.Text == "use the selected model", f.Method, p)
 	require.That(t, p.LocalRoute && p.RouteID == big.RouteID && p.Thinking == "high" && p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == 1, p)
+
+	// New drafts still show all backends with Tab switching and skip backend headings on Up/Down.
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{DefaultRoute: fixtureRoute().RouteID, Routes: []proto.ModelRoute{extra, big, fixtureRoute()}}, nil))
+	m.previews[tb.cwd] = &proto.ModelsPreviewResult{DefaultRoute: fixtureRoute().RouteID, Routes: []proto.ModelRoute{extra, big, fixtureRoute()}}
+	drain(t, m, m.newDraft())
+	draft := m.cur
+	press(t, m, key('l', tea.ModCtrl))
+	expect(t, d, proto.MethodModelsPreview, nil)
+	press(t, m, key(tea.KeyTab))
+	mustContain(t, m, "extra", "big", "▎  fixture")
+	press(t, m, key(tea.KeyUp), key(tea.KeyUp))
+	mustContain(t, m, "▎  extra")
+	press(t, m, key(tea.KeyEnter))
+	noQueuedRequest(t, d)
+	require.That(t, !draft.footer.pinned && draft.draftRoute == extra.RouteID, draft.draftRoute)
 }
 
 func TestResumeRenameDelete(t *testing.T) {
@@ -444,7 +455,7 @@ func TestThemePreviewSaveAndRestore(t *testing.T) {
 func TestHelpUsesEffectiveKeys(t *testing.T) {
 	m, _, x := ownerFixture(t)
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) {
-		s.Actions.Fork, s.Actions.Compact, s.Actions.CompactInstructions = true, true, true
+		s.Actions.Fork, s.Actions.Handoff, s.Actions.Compact, s.Actions.CompactInstructions = true, true, true, true
 	})
 	typeText(t, m, "/help")
 	press(t, m, key(tea.KeyEnter))

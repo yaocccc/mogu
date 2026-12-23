@@ -101,15 +101,17 @@ func (m *Model) queryOperations(t *tab, inspect bool) tea.Cmd {
 }
 
 func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft string, images []view.Image) step {
+	handoff := false
 	if t.echo != nil {
 		t.echo.from = t.snapshot.ItemBase + len(t.snapshot.Items)
+		handoff = t.echo.handoff
 	}
 	op := operationID()
 	t.sendingOp = op
-	maputil.Put(&t.unsent, op, echo{source: t.logicalID, draft: draft, images: images})
+	maputil.Put(&t.unsent, op, echo{source: t.logicalID, draft: draft, images: images, handoff: handoff})
 	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"})
 	speed := m.submitSpeed(t, id, intent)
-	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images}
+	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images, Handoff: handoff}
 	p.LocalRoute = true
 	_, p.Thinking = m.selectedRoute(t)
 	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: draft, op: op}, p}
@@ -141,11 +143,7 @@ func commonAdmissionRefusal(e *proto.Error) bool {
 func failedBeforeWrite(reason string) bool {
 	return slices.Contains([]string{"not_accepted", "writer_unavailable", "writer_closed", "preparation_failed", "writer_busy", "settings_unconfirmed",
 		"route_unavailable", "unsupported_images", "unsupported_thinking", "binding_changed", "history_unavailable", "cleanup_pending",
-		"model_catalog_timeout", "model_catalog_unavailable", "handoff_unavailable", "handoff_budget",
-		"handoff_credential_material", "handoff_unextractable_text", "handoff_unverified",
-		"handoff_model_unconfirmed", "handoff_model_window_unconfirmed", "handoff_model_text_input_unconfirmed", "handoff_image_readback_unsupported",
-		"source_unavailable", "source_unverified", "source_tail_unverified", "target_unverified",
-		"dispatch_fenced", "dispatch_paused", "target_receipt_missing"}, reason)
+		"model_catalog_timeout", "model_catalog_unavailable", "handoff_required", "dispatch_fenced", "dispatch_paused"}, reason)
 }
 
 func (m *Model) receiptNotice(s proto.OperationStatus) bool {
@@ -226,8 +224,7 @@ func (t *tab) runningOperation() string {
 	}
 	var running string
 	for id, s := range states {
-		owner := cmp.Or(s.TargetLogicalID, s.LogicalID)
-		if owner != "" && owner != t.logicalID {
+		if s.LogicalID != "" && s.LogicalID != t.logicalID {
 			continue
 		}
 		if s.State == "accepted" {
@@ -263,7 +260,7 @@ func (t *tab) pruneLatest(keep string) {
 	}
 	var settled []proto.OperationStatus
 	for id, op := range t.latest {
-		if id == keep || id == t.sendingOp || id == t.switchOp || id == t.creationID || pending[id] {
+		if id == keep || id == t.sendingOp || id == t.creationID || pending[id] {
 			continue
 		}
 		if _, ok := t.operations[id]; ok {
@@ -311,12 +308,8 @@ func (m *Model) reconcileOperations(t *tab) tea.Cmd {
 		// Its late reply must not own the editor for another operation.
 		t.sending, t.sendingOp, t.echo = false, "", nil
 	}
-	for id, op := range t.operations {
+	for id := range t.operations {
 		if pending[id] || id == t.sendingOp {
-			continue
-		}
-		if t.switchOp != "" && op.State == "queued" && op.LogicalID != t.logicalID && op.TargetLogicalID == "" {
-			// The source still holds this queue until the first prompt is accepted.
 			continue
 		}
 		delete(t.operations, id)
@@ -335,19 +328,10 @@ func (m *Model) reconcileOperations(t *tab) tea.Cmd {
 }
 
 var unsentReasons = map[string]text{
-	"settings_unconfirmed":                 {"Could not confirm the model or thinking level. Check your selection and send again.", "无法确认模型或思考档位，请核对后重新发送。"},
-	"unsupported_thinking":                 {"The selected model does not support this thinking level. Choose another in /model.", "当前模型不支持所选思考档位，请在 /model 中重选。"},
-	"unsupported_images":                   {"Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。"},
-	"handoff_credential_material":          {"Required history may contain sensitive data. Switch back to continue or start a new session on the target backend.", "必要历史可能含敏感信息。可切回原后端继续，或在目标后端新建会话。"},
-	"handoff_budget":                       {"Required history exceeds the handoff limit. Choose a larger context or start a new session.", "必要历史超出交接容量，请选择上下文更大的模型或新建会话。"},
-	"handoff_model_window_unconfirmed":     {"Check the target model's context size.", "无法确认目标模型的上下文大小，请检查模型配置。"},
-	"handoff_model_unconfirmed":            {"Check the target model in /model.", "无法确认目标模型可用，请在 /model 中检查。"},
-	"handoff_model_text_input_unconfirmed": {"Check the target model in /model.", "无法确认目标模型可用，请在 /model 中检查。"},
-	"handoff_image_readback_unsupported":   {"Cannot verify images during handoff. Send text first.", "交接时无法核验图片附件，请先发送纯文字。"},
-	"handoff_unextractable_text":           {"Required history has no usable text. Switch back or start a new session with the necessary context.", "必要历史中有无法提取的文字。可切回原后端，或新建会话补充上下文。"},
-	"source_tail_unverified":               {"The source history may have changed. Check its latest messages before sending again.", "原会话末尾可能有变化，请核对最新消息后再发送。"},
-	"target_unverified":                    {"Cannot confirm the target session is ready. Switch back or start a new session on the target backend.", "无法确认目标会话已就绪。可切回原后端，或在目标后端新建会话。"},
-	"handoff_unverified":                   {"Cannot verify the handoff. Reopen the source session and check its history.", "交接准备未通过核验，请重新打开原会话并检查历史。"},
+	"settings_unconfirmed": {"Could not confirm the model or thinking level. Check your selection and send again.", "无法确认模型或思考档位，请核对后重新发送。"},
+	"unsupported_thinking": {"The selected model does not support this thinking level. Choose another in /model.", "当前模型不支持所选思考档位，请在 /model 中重选。"},
+	"unsupported_images":   {"Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。"},
+	"handoff_required":     {"This session belongs to another backend. Use /handoff to prepare a new draft on another backend.", "该会话归属其他后端。请使用 /handoff 为其他后端准备新草稿。"},
 }
 
 func (m *Model) unsentWarning(t *tab, reason string) string {
@@ -372,7 +356,7 @@ func (t *tab) ownsInput(s proto.OperationStatus) bool {
 }
 
 func (t *tab) matchesOperation(s proto.OperationStatus) bool {
-	return t.logicalID == s.LogicalID || s.TargetLogicalID != "" && t.logicalID == s.TargetLogicalID || t.ownsInput(s)
+	return t.logicalID == s.LogicalID || t.ownsInput(s)
 }
 
 func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
@@ -386,7 +370,7 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 	_, tracked := t.operations[s.OperationID]
 	body, held := t.unsent[s.OperationID]
 	saved, uncertain := t.uncertain[s.OperationID]
-	if !tracked && !held && !uncertain && t.switchOp != s.OperationID {
+	if !tracked && !held && !uncertain {
 		return nil
 	}
 	unsent := s.State == "cancelled" || s.State == "interrupted_unsent" || s.State == "failed" && failedBeforeWrite(s.Reason)
@@ -397,7 +381,7 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 			if uncertain {
 				body = saved
 			}
-			t.restoreDraft(body.draft, body.images)
+			t.restoreInput(body.draft, body.images, body.handoff)
 			delete(t.unsent, s.OperationID)
 			delete(t.uncertain, s.OperationID)
 			m.warn(m.unsentWarning(t, s.Reason))
@@ -415,26 +399,6 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 		if tracked {
 			t.operations[s.OperationID] = s
 		}
-	}
-	if s.TargetLogicalID == "" || s.TargetLogicalID == s.LogicalID {
-		return nil
-	}
-	if t.switchOp == s.OperationID && (unsent || delivered || s.State == "acknowledged") {
-		t.switchOp = ""
-		if unsent {
-			return m.switchNative(t, s.LogicalID)
-		}
-		if t.ready {
-			return m.releasePrevious(t)
-		}
-	}
-	if t.logicalID == s.LogicalID && (delivered || s.State == "send_attempting") && m.byLogical(s.TargetLogicalID) == nil {
-		// A backend can require an approval before acknowledging the first
-		// message. Open its actual session, then roll back on proven refusal.
-		if !delivered {
-			t.switchOp = s.OperationID
-		}
-		return m.switchNative(t, s.TargetLogicalID)
 	}
 	return nil
 }
@@ -520,6 +484,8 @@ func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 			m.warn(m.noModelsHint() + m.tr(" · draft kept", " · 草稿已保留"))
 		case !m.routeCatalogReady(t):
 			m.warn(m.tr("Open /model to load models · draft kept", "请在 /model 加载模型 · 草稿已保留"))
+		case t.handoffBackend != "" && !r.Available:
+			m.warn(m.tr("Handoff target backend unavailable · choose a model in /model · draft kept", "交接目标后端当前不可用 · 请在 /model 中重新选择模型 · 草稿已保留"))
 		case len(images) == 0:
 			m.warn(m.tr("Choose a model in /model before sending · draft kept", "发送前请在 /model 中选择模型 · 草稿已保留"))
 		default:
@@ -719,7 +685,7 @@ func (m *Model) detachInput(t *tab) {
 	case t.creating || t.sending:
 		// Create/selection/subscription, before building the submit step.
 		if t.echo != nil {
-			t.restoreDraft(t.echo.draft, t.echo.images)
+			t.restoreInput(t.echo.draft, t.echo.images, t.echo.handoff)
 		}
 	}
 	for id := range t.unsent {
@@ -739,6 +705,6 @@ func (m *Model) recoverInput(t *tab, id string) tea.Cmd {
 		return m.warn(m.tr("Save or clear the current draft before retrieving input", "请先保存或清空当前草稿，再取回输入"))
 	}
 	delete(t.uncertain, id)
-	t.restoreDraft(body.draft, body.images)
+	t.restoreInput(body.draft, body.images, body.handoff)
 	return m.warn(m.tr("Input retrieved, not sent · check delivery before sending", "输入已取回，未发送 · 再次发送前请核对是否已送达"))
 }

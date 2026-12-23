@@ -257,7 +257,7 @@ func (h *handle) currentRouteOperation(id string) bool {
 	if h.routes.endedOperation(id) {
 		return false
 	}
-	if j := h.routes.sending; j != nil && j.dispatch != dispatchRedirected && j.op.ID == id {
+	if j := h.routes.sending; j != nil && j.op.ID == id {
 		return true
 	}
 	_, found := h.operationTurn(id)

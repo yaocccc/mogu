@@ -122,12 +122,6 @@ func (e edgeFixture) submitCompleted(t *testing.T, h, route, id, text string, ve
 	e.submit(h, route, id, text, version, "accepted")
 	e.await(t, id, "completed")
 }
-func (e edgeFixture) handoffTarget(t *testing.T, source, id string) proto.SessionMeta {
-	t.Helper()
-	op := e.op(id)
-	require.That(t, op.LogicalID == source && op.TargetLogicalID != "" && op.TargetLogicalID != source, op)
-	return coldEdge(t, e, op.TargetLogicalID)
-}
 func (e edgeFixture) op(id string) proto.OperationStatus {
 	return callResult[proto.OperationStatus](e.w, "operations.get", proto.OperationRef{OperationID: id})
 }
@@ -271,9 +265,9 @@ func TestMultiBackendQueueRoundTripNativeFollowUp(t *testing.T) {
 	})
 	srcPID, initial := e.piCalls(t)
 	require.That(t, slices.Equal(initial, []string{"prior question", "/fixture-hold", "native followup"}), initial)
-	v := e.pick(h, e.cx, s.Meta.SelectionVersion)
-	e.submit(h, e.cx, "m1", "message one", v, "queued")
-	e.submit(h, e.cx, "next", "queued behind approval", v, "queued")
+	v := s.Meta.SelectionVersion
+	e.submit(h, e.pi, "m1", "message one", v, "queued")
+	e.submit(h, e.pi, "next", "queued behind native followup", v, "queued")
 	checkHeld := func() {
 		t.Helper()
 		_, got := e.piCalls(t)
@@ -284,38 +278,19 @@ func TestMultiBackendQueueRoundTripNativeFollowUp(t *testing.T) {
 	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 && len(s.Meta.FollowUp) == 1 })
 	checkHeld()
 	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(srcPID)}, `{"type":"fixture_drain_followup"}`)
-	op := e.await(t, "m1", "accepted")
-	require.That(t, e.op(held.OperationID).State == "completed" && e.op(follow.OperationID).State == "completed", "native run not settled before handoff")
-	require.That(t, op.TargetLogicalID != "" && op.TargetLogicalID != opened.Session.LogicalID, op)
-	target := coldEdge(t, e, op.TargetLogicalID)
-	d := e.w.singleRouteDialog(target.Session, 5*time.Second)
-	require.That(t, len(e.w.snapshot(h).Meta.Dialogs) == 0 && e.op("next").State == "queued" && alive(srcPID) && starts(t, e.root) == 1 && e.cxCount(t, "turn/start") == 1, "approval leaked, source retired or queue overtaken")
-	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{})
-	edgeAnswer(e.w, target.Session, d)
 	e.await(t, "m1", "completed")
-	require.That(t, e.await(t, "next", "completed").TargetLogicalID == target.LogicalID)
-	v = e.pick(target.Session, e.pi, target.SelectionVersion)
-	e.submitCompleted(t, target.Session, e.pi, "m2", "message two", v)
-	back := e.handoffTarget(t, target.LogicalID, "m2")
-	require.That(t, back.LogicalID != opened.Session.LogicalID && back.Source == "pi", back)
-	piDir, cxDir := filepath.Join(e.agent, "sessions"), filepath.Join(e.cxHome, "fixture-threads")
-	before, files := edgeFileSet(t, piDir), edgeFileSet(t, cxDir)
-	require.That(t, len(before) == 2 && slices.Contains(before, original.File) && len(files) == 1, before, files)
-	raw, err := os.ReadFile(files[0])
-	require.NoError(t, err)
-	require.That(t, strings.Contains(string(raw), "late native followup answer") && strings.Contains(string(raw), "message one") && strings.Contains(string(raw), "queued behind approval") && !strings.Contains(string(raw), "message two"), "wrong frozen input or missing final source response")
+	require.That(t, e.op(held.OperationID).State == "completed" && e.op(follow.OperationID).State == "completed", "native run not settled before queued drain")
+	e.await(t, "next", "completed")
 	_, got := e.piCalls(t)
-	require.That(t, len(got) == 4 && strings.HasSuffix(got[3], "message two") && strings.Contains(got[3], "fixture answer") && e.cxCount(t, "turn/start") == 2 && e.cxCount(t, "create") == 1 && starts(t, e.root) == 2, "wrong return delta or extra native dispatch", got)
-	// A native failure must survive unkeyed agent_settled on the return writer.
-	h, v = back.Session, back.SelectionVersion
+	require.That(t, slices.Equal(got, []string{"prior question", "/fixture-hold", "native followup", "message one", "queued behind native followup"}) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0 && alive(srcPID) && starts(t, e.root) == 1, "wrong dispatch order or unexpected backend start", got)
+	// A native failure must survive unkeyed agent_settled and pause dependent work.
 	e.submit(h, e.pi, "resumed", "/fixture-hold", v, "accepted")
-	v = e.pick(h, e.cx, v)
-	e.submit(h, e.cx, "tail", "dependent on resumed writer", v, "queued")
+	e.submit(h, e.pi, "tail", "dependent on active turn", v, "queued")
 	e.control(t, e.piControlRef(t), `{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}`, `{"type":"agent_end"}`, `{"type":"agent_settled"}`)
 	e.await(t, "resumed", "failed")
-	require.That(t, e.op("tail").State == "queued" && e.w.snapshot(h).Meta.QueuePaused, "resumed Pi failed to pause dependent work")
+	require.That(t, e.op("tail").State == "queued" && e.w.snapshot(h).Meta.QueuePaused, "Pi failed to pause dependent work")
 	e.w.call("session.cancelPending", proto.OperationRef{Session: h, OperationID: "tail"}, nil)
-	require.That(t, e.op("tail").State == "cancelled" && e.cxCount(t, "turn/start") == 2, "resumed writer dispatched after failure")
+	require.That(t, e.op("tail").State == "cancelled" && e.cxCount(t, "turn/start") == 0, "writer dispatched after failure")
 }
 
 func TestPiAbortSettledBeforeAck(t *testing.T) {
@@ -376,8 +351,7 @@ func TestMultiBackendQueueStopEdges(t *testing.T) {
 			require.That(t, err == nil && strings.Contains(string(prefix), "already confirmed") && strings.Contains(string(prefix), "Fixture prompt completed"), "initial native history not confirmed", err)
 			e.submit(h, e.pi, "active", "/fixture-hold", v, "accepted")
 			ref := e.piControlRef(t)
-			v = e.pick(h, e.cx, v)
-			e.submit(h, e.cx, "dependent", "must not send", v, "queued")
+			e.submit(h, e.pi, "dependent", "must not send", v, "queued")
 			switch mode {
 			case "failed":
 				e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error"}}`, `{"type":"agent_settled"}`)

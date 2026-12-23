@@ -47,7 +47,7 @@ with sqlite3.connect(src.as_uri()+'?mode=ro', uri=True) as s,sqlite3.connect(dst
  assert t.execute('select count(*) from logical_sessions where parent_logical_id is null').fetchone()==(6,)
  tables = {r[0] for r in t.execute("select name from sqlite_schema where type='table'")}
  assert {'segments','transfers','turn_targets'}.isdisjoint(tables)
- assert t.execute("select count(*) from native_dispatch where origin_id<>''").fetchone()==(4,)
+ assert t.execute("select count(*) from native_dispatch where origin_id<>''").fetchone()==(0,)
 assert dst.stat().st_mode & 0o777 == 0o600
 PY
 manifest() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum); }
