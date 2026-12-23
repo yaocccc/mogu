@@ -253,6 +253,7 @@ func TestCodeFoldTargetsAndCache(t *testing.T) {
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
 		for _, role := range []string{"assistant", "user", MarkdownRole, "compaction"} {
 			theme := styledTheme(style)
+			theme.Dim = "#123456"
 			items := []view.Item{{ID: "a", Role: role, Text: Variant(role == "compaction", "Branch summary\nintro\n\n", "") + text}}
 			opts := Options{Expanded: map[string]bool{"a": true}}
 			var cache TranscriptCache
@@ -276,12 +277,15 @@ func TestCodeFoldTargetsAndCache(t *testing.T) {
 						if strings.Contains(ansi.Strip(d.Line(hit.row)), "Copy") {
 							require.That(t, expanded && (button == "Collapse" || button == "-"), "unexpected header toggle")
 							undo++
+							require.That(t, strings.Contains(d.Line(hit.row), paint(button, theme.Dim)), "header collapse not dim")
 							continue
 						}
-						want := Variant(expanded, "⌃ Collapse", "⌄ Show 2 more lines")
+						want := Variant(expanded, "Collapse", "Show 2 more lines")
 						short := Variant(expanded, "-", "+2")
-						label := strings.Trim(button, "─ ")
+						label := strings.TrimSpace(button)
 						require.Thatf(t, label == want || width == 20 && label == short, "misaligned %s: %q", want, button)
+						require.Thatf(t, strings.HasPrefix(button, " "+label), "missing footer padding: %q", button)
+						require.That(t, strings.Contains(d.Line(hit.row), paint(label, theme.Dim)), "footer not dim")
 						prev := Variant(expanded, "a.go", "eight")
 						require.Thatf(t, strings.Contains(ansi.Strip(d.Line(hit.row-1)), prev), "footer not below %s:\n%s", prev, plain)
 						span, _ := d.Span(hit.row)
@@ -308,7 +312,7 @@ func TestCodeFoldTargetsAndCache(t *testing.T) {
 	}
 }
 
-func TestCodeFooterCentersOnSurface(t *testing.T) {
+func TestCodeFooterAlignedWithCode(t *testing.T) {
 	items := []view.Item{{ID: "a", Role: "assistant", Text: "```python\n" + strings.Repeat("    data = json.load(config_file)\n", 40) + "```"}}
 	for _, lang := range []string{"en", "zh"} {
 		theme := testTheme()
@@ -322,9 +326,12 @@ func TestCodeFooterCentersOnSurface(t *testing.T) {
 			require.That(t, footer.foldID != "" && footer.foldOffset == Variant(open, 41, 9), "footer moved off the code surface")
 			row := ansi.Strip(doc.Line(footer.row))
 			label := ansi.Cut(row, footer.start, footer.end)
-			left := len(label) - len(strings.TrimLeft(label, "─"))
-			right := len(label) - len(strings.TrimRight(label, "─"))
-			require.Thatf(t, left > 0 && right >= left && right-left <= len("─"), "off-center footer: %s", row)
+			want := Variant(open, "Collapse", "Show 32 more lines")
+			if lang == "zh" {
+				want = Variant(open, "收起", "展开剩余 32行")
+			}
+			pad := footer.end - footer.start - ansi.StringWidth(want) - 1
+			require.Thatf(t, pad > 0 && label == " "+want+strings.Repeat(" ", pad), "incorrect footer padding: %q", label)
 			header := ansi.Strip(doc.Line(footer.row - footer.foldOffset))
 			t.Logf("%s expanded=%t\n%s\n%s", lang, open, header, row)
 			opts.Expanded[footer.foldID] = true
@@ -344,10 +351,10 @@ func TestCodeFoldWrappedRowCount(t *testing.T) {
 		checkWidth(t, plain, width)
 		require.Thatf(t, strings.Contains(plain, want), "missing %q in %s", want, plain)
 	}
-	check(80, "⌄ 展开剩余 1 行")
-	check(45, "⌄ 展开剩余 2 行")
+	check(80, "展开剩余 1行")
+	check(45, "展开剩余 2行")
 	items[0].Text += "\nmore"
-	check(45, "⌄ 展开剩余 3 行")
+	check(45, "展开剩余 3行")
 }
 
 func TestStreamingCodeFoldsByMessage(t *testing.T) {
@@ -363,7 +370,7 @@ func TestStreamingCodeFoldsByMessage(t *testing.T) {
 		}
 	}
 	require.That(t, len(ids) == 2 && ids[0] != ids[1], "messages share a fold")
-	require.That(t, strings.Count(ansi.Strip(doc.FullText()), "⌄ Show 1 more line") == 2, "wrong singular count")
+	require.That(t, strings.Count(ansi.Strip(doc.FullText()), "Show 1 more line") == 2, "wrong singular count")
 	opts.Expanded[ids[1]] = true
 	doc = cache.Transcript(items, testTheme(), opts)
 	require.That(t, strings.Count(ansi.Strip(doc.FullText()), "tail") == 1, "expanded both messages")

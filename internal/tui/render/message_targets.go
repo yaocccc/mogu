@@ -82,29 +82,26 @@ func HoverCopy(line string, start, end int, theme config.Theme) string {
 
 func (l codeLabel) footerText(theme config.Theme) string {
 	if l.hidden == 0 {
-		return "⌃ " + tr(theme, "Collapse", "收起")
+		return tr(theme, "Collapse", "收起")
 	}
-	en := Variant(l.hidden == 1, "⌄ Show %d more line", "⌄ Show %d more lines")
-	return fmt.Sprintf(tr(theme, en, "⌄ 展开剩余 %d 行"), l.hidden)
+	en := Variant(l.hidden == 1, "Show %d more line", "Show %d more lines")
+	return fmt.Sprintf(tr(theme, en, "展开剩余 %d行"), l.hidden)
 }
 
-// Center the action at the cutoff. The full row, including its rules, is clickable.
+// Align with the code inset while keeping the whole row clickable.
 func (l codeLabel) footer(width int, theme config.Theme) string {
 	label := l.footerText(theme)
-	if ansi.StringWidth(label) > width {
+	if ansi.StringWidth(label)+1 > width {
 		label = Variant(l.hidden == 0, "-", fmt.Sprintf("+%d", l.hidden))
 		if len(label) > width {
 			label = "+"
 		}
 	}
-	space := width - ansi.StringWidth(label)
-	action := paint(label, theme.Accent)
-	if space < 4 {
-		return strings.Repeat(" ", space/2) + action
+	action := paint(label, visualDim(theme))
+	if ansi.StringWidth(label) < width {
+		return " " + action
 	}
-	left, right := space/2-1, (space+1)/2-1
-	dim := visualDim(theme)
-	return paint(strings.Repeat("─", left), dim) + " " + action + " " + paint(strings.Repeat("─", right), dim)
+	return action
 }
 
 // Include a gap before the buttons and one cell of background after the content.
@@ -114,7 +111,7 @@ func (l codeLabel) snugWidth(rows []string, theme config.Theme) int {
 		if l.hidden == 0 {
 			w += ansi.StringWidth(tr(theme, "Collapse", "收起")) + 1
 		}
-		w = max(w, ansi.StringWidth(l.footerText(theme))+5)
+		w = max(w, ansi.StringWidth(l.footerText(theme))+1)
 	}
 	for _, row := range rows[1:] {
 		w = max(w, ansi.StringWidth(row))
@@ -156,7 +153,7 @@ func (d *Document) decorateCode(rows []string, labels []codeLabel, top, left, wi
 				tw := ansi.StringWidth(toggle)
 				gap := min(1, x-tw)
 				x -= tw + gap
-				buttons = paint(toggle, theme.Accent) + strings.Repeat(" ", gap) + buttons
+				buttons = paint(toggle, visualDim(theme)) + strings.Repeat(" ", gap) + buttons
 				d.messageTargets = append(d.messageTargets, messageTarget{
 					row: label.row, start: left + x, end: left + x + tw, foldID: label.foldID,
 				})

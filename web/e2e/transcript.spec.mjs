@@ -438,6 +438,34 @@ for (const touch of [false, true]) {
     const header = pre.locator('[data-code-bar]')
     const before = await header.boundingBox()
     const footer = await fold.boundingBox()
+    const checkFold = async () => {
+      const style = await pre.evaluate(el => {
+        const bar = el.querySelector('[data-code-bar]')
+        const button = el.querySelector('[data-code-fold]')
+        const label = document.createRange()
+        label.selectNodeContents(button)
+        const probe = document.createElement('span')
+        probe.style.color = 'var(--mg-dim)'
+        el.append(probe)
+        const dim = getComputedStyle(probe).color
+        probe.remove()
+        return {
+          left: label.getBoundingClientRect().left - bar.getBoundingClientRect().left,
+          width: button.offsetWidth - bar.offsetWidth,
+          divider: getComputedStyle(button).borderTop,
+          rule: getComputedStyle(bar).borderBottom,
+          dim,
+          colors: [...el.querySelectorAll('[data-code-fold], [data-code-collapse]')].map(b => getComputedStyle(b).color),
+        }
+      })
+      assert.ok(Math.abs(style.left) <= 1, 'fold label aligned with code')
+      assert.equal(style.width, 0)
+      assert.match(style.divider, /^1px solid /)
+      assert.equal(style.divider, style.rule)
+      return style
+    }
+    const closed = await checkFold()
+    assert.deepEqual(closed.colors, [closed.dim])
     assert.ok(footer.height >= 32 && footer.y > before.y + before.height, 'expand at the cutoff')
     await pre.evaluate(el => { el.scrollLeft = el.scrollWidth })
     assert.ok(await pre.evaluate(el => el.scrollLeft > 0))
@@ -448,6 +476,8 @@ for (const touch of [false, true]) {
     await afterLayout(page)
     assert.equal(await fold.getAttribute('aria-expanded'), 'true')
     assert.ok(Math.abs((await header.boundingBox()).y - before.y) <= 1, 'expanding at Latest moved the code header')
+    const open = await checkFold()
+    assert.deepEqual(open.colors, [open.dim, open.dim])
     await fold.scrollIntoViewIfNeeded()
     await afterLayout(page)
     assert.ok((await header.boundingBox()).y < 0, 'the reader reached the end of the long block')

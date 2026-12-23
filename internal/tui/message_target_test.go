@@ -223,7 +223,7 @@ func TestCodeFoldClick(t *testing.T) {
 	require.That(t, ok && got == code, "folded copy lost code")
 	tb.follow = true
 	header := y
-	show := m.tr("Show 41 more lines", "展开剩余 41 行")
+	show := m.tr("Show 41 more lines", "展开剩余 41行")
 	x, y = cellOf(t, m, show)
 	require.That(t, y == header+9, "expected the footer after eight rows")
 	pressAt(m, x, y)
@@ -244,7 +244,7 @@ func TestCodeFoldClick(t *testing.T) {
 	m.scroll(100)
 	plain = screen(m)
 	require.That(t, !strings.Contains(plain, "eighth") && strings.Contains(plain, "tail"), "did not reach the last code row")
-	x, y = cellOf(t, m, m.tr("⌃ Collapse", "⌃ 收起"))
+	x, y = cellOf(t, m, m.tr("Collapse", "收起"))
 	pressAt(m, x, y)
 	releaseAt(m, x, y)
 	plain = screen(m)

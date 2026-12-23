@@ -188,7 +188,7 @@ describe('TranscriptView', () => {
     expect(collapse.text()).toBe('收起')
     await collapse.trigger('click')
     expect(w.find('[data-code-collapse]').exists()).toBe(false)
-    expect(fold().text()).toBe('展开剩余 1 行')
+    expect(fold().text()).toBe('展开剩余 1行')
     await fold().trigger('click')
     await w.setProps({ session: 'another' })
     expect(fold().attributes('aria-expanded')).toBe('false')

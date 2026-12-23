@@ -121,12 +121,12 @@ export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expa
       label.textContent = lang
       bar.appendChild(label)
     }
-    const buttonClass = 'flex min-h-8 items-center gap-1 rounded-control px-1.5 font-sans hover:bg-hover hover:text-fg active:bg-hover'
+    const buttonClass = 'flex min-h-8 items-center gap-1 rounded-control px-1.5 font-sans hover:bg-hover active:bg-hover'
     const button = document.createElement('button')
     button.type = 'button'
     button.setAttribute(COPY_ATTR, '')
     button.setAttribute('data-testid', 'code-copy')
-    button.className = '-mr-1.5 shrink-0 ' + buttonClass
+    button.className = '-mr-1.5 shrink-0 hover:text-fg ' + buttonClass
     button.textContent = t('Copy', '复制')
     bar.appendChild(button)
     pre.prepend(bar)
@@ -140,26 +140,22 @@ export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expa
       const fold = document.createElement('button')
       fold.type = 'button'
       fold.setAttribute('data-code-fold', '')
-      fold.className = 'sticky left-0 mt-1 -mb-2 flex min-h-9 w-full select-none items-center justify-center gap-2 whitespace-normal font-sans text-meta font-medium text-muted hover:text-accent focus-visible:text-accent active:text-fg'
-      const arrow = document.createElement('span')
-      arrow.setAttribute('aria-hidden', 'true')
-      const label = document.createTextNode('')
-      fold.append(arrow, label)
+      fold.className = 'sticky left-0 mt-1 -mb-2 flex min-h-9 w-full select-none items-center border-t border-line whitespace-normal text-left font-sans text-meta text-dim'
       pre.append(fold)
 
       // A second way back while the end of a long block is out of view.
       const collapse = document.createElement('button')
       collapse.type = 'button'
       collapse.setAttribute('data-code-collapse', '')
-      collapse.className = buttonClass
+      collapse.className = 'text-dim ' + buttonClass
       const collapseText = t('Collapse', '收起')
       collapse.textContent = collapseText
       const refresh = () => {
         const open = expanded.has(index)
         tail.hidden = !open
         fold.setAttribute('aria-expanded', String(open))
-        label.data = open ? collapseText
-          : t(`Show ${hidden} more ${hidden === 1 ? 'line' : 'lines'}`, `展开剩余 ${hidden} 行`)
+        fold.textContent = open ? collapseText
+          : t(`Show ${hidden} more ${hidden === 1 ? 'line' : 'lines'}`, `展开剩余 ${hidden}行`)
         if (open) button.before(collapse)
         else collapse.remove()
       }
