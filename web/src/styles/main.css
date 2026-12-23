@@ -296,6 +296,15 @@
     white-space: pre;
     overflow-wrap: normal;
   }
+  /* Only the code scrolls vertically. Leave horizontal scrolling to pre
+   * so wide lines still pan beneath the stationary toolbar and footer. */
+  .md pre code[data-code-preview] {
+    display: inline-block;
+    vertical-align: top;
+    width: max-content;
+    min-width: 100%;
+    overflow: hidden auto;
+  }
   /* Two overlapping sheets, with no extra markup in the Markdown tree. */
   .md [data-code-copy]::before {
     content: '';

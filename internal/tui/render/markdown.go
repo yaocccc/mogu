@@ -44,7 +44,7 @@ type codeLabel struct {
 	hidden   int // wrapped rows omitted from the preview
 }
 
-const codePreviewRows = 8
+const codePreviewRows = 18
 
 func (l codeLabel) foldable() bool { return l.end-l.row-1 > codePreviewRows }
 

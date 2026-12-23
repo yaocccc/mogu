@@ -132,15 +132,20 @@ test('transcript rendering, details, following and performance', async (t) => {
   const expected = Array.from({ length: 40 }, (_, i) => 'SCROLL_LINE_' + i).join('\n') + '\n'
   const code = pre.locator('code')
   const fold = pre.locator('[data-code-fold]')
-  const codePreview = expected.split('\n').slice(0, 8).join('\n')
-  assert.equal((await code.innerText()).trimEnd(), codePreview)
-  assert.equal(await fold.innerText(), 'Show 32 more lines')
+  const checkPreview = async () => {
+    assert.equal(await code.textContent(), expected)
+    assert.equal(await code.evaluate(el => el.scrollTop), 0)
+    assert.equal(await code.evaluate(el => Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))), 18)
+    assert.equal(await fold.innerText(), 'Show 22 more lines')
+  }
+  await checkPreview()
   await assertCodeCopy(page, pre, expected)
   await fold.click()
   assert.equal(await fold.innerText(), 'Collapse')
   assert.equal((await code.innerText()).trimEnd(), expected.trimEnd())
+  assert.equal(await code.evaluate(el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))), 40)
   await fold.click()
-  assert.equal((await code.innerText()).trimEnd(), codePreview)
+  await checkPreview()
 
   // ---- a 300-line bash output ----
   const beforeBig = chunks
@@ -470,6 +475,35 @@ for (const touch of [false, true]) {
     const closed = await checkFold()
     assert.deepEqual(closed.colors, [closed.muted])
     assert.ok(footer.height >= 32 && footer.y > before.y + before.height, 'expand at the cutoff')
+    const code = pre.locator('code')
+    const pos = await code.boundingBox()
+    const x = footer.x + 32, y = pos.y + pos.height / 2
+    if (touch) {
+      const cdp = await context.newCDPSession(page)
+      const drag = (type, dy) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: dy == null ? [] : [{ x, y: y + dy }] })
+      await drag('touchStart', 0)
+      await drag('touchMove', -50)
+      await drag('touchMove', -100)
+      await drag('touchEnd')
+      await cdp.detach()
+    } else {
+      await page.mouse.move(x, y)
+      await page.mouse.wheel(0, 120)
+    }
+    await poll(() => code.evaluate(el => el.scrollTop > 0), 2000, 'the folded code did not scroll internally')
+    if (touch) await code.evaluate(el => { el.scrollTop = el.scrollHeight })
+    else await code.press('End')
+    await poll(() => code.evaluate(el => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 1), 2000, 'last line unreachable')
+    if (!touch) {
+      await code.press('Home')
+      await poll(() => code.evaluate(el => el.scrollTop === 0), 2000, 'first line unreachable')
+    }
+    await afterLayout(page)
+    assert.equal(await page.getByTestId('latest').count(), 0, 'scrolling the preview stopped following the transcript')
+    assert.equal((await header.boundingBox()).y, before.y, 'scrolling code moved the header')
+    assert.equal((await fold.boundingBox()).y, footer.y, 'scrolling code moved the footer')
+    assert.equal(await fold.innerText(), 'Show 46 more lines')
+    assert.equal(await fold.getAttribute('aria-expanded'), 'false')
     await pre.evaluate(el => { el.scrollLeft = el.scrollWidth })
     assert.ok(await pre.evaluate(el => el.scrollLeft > 0))
     assert.equal((await fold.boundingBox()).x, footer.x, 'wide code moved the fold button')
@@ -604,7 +638,7 @@ test('a bounded resubscription follows layout growth but respects a reader movin
 test('a code fold click survives a streaming Markdown patch', async (t) => {
   let armed = false, session, revision
   const item = { id: 'stream-code', role: 'assistant', running: true,
-    text: '~~~python\n' + Array.from({ length: 17 }, (_, i) => `print(${i + 1})\n`).join('') }
+    text: '~~~python\n' + Array.from({ length: 27 }, (_, i) => `print(${i + 1})\n`).join('') }
   const { context, page, errors } = await site.open({ width: 1100, height: 760 }, {
     routeRPC: () => ({
       response(f) {
@@ -628,31 +662,35 @@ test('a code fold click survives a streaming Markdown patch', async (t) => {
   })
   const pre = page.getByTestId('transcript').locator('pre', { hasText: 'print(1)' })
   const fold = pre.locator('[data-code-fold]')
+  const code = pre.locator('code')
   await fold.filter({ hasText: /\b9\b/ }).hover()
+  await code.evaluate(el => { el.scrollTop = 80 })
   await page.mouse.down()
-  await append('print(18)\n')
+  await append('print(28)\n')
   await fold.filter({ hasText: /\b10\b/ }).waitFor()
+  assert.equal(await code.evaluate(el => el.scrollTop), 80, 'streaming reset the preview scroll position')
   assert.equal(await fold.getAttribute('aria-expanded'), 'false')
   await page.mouse.up()
   await afterLayout(page)
   assert.equal(await fold.getAttribute('aria-expanded'), 'true')
-  const tail = pre.locator('[data-code-tail]')
-  await tail.filter({ hasText: 'print(18)' }).waitFor()
-  await append('print(19)\n')
-  await tail.filter({ hasText: 'print(19)' }).waitFor()
+  await code.filter({ hasText: 'print(28)' }).waitFor()
+  await append('print(29)\n')
+  await code.filter({ hasText: 'print(29)' }).waitFor()
   assert.equal(await fold.getAttribute('aria-expanded'), 'true')
 
   // The last patch replaces the running item and closes the fence.
   await pre.locator('[data-code-collapse]').click()
   await fold.hover()
+  await code.evaluate(el => { el.scrollTop = 100 })
   await page.mouse.down()
-  const finished = { ...item, running: false, text: item.text + 'print(18)\nprint(19)\nprint(20)\n~~~' }
+  const finished = { ...item, running: false, text: item.text + 'print(28)\nprint(29)\nprint(30)\n~~~' }
   await page.evaluate(data => window.pushRPC({ event: 'session.patch', data }), {
     session, revision: ++revision, items: { start: 1, items: [finished] },
   })
   await fold.filter({ hasText: /\b12\b/ }).waitFor()
+  assert.equal(await code.evaluate(el => el.scrollTop), 100, 'completion reset the preview scroll position')
   await page.mouse.up()
-  await tail.filter({ hasText: 'print(20)' }).waitFor()
+  await code.filter({ hasText: 'print(30)' }).waitFor()
   assert.equal(await fold.getAttribute('aria-expanded'), 'true')
   assert.deepEqual(errors, [])
 })
