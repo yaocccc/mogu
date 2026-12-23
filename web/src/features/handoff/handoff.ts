@@ -12,7 +12,7 @@ import {
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
 import { disambiguateLabels, preferredThinking, routeLabel as oneLine } from '@/stores/routes'
-import { getTab, openHandoffDraft, sessionAction, tabMeta, type Tab } from '@/stores/sessions'
+import { activeTab, getTab, openHandoffDraft, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
 import type { Staged } from '@/stores/sessionViews'
 import { toast } from '@/stores/ui'
 import { messages, t } from '@/lib/i18n'
@@ -44,6 +44,7 @@ const reasonLabel = messages({
   stale_binding: ['The session state changed meanwhile; run /handoff again', '会话状态已变化，请重新运行 /handoff'],
   selection_conflict: ['The session state changed meanwhile; run /handoff again', '会话状态已变化，请重新运行 /handoff'],
   unlocated_cwd: ['This session has no valid working directory for handoff', '当前会话缺少有效工作目录，无法交接'],
+  cwd_changed: ['The session working directory changed on disk; reopen and verify before handoff', '会话工作目录在磁盘上已变化，请重新打开核验后再交接'],
 })
 
 export function handoffReasonText(reason: string, detail = ''): string {
@@ -156,12 +157,18 @@ export async function requestHandoff(
     const v = await deps.call(Methods.SessionHandoff, { ...grant.params, targetBackend })
     const current = owner()
     if (!current) return null
-    if (!v?.targetBackend || !v.text?.trim()) {
+    if (!v?.targetBackend || v.targetBackend !== targetBackend || !v.text?.trim()) {
       return refuse('warning', handoffReasonText(HandoffReasons.Unverified))
     }
     const staged = pickHandoffRoute(catalog, v.targetBackend)
-    deps.openDraft({ cwd: v.cwd || current.cwd, projectCwd: v.projectCwd, draft: v.text, staged })
-    deps.notify('success', t('Handoff draft ready · review and send explicitly when ready', '交接草稿已准备 · 请核对后手动发送'))
+    const background = activeTab.value !== current
+    deps.openDraft({ cwd: v.cwd || current.cwd, projectCwd: v.projectCwd, draft: v.text, staged, targetBackend: v.targetBackend, background })
+    if (current.draft.trim() === '/handoff') setDraft(current.id, '')
+    if (background) {
+      deps.notify('info', t('Handoff draft ready in background · open it when ready', '交接草稿已在后台准备就绪 · 就绪后可切换打开'))
+    } else {
+      deps.notify('success', t('Handoff draft ready · review and send explicitly when ready', '交接草稿已准备 · 请核对后手动发送'))
+    }
     return v
   } catch (e) {
     if (owner()) {

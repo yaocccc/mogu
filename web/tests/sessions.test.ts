@@ -406,6 +406,7 @@ describe('native handoff', () => {
       cwd: '/project',
       draft: handoffText,
       staged: { routeId: target.routeId, thinking: 'high' },
+      targetBackend: target.backendId,
     })
     expect(store.activeTab.value).toBe(drafted)
     expect(store.isDraft(drafted)).toBe(true)
@@ -414,11 +415,89 @@ describe('native handoff', () => {
     expect(drafted.creationReleased).toBe(true)
     expect(drafted.draft).toBe(handoffText)
     expect(drafted.staged).toEqual({ routeId: target.routeId, thinking: 'high' })
+    expect(drafted.handoffBackend).toBe(target.backendId)
     expect(tab.draft).toBe('source unsent')
     expect(tab.logicalId).toBe('A')
     expect(fresh.draft).toBe('fresh unsent')
     expect(sock().methods()).not.toContain(Methods.SessionNew)
     expect(sock().methods()).not.toContain(Methods.SessionSubmit)
+  })
+
+  it('preserves handoff target across browser pages and blocks send instead of falling back to default backend', async () => {
+    const first = await ready()
+    const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\n'
+    first.store.openHandoffDraft({
+      cwd: '/project',
+      draft: handoffText,
+      staged: { routeId: target.routeId, thinking: 'high' },
+      targetBackend: target.backendId,
+    })
+    first.connection.disconnect()
+
+    // Simulate another browser tab/page with a fresh routeOwner.
+    sessionStorage.clear()
+    const other = await setup({}, true)
+    const restored = other.store.sessions.tabs.find(t => t.draft === handoffText)
+    expect(restored).toBeDefined()
+    expect(restored!.staged.routeId).toBeUndefined()
+    expect(restored!.handoffBackend).toBe(target.backendId)
+
+    // When target backend is unavailable in preview (defaultRoute points to source),
+    // sending must be blocked without creating a session on source.
+    other.store.activate(restored!.id)
+    const blocked = other.store.send(restored!.id, handoffText + 'follow up')
+    await other.reply(Methods.ModelsPreview, { routes: [source], defaultRoute: source.routeId, current: { id: 'm1' }, thinking: '', models: [] })
+    expect(await blocked).toBe(false)
+    expect(other.sock().methods()).not.toContain(Methods.SessionNew)
+    expect(restored!.draft).toBe(handoffText + 'follow up')
+    expect(other.ui.ui.toasts.at(-1)?.text).toMatch(/\/model/)
+
+    // When target backend becomes available again (even while defaultRoute is still source),
+    // sending explicitly creates the session on target backend.
+    const sent = other.store.send(restored!.id, handoffText + 'follow up')
+    await other.reply(Methods.ModelsPreview, { routes: [source, target], defaultRoute: source.routeId, current: { id: 'm1' }, thinking: '', models: [] })
+    const createdReq = other.pending(Methods.SessionNew)
+    expect(createdReq?.params).toMatchObject({ routeId: target.routeId })
+    await other.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 } })
+    await other.reply(Methods.SessionSubscribe, { revision: 1, meta: { session: 'H2', logicalId: 'B', source: target.backendId, phase: 'live', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 }, items: [] })
+    await other.reply(Methods.SessionSubmit, { operationId: (other.pending(Methods.SessionSubmit)!.params as { operationId: string }).operationId, logicalId: 'B', state: 'accepted', seq: 5 })
+    expect(await sent).toBe(true)
+
+    // Defense-in-depth: a restored handoff draft missing handoffBackend must also block silent fallback.
+    other.connection.disconnect()
+    sessionStorage.clear()
+    localStorage.setItem(storageKey('daemon', URL, 'views:v3'), JSON.stringify({
+      v: 3,
+      creations: [{ cwd: '/project', id: 'legacy-handoff', released: true, data: { draft: handoffText, at: 1 } }],
+      drafts: {},
+    }))
+    const legacy = await setup({}, true)
+    const orphan = legacy.store.sessions.tabs.find(t => t.creationId === 'legacy-handoff')
+    expect(orphan).toBeDefined()
+    legacy.store.activate(orphan!.id)
+    const legacyBlocked = legacy.store.send(orphan!.id, handoffText + 'check')
+    await legacy.reply(Methods.ModelsPreview, { routes: [source], defaultRoute: source.routeId, current: { id: 'm1' }, thinking: '', models: [] })
+    expect(await legacyBlocked).toBe(false)
+    expect(legacy.sock().methods()).not.toContain(Methods.SessionNew)
+  })
+
+  it('opens a background handoff draft without stealing active tab or input focus', async () => {
+    const { store, tab, ui } = await ready()
+    const other = store.newDraft('/project')
+    store.activate(other.id)
+    const focusBefore = ui.ui.inputFocus
+    const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\n'
+    const drafted = store.openHandoffDraft({
+      cwd: '/project',
+      draft: handoffText,
+      staged: { routeId: target.routeId },
+      targetBackend: target.backendId,
+      background: true,
+    })
+    expect(store.activeTab.value).toBe(other)
+    expect(ui.ui.inputFocus).toBe(focusBefore)
+    expect(drafted.unread).toBe(true)
+    expect(tab.logicalId).toBe('A')
   })
 
   it('keeps another browser tab’s local model and receipt private even when localStorage is shared', async () => {

@@ -7,7 +7,7 @@ import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetQueued, keepQueued, queuedIds, resolveQueued } from './queuedInput'
-import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, historyRoute, identity, initialRoute, matchesSession, newOperationId, nextRoute, noUsableModels, preferredSpeed, preferredThinking, routeOwner, uncertain } from './routes'
+import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, historyRoute, identity, initialRoute, isHandoffDraftText, matchesSession, newOperationId, nextRoute, noUsableModels, preferredSpeed, preferredThinking, routeOwner, uncertain } from './routes'
 import { loadPreview, pendingPreview, previewKey, previews } from './modelPreviews'
 import type { DaemonInfo, SessionInfo, DequeueResult, ModelRoute, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
@@ -79,6 +79,8 @@ export interface Tab {
   missingReceipts?: Set<string>
   creationId?: string
   creationReleased?: boolean
+  /** Destination backend pinned by explicit session.handoff, independent of page-private staged settings. */
+  handoffBackend?: string
   logicalId?: string
   // Last unresolved client request, persisted before its first write.
   receipt?: OperationStatus
@@ -495,20 +497,31 @@ export function startDraft(): void {
  * Open an independent editable draft prepared by explicit session.handoff.
  * Never overwrites the daemon's fresh New session draft or the source tab.
  */
-export function openHandoffDraft(init: { cwd: string; projectCwd?: string; draft: string; staged?: Staged }): Tab {
+export function openHandoffDraft(init: {
+  cwd: string
+  projectCwd?: string
+  draft: string
+  staged?: Staged
+  targetBackend: string
+  background?: boolean
+}): Tab {
   const tab = addTab({
     cwd: init.cwd || chatCwd(),
     ...(init.projectCwd && init.projectCwd !== init.cwd ? { projectCwd: init.projectCwd } : {}),
     draft: init.draft,
     staged: init.staged ? { ...init.staged } : {},
+    handoffBackend: init.targetBackend,
     creationId: localId('draft'),
     creationReleased: true,
+    unread: !!init.background,
   })
-  activate(tab.id)
+  if (!init.background) activate(tab.id)
   persist()
-  void nextTick(() => {
-    if (activeTab.value === tab) ui.inputFocus++
-  })
+  if (!init.background) {
+    void nextTick(() => {
+      if (activeTab.value === tab) ui.inputFocus++
+    })
+  }
   return tab
 }
 
@@ -1427,9 +1440,19 @@ async function createSessionForTab(
       tab.projectCwd !== project || tab.cwd !== cwd) {
     throw new Error(t('Worktree selection changed before sending', '发送前工作树选择已改变'))
   }
-  const route = initialRoute(catalog, { staged })
+  const handoffText = tab.pending || tab.draft
+  const route = initialRoute(catalog, { staged, handoffBackend: tab.handoffBackend, draft: handoffText })
   if (!route) {
-    throw new Error(catalog.routes?.some(r => r.available) ? chooseModel() : `${noUsableModels()}. ${checkModelHost()}`)
+    if (!catalog.routes?.some(r => r.available)) {
+      throw new Error(`${noUsableModels()}. ${checkModelHost()}`)
+    }
+    if (tab.handoffBackend) {
+      throw new Error(t('Handoff target backend is unavailable. Choose a model in /model before sending.', '交接目标后端当前不可用，请在 /model 中重新选择模型后再发送。'))
+    }
+    if (isHandoffDraftText(handoffText)) {
+      throw new Error(t('Handoff target backend is missing. Choose a model in /model before sending.', '缺少交接目标后端，请在 /model 中重新选择模型后再发送。'))
+    }
+    throw new Error(chooseModel())
   }
   if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
   const creationId = newOperationId()
@@ -1450,6 +1473,7 @@ async function createSessionForTab(
   tab.file = info.file || ''
   tab.session = info.session
   tab.staged = {}
+  delete tab.handoffBackend
   tab.creationId = undefined
   tab.receipt = undefined
   setAttempting(false)
@@ -1673,6 +1697,7 @@ function persist(removed?: Set<string>): void {
         const preview = tab.sending && !tab.receipt
         creations.push({
           cwd: tab.cwd, projectCwd: tab.projectCwd, id: tab.creationId,
+          ...(tab.handoffBackend ? { handoffBackend: tab.handoffBackend } : {}),
           preview, released: !preview && tab.creationReleased, data,
         })
       }
@@ -1720,8 +1745,8 @@ function restore(info: DaemonInfo): void {
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
     stash.fresh = saved?.fresh
-    for (const {cwd, projectCwd, id, released, preview, data} of saved?.creations ?? []) {
-      addTab({ cwd, ...(projectCwd && { projectCwd }), creationId: id, creationReleased: released || preview }, data)
+    for (const {cwd, projectCwd, id, handoffBackend, released, preview, data} of saved?.creations ?? []) {
+      addTab({ cwd, ...(projectCwd && { projectCwd }), ...(handoffBackend && { handoffBackend }), creationId: id, creationReleased: released || preview }, data)
     }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
@@ -1936,7 +1961,7 @@ export const installSessionStore = once(() => {
   })
   watch(
     () => [sessions.activeId, stash.fresh, sessions.tabs.map(t => [
-      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId,
+      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId, t.handoffBackend,
       t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
       t.staged.routeId, t.staged.thinking,
     ])],

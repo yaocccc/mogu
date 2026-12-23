@@ -135,6 +135,7 @@ describe('explicit handoff', () => {
 
   test('requests read-only session.handoff and opens an independent draft without touching the source', async () => {
     const tab = addTab()
+    sessions.activeId = tab.id
     const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nhello\n\n## Current Request\n\n'
     const d = deps(async () => ({ targetBackend: 'beta', cwd: '/project', text: handoffText }))
     const res = await requestHandoff(tab, 'beta', catalog, d)
@@ -149,6 +150,8 @@ describe('explicit handoff', () => {
       projectCwd: undefined,
       draft: handoffText,
       staged: { routeId: routeB.routeId, thinking: 'high' },
+      targetBackend: 'beta',
+      background: false,
     })
     expect(d.notify).toHaveBeenCalledWith('success', expect.stringMatching(/Handoff draft ready/))
     expect(tab.draft).toBe('keep source draft')
@@ -200,5 +203,52 @@ describe('explicit handoff', () => {
     expect(await pending).toBeNull()
     expect(d.openDraft).not.toHaveBeenCalled()
     expect(handoffing[tab.id]).toBeUndefined()
+  })
+
+  test('rejects mismatched targetBackend from daemon without opening a draft', async () => {
+    const tab = addTab()
+    sessions.activeId = tab.id
+    const d = deps(async () => ({ targetBackend: 'gamma', cwd: '/project', text: '# Conversation Handoff\n\nbody' }))
+    expect(await requestHandoff(tab, 'beta', catalog, d)).toBeNull()
+    expect(d.openDraft).not.toHaveBeenCalled()
+    expect(d.notify).toHaveBeenCalledWith('warning', expect.stringMatching(/consistent history snapshot/))
+  })
+
+  test('opens late handoff draft in background when user already switched tabs or went Home', async () => {
+    const tab = addTab({ draft: '/handoff' })
+    const other = addTab({ id: 'tab-2', session: 'S2', logicalId: 'L2', draft: 'other work' })
+    sessions.activeId = tab.id
+    let finish!: (v: SessionHandoffResult) => void
+    const d = deps(() => new Promise<SessionHandoffResult>(r => { finish = r }))
+    const pending = requestHandoff(tab, 'beta', catalog, d)
+
+    // User switches to another tab before daemon replies.
+    sessions.activeId = other.id
+    const handoffText = '# Conversation Handoff\n\n## Current Request\n\n'
+    finish({ targetBackend: 'beta', cwd: '/project', text: handoffText })
+    expect(await pending).not.toBeNull()
+    expect(sessions.activeId).toBe(other.id)
+    expect(d.openDraft).toHaveBeenCalledWith(expect.objectContaining({
+      targetBackend: 'beta',
+      background: true,
+      draft: handoffText,
+    }))
+    expect(tab.draft).toBe('')
+
+    // User switches to Home before daemon replies.
+    sessions.activeId = tab.id
+    const pendingHome = requestHandoff(tab, 'beta', catalog, d)
+    sessions.activeId = ''
+    finish({ targetBackend: 'beta', cwd: '/project', text: handoffText })
+    expect(await pendingHome).not.toBeNull()
+    expect(sessions.activeId).toBe('')
+    expect(d.openDraft).toHaveBeenLastCalledWith(expect.objectContaining({ background: true }))
+  })
+
+  test('rejects /handoff with extra arguments or multiline text', () => {
+    const tab = addTab()
+    expect(runCommand('/handoff beta', tab)).toBe(false)
+    expect(runCommand('/handoff\nline 2\nline 3', tab)).toBe(false)
+    expect(ui.layers).toHaveLength(0)
   })
 })

@@ -21,7 +21,7 @@ export interface SavedDraft {
 
 /** Per daemon: one New session draft, plus inputs by logical session. */
 export interface SavedViews {
-  creations?: {cwd: string; projectCwd?: string; id: string; released?: boolean; preview?: boolean; data: SavedDraft}[]
+  creations?: {cwd: string; projectCwd?: string; id: string; handoffBackend?: string; released?: boolean; preview?: boolean; data: SavedDraft}[]
   logicalTabs?: { logicalId: string; cwd: string; file?: string }[]
   viewed?: string
   draftViewed?: boolean
@@ -93,8 +93,10 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
       if (!allOwners && owner && owner !== routeOwner && !c.released) return []
       // An image-only draft can survive a daemon switch, never a page reload.
       const data = draftOf(c.data, allOwners, hasCreationImages(c.id))
+      const handoffBackend = str(c.handoffBackend) || undefined
       return data ? [{
         cwd: c.cwd, projectCwd: str(c.projectCwd) || undefined, id: c.id, data,
+        ...(handoffBackend ? { handoffBackend } : {}),
         released: c.released === true && !data.receipt,
         preview: c.preview === true && !data.receipt,
       }] : []
@@ -173,8 +175,8 @@ export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, 
   const before = new Map(previous?.creations?.map(c => [c.id, c]))
   for (const row of local.creations ?? []) {
     const prior = before.get(row.id)
-    if (prior?.cwd !== row.cwd || prior.projectCwd !== row.projectCwd || prior.released !== row.released ||
-        prior.preview !== row.preview || !same(prior.data, row.data)) creations.set(row.id, row)
+    if (prior?.cwd !== row.cwd || prior.projectCwd !== row.projectCwd || prior.handoffBackend !== row.handoffBackend ||
+        prior.released !== row.released || prior.preview !== row.preview || !same(prior.data, row.data)) creations.set(row.id, row)
     before.delete(row.id)
   }
   for (const id of before.keys()) creations.delete(id)

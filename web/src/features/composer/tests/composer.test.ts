@@ -225,6 +225,32 @@ describe('owner actions', () => {
     expect(env.pending(Methods.SessionCompact)).toBeUndefined()
   })
 
+  it('rejects /handoff with arguments or multiline input and preserves editor on cancel', async () => {
+    const env = await setup()
+    const { install: installHandoff } = await import('@/features/handoff')
+    const uiStore = await import('@/stores/ui')
+    installHandoff()
+    const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { handoff: true } })
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+
+    for (const body of ['/handoff beta', '/handoff\nline 2\nline 3']) {
+      await type(w, body)
+      await w.get('textarea').trigger('keydown', { key: 'Enter' })
+      expect(tab.draft).toBe(body)
+      expect(uiStore.ui.layers).toHaveLength(0)
+      expect(env.pending(Methods.SessionHandoff)).toBeUndefined()
+      expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    }
+
+    // Bare /handoff opens the picker without wiping the editor; canceling keeps /handoff.
+    await type(w, '/handoff')
+    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    expect(uiStore.ui.layers).toHaveLength(1)
+    uiStore.closeLayer()
+    expect(tab.draft).toBe('/handoff')
+  })
+
   it('does not withdraw an unadvertised native queue or merge an answer after a binding change', async () => {
     const env = await setup()
     const over = { ...routed, ...target, steering: ['queued'] }

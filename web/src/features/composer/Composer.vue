@@ -4,6 +4,7 @@ import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
 import { abort, getTab, isBusy, queuedTexts, sessionAction, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
+import { cannotHandoff, handoffPending } from '@/features/handoff/handoff'
 import { toast, ui } from '@/stores/ui'
 import { chatCwd } from '@/stores/workspace'
 import { t } from '@/lib/i18n'
@@ -252,6 +253,17 @@ async function send(next = false) {
   const value = text.value
   const command = /^\/(\S+)/.exec(value.trimStart())?.[1]
   if (command?.startsWith(pluginPrefix)) return runPlugin(tab, value, command)
+  if (command === 'handoff') {
+    if (value.trim() !== '/handoff') {
+      toast('warning', t('/handoff takes no arguments · draft kept', '/handoff 不接受参数 · 草稿已保留'))
+      return
+    }
+    // Keep bare /handoff in the editor until session.handoff succeeds so cancel/failure never loses input.
+    if (runCommand(value, tab)) return
+    if (handoffPending(tab)) toast('info', t('Preparing a handoff draft…', '正在准备交接草稿…'))
+    else toast('warning', cannotHandoff(tab))
+    return
+  }
   // Mogu's own commands send nothing, so they also run while a message is
   // still on its way (for instance one waiting for a dialog's answer).
   if (runCommand(value, tab)) {

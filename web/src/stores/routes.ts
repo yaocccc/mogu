@@ -79,9 +79,31 @@ export function sessionRoutes(tab: Tab | null | undefined, routes?: ModelRoute[]
   if (!source || source === 'mixed') return list
   return list.filter(r => r.backendId === source)
 }
-export function initialRoute(catalog: ModelsPreviewResult, tab: Pick<Tab, 'staged'>): ModelRoute | undefined {
+/** Reports whether text begins with an explicit handoff draft envelope. */
+export function isHandoffDraftText(text?: string): boolean {
+  return /^[ \t\r\n]*# Conversation Handoff[ \t]*(?:\r?\n|$)/.test(text ?? '')
+}
+
+export function initialRoute(
+  catalog: ModelsPreviewResult,
+  tab: Pick<Tab, 'staged'> & Partial<Pick<Tab, 'handoffBackend' | 'draft'>>,
+): ModelRoute | undefined {
   const list = catalog.routes ?? []
-  const id = tab.staged.routeId || catalog.defaultRoute
+  if (tab.staged.routeId) {
+    return list.find(r => r.available && r.routeId === tab.staged.routeId)
+  }
+  if (tab.handoffBackend) {
+    if (catalog.defaultRoute) {
+      const def = list.find(r => r.available && r.routeId === catalog.defaultRoute && r.backendId === tab.handoffBackend)
+      if (def) return def
+    }
+    return list.find(r => r.available && r.backendId === tab.handoffBackend)
+  }
+  if (isHandoffDraftText(tab.draft)) {
+    // Defense-in-depth: never silently route a handoff draft without a known target to defaultRoute.
+    return undefined
+  }
+  const id = catalog.defaultRoute
   return id ? list.find(r => r.available && r.routeId === id) : undefined
 }
 // History can identify a route only on its exact native instance.
@@ -138,6 +160,9 @@ export async function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
     if (meta.source && meta.source !== 'mixed' && route.backendId !== meta.source) return false
   }
   tab.staged = { routeId: route.routeId, thinking }
+  if (!tab.session && !tab.logicalId && (tab.handoffBackend || isHandoffDraftText(tab.draft))) {
+    tab.handoffBackend = route.backendId
+  }
   if (key) {
     writeJSON(key, thinking)
     thinkingChoices.set(key, thinking)

@@ -14,13 +14,17 @@ export function install(): void {
   registerBuiltin(
     'handoff',
     ['Prepare a handoff draft for another backend (opens a new draft tab)', '为其他后端准备交接草稿（在新草稿标签打开）'],
-    ({ tab }) => {
+    ({ tab, args }) => {
+      if (args.trim()) {
+        toast('warning', t('/handoff takes no arguments · draft kept', '/handoff 不接受参数 · 草稿已保留'))
+        return
+      }
       const cur = tab ?? activeTab.value
       const why = cannotHandoff(cur)
       if (why || !cur) toast('warning', why)
       else if (handoffPending(cur)) toast('info', t('Preparing a handoff draft…', '正在准备交接草稿…'))
       else openLayer(HandoffPicker, { tabId: cur.id, session: cur.session, actionKey: sessionAction(cur, 'handoff')!.key })
     },
-    { order: 65, available: ({ tab }) => !!tab && hasHandoffSource(tab) && !handoffPending(tab) },
+    { order: 65, available: ({ tab, args }) => !args.trim() && !!tab && hasHandoffSource(tab) && !handoffPending(tab) },
   )
 }

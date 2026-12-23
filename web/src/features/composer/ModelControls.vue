@@ -48,11 +48,14 @@ const next = computed(() => nextRoute(props.tab))
 const switched = computed(() => !!meta.value?.activeRoute && !!next.value.routeId &&
   meta.value.activeRoute !== next.value.routeId)
 // A single backend is not named: every model belongs to it.
-const several = computed(() => new Set(rawRoutes.value.map(r => r.backendId)).size > 1 || !!meta.value?.actions?.handoff)
+const several = computed(() => new Set(rawRoutes.value.map(r => r.backendId)).size > 1 || !!meta.value?.actions?.handoff || !!props.tab?.handoffBackend)
 const backend = computed(() => {
   if (!several.value) return ''
   const route = selected.value
   if (route) return oneLine(route.backendName) || oneLine(route.backendId)
+  if (!props.tab?.session && props.tab?.handoffBackend) {
+    return oneLine(rawRoutes.value.find(r => r.backendId === props.tab!.handoffBackend)?.backendName) || oneLine(props.tab.handoffBackend)
+  }
   // An imported model can be visible before its route catalog arrives.
   // Never associate a different next-turn selection with the session owner.
   const m = meta.value
