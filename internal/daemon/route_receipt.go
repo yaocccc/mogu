@@ -252,7 +252,7 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 		return
 	}
 	if j.op.Intent != "next" || j.op.State != "registered" && j.op.State != "queued" ||
-		j.op.OriginID != "" || r.transition.Load() || h.creation != nil || j.member.Key.ID == "" {
+		j.op.OriginID != "" || r.mutating() || h.creation != nil || j.member.Key.ID == "" {
 		h.routeNotWritten(j, reason)
 		return
 	}

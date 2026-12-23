@@ -259,7 +259,7 @@ func TestPluginSessionBinding(t *testing.T) {
 				case "writer":
 					replacePluginWriter(t, h)
 				case "transition":
-					h.routes.transition.Store(true)
+					h.routes.nativeMutation.Store(true)
 				case "retired":
 					h.retired = true
 				case "disconnect":

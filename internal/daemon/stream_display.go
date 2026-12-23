@@ -260,7 +260,7 @@ func (h *handle) ownsDisplay() bool {
 		return false
 	}
 	return (s.turn != "" || s.live != nil) && h.routes.writer != nil && s.source == h.routes.writer.Source() &&
-		s.source.Epoch == h.routes.epoch && !h.routes.transition.Load()
+		s.source.Epoch == h.routes.epoch && !h.routes.mutating()
 }
 
 // A fast turn can settle before its submit reply. Drop provisional rows

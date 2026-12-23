@@ -288,13 +288,7 @@ func (h *handle) nextAlarm() time.Time {
 // outlives its last subscriber only by ColdGrace (open-to-subscribe gap,
 // reconnects); later requests get not_found and clients re-open by file.
 func (h *handle) coldCandidate() bool {
-	return !h.routes.hasDebt() && h.routes.writer == nil && !h.routes.hasWork() && !running(h.phase) && len(h.subs) == 0
-}
-
-// saved reports whether the session file exists on disk.
-func (h *handle) saved() bool {
-	_, err := os.Lstat(h.file)
-	return err == nil
+	return !h.routes.hasDebt() && !h.routes.mutating() && h.routes.writer == nil && !h.routes.hasWork() && !running(h.phase) && len(h.subs) == 0
 }
 
 // Drop the projection cache when the last reader leaves, including forced closes.
@@ -314,18 +308,6 @@ func (h *handle) removeSubscriber(p *peer) bool {
 func (h *handle) lastLeft() {
 	if h.coldCandidate() && !(h.routes.notice != nil && h.routes.preflightRetry != nil) {
 		h.retire("")
-	}
-}
-
-// released settles a handle whose writer stopped cleanly. A session
-// without a saved conversation has nothing to show and goes (its subscribers
-// get session.closed); a saved one stays a read-only view while watched.
-func (h *handle) released(why string) {
-	if h.routes.writer != nil || running(h.phase) || h.retired {
-		return
-	}
-	if !h.saved() || len(h.subs) == 0 {
-		h.retire(why)
 	}
 }
 

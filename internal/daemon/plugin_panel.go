@@ -109,7 +109,7 @@ func (h *handle) failPluginWriter(ctx context.Context, b pluginBinding) {
 func (h *handle) readableEpoch(ctx context.Context, p *peer, epoch uint64) bool {
 	_, subscribed := h.subs[p]
 	return subscribed && h.routes.epoch == epoch && !h.retired && !h.routes.writeFenced() &&
-		!h.routes.transition.Load() && p.ctx.Err() == nil && h.s.handleAccessContext(ctx, p, h, proto.MethodSessionHistory) == nil
+		!h.routes.mutating() && p.ctx.Err() == nil && h.s.handleAccessContext(ctx, p, h, proto.MethodSessionHistory) == nil
 }
 
 func (h *handle) pluginBinding(ctx context.Context, p *peer, epoch uint64) pluginBinding {

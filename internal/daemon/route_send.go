@@ -45,7 +45,7 @@ func (c routeControl) opensWriter() bool {
 type routeState struct {
 	sessionBinding
 	first                                      string // first operation reserved while publishing a new destination
-	transition                                 atomic.Bool
+	nativeMutation                             atomic.Bool
 	aliased                                    atomic.Bool // also read by the background title job
 	stream                                     routeStream
 	live                                       routeLive
@@ -75,7 +75,6 @@ type routeState struct {
 	controller                                 execution.Controller
 	selected, thinking, active, activeThinking string
 	version                                    uint64
-	nativeMutationPending                      bool
 	paused                                     bool
 	stopping                                   bool // transient send fence until StopChecked returns
 	control                                    routeControl
@@ -164,12 +163,12 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return logicalUnavailable("binding_closing")
 	case h.routes.control.phase != controlIdle:
 		return driver.ErrBusy
-	case h.routes.nativeMutationPending:
+	case h.routes.mutating():
 		return logicalUnavailable("settings_pending")
 	case !v.LocalRoute && (*v.ExpectedSelectionVersion != h.routes.version || v.RouteID != h.routes.selected):
 		return catalog.ErrSelectionConflict
 	}
-	if h.file != "" && h.routes.writer == nil && !h.routes.transition.Load() {
+	if h.file != "" && h.routes.writer == nil {
 		if err := h.s.index.CheckTail(p.ctx, h.logicalID); err != nil {
 			return err
 		}
@@ -272,7 +271,7 @@ func (r *routeState) preparing(j *routeInput) bool {
 func (r *routeState) retryingNext() bool {
 	j := r.sending
 	return r.preparing(j) && j.retry == preflightRequeued && j.op.State == "queued" && !r.hasDebt() &&
-		r.writer != nil && r.writer.Source().Key == j.member.Key && !r.transition.Load()
+		r.writer != nil && r.writer.Source().Key == j.member.Key && !r.mutating()
 }
 
 func (h *handle) cancelRoute(id string) (any, error) {

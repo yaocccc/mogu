@@ -210,7 +210,7 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 // a writer or promotes a create; acknowledgement must prove the tail anew.
 func (h *handle) canReclaimStoppedDraft(ctx context.Context) bool {
 	c, r := h.creation, &h.routes
-	if h.phase != proto.PhaseCold || r.writer != nil || r.hasDebt() || r.transition.Load() ||
+	if h.phase != proto.PhaseCold || r.writer != nil || r.hasDebt() || r.mutating() ||
 		!r.unresolved() || c.handoff || c.store == nil || c.key.ID == "" {
 		return false
 	}

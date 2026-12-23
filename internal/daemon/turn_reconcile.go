@@ -147,7 +147,7 @@ func (s *Server) commitIdleTurns(ctx context.Context, ev *idleTurnEvidence) []ca
 }
 
 func (h *handle) tailIdle() bool {
-	return h.creation == nil && len(h.routes.turns) == 0 && h.routes.writer == nil && h.routes.sending == nil && h.routes.acceptedDebt == nil && !h.routes.cleanupFenced && !h.routes.transition.Load() && !h.retired && h.logicalID != ""
+	return h.creation == nil && len(h.routes.turns) == 0 && h.routes.writer == nil && h.routes.sending == nil && h.routes.acceptedDebt == nil && !h.routes.cleanupFenced && !h.routes.mutating() && !h.retired && h.logicalID != ""
 }
 
 func (h *handle) reconcileIdleTail() {

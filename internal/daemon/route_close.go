@@ -29,7 +29,7 @@ func (h *handle) checkCloseTarget(ref proto.SessionRef) error {
 	}
 	// Logical native mutation keeps its admission fence through the file
 	// transaction, even after releasing the writer and its closing token.
-	if h.routes.closing() || h.routes.nativeMutationPending && h.routes.transition.Load() {
+	if h.routes.closing() || h.routes.mutating() {
 		return logicalUnavailable("binding_closing")
 	}
 	return nil
@@ -282,8 +282,8 @@ func (h *handle) releaseRouteWriter(mode releaseMode, reply func(error)) {
 					h.publish()
 					// Logical mutation needs the actor until its transaction
 					// commits, even if no client is watching the saved view.
-					if policy.RetireUnwatched && !r.nativeMutationPending && !r.hasDebt() && h.creation == nil && len(h.subs) == 0 {
-						h.released("closed")
+					if policy.RetireUnwatched && !r.mutating() && !r.hasDebt() && h.creation == nil && len(h.subs) == 0 {
+						h.retire("closed")
 					}
 				}
 			} else if park {

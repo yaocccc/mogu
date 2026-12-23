@@ -39,12 +39,11 @@ func (w WorkingState) View() view.Working {
 	return view.Working(w)
 }
 
-// ItemChange describes a proven unchanged prefix or an append-only delta.
+// ItemChange describes a proven unchanged prefix or an in-place tail replacement.
 // An in-place replacement also saves the previous item for the actor's diff.
 type ItemChange struct {
-	Unchanged      []Item
-	Previous       *Item
-	Text, Thinking string
+	Unchanged []Item
+	Previous  *Item
 }
 
 // DisplayName is presentation-only; it never renames the saved session.
