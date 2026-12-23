@@ -274,6 +274,7 @@ func TestNotifyPiHandledThenRedacted(t *testing.T) {
 func TestNotifyHandoffAndApproval(t *testing.T) {
 	e, events := notifyFixture(t)
 	m := e.warmPi(t, "first", "private history")
+	e.await(t, "pi-create", "bound")
 	events.next(t, "turn.completed")
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 		Session: m.Session, TargetBackend: "cx",
@@ -314,6 +315,7 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 func TestNotifyHandoffMetadataDecoupledFromMarkdown(t *testing.T) {
 	e, events := notifyFixture(t)
 	m := e.warmPi(t, "first", "private history")
+	e.await(t, "pi-create", "bound")
 	events.next(t, "turn.completed")
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 		Session: m.Session, TargetBackend: "cx",

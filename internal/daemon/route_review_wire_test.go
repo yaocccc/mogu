@@ -22,6 +22,7 @@ import (
 
 func reviewHandoff(t *testing.T, e edgeFixture) (proto.SessionMeta, uint64) {
 	m := e.warmPi(t, "warm", "warm")
+	e.await(t, "pi-create", "bound")
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "cx"})
 	next := e.newEdgeSession(e.cx, "review-cx")
 	e.submitCompleted(t, next.Session, e.cx, "switch", draft.Text+"switch", next.SelectionVersion)

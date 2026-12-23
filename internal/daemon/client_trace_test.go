@@ -77,6 +77,7 @@ func TestMultiBackendClientTrace(t *testing.T) {
 	v := w.snapshot(h).Meta.SelectionVersion
 	e.submit(h, e.pi, "trace-a", "first task\n"+strings.Repeat("line for the reading anchor. ", 80), v, "accepted")
 	e.await(t, "trace-a", "completed")
+	e.await(t, "trace-create", "bound")
 	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 		Session: h, TargetBackend: "cx",
 	})

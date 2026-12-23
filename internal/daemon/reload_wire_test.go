@@ -116,6 +116,7 @@ func TestDaemonReloadNotificationPlugin(t *testing.T) {
 func TestDaemonReloadHandoff(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := e.warmPi(t, "warm", "original task")
+	e.await(t, "pi-create", "bound")
 	file := filepath.Join(e.cfg.StateDir, proto.DaemonConfigFile)
 	require.NoError(t, os.WriteFile(file, []byte(`{"handoff":{"maxBytes":1}}`), 0600))
 	e.w.call(proto.MethodDaemonReload, nil, nil)

@@ -96,6 +96,7 @@ func TestCodexAutoNameSkipsHandoffDraft(t *testing.T) {
 	t.Run("handoff_flag_suppresses_autoname_even_if_edited", func(t *testing.T) {
 		e := queueEdgeFixture(t)
 		src := e.warmPi(t, "pi-src", "private source context")
+		e.await(t, "pi-create", "bound")
 		draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 			Session: src.Session, TargetBackend: "cx",
 		})

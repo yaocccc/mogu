@@ -569,6 +569,7 @@ func TestColdHandoffRejectsChangedNativeCWD(t *testing.T) {
 	t.Run("pi", func(t *testing.T) {
 		e := queueEdgeFixture(t)
 		m := e.warmPi(t, "pi-turn", "pi source task")
+		e.await(t, "pi-create", "bound")
 		e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: m.Session}, nil)
 		snap := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
 			return s.Meta.Phase == proto.PhaseCold && s.Meta.File != ""
