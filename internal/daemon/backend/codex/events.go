@@ -60,12 +60,26 @@ const maxOutbox = 128
 // dropping a terminal or permission event while staying writable is unsafe.
 func (b *binding) publish(e driver.Event) bool { return b.enqueue(e, false) }
 
+func (b *binding) outboxLen() int { return len(b.outbox) - b.outHead }
+
+func (b *binding) popOutbox() {
+	b.outbox[b.outHead] = driver.Event{}
+	b.outHead++
+	if b.outHead == len(b.outbox) {
+		b.outbox, b.outHead = b.outbox[:0], 0
+	} else if b.outHead >= cap(b.outbox)/2 {
+		n := copy(b.outbox, b.outbox[b.outHead:])
+		clear(b.outbox[n:])
+		b.outbox, b.outHead = b.outbox[:n], 0
+	}
+}
+
 // Only cumulative delta snapshots can replace the unsent tail, never a start,
 // completion, patch, question or approval. Never mutate an event after send.
 func (b *binding) enqueue(e driver.Event, delta bool) bool {
 	e.Source = b.src
-	if n := len(b.outbox); n > 0 && delta && b.deltaTail {
-		last := &b.outbox[n-1]
+	if b.outboxLen() > 0 && delta && b.deltaTail {
+		last := &b.outbox[len(b.outbox)-1]
 		if last.Kind == e.Kind && last.TurnID == e.TurnID && last.ItemID == e.ItemID {
 			e.Seq = last.Seq
 			*last = e
@@ -74,14 +88,14 @@ func (b *binding) enqueue(e driver.Event, delta bool) bool {
 	}
 	b.seq++
 	e.Seq = b.seq
-	if len(b.outbox) == 0 {
+	if b.outboxLen() == 0 {
 		select {
 		case b.events <- e:
 			return true
 		default:
 		}
 	}
-	if len(b.outbox)+len(b.events) >= maxOutbox {
+	if b.outboxLen()+len(b.events) >= maxOutbox {
 		return false
 	}
 	b.outbox = append(b.outbox, e)
@@ -97,6 +111,7 @@ func (b *binding) pump() {
 			b.mcp.revoke()
 			questions.Withdraw()
 		}
+		questions.Close()
 		b.mu.Lock()
 		b.unknown = true
 		// Only the pump knows when the last queued terminal has been read.
@@ -115,8 +130,8 @@ func (b *binding) pump() {
 		_ = b.c.Close()
 		// A native exit must not discard already accepted controls.
 		// Explicit Close cancels delivery.
-		pending := b.outbox
-		b.outbox = nil
+		pending := b.outbox[b.outHead:]
+		b.outbox, b.outHead = nil, 0
 		for _, e := range pending {
 			select {
 			case b.events <- e:
@@ -146,14 +161,14 @@ func (b *binding) pump() {
 		inbox := questions.Inbox(b.mcp.inbox)
 		var out chan driver.Event
 		var first driver.Event
-		if len(b.outbox) > 0 {
-			out, first = b.events, b.outbox[0]
+		if b.outboxLen() > 0 {
+			out, first = b.events, b.outbox[b.outHead]
 		}
 		// Leave bursts in the byte-bounded RPC queue, whose pump keeps
 		// reading replies even when the actor stalls. Reserve headroom
 		// for a single frame to withdraw multiple dialogs before publishing.
 		in, title := b.c.Events(), b.savedTitle
-		if len(b.outbox)+len(b.events) >= maxOutbox/2 {
+		if b.outboxLen()+len(b.events) >= maxOutbox/2 {
 			in, title, inbox = nil, nil, nil
 		}
 		select {
@@ -171,8 +186,7 @@ func (b *binding) pump() {
 		case cmd := <-inbox:
 			questions.Stage(cmd, b.c.Received())
 		case out <- first:
-			b.outbox[0] = driver.Event{}
-			b.outbox = b.outbox[1:]
+			b.popOutbox()
 		case name := <-title:
 			// A successful name/set may not echo a notification. Publish its
 			// fallback in pump order, outside the native ingress counter.
@@ -640,7 +654,7 @@ func (v *streamItem) preview(e *driver.Event, delta string, remaining int) int {
 		} else {
 			if v.buffer == nil {
 				v.buffer = new(strings.Builder)
-				v.buffer.Grow(size)
+				v.buffer.Grow(min(limit, max(size, 4096)))
 				v.buffer.WriteString(e.Text)
 			}
 			v.buffer.WriteString(delta)

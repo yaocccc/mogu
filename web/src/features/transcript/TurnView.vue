@@ -63,10 +63,10 @@ function previewFile(path: string) {
 onBeforeUnmount(() => { if (layer) closeLayer(layer) })
 
 /** The last reply with text: the target of Copy and other actions. */
-const last = computed(() => {
+const lastPart = computed(() => {
   for (let i = props.block.parts.length - 1; i >= 0; i--) {
     const p = props.block.parts[i]
-    if (p.kind === 'text' && p.item.text) return p.item
+    if (p.kind === 'text' && p.item.text) return p
   }
   return null
 })
@@ -77,7 +77,6 @@ function tap(e: MouseEvent) {
   if (!touchOnly.value) return
   if (!(e.target as HTMLElement | null)?.closest?.('a, button, pre, input, textarea')) revealed.value = !revealed.value
 }
-const lastIndex = computed(() => (last.value ? props.block.index + props.block.items.lastIndexOf(last.value) : -1))
 </script>
 
 <template>
@@ -94,11 +93,11 @@ const lastIndex = computed(() => (last.value ? props.block.index + props.block.i
     <div class="flex h-6 items-center gap-2" :class="!beforeBoundary && '-mt-1'">
       <span v-if="stats" class="font-mono text-caption text-dim tabular-nums" data-testid="turn-stats">{{ stats }}</span>
       <MessageActions
-        v-if="last"
+        v-if="lastPart"
         class="-ml-1.5 transition-opacity group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
         :class="revealed ? 'opacity-100' : 'pointer-events-none opacity-0'"
-        :item="last"
-        :index="lastIndex"
+        :item="lastPart.item"
+        :index="lastPart.index"
         :tab="tab"
         :session="session"
         :readonly="readonly"

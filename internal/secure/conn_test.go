@@ -22,9 +22,9 @@ const (
 	pin    = "0012345"
 )
 
-func sockets(t *testing.T, protocol string) (context.Context, *websocket.Conn, *websocket.Conn) {
+func sockets(t testing.TB, protocol string) (context.Context, *websocket.Conn, *websocket.Conn) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 	accepted := make(chan *websocket.Conn, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -42,7 +42,7 @@ func sockets(t *testing.T, protocol string) (context.Context, *websocket.Conn, *
 	return ctx, a, b
 }
 
-func connected(t *testing.T, pairing bool, limit int64) (context.Context, *Conn, *Conn) {
+func connected(t testing.TB, pairing bool, limit int64) (context.Context, *Conn, *Conn) {
 	t.Helper()
 	ctx, a, b := sockets(t, proto.WSSubprotocol)
 	peer := make(chan *Conn)

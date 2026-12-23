@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -79,4 +80,48 @@ func TestPageMembersMatchesOrderedLookups(t *testing.T) {
 		require.NoError(t, err)
 		require.That(t, reflect.DeepEqual(want, got[id]), "page changed the member")
 	}
+}
+
+func TestWalkFilteredSingleConnAliasesAndMissingMember(t *testing.T) {
+	ctx := t.Context()
+	s := &Store{format: testFormat, db: sql.OpenDB(indexConnector(":memory:"))}
+	s.rd = s.db
+	s.db.SetMaxOpenConns(1)
+	t.Cleanup(func() { s.Close() })
+	require.NoError(t, s.initialize(ctx, "", true))
+	a := observe(t, s, "one", native("z", "first", "/cwd"))
+	observe(t, s, "alias", native("z", "first", "/cwd"))
+	b := observe(t, s, "two", native("b", "second", "/cwd"))
+	_, err := s.db.ExecContext(ctx, `INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) VALUES('orphan','/cwd','/cwd','visible',0,1)`)
+	require.NoError(t, err)
+
+	var seen []FilteredRow
+	var gotAliases []string
+	var hydrated map[string]Logical
+	gen, err := s.WalkFiltered(ctx, ListFilter{}, true, 1, func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
+		for _, r := range rows {
+			seen = append(seen, r)
+			if r.ID == a.ID {
+				var err error
+				gotAliases, err = aliases(r.Member.Key)
+				if err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}, func(load func([]string) (map[string]Logical, error)) error {
+		var err error
+		hydrated, err = load([]string{a.ID, "orphan"})
+		return err
+	})
+	require.NoError(t, err)
+	require.That(t, gen > 0 && len(seen) == 3, gen, len(seen))
+	require.That(t, reflect.DeepEqual(gotAliases, []string{"alias", "one"}), gotAliases)
+	require.That(t, hydrated[a.ID].ID == a.ID && hydrated["orphan"].ID == "orphan", hydrated)
+	byID := map[string]FilteredRow{}
+	for _, r := range seen {
+		byID[r.ID] = r
+	}
+	require.That(t, byID[a.ID].HasMember && byID[b.ID].HasMember && !byID["orphan"].HasMember, byID)
 }

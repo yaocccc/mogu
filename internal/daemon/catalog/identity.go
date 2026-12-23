@@ -119,7 +119,31 @@ func (tx *writeTx) checkReservations(request Intent, cwd, rel string) error {
 		return err
 	}
 	// Even archived and deleted members retain ownership.
-	return walkLocation(tx.ctx, tx.raw, codec, kind, ns, rel, true, func(locationOwner) error { return ErrPending })
+	return locationOccupied(tx.ctx, tx.raw, codec, kind, ns, rel)
+}
+
+func locationOccupied(ctx context.Context, q querier, codec driver.LocatorPolicy, kind, ns, rel string) error {
+	rows, err := q.QueryContext(ctx, `SELECT native_key,native_id,discriminator
+		FROM native_sessions WHERE driver=? AND namespace=?`, kind, ns)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	k := driver.NativeKey{Kind: kind, Namespace: ns}
+	var raw string
+	for rows.Next() {
+		if err := rows.Scan(&raw, &k.ID, &k.Discriminator); err != nil {
+			return err
+		}
+		path, _, ok := locate(codec, k)
+		if !ok || !keyIDEqual(k, raw) {
+			return ErrConflict
+		}
+		if path == rel {
+			return ErrPending
+		}
+	}
+	return rows.Err()
 }
 
 func (i Intent) unreserved() bool {
@@ -133,32 +157,52 @@ type locationOwner struct {
 
 // Restrict the stream by the leading columns of the identity index. A
 // malformed member cannot be ruled out as another owner of this location.
-func walkLocation(ctx context.Context, q querier, codec driver.LocatorPolicy, kind, ns, rel string, includeDeleted bool, visit func(locationOwner) error) error {
-	rows, err := q.QueryContext(ctx, `SELECT n.native_key,n.native_id,n.discriminator,n.logical_id,n.instance,n.availability,l.hidden
-		FROM native_sessions n JOIN logical_sessions l USING(logical_id)
-		WHERE n.driver=? AND n.namespace=? AND (? OR n.availability<>'deleted')`, kind, ns, includeDeleted)
+func walkLocation(ctx context.Context, q interface {
+	querier
+	reader
+}, codec driver.LocatorPolicy, kind, ns, rel string, includeDeleted bool, visit func(locationOwner) error) error {
+	rows, err := q.QueryContext(ctx, `SELECT native_key,native_id,discriminator,logical_id,instance,availability
+		FROM native_sessions
+		WHERE driver=? AND namespace=? AND (? OR availability<>'deleted')`, kind, ns, includeDeleted)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
 	k := driver.NativeKey{Kind: kind, Namespace: ns}
 	var raw string
 	var owner locationOwner
+	var matched []locationOwner
 	for rows.Next() {
-		if err := rows.Scan(&raw, &k.ID, &k.Discriminator, &owner.id, &owner.instance, &owner.availability, &owner.hidden); err != nil {
+		if err := rows.Scan(&raw, &k.ID, &k.Discriminator, &owner.id, &owner.instance, &owner.availability); err != nil {
+			_ = rows.Close()
 			return err
 		}
 		path, _, ok := locate(codec, k)
-		if !ok || keyID(k) != raw {
+		if !ok || !keyIDEqual(k, raw) {
+			_ = rows.Close()
 			return ErrConflict
 		}
 		if path == rel {
-			if err := visit(owner); err != nil {
-				return err
-			}
+			matched = append(matched, owner)
 		}
 	}
-	return rows.Err()
+	err = rows.Err()
+	if closeErr := rows.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	for _, m := range matched {
+		hidden, err := scalar[bool](q.QueryRowContext(ctx, `SELECT hidden FROM logical_sessions WHERE logical_id=?`, m.id))
+		if err != nil {
+			return err
+		}
+		m.hidden = hidden
+		if err := visit(m); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // An uncorrelatable in-flight create fences the whole namespace. Quarantine

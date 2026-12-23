@@ -333,8 +333,16 @@ func (h *handle) replayDisplay() {
 	}
 	if h.hasDisplayTurn(s.source, s.turn) {
 		h.streamStats()
+		stable := min(h.routes.stableN, len(h.state.Items))
+		var tailIdx map[string]int
+		if len(h.state.Items)-stable > 8 && len(s.rows) > 1 {
+			tailIdx = make(map[string]int, len(h.state.Items)-stable)
+			for idx := stable; idx < len(h.state.Items); idx++ {
+				tailIdx[h.state.Items[idx].ID] = idx
+			}
+		}
 		for n, e := range s.rows {
-			i, v := h.streamItem(e)
+			i, v := h.streamItemWithIndex(e, tailIdx)
 			if i < 0 {
 				continue
 			}
@@ -343,13 +351,18 @@ func (h *handle) replayDisplay() {
 					h.state.Items = slices.Grow(h.state.Items, len(s.rows)-n)
 				}
 				h.state.Items = append(h.state.Items, v)
+				if tailIdx != nil {
+					tailIdx[v.ID] = i
+				}
 				continue
 			}
 			prev := &h.state.Items[i]
 			if prev.Text == v.Text && prev.Thinking == v.Thinking && sameNonText(prev, &v) {
 				continue
 			}
-			h.detachStreamItems(i, len(s.rows)-n-1)
+			if !h.prepareInPlace(i, h.state.Items) {
+				h.detachStreamItems(i, len(s.rows)-n-1)
+			}
 			h.state.Items[i] = v
 		}
 		if s.terminal == streamEnded {
@@ -393,18 +406,59 @@ func (h *handle) streamStats() {
 	}
 }
 
-// New IDs must still be checked against verified history before appending.
-func streamIndex(items []session.Item, id string) int {
-	for i := len(items) - 1; i >= 0; i-- {
-		if items[i].ID == id {
-			return i
+func (h *handle) hasStableID(items []session.Item, id string) bool {
+	n := min(h.routes.stableN, len(items))
+	if n == 0 {
+		return false
+	}
+	if n <= 32 {
+		for i := n - 1; i >= 0; i-- {
+			if items[i].ID == id {
+				return true
+			}
 		}
+		return false
+	}
+	r := &h.routes
+	if r.stableIDBase != &items[0] || r.stableIDLen != n || r.stableIDs == nil {
+		m := make(map[string]struct{}, n)
+		for i := range n {
+			m[items[i].ID] = struct{}{}
+		}
+		r.stableIDBase, r.stableIDLen, r.stableIDs = &items[0], n, m
+	}
+	_, ok := r.stableIDs[id]
+	return ok
+}
+
+// streamIndex locates id in the provisional tail, or returns -1 if id already
+// belongs to the verified prefix and len(items) if id is new.
+func (h *handle) streamIndex(id string, tailIdx map[string]int) int {
+	items := h.state.Items
+	stable := min(h.routes.stableN, len(items))
+	if tailIdx != nil {
+		if idx, ok := tailIdx[id]; ok {
+			return idx
+		}
+	} else {
+		for j := len(items) - 1; j >= stable; j-- {
+			if items[j].ID == id {
+				return j
+			}
+		}
+	}
+	if h.hasStableID(items, id) {
+		return -1
 	}
 	return len(items)
 }
 
 // A negative index rejects the row; len(Items) appends a new one.
 func (h *handle) streamItem(e driver.Event) (int, session.Item) {
+	return h.streamItemWithIndex(e, nil)
+}
+
+func (h *handle) streamItemWithIndex(e driver.Event, tailIdx map[string]int) (int, session.Item) {
 	v := session.Item{ID: e.ItemID, Role: "assistant", Text: e.Text}
 	if e.Kind == driver.UserUpdated {
 		v.Role = "user"
@@ -425,12 +479,9 @@ func (h *handle) streamItem(e driver.Event) (int, session.Item) {
 		}
 	}
 	items := h.state.Items
-	i := streamIndex(items, v.ID)
-	if i == len(items) {
+	i := h.streamIndex(v.ID, tailIdx)
+	if i < 0 || i == len(items) {
 		return i, v
-	}
-	if i < h.routes.stableN {
-		return -1, v
 	}
 	prev := &items[i]
 	if prev.Role != v.Role || prev.ToolID != v.ToolID {
@@ -450,6 +501,7 @@ func (h *handle) detachStreamItems(i, extra int) {
 	if i < len(old) && &items[0] == &old[0] {
 		h.state.Items = make([]session.Item, len(items), len(items)+extra)
 		copy(h.state.Items, items)
+		h.restorePending()
 	}
 }
 
@@ -458,12 +510,14 @@ func (h *handle) publishStreamItem(i int, v session.Item) {
 	change := session.ItemChange{Unchanged: items[:i]}
 	if i == len(items) {
 		h.state.Items = append(items, v)
-	} else if !h.snapshotShared && len(items) == len(old) && &items[0] == &old[0] {
+	} else if h.pendingPrev == nil && !h.snapshotShared && len(items) == len(old) && &items[0] == &old[0] {
 		// Only the actor sees this projection. Preserve the changed slot
 		// for the patch rather than copying the entire transcript.
 		prev := items[i]
 		items[i] = v
 		change.Previous = &prev
+	} else if h.prepareInPlace(i, items) {
+		items[i] = v
 	} else {
 		h.detachStreamItems(i, 0)
 		h.state.Items[i] = v

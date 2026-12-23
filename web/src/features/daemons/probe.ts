@@ -67,7 +67,7 @@ async function runRound(only?: string): Promise<void> {
   try {
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, work))
   } finally {
-    running = Math.max(0, running - 1)
+    if (r === round) running = Math.max(0, running - 1)
   }
 }
 

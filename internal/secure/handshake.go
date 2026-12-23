@@ -75,7 +75,7 @@ func initiate(ctx context.Context, ws *websocket.Conn, psk, prologue, prefix []b
 	if err != nil {
 		return nil, fail(ctx, ws)
 	}
-	return &Conn{ws, send, recv, limit}, nil
+	return &Conn{ws: ws, send: send, recv: recv, limit: limit}, nil
 }
 
 func respond(ctx context.Context, ws *websocket.Conn, psk, prologue, first []byte, limit int64) (*Conn, error) {
@@ -90,7 +90,7 @@ func respond(ctx context.Context, ws *websocket.Conn, psk, prologue, first []byt
 	if err != nil || ws.Write(ctx, websocket.MessageBinary, second) != nil {
 		return nil, fail(ctx, ws)
 	}
-	return &Conn{ws, send, recv, limit}, nil
+	return &Conn{ws: ws, send: send, recv: recv, limit: limit}, nil
 }
 
 func derive(verifier [32]byte, label string, nonce []byte) []byte {

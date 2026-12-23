@@ -111,21 +111,54 @@ export function lineDiff(oldText: string, newText: string): DiffRow[] {
   } else {
     const n = midA.length
     const m = midB.length
-    // lcs[i][j]: length of the LCS of midA[i:] and midB[j:].
-    const lcs: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1))
+    // Intern lines to integer IDs and flatten the DP table so the O(n*m) loop
+    // compares integers in contiguous memory instead of strings across n+1 arrays.
+    const ids = new Map<string, number>()
+    let nextId = 1
+    const aIds = new Int32Array(n)
+    for (let i = 0; i < n; i++) {
+      const s = midA[i]
+      let id = ids.get(s)
+      if (id === undefined) {
+        id = nextId++
+        ids.set(s, id)
+      }
+      aIds[i] = id
+    }
+    const bIds = new Int32Array(m)
+    for (let j = 0; j < m; j++) {
+      const s = midB[j]
+      let id = ids.get(s)
+      if (id === undefined) {
+        id = nextId++
+        ids.set(s, id)
+      }
+      bIds[j] = id
+    }
+    const cols = m + 1
+    const lcs = new Uint32Array((n + 1) * cols)
     for (let i = n - 1; i >= 0; i--) {
+      const aId = aIds[i]
+      const row = i * cols
+      const below = row + cols
       for (let j = m - 1; j >= 0; j--) {
-        lcs[i][j] = midA[i] === midB[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1])
+        if (aId === bIds[j]) {
+          lcs[row + j] = lcs[below + j + 1] + 1
+        } else {
+          const down = lcs[below + j]
+          const right = lcs[row + j + 1]
+          lcs[row + j] = down >= right ? down : right
+        }
       }
     }
     let i = 0
     let j = 0
     while (i < n || j < m) {
-      if (i < n && j < m && midA[i] === midB[j]) {
+      if (i < n && j < m && aIds[i] === bIds[j]) {
         ctx(midA[i])
         i++
         j++
-      } else if (i < n && (j >= m || lcs[i + 1][j] >= lcs[i][j + 1])) {
+      } else if (i < n && (j >= m || lcs[(i + 1) * cols + j] >= lcs[i * cols + j + 1])) {
         // Removals before additions, as diffs usually read.
         rows.push({ kind: '-', text: midA[i++], old: 0, new: 0 })
       } else {
@@ -160,7 +193,13 @@ export function trimContext(rows: DiffRow[], context = 3): DiffRow[] {
 
 /** diffCounts counts added and removed rows. */
 export function diffCounts(rows: DiffRow[]): Pick<Change, 'added' | 'removed'> {
-  return { added: rows.filter((r) => r.kind === '+').length, removed: rows.filter((r) => r.kind === '-').length }
+  let added = 0
+  let removed = 0
+  for (const r of rows) {
+    if (r.kind === '+') added++
+    else if (r.kind === '-') removed++
+  }
+  return { added, removed }
 }
 
 /** changeOf returns the change rows of an edit or write call, or null. */

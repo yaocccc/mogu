@@ -28,6 +28,8 @@ export function pendingPreview(tab: Tab) {
   return loading.get(previewKey(tab))
 }
 
+const MAX_PREVIEW_CACHE = 64
+
 export async function loadPreview(tab: Tab | null, force = false): Promise<ModelsPreviewResult | null> {
   const key = previewKey(tab)
   if (!tab || !key) return null
@@ -39,7 +41,12 @@ export async function loadPreview(tab: Tab | null, force = false): Promise<Model
     : call(Methods.ModelsPreview, { cwd: tab.cwd })
   const result = request.then(v => {
     if (key !== previewKey(tab)) return null
-    previews.value[key] = v
+    const map = previews.value
+    if (!(key in map)) {
+      const keys = Object.keys(map)
+      if (keys.length >= MAX_PREVIEW_CACHE) delete map[keys[0]]
+    }
+    map[key] = v
     return v
   }).catch(() => null).finally(() => loading.delete(key))
   loading.set(key, result)

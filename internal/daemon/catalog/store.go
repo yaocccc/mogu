@@ -217,9 +217,57 @@ func canon(s string) string {
 func valid(s string, max int) bool {
 	return len(s) <= max && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
+func plainJSONString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
 func keyID(k driver.NativeKey) string {
+	if plainJSONString(k.Kind) && plainJSONString(k.Namespace) && plainJSONString(k.ID) && plainJSONString(k.Discriminator) {
+		var b strings.Builder
+		b.Grow(13 + len(k.Kind) + len(k.Namespace) + len(k.ID) + len(k.Discriminator))
+		b.WriteString(`["`)
+		b.WriteString(k.Kind)
+		b.WriteString(`","`)
+		b.WriteString(k.Namespace)
+		b.WriteString(`","`)
+		b.WriteString(k.ID)
+		b.WriteString(`","`)
+		b.WriteString(k.Discriminator)
+		b.WriteString(`"]`)
+		return b.String()
+	}
 	b, _ := json.Marshal([4]string{k.Kind, k.Namespace, k.ID, k.Discriminator})
 	return string(b)
+}
+
+func keyIDEqual(k driver.NativeKey, raw string) bool {
+	if !plainJSONString(k.Kind) || !plainJSONString(k.Namespace) || !plainJSONString(k.ID) || !plainJSONString(k.Discriminator) {
+		return keyID(k) == raw
+	}
+	wantLen := 13 + len(k.Kind) + len(k.Namespace) + len(k.ID) + len(k.Discriminator)
+	if len(raw) != wantLen || raw[0] != '[' || raw[1] != '"' || raw[wantLen-2] != '"' || raw[wantLen-1] != ']' {
+		return false
+	}
+	p := 2
+	for idx, s := range [4]string{k.Kind, k.Namespace, k.ID, k.Discriminator} {
+		if raw[p:p+len(s)] != s {
+			return false
+		}
+		p += len(s)
+		if idx < 3 {
+			if raw[p] != '"' || raw[p+1] != ',' || raw[p+2] != '"' {
+				return false
+			}
+			p += 3
+		}
+	}
+	return true
 }
 func validKey(k driver.NativeKey) bool {
 	return k.Kind != "" && valid(k.Kind, 128) && k.Namespace != "" && valid(k.Namespace, 8192) && k.ID != "" && valid(k.ID, 8192) && valid(k.Discriminator, 16384)
@@ -324,8 +372,9 @@ func (f ListFilter) where() (string, []any) {
 	return where, args
 }
 
-func selectLogicalRows(ctx context.Context, q querier, where string, args ...any) ([]Logical, error) {
-	return collect(ctx, q, []Logical{}, logicalScanner(), `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
+func selectLogicalRows(ctx context.Context, q querier, capHint int, where string, args ...any) ([]Logical, error) {
+	out := make([]Logical, 0, max(0, capHint))
+	return collect(ctx, q, out, logicalScanner(), `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
 	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)

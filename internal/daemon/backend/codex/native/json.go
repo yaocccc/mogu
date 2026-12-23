@@ -1,7 +1,6 @@
 package native
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -37,6 +36,7 @@ func uniqueObjects(ctx context.Context, raw []byte) error {
 	// json.Valid handles grammar and escapes. Only keys (quoted strings
 	// followed by a colon) need decoding. Skip large values in place.
 	var stack []map[string]bool
+	tokens := 0
 	for i := 0; i < len(raw); i++ {
 		switch raw[i] {
 		case ' ', '\t', '\r', '\n', ':', ',':
@@ -48,8 +48,11 @@ func uniqueObjects(ctx context.Context, raw []byte) error {
 		if len(stack) > 256 {
 			return driver.ErrHistory
 		}
-		if err := ctx.Err(); err != nil {
-			return err
+		tokens++
+		if tokens&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 		switch raw[i] {
 		case '{', '[':
@@ -63,8 +66,15 @@ func uniqueObjects(ctx context.Context, raw []byte) error {
 					escaped = true
 				}
 			}
-			rest := bytes.TrimLeft(raw[i+1:], " \t\r\n")
-			if len(rest) == 0 || rest[0] != ':' {
+			k := i + 1
+			for k < len(raw) {
+				if b := raw[k]; b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+					k++
+					continue
+				}
+				break
+			}
+			if k >= len(raw) || raw[k] != ':' {
 				continue
 			}
 			var name string
@@ -72,10 +82,10 @@ func uniqueObjects(ctx context.Context, raw []byte) error {
 				if json.Unmarshal(raw[start:i+1], &name) != nil {
 					return driver.ErrHistory
 				}
+				name = foldKeyName(name)
 			} else {
-				name = string(raw[start+1 : i])
+				name = foldKeyBytes(raw[start+1 : i])
 			}
-			name = strings.Map(foldKey, name)
 			j := len(stack) - 1
 			if stack[j] == nil {
 				stack[j] = make(map[string]bool)
@@ -87,6 +97,66 @@ func uniqueObjects(ctx context.Context, raw []byte) error {
 		}
 	}
 	return ctx.Err()
+}
+
+func foldKeyBytes(b []byte) string {
+	upper := false
+	for _, c := range b {
+		if c >= utf8.RuneSelf {
+			return strings.Map(foldKey, string(b))
+		}
+		if c >= 'A' && c <= 'Z' {
+			upper = true
+		}
+	}
+	if !upper {
+		return string(b)
+	}
+	var buf [64]byte
+	var dst []byte
+	if len(b) <= len(buf) {
+		dst = buf[:len(b)]
+	} else {
+		dst = make([]byte, len(b))
+	}
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst[i] = c
+	}
+	return string(dst)
+}
+
+func foldKeyName(s string) string {
+	upper := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			return strings.Map(foldKey, s)
+		}
+		if c >= 'A' && c <= 'Z' {
+			upper = true
+		}
+	}
+	if !upper {
+		return s
+	}
+	var buf [64]byte
+	var dst []byte
+	if len(s) <= len(buf) {
+		dst = buf[:len(s)]
+	} else {
+		dst = make([]byte, len(s))
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst[i] = c
+	}
+	return string(dst)
 }
 
 // Match encoding/json's case folding even for aliases such as ſ and s.

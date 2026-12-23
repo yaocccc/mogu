@@ -78,10 +78,12 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 	restore := !s.openedLive
 	return func() tea.Msg {
 		if delay > 0 {
+			timer := time.NewTimer(delay)
 			select {
 			case <-life.Done():
+				timer.Stop()
 				return nil
-			case <-time.After(delay):
+			case <-timer.C:
 			}
 		}
 		if life.Err() != nil {
@@ -102,10 +104,12 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 			return watchMsg{watch: w, refused: !it.local && (errors.Is(err, client.ErrUnauthorized) || errors.Is(err, client.ErrNotPaired))}
 		}
 		skew := daemonSkew(info)
-		context.AfterFunc(life, c.Close)
+		stop := context.AfterFunc(life, c.Close)
+		go func() { <-c.Done(); stop() }()
 		// Use wire order, not wakeup order: discard broadcasts from before
 		// the initial list response, never ones which followed it.
 		if c.Ordered(ctx, proto.MethodSessionsLive, nil, proto.MethodSessionsLive) != nil {
+			c.Close()
 			return watchMsg{watch: w}
 		}
 		v := watchNext(w, c, info, true, "")
@@ -156,6 +160,7 @@ func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial 
 		}
 		var list proto.SessionsLive
 		if msg.Error != nil || json.Unmarshal(data, &list) != nil {
+			c.Close()
 			break
 		}
 		return watchMsg{watch: w, conn: c, info: info, live: list.Sessions}
@@ -168,6 +173,9 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	key := w.item.key
 	s := m.parked[key]
 	if s == nil || m.watches[key] != w || m.ctx.Err() != nil {
+		if v.conn != nil {
+			v.conn.Close()
+		}
 		return nil
 	}
 	switch {

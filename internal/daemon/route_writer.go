@@ -222,11 +222,14 @@ func (h *handle) watchRoute(w *execution.Session) {
 						return
 					}
 					if ev.ItemID != "" && ev.TurnID != "" && len(h.routes.turns[ev.TurnID]) > 0 {
-						i := streamIndex(h.state.Items, ev.ItemID)
+						i := h.streamIndex(ev.ItemID, nil)
+						if i < 0 {
+							return
+						}
 						v := session.Item{ID: ev.ItemID, Role: "assistant"}
 						if i < len(h.state.Items) {
 							v = h.state.Items[i]
-							if i < h.routes.stableN || v.Role != "assistant" {
+							if v.Role != "assistant" {
 								return
 							}
 						}

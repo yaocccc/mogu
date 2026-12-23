@@ -9,6 +9,39 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
+const (
+	spaces256 = "                                                                                                                                                                                                                                                                "
+	rules256  = "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────"
+)
+
+func repeatSpaces(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if n <= len(spaces256) {
+		return spaces256[:n]
+	}
+	return strings.Repeat(" ", n)
+}
+
+func writeSpaces(b *strings.Builder, n int) {
+	for n > 0 {
+		chunk := min(n, len(spaces256))
+		b.WriteString(spaces256[:chunk])
+		n -= chunk
+	}
+}
+
+func repeatRule(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if n*3 <= len(rules256) {
+		return rules256[:n*3]
+	}
+	return strings.Repeat("─", n)
+}
+
 // Copied from extensions/ui/utils.ts FRAME_COLORS. Variation is by frame edge,
 // not message-body text. System has no source palette, so it shares input purple.
 var framePalettes = map[string][8]uint32{
@@ -43,6 +76,13 @@ func Border(kind, edge, text string) string {
 // Outline adds a border to rows already padded to width-2 cells. Callers
 // reserve the first and last row and supply a sanitized, fitted title.
 func Outline(kind string, rows []string, width int, rounded bool, title string, themes ...config.Theme) []string {
+	return OutlinePadded(kind, rows, nil, 0, width, rounded, title, themes...)
+}
+
+// OutlinePadded fuses leading alignment, left/right padding and outer borders
+// into one string per row. When pads is non-nil, interior rows hold unpadded
+// content that receives one leading space and pads[i] trailing spaces.
+func OutlinePadded(kind string, rows []string, pads []int, align, width int, rounded bool, title string, themes ...config.Theme) []string {
 	tl, tr, bl, br := "┌", "┐", "└", "┘"
 	if rounded {
 		tl, tr, bl, br = "╭", "╮", "╰", "╯"
@@ -50,10 +90,10 @@ func Outline(kind string, rows []string, width int, rounded bool, title string, 
 	if width == 1 {
 		tr, br = "", ""
 	}
-	rule := strings.Repeat("─", max(0, width-2))
+	rule := repeatRule(width - 2)
 	top := rule
 	if title != "" {
-		top = "─ " + title + " " + strings.Repeat("─", max(0, width-5-ansi.StringWidth(title)))
+		top = "─ " + title + " " + repeatRule(width-5-ansi.StringWidth(title))
 	}
 	rows[0], rows[len(rows)-1] = tl+top+tr, bl+rule+br
 	if _, ok := roles[kind]; !ok {
@@ -62,14 +102,27 @@ func Outline(kind string, rows []string, width int, rounded bool, title string, 
 		if width == 1 {
 			right = ""
 		}
+		prefix := repeatSpaces(align)
 		for i := 1; i < len(rows)-1; i++ {
-			rows[i] = left + rows[i] + right
+			if pads != nil {
+				var b strings.Builder
+				b.Grow(align + len(left) + 1 + len(rows[i]) + pads[i] + len(right))
+				b.WriteString(prefix)
+				b.WriteString(left)
+				b.WriteByte(' ')
+				b.WriteString(rows[i])
+				writeSpaces(&b, pads[i])
+				b.WriteString(right)
+				rows[i] = b.String()
+			} else {
+				rows[i] = prefix + left + rows[i] + right
+			}
 		}
-		rows[0] = Border(kind, "top", rows[0])
-		rows[len(rows)-1] = Border(kind, "bottom", rows[len(rows)-1])
+		rows[0] = prefix + Border(kind, "top", rows[0])
+		rows[len(rows)-1] = prefix + Border(kind, "bottom", rows[len(rows)-1])
 		return rows
 	}
-	return Gradient(kind, rows, width, themes...)
+	return gradientPadded(kind, rows, pads, align, width, themes...)
 }
 
 // Panel fits the body to a fixed rectangle. Height includes both borders.

@@ -153,7 +153,14 @@ func entryIndex(entries []entry) (map[string]int, error) {
 }
 
 func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string]int, memo map[string]cachedMessage, after string, presentation bool) (*snapshotCache, error) {
-	c := &snapshotCache{id: s.ID, file: s.File, leaf: leaf, pathIDs: make(map[string]bool), messages: make(map[string]cachedMessage)}
+	c := &snapshotCache{
+		id:       s.ID,
+		file:     s.File,
+		leaf:     leaf,
+		path:     make([]entry, 0, len(entries)),
+		pathIDs:  make(map[string]bool, len(entries)),
+		messages: make(map[string]cachedMessage, len(entries)),
+	}
 	// Ordinary spans always supply a memo. A whole-route suffix may measure
 	// new messages, but replay still needs a matching authenticated prefix.
 	remaining, hasSystem := contextByteLimit, false

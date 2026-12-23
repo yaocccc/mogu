@@ -3,8 +3,10 @@ package render
 import (
 	"cmp"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -13,12 +15,25 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
+func allLinesFit(s string, width int) bool {
+	for {
+		line, rest, more := strings.Cut(s, "\n")
+		if len(line) > width && ansi.StringWidth(line) > width {
+			return false
+		}
+		if !more {
+			return true
+		}
+		s = rest
+	}
+}
+
 // visualWrap never splits a grapheme or emits an over-wide terminal row. A
 // double-width grapheme cannot fit a one-cell viewport: show one replacement
 // glyph there, retaining the original source in the session projection.
 func visualWrap(s string, width int) []string {
 	width = max(1, width)
-	if len(s) <= width {
+	if len(s) <= width || allLinesFit(s, width) {
 		return strings.Split(s, "\n")
 	}
 	rows := strings.Split(ansi.Hardwrap(s, width, true), "\n")
@@ -93,37 +108,101 @@ func highlightedLines(source, path, language string, theme config.Theme) []strin
 	return highlightClean(cleanCode(source), path, language, theme)
 }
 
-func highlightClean(source, path, language string, theme config.Theme) []string {
+type cachedLexer struct{ lexer chroma.Lexer }
+
+var (
+	lexerCacheMu sync.Mutex
+	lexerCache   = make(map[string]cachedLexer)
+)
+
+func lookupLexer(path, language string) chroma.Lexer {
+	var key string
+	if language != "" {
+		key = "lang:" + language
+	} else {
+		base := filepath.Base(path)
+		if base == "" || base == "." || base == "/" {
+			return nil
+		}
+		key = "file:" + base
+	}
+	lexerCacheMu.Lock()
+	entry, ok := lexerCache[key]
+	lexerCacheMu.Unlock()
+	if ok {
+		return entry.lexer
+	}
 	var lexer chroma.Lexer
-	switch {
-	case len(source) > 256<<10:
-		return strings.Split(source, "\n")
-	case language == "":
-		lexer = lexers.Match(path)
-	default:
+	if language == "" {
+		lexer = lexers.Match(filepath.Base(path))
+	} else {
 		lexer = lexers.Get(language)
 	}
+	if lexer != nil {
+		lexer = chroma.Coalesce(lexer)
+	}
+	lexerCacheMu.Lock()
+	if len(lexerCache) >= 256 {
+		clear(lexerCache)
+	}
+	lexerCache[key] = cachedLexer{lexer: lexer}
+	lexerCacheMu.Unlock()
+	return lexer
+}
+
+func visualTokenSlot(t chroma.TokenType) int {
+	switch {
+	case t.InCategory(chroma.Comment):
+		return 1
+	case t.InCategory(chroma.Keyword):
+		return 2
+	case t.InSubCategory(chroma.LiteralString):
+		return 3
+	case t.InSubCategory(chroma.LiteralNumber), t == chroma.NameFunction, t == chroma.NameClass, t == chroma.NameBuiltin:
+		return 4
+	default:
+		return 0
+	}
+}
+
+func styleForColor(color string) string {
+	if fg := foreground(color); len(fg) != 0 {
+		return fg.String()
+	}
+	return ""
+}
+
+func highlightClean(source, path, language string, theme config.Theme) []string {
+	if len(source) > 256<<10 {
+		return strings.Split(source, "\n")
+	}
+	lexer := lookupLexer(path, language)
 	if lexer == nil {
 		return strings.Split(source, "\n")
 	}
-	iterator, err := chroma.Coalesce(lexer).Tokenise(nil, source)
+	iterator, err := lexer.Tokenise(nil, source)
 	if err != nil {
 		return strings.Split(source, "\n")
 	}
 	// Tokens are already clean. Reuse the theme's foreground styles rather
 	// than running the full Lip Gloss layout pipeline for every fragment.
-	styles := make(map[string]string)
+	styles := [5]string{
+		styleForColor(theme.Text),
+		styleForColor(visualDim(theme)),
+		styleForColor(theme.Warning),
+		styleForColor(theme.Success),
+		styleForColor(theme.Accent),
+	}
 	var rows []string
 	var line strings.Builder
+	if nl := strings.IndexByte(source, '\n'); nl < 0 {
+		line.Grow(min(len(source)*2, 64<<10))
+	} else {
+		rows = make([]string, 0, strings.Count(source, "\n")+1)
+		line.Grow(min(nl*2, 4096))
+	}
 	for token := iterator(); token != chroma.EOF; token = iterator() {
-		color := visualTokenColor(token.Type, theme)
-		style, ok := styles[color]
-		if !ok {
-			if fg := foreground(color); len(fg) != 0 {
-				style = fg.String()
-			}
-			styles[color] = style
-		}
+		style := styles[visualTokenSlot(token.Type)]
 		for rest := token.Value; ; {
 			part, tail, more := strings.Cut(rest, "\n")
 			line.WriteString(style)

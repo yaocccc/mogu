@@ -74,10 +74,23 @@ function lazyClass(i: number): string {
 }
 
 // History controls watch their own loading state inside memoized rows.
-const rowContext = computed(() => [tab.value, props.session, props.readonly, runStats.value, hasPending.value])
+// Keep runStats scoped to turns and hasPending scoped to the final turn row
+// so sending/echoing a prompt does not invalidate every earlier row.
+const rowContext = computed(() => [tab.value, props.session, props.readonly])
 function rowMemo(block: Block, i: number) {
   const rows = blocks.value
-  return [block, rows[i - 1]?.kind, rows[i + 1]?.kind, lazyClass(i), rowContext.value]
+  const lazy = i < rows.length - LIVE_TAIL
+  const isTurn = block.kind === 'turn'
+  const tailPending = isTurn && i === rows.length - 1 && hasPending.value
+  return [
+    block,
+    rows[i - 1]?.kind,
+    rows[i + 1]?.kind,
+    lazy,
+    rowContext.value,
+    isTurn ? runStats.value : undefined,
+    tailPending,
+  ]
 }
 
 // ---- scrolling ----

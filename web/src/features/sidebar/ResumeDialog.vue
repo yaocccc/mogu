@@ -70,7 +70,15 @@ const archived = computed(() => scope.value === 'archived')
 const restoring = ref(false)
 const clearing = ref(false)
 let closed = false
-onUnmounted(() => { closed = true })
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
+function cancelRefresh() {
+  clearTimeout(refreshTimer)
+  refreshTimer = undefined
+}
+onUnmounted(() => {
+  closed = true
+  cancelRefresh()
+})
 
 function switchScope(id: Scope) {
   if (restoring.value || clearing.value || preparing.value) return
@@ -93,6 +101,7 @@ watch(() => connection.generation, () => {
 })
 
 function load() {
+  cancelRefresh()
   void start({
     ...(scope.value === 'current' ? { projectCwd: props.cwd } : { cwd: '' }),
     ...(archived.value ? { hidden: true } : {}),
@@ -116,8 +125,12 @@ watch([scope, () => props.cwd, () => connection.generation, clearing, query], (
 
 watch([() => daemon.historyVersion, clearing], ([, deleting], [, wasDeleting], cleanup) => {
   if (deleting || wasDeleting) return
-  const timer = setTimeout(refresh, 150)
-  cleanup(() => clearTimeout(timer))
+  cancelRefresh()
+  refreshTimer = setTimeout(() => {
+    refreshTimer = undefined
+    void refresh()
+  }, 150)
+  cleanup(cancelRefresh)
 })
 
 function archiveRows(list: SessionSummary[], waitingForTitles = false) {

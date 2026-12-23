@@ -395,17 +395,67 @@ func fitBubble(body []string, title string, available, titlePad, bodyPad int) ([
 	return rows, min(available, width)
 }
 
+func plainASCIIWidth(s string) (int, bool) {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] >= 0x7f {
+			return 0, false
+		}
+	}
+	return len(s), true
+}
+
+func strippedWidth(s string) int {
+	if w, ok := plainASCIIWidth(s); ok {
+		return w
+	}
+	return ansi.StringWidth(s)
+}
+
+// measureRow returns the selectable content width (ignoring trailing ASCII
+// spaces) and total terminal cell width. For plain or ASCII-only ANSI rows,
+// ANSI codes cannot split grapheme clusters so one strip computes both.
+func measureRow(row string) (spanWidth, totalCells int) {
+	if row == "" {
+		return 0, 0
+	}
+	hasANSI := strings.Contains(row, "\x1b")
+	plain := row
+	if hasANSI {
+		plain = ansi.Strip(row)
+	}
+	trimmed := strings.TrimRight(plain, " ")
+	if w, ok := plainASCIIWidth(plain); ok {
+		return len(trimmed), w
+	}
+	spanWidth = ansi.StringWidth(trimmed)
+	if !hasANSI {
+		return spanWidth, spanWidth + (len(plain) - len(trimmed))
+	}
+	return spanWidth, ansi.StringWidth(row)
+}
+
 // compactRows trims section-owned rows in place and returns their widest content.
 func compactRows(rows []string) int {
 	width := 0
 	for i, row := range rows {
-		plain := ansi.Strip(row)
+		if row == "" {
+			continue
+		}
+		hasANSI := strings.Contains(row, "\x1b")
+		plain := row
+		if hasANSI {
+			plain = ansi.Strip(row)
+		}
 		visible := strings.TrimRight(plain, " \t")
-		cells := ansi.StringWidth(visible)
+		cells := strippedWidth(visible)
 		if cells == 0 {
 			rows[i] = ""
 		} else if len(visible) < len(plain) {
-			rows[i] = ansi.Truncate(row, cells, "")
+			if !hasANSI {
+				rows[i] = visible
+			} else {
+				rows[i] = ansi.Truncate(row, cells, "")
+			}
 		}
 		width = max(width, cells)
 	}
@@ -444,16 +494,19 @@ func framedContent(body []string, measured rowMetrics, title string, width int, 
 	width = max(4, width)
 	title = fit(oneLine(title), width-6)
 	out := make([]string, 1, len(body)+2)
+	pads := make([]int, 1, len(body)+2)
 	spans := make([]ContentSpan, 1, len(body)+2)
-	left := 2
+	align := 0
 	if right {
-		left += max(0, available-width)
+		align = max(0, available-width)
 	}
+	left := 2 + align
 	add := func(row string, s ContentSpan, cells int) {
 		s.Start += left
 		s.End += left
 		spans = append(spans, s)
-		out = append(out, " "+row+strings.Repeat(" ", max(1, width-3-cells)))
+		out = append(out, row)
+		pads = append(pads, max(1, width-3-cells))
 	}
 	for i, row := range body {
 		if measured.cells != nil && measured.cells[i] <= width-4 && !strings.ContainsRune(row, '\n') {
@@ -462,15 +515,11 @@ func framedContent(body []string, measured rowMetrics, title string, width int, 
 		}
 		// Preserve all rows even in very narrow frames.
 		for _, part := range frameParts(row, width-4) {
-			add(part, contentSpan(part, 0), ansi.StringWidth(part))
+			sw, cells := measureRow(part)
+			add(part, ContentSpan{End: sw, Content: true}, cells)
 		}
 	}
-	out = frames.Outline(kind, append(out, ""), width, true, title, themes...)
-	if right {
-		for i := range out {
-			out[i] = strings.Repeat(" ", max(0, available-width)) + out[i]
-		}
-	}
+	out = frames.OutlinePadded(kind, append(out, ""), append(pads, 0), align, width, true, title, themes...)
 	spans = append(spans, ContentSpan{})
 	return out, spans
 }
@@ -544,7 +593,8 @@ func transcript(items []view.Item, theme config.Theme, opts Options, md markdown
 }
 
 func contentSpan(row string, left int) ContentSpan {
-	return ContentSpan{Start: left, End: left + ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " ")), Content: true}
+	sw, _ := measureRow(row)
+	return ContentSpan{Start: left, End: left + sw, Content: true}
 }
 
 // A section is a single message or one contiguous assistant/tool group.

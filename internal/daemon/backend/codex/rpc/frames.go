@@ -313,14 +313,15 @@ func mergeDelta(last *Event, next Event) bool {
 func (c *Client) pump() {
 	defer close(c.events)
 	var q []Event
+	head := 0
 	size := 0
 	input, stop := c.incoming, c.done
-	for input != nil || len(q) > 0 {
+	for input != nil || head < len(q) {
 		var out chan Event
 		var first Event
-		if len(q) > 0 {
+		if head < len(q) {
 			out = c.events
-			first = q[0]
+			first = q[head]
 		}
 		select {
 		case <-stop:
@@ -331,7 +332,7 @@ func (c *Client) pump() {
 			}
 			input, stop = nil, c.discard
 		case ev := <-input:
-			if n := len(q); n > 0 {
+			if n := len(q); n > head {
 				last := q[n-1]
 				if mergeDelta(&last, ev) {
 					size -= len(q[n-1].Params)
@@ -339,15 +340,27 @@ func (c *Client) pump() {
 				}
 			}
 			size += len(ev.Params)
-			if len(q) >= maxEvents || size > maxEventBytes {
+			if len(q)-head >= maxEvents || size > maxEventBytes {
 				c.stop(ErrLimit)
 				return
 			}
 			q = append(q, ev)
 		case out <- first:
 			size -= len(first.Params)
-			q[0] = Event{}
-			q = q[1:]
+			q[head] = Event{}
+			head++
+			if head == len(q) {
+				if cap(q) > 128 {
+					q = nil
+				} else {
+					q = q[:0]
+				}
+				head = 0
+			} else if head >= cap(q)/2 {
+				n := copy(q, q[head:])
+				clear(q[n:])
+				q, head = q[:n], 0
+			}
 		}
 	}
 }

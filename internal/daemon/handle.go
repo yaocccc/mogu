@@ -28,6 +28,7 @@ type handle struct {
 	projectCWD                                string            // immutable catalog ownership, independent of writer state
 	coldMember                                catalog.Member    // native identity selected for this view
 	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
+	onStart                                   func()            // runs on the actor before initial publish and select
 	jobs                                      chan func()
 	done                                      chan struct{}
 	state                                     session.State
@@ -60,6 +61,7 @@ type handle struct {
 	// plugin snapshots and the raw item size cache never contain presentations.
 	displayViews *toolview.Registry
 	toolViewWake chan struct{} // coalesced tool view registry changes
+	titleCache   titleCache
 	git          *view.GitStatus
 	gitAsked     uint64 // requestGit sequence
 	gitSeen      uint64 // sequence of the applied git status
@@ -92,7 +94,7 @@ func (h *handle) publishAfter(change session.ItemChange) {
 		h.routes.live.pausePreview = false
 	}
 	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo
-	p, changed := h.sessionProjection.advance(m, h.state.Items, change, refresh)
+	p, changed := h.sessionProjection.advance(&m, h.state.Items, change, refresh)
 	if !changed {
 		return
 	}
@@ -192,23 +194,35 @@ func (h *handle) loop() {
 	defer close(h.done)
 	defer h.dropParked()
 	defer h.endIdle()
+	if h.onStart != nil {
+		h.onStart()
+		h.onStart = nil
+	}
 	h.publish()
 	h.requestGit()
 	// Only arm a timer if something can expire. Cold handles with no writers
-	// have no periodic wakeup or polling cost.
+	// have no periodic wakeup or polling cost. Reuse one timer across iterations.
+	var alarm *time.Timer
+	defer func() {
+		if alarm != nil {
+			alarm.Stop()
+		}
+	}()
 	for !h.retired {
-		var alarm *time.Timer
 		var tick <-chan time.Time
-		when := h.nextAlarm()
-		if !when.IsZero() {
-			alarm = time.NewTimer(time.Until(when))
+		if when := h.nextAlarm(); !when.IsZero() {
+			d := max(time.Until(when), 0)
+			if alarm == nil {
+				alarm = time.NewTimer(d)
+			} else {
+				alarm.Reset(d)
+			}
 			tick = alarm.C
+		} else if alarm != nil {
+			alarm.Stop()
 		}
 		select {
 		case <-h.s.ctx.Done():
-			if alarm != nil {
-				alarm.Stop()
-			}
 			return
 		case fn := <-h.jobs:
 			fn()

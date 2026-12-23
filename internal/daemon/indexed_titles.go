@@ -49,24 +49,37 @@ func (s *Server) startIndexedTitles() {
 // Only consult memory on the peer's request loop. All peers share a bounded
 // queue, including work already handed off to the native reader.
 func (s *Server) indexedTitles(instance string, requests []driver.TitleRequest, search bool) (map[driver.NativeKey]driver.Title, bool) {
+	found := make(map[driver.NativeKey]driver.Title, len(requests))
+	pending := s.fillIndexedTitles(instance, requests, search, func(i int, title driver.Title) {
+		found[requests[i].Key] = title
+	})
+	if len(found) == 0 && !pending {
+		i, _ := s.backends.Lookup(instance)
+		if _, ok := i.Driver.(driver.CachedTitleReader); !ok || s.ctx.Err() != nil {
+			return nil, false
+		}
+	}
+	return found, pending
+}
+
+func (s *Server) fillIndexedTitles(instance string, requests []driver.TitleRequest, search bool, set func(int, driver.Title)) bool {
 	i, _ := s.backends.Lookup(instance)
 	reader, ok := i.Driver.(driver.CachedTitleReader)
 	if !ok || s.ctx.Err() != nil {
-		return nil, false
+		return false
 	}
 	q := &s.titles
 	queue := q.pages
 	if search {
 		queue = q.search
 	}
-	found := make(map[driver.NativeKey]driver.Title, len(requests))
 	var pending bool
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	var batch []driver.TitleRequest
-	for _, req := range requests {
+	for idx, req := range requests {
 		if title, ok := reader.CachedTitle(req); ok {
-			found[req.Key] = title
+			set(idx, title)
 			continue
 		}
 		job := titleJob{instance, req}
@@ -96,7 +109,7 @@ func (s *Server) indexedTitles(instance string, requests []driver.TitleRequest, 
 	if len(batch) > 0 {
 		queue <- titleBatch{instance, reader, batch}
 	}
-	return found, pending
+	return pending
 }
 
 func (s *Server) readIndexedTitles() {

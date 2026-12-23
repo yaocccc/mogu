@@ -50,6 +50,7 @@ export type AnswerResult = 'sent' | 'gone' | 'unknown' | 'failed'
 /** answerDialog sends one reply (never retried). */
 export async function answerDialog(session: string, dialog: string, reply: Reply): Promise<AnswerResult> {
   if (!session || !dialog) return 'failed'
+  const gen = connection.generation
   const key = dialogKey(session, dialog)
   mark(key, true)
   try {
@@ -60,11 +61,15 @@ export async function answerDialog(session: string, dialog: string, reply: Reply
     if (isUnknownOutcome(e)) {
       // It may have arrived: do not ask again on this connection. After a
       // reconnect the fresh snapshot shows it again if it is still pending.
-      toast('warning', t('The answer may not have reached the daemon; it was not sent again', '应答可能未送达 daemon，没有重新发送'))
+      if (gen === connection.generation) {
+        toast('warning', t('The answer may not have reached the daemon; it was not sent again', '应答可能未送达 daemon，没有重新发送'))
+      }
       return 'unknown'
     }
-    mark(key, false)
-    toast('error', t('Reply failed: ', '应答失败：') + errorMessage(e))
+    if (gen === connection.generation) {
+      mark(key, false)
+      toast('error', t('Reply failed: ', '应答失败：') + errorMessage(e))
+    }
     return 'failed'
   }
 }

@@ -179,13 +179,15 @@ function rt(tab: Tab): Runtime {
 
 // A session can acquire its first durable ID or a new subscription handle
 // without changing its view. A handoff to another logical session cannot.
+const MAX_READONLY_VIEWPORTS = 64
 const readonlyViewports = new Map<string, SessionViewport>()
 export function sessionViewport(tab: Tab | null, key = ''): SessionViewport {
   const create = (): SessionViewport => shallowReactive({ following: true, unseen: false, scrollTop: 0 })
   if (!tab) {
     if (!key) return create()
-    if (!readonlyViewports.has(key)) readonlyViewports.set(key, create())
-    return readonlyViewports.get(key)!
+    const vp = readonlyViewports.get(key) ?? create()
+    remember(readonlyViewports, key, vp, MAX_READONLY_VIEWPORTS)
+    return vp
   }
   const r = rt(tab)
   if (!r.viewport || (r.viewport.logicalId && r.viewport.logicalId !== tab.logicalId)) r.viewport = create()

@@ -4,7 +4,15 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"hash"
 )
+
+type digestWriter struct{ h hash.Hash }
+
+func (w digestWriter) Write(p []byte) (int, error) {
+	w.h.Write(bytes.TrimSuffix(p, []byte{'\n'}))
+	return len(p), nil
+}
 
 // CanonicalJSONDigest hashes the structural JSON value (preserving number
 // lexemes, ignoring member order and whitespace). When objectOnly is true,
@@ -24,9 +32,11 @@ func CanonicalJSONDigest(raw []byte, objectOnly bool) ([sha256.Size]byte, error)
 	if err != nil {
 		return [sha256.Size]byte{}, err
 	}
-	canonical, err := json.Marshal(value)
-	if err != nil {
+	h := sha256.New()
+	if err := json.NewEncoder(digestWriter{h}).Encode(value); err != nil {
 		return [sha256.Size]byte{}, err
 	}
-	return sha256.Sum256(canonical), nil
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum, nil
 }

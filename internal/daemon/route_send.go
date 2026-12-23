@@ -14,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -53,6 +54,9 @@ type routeState struct {
 	declining                                  int // bounded fallback native cancellations
 	tail                                       string
 	stableN                                    int
+	stableIDBase                               *session.Item
+	stableIDLen                                int
+	stableIDs                                  map[string]struct{}
 	forkEntries                                map[string]string // stable user item -> authenticated native cursor
 	forkPrefix                                 driver.Span
 	history                                    historyRead

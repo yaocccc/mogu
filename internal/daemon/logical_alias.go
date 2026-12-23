@@ -172,7 +172,7 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 	reading := readsHistory(method)
 	fileSearch := method == proto.MethodFSFiles && h.file != ""
 	s.mu.Lock()
-	id, creation := h.logicalID, h.creation
+	id, creation, availability := h.logicalID, h.creation, h.availability
 	s.mu.Unlock()
 	if creation != nil {
 		// An unbound reservation isn't an alias or a general-purpose handle.
@@ -183,8 +183,8 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 			return nil // request checks the live draft identity before using its cwd
 		}
 	}
-	if (reading || fileSearch) && h.availability != "available" {
-		return logicalUnavailable(h.availability)
+	if (reading || fileSearch) && availability != "available" {
+		return logicalUnavailable(availability)
 	}
 	switch {
 	case reading:

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/filematch"
@@ -83,24 +84,56 @@ func mention(text string, cursor int) (start int, query string, ok bool) {
 	if cursor <= 0 || !strings.Contains(text, "@") {
 		return 0, "", false
 	}
-	// Track the token in both bytes and runes without copying the draft.
-	begin, pos := -1, 0
-	for i, r := range text {
-		if pos == cursor {
-			text = text[:i]
-			break
+	// Advance to the caret's byte offset (fast-pathing 8-byte ASCII chunks),
+	// then scan backwards only to the start of the active token.
+	endByte, runes := 0, 0
+	for endByte+8 <= len(text) && runes+8 <= cursor {
+		if (text[endByte] | text[endByte+1] | text[endByte+2] | text[endByte+3] |
+			text[endByte+4] | text[endByte+5] | text[endByte+6] | text[endByte+7]) < utf8.RuneSelf {
+			endByte += 8
+			runes += 8
+			continue
 		}
-		if unicode.IsSpace(r) {
-			begin = -1
-		} else if begin < 0 {
-			begin, start = i, pos
-		}
-		pos++
+		break
 	}
-	if begin < 0 || text[begin] != '@' {
+	for endByte < len(text) && runes < cursor {
+		b := text[endByte]
+		if b < utf8.RuneSelf {
+			endByte++
+		} else if b >= 0xE1 && b <= 0xEF && b != 0xED && endByte+2 < len(text) &&
+			text[endByte+1]&0xC0 == 0x80 && text[endByte+2]&0xC0 == 0x80 {
+			endByte += 3
+		} else if b == 0xF0 && endByte+3 < len(text) &&
+			text[endByte+1] >= 0x90 && text[endByte+1] <= 0xBF &&
+			text[endByte+2]&0xC0 == 0x80 && text[endByte+3]&0xC0 == 0x80 {
+			endByte += 4
+		} else {
+			_, sz := utf8.DecodeRuneInString(text[endByte:])
+			endByte += sz
+		}
+		runes++
+	}
+	begin, tokenRunes := endByte, 0
+	for begin > 0 {
+		if b := text[begin-1]; b < utf8.RuneSelf {
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f' {
+				break
+			}
+			begin--
+			tokenRunes++
+		} else {
+			r, sz := utf8.DecodeLastRuneInString(text[:begin])
+			if unicode.IsSpace(r) {
+				break
+			}
+			begin -= sz
+			tokenRunes++
+		}
+	}
+	if begin == endByte || text[begin] != '@' {
 		return 0, "", false
 	}
-	return start, strings.Clone(text[begin+1:]), true
+	return runes - tokenRunes, strings.Clone(text[begin+1 : endByte]), true
 }
 
 // updateCompletion recomputes the popup after the editor changed.
