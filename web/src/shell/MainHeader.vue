@@ -107,7 +107,7 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
         ><bdi>{{ hostTag }}</bdi></span>
         <span
           v-if="!narrow && where"
-          class="min-w-0 max-w-[45%] shrink-[2] truncate text-left font-mono text-meta text-dim [direction:rtl]"
+          class="min-w-0 max-w-64 shrink-[2] truncate text-left font-mono text-meta text-dim [direction:rtl]"
           :title="cwd"
           data-testid="header-cwd"
         ><bdi>{{ where }}</bdi></span>

@@ -268,6 +268,8 @@ test('top bar: sidebar toggle, working directory, session menu, connection statu
   // The title and directory share the only desktop session trigger.
   const trigger = header.getByTestId('header-menu')
   assert.equal(await trigger.count(), 1)
+  // A nested worktree path can be much wider than the session title.
+  await cwd.locator('bdi').evaluate(el => { el.textContent = '~/workspace/mogu-worktrees/fix-web/proj' })
   const [toggle, button, name, path, arrow] = await Promise.all([
     header.getByTestId('hide-sidebar'), trigger, trigger.getByTestId('tab-title'),
     trigger.getByTestId('header-cwd'), trigger.locator('svg'),
@@ -276,6 +278,8 @@ test('top bar: sidebar toggle, working directory, session menu, connection statu
   assert.ok(name.x - (toggle.x + toggle.width) <= 10, 'title sits close to the sidebar button')
   assert.ok(button.x <= name.x && name.x + name.width <= path.x && path.x + path.width <= arrow.x)
   assert.ok(arrow.x + arrow.width <= button.x + button.width)
+  const trailing = button.x + button.width - (arrow.x + arrow.width)
+  assert.ok(Math.abs(trailing - (name.x - button.x)) <= 1, `uneven session button padding: ${trailing}px right`)
   await cwd.click()
   const menu = page.getByRole('menu')
   await menu.waitFor()
