@@ -99,6 +99,21 @@ func TestPiNativeIdleEvidence(t *testing.T) {
 	require.That(t, idle && err == nil, err)
 }
 
+func TestPiRunStateRejectsDuplicateKeys(t *testing.T) {
+	for _, raw := range []string{
+		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","ThinkingLevel":"high","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":true,"isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":true,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":1,"PendingMessageCount":0}`,
+	} {
+		var st runState
+		require.That(t, json.Unmarshal([]byte(raw), &st) != nil, "accepted duplicate key in runState", raw)
+	}
+	var st runState
+	require.NoError(t, json.Unmarshal([]byte(`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`), &st))
+	require.NoError(t, st.canDispatch(driver.Input{Intent: "next", Provider: "p", Model: "m", Thinking: "low"}))
+}
+
 func TestPiActivityStampRejectsOvertakenSample(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

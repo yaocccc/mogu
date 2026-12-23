@@ -287,3 +287,41 @@ func TestNativeSteerAbortUnknown(t *testing.T) {
 	require.That(t, errors.Is(e, driver.ErrDeliveryUnknown) && lost.State == driver.Unknown, lost, e)
 	require.That(t, r.count(t, "turn/start") == 2 && r.count(t, "turn/steer") == 1 && r.count(t, "turn/interrupt") == 1, "wrong side effects")
 }
+
+func TestCodexCloseEndsEventsBeforeReturn(t *testing.T) {
+	t.Run("idle", func(t *testing.T) {
+		r := setup(t)
+		b := r.open(t, nil)
+		ev := waitKind(t, b, driver.IdentityReady)
+		require.That(t, ev.Source == b.Source() && ev.Seq == 1, ev)
+		require.NoError(t, b.Close())
+		select {
+		case e, ok := <-b.Events():
+			require.That(t, !ok, "events still open after Close", e)
+		default:
+			t.Fatal("events channel did not close before Close returned")
+		}
+		require.NoError(t, b.Close())
+	})
+	t.Run("stalled-consumer", func(t *testing.T) {
+		r := setup(t)
+		r.config(t, `{"holdTurn":true}`)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		b := r.open(t, nil)
+		rec, err := b.Send(ctx, input("stalled"))
+		require.That(t, err == nil && rec.State == driver.Accepted, rec, err)
+		require.NoError(t, b.Close())
+		for {
+			select {
+			case _, ok := <-b.Events():
+				if !ok {
+					require.NoError(t, b.Close())
+					return
+				}
+			default:
+				t.Fatal("events channel still open after stalled Close returned")
+			}
+		}
+	})
+}

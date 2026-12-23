@@ -21,7 +21,7 @@ func TestPiLiveMetadata(t *testing.T) {
 	defer cancel()
 	b := f.resume(t, ctx)
 	defer b.Close()
-	reader, ok := b.(interface{ InitialState() *driver.StateUpdate })
+	reader, ok := b.(driver.InitialStateProvider)
 	require.That(t, ok, "binding missing initial display state")
 	initial := reader.InitialState()
 	require.That(t, initial != nil && initial.Model != nil && initial.Model.Name == "fixture-model" && initial.Model.ContextWindow == 200000 && initial.Thinking != nil && *initial.Thinking == "medium", initial)

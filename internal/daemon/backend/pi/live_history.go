@@ -51,6 +51,19 @@ type identityGuard struct {
 	selected      atomic.Value // last verified os.FileInfo, also readable during release
 }
 
+func validOptionalCWD(raw, expected string) bool {
+	return raw == "" || filepath.IsAbs(raw) && filepath.Clean(raw) == expected
+}
+
+func decodeStateIdentity(raw json.RawMessage, expectedPath, expectedID, expectedCWD string) (string, bool) {
+	var st struct{ SessionFile, SessionID, Cwd string }
+	if json.Unmarshal(raw, &st) != nil || st.SessionFile != expectedPath || st.SessionID == "" ||
+		expectedID != "" && st.SessionID != expectedID || !validOptionalCWD(st.Cwd, expectedCWD) {
+		return "", false
+	}
+	return st.SessionID, true
+}
+
 func (g *identityGuard) check(ctx context.Context) error { _, err := g.state(ctx); return err }
 func (g *identityGuard) state(ctx context.Context) (json.RawMessage, error) {
 	if g.drift.Load() {
@@ -62,8 +75,7 @@ func (g *identityGuard) state(ctx context.Context) (json.RawMessage, error) {
 	if err != nil {
 		return nil, safeBindingError(err)
 	}
-	var st struct{ SessionFile, SessionID, Cwd string }
-	if json.Unmarshal(raw, &st) != nil || st.SessionFile != g.path || st.SessionID != g.id || st.Cwd != "" && (!filepath.IsAbs(st.Cwd) || filepath.Clean(st.Cwd) != g.cwd) {
+	if _, ok := decodeStateIdentity(raw, g.path, g.id, g.cwd); !ok {
 		g.drift.Store(true)
 		return nil, driver.ErrHistory
 	}
@@ -111,16 +123,26 @@ func (b *binding) emptyRoot() (driver.History, error) {
 
 // Native state must explicitly report all three activity facts. The field
 // decoder also rejects repeated keys, even if the last value says idle.
+type activityFields struct {
+	IsStreaming, IsCompacting draftField[*bool]
+	PendingMessageCount       draftField[*int]
+}
+
+func (a activityFields) valid() bool {
+	return a.IsStreaming.value != nil && a.IsCompacting.value != nil &&
+		a.PendingMessageCount.value != nil && *a.PendingMessageCount.value >= 0
+}
+
+func (a activityFields) idle() bool {
+	return !*a.IsStreaming.value && !*a.IsCompacting.value && *a.PendingMessageCount.value == 0
+}
+
 func nativeIdle(raw json.RawMessage) (bool, error) {
-	var st struct {
-		IsStreaming, IsCompacting draftField[*bool]
-		PendingMessageCount       draftField[*int]
-	}
-	if json.Unmarshal(raw, &st) != nil || st.IsStreaming.value == nil || st.IsCompacting.value == nil ||
-		st.PendingMessageCount.value == nil || *st.PendingMessageCount.value < 0 {
+	var st activityFields
+	if json.Unmarshal(raw, &st) != nil || !st.valid() {
 		return false, errors.New("native idle state unconfirmed")
 	}
-	return !*st.IsStreaming.value && !*st.IsCompacting.value && *st.PendingMessageCount.value == 0, nil
+	return st.idle(), nil
 }
 
 // ConfirmIdle brackets the authenticated native state with the event pump so

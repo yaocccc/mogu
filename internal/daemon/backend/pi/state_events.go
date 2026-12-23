@@ -107,7 +107,7 @@ func (b *binding) refreshState(ctx context.Context, req *stateRead, previous vie
 		if err != nil {
 			return update
 		}
-		if st.PendingMessageCount != nil && *st.PendingMessageCount == 0 {
+		if st.PendingMessageCount.value != nil && *st.PendingMessageCount.value == 0 {
 			update.Queue = &driver.QueueSnapshot{}
 		}
 	}
