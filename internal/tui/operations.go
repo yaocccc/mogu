@@ -182,10 +182,20 @@ func (t *tab) pendingStatus(s proto.OperationStatus) proto.OperationStatus {
 	return t.orderedStatus(s)
 }
 
+func (t *tab) queuedNextOperations() []proto.OperationStatus {
+	var out []proto.OperationStatus
+	for _, op := range t.meta().PendingOperations {
+		op = t.pendingStatus(op)
+		if op.State != "queued" || op.LogicalID != "" && !t.matchesOperation(op) {
+			continue
+		}
+		out = append(out, op)
+	}
+	return out
+}
+
 func (t *tab) hasQueuedNext() bool {
-	return slices.ContainsFunc(t.meta().PendingOperations, func(op proto.OperationStatus) bool {
-		return t.pendingStatus(op).State == "queued"
-	})
+	return len(t.queuedNextOperations()) > 0
 }
 
 // Copy the displayed generation: the command may run after another patch.
@@ -433,24 +443,46 @@ func (m *Model) canSelectUnbound(t *tab) bool {
 	return t.ready && t.logicalID != "" && s.SelectedRoute == "" && s.Availability == "available"
 }
 
+// needsNextTurn reports whether this tab's effective route or thinking choice
+// differs from the active turn's configuration, matching Web's needsNextTurn.
+func (t *tab) needsNextTurn() bool {
+	s := t.meta()
+	if s.SelectedRoute != "" && s.SelectedRoute != s.ActiveRoute {
+		return true
+	}
+	return t.localRoute != "" && t.localThinking != t.snapshot.Meta.SelectedThinking
+}
+
 func routedIntent(t *tab, follow bool) string {
 	s := t.meta()
 	// Advertised steering and follow-up capabilities concern the active
-	// selection only. A different local model or effort must wait its turn.
-	if t.localRoute != "" && (s.ActiveRoute != t.localRoute || t.localThinking != t.snapshot.Meta.SelectedThinking) {
+	// selection only. A different route or effort must wait its turn.
+	if t.needsNextTurn() {
 		return "next"
 	}
-	intent := "next"
 	if follow {
-		intent = "followUp"
-	} else if s.Busy {
-		intent = "steer"
+		if slices.Contains(s.Intents, "followUp") {
+			return "followUp"
+		}
+		if s.Intents == nil || slices.Contains(s.Intents, "next") {
+			return "next"
+		}
+		return ""
 	}
-	if slices.Contains(s.Intents, intent) {
-		return intent
+	if !s.Busy {
+		if s.Intents == nil || slices.Contains(s.Intents, "next") {
+			return "next"
+		}
+		return ""
 	}
-	if s.Intents == nil || slices.Contains(s.Intents, "next") {
+	// While running, share Web's priority order: steer -> next -> followUp.
+	if s.Intents == nil {
 		return "next"
+	}
+	for _, candidate := range []string{"steer", "next", "followUp"} {
+		if slices.Contains(s.Intents, candidate) {
+			return candidate
+		}
 	}
 	return ""
 }
@@ -498,11 +530,9 @@ func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 	return true
 }
 func (m *Model) cancelNext(t *tab) tea.Cmd {
-	for _, o := range t.meta().PendingOperations {
-		o = t.pendingStatus(o)
-		if o.State == "queued" {
-			return m.call(request{method: proto.MethodSessionCancelPending, session: t.session, op: o.OperationID}, proto.OperationRef{Session: t.session, OperationID: o.OperationID})
-		}
+	if queued := t.queuedNextOperations(); len(queued) > 0 {
+		o := queued[0]
+		return m.call(request{method: proto.MethodSessionCancelPending, session: t.session, tab: t.id, op: o.OperationID}, proto.OperationRef{Session: t.session, OperationID: o.OperationID})
 	}
 	return m.warn(m.tr("No matching unsent operation", "没有匹配的未发送操作"))
 }

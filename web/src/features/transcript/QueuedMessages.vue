@@ -5,8 +5,9 @@ import { Methods } from '@/protocol/types'
 import { errorMessage } from '@/protocol/errors'
 import { toast } from '@/stores/ui'
 import type { Tab } from '@/stores/sessions'
-import { pendingOperations, queuedTexts, sessionAction, tabMeta, takeBackQueued } from '@/stores/sessions'
+import { isBusy, pendingOperations, queuedTexts, sessionAction, tabMeta, takeBackQueued } from '@/stores/sessions'
 import { queuedInputs } from '@/stores/queuedInput'
+import { canAcknowledge, uncertain } from '@/stores/routes'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { Icon } from '@/ui'
@@ -35,6 +36,10 @@ const canTakeBack = computed(() => native.value.length > 0 && !!sessionAction(pr
 
 const changing = ref(false)
 const canChange = computed(() => isOpen() && props.tab.phase === 'ready' && !!props.tab.session && !meta.value?.readOnly)
+const hasUncertain = computed(() => pendingOperations(props.tab).some(op => uncertain(op) || canAcknowledge(op)))
+// Match TUI's resume eligibility: only offer Resume when idle and no unresolved
+// receipt requires inspection or explicit acknowledgement first.
+const canResume = computed(() => !!meta.value?.queuePaused && routed.value.length > 0 && canChange.value && !isBusy(props.tab) && !hasUncertain.value)
 async function change(id?: string) {
   if (!canChange.value || changing.value) return
   changing.value = true
@@ -59,7 +64,7 @@ function takeBack() {
     <div class="mb-0.5 flex items-center gap-1.5 pr-1 text-caption text-dim">
       <Icon name="clock" :size="12" class="shrink-0" />
       <span class="whitespace-nowrap" data-testid="queued-label">{{ t('Queued', '排队中') }}<template v-if="messages.length > 1"> · {{ messages.length }}</template></span>
-      <button v-if="meta?.queuePaused && routed.length && canChange" type="button" class="text-accent hover:underline" data-testid="queue-resume" :disabled="changing" @click="change()">{{ t('Resume queue', '继续队列') }}</button>
+      <button v-if="canResume" type="button" class="text-accent hover:underline" data-testid="queue-resume" :disabled="changing" @click="change()">{{ t('Resume queue', '继续队列') }}</button>
       <template v-if="canTakeBack">
         <span aria-hidden="true">·</span>
         <button
