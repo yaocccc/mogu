@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 	"github.com/yaocccc/mogu/internal/require"
@@ -323,5 +324,112 @@ func TestCodexCloseEndsEventsBeforeReturn(t *testing.T) {
 				t.Fatal("events channel still open after stalled Close returned")
 			}
 		}
+	})
+}
+
+func TestCodexWriteBarrierTimingAndFaults(t *testing.T) {
+	t.Run("preflight-rejection-closes-barrier", func(t *testing.T) {
+		r := setup(t)
+		b := r.open(t, nil)
+		in := input("rejected")
+		in.Model = "absent-model"
+		written := make(chan struct{})
+		rec, err := b.SendWritten(t.Context(), in, written)
+		require.That(t, errors.Is(err, driver.ErrUnavailable) && rec.State == driver.NotWritten && r.count(t, "turn/start") == 0, rec, err)
+		select {
+		case <-written:
+		default:
+			t.Fatal("preflight rejection left write barrier open")
+		}
+	})
+	t.Run("controller-stop-before-ack", func(t *testing.T) {
+		r := setup(t)
+		r.config(t, `{"holdTurn":true,"startAckAfterEnd":"ok"}`)
+		reg, err := driver.NewRegistry(driver.Instance{ID: "native", Kind: "codex", Health: driver.Ready, Driver: r.d})
+		require.NoError(t, err)
+		var c execution.Controller
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		s, err := c.Open(ctx, reg, "native", driver.OpenRequest{Epoch: 1, CWD: r.cwd})
+		require.NoError(t, err)
+		defer s.Close()
+		ready := make(chan struct{})
+		type res struct {
+			r   driver.Receipt
+			err error
+		}
+		done := make(chan res, 1)
+		in := input("hold-ack")
+		in.OperationID = "op-barrier"
+		go func() {
+			rec, err := s.SendAdmitted(ctx, in, ready)
+			done <- res{rec, err}
+		}()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		err = s.StopChecked(ctx, func() (execution.StopTarget, error) {
+			return execution.StopTarget{Operation: "op-barrier"}, nil
+		})
+		require.NoError(t, err)
+		out := <-done
+		require.That(t, out.err == nil && out.r.State == driver.Accepted && out.r.TurnID != "", out)
+		require.That(t, r.count(t, "turn/start") == 1 && r.count(t, "turn/interrupt") == 1, "wrong native call counts")
+	})
+	t.Run("lost-ack-unknown-no-replay", func(t *testing.T) {
+		r := setup(t)
+		r.config(t, `{"lostTurnAck":true}`)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		b := r.open(t, nil)
+		written := make(chan struct{})
+		rec, err := b.SendWritten(ctx, input("lost"), written)
+		require.That(t, errors.Is(err, driver.ErrDeliveryUnknown) && rec.State == driver.Unknown, rec, err)
+		select {
+		case <-written:
+		default:
+			t.Fatal("lost ACK left write barrier open")
+		}
+		again := make(chan struct{})
+		rec, err = b.SendWritten(ctx, input("no-replay"), again)
+		require.That(t, err != nil && rec.State == driver.NotWritten && r.count(t, "turn/start") == 1, rec, err)
+		select {
+		case <-again:
+		default:
+			t.Fatal("post-unknown rejection left write barrier open")
+		}
+	})
+	t.Run("close-interrupts-held-ack", func(t *testing.T) {
+		r := setup(t)
+		r.config(t, `{"holdTurn":true,"startAckAfterEnd":"ok"}`)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		b := r.open(t, nil)
+		written := make(chan struct{})
+		type res struct {
+			r   driver.Receipt
+			err error
+		}
+		done := make(chan res, 1)
+		go func() {
+			rec, err := b.SendWritten(ctx, input("close-during-ack"), written)
+			done <- res{rec, err}
+		}()
+		select {
+		case <-written:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		waitKind(t, b, driver.TurnStarted)
+		select {
+		case out := <-done:
+			t.Fatalf("SendWritten returned before ACK: %+v", out)
+		default:
+		}
+		require.NoError(t, b.Close())
+		out := <-done
+		require.That(t, errors.Is(out.err, driver.ErrDeliveryUnknown) && out.r.State == driver.Unknown && r.count(t, "turn/start") == 1, out)
 	})
 }

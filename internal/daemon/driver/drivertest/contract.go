@@ -5,6 +5,7 @@ package drivertest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -13,12 +14,16 @@ import (
 
 // Fixture must supply a private native session whose current leaf contains Text.
 // Missing is a well-formed but absent native identity in the fixture namespace.
+// HoldAck optionally prepares an input whose native write completes while its
+// acknowledgement stays blocked until Stop (or release) runs, allowing
+// RunContract to verify WriteBarrier closes written before waiting for ACK.
 // Each invocation owns its storage and cleanup (including adapter processes).
 // No test depends on a specific native ID format or transport.
 type Fixture struct {
 	Driver       driver.Driver
 	Key, Missing driver.NativeKey
 	CWD, Text    string
+	HoldAck      func(*testing.T) (in driver.Input, release func())
 }
 
 // RunContract exercises the same public behavior against every adapter fixture.
@@ -236,6 +241,104 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 			t.Fatalf("Models with canceled context: %v", err)
 		}
 	})
+	t.Run("write-barrier", func(t *testing.T) {
+		f := fixture(t)
+		if f.HoldAck == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		b, err := f.Driver.Open(ctx, driver.OpenRequest{CWD: f.CWD, Resume: &f.Key, Epoch: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := b.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		var lastSeq uint64
+		select {
+		case e, ok := <-b.Events():
+			if !ok || e.Kind != driver.IdentityReady || e.Source != b.Source() || e.Seq == 0 {
+				t.Fatalf("initial event: ok=%v event=%+v", ok, e)
+			}
+			lastSeq = e.Seq
+		case <-ctx.Done():
+			t.Fatalf("waiting for initial IdentityReady: %v", ctx.Err())
+		}
+		in, release := f.HoldAck(t)
+		if err := VerifyWriteBarrier(ctx, b, in, release); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Close(); err != nil {
+			t.Fatalf("close: %v", err)
+		}
+		assertClosedEvents(t, b, lastSeq)
+		if err := b.Close(); err != nil {
+			t.Fatalf("second close: %v", err)
+		}
+	})
+}
+
+// VerifyWriteBarrier verifies that b implements driver.WriteBarrier, closes
+// written before waiting for its native acknowledgement, allows Stop to execute
+// while that acknowledgement is still blocked, and resolves to Accepted once
+// released.
+func VerifyWriteBarrier(ctx context.Context, b driver.Binding, in driver.Input, release func()) error {
+	wb, ok := b.(driver.WriteBarrier)
+	if !ok {
+		return errors.New("binding does not implement driver.WriteBarrier")
+	}
+	released := false
+	unlock := func() {
+		if !released && release != nil {
+			released = true
+			release()
+		}
+	}
+	defer unlock()
+	written := make(chan struct{})
+	type outcome struct {
+		r   driver.Receipt
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		r, err := wb.SendWritten(ctx, in, written)
+		done <- outcome{r, err}
+	}()
+	select {
+	case <-written:
+	case res := <-done:
+		return fmt.Errorf("SendWritten returned before closing write barrier: state=%v err=%v", res.r.State, res.err)
+	case <-ctx.Done():
+		return fmt.Errorf("write barrier waited for acknowledgement: %w", ctx.Err())
+	}
+	select {
+	case res := <-done:
+		return fmt.Errorf("SendWritten returned before acknowledgement was released: state=%v err=%v", res.r.State, res.err)
+	default:
+	}
+	if err := b.Stop(ctx); err != nil {
+		return fmt.Errorf("Stop before acknowledgement: %w", err)
+	}
+	unlock()
+	var res outcome
+	select {
+	case res = <-done:
+	case <-ctx.Done():
+		return fmt.Errorf("SendWritten did not finish after release: %w", ctx.Err())
+	}
+	if res.err != nil || res.r.State != driver.Accepted {
+		return fmt.Errorf("SendWritten after barrier: state=%v err=%v", res.r.State, res.err)
+	}
+	switch res.r.Disposition {
+	case driver.Started, driver.Queued, driver.Handled:
+		return nil
+	default:
+		return fmt.Errorf("accepted SendWritten missing disposition: %+v", res.r)
+	}
 }
 
 // assertClosedEvents verifies that Close closed Events before returning and
