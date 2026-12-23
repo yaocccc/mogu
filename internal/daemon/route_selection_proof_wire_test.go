@@ -3,6 +3,8 @@
 package daemon_test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -82,6 +84,73 @@ func TestPiSubmitResumeProof(t *testing.T) {
 			requirePiFenced(p.w, p.h)
 			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCompact, proto.CompactParams{Session: p.h})
 			require.That(t, len(p.journal("get_commands")) == before && len(p.journal("compact")) == 0)
+		})
+	}
+}
+
+func TestPiResumeProofCompactRejectsAmbiguousState(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		proxy string
+		allow bool
+	}{
+		{
+			name:  "matched",
+			proxy: `{"state":{"model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}}`,
+			allow: true,
+		},
+		{
+			name:  "mismatched",
+			proxy: `{"state":{"model":{"provider":"test","id":"fixture-model"},"thinkingLevel":"medium"}}`,
+		},
+		{
+			name:  "conflict_model_id",
+			proxy: `{"state":{"model":{"provider":"test","id":"fixture-model","ID":"fixture-second"},"thinkingLevel":"medium"}}`,
+		},
+		{
+			name:  "conflict_model_object",
+			proxy: `{"state":{"model":{"provider":"test","id":"fixture-model"},"Model":{"id":"fixture-second"},"thinkingLevel":"medium"}}`,
+		},
+		{
+			name:  "conflict_model_provider",
+			proxy: `{"state":{"model":{"provider":"other","Provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}}`,
+		},
+		{
+			name:  "conflict_thinking",
+			proxy: `{"state":{"model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"high","ThinkingLevel":"medium"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")
+			p := piScenarioFixture(t, "Commands", 1)
+			m := p.turn("first", "first").Meta
+			v := localInput(m, p.second, "certify", "certify")
+			v.Thinking = "medium"
+			require.That(t, p.local(v).State == "accepted")
+			p.awaitOp(v.OperationID, "completed")
+			ready := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
+				return !s.Meta.Busy && s.Meta.SelectedRoute == p.second && s.Meta.Thinking == "medium" && s.Meta.Actions.Compact && len(s.Items) == 4
+			}).Meta
+			logicalID := ready.LogicalID
+
+			// Restart daemon so the session reopens cold with persisted selection proof.
+			p.stop()
+			restartEdge(t, &p.edgeFixture)
+			require.NoError(t, os.WriteFile(filepath.Join(p.root, "proxy.json"), []byte(tc.proxy), 0600))
+
+			opened := callResult[proto.SessionOpened](p.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
+			h := opened.Session.Session
+			cold := p.w.snapshot(h).Meta
+			require.That(t, cold.Phase == proto.PhaseCold && cold.Actions.Compact, cold)
+
+			err := p.w.wait(p.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: h, Target: observedOwner(cold)}), nil)
+			after := p.w.snapshot(h).Meta
+			compacts := len(p.journal("compact"))
+			if tc.allow {
+				require.That(t, err == nil && after.Actions.Compact && compacts == 1, err, after, compacts)
+				return
+			}
+			require.That(t, err != nil && err.Code == proto.CodeUnavailable && !after.Actions.Compact && compacts == 0, err, after, compacts)
 		})
 	}
 }

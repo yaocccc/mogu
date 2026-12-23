@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -178,5 +179,82 @@ for line in sys.stdin:
 				return
 			}
 		}
+	}
+}
+
+func TestPiInitialDisplayRejectsAmbiguousSettings(t *testing.T) {
+	t.Run("valid", func(t *testing.T) {
+		raw := json.RawMessage(`{"sessionName":"native","isCompacting":true,"followUp":["q"],"model":{"provider":"test","id":"fixture-second","name":"Second","contextWindow":128000},"thinkingLevel":"medium"}`)
+		u, name := initialDisplay(raw)
+		require.That(t, name == "native" && u != nil && u.Model != nil && u.Model.Provider == "test" && u.Model.ID == "fixture-second" && u.Model.ContextWindow == 128000 &&
+			u.Thinking != nil && *u.Thinking == "medium" && u.Compacting != nil && *u.Compacting && u.Queue != nil && slices.Equal(u.Queue.FollowUp, []string{"q"}), u, name)
+	})
+	for _, tc := range []struct {
+		name             string
+		raw              string
+		expectNilModel   bool
+		expectCompacting bool
+	}{
+		{
+			name:             "duplicate_model_id_alias",
+			raw:              `{"sessionName":"keep","isCompacting":true,"followUp":["q"],"model":{"provider":"test","id":"fixture-model","ID":"fixture-second"},"thinkingLevel":"medium"}`,
+			expectNilModel:   true,
+			expectCompacting: true,
+		},
+		{
+			name:             "duplicate_model_id_exact",
+			raw:              `{"sessionName":"keep","isCompacting":true,"followUp":["q"],"model":{"provider":"test","id":"fixture-model","id":"fixture-second"},"thinkingLevel":"medium"}`,
+			expectNilModel:   true,
+			expectCompacting: true,
+		},
+		{
+			name:             "duplicate_model_object_alias",
+			raw:              `{"sessionName":"keep","isCompacting":false,"followUp":["q"],"model":{"provider":"test","id":"fixture-model"},"Model":{"id":"fixture-second"},"thinkingLevel":"medium"}`,
+			expectNilModel:   true,
+			expectCompacting: false,
+		},
+		{
+			name:             "duplicate_model_object_null",
+			raw:              `{"sessionName":"keep","isCompacting":false,"followUp":["q"],"model":null,"Model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}`,
+			expectNilModel:   true,
+			expectCompacting: false,
+		},
+		{
+			name:             "duplicate_model_provider_alias",
+			raw:              `{"sessionName":"keep","isCompacting":false,"followUp":["q"],"model":{"provider":"other","Provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}`,
+			expectNilModel:   true,
+			expectCompacting: false,
+		},
+		{
+			name:             "duplicate_model_provider_exact",
+			raw:              `{"sessionName":"keep","isCompacting":false,"followUp":["q"],"model":{"provider":"other","provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}`,
+			expectNilModel:   true,
+			expectCompacting: false,
+		},
+		{
+			name:             "duplicate_thinking_alias",
+			raw:              `{"sessionName":"keep","isCompacting":true,"followUp":["q"],"model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"high","ThinkingLevel":"medium"}`,
+			expectNilModel:   false,
+			expectCompacting: true,
+		},
+		{
+			name:             "duplicate_thinking_exact",
+			raw:              `{"sessionName":"keep","isCompacting":false,"followUp":["q"],"model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"high","thinkingLevel":"medium"}`,
+			expectNilModel:   false,
+			expectCompacting: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u, name := initialDisplay(json.RawMessage(tc.raw))
+			require.That(t, name == "keep" && u != nil, u, name)
+			require.That(t, u.Compacting != nil && *u.Compacting == tc.expectCompacting, u)
+			require.That(t, u.Queue != nil && slices.Equal(u.Queue.FollowUp, []string{"q"}), u)
+			require.That(t, u.Thinking == nil, "conflicting settings must not attest Thinking", u)
+			if tc.expectNilModel {
+				require.That(t, u.Model == nil, "conflicting model must not attest Model", u)
+			} else {
+				require.That(t, u.Model != nil && u.Model.Provider == "test" && u.Model.ID == "fixture-second", u)
+			}
+		})
 	}
 }
