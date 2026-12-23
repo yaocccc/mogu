@@ -346,56 +346,80 @@ func TestOwnerCompactReplyIndependentOfCapabilityAndPatchOrder(t *testing.T) {
 		event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 1, Meta: &meta})
 	}
 
-	t.Run("busy_after_compacting_or_get_commands_patch", func(t *testing.T) {
-		for _, compacting := range []bool{true, false} {
+	for _, tc := range []struct {
+		name      string
+		replyErr  *proto.Error
+		patches   []func(*proto.SessionMeta)
+		wantToast []string
+	}{
+		{
+			name:     "busy_after_compacting_patch",
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
+			patches: []func(*proto.SessionMeta){
+				func(s *proto.SessionMeta) { s.Compacting, s.Busy, s.Actions = true, true, proto.SessionActions{} },
+			},
+			wantToast: []string{"Session busy", "会话正忙"},
+		},
+		{
+			name:     "busy_after_get_commands_patch",
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
+			patches: []func(*proto.SessionMeta){
+				func(s *proto.SessionMeta) { s.Compacting, s.Busy, s.Actions = false, false, proto.SessionActions{} },
+			},
+			wantToast: []string{"Session busy", "会话正忙"},
+		},
+		{
+			name: "completion_patch_before_success",
+			patches: []func(*proto.SessionMeta){
+				func(s *proto.SessionMeta) { s.Compacting, s.Busy, s.Actions = true, true, proto.SessionActions{} },
+				func(s *proto.SessionMeta) { s.Compacting, s.Busy = false, false; s.Actions.Compact, s.Actions.CompactInstructions = true, true },
+			},
+			wantToast: []string{"Context compacted", "上下文已压缩"},
+		},
+		{
+			name:     "completion_patch_before_failure",
+			replyErr: &proto.Error{Code: proto.CodeBackend, Message: "compact boom"},
+			patches: []func(*proto.SessionMeta){
+				func(s *proto.SessionMeta) { s.Compacting, s.Busy, s.Actions = true, true, proto.SessionActions{} },
+				func(s *proto.SessionMeta) { s.Compacting, s.Busy = false, false; s.Actions.Compact, s.Actions.CompactInstructions = true, true },
+			},
+			wantToast: []string{"compact boom"},
+		},
+		{
+			name:     "stale_binding_reported_without_retry",
+			replyErr: &proto.Error{Code: proto.CodeUnavailable, Reason: "stale_binding", Message: "target changed"},
+			patches: []func(*proto.SessionMeta){
+				func(s *proto.SessionMeta) { s.BindingEpoch++; s.Actions.Compact = true },
+			},
+			wantToast: []string{"target changed"},
+		},
+		{
+			name:     "selection_conflict_reported_without_retry",
+			replyErr: &proto.Error{Code: proto.CodeUnavailable, Reason: "selection_conflict", Message: "target changed"},
+			patches: []func(*proto.SessionMeta){
+				func(s *proto.SessionMeta) { s.SelectionVersion++; s.Actions.Compact = true },
+			},
+			wantToast: []string{"target changed"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			m, d, x := ownerFixture(t)
 			applyPatch(t, m, x, func(s *proto.SessionMeta) { s.Actions.Compact, s.Actions.CompactInstructions = true, true })
-			d.on(proto.MethodSessionCompact, fixedReply(nil, &proto.Error{Code: proto.CodeBusy, Message: "writer busy"}))
+			if tc.replyErr == nil {
+				d.on(proto.MethodSessionCompact, fixedReply(map[string]any{}, nil))
+			} else {
+				d.on(proto.MethodSessionCompact, fixedReply(nil, tc.replyErr))
+			}
 
 			x.editor.SetValue("/compact keep")
 			cmd := m.key(key(tea.KeyEnter))
 			require.That(t, cmd != nil && cmd() == nil)
 			onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
 
-			// Patch revokes Actions (either Compacting=true or get_commands with Busy=false/Compacting=false).
-			applyPatch(t, m, x, func(s *proto.SessionMeta) {
-				s.Compacting, s.Busy = compacting, compacting
-				s.Actions = proto.SessionActions{}
-			})
-			m.toast = toast{}
-			select {
-			case msg := <-m.conn.Events():
-				drain(t, m, m.receive(msg))
-			case <-time.After(2 * time.Second):
-				t.Fatal("no compact busy reply")
+			for _, edit := range tc.patches {
+				applyPatch(t, m, x, edit)
 			}
-			require.That(t, strings.Contains(m.toast.text, "Session busy") || strings.Contains(m.toast.text, "会话正忙"), compacting, m.toast.text)
-		}
-	})
-
-	t.Run("completion_patch_before_success_and_failure_replies", func(t *testing.T) {
-		for _, replyErr := range []*proto.Error{nil, {Code: proto.CodeBackend, Message: "compact boom"}} {
-			m, d, x := ownerFixture(t)
-			applyPatch(t, m, x, func(s *proto.SessionMeta) { s.Actions.Compact, s.Actions.CompactInstructions = true, true })
-			if replyErr == nil {
-				d.on(proto.MethodSessionCompact, fixedReply(map[string]any{}, nil))
-			} else {
-				d.on(proto.MethodSessionCompact, fixedReply(nil, replyErr))
-			}
-
-			x.editor.SetValue("/compact")
-			cmd := m.key(key(tea.KeyEnter))
-			require.That(t, cmd != nil && cmd() == nil)
-			onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
-
-			applyPatch(t, m, x, func(s *proto.SessionMeta) {
-				s.Compacting, s.Busy = true, true
-				s.Actions = proto.SessionActions{}
-			})
-			applyPatch(t, m, x, func(s *proto.SessionMeta) {
-				s.Compacting, s.Busy = false, false
-				s.Actions.Compact, s.Actions.CompactInstructions = true, true
-			})
+			x.editor.SetValue("keep draft")
 			m.toast = toast{}
 			select {
 			case msg := <-m.conn.Events():
@@ -403,48 +427,15 @@ func TestOwnerCompactReplyIndependentOfCapabilityAndPatchOrder(t *testing.T) {
 			case <-time.After(2 * time.Second):
 				t.Fatal("no compact reply")
 			}
-			if replyErr == nil {
-				require.That(t, strings.Contains(m.toast.text, "Context compacted") || strings.Contains(m.toast.text, "上下文已压缩"), m.toast.text)
-			} else {
-				require.That(t, strings.Contains(m.toast.text, "compact boom"), m.toast.text)
-			}
-		}
-	})
-
-	t.Run("stale_binding_reported_as_failed_request_without_retry", func(t *testing.T) {
-		for _, reason := range []string{"stale_binding", "selection_conflict"} {
-			m, d, x := ownerFixture(t)
-			applyPatch(t, m, x, func(s *proto.SessionMeta) {
-				s.Phase = proto.PhaseLive
-				s.Actions.Compact, s.Actions.Commands = true, true
-			})
-			d.on(proto.MethodSessionCompact, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason, Message: "target changed"}))
-
-			x.editor.SetValue("/compact")
-			cmd := m.key(key(tea.KeyEnter))
-			require.That(t, cmd != nil && cmd() == nil)
-			onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
-
-			// Writer epoch changed before the reply arrived; daemon rejects our compact.
-			applyPatch(t, m, x, func(s *proto.SessionMeta) {
-				s.Phase = proto.PhaseLive
-				s.BindingEpoch++
-				s.Compacting, s.Busy = false, false
-				s.Actions.Compact, s.Actions.Commands = true, true
-			})
-			x.editor.SetValue("keep draft")
-			m.toast = toast{}
-			select {
-			case msg := <-m.conn.Events():
-				drain(t, m, m.receive(msg))
-			case <-time.After(2 * time.Second):
-				t.Fatal("no stale reply")
-			}
 			require.That(t, x.ready && x.editor.Value() == "keep draft")
-			require.That(t, strings.Contains(m.toast.text, "target changed"), reason, m.toast.text)
+			matched := false
+			for _, sub := range tc.wantToast {
+				matched = matched || strings.Contains(m.toast.text, sub)
+			}
+			require.That(t, matched, tc.name, m.toast.text)
 			noQueuedRequest(t, d)
-		}
-	})
+		})
+	}
 
 	t.Run("same_session_window_reset_and_resubscribe_preserve_reply", func(t *testing.T) {
 		m, d, x := ownerFixture(t)
@@ -457,47 +448,30 @@ func TestOwnerCompactReplyIndependentOfCapabilityAndPatchOrder(t *testing.T) {
 		onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
 		compactMsg := <-m.conn.Events()
 
-		// WindowReset triggers m.subscribe(x) on the same connection and session.
-		fresh := x.snapshot
-		fresh.Revision += 5
-		fresh.Meta.Compacting, fresh.Meta.Busy = false, false
-		fresh.Meta.Actions.Compact, fresh.Meta.Actions.CompactInstructions = true, true
-		fresh.Items = []view.Item{{ID: "sum", Role: "assistant", Text: "compacted"}}
-		d.on(proto.MethodSessionSubscribe, fixedReply(fresh, nil))
-
+		resubscribe := func(p proto.Patch) {
+			fresh := x.snapshot
+			fresh.Revision += 5
+			fresh.Meta.Compacting, fresh.Meta.Busy = false, false
+			fresh.Meta.Actions.Compact, fresh.Meta.Actions.CompactInstructions = true, true
+			fresh.Items = []view.Item{{ID: "sum", Role: "assistant", Text: "compacted"}}
+			d.on(proto.MethodSessionSubscribe, fixedReply(fresh, nil))
+			subCmd := event(m, proto.EventSessionPatch, p)
+			require.That(t, subCmd != nil && subCmd() == nil)
+			for f := req(t, d); f.Method != proto.MethodSessionSubscribe; f = req(t, d) {
+			}
+			select {
+			case subMsg := <-m.conn.Events():
+				drain(t, m, m.receive(subMsg))
+			case <-time.After(2 * time.Second):
+				t.Fatal("no subscribe reply")
+			}
+			require.That(t, x.ready)
+		}
 		meta := x.snapshot.Meta
-		meta.Compacting, meta.Busy = true, true
-		meta.Actions = proto.SessionActions{}
-		subCmd := event(m, proto.EventSessionPatch, proto.Patch{
-			Session: x.session, Revision: x.snapshot.Revision + 1, WindowReset: true, Meta: &meta,
-		})
-		require.That(t, subCmd != nil && subCmd() == nil)
-		require.That(t, req(t, d).Method == proto.MethodSessionSubscribe)
+		meta.Compacting, meta.Busy, meta.Actions = true, true, proto.SessionActions{}
+		resubscribe(proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 1, WindowReset: true, Meta: &meta})
+		resubscribe(proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 3})
 
-		select {
-		case subMsg := <-m.conn.Events():
-			drain(t, m, m.receive(subMsg))
-		case <-time.After(2 * time.Second):
-			t.Fatal("no subscribe reply")
-		}
-		require.That(t, x.ready)
-
-		// A subsequent patch gap resubscribe also preserves the in-flight RPC reply.
-		fresh.Revision += 5
-		d.on(proto.MethodSessionSubscribe, fixedReply(fresh, nil))
-		gapCmd := event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 3})
-		require.That(t, gapCmd != nil && gapCmd() == nil)
-		for f := req(t, d); f.Method != proto.MethodSessionSubscribe; f = req(t, d) {
-		}
-		select {
-		case subMsg := <-m.conn.Events():
-			drain(t, m, m.receive(subMsg))
-		case <-time.After(2 * time.Second):
-			t.Fatal("no gap subscribe reply")
-		}
-		require.That(t, x.ready)
-
-		// Original RPC reply still surfaces completion notice cleanly.
 		m.toast = toast{}
 		drain(t, m, m.receive(compactMsg))
 		require.That(t, strings.Contains(m.toast.text, "Context compacted") || strings.Contains(m.toast.text, "上下文已压缩"), m.toast.text)

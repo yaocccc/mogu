@@ -34,26 +34,10 @@ func TestPiDraftOwnerActionsWire(t *testing.T) {
 			before := len(p.journal("get_commands"))
 			p.observer.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h})
 			p.observer.fails(proto.CodeUnavailable, proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Instructions: "denied"})
+			require.That(t, !m.Actions.Compact && !m.Actions.CompactInstructions, m.Actions)
+			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: observedOwner(m)})
 			require.That(t, len(p.journal("get_commands")) == before && len(p.journal("compact")) == 0)
 			p.ownerCommands(m)
-			for _, instructions := range []string{"", "keep exact  spaces\nand case"} {
-				p.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: observedOwner(m), Instructions: instructions}, nil)
-			}
-			var sawCompacting, lastCompacting bool
-			for _, patch := range decodedWireEvents[proto.Patch](t, p.w.events, proto.EventSessionPatch) {
-				if patch.Session == p.h && patch.Meta != nil {
-					if patch.Meta.Compacting {
-						sawCompacting = true
-					}
-					lastCompacting = patch.Meta.Compacting
-				}
-			}
-			require.That(t, sawCompacting && !lastCompacting, "explicit compaction did not enter and release compacting state", sawCompacting, lastCompacting)
-			after := p.w.snapshot(p.h).Meta
-			require.That(t, !after.Compacting && !after.Busy && after.Actions.Compact && after.Actions.CompactInstructions, after)
-			calls := p.journal("compact")
-			require.That(t, len(calls) == 2 && calls[0]["customInstructions"] == nil &&
-				calls[1]["customInstructions"] == "keep exact  spaces\nand case", calls)
 			_, sent := p.piCalls(t)
 			require.That(t, len(sent) == 0 && p.op("create").State == "creating" && len(p.journal("start")) == 1, sent)
 		})
@@ -96,10 +80,21 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 				}
 			}
 			require.That(t, len(accepted) >= 1, "at least one compaction must succeed")
+			p.w.events = nil
 			p.w.call(proto.MethodSessionCompact, proto.CompactParams{
-				Session: p.h, Target: observedOwner(ready), Instructions: "after-burst",
+				Session: p.h, Target: observedOwner(ready), Instructions: "keep exact  spaces\nand case",
 			}, nil)
-			accepted = append(accepted, "after-burst")
+			var sawCompacting, lastCompacting bool
+			for _, patch := range decodedWireEvents[proto.Patch](t, p.w.events, proto.EventSessionPatch) {
+				if patch.Session == p.h && patch.Meta != nil {
+					if patch.Meta.Compacting {
+						sawCompacting = true
+					}
+					lastCompacting = patch.Meta.Compacting
+				}
+			}
+			require.That(t, sawCompacting && !lastCompacting, "explicit compaction did not enter and release compacting state", sawCompacting, lastCompacting)
+			accepted = append(accepted, "keep exact  spaces\nand case")
 			cs := p.journal("compact")
 			require.That(t, len(cs) == len(accepted), "missing or extra compaction", len(cs), len(accepted), cs)
 			for n, c := range cs {

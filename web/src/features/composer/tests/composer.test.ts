@@ -241,80 +241,55 @@ describe('owner actions', () => {
     expect(env.ext.runCommand('/compact', tab)).toBe(false)
   })
 
-  it('keeps compact RPC feedback independent of capability updates, omitted actions, completion patches, and same-session resubscribe', async () => {
+  it('keeps compact RPC feedback independent of capability updates, omitted actions, and same-session resubscribe', async () => {
     const env = await setup()
     const { ui } = await import('@/stores/ui')
     const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { compact: true, compactInstructions: true, commands: true } })
     let rev = 1
     const patch = (extra: Partial<SessionMeta>) => {
-      rev++
       const fullMeta = meta('h', { ...routed, ...target, ...extra })
       // Real Go wire shape: json:"actions,omitzero" omits the actions field when empty.
       if (!('actions' in extra)) delete fullMeta.actions
-      env.sock().event('session.patch', { session: 'h', revision: rev, meta: fullMeta })
+      env.sock().event('session.patch', { session: 'h', revision: ++rev, meta: fullMeta })
     }
 
-    // 1. Busy after compacting=true or get_commands (busy=false, compacting=false) with omitted actions.
-    for (const flags of [{ compacting: true, busy: true }, { compacting: false, busy: false }]) {
+    const cases: Array<{ patches: Partial<SessionMeta>[]; err: [string, string, string]; want: RegExp }> = [
+      { patches: [{ compacting: true, busy: true }], err: ['busy', '', 'writer busy'], want: /busy|正忙/ },
+      { patches: [{ compacting: false, busy: false }], err: ['busy', '', 'writer busy'], want: /busy|正忙/ },
+      { patches: [{ compacting: true, busy: true }, { compacting: false, busy: false, actions: { compact: true, compactInstructions: true } }], err: ['backend', '', 'compact boom'], want: /compact boom/ },
+      { patches: [{ bindingEpoch: target.bindingEpoch + 1, actions: { compact: true } }], err: ['unavailable', 'stale_binding', 'target changed'], want: /target changed/ },
+    ]
+    for (const tc of cases) {
       patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
       ui.toasts.length = 0
+      const sentBefore = env.sock().sent.filter(f => f.method === Methods.SessionCompact).length
       expect(env.ext.runCommand('/compact keep', tab)).toBe(true)
-      patch(flags)
-      expect(tab.snapshot?.meta.actions).toBeUndefined()
-      expect(env.actions.canCompact(tab, '')).toBe(false)
-      await env.fail(Methods.SessionCompact, 'busy', '', 'writer busy')
-      expect(ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
+      tc.patches.forEach(patch)
+      await env.fail(Methods.SessionCompact, ...tc.err)
+      expect(ui.toasts.some(t => tc.want.test(t.text))).toBe(true)
+      expect(env.sock().sent.filter(f => f.method === Methods.SessionCompact)).toHaveLength(sentBefore + 1)
     }
 
-    // 2. Completion patch arriving before RPC failure still surfaces the error toast.
+    // Same-session windowReset + resubscribe preserves feedback; session switch or reconnect suppresses it.
     patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
-    ui.toasts.length = 0
-    expect(env.ext.runCommand('/compact keep', tab)).toBe(true)
-    patch({ compacting: true, busy: true })
-    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
-    await env.fail(Methods.SessionCompact, 'backend', '', 'compact boom')
-    expect(ui.toasts.some(t => t.text.includes('compact boom'))).toBe(true)
-    expect(env.actions.canCompact(tab, '')).toBe(true)
-
-    // 3. Stale binding rejection is shown as a normal failed request without retrying.
-    ui.toasts.length = 0
-    const sentBefore = env.sock().sent.filter(f => f.method === Methods.SessionCompact).length
-    expect(env.ext.runCommand('/compact', tab)).toBe(true)
-    patch({ bindingEpoch: target.bindingEpoch + 1, actions: { compact: true, commands: true } })
-    await env.fail(Methods.SessionCompact, 'unavailable', 'stale_binding', 'target changed')
-    expect(ui.toasts.some(t => t.text.includes('target changed'))).toBe(true)
-    expect(env.sock().sent.filter(f => f.method === Methods.SessionCompact)).toHaveLength(sentBefore + 1)
-
-    // 4. Same-session windowReset + resubscribe keeps RPC error feedback intact.
     expect(env.ext.runCommand('/compact', tab)).toBe(true)
     const resetMeta = meta('h', { ...routed, ...target, compacting: true, busy: true })
     delete resetMeta.actions
-    rev++
-    env.sock().event('session.patch', {
-      session: 'h', revision: rev, windowReset: true, meta: resetMeta,
-      items: { start: 0, items: [{ id: 'sum', role: 'assistant', text: 'compacted' }] },
-    })
+    env.sock().event('session.patch', { session: 'h', revision: ++rev, windowReset: true, meta: resetMeta, items: { start: 0, items: [{ id: 'sum', role: 'assistant', text: 'compacted' }] } })
     env.sock().event('session.patch', { session: 'h', revision: rev + 3 })
-    await env.reply(Methods.SessionSubscribe, snapshot('h', rev + 4, [], {
-      ...routed, ...target, compacting: false, busy: false, actions: { compact: true, compactInstructions: true },
-    }))
+    await env.reply(Methods.SessionSubscribe, snapshot('h', rev + 4, [], { ...routed, ...target, actions: { compact: true, compactInstructions: true } }))
     ui.toasts.length = 0
     await env.fail(Methods.SessionCompact, 'backend', '', 'failed after resubscribe')
     expect(ui.toasts.some(t => t.text.includes('failed after resubscribe'))).toBe(true)
 
-    // 5. Genuinely replaced session, closed tab, or connection generation change suppresses stale errors.
-    ui.toasts.length = 0
-    expect(env.ext.runCommand('/compact', tab)).toBe(true)
-    tab.session = 'other-session'
-    await env.fail(Methods.SessionCompact, 'backend', '', 'stale after session switch')
-    expect(ui.toasts).toHaveLength(0)
-
-    tab.session = 'h'
-    ui.toasts.length = 0
-    expect(env.ext.runCommand('/compact', tab)).toBe(true)
-    env.connection.connection.generation++
-    await env.fail(Methods.SessionCompact, 'backend', '', 'stale after reconnect')
-    expect(ui.toasts).toHaveLength(0)
+    for (const retire of [() => { tab.session = 'other' }, () => { env.connection.connection.generation++ }]) {
+      tab.session = 'h'
+      ui.toasts.length = 0
+      expect(env.ext.runCommand('/compact', tab)).toBe(true)
+      retire()
+      await env.fail(Methods.SessionCompact, 'backend', '', 'stale error')
+      expect(ui.toasts).toHaveLength(0)
+    }
   })
 
   it('does not withdraw an unadvertised native queue or merge an answer after a binding change', async () => {

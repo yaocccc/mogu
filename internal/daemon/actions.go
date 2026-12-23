@@ -43,13 +43,13 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	// SelectionApplied excludes hidden histories, even if the cached
 	// certificate predates the hide. Other owners need no such certificate.
 	settings := draft || !caps.RequireAppliedSelection || !h.hidden && c.applied && !r.hasWork()
-	compact := live && r.writer != nil && caps.Compact && settings && !h.compactBusy()
+	compact := live && !draft && r.writer != nil && caps.Compact && settings && !h.compactBusy()
 	return proto.SessionActions{
-		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && !r.control.opensWriter(),
-		Commands:            caps.Commands && settings && !r.control.opensWriter(),
+		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && !r.control.blocksControl(),
+		Commands:            caps.Commands && settings && !r.control.blocksControl(),
 		Compact:             compact,
 		CompactInstructions: compact && caps.CompactInstructions,
-		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && !r.control.opensWriter() && len(m.Steering)+len(m.FollowUp) > 0,
+		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && !r.control.blocksControl() && len(m.Steering)+len(m.FollowUp) > 0,
 	}
 }
 

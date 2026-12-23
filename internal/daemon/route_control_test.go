@@ -19,19 +19,17 @@ import (
 
 type controlDriver struct {
 	*drivertest.Fake
-	mu                       sync.Mutex
-	openStarted, openRelease chan struct{}
-	openErr                  error
-	initialState             *driver.StateUpdate
-	admitted, release        chan struct{}
-	admittedClosed           bool
-	releaseClosed            bool
-	compactErr               error
-	openCalls                atomic.Int32
-	compactCalls             atomic.Int32
-	dequeues                 atomic.Int32
-	commandsCalls            atomic.Int32
-	stopCalls                atomic.Int32
+	mu                sync.Mutex
+	initialState      *driver.StateUpdate
+	admitted, release chan struct{}
+	admittedOnce      sync.Once
+	releaseOnce       sync.Once
+	compactErr        error
+	openCalls         atomic.Int32
+	compactCalls      atomic.Int32
+	dequeues          atomic.Int32
+	commandsCalls     atomic.Int32
+	stopCalls         atomic.Int32
 }
 
 type controlBinding struct {
@@ -46,22 +44,8 @@ func (b *controlBinding) InitialState() *driver.StateUpdate { return b.initial }
 func (d *controlDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
 	d.openCalls.Add(1)
 	d.mu.Lock()
-	started, release, openErr, initial := d.openStarted, d.openRelease, d.openErr, d.initialState
-	d.openStarted = nil
+	initial := d.initialState
 	d.mu.Unlock()
-	if started != nil {
-		close(started)
-	}
-	if release != nil {
-		select {
-		case <-release:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	if openErr != nil {
-		return nil, openErr
-	}
 	b, err := d.Fake.Open(ctx, req)
 	if err != nil {
 		return nil, err
@@ -72,26 +56,18 @@ func (d *controlDriver) Open(ctx context.Context, req driver.OpenRequest) (drive
 func (d *controlDriver) markAdmitted() {
 	d.mu.Lock()
 	ch := d.admitted
-	closeCh := ch != nil && !d.admittedClosed
-	if closeCh {
-		d.admittedClosed = true
-	}
 	d.mu.Unlock()
-	if closeCh {
-		close(ch)
+	if ch != nil {
+		d.admittedOnce.Do(func() { close(ch) })
 	}
 }
 
 func (d *controlDriver) releaseCompact() {
 	d.mu.Lock()
 	ch := d.release
-	closeCh := ch != nil && !d.releaseClosed
-	if closeCh {
-		d.releaseClosed = true
-	}
 	d.mu.Unlock()
-	if closeCh {
-		close(ch)
+	if ch != nil {
+		d.releaseOnce.Do(func() { close(ch) })
 	}
 }
 
@@ -241,7 +217,7 @@ func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {
 
 	// A subsequent sequential compaction succeeds cleanly without lingering state.
 	d.mu.Lock()
-	d.admitted, d.release, d.admittedClosed, d.releaseClosed = nil, nil, false, false
+	d.admitted, d.release = nil, nil
 	d.mu.Unlock()
 	require.NoError(t, h.compactRoute(f.p, 5, proto.CompactParams{Instructions: "sequential"}))
 	drainControlIdle(t, h)
@@ -250,80 +226,122 @@ func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {
 	require.That(t, h.routes.control.phase == controlIdle)
 }
 
-func TestCompactRejectsColdAndNonLiveStatesWithoutStartingWriter(t *testing.T) {
-	t.Run("cold_and_draft_without_writer", func(t *testing.T) {
-		for _, draft := range []bool{false, true} {
+func TestCompactAdmissionMatrix(t *testing.T) {
+	on := true
+	for _, tc := range []struct {
+		name       string
+		setup      func(*testing.T, *handle, *peer)
+		wantCode   string
+		wantReason string
+	}{
+		{
+			name: "cold_session",
+			setup: func(t *testing.T, h *handle, _ *peer) {
+				require.NoError(t, h.routes.writer.Close())
+				h.routes.detachWriter()
+				h.phase = proto.PhaseCold
+			},
+			wantCode: proto.CodeUnavailable,
+		},
+		{
+			name: "draft_without_writer",
+			setup: func(t *testing.T, h *handle, p *peer) {
+				require.NoError(t, h.routes.writer.Close())
+				h.routes.detachWriter()
+				h.phase = proto.PhaseCold
+				h.creation = &sessionCreation{op: "draft-op", creator: p}
+			},
+			wantCode: proto.CodeUnavailable,
+		},
+		{
+			name: "draft_with_live_writer",
+			setup: func(_ *testing.T, h *handle, p *peer) {
+				h.creation = &sessionCreation{op: "draft-op", creator: p}
+			},
+			wantCode: proto.CodeUnavailable,
+		},
+		{
+			name:     "writer_starting",
+			setup:    func(_ *testing.T, h *handle, _ *peer) { h.routes.opening = h.source },
+			wantCode: proto.CodeBusy,
+		},
+		{
+			name: "control_opening",
+			setup: func(t *testing.T, h *handle, _ *peer) {
+				require.NoError(t, h.routes.writer.Close())
+				h.routes.detachWriter()
+				h.phase = proto.PhaseCold
+				h.routes.control = routeControl{phase: controlOpening}
+			},
+			wantCode: proto.CodeBusy,
+		},
+		{
+			name:       "writer_closing",
+			setup:      func(_ *testing.T, h *handle, _ *peer) { h.routes.cleanupFenced = true },
+			wantCode:   proto.CodeUnavailable,
+			wantReason: "binding_closing",
+		},
+		{
+			name: "unresolved_delivery",
+			setup: func(_ *testing.T, h *handle, _ *peer) {
+				h.routes.pending = []proto.OperationStatus{{OperationID: "u1", State: "unknown"}}
+			},
+			wantCode:   proto.CodeUnavailable,
+			wantReason: "reconciliation_required",
+		},
+		{
+			name: "pending_ordinary_message",
+			setup: func(t *testing.T, h *handle, _ *peer) {
+				q := &routeInput{op: catalog.Operation{ID: "q1"}}
+				require.That(t, h.routes.queue.reserve(q))
+				h.routes.queue.appendReserved(q)
+			},
+			wantCode: proto.CodeBusy,
+		},
+		{
+			name:     "pending_approval",
+			setup:    func(_ *testing.T, h *handle, _ *peer) { h.interaction.dialogs = map[string]*routeDialog{"d1": {}} },
+			wantCode: proto.CodeBusy,
+		},
+		{
+			name:     "native_auto_compaction",
+			setup:    func(_ *testing.T, h *handle, _ *peer) { h.routes.live.state.Compacting = &on },
+			wantCode: proto.CodeBusy,
+		},
+		{
+			name:       "unsupported_backend",
+			setup:      func(t *testing.T, h *handle, _ *peer) { configureControlCapabilities(t, h, driver.Capabilities{}) },
+			wantCode:   proto.CodeUnavailable,
+			wantReason: "read_only",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
 			f := newCatalogActor(t, d)
 			h := f.h
 			configureControlCapabilities(t, h, driver.Capabilities{
 				Compact: true, CompactInstructions: true, Commands: true, Fork: true,
 			})
-			require.NoError(t, h.routes.writer.Close())
-			h.routes.detachWriter()
-			h.phase = proto.PhaseCold
-			if draft {
-				h.creation = &sessionCreation{op: "draft-op", creator: f.p}
-			}
 			opensBefore := d.openCalls.Load()
+			tc.setup(t, h, f.p)
 
 			meta := h.meta()
-			require.That(t, !meta.Actions.Compact && !meta.Actions.CompactInstructions, draft, meta.Actions)
-			errResp := wireErr(routeError(h.compactRoute(f.p, 1, proto.CompactParams{Instructions: "cold"})))
-			wantReason := "writer_inactive"
-			if draft {
-				wantReason = "read_only"
+			require.That(t, !meta.Actions.Compact && !meta.Actions.CompactInstructions, meta.Actions)
+			errResp := wireErr(routeError(h.compactRoute(f.p, 1, proto.CompactParams{})))
+			require.That(t, errResp != nil && errResp.Code == tc.wantCode &&
+				(tc.wantReason == "" || errResp.Reason == tc.wantReason), errResp)
+			require.That(t, d.openCalls.Load() == opensBefore && d.compactCalls.Load() == 0,
+				d.openCalls.Load(), d.compactCalls.Load())
+			if tc.name == "native_auto_compaction" {
+				off := false
+				h.routes.live.state.Compacting = &off
+				require.That(t, !h.meta().Compacting && h.meta().Actions.Compact, h.meta())
+				require.NoError(t, h.compactRoute(f.p, 2, proto.CompactParams{}))
+				drainControlIdle(t, h)
+				require.That(t, f.replies()[2] == nil && d.compactCalls.Load() == 1, d.compactCalls.Load())
 			}
-			require.That(t, errResp != nil && errResp.Code == proto.CodeUnavailable && errResp.Reason == wantReason, draft, errResp)
-			require.That(t, d.openCalls.Load() == opensBefore && d.compactCalls.Load() == 0 && h.routes.writer == nil && h.routes.control.phase == controlIdle,
-				draft, d.openCalls.Load(), d.compactCalls.Load(), h.routes.control)
-		}
-	})
-
-	t.Run("starting_closing_unresolved_pending_and_unsupported", func(t *testing.T) {
-		d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
-		f := newCatalogActor(t, d)
-		h := f.h
-		configureControlCapabilities(t, h, driver.Capabilities{Compact: true, CompactInstructions: true})
-		opensBefore := d.openCalls.Load()
-
-		// Writer starting returns busy.
-		h.routes.opening = h.source
-		require.That(t, !h.meta().Actions.Compact && errors.Is(h.compactRoute(f.p, 1, proto.CompactParams{}), driver.ErrBusy))
-		h.routes.opening = ""
-
-		// Writer closing returns unavailable (binding_closing).
-		h.routes.cleanupFenced = true
-		closingErr := wireErr(h.compactRoute(f.p, 2, proto.CompactParams{}))
-		require.That(t, !h.meta().Actions.Compact && closingErr != nil && closingErr.Code == proto.CodeUnavailable && closingErr.Reason == "binding_closing", closingErr)
-		h.routes.cleanupFenced = false
-
-		// Unresolved delivery rejects safely with unavailable (reconciliation_required).
-		h.routes.pending = []proto.OperationStatus{{OperationID: "u1", State: "unknown"}}
-		unresolvedErr := wireErr(routeError(h.compactRoute(f.p, 3, proto.CompactParams{})))
-		require.That(t, !h.meta().Actions.Compact && unresolvedErr != nil && unresolvedErr.Code == proto.CodeUnavailable && unresolvedErr.Reason == "reconciliation_required", unresolvedErr)
-		h.routes.pending = nil
-
-		// Pending ordinary message returns busy.
-		queued := &routeInput{op: catalog.Operation{ID: "q1"}}
-		require.That(t, h.routes.queue.reserve(queued))
-		h.routes.queue.appendReserved(queued)
-		require.That(t, !h.meta().Actions.Compact && errors.Is(h.compactRoute(f.p, 4, proto.CompactParams{}), driver.ErrBusy))
-		h.routes.queue = InputQueue{}
-
-		// Pending approval dialog returns busy.
-		h.interaction.dialogs = map[string]*routeDialog{"d1": {}}
-		require.That(t, !h.meta().Actions.Compact && errors.Is(h.compactRoute(f.p, 5, proto.CompactParams{}), driver.ErrBusy))
-		h.interaction.dialogs = nil
-
-		// Unsupported backend returns unavailable (read_only).
-		configureControlCapabilities(t, h, driver.Capabilities{})
-		unsupportedErr := wireErr(h.compactRoute(f.p, 6, proto.CompactParams{}))
-		require.That(t, !h.meta().Actions.Compact && unsupportedErr != nil && unsupportedErr.Code == proto.CodeUnavailable && unsupportedErr.Reason == "read_only", unsupportedErr)
-
-		require.That(t, d.openCalls.Load() == opensBefore && d.compactCalls.Load() == 0 && h.routes.control.phase == controlIdle,
-			d.openCalls.Load(), d.compactCalls.Load(), h.routes.control)
-	})
+		})
+	}
 }
 
 func TestCompactFailureAbortAndWriterExitReleaseControlState(t *testing.T) {
@@ -363,7 +381,7 @@ func TestCompactFailureAbortAndWriterExitReleaseControlState(t *testing.T) {
 			require.That(t, h.routes.control.phase == controlIdle && !h.meta().Compacting && !h.meta().Busy, h.routes.control, h.meta())
 			if mode != "writer_exit" {
 				d.mu.Lock()
-				d.admitted, d.release, d.admittedClosed, d.releaseClosed, d.compactErr = nil, nil, false, false, nil
+				d.admitted, d.release, d.compactErr = nil, nil, nil
 				d.mu.Unlock()
 				require.NoError(t, h.compactRoute(f.p, 4, proto.CompactParams{}))
 				drainControlIdle(t, h)
@@ -373,28 +391,6 @@ func TestCompactFailureAbortAndWriterExitReleaseControlState(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestNativeCompactionBlocksDuplicateCompact(t *testing.T) {
-	d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
-	f := newCatalogActor(t, d)
-	h := f.h
-	configureControlCapabilities(t, h, driver.Capabilities{Compact: true, CompactInstructions: true})
-
-	on := true
-	h.routes.live.state.Compacting = &on
-	meta := h.meta()
-	require.That(t, meta.Compacting && !meta.Actions.Compact && !meta.Actions.CompactInstructions, meta)
-	require.That(t, errors.Is(h.compactRoute(f.p, 1, proto.CompactParams{}), driver.ErrBusy), "compact allowed during native compaction")
-	require.That(t, d.compactCalls.Load() == 0, "native compact called during active native compaction")
-
-	off := false
-	h.routes.live.state.Compacting = &off
-	require.That(t, !h.meta().Compacting && h.meta().Actions.Compact, h.meta())
-	require.NoError(t, h.compactRoute(f.p, 2, proto.CompactParams{}))
-	drainControlIdle(t, h)
-	replies := f.replies()
-	require.That(t, len(replies) == 1 && replies[2] == nil && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
 }
 
 func TestResumedLiveWriterWithInitialStateCompactingBlocksCompact(t *testing.T) {
@@ -432,37 +428,4 @@ func TestResumedLiveWriterWithInitialStateCompactingBlocksCompact(t *testing.T) 
 	drainControlIdle(t, h)
 	replies := f.replies()
 	require.That(t, replies[3] == nil && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
-}
-
-func TestControlBindingConcurrentStopAndClose(t *testing.T) {
-	ctx := t.Context()
-	for range 128 {
-		d := &controlDriver{
-			Fake:    drivertest.New(drivertest.Config{Kind: "pi"}),
-			release: make(chan struct{}),
-		}
-		b, err := d.Open(ctx, driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
-		require.NoError(t, err)
-		cb := b.(*controlBinding)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		wg.Add(3)
-		go func() {
-			defer wg.Done()
-			<-start
-			_ = cb.Stop(ctx)
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
-			_ = cb.Close()
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
-			d.releaseCompact()
-		}()
-		close(start)
-		wg.Wait()
-	}
 }

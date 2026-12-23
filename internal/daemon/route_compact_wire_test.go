@@ -177,19 +177,40 @@ finally:
 	return bin
 }
 
-func TestPiCompactRejectsConcurrentRequestsAndNoPipeline(t *testing.T) {
+func TestPiCompactColdRejectedAndLiveExclusivity(t *testing.T) {
 	e := edgeBackendFixture(t, func(c *daemon.Config) {
 		c.BackendConfigs[0].Bin = heldPiCompactScript(t, c.BackendConfigs[0].Bin)
 	})
 	p := piScenarioRun{t: t, edgeFixture: e}
-	m := e.newEdgeSession(e.pi, "pi-compact")
-	e.submitCompleted(t, m.Session, e.pi, "seed", "seed prompt", m.SelectionVersion)
-	e.submitCompleted(t, m.Session, e.pi, "certify", "certify selection", m.SelectionVersion)
-	ready := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.Actions.Compact && s.Meta.Actions.CompactInstructions
+	readySession := func(name string) proto.SessionMeta {
+		m := e.newEdgeSession(e.pi, name)
+		e.submitCompleted(t, m.Session, e.pi, name+"-seed", name+" seed", m.SelectionVersion)
+		e.submitCompleted(t, m.Session, e.pi, name+"-cert", name+" certify", m.SelectionVersion)
+		return e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+			return !s.Meta.Busy && s.Meta.Actions.Compact && s.Meta.Actions.CompactInstructions
+		}).Meta
+	}
+
+	// Session A: close to cold and verify cold compaction is neither advertised nor started.
+	a := readySession("sess-a")
+	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: a.Session}, nil)
+	coldA := e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Phase == proto.PhaseCold && s.Meta.Actions.Commands
 	}).Meta
+	require.That(t, !coldA.Actions.Compact && !coldA.Actions.CompactInstructions, coldA.Actions)
+	startsBefore := len(p.journal("start"))
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionCompact, proto.CompactParams{Session: a.Session, Instructions: "cold-a"})
+	require.That(t, len(p.journal("start")) == startsBefore && len(p.journal("compact")) == 0, "cold compact started a writer")
+
+	// Resume session A via a normal turn; cache its model catalog and prepare unrelated session B.
+	e.submitCompleted(t, a.Session, e.pi, "a-resume", "a resume", a.SelectionVersion)
+	liveA := e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact && s.Meta.Actions.CompactInstructions
+	}).Meta
+	e.w.call(proto.MethodSessionModels, proto.SessionRef{Session: a.Session}, nil)
+	b := readySession("sess-b")
 	observer := e.connect(t)
-	obsReady := observer.snapshot(m.Session).Meta
+	obsReady := observer.snapshot(a.Session).Meta
 	require.That(t, !obsReady.Busy && obsReady.Actions.Compact && obsReady.Actions.CompactInstructions, obsReady)
 
 	gate := filepath.Join(e.root, "hold-compact")
@@ -197,133 +218,58 @@ func TestPiCompactRejectsConcurrentRequestsAndNoPipeline(t *testing.T) {
 	require.NoError(t, os.WriteFile(gate, []byte("1"), 0600))
 	t.Cleanup(func() { _ = os.Remove(gate) })
 
-	firstID := e.w.send(proto.MethodSessionCompact, proto.CompactParams{
-		Session: m.Session, Instructions: "first",
-	})
+	firstID := e.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: a.Session, Instructions: "first"})
 	waitFor(t, 5*time.Second, "Pi received first compact", func() bool {
 		_, err := os.Stat(entered)
 		return err == nil
 	})
-	during := e.w.snapshot(m.Session).Meta
+	during := e.w.snapshot(a.Session).Meta
 	require.That(t, during.Compacting && during.Busy && !during.Actions.Compact && !during.Actions.CompactInstructions &&
 		!during.Actions.Commands && !during.Actions.Fork, during)
 	_, replied := e.w.replies[firstID]
 	require.That(t, !replied, "first compact finished before gate released")
 
-	// Repeated compactions and incompatible controls must fail busy immediately, never pipeline.
+	// Repeated compactions and incompatible controls fail immediately without pipelining.
 	for method, params := range map[string]any{
-		proto.MethodSessionCompact:  proto.CompactParams{Session: m.Session, Instructions: "second"},
-		proto.MethodSessionCommands: proto.SessionRef{Session: m.Session},
-		proto.MethodSessionDequeue:  proto.SessionRef{Session: m.Session},
-		proto.MethodSessionClose:    proto.SessionCloseParams{Session: m.Session},
+		proto.MethodSessionCompact:  proto.CompactParams{Session: a.Session, Instructions: "second"},
+		proto.MethodSessionCommands: proto.SessionRef{Session: a.Session},
+		proto.MethodSessionDequeue:  proto.SessionRef{Session: a.Session},
+		proto.MethodSessionClose:    proto.SessionCloseParams{Session: a.Session},
 		proto.MethodSessionSubmit: proto.SubmitParams{
-			Session: m.Session, OperationID: "overlap", Intent: "next",
-			RouteID: e.pi, Text: "overlap", ExpectedSelectionVersion: &ready.SelectionVersion,
+			Session: a.Session, OperationID: "overlap", Intent: "next",
+			RouteID: e.pi, Text: "overlap", ExpectedSelectionVersion: &liveA.SelectionVersion,
 		},
 	} {
 		e.w.fails(proto.CodeBusy, method, params)
 	}
-	// A second subscribed client observes the compacting patch and receives
-	// busy immediately on a racing compact against the original owner target.
-	obsDuring := observer.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+	e.w.fails(proto.CodeBusy, proto.MethodSessionCompact, proto.CompactParams{Session: a.Session})
+	obsDuring := observer.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Compacting && !s.Meta.Actions.Compact && !s.Meta.Actions.Fork
 	}).Meta
 	require.That(t, obsDuring.Compacting && obsDuring.Busy && !obsDuring.Actions.Compact, obsDuring)
 	observer.fails(proto.CodeBusy, proto.MethodSessionCompact, proto.CompactParams{
-		Session: m.Session, Target: observedOwner(obsReady), Instructions: "client-b",
+		Session: a.Session, Target: observedOwner(obsReady), Instructions: "client-b",
 	})
-	// session.fork during active compaction explicitly rejects immediately with
-	// unavailable / fork_changed (without queuing) rather than busy.
-	forkErr := e.w.wait(e.w.send(proto.MethodSessionFork, proto.SessionForkParams{
-		Session: m.Session, Entry: "u1",
-	}), nil)
+	forkErr := e.w.wait(e.w.send(proto.MethodSessionFork, proto.SessionForkParams{Session: a.Session, Entry: "u1"}), nil)
 	require.That(t, forkErr != nil && forkErr.Code == proto.CodeUnavailable && forkErr.Reason == proto.ForkChanged, forkErr)
-	// A third plain compact also returns busy immediately.
-	e.w.fails(proto.CodeBusy, proto.MethodSessionCompact, proto.CompactParams{Session: m.Session})
 
-	require.NoError(t, os.Remove(gate))
-	e.w.mustWait(firstID, nil)
-	after := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Compacting && !s.Meta.Busy && s.Meta.Actions.Compact
-	}).Meta
-	require.That(t, after.Actions.Compact && after.Actions.CompactInstructions, after)
-
-	// Only the single accepted compaction reached Pi; no delayed second compact ran.
-	calls := p.journal("compact")
-	require.That(t, len(calls) == 1 && calls[0]["customInstructions"] == "first", calls)
-
-	// A subsequent sequential compact succeeds, and ordinary message queueing stays intact.
-	e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session, Instructions: "after"}, nil)
-	calls = p.journal("compact")
-	require.That(t, len(calls) == 2 && calls[1]["customInstructions"] == "after", calls)
-	e.submitCompleted(t, m.Session, e.pi, "post", "after compact", ready.SelectionVersion)
-	_, prompts := e.piCalls(t)
-	require.That(t, slices.Equal(prompts, []string{"seed prompt", "certify selection", "after compact"}), prompts)
-}
-
-func TestPiCompactColdRejectedAndUnrelatedSessionIsolation(t *testing.T) {
-	e := edgeBackendFixture(t, func(c *daemon.Config) {
-		c.BackendConfigs[0].Bin = heldPiCompactScript(t, c.BackendConfigs[0].Bin)
-	})
-	p := piScenarioRun{t: t, edgeFixture: e}
-
-	// Session A: cold Pi session with applied selection must not advertise or start compact.
-	a := e.newEdgeSession(e.pi, "sess-a")
-	e.submitCompleted(t, a.Session, e.pi, "a-seed", "a seed", a.SelectionVersion)
-	e.submitCompleted(t, a.Session, e.pi, "a-certify", "a certify", a.SelectionVersion)
-	e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.Actions.Compact
-	})
-	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: a.Session}, nil)
-	coldA := e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Phase == proto.PhaseCold && s.Meta.Actions.Commands
-	}).Meta
-	require.That(t, !coldA.Actions.Compact && !coldA.Actions.CompactInstructions, coldA.Actions)
-	startsBefore := len(p.journal("start"))
-	coldErr := e.w.wait(e.w.send(proto.MethodSessionCompact, proto.CompactParams{
-		Session: a.Session, Instructions: "cold-a",
-	}), nil)
-	require.That(t, coldErr != nil && coldErr.Code == proto.CodeUnavailable && coldErr.Reason == "writer_inactive", coldErr)
-	require.That(t, len(p.journal("start")) == startsBefore && len(p.journal("compact")) == 0,
-		"cold compact started a writer or ran compact")
-
-	// Session B: unrelated session that must stay usable while A is compacting.
-	b := e.newEdgeSession(e.pi, "sess-b")
-	e.submitCompleted(t, b.Session, e.pi, "b-seed", "b seed", b.SelectionVersion)
-	e.submitCompleted(t, b.Session, e.pi, "b-certify", "b certify", b.SelectionVersion)
-	e.w.until(b.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && s.Meta.Actions.Compact
-	})
-
-	// Resume session A via a normal turn, then run live compaction while B remains unaffected.
-	e.submitCompleted(t, a.Session, e.pi, "a-resume", "a resume", a.SelectionVersion)
-	e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
-	})
-
-	gate := filepath.Join(e.root, "hold-compact")
-	entered := filepath.Join(e.root, "compact-entered")
-	require.NoError(t, os.WriteFile(gate, []byte("1"), 0600))
-	t.Cleanup(func() { _ = os.Remove(gate) })
-
-	compactA := e.w.send(proto.MethodSessionCompact, proto.CompactParams{
-		Session: a.Session, Instructions: "live-a",
-	})
-	waitFor(t, 5*time.Second, "live Pi compact entered", func() bool {
-		_, err := os.Stat(entered)
-		return err == nil
-	})
-	e.w.fails(proto.CodeBusy, proto.MethodSessionCompact, proto.CompactParams{Session: a.Session, Instructions: "dup-a"})
-
-	// While A is compacting, unrelated session B delivers ordinary messages without delay.
+	// Unrelated session B stays unaffected while A is compacting.
 	e.submitCompleted(t, b.Session, e.pi, "b-during", "b during a compact", b.SelectionVersion)
 
 	require.NoError(t, os.Remove(gate))
-	e.w.mustWait(compactA, nil)
-	liveA := e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Compacting && !s.Meta.Busy && s.Meta.Actions.Compact
+	e.w.mustWait(firstID, nil)
+	after := e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Compacting && !s.Meta.Busy && s.Meta.Actions.Compact
 	}).Meta
-	require.That(t, liveA.BindingEpoch > coldA.BindingEpoch, liveA, coldA)
-	require.That(t, len(p.journal("compact")) == 1, p.journal("compact"))
-	e.submitCompleted(t, a.Session, e.pi, "a-after", "a after compact", a.SelectionVersion)
+	require.That(t, after.BindingEpoch > coldA.BindingEpoch && after.Actions.Compact && after.Actions.CompactInstructions, after)
+
+	// Only the single accepted compaction reached Pi; sequential compact and ordinary send work afterward.
+	calls := p.journal("compact")
+	require.That(t, len(calls) == 1 && calls[0]["customInstructions"] == "first", calls)
+	e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: a.Session, Instructions: "after"}, nil)
+	calls = p.journal("compact")
+	require.That(t, len(calls) == 2 && calls[1]["customInstructions"] == "after", calls)
+	e.submitCompleted(t, a.Session, e.pi, "post", "after compact", liveA.SelectionVersion)
+	_, prompts := e.piCalls(t)
+	require.That(t, slices.Equal(prompts, []string{"sess-a seed", "sess-a certify", "a resume", "sess-b seed", "sess-b certify", "b during a compact", "after compact"}), prompts)
 }

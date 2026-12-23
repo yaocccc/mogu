@@ -321,23 +321,12 @@ func (p *piScenarioRun) commandsList() {
 }
 
 func (p *piScenarioRun) compact() {
-	var accepted []string
-	compact := func(instructions string) {
-		err := p.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Instructions: instructions}, nil)
-		require.That(p.t, err == nil, err)
-		accepted = append(accepted, instructions)
-	}
-	compact("")
-	compact("Keep the checklist")
+	// Manual compaction is disallowed on unpublished drafts even with an active writer.
+	draftDenied := p.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h}, nil)
+	require.That(p.t, draftDenied != nil && draftDenied.Code == proto.CodeUnavailable && len(p.journal("compact")) == 0, draftDenied)
 	p.turn("before", "to compact")
 	denied := p.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Instructions: "Keep the checklist"}, nil)
 	require.That(p.t, denied != nil && denied.Reason == "logical_session_required", "unconfirmed settings must fence compaction", denied)
-	var actual []string
-	for _, c := range p.journal("compact") {
-		instructions, _ := c["customInstructions"].(string)
-		actual = append(actual, instructions)
-	}
-	require.That(p.t, slices.Equal(actual, accepted), actual, accepted)
 	p.hold()
 	p.emit(`{"type":"compaction_start"}`, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"compressing"}}`)
 	started := p.check("compressing", piScenarioText("compressing"))
@@ -353,6 +342,18 @@ func (p *piScenarioRun) compact() {
 	if !started.Meta.Compacting || ended.Meta.Compacting {
 		p.t.Errorf("compacting: got %t -> %t, want true -> false", started.Meta.Compacting, ended.Meta.Compacting)
 	}
+	var accepted []string
+	for _, instructions := range []string{"", "Keep the checklist"} {
+		err := p.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Instructions: instructions}, nil)
+		require.That(p.t, err == nil, err)
+		accepted = append(accepted, instructions)
+	}
+	var actual []string
+	for _, c := range p.journal("compact") {
+		instructions, _ := c["customInstructions"].(string)
+		actual = append(actual, instructions)
+	}
+	require.That(p.t, slices.Equal(actual, accepted), actual, accepted)
 }
 
 func (p *piScenarioRun) model() {
