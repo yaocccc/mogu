@@ -105,7 +105,7 @@ const tail = computed(() => {
   const last = items[items.length - 1]
   return [itemBase + items.length, last?.id, last?.text?.length ?? 0, pending.value.length, meta.value?.busy] as const
 })
-const { scroller, following, unseen, toBottom, onScroll, onWheel, intent, onKey } =
+const { scroller, following, unseen, toBottom, onScroll, onWheel, intent, onKey, onCodeFold } =
   useViewport(viewport, blocks, pending, tail, () => measureSoon())
 const measureSoon = useHistory(tab, scroller, following)
 </script>
@@ -125,6 +125,7 @@ const measureSoon = useHistory(tab, scroller, following)
       @touchmove.passive="intent"
       @pointerdown="intent"
       @keydown="onKey"
+      @click="onCodeFold"
     >
       <div ref="content" class="mg-transcript-start pb-4" :class="COLUMN_CLASS">
         <div data-testid="transcript-column">
@@ -142,7 +143,7 @@ const measureSoon = useHistory(tab, scroller, following)
             :before-boundary="isBoundary(blocks[i + 1]) || (i === blocks.length - 1 && hasPending)"
             :class="isBoundary(blocks[i - 1]) && '[&>*:first-child]:mt-0'"
           />
-          <SystemView v-else-if="block.kind === 'system'" :block="block" :class="blocks[i - 1]?.kind !== 'turn' && !isBoundary(blocks[i - 1]) && 'mt-6'" />
+          <SystemView v-else-if="block.kind === 'system'" :key="tab?.id || session" :block="block" :class="blocks[i - 1]?.kind !== 'turn' && !isBoundary(blocks[i - 1]) && 'mt-6'" />
           <OtherView v-else :block="block" />
         </div>
         <!-- Keep the refresh in the normal viewport-driven chunk queue without a visible skeleton. -->

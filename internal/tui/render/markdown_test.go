@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -242,6 +243,141 @@ func TestAssistantCodeSurfacesAndButtons(t *testing.T) {
 			require.Thatf(t, inline && link && reflect.DeepEqual(copied, []string{code, "other"}), "%s/%d: inline=%v link=%v copied=%q\n%s", style, width, inline, link, copied, ansi.Strip(d.FullText()))
 		}
 	}
+}
+
+func TestCodeFoldTargetsAndCache(t *testing.T) {
+	preview := strings.Repeat("row\n", 7) + "eight"
+	code := preview + "\nnine\na.go"
+	block := "```go\n" + code + "\n```\n\n"
+	text := block + "```\n" + preview + "\n```\n\n" + block + "[after](https://example.org)"
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+		for _, role := range []string{"assistant", "user", MarkdownRole, "compaction"} {
+			theme := styledTheme(style)
+			theme.Dim = "#123456"
+			items := []view.Item{{ID: "a", Role: role, Text: Variant(role == "compaction", "Branch summary\nintro\n\n", "") + text}}
+			opts := Options{Expanded: map[string]bool{"a": true}}
+			var cache TranscriptCache
+			check := func(width int, open bool) string {
+				t.Helper()
+				opts.Width = width
+				d := cache.Transcript(items, theme, opts)
+				checkWidth(t, d.FullText(), width)
+				require.That(t, equalDocuments(d, Transcript(items, theme, opts)), "cached code layout differs")
+				plain := ansi.Strip(d.FullText())
+				var ids []string
+				var copies, undo int
+				var link bool
+				for _, hit := range d.messageTargets {
+					button := ansi.Cut(ansi.Strip(d.Line(hit.row)), hit.start, hit.end)
+					a, ok := d.MessageTargetAt(hit.row, hit.start)
+					require.That(t, ok, "unreachable button or link")
+					switch {
+					case a.FoldID != "":
+						expanded := opts.Expanded[a.FoldID]
+						if strings.Contains(ansi.Strip(d.Line(hit.row)), "Copy") {
+							require.That(t, expanded && (button == "Collapse" || button == "-"), "unexpected header toggle")
+							undo++
+							require.That(t, strings.Contains(d.Line(hit.row), paint(button, theme.Muted)), "header collapse not muted")
+							continue
+						}
+						want := Variant(expanded, "Collapse", "Show 2 more lines")
+						short := Variant(expanded, "-", "+2")
+						label := strings.TrimSpace(button)
+						require.Thatf(t, label == want || width == 20 && label == short, "misaligned %s: %q", want, button)
+						require.Thatf(t, strings.HasPrefix(button, " "+label), "missing footer padding: %q", button)
+						require.That(t, strings.Contains(d.Line(hit.row), paint(label, theme.Muted)), "footer not muted")
+						prev := Variant(expanded, "a.go", "eight")
+						require.Thatf(t, strings.Contains(ansi.Strip(d.Line(hit.row-1)), prev), "footer not below %s:\n%s", prev, plain)
+						span, _ := d.Span(hit.row)
+						require.That(t, !span.Content, "folding control is selectable")
+						ids = append(ids, a.FoldID)
+					case a.CopyOnly && a.Text == code && button == "Copy":
+						copies++
+					case a.Text == "https://example.org" && button == "after":
+						link = true
+					}
+				}
+				require.That(t, undo == Variant(open, 1, 0), "missing or unnecessary header undo")
+				require.Thatf(t, copies == 2 && len(ids) == 2 && ids[0] != ids[1] && (link || role == "compaction"), "%s/%s: targets %v, copies=%d, link=%v\n%s", style, role, ids, copies, link, plain)
+				require.Thatf(t, strings.Count(plain, "eight") == 3 && strings.Count(plain, "nine") == Variant(open, 1, 0), "incorrect preview:\n%s", plain)
+				return ids[1]
+			}
+			id := check(80, false)
+			opts.Expanded[id] = true
+			check(80, true)
+			check(20, true)
+			delete(opts.Expanded, id)
+			check(20, false)
+		}
+	}
+}
+
+func TestCodeFooterAlignedWithCode(t *testing.T) {
+	items := []view.Item{{ID: "a", Role: "assistant", Text: "```python\n" + strings.Repeat("    data = json.load(config_file)\n", 40) + "```"}}
+	for _, lang := range []string{"en", "zh"} {
+		theme := testTheme()
+		if lang == "zh" {
+			theme.Language = i18n.Chinese
+		}
+		opts := Options{Width: 60, Expanded: map[string]bool{}}
+		for _, open := range []bool{false, true} {
+			doc := Transcript(items, theme, opts)
+			footer := doc.messageTargets[len(doc.messageTargets)-1]
+			require.That(t, footer.foldID != "" && footer.foldOffset == Variant(open, 41, 9), "footer moved off the code surface")
+			row := ansi.Strip(doc.Line(footer.row))
+			label := ansi.Cut(row, footer.start, footer.end)
+			want := Variant(open, "Collapse", "Show 32 more lines")
+			if lang == "zh" {
+				want = Variant(open, "收起", "展开剩余 32行")
+			}
+			pad := footer.end - footer.start - ansi.StringWidth(want) - 1
+			require.Thatf(t, pad > 0 && label == " "+want+strings.Repeat(" ", pad), "incorrect footer padding: %q", label)
+			header := ansi.Strip(doc.Line(footer.row - footer.foldOffset))
+			t.Logf("%s expanded=%t\n%s\n%s", lang, open, header, row)
+			opts.Expanded[footer.foldID] = true
+		}
+	}
+}
+
+func TestCodeFoldWrappedRowCount(t *testing.T) {
+	theme := testTheme()
+	theme.Language = i18n.Chinese
+	items := []view.Item{{ID: "one", Role: MarkdownRole, Text: "```\n" + strings.Repeat("row\n", 8) + strings.Repeat("x", 60)}}
+	var cache TranscriptCache
+	check := func(width int, want string) {
+		t.Helper()
+		doc := cache.Transcript(items, theme, Options{Width: width})
+		plain := ansi.Strip(doc.FullText())
+		checkWidth(t, plain, width)
+		require.Thatf(t, strings.Contains(plain, want), "missing %q in %s", want, plain)
+	}
+	check(80, "展开剩余 1行")
+	check(45, "展开剩余 2行")
+	items[0].Text += "\nmore"
+	check(45, "展开剩余 3行")
+}
+
+func TestStreamingCodeFoldsByMessage(t *testing.T) {
+	text := "```go\n" + strings.Repeat("row\n", 8) + "tail"
+	items := []view.Item{{ID: "one", Role: "assistant", Text: text}, {ID: "two", Role: "assistant", Text: text}}
+	var cache TranscriptCache
+	opts := Options{Width: 60, Expanded: map[string]bool{}}
+	doc := cache.Transcript(items, testTheme(), opts)
+	var ids []string
+	for _, target := range doc.messageTargets {
+		if target.foldID != "" {
+			ids = append(ids, target.foldID)
+		}
+	}
+	require.That(t, len(ids) == 2 && ids[0] != ids[1], "messages share a fold")
+	require.That(t, strings.Count(ansi.Strip(doc.FullText()), "Show 1 more line") == 2, "wrong singular count")
+	opts.Expanded[ids[1]] = true
+	doc = cache.Transcript(items, testTheme(), opts)
+	require.That(t, strings.Count(ansi.Strip(doc.FullText()), "tail") == 1, "expanded both messages")
+	items[1].Text += "\nnew"
+	doc = cache.Transcript(items, testTheme(), opts)
+	plain := ansi.Strip(doc.FullText())
+	require.Thatf(t, strings.Count(plain, "tail") == 1 && strings.Contains(plain, "new"), "lost expansion:\n%s", plain)
 }
 
 func TestAssistantStatsInTitleAndCache(t *testing.T) {

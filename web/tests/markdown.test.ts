@@ -4,7 +4,7 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import Markdown from '@/ui/Markdown.vue'
-import { addCopyButtons, cachedMarkdown, markdownStats } from '@/ui/markdownView'
+import { addCodeButtons, cachedMarkdown, markdownStats } from '@/ui/markdownView'
 import { _languagesSettled } from '@/lib/highlight'
 import { renderMarkdown } from '@/lib/markdown'
 
@@ -15,6 +15,66 @@ function dom(html: string) {
 }
 
 describe('streaming Markdown', () => {
+  it('folds long blocks independently and keeps their controls through streaming and completion', async () => {
+    const eight = 'const x = 1\n'.repeat(8)
+    const long = '```js\n' + eight + 'const y = 2\n'
+    const text = '```\n' + eight + '```\n\n' + long + '```\n\n' + long
+    const w = mount(Markdown, { props: { id: 'one', text, streaming: true } })
+    await nextTick()
+    const toggles = () => w.findAll('button[data-code-fold]')
+    expect(toggles()).toHaveLength(2)
+    expect(w.findAll('pre > code + button[data-code-fold]')).toHaveLength(2)
+    expect(w.find('[data-code-bar] [data-code-collapse]').exists()).toBe(false)
+    const blocks = w.findAll('pre code')
+    expect(blocks[1].get('[hidden]').element.textContent).toBe('const y = 2\n')
+    expect(blocks[1].find('[hidden] .hljs-keyword').exists()).toBe(true)
+    const fold = toggles()[1].element
+    expect(toggles()[1].text()).toBe('Show 1 more line')
+    await w.setProps({ text: text + '\nmore' })
+    await vi.waitFor(() => expect(toggles()[1].text()).toBe('Show 3 more lines'))
+    expect(toggles()[1].element).toBe(fold)
+    await toggles()[1].trigger('click')
+    expect(w.findAll('pre code')[2].find('[hidden]').exists()).toBe(false)
+    const states = () => toggles().map(b => b.attributes('aria-expanded'))
+    expect(states()).toEqual(['false', 'true'])
+    const collapse = w.get('[data-code-collapse]').element
+    await w.setProps({ text: text + '\nmore\nlast\n```' })
+    await vi.waitFor(() => expect(w.text()).toContain('last'))
+    expect(w.get('[data-code-collapse]').element).toBe(collapse)
+    expect(states()).toEqual(['false', 'true'])
+    await w.setProps({ streaming: false, text: text + '\nmore\nlast\n```\n\nDone' })
+    expect(w.get('p:last-child').text()).toBe('Done')
+    expect(toggles()[1].element).toBe(fold)
+    expect(w.get('[data-code-collapse]').element).toBe(collapse)
+    expect(states()).toEqual(['false', 'true'])
+    await toggles()[1].trigger('click')
+    expect(toggles()[1].text()).toBe('Show 4 more lines')
+    expect(states()).toEqual(['false', 'false'])
+    await toggles()[0].trigger('click')
+    expect(w.findAll('[data-code-bar] [data-code-collapse]')).toHaveLength(1)
+    await w.setProps({ id: 'two' })
+    expect(w.find('[data-code-collapse]').exists()).toBe(false)
+    expect(states()).toEqual(['false', 'false'])
+    w.unmount()
+  })
+
+  it('keeps the same fold when a nested fence grows without adding a line', async () => {
+    const text = '> ~~~\n' + '> line\n'.repeat(8) + '> part'
+    const w = mount(Markdown, { props: { text, streaming: true } })
+    try {
+      await nextTick()
+      const fold = w.get('[data-code-fold]').element
+      await w.setProps({ text: text + 'ial' })
+      await vi.waitFor(() => expect(w.get('[data-code-tail]').text()).toBe('partial'))
+      expect(w.get('[data-code-fold]').element).toBe(fold)
+      expect(fold.textContent).toBe('Show 1 more line')
+      await w.get('[data-code-fold]').trigger('click')
+      expect(w.get('[data-code-tail]').attributes('hidden')).toBeUndefined()
+    } finally {
+      w.unmount()
+    }
+  })
+
   it.each([false, true])('matches full rendering after random appends (previewFiles=%s)', async (previewFiles) => {
     const samples = [
       '# 标题\r\n\r\nfirst **bold**\n#not a heading\n---\n\n~~deleted~~\0🐈',
@@ -39,7 +99,7 @@ describe('streaming Markdown', () => {
           await w.setProps({ text })
           await vi.advanceTimersByTimeAsync(300)
           const full = dom(renderMarkdown(text, previewFiles))
-          addCopyButtons(full)
+          addCodeButtons(full)
           expect(root.innerHTML, text).toBe(full.innerHTML)
           expect(root.querySelector('script, img, svg, [onerror], [onload], [href^="javascript:"]')).toBeNull()
         }

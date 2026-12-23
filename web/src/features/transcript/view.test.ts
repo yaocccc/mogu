@@ -169,6 +169,31 @@ describe('TranscriptView', () => {
     expect(copy).toHaveBeenCalledExactlyOnceWith(source)
   })
 
+  it('copies the complete folded code and localizes the toggle without losing expansion', async () => {
+    const copy = vi.spyOn(uiStore, 'copy').mockResolvedValue(undefined)
+    const source = 'line\n'.repeat(8) + '    hidden\n'
+    const w = view([{ id: 'long', role: 'assistant', text: '```\n' + source + '```' }])
+    await nextTick()
+    const fold = () => w.get('button[data-code-fold]')
+    expect(fold().text()).toBe('Show 1 more line')
+    expect(w.get('[data-code-bar]').text()).toBe('Copy')
+    await w.get('[data-code-copy]').trigger('click')
+    expect(copy).toHaveBeenCalledExactlyOnceWith(source)
+    await fold().trigger('click')
+    language.value = 'zh'
+    await nextTick()
+    expect(fold().text()).toBe('收起')
+    expect(w.findAll('[data-code-fold]')).toHaveLength(1)
+    const collapse = w.get('[data-code-bar] [data-code-collapse]')
+    expect(collapse.text()).toBe('收起')
+    await collapse.trigger('click')
+    expect(w.find('[data-code-collapse]').exists()).toBe(false)
+    expect(fold().text()).toBe('展开剩余 1行')
+    await fold().trigger('click')
+    await w.setProps({ session: 'another' })
+    expect(fold().attributes('aria-expanded')).toBe('false')
+  })
+
   it('renders finished Markdown once', async () => {
     const items: Item[] = [{ id: 'once/0', role: 'assistant', text: 'cached *text*' }]
     const w = view(items)

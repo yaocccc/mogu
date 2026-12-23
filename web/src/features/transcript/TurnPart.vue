@@ -18,11 +18,11 @@ const emit = defineEmits<{ previewFile: [path: string] }>()
     <p class="mb-1 flex items-center gap-1.5 text-meta font-medium text-danger">
       <Icon name="alert" :size="13" />{{ t('Response ended with an error', '回复因错误结束') }}
     </p>
-    <Markdown v-if="part.item.text" :id="part.item.id" :text="part.item.text" :streaming="part.item.running" compact />
+    <Markdown v-if="part.item.text" :key="foldScope(props)" :id="part.item.id" :text="part.item.text" :streaming="part.item.running" compact />
   </div>
   <div v-else class="my-1" data-role="reply">
     <Markdown
-      :id="part.item.id" :text="part.item.text ?? ''" :streaming="part.item.running"
+      :key="foldScope(props)" :id="part.item.id" :text="part.item.text ?? ''" :streaming="part.item.running"
       :preview-files="previewFiles" @preview-file="emit('previewFile', $event)"
     />
   </div>
