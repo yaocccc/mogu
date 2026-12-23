@@ -15,35 +15,50 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestCodexCompactColdAndLive(t *testing.T) {
+func TestCodexCompactColdRejectedAndLiveSucceeds(t *testing.T) {
 	e := queueEdgeFixture(t)
 	blockOldSessionLocks(t, filepath.Join(e.root, "home"))
 	m := discoveredCodex(t, e)
-	require.That(t, !m.ReadOnly && m.Phase == proto.PhaseCold, m)
+	require.That(t, !m.ReadOnly && m.Phase == proto.PhaseCold && !m.Actions.Compact, m)
 	p := proto.CompactParams{Session: m.Session, Instructions: "keep details"}
 	err := e.w.wait(e.w.send(proto.MethodSessionCompact, p), nil)
 	require.That(t, err != nil && err.Code == proto.CodeBadRequest && strings.Contains(err.Message, "instructions"), err)
 	p.Instructions = ""
+	err = e.w.wait(e.w.send(proto.MethodSessionCompact, p), nil)
+	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "writer_inactive", err)
+	require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "thread/compact/start") == 0, "cold compact started a writer")
+
+	// Resume normal execution first so compaction runs against an active live writer.
+	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live", m.SelectionVersion)
+	live := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
+	})
+	baseItems := len(live.Items)
+
 	release := daemon.HoldWriterCleanup(t, e.s, "cx")
 	err = e.w.wait(e.w.send(proto.MethodSessionCompact, p), nil)
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "cleanup_pending", err)
 	release()
-	require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "thread/compact/start") == 0, "opened a blocked writer")
+	require.That(t, e.cxCount(t, "thread/compact/start") == 0, "compacted a blocked writer")
 
 	for n := 1; n <= 2; n++ {
 		e.w.call(proto.MethodSessionCompact, p, nil)
 		s := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
-			return !s.Meta.Compacting && !s.Meta.Busy && len(s.Items) == n+1
+			return !s.Meta.Compacting && !s.Meta.Busy && len(s.Items) == baseItems+n
 		})
-		require.That(t, s.Meta.Phase == proto.PhaseLive && s.Meta.NativeID == m.NativeID && s.Items[0].Text == "CLI input" && s.Items[n].Role == "compaction", s)
+		require.That(t, s.Meta.Phase == proto.PhaseLive && s.Meta.NativeID == m.NativeID && s.Items[0].Text == "CLI input" && s.Items[baseItems+n-1].Role == "compaction", s)
 	}
-	require.That(t, e.cxCount(t, "thread/resume") == 1 && e.cxCount(t, "thread/compact/start") == 2 && e.cxCount(t, "turn/start") == 0 && e.cxCount(t, "create") == 0, "wrong native calls")
+	require.That(t, e.cxCount(t, "thread/resume") == 1 && e.cxCount(t, "thread/compact/start") == 2 && e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "create") == 0, "wrong native calls")
 	e.submitCompleted(t, m.Session, e.cx, "after", "after compact", m.SelectionVersion)
 }
 
 func TestCodexCompactBusyAndAbort(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
+	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live", m.SelectionVersion)
+	e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
+	})
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true})
 	p := proto.CompactParams{Session: m.Session}
 	id := e.w.send(proto.MethodSessionCompact, p)
@@ -61,7 +76,7 @@ func TestCodexCompactBusyAndAbort(t *testing.T) {
 	}
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session, BindingEpoch: &meta.BindingEpoch}, nil)
 	require.That(t, e.w.wait(id, nil) != nil, "interruption reported success")
-	require.That(t, !e.w.snapshot(m.Session).Meta.Compacting && e.cxCount(t, "turn/start") == 0 && e.cxCount(t, "thread/compact/start") == 1, "overlap or stale status")
+	require.That(t, !e.w.snapshot(m.Session).Meta.Compacting && e.cxCount(t, "turn/start") == 1 && e.cxCount(t, "thread/compact/start") == 1, "overlap or stale status")
 
 	e.submit(m.Session, e.cx, "active", "active", m.SelectionVersion, "accepted")
 	e.submit(m.Session, e.cx, "queued", "queued", m.SelectionVersion, "queued")
@@ -72,6 +87,10 @@ func TestCodexCompactBusyAndAbort(t *testing.T) {
 func TestCodexCompactSurvivesDisconnect(t *testing.T) {
 	e := queueEdgeFixture(t)
 	m := discoveredCodex(t, e)
+	e.submitCompleted(t, m.Session, e.cx, "resume", "resume live", m.SelectionVersion)
+	e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
+	})
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"holdTurn": true})
 	other := recoveryPeer(t, e.fixture)
 	other.send(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session})
@@ -116,6 +135,10 @@ func TestCodexCompactFailure(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := discoveredCodex(t, e)
+			e.submitCompleted(t, m.Session, e.cx, "resume", "resume live", m.SelectionVersion)
+			e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+				return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
+			})
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{mode: true})
 			err := e.w.wait(e.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}), nil)
 			require.That(t, err != nil && (mode != "lostTurnAck" || err.Reason == "delivery_unknown"), err)
@@ -238,13 +261,13 @@ func TestPiCompactRejectsConcurrentRequestsAndNoPipeline(t *testing.T) {
 	require.That(t, slices.Equal(prompts, []string{"seed prompt", "certify selection", "after compact"}), prompts)
 }
 
-func TestPiCompactColdSessionAndUnrelatedSessionIsolation(t *testing.T) {
+func TestPiCompactColdRejectedAndUnrelatedSessionIsolation(t *testing.T) {
 	e := edgeBackendFixture(t, func(c *daemon.Config) {
 		c.BackendConfigs[0].Bin = heldPiCompactScript(t, c.BackendConfigs[0].Bin)
 	})
 	p := piScenarioRun{t: t, edgeFixture: e}
 
-	// Session A: cold Pi session with applied selection.
+	// Session A: cold Pi session with applied selection must not advertise or start compact.
 	a := e.newEdgeSession(e.pi, "sess-a")
 	e.submitCompleted(t, a.Session, e.pi, "a-seed", "a seed", a.SelectionVersion)
 	e.submitCompleted(t, a.Session, e.pi, "a-certify", "a certify", a.SelectionVersion)
@@ -253,8 +276,16 @@ func TestPiCompactColdSessionAndUnrelatedSessionIsolation(t *testing.T) {
 	})
 	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: a.Session}, nil)
 	coldA := e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Phase == proto.PhaseCold && s.Meta.Actions.Compact
+		return s.Meta.Phase == proto.PhaseCold && s.Meta.Actions.Commands
 	}).Meta
+	require.That(t, !coldA.Actions.Compact && !coldA.Actions.CompactInstructions, coldA.Actions)
+	startsBefore := len(p.journal("start"))
+	coldErr := e.w.wait(e.w.send(proto.MethodSessionCompact, proto.CompactParams{
+		Session: a.Session, Instructions: "cold-a",
+	}), nil)
+	require.That(t, coldErr != nil && coldErr.Code == proto.CodeUnavailable && coldErr.Reason == "writer_inactive", coldErr)
+	require.That(t, len(p.journal("start")) == startsBefore && len(p.journal("compact")) == 0,
+		"cold compact started a writer or ran compact")
 
 	// Session B: unrelated session that must stay usable while A is compacting.
 	b := e.newEdgeSession(e.pi, "sess-b")
@@ -264,16 +295,21 @@ func TestPiCompactColdSessionAndUnrelatedSessionIsolation(t *testing.T) {
 		return !s.Meta.Busy && s.Meta.Actions.Compact
 	})
 
+	// Resume session A via a normal turn, then run live compaction while B remains unaffected.
+	e.submitCompleted(t, a.Session, e.pi, "a-resume", "a resume", a.SelectionVersion)
+	e.w.until(a.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
+	})
+
 	gate := filepath.Join(e.root, "hold-compact")
 	entered := filepath.Join(e.root, "compact-entered")
 	require.NoError(t, os.WriteFile(gate, []byte("1"), 0600))
 	t.Cleanup(func() { _ = os.Remove(gate) })
 
-	// Cold compaction on session A opens writer, runs compact, and rejects duplicates on A.
 	compactA := e.w.send(proto.MethodSessionCompact, proto.CompactParams{
-		Session: a.Session, Instructions: "cold-a",
+		Session: a.Session, Instructions: "live-a",
 	})
-	waitFor(t, 5*time.Second, "cold Pi compact entered", func() bool {
+	waitFor(t, 5*time.Second, "live Pi compact entered", func() bool {
 		_, err := os.Stat(entered)
 		return err == nil
 	})

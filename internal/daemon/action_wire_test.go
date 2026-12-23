@@ -173,12 +173,14 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 		e := queueEdgeFixture(t)
 		m := discoveredCodex(t, e)
 		ready := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
-			return s.Meta.Actions.Compact
+			return s.Meta.Actions.Fork
 		}).Meta
 		require.That(t, ready.Phase == proto.PhaseCold && ready.Actions == (proto.SessionActions{
-			Fork: true, Compact: true,
+			Fork: true,
 		}), ready)
-		require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "thread/compact/start") == 0, "declaration started a writer")
+		err := e.w.wait(e.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}), nil)
+		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "writer_inactive", err)
+		require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "thread/compact/start") == 0, "cold compact or declaration started a writer")
 	})
 	t.Run("partial", func(t *testing.T) {
 		e := limitedActions(t)

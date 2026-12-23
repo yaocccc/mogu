@@ -398,10 +398,6 @@ func (t *tab) clearRequestFlags(r request, staleSubmit bool) {
 		}
 	case proto.MethodSessionCommands:
 		t.commandsLoading = false
-	case proto.MethodSessionCompact:
-		if r.compact != nil && t.owner.compactReq == r.compact {
-			t.owner.compactReq = nil
-		}
 	case proto.MethodSessionOpen:
 		t.opening = false
 	case proto.MethodSessionNew:

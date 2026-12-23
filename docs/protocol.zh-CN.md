@@ -383,7 +383,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 | --- | --- | --- |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | 中止当前运行。即使是纯 Pi 句柄也可指定所显示的写者代次和正在运行的操作 ID。不匹配时不停止任何内容，返回 `unavailable`，原因分别为 `stale_binding` 或 `stale_operation`。两者均省略时，请求作用于当前运行。 |
 | `session.dequeue` | `{"session","target"?}` | 取回 Pi 原生队列的插话和追加消息，不启动写者。客户端在当前轮运行期间也能对未隐藏的纯 Pi 别名执行此操作。匹配的提交以 `failed` / `dequeued` 终结；只恢复响应返回的正文，不要再按回执恢复一次。 |
-| `session.compact` | `{"session","instructions"?,"target"?}` | 压缩上下文。Pi 可传 `instructions`；Codex 不支持自定义说明，请省略该字段。每个会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发请求会立即返回 `busy` 而不排队。压缩完成后才返回成功。 |
+| `session.compact` | `{"session","instructions"?,"target"?}` | 在现有活跃且空闲的写者上压缩上下文；不会为冷会话或无写者草稿启动写者（直接返回 `unavailable` / `writer_inactive`）。Pi 可传 `instructions`；Codex 不支持自定义说明，请省略该字段。每个会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发请求会立即返回 `busy` 而不排队。压缩完成后才返回成功。 |
 | `session.models` | `{"session"}` | 列出模型 |
 | `session.commands` | `{"session","target"?}` | agent 提供的斜杠命令 |
 

@@ -109,8 +109,11 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 			cold := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
 				return s.Meta.Phase == proto.PhaseCold && s.Meta.Actions.Commands
 			}).Meta
-			require.That(t, cold.Actions.Compact && cold.Actions.Fork && !cold.Actions.Dequeue &&
+			require.That(t, !cold.Actions.Compact && !cold.Actions.CompactInstructions && cold.Actions.Fork && !cold.Actions.Dequeue &&
 				len(p.journal("start")) == 1 && cold.NativeID == m.NativeID, cold)
+			coldCompactErr := p.w.wait(p.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: observedOwner(cold)}), nil)
+			require.That(t, coldCompactErr != nil && coldCompactErr.Code == proto.CodeUnavailable && coldCompactErr.Reason == "writer_inactive", coldCompactErr)
+			require.That(t, len(p.journal("start")) == 1, "cold compact restarted the cold writer")
 			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(ready)})
 			require.That(t, len(p.journal("start")) == 1, "stale live command restarted the cold writer")
 			// This fixture deliberately drops native settings on restart. A

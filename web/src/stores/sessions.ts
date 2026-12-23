@@ -221,9 +221,7 @@ export function queuedTexts(meta: { steering?: string[] | null; followUp?: strin
 // the next send. A new subscription or a revoked grant retires old callbacks.
 let actionVersion = 0
 export function sessionAction(tab: Tab | null | undefined, name: keyof SessionActions) {
-  const actions = tabMeta(tab)?.actions
-  if (actions?.[name] !== true) return
-  if (name === 'compactInstructions' && actions.compact !== true) return
+  if (tabMeta(tab)?.actions?.[name] !== true) return
   return actionOwner(tab, name)
 }
 
@@ -233,6 +231,7 @@ function actionOwner(tab: Tab | null | undefined, name: keyof SessionActions) {
       !meta?.phase || meta.session !== tab.session || meta.readOnly) return
   if (meta.logicalId && tab.logicalId && meta.logicalId !== tab.logicalId) return
   if (name === 'commands' && meta.phase !== 'live') return
+  if (name === 'compactInstructions' && meta.actions?.compact !== true) return
   const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase, selectionVersion: meta.selectionVersion ?? 0 }
   const key = JSON.stringify([connection.generation, tab.actionVersions?.[name], tab.id, tab.session, tab.logicalId, meta.logicalId, meta.source, target])
   return { key, params: { session: tab.session, target } }
@@ -1075,28 +1074,12 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   // Re-granting the same action after a denial must not revive an in-flight
   // callback. Unrelated changes (including streaming) leave its stamp alone.
   const m = snap.meta
-  if (!patch) {
-    tab.actionVersions = {}
-  } else if (tab.actionVersions && (Boolean(previous?.readOnly) !== Boolean(m?.readOnly) ||
-      (previous?.phase === 'live' && m?.phase !== 'live'))) {
-    tab.actionVersions = {}
-  }
-  if (tab.actionVersions && m && (!patch || patch.meta)) {
-    const actions = m.actions ?? {}
+  if (!patch) tab.actionVersions = {}
+  if (tab.actionVersions && m?.actions && (!patch || patch.meta)) {
     const sameTarget = patch && previous && !previous.readOnly && previous.phase === m.phase &&
       previous.bindingEpoch === m.bindingEpoch && previous.selectionVersion === m.selectionVersion
-    for (const name of Object.keys(actions) as (keyof SessionActions)[]) {
-      if (actions[name] && !(sameTarget && previous?.actions?.[name])) tab.actionVersions[name] = ++actionVersion
-    }
-    // Go uses json:"actions,omitzero", so an empty action set omits m.actions
-    // entirely on full meta updates. Retire any previously granted action absent now.
-    if (previous?.actions) {
-      for (const name of Object.keys(previous.actions) as (keyof SessionActions)[]) {
-        if (previous.actions[name] && !actions[name]) {
-          if (name === 'dequeue' && !(m.steering?.length || m.followUp?.length)) continue
-          tab.actionVersions[name] = ++actionVersion
-        }
-      }
+    for (const name of Object.keys(m.actions) as (keyof SessionActions)[]) {
+      if (m.actions[name] && !(sameTarget && previous?.actions?.[name])) tab.actionVersions[name] = ++actionVersion
     }
   }
   tab.snapshot = markRaw(snap)

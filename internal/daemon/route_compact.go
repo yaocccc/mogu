@@ -14,14 +14,26 @@ type compactRequest struct {
 	instructions string
 }
 
-// Reserve the write slot across cold resume and the entire native operation.
-// A session allows at most one active compaction; concurrent or incompatible
-// requests fail busy immediately rather than entering a waiting queue.
+// Manual compaction is an immediate control operation on a live, idle writer.
+// Never start a cold writer for compaction; concurrent or incompatible requests
+// fail immediately rather than entering a waiting queue.
 func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) error {
 	r := &h.routes
 	caps := h.ownerCapabilities()
 	if err := checkCompact(caps, v.Instructions); err != nil {
 		return err
+	}
+	if r.writeFenced() || r.mutating() {
+		return logicalUnavailable("binding_closing")
+	}
+	if r.hasDebt() || r.unresolved() {
+		return catalog.ErrUnresolved
+	}
+	if r.opening != "" || r.control.phase == controlOpening || h.phase == proto.PhaseStarting {
+		return driver.ErrBusy
+	}
+	if r.writer == nil || h.phase != proto.PhaseLive {
+		return logicalUnavailable("writer_inactive")
 	}
 	if h.compactBusy() {
 		return driver.ErrBusy
@@ -30,55 +42,15 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 	if err != nil {
 		return err
 	}
+	if !h.writerMatchesRef(m) {
+		return logicalUnavailable("binding_changed")
+	}
 	c := &compactRequest{peer: p, id: request, instructions: v.Instructions}
 	r.control = routeControl{phase: controlCompact, compact: c}
-	if r.writer == nil {
-		h.openRouteWriter(m, func(err error) {
-			if err != nil {
-				if errors.Is(err, driver.ErrBusy) {
-					err = problem(proto.CodeReadOnly, "native writer unavailable")
-				}
-				h.finishCompact(c, err)
-				return
-			}
-			h.runCompact(m)
-		})
-		h.publish()
-	} else {
-		h.runCompact(m)
-	}
-	return nil
-}
-
-func (h *handle) finishCompact(c *compactRequest, err error) {
-	r := &h.routes
-	if r.control.phase == controlCompact && r.control.compact == c {
-		r.control = routeControl{}
-	}
-	h.publish()
-	c.peer.reply(c.id, nil, routeError(err))
-}
-
-func (h *handle) runCompact(m catalog.NativeRef) {
-	r := &h.routes
-	w, epoch, id := r.writer, r.epoch, h.logicalID
-	caps, request := h.ownerCapabilities(), r.control.compact
-	if !h.writerMatchesRef(m) {
-		h.finishCompact(request, logicalUnavailable("binding_changed"))
-		return
-	}
-	if err := checkCompact(caps, request.instructions); err != nil {
-		h.finishCompact(request, err)
-		return
-	}
-	if r.live.compacting() {
-		h.finishCompact(request, driver.ErrBusy)
-		return
-	}
-	draft := h.creation != nil
+	w, epoch, id, draft := r.writer, r.epoch, h.logicalID, h.creation != nil
 	h.publish()
 	h.ops.Go(func() {
-		// A disconnected requester must not cancel or replay an admitted turn.
+		// A disconnected requester must not cancel or replay an admitted operation.
 		ctx := h.s.ctx
 		var err error
 		if draft {
@@ -101,7 +73,7 @@ func (h *handle) runCompact(m catalog.NativeRef) {
 			err = h.s.index.CheckTail(ctx, id)
 		}
 		if err == nil {
-			err = w.Compact(ctx, request.instructions)
+			err = w.Compact(ctx, c.instructions)
 		}
 		compactErr := func(detached bool) error {
 			switch {
@@ -114,9 +86,19 @@ func (h *handle) runCompact(m catalog.NativeRef) {
 			}
 		}
 		if !h.post(func() {
-			h.finishCompact(request, compactErr(false))
+			h.finishCompact(c, compactErr(false))
 		}) {
-			request.peer.reply(request.id, nil, routeError(compactErr(true)))
+			c.peer.reply(c.id, nil, routeError(compactErr(true)))
 		}
 	})
+	return nil
+}
+
+func (h *handle) finishCompact(c *compactRequest, err error) {
+	r := &h.routes
+	if r.control.phase == controlCompact && r.control.compact == c {
+		r.control = routeControl{}
+	}
+	h.publish()
+	c.peer.reply(c.id, nil, routeError(err))
 }

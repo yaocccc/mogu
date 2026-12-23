@@ -43,7 +43,7 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	// SelectionApplied excludes hidden histories, even if the cached
 	// certificate predates the hide. Other owners need no such certificate.
 	settings := draft || !caps.RequireAppliedSelection || !h.hidden && c.applied && !r.hasWork()
-	compact := caps.Compact && settings && !h.compactBusy()
+	compact := live && r.writer != nil && caps.Compact && settings && !h.compactBusy()
 	return proto.SessionActions{
 		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && !r.control.opensWriter(),
 		Commands:            caps.Commands && settings && !r.control.opensWriter(),

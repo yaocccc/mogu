@@ -34,7 +34,6 @@ type delayedHistory struct{ gen, version uint64 }
 type request struct {
 	tree                     *draftTree
 	wake                     *commandWake
-	compact                  *compactCall
 	preview                  *imagePreview // one fs.preview click, not just a tab or path
 	activeCache              map[string]int64
 	titleTabs                map[string]int // logical ID -> requesting tab
