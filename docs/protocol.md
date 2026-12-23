@@ -193,7 +193,7 @@ For a linked [Git worktree](#git-worktrees), pass the selected project's absolut
 `session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,thinking?}` accepts `next`, `steer` or `followUp`. Check two optional hints in the session metadata at the current `revision`:
 
 - `switchState` describes routing (`waiting`, `preparing`, `dispatching`, `blocked` or `unknown`). If absent, do not infer a state or permission to write.
-- `intents` lists the intents currently available for plain input. Default to `next` except for an eligible busy Pi file session, which keeps its `steer` default.
+- `intents` lists the intents currently available for plain input. When idle, submit `next`; when busy with a matching active route and thinking level, clients prefer advertised `steer`, then `next`, then `followUp`; when the target route or thinking level differs from the active turn, always submit `next`.
 
 During handoff, route selections and `next` inputs can queue. The daemon refuses `steer` and `followUp`, which require a matching active configuration. If a Pi extension command or input hook handles the input (`handled`), the operation immediately becomes `completed` without a history entry.
 
@@ -208,7 +208,7 @@ The daemon keeps queue bodies only in memory. **Keep a local copy until native a
 
 | Observed state | Client action |
 | --- | --- |
-| `queued` and `queuePaused` | Offer `session.cancelPending {session,operationId}` for an undispatched entry or `session.resumePending {session}` for the queue. Wait for the user to choose. A new `next` joins the back of the queue. |
+| `queued` and `queuePaused` | Offer `session.cancelPending {session,operationId}` for an undispatched entry (including a queued head still in writer open or preflight before `send_attempting`; cancellation prevents native prompt dispatch while keeping any shared selection already published before preflight) or `session.resumePending {session}` once idle with no unresolved receipt. Keep `session.dequeue` strictly for already-accepted native queues. A new `next` joins the back of the queue. |
 | Cancellation reply lost | Query the original ID. A `cancelled` receipt confirms withdrawal. A missing preview alone proves nothing about delivery. |
 | `failed` with `dispatch_fenced` | The native send did not start. Return the saved input to the draft without resending. |
 | Idle, writable and queue empty | A new `next` can dispatch without an explicit resume. |

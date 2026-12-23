@@ -28,7 +28,7 @@ type routeExecution struct {
 // Keep native work separate from receipt writes. A finished turn may
 // still have a pending ledger update, and a queue can outlive the writer.
 func (r *routeState) inFlight() bool {
-	return r.stopping || r.control.phase != controlIdle || r.sending != nil || len(r.turns) > 0
+	return r.stopping || r.control.phase != controlIdle || r.sending != nil || r.opening != "" || len(r.turns) > 0
 }
 func (r *routeState) hasWork() bool { return r.inFlight() || r.queue.len() > 0 }
 func (d *routeDelivery) hasDebt() bool {
@@ -77,6 +77,12 @@ func (h *handle) routeAdmissionBusy() bool {
 	return h.routes.inFlight() || h.dialogOrRunActive()
 }
 
+// nextMustQueue reports whether an incoming ordinary next submission must join
+// the per-session FIFO instead of dispatching immediately.
+func (h *handle) nextMustQueue() bool {
+	return h.routeAdmissionBusy() || h.routes.settle != nil || h.routes.preflightProbes.Load() > 0 || h.routes.queue.len() > 0 || h.inflight > 0
+}
+
 // Without a turn ID the first accepted operation identifies the run even
 // when more steers join it. A terminal run stays in turns until idle is proven.
 func (r *routeState) unkeyedSteerTarget() string {
@@ -93,10 +99,14 @@ func (r *routeState) unkeyedSteerTarget() string {
 
 func (h *handle) activeIntentAvailable(route, thinking string) bool {
 	r := &h.routes
-	if h.observingRun() || r.writer != nil && r.writer.ExecutionPolicy().UnkeyedTurns && r.unkeyedSteerTarget() == "" {
+	if h.observingRun() || r.writer == nil || len(r.turns) == 0 ||
+		r.control.phase != controlIdle || r.stopping || r.writeFenced() {
 		return false
 	}
-	return r.control.phase != controlWithdrawal && !r.stopping && r.queue.len() == 0 && r.sending == nil && h.routeAdmissionBusy() && r.active == route && r.activeThinking == thinking
+	if r.writer.ExecutionPolicy().UnkeyedTurns && r.unkeyedSteerTarget() == "" {
+		return false
+	}
+	return r.queue.len() == 0 && r.sending == nil && r.active == route && r.activeThinking == thinking
 }
 
 func (h *handle) routePresentation() (string, []string) {
@@ -156,7 +166,7 @@ func (h *handle) routePresentation() (string, []string) {
 	if route.BackendID != source && (h.creation != nil || !h.canTransfer(&routeInput{member: catalog.NativeRef{Instance: source}, route: route})) {
 		return "blocked", nil
 	}
-	if !h.routeAdmissionBusy() && r.queue.len() == 0 || r.queue.hasRoom() {
+	if !h.nextMustQueue() || r.queue.hasRoom() {
 		intents = append(intents, "next")
 	}
 	if h.activeIntentAvailable(r.selected, r.thinking) {

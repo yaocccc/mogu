@@ -55,6 +55,17 @@ var (
 // Probe in parallel, preserving registry order in the reply. Even an adapter
 // that ignores cancellation cannot delay the picker past the directory budget.
 func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string) (routeDirectory, error) {
+	dir, err, _ := s.catalogForTracked(ctx, cwd, liveID, live, only, nil)
+	return dir, err
+}
+
+// catalogForTracked returns handedOff=true when ownership of calling doneProbe
+// has been transferred to a spawned probe goroutine's defer (after releasing
+// its scanner slot). Callers must invoke doneProbe if handedOff is false.
+func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string, doneProbe func()) (routeDirectory, error, bool) {
+	if err := ctx.Err(); err != nil {
+		return routeDirectory{}, err, false
+	}
 	instances := s.backends.Instances()
 	type result struct {
 		n int
@@ -69,9 +80,13 @@ func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver
 	probe, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	pending := 0
+	handedOff := false
 	for n, i := range instances {
 		if i.Driver == nil || only != "" && only != i.ID {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return routeDirectory{}, err, handedOff
 		}
 		var release func()
 		if s.scanner != nil {
@@ -79,15 +94,29 @@ func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver
 			release, ok = s.scanner.BeginModelProbe(i.ID)
 			if !ok {
 				if only != "" {
-					return routeDirectory{}, logicalUnavailable("model_catalog_unavailable")
+					return routeDirectory{}, logicalUnavailable("model_catalog_unavailable"), handedOff
 				}
 				continue
 			}
 		}
+		var goroutineDone func()
+		if doneProbe != nil && !handedOff {
+			goroutineDone = doneProbe
+			handedOff = true
+		}
 		pending++
 		go func() {
-			if release != nil {
-				defer release()
+			defer func() {
+				if release != nil {
+					release()
+				}
+				if goroutineDone != nil {
+					goroutineDone()
+				}
+			}()
+			if err := probe.Err(); err != nil {
+				ch <- result{n: n, invalid: err}
+				return
 			}
 			var models []driver.RouteModel
 			var err error
@@ -113,8 +142,12 @@ func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver
 			// check, however, cannot establish that a selected model is absent.
 			if only != "" {
 				switch {
+				case writerIdentityLost(err):
+					r.invalid = errors.Join(logicalUnavailable("model_catalog_unavailable"), err)
 				case errors.Is(err, context.DeadlineExceeded) || probe.Err() == context.DeadlineExceeded:
 					r.invalid = logicalUnavailable("model_catalog_timeout")
+				case errors.Is(err, driver.ErrClosed) || errors.Is(err, context.Canceled):
+					r.invalid = errors.Join(logicalUnavailable("model_catalog_unavailable"), err)
 				case err != nil || r.invalid != nil:
 					r.invalid = logicalUnavailable("model_catalog_unavailable")
 				}
@@ -156,11 +189,14 @@ wait:
 			}
 		}
 	}
+	if writerIdentityLost(invalid) {
+		return routeDirectory{}, invalid, handedOff
+	}
 	if only != "" && probe.Err() == context.DeadlineExceeded && (pending > 0 || ctx.Err() != nil) {
-		return routeDirectory{}, logicalUnavailable("model_catalog_timeout")
+		return routeDirectory{}, logicalUnavailable("model_catalog_timeout"), handedOff
 	}
 	if err := ctx.Err(); err != nil {
-		return routeDirectory{}, err
+		return routeDirectory{}, err, handedOff
 	}
 	dir.rows = []proto.ModelRoute{}
 	for n, part := range parts {
@@ -174,9 +210,9 @@ wait:
 		dir.rows = append(dir.rows, part...)
 	}
 	if len(dir.rows) == 0 && invalid != nil {
-		return routeDirectory{}, invalid
+		return routeDirectory{}, invalid, handedOff
 	}
-	return dir, nil
+	return dir, nil, handedOff
 }
 
 // Namespace is part of both the public route hash and the creation intent.

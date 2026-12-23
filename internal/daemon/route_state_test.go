@@ -20,7 +20,7 @@ func TestPiStoppedQueueDrain(t *testing.T) {
 	r := &h.routes
 	r.sending, r.unkeyedStarted = nil, false
 	r.turns = map[string][]catalog.Operation{"": {{ID: "run"}, {ID: "queued", Intent: "steer"}}}
-	r.nativeQueued = map[string][sha256.Size]byte{"queued": sha256.Sum256([]byte("pending"))}
+	r.nativeQueue.track("queued", "pending")
 	r.paused = true
 	h.publish()
 	require.That(t, h.snapshot.Meta.Busy, "paused queue without a settled event hid the running turn")
@@ -39,7 +39,7 @@ func TestPiStoppedQueueDrain(t *testing.T) {
 	d := h.beginWithdrawal()
 	r.sending = &routeInput{}
 	h.finishWithdrawal(&peer{ctx: t.Context(), out: make(chan outgoing, 1)}, 1, d, driver.QueueSnapshot{}, nil)
-	require.That(t, len(r.nativeQueued) == 0 && p.probe == probeBackoff && p.retained && p.delay < time.Second && r.settle.retryChan() != nil && h.snapshot.Meta.Busy, "draining the queue did not wake settlement or hid a pending write")
+	require.That(t, r.nativeQueue.empty() && p.probe == probeBackoff && p.retained && p.delay < time.Second && r.settle.retryChan() != nil && h.snapshot.Meta.Busy, "draining the queue did not wake settlement or hid a pending write")
 	r.sending = nil
 	h.publish()
 	require.That(t, h.snapshot.Meta.Status == proto.StatusIdle && r.inFlight() && len(r.turns[""]) == 2, "draining the queue reactivated or prematurely settled the turn")

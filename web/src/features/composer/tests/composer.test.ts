@@ -605,6 +605,28 @@ describe('running sessions', () => {
     expect(submitted(env)?.intent).toBe('next')
   })
 
+  it('a staged thinking change forces next instead of steering the active turn', async () => {
+    const { env, tab, w } = await routedBusy({ intents: ['steer', 'next', 'followUp'], selectedThinking: 'low' })
+    tab.staged = { routeId: 'r', thinking: 'high' }
+    await type(w, 'deeper')
+    expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/next turn/)
+    await w.get('[data-testid="send"]').trigger('click')
+    await flush()
+    const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true, thinking: ['low', 'high'] }
+    if (env.pending(Methods.SessionModels)) await env.reply(Methods.SessionModels, { routes: [route] })
+    await flush()
+    expect(submitted(env)).toMatchObject({ text: 'deeper', intent: 'next', thinking: 'high' })
+  })
+
+  it('chooses followUp only when neither steer nor next is advertised while running', async () => {
+    const { env, w } = await routedBusy({ intents: ['followUp'] })
+    await type(w, 'after')
+    expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/follow-up/)
+    await w.get('[data-testid="send"]').trigger('click')
+    await flush()
+    expect(submitted(env)).toMatchObject({ text: 'after', intent: 'followUp' })
+  })
+
   it('takes queued messages back into the draft with Alt+Up', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h3', { actions: { dequeue: true }, busy: true, steering: ['first'], followUp: ['second'] })

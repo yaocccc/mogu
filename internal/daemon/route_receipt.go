@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"errors"
 	"slices"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/session"
-	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -113,7 +111,9 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	if h.routes.sending != j {
 		return
 	}
+	j.endPreflight()
 	h.routes.sending = nil
+	h.routes.queue.releaseHeld(j)
 	handled := r.State == driver.Accepted && r.Disposition == driver.Handled
 	if r.State != driver.Accepted || handled {
 		h.routes.discardUnacceptedDisplay()
@@ -129,7 +129,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 			h.routes.startedAck(j.op.ID)
 		}
 		if r.Disposition == driver.Queued && j.op.Intent != "next" {
-			maputil.Put(&h.routes.nativeQueued, j.op.ID, sha256.Sum256([]byte(j.v.Text)))
+			h.routes.nativeQueue.track(j.op.ID, j.v.Text)
 		}
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
 		state = "accepted"
@@ -209,7 +209,7 @@ func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Op
 		to = "failed"
 	}
 	for _, o := range ops {
-		delete(h.routes.nativeQueued, o.ID)
+		h.routes.nativeQueue.forget(o.ID)
 		if h.routes.startedInput == o.ID {
 			h.routes.startedInput = ""
 		}
@@ -252,11 +252,12 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 		return
 	}
 	if j.op.Intent != "next" || j.op.State != "registered" && j.op.State != "queued" ||
-		j.op.OriginID != "" || r.mutating() || h.creation != nil || j.member.Key.ID == "" {
+		j.handoffLeader || r.mutating() || h.creation != nil || j.member.Key.ID == "" {
 		h.routeNotWritten(j, reason)
 		return
 	}
-	if !r.queue.reserve(j) {
+	held := r.queue.isHeld(j)
+	if !held && !r.queue.reserve(j) {
 		h.routeNotWritten(j, reason) // a known not-written reason clients restore
 		return
 	}
@@ -265,15 +266,20 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 		h.readFailedTransition(j, readRequeue, reason)
 		return
 	}
+	j.endPreflight()
 	r.sending = nil
-	r.queue.restoreReserved(j)
+	if held {
+		r.queue.restoreHeld(j)
+	} else {
+		r.queue.restoreReserved(j)
+	}
 	// The timer is only a wakeup. A head can run early or be replaced;
 	// another input's timer does not give this one retry eligibility.
-	if r.preflightRetry == nil {
+	if !r.paused && r.preflightRetry == nil {
 		p := &preflightRetry{delay: j.preflightBackoff}
 		r.preflightRetry = p
 		p.backoff(100*time.Millisecond, 10*time.Second)
-		j.retry, j.preflightBackoff = preflightRequeued, p.delay
+		j.preflightBackoff = p.delay
 	}
 	h.publish()
 	j.respond(statusOf(j.op), nil)
@@ -284,7 +290,7 @@ func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
 	defer h.routes.discardUnacceptedDisplay()
 	h.routes.notice = nil
-	h.routes.nativeQueued = nil
+	h.routes.nativeQueue.clear()
 	if h.routes.control.phase == controlWithdrawal {
 		h.routes.control = routeControl{}
 	}
@@ -305,7 +311,7 @@ func (h *handle) interruptRouteOperations() error {
 		}
 		delete(h.routes.turns, turn)
 	}
-	if h.routes.retryingNext() {
+	if h.routes.queuedHeadPreparing() {
 		// The lost writer was only reading. Preserve the paused head.
 		h.requeueBeforeDispatch(h.routes.sending, "writer_closed")
 		return nil
@@ -330,16 +336,24 @@ func (h *handle) interruptRouteOperations() error {
 		return catalog.ErrUnresolved
 	}
 	if j := h.routes.sending; j != nil && j.dispatch != dispatchRedirected {
-		to := "failed"
-		if j.op.State == "send_attempting" {
-			to = "unknown"
+		j.endPreflight()
+		if j.op.State != "send_attempting" {
+			// Definite non-delivery before the dispatch permit: delegate
+			// terminal persistence (with commit-lost readback and retry debt)
+			// to writeTerminal so the actor never wedges with a dead sending.
+			e := h.writeTerminal(j, "failed", "", "writer_closed")
+			h.routes.sending = nil
+			h.routes.queue.releaseHeld(j)
+			j.respond(statusOf(j.op), e)
+			return e
 		}
-		e := h.advance(j, to, "", "writer_closed")
+		e := h.advance(j, "unknown", "", "writer_closed")
 		j.respond(statusOf(j.op), e)
 		if e != nil {
 			return e
 		}
 		h.routes.sending = nil
+		h.routes.queue.releaseHeld(j)
 	}
 	return nil
 }

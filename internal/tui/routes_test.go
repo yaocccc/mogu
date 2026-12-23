@@ -990,6 +990,7 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 	t.Run("accepted steer", func(t *testing.T) {
 		m, d, x := setup(t, "accepted")
 		x.snapshot.Meta.Busy = true
+		x.snapshot.Meta.ActiveRoute = x.snapshot.Meta.SelectedRoute
 		drain(t, m, m.send(false))
 		var p proto.SubmitParams
 		expect(t, d, proto.MethodSessionSubmit, &p)

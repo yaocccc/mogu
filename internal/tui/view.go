@@ -622,11 +622,7 @@ func (m *Model) queueLines(t *tab, w int) []string {
 	height := max(4, min(9, m.height/3))
 	var entries []render.QueueEntry
 	hint := ""
-	for _, op := range meta.PendingOperations {
-		op = t.pendingStatus(op)
-		if op.State != "queued" || op.LogicalID != "" && !t.matchesOperation(op) {
-			continue
-		}
+	for _, op := range t.queuedNextOperations() {
 		preview := meta.QueuedPreviews[op.OperationID]
 		text := preview.Text
 		body, own := t.unsent[op.OperationID]
@@ -641,7 +637,7 @@ func (m *Model) queueLines(t *tab, w int) []string {
 		if text == "" {
 			text = m.tr("Message preview unavailable", "暂无消息预览")
 		}
-		if hint == "" {
+		if hint == "" && !meta.ReadOnly {
 			hint = key + render.Variant(own, m.tr(" · edit first", " · 编辑首条"), m.tr(" · cancel first", " · 撤回首条"))
 		}
 		detail := line(op.Thinking)

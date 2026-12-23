@@ -15,18 +15,27 @@ const (
 )
 
 // InputQueue belongs to one session actor. Only the server-wide byte
-// counter is shared. Reservations count against both byte budgets even
-// while a requeue is waiting for ledger readback, but are not visible yet.
+// counter is shared. Reservations count against both byte budgets while
+// waiting, while a popped head is held in preflight, and while a requeue
+// waits for ledger readback.
 type InputQueue struct {
 	waiting []*routeInput
+	held    *routeInput
 	bytes   int64
 	global  *atomic.Int64
 }
 
 func (q *InputQueue) len() int { return len(q.waiting) }
 
+func (q *InputQueue) heldCount() int {
+	if q.held != nil {
+		return 1
+	}
+	return 0
+}
+
 func (q *InputQueue) fits(count int, bytes int64) bool {
-	return len(q.waiting)+count <= maxQueuedInputs && q.bytes+bytes <= sessionQueueBytes
+	return len(q.waiting)+q.heldCount()+count <= maxQueuedInputs && q.bytes+bytes <= sessionQueueBytes
 }
 
 // Presentation only: a real submission must reserve its full size.
@@ -35,7 +44,7 @@ func (q *InputQueue) hasRoom() bool {
 }
 
 // A successful reservation ends in appendReserved, restoreReserved or
-// release. Teardown also covers a readback that never completed.
+// release. Teardown also covers a held preflight head or an incomplete readback.
 func (q *InputQueue) reserve(j *routeInput) bool {
 	if !q.fits(1, j.bytes) {
 		return false
@@ -74,10 +83,14 @@ func (q *InputQueue) find(id string) *routeInput {
 }
 
 // Remove a known input only after cancellation is confirmed or dispatch starts.
-func (q *InputQueue) remove(j *routeInput) {
+func (q *InputQueue) remove(j *routeInput) bool {
 	i := slices.Index(q.waiting, j)
+	if i < 0 {
+		return false
+	}
 	q.waiting = slices.Delete(q.waiting, i, i+1)
 	q.release(j)
+	return true
 }
 
 func (q *InputQueue) pop() *routeInput {
@@ -86,11 +99,41 @@ func (q *InputQueue) pop() *routeInput {
 	return j
 }
 
+// takeHead removes the next waiting input for preflight while retaining its
+// session slot and global byte quota until it is irreversibly dispatched,
+// cancelled, failed, redirected, or restored.
+func (q *InputQueue) takeHead() *routeInput {
+	j := q.waiting[0]
+	q.waiting = slices.Delete(q.waiting, 0, 1)
+	q.held = j
+	return j
+}
+
+func (q *InputQueue) isHeld(j *routeInput) bool {
+	return j != nil && q.held == j
+}
+
+func (q *InputQueue) restoreHeld(j *routeInput) {
+	if q.held != j {
+		return
+	}
+	q.held = nil
+	q.waiting = slices.Insert(q.waiting, 0, j)
+}
+
+func (q *InputQueue) releaseHeld(j *routeInput) {
+	if q.held != j {
+		return
+	}
+	q.held = nil
+	q.release(j)
+}
+
 func (q *InputQueue) teardown() {
 	if q.bytes > 0 {
 		q.global.Add(-q.bytes)
 	}
-	q.waiting, q.bytes = nil, 0
+	q.waiting, q.held, q.bytes = nil, nil, 0
 }
 
 // A batch is already charged globally. Snapshot operations and size before

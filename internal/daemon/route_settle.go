@@ -443,7 +443,7 @@ func (h *handle) probeRouteSettlement() {
 		// The pending count can omit steering. A snapshot conflicting
 		// with idle can veto it, never prove consumption or withdrawal.
 		r := &h.routes
-		matched, _ := matchNativeQueue(r.turns[p.turn], r.nativeQueued, *q)
+		matched, _ := r.nativeQueue.match(r.turns[p.turn], *q)
 		if slices.ContainsFunc(matched, func(op catalog.Operation) bool { return p.ids[op.ID] }) {
 			p.probe = probeHeld
 			p.retained, r.paused = true, true

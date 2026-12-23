@@ -310,6 +310,9 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.runPendingAction(t)
 	case match("app.message.dequeue") && t.ready && t.session != "":
 		if t.hasQueuedNext() {
+			if t.meta().ReadOnly {
+				return nil
+			}
 			return m.cancelNext(t)
 		}
 		if !t.actions().Dequeue {
