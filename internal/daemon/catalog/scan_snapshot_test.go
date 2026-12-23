@@ -67,7 +67,7 @@ func TestStableScanIsReadOnly(t *testing.T) {
 	require.That(t, scan(a), "missed activity or cwd change")
 	latest, err := s.Resolve(ctx, child.Key)
 	require.That(t, err == nil && latest.Activity == at && latest.ID == c.ID, latest, err)
-	member, err := s.CurrentMember(ctx, c.ID)
+	member, err := s.NativeRef(ctx, c.ID)
 	require.That(t, err == nil && member.Availability == "cwd_changed" && member.Instance == "a", member, err)
 	child.CWD = c.CWD
 	require.That(t, scan(a) && !scan(a), "recovery did not settle")
@@ -104,13 +104,13 @@ func TestScanSnapshotExcludesNewSessionsAndRechecksProbe(t *testing.T) {
 		return driver.Page{Entries: []driver.Metadata{newSession}}, nil
 	}
 	require.NoError(t, sc.scan(ctx, i, nil, func() {}))
-	m, err := s.CurrentMember(ctx, l.ID)
+	m, err := s.NativeRef(ctx, l.ID)
 	require.That(t, err == nil && m.Availability == "missing", m, err)
 	d.page = func(context.Context, string) (driver.Page, error) {
 		return driver.Page{Entries: []driver.Metadata{old, newSession}}, nil
 	}
 	require.NoError(t, sc.scan(ctx, i, nil, func() {}))
-	m, err = s.CurrentMember(ctx, l.ID)
+	m, err = s.NativeRef(ctx, l.ID)
 	require.That(t, err == nil && m.Availability == "available" && len(listing(t, s, "", false)) == 2, m, err)
 }
 

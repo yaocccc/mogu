@@ -139,7 +139,7 @@ func TestColdHandleReplacedOnReopenWithoutLeakingStaleEntry(t *testing.T) {
 	stale := newHandle(s, "", root)
 	stale.logicalID = row.ID
 	stale.availability = "history_unavailable"
-	stale.nativeRef = catalog.Member{Instance: "inst", Key: key, Availability: "available"}
+	stale.nativeRef = catalog.NativeRef{Instance: "inst", Key: key, Availability: "available"}
 	require.NoError(t, s.startHandle(stale))
 
 	p := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 8)}

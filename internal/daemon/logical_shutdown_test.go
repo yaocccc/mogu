@@ -85,7 +85,7 @@ func TestR5ReopenRetirementRefused(t *testing.T) {
 	h := newHandle(s, "", root)
 	h.logicalID, h.phase = row.ID, proto.PhaseFailed
 	h.listed.Phase = h.phase
-	h.nativeRef = catalog.Member{Instance: "cx", Key: driver.NativeKey{Kind: "codex", Namespace: root, ID: "old", Discriminator: "v"}}
+	h.nativeRef = catalog.NativeRef{Instance: "cx", Key: driver.NativeKey{Kind: "codex", Namespace: root, ID: "old", Discriminator: "v"}}
 	h.deferReceipt("not-settled", terminalWrite{kind: persistTerminal, op: catalog.Operation{ID: "not-settled"}}) // retire must refuse
 	s.byLogical[row.ID] = h
 	p := &peer{ctx: ctx}

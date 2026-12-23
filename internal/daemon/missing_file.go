@@ -28,22 +28,21 @@ func (s *Server) deleteMissingFile(ctx context.Context, file, id string) error {
 			return logicalUnavailable("unverified_identity")
 		}
 	}
-	row, err := s.index.Get(ctx, id)
-	if err != nil || row.Hidden {
+	sess, err := s.index.GetSession(ctx, id)
+	if err != nil || sess.Hidden {
 		return logicalUnavailable("delete_changed")
 	}
-	m, err := s.index.CurrentMember(ctx, id)
-	if err != nil || s.primaryFilePath(m) != file {
+	if !sess.Native.Present() || s.primaryFilePath(sess.Native) != file {
 		return logicalUnavailable("unverified_identity")
 	}
-	d := s.missingFileOwner(ctx, m)
+	d := s.missingFileOwner(ctx, sess.Native)
 	if d == nil {
 		return logicalUnavailable("unverified_identity")
 	}
-	return s.confirmMissingFile(ctx, row, m, d, byFile)
+	return s.confirmMissingFile(ctx, sess.Logical, sess.Native, d, byFile)
 }
 
-func (s *Server) missingFileOwner(ctx context.Context, m catalog.Member) nativeFileStore {
+func (s *Server) missingFileOwner(ctx context.Context, m catalog.NativeRef) nativeFileStore {
 	d := s.fileDeleteOwner(m)
 	if d == nil || !errors.Is(d.ProbeMetadata(ctx, m.Key), driver.ErrNotFound) {
 		return nil
@@ -51,7 +50,7 @@ func (s *Server) missingFileOwner(ctx context.Context, m catalog.Member) nativeF
 	return d
 }
 
-func (s *Server) confirmMissingFile(ctx context.Context, row catalog.Logical, m catalog.Member, d nativeFileStore, byFile bool) error {
+func (s *Server) confirmMissingFile(ctx context.Context, row catalog.Logical, m catalog.NativeRef, d nativeFileStore, byFile bool) error {
 	mutate := func(commit nativeCommit) error {
 		// The logical reservation is already held. Exclude a separate
 		// file handle (including an unbound draft) through commit.

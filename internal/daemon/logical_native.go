@@ -19,7 +19,7 @@ func (h *handle) nativeDeleteHint(file string) (bool, string) {
 	return h.s.fileDeleteOwner(h.nativeRef) != nil, h.s.deleteAllHint(h.logicalID, h.hidden, h.nativeRef)
 }
 
-func (s *Server) fileDeleteOwner(m catalog.Member) nativeFileStore {
+func (s *Server) fileDeleteOwner(m catalog.NativeRef) nativeFileStore {
 	if m.Availability != "available" && m.Availability != "missing" || s.backends == nil {
 		return nil
 	}
@@ -31,14 +31,14 @@ func (s *Server) fileDeleteOwner(m catalog.Member) nativeFileStore {
 	return d
 }
 
-func (s *Server) mutationWriterBlocked(m catalog.Member) bool {
+func (s *Server) mutationWriterBlocked(m catalog.NativeRef) bool {
 	d := s.fileDeleteOwner(m)
 	return d == nil || d.MutationFenced(m.Key) || s.blockedRouteWriter(m.Instance, m.Key)
 }
 
 // Never use a caller's file, or an instance alias, to authorize mutation.
 // Only the original instance can supply the storage namespace and locator.
-func (s *Server) deleteLogicalFile(ctx context.Context, row catalog.Logical, m catalog.Member, selected *session.MutationIdentity) error {
+func (s *Server) deleteLogicalFile(ctx context.Context, row catalog.Logical, m catalog.NativeRef, selected *session.MutationIdentity) error {
 	if d := s.missingFileOwner(ctx, m); d != nil {
 		return s.confirmMissingFile(ctx, row, m, d, false)
 	}
@@ -88,7 +88,7 @@ func (s *Server) deleteLogicalFile(ctx context.Context, row catalog.Logical, m c
 	return s.withLogicalMutation(ctx, row, false, check, mutate)
 }
 
-func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m catalog.Member, selected session.MutationIdentity, floor os.FileInfo, run func(session.FileMutation) error) error {
+func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m catalog.NativeRef, selected session.MutationIdentity, floor os.FileInfo, run func(session.FileMutation) error) error {
 	d := s.fileDeleteOwner(m)
 	if d == nil {
 		return logicalUnavailable("native_owner_unavailable")

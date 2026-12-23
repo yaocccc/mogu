@@ -70,7 +70,7 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 			h.logicalID = logical.ID
 			input := func(id string) *routeInput {
 				op := catalog.Operation{ID: id, LogicalID: logical.ID, Route: "route", Intent: "next", Version: logical.SelectionVersion}
-				return &routeInput{op: op, member: catalog.Member{Key: key, Instance: "worker"}, bytes: int64(len(id))}
+				return &routeInput{op: op, member: catalog.NativeRef{Key: key, Instance: "worker"}, bytes: int64(len(id))}
 			}
 			head := input("head")
 			head.op, _, err = index.RegisterOperation(ctx, head.op, []byte("head"))

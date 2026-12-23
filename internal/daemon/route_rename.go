@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"os"
 
 	"github.com/yaocccc/mogu/internal/proto"
@@ -31,16 +29,11 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 		return err
 	}
 	defer release()
-	m, err := s.index.CurrentMember(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := s.index.Get(ctx, id); err != nil {
-			return err
-		}
-		return logicalUnavailable("identity_pending")
-	}
+	sess, err := s.boundSession(ctx, id)
 	if err != nil {
 		return err
 	}
+	m := sess.Native
 	if m.Availability == "deleted" || m.Availability == "missing" {
 		return problem(proto.CodeNotFound, "session not found")
 	}

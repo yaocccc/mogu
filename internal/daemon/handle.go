@@ -26,7 +26,7 @@ type handle struct {
 	id, file                                  string
 	logicalID, parentID, source, availability string
 	projectCWD                                string            // immutable catalog ownership, independent of writer state
-	nativeRef                                 catalog.Member    // native identity selected for this view
+	nativeRef                                 catalog.NativeRef // native identity selected for this view
 	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
 	onStart                                   func()            // runs on the actor before initial publish and select
 	jobs                                      chan func()

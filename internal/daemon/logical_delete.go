@@ -17,17 +17,17 @@ type nativeDeleter interface {
 }
 
 // Bind confirmation to the exact native owner. File stores use their own mutation path.
-func (s *Server) deleteAllHint(id string, hidden bool, m catalog.Member) string {
-	if s.index == nil || s.backends == nil || m.Key.ID == "" {
+func (s *Server) deleteAllHint(id string, hidden bool, m catalog.NativeRef) string {
+	if s.index == nil || s.backends == nil || !m.Present() {
 		return ""
 	}
 	if m.Availability != "available" && !(hidden && m.Availability == "missing") || s.deletionOwner(m) == nil {
 		return ""
 	}
-	return hex.EncodeToString(s.index.Digest(marshal([]any{"deleteAll.v1", id, [1]catalog.Member{m}})))
+	return hex.EncodeToString(s.index.Digest(marshal([]any{"deleteAll.v1", id, [1]catalog.NativeRef{m}})))
 }
 
-func (s *Server) deletionOwner(m catalog.Member) nativeDeleter {
+func (s *Server) deletionOwner(m catalog.NativeRef) nativeDeleter {
 	i, err := s.backends.Writer(m.Instance)
 	d := deletionStore(i.Driver)
 	if err != nil || d == nil || i.Kind != m.Key.Kind || !d.OwnsDeletionKey(m.Key) {
@@ -41,7 +41,7 @@ func deletionIncomplete(err error) bool {
 	return errors.As(err, &e) && (e.Reason == "delete_partial" || e.Reason == "delete_unknown")
 }
 
-func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.Member, confirmation string) error {
+func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.NativeRef, confirmation string) error {
 	if confirmation == "" || s.deleteAllHint(row.ID, row.Hidden, m) != confirmation {
 		return logicalUnavailable("delete_changed")
 	}
@@ -82,7 +82,7 @@ func (s *Server) deleteAll(ctx context.Context, row catalog.Logical, m catalog.M
 			}
 			removed = true
 			if err := commit.record(func() error {
-				return s.index.RecordMemberDeletion(s.ctx, row.ID, m.Key)
+				return s.index.RecordDeletion(s.ctx, row.ID, m.Key)
 			}); err != nil {
 				return driver.ErrDeliveryUnknown
 			}

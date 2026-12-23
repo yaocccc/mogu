@@ -19,7 +19,7 @@ import (
 const startTimeout = 20 * time.Second
 
 // Callers reserve the actor's write slot until the open completes.
-func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
+func (h *handle) openRouteWriter(m catalog.NativeRef, then func(error)) {
 	previous := h.phase
 	if h.file != "" {
 		h.phase = proto.PhaseStarting

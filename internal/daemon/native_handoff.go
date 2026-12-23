@@ -168,10 +168,10 @@ func (h *handle) createDestination(j *routeInput, cwd, text string) {
 	})
 }
 
-// On the destination actor, a private draft still has no catalog member.
+// On the destination actor, a private draft still has no catalog native reference.
 // Carry its authenticated key into dispatchBound's writer identity check.
-func (h *handle) handoffMember(instance string) catalog.Member {
-	m := catalog.Member{Instance: instance}
+func (h *handle) handoffMember(instance string) catalog.NativeRef {
+	m := catalog.NativeRef{Instance: instance}
 	if c := h.creation; c != nil && c.instance == instance {
 		m.Key = c.key
 	}

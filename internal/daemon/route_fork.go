@@ -122,7 +122,7 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 	}
 	var f driver.Forker
 	if w := r.writer; w != nil {
-		if h.phase != proto.PhaseLive || !h.writerMatchesMember(m) {
+		if h.phase != proto.PhaseLive || !h.writerMatchesRef(m) {
 			return forkProblem(proto.ForkChanged, "the source writer changed")
 		}
 		f = w
@@ -190,19 +190,19 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 
 // A fork creates an independently visible child. Check the catalog as well
 // as the actor: a hide may have committed before its update was published.
-func (s *Server) visibleForkSource(ctx context.Context, id string, want catalog.Member) bool {
-	row, err := s.index.Get(ctx, id)
-	return err == nil && !row.Hidden && s.singleForkMember(ctx, id, want)
+func (s *Server) visibleForkSource(ctx context.Context, id string, want catalog.NativeRef) bool {
+	sess, err := s.index.GetSession(ctx, id)
+	return err == nil && !sess.Hidden && sess.Native.Present() && sess.Native == want
 }
 
-func (s *Server) singleForkMember(ctx context.Context, id string, want catalog.Member) bool {
-	m, err := s.index.CurrentMember(ctx, id)
-	return err == nil && m == want
+func (s *Server) matchesNativeRef(ctx context.Context, id string, want catalog.NativeRef) bool {
+	ref, err := s.index.NativeRef(ctx, id)
+	return err == nil && ref.Present() && ref == want
 }
 
 // Discovery may have observed the child first. Require the same independent
 // identity and a durable parent link before offering a logical open target.
-func (s *Server) recordFork(ctx context.Context, parent string, src catalog.Member, cwd string, result driver.ForkResult) (proto.SessionForked, bool) {
+func (s *Server) recordFork(ctx context.Context, parent string, src catalog.NativeRef, cwd string, result driver.ForkResult) (proto.SessionForked, bool) {
 	var none proto.SessionForked
 	m := result.Metadata
 	if result.Turn < 1 || m.CWD != cwd || m.Key.Kind != src.Key.Kind || m.Key.Namespace != src.Key.Namespace || m.Key.ID == src.Key.ID {
@@ -219,8 +219,8 @@ func (s *Server) recordFork(ctx context.Context, parent string, src catalog.Memb
 		return none, false
 	}
 	defer release()
-	dst := catalog.Member{Instance: src.Instance, Key: m.Key, Availability: "available"}
-	if !s.singleForkMember(ctx, child.ID, dst) || !s.singleForkMember(ctx, parent, src) {
+	dst := catalog.NativeRef{Instance: src.Instance, Key: m.Key, Availability: "available"}
+	if !s.matchesNativeRef(ctx, child.ID, dst) || !s.matchesNativeRef(ctx, parent, src) {
 		return none, false
 	}
 	if err := s.index.NoteFork(ctx, m.Key, src.Key); err != nil {

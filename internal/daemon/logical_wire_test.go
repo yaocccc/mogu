@@ -254,7 +254,7 @@ func TestMultiBackendLogicalWire(t *testing.T) {
 	discoveryWait(t, a, func(l proto.SessionsListResult) bool { return discoveryStatus(l, "other").Complete })
 	writer, err := catalog.Open(state, backend.IndexFormat())
 	require.NoError(t, err)
-	m, err := writer.CurrentMember(ctx, known.ID)
+	m, err := writer.NativeRef(ctx, known.ID)
 	require.NoError(t, err)
 	updated, changed, err := writer.Observe(ctx, m.Instance, driver.Metadata{Key: m.Key, CWD: root})
 	require.That(t, err == nil && changed && updated.ID == known.ID, updated, err)

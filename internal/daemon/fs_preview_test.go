@@ -199,7 +199,7 @@ func TestFilePreviewDeferred(t *testing.T) {
 			case "membership":
 				// Change only the catalog; the actor still holds the original selection.
 				require.NoError(t, s.index.RecordNativeDeletion(ctx, h.logicalID, h.nativeRef.Key))
-				current, err := s.index.CurrentMember(ctx, h.logicalID)
+				current, err := s.index.NativeRef(ctx, h.logicalID)
 				require.NoError(t, err)
 				require.That(t, current.Availability == "deleted" && h.nativeRef.Availability == "available")
 			}

@@ -23,7 +23,7 @@ func identityHandle(t *testing.T) *handle {
 	w, err := h.routes.controller.Open(t.Context(), reg, "owner", driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
-	h.nativeRef = catalog.Member{Instance: "owner", Key: w.Source().Key}
+	h.nativeRef = catalog.NativeRef{Instance: "owner", Key: w.Source().Key}
 	h.routes.writer, h.routes.epoch, h.routes.tail = w, 1, "system"
 	h.routes.unkeyedStarted = true
 	h.routes.turns = map[string][]catalog.Operation{"": {{ID: "accepted"}}}

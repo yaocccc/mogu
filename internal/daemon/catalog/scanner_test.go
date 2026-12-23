@@ -81,7 +81,7 @@ func TestMultiBackendScannerEvidence(t *testing.T) {
 	for _, m := range []driver.Metadata{a, b} {
 		l, e := st.Resolve(ctx, m.Key)
 		require.NoError(t, e)
-		cur, e := st.CurrentMember(ctx, l.ID)
+		cur, e := st.NativeRef(ctx, l.ID)
 		require.That(t, e == nil && (m.Key.ID == "a") == (cur.Availability == "missing"), cur, e)
 	}
 }

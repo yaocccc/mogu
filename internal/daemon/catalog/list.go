@@ -148,8 +148,10 @@ func sessionIDs(n int) string {
 	return "logical_id IN (" + strings.Repeat("?,", n-1) + "?)"
 }
 
-// PageMembers resolves the whole page in a single query.
-func (s *Store) PageMembers(ctx context.Context, page []Logical) (map[string]Member, error) {
+// NativeRefs resolves the optional native reference for every session in page
+// in a single batch query. Unbound sessions are omitted from the returned map
+// (a zero NativeRef has Present() == false).
+func (s *Store) NativeRefs(ctx context.Context, page []Logical) (map[string]NativeRef, error) {
 	if len(page) == 0 {
 		return nil, nil
 	}
@@ -157,40 +159,40 @@ func (s *Store) PageMembers(ctx context.Context, page []Logical) (map[string]Mem
 	for i := range page {
 		ids[i] = page[i].ID
 	}
-	rows, err := s.rd.QueryContext(ctx, "SELECT logical_id,"+memberFields+" FROM native_sessions WHERE "+sessionIDs(len(ids)), ids...)
+	rows, err := s.rd.QueryContext(ctx, "SELECT logical_id,"+nativeRefFields+" FROM native_sessions WHERE "+sessionIDs(len(ids)), ids...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make(map[string]Member, len(page))
+	out := make(map[string]NativeRef, len(page))
+	var id string
+	var ref NativeRef
+	dest := append([]any{&id}, nativeRefDest(&ref)...)
 	for rows.Next() {
-		var id string
-		var m Member
-		if err := rows.Scan(&id, &m.Instance, &m.Key.Kind, &m.Key.Namespace, &m.Key.ID, &m.Key.Discriminator, &m.Availability); err != nil {
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
-		out[id] = m
+		out[id] = ref
 	}
 	return out, rows.Err()
 }
 
-// FilteredRow carries the minimal logical and native member fields needed to
-// filter and match rows during search without scanning off-page metadata.
+// FilteredRow carries the minimal logical and optional native reference fields
+// needed to filter and match rows during search without scanning off-page metadata.
 type FilteredRow struct {
-	ID        string
-	CWD       string
-	Name      string
-	Activity  int64
-	Member    Member
-	HasMember bool
+	ID       string
+	CWD      string
+	Name     string
+	Activity int64
+	Native   NativeRef
 }
 
-const filteredTextSelect = `SELECT logical_sessions.logical_id,logical_sessions.cwd,logical_sessions.name,logical_sessions.activity,ns.native_key IS NOT NULL,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),coalesce(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+const filteredTextSelect = `SELECT logical_sessions.logical_id,logical_sessions.cwd,logical_sessions.name,logical_sessions.activity,` + nativeRefCoalesce + ` FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
 
-const filteredSourceSelect = `SELECT logical_sessions.logical_id,ns.native_key IS NOT NULL,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),coalesce(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+const filteredSourceSelect = `SELECT logical_sessions.logical_id,` + nativeRefCoalesce + ` FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
 
 // WalkFiltered streams all logical sessions matching f together with their
-// current native member in one read-only SQLite snapshot, avoiding repeated
+// optional native reference in one read-only SQLite snapshot, avoiding repeated
 // OFFSET scans and mid-search generation drift. When hydrate is non-nil, it
 // runs inside the same read-only transaction after the scan cursor closes so
 // callers can load full Logical metadata only for the returned page window.
@@ -236,17 +238,9 @@ func (s *Store) WalkFiltered(
 	var cur FilteredRow
 	var dest []any
 	if withText {
-		dest = []any{
-			&cur.ID, &cur.CWD, &cur.Name, &cur.Activity,
-			&cur.HasMember, &cur.Member.Instance, &cur.Member.Key.Kind, &cur.Member.Key.Namespace,
-			&cur.Member.Key.ID, &cur.Member.Key.Discriminator, &cur.Member.Availability,
-		}
+		dest = append([]any{&cur.ID, &cur.CWD, &cur.Name, &cur.Activity}, nativeRefDest(&cur.Native)...)
 	} else {
-		dest = []any{
-			&cur.ID,
-			&cur.HasMember, &cur.Member.Instance, &cur.Member.Key.Kind, &cur.Member.Key.Namespace,
-			&cur.Member.Key.ID, &cur.Member.Key.Discriminator, &cur.Member.Availability,
-		}
+		dest = append([]any{&cur.ID}, nativeRefDest(&cur.Native)...)
 	}
 	for rows.Next() {
 		if err = rows.Scan(dest...); err != nil {
