@@ -187,6 +187,10 @@ func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
 
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	// Register unblock after s.Close so LIFO cleanup releases a blocked worker
+	// before Server.Close waits on handle goroutines if an assertion fails early.
+	t.Cleanup(unblock)
 	mutDone := make(chan error, 1)
 	go func() {
 		mutDone <- s.withLogicalMutation(t.Context(), catalog.Logical{ID: logicalID}, false, nil, func(nativeCommit) error {
@@ -222,7 +226,7 @@ func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
 	s.mu.Unlock()
 	require.That(t, liveCount == 0, "cold handle leaked into sessions.live during mutation")
 
-	close(release)
+	unblock()
 	select {
 	case err := <-mutDone:
 		require.That(t, err != nil && err.Error() == "abort mutation", err)
@@ -235,5 +239,61 @@ func TestColdMutationRetainsHandleWithoutLeakingLive(t *testing.T) {
 	case <-h.done:
 	case <-time.After(time.Second):
 		t.Fatal("cold handle did not retire after mutation cleared")
+	}
+}
+
+func TestColdMutationCleanupUnblocksBlockedWorker(t *testing.T) {
+	var mutDone chan error
+	var callbackDone chan struct{}
+	closed := false
+	t.Run("early_return_unblocks_before_close", func(t *testing.T) {
+		s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: 40 * time.Millisecond, NoPlanUsage: true})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = s.Close()
+			closed = true
+		})
+
+		const logicalID = "logical-cold-mut-cleanup"
+		h := newHandle(s, "", s.cfg.Cwd)
+		h.logicalID = logicalID
+		h.availability = "available"
+		require.NoError(t, s.startHandle(h))
+
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		callbackDone = make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(release) })
+		t.Cleanup(unblock)
+
+		mutDone = make(chan error, 1)
+		go func() {
+			mutDone <- s.withLogicalMutation(t.Context(), catalog.Logical{ID: logicalID}, false, nil, func(nativeCommit) error {
+				close(entered)
+				<-release
+				close(callbackDone)
+				return errors.New("abort mutation")
+			})
+		}()
+
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatal("mutation did not enter worker")
+		}
+		// Exit without calling unblock() to verify LIFO cleanup releases the
+		// blocked worker before Server.Close waits on handle goroutines.
+	})
+	require.That(t, closed, "server did not close during subtest cleanup")
+	select {
+	case <-callbackDone:
+	case <-time.After(time.Second):
+		t.Fatal("blocked mutation callback did not unblock during cleanup")
+	}
+	select {
+	case err := <-mutDone:
+		require.That(t, err != nil, "expected aborted or closed mutation error during cleanup")
+	case <-time.After(time.Second):
+		t.Fatal("blocked mutation worker did not exit during cleanup")
 	}
 }
