@@ -383,7 +383,7 @@ Use [`session.submit`](#routed-submissions) for routed input. Offer only actions
 | --- | --- | --- |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | Stop the current run. Even on a pure Pi handle, clients may pin the displayed writer generation and the running operation ID. A mismatch stops nothing and returns `unavailable` with `stale_binding` or `stale_operation`, respectively. Without either guard, the request applies to whatever is running. |
 | `session.dequeue` | `{"session","target"?}` | Take back Pi's native steering and follow-up messages without starting a writer. Clients can do this on a visible, Pi-only alias even while a turn is active. Matched submissions end as `failed` / `dequeued`; restore the returned text only once, not again from the receipt. |
-| `session.compact` | `{"session","instructions"?,"target"?}` | Compact the context. Pi accepts optional `instructions`; Codex does not support custom instructions, so omit the field. Success is returned only after compaction finishes. |
+| `session.compact` | `{"session","instructions"?,"target"?}` | Compact the context. Pi accepts optional `instructions`; Codex does not support custom instructions, so omit the field. At most one compaction may be active per session; repeated or incompatible concurrent requests return `busy` immediately without queuing. Success is returned only after compaction finishes. |
 | `session.models` | `{"session"}` | List models |
 | `session.commands` | `{"session","target"?}` | Slash commands the agent offers |
 
