@@ -8,7 +8,6 @@ import { once } from '@/lib/once'
 import Composer from './Composer.vue'
 import HeaderStatus from './HeaderStatus.vue'
 import TaskMetrics from './TaskMetrics.vue'
-import HandoffHint from './HandoffHint.vue'
 import { canCompact, compact } from './actions'
 import { reloadDaemon } from './reload'
 import { installComposerState, openPanel } from './state'
@@ -36,7 +35,6 @@ export function install(): void {
   registerRegion('composer', Composer)
   registerRegion('header.context', HeaderStatus)
   registerRegion('composer.metrics', TaskMetrics)
-  registerRegion('composer.above', HandoffHint, { order: 190 }) // above the bottom todos and WorkingLine
 
   // session.editor: the session store puts the text in the draft; bring the
   // caret there once it has.

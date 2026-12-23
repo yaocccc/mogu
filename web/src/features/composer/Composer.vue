@@ -265,7 +265,7 @@ async function send(next = false) {
     }
     return runPlugin(tab, value, command)
   }
-  if (command === 'compact' || command === 'fork') {
+  if (command === 'compact' || command === 'fork' || command === 'handoff') {
     toast('warning', t('Command unavailable for this session', '该会话当前不支持此命令'))
     return
   }

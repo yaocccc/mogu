@@ -40,6 +40,10 @@ const entries = computed<MenuEntry[]>(() => {
   if (fork && cmd('fork')) out.push({ id: 'fork', label: t('Fork from a turn…', '从某一轮分叉…'), icon: 'fork', run: () => {
     if (activeTab.value === tab && sessionAction(tab, 'fork')?.key === fork.key) runCommand('/fork', tab)
   } })
+  const handoff = sessionAction(tab, 'handoff')
+  if (handoff && cmd('handoff')) out.push({ id: 'handoff', label: t('Handoff to backend…', '交接到其他后端…'), icon: 'external', run: () => {
+    if (activeTab.value === tab && sessionAction(tab, 'handoff')?.key === handoff.key) runCommand('/handoff', tab)
+  } })
   if (tab.cwd) out.push({ id: 'copy-cwd', label: t('Copy directory', '复制工作目录'), icon: 'folder', run: () => copy(tab.cwd, t('directory', '工作目录')) })
   if (file) out.push({ id: 'copy-file', label: t('Copy session file path', '复制会话文件路径'), icon: 'copy', run: () => copy(file, t('session file path', '会话文件路径')) })
   else if (saved && logicalId && info && savedLive(info)) out.push({ id: 'copy-id', label: t('Copy session ID', '复制会话 ID'), icon: 'copy', run: () => copy(logicalId, t('session ID', '会话 ID')) })

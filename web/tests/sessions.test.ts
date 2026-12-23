@@ -297,6 +297,7 @@ describe('native owner actions', () => {
 describe('native handoff', () => {
   const target = { routeId:'cx:m', backendId:'cx', backendName:'Codex', model:'m', provider:'test', name:'M', available:true, images:true, thinking:['low','high'] }
   const source = { ...target, routeId:'pi:m', backendId:'pi', backendName:'Pi' }
+  const sourceSecond = { ...source, routeId: 'pi:m2', model: 'm2', name: 'M2' }
 
   async function ready(meta: Partial<SessionMeta> = {}) {
     const env = await setup()
@@ -305,7 +306,7 @@ describe('native handoff', () => {
       logicalId:'A', source:'pi', selectedRoute:source.routeId, selectionVersion:3,
       activeRoute:source.routeId, file:'old.jsonl', ...meta,
     }))
-    await declareModels(tab, [source, target])
+    await declareModels(tab, [source, sourceSecond, target])
     const { chooseRoute } = await import('@/stores/routes')
     const submit = () => env.pending(Methods.SessionSubmit)?.params as {operationId:string}
     return {...env, tab, chooseRoute, submit}
@@ -347,233 +348,96 @@ describe('native handoff', () => {
     }
   })
 
-  it('keeps the handoff hint directly above the working line only for a different instance', async () => {
-    const { tab, chooseRoute } = await ready({busy:true})
-    const { mount } = await import('@vue/test-utils')
-    const { default: Region } = await import('@/ui/Region.vue')
-    const { composer, previewKey } = await import('@/features/composer/state')
-    const controls = await import('@/features/composer')
-    const transcript = await import('@/features/transcript')
-    controls.install()
-    transcript.install()
-    composer.previews[previewKey(tab)] = { current:{id:'m'}, models:[], thinking:'', routes:[source,target] }
-    const w = mount(Region, { props:{ id:'composer.above' }, attrs:{tab} })
-    try {
-      const hint = '[data-testid="handoff-hint"]'
-      expect(w.find(hint).exists()).toBe(false)
-      await chooseRoute(tab,target)
-      await flush()
-      expect(w.get(hint).text()).toContain('cx')
-      expect(w.get(hint).text()).toMatch(/Reconnecting won't follow|重连后不跟随/)
-      expect(w.get(hint).element.parentElement?.nextElementSibling).toBe(w.get('[data-testid="working"]').element.parentElement)
-      tab.snapshot = snapshot('a', 2, [], { ...tab.snapshot!.meta, busy:false })
-      await flush()
-      expect(w.find('[data-testid="working"]').exists()).toBe(false)
-      expect(w.find(hint).exists()).toBe(true)
-      await chooseRoute(tab,source)
-      await flush()
-      expect(w.find(hint).exists()).toBe(false)
-      await chooseRoute(tab,target)
-      tab.snapshot = snapshot('a', 3, [], { ...tab.snapshot!.meta, source:'cx' })
-      await flush()
-      expect(w.find(hint).exists()).toBe(false)
-    } finally { w.unmount() }
-  })
-
-  it('stages only in this tab, retains thinking, and queues a different route while busy',async () => {
-    const {store,tab,chooseRoute,sock,pending,reply,submit} = await ready({busy:true,intents:['steer','next']})
-    const {submit:send} = await import('@/features/composer/actions')
+  it('rejects foreign backend routes on an existing session while allowing same-instance model switching', async () => {
+    const { store, tab, chooseRoute, sock, pending, reply, submit } = await ready({ busy: true, intents: ['steer', 'next'] })
+    const { submit: send } = await import('@/features/composer/actions')
     const controls = await import('@/features/composer/state')
-    controls.composer.previews[controls.previewKey(tab)] = {current:{id:'m'},models:[],thinking:'',routes:[source,target]}
+    controls.composer.previews[controls.previewKey(tab)] = { current: { id: 'm' }, models: [], thinking: '', routes: [source, sourceSecond, target] }
     const n = sock().sent.length
-    for (const route of [target,source,target]) {
-      expect(await chooseRoute(tab,route,'low')).toBe(true)
-      expect(controls.selectedModelRoute(tab)?.backendId).toBe(route.backendId)
-    }
+
+    // Cross-backend route selection on an existing session is refused.
+    expect(await chooseRoute(tab, target, 'low')).toBe(false)
+    expect(tab.staged).toEqual({})
+    expect(controls.selectedModelRoute(tab)?.routeId).toBe(source.routeId)
+
+    // Same-instance model switching remains local to this tab and queues a next turn while busy.
+    expect(await chooseRoute(tab, sourceSecond, 'low')).toBe(true)
+    expect(controls.selectedModelRoute(tab)?.routeId).toBe(sourceSecond.routeId)
     expect(sock().sent.length).toBe(n)
     expect(tab.snapshot?.meta.selectedRoute).toBe('pi:m')
-    const sent = send(tab,'please continue')
-    const q = { operationId:submit().operationId, logicalId:'A', routeId:target.routeId, state:'queued', seq:2 }
+
+    const sent = send(tab, 'same instance switch')
+    const q = { operationId: submit().operationId, logicalId: 'A', routeId: sourceSecond.routeId, state: 'queued', seq: 2 }
     expect(pending(Methods.SessionSubmit)?.params).toMatchObject({
-      session:'a',routeId:target.routeId,thinking:'low',intent:'next',expectedSelectionVersion:3,localRoute:true,
+      session: 'a', routeId: sourceSecond.routeId, thinking: 'low', intent: 'next', expectedSelectionVersion: 3, localRoute: true,
     })
-    await reply(Methods.SessionSubmit,q)
+    await reply(Methods.SessionSubmit, q)
     expect(await sent).toBe(true)
     expect(tab.logicalId).toBe('A')
-    const other = { ...q, operationId:'someone-else', state:'accepted', targetLogicalId:'other-target', seq:5 }
-    sock().event('session.operationChanged',other)
-    await flush()
-    expect(pending(Methods.SessionOpen)).toBeUndefined()
     expect(store.pendingOperations(tab)).toEqual([q])
-    tab.draft='next edit'
-    sock().event('session.operationChanged',{...q,state:'accepted',targetLogicalId:'B',seq:5})
-    await flush()
-    expect(store.activeTabs.value.map(t=>t.id)).toEqual([tab.id])
-    expect(tab.logicalId).toBe('B')
-    expect(tab.file).toBe('')
-    expect(tab.snapshot).toBeNull()
-    expect(tab.draft).toBe('next edit')
-    expect(pending(Methods.SessionUnsubscribe)?.params).toEqual({session:'a'})
-    expect((await reply(Methods.SessionOpen,{session:{session:'b',logicalId:'B'}})).params).toEqual({logicalId:'B'})
-    await reply(Methods.SessionSubscribe,snapshot('b',1,items('new'),{logicalId:'B'}))
-    sock().event('session.closed',{session:'a'})
-    sock().event('session.editor',{session:'a',text:'stale editor'})
-    await reply(Methods.OperationsGet,q)
-    expect(tab.session).toBe('b')
-    expect(tab.draft).toBe('next edit')
-    expect(tab.snapshot?.items).toEqual(items('new'))
-    expect(sock().methods().filter(m=>m===Methods.SessionSubmit)).toHaveLength(1)
-  })
 
-  it('keeps the initiating view when the target appears in live before its handoff receipt', async () => {
-    const {store,tab,chooseRoute,sock,reply,submit} = await ready()
-    await chooseRoute(tab,target)
-    const sending = store.send(tab.id,'continue')
-    const queued = { operationId:submit().operationId, logicalId:'A', state:'queued', seq:2 }
-    await reply(Methods.SessionSubmit,queued)
-    expect(await sending).toBe(true)
-    tab.draft = 'keep'
-    sock().event('sessions.live',{sessions:[{logicalId:'B',session:'b',status:'working'}]})
-    await flush()
-    await reply(Methods.SessionSubscribe,snapshot('b',1,[],{logicalId:'B'}))
-    expect(store.activeTabs.value).toHaveLength(2)
-    sock().event('session.operationChanged',{...queued, state:'accepted',targetLogicalId:'B',seq:5})
-    await flush()
-    expect(store.activeTabs.value).toEqual([tab])
-    expect(tab.logicalId).toBe('B')
-    expect(tab.draft).toBe('keep')
-    expect(store.activeTab.value).toBe(tab)
-  })
-
-  it('subscribes before ACK for approval, restores input and attachments on definite refusal',async () => {
-    const {store,tab,chooseRoute,sock,reply,submit,pending} = await ready()
-    await chooseRoute(tab,target)
-    const images = [{mimeType:'image/png',data:'AAAA'}]
-    const sending = store.send(tab.id,'try once',{ images })
-    const op = {operationId:submit().operationId,logicalId:'A',targetLogicalId:'B',state:'send_attempting',seq:3}
-    sock().event('session.operationChanged',op)
-    await flush()
-    expect((await reply(Methods.SessionOpen,{session:{session:'b',logicalId:'B'}})).params).toEqual({logicalId:'B'})
-    await reply(Methods.SessionSubscribe,snapshot('b',1,[],{logicalId:'B',pendingOperations:[op]}))
-    expect(tab.session).toBe('b')
-    expect(store.pendingOperations(tab)).toEqual([op])
-    await reply(Methods.SessionSubmit,{...op,state:'failed',reason:'not_accepted',seq:8})
-    expect(await sending).toBe(false)
-    expect(pending(Methods.SessionOpen)?.params).toEqual({logicalId:'A'})
-    expect(tab.draft).toBe('try once')
-    expect((await import('@/stores/queuedInput')).returned[tab.id]).toEqual(images)
-    expect(await store.send(tab.id,'while reopening')).toBe(false)
-  })
-
-  it('uses a completed receipt on reload without repeating the submit or creation',async () => {
-    const first = await ready()
-    await first.chooseRoute(first.tab,target)
-    const sending = first.store.send(first.tab.id,'pending')
-    const operationId = first.submit().operationId
-    await first.fail(Methods.SessionSubmit,'unknown')
-    expect(await sending).toBe(false)
-    const env = await setup({},true)
-    expect(env.pending(Methods.OperationsGet)?.params).toEqual({operationId})
-    await env.reply(Methods.OperationsGet,{operationId,logicalId:'A',targetLogicalId:'B',state:'completed',seq:8})
-    expect(env.store.activeTab.value?.logicalId).toBe('B')
-    await env.reply(Methods.SessionOpen,{session:{session:'a',logicalId:'A'}})
-    expect((await env.reply(Methods.SessionOpen,{session:{session:'b',logicalId:'B'}})).params).toEqual({logicalId:'B'})
-    expect(env.pending(Methods.SessionSubscribe)?.params).toMatchObject({session:'b'})
-    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
-    expect(env.pending(Methods.SessionNew)).toBeUndefined()
-  })
-
-  it('switches back before sending and continues on the original handle',async () => {
-    const {store,tab,chooseRoute,reply,submit,sock} = await ready()
-    await chooseRoute(tab,target)
-    await chooseRoute(tab,source)
-    const sending = store.send(tab.id,'same')
-    expect(submit()).toMatchObject({session:'a',routeId:source.routeId,thinking:'high',localRoute:true})
-    await reply(Methods.SessionSubmit,{operationId:submit().operationId,logicalId:'A',state:'accepted'})
-    expect(await sending).toBe(true)
-    expect(tab.session).toBe('a')
+    // Switching back to the active route before sending continues on the original handle.
+    expect(await chooseRoute(tab, source)).toBe(true)
+    expect(tab.staged).toEqual({ routeId: source.routeId, thinking: 'high' })
     expect(sock().methods()).not.toContain(Methods.SessionSelectRoute)
     expect(sock().methods()).not.toContain(Methods.SessionNew)
   })
 
-  it('keeps follow-up input and its images with the moved queue while another view is active',async () => {
-    const {store,tab,chooseRoute,reply,submit,sock} = await ready({busy:true})
-    const queue = await import('@/stores/queuedInput')
-    await chooseRoute(tab,target)
-    const queued = []
-    const images = [{mimeType:'image/png',data:'AAAA'}]
-    for (const text of ['first','second']) {
-      const sending = store.send(tab.id,text,{images})
-      const op = {logicalId:'A',operationId:submit().operationId,routeId:target.routeId,state:'queued',seq:2}
-      await reply(Methods.SessionSubmit,op)
-      await reply(Methods.OperationsGet,op)
-      expect(await sending).toBe(true)
-      queued.push({...op,targetLogicalId:'B'})
-    }
-    const draft = store.newDraft('/another')
-    const first = {...queued[0],state:'accepted',seq:5}
-    sock().event('session.operationChanged',first)
-    await flush()
-    await reply(Methods.SessionOpen,{session:{session:'b',logicalId:'B'}})
-    await reply(Methods.SessionSubscribe,snapshot('b',1,[],{logicalId:'B',pendingOperations:[first,queued[1]]}))
-    expect(store.activeTab.value?.id).toBe(draft.id)
-    expect(queue.queuedInputs('B',store.pendingOperations(tab))).toEqual([{id:queued[1].operationId,text:'second',images}])
-    expect(queue.queuedIds('B')).toEqual([queued[1].operationId])
-    expect(queue.queuedIds('A')).toEqual([])
-    sock().event('session.operationChanged',{...queued[1],state:'cancelled',seq:8})
-    expect(tab.draft).toBe('second')
-    expect(queue.returned[tab.id]).toEqual(images)
-    expect(tab.logicalId).toBe('B')
-    expect(draft.draft).toBe('')
+  it('restores draft and explains /handoff when the daemon rejects cross-instance submit with handoff_required', async () => {
+    const { store, tab, reply, submit, ui } = await ready()
+    const sending = store.send(tab.id, 'cross attempt')
+    const op = { operationId: submit().operationId, logicalId: 'A', state: 'failed', reason: 'handoff_required', seq: 4 }
+    await reply(Methods.SessionSubmit, op)
+    expect(await sending).toBe(false)
+    expect(tab.draft).toBe('cross attempt')
+    expect(tab.logicalId).toBe('A')
+    expect(ui.ui.toasts.at(-1)?.text).toMatch(/\/handoff/)
   })
 
-  it('keeps the model and operation of another browser tab private even when localStorage is shared',async () => {
+  it('opens an independent editable handoff draft without touching the source session or fresh New draft', async () => {
+    const { store, tab, sock } = await ready()
+    tab.draft = 'source unsent'
+    const fresh = store.newDraft('/project')
+    fresh.draft = 'fresh unsent'
+    store.activate(tab.id)
+
+    const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\n'
+    const drafted = store.openHandoffDraft({
+      cwd: '/project',
+      draft: handoffText,
+      staged: { routeId: target.routeId, thinking: 'high' },
+    })
+    expect(store.activeTab.value).toBe(drafted)
+    expect(store.isDraft(drafted)).toBe(true)
+    expect(drafted.id).not.toBe(tab.id)
+    expect(drafted.id).not.toBe(fresh.id)
+    expect(drafted.creationReleased).toBe(true)
+    expect(drafted.draft).toBe(handoffText)
+    expect(drafted.staged).toEqual({ routeId: target.routeId, thinking: 'high' })
+    expect(tab.draft).toBe('source unsent')
+    expect(tab.logicalId).toBe('A')
+    expect(fresh.draft).toBe('fresh unsent')
+    expect(sock().methods()).not.toContain(Methods.SessionNew)
+    expect(sock().methods()).not.toContain(Methods.SessionSubmit)
+  })
+
+  it('keeps another browser tab’s local model and receipt private even when localStorage is shared', async () => {
     const first = await ready()
-    await first.chooseRoute(first.tab,target)
-    const sending = first.store.send(first.tab.id,'first browser only')
-    const op = {operationId:first.submit().operationId,logicalId:'A',state:'queued',seq:2}
-    await first.reply(Methods.SessionSubmit,op)
+    await first.chooseRoute(first.tab, sourceSecond)
+    const sending = first.store.send(first.tab.id, 'first browser only')
+    const op = { operationId: first.submit().operationId, logicalId: 'A', state: 'queued', seq: 2 }
+    await first.reply(Methods.SessionSubmit, op)
     await sending
     sessionStorage.clear()
-    const other = await setup({},true)
-    const current = other.store.openSession({logicalId:'A'})!
+    const other = await setup({}, true)
+    const current = other.store.openSession({ logicalId: 'A' })!
     expect(current.staged.routeId).toBeUndefined()
     expect(other.pending(Methods.OperationsGet)).toBeUndefined()
-    other.sock().event('session.operationChanged',{...op,state:'accepted',seq:5,targetLogicalId:'B'})
-    await flush()
-    expect(current.logicalId).toBe('A')
-    expect(current.draft).toBe('')
-    expect(other.sock().sent.filter(f=>f.method===Methods.SessionOpen).map(f=>f.params)).toEqual([{logicalId:'A'}])
     other.store.newDraft('/other').draft = 'unrelated'
     other.connection.disconnect()
     const saved = JSON.parse(localStorage.getItem(storageKey('daemon', URL, 'views:v3'))!)
-    expect(saved.drafts['logical:A']).toMatchObject({ staged: { routeId: target.routeId }, receipt: op })
+    expect(saved.drafts['logical:A']).toMatchObject({ staged: { routeId: sourceSecond.routeId }, receipt: op })
     expect(saved.logicalTabs).toContainEqual(expect.objectContaining({ logicalId: 'A' }))
-  })
-
-  it('receives a late source cancellation during target approval exactly once',async () => {
-    const {store,tab,chooseRoute,reply,submit,sock} = await ready({busy:true})
-    await chooseRoute(tab,target)
-    const ops = []
-    for (const text of ['waiting for approval','cancelled on A']) {
-      const sending = store.send(tab.id,text)
-      const op = {operationId:submit().operationId,logicalId:'A',state:'queued',seq:2}
-      await reply(Methods.SessionSubmit,op)
-      await reply(Methods.OperationsGet,op)
-      await sending
-      ops.push(op)
-    }
-    sock().event('session.operationChanged',{...ops[0],targetLogicalId:'B',state:'send_attempting',seq:3})
-    await flush()
-    expect(tab.logicalId).toBe('B')
-    const cancelled = {...ops[1],state:'cancelled',seq:8}
-    sock().event('session.operationChanged',cancelled)
-    sock().event('session.operationChanged',cancelled)
-    expect(tab.draft).toBe('cancelled on A')
-    sock().event('session.operationChanged',{...ops[0],targetLogicalId:'B',state:'failed',seq:8,reason:'not_accepted'})
-    await flush()
-    expect(tab.logicalId).toBe('A')
-    expect(tab.draft).toBe('waiting for approval\ncancelled on A')
   })
 })
 
@@ -778,13 +642,9 @@ describe('routed operation recovery', () => {
   })
 
   it.each([
-    ['handoff_credential_material', [/sensitive data|敏感信息/, /Switch back|切回原后端/]],
     ['unsupported_images', [/accepts images|支持图片/]],
-    ['handoff_unextractable_text', [/usable text|无法提取/]],
-    ['source_tail_unverified', [/source history|原会话末尾/]],
-    ['target_unverified', [/target session|目标会话/]],
-    ['handoff_unverified', [/verify the handoff|交接准备/]],
-  ] as const)('explains the handoff failure %s without retrying', async (reason, messages) => {
+    ['handoff_required', [/\/handoff/]],
+  ] as const)('explains the submit refusal %s without retrying', async (reason, messages) => {
     const { store, tab, ui, reply, submitId, count } = await routeSetup()
     const sent = store.send(tab.id, 'continue')
     await reply(Methods.SessionSubmit, { operationId: submitId(), logicalId: 'L', state: 'failed', reason })
@@ -905,7 +765,7 @@ describe('routed operation recovery', () => {
     } finally {w.unmount()}
   })
 
-  it.each(['preparing','transferring','dispatching','blocked',undefined])('hides switch progress and queries the clicked pending ID (%s)',async switchState => {
+  it.each(['preparing','dispatching','blocked',undefined])('hides switch progress and queries the clicked pending ID (%s)',async switchState => {
     const a = {logicalId:'L',operationId:'A',state:'unknown'}
     const b = {...a,operationId:'B'}
     const {tab,pending,reply} = await routeSetup({switchState,pendingOperations:[a,b]})
@@ -2086,7 +1946,7 @@ describe('routed operation recovery', () => {
     expect(tab.draft).toBe('')
   })
 
-  it.each(['writer_closed','target_receipt_missing'])('does not restore an unknown receipt with reason %s',async reason => {
+  it.each(['writer_closed','writer_unavailable'])('does not restore an unknown receipt with reason %s',async reason => {
     const {store,tab,reply,submitId,count} = await routeSetup()
     await declareModels(tab)
     const sent = store.send(tab.id,'body',{images:[{mimeType:'image/png',data:'AAAA'}]})
@@ -2098,8 +1958,7 @@ describe('routed operation recovery', () => {
   })
 
   const unsentOutcomes = ['cancelled','interrupted_unsent','writer_unavailable','not_dispatched','dispatch_fenced','settings_unconfirmed','not_accepted',
-    'source_tail_unverified','writer_closed','handoff_budget','handoff_credential_material','handoff_unextractable_text',
-    'handoff_model_unconfirmed','handoff_model_window_unconfirmed','handoff_model_text_input_unconfirmed','handoff_image_readback_unsupported']
+    'writer_closed','handoff_required','route_unavailable','unsupported_images','dispatch_paused']
   it.each([...unsentOutcomes,'turn_failed','interrupted','unrecognized'])('recovers only unsent RAM input when storage fails (%s)',async outcome => {
     const {store,tab,reply,submitId,sock,count} = await routeSetup()
     await declareModels(tab)

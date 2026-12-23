@@ -69,7 +69,15 @@ export const routeOwner = readJSON<string>(ownerKey, '', 'session') || newOperat
 writeJSON(ownerKey, routeOwner, 'session')
 
 export function matchesSession(op: OperationStatus, id: string) {
-  return op.logicalId === id || (!!id && op.targetLogicalId === id)
+  return op.logicalId === id
+}
+/** Restricts routes on an existing session to its owning backend instance. */
+export function sessionRoutes(tab: Tab | null | undefined, routes?: ModelRoute[]): ModelRoute[] {
+  const list = routes ?? []
+  if (!tab || (!tab.session && !tab.logicalId)) return list
+  const source = tab.snapshot?.meta.source
+  if (!source || source === 'mixed') return list
+  return list.filter(r => r.backendId === source)
 }
 export function initialRoute(catalog: ModelsPreviewResult, tab: Pick<Tab, 'staged'>): ModelRoute | undefined {
   const list = catalog.routes ?? []
@@ -127,6 +135,7 @@ export async function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
   const meta = tab.snapshot?.meta
   if (identity(tab) || tab.session) {
     if (!tab.session || tab.phase !== 'ready' || !meta || meta.readOnly || !meta.logicalId) return false
+    if (meta.source && meta.source !== 'mixed' && route.backendId !== meta.source) return false
   }
   tab.staged = { routeId: route.routeId, thinking }
   if (key) {

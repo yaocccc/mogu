@@ -6,7 +6,7 @@ import { lookup } from './lookup'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
-import { forgetQueued, keepQueued, ownsSubmission, queuedIds, resolveQueued, restoreFollower, unsent } from './queuedInput'
+import { forgetQueued, keepQueued, queuedIds, resolveQueued } from './queuedInput'
 import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, historyRoute, identity, initialRoute, matchesSession, newOperationId, nextRoute, noUsableModels, preferredSpeed, preferredThinking, routeOwner, uncertain } from './routes'
 import { loadPreview, pendingPreview, previewKey, previews } from './modelPreviews'
 import type { DaemonInfo, SessionInfo, DequeueResult, ModelRoute, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
@@ -151,7 +151,6 @@ export interface SessionViewport {
 interface Runtime {
   viewport?: SessionViewport
   titleVersion?: number
-  provisional?: string
   subToken?: { buffer?: Patch[], cancelWait?: () => void }
   inFlight?: Promise<Snapshot>
   recoverAfter?: number
@@ -171,9 +170,6 @@ function rt(tab: Tab): Runtime {
   let r = runtime.get(tab.id)
   if (!r) {
     r = { openToken: 0, leftAt: 0, calmSince: 0 }
-    if (tab.receipt?.state === 'send_attempting' && tab.receipt.targetLogicalId === tab.logicalId) {
-      r.provisional = tab.receipt.operationId
-    }
     runtime.set(tab.id, r)
   }
   return r
@@ -493,6 +489,27 @@ export function startDraft(): void {
   void nextTick(() => {
     if (activeTab.value === tab) ui.inputFocus++
   })
+}
+
+/**
+ * Open an independent editable draft prepared by explicit session.handoff.
+ * Never overwrites the daemon's fresh New session draft or the source tab.
+ */
+export function openHandoffDraft(init: { cwd: string; projectCwd?: string; draft: string; staged?: Staged }): Tab {
+  const tab = addTab({
+    cwd: init.cwd || chatCwd(),
+    ...(init.projectCwd && init.projectCwd !== init.cwd ? { projectCwd: init.projectCwd } : {}),
+    draft: init.draft,
+    staged: init.staged ? { ...init.staged } : {},
+    creationId: localId('draft'),
+    creationReleased: true,
+  })
+  activate(tab.id)
+  persist()
+  void nextTick(() => {
+    if (activeTab.value === tab) ui.inputFocus++
+  })
+  return tab
 }
 
 export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'session' | 'file' | 'cwd'>> {
@@ -1206,55 +1223,6 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   return submitOperation(tab, text, { ...opts, images }, owner)
 }
 
-// Keep the same local tab (including edits and attachments). Reopen by ID
-// with a new subscription so no source history or dialog crosses the boundary.
-function followSubmission(tab: Tab, op: OperationStatus) {
-  const target = op.targetLogicalId
-  if (!target || !ownsSubmission(op)) return
-  const r = rt(tab)
-  const rollback = unsent(op) && r.provisional === op.operationId
-  const delivered = op.state === 'failed' && (op.reason === 'turn_failed' || op.reason === 'interrupted')
-  if (!rollback && !delivered && !['send_attempting', 'accepted', 'completed', 'unknown'].includes(op.state)) return
-  // A backend can ask for approval before acknowledging the first message.
-  // A definite refusal at that point returns this tab to the source.
-  if (op.state === 'send_attempting' && tab.logicalId === op.logicalId) r.provisional = op.operationId
-  if (r.provisional === op.operationId && op.state !== 'send_attempting') r.provisional = undefined
-  const destination = rollback ? op.logicalId : target
-  if (tab.logicalId === destination) return
-  // A receipt can be nested in a snapshot. Finish installing that snapshot
-  // before detaching its handle, and ignore any superseded receipt.
-  queueMicrotask(() => {
-    if (getTab(tab.id) !== tab || tab.operations?.get(op.operationId)?.state !== op.state ||
-        !tab.logicalId || !matchesSession(op, tab.logicalId) || tab.logicalId === destination) return
-    const other = tabByLogicalId(destination)
-    if (other) {
-      // A reload may have seeded the new live handle before the receipt.
-      if (other.id === sessions.activeId || other.draft || other.sending) {
-        if (tab.id === sessions.activeId) activate(other.id)
-        return
-      }
-      if (sessions.active.includes(other.id)) follow(tab)
-      removeTab(other.id)
-    }
-    release(tab)
-    tab.logicalId = destination
-    tab.file = ''
-    tab.listTitle = undefined
-    tab.unread = false
-    // Keep receipt IDs of this author's waiting messages until the daemon
-    // either moves them or confirms cancellation. Do not show them as pending
-    // on the new handle until its own snapshot or event confirms membership.
-    const waiting = [...tab.operations?.values() ?? []].filter(o => o.state === 'queued' && ownsSubmission(o))
-    tab.operations = new Map(waiting.map(o => [o.operationId, o]))
-    tab.operations.set(op.operationId, op)
-    tab.receipt = terminal(op) ? undefined : op
-    tab.pendingIds = new Set(tab.receipt ? [op.operationId] : [])
-    tab.missingReceipts = undefined
-    persist()
-    wake(tab)
-  })
-}
-
 // Keep recent high-water marks, but never evict a live or uncertain operation.
 // In particular, accepted is still live until it leaves the daemon's pending list.
 function pruneOperations(tab: Tab, latest?: string) {
@@ -1286,20 +1254,7 @@ function pinReceipt(tab: Tab, id: string) {
 }
 
 function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) {
-  // A target may have been auto-subscribed before the handoff receipt arrives.
-  // Let the initiating view follow it before the target can consume its input.
-  if (op.targetLogicalId === tab.logicalId && op.logicalId !== tab.logicalId) {
-    const source = tabByLogicalId(op.logicalId)
-    if (source && (source.receipt?.operationId === op.operationId || source.operations?.has(op.operationId)) && ownsSubmission(op)) tab = source
-  }
-  if (tab.logicalId && !matchesSession(op, tab.logicalId)) {
-    restoreFollower(tab, op)
-    return
-  }
-  if (op.targetLogicalId && tab.logicalId !== op.targetLogicalId && !ownsSubmission(op)) {
-    tab.pendingIds?.delete(op.operationId)
-    return
-  }
+  if (tab.logicalId && !matchesSession(op, tab.logicalId)) return
   tab.missingReceipts?.delete(op.operationId)
   const known = tab.operations ??= new Map()
   const own = tab.receipt?.operationId === op.operationId
@@ -1318,7 +1273,6 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   if (!op.seq && previous?.seq) op = {...op, seq:previous.seq}
   known.set(op.operationId, op)
   if (own) tab.receipt = terminal(op) ? undefined : op
-  followSubmission(tab, op)
   resolveQueued(tab, op)
   pruneOperations(tab, op.operationId)
   if (op.state === 'failed' && op.reason !== 'dequeued') toast('warning', failureMessage(op.reason))
@@ -1328,24 +1282,15 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
 const failureLabel = messages({
   interrupted: ['Turn interrupted (input delivered, not retried)', '轮次被中断（输入已送达，未重发）'],
   turn_failed: ['Turn failed (input delivered, not retried)', '轮次失败（输入已送达，未重发）'],
-  handoff_credential_material: [
-    'Required history may contain sensitive data. Nothing was sent. Switch back to continue or start a new session on the target backend.',
-    '必要历史可能含敏感信息，未发送。可切回原后端继续，或在目标后端新建会话。',
-  ],
-  handoff_budget: ['Required history exceeds the handoff limit. Choose a model with more room or start a new session.', '必要历史超出交接容量，请选择上下文更大的模型或新建会话。'],
-  handoff_model_window_unconfirmed: ['Cannot verify the target model’s context size. Check the model settings.', '无法确认目标模型的上下文大小，请检查模型配置。'],
-  handoff_model_unconfirmed: ['Cannot verify the target model. Reopen the model menu to check available models.', '无法确认目标模型可用，请重新打开模型面板检查。'],
   unsupported_images: ['Choose a model that accepts images or remove the attachments.', '请选择支持图片的模型，或移除图片附件。'],
-  handoff_image_readback_unsupported: ['The target cannot verify image attachments during handoff. Send text first.', '交接时无法核验图片附件，请先发送纯文字。'],
-  handoff_unextractable_text: ['Required history has no usable text. Switch back or start a new session with the necessary context.', '必要历史中有无法提取的文字。可切回原后端，或新建会话补充上下文。'],
-  source_tail_unverified: ['The source history may have changed. Check its latest messages before sending again.', '原会话末尾可能有变化，请核对最新消息后再发送。'],
-  target_unverified: ['Cannot confirm the target session is ready. Switch back or start a new session on the target backend.', '无法确认目标会话已就绪。可切回原后端，或在目标后端新建会话。'],
-  handoff_unverified: ['Cannot verify the handoff. Reopen the source session and check its history.', '交接准备未通过核验，请重新打开原会话并检查历史。'],
+  handoff_required: [
+    'Cannot switch backends in an existing session. Use /handoff to prepare a draft on another backend.',
+    '已有会话不能直接切换后端。请使用 /handoff 为其他后端准备交接草稿。',
+  ],
 })
 
 function failureMessage(reason?: string) {
-  const key = reason === 'handoff_model_text_input_unconfirmed' ? 'handoff_model_unconfirmed' : reason
-  return failureLabel(key) ?? t('Operation failed: ', '操作失败：') + routeLabel(reason)
+  return failureLabel(reason) ?? t('Operation failed: ', '操作失败：') + routeLabel(reason)
 }
 
 export function pendingOperations(tab: Tab) {
@@ -1887,7 +1832,7 @@ export const installSessionStore = once(() => {
     queueSweep() // the final idle live update may arrive after the last patch
   })
   onEvent(Events.SessionOperationChanged, op => {
-    const tab = (op.targetLogicalId && tabByLogicalId(op.targetLogicalId)) || tabByLogicalId(op.logicalId)
+    const tab = tabByLogicalId(op.logicalId)
       || sessions.tabs.find(x => x.operations?.has(op.operationId))
     if (!tab) return
     mergeOperation(tab, op)

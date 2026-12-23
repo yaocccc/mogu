@@ -12,7 +12,7 @@
 /** Raw JSON forwarded unchanged (Go json.RawMessage). */
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 6
+export const PROTOCOL_VERSION = 7
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -78,6 +78,7 @@ export const Methods = {
 
   SessionSelectRoute: 'session.selectRoute',
   SessionSubmit: 'session.submit',
+  SessionHandoff: 'session.handoff',
   SessionCancelPending: 'session.cancelPending',
   SessionResumePending: 'session.resumePending',
   OperationsGet: 'operations.get',
@@ -158,6 +159,19 @@ export const ForkReasons = {
   Changed: 'fork_changed',
   NoTurn: 'fork_no_turn',
   Failed: 'fork_failed',
+} as const
+
+/** Error.reason values of cross-instance rejection and session.handoff (code `unavailable`). */
+export const HandoffReasons = {
+  Required: 'handoff_required',
+  Unsupported: 'handoff_unsupported',
+  TargetUnavailable: 'handoff_target_unavailable',
+  Busy: 'handoff_busy',
+  Empty: 'handoff_empty',
+  Unverified: 'handoff_unverified',
+  Budget: 'handoff_budget',
+  CredentialMaterial: 'handoff_credential_material',
+  UnextractableText: 'handoff_unextractable_text',
 } as const
 
 /** Known session.notify codes (internal/view/notice.go). */
@@ -419,6 +433,7 @@ export interface ExtensionView {
 
 export interface SessionActions {
   fork?: boolean
+  handoff?: boolean
   compact?: boolean
   compactInstructions?: boolean
   commands?: boolean
@@ -700,7 +715,6 @@ export interface OperationRef {
   session?: string
 }
 export interface OperationStatus {
-  targetLogicalId?: string
   seq?: number
   intent?: string
   nativeReceipt?: string
@@ -711,6 +725,16 @@ export interface OperationStatus {
   routeId?: string
   thinking?: string
   reason?: string
+}
+export interface SessionHandoffParams extends SessionHandle {
+  targetBackend: string
+  target?: ActionTarget
+}
+export interface SessionHandoffResult {
+  targetBackend: string
+  cwd: string
+  projectCwd?: string
+  text: string
 }
 export interface SelectRouteParams extends SessionHandle {
   routeId: string
@@ -1299,6 +1323,7 @@ interface Calls {
   [Methods.SessionUnsubscribe]: [SessionRef]
   [Methods.SessionSelectRoute]: [SelectRouteParams, SelectionResult]
   [Methods.SessionSubmit]: [SubmitParams, OperationStatus]
+  [Methods.SessionHandoff]: [SessionHandoffParams, SessionHandoffResult]
   [Methods.SessionCancelPending]: [SessionRef & { operationId: string }, OperationStatus]
   [Methods.SessionResumePending]: [SessionRef]
   [Methods.OperationsGet]: [OperationRef, OperationStatus]
