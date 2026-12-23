@@ -97,7 +97,7 @@ func (l codeLabel) footer(width int, theme config.Theme) string {
 			label = "+"
 		}
 	}
-	action := paint(label, visualDim(theme))
+	action := paint(label, theme.Muted)
 	if ansi.StringWidth(label) < width {
 		return " " + action
 	}
@@ -153,7 +153,7 @@ func (d *Document) decorateCode(rows []string, labels []codeLabel, top, left, wi
 				tw := ansi.StringWidth(toggle)
 				gap := min(1, x-tw)
 				x -= tw + gap
-				buttons = paint(toggle, visualDim(theme)) + strings.Repeat(" ", gap) + buttons
+				buttons = paint(toggle, theme.Muted) + strings.Repeat(" ", gap) + buttons
 				d.messageTargets = append(d.messageTargets, messageTarget{
 					row: label.row, start: left + x, end: left + x + tw, foldID: label.foldID,
 				})

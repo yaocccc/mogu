@@ -81,7 +81,10 @@ test('transcript rendering, details, following and performance', async (t) => {
   await page.mouse.click(headBox.x + headBox.width / 2, headBox.y + headBox.height / 2)
   await poll(async () => (await bash.getAttribute('data-open')) === 'true', 3000, 'timed out: a click on the header line unfolds')
   assert.equal(await bash.getByTestId('tool-toggle').getAttribute('aria-expanded'), 'true')
-  await page.mouse.click(statusBox.x + statusBox.width / 2, statusBox.y + statusBox.height / 2)
+  // Following the latest reply can move the row when the tool output opens.
+  await afterLayout(page)
+  const openStatusBox = await bash.getByTestId('tool-status').boundingBox()
+  await page.mouse.click(openStatusBox.x + openStatusBox.width / 2, openStatusBox.y + openStatusBox.height / 2)
   await poll(async () => (await bash.getAttribute('data-open')) === 'false', 3000, 'timed out: a second click folds it')
   await bash.getByTestId('tool-view').click()
   await page.getByTestId('inspector').waitFor()
@@ -445,16 +448,16 @@ for (const touch of [false, true]) {
         const label = document.createRange()
         label.selectNodeContents(button)
         const probe = document.createElement('span')
-        probe.style.color = 'var(--mg-dim)'
+        probe.style.color = 'var(--mg-muted)'
         el.append(probe)
-        const dim = getComputedStyle(probe).color
+        const muted = getComputedStyle(probe).color
         probe.remove()
         return {
           left: label.getBoundingClientRect().left - bar.getBoundingClientRect().left,
           width: button.offsetWidth - bar.offsetWidth,
           divider: getComputedStyle(button).borderTop,
           rule: getComputedStyle(bar).borderBottom,
-          dim,
+          muted,
           colors: [...el.querySelectorAll('[data-code-fold], [data-code-collapse]')].map(b => getComputedStyle(b).color),
         }
       })
@@ -465,7 +468,7 @@ for (const touch of [false, true]) {
       return style
     }
     const closed = await checkFold()
-    assert.deepEqual(closed.colors, [closed.dim])
+    assert.deepEqual(closed.colors, [closed.muted])
     assert.ok(footer.height >= 32 && footer.y > before.y + before.height, 'expand at the cutoff')
     await pre.evaluate(el => { el.scrollLeft = el.scrollWidth })
     assert.ok(await pre.evaluate(el => el.scrollLeft > 0))
@@ -477,7 +480,7 @@ for (const touch of [false, true]) {
     assert.equal(await fold.getAttribute('aria-expanded'), 'true')
     assert.ok(Math.abs((await header.boundingBox()).y - before.y) <= 1, 'expanding at Latest moved the code header')
     const open = await checkFold()
-    assert.deepEqual(open.colors, [open.dim, open.dim])
+    assert.deepEqual(open.colors, [open.muted, open.muted])
     await fold.scrollIntoViewIfNeeded()
     await afterLayout(page)
     assert.ok((await header.boundingBox()).y < 0, 'the reader reached the end of the long block')

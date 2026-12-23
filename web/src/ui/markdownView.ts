@@ -140,14 +140,14 @@ export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expa
       const fold = document.createElement('button')
       fold.type = 'button'
       fold.setAttribute('data-code-fold', '')
-      fold.className = 'sticky left-0 mt-1 -mb-2 flex min-h-9 w-full select-none items-center border-t border-line whitespace-normal text-left font-sans text-meta text-dim'
+      fold.className = 'sticky left-0 mt-1 -mb-2 flex min-h-9 w-full select-none items-center border-t border-line whitespace-normal text-left font-sans text-meta text-muted'
       pre.append(fold)
 
       // A second way back while the end of a long block is out of view.
       const collapse = document.createElement('button')
       collapse.type = 'button'
       collapse.setAttribute('data-code-collapse', '')
-      collapse.className = 'text-dim ' + buttonClass
+      collapse.className = 'text-muted ' + buttonClass
       const collapseText = t('Collapse', '收起')
       collapse.textContent = collapseText
       const refresh = () => {

@@ -277,7 +277,7 @@ func TestCodeFoldTargetsAndCache(t *testing.T) {
 						if strings.Contains(ansi.Strip(d.Line(hit.row)), "Copy") {
 							require.That(t, expanded && (button == "Collapse" || button == "-"), "unexpected header toggle")
 							undo++
-							require.That(t, strings.Contains(d.Line(hit.row), paint(button, theme.Dim)), "header collapse not dim")
+							require.That(t, strings.Contains(d.Line(hit.row), paint(button, theme.Muted)), "header collapse not muted")
 							continue
 						}
 						want := Variant(expanded, "Collapse", "Show 2 more lines")
@@ -285,7 +285,7 @@ func TestCodeFoldTargetsAndCache(t *testing.T) {
 						label := strings.TrimSpace(button)
 						require.Thatf(t, label == want || width == 20 && label == short, "misaligned %s: %q", want, button)
 						require.Thatf(t, strings.HasPrefix(button, " "+label), "missing footer padding: %q", button)
-						require.That(t, strings.Contains(d.Line(hit.row), paint(label, theme.Dim)), "footer not dim")
+						require.That(t, strings.Contains(d.Line(hit.row), paint(label, theme.Muted)), "footer not muted")
 						prev := Variant(expanded, "a.go", "eight")
 						require.Thatf(t, strings.Contains(ansi.Strip(d.Line(hit.row-1)), prev), "footer not below %s:\n%s", prev, plain)
 						span, _ := d.Span(hit.row)
