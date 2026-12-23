@@ -80,7 +80,7 @@ At session creation the daemon checks receipts before validating linked worktree
 - **Thinking & Fastmode.** `↑`/`↓` reach `Thinking` and `Fastmode` rows when available (`←`/`→` adjusts; TUI also supports `Alt+←`/`Alt+→` for Fastmode, clicking for a dropdown, or scroll wheel; Web uses a stepped slider and option buttons).
 - **Client-local persistence.** Thinking level and Codex speed persist per daemon, instance, provider, and model (`routeThinking` / `routeSpeed` in `tui.json`; browser local storage in Web; if the TUI cannot write the file, it warns and keeps the choice until exit). When switching models or starting a draft without a saved thinking level (or if unsupported), the client falls back through `high` → `medium` → `xhigh`, else unset. For native Codex speed (when advertised by the model), `normal` saves explicit standard speed and `auto` clears the saved override to inherit thread speed; speed applies to `next` turns only, not steering or follow-ups.
 - **Cold preview & history matching.** Reopen `/model` after changing Pi settings to refresh. Before Pi starts, Mogu previews local `models-store.json` + `models.json` plus any explicit `defaultProvider`/`defaultModel` filtered by `enabledModels`; a running Pi confirms live availability. Reopened history displays its recorded route and reuses it on first send only on a unique match.
-- **Same-instance vs cross-instance.** Selecting a model on the same instance continues the native session; switching instances waits for active work and starts a new independent session in the tab with a redacted Markdown handoff excerpt (see [Choosing backends](configuration.md#choosing-backends)).
+- **Same-instance vs cross-instance.** On a new draft, `/model` shows all ready backends; on an existing session, `/model` lists only the owning backend instance so ordinary sends continue the same native session. To move a conversation to another backend, run `/handoff` (or **Handoff to backend…** in Web) to prepare a redacted Markdown draft in a new independent tab for explicit review and submission (see [Choosing backends](configuration.md#choosing-backends)).
 
 ## Tool results and views
 
@@ -91,7 +91,7 @@ At session creation the daemon checks receipts before validating linked worktree
 
 ## Fork from a turn
 
-Forking stays on the original session's backend regardless of the next-turn model selected (to switch backends, see [Choosing backends](configuration.md#choosing-backends)).
+Forking stays on the original session's backend regardless of the next-turn model selected (to continue on another backend, use `/handoff`; see [Choosing backends](configuration.md#choosing-backends)).
 
 - **How to trigger.** Hover one of your messages in a saved session and click `[Fork from here]`, or run `/fork` (newest-first turn list; action `app.session.fork`, unbound by default). Forking runs immediately with no confirmation.
 - **Pi rules.** Requires a visible fork-enabled session with verified history. Picking your latest message while idle copies the entire active branch (even if aborted, failed, or missing tool results); picking an earlier message requires a completed reply with all tool results and stops before your next message. Saves a sibling file named `[n]<original name>` in the same directory.
@@ -164,6 +164,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | `/model` | Open the model picker (model, thinking, Fastmode) |
 | `/name [name]` | Rename the current session (prompts if omitted) |
 | `/fork` | Fork from a chosen turn into a new tab |
+| `/handoff` | Prepare a sanitized handoff draft for another backend in a new independent draft tab |
 | `/archive` | Confirm archiving the current session (keeps native history; restorable from **Archived**) |
 | `/delete` | Confirm permanent deletion of all native histories and Codex subthreads |
 | `/close` | Close the current tab (running tasks continue on the daemon) |

@@ -140,7 +140,7 @@ TUI / Web / third-party  <------ Mogu RPC v6 ------>  mogud
 2. **冷读是准入条件。** `ReadHistory` 需要真实父链、稳定记录 ID、`Span` 的 `(After, Through]`、前缀 `Fingerprint` 及压缩状态。优先寻求官方只读导出或独立读取接口；SDK 的 Conversation API 面向自己的保存目录，未证明能无副作用读 CLI 历史。夹具中观察到 SQLite 的 `steps`、`trajectory_meta` 等表，只说明存储形态。没有公开兼容保证，且当前架构把 SQLite 依赖限制在索引及装配边界，不能直接在后端导入、借 catalog 读原生库或调用外部 SQL 命令规避限制。若未来仅能读私有格式，须另审依赖边界、版本与 WAL 一致性，不能在本方案内先做。
 3. **不能降格为假历史。** 禁止冷读启动或恢复写者，也不能把复制库后启动写者、把回放存进 Mogu、按文本拼接、空历史或列表标题当替代。`openLogical` 冷开失败会进入 `history_unavailable` 并影响订阅、历史和续写；新会话能暂时提交不说明能重开。仅实时、不可恢复模式需要单独的产品和通用生命周期设计，本方案不引入。
 4. **创建和变更。** 复用 `BeginClientCreate`、`CommitCreate` 和精确身份校验。仅确定未尝试创建才报 `ErrCreateNotWritten`；新建已发而 ID 丢失或确认设置失败时，保留可用身份证据和创建围栏，查原 `creationId`，不按时间、标题或目录猜绑定。没有可靠草稿契约不实现 `DraftStore`；不声明文件定位、原生变更、删除、批量删除、实时改名或 `Forker`。
-5. **跨实例 `next` 是独立会话。** [交接入口](../../internal/daemon/transfer_dispatch.go)按接口存在性授权。源端需 `PublicHistory`、可信冷历史或空闲写者的 `ReadLiveHistory`，只选分支认证后的公开人类与助手文本；目标端需可信 `PrefixBudget`。两个方向独立关闭，不能加空实现。以后复用 [交接摘要](../protocol.zh-CN.md#交接摘要) 的脱敏、`handoff.maxBytes`、目标预算及操作账本。绝不复制思考、凭据、原生工具状态、写者或完整历史；未知目标创建或发送不得重试。
+5. **显式交接只准备独立草稿。** [交接入口](../../internal/daemon/native_handoff.go)按接口存在性授权。源端需 `PublicHistory`、可信冷历史或空闲写者的 `ReadLiveHistory`，只选分支认证后的公开人类与助手文本；`session.handoff` 严格只读，绝不启动目标写者或提交提示词。核验通过前保持源端导出关闭，不能加空实现。以后复用[交接摘要](../protocol.zh-CN.md#交接摘要)的脱敏规则与 `handoff.maxBytes`。绝不复制思考、凭据、原生工具状态、写者或完整历史。
 
 ### 模型路由和发送前检查
 

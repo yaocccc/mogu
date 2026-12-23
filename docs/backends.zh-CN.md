@@ -83,7 +83,7 @@
 
 | 接口 | 方法 | 位置 | 职责 |
 | --- | --- | --- | --- |
-| `driver.PublicHistory` + `historyBudget` | `PublicRecord` + `PrefixBudget` | [driver.go](../internal/daemon/driver/driver.go)、[native_handoff.go](../internal/daemon/native_handoff.go) | 过滤可公开的分支文本并计算跨实例交接新建会话时的 Markdown 摘要预算。 |
+| `driver.PublicHistory` | `PublicRecord` | [driver.go](../internal/daemon/driver/driver.go)、[native_handoff.go](../internal/daemon/native_handoff.go) | 过滤可公开的分支文本，供只读显式交接草稿（`session.handoff`）使用。 |
 | `dashboardProvider` | `DashboardSource` | [dashboard_disk.go](../internal/daemon/dashboard_disk.go) | 提供 Dashboard 历史活动扫描源；使用指针相等校验（`owner == d`），防止包装类型通过内嵌提升方法越权。 |
 | `driver.AccountProvider` 与 `driver.UsageProvider` | `Accounts`, `UsageProviders`, `UsageFor` | [usage.go](../internal/daemon/driver/usage.go) | 只读账号与套餐额度快照；绝不打开会话、占用写者或刷新凭据。 |
 | `directoryTrustDriver` | `SupportsDirectoryTrust` | [directory_trust.go](../internal/daemon/directory_trust.go) | 带指针相等校验的目录持续信任开关（仅 Codex）。 |
