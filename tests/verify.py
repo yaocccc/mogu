@@ -1,4 +1,4 @@
-"""Run the merge-candidate full gates inside the CPU budget chosen by local-cpu.sh."""
+"""Run the full verification gates inside the CPU budget chosen by local-cpu.sh."""
 
 import os
 from pathlib import Path
@@ -11,7 +11,7 @@ import time
 
 # Command-line make variables also travel in MAKEFLAGS to recursive makes.
 for key in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKEFILES",
-            "PKG", "RUN", "JOBS", "MOGU_E2E_JOBS"):
+            "PKG", "RUN", "JOBS", "RACE", "BASE", "E2E", "PLAN", "MOGU_E2E_JOBS"):
     os.environ.pop(key, None)
 
 budget = int(os.environ["MOGU_CPUS"])
@@ -78,13 +78,38 @@ def wait(name):
             time.sleep(0.1)
 
 
+def check_gofmt():
+    if interrupted:
+        raise SystemExit(128 + interrupted)
+    begin = time.monotonic()
+    print("gofmt: starting gofmt -l .")
+    env = dict(os.environ, MOGU_CPUS=str(budget), _MOGU_LOCAL_CPUS=str(budget))
+    try:
+        res = subprocess.run(["gofmt", "-l", "."], env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True)
+        out = res.stdout
+        code = res.returncode if res.returncode != 0 else (1 if out.strip() else 0)
+    except OSError as error:
+        out = f"{error}\n"
+        code = 127
+    (logs / "gofmt.log").write_text(out)
+    finish("gofmt", code, time.monotonic() - begin)
+
+
 try:
+    check_gofmt()
+    start("vet", ["go", "vet", "./..."])
+    wait("vet")
     start("docs", ["python3", "tests/check-docs.py"])
     wait("docs")
+    start("infra", ["bash", "tests/test-infra.sh"])
+    wait("infra")
     start("web", ["npm", "--prefix", "web", "test"])
     wait("web")
     start("web-build", ["npm", "--prefix", "web", "run", "build"])
     wait("web-build")
+    start("first-run", ["bash", "tests/first-run.sh"])
+    wait("first-run")
     # Keep the CI suite concurrency even on a single inherited CPU. In serial
     # mode no taskset is applied here, so the caller's affinity never widens.
     start("e2e", ["npm", "--prefix", "web", "run", "e2e"], e2e_count,
@@ -92,8 +117,9 @@ try:
     if not parallel:
         wait("e2e")
     # Go -race executes every Go test with race detection (no !race tests exist).
-    start("test-race", ["make", "test-race"], go_count, cores[:go_count] if parallel else None, JOBS=str(jobs))
-    wait("test-race")
+    start("go-race", ["bash", "tests/go-test.sh", "test-race"], go_count,
+          cores[:go_count] if parallel else None, JOBS=str(jobs))
+    wait("go-race")
     wait("e2e")
 finally:
     # Signal whole groups, including npm/make children. Give sandbox traps time to run.

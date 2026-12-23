@@ -61,15 +61,13 @@ make dev            # runs a sandboxed loopback demo with simulated Pi (no accou
 
 ## Verification
 
-Run checks from the repository root using isolated sandboxes only (`HOME`, `MOGU_STATE_DIR`, `PI_CODING_AGENT_DIR`, `CODEX_HOME`, and fake backends). Choose the tier matching your change risk; a narrower pass never proves a broader tier passed:
+Run checks from the repository root using isolated sandboxes only (`HOME`, `MOGU_STATE_DIR`, `PI_CODING_AGENT_DIR`, `CODEX_HOME`, and fake backends). Verification follows one rule — verify what changed — using the same selection engine locally and in PR CI:
 
-| Tier | Scope | Command |
+| Scenario | Scope | Command |
 | --- | --- | --- |
-| Docs only | Links, anchors, examples, EN/ZH mirrors, protocol index | `python3 tests/check-docs.py` |
-| `L1` · Editing | Focused Go / Vitest / E2E or changed-only fast pass | `make test PKG=... RUN=...` or `make test-fast` (add `-race` / `RACE=1` for concurrency) |
-| `L2` · Feature complete | Reverse Go deps, affected docs/infra, Web unit, suggested E2E | `make test-changed` (`BASE=main` across branch commits; `E2E=1` for browser UI) |
-| `L3` · Merge candidate | Full docs, Web unit + build, full Go `-race`, browser E2E | `make verify` (run once on the stable tree) |
-| `L4` · CI / release | Formatting, vet, 4 runner self-tests (`make test-infra`), offline first-run | `gofmt -l .`, `make build test-infra`, `go vet ./...`, `bash tests/first-run.sh` |
+| Daily editing & PRs | Automatically selects affected docs, infra self-tests, Go cases/packages (+ reverse deps, `archtest`, auto `-race`), Web `vitest related` + typecheck, and affected E2E | `make test` (`BASE=main` across branch commits; `PLAN=1` to preview) |
+| Targeted debugging | Specific Go packages/tests (or single Vitest / `e2e/*.spec.mjs` under `web/`) | `make test PKG=... [RUN=...] [RACE=1]` |
+| Full safety net | Full `gofmt`, `go vet`, docs, infra self-tests, Web unit + build, `first-run`, full Go `-race`, and all E2E | `make verify` (test-infra changes, releases, `main`, daily CI) |
 | On-demand · Stress | Large bursts, dense sweeps, benchmarks, high-count repeats | `make test-stress` or `make test-stress PKG=... RUN=... REPEAT=10` |
 
 See the [Testing guide](docs/testing.md) for sandbox details (`tests/e2e-env.sh`), CPU budgets (`MOGU_CPUS`), CI reproduction, Web E2E isolation rules, PTY/multi-backend scripts, and benchmarks.
@@ -87,7 +85,7 @@ Record every user-visible change under **Unreleased** in [CHANGELOG.md](CHANGELO
 Before tagging or publishing a source archive:
 
 1. In the release commit, set [internal/version/version.go](internal/version/version.go), [web/package.json](web/package.json), and the root package version in [web/package-lock.json](web/package-lock.json) to the tag without `v`, and move **Unreleased** into a dated section in `CHANGELOG.md`.
-2. In a clean checkout of that commit, run the full [L4 CI verification](docs/testing.md#ci-and-local-reproduction), `make verify`, `bash tests/first-run.sh`, and `python3 tests/check-docs.py`.
+2. In a clean checkout of that commit, run full verification (`make verify`; see [CI and local reproduction](docs/testing.md#ci-and-local-reproduction)).
 3. Verify `bin/mogud --version` and `bin/mogu --version` (note `mogu` also prints `proto.Version`, which changes only on incompatible protocol changes).
 4. State supported backends (Pi and native Codex App Server), tested platform (Linux), and [known limitations](docs/configuration.md#known-limitations), clearly separating simulated tests, offline handshakes, and any real inference checks.
 5. If publishing binaries, include only `bin/mogu` and `bin/mogud` (`bin/ptyshot` is a dev tool).

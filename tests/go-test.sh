@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# make test [PKG=./internal/daemon] [RUN=Compact] or make test-race [JOBS=1]
+# make test PKG=./internal/daemon [RUN=Compact] [RACE=1] [JOBS=1]
 set -euo pipefail
 cd -P "$(dirname "$0")/.."
 
@@ -12,12 +12,19 @@ sandbox() (
 	"$@"
 )
 
-mode=${1:-test}
+mode=${1:-auto}
+if [[ $mode == auto ]]; then
+	case ${RACE:-} in
+		''|0) mode=test ;;
+		1) mode=test-race ;;
+		*) echo 'RACE must be 1, 0 or empty' >&2; exit 2 ;;
+	esac
+fi
 flags=(-count=1)
 case $mode in
 	test) ;;
 	test-race) flags+=(-race -timeout=600s) ;;
-	*) echo "expected test or test-race" >&2; exit 2 ;;
+	*) echo "expected test, test-race, or auto" >&2; exit 2 ;;
 esac
 if (( $# )); then shift; fi
 jobs=${JOBS:-}
@@ -45,10 +52,17 @@ elif [[ -n ${PKG:-} ]]; then
 fi
 if [[ -n ${RUN:-} ]]; then
 	flags+=("-run=$RUN")
-	# -test.list matches -run for plain names and test-fast's grouped names.
+	# -test.list matches -run for plain names and grouped exact test lists.
 	# Leave subtests, whitespace rewriting and other regexes to go test.
 	top_level='^\^?([A-Za-z0-9_]+|\([A-Za-z0-9_|]+\))\$?$'
-	if (( ! $# )) || [[ ! $RUN =~ $top_level ]]; then jobs=1; fi
+	exact_list='^\^([A-Za-z0-9_]+|\([A-Za-z0-9_|]+\))\$$'
+	if (( ! $# )) || [[ ! $RUN =~ $top_level ]]; then
+		jobs=1
+	elif [[ $RUN =~ $exact_list ]]; then
+		# Skip multi-sandbox sharding for small exact focused test lists.
+		pipes=${RUN//[^|]/}
+		if (( ${#pipes} < 25 )); then jobs=1; fi
+	fi
 fi
 # Without a process watchdog keep go test's own timeout protections.
 if (( jobs == 1 )) || ! timeout --foreground --verbose -k 5s 1s true 2>/dev/null; then

@@ -6,6 +6,9 @@ on:
     tags: ['v*']
   pull_request:
     branches: [main]
+  schedule:
+    # Daily full verification safety net (04:00 UTC+8 / 20:00 UTC).
+    - cron: '0 20 * * *'
   workflow_dispatch:
     inputs:
       stress:
@@ -22,82 +25,41 @@ permissions:
   contents: read
 
 jobs:
-  changes:
+  plan:
     runs-on: ubuntu-latest
     outputs:
-      docs: ${{ steps.filter.outputs.docs }}
-      go: ${{ steps.filter.outputs.go }}
-      web: ${{ steps.filter.outputs.web }}
-      e2e: ${{ steps.filter.outputs.e2e }}
+      mode: ${{ steps.select.outputs.mode }}
+      docs: ${{ steps.select.outputs.docs }}
+      go: ${{ steps.select.outputs.go }}
+      web: ${{ steps.select.outputs.web }}
+      e2e: ${{ steps.select.outputs.e2e }}
     steps:
       - uses: actions/checkout@v4
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
-      - id: filter
+      - id: select
         shell: bash
         run: |
           set -euo pipefail
           if [[ "${{ github.event_name }}" != "pull_request" ]]; then
-            printf 'docs=true\ngo=true\nweb=true\ne2e=true\n' >> "$GITHUB_OUTPUT"
+            printf 'mode=full\ndocs=true\ngo=true\nweb=true\ne2e=true\n' >> "$GITHUB_OUTPUT"
+            echo "Full verification mode (${{ github.event_name }})" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          docs=false go=false web=false e2e=false
-          while IFS= read -r f; do
-            [[ -n $f ]] || continue
-            case $f in
-              .github/workflows/ci.yml)
-                docs=true; go=true; web=true; e2e=true ;;
-              *.md | docs/* | LICENSE* | tests/check-docs.py)
-                docs=true ;;
-              examples/*)
-                docs=true; go=true ;;
-              web/scripts/e2e-schedule.sh)
-                go=true; web=true; e2e=true ;;
-              web/*)
-                web=true; e2e=true ;;
-              internal/proto/*)
-                docs=true; go=true; web=true; e2e=true ;;
-              internal/view/* | internal/daemon/backend/*.go | tests/fixtures/*)
-                go=true; web=true; e2e=true ;;
-              tests/multi-backend/trace/mixed.json)
-                go=true; web=true ;;
-              cmd/mogud/* | internal/daemon/* | internal/endpoint/* | internal/secure/* | \
-              internal/statefile/* | internal/filematch/* | go.mod | go.sum | \
-              tests/e2e-* | tests/fake_*)
-                go=true; web=true; e2e=true ;;
-              *)
-                go=true ;;
-            esac
-          done < <(git diff --name-only --no-renames "${{ github.event.pull_request.base.sha }}...HEAD")
-          printf 'docs=%s\ngo=%s\nweb=%s\ne2e=%s\n' "$docs" "$go" "$web" "$e2e" >> "$GITHUB_OUTPUT"
-
-  test:
-    needs: changes
-    if: needs.changes.outputs.go == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      - name: Format, build, vet and test infrastructure checks
-        shell: bash
-        run: |
-          set -euo pipefail
-          . tests/e2e-env.sh
-          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-          make build test-infra MOGU_CPUS=all
-          go vet ./...
-      - name: Sharded Go race suite (isolated sandboxes)
-        shell: bash
-        run: make test-race MOGU_CPUS=all
-      - name: First run with simulated Pi and Codex
-        run: bash tests/first-run.sh
+          range="${{ github.event.pull_request.base.sha }}...HEAD"
+          python3 -B -I tests/test-plan.py --range "$range" --no-go-list --format text | tee -a "$GITHUB_STEP_SUMMARY"
+          plan_out=$(python3 -B -I tests/test-plan.py --range "$range" --no-go-list --format github-output)
+          if grep -qx 'full=true' <<<"$plan_out"; then
+            printf 'mode=full\ndocs=true\ngo=true\nweb=true\ne2e=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'mode=changed\n' >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$plan_out" >> "$GITHUB_OUTPUT"
+          fi
 
   docs:
-    needs: changes
-    if: needs.changes.outputs.docs == 'true'
+    needs: plan
+    if: needs.plan.outputs.docs == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -106,16 +68,48 @@ jobs:
       - name: Check documentation links, examples and protocol index
         run: python3 tests/check-docs.py
 
-  web:
-    needs: changes
-    if: needs.changes.outputs.web == 'true'
+  test:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
       - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Full Go verification (format, vet, infra, race suite, first-run)
+        if: needs.plan.outputs.mode == 'full'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          MOGU_CPUS=all make build
+          MOGU_CPUS=all bash tests/test-infra.sh
+          MOGU_CPUS=all make test PKG=./... RACE=1
+          MOGU_CPUS=all bash tests/first-run.sh
+      - name: Change-based Go verification
+        if: needs.plan.outputs.mode == 'changed'
+        shell: bash
+        run: |
+          set -euo pipefail
+          MOGU_CPUS=all bash tests/test-changed.sh \
+            --range "${{ github.event.pull_request.base.sha }}...HEAD" \
+            --only infra,go,first-run \
+            --ci-go-checks
+
+  web:
+    needs: plan
+    if: needs.plan.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - uses: actions/setup-go@v5
+        if: needs.plan.outputs.e2e == 'true'
         with:
           go-version-file: go.mod
       - uses: actions/setup-node@v4
@@ -123,14 +117,29 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npm test
-      - run: npm run build
-      - name: Browser e2e (all suites, one build, separate sandboxes)
-        if: needs.changes.outputs.e2e == 'true'
+      - name: Install Web dependencies
+        working-directory: web
+        run: npm ci
+      - name: Full Web verification (unit, build, all browser E2E)
+        if: needs.plan.outputs.mode == 'full'
+        working-directory: web
+        shell: bash
         run: |
+          set -euo pipefail
+          npm test
+          npm run build
           export MOGU_CHROMIUM="$(command -v google-chrome)" MOGU_E2E_SHOTS=0
           MOGU_CPUS=all npm run e2e
+      - name: Change-based Web verification (related unit, build, targeted E2E)
+        if: needs.plan.outputs.mode == 'changed'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export MOGU_CHROMIUM="$(command -v google-chrome)" MOGU_E2E_SHOTS=0
+          MOGU_CPUS=all bash tests/test-changed.sh \
+            --range "${{ github.event.pull_request.base.sha }}...HEAD" \
+            --only web,e2e \
+            --ci-web-build
 
   stress:
     if: github.event_name == 'workflow_dispatch' && inputs.stress

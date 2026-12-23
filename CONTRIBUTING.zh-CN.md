@@ -61,15 +61,13 @@ make dev            # 用模拟 Pi 启动隔离的回环沙箱体验（无需账
 
 ## 验证与测试
 
-在仓库根目录执行，全程使用隔离沙箱（`HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR`、`CODEX_HOME` 与假后端）。按改动风险选择层级，小范围通过不代表更高层级通过：
+在仓库根目录执行，全程使用隔离沙箱（`HOME`、`MOGU_STATE_DIR`、`PI_CODING_AGENT_DIR`、`CODEX_HOME` 与假后端）。验证遵循「改动了什么，就验证什么」，本地与 PR CI 共用同一套选择逻辑：
 
-| 层级 | 覆盖范围 | 命令 |
+| 场景 | 覆盖范围 | 命令 |
 | --- | --- | --- |
-| 纯文档 | 链接、锚点、示例语法、双语镜像、协议索引 | `python3 tests/check-docs.py` |
-| `L1` · 日常编辑 | 定向 Go / Vitest / E2E 或直接改动快速回归 | `make test PKG=... RUN=...` 或 `make test-fast`（并发改动加 `-race` / `RACE=1`） |
-| `L2` · 阶段完成 | Go 反向依赖、受影响文档/设施、Web 单测与推荐 E2E | `make test-changed`（多笔提交用 `BASE=main`；涉及浏览器 UI 加 `E2E=1`） |
-| `L3` · 合并候选 | 文档、Web 单测与构建、全量 Go `-race`、浏览器 E2E | `make verify`（在稳定树跑一次） |
-| `L4` · CI / 发布 | 格式、vet、4 项测试设施自测（`make test-infra`）、离线首跑 | `gofmt -l .`、`make build test-infra`、`go vet ./...`、`bash tests/first-run.sh` |
+| 日常开发与 PR | 自动选择受影响的文档、测试设施自测、Go 用例/包（含反向依赖、`archtest`、自动 `-race`）、Web `vitest related` + 类型检查与受影响 E2E | `make test`（多笔提交用 `BASE=main`；`PLAN=1` 预览计划） |
+| 定向调试 | 指定 Go 包/用例（或在 `web/` 跑单文件 Vitest / `e2e/*.spec.mjs`） | `make test PKG=... [RUN=...] [RACE=1]` |
+| 全量验证兜底 | 全量 `gofmt`、`go vet`、文档、测试设施自测、Web 单测与构建、`first-run`、全量 Go `-race` 与全量 E2E | `make verify`（设施改动、发布前、`main`、定时 CI） |
 | 按需 · 压测 | 大负载、高密度扫描、基准与高频竞态复跑 | `make test-stress` 或 `make test-stress PKG=... RUN=... REPEAT=10` |
 
 沙箱机制（`tests/e2e-env.sh`）、CPU 预算（`MOGU_CPUS`）、CI 复现、Web E2E 隔离规则、PTY/多后端脚本及基准测试详见[测试指南](docs/testing.zh-CN.md)。
@@ -87,7 +85,7 @@ make dev            # 用模拟 Pi 启动隔离的回环沙箱体验（无需账
 打标签或发布源码包之前：
 
 1. 在发布提交中将 [internal/version/version.go](internal/version/version.go)、[web/package.json](web/package.json) 与 [web/package-lock.json](web/package-lock.json) 的根包版本改为去掉 `v` 的标签，并将 `CHANGELOG.md` 的 **Unreleased** 移入带日期条目。
-2. 在该提交的干净副本中运行完整的 [L4 CI 验证](docs/testing.zh-CN.md#ci-与本地复现)、`make verify`、`bash tests/first-run.sh` 与 `python3 tests/check-docs.py`。
+2. 在该提交的干净副本中运行全量验证（`make verify`，详见 [CI 与本地复现](docs/testing.zh-CN.md#ci-与本地复现)）。
 3. 用 `bin/mogud --version` 与 `bin/mogu --version` 核对版本（`mogu` 另输出 `proto.Version`，仅协议不兼容时变更）。
 4. 写明支持的后端（Pi 与原生 Codex App Server）、测试平台（Linux）与[已知限制](docs/configuration.zh-CN.md#已知限制)，分别注明模拟测试、离线握手与真实推理的验证范围。
 5. 如发布二进制，仅包含 `bin/mogu` 和 `bin/mogud`（`bin/ptyshot` 为开发工具）。

@@ -2,7 +2,7 @@
 
 [简体中文](testing.zh-CN.md) · [Documentation](../README.md#documentation) · [Contributing](../CONTRIBUTING.md) · [Architecture](architecture.md) · [Web development](../web/README.md#develop)
 
-Practical reference for Mogu's sandboxed verification tiers, Make targets, CPU budget, CI parity, Web/E2E suites, PTY/multi-backend integration checks, and benchmarks. Run commands from the repository root unless noted.
+Practical reference for Mogu's sandboxed change-based verification, Make targets, CPU budget, CI parity, Web/E2E suites, PTY/multi-backend integration checks, and benchmarks. Run commands from the repository root unless noted.
 
 ## Sandbox isolation
 
@@ -19,39 +19,40 @@ Never touch real models, personal credentials or sessions, real quota endpoints,
 | [`tests/fake_daemon_blank.py`](../tests/fake_daemon_blank.py) | Minimal blank Pi RPC fixture (writes header/settings only until a prompt arrives; rejects unknown models) |
 | [`internal/daemon/driver/drivertest/fake.go`](../internal/daemon/driver/drivertest/fake.go) | In-process fake driver for unit and execution tests (deterministic IDs, capabilities, idle-proof errors) |
 
-## Verification tiers
+## Verification strategy
 
-Choose checks by risk. A narrower pass is never evidence that a broader tier passed. Preserve first-failure evidence, assert observable outcomes and delivery side effects (request order, counts, receipts, and writes), and never weaken assertions or mask flakes with blind retries.
+Mogu follows one unified rule — **verify what changed** — replacing manual multi-tier escalation and duplicate runs. Checks that already passed with no relevant changes are not re-run. Preserve first-failure evidence, assert observable outcomes and delivery side effects (request order, counts, receipts, and writes), and never weaken assertions or mask flakes with blind retries.
 
-| Tier | When | What to run and what it covers |
+| Workflow | Command | Scope and selection rules |
 | --- | --- | --- |
-| `L0` | Docs only | `python3 tests/check-docs.py` — checks local links, anchors, fenced `json`/`jsonl`/`sh`/`bash`/`lua` syntax (via `luac`, without executing), GFM table widths, EN/ZH mirror outline and inline terms, and `internal/proto` wire values in `docs/protocol.md` / `docs/protocol.zh-CN.md`. Requires a Git checkout, Python 3.9+, Lua 5.4 `luac`, `sh`, and Bash. |
-| `L1` | Daily editing | Focused Go tests (`make test PKG=... RUN=...`), a single Vitest file, a single `e2e/*.spec.mjs`, or `make test-fast` (directly changed focused Go cases + `vitest related`; no reverse-dep expansion, infra, or E2E). Add `-race` or `RACE=1` for concurrency edits. |
-| `L2` | Feature complete | `make test-changed` (`BASE=main` across multi-commit branches via `git merge-base`): `go list` transitive reverse-dep expansion, narrows `tests/` edits to `make test-infra` or affected fake-backend consumers (only `go.mod`, `go.sum`, or core sandbox edits run all Go packages), runs `check-docs.py` on doc/protocol/example-plugin edits, runs Web unit/contract/boundary tests when cross-read files change, and prints affected `e2e/*.spec.mjs` specs (runs them with `E2E=1`). |
-| `L3` | Merge candidate | `make verify` ([`tests/verify.py`](../tests/verify.py)): runs `docs` → Web `npm test` → Web `npm run build` (includes `vue-tsc`) → parallel CPU-split `MOGU_E2E_SHOTS=0 npm run e2e` + `make test-race` (runs every Go test without duplicating a non-race pass; falls back to serial with ≤2 CPUs or no `taskset`). Ignores `PKG`, `RUN`, `JOBS`, and `MOGU_E2E_JOBS`; writes per-gate logs and exit codes to a private `/tmp/mogu-verify-*` directory. |
-| `L4` | CI / release parity | Also run `gofmt -l .`, `make build test-infra`, `go vet ./...`, `bash tests/first-run.sh`, and follow the [source release checklist](../CONTRIBUTING.md#source-release-checklist) for releases. |
-| On-demand | Stress & repeat | `make test-stress` (`MOGU_STRESS=1` Go large-burst/oversized-scan/dense-layout `-race` suites and heavy Web E2E, plus `MOGU_BENCH=1` Web `transcript-bench`), or `make test-stress PKG=... RUN=... REPEAT=10` for targeted `-race` repeats. |
+| Daily editing & PRs | `make test` (`make test BASE=main` across branch commits) | [`tests/test-plan.py`](../tests/test-plan.py) analyzes the Git diff (including adds, deletes, renames, and untracked files) and automatically runs: `tests/check-docs.py` for docs; `tests/test-infra.sh` for test-runner changes; focused case-level or package-level Go tests plus transitive reverse deps and `internal/archtest`; automatic `-race` for concurrency and session-lifecycle edits; Web `vitest related` + static guards + `npm run typecheck`; and only affected `e2e/*.spec.mjs` specs. Conservatively widens to full package or full suite when impact is uncertain. |
+| Preview test plan | `make test PLAN=1` (with optional `BASE=main`) | Prints the computed test plan, selected checks, and reasons without running tests. |
+| Targeted debugging | `make test PKG=... [RUN=...] [RACE=1]` | Delegates directly to [`tests/go-test.sh`](../tests/go-test.sh) in an isolated sandbox for specific Go packages or tests; for Web, run single Vitest files or `e2e/*.spec.mjs` directly under `web/`. |
+| Full safety net | `make verify` | Runs [`tests/verify.py`](../tests/verify.py) full gates: `gofmt -l .`, `go vet ./...`, `tests/check-docs.py`, `tests/test-infra.sh`, Web `npm test` + `npm run build`, `tests/first-run.sh`, plus parallel CPU-split full `MOGU_E2E_SHOTS=0 npm run e2e` + full Go `-race`. Used for test-infrastructure changes, releases, `main` pushes, and daily scheduled CI; not required locally for normal PRs. |
+| Stress & repeat | `make test-stress` | Runs [`tests/test-stress.sh`](../tests/test-stress.sh) (`MOGU_STRESS=1` Go large-burst/oversized-scan/dense-layout `-race` suites and heavy Web E2E, plus `MOGU_BENCH=1` Web `transcript-bench`), or `make test-stress PKG=... RUN=... REPEAT=10` for targeted `-race` repeats. |
+
+- **Smart selection and conservative fallback:**
+  - **Go case-level and dependency selection:** Test-only edits (`*_test.go`) without shared helpers or `init` run only their matching top-level tests with no reverse-dependency expansion. Localized production edits in large packages (`internal/daemon`, `internal/tui`, `internal/daemon/backend/codex`, `internal/daemon/backend/pi`) focus via filename families, symbol references, and protocol constant references; shared core files, deletions, or removed packages conservatively widen to whole-package or full `./...` runs. Every Go edit also runs `./internal/archtest`.
+  - **Automatic `-race` detection:** Enabled automatically for concurrency/lifecycle packages (`execution`, `session`, `catalog`, `handoff`, `mcp`, `driver`, `plugin`, `quota`, `pi/runtime`, `pi/pirpc`, `codex/rpc`, `client`, `secure`), `internal/daemon` session-lifecycle files, or any edited Go file containing `sync.*`, `sync/atomic`, `go` goroutines, `make(chan`, `.wg.Go(`, `.ops.Go(`, or `.Lock(`. Pure rendering/parsing/config edits run standard tests. Override explicitly with `RACE=1` or `RACE=0`.
+  - **Web and cross-module mapping:** Web source edits run `vitest related` (conservatively falling back to full `npm test` when no tests match), static guards (`security.test.ts`, `backend-boundary.test.ts`, `themes.test.ts`), and `npm run typecheck`; CSS-only or test-only edits skip unrelated typecheck or E2E. Edits to `internal/proto`, `internal/view`, `internal/daemon/backend/*.go`, `examples/plugins/*.lua`, or shared fixtures automatically trigger docs, contract/boundary guards, and affected E2E specs. Deletes and renames evaluate both old and new paths conservatively.
 
 ## Make targets and CPU budget
 
 | Target | Purpose |
 | --- | --- |
 | `make dev` | Builds `mogu` and `mogud` into a temporary sandbox and starts a loopback daemon with simulated Pi (opens TUI in a terminal; otherwise runs `mogud doctor` and `mogu --check`) |
-| `make test` | Runs sandboxed Go tests (`-count=1`) via [`tests/go-test.sh`](../tests/go-test.sh); accepts `PKG`, `RUN`, `JOBS` |
-| `make test-race` | Same as `make test` with `-race -timeout=600s` |
-| `make test-fast` | Runs `tests/test-changed.sh --fast` (directly changed focused Go cases + `vitest related`; `RUN` overrides focused discovery) |
-| `make test-changed` | Runs [`tests/test-changed.sh`](../tests/test-changed.sh) (reverse Go deps, docs, `test-infra`, Web unit/contract/boundary tests, E2E suggestions or `E2E=1`) |
-| `make test-infra` | Builds `mogud` and runs all **4** runner self-tests (no browser needed): `tests/test-changed-test.sh`, `tests/verify-test.py`, `tests/e2e-schedule-test.sh`, and `tests/e2e-env-test.sh` |
-| `make verify` | Runs [`tests/verify.py`](../tests/verify.py) merge-candidate gate; ignores `PKG`, `RUN`, `JOBS`, `MOGU_E2E_JOBS` |
+| `make test` | Runs [`tests/test-changed.sh`](../tests/test-changed.sh) smart change-based verification by default (`PLAN=1`, `BASE`, `RACE`, `E2E`, `JOBS`); when `PKG` or `RUN` is set, delegates directly to [`tests/go-test.sh`](../tests/go-test.sh) for targeted Go tests |
+| `make verify` | Runs [`tests/verify.py`](../tests/verify.py) full verification gate (`gofmt`, `go vet`, docs, infra self-tests, Web unit+build, `first-run`, full Go `-race`, and full E2E); ignores `PKG`, `RUN`, `JOBS`, `RACE`, `BASE`, `E2E`, `PLAN`, `MOGU_E2E_JOBS` |
 | `make test-stress` | Runs [`tests/test-stress.sh`](../tests/test-stress.sh) (`MOGU_STRESS=1`, `MOGU_BENCH=1`), or targeted `-race -count=REPEAT` repeats when `REPEAT` is set |
 
 | Variable | Effect |
 | --- | --- |
-| `PKG` | Go package pattern (e.g., `./internal/daemon`, `./internal/tui/...`) |
-| `RUN` | Go `-run` test-name regex filter (in `test-fast`, replaces focused discovery) |
-| `BASE` | Git ref for `git merge-base` in `test-changed` / `test-fast` (default `HEAD`) |
-| `RACE` | Set `RACE=1` to run `test-race` in `test-changed` / `test-fast` |
-| `E2E` | Set `E2E=1` to run suggested `e2e/*.spec.mjs` specs in `test-changed` |
+| `PLAN` | Set `PLAN=1` to preview the `make test` plan and reasons without executing tests |
+| `BASE` | Git ref for `git merge-base` in `make test` (default `HEAD`; use `BASE=main` across branch commits) |
+| `PKG` | Targeted Go package pattern (e.g., `./internal/daemon`, `./internal/tui/...`, `./...`) |
+| `RUN` | Targeted Go `-run` test-name regex filter |
+| `RACE` | `1` forces `-race`, `0` disables it; unset lets `make test` decide automatically from concurrency/lifecycle changes |
+| `E2E` | `0` skips affected browser E2E; `1` or unset (default) runs affected `e2e/*.spec.mjs` specs automatically |
 | `REPEAT` | Positive integer `-count=N` for targeted `-race` repeats in `test-stress` |
 | `JOBS` | `1..32` shard concurrency in `go-test.sh`; `JOBS=1` disables sharding |
 | `MOGU_CPUS` | Logical CPU limit for `local-cpu.sh` (positive integer or `all`) |
@@ -60,31 +61,31 @@ Choose checks by risk. A narrower pass is never evidence that a broader tier pas
 | `MOGU_KEEP_E2E` | Set `MOGU_KEEP_E2E=1` to preserve full sandboxes even when tests pass |
 | `MOGU_CHROMIUM` | Path to Chromium/Chrome executable (overrides cached Playwright Chromium) |
 
-- **Go test sharding ([`tests/go-test.sh`](../tests/go-test.sh), [`tests/test-shards.py`](../tests/test-shards.py)):** Compiles hot packages (`./internal/daemon`, `./internal/tui`, plus `./internal/daemon/backend/pi/runtime` or `./internal/daemon/backend/codex` when targeted alone) once and balances discovered top-level tests across shards using cached timings under `GOCACHE/mogu-shards` (the cache balances load only and never selects which tests run). Pass `JOBS=1` (e.g., `make test JOBS=1`) to disable sharding when debugging test-order sensitivity.
+- **Test infrastructure self-tests ([`tests/test-infra.sh`](../tests/test-infra.sh)):** Builds `bin/mogud` and runs all **5** runner and selector regression suites (no browser needed): `tests/test-plan-test.py`, `tests/test-changed-test.sh`, `tests/verify-test.py`, `tests/e2e-schedule-test.sh`, and `tests/e2e-env-test.sh`. Triggered automatically by `make test` when test scripts change, and always included in `make verify`.
+- **Go test sharding ([`tests/go-test.sh`](../tests/go-test.sh), [`tests/test-shards.py`](../tests/test-shards.py)):** Compiles hot packages (`./internal/daemon`, `./internal/tui`, plus `./internal/daemon/backend/pi/runtime` or `./internal/daemon/backend/codex` when targeted alone) once and balances discovered top-level tests across shards using cached timings under `GOCACHE/mogu-shards` (the cache balances load only and never selects which tests run). Small exact focused lists (up to 25 tests) skip sharding overhead for faster daily feedback. Pass `JOBS=1` (e.g., `make test PKG=./internal/daemon JOBS=1`) to disable sharding when debugging test-order sensitivity.
 - **CPU budget ([`tests/local-cpu.sh`](../tests/local-cpu.sh)):** On Linux with `taskset`, Make builds, tests, and Web E2E default to the first `ceil(available/2)` allowed logical CPUs under `nice -n 10` without widening an existing affinity mask. Override with `MOGU_CPUS=4` or `MOGU_CPUS=all`. Direct `go` commands bypass the wrapper unless run as `bash tests/local-cpu.sh go ...`.
 
 ## CI and local reproduction
 
-[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) triggers on `push` to `main` and `v*` tags, `pull_request` to `main`, and `workflow_dispatch` (with an optional `stress` boolean input). Pull requests cancel superseded runs and path-filter jobs (`docs`, `test`, `web`, and `e2e` inside `web`) so unaffected suites are skipped, while `main`, `v*` tags, and manual runs execute all standard jobs:
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml) triggers on `push` to `main` and `v*` tags, `pull_request` to `main`, a daily `schedule`, and `workflow_dispatch` (with an optional `stress` boolean input). Pull requests cancel superseded runs and share [`tests/test-plan.py`](../tests/test-plan.py) with local `make test`, while `main`, `v*` tags, daily scheduled runs, manual triggers, and `ci.yml` edits execute full verification:
 
+- `plan` — on PRs, runs `tests/test-plan.py --range <base>...HEAD` to compute job flags and write the test plan to the run summary; non-PR events set `mode=full`.
 - `docs` — installs `lua5.4` and runs `python3 tests/check-docs.py`.
-- `test` — runs `gofmt -l .`, `make build test-infra MOGU_CPUS=all`, `go vet ./...`, `make test-race MOGU_CPUS=all`, and `bash tests/first-run.sh`.
-- `web` — runs Node 22 `npm ci`, `npm test`, `npm run build`, and (when `e2e` is triggered) `MOGU_E2E_SHOTS=0 MOGU_CPUS=all npm run e2e` with the runner's Chrome.
+- `test` — in full mode, runs `gofmt -l .`, `go vet ./...`, `make build`, `bash tests/test-infra.sh`, `make test PKG=./... RACE=1`, and `bash tests/first-run.sh`; in PR incremental mode, runs `tests/test-changed.sh --range <base>...HEAD --only infra,go,first-run --ci-go-checks` for only affected formatting/vet, infra self-tests, Go cases/packages (with auto `-race`), and first-run checks.
+- `web` — runs Node 22 `npm ci`; in full mode, runs `npm test`, `npm run build`, and full `MOGU_E2E_SHOTS=0 npm run e2e`; in PR incremental mode, runs `tests/test-changed.sh --range <base>...HEAD --only web,e2e --ci-web-build` for affected `vitest related`, build, and targeted `e2e/*.spec.mjs` specs.
 - `stress` — runs `make test-stress MOGU_CPUS=all` only on `workflow_dispatch` when `stress` is enabled.
 
-Run the Go CI checks locally from the repository root in a **dedicated Bash shell** (requires local sockets and a Linux filesystem supporting sandbox ownership checks):
+Reproduce PR CI or full CI locally (requires local sockets and a Linux filesystem supporting sandbox ownership checks):
 
 ```bash
-set -euo pipefail
-. tests/e2e-env.sh
-[[ $HOME == /tmp/mogu-e2e.*/home && $CODEX_HOME == "$MOGU_E2E/codex" ]] || exit 1
-test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-make build test-infra
-go vet ./...
-make test-race
+# Reproduce PR incremental verification for the current branch (add PLAN=1 to preview)
+make test BASE=main
+
+# Reproduce full main / scheduled / release verification (logs written to private /tmp/mogu-verify-*)
+make verify
 ```
 
-After Go dependencies are cached, run `bash tests/first-run.sh` in a **separate unsourced shell**. It runs offline (`GOPROXY=off`) and checks `mogud init --backend`, `mogud doctor`, and a first simulated reply for `pi`, `codex`, and `pi,codex --default codex`.
+To run the offline first-run check alone (`GOPROXY=off`), run `bash tests/first-run.sh` in a separate unsourced shell; it verifies `mogud init --backend`, `mogud doctor`, and a first simulated reply for `pi`, `codex`, and `pi,codex --default codex`.
 
 ## Web tests and E2E
 
@@ -103,7 +104,7 @@ npm run build            # vue-tsc --noEmit && vite build
 Browser E2E ([`web/scripts/e2e.sh`](../web/scripts/e2e.sh) and [`web/scripts/e2e-schedule.sh`](../web/scripts/e2e-schedule.sh)) builds `mogud` and Vite output once, then runs each suite in its own isolated sandbox daemon with fake backends. It uses cached Playwright Chromium or `MOGU_CHROMIUM` and never downloads a browser. Run from `web/`:
 
 ```bash
-# Full suite (CI scope, screenshots disabled)
+# Full suite (matches full CI scope, screenshots disabled)
 MOGU_E2E_SHOTS=0 npm run e2e
 
 # Key regression subset (serial)
@@ -160,4 +161,4 @@ bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkPu
 
 `BenchmarkStreamAppend` appends batches to 256 KiB of text, thinking, or tool arguments; `BenchmarkPublishTailDelta` publishes single-character deltas against 100 and 10,000 history items without network or rendering overhead. Pair performance checks with `-race` tests covering retained snapshots and patch reconstruction.
 
-- **Flake triage:** Fix `MOGU_CPUS` (e.g., `make verify MOGU_CPUS=8`) for reproducible load, run `make test JOBS=1` to check order sensitivity, and use `make test-stress PKG=... RUN=... REPEAT=10` for targeted `-race` repeats. Keep the first failure's logs and diagnostics (`MOGU_KEEP_E2E=1`); mark unresolved issues as unconfirmed rather than treating a green rerun as a fix.
+- **Flake triage:** Fix `MOGU_CPUS` (e.g., `make verify MOGU_CPUS=8`) for reproducible load, run `make test PKG=./internal/daemon JOBS=1` to check order sensitivity, and use `make test-stress PKG=... RUN=... REPEAT=10` for targeted `-race` repeats. Keep the first failure's logs and diagnostics (`MOGU_KEEP_E2E=1`); mark unresolved issues as unconfirmed rather than treating a green rerun as a fix.

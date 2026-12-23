@@ -1,408 +1,254 @@
 #!/usr/bin/env bash
-# make test-changed or make test-fast [BASE=main] [JOBS=2] [RUN=Compact] [RACE=1] [E2E=1]
-# Compare tracked and untracked changes against BASE (default HEAD).
-# --fast stays on directly changed focused Go tests and Vitest related tests.
-# Default mode adds Go reverse dependencies, doc/infra checks, and targeted E2E hints (or runs with E2E=1).
+# Smart change-based test runner (invoked by `make test` and CI PR jobs).
+# Usage:
+#   make test [PLAN=1] [BASE=main] [RACE=0|1] [E2E=0|1] [JOBS=N]
+#   bash tests/test-changed.sh [--plan] [--base REF | --range A...B]
+#                              [--only docs,infra,go,first-run,web,e2e]
+#                              [--ci-go-checks] [--ci-web-build]
 set -euo pipefail
-# Keep Git classification and focused-test summaries in the parent shell.
 shopt -s lastpipe
-cd "$(dirname "$0")/.."
-unset PKG # the package list below replaces it
-case ${RACE:-} in
-	'') mode=test ;;
-	1) mode=test-race ;;
-	*) echo 'RACE must be 1 or empty' >&2; exit 2 ;;
+cd -P "$(dirname "$0")/.."
+unset PKG RUN
+
+plan_only=false
+if [[ ${PLAN:-} == 1 ]]; then
+	plan_only=true
+elif [[ -n ${PLAN:-} && ${PLAN:-} != 0 ]]; then
+	echo 'PLAN must be 1, 0 or empty' >&2
+	exit 2
+fi
+
+race_opt=${RACE:-auto}
+case $race_opt in
+	''|auto) race_opt=auto ;;
+	0|1) ;;
+	*) echo 'RACE must be 1, 0, auto or empty' >&2; exit 2 ;;
 esac
-case ${E2E:-} in
-	''|0) run_e2e=false ;;
-	1) run_e2e=true ;;
-	*) echo 'E2E must be 1, 0 or empty' >&2; exit 2 ;;
+
+e2e_opt=${E2E:-auto}
+case $e2e_opt in
+	''|auto) e2e_opt=auto ;;
+	0|1) ;;
+	*) echo 'E2E must be 1, 0, auto or empty' >&2; exit 2 ;;
 esac
-fast=false
-if [[ ${1:-} == --fast && -z ${RUN:-} ]]; then fast=true; fi
-
-# Web modes: source/tests (Vitest related), readers (Go changes), or all.
-full=false docs=false infra=false web='' theme=''
-declare -A web_readers=() # Web tests that read Go sources outside the import graph.
-declare -A e2e_specs=()   # Targeted browser specs affected by changed files.
-declare -A by_pkg=()      # Space-separated indexes, never paths.
-pkgs=() chg_file=() web_files=()
-
-# has_go reports whether dir is a buildable package directory with Go files.
-has_go() {
-	local d=$1 part parts
-	IFS=/ read -ra parts <<<"$d"
-	for part in "${parts[@]}"; do
-		[[ $part == testdata || $part == vendor || $part == [._]* ]] && return 1
-	done
-	compgen -G "$d/*.go" >/dev/null
-}
-
-add_pkg() {
-	local d=$1
-	[[ -n ${by_pkg[$d]:-} ]] || pkgs+=("./$d")
-	by_pkg[$d]+=" ${#chg_file[@]}"
-	chg_file+=("$2")
-}
-
-add_e2e() {
-	local spec
-	for spec; do e2e_specs[$spec]=1; done
-}
-
-classify_web_e2e() {
-	case $1 in
-	web/e2e/*.spec.mjs) add_e2e "${1#web/}" ;;
-	web/e2e/*.mjs) add_e2e e2e/smoke.spec.mjs ;;
-	web/scripts/e2e-schedule.sh) infra=true; add_e2e e2e/smoke.spec.mjs ;;
-	web/scripts/e2e.sh) add_e2e e2e/smoke.spec.mjs ;;
-	web/src/features/sidebar/*) add_e2e e2e/sidebar.spec.mjs e2e/mobile-nav.spec.mjs ;;
-	web/src/features/composer/*) add_e2e e2e/composer.spec.mjs e2e/mobile-composer.spec.mjs ;;
-	web/src/features/transcript/*) add_e2e e2e/transcript.spec.mjs ;;
-	web/src/features/daemons/*) add_e2e e2e/daemons.spec.mjs ;;
-	web/src/features/dashboard/*) add_e2e e2e/dashboard.spec.mjs ;;
-	web/src/features/dialogs/*) add_e2e e2e/dialogs.spec.mjs ;;
-	web/src/features/plugins/*) add_e2e e2e/plugin-actions.spec.mjs e2e/summary.spec.mjs ;;
-	web/src/features/tools/*) add_e2e e2e/tools.spec.mjs e2e/worker.spec.mjs ;;
-	web/src/features/inspector/*) add_e2e e2e/tools.spec.mjs e2e/file-preview.spec.mjs ;;
-	web/src/features/settings/* | web/src/styles/*) add_e2e e2e/themes.spec.mjs ;;
-	web/src/features/fork/*) add_e2e e2e/transcript.spec.mjs e2e/sidebar.spec.mjs ;;
-	web/src/features/notices/*) add_e2e e2e/dialogs.spec.mjs ;;
-	web/src/protocol/*) add_e2e e2e/secure.spec.mjs e2e/smoke.spec.mjs ;;
-	web/src/shell/*) add_e2e e2e/shell.spec.mjs e2e/viewport.spec.mjs ;;
-	web/src/stores/*) add_e2e e2e/smoke.spec.mjs e2e/sidebar.spec.mjs e2e/transcript.spec.mjs ;;
-	esac
-}
-
-classify() {
-	local f=$1 d=$1 file kind
-	case $f in
-	*.md | docs/* | LICENSE*) docs=true; return ;;
-	tests/check-docs.py) docs=true; return ;;
-	tests/go-test.sh | tests/test-shards.py | tests/test-changed.sh | tests/test-changed-test.sh | \
-	tests/test-stress.sh | tests/verify.py | tests/verify-test.py | tests/local-cpu.sh | \
-	tests/e2e-schedule-test.sh | tests/e2e-env-test.sh)
-		infra=true; return ;;
-	tests/e2e-env.sh | tests/e2e-stop.py)
-		infra=true; full=true; return ;;
-	tests/fake_rpc.py)
-		for d in internal/daemon internal/daemon/backend/pi internal/daemon/backend/pi/runtime cmd/mogud; do
-			has_go "$d" && add_pkg "$d" "$f"
-		done
-		return ;;
-	tests/fake_codex_app_server.py)
-		for d in internal/daemon internal/daemon/backend/codex internal/daemon/backend/codex/rpc cmd/mogud; do
-			has_go "$d" && add_pkg "$d" "$f"
-		done
-		return ;;
-	examples/plugins/*.lua)
-		docs=true
-		add_pkg internal/daemon/plugin "$f"
-		# The daemon wire tests also load these examples at runtime.
-		for file in internal/daemon/{plugin*,tool_usage_example}_test.go; do
-			[[ -f $file ]] && add_pkg internal/daemon "$file"
-		done
-		return ;;
-	internal/proto/proto.go | internal/proto/routes.go | internal/proto/pairing.go)
-		docs=true
-		web_readers[tests/contract.test.ts]=1 ;;
-	internal/view/*.go)
-		if [[ $f != *_test.go ]]; then web_readers[tests/contract.test.ts]=1; fi ;;
-	internal/daemon/backend/*.go)
-		# The Web guard derives backend names from top-level factory filenames.
-		if [[ ${f%/*} == internal/daemon/backend && $f != *_test.go ]]; then
-			web_readers[tests/backend-boundary.test.ts]=1
-		fi ;;
-	web/e2e/* | web/scripts/e2e*.sh)
-		classify_web_e2e "$f"
-		return ;;
-	web/*)
-		classify_web_e2e "$f"
-		case $f in
-		# Only the theme guard reads src/*.test.ts. An explicit change selects it already.
-		web/src/*.test.ts) kind=tests; theme=${theme:-needed} ;;
-		web/tests/themes.test.ts) kind=tests; theme=selected ;;
-		web/tests/*.test.ts) kind=tests ;;
-		web/src/*.ts | web/src/*.vue | web/src/*.js) kind=source ;;
-		*) kind=all ;;
-		esac
-		# A named test always matches itself and can mask an unmatched source.
-		web=${web:-$kind}
-		if ! $fast || [[ ! -f $f || $web != "$kind" ]]; then web=all; fi
-		web_files+=("${f#web/}")
-		return ;;
-	tests/fixtures/transcript.json)
-		add_pkg internal/tui "$f"
-		add_e2e e2e/transcript.spec.mjs
-		web=all; return ;;
-	tests/multi-backend/trace/mixed.json)
-		# Shared by the daemon, TUI and web/tests/client-trace.test.ts.
-		has_go internal/daemon && add_pkg internal/daemon "$f"
-		has_go internal/tui && add_pkg internal/tui "$f"
-		web_readers[tests/client-trace.test.ts]=1
-		return ;;
-	go.mod | go.sum | tests/*) full=true; return ;;
-	esac
-	# Resources belong to the nearest package. A deleted Go file whose
-	# directory lost its package must trigger a full run, not a parent run.
-	while [[ $d == */* ]]; do
-		d=${d%/*}
-		if [[ -n ${by_pkg[$d]:-} ]] || has_go "$d"; then
-			add_pkg "$d" "$f"
-			return
-		fi
-		if [[ $f == *.go && ! -e $f ]]; then break; fi
-	done
-	if [[ $f == *.go ]]; then full=true; fi
-}
-
-# focus_pkg prints a -run pattern for package dir d, or nothing when the
-# package must run whole.
-focus_pkg() {
-	local d=$1 i f files=()
-	declare -A checked=()
-	for i in ${by_pkg[$d]}; do
-		f=${chg_file[i]}
-		[[ $f == *.go && -f $f && ${f%/*} == "$d" ]] || return 0
-		if [[ $f != *_test.go ]]; then f=${f%.go}_test.go; fi
-		[[ -f $f ]] || return 0
-		[[ -n ${checked[$f]:-} ]] && continue
-		checked[$f]=1
-		files+=("./$f")
-	done
-	# Scan once per package. Every file needs a Test or Fuzz; examples
-	# without Output comments don't run, and TestMain isn't a test.
-	awk '
-		/^func (Test|Fuzz|Example)([A-Z0-9_][A-Za-z0-9_]*)?\(/ {
-			sub(/\(.*/, "", $2)
-			if ($2 == "TestMain") next
-			if ($2 ~ /^(Test|Fuzz)/) found[FILENAME] = 1
-			if (!seen[$2]++) names = names (names ? "|" : "") $2
-		}
-		END {
-			for (i = 1; i < ARGC; i++) if (!found[ARGV[i]]) exit
-			print names
-		}
-	' "${files[@]}"
-}
-
-# Expand directly changed Go packages to transitive reverse dependents with tests.
-expand_revdeps() {
-	local module list
-	module=$(awk '$1 == "module" {print $2; exit}' go.mod)
-	[[ -n $module ]] || return 0
-	list=$(go list -f '{{.ImportPath}}{{"\t"}}{{len .TestGoFiles}} {{len .XTestGoFiles}}{{"\t"}}{{join .Imports " "}} {{join .TestImports " "}} {{join .XTestImports " "}}' ./... 2>/dev/null) || return 0
-	python3 -I -c '
-import sys
-from collections import defaultdict, deque
-
-module = sys.argv[1]
-seeds = {module + "/" + p.removeprefix("./") for p in sys.argv[2:]}
-rdeps = defaultdict(set)
-has_tests = {}
-for line in sys.stdin:
-    parts = line.rstrip("\n").split("\t")
-    if len(parts) < 3:
-        continue
-    pkg, counts, deps = parts[0], parts[1].split(), parts[2].split()
-    has_tests[pkg] = any(int(c) > 0 for c in counts)
-    for dep in deps:
-        if dep == module or dep.startswith(module + "/"):
-            rdeps[dep].add(pkg)
-
-seen = set(seeds)
-q = deque(seeds)
-extra = []
-while q:
-    cur = q.popleft()
-    for dep in sorted(rdeps.get(cur, ())):
-        if dep in seen:
-            continue
-        seen.add(dep)
-        q.append(dep)
-        if has_tests.get(dep) and dep.startswith(module + "/"):
-            extra.append("./" + dep[len(module) + 1:])
-for p in sorted(extra):
-    print(p)
-' "$module" "$@" <<<"$list"
-}
 
 base_ref=${BASE:-}
-if [[ -n $base_ref ]]; then
-	diff_base=$(git merge-base "$base_ref" HEAD) || { echo "test-changed: cannot resolve BASE=$base_ref" >&2; exit 2; }
-	base_label="$base_ref (${diff_base:0:7})"
-elif git rev-parse --verify -q HEAD >/dev/null; then
-	diff_base=HEAD
-	base_label=HEAD
-else
-	diff_base=''
-	base_label=''
+git_range=''
+only_csv=''
+ci_go_checks=false
+ci_web_build=false
+
+while (( $# )); do
+	case $1 in
+		--plan) plan_only=true; shift ;;
+		--base) [[ $# -ge 2 ]] || { echo '--base requires a ref' >&2; exit 2; }; base_ref=$2; shift 2 ;;
+		--range) [[ $# -ge 2 ]] || { echo '--range requires a git range' >&2; exit 2; }; git_range=$2; shift 2 ;;
+		--only) [[ $# -ge 2 ]] || { echo '--only requires a comma-separated scope list' >&2; exit 2; }; only_csv=$2; shift 2 ;;
+		--ci-go-checks) ci_go_checks=true; shift ;;
+		--ci-web-build) ci_web_build=true; shift ;;
+		*) echo "unknown option: $1" >&2; exit 2 ;;
+	esac
+done
+
+want_scope() {
+	[[ -z $only_csv || ",$only_csv," == *",$1,"* ]]
+}
+
+planner_args=(--race "$race_opt" --e2e "$e2e_opt")
+if [[ -n $git_range ]]; then
+	planner_args+=(--range "$git_range")
+elif [[ -n $base_ref ]]; then
+	planner_args+=(--base "$base_ref")
 fi
 
-if [[ -z $diff_base ]]; then
-	echo 'test-changed: no HEAD commit; running every Go package.'
-	full=true
-else
-	{
-		git diff --name-only --no-renames -z "$diff_base" -- &&
-		git ls-files -z --others --exclude-standard
-	} | while IFS= read -r -d '' f; do classify "$f"; done
+# Always use a real Python interpreter for planning even when tests stub python3 on PATH.
+plan_py=${MOGU_PLAN_PYTHON:-python3}
+
+if $plan_only; then
+	exec "$plan_py" -B -I tests/test-plan.py "${planner_args[@]}" --format text
 fi
 
-if ((${#web_readers[@]})); then
-	if [[ -n $web ]]; then web=all; else web=readers; fi
-fi
-if ! $full && ! $docs && ! $infra && [[ -z $web ]] && ((${#pkgs[@]} == 0 && ${#e2e_specs[@]} == 0)); then
-	if [[ -z $base_ref ]]; then
-		echo 'test-changed: no changes against HEAD (use BASE=main to include committed branch changes).'
-	else
-		echo "test-changed: no matching checks for changes against $base_label."
-	fi
+plan_json=$("$plan_py" -B -I tests/test-plan.py "${planner_args[@]}" --format json)
+"$plan_py" -B -I -c '
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("test_plan", "tests/test-plan.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(mod.format_text(json.load(sys.stdin)))
+' <<<"$plan_json"
+
+eval "$("$plan_py" -B -I -c '
+import json, shlex, sys
+p = json.load(sys.stdin)
+def emit(name, val):
+    if isinstance(val, bool):
+        print(f"{name}={'\''true'\'' if val else '\''false'\''}")
+    elif isinstance(val, list):
+        print(f"{name}=(" + " ".join(shlex.quote(str(x)) for x in val) + ")")
+    else:
+        print(f"{name}={shlex.quote(str(val))}")
+
+emit("plan_empty", p["empty"])
+emit("run_docs", p["docs"]["run"])
+emit("run_infra", p["infra"]["run"])
+emit("run_first_run", p["first_run"]["run"])
+emit("run_go", p["go"]["run"])
+emit("go_full", p["go"]["full"])
+emit("go_mode", p["go"]["mode"])
+emit("go_focused_pkgs", [f["pkg"] for f in p["go"]["focused"]])
+emit("go_focused_pats", [f["pattern"] for f in p["go"]["focused"]])
+emit("go_whole_pkgs", [x["pkg"] for x in p["go"]["packages"]])
+emit("go_gofmt_files", p["go"]["gofmt_files"])
+emit("go_vet_pkgs", p["go"]["vet_pkgs"])
+emit("run_web", p["web"]["run"])
+emit("web_mode", p["web"]["mode"])
+emit("web_related_files", p["web"]["related_files"])
+emit("web_test_files", p["web"]["test_files"])
+emit("web_typecheck", p["web"]["typecheck"])
+emit("web_build", p["web"]["build"])
+emit("run_e2e", p["e2e"]["run"])
+emit("e2e_all", p["e2e"]["all"])
+emit("e2e_specs", p["e2e"]["specs"])
+' <<<"$plan_json")"
+
+if $plan_empty; then
 	exit 0
 fi
 
-revdeps=()
-if ! $fast && ! $full && ((${#pkgs[@]} > 0)) && [[ -f go.mod && ${MOGU_SKIP_REVDEPS:-} != 1 ]]; then
-	mapfile -t revdeps < <(expand_revdeps "${pkgs[@]}")
-	if ((${#revdeps[@]})); then
-		pkgs+=("${revdeps[@]}")
-	fi
-fi
-
-if $fast; then
-	echo "test-fast: Go mode $mode against ${base_label:-working tree}; focused tests only (no reverse deps or browser E2E)."
-else
-	echo "test-changed: Go mode $mode against ${base_label:-working tree}; reverse Go deps enabled."
-fi
-
 status=0
-if $docs && [[ -f tests/check-docs.py ]]; then
-	echo 'Docs: python3 tests/check-docs.py'
+
+if $run_docs && want_scope docs && [[ -f tests/check-docs.py ]]; then
+	echo '==> Docs: python3 tests/check-docs.py'
 	python3 tests/check-docs.py || status=$?
 fi
 
-if $infra; then
-	if $fast; then
-		echo 'Infra: test runner/sandbox changed; run make test-infra when done.'
-	else
-		echo 'Infra: make test-infra'
-		make test-infra || status=$?
-	fi
+if $run_infra && want_scope infra && [[ -f tests/test-infra.sh ]]; then
+	echo '==> Infra: bash tests/test-infra.sh'
+	bash tests/test-infra.sh || status=$?
 fi
 
-focused=()
-if $fast && ! $full && ((${#pkgs[@]})); then
-	whole=() pattern=''
-	for p in "${pkgs[@]}"; do
-		names=$(focus_pkg "${p#./}") || names=''
-		if [[ -n $names ]]; then
-			focused+=("$p")
-			pattern+=${pattern:+|}$names
-		else
-			whole+=("$p")
-		fi
-	done
-	pkgs=("${whole[@]}")
-	if ((${#focused[@]})); then
-		# One build across packages. A shared name may run an extra test.
-		pattern="^($pattern)\$"
-		echo "Go (focused): ${focused[*]} -run '$pattern'"
-		# Stream shard progress; retain only possible fallback markers.
-		markers=''
-		if RUN=$pattern bash tests/go-test.sh "$mode" "${focused[@]}" |
-			while IFS= read -r line || [[ -n $line ]]; do
-				printf '%s\n' "$line"
-				if [[ $line == *'[no test'* ]]; then markers+="$line"$'\n'; fi
-			done; then
-			# Fall back only for empty matches, never retry a failed run.
-			module=''
-			while read -r result pkg details; do
-				if [[ $result == '?' && $details == '[no test files]' ]]; then
-					echo "Go: no buildable tests in $pkg; check build constraints." >&2
-					status=1
-				elif [[ $result == ok && $details == *'[no tests to run]'* ]]; then
-					[[ -n $module ]] || module=$(awk '$1 == "module" {print $2; exit}' go.mod)
-					echo "Go: no matching tests in $pkg; running the whole package."
-					pkgs+=("./${pkg#"$module/"}")
-				fi
-			done <<<"$markers"
-		else
-			status=$?
-		fi
-	fi
-fi
-if $full; then
-	echo 'Go: shared or uncertain change (go.mod, sandbox, removed package); running every package.'
-	bash tests/go-test.sh "$mode" || status=$?
-elif ((${#pkgs[@]})); then
-	if ((${#revdeps[@]})); then
-		echo "Go: ${pkgs[*]} (includes ${#revdeps[@]} reverse-dependent package(s))"
-	else
-		echo "Go: ${pkgs[*]}"
-	fi
-	bash tests/go-test.sh "$mode" "${pkgs[@]}" || status=$?
-elif ((${#focused[@]} == 0)); then
-	echo 'Go: no changed packages.'
-fi
-
-if [[ -n $web ]]; then
-	if [[ ! -d web/node_modules ]]; then
-		echo 'Web: web/node_modules is missing; run (cd web && npm ci) first.' >&2
-		exit 1
-	fi
-	(
-		cd web
-		unit=(npm test)
-		if [[ $web == readers ]]; then
-			unit+=(-- "${!web_readers[@]}")
-		elif [[ $web != all ]]; then
-			echo "Web (focused): vitest related ${web_files[*]}"
-			out=$(node_modules/.bin/vitest related --run "${web_files[@]}" 2>&1) || {
-				rc=$?
-				printf '%s\n' "$out" >&2
-				exit "$rc"
-			}
-			printf '%s\n' "$out"
-			# Keep direct scans separate so they cannot hide an empty related set.
-			if [[ $out == *'No affected test files found'* || $out == *'No test files found'* ]]; then
-				echo 'Web: no related tests; running all unit tests.'
-			elif [[ $web == source ]]; then
-				unit+=(-- tests/security.test.ts tests/backend-boundary.test.ts tests/themes.test.ts)
-			elif [[ $theme == needed ]]; then
-				unit+=(-- tests/themes.test.ts)
-			else
-				exit 0
+if $run_go && want_scope go; then
+	if $ci_go_checks; then
+		if ((${#go_gofmt_files[@]})); then
+			echo "==> Go fmt: gofmt -l (${#go_gofmt_files[@]} file(s))"
+			unfmt=$(gofmt -l "${go_gofmt_files[@]}") || status=$?
+			if [[ -n $unfmt ]]; then
+				printf 'Unformatted Go files:\n%s\n' "$unfmt" >&2
+				status=1
 			fi
 		fi
-		echo "Web: ${unit[*]}"
-		"${unit[@]}"
-	) || status=$?
+		if ((${#go_vet_pkgs[@]})); then
+			echo "==> Go vet: go vet ${go_vet_pkgs[*]}"
+			go vet "${go_vet_pkgs[@]}" || status=$?
+		fi
+	fi
+
+	if $go_full; then
+		echo "==> Go ($go_mode): ./..."
+		bash tests/go-test.sh "$go_mode" || status=$?
+	else
+		fallback_pkgs=()
+		for i in "${!go_focused_pkgs[@]}"; do
+			pkg=${go_focused_pkgs[i]}
+			pat=${go_focused_pats[i]}
+			echo "==> Go ($go_mode, focused): $pkg -run '$pat'"
+			markers=''
+			if RUN=$pat bash tests/go-test.sh "$go_mode" "$pkg" |
+				while IFS= read -r line || [[ -n $line ]]; do
+					printf '%s\n' "$line"
+					if [[ $line == *'[no test'* ]]; then markers+="$line"$'\n'; fi
+				done; then
+				while read -r result _ details; do
+					if [[ $result == '?' && $details == '[no test files]' ]]; then
+						echo "Go: no buildable tests in $pkg; check build constraints." >&2
+						status=1
+					elif [[ $result == ok && $details == *'[no tests to run]'* ]]; then
+						echo "Go: no matching tests in $pkg; running the whole package."
+						fallback_pkgs+=("$pkg")
+					fi
+				done <<<"$markers"
+			else
+				status=$?
+			fi
+		done
+		if ((${#fallback_pkgs[@]})); then
+			go_whole_pkgs+=("${fallback_pkgs[@]}")
+		fi
+		if ((${#go_whole_pkgs[@]})); then
+			echo "==> Go ($go_mode): ${go_whole_pkgs[*]}"
+			bash tests/go-test.sh "$go_mode" "${go_whole_pkgs[@]}" || status=$?
+		fi
+	fi
 fi
 
-if ((${#e2e_specs[@]})); then
-	mapfile -t sorted_e2e < <(printf '%s\n' "${!e2e_specs[@]}" | sort)
-	if ! $fast && $run_e2e; then
-		if [[ ! -d web/node_modules ]]; then
-			echo 'Web E2E: web/node_modules is missing; run (cd web && npm ci) first.' >&2
-			exit 1
-		fi
+if $run_first_run && want_scope first-run && [[ -f tests/first-run.sh ]]; then
+	echo '==> First-run: bash tests/first-run.sh'
+	bash tests/first-run.sh || status=$?
+fi
+
+if $run_web && want_scope web; then
+	if [[ ! -d web/node_modules ]]; then
+		echo 'Web: web/node_modules is missing; run (cd web && npm ci) first.' >&2
+		status=1
+	else
+		(
+			cd web
+			if [[ $web_mode == all ]]; then
+				echo '==> Web: npm test'
+				npm test
+			elif [[ $web_mode == related ]]; then
+				echo "==> Web (related): vitest related --run ${web_related_files[*]}"
+				out=$(node_modules/.bin/vitest related --run "${web_related_files[@]}" 2>&1) || {
+					rc=$?
+					printf '%s\n' "$out" >&2
+					exit "$rc"
+				}
+				printf '%s\n' "$out"
+				if [[ $out == *'No affected test files found'* || $out == *'No test files found'* ]]; then
+					echo '==> Web: no related tests matched; running full npm test'
+					npm test
+				elif ((${#web_test_files[@]})); then
+					echo "==> Web (guards/tests): npm test -- ${web_test_files[*]}"
+					npm test -- "${web_test_files[@]}"
+				fi
+			elif [[ $web_mode == files ]] && ((${#web_test_files[@]})); then
+				echo "==> Web: npm test -- ${web_test_files[*]}"
+				npm test -- "${web_test_files[@]}"
+			fi
+			if $ci_web_build && $web_build; then
+				echo '==> Web: npm run build'
+				npm run build
+			elif $web_typecheck; then
+				echo '==> Web: npm run typecheck'
+				npm run typecheck
+			fi
+		) || status=$?
+	fi
+fi
+
+if $run_e2e && want_scope e2e; then
+	if [[ ! -d web/node_modules ]]; then
+		echo 'Web E2E: web/node_modules is missing; run (cd web && npm ci) first.' >&2
+		status=1
+	elif $e2e_all; then
+		echo '==> Web E2E: all specs'
+		(cd web && MOGU_E2E_SHOTS=0 npm run e2e) || status=$?
+	elif ((${#e2e_specs[@]})); then
 		isolated=() shared=()
-		for spec in "${sorted_e2e[@]}"; do
+		for spec in "${e2e_specs[@]}"; do
 			case ${spec##*/} in
-			context.spec.mjs | codex-live.spec.mjs | multi-backend.spec.mjs) isolated+=("$spec") ;;
-			*) shared+=("$spec") ;;
+				context.spec.mjs | codex-live.spec.mjs | multi-backend.spec.mjs) isolated+=("$spec") ;;
+				*) shared+=("$spec") ;;
 			esac
 		done
 		for spec in "${isolated[@]}"; do
-			echo "Web E2E: $spec"
+			echo "==> Web E2E: $spec"
 			(cd web && MOGU_E2E_SHOTS=0 npm run e2e -- "$spec") || status=$?
 		done
 		if ((${#shared[@]})); then
-			echo "Web E2E: ${shared[*]}"
+			echo "==> Web E2E: ${shared[*]}"
 			(cd web && MOGU_E2E_SHOTS=0 npm run e2e -- "${shared[@]}") || status=$?
 		fi
-	else
-		echo "Web E2E (suggested): (cd web && MOGU_E2E_SHOTS=0 npm run e2e -- ${sorted_e2e[*]})"
 	fi
 fi
 
