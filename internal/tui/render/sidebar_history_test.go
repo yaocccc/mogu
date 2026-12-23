@@ -189,7 +189,7 @@ func TestSidebarWorkingTitleAndWaitingMark(t *testing.T) {
 	const title = "修复 👩‍💻 café 登录"
 	for _, width := range []int{1, 7, 12, 30} {
 		row := func(state string, frame int) string {
-			return colors.historyRow(title, width, 2, state, frame)
+			return colors.historyRow(title, width, SidebarHistoryMeta{Depth: 2, Status: state}, frame)
 		}
 		idle := ansi.Strip(row("", 0))
 		for frame := 0; frame <= 32; frame++ {
@@ -203,14 +203,27 @@ func TestSidebarWorkingTitleAndWaitingMark(t *testing.T) {
 	require.That(t, colors.workingTitle(title, 19) == workbenchStyle(title, workbenchColor(testTheme().Text), false) && colors.workingTitle(title, 26) == colors.workingTitle(title, 0), "sweep did not pause at normal brightness and repeat")
 }
 
+func TestSidebarCheckoutPrefix(t *testing.T) {
+	colors := sessionPalette(testTheme())
+	meta := SidebarHistoryMeta{Depth: 2, Checkout: "fix-PR2", Status: "working"}
+	for _, frame := range []int{0, 12, 19} {
+		row := colors.historyRow("Saved", 30, meta, frame)
+		require.That(t, strings.Contains(row, workbenchStyle("fix-PR2/", colors.muted, false)+colors.workingTitle("Saved", frame)), row)
+	}
+	meta.Checkout = strings.Repeat("界", 50)
+	meta.Status = "input"
+	row := ansi.Strip(colors.historyRow("Saved", 22, meta, 0))
+	require.That(t, strings.HasPrefix(row, "?") && strings.Contains(row, "↳ ") && strings.HasSuffix(row, "界…/Saved") && ansi.StringWidth(row) <= 22, row)
+}
+
 func TestSidebarThreadIndentationBounded(t *testing.T) {
 	colors := sessionPalette(testTheme())
-	if got := ansi.Strip(colors.historyRow("child", 30, 2, "", 0)); !strings.Contains(got, "  ↳ child") {
+	if got := ansi.Strip(colors.historyRow("child", 30, SidebarHistoryMeta{Depth: 2}, 0)); !strings.Contains(got, "  ↳ child") {
 		t.Fatalf("lost indentation: %q", got)
 	}
 	for width := 0; width <= 32; width++ {
 		for _, depth := range []int{0, 1, 4, 5000} {
-			got := colors.historyRow("a long child title", width, depth, "", 0)
+			got := colors.historyRow("a long child title", width, SidebarHistoryMeta{Depth: depth}, 0)
 			require.Thatf(t, ansi.StringWidth(got) <= width, "width %d depth %d: %q", width, depth, got)
 		}
 	}

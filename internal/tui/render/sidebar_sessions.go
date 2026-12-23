@@ -199,18 +199,32 @@ func navRow(width int, home, selected, hovered bool, theme config.Theme, draft b
 }
 
 // Status never shifts a history title.
-func (c sessionColors) historyRow(name string, width, depth int, status string, frame int) string {
-	prefix := threads.Prefix(depth)
+func (c sessionColors) historyRow(name string, width int, meta SidebarHistoryMeta, frame int) string {
+	prefix := threads.Prefix(meta.Depth)
 	indent := strings.Repeat(" ", min(2, max(0, width)))
-	line := fit(prefix+oneLine(name), max(0, width-len(indent)))
-	if status == "input" && width >= 4 {
-		mark, color := c.sessionMarker(status)
+	room := width - len(indent)
+	if meta.Status == "input" && width >= 4 {
+		mark, color := c.sessionMarker(meta.Status)
 		indent = workbenchStyle(mark, color, false) + " "
 	}
-	if status == "working" && strings.HasPrefix(line, prefix) {
-		return indent + workbenchStyle(prefix, c.text, false) + c.workingTitle(line[len(prefix):], frame)
+	prefixWidth := ansi.StringWidth(prefix)
+	if prefixWidth >= room {
+		return indent + workbenchStyle(fit(prefix, room), c.text, false)
 	}
-	return indent + workbenchStyle(line, c.text, false)
+	indent += workbenchStyle(prefix, c.text, false)
+	room -= prefixWidth
+	if meta.Checkout != "" {
+		// Reserve at least half the remaining row for the title.
+		if label := fit(oneLine(meta.Checkout), room/2-1); label != "" {
+			indent += workbenchStyle(label+"/", c.muted, false)
+			room -= ansi.StringWidth(label) + 1
+		}
+	}
+	title := fit(oneLine(name), room)
+	if meta.Status == "working" {
+		return indent + c.workingTitle(title, frame)
+	}
+	return indent + workbenchStyle(title, c.text, false)
 }
 
 // Move a narrow dim band across the normal title. Step by cells,

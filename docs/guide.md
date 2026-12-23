@@ -64,7 +64,7 @@ If the project path is a Git checkout root, you can start a session in another w
 - **TUI:** In a connected, idle new-session draft not yet bound to a session, click the Git branch status below the project path or enter `/worktree` without arguments. Choose **Main workspace**, an existing checkout, or **New worktree**. To create one, enter a name such as `fix-login`, then review or edit the optional branch, base, and absolute path in the list and confirm.
 - **Web:** In **New session**, click the **Current directory · branch** worktree button below the project path. Choose an existing checkout or select **New worktree**, enter a name, adjust the same fields under advanced options if needed, and select **Create and use**.
 
-By default, Mogu creates a branch with the worktree name from the project checkout’s `HEAD`. The new checkout goes in a directory of the same name under `<project-directory>-worktrees/` next to the project.
+By default, Mogu creates a branch with the worktree name from the project checkout’s `HEAD`. The checkout goes under `worktrees/` in the daemon’s state directory (normally `~/.config/mogu/worktrees/<name>`). `fs.preview` does not read files in the state directory. To preview local images from the checkout, specify an absolute path outside that directory.
 
 Each client has one editable new-session draft per daemon. Opening a blank page alone shows no draft marker. Your input follows project and worktree changes; switching projects resets the target to the new project’s main workspace. Pending creations, receipts and existing sessions’ input stay with their original targets.
 

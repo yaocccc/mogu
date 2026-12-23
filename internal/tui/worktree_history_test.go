@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -15,6 +17,50 @@ func gitProject(d *fakeDaemon) {
 	d.on(proto.MethodFSGit, func(proto.Frame) (any, *proto.Error) {
 		return proto.FSGitResult{Git: &view.GitStatus{Branch: "main"}}, nil
 	})
+}
+
+func TestWorktreeSidebarLabels(t *testing.T) {
+	m, _ := treeFixture(t)
+	m.projects = []proto.Project{{Cwd: "/project", Name: "mogu"}}
+	m.recent = []proto.SessionSummary{{LogicalID: "saved", Name: "Saved", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}
+	m.summaries = []*tab{{summary: &proto.SessionInfo{Name: "Live", Cwd: "/trees/fix-PR2", ProjectCwd: "/project"}}}
+	ctx, choices := m.sidebarContext(40)
+	cards := m.sessionRows(choices, render.SidebarGeometry(40, ctx))
+	rows, _ := render.SidebarRowsWithButtons(cards, m.opts.Theme, 30, 40, ctx)
+	text := ansi.Strip(strings.Join(rows, "\n"))
+	if !strings.Contains(text, "mogu/fix-PR2") {
+		t.Errorf("active project missing: %+v", cards)
+	}
+	if !strings.Contains(text, "fix-PR2/Saved") {
+		t.Errorf("recent prefix missing: %v", ctx.History)
+	}
+}
+
+func TestWorktreeSidebarProjectSources(t *testing.T) {
+	m, _ := treeFixture(t)
+	const cwd = "/trees/fix-PR2"
+	m.projects = []proto.Project{{Cwd: "/project", Name: "Local"}}
+	m.running = []proto.SessionInfo{{Session: "live", ProjectCwd: "/project"}}
+	m.recent = []proto.SessionSummary{{LogicalID: "saved", ProjectCwd: "/project"}}
+	opened := &tab{cwd: cwd, logicalID: "opened"}
+	opened.snapshot.Meta.ProjectCwd = "/project"
+	require.That(t, m.cardProject(opened, cwd) == "Local/fix-PR2")
+	require.That(t, m.cardProject(&tab{session: "live"}, cwd) == "Local/fix-PR2")
+	require.That(t, m.cardProject(&tab{logicalID: "saved"}, cwd) == "Local/fix-PR2")
+	require.That(t, m.cardProject(&tab{projectCwd: "/repo"}, cwd) == "repo/fix-PR2")
+	require.That(t, m.cardProject(&tab{}, cwd) == "fix-PR2")
+	require.That(t, m.cardProject(&tab{}, "/project") == "Local")
+
+	remote := &tab{cwd: cwd, session: "live"}
+	host := &daemonScope{
+		key:      "remote",
+		projects: []proto.Project{{Cwd: "/project", Name: "Remote"}},
+		running:  []proto.SessionInfo{{Session: "live", ProjectCwd: "/project"}},
+		cards:    map[*tab]parkedCard{remote: {title: "Parked"}},
+	}
+	choices := sideChoices{open: []*tab{remote}, remote: map[*tab]*daemonScope{remote: host}}
+	rows := m.sessionRows(choices, render.SidebarLayout{})
+	require.That(t, rows[0].Project == "Remote/fix-PR2" && remote.cwd == cwd, rows)
 }
 
 func TestWorktreeHistoryStartup(t *testing.T) {
@@ -43,8 +89,12 @@ func TestWorktreeHistoryStartup(t *testing.T) {
 		{Session: "other", Cwd: "/trees/one/sub", ProjectCwd: "/elsewhere", Name: "Excluded"},
 	}
 	ctx, _ := sideLayout(m)
-	text := strings.Join(ctx.History, " ")
-	require.That(t, len(ctx.History) == 2 && strings.Contains(text, "Saved") && strings.Contains(text, "one") && strings.Contains(text, "Live") && strings.Contains(text, "zed") && !strings.ContainsAny(text, "\x1b\n"), ctx.History)
+	require.That(t, len(ctx.History) == 2 && len(ctx.HistoryMeta) == 2)
+	labels := map[string]string{}
+	for i, title := range ctx.History {
+		labels[title] = ctx.HistoryMeta[i].Checkout
+	}
+	require.That(t, labels["Saved"] == "one" && labels["Live"] == "zed", labels)
 	drain(t, m, m.moreRecent())
 	q.Cursor = "next"
 	wantPages(t, d, q)

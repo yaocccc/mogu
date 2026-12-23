@@ -255,7 +255,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 #### Git 工作树
 
-`worktrees.list {cwd}` 只检查 daemon 主机上的指定绝对目录，解析符号链接但不向上查找。非 Git 工作树根目录（包括普通子目录、裸仓库）返回 `{"worktrees":[]}`。否则返回 `{worktrees,defaultDir}`，跳过裸仓库、可清理或失效的记录。**指定的工作树排第一**，即使它是链接工作树。每项为 `{cwd,branch?,head?}`：实际绝对路径、短分支名（分离 HEAD 时省略）、提交哈希（首次提交前省略）。`defaultDir` 是根目录的同级目录，如 `/app-worktrees` 对应 `/app`。最多返回指定工作树和另外 256 个，超限报错，不截断。
+`worktrees.list {cwd}` 只检查 daemon 主机上的指定绝对目录，解析符号链接但不向上查找。非 Git 工作树根目录（包括普通子目录、裸仓库）返回 `{"worktrees":[]}`。否则返回 `{worktrees,defaultDir?}`，跳过裸仓库、可清理或失效的记录。**指定的工作树排第一**，即使它是链接工作树。每项为 `{cwd,branch?,head?}`：实际绝对路径、短分支名（分离 HEAD 时省略）、提交哈希（首次提交前省略）。`defaultDir` 指向 daemon 状态目录下的 `worktrees/`（通常为 `~/.config/mogu/worktrees`）。列出工作树不会创建该目录。未配置状态目录时省略此字段，创建时必须指定 `path`。最多返回指定工作树和另外 256 个，超限报错，不截断。
 
 `worktrees.create {cwd,name,base?,branch?,path?}` 要求同样的工作树根目录，成功直接返回新工作树对象。达到上述上限后不能再创建。
 

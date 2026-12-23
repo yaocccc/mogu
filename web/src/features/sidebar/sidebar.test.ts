@@ -273,7 +273,7 @@ describe('Active across page loads', () => {
   it('merges a provisional handle into a cached logical row without losing its draft', async () => {
     vi.useFakeTimers()
     seed(['saved', 5])
-    localStorage.setItem(storageKey('daemon', 'ws://127.0.0.1:8765/ws', 'views'), JSON.stringify({
+    localStorage.setItem(storageKey('daemon', 'ws://127.0.0.1:8765/ws', 'views:v3'), JSON.stringify({
       v: 3, drafts: { 'logical:saved': { draft: 'unsent', at: 1 } }, logicalTabs: [],
     }))
     const handle = live('fresh', '', 'working', { phase: 'starting' })
@@ -304,7 +304,7 @@ describe('Active across page loads', () => {
   it('sorts the viewed session by validated activity without reopening the rest', async () => {
     vi.useFakeTimers()
     seed(['viewed', 1], ['idle', 2])
-    localStorage.setItem(storageKey('daemon', 'ws://127.0.0.1:8765/ws', 'views'), JSON.stringify({
+    localStorage.setItem(storageKey('daemon', 'ws://127.0.0.1:8765/ws', 'views:v3'), JSON.stringify({
       v: 3, drafts: {}, viewed: 'viewed', logicalTabs: [{ logicalId: 'viewed', cwd: '/p' }],
     }))
     const env = await bootTestPage({}, { keepStorage: true })

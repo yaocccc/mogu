@@ -180,7 +180,7 @@ describe('switching', () => {
     // A's New session keeps its text; B's draft waits under B's address.
     expect(sessions.newDraft().draft).toBe('draft on A')
     expect(sessions.sessions.tabs.map((t) => t.draft)).not.toContain('draft on B')
-    expect(localStorage.getItem(`${NS}:daemon:${B}:views`)).toContain('draft on B')
+    expect(localStorage.getItem(`${NS}:daemon:${B}:views:v3`)).toContain('draft on B')
   })
 
   it('records why a switch failed and keeps the previous daemon for "back"', async () => {

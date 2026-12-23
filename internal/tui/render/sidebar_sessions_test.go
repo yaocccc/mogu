@@ -60,8 +60,8 @@ func TestSidebarThemeColors(t *testing.T) {
 			}
 		}
 		colors := sessionPalette(th)
-		check(colors.historyRow("recent", 24, 0, "input", 0), "?", th.Warning)
-		check(colors.historyRow("recent", 24, 0, "", 0), "recent", th.Text)
+		check(colors.historyRow("recent", 24, SidebarHistoryMeta{Status: "input"}, 0), "?", th.Warning)
+		check(colors.historyRow("recent", 24, SidebarHistoryMeta{}, 0), "recent", th.Text)
 		sweep := colors.workingTitle("abc", 0)
 		check(sweep, "a", th.Muted)
 		check(sweep, "b", map[string]string{config.DefaultThemeName: "#aaaaaa", "gradient-amber": "#c2c7cb"}[name])

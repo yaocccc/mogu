@@ -25,6 +25,8 @@ import { hasCreationImages, hasDraftImages, hasSessionImages } from './attachmen
 import { toast, ui } from './ui'
 import { chatCwd, pinned, workspace } from './workspace'
 
+const VIEWS_KEY = 'views:v3'
+
 /**
  * The sessions this page has looked at, and its daemon-wide New session
  * draft. There are no tabs to open or close: the sidebar lists sessions,
@@ -424,9 +426,13 @@ export function setDraftWorktree(tab: Tab, cwd: string): boolean {
   return true
 }
 
+function previewingCreation(tab: Tab) {
+  return !!tab.creationId && tab.sending && !tab.receipt && isDraft(tab)
+}
+
 // Do not let a late refusal replace a newer draft, even on another page.
 function releaseCreation(tab: Tab) {
-  const saved = decodeViews(loadPref<unknown>('views', null, 'daemon'))
+  const saved = decodeViews(loadPref<unknown>(VIEWS_KEY, null, 'daemon'))
   // An explicit directory can differ from the workspace default. Only return
   // it to New while that workspace is unchanged and no project supersedes it.
   const cwd = chatCwd()
@@ -1634,6 +1640,8 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
         if (!tab.operations?.get(submitted) || uncertain(tab.operations.get(submitted)!))
           toast('warning', t('Submit reply unavailable · input held for receipt check, not retried', '未收到提交应答 · 输入待核对回执，未重发'))
       } else {
+        // A late preview reply must not restore the input a second time after pagehide.
+        if (!tab.sending && tab.creationReleased) return false
         if (tab.creationId && !tab.receipt && !attempting) releaseCreation(tab)
         sendFailed(tab, text, e)
       }
@@ -1684,7 +1692,7 @@ export const hasWorkspaceDraft = computed(() => {
 // Another page may have claimed this logical session during creation.
 function recoverySlotTaken(key: string) {
   if (stash.drafts[key]) return true
-  const saved = decodeViews(loadPref<unknown>('views', null, 'daemon'))
+  const saved = decodeViews(loadPref<unknown>(VIEWS_KEY, null, 'daemon'))
   if (!saved) return true
   const data = saved.drafts[key]
   if (data) stash.drafts[key] = data
@@ -1750,9 +1758,9 @@ function persist(removed?: Set<string>): void {
   if (pending?.removed) {
     for (const key of pending.removed) (removed ??= new Set()).add(key)
   }
-  const merged = mergeSavedViews(base, views, loadPref<unknown>('views', null, 'daemon'), removed)
+  const merged = mergeSavedViews(base, views, loadPref<unknown>(VIEWS_KEY, null, 'daemon'), removed)
   previousViews = views
-  if (!tryWriteJSON(prefKey('views', 'daemon'), merged)) {
+  if (!tryWriteJSON(prefKey(VIEWS_KEY, 'daemon'), merged)) {
     remember(unsavedViews, connection.url, { base, local: views, removed }, 8)
     return
   }
@@ -1763,7 +1771,7 @@ function persist(removed?: Set<string>): void {
 function restore(info: DaemonInfo): void {
   restoring = true
   try {
-    const saved = decodeViews(unsavedViews.get(connection.url)?.local ?? loadPref<unknown>('views', null, 'daemon'))
+    const saved = decodeViews(unsavedViews.get(connection.url)?.local ?? loadPref<unknown>(VIEWS_KEY, null, 'daemon'))
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
     stash.fresh = saved?.fresh
@@ -1977,7 +1985,7 @@ export const installSessionStore = once(() => {
     clearTimeout(timer)
     // Disconnect cancels preview before a creation request could be sent.
     for (const tab of sessions.tabs) {
-      if (tab.creationId && tab.sending && !tab.receipt && isDraft(tab)) releaseCreation(tab)
+      if (previewingCreation(tab)) releaseCreation(tab)
     }
     persist()
   })
@@ -1993,8 +2001,17 @@ export const installSessionStore = once(() => {
     },
   )
   if (typeof window !== 'undefined') {
-    window.addEventListener('pagehide', () => {
+    window.addEventListener('pagehide', event => {
       stopSweep()
+      if (!event.persisted) {
+        // Only a closing page gives up its unsent previews. Keep their exact
+        // destinations separate from New, even when the next page has a new owner.
+        for (const tab of sessions.tabs) {
+          if (!previewingCreation(tab)) continue
+          separateDraft(tab)
+          restoreDraft(tab, tab.pending)
+        }
+      }
       persist()
     })
   }

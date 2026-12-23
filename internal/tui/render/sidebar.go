@@ -28,9 +28,10 @@ type SessionRow struct {
 }
 
 type SidebarHistoryMeta struct {
-	Depth  int
-	Age    string
-	Status string // Working titles sweep with Frame; input shows a question mark.
+	Depth    int
+	Age      string
+	Checkout string
+	Status   string // Working titles sweep with Frame; input shows a question mark.
 }
 
 // HistoryPreview is the collapsed Recents window supplied by the controller.
@@ -387,7 +388,7 @@ func (v *sidebarView) history() {
 		} else {
 			age = ""
 		}
-		line := v.colors.historyRow(v.ctx.History[i], room, meta.Depth, meta.Status, v.ctx.Frame)
+		line := v.colors.historyRow(v.ctx.History[i], room, meta, v.ctx.Frame)
 		if age != "" {
 			line += strings.Repeat(" ", max(1, room+1-ansi.StringWidth(line))) + paint(age, v.theme.Dim)
 		}
