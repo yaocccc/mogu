@@ -372,7 +372,10 @@ func TestOwnerCompactReplyIndependentOfCapabilityAndPatchOrder(t *testing.T) {
 			name: "completion_patch_before_success",
 			patches: []func(*proto.SessionMeta){
 				func(s *proto.SessionMeta) { s.Compacting, s.Busy, s.Actions = true, true, proto.SessionActions{} },
-				func(s *proto.SessionMeta) { s.Compacting, s.Busy = false, false; s.Actions.Compact, s.Actions.CompactInstructions = true, true },
+				func(s *proto.SessionMeta) {
+					s.Compacting, s.Busy = false, false
+					s.Actions.Compact, s.Actions.CompactInstructions = true, true
+				},
 			},
 			wantToast: []string{"Context compacted", "上下文已压缩"},
 		},
@@ -381,7 +384,10 @@ func TestOwnerCompactReplyIndependentOfCapabilityAndPatchOrder(t *testing.T) {
 			replyErr: &proto.Error{Code: proto.CodeBackend, Message: "compact boom"},
 			patches: []func(*proto.SessionMeta){
 				func(s *proto.SessionMeta) { s.Compacting, s.Busy, s.Actions = true, true, proto.SessionActions{} },
-				func(s *proto.SessionMeta) { s.Compacting, s.Busy = false, false; s.Actions.Compact, s.Actions.CompactInstructions = true, true },
+				func(s *proto.SessionMeta) {
+					s.Compacting, s.Busy = false, false
+					s.Actions.Compact, s.Actions.CompactInstructions = true, true
+				},
 			},
 			wantToast: []string{"compact boom"},
 		},

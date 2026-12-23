@@ -22,6 +22,9 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 	if err := checkCompact(caps, v.Instructions); err != nil {
 		return err
 	}
+	if h.creation != nil {
+		return logicalUnavailable("writer_inactive")
+	}
 	if h.phase == proto.PhaseStarting || r.opening != "" || r.control.opensWriter() {
 		return driver.ErrBusy
 	}
@@ -29,7 +32,7 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 	if err != nil {
 		return err
 	}
-	if h.creation != nil || r.writer == nil || h.phase != proto.PhaseLive {
+	if r.writer == nil || h.phase != proto.PhaseLive {
 		return logicalUnavailable("writer_inactive")
 	}
 	if h.compactBusy() {

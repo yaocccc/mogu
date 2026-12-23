@@ -338,7 +338,9 @@ func TestCompactAdmissionMatrix(t *testing.T) {
 				require.That(t, !h.meta().Compacting && h.meta().Actions.Compact, h.meta())
 				require.NoError(t, h.compactRoute(f.p, 2, proto.CompactParams{}))
 				drainControlIdle(t, h)
-				require.That(t, f.replies()[2] == nil && d.compactCalls.Load() == 1, d.compactCalls.Load())
+				replies := f.replies()
+				reply, ok := replies[2]
+				require.That(t, ok && reply == nil && len(replies) == 1 && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
 			}
 		})
 	}
@@ -386,7 +388,8 @@ func TestCompactFailureAbortAndWriterExitReleaseControlState(t *testing.T) {
 				require.NoError(t, h.compactRoute(f.p, 4, proto.CompactParams{}))
 				drainControlIdle(t, h)
 				nextReplies := f.replies()
-				require.That(t, nextReplies[4] == nil && d.compactCalls.Load() == 2 && h.routes.control.phase == controlIdle,
+				nextReply, ok := nextReplies[4]
+				require.That(t, ok && nextReply == nil && len(nextReplies) == 1 && d.compactCalls.Load() == 2 && h.routes.control.phase == controlIdle,
 					nextReplies, d.compactCalls.Load())
 			}
 		})
@@ -427,5 +430,6 @@ func TestResumedLiveWriterWithInitialStateCompactingBlocksCompact(t *testing.T) 
 	require.NoError(t, h.compactRoute(f.p, 3, proto.CompactParams{Instructions: "after-native"}))
 	drainControlIdle(t, h)
 	replies := f.replies()
-	require.That(t, replies[3] == nil && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
+	reply, ok := replies[3]
+	require.That(t, ok && reply == nil && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
 }

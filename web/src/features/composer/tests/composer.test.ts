@@ -253,9 +253,9 @@ describe('owner actions', () => {
       env.sock().event('session.patch', { session: 'h', revision: ++rev, meta: fullMeta })
     }
 
-    const cases: Array<{ patches: Partial<SessionMeta>[]; err: [string, string, string]; want: RegExp }> = [
-      { patches: [{ compacting: true, busy: true }], err: ['busy', '', 'writer busy'], want: /busy|正忙/ },
-      { patches: [{ compacting: false, busy: false }], err: ['busy', '', 'writer busy'], want: /busy|正忙/ },
+    const cases: Array<{ patches: Partial<SessionMeta>[]; err: [string, string, string]; want: RegExp; expectOmittedActions?: boolean }> = [
+      { patches: [{ compacting: true, busy: true }], err: ['busy', '', 'writer busy'], want: /busy|正忙/, expectOmittedActions: true },
+      { patches: [{ compacting: false, busy: false }], err: ['busy', '', 'writer busy'], want: /busy|正忙/, expectOmittedActions: true },
       { patches: [{ compacting: true, busy: true }, { compacting: false, busy: false, actions: { compact: true, compactInstructions: true } }], err: ['backend', '', 'compact boom'], want: /compact boom/ },
       { patches: [{ bindingEpoch: target.bindingEpoch + 1, actions: { compact: true } }], err: ['unavailable', 'stale_binding', 'target changed'], want: /target changed/ },
     ]
@@ -265,6 +265,11 @@ describe('owner actions', () => {
       const sentBefore = env.sock().sent.filter(f => f.method === Methods.SessionCompact).length
       expect(env.ext.runCommand('/compact keep', tab)).toBe(true)
       tc.patches.forEach(patch)
+      if (tc.expectOmittedActions) {
+        expect(tab.snapshot?.meta.actions).toBeUndefined()
+        expect(env.actions.canCompact(tab, '')).toBe(false)
+        expect(env.ext.runCommand('/compact blocked', tab)).toBe(false)
+      }
       await env.fail(Methods.SessionCompact, ...tc.err)
       expect(ui.toasts.some(t => tc.want.test(t.text))).toBe(true)
       expect(env.sock().sent.filter(f => f.method === Methods.SessionCompact)).toHaveLength(sentBefore + 1)
