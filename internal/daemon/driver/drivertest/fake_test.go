@@ -19,8 +19,41 @@ func TestMultiBackendDriverContract(t *testing.T) {
 		k := f.Seed("seed", "/project", "msg", []driver.Record{{ID: "msg", Role: "user", Text: "hello fixture"}})
 		missing := k
 		missing.ID = "missing"
-		return dt.Fixture{Driver: f, Key: k, Missing: missing, CWD: "/project", Text: "hello fixture"}
+		return dt.Fixture{
+			Driver:  f,
+			Key:     k,
+			Missing: missing,
+			CWD:     "/project",
+			Text:    "hello fixture",
+			HoldAck: func(t *testing.T) (driver.Input, func()) {
+				release := make(chan struct{})
+				f.Plan("barrier-op", dt.Script{AfterAccept: dt.Gate{Release: release}})
+				return driver.Input{OperationID: "barrier-op", Text: "hold-ack"}, func() { close(release) }
+			},
+		}
 	})
+}
+
+type postAckWriteBarrier struct{ driver.Binding }
+
+func (b postAckWriteBarrier) SendWritten(ctx context.Context, in driver.Input, written chan<- struct{}) (driver.Receipt, error) {
+	if written != nil {
+		defer close(written)
+	}
+	return b.Binding.Send(ctx, in)
+}
+
+func TestVerifyWriteBarrierRejectsPostAckClosure(t *testing.T) {
+	f := dt.New(dt.Config{})
+	k := f.Seed("seed", "/project", "msg", []driver.Record{{ID: "msg", Role: "user", Text: "hello"}})
+	b := open(t, f, driver.OpenRequest{CWD: "/project", Resume: &k, Epoch: 1})
+	release := make(chan struct{})
+	f.Plan("barrier-op", dt.Script{AfterAccept: dt.Gate{Release: release}})
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	err := dt.VerifyWriteBarrier(ctx, postAckWriteBarrier{b}, driver.Input{OperationID: "barrier-op", Text: "hold"}, func() { close(release) })
+	require.That(t, errors.Is(err, context.DeadlineExceeded), "post-ACK write barrier was not rejected", err)
+	require.That(t, f.Counts().Stops == 0, "Stop ran without barrier release")
 }
 
 func open(t *testing.T, f *dt.Fake, req driver.OpenRequest) driver.Binding {

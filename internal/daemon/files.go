@@ -273,29 +273,26 @@ func fileResults(paths []string, v proto.FSFilesParams) proto.FSFilesResult {
 }
 
 // A logical request names an owner, not whoever next occupies the path.
-func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) (catalog.Logical, catalog.Member, error) {
+func (s *Server) fileMutationTarget(ctx context.Context, file, expected string) (catalog.Logical, catalog.NativeRef, error) {
 	row, member, err := s.fileMember(ctx, file, expected == "")
 	if expected != "" && errors.Is(err, sql.ErrNoRows) {
-		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("unverified_identity")
+		return catalog.Logical{}, catalog.NativeRef{}, logicalUnavailable("unverified_identity")
 	}
 	if err != nil {
-		return catalog.Logical{}, catalog.Member{}, err
+		return catalog.Logical{}, catalog.NativeRef{}, err
 	}
 	if expected != "" && expected != row.ID {
-		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("unverified_identity")
+		return catalog.Logical{}, catalog.NativeRef{}, logicalUnavailable("unverified_identity")
 	}
-	m, err := s.index.CurrentMember(ctx, row.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("unverified_identity")
-	}
+	m, err := s.index.NativeRef(ctx, row.ID)
 	if err != nil {
-		return catalog.Logical{}, catalog.Member{}, err
+		return catalog.Logical{}, catalog.NativeRef{}, err
 	}
-	if m.Instance != member.Instance || m.Key != member.Key || s.primaryFilePath(m) != file {
-		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("unverified_identity")
+	if !m.Present() || m.Instance != member.Instance || m.Key != member.Key || s.primaryFilePath(m) != file {
+		return catalog.Logical{}, catalog.NativeRef{}, logicalUnavailable("unverified_identity")
 	}
 	if s.mutationWriterBlocked(member) || s.index.CheckNativeMutation(ctx, row.ID, member.Key) != nil {
-		return catalog.Logical{}, catalog.Member{}, logicalUnavailable("native_mutation_unavailable")
+		return catalog.Logical{}, catalog.NativeRef{}, logicalUnavailable("native_mutation_unavailable")
 	}
 	return row, member, nil
 }
@@ -319,7 +316,7 @@ func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {
 	s.disk.Lock()
 	var identity session.MutationIdentity
 	var row catalog.Logical
-	var member catalog.Member
+	var member catalog.NativeRef
 	file := v.File
 	if v.File, err = s.sessionPath(file, false); err == nil {
 		identity, err = session.CaptureMutationIdentity(v.File)
@@ -337,16 +334,7 @@ func (s *Server) deleteFile(p *peer, id uint64, v proto.SessionsDeleteParams) {
 		p.reply(id, nil, err)
 		return
 	}
-	s.mu.Lock()
-	h := s.files[v.File]
-	if h == nil {
-		h = s.byLogical[row.ID]
-	}
-	var logicalID string
-	if h != nil {
-		logicalID = h.logicalID
-	}
-	s.mu.Unlock()
+	h, logicalID := s.fileFirstHandle(v.File, row.ID)
 	if h != nil {
 		if logicalID != row.ID || h.nativeRef.Key != member.Key {
 			s.disk.Unlock()

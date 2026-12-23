@@ -46,7 +46,7 @@ func newCatalogActor(t *testing.T, live driver.Driver, others ...driver.Instance
 	row, _, err := idx.Observe(ctx, "worker", driver.Metadata{Key: w.Source().Key, CWD: cwd})
 	require.NoError(t, err)
 	h.logicalID, h.source, h.phase = row.ID, "worker", proto.PhaseLive
-	h.nativeRef, err = idx.CurrentMember(ctx, row.ID)
+	h.nativeRef, err = idx.NativeRef(ctx, row.ID)
 	require.NoError(t, err)
 	h.state.ID, h.availability = h.nativeRef.Key.ID, h.nativeRef.Availability
 	h.routes.presentation.read = evidenceLoading // keep unrelated presentation reads off the mailbox

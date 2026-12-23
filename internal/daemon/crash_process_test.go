@@ -4,8 +4,6 @@ package daemon_test
 
 import (
 	"bufio"
-	"database/sql"
-	"errors"
 	"fmt"
 	"io"
 	"net/http/httptest"
@@ -323,6 +321,6 @@ func TestMultiBackendCreationCrashReplay(t *testing.T) {
 	defer idx.Close()
 	intents, e := idx.PendingCreates(t.Context())
 	require.That(t, e == nil && len(intents) == 1 && intents[0].OperationID == id && intents[0].LogicalID == status.LogicalID, intents, e)
-	_, e = idx.CurrentMember(t.Context(), status.LogicalID)
-	require.That(t, errors.Is(e, sql.ErrNoRows), "guessed native ownership", e)
+	nativeRef, e := idx.NativeRef(t.Context(), status.LogicalID)
+	require.That(t, e == nil && !nativeRef.Present(), "guessed native ownership", nativeRef, e)
 }

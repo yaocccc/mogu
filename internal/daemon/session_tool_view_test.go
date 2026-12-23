@@ -16,7 +16,7 @@ import (
 func bindColdPiHistory(t *testing.T, h *handle) {
 	t.Helper()
 	bindTestPiHistory(t, h)
-	m, err := h.s.index.CurrentMember(t.Context(), h.logicalID)
+	m, err := h.s.index.NativeRef(t.Context(), h.logicalID)
 	require.NoError(t, err)
 	h.nativeRef, h.source, h.availability, h.phase = m, m.Instance, m.Availability, proto.PhaseCold
 }
@@ -61,7 +61,7 @@ func controllerToolReader(t *testing.T, h *handle, kind string) {
 	row, _, err := index.Observe(t.Context(), "other-"+kind, driver.Metadata{Key: key, CWD: "/fixture"})
 	require.NoError(t, err)
 	h.file, h.logicalID, h.availability = "", row.ID, "available"
-	h.nativeRef, err = index.CurrentMember(t.Context(), row.ID)
+	h.nativeRef, err = index.NativeRef(t.Context(), row.ID)
 	require.NoError(t, err)
 	h.source = h.nativeRef.Instance
 }

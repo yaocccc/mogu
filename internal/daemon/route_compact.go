@@ -91,11 +91,11 @@ func (h *handle) finishCompact(err error) {
 	c.peer.reply(c.id, nil, routeError(err))
 }
 
-func (h *handle) runCompact(m catalog.Member) {
+func (h *handle) runCompact(m catalog.NativeRef) {
 	r := &h.routes
 	w, epoch, id := r.writer, r.epoch, h.logicalID
 	caps, request := h.ownerCapabilities(), r.control.compact
-	if !h.writerMatchesMember(m) {
+	if !h.writerMatchesRef(m) {
 		h.finishCompact(logicalUnavailable("binding_changed"))
 		return
 	}
@@ -116,9 +116,9 @@ func (h *handle) runCompact(m catalog.Member) {
 				err = logicalUnavailable("binding_changed")
 			}
 		} else {
-			var current catalog.Member
-			current, err = h.s.index.CurrentMember(ctx, id)
-			if err == nil && current != m {
+			var current catalog.NativeRef
+			current, err = h.s.index.NativeRef(ctx, id)
+			if err == nil && (!current.Present() || current != m) {
 				err = logicalUnavailable("binding_changed")
 			}
 			if err == nil && caps.RequireAppliedSelection && !h.s.index.SelectionApplied(ctx, id, m.Key) {

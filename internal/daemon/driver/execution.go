@@ -1,5 +1,7 @@
 package driver
 
+import "context"
+
 // ExecutionPolicy describes native writer semantics, not user capabilities.
 // Declarations must be stable for an instance; the controller snapshots them
 // for each generation. The zero value opts into no special handling:
@@ -25,10 +27,57 @@ const (
 	FencedReleaseOnEOF                  // fold BindingExited into EOF and fence through cleanup
 )
 
-// ExecutionPolicyProvider is optional. CheckNext and idle evidence are
-// separate operations on the actual binding, not granted by a declaration.
+// ExecutionPolicyProvider is optional. NextChecker and idle evidence are
+// separate optional capabilities on the actual binding, not granted by a
+// declaration.
 type ExecutionPolicyProvider interface {
 	ExecutionPolicy() ExecutionPolicy
+}
+
+// IdleChecker is an optional Binding capability that independently proves
+// foreground inactivity with the native writer. Neither a terminal event nor
+// an empty local queue alone is sufficient for release or unkeyed settlement.
+type IdleChecker interface {
+	ConfirmIdle(context.Context) (bool, error)
+}
+
+// BackgroundIdleChecker is an optional Binding capability checked after
+// ConfirmIdle before releasing an idle writer. Backends whose dedicated writer
+// process can still own background work after the foreground turn finishes
+// must implement it and fail closed on uncertainty.
+type BackgroundIdleChecker interface {
+	BackgroundIdle(context.Context) (bool, error)
+}
+
+// NextChecker is an optional Binding capability providing a read-only
+// preflight before a queued "next" operation leaves the daemon queue.
+// Returning ErrBusy leaves the operation retryable before settings or
+// dispatch. Supporting NextChecker does not by itself decide cold-writer
+// selection commit timing; declare ExecutionPolicy.DeferNextSelection when
+// selection publication must wait for this preflight.
+type NextChecker interface {
+	CheckNext(context.Context) error
+}
+
+// TargetedStopper is an optional Binding capability that scopes StopChecked to
+// the admitted operation or native turn ID. Returning ErrBusy signals that the
+// target is no longer active (mapped to execution.ErrStaleOperation by the
+// controller).
+type TargetedStopper interface {
+	StopOperation(ctx context.Context, operation, turn string) error
+}
+
+// InitialLeafProvider is an optional Binding capability reporting the native
+// branch leaf confirmed during Open, never a claim that the branch has been
+// persisted.
+type InitialLeafProvider interface {
+	InitialLeaf() string
+}
+
+// InitialStateProvider is an optional Binding capability exposing an immutable
+// display snapshot captured during Open without waiting on backend I/O.
+type InitialStateProvider interface {
+	InitialState() *StateUpdate
 }
 
 func (i Instance) ExecutionPolicy() ExecutionPolicy {

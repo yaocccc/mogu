@@ -163,7 +163,7 @@ func (h *handle) routePresentation() (string, []string) {
 	if _, e := h.s.backends.Writer(route.BackendID); e != nil {
 		return "blocked", nil
 	}
-	if route.BackendID != source && (h.creation != nil || !h.canTransfer(&routeInput{member: catalog.Member{Instance: source}, route: route})) {
+	if route.BackendID != source && (h.creation != nil || !h.canTransfer(&routeInput{member: catalog.NativeRef{Instance: source}, route: route})) {
 		return "blocked", nil
 	}
 	if !h.nextMustQueue() || r.queue.hasRoom() {
@@ -237,8 +237,8 @@ func (s *Server) readPresentation(k presentationKey, requireProof bool) (ok, blo
 	ok = validExecutionCWD(k.cwd)
 	blocked = s.index.CheckTail(s.ctx, k.id) != nil
 	if requireProof && !blocked {
-		member, err := s.index.CurrentMember(s.ctx, k.id)
-		applied = err == nil && s.index.SelectionApplied(s.ctx, k.id, member.Key)
+		ref, err := s.index.NativeRef(s.ctx, k.id)
+		applied = err == nil && ref.Present() && s.index.SelectionApplied(s.ctx, k.id, ref.Key)
 	}
 	return
 }
@@ -313,20 +313,20 @@ func driverMatchesKey(i driver.Instance, key driver.NativeKey, requireScope bool
 	return !requireScope
 }
 
-func (h *handle) writerMatchesMember(m catalog.Member) bool {
+func (h *handle) writerMatchesRef(ref catalog.NativeRef) bool {
 	r := &h.routes
 	w := r.writer
-	return w != nil && w.Source() == (driver.Source{Key: m.Key, Epoch: r.epoch}) && cmp.Or(r.writerInstance, h.source) == m.Instance
+	return w != nil && w.Source() == (driver.Source{Key: ref.Key, Epoch: r.epoch}) && cmp.Or(r.writerInstance, h.source) == ref.Instance
 }
 
 func (h *handle) presentationWriterAvailable() bool {
 	if h.routes.writer != nil {
 		return true
 	}
-	m := h.nativeRef
-	if m.Key.ID == "" || m.Availability != "available" {
+	ref := h.nativeRef
+	if !ref.Present() || ref.Availability != "available" {
 		return false
 	}
-	i, e := h.s.backends.Writer(m.Instance)
-	return e == nil && driverMatchesKey(i, m.Key, false)
+	i, e := h.s.backends.Writer(ref.Instance)
+	return e == nil && driverMatchesKey(i, ref.Key, false)
 }

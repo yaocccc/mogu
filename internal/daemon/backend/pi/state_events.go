@@ -20,30 +20,39 @@ func settingsDisplay(model view.ModelInfo, level *string) *driver.StateUpdate {
 	return &driver.StateUpdate{Model: &model, Thinking: level}
 }
 
-// Only the startup snapshot seeds native display state. A later settings
-// readback must not replace a queue or compaction event already in the pump.
+// Only the startup snapshot seeds native display state, and resumed writers
+// also rely on Model and Thinking to attest applied selection. Duplicate or
+// case-aliased setting fields must not attest settings, while independent
+// title, queue and compaction metadata remain intact.
 func initialDisplay(raw json.RawMessage) (*driver.StateUpdate, string) {
-	var st struct {
-		Model         view.ModelInfo
-		ThinkingLevel json.RawMessage
-		IsCompacting  *bool
+	var model struct {
+		Model draftField[stateModel]
+	}
+	var thinking struct {
+		ThinkingLevel draftField[*string]
+	}
+	var compact struct {
+		IsCompacting *bool
 	}
 	var extra struct {
 		SessionName        string
 		Steering, FollowUp []string
 	}
 	var update driver.StateUpdate
-	if json.Unmarshal(raw, &st) == nil {
-		if st.Model.ID != "" && st.Model.Provider != "" {
-			// A missing or malformed level cannot attest settings, but
-			// does not erase independently reported startup metadata.
+	if json.Unmarshal(raw, &model) == nil {
+		m := model.Model.value.info()
+		if m.ID != "" && m.Provider != "" {
+			// A missing, malformed or conflicting level cannot attest settings,
+			// but does not erase independently reported startup metadata.
 			var level *string
-			if json.Unmarshal(st.ThinkingLevel, &level) != nil {
-				level = nil
+			if json.Unmarshal(raw, &thinking) == nil {
+				level = thinking.ThinkingLevel.value
 			}
-			update = *settingsDisplay(st.Model, level)
+			update = *settingsDisplay(m, level)
 		}
-		update.Compacting = st.IsCompacting
+	}
+	if json.Unmarshal(raw, &compact) == nil {
+		update.Compacting = compact.IsCompacting
 	}
 	if json.Unmarshal(raw, &extra) == nil && (extra.Steering != nil || extra.FollowUp != nil) {
 		update.Queue = &driver.QueueSnapshot{Steering: extra.Steering, FollowUp: extra.FollowUp}
@@ -107,7 +116,7 @@ func (b *binding) refreshState(ctx context.Context, req *stateRead, previous vie
 		if err != nil {
 			return update
 		}
-		if st.PendingMessageCount != nil && *st.PendingMessageCount == 0 {
+		if st.PendingMessageCount.value != nil && *st.PendingMessageCount.value == 0 {
 			update.Queue = &driver.QueueSnapshot{}
 		}
 	}

@@ -306,10 +306,9 @@ func TestFillSummaryTitlesCapacityAndReuse(t *testing.T) {
 		return &Server{backends: reg}, readers
 	}
 
-	makeRows := func(n, sources int, prefix string) ([]proto.SessionSummary, []catalog.Member, []bool) {
+	makeRows := func(n, sources int, prefix string) ([]proto.SessionSummary, []catalog.NativeRef) {
 		rows := make([]proto.SessionSummary, n)
-		members := make([]catalog.Member, n)
-		hasMember := make([]bool, n)
+		refs := make([]catalog.NativeRef, n)
 		for i := range n {
 			src := fmt.Sprintf("src-%02d", i%sources)
 			nativeID := fmt.Sprintf("%s-%04d", prefix, i)
@@ -321,14 +320,13 @@ func TestFillSummaryTitlesCapacityAndReuse(t *testing.T) {
 				Cwd:          "/project",
 				Modified:     int64(i + 1),
 			}
-			members[i] = catalog.Member{
+			refs[i] = catalog.NativeRef{
 				Instance:     src,
 				Key:          driver.NativeKey{Kind: "fake", Namespace: src, ID: nativeID},
 				Availability: "available",
 			}
-			hasMember[i] = true
 		}
-		return rows, members, hasMember
+		return rows, refs
 	}
 
 	totalCap := func(sc *summaryTitleScratch) (reqCap, idxCap int) {
@@ -342,9 +340,9 @@ func TestFillSummaryTitlesCapacityAndReuse(t *testing.T) {
 	for _, sources := range []int{1, 8, 64} {
 		t.Run(fmt.Sprintf("sources_%d", sources), func(t *testing.T) {
 			s, _ := newServer(sources)
-			rows, members, hasMember := makeRows(pageSize, sources, "page")
+			rows, refs := makeRows(pageSize, sources, "page")
 			var scratch summaryTitleScratch
-			pending := s.fillSummaryTitles(t.Context(), &scratch, rows, members, hasMember, false, false)
+			pending := s.fillSummaryTitles(t.Context(), &scratch, rows, refs, false, false)
 			require.That(t, !pending)
 
 			reqCap, idxCap := totalCap(&scratch)
@@ -365,8 +363,8 @@ func TestFillSummaryTitlesCapacityAndReuse(t *testing.T) {
 		var scratch summaryTitleScratch
 
 		// Batch 1 touches all 4 sources (25 requests each).
-		rows1, members1, has1 := makeRows(100, 4, "b1")
-		require.That(t, !s.fillSummaryTitles(t.Context(), &scratch, rows1, members1, has1, false, true))
+		rows1, refs1 := makeRows(100, 4, "b1")
+		require.That(t, !s.fillSummaryTitles(t.Context(), &scratch, rows1, refs1, false, true))
 		for i, row := range rows1 {
 			require.That(t, row.FirstMessage == fmt.Sprintf("title:%s:b1-%04d", row.Source, i), i, row.FirstMessage)
 		}
@@ -377,11 +375,11 @@ func TestFillSummaryTitlesCapacityAndReuse(t *testing.T) {
 		}
 
 		// Batch 2 touches only src-00 and src-01 (15 unnamed rows each, plus pre-named rows).
-		rows2, members2, has2 := makeRows(40, 2, "b2")
+		rows2, refs2 := makeRows(40, 2, "b2")
 		for i := 0; i < 10; i++ {
 			rows2[i].Name = fmt.Sprintf("manual-%d", i)
 		}
-		require.That(t, !s.fillSummaryTitles(t.Context(), &scratch, rows2, members2, has2, false, true))
+		require.That(t, !s.fillSummaryTitles(t.Context(), &scratch, rows2, refs2, false, true))
 
 		// Scratch slices are reused without growing backing arrays, and unused
 		// sources from batch 1 are not queried again.

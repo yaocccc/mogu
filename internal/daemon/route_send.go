@@ -90,7 +90,7 @@ type routeInput struct {
 	dispatch           dispatchPhase
 	admitted           chan struct{} // Stop barrier, not evidence of acceptance
 	op                 catalog.Operation
-	member             catalog.Member
+	member             catalog.NativeRef
 	route              proto.ModelRoute
 	v                  proto.SubmitParams
 	publicInput        string // notification text excludes the history sent to a new destination
@@ -369,8 +369,8 @@ func (h *handle) sendRoute(j *routeInput) {
 		return
 	}
 	if h.creation == nil {
-		m, e := h.s.index.CurrentMember(h.s.ctx, h.logicalID)
-		if e != nil || m.Availability != "available" {
+		m, e := h.s.index.NativeRef(h.s.ctx, h.logicalID)
+		if e != nil || !m.Present() || m.Availability != "available" {
 			h.routeNotWritten(j, "binding_changed")
 			return
 		}

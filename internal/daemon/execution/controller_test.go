@@ -343,3 +343,145 @@ func TestMultiBackendControllerUnconfirmedRelease(t *testing.T) {
 	n = f.Counts()
 	require.That(t, n.Writers == 0, n)
 }
+
+type nextCheckBinding struct {
+	driver.Binding
+	calls int
+	err   error
+}
+
+func (b *nextCheckBinding) CheckNext(context.Context) error {
+	b.calls++
+	return b.err
+}
+
+func TestCheckNextLifecycleAndErrors(t *testing.T) {
+	f := drivertest.New(drivertest.Config{})
+	var c execution.Controller
+	plain := open(t, &c, registry(t, f), 1)
+	require.NoError(t, plain.CheckNext(t.Context()))
+	require.NoError(t, plain.Close())
+	require.That(t, errors.Is(plain.CheckNext(t.Context()), driver.ErrClosed), "closed binding must not report CheckNext ok")
+
+	checker := &nextCheckBinding{err: driver.ErrBusy}
+	s := open(t, &c, registry(t, wrap{f, func(b driver.Binding) driver.Binding {
+		checker.Binding = b
+		return checker
+	}}), 2)
+	require.That(t, errors.Is(s.CheckNext(t.Context()), driver.ErrBusy) && checker.calls == 1, checker.calls)
+	checker.err = driver.ErrUnavailable
+	require.That(t, errors.Is(s.CheckNext(t.Context()), driver.ErrUnavailable) && checker.calls == 2, "binding ErrUnavailable must not be swallowed")
+	checker.err = nil
+	require.NoError(t, s.CheckNext(t.Context()))
+	require.That(t, checker.calls == 3, checker.calls)
+	require.NoError(t, s.Close())
+	require.That(t, errors.Is(s.CheckNext(t.Context()), driver.ErrClosed) && checker.calls == 3, checker.calls)
+}
+
+type compactBinding struct{ driver.Binding }
+
+func (compactBinding) CompactWritten(_ context.Context, _ string, written chan<- struct{}) error {
+	if written != nil {
+		close(written)
+	}
+	return nil
+}
+
+func TestActionsIntersectsCompactInPlace(t *testing.T) {
+	f := drivertest.New(drivertest.Config{})
+	var c execution.Controller
+	ceiling := driver.Capabilities{Compact: true, CompactInstructions: true, CompactInPlace: true}
+	plain := open(t, &c, registry(t, f), 1)
+	got := plain.Actions(ceiling)
+	require.That(t, !got.Compact && !got.CompactInstructions && !got.CompactInPlace, got)
+	require.NoError(t, plain.Close())
+
+	s := open(t, &c, registry(t, wrap{f, func(b driver.Binding) driver.Binding { return compactBinding{b} }}), 2)
+	got = s.Actions(ceiling)
+	require.That(t, got.Compact && got.CompactInstructions && got.CompactInPlace, got)
+	require.NoError(t, s.Close())
+	got = s.Actions(ceiling)
+	require.That(t, !got.Compact && !got.CompactInstructions && !got.CompactInPlace, got)
+}
+
+type backgroundIdleBinding struct {
+	driver.Binding
+	fgIdle, bgIdle   bool
+	fgErr, bgErr     error
+	fgCalls, bgCalls int
+}
+
+func (b *backgroundIdleBinding) ConfirmIdle(context.Context) (bool, error) {
+	b.fgCalls++
+	return b.fgIdle, b.fgErr
+}
+
+func (b *backgroundIdleBinding) BackgroundIdle(context.Context) (bool, error) {
+	b.bgCalls++
+	return b.bgIdle, b.bgErr
+}
+
+func TestConfirmReleaseRequiresBackgroundIdle(t *testing.T) {
+	f := drivertest.New(drivertest.Config{})
+	var c execution.Controller
+	bg := &backgroundIdleBinding{fgIdle: false, bgIdle: true}
+	s := open(t, &c, registry(t, wrap{f, func(b driver.Binding) driver.Binding {
+		bg.Binding = b
+		return bg
+	}}), 1)
+	ok, err := s.ConfirmRelease(t.Context())
+	require.That(t, !ok && err == nil && bg.fgCalls == 1 && bg.bgCalls == 0, ok, err, bg.fgCalls, bg.bgCalls)
+	bg.fgIdle, bg.bgIdle = true, false
+	ok, err = s.ConfirmRelease(t.Context())
+	require.That(t, !ok && err == nil && bg.fgCalls == 2 && bg.bgCalls == 1, ok, err, bg.fgCalls, bg.bgCalls)
+	bg.bgErr = errors.New("background probe failed")
+	ok, err = s.ConfirmRelease(t.Context())
+	require.That(t, !ok && errors.Is(err, bg.bgErr) && bg.bgCalls == 2, ok, err, bg.bgCalls)
+	bg.bgErr, bg.bgIdle = nil, true
+	ok, err = s.ConfirmRelease(t.Context())
+	require.That(t, ok && err == nil && bg.bgCalls == 3, ok, err, bg.bgCalls)
+	require.NoError(t, s.Close())
+	ok, err = s.ConfirmRelease(t.Context())
+	require.That(t, !ok && errors.Is(err, driver.ErrClosed), ok, err)
+}
+
+type targetedExecutionBinding struct {
+	driver.Binding
+	leaf           string
+	state          *driver.StateUpdate
+	gotOp, gotTurn string
+	stopErr        error
+}
+
+func (b *targetedExecutionBinding) InitialLeaf() string               { return b.leaf }
+func (b *targetedExecutionBinding) InitialState() *driver.StateUpdate { return b.state }
+func (b *targetedExecutionBinding) StopOperation(_ context.Context, op, turn string) error {
+	b.gotOp, b.gotTurn = op, turn
+	return b.stopErr
+}
+
+func TestNamedExecutionCapabilities(t *testing.T) {
+	f := drivertest.New(drivertest.Config{})
+	var c execution.Controller
+	plain := open(t, &c, registry(t, f), 1)
+	require.That(t, plain.InitialLeaf() == "" && plain.InitialState() == nil, plain.InitialLeaf(), plain.InitialState())
+	require.NoError(t, plain.Close())
+
+	thinking := "high"
+	st := &driver.StateUpdate{Thinking: &thinking}
+	tb := &targetedExecutionBinding{leaf: "leaf-1", state: st, stopErr: driver.ErrBusy}
+	s := open(t, &c, registry(t, wrap{f, func(b driver.Binding) driver.Binding {
+		tb.Binding = b
+		return tb
+	}}), 2)
+	require.That(t, s.InitialLeaf() == "leaf-1" && s.InitialState() == st, s.InitialLeaf(), s.InitialState())
+	err := s.StopChecked(t.Context(), func() (execution.StopTarget, error) {
+		return execution.StopTarget{Operation: "op-1", Turn: "turn-1"}, nil
+	})
+	require.That(t, errors.Is(err, execution.ErrStaleOperation) && tb.gotOp == "op-1" && tb.gotTurn == "turn-1", err, tb.gotOp, tb.gotTurn)
+	tb.stopErr = nil
+	err = s.StopChecked(t.Context(), func() (execution.StopTarget, error) {
+		return execution.StopTarget{Operation: "op-2", Turn: "turn-2"}, nil
+	})
+	require.That(t, err == nil && tb.gotOp == "op-2" && tb.gotTurn == "turn-2", err, tb.gotOp, tb.gotTurn)
+}

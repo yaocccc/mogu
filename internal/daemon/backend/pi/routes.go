@@ -13,28 +13,38 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+type stateModel struct {
+	Provider      draftField[string]
+	ID            draftField[string]
+	Name          string
+	ContextWindow int
+}
+
+func (m stateModel) info() view.ModelInfo {
+	return view.ModelInfo{Provider: m.Provider.value, ID: m.ID.value, Name: m.Name, ContextWindow: m.ContextWindow}
+}
+
 type runState struct {
-	Model                     view.ModelInfo
-	ThinkingLevel             *string
-	IsStreaming, IsCompacting *bool
-	PendingMessageCount       *int
+	Model         draftField[stateModel]
+	ThinkingLevel draftField[*string]
+	activityFields
 }
 
 func (st runState) canDispatch(in driver.Input) error {
-	if st.IsCompacting == nil || st.IsStreaming == nil || st.PendingMessageCount == nil || *st.PendingMessageCount < 0 {
+	if !st.activityFields.valid() {
 		return errors.New("unknown Pi activity")
 	}
-	if st.ThinkingLevel == nil {
+	if st.ThinkingLevel.value == nil {
 		return errors.New("unknown Pi thinking level")
 	}
 	// Pi treats streamingBehavior as an ordinary prompt when idle.
-	if *st.IsCompacting || (in.Intent == "steer" || in.Intent == "followUp") && !*st.IsStreaming {
+	if *st.IsCompacting.value || (in.Intent == "steer" || in.Intent == "followUp") && !*st.IsStreaming.value {
 		return driver.ErrBusy
 	}
-	if !*st.IsStreaming && *st.PendingMessageCount == 0 {
+	if st.activityFields.idle() {
 		return nil
 	}
-	if in.Intent == "next" || st.Model.Provider != in.Provider || st.Model.ID != in.Model || in.Thinking != "" && *st.ThinkingLevel != in.Thinking {
+	if in.Intent == "next" || st.Model.value.Provider.value != in.Provider || st.Model.value.ID.value != in.Model || in.Thinking != "" && *st.ThinkingLevel.value != in.Thinking {
 		return driver.ErrBusy
 	}
 	return nil
@@ -46,7 +56,7 @@ func (b *binding) runState(ctx context.Context) (runState, error) {
 	if err != nil {
 		return st, err
 	}
-	if json.Unmarshal(raw, &st) != nil || st.Model.ID == "" || st.Model.Provider == "" {
+	if json.Unmarshal(raw, &st) != nil || st.Model.value.ID.value == "" || st.Model.value.Provider.value == "" {
 		return st, errors.New("invalid Pi model state")
 	}
 	return st, nil
@@ -119,7 +129,7 @@ func (b *binding) LiveModels(ctx context.Context, display *driver.ModelList) ([]
 		if err != nil {
 			return nil, safeBindingError(err)
 		}
-		current = driver.Model{Provider: st.Model.Provider, ID: st.Model.ID}
+		current = driver.Model{Provider: st.Model.value.Provider.value, ID: st.Model.value.ID.value}
 	}
 	rows, err := b.modelRows(ctx, display)
 	if err != nil {
@@ -153,7 +163,7 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 	if err := before.canDispatch(in); err != nil {
 		return err
 	}
-	changed := before.Model.ID != in.Model || before.Model.Provider != in.Provider
+	changed := before.Model.value.ID.value != in.Model || before.Model.value.Provider.value != in.Provider
 	rows, err := b.modelRows(ctx, nil)
 	if err != nil {
 		return err
@@ -188,7 +198,7 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 		if err := before.canDispatch(in); err != nil {
 			return err
 		}
-		if before.Model.ID != in.Model || before.Model.Provider != in.Provider {
+		if before.Model.value.ID.value != in.Model || before.Model.value.Provider.value != in.Provider {
 			return errors.New("Pi did not select requested model")
 		}
 	}
@@ -200,7 +210,7 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 		if !slices.Contains(levels, in.Thinking) {
 			return errors.New("unsupported thinking level")
 		}
-		if *before.ThinkingLevel != in.Thinking {
+		if *before.ThinkingLevel.value != in.Thinking {
 			changed = true
 			if _, err = pirpc.SetThinking(in.Thinking).Write(ctx, b.c); err != nil {
 				return err
@@ -223,22 +233,22 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 			return err
 		}
 	}
-	if actual.Model.ID != in.Model || actual.Model.Provider != in.Provider || actual.ThinkingLevel == nil ||
-		in.Thinking != "" && *actual.ThinkingLevel != in.Thinking {
+	if actual.Model.value.ID.value != in.Model || actual.Model.value.Provider.value != in.Provider || actual.ThinkingLevel.value == nil ||
+		in.Thinking != "" && *actual.ThinkingLevel.value != in.Thinking {
 		return driver.ErrSettingsUnconfirmed
 	}
 	if err := actual.canDispatch(in); err != nil {
 		return err
 	}
 	if in.ConfirmSettings != nil {
-		if err := in.ConfirmSettings(ctx, *actual.ThinkingLevel); err != nil {
+		if err := in.ConfirmSettings(ctx, *actual.ThinkingLevel.value); err != nil {
 			return err
 		}
 	}
 	// Sequence the readback before the prompt, not after its (possibly
 	// turn-long) acknowledgement. Only the pump assigns event numbers.
 	select {
-	case b.settings <- settingsDisplay(actual.Model, actual.ThinkingLevel):
+	case b.settings <- settingsDisplay(actual.Model.value.info(), actual.ThinkingLevel.value):
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

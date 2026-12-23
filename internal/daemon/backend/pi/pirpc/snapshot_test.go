@@ -75,3 +75,27 @@ func TestLargeFrameSnapshotRejectsOtherFailures(t *testing.T) {
 		require.Thatf(t, err != nil && (tc.err == nil || errors.Is(err, tc.err)), "%+v: %v", tc, err)
 	}
 }
+
+func TestSnapshotRejectsAmbiguousIdentity(t *testing.T) {
+	for _, raw := range []string{
+		`{"sessionId":"other","SessionID":"s","sessionFile":"f"}`,
+		`{"sessionId":"other","sessionId":"s","sessionFile":"f"}`,
+		`{"sessionId":"s","sessionFile":"other","SessionFile":"f"}`,
+		`{"sessionId":"s","sessionFile":"other","sessionFile":"f"}`,
+		`{"sessionId":"s","sessionFile":"f","cwd":"/a","Cwd":"/b"}`,
+		`{"sessionId":"s","sessionFile":"f","cwd":"/a","cwd":"/b"}`,
+	} {
+		call := snapshotRPC(func(cmd string) (json.RawMessage, error) {
+			if cmd == "get_state" {
+				return []byte(raw), nil
+			}
+			if cmd == "get_session_stats" {
+				return []byte(`{}`), nil
+			}
+			return []byte(`{"entries":[],"leafId":null}`), nil
+		})
+		_, err := QuerySnapshot(t.Context(), call, "f", "s", session.SnapshotPreparation{}, true)
+		var idErr *IdentityError
+		require.Thatf(t, errors.As(err, &idErr), "expected IdentityError for %s, got %v", raw, err)
+	}
+}

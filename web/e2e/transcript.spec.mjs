@@ -81,7 +81,10 @@ test('transcript rendering, details, following and performance', async (t) => {
   await page.mouse.click(headBox.x + headBox.width / 2, headBox.y + headBox.height / 2)
   await poll(async () => (await bash.getAttribute('data-open')) === 'true', 3000, 'timed out: a click on the header line unfolds')
   assert.equal(await bash.getByTestId('tool-toggle').getAttribute('aria-expanded'), 'true')
-  await page.mouse.click(statusBox.x + statusBox.width / 2, statusBox.y + statusBox.height / 2)
+  // Following the latest reply can move the row when the tool output opens.
+  await afterLayout(page)
+  const openStatusBox = await bash.getByTestId('tool-status').boundingBox()
+  await page.mouse.click(openStatusBox.x + openStatusBox.width / 2, openStatusBox.y + openStatusBox.height / 2)
   await poll(async () => (await bash.getAttribute('data-open')) === 'false', 3000, 'timed out: a second click folds it')
   await bash.getByTestId('tool-view').click()
   await page.getByTestId('inspector').waitFor()
@@ -124,10 +127,20 @@ test('transcript rendering, details, following and performance', async (t) => {
   const hi = transcript.locator('[data-role="user"]', { hasText: /^hi/ }).last()
   assert.deepEqual(await turnGaps(hi), [24, 24], 'user bubble between two replies')
   assert.equal(await transcript.getByText('HIDDEN_COMPACTION_BODY').count(), 0)
-  // Code blocks get a working Copy button.
+  // A folded block still copies its full source.
   const pre = transcript.locator('[data-testid="markdown"] pre', { hasText: 'SCROLL_LINE_0' }).first()
   const expected = Array.from({ length: 40 }, (_, i) => 'SCROLL_LINE_' + i).join('\n') + '\n'
+  const code = pre.locator('code')
+  const fold = pre.locator('[data-code-fold]')
+  const codePreview = expected.split('\n').slice(0, 8).join('\n')
+  assert.equal((await code.innerText()).trimEnd(), codePreview)
+  assert.equal(await fold.innerText(), 'Show 32 more lines')
   await assertCodeCopy(page, pre, expected)
+  await fold.click()
+  assert.equal(await fold.innerText(), 'Collapse')
+  assert.equal((await code.innerText()).trimEnd(), expected.trimEnd())
+  await fold.click()
+  assert.equal((await code.innerText()).trimEnd(), codePreview)
 
   // ---- a 300-line bash output ----
   const beforeBig = chunks
@@ -390,9 +403,15 @@ async function assertCodeCopy(page, pre, expected, touch = false) {
   assert.equal(actual, expected)
 }
 
+async function assertPreviewVisible(page, pre) {
+  const transcriptBox = await page.getByTestId('transcript').boundingBox()
+  const preview = await pre.boundingBox()
+  assert.ok(preview.y >= transcriptBox.y && preview.y + preview.height <= transcriptBox.y + transcriptBox.height, 'folding lost the code preview')
+}
+
 for (const touch of [false, true]) {
   test('code-block copy preserves Python source on ' + (touch ? 'mobile tap' : 'desktop click'), async t => {
-    const source = 'def greet(name):\n    msg = "Hi " + name\n\n    return msg\n'
+    const source = 'def greet(name):\n    msg = "Hi " + name\n\n    # ' + 'wide '.repeat(42) + '\n' + '    # comment\n'.repeat(59) + '    return msg\n'
     const viewport = touch ? { width: 390, height: 844 } : undefined
     let armed = false
     const { context, page, errors } = await site.open(viewport, {
@@ -417,6 +436,70 @@ for (const touch of [false, true]) {
     await pre.waitFor({ timeout: 10000 })
     assert.equal(await pre.locator('[data-code-bar] span').textContent(), 'python')
     await assertCodeCopy(page, pre, source, touch)
+    const fold = pre.locator('[data-code-fold]')
+    await afterLayout(page)
+    const header = pre.locator('[data-code-bar]')
+    const before = await header.boundingBox()
+    const footer = await fold.boundingBox()
+    const checkFold = async () => {
+      const style = await pre.evaluate(el => {
+        const bar = el.querySelector('[data-code-bar]')
+        const button = el.querySelector('[data-code-fold]')
+        const label = document.createRange()
+        label.selectNodeContents(button)
+        const probe = document.createElement('span')
+        probe.style.color = 'var(--mg-muted)'
+        el.append(probe)
+        const muted = getComputedStyle(probe).color
+        probe.remove()
+        return {
+          left: label.getBoundingClientRect().left - bar.getBoundingClientRect().left,
+          width: button.offsetWidth - bar.offsetWidth,
+          divider: getComputedStyle(button).borderTop,
+          rule: getComputedStyle(bar).borderBottom,
+          muted,
+          colors: [...el.querySelectorAll('[data-code-fold], [data-code-collapse]')].map(b => getComputedStyle(b).color),
+        }
+      })
+      assert.ok(Math.abs(style.left) <= 1, 'fold label aligned with code')
+      assert.equal(style.width, 0)
+      assert.match(style.divider, /^1px solid /)
+      assert.equal(style.divider, style.rule)
+      return style
+    }
+    const closed = await checkFold()
+    assert.deepEqual(closed.colors, [closed.muted])
+    assert.ok(footer.height >= 32 && footer.y > before.y + before.height, 'expand at the cutoff')
+    await pre.evaluate(el => { el.scrollLeft = el.scrollWidth })
+    assert.ok(await pre.evaluate(el => el.scrollLeft > 0))
+    assert.equal((await fold.boundingBox()).x, footer.x, 'wide code moved the fold button')
+    assert.equal((await header.boundingBox()).x, before.x, 'wide code moved Copy')
+    if (touch) await fold.tap()
+    else await fold.click()
+    await afterLayout(page)
+    assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+    assert.ok(Math.abs((await header.boundingBox()).y - before.y) <= 1, 'expanding at Latest moved the code header')
+    const open = await checkFold()
+    assert.deepEqual(open.colors, [open.muted, open.muted])
+    await fold.scrollIntoViewIfNeeded()
+    await afterLayout(page)
+    assert.ok((await header.boundingBox()).y < 0, 'the reader reached the end of the long block')
+    if (touch) await fold.tap()
+    else await fold.click()
+    await afterLayout(page)
+    assert.equal(await fold.getAttribute('aria-expanded'), 'false')
+    await assertPreviewVisible(page, pre)
+    if (!touch) {
+      const previewHeader = await header.boundingBox()
+      await fold.press('Enter')
+      await afterLayout(page)
+      assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+      assert.ok(Math.abs((await header.boundingBox()).y - previewHeader.y) <= 1, 'keyboard expansion moved the code header')
+      await header.locator('[data-code-collapse]').click()
+      await afterLayout(page)
+      assert.equal(await fold.getAttribute('aria-expanded'), 'false')
+      await assertPreviewVisible(page, pre)
+    }
     assert.deepEqual(errors, [])
   })
 }
@@ -516,6 +599,62 @@ test('a bounded resubscription follows layout growth but respects a reader movin
     assert.equal(subscriptions, 5) // initial send, reload and three resets
     assert.deepEqual(errors, [])
   } finally { await context.close() }
+})
+
+test('a code fold click survives a streaming Markdown patch', async (t) => {
+  let armed = false, session, revision
+  const item = { id: 'stream-code', role: 'assistant', running: true,
+    text: '~~~python\n' + Array.from({ length: 17 }, (_, i) => `print(${i + 1})\n`).join('') }
+  const { context, page, errors } = await site.open({ width: 1100, height: 760 }, {
+    routeRPC: () => ({
+      response(f) {
+        if (!armed || !f.result?.meta || !Array.isArray(f.result.items)) return
+        session = f.result.meta.session
+        revision = f.result.revision
+        f.result.itemBase = 0
+        f.result.items = [{ id: 'question', role: 'user', text: 'Show Python' }, item]
+        return f
+      },
+    }),
+  })
+  t.after(() => context.close())
+  await send(page, 'Streaming code fixture')
+  await waitForTurn(page, 'Streaming code fixture')
+  await page.addInitScript(() => { window.__onRPCSocket = push => { window.pushRPC = push } })
+  armed = true
+  await page.reload()
+  const append = text => page.evaluate(data => window.pushRPC({ event: 'session.patch', data }), {
+    session, revision: ++revision, deltas: [{ index: 1, id: item.id, text }],
+  })
+  const pre = page.getByTestId('transcript').locator('pre', { hasText: 'print(1)' })
+  const fold = pre.locator('[data-code-fold]')
+  await fold.filter({ hasText: /\b9\b/ }).hover()
+  await page.mouse.down()
+  await append('print(18)\n')
+  await fold.filter({ hasText: /\b10\b/ }).waitFor()
+  assert.equal(await fold.getAttribute('aria-expanded'), 'false')
+  await page.mouse.up()
+  await afterLayout(page)
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+  const tail = pre.locator('[data-code-tail]')
+  await tail.filter({ hasText: 'print(18)' }).waitFor()
+  await append('print(19)\n')
+  await tail.filter({ hasText: 'print(19)' }).waitFor()
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+
+  // The last patch replaces the running item and closes the fence.
+  await pre.locator('[data-code-collapse]').click()
+  await fold.hover()
+  await page.mouse.down()
+  const finished = { ...item, running: false, text: item.text + 'print(18)\nprint(19)\nprint(20)\n~~~' }
+  await page.evaluate(data => window.pushRPC({ event: 'session.patch', data }), {
+    session, revision: ++revision, items: { start: 1, items: [finished] },
+  })
+  await fold.filter({ hasText: /\b12\b/ }).waitFor()
+  await page.mouse.up()
+  await tail.filter({ hasText: 'print(20)' }).waitFor()
+  assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+  assert.deepEqual(errors, [])
 })
 
 test('appending live rows preserves each scroll step before and after scroll events', async () => {
@@ -709,6 +848,8 @@ test('the composer lines up with the messages; the run state stays above it', as
   const transcript = page.getByTestId('transcript')
   await page.getByTestId('empty-session').waitFor()
   await sendSettled(page, 'hi')
+  // Restore the full 40-line fixture so the layout check still exercises a scrollbar.
+  await transcript.locator('pre', { hasText: 'SCROLL_LINE_0' }).first().locator('[data-code-fold]').click()
   await send(page, '/mogu-big')
   await page.getByText('bash fixture done').waitFor({ timeout: 15000 })
   await page.getByTestId('stop').waitFor({ state: 'detached' })

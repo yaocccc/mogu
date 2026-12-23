@@ -72,7 +72,7 @@ func TestMultiBackendScannerReplacedRoot(t *testing.T) {
 	}
 	l, e := s.Resolve(ctx, m.Key)
 	require.NoError(t, e)
-	cur, e := s.CurrentMember(ctx, l.ID)
+	cur, e := s.NativeRef(ctx, l.ID)
 	require.That(t, e == nil && cur.Availability == "available", cur, e)
 	d.fingerprint = "original"
 	e = scan.scan(ctx, i, nil, func() {})

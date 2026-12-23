@@ -84,7 +84,20 @@ type Fake struct {
 	dispatches       []driver.Input
 }
 
-var _ driver.Driver = (*Fake)(nil)
+var (
+	_ driver.Driver             = (*Fake)(nil)
+	_ driver.RouteCatalog       = (*Fake)(nil)
+	_ driver.PublicHistory      = (*Fake)(nil)
+	_ driver.SpanReader         = (*Fake)(nil)
+	_ driver.TurnEvidenceReader = (*Fake)(nil)
+	_ driver.IdleProver         = (*Fake)(nil)
+
+	_ driver.Binding           = (*binding)(nil)
+	_ driver.WriteBarrier      = (*binding)(nil)
+	_ driver.IdleChecker       = (*binding)(nil)
+	_ driver.LiveHistoryReader = (*binding)(nil)
+	_ driver.LiveCatalog       = (*binding)(nil)
+)
 
 func New(c Config) *Fake {
 	c.IDs = slices.Clone(c.IDs)

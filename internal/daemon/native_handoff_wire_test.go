@@ -76,7 +76,7 @@ func TestNativeHandoffIndependentHistory(t *testing.T) {
 		meta     proto.SessionMeta
 		instance daemon.BackendConfig
 	}{{a, pi}, {b, cx}, {c, pi}} {
-		m, err := index.CurrentMember(t.Context(), want.meta.LogicalID)
+		m, err := index.NativeRef(t.Context(), want.meta.LogicalID)
 		require.That(t, err == nil && m.Instance == want.instance.ID &&
 			m.Key.Kind == want.instance.Driver && m.Key.ID == want.meta.NativeID, m, err, want.meta)
 	}

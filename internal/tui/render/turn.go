@@ -79,7 +79,6 @@ func (b *turnBlock) measure(compact bool, inner, cell int, theme config.Theme) {
 	if len(b.rows) == 0 {
 		return
 	}
-	b.blankEnd = strings.TrimSpace(ansi.Strip(b.rows[len(b.rows)-1])) == ""
 	if compact {
 		from := 0
 		if b.width > 0 {
@@ -87,10 +86,11 @@ func (b *turnBlock) measure(compact bool, inner, cell int, theme config.Theme) {
 		}
 		b.width = max(b.width, compactRows(b.rows[from:])+4)
 		for _, label := range b.labels {
-			b.width = max(b.width, snugCodeWidth(b.rows[label.row:label.end], ansi.StringWidth(copyButton(theme)))+4)
+			b.width = max(b.width, label.snugWidth(b.rows[label.row:label.end], theme)+4)
 		}
 	}
 	b.doc.decorateCode(b.rows, b.labels, 0, cell, inner, cardBackground(theme), true, theme)
+	b.blankEnd = strings.TrimSpace(ansi.Strip(b.rows[len(b.rows)-1])) == ""
 	b.spans = make([]ContentSpan, len(b.rows))
 	if compact {
 		b.cells = make([]int, len(b.rows))
@@ -154,7 +154,7 @@ func (part *turnItem) message(it view.Item, theme config.Theme, opts Options, in
 	if part.body == nil {
 		b := &turnBlock{}
 		if it.Role != "thinking" {
-			m := md(it.Text, inner, theme, false)
+			m := md(it.Text, inner, theme, false).foldCode(it.ID, opts.Expanded)
 			b.rows, b.labels, b.width = slices.Clone(m.rows), m.labels, m.compactWidth
 			b.doc.messageTargets = appendMessageTargets(nil, m.targets, 0, cell)
 		}

@@ -225,7 +225,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		_, e = s.index.CommitCreate(s.ctx, v.CreationID, i.ID, m)
 		h.source, h.availability = i.ID, "available"
 	}
-	h.nativeRef = catalog.Member{Instance: i.ID, Key: key, Availability: "available"}
+	h.nativeRef = catalog.NativeRef{Instance: i.ID, Key: key, Availability: "available"}
 	if e == nil && initial.Through != "" && h.creation == nil {
 		span, err := readRouteSpan(openCtx, i.Driver, key, initial, h.routePreparation(key))
 		if err == nil {
@@ -270,40 +270,40 @@ func (h *handle) setSelection(v catalog.Logical) {
 	}
 	h.routes.selected, h.routes.thinking, h.routes.version = v.SelectedRoute, v.Thinking, v.SelectionVersion
 }
-func (h *handle) routeMember(p *peer) (catalog.Member, error) {
+func (h *handle) routeMember(p *peer) (catalog.NativeRef, error) {
 	if c := h.creation; c != nil {
 		if p != c.creator || h.phase != proto.PhaseLive {
-			return catalog.Member{}, logicalUnavailable("identity_pending")
+			return catalog.NativeRef{}, logicalUnavailable("identity_pending")
 		}
 		m, err := h.draftMetadata(p.ctx)
-		return catalog.Member{Instance: c.instance, Key: m.Key}, err
+		return catalog.NativeRef{Instance: c.instance, Key: m.Key}, err
 	}
 	if h.routes.writer == nil && (!h.presentationWriterAvailable() || h.availability != "available") {
-		return catalog.Member{}, logicalUnavailable("history_unavailable")
+		return catalog.NativeRef{}, logicalUnavailable("history_unavailable")
 	}
-	m, e := h.s.index.CurrentMember(p.ctx, h.logicalID)
-	if errors.Is(e, sql.ErrNoRows) {
-		return catalog.Member{}, logicalUnavailable("handoff_required")
-	}
+	m, e := h.s.index.NativeRef(p.ctx, h.logicalID)
 	if e != nil {
-		return catalog.Member{}, e
+		return catalog.NativeRef{}, e
+	}
+	if !m.Present() {
+		return catalog.NativeRef{}, logicalUnavailable("handoff_required")
 	}
 	if h.routes.mutating() {
-		return catalog.Member{}, logicalUnavailable("binding_changed")
+		return catalog.NativeRef{}, logicalUnavailable("binding_changed")
 	}
 	if m.Availability == "cwd_changed" {
-		return catalog.Member{}, logicalUnavailable("cwd_changed")
+		return catalog.NativeRef{}, logicalUnavailable("cwd_changed")
 	}
 	if m.Availability != "available" {
-		return catalog.Member{}, logicalUnavailable("handoff_required")
+		return catalog.NativeRef{}, logicalUnavailable("handoff_required")
 	}
 	if h.file != "" {
 		if _, _, err := h.s.verifyFileMember(p.ctx, h.file, h.logicalID, m.Key); err != nil {
-			return catalog.Member{}, err
+			return catalog.NativeRef{}, err
 		}
 	}
 	if h.nativeRef != m {
-		return catalog.Member{}, logicalUnavailable("binding_changed")
+		return catalog.NativeRef{}, logicalUnavailable("binding_changed")
 	}
 	return m, nil
 }

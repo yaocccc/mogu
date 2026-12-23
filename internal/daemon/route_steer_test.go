@@ -50,7 +50,7 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 			defer func() { cancel(); h.ops.Wait() }()
 			r.writer, r.epoch, r.active = w, 1, route.RouteID
 			r.turns = map[string][]catalog.Operation{"": {{ID: "original"}}}
-			j := &routeInput{op: op, member: catalog.Member{Instance: inst.ID, Key: key}, route: route, v: proto.SubmitParams{Text: "once", Intent: "steer"}}
+			j := &routeInput{op: op, member: catalog.NativeRef{Instance: inst.ID, Key: key}, route: route, v: proto.SubmitParams{Text: "once", Intent: "steer"}}
 			r.sending = j
 			h.dispatchBound(j)
 			// The actor has not consumed the model result yet. Same writer,

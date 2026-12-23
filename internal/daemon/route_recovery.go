@@ -102,19 +102,27 @@ func (h *handle) recordCreateResult(v proto.SessionNewParams, cause error) error
 	return nil
 }
 
-func (s *Server) recoveryHandle(id string) *handle {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if h := s.byLogical[id]; h != nil {
-		return h
-	}
-	// An unpublished live draft is deliberately absent from byLogical.
-	for _, h := range s.handles {
-		if h.logicalID == id {
-			return h
+// openPendingDraft handles session.open for a logical session whose native
+// reference has not been committed yet. Only a handoff draft's creator (or a
+// reconnected peer on the same device) may follow the live reservation.
+func (s *Server) openPendingDraft(p *peer, request uint64, id string) error {
+	if h := s.recoveryHandle(id); h != nil && h.post(func() {
+		if c := h.creation; c != nil && !c.handoff {
+			p.reply(request, nil, logicalUnavailable("identity_pending"))
+			return
+		} else if c != nil && c.creator != p {
+			if !c.canAdopt(p) {
+				p.reply(request, nil, logicalUnavailable("identity_pending"))
+				return
+			}
+			h.adoptDraft(p)
 		}
+		h.touch()
+		p.reply(request, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
+	}) {
+		return nil
 	}
-	return nil
+	return logicalUnavailable("identity_pending")
 }
 
 // Call only after verifying a reconnect from the original device.
@@ -142,7 +150,7 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 		return true, logicalUnavailable("creation_unconfirmed")
 	}
 	if d.Stage == "bound" {
-		return true, s.openLogical(p, req, d.Logical)
+		return true, s.openLogical(p, req, d.ID)
 	}
 	h := s.recoveryHandle(d.ID)
 	if d.Stage != "creating" && (d.Stage != "create_unknown" || h == nil) {
@@ -166,18 +174,18 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 			ready <- draftResult{err: logicalUnavailable("identity_pending")}
 			return
 		}
-		reconnect := c.creator.ctx.Err() != nil && c.creator.device == p.device
+		canAdopt := c.canAdopt(p)
 		switch {
 		case d.Stage == "creating" && h.phase == proto.PhaseLive:
 			if _, e := h.draftMetadata(p.ctx); e != nil {
 				ready <- draftResult{err: logicalUnavailable("unverified_identity")}
 				return
 			}
-		case d.Stage != "create_unknown" || (p != c.creator && !reconnect) || !h.canReclaimStoppedDraft(p.ctx):
+		case d.Stage != "create_unknown" || (p != c.creator && !canAdopt) || !h.canReclaimStoppedDraft(p.ctx):
 			ready <- draftResult{err: logicalUnavailable("identity_pending")}
 			return
 		}
-		if reconnect {
+		if canAdopt {
 			h.adoptDraft(p)
 		}
 		h.touch()
@@ -192,11 +200,7 @@ func (s *Server) replayClientCreate(p *peer, req uint64, v proto.SessionNewParam
 				p.reply(req, proto.SessionOpened{Session: r.info}, nil)
 				return true, nil
 			}
-			row, e := s.index.Get(p.ctx, d.ID)
-			if e != nil {
-				return true, e
-			}
-			return true, s.openLogical(p, req, row)
+			return true, s.openLogical(p, req, d.ID)
 		case <-h.done:
 			return true, logicalUnavailable("writer_closed")
 		case <-p.ctx.Done():
@@ -251,7 +255,7 @@ func (s *Server) acknowledge(p *peer, id string) (catalog.Operation, error) {
 		// check and the durable transition in the same job, even on disconnect.
 		var ack catalog.Operation
 		err, ok := askActor(context.Background(), h, func() error {
-			if h.retired || h.logicalID != op.LogicalID || s.lookupHandle(h.id) != h || s.recoveryHandle(op.LogicalID) != h {
+			if h.retired || h.logicalID != op.LogicalID || !s.isCurrentHandle(h, op.LogicalID) {
 				return logicalUnavailable("binding_changed")
 			}
 			if c := h.creation; c != nil && !c.handoff && c.creator != p {

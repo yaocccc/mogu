@@ -3,7 +3,6 @@ package pi
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
@@ -64,7 +63,7 @@ func (b *binding) decodeVerifiedSnapshot(snapshot *session.PreparedSnapshot, err
 	}
 	var state session.State
 	state.ApplySnapshot(snapshot)
-	if state.Cwd != "" && (!filepath.IsAbs(state.Cwd) || filepath.Clean(state.Cwd) != b.cwd) {
+	if !validOptionalCWD(state.Cwd, b.cwd) {
 		if markDrift {
 			b.guard.drift.Store(true)
 		}
@@ -109,7 +108,7 @@ func (b *binding) nextSnapshot(ctx context.Context) (runState, error) {
 			return runState{}, driver.ErrUnavailable
 		}
 		if before == after {
-			if provider != actual.Model.Provider || id != actual.Model.ID || level != *actual.ThinkingLevel {
+			if provider != actual.Model.value.Provider.value || id != actual.Model.value.ID.value || level != *actual.ThinkingLevel.value {
 				return runState{}, driver.ErrUnavailable
 			}
 			return actual, ctx.Err()

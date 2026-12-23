@@ -184,8 +184,9 @@ func TestUnifiedQueueAdoptedHandoffPreservedOnStop(t *testing.T) {
 		})
 		row, _, err := idx.Observe(ctx, "src", driver.Metadata{Key: srcKey, CWD: cwd})
 		require.NoError(t, err)
-		member, err := idx.CurrentMember(ctx, row.ID)
+		member, err := idx.NativeRef(ctx, row.ID)
 		require.NoError(t, err)
+		require.That(t, member.Present())
 		dir, err := s.catalogFor(ctx, cwd, "", nil, "")
 		require.NoError(t, err)
 		routes = map[string]proto.ModelRoute{}
@@ -1277,8 +1278,9 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 			}
 			row, _, err := idx.Observe(ctx, "worker", driver.Metadata{Key: key, CWD: cwd})
 			require.NoError(t, err)
-			member, err := idx.CurrentMember(ctx, row.ID)
+			member, err := idx.NativeRef(ctx, row.ID)
 			require.NoError(t, err)
+			require.That(t, member.Present())
 			dir, err := s.catalogFor(ctx, cwd, "", nil, "worker")
 			require.NoError(t, err)
 			row, err = idx.SelectRoute(ctx, row.ID, dir.rows[0].RouteID, "low", 0)

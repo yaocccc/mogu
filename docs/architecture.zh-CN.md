@@ -82,8 +82,8 @@
 
 Mogu 将三种寿命不同的对象严格拆开：
 
-- **逻辑会话（`logicalId`）。** 索引库中的持久身份，跨重启与重连标识同一段对话谱系。
-- **句柄（`session`）。** 面向客户端的临时绑定，承接 RPC 与事件订阅；句柄寿命可长于写者，在下次写入时重新挂载写者。
+- **逻辑会话（`logicalId`）。** 索引库中的持久身份，跨重启与重连标识同一段对话谱系。每个逻辑会话至多关联一个可选原生引用（`catalog.NativeRef`，由 `native_sessions` 的 `UNIQUE(logical_id)` 强制约束）；草稿尚未提交前可以暂时没有原生引用，多个配置实例别名也不会产生多个原生会话。
+- **句柄（`session`）。** 面向客户端的临时绑定，承接 RPC 与事件订阅；句柄寿命可长于写者，在下次写入时重新挂载写者。运行时查找索引（[`handle_registry.go`](../internal/daemon/handle_registry.go) 管理的 `handles`、`byLogical`、`files`）与展示投影（`live`、`listed`）严格分离；未发布的私有草稿保持在 `byLogical` 之外，仅通过 `recoveryHandle` 或 `files` 参与恢复与冲突保护。
 - **原生写者（`execution.Session`）。** 附带单调递增 `bindingEpoch`（绑定代次）的活跃后端进程。同一 daemon 内每个原生会话最多一个写者，冷读绝不启动或恢复写者。Mogu 只假定单 daemon，不加跨进程会话锁。
 
 执行中/排队中/待结算下的发送资格、异步代次校验以及派发与停止竞态，详见[会话状态机设计笔记](design/session-state-machine.zh-CN.md)。

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
@@ -25,13 +24,8 @@ type branchProof interface {
 
 // Caller owns reserveLogicalOpen. Check native evidence without starting a writer.
 func (s *Server) reconcileOpen(ctx context.Context, id, file string, selected os.FileInfo) {
-	if file != "" {
-		s.mu.Lock()
-		owned := s.files[file] != nil
-		s.mu.Unlock()
-		if owned {
-			return
-		}
+	if file != "" && s.hasFileHandle(file) {
+		return
 	}
 	ev := s.inspectIdleTurns(ctx, id, selected)
 	s.commitIdleTurns(ctx, ev)
@@ -47,16 +41,20 @@ type idleTurnEvidence struct {
 // Read outside the actor. Do not expose partial observations on any failed
 // native read. The caller takes ownership of the proof on success.
 func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.FileInfo) *idleTurnEvidence {
-	m, err := s.index.CurrentMember(ctx, id)
+	sess, err := s.index.GetSession(ctx, id)
+	if err != nil || !sess.Native.Present() {
+		return nil
+	}
+	m := sess.Native
 	policy := backend.IndexPolicy(m.Key.Kind).IdleEvidence
-	if err != nil || m.Availability != "available" || (policy != driver.BranchEvidence && policy != driver.ReceiptEvidence) {
+	if m.Availability != "available" || (policy != driver.BranchEvidence && policy != driver.ReceiptEvidence) {
 		return nil
 	}
 	ops, err := s.index.TurnCandidates(ctx, id)
 	if err != nil || len(ops) == 0 {
 		return nil
 	}
-	instance, availability := s.describe(m, true)
+	instance, availability := s.describe(m)
 	if policy == driver.BranchEvidence {
 		instance = m.Instance
 	}
@@ -76,8 +74,7 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 	ev := &idleTurnEvidence{proof: proof, key: m.Key, ops: ops, outcomes: make(map[string]driver.TurnOutcome)}
 	if policy == driver.BranchEvidence {
 		p, ok := proof.(branchProof)
-		row, err := s.index.Get(ctx, id)
-		if !ok || err != nil || (p.CWD() != row.RawCWD && (!filepath.IsAbs(p.CWD()) || filepath.Clean(p.CWD()) != row.CWD)) || selected != nil && !sameSelectedFile(p.Selected(), selected) {
+		if !ok || !sess.MatchesCWD(p.CWD()) || selected != nil && !sameSelectedFile(p.Selected(), selected) {
 			proof.Close()
 			return nil
 		}

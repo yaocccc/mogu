@@ -56,7 +56,6 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 	c.mu.Unlock()
 
 	s.policy = i.ExecutionPolicy()
-	req.SharedSpeed = i.Capabilities.SharedSpeed
 	b, err := i.Driver.Open(ctx, req)
 	if b == nil {
 		c.release(s)
@@ -119,12 +118,6 @@ type Session struct {
 	ops                      sync.WaitGroup
 }
 
-// Confirm foreground inactivity with the writer. Neither a terminal event
-// nor an empty local queue alone is sufficient for release.
-type idleEvidence interface {
-	ConfirmIdle(context.Context) (bool, error)
-}
-
 // Reserve an optional operation in the same critical section as the closing
 // check. The caller pairs a successful reservation with ops.Done.
 func capability[T any](s *Session) (T, error) {
@@ -176,6 +169,7 @@ func (s *Session) Actions(c driver.Capabilities) driver.Capabilities {
 	c.Fork = c.Fork && fork
 	c.Compact = c.Compact && compact
 	c.CompactInstructions = c.Compact && c.CompactInstructions
+	c.CompactInPlace = c.Compact && c.CompactInPlace
 	c.Commands = c.Commands && commands
 	_, dequeue := s.binding.(driver.Dequeuer)
 	c.Dequeue = c.Dequeue && dequeue
@@ -188,29 +182,32 @@ func (s *Session) Commands(ctx context.Context) ([]driver.Command, error) {
 
 // CheckNext is a read-only preflight before a next operation may leave
 // the queue. A busy result is retryable only before settings or dispatch.
+// An open binding without driver.NextChecker treats preflight as a no-op.
 func (s *Session) CheckNext(ctx context.Context) error {
-	type checker interface{ CheckNext(context.Context) error }
-	if _, ok := s.binding.(checker); !ok {
-		return nil
+	b, err := capability[driver.NextChecker](s)
+	if err != nil {
+		if errors.Is(err, driver.ErrUnavailable) {
+			return nil
+		}
+		return err
 	}
-	return doCapability(s, func(c checker) error { return c.CheckNext(ctx) })
+	defer s.ops.Done()
+	return b.CheckNext(ctx)
 }
 
-func (s *Session) CanConfirmIdle() bool { _, ok := s.binding.(idleEvidence); return ok }
+func (s *Session) CanConfirmIdle() bool { _, ok := s.binding.(driver.IdleChecker); return ok }
 func (s *Session) ConfirmIdle(ctx context.Context) (bool, error) {
-	return callCapability(s, func(p idleEvidence) (bool, error) { return p.ConfirmIdle(ctx) })
+	return callCapability(s, func(p driver.IdleChecker) (bool, error) { return p.ConfirmIdle(ctx) })
 }
 
 // ConfirmRelease is stronger than the foreground proof used for settlement
 // and admitting the next turn. Some writers own additional native work.
 func (s *Session) ConfirmRelease(ctx context.Context) (bool, error) {
-	return callCapability(s, func(p idleEvidence) (bool, error) {
+	return callCapability(s, func(p driver.IdleChecker) (bool, error) {
 		if ok, err := p.ConfirmIdle(ctx); !ok || err != nil {
 			return false, err
 		}
-		if guard, ok := p.(interface {
-			BackgroundIdle(context.Context) (bool, error)
-		}); ok {
+		if guard, ok := p.(driver.BackgroundIdleChecker); ok {
 			return guard.BackgroundIdle(ctx)
 		}
 		return true, nil
@@ -258,7 +255,7 @@ func (s *Session) Answer(ctx context.Context, a driver.Answer) error {
 // InitialLeaf is the native selection confirmed during this acquisition,
 // never a claim that the branch has been persisted.
 func (s *Session) InitialLeaf() string {
-	if b, ok := s.binding.(interface{ InitialLeaf() string }); ok {
+	if b, ok := s.binding.(driver.InitialLeafProvider); ok {
 		return b.InitialLeaf()
 	}
 	return ""
@@ -267,7 +264,7 @@ func (s *Session) InitialLeaf() string {
 // InitialState is an immutable display snapshot captured by Open. It never
 // waits for backend I/O and belongs only to this writer generation.
 func (s *Session) InitialState() *driver.StateUpdate {
-	if b, ok := s.binding.(interface{ InitialState() *driver.StateUpdate }); ok {
+	if b, ok := s.binding.(driver.InitialStateProvider); ok {
 		return b.InitialState()
 	}
 	return nil
@@ -352,6 +349,9 @@ func (s *Session) begin(ctx context.Context, active *bool, written chan struct{}
 func (s *Session) end(active *bool) {
 	s.mu.Lock()
 	*active = false
+	if active == &s.sending {
+		s.writeDone = nil
+	}
 	s.mu.Unlock()
 	s.ops.Done()
 }
@@ -492,9 +492,7 @@ func (s *Session) StopChecked(ctx context.Context, check func() (StopTarget, err
 		if target == (StopTarget{}) && wait == nil {
 			return ErrStaleOperation
 		}
-		if b, ok := s.binding.(interface {
-			StopOperation(context.Context, string, string) error
-		}); ok {
+		if b, ok := s.binding.(driver.TargetedStopper); ok {
 			err := b.StopOperation(ctx, target.Operation, target.Turn)
 			if errors.Is(err, driver.ErrBusy) {
 				return ErrStaleOperation

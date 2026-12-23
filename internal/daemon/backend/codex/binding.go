@@ -23,7 +23,7 @@ type binding struct {
 	outbox                       []driver.Event // pump-owned, after the channel's single slot
 	outHead                      int
 	deltaTail                    bool
-	done                         chan struct{}
+	done, pumpDone               chan struct{}
 	mu                           sync.Mutex
 	closeMu                      sync.Mutex
 	closed, sending, unknown     bool
@@ -155,6 +155,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	b.events <- driver.Event{Source: b.src, Kind: driver.IdentityReady, Seq: 1, Text: b.name}
 	b.seq = 1
+	b.pumpDone = make(chan struct{})
 	go b.pump()
 	return b, nil
 }
@@ -178,10 +179,14 @@ func (b *binding) Close() error {
 		b.mcp.revoke()
 	}
 	b.titleJob.Wait()
+	var err error
 	if b.c != nil {
-		return b.c.Close()
+		err = b.c.Close()
 	}
-	return nil
+	if b.pumpDone != nil {
+		<-b.pumpDone
+	}
+	return err
 }
 func (b *binding) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	return models(ctx, b.c)

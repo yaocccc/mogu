@@ -54,7 +54,7 @@ func TestCodexMCPExitWithStalledConsumer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { result <- b.Compact(ctx) }()
+	go func() { result <- b.CompactWritten(ctx, "", nil) }()
 	select {
 	case <-b.c.Done():
 	case <-ctx.Done():

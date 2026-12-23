@@ -212,6 +212,45 @@ printf '%s\000' "${0##*/}" "$#" "$@" >> "${0%/*}/launches"
 	}
 }
 
+func TestCodeFoldClick(t *testing.T) {
+	code := strings.Repeat("preview\n", 7) + "eighth\n" + strings.Repeat("extra line\n", 40) + "tail"
+	m, tb := inspectorFixture(t, 110, 34, false, view.Item{ID: "a", Role: "assistant", Text: "```go\n" + code + "\n```\n\nafter"})
+	plain := screen(m)
+	require.Thatf(t, strings.Contains(plain, "eighth") && !strings.Contains(plain, "extra line") && strings.Contains(plain, "after"), "unexpected preview: %s", plain)
+	x, y := cellOf(t, m, m.tr("Copy", "复制"))
+	pressAt(m, x, y)
+	got, ok := clipboard(t, releaseAt(m, x, y))
+	require.That(t, ok && got == code, "folded copy lost code")
+	tb.follow = true
+	header := y
+	show := m.tr("Show 41 more lines", "展开剩余 41行")
+	x, y = cellOf(t, m, show)
+	require.That(t, y == header+9, "expected the footer after eight rows")
+	pressAt(m, x, y)
+	releaseAt(m, x, y)
+	plain = screen(m)
+	require.Thatf(t, strings.Contains(plain, m.tr("Collapse", "收起")) && strings.Contains(plain, "extra line") && strings.Contains(tb.doc.FullText(), "tail"), "expansion lost the code header: %s", plain)
+	x, y = cellOf(t, m, m.tr("Collapse", "收起"))
+	require.That(t, y == header, "expansion moved the header")
+	pressAt(m, x, y)
+	releaseAt(m, x, y)
+	plain = screen(m)
+	require.That(t, strings.Contains(plain, show) && !strings.Contains(plain, "extra line") && strings.Contains(plain, "after"), "code did not collapse")
+
+	x, y = cellOf(t, m, show)
+	pressAt(m, x, y)
+	releaseAt(m, x, y)
+	screen(m)
+	m.scroll(100)
+	plain = screen(m)
+	require.That(t, !strings.Contains(plain, "eighth") && strings.Contains(plain, "tail"), "did not reach the last code row")
+	x, y = cellOf(t, m, m.tr("Collapse", "收起"))
+	pressAt(m, x, y)
+	releaseAt(m, x, y)
+	plain = screen(m)
+	require.Thatf(t, strings.Contains(plain, show) && strings.Contains(plain, "eighth") && strings.Contains(plain, "after") && !strings.Contains(plain, "tail"), "lost preview on collapse from footer: %s", plain)
+}
+
 func TestCodeButtonCopiesSourceOnRelease(t *testing.T) {
 	const code = "\tline one  \n\nline two\nhttps://example.com"
 	m, _ := inspectorFixture(t, 100, 30, false, view.Item{ID: "a", Role: "assistant", Text: "~~~text\n" + code + "\n~~~"})

@@ -115,7 +115,7 @@ func codexDisplayAttempt(t *testing.T, id string) (*handle, catalog.Operation) {
 	require.NoError(t, err)
 	h.id, h.logicalID, h.phase = "session", logical.ID, proto.PhaseLive
 	h.state.ID, h.source, h.availability = key.ID, "cx", "available"
-	h.nativeRef = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
+	h.nativeRef = catalog.NativeRef{Key: key, Instance: h.source, Availability: h.availability}
 	return h, op
 }
 

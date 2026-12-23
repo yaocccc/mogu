@@ -13,7 +13,7 @@ func TestMissingPiDeletion(t *testing.T) {
 	s := testStore(t, "")
 	k := driver.NativeKey{Kind: "pi", Namespace: "/sessions", ID: "a", Discriminator: "1.2:project/a.jsonl"}
 	row := observe(t, s, "pi", driver.Metadata{Key: k, CWD: "/project"})
-	m := Member{Instance: "pi", Key: k, Availability: "available"}
+	m := NativeRef{Instance: "pi", Key: k, Availability: "available"}
 	scan, err := s.beginRootScan(ctx, driver.Instance{ID: m.Instance, Kind: k.Kind}, k.Namespace, "root")
 	require.NoError(t, err)
 	require.NoError(t, s.FinishScan(ctx, scan, true))
@@ -43,7 +43,7 @@ func TestMissingPiDeleteRechecksOwner(t *testing.T) {
 	s := testStore(t, "")
 	k := driver.NativeKey{Kind: "pi", Namespace: "/sessions", ID: "a", Discriminator: "1.2:a.jsonl"}
 	row := observe(t, s, "pi", driver.Metadata{Key: k})
-	m := Member{Instance: "pi", Key: k, Availability: "available"}
+	m := NativeRef{Instance: "pi", Key: k, Availability: "available"}
 	pi := driver.Instance{ID: "pi", Kind: k.Kind}
 	_, err := s.beginRootScan(ctx, pi, k.Namespace, "root")
 	require.NoError(t, err)

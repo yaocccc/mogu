@@ -58,7 +58,7 @@ func (h *handle) notifySubmitter(j *routeInput) {
 		return
 	}
 	if j.op.State == "send_attempting" && j.sender.ctx.Err() != nil {
-		if source := h.s.recoveryHandle(j.op.OriginID); source != nil {
+		if source := h.s.logicalHandle(j.op.OriginID); source != nil {
 			sender, status := j.sender, statusOf(j.op)
 			h.ops.Go(func() { source.post(func() { source.notifyReconnected(sender, status) }) })
 		}

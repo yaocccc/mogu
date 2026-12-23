@@ -133,6 +133,15 @@ export function useViewport(
     if (e.deltaY < 0) view.following = false
     else if (e.deltaY > 0 && content.value?.style.marginBottom) toBottom()
   }
+  // Keep the header in place on expansion. On collapse from the footer
+  // the browser has scrolled back to the preview: discard the old offset
+  // inside the now-hidden rows before ResizeObserver tries to restore it.
+  function onCodeFold(e: MouseEvent) {
+    if (!(e.target instanceof Element) || !e.target.closest('[data-code-fold]')) return
+    const el = scroller.value
+    if (el && distance(el) > 0) view.following = false
+    snapshot()
+  }
   function onKey(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing) return
     if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) return
@@ -250,5 +259,5 @@ export function useViewport(
     observer?.disconnect()
     captureMotion()
   })
-  return { scroller, following, unseen, toBottom, onScroll, onWheel, intent, onKey }
+  return { scroller, following, unseen, toBottom, onScroll, onWheel, intent, onKey, onCodeFold }
 }

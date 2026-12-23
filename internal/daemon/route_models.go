@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"errors"
 	"slices"
 
@@ -29,10 +28,7 @@ func (h *handle) fetchModelDirectory(only string, lost func(), done func(proto.M
 func (h *handle) fetchModelDirectoryCtx(parent context.Context, only string, doneProbe func(), lost func(), done func(proto.ModelsResult, error)) {
 	w, epoch := h.routes.writer, h.routes.epoch
 	cwd := h.state.Cwd
-	instance := h.source
-	if h.creation != nil {
-		instance = h.creation.instance
-	}
+	instance := h.ownerInstance()
 	current := h.state.Model
 	if m := h.routes.live.state.Model; w != nil && m != nil {
 		current = *m
@@ -154,14 +150,11 @@ func (s *Server) filePreview(d nativeFileStore, v proto.ModelsPreviewParams) (pr
 		if e != nil {
 			return empty, e
 		}
-		cur, e := s.index.CurrentMember(s.ctx, row.ID)
-		if errors.Is(e, sql.ErrNoRows) {
-			return empty, logicalUnavailable("binding_changed")
-		}
+		cur, e := s.index.NativeRef(s.ctx, row.ID)
 		if e != nil {
 			return empty, e
 		}
-		if cur.Key != m.Key {
+		if !cur.Present() || cur.Key != m.Key {
 			return empty, logicalUnavailable("binding_changed")
 		}
 		file, err := s.sessionPath(v.File, false)

@@ -144,6 +144,11 @@ func assistantRole(role string) bool {
 // a parent opens. Compare presence too: an explicit false can suppress a live
 // preview's per-child default. Both maps are immutable during this layout.
 func sectionFoldsChanged(section cachedSection, before, after map[string]bool) bool {
+	for _, t := range section.doc.messageTargets {
+		if t.foldID != "" && before[t.foldID] != after[t.foldID] {
+			return true
+		}
+	}
 	hiddenCalls := false
 	for _, b := range section.doc.Blocks {
 		old, had := before[b.ID]

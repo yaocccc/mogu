@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"os"
 
 	"github.com/yaocccc/mogu/internal/proto"
@@ -31,16 +29,11 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 		return err
 	}
 	defer release()
-	m, err := s.index.CurrentMember(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := s.index.Get(ctx, id); err != nil {
-			return err
-		}
-		return logicalUnavailable("identity_pending")
-	}
+	sess, err := s.boundSession(ctx, id)
 	if err != nil {
 		return err
 	}
+	m := sess.Native
 	if m.Availability == "deleted" || m.Availability == "missing" {
 		return problem(proto.CodeNotFound, "session not found")
 	}
@@ -56,9 +49,7 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 			return logicalUnavailable("unverified_identity")
 		}
 	}
-	s.mu.Lock()
-	h := s.logicalHandleLocked(id, v.File)
-	s.mu.Unlock()
+	h := s.openTargetHandle(id, v.File)
 	if h == nil {
 		return s.index.Rename(ctx, id, name)
 	}
@@ -66,11 +57,11 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 	err, ok := askActor(s.ctx, h, func() error {
 		if v.File != "" {
 			st, err := os.Lstat(v.File)
-			if err != nil || h.file != v.File || h.selected == nil || !os.SameFile(st, h.selected) || st.Size() < h.selected.Size() {
+			if err != nil || h.file != v.File || !sameOrGrownFile(h.selected, st) {
 				return problem(proto.CodeBadRequest, "session file was replaced on disk; reopen it")
 			}
 		}
-		if h.retired || h.logicalID != id || h.nativeRef.Key != m.Key {
+		if h.retired || h.creation != nil || h.logicalID != id || h.nativeRef.Key != m.Key {
 			return logicalUnavailable("binding_changed")
 		}
 		if err := s.index.Rename(ctx, id, name); err != nil {

@@ -104,6 +104,7 @@ func (b *binding) enqueue(e driver.Event, delta bool) bool {
 }
 
 func (b *binding) pump() {
+	defer close(b.pumpDone)
 	defer close(b.events)
 	questions := questionnaire.Pump{Emit: b.publish}
 	defer func() {
@@ -127,7 +128,11 @@ func (b *binding) pump() {
 		clear(b.dialogs)
 		b.signal()
 		b.mu.Unlock()
-		_ = b.c.Close()
+		select {
+		case <-b.done:
+		default:
+			_ = b.c.Close()
+		}
 		// A native exit must not discard already accepted controls.
 		// Explicit Close cancels delivery.
 		pending := b.outbox[b.outHead:]
