@@ -101,16 +101,13 @@ func (m *Model) queryOperations(t *tab, inspect bool) tea.Cmd {
 }
 
 func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft string, images []view.Image) step {
+	handoff := false
 	if t.echo != nil {
 		t.echo.from = t.snapshot.ItemBase + len(t.snapshot.Items)
+		handoff = t.echo.handoff
 	}
 	op := operationID()
 	t.sendingOp = op
-	handoff := t.handoffDraft || t.handoffBackend != "" || (t.echo != nil && t.echo.acceptedOp == "" && t.echo.handoff)
-	t.handoffDraft = false
-	if t.session != "" {
-		t.handoffBackend = ""
-	}
 	maputil.Put(&t.unsent, op, echo{source: t.logicalID, draft: draft, images: images, handoff: handoff})
 	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"})
 	speed := m.submitSpeed(t, id, intent)
@@ -487,7 +484,7 @@ func (m *Model) checkRouteSend(t *tab, images []view.Image) bool {
 			m.warn(m.noModelsHint() + m.tr(" · draft kept", " · 草稿已保留"))
 		case !m.routeCatalogReady(t):
 			m.warn(m.tr("Open /model to load models · draft kept", "请在 /model 加载模型 · 草稿已保留"))
-		case t.session == "" && t.handoffBackend != "" && !r.Available:
+		case t.handoffBackend != "" && !r.Available:
 			m.warn(m.tr("Handoff target backend unavailable · choose a model in /model · draft kept", "交接目标后端当前不可用 · 请在 /model 中重新选择模型 · 草稿已保留"))
 		case len(images) == 0:
 			m.warn(m.tr("Choose a model in /model before sending · draft kept", "发送前请在 /model 中选择模型 · 草稿已保留"))

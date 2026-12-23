@@ -600,6 +600,70 @@ describe('native handoff', () => {
     expect(await nextNormal).toBe(true)
   })
 
+  it('keeps draft text and handoff flag from the same winning copy in mergeDrafts', async () => {
+    const { mergeSavedViews } = await import('@/stores/sessionViews')
+    const base = { v: 3 as const, drafts: { 'id:L1': { draft: 'old handoff', handoff: true, at: 1 } } }
+    // Stale clear from this page must not strip handoff from another page's newer handoff draft.
+    const keptHandoff = mergeSavedViews(
+      base,
+      { v: 3, drafts: {} },
+      { v: 3, drafts: { 'id:L1': { draft: 'newer handoff from B', handoff: true, at: 2 } } },
+    )
+    expect(keptHandoff.drafts['id:L1']).toMatchObject({ draft: 'newer handoff from B', handoff: true })
+
+    // Stale handoff flag from this page must not leak onto another page's newer ordinary draft.
+    const keptOrdinary = mergeSavedViews(
+      { v: 3, drafts: { 'id:L1': { draft: 'old', at: 1 } } },
+      { v: 3, drafts: { 'id:L1': { draft: 'old', handoff: true, at: 2 } } },
+      { v: 3, drafts: { 'id:L1': { draft: 'ordinary from B', at: 3 } } },
+    )
+    expect(keptOrdinary.drafts['id:L1']?.draft).toBe('ordinary from B')
+    expect(keptOrdinary.drafts['id:L1']?.handoff).toBeUndefined()
+  })
+
+  it('freezes handoff ownership at send start so an in-flight ordinary send does not clear a draft recovered during await', async () => {
+    const env = await ready()
+    const handoffText = '# Conversation Handoff\n\n## Current Request\n\nretry me'
+    // Put an earlier handoff submission into queuedInput, then let an ordinary send await catalog lookup.
+    env.tab.draft = handoffText
+    env.tab.handoff = true
+    const firstSend = env.store.send(env.tab.id, handoffText)
+    const firstReq = env.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
+    expect(firstReq.handoff).toBe(true)
+    expect(env.tab.handoff).toBeUndefined()
+    await env.reply(Methods.SessionSubmit, { operationId: firstReq.operationId, logicalId: 'A', state: 'queued', seq: 2 })
+    expect(await firstSend).toBe(true)
+
+    // Start an ordinary send that awaits SessionModels (clear cached catalog so image send waits for it).
+    const { previews, previewKey } = await import('@/stores/modelPreviews')
+    delete previews.value[previewKey(env.tab)]
+    const ordinarySend = env.store.send(env.tab.id, 'ordinary with image', { images: [{ mimeType: 'image/png', data: 'AAAA' }] })
+    expect(env.pending(Methods.SessionModels)).toBeDefined()
+
+    // While ordinarySend is awaiting catalog, the queued handoff op's receipt returns cancelled and restores into the composer.
+    await env.reply(Methods.OperationsGet, { operationId: firstReq.operationId, logicalId: 'A', state: 'cancelled', seq: 3 })
+    expect(env.tab.draft).toBe(handoffText)
+    expect(env.tab.handoff).toBe(true)
+
+    // Now let the ordinary send complete: it must omit handoff AND preserve tab.handoff for the newly restored draft.
+    await env.reply(Methods.SessionModels, { routes: [{ ...source, images: true }] })
+    const ordinaryReq = env.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
+    expect(ordinaryReq.handoff).toBeUndefined()
+    expect(env.tab.handoff).toBe(true)
+    await env.reply(Methods.SessionSubmit, { operationId: ordinaryReq.operationId, logicalId: 'A', state: 'accepted', seq: 4 })
+    expect(await ordinarySend).toBe(true)
+    expect(env.tab.draft).toBe(handoffText)
+    expect(env.tab.handoff).toBe(true)
+
+    // Explicitly resending the restored draft carries handoff=true.
+    const resend = env.store.send(env.tab.id, env.tab.draft)
+    const resendReq = env.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
+    expect(resendReq.handoff).toBe(true)
+    await env.reply(Methods.SessionSubmit, { operationId: resendReq.operationId, logicalId: 'A', state: 'accepted', seq: 5 })
+    expect(await resend).toBe(true)
+    expect(env.tab.handoff).toBeUndefined()
+  })
+
   it('keeps another browser tab’s local model and receipt private even when localStorage is shared', async () => {
     const first = await ready()
     await first.chooseRoute(first.tab, sourceSecond)

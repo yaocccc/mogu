@@ -79,10 +79,12 @@ export interface Tab {
   missingReceipts?: Set<string>
   creationId?: string
   creationReleased?: boolean
-  /** Destination backend pinned by explicit session.handoff, independent of page-private staged settings. */
+  /** Destination backend pinned by explicit session.handoff before session creation. */
   handoffBackend?: string
-  /** True while the unsent draft carries an explicit handoff context for the next submission. */
+  /** True while the unsent composer draft carries an explicit handoff context. */
   handoff?: boolean
+  /** True while the in-flight pending input carries an explicit handoff context. */
+  pendingHandoff?: boolean
   logicalId?: string
   // Last unresolved client request, persisted before its first write.
   receipt?: OperationStatus
@@ -645,7 +647,7 @@ function removeTab(id: string): void {
 function retire(tab: Tab): void {
   const text = [tab.pending, tab.draft].filter((x) => x.trim()).join('\n')
   const cwd = tab.cwd || chatCwd()
-  const handoff = !!(tab.handoff || tab.handoffBackend)
+  const handoff = !!(tab.pendingHandoff || tab.handoff)
   const wasActive = sessions.activeId === tab.id
   if (wasActive) sessions.activeId = ''
   removeTab(tab.id)
@@ -861,7 +863,7 @@ export function setDraft(id: string, text: string): void {
   const tab = getTab(id)
   if (!tab) return
   tab.draft = text
-  if (tab.logicalId && !text.trim() && !tab.pending) delete tab.handoff
+  if (!text.trim()) delete tab.handoff
 }
 
 /**
@@ -1189,6 +1191,7 @@ function onPatch(p: Patch): void {
 
 function restoreDraft(tab: Tab, text: string, handoff = false): void {
   tab.pending = ''
+  delete tab.pendingHandoff
   tab.sending = false
   if (!text) return
   tab.draft = [text, tab.draft].filter(Boolean).join('\n')
@@ -1243,12 +1246,15 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
     }
     void queryReceipt(tab, tab.receipt.operationId) // independent of the new submit
   }
+  const handoff = !!tab.handoff
   tab.sending = true
   tab.pending = text
+  tab.pendingHandoff = handoff || undefined
   tab.draft = ''
+  delete tab.handoff
   // An idle next send shows its input until the native user item arrives.
   if (!meta?.busy && !opts.behavior) tab.firstEcho = { operationId: '', text, images, from: transcriptEnd(tab.snapshot) }
-  return submitOperation(tab, text, { ...opts, images }, owner)
+  return submitOperation(tab, text, handoff, { ...opts, images }, owner)
 }
 
 // Keep recent high-water marks, but never evict a live or uncertain operation.
@@ -1380,10 +1386,7 @@ async function recoverCreation(tab: Tab, logicalId: string) {
   tab.logicalId = logicalId
   delete tab.projectCwd
   tab.creationId = undefined
-  if (handoffBackend) {
-    tab.handoff = true
-    delete tab.handoffBackend
-  }
+  delete tab.handoffBackend
   await reopen(tab, creationId)
   // A handle collision can return this tab to a separate draft.
   if (!tab.logicalId) {
@@ -1491,7 +1494,6 @@ async function createSessionForTab(
   tab.file = info.file || ''
   tab.session = info.session
   tab.staged = {}
-  if (tab.handoffBackend) tab.handoff = true
   delete tab.handoffBackend
   tab.creationId = undefined
   tab.receipt = undefined
@@ -1535,14 +1537,13 @@ async function waitSubmitCatalog(tab: Tab, m: SessionMeta, key: string, routeId:
   return previews.value[key]
 }
 
-async function submitOperation(tab: Tab, text: string, { images, behavior, onSubmit }: SendOptions, commandOwner?: string): Promise<boolean> {
+async function submitOperation(tab: Tab, text: string, handoff: boolean, { images, behavior, onSubmit }: SendOptions, commandOwner?: string): Promise<boolean> {
   const gen = connection.generation
   const check = () => {
     if (getTab(tab.id) !== tab || gen !== connection.generation || !isOpen()) throw new Error('connection changed')
   }
   let attempting = false
   let submitted = ''
-  const isHandoff = !!(tab.handoff || tab.handoffBackend)
   try {
     let model = tab.session ? undefined : await createSessionForTab(tab, images, check, v => { attempting = v })
     const m = tab.snapshot?.meta
@@ -1590,15 +1591,14 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
     // An idle send may be queued by the daemon while the backend briefly settles;
     // capture before merging, since a queued receipt clears firstEcho.
     const idleSend = tab.firstEcho?.operationId === operationId
-    keepQueued(tab.receipt, text, images, isHandoff)
-    delete tab.handoff
-    delete tab.handoffBackend
+    keepQueued(tab.receipt, text, images, handoff)
     tab.pending = ''
+    delete tab.pendingHandoff
     onSubmit?.()
     persist()
     attempting = true
     const membership = tab.pendingIds
-    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, localRoute: true, ...(isHandoff ? { handoff: true } : {}), thinking: thinking ?? '', expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
+    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, localRoute: true, ...(handoff ? { handoff: true } : {}), thinking: thinking ?? '', expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
     check()
     if (op.logicalId !== m.logicalId || op.operationId !== operationId) throw new Error('receipt identity mismatch')
     attempting = false
@@ -1609,6 +1609,7 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
       void queryReceipt(tab, operationId)
     } else if (latest && uncertain(latest)) toast('warning', t('Outcome unconfirmed · not retried', '结果未确认 · 未重发'))
     tab.pending = ''
+    delete tab.pendingHandoff
     tab.sending = false
     persist()
     return admitted
@@ -1620,13 +1621,14 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
         tab.receipt = undefined
         if (!submitted) releaseCreation(tab)
         if (submitted) resolveQueued(tab, {operationId: submitted, logicalId: tab.logicalId!, state:'interrupted_unsent'})
-        else restoreDraft(tab, text, isHandoff)
+        else restoreDraft(tab, text, handoff)
         tab.sending = false
         toast('warning', e.reason === 'reconciliation_required'
           ? t('Write blocked: an outcome is unconfirmed or native history has not been verified · draft restored', '写入被阻止：存在结果未确认的操作或原生历史尾部尚未核验 · 草稿已恢复')
           : t('Not submitted · draft restored: ', '未提交 · 草稿已恢复：') + (e.reason === 'unsupported_images' ? failureMessage(e.reason) : routeLabel(errorMessage(e))))
       } else if (submitted) {
         tab.pending = ''
+        delete tab.pendingHandoff
         tab.sending = false
         if (e instanceof MoguError && !e.local && e.code !== Codes.Unknown && tab.receipt?.operationId === submitted) void queryReceipt(tab,submitted)
         if (!tab.operations?.get(submitted) || uncertain(tab.operations.get(submitted)!))
@@ -1635,7 +1637,7 @@ async function submitOperation(tab: Tab, text: string, { images, behavior, onSub
         // A late preview reply must not restore the input a second time after pagehide.
         if (!tab.sending && tab.creationReleased) return false
         if (tab.creationId && !tab.receipt && !attempting) releaseCreation(tab)
-        sendFailed(tab, text, e, isHandoff)
+        sendFailed(tab, text, e, handoff)
       }
       persist()
     }
@@ -1769,7 +1771,7 @@ function restore(info: DaemonInfo): void {
     stash.drafts = { ...saved?.drafts }
     stash.fresh = saved?.fresh
     for (const {cwd, projectCwd, id, handoffBackend, released, preview, data} of saved?.creations ?? []) {
-      addTab({ cwd, ...(projectCwd && { projectCwd }), ...(handoffBackend && { handoffBackend, ...(data.draft.trim() ? { handoff: true } : {}) }), creationId: id, creationReleased: released || preview }, data)
+      addTab({ cwd, ...(projectCwd && { projectCwd }), ...(handoffBackend && { handoffBackend }), creationId: id, creationReleased: released || preview }, data)
     }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
@@ -2002,7 +2004,7 @@ export const installSessionStore = once(() => {
         for (const tab of sessions.tabs) {
           if (!previewingCreation(tab)) continue
           separateDraft(tab)
-          restoreDraft(tab, tab.pending)
+          restoreDraft(tab, tab.pending, !!tab.pendingHandoff)
         }
       }
       persist()

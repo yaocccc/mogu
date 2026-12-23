@@ -135,7 +135,7 @@ func (h *handle) routePresentation() (string, []string) {
 		return "blocked", nil
 	}
 	// Until this binding's checks complete, withhold intents without
-	// asserting that a transient lookup is a blocked transfer.
+	// asserting that a transient lookup is blocked.
 	if cache.verdict == evidenceUnknown {
 		return sw, nil
 	}

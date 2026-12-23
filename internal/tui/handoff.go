@@ -169,7 +169,6 @@ func (m *Model) handoffReady(r request, v proto.SessionHandoffResult) tea.Cmd {
 	nt.explicit = true
 	nt.order = m.newOrder()
 	nt.handoffBackend = v.TargetBackend
-	nt.handoffDraft = true
 	if v.ProjectCwd != "" && v.ProjectCwd != cwd {
 		nt.projectCwd = v.ProjectCwd
 	}
@@ -177,6 +176,7 @@ func (m *Model) handoffReady(r request, v proto.SessionHandoffResult) tea.Cmd {
 		nt.draftRoute, nt.draftThinking = route, thinking
 	}
 	nt.setDraft(v.Text)
+	nt.handoffDraft = true
 	if strings.TrimSpace(t.editor.Value()) == "/handoff" {
 		t.setDraft("")
 	}

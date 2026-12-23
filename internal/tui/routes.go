@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -126,7 +127,7 @@ func (m *Model) selectedRoute(t *tab) (proto.ModelRoute, string) {
 		return match, meta.Thinking
 	}
 	r, _ := routeByID(rows, id)
-	if t.session == "" && t.handoffBackend != "" && r.BackendID != t.handoffBackend {
+	if t.handoffBackend != "" && r.BackendID != t.handoffBackend {
 		return proto.ModelRoute{}, level
 	}
 	if t.session == "" && t.draftRoute == "" && !r.Available {
@@ -170,10 +171,7 @@ func backendName(r proto.ModelRoute) string {
 // A single backend is not named: every model belongs to it.
 func (m *Model) footerBackend(t *tab) string {
 	r, _ := m.selectedRoute(t)
-	backendID := r.BackendID
-	if backendID == "" && t.session == "" {
-		backendID = t.handoffBackend
-	}
+	backendID := cmp.Or(r.BackendID, t.handoffBackend)
 	if backendID == "" {
 		return ""
 	}
@@ -182,11 +180,11 @@ func (m *Model) footerBackend(t *tab) string {
 		all = pv.Routes
 	}
 	var sources []string
-	if r.RouteID == "" && t.session == "" && t.handoffBackend != "" {
+	if r.RouteID == "" && t.handoffBackend != "" {
 		sources = []string{t.handoffBackend}
 	}
 	filters := backendChoices(all, sources)
-	if len(filters) < 2 && !t.actions().Handoff && !(t.session == "" && t.handoffBackend != "") {
+	if len(filters) < 2 && !t.actions().Handoff && t.handoffBackend == "" {
 		return ""
 	}
 	for _, b := range filters {

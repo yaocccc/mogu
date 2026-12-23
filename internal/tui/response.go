@@ -174,9 +174,6 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 			m.releaseCreation(t)
 		case "bound":
 			if v.LogicalID != "" {
-				if t.handoffBackend != "" {
-					t.handoffDraft = true
-				}
 				t.creationID, t.logicalID, t.projectCwd, t.handoffBackend = "", v.LogicalID, "", ""
 				m.saveTab(t, 0)
 				return m.reopenFor(t, actCreateCheck), nil
@@ -263,9 +260,6 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 			t.sending, t.echo = false, nil
 			m.notifyCreation(t, levelWarning, m.tr("Selection changed · review before sending; draft kept", "选择已变化 · 请核对后发送；草稿已保留"))
 			return cmd, nil
-		}
-		if r.input.handoff {
-			t.handoffDraft = true
 		}
 		send := m.submitStep(t, r.model, r.version, "next", r.input.text, r.draft, r.input.images)
 		return tea.Batch(cmd, m.call(send.r, send.p)), nil

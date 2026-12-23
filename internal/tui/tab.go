@@ -241,7 +241,7 @@ func (t *tab) echoDelivered() bool {
 func (t *tab) setDraft(text string) {
 	t.comp = completion{}
 	t.editor.SetValue(text)
-	if t.session != "" && strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(text) == "" {
 		t.handoffDraft = false
 	}
 }
