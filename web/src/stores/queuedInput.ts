@@ -9,7 +9,7 @@ import { matchesSession, routeOwner, terminal } from './routes'
 import type { Image, OperationStatus } from '@/protocol/types'
 import type { Tab } from './sessions'
 
-interface Saved { logicalId: string; text: string; owner?: string }
+interface Saved { logicalId: string; text: string; owner?: string; handoff?: boolean }
 const memory = new Map<string, Map<string, Saved & {images?: Image[]}>>()
 const saved = () => loadPref<Record<string,Saved>>('queued-input',{},'daemon') || {}
 export const returned = reactive<Record<string,Image[]>>({})
@@ -40,8 +40,8 @@ export function queuedInputs(logicalId: string | undefined, pending: OperationSt
   })
 }
 
-export function keepQueued(op: OperationStatus, text: string, images?: Image[]) {
-  const body = {logicalId: op.logicalId, text, owner: routeOwner}
+export function keepQueued(op: OperationStatus, text: string, images?: Image[], handoff?: boolean) {
+  const body: Saved = { logicalId: op.logicalId, text, owner: routeOwner, ...(handoff ? { handoff: true } : {}) }
   if (!memory.has(connection.url)) memory.set(connection.url, new Map())
   memory.get(connection.url)!.set(op.operationId, {...body, images})
   savePref('queued-input',{...saved(), [op.operationId]: body},'daemon')
@@ -63,6 +63,7 @@ const notWritten = new Set([
 ])
 function restoreBody(tab: Tab, body: Saved, images?: Image[]) {
   if (body.text) tab.draft = tab.draft ? body.text + '\n' + tab.draft : body.text
+  if (body.handoff) tab.handoff = true
   if (images) returned[tab.id] = [...returned[tab.id] ?? [], ...images]
 }
 

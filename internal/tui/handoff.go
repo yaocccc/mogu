@@ -169,6 +169,7 @@ func (m *Model) handoffReady(r request, v proto.SessionHandoffResult) tea.Cmd {
 	nt.explicit = true
 	nt.order = m.newOrder()
 	nt.handoffBackend = v.TargetBackend
+	nt.handoffDraft = true
 	if v.ProjectCwd != "" && v.ProjectCwd != cwd {
 		nt.projectCwd = v.ProjectCwd
 	}

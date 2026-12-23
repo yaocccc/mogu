@@ -506,6 +506,100 @@ describe('native handoff', () => {
     expect(tab.logicalId).toBe('A')
   })
 
+  it('preserves handoff target and metadata across releaseCreation, post-create failure, reload, and queuedInput recovery', async () => {
+    const first = await setup({}, true)
+    const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\ncontinue'
+    const drafted = first.store.openHandoffDraft({
+      cwd: '/project',
+      draft: handoffText,
+      staged: { routeId: target.routeId, thinking: 'high' },
+      targetBackend: target.backendId,
+    })
+
+    // 1. Target unavailable in preview triggers releaseCreation with no other fresh draft:
+    // handoffBackend and handoff must remain persisted across reload instead of demoting to fresh.
+    const blocked = first.store.send(drafted.id, handoffText)
+    await first.reply(Methods.ModelsPreview, { routes: [source], defaultRoute: source.routeId, current: { id: 'm1' }, thinking: '', models: [] })
+    expect(await blocked).toBe(false)
+    expect(drafted.creationId).toBeTruthy()
+    expect(drafted.creationReleased).toBe(true)
+    expect(drafted.handoffBackend).toBe(target.backendId)
+    expect(drafted.handoff).toBe(true)
+    first.connection.disconnect()
+
+    const afterPreviewFail = await setup({}, true)
+    const restoredDraft = afterPreviewFail.store.sessions.tabs.find(t => t.draft === handoffText)
+    expect(restoredDraft?.handoffBackend).toBe(target.backendId)
+    expect(restoredDraft?.handoff).toBe(true)
+
+    // 2. session.new succeeds, then session.subscribe fails before first submit:
+    // logical session draft must persist handoff=true across reload.
+    afterPreviewFail.store.activate(restoredDraft!.id)
+    const subscribeFails = afterPreviewFail.store.send(restoredDraft!.id, handoffText)
+    await afterPreviewFail.reply(Methods.ModelsPreview, { routes: [source, target], defaultRoute: source.routeId, current: { id: 'm1' }, thinking: '', models: [] })
+    await afterPreviewFail.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 } })
+    await afterPreviewFail.fail(Methods.SessionSubscribe, 'unavailable')
+    expect(await subscribeFails).toBe(false)
+    expect(restoredDraft!.logicalId).toBe('B')
+    expect(restoredDraft!.draft).toBe(handoffText)
+    expect(restoredDraft!.handoff).toBe(true)
+    expect(restoredDraft!.handoffBackend).toBeUndefined()
+    afterPreviewFail.connection.disconnect()
+
+    const afterReload = await setup({}, true)
+    const reopened = afterReload.store.openSession({ logicalId: 'B', cwd: '/project' })!
+    await afterReload.reply(Methods.SessionOpen, { session: { session: 'H2', logicalId: 'B', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 } })
+    await afterReload.reply(Methods.SessionSubscribe, { revision: 1, meta: { session: 'H2', logicalId: 'B', source: target.backendId, phase: 'live', cwd: '/project', selectedRoute: target.routeId, selectionVersion: 1 }, items: [] })
+    expect(reopened.draft).toBe(handoffText)
+    expect(reopened.handoff).toBe(true)
+
+    // 3a. First submit fails with unknown outcome -> held in queuedInput with handoff=true, composer handoff cleared;
+    // receipt proving interrupted_unsent restores body + handoff=true via resolveQueued/restoreBody.
+    const lostSend = afterReload.store.send(reopened.id, handoffText)
+    const submit1 = afterReload.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
+    expect(submit1.handoff).toBe(true)
+    expect(reopened.handoff).toBeUndefined()
+    await afterReload.fail(Methods.SessionSubmit, 'unknown')
+    expect(await lostSend).toBe(false)
+    expect(reopened.draft).toBe('')
+    expect(reopened.handoff).toBeUndefined()
+
+    const checkUnsent = afterReload.store.queryReceipt(reopened, submit1.operationId)
+    await afterReload.reply(Methods.OperationsGet, { operationId: submit1.operationId, logicalId: 'B', state: 'interrupted_unsent', seq: 2 })
+    await checkUnsent
+    expect(reopened.draft).toBe(handoffText)
+    expect(reopened.handoff).toBe(true)
+
+    // 3b. Next submit loses receipt completely -> recoverMissingInput restores body + handoff=true;
+    // explicit resend still carries handoff=true, and subsequent ordinary turn omits it.
+    const missingSend = afterReload.store.send(reopened.id, handoffText)
+    const submit2 = afterReload.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
+    expect(submit2.handoff).toBe(true)
+    await afterReload.fail(Methods.SessionSubmit, 'unknown')
+    expect(await missingSend).toBe(false)
+
+    const checkMissing = afterReload.store.queryReceipt(reopened, submit2.operationId)
+    await afterReload.fail(Methods.OperationsGet, 'not_found')
+    await checkMissing
+    const { recoverMissingInput } = await import('@/stores/queuedInput')
+    recoverMissingInput(reopened, submit2.operationId)
+    expect(reopened.draft).toBe(handoffText)
+    expect(reopened.handoff).toBe(true)
+
+    const finalSend = afterReload.store.send(reopened.id, handoffText)
+    const submit3 = afterReload.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
+    expect(submit3.handoff).toBe(true)
+    await afterReload.reply(Methods.SessionSubmit, { operationId: submit3.operationId, logicalId: 'B', state: 'accepted', seq: 3 })
+    expect(await finalSend).toBe(true)
+    expect(reopened.handoff).toBeUndefined()
+
+    const nextNormal = afterReload.store.send(reopened.id, 'normal follow-up')
+    const submit4 = afterReload.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
+    expect(submit4.handoff).toBeUndefined()
+    await afterReload.reply(Methods.SessionSubmit, { operationId: submit4.operationId, logicalId: 'B', state: 'accepted', seq: 4 })
+    expect(await nextNormal).toBe(true)
+  })
+
   it('keeps another browser tab’s local model and receipt private even when localStorage is shared', async () => {
     const first = await ready()
     await first.chooseRoute(first.tab, sourceSecond)

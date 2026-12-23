@@ -259,7 +259,7 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 		var firstSubmit proto.SubmitParams
 		expect(t, d, proto.MethodSessionSubmit, &firstSubmit)
 		require.That(t, firstSubmit.Handoff && firstSubmit.RouteID == "A", firstSubmit)
-		require.That(t, nt.handoffBackend == "", "handoff flag should clear after first accepted submit", nt.handoffBackend)
+		require.That(t, nt.handoffBackend == "" && !nt.handoffDraft, "handoff flag should clear after first accepted submit", nt.handoffBackend, nt.handoffDraft)
 
 		// Second ordinary turn on the created session must not set Handoff.
 		nt.setDraft("ordinary follow-up")
@@ -409,4 +409,100 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 	drain(t, m, picker.choose(m, picker.options[0]))
 	expect(t, d, proto.MethodSessionHandoff, nil)
 	require.That(t, x.editor.Value() == "" && m.cur != x && m.cur.editor.Value() == handoffText, x.editor.Value(), m.cur.editor.Value())
+}
+
+func TestHandoffMetadataPreservedAcrossRecovery(t *testing.T) {
+	handoffText := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nprior\n\n## Current Request\n\ncontinue"
+	m, d, x := boundFixture(t)
+	x.snapshot.Meta.Source = "pi"
+	x.snapshot.Meta.Actions.Handoff = true
+	m.syncOwner(x)
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "B"}
+
+	d.on(proto.MethodSessionHandoff, fixedReply(proto.SessionHandoffResult{
+		TargetBackend: "cx",
+		Cwd:           x.cwd,
+		Text:          handoffText,
+	}, nil))
+	drain(t, m, m.requestHandoff(x, "cx"))
+	expect(t, d, proto.MethodSessionHandoff, nil)
+	_ = queued(d)
+	nt := m.cur
+	require.That(t, nt != x && nt.explicit && nt.handoffBackend == "cx" && nt.handoffDraft, nt)
+
+	// 1. session.new pre-write refusal runs releaseCreation; handoff card keeps explicit/handoffBackend/handoffDraft.
+	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "reconciliation_required", Message: "blocked"}))
+	drain(t, m, m.send(false))
+	expect(t, d, proto.MethodSessionNew, nil)
+	require.That(t, nt.explicit && nt.handoffBackend == "cx" && nt.handoffDraft && nt.editor.Value() == handoffText, nt.explicit, nt.handoffBackend, nt.handoffDraft, nt.editor.Value())
+
+	// 2. session.new succeeds, then first session.submit is refused pre-write: handoffDraft stays restored for retry.
+	createdSnap := snapshot("new-cx")
+	createdSnap.Meta.LogicalID = "L-cx"
+	createdSnap.Meta.Source = "cx"
+	createdSnap.Meta.SelectedRoute = "A"
+	createdSnap.Meta.SelectedThinking = "high"
+	createdSnap.Meta.SelectionVersion = 0
+	createdSnap.Meta.Busy = false
+	createdSnap.Meta.Intents = []string{"next"}
+	d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new-cx", LogicalID: "L-cx", SelectedRoute: "A"}}, nil))
+	d.on(proto.MethodSessionSubscribe, fixedReply(createdSnap, nil))
+	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "selection_conflict", Message: "changed"}))
+	drain(t, m, m.send(false))
+	expect(t, d, proto.MethodSessionNew, nil)
+	var refusedSubmit proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &refusedSubmit)
+	require.That(t, refusedSubmit.Handoff && nt.session == "new-cx" && nt.handoffBackend == "" && nt.handoffDraft && nt.editor.Value() == handoffText,
+		refusedSubmit.Handoff, nt.handoffBackend, nt.handoffDraft, nt.editor.Value())
+
+	// 3. Retry returns unknown -> held in t.uncertain with handoff=true; composer no longer carries handoffDraft
+	// so an ordinary send does not falsely set Handoff, while recoverInput restores handoffDraft=true.
+	d.on(proto.MethodSessionSubmit, func(f proto.Frame) (any, *proto.Error) {
+		p, _ := decode[proto.SubmitParams](f.Params)
+		return proto.OperationStatus{LogicalID: "L-cx", OperationID: p.OperationID, RouteID: p.RouteID, State: "unknown", Seq: 1}, nil
+	})
+	drain(t, m, m.send(false))
+	var unknownSubmit proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &unknownSubmit)
+	require.That(t, unknownSubmit.Handoff && !nt.handoffDraft && nt.editor.Value() == "", unknownSubmit.Handoff, nt.handoffDraft, nt.editor.Value())
+	held, ok := nt.uncertain[unknownSubmit.OperationID]
+	require.That(t, ok && held.handoff && held.draft == handoffText, ok, held)
+
+	// Unrelated ordinary input while handoff is held must NOT inherit Handoff=true.
+	d.on(proto.MethodSessionSubmit, func(f proto.Frame) (any, *proto.Error) {
+		p, _ := decode[proto.SubmitParams](f.Params)
+		return proto.OperationStatus{LogicalID: "L-cx", OperationID: p.OperationID, RouteID: p.RouteID, State: "accepted", Seq: 2}, nil
+	})
+	nt.setDraft("unrelated follow-up")
+	drain(t, m, m.send(false))
+	var ordinarySubmit proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &ordinarySubmit)
+	require.That(t, !ordinarySubmit.Handoff && ordinarySubmit.Text == "unrelated follow-up", ordinarySubmit)
+
+	// Explicit recoverInput restores both the body and handoffDraft=true.
+	m.recoverInput(nt, unknownSubmit.OperationID)
+	require.That(t, nt.handoffDraft && nt.editor.Value() == handoffText, nt.handoffDraft, nt.editor.Value())
+
+	// 4. Queued handoff operation later cancelled via operationUpdate(unsent) restores body + handoffDraft=true.
+	d.on(proto.MethodSessionSubmit, func(f proto.Frame) (any, *proto.Error) {
+		p, _ := decode[proto.SubmitParams](f.Params)
+		return proto.OperationStatus{LogicalID: "L-cx", OperationID: p.OperationID, RouteID: p.RouteID, State: "queued", Seq: 3}, nil
+	})
+	drain(t, m, m.send(false))
+	var queuedSubmit proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &queuedSubmit)
+	require.That(t, queuedSubmit.Handoff && !nt.handoffDraft && nt.unsent[queuedSubmit.OperationID].handoff, queuedSubmit.Handoff, nt.handoffDraft, nt.unsent[queuedSubmit.OperationID])
+
+	m.operationUpdate(nt, proto.OperationStatus{LogicalID: "L-cx", OperationID: queuedSubmit.OperationID, RouteID: "A", State: "cancelled", Seq: 4})
+	require.That(t, nt.handoffDraft && nt.editor.Value() == handoffText, nt.handoffDraft, nt.editor.Value())
+
+	// Final explicit resend preserves Handoff=true and clears it on acceptance.
+	d.on(proto.MethodSessionSubmit, func(f proto.Frame) (any, *proto.Error) {
+		p, _ := decode[proto.SubmitParams](f.Params)
+		return proto.OperationStatus{LogicalID: "L-cx", OperationID: p.OperationID, RouteID: p.RouteID, State: "accepted", Seq: 5}, nil
+	})
+	drain(t, m, m.send(false))
+	var finalSubmit proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &finalSubmit)
+	require.That(t, finalSubmit.Handoff && !nt.handoffDraft, finalSubmit.Handoff, nt.handoffDraft)
 }

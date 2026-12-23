@@ -15,6 +15,7 @@ export interface SavedDraft {
   owner?: string
   receipt?: OperationStatus
   draft: string
+  handoff?: boolean
   staged?: Staged
   at: number
 }
@@ -53,8 +54,9 @@ function draftOf(raw: unknown, allOwners: boolean, keepEmpty = false): SavedDraf
   const r = o.receipt as OperationStatus | undefined
   const receipt = include && r && typeof r.operationId === 'string' && typeof r.state === 'string' && !terminal(r) ? r : undefined
   const worktree = str(o.worktree) || undefined
+  const handoff = o.handoff === true && !!draft.trim() ? true : undefined
   if (!keepEmpty && !draft.trim() && !staged && !receipt && !worktree) return
-  return { draft, staged, receipt, worktree, projectCwd: str(o.projectCwd) || undefined, owner: include ? str(o.owner) || undefined : undefined, at: typeof o.at === 'number' ? o.at : 0 }
+  return { draft, ...(handoff ? { handoff } : {}), staged, receipt, worktree, projectCwd: str(o.projectCwd) || undefined, owner: include ? str(o.owner) || undefined : undefined, at: typeof o.at === 'number' ? o.at : 0 }
 }
 
 function draftsOf(v: unknown, allOwners: boolean): Record<string, SavedDraft> {
@@ -114,7 +116,7 @@ export function newestDrafts(map: Record<string, SavedDraft>): Record<string, Sa
   return Object.fromEntries(entries.sort(([, a], [, b]) => b.at - a.at).slice(0, MAX_SAVED_DRAFTS))
 }
 
-type DraftSource = Pick<SavedDraft, 'draft' | 'staged' | 'receipt'> & { pending: string }
+type DraftSource = Pick<SavedDraft, 'draft' | 'staged' | 'receipt' | 'handoff'> & { pending: string }
 
 export function hasDraft(data: SavedDraft) {
   return !!(data.draft.trim() || data.staged || data.receipt || data.worktree)
@@ -127,9 +129,10 @@ const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.s
 function mergeFresh(before?: SavedDraft, next?: SavedDraft, current?: SavedDraft): SavedDraft | undefined {
   if (before === next) return current
   const textChanged = (before?.draft ?? '') !== (next?.draft ?? '')
-  if (!current) return !before || (textChanged && next?.draft) ? next : undefined
+  const handoffChanged = (before?.handoff ?? false) !== (next?.handoff ?? false)
+  if (!current) return !before || ((textChanged || handoffChanged) && next?.draft) ? next : undefined
   const stale = before?.draft !== current.draft || before?.worktree !== current.worktree || before?.projectCwd !== current.projectCwd
-  if (current.receipt || (stale && (!textChanged || !next?.draft))) return current
+  if (current.receipt || (stale && (!(textChanged || handoffChanged) || !next?.draft))) return current
   if (current.owner && current.owner !== routeOwner && same(before?.staged, next?.staged)) {
     const data = { ...next, draft: next?.draft ?? '', at: next?.at ?? current.at, staged: current.staged, owner: current.owner }
     return hasDraft(data) ? data : undefined
@@ -145,17 +148,24 @@ function mergeDrafts(previous: SavedViews['drafts'], local: SavedViews['drafts']
     if (before === next) continue
     const text = next?.draft ?? ''
     const edited = text !== (before?.draft ?? '')
+    const handoffChanged = (before?.handoff ?? false) !== (next?.handoff ?? false)
     const optionsChanged = !same(before?.staged, next?.staged) || !same(before?.receipt, next?.receipt)
-    if (!edited && !optionsChanged) continue
+    if (!edited && !handoffChanged && !optionsChanged) continue
     // A stale clear must not discard newer text. A text-only edit must
     // preserve the submitting page's private model choice and receipt.
     const replace = edited && (!!text || current?.draft === before?.draft)
     const otherPending = current?.receipt && current.receipt.operationId !== before?.receipt?.operationId && !next?.receipt
-    const data = {
+    const draft = replace ? text : current?.draft ?? ''
+    const handoff = draft.trim()
+      ? (replace || handoffChanged ? (next?.handoff ? true : undefined) : (current?.handoff ? true : undefined))
+      : undefined
+    const data: SavedDraft = {
       ...(optionsChanged && !otherPending ? next : current ?? { owner: next?.owner }),
-      draft: replace ? text : current?.draft ?? '',
+      draft,
       at: Math.max(next?.at ?? 0, current?.at ?? 0),
     }
+    if (handoff) data.handoff = true
+    else delete data.handoff
     if (hasDraft(data)) stored[key] = data
     else delete stored[key]
   }
@@ -194,8 +204,9 @@ function textOf(tab: DraftSource): string {
 
 export function projectSavedDraft(tab: DraftSource, owner: SavedDraft['owner'], previous?: SavedDraft, worktree?: string, projectCwd?: string): SavedDraft {
   const draft = textOf(tab), staged = stagedOf(tab.staged), receipt = tab.receipt && !terminal(tab.receipt) ? tab.receipt : undefined
-  if (previous && previous.projectCwd === projectCwd && previous.worktree === worktree && previous.draft === draft && same(previous.staged, staged)) {
+  const handoff = tab.handoff && draft.trim() ? true : undefined
+  if (previous && previous.projectCwd === projectCwd && previous.worktree === worktree && previous.draft === draft && previous.handoff === handoff && same(previous.staged, staged)) {
     return same(previous.receipt, receipt) ? previous : { ...previous, receipt, owner }
   }
-  return { draft, staged, receipt, worktree, projectCwd, owner, at: Date.now() }
+  return { draft, ...(handoff ? { handoff } : {}), staged, receipt, worktree, projectCwd, owner, at: Date.now() }
 }

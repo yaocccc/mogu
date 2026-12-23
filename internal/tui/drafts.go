@@ -83,7 +83,7 @@ func (m *Model) create(t *tab, draft string) tea.Cmd {
 // Once definitively rejected, the original editor can return to New.
 // Never replace a newer editor or silently change the rejected target.
 func (m *Model) releaseCreation(t *tab) {
-	t.explicit = t.draftProject() != m.opts.Cwd || m.newEditor() != nil
+	t.explicit = t.handoffBackend != "" || t.draftProject() != m.opts.Cwd || m.newEditor() != nil
 	t.creationID = ""
 }
 
@@ -98,7 +98,7 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 	}
 	t.session, t.logicalID, t.creationID, t.creationState, t.draftThinking = info.Session, info.LogicalID, "", "", ""
 	m.saveTab(t, info.Modified)
-	t.draftRoute, t.projectCwd = "", ""
+	t.draftRoute, t.handoffBackend, t.projectCwd = "", "", ""
 	t.cwd = cmp.Or(info.Cwd, t.cwd)
 	if t.echo == nil || !t.sending {
 		// Disconnected and reconnected meanwhile: just attach.
@@ -106,7 +106,7 @@ func (m *Model) created(r request, t *tab, info proto.SessionInfo) tea.Cmd {
 	}
 	t.ready, t.subscribing = false, true
 	if info.SelectedRoute == "" || info.SelectedRoute != r.model {
-		t.restoreDraft(r.draft, t.echo.images)
+		t.restoreInput(r.draft, t.echo.images, t.echo.handoff)
 		t.echo = nil
 		t.sending = false
 		t.subscribing = false

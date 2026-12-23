@@ -27,6 +27,7 @@ type tab struct {
 	reminder     bool // transient question from a closed run
 	inlineDialog
 	logicalID, draftRoute, handoffBackend, creationID, creationState string
+	handoffDraft                                                     bool
 	pendingCreation                                                  *toast // latest unseen creation notice, shown once on activation
 	localRoute, localThinking                                        string // next choice in this tab, independent of shared snapshots
 	listTitle                                                        string // session-list fallback, scoped to this tab
@@ -138,6 +139,7 @@ type echo struct {
 	text, draft string
 	from        int          // absolute transcript end when sent, -1 during setup
 	images      []view.Image // attachments, numbered as in draft
+	handoff     bool
 }
 
 const echoID = "mogu:local-echo"
@@ -239,6 +241,16 @@ func (t *tab) echoDelivered() bool {
 func (t *tab) setDraft(text string) {
 	t.comp = completion{}
 	t.editor.SetValue(text)
+	if t.session != "" && strings.TrimSpace(text) == "" {
+		t.handoffDraft = false
+	}
+}
+
+func (t *tab) restoreInput(draft string, images []view.Image, handoff bool) {
+	t.restoreDraft(draft, images)
+	if handoff && strings.TrimSpace(draft) != "" {
+		t.handoffDraft = true
+	}
 }
 
 // restoreDraft puts a failed prompt and its images back without discarding

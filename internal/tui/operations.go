@@ -106,10 +106,15 @@ func (m *Model) submitStep(t *tab, id string, v uint64, intent, text, draft stri
 	}
 	op := operationID()
 	t.sendingOp = op
-	maputil.Put(&t.unsent, op, echo{source: t.logicalID, draft: draft, images: images})
+	handoff := t.handoffDraft || t.handoffBackend != "" || (t.echo != nil && t.echo.acceptedOp == "" && t.echo.handoff)
+	t.handoffDraft = false
+	if t.session != "" {
+		t.handoffBackend = ""
+	}
+	maputil.Put(&t.unsent, op, echo{source: t.logicalID, draft: draft, images: images, handoff: handoff})
 	maputil.Put(&t.operations, op, proto.OperationStatus{OperationID: op, LogicalID: t.logicalID, RouteID: id, State: "submitting"})
 	speed := m.submitSpeed(t, id, intent)
-	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images, Handoff: t.handoffBackend != ""}
+	p := proto.SubmitParams{Speed: speed, Session: t.session, RouteID: id, ExpectedSelectionVersion: &v, OperationID: op, Intent: intent, Text: text, Images: images, Handoff: handoff}
 	p.LocalRoute = true
 	_, p.Thinking = m.selectedRoute(t)
 	return step{request{method: proto.MethodSessionSubmit, session: t.session, tab: t.id, draft: draft, op: op}, p}
@@ -379,17 +384,14 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 			if uncertain {
 				body = saved
 			}
-			t.restoreDraft(body.draft, body.images)
+			t.restoreInput(body.draft, body.images, body.handoff)
 			delete(t.unsent, s.OperationID)
 			delete(t.uncertain, s.OperationID)
 			m.warn(m.unsentWarning(t, s.Reason))
 		}
-	case delivered, s.State == "queued":
-		t.handoffBackend = ""
-		if delivered {
-			delete(t.unsent, s.OperationID)
-			delete(t.uncertain, s.OperationID)
-		}
+	case delivered:
+		delete(t.unsent, s.OperationID)
+		delete(t.uncertain, s.OperationID)
 	case s.State == "unknown" || s.State == "failed" || s.State == "acknowledged":
 		m.holdOperation(t, s.OperationID)
 	}
@@ -669,7 +671,6 @@ func (m *Model) holdInput(t *tab, id string, body echo) {
 }
 
 func (m *Model) holdOperation(t *tab, id string) {
-	t.handoffBackend = ""
 	if body, ok := t.unsent[id]; ok {
 		delete(t.unsent, id)
 		m.holdInput(t, id, body)
@@ -687,7 +688,7 @@ func (m *Model) detachInput(t *tab) {
 	case t.creating || t.sending:
 		// Create/selection/subscription, before building the submit step.
 		if t.echo != nil {
-			t.restoreDraft(t.echo.draft, t.echo.images)
+			t.restoreInput(t.echo.draft, t.echo.images, t.echo.handoff)
 		}
 	}
 	for id := range t.unsent {
@@ -707,6 +708,6 @@ func (m *Model) recoverInput(t *tab, id string) tea.Cmd {
 		return m.warn(m.tr("Save or clear the current draft before retrieving input", "请先保存或清空当前草稿，再取回输入"))
 	}
 	delete(t.uncertain, id)
-	t.restoreDraft(body.draft, body.images)
+	t.restoreInput(body.draft, body.images, body.handoff)
 	return m.warn(m.tr("Input retrieved, not sent · check delivery before sending", "输入已取回，未发送 · 再次发送前请核对是否已送达"))
 }
