@@ -108,7 +108,7 @@ func (b *binding) nextSnapshot(ctx context.Context) (runState, error) {
 			return runState{}, driver.ErrUnavailable
 		}
 		if before == after {
-			if provider != actual.Model.Provider || id != actual.Model.ID || level != *actual.ThinkingLevel.value {
+			if provider != actual.Model.value.Provider.value || id != actual.Model.value.ID.value || level != *actual.ThinkingLevel.value {
 				return runState{}, driver.ErrUnavailable
 			}
 			return actual, ctx.Err()

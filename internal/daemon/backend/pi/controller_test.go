@@ -102,16 +102,186 @@ func TestPiNativeIdleEvidence(t *testing.T) {
 func TestPiRunStateRejectsDuplicateKeys(t *testing.T) {
 	for _, raw := range []string{
 		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","ThinkingLevel":"high","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
 		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":true,"isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
 		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":true,"isCompacting":false,"pendingMessageCount":0}`,
 		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":1,"PendingMessageCount":0}`,
+		`{"model":{"provider":"p","id":"other"},"Model":{"id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"model":{"provider":"p","id":"other"},"model":{"provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"model":null,"Model":{"provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"model":{"provider":"p","id":"other","ID":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"model":{"provider":"p","id":"other","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"model":{"provider":"other","Provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
+		`{"model":{"provider":"other","provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`,
 	} {
 		var st runState
 		require.That(t, json.Unmarshal([]byte(raw), &st) != nil, "accepted duplicate key in runState", raw)
 	}
 	var st runState
-	require.NoError(t, json.Unmarshal([]byte(`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`), &st))
+	require.NoError(t, json.Unmarshal([]byte(`{"model":{"provider":"p","id":"m","name":"Model","contextWindow":128000},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`), &st))
 	require.NoError(t, st.canDispatch(driver.Input{Intent: "next", Provider: "p", Model: "m", Thinking: "low"}))
+}
+
+func TestPiDecodeStateIdentityRejectsDuplicateKeys(t *testing.T) {
+	const path, id, cwd = "/tmp/pi/seed.jsonl", "seed-id", "/tmp/project"
+	for _, raw := range []string{
+		`{"sessionFile":"/tmp/pi/seed.jsonl","sessionId":"other","SessionID":"seed-id"}`,
+		`{"sessionFile":"/tmp/pi/seed.jsonl","sessionId":"other","sessionId":"seed-id"}`,
+		`{"sessionFile":"/tmp/pi/other.jsonl","SessionFile":"/tmp/pi/seed.jsonl","sessionId":"seed-id"}`,
+		`{"sessionFile":"/tmp/pi/other.jsonl","sessionFile":"/tmp/pi/seed.jsonl","sessionId":"seed-id"}`,
+		`{"sessionFile":"/tmp/pi/seed.jsonl","sessionId":"seed-id","cwd":"/tmp/other","Cwd":"/tmp/project"}`,
+		`{"sessionFile":"/tmp/pi/seed.jsonl","sessionId":"seed-id","cwd":"/tmp/other","cwd":"/tmp/project"}`,
+		`{"sessionFile":"/tmp/pi/seed.jsonl","sessionId":"seed-id","cwd":"/tmp/other","Cwd":null}`,
+	} {
+		got, ok := decodeStateIdentity([]byte(raw), path, id, cwd)
+		require.That(t, !ok && got == "", "accepted ambiguous identity", raw, got)
+	}
+	got, ok := decodeStateIdentity([]byte(`{"sessionFile":"/tmp/pi/seed.jsonl","sessionId":"seed-id"}`), path, id, cwd)
+	require.That(t, ok && got == id, got, ok)
+	got, ok = decodeStateIdentity([]byte(`{"sessionFile":"/tmp/pi/seed.jsonl","sessionId":"seed-id","cwd":"/tmp/project"}`), path, id, cwd)
+	require.That(t, ok && got == id, got, ok)
+}
+
+func TestPiStateAmbiguityBlocksDispatch(t *testing.T) {
+	const secret = "SYNTHETIC_SECRET_TOKEN_98765"
+	quote := func(s string) string {
+		b, err := json.Marshal(s)
+		require.NoError(t, err)
+		return string(b)
+	}
+	for _, tc := range []struct {
+		name      string
+		proxy     func(f *fixture) string
+		allow     bool
+		wantDrift bool
+	}{
+		{
+			name:  "valid",
+			allow: true,
+		},
+		{
+			name:  "conflict_is_streaming",
+			proxy: func(*fixture) string { return `{"state":{"isStreaming":true,"IsStreaming":false}}` },
+		},
+		{
+			name:      "conflict_session_id",
+			proxy:     func(*fixture) string { return `{"state":{"sessionId":` + quote(secret) + `,"SessionID":"seed-id"}}` },
+			wantDrift: true,
+		},
+		{
+			name: "conflict_session_file",
+			proxy: func(f *fixture) string {
+				return `{"state":{"sessionFile":` + quote("/wrong/"+secret) + `,"SessionFile":` + quote(f.file) + `}}`
+			},
+			wantDrift: true,
+		},
+		{
+			name: "conflict_cwd",
+			proxy: func(f *fixture) string {
+				return `{"state":{"cwd":` + quote("/wrong/"+secret) + `,"Cwd":` + quote(f.cwd) + `}}`
+			},
+			wantDrift: true,
+		},
+		{
+			name: "conflict_model_object",
+			proxy: func(*fixture) string {
+				return `{"state":{"model":{"provider":"test","id":"fixture-second"},"Model":{"id":"fixture-model"}}}`
+			},
+		},
+		{
+			name: "conflict_model_id",
+			proxy: func(*fixture) string {
+				return `{"state":{"model":{"provider":"test","id":"fixture-second","ID":"fixture-model"}}}`
+			},
+		},
+		{
+			name: "conflict_model_provider",
+			proxy: func(*fixture) string {
+				return `{"state":{"model":{"provider":` + quote(secret) + `,"Provider":"test","id":"fixture-model"}}}`
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")
+			f := setup(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			b := f.resume(t, ctx).(*binding)
+			defer b.Close()
+			if tc.proxy != nil {
+				require.NoError(t, os.WriteFile(filepath.Join(f.root, "proxy.json"), []byte(tc.proxy(f)), 0600))
+			}
+			confirmed := 0
+			in := driver.Input{
+				OperationID: "review35",
+				Intent:      "next",
+				Text:        "synthetic-test",
+				Provider:    "test",
+				Model:       "fixture-model",
+				Thinking:    "medium",
+				ConfirmSettings: func(context.Context, string) error {
+					confirmed++
+					return nil
+				},
+			}
+			r, err := b.Send(ctx, in)
+			raw, readErr := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
+			require.NoError(t, readErr)
+			prompts := strings.Count(string(raw), `"settings_at_prompt"`)
+			if tc.allow {
+				require.That(t, err == nil && r.State == driver.Accepted && confirmed == 1 && prompts == 1, r, err, confirmed, prompts)
+				return
+			}
+			require.That(t, err != nil && r.State == driver.NotWritten && confirmed == 0 && prompts == 0, r, err, confirmed, prompts)
+			require.That(t, !strings.Contains(err.Error(), secret), "raw response leaked into error", err)
+			if tc.wantDrift {
+				require.That(t, errors.Is(err, driver.ErrHistory) && b.guard.drift.Load(), "identity drift not latched", err)
+				// Clearing the override must not undo a latched identity drift.
+				require.NoError(t, os.Remove(filepath.Join(f.root, "proxy.json")))
+				idle, idleErr := b.ConfirmIdle(ctx)
+				require.That(t, !idle && errors.Is(idleErr, driver.ErrHistory), idle, idleErr)
+			}
+		})
+	}
+}
+
+func TestPiInitialSettingsAndCheckNextRejectAmbiguousState(t *testing.T) {
+	quote := func(s string) string {
+		b, err := json.Marshal(s)
+		require.NoError(t, err)
+		return string(b)
+	}
+	t.Run("initial-settings-model-conflict", func(t *testing.T) {
+		t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")
+		f := setup(t)
+		require.NoError(t, os.WriteFile(filepath.Join(f.root, "proxy.json"),
+			[]byte(`{"state":{"model":{"provider":"test","id":"fixture-second","ID":"fixture-model"}}}`), 0600))
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		b, err := f.d.Open(ctx, driver.OpenRequest{
+			CWD:             f.cwd,
+			Epoch:           1,
+			InitialModel:    driver.Model{Provider: "test", ID: "fixture-model"},
+			InitialThinking: "medium",
+		})
+		if b != nil {
+			_ = b.Close()
+		}
+		require.That(t, b == nil && errors.Is(err, driver.ErrUnavailable), b, err)
+	})
+	t.Run("check-next-cwd-conflict", func(t *testing.T) {
+		t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")
+		f := setup(t)
+		f.d.cfg.FileAliases = true
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		b := f.resume(t, ctx).(*binding)
+		defer b.Close()
+		require.NoError(t, os.WriteFile(filepath.Join(f.root, "proxy.json"),
+			[]byte(`{"state":{"cwd":"/wrong/dir","Cwd":`+quote(f.cwd)+`}}`), 0600))
+		err := b.CheckNext(ctx)
+		require.That(t, errors.Is(err, driver.ErrHistory) && b.guard.drift.Load(), err)
+	})
 }
 
 func TestPiActivityStampRejectsOvertakenSample(t *testing.T) {

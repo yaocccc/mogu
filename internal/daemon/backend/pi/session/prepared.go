@@ -2,6 +2,7 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 
@@ -35,17 +36,32 @@ func (p *PreparedSnapshot) LiveSettings() (provider, model, thinking string, ok 
 	return provider, model, *level, true
 }
 
+type uniqueField[T any] struct {
+	value T
+	set   bool
+}
+
+func (v *uniqueField[T]) UnmarshalJSON(raw []byte) error {
+	if v.set {
+		return errors.New("duplicate JSON field")
+	}
+	v.set = true
+	return json.Unmarshal(raw, &v.value)
+}
+
 // LiveFields is LiveSettings for one field at a time: an empty model or a
 // nil level means this get_state did not report it.
 func (p *PreparedSnapshot) LiveFields() (provider, model string, thinking *string) {
 	var v struct {
-		Model         struct{ Provider, ID string }
-		ThinkingLevel *string
+		Model uniqueField[struct {
+			Provider, ID uniqueField[string]
+		}]
+		ThinkingLevel uniqueField[*string]
 	}
 	if json.Unmarshal(p.stateData, &v) != nil {
 		return
 	}
-	return v.Model.Provider, v.Model.ID, v.ThinkingLevel
+	return v.Model.value.Provider.value, v.Model.value.ID.value, v.ThinkingLevel.value
 }
 
 func (p *PreparedSnapshot) HasEntries() bool { return p.hasEntries }

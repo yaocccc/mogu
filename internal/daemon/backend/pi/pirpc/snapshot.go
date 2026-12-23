@@ -53,15 +53,37 @@ func QuerySnapshot(ctx context.Context, c snapshotCaller, file, expectID string,
 	return prep.Prepare(st, en, stats)
 }
 
+type uniqueField[T any] struct {
+	value T
+	set   bool
+}
+
+func (v *uniqueField[T]) UnmarshalJSON(raw []byte) error {
+	if v.set {
+		return &IdentityError{"ambiguous session identity"}
+	}
+	v.set = true
+	return json.Unmarshal(raw, &v.value)
+}
+
 func checkIdentity(st json.RawMessage, file, expectID string) error {
-	var check struct{ SessionID, SessionFile string }
-	if json.Unmarshal(st, &check) != nil || check.SessionID == "" {
+	var check struct {
+		SessionID, SessionFile, Cwd uniqueField[string]
+	}
+	if err := json.Unmarshal(st, &check); err != nil {
+		var idErr *IdentityError
+		if errors.As(err, &idErr) {
+			return idErr
+		}
 		return &IdentityError{"missing session id"}
 	}
-	if check.SessionFile != file {
+	if check.SessionID.value == "" {
+		return &IdentityError{"missing session id"}
+	}
+	if check.SessionFile.value != file {
 		return &IdentityError{"Pi switched to another session file"}
 	}
-	if expectID != "" && check.SessionID != expectID {
+	if expectID != "" && check.SessionID.value != expectID {
 		return &IdentityError{"session id changed"}
 	}
 	return nil

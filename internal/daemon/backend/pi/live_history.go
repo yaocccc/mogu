@@ -56,12 +56,14 @@ func validOptionalCWD(raw, expected string) bool {
 }
 
 func decodeStateIdentity(raw json.RawMessage, expectedPath, expectedID, expectedCWD string) (string, bool) {
-	var st struct{ SessionFile, SessionID, Cwd string }
-	if json.Unmarshal(raw, &st) != nil || st.SessionFile != expectedPath || st.SessionID == "" ||
-		expectedID != "" && st.SessionID != expectedID || !validOptionalCWD(st.Cwd, expectedCWD) {
+	var st struct {
+		SessionFile, SessionID, Cwd draftField[string]
+	}
+	if json.Unmarshal(raw, &st) != nil || st.SessionFile.value != expectedPath || st.SessionID.value == "" ||
+		expectedID != "" && st.SessionID.value != expectedID || !validOptionalCWD(st.Cwd.value, expectedCWD) {
 		return "", false
 	}
-	return st.SessionID, true
+	return st.SessionID.value, true
 }
 
 func (g *identityGuard) check(ctx context.Context) error { _, err := g.state(ctx); return err }
