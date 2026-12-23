@@ -23,6 +23,31 @@ func requireOneGrant(t *testing.T, a, b, conflict error) {
 	require.That(t, a == nil && errors.Is(b, conflict) || b == nil && errors.Is(a, conflict), a, b)
 }
 
+// The same delivery ledger survives the removal of native queue submission.
+// A previously dispatched operation still fences new input after a restart.
+func TestRetiredIntentDeliveryFence(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t, "")
+	op := submitted(t, s, "prior")
+	op.Intent = "followUp"
+	_, _, err := s.RegisterOperation(ctx, op, []byte("retired"))
+	require.That(t, errors.Is(err, ErrConflict), err)
+	op.Intent = "next"
+	_, _, err = s.RegisterOperation(ctx, op, []byte("prior"))
+	require.NoError(t, err)
+	require.NoError(t, s.write(ctx, func(tx *writeTx) error {
+		tx.exec(`UPDATE operations SET kind='submit:followUp',stage='send_attempting' WHERE operation_id=?`, op.ID)
+		return tx.err
+	}))
+	require.NoError(t, s.RecoverOperations(ctx))
+	pending, err := s.PendingOperations(ctx, op.LogicalID)
+	require.That(t, err == nil && len(pending) == 1 && pending[0].ID == op.ID &&
+		pending[0].Intent == "followUp" && pending[0].State == "unknown", pending, err)
+	op.ID = "other"
+	_, _, err = s.RegisterOperation(ctx, op, []byte("other"))
+	require.That(t, errors.Is(err, ErrUnresolved), err)
+}
+
 func TestMultiBackendOperationReplay(t *testing.T) {
 	ctx := t.Context()
 	dir := filepath.Join(t.TempDir(), "private")

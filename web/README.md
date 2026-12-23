@@ -67,7 +67,7 @@ Files are fetched only on click via `fs.preview` (never direct host reads) and m
 | Task | Browser controls |
 | --- | --- |
 | Send or new line | **Settings → Appearance → Enter key** (defaults: Send on desktop, New line on touch phones including landscape; **Send** button unaffected). `Shift+Enter` or `Ctrl+J` adds a line; IME composition never submits. |
-| Send while running | Differences from the active request’s route or thinking level request `next`. Otherwise Send picks the first daemon-offered mode in order `steer` → `next` → `followUp` (stays unsent if none). `Alt+Enter` requests `next` only; Cancel / `Alt+↑` retracts unsent queue items. |
+| Sending | `Enter` and Send always request `next`. `Alt+Enter` requests `steer` only when offered and route and thinking match the active request; otherwise nothing is sent. Use the buttons to cancel pending input or resume the local queue. |
 | Stop or recall | `Esc` closes an open layer/completion or stops a run in the composer. In an empty composer, `↑`/`↓` recalls sent session messages (editing resumes normal caret movement). |
 | Switch views | Pick an ACTIVE row instead of a terminal tab; closing unsubscribes without stopping the task. |
 | Copy & links | Native browser selection/clipboard and overlay scrollbars; external links open in a new tab and supported files [open in preview](#preview-files-in-assistant-replies). No OSC 52, `$EDITOR`, or embedded terminal. |
@@ -155,7 +155,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 | 操作 | 浏览器控制 |
 | --- | --- |
 | 发送或换行 | 在「设置 → 外观 → 回车行为」设定（默认电脑发送，手机触控含横屏换行；不影响发送按钮）。`Shift+Enter`/`Ctrl+J` 换行，输入法组字不提交。 |
-| 运行中发送 | 路由或思考档位与当前执行请求不同时请求 `next`；否则按 `steer` → `next` → `followUp` 选首个可用项（均不可用则留草稿）。`Alt+Enter` 仅请求 `next`；取消 / `Alt+↑` 只撤回未发队列。 |
+| 发送 | `Enter` 和发送按钮始终请求 `next`。`Alt+Enter` 仅在提供 `steer` 且路由和思考档位匹配当前请求时显式插话，否则不发送。使用按钮取消待派发输入或恢复本地队列。 |
 | 停止或回溯 | `Esc` 先关浮层/补全，在输入框无浮层时停止运行；空输入框 `↑`/`↓` 回溯本会话已发消息（编辑后恢复光标移动）。 |
 | 切换视图 | 用「活跃」行替代终端标签页；关闭仅退订，不停止任务。 |
 | 复制与链接 | 原生选区/剪贴板与浮动滚动条；外链新标签打开，支持的文件[页内预览](#预览助手回复中的文件)。无 OSC 52、`$EDITOR` 或内嵌终端。 |

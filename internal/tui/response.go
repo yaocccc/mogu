@@ -16,7 +16,7 @@ import (
 
 func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bool) (tea.Cmd, error) {
 	switch r.method {
-	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge, proto.MethodSessionSubmit:
+	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge, proto.MethodSessionSubmit, proto.MethodSessionCancelPending:
 		return m.operationReply(r, t, res, staleSubmit)
 	case proto.MethodSessionsLive:
 		return receiveJSON(res, m.liveReady)
@@ -77,12 +77,6 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		return m.historyReply(r, t, res), nil
 	case proto.MethodSessionSubscribe:
 		return m.subscriptionReply(r, t, res)
-	case proto.MethodSessionDequeue:
-		return updateJSON(res, func(v proto.DequeueResult) {
-			if t != nil && len(v.Steering)+len(v.FollowUp) != 0 {
-				t.setDraft(mergeDraft(v, t.editor.Value()))
-			}
-		})
 	case proto.MethodSessionModels:
 		return receiveJSON(res, func(v proto.ModelsResult) tea.Cmd {
 			return m.footerModelsReady(r, t, v)
@@ -183,7 +177,7 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 		m.notice(line(v.State) + " · " + line(v.Reason) + " · " + line(v.OperationID))
 	}
 	if r.method == proto.MethodSessionSubmit {
-		if t.echo != nil && v.State == "accepted" && v.Intent != "steer" && v.Intent != "followUp" {
+		if t.echo != nil && v.State == "accepted" && v.Intent != "steer" {
 			// Acceptance of a next input may precede its native user item.
 			t.echo.acceptedOp = r.op
 			t.settleEcho()

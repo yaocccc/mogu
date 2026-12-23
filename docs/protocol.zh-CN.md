@@ -190,12 +190,12 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 **提交输入**
 
-`session.submit {session,operationId,routeId,intent,text,images?,speed?,handoff?,thinking?}` 在当前会话所属后端实例上支持 `next`、`steer` 和 `followUp`（指定其他实例的路由会返回 `unavailable/handoff_required`）。显式提交交接草稿时设置 `handoff:true`，以显式元数据省略通知中的 `turn.input` 并跳过自动标题推理，避免解析可编辑的 Markdown 正文。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
+`session.submit {session,operationId,routeId,intent,text,images?,speed?,handoff?,thinking?}` 在当前会话所属后端实例上支持 `next` 或 `steer`（指定其他实例的路由会返回 `unavailable/handoff_required`）。显式提交交接草稿时设置 `handoff:true`，以显式元数据省略通知中的 `turn.input` 并跳过自动标题推理，避免解析可编辑的 Markdown 正文。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
 
 - `switchState` 描述路由状态（`waiting`、`preparing`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
-- `intents` 列出可用意图。空闲或路由、思考档位不匹配时用 `next`。显式请求 `steer` 或 `followUp` 时，须匹配已受理执行请求的 `activeRoute` 和 `activeThinking`（包括未指定档位的情况）。不要用偏好或实时读数推断请求值。
+- `intents` 列出可用操作。普通发送始终用 `next`。仅在列表包含 `steer` 且路由和思考档位与本轮请求的 `activeRoute`、`activeThinking` 完全一致（包括未指定档位）时提供显式插话，不按偏好或实时读数推断。插话须能锁定当前轮次 ID，不带 `speed`，不排队也不转为 `next`。
 
-登记时固定路由、思考档位、速度及附件，进入该会话内存 FIFO 队列（单会话上限 8 条或编码后共 16 MiB）。若 Pi 扩展命令或输入钩子已处理输入（`handled`），操作直接变为 `completed`，不产生历史条目。跨实例延续工作使用显式 [`session.handoff`](#交接摘要)，不再迁移队列或改写操作回执。
+`next` 可派发且无积压时立即发送，否则按会话 FIFO 排队，登记时固定 `operationId`、路由、思考档位、速度及图片。队首预检期间仍计入限额（单会话 8 条、16 MiB，全局 64 MiB）。停止会暂停待派发队列。若 Pi 扩展命令或输入钩子已处理输入（`handled`），操作直接变为 `completed`，不产生历史条目。跨实例延续工作使用显式 [`session.handoff`](#交接摘要)，不再迁移队列或改写操作回执。
 
 **处理队列**
 
@@ -203,7 +203,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 | 当前状态 | 客户端处理 |
 | --- | --- |
-| `queued` 且 `queuePaused` | 等用户选择。用 `session.cancelPending {session,operationId}` 撤销未派发的单条本地输入（含尚未进入 `send_attempting` 的写者打开或预检队头；撤销保证不发送原生 prompt）；待会话空闲且无未决回执后，用 `session.resumePending {session}` 继续暂停队列。`session.dequeue` 仅用于已由原生后端受理的队列。新 `next` 追加到队尾。 |
+| `queued` 且 `queuePaused` | 等用户选择。用 `session.cancelPending {session,operationId}` 撤销未派发的单条本地输入（含尚未进入 `send_attempting` 的写者打开或预检队头；撤销保证不发送原生 prompt）；待会话空闲且无未决回执后，用 `session.resumePending {session}` 继续暂停队列。新 `next` 追加到队尾。 |
 | 未收到撤销应答 | 查询原操作 ID。回执为 `cancelled` 才能确认撤销，不能凭预览消失判断是否送达。 |
 | `failed`，原因为 `dispatch_fenced` | 尚未向原生后端发送。可将保存的输入归还草稿，不自动重发。 |
 | 空闲、可写且队列为空 | 新 `next` 可直接派发，无需先继续队列。 |
@@ -372,12 +372,11 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 ### 4. 操作
 
-路由输入使用 [`session.submit`](#路由提交)。只展示最新 `meta.actions` 授权的操作。查询命令、压缩、撤回、交接和分叉时，用 `target` 回传当前显示的 `phase`、`bindingEpoch`，以拒绝过期请求。
+路由输入使用 [`session.submit`](#路由提交)。只展示最新 `meta.actions` 授权的操作。查询命令、压缩、交接和分叉时，用 `target` 回传当前显示的 `phase`、`bindingEpoch`，以拒绝过期请求。
 
 | 方法 | 参数 | 作用 |
 | --- | --- | --- |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | 中止当前运行。即使是纯 Pi 句柄也可指定所显示的写者代次和正在运行的操作 ID。不匹配时不停止任何内容，返回 `unavailable`，原因分别为 `stale_binding` 或 `stale_operation`。两者均省略时，请求作用于当前运行。 |
-| `session.dequeue` | `{"session","target"?}` | 取回 Pi 原生队列的插话和追加消息，不启动写者。客户端在当前轮运行期间也能对未隐藏的纯 Pi 别名执行此操作。匹配的提交以 `failed` / `dequeued` 终结；只恢复响应返回的正文，不要再按回执恢复一次。 |
 | `session.compact` | `{"session","instructions"?,"target"?}` | 在现有活跃、空闲且已发布的写者上压缩上下文。冷会话与未发布草稿会直接返回 `unavailable`，不会启动写者。Pi 可传 `instructions`；Codex 不支持自定义说明，请省略该字段。每个会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发请求会立即返回 `busy` 而不排队。压缩完成后才返回成功。 |
 | `session.models` | `{"session"}` | 列出当前会话所属后端实例的模型 |
 | `session.handoff` | `{"session","targetBackend","target"?}` | 为另一个就绪后端实例只读准备脱敏 Markdown 交接草稿（见[交接摘要](#交接摘要)） |
@@ -663,7 +662,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 | [订阅与历史](#3-订阅并跟随) | `session.subscribe`、`session.history`、`session.itemChunk` |
 | [工具视图](#声明式工具视图) | `session.toolView` |
 | [路由与恢复](#路由提交) | `session.submit`、[`session.handoff`](#交接摘要)、`session.cancelPending`、`session.resumePending`、`operations.get`、`operations.acknowledge` |
-| [会话操作](#4-操作) | `session.abort`、`session.dequeue`、`session.compact`、`session.models`、`session.commands` |
+| [会话操作](#4-操作) | `session.abort`、`session.compact`、`session.models`、`session.commands` |
 | [对话框与问卷](#5-回答对话框) | `session.dialog` |
 | [离开](#6-离开) | `session.unsubscribe`、`session.close` |
 | [分叉](#7-从某一轮分叉) | `session.fork` |

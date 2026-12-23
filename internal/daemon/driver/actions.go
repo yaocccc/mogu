@@ -12,13 +12,6 @@ type Command struct {
 	Name, Description, Source string
 }
 
-// Dequeuer withdraws both native queues once. Success returns both non-nil
-// lists in order, with the original text. An uncertain withdrawal returns
-// ErrDeliveryUnknown and no text; never replay it.
-type Dequeuer interface {
-	Dequeue(context.Context) (QueueSnapshot, error)
-}
-
 // Compactor holds the native operation through completion. Close written
 // exactly once at the write boundary or on preflight failure, so interruption
 // cannot overtake the command. Never drop unsupported instructions silently.

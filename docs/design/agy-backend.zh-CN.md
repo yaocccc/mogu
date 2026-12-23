@@ -73,7 +73,7 @@ E0 为空环境，E1–E6 在上述断网沙箱内设置非凭据占位值 `GEMI
 | 普通发送与 ACK | E2 只见状态、持久输入或最终结果，未见独立早期 ACK、稳定轮次 ID 或操作幂等键 | P2：`session/prompt` 的结果描述本轮停止原因 | 真实首块、失败及终态时序未验；写成功、标题、回显、用量都不是 ACK |
 | 取消与空闲 | E2 无 ID 通知 `session/cancel`，原请求返回 `cancelled`；请求待决时 CLI 表格也曾显示 idle。E0 `session/status` 未找到 | P2 要处理尚未答复的审批并终止当前轮次 | 取消不是撤回输入，未证明后台工作停止或可释放存储；禁止用列表状态回收 |
 | Steer | E4 有重叠结果；E0 `session/steer` 未找到 | G1：运行中再发提示是引导当前轮，不是独立方法 | 未验归属、顺序、取消范围、是否推进新轮；关闭 `Steer` |
-| Follow-up、撤队 | 未见原生排队凭证或队列快照 | P2 的提示并不保证下一轮队列 | 关闭 `FollowUp`、`Dequeue`；仅用 daemon 的顺序 `next`，不在适配器加队列 |
+| 普通输入 | 未观察到可靠锁定原生轮次的证据 | 重叠提示不能保证另起一轮 | `next` 由 daemon FIFO 调度 |
 | 流式、思考、计划 | E1 用量命令有助手文本块；没有真实模型思考或计划流 | P2：`agent_message_chunk`、`agent_thought_chunk`、`plan` | 只投影实际收到且能归属的公开内容，不能由思考档位推断可见推理 |
 | 工具、结果、Diff | 未取得真实工具调用或补丁样本 | G1 说明编辑以差异展示；P2：`tool_call`、`tool_call_update`、内容和位置 | 按工具 ID 累积、区分失败与完成；差异仅展示，不访问路径或应用补丁 |
 | 图片、音频、资源 | E0 `promptCapabilities` 宣告 image、audio、embeddedContext；E5 仅验证请求与部分回放 | P2 定义内容块 | `Images` 待模型、大小、上下行与历史测试；不扩展音频/文件上传，不跟随 URI |
@@ -102,7 +102,7 @@ E6 传入一个 `type=http` 的临时服务器，地址为沙箱内 `127.0.0.1` 
 ## 架构决策
 
 ```text
-TUI / Web / third-party  <------ Mogu RPC v6 ------>  mogud
+TUI / Web / third-party  <------ Mogu RPC v8 ------>  mogud
   session actor / route_* / catalog / execution.Controller
                         | driver.Driver + driver.Binding
          +--------------+----------------+-----------------+
@@ -120,7 +120,7 @@ TUI / Web / third-party  <------ Mogu RPC v6 ------>  mogud
 | --- | --- | --- | --- |
 | 存储与身份 | 原生会话文件、分支、文件身份与草稿证明 | 原生线程和 rollout 历史 | 原生会话 ID 与已核实的存储命名空间；不能把标题或列表当正文 |
 | 发送与结算 | 原生命令回执、无键开始/结束、独立空闲检查 | 原生轮次 ID、可处理迟到轮次回执 | 目前只有请求级终态样本；不能复制任何一方的证明策略 |
-| 操作能力 | 引导、跟进、撤队、命令、压缩等 | 引导、分叉、压缩等，非同一套队列 | 首期目标只有顺序文本和中断，其余逐项取证 |
+| 操作能力 | 顺序输入、命令、压缩等 | 引导、分叉、压缩等 | 首期目标只有顺序文本和中断，其余逐项取证 |
 | 交互与展示 | 原生扩展对话、可选 Worker 插件 | 原生审批、协作展示、按写者接入问答 | 反向请求需准确关联；通用工具展示优先，暂不注入问答服务 |
 
 对照源码：[Pi 策略](../../internal/daemon/backend/pi/capabilities.go)、[Codex 策略](../../internal/daemon/backend/codex/capabilities.go)、[执行控制器](../../internal/daemon/execution/controller.go)、[驱动契约](../../internal/daemon/driver/driver.go)。平级指遵守相同的所有权、生命周期和错误语义，不指公开同一组按钮。
@@ -157,7 +157,7 @@ TUI / Web / third-party  <------ Mogu RPC v6 ------>  mogud
 | 校验失败、已关闭、能证明提示一个字节都未写 | `NotWritten`；设置本身若已改变也要作废旧确认 |
 | 原生明确拒绝且证明未接收该提示 | `Rejected`；不是把全部 JSON-RPC 错误一概当拒绝 |
 | 部分写、写完无证据、超时、断流、取消后不明 | `Unknown` 和 `ErrDeliveryUnknown`；不重发，不猜测成功，保留围栏 |
-| 有明确原生接收且有可验证的轮次生命周期 | 才允许 `Accepted` 和 `Started`；`Queued` 需原生队列证明，`Handled` 只表示确实无轮次的同步完成 |
+| 有明确原生接收且有可验证的轮次生命周期 | 才允许 `Accepted` 和 `Started`；`Handled` 只表示确实无轮次的同步完成 |
 | 只有请求级停止结果 | 不能直接套用上述三种分派；见下方备选方案。`end_turn` 不是所有操作都成功的证明；`cancelled`、`refusal`、`max_tokens`、`max_turn_requests` 分别保留中断、拒答和限额语义，未知原因不报正常完成 |
 
 **现有路径优先。** 先查明是否存在原生 ACK、稳定轮次标识和结束事件。无键路径 `UnkeyedTurns` 要求同代已准入的 `TurnStarted`、`TurnEnded` 和独立 `ConfirmIdle`，结束可以早于回执；现有判断还看事件 `Text` 是否为空，不能只设 `Outcome`。`LateTurnReceipt` 依赖真实非空原生 ID。不得用本地写入伪造开始、用请求 ID 伪造轮次、用空闲定时器、最后一个块或终态替代独立证明。
@@ -173,4 +173,4 @@ TUI / Web / third-party  <------ Mogu RPC v6 ------>  mogud
 - **流与工具。** 将 `session/update` 的文本增量按消息与块次序汇成有界 `LiveFrame`，或发有原生归属的 `DisplayUpdate`；不把增量当累计值、不把快照累加。按稳定工具 ID 合并局部状态、参数、结果、位置和差异，未知工具保留安全摘要；子任务用 `ParentToolID` 隔离，无证据不生成 Worker 卡。用现有 `StateUpdate` 投影工作状态、模型和上下文快照，原生标题变化走 `NameUpdated`，不覆盖人工别名。`HistoryStable` 仅凭权威读回。过滤敏感字段、ANSI 和控制字符，限制图片和大结果，工具模板只消费投影字段，不转发原生信封、隐藏思考或原始路径内容。
 - **审批。** 读泵不能等待用户回答。反向请求按来源、代际、请求、工具和当前轮次保存一次性映射，经 `ApprovalRequested`、`Responder`、`ApprovalEnded` 和 `route_dialog.go` 处理。只回传当次明确提供的选项 ID，不凭标签猜授权；不开放永久允许或永久拒绝。当前 `interaction.go` 会拒绝缺 `TurnID` 的请求，`CanApproveOnce` 又可能触发可信目录代答。无可靠轮次关联时先明确取消；如需中性请求关联，与终态扩展一起评审，不能捏造原生轮次。取消、超时、失联与双客户端抢答只产生一次有效响应。
 - **问答与命令。** 原生表单、聊天问题与本机 `ask_question` 是三条不同路径。表单能力须能无损表达必填、选择、自由文本和拒绝，再复用问卷泵；不可打开外部 URL。未通过 E6 安全门槛时禁用本机注入。命令是动态目录，还需权限和副作用分类；先拦截未验证的命令形输入，尤其是可能被原生解释为命令的普通文本、粘贴和交接内容，不在聊天流偷偷执行控制操作。
-- **多端。** [公开协议](../protocol.zh-CN.md)保持 v6。TUI 与 Web 从同一 actor 订阅快照和增量，不各起进程，不读主机文件。以所有者的 `availability`、`readOnly`、`actions`、`intents` 和实际模型能力控制界面，切换待选实例不改变历史所有者。全零能力并不关闭基本 `next` 和 Stop；TUI 对缺失意图还有回退，服务端必须拒绝不合法请求。断线重连先恢复订阅和查询原操作，不能自动再发。没有新公共字段需求；将来确需通用模式或临时会话语义，先单独设计，同步 Go、双语协议索引和 Web 类型，不兼容才升版本。
+- **多端。** [公开协议](../protocol.zh-CN.md)保持 v8。TUI 与 Web 从同一 actor 订阅快照和增量，不各起进程，不读主机文件。以所有者的 `availability`、`readOnly`、`actions`、`intents` 和实际模型能力控制界面，切换待选实例不改变历史所有者。全零能力并不关闭基本 `next` 和 Stop；TUI 对缺失意图还有回退，服务端必须拒绝不合法请求。断线重连先恢复订阅和查询原操作，不能自动再发。没有新公共字段需求；将来确需通用模式或临时会话语义，先单独设计，同步 Go、双语协议索引和 Web 类型，不兼容才升版本。

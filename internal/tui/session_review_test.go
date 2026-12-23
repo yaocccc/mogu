@@ -386,11 +386,8 @@ func TestRouteDefaultsLabelsIntentsAndAvailability(t *testing.T) {
 	s := &x.snapshot.Meta
 	s.Busy = true
 	s.ActiveRoute, s.Source = "B", r.BackendID
-	require.That(t, routedIntent(x, false) == "next", "inferred fileless capability")
 	s.Intents = []string{"steer", "next"}
-	require.That(t, routedIntent(x, false) == "steer" && routedIntent(x, true) == "next", "ignored intents")
-	s.Intents = []string{"followUp"}
-	require.That(t, routedIntent(x, true) == "followUp", "ignored followUp")
+	require.That(t, !m.canSteer(x), "draft allowed steering")
 	s.SwitchState = "dispatching"
 	require.That(t, strings.Contains(strings.Join(m.extraLines(x, 80), ""), "派发中"), "missing switch state")
 }

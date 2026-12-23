@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/pirpc"
+	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -27,24 +28,17 @@ func (m stateModel) info() view.ModelInfo {
 type runState struct {
 	Model         draftField[stateModel]
 	ThinkingLevel draftField[*string]
-	activityFields
+	session.NativeActivity
 }
 
-func (st runState) canDispatch(in driver.Input) error {
-	if !st.activityFields.valid() {
+func (st runState) canDispatch() error {
+	if !st.Valid() {
 		return errors.New("unknown Pi activity")
 	}
 	if st.ThinkingLevel.value == nil {
 		return errors.New("unknown Pi thinking level")
 	}
-	// Pi treats streamingBehavior as an ordinary prompt when idle.
-	if *st.IsCompacting.value || (in.Intent == "steer" || in.Intent == "followUp") && !*st.IsStreaming.value {
-		return driver.ErrBusy
-	}
-	if st.activityFields.idle() {
-		return nil
-	}
-	if in.Intent == "next" || st.Model.value.Provider.value != in.Provider || st.Model.value.ID.value != in.Model || in.Thinking != "" && *st.ThinkingLevel.value != in.Thinking {
+	if !st.Idle() {
 		return driver.ErrBusy
 	}
 	return nil
@@ -160,7 +154,7 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 	if err != nil {
 		return err
 	}
-	if err := before.canDispatch(in); err != nil {
+	if err := before.canDispatch(); err != nil {
 		return err
 	}
 	changed := before.Model.value.ID.value != in.Model || before.Model.value.Provider.value != in.Provider
@@ -187,6 +181,10 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 			}
 		}
 	}
+	// The catalog reply can overtake a native start even if get_state said idle.
+	if _, err := b.activityStamp(ctx); err != nil {
+		return err
+	}
 	if changed {
 		if _, err = pirpc.SetModel(in.Provider, in.Model).Write(ctx, b.c); err != nil {
 			return err
@@ -195,7 +193,7 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 		if err != nil {
 			return err
 		}
-		if err := before.canDispatch(in); err != nil {
+		if err := before.canDispatch(); err != nil {
 			return err
 		}
 		if before.Model.value.ID.value != in.Model || before.Model.value.Provider.value != in.Provider {
@@ -219,7 +217,7 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 	}
 	var actual runState
 	// Only routed settings certification needs a full post-setter snapshot.
-	if changed && in.Intent == "next" && in.ConfirmSettings != nil && b.d.cfg.FileAliases {
+	if changed && in.ConfirmSettings != nil && b.d.cfg.FileAliases {
 		actual, err = b.nextSnapshot(ctx)
 		if errors.Is(err, driver.ErrHistory) || errors.Is(err, driver.ErrNotFound) {
 			return err
@@ -237,7 +235,10 @@ func (b *binding) prepareRoute(ctx context.Context, in driver.Input) error {
 		in.Thinking != "" && *actual.ThinkingLevel.value != in.Thinking {
 		return driver.ErrSettingsUnconfirmed
 	}
-	if err := actual.canDispatch(in); err != nil {
+	if err := actual.canDispatch(); err != nil {
+		return err
+	}
+	if _, err := b.activityStamp(ctx); err != nil {
 		return err
 	}
 	if in.ConfirmSettings != nil {

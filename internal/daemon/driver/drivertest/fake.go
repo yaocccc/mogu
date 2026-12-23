@@ -376,6 +376,15 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		f.mu.Unlock()
 		return noWrite, err
 	}
+	var target string
+	if in.Intent == "steer" {
+		if len(b.active) != 1 || b.active[""] {
+			f.mu.Unlock()
+			return noWrite, driver.ErrBusy
+		}
+		for target = range b.active {
+		}
+	}
 	f.dispatches = append(f.dispatches, cloneInput(in))
 	f.counts.NativeSends++
 	signal()
@@ -409,9 +418,13 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	}
 	b.s.records = append(b.s.records, driver.Record{ID: id, Parent: b.s.leaf, Role: "user", Text: in.Text})
 	b.s.leaf = id
-	b.active[turn] = true
-	f.counts.AcceptedTurns++
-	b.emit(driver.Event{Kind: driver.TurnStarted, TurnID: turn, ItemID: id})
+	if target != "" {
+		turn = target
+	} else {
+		b.active[turn] = true
+		f.counts.AcceptedTurns++
+		b.emit(driver.Event{Kind: driver.TurnStarted, TurnID: turn, ItemID: id})
+	}
 	f.mu.Unlock()
 	if err := b.wait(ctx, plan.AfterAccept); err != nil {
 		return unknown(err)

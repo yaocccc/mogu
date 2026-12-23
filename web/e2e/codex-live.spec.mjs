@@ -55,7 +55,8 @@ for (const [name, config] of [
     renameSync(fixture + '.tmp', fixture)
     const sockets = new Set()
     let subscribes = 0, resets = 0, flashes = 0
-    const { page, context, errors } = await site.open(undefined, { onSocket(ws) {
+    const touch = name === 'large tools'
+    const { page, context, errors } = await site.open(undefined, { hasTouch: touch, onSocket(ws) {
       ws.on('framesent', f => {
         if (JSON.parse(f.payload).method !== 'session.subscribe') return
         sockets.add(ws)
@@ -94,7 +95,16 @@ for (const [name, config] of [
     await inView(latest)
     if (config.liveTools) await transcript.getByTestId('tool-group').first().waitFor()
     await stop.waitFor()
-    await send(page, 'keep going')
+    const steer = async text => {
+      const input = page.getByTestId('composer-input')
+      await input.fill(text)
+      const button = page.getByTestId('steer')
+      await button.waitFor()
+      if (touch) await button.tap()
+      else if (reload) await input.press('Alt+Enter')
+      else await button.click()
+    }
+    await steer('keep going')
     await checkSteer('keep going', 0)
     if (reload) {
       flashes += await page.evaluate(() => window.flashes)
@@ -102,7 +112,7 @@ for (const [name, config] of [
       await watchHeader(page)
       await inView(latest)
       await checkSteer('keep going', 0)
-      await send(page, 'after refresh')
+      await steer('after refresh')
       await checkSteer('after refresh', 1)
     }
 

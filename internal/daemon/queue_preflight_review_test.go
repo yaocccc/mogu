@@ -19,7 +19,7 @@ import (
 )
 
 func TestUnifiedQueuePauseResumePreservesInput(t *testing.T) {
-	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID, Thinking: "low",
 		Intent: "next", Text: "active",
@@ -83,7 +83,7 @@ func TestUnifiedQueuePauseResumePreservesInput(t *testing.T) {
 }
 
 func TestUnifiedQueueCancelBeforeNativeWrite(t *testing.T) {
-	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 		Intent: "next", Text: "active",
@@ -142,7 +142,7 @@ func TestUnifiedQueueCancelHeadDuringWriterOpen(t *testing.T) {
 			name = "solo_head"
 		}
 		t.Run(name, func(t *testing.T) {
-			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 				Intent: "next", Text: "active",
@@ -290,7 +290,7 @@ func TestUnifiedQueueGlobalQuotaPreservedAcrossPreflight(t *testing.T) {
 				}
 			}
 
-			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, checkNext, nil)
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, checkNext)
 			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 				Intent: "next", Text: "active",
@@ -404,7 +404,7 @@ func TestUnifiedQueueGlobalQuotaPreservedAcrossPreflight(t *testing.T) {
 // writer, and never block unrelated model directory calls.
 func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 	t.Run("ctx_aware_adapter_10_cancellations", func(t *testing.T) {
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 			Intent: "next", Text: "active",
@@ -485,7 +485,7 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 	})
 
 	t.Run("stuck_adapter_ignoring_ctx_bounds_abandoned_probes", func(t *testing.T) {
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 			Intent: "next", Text: "active",
@@ -572,7 +572,7 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 // head on the paused queue, while identity loss remains strictly fail-closed.
 func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) {
 	t.Run("abort_during_live_models_err_closed", func(t *testing.T) {
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 			Intent: "next", Text: "active",
@@ -653,7 +653,7 @@ func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) 
 			return nil
 		}
 
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, checkNext, nil)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, checkNext)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 			Intent: "next", Text: "active",
@@ -716,7 +716,7 @@ func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) 
 			return nil
 		}
 
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, checkNext, nil)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, checkNext)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 			Intent: "next", Text: "active",
@@ -762,7 +762,7 @@ func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) 
 // still exiting must still automatically dispatch a subsequent submission once
 // the old probe finishes (zero lost wakeup).
 func TestUnifiedQueueCancelOnlyHeadAutoDispatchesNext(t *testing.T) {
-	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 		Intent: "next", Text: "active",
@@ -998,7 +998,7 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 // a force session.close MUST NOT falsely succeed while the Open reservation is
 // still in flight and later attach a live writer.
 func TestUnifiedQueueForceCloseDuringOpenRefusesUntilAttached(t *testing.T) {
-	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 		Intent: "next", Text: "active",
@@ -1110,7 +1110,7 @@ func TestUnifiedQueueForceCloseDuringOpenRefusesUntilAttached(t *testing.T) {
 // BEFORE launching background CatalogContext / LiveModels work, and already-cancelled
 // preflight contexts must never acquire model probe slots or invoke LiveModels.
 func TestUnifiedQueuePreflightProbesRegisteredBeforeCatalogContext(t *testing.T) {
-	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 		Intent: "next", Text: "active",
@@ -1217,7 +1217,7 @@ func TestUnifiedQueueAbortBeforeWritePreservesHeadAcrossErrors(t *testing.T) {
 	}
 	for _, tc := range openCases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 				Intent: "next", Text: "active",
@@ -1301,7 +1301,7 @@ func TestUnifiedQueueAbortBeforeWritePreservesHeadAcrossErrors(t *testing.T) {
 	}
 
 	t.Run("live_models_context_canceled", func(t *testing.T) {
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 			Intent: "next", Text: "active",
@@ -1435,7 +1435,7 @@ func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
 				}
 			}
 
-			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, checkNext, nil)
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, checkNext)
 			if tc.stage == "live_models" {
 				var first atomic.Bool
 				first.Store(true)
@@ -1638,7 +1638,7 @@ func TestUnifiedQueueAbortLiveModelsIdentityPriority(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
 				Intent: "next", Text: "active",

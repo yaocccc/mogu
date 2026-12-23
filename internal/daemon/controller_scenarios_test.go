@@ -25,7 +25,7 @@ func TestPiControllerScenarios(t *testing.T) {
 		{"Stream", (*piScenarioRun).stream, hold},
 		{"Workers", (*piScenarioRun).workers, hold},
 		{"Dialogs", (*piScenarioRun).dialogs, hold},
-		{"Queues", (*piScenarioRun).queues, []string{"/controller-hold", "native interruption", "native follow-up"}},
+		{"Queues", (*piScenarioRun).queues, []string{"/controller-hold"}},
 		{"Abort", (*piScenarioRun).abort, hold},
 		{"Compact", (*piScenarioRun).compact, []string{"to compact", "/controller-hold"}},
 		{"Fork", (*piScenarioRun).forkTurn, []string{"fork this turn"}},
@@ -126,7 +126,7 @@ func checkControllerEnd(p *piScenarioRun, ack, end proto.OperationStatus, state,
 
 func checkControllerReceipts(p *piScenarioRun, scenario string) {
 	p.t.Helper()
-	// Only these scripts deliver a second next turn. Steer/follow-up and
+	// Only these scripts deliver a second next turn. The
 	// cancelled or paused next inputs are checked separately by queues/abort.
 	methods := []string{proto.MethodSessionSubmit}
 	switch scenario {
@@ -186,8 +186,8 @@ func checkControllerEvents(p *piScenarioRun, scenario string, draft proto.Sessio
 		input := dialog("input pending", "input removed", "input", "Your name?")
 		require.That(t, confirm.Message == "Approve this step" && input.Placeholder == "type here" && confirm.ID != input.ID, confirm, input)
 	case "Queues":
-		dialog("queues submitted", "approval removed", "confirm", "Continue native followup?")
-		require.That(t, len(controllerNote[[]transition](p, "patch:native dequeue")) == 0, "dequeue disturbed approval")
+		dialog("queues submitted", "approval removed", "confirm", "Keep working?")
+		require.That(t, len(controllerNote[[]transition](p, "patch:cancel next")) == 0, "cancelling next disturbed approval")
 	case "Compact":
 		start, end := edge("compressing").Compacting, edge("compressed").Compacting
 		require.That(t, start != nil && *start && end != nil && !*end, "wrong compaction edges")

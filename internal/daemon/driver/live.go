@@ -20,11 +20,6 @@ type LiveFrame struct {
 	ParentToolID string
 }
 
-// QueueSnapshot replaces both display queues, including empty queues.
-type QueueSnapshot struct {
-	Steering, FollowUp []string
-}
-
 // PanelUpdate is an ephemeral display change from the current writer.
 // A nil Lines slice removes the named widget. It never authorizes an action.
 type PanelUpdate struct {
@@ -38,7 +33,6 @@ type PanelUpdate struct {
 // not increments. Failed signals a failure without terminating the run.
 type StateUpdate struct {
 	Panel      *PanelUpdate
-	Queue      *QueueSnapshot
 	Compacting *bool
 	Working    *view.Working
 	Model      *view.ModelInfo

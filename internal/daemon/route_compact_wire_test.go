@@ -233,7 +233,6 @@ func TestPiCompactColdRejectedAndLiveExclusivity(t *testing.T) {
 	for method, params := range map[string]any{
 		proto.MethodSessionCompact:  proto.CompactParams{Session: a.Session, Instructions: "second"},
 		proto.MethodSessionCommands: proto.SessionRef{Session: a.Session},
-		proto.MethodSessionDequeue:  proto.SessionRef{Session: a.Session},
 		proto.MethodSessionClose:    proto.SessionCloseParams{Session: a.Session},
 		proto.MethodSessionSubmit: proto.SubmitParams{
 			Session: a.Session, OperationID: "overlap", Intent: "next",

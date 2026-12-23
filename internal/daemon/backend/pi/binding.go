@@ -111,41 +111,46 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	if input.OperationID == "" || strings.TrimSpace(input.Text) == "" && len(input.Images) == 0 {
 		return notWritten, errors.New("Pi input requires operation ID and content")
 	}
-	if err := b.verify(ctx); err != nil {
-		return notWritten, safeBindingError(err)
-	}
-	if err := b.check(ctx); err != nil {
-		return notWritten, err
-	}
-	switch input.Intent {
-	case "", "steer", "followUp", "next":
-	default:
+	if input.Intent != "" && input.Intent != "next" {
 		return notWritten, errors.New("unsupported input intent")
 	}
-	if input.Speed != "" {
+	if input.Speed != "" || b.guard == nil {
 		return notWritten, driver.ErrUnavailable
 	}
 	if input.Provider != "" || input.Model != "" || input.Thinking != "" || len(input.Images) > 0 || input.Intent != "" {
-		if b.d == nil || b.guard == nil {
+		if err := b.check(ctx); err != nil {
+			return notWritten, err
+		}
+		if err := b.verify(ctx); err != nil {
+			return notWritten, safeBindingError(err)
+		}
+		if b.d == nil {
 			return notWritten, driver.ErrUnavailable
 		}
 		if err := b.prepareRoute(ctx, input); err != nil {
 			return notWritten, safeBindingError(err)
+		}
+	} else {
+		if err := b.checkIdle(ctx); err != nil {
+			return notWritten, err
 		}
 	}
 	images := make([]view.Image, len(input.Images))
 	for i, im := range input.Images {
 		images[i] = view.Image{Data: im.Data, MimeType: im.MIMEType}
 	}
-	cmd := pirpc.Prompt(input.Text, images, input.Intent)
+	cmd := pirpc.Prompt(input.Text, images)
 	// No operation ID is sent as a pretend Pi message ID. Only the correlated
 	// response to this one native prompt is evidence; timeout/EOF are ambiguous.
 	// Serialize settings through the actual prompt write, not through its
-	// (possibly turn-long) ACK: busy steering and interruption remain possible.
+	// (possibly turn-long) ACK: interruption remains possible.
 	data, id, err := cmd.WriteNotified(ctx, b.c, release)
 	if err != nil {
 		if _, ok := errors.AsType[*rpc.ResponseError](err); ok {
 			return driver.Receipt{State: driver.Rejected}, errors.New("Pi rejected prompt")
+		}
+		if errors.Is(err, rpc.ErrMalformedReply) || errors.Is(err, rpc.ErrInvalidFrame) || errors.Is(err, rpc.ErrFrameTooLarge) {
+			return driver.Receipt{State: driver.Unknown, AckID: id}, driver.ErrDeliveryUnknown
 		}
 		return driver.Receipt{State: driver.Unknown}, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	}
@@ -320,7 +325,8 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 		}
 		inbox := questions.Inbox(b.questions)
 		if b.refreshStats && refreshed == nil && events.request != nil {
-			reading = events.startRead()
+			reading = events.request
+			reading.window, reading.full = events.window, events.needFull
 			refreshed = make(chan driver.StateUpdate, 1)
 			go func() { refreshed <- b.refreshState(ctx, reading, stats) }()
 		}
@@ -341,12 +347,15 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			}
 		case update := <-refreshed:
 			refreshed = nil
-			events.finishRead(reading, &update)
+			if reading != events.request {
+				continue
+			}
+			events.request, events.needFull = nil, false
 			if update.Stats != nil {
 				stats = *update.Stats
-			}
-			if (update.Stats != nil || update.Queue != nil) && !emit(driver.Event{Kind: driver.StateUpdated, State: &update}) {
-				return
+				if !emit(driver.Event{Kind: driver.StateUpdated, State: &update}) {
+					return
+				}
 			}
 		case proof := <-proven:
 			if events.active || events.compacting || proof.compaction != compaction || proof.turn != events.displayTurn() {
@@ -407,8 +416,6 @@ type runEvents struct {
 	window         int
 	request        *stateRead
 	needFull       bool
-	queue          *driver.QueueSnapshot
-	checkQueue     *driver.QueueSnapshot
 }
 
 func (r *runEvents) displayTurn() string { return fmt.Sprintf("pi:display:%d", r.run) }
@@ -460,7 +467,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		run.activity++
 	}
 	switch envelope.Type {
-	case "queue_update", "session_info_changed", "thinking_level_changed":
+	case "session_info_changed", "thinking_level_changed":
 		if len(data) > maxLiveBytes {
 			return driver.Event{}, false
 		}
@@ -491,10 +498,10 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		run.request = nil
 	}
 	if native.RunStarted {
-		run.needFull, run.checkQueue = false, nil
+		run.needFull = false
 	}
 	if native.Settled {
-		run.needFull, run.checkQueue = true, run.queue
+		run.needFull = true
 	}
 	if native.RequestStats || native.Settled {
 		run.request = &stateRead{}
@@ -515,7 +522,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 	case "auto_retry_start":
 		run.failed, run.outcome = false, driver.NoTurnEvidence
 		return driver.Event{}, false
-	// agent_end may precede queued input or retries. Only settlement closes
+	// agent_end may precede retries. Only settlement closes
 	// the run, and the actor still verifies idle separately.
 	case "agent_settled":
 		e.Kind, e.Outcome = driver.TurnEnded, run.outcome
@@ -527,13 +534,6 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 			e.Text, e.State.Failed = "turn_failed", true
 		}
 		e.State.Compacting = new(false)
-	case "queue_update":
-		if record.Decoded == nil {
-			return driver.Event{}, false
-		}
-		e.Kind = driver.StateUpdated
-		e.State.Queue = &driver.QueueSnapshot{Steering: record.Decoded.Steering, FollowUp: record.Decoded.FollowUp}
-		run.queue = e.State.Queue
 	case "compaction_start", "compaction_end":
 		e.Kind = driver.StateUpdated
 		run.compacting = envelope.Type == "compaction_start"

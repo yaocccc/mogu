@@ -108,9 +108,10 @@ func TestPiLiveState(t *testing.T) {
 	require.That(t, start.Kind == driver.TurnStarted && start.TurnID == "native" && start.Display == nil && start.Live == nil && start.State != nil && start.State.Working.Active, start)
 	turn := translated(t, &r, `{"type":"turn_start","turnIndex":2}`)
 	require.That(t, turn.Kind == driver.StateUpdated && turn.State.Working.Turn == 3, turn)
-	q := translated(t, &r, `{"type":"queue_update","steering":["now"],"followUp":["next"]}`)
-	empty := translated(t, &r, `{"type":"queue_update","steering":[]}`)
-	require.That(t, q.State.Queue.Steering[0] == "now" && q.State.Queue.FollowUp[0] == "next" && empty.State.Queue != nil && len(empty.State.Queue.Steering)+len(empty.State.Queue.FollowUp) == 0, empty)
+	for _, raw := range []string{`{"type":"queue_update","steering":["now"],"followUp":["next"]}`, `{"type":"queue_update","steering":[]}`} {
+		e, projected := r.translate([]byte(raw))
+		require.That(t, !projected && e.State == nil, "native input must stay private", e)
+	}
 	on := translated(t, &r, `{"type":"compaction_start"}`)
 	off := translated(t, &r, `{"type":"compaction_end"}`)
 	require.That(t, *on.State.Compacting && !*off.State.Compacting, on, off)
@@ -121,7 +122,7 @@ func TestPiLiveState(t *testing.T) {
 	require.That(t, !ok, "missing level cleared selection")
 	end := translated(t, &r, `{"type":"agent_settled","turnId":"native"}`)
 	require.That(t, end.Kind == driver.TurnEnded && end.TurnID == "native" && !end.State.Working.Active && !end.State.Working.Ended.IsZero() && start.State.Working.Active, end)
-	idle := translated(t, &r, `{"type":"queue_update","followUp":[]}`)
+	idle := translated(t, &r, `{"type":"thinking_level_changed","level":"low"}`)
 	require.That(t, *idle.State.Working == *end.State.Working, "idle update erased final usage")
 	next := translated(t, &r, `{"type":"agent_start"}`)
 	require.That(t, next.State.Working.Active && next.State.Working.Turn == 0, "new run inherited previous usage")

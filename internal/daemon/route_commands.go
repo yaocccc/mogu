@@ -67,7 +67,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 	if !h.ownerCapabilities().Commands {
 		return logicalUnavailable("read_only")
 	}
-	if r.control.blocksControl() {
+	if r.control.phase != controlIdle {
 		return driver.ErrBusy
 	}
 	m, err := h.nativeOwner(p, true)

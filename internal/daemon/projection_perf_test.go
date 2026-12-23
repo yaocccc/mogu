@@ -18,7 +18,7 @@ func TestSameSessionMetaMatchesReflectDeepEqual(t *testing.T) {
 	tokens, pct := 4200, 12.5
 	now := time.Unix(1700000000, 123).UTC()
 	base := proto.SessionMeta{
-		Actions:           proto.SessionActions{Fork: true, Compact: true, CompactInstructions: true, Commands: true, Dequeue: true},
+		Actions:           proto.SessionActions{Fork: true, Compact: true, CompactInstructions: true, Commands: true},
 		PendingOperations: []proto.OperationStatus{{OperationID: "op-1", LogicalID: "L1", State: "accepted", Seq: 2}},
 		QueuedPreviews:    map[string]proto.QueuedPreview{"op-2": {Text: "next", ImageCount: 1}},
 		QueuePaused:       true,
@@ -40,9 +40,7 @@ func TestSameSessionMetaMatchesReflectDeepEqual(t *testing.T) {
 			Input: 10, Output: 20, CacheRead: 30, CacheWrite: 40, Total: 100, Cost: 0.25, HasCost: true,
 			ContextTokens: &tokens, ContextPercent: &pct, ContextWindow: 128000,
 		},
-		Steering: []string{"s"},
-		FollowUp: []string{"f"},
-		Working:  view.Working{Active: true, Present: true, Started: now, Ended: now.Add(time.Second), Turn: 2, Input: 10, Output: 20},
+		Working: view.Working{Active: true, Present: true, Started: now, Ended: now.Add(time.Second), Turn: 2, Input: 10, Output: 20},
 		Dialogs: []proto.Dialog{{
 			TrustDirectory: "/work", BindingEpoch: 2, ID: "d1", Method: "select", Title: "Pick", Message: "msg",
 			Options: []string{"a", "b"},

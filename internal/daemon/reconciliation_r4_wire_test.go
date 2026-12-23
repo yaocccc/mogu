@@ -59,7 +59,8 @@ func TestColdPiRecoversAcknowledgedNextSteerAndAccepted(t *testing.T) {
 	// row has no terminal_unknown category until startup recovery.
 	db, err := sql.Open("sqlite", filepath.Join(e.cfg.StateDir, "sessions", "index.sqlite"))
 	require.NoError(t, err)
-	for _, intent := range []string{"next", "steer"} {
+	intents := []string{"next", "steer", "followUp"}
+	for _, intent := range intents {
 		id := "old-" + intent
 		_, err = db.Exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,route,thinking,expected_version,stage,native_receipt,error_category,created,updated) SELECT ?,?,logical_id,request_digest,route,thinking,expected_version,'acknowledged',native_receipt,'terminal_unknown',created,updated FROM operations WHERE operation_id='ordinary'`, id, "submit:"+intent)
 		require.NoError(t, err)
@@ -72,8 +73,10 @@ func TestColdPiRecoversAcknowledgedNextSteerAndAccepted(t *testing.T) {
 	require.NoError(t, db.Close())
 	restartEdge(t, &e)
 	m = coldEdge(t, e, m.LogicalID)
-	if len(m.PendingOperations) != 0 || m.QueuePaused || e.op("ordinary").Reason != "interrupted" || e.op("old-next").State != "acknowledged" || e.op("old-steer").State != "acknowledged" {
-		t.Fatal(m, e.op("ordinary"))
+	require.That(t, len(m.PendingOperations) == 0 && !m.QueuePaused && e.op("ordinary").Reason == "interrupted", m, e.op("ordinary"))
+	for _, intent := range intents {
+		op := e.op("old-" + intent)
+		require.That(t, op.State == "acknowledged", op)
 	}
 	e.submitCompleted(t, m.Session, e.pi, "new", "fresh")
 	e.requirePiInputs(t, "warm", "/fixture-hold", "fresh")
@@ -141,7 +144,13 @@ func TestSecondaryPiReconcilesOnIdleEvidence(t *testing.T) {
 				require.That(t, op.Reason == "interrupted", op)
 			}
 			m = coldEdge(t, e, m.LogicalID)
+			// Acknowledgement is not a dispatch permit. On an existing
+			// handle the independent idle proof is published asynchronously.
+			e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+				return !s.Meta.ReadOnly && slices.Contains(s.Meta.Intents, "next")
+			})
 			e.submitCompleted(t, m.Session, e.pi, "new", "fresh")
+			e.requirePiInputs(t, "/controller-hold", "fresh")
 		})
 	}
 }

@@ -65,28 +65,6 @@ func (b *binding) Commands(ctx context.Context) ([]driver.Command, error) {
 	return catalog.Commands, nil
 }
 
-func (b *binding) Dequeue(ctx context.Context) (driver.QueueSnapshot, error) {
-	var zero driver.QueueSnapshot
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	if !b.sending.TryLock() {
-		return zero, driver.ErrBusy
-	}
-	defer b.sending.Unlock()
-	if err := b.verifyAction(ctx); err != nil {
-		return zero, err
-	}
-	raw, err := pirpc.Dequeue().Write(ctx, b.c)
-	if err != nil {
-		return zero, actionWriteError(err)
-	}
-	q, decodeErr := pirpc.DequeueReceipt(raw)
-	if err := b.verifyAction(ctx); err != nil {
-		return zero, errors.Join(driver.ErrDeliveryUnknown, err)
-	}
-	return q, decodeErr
-}
-
 func (b *binding) CompactWritten(ctx context.Context, instructions string, written chan<- struct{}) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()

@@ -287,7 +287,9 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 		return false
 	}
 	v := f.submit
-	if v == nil || v.RouteID == "" || v.OperationID == "" {
+	// A steer must refer to an already admitted turn. Don't wait for
+	// discovery and then accidentally admit it against a different run.
+	if v == nil || v.Intent != "next" || v.RouteID == "" || v.OperationID == "" {
 		return false
 	}
 	if h.routes.catalogWriter == h.routes.writer && slices.ContainsFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.RouteID == v.RouteID }) {
@@ -307,19 +309,16 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 	if !validExecutionCWD(h.state.Cwd) {
 		return false
 	}
-	only := ""
-	if h.s.scanner != nil {
-		only = h.s.scanner.RouteInstance(v.RouteID)
-	}
 	owner := h.ownerInstance()
-	if owner != "" {
-		if only != "" && only != owner {
-			// Foreign instance routes are rejected directly by admission without probing.
-			return false
-		}
-		only = owner
+	if owner == "" {
+		return false
 	}
-	h.fetchModelDirectory(only, func() { p.reply(f.ID, nil, f.gone) }, func(out proto.ModelsResult, e error) {
+	if h.s.scanner != nil {
+		if target := h.s.scanner.RouteInstance(v.RouteID); target != "" && target != owner {
+			return false // reject foreign routes without probing them
+		}
+	}
+	h.fetchModelDirectory(owner, func() { p.reply(f.ID, nil, f.gone) }, func(out proto.ModelsResult, e error) {
 		w, epoch := h.routes.writer, h.routes.epoch
 		var looked func()
 		looked = func() {
@@ -342,43 +341,29 @@ func (h *handle) deferRouteLookup(p *peer, f sessionCall) bool {
 			if e == nil {
 				found, e = findInRoutes(out.Routes, v.RouteID, "")
 			}
-			if e == nil && owner != "" && found.BackendID != owner {
+			if e == nil && found.BackendID != owner {
 				e = logicalUnavailable(proto.HandoffRequired)
 			}
 			if e != nil {
 				p.reply(f.ID, nil, routeError(e))
 				return
 			}
-			if owner != "" {
-				owned := make([]proto.ModelRoute, 0, len(out.Routes))
-				for _, r := range out.Routes {
-					if r.BackendID == owner {
-						owned = append(owned, r)
-					}
-				}
-				h.rememberModelDirectory(owner, owned)
-			} else {
-				h.rememberModelDirectory(only, out.Routes)
-			}
+			h.rememberModelDirectory(out.Routes)
 			h.routeRequestReady(p, f)
 		}
 		looked()
 	})
 	return true
 }
-func (h *handle) rememberModelDirectory(only string, rows []proto.ModelRoute) {
-	if only == "" || h.routes.catalogWriter != h.routes.writer {
-		h.routes.catalog = nil
-	} else {
-		h.routes.catalog = slices.DeleteFunc(h.routes.catalog, func(r proto.ModelRoute) bool { return r.BackendID == only })
-	}
-	h.routes.catalog = append(h.routes.catalog, rows...)
-	h.routes.catalogWriter = h.routes.writer
+
+// Every session directory is scoped to this handle's sole owner.
+func (h *handle) rememberModelDirectory(rows []proto.ModelRoute) {
+	h.routes.catalog, h.routes.catalogWriter = rows, h.routes.writer
 }
 
 func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 	switch {
-	case h.routes.control.opensWriter() && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
+	case h.routes.control.phase == controlOpening && h.routes.writer == nil && (f.Method == proto.MethodSessionAbort || f.Method == proto.MethodSessionClose):
 		p.reply(f.ID, nil, problem(proto.CodeBusy, "writer opening"))
 		return
 	case h.routes.writeFenced() && f.Method == proto.MethodSessionResumePending:
@@ -408,16 +393,11 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 		}
 		h.fetchModelDirectory(owner, func() { p.reply(f.ID, nil, f.gone) }, func(v proto.ModelsResult, e error) {
 			if e == nil {
-				h.rememberModelDirectory(owner, v.Routes)
+				h.rememberModelDirectory(v.Routes)
 			}
 			p.reply(f.ID, v, e)
 		})
 		return
-	case proto.MethodSessionDequeue:
-		err = h.routeDequeue(p, f.ID)
-		if err == nil {
-			return
-		}
 	case proto.MethodSessionCommands:
 		err = h.routeCommands(p, f.ID)
 		if err == nil {
@@ -459,7 +439,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			err = logicalUnavailable("binding_closing")
 			break
 		}
-		if h.routes.stopping || h.routes.control.phase == controlWithdrawal {
+		if h.routes.stopping {
 			err = driver.ErrBusy
 			break
 		}

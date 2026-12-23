@@ -25,7 +25,7 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 	if h.creation != nil {
 		return logicalUnavailable("writer_inactive")
 	}
-	if h.phase == proto.PhaseStarting || r.opening != "" || r.control.opensWriter() {
+	if h.phase == proto.PhaseStarting || r.opening != "" || r.control.phase == controlOpening {
 		return driver.ErrBusy
 	}
 	m, err := h.nativeOwner(p, true)

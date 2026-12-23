@@ -122,7 +122,7 @@ func DefaultBindings() Bindings {
 	b := Bindings{bindings: maps.Clone(defaults())}
 	windows := runtime.GOOS == "windows" || runtime.GOOS == "linux" && (os.Getenv("WSL_DISTRO_NAME") != "" || os.Getenv("WSL_INTEROP") != "")
 	if windows {
-		maps.Copy(b.bindings, map[string][]string{"app.model.cycleBackward": {"alt+p"}, "app.message.followUp": {"ctrl+q"}, "app.message.dequeue": {"alt+q"}, "app.clipboard.pasteImage": {"alt+v"}, "tui.editor.undo": {"alt+z"}, "tui.altScreen.search": {"ctrl+f"}})
+		maps.Copy(b.bindings, map[string][]string{"app.model.cycleBackward": {"alt+p"}, "app.clipboard.pasteImage": {"alt+v"}, "tui.editor.undo": {"alt+z"}, "tui.altScreen.search": {"ctrl+f"}})
 	}
 	if runtime.GOOS == "windows" {
 		b.bindings["app.suspend"] = nil

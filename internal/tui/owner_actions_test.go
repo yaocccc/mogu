@@ -195,8 +195,8 @@ func TestOwnerReadOnlyAndResubscribe(t *testing.T) {
 	x := focusCommands(t, m, d, "a")
 	s := snapshot(x.session)
 	s.Meta.LogicalID, s.Meta.ReadOnly = x.logicalID, true
-	s.Meta.Actions = proto.SessionActions{Commands: true, Fork: true, Compact: true, CompactInstructions: true, Dequeue: true}
-	s.Meta.Steering = []string{"preview"}
+	s.Meta.Actions = proto.SessionActions{Commands: true, Fork: true, Compact: true, CompactInstructions: true}
+	queueFixture(&s.Meta, "preview")
 	s.Items = []view.Item{{ID: "past", Role: "user"}, {ID: "current", Role: "user"}}
 	d.on(proto.MethodSessionSubscribe, fixedReply(s, nil))
 	cmd := m.subscribe(x)
@@ -205,17 +205,20 @@ func TestOwnerReadOnlyAndResubscribe(t *testing.T) {
 	frames := queued(d)
 	require.That(t, len(frames) == 1 && frames[0].Method == proto.MethodSessionSubscribe, frames)
 	typeText(t, m, "/compact keep")
-	press(t, m, key(tea.KeyEnter), dequeueKey(m))
+	press(t, m, key(tea.KeyEnter), key(tea.KeyUp, tea.ModAlt))
 	drain(t, m, m.openForkPicker())
 	require.That(t, m.top() == nil && x.editor.Value() == "/compact keep")
 	rows := strings.Join(m.queueLines(x, 80), "\n")
-	require.That(t, strings.Contains(rows, "preview") && !strings.Contains(rows, m.keyLabel("app.message.dequeue")))
+	require.That(t, strings.Contains(rows, "preview") && !strings.Contains(rows, m.keyLabel("app.message.cancelPending")))
 	noQueuedRequest(t, d)
 	// A live, writable, file-backed session and history are not grants.
-	patchMeta(t, m, x.session, func(meta *proto.SessionMeta) { meta.ReadOnly, meta.Actions = false, proto.SessionActions{} })
+	patchMeta(t, m, x.session, func(meta *proto.SessionMeta) {
+		meta.ReadOnly, meta.Actions = false, proto.SessionActions{}
+		meta.PendingOperations = nil
+	})
 	x.setDraft("")
 	typeText(t, m, "/fork")
-	press(t, m, key(tea.KeyEnter), dequeueKey(m))
+	press(t, m, key(tea.KeyEnter), key(tea.KeyUp, tea.ModAlt))
 	require.That(t, m.top() == nil && x.editor.Value() == "/fork")
 	noQueuedRequest(t, d)
 }
@@ -521,58 +524,6 @@ func TestOwnerForkMouseAndPicker(t *testing.T) {
 	drain(t, m, picker.choose(m, picker.options[0]))
 	drain(t, m, m.requestFork(x, "absent"))
 	noQueuedRequest(t, d)
-}
-
-func TestOwnerDequeue(t *testing.T) {
-	m, d, x := ownerFixture(t)
-	x.snapshot.Meta.Steering = []string{"old"}
-	x.editor.SetValue("draft")
-	d.on(proto.MethodSessionDequeue, fixedReply(proto.DequeueResult{Steering: []string{"old"}}, nil))
-	press(t, m, dequeueKey(m))
-	noQueuedRequest(t, d)
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Dequeue = true })
-	cmd := m.key(dequeueKey(m))
-	require.That(t, cmd != nil && cmd() == nil)
-	onlyOwnerAction(t, d, x, proto.MethodSessionDequeue)
-	x.editor.SetValue("changed")
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Dequeue = false })
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Dequeue = true })
-	drain(t, m, nextToolReply(t, m))
-	require.That(t, x.editor.Value() == "changed")
-	noQueuedRequest(t, d)
-	press(t, m, dequeueKey(m))
-	onlyOwnerAction(t, d, x, proto.MethodSessionDequeue)
-	require.That(t, strings.Contains(x.editor.Value(), "changed") && strings.Contains(x.editor.Value(), "old"))
-}
-
-func TestOwnerDequeueTabAndDraft(t *testing.T) {
-	for _, rebound := range []bool{false, true} {
-		m, d, x := ownerFixture(t)
-		x.snapshot.Meta.Actions.Dequeue = true
-		x.editor.SetValue("initial")
-		// An unfinished terminal command in the result must not consume the
-		// newer local draft when the server text is cleaned.
-		d.on(proto.MethodSessionDequeue, fixedReply(proto.DequeueResult{Steering: []string{"steer"}, FollowUp: []string{"later\x1b]0;"}}, nil))
-		cmd := m.key(dequeueKey(m))
-		require.That(t, cmd != nil && cmd() == nil)
-		onlyOwnerAction(t, d, x, proto.MethodSessionDequeue)
-		other := m.addTab(x.cwd)
-		other.editor.SetValue("other")
-		m.cur = other
-		if rebound {
-			other.session, other.snapshot, other.epoch, other.ready = x.session, x.snapshot, x.epoch, true
-			x.session = "rebound"
-		}
-		x.editor.SetValue("edited [image1]")
-		x.images = []view.Image{imgA}
-		drain(t, m, nextToolReply(t, m))
-		want := "edited [image1]"
-		if !rebound {
-			want = "steer\n\nlater\n\n" + want
-		}
-		require.That(t, x.editor.Value() == want && slices.Equal(x.images, []view.Image{imgA}) && other.editor.Value() == "other")
-		noQueuedRequest(t, d)
-	}
 }
 
 func TestOwnerDraftEffortWithdrawn(t *testing.T) {

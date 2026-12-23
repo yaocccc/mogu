@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
@@ -328,7 +327,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.method == proto.MethodPluginsRun {
 		return m.pluginReply(r, t, msg)
 	}
-	if t.staleActionResult(r, msg.Error == nil) {
+	if t.staleAction(r) {
 		return nil, nil
 	}
 	if r.wake != nil {
@@ -402,19 +401,6 @@ func sameHandles(a, b []proto.SessionInfo) bool {
 	return slices.EqualFunc(a, b, func(x, y proto.SessionInfo) bool {
 		return x.Session == y.Session && x.File == y.File
 	})
-}
-
-func mergeDraft(q proto.DequeueResult, old string) string {
-	parts := append(slices.Clone(q.Steering), q.FollowUp...)
-	// Clean each wire message in isolation. An unterminated escape must
-	// never swallow the next message or edits made while waiting.
-	for i := range parts {
-		parts[i] = render.Clean(parts[i])
-	}
-	if old != "" {
-		parts = append(parts, old)
-	}
-	return strings.Join(parts, "\n\n")
 }
 
 // An ordinary sessions.list row supersedes an optimistic local hide.

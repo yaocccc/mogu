@@ -228,34 +228,20 @@ func TestRoutedPiStartedAckOrdering(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_ACK", "started")
 	e := queueEdgeFixture(t)
 	h := openEdgePi(e)
-	intents := []string{"next", "steer", "followUp"}
-	for _, intent := range intents {
-		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h.Session, RouteID: e.pi, OperationID: intent, Text: intent, Intent: intent})
-		require.That(t, op.State == "accepted", op)
-	}
-	for _, id := range intents {
+	e.submit(h.Session, e.pi, "first", "/fixture-hold", "accepted")
+	e.submit(h.Session, e.pi, "second", "second", "queued")
+	e.submit(h.Session, e.pi, "third", "third", "queued")
+	e.requirePiInputs(t, "/fixture-hold")
+	e.settle(t)
+	for _, id := range []string{"first", "second", "third"} {
 		e.await(t, id, "completed")
 	}
 	e.submitCompleted(t, h.Session, e.pi, "again", "again")
-	var prompts []string
-	for _, row := range edgeRows(t, filepath.Join(e.root, "wire.jsonl")) {
-		cmd, ok := row["command"].(map[string]any)
-		if !ok || cmd["type"] != "prompt" {
-			continue
-		}
-		message, _ := cmd["message"].(string)
-		behavior, present := cmd["streamingBehavior"]
-		switch message {
-		case "next", "again":
-			require.That(t, !present, message, behavior)
-		case "steer", "followUp":
-			require.That(t, behavior == message, message, behavior)
-		default:
-			t.Fatalf("unexpected native prompt: %q", message)
-		}
-		prompts = append(prompts, message)
+	e.requirePiInputs(t, "/fixture-hold", "second", "third", "again")
+	for _, cmd := range wireCommands(t, e.root, "prompt") {
+		_, present := cmd["streamingBehavior"]
+		require.That(t, !present, cmd)
 	}
-	require.That(t, slices.Equal(prompts, []string{"next", "steer", "followUp", "again"}), prompts)
 	m := e.w.snapshot(h.Session).Meta
 	require.That(t, len(m.PendingOperations) == 0, m)
 }

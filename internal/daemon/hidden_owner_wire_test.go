@@ -180,7 +180,7 @@ func TestPiHiddenActions(t *testing.T) {
 				compact := p.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: ref.Target, Instructions: "keep exact"}, nil)
 				if m.Hidden {
 					require.That(t, list != nil && compact != nil && slices.Contains(m.Intents, "next"), m, list, compact)
-					require.That(t, !a.Commands && !a.Compact && !a.CompactInstructions && !a.Fork && !a.Dequeue, a)
+					require.That(t, !a.Commands && !a.Compact && !a.CompactInstructions && !a.Fork, a)
 				} else {
 					require.That(t, list == nil && compact == nil && a.Commands && a.Compact && a.CompactInstructions, a, list, compact)
 					commands++

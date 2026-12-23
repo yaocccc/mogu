@@ -34,7 +34,7 @@ func TestRouteLiveStopTurn(t *testing.T) {
 			h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.MessageUpdated, TurnID: "display", Live: frame})
 			old := h.captureSnapshot()
 			end := driver.Event{Source: w.Source(), Kind: driver.TurnEnded, Outcome: driver.TurnCompleted, State: &driver.StateUpdate{
-				Queue: &driver.QueueSnapshot{FollowUp: []string{"next"}}, Working: &view.Working{Present: true, Output: 7},
+				Working: &view.Working{Present: true, Output: 7},
 			}}
 			if timing == "aborted" {
 				end.Outcome = driver.TurnInterrupted
@@ -53,7 +53,7 @@ func TestRouteLiveStopTurn(t *testing.T) {
 			items, m := h.snapshot.Items, h.snapshot.Meta
 			require.That(t, len(items) == 3 && !items[0].Running && items[0].Text == "unfinished", items)
 			require.That(t, !items[1].Running && !items[1].HasResult && string(items[1].Arguments) == `{"path":"abc"}`, items[1])
-			require.That(t, items[2].HasResult && items[2].Error && m.Working.Output == 7 && len(m.FollowUp) == 1 && m.FollowUp[0] == "next", m)
+			require.That(t, items[2].HasResult && items[2].Error && m.Working.Output == 7, m)
 		})
 	}
 }
@@ -83,7 +83,6 @@ func TestRouteLiveStopBinding(t *testing.T) {
 			(<-h.jobs)() // IdentityReady
 			state := driver.StateUpdate{
 				Compacting: new(true), Working: &view.Working{Active: true, Present: true, Output: 11}, Stats: &view.Stats{Output: 23},
-				Queue: &driver.QueueSnapshot{Steering: []string{"queued"}, FollowUp: []string{"next"}},
 			}
 			frame := &driver.LiveFrame{MessageCount: 1, Items: []view.Item{{ID: "partial", Text: "body", Running: true}}}
 			h.routes.live = routeLive{frame: frame, state: state}
@@ -119,11 +118,11 @@ func TestRouteLiveStopBinding(t *testing.T) {
 				return
 			}
 			m, items := h.snapshot.Meta, h.snapshot.Items
-			require.That(t, !m.Working.Active && !m.Compacting && !h.routes.live.pausePreview && len(m.Steering)+len(m.FollowUp) == 0, m)
+			require.That(t, !m.Working.Active && !m.Compacting && !h.routes.live.pausePreview, m)
 			require.That(t, m.Working.Output == 11 && m.Stats.Output == 23 && len(items) == 1 && !items[0].Running && items[0].Text == "body", items)
 			require.That(t, !pending.frame.Items[0].Running && !pending.pausePreview && !pending.state.Working.Active, "pending frame still active")
-			require.That(t, old.Items[0].Running && old.Meta.Working.Active && old.Meta.Compacting && len(old.Meta.Steering) == 1, old)
-			require.That(t, frame.Items[0].Running && state.Working.Active && *state.Compacting && len(state.Queue.Steering) == 1, "mutated driver inputs")
+			require.That(t, old.Items[0].Running && old.Meta.Working.Active && old.Meta.Compacting, old)
+			require.That(t, frame.Items[0].Running && state.Working.Active && *state.Compacting, "mutated driver inputs")
 		})
 	}
 }

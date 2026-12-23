@@ -239,7 +239,7 @@ func TestPiLiveImageRefusalOverridesIncompletePreview(t *testing.T) {
 	require.That(t, op.State == "failed" && op.Reason == "unsupported_images" && slices.Equal(prompts, []string{"hello"}), op, prompts)
 }
 
-func TestMultiBackendQueueRoundTripNativeFollowUp(t *testing.T) {
+func TestMultiBackendQueueRoundTripFIFO(t *testing.T) {
 	e := queueEdgeFixture(t)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 	writer := e.connect(t)
@@ -252,32 +252,29 @@ func TestMultiBackendQueueRoundTripNativeFollowUp(t *testing.T) {
 	require.That(t, opened.Session.Session == h && opened.Session.NativeID == original.NativeID, opened)
 	held := writer.turn(original, "/fixture-hold")
 	writer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
-	follow := writer.submitParams(original, "native followup")
-	follow.Intent = "followUp"
-	receipt := callResult[proto.OperationStatus](writer, proto.MethodSessionSubmit, follow)
-	require.That(t, receipt.OperationID == follow.OperationID && receipt.State == "accepted", receipt)
-	s := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-		return len(s.Meta.Dialogs) == 1 && slices.Equal(s.Meta.FollowUp, []string{"native followup"})
-	})
 	srcPID, initial := e.piCalls(t)
-	require.That(t, slices.Equal(initial, []string{"prior question", "/fixture-hold", "native followup"}), initial)
-	e.submit(h, e.pi, "m1", "message one", "queued")
-	e.submit(h, e.pi, "next", "queued behind native followup", "queued")
+	require.That(t, slices.Equal(initial, []string{"prior question", "/fixture-hold"}), initial)
+	e.control(t, e.piControlRef(t), `{"type":"extension_ui_request","id":"approval","method":"confirm","title":"Continue?"}`)
+	s := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
+	firstQueued := writer.submitParams(original, "message one")
+	receipt := callResult[proto.OperationStatus](writer, proto.MethodSessionSubmit, firstQueued)
+	require.That(t, receipt.OperationID == firstQueued.OperationID && receipt.State == "queued", receipt)
+	e.submit(h, e.pi, "next", "message two", "queued")
 	checkHeld := func() {
 		t.Helper()
 		_, got := e.piCalls(t)
-		require.That(t, slices.Equal(initial, got) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0 && e.op("m1").State == "queued" && e.op("next").State == "queued", "queue escaped native barrier", got)
+		require.That(t, slices.Equal(initial, got) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0 && e.op(firstQueued.OperationID).State == "queued" && e.op("next").State == "queued", "queue escaped active turn", got)
 	}
 	checkHeld()
 	edgeAnswer(e.w, h, s.Meta.Dialogs[0])
-	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 && len(s.Meta.FollowUp) == 1 })
+	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 && len(s.Meta.QueuedPreviews) == 2 })
 	checkHeld()
-	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(srcPID)}, `{"type":"fixture_drain_followup"}`)
-	e.await(t, "m1", "completed")
-	require.That(t, e.op(held.OperationID).State == "completed" && e.op(follow.OperationID).State == "completed", "native run not settled before queued drain")
+	e.settle(t)
+	e.await(t, firstQueued.OperationID, "completed")
+	require.That(t, e.op(held.OperationID).State == "completed", "native run not settled before queued drain")
 	e.await(t, "next", "completed")
 	_, got := e.piCalls(t)
-	require.That(t, slices.Equal(got, []string{"prior question", "/fixture-hold", "native followup", "message one", "queued behind native followup"}) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0 && alive(srcPID) && starts(t, e.root) == 1, "wrong dispatch order or unexpected backend start", got)
+	require.That(t, slices.Equal(got, []string{"prior question", "/fixture-hold", "message one", "message two"}) && e.cxCount(t, "create") == 0 && e.cxCount(t, "turn/start") == 0 && alive(srcPID) && starts(t, e.root) == 1, "wrong dispatch order or unexpected backend start", got)
 	// A native failure must survive unkeyed agent_settled and pause dependent work.
 	e.submit(h, e.pi, "resumed", "/fixture-hold", "accepted")
 	e.submit(h, e.pi, "tail", "dependent on active turn", "queued")

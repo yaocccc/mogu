@@ -41,7 +41,7 @@ func TestPrepareFileMatchesEnvelopePreview(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "history.jsonl")
 			contents := []byte(previewHeader + records)
 			require.NoError(t, os.WriteFile(path, contents, 0600))
-			base := State{File: path, ID: "existing", Busy: true, Steering: []string{"retained"}}
+			base := State{File: path, ID: "existing", Busy: true}
 			header, raw, err := readPreview(path, "", nil)
 			require.NoError(t, err)
 			old, err := base.SnapshotPreparation().Prepare(nil, raw, nil)

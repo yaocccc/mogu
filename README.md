@@ -94,7 +94,7 @@ Open Vite’s printed URL (usually `http://127.0.0.1:5174/`). In another termina
 
 [![The same Mogu session in a terminal, a desktop browser, and a mobile browser](docs/media/mogu-poster.webp)](#demo)
 
-- **Persistent multi-session workspace:** tabbed sessions, streaming Markdown, tool cards, steering/follow-up queues, abort, and per-turn [forking](docs/guide.md#fork-from-a-turn). Disconnecting never stops running turns; multiple clients can follow the same session live.
+- **Persistent multi-session workspace:** tabbed sessions, streaming Markdown, tool cards, a next-turn queue and optional explicit steering, abort, and per-turn [forking](docs/guide.md#fork-from-a-turn). Disconnecting never stops running turns; multiple clients can follow the same session live.
 - **Peer multi-backend routing:** choose the model, thinking level and next-turn native Codex speed locally in `/model`. Sessions stay on one instance. To switch instances, use `/handoff`, review the independent draft with its sanitized Markdown [handoff excerpt](docs/configuration.md#choosing-backends), then submit explicitly.
 - **Unified Dashboard & multi-daemon tracking:** activity heatmap, token/model usage, Git worktree status, built-in [plan quota](docs/configuration.md#plan-usage-and-accounts) (off by default), and cross-daemon [follow-on-startup](docs/configuration.md#follow-on-startup) active lists.
 - **Interactive dialogs & MCP questionnaires:** answer backend approvals, inputs, and multi-step [`ask_question` questionnaires](docs/guide.md#questionnaires-and-dialogs) from TUI or Web (first answer wins).

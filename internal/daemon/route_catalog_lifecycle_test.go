@@ -55,6 +55,24 @@ func newCatalogActor(t *testing.T, live driver.Driver, others ...driver.Instance
 	return f
 }
 
+// Never wait on a catalog miss to turn an ineligible steer into an
+// eligible one. Its target could be gone or replaced by then.
+func TestUnsupportedInputSkipsModelLookup(t *testing.T) {
+	d := drivertest.New(drivertest.Config{Kind: "pi"})
+	f := newCatalogActor(t, d)
+	f.h.file = ""
+	for _, tc := range []struct{ intent, code string }{
+		{"steer", proto.CodeUnavailable},
+		{"followUp", proto.CodeBadRequest},
+	} {
+		v := &proto.SubmitParams{OperationID: "fresh", RouteID: "uncached", Intent: tc.intent, Text: "no write"}
+		f.h.routeRequest(f.p, sessionCall{Frame: proto.Frame{ID: 1, Method: proto.MethodSessionSubmit}, submit: v})
+		got := f.replies()[1]
+		require.That(t, got != nil && got.Code == tc.code, tc.intent, got)
+	}
+	require.That(t, d.Counts().NativeSends == 0 && f.h.routes.queue.len() == 0, d.Counts())
+}
+
 type retryCatalogDriver struct {
 	*drivertest.Fake
 	first driver.Binding

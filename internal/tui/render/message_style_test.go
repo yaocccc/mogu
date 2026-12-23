@@ -203,7 +203,7 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 // style2 queued bubbles share the snug layout and use the freed closing row.
 func TestStyle2QueuedSnug(t *testing.T) {
 	theme := styledTheme(config.MessageStyle2)
-	rows := Queued([]string{strings.Repeat("line\n", 20)}, "alt+up", 60, 6, theme)
+	rows := QueuedInputs([]QueueEntry{{Text: "one"}, {Text: "two"}, {Text: "three"}, {Text: "four"}}, "alt+up · edit first", 60, 6, theme)
 	require.Thatf(t, len(rows) == 6, "rows %d, want 6: %q", len(rows), rows)
 	last := ansi.Strip(rows[len(rows)-1])
 	require.Thatf(t, strings.Contains(last, "alt+up") && strings.HasSuffix(last, " ") && !strings.HasSuffix(last, "  "), "hint row is not the last, single-padded row: %q", last)
@@ -430,7 +430,7 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 			t.Fatalf("%s image link covers %q", style, got)
 		}
 		// Queued messages share the user's margins and marker.
-		for _, row := range strings.Split(ansi.Strip(strings.Join(Queued([]string{"later"}, "alt+up", width, 9, theme), "\n")), "\n") {
+		for _, row := range strings.Split(ansi.Strip(strings.Join(QueuedInputs([]QueueEntry{{Text: "later"}}, "alt+up", width, 9, theme), "\n")), "\n") {
 			require.Thatf(t, row == "" || strings.HasPrefix(row, "  ") && (style == config.MessageStyle3) == strings.Contains(row, "▎ ") && !strings.Contains(row, "▕"), "%s queued row %q", style, row)
 		}
 	}
@@ -636,7 +636,7 @@ func TestStyle1GutterMarkers(t *testing.T) {
 
 func TestQueuedBubble(t *testing.T) {
 	for _, width := range []int{1, 8, 20, 80} {
-		rows := Queued([]string{"first message", "second message"}, "alt+up", width, 9, config.Theme{Language: i18n.Chinese})
+		rows := QueuedInputs([]QueueEntry{{Text: "first message"}, {Text: "second message"}}, "alt+up", width, 9, config.Theme{Language: i18n.Chinese})
 		plain := ansi.Strip(strings.Join(rows, "\n"))
 		require.Thatf(t, len(rows) <= 9, "queue exceeded height: %d", len(rows))
 		checkRowsWidth(t, rows, width)
@@ -645,10 +645,10 @@ func TestQueuedBubble(t *testing.T) {
 			require.That(t, strings.Count(plain, "你 · 排队中") == 1, "messages should share a bubble")
 		}
 	}
-	if rows := Queued(nil, "alt+up", 80, 9, config.Theme{}); len(rows) != 0 {
+	if rows := QueuedInputs(nil, "alt+up", 80, 9, config.Theme{}); len(rows) != 0 {
 		t.Fatal("empty queue should be hidden")
 	}
-	rows := Queued([]string{strings.Repeat("line\n", 100), "last"}, "alt+up", 80, 6, config.Theme{})
+	rows := QueuedInputs([]QueueEntry{{Text: strings.Repeat("line\n", 100)}, {Text: "last"}}, "alt+up", 80, 6, config.Theme{})
 	require.That(t, len(rows) <= 6 && strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "…"), "long queues should be compressed")
 }
 

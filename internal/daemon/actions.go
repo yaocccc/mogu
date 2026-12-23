@@ -41,11 +41,10 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	settings := draft || !caps.RequireVerifiedSettings || !h.hidden && c.applied && !r.hasWork()
 	compact := live && !draft && r.writer != nil && caps.Compact && settings && !h.compactBusy()
 	return proto.SessionActions{
-		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && !r.control.blocksControl(),
-		Commands:            caps.Commands && settings && !r.control.blocksControl(),
+		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && r.control.phase == controlIdle,
+		Commands:            caps.Commands && settings && r.control.phase == controlIdle,
 		Compact:             compact,
 		CompactInstructions: compact && caps.CompactInstructions,
-		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && !r.control.blocksControl() && len(m.Steering)+len(m.FollowUp) > 0,
 		Handoff:             !draft && !h.hidden && !h.routeAdmissionBusy() && r.settle == nil && h.canHandoffSource(),
 	}
 }

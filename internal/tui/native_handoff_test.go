@@ -21,7 +21,7 @@ func nativeRouteFixture() (*Model, *tab) {
 	x.snapshot = snapshot(x.session)
 	v := &x.snapshot.Meta
 	v.LogicalID, v.Source, v.ActiveRoute, v.ActiveThinking = x.logicalID, "pi", "B", ""
-	v.Intents = []string{"steer", "followUp", "next"}
+	v.Intents = []string{"steer", "next"}
 	v.BindingEpoch, x.epoch = 3, 3
 	v.Actions.Handoff = true
 	piSecond := proto.ModelRoute{RouteID: "B2", BackendID: "pi", BackendName: "main", Provider: "p", Model: "second", Available: true, Thinking: []string{"low", "high"}}
@@ -53,14 +53,14 @@ func TestExistingSessionRestrictsModelPanelToOwner(t *testing.T) {
 	// Switching models within the same owning backend instance remains supported.
 	m.toast = toast{}
 	require.That(t, m.chooseRoute(x, "B2", "low") == nil && x.nextRouteID == "B2" && x.nextThinking == "low" && x.snapshot.Meta.ActiveRoute == "B")
-	require.That(t, routedIntent(x, false) == "next" && routedIntent(x, true) == "next")
+	require.That(t, !m.canSteer(x))
 
 	images := []view.Image{{Data: "AQID", MimeType: "image/png"}}
 	p := m.submitStep(x, m.turnSettings(x, "next"), "next", "question", "question", images).p.(proto.SubmitParams)
 	require.That(t, p.Thinking == "low" && p.RouteID == "B2" && p.Text == "question" && slices.Equal(p.Images, images), p)
 
-	// Switching back to the active same-instance route restores steer/followUp.
-	require.That(t, m.chooseRoute(x, "B", "") == nil && routedIntent(x, false) == "steer" && routedIntent(x, true) == "followUp")
+	// Switching back to the active same-instance route restores explicit steering.
+	require.That(t, m.chooseRoute(x, "B", "") == nil && m.canSteer(x))
 }
 
 func TestExplicitHandoffFlowOpensIndependentDraft(t *testing.T) {
@@ -126,7 +126,7 @@ func TestExplicitHandoffGuardsAndFailures(t *testing.T) {
 
 	// Running /handoff on an ineligible session explains refusal without clearing editor or sending RPC.
 	x.setDraft("/handoff")
-	cmd, handled := m.slash("/handoff", false)
+	cmd, handled := m.slash("/handoff")
 	require.That(t, handled && cmd == nil && x.editor.Value() == "/handoff" && m.toast.text != "", x.editor.Value(), m.toast.text)
 	noQueuedRequest(t, d)
 
@@ -353,14 +353,14 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 		m.toast = toast{}
 		x.setDraft(body)
 		before := x.editor.Value()
-		cmd, handled := m.slash(before, false)
+		cmd, handled := m.slash(before)
 		require.That(t, handled && cmd == nil && m.top() == nil && x.editor.Value() == before && m.toast.text != "", body, x.editor.Value(), m.toast.text)
 		noQueuedRequest(t, d)
 	}
 
 	// 2. Canceling the picker preserves original editor content.
 	x.setDraft("/handoff")
-	cmd, handled := m.slash("/handoff", false)
+	cmd, handled := m.slash("/handoff")
 	require.That(t, handled && cmd == nil && m.top() != nil && m.top().tag == "handoff")
 	m.pop(m.top())
 	require.That(t, x.editor.Value() == "/handoff", "canceling handoff picker cleared editor", x.editor.Value())
@@ -372,7 +372,7 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "preview down"}
 	})
 	x.setDraft("/handoff")
-	cmd, handled = m.slash("/handoff", false)
+	cmd, handled = m.slash("/handoff")
 	require.That(t, handled)
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodModelsPreview, nil)
@@ -384,7 +384,7 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: proto.HandoffBusy, Message: "busy"}
 	})
 	x.setDraft("/handoff")
-	cmd, handled = m.slash("/handoff", false)
+	cmd, handled = m.slash("/handoff")
 	require.That(t, handled && cmd == nil && m.top() != nil && m.top().tag == "handoff")
 	picker := m.top()
 	m.pop(picker)
@@ -398,7 +398,7 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 		Cwd:           x.cwd,
 		Text:          handoffText,
 	}, nil))
-	cmd, handled = m.slash("/handoff", false)
+	cmd, handled = m.slash("/handoff")
 	require.That(t, handled && m.top() != nil)
 	picker = m.top()
 	m.pop(picker)

@@ -17,34 +17,22 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Opening a cold commands writer, compacting and clearing the native
-// queue reserve the same control slot. Listing commands on an existing
-// writer is a read, not a reservation. Stop fences either kind separately.
+// Opening a cold commands writer and compacting reserve the same slot.
+// Listing commands on an existing writer is a read, not a reservation.
 type controlPhase uint8
 
 const (
 	controlIdle controlPhase = iota
 	controlOpening
 	controlCompact
-	controlWithdrawal
 )
 
 type routeControl struct {
-	phase      controlPhase
-	compact    *compactRequest
-	withdrawal *nativeWithdrawal
+	phase   controlPhase
+	compact *compactRequest
 }
 
-func (c routeControl) opensWriter() bool {
-	return c.phase == controlOpening
-}
-
-func (c routeControl) blocksControl() bool {
-	return c.phase == controlOpening || c.phase == controlCompact
-}
-
-// routeDelivery owns in-flight dispatch, Mogu's pending input queue,
-// ledger retry debt and isolated native-queue withdrawal tracking for one actor.
+// routeDelivery owns dispatch, pending inputs and ledger retries for one actor.
 type routeDelivery struct {
 	sending         *routeInput
 	queue           InputQueue
@@ -52,7 +40,6 @@ type routeDelivery struct {
 	pending         []proto.OperationStatus
 	terminalDebt    *terminalDebt
 	acceptedDebt    *acceptedDebt
-	nativeQueue     nativeQueue
 	preflightProbes atomic.Int32 // live background model probes launched on behalf of preflight inputs
 	preflightWake   atomic.Bool  // pumpRoute waiting for an abandoned preflight probe to exit
 }
@@ -139,7 +126,7 @@ func (j *routeInput) respond(result any, err error) {
 // submitInput admits a submission to the actor or returns its existing receipt.
 func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) error {
 	v := *f.submit
-	if v.OperationID == "" || v.RouteID == "" || strings.TrimSpace(v.Text) == "" && len(v.Images) == 0 || v.Intent != "next" && v.Intent != "steer" && v.Intent != "followUp" {
+	if v.OperationID == "" || v.RouteID == "" || strings.TrimSpace(v.Text) == "" && len(v.Images) == 0 || v.Intent != "next" && v.Intent != "steer" {
 		return problem(proto.CodeBadRequest, "invalid submit parameters")
 	}
 	for _, img := range v.Images {
@@ -195,6 +182,18 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 			return logicalUnavailable(proto.HandoffRequired)
 		}
 	}
+	inst, e := h.s.backends.Writer(j.member.Instance)
+	if e != nil {
+		return e
+	}
+	if v.Intent == "steer" {
+		if !inst.Capabilities.Steer {
+			return logicalUnavailable("unsupported_intent")
+		}
+		if !h.canSteer() || v.RouteID != h.routes.active || v.Thinking != h.routes.activeThinking {
+			return logicalUnavailable("active_route_mismatch")
+		}
+	}
 	j.route, e = h.resolveRoute(p.ctx, v.RouteID, j.op.Thinking)
 	if e != nil {
 		return e
@@ -207,19 +206,6 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	}
 	if len(v.Images) > 0 && !j.route.Images {
 		return logicalUnavailable("unsupported_images")
-	}
-	inst, e := h.s.backends.Writer(j.member.Instance)
-	if e != nil {
-		return e
-	}
-	if v.Intent != "next" {
-		if !h.activeIntentAvailable() || v.RouteID != h.routes.active || v.Thinking != h.routes.activeThinking {
-			return logicalUnavailable("active_route_mismatch")
-		}
-		caps := inst.Capabilities
-		if v.Intent == "steer" && !caps.Steer || v.Intent == "followUp" && !caps.FollowUp {
-			return logicalUnavailable("unsupported_intent")
-		}
 	}
 	return h.registerInput(p.ctx, j, raw)
 }
@@ -428,18 +414,15 @@ func (h *handle) dispatchBound(j *routeInput) {
 		h.routeNotWritten(j, "binding_changed")
 		return
 	}
-	_, unkeyed := h.routes.turns[""]
-	target := h.routes.unkeyedSteerTarget()
+	target := h.steerTurn()
 	h.checkRouteModel(j, func() {
-		// A live model result fences the writer and epoch, not the run.
-		if j.op.Intent != "next" && (len(h.routes.turns) == 0 || h.routes.stopping ||
-			h.routes.active != j.op.Route || h.routes.activeThinking != j.op.Thinking ||
-			unkeyed && (target == "" || h.routes.unkeyedSteerTarget() != target)) {
-			h.routeNotWritten(j, "active_route_mismatch")
-			return
-		}
 		switch {
-		case j.op.Intent != "next":
+		case j.op.Intent == "steer":
+			// The catalog check pins the writer and epoch, not the turn.
+			if target == "" || h.steerTurn() != target || h.routes.active != j.op.Route || h.routes.activeThinking != j.op.Thinking {
+				h.routeNotWritten(j, "active_route_mismatch")
+				return
+			}
 			h.writeBound(j, w)
 		case h.routes.paused:
 			h.requeueBeforeDispatch(j, "dispatch_paused")

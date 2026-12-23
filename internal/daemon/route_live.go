@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"cmp"
-	"slices"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
@@ -10,8 +9,7 @@ import (
 )
 
 // The stream buffers provisional fragments until acceptance. Only the
-// published view contributes to metadata. Display queues cannot authorize
-// admission or settlement; a conflict with a native receipt can block it.
+// published view contributes to metadata.
 type routeLive struct {
 	displayTurn  string
 	frame        *driver.LiveFrame
@@ -34,7 +32,6 @@ func (l *routeLive) update(v *driver.StateUpdate) {
 		return
 	}
 	s := &l.state
-	s.Queue = cmp.Or(v.Queue, s.Queue)
 	s.Compacting = cmp.Or(v.Compacting, s.Compacting)
 	s.Working = cmp.Or(v.Working, s.Working)
 	s.Model = cmp.Or(v.Model, s.Model)
@@ -49,9 +46,6 @@ func (l *routeLive) project(m *proto.SessionMeta) {
 	}
 	m.QueuePaused = m.QueuePaused || m.Busy && l.pausePreview
 	s := &l.state
-	if q := s.Queue; q != nil {
-		m.Steering, m.FollowUp = slices.Clone(q.Steering), slices.Clone(q.FollowUp)
-	}
 	if s.Compacting != nil {
 		m.Compacting = m.Compacting || *s.Compacting
 		if m.Compacting && m.Status == proto.StatusIdle {

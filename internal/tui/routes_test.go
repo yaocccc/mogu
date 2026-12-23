@@ -363,10 +363,8 @@ func TestClientLocalTurnSettings(t *testing.T) {
 	noQueuedRequest(t, d)
 	noQueuedRequest(t, peer)
 	require.That(t, other.turnSettings(y, "next").route == "A" && y.meta().ActiveRoute == x.meta().ActiveRoute && x.meta().Thinking == "high" && x.meta().Speed == "normal", "picker affected session or peer")
-	for _, intent := range []string{"steer", "followUp"} {
-		p := m.submitStep(x, m.turnSettings(x, intent), intent, "message", "message", nil).p.(proto.SubmitParams)
-		require.That(t, p.RouteID == "A" && p.Thinking == "" && p.Speed == "", p)
-	}
+	steer := m.submitStep(x, m.turnSettings(x, "steer"), "steer", "message", "message", nil).p.(proto.SubmitParams)
+	require.That(t, steer.RouteID == "A" && steer.Thinking == "" && steer.Speed == "", steer)
 	x.snapshot.Meta.ActiveThinking = "low"
 	require.That(t, m.turnSettings(x, "steer").thinking == "low", "observed thinking replaced accepted level")
 	d.on(proto.MethodSessionSubmit, replyToSubmit("queued", ""))
@@ -553,23 +551,6 @@ func TestTUILogicalIDsWithoutNegotiation(t *testing.T) {
 	m.loadScope(s)
 	require.That(t, m.byLogical("a").editor.Value() == "draft:a", "alias scope collision")
 }
-func TestTUIRoutedIntentCannotOvertake(t *testing.T) {
-	x := newTab()
-	x.snapshot.Meta = proto.SessionMeta{Busy: true, Thinking: "low", SessionInfo: proto.SessionInfo{File: "/pi/file", Source: "pi", ActiveRoute: "A", ActiveThinking: "low"}}
-	require.That(t, routedIntent(x, false) == "next" && routedIntent(x, true) == "next", "guessed native queue support from a file")
-	x.snapshot.Meta.Intents = []string{"next", "steer", "followUp"}
-	require.That(t, routedIntent(x, false) == "steer" && routedIntent(x, true) == "followUp", "lost native queue")
-	x.nextRouteID, x.nextThinking = "A", "high"
-	require.That(t, routedIntent(x, false) == "next", "steered into old effort")
-	x.nextThinking = "low"
-	x.snapshot.Meta.Intents = []string{"next"}
-	x.operations = map[string]proto.OperationStatus{"first": {State: "queued", RouteID: "B"}}
-	require.That(t, routedIntent(x, false) == "next", "overtook queued B on A")
-	delete(x.operations, "first")
-	x.snapshot.Meta.File, x.snapshot.Meta.Intents = "", nil
-	require.That(t, routedIntent(x, true) == "next", "guessed an unsupported native queue")
-}
-
 func TestTUIDraftObserverReadOnly(t *testing.T) {
 	m, d, x := routedFixture(t)
 	x.session, x.logicalID, x.ready = "h", "L", true
@@ -621,7 +602,7 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	for _, s := range []string{"shared", "second", "high", "pi"} {
 		require.That(t, strings.Contains(lines, s), lines)
 	}
-	press(t, m, dequeueKey(m))
+	press(t, m, key(tea.KeyUp, tea.ModAlt))
 	var ref proto.OperationRef
 	expect(t, d, proto.MethodSessionCancelPending, &ref)
 	require.That(t, ref.Session == "h" && ref.OperationID == "queued", ref)
@@ -886,7 +867,7 @@ func TestThinkingDraftRevalidatedAtCreation(t *testing.T) {
 func TestThinkingRevalidatedBeforeBusySend(t *testing.T) {
 	m, d, x := thinkingFixture(t)
 	x.snapshot.Meta.Busy, x.snapshot.Meta.Thinking, x.snapshot.Meta.ActiveThinking = true, "xhigh", "xhigh"
-	x.snapshot.Meta.Intents = []string{"next", "steer", "followUp"}
+	x.snapshot.Meta.Intents = []string{"next", "steer"}
 	x.nextRouteID, x.nextThinking = "A", "xhigh"
 	m.previews[x.cwd].Routes[0].Thinking = []string{"medium"}
 	_, level := m.nextRoute(x)
@@ -1030,7 +1011,7 @@ func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 	t.Run("accepted steer", func(t *testing.T) {
 		m, d, x := setup(t, "accepted")
 		x.snapshot.Meta.Busy = true
-		drain(t, m, m.send(false))
+		drain(t, m, m.send(true))
 		var p proto.SubmitParams
 		expect(t, d, proto.MethodSessionSubmit, &p)
 		require.That(t, p.Intent == "steer" && x.echo == nil, "steer extended the echo")

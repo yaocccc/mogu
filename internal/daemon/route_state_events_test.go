@@ -11,39 +11,38 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestPiControllerNativeQueueWire(t *testing.T) {
+func TestPiControllerPendingDialogWire(t *testing.T) {
 	p := piScenarioFixture(t, "Queues", 1)
 	p.hold()
-	// Native snapshots are display data, not requests to enqueue or dequeue.
-	// Fence each update with unpersisted text; check also replays observer patches.
-	p.emit(`{"type":"queue_update","steering":["interrupt"],"followUp":["later"]}`,
-		`{"type":"extension_ui_request","id":"queue-approval","method":"confirm","title":"Continue native followup?"}`,
+	op := p.submitNext(p.h, "later", "later")
+	require.That(t, op.State == "queued", op)
+	p.emit(`{"type":"extension_ui_request","id":"queue-approval","method":"confirm","title":"Continue?"}`,
 		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"pending"}}`)
-	checkQueue := func(m proto.SessionMeta) {
+	// Answering the dialog must not consume a pending next. Check the
+	// observer's patch replay as well as the submitting peer's snapshots.
+	pendingText := piScenarioText("pending")
+	checkQueue := func(label string) proto.SessionMeta {
 		t.Helper()
-		if !slices.Equal(m.Steering, []string{"interrupt"}) || !slices.Equal(m.FollowUp, []string{"later"}) {
-			t.Errorf("native steering = %q, followUp = %q; want [interrupt], [later]", m.Steering, m.FollowUp)
-		}
-		require.That(t, slices.Contains(m.Intents, "followUp") && m.Actions.Dequeue && len(m.QueuedPreviews) == 0, m.Intents, m.QueuedPreviews)
+		m := p.check(label, func(s proto.Snapshot) bool {
+			return pendingText(s) && len(s.Meta.Intents) != 0
+		}).Meta
+		require.That(t, slices.Equal(m.Intents, []string{"next"}) && len(m.QueuedPreviews) == 1 && m.QueuedPreviews["later"].Text == "later", m)
+		return m
 	}
-	pending := p.check("native queues", piScenarioText("pending")).Meta
-	checkQueue(pending)
+	pending := checkQueue("dialog pending")
 	require.That(t, len(pending.Dialogs) == 1, pending.Dialogs)
 	d := pending.Dialogs[0]
-	require.That(t, d.Method == "confirm" && d.Title == "Continue native followup?" && d.ID != "" &&
+	require.That(t, d.Method == "confirm" && d.Title == "Continue?" && d.ID != "" &&
 		d.ID != "queue-approval" && d.BindingEpoch != 0 && d.BindingEpoch == pending.BindingEpoch, d)
 	yes := true
 	p.w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: p.h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Confirmed: &yes}, nil)
-	answered := p.check("approval answered", piScenarioText("pending")).Meta
+	answered := checkQueue("approval answered")
 	require.That(t, len(answered.Dialogs) == 0, answered.Dialogs)
-	checkQueue(answered)
 
-	p.emit(`{"type":"queue_update","steering":[],"followUp":[]}`,
-		`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" cleared"}}`)
-	cleared := p.check("native queues cleared", piScenarioText("pending cleared")).Meta
-	if cleared.Actions.Dequeue || len(cleared.Steering) != 0 || len(cleared.FollowUp) != 0 {
-		t.Errorf("after empty snapshot: steering = %q, followUp = %q", cleared.Steering, cleared.FollowUp)
-	}
+	p.w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: p.h, OperationID: "later"}, nil)
+	p.awaitOp("later", "cancelled")
+	cleared := p.check("cancelled", pendingText).Meta
+	require.That(t, len(cleared.QueuedPreviews) == 0 && cleared.Busy, cleared)
 
 	p.emit(`{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")

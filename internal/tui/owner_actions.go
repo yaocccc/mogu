@@ -35,13 +35,13 @@ type ownerScope struct {
 }
 
 // Independently retire callbacks on revoke, even across a revoke/regrant
-// with the same wire target. A queue change must not cancel a fork, etc.
+// with the same wire target. Revoking commands must not cancel a fork.
 type ownerState struct {
-	wake              *commandWake
-	retiredCommands   map[string]bool
-	scope             ownerScope
-	actions           proto.SessionActions
-	commands, dequeue uint64
+	wake            *commandWake
+	retiredCommands map[string]bool
+	scope           ownerScope
+	actions         proto.SessionActions
+	commands        uint64
 }
 
 // Only explicit execution may carry a command lookup across a cold open.
@@ -51,7 +51,6 @@ type commandWake struct {
 	scope       ownerScope
 	name, route string
 	revision    uint64
-	follow      bool
 }
 
 func (w *commandWake) accepts(scope ownerScope, commands bool) bool {
@@ -74,7 +73,7 @@ func (w *commandWake) accepts(scope ownerScope, commands bool) bool {
 	return false
 }
 
-func (m *Model) wakeCommand(t *tab, name string, follow bool) tea.Cmd {
+func (m *Model) wakeCommand(t *tab, name string) tea.Cmd {
 	s := t.meta()
 	if t.owner.wake != nil {
 		return nil
@@ -82,7 +81,7 @@ func (m *Model) wakeCommand(t *tab, name string, follow bool) tea.Cmd {
 	if !t.writableOwner() || s.Phase != proto.PhaseCold || !s.Actions.Commands || m.conn == nil {
 		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
 	}
-	w := &commandWake{t.owner.scope, name, t.nextID(), t.editor.Revision(), follow}
+	w := &commandWake{t.owner.scope, name, t.nextID(), t.editor.Revision()}
 	t.owner.wake = w
 	return m.call(request{method: proto.MethodSessionCommands, session: t.session, tab: t.id, wake: w},
 		proto.SessionRef{Session: t.session, Target: t.actionTarget()})
@@ -93,7 +92,7 @@ func (m *Model) resumeCommand(t *tab, w *commandWake) tea.Cmd {
 		t.nextID() != w.route {
 		return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留"))
 	}
-	return m.send(w.follow)
+	return m.send(false)
 }
 
 func (m *Model) syncOwner(t *tab) tea.Cmd {
@@ -118,13 +117,6 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 		}
 		t.commands = nil
 		t.commandsLoaded, t.commandsLoading = false, false
-	}
-	// Clearing the native queue can revoke the grant before the daemon
-	// returns its contents. Keep that result's owner until a new grant,
-	// another kind of revocation, or a change of writer.
-	drained := !a.Dequeue && len(s.Steering)+len(s.FollowUp) == 0
-	if changed || !t.writableOwner() || old.Dequeue != a.Dequeue && !drained {
-		o.dequeue++
 	}
 	if (changed || !a.Fork) && (old.Fork || t.forking) {
 		t.forking = false
@@ -151,10 +143,6 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 
 // Check before processing errors or clearing a newer request's flags.
 func (t *tab) staleAction(r request) bool {
-	return t.staleActionResult(r, false)
-}
-
-func (t *tab) staleActionResult(r request, success bool) bool {
 	wrongOwner := t == nil || t.id != r.tab || t.epoch != r.epoch
 	switch r.method {
 	case proto.MethodSessionCommands:
@@ -162,8 +150,6 @@ func (t *tab) staleActionResult(r request, success bool) bool {
 			return t == nil || t.owner.wake != r.wake
 		}
 		return wrongOwner || !t.actions().Commands || r.version != t.owner.commands
-	case proto.MethodSessionDequeue:
-		return wrongOwner || r.version != t.owner.dequeue || !success && !t.actions().Dequeue
 	case proto.MethodSessionCompact:
 		return t == nil || t.id != r.tab
 	case proto.MethodSessionFork:

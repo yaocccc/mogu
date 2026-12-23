@@ -82,7 +82,6 @@ export const Methods = {
   OperationsAcknowledge: 'operations.acknowledge',
 
   SessionAbort: 'session.abort',
-  SessionDequeue: 'session.dequeue',
   SessionCompact: 'session.compact',
   SessionModels: 'session.models',
 
@@ -431,7 +430,6 @@ export interface SessionActions {
   compact?: boolean
   compactInstructions?: boolean
   commands?: boolean
-  dequeue?: boolean
 }
 
 export interface ActionTarget {
@@ -452,8 +450,6 @@ export interface SessionMeta extends SessionInfo {
   thinking: string
   speed?: string
   stats: Stats
-  steering?: string[]
-  followUp?: string[]
   working: Working
   dialogs?: Dialog[]
   statuses?: Record<string, string>
@@ -730,7 +726,7 @@ export interface SubmitParams extends SessionHandle {
   handoff?: boolean
   speed?: string
   operationId: string
-  intent: 'next' | 'steer' | 'followUp'
+  intent: 'next' | 'steer'
   text: string
   images?: Image[]
 }
@@ -879,12 +875,6 @@ export interface ItemDelta {
   id: string
   text?: string
   thinking?: string
-}
-
-
-export interface DequeueResult {
-  steering?: string[]
-  followUp?: string[]
 }
 
 export interface CompactParams extends SessionHandle {
@@ -1301,7 +1291,6 @@ interface Calls {
   [Methods.OperationsAcknowledge]: [OperationRef, OperationStatus]
 
   [Methods.SessionAbort]: [SessionRef]
-  [Methods.SessionDequeue]: [SessionRef, DequeueResult]
   [Methods.SessionCompact]: [CompactParams]
   [Methods.SessionModels]: [SessionRef, ModelsResult]
 

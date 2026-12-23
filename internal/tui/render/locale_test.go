@@ -54,10 +54,10 @@ func TestTranscriptCacheRebuildsOnLanguageChange(t *testing.T) {
 }
 
 func TestQueuedCopyFollowsLanguage(t *testing.T) {
-	en := ansi.Strip(strings.Join(Queued([]string{"queued text"}, "alt+up", 60, 9, testTheme()), "\n"))
+	en := ansi.Strip(strings.Join(QueuedInputs([]QueueEntry{{Text: "queued text"}}, "alt+up · edit", 60, 9, testTheme()), "\n"))
 	mustHave(t, en, "You · queued", "alt+up · edit", "queued text")
 	require.Thatf(t, !han.MatchString(en), "English queue has Chinese copy:\n%s", en)
-	zh := ansi.Strip(strings.Join(Queued([]string{"queued text"}, "alt+up", 60, 9, zhTheme()), "\n"))
+	zh := ansi.Strip(strings.Join(QueuedInputs([]QueueEntry{{Text: "queued text"}}, "alt+up · 编辑", 60, 9, zhTheme()), "\n"))
 	mustHave(t, zh, "你 · 排队中", "alt+up · 编辑", "queued text")
 }
 

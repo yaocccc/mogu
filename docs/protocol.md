@@ -190,12 +190,12 @@ For a linked [Git worktree](#git-worktrees), pass the selected project's absolut
 
 **Submit an input**
 
-`session.submit {session,operationId,routeId,intent,text,images?,speed?,handoff?,thinking?}` accepts `next`, `steer` or `followUp` on the session's owning backend instance (a route on any other instance is rejected with `unavailable/handoff_required`). Set `handoff:true` on the explicit submission of a prepared handoff draft so notifications omit `turn.input` and backends skip automatic title inference without parsing editable Markdown. Check two optional hints in the session metadata at the current `revision`:
+`session.submit {session,operationId,routeId,intent,text,images?,speed?,handoff?,thinking?}` accepts `next` or `steer` on the session's owning backend instance (a route on any other instance is rejected with `unavailable/handoff_required`). Set `handoff:true` on the explicit submission of a prepared handoff draft so notifications omit `turn.input` and backends skip automatic title inference without parsing editable Markdown. Check two optional hints in the session metadata at the current `revision`:
 
 - `switchState` describes routing (`waiting`, `preparing`, `dispatching`, `blocked` or `unknown`). If absent, do not infer a state or permission to write.
-- `intents` lists available intents. Use `next` when idle or when the route or thinking differs. Explicit `steer` or `followUp` must match `activeRoute` and `activeThinking`, the accepted execution’s requested values (including an omitted level). Do not infer them from preferences or live readings.
+- `intents` lists available actions. Ordinary sends always use `next`. Offer explicit `steer` only when listed and when route and thinking exactly match the current request’s `activeRoute` and `activeThinking` (including omission), not preferences or live readings. It requires a verified current turn ID, takes no `speed`, and is never queued or converted to `next`.
 
-Registration freezes the route, thinking level, speed and attachments in the session's in-memory FIFO queue (up to 8 pending inputs or 16 MiB of encoded submissions per session). If a Pi extension command or input hook handles the input (`handled`), the operation immediately becomes `completed` without a history entry. Cross-instance continuation uses explicit [`session.handoff`](#handoff-disclosure) instead of migrating queues or rewriting receipts.
+An eligible `next` with no backlog dispatches immediately. Otherwise the daemon queues it in session FIFO order with `operationId`, route, thinking, speed and images fixed at registration. The head still counts during preflight (8 entries and 16 MiB per session, 64 MiB globally). Stop pauses pending work. If a Pi extension command or input hook handles the input (`handled`), the operation immediately becomes `completed` without a history entry. Cross-instance continuation uses explicit [`session.handoff`](#handoff-disclosure) instead of migrating queues or rewriting receipts.
 
 **Manage the queue**
 
@@ -203,7 +203,7 @@ The daemon keeps queue bodies only in memory. **Keep a local copy until native a
 
 | Observed state | Client action |
 | --- | --- |
-| `queued` and `queuePaused` | Offer `session.cancelPending {session,operationId}` for an undispatched entry (including a queued head still in writer open or preflight before `send_attempting`; cancellation prevents native prompt dispatch) or `session.resumePending {session}` once idle with no unresolved receipt. Keep `session.dequeue` strictly for already-accepted native queues. A new `next` joins the back of the queue. |
+| `queued` and `queuePaused` | Offer `session.cancelPending {session,operationId}` for an undispatched entry (including a queued head still in writer open or preflight before `send_attempting`; cancellation prevents native prompt dispatch) or `session.resumePending {session}` once idle with no unresolved receipt. A new `next` joins the back of the queue. |
 | Cancellation reply lost | Query the original ID. A `cancelled` receipt confirms withdrawal. A missing preview alone proves nothing about delivery. |
 | `failed` with `dispatch_fenced` | The native send did not start. Return the saved input to the draft without resending. |
 | Idle, writable and queue empty | A new `next` can dispatch without an explicit resume. |
@@ -372,12 +372,11 @@ Current daemons do not populate `SessionMeta.extensions` from `tool_result` or `
 
 ### 4. Act
 
-Use [`session.submit`](#routed-submissions) for routed input. Offer only actions granted by the latest `meta.actions`. For commands, compaction, withdrawal, handoff and fork, echo the displayed `target` (`phase`, `bindingEpoch`) to reject stale requests.
+Use [`session.submit`](#routed-submissions) for routed input. Offer only actions granted by the latest `meta.actions`. For commands, compaction, handoff and fork, echo the displayed `target` (`phase`, `bindingEpoch`) to reject stale requests.
 
 | Method | Params | Effect |
 | --- | --- | --- |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | Stop the current run. Even on a pure Pi handle, clients may pin the displayed writer generation and the running operation ID. A mismatch stops nothing and returns `unavailable` with `stale_binding` or `stale_operation`, respectively. Without either guard, the request applies to whatever is running. |
-| `session.dequeue` | `{"session","target"?}` | Take back Pi's native steering and follow-up messages without starting a writer. Clients can do this on a visible, Pi-only alias even while a turn is active. Matched submissions end as `failed` / `dequeued`; restore the returned text only once, not again from the receipt. |
 | `session.compact` | `{"session","instructions"?,"target"?}` | Compact the context on an existing live, idle, published writer. Cold sessions and unpublished drafts are rejected as `unavailable` without starting a writer. Pi accepts optional `instructions`; Codex does not support custom instructions, so omit the field. At most one compaction may be active per session; repeated or incompatible concurrent requests return `busy` immediately without queuing. Success is returned only after compaction finishes. |
 | `session.models` | `{"session"}` | List models on the session's owning backend instance |
 | `session.handoff` | `{"session","targetBackend","target"?}` | Prepare a read-only sanitized Markdown handoff draft for another ready backend instance ([Handoff disclosure](#handoff-disclosure)) |
@@ -663,7 +662,7 @@ All methods, events and error codes defined in [proto.go](../internal/proto/prot
 | [Subscription & history](#3-subscribe-and-follow) | `session.subscribe`, `session.history`, `session.itemChunk` |
 | [Tool views](#declarative-tool-views) | `session.toolView` |
 | [Routing & recovery](#routed-submissions) | `session.submit`, [`session.handoff`](#handoff-disclosure), `session.cancelPending`, `session.resumePending`, `operations.get`, `operations.acknowledge` |
-| [Session actions](#4-act) | `session.abort`, `session.dequeue`, `session.compact`, `session.models`, `session.commands` |
+| [Session actions](#4-act) | `session.abort`, `session.compact`, `session.models`, `session.commands` |
 | [Dialogs & questionnaires](#5-answer-dialogs) | `session.dialog` |
 | [Leave](#6-leave) | `session.unsubscribe`, `session.close` |
 | [Fork](#7-fork-from-a-turn) | `session.fork` |

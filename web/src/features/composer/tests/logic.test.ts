@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fileItems, fileRef, fileScope, fuzzyScore, mention, rankFiles, replaceRange, slashItems, slashQuery } from '../completion'
-import { mergeDraft, queuedTexts } from '@/stores/sessions'
 import { isOnline, sortLevels } from '../models'
 import { contextLevel, gitChanges, withLines } from '../status'
 import { MAX_IMAGE_BYTES, dataURL, discardLegacyImageDatabase, readImage, sniffType, totalBytes } from '../images'
@@ -86,16 +85,6 @@ describe('file completion scope', () => {
     expect(fileScope({ session: '', logicalId: 'codex', file: '', cwd: '/w' }, '/p')).toBeNull()
     expect(fileScope({ session: 'h2', logicalId: 'codex', file: '', cwd: '/w' }, '/p')).toEqual({ session: 'h2' })
     expect(fileScope(null, '/p')).toBeNull()
-  })
-})
-
-describe('queue', () => {
-  it('puts queued messages before the draft, steering first', () => {
-    expect(mergeDraft({ steering: ['s1'], followUp: ['f1', 'f2'] }, 'draft')).toBe('s1\n\nf1\n\nf2\n\ndraft')
-    expect(mergeDraft({}, 'draft')).toBe('draft')
-    expect(mergeDraft(null, '')).toBe('')
-    expect(queuedTexts({ steering: ['a', ' '], followUp: ['b'] })).toEqual(['a', 'b'])
-    expect(queuedTexts(null)).toEqual([])
   })
 })
 

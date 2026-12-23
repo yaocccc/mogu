@@ -32,9 +32,8 @@ type State struct {
 	Items                         []Item
 	// MessageCount includes full-branch message records and summary boundaries,
 	// independent of content blocks, wrapping, folding or thinking visibility.
-	MessageCount       int
-	Busy, Compacting   bool
-	Steering, FollowUp []string
+	MessageCount     int
+	Busy, Compacting bool
 	historyState
 	runActive   bool
 	loadedState bool

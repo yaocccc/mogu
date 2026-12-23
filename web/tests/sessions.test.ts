@@ -234,95 +234,20 @@ describe('native owner actions', () => {
     } finally { w.unmount() }
   })
 
-  it.each(['same owner', 'replaced tab', 'new connection', 'new logical session', 'new binding'])(
-    'handles an empty queue patch before the dequeue reply: %s', async (scenario) => {
-      const target = { phase: 'live' as const, bindingEpoch: 2 }
-      const { store, tab, sock, pending, reply, connection, ui } = await routeSetup({
-        ...target, actions: { dequeue: true }, steering: ['preview'], followUp: ['another preview'],
-      })
-      const focus = ui.ui.inputFocus
-      const withdrawal = store.takeBackQueued(tab)
-      expect(pending(Methods.SessionDequeue)?.params).toEqual({ session: 'h', target })
-      sock().event('session.patch', {
-        session: 'h', revision: 2, meta: snapshot('h', 2, [], {
-          ...routedMeta, ...target, actions: {}, steering: [], followUp: [],
-          logicalId: scenario === 'new logical session' ? 'other' : 'L',
-          bindingEpoch: scenario === 'new binding' ? 3 : 2,
-        }).meta,
-      })
-      expect(tab.snapshot?.revision).toBe(2)
-      expect(store.sessionAction(tab, 'dequeue')).toBeUndefined()
-      await store.takeBackQueued(tab)
-      expect(sock().methods().filter(m => m === Methods.SessionDequeue)).toHaveLength(1)
-
-      // Keep the handle and all other identity fields unchanged to isolate each guard.
-      if (scenario === 'replaced tab') store.sessions.tabs.splice(store.sessions.tabs.indexOf(tab), 1, { ...tab })
-      if (scenario === 'new connection') connection.connection.generation++
-      store.setDraft(tab.id, 'typed while waiting')
-      await reply(Methods.SessionDequeue, { steering: [' first ', 'second'], followUp: ['third\nline', 'last'] })
-      await withdrawal
-      const current = store.getTab(tab.id)!
-      if (scenario === 'same owner') {
-        expect(current.draft).toBe(' first \n\nsecond\n\nthird\nline\n\nlast\n\ntyped while waiting')
-        expect(ui.ui.inputFocus).toBe(focus + 1)
-      } else {
-        expect(current.draft).toBe('typed while waiting')
-        expect(ui.ui.inputFocus).toBe(focus)
-        if (scenario === 'replaced tab') expect(tab.draft).toBe('')
-      }
-    },
-  )
-
-  it.each(['omitted actions', 'other actions present'] as const)(
-    'restores dequeued text when withdrawal-start patch revokes dequeue while queue is still non-empty (%s)',
-    async (wireShape) => {
-      const target = { phase: 'live' as const, bindingEpoch: 2 }
-      const { store, tab, sock, pending, reply, ui } = await routeSetup({
-        ...target, actions: { dequeue: true, fork: true }, steering: ['queued msg'], followUp: ['follow up'],
-      })
-      const focus = ui.ui.inputFocus
-      const withdrawal = store.takeBackQueued(tab)
-      expect(pending(Methods.SessionDequeue)?.params).toEqual({ session: 'h', target })
-
-      const patchMeta = (rev: number, steering: string[], followUp: string[]) => {
-        const m = snapshot('h', rev, [], {
-          ...routedMeta, ...target, steering, followUp,
-          ...(wireShape === 'other actions present' ? { actions: { fork: true } } : {}),
-        }).meta
-        if (wireShape === 'omitted actions') delete m.actions
-        sock().event('session.patch', { session: 'h', revision: rev, meta: m })
-      }
-
-      // Step 2: daemon publishes withdrawal-start patch (queue still non-empty, dequeue grant revoked).
-      patchMeta(2, ['queued msg'], ['follow up'])
-      expect(store.sessionAction(tab, 'dequeue')).toBeUndefined()
-      // Step 3: daemon publishes queue-cleared patch.
-      patchMeta(3, [], [])
-      // Step 4: native dequeue succeeds and returns the original queued messages.
-      store.setDraft(tab.id, 'new text')
-      await reply(Methods.SessionDequeue, { steering: ['queued msg'], followUp: ['follow up'] })
-      await withdrawal
-      expect(store.getTab(tab.id)!.draft).toBe('queued msg\n\nfollow up\n\nnew text')
-      expect(ui.ui.inputFocus).toBe(focus + 1)
-    },
-  )
-
-  it('keeps daemon cancellation and paused state separate from the visible native queue', async () => {
+  it('cancels a paused queue entry without resuming the queue', async () => {
     const op = { logicalId: 'L', operationId: 'op', state: 'queued' }
     const { tab, pending, reply } = await routeSetup({
-      steering: ['native'], queuePaused: true, pendingOperations: [op], queuedPreviews: { op: { text: 'pending' } },
+      queuePaused: true, pendingOperations: [op], queuedPreviews: { op: { text: 'pending' } },
     })
     const { mount } = await import('@vue/test-utils')
     const { default: Queue } = await import('@/features/transcript/QueuedMessages.vue')
     const w = mount(Queue, { props: { tab } })
     try {
-      expect(w.findAll('[data-testid="queued-message"]').map(b => b.text())).toEqual(['native', 'pending'])
-      expect(w.find('[data-testid="queued-take-back"]').exists()).toBe(false)
+      expect(w.findAll('[data-testid="queued-message"]').map(b => b.text())).toEqual(['pending'])
       expect(w.find('[data-testid="queue-resume"]').exists()).toBe(true)
       await w.get('[data-testid="queue-cancel"]').trigger('click')
       expect((await reply(Methods.SessionCancelPending, { ...op, state: 'cancelled' })).params)
         .toEqual({ session: 'h', operationId: 'op' })
-      expect(pending(Methods.SessionDequeue)).toBeUndefined()
       expect(pending(Methods.SessionResumePending)).toBeUndefined()
     } finally { w.unmount() }
   })
@@ -991,7 +916,6 @@ describe('routed operation recovery', () => {
       expect(store.isEmptyTab(tab)).toBe(false)
       expect(bubbles()).toEqual(['same text', 'same text'])
       expect(w.find('[data-testid="image-thumb"]').exists()).toBe(true)
-      expect(w.find('[data-testid="queued-take-back"]').exists()).toBe(false)
       sock().event('session.operationChanged', { ...first, state: 'accepted', seq: 5 })
       await reply(Methods.OperationsGet, first) // stale queued reply
       await w.setProps({ items: [{ role: 'user', id: 'u', text: 'same text' }] })
@@ -2092,12 +2016,10 @@ describe('routed operation recovery', () => {
   })
 
   it('explicit busy Steer remains strict when only next is offered',async () => {
-    const {store,tab,pending,fail,count} = await routeSetup({busy:true,intents:['next']})
-    const sent = store.send(tab.id,'steer',{behavior:'steer'})
-    expect(pending(Methods.SessionSubmit)?.params).toMatchObject({intent:'steer'})
-    await fail(Methods.SessionSubmit,'unavailable','unsupported_intent')
-    expect(await sent).toBe(false)
-    expect(count()).toBe(1)
+    const {store,tab,count} = await routeSetup({busy:true,intents:['next']})
+    tab.draft = 'steer'
+    expect(await store.send(tab.id,'steer',{behavior:'steer'})).toBe(false)
+    expect(count()).toBe(0)
     expect(tab.draft).toBe('steer')
   })
 
@@ -2184,19 +2106,6 @@ describe('routed operation recovery', () => {
     expect(tab.draft).toBe('')
   })
 
-  it('settles a withdrawn Pi input without a failure toast or a second copy in the draft',async () => {
-    const {store,tab,reply,sock,submitId,ui} = await routeSetup()
-    const sent = store.send(tab.id,'withdrawn',{behavior:'followUp'})
-    const op = {operationId:submitId(),logicalId:'L'}
-    await reply(Methods.SessionSubmit,{...op,state:'accepted',seq:1})
-    await sent
-    expect(tab.pendingIds?.has(op.operationId)).toBe(true)
-    sock().event('session.operationChanged',{...op,state:'failed',reason:'dequeued',seq:2})
-    expect(tab.pendingIds?.has(op.operationId)).toBe(false)
-    expect(tab.draft).toBe('')
-    expect(ui.ui.toasts).toHaveLength(0)
-  })
-
   it('ignores an early lookup miss while the submit can still register',async () => {
     const {tab,store,submitId,reply,fail} = await routeSetup()
     const sent = store.send(tab.id,'in flight')
@@ -2236,7 +2145,7 @@ describe('routed operation recovery', () => {
   })
 
   const unsentOutcomes = ['cancelled','interrupted_unsent','writer_unavailable','not_dispatched','dispatch_fenced','settings_unconfirmed','not_accepted',
-    'writer_closed','handoff_required','route_unavailable','unsupported_images','dispatch_paused']
+    'writer_closed','handoff_required','route_unavailable','unsupported_images','unsupported_speed','active_route_mismatch','dispatch_paused']
   it.each([...unsentOutcomes,'turn_failed','interrupted','unrecognized'])('recovers only unsent RAM input when storage fails (%s)',async outcome => {
     const {store,tab,reply,submitId,sock,count} = await routeSetup()
     await declareModels(tab)
@@ -2380,6 +2289,8 @@ describe('routed operation recovery', () => {
 
     it('shows no echo for a steer', async () => {
       const {store, tab} = await ready()
+      tab.snapshot!.meta.busy = true
+      tab.snapshot!.meta.intents = ['steer']
       void store.send(tab.id, 'hello', {behavior:'steer'})
       expect(tab.firstEcho).toBeUndefined()
     })
@@ -2590,22 +2501,21 @@ describe('routed operation recovery', () => {
   })
 
   it.each([
-    [{intents:['steer','next']}, 'steer'],
-    [{file:'/pi',intents:['next']}, 'next'],
-    [{intents:['followUp']}, 'followUp'],
-    [{intents:['next']}, 'next'],
-    [{intents:['steer'],file:'/pi'}, 'steer'],
-    [{intents:['steer'],file:'/pi',bindingEpoch:2,thinking:'medium'}, 'steer'], // a later binding epoch is not a route change
-    [{intents:['steer'],file:'/pi',activeThinking:'high'}, 'steer'],
-    [{intents:['steer','next'],file:'/pi',activeRoute:''}, 'next'],
-    [{intents:['next'],file:'/pi',pendingOperations:[{logicalId:'L',operationId:'q',state:'queued',intent:'next'}]}, 'next'],
-  ] as const)('chooses busy Enter intent from the snapshot %j',async (fields,intent) => {
+    {intents:['steer','next']},
+    {file:'/pi',intents:['next']},
+    {intents:['next']},
+    {intents:['steer'],file:'/pi'},
+    {intents:['steer'],file:'/pi',bindingEpoch:2,thinking:'medium'},
+    {intents:['steer'],file:'/pi',activeThinking:'high'},
+    {intents:['steer','next'],file:'/pi',activeRoute:''},
+    {intents:['next'],file:'/pi',pendingOperations:[{logicalId:'L',operationId:'q',state:'queued',intent:'next'}]},
+  ] as const)('queues busy Enter regardless of the snapshot %j',async (fields) => {
     const {tab,reply,submitId,pending} = await routeSetup({busy:true,...JSON.parse(JSON.stringify(fields))})
     const {submit} = await import('@/features/composer/actions')
     await declareModels(tab)
     if (!tab.snapshot?.meta.activeRoute) tab.staged = { routeId: 'r' }
     const sent = submit(tab,'input')
-    expect(pending(Methods.SessionSubmit)?.params).toMatchObject({intent})
+    expect(pending(Methods.SessionSubmit)?.params).toMatchObject({intent:'next'})
     await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'accepted'})
     await sent
   })

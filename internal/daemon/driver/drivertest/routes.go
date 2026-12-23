@@ -49,7 +49,7 @@ func (b *binding) validateRoute(in driver.Input) error {
 		return nil
 	}
 	switch in.Intent {
-	case "", "next", "steer", "followUp":
+	case "", "next", "steer":
 	default:
 		return errors.New("unsupported input intent")
 	}
@@ -60,9 +60,11 @@ func (b *binding) validateRoute(in driver.Input) error {
 				return driver.ErrUnavailable
 			}
 			if len(b.active) > 0 {
-				if in.Intent == "next" || b.s.model != in.Model || b.s.provider != in.Provider || in.Thinking != "" && b.s.thinking != in.Thinking {
+				if in.Intent != "steer" || b.s.model != in.Model || b.s.provider != in.Provider || b.s.thinking != in.Thinking {
 					return driver.ErrBusy
 				}
+			} else if in.Intent == "steer" {
+				return driver.ErrBusy
 			}
 			b.s.provider, b.s.model = in.Provider, in.Model
 			if in.Thinking != "" {

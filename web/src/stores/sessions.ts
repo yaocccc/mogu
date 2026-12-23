@@ -9,7 +9,7 @@ import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetQueued, keepQueued, queuedIds, resolveQueued } from './queuedInput'
 import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, historyRoute, identity, initialRoute, matchesSession, newOperationId, nextRoute, noUsableModels, preferredSpeed, preferredThinking, routeOwner, uncertain } from './routes'
 import { loadPreview, pendingPreview, previewKey, previews } from './modelPreviews'
-import type { DaemonInfo, SessionInfo, DequeueResult, ModelRoute, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
+import type { DaemonInfo, SessionInfo, ModelRoute, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
 import { knownSummaryTitle } from '@/lib/format'
@@ -121,11 +121,9 @@ export interface Tab {
   staged: Staged
 }
 
-type Behavior = 'steer' | 'followUp'
-
 export interface SendOptions {
   onSubmit?: () => void
-  behavior?: Behavior
+  behavior?: 'steer'
   images?: Image[]
 }
 
@@ -214,20 +212,11 @@ export function tabLive(tab: Pick<Tab, 'logicalId' | 'session' | 'summary'>): Se
   return session ? liveSession(session) : undefined
 }
 
-/** Lists queued messages in delivery order (steering, then follow-ups), skipping blanks. */
-export function queuedTexts(meta: { steering?: string[] | null; followUp?: string[] | null } | null | undefined): string[] {
-  return [...(meta?.steering ?? []), ...(meta?.followUp ?? [])].filter((s) => typeof s === 'string' && s.trim() !== '')
-}
-
 // Actions belong to the subscribed native owner, never the model staged for
 // the next send. A new subscription or a revoked grant retires old callbacks.
 let actionVersion = 0
 export function sessionAction(tab: Tab | null | undefined, name: keyof SessionActions) {
   if (tabMeta(tab)?.actions?.[name] !== true) return
-  return actionOwner(tab, name)
-}
-
-function actionOwner(tab: Tab | null | undefined, name: keyof SessionActions) {
   const meta = tabMeta(tab)
   if (!tab?.session || tab.phase !== 'ready' || connection.state !== 'open' || tab.actionVersions === null ||
       !meta?.phase || meta.session !== tab.session || meta.readOnly) return
@@ -242,6 +231,15 @@ function actionOwner(tab: Tab | null | undefined, name: keyof SessionActions) {
 export function isBusy(tab: Tab | null | undefined): boolean {
   const m = tabMeta(tab)
   return !!m && (m.busy || m.compacting)
+}
+
+export function canSteer(tab: Tab | null) {
+  const meta = tabMeta(tab)
+  if (!tab?.session || tab.phase !== 'ready' || !isOpen() || tab.handoff || meta?.readOnly ||
+      meta?.session !== tab.session || !meta.logicalId || meta.logicalId !== tab.logicalId ||
+      !meta.busy || !meta.activeRoute || !meta.intents?.includes('steer')) return false
+  const route = nextRoute(tab)
+  return route.routeId === meta.activeRoute && (route.thinking || '') === (meta.activeThinking || '')
 }
 
 function canOpen(tab: Tab): boolean {
@@ -866,16 +864,6 @@ export function setDraft(id: string, text: string): void {
   if (!text.trim()) delete tab.handoff
 }
 
-/**
- * mergeDraft puts messages taken back from the queue in front of the current
- * draft, separated by blank lines (internal/tui/receive.go mergeDraft).
- */
-export function mergeDraft(q: DequeueResult | null | undefined, old: string): string {
-  const parts = [...(q?.steering ?? []), ...(q?.followUp ?? [])].filter((p) => typeof p === 'string' && p !== '')
-  if (old) parts.push(old)
-  return parts.join('\n\n')
-}
-
 /** Help and completion discover commands only on explicit user input. */
 export async function discoverCommands(tab: Tab) {
   const grant = sessionAction(tab, 'commands')
@@ -891,28 +879,6 @@ export async function discoverCommands(tab: Tab) {
   }
   return list
 }
-
-/** Withdraw only the native queue, never a pending daemon operation. */
-export async function takeBackQueued(tab: Tab): Promise<void> {
-  const grant = sessionAction(tab, 'dequeue')
-  const meta = tabMeta(tab)
-  if (!grant || getTab(tab.id) !== tab || !(meta?.steering?.length || meta?.followUp?.length)) return
-  const current = () => getTab(tab.id) === tab && sessionAction(tab, 'dequeue')?.key === grant.key
-  try {
-    const v = await call(Methods.SessionDequeue, grant.params)
-    // The queue update can remove the grant before this reply. Accept the
-    // admitted result only for the same subscription and grant generation.
-    const now = tabMeta(tab)
-    if (getTab(tab.id) !== tab || actionOwner(tab, 'dequeue')?.key !== grant.key ||
-        (!now?.actions?.dequeue && (now?.steering?.length || now?.followUp?.length))) return
-    const merged = mergeDraft(v, tab.draft)
-    if (merged !== tab.draft) setDraft(tab.id, merged)
-    ui.inputFocus++
-  } catch (e) {
-    if (current()) toast('error', t('Cannot take back queued messages: ', '无法取回排队消息：') + errorMessage(e))
-  }
-}
-
 
 // ---- subscribe / open ----
 
@@ -1210,8 +1176,7 @@ function sendFailed(tab: Tab, text: string, e: unknown, handoff = false): void {
 /**
  * send sends the text as a prompt. A draft becomes a session first
  * (session.new → session.subscribe → session.submit, strictly in order).
- * While the session is busy the message steers the run unless
- * \`behavior\` says otherwise. Returns false when nothing was sent.
+ * Only an explicit steer targets the running turn.
  */
 export async function send(id: string, text: string, opts: SendOptions = {}): Promise<boolean> {
   const tab = getTab(id)
@@ -1233,6 +1198,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   if (tab.session && tab.phase !== 'ready') return refuse(t('Syncing the session, please wait', '正在同步会话，请稍候'))
   const meta = tabMeta(tab)
   if (meta?.readOnly) return refuse(t('Read-only; cannot send', '只读，不能发送'))
+  if (opts.behavior && !canSteer(tab)) return false
   const name = /^\/(\S+)/.exec(text.trimStart())?.[1]
   const owner = name && rt(tab).commandOwners?.get(name)
   if (owner && sessionAction(tab, 'commands')?.key !== owner) {
@@ -1309,7 +1275,7 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   if (own) tab.receipt = terminal(op) ? undefined : op
   resolveQueued(tab, op)
   pruneOperations(tab, op.operationId)
-  if (op.state === 'failed' && op.reason !== 'dequeued') toast('warning', failureMessage(op.reason))
+  if (op.state === 'failed') toast('warning', failureMessage(op.reason))
   return op
 }
 
@@ -1317,6 +1283,8 @@ const failureLabel = messages({
   interrupted: ['Turn interrupted (input delivered, not retried)', '轮次被中断（输入已送达，未重发）'],
   turn_failed: ['Turn failed (input delivered, not retried)', '轮次失败（输入已送达，未重发）'],
   unsupported_images: ['Choose a model that accepts images or remove the attachments.', '请选择支持图片的模型，或移除图片附件。'],
+  unsupported_speed: ['This model no longer supports the chosen speed.', '当前模型已不支持所选速度。'],
+  active_route_mismatch: ['The active turn changed before steering.', '发送引导前，当前轮次已改变。'],
   handoff_required: [
     'Cannot switch backends in an existing session. Use /handoff to prepare a draft on another backend.',
     '已有会话不能直接切换后端。请使用 /handoff 为其他后端准备交接草稿。',
@@ -1548,7 +1516,6 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
   let attempting = false
   let submitted = ''
   try {
-    if (behavior && !tab.session) throw new Error(chooseModel())
     const created = tab.session ? undefined : await createSessionForTab(tab, images, check, v => { attempting = v })
     const m = tab.snapshot?.meta
     let model = created?.route
@@ -1588,7 +1555,12 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
     if (model && (!model.available || (m.source && m.source !== 'mixed' && model.backendId !== m.source))) {
       throw new Error(chooseModel())
     }
-    if (tabMeta(tab)?.readOnly || (commandOwner && sessionAction(tab, 'commands')?.key !== commandOwner)) {
+    const current = tabMeta(tab)
+    if (behavior && (!canSteer(tab) || tab.session !== m.session || current?.bindingEpoch !== m.bindingEpoch ||
+        current?.activeRoute !== routeId || current?.activeThinking !== thinking)) {
+      throw new Error(t('Active turn changed · not sent', '当前轮次已改变 · 未发送'))
+    }
+    if (current?.readOnly || (commandOwner && sessionAction(tab, 'commands')?.key !== commandOwner)) {
       throw new Error(t('Session permissions changed before sending', '发送前会话权限已改变'))
     }
     if (images && (!model?.available || model.routeId !== routeId || !model.images)) {

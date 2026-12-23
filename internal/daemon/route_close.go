@@ -249,7 +249,7 @@ func (h *handle) releaseRouteWriter(mode releaseMode, reply func(error)) {
 		h.publish()
 	}
 	h.refreshSelectedFile()
-	h.clearRouteSettlement()
+	h.routes.settle = nil
 	h.ops.Go(func() {
 		e := h.releaseRouteInstance(w, instance)
 		h.post(func() {

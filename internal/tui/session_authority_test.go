@@ -44,7 +44,7 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 	send := func(intent string) {
 		t.Helper()
 		x.editor.SetValue(intent + " text")
-		drain(t, m, m.send(false))
+		drain(t, m, m.send(intent == "steer"))
 		var p proto.SubmitParams
 		viewRequest(t, d, proto.MethodSessionSubmit, &p)
 		require.That(t, p.Session == "h" && p.RouteID == "A" && p.Intent == intent && p.Text == intent+" text" && x.editor.Value() == "", p)
@@ -202,7 +202,7 @@ func TestSubmitUnwrittenRestoresBody(t *testing.T) {
 	checkFailedSubmitDraft(t, body, body,
 		"not_accepted", "writer_unavailable", "writer_closed", "binding_changed", "route_unavailable",
 		"history_unavailable", "cleanup_pending", "preparation_failed", "writer_busy", "settings_unconfirmed",
-		"unsupported_thinking", "model_catalog_timeout", "model_catalog_unavailable")
+		"unsupported_thinking", "unsupported_speed", "active_route_mismatch", "model_catalog_timeout", "model_catalog_unavailable")
 }
 
 func checkFailedSubmitDraft(t *testing.T, body, want string, reasons ...string) {

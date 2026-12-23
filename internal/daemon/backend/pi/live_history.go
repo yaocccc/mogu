@@ -123,28 +123,12 @@ func (b *binding) emptyRoot() (driver.History, error) {
 	return driver.History{Fingerprint: session.RootFingerprint(session.Header{ID: b.src.Key.ID, Cwd: b.cwd}), CWD: b.cwd}, nil
 }
 
-// Native state must explicitly report all three activity facts. The field
-// decoder also rejects repeated keys, even if the last value says idle.
-type activityFields struct {
-	IsStreaming, IsCompacting draftField[*bool]
-	PendingMessageCount       draftField[*int]
-}
-
-func (a activityFields) valid() bool {
-	return a.IsStreaming.value != nil && a.IsCompacting.value != nil &&
-		a.PendingMessageCount.value != nil && *a.PendingMessageCount.value >= 0
-}
-
-func (a activityFields) idle() bool {
-	return !*a.IsStreaming.value && !*a.IsCompacting.value && *a.PendingMessageCount.value == 0
-}
-
 func nativeIdle(raw json.RawMessage) (bool, error) {
-	var st activityFields
-	if json.Unmarshal(raw, &st) != nil || !st.valid() {
+	var st session.NativeActivity
+	if json.Unmarshal(raw, &st) != nil || !st.Valid() {
 		return false, errors.New("native idle state unconfirmed")
 	}
-	return st.idle(), nil
+	return st.Idle(), nil
 }
 
 // ConfirmIdle brackets the authenticated native state with the event pump so

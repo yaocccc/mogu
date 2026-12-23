@@ -153,10 +153,8 @@ test('queued next retains its submitted route, can be cancelled, and never reach
     // Stop can appear before the held turn is accepted by the backend.
     await page.locator('[data-role="user"]').filter({hasText:'hold this turn'}).waitFor({timeout:15000})
     await page.getByTestId('composer-input').fill('queue then cancel')
-    // Steer and next are both advertised once the turn patch arrives: Send steers; only Alt+Enter queues, with no extra button.
-    await page.locator('[data-testid="send"][title*="Steer"]').waitFor({ timeout: 5000 })
-    assert.equal(await page.getByRole('button',{name:/Next turn/}).count(),0)
-    await page.getByTestId('composer-input').press('Alt+Enter')
+    await page.getByTestId('steer').waitFor({ timeout: 5000 })
+    await page.getByTestId('send').click()
     await page.getByTestId('queued-message').filter({hasText:'queue then cancel'}).waitFor()
     await page.getByTestId('model-button').click()
     assert.equal(await page.locator('[data-backend="pi"]').count(), 0)

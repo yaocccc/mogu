@@ -13,7 +13,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	frames "github.com/yaocccc/mogu/internal/tui/render/frame"
 	"github.com/yaocccc/mogu/internal/view"
@@ -601,19 +600,13 @@ func (m *Model) welcome(t *tab, w, h int) []string {
 	return out
 }
 
-// Keep only the last native bubble, not a history of queued drafts.
-type nativeQueuePreview struct {
-	messages, lines []string
-	key             string
-	width, maxRows  int
-	theme           config.Theme
-}
-
 // Prefer the author’s copy, then the subscribed preview for other clients.
 func (m *Model) queueLines(t *tab, w int) []string {
 	meta := t.meta()
-	native := slices.Concat(meta.Steering, meta.FollowUp)
-	key := m.keyLabel("app.message.dequeue")
+	key := ""
+	if keys := m.opts.Keys.Keys("app.message.cancelPending"); t.writableOwner() && len(keys) > 0 {
+		key = keyName(keys[0])
+	}
 	height := max(4, min(9, m.height/3))
 	var entries []render.QueueEntry
 	hint := ""
@@ -632,7 +625,7 @@ func (m *Model) queueLines(t *tab, w int) []string {
 		if text == "" {
 			text = m.tr("Message preview unavailable", "暂无消息预览")
 		}
-		if hint == "" && !meta.ReadOnly {
+		if hint == "" && key != "" {
 			hint = key + render.Variant(own, m.tr(" · edit first", " · 编辑首条"), m.tr(" · cancel first", " · 撤回首条"))
 		}
 		detail := line(op.Thinking)
@@ -640,37 +633,6 @@ func (m *Model) queueLines(t *tab, w int) []string {
 			detail = m.routeLabel(t, op.RouteID) + " " + detail
 		}
 		entries = append(entries, render.QueueEntry{Text: text, Detail: detail})
-	}
-	if len(entries) == 0 {
-		if !t.actions().Dequeue {
-			key = ""
-		}
-		if len(native) == 0 {
-			m.queuePreview = nil
-			return nil
-		}
-		p := m.queuePreview
-		if p != nil && p.key == key && p.width == w && p.maxRows == height &&
-			p.theme == m.opts.Theme && slices.Equal(p.messages, native) {
-			return slices.Clone(p.lines)
-		}
-		lines := render.Queued(native, key, w, height, m.opts.Theme)
-		m.queuePreview = &nativeQueuePreview{
-			messages: native, lines: slices.Clone(lines),
-			key: key, width: w, maxRows: height, theme: m.opts.Theme,
-		}
-		return lines
-	}
-	m.queuePreview = nil
-	if len(native) > 0 {
-		first := make([]render.QueueEntry, len(native), len(native)+len(entries))
-		for i, text := range native {
-			first[i].Text = text
-		}
-		entries = append(first, entries...)
-		if hint != "" {
-			hint = key + m.tr(" · cancel first next turn", " · 撤回首条下轮输入")
-		}
 	}
 	return render.QueuedInputs(entries, hint, w, height, m.opts.Theme)
 }

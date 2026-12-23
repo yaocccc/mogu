@@ -322,23 +322,6 @@ describe('owner actions', () => {
     }
   })
 
-  it('does not withdraw an unadvertised native queue or merge an answer after a binding change', async () => {
-    const env = await setup()
-    const over = { ...routed, ...target, steering: ['queued'] }
-    const tab = await liveTab(env, 'h', over)
-    const w = mountComposer(env, tab)
-    await type(w, 'mine')
-    await w.get('textarea').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    expect(env.pending(Methods.SessionDequeue)).toBeUndefined()
-    tab.snapshot = snapshot('h', 2, [], { ...over, actions: { dequeue: true } })
-    const result = env.store.takeBackQueued(tab)
-    tab.snapshot = snapshot('h', 3, [], { ...over, actions: { dequeue: true }, bindingEpoch: 8 })
-    expect((await env.reply(Methods.SessionDequeue, { steering: ['queued'] })).params).toEqual({ session: 'h', target })
-    await result
-    expect(tab.draft).toBe('mine')
-    expect(env.pending(Methods.SessionCancelPending)).toBeUndefined()
-  })
-
   it('does not attach images on a text-only route; switching never discards existing images', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h', routed)
@@ -353,17 +336,15 @@ describe('owner actions', () => {
     expect(env.state.attachmentsOf(tab.id)).toEqual([image])
   })
 
-  it.each(['steer', 'followUp'] as const)('targets the accepted input on explicit %s', async behavior => {
+  it('targets the accepted input on explicit steer', async () => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { ...routed, busy: true, activeThinking: 'medium', thinking: 'off' })
-    tab.staged = { routeId: secondRoute.routeId, thinking: 'high' }
-    const sent = env.store.send(tab.id, 'continue', { behavior })
+    const tab = await liveTab(env, 'h', { ...routed, busy: true, intents: ['steer'], activeThinking: 'medium', thinking: 'off' })
+    const sent = env.store.send(tab.id, 'continue', { behavior: 'steer' })
     await env.reply(Methods.SessionModels, catalog)
     const request = await acceptSubmit(env)
-    expect(request).toMatchObject({ intent: behavior, routeId: firstRoute.routeId, thinking: 'medium' })
+    expect(request).toMatchObject({ intent: 'steer', routeId: firstRoute.routeId, thinking: 'medium' })
     expect(request).not.toHaveProperty('speed')
     expect(await sent).toBe(true)
-    expect(tab.staged).toEqual({ routeId: secondRoute.routeId, thinking: 'high' })
   })
 
   it('keeps the original input when the next route changes during thinking discovery', async () => {
@@ -379,7 +360,7 @@ describe('owner actions', () => {
 
   it.each(['next', 'steer'] as const)('does not send an unsupported active thinking choice on %s', async intent => {
     const env = await setup()
-    const tab = await liveTab(env, 'h', { ...routed, busy: intent === 'steer', activeThinking: 'unsupported' })
+    const tab = await liveTab(env, 'h', { ...routed, busy: intent === 'steer', intents: ['steer'], activeThinking: 'unsupported' })
     const sent = env.store.send(tab.id, 'draft', { behavior: intent === 'steer' ? 'steer' : undefined })
     await env.reply(Methods.SessionModels, catalog)
     expect(await sent).toBe(false)
@@ -409,7 +390,7 @@ describe('owner actions', () => {
     const image = { mimeType: 'image/png', data: 'AAAA', name: 'example', size: 3, id: 'img' }
     env.state.updateImages(tab, [image])
     env.store.setDraft(tab.id, 'keep me')
-    const sent = env.actions.submit(tab, 'keep me')
+    const sent = env.actions.submit(tab, 'keep me', mode === 'steer' ? 'steer' : undefined)
     await env.reply(Methods.SessionModels, { routes: catalog.routes.map(r => ({ ...r, images: r.routeId === (mode === 'staged' ? 'r1' : 'r2') })) })
     expect(await sent).toBe(false)
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
@@ -629,20 +610,29 @@ describe('first send and staged settings', () => {
 })
 
 describe('running sessions', () => {
-  it('steers when that is the only busy intent: no mode switch, Alt+Enter sends nothing', async () => {
+  it('keeps the unsent draft on Alt+Enter without creating a session', async () => {
+    const env = await setup()
+    const tab = env.store.newDraft('/p')
+    const w = mountComposer(env, tab)
+    await type(w, 'not a new turn')
+    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
+    await flush()
+    expect(tab.draft).toBe('not a new turn')
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+  })
+
+  it('queues Enter even when only steer is advertised, and steers on explicit tap', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h2', { ...routed, intents: ['steer'], busy: true, status: 'working' })
     const w = mountComposer(env, tab)
     await type(w, 'turn left')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     await flush()
-    expect(await acceptSubmit(env)).toMatchObject({ text: 'turn left', intent: 'steer' })
-    expect(w.find('[data-testid="behavior"]').exists()).toBe(false)
+    await env.reply(Methods.SessionModels, catalog)
+    expect(await acceptSubmit(env)).toMatchObject({ text: 'turn left', intent: 'next' })
     await type(w, 'later')
-    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
-    await flush()
-    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
-    await w.get('textarea').trigger('keydown', { key: 'Enter' })
+    await w.get('[data-testid="steer"]').trigger('click')
     await flush()
     expect(await acceptSubmit(env)).toMatchObject({ text: 'later', intent: 'steer' })
     // Esc stops the run.
@@ -673,15 +663,14 @@ describe('running sessions', () => {
     expect(submitted(env)).toMatchObject({ text: 'tap', intent: 'next' })
   })
 
-  it('steers on Send and queues only with Alt+Enter, without an extra button or duplicate submissions', async () => {
+  it('steers only with Alt+Enter and queues Send without duplicate submissions', async () => {
     const { env, tab, w } = await routedBusy({ intents: ['steer', 'next'] })
     await type(w, 'later')
-    expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/Steer/)
-    expect(w.findAll('button').some(b => /Next turn/.test(b.text()))).toBe(false)
+    expect(w.get('[data-testid="steer"]').attributes('title')).toMatch(/Alt\+Enter/)
     await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
     await flush()
     await busyCatalog(env)
-    expect(submitted(env)).toMatchObject({ text: 'later', intent: 'next' })
+    expect(submitted(env)).toMatchObject({ text: 'later', intent: 'steer' })
     // While it is on its way neither Alt+Enter nor Send submits again.
     expect(env.store.getTab(tab.id)!.sending).toBe(true)
     await type(w, 'dup')
@@ -693,39 +682,37 @@ describe('running sessions', () => {
     await type(w, 'now')
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
-    expect(submitted(env)).toMatchObject({ text: 'now', intent: 'steer' })
+    expect(submitted(env)).toMatchObject({ text: 'now', intent: 'next' })
   })
 
   it.each([
     ['no intents', [] as string[]],
-    ['steer only', ['steer']],
+    ['next only', ['next']],
   ])('sends nothing the daemon does not advertise: %s', async (_case, intents) => {
     const { env, w } = await routedBusy({ intents })
     await type(w, 'hold')
     await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
     await flush()
-    if (!intents.length) {
-      await w.get('[data-testid="send"]').trigger('click')
-      await flush()
-    }
     expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
     expect(w.get('textarea').element.value).toBe('hold')
-    expect((await import('@/stores/ui')).ui.toasts.at(-1)?.text).toMatch(/No input intent/)
   })
 
-  it('does not guess a steering intent from the file when no intent is available', async () => {
-    const { env, tab, w } = await routedBusy({ file: '/pi' })
-    await type(w, 'wait')
+  it('queues slash prompts even without a busy intent', async () => {
+    const { env, w } = await routedBusy({ file: '/pi' })
+    await type(w, '/review-this later')
     await w.get('[data-testid="send"]').trigger('click')
-    await flush()
-    expect(submitted(env)).toBeUndefined()
-    expect(tab.draft).toBe('wait')
+    await busyCatalog(env)
+    expect(submitted(env)).toMatchObject({ text: '/review-this later', intent: 'next' })
   })
 
   it('a staged route change stays the next turn for a tap', async () => {
     const { env, tab, w } = await routedBusy({ intents: ['steer', 'next'] })
     tab.staged = { routeId: 'other' }
     await type(w, 'switch')
+    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
+    expect(submitted(env)).toBeUndefined()
+    expect(w.get('textarea').element.value).toBe('switch')
+    expect(w.find('[data-testid="steer"]').exists()).toBe(false)
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
     await busyCatalog(env)
@@ -733,9 +720,13 @@ describe('running sessions', () => {
   })
 
   it('a staged thinking change forces next instead of steering the active turn', async () => {
-    const { env, tab, w } = await routedBusy({ intents: ['steer', 'next', 'followUp'], activeThinking: 'low' })
+    const { env, tab, w } = await routedBusy({ intents: ['steer', 'next'], activeThinking: 'low' })
     tab.staged = { routeId: 'r', thinking: 'high' }
     await type(w, 'deeper')
+    await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
+    expect(submitted(env)).toBeUndefined()
+    expect(w.get('textarea').element.value).toBe('deeper')
+    expect(w.find('[data-testid="steer"]').exists()).toBe(false)
     expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/next turn/)
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
@@ -743,40 +734,6 @@ describe('running sessions', () => {
     if (env.pending(Methods.SessionModels)) await env.reply(Methods.SessionModels, { routes: [route] })
     await flush()
     expect(submitted(env)).toMatchObject({ text: 'deeper', intent: 'next', thinking: 'high' })
-  })
-
-  it('chooses followUp only when neither steer nor next is advertised while running', async () => {
-    const { env, w } = await routedBusy({ intents: ['followUp'] })
-    await type(w, 'after')
-    expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/follow-up/)
-    await w.get('[data-testid="send"]').trigger('click')
-    await flush()
-    expect(submitted(env)).toMatchObject({ text: 'after', intent: 'followUp' })
-  })
-
-  it('takes queued messages back into the draft with Alt+Up', async () => {
-    const env = await setup()
-    const tab = await liveTab(env, 'h3', { actions: { dequeue: true }, busy: true, steering: ['first'], followUp: ['second'] })
-    const w = mountComposer(env, tab)
-    await type(w, 'mine')
-    // The queue is shown in the conversation only, not above the input.
-    expect(w.find('[data-testid="queue"]').exists()).toBe(false)
-    await w.get('textarea').trigger('keydown', { key: 'ArrowUp', altKey: true })
-    await flush()
-    await env.reply(Methods.SessionDequeue, { steering: ['first'], followUp: ['second'] })
-    expect(env.store.getTab(tab.id)!.draft).toBe('first\n\nsecond\n\nmine')
-  })
-
-  it('takeBackQueued (the conversation\'s Take back) puts the queue in front of the draft; no /dequeue', async () => {
-    const env = await setup()
-    expect(env.ext.findCommand('dequeue')).toBeUndefined()
-    const tab = await liveTab(env, 'h6', { actions: { dequeue: true }, busy: true, steering: ['first'], followUp: ['second'] })
-    env.store.setDraft(tab.id, 'mine')
-    void env.store.takeBackQueued(env.store.getTab(tab.id)!)
-    await flush()
-    const f = await env.reply(Methods.SessionDequeue, { steering: ['first'], followUp: ['second'] })
-    expect(f.params).toEqual({ session: 'h6', target: { phase: 'live', bindingEpoch: 0 } })
-    expect(env.store.getTab(tab.id)!.draft).toBe('first\n\nsecond\n\nmine')
   })
 
   it('sends attached images and keeps them when sending fails', async () => {
@@ -1006,6 +963,9 @@ describe('daemon plugins', () => {
     await type(w, '/review pending')
     expect(w.findAll('button').some(b => b.text() === 'Next')).toBe(false)
     await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
+    expect(env.pending(Methods.PluginsRun)).toBeUndefined()
+    expect(tab.draft).toBe('/review pending')
+    await w.get('[data-testid="send"]').trigger('click')
     expect((await env.reply(Methods.PluginsRun, {})).params).toEqual({ session: 'h-plugins', bindingEpoch: 0, name: 'tools.review', args: 'pending' })
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     await type(w, '/tools.new')
@@ -1695,16 +1655,13 @@ describe('route panel', () => {
     expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
     await submit('L', 'fast')
     expect(await second).toBe(true)
-    tab.staged = { routeId: 'later', thinking: 'high' }
-    for (const behavior of ['steer', 'followUp'] as const) {
-      const sent = env.store.send(tab.id, 'continue', { behavior })
-      const params = env.pending(Methods.SessionSubmit)?.params
-      expect(params).toMatchObject({ intent: behavior, routeId: 'r' })
-      expect(params).not.toHaveProperty('thinking')
-      await submit('L')
-      expect(await sent).toBe(true)
-    }
-    tab.staged = {}
+    tab.snapshot!.meta.busy = true
+    tab.snapshot!.meta.intents = ['steer']
+    const steering = env.store.send(tab.id, 'continue', { behavior: 'steer' })
+    expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ intent: 'steer', routeId: 'r' })
+    await submit('L')
+    expect(await steering).toBe(true)
+    tab.snapshot!.meta.busy = false
     env.state.nativeSpeedRow(tab)!.chooseNative!('normal')
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('normal')
     const standard = env.store.send(tab.id, 'standard')

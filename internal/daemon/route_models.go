@@ -80,7 +80,7 @@ func (h *handle) resolveRoute(ctx context.Context, id, thinking string) (proto.M
 		return findInRoutes(h.routes.catalog, id, thinking)
 	}
 	// A binding change may have evicted picker rows since registration.
-	// At dequeue the immutable operation carries its original model metadata.
+	// At dispatch the input still carries its original model metadata.
 	// The destination binding still has to validate it before the native write.
 	if j := h.routes.sending; j != nil && j.route.RouteID == id && j.op.Thinking == thinking {
 		return j.route, nil

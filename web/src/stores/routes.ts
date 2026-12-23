@@ -51,12 +51,6 @@ export function nextRoute(tab: Tab | null) {
   return route?.available ? { ...choice, thinking: preferredThinking(route, choice.thinking) } : choice
 }
 
-export function needsNextTurn(tab: Tab | null) {
-  const meta = tab?.snapshot?.meta
-  const route = nextRoute(tab)
-  return !!meta && !!route.routeId && (route.routeId !== meta.activeRoute ||
-    (route.thinking || '') !== (meta.activeThinking || ''))
-}
 export const identity = (s: { logicalId?: string; file?: string }) => s.logicalId ? 'logical:' + s.logicalId : ''
 export function newOperationId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')

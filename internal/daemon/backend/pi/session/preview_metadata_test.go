@@ -64,7 +64,7 @@ func TestPreviewMetadataColdAndPreloaded(t *testing.T) {
 	base := State{
 		Model:    ModelInfo{ID: "unrelated", Provider: "unrelated", Name: "old name", ContextWindow: 999999},
 		Thinking: "xhigh", Stats: Stats{Input: 999999, ContextTokens: &staleTokens, ContextPercent: &stalePercent, ContextWindow: 999999},
-		Busy: true, Steering: []string{"local queue"},
+		Busy: true,
 	}
 	cold, _ := applyMetadataPreview(t, path, base)
 	require.Thatf(t, cold.Model == (ModelInfo{Provider: "openai-codex", ID: "saved-model"}) && cold.Thinking == "off", "wrong branch/model/thinking or stale model limits: %+v %q", cold.Model, cold.Thinking)
@@ -75,7 +75,7 @@ func TestPreviewMetadataColdAndPreloaded(t *testing.T) {
 		Cost: 6.5, HasCost: true, ContextTokens: &wantTokens,
 	}
 	require.Thatf(t, reflect.DeepEqual(cold.Stats, wantStats) && cold.MessageCount == 6, "wrong native totals or branch record count: stats=%+v count=%d", cold.Stats, cold.MessageCount)
-	require.That(t, cold.Busy && reflect.DeepEqual(cold.Steering, base.Steering), "disk metadata changed backend/queue authority")
+	require.That(t, cold.Busy, "disk metadata changed backend activity")
 
 	_, preloaded := applyMetadataPreview(t, path, State{})
 	warm := base

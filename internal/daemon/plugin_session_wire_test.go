@@ -184,7 +184,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	check(live, proto.PhaseLive, "4")
 
 	// Rejection without a native start leaves the recorded branch current.
-	e.submit(live.Session, e.pi, "reject", "/reject-steer", "failed")
+	e.submit(live.Session, e.pi, "reject", "/reject-prompt", "failed")
 	// The failed receipt precedes the asynchronous restoration of Pi actions.
 	// Wait for that revision before the plugin captures its snapshot twice.
 	rejected := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {

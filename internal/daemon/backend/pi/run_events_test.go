@@ -33,7 +33,7 @@ func TestPiSettleAfterAgentEnd(t *testing.T) {
 	var run runEvents
 	run.translate([]byte(`{"type":"agent_start"}`))
 	run.translate([]byte(`{"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}`))
-	// Post-processing and queued input may still be active at agent_end.
+	// Post-processing and retries may still be active at agent_end.
 	ev, emitted := run.translate([]byte(`{"type":"agent_end"}`))
 	require.That(t, !emitted || ev.Kind != driver.TurnEnded, "agent_end consumed the unkeyed turn before agent_settled")
 	ev, emitted = run.translate([]byte(`{"type":"agent_settled"}`))

@@ -35,7 +35,6 @@ def schedule(names, slots, cache):
         'TestCodexFirstSendModelCheck': 2.5,
         'TestKittyDrawCellSize': 4.0 if 'race' in cache.name else 0.8,
         'TestDashboardLayoutNeverOverflows': 1.5 if 'race' in cache.name else 0.3,
-        'TestNativeQueuePreviewReuse': 3.5 if 'race' in cache.name else 0.7,
         'TestSessionForcedCloseReportsFailureWithoutBlockingReopen': 2,
         'TestCloseReclaimsDescendants': 2,
         'TestSlowPreACKDialog': 1.4,

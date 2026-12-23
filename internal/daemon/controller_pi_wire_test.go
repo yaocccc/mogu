@@ -193,36 +193,33 @@ func TestControllerPiSettlement(t *testing.T) {
 func (e edgeFixture) activePiMeta(h string) proto.SessionMeta {
 	e.w.t.Helper()
 	m := e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Intents) > 0 }).Meta
-	require.That(e.w.t, slices.Equal(m.Intents, []string{"next", "steer", "followUp"}), m.Intents)
+	require.That(e.w.t, slices.Equal(m.Intents, []string{"next"}), m.Intents)
 	return m
 }
 
-func TestControllerPiSteerPendingIdle(t *testing.T) {
+// This writer has no way to pin a prompt to the running turn. A rejected
+// intent must neither write nor reserve the operation ID for a later next.
+func TestControllerPiNextOnly(t *testing.T) {
 	e, m := controllerPi(t)
 	h := m.Session
 	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
-	e.activePiMeta(h)
-	pid, _ := e.piCalls(t)
-	gate := filepath.Join(e.root, "hold-controller-idle")
-	require.NoError(t, os.WriteFile(gate, nil, 0600))
-	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
-	waitControllerIdleRefusal(t, e, m.LogicalID)
-	e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Busy && slices.Equal(s.Meta.Intents, []string{"next"})
-	})
-	in := proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "late", Intent: "steer", Text: "too late"}
-	er := e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
-	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "active_route_mismatch", er)
-	in.OperationID, in.Intent = "next", "followUp"
-	er = e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
-	require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "active_route_mismatch", er)
-	// The rejected followUp must not reserve the next operation ID.
-	_, inputs := e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"/controller-hold"}) && e.op("run").State == "accepted", inputs)
-	e.submit(h, e.pi, "next", "queued", "queued")
-	require.NoError(t, os.Remove(gate))
+	meta := e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && len(s.Meta.Intents) > 0
+	}).Meta
+	require.That(t, slices.Equal(meta.Intents, []string{"next"}), meta.Intents)
+	in := proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "later", Text: "same text", Intent: "followUp"}
+	e.w.fails(proto.CodeBadRequest, proto.MethodSessionSubmit, in)
+	e.w.fails(proto.CodeUnknownMethod, "session.dequeue", proto.SessionRef{Session: h})
+	in.Intent = "steer"
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, in)
+	in.Intent = "next"
+	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, in)
+	require.That(t, op.State == "queued", op)
+	e.requirePiInputs(t, "/controller-hold")
+	e.settle(t)
 	e.await(t, "run", "completed")
-	e.await(t, "next", "completed")
+	e.await(t, "later", "completed")
+	e.requirePiInputs(t, "/controller-hold", in.Text)
 }
 
 func TestControllerPiAbortQueue(t *testing.T) {
@@ -230,27 +227,14 @@ func TestControllerPiAbortQueue(t *testing.T) {
 	h := m.Session
 	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
 	meta := e.activePiMeta(h)
-	in := proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "steer", Intent: "steer", Text: "steer once"}
-	op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, in)
-	require.That(t, op.State == "accepted", op)
-	// This steer has already joined the turn when it is aborted.
-	// TestAbortQueueStatus covers unconsumed inputs left in the native queue.
-	e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Busy && slices.Equal(s.Meta.Steering, []string{in.Text})
-	})
-	e.control(t, e.piControlRef(t), `{"type":"fixture_consume_steer"}`)
-	e.w.until(h, 2*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Busy && len(s.Meta.Steering) == 0
-	})
 	e.submit(h, e.pi, "later", "after", "queued")
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &meta.BindingEpoch, Operation: "run"}, nil)
 	e.await(t, "run", "failed")
-	e.await(t, "steer", "failed")
+	e.requirePiInputs(t, "/controller-hold")
 	require.That(t, e.w.snapshot(h).Meta.QueuePaused && e.op("later").State == "queued", "abort did not pause next")
 	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
 	e.await(t, "later", "completed")
-	_, calls := e.piCalls(t)
-	require.That(t, slices.Equal(calls, []string{"/controller-hold", "steer once", "after"}), calls)
+	e.requirePiInputs(t, "/controller-hold", "after")
 }
 
 func TestControllerPiStaleAbort(t *testing.T) {
@@ -261,18 +245,29 @@ func TestControllerPiStaleAbort(t *testing.T) {
 			e.submit(h, e.pi, "run", "/controller-hold", "accepted")
 			pid, _ := e.piCalls(t)
 			if paused {
-				op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "reject", Intent: "steer", Text: "/reject-steer"})
-				require.That(t, op.State == "failed" && e.w.snapshot(h).Meta.QueuePaused, op)
+				// A rejected abort pauses delivery without ending the run.
+				e.submit(h, e.pi, "later", "after", "queued")
+				require.NoError(t, os.WriteFile(filepath.Join(e.root, "reject-abort"), nil, 0600))
+				er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h}), nil)
+				active := e.w.snapshot(h).Meta
+				require.That(t, er != nil && active.QueuePaused && active.Busy && active.Status == proto.StatusWorking, er, active)
+				require.That(t, commands(t, e.root, "abort") == 1, "abort never reached Pi")
 			}
-			e.submit(h, e.pi, "later", "after", "queued")
 			gate := filepath.Join(e.root, "hold-controller-idle")
 			require.NoError(t, os.WriteFile(gate, nil, 0600))
+			aborts := commands(t, e.root, "abort")
 			epoch := e.w.snapshot(h).Meta.BindingEpoch
 			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
 			waitControllerIdleRefusal(t, e, m.LogicalID)
+			if !paused {
+				// A terminal event alone must not release a newly submitted next.
+				e.submit(h, e.pi, "later", "after", "queued")
+			}
 			er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "run", BindingEpoch: &epoch}), nil)
 			require.That(t, er != nil && er.Reason == "stale_operation", er)
+			require.That(t, commands(t, e.root, "abort") == aborts, "stale abort reached Pi")
 			require.That(t, e.op("run").State == "accepted" && e.op("later").State == "queued", "advanced without idle")
+			e.requirePiInputs(t, "/controller-hold")
 			require.NoError(t, os.Remove(gate))
 			e.await(t, "run", "completed")
 			meta := e.w.snapshot(h).Meta
@@ -282,6 +277,7 @@ func TestControllerPiStaleAbort(t *testing.T) {
 				e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: h}, nil)
 			}
 			e.await(t, "later", "completed")
+			e.requirePiInputs(t, "/controller-hold", "after")
 		})
 	}
 }
@@ -292,25 +288,6 @@ func TestControllerPiHandled(t *testing.T) {
 	e.submit(m.Session, e.pi, "extension", "/fixture-handled", "completed")
 	after := e.w.snapshot(m.Session)
 	require.That(t, len(before.Items) == len(after.Items) && !after.Meta.Busy && len(after.Meta.PendingOperations) <= 0, after.Meta)
-}
-func TestRejectedControlDoesNotFailTurn(t *testing.T) {
-	for _, mode := range []string{"abort", "steer"} {
-		t.Run(mode, func(t *testing.T) {
-			e, m := controllerPi(t)
-			e.submit(m.Session, e.pi, "original", "/controller-hold", "accepted")
-			pid, _ := e.piCalls(t)
-			if mode == "abort" {
-				require.NoError(t, os.WriteFile(filepath.Join(e.root, "reject-abort"), nil, 0600))
-				er := e.w.wait(e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: m.Session}), nil)
-				require.That(t, er != nil, "abort not rejected")
-			} else {
-				op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: m.Session, OperationID: "steer", RouteID: e.pi, Intent: "steer", Text: "/reject-steer"})
-				require.That(t, op.State == "failed", op)
-			}
-			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
-			e.await(t, "original", "completed")
-		})
-	}
 }
 
 func TestControllerPiPublicErrorsAreBodyFree(t *testing.T) {

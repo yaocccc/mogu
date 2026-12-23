@@ -92,8 +92,8 @@ for line in sys.stdin:
         emit({'type': 'message_end', 'message': reply['message']})
         emit({'type': 'agent_settled'})
         data = {'disposition': 'started'}
-    elif typ in ('abort', 'clear_queue'):
-        data = {'steering': [], 'followUp': []} if typ == 'clear_queue' else {}
+    elif typ == 'abort':
+        data = {}
     else:
         error = 'Unsupported fake command: ' + typ
     if error:

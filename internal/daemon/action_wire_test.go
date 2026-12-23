@@ -41,7 +41,6 @@ func TestUndeclaredActions(t *testing.T) {
 			method, native, code string
 		}{
 			{proto.MethodSessionCommands, "get_commands", proto.CodeUnavailable},
-			{proto.MethodSessionDequeue, "clear_queue", proto.CodeUnavailable},
 			{proto.MethodSessionCompact, "compact", proto.CodeBadRequest},
 		} {
 			before := len(p.journal(tc.native))
@@ -74,7 +73,7 @@ func TestUndeclaredActions(t *testing.T) {
 		require.That(t, err != nil && err.Reason == "unsupported_fork" && len(p.journal("get_entries")) == before, err, before, len(p.journal("get_entries")))
 
 		e.submit(m.Session, e.pi, "active", "/controller-hold", "accepted")
-		in := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "later", Intent: "followUp", Text: "unavailable"}
+		in := proto.SubmitParams{Session: m.Session, RouteID: e.pi, OperationID: "later", Intent: "steer", Text: "unavailable"}
 		err = e.w.wait(e.w.send(proto.MethodSessionSubmit, in), nil)
 		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "unsupported_intent", err)
 		e.submit(m.Session, e.pi, "later", "after", "queued")
@@ -96,7 +95,7 @@ func TestActionCeilingIsNotABinding(t *testing.T) {
 	fake := drivertest.New(drivertest.Config{Kind: "custom", Namespace: "one", Models: []driver.Model{{Provider: "p", ID: "m"}}})
 	cfg := routeWireConfig(t, t.TempDir(), driver.Instance{
 		ID: "other", Kind: "custom", Driver: fake, Health: driver.Ready,
-		Capabilities: driver.Capabilities{Fork: true, Compact: true, CompactInstructions: true, Commands: true, Dequeue: true},
+		Capabilities: driver.Capabilities{Fork: true, Compact: true, CompactInstructions: true, Commands: true},
 	})
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
@@ -121,7 +120,7 @@ func TestActionCeilingIsNotABinding(t *testing.T) {
 	require.That(t, len(before.Meta.Intents) == 1 && before.Meta.Intents[0] == "next" &&
 		before.Meta.Actions == (proto.SessionActions{}), "missing or stale permission patch", before.Meta.Actions, before.Meta.Intents)
 	require.That(t, m.Phase == proto.PhaseLive && !m.ReadOnly && m.Actions == (proto.SessionActions{}), m.Actions)
-	for _, method := range []string{proto.MethodSessionCompact, proto.MethodSessionCommands, proto.MethodSessionDequeue} {
+	for _, method := range []string{proto.MethodSessionCompact, proto.MethodSessionCommands} {
 		w.fails(proto.CodeUnavailable, method, proto.SessionRef{Session: h})
 	}
 	c := fake.Counts()
@@ -154,7 +153,7 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 		ready := b.until(h.Session, 3*time.Second, func(s proto.Snapshot) bool {
 			return s.Meta.Actions.Commands && s.Meta.Actions.CompactInstructions
 		}).Meta
-		require.That(t, ready.Actions.Compact && ready.Actions.Fork && !ready.Actions.Dequeue, ready.Actions)
+		require.That(t, ready.Actions.Compact && ready.Actions.Fork, ready.Actions)
 		b.call(proto.MethodSessionCommands, proto.SessionRef{Session: h.Session}, nil)
 	})
 	t.Run("cold", func(t *testing.T) {
@@ -188,7 +187,6 @@ func TestStaleNativeActions(t *testing.T) {
 	}{
 		{proto.MethodSessionCommands, "get_commands", "bindingEpoch", "stale_binding"},
 		{proto.MethodSessionCompact, "compact", "phase", "stale_binding"},
-		{proto.MethodSessionDequeue, "clear_queue", "phase", "stale_binding"},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			p := piScenarioFixture(t, "Actions", 0)

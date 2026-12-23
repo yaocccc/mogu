@@ -365,7 +365,6 @@ def map_go_e2e(path: str) -> list[str]:
     if path.startswith("internal/daemon/handoff/") or path in (
         "internal/daemon/native_handoff.go",
         "internal/daemon/route_models.go",
-        "internal/daemon/speed.go",
     ):
         return ["e2e/multi-backend.spec.mjs"]
     if path in ("internal/daemon/route_dialog.go", "internal/daemon/interaction.go",
@@ -377,7 +376,7 @@ def map_go_e2e(path: str) -> list[str]:
                 "internal/daemon/projection.go", "internal/daemon/stream_display.go"):
         return ["e2e/transcript.spec.mjs"]
     if path in ("internal/daemon/route_send.go", "internal/daemon/input_queue.go",
-                "internal/daemon/route_dequeue.go", "internal/daemon/route_commands.go",
+                "internal/daemon/route_state.go", "internal/daemon/route_commands.go",
                 "internal/daemon/route_compact.go", "internal/daemon/files.go"):
         return ["e2e/composer.spec.mjs"]
     if path in ("internal/daemon/projects.go", "internal/daemon/indexed_titles.go",

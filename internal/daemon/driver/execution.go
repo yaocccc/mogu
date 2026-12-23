@@ -8,9 +8,9 @@ import "context"
 // duplicate HistoryStable filtering and failure reset on healthy open are
 // built-in daemon rules.
 type ExecutionPolicy struct {
-	UnkeyedTurns     bool // pair admitted start/end edges and require independent idle proof
-	PrimaryStopQueue bool // primary file owner waits for abort and retained queue clearance
-	LateTurnReceipt  bool // an interrupted send can still prove a turn ID
+	UnkeyedTurns    bool // pair admitted start/end edges and require independent idle proof
+	WaitForAbort    bool // settlement must not overtake the primary writer’s abort response
+	LateTurnReceipt bool // an interrupted send can still prove a turn ID
 
 	EOF                 EOFPolicy
 	FenceCleanupFailure bool

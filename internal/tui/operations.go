@@ -139,7 +139,8 @@ func commonAdmissionRefusal(e *proto.Error) bool {
 // dispatch permit (or a definite negative write receipt) return the body.
 func failedBeforeWrite(reason string) bool {
 	return slices.Contains([]string{"not_accepted", "writer_unavailable", "writer_closed", "preparation_failed", "writer_busy", "settings_unconfirmed",
-		"route_unavailable", "unsupported_images", "unsupported_thinking", "binding_changed", "history_unavailable", "cleanup_pending",
+		"route_unavailable", "unsupported_images", "unsupported_thinking", "unsupported_speed", "active_route_mismatch",
+		"binding_changed", "history_unavailable", "cleanup_pending",
 		"model_catalog_timeout", "model_catalog_unavailable", "handoff_required", "dispatch_fenced", "dispatch_paused"}, reason)
 }
 
@@ -325,14 +326,16 @@ func (m *Model) reconcileOperations(t *tab) tea.Cmd {
 }
 
 var unsentReasons = map[string]text{
-	"settings_unconfirmed": {"Could not confirm the model or thinking level. Check your selection and send again.", "无法确认模型或思考档位，请核对后重新发送。"},
-	"unsupported_thinking": {"The selected model does not support this thinking level. Choose another in /model.", "当前模型不支持所选思考档位，请在 /model 中重选。"},
-	"unsupported_images":   {"Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。"},
-	"handoff_required":     {"This session belongs to another backend. Use /handoff to prepare a new draft on another backend.", "该会话归属其他后端。请使用 /handoff 为其他后端准备新草稿。"},
+	"settings_unconfirmed":  {"Could not confirm the model or thinking level. Check your selection and send again.", "无法确认模型或思考档位，请核对后重新发送。"},
+	"unsupported_thinking":  {"The selected model does not support this thinking level. Choose another in /model.", "当前模型不支持所选思考档位，请在 /model 中重选。"},
+	"unsupported_speed":     {"This model no longer supports the chosen speed.", "当前模型已不支持所选速度。"},
+	"active_route_mismatch": {"The active turn changed before steering.", "发送引导前，当前轮次已改变。"},
+	"unsupported_images":    {"Choose a model that accepts images or remove the attachments.", "请选择支持图片的模型，或移除图片附件。"},
+	"handoff_required":      {"This session belongs to another backend. Use /handoff to prepare a new draft on another backend.", "该会话归属其他后端。请使用 /handoff 为其他后端准备新草稿。"},
 }
 
 func (m *Model) unsentWarning(t *tab, reason string) string {
-	if reason == "unsupported_thinking" && t != nil {
+	if t != nil && (reason == "unsupported_thinking" || reason == "unsupported_speed") {
 		t.footer.invalidateModels()
 		t.footer.refresh = true
 	}
@@ -400,34 +403,16 @@ func (m *Model) operationUpdate(t *tab, s proto.OperationStatus) tea.Cmd {
 	return nil
 }
 
-func nextIntent(intents []string) string {
-	if intents == nil || slices.Contains(intents, "next") {
-		return "next"
-	}
-	return ""
-}
-
-func routedIntent(t *tab, follow bool) string {
+func (m *Model) canSteer(t *tab) bool {
 	s := t.meta()
-	// A different local route or effort must wait its turn.
-	if s.ActiveRoute == "" || t.nextRouteID != "" && (t.nextRouteID != s.ActiveRoute || t.nextThinking != s.ActiveThinking) {
-		return nextIntent(s.Intents)
+	if !t.writableOwner() || !s.Busy || s.ActiveRoute == "" || !slices.Contains(s.Intents, "steer") {
+		return false
 	}
-	if follow {
-		if slices.Contains(s.Intents, "followUp") {
-			return "followUp"
-		}
-		return nextIntent(s.Intents)
+	if t.nextRouteID == "" {
+		return true
 	}
-	if !s.Busy || s.Intents == nil {
-		return nextIntent(s.Intents)
-	}
-	for _, candidate := range []string{"steer", "next", "followUp"} {
-		if slices.Contains(s.Intents, candidate) {
-			return candidate
-		}
-	}
-	return ""
+	r, level := m.nextRoute(t)
+	return r.RouteID == s.ActiveRoute && t.nextThinking == s.ActiveThinking && level == s.ActiveThinking
 }
 
 func (m *Model) turnSettings(t *tab, intent string) turnSettings {
@@ -488,13 +473,6 @@ func (m *Model) checkRouteSend(t *tab, settings turnSettings, intent string, ima
 		return false
 	}
 	return true
-}
-func (m *Model) cancelNext(t *tab) tea.Cmd {
-	if queued := t.queuedNextOperations(); len(queued) > 0 {
-		o := queued[0]
-		return m.call(request{method: proto.MethodSessionCancelPending, session: t.session, tab: t.id, op: o.OperationID}, proto.OperationRef{Session: t.session, OperationID: o.OperationID})
-	}
-	return m.warn(m.tr("No matching unsent operation", "没有匹配的未发送操作"))
 }
 
 const (

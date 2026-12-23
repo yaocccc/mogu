@@ -29,7 +29,6 @@ var (
 	_ driver.LiveHistoryReader    = (*binding)(nil)
 	_ driver.LiveCatalog          = (*binding)(nil)
 	_ driver.CommandSource        = (*binding)(nil)
-	_ driver.Dequeuer             = (*binding)(nil)
 	_ driver.Compactor            = (*binding)(nil)
 	_ driver.Forker               = (*binding)(nil)
 	_ driver.Responder            = (*binding)(nil)
@@ -51,7 +50,7 @@ func (d *Driver) DashboardSource(owner driver.Driver) (string, session.ActivityS
 func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 	return driver.ExecutionPolicy{
 		UnkeyedTurns:        true,
-		PrimaryStopQueue:    true,
+		WaitForAbort:        true,
 		EOF:                 driver.FencedReleaseOnEOF,
 		FenceCleanupFailure: true,
 		RetireUnwatched:     true,
@@ -61,9 +60,9 @@ func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 // Capabilities reports the same instance ceiling for either execution path.
 func Capabilities() driver.Capabilities {
 	return driver.Capabilities{
-		SetThinking: true, Images: true, Steer: true,
+		SetThinking: true, Images: true,
 		Fork: true, Compact: true, CompactInstructions: true,
-		Commands: true, Dequeue: true, FollowUp: true,
+		Commands: true,
 
 		RequireVerifiedSettings: true,
 	}

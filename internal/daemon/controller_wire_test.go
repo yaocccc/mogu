@@ -221,7 +221,7 @@ func (p *piScenarioRun) hold() {
 	// published identity rather than racing the draft's background probe.
 	p.emit(`{"type":"entry_appended"}`)
 	p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Availability == "available" && s.Meta.Busy && slices.Contains(s.Meta.Intents, "steer")
+		return s.Meta.Availability == "available" && s.Meta.Busy && slices.Equal(s.Meta.Intents, []string{"next"})
 	})
 }
 

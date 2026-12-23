@@ -182,12 +182,10 @@ const (
 )
 
 // Disposition describes what the backend did with an accepted input.
-// A native queue is distinct from the daemon's pending operations.
 type Disposition string
 
 const (
 	Started Disposition = "started" // belongs to a new or running turn
-	Queued  Disposition = "queued"  // admitted to a native input queue
 	Handled Disposition = "handled" // completed without a turn
 )
 

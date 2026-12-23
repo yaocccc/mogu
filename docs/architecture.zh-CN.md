@@ -107,10 +107,10 @@ Mogu 将三种寿命不同的对象严格拆开：
 
 `mogud` 通过后端中立的内存 `InputQueue` 独占管理普通待派发（`next`）输入（单会话上限 8 条 / 16 MiB，全局上限 64 MiB；消息正文与附件绝不持久化到 SQLite）：
 
-- 普通提交仅在会话无活跃轮次、无未完成结算探针、无在途派发且队列为空时立即执行；否则按 FIFO 追加至会话队列，并在登记时冻结路由、思考档位与速度设置。每条 `session.submit` 自带 `routeId`、可选 `thinking` 和仅限 `next` 的可选 `speed`；daemon 不维护共享选模。
+- 普通提交仅在会话无活跃轮次、无未完成结算探针、无在途派发且队列为空时立即执行；否则按 FIFO 追加至会话队列，并在登记时冻结路由、思考档位、速度、图片和操作 ID。每条 `session.submit` 自带 `routeId`、可选 `thinking` 和仅限 `next` 的可选 `speed`；daemon 不维护共享选模。
 - 队头处于预检阶段（写者打开、模型核验或原生 preflight）时，`mogud` 持续保留其单会话与全局队列容量，避免同会话或跨会话提交抢占额度；在进入 `send_attempting` 之前支持 `session.cancelPending` 本地撤销（确保不向原生后端发送 prompt，同时取消不再需要的预检查询）；若在原生写入开始前触发 `session.abort` 或只读预检阶段写者关闭，队头保序退回暂停队列且不泄漏原生发送。
-- 可选的原生 `steer` 与 `followUp` 必须命中已核验的活跃写者、活跃轮次及该轮请求的 `activeRoute` 和 `activeThinking`；原生队列追踪与撤回（`session.dequeue`）隔离在 `route_dequeue.go` 中，与普通本地队列的取消/恢复（`session.cancelPending` / `session.resumePending`）严格区分。
-- 业务级排队仅适用于普通 `next` 输入（`InputQueue`）。控制操作（如 `session.compact`、冷写者打开阶段的 `session.commands`、`session.dequeue` 与 `session.fork`）不形成等待队列：手动压缩仅在现有活跃、空闲且已发布的写者上立即执行（冷会话与未发布草稿直接返回 `unavailable` 且不启动写者），单会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发控制请求一律立即返回 `busy`（`session.fork` 作为例外沿用 `unavailable` / `fork_changed` 错误契约，提示调用方在压缩或写者打开完成后重新选择轮次）。
+- 显式 `steer` 须由已核验的写者锁定运行中的轮次 ID，并完全匹配该轮请求的 `activeRoute` 和 `activeThinking`。插话不带速度，不排队也不转为 `next`。`session.cancelPending` 和 `session.resumePending` 仅操作 daemon 的 FIFO。
+- 业务级排队仅适用于普通 `next` 输入（`InputQueue`）。控制操作（如 `session.compact`、冷写者打开阶段的 `session.commands` 与 `session.fork`）不形成等待队列：手动压缩仅在现有活跃、空闲且已发布的写者上立即执行（冷会话与未发布草稿直接返回 `unavailable` 且不启动写者），单会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发控制请求一律立即返回 `busy`（`session.fork` 作为例外沿用 `unavailable` / `fork_changed` 错误契约，提示调用方在压缩或写者打开完成后重新选择轮次）。
 
 ### 跨实例交接
 

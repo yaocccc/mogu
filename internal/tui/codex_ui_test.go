@@ -57,7 +57,7 @@ func TestCodexNativeSpeedPersists(t *testing.T) {
 	m, x = session()
 	row, _ := m.fastRow(x)
 	require.That(t, row.value == "fast" && m.submitStep(x, m.turnSettings(x, "next"), "next", "a", "a", nil).p.(proto.SubmitParams).Speed == "fast", row)
-	require.That(t, m.submitStep(x, m.turnSettings(x, "followUp"), "followUp", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "speed on followUp")
+	require.That(t, m.submitStep(x, m.turnSettings(x, "steer"), "steer", "a", "a", nil).p.(proto.SubmitParams).Speed == "", "speed on steer")
 	draft := newTab()
 	draft.id, draft.cwd = 2, "/w"
 	row, _ = m.fastRow(draft)

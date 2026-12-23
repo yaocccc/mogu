@@ -1,8 +1,7 @@
 // The input box against the fake Pi: completion, model panel, steering and
 // stopping a run, attachments, phone layout and dark theme, the controls in
 // the box and the state under it (context ring, Git, hints) at every
-// conversation width, read-only, and queued messages (shown in the
-// conversation only) with Take back.
+// conversation width, read-only, and queued messages in the conversation.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -59,7 +58,7 @@ async function modelIs(page, model, thinking) {
   )
 }
 
-test('completion, model panel, steering and stopping', async () => {
+test('completion, model panel, next-only sending and stopping', async () => {
   const { context, page, errors } = await site.open()
   const input = page.getByTestId('composer-input')
   await sendSettled(page, 'hi')
@@ -68,6 +67,10 @@ test('completion, model panel, steering and stopping', async () => {
 
   // The terminal text precedes settlement and the daemon's action grants.
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
+  await input.fill('/new')
+  await input.press('Alt+Enter')
+  assert.equal(await input.inputValue(), '/new')
+  assert.equal(await page.getByTestId('steer').count(), 0)
   // "/" lists client commands (and Pi's, none here).
   await input.fill('/')
   await page.getByTestId('completion').waitFor()
@@ -134,10 +137,17 @@ test('completion, model panel, steering and stopping', async () => {
   await send(page, '/mogu-stream-until-abort')
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   await page.getByText('slow2').first().waitFor({ timeout: 10000 })
-  await input.fill('steer me')
+  // This writer cannot pin a steer to a turn. Alt+Enter must not fall back
+  // to a second prompt; ordinary Enter enqueues the same draft exactly once.
+  await input.fill('next from keyboard')
+  assert.equal(await page.getByTestId('steer').count(), 0)
+  await input.press('Alt+Enter')
+  assert.equal(await input.inputValue(), 'next from keyboard')
+  assert.equal(await page.getByTestId('queued-message').count(), 0)
   await input.press('Enter')
-  await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value === '', null, { timeout: 5000 })
-  assert.equal(await page.getByTestId('behavior').count(), 0, 'no steer/follow-up switch')
+  await page.getByTestId('queued-message').filter({ hasText: 'next from keyboard' }).waitFor()
+  assert.equal(await input.inputValue(), '')
+  assert.equal(await page.getByTestId('queued-message').count(), 1)
   // The input box has exactly the width of the message column.
   const edges = await page.evaluate(() => ['transcript-column', 'composer-column'].map((id) => {
     const r = document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect()
@@ -156,8 +166,12 @@ test('completion, model panel, steering and stopping', async () => {
     return rows.some(r => r.event?.type === 'agent_settled' && r.event.aborted) && rows
   }, 5000, 'Escape did not abort the streaming turn')
   const commands = turn.map(r => r.command).filter(c => c?.type === 'prompt' || c?.type === 'abort')
-  assert.deepEqual(commands.map(c => c.streamingBehavior ?? c.type), ['prompt', 'steer', 'abort'])
+  assert.deepEqual(commands.map(c => c.streamingBehavior ?? c.type), ['prompt', 'abort'])
   assert.equal(await page.getByText('SLOW_DONE').count(), 0, 'the run was not stopped')
+  await page.getByTestId('queue-cancel').click()
+  await page.getByTestId('queued-message').waitFor({ state: 'detached' })
+  assert.equal(await input.inputValue(), 'next from keyboard')
+  await input.fill('')
 
   // Images: attach a PNG through the file picker, then remove it.
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
@@ -566,47 +580,35 @@ test('a read-only session: controls are off, the reason is shown', async () => {
   await context.close()
 })
 
-/**
- * queuePage opens a page whose daemon traffic gets a fixed queue: the fake Pi
- * has no native queue here. Advertise the queue and the live owner's grant
- * together on snapshots and patches, and answer session.dequeue with both lists.
- */
-const QUEUE = { steering: ['turn left at the next step'], followUp: ['then summarise what changed'] }
+const QUEUE = ['turn left at the next step', 'then summarise what changed']
 async function queuePage(viewport, colorScheme) {
-  const withdrawals = []
-  const opened = await site.open(viewport, { colorScheme, routeRPC: () => {
-    const dequeues = new Set()
-    return {
-      request(f) {
-        if (f.method === 'session.dequeue') {
-          withdrawals.push(f.params)
-          dequeues.add(f.id)
-        }
-      },
-      response(f) {
-        if (dequeues.delete(f.id)) return { id: f.id, result: QUEUE }
-        const meta = snapshotOrPatchMeta(f)
-        if (meta?.phase === 'live') {
-          Object.assign(meta, QUEUE, { actions: { ...meta.actions, dequeue: true } })
-          return f
-        }
-      },
-    }
-  } })
+  const resumed = []
+  const opened = await site.open(viewport, { colorScheme, routeRPC: () => ({
+    request(f) {
+      if (f.method === 'session.resumePending') {
+        resumed.push(f.params)
+        return { id: f.id, result: {} }
+      }
+    },
+    response(f) {
+      const meta = snapshotOrPatchMeta(f)
+      if (!meta?.logicalId || meta.phase !== 'live' || meta.busy) return
+      meta.queuePaused = true
+      meta.pendingOperations = QUEUE.map((_, i) => ({ logicalId: meta.logicalId, operationId: 'q' + i, state: 'queued', intent: 'next' }))
+      meta.queuedPreviews = Object.fromEntries(QUEUE.map((text, i) => ['q' + i, { text }]))
+      return f
+    },
+  }) })
   const { page } = opened
   await sendSettled(page, 'hi queue')
   await page.getByTestId('queued-message').first().waitFor({ timeout: 10000 })
-  return { ...opened, withdrawals }
+  return { ...opened, resumed }
 }
 
-test('queued messages: in the conversation only, one style, Take back and Alt+Up', async () => {
-  const { context, page, errors, withdrawals } = await queuePage({ width: 1440, height: 900 }, 'light')
-  const input = page.getByTestId('composer-input')
-  // Nothing above the input; the conversation shows both kinds alike.
-  assert.equal(await page.getByTestId('queue').count(), 0, 'queue list above the input')
-  assert.deepEqual(await page.getByTestId('queued-message').allInnerTexts(), [...QUEUE.steering, ...QUEUE.followUp])
-  const block = page.getByTestId('queued')
-  assert.doesNotMatch(await block.innerText(), /steer|follow-up/i)
+test('queued messages: visible in the conversation with cancel and resume', async () => {
+  const { context, page, errors, resumed } = await queuePage({ width: 1440, height: 900 }, 'light')
+  assert.equal(await page.getByTestId('queue-cancel').count(), 2)
+  assert.deepEqual(await page.getByTestId('queued-message').allInnerTexts(), QUEUE)
   assert.equal(await page.getByTestId('queued-label').innerText(), 'Queued · 2')
   const dashed = await page.getByTestId('queued-message').first().evaluate((el) => getComputedStyle(el).borderStyle)
   assert.notEqual(dashed, 'dashed')
@@ -616,19 +618,9 @@ test('queued messages: in the conversation only, one style, Take back and Alt+Up
   assert.ok(Math.abs(user.x + user.width - (q.x + q.width)) <= 1, 'queued bubbles keep the user side')
   const desktop = await shot(page, 'composer-queued-light')
 
-  // Take back puts them in front of the draft.
-  await input.fill('mine')
-  await page.getByTestId('queued-take-back').click()
-  await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').value.startsWith('turn left'), null, { timeout: 5000 })
-  assert.equal(await input.inputValue(), QUEUE.steering[0] + '\n\n' + QUEUE.followUp[0] + '\n\nmine')
-  // Alt+Up in the input does the same.
-  await input.fill('')
-  await input.press('Alt+ArrowUp')
-  await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]').value !== '', null, { timeout: 5000 })
-  assert.equal(await input.inputValue(), QUEUE.steering[0] + '\n\n' + QUEUE.followUp[0])
-  assert.equal(withdrawals.length, 2)
-  assert.equal(withdrawals[0].target.phase, 'live')
-  assert.deepEqual(withdrawals[1], withdrawals[0])
+  await page.getByTestId('queue-resume').click()
+  await poll(() => resumed.length === 1, 5000, 'resume not requested')
+  assert.ok(resumed[0].session)
   assert.deepEqual(errors, [])
   await context.close()
 
@@ -641,7 +633,7 @@ test('queued messages: in the conversation only, one style, Take back and Alt+Up
     const p = await queuePage(viewport, scheme)
     const bubble = await p.page.getByTestId('queued-message').last().boundingBox()
     assert.ok(bubble.x >= 0 && bubble.x + bubble.width <= viewport.width, name + ': bubble leaves the screen')
-    await p.page.getByTestId('queued-take-back').waitFor()
+    await p.page.getByTestId('queue-resume').waitFor()
     shots.push(await shot(p.page, name))
     assert.deepEqual(p.errors, [])
     await p.context.close()

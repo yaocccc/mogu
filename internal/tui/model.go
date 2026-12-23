@@ -147,11 +147,11 @@ type Model struct {
 
 	width, height int
 	lay           layout
-	queuePreview  *nativeQueuePreview
-	imageLayer    *imageLayer
-	preview       *imagePreview
-	kittyQueryID  int
-	kitty         *kittyPreview
+
+	imageLayer   *imageLayer
+	preview      *imagePreview
+	kittyQueryID int
+	kitty        *kittyPreview
 	// pointerShape is the last OSC 22 shape sent; empty before any.
 	pointerShape string
 	quitting     bool

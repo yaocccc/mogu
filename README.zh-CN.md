@@ -94,7 +94,7 @@ npm run dev
 
 [![终端、桌面浏览器和手机浏览器中的同一条 Mogu 会话](docs/media/mogu-poster.webp)](#demo)
 
-- **持久多会话工作区：** 多标签会话、流式 Markdown、工具卡片、插话/追加队列、中止与按轮[分叉](docs/guide.zh-CN.md#从此轮分叉)。客户端断开不会中断运行中的任务，多端可同时跟随同一会话。
+- **持久多会话工作区：** 多标签会话、流式 Markdown、工具卡片、下一轮队列与可选的显式插话、中止与按轮[分叉](docs/guide.zh-CN.md#从此轮分叉)。客户端断开不会中断运行中的任务，多端可同时跟随同一会话。
 - **同级多后端路由：** 在 `/model` 本地选择模型、思考档位与下一轮的原生 Codex 速度。会话固定归属一个实例；换实例须用 `/handoff` 准备含脱敏 Markdown [交接节选](docs/configuration.zh-CN.md#选择后端)的独立草稿，核对后显式发送。
 - **统一 Dashboard 与多机追踪：** 活动热力图、Token 与模型用量、Git 工作区状态、内置[套餐额度](docs/configuration.zh-CN.md#套餐额度与账号)（默认关闭），以及跨主机[启动时关注](docs/configuration.zh-CN.md#启动时关注)活跃列表。
 - **交互对话框与 MCP 问卷：** 在 TUI 和 Web 响应后端审批、输入及多步 [`ask_question` 问卷](docs/guide.zh-CN.md#问卷与对话框)（多端先答先得）。

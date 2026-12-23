@@ -27,7 +27,6 @@ type controlDriver struct {
 	compactErr        error
 	openCalls         atomic.Int32
 	compactCalls      atomic.Int32
-	dequeues          atomic.Int32
 	commandsCalls     atomic.Int32
 	stopCalls         atomic.Int32
 }
@@ -104,56 +103,10 @@ func (b *controlBinding) Commands(context.Context) ([]driver.Command, error) {
 	return []driver.Command{{Name: "cmd", Source: "extension"}}, nil
 }
 
-func (b *controlBinding) Dequeue(context.Context) (driver.QueueSnapshot, error) {
-	b.d.dequeues.Add(1)
-	return driver.QueueSnapshot{}, nil
-}
-
 func (b *controlBinding) Close() error {
 	b.closed.Store(true)
 	b.d.releaseCompact()
 	return b.Binding.Close()
-}
-
-func TestControlSlotRejectsDequeueDuringCompact(t *testing.T) {
-	d := &controlDriver{
-		Fake:     drivertest.New(drivertest.Config{Kind: "pi"}),
-		admitted: make(chan struct{}),
-		release:  make(chan struct{}),
-	}
-	// Run after the fixture has joined all writer operations, including any
-	// withdrawal mistakenly deferred until compact completed.
-	t.Cleanup(func() {
-		calls := d.dequeues.Load()
-		require.That(t, calls == 0, "native dequeue calls", calls)
-	})
-	f := newCatalogActor(t, d)
-	h := f.h
-	h.file = "" // address the catalog member without a file alias
-	owner, err := h.s.backends.Writer(h.source)
-	require.NoError(t, err)
-	owner.Capabilities = driver.Capabilities{Compact: true, Dequeue: true}
-	h.s.backends, err = driver.NewRegistry(owner)
-	require.NoError(t, err)
-
-	writer := h.routes.writer
-	require.NoError(t, h.compactRoute(f.p, 1, proto.CompactParams{}))
-	waitIndexedTitle(t, d.admitted, 3*time.Second, "compact never crossed the write barrier")
-	held := h.routes.control
-	require.That(t, held.phase == controlCompact && held.compact != nil)
-	err = h.routeDequeue(f.p, 2)
-	retained := h.routes.writer == writer && h.routes.control == held
-	require.Thatf(t, errors.Is(err, driver.ErrBusy) && retained,
-		"dequeue during compact: error=%v (want ErrBusy), compact retained=%t", err, retained)
-	require.That(t, d.dequeues.Load() == 0, "native dequeue during compact")
-	require.That(t, len(f.replies()) == 0, "reply before compact completed")
-
-	d.releaseCompact()
-	nextCodexPost(t, h)()
-	replies := f.replies()
-	result, ok := replies[1]
-	require.That(t, ok && result == nil && len(replies) == 1, replies)
-	require.That(t, h.routes.control.phase == controlIdle && h.routes.writer == writer)
 }
 
 func configureControlCapabilities(t *testing.T, h *handle, caps driver.Capabilities) {
@@ -186,26 +139,24 @@ func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {
 	f := newCatalogActor(t, d)
 	h := f.h
 	configureControlCapabilities(t, h, driver.Capabilities{
-		Compact: true, CompactInstructions: true, Commands: true, Dequeue: true, Fork: true,
+		Compact: true, CompactInstructions: true, Commands: true, Fork: true,
 	})
-	h.routes.live.state.Queue = &driver.QueueSnapshot{Steering: []string{"native"}}
 
 	require.NoError(t, h.compactRoute(f.p, 1, proto.CompactParams{Instructions: "first"}))
 	waitIndexedTitle(t, d.admitted, 3*time.Second, "compact did not cross write barrier")
 	meta := h.meta()
 	require.That(t, meta.Compacting && meta.Busy && meta.Status == proto.StatusWorking, meta)
-	require.That(t, !meta.Actions.Compact && !meta.Actions.CompactInstructions && !meta.Actions.Commands && !meta.Actions.Dequeue && !meta.Actions.Fork, meta.Actions)
+	require.That(t, !meta.Actions.Compact && !meta.Actions.CompactInstructions && !meta.Actions.Commands && !meta.Actions.Fork, meta.Actions)
 
 	for _, params := range []proto.CompactParams{{}, {Instructions: "second"}} {
 		err := h.compactRoute(f.p, 2, params)
 		require.That(t, errors.Is(err, driver.ErrBusy), "duplicate compact did not return busy:", err)
 	}
 	require.That(t, errors.Is(h.routeCommands(f.p, 3), driver.ErrBusy), "commands during compact did not return busy")
-	require.That(t, errors.Is(h.routeDequeue(f.p, 4), driver.ErrBusy), "dequeue during compact did not return busy")
 	forkErr := wireErr(h.forkRoute(f.p, 6, proto.SessionForkParams{Session: h.id, Entry: "u1"}))
 	require.That(t, forkErr != nil && forkErr.Code == proto.CodeUnavailable && forkErr.Reason == proto.ForkChanged, forkErr)
-	require.That(t, d.compactCalls.Load() == 1 && d.commandsCalls.Load() == 0 && d.dequeues.Load() == 0,
-		d.compactCalls.Load(), d.commandsCalls.Load(), d.dequeues.Load())
+	require.That(t, d.compactCalls.Load() == 1 && d.commandsCalls.Load() == 0,
+		d.compactCalls.Load(), d.commandsCalls.Load())
 
 	d.releaseCompact()
 	drainControlIdle(t, h)

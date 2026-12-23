@@ -104,7 +104,7 @@ func (h *handle) observeRouteThinking(key driver.NativeKey, level string) {
 
 // watchRoute projects events only while this writer still owns the route.
 func (h *handle) watchRoute(w *execution.Session) {
-	h.clearRouteSettlement()
+	h.routes.settle = nil
 	h.routes.earlyEnd = nil
 	h.routes.unkeyedStarted = false
 	h.routes.stream = routeStream{}
@@ -183,9 +183,6 @@ func (h *handle) watchRoute(w *execution.Session) {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
 					h.routeDialogEvent(w, ev)
 				case driver.TurnStarted:
-					if unkeyed && !h.routes.unkeyedStarted {
-						h.separateStartedInput()
-					}
 					if unkeyed && (pending || len(r.turns[""]) > 0) {
 						h.routes.unkeyedStarted = true
 					}

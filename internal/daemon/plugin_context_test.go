@@ -319,14 +319,13 @@ func testPluginPiCompaction(t *testing.T, compacting bool) {
 	read := pluginContextRead(t, h, p)
 	for _, ev := range []driver.Event{
 		{Kind: driver.StateUpdated, State: &driver.StateUpdate{Panel: &driver.PanelUpdate{Kind: "status", Key: "test", Text: "ready"}}},
-		{Kind: driver.StateUpdated, State: &driver.StateUpdate{Queue: &driver.QueueSnapshot{Steering: []string{"queued"}}}},
 		{Kind: driver.NameUpdated, Text: "rename", State: &driver.StateUpdate{}},
 		{Kind: driver.StateUpdated, State: &driver.StateUpdate{Thinking: new("medium")}},
 	} {
 		event(ev)()
 	}
 	m := h.snapshot.Meta
-	require.That(t, m.Name == "rename" && m.Statuses["test"] == "ready" && m.Thinking == "medium" && len(m.Steering) == 1)
+	require.That(t, m.Name == "rename" && m.Statuses["test"] == "ready" && m.Thinking == "medium")
 	var got sessionStats
 	require.NoError(t, json.Unmarshal(read(plugin.SnapshotContext, "", nil), &got))
 	require.That(t, !got.Partial && got.Recorded != nil && len(got.Tools) == 0, "non-transcript events invalidated the branch")

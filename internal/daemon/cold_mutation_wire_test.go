@@ -106,15 +106,17 @@ func TestColdPiNativeMutationWire(t *testing.T) {
 				}
 				before, err := os.ReadFile(row.File)
 				require.NoError(t, err)
-				// Change only the inode, or only one header field on the selected inode.
+				// A replacement inode or ID gives discovery a second native key.
+				// Keep the mutation and its readback on the original catalog row.
+				if tc.name == "replaced" || tc.name == "changed_id" {
+					f.s.StopDiscovery()
+				}
 				paths := []string{row.File}
 				switch tc.name {
 				case "replaced":
 					require.NoError(t, os.Rename(row.File, row.File+".away"))
 					paths = append(paths, row.File+".away")
 				case "changed_id":
-					// A refresh could discover the new native key as a second logical row.
-					f.s.StopDiscovery()
 					before = bytes.Replace(before, []byte(`"native"`), []byte(`"another"`), 1)
 				case "changed_cwd", "hidden_changed_cwd":
 					before = bytes.Replace(before, []byte(`"project"`), []byte(`"another"`), 1)

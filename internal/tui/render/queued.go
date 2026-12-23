@@ -2,22 +2,11 @@ package render
 
 import (
 	"fmt"
-	"strings"
+
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
-
-// Queued renders pending messages in one bounded, right-aligned user bubble.
-func Queued(messages []string, hint string, width, maxRows int, theme config.Theme) []string {
-	if len(messages) == 0 {
-		return nil
-	}
-	if hint != "" {
-		hint += " · " + tr(theme, "edit", "编辑")
-	}
-	return queuedBubble(messages, nil, hint, width, maxRows, theme)
-}
 
 // QueueEntry keeps input text separate from its frozen route label.
 type QueueEntry struct {
@@ -29,10 +18,6 @@ func QueuedInputs(entries []QueueEntry, hint string, width, maxRows int, theme c
 	if len(entries) == 0 {
 		return nil
 	}
-	return queuedBubble(nil, entries, hint, width, maxRows, theme)
-}
-
-func queuedBubble(messages []string, entries []QueueEntry, hint string, width, maxRows int, theme config.Theme) []string {
 	width = max(1, width)
 	outside := width
 	width = messageArea(width, theme) // Same margins as sent user messages.
@@ -44,15 +29,7 @@ func queuedBubble(messages []string, entries []QueueEntry, hint string, width, m
 	if hint == "" {
 		budget++
 	}
-	var body []string
-	if len(entries) == 0 {
-		body = markdown(strings.Join(messages, "\n\n"), contentWidth, theme, true).rows
-		if len(body) > budget {
-			body = append(body[:budget-1], paint(fit("…", contentWidth), theme.Muted))
-		}
-	} else {
-		body = queueEntryRows(entries, contentWidth, budget, theme)
-	}
+	body := queueEntryRows(entries, contentWidth, budget, theme)
 	if hint != "" {
 		body = append(body, paint(fit(hint, contentWidth), theme.Muted))
 	}

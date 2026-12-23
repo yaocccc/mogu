@@ -1,8 +1,7 @@
 import { Methods } from '@/protocol/types'
 import { errorCode, errorMessage } from '@/protocol/errors'
 import { call, connection } from '@/stores/connection'
-import { needsNextTurn } from '@/stores/routes'
-import { getTab, isBusy, send, sessionAction, tabMeta } from '@/stores/sessions'
+import { getTab, send, sessionAction } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
@@ -14,27 +13,8 @@ export function warnImageLimit() {
   toast('warning', t('Images are limited to 8 MiB in total', '图片总大小不能超过 8 MiB'))
 }
 
-/**
- * busyIntent is what a plain send (Enter or the Send button) submits while
- * the session runs: undefined when idle, null when the daemon advertises no
- * usable intent. A staged route or thinking change is always the next turn.
-
- */
-export function busyIntent(tab: Tab | null): 'steer' | 'followUp' | 'next' | null | undefined {
-  if (!tab || !isBusy(tab)) return undefined
-  if (needsNextTurn(tab)) return 'next'
-  const intents = tabMeta(tab)?.intents
-  return (['steer', 'next', 'followUp'] as const).find(i => intents?.includes(i)) ?? null
-}
-
-/**
- * Enter and the Send button share busyIntent; `next` (Alt+Enter) asks for
- * the next turn and is refused on the same route when
- * the daemon does not advertise it. Routed input
- * belongs to its operation once submitted, not to the editable draft.
- * Receipt recovery never sends it.
- */
-export async function submit(tab: Tab, text: string, next = false): Promise<boolean> {
+export async function submit(tab: Tab, text: string, behavior?: 'steer'): Promise<boolean> {
+  if (getTab(tab.id) !== tab) return false
   const id = tab.id
   const attachments = attachmentsOf(id)
   // Returned inputs must stay recoverable even when the combined draft is too large.
@@ -48,13 +28,6 @@ export async function submit(tab: Tab, text: string, next = false): Promise<bool
     toast('warning', t('The previous message is still being sent', '上一条消息仍在发送'))
     return false
   }
-  const intents = tabMeta(tab)?.intents
-  const intent = next ? 'next' : busyIntent(tab)
-  if (intent === null || (next && isBusy(tab) && !needsNextTurn(tab) && !intents?.includes('next'))) {
-    toast('warning', t('No input intent available', '当前不能提交输入'))
-    return false
-  }
-  const behavior = intent === 'steer' || intent === 'followUp' ? intent : undefined
   // Remove only these attachments, not later edits or returned queue entries.
   const detach = () => {
     if (images.length) updateImages(tab, attachmentsOf(id).filter(a => !attachments.some(sent => sent.id === a.id)))

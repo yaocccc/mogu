@@ -20,11 +20,11 @@
 任何实现都必须满足以下六条不变量：
 
 1. **冷读绝不获取写者。** `ReadHistory`、`Discover`、`Models` 都是只读冷读，绝不能启动或恢复写者进程、改写原生存储或依赖活跃绑定。
-2. **准确区分投递证据（`Receipt.State` 与 `Disposition`）。** `Send` 必须在 `Receipt.State` 中准确区分 `Accepted`、`Rejected`、`NotWritten` 和 `Unknown`，并在 `Disposition` 中区分 `Started`、`Queued` 和 `Handled`。超时、取消或传输错误都不能证明请求未写入：只要结果不确定，就必须返回 `Unknown`（保留 `driver.ErrDeliveryUnknown`），绝不能返回 `NotWritten`，也绝不能自动重发。同理，`Open` 只有在明确证明尚未尝试创建原生会话时才能返回 `driver.ErrCreateNotWritten`。daemon 会将不确定结果记入投递账本，后续按回执对账。
+2. **准确区分投递证据（`Receipt.State` 与 `Disposition`）。** `Send` 必须在 `Receipt.State` 中准确区分 `Accepted`、`Rejected`、`NotWritten` 和 `Unknown`，并在 `Disposition` 中区分 `Started` 和 `Handled`。原生 prompt 意外返回排队确认时按 `Unknown` 处理，不重发、不按文本匹配，保留旧账本记录的投递围栏。超时、取消或传输错误都不能证明请求未写入：只要结果不确定，就必须返回 `Unknown`（保留 `driver.ErrDeliveryUnknown`），绝不能返回 `NotWritten`，也绝不能自动重发。同理，`Open` 只有在明确证明尚未尝试创建原生会话时才能返回 `driver.ErrCreateNotWritten`。daemon 会将不确定结果记入投递账本，后续按回执对账。
 3. **设置校验且禁止静默降级。** 写入提示词前必须核验请求的模型、提供方、思考档位、速度档位与图片能力（核验通过后调用 `Input.ConfirmSettings`），绝不静默回退到其他模型或丢弃不支持的思考/压缩参数；不满足时应在写入前拒绝并返回 `NotWritten`。Pi 在调用原生设置器前先持久化 `-1` 围栏，核对回读后才按确切的 `driver.NativeKey` 确认设置。恢复时须核对同一原生身份并检查设置漂移；客户端偏好不能作为证明。
 4. **幂等 `Close()` 与清理围栏。** `Close()` 必须可重复调用，能够中断阻塞中的调用并关闭 `Events()`。若清理失败或无法确认写者退出，daemon 会保持写者槽位处于围栏状态（[binding_close.go](../internal/daemon/binding_close.go) 中的 `cleanupFenced`），在清理成功前阻止新发送和写者替换。
 5. **仅发布带归属的类型化事件。** 每条 `driver.Event` 都携带固定的 `Source`（`{Key, Epoch}`）和单调 `Seq`。`DisplayUpdate` 只能包含投影后的原生归属字段，绝不透传原始原生协议帧、无归属回显、累加型 Token 增量（Token 必须是原生快照）或图片本地路径（仅允许校验后的内联数据）。`Live` 与 `State` 帧只是展示快照，绝非投递回执。
-6. **活跃能力取交集。** [controller.go](../internal/daemon/execution/controller.go) 中的 `execution.Session.Actions(driver.Capabilities)` 会将工厂声明的 `driver.Capabilities` 上限（[registry.go](../internal/daemon/driver/registry.go)）与活跃 `driver.Binding` 实际实现的接口取交集；只声明标志而未实现接口不会启用操作，反之亦然。
+6. **活跃能力取交集。** [controller.go](../internal/daemon/execution/controller.go) 中的 `execution.Session.Actions(driver.Capabilities)` 会将工厂声明的 `driver.Capabilities` 上限（[registry.go](../internal/daemon/driver/registry.go)）与活跃 `driver.Binding` 实际实现的接口取交集；只声明标志而未实现接口不会启用操作，反之亦然。 仅当后端能强制核对当前轮次 ID 时才提供 `steer`（Codex 校验 `expectedTurnId`）。Pi 忙时的 `streamingBehavior` 无法保证命中同一轮，因此只支持 `next`。原生忙闲证据用于派发与回收，不作为第二条输入队列。
 
 ## 可选能力接口
 
@@ -41,7 +41,7 @@
 
 | 接口 | 方法 | 位置 | 职责 |
 | --- | --- | --- | --- |
-| `driver.ExecutionPolicyProvider` | `ExecutionPolicy` | [execution.go](../internal/daemon/driver/execution.go) | 声明稳定的原生写者语义（`UnkeyedTurns`、`PrimaryStopQueue`、`LateTurnReceipt`、`EOF`、`FenceCleanupFailure`、`RetireUnwatched`）。 |
+| `driver.ExecutionPolicyProvider` | `ExecutionPolicy` | [execution.go](../internal/daemon/driver/execution.go) | 声明稳定的原生写者语义（`UnkeyedTurns`、`LateTurnReceipt`、`EOF`、`FenceCleanupFailure`、`RetireUnwatched`）。 |
 | `driver.WriteBarrier` | `SendWritten` | [driver.go](../internal/daemon/driver/driver.go) | 原生写入尝试完成或被排除后关闭 `written`，在收到 ACK 前为后续写入定序。 |
 | `driver.IdleChecker` / `driver.BackgroundIdleChecker` | `ConfirmIdle`, `BackgroundIdle` | [execution.go](../internal/daemon/driver/execution.go) | 活跃绑定空闲检查；空闲回收前 `ConfirmRelease` 会同时核验两者，无法确认空闲时保留写者。 |
 | `driver.NextChecker` | `CheckNext` | [execution.go](../internal/daemon/driver/execution.go) | 出队下一条待派发 `next` 操作前的只读预检；返回 `driver.ErrBusy` 时允许重试。 |
@@ -53,7 +53,7 @@
 
 - **轮次关联：** 若原生事件没有稳定轮次 ID（如 Pi，需配对起止边并依赖独立空闲证明），设 `UnkeyedTurns: true`；若被中断的 `Send` 仍可能返回原生轮次 ID（如 Codex），设 `LateTurnReceipt: true`。
 - **流结束与清理围栏：** 按需在 `driver.RetainOnEOF`（默认：标记失败并保留槽位）、`driver.ReleaseOnEOF`（Codex：标记失败并在未关闭时释放）和 `driver.FencedReleaseOnEOF`（Pi：将 `driver.BindingExited` 并入 EOF 并在清理期间维持围栏）之间选择 `EOF`；若清理失败必须继续围栏槽位，同时设 `FenceCleanupFailure: true`。
-- **预检与回收：** `PrimaryStopQueue` 和 `RetireUnwatched` 仅在原生写者确有对应语义时启用（零值 `driver.ExecutionPolicy` 不启用任何特殊处理）。重复 `HistoryStable` 过滤与重开健康写者清除旧错均由 daemon 统一内置处理。
+- **预检与回收：** `RetireUnwatched` 仅在原生写者确有对应语义时启用（零值 `driver.ExecutionPolicy` 不启用任何特殊处理）。重复 `HistoryStable` 过滤与重开健康写者清除旧错均由 daemon 统一内置处理。
 
 ### 历史、标题与对账
 
@@ -75,7 +75,6 @@
 | `driver.Forker` | `Fork` | [fork.go](../internal/daemon/driver/fork.go) | 按用户轮次游标分叉，可在驱动和/或活跃绑定实现；活跃绑定未实现 `Forker` 时绝不回退到冷 `Fork`。 |
 | `driver.Compactor` | `CompactWritten` | [actions.go](../internal/daemon/driver/actions.go) | 原生上下文压缩，并在写入边界关闭 `written`。 |
 | `driver.CommandSource` | `Commands` | [actions.go](../internal/daemon/driver/actions.go) | 列出当前活跃会话的斜杠命令（含目录扩展）。 |
-| `driver.Dequeuer` | `Dequeue` | [actions.go](../internal/daemon/driver/actions.go) | 一次性撤回原生队列；结果不确定时返回 `driver.ErrDeliveryUnknown`。 |
 | `driver.PluginSnapshotReader` | `PluginSnapshot` | [driver.go](../internal/daemon/driver/driver.go) | 从已持有的绑定读取对核心不透明的 JSON 插件快照。 |
 
 ### 交接、Dashboard、额度与信任

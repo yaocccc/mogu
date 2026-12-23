@@ -187,7 +187,7 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	cwd := t.TempDir()
 	fake := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "store", Models: []driver.Model{{Provider: "p", ID: "a"}, {Provider: "p", ID: "b"}}})
 	capture := &captureRouteFake{fake, make(chan driver.Binding, 1)}
-	f, srv := fixture{}.listen(t, routeWireConfig(t, cwd, driver.Instance{ID: "local", Kind: "fake", Driver: capture, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true, FollowUp: true}}))
+	f, srv := fixture{}.listen(t, routeWireConfig(t, cwd, driver.Instance{ID: "local", Kind: "fake", Driver: capture, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true}}))
 	defer f.s.Close()
 	defer srv.Close()
 	a, b := f.connect(t), f.connect(t)
@@ -235,9 +235,8 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	require.That(t, op.State == "queued" && op.RouteID == preview.Routes[1].RouteID, op)
 	require.That(t, fake.Counts().NativeSends == 2, fake.Counts())
 	binding := <-capture.opened
-	for _, turn := range []string{"turn-1", "turn-2"} {
-		require.NoError(t, fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
-	}
+	require.That(t, fake.Counts().AcceptedTurns == 1, fake.Counts())
+	require.NoError(t, fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: "turn-1"}))
 	deadline := time.Now().Add(3 * time.Second)
 	for op.State != "accepted" {
 		require.That(t, !time.Now().After(deadline), "queued turn did not dispatch", op)

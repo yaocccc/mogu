@@ -450,7 +450,6 @@ func TestColdOpenMutationAndMethodsWithoutSessionLocks(t *testing.T) {
 	a.call(proto.MethodSessionCommands, ref, nil)
 	a.call(proto.MethodSessionCompact, proto.CompactParams{Session: ref.Session}, nil)
 	a.call(proto.MethodSessionAbort, ref, nil)
-	a.call(proto.MethodSessionDequeue, ref, nil)
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "new name"}, nil)
 	snap := a.snapshot(ref.Session)
 	require.That(t, snap.Meta.Name == "new name" && snap.Meta.Model.ID == "fixture-second" && snap.Meta.Thinking == "high", snap.Meta)

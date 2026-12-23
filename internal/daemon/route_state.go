@@ -19,7 +19,6 @@ type routeExecution struct {
 	control        routeControl
 	settle         *routeSettlement
 	wasBusy        bool
-	startedInput   string // last unkeyed steer/follow-up with a Started ACK
 	preflightRetry *preflightRetry
 	notice         *turnNotice
 }
@@ -34,7 +33,7 @@ func (d *routeDelivery) hasDebt() bool {
 	return d.acceptedDebt != nil || d.terminalDebt != nil
 }
 func (r *routeState) awaitingReceipt() bool {
-	return r.sending != nil || r.acceptedDebt != nil || r.control.phase == controlWithdrawal
+	return r.sending != nil || r.acceptedDebt != nil
 }
 func (d *routeDelivery) unresolved() bool {
 	return slices.ContainsFunc(d.pending, func(o proto.OperationStatus) bool {
@@ -59,17 +58,10 @@ func (h *handle) mutationBlocked() bool {
 
 // routeDisplayBusy derives the user-facing run/compaction busy flags without
 // mutating actor state, shared by lifecycle cleanup and metadata projection.
-func (h *handle) routeDisplayBusy() (routeBusy, compacting, stopped bool) {
+func (h *handle) routeDisplayBusy() (routeBusy, compacting bool) {
 	r := &h.routes
 	compacting = r.control.phase == controlCompact
-	routeBusy = r.stopping || r.sending != nil || len(r.turns) != 0 || compacting
-	if p := r.settle; p != nil && p.retained && !r.unkeyedStarted && p.next == nil {
-		// Only the terminated run is idle. Its receipts still fence admission.
-		stopped = true
-		routeBusy = r.stopping || r.sending != nil || compacting
-	}
-	routeBusy = routeBusy || h.observingRun()
-	return routeBusy, compacting, stopped
+	return r.stopping || r.sending != nil || len(r.turns) != 0 || compacting || h.observingRun(), compacting
 }
 
 func (h *handle) routeAdmissionBusy() bool {
@@ -82,30 +74,22 @@ func (h *handle) nextMustQueue() bool {
 	return h.routeAdmissionBusy() || h.routes.settle != nil || h.routes.preflightProbes.Load() > 0 || h.routes.queue.len() > 0 || h.inflight > 0
 }
 
-// Without a turn ID the first accepted operation identifies the run even
-// when more steers join it. A terminal run stays in turns until idle is proven.
-func (r *routeState) unkeyedSteerTarget() string {
-	ops := r.turns[""]
-	if !r.stopping && !r.writeFenced() {
-		for _, op := range ops {
-			if !r.endedOperation(op.ID) {
-				return op.ID
-			}
-		}
+// Steering requires one identified native turn. Never start a writer or
+// reinterpret an unkeyed prompt as an in-turn operation.
+func (h *handle) steerTurn() string {
+	r := &h.routes
+	if r.writer == nil || len(r.turns) != 1 || r.active == "" || r.settle != nil ||
+		r.control.phase != controlIdle || r.stopping || r.writeFenced() || h.observingRun() {
+		return ""
+	}
+	for turn := range r.turns {
+		return turn
 	}
 	return ""
 }
 
-func (h *handle) activeIntentAvailable() bool {
-	r := &h.routes
-	if h.observingRun() || r.writer == nil || len(r.turns) == 0 ||
-		r.control.phase != controlIdle || r.stopping || r.writeFenced() {
-		return false
-	}
-	if r.writer.ExecutionPolicy().UnkeyedTurns && r.unkeyedSteerTarget() == "" {
-		return false
-	}
-	return r.queue.len() == 0 && r.sending == nil && r.active != ""
+func (h *handle) canSteer() bool {
+	return h.routes.sending == nil && h.routes.queue.len() == 0 && h.steerTurn() != ""
 }
 
 func (h *handle) routePresentation() (string, []string) {
@@ -153,13 +137,8 @@ func (h *handle) routePresentation() (string, []string) {
 	if !h.nextMustQueue() || r.queue.hasRoom() {
 		intents = append(intents, "next")
 	}
-	if h.activeIntentAvailable() {
-		if owner.Capabilities.Steer {
-			intents = append(intents, "steer")
-		}
-		if owner.Capabilities.FollowUp {
-			intents = append(intents, "followUp")
-		}
+	if owner.Capabilities.Steer && h.canSteer() {
+		intents = append(intents, "steer")
 	}
 	return sw, intents
 }

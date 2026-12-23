@@ -182,7 +182,6 @@ const (
 	MethodSessionUnsubscribe = "session.unsubscribe" // SessionRef -> - (a client closing its tab)
 
 	MethodSessionAbort    = "session.abort"    // SessionRef -> -
-	MethodSessionDequeue  = "session.dequeue"  // SessionRef -> DequeueResult
 	MethodSessionCompact  = "session.compact"  // CompactParams -> -
 	MethodSessionModels   = "session.models"   // SessionRef -> ModelsResult
 	MethodSessionCommands = "session.commands" // SessionRef -> CommandsResult
@@ -501,7 +500,6 @@ type SessionActions struct {
 	Compact             bool `json:"compact,omitempty"`
 	CompactInstructions bool `json:"compactInstructions,omitempty"`
 	Commands            bool `json:"commands,omitempty"`
-	Dequeue             bool `json:"dequeue,omitempty"`
 	Handoff             bool `json:"handoff,omitempty"`
 }
 
@@ -520,9 +518,8 @@ type SessionMeta struct {
 	// being sent), "blocked" (the queue is paused or writes are refused) or
 	// "unknown" (an operation's outcome is unconfirmed). Empty when none applies.
 	SwitchState string `json:"switchState,omitempty"`
-	// Intents lists what a plain input may be submitted as right now, a
-	// subset of "steer", "followUp" and "next". Absent when unknown: a
-	// client then submits "next".
+	// Intents lists available actions. Plain sends always use "next";
+	// only an explicit request may "steer" the active turn.
 	Intents []string `json:"intents,omitempty"`
 	SessionInfo
 	Busy       bool              `json:"busy"`
@@ -531,8 +528,6 @@ type SessionMeta struct {
 	Thinking   string            `json:"thinking"`
 	Speed      string            `json:"speed,omitempty"` // verified live speed, not the desired preference
 	Stats      view.Stats        `json:"stats"`
-	Steering   []string          `json:"steering,omitempty"` // queued steering messages
-	FollowUp   []string          `json:"followUp,omitempty"` // queued follow-up messages
 	Working    view.Working      `json:"working"`
 	Dialogs    []Dialog          `json:"dialogs,omitempty"` // pending, oldest first
 	Statuses   map[string]string `json:"statuses,omitempty"`
@@ -586,7 +581,7 @@ type ActionTarget struct {
 }
 
 type SessionRef struct {
-	Target   *ActionTarget `json:"target,omitempty"` // commands and dequeue
+	Target   *ActionTarget `json:"target,omitempty"` // commands
 	Session  string        `json:"session"`
 	MaxBytes int           `json:"maxBytes,omitempty"` // subscribe only: byte budget; zero selects the default window
 	// With LazyToolDetails, fetch originals of toolSummary items via session.itemChunk.
@@ -981,11 +976,6 @@ type ItemDelta struct {
 	ID       string `json:"id"`
 	Text     string `json:"text,omitempty"`
 	Thinking string `json:"thinking,omitempty"`
-}
-
-type DequeueResult struct {
-	Steering []string `json:"steering,omitempty"`
-	FollowUp []string `json:"followUp,omitempty"`
 }
 
 type CompactParams struct {

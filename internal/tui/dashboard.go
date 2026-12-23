@@ -79,7 +79,7 @@ func (m *Model) showDashboard(t *tab) bool {
 		return false
 	}
 	meta := t.meta()
-	return !meta.Busy && len(meta.Dialogs)+len(meta.Steering)+len(meta.FollowUp) == 0
+	return !meta.Busy && len(meta.Dialogs) == 0
 }
 
 // dashboardVisible reports whether the focused tab's dashboard is on screen.

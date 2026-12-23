@@ -28,6 +28,8 @@ func metadataToken(s string, max int) bool {
 const opSelect = `SELECT operation_id,logical_id,kind,coalesce((SELECT dispatched FROM native_dispatch WHERE operation_id=operations.operation_id),created),route,thinking,stage,native_receipt,error_category,request_digest,coalesce((SELECT c.result FROM client_creates c WHERE c.operation_id=operations.operation_id),''),EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id) FROM operations`
 const unconfirmedCreate = `EXISTS(SELECT 1 FROM client_creates c WHERE c.operation_id=operations.operation_id AND c.result<>'opened')`
 const unresolvedSubmit = `(stage='unknown' OR (stage='accepted' AND error_category='terminal_unknown'))`
+
+// Include retired ledger rows in recovery and delivery fences, never in admission.
 const submitKinds = `('submit:next','submit:steer','submit:followUp')`
 
 func scanOperation(r row) (Operation, []byte, error) {
@@ -53,7 +55,7 @@ func scanOperation(r row) (Operation, []byte, error) {
 		op.Receipt = "" // Internal lease evidence is not a client-facing native receipt.
 	} else {
 		k, i, _ := strings.Cut(op.Kind, ":")
-		if k != "submit" || !isIntent(i) {
+		if k != "submit" || !isIntent(i) && i != "followUp" {
 			return Operation{}, nil, ErrConflict
 		}
 		op.Kind, op.Intent = k, i
@@ -65,7 +67,7 @@ func operation(r row) (Operation, error) {
 	return op, err
 }
 
-func isIntent(i string) bool { return i == "next" || i == "steer" || i == "followUp" }
+func isIntent(i string) bool { return i == "next" || i == "steer" }
 
 const operationByID = opSelect + ` WHERE operation_id=?`
 

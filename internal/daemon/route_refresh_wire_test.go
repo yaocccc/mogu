@@ -223,19 +223,3 @@ func TestPiNextWaitingPausesWhenWriterExits(t *testing.T) {
 	e.await(t, "next", "completed")
 	e.requirePiInputs(t, "first", "second")
 }
-
-func TestPiSteerAndFollowUpWhileStreaming(t *testing.T) {
-	e, h := warmRefreshFixture(t)
-	e.submit(h, e.pi, "run", "/fixture-hold", "accepted")
-	e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy })
-	e.noise(t, "always")
-	for _, intent := range []string{"steer", "followUp"} {
-		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: intent, Intent: intent, Text: intent})
-		require.That(t, op.State == "accepted", intent, op)
-	}
-	waitFor(t, 3*time.Second, "queued prompts", func() bool {
-		_, inputs := e.piCalls(t)
-		return len(inputs) == 4
-	})
-	e.requirePiInputs(t, "first", "/fixture-hold", "steer", "followUp")
-}
