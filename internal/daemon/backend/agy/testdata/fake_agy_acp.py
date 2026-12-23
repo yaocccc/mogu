@@ -334,13 +334,33 @@ def run_prompt(req_id, sid: str, prompt_blocks: list, cfg: dict) -> None:
         is_usage_cmd = user_text.strip() == "/usage"
         with cond:
             conv = load_conv(sid)
+            sess_live = active_sessions.get(sid) or conv or {}
+            eff_model = sess_live.get("model", "")
+            eff_thinking = sess_live.get("thinking", "")
+            eff_mode = sess_live.get("mode", "")
             if conv is not None and not is_usage_cmd:
-                conv["messages"].append({"role": "user", "text": user_text, "hasImage": has_image})
+                conv["model"] = eff_model
+                conv["thinking"] = eff_thinking
+                conv["mode"] = eff_mode
+                conv["messages"].append(
+                    {
+                        "role": "user",
+                        "text": user_text,
+                        "hasImage": has_image,
+                        "model": eff_model,
+                        "thinking": eff_thinking,
+                        "mode": eff_mode,
+                    }
+                )
                 if not conv.get("title"):
                     conv["title"] = user_text[:40] or "Conversation"
                 conv["listed"] = True
                 conv["updatedAt"] = "2026-12-23T00:00:01Z"
                 save_conv(conv)
+        record_call(
+            "session/prompt:state",
+            {"sessionId": sid, "model": eff_model, "thinking": eff_thinking, "mode": eff_mode},
+        )
 
         if cfg.get("crashAfterPromptPersist"):
             os._exit(1)
@@ -702,7 +722,16 @@ def handle_request(msg: dict) -> None:
         reply_ok(req_id, {"held": True})
         return
     if method == "fixture/pushSessionUpdate":
-        notify_update(params["sessionId"], params["update"])
+        psid = params["sessionId"]
+        pupd = params["update"]
+        if isinstance(pupd, dict):
+            with cond:
+                psess = active_sessions.get(psid)
+                if psess is not None:
+                    if pupd.get("sessionUpdate") == "current_mode_update" and pupd.get("currentModeId"):
+                        psess["mode"] = pupd["currentModeId"]
+                        save_conv(psess)
+        notify_update(psid, pupd)
         reply_ok(req_id, {"pushed": True})
         return
     if method == "fixture/blockStdin":
@@ -972,6 +1001,32 @@ def handle_request(msg: dict) -> None:
         sid = params.get("sessionId", "")
         cid = params.get("configId", "")
         val = params.get("value")
+        if cfg.get("pushConflictingConfigUpdate") and cid == "thought_level" and cfg.get("conflictBeforeReply"):
+            with cond:
+                sess = active_sessions.get(sid)
+                if sess is None:
+                    reply_err(req_id, -32002, f"Session not found: {sid}")
+                    return
+                # Emit and persist the earlier conflicting state first, then apply and
+                # persist the authoritative requested setting before replying.
+                sess["thinking"] = cfg["pushConflictingConfigUpdate"]
+                save_conv(sess)
+                conflict_opts = build_config_options(sess, cfg)
+            notify_update(sid, {"sessionUpdate": "config_option_update", "configOptions": conflict_opts})
+            with cond:
+                sess = active_sessions.get(sid)
+                if sess is None:
+                    reply_err(req_id, -32002, f"Session not found: {sid}")
+                    return
+                ok = _apply_option_in_place(sess, cid, val, cfg, strict=True)
+                if not ok:
+                    reply_err(req_id, -32602, f"Invalid config option {cid}={val}")
+                    return
+                save_conv(sess)
+                opts = build_config_options(sess, cfg)
+            reply_ok(req_id, {"configOptions": opts})
+            return
+
         with cond:
             sess = active_sessions.get(sid)
             if sess is None:
@@ -984,16 +1039,12 @@ def handle_request(msg: dict) -> None:
             save_conv(sess)
             opts = build_config_options(sess, cfg)
         if cfg.get("pushConflictingConfigUpdate") and cid == "thought_level":
+            reply_ok(req_id, {"configOptions": opts})
             with cond:
                 sess["thinking"] = cfg["pushConflictingConfigUpdate"]
                 save_conv(sess)
                 conflict_opts = build_config_options(sess, cfg)
-            if cfg.get("conflictBeforeReply"):
-                notify_update(sid, {"sessionUpdate": "config_option_update", "configOptions": conflict_opts})
-                reply_ok(req_id, {"configOptions": opts})
-            else:
-                reply_ok(req_id, {"configOptions": opts})
-                notify_update(sid, {"sessionUpdate": "config_option_update", "configOptions": conflict_opts})
+            notify_update(sid, {"sessionUpdate": "config_option_update", "configOptions": conflict_opts})
             return
         reply_ok(req_id, {"configOptions": opts})
         return

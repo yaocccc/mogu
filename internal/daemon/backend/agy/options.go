@@ -218,12 +218,18 @@ type ConfirmedTicket struct {
 // ConfigController tracks a session's latest ACP ConfigSnapshot across both
 // synchronous `session/set_config_option` responses and asynchronous
 // `config_option_update` / `current_mode_update` notifications in total
-// stdout arrival order.
+// stdout arrival order, merging full snapshots with partial mode deltas and
+// invalidating cached state whenever a written setter lacks a verified reply.
 type ConfigController struct {
 	mu            sync.Mutex
 	snap          ConfigSnapshot
 	knownThinking map[string][]string
-	appliedSeq    uint64
+	optionsSeq    uint64
+	modeSeq       uint64
+	modeObserved  bool
+	currentMode   string
+	optionsDirty  bool
+	modeDirty     bool
 	version       uint64
 	confirmed     *ConfirmedTicket
 }
@@ -236,8 +242,13 @@ func NewConfigControllerAt(initial ConfigSnapshot, initialSeq uint64) *ConfigCon
 	cc := &ConfigController{
 		snap:          initial.Clone(),
 		knownThinking: make(map[string][]string, 4),
-		appliedSeq:    initialSeq,
+		optionsSeq:    initialSeq,
 		version:       1,
+	}
+	if initial.HasMode {
+		cc.modeSeq = initialSeq
+		cc.modeObserved = true
+		cc.currentMode = initial.CurrentMode
 	}
 	cc.recordThinkingLocked(initial)
 	return cc
@@ -257,11 +268,19 @@ func (cc *ConfigController) recordThinkingLocked(s ConfigSnapshot) {
 func (cc *ConfigController) Snapshot() ConfigSnapshot {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
-	return cc.snap.Clone()
+	out := cc.snap.Clone()
+	if cc.modeObserved {
+		out.CurrentMode = cc.currentMode
+	}
+	return out
 }
 
 func (cc *ConfigController) RouteModels() ([]driver.RouteModel, error) {
 	cc.mu.Lock()
+	if cc.optionsDirty {
+		cc.mu.Unlock()
+		return nil, driver.ErrUnavailable
+	}
 	snap := cc.snap.Clone()
 	known := make(map[string][]string, len(cc.knownThinking))
 	for k, v := range cc.knownThinking {
@@ -271,6 +290,42 @@ func (cc *ConfigController) RouteModels() ([]driver.RouteModel, error) {
 	return RouteModelsFromSnapshot(snap, known)
 }
 
+func (cc *ConfigController) applyFullSnapshotLocked(snap ConfigSnapshot, seq uint64) {
+	changed := false
+	if seq == 0 || seq > cc.optionsSeq {
+		cc.snap.HasModel = snap.HasModel
+		cc.snap.CurrentModel = snap.CurrentModel
+		cc.snap.Models = slices.Clone(snap.Models)
+		cc.snap.HasThinking = snap.HasThinking
+		cc.snap.CurrentThinking = snap.CurrentThinking
+		cc.snap.ThinkingValues = slices.Clone(snap.ThinkingValues)
+		cc.snap.HasMode = snap.HasMode
+		cc.snap.ModeValues = slices.Clone(snap.ModeValues)
+		cc.recordThinkingLocked(snap)
+		cc.optionsDirty = false
+		if seq > 0 {
+			cc.optionsSeq = seq
+		}
+		changed = true
+	}
+	if snap.HasMode && (seq == 0 || seq > cc.modeSeq) {
+		cc.modeObserved = true
+		cc.currentMode = snap.CurrentMode
+		cc.snap.CurrentMode = snap.CurrentMode
+		cc.modeDirty = false
+		if seq > 0 {
+			cc.modeSeq = seq
+		}
+		changed = true
+	} else if cc.modeObserved {
+		cc.snap.CurrentMode = cc.currentMode
+	}
+	if changed {
+		cc.version++
+		cc.confirmed = nil
+	}
+}
+
 func (cc *ConfigController) ObserveNotification(snap ConfigSnapshot) {
 	cc.ObserveNotificationAt(snap, 0)
 }
@@ -278,16 +333,7 @@ func (cc *ConfigController) ObserveNotification(snap ConfigSnapshot) {
 func (cc *ConfigController) ObserveNotificationAt(snap ConfigSnapshot, seq uint64) {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
-	if seq > 0 && seq <= cc.appliedSeq {
-		return
-	}
-	cc.snap = snap.Clone()
-	cc.recordThinkingLocked(snap)
-	if seq > 0 {
-		cc.appliedSeq = seq
-	}
-	cc.version++
-	cc.confirmed = nil
+	cc.applyFullSnapshotLocked(snap, seq)
 }
 
 func (cc *ConfigController) ObserveMode(mode string) {
@@ -295,34 +341,41 @@ func (cc *ConfigController) ObserveMode(mode string) {
 }
 
 func (cc *ConfigController) ObserveModeAt(mode string, seq uint64) {
-	cc.mu.Lock()
-	defer cc.mu.Unlock()
-	if seq > 0 && seq <= cc.appliedSeq {
+	if mode == "" {
 		return
 	}
-	if cc.snap.HasMode {
-		cc.snap.CurrentMode = mode
-		if seq > 0 {
-			cc.appliedSeq = seq
-		}
-		cc.version++
-		cc.confirmed = nil
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	if seq > 0 && seq <= cc.modeSeq {
+		return
 	}
+	cc.modeObserved = true
+	cc.currentMode = mode
+	cc.snap.CurrentMode = mode
+	cc.modeDirty = false
+	if seq > 0 {
+		cc.modeSeq = seq
+	}
+	cc.version++
+	cc.confirmed = nil
 }
 
 func (cc *ConfigController) ObserveResponse(snap ConfigSnapshot, meta CallMeta) {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
-	if meta.FrameSeq > 0 && meta.FrameSeq <= cc.appliedSeq {
-		return
-	}
-	cc.snap = snap.Clone()
-	cc.recordThinkingLocked(snap)
-	if meta.FrameSeq > 0 {
-		cc.appliedSeq = meta.FrameSeq
+	cc.applyFullSnapshotLocked(snap, meta.FrameSeq)
+}
+
+func (cc *ConfigController) markDirty(configID string) {
+	cc.mu.Lock()
+	if configID == "mode" {
+		cc.modeDirty = true
+	} else {
+		cc.optionsDirty = true
 	}
 	cc.version++
 	cc.confirmed = nil
+	cc.mu.Unlock()
 }
 
 func (cc *ConfigController) RevokeConfirmed() {
@@ -332,6 +385,9 @@ func (cc *ConfigController) RevokeConfirmed() {
 }
 
 func (cc *ConfigController) matchesLocked(targetModel, actualThinking string) bool {
+	if cc.optionsDirty || cc.modeDirty {
+		return false
+	}
 	if !cc.snap.HasModel || cc.snap.CurrentModel != targetModel {
 		return false
 	}
@@ -342,7 +398,7 @@ func (cc *ConfigController) matchesLocked(targetModel, actualThinking string) bo
 	} else if actualThinking != "" {
 		return false
 	}
-	if cc.snap.HasMode && cc.snap.CurrentMode != SafeDefaultMode {
+	if (cc.snap.HasMode || cc.modeObserved) && cc.currentMode != SafeDefaultMode {
 		return false
 	}
 	return true
@@ -363,8 +419,8 @@ func (cc *ConfigController) VerifyConfirmed(ticket ConfirmedTicket) error {
 
 // ApplySelection serially applies and verifies mode, model, and dependent
 // thinking level on an active ACP session before any prompt is written.
-// Any mismatch, silent fallback, or racing push update revokes confirmation
-// and aborts with driver.ErrSettingsUnconfirmed before prompt delivery.
+// Any mismatch, silent fallback, unverified setter reply, or racing push update
+// revokes confirmation and aborts with driver.ErrSettingsUnconfirmed.
 func (cc *ConfigController) ApplySelection(
 	ctx context.Context,
 	client *Client,
@@ -387,29 +443,42 @@ func (cc *ConfigController) ApplySelection(
 		return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 	}
 
+	cc.mu.Lock()
+	dirty := cc.optionsDirty || cc.modeDirty
+	cc.mu.Unlock()
+	if dirty {
+		return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
+	}
+
 	setOption := func(configID, value string) (ConfigSnapshot, error) {
 		var res struct {
 			ConfigOptions json.RawMessage `json:"configOptions"`
 		}
-		_, meta, err := client.CallStatusFence(ctx, "session/set_config_option", map[string]any{
+		status, meta, err := client.CallStatusFence(ctx, "session/set_config_option", map[string]any{
 			"sessionId": sessionID,
 			"configId":  configID,
 			"value":     value,
 		}, &res)
 		if err != nil {
-			cc.RevokeConfirmed()
+			if status != WriteNone || errors.Is(err, ErrUnknown) {
+				cc.markDirty(configID)
+			} else {
+				cc.RevokeConfirmed()
+			}
 			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
 		}
 		parsed, err := ParseConfigOptions(res.ConfigOptions)
 		if err != nil {
-			cc.RevokeConfirmed()
+			cc.markDirty(configID)
 			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
 		}
-		// Drain notifications framed before this response, then apply the
-		// response only if no newer post-response frame has superseded it.
+		if configID == "mode" && !parsed.HasMode {
+			cc.markDirty("mode")
+			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+		}
 		if drainThrough != nil {
 			if err := drainThrough(ctx, meta.EventsBefore); err != nil {
-				cc.RevokeConfirmed()
+				cc.markDirty(configID)
 				return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
 			}
 		}
@@ -424,8 +493,10 @@ func (cc *ConfigController) ApplySelection(
 	snap := cc.Snapshot()
 
 	// 1. Enforce safe default execution mode; never elevate to accept-edits or auto.
-	if snap.HasMode && snap.CurrentMode != SafeDefaultMode {
-		if !slices.Contains(snap.ModeValues, SafeDefaultMode) {
+	// Even if configOptions omitted the mode control, an observed non-default mode
+	// must be reset or rejected fail-closed.
+	if (snap.HasMode || snap.CurrentMode != "") && snap.CurrentMode != SafeDefaultMode {
+		if !snap.HasMode || !slices.Contains(snap.ModeValues, SafeDefaultMode) {
 			return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 		}
 		var err error
@@ -488,8 +559,8 @@ func (cc *ConfigController) ApplySelection(
 	}
 	preVer := cc.version
 	modeVal := ""
-	if cc.snap.HasMode {
-		modeVal = cc.snap.CurrentMode
+	if cc.snap.HasMode || cc.modeObserved {
+		modeVal = cc.currentMode
 	}
 	cc.mu.Unlock()
 

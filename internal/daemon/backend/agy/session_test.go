@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -177,7 +178,8 @@ func TestStorageScopedExclusiveOwnershipAliasesAndResumeIdentity(t *testing.T) {
 	w2, err := a2.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Resume: &k, Epoch: 2})
 	require.That(t, w2 == nil && errors.Is(err, driver.ErrBusy) && peer.countMethod(t, "session/resume") == 0, w2, err, peer.countMethod(t, "session/resume"))
 
-	// 2. Symlink alias pointing to the same HOME resolves to the same storage scope with zero resume.
+	// 2. Symlink alias pointing to the same HOME (or only leaf `conversations` dir)
+	// resolves to the same physical conversation storage scope with zero resume.
 	aliasHome := filepath.Join(peer.root, "home-symlink")
 	require.NoError(t, os.Symlink(peer.cfg.Home, aliasHome))
 	aAlias, err := NewAdapter(AdapterConfig{Bin: peer.cfg.Bin, Home: aliasHome, Args: peer.cfg.Args, Env: peer.cfg.Env})
@@ -185,6 +187,38 @@ func TestStorageScopedExclusiveOwnershipAliasesAndResumeIdentity(t *testing.T) {
 	require.That(t, aAlias.DiscoveryNamespace() == a1.DiscoveryNamespace(), aAlias.DiscoveryNamespace(), a1.DiscoveryNamespace())
 	wAlias, err := aAlias.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Resume: &k, Epoch: 3})
 	require.That(t, wAlias == nil && errors.Is(err, driver.ErrBusy) && peer.countMethod(t, "session/resume") == 0, wAlias, err)
+
+	convAliasHome := filepath.Join(peer.root, "home-conv-alias")
+	convAliasCLI := filepath.Join(convAliasHome, ".gemini", "antigravity-cli")
+	require.NoError(t, os.MkdirAll(convAliasCLI, 0700))
+	require.NoError(t, os.Symlink(
+		filepath.Join(peer.cfg.Home, ".gemini", "antigravity-cli", "conversations"),
+		filepath.Join(convAliasCLI, "conversations"),
+	))
+	aConvAlias, err := NewAdapter(AdapterConfig{Bin: peer.cfg.Bin, Home: convAliasHome, Args: peer.cfg.Args, Env: peer.cfg.Env})
+	require.NoError(t, err)
+	require.That(t, aConvAlias.DiscoveryNamespace() == a1.DiscoveryNamespace(), aConvAlias.DiscoveryNamespace(), a1.DiscoveryNamespace())
+	kConvAlias := k
+	kConvAlias.Namespace = aConvAlias.DiscoveryNamespace()
+	wConvAlias, err := aConvAlias.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Resume: &kConvAlias, Epoch: 4})
+	peerConvAlias := *peer
+	peerConvAlias.cfg.Home = convAliasHome
+	require.That(t, wConvAlias == nil && errors.Is(err, driver.ErrBusy) && peerConvAlias.countMethod(t, "session/resume") == 0, wConvAlias, err)
+
+	// Post-construction symlink swap that redirects physical conversations storage
+	// away from the cached DiscoveryNamespace must be rejected before spawning.
+	driftHome := filepath.Join(peer.root, "home-drift")
+	driftCLI := filepath.Join(driftHome, ".gemini", "antigravity-cli")
+	require.NoError(t, os.MkdirAll(filepath.Join(driftCLI, "conversations"), 0700))
+	aDrift, err := NewAdapter(AdapterConfig{Bin: peer.cfg.Bin, Home: driftHome, Args: peer.cfg.Args, Env: peer.cfg.Env})
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(filepath.Join(driftCLI, "conversations")))
+	require.NoError(t, os.Symlink(
+		filepath.Join(peer.cfg.Home, ".gemini", "antigravity-cli", "conversations"),
+		filepath.Join(driftCLI, "conversations"),
+	))
+	driftCreateW, driftCreateErr := aDrift.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Epoch: 1})
+	require.That(t, driftCreateW == nil && errors.Is(driftCreateErr, driver.ErrHistory) && errors.Is(driftCreateErr, driver.ErrCreateNotWritten), driftCreateErr)
 
 	// 3. Different storage (separate HOME) with the exact SAME session ID succeeds independently.
 	otherPeer := newSandboxPeer(t)
@@ -254,7 +288,7 @@ func TestStorageScopedExclusiveOwnershipAliasesAndResumeIdentity(t *testing.T) {
 	}
 
 	// 8. Unconfirmed cleanup retains the storage fence against subsequent Open.
-	slotKey := storageSessionKey{storageDir: canonicalStorageDir(peer.cfg.Home), sessionID: k.ID}
+	slotKey := storageSessionKey{storageDir: canonicalConversationsDir(peer.cfg.Home), sessionID: k.ID}
 	releaseOrFenceSession(slotKey, nil, true)
 	t.Cleanup(func() {
 		storageMu.Lock()
@@ -315,6 +349,60 @@ func TestOpenHandlesReverseRequestsAndPreservesBootstrapEventOrder(t *testing.T)
 	ev2 := <-w.Events()
 	require.That(t, ev1.Kind == driver.IdentityReady && ev1.Seq == 1, ev1)
 	require.That(t, ev2.Kind == driver.NameUpdated && ev2.Text == "Early Bootstrap Title" && ev2.Seq == 2, ev2)
+	require.NoError(t, w.Close())
+
+	// 2. Burst of 65 early updates (>64 channel buffer) + InitialThinking during Open
+	// must stage without waiting for external w.Events() consumption, then flush in order.
+	aBurst, pBurst := newTestAdapter(t)
+	var updates []any
+	for i := range 65 {
+		updates = append(updates, map[string]string{
+			"sessionUpdate": "session_info_update",
+			"title":         fmt.Sprintf("early-%02d", i),
+		})
+	}
+	burstCfg, err := json.Marshal(map[string]any{
+		"updatesBeforeOpenReply": updates,
+		"emitInitialUpdates":     false,
+	})
+	require.NoError(t, err)
+	pBurst.writeConfig(t, string(burstCfg))
+	burstCtx, burstCancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer burstCancel()
+	wBurst, err := aBurst.Open(burstCtx, driver.OpenRequest{
+		CWD:             pBurst.cfg.Dir,
+		Epoch:           1,
+		InitialThinking: "low",
+	})
+	require.NoError(t, err)
+	require.That(t, wBurst.cfg.Snapshot().CurrentThinking == "low" && pBurst.countMethod(t, "session/set_config_option") == 1, wBurst.cfg.Snapshot())
+
+	firstEv := <-wBurst.Events()
+	require.That(t, firstEv.Kind == driver.IdentityReady && firstEv.Seq == 1, firstEv)
+	for i := range 65 {
+		ev := <-wBurst.Events()
+		wantTitle := fmt.Sprintf("early-%02d", i)
+		require.That(t, ev.Kind == driver.NameUpdated && ev.Text == wantTitle && ev.Seq == uint64(i+2), i, ev)
+	}
+	_, err = wBurst.client.Call(t.Context(), "fixture/final", map[string]int{"events": 0}, nil)
+	require.NoError(t, err)
+	exitEv, ok := <-wBurst.Events()
+	require.That(t, ok && exitEv.Kind == driver.BindingExited && exitEv.Seq == 67, ok, exitEv)
+	_, stillOpen := <-wBurst.Events()
+	require.That(t, !stillOpen, "events channel stayed open after BindingExited")
+	require.NoError(t, wBurst.Close())
+
+	// 3. Exceeding maxBootstrapEvents during Open fails closed with ErrLimit and cleans up.
+	aOver, pOver := newTestAdapter(t)
+	var overUpdates []any
+	for range maxBootstrapEvents + 16 {
+		overUpdates = append(overUpdates, map[string]string{"sessionUpdate": "session_info_update", "title": "flood"})
+	}
+	overCfg, err := json.Marshal(map[string]any{"updatesBeforeOpenReply": overUpdates})
+	require.NoError(t, err)
+	pOver.writeConfig(t, string(overCfg))
+	wOver, overErr := aOver.Open(t.Context(), driver.OpenRequest{CWD: pOver.cfg.Dir, Epoch: 1})
+	require.That(t, wOver == nil && errors.Is(overErr, ErrLimit), wOver, overErr)
 }
 
 func TestModelSwitchThinkingResetSilentFallbackAndConfirmSettings(t *testing.T) {
@@ -623,7 +711,23 @@ func TestGroupedOptionsAndOutOfOrderConfigPushRaces(t *testing.T) {
 	}, nil)
 	require.That(t, err == nil && out.State == driver.Accepted && w.cfg.Snapshot().CurrentThinking == "low" && peer.countMethod(t, "session/prompt") == 1, out, err)
 
-	// Verify ObserveResponse never clobbers an already-applied higher-FrameSeq notification.
+	// Verify both persisted native conversation state and prompt execution journal reflect "low".
+	convBytes, err := os.ReadFile(filepath.Join(peer.cfg.Home, ".gemini", "antigravity-cli", "conversations", w.Source().Key.ID+".json"))
+	require.NoError(t, err)
+	var savedConv struct {
+		Thinking string `json:"thinking"`
+		Mode     string `json:"mode"`
+		Messages []struct {
+			Role     string `json:"role"`
+			Thinking string `json:"thinking"`
+			Mode     string `json:"mode"`
+		} `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal(convBytes, &savedConv))
+	require.That(t, savedConv.Thinking == "low" && savedConv.Mode == "default" && len(savedConv.Messages) == 2 && savedConv.Messages[0].Thinking == "low", savedConv)
+
+	// Verify ObserveResponse never clobbers an already-applied higher-FrameSeq notification,
+	// AND partial mode-only frame 902 neither discards thinking from full snapshot 901 nor regresses mode 902.
 	unitCfg := NewConfigController(w.cfg.Snapshot())
 	newerSnap := unitCfg.Snapshot()
 	newerSnap.CurrentThinking = "xhigh"
@@ -632,6 +736,14 @@ func TestGroupedOptionsAndOutOfOrderConfigPushRaces(t *testing.T) {
 	olderSnap.CurrentThinking = "low"
 	unitCfg.ObserveResponse(olderSnap, CallMeta{EventsBefore: 0, FrameSeq: 899})
 	require.That(t, unitCfg.Snapshot().CurrentThinking == "xhigh", "older response clobbered newer post-response push")
+
+	deltaCfg := NewConfigController(w.cfg.Snapshot())
+	resp901 := deltaCfg.Snapshot()
+	resp901.CurrentThinking = "low"
+	resp901.CurrentMode = "default"
+	deltaCfg.ObserveModeAt("accept-edits", 902)
+	deltaCfg.ObserveResponse(resp901, CallMeta{FrameSeq: 901})
+	require.That(t, deltaCfg.Snapshot().CurrentThinking == "low" && deltaCfg.Snapshot().CurrentMode == "accept-edits", deltaCfg.Snapshot())
 
 	// Case 2 (After response / ConfirmSettings, BEFORE prompt write):
 	// Deterministically inject server pushes (mode drift and thinking drift) at the
@@ -702,6 +814,290 @@ func TestGroupedOptionsAndOutOfOrderConfigPushRaces(t *testing.T) {
 	require.NoError(t, err)
 	gotAfter := <-resAfter
 	require.That(t, gotAfter.err == nil && gotAfter.out.State == driver.Accepted && peer.countMethod(t, "session/prompt") == 2, gotAfter)
+
+	// Case 4: Mode drift when configOptions omitted the mode select control must still
+	// reject prompt delivery fail-closed until safe default mode is attested again.
+	aNoMode, pNoMode := newTestAdapter(t)
+	wNoMode, err := aNoMode.Open(t.Context(), driver.OpenRequest{CWD: pNoMode.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer wNoMode.Close()
+	sidNoMode := wNoMode.Source().Key.ID
+	_, err = wNoMode.client.Call(t.Context(), "fixture/pushSessionUpdate", map[string]any{
+		"sessionId": sidNoMode,
+		"update": map[string]any{
+			"sessionUpdate": "config_option_update",
+			"configOptions": []any{
+				map[string]any{
+					"id":           "model",
+					"type":         "select",
+					"currentValue": "gemini-4-neon",
+					"options":      []any{map[string]string{"value": "gemini-4-neon", "name": "Neon"}},
+				},
+			},
+		},
+	}, nil)
+	require.NoError(t, err)
+	noModeOut, noModeErr := wNoMode.SubmitPrompt(t.Context(), driver.Input{
+		OperationID: "op-mode-without-option",
+		Text:        "must block",
+		Intent:      "next",
+		ConfirmSettings: func(ctx context.Context, _ string) error {
+			_, e := wNoMode.client.Call(ctx, "fixture/pushSessionUpdate", map[string]any{
+				"sessionId": sidNoMode,
+				"update":    map[string]string{"sessionUpdate": "current_mode_update", "currentModeId": "accept-edits"},
+			}, nil)
+			return e
+		},
+	}, nil)
+	require.That(t, noModeOut.State == driver.NotWritten && errors.Is(noModeErr, driver.ErrSettingsUnconfirmed) && pNoMode.countMethod(t, "session/prompt") == 0, noModeOut, noModeErr)
+	// Subsequent attempt while mode remains accept-edits without a mode option also fails closed.
+	stillBlocked, stillErr := wNoMode.SubmitPrompt(t.Context(), driver.Input{OperationID: "op-still-blocked", Text: "blocked", Intent: "next"}, nil)
+	require.That(t, stillBlocked.State == driver.NotWritten && errors.Is(stillErr, driver.ErrSettingsUnconfirmed) && pNoMode.countMethod(t, "session/prompt") == 0, stillBlocked, stillErr)
+
+	// Case 5: Unparseable/lost set_config_option reply marks cached snapshot dirty so a
+	// follow-up prompt cannot attest stale cached settings until a valid push restores truth.
+	aDirty, pDirty := newTestAdapter(t)
+	wDirty, err := aDirty.Open(t.Context(), driver.OpenRequest{CWD: pDirty.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer wDirty.Close()
+	pDirty.writeConfig(t, `{"models":[{"id":"gemini-4-neon","name":"","thinking":["low","high"],"defaultThinking":"high"}]}`)
+	dFirst, dFirstErr := wDirty.SubmitPrompt(t.Context(), driver.Input{OperationID: "dirty-1", Text: "x", Thinking: "low", Intent: "next"}, nil)
+	require.That(t, dFirst.State == driver.NotWritten && errors.Is(dFirstErr, driver.ErrSettingsUnconfirmed) && pDirty.countMethod(t, "session/prompt") == 0, dFirst, dFirstErr)
+
+	pDirty.writeConfig(t, `{}`)
+	witnessCalled := false
+	dSecond, dSecondErr := wDirty.SubmitPrompt(t.Context(), driver.Input{
+		OperationID: "dirty-2",
+		Text:        "y",
+		Intent:      "next",
+		ConfirmSettings: func(context.Context, string) error {
+			witnessCalled = true
+			return nil
+		},
+	}, nil)
+	require.That(t, dSecond.State == driver.NotWritten && errors.Is(dSecondErr, driver.ErrSettingsUnconfirmed) && !witnessCalled && pDirty.countMethod(t, "session/prompt") == 0, dSecond, dSecondErr)
+
+	// Once a valid config_option_update arrives reporting true native state ("low"), dirty state clears.
+	_, err = wDirty.client.Call(t.Context(), "fixture/pushSessionUpdate", map[string]any{
+		"sessionId": wDirty.Source().Key.ID,
+		"update": map[string]any{
+			"sessionUpdate": "config_option_update",
+			"configOptions": []any{
+				map[string]any{
+					"id":           "model",
+					"type":         "select",
+					"currentValue": "gemini-4-neon",
+					"options":      []any{map[string]string{"value": "gemini-4-neon", "name": "Gemini Neon"}},
+				},
+				map[string]any{
+					"id":           "thought_level",
+					"type":         "select",
+					"currentValue": "low",
+					"options":      []any{map[string]string{"value": "low", "name": "Low"}, map[string]string{"value": "high", "name": "High"}},
+				},
+				map[string]any{
+					"id":           "mode",
+					"type":         "select",
+					"currentValue": "default",
+					"options":      []any{map[string]string{"value": "default", "name": "Default"}},
+				},
+			},
+		},
+	}, nil)
+	require.NoError(t, err)
+	var recoveredThinking string
+	dThird, dThirdErr := wDirty.SubmitPrompt(t.Context(), driver.Input{
+		OperationID: "dirty-recovered",
+		Text:        "recovered",
+		Intent:      "next",
+		ConfirmSettings: func(_ context.Context, th string) error {
+			recoveredThinking = th
+			return nil
+		},
+	}, nil)
+	require.That(t, dThirdErr == nil && dThird.State == driver.Accepted && recoveredThinking == "low" && pDirty.countMethod(t, "session/prompt") == 1, dThird, dThirdErr, recoveredThinking)
+}
+
+type pauseFirstDoneCtx struct {
+	context.Context
+	once    sync.Once
+	reached chan struct{}
+	release chan struct{}
+}
+
+func (c *pauseFirstDoneCtx) Done() <-chan struct{} {
+	c.once.Do(func() {
+		close(c.reached)
+		<-c.release
+	})
+	return c.Context.Done()
+}
+
+func TestWriteBoundaryMutualExclusionAndStopGenerationIsolation(t *testing.T) {
+	// 1. Pre-write StopOperation succeeds while SubmitPrompt is paused inside preCheck:
+	// mutual exclusion at the w.mu commit point ensures ZERO prompts and ZERO cancels are written,
+	// and the writer remains usable for a subsequent prompt.
+	a, p := newTestAdapter(t)
+	w, err := a.Open(t.Context(), driver.OpenRequest{CWD: p.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer w.Close()
+
+	<-w.client.gate
+	doneStopRace := make(chan struct {
+		out PromptOutcome
+		err error
+	}, 1)
+	go func() {
+		o, e := w.SubmitPrompt(t.Context(), driver.Input{OperationID: "stop-race-a", Text: "must not write", Intent: "next"}, nil)
+		doneStopRace <- struct {
+			out PromptOutcome
+			err error
+		}{o, e}
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		w.client.mu.Lock()
+		n := len(w.client.pending)
+		w.client.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			w.client.gate <- struct{}{}
+			t.Fatal("SubmitPrompt did not enter callStatusWritten")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	w.cfg.mu.Lock()
+	w.client.gate <- struct{}{}
+	time.Sleep(5 * time.Millisecond)
+
+	require.NoError(t, w.StopOperation(t.Context(), "stop-race-a", ""))
+	w.cfg.mu.Unlock()
+
+	gotStopRace := <-doneStopRace
+	require.That(t, gotStopRace.out.State == driver.NotWritten && errors.Is(gotStopRace.err, context.Canceled), gotStopRace)
+	require.That(t, p.countMethod(t, "session/prompt") == 0 && p.countMethod(t, "session/cancel") == 0, p.journalEntries(t))
+
+	// Positive follow-up after pre-write cancellation succeeds cleanly.
+	followOut, followErr := w.SubmitPrompt(t.Context(), driver.Input{OperationID: "after-pre-stop", Text: "ok", Intent: "next"}, nil)
+	require.That(t, followErr == nil && followOut.State == driver.Accepted && p.countMethod(t, "session/prompt") == 1, followOut, followErr)
+
+	// 2. Ingress mode drift arriving at the write boundary (paused on cfg.mu OR w.mu before commit)
+	// drains and aborts with NotWritten + ErrSettingsUnconfirmed and ZERO prompt writes.
+	for _, lockName := range []string{"cfg.mu", "w.mu"} {
+		t.Run(lockName, func(t *testing.T) {
+			aDrift, pDrift := newTestAdapter(t)
+			wDrift, openErr := aDrift.Open(t.Context(), driver.OpenRequest{CWD: pDrift.cfg.Dir, Epoch: 1})
+			require.NoError(t, openErr)
+			defer wDrift.Close()
+
+			<-wDrift.client.gate
+			barrier := make(chan struct{})
+			doneDrift := make(chan struct {
+				out PromptOutcome
+				err error
+			}, 1)
+			go func() {
+				o, e := wDrift.SubmitPrompt(t.Context(), driver.Input{OperationID: "boundary-drift", Text: "blocked", Intent: "next"}, barrier)
+				doneDrift <- struct {
+					out PromptOutcome
+					err error
+				}{o, e}
+			}()
+			waitDeadline := time.Now().Add(2 * time.Second)
+			for {
+				wDrift.client.mu.Lock()
+				n := len(wDrift.client.pending)
+				wDrift.client.mu.Unlock()
+				if n == 1 {
+					break
+				}
+				if time.Now().After(waitDeadline) {
+					wDrift.client.gate <- struct{}{}
+					t.Fatal("SubmitPrompt did not enter callStatusWritten")
+				}
+				time.Sleep(time.Millisecond)
+			}
+
+			var unlock func()
+			if lockName == "cfg.mu" {
+				wDrift.cfg.mu.Lock()
+				unlock = wDrift.cfg.mu.Unlock
+			} else {
+				wDrift.mu.Lock()
+				unlock = wDrift.mu.Unlock
+			}
+			wDrift.client.gate <- struct{}{}
+			time.Sleep(5 * time.Millisecond)
+
+			before := wDrift.client.Received()
+			driftFrame := fmt.Sprintf(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":%q,"update":{"sessionUpdate":"current_mode_update","currentModeId":"accept-edits"}}}`, wDrift.Source().Key.ID)
+			require.NoError(t, wDrift.client.frame([]byte(driftFrame)))
+			select {
+			case <-barrier:
+				unlock()
+				t.Fatal("write barrier closed prematurely before commit lock released")
+			default:
+			}
+			require.That(t, wDrift.client.Received() > before && pDrift.countMethod(t, "session/prompt") == 0, before, wDrift.client.Received())
+			unlock()
+
+			gotDrift := <-doneDrift
+			require.That(t, gotDrift.out.State == driver.NotWritten && errors.Is(gotDrift.err, driver.ErrSettingsUnconfirmed) && pDrift.countMethod(t, "session/prompt") == 0, gotDrift)
+		})
+	}
+
+	// 3. Untargeted Stop(ctx) freezes the active turn generation on entry so a delayed
+	// Stop from Turn A never cancels Turn B after Turn A completes.
+	aCross, pCross := newTestAdapter(t)
+	pCross.writeConfig(t, `{"holdPrompt":true}`)
+	wCross, err := aCross.Open(t.Context(), driver.OpenRequest{CWD: pCross.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer wCross.Close()
+
+	barA := make(chan struct{})
+	doneA := make(chan PromptOutcome, 1)
+	go func() {
+		o, _ := wCross.SubmitPrompt(t.Context(), driver.Input{OperationID: "A", Text: "turn A", Intent: "next"}, barA)
+		doneA <- o
+	}()
+	<-barA
+	_, err = wCross.client.Call(t.Context(), "fixture/waitHeldPrompt", map[string]string{"sessionId": wCross.Source().Key.ID}, nil)
+	require.NoError(t, err)
+
+	pauseCtx := &pauseFirstDoneCtx{
+		Context: t.Context(),
+		reached: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	stopADone := make(chan error, 1)
+	go func() {
+		stopADone <- wCross.Stop(pauseCtx)
+	}()
+	<-pauseCtx.reached
+
+	_, err = wCross.client.Call(t.Context(), "fixture/release", nil, nil)
+	require.NoError(t, err)
+	require.That(t, (<-doneA).Outcome == driver.TurnCompleted, "Turn A failed to complete")
+
+	barB := make(chan struct{})
+	doneB := make(chan PromptOutcome, 1)
+	go func() {
+		o, _ := wCross.SubmitPrompt(t.Context(), driver.Input{OperationID: "B", Text: "turn B", Intent: "next"}, barB)
+		doneB <- o
+	}()
+	<-barB
+	_, err = wCross.client.Call(t.Context(), "fixture/waitHeldPrompt", map[string]string{"sessionId": wCross.Source().Key.ID}, nil)
+	require.NoError(t, err)
+
+	close(pauseCtx.release)
+	require.NoError(t, <-stopADone)
+
+	_, err = wCross.client.Call(t.Context(), "fixture/release", nil, nil)
+	require.NoError(t, err)
+	outB := <-doneB
+	require.That(t, outB.State == driver.Accepted && outB.Outcome == driver.TurnCompleted && pCross.countMethod(t, "session/cancel") == 0, outB, pCross.countMethod(t, "session/cancel"))
 }
 
 type bgTestDriver struct {
