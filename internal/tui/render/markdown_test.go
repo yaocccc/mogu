@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/tui/i18n"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -271,8 +272,8 @@ func TestCodeFoldTargetsAndCache(t *testing.T) {
 					require.That(t, ok, "unreachable button or link")
 					switch {
 					case a.FoldID != "":
-						want := Variant(opts.Expanded[a.FoldID], "Collapse", "Expand")
-						short := Variant(opts.Expanded[a.FoldID], "-", "+")
+						want := Variant(opts.Expanded[a.FoldID], "Collapse", "Expand · 2 lines hidden")
+						short := Variant(opts.Expanded[a.FoldID], "-", "+2")
 						require.Thatf(t, button == want || width == 20 && button == short, "misaligned %s: %q", want, button)
 						ids = append(ids, a.FoldID)
 					case a.CopyOnly && a.Text == code && button == "Copy":
@@ -295,6 +296,24 @@ func TestCodeFoldTargetsAndCache(t *testing.T) {
 	}
 }
 
+func TestCodeFoldWrappedRowCount(t *testing.T) {
+	theme := testTheme()
+	theme.Language = i18n.Chinese
+	items := []view.Item{{ID: "one", Role: MarkdownRole, Text: "```\n" + strings.Repeat("row\n", 8) + strings.Repeat("x", 60)}}
+	var cache TranscriptCache
+	check := func(width int, want string) {
+		t.Helper()
+		doc := cache.Transcript(items, theme, Options{Width: width})
+		plain := ansi.Strip(doc.FullText())
+		checkWidth(t, plain, width)
+		require.Thatf(t, strings.Contains(plain, want), "missing %q in %s", want, plain)
+	}
+	check(80, "展开 · 1 行未显示")
+	check(45, "展开 · 2 行未显示")
+	items[0].Text += "\nmore"
+	check(45, "展开 · 3 行未显示")
+}
+
 func TestStreamingCodeFoldsByMessage(t *testing.T) {
 	text := "```go\n" + strings.Repeat("row\n", 8) + "tail"
 	items := []view.Item{{ID: "one", Role: "assistant", Text: text}, {ID: "two", Role: "assistant", Text: text}}
@@ -308,6 +327,7 @@ func TestStreamingCodeFoldsByMessage(t *testing.T) {
 		}
 	}
 	require.That(t, len(ids) == 2 && ids[0] != ids[1], "messages share a fold")
+	require.That(t, strings.Count(ansi.Strip(doc.FullText()), "Expand · 1 line hidden") == 2, "wrong singular count")
 	opts.Expanded[ids[1]] = true
 	doc = cache.Transcript(items, testTheme(), opts)
 	require.That(t, strings.Count(ansi.Strip(doc.FullText()), "tail") == 1, "expanded both messages")

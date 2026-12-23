@@ -41,7 +41,7 @@ type codeLabel struct {
 	row, end int // header and exclusive end of the block
 	code     string
 	foldID   string
-	expanded bool
+	hidden   int // wrapped rows omitted from the preview
 }
 
 const codePreviewRows = 8
@@ -78,10 +78,11 @@ func (m markdownBody) foldCode(id string, expanded map[string]bool) markdownBody
 			continue
 		}
 		l.foldID = fmt.Sprintf("code:%s:%d", id, i)
-		l.expanded = expanded[l.foldID]
-		if !l.expanded {
-			keep(label.row + 1 + codePreviewRows)
+		if !expanded[l.foldID] {
+			previewEnd := label.row + 1 + codePreviewRows
+			keep(previewEnd)
 			l.end = len(out.rows)
+			l.hidden = label.end - previewEnd
 			start = label.end
 		}
 	}

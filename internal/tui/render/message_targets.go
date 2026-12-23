@@ -1,6 +1,7 @@
 package render
 
 import (
+	"fmt"
 	"iter"
 	"net/url"
 	"sort"
@@ -75,10 +76,11 @@ func HoverCopy(line string, start, end int, theme config.Theme) string {
 }
 
 func (l codeLabel) foldButton(theme config.Theme) string {
-	if l.expanded {
+	if l.hidden == 0 {
 		return tr(theme, "Collapse", "收起")
 	}
-	return tr(theme, "Expand", "展开")
+	en := Variant(l.hidden == 1, "Expand · %d line hidden", "Expand · %d lines hidden")
+	return fmt.Sprintf(tr(theme, en, "展开 · %d 行未显示"), l.hidden)
 }
 
 func (l codeLabel) buttonWidth(theme config.Theme) int {
@@ -127,7 +129,10 @@ func (d *Document) decorateCode(rows []string, labels []codeLabel, top, left, wi
 			if label.foldID != "" && x > 0 {
 				toggle := label.foldButton(theme)
 				if ansi.StringWidth(toggle)+1 > x {
-					toggle = Variant(label.expanded, "-", "+")
+					toggle = Variant(label.hidden == 0, "-", fmt.Sprintf("+%d", label.hidden))
+					if len(toggle) > x {
+						toggle = "+"
+					}
 				}
 				tw := ansi.StringWidth(toggle)
 				gap := min(1, x-tw)

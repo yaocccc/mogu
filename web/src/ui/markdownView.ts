@@ -121,18 +121,23 @@ export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expa
       label.textContent = lang
       bar.appendChild(label)
     }
-    const buttonClass = 'flex h-8 shrink-0 items-center gap-1 rounded-control px-1.5 font-sans hover:bg-hover hover:text-fg active:bg-hover'
+    const buttonClass = 'flex min-h-8 items-center gap-1 rounded-control px-1.5 font-sans hover:bg-hover hover:text-fg active:bg-hover'
     const tail = code && codeTail(code)
     if (tail) {
+      // Count blank rows too, but not a phantom row after the final newline.
+      const text = tail.textContent ?? ''
+      let hidden = text.endsWith('\n') ? 0 : 1
+      for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) hidden++
       const fold = document.createElement('button')
       fold.type = 'button'
-      fold.className = 'ml-auto ' + buttonClass
+      fold.className = 'ml-auto bg-accent-soft font-medium whitespace-normal text-accent ' + buttonClass
       fold.setAttribute('data-code-fold', '')
       const refresh = () => {
         const open = expanded.has(index)
         tail.hidden = !open
         fold.setAttribute('aria-expanded', String(open))
-        fold.textContent = open ? t('Collapse', '收起') : t('Expand', '展开')
+        fold.textContent = open ? t('Collapse', '收起')
+          : t(`Expand · ${hidden} ${hidden === 1 ? 'line' : 'lines'} hidden`, `展开 · ${hidden} 行未显示`)
       }
       refresh()
       fold.addEventListener('click', () => {
@@ -146,7 +151,7 @@ export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expa
     button.type = 'button'
     button.setAttribute(COPY_ATTR, '')
     button.setAttribute('data-testid', 'code-copy')
-    button.className = (tail ? '' : 'ml-auto ') + '-mr-1.5 ' + buttonClass
+    button.className = (tail ? '' : 'ml-auto ') + '-mr-1.5 shrink-0 ' + buttonClass
     button.textContent = t('Copy', '复制')
     bar.appendChild(button)
     pre.prepend(bar)

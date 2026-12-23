@@ -222,7 +222,7 @@ func TestCodeFoldClick(t *testing.T) {
 	got, ok := clipboard(t, releaseAt(m, x, y))
 	require.That(t, ok && got == code, "folded copy lost code")
 	tb.follow = true
-	x, y = cellOf(t, m, m.tr("Expand", "展开"))
+	x, y = cellOf(t, m, m.tr("41 lines hidden", "41 行未显示"))
 	pressAt(m, x, y)
 	releaseAt(m, x, y)
 	plain = screen(m)
@@ -231,7 +231,7 @@ func TestCodeFoldClick(t *testing.T) {
 	pressAt(m, x, y)
 	releaseAt(m, x, y)
 	plain = screen(m)
-	require.That(t, strings.Contains(plain, m.tr("Expand", "展开")) && !strings.Contains(plain, "more") && strings.Contains(plain, "after"), "code did not collapse")
+	require.That(t, strings.Contains(plain, m.tr("Expand · 41 lines hidden", "展开 · 41 行未显示")) && !strings.Contains(plain, "more") && strings.Contains(plain, "after"), "code did not collapse")
 }
 
 func TestCodeButtonCopiesSourceOnRelease(t *testing.T) {
