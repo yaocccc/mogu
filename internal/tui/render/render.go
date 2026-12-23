@@ -696,8 +696,13 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	}
 	for _, label := range labels {
 		spans[label.row] = ContentSpan{}
+		end := label.end
+		if label.foldID != "" {
+			end--
+			spans[end] = ContentSpan{}
+		}
 		// Keep the visual inset out of selections, preserving source indentation.
-		for y := label.row + 1; y < label.end; y++ {
+		for y := label.row + 1; y < end; y++ {
 			spans[y].Start = min(spans[y].Start+1, spans[y].End)
 		}
 	}

@@ -19,6 +19,7 @@ type messageTarget struct {
 	row, start, end int
 	target          string
 	foldID          string
+	foldOffset      int
 	copyOnly        bool
 	imagePath       string
 }
@@ -29,6 +30,7 @@ type MessageAction struct {
 	Text       string
 	ImagePath  string // only assistant destinations eligible for daemon preview
 	FoldID     string
+	FoldOffset int // rows from the code header to this control
 	CopyOnly   bool
 	Start, End int // document cells of the target on its row
 }
@@ -42,7 +44,10 @@ func (d Document) MessageTargetAt(row, cell int) (MessageAction, bool) {
 	if i < len(d.messageTargets) {
 		s := d.messageTargets[i]
 		if s.row == row && s.start <= cell {
-			return MessageAction{Text: s.target, ImagePath: s.imagePath, FoldID: s.foldID, CopyOnly: s.copyOnly, Start: s.start, End: s.end}, true
+			return MessageAction{
+				Text: s.target, ImagePath: s.imagePath, FoldID: s.foldID, FoldOffset: s.foldOffset,
+				CopyOnly: s.copyOnly, Start: s.start, End: s.end,
+			}, true
 		}
 	}
 	return MessageAction{}, false
@@ -75,25 +80,42 @@ func HoverCopy(line string, start, end int, theme config.Theme) string {
 	return strings.Replace(line, paint(button, theme.Muted), paint(button, theme.Text), 1)
 }
 
-func (l codeLabel) foldButton(theme config.Theme) string {
+func (l codeLabel) footerText(theme config.Theme) string {
 	if l.hidden == 0 {
-		return tr(theme, "Collapse", "收起")
+		return "⌃ " + tr(theme, "Collapse", "收起")
 	}
-	en := Variant(l.hidden == 1, "Expand · %d line hidden", "Expand · %d lines hidden")
-	return fmt.Sprintf(tr(theme, en, "展开 · %d 行未显示"), l.hidden)
+	en := Variant(l.hidden == 1, "⌄ Show %d more line", "⌄ Show %d more lines")
+	return fmt.Sprintf(tr(theme, en, "⌄ 展开剩余 %d 行"), l.hidden)
 }
 
-func (l codeLabel) buttonWidth(theme config.Theme) int {
-	w := ansi.StringWidth(copyButton(theme))
-	if l.foldID != "" {
-		w += ansi.StringWidth(l.foldButton(theme)) + 1
+// Center the action at the cutoff. The full row, including its rules, is clickable.
+func (l codeLabel) footer(width int, theme config.Theme) string {
+	label := l.footerText(theme)
+	if ansi.StringWidth(label) > width {
+		label = Variant(l.hidden == 0, "-", fmt.Sprintf("+%d", l.hidden))
+		if len(label) > width {
+			label = "+"
+		}
 	}
-	return w
+	space := width - ansi.StringWidth(label)
+	action := paint(label, theme.Accent)
+	if space < 4 {
+		return strings.Repeat(" ", space/2) + action
+	}
+	left, right := space/2-1, (space+1)/2-1
+	dim := visualDim(theme)
+	return paint(strings.Repeat("─", left), dim) + " " + action + " " + paint(strings.Repeat("─", right), dim)
 }
 
 // Include a gap before the buttons and one cell of background after the content.
-func snugCodeWidth(rows []string, buttonWidth int) int {
-	w := ansi.StringWidth(rows[0]) + 1 + buttonWidth
+func (l codeLabel) snugWidth(rows []string, theme config.Theme) int {
+	w := ansi.StringWidth(rows[0]) + 1 + ansi.StringWidth(copyButton(theme))
+	if l.foldID != "" {
+		if l.hidden == 0 {
+			w += ansi.StringWidth(tr(theme, "Collapse", "收起")) + 1
+		}
+		w = max(w, ansi.StringWidth(l.footerText(theme))+5)
+	}
 	for _, row := range rows[1:] {
 		w = max(w, ansi.StringWidth(row))
 	}
@@ -118,7 +140,7 @@ func (d *Document) decorateCode(rows []string, labels []codeLabel, top, left, wi
 		y := label.row - top
 		w, pad := width, 0
 		if snug {
-			w = min(width, snugCodeWidth(rows[y:label.end-top], label.buttonWidth(theme)))
+			w = min(width, label.snugWidth(rows[y:label.end-top], theme))
 			pad = 1
 		}
 		if x := w - pad - bw; label.code != "" && x >= 0 {
@@ -126,13 +148,10 @@ func (d *Document) decorateCode(rows []string, labels []codeLabel, top, left, wi
 			d.messageTargets = append(d.messageTargets, messageTarget{
 				row: label.row, start: left + x, end: left + x + bw, target: label.code, copyOnly: true,
 			})
-			if label.foldID != "" && x > 0 {
-				toggle := label.foldButton(theme)
+			if label.foldID != "" && label.hidden == 0 && x > 0 {
+				toggle := tr(theme, "Collapse", "收起")
 				if ansi.StringWidth(toggle)+1 > x {
-					toggle = Variant(label.hidden == 0, "-", fmt.Sprintf("+%d", label.hidden))
-					if len(toggle) > x {
-						toggle = "+"
-					}
+					toggle = "-"
 				}
 				tw := ansi.StringWidth(toggle)
 				gap := min(1, x-tw)
@@ -144,6 +163,13 @@ func (d *Document) decorateCode(rows []string, labels []codeLabel, top, left, wi
 			}
 			title := fit(rows[y], max(0, x-1))
 			rows[y] = title + strings.Repeat(" ", x-ansi.StringWidth(title)) + buttons
+		}
+		if label.foldID != "" {
+			footer := label.end - 1
+			rows[footer-top] = label.footer(w, theme)
+			d.messageTargets = append(d.messageTargets, messageTarget{
+				row: footer, start: left, end: left + w, foldID: label.foldID, foldOffset: footer - label.row,
+			})
 		}
 		if bg != "" {
 			for i := y; i < label.end-top; i++ {

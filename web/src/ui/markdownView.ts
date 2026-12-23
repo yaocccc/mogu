@@ -111,17 +111,26 @@ export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expa
     // The pre already supplies the horizontal padding.
     const bar = document.createElement('div')
     bar.setAttribute('data-code-bar', '')
-    bar.className = 'sticky left-0 -mt-2.5 mb-2 flex select-none items-center gap-2 border-b border-line pb-0.5 text-meta text-muted'
+    bar.className = 'sticky left-0 -mt-2.5 mb-2 flex select-none items-center justify-end gap-2 border-b border-line pb-0.5 text-meta text-muted'
     const code = pre.querySelector('code')
     const lang = /(?:^|\s)language-([a-z0-9+#-]+)/.exec(code?.className ?? '')?.[1]
     if (lang) {
       const label = document.createElement('span')
-      label.className = 'truncate font-mono'
+      label.className = 'mr-auto truncate font-mono'
       label.setAttribute('aria-hidden', 'true')
       label.textContent = lang
       bar.appendChild(label)
     }
     const buttonClass = 'flex min-h-8 items-center gap-1 rounded-control px-1.5 font-sans hover:bg-hover hover:text-fg active:bg-hover'
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.setAttribute(COPY_ATTR, '')
+    button.setAttribute('data-testid', 'code-copy')
+    button.className = '-mr-1.5 shrink-0 ' + buttonClass
+    button.textContent = t('Copy', '复制')
+    bar.appendChild(button)
+    pre.prepend(bar)
+
     const tail = code && codeTail(code)
     if (tail) {
       // Count blank rows too, but not a phantom row after the final newline.
@@ -130,31 +139,42 @@ export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expa
       for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) hidden++
       const fold = document.createElement('button')
       fold.type = 'button'
-      fold.className = 'ml-auto bg-accent-soft font-medium whitespace-normal text-accent ' + buttonClass
       fold.setAttribute('data-code-fold', '')
+      fold.className = 'sticky left-0 mt-1 -mb-2 flex min-h-9 w-full select-none items-center justify-center gap-2 whitespace-normal font-sans text-meta font-medium text-muted hover:text-accent focus-visible:text-accent active:text-fg'
+      const arrow = document.createElement('span')
+      arrow.setAttribute('aria-hidden', 'true')
+      const label = document.createTextNode('')
+      fold.append(arrow, label)
+      pre.append(fold)
+
+      // A second way back while the end of a long block is out of view.
+      const collapse = document.createElement('button')
+      collapse.type = 'button'
+      collapse.setAttribute('data-code-collapse', '')
+      collapse.className = buttonClass
+      const collapseText = t('Collapse', '收起')
+      collapse.textContent = collapseText
       const refresh = () => {
         const open = expanded.has(index)
         tail.hidden = !open
         fold.setAttribute('aria-expanded', String(open))
-        fold.textContent = open ? t('Collapse', '收起')
-          : t(`Expand · ${hidden} ${hidden === 1 ? 'line' : 'lines'} hidden`, `展开 · ${hidden} 行未显示`)
+        label.data = open ? collapseText
+          : t(`Show ${hidden} more ${hidden === 1 ? 'line' : 'lines'}`, `展开剩余 ${hidden} 行`)
+        if (open) button.before(collapse)
+        else collapse.remove()
       }
       refresh()
-      fold.addEventListener('click', () => {
+      const toggle = (e: MouseEvent) => {
         if (tail.hidden) expanded.add(index)
         else expanded.delete(index)
         refresh()
-      })
-      bar.appendChild(fold)
+        if (tail.hidden && e.currentTarget === fold) pre.scrollIntoView?.({ block: 'nearest' })
+        // Keep keyboard focus on the nearby action, not at the far end of the block.
+        if (e.detail === 0) (tail.hidden ? fold : collapse).focus({ preventScroll: true })
+      }
+      fold.addEventListener('click', toggle)
+      collapse.addEventListener('click', toggle)
     }
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.setAttribute(COPY_ATTR, '')
-    button.setAttribute('data-testid', 'code-copy')
-    button.className = (tail ? '' : 'ml-auto ') + '-mr-1.5 shrink-0 ' + buttonClass
-    button.textContent = t('Copy', '复制')
-    bar.appendChild(button)
-    pre.prepend(bar)
   }
 }
 

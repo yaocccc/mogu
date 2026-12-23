@@ -151,6 +151,12 @@ func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
 			if raw.FoldID != "" {
 				// Keep the header on screen instead of following a newly exposed tail.
 				t.follow, t.dirty = false, true
+				if t.folds[raw.FoldID] {
+					// A collapse from the end of a long block would otherwise
+					// leave the preview above the viewport.
+					header := t.offset + y - m.lay.bodyTop - raw.FoldOffset
+					t.offset = min(t.offset, header)
+				}
 				t.folds[raw.FoldID] = !t.folds[raw.FoldID]
 				return nil
 			}

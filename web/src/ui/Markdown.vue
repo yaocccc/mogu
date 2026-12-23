@@ -89,7 +89,7 @@ watch(languageVersion, () => {
 })
 watch([language, () => props.id], ([, id], [, previous]) => {
   if (id !== previous) expanded.clear()
-  root.value?.querySelectorAll('[data-code-bar]').forEach((b) => b.remove())
+  root.value?.querySelectorAll('[data-code-bar], [data-code-fold]').forEach((b) => b.remove())
   addCodeButtons(root.value, expanded)
 })
 onBeforeUnmount(() => cancel?.())

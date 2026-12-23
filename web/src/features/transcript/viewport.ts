@@ -133,12 +133,14 @@ export function useViewport(
     if (e.deltaY < 0) view.following = false
     else if (e.deltaY > 0 && content.value?.style.marginBottom) toBottom()
   }
-  // The button has just revealed more code. Don't let ResizeObserver move
-  // the reader past its header when expanding a reply at Latest.
+  // Keep the header in place on expansion. On collapse from the footer
+  // the browser has scrolled back to the preview: discard the old offset
+  // inside the now-hidden rows before ResizeObserver tries to restore it.
   function onCodeFold(e: MouseEvent) {
-    if (!view.following || !(e.target instanceof Element) || !e.target.closest('[data-code-fold]')) return
+    if (!(e.target instanceof Element) || !e.target.closest('[data-code-fold]')) return
     const el = scroller.value
     if (el && distance(el) > 0) view.following = false
+    snapshot()
   }
   function onKey(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing) return

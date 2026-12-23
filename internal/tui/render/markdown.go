@@ -79,12 +79,14 @@ func (m markdownBody) foldCode(id string, expanded map[string]bool) markdownBody
 		}
 		l.foldID = fmt.Sprintf("code:%s:%d", id, i)
 		if !expanded[l.foldID] {
-			previewEnd := label.row + 1 + codePreviewRows
-			keep(previewEnd)
-			l.end = len(out.rows)
-			l.hidden = label.end - previewEnd
-			start = label.end
+			l.hidden = label.end - label.row - 1 - codePreviewRows
 		}
+		keep(label.end - l.hidden)
+		start = label.end
+		// Reserve a control row outside the selectable code. Its width and
+		// click bounds depend on the final size of the code surface.
+		out.rows = append(out.rows, "")
+		l.end = len(out.rows)
 	}
 	keep(len(m.rows))
 	return out

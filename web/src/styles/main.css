@@ -302,6 +302,27 @@
     @apply mt-[3px] mr-px ml-1 size-[9px] rounded-[2px] border border-current;
     box-shadow: -3px -3px 0 -1px var(--mg-code), -3px -3px currentColor;
   }
+  /* The fold belongs to the cutoff, not to the selectable code. */
+  .md [data-code-fold]::before,
+  .md [data-code-fold]::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: linear-gradient(to right, transparent, var(--mg-line-strong));
+  }
+  .md [data-code-fold]::after {
+    transform: scaleX(-1);
+  }
+  .md [data-code-fold] span {
+    width: 0.5rem;
+    height: 0.5rem;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .md [data-code-fold][aria-expanded="true"] span {
+    transform: translateY(2px) rotate(225deg);
+  }
   .md blockquote {
     border-left: 2px solid var(--mg-line-strong);
     padding-left: 0.9em;

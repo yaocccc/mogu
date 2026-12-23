@@ -131,7 +131,7 @@ test('transcript rendering, details, following and performance', async (t) => {
   const fold = pre.locator('[data-code-fold]')
   const codePreview = expected.split('\n').slice(0, 8).join('\n')
   assert.equal((await code.innerText()).trimEnd(), codePreview)
-  assert.equal(await fold.innerText(), 'Expand · 32 lines hidden')
+  assert.equal(await fold.innerText(), 'Show 32 more lines')
   await assertCodeCopy(page, pre, expected)
   await fold.click()
   assert.equal(await fold.innerText(), 'Collapse')
@@ -400,9 +400,15 @@ async function assertCodeCopy(page, pre, expected, touch = false) {
   assert.equal(actual, expected)
 }
 
+async function assertPreviewVisible(page, pre) {
+  const transcriptBox = await page.getByTestId('transcript').boundingBox()
+  const preview = await pre.boundingBox()
+  assert.ok(preview.y >= transcriptBox.y && preview.y + preview.height <= transcriptBox.y + transcriptBox.height, 'folding lost the code preview')
+}
+
 for (const touch of [false, true]) {
   test('code-block copy preserves Python source on ' + (touch ? 'mobile tap' : 'desktop click'), async t => {
-    const source = 'def greet(name):\n    msg = "Hi " + name\n\n' + '    # comment\n'.repeat(60) + '    return msg\n'
+    const source = 'def greet(name):\n    msg = "Hi " + name\n\n    # ' + 'wide '.repeat(42) + '\n' + '    # comment\n'.repeat(59) + '    return msg\n'
     const viewport = touch ? { width: 390, height: 844 } : undefined
     let armed = false
     const { context, page, errors } = await site.open(viewport, {
@@ -429,12 +435,38 @@ for (const touch of [false, true]) {
     await assertCodeCopy(page, pre, source, touch)
     const fold = pre.locator('[data-code-fold]')
     await afterLayout(page)
-    const before = await fold.boundingBox()
+    const header = pre.locator('[data-code-bar]')
+    const before = await header.boundingBox()
+    const footer = await fold.boundingBox()
+    assert.ok(footer.height >= 32 && footer.y > before.y + before.height, 'expand at the cutoff')
+    await pre.evaluate(el => { el.scrollLeft = el.scrollWidth })
+    assert.ok(await pre.evaluate(el => el.scrollLeft > 0))
+    assert.equal((await fold.boundingBox()).x, footer.x, 'wide code moved the fold button')
+    assert.equal((await header.boundingBox()).x, before.x, 'wide code moved Copy')
     if (touch) await fold.tap()
     else await fold.click()
     await afterLayout(page)
     assert.equal(await fold.getAttribute('aria-expanded'), 'true')
-    assert.ok(Math.abs((await fold.boundingBox()).y - before.y) <= 1, 'expanding at Latest moved the code header')
+    assert.ok(Math.abs((await header.boundingBox()).y - before.y) <= 1, 'expanding at Latest moved the code header')
+    await fold.scrollIntoViewIfNeeded()
+    await afterLayout(page)
+    assert.ok((await header.boundingBox()).y < 0, 'the reader reached the end of the long block')
+    if (touch) await fold.tap()
+    else await fold.click()
+    await afterLayout(page)
+    assert.equal(await fold.getAttribute('aria-expanded'), 'false')
+    await assertPreviewVisible(page, pre)
+    if (!touch) {
+      const previewHeader = await header.boundingBox()
+      await fold.press('Enter')
+      await afterLayout(page)
+      assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+      assert.ok(Math.abs((await header.boundingBox()).y - previewHeader.y) <= 1, 'keyboard expansion moved the code header')
+      await header.locator('[data-code-collapse]').click()
+      await afterLayout(page)
+      assert.equal(await fold.getAttribute('aria-expanded'), 'false')
+      await assertPreviewVisible(page, pre)
+    }
     assert.deepEqual(errors, [])
   })
 }
