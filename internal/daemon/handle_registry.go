@@ -121,6 +121,11 @@ func (s *Server) recoveryHandleLocked(id string) *handle {
 	if h := s.byLogical[id]; h != nil {
 		return h
 	}
+	// Every entry in byLogical is a distinct handle in handles. When no handle
+	// is unpublished (no pending draft), handles cannot hold another entry for id.
+	if len(s.handles) <= len(s.byLogical) {
+		return nil
+	}
 	for _, h := range s.handles {
 		if h.logicalID == id {
 			return h

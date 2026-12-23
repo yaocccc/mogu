@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -575,6 +576,57 @@ func TestOverlaySummaryHandlesEnforcesFullIdentityAndDraftException(t *testing.T
 	require.That(t, draftRows[0].Session == "h-draft" && draftRows[0].Status == "running" && draftRows[0].FirstMessage == "Draft Prompt", draftRows[0])
 	require.That(t, draftRows[1].Session == "" && draftRows[1].FirstMessage == "", draftRows[1])
 	require.That(t, draftRows[2].Session == "" && draftRows[2].FirstMessage == "", draftRows[2])
+}
+
+func TestRecoveryHandleWithPublishedAndDraftHandles(t *testing.T) {
+	s := &Server{
+		handles:   make(map[string]*handle, 64),
+		byLogical: make(map[string]*handle, 64),
+	}
+	for i := range 64 {
+		id := fmt.Sprintf("logical-%d", i)
+		h := &handle{id: fmt.Sprintf("h-%d", i), logicalID: id}
+		s.handles[h.id] = h
+		s.byLogical[id] = h
+	}
+	// All handles published: hits resolve via byLogical, misses return nil cleanly.
+	require.That(t, s.recoveryHandle("logical-42") == s.byLogical["logical-42"])
+	require.That(t, s.recoveryHandle("missing") == nil)
+
+	// Adding an unpublished draft (present in handles, absent from byLogical)
+	// stays discoverable via recoveryHandle until published or removed.
+	draft := &handle{id: "h-draft", logicalID: "logical-draft", creation: &sessionCreation{op: "op-1"}}
+	s.handles[draft.id] = draft
+	require.That(t, s.recoveryHandle("logical-draft") == draft)
+	require.That(t, s.recoveryHandle("missing") == nil)
+
+	s.publishHandle(draft, draft.logicalID, "inst")
+	require.That(t, s.byLogical["logical-draft"] == draft)
+	require.That(t, s.recoveryHandle("logical-draft") == draft)
+	require.That(t, s.recoveryHandle("missing") == nil)
+}
+
+func BenchmarkRecoveryHandleMiss(b *testing.B) {
+	for _, n := range []int{10, 1000} {
+		b.Run(fmt.Sprintf("published=%d", n), func(b *testing.B) {
+			s := &Server{
+				handles:   make(map[string]*handle, n),
+				byLogical: make(map[string]*handle, n),
+			}
+			for i := range n {
+				id := fmt.Sprintf("logical-%d", i)
+				h := &handle{id: fmt.Sprintf("h-%d", i), logicalID: id}
+				s.handles[h.id] = h
+				s.byLogical[id] = h
+			}
+			b.ResetTimer()
+			for b.Loop() {
+				if s.recoveryHandle("unopened-logical") != nil {
+					b.Fatal("unexpected hit")
+				}
+			}
+		})
+	}
 }
 
 // Compile-time check that backend.IndexFormat remains usable without schema changes.
