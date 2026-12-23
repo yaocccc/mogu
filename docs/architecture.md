@@ -103,6 +103,14 @@ A timeout or writer crash never proves that user input was not delivered:
 - If the writer exits or times out after entering `send_attempting`, the receipt settles to `unknown` (or `accepted` paired with `terminal_unknown`), fencing further writes on that session.
 - Unblocking requires either cold history reconciliation (`driver.BranchEvidence` for Pi, `driver.ReceiptEvidence` for Codex) or explicit user acknowledgement combined with native idle proof. `mogud` never auto-resends ambiguous prompts.
 
+### Ordinary input queue and native interventions
+
+`mogud` is the authoritative owner of ordinary pending `next` inputs through the backend-neutral in-memory `InputQueue` (capped at 8 entries and 16 MiB per session, 64 MiB globally; message bodies and attachments are never persisted to SQLite):
+
+- Ordinary submissions run immediately only when the session has no active turn, unsettled probe, in-flight dispatch, or earlier queued entry; otherwise they append to the per-session FIFO with submission-time route, thinking, and speed settings frozen.
+- While the queue head prepares (model validation or preflight), `mogud` reserves its session headroom so concurrent submissions cannot steal its slot, allows side-effect-free `session.cancelPending` before `send_attempting`, and returns the head to the front of a paused queue if `session.abort` intervenes before the native write begins.
+- Optional native `steer` and `followUp` require a verified active writer and running turn on matching route and thinking configuration; native queue tracking and withdrawal (`session.dequeue`) remain isolated in `route_dequeue.go` and are never equated with cancelling or resuming ordinary local entries (`session.cancelPending` / `session.resumePending`).
+
 ### Cross-instance handoff
 
 Sending a turn to a different backend instance is implemented in `internal/daemon/handoff` and `internal/daemon/native_handoff.go` (mode `next` only):

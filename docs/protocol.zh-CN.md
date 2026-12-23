@@ -193,7 +193,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 `session.submit {session,operationId,routeId,expectedSelectionVersion,intent,text,images?,speed?,localRoute?,thinking?}` 支持 `next`、`steer` 和 `followUp`。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
 
 - `switchState` 描述路由状态（`waiting`、`preparing`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
-- `intents` 列出当前普通输入可用的意图。普通输入默认用 `next`，但满足转向条件的忙碌 Pi 文件会话保留 `steer` 默认值。
+- `intents` 列出当前普通输入可用的意图。空闲时提交 `next`；运行中且目标路由与思考档位与当前活动轮次一致时，客户端按 `steer` → `next` → `followUp` 优先选择已声明的意图；若目标路由或思考档位已变更，则始终提交 `next`。
 
 交接期间，路由选择与 `next` 输入可以排队。`steer` 和 `followUp` 需要匹配当前活动配置，交接时会被拒绝。若 Pi 扩展命令或输入钩子已处理输入（`handled`），操作直接变为 `completed`，不产生历史条目。
 
@@ -208,7 +208,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 | 当前状态 | 客户端处理 |
 | --- | --- |
-| `queued` 且 `queuePaused` | 等用户选择。用 `session.cancelPending {session,operationId}` 撤销未派发的单条输入，或用 `session.resumePending {session}` 继续整个队列。新 `next` 追加到队尾。 |
+| `queued` 且 `queuePaused` | 等用户选择。用 `session.cancelPending {session,operationId}` 撤销未派发的单条本地输入（含尚未进入 `send_attempting` 的预检队头）；待会话空闲且无未决回执后，用 `session.resumePending {session}` 继续暂停队列。`session.dequeue` 仅用于已由原生后端受理的队列。新 `next` 追加到队尾。 |
 | 未收到撤销应答 | 查询原操作 ID。回执为 `cancelled` 才能确认撤销，不能凭预览消失判断是否送达。 |
 | `failed`，原因为 `dispatch_fenced` | 尚未向原生后端发送。可将保存的输入归还草稿，不自动重发。 |
 | 空闲、可写且队列为空 | 新 `next` 可直接派发，无需先继续队列。 |
