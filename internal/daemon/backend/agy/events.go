@@ -22,6 +22,7 @@ const (
 	maxSanitizedTextBytes = 256 << 10
 	maxLiveItems          = 256
 	maxToolJSONBytes      = 64 << 10
+	maxCorrelationIDBytes = 2048
 )
 
 var ansiPattern = regexp.MustCompile(
@@ -68,46 +69,137 @@ func SanitizeTextLimit(s string, maxBytes int) string {
 	return b.String()
 }
 
-func sanitizeJSONBounded(raw json.RawMessage, limit int) json.RawMessage {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
+// validateCorrelationID enforces bounded, control-character-free native IDs so
+// internal correlation uses the exact native identifier rather than a truncated
+// display prefix.
+func validateCorrelationID(raw string, allowEmpty bool) (string, error) {
+	if raw == "" {
+		if allowEmpty {
+			return "", nil
+		}
+		return "", ErrProtocol
 	}
-	if len(raw) > limit || !utf8.Valid(raw) {
-		summary, _ := json.Marshal(map[string]any{"truncatedBytes": len(raw)})
-		return summary
+	if len(raw) > maxCorrelationIDBytes || !utf8.ValidString(raw) {
+		return "", ErrProtocol
 	}
-	var v any
-	if json.Unmarshal(raw, &v) != nil {
-		return nil
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return "", ErrProtocol
+		}
 	}
-	clean := sanitizeJSONValue(v)
-	out, err := json.Marshal(clean)
-	if err != nil || len(out) > limit {
-		summary, _ := json.Marshal(map[string]any{"truncatedBytes": len(raw)})
-		return summary
-	}
-	return out
+	return raw, nil
 }
 
-func sanitizeJSONValue(v any) any {
-	switch val := v.(type) {
-	case string:
-		return SanitizeTextLimit(val, 16<<10)
-	case []any:
-		out := make([]any, min(len(val), 128))
-		for i := range out {
-			out[i] = sanitizeJSONValue(val[i])
-		}
-		return out
-	case map[string]any:
-		out := make(map[string]any, len(val))
-		for k, elem := range val {
-			out[SanitizeTextLimit(k, 256)] = sanitizeJSONValue(elem)
-		}
-		return out
+func safeToolKind(s string) string {
+	switch s {
+	case "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other":
+		return s
 	default:
-		return val
+		return "other"
 	}
+}
+
+func safeToolStatus(s string) string {
+	switch s {
+	case "pending", "in_progress", "completed", "failed":
+		return s
+	default:
+		return "pending"
+	}
+}
+
+// safeToolSchema defines top-level scalar fields safe to project into Arguments
+// for known local built-in tools. Unknown tools and rawOutput are never copied.
+type safeToolSchema struct {
+	strings map[string]int
+	ints    map[string]bool
+}
+
+var knownSafeTools = map[string]safeToolSchema{
+	"read_file": {
+		strings: map[string]int{"path": 4096},
+		ints:    map[string]bool{"line": true, "startLine": true, "endLine": true},
+	},
+	"edit_file": {
+		strings: map[string]int{"path": 4096},
+		ints:    map[string]bool{"line": true, "startLine": true, "endLine": true},
+	},
+	"write_file": {
+		strings: map[string]int{"path": 4096},
+		ints:    map[string]bool{"line": true},
+	},
+	"delete_file": {
+		strings: map[string]int{"path": 4096},
+	},
+	"move_file": {
+		strings: map[string]int{"path": 4096},
+	},
+	"list_dir": {
+		strings: map[string]int{"path": 4096},
+	},
+	"grep": {
+		strings: map[string]int{"path": 4096, "pattern": 1024, "glob": 1024},
+	},
+	"glob": {
+		strings: map[string]int{"path": 4096, "pattern": 1024, "glob": 1024},
+	},
+	"search": {
+		strings: map[string]int{"path": 4096, "pattern": 1024, "glob": 1024},
+	},
+}
+
+func projectSafeToolArgs(toolName string, existing map[string]any, rawInput json.RawMessage) map[string]any {
+	schema, known := knownSafeTools[toolName]
+	if !known {
+		return nil
+	}
+	if len(rawInput) == 0 || len(rawInput) > maxToolJSONBytes || string(rawInput) == "null" || !utf8.Valid(rawInput) {
+		return existing
+	}
+	var top map[string]json.RawMessage
+	if json.Unmarshal(rawInput, &top) != nil || len(top) == 0 {
+		return existing
+	}
+	var merged map[string]any
+	for k, v := range existing {
+		if merged == nil {
+			merged = make(map[string]any, len(existing)+2)
+		}
+		merged[k] = v
+	}
+	for k, maxLen := range schema.strings {
+		rawVal, ok := top[k]
+		if !ok || len(rawVal) == 0 || rawVal[0] != '"' {
+			continue
+		}
+		var s string
+		if json.Unmarshal(rawVal, &s) != nil {
+			continue
+		}
+		clean := SanitizeTextLimit(s, maxLen)
+		if clean == "" {
+			continue
+		}
+		if merged == nil {
+			merged = make(map[string]any, 2)
+		}
+		merged[k] = clean
+	}
+	for k := range schema.ints {
+		rawVal, ok := top[k]
+		if !ok || len(rawVal) == 0 {
+			continue
+		}
+		var n int
+		if json.Unmarshal(rawVal, &n) != nil || n < 0 {
+			continue
+		}
+		if merged == nil {
+			merged = make(map[string]any, 2)
+		}
+		merged[k] = n
+	}
+	return merged
 }
 
 // ClassifyStopReason maps ACP v1 PromptResponse.stopReason values to Mogu
@@ -140,13 +232,13 @@ type pendingPermission struct {
 
 type toolState struct {
 	itemIndex int
-	id        string
+	fullID    string
+	displayID string
 	name      string
 	title     string
 	kind      string
 	status    string
-	args      json.RawMessage
-	rawOutput json.RawMessage
+	safeArgs  map[string]any
 	text      string
 	locations []toolLocation
 }
@@ -167,21 +259,28 @@ type Projector struct {
 	replay  bool
 	replays []driver.Record
 
-	items          []view.Item
-	msgItemByKey   map[string]int
-	thinkItemByKey map[string]int
-	toolsByID      map[string]*toolState
-	permissions    map[string]*pendingPermission
+	items           []view.Item
+	defaultMsgIdx   int
+	defaultThinkIdx int
+	msgItemByID     map[string]int
+	thinkItemByID   map[string]int
+	toolsByID       map[string]*toolState
+	displayIDs      map[string]string
+	nextDisplayID   uint64
+	permissions     map[string]*pendingPermission
 }
 
 func NewProjector(src driver.Source, cfg *ConfigController) *Projector {
 	return &Projector{
-		src:            src,
-		cfg:            cfg,
-		msgItemByKey:   make(map[string]int),
-		thinkItemByKey: make(map[string]int),
-		toolsByID:      make(map[string]*toolState),
-		permissions:    make(map[string]*pendingPermission),
+		src:             src,
+		cfg:             cfg,
+		defaultMsgIdx:   -1,
+		defaultThinkIdx: -1,
+		msgItemByID:     make(map[string]int),
+		thinkItemByID:   make(map[string]int),
+		toolsByID:       make(map[string]*toolState),
+		displayIDs:      make(map[string]string),
+		permissions:     make(map[string]*pendingPermission),
 	}
 }
 
@@ -203,9 +302,27 @@ func (p *Projector) ResetTurnDisplay() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.items = nil
-	clear(p.msgItemByKey)
-	clear(p.thinkItemByKey)
+	p.defaultMsgIdx = -1
+	p.defaultThinkIdx = -1
+	clear(p.msgItemByID)
+	clear(p.thinkItemByID)
 	clear(p.toolsByID)
+	clear(p.displayIDs)
+	p.nextDisplayID = 0
+}
+
+func (p *Projector) displayTokenLocked(scope, fullID string) string {
+	if len(fullID) <= 96 && !strings.HasPrefix(fullID, "id#") {
+		return fullID
+	}
+	compound := scope + "\x00" + fullID
+	if tok, ok := p.displayIDs[compound]; ok {
+		return tok
+	}
+	p.nextDisplayID++
+	tok := fmt.Sprintf("id#%d", p.nextDisplayID)
+	p.displayIDs[compound] = tok
+	return tok
 }
 
 func (p *Projector) stampLocked(ev driver.Event) driver.Event {
@@ -234,6 +351,10 @@ func (p *Projector) liveFrameLocked() *driver.LiveFrame {
 }
 
 func (p *Projector) HandleUpdate(raw json.RawMessage) ([]driver.Event, error) {
+	return p.HandleUpdateAt(raw, 0)
+}
+
+func (p *Projector) HandleUpdateAt(raw json.RawMessage, ingressSeq uint64) ([]driver.Event, error) {
 	var env struct {
 		SessionID string          `json:"sessionId"`
 		Update    json.RawMessage `json:"update"`
@@ -275,22 +396,39 @@ func (p *Projector) HandleUpdate(raw json.RawMessage) ([]driver.Event, error) {
 		if chunk.Content.Type != "text" {
 			return nil, nil
 		}
+		msgID, err := validateCorrelationID(chunk.MessageID, true)
+		if err != nil {
+			return nil, err
+		}
 		delta := SanitizeTextLimit(chunk.Content.Text, 64<<10)
 		if delta == "" {
 			return nil, nil
 		}
-		key := cmp.Or(SanitizeTextLimit(chunk.MessageID, 128), "msg_default")
-		idx, ok := p.msgItemByKey[key]
+		var idx int
+		var ok bool
+		if msgID == "" {
+			idx, ok = p.defaultMsgIdx, p.defaultMsgIdx >= 0
+		} else {
+			idx, ok = p.msgItemByID[msgID]
+		}
 		if !ok {
 			if len(p.items) >= maxLiveItems {
 				return nil, nil
 			}
 			idx = len(p.items)
+			itemID := "agy-msg-default"
+			if msgID != "" {
+				itemID = "agy-msg-" + p.displayTokenLocked("msg", msgID)
+			}
 			p.items = append(p.items, view.Item{
-				ID:   "agy-msg-" + key,
+				ID:   itemID,
 				Role: "assistant",
 			})
-			p.msgItemByKey[key] = idx
+			if msgID == "" {
+				p.defaultMsgIdx = idx
+			} else {
+				p.msgItemByID[msgID] = idx
+			}
 		}
 		p.items[idx].Text = SanitizeTextLimit(p.items[idx].Text+delta, maxSanitizedTextBytes)
 		return []driver.Event{p.stampLocked(driver.Event{
@@ -312,22 +450,39 @@ func (p *Projector) HandleUpdate(raw json.RawMessage) ([]driver.Event, error) {
 		if chunk.Content.Type != "text" {
 			return nil, nil
 		}
+		msgID, err := validateCorrelationID(chunk.MessageID, true)
+		if err != nil {
+			return nil, err
+		}
 		delta := SanitizeTextLimit(chunk.Content.Text, 64<<10)
 		if delta == "" {
 			return nil, nil
 		}
-		key := cmp.Or(SanitizeTextLimit(chunk.MessageID, 128), "thought_default")
-		idx, ok := p.thinkItemByKey[key]
+		var idx int
+		var ok bool
+		if msgID == "" {
+			idx, ok = p.defaultThinkIdx, p.defaultThinkIdx >= 0
+		} else {
+			idx, ok = p.thinkItemByID[msgID]
+		}
 		if !ok {
 			if len(p.items) >= maxLiveItems {
 				return nil, nil
 			}
 			idx = len(p.items)
+			itemID := "agy-thought-default"
+			if msgID != "" {
+				itemID = "agy-thought-" + p.displayTokenLocked("thought", msgID)
+			}
 			p.items = append(p.items, view.Item{
-				ID:   "agy-thought-" + key,
+				ID:   itemID,
 				Role: "thinking",
 			})
-			p.thinkItemByKey[key] = idx
+			if msgID == "" {
+				p.defaultThinkIdx = idx
+			} else {
+				p.thinkItemByID[msgID] = idx
+			}
 		}
 		p.items[idx].Thinking = SanitizeTextLimit(p.items[idx].Thinking+delta, maxSanitizedTextBytes)
 		return []driver.Event{p.stampLocked(driver.Event{
@@ -389,7 +544,7 @@ func (p *Projector) HandleUpdate(raw json.RawMessage) ([]driver.Event, error) {
 			return nil, err
 		}
 		if p.cfg != nil {
-			p.cfg.ObserveNotification(snap)
+			p.cfg.ObserveNotificationAt(snap, ingressSeq)
 		}
 		if snap.HasThinking {
 			th := snap.CurrentThinking
@@ -408,7 +563,7 @@ func (p *Projector) HandleUpdate(raw json.RawMessage) ([]driver.Event, error) {
 			return nil, ErrProtocol
 		}
 		if p.cfg != nil && mu.CurrentModeID != "" {
-			p.cfg.ObserveMode(mu.CurrentModeID)
+			p.cfg.ObserveModeAt(mu.CurrentModeID, ingressSeq)
 		}
 		return nil, nil
 
@@ -436,8 +591,12 @@ func (p *Projector) collectReplayLocked(kind string, raw json.RawMessage) {
 	if kind == "user_message_chunk" {
 		role = "user"
 	}
+	msgID, err := validateCorrelationID(chunk.MessageID, true)
+	if err != nil {
+		return
+	}
 	text := SanitizeText(chunk.Content.Text)
-	id := cmp.Or(SanitizeTextLimit(chunk.MessageID, 128), fmt.Sprintf("replay-%d", len(p.replays)))
+	id := cmp.Or(msgID, fmt.Sprintf("replay-%d", len(p.replays)))
 	if n := len(p.replays); n > 0 && p.replays[n-1].ID == id && p.replays[n-1].Role == role {
 		p.replays[n-1].Text = SanitizeText(p.replays[n-1].Text + text)
 		return
@@ -481,29 +640,31 @@ func (p *Projector) handleToolUpdateLocked(create bool, raw json.RawMessage) (dr
 	if json.Unmarshal(raw, &payload) != nil || payload.ToolCallID == "" {
 		return driver.Event{}, false, ErrProtocol
 	}
-	toolID := SanitizeTextLimit(payload.ToolCallID, 128)
-	if toolID == "" {
-		return driver.Event{}, false, ErrProtocol
+	fullID, err := validateCorrelationID(payload.ToolCallID, false)
+	if err != nil {
+		return driver.Event{}, false, err
 	}
-	st, ok := p.toolsByID[toolID]
+	st, ok := p.toolsByID[fullID]
 	if !ok {
 		if len(p.items) >= maxLiveItems {
 			return driver.Event{}, false, nil
 		}
+		dispID := p.displayTokenLocked("tool", fullID)
 		st = &toolState{
 			itemIndex: len(p.items),
-			id:        toolID,
+			fullID:    fullID,
+			displayID: dispID,
 			status:    "pending",
 			kind:      "other",
 		}
 		p.items = append(p.items, view.Item{
-			ID:     "agy-tool-" + toolID,
+			ID:     "agy-tool-" + dispID,
 			Role:   "tool",
-			ToolID: toolID,
+			ToolID: dispID,
 		})
-		p.toolsByID[toolID] = st
+		p.toolsByID[fullID] = st
 	} else if create {
-		// Repeated tool_call for an existing ID updates in place without duplicating cards.
+		// Repeated tool_call for an existing full ID updates in place without duplicating cards.
 	}
 	if payload.Name != nil && *payload.Name != "" {
 		st.name = SanitizeTextLimit(*payload.Name, 128)
@@ -512,16 +673,15 @@ func (p *Projector) handleToolUpdateLocked(create bool, raw json.RawMessage) (dr
 		st.title = SanitizeTextLimit(*payload.Title, 512)
 	}
 	if payload.Kind != nil && *payload.Kind != "" {
-		st.kind = SanitizeTextLimit(*payload.Kind, 64)
+		st.kind = safeToolKind(*payload.Kind)
 	}
 	if payload.Status != nil && *payload.Status != "" {
-		st.status = SanitizeTextLimit(*payload.Status, 64)
+		st.status = safeToolStatus(*payload.Status)
 	}
 	if len(payload.RawInput) > 0 && string(payload.RawInput) != "null" {
-		st.args = sanitizeJSONBounded(payload.RawInput, maxToolJSONBytes)
-	}
-	if len(payload.RawOutput) > 0 && string(payload.RawOutput) != "null" {
-		st.rawOutput = sanitizeJSONBounded(payload.RawOutput, maxToolJSONBytes)
+		st.safeArgs = projectSafeToolArgs(st.name, st.safeArgs, payload.RawInput)
+	} else if _, known := knownSafeTools[st.name]; !known {
+		st.safeArgs = nil
 	}
 	if payload.Locations != nil {
 		locs := make([]toolLocation, 0, min(len(payload.Locations), 32))
@@ -564,6 +724,11 @@ func (p *Projector) handleToolUpdateLocked(create bool, raw json.RawMessage) (dr
 		st.text = SanitizeTextLimit(strings.Join(parts, "\n"), maxSanitizedTextBytes)
 	}
 
+	var argsJSON json.RawMessage
+	if len(st.safeArgs) > 0 {
+		argsJSON, _ = json.Marshal(st.safeArgs)
+	}
+
 	toolName := cmp.Or(st.name, st.title, "tool")
 	running := st.status == "pending" || st.status == "in_progress"
 	finished := st.status == "completed" || st.status == "failed"
@@ -579,15 +744,12 @@ func (p *Projector) handleToolUpdateLocked(create bool, raw json.RawMessage) (dr
 	if len(st.locations) > 0 {
 		detailsMap["locations"] = st.locations
 	}
-	if len(st.rawOutput) > 0 {
-		detailsMap["output"] = st.rawOutput
-	}
 	detailsJSON, _ := json.Marshal(detailsMap)
 
 	it := &p.items[st.itemIndex]
 	it.ToolName = toolName
 	it.ToolHint = st.title
-	it.Arguments = st.args
+	it.Arguments = argsJSON
 	it.Details = detailsJSON
 	it.Text = st.text
 	it.Running = running
@@ -596,11 +758,11 @@ func (p *Projector) handleToolUpdateLocked(create bool, raw json.RawMessage) (dr
 
 	return p.stampLocked(driver.Event{
 		Kind:   driver.ToolUpdated,
-		ItemID: toolID,
+		ItemID: st.displayID,
 		Text:   st.text,
 		Display: &driver.DisplayUpdate{
 			ToolName:  toolName,
-			Arguments: slices.Clone(st.args),
+			Arguments: slices.Clone(argsJSON),
 			Details:   slices.Clone(detailsJSON),
 			Finished:  finished,
 			Failed:    failed,
@@ -700,12 +862,20 @@ func (p *Projector) HandlePermission(ctx context.Context, req *Request, raw json
 		return nil, nil
 	}
 
-	itemID := cmp.Or(SanitizeTextLimit(params.ToolCall.ToolCallID, 128), "permission")
+	rawToolID, err := validateCorrelationID(params.ToolCall.ToolCallID, true)
+	if err != nil {
+		_ = req.Reject(ctx, -32602)
+		return nil, err
+	}
 	title := cmp.Or(SanitizeTextLimit(params.ToolCall.Title, 512), "Permission required")
 	dlgID := rand.Text()
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	itemID := "permission"
+	if rawToolID != "" {
+		itemID = p.displayTokenLocked("tool", rawToolID)
+	}
 	p.permissions[dlgID] = &pendingPermission{
 		req:           req,
 		dialogID:      dlgID,

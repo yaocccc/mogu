@@ -6,14 +6,123 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-const Kind = "agy"
+const (
+	Kind = "agy"
+
+	maxBootstrapEvents = 256
+	maxBootstrapBytes  = 4 << 20
+)
+
+type storageSessionKey struct {
+	storageDir string
+	sessionID  string
+}
+
+type slotState struct {
+	reserved bool
+	writer   *SessionWriter
+	fenced   bool
+}
+
+var (
+	storageMu    sync.Mutex
+	storageSlots = make(map[storageSessionKey]*slotState)
+)
+
+// canonicalPath resolves symlinks along the deepest existing prefix of p so
+// aliases (symlinked HOME, .gemini, or antigravity-cli directories) always map
+// to the same physical in-process storage scope even before leaf creation.
+func canonicalPath(p string) string {
+	clean := filepath.Clean(p)
+	cur := clean
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil && filepath.IsAbs(resolved) {
+			slices.Reverse(tail)
+			parts := append([]string{filepath.Clean(resolved)}, tail...)
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func canonicalStorageDir(home string) string {
+	return canonicalPath(filepath.Join(filepath.Clean(home), ".gemini", "antigravity-cli"))
+}
+
+func validSessionID(id string) bool {
+	if id == "" || len(id) > 256 || !utf8.ValidString(id) {
+		return false
+	}
+	for _, r := range id {
+		if r == '/' || r == '\\' || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return false
+		}
+	}
+	return true
+}
+
+func tryReserveSession(home, sessionID string) (storageSessionKey, bool) {
+	k := storageSessionKey{
+		storageDir: canonicalStorageDir(home),
+		sessionID:  sessionID,
+	}
+	storageMu.Lock()
+	defer storageMu.Unlock()
+	if st := storageSlots[k]; st != nil && (st.reserved || st.writer != nil || st.fenced) {
+		return storageSessionKey{}, false
+	}
+	storageSlots[k] = &slotState{reserved: true}
+	return k, true
+}
+
+func activateSession(k storageSessionKey, w *SessionWriter) {
+	storageMu.Lock()
+	if st := storageSlots[k]; st != nil {
+		st.reserved = false
+		st.writer = w
+	}
+	storageMu.Unlock()
+}
+
+func releaseOrFenceSession(k storageSessionKey, w *SessionWriter, fence bool) {
+	if k.storageDir == "" || k.sessionID == "" {
+		return
+	}
+	storageMu.Lock()
+	defer storageMu.Unlock()
+	st := storageSlots[k]
+	if st == nil {
+		if fence {
+			storageSlots[k] = &slotState{fenced: true}
+		}
+		return
+	}
+	if fence {
+		st.reserved = false
+		st.writer = nil
+		st.fenced = true
+		return
+	}
+	if !st.fenced && ((w == nil && st.reserved) || (w != nil && st.writer == w)) {
+		delete(storageSlots, k)
+	}
+}
 
 // AdapterConfig configures an isolated Agy ACP adapter prototype.
 // Note: No production backend.Factory is registered until Gates A-C pass.
@@ -32,10 +141,6 @@ type Adapter struct {
 	namespace string
 	args      []string
 	env       []string
-
-	mu     sync.Mutex
-	active map[driver.NativeKey]*SessionWriter
-	fenced map[driver.NativeKey]bool
 }
 
 func NewAdapter(cfg AdapterConfig) (*Adapter, error) {
@@ -50,21 +155,15 @@ func NewAdapter(cfg AdapterConfig) (*Adapter, error) {
 		return nil, err
 	}
 	cleanHome := filepath.Clean(cfg.Home)
-	ns := cleanHome
-	if resolved, err := filepath.EvalSymlinks(cleanHome); err == nil && filepath.IsAbs(resolved) {
-		ns = filepath.Clean(resolved)
-	}
 	if info, err := os.Lstat(cleanHome); err == nil && !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 		return nil, errors.New("agy home path is not a directory")
 	}
 	return &Adapter{
 		bin:       cfg.Bin,
 		home:      cleanHome,
-		namespace: filepath.Join(ns, ".gemini", "antigravity-cli"),
+		namespace: canonicalStorageDir(cleanHome),
 		args:      checkedArgs,
 		env:       cfg.Env,
-		active:    make(map[driver.NativeKey]*SessionWriter),
-		fenced:    make(map[driver.NativeKey]bool),
 	}, nil
 }
 
@@ -114,25 +213,65 @@ type PromptOutcome struct {
 type SessionWriter struct {
 	adapter *Adapter
 	client  *Client
+	slotKey storageSessionKey
 	src     driver.Source
 	cwd     string
 	cfg     *ConfigController
 	proj    *Projector
 
-	events   chan driver.Event
-	done     chan struct{}
-	pumpDone chan struct{}
+	activatedCh chan struct{}
+	events      chan driver.Event
+	done        chan struct{}
+	pumpDone    chan struct{}
 
-	closeMu    sync.Mutex
-	mu         sync.Mutex
-	sending    bool
-	closed     bool
-	turnCancel context.CancelFunc
+	closeMu        sync.Mutex
+	mu             sync.Mutex
+	sending        bool
+	uncertainFence bool
+	activeOp       string
+	promptWritten  bool
+	closed         bool
+	preWriteCancel context.CancelFunc
+	wireCancel     context.CancelFunc
 
 	procMu     sync.Mutex
 	procCond   *sync.Cond
 	processed  uint64
 	pumpExited bool
+}
+
+func newBootstrapWriter(a *Adapter, c *Client, cwd string) *SessionWriter {
+	w := &SessionWriter{
+		adapter:     a,
+		client:      c,
+		cwd:         cwd,
+		activatedCh: make(chan struct{}),
+		events:      make(chan driver.Event, 64),
+		done:        make(chan struct{}),
+		pumpDone:    make(chan struct{}),
+	}
+	w.procCond = sync.NewCond(&w.procMu)
+	return w
+}
+
+func (w *SessionWriter) abortBootstrap() error {
+	w.mu.Lock()
+	if !w.closed {
+		w.closed = true
+		close(w.done)
+	}
+	w.mu.Unlock()
+	cleanupErr := w.client.Close()
+	<-w.pumpDone
+	return cleanupErr
+}
+
+func (w *SessionWriter) activateBootstrap(src driver.Source, slotKey storageSessionKey, cfg *ConfigController, proj *Projector) {
+	w.src = src
+	w.slotKey = slotKey
+	w.cfg = cfg
+	w.proj = proj
+	close(w.activatedCh)
 }
 
 // Open launches one dedicated `agy acp` subprocess and either creates a fresh
@@ -142,143 +281,164 @@ type SessionWriter struct {
 // `mcpServers: []` so Mogu bearer tokens can never persist into native SQLite
 // databases, WAL files, or forked conversations.
 func (a *Adapter) Open(ctx context.Context, req driver.OpenRequest) (*SessionWriter, error) {
+	preErr := func(err error) error {
+		if req.Resume == nil {
+			return errors.Join(driver.ErrCreateNotWritten, err)
+		}
+		return err
+	}
 	if err := ctx.Err(); err != nil {
-		return nil, errors.Join(driver.ErrCreateNotWritten, err)
+		return nil, preErr(err)
 	}
 	if req.CWD == "" || !filepath.IsAbs(req.CWD) || strings.ContainsRune(req.CWD, 0) {
-		return nil, errors.Join(driver.ErrCreateNotWritten, errors.New("absolute working directory required"))
+		return nil, preErr(errors.New("absolute working directory required"))
 	}
+	cleanCWD := filepath.Clean(req.CWD)
+	if info, err := os.Stat(cleanCWD); err != nil || !info.IsDir() {
+		if err != nil {
+			return nil, preErr(err)
+		}
+		return nil, preErr(errors.New("working directory is not a directory"))
+	}
+	if req.CreatePath != "" {
+		return nil, preErr(driver.ErrHistory)
+	}
+
+	var slotKey storageSessionKey
 	if req.Resume != nil {
-		if req.Resume.Kind != Kind || req.Resume.Namespace != a.namespace || req.Resume.ID == "" {
+		if req.Resume.Kind != Kind || req.Resume.Discriminator != "" || req.Resume.Namespace != a.namespace || !validSessionID(req.Resume.ID) {
 			return nil, driver.ErrHistory
 		}
-		a.mu.Lock()
-		busy := a.active[*req.Resume] != nil || a.fenced[*req.Resume]
-		a.mu.Unlock()
-		if busy {
+		var ok bool
+		slotKey, ok = tryReserveSession(a.home, req.Resume.ID)
+		if !ok {
 			return nil, driver.ErrBusy
 		}
 	}
 
 	c, err := Start(ctx, Config{
 		Bin:  a.bin,
-		Dir:  req.CWD,
+		Dir:  cleanCWD,
 		Home: a.home,
 		Args: a.args,
 		Env:  a.env,
 	})
 	if err != nil {
+		var cleanupErr error
 		if c != nil {
-			_ = c.Close()
+			cleanupErr = c.Close()
 		}
-		if req.Resume == nil {
-			return nil, errors.Join(driver.ErrCreateNotWritten, driver.ErrUnavailable)
+		if req.Resume != nil {
+			releaseOrFenceSession(slotKey, nil, cleanupErr != nil)
+			return nil, errors.Join(driver.ErrUnavailable, err, cleanupErr)
 		}
-		return nil, driver.ErrUnavailable
+		if cleanupErr != nil {
+			return nil, errors.Join(driver.ErrDeliveryUnknown, driver.ErrUnavailable, err, cleanupErr)
+		}
+		return nil, errors.Join(driver.ErrCreateNotWritten, driver.ErrUnavailable, err)
 	}
 
-	var sessionID string
+	// Single sole event consumer runs throughout session setup and normal operation.
+	w := newBootstrapWriter(a, c, cleanCWD)
+	go w.pumpEvents()
+
+	var key driver.NativeKey
 	var rawOpts json.RawMessage
+	var openMeta CallMeta
+
 	if req.Resume == nil {
 		var res struct {
 			SessionID     string          `json:"sessionId"`
 			ConfigOptions json.RawMessage `json:"configOptions"`
 		}
-		written, callErr := c.Call(ctx, "session/new", map[string]any{
-			"cwd":        req.CWD,
+		status, meta, callErr := c.CallStatusFence(ctx, "session/new", map[string]any{
+			"cwd":        cleanCWD,
 			"mcpServers": []any{}, // Gate M: strictly empty, never call req.IssueMCP.
 		}, &res)
 		if callErr != nil {
-			_ = c.Close()
-			if !written {
-				return nil, errors.Join(driver.ErrCreateNotWritten, driver.ErrUnavailable)
+			cleanupErr := w.abortBootstrap()
+			if status == WriteNone && !errors.Is(callErr, ErrUnknown) && cleanupErr == nil {
+				return nil, errors.Join(driver.ErrCreateNotWritten, driver.ErrUnavailable, callErr)
 			}
-			var rerr *RemoteError
-			if errors.As(callErr, &rerr) && (rerr.AuthRequired || rerr.InvalidParams) {
-				return nil, errors.Join(driver.ErrCreateNotWritten, driver.ErrUnavailable)
+			if status == WritePartial || errors.Is(callErr, ErrUnknown) || cleanupErr != nil {
+				return nil, errors.Join(driver.ErrDeliveryUnknown, driver.ErrUnavailable, callErr, cleanupErr)
 			}
-			// session/new was written and reply was lost: preserve uncertainty!
-			return nil, errors.Join(driver.ErrDeliveryUnknown, driver.ErrUnavailable)
+			// Definitive native rejection after session/new was written: do not
+			// report ErrCreateNotWritten because creation was attempted.
+			return nil, errors.Join(driver.ErrUnavailable, callErr)
 		}
-		if res.SessionID == "" {
-			_ = c.Close()
+		if !validSessionID(res.SessionID) {
+			_ = w.abortBootstrap()
 			return nil, errors.Join(driver.ErrDeliveryUnknown, ErrProtocol)
 		}
-		sessionID = res.SessionID
+		var ok bool
+		slotKey, ok = tryReserveSession(a.home, res.SessionID)
+		if !ok {
+			_ = w.abortBootstrap()
+			return nil, driver.ErrBusy
+		}
+		key = driver.NativeKey{Kind: Kind, Namespace: a.namespace, ID: res.SessionID}
 		rawOpts = res.ConfigOptions
+		openMeta = meta
 	} else {
 		if !c.Capabilities().SessionResume {
-			_ = c.Close()
+			cleanupErr := w.abortBootstrap()
+			releaseOrFenceSession(slotKey, nil, cleanupErr != nil)
 			return nil, driver.ErrUnavailable
 		}
 		var res struct {
+			SessionID     string          `json:"sessionId"`
 			ConfigOptions json.RawMessage `json:"configOptions"`
 		}
-		_, callErr := c.Call(ctx, "session/resume", map[string]any{
+		status, meta, callErr := c.CallStatusFence(ctx, "session/resume", map[string]any{
 			"sessionId":  req.Resume.ID,
-			"cwd":        req.CWD,
+			"cwd":        cleanCWD,
 			"mcpServers": []any{}, // Gate M: strictly empty.
 		}, &res)
 		if callErr != nil {
-			_ = c.Close()
-			var rerr *RemoteError
-			if errors.As(callErr, &rerr) && rerr.SessionNotFound {
-				// Per E3/design: -32002 on load/resume may indicate missing or
-				// cross-surface conversation; only report ErrNotFound for -32002.
-				return nil, driver.ErrNotFound
+			cleanupErr := w.abortBootstrap()
+			releaseOrFenceSession(slotKey, nil, cleanupErr != nil)
+			if status == WritePartial || errors.Is(callErr, ErrUnknown) {
+				return nil, errors.Join(driver.ErrDeliveryUnknown, driver.ErrUnavailable, callErr)
 			}
-			return nil, driver.ErrUnavailable
+			// Per E3, neither -32002 nor -32603 independently proves missing local
+			// storage (cross-surface sessions also fail); do not upgrade to ErrNotFound.
+			return nil, errors.Join(driver.ErrUnavailable, callErr)
 		}
-		sessionID = req.Resume.ID
+		if res.SessionID == "" || res.SessionID != req.Resume.ID {
+			cleanupErr := w.abortBootstrap()
+			releaseOrFenceSession(slotKey, nil, cleanupErr != nil)
+			return nil, errors.Join(driver.ErrHistory, ErrProtocol)
+		}
+		key = *req.Resume
 		rawOpts = res.ConfigOptions
+		openMeta = meta
 	}
 
 	snap, err := ParseConfigOptions(rawOpts)
 	if err != nil {
-		_ = c.Close()
-		return nil, driver.ErrUnavailable
+		cleanupErr := w.abortBootstrap()
+		releaseOrFenceSession(slotKey, nil, cleanupErr != nil)
+		return nil, errors.Join(driver.ErrUnavailable, err, cleanupErr)
 	}
-	key := driver.NativeKey{Kind: Kind, Namespace: a.namespace, ID: sessionID}
 
-	a.mu.Lock()
-	if a.active[key] != nil || a.fenced[key] {
-		a.mu.Unlock()
-		_ = c.Close()
-		return nil, driver.ErrBusy
-	}
-	cfgCtrl := NewConfigController(snap)
+	cfgCtrl := NewConfigControllerAt(snap, openMeta.FrameSeq)
 	src := driver.Source{Key: key, Epoch: req.Epoch}
-	w := &SessionWriter{
-		adapter:  a,
-		client:   c,
-		src:      src,
-		cwd:      req.CWD,
-		cfg:      cfgCtrl,
-		proj:     NewProjector(src, cfgCtrl),
-		events:   make(chan driver.Event, 64),
-		done:     make(chan struct{}),
-		pumpDone: make(chan struct{}),
-	}
-	w.procCond = sync.NewCond(&w.procMu)
-	a.active[key] = w
-	a.mu.Unlock()
-
-	go w.pumpEvents()
+	proj := NewProjector(src, cfgCtrl)
+	activateSession(slotKey, w)
+	w.activateBootstrap(src, slotKey, cfgCtrl, proj)
 
 	// Apply requested initial model/thinking on fresh creation before publishing
 	// the writer. If this fails AFTER session/new succeeded, never report
 	// ErrCreateNotWritten because the native session already exists on disk.
 	if req.Resume == nil && (req.InitialModel.ID != "" || req.InitialThinking != "" || (snap.HasMode && snap.CurrentMode != SafeDefaultMode)) {
-		_, err := w.cfg.ApplySelection(ctx, w.client, sessionID, Selection{
+		if _, err := w.cfg.ApplySelection(ctx, w.client, key.ID, Selection{
 			Provider: req.InitialModel.Provider,
 			Model:    req.InitialModel.ID,
 			Thinking: req.InitialThinking,
-		}, w.drainThrough, nil)
-		if err != nil {
-			if closeErr := w.Close(); closeErr != nil {
-				return nil, errors.Join(driver.ErrSettingsUnconfirmed, closeErr)
-			}
-			return nil, driver.ErrSettingsUnconfirmed
+		}, w.drainThrough, nil); err != nil {
+			closeErr := w.Close()
+			return nil, errors.Join(driver.ErrSettingsUnconfirmed, closeErr)
 		}
 	}
 
@@ -314,6 +474,12 @@ func (w *SessionWriter) markProcessed() {
 	w.procMu.Unlock()
 }
 
+func (w *SessionWriter) processedCount() uint64 {
+	w.procMu.Lock()
+	defer w.procMu.Unlock()
+	return w.processed
+}
+
 func (w *SessionWriter) drainThrough(ctx context.Context, target uint64) error {
 	stop := context.AfterFunc(ctx, func() {
 		w.procMu.Lock()
@@ -336,6 +502,51 @@ func (w *SessionWriter) drainThrough(ctx context.Context, target uint64) error {
 	return nil
 }
 
+func (w *SessionWriter) processReverseRequest(ev Event, activated bool) bool {
+	handled, _ := RejectUnsupported(context.Background(), ev)
+	if handled {
+		w.markProcessed()
+		return true
+	}
+	if ev.Method == "session/request_permission" {
+		if !activated || w.proj == nil {
+			_ = ev.Request.CancelPermission(context.Background())
+			w.markProcessed()
+			return true
+		}
+		// Without a native turn ID (Gate C), cancel permissions safely at source
+		// rather than auto-approving or hanging.
+		dlgEv, _ := w.proj.HandlePermission(context.Background(), ev.Request, ev.Params, "")
+		w.markProcessed()
+		if dlgEv != nil && !w.emit(*dlgEv) {
+			return false
+		}
+		return true
+	}
+	_ = ev.Request.Reject(context.Background(), -32601)
+	w.markProcessed()
+	return true
+}
+
+func (w *SessionWriter) processLiveNotification(ev Event) bool {
+	if ev.Method == "session/update" {
+		out, err := w.proj.HandleUpdateAt(ev.Params, ev.Seq)
+		w.markProcessed()
+		if err != nil {
+			w.client.stop(ErrProtocol)
+			return true
+		}
+		for _, item := range out {
+			if !w.emit(item) {
+				return false
+			}
+		}
+		return true
+	}
+	w.markProcessed()
+	return true
+}
+
 func (w *SessionWriter) pumpEvents() {
 	defer func() {
 		w.procMu.Lock()
@@ -345,15 +556,59 @@ func (w *SessionWriter) pumpEvents() {
 		close(w.pumpDone)
 		close(w.events)
 	}()
-	if !w.emit(w.proj.NextEvent(driver.Event{Kind: driver.IdentityReady})) {
-		return
+
+	var early []Event
+	earlyBytes := 0
+	activated := false
+	activateCh := w.activatedCh
+
+	completeActivation := func() bool {
+		activateCh = nil
+		activated = true
+		if !w.emit(w.proj.NextEvent(driver.Event{Kind: driver.IdentityReady})) {
+			return false
+		}
+		for _, prev := range early {
+			if !w.processLiveNotification(prev) {
+				return false
+			}
+		}
+		early = nil
+		earlyBytes = 0
+		return true
 	}
+
 	for {
+		if !activated {
+			select {
+			case <-w.done:
+				return
+			case <-activateCh:
+				if !completeActivation() {
+					return
+				}
+			default:
+			}
+		}
 		select {
 		case <-w.done:
 			return
+		case <-activateCh:
+			if !completeActivation() {
+				return
+			}
 		case ev, ok := <-w.client.Events():
 			if !ok {
+				if !activated {
+					select {
+					case <-activateCh:
+						if !completeActivation() {
+							return
+						}
+					default:
+						return
+					}
+				}
 				if cErr := w.client.Err(); cErr != nil && !errors.Is(cErr, ErrClosed) {
 					w.emit(w.proj.NextEvent(driver.Event{
 						Kind: driver.BindingError,
@@ -364,46 +619,32 @@ func (w *SessionWriter) pumpEvents() {
 				return
 			}
 			if ev.Request != nil {
-				handled, _ := RejectUnsupported(context.Background(), ev)
-				if handled {
-					w.markProcessed()
-					continue
-				}
-				if ev.Method == "session/request_permission" {
-					// Without a native turn ID (Gate C), cancel permissions
-					// safely at source rather than auto-approving or hanging.
-					dlgEv, _ := w.proj.HandlePermission(context.Background(), ev.Request, ev.Params, "")
-					w.markProcessed()
-					if dlgEv != nil && !w.emit(*dlgEv) {
-						return
-					}
-					continue
-				}
-				w.markProcessed()
-				continue
-			}
-			if ev.Method == "session/update" {
-				out, err := w.proj.HandleUpdate(ev.Params)
-				w.markProcessed()
-				if err != nil {
-					w.client.stop(ErrProtocol)
-					continue
-				}
-				for _, item := range out {
-					if !w.emit(item) {
-						return
-					}
+				if !w.processReverseRequest(ev, activated) {
+					return
 				}
 				continue
 			}
-			w.markProcessed()
+			if !activated {
+				earlyBytes += len(ev.Params)
+				if len(early) >= maxBootstrapEvents || earlyBytes > maxBootstrapBytes {
+					w.client.stop(ErrLimit)
+					return
+				}
+				early = append(early, ev)
+				continue
+			}
+			if !w.processLiveNotification(ev) {
+				return
+			}
 		}
 	}
 }
 
-// SubmitPrompt validates settings, releases the write barrier immediately after
-// writing `session/prompt` (or on pre-write rejection), and awaits the ACP
-// request-level terminal stopReason without ever resending on ambiguity.
+// SubmitPrompt validates settings, re-verifies the confirmed configuration
+// version at the serialized write boundary, releases the write barrier
+// immediately after writing `session/prompt` (or on pre-write failure), and
+// retains an uncertainty fence whenever a possibly-written prompt lacks a
+// verified terminal outcome.
 func (w *SessionWriter) SubmitPrompt(ctx context.Context, in driver.Input, written chan<- struct{}) (PromptOutcome, error) {
 	releaseBarrier := func() {
 		if written != nil {
@@ -420,7 +661,7 @@ func (w *SessionWriter) SubmitPrompt(ctx context.Context, in driver.Input, writt
 		w.mu.Unlock()
 		return notWritten, driver.ErrClosed
 	}
-	if w.sending {
+	if w.sending || w.uncertainFence {
 		w.mu.Unlock()
 		return notWritten, driver.ErrBusy
 	}
@@ -428,78 +669,131 @@ func (w *SessionWriter) SubmitPrompt(ctx context.Context, in driver.Input, writt
 		w.mu.Unlock()
 		return notWritten, err
 	}
-	runCtx, runCancel := context.WithCancel(ctx)
-	w.sending = true
-	w.turnCancel = runCancel
-	w.mu.Unlock()
-
-	defer func() {
-		runCancel()
-		w.mu.Lock()
-		w.sending = false
-		w.turnCancel = nil
-		w.mu.Unlock()
-	}()
-
 	trimmed := strings.TrimSpace(in.Text)
 	if in.OperationID == "" || trimmed == "" {
+		w.mu.Unlock()
 		return notWritten, errors.New("prompt requires operation ID and non-empty text")
 	}
 	if in.Intent != "" && in.Intent != "next" {
+		w.mu.Unlock()
 		return notWritten, driver.ErrUnavailable
 	}
 	if in.Speed != "" || len(in.Images) > 0 {
+		w.mu.Unlock()
 		return notWritten, driver.ErrUnavailable
 	}
-	// Slash-command-shaped text is intercepted while Commands capability is disabled
-	// so ordinary chat/handoff text cannot invoke CLI control mutations.
 	if strings.HasPrefix(trimmed, "/") {
+		w.mu.Unlock()
 		return notWritten, driver.ErrUnavailable
 	}
 
-	if _, err := w.cfg.ApplySelection(runCtx, w.client, w.src.Key.ID, Selection{
+	preCtx, preCancel := context.WithCancel(ctx)
+	wireCtx, wireCancel := context.WithCancel(ctx)
+	w.sending = true
+	w.activeOp = in.OperationID
+	w.promptWritten = false
+	w.preWriteCancel = preCancel
+	w.wireCancel = wireCancel
+	w.mu.Unlock()
+
+	keepFence := false
+	defer func() {
+		preCancel()
+		wireCancel()
+		w.mu.Lock()
+		w.sending = false
+		w.preWriteCancel = nil
+		w.wireCancel = nil
+		if keepFence {
+			w.uncertainFence = true
+		} else {
+			w.activeOp = ""
+			w.promptWritten = false
+		}
+		w.mu.Unlock()
+	}()
+
+	ticket, err := w.cfg.ApplySelection(preCtx, w.client, w.src.Key.ID, Selection{
 		Provider: in.Provider,
 		Model:    in.Model,
 		Thinking: in.Thinking,
-	}, w.drainThrough, in.ConfirmSettings); err != nil {
+	}, w.drainThrough, in.ConfirmSettings)
+	if err != nil {
 		return notWritten, err
 	}
-
-	if err := runCtx.Err(); err != nil {
+	if err := preCtx.Err(); err != nil {
+		w.cfg.RevokeConfirmed()
 		return notWritten, err
 	}
-	w.proj.ResetTurnDisplay()
 
 	var res struct {
 		StopReason string `json:"stopReason"`
 	}
-	promptBarrier := written
-	written = nil
-	didWrite, err := w.client.CallStreamWritten(runCtx, "session/prompt", map[string]any{
+	params := map[string]any{
 		"sessionId": w.src.Key.ID,
 		"prompt": []map[string]string{
 			{"type": "text", "text": in.Text},
 		},
-	}, &res, promptBarrier)
+	}
 
-	if err != nil {
-		if !didWrite {
-			return notWritten, err
+	var status WriteStatus
+	var callErr error
+	for spins := 0; ; spins++ {
+		if err := w.drainThrough(preCtx, w.client.Received()); err != nil {
+			w.cfg.RevokeConfirmed()
+			return notWritten, driver.ErrSettingsUnconfirmed
+		}
+		promptBarrier := written
+		status, callErr = w.client.CallStreamStatusChecked(wireCtx, "session/prompt", params, &res, promptBarrier, func() error {
+			if err := preCtx.Err(); err != nil {
+				w.cfg.RevokeConfirmed()
+				return err
+			}
+			if w.processedCount() < w.client.Received() && spins < 16 {
+				return errNeedDrain
+			}
+			if err := w.cfg.VerifyConfirmed(ticket); err != nil {
+				return err
+			}
+			w.mu.Lock()
+			if w.closed {
+				w.mu.Unlock()
+				w.cfg.RevokeConfirmed()
+				return driver.ErrClosed
+			}
+			w.promptWritten = true
+			w.mu.Unlock()
+			w.proj.ResetTurnDisplay()
+			return nil
+		})
+		if errors.Is(callErr, errNeedDrain) && status == WriteNone {
+			continue
+		}
+		written = nil
+		break
+	}
+
+	if callErr != nil {
+		if status == WriteNone && !errors.Is(callErr, ErrUnknown) {
+			return notWritten, callErr
 		}
 		var rerr *RemoteError
-		if errors.As(err, &rerr) && (rerr.InvalidParams || rerr.SessionNotFound || rerr.AuthRequired) {
-			return PromptOutcome{State: driver.Rejected, Reason: "rejected"}, err
+		if status == WriteComplete && !errors.Is(callErr, ErrUnknown) && errors.As(callErr, &rerr) && (rerr.InvalidParams || rerr.SessionNotFound || rerr.AuthRequired) {
+			return PromptOutcome{State: driver.Rejected, Reason: "rejected"}, callErr
 		}
-		return PromptOutcome{State: driver.Unknown, Reason: "delivery_unknown"}, errors.Join(driver.ErrDeliveryUnknown, err)
+		keepFence = true
+		return PromptOutcome{State: driver.Unknown, Reason: "delivery_unknown"}, errors.Join(driver.ErrDeliveryUnknown, callErr)
 	}
+
 	outcome, reason := ClassifyStopReason(res.StopReason)
 	if outcome == driver.NoTurnEvidence {
+		keepFence = true
 		return PromptOutcome{
-			State:      driver.Accepted,
+			State:      driver.Unknown,
 			StopReason: res.StopReason,
 			Outcome:    driver.NoTurnEvidence,
 			Reason:     reason,
-		}, driver.ErrDeliveryUnknown
+		}, errors.Join(driver.ErrDeliveryUnknown, ErrProtocol)
 	}
 	return PromptOutcome{
 		State:      driver.Accepted,
@@ -509,24 +803,70 @@ func (w *SessionWriter) SubmitPrompt(ctx context.Context, in driver.Input, writt
 	}, nil
 }
 
-// Stop cancels pending permission requests with the `cancelled` outcome and
-// sends `session/cancel` for this session without releasing writer ownership.
+// Stop cancels any currently in-flight prompt and pending permission requests
+// on this session without releasing writer ownership.
 func (w *SessionWriter) Stop(ctx context.Context) error {
-	w.mu.Lock()
-	closed := w.closed
-	w.mu.Unlock()
-	if closed {
-		return driver.ErrClosed
+	return w.StopOperation(ctx, "", "")
+}
+
+// StopOperation interrupts a specific operation without ever retargeting a
+// subsequent operation or turn when a stale stop arrives late.
+func (w *SessionWriter) StopOperation(ctx context.Context, operation, turn string) error {
+	if turn != "" {
+		return driver.ErrBusy
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+
+	w.mu.Lock()
+	if w.closed {
+		w.mu.Unlock()
+		return driver.ErrClosed
+	}
+	if operation != "" && w.activeOp != operation {
+		w.mu.Unlock()
+		return driver.ErrBusy
+	}
+	if !w.sending && !w.uncertainFence {
+		w.mu.Unlock()
+		return nil
+	}
+	if w.sending && !w.promptWritten {
+		cancelPre := w.preWriteCancel
+		w.mu.Unlock()
+		if cancelPre != nil {
+			cancelPre()
+		}
+		return nil
+	}
+	w.mu.Unlock()
+
 	for _, ev := range w.proj.CancelAllPermissions(ctx) {
 		w.emit(ev)
 	}
-	_, err := w.client.CancelSession(ctx, w.src.Key.ID)
+	_, err := w.client.CancelSessionChecked(ctx, w.src.Key.ID, func() error {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.closed {
+			return driver.ErrClosed
+		}
+		if operation != "" && w.activeOp != operation {
+			return driver.ErrBusy
+		}
+		if !w.promptWritten {
+			return driver.ErrBusy
+		}
+		return nil
+	})
 	if err != nil {
-		if errors.Is(err, ErrClosed) {
+		if errors.Is(err, driver.ErrBusy) {
+			if operation == "" {
+				return nil
+			}
+			return driver.ErrBusy
+		}
+		if errors.Is(err, ErrClosed) || errors.Is(err, driver.ErrClosed) {
 			return driver.ErrClosed
 		}
 		return driver.ErrUnavailable
@@ -548,7 +888,7 @@ func (w *SessionWriter) BackgroundIdle(context.Context) (bool, error) {
 
 // Close is idempotent. It cancels pending requests, attempts a bounded
 // `session/close` when advertised, reaps the subprocess group, drains events,
-// and retains a native-key fence if process-group cleanup fails.
+// and retains a storage-scoped native-key fence if process-group cleanup fails.
 func (w *SessionWriter) Close() error {
 	w.closeMu.Lock()
 	defer w.closeMu.Unlock()
@@ -556,15 +896,21 @@ func (w *SessionWriter) Close() error {
 	w.mu.Lock()
 	firstClose := !w.closed
 	w.closed = true
-	cancelTurn := w.turnCancel
+	cancelPre := w.preWriteCancel
+	cancelWire := w.wireCancel
 	w.mu.Unlock()
 
 	if firstClose {
-		if cancelTurn != nil {
-			cancelTurn()
+		if cancelPre != nil {
+			cancelPre()
 		}
-		_ = w.proj.CancelAllPermissions(context.Background())
-		if w.client.Capabilities().SessionClose && w.client.Err() == nil {
+		if cancelWire != nil {
+			cancelWire()
+		}
+		if w.proj != nil {
+			_ = w.proj.CancelAllPermissions(context.Background())
+		}
+		if w.src.Key.ID != "" && w.client.Capabilities().SessionClose && w.client.Err() == nil {
 			closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_, _ = w.client.Call(closeCtx, "session/close", map[string]string{"sessionId": w.src.Key.ID}, nil)
 			cancel()
@@ -575,13 +921,6 @@ func (w *SessionWriter) Close() error {
 	cleanupErr := w.client.Close()
 	<-w.pumpDone
 
-	w.adapter.mu.Lock()
-	if cleanupErr != nil {
-		w.adapter.fenced[w.src.Key] = true
-	} else if w.adapter.active[w.src.Key] == w {
-		delete(w.adapter.active, w.src.Key)
-	}
-	w.adapter.mu.Unlock()
-
+	releaseOrFenceSession(w.slotKey, w, cleanupErr != nil)
 	return cleanupErr
 }

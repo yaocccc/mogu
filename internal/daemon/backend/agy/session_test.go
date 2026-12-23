@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -113,24 +114,207 @@ func TestAbsenceOfMCPCredentialInjectionAndExclusiveOwnership(t *testing.T) {
 func TestPostCreateSettingsFailurePreservesCreationFence(t *testing.T) {
 	a, peer := newTestAdapter(t)
 
-	// Requesting an unknown InitialModel fails AFTER session/new has already created
+	// 1. Pre-write validation failures (relative CWD, missing CWD, CreatePath) occur BEFORE
+	// session/new and legitimately report ErrCreateNotWritten with zero session/new calls.
+	for _, badReq := range []driver.OpenRequest{
+		{CWD: "relative/path", Epoch: 1},
+		{CWD: filepath.Join(peer.root, "does-not-exist"), Epoch: 2},
+		{CWD: peer.cfg.Dir, CreatePath: "custom.db", Epoch: 3},
+	} {
+		w, err := a.Open(t.Context(), badReq)
+		require.That(t, w == nil && errors.Is(err, driver.ErrCreateNotWritten) && !errors.Is(err, driver.ErrDeliveryUnknown), badReq, err)
+	}
+	require.That(t, peer.countMethod(t, "session/new") == 0, "pre-write failure invoked session/new")
+
+	// 2. Native -32000 (requireAuth) and -32602 rejection AFTER writing session/new:
+	// creation WAS attempted (count == 1), so Open must NOT return ErrCreateNotWritten!
+	peer.writeConfig(t, `{"requireAuth":true}`)
+	w, err := a.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Epoch: 4})
+	require.That(t, w == nil && err != nil && !errors.Is(err, driver.ErrCreateNotWritten) && !errors.Is(err, driver.ErrDeliveryUnknown), "requireAuth after session/new misclassified", err)
+	require.That(t, peer.countMethod(t, "session/new") == 1, peer.countMethod(t, "session/new"))
+
+	// 3. Lost reply / caller deadline after session/new write reports ErrDeliveryUnknown (never ErrCreateNotWritten).
+	pLost := newSandboxPeer(t)
+	hangNew := filepath.Join(pLost.root, "hang_new.py")
+	require.NoError(t, os.WriteFile(hangNew, []byte(`#!/usr/bin/env python3
+import json, signal, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg.get("method") == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":msg["id"],"result":{"protocolVersion":1,"agentCapabilities":{},"agentInfo":{"name":"hang","version":"1.6.2"}}}) + "\n")
+        sys.stdout.flush()
+    elif msg.get("method") == "session/new":
+        signal.pause()
+`), 0755))
+	aLost, err := NewAdapter(AdapterConfig{Bin: hangNew, Home: pLost.cfg.Home, Args: pLost.cfg.Args, Env: pLost.cfg.Env})
+	require.NoError(t, err)
+	shortCtx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	wLost, lostErr := aLost.Open(shortCtx, driver.OpenRequest{CWD: pLost.cfg.Dir, Epoch: 1})
+	require.That(t, wLost == nil && errors.Is(lostErr, driver.ErrDeliveryUnknown) && !errors.Is(lostErr, driver.ErrCreateNotWritten), lostErr)
+
+	// 4. Requesting an unknown InitialModel fails AFTER session/new has already created
 	// the session on disk. Open must NOT return ErrCreateNotWritten.
-	w, err := a.Open(t.Context(), driver.OpenRequest{
+	peer.writeConfig(t, `{}`)
+	w, err = a.Open(t.Context(), driver.OpenRequest{
 		CWD:          peer.cfg.Dir,
-		Epoch:        1,
+		Epoch:        5,
 		InitialModel: driver.Model{Provider: DefaultProvider, ID: "nonexistent-model"},
 	})
 	require.That(t, w == nil && errors.Is(err, driver.ErrSettingsUnconfirmed) && !errors.Is(err, driver.ErrCreateNotWritten), "misreported post-create failure as ErrCreateNotWritten", err)
-	require.That(t, peer.countMethod(t, "session/new") == 1, "expected exactly 1 session/new")
+	require.That(t, peer.countMethod(t, "session/new") == 2, "expected 2 total session/new attempts")
+}
 
-	// Pre-write validation failure (relative CWD) occurs BEFORE session/new and
-	// legitimately reports ErrCreateNotWritten.
-	w, err = a.Open(t.Context(), driver.OpenRequest{
-		CWD:   "relative/path",
-		Epoch: 2,
+func TestStorageScopedExclusiveOwnershipAliasesAndResumeIdentity(t *testing.T) {
+	a1, peer := newTestAdapter(t)
+	w1, err := a1.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	k := w1.Source().Key
+
+	// 1. Different Adapter instance sharing the same HOME must fail BEFORE spawning/resuming.
+	a2, err := NewAdapter(AdapterConfig{Bin: peer.cfg.Bin, Home: peer.cfg.Home, Args: peer.cfg.Args, Env: peer.cfg.Env})
+	require.NoError(t, err)
+	w2, err := a2.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Resume: &k, Epoch: 2})
+	require.That(t, w2 == nil && errors.Is(err, driver.ErrBusy) && peer.countMethod(t, "session/resume") == 0, w2, err, peer.countMethod(t, "session/resume"))
+
+	// 2. Symlink alias pointing to the same HOME resolves to the same storage scope with zero resume.
+	aliasHome := filepath.Join(peer.root, "home-symlink")
+	require.NoError(t, os.Symlink(peer.cfg.Home, aliasHome))
+	aAlias, err := NewAdapter(AdapterConfig{Bin: peer.cfg.Bin, Home: aliasHome, Args: peer.cfg.Args, Env: peer.cfg.Env})
+	require.NoError(t, err)
+	require.That(t, aAlias.DiscoveryNamespace() == a1.DiscoveryNamespace(), aAlias.DiscoveryNamespace(), a1.DiscoveryNamespace())
+	wAlias, err := aAlias.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Resume: &k, Epoch: 3})
+	require.That(t, wAlias == nil && errors.Is(err, driver.ErrBusy) && peer.countMethod(t, "session/resume") == 0, wAlias, err)
+
+	// 3. Different storage (separate HOME) with the exact SAME session ID succeeds independently.
+	otherPeer := newSandboxPeer(t)
+	otherPeer.writeConfig(t, `{"fixedSessionId":"`+k.ID+`"}`)
+	aOther, err := NewAdapter(AdapterConfig{Bin: otherPeer.cfg.Bin, Home: otherPeer.cfg.Home, Args: otherPeer.cfg.Args, Env: otherPeer.cfg.Env})
+	require.NoError(t, err)
+	wOther, err := aOther.Open(t.Context(), driver.OpenRequest{CWD: otherPeer.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	require.That(t, wOther.Source().Key.ID == k.ID && wOther.Source().Key.Namespace != k.Namespace, wOther.Source().Key, k)
+	require.NoError(t, wOther.Close())
+
+	// 4. Close w1, then race two concurrent Open(Resume) calls on the same Adapter:
+	// atomic pre-spawn reservation ensures total session/resume count == 1!
+	require.NoError(t, w1.Close())
+	var wg sync.WaitGroup
+	var wins, busyCount atomic.Int32
+	var winner *SessionWriter
+	var winMu sync.Mutex
+	startGate := make(chan struct{})
+	for i := range 2 {
+		wg.Add(1)
+		go func(ep uint64) {
+			defer wg.Done()
+			<-startGate
+			got, openErr := a1.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Resume: &k, Epoch: ep})
+			if openErr == nil {
+				wins.Add(1)
+				winMu.Lock()
+				winner = got
+				winMu.Unlock()
+			} else if errors.Is(openErr, driver.ErrBusy) {
+				busyCount.Add(1)
+			}
+		}(uint64(10 + i))
+	}
+	close(startGate)
+	wg.Wait()
+	require.That(t, wins.Load() == 1 && busyCount.Load() == 1 && winner != nil && winner.Source().Key == k, wins.Load(), busyCount.Load())
+	require.That(t, peer.countMethod(t, "session/resume") == 1, "concurrent conflict executed extra session/resume", peer.countMethod(t, "session/resume"))
+	require.NoError(t, winner.Close())
+
+	// 5. Unrepresentable keys (Discriminator, wrong Namespace, bad ID) fail with ErrHistory and zero resume.
+	for _, badKey := range []driver.NativeKey{
+		{Kind: Kind, Namespace: k.Namespace, ID: k.ID, Discriminator: "sub"},
+		{Kind: Kind, Namespace: "/other/ns", ID: k.ID},
+		{Kind: "other", Namespace: k.Namespace, ID: k.ID},
+		{Kind: Kind, Namespace: k.Namespace, ID: "bad/id"},
+	} {
+		badW, badErr := a1.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Resume: &badKey, Epoch: 20})
+		require.That(t, badW == nil && errors.Is(badErr, driver.ErrHistory), badKey, badErr)
+	}
+	require.That(t, peer.countMethod(t, "session/resume") == 1, "invalid key invoked session/resume")
+
+	// 6. Mismatched or omitted sessionId on session/resume must not publish a writer.
+	for _, cfgJSON := range []string{`{"resumeSessionIdOverride":"hijacked-id"}`, `{"omitResumeSessionId":true}`} {
+		peer.writeConfig(t, cfgJSON)
+		badW, badErr := a1.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Resume: &k, Epoch: 21})
+		require.That(t, badW == nil && errors.Is(badErr, driver.ErrHistory) && errors.Is(badErr, ErrProtocol), cfgJSON, badErr)
+	}
+
+	// 7. -32002 / -32603 on session/resume must return ErrUnavailable, NOT confirmed ErrNotFound.
+	for _, codeCfg := range []string{`{"missingResumeCode":-32002}`, `{"missingResumeCode":-32603}`} {
+		peer.writeConfig(t, codeCfg)
+		missing := driver.NativeKey{Kind: Kind, Namespace: a1.DiscoveryNamespace(), ID: "unverified-missing-id"}
+		badW, badErr := a1.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Resume: &missing, Epoch: 22})
+		require.That(t, badW == nil && errors.Is(badErr, driver.ErrUnavailable) && !errors.Is(badErr, driver.ErrNotFound), codeCfg, badErr)
+	}
+
+	// 8. Unconfirmed cleanup retains the storage fence against subsequent Open.
+	slotKey := storageSessionKey{storageDir: canonicalStorageDir(peer.cfg.Home), sessionID: k.ID}
+	releaseOrFenceSession(slotKey, nil, true)
+	t.Cleanup(func() {
+		storageMu.Lock()
+		delete(storageSlots, slotKey)
+		storageMu.Unlock()
 	})
-	require.That(t, w == nil && errors.Is(err, driver.ErrCreateNotWritten), err)
-	require.That(t, peer.countMethod(t, "session/new") == 1, "invalid CWD invoked session/new")
+	peer.writeConfig(t, `{}`)
+	resumesBefore := peer.countMethod(t, "session/resume")
+	fencedW, fencedErr := a1.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Resume: &k, Epoch: 30})
+	require.That(t, fencedW == nil && errors.Is(fencedErr, driver.ErrBusy) && peer.countMethod(t, "session/resume") == resumesBefore, fencedErr)
+}
+
+func TestOpenHandlesReverseRequestsAndPreservesBootstrapEventOrder(t *testing.T) {
+	a, peer := newTestAdapter(t)
+	peer.writeConfig(t, `{
+		"reverseRequestsOnOpen": [
+			{"id": "open-fs-1", "method": "fs/read_text_file", "params": {"path": "/etc/passwd"}},
+			{"id": "open-elic-1", "method": "elicitation/create", "params": {"message": "token?"}},
+			{"id": "open-perm-1", "method": "session/request_permission", "params": {"toolCall": {"toolCallId": "tc0"}, "options": [{"optionId": "a", "name": "Allow", "kind": "allow_once"}]}}
+		],
+		"updatesBeforeOpenReply": [
+			{"sessionUpdate": "session_info_update", "title": "Early Bootstrap Title"}
+		]
+	}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	w, err := a.Open(ctx, driver.OpenRequest{CWD: peer.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer w.Close()
+
+	// Verify exact rejection counts recorded before Open returned.
+	var fsRej, elicRej, permCancel int
+	for _, row := range peer.journalEntries(t) {
+		if row["method"] != "open_reverse_response" {
+			continue
+		}
+		switch row["reverseMethod"] {
+		case "fs/read_text_file":
+			if row["hasError"] == true && row["errorCode"] == float64(-32601) {
+				fsRej++
+			}
+		case "elicitation/create":
+			if row["hasError"] == true && row["errorCode"] == float64(-32602) {
+				elicRej++
+			}
+		case "session/request_permission":
+			resMap, _ := row["result"].(map[string]any)
+			outMap, _ := resMap["outcome"].(map[string]any)
+			if outMap["outcome"] == "cancelled" {
+				permCancel++
+			}
+		}
+	}
+	require.That(t, fsRej == 1 && elicRej == 1 && permCancel == 1, fsRej, elicRej, permCancel, peer.journalEntries(t))
+
+	// IdentityReady must arrive first (Seq 1), followed in order by the early NameUpdated (Seq 2).
+	ev1 := <-w.Events()
+	ev2 := <-w.Events()
+	require.That(t, ev1.Kind == driver.IdentityReady && ev1.Seq == 1, ev1)
+	require.That(t, ev2.Kind == driver.NameUpdated && ev2.Text == "Early Bootstrap Title" && ev2.Seq == 2, ev2)
 }
 
 func TestModelSwitchThinkingResetSilentFallbackAndConfirmSettings(t *testing.T) {
@@ -299,24 +483,128 @@ func TestWriteBarrierCancellationCrashUnknownAndIdleFences(t *testing.T) {
 	require.That(t, crashOut.State == driver.Unknown && errors.Is(crashErr, driver.ErrDeliveryUnknown), crashOut, crashErr)
 	require.That(t, peer.countMethod(t, "session/prompt") == 2, "automatic resend occurred after crash")
 
-	// 4. Lost acknowledgment (caller timeout after prompt write) reports Unknown + ErrDeliveryUnknown with zero resend.
+	// 4. Lost acknowledgment (caller timeout/cancel after prompt write) reports Unknown + ErrDeliveryUnknown,
+	// retains the turn fence so a second prompt cannot mutate settings or write to wire, and absorbs late replies.
 	a2, peer2 := newTestAdapter(t)
-	peer2.writeConfig(t, `{"lostPromptReply":true}`)
+	peer2.writeConfig(t, `{"holdPrompt":true}`)
 	w2, err := a2.Open(t.Context(), driver.OpenRequest{CWD: peer2.cfg.Dir, Epoch: 1})
 	require.NoError(t, err)
 	defer w2.Close()
-	shortCtx, shortCancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
-	defer shortCancel()
-	lostOut, lostErr := w2.SubmitPrompt(shortCtx, driver.Input{OperationID: "op-lost", Text: "lost reply", Intent: "next"}, nil)
-	require.That(t, lostOut.State == driver.Unknown && errors.Is(lostErr, driver.ErrDeliveryUnknown), lostOut, lostErr)
-	require.That(t, peer2.countMethod(t, "session/prompt") == 1, "automatic resend occurred after lost reply")
+
+	ctxA, cancelA := context.WithCancel(t.Context())
+	defer cancelA()
+	barA := make(chan struct{})
+	resA := make(chan struct {
+		out PromptOutcome
+		err error
+	}, 1)
+	go func() {
+		o, e := w2.SubmitPrompt(ctxA, driver.Input{OperationID: "op-A", Text: "first held", Intent: "next"}, barA)
+		resA <- struct {
+			out PromptOutcome
+			err error
+		}{o, e}
+	}()
+	<-barA
+	_, err = w2.client.Call(t.Context(), "fixture/waitHeldPrompt", map[string]string{"sessionId": w2.Source().Key.ID}, nil)
+	require.NoError(t, err)
+	cancelA()
+	gotA := <-resA
+	require.That(t, gotA.out.State == driver.Unknown && errors.Is(gotA.err, driver.ErrDeliveryUnknown), gotA)
+
+	setCountBefore := peer2.countMethod(t, "session/set_config_option")
+	blockedB, blockedErr := w2.SubmitPrompt(t.Context(), driver.Input{
+		OperationID: "op-B",
+		Provider:    DefaultProvider,
+		Model:       "gemini-3.1-pro",
+		Thinking:    "low",
+		Intent:      "next",
+		Text:        "must be fenced locally",
+	}, nil)
+	require.That(t, blockedB.State == driver.NotWritten && errors.Is(blockedErr, driver.ErrBusy), blockedB, blockedErr)
+	require.That(t, peer2.countMethod(t, "session/prompt") == 1 && peer2.countMethod(t, "session/set_config_option") == setCountBefore, "fenced writer leaked settings or prompt RPC")
+
+	// Release prompt A so its late reply arrives; writer remains healthy for cleanup and stays fenced against op-C.
+	_, err = w2.client.Call(t.Context(), "fixture/release", nil, nil)
+	require.NoError(t, err)
+	blockedC, blockedCErr := w2.SubmitPrompt(t.Context(), driver.Input{OperationID: "op-C", Text: "still fenced", Intent: "next"}, nil)
+	require.That(t, blockedC.State == driver.NotWritten && errors.Is(blockedCErr, driver.ErrBusy) && peer2.countMethod(t, "session/prompt") == 1, blockedC, blockedCErr)
+
+	// 5. Short write on SubmitPrompt closes barrier, preserves ErrUnknown + ErrDeliveryUnknown, and reports State == Unknown.
+	aShort, pShort := newTestAdapter(t)
+	wShort, err := aShort.Open(t.Context(), driver.OpenRequest{CWD: pShort.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer wShort.Close()
+	_, err = wShort.client.Call(t.Context(), "fixture/blockStdin", nil, nil)
+	require.NoError(t, err)
+	shortWriteCtx, shortWriteCancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer shortWriteCancel()
+	shortBarrier := make(chan struct{})
+	shortOut, shortErr := wShort.SubmitPrompt(shortWriteCtx, driver.Input{
+		OperationID: "op-short",
+		Text:        strings.Repeat("b", 2<<20),
+		Intent:      "next",
+	}, shortBarrier)
+	select {
+	case <-shortBarrier:
+	default:
+		t.Fatal("missing barrier closure on short write")
+	}
+	require.That(t, shortOut.State == driver.Unknown && errors.Is(shortErr, ErrUnknown) && errors.Is(shortErr, driver.ErrDeliveryUnknown), shortOut, shortErr)
+
+	// 6. Stale StopOperation for an older finished turn never cancels a subsequent turn;
+	// empty stopReason and malformed prompt results report Unknown (never Accepted).
+	aStale, pStale := newTestAdapter(t)
+	wStale, err := aStale.Open(t.Context(), driver.OpenRequest{CWD: pStale.cfg.Dir, Epoch: 1})
+	require.NoError(t, err)
+	defer wStale.Close()
+
+	turn1Out, err := wStale.SubmitPrompt(t.Context(), driver.Input{OperationID: "turn-1", Text: "fast", Intent: "next"}, nil)
+	require.That(t, err == nil && turn1Out.State == driver.Accepted && turn1Out.Outcome == driver.TurnCompleted, turn1Out, err)
+
+	pStale.writeConfig(t, `{"holdPrompt":true}`)
+	bar2 := make(chan struct{})
+	turn2Ch := make(chan struct {
+		out PromptOutcome
+		err error
+	}, 1)
+	go func() {
+		o, e := wStale.SubmitPrompt(t.Context(), driver.Input{OperationID: "turn-2", Text: "protected", Intent: "next"}, bar2)
+		turn2Ch <- struct {
+			out PromptOutcome
+			err error
+		}{o, e}
+	}()
+	<-bar2
+	_, err = wStale.client.Call(t.Context(), "fixture/waitHeldPrompt", map[string]string{"sessionId": wStale.Source().Key.ID}, nil)
+	require.NoError(t, err)
+
+	// Stale stop targeting turn-1 must fail with ErrBusy and send ZERO session/cancel notifications!
+	staleStopErr := wStale.StopOperation(t.Context(), "turn-1", "")
+	require.That(t, errors.Is(staleStopErr, driver.ErrBusy) && pStale.countMethod(t, "session/cancel") == 0, staleStopErr, pStale.countMethod(t, "session/cancel"))
+
+	_, err = wStale.client.Call(t.Context(), "fixture/release", nil, nil)
+	require.NoError(t, err)
+	got2 := <-turn2Ch
+	require.That(t, got2.err == nil && got2.out.State == driver.Accepted && got2.out.Outcome == driver.TurnCompleted, got2)
+
+	for _, badPromptCfg := range []string{`{"stopReason":""}`, `{"rawPromptResult":"not-an-object"}`} {
+		aBad, pBad := newTestAdapter(t)
+		pBad.writeConfig(t, badPromptCfg)
+		wBad, openErr := aBad.Open(t.Context(), driver.OpenRequest{CWD: pBad.cfg.Dir, Epoch: 1})
+		require.NoError(t, openErr)
+		badOut, badErr := wBad.SubmitPrompt(t.Context(), driver.Input{OperationID: "op-bad-res", Text: "hi", Intent: "next"}, nil)
+		require.That(t, badOut.State == driver.Unknown && errors.Is(badErr, driver.ErrDeliveryUnknown), badPromptCfg, badOut, badErr)
+		fencedNext, fencedErr := wBad.SubmitPrompt(t.Context(), driver.Input{OperationID: "op-after-bad", Text: "blocked", Intent: "next"}, nil)
+		require.That(t, fencedNext.State == driver.NotWritten && errors.Is(fencedErr, driver.ErrBusy) && pBad.countMethod(t, "session/prompt") == 1, badPromptCfg, fencedNext, fencedErr)
+		require.NoError(t, wBad.Close())
+	}
 }
 
 func TestGroupedOptionsAndOutOfOrderConfigPushRaces(t *testing.T) {
 	a, peer := newTestAdapter(t)
-	// Grouped model options + unadvertised boolean option + earlier conflicting push
-	// BEFORE the set_config_option reply: causal fence processes the earlier push
-	// first so the authoritative reply ("low") wins cleanly.
+	// Case 1 (Before response): Grouped model options + unadvertised boolean option +
+	// conflicting push framed BEFORE set_config_option reply: higher-FrameSeq reply ("low") wins.
 	peer.writeConfig(t, `{"groupedModels":true,"injectUnadvertisedBoolean":true,"pushConflictingConfigUpdate":"high","conflictBeforeReply":true}`)
 	w, err := a.Open(t.Context(), driver.OpenRequest{CWD: peer.cfg.Dir, Epoch: 1})
 	require.NoError(t, err)
@@ -326,40 +614,94 @@ func TestGroupedOptionsAndOutOfOrderConfigPushRaces(t *testing.T) {
 	require.That(t, err == nil && len(routes) == 3 && routes[0].ID == "gemini-4-neon", routes, err)
 
 	out, err := w.SubmitPrompt(t.Context(), driver.Input{
-		OperationID: "op-causal-ok",
+		OperationID: "op-causal-before-reply",
 		Provider:    DefaultProvider,
 		Model:       "gemini-4-neon",
 		Thinking:    "low",
 		Intent:      "next",
 		Text:        "causal before reply",
 	}, nil)
-	require.That(t, err == nil && out.State == driver.Accepted && peer.countMethod(t, "session/prompt") == 1, out, err)
+	require.That(t, err == nil && out.State == driver.Accepted && w.cfg.Snapshot().CurrentThinking == "low" && peer.countMethod(t, "session/prompt") == 1, out, err)
 
-	// Now test an unsolicited server config_option_update arriving AFTER set_config_option
-	// that overrides "low" back to "high" before the next prompt: final check must
-	// detect the drift when drained and reject if unconfirmed!
-	peer.writeConfig(t, `{"pushConflictingConfigUpdate":"high","conflictBeforeReply":false}`)
-	// Trigger a set_config_option("medium") where the server immediately pushes "high" right after replying:
-	// wait briefly if needed or run two back-to-back checks so the post-reply push is framed.
-	out2, err2 := w.SubmitPrompt(t.Context(), driver.Input{
-		OperationID: "op-post-push",
+	// Verify ObserveResponse never clobbers an already-applied higher-FrameSeq notification.
+	unitCfg := NewConfigController(w.cfg.Snapshot())
+	newerSnap := unitCfg.Snapshot()
+	newerSnap.CurrentThinking = "xhigh"
+	unitCfg.ObserveNotificationAt(newerSnap, 900)
+	olderSnap := unitCfg.Snapshot()
+	olderSnap.CurrentThinking = "low"
+	unitCfg.ObserveResponse(olderSnap, CallMeta{EventsBefore: 0, FrameSeq: 899})
+	require.That(t, unitCfg.Snapshot().CurrentThinking == "xhigh", "older response clobbered newer post-response push")
+
+	// Case 2 (After response / ConfirmSettings, BEFORE prompt write):
+	// Deterministically inject server pushes (mode drift and thinking drift) at the
+	// ConfirmSettings barrier before prompt write -> must revoke confirmation, fail with
+	// ErrSettingsUnconfirmed, and write ZERO prompts!
+	peer.writeConfig(t, `{}`)
+	outModeDrift, errModeDrift := w.SubmitPrompt(t.Context(), driver.Input{
+		OperationID: "op-drift-mode-before-write",
 		Provider:    DefaultProvider,
 		Model:       "gemini-4-neon",
 		Thinking:    "medium",
 		Intent:      "next",
-		Text:        "check post push",
+		Text:        "must not write under accept-edits",
+		ConfirmSettings: func(ctx context.Context, actual string) error {
+			require.That(t, actual == "medium", actual)
+			_, pushErr := w.client.Call(ctx, "fixture/pushSessionUpdate", map[string]any{
+				"sessionId": w.Source().Key.ID,
+				"update": map[string]any{
+					"sessionUpdate": "current_mode_update",
+					"currentModeId": "accept-edits",
+				},
+			}, nil)
+			return pushErr
+		},
 	}, nil)
-	if err2 == nil {
-		// If the post-reply notification arrived slightly after drainCurrent(), it
-		// must still update ConfigController so the subsequent observation sees "high".
-		deadline := time.Now().Add(time.Second)
-		for w.cfg.Snapshot().CurrentThinking != "high" && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
-		require.That(t, w.cfg.Snapshot().CurrentThinking == "high", "post-reply config_option_update was lost", out2)
-	} else {
-		require.That(t, out2.State == driver.NotWritten && errors.Is(err2, driver.ErrSettingsUnconfirmed), out2, err2)
-	}
+	require.That(t, outModeDrift.State == driver.NotWritten && errors.Is(errModeDrift, driver.ErrSettingsUnconfirmed), outModeDrift, errModeDrift)
+	require.That(t, w.cfg.Snapshot().CurrentMode == "accept-edits" && peer.countMethod(t, "session/prompt") == 1, w.cfg.Snapshot(), peer.countMethod(t, "session/prompt"))
+
+	// Case 3 (AFTER prompt write):
+	// Prompt resets accept-edits back to default, writes session/prompt, and while held
+	// (after <-written) a server mode update arrives: in-flight prompt finishes cleanly,
+	// and subsequent state reflects the post-write update.
+	peer.writeConfig(t, `{"holdPrompt":true}`)
+	written := make(chan struct{})
+	resAfter := make(chan struct {
+		out PromptOutcome
+		err error
+	}, 1)
+	go func() {
+		o, e := w.SubmitPrompt(t.Context(), driver.Input{
+			OperationID: "op-push-after-write",
+			Provider:    DefaultProvider,
+			Model:       "gemini-4-neon",
+			Thinking:    "medium",
+			Intent:      "next",
+			Text:        "written before drift",
+		}, written)
+		resAfter <- struct {
+			out PromptOutcome
+			err error
+		}{o, e}
+	}()
+	<-written
+	_, err = w.client.Call(t.Context(), "fixture/waitHeldPrompt", map[string]string{"sessionId": w.Source().Key.ID}, nil)
+	require.NoError(t, err)
+	_, err = w.client.Call(t.Context(), "fixture/pushSessionUpdate", map[string]any{
+		"sessionId": w.Source().Key.ID,
+		"update": map[string]any{
+			"sessionUpdate": "current_mode_update",
+			"currentModeId": "plan",
+		},
+	}, nil)
+	require.NoError(t, err)
+	require.NoError(t, w.drainThrough(t.Context(), w.client.Received()))
+	require.That(t, w.cfg.Snapshot().CurrentMode == "plan", w.cfg.Snapshot())
+
+	_, err = w.client.Call(t.Context(), "fixture/release", nil, nil)
+	require.NoError(t, err)
+	gotAfter := <-resAfter
+	require.That(t, gotAfter.err == nil && gotAfter.out.State == driver.Accepted && peer.countMethod(t, "session/prompt") == 2, gotAfter)
 }
 
 type bgTestDriver struct {

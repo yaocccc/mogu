@@ -206,20 +206,38 @@ type Selection struct {
 	Thinking string
 }
 
+// ConfirmedTicket binds a verified settings snapshot to an exact monotonic
+// ConfigController version so prompt writes can reject intervening drift.
+type ConfirmedTicket struct {
+	Version  uint64
+	Model    string
+	Thinking string
+	Mode     string
+}
+
 // ConfigController tracks a session's latest ACP ConfigSnapshot across both
 // synchronous `session/set_config_option` responses and asynchronous
-// `config_option_update` / `current_mode_update` notifications.
+// `config_option_update` / `current_mode_update` notifications in total
+// stdout arrival order.
 type ConfigController struct {
 	mu            sync.Mutex
 	snap          ConfigSnapshot
 	knownThinking map[string][]string
-	updates       uint64
+	appliedSeq    uint64
+	version       uint64
+	confirmed     *ConfirmedTicket
 }
 
 func NewConfigController(initial ConfigSnapshot) *ConfigController {
+	return NewConfigControllerAt(initial, 0)
+}
+
+func NewConfigControllerAt(initial ConfigSnapshot, initialSeq uint64) *ConfigController {
 	cc := &ConfigController{
 		snap:          initial.Clone(),
 		knownThinking: make(map[string][]string, 4),
+		appliedSeq:    initialSeq,
+		version:       1,
 	}
 	cc.recordThinkingLocked(initial)
 	return cc
@@ -254,26 +272,99 @@ func (cc *ConfigController) RouteModels() ([]driver.RouteModel, error) {
 }
 
 func (cc *ConfigController) ObserveNotification(snap ConfigSnapshot) {
+	cc.ObserveNotificationAt(snap, 0)
+}
+
+func (cc *ConfigController) ObserveNotificationAt(snap ConfigSnapshot, seq uint64) {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
+	if seq > 0 && seq <= cc.appliedSeq {
+		return
+	}
 	cc.snap = snap.Clone()
 	cc.recordThinkingLocked(snap)
-	cc.updates++
+	if seq > 0 {
+		cc.appliedSeq = seq
+	}
+	cc.version++
+	cc.confirmed = nil
 }
 
 func (cc *ConfigController) ObserveMode(mode string) {
+	cc.ObserveModeAt(mode, 0)
+}
+
+func (cc *ConfigController) ObserveModeAt(mode string, seq uint64) {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
+	if seq > 0 && seq <= cc.appliedSeq {
+		return
+	}
 	if cc.snap.HasMode {
 		cc.snap.CurrentMode = mode
-		cc.updates++
+		if seq > 0 {
+			cc.appliedSeq = seq
+		}
+		cc.version++
+		cc.confirmed = nil
 	}
+}
+
+func (cc *ConfigController) ObserveResponse(snap ConfigSnapshot, meta CallMeta) {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	if meta.FrameSeq > 0 && meta.FrameSeq <= cc.appliedSeq {
+		return
+	}
+	cc.snap = snap.Clone()
+	cc.recordThinkingLocked(snap)
+	if meta.FrameSeq > 0 {
+		cc.appliedSeq = meta.FrameSeq
+	}
+	cc.version++
+	cc.confirmed = nil
+}
+
+func (cc *ConfigController) RevokeConfirmed() {
+	cc.mu.Lock()
+	cc.confirmed = nil
+	cc.mu.Unlock()
+}
+
+func (cc *ConfigController) matchesLocked(targetModel, actualThinking string) bool {
+	if !cc.snap.HasModel || cc.snap.CurrentModel != targetModel {
+		return false
+	}
+	if cc.snap.HasThinking {
+		if cc.snap.CurrentThinking != actualThinking {
+			return false
+		}
+	} else if actualThinking != "" {
+		return false
+	}
+	if cc.snap.HasMode && cc.snap.CurrentMode != SafeDefaultMode {
+		return false
+	}
+	return true
+}
+
+// VerifyConfirmed re-validates the confirmed version, model, thinking level,
+// and safe default mode at the serialized prompt write boundary, revoking any
+// stale confirmation immediately on mismatch.
+func (cc *ConfigController) VerifyConfirmed(ticket ConfirmedTicket) error {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	if cc.confirmed == nil || *cc.confirmed != ticket || cc.version != ticket.Version || !cc.matchesLocked(ticket.Model, ticket.Thinking) {
+		cc.confirmed = nil
+		return driver.ErrSettingsUnconfirmed
+	}
+	return nil
 }
 
 // ApplySelection serially applies and verifies mode, model, and dependent
 // thinking level on an active ACP session before any prompt is written.
-// Any mismatch, silent fallback, or racing push update aborts with
-// driver.ErrSettingsUnconfirmed before ConfirmSettings or prompt delivery.
+// Any mismatch, silent fallback, or racing push update revokes confirmation
+// and aborts with driver.ErrSettingsUnconfirmed before prompt delivery.
 func (cc *ConfigController) ApplySelection(
 	ctx context.Context,
 	client *Client,
@@ -281,9 +372,10 @@ func (cc *ConfigController) ApplySelection(
 	sel Selection,
 	drainThrough func(ctx context.Context, target uint64) error,
 	confirm func(ctx context.Context, actualThinking string) error,
-) (ConfigSnapshot, error) {
+) (ConfirmedTicket, error) {
+	cc.RevokeConfirmed()
 	if sel.Provider != "" && sel.Provider != DefaultProvider {
-		return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+		return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 	}
 	drainCurrent := func() error {
 		if drainThrough == nil {
@@ -292,39 +384,38 @@ func (cc *ConfigController) ApplySelection(
 		return drainThrough(ctx, client.Received())
 	}
 	if err := drainCurrent(); err != nil {
-		return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+		return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 	}
 
 	setOption := func(configID, value string) (ConfigSnapshot, error) {
 		var res struct {
 			ConfigOptions json.RawMessage `json:"configOptions"`
 		}
-		_, fence, err := client.CallFence(ctx, "session/set_config_option", map[string]any{
+		_, meta, err := client.CallStatusFence(ctx, "session/set_config_option", map[string]any{
 			"sessionId": sessionID,
 			"configId":  configID,
 			"value":     value,
 		}, &res)
 		if err != nil {
+			cc.RevokeConfirmed()
 			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
 		}
 		parsed, err := ParseConfigOptions(res.ConfigOptions)
 		if err != nil {
+			cc.RevokeConfirmed()
 			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
 		}
-		// Process every notification framed on stdout BEFORE this response so an
-		// earlier push update cannot clobber the response's newer snapshot.
+		// Drain notifications framed before this response, then apply the
+		// response only if no newer post-response frame has superseded it.
 		if drainThrough != nil {
-			if err := drainThrough(ctx, fence); err != nil {
+			if err := drainThrough(ctx, meta.EventsBefore); err != nil {
+				cc.RevokeConfirmed()
 				return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
 			}
 		}
-		cc.mu.Lock()
-		cc.snap = parsed.Clone()
-		cc.recordThinkingLocked(parsed)
-		cc.mu.Unlock()
-		// Now drain any notifications already framed AFTER this response so a
-		// contradicting server push is immediately visible to verification.
+		cc.ObserveResponse(parsed, meta)
 		if err := drainCurrent(); err != nil {
+			cc.RevokeConfirmed()
 			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
 		}
 		return cc.Snapshot(), nil
@@ -335,12 +426,12 @@ func (cc *ConfigController) ApplySelection(
 	// 1. Enforce safe default execution mode; never elevate to accept-edits or auto.
 	if snap.HasMode && snap.CurrentMode != SafeDefaultMode {
 		if !slices.Contains(snap.ModeValues, SafeDefaultMode) {
-			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+			return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 		}
 		var err error
 		snap, err = setOption("mode", SafeDefaultMode)
 		if err != nil || snap.CurrentMode != SafeDefaultMode {
-			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+			return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 		}
 	}
 
@@ -350,13 +441,13 @@ func (cc *ConfigController) ApplySelection(
 		targetModel = sel.Model
 	}
 	if _, ok := snap.FindModel(targetModel); !ok {
-		return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+		return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 	}
 	if snap.CurrentModel != targetModel {
 		var err error
 		snap, err = setOption("model", targetModel)
 		if err != nil || snap.CurrentModel != targetModel {
-			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+			return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 		}
 	}
 
@@ -364,7 +455,7 @@ func (cc *ConfigController) ApplySelection(
 	var actualThinking string
 	if !snap.HasThinking {
 		if sel.Thinking != "" {
-			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+			return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 		}
 		actualThinking = ""
 	} else {
@@ -373,42 +464,59 @@ func (cc *ConfigController) ApplySelection(
 			targetThinking = sel.Thinking
 		}
 		if !slices.Contains(snap.ThinkingValues, targetThinking) {
-			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+			return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 		}
 		if sel.Thinking != "" || snap.CurrentThinking != targetThinking {
 			var err error
 			snap, err = setOption("thought_level", targetThinking)
 			if err != nil {
-				return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+				return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 			}
 		}
 		actualThinking = targetThinking
 	}
 
-	// 4. Final verification against silent fallback or racing config_option_update.
+	// 4. Verify live state and capture version before invoking the actor witness.
 	if err := drainCurrent(); err != nil {
-		return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+		return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 	}
-	final := cc.Snapshot()
-	if final.CurrentModel != targetModel {
-		return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+	cc.mu.Lock()
+	if !cc.matchesLocked(targetModel, actualThinking) {
+		cc.confirmed = nil
+		cc.mu.Unlock()
+		return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
 	}
-	if final.HasThinking {
-		if final.CurrentThinking != actualThinking {
-			return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
-		}
-	} else if actualThinking != "" {
-		return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
+	preVer := cc.version
+	modeVal := ""
+	if cc.snap.HasMode {
+		modeVal = cc.snap.CurrentMode
 	}
-	if final.HasMode && final.CurrentMode != SafeDefaultMode {
-		return ConfigSnapshot{}, driver.ErrSettingsUnconfirmed
-	}
+	cc.mu.Unlock()
 
-	// 5. Invoke the actor's settings witness only after full native verification.
+	// 5. Invoke the actor's settings witness without holding locks, then re-verify
+	// that no intervening notification changed version, model, thinking, or mode.
 	if confirm != nil {
 		if err := confirm(ctx, actualThinking); err != nil {
-			return ConfigSnapshot{}, err
+			cc.RevokeConfirmed()
+			return ConfirmedTicket{}, err
 		}
 	}
-	return final, nil
+	if err := drainCurrent(); err != nil {
+		cc.RevokeConfirmed()
+		return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
+	}
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	if cc.version != preVer || !cc.matchesLocked(targetModel, actualThinking) {
+		cc.confirmed = nil
+		return ConfirmedTicket{}, driver.ErrSettingsUnconfirmed
+	}
+	ticket := ConfirmedTicket{
+		Version:  preVer,
+		Model:    targetModel,
+		Thinking: actualThinking,
+		Mode:     modeVal,
+	}
+	cc.confirmed = &ticket
+	return ticket, nil
 }

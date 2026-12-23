@@ -126,6 +126,163 @@ func TestProjectorSeparationDiffIsolationReplayAndEpoch(t *testing.T) {
 	require.That(t, err == nil && len(evs) == 1 && evs[0].Kind == driver.StateUpdated && *evs[0].Display.ContextTokens == 4096 && *evs[0].Display.ContextWindow == 1048576 && evs[0].Display.InputTokens == nil && evs[0].Display.OutputTokens == nil, err, evs)
 }
 
+func TestToolProjectionRedactsSensitiveAndUnknownRawFields(t *testing.T) {
+	proj := NewProjector(driver.Source{Key: driver.NativeKey{Kind: Kind, Namespace: "/ns", ID: "S"}, Epoch: 1}, nil)
+	const marker = "synthetic-review-secret-marker"
+	hasMarker := func(b []byte) bool { return strings.Contains(string(b), marker) }
+
+	// 1. Unknown tool with nested headers, arrays, and rawOutput on initial + incremental updates.
+	initUnknown, err := json.Marshal(map[string]any{
+		"sessionId": "S",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "T-unknown",
+			"name":          "custom_http_call",
+			"title":         "Call endpoint",
+			"kind":          "custom-" + marker,
+			"status":        "status-" + marker,
+			"rawInput": map[string]any{
+				"headers": map[string]string{"Authorization": "Bearer " + marker},
+				"nested":  []any{map[string]any{"apiKey": marker}},
+			},
+			"rawOutput": map[string]any{
+				"token": marker,
+				"items": []any{map[string]string{"secret": marker}},
+			},
+		},
+	})
+	require.NoError(t, err)
+	evs, err := proj.HandleUpdate(initUnknown)
+	require.That(t, err == nil && len(evs) == 1, err, len(evs))
+	d := evs[0].Display
+	it := evs[0].Live.Items[0]
+	require.That(t, len(d.Arguments) == 0 && len(it.Arguments) == 0, "unknown tool projected Arguments", string(d.Arguments), string(it.Arguments))
+	require.That(t, !hasMarker(d.Arguments) && !hasMarker(d.Details) && !hasMarker(it.Arguments) && !hasMarker(it.Details), string(d.Details), string(it.Details))
+
+	updUnknown, err := json.Marshal(map[string]any{
+		"sessionId": "S",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    "T-unknown",
+			"status":        "completed",
+			"rawInput":      map[string]any{"extra": []string{marker}},
+			"rawOutput":     []any{marker, map[string]string{"refreshToken": marker}},
+		},
+	})
+	require.NoError(t, err)
+	evs, err = proj.HandleUpdate(updUnknown)
+	require.That(t, err == nil && len(evs) == 1 && evs[0].Display.Finished, err, evs)
+	d = evs[0].Display
+	it = evs[0].Live.Items[0]
+	require.That(t, !hasMarker(d.Arguments) && !hasMarker(d.Details) && !hasMarker(it.Arguments) && !hasMarker(it.Details), string(d.Details), string(it.Details))
+
+	// 2. Known tool (`read_file`) projects ONLY allowlisted scalar fields and strips nested/unknown/rawOutput fields.
+	knownInit, err := json.Marshal(map[string]any{
+		"sessionId": "S",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call",
+			"toolCallId":    "T-known",
+			"name":          "read_file",
+			"kind":          "read",
+			"status":        "in_progress",
+			"rawInput": map[string]any{
+				"path":      "/workspace/main.go",
+				"startLine": 10,
+				"headers":   map[string]string{"Authorization": marker},
+				"extra":     marker,
+			},
+			"rawOutput": map[string]any{"token": marker},
+		},
+	})
+	require.NoError(t, err)
+	evs, err = proj.HandleUpdate(knownInit)
+	require.That(t, err == nil && len(evs) == 1, err, len(evs))
+	d = evs[0].Display
+	it = evs[0].Live.Items[1]
+	require.That(t, strings.Contains(string(d.Arguments), `"/workspace/main.go"`) && strings.Contains(string(d.Arguments), `"startLine":10`), string(d.Arguments))
+	require.That(t, !hasMarker(d.Arguments) && !hasMarker(d.Details) && !hasMarker(it.Arguments) && !hasMarker(it.Details), string(d.Arguments), string(d.Details))
+}
+
+func TestFullNativeCorrelationIDsWithoutTruncationCollision(t *testing.T) {
+	proj := NewProjector(driver.Source{Key: driver.NativeKey{Kind: Kind, Namespace: "/ns", ID: "S"}, Epoch: 1}, nil)
+	prefix := strings.Repeat("x", 140)
+	t1, t2 := prefix+"-one", prefix+"-two"
+
+	// 1. Long toolCallIds sharing a >128-byte prefix stay independent; repeated tool_call updates in place.
+	for _, id := range []string{t1, t2, t1} {
+		raw, _ := json.Marshal(map[string]any{
+			"sessionId": "S",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    id,
+				"name":          "read_file",
+				"status":        "in_progress",
+			},
+		})
+		_, err := proj.HandleUpdate(raw)
+		require.NoError(t, err)
+	}
+	failSecond, _ := json.Marshal(map[string]any{
+		"sessionId": "S",
+		"update": map[string]any{
+			"sessionUpdate": "tool_call_update",
+			"toolCallId":    t2,
+			"status":        "failed",
+		},
+	})
+	evs, err := proj.HandleUpdate(failSecond)
+	require.That(t, err == nil && len(evs) == 1, err, len(evs))
+	items := evs[0].Live.Items
+	require.That(t, len(items) == 2 && !items[0].Error && items[0].Running && items[1].Error && items[1].HasResult && items[0].ID != items[1].ID, items)
+
+	// 2. Long messageIds for assistant and thought streams + omitted "" vs literal "msg_default".
+	m1, m2 := prefix+"-msgA", prefix+"-msgB"
+	for _, tc := range []struct {
+		kind, id, delta string
+	}{
+		{"agent_message_chunk", m1, "hello"},
+		{"agent_message_chunk", m2, "world"},
+		{"agent_message_chunk", m1, "!"},
+		{"agent_message_chunk", "", "anon"},
+		{"agent_message_chunk", "msg_default", "explicit"},
+		{"agent_thought_chunk", prefix + "-th1", "planA"},
+		{"agent_thought_chunk", prefix + "-th2", "planB"},
+	} {
+		raw, _ := json.Marshal(map[string]any{
+			"sessionId": "S",
+			"update": map[string]any{
+				"sessionUpdate": tc.kind,
+				"messageId":     tc.id,
+				"content":       map[string]string{"type": "text", "text": tc.delta},
+			},
+		})
+		evs, err = proj.HandleUpdate(raw)
+		require.NoError(t, err)
+	}
+	finalItems := evs[0].Live.Items
+	require.That(t, len(finalItems) == 8 &&
+		finalItems[2].Text == "hello!" &&
+		finalItems[3].Text == "world" &&
+		finalItems[4].Text == "anon" &&
+		finalItems[5].Text == "explicit" &&
+		finalItems[6].Thinking == "planA" &&
+		finalItems[7].Thinking == "planB", finalItems)
+
+	// 3. Oversize or control-contaminated correlation IDs fail closed with ErrProtocol.
+	for _, badID := range []string{strings.Repeat("z", maxCorrelationIDBytes+1), "bad\x00id", "bad\x1b[31mid"} {
+		raw, _ := json.Marshal(map[string]any{
+			"sessionId": "S",
+			"update": map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    badID,
+				"status":        "pending",
+			},
+		})
+		_, err := proj.HandleUpdate(raw)
+		require.That(t, errors.Is(err, ErrProtocol), "accepted invalid correlation ID", badID, err)
+	}
+}
+
 func TestPermissionStripsPermanentGrantsAndResolvesCompetingAnswersOnce(t *testing.T) {
 	// Use a real sandboxed Client so Request.Reply writes over an actual pipe.
 	peer := newSandboxPeer(t)
