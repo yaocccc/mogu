@@ -247,7 +247,9 @@ func TestColdMutationCleanupUnblocksBlockedWorker(t *testing.T) {
 	var callbackDone chan struct{}
 	closed := false
 	t.Run("early_return_unblocks_before_close", func(t *testing.T) {
-		s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: 40 * time.Millisecond, NoPlanUsage: true})
+		// Use a long ColdGrace so the unwatched handle cannot retire before
+		// withLogicalMutation acquires actor ownership (h.ops.Go).
+		s, err := New(Config{Token: "test-token", Cwd: t.TempDir(), ColdGrace: time.Hour, NoPlanUsage: true})
 		require.NoError(t, err)
 		t.Cleanup(func() {
 			_ = s.Close()
@@ -281,6 +283,19 @@ func TestColdMutationCleanupUnblocksBlockedWorker(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatal("mutation did not enter worker")
 		}
+
+		// Prove the callback is genuinely executing on the actor-owned h.ops
+		// worker (not the h == nil fallback path) before exiting early.
+		mutating, retired := false, true
+		_, ok := askActor(t.Context(), h, func() bool {
+			mutating, retired = h.routes.mutating(), h.retired
+			return true
+		})
+		require.That(t, ok && mutating && !retired, ok, mutating, retired)
+		s.mu.Lock()
+		registered := s.byLogical[logicalID] == h
+		s.mu.Unlock()
+		require.That(t, registered, "cold handle was not registered during mutation")
 		// Exit without calling unblock() to verify LIFO cleanup releases the
 		// blocked worker before Server.Close waits on handle goroutines.
 	})

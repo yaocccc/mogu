@@ -494,8 +494,17 @@ func TestDeferredCheckNextBusyDoesNotPublishSelectionPrematurely(t *testing.T) {
 	accepted := make(chan struct{}, 1)
 	f.d.Plan("op-b", drivertest.Script{AfterAccept: drivertest.Gate{Entered: accepted}})
 
+	type replySnapshot struct {
+		status   proto.OperationStatus
+		err      error
+		selected string
+		thinking string
+		version  uint64
+		queued   int
+	}
+	replyCh := make(chan replySnapshot, 1)
 	v1 := uint64(1)
-	stB, errB := f.submit(t, proto.SubmitParams{
+	params := proto.SubmitParams{
 		OperationID:              "op-b",
 		RouteID:                  f.routes["model-b"].RouteID,
 		Thinking:                 "high",
@@ -503,7 +512,28 @@ func TestDeferredCheckNextBusyDoesNotPublishSelectionPrematurely(t *testing.T) {
 		ExpectedSelectionVersion: &v1,
 		Intent:                   "next",
 		Text:                     "deferred on B",
+	}
+	// Capture queue and selection state synchronously on the actor when the
+	// queued reply is produced, before the 100ms preflight retry timer can fire.
+	ok := f.h.post(func() {
+		err := f.h.submitInput(f.p, sessionCall{submit: &params}, func(res any, err error) {
+			snap := replySnapshot{
+				err:      err,
+				selected: f.h.routes.selected,
+				thinking: f.h.routes.thinking,
+				version:  f.h.routes.version,
+				queued:   f.h.routes.queue.len(),
+			}
+			if err == nil {
+				snap.status = res.(proto.OperationStatus)
+			}
+			replyCh <- snap
+		})
+		if err != nil {
+			replyCh <- replySnapshot{err: err}
+		}
 	})
+	require.That(t, ok, "actor rejected submit")
 	select {
 	case <-firstEntered:
 	case <-time.After(3 * time.Second):
@@ -516,21 +546,31 @@ func TestDeferredCheckNextBusyDoesNotPublishSelectionPrematurely(t *testing.T) {
 
 	// Return ErrBusy from CheckNext: input requeues without publishing B.
 	unblockFirst()
-	gotB, gotErrB := f.waitReply(t, stB, errB)
-	require.NoError(t, gotErrB)
-	require.That(t, gotB.State == "queued", gotB)
-	sel, think, ver, queued := f.actorState(t)
-	require.That(t, sel == f.routes["model-a"].RouteID && think == "low" && ver == 1 && queued == 1, sel, think, ver, queued)
-	require.That(t, len(f.d.Dispatches()) == 0, f.d.Dispatches())
+	var snap replySnapshot
+	select {
+	case snap = <-replyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for queued reply")
+	}
+	require.NoError(t, snap.err)
+	require.That(t, snap.status.State == "queued" && snap.queued == 1 &&
+		snap.selected == f.routes["model-a"].RouteID && snap.thinking == "low" && snap.version == 1, snap)
 
-	// Trigger preflight retry now (deterministic, no sleep) and let CheckNext pass.
-	ok := f.h.post(func() { f.h.retryPreflight() })
+	// Nudge preflight retry (idempotent if the 100ms timer already fired) and
+	// wait until the second CheckNext is deterministically held at its gate.
+	ok = f.h.post(func() { f.h.retryPreflight() })
 	require.That(t, ok)
 	select {
 	case <-secondEntered:
 	case <-time.After(3 * time.Second):
 		t.Fatal("second CheckNext did not start")
 	}
+
+	// Even during the second CheckNext attempt (before it succeeds), shared
+	// selection must still remain model-a/low at version 1 with zero dispatches.
+	sel, think, ver, _ = f.actorState(t)
+	require.That(t, sel == f.routes["model-a"].RouteID && think == "low" && ver == 1, sel, think, ver)
+	require.That(t, len(f.d.Dispatches()) == 0, f.d.Dispatches())
 	unblockSecond()
 
 	// Wait deterministically for the single native dispatch (selectDispatchRoute
@@ -543,6 +583,6 @@ func TestDeferredCheckNextBusyDoesNotPublishSelectionPrematurely(t *testing.T) {
 	dispatches := f.d.Dispatches()
 	require.That(t, len(dispatches) == 1 && dispatches[0].OperationID == "op-b" &&
 		dispatches[0].Model == "model-b" && dispatches[0].Thinking == "high", dispatches)
-	sel, think, ver, queued = f.actorState(t)
+	sel, think, ver, queued := f.actorState(t)
 	require.That(t, sel == f.routes["model-b"].RouteID && think == "high" && ver == 2 && queued == 0, sel, think, ver, queued)
 }
