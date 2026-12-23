@@ -38,45 +38,10 @@ type ownerScope struct {
 // with the same wire target. A queue change must not cancel a fork, etc.
 type ownerState struct {
 	wake              *commandWake
-	compactReq        *compactCall
 	retiredCommands   map[string]bool
 	scope             ownerScope
 	actions           proto.SessionActions
 	commands, dequeue uint64
-}
-
-// compactCall tracks one in-flight session.compact request independently of
-// volatile Compact/CompactInstructions capability toggles. It stays valid for
-// the same writable owner (including one cold-writer open) until its reply
-// arrives or the session, writer, selection, or connection changes.
-type compactCall struct {
-	scope  ownerScope
-	opened bool
-}
-
-func (c *compactCall) accepts(scope ownerScope) bool {
-	if scope == c.scope {
-		return !c.opened
-	}
-	if c.scope.target.Phase != proto.PhaseCold {
-		return false
-	}
-	target := scope.target
-	scope.target.Phase, scope.target.BindingEpoch = c.scope.target.Phase, c.scope.target.BindingEpoch
-	if scope != c.scope {
-		return false
-	}
-	epoch := c.scope.target.BindingEpoch
-	switch target.Phase {
-	case proto.PhaseCold, proto.PhaseStarting:
-		return !c.opened && (target.BindingEpoch == epoch || target.BindingEpoch == epoch+1)
-	case proto.PhaseLive:
-		if target.BindingEpoch == epoch+1 {
-			c.opened = true
-			return true
-		}
-	}
-	return false
 }
 
 // Only explicit execution may carry a command lookup across a cold open.
@@ -139,9 +104,6 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 	if w := o.wake; w != nil && (!t.writableOwner() || !w.accepts(scope, s.Actions.Commands)) {
 		o.wake = nil
 	}
-	if c := o.compactReq; c != nil && (!t.writableOwner() || !c.accepts(scope)) {
-		o.compactReq = nil
-	}
 	changed := scope != o.scope || !t.ready
 	old := o.actions
 	o.scope, o.actions = scope, a
@@ -196,7 +158,7 @@ func (t *tab) staleActionResult(r request, success bool) bool {
 	case proto.MethodSessionDequeue:
 		return wrongOwner || r.version != t.owner.dequeue || !success && !t.actions().Dequeue
 	case proto.MethodSessionCompact:
-		return t == nil || t.id != r.tab || r.compact == nil || t.owner.compactReq != r.compact
+		return t == nil || t.id != r.tab
 	case proto.MethodSessionFork:
 		return wrongOwner || !t.actions().Fork || !t.forking || r.version != t.forkVersion
 	}

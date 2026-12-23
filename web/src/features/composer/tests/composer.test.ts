@@ -225,162 +225,91 @@ describe('owner actions', () => {
     expect(env.pending(Methods.SessionCompact)).toBeUndefined()
   })
 
-  it('prevents overlapping in-flight compact requests and reports busy clearly', async () => {
+  it('submits compact directly when granted and reports daemon busy clearly', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { compact: true, compactInstructions: true } })
     expect(env.ext.runCommand('/compact first', tab)).toBe(true)
-    expect(env.actions.canCompact(tab, '')).toBe(false)
-    expect(env.ext.runCommand('/compact second', tab)).toBe(false)
-    expect(env.sock().sent.filter(f => f.method === Methods.SessionCompact)).toHaveLength(1)
-
-    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
-    expect(env.actions.canCompact(tab, '')).toBe(true)
+    await env.fail(Methods.SessionCompact, 'busy', '', 'writer busy')
     expect((await import('@/stores/ui')).ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
 
     expect(env.ext.runCommand('/compact retry', tab)).toBe(true)
     expect((await env.reply(Methods.SessionCompact, {})).params).toEqual({ session: 'h', target, instructions: 'retry' })
-    expect(env.actions.canCompact(tab, '')).toBe(true)
-  })
 
-  it('reports same-target busy after compacting patch revokes grant while filtering stale errors', async () => {
-    const env = await setup()
-    const { ui } = await import('@/stores/ui')
-    const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { compact: true, compactInstructions: true } })
-    let rev = 1
-    const patch = (extra: Record<string, unknown>) => {
-      rev++
-      env.sock().event('session.patch', {
-        session: 'h',
-        revision: rev,
-        meta: meta('h', { ...routed, ...target, ...extra }),
-      })
-    }
-
-    // 1. Plain /compact: compacting=true patch revokes grant BEFORE busy RPC error arrives.
-    ui.toasts.length = 0
-    expect(env.ext.runCommand('/compact', tab)).toBe(true)
-    patch({ compacting: true, busy: true, actions: {} })
-    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
-    expect(ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
-
-    // 2. /compact with instructions: compacting=true patch revokes grant BEFORE busy RPC error arrives.
-    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
-    ui.toasts.length = 0
-    expect(env.ext.runCommand('/compact keep', tab)).toBe(true)
-    patch({ compacting: true, busy: true, actions: {} })
-    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
-    expect(ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
-
-    // 3. Capability toggle while in-flight must not allow overlapping compact submission.
-    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
-    expect(env.ext.runCommand('/compact inflight', tab)).toBe(true)
-    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: false } })
-    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+    // Cold session without compact grant does not advertise or submit compact.
+    tab.snapshot = snapshot('h', 2, [], { ...routed, ...target, phase: 'cold', actions: { fork: true } })
     expect(env.actions.canCompact(tab, '')).toBe(false)
-    expect(env.ext.runCommand('/compact overlap', tab)).toBe(false)
-    await env.reply(Methods.SessionCompact, {})
-    expect(env.actions.canCompact(tab, '')).toBe(true)
-
-    // 4. Stale busy after live bindingEpoch change, selectionVersion change, or cold writer exit must be filtered out.
-    ui.toasts.length = 0
-    expect(env.ext.runCommand('/compact', tab)).toBe(true)
-    patch({ bindingEpoch: target.bindingEpoch + 1, compacting: true, busy: true, actions: {} })
-    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
-    expect(ui.toasts).toHaveLength(0)
-
-    patch({ bindingEpoch: target.bindingEpoch, compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
-    ui.toasts.length = 0
-    expect(env.ext.runCommand('/compact', tab)).toBe(true)
-    patch({ selectionVersion: target.selectionVersion + 1, compacting: true, busy: true, actions: {} })
-    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
-    expect(ui.toasts).toHaveLength(0)
-
-    patch({ selectionVersion: target.selectionVersion, compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
-    ui.toasts.length = 0
-    expect(env.ext.runCommand('/compact', tab)).toBe(true)
-    patch({ phase: 'cold', compacting: false, busy: false, actions: { compact: true } })
-    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
-    expect(ui.toasts).toHaveLength(0)
-
-    // 7. Cold session compact: cold -> starting -> live (epoch+1) with compacting=true before busy error.
-    const coldTab = await liveTab(env, 'hc', { ...routed, phase: 'cold', bindingEpoch: 1, selectionVersion: 4, actions: { compact: true } })
-    let coldRev = 1
-    const patchCold = (extra: Record<string, unknown>) => {
-      coldRev++
-      env.sock().event('session.patch', {
-        session: 'hc',
-        revision: coldRev,
-        meta: meta('hc', { ...routed, phase: 'cold', bindingEpoch: 1, selectionVersion: 4, ...extra }),
-      })
-    }
-    ui.toasts.length = 0
-    expect(env.ext.runCommand('/compact', coldTab)).toBe(true)
-    patchCold({ phase: 'starting', bindingEpoch: 1, compacting: true, busy: true, actions: {} })
-    patchCold({ phase: 'live', bindingEpoch: 2, compacting: true, busy: true, actions: {} })
-    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
-    expect(ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
+    expect(env.ext.runCommand('/compact', tab)).toBe(false)
   })
 
-  it('handles get_commands busy, omitted Go actions, and completion patches before RPC reply while guarding real owner switches', async () => {
+  it('keeps compact RPC feedback independent of capability updates, omitted actions, completion patches, and same-session resubscribe', async () => {
     const env = await setup()
     const { ui } = await import('@/stores/ui')
     const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { compact: true, compactInstructions: true, commands: true } })
     let rev = 1
-    const patchOmittedActions = (extra: Partial<SessionMeta>) => {
+    const patch = (extra: Partial<SessionMeta>) => {
       rev++
       const fullMeta = meta('h', { ...routed, ...target, ...extra })
-      // Real Go wire shape: json:"actions,omitzero" omits the actions field when all grants are false.
+      // Real Go wire shape: json:"actions,omitzero" omits the actions field when empty.
       if (!('actions' in extra)) delete fullMeta.actions
       env.sock().event('session.patch', { session: 'h', revision: rev, meta: fullMeta })
     }
 
-    // R6 + R7: During get_commands opening, busy=false, compacting=false, and actions field is omitted.
-    ui.toasts.length = 0
-    expect(env.ext.runCommand('/compact', tab)).toBe(true)
-    patchOmittedActions({ busy: false, compacting: false })
-    expect(tab.snapshot?.meta.actions).toBeUndefined()
-    expect(env.actions.canCompact(tab, '')).toBe(false)
-    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
-    expect(ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
+    // 1. Busy after compacting=true or get_commands (busy=false, compacting=false) with omitted actions.
+    for (const flags of [{ compacting: true, busy: true }, { compacting: false, busy: false }]) {
+      patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+      ui.toasts.length = 0
+      expect(env.ext.runCommand('/compact keep', tab)).toBe(true)
+      patch(flags)
+      expect(tab.snapshot?.meta.actions).toBeUndefined()
+      expect(env.actions.canCompact(tab, '')).toBe(false)
+      await env.fail(Methods.SessionCompact, 'busy', '', 'writer busy')
+      expect(ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
+    }
 
-    // R7: Real Go actions-omitted full meta update must immediately retire revoked actionVersions (e.g. commands).
-    patchOmittedActions({ actions: { commands: true, compact: true, compactInstructions: true } })
-    const cmdGrantBefore = env.store.sessionAction(tab, 'commands')
-    expect(cmdGrantBefore).toBeDefined()
-    const prevCommandsVersion = tab.actionVersions?.commands
-    patchOmittedActions({ busy: false, compacting: false })
-    expect(env.store.sessionAction(tab, 'commands')).toBeUndefined()
-    expect(tab.actionVersions?.commands).not.toBe(prevCommandsVersion)
-
-    // R8: Start patch (omitted actions) + completion patch (restored actions) arrive BEFORE RPC failure reply.
-    patchOmittedActions({ actions: { compact: true, compactInstructions: true } })
+    // 2. Completion patch arriving before RPC failure still surfaces the error toast.
+    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
     ui.toasts.length = 0
     expect(env.ext.runCommand('/compact keep', tab)).toBe(true)
-    patchOmittedActions({ compacting: true, busy: true })
-    patchOmittedActions({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
-    // While original RPC is still in-flight, overlapping compact stays blocked even after actions restore.
-    expect(env.actions.canCompact(tab, '')).toBe(false)
+    patch({ compacting: true, busy: true })
+    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
     await env.fail(Methods.SessionCompact, 'backend', '', 'compact boom')
     expect(ui.toasts.some(t => t.text.includes('compact boom'))).toBe(true)
     expect(env.actions.canCompact(tab, '')).toBe(true)
 
-    // R8: Start patch + completion patch arrive BEFORE RPC success reply -> unlocks cleanly.
+    // 3. Stale binding rejection is shown as a normal failed request without retrying.
     ui.toasts.length = 0
+    const sentBefore = env.sock().sent.filter(f => f.method === Methods.SessionCompact).length
     expect(env.ext.runCommand('/compact', tab)).toBe(true)
-    patchOmittedActions({ compacting: true, busy: true })
-    patchOmittedActions({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
-    expect(env.actions.canCompact(tab, '')).toBe(false)
-    await env.reply(Methods.SessionCompact, {})
-    expect(env.actions.canCompact(tab, '')).toBe(true)
+    patch({ bindingEpoch: target.bindingEpoch + 1, actions: { compact: true, commands: true } })
+    await env.fail(Methods.SessionCompact, 'unavailable', 'stale_binding', 'target changed')
+    expect(ui.toasts.some(t => t.text.includes('target changed'))).toBe(true)
+    expect(env.sock().sent.filter(f => f.method === Methods.SessionCompact)).toHaveLength(sentBefore + 1)
 
-    // True owner changes (writer replacement, readOnly roundtrip, connection generation) STILL filter stale errors.
+    // 4. Same-session windowReset + resubscribe keeps RPC error feedback intact.
+    expect(env.ext.runCommand('/compact', tab)).toBe(true)
+    const resetMeta = meta('h', { ...routed, ...target, compacting: true, busy: true })
+    delete resetMeta.actions
+    rev++
+    env.sock().event('session.patch', {
+      session: 'h', revision: rev, windowReset: true, meta: resetMeta,
+      items: { start: 0, items: [{ id: 'sum', role: 'assistant', text: 'compacted' }] },
+    })
+    env.sock().event('session.patch', { session: 'h', revision: rev + 3 })
+    await env.reply(Methods.SessionSubscribe, snapshot('h', rev + 4, [], {
+      ...routed, ...target, compacting: false, busy: false, actions: { compact: true, compactInstructions: true },
+    }))
+    ui.toasts.length = 0
+    await env.fail(Methods.SessionCompact, 'backend', '', 'failed after resubscribe')
+    expect(ui.toasts.some(t => t.text.includes('failed after resubscribe'))).toBe(true)
+
+    // 5. Genuinely replaced session, closed tab, or connection generation change suppresses stale errors.
     ui.toasts.length = 0
     expect(env.ext.runCommand('/compact', tab)).toBe(true)
-    patchOmittedActions({ readOnly: true })
-    patchOmittedActions({ readOnly: false, actions: { compact: true, compactInstructions: true } })
-    await env.fail(Methods.SessionCompact, 'backend', '', 'stale after readOnly')
+    tab.session = 'other-session'
+    await env.fail(Methods.SessionCompact, 'backend', '', 'stale after session switch')
     expect(ui.toasts).toHaveLength(0)
 
+    tab.session = 'h'
     ui.toasts.length = 0
     expect(env.ext.runCommand('/compact', tab)).toBe(true)
     env.connection.connection.generation++
