@@ -367,6 +367,167 @@ func TestOwnerCompactLifecycleIndependentOfCapabilityChanges(t *testing.T) {
 	require.That(t, x.owner.compactReq == nil)
 }
 
+func TestOwnerCompactBusyFeedbackAfterCompactingPatchAndStaleFilter(t *testing.T) {
+	applyPatch := func(t *testing.T, m *Model, x *tab, edit func(*proto.SessionMeta)) {
+		t.Helper()
+		meta := x.snapshot.Meta
+		edit(&meta)
+		event(m, proto.EventSessionPatch, proto.Patch{Session: x.session, Revision: x.snapshot.Revision + 1, Meta: &meta})
+	}
+	cases := []struct {
+		name      string
+		cold      bool
+		cmd       string
+		replyErr  *proto.Error
+		patches   func(t *testing.T, m *Model, x *tab)
+		wantToast bool
+	}{
+		{
+			name:     "patch_before_busy_plain",
+			cmd:      "/compact",
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
+			patches: func(t *testing.T, m *Model, x *tab) {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Compacting, s.Busy = true, true
+					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+			},
+			wantToast: true,
+		},
+		{
+			name:     "patch_before_busy_instructions",
+			cmd:      "/compact keep",
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
+			patches: func(t *testing.T, m *Model, x *tab) {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Compacting, s.Busy = true, true
+					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+			},
+			wantToast: true,
+		},
+		{
+			name:     "cold_resume_patch_before_busy",
+			cold:     true,
+			cmd:      "/compact",
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
+			patches: func(t *testing.T, m *Model, x *tab) {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Phase = proto.PhaseStarting
+					s.Compacting, s.Busy = true, true
+					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Phase = proto.PhaseLive
+					s.BindingEpoch++
+					s.Compacting, s.Busy = true, true
+					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+			},
+			wantToast: true,
+		},
+		{
+			name:     "stale_busy_filtered_after_regrant",
+			cmd:      "/compact",
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
+			patches: func(t *testing.T, m *Model, x *tab) {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Compacting, s.Busy = true, true
+					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Compacting, s.Busy = false, false
+					s.Actions.Compact, s.Actions.CompactInstructions = true, true
+				})
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Compacting, s.Busy = true, true
+					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+			},
+			wantToast: false,
+		},
+		{
+			name:     "stale_busy_filtered_after_non_busy_revoke",
+			cmd:      "/compact",
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
+			patches: func(t *testing.T, m *Model, x *tab) {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Compacting, s.Busy = false, false
+					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Compacting, s.Busy = true, true
+					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+			},
+			wantToast: false,
+		},
+		{
+			name:     "stale_busy_filtered_after_target_change",
+			cmd:      "/compact",
+			replyErr: &proto.Error{Code: proto.CodeBusy, Message: "writer busy"},
+			patches: func(t *testing.T, m *Model, x *tab) {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.BindingEpoch++
+					s.Compacting, s.Busy = true, true
+					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+			},
+			wantToast: false,
+		},
+		{
+			name:     "stale_non_busy_filtered_during_compacting",
+			cmd:      "/compact",
+			replyErr: &proto.Error{Code: proto.CodeNotFound, Message: "gone"},
+			patches: func(t *testing.T, m *Model, x *tab) {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Compacting, s.Busy = true, true
+					s.Actions.Compact, s.Actions.CompactInstructions = false, false
+				})
+			},
+			wantToast: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, d, x := ownerFixture(t)
+			if tc.cold {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Phase = proto.PhaseCold
+					s.Actions.Compact, s.Actions.CompactInstructions = true, true
+				})
+			} else {
+				applyPatch(t, m, x, func(s *proto.SessionMeta) {
+					s.Actions.Compact, s.Actions.CompactInstructions = true, true
+				})
+			}
+			d.on(proto.MethodSessionCompact, fixedReply(nil, tc.replyErr))
+			x.editor.SetValue(tc.cmd)
+			cmd := m.key(key(tea.KeyEnter))
+			require.That(t, cmd != nil && cmd() == nil)
+			onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
+			require.That(t, x.editor.Value() == "", "command was not consumed")
+
+			tc.patches(t, m, x)
+			m.toast = toast{}
+			select {
+			case msg := <-m.conn.Events():
+				drain(t, m, m.receive(msg))
+			case <-time.After(2 * time.Second):
+				t.Fatal("no compact reply")
+			}
+			require.That(t, x.owner.compactReq == nil, "compactReq not cleared after reply")
+			require.That(t, m.conn != nil && x.ready)
+			if tc.wantToast {
+				require.That(t, strings.Contains(m.toast.text, "Session busy") || strings.Contains(m.toast.text, "会话正忙"), "missing busy warning toast:", m.toast.text)
+			} else {
+				require.That(t, m.toast.text == "", "stale error produced unexpected toast:", m.toast.text)
+			}
+		})
+	}
+}
+
 func TestOwnerForkShortcut(t *testing.T) {
 	m, d, x := forkFixture(t, false, i18n.English)
 	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")

@@ -5,7 +5,7 @@ import { call, connection } from '@/stores/connection'
 import { needsNextTurn } from '@/stores/routes'
 import { applySpeed } from '@/stores/daemon'
 import type { FastRow } from './models'
-import { getTab, isBusy, send, sessionAction, tabMeta } from '@/stores/sessions'
+import { actionOwner, getTab, isBusy, send, sessionAction, tabMeta } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
@@ -100,8 +100,34 @@ export function canCompact(tab: Tab | null, instructions: string) {
   return !!compactGrant(tab, instructions)
 }
 
+function sameColdOpenTarget(
+  initial: { bindingEpoch: number; phase: string; selectionVersion: number },
+  current: { bindingEpoch: number; phase: string; selectionVersion: number },
+) {
+  if (initial.phase !== 'cold' || current.selectionVersion !== initial.selectionVersion) return false
+  const epoch = initial.bindingEpoch
+  if (current.phase === 'cold' || current.phase === 'starting') {
+    return current.bindingEpoch === epoch || current.bindingEpoch === epoch + 1
+  }
+  return current.phase === 'live' && current.bindingEpoch === epoch + 1
+}
+
+function sameCompactBusyTarget(
+  tab: Tab,
+  action: 'compact' | 'compactInstructions',
+  grant: NonNullable<ReturnType<typeof actionOwner>>,
+) {
+  if (getTab(tab.id) !== tab) return false
+  const now = tabMeta(tab)
+  if (!(now?.compacting || now?.busy)) return false
+  const owner = actionOwner(tab, action)
+  if (!owner || owner.baseKey !== grant.baseKey) return false
+  return owner.key === grant.key || sameColdOpenTarget(grant.params.target, owner.params.target)
+}
+
 /** compact compacts the session's context. */
 export async function compact(tab: Tab | null, instructions: string): Promise<void> {
+  const action = instructions ? 'compactInstructions' : 'compact'
   const grant = compactGrant(tab, instructions)
   if (!grant || !tab) return
   const key = compactKey(tab)
@@ -111,7 +137,9 @@ export async function compact(tab: Tab | null, instructions: string): Promise<vo
     await call(Methods.SessionCompact, { ...grant.params, instructions: instructions || undefined })
   } catch (e) {
     if (compactRequests.get(key) === gen) compactRequests.delete(key)
-    if (compactGrant(tab, instructions)?.key === grant.key) {
+    const current = compactGrant(tab, instructions)?.key === grant.key
+    const busySameTarget = !current && errorCode(e) === 'busy' && sameCompactBusyTarget(tab, action, grant)
+    if (current || busySameTarget) {
       const msg = errorCode(e) === 'busy'
         ? t('Session is busy; wait for the current operation to finish before compacting', '会话正忙，请等待当前操作完成后再压缩')
         : errorMessage(e)

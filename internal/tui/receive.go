@@ -335,7 +335,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if t != nil && r.method == proto.MethodSessionCompact && r.compact != nil && t.owner.compactReq == r.compact {
 		t.owner.compactReq = nil
 	}
-	if t.staleActionResult(r, msg.Error == nil) {
+	if t.staleActionResult(r, msg.Error) {
 		return nil, nil
 	}
 	if r.wake != nil {

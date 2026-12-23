@@ -242,6 +242,97 @@ describe('owner actions', () => {
     expect(env.actions.canCompact(tab, '')).toBe(true)
   })
 
+  it('reports same-target busy after compacting patch revokes grant while filtering stale errors', async () => {
+    const env = await setup()
+    const { ui } = await import('@/stores/ui')
+    const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { compact: true, compactInstructions: true } })
+    let rev = 1
+    const patch = (extra: Record<string, unknown>) => {
+      rev++
+      env.sock().event('session.patch', {
+        session: 'h',
+        revision: rev,
+        meta: meta('h', { ...routed, ...target, ...extra }),
+      })
+    }
+
+    // 1. Plain /compact: compacting=true patch revokes grant BEFORE busy RPC error arrives.
+    ui.toasts.length = 0
+    expect(env.ext.runCommand('/compact', tab)).toBe(true)
+    patch({ compacting: true, busy: true, actions: {} })
+    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
+    expect(ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
+
+    // 2. /compact with instructions: compacting=true patch revokes grant BEFORE busy RPC error arrives.
+    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+    ui.toasts.length = 0
+    expect(env.ext.runCommand('/compact keep', tab)).toBe(true)
+    patch({ compacting: true, busy: true, actions: {} })
+    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
+    expect(ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
+
+    // 3. Capability toggle while in-flight must not allow overlapping compact submission.
+    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+    expect(env.ext.runCommand('/compact inflight', tab)).toBe(true)
+    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: false } })
+    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+    expect(env.actions.canCompact(tab, '')).toBe(false)
+    expect(env.ext.runCommand('/compact overlap', tab)).toBe(false)
+    await env.reply(Methods.SessionCompact, {})
+    expect(env.actions.canCompact(tab, '')).toBe(true)
+
+    // 4. Stale busy after revoke+regrant must be filtered out.
+    ui.toasts.length = 0
+    expect(env.ext.runCommand('/compact', tab)).toBe(true)
+    patch({ compacting: true, busy: true, actions: {} })
+    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+    patch({ compacting: true, busy: true, actions: {} })
+    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
+    expect(ui.toasts).toHaveLength(0)
+
+    // 5. Stale busy after non-busy revocation must be filtered out.
+    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+    ui.toasts.length = 0
+    expect(env.ext.runCommand('/compact', tab)).toBe(true)
+    patch({ compacting: false, busy: false, actions: {} })
+    patch({ compacting: true, busy: true, actions: {} })
+    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
+    expect(ui.toasts).toHaveLength(0)
+
+    // 6. Stale busy after live bindingEpoch change, readOnly, or stale non-busy error must be filtered out.
+    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+    ui.toasts.length = 0
+    expect(env.ext.runCommand('/compact', tab)).toBe(true)
+    patch({ bindingEpoch: target.bindingEpoch + 1, compacting: true, busy: true, actions: {} })
+    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
+    expect(ui.toasts).toHaveLength(0)
+
+    patch({ bindingEpoch: target.bindingEpoch, compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+    ui.toasts.length = 0
+    expect(env.ext.runCommand('/compact', tab)).toBe(true)
+    patch({ compacting: true, busy: true, actions: {} })
+    await env.fail(Methods.SessionCompact, 'not_found', 'gone')
+    expect(ui.toasts).toHaveLength(0)
+
+    // 7. Cold session compact: cold -> starting -> live (epoch+1) with compacting=true before busy error.
+    const coldTab = await liveTab(env, 'hc', { ...routed, phase: 'cold', bindingEpoch: 1, selectionVersion: 4, actions: { compact: true } })
+    let coldRev = 1
+    const patchCold = (extra: Record<string, unknown>) => {
+      coldRev++
+      env.sock().event('session.patch', {
+        session: 'hc',
+        revision: coldRev,
+        meta: meta('hc', { ...routed, phase: 'cold', bindingEpoch: 1, selectionVersion: 4, ...extra }),
+      })
+    }
+    ui.toasts.length = 0
+    expect(env.ext.runCommand('/compact', coldTab)).toBe(true)
+    patchCold({ phase: 'starting', bindingEpoch: 1, compacting: true, busy: true, actions: {} })
+    patchCold({ phase: 'live', bindingEpoch: 2, compacting: true, busy: true, actions: {} })
+    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
+    expect(ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
+  })
+
   it('does not withdraw an unadvertised native queue or merge an answer after a binding change', async () => {
     const env = await setup()
     const over = { ...routed, ...target, steering: ['queued'] }

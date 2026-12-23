@@ -221,20 +221,22 @@ export function queuedTexts(meta: { steering?: string[] | null; followUp?: strin
 // the next send. A new subscription or a revoked grant retires old callbacks.
 let actionVersion = 0
 export function sessionAction(tab: Tab | null | undefined, name: keyof SessionActions) {
-  if (tabMeta(tab)?.actions?.[name] !== true) return
+  const actions = tabMeta(tab)?.actions
+  if (actions?.[name] !== true) return
+  if (name === 'compactInstructions' && actions.compact !== true) return
   return actionOwner(tab, name)
 }
 
-function actionOwner(tab: Tab | null | undefined, name: keyof SessionActions) {
+export function actionOwner(tab: Tab | null | undefined, name: keyof SessionActions) {
   const meta = tabMeta(tab)
   if (!tab?.session || tab.phase !== 'ready' || connection.state !== 'open' || tab.actionVersions === null ||
       !meta?.phase || meta.session !== tab.session || meta.readOnly) return
   if (meta.logicalId && tab.logicalId && meta.logicalId !== tab.logicalId) return
   if (name === 'commands' && meta.phase !== 'live') return
-  if (name === 'compactInstructions' && meta.actions?.compact !== true) return
   const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase, selectionVersion: meta.selectionVersion ?? 0 }
-  const key = JSON.stringify([connection.generation, tab.actionVersions?.[name], tab.id, tab.session, tab.logicalId, meta.logicalId, meta.source, target])
-  return { key, params: { session: tab.session, target } }
+  const baseKey = JSON.stringify([connection.generation, tab.actionVersions?.[name], tab.id, tab.session, tab.logicalId, meta.logicalId, meta.source])
+  const key = JSON.stringify([baseKey, target])
+  return { key, baseKey, params: { session: tab.session, target } }
 }
 
 export function isBusy(tab: Tab | null | undefined): boolean {
@@ -1080,6 +1082,13 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
       previous.bindingEpoch === m.bindingEpoch && previous.selectionVersion === m.selectionVersion
     for (const name of Object.keys(m.actions) as (keyof SessionActions)[]) {
       if (m.actions[name] && !(sameTarget && previous?.actions?.[name])) tab.actionVersions[name] = ++actionVersion
+    }
+    // Non-busy revocation retires a pending compact grant immediately; busy/compacting
+    // revocation keeps its stamp so a racing busy reply on the same target still reports.
+    for (const name of ['compact', 'compactInstructions'] as const) {
+      if (!m.actions[name] && !(m.compacting || m.busy)) {
+        tab.actionVersions[name] = ++actionVersion
+      }
     }
   }
   tab.snapshot = markRaw(snap)
