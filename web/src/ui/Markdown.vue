@@ -4,13 +4,13 @@ import { language } from '@/lib/i18n'
 import { renderMarkdown, renderMarkdownStream, type MarkdownCursor } from '@/lib/markdown'
 import { previewPath } from '@/lib/fileLinks'
 import { ensureFenceLanguages, languageVersion } from '@/lib/highlight'
-import { addCopyButtons, cachedMarkdown, markdownStats, nextFrame, onCodeCopyClick, streamDelay } from './markdownView'
+import { addCodeButtons, cachedMarkdown, markdownStats, nextFrame, onCodeCopyClick, streamDelay } from './markdownView'
 
 /**
  * Untrusted text as sanitized Markdown (only through src/lib/markdown.ts).
  * With an `id` a finished text renders once from the cache; while it
  * streams it renders at most once per frame, and less often when it grows
- * large. Code blocks get a Copy button; rarer fence languages load on demand.
+ * large. Code blocks get copy and fold controls; rarer fence languages load on demand.
  * Reading text is 15px / 1.7 (.md); `compact` uses 14px / 1.6 for narrow
  * panes (details, recordings).
  */
@@ -20,6 +20,7 @@ const emit = defineEmits<{ 'preview-file': [path: string] }>()
 const root = ref<HTMLElement | null>(null)
 let cancel: (() => void) | null = null
 let cursor: MarkdownCursor | undefined
+const expanded = new Set<number>()
 
 function fenceVersion(text: string) {
   if (!text.includes('```') && !text.includes('~~~')) return 0
@@ -44,13 +45,15 @@ function render() {
   markdownStats.renders++
   const update = renderMarkdownStream(text, previewFiles, fenceVersion(text), cursor)
   cursor = update.cursor
-  addCopyButtons(update.fragment)
+  const hasCode = update.fragment.querySelector('pre')
   if (update.reuse) {
     // Each top-level block emits one element followed by a newline.
     const last = el.lastElementChild!
     while (last.nextSibling) last.nextSibling.remove()
     last.replaceWith(update.fragment)
   } else el.replaceChildren(update.fragment)
+  // Index across the entire message, not just the replaced streaming tail.
+  if (hasCode) addCodeButtons(el, expanded)
 }
 
 function schedule() {
@@ -59,7 +62,7 @@ function schedule() {
     cancel = null
     cursor = undefined
     if (!html.value) root.value?.replaceChildren()
-    addCopyButtons(root.value)
+    addCodeButtons(root.value, expanded)
     return
   }
   if (!cursor) return render()
@@ -84,10 +87,10 @@ watch([root, html, () => props.text, () => props.streaming, () => props.previewF
 watch(languageVersion, () => {
   if (cursor && (cursor.src.includes('```') || cursor.src.includes('~~~'))) schedule()
 })
-watch(language, () => {
-  // Relabel the code Copy buttons.
+watch([language, () => props.id], ([, id], [, previous]) => {
+  if (id !== previous) expanded.clear()
   root.value?.querySelectorAll('[data-code-bar]').forEach((b) => b.remove())
-  addCopyButtons(root.value)
+  addCodeButtons(root.value, expanded)
 })
 onBeforeUnmount(() => cancel?.())
 </script>

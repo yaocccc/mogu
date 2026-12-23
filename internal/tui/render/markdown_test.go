@@ -244,6 +244,79 @@ func TestAssistantCodeSurfacesAndButtons(t *testing.T) {
 	}
 }
 
+func TestCodeFoldTargetsAndCache(t *testing.T) {
+	preview := strings.Repeat("row\n", 7) + "eight"
+	code := preview + "\nnine\na.go"
+	block := "```go\n" + code + "\n```\n\n"
+	text := block + "```\n" + preview + "\n```\n\n" + block + "[after](https://example.org)"
+	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
+		for _, role := range []string{"assistant", "user", MarkdownRole, "compaction"} {
+			theme := styledTheme(style)
+			items := []view.Item{{ID: "a", Role: role, Text: Variant(role == "compaction", "Branch summary\nintro\n\n", "") + text}}
+			opts := Options{Expanded: map[string]bool{"a": true}}
+			var cache TranscriptCache
+			check := func(width int, open bool) string {
+				t.Helper()
+				opts.Width = width
+				d := cache.Transcript(items, theme, opts)
+				checkWidth(t, d.FullText(), width)
+				require.That(t, equalDocuments(d, Transcript(items, theme, opts)), "cached code layout differs")
+				plain := ansi.Strip(d.FullText())
+				var ids []string
+				var copies int
+				var link bool
+				for _, hit := range d.messageTargets {
+					button := ansi.Cut(ansi.Strip(d.Line(hit.row)), hit.start, hit.end)
+					a, ok := d.MessageTargetAt(hit.row, hit.start)
+					require.That(t, ok, "unreachable button or link")
+					switch {
+					case a.FoldID != "":
+						want := Variant(opts.Expanded[a.FoldID], "Collapse", "Expand")
+						short := Variant(opts.Expanded[a.FoldID], "-", "+")
+						require.Thatf(t, button == want || width == 20 && button == short, "misaligned %s: %q", want, button)
+						ids = append(ids, a.FoldID)
+					case a.CopyOnly && a.Text == code && button == "Copy":
+						copies++
+					case a.Text == "https://example.org" && button == "after":
+						link = true
+					}
+				}
+				require.Thatf(t, copies == 2 && len(ids) == 2 && ids[0] != ids[1] && (link || role == "compaction"), "%s/%s: targets %v, copies=%d, link=%v\n%s", style, role, ids, copies, link, plain)
+				require.Thatf(t, strings.Count(plain, "eight") == 3 && strings.Count(plain, "nine") == Variant(open, 1, 0), "incorrect preview:\n%s", plain)
+				return ids[1]
+			}
+			id := check(80, false)
+			opts.Expanded[id] = true
+			check(80, true)
+			check(20, true)
+			delete(opts.Expanded, id)
+			check(20, false)
+		}
+	}
+}
+
+func TestStreamingCodeFoldsByMessage(t *testing.T) {
+	text := "```go\n" + strings.Repeat("row\n", 8) + "tail"
+	items := []view.Item{{ID: "one", Role: "assistant", Text: text}, {ID: "two", Role: "assistant", Text: text}}
+	var cache TranscriptCache
+	opts := Options{Width: 60, Expanded: map[string]bool{}}
+	doc := cache.Transcript(items, testTheme(), opts)
+	var ids []string
+	for _, target := range doc.messageTargets {
+		if target.foldID != "" {
+			ids = append(ids, target.foldID)
+		}
+	}
+	require.That(t, len(ids) == 2 && ids[0] != ids[1], "messages share a fold")
+	opts.Expanded[ids[1]] = true
+	doc = cache.Transcript(items, testTheme(), opts)
+	require.That(t, strings.Count(ansi.Strip(doc.FullText()), "tail") == 1, "expanded both messages")
+	items[1].Text += "\nnew"
+	doc = cache.Transcript(items, testTheme(), opts)
+	plain := ansi.Strip(doc.FullText())
+	require.Thatf(t, strings.Count(plain, "tail") == 1 && strings.Contains(plain, "new"), "lost expansion:\n%s", plain)
+}
+
 func TestAssistantStatsInTitleAndCache(t *testing.T) {
 	items := []view.Item{{ID: "u", Role: "user", Text: "hello"}, {ID: "a", Role: "assistant", Text: "answer"}}
 	opts := Options{Width: 120, AssistantTitle: "Model", AssistantStats: map[string]string{}}

@@ -4,7 +4,7 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import Markdown from '@/ui/Markdown.vue'
-import { addCopyButtons, cachedMarkdown, markdownStats } from '@/ui/markdownView'
+import { addCodeButtons, cachedMarkdown, markdownStats } from '@/ui/markdownView'
 import { _languagesSettled } from '@/lib/highlight'
 import { renderMarkdown } from '@/lib/markdown'
 
@@ -15,6 +15,34 @@ function dom(html: string) {
 }
 
 describe('streaming Markdown', () => {
+  it('folds long blocks independently and keeps their controls through streaming and completion', async () => {
+    const eight = 'const x = 1\n'.repeat(8)
+    const long = '```js\n' + eight + 'const y = 2\n'
+    const text = '```\n' + eight + '```\n\n' + long + '```\n\n' + long
+    const w = mount(Markdown, { props: { id: 'one', text, streaming: true } })
+    await nextTick()
+    const toggles = () => w.findAll('button[data-code-fold]')
+    expect(toggles()).toHaveLength(2)
+    const blocks = w.findAll('pre code')
+    expect(blocks[1].get('[hidden]').element.textContent).toBe('const y = 2\n')
+    expect(blocks[1].find('[hidden] .hljs-keyword').exists()).toBe(true)
+    await toggles()[1].trigger('click')
+    expect(blocks[2].find('[hidden]').exists()).toBe(false)
+    const states = () => toggles().map(b => b.attributes('aria-expanded'))
+    expect(states()).toEqual(['false', 'true'])
+    await w.setProps({ text: text + 'more\n```' })
+    await vi.waitFor(() => expect(w.text()).toContain('more'))
+    expect(states()).toEqual(['false', 'true'])
+    await w.setProps({ streaming: false })
+    expect(states()).toEqual(['false', 'true'])
+    await toggles()[1].trigger('click')
+    expect(states()).toEqual(['false', 'false'])
+    await toggles()[0].trigger('click')
+    await w.setProps({ id: 'two' })
+    expect(states()).toEqual(['false', 'false'])
+    w.unmount()
+  })
+
   it.each([false, true])('matches full rendering after random appends (previewFiles=%s)', async (previewFiles) => {
     const samples = [
       '# 标题\r\n\r\nfirst **bold**\n#not a heading\n---\n\n~~deleted~~\0🐈',
@@ -39,7 +67,7 @@ describe('streaming Markdown', () => {
           await w.setProps({ text })
           await vi.advanceTimersByTimeAsync(300)
           const full = dom(renderMarkdown(text, previewFiles))
-          addCopyButtons(full)
+          addCodeButtons(full)
           expect(root.innerHTML, text).toBe(full.innerHTML)
           expect(root.querySelector('script, img, svg, [onerror], [onload], [href^="javascript:"]')).toBeNull()
         }

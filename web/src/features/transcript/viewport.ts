@@ -133,6 +133,13 @@ export function useViewport(
     if (e.deltaY < 0) view.following = false
     else if (e.deltaY > 0 && content.value?.style.marginBottom) toBottom()
   }
+  // The button has just revealed more code. Don't let ResizeObserver move
+  // the reader past its header when expanding a reply at Latest.
+  function onCodeFold(e: MouseEvent) {
+    if (!view.following || !(e.target instanceof Element) || !e.target.closest('[data-code-fold]')) return
+    const el = scroller.value
+    if (el && distance(el) > 0) view.following = false
+  }
   function onKey(e: KeyboardEvent) {
     if (e.defaultPrevented || e.isComposing) return
     if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key)) return
@@ -250,5 +257,5 @@ export function useViewport(
     observer?.disconnect()
     captureMotion()
   })
-  return { scroller, following, unseen, toBottom, onScroll, onWheel, intent, onKey }
+  return { scroller, following, unseen, toBottom, onScroll, onWheel, intent, onKey, onCodeFold }
 }

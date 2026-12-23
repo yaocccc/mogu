@@ -40,6 +40,53 @@ func (m markdownBody) withTargets(source string, assistant bool) markdownBody {
 type codeLabel struct {
 	row, end int // header and exclusive end of the block
 	code     string
+	foldID   string
+	expanded bool
+}
+
+const codePreviewRows = 8
+
+func (l codeLabel) foldable() bool { return l.end-l.row-1 > codePreviewRows }
+
+// Markdown rows and their link targets are cached by source, independently of
+// message identity. Apply each message's folds without modifying that cache.
+// Count visual rows so one very long wrapped line cannot fill the terminal.
+func (m markdownBody) foldCode(id string, expanded map[string]bool) markdownBody {
+	if !slices.ContainsFunc(m.labels, codeLabel.foldable) {
+		return m
+	}
+	out := markdownBody{labels: slices.Clone(m.labels)}
+	start := 0
+	keep := func(end int) {
+		shift := len(out.rows) - start
+		out.rows = append(out.rows, m.rows[start:end]...)
+		for len(m.targets) > 0 && m.targets[0].row < end {
+			t := m.targets[0]
+			m.targets = m.targets[1:]
+			if t.row >= start {
+				t.row += shift
+				out.targets = append(out.targets, t)
+			}
+		}
+	}
+	for i, label := range m.labels {
+		l := &out.labels[i]
+		shift := len(out.rows) - start
+		l.row += shift
+		l.end += shift
+		if !label.foldable() {
+			continue
+		}
+		l.foldID = fmt.Sprintf("code:%s:%d", id, i)
+		l.expanded = expanded[l.foldID]
+		if !l.expanded {
+			keep(label.row + 1 + codePreviewRows)
+			l.end = len(out.rows)
+			start = label.end
+		}
+	}
+	keep(len(m.rows))
+	return out
 }
 
 func (m markdownBody) appendLabels(dst []codeLabel, offset int) []codeLabel {
@@ -244,7 +291,7 @@ func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source
 		}
 	}
 	if decorated {
-		body.labels = append(body.labels, codeLabel{start, len(body.rows), code})
+		body.labels = append(body.labels, codeLabel{row: start, end: len(body.rows), code: code})
 	}
 }
 

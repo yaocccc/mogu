@@ -17,15 +17,17 @@ import (
 type messageTarget struct {
 	row, start, end int
 	target          string
+	foldID          string
 	copyOnly        bool
 	imagePath       string
 }
 
-// MessageAction distinguishes a copy button from an openable destination.
+// MessageAction distinguishes code buttons from openable destinations.
 // Code is never passed to the link or file resolver.
 type MessageAction struct {
 	Text       string
 	ImagePath  string // only assistant destinations eligible for daemon preview
+	FoldID     string
 	CopyOnly   bool
 	Start, End int // document cells of the target on its row
 }
@@ -39,20 +41,25 @@ func (d Document) MessageTargetAt(row, cell int) (MessageAction, bool) {
 	if i < len(d.messageTargets) {
 		s := d.messageTargets[i]
 		if s.row == row && s.start <= cell {
-			return MessageAction{Text: s.target, ImagePath: s.imagePath, CopyOnly: s.copyOnly, Start: s.start, End: s.end}, true
+			return MessageAction{Text: s.target, ImagePath: s.imagePath, FoldID: s.foldID, CopyOnly: s.copyOnly, Start: s.start, End: s.end}, true
 		}
 	}
 	return MessageAction{}, false
 }
 
 func appendMessageTargets(dst, src []messageTarget, row, cell int) []messageTarget {
-	for _, s := range src {
-		s.row += row
-		s.start += cell
-		s.end += cell
-		dst = append(dst, s)
-	}
+	start := len(dst)
+	dst = append(dst, src...)
+	offsetMessageTargets(dst[start:], row, cell)
 	return dst
+}
+
+func offsetMessageTargets(targets []messageTarget, row, cell int) {
+	for i := range targets {
+		targets[i].row += row
+		targets[i].start += cell
+		targets[i].end += cell
+	}
 }
 
 func copyButton(theme config.Theme) string { return tr(theme, "Copy", "复制") }
@@ -67,7 +74,22 @@ func HoverCopy(line string, start, end int, theme config.Theme) string {
 	return strings.Replace(line, paint(button, theme.Muted), paint(button, theme.Text), 1)
 }
 
-// Include a gap before Copy and one cell of background after the content.
+func (l codeLabel) foldButton(theme config.Theme) string {
+	if l.expanded {
+		return tr(theme, "Collapse", "收起")
+	}
+	return tr(theme, "Expand", "展开")
+}
+
+func (l codeLabel) buttonWidth(theme config.Theme) int {
+	w := ansi.StringWidth(copyButton(theme))
+	if l.foldID != "" {
+		w += ansi.StringWidth(l.foldButton(theme)) + 1
+	}
+	return w
+}
+
+// Include a gap before the buttons and one cell of background after the content.
 func snugCodeWidth(rows []string, buttonWidth int) int {
 	w := ansi.StringWidth(rows[0]) + 1 + buttonWidth
 	for _, row := range rows[1:] {
@@ -86,21 +108,42 @@ func (d *Document) decorateCode(rows []string, labels []codeLabel, top, left, wi
 	button := copyButton(theme)
 	bw := ansi.StringWidth(button)
 	for _, label := range labels {
+		// User and summary bubbles have no separate code surface. Keep their
+		// short blocks unchanged; add buttons only when there is a fold.
+		if bg == "" && label.foldID == "" {
+			continue
+		}
 		y := label.row - top
 		w, pad := width, 0
 		if snug {
-			w = min(width, snugCodeWidth(rows[y:label.end-top], bw))
+			w = min(width, snugCodeWidth(rows[y:label.end-top], label.buttonWidth(theme)))
 			pad = 1
 		}
 		if x := w - pad - bw; label.code != "" && x >= 0 {
-			title := fit(rows[y], max(0, x-1))
-			rows[y] = title + strings.Repeat(" ", x-ansi.StringWidth(title)) + paint(button, theme.Muted)
+			buttons := paint(button, theme.Muted)
 			d.messageTargets = append(d.messageTargets, messageTarget{
 				row: label.row, start: left + x, end: left + x + bw, target: label.code, copyOnly: true,
 			})
+			if label.foldID != "" && x > 0 {
+				toggle := label.foldButton(theme)
+				if ansi.StringWidth(toggle)+1 > x {
+					toggle = Variant(label.expanded, "-", "+")
+				}
+				tw := ansi.StringWidth(toggle)
+				gap := min(1, x-tw)
+				x -= tw + gap
+				buttons = paint(toggle, theme.Accent) + strings.Repeat(" ", gap) + buttons
+				d.messageTargets = append(d.messageTargets, messageTarget{
+					row: label.row, start: left + x, end: left + x + tw, foldID: label.foldID,
+				})
+			}
+			title := fit(rows[y], max(0, x-1))
+			rows[y] = title + strings.Repeat(" ", x-ansi.StringWidth(title)) + buttons
 		}
-		for i := y; i < label.end-top; i++ {
-			rows[i] = backgroundRow(rows[i], w, bg)
+		if bg != "" {
+			for i := y; i < label.end-top; i++ {
+				rows[i] = backgroundRow(rows[i], w, bg)
+			}
 		}
 	}
 	sort.Slice(d.messageTargets, func(i, j int) bool {

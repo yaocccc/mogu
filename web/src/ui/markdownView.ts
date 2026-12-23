@@ -72,21 +72,48 @@ export function nextFrame(fn: () => void): () => void {
 
 const COPY_ATTR = 'data-code-copy'
 
-/**
- * addCopyButtons puts a Copy button on every code block of rendered Markdown.
- * The buttons are created with DOM calls (no HTML strings) and handled by
- * onCodeCopyClick on the container.
- */
-export function addCopyButtons(root: HTMLElement | DocumentFragment | null): void {
+const PREVIEW_LINES = 8
+
+// Wrap the overflow without flattening highlighted spans. Hidden text remains
+// part of code.textContent for Copy, but not the visible selection.
+function codeTail(code: HTMLElement) {
+  const existing = code.querySelector<HTMLElement>('[data-code-tail]')
+  if (existing) return existing
+  const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT)
+  let lines = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent ?? ''
+    let offset = 0
+    while (lines < PREVIEW_LINES) {
+      const newline = text.indexOf('\n', offset)
+      if (newline < 0) break
+      lines++
+      offset = newline + 1
+    }
+    if (lines < PREVIEW_LINES || offset === text.length) continue
+    const range = document.createRange()
+    range.selectNodeContents(code)
+    range.setStart(node, offset)
+    const tail = document.createElement('span')
+    tail.setAttribute('data-code-tail', '')
+    tail.append(range.extractContents())
+    code.append(tail)
+    return tail
+  }
+}
+
+/** Add controls only after sanitizing, never to the shared HTML cache. */
+export function addCodeButtons(root: HTMLElement | DocumentFragment | null, expanded = new Set<number>()): void {
   if (!root) return
-  for (const pre of Array.from(root.querySelectorAll('pre'))) {
+  for (const [index, pre] of root.querySelectorAll('pre').entries()) {
     if (pre.querySelector('[data-code-bar]')) continue
     // Keep the toolbar above the first line and pinned as the code scrolls.
     // The pre already supplies the horizontal padding.
     const bar = document.createElement('div')
     bar.setAttribute('data-code-bar', '')
     bar.className = 'sticky left-0 -mt-2.5 mb-2 flex select-none items-center gap-2 border-b border-line pb-0.5 text-meta text-muted'
-    const lang = /(?:^|\s)language-([a-z0-9+#-]+)/.exec(pre.querySelector('code')?.className ?? '')?.[1]
+    const code = pre.querySelector('code')
+    const lang = /(?:^|\s)language-([a-z0-9+#-]+)/.exec(code?.className ?? '')?.[1]
     if (lang) {
       const label = document.createElement('span')
       label.className = 'truncate font-mono'
@@ -94,12 +121,32 @@ export function addCopyButtons(root: HTMLElement | DocumentFragment | null): voi
       label.textContent = lang
       bar.appendChild(label)
     }
+    const buttonClass = 'flex h-8 shrink-0 items-center gap-1 rounded-control px-1.5 font-sans hover:bg-hover hover:text-fg active:bg-hover'
+    const tail = code && codeTail(code)
+    if (tail) {
+      const fold = document.createElement('button')
+      fold.type = 'button'
+      fold.className = 'ml-auto ' + buttonClass
+      fold.setAttribute('data-code-fold', '')
+      const refresh = () => {
+        const open = expanded.has(index)
+        tail.hidden = !open
+        fold.setAttribute('aria-expanded', String(open))
+        fold.textContent = open ? t('Collapse', '收起') : t('Expand', '展开')
+      }
+      refresh()
+      fold.addEventListener('click', () => {
+        if (tail.hidden) expanded.add(index)
+        else expanded.delete(index)
+        refresh()
+      })
+      bar.appendChild(fold)
+    }
     const button = document.createElement('button')
     button.type = 'button'
     button.setAttribute(COPY_ATTR, '')
     button.setAttribute('data-testid', 'code-copy')
-    button.className =
-      'ml-auto -mr-1.5 flex h-8 shrink-0 items-center gap-1 rounded-control px-1.5 font-sans hover:bg-hover hover:text-fg active:bg-hover'
+    button.className = (tail ? '' : 'ml-auto ') + '-mr-1.5 ' + buttonClass
     button.textContent = t('Copy', '复制')
     bar.appendChild(button)
     pre.prepend(bar)

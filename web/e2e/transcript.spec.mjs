@@ -124,10 +124,18 @@ test('transcript rendering, details, following and performance', async (t) => {
   const hi = transcript.locator('[data-role="user"]', { hasText: /^hi/ }).last()
   assert.deepEqual(await turnGaps(hi), [24, 24], 'user bubble between two replies')
   assert.equal(await transcript.getByText('HIDDEN_COMPACTION_BODY').count(), 0)
-  // Code blocks get a working Copy button.
+  // A folded block still copies its full source.
   const pre = transcript.locator('[data-testid="markdown"] pre', { hasText: 'SCROLL_LINE_0' }).first()
   const expected = Array.from({ length: 40 }, (_, i) => 'SCROLL_LINE_' + i).join('\n') + '\n'
+  const code = pre.locator('code')
+  const fold = pre.locator('[data-code-fold]')
+  const codePreview = expected.split('\n').slice(0, 8).join('\n')
+  assert.equal((await code.innerText()).trimEnd(), codePreview)
   await assertCodeCopy(page, pre, expected)
+  await fold.click()
+  assert.equal((await code.innerText()).trimEnd(), expected.trimEnd())
+  await fold.click()
+  assert.equal((await code.innerText()).trimEnd(), codePreview)
 
   // ---- a 300-line bash output ----
   const beforeBig = chunks
@@ -392,7 +400,7 @@ async function assertCodeCopy(page, pre, expected, touch = false) {
 
 for (const touch of [false, true]) {
   test('code-block copy preserves Python source on ' + (touch ? 'mobile tap' : 'desktop click'), async t => {
-    const source = 'def greet(name):\n    msg = "Hi " + name\n\n    return msg\n'
+    const source = 'def greet(name):\n    msg = "Hi " + name\n\n' + '    # comment\n'.repeat(60) + '    return msg\n'
     const viewport = touch ? { width: 390, height: 844 } : undefined
     let armed = false
     const { context, page, errors } = await site.open(viewport, {
@@ -417,6 +425,14 @@ for (const touch of [false, true]) {
     await pre.waitFor({ timeout: 10000 })
     assert.equal(await pre.locator('[data-code-bar] span').textContent(), 'python')
     await assertCodeCopy(page, pre, source, touch)
+    const fold = pre.locator('[data-code-fold]')
+    await afterLayout(page)
+    const before = await fold.boundingBox()
+    if (touch) await fold.tap()
+    else await fold.click()
+    await afterLayout(page)
+    assert.equal(await fold.getAttribute('aria-expanded'), 'true')
+    assert.ok(Math.abs((await fold.boundingBox()).y - before.y) <= 1, 'expanding at Latest moved the code header')
     assert.deepEqual(errors, [])
   })
 }
@@ -709,6 +725,8 @@ test('the composer lines up with the messages; the run state stays above it', as
   const transcript = page.getByTestId('transcript')
   await page.getByTestId('empty-session').waitFor()
   await sendSettled(page, 'hi')
+  // Restore the full 40-line fixture so the layout check still exercises a scrollbar.
+  await transcript.locator('pre', { hasText: 'SCROLL_LINE_0' }).first().locator('[data-code-fold]').click()
   await send(page, '/mogu-big')
   await page.getByText('bash fixture done').waitFor({ timeout: 15000 })
   await page.getByTestId('stop').waitFor({ state: 'detached' })

@@ -212,6 +212,28 @@ printf '%s\000' "${0##*/}" "$#" "$@" >> "${0%/*}/launches"
 	}
 }
 
+func TestCodeFoldClick(t *testing.T) {
+	code := strings.Repeat("preview\n", 7) + "eighth\n" + strings.Repeat("more\n", 40) + "tail"
+	m, tb := inspectorFixture(t, 110, 34, false, view.Item{ID: "a", Role: "assistant", Text: "```go\n" + code + "\n```\n\nafter"})
+	plain := screen(m)
+	require.Thatf(t, strings.Contains(plain, "eighth") && !strings.Contains(plain, "more") && strings.Contains(plain, "after"), "unexpected preview: %s", plain)
+	x, y := cellOf(t, m, m.tr("Copy", "复制"))
+	pressAt(m, x, y)
+	got, ok := clipboard(t, releaseAt(m, x, y))
+	require.That(t, ok && got == code, "folded copy lost code")
+	tb.follow = true
+	x, y = cellOf(t, m, m.tr("Expand", "展开"))
+	pressAt(m, x, y)
+	releaseAt(m, x, y)
+	plain = screen(m)
+	require.Thatf(t, strings.Contains(plain, m.tr("Collapse", "收起")) && strings.Contains(plain, "more") && strings.Contains(tb.doc.FullText(), "tail"), "expansion lost the code header: %s", plain)
+	x, y = cellOf(t, m, m.tr("Collapse", "收起"))
+	pressAt(m, x, y)
+	releaseAt(m, x, y)
+	plain = screen(m)
+	require.That(t, strings.Contains(plain, m.tr("Expand", "展开")) && !strings.Contains(plain, "more") && strings.Contains(plain, "after"), "code did not collapse")
+}
+
 func TestCodeButtonCopiesSourceOnRelease(t *testing.T) {
 	const code = "\tline one  \n\nline two\nhttps://example.com"
 	m, _ := inspectorFixture(t, 100, 30, false, view.Item{ID: "a", Role: "assistant", Text: "~~~text\n" + code + "\n~~~"})

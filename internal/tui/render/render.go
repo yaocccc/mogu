@@ -614,7 +614,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		margin += assistantInset(width, theme)
 		rows, spans = doc.assistantSection(items, theme, opts, width, margin, md, &labels, cache)
 	case it.Role == MarkdownRole:
-		rendered := md(it.Text, width, theme, true)
+		rendered := md(it.Text, width, theme, true).foldCode(it.ID, opts.Expanded)
 		rows = rendered.rows
 		labels = rendered.appendLabels(labels, 0)
 		doc.messageTargets = appendMessageTargets(nil, rendered.targets, 0, margin)
@@ -625,11 +625,14 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	case it.Role == "user":
 		owner = "user"
 		bubbleWidth := userBubbleWidth(width)
-		rendered := md(it.Text, userBodyWidth(bubbleWidth, theme), theme, true)
-		body, targets := rendered.rows, rendered.targets
+		inner := userBodyWidth(bubbleWidth, theme)
+		rendered := md(it.Text, inner, theme, true).foldCode(it.ID, opts.Expanded)
+		body := rendered.rows
 		if len(body) == 0 {
 			return Document{}
 		}
+		doc.messageTargets = slices.Clone(rendered.targets)
+		doc.decorateCode(body, rendered.labels, 0, 0, inner, "", true, theme)
 		// Paint image references before framing, so they share the bubble's background.
 		rows, doc.ImageLinks = imageRows(body, it.ID, len(it.Images), 0)
 		row, cell := 0, margin
@@ -641,7 +644,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		}
 		doc.Blocks = append(doc.Blocks, Block{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, Start: 0, End: len(rows)})
 		labels = rendered.appendLabels(labels, row)
-		doc.messageTargets = appendMessageTargets(nil, targets, row, cell)
+		offsetMessageTargets(doc.messageTargets, row, cell)
 		for i := range doc.ImageLinks {
 			link := &doc.ImageLinks[i]
 			link.Row += row
@@ -656,15 +659,18 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		inner := Variant(width < 8, width, width-4)
 		rows = systemHeading(it, inner, theme, expanded)
 		if expanded && systemFoldable(it) {
-			summary := md(systemSummary(it.Text), inner, theme, false)
+			summary := md(systemSummary(it.Text), inner, theme, false).foldCode(it.ID, opts.Expanded)
 			rows = append(rows, "")
-			labels = summary.appendLabels(labels, len(rows)+Variant(width >= 8, 1, 0))
+			top := len(rows) + Variant(width >= 8, 1, 0)
+			labels = summary.appendLabels(labels, top)
+			doc.decorateCode(summary.rows, labels, top, margin, inner, "", true, theme)
 			rows = append(rows, summary.rows...)
 		}
 		if width >= 8 {
 			title := Variant(minimalStyle(theme), "", " ") + tr(theme, "system", "系统")
 			body, bubbleWidth := compactBubble(rows, title, width)
 			rows, spans = frameContent(body, title, bubbleWidth, "system", false, width, theme)
+			offsetMessageTargets(doc.messageTargets, 0, spans[1].Start)
 		}
 	default:
 		title := cmp.Or(oneLine(it.Role), tr(theme, "notice", "通知"))
