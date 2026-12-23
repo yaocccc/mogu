@@ -225,6 +225,78 @@ describe('owner actions', () => {
     expect(env.pending(Methods.SessionCompact)).toBeUndefined()
   })
 
+  it('submits compact directly when granted and reports daemon busy clearly', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { compact: true, compactInstructions: true } })
+    expect(env.ext.runCommand('/compact first', tab)).toBe(true)
+    await env.fail(Methods.SessionCompact, 'busy', '', 'writer busy')
+    expect((await import('@/stores/ui')).ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
+
+    expect(env.ext.runCommand('/compact retry', tab)).toBe(true)
+    expect((await env.reply(Methods.SessionCompact, {})).params).toEqual({ session: 'h', target, instructions: 'retry' })
+
+    // Cold session without compact grant does not advertise or submit compact.
+    tab.snapshot = snapshot('h', 2, [], { ...routed, ...target, phase: 'cold', actions: { fork: true } })
+    expect(env.actions.canCompact(tab, '')).toBe(false)
+    expect(env.ext.runCommand('/compact', tab)).toBe(false)
+  })
+
+  it('keeps compact RPC feedback independent of capability updates, omitted actions, and same-session resubscribe', async () => {
+    const env = await setup()
+    const { ui } = await import('@/stores/ui')
+    const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { compact: true, compactInstructions: true, commands: true } })
+    let rev = 1
+    const patch = (extra: Partial<SessionMeta>) => {
+      const fullMeta = meta('h', { ...routed, ...target, ...extra })
+      // Real Go wire shape: json:"actions,omitzero" omits the actions field when empty.
+      if (!('actions' in extra)) delete fullMeta.actions
+      env.sock().event('session.patch', { session: 'h', revision: ++rev, meta: fullMeta })
+    }
+
+    const cases: Array<{ patches: Partial<SessionMeta>[]; err: [string, string, string]; want: RegExp; expectOmittedActions?: boolean }> = [
+      { patches: [{ compacting: true, busy: true }], err: ['busy', '', 'writer busy'], want: /busy|正忙/, expectOmittedActions: true },
+      { patches: [{ compacting: false, busy: false }], err: ['busy', '', 'writer busy'], want: /busy|正忙/, expectOmittedActions: true },
+      { patches: [{ compacting: true, busy: true }, { compacting: false, busy: false, actions: { compact: true, compactInstructions: true } }], err: ['backend', '', 'compact boom'], want: /compact boom/ },
+      { patches: [{ bindingEpoch: target.bindingEpoch + 1, actions: { compact: true } }], err: ['unavailable', 'stale_binding', 'target changed'], want: /target changed/ },
+    ]
+    for (const tc of cases) {
+      patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+      ui.toasts.length = 0
+      const sentBefore = env.sock().sent.filter(f => f.method === Methods.SessionCompact).length
+      expect(env.ext.runCommand('/compact keep', tab)).toBe(true)
+      tc.patches.forEach(patch)
+      if (tc.expectOmittedActions) {
+        expect(tab.snapshot?.meta.actions).toBeUndefined()
+        expect(env.actions.canCompact(tab, '')).toBe(false)
+        expect(env.ext.runCommand('/compact blocked', tab)).toBe(false)
+      }
+      await env.fail(Methods.SessionCompact, ...tc.err)
+      expect(ui.toasts.some(t => tc.want.test(t.text))).toBe(true)
+      expect(env.sock().sent.filter(f => f.method === Methods.SessionCompact)).toHaveLength(sentBefore + 1)
+    }
+
+    // Same-session windowReset + resubscribe preserves feedback; session switch or reconnect suppresses it.
+    patch({ compacting: false, busy: false, actions: { compact: true, compactInstructions: true } })
+    expect(env.ext.runCommand('/compact', tab)).toBe(true)
+    const resetMeta = meta('h', { ...routed, ...target, compacting: true, busy: true })
+    delete resetMeta.actions
+    env.sock().event('session.patch', { session: 'h', revision: ++rev, windowReset: true, meta: resetMeta, items: { start: 0, items: [{ id: 'sum', role: 'assistant', text: 'compacted' }] } })
+    env.sock().event('session.patch', { session: 'h', revision: rev + 3 })
+    await env.reply(Methods.SessionSubscribe, snapshot('h', rev + 4, [], { ...routed, ...target, actions: { compact: true, compactInstructions: true } }))
+    ui.toasts.length = 0
+    await env.fail(Methods.SessionCompact, 'backend', '', 'failed after resubscribe')
+    expect(ui.toasts.some(t => t.text.includes('failed after resubscribe'))).toBe(true)
+
+    for (const retire of [() => { tab.session = 'other' }, () => { env.connection.connection.generation++ }]) {
+      tab.session = 'h'
+      ui.toasts.length = 0
+      expect(env.ext.runCommand('/compact', tab)).toBe(true)
+      retire()
+      await env.fail(Methods.SessionCompact, 'backend', '', 'stale error')
+      expect(ui.toasts).toHaveLength(0)
+    }
+  })
+
   it('does not withdraw an unadvertised native queue or merge an answer after a binding change', async () => {
     const env = await setup()
     const over = { ...routed, ...target, steering: ['queued'] }

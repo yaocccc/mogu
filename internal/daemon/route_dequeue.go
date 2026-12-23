@@ -68,7 +68,7 @@ func (h *handle) routeDequeue(p *peer, id uint64) error {
 	if !h.ownerCapabilities().Dequeue || h.hidden {
 		return logicalUnavailable("read_only")
 	}
-	if r.awaitingReceipt() || r.stopping || r.control.opensWriter() {
+	if r.awaitingReceipt() || r.stopping || r.control.blocksControl() {
 		return driver.ErrBusy
 	}
 	m, err := h.nativeOwner(p, false)

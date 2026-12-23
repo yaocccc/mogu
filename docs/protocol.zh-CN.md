@@ -383,7 +383,7 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 | --- | --- | --- |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | 中止当前运行。即使是纯 Pi 句柄也可指定所显示的写者代次和正在运行的操作 ID。不匹配时不停止任何内容，返回 `unavailable`，原因分别为 `stale_binding` 或 `stale_operation`。两者均省略时，请求作用于当前运行。 |
 | `session.dequeue` | `{"session","target"?}` | 取回 Pi 原生队列的插话和追加消息，不启动写者。客户端在当前轮运行期间也能对未隐藏的纯 Pi 别名执行此操作。匹配的提交以 `failed` / `dequeued` 终结；只恢复响应返回的正文，不要再按回执恢复一次。 |
-| `session.compact` | `{"session","instructions"?,"target"?}` | 压缩上下文。Pi 可传 `instructions`；Codex 不支持自定义说明，请省略该字段。压缩完成后才返回成功。 |
+| `session.compact` | `{"session","instructions"?,"target"?}` | 在现有活跃、空闲且已发布的写者上压缩上下文。冷会话与未发布草稿会直接返回 `unavailable`，不会启动写者。Pi 可传 `instructions`；Codex 不支持自定义说明，请省略该字段。每个会话同时最多只允许一个活跃压缩操作，重复或不兼容的并发请求会立即返回 `busy` 而不排队。压缩完成后才返回成功。 |
 | `session.models` | `{"session"}` | 列出模型 |
 | `session.commands` | `{"session","target"?}` | agent 提供的斜杠命令 |
 
@@ -452,7 +452,7 @@ daemon 使用 `thread/fork` 和 `lastTurnId` 保留截至所选已完成原生�
 | `delivery_unknown` | 可能已创建分支；请查看历史列表，不要自动重试 |
 | `fork_busy_turn` | 该轮仍在运行（会话空闲后可以分叉最后一轮） |
 | `fork_incomplete_reply` | 较早的 Pi 轮次缺少完整回复或有工具调用尚无结果，或所选 Codex 轮次未成功完成 |
-| `fork_changed` | 读取期间对话发生了变化，请重新选择 |
+| `fork_changed` | 读取期间对话发生了变化，或当前正在执行压缩/打开写者（并发 `session.fork` 立即返回 `unavailable` / `fork_changed` 而非 `busy` 且不排队），请重新选择 |
 | `fork_no_turn` | `entry` 不是该会话的用户消息 |
 | `fork_failed` | 读取源会话或创建分支失败，详情见 `message` |
 

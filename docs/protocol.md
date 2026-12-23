@@ -383,7 +383,7 @@ Use [`session.submit`](#routed-submissions) for routed input. Offer only actions
 | --- | --- | --- |
 | `session.abort` | `{"session","bindingEpoch"?,"operation"?}` | Stop the current run. Even on a pure Pi handle, clients may pin the displayed writer generation and the running operation ID. A mismatch stops nothing and returns `unavailable` with `stale_binding` or `stale_operation`, respectively. Without either guard, the request applies to whatever is running. |
 | `session.dequeue` | `{"session","target"?}` | Take back Pi's native steering and follow-up messages without starting a writer. Clients can do this on a visible, Pi-only alias even while a turn is active. Matched submissions end as `failed` / `dequeued`; restore the returned text only once, not again from the receipt. |
-| `session.compact` | `{"session","instructions"?,"target"?}` | Compact the context. Pi accepts optional `instructions`; Codex does not support custom instructions, so omit the field. Success is returned only after compaction finishes. |
+| `session.compact` | `{"session","instructions"?,"target"?}` | Compact the context on an existing live, idle, published writer. Cold sessions and unpublished drafts are rejected as `unavailable` without starting a writer. Pi accepts optional `instructions`; Codex does not support custom instructions, so omit the field. At most one compaction may be active per session; repeated or incompatible concurrent requests return `busy` immediately without queuing. Success is returned only after compaction finishes. |
 | `session.models` | `{"session"}` | List models |
 | `session.commands` | `{"session","target"?}` | Slash commands the agent offers |
 
@@ -452,7 +452,7 @@ A running session is read through its agent, so earlier turns can be forked whil
 | `delivery_unknown` | A fork may have been created. Check history; never retry automatically. |
 | `fork_busy_turn` | That turn is still running (the last turn can be forked once the session is idle) |
 | `fork_incomplete_reply` | An earlier Pi turn lacks a completed reply or has an unresolved tool call, or the selected Codex turn did not complete successfully |
-| `fork_changed` | The conversation changed while reading; choose the turn again |
+| `fork_changed` | The conversation changed while reading, or a compaction/writer open is in progress (concurrent `session.fork` is rejected immediately with `unavailable` / `fork_changed` rather than `busy` and never queues); choose the turn again |
 | `fork_no_turn` | `entry` is not a user message of this session |
 | `fork_failed` | Reading the source or creating the fork failed; `message` has the detail |
 

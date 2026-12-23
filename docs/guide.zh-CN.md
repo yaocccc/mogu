@@ -167,7 +167,7 @@ bin/mogu --check && bin/mogu
 | `/archive` | 确认归档当前会话（保留原生历史，可在「已归档」恢复） |
 | `/delete` | 确认永久删除当前会话的全部原生历史与 Codex 子线程 |
 | `/close` | 关闭当前标签（运行中任务继续在 daemon 执行） |
-| `/compact [说明]` | 压缩上下文（Pi 支持可选说明；Codex 不接受参数） |
+| `/compact [说明]` | 压缩当前活跃、空闲且已发布会话的上下文（Pi 支持可选说明；Codex 不接受参数；冷会话需先恢复执行） |
 | `/abort` | 中止当前运行 |
 | `/setting [分组]` | 打开客户端设置（`appearance`、`dashboard`、`quota`、`terminal`、`plugins`、`connection`、`backend-tools`） |
 | `/terminal` | 显示/隐藏内置终端（仅本机 Unix socket daemon；无参数） |

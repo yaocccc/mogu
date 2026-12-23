@@ -167,7 +167,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | `/archive` | Confirm archiving the current session (keeps native history; restorable from **Archived**) |
 | `/delete` | Confirm permanent deletion of all native histories and Codex subthreads |
 | `/close` | Close the current tab (running tasks continue on the daemon) |
-| `/compact [instructions]` | Compact context (Pi accepts optional instructions; Codex takes no arguments) |
+| `/compact [instructions]` | Compact context on an active idle published session (Pi accepts optional instructions; Codex takes no arguments; resume cold sessions first) |
 | `/abort` | Abort the current run |
 | `/setting [group]` | Open client settings (`appearance`, `dashboard`, `quota`, `terminal`, `plugins`, `connection`, `backend-tools`) |
 | `/terminal` | Toggle the embedded terminal (local Unix socket daemon only; no arguments) |

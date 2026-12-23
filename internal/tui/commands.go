@@ -52,11 +52,8 @@ func init() {
 		{"close", text{}, text{"Close the current tab (a running task continues in the daemon)", "关闭当前标签（运行中的任务在 daemon 后台继续）"}, func(m *Model, _ string) tea.Cmd { return m.requestClose(m.cur) }},
 		{"compact", text{"[instructions]", "[说明]"}, text{"Compact the context", "压缩上下文"}, func(m *Model, arg string) tea.Cmd {
 			t := m.cur
-			r := request{method: proto.MethodSessionCompact, session: t.session, tab: t.id, version: t.owner.compact}
-			if arg != "" {
-				r.action, r.version = "instructions", t.owner.customCompact
-			}
-			return m.call(r, proto.CompactParams{Session: t.session, Target: t.actionTarget(), Instructions: arg})
+			return m.call(request{method: proto.MethodSessionCompact, session: t.session, tab: t.id},
+				proto.CompactParams{Session: t.session, Target: t.actionTarget(), Instructions: arg})
 		}},
 		{"abort", text{}, text{"Abort the current run", "中止当前运行"}, func(m *Model, _ string) tea.Cmd { return m.abort() }},
 		{"reload", text{}, text{"Reload mogud plugins and config for every client (listen and backends need a restart)", "为所有客户端重载 mogud 插件与配置（监听地址和后端需重启）"}, (*Model).reload},
@@ -155,6 +152,8 @@ func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 	switch {
 	case name == "worktree":
 		return c.run(m, arg), true // validate before consuming the command
+	case name == "compact" && m.cur.meta().Compacting:
+		return m.warn(m.tr("Compaction already in progress · draft kept", "压缩正在进行中 · 草稿已保留")), true
 	case name == "compact" && (!a.Compact || arg != "" && !a.CompactInstructions):
 		return m.warn(m.tr("Compaction unavailable with these options · draft kept", "当前不支持此压缩操作 · 草稿已保留")), true
 	case name == "fork" && !a.Fork:

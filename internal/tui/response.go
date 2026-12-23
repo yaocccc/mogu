@@ -367,6 +367,8 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 		return m.confirmArchive(r.logicalID, r.tab, m.tr("This session cannot be permanently deleted. Archive it and keep its native history?", "无法永久删除此会话，仅归档并保留原生历史？"))
 	case r.method == proto.MethodSessionsDelete && e.Code == proto.CodeBusy:
 		return m.warn(m.tr("Session busy. Wait for it to finish or stop it separately, then retry deletion.", "会话忙碌。请等待任务完成或单独停止会话，再重试删除。"))
+	case r.method == proto.MethodSessionCompact && e.Code == proto.CodeBusy:
+		return m.warn(m.tr("Session busy · wait for the current operation to finish before compacting", "会话正忙 · 请等待当前操作完成后再压缩"))
 	case r.method == proto.MethodDashboardSubscribe || r.method == proto.MethodDashboardUnsubscribe:
 		// Settled above; the history widgets say "unavailable".
 	case r.method == proto.MethodFSGit:

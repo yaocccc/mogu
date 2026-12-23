@@ -34,21 +34,10 @@ func TestPiDraftOwnerActionsWire(t *testing.T) {
 			before := len(p.journal("get_commands"))
 			p.observer.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h})
 			p.observer.fails(proto.CodeUnavailable, proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Instructions: "denied"})
+			require.That(t, !m.Actions.Compact && !m.Actions.CompactInstructions, m.Actions)
+			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: observedOwner(m)})
 			require.That(t, len(p.journal("get_commands")) == before && len(p.journal("compact")) == 0)
 			p.ownerCommands(m)
-			for _, instructions := range []string{"", "keep exact  spaces\nand case"} {
-				p.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: observedOwner(m), Instructions: instructions}, nil)
-			}
-			for _, patch := range decodedWireEvents[proto.Patch](t, p.w.events, proto.EventSessionPatch) {
-				// The fixture only sent an end event. Sending an in-place
-				// command is not evidence that compaction actually started.
-				if patch.Session == p.h && patch.Meta != nil {
-					require.That(t, !patch.Meta.Compacting, "invented a native compaction", patch.Meta)
-				}
-			}
-			calls := p.journal("compact")
-			require.That(t, len(calls) == 2 && calls[0]["customInstructions"] == nil &&
-				calls[1]["customInstructions"] == "keep exact  spaces\nand case", calls)
 			_, sent := p.piCalls(t)
 			require.That(t, len(sent) == 0 && p.op("create").State == "creating" && len(p.journal("start")) == 1, sent)
 		})
@@ -82,20 +71,44 @@ func TestPiCertifiedOwnerActionsWire(t *testing.T) {
 					Session: p.h, Target: observedOwner(ready), Instructions: fmt.Sprint(n),
 				}))
 			}
-			for _, id := range pending {
-				p.w.mustWait(id, nil)
+			var accepted []string
+			for n, id := range pending {
+				if err := p.w.wait(id, nil); err == nil {
+					accepted = append(accepted, fmt.Sprint(n))
+				} else {
+					require.Thatf(t, err.Code == proto.CodeBusy, "overlapping compact %d returned %v instead of busy", n, err)
+				}
 			}
+			require.That(t, len(accepted) >= 1, "at least one compaction must succeed")
+			p.w.events = nil
+			p.w.call(proto.MethodSessionCompact, proto.CompactParams{
+				Session: p.h, Target: observedOwner(ready), Instructions: "keep exact  spaces\nand case",
+			}, nil)
+			var sawCompacting, lastCompacting bool
+			for _, patch := range decodedWireEvents[proto.Patch](t, p.w.events, proto.EventSessionPatch) {
+				if patch.Session == p.h && patch.Meta != nil {
+					if patch.Meta.Compacting {
+						sawCompacting = true
+					}
+					lastCompacting = patch.Meta.Compacting
+				}
+			}
+			require.That(t, sawCompacting && !lastCompacting, "explicit compaction did not enter and release compacting state", sawCompacting, lastCompacting)
+			accepted = append(accepted, "keep exact  spaces\nand case")
 			cs := p.journal("compact")
-			require.That(t, len(cs) == len(pending), "missing or extra compaction", cs)
+			require.That(t, len(cs) == len(accepted), "missing or extra compaction", len(cs), len(accepted), cs)
 			for n, c := range cs {
-				require.That(t, c["customInstructions"] == fmt.Sprint(n), n, c)
+				require.That(t, c["customInstructions"] == accepted[n], n, c, accepted[n])
 			}
 			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
 			cold := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
 				return s.Meta.Phase == proto.PhaseCold && s.Meta.Actions.Commands
 			}).Meta
-			require.That(t, cold.Actions.Compact && cold.Actions.Fork && !cold.Actions.Dequeue &&
+			require.That(t, !cold.Actions.Compact && !cold.Actions.CompactInstructions && cold.Actions.Fork && !cold.Actions.Dequeue &&
 				len(p.journal("start")) == 1 && cold.NativeID == m.NativeID, cold)
+			coldCompactErr := p.w.wait(p.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: observedOwner(cold)}), nil)
+			require.That(t, coldCompactErr != nil && coldCompactErr.Code == proto.CodeUnavailable && coldCompactErr.Reason == "writer_inactive", coldCompactErr)
+			require.That(t, len(p.journal("start")) == 1, "cold compact restarted the cold writer")
 			p.w.fails(proto.CodeUnavailable, proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(ready)})
 			require.That(t, len(p.journal("start")) == 1, "stale live command restarted the cold writer")
 			// This fixture deliberately drops native settings on restart. A

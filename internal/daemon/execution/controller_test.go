@@ -387,21 +387,21 @@ func (compactBinding) CompactWritten(_ context.Context, _ string, written chan<-
 	return nil
 }
 
-func TestActionsIntersectsCompactInPlace(t *testing.T) {
+func TestActionsIntersectsCompact(t *testing.T) {
 	f := drivertest.New(drivertest.Config{})
 	var c execution.Controller
-	ceiling := driver.Capabilities{Compact: true, CompactInstructions: true, CompactInPlace: true}
+	ceiling := driver.Capabilities{Compact: true, CompactInstructions: true}
 	plain := open(t, &c, registry(t, f), 1)
 	got := plain.Actions(ceiling)
-	require.That(t, !got.Compact && !got.CompactInstructions && !got.CompactInPlace, got)
+	require.That(t, !got.Compact && !got.CompactInstructions, got)
 	require.NoError(t, plain.Close())
 
 	s := open(t, &c, registry(t, wrap{f, func(b driver.Binding) driver.Binding { return compactBinding{b} }}), 2)
 	got = s.Actions(ceiling)
-	require.That(t, got.Compact && got.CompactInstructions && got.CompactInPlace, got)
+	require.That(t, got.Compact && got.CompactInstructions, got)
 	require.NoError(t, s.Close())
 	got = s.Actions(ceiling)
-	require.That(t, !got.Compact && !got.CompactInstructions && !got.CompactInPlace, got)
+	require.That(t, !got.Compact && !got.CompactInstructions, got)
 }
 
 type backgroundIdleBinding struct {

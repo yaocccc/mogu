@@ -37,11 +37,11 @@ type ownerScope struct {
 // Independently retire callbacks on revoke, even across a revoke/regrant
 // with the same wire target. A queue change must not cancel a fork, etc.
 type ownerState struct {
-	wake                                      *commandWake
-	retiredCommands                           map[string]bool
-	scope                                     ownerScope
-	actions                                   proto.SessionActions
-	commands, dequeue, compact, customCompact uint64
+	wake              *commandWake
+	retiredCommands   map[string]bool
+	scope             ownerScope
+	actions           proto.SessionActions
+	commands, dequeue uint64
 }
 
 // Only explicit execution may carry a command lookup across a cold open.
@@ -126,12 +126,6 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 	if changed || !t.writableOwner() || old.Dequeue != a.Dequeue && !drained {
 		o.dequeue++
 	}
-	if changed || old.Compact != a.Compact {
-		o.compact++
-	}
-	if changed || old.CompactInstructions != a.CompactInstructions {
-		o.customCompact++
-	}
 	if (changed || !a.Fork) && (old.Fork || t.forking) {
 		t.forking = false
 		t.forkVersion++
@@ -164,10 +158,7 @@ func (t *tab) staleActionResult(r request, success bool) bool {
 	case proto.MethodSessionDequeue:
 		return wrongOwner || r.version != t.owner.dequeue || !success && !t.actions().Dequeue
 	case proto.MethodSessionCompact:
-		if r.action == "instructions" {
-			return wrongOwner || !t.actions().CompactInstructions || r.version != t.owner.customCompact
-		}
-		return wrongOwner || !t.actions().Compact || r.version != t.owner.compact
+		return t == nil || t.id != r.tab
 	case proto.MethodSessionFork:
 		return wrongOwner || !t.actions().Fork || !t.forking || r.version != t.forkVersion
 	}

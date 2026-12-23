@@ -169,7 +169,6 @@ func (s *Session) Actions(c driver.Capabilities) driver.Capabilities {
 	c.Fork = c.Fork && fork
 	c.Compact = c.Compact && compact
 	c.CompactInstructions = c.Compact && c.CompactInstructions
-	c.CompactInPlace = c.Compact && c.CompactInPlace
 	c.Commands = c.Commands && commands
 	_, dequeue := s.binding.(driver.Dequeuer)
 	c.Dequeue = c.Dequeue && dequeue

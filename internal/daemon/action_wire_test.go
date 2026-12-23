@@ -55,8 +55,8 @@ func TestUndeclaredActions(t *testing.T) {
 			}
 		}
 		before := len(p.journal("compact"))
-		e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: h}, nil)
-		require.That(t, len(p.journal("compact")) == before+1, "plain compact was not preserved")
+		e.w.fails(proto.CodeUnavailable, proto.MethodSessionCompact, proto.CompactParams{Session: h})
+		require.That(t, len(p.journal("compact")) == before, "unpublished draft allowed manual compaction")
 	})
 	t.Run("saved", func(t *testing.T) {
 		e := limitedActions(t)
@@ -66,6 +66,9 @@ func TestUndeclaredActions(t *testing.T) {
 			return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available"
 		})[0]
 		p := piScenarioRun{t: t, edgeFixture: e}
+		beforeCompact := len(p.journal("compact"))
+		e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
+		require.That(t, len(p.journal("compact")) == beforeCompact+1, "plain compact on published session was not preserved")
 		before := len(p.journal("get_entries"))
 		err := e.w.wait(e.w.send(proto.MethodSessionFork, proto.SessionForkParams{Session: m.Session, Entry: user}), nil)
 		require.That(t, err != nil && err.Reason == "unsupported_fork" && len(p.journal("get_entries")) == before, err, before, len(p.journal("get_entries")))
@@ -133,7 +136,7 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 			return s.Meta.Actions.Commands
 		}).Meta
 		require.That(t, m.Source == "" && !m.ReadOnly && m.Actions == (proto.SessionActions{
-			Commands: true, Compact: true, CompactInstructions: true,
+			Commands: true,
 		}), m.Actions)
 		require.That(t, p.view.Meta.ReadOnly && p.view.Meta.Actions == (proto.SessionActions{}), p.view.Meta.Actions)
 		// The observer's subscription stays in place throughout the owner change.
@@ -173,16 +176,20 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 		e := queueEdgeFixture(t)
 		m := discoveredCodex(t, e)
 		ready := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
-			return s.Meta.Actions.Compact
+			return s.Meta.Actions.Fork
 		}).Meta
 		require.That(t, ready.Phase == proto.PhaseCold && ready.Actions == (proto.SessionActions{
-			Fork: true, Compact: true,
+			Fork: true,
 		}), ready)
-		require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "thread/compact/start") == 0, "declaration started a writer")
+		err := e.w.wait(e.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}), nil)
+		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "writer_inactive", err)
+		require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "thread/compact/start") == 0, "cold compact or declaration started a writer")
 	})
 	t.Run("partial", func(t *testing.T) {
 		e := limitedActions(t)
 		m := e.newEdgeSession(e.pi, "partial")
+		require.That(t, !e.w.snapshot(m.Session).Meta.Actions.Compact, "unpublished draft advertised compact")
+		e.submitCompleted(t, m.Session, e.pi, "publish", "first", m.SelectionVersion)
 		s := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Actions.Compact })
 		require.That(t, s.Meta.Actions == (proto.SessionActions{Compact: true}), s.Meta.Actions)
 	})
@@ -200,6 +207,11 @@ func TestStaleNativeActions(t *testing.T) {
 	} {
 		t.Run(tc.method, func(t *testing.T) {
 			p := piScenarioFixture(t, "Actions", 0)
+			if tc.method == proto.MethodSessionCompact {
+				p.turn("seed", "seed")
+				p.turnAt("certify", "certify", 3)
+				p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && s.Meta.Actions.Compact })
+			}
 			m := p.w.snapshot(p.h).Meta
 			require.That(t, m.Phase == proto.PhaseLive && !m.ReadOnly, m)
 			before := len(p.journal(tc.native))

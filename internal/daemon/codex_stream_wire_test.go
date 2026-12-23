@@ -300,10 +300,15 @@ func TestCodexBurstBeforeReceipt(t *testing.T) {
 	t.Run("compact", func(t *testing.T) {
 		e := queueEdgeFixture(t)
 		m := discoveredCodex(t, e)
+		e.submitCompleted(t, m.Session, e.cx, "resume", "resume live", m.SelectionVersion)
+		live := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
+			return s.Meta.Phase == proto.PhaseLive && !s.Meta.Busy && s.Meta.Actions.Compact
+		})
+		base := live.ItemBase + len(live.Items)
 		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"completeBeforeCompactAck": true, "preAckProgress": count})
 		e.w.call(proto.MethodSessionCompact, proto.CompactParams{Session: m.Session}, nil)
 		e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
-			return !s.Meta.Compacting && len(s.Items) > 0 && s.ItemBase+len(s.Items) == count+2 && s.Items[len(s.Items)-1].Role == "compaction"
+			return !s.Meta.Compacting && len(s.Items) > 0 && s.ItemBase+len(s.Items) == base+count+1 && s.Items[len(s.Items)-1].Role == "compaction"
 		})
 		require.That(t, e.cxCount(t, "thread/compact/start") == 1)
 	})
