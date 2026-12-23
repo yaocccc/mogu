@@ -9,8 +9,46 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
+
+// nativeQueue isolates tracking of inputs already accepted into a backend's
+// native queue (such as steering or follow-up queues). Ordinary pending next
+// messages stay solely in InputQueue and never enter nativeQueue.
+type nativeQueue struct {
+	digests map[string][sha256.Size]byte
+}
+
+func (q *nativeQueue) track(opID, text string) {
+	maputil.Put(&q.digests, opID, sha256.Sum256([]byte(text)))
+}
+
+func (q *nativeQueue) forget(opID string) {
+	delete(q.digests, opID)
+}
+
+func (q *nativeQueue) clear() {
+	q.digests = nil
+}
+
+func (q *nativeQueue) empty() bool {
+	return len(q.digests) == 0
+}
+
+func (q *nativeQueue) snapshot() *nativeWithdrawal {
+	return &nativeWithdrawal{queued: maps.Clone(q.digests)}
+}
+
+func (q *nativeQueue) release(d *nativeWithdrawal) {
+	for id := range d.queued {
+		delete(q.digests, id)
+	}
+}
+
+func (q *nativeQueue) match(ops []catalog.Operation, snap driver.QueueSnapshot) (taken, remaining []catalog.Operation) {
+	return matchNativeQueue(ops, q.digests, snap)
+}
 
 // Until the reply, neither an idle probe nor a second command may decide
 // the fate of these inputs. A forced writer release invalidates the token.
@@ -19,7 +57,7 @@ type nativeWithdrawal struct {
 }
 
 func (h *handle) beginWithdrawal() *nativeWithdrawal {
-	d := &nativeWithdrawal{queued: maps.Clone(h.routes.nativeQueued)}
+	d := h.routes.nativeQueue.snapshot()
 	h.routes.control = routeControl{phase: controlWithdrawal, withdrawal: d}
 	h.publish()
 	return d
@@ -93,14 +131,12 @@ func (h *handle) finishWithdrawal(p *peer, id uint64, d *nativeWithdrawal, q dri
 		// Both lists are exhaustive. Anything captured before this clear
 		// and not returned has left the native queues, even if its turn
 		// is still running. A later clear cannot speak for those inputs.
-		for id := range d.queued {
-			delete(r.nativeQueued, id)
-		}
+		r.nativeQueue.release(d)
 		if taken, remaining := matchNativeQueue(ops, d.queued, q); len(taken) > 0 {
 			h.settleRouteOps("", "dequeued", taken, remaining)
 		}
 	}
-	if pending := r.settle; pending != nil && pending.stopQueue != nil && len(r.nativeQueued) == 0 {
+	if pending := r.settle; pending != nil && pending.stopQueue != nil && r.nativeQueue.empty() {
 		// The clear resolves queue ownership, not the interrupted run.
 		// Require fresh writer idle evidence even if queue_update is late.
 		h.probeRouteSettlement()

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"errors"
@@ -39,7 +38,7 @@ func (c routeControl) opensWriter() bool {
 }
 
 // routeDelivery owns in-flight dispatch, Mogu's pending input queue,
-// ledger retry debt and native queue tracking for one session actor.
+// ledger retry debt and isolated native-queue withdrawal tracking for one actor.
 type routeDelivery struct {
 	first        string // first operation reserved while publishing a new destination
 	sending      *routeInput
@@ -48,7 +47,16 @@ type routeDelivery struct {
 	pending      []proto.OperationStatus
 	terminalDebt *terminalDebt
 	acceptedDebt *acceptedDebt
-	nativeQueued map[string][sha256.Size]byte
+	nativeQueue  nativeQueue
+}
+
+// preflightHeadroom returns session queue capacity to hold back while a
+// previously queued next head is still in preflight and can return to the queue.
+func (d *routeDelivery) preflightHeadroom() (int, int64) {
+	if j := d.sending; j != nil && j.dispatch == dispatchPreparing && j.op.Intent == "next" && j.op.State == "queued" {
+		return 1, j.bytes
+	}
+	return 0, 0
 }
 
 // routeState composes one session actor's cohesive domain sub-states.
@@ -189,10 +197,11 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 }
 
 func (h *handle) registerInput(ctx context.Context, j *routeInput, raw []byte) error {
-	queued := j.op.Intent == "next" && (h.routeAdmissionBusy() || h.routes.queue.len() > 0)
+	queued := j.op.Intent == "next" && h.nextMustQueue()
 	j.op.State = "registered"
 	if queued {
-		if !h.routes.queue.reserve(j) {
+		extraCount, extraBytes := h.routes.preflightHeadroom()
+		if !h.routes.queue.reserveWithHeadroom(j, extraCount, extraBytes) {
 			return logicalUnavailable("queue_limit")
 		}
 		j.op.State = "queued"
@@ -244,21 +253,33 @@ func (d *routeDelivery) preparing(j *routeInput) bool {
 		!d.terminalDebt.reading(j.op.ID)
 }
 
-// pumpRoute temporarily takes the head out of the queue for each retry.
-// It remains cancellable until the actor grants the dispatch permit.
-func (r *routeState) retryingNext() bool {
+// queuedHeadPreparing reports whether r.sending holds a queued same-instance
+// next head still before the dispatch permit boundary. Until send_attempting,
+// it remains owned by Mogu (cancellable without native side effects and
+// preserved on the paused queue if the writer closes while only reading).
+func (r *routeState) queuedHeadPreparing() bool {
 	j := r.sending
-	return r.preparing(j) && j.retry == preflightRequeued && j.op.State == "queued" && !r.hasDebt() &&
+	return r.preparing(j) && j.op.Intent == "next" && j.op.State == "queued" &&
+		j.reply == nil && (j.route.BackendID == "" || j.route.BackendID == j.member.Instance) && !r.hasDebt() &&
 		r.writer != nil && r.writer.Source().Key == j.member.Key && !r.mutating()
 }
 
+// pumpRoute temporarily takes the head out of the queue for each retry.
+// It remains cancellable until the actor grants the dispatch permit.
+func (r *routeState) retryingNext() bool {
+	return r.queuedHeadPreparing() && r.sending.retry == preflightRequeued
+}
+
 func (h *handle) cancelRoute(id string) (any, error) {
-	if r := &h.routes; r.retryingNext() && r.sending.op.ID == id {
+	if r := &h.routes; r.queuedHeadPreparing() && r.sending.op.ID == id {
 		j := r.sending
 		if err := h.advance(j, "cancelled", "", ""); err != nil {
 			return nil, err
 		}
 		r.sending = nil
+		if r.queue.len() == 0 {
+			h.clearPreflightRetry()
+		}
 		h.publish()
 		h.pumpRoute()
 		return statusOf(j.op), nil
@@ -271,6 +292,9 @@ func (h *handle) cancelRoute(id string) (any, error) {
 		return nil, err
 	}
 	h.routes.queue.remove(j)
+	if h.routes.queue.len() == 0 {
+		h.clearPreflightRetry()
+	}
 	h.publish()
 	return statusOf(j.op), nil
 }
@@ -341,8 +365,15 @@ func (h *handle) sendRoute(j *routeInput) {
 		return
 	}
 	h.openRouteWriter(j.member, func(err error) {
+		if !h.routes.preparing(j) {
+			return
+		}
 		if err != nil {
 			h.routeNotWritten(j, "writer_unavailable")
+			return
+		}
+		if j.op.Intent == "next" && h.routes.paused {
+			h.requeueBeforeDispatch(j, "dispatch_paused")
 			return
 		}
 		h.dispatchBound(j)
@@ -378,6 +409,10 @@ func (h *handle) dispatchBound(j *routeInput) {
 			h.routeNotWritten(j, "active_route_mismatch")
 			return
 		}
+		if j.op.Intent == "next" && h.routes.paused {
+			h.requeueBeforeDispatch(j, "dispatch_paused")
+			return
+		}
 		if j.op.Intent != "next" || !w.ExecutionPolicy().DeferNextSelection {
 			h.writeBound(j, w)
 			return
@@ -395,7 +430,7 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 				return
 			}
 			switch {
-			case errors.Is(err, driver.ErrClosed) && r.retryingNext():
+			case errors.Is(err, driver.ErrClosed) && r.queuedHeadPreparing():
 				// The read can report closure before stream EOF. Preserve
 				// the paused head just as interruptRouteOperations does.
 				r.paused = true

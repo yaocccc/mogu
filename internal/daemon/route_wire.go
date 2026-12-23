@@ -502,6 +502,7 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 			return
 		}
 		h.routes.paused = true
+		h.publish()
 		if pending {
 			err = logicalUnavailable("dispatch_pending")
 			break

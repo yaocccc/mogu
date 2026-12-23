@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"errors"
 	"slices"
 	"time"
@@ -11,7 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/session"
-	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -129,7 +127,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 			h.routes.startedAck(j.op.ID)
 		}
 		if r.Disposition == driver.Queued && j.op.Intent != "next" {
-			maputil.Put(&h.routes.nativeQueued, j.op.ID, sha256.Sum256([]byte(j.v.Text)))
+			h.routes.nativeQueue.track(j.op.ID, j.v.Text)
 		}
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
 		state = "accepted"
@@ -209,7 +207,7 @@ func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Op
 		to = "failed"
 	}
 	for _, o := range ops {
-		delete(h.routes.nativeQueued, o.ID)
+		h.routes.nativeQueue.forget(o.ID)
 		if h.routes.startedInput == o.ID {
 			h.routes.startedInput = ""
 		}
@@ -269,7 +267,7 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 	r.queue.restoreReserved(j)
 	// The timer is only a wakeup. A head can run early or be replaced;
 	// another input's timer does not give this one retry eligibility.
-	if r.preflightRetry == nil {
+	if !r.paused && r.preflightRetry == nil {
 		p := &preflightRetry{delay: j.preflightBackoff}
 		r.preflightRetry = p
 		p.backoff(100*time.Millisecond, 10*time.Second)
@@ -284,7 +282,7 @@ func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
 	defer h.routes.discardUnacceptedDisplay()
 	h.routes.notice = nil
-	h.routes.nativeQueued = nil
+	h.routes.nativeQueue.clear()
 	if h.routes.control.phase == controlWithdrawal {
 		h.routes.control = routeControl{}
 	}
@@ -305,7 +303,7 @@ func (h *handle) interruptRouteOperations() error {
 		}
 		delete(h.routes.turns, turn)
 	}
-	if h.routes.retryingNext() {
+	if h.routes.queuedHeadPreparing() {
 		// The lost writer was only reading. Preserve the paused head.
 		h.requeueBeforeDispatch(h.routes.sending, "writer_closed")
 		return nil

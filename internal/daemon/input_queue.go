@@ -31,13 +31,23 @@ func (q *InputQueue) fits(count int, bytes int64) bool {
 
 // Presentation only: a real submission must reserve its full size.
 func (q *InputQueue) hasRoom() bool {
-	return q.fits(1, 1) && q.global.Load() < serverQueueBytes
+	return q.hasRoomWithHeadroom(0, 0)
+}
+
+func (q *InputQueue) hasRoomWithHeadroom(extraCount int, extraBytes int64) bool {
+	return q.fits(1+extraCount, 1+extraBytes) && q.global.Load() < serverQueueBytes
 }
 
 // A successful reservation ends in appendReserved, restoreReserved or
 // release. Teardown also covers a readback that never completed.
 func (q *InputQueue) reserve(j *routeInput) bool {
-	if !q.fits(1, j.bytes) {
+	return q.reserveWithHeadroom(j, 0, 0)
+}
+
+// reserveWithHeadroom charges j while preserving session-level capacity for a
+// queued head that is still in preflight and may need to return to the queue.
+func (q *InputQueue) reserveWithHeadroom(j *routeInput, extraCount int, extraBytes int64) bool {
+	if !q.fits(1+extraCount, j.bytes+extraBytes) {
 		return false
 	}
 	if q.global.Add(j.bytes) > serverQueueBytes {
@@ -74,10 +84,14 @@ func (q *InputQueue) find(id string) *routeInput {
 }
 
 // Remove a known input only after cancellation is confirmed or dispatch starts.
-func (q *InputQueue) remove(j *routeInput) {
+func (q *InputQueue) remove(j *routeInput) bool {
 	i := slices.Index(q.waiting, j)
+	if i < 0 {
+		return false
+	}
 	q.waiting = slices.Delete(q.waiting, i, i+1)
 	q.release(j)
+	return true
 }
 
 func (q *InputQueue) pop() *routeInput {
