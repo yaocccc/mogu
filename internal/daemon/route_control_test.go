@@ -21,6 +21,7 @@ type controlDriver struct {
 	mu                       sync.Mutex
 	openStarted, openRelease chan struct{}
 	openErr                  error
+	initialState             *driver.StateUpdate
 	admitted, release        chan struct{}
 	compactErr               error
 	compactCalls             atomic.Int32
@@ -31,13 +32,16 @@ type controlDriver struct {
 
 type controlBinding struct {
 	driver.Binding
-	d      *controlDriver
-	closed atomic.Bool
+	d       *controlDriver
+	initial *driver.StateUpdate
+	closed  atomic.Bool
 }
+
+func (b *controlBinding) InitialState() *driver.StateUpdate { return b.initial }
 
 func (d *controlDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
 	d.mu.Lock()
-	started, release, openErr := d.openStarted, d.openRelease, d.openErr
+	started, release, openErr, initial := d.openStarted, d.openRelease, d.openErr, d.initialState
 	d.openStarted = nil
 	d.mu.Unlock()
 	if started != nil {
@@ -57,7 +61,7 @@ func (d *controlDriver) Open(ctx context.Context, req driver.OpenRequest) (drive
 	if err != nil {
 		return nil, err
 	}
-	return &controlBinding{Binding: b, d: d}, nil
+	return &controlBinding{Binding: b, d: d, initial: initial}, nil
 }
 
 func (b *controlBinding) CompactWritten(ctx context.Context, _ string, written chan<- struct{}) error {
@@ -350,5 +354,42 @@ func TestNativeCompactionBlocksDuplicateCompact(t *testing.T) {
 	require.NoError(t, h.compactRoute(f.p, 2, proto.CompactParams{}))
 	drainControlIdle(t, h)
 	replies := f.replies()
+	require.That(t, len(replies) == 1 && replies[2] == nil && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
+}
+
+func TestCompactColdOpenRejectsWhenInitialStateCompacting(t *testing.T) {
+	d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
+	f := newCatalogActor(t, d)
+	h := f.h
+	configureControlCapabilities(t, h, driver.Capabilities{Compact: true, CompactInstructions: true})
+	// Detach the initial writer so session.compact must cold-open a resumed writer.
+	require.NoError(t, h.routes.writer.Close())
+	h.routes.detachWriter()
+	h.phase = proto.PhaseCold
+
+	on := true
+	d.mu.Lock()
+	d.initialState = &driver.StateUpdate{Compacting: &on}
+	d.mu.Unlock()
+
+	require.NoError(t, h.compactRoute(f.p, 1, proto.CompactParams{Instructions: "cold-resume"}))
+	drainControlIdle(t, h)
+	replies := f.replies()
+	errResp := wireErr(replies[1])
+	require.That(t, len(replies) == 1 && errResp != nil && errResp.Code == proto.CodeBusy, replies)
+	require.That(t, d.compactCalls.Load() == 0, "native compact called despite InitialState.Compacting=true:", d.compactCalls.Load())
+	require.That(t, h.routes.control.phase == controlIdle && h.routes.writer != nil && h.phase == proto.PhaseLive, h.routes.control, h.phase)
+	h.routes.presentation = presentationCache{key: presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: h.routes.epoch}}
+	h.routes.presentation.record(true, false, true)
+	meta := h.meta()
+	require.That(t, meta.Compacting && !meta.Actions.Compact && !meta.Actions.CompactInstructions, meta)
+
+	// Once native compaction finishes, a subsequent compact succeeds cleanly.
+	off := false
+	h.routes.live.state.Compacting = &off
+	require.That(t, !h.meta().Compacting && h.meta().Actions.Compact, h.meta())
+	require.NoError(t, h.compactRoute(f.p, 2, proto.CompactParams{Instructions: "after-native"}))
+	drainControlIdle(t, h)
+	replies = f.replies()
 	require.That(t, len(replies) == 1 && replies[2] == nil && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
 }

@@ -71,6 +71,10 @@ func (h *handle) runCompact(m catalog.NativeRef) {
 		h.finishCompact(request, err)
 		return
 	}
+	if r.live.compacting() {
+		h.finishCompact(request, driver.ErrBusy)
+		return
+	}
 	draft := h.creation != nil
 	h.publish()
 	h.ops.Go(func() {
