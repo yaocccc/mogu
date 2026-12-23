@@ -187,3 +187,64 @@ func TestReplacedFileEvictsColdHandleAndProtectsLiveHandle(t *testing.T) {
 		require.That(t, len(liveList(a)) == 1 && liveList(a)[0].Session == openedA.Session.Session, "live handle was evicted")
 	})
 }
+
+func TestReviewSameIDReplacementList(t *testing.T) {
+	f := setup(t, 0)
+	a := f.connect(t)
+	i := saved(t, a)
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{File: i.File})
+	snap := a.snapshot(opened.Session.Session)
+	a.call(proto.MethodSessionModels, proto.SessionRef{Session: opened.Session.Session}, nil)
+	op := a.turn(snap.Meta.SessionInfo, "old live prompt")
+	a.waitPiTurn(op)
+	require.That(t, len(liveList(a)) == 1 && liveList(a)[0].Session == opened.Session.Session)
+
+	// Replace the file at the exact same path with a new inode that keeps the
+	// same native session ID in its header.
+	replacement := []byte(fmt.Sprintf(
+		"{\"type\":\"session\",\"id\":%q,\"cwd\":%q}\n{\"type\":\"message\",\"id\":\"u-new\",\"message\":{\"role\":\"user\",\"content\":\"new replacement prompt\"}}\n",
+		i.NativeID, f.root,
+	))
+	tmp := filepath.Join(filepath.Dir(i.File), "same-id-replacement.tmp")
+	require.NoError(t, os.WriteFile(tmp, replacement, 0600))
+	require.NoError(t, os.Rename(tmp, i.File))
+
+	a.call(proto.MethodSessionsList, proto.SessionsListParams{Refresh: true}, nil)
+	var replaced proto.SessionSummary
+	waitFor(t, 3*time.Second, "replacement session discovered", func() bool {
+		ls := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{Indexed: true})
+		for _, row := range ls.Sessions {
+			if row.LogicalID != i.LogicalID && row.NativeID == i.NativeID {
+				replaced = row
+				return true
+			}
+		}
+		return false
+	})
+
+	require.That(t, replaced.Session == "" && replaced.Status == "",
+		"same-ID replacement inherited old running handle", replaced)
+	require.That(t, replaced.Name == "" && replaced.FirstMessage != snap.Meta.Title,
+		"same-ID replacement inherited old title/firstMessage", replaced, snap.Meta.Title)
+
+	// Renaming the old live session must also never bleed onto the replacement row.
+	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: i.LogicalID, Name: "Old Running Alias"}, nil)
+	ls := callResult[proto.SessionsListResult](a, proto.MethodSessionsList, proto.SessionsListParams{Indexed: true})
+	var oldRow, newRow proto.SessionSummary
+	for _, row := range ls.Sessions {
+		switch row.LogicalID {
+		case i.LogicalID:
+			oldRow = row
+		case replaced.LogicalID:
+			newRow = row
+		}
+	}
+	require.That(t, oldRow.LogicalID == i.LogicalID && oldRow.Session == opened.Session.Session && oldRow.Name == "Old Running Alias", oldRow)
+	require.That(t, newRow.LogicalID == replaced.LogicalID && newRow.Session == "" && newRow.Status == "" && newRow.Name == "",
+		"replacement row inherited live handle or alias from old session", newRow)
+
+	// Opening the replacement while the old handle is live still refuses cleanly
+	// with binding_changed (consistent with sessions.list showing no shared handle).
+	openErr := a.wait(a.send(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: replaced.LogicalID}), nil)
+	require.That(t, openErr != nil && openErr.Code == proto.CodeUnavailable && openErr.Reason == "binding_changed", openErr)
+}

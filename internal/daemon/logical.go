@@ -402,24 +402,40 @@ func (s *Server) overlaySummaryHandles(rows []proto.SessionSummary, refs []catal
 	for idx := range rows {
 		a := &rows[idx]
 		ref := refs[idx]
+		if !ref.Present() {
+			continue
+		}
 		file := a.File
 		h := s.byLogical[a.LogicalID]
-		if h == nil && len(s.files) > 0 && ref.Present() && ref.Availability != "missing" {
+		fromFile := false
+		if h == nil && len(s.files) > 0 && ref.Availability != "missing" {
 			if file == "" {
 				file = s.primaryFilePath(ref)
 			}
 			if file != "" {
 				h = s.files[file]
+				fromFile = h != nil
 			}
 		}
 		if h == nil {
 			continue
 		}
+		// Never cross logical or full native identity boundaries (e.g. a
+		// replacement file at the same path reusing NativeID with a new inode).
+		// File fallback applies only to an unpublished draft for this exact
+		// logical session and native key.
+		if fromFile {
+			if h.creation == nil || h.logicalID != a.LogicalID || h.nativeRef.Key != ref.Key {
+				continue
+			}
+		} else if h.logicalID != "" && h.logicalID != a.LogicalID || h.nativeRef.Present() && h.nativeRef.Key != ref.Key {
+			continue
+		}
 		l := h.listed
-		if l.Source == "" && ref.Present() && ref.Availability != "missing" && file == "" {
+		if l.Source == "" && ref.Availability != "missing" && file == "" {
 			file = s.primaryFilePath(ref)
 		}
-		matched := ref.Present() && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && file != "" && l.File == file)
+		matched := l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && file != "" && l.File == file)
 		if matched && running(l.Phase) {
 			a.Session, a.Status = l.Session, l.Status
 		}

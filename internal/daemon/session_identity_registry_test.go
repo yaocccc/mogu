@@ -512,5 +512,70 @@ func TestOpenDistinguishesPendingMissingAndUnavailable(t *testing.T) {
 	require.That(t, src == "removed" && avail == "disabled", src, avail)
 }
 
+func TestOverlaySummaryHandlesEnforcesFullIdentityAndDraftException(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "session.jsonl")
+	oldKey := driver.NativeKey{Kind: "pi", Namespace: "ns", ID: "same-id", Discriminator: "inode-1"}
+	newKey := driver.NativeKey{Kind: "pi", Namespace: "ns", ID: "same-id", Discriminator: "inode-2"}
+
+	// 1. A published handle in s.files must never bleed onto another logical
+	// session or different NativeKey.Discriminator sharing the same file path.
+	published := &handle{
+		id:        "h-old",
+		file:      file,
+		logicalID: "logical-old",
+		nativeRef: catalog.NativeRef{Instance: "pi", Key: oldKey, Availability: "available"},
+		listed: proto.SessionInfo{
+			Session: "h-old", LogicalID: "logical-old", NativeID: "same-id",
+			Source: "pi", File: file, Phase: proto.PhaseLive, Status: "idle", Title: "Old Title",
+		},
+	}
+	s := &Server{
+		byLogical: map[string]*handle{"logical-old": published},
+		files:     map[string]*handle{file: published},
+	}
+	rows := []proto.SessionSummary{
+		{LogicalID: "logical-old", NativeID: "same-id", Source: "pi", File: file},
+		{LogicalID: "logical-new", NativeID: "same-id", Source: "pi", File: file},
+	}
+	refs := []catalog.NativeRef{
+		{Instance: "pi", Key: oldKey, Availability: "available"},
+		{Instance: "pi", Key: newKey, Availability: "available"},
+	}
+	s.overlaySummaryHandles(rows, refs)
+	require.That(t, rows[0].Session == "h-old" && rows[0].Status == "idle" && rows[0].FirstMessage == "Old Title", rows[0])
+	require.That(t, rows[1].Session == "" && rows[1].Status == "" && rows[1].FirstMessage == "", rows[1])
+
+	// 2. An unpublished draft in s.files still overlays its own logical row
+	// when both logicalID and full NativeKey match, without bleeding onto a
+	// different logical session or discriminator at the same path.
+	draft := &handle{
+		id:        "h-draft",
+		file:      file,
+		logicalID: "logical-draft",
+		creation:  &sessionCreation{op: "op-draft", instance: "pi"},
+		nativeRef: catalog.NativeRef{Instance: "pi", Key: oldKey, Availability: "available"},
+		listed: proto.SessionInfo{
+			Session: "h-draft", LogicalID: "logical-draft", NativeID: "same-id",
+			File: file, Phase: proto.PhaseLive, Status: "running", Title: "Draft Prompt",
+		},
+	}
+	s.byLogical = map[string]*handle{}
+	s.files = map[string]*handle{file: draft}
+	draftRows := []proto.SessionSummary{
+		{LogicalID: "logical-draft", NativeID: "same-id", Source: "pi", File: file},
+		{LogicalID: "logical-draft", NativeID: "same-id", Source: "pi", File: file},
+		{LogicalID: "logical-other", NativeID: "same-id", Source: "pi", File: file},
+	}
+	draftRefs := []catalog.NativeRef{
+		{Instance: "pi", Key: oldKey, Availability: "available"},
+		{Instance: "pi", Key: newKey, Availability: "available"},
+		{Instance: "pi", Key: oldKey, Availability: "available"},
+	}
+	s.overlaySummaryHandles(draftRows, draftRefs)
+	require.That(t, draftRows[0].Session == "h-draft" && draftRows[0].Status == "running" && draftRows[0].FirstMessage == "Draft Prompt", draftRows[0])
+	require.That(t, draftRows[1].Session == "" && draftRows[1].FirstMessage == "", draftRows[1])
+	require.That(t, draftRows[2].Session == "" && draftRows[2].FirstMessage == "", draftRows[2])
+}
+
 // Compile-time check that backend.IndexFormat remains usable without schema changes.
 var _ = backend.IndexFormat
