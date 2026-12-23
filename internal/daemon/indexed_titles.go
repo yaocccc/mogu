@@ -48,20 +48,6 @@ func (s *Server) startIndexedTitles() {
 
 // Only consult memory on the peer's request loop. All peers share a bounded
 // queue, including work already handed off to the native reader.
-func (s *Server) indexedTitles(instance string, requests []driver.TitleRequest, search bool) (map[driver.NativeKey]driver.Title, bool) {
-	found := make(map[driver.NativeKey]driver.Title, len(requests))
-	pending := s.fillIndexedTitles(instance, requests, search, func(i int, title driver.Title) {
-		found[requests[i].Key] = title
-	})
-	if len(found) == 0 && !pending {
-		i, _ := s.backends.Lookup(instance)
-		if _, ok := i.Driver.(driver.CachedTitleReader); !ok || s.ctx.Err() != nil {
-			return nil, false
-		}
-	}
-	return found, pending
-}
-
 func (s *Server) fillIndexedTitles(instance string, requests []driver.TitleRequest, search bool, set func(int, driver.Title)) bool {
 	i, _ := s.backends.Lookup(instance)
 	reader, ok := i.Driver.(driver.CachedTitleReader)

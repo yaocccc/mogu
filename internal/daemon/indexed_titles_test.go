@@ -211,13 +211,14 @@ func TestIndexedTitlesBurstLimitAndShutdown(t *testing.T) {
 	s.titles.mu.Lock()
 	s.titles.searched["main"] = titleSearchBudget - 1
 	s.titles.mu.Unlock()
-	_, pending := s.indexedTitles("main", req, true)
+	noop := func(int, driver.Title) {}
+	pending := s.fillIndexedTitles("main", req, true, noop)
 	require.That(t, pending, "missing last search job")
 	batch := waitIndexedTitle(t, d.batches, time.Second, "no background read")
 	require.That(t, len(batch) == 1 && batch[0] == req[0], batch)
-	_, pending = s.indexedTitles("main", req[1:], true)
+	pending = s.fillIndexedTitles("main", req[1:], true, noop)
 	require.That(t, !pending, "search would loop on eviction")
-	_, pending = s.indexedTitles("main", req[1:], false)
+	pending = s.fillIndexedTitles("main", req[1:], false, noop)
 	require.That(t, pending, "search budget blocked visible page")
 	s.cancel() // reader is still waiting on d.release
 	done := make(chan struct{})
@@ -239,7 +240,7 @@ func TestIndexedTitlesLargeSearchBatches(t *testing.T) {
 	}
 	for range 2 {
 		for i := 0; i < len(requests); i += 1000 {
-			_, pending := s.indexedTitles("main", requests[i:i+1000], true)
+			pending := s.fillIndexedTitles("main", requests[i:i+1000], true, func(int, driver.Title) {})
 			require.That(t, pending, i)
 		}
 	}
@@ -259,9 +260,10 @@ func TestIndexedTitlesLargeSearchBatches(t *testing.T) {
 		}
 	}
 	for {
-		found, pending := s.indexedTitles("main", requests, true)
+		found := 0
+		pending := s.fillIndexedTitles("main", requests, true, func(int, driver.Title) { found++ })
 		if !pending {
-			require.That(t, len(found) == len(requests) && len(d.batches) == 0, len(found))
+			require.That(t, found == len(requests) && len(d.batches) == 0, found)
 			break
 		}
 		select {
