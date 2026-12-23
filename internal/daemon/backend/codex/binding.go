@@ -445,7 +445,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	if r.State == driver.Accepted && in.Intent == "next" && b.titleProvider != "" {
 		provider := b.titleProvider
 		b.titleProvider = ""
-		if h.Name == "" {
+		if h.Name == "" && !in.SkipAutoTitle {
 			b.startTitleLocked(provider, in.Model, in.Text)
 		}
 	}

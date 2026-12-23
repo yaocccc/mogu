@@ -173,6 +173,9 @@ type Input struct {
 	Speed                                                string
 	OperationID, Text, Model, Provider, Thinking, Intent string
 	Images                                               []Image
+	// SkipAutoTitle suppresses automatic title inference for this input
+	// (for example, an explicit handoff draft carrying prior conversation context).
+	SkipAutoTitle bool
 	// Optional witness after the adapter verifies the requested model and
 	// actual effort on the current binding, before writing the prompt.
 	ConfirmSettings func(ctx context.Context, thinking string) error

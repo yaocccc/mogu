@@ -282,20 +282,44 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command", "input"}, "choiceOptions": true})
 	e.submit(next.Session, e.cx, "transfer", draft.Text+"public input", next.SelectionVersion, "accepted")
 	approval := events.next(t, "approval.required")
-	require.That(t, approval.Approval != nil && approval.Approval.Type == "commandExecution" && approval.Turn != nil && strings.Contains(approval.Turn.Input, "public input"), approval)
-	raw, _ := json.Marshal(approval)
-	require.That(t, !strings.Contains(string(raw), "fixture action"), approval)
+	require.That(t, approval.Approval != nil && approval.Approval.Type == "commandExecution" && approval.Turn != nil && approval.Turn.Input == "public input", approval)
+	rawApproval, _ := json.Marshal(approval)
+	require.That(t, !strings.Contains(string(rawApproval), "fixture action") && !strings.Contains(string(rawApproval), "private history") && !strings.Contains(string(rawApproval), "Conversation Handoff"), approval)
 	target := coldEdge(t, e, approval.Session.LogicalID)
 	dialogs := target.Dialogs
 	require.That(t, len(dialogs) == 1, dialogs)
 	edgeAnswer(e.w, target.Session, dialogs[0])
 	input := events.next(t, "input.required")
 	require.That(t, len(input.Questions) == 1 && input.Questions[0].Question == "Which?" && len(input.Questions[0].Options) == 2, input)
+	require.That(t, input.Turn != nil && input.Turn.Input == "public input" && !strings.Contains(stringify(input), "private history") && !strings.Contains(stringify(input), "Conversation Handoff"), input)
 	view := e.w.until(target.Session, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 && s.Meta.Dialogs[0].Method == "select" })
 	d := view.Meta.Dialogs[0]
 	e.w.call("session.dialog", proto.DialogResponse{Session: target.Session, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: &d.Options[0]}, nil)
 	event := events.next(t, "turn.completed")
-	require.That(t, event.Backend == "codex" && event.Turn != nil && strings.Contains(event.Turn.Input, "public input") && event.Turn.Output == "fixture answer", event)
+	require.That(t, event.Backend == "codex" && event.Turn != nil && event.Turn.Input == "public input" && event.Turn.Output == "fixture answer", event)
+	require.That(t, !strings.Contains(stringify(event), "private history") && !strings.Contains(stringify(event), "Conversation Handoff"), event)
+	events.quiet(t)
+}
+
+func TestNotifyHandoffEditedAndFailClosed(t *testing.T) {
+	e, events := notifyFixture(t)
+	m := e.warmPi(t, "first", "private history")
+	events.next(t, "turn.completed")
+	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
+		Session: m.Session, TargetBackend: "cx",
+	})
+
+	edited := strings.Replace(draft.Text, "### Assistant\n\nFixture prompt completed\n\n", "", 1) + "edited request"
+	next := e.newEdgeSession(e.cx, "notify-cx-edited")
+	e.submit(next.Session, e.cx, "edited", edited, next.SelectionVersion, "accepted")
+	ev := events.next(t, "turn.completed")
+	require.That(t, ev.Turn != nil && ev.Turn.Input == "edited request" && !strings.Contains(stringify(ev), "private history") && !strings.Contains(stringify(ev), "Conversation Handoff"), ev)
+
+	noHeading := strings.Replace(draft.Text, "## Current Request\n\n", "", 1) + "missing heading"
+	next2 := e.newEdgeSession(e.cx, "notify-cx-noheading")
+	e.submit(next2.Session, e.cx, "noheading", noHeading, next2.SelectionVersion, "accepted")
+	ev2 := events.next(t, "turn.completed")
+	require.That(t, ev2.Turn != nil && ev2.Turn.Input == "" && !strings.Contains(stringify(ev2), "private history") && !strings.Contains(stringify(ev2), "Conversation Handoff"), ev2)
 	events.quiet(t)
 }
 

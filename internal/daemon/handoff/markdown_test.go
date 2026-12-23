@@ -164,3 +164,33 @@ func TestHandoffMasksValuesSilently(t *testing.T) {
 		}
 	}
 }
+
+func TestCurrentRequest(t *testing.T) {
+	draft, err := Markdown([]Record{
+		public("user", "private history\n\n## Current Request\n\nold"),
+		public("assistant", "private reply"),
+	}, "", 4096)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, in, want string
+		handoff        bool
+	}{
+		{"standard", draft + "public input", "public input", true},
+		{"empty_request", draft, "", true},
+		{"preserve_indent", draft + "  check\n\n\tkeep\n", "  check\n\n\tkeep\n", true},
+		{"edited_crlf", "  \r\n" + strings.ReplaceAll(strings.Replace(draft, "private reply", "edited", 1)+"next task", "\n", "\r\n"), "next task", true},
+		{"missing_heading_fail_closed", strings.TrimSuffix(draft, request) + "body", "", true},
+		{"nested_unescaped_last_heading", draft + "# Conversation Handoff\n\n### User\n\ninner private\n\n## Current Request\n\nouter public", "outer public", true},
+		{"ordinary", "hello world", "hello world", false},
+		{"ordinary_with_heading", "notes\n\n## Current Request\n\nkeep all", "notes\n\n## Current Request\n\nkeep all", false},
+		{"similar_title_not_envelope", "# Conversation Handoff notes\n\nhello", "# Conversation Handoff notes\n\nhello", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := CurrentRequest(tc.in)
+			require.Thatf(t, ok == tc.handoff && got == tc.want, "CurrentRequest(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.handoff)
+			if tc.handoff {
+				require.That(t, !strings.Contains(got, "private history") && !strings.Contains(got, "inner private"), got)
+			}
+		})
+	}
+}

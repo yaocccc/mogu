@@ -14,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/daemon/handoff"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -567,7 +568,8 @@ func (h *handle) checkRouteModel(j *routeInput, thinking string, ready func()) {
 	h.fetchModelDirectoryCtx(preflightCtx, j.route.BackendID, doneProbe, nil, done)
 }
 func nativeInput(j *routeInput) driver.Input {
-	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.v.Intent}
+	_, isHandoff := handoff.CurrentRequest(j.v.Text)
+	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.v.Intent, SkipAutoTitle: isHandoff}
 	for _, i := range j.v.Images {
 		in.Images = append(in.Images, driver.Image{Data: i.Data, MIMEType: i.MimeType})
 	}
