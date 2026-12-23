@@ -16,11 +16,11 @@ printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root
 chmod 600 "$MOGU_STATE_DIR/mogud.json"
 mogu_daemon_start
 # See multi-backend-e2e.sh for the full histories. Here the same terminal
-# must follow the Pi target and keep an unsent draft over a daemon restart.
+# prepares an explicit /handoff draft to Pi and keeps an unsent draft over a daemon restart.
 shot -- 'shot-on:创建项目' key:enter 'shot-on:cx · codex-fixture' \
   key:ctrl+l 'shot-on:▎ codex-fixture' key:shift+tab 'shot-on:3 models' key:enter \
   text:p6-pty-one key:enter 'shot-on:fixture action' text:y 'shot-on:fixture answer' \
-  key:ctrl+l 'shot-on:tab/←→ 后端' key:shift+tab 'shot-on:▎ fixture-model' key:enter \
+  text:/handoff key:enter 'shot-on:交接到其他后端' text:pi key:enter 'shot-on:# Conversation Handoff' \
   text:p6-pty-two key:enter 'shot-on:Fixture prompt completed' text:p6-unsent 'shot-on:p6-unsent' \
   'sh:touch "$MOGU_E2E/restart-request"' 'shot-on:已重新打开会话' 'shot-on:pi · fixture-model' > "$MOGU_E2E/screens.txt" &
 pid=$!

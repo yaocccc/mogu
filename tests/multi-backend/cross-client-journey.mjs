@@ -81,10 +81,13 @@ async function submit(session, text, finish = true, routeId) {
   if (finish) await settled(operationId);
   return operationId;
 }
-const targetOf = async id => {
-  const {logicalId,targetLogicalId} = await call('operations.get', {operationId:id})
-  assert.ok(targetLogicalId && targetLogicalId !== logicalId)
-  return targetLogicalId
+async function explicitHandoff(sourceSession, targetBackend, routeId, nextText) {
+  const draft = await call('session.handoff', {session: sourceSession, targetBackend});
+  assert.ok(draft.text.startsWith('# Conversation Handoff\n'));
+  const openedSession = await call('session.new', {cwd: draft.cwd, creationId: randomUUID(), routeId});
+  const nextSession = openedSession.session.session;
+  await submit(nextSession, draft.text + nextText, true, routeId);
+  return {logicalId: openedSession.session.logicalId, session: nextSession};
 }
 function checkTurns(snapshot, d, n, texts) {
   const [start,end] = [[0,10],[10,15],[15,18]][n]
@@ -189,66 +192,58 @@ try {
     await page.getByTestId('stop').waitFor();
     const before = activity();
     await page.getByTestId('model-button').click();
-    await page.locator('[data-filter=""]').click();
-    const twins = page.locator('[data-model="fixture-model"]');
-    assert.equal(await twins.count(), 2);
-    assert.ok((await twins.allTextContents()).every(v => v.includes('fixture-model')));
-    await page.locator('[data-filter="cx"]').click()
-    await page.locator('[data-backend="cx"][data-model="fixture-model"]').click();
-    assert.doesNotMatch(await ui.screen(),/Next: cx · fixture-model/i)
-    assert.equal((await meta(h)).selectedRoute,rt.pi)
-    const details = await page.getByTestId('model-button').getAttribute('title');
-    assert.match(details, /current: pi · fixture-model/i);
-    assert.match(details, /next: cx · fixture-model/i);
-    assert.equal(await page.getByTestId('model-name').innerText(), 'fixture-model');
-    assert.deepEqual(activity(), before);
-    assert.notEqual(
-        (await call('operations.get', {operationId: slow})).state, 'completed',
-        'selection interrupted/waited for source');
-    await ui.save('p7-next');
-    await page.getByTestId('composer-input').fill(texts.p[10]);
-    await page.getByTestId('composer-input').press('Alt+Enter');
-    const queued = await until(() => frames.find(v => v.text === texts.p[10]), Boolean, 'queued UI submit');
-    assert.equal(queued.state, 'queued');
-    await settled(queued.id);
+    assert.equal(await page.locator('[data-backend="cx"]').count(), 0);
+    await page.keyboard.press('Escape');
     await settled(slow);
-    const middle = await targetOf(queued.id)
-    const mid = await opened(middle)
-    await page.locator('[data-role="user"]').filter({hasText:texts.p[10]}).waitFor()
-    assert.equal((await snap(h)).items.filter(i=>i.role==='user').length,10)
-    assert.doesNotMatch(await ui.screen(),/把前面的改动补齐测试/)
-    for (let i = 11; i < 15; i++) await submit(mid,texts.p[i])
-    await ui.resume(middle)
-    await ui.wait(/p round 15/)
-    await ui.select('pi · fixture-model')
-    assert.equal((await meta(mid)).selectedRoute,rt.cx)
-    await ui.keys(texts.p[15]+'\r')
+    await page.getByTestId('stop').waitFor({state: 'hidden'});
+    await ui.save('p7-next');
+    await send(page, '/handoff');
+    await page.locator('[data-testid="handoff-choice"][data-backend="cx"]').click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value.startsWith('# Conversation Handoff'));
+    assert.deepEqual(activity(), before);
+    const prepared = await page.getByTestId('composer-input').inputValue();
+    await send(page, prepared + texts.p[10]);
+    const submitted = await until(() => frames.find(v => v.text.endsWith(texts.p[10])), Boolean, 'handoff UI submit');
+    await settled(submitted.id);
+    const middle = (await until(async () => (await list()).find(v => !firstList.includes(v.logicalId)), Boolean, 'explicit Codex session')).logicalId;
+    const mid = await opened(middle);
+    await page.locator('[data-role="user"]').filter({hasText:texts.p[10]}).waitFor();
+    assert.equal((await snap(h)).items.filter(i=>i.role==='user').length,10);
+    assert.doesNotMatch(await ui.screen(),/把前面的改动补齐测试/);
+    for (let i = 11; i < 15; i++) await submit(mid,texts.p[i]);
+    await ui.resume(middle);
+    await ui.wait(/p round 15/);
+    await ui.handoff('pi');
+    assert.equal((await meta(mid)).selectedRoute,rt.cx);
+    await ui.keys(texts.p[15]+'\r');
     const lastPi = await until(async () => (await list()).find(v=>v.logicalId!==middle && !firstList.includes(v.logicalId)),
-      v=>v?.logicalId,'fresh return session')
-    const last = await opened(lastPi.logicalId)
+      v=>v?.logicalId,'fresh return session');
+    const last = await opened(lastPi.logicalId);
     await until(async () => {
       const {items,meta} = await snap(last)
       return !meta.busy && !meta.pendingOperations?.length && items.some(i=>i.role==='user' && i.text.endsWith(texts.p[15]))
-    },Boolean,'TUI return submit')
-    for (let i = 16; i < 18; i++) await submit(last,texts.p[i])
-    await ui.wait(/p round 18/)
-    await shot(page,'p7-return')
-    await ui.save('p7-return')
-    ids.p = [ids.p,middle,lastPi.logicalId]
-    assert.deepEqual((await list()).map(v=>v.logicalId).sort(),[...firstList,...ids.p.slice(1)].sort())
-    assert.equal(activity()[0],1,'one new Codex thread')
-    assert.equal(activity()[3],2,'one Pi resume and one fresh Pi')
-    assert.equal(readdirSync(join(root,'agent/sessions'),{recursive:true}).filter(p=>p.endsWith('.jsonl')).length,3)
-    assert.equal(readdirSync(join(root,'codex/fixture-threads')).filter(p=>p.endsWith('.json')).length,2)
-    assert.equal(activity()[2],5,'exactly five target turns')
-    let ch = await opened(ids.c)
-    ids.c = [ids.c]
+    },Boolean,'TUI return submit');
+    for (let i = 16; i < 18; i++) await submit(last,texts.p[i]);
+    await ui.wait(/p round 18/);
+    await shot(page,'p7-return');
+    await ui.save('p7-return');
+    ids.p = [ids.p,middle,lastPi.logicalId];
+    assert.deepEqual((await list()).map(v=>v.logicalId).sort(),[...firstList,...ids.p.slice(1)].sort());
+    assert.equal(activity()[0],1,'one new Codex thread');
+    assert.equal(activity()[3],2,'one Pi resume and one fresh Pi');
+    assert.equal(readdirSync(join(root,'agent/sessions'),{recursive:true}).filter(p=>p.endsWith('.jsonl')).length,3);
+    assert.equal(readdirSync(join(root,'codex/fixture-threads')).filter(p=>p.endsWith('.json')).length,2);
+    assert.equal(activity()[2],5,'exactly five target turns');
+    let ch = await opened(ids.c);
+    ids.c = [ids.c];
     for (let i=1;i<18;i++) {
-      const op = await submit(ch,texts.c[i],true,i>=10 && i<15 ? rt.pi : rt.cx)
-      if (i===10 || i===15) {
-        const id = await targetOf(op)
-        ids.c.push(id)
-        ch = await opened(id)
+      if (i === 10 || i === 15) {
+        const nextBackend = i === 10 ? 'pi' : 'cx';
+        const next = await explicitHandoff(ch, nextBackend, rt[nextBackend], texts.c[i]);
+        ids.c.push(next.logicalId);
+        ch = next.session;
+      } else {
+        await submit(ch, texts.c[i], true, i >= 10 && i < 15 ? rt.pi : rt.cx);
       }
     }
     for (const d of ['p','c']) for (const [n,id] of ids[d].entries()) {

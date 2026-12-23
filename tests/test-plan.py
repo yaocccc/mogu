@@ -39,7 +39,7 @@ RACE_PACKAGE_PREFIXES = (
 RACE_FILE_PATTERNS = (
     re.compile(
         r"^internal/daemon/(?:server|handle|binding(?:_[^/]+)?|idle|logical(?:_[^/]+)?|"
-        r"route_[^/]+|native_handoff|transfer_dispatch|turn_reconcile|input_queue|"
+        r"route_[^/]+|native_handoff|turn_reconcile|input_queue|"
         r"interaction|projection|reload|requests)\.go$"
     ),
     re.compile(r"^internal/daemon/backend/pi/(?:binding|dialog|driver|idle_proof|live_history|mcp)\.go$"),
@@ -362,7 +362,6 @@ def map_go_e2e(path: str) -> list[str]:
         return ["e2e/codex-live.spec.mjs", "e2e/multi-backend.spec.mjs"]
     if path.startswith("internal/daemon/handoff/") or path in (
         "internal/daemon/native_handoff.go",
-        "internal/daemon/transfer_dispatch.go",
         "internal/daemon/route_models.go",
         "internal/daemon/speed.go",
     ):

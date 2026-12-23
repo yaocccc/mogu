@@ -95,8 +95,12 @@ func (w peer) verify(s saved) {
 }
 
 func (w peer) submit(h, routeID, id string, v uint64) proto.OperationStatus {
+	return w.submitText(h, routeID, id, id, v)
+}
+
+func (w peer) submitText(h, routeID, id, text string, v uint64) proto.OperationStatus {
 	var op proto.OperationStatus
-	w.call("session.submit", proto.SubmitParams{Session: h, LocalRoute: true, RouteID: routeID, OperationID: id, Intent: "next", Text: id, ExpectedSelectionVersion: &v}, &op)
+	w.call("session.submit", proto.SubmitParams{Session: h, LocalRoute: true, RouteID: routeID, OperationID: id, Intent: "next", Text: text, ExpectedSelectionVersion: &v}, &op)
 	for op.State != "completed" {
 		check(slices.Contains([]string{"accepted", "send_attempting", "queued"}, op.State), op)
 		time.Sleep(10 * time.Millisecond)
@@ -204,7 +208,7 @@ func main() {
 		s := w.snap(o.Session.Session)
 		h := s.Meta.Session
 		op := w.submit(h, pv.DefaultRoute, "first-message", s.Meta.SelectionVersion)
-		check(op.LogicalID == s.Meta.LogicalID && op.RouteID == pv.DefaultRoute && op.TargetLogicalID == "", "wrong first message receipt")
+		check(op.LogicalID == s.Meta.LogicalID && op.RouteID == pv.DefaultRoute, "wrong first message receipt")
 		s = w.waitReply(w.snap(h), primary, 1)
 		check(s.Items[0].Text == "first-message", "wrong first message")
 		fmt.Println(primary, "first reply:", s.Items[1].Text)
@@ -339,32 +343,36 @@ func main() {
 				backend = other
 			}
 			h, v := s.Meta.Session, s.Meta.SelectionVersion
-			// A compatibility client can select another backend then switch
-			// back without creating anything or changing the next send's owner.
+			// Cross-instance route selection and submission are explicitly refused.
 			if n == 10 || n == 15 {
 				b := writers()
 				away := other
 				if backend == other {
 					away = first
 				}
-				for _, to := range []string{away, backend} {
-					var pick proto.SelectionResult
-					w.call("session.selectRoute", args{"session": h, "routeId": rs[to], "expectedSelectionVersion": v}, &pick)
-					v = pick.SelectionVersion
-					check(slices.Equal(b, writers()), "selection started writer")
-				}
+				err := w.Call(ctx, "session.selectRoute", args{"session": h, "routeId": rs[away], "expectedSelectionVersion": v}, nil)
+				pe, ok := err.(*proto.Error)
+				check(ok && pe.Code == proto.CodeUnavailable && pe.Reason == proto.HandoffRequired, fmt.Sprint("expected handoff_required on selectRoute: ", err))
+				check(slices.Equal(b, writers()), "rejected selection started writer")
 			}
 			id := fmt.Sprintf("%s-turn-%d", first, n)
-			op := w.submit(h, rs[backend], id, v)
-			check(op.LogicalID == s.Meta.LogicalID && op.RouteID == rs[backend], "wrong receipt origin")
+			text := id
 			if n == 11 || n == 16 {
-				check(op.TargetLogicalID != "" && op.TargetLogicalID != op.LogicalID, "missing new receipt destination")
-				s = w.reopen(op.TargetLogicalID)
+				b := writers()
+				var draft proto.SessionHandoffResult
+				w.call(proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: backend}, &draft)
+				check(slices.Equal(b, writers()), "session.handoff started a writer")
+				check(draft.TargetBackend == backend && strings.HasPrefix(draft.Text, "# Conversation Handoff\n"), "invalid handoff draft")
+				var next proto.SessionOpened
+				w.call(proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, CreationID: fmt.Sprintf("%s-handoff-%d", first, n), RouteID: rs[backend]}, &next)
+				s = w.snap(next.Session.Session)
+				h, v = s.Meta.Session, s.Meta.SelectionVersion
 				from = n
-			} else {
-				check(op.TargetLogicalID == "", "unexpected new session")
-				s = w.snap(h)
+				text = draft.Text + id
 			}
+			op := w.submitText(h, rs[backend], id, text, v)
+			check(op.LogicalID == s.Meta.LogicalID && op.RouteID == rs[backend], "wrong receipt origin")
+			s = w.snap(h)
 			s = w.waitReply(s, backend, n-from+1)
 			user := s.Items[len(s.Items)-2]
 			if n == 11 || n == 16 {

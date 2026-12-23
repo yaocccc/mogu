@@ -81,15 +81,20 @@ test('PTY and browser isolate selections, approve, queue and reopen three native
     await tui.keys(`\x1b[<0;9;${row+1}M\x1b[<0;9;${row+1}m`)
     await tui.wait(/Fixture prompt completed/);
     await tui.save('01-shared')
-    // The picker changes only this TUI. The browser stays on Pi until
-    // the browser author explicitly chooses Codex too.
+    // Existing sessions restrict /model to their owning backend; explicit
+    // /handoff prepares an independent draft on the destination backend without
+    // starting a writer or touching the other client's view.
     config({ approvalBeforeAck: true, requests: ['command'] })
-    await tui.selectCodex()
-    assert.match(await page.getByTestId('model-name').innerText(), /fixture-model/)
-    await route(page, 'cx', 'codex-fixture')
+    await page.getByTestId('model-button').click()
+    assert.equal(await page.locator('[data-backend="cx"]').count(), 0)
+    await page.keyboard.press('Escape')
+    await send(page, '/handoff')
+    await page.locator('[data-testid="handoff-choice"][data-backend="cx"]').click()
+    await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value.startsWith('# Conversation Handoff'))
     assert.deepEqual(calls(), { cx: 0, pi: 1, approvals: 0 })
     assert.equal(frames.filter(q => q.method === 'session.selectRoute').length, 0)
-    await send(page, forward)
+    const cxDraft = await page.getByTestId('composer-input').inputValue()
+    await send(page, cxDraft + forward)
     await page.getByTestId('extension-dialog').filter({hasText:'fixture action'}).waitFor()
     assert.doesNotMatch(await tui.screen(), /fixture action|cross-browser/)
     const codex = frames.find(q => q.method === 'session.open')?.params.logicalId
@@ -101,9 +106,9 @@ test('PTY and browser isolate selections, approve, queue and reopen three native
     await text(page, forward)
     await tui.wait(/fixture answer/)
     assert.deepEqual(calls(), { cx: 1, pi: 1, approvals: 1 })
-    // A TUI send back to Pi opens a third session. The Web view on Codex
-    // must see neither a change of selection nor the new native stream.
-    await tui.select('pi · fixture-model')
+    // Explicit /handoff in TUI opens an independent Pi draft. The Web view on
+    // Codex must see neither a change of selection nor the new native stream.
+    await tui.handoff('pi')
     assert.match(await page.getByTestId('model-name').innerText(), /codex-fixture/)
     await tui.keys(reverse+'\r')
     const screen = await tui.wait(/cross-terminal[\s\S]+Fixture prompt completed/)
@@ -127,7 +132,9 @@ test('PTY and browser isolate selections, approve, queue and reopen three native
     const queued = page.getByTestId('queued-message').filter({hasText:'cross-never-sent'})
     await queued.waitFor()
     await tui.wait(/cross-never-sent/)
-    await route(page,'pi','fixture-model')
+    await page.getByTestId('model-button').click()
+    assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
+    await page.keyboard.press('Escape')
     await queued.waitFor()
     await tui.wait(/cross-never-sent/)
     await tui.save('04-queue')
@@ -148,8 +155,7 @@ test('PTY and browser isolate selections, approve, queue and reopen three native
     assert.ok(!frames.slice(boundary).some(q => q.method === 'session.submit'))
     assert.deepEqual(calls(),before)
     assert.deepEqual(errors,[])
-    const op = frames.find(q => q.method === 'session.submit' && q.params.text === forward).params
-    assert.equal(op.localRoute,true)
+    const op = frames.find(q => q.method === 'session.submit' && q.params.text.endsWith(forward)).params
     // Read-only inspection of sandbox evidence. No test-side WS writes.
     const ledger = JSON.parse(execFileSync('python3', ['-c', `import sys, json, sqlite3
 db=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)

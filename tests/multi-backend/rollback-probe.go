@@ -111,13 +111,10 @@ func main() {
 				var op proto.OperationStatus
 				must(p.Call(ctx, "operations.get", map[string]string{"operationId": id}, &op))
 				assert(op.OperationID == id && op.State == "completed" && op.LogicalID != "" && op.RouteID != "", "missing operation outcome")
-				assert(op.LogicalID == sessions[current].ID, "wrong receipt origin")
 				if n == 11 || n == 16 {
 					current++
-					assert(op.TargetLogicalID == sessions[current].ID, "incorrect receipt destination")
-				} else {
-					assert(op.TargetLogicalID == "", "unexpected redirection")
 				}
+				assert(op.LogicalID == sessions[current].ID, "wrong receipt origin")
 				must(out.Encode(op))
 			}
 		}
