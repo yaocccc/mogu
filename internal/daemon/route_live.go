@@ -25,6 +25,10 @@ type routeLive struct {
 	tools  map[string]bool   // durable tool calls, independent of block ID
 }
 
+func (l *routeLive) compacting() bool {
+	return l.state.Compacting != nil && *l.state.Compacting
+}
+
 func (l *routeLive) update(v *driver.StateUpdate) {
 	if v == nil {
 		return

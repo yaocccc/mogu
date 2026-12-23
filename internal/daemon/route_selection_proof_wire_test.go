@@ -141,9 +141,18 @@ func TestPiResumeProofCompactRejectsAmbiguousState(t *testing.T) {
 			opened := callResult[proto.SessionOpened](p.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
 			h := opened.Session.Session
 			cold := p.w.snapshot(h).Meta
-			require.That(t, cold.Phase == proto.PhaseCold && cold.Actions.Compact, cold)
+			require.That(t, cold.Phase == proto.PhaseCold && cold.Actions.Commands && !cold.Actions.Compact, cold)
 
-			err := p.w.wait(p.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: h, Target: observedOwner(cold)}), nil)
+			coldErr := p.w.wait(p.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: h, Target: observedOwner(cold)}), nil)
+			require.That(t, coldErr != nil && coldErr.Code == proto.CodeUnavailable && coldErr.Reason == "writer_inactive" &&
+				len(p.journal("start")) == 1 && len(p.journal("compact")) == 0, coldErr)
+
+			// Resume the writer via session.commands so verifyResumedSettings inspects the live state.
+			p.w.call(proto.MethodSessionCommands, proto.SessionRef{Session: h, Target: observedOwner(cold)}, nil)
+			live := p.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+				return s.Meta.Phase == proto.PhaseLive
+			}).Meta
+			err := p.w.wait(p.w.send(proto.MethodSessionCompact, proto.CompactParams{Session: h, Target: observedOwner(live)}), nil)
 			after := p.w.snapshot(h).Meta
 			compacts := len(p.journal("compact"))
 			if tc.allow {

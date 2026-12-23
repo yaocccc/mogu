@@ -43,27 +43,27 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	// SelectionApplied excludes hidden histories, even if the cached
 	// certificate predates the hide. Other owners need no such certificate.
 	settings := draft || !caps.RequireAppliedSelection || !h.hidden && c.applied && !r.hasWork()
-	compact := caps.Compact && settings && !h.compactBusy()
+	compact := live && !draft && r.writer != nil && caps.Compact && settings && !h.compactBusy()
 	return proto.SessionActions{
-		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && r.control.phase != controlCompact,
-		Commands:            caps.Commands && settings && r.control.phase != controlOpening,
+		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && !r.control.blocksControl(),
+		Commands:            caps.Commands && settings && !r.control.blocksControl(),
 		Compact:             compact,
 		CompactInstructions: compact && caps.CompactInstructions,
-		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && len(m.Steering)+len(m.FollowUp) > 0,
+		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && !r.control.blocksControl() && len(m.Steering)+len(m.FollowUp) > 0,
 		Handoff:             !draft && !h.hidden && !h.routeAdmissionBusy() && r.settle == nil && h.canHandoffSource(),
 	}
 }
 
 func (h *handle) compactBusy() bool {
 	r := &h.routes
-	return r.hasWork() || r.settle != nil || r.mutating() || h.busy()
+	return r.hasWork() || r.settle != nil || r.mutating() || h.busy() || r.live.compacting()
 }
 
-func checkCompact(c driver.Capabilities, v proto.CompactParams) error {
+func checkCompact(c driver.Capabilities, instructions string) error {
 	if !c.Compact {
 		return logicalUnavailable("read_only")
 	}
-	if v.Instructions != "" && !c.CompactInstructions {
+	if instructions != "" && !c.CompactInstructions {
 		return problem(proto.CodeBadRequest, "custom compaction instructions are unavailable; use /compact without arguments")
 	}
 	return nil

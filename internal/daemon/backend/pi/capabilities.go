@@ -63,7 +63,7 @@ func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 func Capabilities() driver.Capabilities {
 	return driver.Capabilities{
 		SetThinking: true, Images: true, Steer: true,
-		Fork: true, Compact: true, CompactInstructions: true, CompactInPlace: true,
+		Fork: true, Compact: true, CompactInstructions: true,
 		Commands: true, Dequeue: true, FollowUp: true,
 
 		RequireAppliedSelection: true,

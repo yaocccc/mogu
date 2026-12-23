@@ -75,7 +75,7 @@ func (h *handle) stopGuard(w *execution.Session, ref proto.SessionRef) func() (e
 				return false
 			}
 			// A compact has no submission ID. Fence a late abort by the
-			// exact request, including two compactions on the same writer.
+			// exact request so it cannot interrupt a later compaction on the same writer.
 			if compact != nil {
 				return r.control.phase == controlCompact && r.control.compact == compact
 			}

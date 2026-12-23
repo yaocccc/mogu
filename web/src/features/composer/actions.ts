@@ -95,11 +95,18 @@ export function canCompact(tab: Tab | null, instructions: string) {
 /** compact compacts the session's context. */
 export async function compact(tab: Tab | null, instructions: string): Promise<void> {
   const grant = compactGrant(tab, instructions)
-  if (!grant) return
+  if (!grant || !tab) return
+  const { session } = tab
+  const gen = connection.generation
   try {
     await call(Methods.SessionCompact, { ...grant.params, instructions: instructions || undefined })
   } catch (e) {
-    if (compactGrant(tab, instructions)?.key === grant.key)
-      toast('error', t('Compaction failed: ', '压缩失败：') + errorMessage(e))
+    if (getTab(tab.id) === tab && tab.session === session &&
+        connection.generation === gen && connection.state === 'open') {
+      const msg = errorCode(e) === 'busy'
+        ? t('Session is busy; wait for the current operation to finish before compacting', '会话正忙，请等待当前操作完成后再压缩')
+        : errorMessage(e)
+      toast('error', t('Compaction failed: ', '压缩失败：') + msg)
+    }
   }
 }

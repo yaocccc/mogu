@@ -43,7 +43,7 @@ func TestWireTranscriptWindow(t *testing.T) {
 	win := w.snapshot(sid)
 	// Initial eligibility must not arrive in a second revision between
 	// this subscription and reads of its deferred items.
-	require.That(t, win.Meta.Actions.Commands && win.Meta.Actions.Compact && win.Meta.Actions.Fork, win.Meta.Actions)
+	require.That(t, win.Meta.Actions.Commands && !win.Meta.Actions.Compact && !win.Meta.Actions.CompactInstructions && win.Meta.Actions.Fork, win.Meta.Actions)
 	require.Thatf(t, win.ItemBase > 0 && len(win.Items)+win.ItemBase == 151, "wrong default suffix: %d/%d", win.ItemBase, len(win.Items))
 	i := slices.IndexFunc(win.Items, func(v view.Item) bool { return v.DeferredBytes > 0 })
 	require.That(t, i >= 0, "expected deferred item")

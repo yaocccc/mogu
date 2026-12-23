@@ -33,9 +33,6 @@ type Capabilities struct {
 	// Commands and compaction on saved history require a verified selection.
 	RequireAppliedSelection bool
 	SharedSpeed             bool // instance-wide default in addition to turn overrides
-	// An in-place command allows ordered pipelining; only native events
-	// (not a reservation) indicate compaction progress.
-	CompactInPlace bool
 }
 
 // Instance identifies a configured adapter, not a native store or a model.

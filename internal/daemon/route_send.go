@@ -36,6 +36,10 @@ type routeControl struct {
 }
 
 func (c routeControl) opensWriter() bool {
+	return c.phase == controlOpening
+}
+
+func (c routeControl) blocksControl() bool {
 	return c.phase == controlOpening || c.phase == controlCompact
 }
 

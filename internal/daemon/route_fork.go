@@ -99,7 +99,7 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 		return logicalUnavailable("logical_session_required")
 	case r.unresolved() || r.hasDebt():
 		return logicalUnavailable("reconciliation_required")
-	case r.mutating() || r.writeFenced() || r.control.phase == controlCompact || r.sending != nil:
+	case r.mutating() || r.writeFenced() || r.control.blocksControl() || r.sending != nil:
 		return forkProblem(proto.ForkChanged, "the session is changing; choose the turn again")
 	case h.logicalID == "" || h.state.ID != m.Key.ID || h.source != m.Instance || h.availability != "available" || m.Availability != "available":
 		return logicalUnavailable("unsupported_fork")
@@ -145,7 +145,7 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 			if h.retired || h.hidden || h.logicalID != parent || h.nativeRef != m || h.source != m.Instance ||
 				r.writer != writer || r.epoch != epoch || !stable || current != display || r.forkEntries[display] != entry ||
 				r.ownerBlocked() ||
-				r.control.phase == controlCompact || !h.ownerCapabilities().Fork || h.checkActionTarget(v.Target) != nil {
+				r.control.blocksControl() || !h.ownerCapabilities().Fork || h.checkActionTarget(v.Target) != nil {
 				return driver.ErrHistory
 			}
 			if latest && (h.routeAdmissionBusy() || r.forkPrefix != prefix) {

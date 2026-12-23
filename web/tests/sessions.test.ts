@@ -273,6 +273,40 @@ describe('native owner actions', () => {
     },
   )
 
+  it.each(['omitted actions', 'other actions present'] as const)(
+    'restores dequeued text when withdrawal-start patch revokes dequeue while queue is still non-empty (%s)',
+    async (wireShape) => {
+      const target = { phase: 'live' as const, bindingEpoch: 2, selectionVersion: 6 }
+      const { store, tab, sock, pending, reply, ui } = await routeSetup({
+        ...target, actions: { dequeue: true, fork: true }, steering: ['queued msg'], followUp: ['follow up'],
+      })
+      const focus = ui.ui.inputFocus
+      const withdrawal = store.takeBackQueued(tab)
+      expect(pending(Methods.SessionDequeue)?.params).toEqual({ session: 'h', target })
+
+      const patchMeta = (rev: number, steering: string[], followUp: string[]) => {
+        const m = snapshot('h', rev, [], {
+          ...routedMeta, ...target, steering, followUp,
+          ...(wireShape === 'other actions present' ? { actions: { fork: true } } : {}),
+        }).meta
+        if (wireShape === 'omitted actions') delete m.actions
+        sock().event('session.patch', { session: 'h', revision: rev, meta: m })
+      }
+
+      // Step 2: daemon publishes withdrawal-start patch (queue still non-empty, dequeue grant revoked).
+      patchMeta(2, ['queued msg'], ['follow up'])
+      expect(store.sessionAction(tab, 'dequeue')).toBeUndefined()
+      // Step 3: daemon publishes queue-cleared patch.
+      patchMeta(3, [], [])
+      // Step 4: native dequeue succeeds and returns the original queued messages.
+      store.setDraft(tab.id, 'new text')
+      await reply(Methods.SessionDequeue, { steering: ['queued msg'], followUp: ['follow up'] })
+      await withdrawal
+      expect(store.getTab(tab.id)!.draft).toBe('queued msg\n\nfollow up\n\nnew text')
+      expect(ui.ui.inputFocus).toBe(focus + 1)
+    },
+  )
+
   it('keeps daemon cancellation and paused state separate from the visible native queue', async () => {
     const op = { logicalId: 'L', operationId: 'op', state: 'queued' }
     const { tab, pending, reply } = await routeSetup({

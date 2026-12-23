@@ -108,7 +108,7 @@ func defaultTitle(text string) string {
 }
 func (h *handle) meta() proto.SessionMeta {
 	s := &h.state
-	routeBusy, turnCompact, stopped := h.routeDisplayBusy()
+	routeBusy, compacting, stopped := h.routeDisplayBusy()
 	p := h.routes.settle
 	status := proto.StatusIdle
 	switch {
@@ -127,7 +127,7 @@ func (h *handle) meta() proto.SessionMeta {
 			Name: s.Name, Title: title, Phase: h.phase, Status: status,
 			Modified: h.modified, ReadOnly: !h.presentationWriterAvailable() || !h.ownerAvailable(), Error: h.failure,
 		},
-		Busy: routeBusy, Compacting: turnCompact,
+		Busy: routeBusy, Compacting: compacting,
 		Model: s.Model, Stats: s.Stats, Thinking: s.Thinking,
 		Working: h.working.View(), MessageCount: s.MessageCount,
 		Git: h.git, // replaced on change, never mutated

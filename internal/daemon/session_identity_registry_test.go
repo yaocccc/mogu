@@ -177,9 +177,9 @@ func (d scopedFakeDriver) DiscoveryNamespace() string { return d.ns }
 func TestAliasSharesLogicalSessionWithoutSecondWriter(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
-	fk := drivertest.New(drivertest.Config{})
-	key := fk.Seed("shared-1", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "shared history"}})
-	scoped := scopedFakeDriver{Fake: fk, ns: key.Namespace}
+	const ns = "ns-shared"
+	fk := drivertest.New(drivertest.Config{Namespace: ns})
+	scoped := scopedFakeDriver{Fake: fk, ns: ns}
 	reg, err := driver.NewRegistry(
 		driver.Instance{ID: "owner", Kind: "fake", Driver: scoped, Health: driver.Unavailable},
 		driver.Instance{ID: "alias", Kind: "fake", Driver: scoped, Health: driver.Ready},
@@ -189,6 +189,9 @@ func TestAliasSharesLogicalSessionWithoutSecondWriter(t *testing.T) {
 	s, err := New(Config{Token: "test-token", StateDir: filepath.Join(root, "state"), Cwd: root, Backends: reg, ColdGrace: time.Hour, NoPlanUsage: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
+
+	s.scanner.Close() // prevent the alias from observing the key before the owner
+	key := fk.Seed("shared-1", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "shared history"}})
 
 	// Same NativeKey observed under two configured instances yields one logical
 	// session; disabling the owner leaves an alias with matching namespace as a
@@ -248,7 +251,6 @@ func TestOpenDuringMidPublicationDraftReturnsBindingChanged(t *testing.T) {
 
 			root := t.TempDir()
 			fk := drivertest.New(drivertest.Config{})
-			key := fk.Seed("draft-1", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "draft turn"}})
 			reg, err := driver.NewRegistry(driver.Instance{ID: "inst", Kind: "fake", Driver: fk, Health: driver.Ready})
 			require.NoError(t, err)
 
@@ -256,6 +258,8 @@ func TestOpenDuringMidPublicationDraftReturnsBindingChanged(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = s.Close() })
 
+			s.scanner.Close() // prevent discovery from binding the key before CommitCreate
+			key := fk.Seed("draft-1", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "draft turn"}})
 			intent := catalog.Intent{OperationID: "create-" + string(phase), Instance: "inst", Kind: key.Kind, Namespace: key.Namespace, CWD: root}
 			_, err = s.index.BeginCreate(ctx, intent)
 			require.NoError(t, err)
