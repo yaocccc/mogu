@@ -61,9 +61,7 @@ func (h *handle) openRouteWriter(m catalog.Member, then func(error)) {
 				h.source = m.Instance
 				h.state.ID = m.Key.ID
 				h.phase = proto.PhaseLive
-				if w.ExecutionPolicy().ResetFailureOnOpen {
-					h.failure = ""
-				}
+				h.failure = ""
 				h.routes.trustDir = dir
 				h.watchRoute(w)
 				if drift || proofErr != nil {

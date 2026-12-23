@@ -75,7 +75,7 @@ func (b *sessionBinding) recordActivity(ev driver.Event, tail string) bool {
 		ev.State.Panel != nil && *ev.State == (driver.StateUpdate{Panel: ev.State.Panel}) {
 		return false
 	}
-	if ev.Kind == driver.HistoryStable && b.writer.ExecutionPolicy().DelayedHistoryStable && ev.ItemID != "" && ev.ItemID == tail {
+	if ev.Kind == driver.HistoryStable && ev.ItemID != "" && ev.ItemID == tail {
 		return false
 	}
 	b.activity++

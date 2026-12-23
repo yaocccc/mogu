@@ -107,7 +107,7 @@ func (h *handle) proveTransfer(j *routeInput, deadline time.Time, retry bool) {
 				// new history read on this writer permits one fresh proof,
 				// never use of the raced text or a retry after Redirect.
 				newRead := !reading && (h.routes.history.active() || h.routes.tail != tail)
-				if retry && j.op.OriginID == "" && w != nil && w.ExecutionPolicy().DelayedHistoryStable &&
+				if retry && j.op.OriginID == "" && w != nil &&
 					h.routes.activity == activity+1 && newRead && time.Now().Before(deadline) {
 					h.proveTransfer(j, deadline, false)
 					return

@@ -21,14 +21,11 @@ func (d *Driver) DashboardSource(owner driver.Driver) (string, session.ActivityS
 
 func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 	return driver.ExecutionPolicy{
-		DeferNextSelection:   true,
-		UnkeyedTurns:         true,
-		PrimaryStopQueue:     true,
-		DelayedHistoryStable: true,
-		EOF:                  driver.FencedReleaseOnEOF,
-		FenceCleanupFailure:  true,
-		ResetFailureOnOpen:   true,
-		RetireUnwatched:      true,
+		UnkeyedTurns:        true,
+		PrimaryStopQueue:    true,
+		EOF:                 driver.FencedReleaseOnEOF,
+		FenceCleanupFailure: true,
+		RetireUnwatched:     true,
 	}
 }
 

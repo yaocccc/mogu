@@ -2,17 +2,16 @@ package driver
 
 // ExecutionPolicy describes native writer semantics, not user capabilities.
 // Declarations must be stable for an instance; the controller snapshots them
-// for each generation. The zero value opts into no special handling.
+// for each generation. The zero value opts into no special handling:
+// CheckNext-driven selection deferral, duplicate HistoryStable filtering, and
+// failure reset on healthy open are built-in daemon rules.
 type ExecutionPolicy struct {
-	DeferNextSelection   bool // publish only after the retryable next preflight
-	UnkeyedTurns         bool // pair admitted start/end edges and require independent idle proof
-	PrimaryStopQueue     bool // primary file owner waits for abort and retained queue clearance
-	LateTurnReceipt      bool // an interrupted send can still prove a turn ID
-	DelayedHistoryStable bool // the current leaf's proof can trail settlement
+	UnkeyedTurns     bool // pair admitted start/end edges and require independent idle proof
+	PrimaryStopQueue bool // primary file owner waits for abort and retained queue clearance
+	LateTurnReceipt  bool // an interrupted send can still prove a turn ID
 
 	EOF                 EOFPolicy
 	FenceCleanupFailure bool
-	ResetFailureOnOpen  bool
 	RetireUnwatched     bool
 }
 
