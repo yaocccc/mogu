@@ -425,7 +425,8 @@ func TestColdHandoffRejectsChangedNativeCWD(t *testing.T) {
 			return snap.Meta.Phase == proto.PhaseCold
 		})
 
-		// Keep native thread ID unchanged on disk, mutate only its cwd.
+		// Keep the indexed source stable so handoff itself checks the changed cwd.
+		e.s.StopDiscovery()
 		matches, err := filepath.Glob(filepath.Join(e.cxHome, "fixture-threads", "*.json"))
 		require.NoError(t, err)
 		require.That(t, len(matches) == 1, matches)
