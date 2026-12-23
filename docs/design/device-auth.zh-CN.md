@@ -261,7 +261,7 @@ daemon 静态密钥对：首次启动时生成，私钥留在状态目录，权�
 ### 5.1 版本与线格式
 
 - [pairing.go](../../internal/proto/pairing.go) 中的 `AuthVersion` 从 2 升到 3，`/healthz` 随之返回 `"auth":3`。JSON 协议的 `Version` 不变。
-- 子协议换新名字，例如 `mogu.noise.v2`。写作基线时 daemon 要求升级请求恰好只提供 `mogu.noise.v1` 这一个子协议，否则返回 HTTP `401`（注：此后 RPC v4–v6 演进中，TCP `/ws` 改为要求按序提供 `mogu.noise.v1, mogu.rpc.v6`，`/pair` 仍只提供 `mogu.noise.v1`）。换名字之后，新旧两端不匹配会在 HTTP 升级这一步干净地失败，“严格匹配子协议、不降级协商”的规则也不用改。
+- 子协议换新名字，例如 `mogu.noise.v2`。写作基线时 daemon 要求升级请求恰好只提供 `mogu.noise.v1` 这一个子协议，否则返回 HTTP `401`（注：此后 RPC v4–v7 演进中，TCP `/ws` 改为要求按序提供 `mogu.noise.v1, mogu.rpc.v7`，`/pair` 仍只提供 `mogu.noise.v1`）。换名字之后，新旧两端不匹配会在 HTTP 升级这一步干净地失败，“严格匹配子协议、不降级协商”的规则也不用改。
 - 握手内的域分隔字符串都由子协议名派生，所以 `/pair` 的线格式会跟着变。新旧版本的配对同样互不兼容，与一次性切换是一致的。
 - `PairRequest` 新增设备公钥字段，`PairReply` 新增 daemon 公钥字段，都是只增不改。`credential` 字段保留定义，auth 3 的 daemon 不再填写。
 - 记录分片格式不变。

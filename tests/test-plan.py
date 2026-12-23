@@ -228,7 +228,7 @@ def map_web_e2e(path: str) -> tuple[bool, list[str]]:
         name = os.path.basename(path)
         if name in ("ContextDialog.vue", "HeaderStatus.vue"):
             return False, ["e2e/context.spec.mjs", "e2e/composer.spec.mjs"]
-        if name.startswith(("Route", "Model")) or name in ("HandoffHint.vue", "models.ts"):
+        if name.startswith(("Route", "Model")) or name == "models.ts":
             return False, ["e2e/composer.spec.mjs", "e2e/multi-backend.spec.mjs"]
         return False, ["e2e/composer.spec.mjs", "e2e/mobile-composer.spec.mjs"]
     if path.startswith("web/src/features/transcript/"):
@@ -263,6 +263,8 @@ def map_web_e2e(path: str) -> tuple[bool, list[str]]:
         return False, ["e2e/themes.spec.mjs"]
     if path.startswith("web/src/features/fork/"):
         return False, ["e2e/worker.spec.mjs", "e2e/transcript.spec.mjs", "e2e/sidebar.spec.mjs"]
+    if path.startswith("web/src/features/handoff/"):
+        return False, ["e2e/multi-backend.spec.mjs"]
     if path.startswith("web/src/shell/"):
         if os.path.basename(path) == "HeaderMenu.vue":
             return False, ["e2e/shell.spec.mjs", "e2e/archive.spec.mjs", "e2e/mobile-nav.spec.mjs"]

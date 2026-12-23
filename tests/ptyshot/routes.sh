@@ -20,7 +20,7 @@ mogu_daemon_start
 shot -- 'shot-on:创建项目' key:enter 'shot-on:cx · codex-fixture' \
   key:ctrl+l 'shot-on:▎ codex-fixture' key:shift+tab 'shot-on:3 models' key:enter \
   text:p6-pty-one key:enter 'shot-on:fixture action' text:y 'shot-on:fixture answer' \
-  text:/handoff key:enter 'shot-on:交接到其他后端' text:pi key:enter 'shot-on:# Conversation Handoff' \
+  text:/handoff key:enter 'shot-on:交接到其他后端' text:pi key:enter 'shot-on:## Current Request' \
   text:p6-pty-two key:enter 'shot-on:Fixture prompt completed' text:p6-unsent 'shot-on:p6-unsent' \
   'sh:touch "$MOGU_E2E/restart-request"' 'shot-on:已重新打开会话' 'shot-on:pi · fixture-model' > "$MOGU_E2E/screens.txt" &
 pid=$!
@@ -36,7 +36,7 @@ for text in p6-pty-one 'fixture answer' p6-pty-two 'Fixture prompt completed' p6
 done
 
 # Continue that target, then create a separate Pi session to open by file.
-shot -c -- 'shot-on:p6-pty-two' 'shot-on:Fixture prompt completed' key:ctrl+n key:ctrl+l 'shot-on:▎ fixture-model' key:enter \
+shot -c -- 'shot-on:p6-pty-two' 'shot-on:Fixture prompt completed' key:ctrl+n key:ctrl+l 'shot-on:tab/←→ 后端' key:shift+tab 'shot-on:▎ fixture-model' key:enter \
   text:p6-pure-pi key:enter 'shot-on:p6-pure-pi' 'shot-on:Fixture prompt completed' > "$MOGU_E2E/continue.txt"
 files=$(python3 - <<'PY'
 import json, os, uuid

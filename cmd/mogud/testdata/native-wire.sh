@@ -36,7 +36,7 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True) as 
     assert db.execute('select count(*), count(distinct logical_id) from native_sessions').fetchone() == (6,6)
     tables = {r[0] for r in db.execute("select name from sqlite_schema where type='table'")}
     assert {'segments','transfers','turn_targets'}.isdisjoint(tables)
-    assert db.execute("select count(*) from native_dispatch where origin_id<>''").fetchone() == (4,)
+    assert db.execute("select count(*) from native_dispatch where origin_id<>''").fetchone() == (0,)
 PYSQL
 printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"}]}\n' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" > "$MOGU_STATE_DIR/mogud.json"
 mogu_daemon_start

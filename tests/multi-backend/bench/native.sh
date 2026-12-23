@@ -31,6 +31,6 @@ db=sqlite3.connect((root/'state/sessions/index.sqlite').as_uri()+'?mode=ro',uri=
 assert db.execute('select count(*),count(distinct logical_id) from native_sessions').fetchone()==(31,31)
 tables = {r[0] for r in db.execute("select name from sqlite_schema where type='table'")}
 assert {'segments','transfers','turn_targets'}.isdisjoint(tables)
-assert db.execute("select count(*) from native_dispatch where origin_id<>''").fetchone()==(30,)
+assert db.execute("select count(*) from native_dispatch where origin_id<>''").fetchone()==(0,)
 print('31 native sends in 31 sessions, with 16 Pi starts, 15 Codex creates and zero resumes in', root)
 PY
