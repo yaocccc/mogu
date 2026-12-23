@@ -9,51 +9,36 @@ import (
 )
 
 type compactRequest struct {
-	peer    *peer
-	id      uint64
-	params  proto.CompactParams
-	inPlace bool
+	peer         *peer
+	id           uint64
+	instructions string
 }
 
 // Reserve the write slot across cold resume and the entire native operation.
-// Only writers with ordered command semantics may accept a pipeline; every
-// queued request is rechecked against the same owner before it executes.
+// A session allows at most one active compaction; concurrent or incompatible
+// requests fail busy immediately rather than entering a waiting queue.
 func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) error {
 	r := &h.routes
 	caps := h.ownerCapabilities()
-	if r.control.phase == controlCompact && caps.CompactInPlace && r.writer != nil {
-		if err := checkCompact(caps, v); err != nil {
-			return err
-		}
-		total := len(v.Instructions)
-		for _, c := range r.compactions {
-			total += len(c.params.Instructions)
-		}
-		if len(r.compactions) >= maxParkedCalls || total > rpcReadLimit {
-			return driver.ErrBusy
-		}
-		v.Target = &proto.ActionTarget{Phase: h.phase, BindingEpoch: r.epoch, SelectionVersion: r.version}
-		r.compactions = append(r.compactions, compactRequest{p, request, v, caps.CompactInPlace})
-		return nil
+	if err := checkCompact(caps, v.Instructions); err != nil {
+		return err
 	}
 	if h.compactBusy() {
 		return driver.ErrBusy
-	}
-	if err := checkCompact(caps, v); err != nil {
-		return err
 	}
 	m, err := h.nativeOwner(p, true)
 	if err != nil {
 		return err
 	}
-	r.control = routeControl{phase: controlCompact, compact: &compactRequest{p, request, v, caps.CompactInPlace}}
+	c := &compactRequest{peer: p, id: request, instructions: v.Instructions}
+	r.control = routeControl{phase: controlCompact, compact: c}
 	if r.writer == nil {
 		h.openRouteWriter(m, func(err error) {
 			if err != nil {
 				if errors.Is(err, driver.ErrBusy) {
 					err = problem(proto.CodeReadOnly, "native writer unavailable")
 				}
-				h.finishCompact(err)
+				h.finishCompact(c, err)
 				return
 			}
 			h.runCompact(m)
@@ -65,27 +50,10 @@ func (h *handle) compactRoute(p *peer, request uint64, v proto.CompactParams) er
 	return nil
 }
 
-func (h *handle) finishCompact(err error) {
+func (h *handle) finishCompact(c *compactRequest, err error) {
 	r := &h.routes
-	c := r.control.compact
-	r.control = routeControl{}
-	if err == nil && len(r.compactions) != 0 {
-		next := r.compactions[0]
-		r.compactions[0] = compactRequest{}
-		r.compactions = r.compactions[1:]
-		e := h.checkActionTarget(next.params.Target)
-		if e == nil {
-			e = h.compactRoute(next.peer, next.id, next.params)
-		}
-		if e != nil {
-			next.peer.reply(next.id, nil, routeError(e))
-		}
-	}
-	if r.control.phase != controlCompact {
-		for _, pending := range r.compactions {
-			pending.peer.reply(pending.id, nil, logicalUnavailable("binding_changed"))
-		}
-		r.compactions = nil
+	if r.control.phase == controlCompact && r.control.compact == c {
+		r.control = routeControl{}
 	}
 	h.publish()
 	c.peer.reply(c.id, nil, routeError(err))
@@ -96,11 +64,11 @@ func (h *handle) runCompact(m catalog.NativeRef) {
 	w, epoch, id := r.writer, r.epoch, h.logicalID
 	caps, request := h.ownerCapabilities(), r.control.compact
 	if !h.writerMatchesRef(m) {
-		h.finishCompact(logicalUnavailable("binding_changed"))
+		h.finishCompact(request, logicalUnavailable("binding_changed"))
 		return
 	}
-	if err := checkCompact(caps, request.params); err != nil {
-		h.finishCompact(err)
+	if err := checkCompact(caps, request.instructions); err != nil {
+		h.finishCompact(request, err)
 		return
 	}
 	draft := h.creation != nil
@@ -129,16 +97,22 @@ func (h *handle) runCompact(m catalog.NativeRef) {
 			err = h.s.index.CheckTail(ctx, id)
 		}
 		if err == nil {
-			err = w.Compact(ctx, request.params.Instructions)
+			err = w.Compact(ctx, request.instructions)
 		}
-		h.post(func() {
+		compactErr := func(detached bool) error {
 			switch {
 			case errors.Is(err, driver.ErrDeliveryUnknown):
-				err = logicalUnavailable("delivery_unknown")
-			case r.writer != w || r.epoch != epoch || h.logicalID != id || r.writeFenced():
-				err = logicalUnavailable("binding_changed")
+				return logicalUnavailable("delivery_unknown")
+			case detached || r.writer != w || r.epoch != epoch || h.logicalID != id || r.writeFenced():
+				return logicalUnavailable("binding_changed")
+			default:
+				return err
 			}
-			h.finishCompact(err)
-		})
+		}
+		if !h.post(func() {
+			h.finishCompact(request, compactErr(false))
+		}) {
+			request.peer.reply(request.id, nil, routeError(compactErr(true)))
+		}
 	})
 }

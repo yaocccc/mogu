@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,37 +18,114 @@ import (
 
 type controlDriver struct {
 	*drivertest.Fake
-	admitted, release chan struct{}
-	dequeues          atomic.Int32
+	mu                       sync.Mutex
+	openStarted, openRelease chan struct{}
+	openErr                  error
+	admitted, release        chan struct{}
+	compactErr               error
+	compactCalls             atomic.Int32
+	dequeues                 atomic.Int32
+	commandsCalls            atomic.Int32
+	stopCalls                atomic.Int32
 }
 
 type controlBinding struct {
 	driver.Binding
-	d *controlDriver
+	d      *controlDriver
+	closed atomic.Bool
 }
 
 func (d *controlDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	d.mu.Lock()
+	started, release, openErr := d.openStarted, d.openRelease, d.openErr
+	d.openStarted = nil
+	d.mu.Unlock()
+	if started != nil {
+		close(started)
+	}
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if openErr != nil {
+		return nil, openErr
+	}
 	b, err := d.Fake.Open(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return &controlBinding{b, d}, nil
+	return &controlBinding{Binding: b, d: d}, nil
 }
 
 func (b *controlBinding) CompactWritten(ctx context.Context, _ string, written chan<- struct{}) error {
-	close(written)
-	close(b.d.admitted)
-	select {
-	case <-b.d.release:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	b.d.compactCalls.Add(1)
+	if written != nil {
+		close(written)
 	}
+	b.d.mu.Lock()
+	admitted, release, compactErr := b.d.admitted, b.d.release, b.d.compactErr
+	b.d.mu.Unlock()
+	if admitted != nil {
+		select {
+		case <-admitted:
+		default:
+			close(admitted)
+		}
+	}
+	if release != nil {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if b.closed.Load() {
+		return driver.ErrClosed
+	}
+	return compactErr
+}
+
+func (b *controlBinding) Stop(ctx context.Context) error {
+	b.d.stopCalls.Add(1)
+	b.d.mu.Lock()
+	release := b.d.release
+	b.d.mu.Unlock()
+	if release != nil {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}
+	return b.Binding.Stop(ctx)
+}
+
+func (b *controlBinding) Commands(context.Context) ([]driver.Command, error) {
+	b.d.commandsCalls.Add(1)
+	return []driver.Command{{Name: "cmd", Source: "extension"}}, nil
 }
 
 func (b *controlBinding) Dequeue(context.Context) (driver.QueueSnapshot, error) {
 	b.d.dequeues.Add(1)
 	return driver.QueueSnapshot{}, nil
+}
+
+func (b *controlBinding) Close() error {
+	b.closed.Store(true)
+	b.d.mu.Lock()
+	release := b.d.release
+	b.d.mu.Unlock()
+	if release != nil {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}
+	return b.Binding.Close()
 }
 
 func TestControlSlotRejectsDequeueDuringCompact(t *testing.T) {
@@ -89,4 +167,188 @@ func TestControlSlotRejectsDequeueDuringCompact(t *testing.T) {
 	result, ok := replies[1]
 	require.That(t, ok && result == nil && len(replies) == 1, replies)
 	require.That(t, h.routes.control.phase == controlIdle && h.routes.writer == writer)
+}
+
+func configureControlCapabilities(t *testing.T, h *handle, caps driver.Capabilities) {
+	t.Helper()
+	h.file = ""
+	owner, err := h.s.backends.Writer(h.source)
+	require.NoError(t, err)
+	owner.Capabilities = caps
+	h.s.backends, err = driver.NewRegistry(owner)
+	require.NoError(t, err)
+	h.routes.presentation = presentationCache{
+		key: presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: h.routes.epoch},
+	}
+	h.routes.presentation.record(true, false, true)
+}
+
+func drainControlIdle(t *testing.T, h *handle) {
+	t.Helper()
+	for h.routes.control.phase != controlIdle || h.routes.stopping {
+		nextCodexPost(t, h)()
+	}
+}
+
+func TestCompactRejectsDuplicateWithoutPipeline(t *testing.T) {
+	d := &controlDriver{
+		Fake:     drivertest.New(drivertest.Config{Kind: "pi"}),
+		admitted: make(chan struct{}),
+		release:  make(chan struct{}),
+	}
+	f := newCatalogActor(t, d)
+	h := f.h
+	configureControlCapabilities(t, h, driver.Capabilities{
+		Compact: true, CompactInstructions: true, Commands: true, Dequeue: true, Fork: true,
+	})
+	h.routes.live.state.Queue = &driver.QueueSnapshot{Steering: []string{"native"}}
+
+	require.NoError(t, h.compactRoute(f.p, 1, proto.CompactParams{Instructions: "first"}))
+	waitIndexedTitle(t, d.admitted, 3*time.Second, "compact did not cross write barrier")
+	meta := h.meta()
+	require.That(t, meta.Compacting && meta.Busy && meta.Status == proto.StatusWorking, meta)
+	require.That(t, !meta.Actions.Compact && !meta.Actions.CompactInstructions && !meta.Actions.Commands && !meta.Actions.Dequeue && !meta.Actions.Fork, meta.Actions)
+
+	for _, params := range []proto.CompactParams{{}, {Instructions: "second"}} {
+		err := h.compactRoute(f.p, 2, params)
+		require.That(t, errors.Is(err, driver.ErrBusy), "duplicate compact did not return busy:", err)
+	}
+	require.That(t, errors.Is(h.routeCommands(f.p, 3), driver.ErrBusy), "commands during compact did not return busy")
+	require.That(t, errors.Is(h.routeDequeue(f.p, 4), driver.ErrBusy), "dequeue during compact did not return busy")
+	require.That(t, d.compactCalls.Load() == 1 && d.commandsCalls.Load() == 0 && d.dequeues.Load() == 0,
+		d.compactCalls.Load(), d.commandsCalls.Load(), d.dequeues.Load())
+
+	close(d.release)
+	drainControlIdle(t, h)
+	replies := f.replies()
+	require.That(t, len(replies) == 1 && replies[1] == nil, replies)
+	require.That(t, h.routes.control.phase == controlIdle && d.compactCalls.Load() == 1, h.routes.control, d.compactCalls.Load())
+	after := h.meta()
+	require.That(t, !after.Compacting && !after.Busy && after.Actions.Compact && after.Actions.CompactInstructions, after)
+
+	// A subsequent sequential compaction succeeds cleanly without lingering state.
+	d.admitted, d.release = nil, nil
+	require.NoError(t, h.compactRoute(f.p, 5, proto.CompactParams{Instructions: "sequential"}))
+	drainControlIdle(t, h)
+	replies = f.replies()
+	require.That(t, len(replies) == 1 && replies[5] == nil && d.compactCalls.Load() == 2, replies, d.compactCalls.Load())
+	require.That(t, h.routes.control.phase == controlIdle)
+}
+
+func TestCompactColdOpenRejectsDuplicateAndReleasesOnFailure(t *testing.T) {
+	d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
+	f := newCatalogActor(t, d)
+	h := f.h
+	configureControlCapabilities(t, h, driver.Capabilities{
+		Compact: true, CompactInstructions: true, Commands: true, Fork: true,
+	})
+	// Detach the initial writer to put the handle in a cold, reopenable state.
+	require.NoError(t, h.routes.writer.Close())
+	h.routes.detachWriter()
+	h.phase = proto.PhaseCold
+
+	openStarted := make(chan struct{})
+	openRelease := make(chan struct{})
+	d.mu.Lock()
+	d.openStarted, d.openRelease, d.openErr = openStarted, openRelease, errors.New("cold open boom")
+	d.mu.Unlock()
+
+	require.NoError(t, h.compactRoute(f.p, 1, proto.CompactParams{Instructions: "cold"}))
+	waitIndexedTitle(t, openStarted, 3*time.Second, "cold writer open did not start")
+	meta := h.meta()
+	require.That(t, h.routes.control.phase == controlCompact && meta.Compacting && meta.Busy && !meta.Actions.Compact && !meta.Actions.Commands && !meta.Actions.Fork, meta)
+	require.That(t, errors.Is(h.compactRoute(f.p, 2, proto.CompactParams{}), driver.ErrBusy), "duplicate compact during cold open did not return busy")
+	require.That(t, errors.Is(h.routeCommands(f.p, 3), driver.ErrBusy), "commands during cold compact open did not return busy")
+
+	close(openRelease)
+	drainControlIdle(t, h)
+	replies := f.replies()
+	require.That(t, len(replies) == 1 && replies[1] != nil, replies)
+	require.That(t, h.routes.control.phase == controlIdle && h.routes.opening == "" && h.routes.writer == nil && d.compactCalls.Load() == 0,
+		h.routes.control, h.routes.opening, d.compactCalls.Load())
+	h.routes.presentation = presentationCache{key: presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: h.routes.epoch}}
+	h.routes.presentation.record(true, false, true)
+	require.That(t, !h.meta().Compacting && !h.meta().Busy && h.meta().Actions.Compact, h.meta())
+
+	// Retry once cold open succeeds: writer opens once and single compaction completes.
+	d.mu.Lock()
+	d.openRelease, d.openErr = nil, nil
+	d.mu.Unlock()
+	require.NoError(t, h.compactRoute(f.p, 4, proto.CompactParams{Instructions: "retry"}))
+	drainControlIdle(t, h)
+	replies = f.replies()
+	require.That(t, len(replies) == 1 && replies[4] == nil && d.compactCalls.Load() == 1 && h.routes.writer != nil && h.phase == proto.PhaseLive,
+		replies, d.compactCalls.Load(), h.phase)
+	h.routes.presentation = presentationCache{key: presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: h.routes.epoch}}
+	h.routes.presentation.record(true, false, true)
+	require.That(t, !h.meta().Compacting && !h.meta().Busy && h.meta().Actions.Compact, h.meta())
+}
+
+func TestCompactFailureAbortAndWriterExitReleaseControlState(t *testing.T) {
+	for _, mode := range []string{"failure", "abort", "writer_exit"} {
+		t.Run(mode, func(t *testing.T) {
+			d := &controlDriver{
+				Fake:     drivertest.New(drivertest.Config{Kind: "pi"}),
+				admitted: make(chan struct{}),
+				release:  make(chan struct{}),
+			}
+			if mode == "failure" || mode == "abort" {
+				d.compactErr = errors.New("compact " + mode)
+			}
+			f := newCatalogActor(t, d)
+			h := f.h
+			configureControlCapabilities(t, h, driver.Capabilities{Compact: true, CompactInstructions: true})
+
+			require.NoError(t, h.compactRoute(f.p, 1, proto.CompactParams{}))
+			waitIndexedTitle(t, d.admitted, 3*time.Second, "compact did not cross write barrier")
+			require.That(t, errors.Is(h.compactRoute(f.p, 2, proto.CompactParams{}), driver.ErrBusy), "duplicate compact accepted")
+
+			switch mode {
+			case "failure":
+				close(d.release)
+				drainControlIdle(t, h)
+			case "abort":
+				h.abortRouteWriter(f.p, sessionCall{Frame: proto.Frame{ID: 3}})
+				drainControlIdle(t, h)
+				require.That(t, d.stopCalls.Load() == 1, "abort did not reach writer")
+			case "writer_exit":
+				require.NoError(t, h.routes.writer.Close())
+				drainControlIdle(t, h)
+			}
+
+			replies := f.replies()
+			require.That(t, replies[1] != nil && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
+			require.That(t, h.routes.control.phase == controlIdle && !h.meta().Compacting && !h.meta().Busy, h.routes.control, h.meta())
+			if mode != "writer_exit" {
+				d.admitted, d.release, d.compactErr = nil, nil, nil
+				require.NoError(t, h.compactRoute(f.p, 4, proto.CompactParams{}))
+				drainControlIdle(t, h)
+				nextReplies := f.replies()
+				require.That(t, nextReplies[4] == nil && d.compactCalls.Load() == 2 && h.routes.control.phase == controlIdle,
+					nextReplies, d.compactCalls.Load())
+			}
+		})
+	}
+}
+
+func TestNativeCompactionBlocksDuplicateCompact(t *testing.T) {
+	d := &controlDriver{Fake: drivertest.New(drivertest.Config{Kind: "pi"})}
+	f := newCatalogActor(t, d)
+	h := f.h
+	configureControlCapabilities(t, h, driver.Capabilities{Compact: true, CompactInstructions: true})
+
+	on := true
+	h.routes.live.state.Compacting = &on
+	meta := h.meta()
+	require.That(t, meta.Compacting && !meta.Actions.Compact && !meta.Actions.CompactInstructions, meta)
+	require.That(t, errors.Is(h.compactRoute(f.p, 1, proto.CompactParams{}), driver.ErrBusy), "compact allowed during native compaction")
+	require.That(t, d.compactCalls.Load() == 0, "native compact called during active native compaction")
+
+	off := false
+	h.routes.live.state.Compacting = &off
+	require.That(t, !h.meta().Compacting && h.meta().Actions.Compact, h.meta())
+	require.NoError(t, h.compactRoute(f.p, 2, proto.CompactParams{}))
+	drainControlIdle(t, h)
+	replies := f.replies()
+	require.That(t, len(replies) == 1 && replies[2] == nil && d.compactCalls.Load() == 1, replies, d.compactCalls.Load())
 }

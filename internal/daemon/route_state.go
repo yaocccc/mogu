@@ -17,7 +17,6 @@ type routeExecution struct {
 	unkeyedStarted bool
 	stopping       bool // transient send fence until StopChecked returns
 	control        routeControl
-	compactions    []compactRequest
 	settle         *routeSettlement
 	wasBusy        bool
 	startedInput   string // last unkeyed steer/follow-up with a Started ACK
@@ -60,17 +59,17 @@ func (h *handle) mutationBlocked() bool {
 
 // routeDisplayBusy derives the user-facing run/compaction busy flags without
 // mutating actor state, shared by lifecycle cleanup and metadata projection.
-func (h *handle) routeDisplayBusy() (routeBusy, turnCompact, stopped bool) {
+func (h *handle) routeDisplayBusy() (routeBusy, compacting, stopped bool) {
 	r := &h.routes
-	turnCompact = r.control.phase == controlCompact && !r.control.compact.inPlace
-	routeBusy = r.stopping || r.sending != nil || len(r.turns) != 0 || turnCompact
+	compacting = r.control.phase == controlCompact
+	routeBusy = r.stopping || r.sending != nil || len(r.turns) != 0 || compacting
 	if p := r.settle; p != nil && p.retained && !r.unkeyedStarted && p.next == nil {
 		// Only the terminated run is idle. Its receipts still fence admission.
 		stopped = true
-		routeBusy = r.stopping || r.sending != nil || turnCompact
+		routeBusy = r.stopping || r.sending != nil || compacting
 	}
 	routeBusy = routeBusy || h.observingRun()
-	return routeBusy, turnCompact, stopped
+	return routeBusy, compacting, stopped
 }
 
 func (h *handle) routeAdmissionBusy() bool {

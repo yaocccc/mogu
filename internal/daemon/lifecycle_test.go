@@ -100,10 +100,10 @@ func TestExtensionUIRemainsAuthoritative(t *testing.T) {
 	require.That(t, len(a.snapshot(i.Session).Meta.Dialogs) == 0, "cancel did not clear dialog")
 }
 
-// Concurrent response waits must not reorder commands from one input stream.
-// Compact carries a distinct marker and uses the direct Pi command path;
-// routed turns would instead test the bounded, serialized input queue.
-func TestPipelinedCommandsReachPiInOrder(t *testing.T) {
+// Overlapping session.compact requests must not form a waiting pipeline:
+// every request either runs directly or fails immediately with busy, and only
+// accepted compactions reach Pi.
+func TestConcurrentCompactsDoNotPipeline(t *testing.T) {
 	f := setup(t, 0)
 	w := f.connect(t)
 	s := appliedPiSession(t, w)
@@ -111,12 +111,19 @@ func TestPipelinedCommandsReachPiInOrder(t *testing.T) {
 	for i := range 16 {
 		ids = append(ids, w.send(proto.MethodSessionCompact, proto.CompactParams{Session: s.Session, Instructions: fmt.Sprint(i)}))
 	}
-	for _, id := range ids {
-		w.mustWait(id, nil)
+	var accepted []string
+	for i, id := range ids {
+		err := w.wait(id, nil)
+		if err == nil {
+			accepted = append(accepted, fmt.Sprint(i))
+		} else {
+			require.Thatf(t, err.Code == proto.CodeBusy, "request %d returned %v instead of busy", i, err)
+		}
 	}
+	require.That(t, len(accepted) >= 1, "at least the first compaction must succeed")
 	calls := wireCommands(t, f.root, "compact")
-	require.Thatf(t, len(calls) == len(ids), "Pi received %d/%d requests", len(calls), len(ids))
+	require.Thatf(t, len(calls) == len(accepted), "Pi received %d calls for %d accepted compactions", len(calls), len(accepted))
 	for i, call := range calls {
-		require.Thatf(t, call["customInstructions"] == fmt.Sprint(i), "command %d delivered at %v", i, call["customInstructions"])
+		require.Thatf(t, call["customInstructions"] == accepted[i], "accepted compaction %d delivered %v, want %s", i, call["customInstructions"], accepted[i])
 	}
 }

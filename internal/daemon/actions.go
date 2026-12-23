@@ -45,24 +45,24 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 	settings := draft || !caps.RequireAppliedSelection || !h.hidden && c.applied && !r.hasWork()
 	compact := caps.Compact && settings && !h.compactBusy()
 	return proto.SessionActions{
-		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && r.control.phase != controlCompact,
-		Commands:            caps.Commands && settings && r.control.phase != controlOpening,
+		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && !r.control.opensWriter(),
+		Commands:            caps.Commands && settings && !r.control.opensWriter(),
 		Compact:             compact,
 		CompactInstructions: compact && caps.CompactInstructions,
-		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && len(m.Steering)+len(m.FollowUp) > 0,
+		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && !r.control.opensWriter() && len(m.Steering)+len(m.FollowUp) > 0,
 	}
 }
 
 func (h *handle) compactBusy() bool {
 	r := &h.routes
-	return r.hasWork() || r.settle != nil || r.mutating() || h.busy()
+	return r.hasWork() || r.settle != nil || r.mutating() || h.busy() || r.live.compacting()
 }
 
-func checkCompact(c driver.Capabilities, v proto.CompactParams) error {
+func checkCompact(c driver.Capabilities, instructions string) error {
 	if !c.Compact {
 		return logicalUnavailable("read_only")
 	}
-	if v.Instructions != "" && !c.CompactInstructions {
+	if instructions != "" && !c.CompactInstructions {
 		return problem(proto.CodeBadRequest, "custom compaction instructions are unavailable; use /compact without arguments")
 	}
 	return nil
