@@ -23,7 +23,17 @@ func TestNativeDriverContract(t *testing.T) {
 		r.config(t, `{"holdTurn":true}`)
 		absent, e := r.d.scope.Key("not-a-thread")
 		require.NoError(t, e)
-		return drivertest.Fixture{Driver: r.d, Key: k, Missing: absent, CWD: r.cwd, Text: "fixture answer"}
+		return drivertest.Fixture{
+			Driver:  r.d,
+			Key:     k,
+			Missing: absent,
+			CWD:     r.cwd,
+			Text:    "fixture answer",
+			HoldAck: func(t *testing.T) (driver.Input, func()) {
+				r.config(t, `{"holdTurn":true,"startAckAfterEnd":"ok"}`)
+				return driver.Input{OperationID: "barrier-op", Text: "hold-ack"}, nil
+			},
+		}
 	})
 }
 func TestNativeNoDowngrade(t *testing.T) {

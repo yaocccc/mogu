@@ -181,6 +181,10 @@ func (p *Pump) Handle(cmd Command, turn string) bool {
 	if cmd.ack != nil {
 		cmd.ack <- nil
 	}
+	// Release active ownership before closing or emitting so teardown paths
+	// (Withdraw/Close) never close a result channel twice or withdraw a prompt
+	// that failed to publish.
+	p.active = nil
 	if q != nil {
 		if q != next {
 			close(q.result)
@@ -188,11 +192,21 @@ func (p *Pump) Handle(cmd Command, turn string) bool {
 		end := q.current
 		end.Kind = driver.ApprovalEnded
 		if !p.Emit(end) {
+			if next != nil {
+				close(next.result)
+			}
 			return false
 		}
 	}
+	if next == nil {
+		return true
+	}
+	if !p.Emit(next.prompt(turn, input)) {
+		close(next.result)
+		return false
+	}
 	p.active = next
-	return next == nil || p.Emit(next.prompt(turn, input))
+	return true
 }
 
 // The public dialog contract excludes format characters and bare CR.

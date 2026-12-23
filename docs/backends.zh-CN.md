@@ -44,15 +44,17 @@
 | --- | --- | --- | --- |
 | `driver.ExecutionPolicyProvider` | `ExecutionPolicy` | [execution.go](../internal/daemon/driver/execution.go) | 声明稳定的原生写者语义（`DeferNextSelection`、`UnkeyedTurns`、`PrimaryStopQueue`、`LateTurnReceipt`、`EOF`、`FenceCleanupFailure`、`RetireUnwatched`）。 |
 | `driver.WriteBarrier` | `SendWritten` | [driver.go](../internal/daemon/driver/driver.go) | 原生写入尝试完成或被排除后关闭 `written`，在收到 ACK 前为后续写入定序。 |
-| `idleEvidence` 与后台检查 | `ConfirmIdle`, `BackgroundIdle` | [controller.go](../internal/daemon/execution/controller.go) | 活跃绑定空闲检查；空闲回收前 `ConfirmRelease` 会同时核验两者，无法确认空闲时保留写者。 |
-| `CheckNext` 预检 | `CheckNext` | [controller.go](../internal/daemon/execution/controller.go) | 出队下一条待派发操作前的只读预检。 |
+| `driver.IdleChecker` / `driver.BackgroundIdleChecker` | `ConfirmIdle`, `BackgroundIdle` | [execution.go](../internal/daemon/driver/execution.go) | 活跃绑定空闲检查；空闲回收前 `ConfirmRelease` 会同时核验两者，无法确认空闲时保留写者。 |
+| `driver.NextChecker` | `CheckNext` | [execution.go](../internal/daemon/driver/execution.go) | 出队下一条待派发 `next` 操作前的只读预检；返回 `driver.ErrBusy` 时允许重试。 |
+| `driver.TargetedStopper` | `StopOperation` | [execution.go](../internal/daemon/driver/execution.go) | 将 `StopChecked` 限定到已准入操作或原生轮次 ID；返回 `driver.ErrBusy` 会被控制器映射为 `execution.ErrStaleOperation`。 |
+| `driver.InitialLeafProvider` / `driver.InitialStateProvider` | `InitialLeaf`, `InitialState` | [execution.go](../internal/daemon/driver/execution.go) | 暴露 `Open` 期间已确认的初始原生叶节点和不可变展示快照，不等待额外后端 I/O。 |
 | `driver.DraftStore` | `InspectDraft`, `InspectDraftLeaf`, `FenceDraft`, `DiscardEmptyDraft` | [driver.go](../internal/daemon/driver/driver.go) | 校验草稿磁盘身份与叶节点、加围栏及清理空草稿（Pi）。 |
 
 接入新后端时 `driver.ExecutionPolicy` 的关键选择：
 
 - **轮次关联：** 若原生事件没有稳定轮次 ID（如 Pi，需配对起止边并依赖独立空闲证明），设 `UnkeyedTurns: true`；若被中断的 `Send` 仍可能返回原生轮次 ID（如 Codex），设 `LateTurnReceipt: true`。
 - **流结束与清理围栏：** 按需在 `driver.RetainOnEOF`（默认：标记失败并保留槽位）、`driver.ReleaseOnEOF`（Codex：标记失败并在未关闭时释放）和 `driver.FencedReleaseOnEOF`（Pi：将 `driver.BindingExited` 并入 EOF 并在清理期间维持围栏）之间选择 `EOF`；若清理失败必须继续围栏槽位，同时设 `FenceCleanupFailure: true`。
-- **预检与回收：** `DeferNextSelection`、`PrimaryStopQueue` 和 `RetireUnwatched` 仅在原生写者确有对应语义时启用（零值 `driver.ExecutionPolicy` 不启用任何特殊处理）。重复 `HistoryStable` 过滤与重开健康写者清除旧错均由 daemon 统一内置处理。
+- **预检与回收：** `DeferNextSelection`、`PrimaryStopQueue` 和 `RetireUnwatched` 仅在原生写者确有对应语义时启用（零值 `driver.ExecutionPolicy` 不启用任何特殊处理）。注意仅在绑定上实现 `driver.NextChecker` 并不会自动推迟选择发布：冷写者尚未打开时不存在绑定实例，因此需要等待预检再提交选择时必须显式声明 `DeferNextSelection: true`。重复 `HistoryStable` 过滤与重开健康写者清除旧错均由 daemon 统一内置处理。
 
 ### 历史、标题与对账
 
@@ -145,19 +147,21 @@
 
 ## 新增后端检查单
 
-1. **实现适配包。** 新建 `internal/daemon/backend/<kind>/`，实现 `driver.Driver`、`driver.Binding`、`driver.Capabilities`、`driver.ExecutionPolicy` 及原生协议能够可靠支持的可选接口；确保冷读无副作用并遵守 `Receipt.State`、`Input.ConfirmSettings` 与 `Close()` 不变量。
+1. **实现适配包。** 新建 `internal/daemon/backend/<kind>/`，实现 `driver.Driver`、`driver.Binding`、`driver.Capabilities`、`driver.ExecutionPolicy` 及原生协议能够可靠支持的可选接口；建议在 `capabilities.go` 中为驱动和绑定添加编译期接口断言（`var _ driver.<Interface> = ...`），确保冷读无副作用并遵守 `Receipt.State`、`Input.ConfirmSettings` 与 `Close()` 不变量。
 2. **添加工厂注册文件。** 新建 `internal/daemon/backend/<kind>.go`，在 `init()` 中调用 `register(Factory{...})`；配置 `Kind`、`Name`、可选 `Detect`（不要设置 `Implicit: true`，默认后端只能有一个）、`Check`、`Index`、`Projection`、`Storage`（仅匹配具体驱动指针）以及 `Tools` / `CustomNames`。
 3. **提供内嵌工具声明。** 新建 `internal/daemon/backend/tooldefs/<kind>/tools.json`（[声明式工具视图](tool-views.zh-CN.md)识别 `<kind>` 目标所必需；若工具使用 `server/tool` 寻址，设置 `{"qualifiedNames":true}`），按需附带 `card-*.json` `@host` 模板。
 4. **按需接入 `ask_question`。** 若支持交互式问卷，通过 `OpenRequest.IssueMCP` 接入 daemon 的 `writerMCP`（[mcp.go](../internal/daemon/mcp.go)）与 `internal/daemon/backend/questionnaire`，在启动失败、退出和 `Close()` 时撤销授权，并遵守 `OpenRequest.DisabledTools`（以及任何命令行排除开关）。
-5. **核对配置与自检。** 确认 `mogud.json` 的 `backends`（`"driver": "<kind>"`）、命令行覆盖项（`--backend-bin`、`--backend-root`、`--backend-arg`）以及 `mogud doctor` 无需改动核心 daemon、TUI 或 Web 代码即可工作。
+5. **核对配置与自检。** 复用现有能力与 `driver.ExecutionPolicy` 语义时，接入新后端无需修改任何中性核心 daemon（`backend/` 之外的 `internal/daemon`）、TUI 或 Web 生产文件；确认 `mogud.json` 的 `backends`（`"driver": "<kind>"`）、命令行覆盖项（`--backend-bin`、`--backend-root`、`--backend-arg`）以及 `mogud doctor` 直接生效。
 6. **补充假进程夹具与门禁测试。** 在 `tests/` 下添加隔离的假进程夹具，在 `internal/daemon/backend/<kind>/` 中补齐单元与契约测试，确认后端测试、架构门禁与 Web 边界测试全部通过。
 
 ## 一致性测试
 
-- **适配器契约套件：** [contract.go](../internal/daemon/driver/drivertest/contract.go) 中的 `drivertest.RunContract(t, fixture)` 对每个适配器夹具运行三组中性用例（参考 [contract_test.go](../internal/daemon/backend/codex/contract_test.go) 与 [driver_test.go](../internal/daemon/backend/pi/driver_test.go)）：
-  - `cold-open-send-stop`：冷读 `ReadHistory` 可见种子叶节点文本，带 `Resume` 的 `Open` 保持 `{Key, Epoch}`，`Send` 返回 `Accepted`，且 `Stop` 正常完成。
-  - `create-close`：新建 `Open` 分配独立且非空的 `Key.ID`，`Close()` 正常返回，随后再次 `Send` 返回错误并标记 `NotWritten`。
-  - `missing-cold-session`：对格式合法但不存在的键执行冷读 `ReadHistory` 返回 `driver.ErrNotFound`。
+- **适配器契约套件：** [contract.go](../internal/daemon/driver/drivertest/contract.go) 中的 `drivertest.RunContract(t, fixture)` 对每个适配器夹具运行五组中性用例（参考 [contract_test.go](../internal/daemon/backend/codex/contract_test.go) 与 [driver_test.go](../internal/daemon/backend/pi/driver_test.go)）：
+  - `cold-open-send-stop`：冷读 `ReadHistory` 返回种子叶节点、`Through` 与 `Fingerprint`；带 `Resume` 的 `Open` 保持 `{Key, Epoch}` 并先发出 `IdentityReady`；可选 `driver.IdleChecker` / `driver.LiveHistoryReader` 在发送前状态一致；`Send`（或 `driver.WriteBarrier.SendWritten` 并关闭 `written`）返回带有效 `Disposition` 的 `Accepted`；`Stop` 成功，且 `Close()` 返回前已关闭 `Events()`（事件归属与 `Seq` 严格单调）并支持幂等二次关闭。
+  - `create-close`：新建 `Open` 分配独立非空的 `Key.ID` 并先发出 `IdentityReady`；`Close()` 幂等且返回前关闭 `Events()`；关闭后 `Send` / `SendWritten` 返回错误且 `NotWritten`（同时关闭 `written`），`Stop` 与可选 `ConfirmIdle` / `ReadLiveHistory` 均拒绝执行。
+  - `missing-cold-session`：对格式合法但不存在的键执行冷读 `ReadHistory`（以及可选 `driver.SpanReader.ReadSpans`）返回 `driver.ErrNotFound`。
+  - `cold-reads`：校验 `Discover` 分页可发现种子会话与 `CWD`、`Models` 正常返回、可选 `driver.SpanReader.ReadSpans` 与 `ReadHistory` 一致，以及 `ReadHistory`、`Discover`、`Models` 在已取消上下文下返回 `context.Canceled`。
+  - `write-barrier`：当夹具提供可选的 `Fixture.HoldAck` 门禁时，通过 `drivertest.VerifyWriteBarrier` 在阻塞原生 ACK 的条件下验证 `driver.WriteBarrier.SendWritten` 先于 ACK 关闭 `written`、`Stop` 可在 ACK 到达前执行，且放行 ACK 后返回有效 `Accepted` 回执。
 - **daemon 装配测试：** 使用 [fake.go](../internal/daemon/driver/drivertest/fake.go) 中的可编程内存假驱动验证执行策略、投递回执、空闲回收与交接逻辑，无需拉起真实进程。
 - **边界与分层验证：** 每次新增或重命名后端 kind 时同步运行 `internal/archtest` 与 Web 边界测试；隔离测试环境与分层验证命令见[测试指南](testing.zh-CN.md)。
 

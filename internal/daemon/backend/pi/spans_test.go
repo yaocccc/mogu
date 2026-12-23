@@ -3,7 +3,6 @@
 package pi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -50,9 +49,7 @@ func TestMultiBackendPiIdleEvidence(t *testing.T) {
 			t.Setenv("MOGU_TEST_NATIVE_IDLE", tc.mode)
 			b := f.resume(t, t.Context())
 			defer b.Close()
-			ok, e := b.(interface {
-				ConfirmIdle(context.Context) (bool, error)
-			}).ConfirmIdle(t.Context())
+			ok, e := b.(driver.IdleChecker).ConfirmIdle(t.Context())
 			require.That(t, ok == tc.idle && (e != nil) == tc.invalid, ok, e)
 		})
 	}

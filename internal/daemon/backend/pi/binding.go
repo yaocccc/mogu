@@ -24,7 +24,6 @@ type binding struct {
 	guard   *identityGuard
 	src     driver.Source
 	verify  func(context.Context) error
-	prepare func(context.Context, driver.Input) error
 	sending sync.Mutex
 	events  chan driver.Event
 	done    chan struct{}
@@ -37,13 +36,13 @@ type binding struct {
 	questions  questionnaire.Inbox
 	releaseMCP func()
 
-	initial     *driver.StateUpdate
-	initialLeaf string
-	settings    chan *driver.StateUpdate
-	activity    chan readActivity
-	refresh     func(context.Context, *stateRead, view.Stats) driver.StateUpdate
-	reserved    bool
-	draft       bool
+	initial      *driver.StateUpdate
+	initialLeaf  string
+	settings     chan *driver.StateUpdate
+	activity     chan readActivity
+	refreshStats bool
+	reserved     bool
+	draft        bool
 }
 
 func newBinding(c *rpc.Client, src driver.Source, verify func(context.Context) error) *binding {
@@ -127,10 +126,10 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 		return notWritten, driver.ErrUnavailable
 	}
 	if input.Provider != "" || input.Model != "" || input.Thinking != "" || len(input.Images) > 0 || input.Intent != "" {
-		if b.prepare == nil {
+		if b.d == nil || b.guard == nil {
 			return notWritten, driver.ErrUnavailable
 		}
-		if err := b.prepare(ctx, input); err != nil {
+		if err := b.prepareRoute(ctx, input); err != nil {
 			return notWritten, safeBindingError(err)
 		}
 	}
@@ -320,10 +319,10 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 			}
 		}
 		inbox := questions.Inbox(b.questions)
-		if b.refresh != nil && refreshed == nil && events.request != nil {
+		if b.refreshStats && refreshed == nil && events.request != nil {
 			reading = events.startRead()
 			refreshed = make(chan driver.StateUpdate, 1)
-			go func() { refreshed <- b.refresh(ctx, reading, stats) }()
+			go func() { refreshed <- b.refreshState(ctx, reading, stats) }()
 		}
 		activity := b.activity
 		if events.received < b.c.EnqueuedEvents() {

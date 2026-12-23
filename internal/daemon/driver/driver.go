@@ -155,8 +155,7 @@ type OpenRequest struct {
 	NewToolUsage func() ToolUsageObserver
 	// IssueMCP optionally authorizes a writer's question host. The adapter
 	// must revoke on launch failure, exit and close, never reuse a grant.
-	IssueMCP    func(askquestion.Host) (endpoint, token string, revoke func(), err error)
-	SharedSpeed bool // enabled by the controller only for a declared preference
+	IssueMCP func(askquestion.Host) (endpoint, token string, revoke func(), err error)
 }
 
 // ToolUsageObserver consumes named tool details, not native event envelopes.

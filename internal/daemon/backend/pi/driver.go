@@ -235,8 +235,12 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	if err != nil {
 		return fail(err)
 	}
-	var state struct{ SessionFile, SessionID, Cwd string }
-	if json.Unmarshal(data, &state) != nil || state.SessionFile != path || state.SessionID == "" || r.Resume != nil && state.SessionID != expected.ID || state.Cwd != "" && (!filepath.IsAbs(state.Cwd) || filepath.Clean(state.Cwd) != cwd) {
+	expectedID := ""
+	if r.Resume != nil {
+		expectedID = expected.ID
+	}
+	sessionID, ok := decodeStateIdentity(data, path, expectedID, cwd)
+	if !ok {
 		return fail(fmt.Errorf("Pi reported an unexpected session: %w", driver.ErrHistory))
 	}
 	if err = d.check(rel, false); err != nil {
@@ -257,12 +261,12 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		if err != nil && !partial {
 			return fail(err)
 		}
-		if !os.SameFile(now, info) || now.Size() < info.Size() || !partial && (h.ID != state.SessionID || !filepath.IsAbs(h.Cwd) || filepath.Clean(h.Cwd) != cwd) {
+		if !os.SameFile(now, info) || now.Size() < info.Size() || !partial && (h.ID != sessionID || !filepath.IsAbs(h.Cwd) || filepath.Clean(h.Cwd) != cwd) {
 			return fail(driver.ErrHistory)
 		}
 		info = now
 	}
-	key, err := d.key(rel, state.SessionID, info)
+	key, err := d.key(rel, sessionID, info)
 	if err != nil {
 		return fail(err)
 	}
@@ -305,7 +309,6 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	b := newBinding(c, driver.Source{Key: key, Epoch: r.Epoch}, guard.check)
 	b.d, b.cwd, b.guard, b.draft = d, cwd, guard, recordLease
-	b.prepare = b.prepareRoute
 	b.dialogs.isolateConflicts = d.cfg.FileAliases
 	b.initial, events.initialName = initialDisplay(data)
 	if b.initial != nil && b.initial.Model != nil {
@@ -342,7 +345,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	if b.initial != nil && b.initial.Model != nil {
 		events.window = b.initial.Model.ContextWindow
-		b.refresh = b.refreshState
+		b.refreshStats = true
 	}
 	b.reserved = r.CreatePath != "" && info.Size() == 0
 	b.history = b.ReadLiveHistory

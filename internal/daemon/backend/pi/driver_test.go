@@ -168,7 +168,24 @@ func TestMultiBackendPiContract(t *testing.T) {
 		t.Setenv("MOGU_TEST_PI_ACK", "started")
 		missing := f.k
 		missing.Discriminator = "0.0:missing.jsonl"
-		return drivertest.Fixture{Driver: f.d, Key: f.k, Missing: missing, CWD: f.cwd, Text: "native seed"}
+		return drivertest.Fixture{
+			Driver:  f.d,
+			Key:     f.k,
+			Missing: missing,
+			CWD:     f.cwd,
+			Text:    "native seed",
+			HoldAck: func(t *testing.T) (driver.Input, func()) {
+				return driver.Input{OperationID: "barrier-op", Text: "/controller-before-ack"}, func() {
+					controls, err := filepath.Glob(filepath.Join(f.root, "control-*.jsonl"))
+					require.That(t, err == nil && len(controls) == 1, controls, err)
+					file, err := os.OpenFile(controls[0], os.O_APPEND|os.O_WRONLY, 0600)
+					require.NoError(t, err)
+					_, err = file.WriteString(`{"type":"fixture_prompt_response","success":true,"data":{"disposition":"started"}}` + "\n")
+					require.NoError(t, err)
+					require.NoError(t, file.Close())
+				}
+			},
+		}
 	})
 }
 func TestMultiBackendPiFixedBoundary(t *testing.T) {

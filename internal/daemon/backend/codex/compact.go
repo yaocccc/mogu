@@ -16,8 +16,6 @@ type compactTurn struct {
 	result   chan error
 }
 
-func (b *binding) Compact(ctx context.Context) error { return b.CompactWritten(ctx, "", nil) }
-
 func (b *binding) CompactWritten(ctx context.Context, instructions string, written chan<- struct{}) (err error) {
 	if instructions != "" {
 		if written != nil {

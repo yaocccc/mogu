@@ -9,6 +9,31 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
+var (
+	_ driver.Driver                  = (*Driver)(nil)
+	_ driver.ExecutionPolicyProvider = (*Driver)(nil)
+	_ driver.RouteCatalog            = (*Driver)(nil)
+	_ driver.PublicHistory           = (*Driver)(nil)
+	_ driver.SpanReader              = (*Driver)(nil)
+	_ driver.Forker                  = (*Driver)(nil)
+	_ driver.TitleReader             = (*Driver)(nil)
+	_ driver.CachedTitleReader       = (*Driver)(nil)
+	_ driver.TurnEvidenceReader      = (*Driver)(nil)
+	_ driver.AccountProvider         = (*Driver)(nil)
+	_ driver.UsageProvider           = (*Driver)(nil)
+
+	_ driver.Binding               = (*binding)(nil)
+	_ driver.WriteBarrier          = (*binding)(nil)
+	_ driver.IdleChecker           = (*binding)(nil)
+	_ driver.BackgroundIdleChecker = (*binding)(nil)
+	_ driver.TargetedStopper       = (*binding)(nil)
+	_ driver.LiveHistoryReader     = (*binding)(nil)
+	_ driver.LiveCatalog           = (*binding)(nil)
+	_ driver.Compactor             = (*binding)(nil)
+	_ driver.Forker                = (*binding)(nil)
+	_ driver.Responder             = (*binding)(nil)
+)
+
 // StorageRoot returns the native scope's pinned path for duplicate detection
 // and preview exclusion, without resolving a configured symlink again.
 func (d *Driver) StorageRoot() string { return d.scope.Root() }

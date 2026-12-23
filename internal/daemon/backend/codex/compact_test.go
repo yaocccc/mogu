@@ -19,7 +19,7 @@ func TestNativeCompact(t *testing.T) {
 			r, b := openConfigured(t, cfg)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			require.NoError(t, b.Compact(ctx))
+			require.NoError(t, b.CompactWritten(ctx, "", nil))
 			start := waitKind(t, b, driver.TurnStarted)
 			stable := waitKind(t, b, driver.HistoryStable)
 			end := waitKind(t, b, driver.TurnEnded)
@@ -40,9 +40,9 @@ func TestCompactFailureAndRejection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	r.config(t, `{"rejectCompact":true}`)
-	require.That(t, errors.Is(b.Compact(ctx), driver.ErrUnavailable), "rejection not reported")
+	require.That(t, errors.Is(b.CompactWritten(ctx, "", nil), driver.ErrUnavailable), "rejection not reported")
 	r.config(t, `{"failTurn":true}`)
-	err := b.Compact(ctx)
+	err := b.CompactWritten(ctx, "", nil)
 	require.That(t, err != nil && !errors.Is(err, driver.ErrDeliveryUnknown), err)
 	require.That(t, waitKind(t, b, driver.TurnEnded).Outcome == "failed", "wrong terminal outcome")
 	idle, err := b.ConfirmIdle(ctx)
@@ -56,7 +56,7 @@ func TestCompactReceiptAtExit(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			result := make(chan error, 1)
-			go func() { result <- b.Compact(ctx) }()
+			go func() { result <- b.CompactWritten(ctx, "", nil) }()
 			select {
 			case <-b.c.Done():
 			case <-ctx.Done():
@@ -88,14 +88,14 @@ func TestCompactUnknownNoReplay(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			result := make(chan error, 1)
-			go func() { result <- b.Compact(ctx) }()
+			go func() { result <- b.CompactWritten(ctx, "", nil) }()
 			if cfg == `{"withholdTerminal":true}` {
 				waitKind(t, b, driver.TurnStarted)
 				cancel()
 			}
 			err := <-result
 			require.That(t, errors.Is(err, driver.ErrDeliveryUnknown), err)
-			err = b.Compact(t.Context())
+			err = b.CompactWritten(t.Context(), "", nil)
 			require.That(t, err != nil && r.count(t, "thread/compact/start") == 1, "allowed another write after unknown delivery", err)
 		})
 	}

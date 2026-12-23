@@ -99,6 +99,30 @@ func TestDetachedStateReplaysWithoutSharingMutableState(t *testing.T) {
 	}
 }
 
+func TestPreparedSnapshotLiveSettingsRejectsDuplicateKeys(t *testing.T) {
+	for _, raw := range []string{
+		`{"model":{"provider":"p","id":"other"},"Model":{"id":"m"},"thinkingLevel":"low"}`,
+		`{"model":{"provider":"p","id":"other"},"model":{"provider":"p","id":"m"},"thinkingLevel":"low"}`,
+		`{"model":{"provider":"p","id":"other","ID":"m"},"thinkingLevel":"low"}`,
+		`{"model":{"provider":"p","id":"other","id":"m"},"thinkingLevel":"low"}`,
+		`{"model":{"provider":"other","Provider":"p","id":"m"},"thinkingLevel":"low"}`,
+		`{"model":{"provider":"other","provider":"p","id":"m"},"thinkingLevel":"low"}`,
+		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","ThinkingLevel":"high"}`,
+		`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low","thinkingLevel":"high"}`,
+	} {
+		var state State
+		p, err := state.SnapshotPreparation().Prepare(json.RawMessage(raw), nil, nil)
+		require.NoError(t, err)
+		_, _, _, ok := p.LiveSettings()
+		require.Thatf(t, !ok, "accepted ambiguous live settings: %s", raw)
+	}
+	var state State
+	p, err := state.SnapshotPreparation().Prepare(json.RawMessage(`{"model":{"provider":"p","id":"m"},"thinkingLevel":"low"}`), nil, nil)
+	require.NoError(t, err)
+	provider, model, thinking, ok := p.LiveSettings()
+	require.That(t, ok && provider == "p" && model == "m" && thinking == "low", provider, model, thinking, ok)
+}
+
 func BenchmarkPreparedSnapshotCommit(b *testing.B) {
 	raw := json.RawMessage(strings.Replace(preparedHistory, "answer", strings.Repeat("x", 1<<20), 1))
 	var state State
