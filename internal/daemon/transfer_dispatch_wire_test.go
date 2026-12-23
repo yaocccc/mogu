@@ -42,9 +42,18 @@ func (w *wire) waitCompleted(t *testing.T, op *proto.OperationStatus, id string,
 	})
 }
 
+func localInput(m proto.SessionMeta, route, id, text string) proto.SubmitParams {
+	return proto.SubmitParams{Session: m.Session, ExpectedSelectionVersion: &m.SelectionVersion, LocalRoute: true, RouteID: route, OperationID: id, Intent: "next", Text: text}
+}
+
+func (e edgeFixture) local(v proto.SubmitParams) proto.OperationStatus {
+	e.w.t.Helper()
+	return callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, v)
+}
+
 func transferFakes(history []string, gauge *drivertest.WriterGauge, buffer int) func(string) *captureRouteFake {
 	return func(id string) *captureRouteFake {
-		d := drivertest.New(drivertest.Config{Namespace: id, PublicHistory: history, ContextBytes: 65536, Gauge: gauge, Models: []driver.Model{{Provider: "p", ID: id}}})
+		d := drivertest.New(drivertest.Config{Namespace: id, PublicHistory: history, Gauge: gauge, Models: []driver.Model{{Provider: "p", ID: id}}})
 		return &captureRouteFake{d, make(chan driver.Binding, buffer)}
 	}
 }

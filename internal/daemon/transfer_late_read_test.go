@@ -41,16 +41,18 @@ func codexLateReadback(t *testing.T, lost bool) {
 	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cfg.Cwd, "creationId": "create", "routeId": from})
 	h := o.Session.Session
 	meta := w.snapshot(h).Meta
-	id := meta.LogicalID
+	srcID := meta.LogicalID
 	v := meta.SelectionVersion
 	op := callResult[proto.OperationStatus](w, "session.submit", proto.SubmitParams{Session: h, OperationID: "source", Text: "source question", RouteID: from, ExpectedSelectionVersion: &v, Intent: "next"})
 	b := <-src.opened
 	require.NoError(t, src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"))
 	require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
 	w.waitCompleted(t, &op, "source", 5*time.Second, "source terminal")
-	selected := callResult[proto.SelectionResult](w, "session.selectRoute", map[string]any{"session": h, "routeId": to, "expectedSelectionVersion": v})
-	v = selected.SelectionVersion
-	req := proto.SubmitParams{Session: h, OperationID: "handoff", Text: "new target question", RouteID: to, ExpectedSelectionVersion: &v, Intent: "next"}
+	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "cx"})
+	targetOpen := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, CreationID: "create-cx", RouteID: to})
+	targetID := targetOpen.Session.LogicalID
+	targetMeta := w.snapshot(targetOpen.Session.Session).Meta
+	req := proto.SubmitParams{Session: targetOpen.Session.Session, OperationID: "handoff", Text: draft.Text + "new target question", RouteID: to, ExpectedSelectionVersion: &targetMeta.SelectionVersion, Intent: "next"}
 	op = proto.OperationStatus{}
 	w.call("session.submit", req, &op)
 	if lost {
@@ -59,7 +61,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 		require.That(t, op.State == "accepted" && op.NativeReceipt != "", op)
 		w.waitCompleted(t, &op, req.OperationID, 5*time.Second, "native terminal, still no readable input")
 	}
-	require.That(t, op.LogicalID == id && op.TargetLogicalID != "" && op.TargetLogicalID != id, op)
+	require.That(t, op.LogicalID == targetID && targetID != srcID, op)
 	stop()
 	check := func() {
 		t.Helper()
@@ -75,32 +77,33 @@ func codexLateReadback(t *testing.T, lost bool) {
 		open := func(id string) proto.SessionInfo {
 			return callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id}).Session
 		}
-		req.Session = open(id).Session
+		srcSession := open(srcID).Session
 		if m == "pending-flush" {
 			// Hold the destination's first cold read. It must not block the
 			// existing source actor or the already durable submission receipt.
 			configure("held-flush")
 			other := recoveryPeer(t, f)
-			request := other.send(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: op.TargetLogicalID})
+			request := other.send(proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: targetID})
 			waitFor(t, 5*time.Second, "metadata readback barrier", func() bool { _, err := os.Stat(filepath.Join(cx, "reader-waiting")); return err == nil })
-			got := w.snapshot(req.Session)
-			require.That(t, got.Meta.LogicalID == id && !strings.Contains(stringify(got.Items), req.Text), "wrong source at barrier")
-			require.That(t, callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, req) == op, "replay while read blocked")
+			got := w.snapshot(srcSession)
+			require.That(t, got.Meta.LogicalID == srcID && !strings.Contains(stringify(got.Items), "new target question"), "wrong source at barrier")
+			require.That(t, callResult[proto.OperationStatus](w, proto.MethodOperationsGet, proto.OperationRef{OperationID: req.OperationID}) == op, "receipt changed while read blocked")
 			if _, e := os.Stat(filepath.Join(cx, "gate-timed-out")); !errors.Is(e, os.ErrNotExist) {
 				t.Fatal("subscribe waited for readback timeout", e)
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(cx, "release-reader"), nil, 0600))
 			var reopened proto.SessionOpened
 			other.mustWait(request, &reopened)
-			require.That(t, reopened.Session.LogicalID == op.TargetLogicalID, reopened)
+			require.That(t, reopened.Session.LogicalID == targetID, reopened)
 		}
-		target := open(op.TargetLogicalID)
+		target := open(targetID)
+		req.Session = target.Session
 		snap := w.snapshot(target.Session)
 		replay := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, req)
 		require.That(t, replay == op, "replay changed stored outcome", m, replay, op)
 		found := 0
 		for _, i := range snap.Items {
-			if i.Role == "user" && strings.HasPrefix(i.Text, "# Conversation Handoff") && strings.HasSuffix(i.Text, req.Text) {
+			if i.Role == "user" && strings.HasPrefix(i.Text, "# Conversation Handoff") && strings.HasSuffix(i.Text, "new target question") {
 				found++
 			}
 		}

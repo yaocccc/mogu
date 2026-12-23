@@ -559,7 +559,7 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 	}
 	row, m := sess.Logical, sess.Native
 	if !m.Present() {
-		return s.openPendingDraft(p, request, row.ID)
+		return logicalUnavailable("identity_pending")
 	}
 	if m.Availability == "deleted" {
 		return problem(proto.CodeNotFound, "session deleted")

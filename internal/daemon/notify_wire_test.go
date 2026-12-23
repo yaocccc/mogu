@@ -275,11 +275,14 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 	e, events := notifyFixture(t)
 	m := e.warmPi(t, "first", "private history")
 	events.next(t, "turn.completed")
+	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
+		Session: m.Session, TargetBackend: "cx",
+	})
+	next := e.newEdgeSession(e.cx, "notify-cx")
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command", "input"}, "choiceOptions": true})
-	v := e.pick(m.Session, e.cx, m.SelectionVersion)
-	e.submit(m.Session, e.cx, "transfer", "public input", v, "accepted")
+	e.submit(next.Session, e.cx, "transfer", draft.Text+"public input", next.SelectionVersion, "accepted")
 	approval := events.next(t, "approval.required")
-	require.That(t, approval.Approval != nil && approval.Approval.Type == "commandExecution" && approval.Turn != nil && approval.Turn.Input == "public input", approval)
+	require.That(t, approval.Approval != nil && approval.Approval.Type == "commandExecution" && approval.Turn != nil && strings.Contains(approval.Turn.Input, "public input"), approval)
 	raw, _ := json.Marshal(approval)
 	require.That(t, !strings.Contains(string(raw), "fixture action"), approval)
 	target := coldEdge(t, e, approval.Session.LogicalID)
@@ -292,7 +295,7 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 	d := view.Meta.Dialogs[0]
 	e.w.call("session.dialog", proto.DialogResponse{Session: target.Session, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: &d.Options[0]}, nil)
 	event := events.next(t, "turn.completed")
-	require.That(t, event.Backend == "codex" && event.Turn != nil && event.Turn.Input == "public input" && event.Turn.Output == "fixture answer", event)
+	require.That(t, event.Backend == "codex" && event.Turn != nil && strings.Contains(event.Turn.Input, "public input") && event.Turn.Output == "fixture answer", event)
 	events.quiet(t)
 }
 

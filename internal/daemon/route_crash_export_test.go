@@ -4,36 +4,12 @@ package daemon
 
 import (
 	"context"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 // Only linked into daemon.test. Install before exposing the handler.
 func InstallCrashBarrier(s *Server, hit func(string)) { s.ledger = crashLedger{s.index, hit} }
-
-// Queue a job on the source before the target's CreatedLease returns. CommitCreate
-// and publication can finish independently, but the source cannot process
-// the subsequent Redirect until this job returns.
-func HoldCrashRedirect(s *Server, id string, key driver.NativeKey, hit func()) {
-	op, err := s.index.Operation(s.ctx, id)
-	if err != nil {
-		panic(err)
-	}
-	src := s.recoveryHandle(op.LogicalID)
-	if src == nil || !src.post(func() {
-		for s.ctx.Err() == nil {
-			if dst, err := s.index.Resolve(s.ctx, key); err == nil && s.index.CheckTail(s.ctx, dst.ID) == nil {
-				hit()
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}) {
-		panic("missing crash source")
-	}
-}
 
 type crashLedger struct {
 	*catalog.Store

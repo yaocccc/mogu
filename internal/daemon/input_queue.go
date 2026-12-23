@@ -4,7 +4,6 @@ import (
 	"slices"
 	"sync/atomic"
 
-	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -101,7 +100,7 @@ func (q *InputQueue) pop() *routeInput {
 
 // takeHead removes the next waiting input for preflight while retaining its
 // session slot and global byte quota until it is irreversibly dispatched,
-// cancelled, failed, redirected, or restored.
+// cancelled, failed, or restored.
 func (q *InputQueue) takeHead() *routeInput {
 	j := q.waiting[0]
 	q.waiting = slices.Delete(q.waiting, 0, 1)
@@ -134,43 +133,6 @@ func (q *InputQueue) teardown() {
 		q.global.Add(-q.bytes)
 	}
 	q.waiting, q.held, q.bytes = nil, nil, 0
-}
-
-// A batch is already charged globally. Snapshot operations and size before
-// the destination can start dispatching or changing the inputs.
-type inputBatch struct {
-	inputs []*routeInput
-	ops    []catalog.Operation
-	bytes  int64
-}
-
-// Ignore other senders, but stop at this sender's first different backend.
-func (q *InputQueue) batchFor(first *routeInput) inputBatch {
-	var b inputBatch
-	for _, j := range q.waiting {
-		if j.sender != first.sender {
-			continue
-		}
-		if j.route.BackendID != first.route.BackendID {
-			break
-		}
-		b.inputs = append(b.inputs, j)
-		b.ops = append(b.ops, j.op)
-		b.bytes += j.bytes
-	}
-	return b
-}
-
-// Only after destination admission and a successful ledger redirect.
-func (q *InputQueue) adopt(b inputBatch) {
-	q.waiting = append(q.waiting, b.inputs...)
-	q.bytes += b.bytes
-}
-
-// The destination now owns the inputs. Compare pointers only.
-func (q *InputQueue) detach(b inputBatch) {
-	q.waiting = slices.DeleteFunc(q.waiting, func(j *routeInput) bool { return slices.Contains(b.inputs, j) })
-	q.bytes -= b.bytes
 }
 
 // Publish only a small display excerpt to session subscribers. Keep original

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -467,14 +466,8 @@ func TestOpenDistinguishesPendingMissingAndUnavailable(t *testing.T) {
 	_, ok := askActor(ctx, dh, func() bool { return true })
 	require.That(t, ok)
 
-	require.NoError(t, s.openLogical(other, 1, draft.ID))
-	select {
-	case msg := <-other.out:
-		body := string(msg.data)
-		require.That(t, strings.Contains(body, `"unavailable"`) && strings.Contains(body, `"identity_pending"`), body)
-	case <-time.After(time.Second):
-		t.Fatal("missing identity_pending reply for non-creator open")
-	}
+	err = s.openLogical(other, 1, draft.ID)
+	require.That(t, errors.As(err, &problem) && problem.Code == proto.CodeUnavailable && problem.Reason == "identity_pending", err)
 
 	// 2. Missing native file vs unavailable backend vs disabled backend.
 	missingRow, _, err := s.index.Observe(ctx, "ready", driver.Metadata{Key: keyMissing, CWD: root})

@@ -21,8 +21,7 @@ var (
 // never a response envelope. Kind and Intent are encoded together in the SQL
 // kind column; creation records have their own stages.
 type Operation struct {
-	OriginID                                                             string // Set only when dispatched to an independent destination.
-	LocalRoute                                                           bool   // Registration option. The canonical fingerprint includes it.
+	LocalRoute                                                           bool // Registration option. The canonical fingerprint includes it.
 	ID, LogicalID, Kind, Route, Thinking, Intent, State, Receipt, Reason string
 	Version                                                              uint64
 	EvidenceAfter                                                        int64 // Native terminal evidence must postdate dispatch; registration until dispatched.
@@ -59,7 +58,7 @@ func (tx *writeTx) setSelection(l *Logical, id, route, thinking string, expected
 	return tx.err
 }
 
-const opSelect = `SELECT operation_id,logical_id,coalesce((SELECT origin_id FROM native_dispatch WHERE operation_id=operations.operation_id),''),kind,coalesce((SELECT dispatched FROM native_dispatch WHERE operation_id=operations.operation_id),created),route,thinking,expected_version,stage,native_receipt,error_category,request_digest,coalesce((SELECT c.result FROM client_creates c WHERE c.operation_id=operations.operation_id),''),EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id) FROM operations`
+const opSelect = `SELECT operation_id,logical_id,kind,coalesce((SELECT dispatched FROM native_dispatch WHERE operation_id=operations.operation_id),created),route,thinking,expected_version,stage,native_receipt,error_category,request_digest,coalesce((SELECT c.result FROM client_creates c WHERE c.operation_id=operations.operation_id),''),EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id) FROM operations`
 const unconfirmedCreate = `EXISTS(SELECT 1 FROM client_creates c WHERE c.operation_id=operations.operation_id AND c.result<>'opened')`
 const unresolvedSubmit = `(stage='unknown' OR (stage='accepted' AND error_category='terminal_unknown'))`
 const submitKinds = `('submit:next','submit:steer','submit:followUp')`
@@ -69,7 +68,7 @@ func scanOperation(r row) (Operation, []byte, error) {
 	var digest []byte
 	var createResult string
 	var fenced bool
-	if err := r.Scan(&op.ID, &op.LogicalID, &op.OriginID, &op.Kind, &op.EvidenceAfter, &op.Route, &op.Thinking, &op.Version, &op.State, &op.Receipt, &op.Reason, &digest, &createResult, &fenced); err != nil {
+	if err := r.Scan(&op.ID, &op.LogicalID, &op.Kind, &op.EvidenceAfter, &op.Route, &op.Thinking, &op.Version, &op.State, &op.Receipt, &op.Reason, &digest, &createResult, &fenced); err != nil {
 		return Operation{}, nil, err
 	}
 	if op.Kind == "create" {
@@ -114,7 +113,7 @@ func (s *Store) Operation(ctx context.Context, id string) (Operation, error) {
 }
 
 func (prev Operation) matchesSubmit(op Operation, sum, digest []byte) bool {
-	return prev.Kind == "submit" && prev.SubmittedID() == op.LogicalID && prev.Route == op.Route &&
+	return prev.Kind == "submit" && prev.LogicalID == op.LogicalID && prev.Route == op.Route &&
 		prev.Thinking == op.Thinking && prev.Intent == op.Intent && prev.Version == op.Version && hmac.Equal(sum, digest)
 }
 
@@ -282,28 +281,4 @@ func (s *Store) RecoverOperations(ctx context.Context) error {
 
 func (s *Store) PendingOperations(ctx context.Context, id string) ([]Operation, error) {
 	return collect(ctx, s.rd, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND (stage IN ('creating','create_unknown') OR stage='bound' AND `+unconfirmedCreate+`) AND NOT EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id)) OR (kind IN `+submitKinds+` AND stage IN `+inFlightSubmitStages+`)) ORDER BY rowid`, id)
-}
-
-func (o Operation) SubmittedID() string {
-	return cmp.Or(o.OriginID, o.LogicalID)
-}
-
-// Redirect moves only not-yet-sent operations. Replays still authenticate
-// against the original request, while recovery and native evidence belong
-// exclusively to the destination. No session ownership changes.
-func (s *Store) Redirect(ctx context.Context, from, to string, ops []Operation) error {
-	if from == to || len(ops) == 0 {
-		return ErrConflict
-	}
-	return s.write(ctx, func(tx *writeTx) error {
-		tx.requireResolved(to)
-		for _, o := range ops {
-			if o.Intent != "next" || o.State != "registered" && o.State != "queued" {
-				return ErrConflict
-			}
-			tx.update(`UPDATE operations SET logical_id=? WHERE operation_id=? AND logical_id=? AND stage=? AND kind='submit:next'`, to, o.ID, from, o.State)
-			tx.exec(`INSERT INTO native_dispatch(operation_id,origin_id) VALUES(?,?)`, o.ID, from)
-		}
-		return tx.err
-	})
 }

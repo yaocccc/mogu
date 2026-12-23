@@ -19,9 +19,8 @@ type Config struct {
 	Models          []driver.Model
 	RouteModels     []driver.RouteModel // exact optional per-model input capabilities
 	PageSize        int
-	// Synthetic disclosure whitelist and native context bound, opt-in per fixture.
+	// Synthetic disclosure whitelist, opt-in per fixture.
 	PublicHistory []string
-	ContextBytes  int
 	// Optional aggregate for one test's independent backend instances. It
 	// observes even transient overlap when a switch opens B before closing A.
 	Gauge *WriterGauge

@@ -28,9 +28,30 @@ func (h *handle) cacheOperation(o catalog.Operation) {
 		h.forgetPending(o)
 	}
 }
+func (h *handle) forgetPending(ops ...catalog.Operation) {
+	h.routes.pending = slices.DeleteFunc(slices.Clone(h.routes.pending), func(o proto.OperationStatus) bool {
+		for i := range ops {
+			if ops[i].ID == o.OperationID {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func (h *handle) emitOperation(status proto.OperationStatus) {
+	var msg outgoing
+	for p := range h.subs {
+		if msg.data == nil {
+			msg = event(proto.EventSessionOperationChanged, status)
+		}
+		p.send(msg)
+	}
+}
+
 func (h *handle) notifyOperation(o catalog.Operation) {
 	h.cacheOperation(o)
-	h.emitOperation(statusOf(o), nil)
+	h.emitOperation(statusOf(o))
 }
 func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
 	o, e := h.s.ledger.AdvanceOperation(h.s.ctx, j.op.ID, j.op.State, to, receipt, reason)
@@ -44,29 +65,13 @@ func (h *handle) advance(j *routeInput, to, receipt, reason string) error {
 	if e == nil {
 		j.op = o
 		h.notifyOperation(o)
-		if o.State != "send_attempting" {
-			h.notifySubmitter(j)
+		if o.State == "cancelled" && j.sender != nil {
+			if _, subscribed := h.subs[j.sender]; !subscribed {
+				j.sender.send(event(proto.EventSessionOperationChanged, statusOf(o)))
+			}
 		}
 	}
 	return e
-}
-
-// Usually the tab stays on the source until acceptance. A native request
-// before ACK is the exception: the submitter needs the target handle now.
-func (h *handle) notifySubmitter(j *routeInput) {
-	if j == nil || j.sender == nil || j.op.OriginID == "" && j.op.State != "cancelled" {
-		return
-	}
-	if j.op.State == "send_attempting" && j.sender.ctx.Err() != nil {
-		if source := h.s.logicalHandle(j.op.OriginID); source != nil {
-			sender, status := j.sender, statusOf(j.op)
-			h.ops.Go(func() { source.post(func() { source.notifyReconnected(sender, status) }) })
-		}
-		return
-	}
-	if _, subscribed := h.subs[j.sender]; !subscribed {
-		j.sender.send(event(proto.EventSessionOperationChanged, statusOf(j.op)))
-	}
 }
 
 func (h *handle) routeNotWritten(j *routeInput, reason string) {
@@ -252,7 +257,7 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 		return
 	}
 	if j.op.Intent != "next" || j.op.State != "registered" && j.op.State != "queued" ||
-		j.handoffLeader || r.mutating() || h.creation != nil || j.member.Key.ID == "" {
+		r.mutating() || h.creation != nil || j.member.Key.ID == "" {
 		h.routeNotWritten(j, reason)
 		return
 	}
@@ -335,7 +340,7 @@ func (h *handle) interruptRouteOperations() error {
 	if h.routes.terminalDebt != nil {
 		return catalog.ErrUnresolved
 	}
-	if j := h.routes.sending; j != nil && j.dispatch != dispatchRedirected {
+	if j := h.routes.sending; j != nil {
 		j.endPreflight()
 		if j.op.State != "send_attempting" {
 			// Definite non-delivery before the dispatch permit: delegate

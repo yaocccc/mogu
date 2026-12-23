@@ -28,10 +28,13 @@ func TestNativeHandoffStreamReopen(t *testing.T) {
 	require.That(t, first.State == "accepted", first)
 	require.NoError(t, a.Emit(source, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt}))
 	w.waitCompleted(t, &first, "first", 3*time.Second, "source complete")
-	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, localInput(m, routes["b"], "middle", "middle task"))
-	require.That(t, op.State == "accepted" && op.TargetLogicalID != "" && op.TargetLogicalID != m.LogicalID, op)
+	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "b"})
+	next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "create-b", RouteID: routes["b"], Cwd: draft.Cwd}).Session
+	nm := w.snapshot(next.Session).Meta
+	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, localInput(nm, routes["b"], "middle", draft.Text+"middle task"))
+	require.That(t, op.State == "accepted" && op.LogicalID == next.LogicalID && next.LogicalID != m.LogicalID, op)
 	target := <-b.opened
-	ref := proto.SessionOpenParams{LogicalID: op.TargetLogicalID}
+	ref := proto.SessionOpenParams{LogicalID: next.LogicalID}
 	h := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, ref).Session.Session
 	w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return strings.Contains(stringify(s.Items), "middle task") })
 	reads := a.HistoryReads(source.Source().Key)

@@ -114,7 +114,7 @@ func checkControllerDraft(p *piScenarioRun, index int, file string) {
 func checkControllerAck(p *piScenarioRun, ack proto.OperationStatus, intent, state string) {
 	p.t.Helper()
 	require.That(p.t, ack.State == state && ack.Seq > 0 && ack.OperationID != "" && ack.Intent == intent &&
-		ack.LogicalID == p.view.Meta.LogicalID && ack.TargetLogicalID == "" && ack.RouteID == p.pi &&
+		ack.LogicalID == p.view.Meta.LogicalID && ack.RouteID == p.pi &&
 		ack.SelectionVersion == p.v && ack.Reason == "" && ack.NativeReceipt == "", ack)
 }
 

@@ -44,25 +44,6 @@ func codexStreamConfig(t *testing.T, script string) (daemon.Config, string, *cod
 	return cfg, cx, d
 }
 
-func codexPiTransferConfig(t *testing.T) (daemon.Config, string) {
-	t.Helper()
-	root, agent, cx := mixedBackendDirs(t, "pi")
-	bin, cb := handoffPeerScripts(t)
-	writeTransferModels(t, agent, 65536)
-	cd := newWireCodex(t, cx, cb)
-	pd := newWirePi(t, agent, bin)
-	// Use the controller, not the primary Pi alias: this peer has no
-	// session header until its first non-handled prompt.
-	type deferredPi struct{ *pi.Driver }
-	caps := driver.Capabilities{Steer: true}
-	reg, err := driver.NewRegistry(
-		driver.Instance{ID: "cx", Kind: "codex", Health: driver.Ready, Driver: cd, Capabilities: caps},
-		driver.Instance{ID: "pi", Kind: "pi", Health: driver.Ready, Driver: deferredPi{pd}, Capabilities: caps},
-	)
-	require.NoError(t, err)
-	return daemon.Config{Token: "secret", Cwd: root, StateDir: root + "/state", Backends: reg, NoPlanUsage: true}, pd.StorageRoot()
-}
-
 func setupMetadataHandoff(t *testing.T) (fixture, *pi.Driver, *pi.Driver) {
 	t.Helper()
 	var src, dst *pi.Driver

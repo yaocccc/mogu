@@ -57,11 +57,11 @@ func TestReviewHandoffSessionList(t *testing.T) {
 	id := list.Sessions[0].LogicalID
 	o := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
 	h := o.Session.Session
-	v := e.pick(h, cx, w.snapshot(h).Meta.SelectionVersion)
+	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "cx"})
+	targetOpen := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "list-cx", Cwd: draft.Cwd, RouteID: cx}).Session
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
-	e.submit(h, cx, "list", "native target input", v, "accepted")
-	target := e.handoffTarget(t, id, "list")
-	w.until(target.Session, 4*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
+	e.submit(targetOpen.Session, cx, "list", draft.Text+"native target input", targetOpen.SelectionVersion, "accepted")
+	target := w.until(targetOpen.Session, 4*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta
 	require.That(t, len(w.snapshot(h).Meta.Dialogs) == 0, "target approval on source")
 	rows := discoveryList(w).Sessions
 	require.That(t, len(rows) == 2 && rows[0].LogicalID != rows[1].LogicalID, rows)

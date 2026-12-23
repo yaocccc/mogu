@@ -176,7 +176,7 @@ func TestAdvertisedOwnerActions(t *testing.T) {
 			return s.Meta.Actions.Compact
 		}).Meta
 		require.That(t, ready.Phase == proto.PhaseCold && ready.Actions == (proto.SessionActions{
-			Fork: true, Compact: true,
+			Fork: true, Compact: true, Handoff: true,
 		}), ready)
 		require.That(t, e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "thread/compact/start") == 0, "declaration started a writer")
 	})

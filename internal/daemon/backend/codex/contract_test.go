@@ -41,9 +41,6 @@ func TestNativeNoDowngrade(t *testing.T) {
 	_, e := New(Config{Home: r.home, Args: []string{"--unsafe"}})
 	require.That(t, e != nil, "accepted arguments")
 	in := input("private")
-	r.config(t, `{"contextWindow":null}`)
-	_, e = r.d.PrefixBudget(t.Context(), r.cwd, in)
-	require.That(t, errors.Is(e, driver.ErrUnavailable), e)
 	b := r.open(t, nil)
 	in.Model = "absent"
 	rec, e := b.Send(t.Context(), in)

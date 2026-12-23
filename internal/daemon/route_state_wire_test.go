@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -79,46 +78,4 @@ func TestCompactionEndPumpsNext(t *testing.T) {
 	e.submit(m.Session, e.pi, "next", "queued", m.SelectionVersion, "queued")
 	e.control(t, ref, `{"type":"compaction_end"}`)
 	e.await(t, "next", "completed")
-}
-
-// Hold the destination ACK; the source may still enqueue, but not steer.
-func TestHandoffAdmission(t *testing.T) {
-	e := queueEdgeFixture(t)
-	m := e.warmPi(t, "warm", "warm")
-	h := m.Session
-	wait, allow := make(chan struct{}), make(chan struct{})
-	released := false
-	defer func() {
-		if !released {
-			close(allow)
-		}
-	}()
-	daemon.InstallCrashBarrier(e.s, func(stage string) {
-		if stage == "ack_before_commit" {
-			select {
-			case <-wait:
-				return
-			default:
-				close(wait)
-			}
-			<-allow
-		}
-	})
-	v := e.pick(h, e.cx, m.SelectionVersion)
-	j := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, Intent: "next", RouteID: e.cx, OperationID: "transfer", Text: "change", ExpectedSelectionVersion: &v})
-	waitRouteSignal(t, wait, 4*time.Second, "handoff not reached")
-	m = e.w.snapshot(h).Meta
-	require.That(t, m.SwitchState == "preparing" && slices.Equal(m.Intents, []string{"next"}), m)
-	v = e.pick(h, e.cx, v)
-	for _, intent := range []string{"steer", "followUp"} {
-		er := e.w.wait(e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, Intent: intent, RouteID: e.cx, OperationID: intent, Text: "no", ExpectedSelectionVersion: &v}), nil)
-		require.That(t, er != nil && er.Code == proto.CodeUnavailable, intent, er)
-	}
-	e.submit(h, e.cx, "queued", "dependent", v, "queued")
-	close(allow)
-	released = true
-	e.w.mustWait(j, nil)
-	first := e.await(t, "transfer", "completed")
-	second := e.await(t, "queued", "completed")
-	require.That(t, first.TargetLogicalID != "" && first.TargetLogicalID == second.TargetLogicalID && e.cxCount(t, "turn/start") == 2, first, second)
 }

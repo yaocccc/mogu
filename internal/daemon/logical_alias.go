@@ -154,7 +154,8 @@ func (s *Server) hasFileAlias(v catalog.Logical, m catalog.NativeRef) bool {
 
 func readsHistory(method string) bool {
 	return method == proto.MethodSessionSubscribe || method == proto.MethodSessionHistory ||
-		method == proto.MethodSessionItemChunk || method == proto.MethodFSPreview
+		method == proto.MethodSessionItemChunk || method == proto.MethodFSPreview ||
+		method == proto.MethodSessionHandoff
 }
 
 // A file alias grants access only while it still names the selected member.
@@ -176,7 +177,7 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 	s.mu.Unlock()
 	if creation != nil {
 		// An unbound reservation isn't an alias or a general-purpose handle.
-		if (p != creation.creator && method != proto.MethodSessionSubscribe) || method == proto.MethodSessionFork {
+		if (p != creation.creator && method != proto.MethodSessionSubscribe) || method == proto.MethodSessionFork || method == proto.MethodSessionHandoff {
 			return logicalUnavailable("identity_pending")
 		}
 		if reading || fileSearch {

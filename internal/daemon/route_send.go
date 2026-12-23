@@ -42,7 +42,6 @@ func (c routeControl) opensWriter() bool {
 // routeDelivery owns in-flight dispatch, Mogu's pending input queue,
 // ledger retry debt and isolated native-queue withdrawal tracking for one actor.
 type routeDelivery struct {
-	first           string // first operation reserved while publishing a new destination
 	sending         *routeInput
 	queue           InputQueue
 	paused          bool
@@ -75,7 +74,6 @@ const (
 	dispatchPreparing dispatchPhase = iota
 	dispatchPermitted               // successful CAS, before handing the input to the writer
 	dispatchAwaitReceipt
-	dispatchRedirected // only the destination can now advance the operation
 )
 
 // preflightAttempt identifies one asynchronous preflight operation (writer open,
@@ -93,9 +91,7 @@ type routeInput struct {
 	member             catalog.NativeRef
 	route              proto.ModelRoute
 	v                  proto.SubmitParams
-	publicInput        string // notification text excludes the history sent to a new destination
 	bytes              int64
-	handoffLeader      bool // first cross-instance send owing a Redirect reply to source actor
 	selectionPublished bool // shared selection already published for this operation
 	selectionVersion   uint64
 	preflightBackoff   time.Duration
@@ -155,7 +151,7 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	// Handle IDs are transient; they are excluded from the durable fingerprint.
 	v.Session = ""
 	raw := marshal(v)
-	j := &routeInput{sender: p, v: v, publicInput: v.Text, bytes: int64(len(raw)), op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: h.routes.thinking, Version: *v.ExpectedSelectionVersion, Intent: v.Intent, Kind: "submit"}, reply: reply}
+	j := &routeInput{sender: p, v: v, bytes: int64(len(raw)), op: catalog.Operation{ID: v.OperationID, LogicalID: h.logicalID, Route: v.RouteID, Thinking: h.routes.thinking, Version: *v.ExpectedSelectionVersion, Intent: v.Intent, Kind: "submit"}, reply: reply}
 	if v.LocalRoute {
 		j.op.LocalRoute = true
 		j.op.Thinking = v.Thinking
@@ -191,12 +187,17 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 	if e != nil {
 		return e
 	}
+	if h.s.scanner != nil {
+		if inst := h.s.scanner.RouteInstance(v.RouteID); inst != "" && inst != j.member.Instance {
+			return logicalUnavailable(proto.HandoffRequired)
+		}
+	}
 	j.route, e = h.resolveRoute(p.ctx, v.RouteID, j.op.Thinking)
 	if e != nil {
 		return e
 	}
-	if j.member.Instance != j.route.BackendID && (v.Intent != "next" || h.creation != nil && !h.routeAdmissionBusy() || !h.canTransfer(j)) {
-		return logicalUnavailable("handoff_required")
+	if j.member.Instance != j.route.BackendID {
+		return logicalUnavailable(proto.HandoffRequired)
 	}
 	if v.Speed != "" && (v.Intent != "next" || !slices.Contains(j.route.Speeds, v.Speed)) {
 		return problem(proto.CodeBadRequest, "unsupported speed for this route or intent")
@@ -293,7 +294,7 @@ func (d *routeDelivery) activePreflight(j *routeInput, a *preflightAttempt) bool
 func (r *routeState) queuedHeadPreparing() bool {
 	j := r.sending
 	return r.preparing(j) && j.op.Intent == "next" && j.op.State == "queued" &&
-		!j.handoffLeader && j.reply == nil &&
+		j.reply == nil &&
 		(j.route.BackendID == "" || j.route.BackendID == j.member.Instance) && !r.hasDebt() &&
 		!r.mutating() && (r.writer == nil || r.writer.Source().Key == j.member.Key)
 }
@@ -378,7 +379,7 @@ func (h *handle) sendRoute(j *routeInput) {
 		j.member = m
 	}
 	if r.BackendID != j.member.Instance {
-		h.proveTransfer(j, time.Now().Add(startTimeout), true)
+		h.routeNotWritten(j, proto.HandoffRequired)
 		return
 	}
 	// A retryable preflight can still return this input to the queue.
@@ -673,8 +674,7 @@ func (h *handle) restoreReadback(j *routeInput, row catalog.Operation, reserved 
 		return false
 	}
 	held := h.routes.queue.isHeld(j)
-	// A handoff's first send still owes a reply to the source actor.
-	if !held && !reserved && (j.op.State != "queued" || j.handoffLeader || j.reply != nil || !h.routes.queue.reserve(j)) {
+	if !held && !reserved && (j.op.State != "queued" || j.reply != nil || !h.routes.queue.reserve(j)) {
 		return false
 	}
 	j.endPreflight()

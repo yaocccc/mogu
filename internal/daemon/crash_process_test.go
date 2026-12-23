@@ -70,7 +70,7 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	require.NoError(t, e)
 	defer unix.Close(fd)
 	require.NoError(t, unix.PidfdSendSignal(fd, 0, nil, 0))
-	src := drivertest.New(drivertest.Config{Namespace: "source", Models: []driver.Model{{Provider: "local", ID: "A"}}, ContextBytes: 65536, PublicHistory: []string{"known source task"}})
+	src := drivertest.New(drivertest.Config{Namespace: "source", Models: []driver.Model{{Provider: "local", ID: "A"}}, PublicHistory: []string{"known source task"}})
 	src.Seed("stable", root, "u", []driver.Record{{ID: "u", Role: "user", Text: "known source task"}})
 	bin := filepath.Join(root, "pi")
 	pd := newWirePi(t, agent, bin)
@@ -94,11 +94,6 @@ func TestCrashMatrixDaemon(t *testing.T) {
 	s, e := daemon.New(cfg)
 	require.NoError(t, e)
 	daemon.InstallCrashBarrier(s, hit)
-	if point == "bound" {
-		controller.beforeBind = func(k driver.NativeKey) {
-			daemon.HoldCrashRedirect(s, crashSubmitID, k, func() { hit("bound") })
-		}
-	}
 	srv := httptest.NewServer(s.LocalHandler())
 	crashFile(t, filepath.Join(root, "address-"+point), []byte("ws"+strings.TrimPrefix(srv.URL, "http")+proto.WSPath), 0600)
 	command, _ := bufio.NewReader(os.Stdin).ReadString('\n')

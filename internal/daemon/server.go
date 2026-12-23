@@ -903,7 +903,7 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	case proto.MethodSessionCancelPending, proto.MethodSessionResumePending, proto.MethodSessionSelectRoute, proto.MethodSessionSubmit,
 		proto.MethodSessionModels, proto.MethodSessionAbort, proto.MethodSessionClose:
 		routed = true
-	case proto.MethodSessionCompact, proto.MethodSessionDequeue, proto.MethodSessionFork, proto.MethodSessionCommands:
+	case proto.MethodSessionCompact, proto.MethodSessionDequeue, proto.MethodSessionFork, proto.MethodSessionHandoff, proto.MethodSessionCommands:
 		checkTail = true
 	case proto.MethodSessionSubscribe, proto.MethodSessionHistory,
 		proto.MethodSessionItemChunk, proto.MethodSessionUnsubscribe, proto.MethodFSFiles, proto.MethodSessionDialog:
@@ -923,6 +923,10 @@ func (s *Server) dispatchSession(p *peer, f proto.Frame) error {
 	}
 	if f.Method == proto.MethodSessionFork {
 		s.forkSession(p, f) // validates its own params and ignores subscription fields
+		return nil
+	}
+	if f.Method == proto.MethodSessionHandoff {
+		s.handoffSession(p, f)
 		return nil
 	}
 	if err != nil {

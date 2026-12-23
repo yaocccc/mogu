@@ -37,11 +37,11 @@ func TestHandoffWindowItemSizes(t *testing.T) {
 	update(proto.Patch{}, items[:1])
 }
 
-func TestTransferReasonOnlyKnownCodes(t *testing.T) {
-	for _, r := range []handoff.Reason{handoff.UnsafeCredentials, handoff.UnsafeText, "handoff_model_unconfirmed", "handoff_model_window_unconfirmed", "handoff_model_text_input_unconfirmed", "handoff_image_readback_unsupported"} {
-		got := transferReason(errors.Join(errors.New("private"), r))
+func TestHandoffReasonOnlyKnownCodes(t *testing.T) {
+	for _, r := range []handoff.Reason{handoff.UnsafeCredentials, handoff.UnsafeText} {
+		got := handoffReason(errors.Join(errors.New("private"), r))
 		require.That(t, got == string(r), got)
 	}
-	require.That(t, transferReason(handoff.ErrBudget) == "handoff_budget" &&
-		transferReason(errors.New("private")) == "handoff_unverified", "incorrect fallback")
+	require.That(t, handoffReason(handoff.ErrBudget) == proto.HandoffBudget &&
+		handoffReason(errors.New("private")) == proto.HandoffUnverified, "incorrect fallback")
 }

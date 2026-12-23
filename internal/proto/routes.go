@@ -5,6 +5,7 @@ import "github.com/yaocccc/mogu/internal/view"
 const (
 	MethodSessionSelectRoute     = "session.selectRoute"
 	MethodSessionSubmit          = "session.submit"
+	MethodSessionHandoff         = "session.handoff"
 	MethodOperationsGet          = "operations.get"
 	MethodOperationsAcknowledge  = "operations.acknowledge"
 	MethodSessionCancelPending   = "session.cancelPending"
@@ -56,9 +57,6 @@ type OperationRef struct {
 	OperationID string `json:"operationId"`
 }
 type OperationStatus struct {
-	// LogicalID identifies the submitted session. Only the initiating tab
-	// follows TargetLogicalID when the operation runs on a new session.
-	TargetLogicalID string `json:"targetLogicalId,omitempty"`
 	// Seq orders the states of one operation: it never decreases as the
 	// operation advances. A receiver keeps the status with the larger Seq and
 	// ignores an older reply or event; 0 means the sender does not report it.
@@ -73,3 +71,33 @@ type OperationStatus struct {
 	Thinking         string `json:"thinking,omitempty"`
 	Reason           string `json:"reason,omitempty"`
 }
+
+// SessionHandoffParams prepares a read-only sanitized Markdown draft targeting
+// another backend instance. It never starts a destination writer, sends a
+// prompt, migrates queued inputs, or mutates the source session.
+type SessionHandoffParams struct {
+	Session       string        `json:"session"`
+	TargetBackend string        `json:"targetBackend"`
+	Target        *ActionTarget `json:"target,omitempty"`
+}
+
+// SessionHandoffResult holds the prepared draft for a new independent client tab.
+type SessionHandoffResult struct {
+	TargetBackend string `json:"targetBackend"`
+	Cwd           string `json:"cwd"`
+	ProjectCwd    string `json:"projectCwd,omitempty"`
+	Text          string `json:"text"`
+}
+
+// Error.Reason values of cross-instance rejection and session.handoff (Code CodeUnavailable).
+const (
+	HandoffRequired           = "handoff_required"
+	HandoffUnsupported        = "handoff_unsupported"
+	HandoffTargetUnavailable  = "handoff_target_unavailable"
+	HandoffBusy               = "handoff_busy"
+	HandoffEmpty              = "handoff_empty"
+	HandoffUnverified         = "handoff_unverified"
+	HandoffBudget             = "handoff_budget"
+	HandoffCredentialMaterial = "handoff_credential_material"
+	HandoffUnextractableText  = "handoff_unextractable_text"
+)

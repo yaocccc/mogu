@@ -283,9 +283,10 @@ func deleteHandoffSource(t *testing.T, mode string) {
 	e.submitCompleted(t, h, e.cx, "first", "hello", info.SelectionVersion)
 	m := e.w.snapshot(h).Meta
 	require.That(t, m.DeleteAll != "", "no Codex confirmation")
-	v := e.pick(h, e.pi, m.SelectionVersion)
-	e.submitCompleted(t, h, e.pi, "second", "world", v)
-	target := e.handoffTarget(t, m.LogicalID, "second")
+	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "pi"})
+	next := e.newEdgeSession(e.pi, "create-pi")
+	e.submitCompleted(t, next.Session, e.pi, "second", draft.Text+"world", next.SelectionVersion)
+	target := coldEdge(t, e, next.LogicalID)
 	require.That(t, target.File != "" && target.DeleteAll == "", target)
 	if mode == "restart" {
 		e.stop()
@@ -357,15 +358,14 @@ func TestDeleteHandoffConfirmationBoundToOwner(t *testing.T) {
 	row := singleDiscoveredRow(t, w)
 	o := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: row.LogicalID})
 	h := o.Session.Session
-	v := o.Session.SelectionVersion
-	source := row.LogicalID
 	var targets []proto.SessionMeta
-	for _, step := range []struct{ id, route string }{{"to-codex", e.cx}, {"back-to-pi", e.pi}, {"another-codex", e.cx}} {
-		v = e.pick(h, step.route, v)
-		e.submitCompleted(t, h, step.route, step.id, "new user message", v)
-		target := e.handoffTarget(t, source, step.id)
+	for _, step := range []struct{ id, backend, route string }{{"to-codex", "cx", e.cx}, {"back-to-pi", "pi", e.pi}, {"another-codex", "cx", e.cx}} {
+		draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: step.backend})
+		next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "create-" + step.id, Cwd: draft.Cwd, RouteID: step.route}).Session
+		e.submitCompleted(t, next.Session, step.route, step.id, draft.Text+"new user message", next.SelectionVersion)
+		target := coldEdge(t, e, next.LogicalID)
 		targets = append(targets, target)
-		source, h, v = target.LogicalID, target.Session, target.SelectionVersion
+		h = target.Session
 	}
 	meta := w.snapshot(h).Meta
 	require.That(t, meta.File == "" && meta.DeleteAll != "", meta.SessionInfo)

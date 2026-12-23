@@ -181,7 +181,7 @@ func TestPiRetryCatalogAfterResume(t *testing.T) {
 }
 
 type heldCatalog struct {
-	*drivertest.Fake
+	*executionFake
 	entered, release chan struct{}
 }
 
@@ -189,7 +189,7 @@ func (d *heldCatalog) RouteModels(ctx context.Context, cwd string) ([]driver.Rou
 	close(d.entered)
 	select {
 	case <-d.release:
-		return d.Fake.RouteModels(ctx, cwd)
+		return d.executionFake.RouteModels(ctx, cwd)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -216,29 +216,36 @@ func TestAutomaticReleaseParksRequestsWithoutBackendPolicy(t *testing.T) {
 func TestPiCatalogReplyAfterRetirement(t *testing.T) {
 	for _, method := range []string{proto.MethodSessionModels, proto.MethodSessionSelectRoute} {
 		t.Run(method, func(t *testing.T) {
-			slow := &heldCatalog{drivertest.New(drivertest.Config{}), make(chan struct{}), make(chan struct{})}
-			live := &executionFake{
-				Fake:   drivertest.New(drivertest.Config{Kind: "pi"}),
-				policy: driver.ExecutionPolicy{RetireUnwatched: true},
+			entered, release := make(chan struct{}), make(chan struct{})
+			slow := &heldCatalog{
+				executionFake: &executionFake{
+					Fake:   drivertest.New(drivertest.Config{Kind: "pi"}),
+					policy: driver.ExecutionPolicy{RetireUnwatched: true},
+				},
+				entered: entered,
+				release: release,
 			}
-			f := newCatalogActor(t, live,
-				driver.Instance{ID: "slow", Kind: "fake", Driver: slow, Health: driver.Ready})
+			f := newCatalogActor(t, slow)
 			h := f.h
+			h.s.cfg.ColdGrace = time.Hour
+			origW := h.routes.writer
+			t.Cleanup(func() { _ = origW.Close() })
+			h.routes.writer, h.routes.writerInstance, h.phase = nil, "", proto.PhaseCold
 			f.start()
 			params := marshal(proto.SessionRef{Session: h.id})
 			if method == proto.MethodSessionSelectRoute {
 				params = marshal(proto.SelectRouteParams{Session: h.id, RouteID: "missing", ExpectedSelectionVersion: new(uint64)})
 			}
 			require.NoError(t, h.s.dispatchSession(f.p, proto.Frame{ID: 1, Method: method, Params: params}))
-			waitIndexedTitle(t, slow.entered, 3*time.Second, "no catalog probe")
-			require.NoError(t, h.s.dispatchSession(f.p, proto.Frame{ID: 2, Method: proto.MethodSessionClose, Params: marshal(proto.SessionCloseParams{Session: h.id})}))
+			waitIndexedTitle(t, entered, 3*time.Second, "no catalog probe")
+			require.That(t, h.post(func() { h.retire("closed") }))
 			waitIndexedTitle(t, h.done, 3*time.Second, "unwatched handle did not retire")
-			close(slow.release)
+			close(release)
+			require.NoError(t, origW.Close())
 			h.ops.Wait()
 			replies := f.replies()
-			closeErr, ok := replies[2]
-			require.That(t, ok && closeErr == nil && h.retired && f.p.ctx.Err() == nil, replies)
-			require.That(t, len(replies) == 2 && replies[1] != nil && replies[1].Code == proto.CodeNotFound, "missing session closed reply", replies)
+			require.That(t, h.retired && f.p.ctx.Err() == nil, replies)
+			require.That(t, len(replies) == 1 && replies[1] != nil && replies[1].Code == proto.CodeNotFound, "missing session closed reply", replies)
 		})
 	}
 }
