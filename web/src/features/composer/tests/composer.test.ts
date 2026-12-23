@@ -225,6 +225,23 @@ describe('owner actions', () => {
     expect(env.pending(Methods.SessionCompact)).toBeUndefined()
   })
 
+  it('prevents overlapping in-flight compact requests and reports busy clearly', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', { ...routed, ...target, actions: { compact: true, compactInstructions: true } })
+    expect(env.ext.runCommand('/compact first', tab)).toBe(true)
+    expect(env.actions.canCompact(tab, '')).toBe(false)
+    expect(env.ext.runCommand('/compact second', tab)).toBe(false)
+    expect(env.sock().sent.filter(f => f.method === Methods.SessionCompact)).toHaveLength(1)
+
+    await env.fail(Methods.SessionCompact, 'busy', 'writer busy')
+    expect(env.actions.canCompact(tab, '')).toBe(true)
+    expect((await import('@/stores/ui')).ui.toasts.some(t => t.text.includes('busy') || t.text.includes('正忙'))).toBe(true)
+
+    expect(env.ext.runCommand('/compact retry', tab)).toBe(true)
+    expect((await env.reply(Methods.SessionCompact, {})).params).toEqual({ session: 'h', target, instructions: 'retry' })
+    expect(env.actions.canCompact(tab, '')).toBe(true)
+  })
+
   it('does not withdraw an unadvertised native queue or merge an answer after a binding change', async () => {
     const env = await setup()
     const over = { ...routed, ...target, steering: ['queued'] }

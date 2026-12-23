@@ -269,6 +269,49 @@ func TestOwnerRetiredCompactFailure(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
+func TestOwnerCompactSingleInFlightAndBusyWarning(t *testing.T) {
+	m, d, x := ownerFixture(t)
+	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Compact, s.Actions.CompactInstructions = true, true })
+	d.on(proto.MethodSessionCompact, fixedReply(nil, &proto.Error{Code: proto.CodeBusy, Message: "writer busy"}))
+
+	// First /compact sends once; a duplicate before the reply is kept locally without sending.
+	x.editor.SetValue("/compact")
+	cmd := m.key(key(tea.KeyEnter))
+	require.That(t, cmd != nil && cmd() == nil)
+	onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
+	x.editor.SetValue("/compact second")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, x.editor.Value() == "/compact second", "duplicate compact consumed draft:", x.editor.Value())
+	require.That(t, strings.Contains(m.toast.text, "Compaction already in progress") || strings.Contains(m.toast.text, "压缩正在进行中"), m.toast.text)
+	noQueuedRequest(t, d)
+
+	// Busy error releases local in-flight guard and warns cleanly.
+	select {
+	case msg := <-m.conn.Events():
+		drain(t, m, m.receive(msg))
+	case <-time.After(2 * time.Second):
+		t.Fatal("no compact busy reply")
+	}
+	require.That(t, !x.owner.compacting, "busy reply left compacting flag set")
+	require.That(t, strings.Contains(m.toast.text, "Session busy") || strings.Contains(m.toast.text, "会话正忙"), m.toast.text)
+
+	// After release, a new /compact succeeds; while daemon reports Meta.Compacting, /compact is blocked locally.
+	d.on(proto.MethodSessionCompact, fixedReply(map[string]any{}, nil))
+	x.editor.SetValue("/compact next")
+	press(t, m, key(tea.KeyEnter))
+	onlyOwnerAction(t, d, x, proto.MethodSessionCompact)
+	require.That(t, !x.owner.compacting && x.editor.Value() == "")
+	patchMeta(t, m, x.session, func(s *proto.SessionMeta) {
+		s.Compacting = true
+		s.Actions.Compact, s.Actions.CompactInstructions = false, false
+	})
+	x.editor.SetValue("/compact blocked")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, x.editor.Value() == "/compact blocked", x.editor.Value())
+	require.That(t, strings.Contains(m.toast.text, "Compaction already in progress") || strings.Contains(m.toast.text, "压缩正在进行中"), m.toast.text)
+	noQueuedRequest(t, d)
+}
+
 func TestOwnerForkShortcut(t *testing.T) {
 	m, d, x := forkFixture(t, false, i18n.English)
 	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")

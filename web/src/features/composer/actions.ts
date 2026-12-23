@@ -1,3 +1,4 @@
+import { reactive } from 'vue'
 import { Methods } from '@/protocol/types'
 import { errorCode, errorMessage } from '@/protocol/errors'
 import { call, connection } from '@/stores/connection'
@@ -83,8 +84,15 @@ export async function chooseFast(row: FastRow, level: string) {
   }
 }
 
+const compactRequests = reactive(new Map<string, number>())
+
+function compactKey(tab: Tab) {
+  return `${tab.id}\0${tab.session ?? ''}`
+}
+
 function compactGrant(tab: Tab | null, instructions: string) {
-  if (!tab || getTab(tab.id) !== tab) return
+  if (!tab || getTab(tab.id) !== tab || tabMeta(tab)?.compacting) return
+  if (compactRequests.get(compactKey(tab)) === connection.generation) return
   return sessionAction(tab, instructions ? 'compactInstructions' : 'compact')
 }
 
@@ -95,11 +103,21 @@ export function canCompact(tab: Tab | null, instructions: string) {
 /** compact compacts the session's context. */
 export async function compact(tab: Tab | null, instructions: string): Promise<void> {
   const grant = compactGrant(tab, instructions)
-  if (!grant) return
+  if (!grant || !tab) return
+  const key = compactKey(tab)
+  const gen = connection.generation
+  compactRequests.set(key, gen)
   try {
     await call(Methods.SessionCompact, { ...grant.params, instructions: instructions || undefined })
   } catch (e) {
-    if (compactGrant(tab, instructions)?.key === grant.key)
-      toast('error', t('Compaction failed: ', '压缩失败：') + errorMessage(e))
+    if (compactRequests.get(key) === gen) compactRequests.delete(key)
+    if (compactGrant(tab, instructions)?.key === grant.key) {
+      const msg = errorCode(e) === 'busy'
+        ? t('Session is busy; wait for the current operation to finish before compacting', '会话正忙，请等待当前操作完成后再压缩')
+        : errorMessage(e)
+      toast('error', t('Compaction failed: ', '压缩失败：') + msg)
+    }
+  } finally {
+    if (compactRequests.get(key) === gen) compactRequests.delete(key)
   }
 }

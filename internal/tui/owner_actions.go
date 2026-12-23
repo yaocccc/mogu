@@ -42,6 +42,7 @@ type ownerState struct {
 	scope                                     ownerScope
 	actions                                   proto.SessionActions
 	commands, dequeue, compact, customCompact uint64
+	compacting                                bool
 }
 
 // Only explicit execution may carry a command lookup across a cold open.
@@ -128,9 +129,11 @@ func (m *Model) syncOwner(t *tab) tea.Cmd {
 	}
 	if changed || old.Compact != a.Compact {
 		o.compact++
+		o.compacting = false
 	}
 	if changed || old.CompactInstructions != a.CompactInstructions {
 		o.customCompact++
+		o.compacting = false
 	}
 	if (changed || !a.Fork) && (old.Fork || t.forking) {
 		t.forking = false
