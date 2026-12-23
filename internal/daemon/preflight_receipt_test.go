@@ -15,7 +15,7 @@ import (
 type preflightDriver struct{ *drivertest.Fake }
 
 func (preflightDriver) ExecutionPolicy() driver.ExecutionPolicy {
-	return driver.ExecutionPolicy{EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true}
+	return driver.ExecutionPolicy{DeferNextSelection: true, EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true}
 }
 
 type preflightBinding struct {

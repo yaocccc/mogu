@@ -320,6 +320,18 @@ func (h *handle) sendRoute(j *routeInput) {
 		h.proveTransfer(j, time.Now().Add(startTimeout), true)
 		return
 	}
+	// A retryable preflight can still return this input to the queue.
+	// Other writers publish settings even if opening subsequently fails.
+	var policy driver.ExecutionPolicy
+	if w := h.routes.writer; w != nil {
+		policy = w.ExecutionPolicy()
+	} else {
+		instance, _ := h.s.backends.Lookup(j.member.Instance)
+		policy = instance.ExecutionPolicy()
+	}
+	if !policy.DeferNextSelection && !h.selectDispatchRoute(j) {
+		return
+	}
 	if h.routes.writer != nil {
 		h.dispatchBound(j)
 		return
@@ -366,14 +378,8 @@ func (h *handle) dispatchBound(j *routeInput) {
 			h.routeNotWritten(j, "active_route_mismatch")
 			return
 		}
-		if j.op.Intent != "next" {
+		if j.op.Intent != "next" || !w.ExecutionPolicy().DeferNextSelection {
 			h.writeBound(j, w)
-			return
-		}
-		if !w.CanCheckNext() {
-			if h.selectDispatchRoute(j) {
-				h.writeBound(j, w)
-			}
 			return
 		}
 		h.checkBoundNext(j, w)

@@ -68,7 +68,7 @@ type retryCatalogBinding struct {
 
 func (*retryCatalogDriver) ExecutionPolicy() driver.ExecutionPolicy {
 	return driver.ExecutionPolicy{
-		EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true,
+		DeferNextSelection: true, EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true,
 	}
 }
 

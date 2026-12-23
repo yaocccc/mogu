@@ -21,6 +21,7 @@ func (d *Driver) DashboardSource(owner driver.Driver) (string, session.ActivityS
 
 func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 	return driver.ExecutionPolicy{
+		DeferNextSelection:  true,
 		UnkeyedTurns:        true,
 		PrimaryStopQueue:    true,
 		EOF:                 driver.FencedReleaseOnEOF,

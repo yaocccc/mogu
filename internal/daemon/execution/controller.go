@@ -186,21 +186,14 @@ func (s *Session) Commands(ctx context.Context) ([]driver.Command, error) {
 	return callCapability(s, func(b driver.CommandSource) ([]driver.Command, error) { return b.Commands(ctx) })
 }
 
-type nextChecker interface {
-	CheckNext(context.Context) error
-}
-
-// CanCheckNext reports whether the underlying binding implements a read-only
-// next-turn preflight before settings publication and dispatch.
-func (s *Session) CanCheckNext() bool { _, ok := s.binding.(nextChecker); return ok }
-
 // CheckNext is a read-only preflight before a next operation may leave
 // the queue. A busy result is retryable only before settings or dispatch.
 func (s *Session) CheckNext(ctx context.Context) error {
-	if _, ok := s.binding.(nextChecker); !ok {
+	type checker interface{ CheckNext(context.Context) error }
+	if _, ok := s.binding.(checker); !ok {
 		return nil
 	}
-	return doCapability(s, func(c nextChecker) error { return c.CheckNext(ctx) })
+	return doCapability(s, func(c checker) error { return c.CheckNext(ctx) })
 }
 
 func (s *Session) CanConfirmIdle() bool { _, ok := s.binding.(idleEvidence); return ok }
