@@ -22,7 +22,7 @@ func TestWorktreeForkAfterDiscovery(t *testing.T) {
 	require.NoError(t, err)
 	parent, err := s.index.CommitCreate(ctx, intent.OperationID, intent.Instance, driver.Metadata{Key: key, CWD: cwd})
 	require.NoError(t, err)
-	src, err := s.index.CurrentMember(ctx, parent.ID)
+	src, err := s.index.NativeRef(ctx, parent.ID)
 	require.NoError(t, err)
 
 	// Discovery can publish both the child and its native ancestry before

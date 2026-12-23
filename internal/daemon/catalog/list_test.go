@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -72,14 +73,64 @@ func TestPageMembersMatchesOrderedLookups(t *testing.T) {
 	for i := 3; i < len(page); i++ {
 		page[i].ID = fmt.Sprintf("missing-%d", i)
 	}
-	got, err := s.PageMembers(ctx, page)
+	got, err := s.NativeRefs(ctx, page)
 	require.NoError(t, err)
 	require.That(t, len(got) == 2, "returned an unrelated session")
 	for _, id := range []string{a.ID, b.ID} {
-		want, err := s.CurrentMember(ctx, id)
+		want, err := s.NativeRef(ctx, id)
 		require.NoError(t, err)
-		require.That(t, reflect.DeepEqual(want, got[id]), "page changed the member")
+		require.That(t, want.Present() && reflect.DeepEqual(want, got[id]), "page changed the native reference")
 	}
+	require.That(t, !got["missing-3"].Present(), "missing session reported present")
+}
+
+func TestGetSessionAndOptionalNativeRef(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := testStore(t, "")
+
+	// Nonexistent logical ID returns sql.ErrNoRows from GetSession and zero NativeRef.
+	_, err := s.GetSession(ctx, "absent")
+	require.That(t, errors.Is(err, sql.ErrNoRows), err)
+	absentRef, err := s.NativeRef(ctx, "absent")
+	require.That(t, err == nil && !absentRef.Present(), absentRef, err)
+
+	// An unbound creating draft exists in logical_sessions with !Native.Present().
+	created, err := s.BeginCreate(ctx, Intent{OperationID: "op-draft", Instance: "inst", Kind: "test", Namespace: "ns", CWD: "/work"})
+	require.NoError(t, err)
+	draftSess, err := s.GetSession(ctx, created.ID)
+	require.That(t, err == nil && draftSess.ID == created.ID && !draftSess.Native.Present(), draftSess, err)
+	draftRef, err := s.NativeRef(ctx, created.ID)
+	require.That(t, err == nil && !draftRef.Present(), draftRef, err)
+
+	// Once bound, GetSession and NativeRef return the exact single native reference.
+	meta := native("ns", "bound-1", "/work")
+	bound, err := s.CommitCreate(ctx, "op-draft", "inst", meta)
+	require.NoError(t, err)
+	sess, err := s.GetSession(ctx, bound.ID)
+	require.That(t, err == nil && sess.ID == bound.ID && sess.Native.Present() && sess.Native.Instance == "inst" && sess.Native.Key == meta.Key && sess.Native.Availability == "available", sess, err)
+	ref, err := s.NativeRef(ctx, bound.ID)
+	require.That(t, err == nil && ref == sess.Native, ref, sess.Native, err)
+}
+
+func TestLogicalMatchesCWD(t *testing.T) {
+	t.Parallel()
+	abs := Logical{RawCWD: "/work/./repo", CWD: "/work/repo"}
+	require.That(t, abs.MatchesCWD("/work/./repo"))
+	require.That(t, abs.MatchesCWD("/work/repo"))
+	require.That(t, abs.MatchesCWD("/work/repo/"))
+	require.That(t, !abs.MatchesCWD("/other"))
+	require.That(t, !abs.MatchesCWD("relative"))
+	require.That(t, !abs.MatchesCWD(""))
+
+	rel := Logical{RawCWD: "relative/path", CWD: ""}
+	require.That(t, rel.MatchesCWD("relative/path"))
+	require.That(t, !rel.MatchesCWD("relative/other"))
+	require.That(t, !rel.MatchesCWD("/relative/path"))
+
+	empty := Logical{RawCWD: "", CWD: ""}
+	require.That(t, empty.MatchesCWD(""))
+	require.That(t, !empty.MatchesCWD("/work"))
 }
 
 func TestWalkFilteredSingleConnAliasesAndMissingMember(t *testing.T) {
@@ -103,7 +154,7 @@ func TestWalkFilteredSingleConnAliasesAndMissingMember(t *testing.T) {
 			seen = append(seen, r)
 			if r.ID == a.ID {
 				var err error
-				gotAliases, err = aliases(r.Member.Key)
+				gotAliases, err = aliases(r.Native.Key)
 				if err != nil {
 					return err
 				}
@@ -123,5 +174,5 @@ func TestWalkFilteredSingleConnAliasesAndMissingMember(t *testing.T) {
 	for _, r := range seen {
 		byID[r.ID] = r
 	}
-	require.That(t, byID[a.ID].HasMember && byID[b.ID].HasMember && !byID["orphan"].HasMember, byID)
+	require.That(t, byID[a.ID].Native.Present() && byID[b.ID].Native.Present() && !byID["orphan"].Native.Present(), byID)
 }

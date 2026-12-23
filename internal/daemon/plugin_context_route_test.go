@@ -55,7 +55,7 @@ func TestPluginSessionContextRouteRetry(t *testing.T) {
 	t.Cleanup(func() { _ = w.Close() })
 	key := w.Source().Key
 	h.routes.writer, h.routes.epoch = w, 1
-	h.nativeRef = catalog.Member{Key: key, Instance: "second", Availability: "available"}
+	h.nativeRef = catalog.NativeRef{Key: key, Instance: "second", Availability: "available"}
 	row, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
 	require.NoError(t, err)
 	h.applyRouteHistory(row, true)

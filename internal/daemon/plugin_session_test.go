@@ -45,7 +45,7 @@ func pluginColdFixture(t *testing.T, root string) (*handle, *peer) {
 	row, _, err := index.Observe(t.Context(), h.source, driver.Metadata{Key: key, CWD: "/fixture"})
 	require.NoError(t, err)
 	h.state.ID, h.state.Cwd, h.logicalID = key.ID, row.CWD, row.ID
-	h.nativeRef = catalog.Member{Key: key, Instance: h.source, Availability: h.availability}
+	h.nativeRef = catalog.NativeRef{Key: key, Instance: h.source, Availability: h.availability}
 	// Read the displayed owner, not the next selection. Keep unrelated
 	// presentation jobs off the mailbox used for deterministic captures.
 	h.routes.selected = "codex"

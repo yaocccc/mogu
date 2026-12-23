@@ -76,7 +76,7 @@ func TestLocatorReplacementEvidence(t *testing.T) {
 			} else if mode == "root-not-found" || mode == "root-history" {
 				require.That(t, errors.Is(err, driver.ErrHistory) || errors.Is(err, driver.ErrNotFound), err)
 			}
-			m, err := s.CurrentMember(ctx, original.ID)
+			m, err := s.NativeRef(ctx, original.ID)
 			require.NoError(t, err)
 			want := "available"
 			if mode == "verified" {

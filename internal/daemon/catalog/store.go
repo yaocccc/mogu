@@ -48,10 +48,31 @@ type Logical struct {
 	Created, Activity                                        int64
 	ProjectCWD                                               string // empty for imported native sessions
 }
-type Member struct {
+
+// MatchesCWD reports whether a native metadata CWD still matches this logical
+// session's recorded directory.
+func (l Logical) MatchesCWD(cwd string) bool {
+	if cwd == l.RawCWD {
+		return true
+	}
+	return l.CWD != "" && canon(cwd) == l.CWD
+}
+
+// NativeRef identifies the single native session attached to a logical session.
+// The zero value represents an unbound session (no native reference yet).
+type NativeRef struct {
 	Instance     string
 	Key          driver.NativeKey
 	Availability string
+}
+
+// Present reports whether a native session is attached.
+func (r NativeRef) Present() bool { return r.Key.ID != "" }
+
+// Session pairs a persistent logical session with its optional native reference.
+type Session struct {
+	Logical
+	Native NativeRef
 }
 
 func Open(stateDir string, format driver.IndexFormat) (*Store, error) {
@@ -317,11 +338,16 @@ func checkPredicate(ctx context.Context, q reader, want bool, mismatch error, qu
 	return err
 }
 
-const memberFields = `instance,driver,namespace,native_id,discriminator,availability`
-const memberSelect = `SELECT ` + memberFields + ` FROM native_sessions`
+const nativeRefFields = `instance,driver,namespace,native_id,discriminator,availability`
+const nativeRefCoalesce = `coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),coalesce(ns.discriminator,''),coalesce(ns.availability,'')`
+const nativeRefSelect = `SELECT ` + nativeRefFields + ` FROM native_sessions`
 
-func scanMember(r row) (m Member, err error) {
-	err = r.Scan(&m.Instance, &m.Key.Kind, &m.Key.Namespace, &m.Key.ID, &m.Key.Discriminator, &m.Availability)
+func nativeRefDest(r *NativeRef) []any {
+	return []any{&r.Instance, &r.Key.Kind, &r.Key.Namespace, &r.Key.ID, &r.Key.Discriminator, &r.Availability}
+}
+
+func scanNativeRef(r row) (ref NativeRef, err error) {
+	err = r.Scan(nativeRefDest(&ref)...)
 	return
 }
 
@@ -355,6 +381,16 @@ func get(ctx context.Context, q reader, id string) (Logical, error) {
 	return logical(q.QueryRowContext(ctx, logicalByID, id))
 }
 func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return get(ctx, s.rd, id) }
+
+// GetSession loads a persistent logical session together with its optional
+// native reference in one read. Missing logical rows return sql.ErrNoRows;
+// unbound sessions return a zero Native (Native.Present() == false).
+func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
+	var out Session
+	dest := append(logicalDest(&out.Logical), nativeRefDest(&out.Native)...)
+	err := s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+`,`+nativeRefCoalesce+` FROM logical_sessions LEFT JOIN native_sessions ns USING(logical_id) WHERE logical_id=?`, id).Scan(dest...)
+	return out, err
+}
 
 func (f ListFilter) where() (string, []any) {
 	where := `hidden=? AND state='visible'`
@@ -402,12 +438,12 @@ func (s *Store) Rename(ctx context.Context, id, name string) error {
 }
 
 // RecordNativeDeletion records a confirmed unlink, not a restorable archive.
-// Discovery may already have marked this member missing after the unlink.
+// Discovery may already have marked this native reference missing after the unlink.
 func (s *Store) RecordNativeDeletion(ctx context.Context, id string, k driver.NativeKey) error {
 	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
 		return sql.ErrNoRows
 	}
-	return s.RecordMemberDeletion(ctx, id, k)
+	return s.RecordDeletion(ctx, id, k)
 }
 
 // A permanent native deletion retains ownership and receipts but cannot
@@ -418,8 +454,15 @@ const restorable = `NOT EXISTS(SELECT 1 FROM native_sessions n
 func (s *Store) Hide(ctx context.Context, id string, hidden bool) error {
 	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET hidden=? WHERE logical_id=? AND `+restorable, hidden, id))
 }
-func (s *Store) CurrentMember(ctx context.Context, id string) (Member, error) {
-	return scanMember(s.rd.QueryRowContext(ctx, memberSelect+` WHERE logical_id=?`, id))
+
+// NativeRef returns the single native session attached to id, or the zero value
+// when no native session is attached.
+func (s *Store) NativeRef(ctx context.Context, id string) (NativeRef, error) {
+	ref, err := scanNativeRef(s.rd.QueryRowContext(ctx, nativeRefSelect+` WHERE logical_id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return NativeRef{}, nil
+	}
+	return ref, err
 }
 func (tx *writeTx) create(cwd, project, state string) string {
 	if tx.err != nil {

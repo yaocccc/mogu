@@ -42,14 +42,14 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			err = problem(proto.CodeBadRequest, "provide exactly one of file or logicalId")
 			break
 		}
-		var row catalog.Logical
-		if v.LogicalID != "" {
-			row, err = s.index.Get(p.ctx, v.LogicalID)
-		} else {
+		id := v.LogicalID
+		if id == "" {
+			var row catalog.Logical
 			row, _, err = s.fileMember(p.ctx, v.File, true)
+			id = row.ID
 		}
 		if err == nil {
-			err = s.openLogical(p, f.ID, row)
+			err = s.openLogical(p, f.ID, id)
 			if err == nil {
 				return
 			}
@@ -87,37 +87,28 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 			err = problem(proto.CodeBadRequest, "provide logicalId only")
 			break
 		}
-		m, e := s.index.CurrentMember(p.ctx, v.LogicalID)
-		if errors.Is(e, sql.ErrNoRows) {
-			if _, err = s.index.Get(p.ctx, v.LogicalID); err == nil {
-				err = logicalUnavailable("identity_pending")
-			}
-			break
-		}
+		sess, e := s.boundSession(p.ctx, v.LogicalID)
 		if e != nil {
 			err = e
 			break
 		}
+		row, ref := sess.Logical, sess.Native
 		if f.Method == proto.MethodSessionsDelete {
-			var row catalog.Logical
-			if row, err = s.index.Get(p.ctx, v.LogicalID); err != nil {
-				break
-			}
 			if archived && !row.Hidden {
 				err = logicalUnavailable("delete_changed")
 				break
 			}
 			if v.DeleteAll != "" {
-				err = s.deleteAll(p.ctx, row, m, v.DeleteAll)
+				err = s.deleteAll(p.ctx, row, ref, v.DeleteAll)
 				break
 			}
-			if backend.IndexPolicy(m.Key.Kind).NativeMutation {
-				if file := s.primaryFilePath(m); file != "" && !row.Hidden {
+			if backend.IndexPolicy(ref.Key.Kind).NativeMutation {
+				if file := s.primaryFilePath(ref); file != "" && !row.Hidden {
 					v.File, v.LogicalID = file, row.ID
 					s.deleteFile(p, f.ID, v)
 					return
 				}
-				err = s.deleteLogicalFile(p.ctx, row, m, nil)
+				err = s.deleteLogicalFile(p.ctx, row, ref, nil)
 				break
 			}
 			err = logicalUnavailable("hide_only")
@@ -139,6 +130,20 @@ func (s *Server) changeSession(p *peer, f proto.Frame) {
 		err = problem(proto.CodeNotFound, "unknown logical session")
 	}
 	p.reply(f.ID, nil, err)
+}
+
+// boundSession loads a persistent session that already has an attached native
+// reference. Missing logical rows return sql.ErrNoRows; unbound drafts return
+// unavailable/identity_pending.
+func (s *Server) boundSession(ctx context.Context, id string) (catalog.Session, error) {
+	sess, err := s.index.GetSession(ctx, id)
+	if err != nil {
+		return catalog.Session{}, err
+	}
+	if !sess.Native.Present() {
+		return catalog.Session{}, logicalUnavailable("identity_pending")
+	}
+	return sess, nil
 }
 
 // Keep manual aliases, pins and LastUsed in the project service. Derived
@@ -169,23 +174,11 @@ func (s *Server) logicalDirs(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-// Prefer the durable identity. The file is only a fallback for a draft
-// that has not published its logical alias yet. Caller holds s.mu.
-func (s *Server) logicalHandleLocked(id, file string) *handle {
-	if h := s.byLogical[id]; h != nil || file == "" {
-		return h
-	}
-	return s.files[file]
-}
-
 // Once committed, publication belongs to the daemon. Keep the open
 // reservation until the actor has applied the visibility change, even
 // when the requesting peer disconnected before receiving its reply.
 func (s *Server) publishLogicalEdit(id, method string) {
-	s.mu.Lock()
-	h := s.byLogical[id]
-	s.mu.Unlock()
-	if h != nil {
+	if h := s.recoveryHandle(id); h != nil {
 		askActor(s.ctx, h, func() struct{} {
 			h.setHidden(method == proto.MethodSessionsHide)
 			h.publish()
@@ -267,15 +260,13 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 	matches := sha256.New()
 	var qbuf [128]byte
 	var batch []proto.SessionSummary
-	var batchMembers []catalog.Member
-	var batchHasMember []bool
-	var windowMembers []catalog.Member
-	var windowHasMember []bool
+	var batchRefs []catalog.NativeRef
+	var windowRefs []catalog.NativeRef
 	var titles summaryTitleScratch
 
-	overlayAndTitles := func(rows []proto.SessionSummary, members []catalog.Member, hasMember []bool) {
-		s.overlaySummaryHandles(rows, members, hasMember)
-		if s.fillSummaryTitles(ctx, &titles, rows, members, hasMember, true, v.Query != "") {
+	overlayAndTitles := func(rows []proto.SessionSummary, refs []catalog.NativeRef) {
+		s.overlaySummaryHandles(rows, refs)
+		if s.fillSummaryTitles(ctx, &titles, rows, refs, true, v.Query != "") {
 			r.TitlesPending = true
 		}
 	}
@@ -286,19 +277,15 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 			// only for rows inside the requested page window.
 			for i := range rows {
 				fr := &rows[i]
-				source, avail := s.describeWith(fr.Member, fr.HasMember, aliases)
+				source, avail := s.describeWith(fr.Native, aliases)
 				if v.Source != "" && v.Source != source {
 					continue
 				}
 				matches.Write(strconv.AppendQuote(qbuf[:0], fr.ID))
 				if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
-					a := proto.SessionSummary{LogicalID: fr.ID, Source: source, Availability: avail}
-					if fr.HasMember {
-						a.NativeID = fr.Member.Key.ID
-					}
+					a := proto.SessionSummary{LogicalID: fr.ID, NativeID: fr.Native.Key.ID, Source: source, Availability: avail}
 					r.Sessions = append(r.Sessions, a)
-					windowMembers = append(windowMembers, fr.Member)
-					windowHasMember = append(windowHasMember, fr.HasMember)
+					windowRefs = append(windowRefs, fr.Native)
 				}
 				r.Total++
 			}
@@ -307,34 +294,28 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 
 		if cap(batch) < len(rows) {
 			batch = make([]proto.SessionSummary, 0, len(rows))
-			batchMembers = make([]catalog.Member, 0, len(rows))
-			batchHasMember = make([]bool, 0, len(rows))
+			batchRefs = make([]catalog.NativeRef, 0, len(rows))
 		} else {
 			batch = batch[:0]
-			batchMembers = batchMembers[:0]
-			batchHasMember = batchHasMember[:0]
+			batchRefs = batchRefs[:0]
 		}
 		for i := range rows {
 			fr := &rows[i]
-			source, avail := s.describeWith(fr.Member, fr.HasMember, aliases)
+			source, avail := s.describeWith(fr.Native, aliases)
 			if v.Source != "" && v.Source != source {
 				continue
 			}
 			a := proto.SessionSummary{
-				LogicalID: fr.ID, Cwd: fr.CWD, Name: fr.Name, Modified: fr.Activity,
+				LogicalID: fr.ID, NativeID: fr.Native.Key.ID, Cwd: fr.CWD, Name: fr.Name, Modified: fr.Activity,
 				Source: source, Availability: avail,
 			}
-			if fr.HasMember {
-				a.NativeID = fr.Member.Key.ID
-			}
 			batch = append(batch, a)
-			batchMembers = append(batchMembers, fr.Member)
-			batchHasMember = append(batchHasMember, fr.HasMember)
+			batchRefs = append(batchRefs, fr.Native)
 		}
 		if len(batch) == 0 {
 			return nil
 		}
-		overlayAndTitles(batch, batchMembers, batchHasMember)
+		overlayAndTitles(batch, batchRefs)
 		for i := range batch {
 			row := &batch[i]
 			if !matchesSummary(*row, v.Query) {
@@ -343,8 +324,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 			matches.Write(strconv.AppendQuote(qbuf[:0], row.LogicalID))
 			if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
 				r.Sessions = append(r.Sessions, *row)
-				windowMembers = append(windowMembers, batchMembers[i])
-				windowHasMember = append(windowHasMember, batchHasMember[i])
+				windowRefs = append(windowRefs, batchRefs[i])
 			}
 			r.Total++
 		}
@@ -363,7 +343,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 		}
 		for i := range r.Sessions {
 			if lv, ok := loaded[r.Sessions[i].LogicalID]; ok {
-				s.populateSummaryFields(&r.Sessions[i], lv, windowMembers[i], windowHasMember[i])
+				s.populateSummaryFields(&r.Sessions[i], lv, windowRefs[i])
 			}
 		}
 		return nil
@@ -372,7 +352,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 		return err
 	}
 	if v.Query == "" && len(r.Sessions) > 0 {
-		overlayAndTitles(r.Sessions, windowMembers, windowHasMember)
+		overlayAndTitles(r.Sessions, windowRefs)
 	}
 	scope := fmt.Sprintf("search:%s:%q:%q:%x", filter.Scope(), v.Source, v.Query, matches.Sum(nil))
 	r.Next, err = w.Next(s.index, generation, scope, r.Total)
@@ -393,27 +373,27 @@ type summaryTitleScratch struct {
 	idxs map[string][]int
 }
 
-func (s *Server) populateSummaryFields(a *proto.SessionSummary, lv catalog.Logical, m catalog.Member, hasMember bool) {
+func (s *Server) populateSummaryFields(a *proto.SessionSummary, lv catalog.Logical, ref catalog.NativeRef) {
 	a.SelectedRoute, a.SelectionVersion = lv.SelectedRoute, lv.SelectionVersion
 	a.ParentLogicalID, a.Cwd, a.ProjectCwd, a.Modified = lv.ParentID, lv.CWD, lv.ProjectCWD, lv.Activity
 	if a.Name == "" {
 		a.Name = lv.Name
 	}
-	if hasMember {
-		a.NativeID = m.Key.ID
+	if ref.Present() {
+		a.NativeID = ref.Key.ID
 		// A missing file's old path could now identify another session.
 		// Have clients delete the indexed owner by logical ID instead.
-		if m.Availability != "missing" && a.File == "" {
-			a.File = s.primaryFilePath(m)
+		if ref.Availability != "missing" && a.File == "" {
+			a.File = s.primaryFilePath(ref)
 		}
-		a.NativeDelete = a.File == "" && s.fileDeleteOwner(m) != nil
+		a.NativeDelete = a.File == "" && s.fileDeleteOwner(ref) != nil
 	}
-	a.DeleteAll = s.deleteAllHint(a.LogicalID, lv.Hidden, m)
+	a.DeleteAll = s.deleteAllHint(a.LogicalID, lv.Hidden, ref)
 }
 
 // Reuse an opened reader's bounded display title without parsing
 // native history during enumeration or treating cold views as live.
-func (s *Server) overlaySummaryHandles(rows []proto.SessionSummary, members []catalog.Member, hasMember []bool) {
+func (s *Server) overlaySummaryHandles(rows []proto.SessionSummary, refs []catalog.NativeRef) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.byLogical) == 0 && len(s.files) == 0 {
@@ -421,27 +401,45 @@ func (s *Server) overlaySummaryHandles(rows []proto.SessionSummary, members []ca
 	}
 	for idx := range rows {
 		a := &rows[idx]
+		ref := refs[idx]
+		if !ref.Present() {
+			continue
+		}
+		file := a.File
 		h := s.byLogical[a.LogicalID]
-		if h == nil && len(s.files) > 0 && hasMember[idx] && members[idx].Availability != "missing" {
-			if a.File == "" {
-				a.File = s.primaryFilePath(members[idx])
+		fromFile := false
+		if h == nil && len(s.files) > 0 && ref.Availability != "missing" {
+			if file == "" {
+				file = s.primaryFilePath(ref)
 			}
-			if a.File != "" {
-				h = s.files[a.File]
+			if file != "" {
+				h = s.files[file]
+				fromFile = h != nil
 			}
 		}
 		if h == nil {
 			continue
 		}
-		l := h.listed
-		if l.Source == "" && hasMember[idx] && members[idx].Availability != "missing" && a.File == "" {
-			a.File = s.primaryFilePath(members[idx])
+		// Never cross logical or full native identity boundaries (e.g. a
+		// replacement file at the same path reusing NativeID with a new inode).
+		// File fallback applies only to an unpublished draft for this exact
+		// logical session and native key.
+		if fromFile {
+			if h.creation == nil || h.logicalID != a.LogicalID || h.nativeRef.Key != ref.Key {
+				continue
+			}
+		} else if h.logicalID != "" && h.logicalID != a.LogicalID || h.nativeRef.Present() && h.nativeRef.Key != ref.Key {
+			continue
 		}
-		single := hasMember[idx] && l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && a.File != "" && l.File == a.File)
-		if single && running(l.Phase) {
+		l := h.listed
+		if l.Source == "" && ref.Availability != "missing" && file == "" {
+			file = s.primaryFilePath(ref)
+		}
+		matched := l.NativeID == a.NativeID && (l.Source == a.Source || l.Source == "" && file != "" && l.File == file)
+		if matched && running(l.Phase) {
 			a.Session, a.Status = l.Session, l.Status
 		}
-		if single && a.Name == "" {
+		if matched && a.Name == "" {
 			a.Name = l.Name
 			if a.Name == "" && l.Title != "New session" {
 				a.FirstMessage = l.Title
@@ -450,19 +448,19 @@ func (s *Server) overlaySummaryHandles(rows []proto.SessionSummary, members []ca
 	}
 }
 
-func (s *Server) fillSummaryTitles(ctx context.Context, scratch *summaryTitleScratch, rows []proto.SessionSummary, members []catalog.Member, hasMember []bool, indexed, search bool) bool {
+func (s *Server) fillSummaryTitles(ctx context.Context, scratch *summaryTitleScratch, rows []proto.SessionSummary, refs []catalog.NativeRef, indexed, search bool) bool {
 	for id := range scratch.reqs {
 		scratch.reqs[id] = scratch.reqs[id][:0]
 		scratch.idxs[id] = scratch.idxs[id][:0]
 	}
 	for idx := range rows {
 		a := &rows[idx]
-		if hasMember[idx] && members[idx].Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
+		if refs[idx].Present() && refs[idx].Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
 			if scratch.reqs == nil {
 				scratch.reqs = make(map[string][]driver.TitleRequest, 2)
 				scratch.idxs = make(map[string][]int, 2)
 			}
-			scratch.reqs[a.Source] = append(scratch.reqs[a.Source], driver.TitleRequest{Key: members[idx].Key, CWD: a.Cwd, Modified: a.Modified})
+			scratch.reqs[a.Source] = append(scratch.reqs[a.Source], driver.TitleRequest{Key: refs[idx].Key, CWD: a.Cwd, Modified: a.Modified})
 			scratch.idxs[a.Source] = append(scratch.idxs[a.Source], idx)
 		}
 	}
@@ -496,114 +494,77 @@ func (s *Server) fillSummaryTitles(ctx context.Context, scratch *summaryTitleScr
 }
 
 func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, params proto.SessionsListParams, r *proto.SessionsListResult) error {
-	members, err := s.index.PageMembers(ctx, rows)
+	refs, err := s.index.NativeRefs(ctx, rows)
 	if err != nil {
 		return err
 	}
 	r.Sessions = make([]proto.SessionSummary, 0, len(rows))
-	rowMembers := make([]catalog.Member, 0, len(rows))
-	rowHasMember := make([]bool, 0, len(rows))
+	rowRefs := make([]catalog.NativeRef, 0, len(rows))
 	for _, v := range rows {
-		m, hasMember := members[v.ID]
-		source, avail := s.describe(m, hasMember)
+		ref := refs[v.ID]
+		source, avail := s.describe(ref)
 		if params.Source != "" && params.Source != source {
 			continue
 		}
 		a := proto.SessionSummary{LogicalID: v.ID, Source: source, Availability: avail}
-		s.populateSummaryFields(&a, v, m, hasMember)
+		s.populateSummaryFields(&a, v, ref)
 		r.Sessions = append(r.Sessions, a)
-		rowMembers = append(rowMembers, m)
-		rowHasMember = append(rowHasMember, hasMember)
+		rowRefs = append(rowRefs, ref)
 	}
-	s.overlaySummaryHandles(r.Sessions, rowMembers, rowHasMember)
+	s.overlaySummaryHandles(r.Sessions, rowRefs)
 	var titles summaryTitleScratch
-	if s.fillSummaryTitles(ctx, &titles, r.Sessions, rowMembers, rowHasMember, params.Indexed, false) {
+	if s.fillSummaryTitles(ctx, &titles, r.Sessions, rowRefs, params.Indexed, false) {
 		r.TitlesPending = true
 	}
 	return nil
 }
 
-func (s *Server) describe(m catalog.Member, ok bool) (string, string) {
-	return s.describeWith(m, ok, func(k driver.NativeKey) ([]string, error) {
+func (s *Server) describe(ref catalog.NativeRef) (string, string) {
+	return s.describeWith(ref, func(k driver.NativeKey) ([]string, error) {
 		return s.index.Aliases(s.ctx, k)
 	})
 }
 
-func (s *Server) describeWith(m catalog.Member, ok bool, loadAliases func(driver.NativeKey) ([]string, error)) (string, string) {
-	if !ok {
+func (s *Server) describeWith(ref catalog.NativeRef, loadAliases func(driver.NativeKey) ([]string, error)) (string, string) {
+	if !ref.Present() {
 		return "", "history_unavailable"
 	}
-	i, found := s.backends.Lookup(m.Instance)
-	if found && driverMatchesKey(i, m.Key, false) {
-		return m.Instance, m.Availability
+	i, found := s.backends.Lookup(ref.Instance)
+	if found && driverMatchesKey(i, ref.Key, false) {
+		return ref.Instance, ref.Availability
 	}
-	aliases, err := loadAliases(m.Key)
+	aliases, err := loadAliases(ref.Key)
 	if err == nil {
 		for _, id := range aliases {
-			if candidate, on := s.backends.Lookup(id); on && driverMatchesKey(candidate, m.Key, true) {
-				return id, m.Availability
+			if candidate, on := s.backends.Lookup(id); on && driverMatchesKey(candidate, ref.Key, true) {
+				return id, ref.Availability
 			}
 		}
 	}
 	if !found {
-		return m.Instance, "disabled"
+		return ref.Instance, "disabled"
 	}
-	return m.Instance, "unavailable"
+	return ref.Instance, "unavailable"
 }
 
-func (s *Server) reserveLogicalOpen(ctx context.Context, id string) (func(), error) {
-	for {
-		s.mu.Lock()
-		wait := s.opening[id]
-		if wait == nil {
-			wait = make(chan struct{})
-			s.opening[id] = wait
-			s.mu.Unlock()
-			return func() { s.mu.Lock(); delete(s.opening, id); close(wait); s.mu.Unlock() }, nil
-		}
-		s.mu.Unlock()
-		select {
-		case <-wait:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-}
-func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error {
-	release, err := s.reserveLogicalOpen(p.ctx, row.ID)
+func (s *Server) openLogical(p *peer, request uint64, id string) error {
+	release, err := s.reserveLogicalOpen(p.ctx, id)
 	if err != nil {
 		return err
 	}
 	defer release()
-	m, err := s.index.CurrentMember(p.ctx, row.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		// A writer may acknowledge a prompt before publishing its first native
-		// entry. Only its creator can follow that live reservation.
-		if h := s.recoveryHandle(row.ID); h != nil && h.post(func() {
-			if c := h.creation; c != nil && !c.handoff {
-				p.reply(request, nil, logicalUnavailable("identity_pending"))
-				return
-			} else if c != nil && c.creator != p {
-				if c.creator.ctx.Err() == nil || c.creator.device != p.device {
-					p.reply(request, nil, logicalUnavailable("identity_pending"))
-					return
-				}
-				h.adoptDraft(p)
-			}
-			h.touch()
-			p.reply(request, proto.SessionOpened{Session: h.snapshot.Meta.SessionInfo}, nil)
-		}) {
-			return nil
-		}
-		return logicalUnavailable("identity_pending")
-	}
+	sess, err := s.index.GetSession(p.ctx, id)
 	if err != nil {
 		return err
+	}
+	row, m := sess.Logical, sess.Native
+	if !m.Present() {
+		return s.openPendingDraft(p, request, row.ID)
 	}
 	if m.Availability == "deleted" {
 		return problem(proto.CodeNotFound, "session deleted")
 	}
-	source, availability := s.describe(m, true)
+	source, availability := s.describe(m)
 	if availability == "cwd_changed" && s.primaryFilePath(m) != "" {
 		// Discovery already observed the same drift as verifyFileMember.
 		// Do not replace the selected file handle with a fileless reader.
@@ -616,32 +577,51 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	var previous *handle
 	for {
 		s.mu.Lock()
-		h := s.logicalHandleLocked(row.ID, file)
-		var hAvailability string
+		h := s.openTargetHandleLocked(row.ID, file)
+		var (
+			hLogicalID    string
+			hAvailability string
+			hCreating     bool
+			isLive        bool
+		)
 		if h != nil {
+			hLogicalID = h.logicalID
 			hAvailability = h.availability
+			hCreating = h.creation != nil
+			isLive = running(h.listed.Phase)
 		}
 		s.mu.Unlock()
 		if h == nil {
 			break
 		}
 		// Retry only if the registry lookup made progress (including when a
-		// post raced actor shutdown). Never spin while holding the reservation.
-		if h == previous || h.routes.mutating() {
+		// post raced actor shutdown). Never spin while holding the reservation,
+		// and never retire or duplicate a draft mid-publication.
+		if h == previous || hCreating || h.routes.mutating() {
 			return logicalUnavailable("binding_changed")
 		}
 		previous = h
 		// A cold reader owns no native resources. Reopen from current evidence
 		// when a read failed or ownership changed; never recycle an old
-		// snapshot as if it described the new membership.
-		if h.file != file || hAvailability != availability || h.nativeRef != m {
-			s.mu.Lock()
-			isLive := running(h.listed.Phase)
-			s.mu.Unlock()
+		// snapshot as if it described the new native reference. Before retiring
+		// a conflicting file handle, confirm the requested target file identity
+		// is actually valid so a stale open cannot evict a current reader.
+		if hLogicalID != row.ID || h.file != file || hAvailability != availability || h.nativeRef != m {
+			if isLive && hLogicalID == row.ID {
+				return logicalUnavailable("binding_changed")
+			}
+			if file != "" {
+				if _, _, err := s.verifyFileMember(p.ctx, file, row.ID, m.Key); err != nil {
+					return err
+				}
+			}
 			if isLive {
 				return logicalUnavailable("binding_changed")
 			}
 			if retired, ok := askActor(p.ctx, h, func() bool {
+				if !h.coldReopenable() {
+					return false
+				}
 				h.retire("binding_changed")
 				return h.retired
 			}); ok && !retired {
@@ -657,8 +637,7 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			if err != nil {
 				return err
 			}
-			// The initial lookup can precede a hide or restore. Use the
-			// visibility verified under the logical open reservation.
+			// Use the visibility verified under the logical open reservation.
 			row.Hidden = current.Hidden
 		}
 		if h.post(func() {
@@ -684,9 +663,6 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 	h.modified = row.Activity
 	// Read native history outside membership locks and without creating a writer.
 	if file != "" {
-		if _, err := s.sessionPath(file, false); err != nil {
-			return err
-		}
 		checked, _, err := s.verifyFileMember(p.ctx, file, row.ID, m.Key)
 		if err != nil {
 			return err
@@ -716,18 +692,11 @@ func (s *Server) openLogical(p *peer, request uint64, row catalog.Logical) error
 			h.routes.paused = true
 		}
 	}
-	current, err := s.index.Get(p.ctx, row.ID)
+	current, err := s.index.GetSession(p.ctx, row.ID)
 	if err != nil {
 		return err
 	}
-	currentMember, err := s.index.CurrentMember(p.ctx, row.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return logicalUnavailable("binding_changed")
-	}
-	if err != nil {
-		return err
-	}
-	if current.SelectionVersion != row.SelectionVersion || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || current.ProjectCWD != row.ProjectCWD || currentMember != m {
+	if !current.Native.Present() || current.SelectionVersion != row.SelectionVersion || current.Hidden != row.Hidden || current.SelectedRoute != row.SelectedRoute || current.CWD != row.CWD || current.ProjectCWD != row.ProjectCWD || current.Native != m {
 		return logicalUnavailable("binding_changed")
 	}
 	h.primePresentation()

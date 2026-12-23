@@ -43,8 +43,8 @@ func (f indexFormat) missingFileOwner(ctx context.Context, q interface {
 // original driver. Recheck its root pin, ownership and outstanding work in
 // the same transaction as the tombstone. Only file-only requests need an
 // unambiguous path; logical requests already specify the exact owner.
-func (s *Store) RecordMissingDeletion(ctx context.Context, row Logical, m Member, rootID string, byFile bool) error {
-	k := m.Key
+func (s *Store) RecordMissingDeletion(ctx context.Context, row Logical, ref NativeRef, rootID string, byFile bool) error {
+	k := ref.Key
 	policy := s.format.Policy(k.Kind)
 	rel, _, ok := locate(policy.Locator, k)
 	if !ok || !policy.MissingDeletion || rootID == "" {
@@ -56,7 +56,7 @@ func (s *Store) RecordMissingDeletion(ctx context.Context, row Logical, m Member
 	}
 	return s.write(ctx, func(tx *writeTx) error {
 		if byFile {
-			id, err := tx.format.missingFileOwner(ctx, tx.raw, m.Instance, k.Kind, k.Namespace, rel)
+			id, err := tx.format.missingFileOwner(ctx, tx.raw, ref.Instance, k.Kind, k.Namespace, rel)
 			if err != nil {
 				return err
 			}
@@ -72,8 +72,8 @@ func (s *Store) RecordMissingDeletion(ctx context.Context, row Logical, m Member
 			AND d.root_id=? AND d.storage_changed=0
 			AND `+mutationSettled+`
 			AND NOT EXISTS(SELECT 1 FROM create_intents WHERE driver=n.driver AND namespace=n.namespace AND reserved_key=?)
-		)`, row.ID, row.Hidden, keyID(k), k.Kind, k.Namespace, m.Instance, rootID, path)
+		)`, row.ID, row.Hidden, keyID(k), k.Kind, k.Namespace, ref.Instance, rootID, path)
 		tx.requireResolved(row.ID)
-		return tx.recordMemberDeletion(row.ID, k)
+		return tx.recordDeletion(row.ID, k)
 	})
 }

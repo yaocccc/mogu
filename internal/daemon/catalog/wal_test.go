@@ -72,7 +72,7 @@ func TestReadDeadlineEndsWaitForConnection(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.CurrentMember(brief, row.ID)
+		_, err := s.NativeRef(brief, row.ID)
 		done <- err
 	}()
 	select {

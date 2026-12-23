@@ -42,7 +42,7 @@ func (h *handle) routeDequeue(p *peer, id uint64) error {
 		p.reply(id, proto.DequeueResult{}, nil)
 		return nil
 	}
-	if !h.writerMatchesMember(m) {
+	if !h.writerMatchesRef(m) {
 		return logicalUnavailable("binding_changed")
 	}
 	d := h.beginWithdrawal()

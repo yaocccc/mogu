@@ -4,7 +4,6 @@ package daemon_test
 
 import (
 	"bytes"
-	"database/sql"
 	"errors"
 	"os"
 	"slices"
@@ -76,13 +75,13 @@ func TestPiFailedDraftAfterRetirement(t *testing.T) {
 	idx, err := catalog.Open(p.cfg.StateDir, backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
-	_, memberErr := idx.CurrentMember(t.Context(), m.LogicalID)
+	ref, memberErr := idx.NativeRef(t.Context(), m.LogicalID)
 	tailErr := idx.CheckTail(t.Context(), m.LogicalID)
 	after, err := os.ReadFile(file)
 	require.NoError(t, err)
 	_, sent := p.piCalls(t)
 	require.That(t, bytes.Equal(header, after) && slices.Equal(sent, []string{"/controller-late-start"}), sent)
-	require.That(t, d.State != "bound" && errors.Is(memberErr, sql.ErrNoRows) && errors.Is(tailErr, catalog.ErrUnresolved), d, memberErr, tailErr)
+	require.That(t, d.State != "bound" && memberErr == nil && !ref.Present() && errors.Is(tailErr, catalog.ErrUnresolved), d, ref, memberErr, tailErr)
 	other := p.newEdgeSession(p.pi, "unrelated")
 	require.That(t, other.Session != "" && other.LogicalID != m.LogicalID, other)
 }

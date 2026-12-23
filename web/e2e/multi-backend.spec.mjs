@@ -182,6 +182,9 @@ test('native denial before ACK; lost native reply survives reload without anothe
     await send(page,'request approval')
     await page.getByTestId('dialog-no').click()
     await page.getByTestId('extension-dialog').waitFor({state:'hidden'})
+    // Answering hides the dialog optimistically before the RPC finishes and the
+    // fake backend flushes its decision journal; wait for the native decision first.
+    await poll(() => journal().some(x=>x.action==='command-denied' || x.action==='command-accepted'), 5000, 'expected native command approval decision')
     assert.equal(journal().filter(x=>x.action==='command-denied').length,1)
     assert.equal(journal().filter(x=>x.action==='command-accepted').length,0)
     // A denied turn pauses dependent inputs. Test lost delivery on a new

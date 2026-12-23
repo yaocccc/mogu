@@ -138,7 +138,7 @@ func newSelectionTimingFixture(t *testing.T, policy driver.ExecutionPolicy, star
 	})
 	row, _, err := idx.Observe(ctx, "worker", driver.Metadata{Key: key, CWD: cwd})
 	require.NoError(t, err)
-	m, err := idx.CurrentMember(ctx, row.ID)
+	m, err := idx.NativeRef(ctx, row.ID)
 	require.NoError(t, err)
 	dir, err := s.catalogFor(ctx, cwd, "", nil, "worker")
 	require.NoError(t, err)

@@ -9,10 +9,10 @@ import (
 // A route selection alone is never proof about a native writer. Version -1 is
 // a durable fence: settings may have changed, but no live read confirmed them.
 // The native key includes the adapter, namespace and discriminator.
-const selectionMember = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.availability='available')`
+const selectionNativeRef = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.availability='available')`
 
 func (s *Store) SelectionApplied(ctx context.Context, id string, k driver.NativeKey) bool {
-	ok, err := scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN `+s.format.SettingsTable()+` a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+selectionMember+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND `+mutationSettled+`)`, id, keyID(k), keyID(k)))
+	ok, err := scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN `+s.format.SettingsTable()+` a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+selectionNativeRef+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND `+mutationSettled+`)`, id, keyID(k), keyID(k)))
 	return err == nil && ok
 }
 
@@ -26,13 +26,13 @@ func (s *Store) AppliedSettings(ctx context.Context, id string, version uint64, 
 // delivery cannot leave the old certificate usable.
 func (s *Store) FenceSettings(ctx context.Context, id string, k driver.NativeKey) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		tx.update(`INSERT INTO `+s.format.SettingsTable()+`(logical_id,native_key,version) SELECT l.logical_id,?,-1 FROM logical_sessions l WHERE l.logical_id=? AND `+selectionMember+` ON CONFLICT(logical_id) DO UPDATE SET native_key=excluded.native_key,version=-1`, keyID(k), id, keyID(k))
+		tx.update(`INSERT INTO `+s.format.SettingsTable()+`(logical_id,native_key,version) SELECT l.logical_id,?,-1 FROM logical_sessions l WHERE l.logical_id=? AND `+selectionNativeRef+` ON CONFLICT(logical_id) DO UPDATE SET native_key=excluded.native_key,version=-1`, keyID(k), id, keyID(k))
 		return tx.err
 	})
 }
 
 // ConfirmSettings attests the checked live model and level for the selected version.
-// It cannot bless a different member or overwrite an intervening selection.
+// It cannot bless a different native reference or overwrite an intervening selection.
 func (s *Store) ConfirmSettings(ctx context.Context, id string, k driver.NativeKey, route, thinking string, version uint64) (Logical, error) {
 	var out Logical
 	if route == "" || !metadataToken(route, 8192) || !metadataToken(thinking, 256) {
@@ -43,7 +43,7 @@ func (s *Store) ConfirmSettings(ctx context.Context, id string, k driver.NativeK
 		if out.SelectionVersion != version || out.SelectedRoute != route || out.Thinking != "" && out.Thinking != thinking {
 			return ErrSelectionConflict
 		}
-		tx.update(`UPDATE `+s.format.SettingsTable()+` SET version=?,route=?,thinking=? WHERE logical_id=? AND native_key=? AND version=-1 AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=`+s.format.SettingsTable()+`.logical_id AND `+selectionMember+`)`, out.SelectionVersion, route, thinking, id, keyID(k), keyID(k))
+		tx.update(`UPDATE `+s.format.SettingsTable()+` SET version=?,route=?,thinking=? WHERE logical_id=? AND native_key=? AND version=-1 AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=`+s.format.SettingsTable()+`.logical_id AND `+selectionNativeRef+`)`, out.SelectionVersion, route, thinking, id, keyID(k), keyID(k))
 		return tx.err
 	})
 	return out, err

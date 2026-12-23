@@ -26,7 +26,7 @@ type handle struct {
 	id, file                                  string
 	logicalID, parentID, source, availability string
 	projectCWD                                string            // immutable catalog ownership, independent of writer state
-	nativeRef                                 catalog.Member    // native identity selected for this view
+	nativeRef                                 catalog.NativeRef // native identity selected for this view
 	listed                                    proto.SessionInfo // last published metadata, guarded by Server.mu
 	onStart                                   func()            // runs on the actor before initial publish and select
 	jobs                                      chan func()
@@ -125,26 +125,6 @@ func newHandle(s *Server, file, cwd string) *handle {
 	h.snapshot.Items = []view.Item{}
 	h.state.Cwd = cwd
 	return h
-}
-
-// startHandle publishes the lookup keys and registers the actor with Close
-// under the same lock. A file-backed creation has no durable alias until CommitCreate.
-func (s *Server) startHandle(h *handle) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.ctx.Err(); err != nil {
-		return err
-	}
-	if h.file != "" {
-		s.files[h.file] = h
-	}
-	if h.logicalID != "" && h.creation == nil {
-		s.byLogical[h.logicalID] = h
-	}
-	s.handles[h.id] = h
-	s.wg.Add(1)
-	go h.loop()
-	return nil
 }
 
 // Start the timeout when the worker runs. The parent is the daemon for
@@ -302,6 +282,14 @@ func (h *handle) nextAlarm() time.Time {
 // reconnects); later requests get not_found and clients re-open by file.
 func (h *handle) coldCandidate() bool {
 	return !h.routes.hasDebt() && !h.routes.mutating() && h.routes.writer == nil && !h.routes.hasWork() && !running(h.phase) && len(h.subs) == 0
+}
+
+// coldReopenable reports whether a handle owns no live writer, pending open,
+// queued or in-flight work, unsettled debt, cleanup fence, mutation barrier, or
+// unpublished draft, so openLogical may safely retire and reopen it.
+func (h *handle) coldReopenable() bool {
+	r := &h.routes
+	return !running(h.phase) && r.writer == nil && r.opening == "" && !r.hasWork() && !r.hasDebt() && !r.writeFenced() && !r.mutating() && h.creation == nil
 }
 
 // Drop the projection cache when the last reader leaves, including forced closes.
@@ -549,6 +537,23 @@ func offActor[T any](h *handle, p *peer, f sessionCall, again func(), read func(
 	})
 	return none, false
 }
+
+// ownerInstance returns the backend instance that owns this handle's native
+// history, falling back to the reserved creation instance before publication.
+func (h *handle) ownerInstance() string {
+	if c := h.creation; c != nil {
+		return c.instance
+	}
+	return h.source
+}
+
+// sameOrGrownFile reports whether current is the same file inode as base and
+// has not been truncated. Use session.SameFileVersion when exact size and mtime
+// equality are required instead.
+func sameOrGrownFile(base, current os.FileInfo) bool {
+	return base != nil && current != nil && os.SameFile(base, current) && current.Size() >= base.Size()
+}
+
 func (h *handle) refreshSelectedFile() {
 	// Remember growth, never replacement or truncation, across reads and exit.
 	var st os.FileInfo
@@ -557,7 +562,7 @@ func (h *handle) refreshSelectedFile() {
 	} else if d := h.s.fileDeleteOwner(h.nativeRef); d != nil {
 		st = d.HistorySelection(h.nativeRef.Key)
 	}
-	if st != nil && (h.selected == nil || os.SameFile(st, h.selected) && st.Size() >= h.selected.Size()) {
+	if st != nil && (h.selected == nil || sameOrGrownFile(h.selected, st)) {
 		h.selected = st
 	}
 }

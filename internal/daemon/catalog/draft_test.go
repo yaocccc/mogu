@@ -125,8 +125,8 @@ func TestMultiBackendDraftReceipt(t *testing.T) {
 	}
 	checkNoReceipt()
 	require.NoError(t, s.RecordDraft(ctx, i.OperationID, i.Instance, m))
-	_, err = s.CurrentMember(ctx, d.ID)
-	require.That(t, errors.Is(err, sql.ErrNoRows) && len(listing(t, s, "", false)) == 0, err)
+	ref, err := s.NativeRef(ctx, d.ID)
+	require.That(t, err == nil && !ref.Present() && len(listing(t, s, "", false)) == 0, ref, err)
 	replay, err := s.LookupClientCreate(ctx, i.OperationID, req)
 	require.That(t, err == nil && !replay.Dispatch && replay.Stage == "creating" && replay.ClientResult == "pending", replay, err)
 	p, err := s.PendingCreates(ctx)
@@ -179,11 +179,11 @@ func TestDraftTailRequiresDispatchAndReceipt(t *testing.T) {
 			before, err := s.Operation(ctx, op.ID)
 			require.NoError(t, err)
 			_, err = s.CommitDraftTail(ctx, i.OperationID, i.Instance, m)
-			cur, readErr := s.CurrentMember(ctx, d.ID)
+			cur, readErr := s.NativeRef(ctx, d.ID)
 			if tc == "accepted" || tc == "acknowledged" {
-				require.That(t, err == nil && readErr == nil && cur.Key == m.Key, err, readErr, cur)
+				require.That(t, err == nil && readErr == nil && cur.Present() && cur.Key == m.Key, err, readErr, cur)
 			} else {
-				require.That(t, err != nil && errors.Is(readErr, sql.ErrNoRows), "unexpected promotion", err, readErr)
+				require.That(t, err != nil && readErr == nil && !cur.Present(), "unexpected promotion", err, readErr, cur)
 			}
 			after, err := s.Operation(ctx, op.ID)
 			require.That(t, err == nil && before == after, before, after, err)
@@ -272,7 +272,7 @@ func TestMultiBackendDraftDiscardScan(t *testing.T) {
 	}
 	visible := listing(t, s, "", false)
 	require.That(t, len(visible) == 1 && visible[0].ID == owner.ID, visible)
-	member, err := s.CurrentMember(ctx, owner.ID)
+	member, err := s.NativeRef(ctx, owner.ID)
 	require.That(t, err == nil && member.Key == known.Key && member.Availability == "available", member, err)
 	require.NoError(t, s.FinishScan(ctx, other, true))
 

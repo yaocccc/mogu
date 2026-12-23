@@ -11,19 +11,19 @@ import (
 )
 
 // Withdrawing already admitted input does not depend on the next selection.
-func (h *handle) nativeOwner(p *peer, requireSettings bool) (catalog.Member, error) {
+func (h *handle) nativeOwner(p *peer, requireSettings bool) (catalog.NativeRef, error) {
 	r := &h.routes
 	switch {
 	case r.writeFenced() || r.mutating():
-		return catalog.Member{}, logicalUnavailable("binding_closing")
+		return catalog.NativeRef{}, logicalUnavailable("binding_closing")
 	case r.hasDebt() || r.unresolved():
-		return catalog.Member{}, catalog.ErrUnresolved
+		return catalog.NativeRef{}, catalog.ErrUnresolved
 	case !h.ownerAvailable():
-		return catalog.Member{}, logicalUnavailable("history_unavailable")
+		return catalog.NativeRef{}, logicalUnavailable("history_unavailable")
 	case r.writer == nil && h.phase != proto.PhaseCold || r.writer != nil && h.phase != proto.PhaseLive:
-		return catalog.Member{}, logicalUnavailable("binding_changed")
+		return catalog.NativeRef{}, logicalUnavailable("binding_changed")
 	case !validExecutionCWD(h.state.Cwd):
-		return catalog.Member{}, logicalUnavailable("unlocated_cwd")
+		return catalog.NativeRef{}, logicalUnavailable("unlocated_cwd")
 	}
 	m, err := h.routeMember(p)
 	if err != nil {
@@ -44,7 +44,7 @@ func (h *handle) nativeOwner(p *peer, requireSettings bool) (catalog.Member, err
 
 // The certificate can authorize resume, not override a new writer's actual
 // settings. Keep the listing itself readable, but fence subsequent actions.
-func (s *Server) verifyResumedSettings(id string, version uint64, m catalog.Member, st *driver.StateUpdate) (drift bool, err error) {
+func (s *Server) verifyResumedSettings(id string, version uint64, m catalog.NativeRef, st *driver.StateUpdate) (drift bool, err error) {
 	i, err := s.backends.Writer(m.Instance)
 	if err != nil || !i.Capabilities.RequireAppliedSelection {
 		return false, err
@@ -81,7 +81,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 			r.control = routeControl{}
 		}
 		w, epoch := r.writer, r.epoch
-		if err == nil && (!h.writerMatchesMember(m) || version != r.version || !h.ownerCapabilities().Commands) {
+		if err == nil && (!h.writerMatchesRef(m) || version != r.version || !h.ownerCapabilities().Commands) {
 			err = logicalUnavailable("binding_changed")
 		}
 		if err != nil {

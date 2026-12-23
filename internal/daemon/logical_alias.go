@@ -55,9 +55,9 @@ func logicalUnavailable(reason string) error {
 
 // fileMember resolves a candidate from the caller's file by descriptor identity
 // and header; never accept a caller-supplied native key, ID or namespace.
-func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (catalog.Logical, catalog.Member, error) {
+func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (catalog.Logical, catalog.NativeRef, error) {
 	var v catalog.Logical
-	var m catalog.Member
+	var m catalog.NativeRef
 	i, d, ok := s.primaryFileInstance()
 	if !ok {
 		return v, m, logicalUnavailable("not_primary_store")
@@ -91,7 +91,7 @@ func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (c
 	if err != nil || key.Kind != i.Kind || key.Namespace != root {
 		return v, m, logicalUnavailable("unverified_identity")
 	}
-	m = catalog.Member{Instance: i.ID, Availability: "available", Key: key}
+	m = catalog.NativeRef{Instance: i.ID, Availability: "available", Key: key}
 	if err = d.ProbeMetadata(ctx, m.Key); err != nil {
 		return v, m, err
 	}
@@ -109,7 +109,7 @@ func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (c
 			err = logicalUnavailable("identity_pending")
 		}
 	}
-	if err == nil && cwd != v.RawCWD && (v.CWD == "" || !driver.ValidMetadataCWD(cwd) || !filepath.IsAbs(cwd) || filepath.Clean(cwd) != v.CWD) {
+	if err == nil && !v.MatchesCWD(cwd) {
 		// A header ID alone does not authorize moving an indexed task into
 		// another project, even on the same inode.
 		return v, m, logicalUnavailable("cwd_changed")
@@ -119,7 +119,7 @@ func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (c
 
 // Verify the complete native key on every use of a previously resolved alias.
 // This deliberately repeats fileMember after asynchronous reads or updates.
-func (s *Server) verifyFileMember(ctx context.Context, file, id string, key driver.NativeKey) (catalog.Logical, catalog.Member, error) {
+func (s *Server) verifyFileMember(ctx context.Context, file, id string, key driver.NativeKey) (catalog.Logical, catalog.NativeRef, error) {
 	row, m, err := s.fileMember(ctx, file, false)
 	if err == nil && (row.ID != id || m.Key != key) {
 		err = logicalUnavailable("unverified_identity")
@@ -137,7 +137,7 @@ func (h *handle) matchesNativeFile(key driver.NativeKey) bool {
 
 // primaryFilePath returns a candidate only for the primary store. Open and
 // mutation paths revalidate its ownership before use.
-func (s *Server) primaryFilePath(m catalog.Member) string {
+func (s *Server) primaryFilePath(m catalog.NativeRef) string {
 	i, d, ok := s.primaryFileInstance()
 	if !ok || i.ID != m.Instance || m.Key.Kind != i.Kind || m.Key.Namespace != d.DiscoveryNamespace() {
 		return ""
@@ -148,7 +148,7 @@ func (s *Server) primaryFilePath(m catalog.Member) string {
 	}
 	return filepath.Join(d.DiscoveryNamespace(), rel)
 }
-func (s *Server) hasFileAlias(v catalog.Logical, m catalog.Member) bool {
+func (s *Server) hasFileAlias(v catalog.Logical, m catalog.NativeRef) bool {
 	return !v.Hidden && s.primaryFilePath(m) != ""
 }
 
@@ -188,30 +188,20 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 	}
 	switch {
 	case reading:
-		m, err := s.index.CurrentMember(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return logicalUnavailable("binding_changed")
-		}
+		ref, err := s.index.NativeRef(ctx, id)
 		if err != nil {
 			return err
 		}
-		if h.nativeRef != m {
+		if !ref.Present() || h.nativeRef != ref {
 			return logicalUnavailable("binding_changed")
 		}
 		return nil
 	case fileSearch:
-		row, err := s.index.Get(ctx, id)
+		sess, err := s.index.GetSession(ctx, id)
 		if err != nil {
 			return err
 		}
-		m, err := s.index.CurrentMember(ctx, id)
-		if errors.Is(err, sql.ErrNoRows) {
-			return logicalUnavailable("logical_session_required")
-		}
-		if err != nil {
-			return err
-		}
-		if !s.hasFileAlias(row, m) || h.nativeRef != m || !s.index.SelectionApplied(ctx, id, m.Key) {
+		if !sess.Native.Present() || !s.hasFileAlias(sess.Logical, sess.Native) || h.nativeRef != sess.Native || !s.index.SelectionApplied(ctx, id, sess.Native.Key) {
 			return logicalUnavailable("logical_session_required")
 		}
 		return nil

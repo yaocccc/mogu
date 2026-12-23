@@ -78,7 +78,7 @@ func TestPiDuplicateHistoryIdle(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { close(h.done); _ = w.Close(); h.ops.Wait() }()
 			h.routes.epoch, h.routes.writer, h.routes.tail = 1, w, "current"
-			h.nativeRef = catalog.Member{Instance: "local", Key: w.Source().Key}
+			h.nativeRef = catalog.NativeRef{Instance: "local", Key: w.Source().Key}
 			h.watchRoute(w)
 			reviewGuardPost(t, h) // initial identity
 			_, ok := h.routes.beginCloseProbe()

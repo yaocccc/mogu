@@ -2,23 +2,18 @@ package catalog
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 // CheckDeleteAll runs before releasing a live writer and again after native
 // validation.
-func (s *Store) CheckDeleteAll(ctx context.Context, id string, expected Member) error {
-	m, err := s.CurrentMember(ctx, id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrConflict
-	}
+func (s *Store) CheckDeleteAll(ctx context.Context, id string, expected NativeRef) error {
+	ref, err := s.NativeRef(ctx, id)
 	if err != nil {
 		return err
 	}
-	if m != expected {
+	if !ref.Present() || ref != expected {
 		return ErrConflict
 	}
 	if err := checkPredicate(ctx, s.rd, false, ErrUnresolved, `SELECT EXISTS(
@@ -30,15 +25,15 @@ func (s *Store) CheckDeleteAll(ctx context.Context, id string, expected Member) 
 	return noUncertainDelivery(ctx, s.rd, id)
 }
 
-// RecordMemberDeletion records only a confirmed native deletion.
+// RecordDeletion records only a confirmed native deletion.
 // Discovery alone can never supply this evidence.
-func (s *Store) RecordMemberDeletion(ctx context.Context, id string, k driver.NativeKey) error {
+func (s *Store) RecordDeletion(ctx context.Context, id string, k driver.NativeKey) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		return tx.recordMemberDeletion(id, k)
+		return tx.recordDeletion(id, k)
 	})
 }
 
-func (tx *writeTx) recordMemberDeletion(id string, k driver.NativeKey) error {
+func (tx *writeTx) recordDeletion(id string, k driver.NativeKey) error {
 	tx.update(`UPDATE native_sessions SET availability='deleted'
 		WHERE logical_id=? AND native_key=? AND driver=? AND availability IN ('available','missing')`, id, keyID(k), k.Kind)
 	// Deleting an archived session removes it from pagination.

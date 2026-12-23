@@ -22,10 +22,10 @@ func TestArchivedDeletionInvalidatesPageOnlyOnMatchingMember(t *testing.T) {
 	require.NoError(t, s.Hide(ctx, next.ID, true))
 	page, err := s.ListPage(ctx, "/project", true, 1, "")
 	require.That(t, err == nil && len(page.Rows) == 1 && page.Rows[0].ID == row.ID && page.Next != "", page, err)
-	require.That(t, s.RecordMemberDeletion(ctx, row.ID, other.Key) != nil, "wrong key accepted")
+	require.That(t, s.RecordDeletion(ctx, row.ID, other.Key) != nil, "wrong key accepted")
 	partial, err := s.ListPage(ctx, "/project", true, 1, page.Next)
 	require.That(t, err == nil && len(partial.Rows) == 1 && partial.Rows[0].ID == next.ID && partial.Generation == page.Generation, "rejected deletion changed membership", partial, err)
-	require.NoError(t, s.RecordMemberDeletion(ctx, row.ID, first.Key))
+	require.NoError(t, s.RecordDeletion(ctx, row.ID, first.Key))
 	if _, err = s.ListPage(ctx, "/project", true, 1, page.Next); !errors.Is(err, ErrListChanged) {
 		t.Errorf("old cursor would skip the remaining archive: %v", err)
 	}
@@ -40,7 +40,7 @@ func TestVisibleDeletionAdvancesListOnce(t *testing.T) {
 	id := observe(t, s, "a", m).ID
 	before, err := s.ListPage(ctx, "", false, 1, "")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordMemberDeletion(ctx, id, m.Key))
+	require.NoError(t, s.RecordDeletion(ctx, id, m.Key))
 	after, err := s.ListPage(ctx, "", false, 1, "")
 	require.That(t, err == nil && after.Total == 0 && after.Generation == before.Generation+1, before, after, err)
 }
@@ -57,7 +57,7 @@ func TestDeleteAllRequiresTerminalOperation(t *testing.T) {
 			require.That(t, fresh && err == nil, err)
 			blocked := func() {
 				t.Helper()
-				m, err := s.CurrentMember(ctx, id)
+				m, err := s.NativeRef(ctx, id)
 				require.NoError(t, err)
 				err = s.CheckDeleteAll(ctx, id, m)
 				require.That(t, errors.Is(err, ErrUnresolved), "expected deletion fence", err)
@@ -81,7 +81,7 @@ func TestDeleteAllRequiresTerminalOperation(t *testing.T) {
 				return
 			}
 			advanceTestOperation(t, s, "one", "accepted", outcome, "")
-			m, err := s.CurrentMember(ctx, id)
+			m, err := s.NativeRef(ctx, id)
 			require.NoError(t, err)
 			require.NoError(t, s.CheckDeleteAll(ctx, id, m))
 			require.NoError(t, s.CheckTail(ctx, id))

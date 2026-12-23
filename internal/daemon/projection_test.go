@@ -31,7 +31,7 @@ func projectionHandle(t testing.TB, s *Server) *handle {
 	t.Cleanup(func() { _ = w.Close() })
 	h.routes.writer, h.routes.epoch = w, w.Source().Epoch
 	h.phase, h.source, h.availability = proto.PhaseLive, "worker", "available"
-	h.nativeRef = catalog.Member{Key: w.Source().Key, Instance: h.source, Availability: h.availability}
+	h.nativeRef = catalog.NativeRef{Key: w.Source().Key, Instance: h.source, Availability: h.availability}
 	h.state.ID = w.Source().Key.ID
 	return h
 }
