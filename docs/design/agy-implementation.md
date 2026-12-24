@@ -2,6 +2,8 @@
 
 [简体中文](agy-implementation.zh-CN.md) · [Design, evidence and capability matrix](agy-backend.md) · [Integration checklist](../backends.md#adding-a-new-backend) · [Verification strategy](../testing.md#verification-strategy)
 
+> **Status (v1 implemented):** Phases P0–P3 are implemented and linked via `internal/daemon/backend/agy.go` (covering auto-discovery, read-only SQLite history, cold titles, and opt-in `PreToolUse` tool switches; see [Backends](../backends.md) and [Configuration](../configuration.md#choosing-backends)). Gate M (Mogu MCP `ask_question` injection) remains disabled and open native checks are tracked under [Open issues and acceptance criteria](../testing.md#open-issues-and-acceptance-criteria). The text below is preserved as the original pre-implementation plan and acceptance specification.
+
 **Status: proposal, not authorization to implement.** The current deliverable is documentation only. The next step is to answer three questions: how to read history cold, how to select a model before creation, and how to prove that an input was accepted and its turn ended. Even a complete chat demonstration with a fake process cannot justify enabling the real driver. The phases below follow their dependencies; optional features need not all be finished first.
 
 ## Release boundaries

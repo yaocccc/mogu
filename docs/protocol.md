@@ -647,7 +647,7 @@ The protocol is a public contract for third-party clients:
 
 ## Protocol index
 
-All methods, events and error codes defined in [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go) for protocol `8` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `8` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |

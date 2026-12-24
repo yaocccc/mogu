@@ -54,18 +54,18 @@ Dependency direction and backend neutrality are verified automatically by `inter
 
 | Layer / rule | Enforced contract |
 | --- | --- |
-| Shared contracts | `internal/view` has zero module dependencies. `internal/proto` imports only `internal/view`. `internal/endpoint` and `internal/secure` import only `internal/proto` and `internal/view`. |
-| Utility leaves | `internal/filematch`, `internal/maputil`, `internal/statefile`, `internal/version`, `internal/require`, `internal/tui/threads`, `internal/daemon/handoff`, `internal/daemon/plugin/...`, `internal/daemon/backend/tooldefs`, `internal/daemon/driver/contextdata`, and `examples/...` have zero module dependencies. Narrow allowlist exceptions: `internal/daemon/quota` -> `internal/statefile`; `internal/daemon/toolview` -> `internal/view`, `internal/daemon/backend/tooldefs`; `internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`. |
+| Shared contracts | `internal/view` has zero module dependencies. `internal/proto` imports only `internal/view`. `internal/secure/...` imports only `internal/proto` and `internal/view`. `internal/endpoint` imports only `internal/proto`, `internal/view`, and `internal/statefile`. |
+| Utility leaves | `internal/filematch`, `internal/maputil`, `internal/statefile`, `internal/version`, `internal/require`, `internal/tui/threads`, `internal/daemon/handoff`, `internal/daemon/plugin/...`, `internal/daemon/mcp/...`, `internal/daemon/backend/activity`, `internal/daemon/backend/fsutil`, `internal/daemon/backend/procutil`, `internal/daemon/backend/tooldefs`, `internal/daemon/driver/contextdata`, and `examples/...` have zero module dependencies. Narrow allowlist exceptions: `internal/daemon/quota` -> `internal/statefile`; `internal/daemon/toolview` -> `internal/view`, `internal/daemon/backend/tooldefs`; `internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`. |
 | Daemon / client isolation | `cmd/mogud` and `internal/daemon/...` never import `internal/client`, `internal/tui`, or Bubble Tea. `cmd/mogu`, `internal/tui/...`, and `internal/client` never import `internal/daemon`; `internal/client` also excludes `internal/tui` and Bubble Tea so non-Go clients can mirror it. |
-| Single-home dependencies | Direct imports of `modernc.org/sqlite` are confined to `internal/daemon/catalog` and the read-only `internal/daemon/backend/agy/store` adapter package (transitive closure limited to `internal/daemon/catalog/...`, `internal/daemon/backend/agy/...`, `internal/daemon/backend`, `internal/daemon`, and `cmd/mogud`; sibling backends, `driver`, `execution`, `handoff`, `plugin`, and clients remain forbidden). `gopher-lua` is confined to `internal/daemon/plugin/...`, and only `internal/daemon` may import `internal/daemon/plugin/...`. Test helpers (`internal/require`, `internal/secure/securetest`) are forbidden in production packages. |
-| Neutral daemon core | `internal/daemon/driver`, `internal/daemon/execution`, and `internal/daemon/catalog` cannot import `backend`, `runtime`, or `session` (even transitively), and an AST check forbids constructing raw `"type"` map wire envelopes in neutral packages. |
-| Backend & provider isolation | Non-backend Go files cannot import `internal/daemon/backend/<subpkg>` except `tooldefs` and three test fixture allowlists (`native_assembly_test.go`, `wire_assembly_test.go`, `activity_assembly_test.go`). Production Go outside `internal/daemon/backend/` and all production Web files (TS/JS/Vue/HTML/CSS) forbid backend kind tokens (auto-scanned from `internal/daemon/backend/*.go`) and hardcoded provider names (`openai`, `claude`, `anthropic`, `gemini`, `openrouter`, `deepseek`, `mistral`, `gpt`, `google`). |
+| Single-home dependencies | Direct imports of `modernc.org/sqlite` are confined to `internal/daemon/catalog` and the read-only `internal/daemon/backend/agy/store` adapter package (which itself cannot depend on `catalog`, `execution`, `backend/pi`, `backend/codex`, or `plugin`; transitive closure limited to `internal/daemon/catalog/...`, `internal/daemon/backend/agy/...`, `internal/daemon/backend`, `internal/daemon`, and `cmd/mogud`; sibling backends, `driver`, `execution`, `handoff`, `plugin`, and clients remain forbidden). `gopher-lua` is confined to `internal/daemon/plugin/...`, and only `internal/daemon` may import `internal/daemon/plugin/...`. Direct imports of `github.com/modelcontextprotocol/go-sdk` are confined to `internal/daemon/mcp/...`. Test helpers (`internal/require`, `internal/secure/securetest`) are forbidden in production packages. |
+| Neutral daemon core | `internal/daemon/driver`, `internal/daemon/execution`, and `internal/daemon/catalog` cannot import `backend` or `session` (even transitively), and an AST check forbids constructing raw `"type"` map wire envelopes in neutral packages. |
+| Backend & provider isolation | Non-backend Go files cannot import `internal/daemon/backend/<subpkg>` except `tooldefs` and three test fixture allowlists (`native_assembly_test.go`, `wire_assembly_test.go`, `activity_assembly_test.go`). Production Go outside `internal/daemon/backend/` and all production Web files (TS/JS/Vue/HTML/SVG/CSS, plus JSON under `src/` and `public/`) forbid backend kind tokens (auto-scanned from `internal/daemon/backend/*.go`) and hardcoded provider names (`openai`, `claude`, `anthropic`, `gemini`, `openrouter`, `deepseek`, `mistral`, `gpt`, `google`, `antigravity`). |
 
 How the guards work:
 
 - `deps_test.go` walks transitive `go list -deps` closures across the entire module.
 - `backend_test.go` and `backend_boundary_test.go` parse Go source ASTs directly (covering untracked files and non-matching build tags).
-- `backend-boundary.test.ts` parses uncompiled Vue SFCs, HTML, CSS, and TypeScript ASTs across production Web sources.
+- `backend-boundary.test.ts` parses uncompiled Vue SFCs, HTML, SVG, CSS, JSON, and TypeScript/JavaScript ASTs across production Web sources.
 
 Update `internal/archtest` whenever introducing a new package.
 
@@ -157,6 +157,8 @@ Mogu exposes interactive multi-question prompts to backends via a single daemon-
   - Injects an ephemeral random server name `"mogu_<rand>"` via `config.mcp_servers` on `thread/start` and `thread/resume` with `tool_timeout_sec` set to `86400` (24h).
   - Correlates `_meta` (`threadId`, `turn_id`, `callId`) and deep-matches arguments against the active `mcpCall`.
   - Translates `mcpServer/elicitation/request` into a one-time 5-minute confirmation dialog (`CanApproveOnce: false` so directory trust never auto-approves it) and replies without `_meta` so Codex never persists permanent approval.
+- **Antigravity CLI** (`internal/daemon/backend/agy/`):
+  - Keeps `mcpServers: []` and never calls `OpenRequest.IssueMCP` in v1 pending [Gate M](design/agy-implementation.md#release-boundaries).
 
 ## Plugins, tool views, and Worker
 
@@ -168,9 +170,11 @@ Extensibility keeps evaluation deterministic and bounded inside `mogud` while ke
 
 ## Design notes
 
-In-depth design notes live in `docs/design/` (currently written in Simplified Chinese):
+In-depth design notes live in `docs/design/`:
 
-- [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) — send eligibility across executing/queued/unsettled states, async actor epochs, dispatch/stop races, and idle writer release.
-- [`design/tool-views.zh-CN.md`](design/tool-views.zh-CN.md) — why declarative views decouple tool results from client rendering and usage accounting.
-- [`design/plugin-ui.zh-CN.md`](design/plugin-ui.zh-CN.md) — summary-first UI, on-demand details, and context staleness checks across refreshes and reconnects.
-- [`design/device-auth.zh-CN.md`](design/device-auth.zh-CN.md) — unimplemented evaluation RFC comparing current `NNpsk0` + `CPace` device auth against per-device static keys (`Noise_XK`).
+- [`design/agy-backend.md`](design/agy-backend.md) ([简体中文](design/agy-backend.zh-CN.md)) — research baseline, capability matrix, MCP security findings, and architecture decisions for the Antigravity CLI (`agy acp`) adapter.
+- [`design/agy-implementation.md`](design/agy-implementation.md) ([简体中文](design/agy-implementation.zh-CN.md)) — phased implementation plan, release gates (A–D, M), and fault matrix for the Antigravity CLI adapter.
+- [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) (Simplified Chinese) — send eligibility across executing/queued/unsettled states, async actor epochs, dispatch/stop races, and idle writer release.
+- [`design/tool-views.zh-CN.md`](design/tool-views.zh-CN.md) (Simplified Chinese) — why declarative views decouple tool results from client rendering and usage accounting.
+- [`design/plugin-ui.zh-CN.md`](design/plugin-ui.zh-CN.md) (Simplified Chinese) — summary-first UI, on-demand details, and context staleness checks across refreshes and reconnects.
+- [`design/device-auth.zh-CN.md`](design/device-auth.zh-CN.md) (Simplified Chinese) — unimplemented evaluation RFC comparing current `NNpsk0` + `CPace` device auth against per-device static keys (`Noise_XK`).

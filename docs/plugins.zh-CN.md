@@ -13,8 +13,8 @@
 | 示例 | 命令 | 作用 |
 | --- | --- | --- |
 | [`todo.lua`](../examples/plugins/todo.lua) | `/todo <内容>`、`/todo_clear [done]` | 首页和侧栏共享的 daemon 级待办清单（见[共享待办 Todo](#共享待办-todo)）。 |
-| [`devFlow.lua`](../examples/plugins/devFlow.lua) | `/review [重点]`、`/debug <日志>`、`/handoff [下一步]` | 评审改动、排障与交接的编码提示词模板。 |
-| [`context.lua`](../examples/plugins/context.lua) | [`/context`](#命令面板与快照)（绑定 `header.ctx_stat`） | 运行中或冷会话（Pi 与 Codex）的只读上下文分析 Modal。 |
+| [`devFlow.lua`](../examples/plugins/devFlow.lua) | `/review [重点]`、`/debug <日志>`、`/devFlow.handoff [下一步]` | 评审改动、排障与交接的编码提示词模板（因内置 `/handoff` 优先，请使用全名 `/devFlow.handoff`）。 |
+| [`context.lua`](../examples/plugins/context.lua) | [`/context`](#命令面板与快照)（绑定 `header.ctx_stat`） | 运行中或冷会话（Pi、Codex 与 Antigravity CLI）的只读上下文分析 Modal。 |
 | [`worker.lua`](../examples/plugins/worker.lua) | — | 声明式 Pi Worker 批次卡片、按需任务 Inspector、会话摘要与用量投影（见[启用 Pi Worker](tool-views.zh-CN.md#启用-pi-worker)）。 |
 | [`updatePlan.lua`](../examples/plugins/updatePlan.lua) | — | 声明式 Pi `update_plan` 只读任务清单会话摘要（见[摘要来源](tool-views.zh-CN.md#优先级与摘要来源)）。 |
 | [`tgNotify.lua`](../examples/plugins/tgNotify.lua) | — | 通过 `mogu.http.post` 发送后台 Telegram 通知（见[通知](notifications.zh-CN.md)）。 |
@@ -97,7 +97,7 @@ Mogu 不会自动安装或启用 `worker.lua`；安装步骤及用 `{"worker":{"
 
 - **只读面板。** 在命令或私有操作中，每次调用最多执行一次 `ctx:open({ kind = "modal", title = "...", blocks = { ... } })`（`kind` 取 `"modal"` 或 `"inspector"`，非空块编码后 ≤256 KiB）。视图为仅发起者可见的只读快照，页签切换与折叠均在本地完成，不支持按钮、回调或实时订阅。
 - **标题栏绑定。** 在 `onLoad` 中可调用一次 `mogu.bind("header.ctx_stat", { command = "context" })`（须在 `onLoad` 结束前注册该本地命令）。多个运行中插件声明时按插件 ID 字典序最小者生效，其余命令仍可用全名调用。点击 TUI 标题栏上下文控件或 Web 上下文用量数字会调用当前绑定（未绑定或失败时回退为内置用量，不改动草稿）。
-- **使用 [`context.lua`](../examples/plugins/context.lua)。** 支持运行中或冷会话的 Pi 与 Codex，无需 Pi 扩展。运行 `/context`（或点击标题栏用量入口）可浏览概览、工具与历史页签（TUI 用 `Tab`，工具页用 `↑`/`↓`、`Enter`、`Esc`）。顶部显示后端最近读数（`unknown` 表示无读数或已失效，`0` 是真实读数，超窗显示警告）。持有完整且校验通过的 Pi 原生记录分支时，概览按类别估算已记录上下文（约 4 字符/token，回放预算 8192 条 / 8 MiB），否则回退为投影历史估算。`partial` 标示跳过、过滤或触顶的数据；非零累计缓存读写在历史页单独展示，不计入上下文用量。
+- **使用 [`context.lua`](../examples/plugins/context.lua)。** 支持运行中或冷会话的 Pi、Codex 与 Antigravity CLI，无需 Pi 扩展。运行 `/context`（或点击标题栏用量入口）可浏览概览、工具与历史页签（TUI 用 `Tab`，工具页用 `↑`/`↓`、`Enter`、`Esc`）。顶部显示后端最近读数（`unknown` 表示无读数或已失效，`0` 是真实读数，超窗显示警告）。持有完整且校验通过的 Pi 原生记录分支时，概览按类别估算已记录上下文（约 4 字符/token，回放预算 8192 条 / 8 MiB），否则（Codex、Antigravity CLI 或旧版 Pi）回退为投影历史估算。`partial` 标示跳过、过滤或触顶的数据；非零累计缓存读写在历史页单独展示，不计入上下文用量。
 
 仅 `mogu.command` 可通过第三个选项表申请快照（事件、卡片操作和客户端均不可指定）；不认识的选项会拒绝加载插件。三种模式均在 1.5 秒读取预算内校验活跃订阅、匹配的 `bindingEpoch` 与历史读取权限，会话换代时丢弃结果：
 

@@ -93,13 +93,13 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 - `publicUrl`、`webUrl`：`mogud --pair --public-url` 与 `--web-url` 的默认值。
 - `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`root`、`bin`。Antigravity CLI 首版支持文本多轮对话、流式输出、基础工具展示、选模与思考档位、一次性权限审批（不启用目录自动信任）、主动中止、FIFO 排队、冷态 SQLite 历史重开与只读交接；图片、`steer`、`fork`、`compact`、永久删除、套餐额度与 MCP `ask_question` 明确关闭。
 - `defaultBackend`：新草稿预选默认模型的已启用实例 `id`（默认取第一个启用项；不改变已有会话归属）。
-- `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；原生协议不可见的脱离后台任务仍可能被中断）。
+- `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；Antigravity CLI 还会检查原生 SQLite `not_fully_idle` 状态；原生协议不可见的脱离后台任务仍可能被中断）。
 - `handoff.maxBytes`：显式 `session.handoff` 草稿复制历史的字节上限（默认 32 KiB；整数 `1`–`16777216`；受传输帧上限进一步约束）。
 - `planUsage`：布尔值，控制 daemon 级[套餐额度](#套餐额度与账号)跟踪（默认 `false`）。
 - `plugins`：最多 16 个区分大小写且不重复的 Lua 插件 ID，匹配 `[a-z][a-zA-Z0-9_-]{0,31}`（无效时拒绝启动；见 [Lua 插件](plugins.zh-CN.md)）。Telegram 通知由 `tgNotify` 插件经 `plugins/config.json` 配置（见[通知](notifications.zh-CN.md)）；`mogud.json` 不含 `notify` 键。
 - `pluginHttpProxy`：可选代理地址（`http`、`https`、`socks5` 或 `socks5h`，须带主机与端口，不支持凭据、路径或查询；无效值阻止启动）。默认不设置——插件的 `mogu.http.post` 直连并忽略环境代理变量。**设置后地址检查保证会改变：**`mogud` 只连代理（可位于回环或私网），由代理解析主机名并拨号目的地，因此 `mogud` 不再校验解析/拨号 IP 是否为公网。不变的是：URL 仍须为 `https://`，仍拒绝字面 `localhost` 或非公网 IP，仍校验目的主机 TLS 证书，主机名须为 ASCII（国际化域名写 `xn--`），超时、队列及不重试/不重定向限制照旧。仅转发隧道的代理可见主机与端口；使用本机信任 CA 解密 TLS 的代理可读取路径与正文。请只填可信代理并按需在代理侧限制目的地。仅作用于插件 HTTP（套餐额度仍直连）；修改需重启，设置期间启动会打印提示。
 - `trustedDirectories`：daemon 主机上的精确规范绝对路径（不含子目录或符号链接别名），由「信任(mogu)」在成功批准后追加；复用同一路径的新会话会继承该规则。
-- `trustAll`（默认 `false`）：设为 `true` 时**自动批准所有目录、所有客户端的受支持 Codex 审批**，即使目录列表为空。两项设置覆盖命令、联网、文件修改和权限请求；目录仅筛选匹配的会话，**不限制操作影响范围**。两者均不自动回答普通提问，也不作用于 Pi。
+- `trustAll`（默认 `false`）：设为 `true` 时**自动批准所有目录、所有客户端的受支持 Codex 审批**，即使目录列表为空。两项设置覆盖命令、联网、文件修改和权限请求；目录仅筛选匹配的会话，**不限制操作影响范围**。两者均不自动回答普通提问，也不作用于 Pi 或 Antigravity CLI。
 
 **热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories` 与 `trustAll` 在每次新 Codex 审批时重新读取（撤销不收回已提交答复或原生 Codex 授权）。其余键（`listen`、`backends`、`defaultBackend`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
 
@@ -259,7 +259,7 @@ install -m 0755 bin/mogu bin/mogud "$HOME/.local/bin/"
 install -m 0644 examples/systemd/mogud.service "$HOME/.config/systemd/user/"
 ```
 
-启动前核对服务文件：`%h` 为用户主目录（默认 `WorkingDirectory`）。systemd 用户管理器不加载交互式 shell，请按需在单元中配置 `PATH`（含 Node 目录）、`PI_CODING_AGENT_DIR` 与 `CODEX_HOME`，或在 [`mogud.json`](#mogudjson) 中指定绝对 `bin`/`root`，勿将凭据写入服务文件。
+启动前核对服务文件：`%h` 为用户主目录（默认 `WorkingDirectory`）。systemd 用户管理器不加载交互式 shell，请按需在单元中配置 `PATH`（含 Node、按需使用的 `agy` 与 `python3` 目录）、`PI_CODING_AGENT_DIR` 与 `CODEX_HOME`，或在 [`mogud.json`](#mogudjson) 中指定绝对 `bin`/`root`，勿将凭据写入服务文件。
 
 ```sh
 systemctl --user daemon-reload
@@ -272,10 +272,10 @@ systemctl --user status mogud.service
 
 ## 停写、备份与恢复
 
-索引保存会话身份、元数据与回执，Pi 与 Codex 保存对话正文。**两者须在同一时间点备份：**
+索引保存会话身份、元数据与回执，Pi、Codex 与 Antigravity CLI 保存对话正文。**两者须在同一时间点备份：**
 
 1. **停写。** 暂停输入，等待活动任务完成，记录未决操作 ID，停止 `mogud`，确认后端写者全部退出，并避免独立 CLI 写入。
-2. **离线备份。** 保留权限复制**整个状态目录**——确保 `sessions/index.sqlite` 与同目录的 `index.sqlite-wal`、`index.sqlite-shm`（如存在）一起备份（正常停机会将 WAL 并入 `index.sqlite`；崩溃后最新写入可能只在 WAL 中）——并分别备份所有原生存储目录（`PI_CODING_AGENT_DIR`、`CODEX_HOME` 或配置的 `root`）。按凭据标准保管备份。
+2. **离线备份。** 保留权限复制**整个状态目录**——确保 `sessions/index.sqlite` 与同目录的 `index.sqlite-wal`、`index.sqlite-shm`（如存在）一起备份（正常停机会将 WAL 并入 `index.sqlite`；崩溃后最新写入可能只在 WAL 中）——并分别备份所有原生存储目录（`PI_CODING_AGENT_DIR`、`CODEX_HOME`、`~/.gemini/antigravity-cli` 或配置的 `root`）。按凭据标准保管备份。
 3. **在独立目录恢复。** 保留原目录不动，新建私有目录（`0700`）恢复完整离线快照。若恢复升级前独立快照，复制为 `sessions/index.sqlite`（`0600`）且不要混入其他库的 `-wal`、`-shm` 或 `-journal`；勿用临时 `.backup-v*` 文件或运行中数据库的主文件单独恢复。
 4. **先只读核验。** 用匹配版本的 daemon 与对应原生历史核对会话 ID、对话正文与操作回执，无误后再开放写入。
 
@@ -295,14 +295,14 @@ systemctl --user status mogud.service
 
 2. **升级。** 先阅读变更说明，[离线停写并备份](#停写备份与恢复)，同时替换 `mogud` 与 `mogu`，从同一修订重新构建部署 [Web](../web/README.md)，运行 `mogud doctor` 后仅启动一个 daemon，再通过 `mogu --check` 核对历史与未决操作后恢复写入。
 3. **回退。** 停止新版 daemon，另存当前数据，将程序与 Web 文件成套退回旧版，并在独立目录离线恢复匹配的升级前状态与原生快照（快照不含之后的工作）。
-4. **卸载。** 先撤销弃用设备配对，停止 `mogud`；若启用了用户服务，禁用并移除 `mogud.service` 后执行 `systemctl --user daemon-reload`；再移除已安装二进制与托管的 Web 文件。保留私有备份，卸载 Mogu 无需删除 Pi/Codex 原生历史或丢弃索引。
+4. **卸载。** 先撤销弃用设备配对，停止 `mogud`；若启用了用户服务，禁用并移除 `mogud.service` 后执行 `systemctl --user daemon-reload`；再移除已安装二进制与托管的 Web 文件。保留私有备份，卸载 Mogu 无需删除 Pi、Codex 或 Antigravity CLI 原生历史或丢弃索引。
 
 ## 故障恢复
 
 - **写入受阻与投递不确定。** **结果不明时绝不重发，也不要换新 ID 重试。** ACK 不等于任务完成，待决提示消失也不代表已安全可写。
   - 按会话 ID 重开，在同一 daemon 查询原操作或创建 ID（TUI 按 `Alt+R`；Web 中「确认知悉不确定结果 → 确认结束等待」只结束等待，不证明未送达，也不解锁写入或恢复队列）。核对原生历史后再决定是否重发；可在 TUI 空输入框按 `Alt+R` 选「取回输入，不发送」，或在 Web 点「取回输入，不发送」取回副本（内存图片仅保留到标签关闭）。
   - **队列暂停与创建未确认。** 恢复暂停队列前先核对队首消息，需跳过则先撤回并确认取消（见[路由提交](protocol.zh-CN.md#路由提交)）。遇到 `creation_unconfirmed` 时 TUI 恢复草稿并自动查一次原创建 ID，不自动重试；`unknown`、确认接受前断线或 `reconciliation_required` 会将输入按 ID 单独保留在标签内存中。
-  - **冷对账与崩溃后核查。** 写者退出后，`mogud` 在会话空闲时重读原生历史：Pi 核对活动分支末条用户消息与终态回复的时间关系；Codex 核对已记录 turn ID，且分页历史须两次完整读取一致。历史不可读（恢复校验时 Pi 文件超 512 MiB 或单条 JSONL 记录超 256 MiB）、身份变化、未决交接或创建围栏仍会阻止写入。**`mogud` 崩溃后，再次发送前须确认上次的 Pi 与 Codex 进程已退出**（PID 可能被复用，`mogud` 无法检测遗留写者）。
+  - **冷对账与崩溃后核查。** 写者退出后，`mogud` 在会话空闲时重读原生历史：Pi 核对活动分支末条用户消息与终态回复的时间关系；Codex 核对已记录 turn ID，且分页历史须两次完整读取一致；不具备原生对账能力的后端（如 Antigravity CLI）对未知或未结算操作保留写围栏（`reconciliation_required`）。历史不可读（恢复校验时 Pi 文件超 512 MiB 或单条 JSONL 记录超 256 MiB）、身份变化、未决交接或创建围栏仍会阻止写入。**`mogud` 崩溃后，再次发送前须确认上次的 Pi、Codex 与 Antigravity CLI 进程已退出**（PID 可能被复用，`mogud` 无法检测遗留写者）。
 - **Pi 会话过大或历史不完整。** Pi 会话文件可超过 256 MiB，严格读取限制的是**单条 JSONL 记录**（256 MiB），列表与活动扫描可能跳过超 64 MiB 的行。Pi stdout 单行上限 272 MiB，`mogud` 会跳过超限或畸形行继续读取下一行（`invalid Pi stdout frame` 指向运行中 Pi 的输出，不代表磁盘文件损坏或进程退出；丢 ACK 时先查操作状态）。识别出超限的 `get_entries` 响应时，`mogud` 保留当前视图与后续实时事件（历史可能不全），当前 Pi 进程不再请求全量刷新直至重启。分叉与解锁写入仍需完整证据；磁盘单条记录超 256 MiB 时请保留原文件（**切勿截断 JSONL**），另开会话并手动带入摘要。
 
 ## 故障速查
@@ -316,7 +316,7 @@ systemctl --user status mogud.service
 | 重建索引后历史缺失 | 核对 daemon、项目与[后端存储访问](#选择后端)。重新扫描不能恢复仅存索引的元数据与回执；见[停写、备份与恢复](#停写备份与恢复)，勿自动重发。 |
 | `mogu --check` 无法连接 | 确认 `mogud` 已启动并比对 `--url`/`MOGU_URL`；本机发现要求同一账号与状态目录。 |
 | 已连接但部分或全部模型缺失 | [`mogud doctor`](#mogud-doctor) 只检查本地可用性，不验证模型权限。核查服务的 `PATH`、原生存储目录与登录状态。对于 Antigravity CLI，请确认在 daemon 环境下 `agy models` 能列出模型。新会话草稿最多等待该目录 6 秒，查询失败或超时则不显示其模型。重新打开 `/model` 可刷新。 |
-| 仅装了 Codex 但默认仍是 Pi | 用 [`mogud init --backend codex --dry-run`](#mogud-init) 预览并合并到 `mogud.json` 后重启（自动发现不改默认后端）。 |
+| 仅装了 Codex 或 Antigravity CLI 但默认仍是 Pi | 用 [`mogud init --backend codex --dry-run`](#mogud-init)（或 `--backend agy`）预览并合并到 `mogud.json` 后重启（自动发现不改默认后端）。 |
 | 找不到历史 | 检查主机项目路径、[后端目录](#选择后端)、归档筛选与 [Pi 历史限制](#故障恢复)；切勿删索引重扫。 |
 | 浏览器连接或配对失败 | 检查独立网页与 WebSocket 端口、HTTPS/WSS 规则及[配对](#配对与远程访问)窗口；PIN 过期请重开窗口。 |
 | 配置修改未生效 | 核对[热重载与重启范围](#mogudjson)（改监听、后端或 `pluginHttpProxy` 须重启）；[插件](plugins.zh-CN.md#安装并启用)另查 ID、路径、权限与启用列表。 |
@@ -330,9 +330,9 @@ systemctl --user status mogud.service
 | --- | --- |
 | 主机 | Linux（macOS 与 Windows 未验证）。 |
 | 构建 | Go 1.26+ 与 `make`；[Web 构建与测试](testing.zh-CN.md#web-测试与-e2e)另需 Node.js（`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`）与 npm。 |
-| 后端（Pi / Codex） | [后端集成检查](testing.zh-CN.md#pty-与多后端集成检查)使用模拟原生进程；离线检查覆盖 CLI 初始化（`get_state` / App Server init），不验证登录或真实推理，不承诺固定 CLI 版本范围。 |
+| 后端（Pi / Codex / Antigravity CLI） | [后端集成检查](testing.zh-CN.md#pty-与多后端集成检查)使用模拟原生进程；离线检查覆盖 CLI 初始化（`get_state` / App Server init / `agy acp` initialize），不验证登录或真实推理，不承诺固定 CLI 版本范围。 |
 | 浏览器 | CI 使用 Chrome，本地套件使用 Chromium（见 [Web 测试与 E2E](testing.zh-CN.md#web-测试与-e2e)）；不保证其他浏览器。 |
-| 客户端 | 匹配**协议 `7`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
+| 客户端 | 匹配**协议 `8`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
 | 插件 | 试用阶段 [Lua API](plugins.zh-CN.md)；升级前请用目标版本测试插件。 |
 
 ## 已知限制

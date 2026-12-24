@@ -2,7 +2,7 @@
 
 [English](notifications.md) · [文档导航](../README.zh-CN.md#文档) · [Lua 插件](plugins.zh-CN.md) · [插件源码](../examples/plugins/tgNotify.lua)
 
-Pi 或 Codex 的轮次结束，或在等待你回答、审批时，`tgNotify` Lua 插件可以发送 Telegram 通知。`mogud` 提供事件并将 HTTPS 请求入队，即使没有客户端在线也能通知。
+Pi、Codex 或 Antigravity CLI 的轮次结束，或在等待你回答、审批时，`tgNotify` Lua 插件可以发送 Telegram 通知。`mogud` 提供事件并将 HTTPS 请求入队，即使没有客户端在线也能通知。
 
 > **隐私。** 通知可能包含会话输入、最终回复、问题和审批摘要。这些内容会经过 Telegram。`mogud` 会遮盖常见格式的凭据，但不能识别正文里的所有秘密。请使用自己控制的私聊、私有群组或私有频道。
 
@@ -108,7 +108,7 @@ local EVENTS = { "turn.completed" }
 | `event` | string | 事件类型，见[事件类型](#事件类型)。 |
 | `timestamp` | number | 事件产生时间，Unix 毫秒时间戳。 |
 | `source.name` | string | daemon 所在主机的 hostname，用于区分多台机器。 |
-| `backend` | string | Agent 后端，例如 `pi`、`codex`。 |
+| `backend` | string | Agent 后端，例如 `pi`、`codex` 或 `agy`。 |
 | `session.logicalId` | string | 实际执行会话的 Mogu 会话 ID（如有）。交接到其他后端时可能创建新的目标会话。 |
 | `session.title` | string | 会话标题（已知时）。 |
 | `session.project` | string | 项目名（已知时）。 |

@@ -16,6 +16,7 @@ Never touch real models, personal credentials or sessions, real quota endpoints,
 | --- | --- |
 | [`tests/fake_rpc.py`](../tests/fake_rpc.py) | Deterministic Pi JSONL RPC fixture (no Pi, model, or tool calls) |
 | [`tests/fake_codex_app_server.py`](../tests/fake_codex_app_server.py) | Offline Codex App Server JSONL peer (refuses to run outside `/tmp/mogu-e2e.*`) |
+| [`tests/fake_agy_acp.py`](../tests/fake_agy_acp.py) | Offline Antigravity CLI (`agy models` and `agy acp` JSON-RPC 2.0) fixture writing SQLite + protobuf conversation files under the isolated store root |
 | [`tests/fake_daemon_blank.py`](../tests/fake_daemon_blank.py) | Minimal blank Pi RPC fixture (writes header/settings only until a prompt arrives; rejects unknown models) |
 | [`internal/daemon/driver/drivertest/fake.go`](../internal/daemon/driver/drivertest/fake.go) | In-process fake driver for unit and execution tests (deterministic IDs, capabilities, idle-proof errors) |
 
@@ -25,15 +26,15 @@ Mogu follows one unified rule — **verify what changed** — replacing manual m
 
 | Workflow | Command | Scope and selection rules |
 | --- | --- | --- |
-| Daily editing & PRs | `make test` (`make test BASE=main` across branch commits) | [`tests/test-plan.py`](../tests/test-plan.py) analyzes the Git diff (including adds, deletes, renames, and untracked files) and automatically runs: `tests/check-docs.py` for docs; `tests/test-infra.sh` for test-runner changes; focused case-level or package-level Go tests plus transitive reverse deps and `internal/archtest`; automatic `-race` for concurrency and session-lifecycle edits; Web `vitest related` + static guards + `npm run typecheck`; and only affected `e2e/*.spec.mjs` specs. Conservatively widens to full package or full suite when impact is uncertain. |
+| Daily editing & PRs | `make test` (`make test BASE=main` across branch commits) | [`tests/test-changed.sh`](../tests/test-changed.sh) invokes [`tests/test-plan.py`](../tests/test-plan.py) (`--format shell`, alongside `--format text`, `json`, and `github-output`) to analyze the Git diff (including adds, deletes, renames, and untracked files) and automatically runs: `tests/check-docs.py` for docs; `tests/test-infra.sh` for test-runner changes; focused case-level or package-level Go tests plus transitive reverse deps and `internal/archtest`; automatic `-race` for concurrency and session-lifecycle edits; Web `vitest related` + static guards + `npm run typecheck`; and only affected `e2e/*.spec.mjs` specs. Conservatively widens to full package or full suite when impact is uncertain. |
 | Preview test plan | `make test PLAN=1` (with optional `BASE=main`) | Prints the computed test plan, selected checks, and reasons without running tests. |
 | Targeted debugging | `make test PKG=... [RUN=...] [RACE=1]` | Delegates directly to [`tests/go-test.sh`](../tests/go-test.sh) in an isolated sandbox for specific Go packages or tests; for Web, run single Vitest files or `e2e/*.spec.mjs` directly under `web/`. |
-| Full safety net | `make verify` | Runs [`tests/verify.py`](../tests/verify.py) full gates: `gofmt -l .`, `go vet ./...`, `tests/check-docs.py`, `tests/test-infra.sh`, Web `npm test` + `npm run build`, `tests/first-run.sh`, plus parallel CPU-split full `MOGU_E2E_SHOTS=0 npm run e2e` + full Go `-race`. Used for test-infrastructure changes, releases, `main` pushes, and daily scheduled CI; not required locally for normal PRs. |
+| Full safety net | `make verify` | Runs [`tests/verify.py`](../tests/verify.py) full gates: `gofmt -l .`, overlapping parallel pre-gates when >2 CPUs and `taskset` are available (`go vet ./...`, `tests/check-docs.py`, `tests/test-infra.sh`, Web `npm test` → `npm run build`, and `tests/first-run.sh`), plus parallel CPU-split full `MOGU_E2E_SHOTS=0 npm run e2e` + full Go `-race`. Used for test-infrastructure changes, releases, `main` pushes, and daily scheduled CI; not required locally for normal PRs. |
 | Stress & repeat | `make test-stress` | Runs [`tests/test-stress.sh`](../tests/test-stress.sh) (`MOGU_STRESS=1` Go large-burst/oversized-scan/dense-layout `-race` suites and heavy Web E2E, plus `MOGU_BENCH=1` Web `transcript-bench`), or `make test-stress PKG=... RUN=... REPEAT=10` for targeted `-race` repeats. |
 
 - **Smart selection and conservative fallback:**
   - **Go case-level and dependency selection:** Test-only edits (`*_test.go`) without shared helpers or `init` run only their matching top-level tests with no reverse-dependency expansion. Localized production edits in large packages (`internal/daemon`, `internal/tui`, `internal/daemon/backend/codex`, `internal/daemon/backend/pi`) focus via filename families, symbol references, and protocol constant references; shared core files, deletions, or removed packages conservatively widen to whole-package or full `./...` runs. Every Go edit also runs `./internal/archtest`.
-  - **Automatic `-race` detection:** Enabled automatically for concurrency/lifecycle packages (`execution`, `session`, `catalog`, `handoff`, `mcp`, `driver`, `plugin`, `quota`, `pi/runtime`, `pi/pirpc`, `codex/rpc`, `client`, `secure`), `internal/daemon` session-lifecycle files, or any edited Go file containing `sync.*`, `sync/atomic`, `go` goroutines, `make(chan`, `.wg.Go(`, `.ops.Go(`, or `.Lock(`. Pure rendering/parsing/config edits run standard tests. Override explicitly with `RACE=1` or `RACE=0`.
+  - **Automatic `-race` detection:** Enabled automatically for concurrency/lifecycle packages (`execution`, `session`, `catalog`, `handoff`, `mcp`, `driver`, `plugin`, `quota`, `pi/runtime`, `pi/pirpc`, `codex/rpc`, `agy`, `agy/store`, `client`, `secure`), `internal/daemon` session-lifecycle files, or any edited Go file containing `sync.*`, `sync/atomic`, `go` goroutines, `make(chan`, `.wg.Go(`, `.ops.Go(`, or `.Lock(`. Pure rendering/parsing/config edits run standard tests. Override explicitly with `RACE=1` or `RACE=0`.
   - **Web and cross-module mapping:** Web source edits run `vitest related` (conservatively falling back to full `npm test` when no tests match), static guards (`security.test.ts`, `backend-boundary.test.ts`, `themes.test.ts`), and `npm run typecheck`; CSS-only or test-only edits skip unrelated typecheck or E2E. Edits to `internal/proto`, `internal/view`, `internal/daemon/backend/*.go`, `examples/plugins/*.lua`, or shared fixtures automatically trigger docs, contract/boundary guards, and affected E2E specs. Deletes and renames evaluate both old and new paths conservatively.
 
 ## Make targets and CPU budget
@@ -85,7 +86,7 @@ make test BASE=main
 make verify
 ```
 
-To run the offline first-run check alone (`GOPROXY=off`), run `bash tests/first-run.sh` in a separate unsourced shell; it verifies `mogud init --backend`, `mogud doctor`, and a first simulated reply for `pi`, `codex`, and `pi,codex --default codex`.
+To run the offline first-run check alone (`GOPROXY=off`), run `bash tests/first-run.sh` in a separate unsourced shell; it builds the binaries once and verifies `mogud init --backend`, `mogud doctor`, and a first simulated reply in parallel across isolated sandboxes for `pi`, `codex`, `agy`, and `pi,codex --default codex`.
 
 ## Web tests and E2E
 
@@ -107,7 +108,7 @@ Browser E2E ([`web/scripts/e2e.sh`](../web/scripts/e2e.sh) and [`web/scripts/e2e
 # Full suite (matches full CI scope, screenshots disabled)
 MOGU_E2E_SHOTS=0 npm run e2e
 
-# Key regression subset (serial)
+# Key regression subset (auto-isolated per file when mixed with isolated specs)
 npm run e2e -- e2e/{secure,archive,sidebar,daemons,plugin-actions,transcript,mobile-composer,mobile-nav,worker,themes,tools,thoughts,shell}.spec.mjs
 
 # Single spec or dual-backend routes suite
@@ -115,7 +116,7 @@ npm run e2e -- e2e/smoke.spec.mjs
 bash scripts/e2e.sh --routes
 ```
 
-- **Scheduling and isolation:** In full runs, `e2e-schedule.sh` runs `codex-live.spec.mjs` solo first, then launches the longest suites early across up to `MOGU_E2E_JOBS` concurrent sandboxes. On the command line, `context.spec.mjs`, `codex-live.spec.mjs`, and `multi-backend.spec.mjs` (`--routes`) require solo runs and cannot be combined with other specs. When combined with other selected files, `worker.spec.mjs`, `tools.spec.mjs`, `journey.spec.mjs`, and `summary.spec.mjs` cause `e2e.sh` to automatically isolate each file into its own serial sandbox.
+- **Scheduling and isolation:** `e2e.sh` builds `mogud` and Vite output once (prebuilding the shared RPC fixture when running multiple sandboxes in parallel). In full runs, `e2e-schedule.sh` runs `codex-live.spec.mjs` solo first, then launches the longest suites early across up to `MOGU_E2E_JOBS` concurrent sandboxes. On the command line, specs that install plugins, restart daemons, or need custom backend configs — `worker.spec.mjs`, `tools.spec.mjs`, `journey.spec.mjs`, `summary.spec.mjs`, `plugin-actions.spec.mjs`, `context.spec.mjs`, `codex-live.spec.mjs`, and `multi-backend.spec.mjs` (`--routes`) — can be combined freely with other specs: `e2e.sh` automatically isolates each selected file into its own sandbox, running `codex-live.spec.mjs` solo first and the rest in parallel up to `MOGU_E2E_JOBS`.
 
 ## PTY and multi-backend checks
 
@@ -170,5 +171,5 @@ These checks fall outside routine CI or are not yet reproducible on demand. Acce
 - **Mogu MCP for Antigravity CLI (blocked).** An offline 1.6.4 check found a synthetic header marker in the SQLite WAL after cancellation. Keep `mcpServers` empty until [gate M](design/agy-implementation.md#release-boundaries) is met and authorization is shown to expire on writer exit. Native `ask_question` does not demonstrate Mogu MCP support.
 - **Model picker and sidebar titles (native verification pending).** Compare the output and latency of `agy models` in an authenticated test environment with the choices shown in a new draft within its 6-second budget. Use an unnamed multi-turn conversation with a short first input and a changed preview. Verify that the first input appears before opening after restart, after opening and after reconnect. Listing must not start a writer.
 - **[Tool switches](configuration.md#antigravity-cli-tool-switches) (end-to-end verification pending).** Five exact tool names were checked offline on 1.6.4. Verify in both TUI and Web that controls are read-only without opt-in, settings stay per instance and changes affect only new or resumed writers. A failed `PreToolUse` hook may allow execution.
-- **Intermittent Pi `/context` failure (cause unknown).** `TestPluginSessionSecondaryPiWire` sometimes reports unavailable context after acceptance but before any output. Isolated runs with `GOMAXPROCS=2` and `-race -count=40` failed 3 times on baseline `91c401e5` and once on an early patch. Record both snapshot revisions, partial state and the timeout path, then reproduce with controlled ordering. Keep the `Partial` assertion.
+- **Intermittent Pi `/context` failure (resolved).** The `TestPluginSessionSecondaryPiWire` race (async `readPresentation` `Actions`/`Intents` revision bump and non-zero `pendingHistorySeq` after a failed proof) has been fixed and verified 40/40 under `GOMAXPROCS=2` with `-race -count=40` while preserving the `Partial` assertion.
 - **Local architecture check (environment-specific).** `TestBackendBoundaries` scans even Git-ignored temporary Go sources under `bin/`. A clean copy passed. If only the original checkout fails, inspect the reported path and move generation outside the repository rather than weakening the guard.

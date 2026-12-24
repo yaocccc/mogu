@@ -2,6 +2,8 @@
 
 [English](agy-backend.md) · [实施计划与移交提示词](agy-implementation.zh-CN.md) · [后端接入指南](../backends.zh-CN.md) · [会话状态机](session-state-machine.zh-CN.md)
 
+> **状态（历史调研基线）：** Antigravity CLI（`agy acp`）首版已作为同级后端实现（详见[后端接入指南](../backends.zh-CN.md)与[配置与运维](../configuration.zh-CN.md#选择后端)）。关口 M（Mogu MCP `ask_question` 注入）仍保持关闭，其余待实机验收项持续追踪于[遗留问题与验收条件](../testing.zh-CN.md#遗留问题与验收条件)。下文保留实现前的原始调研基线（`485ca40c`、RPC v6、`agy` 1.6.2）。
+
 **决策：选用独立的 Agy Adapter，首选 `agy acp`。可以开始隔离原型，暂不能作为可写后端发布。** 本机已经能通过标准输入输出完成会话操作，但还没有证明能在不恢复写者的情况下读正文、在建会话前提供真实模型路由，以及在长任务或崩溃后可靠结算投递。另有一个独立的安全限制：不能向该版本注入 Mogu 问答服务的 Bearer Token。
 
 本文是技术调研和设计，不是已支持功能清单。基线：Mogu `485ca40c`，RPC v6，2026-12-23 UTC，Linux 本机 `agy` 和 `agentInfo.version` 均为 `1.6.2`。查阅时 Google [发布清单](https://antigravity.google/api/releases.json) 的 `latest.cli` 为 `1.5.30`（2026-12-12）。两者不一致，不推断渠道或向其他版本外推。所有结果均在隔离环境产生，**没有使用真实账户、个人会话、真实模型、用户配置或运行中的 daemon**。

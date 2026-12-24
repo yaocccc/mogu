@@ -4,15 +4,19 @@
 
 ### English
 
-- **Git worktrees.** Choose or create a worktree for a new session in the TUI (`/worktree`) or Web. New worktrees default to `worktrees/<name>` under the daemon state directory. Both clients prefix recent titles with the checkout name. TUI active cards show the project and checkout together, and `/resume` labels linked worktrees in the current project. One new-session draft per client and daemon follows project and worktree changes. Project history matches recorded ownership or the actual working directory.
-- **Breaking:** Upgrade clients and daemon together (RPC v6, `mogu.rpc.v6`). Schema 11 automatically backs up and rebuilds indexes from versions 1–10 without migration. Web saves v3 views separately without overwriting or importing v2 drafts. Finish pending sends and save draft text before upgrading.
-- **Web drafts.** Closing a tab during the first-send preview preserves unsent text and follow-up edits on the original checkout without resending.
+- **Breaking:** Upgrade clients and daemon together ([RPC v8](docs/protocol.md), `mogu.rpc.v8`). Schema 11 automatically backs up and rebuilds indexes from versions 1–10 without migration. Web saves v3 views separately without overwriting or importing v2 drafts. Finish pending sends and save draft text before upgrading.
+- **Antigravity CLI backend (`agy`).** Added Antigravity CLI (`agy acp`) as a peer backend alongside Pi and Codex (auto-discovered when `agy` and `~/.gemini/antigravity-cli` are present, or configured via `mogud init --backend agy` / `mogud.json`), supporting text multi-turn chat, streaming, model/thinking selection, one-time permission prompts, cold read-only SQLite history and titles, read-only handoff, and opt-in `PreToolUse` tool switches. Mogu MCP `ask_question` stays disabled pending [Gate M](docs/design/agy-implementation.md#release-boundaries).
+- **Explicit cross-instance handoff & daemon FIFO queue.** Replaced implicit cross-backend switching with read-only `/handoff` (`session.handoff`), filling the New session draft with a sanitized Markdown excerpt for explicit submission. Unified ordinary `next` inputs under the daemon's per-session FIFO queue with per-submit frozen route, thinking, and speed parameters, keeping `steer` for verified turn-pinned backends only.
+- **Git worktrees & drafts.** Choose or create a worktree for a new session in TUI (`/worktree`) or Web (defaulting to `worktrees/<name>` under the state directory). Both clients label linked worktrees in recent titles and match recorded ownership or actual working directories. Each client keeps one in-memory new-session draft per daemon; closing a Web tab during first-send preview preserves unsent text on the original checkout without resending.
+- **Hardening & examples.** Removed automatic model-generated session renaming; updated `examples/plugins/devFlow.lua` to document `/devFlow.handoff` so it does not collide with built-in `/handoff`; consolidated shared backend helpers (`procutil`, `fsutil`) and resolved daemon, Pi/Codex/AGY, TUI, and Web reliability and performance issues.
 
 ### 简体中文
 
-- **Git 工作树。** 在 TUI（`/worktree`）或 Web 中为新会话选择或创建工作树。新工作树默认建在 daemon 状态目录下的 `worktrees/<name>`。两端的最近会话都在标题前标注工作树名。TUI 活跃会话同时显示项目和工作树，`/resume` 当前项目列表也会标注关联工作树。每个客户端在每台 daemon 上只有一份新会话草稿，随项目和工作树切换。项目历史按记录的归属或实际工作目录匹配。
-- **不兼容变更：** 请同时升级客户端与 daemon（RPC v6，`mogu.rpc.v6`）。schema 11 会自动备份并重建版本 1–10 的索引，不做迁移。Web 本地视图改用独立的 v3 存储，不覆盖也不导入 v2 草稿。升级前请先确认未完成的发送并另存草稿。
-- **Web 草稿。** 首次发送预览期间关闭标签页，未发送的文字和后续编辑会保留在原工作树的草稿中，不会自动重发。
+- **不兼容变更：** 请同时升级客户端与 daemon（[RPC v8](docs/protocol.zh-CN.md)，`mogu.rpc.v8`）。schema 11 会自动备份并重建版本 1–10 的索引，不做迁移。Web 本地视图改用独立的 v3 存储，不覆盖也不导入 v2 草稿。升级前请先确认未完成的发送并另存草稿。
+- **Antigravity CLI 后端（`agy`）。** 与 Pi、Codex 同级新增 Antigravity CLI（`agy acp`）后端（`agy` 与 `~/.gemini/antigravity-cli` 就绪时自动发现，或通过 `mogud init --backend agy` / `mogud.json` 显式配置），支持文本多轮对话、流式输出、模型与思考档位选择、一次性权限审批、只读 SQLite 历史与冷标题、只读交接以及可选的 `PreToolUse` 工具开关。Mogu MCP `ask_question` 在[关口 M](docs/design/agy-implementation.zh-CN.md#发布边界) 满足前保持关闭。
+- **显式跨实例交接与 daemon FIFO 队列。** 用只读 `/handoff`（`session.handoff`）取代隐式跨后端切换，向「新会话」草稿填入脱敏 Markdown 节选待用户显式提交；普通 `next` 输入统一由 daemon 按会话 FIFO 队列管理并在提交时冻结路由、思考档位与速度参数，仅在可锁定当前轮的后端保留显式 `steer`。
+- **Git 工作树与草稿。** 在 TUI（`/worktree`）或 Web 中为新会话选择或创建工作树（默认建在状态目录下的 `worktrees/<name>`）。两端均在最近标题和当前项目列表中标注关联工作树，并按记录归属或实际工作目录匹配。每个客户端在每台 daemon 上保留一份内存新会话草稿；首次发送预览期间关闭 Web 标签页会在原工作树保留未发送文字，不自动重发。
+- **稳定性优化与示例修正。** 移除自动模型命名与回写；更新 `examples/plugins/devFlow.lua` 文档化 `/devFlow.handoff` 以避开内置 `/handoff` 命令；收敛共享后端辅助包（`procutil`、`fsutil`），并修复 daemon、Pi/Codex/AGY、TUI 与 Web 的并发、边界与性能问题。
 
 ## v0.2.1 (2026-12-22)
 

@@ -16,6 +16,7 @@
 | --- | --- |
 | [`tests/fake_rpc.py`](../tests/fake_rpc.py) | 确定性 Pi JSONL RPC 夹具（不调用 Pi、模型或工具） |
 | [`tests/fake_codex_app_server.py`](../tests/fake_codex_app_server.py) | 离线 Codex App Server JSONL 对端（拒绝在 `/tmp/mogu-e2e.*` 之外运行） |
+| [`tests/fake_agy_acp.py`](../tests/fake_agy_acp.py) | 离线 Antigravity CLI（`agy models` 与 `agy acp` JSON-RPC 2.0）夹具，在隔离存储根下写入真实 SQLite + Protobuf 会话文件 |
 | [`tests/fake_daemon_blank.py`](../tests/fake_daemon_blank.py) | 最小空白 Pi RPC 夹具（收到提示前只写会话头与设置；拒绝未知模型） |
 | [`internal/daemon/driver/drivertest/fake.go`](../internal/daemon/driver/drivertest/fake.go) | 进程内假后端驱动，用于单测与执行层测试（可控 ID、能力声明、空闲核验错误注入） |
 
@@ -25,15 +26,15 @@ Mogu 采用「改动了什么，就验证什么」的统一策略，取消人工
 
 | 场景 | 执行命令 | 覆盖范围与触发规则 |
 | --- | --- | --- |
-| 日常开发与 PR | `make test`（多笔提交用 `make test BASE=main`） | 由 [`tests/test-plan.py`](../tests/test-plan.py) 分析 Git Diff（含新增、删除、重命名与未跟踪文件）自动决定：文档改动跑 `tests/check-docs.py`；测试设施改动跑 `tests/test-infra.sh`；Go 按文件/符号映射聚焦至用例级或包级并扩展传递反向依赖与 `internal/archtest`；并发与会话生命周期相关改动自动开启 `-race`；Web 跑 `vitest related` + 静态守卫 + `npm run typecheck`；仅运行受影响的 `e2e/*.spec.mjs`。无法确定影响范围时保守扩大至整包或全量。 |
+| 日常开发与 PR | `make test`（多笔提交用 `make test BASE=main`） | 由 [`tests/test-changed.sh`](../tests/test-changed.sh) 调用 [`tests/test-plan.py`](../tests/test-plan.py)（使用 `--format shell`，同时支持 `--format text`、`json`、`github-output`）分析 Git Diff（含新增、删除、重命名与未跟踪文件）自动决定：文档改动跑 `tests/check-docs.py`；测试设施改动跑 `tests/test-infra.sh`；Go 按文件/符号映射聚焦至用例级或包级并扩展传递反向依赖与 `internal/archtest`；并发与会话生命周期相关改动自动开启 `-race`；Web 跑 `vitest related` + 静态守卫 + `npm run typecheck`；仅运行受影响的 `e2e/*.spec.mjs`。无法确定影响范围时保守扩大至整包或全量。 |
 | 预览测试计划 | `make test PLAN=1`（可配 `BASE=main`） | 仅打印测试计划、所选检查与原因，不执行任何测试。 |
 | 定向调试 | `make test PKG=... [RUN=...] [RACE=1]` | 直接调用 [`tests/go-test.sh`](../tests/go-test.sh) 在隔离沙箱中运行指定 Go 包或用例；Web 可直接在 `web/` 跑单文件 Vitest 或 `e2e/*.spec.mjs`。 |
-| 全量验证兜底 | `make verify` | 执行 [`tests/verify.py`](../tests/verify.py) 全套门禁：`gofmt -l .`、`go vet ./...`、`tests/check-docs.py`、`tests/test-infra.sh`、Web `npm test` + `npm run build`、`tests/first-run.sh`，以及拆分 CPU 并行执行的全量 `MOGU_E2E_SHOTS=0 npm run e2e` + 全量 Go `-race`。用于测试基础设施改动、发布前、主分支 `push` 与每日定时 CI。提交普通 PR 不强制本地执行。 |
+| 全量验证兜底 | `make verify` | 执行 [`tests/verify.py`](../tests/verify.py) 全套门禁：`gofmt -l .`、在具备 >2 核且有 `taskset` 时并行重叠前置门禁（`go vet ./...`、`tests/check-docs.py`、`tests/test-infra.sh`、Web `npm test` → `npm run build`、`tests/first-run.sh`），以及拆分 CPU 并行执行的全量 `MOGU_E2E_SHOTS=0 npm run e2e` + 全量 Go `-race`。用于测试基础设施改动、发布前、主分支 `push` 与每日定时 CI。提交普通 PR 不强制本地执行。 |
 | 压力与复跑 | `make test-stress` | 执行 [`tests/test-stress.sh`](../tests/test-stress.sh)（开启 `MOGU_STRESS=1` 运行 Go 大突发/超大扫描/高密度布局 `-race` 用例及重型 Web E2E，并开启 `MOGU_BENCH=1` 运行 Web `transcript-bench`），或 `make test-stress PKG=... RUN=... REPEAT=10` 定向高频 `-race` 复跑。 |
 
 - **智能选择与保守兜底：**
   - **Go 用例级与依赖选择：** 仅修改 `*_test.go` 且不涉及共享辅助/初始化时，只运行对应顶层用例且不扩展反向依赖；修改大型包（`internal/daemon`、`internal/tui`、`internal/daemon/backend/codex`、`internal/daemon/backend/pi`）中的局部生产文件时，结合文件名族、符号引用与协议常量引用聚焦至受影响用例；核心共享文件、删除文件或包被整体删除时保守扩大至整包或全量 `./...`。任何 Go 改动均附带 `./internal/archtest`。
-  - **自动 `-race` 判定：** 修改并发/生命周期核心包（如 `execution`、`session`、`catalog`、`handoff`、`mcp`、`driver`、`plugin`、`quota`、`pi/runtime`、`pi/pirpc`、`codex/rpc`、`client`、`secure`）、`internal/daemon` 会话生命周期文件，或改动 Go 文件包含 `sync.*`、`sync/atomic`、`go` 协程、`make(chan`、`.wg.Go(`、`.ops.Go(`、`.Lock(` 时自动开启 `-race`；其余纯渲染/解析/配置改动跑标准测试。可用 `RACE=1` 或 `RACE=0` 显式覆盖。
+  - **自动 `-race` 判定：** 修改并发/生命周期核心包（如 `execution`、`session`、`catalog`、`handoff`、`mcp`、`driver`、`plugin`、`quota`、`pi/runtime`、`pi/pirpc`、`codex/rpc`、`agy`、`agy/store`、`client`、`secure`）、`internal/daemon` 会话生命周期文件，或改动 Go 文件包含 `sync.*`、`sync/atomic`、`go` 协程、`make(chan`、`.wg.Go(`、`.ops.Go(`、`.Lock(` 时自动开启 `-race`；其余纯渲染/解析/配置改动跑标准测试。可用 `RACE=1` 或 `RACE=0` 显式覆盖。
   - **Web 与跨模块映射：** Web 源码走 `vitest related`（无匹配时保守回退全量 `npm test`）并附带静态守卫（`security.test.ts`、`backend-boundary.test.ts`、`themes.test.ts`）与 `npm run typecheck`；纯 CSS/单测跳过无关类型检查或 E2E；改 `internal/proto`、`internal/view`、`internal/daemon/backend/*.go`、`examples/plugins/*.lua` 或共享夹具时自动联动文档、契约/边界测试及受影响 E2E。删除或重命名文件时同时按旧路径与新路径评估影响并保守扩大。
 
 ## Make 入口与 CPU 预算
@@ -85,7 +86,7 @@ make test BASE=main
 make verify
 ```
 
-如需单独验证离线首跑（`GOPROXY=off`），在未加载沙箱的独立 shell 中执行 `bash tests/first-run.sh`，分别校验 `pi`、`codex` 和 `pi,codex --default codex` 三种配置下的 `mogud init --backend`、`mogud doctor` 与首条模拟回复。
+如需单独验证离线首跑（`GOPROXY=off`），在未加载沙箱的独立 shell 中执行 `bash tests/first-run.sh`；脚本只构建一次二进制，然后在各自隔离的沙箱中并行校验 `pi`、`codex`、`agy` 与 `pi,codex --default codex` 四种配置下的 `mogud init --backend`、`mogud doctor` 与首条模拟回复。
 
 ## Web 测试与 E2E
 
@@ -107,7 +108,7 @@ npm run build            # vue-tsc --noEmit && vite build
 # 全量套件（与 CI 全量范围一致，关闭截图）
 MOGU_E2E_SHOTS=0 npm run e2e
 
-# 关键回归子集（串行）
+# 关键回归子集（混选隔离套件时按文件自动隔离并发）
 npm run e2e -- e2e/{secure,archive,sidebar,daemons,plugin-actions,transcript,mobile-composer,mobile-nav,worker,themes,tools,thoughts,shell}.spec.mjs
 
 # 单文件或双后端路由套件
@@ -115,7 +116,7 @@ npm run e2e -- e2e/smoke.spec.mjs
 bash scripts/e2e.sh --routes
 ```
 
-- **调度与隔离规则：** 全量运行时，`e2e-schedule.sh` 先独占运行 `codex-live.spec.mjs`，再将耗时较长的套件提前排入最多 `MOGU_E2E_JOBS` 个并发沙箱。命令行指定文件时，`context.spec.mjs`、`codex-live.spec.mjs` 和 `multi-backend.spec.mjs`（`--routes`）必须单独运行，不可与其他文件合并传入；若同时选中多个文件且包含 `worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs` 或 `summary.spec.mjs`，`e2e.sh` 会自动将每个文件隔离到独立的串行沙箱中运行。
+- **调度与隔离规则：** `e2e.sh` 仅构建一次 `mogud` 和 Vite 产物（多沙箱并发时预先构建共享 RPC 夹具）。全量运行时，`e2e-schedule.sh` 先独占运行 `codex-live.spec.mjs`，再将耗时较长的套件提前排入最多 `MOGU_E2E_JOBS` 个并发沙箱。命令行指定文件时，需要安装插件、重启 daemon 或自定义后端配置的套件——`worker.spec.mjs`、`tools.spec.mjs`、`journey.spec.mjs`、`summary.spec.mjs`、`plugin-actions.spec.mjs`、`context.spec.mjs`、`codex-live.spec.mjs` 与 `multi-backend.spec.mjs`（`--routes`）——均可与其他文件自由组合传入：`e2e.sh` 会自动将每个选中文件隔离到独立沙箱中，先独占跑完 `codex-live.spec.mjs`，其余按最多 `MOGU_E2E_JOBS` 并发执行。
 
 ## PTY 与多后端集成检查
 
@@ -170,5 +171,5 @@ bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkPu
 - **Antigravity CLI 的 Mogu MCP 接入（阻塞）。** 1.6.4 离线测试在取消请求后的 SQLite WAL 中发现了合成请求头标记。保持 `mcpServers` 为空。只有满足[验收门槛 M](design/agy-implementation.zh-CN.md#发布边界)，并验证写者退出后授权失效，才能启用；原生 `ask_question` 不能证明 Mogu MCP 可用。
 - **模型列表与侧栏标题（待实机验收）。** 核对已登录测试环境中 `agy models` 的结果和耗时，确认新草稿在 6 秒预算内显示可选模型。用无名称、预览已变化的多轮短文本会话，核对重启后未打开、打开和重连时均显示首条输入；列表查询不得启动写者。
 - **[工具开关](configuration.zh-CN.md#antigravity-cli-工具开关)（待端到端验收）。** 1.6.4 已离线验证五个精确工具名。还需在 TUI 和 Web 核对未启用时只读、启用后设置按实例隔离、仅新建或恢复的写者应用变更。`PreToolUse` 不保证拦截失败时拒绝执行。
-- **Pi 的 `/context` 偶发失败（未定位）。** `TestPluginSessionSecondaryPiWire` 在已接收但尚无输出时偶尔返回上下文不可用。隔离运行 `GOMAXPROCS=2`、`-race -count=40`，基线 `91c401e5` 失败 3 次，早期改动版失败 1 次。需记录两次快照的修订号、局部状态和超时分支，构造可控时序，保留 `Partial` 断言。
+- **Pi 的 `/context` 偶发失败（已修复）。** `TestPluginSessionSecondaryPiWire` 的竞态（异步 `readPresentation` 的 `Actions`/`Intents` 修订号递增与失败证明后 `pendingHistorySeq` 非零）已修复，并在 `GOMAXPROCS=2`、`-race -count=40` 下 40/40 全数通过，同时保留 `Partial` 断言。
 - **本地架构检查（环境影响）。** `TestBackendBoundaries` 会扫描 `bin/` 下被 Git 忽略的临时 Go 源文件。已在干净副本验证通过；若仅原工作区失败，应核对报错路径并将生成步骤移到仓库外，不要放宽守卫。
