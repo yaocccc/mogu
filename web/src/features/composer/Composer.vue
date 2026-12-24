@@ -17,7 +17,7 @@ import { fileItems, fileScope, mention, rankFiles, replaceRange, slashItems, sla
 import type { CompletionItem, SlashSource } from './completion'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
 import { recallStep, type Recall } from './recall'
-import { attachmentKey, attachmentsOf, composer, loadCommands, ownerCommands, selectedModelRoute, updateImages } from './state'
+import { attachmentKey, attachmentsOf, composer, loadCommands, ownerCommands, nextRoute, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
 import { bindingKey } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
@@ -54,7 +54,7 @@ const busy = computed(() => isBusy(props.tab))
 const readOnly = computed(() => !!meta.value?.readOnly)
 const offline = computed(() => connection.state !== 'open')
 const canAttach = computed(() => {
-  const route = selectedModelRoute(props.tab)
+  const { route } = nextRoute(props.tab)
   return !readOnly.value && !!route?.available && !!route.images
 })
 const attachments = computed(() => attachmentsOf(props.tab?.id))

@@ -445,16 +445,9 @@ func (m *Model) checkRouteSend(t *tab, settings turnSettings, intent string, ima
 	}
 	ready := m.routeCatalogReady(t)
 	if settings.route != "" && settings.backend != "" {
-		if t.session != "" && len(images) == 0 {
-			// Steer uses the accepted turn; a first send rechecked after
-			// creation already froze its settings against the draft catalog.
-			if intent == "steer" || !ready && t.sending {
-				return true
-			}
-			// A route ID alone suffices only if no preference needs resolving.
-			if !ready && settings.thinking == "" && !m.hasRoutePreferences(settings.backend) {
-				return true
-			}
+		// Text-only steer uses the accepted turn's settings.
+		if t.session != "" && len(images) == 0 && intent == "steer" {
+			return true
 		}
 		if intent == "next" && known && (settings.thinking != "" && !slices.Contains(r.Thinking, settings.thinking) || settings.speed != "" && !slices.Contains(r.Speeds, settings.speed)) {
 			m.warn(m.tr("Choose supported settings in /model · draft kept", "请在 /model 选择支持的档位 · 草稿已保留"))

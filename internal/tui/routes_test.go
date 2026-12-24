@@ -365,6 +365,8 @@ func TestReconnectKeepsSpeedUntilModelsReady(t *testing.T) {
 	require.That(t, !x.sending && x.editor.Value() == "keep me" && strings.Contains(m.toast.text, "稍后重试"), m.toast)
 	drain(t, m, models)
 	viewRequest(t, d, proto.MethodSessionModels, nil)
+	noQueuedRequest(t, d)
+	require.That(t, !x.sending && x.editor.Value() == "keep me", "model reply must not send the draft")
 	drain(t, m, m.send(false))
 	var p proto.SubmitParams
 	viewRequest(t, d, proto.MethodSessionSubmit, &p)
@@ -959,7 +961,7 @@ func TestUnsupportedThinkingRestoresAndRefreshes(t *testing.T) {
 // ACK until its native user item arrives, without counting older equal text.
 func TestRoutedEchoBridgesAcceptedToNativeUser(t *testing.T) {
 	setup := func(t *testing.T, state string) (*Model, *fakeDaemon, *tab) {
-		m, d, x := boundFixture(t)
+		m, d, x := boundWithModels(t)
 		x.snapshot.Meta.Intents = []string{"next", "steer"}
 		x.snapshot.ItemBase = 10
 		x.snapshot.Items = []view.Item{{ID: "u0", Role: "user", Text: "hello"}, {ID: "a0", Role: "assistant", Text: "hi"}}

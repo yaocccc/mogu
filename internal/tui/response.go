@@ -234,13 +234,14 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 	t.snapshot, t.ready, t.dirty = s, true, true
 	cmd := tea.Batch(m.snapshotChanged(t, true), m.sessionPreview(t))
 	if r.action == actCreate && r.input != nil && r.input == t.echo && t.sending && t.sendingOp == "" {
-		// The route directory can change during creation. Don't submit the
-		// frozen input with withdrawn image support or a substituted effort.
-		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID ||
-			s.Meta.ReadOnly || !m.checkRouteSend(t, r.input.settings, "next", r.input.images) {
+		// The click froze the input and route. Only recheck session authority.
+		owner := t.routeOwner()
+		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID || !t.writableOwner() ||
+			s.Meta.Availability != "" && s.Meta.Availability != "available" ||
+			owner == "" || owner == "mixed" || owner != r.input.settings.backend {
 			t.restoreInput(r.draft, r.input.images, r.input.handoff)
 			t.sending, t.echo = false, nil
-			m.notifyCreation(t, levelWarning, m.tr("Selection changed · review before sending; draft kept", "选择已变化 · 请核对后发送；草稿已保留"))
+			m.notifyCreation(t, levelWarning, m.tr("Session or permissions changed · draft kept", "会话或权限已变化 · 草稿已保留"))
 			return cmd, nil
 		}
 		send := m.submitStep(t, r.input.settings, "next", r.input.text, r.draft, r.input.images)

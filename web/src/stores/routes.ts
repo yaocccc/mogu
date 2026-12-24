@@ -43,12 +43,19 @@ export function disambiguateLabels(entries: Iterable<[string, string | undefined
 // choice made in this view, even as other clients change the active model.
 export function nextRoute(tab: Tab | null) {
   const meta = tab?.snapshot?.meta
-  const choice = tab?.staged.routeId ? tab.staged : { routeId: meta?.activeRoute, thinking: meta?.activeThinking }
-  // A restored choice can predate the current catalog. Leave it intact until
-  // this binding advertises the route.
-  if (!tab?.staged.routeId || !choice.routeId || !choice.thinking) return choice
-  const route = previews.value[previewKey(tab)]?.routes?.find(r => r.routeId === choice.routeId)
-  return route?.available ? { ...choice, thinking: preferredThinking(route, choice.thinking) } : choice
+  const catalog = tab ? previews.value[previewKey(tab)] : undefined
+  const list = sessionRoutes(tab, catalog?.routes)
+  const staged = tab?.staged.routeId ? tab.staged : undefined
+  const id = staged?.routeId || meta?.activeRoute
+  const route = id ? list.find(r => r.routeId === id)
+    : tab?.session && meta ? historyRoute(meta, list)
+    : tab && !tab.session && !tab.logicalId && catalog ? initialRoute(catalog, tab) : undefined
+  // Live thinking describes the model, not the accepted turn's request.
+  let thinking = staged ? staged.thinking : id ? meta?.activeThinking : meta?.thinking
+  if (route && (!tab?.session || (route.available && staged?.thinking))) {
+    thinking = preferredThinking(route, tab?.staged.thinking)
+  }
+  return { catalog, route, routeId: id || route?.routeId, thinking, speed: route && preferredSpeed(route) }
 }
 
 export const identity = (s: { logicalId?: string; file?: string }) => s.logicalId ? 'logical:' + s.logicalId : ''
@@ -133,7 +140,7 @@ export function rememberSpeed(route: ModelRoute, level: string) {
   speedChoices.set(key, level === 'auto' ? '' : level)
 }
 
-export async function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
+export function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
   if ((!tab.session && tab.sending) || !route.available || (thinking && !route.thinking?.includes(thinking))) return false
   const key = thinking && routePrefKey('routeThinking', route)
   thinking ||= preferredThinking(route)

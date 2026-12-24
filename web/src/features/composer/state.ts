@@ -6,7 +6,7 @@ import { discoverCommands, getTab, sessionAction, sessions, tabMeta, type Tab } 
 import { attachmentKey, forgetSessionImages, memoryImages, type Attachment } from '@/stores/attachments'
 import { returned } from '@/stores/queuedInput'
 import { localId } from '@/lib/id'
-import { historyRoute, initialRoute, nativeSpeeds, nextRoute, preferredSpeed, rememberSpeed, sessionRoutes } from '@/stores/routes'
+import { nativeSpeeds, nextRoute, rememberSpeed } from '@/stores/routes'
 import { loadPreview, previewKey, previews } from '@/stores/modelPreviews'
 import type { FastRow } from './models'
 import { toast } from '@/stores/ui'
@@ -29,7 +29,7 @@ export function attachmentsOf(id: string | undefined): Attachment[] {
   return (id && composer.attachments[id]) || []
 }
 
-export { attachmentKey, forgetSessionImages, loadPreview, previewKey }
+export { attachmentKey, forgetSessionImages, loadPreview, previewKey, nextRoute }
 
 export function updateImages(tab: Tab, list: Attachment[]) {
   composer.attachments[tab.id] = list
@@ -38,22 +38,12 @@ export function updateImages(tab: Tab, list: Attachment[]) {
   if (list.length) memoryImages.set(key, list)
   else memoryImages.delete(key)
 }
-export function selectedModelRoute(tab: Tab | null) {
-  if (!tab) return
-  const catalog = composer.previews[previewKey(tab)]
-  if (!catalog) return
-  const meta = tabMeta(tab)
-  const list = sessionRoutes(tab, catalog.routes)
-  const id = nextRoute(tab).routeId
-  if (tab.session && meta && !id) return historyRoute(meta, list)
-  return list.find(r => r.routeId === id) ?? (!tab.session && !tab.logicalId ? initialRoute(catalog, tab) : undefined)
-}
 
-export function nativeSpeedRow(tab: Tab | null, route = selectedModelRoute(tab)): FastRow | null {
+export function nativeSpeedRow(tab: Tab | null, { route, speed } = nextRoute(tab)): FastRow | null {
   if (!tab || !route?.speeds?.length) return null
   const levels = ['auto', ...nativeSpeeds.filter(l => route.speeds?.includes(l))]
   return {
-    value: preferredSpeed(route) ?? 'auto',
+    value: speed ?? 'auto',
     levels,
     chooseNative(level) {
       if (tab.sending || !route.available || tabMeta(tab)?.readOnly || !levels.includes(level)) {

@@ -8,8 +8,7 @@ export function bindingKey(tab: Tab | null) {
   return [connection.generation, tab?.session, tab?.snapshot?.meta.bindingEpoch ?? 0].join(':')
 }
 
-// The composer and submit path share the same binding-scoped catalog. A
-// submit racing the first preview can join it without another model query.
+// The model controls load the catalog. Sending only reads the current selection.
 export const previews = ref<Record<string, ModelsPreviewResult>>({})
 const loading = new Map<string, Promise<ModelsPreviewResult | null>>()
 // Keys carry the connection generation, so earlier entries are unreachable.
@@ -22,10 +21,6 @@ export function previewKey(tab: Tab | null): string {
   // subscription is being refreshed (the handle and epoch can be reused).
   if (!tab || (tab.phase !== 'ready' && tab.phase !== 'draft')) return ''
   return bindingKey(tab) + ':' + (tab.logicalId || tab.cwd)
-}
-
-export function pendingPreview(tab: Tab) {
-  return loading.get(previewKey(tab))
 }
 
 const MAX_PREVIEW_CACHE = 64

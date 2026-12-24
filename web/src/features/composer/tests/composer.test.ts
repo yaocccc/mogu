@@ -349,46 +349,60 @@ describe('owner actions', () => {
     expect(await sent).toBe(true)
   })
 
-  it('never carries a steer across a catalog lookup into a replacement turn on the same route', async () => {
+  it('steers immediately on the first turn without a lookup or resubmitting on its replacement', async () => {
     const env = await setup()
     const running = (operationId: string): Partial<SessionMeta> => ({
       ...routed, bindingEpoch: 3, busy: true, intents: ['steer'], activeThinking: 'medium',
       pendingOperations: [{ operationId, logicalId: 'L', intent: 'next', state: 'accepted' }],
     })
     const tab = await liveTab(env, 'h', running('first'))
-    const loading = env.state.loadPreview(tab)
+    expect(tab.snapshot?.meta.pendingOperations?.[0]?.operationId).toBe('first')
     const sent = env.store.send(tab.id, 'for first', { behavior: 'steer' })
-    expect(tab.sending).toBe(false) // no deferred submit waiting for the models
+    const request = env.pending(Methods.SessionSubmit)!.params
+    expect(request).toMatchObject({ text: 'for first', intent: 'steer', routeId: firstRoute.routeId, thinking: 'medium' })
+    expect(request).not.toHaveProperty('speed')
     env.sock().event('session.patch', { session: 'h', revision: 2, meta: meta('h', running('second')) })
-    await env.reply(Methods.SessionModels, catalog)
-    await loading
+    await flush()
     expect(tab.snapshot?.meta.pendingOperations?.[0]?.operationId).toBe('second')
+    await acceptSubmit(env)
+    expect(await sent).toBe(true)
+    expect(env.sock().methods()).not.toContain(Methods.SessionModels)
+    expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
-    expect(await sent).toBe(false)
-    expect(tab.draft).toBe('for first')
   })
 
-  it('keeps the original input when the next route changes during thinking discovery', async () => {
+  it('keeps the draft until the catalog loads and sends only on manual retry', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h', { ...routed, activeThinking: 'high' })
+    const loading = env.state.loadPreview(tab)
     const sent = env.actions.submit(tab, 'draft')
-    tab.staged = { routeId: secondRoute.routeId }
+    expect(tab.sending).toBe(false)
     await env.reply(Methods.SessionModels, catalog)
+    await loading
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('draft')
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    const retry = env.actions.submit(tab, tab.draft)
     expect(await acceptSubmit(env)).toMatchObject({ routeId: firstRoute.routeId, thinking: 'high', text: 'draft' })
-    expect(await sent).toBe(true)
-    expect(tab.staged).toEqual({ routeId: secondRoute.routeId })
+    expect(await retry).toBe(true)
   })
 
-  it.each(['next', 'steer'] as const)('does not send an unsupported active thinking choice on %s', async intent => {
+  it.each(['next', 'steer'] as const)('sends active thinking unchanged on %s and restores the draft on refusal', async intent => {
     const env = await setup()
     const tab = await liveTab(env, 'h', { ...routed, busy: intent === 'steer', intents: ['steer'], activeThinking: 'unsupported' })
     const loading = env.state.loadPreview(tab)
     await env.reply(Methods.SessionModels, catalog)
     await loading
     const sent = env.store.send(tab.id, 'draft', { behavior: intent === 'steer' ? 'steer' : undefined })
+    expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({
+      text: 'draft', intent, routeId: firstRoute.routeId, thinking: 'unsupported',
+    })
+    await env.fail(Methods.SessionSubmit, 'bad_request', 'unsupported_thinking')
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('draft')
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
+    expect(env.sock().methods().filter(m => m === Methods.SessionModels)).toHaveLength(1)
   })
 
   it('does not send a discovered command after its grant expires while waiting for the model', async () => {
@@ -449,7 +463,7 @@ describe('composer keys', () => {
     expect(env.store.getTab(tab.id)!.draft).toBe('he\nllo')
     await ta.trigger('keydown', { key: 'Enter' })
     await flush()
-    await env.reply(Methods.ModelsPreview, catalog)
+    expect(env.sock().methods().filter(m => m === Methods.ModelsPreview)).toHaveLength(1)
     expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: firstRoute.routeId, creationId: expect.any(String) })
   })
 
@@ -555,23 +569,31 @@ describe('input history', () => {
 })
 
 describe('first send and staged settings', () => {
-  it('pins the displayed model and speed through a change of default and later edits', async () => {
+  it.each([undefined, 'medium'])('pins the default model and displayed settings through a refresh (draft effort: %s)', async effort => {
     const env = await setup()
     const tab = env.store.activeTab.value!
+    tab.staged = { thinking: effort }
     const route = { ...firstRoute, speeds: ['normal', 'fast'] }
     const { rememberSpeed } = await import('@/stores/routes')
     const loading = env.state.loadPreview(tab)
     await env.reply(Methods.ModelsPreview, { ...catalog, routes: [route, secondRoute] })
     await loading
     rememberSpeed(route, 'fast')
+    const thinking = effort ?? 'high'
+    const controls = mount(env.ModelControls, { props: { tab } })
+    wrappers.push(controls)
+    expect(controls.get('[data-testid="model-thinking"]').text()).toBe(thinking)
     const sent = env.actions.submit(tab, 'pinned')
     rememberSpeed(route, 'normal')
+    expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
+    const refresh = env.state.loadPreview(tab, true)
     await env.reply(Methods.ModelsPreview, { defaultRoute: secondRoute.routeId, routes: [route, secondRoute] })
+    await refresh
     const session = { session: 'new', logicalId: 'L' }
     const request = await env.reply(Methods.SessionNew, { session })
-    expect(request.params).toMatchObject({ routeId: route.routeId, thinking: 'high' })
+    expect(request.params).toMatchObject({ routeId: route.routeId, thinking })
     await env.reply(Methods.SessionSubscribe, snapshot('new', 1, [], { ...session, activeRoute: secondRoute.routeId }))
-    expect(await acceptSubmit(env)).toMatchObject({ routeId: route.routeId, thinking: 'high', speed: 'fast' })
+    expect(await acceptSubmit(env)).toMatchObject({ routeId: route.routeId, thinking, speed: 'fast' })
     expect(await sent).toBe(true)
   })
 
@@ -579,10 +601,12 @@ describe('first send and staged settings', () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
     const { chooseRoute } = await import('@/stores/routes')
-    expect(await chooseRoute(tab, secondRoute, 'medium')).toBe(true)
+    expect(chooseRoute(tab, secondRoute, 'medium')).toBe(true)
     expect(env.pending(Methods.SessionNew)).toBeUndefined()
-    const sent = env.actions.submit(tab, 'go')
+    const loading = env.state.loadPreview(tab)
     await env.reply(Methods.ModelsPreview, catalog)
+    await loading
+    const sent = env.actions.submit(tab, 'go')
     const session = { session: 'h1', logicalId: 'L', cwd: tab.cwd }
     const f = await env.reply(Methods.SessionNew, { session })
     expect(f.params).toEqual({ cwd: tab.cwd, routeId: 'r2', creationId: expect.any(String), thinking: 'medium' })
@@ -592,14 +616,31 @@ describe('first send and staged settings', () => {
     expect(env.store.getTab(tab.id)!.staged).toEqual({ routeId: 'r2', thinking: 'medium' })
   })
 
+  it('keeps the first draft when the subscribed session belongs to another backend', async () => {
+    const env = await setup()
+    const tab = env.store.activeTab.value!
+    const loading = env.state.loadPreview(tab)
+    await env.reply(Methods.ModelsPreview, catalog)
+    await loading
+    const sent = env.actions.submit(tab, 'keep me')
+    const session = { session: 'new', logicalId: 'L' }
+    await env.reply(Methods.SessionNew, { session })
+    await env.reply(Methods.SessionSubscribe, snapshot('new', 1, [], { ...session, source: 'other' }))
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    expect(await sent).toBe(false)
+    expect(tab.draft).toBe('keep me')
+  })
+
   it('submits a saved session’s staged route with its text, without changing the active input', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'c1', { ...routed, phase: 'cold', file: '/s/c1.jsonl' })
     const { chooseRoute } = await import('@/stores/routes')
-    expect(await chooseRoute(tab, secondRoute)).toBe(true)
+    expect(chooseRoute(tab, secondRoute)).toBe(true)
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
-    const sent = env.actions.submit(tab, 'go')
+    const loading = env.state.loadPreview(tab)
     await env.reply(Methods.SessionModels, catalog)
+    await loading
+    const sent = env.actions.submit(tab, 'go')
     expect(await acceptSubmit(env)).toMatchObject({
       session: 'c1', routeId: 'r2', intent: 'next', text: 'go',
     })
@@ -610,9 +651,11 @@ describe('first send and staged settings', () => {
     const env = await setup()
     const tab = await liveTab(env, 'c2', { ...routed, phase: 'cold' })
     const { chooseRoute } = await import('@/stores/routes')
-    expect(await chooseRoute(tab, secondRoute)).toBe(true)
-    const sent = env.actions.submit(tab, 'go')
+    expect(chooseRoute(tab, secondRoute)).toBe(true)
+    const loading = env.state.loadPreview(tab)
     await env.reply(Methods.SessionModels, catalog)
+    await loading
+    const sent = env.actions.submit(tab, 'go')
     const f = await env.fail(Methods.SessionSubmit, 'unavailable', 'route_unavailable')
     expect(f.params).toMatchObject({ session: 'c2', routeId: 'r2', text: 'go' })
     await expect(sent).resolves.toBe(false)
@@ -624,9 +667,11 @@ describe('first send and staged settings', () => {
     const env = await setup()
     const tab = env.store.activeTab.value!
     const { chooseRoute } = await import('@/stores/routes')
-    expect(await chooseRoute(tab, secondRoute)).toBe(true)
-    const sent = env.actions.submit(tab, 'go')
+    expect(chooseRoute(tab, secondRoute)).toBe(true)
+    const loading = env.state.loadPreview(tab)
     await env.reply(Methods.ModelsPreview, { ...catalog, routes: [firstRoute, { ...secondRoute, available: false }] })
+    await loading
+    const sent = env.actions.submit(tab, 'go')
     await expect(sent).resolves.toBe(false)
     expect(env.sock().methods()).not.toContain(Methods.SessionNew)
     expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
@@ -651,10 +696,10 @@ describe('running sessions', () => {
     const env = await setup()
     const tab = await liveTab(env, 'h2', { ...routed, intents: ['steer'], busy: true, status: 'working' })
     const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
     await type(w, 'turn left')
     await w.get('textarea').trigger('keydown', { key: 'Enter' })
     await flush()
-    await env.reply(Methods.SessionModels, catalog)
     expect(await acceptSubmit(env)).toMatchObject({ text: 'turn left', intent: 'next' })
     await type(w, 'later')
     await w.get('[data-testid="steer"]').trigger('click')
@@ -669,14 +714,12 @@ describe('running sessions', () => {
   async function routedBusy(over: Partial<SessionMeta>) {
     const env = await setup()
     const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r', busy: true, status: 'working', ...over })
-    return { env, tab, w: mountComposer(env, tab) }
+    const w = mountComposer(env, tab)
+    const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true, thinking: ['low', 'high'] }
+    await env.reply(Methods.SessionModels, { routes: [route, { ...route, routeId: 'other' }] })
+    return { env, tab, w }
   }
   const submitted = (env: Env) => env.pending(Methods.SessionSubmit)?.params as { operationId: string; intent: string; text: string } | undefined
-  async function busyCatalog(env: Env) {
-    const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true }
-    if (env.pending(Methods.SessionModels)) await env.reply(Methods.SessionModels, { routes: [route, { ...route, routeId: 'other' }] })
-    await flush()
-  }
 
   it('taps Send with the same intents as Enter: next only never steers', async () => {
     const { env, w } = await routedBusy({ intents: ['next'] })
@@ -684,7 +727,6 @@ describe('running sessions', () => {
     expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/next turn/)
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
-    await busyCatalog(env)
     expect(submitted(env)).toMatchObject({ text: 'tap', intent: 'next' })
   })
 
@@ -694,7 +736,6 @@ describe('running sessions', () => {
     expect(w.get('[data-testid="steer"]').attributes('title')).toMatch(/Alt\+Enter/)
     await w.get('textarea').trigger('keydown', { key: 'Enter', altKey: true })
     await flush()
-    await busyCatalog(env)
     expect(submitted(env)).toMatchObject({ text: 'later', intent: 'steer' })
     // While it is on its way neither Alt+Enter nor Send submits again.
     expect(env.store.getTab(tab.id)!.sending).toBe(true)
@@ -726,7 +767,7 @@ describe('running sessions', () => {
     const { env, w } = await routedBusy({ file: '/pi' })
     await type(w, '/review-this later')
     await w.get('[data-testid="send"]').trigger('click')
-    await busyCatalog(env)
+    await flush()
     expect(submitted(env)).toMatchObject({ text: '/review-this later', intent: 'next' })
   })
 
@@ -740,7 +781,6 @@ describe('running sessions', () => {
     expect(w.find('[data-testid="steer"]').exists()).toBe(false)
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
-    await busyCatalog(env)
     expect(submitted(env)?.intent).toBe('next')
   })
 
@@ -755,10 +795,29 @@ describe('running sessions', () => {
     expect(w.get('[data-testid="send"]').attributes('title')).toMatch(/next turn/)
     await w.get('[data-testid="send"]').trigger('click')
     await flush()
-    const route = { routeId: 'r', backendId: 'pi', provider: 'p', model: 'm', available: true, thinking: ['low', 'high'] }
-    if (env.pending(Methods.SessionModels)) await env.reply(Methods.SessionModels, { routes: [route] })
-    await flush()
     expect(submitted(env)).toMatchObject({ text: 'deeper', intent: 'next', thinking: 'high' })
+  })
+
+  it('keeps text and RAM images during a cold catalog load until manual retry', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h', routed)
+    const image = { id: 'i1', name: 'a.png', size: 3, mimeType: 'image/png', data: 'AAAA' }
+    env.state.updateImages(tab, [image])
+    const loading = env.state.loadPreview(tab)
+    expect(await env.actions.submit(tab, 'look')).toBe(false)
+    expect(tab.sending).toBe(false)
+    const { ui } = await import('@/stores/ui')
+    expect(ui.toasts.at(-1)?.text).toMatch(/^Load models in \/model and retry/)
+    await env.reply(Methods.SessionModels, catalog)
+    await loading
+    expect(tab.draft).toBe('look')
+    expect(env.state.attachmentsOf(tab.id)).toEqual([image])
+    expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+    const retry = env.actions.submit(tab, tab.draft)
+    expect(await acceptSubmit(env)).toMatchObject({ text: 'look', images: [{ data: 'AAAA', mimeType: 'image/png' }] })
+    expect(await retry).toBe(true)
+    expect(env.state.attachmentsOf(tab.id)).toHaveLength(0)
+    expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
   })
 
   it('sends attached images and keeps them when sending fails', async () => {
@@ -794,8 +853,10 @@ describe('running sessions', () => {
     const first = { ...image, id: 'first', name: 'a.png', size: 3 }
     const later = { ...first, id: 'later' }
     env.state.updateImages(tab, [first])
-    const result = env.actions.submit(tab, '')
+    const loading = env.state.loadPreview(tab)
     await env.reply(Methods.SessionModels, catalog)
+    await loading
+    const result = env.actions.submit(tab, '')
     expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ images: [image] })
     expect(env.state.attachmentsOf(tab.id)).toEqual([])
     env.store.setDraft(tab.id, 'new text')
@@ -1499,7 +1560,7 @@ describe('session.editor and the model panel', () => {
 
   it('does not invent stops for a single thinking level or an unset preference', async () => {
     const options = mount((await import('../ModelOptions.vue')).default, {
-      props: { levels: ['low'], thinking: '', busy: false, fast: null, staged: true },
+      props: { levels: ['low'], thinking: '', fast: null, staged: true },
     })
     wrappers.push(options)
     expect(options.find('input').exists()).toBe(false)
@@ -1665,8 +1726,10 @@ describe('route panel', () => {
       await env.reply(Methods.SessionSubmit, { operationId: params.operationId, logicalId, state: 'completed' })
     }
     const fresh = env.store.newDraft('/other')
-    const first = env.store.send(fresh.id, 'first')
+    const freshLoading = env.state.loadPreview(fresh)
     await env.reply(Methods.ModelsPreview, { defaultRoute: 'r', routes: [route] })
+    await freshLoading
+    const first = env.store.send(fresh.id, 'first')
     await env.reply(Methods.SessionNew, { session: { session: 'new', logicalId: 'N' } })
     await env.reply(Methods.SessionSubscribe, snapshot('new', 1, [], { logicalId: 'N', activeRoute: 'r' }))
     await submit('N', 'fast')
@@ -1675,8 +1738,8 @@ describe('route panel', () => {
     const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r' })
     const w = mount(env.ModelControls, { props: { tab } })
     wrappers.push(w)
-    const second = env.store.send(tab.id, 'second')
     await env.reply(Methods.SessionModels, { routes: [route] })
+    const second = env.store.send(tab.id, 'second')
     expect(w.findAll('[data-testid="model-fast"] svg')).toHaveLength(1)
     await submit('L', 'fast')
     expect(await second).toBe(true)
@@ -1694,21 +1757,22 @@ describe('route panel', () => {
     expect(await standard).toBe(true)
     expect(env.sock().methods().filter(m => m === Methods.SessionModels)).toHaveLength(1)
 
-    // Imported history has no selected route. Use the exact backend
-    // authenticated by the existing send-time model lookup.
+    // Match the imported history's exact backend in the loaded catalog.
     const page = await setup(true)
     const history = await liveTab(page, 'history', {
       logicalId: 'H', source: 'cx', model: { provider: 'codex', id: 'm' }, phase: 'cold',
     })
-    const resume = page.store.send(history.id, 'resume')
+    const historyLoading = page.state.loadPreview(history)
     await page.reply(Methods.SessionModels, { routes: [{ ...route, routeId: 'wrong', backendId: 'other' }, route] })
+    await historyLoading
+    const resume = page.store.send(history.id, 'resume')
     const params = page.pending(Methods.SessionSubmit)!.params as { operationId: string }
     expect(params).toMatchObject({ routeId: 'r', speed: 'normal' })
     await page.reply(Methods.SessionSubmit, { operationId: params.operationId, logicalId: 'H', state: 'completed' })
     expect(await resume).toBe(true)
   })
 
-  it('freezes displayed speed before authenticating the imported route', async () => {
+  it('freezes displayed speed without reloading the imported route', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h', {
       logicalId: 'L', source: firstRoute.backendId, phase: 'cold',
@@ -1723,7 +1787,7 @@ describe('route panel', () => {
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('fast')
     const sent = env.store.send(tab.id, 'resume')
     rememberSpeed(route, 'normal') // another view changes its preference
-    await env.reply(Methods.SessionModels, { routes: [route] })
+    expect(env.sock().methods().filter(m => m === Methods.SessionModels)).toHaveLength(1)
     expect(await acceptSubmit(env)).toMatchObject({ routeId: route.routeId, speed: 'fast' })
     expect(await sent).toBe(true)
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('normal')
@@ -1742,9 +1806,9 @@ describe('route panel', () => {
 
     expect(preferredSpeed({ ...route, provider: 'another' })).toBeUndefined()
     expect(preferredSpeed({ ...route, model: 'another' })).toBeUndefined()
-    await chooseRoute(tab, other)
+    chooseRoute(tab, other)
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('auto')
-    await chooseRoute(tab, route)
+    chooseRoute(tab, route)
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('ultrafast')
     const url = env.connection.connection.url
     env.connection.connection.url = 'ws://127.0.0.1:8766/ws'
@@ -1788,7 +1852,7 @@ describe('route panel', () => {
   })
 
 
-  it('refuses creation when the displayed thinking level disappeared from the fresh catalog', async () => {
+  it('creates with the displayed thinking level without another preview and restores the draft on refusal', async () => {
     const env = await setup()
     const tab = env.store.newDraft()
     tab.staged = { routeId: 'r', thinking: 'xhigh' }
@@ -1798,27 +1862,31 @@ describe('route panel', () => {
     await env.reply(Methods.ModelsPreview, { routes: [{ ...route, thinking: ['low', 'high'] }] })
     expect(w.get('[data-testid="model-thinking"]').text()).toBe('high')
     const sent = env.store.send(tab.id, 'draft')
-    await env.reply(Methods.ModelsPreview, { routes: [{ ...route, thinking: ['medium'] }] })
-    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
+    expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: 'r', thinking: 'high' })
+    await env.fail(Methods.SessionNew, 'bad_request', 'unsupported_thinking')
     expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('draft')
   })
 
-  it('never replaces the displayed thinking level while refreshing a live choice', async () => {
+  it('submits the displayed settings immediately even while the panel refreshes', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h', { ...routed, activeThinking: 'high', thinking: 'high' })
     tab.staged = { routeId: firstRoute.routeId, thinking: 'high' }
     const w = mount(env.ModelControls, { props: { tab } })
     wrappers.push(w)
-    await env.reply(Methods.SessionModels, catalog)
+    await env.reply(Methods.SessionModels, { routes: [{ ...firstRoute, speeds: ['fast'] }] })
+    env.state.nativeSpeedRow(tab)!.chooseNative('fast')
     expect(w.get('[data-testid="model-thinking"]').text()).toBe('high')
     const loading = env.state.loadPreview(tab, true)
     const sent = env.store.send(tab.id, 'next')
+    expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ routeId: firstRoute.routeId, thinking: 'high', speed: 'fast' })
     await env.reply(Methods.SessionModels, { routes: [{ ...firstRoute, thinking: ['off'] }] })
     await loading
     expect(w.find('[data-testid="model-thinking"]').exists()).toBe(false)
-    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+    await env.fail(Methods.SessionSubmit, 'bad_request', 'unsupported_speed')
+    expect(env.sock().methods().filter(m => m === Methods.SessionSubmit)).toHaveLength(1)
     expect(await sent).toBe(false)
     expect(tab.draft).toBe('next')
     expect(tab.snapshot?.meta.activeThinking).toBe('high')
@@ -1888,13 +1956,13 @@ describe('route panel', () => {
     const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r' })
     const { chooseRoute, preferredThinking } = await import('@/stores/routes')
     const route = { routeId: 'r', backendId: 'cx', backendName: 'Codex', name: 'M', model: 'm', provider: 'p', available: true, images: false, thinking: ['low', 'xhigh', 'medium', 'high'] }
-    expect(await chooseRoute(tab, route)).toBe(true)
+    expect(chooseRoute(tab, route)).toBe(true)
     expect(tab.staged.thinking).toBe('high')
-    expect(await chooseRoute(tab, route, 'low')).toBe(true)
-    expect(await chooseRoute(tab, { ...route, available: false }, 'high')).toBe(false)
-    expect(await chooseRoute(tab, { ...route, thinking: ['low'] }, 'high')).toBe(false)
+    expect(chooseRoute(tab, route, 'low')).toBe(true)
+    expect(chooseRoute(tab, { ...route, available: false }, 'high')).toBe(false)
+    expect(chooseRoute(tab, { ...route, thinking: ['low'] }, 'high')).toBe(false)
     expect(tab.staged.thinking).toBe('low')
-    expect(await chooseRoute(tab, { ...route, routeId: 'new-id' })).toBe(true)
+    expect(chooseRoute(tab, { ...route, routeId: 'new-id' })).toBe(true)
     expect(tab.staged).toEqual({ routeId: 'new-id', thinking: 'low' })
     expect(preferredThinking({ ...route, thinking: ['xhigh', 'medium'] })).toBe('medium')
     expect(preferredThinking({ ...route, thinking: ['xhigh'] })).toBe('xhigh')

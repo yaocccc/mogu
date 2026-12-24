@@ -6,9 +6,9 @@ import { connection } from '@/stores/connection'
 import { ui } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
-import { bindingKey, nextRoute, preferredThinking, routeLabel as oneLine, sessionRoutes } from '@/stores/routes'
+import { bindingKey, nextRoute, routeLabel as oneLine, sessionRoutes } from '@/stores/routes'
 import RoutePanel from './RoutePanel.vue'
-import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey, selectedModelRoute } from './state'
+import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey } from './state'
 
 /**
  * One trigger summarizes the backend (when there are several), model, thinking
@@ -30,9 +30,9 @@ watch(
 
 const rawRoutes = computed(() => preview.value?.routes ?? [])
 const routes = computed(() => sessionRoutes(props.tab, rawRoutes.value))
-const selected = computed(() => selectedModelRoute(props.tab))
-const fast = computed(() => nativeSpeedRow(props.tab, selected.value))
 const next = computed(() => nextRoute(props.tab))
+const selected = computed(() => next.value.route)
+const fast = computed(() => nativeSpeedRow(props.tab, next.value))
 const switched = computed(() => !!meta.value?.activeRoute && !!next.value.routeId &&
   meta.value.activeRoute !== next.value.routeId)
 // A single backend is not named: every model belongs to it.
@@ -68,14 +68,10 @@ const modelId = computed(() => {
   return oneLine(meta.value?.model?.id || meta.value?.model?.name)
 })
 const bolts = computed(() => fast.value?.value === 'ultrafast' ? 2 : fast.value?.value === 'fast' ? 1 : 0)
-const thinking = computed(() => {
-  if (!modelId.value) return ''
-
-  if (!props.tab?.session && selected.value) {
-    return preferredThinking(selected.value, props.tab?.staged.thinking)
-  }
-  return next.value.thinking ?? (switched.value ? '' : meta.value?.thinking || '')
-})
+// A live reading can label the current model, but isn't a requested effort.
+const thinking = computed(() => modelId.value
+  ? next.value.thinking ?? (switched.value ? '' : meta.value?.thinking || '')
+  : '')
 const selection = computed(() => [
   backend.value, modelId.value,
   oneLine(thinking.value), fast.value?.value === 'auto' ? '' : fast.value?.value,

@@ -542,24 +542,36 @@ func TestOwnerFirstSubmitCapabilities(t *testing.T) {
 	m, d := modelFixture(t)
 	m.newDraft()
 	x := m.cur
-	x.draftRoute = "fixture"
+	x.draftRoute, x.draftThinking, x.handoffDraft = "fixture", "high", true
 	r := fixtureRoute()
+	r.Speeds = []string{"fast"}
+	m.speedPrefs()[m.thinkingKey(r)] = "fast"
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{r}}
+	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "unsupported_thinking"}))
 	x.images = []view.Image{imgA}
 	x.editor.SetValue("keep [image1]")
 	cmd := m.update(key(tea.KeyEnter))
 	require.That(t, x.creating && cmd != nil)
 	// The directory can change between session.new and the first submit.
-	m.previews[x.cwd].Routes[0].Images = false
+	r.Available, r.Images, r.Thinking, r.Speeds = false, false, []string{"low"}, nil
+	m.previews[x.cwd].Routes[0] = r
 	drain(t, m, cmd)
 	var methods []string
+	var p proto.SubmitParams
 	for _, f := range queued(d) {
 		methods = append(methods, f.Method)
+		if f.Method == proto.MethodSessionSubmit {
+			var err error
+			p, err = decode[proto.SubmitParams](f.Params)
+			require.That(t, err == nil, err)
+		}
 	}
 	// Creation also schedules the normal history refresh, driven by drain.
-	want := []string{proto.MethodSessionNew, proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodSessionSubscribe}
+	want := []string{proto.MethodSessionNew, proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodSessionSubscribe, proto.MethodSessionSubmit, proto.MethodModelsPreview}
 	require.That(t, slices.Equal(methods, want), methods)
-	require.That(t, !x.sending && x.echo == nil && x.editor.Value() == "keep [image1]" && slices.Equal(x.images, []view.Image{imgA}))
+	require.That(t, p.Session == x.session && p.OperationID != "" && p.Intent == "next" && p.RouteID == "fixture" && p.Thinking == "high" && p.Speed == "fast", p)
+	require.That(t, p.Handoff && p.Text == "keep [image1]" && slices.Equal(p.Images, []view.Image{imgA}), p)
+	require.That(t, !x.sending && x.echo == nil && x.handoffDraft && x.editor.Value() == "keep [image1]" && slices.Equal(x.images, []view.Image{imgA}))
 }
 
 func TestOwnerUnsupportedInput(t *testing.T) {

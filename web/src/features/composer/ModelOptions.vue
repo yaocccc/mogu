@@ -5,7 +5,7 @@ import { oneLine } from '@/lib/format'
 import type { FastRow } from './models'
 import type { SettingRow } from './panelNav'
 
-const props = defineProps<{ levels: string[]; thinking: string; busy: boolean; fast: FastRow | null; staged: boolean; focused?: SettingRow }>()
+const props = defineProps<{ levels: string[]; thinking: string; fast: FastRow | null; staged: boolean; focused?: SettingRow }>()
 const emit = defineEmits<{ level: [string]; focusRow: [SettingRow] }>()
 
 // Preview the native range while dragging; only commit the final stop.
@@ -20,7 +20,7 @@ function showPreview(e: Event) {
 function commit(e: Event) {
   const level = props.levels[(e.target as HTMLInputElement).valueAsNumber]
   preview.value = undefined
-  if (level && !props.busy && level !== props.thinking) emit('level', level)
+  if (level && level !== props.thinking) emit('level', level)
 }
 
 function speedLabel(level: string) {
@@ -42,10 +42,10 @@ const ratio = computed(() => props.levels.length > 1 ? Math.max(0, index.value) 
   >
     <div class="flex items-center justify-between gap-2">
       <span class="text-caption font-medium uppercase tracking-wide text-muted">{{ t('Thinking', '思考档位') }}</span>
-      <button v-if="levels.length === 1 && index < 0" class="rounded-full border border-line px-2 font-mono text-meta text-muted transition-colors hover:border-accent hover:text-accent" :disabled="busy" @click="emit('level', levels[0])">{{ oneLine(levels[0]) }}</button>
+      <button v-if="levels.length === 1 && index < 0" class="rounded-full border border-line px-2 font-mono text-meta text-muted transition-colors hover:border-accent hover:text-accent" @click="emit('level', levels[0])">{{ oneLine(levels[0]) }}</button>
       <span v-else class="min-w-0 truncate rounded-full px-2 font-mono text-meta font-medium" :class="index >= 0 ? 'bg-accent-soft text-accent' : 'text-muted'">{{ value }}</span>
     </div>
-    <div v-if="levels.length > 1" class="relative mt-1 flex h-8 items-center [--thumb:1.125rem] max-md:h-10" :class="busy && 'opacity-50'">
+    <div v-if="levels.length > 1" class="relative mt-1 flex h-8 items-center [--thumb:1.125rem] max-md:h-10">
       <!-- A slim track inside a taller hit area; stops span the travel of the
            thumb's centre (inset by its radius), not the outer edges. -->
       <div aria-hidden="true" class="relative h-3 w-full rounded-full bg-meter-track">
@@ -55,8 +55,8 @@ const ratio = computed(() => props.levels.length > 1 ? Math.max(0, index.value) 
         </div>
       </div>
       <input
-        type="range" min="0" :max="levels.length - 1" step="1" :value="Math.max(0, index)" :disabled="busy"
-        class="thinking-slider absolute inset-0 h-full w-full cursor-pointer appearance-none rounded-full bg-transparent disabled:cursor-default"
+        type="range" min="0" :max="levels.length - 1" step="1" :value="Math.max(0, index)"
+        class="thinking-slider absolute inset-0 h-full w-full cursor-pointer appearance-none rounded-full bg-transparent"
         :aria-label="t('Thinking level', '思考档位')" :aria-valuetext="value"
         @input="showPreview" @pointercancel="preview = undefined"
         @change="commit" @click="index < 0 && commit($event)"
@@ -79,7 +79,6 @@ const ratio = computed(() => props.levels.length > 1 ? Math.max(0, index.value) 
         :key="level"
         class="rounded-full border px-2.5 py-0.5 font-mono text-meta transition-colors max-md:px-3 max-md:py-2"
         :class="level === fast.value ? 'border-accent bg-accent-soft font-medium text-accent' : 'border-line text-muted hover:border-line-strong hover:text-fg'"
-        :disabled="busy"
         :aria-pressed="level === fast.value"
         :data-speed="level"
         @click="fast.chooseNative(level)"

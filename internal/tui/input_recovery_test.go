@@ -26,8 +26,7 @@ func TestSubmitUncertainInputNeverJoinsNextFrame(t *testing.T) {
 		{"unknown", "writer_unavailable"}, {"error", "reconciliation_required"}, {"failed", "unrecognized_failure"},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
-			m, d, x := boundFixture(t)
-			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+			m, d, x := boundWithModels(t)
 			d.on(proto.MethodSessionSubmit, replyToSubmit(tc.state, tc.reason))
 			if tc.state == "error" {
 				d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
@@ -65,7 +64,7 @@ func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
 		{"failed", "turn_failed", false}, {"failed", "interrupted", false}, {"accepted", "terminal_unknown", false},
 	} {
 		t.Run(tc.reason, func(t *testing.T) {
-			m, d, x := boundFixture(t)
+			m, d, x := boundWithModels(t)
 			d.on(proto.MethodSessionSubmit, replyToSubmit("unknown", ""))
 			x.editor.SetValue("A")
 			cmd := m.send(false)
@@ -92,8 +91,7 @@ func TestUnknownDeliveryOnlyProvenUnsentCanRestore(t *testing.T) {
 func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
 	for _, reason := range []string{"history_checkpoint_unverified", proto.HandoffRequired, "route_unavailable", "unsupported_images", "unsupported_thinking", "dispatch_paused"} {
 		t.Run(reason, func(t *testing.T) {
-			m, d, x := boundFixture(t)
-			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+			m, d, x := boundWithModels(t)
 			if reason == "history_checkpoint_unverified" {
 				d.on(proto.MethodSessionSubmit, func(proto.Frame) (any, *proto.Error) {
 					return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: reason}
@@ -116,7 +114,7 @@ func TestCheckpointAndTransferRefusalsRestoreAttachments(t *testing.T) {
 }
 
 func TestCloseEventDuringSubmitDoesNotRestoreEcho(t *testing.T) {
-	m, d, x := boundFixture(t)
+	m, d, x := boundWithModels(t)
 	x.editor.SetValue("A")
 	cmd := m.send(false)
 	cmd() // receipt not yet consumed

@@ -207,6 +207,29 @@ func TestFirstSubscribeRejectsChangedOwner(t *testing.T) {
 	require.That(t, x.editor.Value() == "confirm route" && len(x.operations) == 0 && !x.sending, "submitted against changed owner")
 }
 
+func TestFirstSubscribeRejectsLostAuthority(t *testing.T) {
+	for _, reason := range []string{"identity", "read-only", "unavailable"} {
+		t.Run(reason, func(t *testing.T) {
+			m, d, x := routedFixture(t)
+			info := proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx"}
+			meta := proto.SessionMeta{SessionInfo: info}
+			switch reason {
+			case "identity":
+				meta.LogicalID = "other"
+			case "read-only":
+				meta.ReadOnly = true
+			case "unavailable":
+				meta.Availability = "unavailable"
+			}
+			d.on(proto.MethodSessionSubscribe, fixedReply(proto.Snapshot{Meta: meta}, nil))
+			x.editor.SetValue("keep")
+			rejectFirstSend(t, m, d, info)
+			noQueuedRequest(t, d)
+			require.That(t, x.editor.Value() == "keep" && !x.sending && x.echo == nil && len(x.operations) == 0)
+		})
+	}
+}
+
 func TestHideWithPendingInputKeepsBothTabs(t *testing.T) {
 	m, d := modelFixture(t)
 	x := m.cur
