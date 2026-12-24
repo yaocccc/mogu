@@ -26,23 +26,18 @@ func rowsFit(t *testing.T, m *Model) {
 // sideDivider is the sidebar's divider column on screen.
 func sideDivider(m *Model) int {
 	screen(m)
-	if m.sideLeft() {
-		return m.lay.sideW - 1
-	}
-	return m.sideX()
+	return m.lay.sideW - 1
 }
 
-func TestSidebarDividerResizes(t *testing.T) { bothSides(t, testSidebarDivider) }
-
-func testSidebarDivider(t *testing.T, right bool) {
-	m, _, tb := wideSideFixture(t, right)
+func TestSidebarDividerResizes(t *testing.T) {
+	m, _, tb := wideLiveFixture(t)
 	typeText(t, m, "keep this draft")
 	screen(m)
 	require.Thatf(t, m.lay.sideW == 30 && m.lay.mainW == 90, "default split: side=%d main=%d", m.lay.sideW, m.lay.mainW)
 	x := sideDivider(m)
 	require.That(t, m.pointerShapeAt(x, 5) == pointerResize && m.pointerShapeAt(x, m.height-1) == pointerResize, "divider is not a resize target")
 	// Wider by ten: the pointer moves into the main pane.
-	to := render.Variant(right, x-10, x+10)
+	to := x + 10
 	require.That(t, pressAt(m, x, 5) == nil && m.resizing() && !m.sel.active(), "press on the divider did not start a resize")
 	dragAt(m, to, 7)
 	require.That(t, m.pointerShapeAt(to, 7) == pointerResize, "pointer lost its resize shape while dragging")
@@ -58,16 +53,15 @@ func testSidebarDivider(t *testing.T, right bool) {
 	// The main pane keeps 40 columns; the sidebar at least 24.
 	x = sideDivider(m)
 	pressAt(m, x, 3)
-	far := render.Variant(right, 0, m.width-1)
+	far := m.width - 1
 	dragAt(m, far, 3)
 	releaseAt(m, far, 3)
 	screen(m)
 	require.Thatf(t, m.lay.mainW == minMain && m.lay.sideW == 80, "widest: side=%d main=%d", m.lay.sideW, m.lay.mainW)
 	x = sideDivider(m)
 	pressAt(m, x, 3)
-	near := render.Variant(right, m.width-1, 0)
-	dragAt(m, near, 3)
-	releaseAt(m, near, 3)
+	dragAt(m, 0, 3)
+	releaseAt(m, 0, 3)
 	screen(m)
 	require.Thatf(t, m.lay.sideW == minSidebar, "narrowest: side=%d", m.lay.sideW)
 	checkGeometry(t, m, 120, 36)
@@ -129,10 +123,8 @@ func TestDividerGestureGuards(t *testing.T) {
 	}
 }
 
-func TestDetailDividerResizes(t *testing.T) { bothSides(t, testDetailDivider) }
-
-func testDetailDivider(t *testing.T, right bool) {
-	m, tb := inspectorFixture(t, 160, 40, right, writeTool())
+func TestDetailDividerResizes(t *testing.T) {
+	m, tb := inspectorFixture(t, 160, 40, writeTool())
 	clickInspectTarget(t, m, false)
 	screen(m)
 	require.Thatf(t, m.inspectorOpen() && m.lay.detailW == 53 && m.lay.sideW == 30, "open: side=%d main=%d detail=%d", m.lay.sideW, m.lay.mainW, m.lay.detailW)
@@ -191,7 +183,7 @@ func testDetailDivider(t *testing.T, right bool) {
 
 // Text in the details pane is still selected by dragging next to the border.
 func TestDetailTextSelectionBesideTheDivider(t *testing.T) {
-	m, _ := inspectorFixture(t, 160, 40, false, writeTool())
+	m, _ := inspectorFixture(t, 160, 40, writeTool())
 	clickInspectTarget(t, m, false)
 	screen(m)
 	left, width := m.inspectorContentBounds()
@@ -208,7 +200,7 @@ func TestTranscriptScrollbar(t *testing.T) {
 	for i := range 80 {
 		long = append(long, "row "+itoa(i))
 	}
-	m, tb := inspectorFixture(t, 120, 30, false, view.Item{ID: "a", Role: "assistant", Text: strings.Join(long, "\n\n")})
+	m, tb := inspectorFixture(t, 120, 30, view.Item{ID: "a", Role: "assistant", Text: strings.Join(long, "\n\n")})
 	tb.follow = true
 	lastColumn := func() string {
 		rows := rowsOf(m)
@@ -246,7 +238,7 @@ func TestTranscriptScrollbar(t *testing.T) {
 	press(t, m, key(tea.KeyPgUp))
 	require.That(t, tb.scrollbarVisible(time.Now()) && strings.Contains(lastColumn(), "┃"), "keys did not show the bar")
 	// A short conversation never shows it.
-	short, sb := inspectorFixture(t, 120, 30, false, view.Item{ID: "a", Role: "assistant", Text: "short"})
+	short, sb := inspectorFixture(t, 120, 30, view.Item{ID: "a", Role: "assistant", Text: "short"})
 	wheelAt(short, short.lay.mainX+10, 3, false)
 	require.That(t, sb.scrollbarVisible(time.Now()), "wheel did not note the scroll")
 	for _, r := range rowsOf(short)[:short.lay.bodyHeight] {

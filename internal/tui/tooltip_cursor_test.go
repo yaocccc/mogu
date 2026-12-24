@@ -10,28 +10,23 @@ import (
 )
 
 func TestHistoryTooltipOccludesOnlyCoveredInputCursor(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, _, _ := wideSideFixture(t, right)
-		m.recent = []proto.SessionSummary{{File: "/s/long.jsonl", Name: strings.Repeat("long title ", m.height*3), Modified: 1}}
-		_, layout := sideLayout(m)
-		// Choose a screen cell near the sidebar on either side. The same
-		// cursor should reappear when the overlay is dismissed.
-		if right {
-			m.cur.editor.Area.SetValue(strings.Repeat("x", m.lay.mainW-10))
-		}
-		before := m.View().Cursor
-		require.That(t, before != nil, "expected visible editor cursor before hover")
-		hover := tea.MouseMotionMsg{X: m.sideX() + 3, Y: layout.HistoryStart}
-		m.update(hover)
-		box, ok := m.sidebarTooltipBox()
-		require.Thatf(t, ok && box.contains(before.X, before.Y), "fixture did not cover cursor %v; box (%d,%d) %dx%d", before, box.x, box.y, box.width, box.height)
-		require.That(t, m.View().Cursor == nil, "input cursor painted above history tooltip")
-		m.update(tea.MouseMotionMsg{X: m.lay.mainX + m.lay.mainW/2, Y: 0})
-		after := m.View().Cursor
-		require.Thatf(t, after != nil && after.X == before.X && after.Y == before.Y, "cursor not restored: %v -> %v", before, after)
-		m.cur.editor.Area.SetValue(strings.Repeat("x", m.lay.mainW/2))
-		m.update(hover)
-		c := m.View().Cursor
-		require.That(t, c != nil && !box.contains(c.X, c.Y), "tooltip hid an uncovered cursor")
-	})
+	m, _, _ := wideLiveFixture(t)
+	m.recent = []proto.SessionSummary{{File: "/s/long.jsonl", Name: strings.Repeat("long title ", m.height*3), Modified: 1}}
+	_, layout := sideLayout(m)
+	// Choose a screen cell near the sidebar. The same
+	// cursor should reappear when the overlay is dismissed.
+	before := m.View().Cursor
+	require.That(t, before != nil, "expected visible editor cursor before hover")
+	hover := tea.MouseMotionMsg{X: 3, Y: layout.HistoryStart}
+	m.update(hover)
+	box, ok := m.sidebarTooltipBox()
+	require.Thatf(t, ok && box.contains(before.X, before.Y), "fixture did not cover cursor %v; box (%d,%d) %dx%d", before, box.x, box.y, box.width, box.height)
+	require.That(t, m.View().Cursor == nil, "input cursor painted above history tooltip")
+	m.update(tea.MouseMotionMsg{X: m.lay.mainX + m.lay.mainW/2, Y: 0})
+	after := m.View().Cursor
+	require.Thatf(t, after != nil && after.X == before.X && after.Y == before.Y, "cursor not restored: %v -> %v", before, after)
+	m.cur.editor.Area.SetValue(strings.Repeat("x", m.lay.mainW/2))
+	m.update(hover)
+	c := m.View().Cursor
+	require.That(t, c != nil && !box.contains(c.X, c.Y), "tooltip hid an uncovered cursor")
 }

@@ -101,7 +101,6 @@ func (m *Model) View() tea.View {
 	if m.usageHover.on {
 		defer m.usageValid()
 	}
-	showImage := m.imageVisible()
 	w, h := m.width, m.height
 	v := tea.NewView("")
 	v.AltScreen = true
@@ -123,32 +122,19 @@ func (m *Model) View() tea.View {
 		title += " · " + line(t.meta().Title)
 	}
 	v.WindowTitle = title
-	// In pane mode don't render or update the covered editor and transcript.
-	if m.terminalPaneVisible() {
-		rows, cursor := m.terminalPane()
-		m.lay.pluginTimer, m.lay.sideTimer, m.lay.timersKnown = false, false, true
-		v.Cursor = cursor
-		return finish(rows)
-	}
 	m.lay = layout{timersKnown: true}
 	sideW, full := m.sideWidth(w, h)
 	m.lay.sideW, m.lay.fullSide = sideW, full
 	if full {
 		rows := m.sidebarView(w, h)
 		m.overlayProjects(rows)
-		if m.terminalVisible() {
-			v.Cursor = m.overlayTerminal(rows)
-		}
 		return finish(rows)
 	}
 	// The inspector sits right of the transcript, or replaces it below 60
 	// columns.
 	detailW := m.detailWidth(w, sideW)
 	paneW := w - sideW - detailW
-	if m.sideLeft() {
-		m.lay.paneX = sideW
-	}
-	m.lay.paneW = paneW
+	m.lay.paneX, m.lay.paneW = sideW, paneW
 	mainW := mainColumnWidth(paneW)
 	pad := (paneW - mainW) / 2
 	m.lay.mainX, m.lay.mainW = m.lay.paneX+pad, mainW
@@ -157,13 +143,9 @@ func (m *Model) View() tea.View {
 	if inspectFull {
 		m.lay.detailX, m.lay.detailW = 0, w
 	}
-	var left, right, detail []string
+	var left, detail []string
 	if sideW > 0 {
-		if m.sideLeft() {
-			left = m.sidebarView(sideW, h)
-		} else {
-			right = m.sidebarView(sideW, h)
-		}
+		left = m.sidebarView(sideW, h)
 	}
 	rows, cursor := m.mainView(mainW, h)
 	if inspectFull {
@@ -189,7 +171,7 @@ func (m *Model) View() tea.View {
 			} else {
 				line = before + line + after
 			}
-			rows[i] = render.At(left, i) + line + render.At(detail, i) + render.At(right, i)
+			rows[i] = render.At(left, i) + line + render.At(detail, i)
 		}
 	}
 	m.overlayUsagePopup(rows)
@@ -202,10 +184,6 @@ func (m *Model) View() tea.View {
 	}
 	formCursor := m.overlayProjects(rows)
 	switch {
-	case showImage:
-		m.overlayImage(rows)
-	case m.terminalVisible():
-		v.Cursor = m.overlayTerminal(rows)
 	case m.form != nil && m.top() == nil:
 		v.Cursor = formCursor
 	case m.picker != nil:

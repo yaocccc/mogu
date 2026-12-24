@@ -24,15 +24,6 @@ func openSetting(t *testing.T, m *Model) *popup {
 	return p
 }
 
-// openTerminalSetting opens the terminal group in the same frame.
-func openTerminalSetting(t *testing.T, m *Model) *popup {
-	t.Helper()
-	drain(t, m, m.openSettings("terminal"))
-	p := m.top()
-	require.That(t, p != nil && p.settings != nil && p.settings.group == "terminal" && len(m.modals) == 1, "terminal page not opened inside settings")
-	return p
-}
-
 func TestSettingShortcutPreservesDraft(t *testing.T) {
 	m, d := wideFixture(t)
 	typeText(t, m, "draft")
@@ -68,7 +59,7 @@ func TestSettingDirectGroupsAndConnection(t *testing.T) {
 	m.daemonURL = "ws://user:do-not-print@example.test/ws?token=test"
 	m.info.Hostname = "\x1b[31mbuild-box"
 	for _, tc := range []struct{ arg, group string }{
-		{"appearance", "appearance"}, {"dashboard", "dashboard"}, {"quota", "quota"}, {"terminal", "terminal"},
+		{"appearance", "appearance"}, {"dashboard", "dashboard"}, {"quota", "quota"},
 		{"plugins", "plugins"}, {"connection", "connection"}, {"unknown", "appearance"},
 	} {
 		typeText(t, m, "/setting "+tc.arg)
@@ -158,21 +149,20 @@ func TestSettingPanelAdaptsAndHitsOnlyLabels(t *testing.T) {
 		}
 	}
 
-	p.selectValue("sidebar")
+	p.selectValue("language")
 	box, g := m.renderPopup(p, 80, 16)
-	require.That(t, strings.Contains(ansi.Strip(box[g.optionY]), "Left"), "sidebar value missing")
+	require.That(t, strings.Contains(ansi.Strip(box[g.optionY]), "English"), "language value missing")
 	drain(t, m, m.popupClick(p, g, g.optionRight+2, g.optionY+1))
-	require.That(t, !m.opts.SidebarRight && p.selected == 1, "click in read-only detail pane changed a preference")
+	require.That(t, m.opts.Theme.Language == i18n.English && p.selected == 1, "click in read-only detail pane changed a preference")
 	drain(t, m, m.popupClick(p, g, g.optionLeft+1, g.optionY+1))
 	box, _ = m.renderPopup(p, 80, 16)
-	require.That(t, m.opts.SidebarRight && strings.Contains(ansi.Strip(box[g.optionY]), "Right"), "clicking the label did not update the details")
+	require.That(t, m.opts.Theme.Language == i18n.Chinese && strings.Contains(ansi.Strip(box[g.optionY]), "中文"), "clicking the label did not update the details")
 }
 
 func TestSettingDetailsFollowPreferences(t *testing.T) {
 	m, d := wideFixture(t)
 	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	m.opts.Dashboard = config.DashboardLayout{{ID: "today", Hidden: true}}
-	m.opts.TerminalWidth, m.opts.TerminalHeight = 90, 65
 	p := openSetting(t, m)
 	details := func(value string) string {
 		p.selectValue(value)
@@ -190,57 +180,6 @@ func TestSettingDetailsFollowPreferences(t *testing.T) {
 	require.That(t, strings.Contains(list, "[✓] "+m.dashboardWidgetName("activity")) && strings.Contains(list, "[ ] "+m.dashboardWidgetName("today")), list)
 	press(t, m, key(tea.KeyTab))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
-	press(t, m, key(tea.KeyTab))
-	rows, _ := m.renderPopup(p, 100, 20)
-	info := ansi.Strip(strings.Join(rows, "\n"))
-	require.That(t, strings.Contains(info, "悬浮") && strings.Contains(info, "90%") && strings.Contains(info, "65%") && strings.Contains(info, "^T 显示/隐藏终端"), info)
-	noQueuedRequest(t, d)
-}
-
-// Every value is shown at once; changes save immediately.
-func TestSettingTerminalPage(t *testing.T) {
-	m, d := wideFixture(t)
-	p := openTerminalSetting(t, m)
-	for _, size := range [][2]int{{92, 20}, {60, 12}, {50, 11}} {
-		box, g := m.renderPopup(p, size[0], size[1])
-		text := ansi.Strip(strings.Join(box, "\n"))
-		require.That(t, g.rows == 3 && g.optionLeft >= 3 && g.optionRight <= g.w-3, size, g)
-		for _, s := range []string{"终端", "类型", "悬浮", "宽度", "高度", "85%", "替换消息区和输入框", "⏎ 切换", "esc 关闭"} {
-			require.That(t, strings.Contains(text, s), size, s, text)
-		}
-		for _, row := range box {
-			require.Thatf(t, ansi.StringWidth(row) == g.w, "%v: wrong cell width: %q", size, row)
-		}
-	}
-
-	compact, _ := m.renderPopup(p, 44, 9)
-	require.That(t, strings.Contains(ansi.Strip(strings.Join(compact, "\n")), "esc 关闭"), "compact help must show how to close")
-
-	// Enter flips the mode in place and saves it.
-	press(t, m, key(tea.KeyEnter))
-	mode, err := config.ReadPreferences().TerminalMode()
-	require.That(t, err == nil && mode == config.TerminalPane && m.top() == p, mode, err)
-	o, _ := p.chosen()
-	require.Thatf(t, o.value == "terminalMode" && o.detail == "替换消息区", "row %+v", o)
-	// Sizes show their range and bounds; a click selects and steps a row.
-	p.selectValue("terminalHeight")
-	box, g := m.renderPopup(p, 92, 20)
-	text := ansi.Strip(strings.Join(box, "\n"))
-	require.That(t, strings.Contains(text, "40–100%") && strings.Contains(text, "[ ] -/+5%"), text)
-	drain(t, m, m.popupClick(p, g, g.optionLeft+1, g.optionY+1))
-	w, h, err := config.ReadPreferences().TerminalSize()
-	require.That(t, err == nil && w == 90 && h == 85 && m.top() == p, w, h, err)
-
-	press(t, m, key(tea.KeyEscape))
-	m.setLanguage(i18n.English)
-	p = openTerminalSetting(t, m)
-	press(t, m, key(tea.KeyDown))
-	box, _ = m.renderPopup(p, 92, 20)
-	text = ansi.Strip(strings.Join(box, "\n"))
-	require.That(t, strings.Contains(text, "Terminal") && strings.Contains(text, "Replace message area") && strings.Contains(text, "90%"), text)
-
-	press(t, m, key(tea.KeyEscape))
-	require.That(t, m.top() == nil, "esc did not close settings")
 	noQueuedRequest(t, d)
 }
 
@@ -254,18 +193,18 @@ func TestSettingArrowNavigation(t *testing.T) {
 	p := openSetting(t, m)
 	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
 	groups := m.settingGroups()
-	require.That(t, p.settings.group == "appearance" && len(p.options) == 5)
+	require.That(t, p.settings.group == "appearance" && len(p.options) == 4)
 
 	// Leaves: arrows switch groups and come back without toggling anything.
 	style, links := m.opts.Theme.MessageStyle, m.opts.LinkClick
-	for _, v := range []string{"sidebar", "language", "messages", "links"} {
+	for _, v := range []string{"language", "messages", "links"} {
 		p.selectValue(v)
 		press(t, m, key(tea.KeyRight))
 		require.That(t, p.settings.group == "dashboard", v)
 		press(t, m, key(tea.KeyLeft))
 		require.That(t, m.top() == p && p.settings.group == "appearance" && p.stash == nil, v)
 	}
-	require.That(t, m.opts.Theme.MessageStyle == style && m.opts.LinkClick == links && m.opts.Theme.Language == i18n.Chinese && !m.opts.SidebarRight)
+	require.That(t, m.opts.Theme.MessageStyle == style && m.opts.LinkClick == links && m.opts.Theme.Language == i18n.Chinese)
 
 	// Both directions wrap, the same as Tab and Shift+Tab.
 	for i := range groups {
@@ -301,27 +240,10 @@ func TestSettingArrowNavigation(t *testing.T) {
 	press(t, m, key(tea.KeyEnter), key(tea.KeyDown), key(tea.KeyRight))
 	require.That(t, p.settings.group == "dashboard" && m.opts.ThemeName == original && m.themePreview == nil, "right kept the theme preview")
 
-	// Terminal rows are leaves: arrows only switch groups.
+	// Dashboard: the draft survives arrow switches and is not saved.
 	press(t, m, key(tea.KeyRight))
 	expectUsageRequest(t, d, "usage.settings", `{}`)
 	require.That(t, p.settings.group == "quota")
-	press(t, m, key(tea.KeyRight))
-	require.That(t, p.settings.group == "terminal", "right did not open the terminal group")
-	w, h, _ := config.ReadPreferences().TerminalSize()
-	mode, _ := config.ReadPreferences().TerminalMode()
-	for _, v := range []string{"terminalMode", "terminalWidth", "terminalHeight"} {
-		p.selectValue(v)
-		press(t, m, key(tea.KeyRight), key(tea.KeyLeft))
-		expect(t, d, proto.MethodPluginsList, nil)
-		require.That(t, m.top() == p && p.settings.group == "terminal", v)
-	}
-	w2, h2, _ := config.ReadPreferences().TerminalSize()
-	mode2, _ := config.ReadPreferences().TerminalMode()
-	require.That(t, w == w2 && h == h2 && mode == mode2, "an arrow changed a terminal setting")
-
-	// Dashboard: the draft survives arrow switches and is not saved.
-	press(t, m, key(tea.KeyLeft))
-	expectUsageRequest(t, d, "usage.settings", `{}`)
 	press(t, m, key(tea.KeyLeft))
 	d0, ok := p.stash.(*dashboardPage)
 	require.That(t, ok, "left did not open the dashboard group")
@@ -449,8 +371,8 @@ func TestSettingPanelActionFollowsFocus(t *testing.T) {
 	m, _ := wideFixture(t)
 	p := openSetting(t, m)
 	for _, tc := range []struct{ value, action, hint string }{
-		{"theme", "打开", "浏览配色方案"}, {"sidebar", "切换", "切换侧栏停靠方向"},
-		{"language", "切换", "切换界面显示语言"},
+		{"theme", "打开", "浏览配色方案"}, {"language", "切换", "切换界面显示语言"},
+		{"links", "切换", "选择单击时打开还是复制"},
 	} {
 		p.selectValue(tc.value)
 		rows, g := m.renderPopup(p, 92, 20)
@@ -459,20 +381,20 @@ func TestSettingPanelActionFollowsFocus(t *testing.T) {
 	}
 }
 
-func TestSettingMenuSidebarAndBack(t *testing.T) {
+func TestSettingMenuAndBack(t *testing.T) {
 	m, d := wideFixture(t)
 	p := openSetting(t, m)
-	mustContain(t, m, "外观", "主题", "侧栏位置", "首页")
-	press(t, m, key(tea.KeyDown))
-	mustContain(t, m, "左侧", "切换侧栏停靠方向")
+	mustContain(t, m, "外观", "主题", "语言", "首页")
+	p.selectValue("links")
+	mustContain(t, m, "选择单击时打开还是复制")
 
-	// The sidebar row flips and saves in place, keeping the same row.
+	// The link click row flips and saves in place, keeping the same row.
 	press(t, m, key(tea.KeyEnter))
-	pos, err := config.ReadPreferences().SidebarPosition()
-	require.That(t, m.opts.SidebarRight && pos == "right" && err == nil, "sidebar not saved right", pos, err)
+	mode, err := config.ReadPreferences().LinkClick()
+	require.That(t, m.opts.LinkClick == config.LinkClickCopy && mode == config.LinkClickCopy && err == nil, "link click not saved", mode, err)
 	require.That(t, m.findPopup("setting") == p && len(m.modals) == 1, "settings did not stay open once")
 	o, _ := p.chosen()
-	require.Thatf(t, o.value == "sidebar" && o.detail == "右侧", "row %+v", o)
+	require.Thatf(t, o.value == "links" && o.detail == m.linkClickName(config.LinkClickCopy), "row %+v", o)
 
 	// Dashboard opens in place. Shift+Tab returns to appearance.
 	press(t, m, key(tea.KeyTab))
@@ -527,7 +449,7 @@ func TestSettingMessageStyleCyclesAndSaves(t *testing.T) {
 
 func TestSettingsOnlyPreferenceCommand(t *testing.T) {
 	m, _ := modelFixture(t)
-	for _, name := range []string{"theme", "dashboard", "sidebar", "setting"} {
+	for _, name := range []string{"theme", "dashboard", "sidebar", "terminal", "setting"} {
 		want := name == "setting"
 		_, ok := findBuiltin(name)
 		require.Thatf(t, ok == want, "builtin %s: %v", name, ok)

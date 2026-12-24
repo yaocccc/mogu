@@ -23,15 +23,8 @@ func (m *Model) headerRow(t *tab, column int) string {
 		return m.sidebarButton()
 	}
 	button := fit(" "+m.sidebarButton()+" ", l.sideToggle.w)
-	content := m.messageHeader(t, w-l.sideToggle.w)
-	x := -pad
-	if m.sideLeft() {
-		x += l.sideToggle.w
-		content = button + content
-	} else {
-		l.sideToggle.x += w - l.sideToggle.w
-		content += button
-	}
+	content := button + m.messageHeader(t, w-l.sideToggle.w)
+	x := -pad + l.sideToggle.w
 	for _, r := range []*hitRect{&l.sessionActions, &l.contextStat, &l.gitStat, &l.summaryStat} {
 		if r.w > 0 {
 			r.x += x

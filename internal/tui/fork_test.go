@@ -15,10 +15,9 @@ import (
 )
 
 // forkFixture opens session "a" with two finished turns.
-func forkFixture(t *testing.T, right bool, lang i18n.Language) (*Model, *fakeDaemon, *tab) {
+func forkFixture(t *testing.T, lang i18n.Language) (*Model, *fakeDaemon, *tab) {
 	t.Helper()
 	m, d := wideFixture(t)
-	m.opts.SidebarRight = right
 	m.setLanguage(lang)
 	d.on(proto.MethodSessionSubscribe, func(f proto.Frame) (any, *proto.Error) {
 		var ref proto.SessionRef
@@ -59,58 +58,56 @@ func userHeader(t *testing.T, m *Model, text string) (int, int) {
 
 func TestForkButtonRevealedOnHoverAndClickForks(t *testing.T) {
 	for _, lang := range []i18n.Language{i18n.English, i18n.Chinese} {
-		bothSides(t, func(t *testing.T, right bool) {
-			m, d, src := forkFixture(t, right, lang)
-			label := lang.Text("[Fork from here]", "[从此轮fork]")
-			mustNotContain(t, m, label)
-			x, y := userHeader(t, m, "first question")
-			// Hovering the message body (one row below the header) reveals it.
-			m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
-			id, rect, ok := m.forkTarget(x, y+1)
-			require.Thatf(t, ok && id == "u1/0" && rect.y == y && rect.w == ansi.StringWidth(label), "target %q %+v %v", id, rect, ok)
-			// Short bubble: the button sits in the empty gutter left of it,
-			// inside the main pane.
-			if rect.x+rect.w >= x || rect.x < m.lay.mainX {
-				t.Fatalf("button %+v not left of the bubble at %d (pane %d)", rect, x, m.lay.mainX)
-			}
-			row := strings.Split(screen(m), "\n")[y]
-			got := ansi.Cut(row, rect.x, rect.x+rect.w)
-			require.Thatf(t, got == label, "drawn %q at %d in %q", got, rect.x, row)
-			if s := m.pointerShapeAt(rect.x, rect.y); s != pointerHand {
-				t.Fatal("pointer", s)
-			}
-			if s := m.pointerShapeAt(rect.x-1, rect.y); s == pointerHand {
-				t.Fatal("hand outside the label")
-			}
-			// The label is never part of the document (copy stays clean).
-			require.That(t, !strings.Contains(ansi.Strip(strings.Join(src.doc.Range(0, src.doc.LineCount()), "\n")), label), "button in the document text")
-			// Click forks at once; the request carries the user item ID.
-			src.editor.SetValue("my draft")
-			src.offset, src.follow = 0, false
-			cmd := m.update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft})
-			require.That(t, src.forking, "not forking")
-			mustNotContain(t, m, label) // hidden while the fork is in flight
-			d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
-				return proto.SessionForked{File: "/sessions/f.jsonl", NativeID: "nf", Name: "[1]Title a", Cwd: "/project", ParentFile: "/sessions/a.jsonl", Turn: 1}, nil
-			})
-			d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "f", LogicalID: "child", File: "/sessions/f.jsonl", Cwd: "/project"}}, nil))
-			drain(t, m, cmd)
-			var p proto.SessionForkParams
-			expect(t, d, proto.MethodSessionFork, &p)
-			require.That(t, p.Session == "a" && p.Entry == "u1/0", p)
-			// A new tab opens the fork cold (session.open) and is focused.
-			var o proto.SessionOpenParams
-			expect(t, d, proto.MethodSessionOpen, &o)
-			require.That(t, o.File == "/sessions/f.jsonl", o)
-			require.Thatf(t, m.cur != src && m.cur.ready && m.cur.logicalID == "child" && m.cur.file == "/sessions/f.jsonl" && m.cur.editor.Value() == "", "fork tab: %+v", m.cur.file)
-			require.That(t, !src.forking && src.editor.Value() == "my draft" && src.offset == 0 && !src.follow && src.session == "a", "source tab changed")
-			mustContain(t, m, lang.Text("Forked from turn 1", "已从第 1 轮创建分支"))
+		m, d, src := forkFixture(t, lang)
+		label := lang.Text("[Fork from here]", "[从此轮fork]")
+		mustNotContain(t, m, label)
+		x, y := userHeader(t, m, "first question")
+		// Hovering the message body (one row below the header) reveals it.
+		m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
+		id, rect, ok := m.forkTarget(x, y+1)
+		require.Thatf(t, ok && id == "u1/0" && rect.y == y && rect.w == ansi.StringWidth(label), "target %q %+v %v", id, rect, ok)
+		// Short bubble: the button sits in the empty gutter left of it,
+		// inside the main pane.
+		if rect.x+rect.w >= x || rect.x < m.lay.mainX {
+			t.Fatalf("button %+v not left of the bubble at %d (pane %d)", rect, x, m.lay.mainX)
+		}
+		row := strings.Split(screen(m), "\n")[y]
+		got := ansi.Cut(row, rect.x, rect.x+rect.w)
+		require.Thatf(t, got == label, "drawn %q at %d in %q", got, rect.x, row)
+		if s := m.pointerShapeAt(rect.x, rect.y); s != pointerHand {
+			t.Fatal("pointer", s)
+		}
+		if s := m.pointerShapeAt(rect.x-1, rect.y); s == pointerHand {
+			t.Fatal("hand outside the label")
+		}
+		// The label is never part of the document (copy stays clean).
+		require.That(t, !strings.Contains(ansi.Strip(strings.Join(src.doc.Range(0, src.doc.LineCount()), "\n")), label), "button in the document text")
+		// Click forks at once; the request carries the user item ID.
+		src.editor.SetValue("my draft")
+		src.offset, src.follow = 0, false
+		cmd := m.update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft})
+		require.That(t, src.forking, "not forking")
+		mustNotContain(t, m, label) // hidden while the fork is in flight
+		d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
+			return proto.SessionForked{File: "/sessions/f.jsonl", NativeID: "nf", Name: "[1]Title a", Cwd: "/project", ParentFile: "/sessions/a.jsonl", Turn: 1}, nil
 		})
+		d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "f", LogicalID: "child", File: "/sessions/f.jsonl", Cwd: "/project"}}, nil))
+		drain(t, m, cmd)
+		var p proto.SessionForkParams
+		expect(t, d, proto.MethodSessionFork, &p)
+		require.That(t, p.Session == "a" && p.Entry == "u1/0", p)
+		// A new tab opens the fork cold (session.open) and is focused.
+		var o proto.SessionOpenParams
+		expect(t, d, proto.MethodSessionOpen, &o)
+		require.That(t, o.File == "/sessions/f.jsonl", o)
+		require.Thatf(t, m.cur != src && m.cur.ready && m.cur.logicalID == "child" && m.cur.file == "/sessions/f.jsonl" && m.cur.editor.Value() == "", "fork tab: %+v", m.cur.file)
+		require.That(t, !src.forking && src.editor.Value() == "my draft" && src.offset == 0 && !src.follow && src.session == "a", "source tab changed")
+		mustContain(t, m, lang.Text("Forked from turn 1", "已从第 1 轮创建分支"))
 	}
 }
 
 func TestForkImportsNewFileOnce(t *testing.T) {
-	m, d, src := forkFixture(t, false, i18n.English)
+	m, d, src := forkFixture(t, i18n.English)
 	const path = "/sessions/reused.jsonl"
 	other := m.addTab(src.cwd)
 	other.file, other.logicalID = path, "unrelated"
@@ -129,7 +126,7 @@ func TestForkImportsNewFileOnce(t *testing.T) {
 }
 
 func TestForkFileOpenFailure(t *testing.T) {
-	m, d, src := forkFixture(t, false, i18n.English)
+	m, d, src := forkFixture(t, i18n.English)
 	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnknown, Message: "outcome unknown"}))
 	src.editor.SetValue("original")
 	press(t, m, key(tea.KeyEnter))
@@ -173,7 +170,7 @@ func TestForkFileOpenFailure(t *testing.T) {
 }
 
 func TestForkButtonHiddenWhereCovered(t *testing.T) {
-	m, _, src := forkFixture(t, false, i18n.Chinese)
+	m, _, src := forkFixture(t, i18n.Chinese)
 	x, y := userHeader(t, m, "first question")
 	visible := func() bool {
 		m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
@@ -219,7 +216,7 @@ func TestForkButtonHiddenWhereCovered(t *testing.T) {
 }
 
 func TestForkStaleAndRefusedReplies(t *testing.T) {
-	m, d, src := forkFixture(t, false, i18n.Chinese)
+	m, d, src := forkFixture(t, i18n.Chinese)
 	x, y := userHeader(t, m, "first question")
 	m.update(tea.MouseMotionMsg{X: x, Y: y + 1})
 	_, rect, _ := m.forkTarget(x, y+1)
@@ -275,7 +272,7 @@ func TestForkStaleAndRefusedReplies(t *testing.T) {
 }
 
 func TestForkLocalRefusals(t *testing.T) {
-	m, d, src := forkFixture(t, false, i18n.English)
+	m, d, src := forkFixture(t, i18n.English)
 	// The running turn is refused locally without a request.
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Busy = true })
 	drain(t, m, m.requestFork(src, "u2/0"))
@@ -289,7 +286,7 @@ func TestForkLocalRefusals(t *testing.T) {
 }
 
 func TestLogicalForkOpensChild(t *testing.T) {
-	m, d, src := forkFixture(t, false, i18n.English)
+	m, d, src := forkFixture(t, i18n.English)
 	src.file, src.logicalID = "", "parent"
 	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
 	src.snapshot.Meta.NativeID = "native-parent"
@@ -319,7 +316,7 @@ func TestLogicalForkOpensChild(t *testing.T) {
 }
 
 func TestLogicalForkMouseDeliveryUnknown(t *testing.T) {
-	m, d, src := forkFixture(t, false, i18n.English)
+	m, d, src := forkFixture(t, i18n.English)
 	src.file, src.logicalID = "", "parent"
 	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
 	d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
@@ -337,7 +334,7 @@ func TestLogicalForkMouseDeliveryUnknown(t *testing.T) {
 }
 
 func TestLogicalForkRejectsUnexpectedTarget(t *testing.T) {
-	m, d, src := forkFixture(t, false, i18n.English)
+	m, d, src := forkFixture(t, i18n.English)
 	src.file, src.logicalID = "", "parent"
 	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
 	r := request{tab: src.id, logicalID: "parent", session: src.session}
@@ -357,7 +354,7 @@ func TestLogicalForkRejectsUnexpectedTarget(t *testing.T) {
 }
 
 func TestForkCommandListsTurns(t *testing.T) {
-	m, d, src := forkFixture(t, false, i18n.Chinese)
+	m, d, src := forkFixture(t, i18n.Chinese)
 	typeText(t, m, "/fork")
 	press(t, m, key(tea.KeyEnter))
 	p := m.top()

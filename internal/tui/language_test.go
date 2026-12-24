@@ -17,7 +17,7 @@ import (
 func chooseLanguageRow(t *testing.T, m *Model, p *popup) {
 	t.Helper()
 	p.selected = 0
-	press(t, m, key(tea.KeyDown), key(tea.KeyDown))
+	press(t, m, key(tea.KeyDown))
 	o, _ := p.chosen()
 	require.Thatf(t, o.value == "language", "row %+v", o)
 	press(t, m, key(tea.KeyEnter))
@@ -40,9 +40,9 @@ func TestLanguageSettingSwitchesInPlaceAndPersists(t *testing.T) {
 	if o, _ := p.chosen(); o.value != "language" || o.detail != "English" {
 		t.Fatalf("row %+v", o)
 	}
-	mustContain(t, m, "Appearance", "Theme", "Sidebar position", "Language", "English")
+	mustContain(t, m, "Appearance", "Theme", "Language", "English")
 	press(t, m, key(tea.KeyUp))
-	mustContain(t, m, "Dashboard", "Dock the sidebar")
+	mustContain(t, m, "Dashboard", "Browse color palettes")
 	press(t, m, key(tea.KeyDown))
 	got := config.LoadLanguage()
 	require.That(t, got == i18n.English, "not saved", got)
@@ -63,7 +63,7 @@ func TestThemeChangesKeepLanguage(t *testing.T) {
 	chooseLanguageRow(t, m, p)
 	original := m.opts.ThemeName
 
-	press(t, m, key(tea.KeyUp), key(tea.KeyUp), key(tea.KeyEnter), key(tea.KeyDown))
+	press(t, m, key(tea.KeyUp), key(tea.KeyEnter), key(tea.KeyDown))
 	require.That(t, m.top() == p && p.title == "Settings / Theme" && strings.Contains(p.help, "apply") && strings.Contains(p.help, "back") && m.opts.ThemeName != original && m.opts.Theme.Language == i18n.English, "preview lost the language", p.help, m.opts.ThemeName, m.opts.Theme.Language)
 	press(t, m, key(tea.KeyEscape))
 	require.That(t, m.opts.ThemeName == original && m.opts.Theme.Language == i18n.English && m.findPopup("setting") != nil, "restore lost the language")

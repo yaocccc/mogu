@@ -11,10 +11,8 @@ import (
 
 // A wide main pane centers a responsive column for the
 // transcript and the input box; the rest of the frame keeps its geometry.
-func TestMainColumnCappedAndCentered(t *testing.T) { bothSides(t, testMainColumn) }
-
-func testMainColumn(t *testing.T, right bool) {
-	m, _, _ := wideSideFixture(t, right)
+func TestMainColumnCappedAndCentered(t *testing.T) {
+	m, _, _ := wideLiveFixture(t)
 	m.update(tea.WindowSizeMsg{Width: 220, Height: 36})
 	typeText(t, m, "draft")
 	rowsFit(t, m)

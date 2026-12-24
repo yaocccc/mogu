@@ -37,7 +37,7 @@ func TestForkButtonStyle2Placement(t *testing.T) {
 		long  bool
 	}{{"wide short", 160, false}, {"narrow short", 70, false}, {"narrow long", 70, true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			m, d, tb := forkFixture(t, false, i18n.English)
+			m, d, tb := forkFixture(t, i18n.English)
 			m.update(tea.WindowSizeMsg{Width: tc.width, Height: 40})
 			m.setMessageStyle(config.MessageStyle2)
 			if tc.long {

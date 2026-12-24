@@ -131,7 +131,10 @@ func (m *Model) inspectorContentBounds() (x, width int) {
 		pad := min(1, max(0, (width-1)/2))
 		return left + pad, width - 2*pad
 	}
-	start, inner := render.SidebarContentBounds(width, false)
+	start, inner := render.SidebarContentBounds(width)
+	if width > 0 {
+		start++ // account for the left divider
+	}
 	return left + start, inner
 }
 
@@ -280,7 +283,7 @@ func (m *Model) inspectorView() []string {
 		out[i] = pad + out[i] + pad
 	}
 	if !m.inspectorFullscreen() {
-		render.SidebarDivider(out, false, th)
+		render.LeftDivider(out, th)
 	}
 	return out
 }

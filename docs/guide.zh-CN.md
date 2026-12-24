@@ -42,7 +42,7 @@ bin/mogu --check && bin/mogu
 
 ## 侧栏
 
-默认位于左侧（可在 `tui.json` 的 `sidebarPosition` 或 `/setting` 中修改）。从上到下依次为：
+固定位于左侧。从上到下依次为：
 
 - **项目头。** 显示当前项目名称和会话数。点击（或执行 `/project`）可切换、置顶/重命名/删除（`→` 或 `⋯`），或在 daemon 主机上添加目录。项目保存在 daemon 的 `projects.json` 中，当前选中项属于客户端状态。启动时匹配启动目录或其最深上级项目（指定远端地址且无 `--cwd` 时，先尝试本机当前目录再尝试 daemon 默认目录，绝不自动登记本机路径；无匹配时打开「设置项目」，`--continue` 会等待此步完成）。
 - **新会话 / 首页。** 打开新会话草稿或返回首页，不关闭已有会话。
@@ -135,7 +135,6 @@ bin/mogu --check && bin/mogu
 | | `Shift+Tab` | 循环切换思考档位 |
 | 视图 | `Alt+H` | 显示/隐藏思考内容 |
 | | `Ctrl+S` | 打开设置（同 `/setting`） |
-| | `Ctrl+T` | 显示/隐藏内置终端（同 `/terminal`；仅限本机 Unix socket daemon） |
 | | `Ctrl+O` | 展开/折叠全部工具卡片 |
 | | `PgUp` / `PgDn` | 翻页滚动 |
 | | `Ctrl+Home` / `Ctrl+End` | 跳到开头 / 回到最新并跟随 |
@@ -145,8 +144,6 @@ bin/mogu --check && bin/mogu
 
 - **`/` 与 `@` 补全。** 行首 `/` 补全内置命令、插件命令及运行时的后端命令。`@` 补全 daemon 主机上的文件与目录（会话工作目录或项目目录；文件名优先于路径；每次最多显示 50 项）。daemon 最多扫描 20,000 个条目并跳过 `.git`、`node_modules`、`.cache` 和 `.venv`；搜索进行中会阻止 `Tab`/发送键误选旧结果。
 - **剪贴板粘贴。** `Ctrl+V`（`app.clipboard.pasteImage`）调用 `wl-paste`（Wayland）或 `xclip`（X11），不可用时回退 OSC 52 文本。图片以 `[imageN]` 附加（删除标记即移除图片；复制的非图片文件转为本机 `@路径` 引用）。消息连同图片须小于 16 MiB 帧上限；发送失败会一并恢复文本与图片。
-- **点击看图。** 单击已发送消息中的 `[imageN]` 或助手回复中的本地图片路径（PNG、JPEG、GIF、WebP，不含 HTTP 网址；需已订阅会话，点击时经 `fs.preview` 读取会话目录内文件）。优先使用 Kitty 图形协议，其次按需尝试 `ueberzugpp`（Linux X11 且设置 `DISPLAY`）；均不可用时助手路径按 `linkClick` 处理。
-- **内置终端。** `/terminal` 或 `Ctrl+T`（`mogu.terminal.toggle`）切换客户端本机当前项目目录下的 shell（`$SHELL`，缺省 `/bin/sh`）。**仅在**通过私有 Unix socket 连接本机 daemon 时可用（经 TCP、隧道或远端 daemon 一律拒绝）。支持 `floating`（带框浮窗，宽高 40–100%，默认 85%）与 `pane`（替换消息区与输入框）；隐藏期间 shell 持续运行。
 - **代码块。** Web 和 TUI 中超过 18 行的 Markdown 代码块默认折叠，预览前 18 行。Web 按源码行计数，可在预览区内上下滚动查看全部代码；TUI 按终端折行后的屏幕行计数。点击预览下方的「展开剩余 N行」可一次展开完整代码，点代码块顶部或底部的「收起」即可回到预览。「复制」始终复制完整代码，保留原始缩进，不含围栏和自动折行。
 - **划选复制。** 左键拖动对话区、详情面板或草稿即可通过 OSC 52 复制（拖过边缘自动滚动；草稿复制合并软折行并保留手动换行；SSH/tmux 可能需 `set -g set-clipboard on`；按住 `Shift` 使用终端原生选区）。滚动时最右一列短暂显示不可点击的滚动条。
 - **文件与链接。** 点击对话消息中的链接或文件路径按 `linkClick` 执行：`open`（默认：`http`/`https` 用 `xdg-open`/`open` 打开；普通文件在**客户端本机**用 `$EDITOR` / `$VISUAL` / `vi` 打开，忽略 `:行[:列]` 后缀，拒绝目录与网络路径，本机缺失时复制路径）或 `copy`（OSC 52）。
@@ -170,8 +167,7 @@ bin/mogu --check && bin/mogu
 | `/close` | 关闭当前标签（运行中任务继续在 daemon 执行） |
 | `/compact [说明]` | 压缩当前活跃、空闲且已发布会话的上下文（Pi 支持可选说明；Codex 不接受参数；冷会话需先恢复执行） |
 | `/abort` | 中止当前运行 |
-| `/setting [分组]` | 打开客户端设置（`appearance`、`dashboard`、`quota`、`terminal`、`plugins`、`connection`、`backend-tools`） |
-| `/terminal` | 显示/隐藏内置终端（仅本机 Unix socket daemon；无参数） |
+| `/setting [分组]` | 打开客户端设置（`appearance`、`dashboard`、`quota`、`plugins`、`connection`、`backend-tools`） |
 | `/reload` | 重载当前对话所在 daemon 的插件与热设置（见[重载](plugins.zh-CN.md#重载)） |
 | `/help` | 查看当前生效的快捷键与斜杠命令 |
 | `/quit` | 退出客户端（daemon 与任务继续运行） |
@@ -183,8 +179,8 @@ bin/mogu --check && bin/mogu
 
 通过 `/setting [分组]`（TUI 快捷键 `Ctrl+S`）或底栏齿轮 `󰒓` 打开设置；Web 端提供分组弹窗（含侧栏模块拖拽排序）。
 
-- **TUI 导航。** 分组包括 `appearance`、`dashboard`、`quota`、`terminal`、`plugins`、`connection`、`backend-tools`。用 `←`/`→` 或 `Shift+Tab`/`Tab` 切换分组，`Enter` 切换或进入子列表，`Esc` 返回或关闭。浏览主题时实时预览（`Enter` 保存、`Esc` 恢复）；首页布局先写入草稿直至 `Ctrl+S` 保存；悬浮终端宽高可用 `[`/`]` 或 `Enter` 以 5% 步进调整。
-- **客户端本地 vs daemon 全局。** `appearance`、`dashboard`、`terminal`、`connection` 中的书签/别名/关注以及各客户端插件卡片与侧栏显隐保存在本地（TUI 存 `tui.json`，Web 存浏览器存储）。插件启停（`plugins`）、内置[套餐额度](configuration.zh-CN.md#套餐额度与账号)总开关与来源（`quota`）以及后端禁用工具（`backend-tools`）保存在 daemon 状态目录（`mogud.json`、`plugin-usage.json` 与 `backend-tools.json`），对同一 daemon 的所有客户端生效。
+- **TUI 导航。** 分组包括 `appearance`、`dashboard`、`quota`、`plugins`、`connection`、`backend-tools`。用 `←`/`→` 或 `Shift+Tab`/`Tab` 切换分组，`Enter` 切换或进入子列表，`Esc` 返回或关闭。浏览主题时实时预览（`Enter` 保存、`Esc` 恢复）；首页布局先写入草稿直至 `Ctrl+S` 保存。
+- **客户端本地 vs daemon 全局。** `appearance`、`dashboard`、`connection` 中的书签/别名/关注以及各客户端插件卡片与侧栏显隐保存在本地（TUI 存 `tui.json`，Web 存浏览器存储）。插件启停（`plugins`）、内置[套餐额度](configuration.zh-CN.md#套餐额度与账号)总开关与来源（`quota`）以及后端禁用工具（`backend-tools`）保存在 daemon 状态目录（`mogud.json`、`plugin-usage.json` 与 `backend-tools.json`），对同一 daemon 的所有客户端生效。
 - **后端工具（`backend-tools`）。** 按后端实例禁用工具（宽屏 TUI 左栏选实例、右栏切工具；窄屏独立展开），在**下次启动写者**时生效（包括重开已回收会话，不影响运行中的写者）。Pi 支持建议项或区分大小写的精确工具名（如 `mcp__mogu__ask_question`，不支持通配符；撤销不覆盖 Pi 启动参数）；Codex 提供 5 个原生开关（`web_search`、`update_plan`、`request_user_input`、`view_image` 及同时控制 `exec_command` 与 `write_stdin` 的 `shell_tool`）。该选项仅作工具过滤，不是安全沙箱。
 
 ## 客户端配置 tui.json
@@ -194,21 +190,16 @@ bin/mogu --check && bin/mogu
 ```json
 {
   "theme": "gradient-classic",
-  "sidebarPosition": "left",
   "dashboard": [{"id": "worktree"}, {"id": "weekly-activity", "hidden": true}],
   "dashboardWelcome": "",
   "hiddenPluginSidebar": ["todo.tasks"],
   "language": "en",
   "linkClick": "open",
   "messageStyle": "style2",
-  "terminalMode": "floating",
-  "terminalWidth": 85,
-  "terminalHeight": 85,
   "keybindings": {
     "app.session.new": "ctrl+n",
     "tui.input.newLine": ["ctrl+j"],
-    "app.thinking.toggle": [],
-    "mogu.terminal.toggle": "f12"
+    "app.thinking.toggle": []
   }
 }
 ```
@@ -218,15 +209,12 @@ bin/mogu --check && bin/mogu
 | 键 | 默认值 / 可选值 | 说明 |
 | --- | --- | --- |
 | `theme` | `"gradient-classic"` | 20 套内置配色加 `"random"`（每次启动随机选取一次）；兼容旧别名。 |
-| `sidebarPosition` | `"left"` / `"right"` | 侧栏位置。 |
 | `dashboard` | 内置默认顺序 | `{"id", "hidden"}` 数组；支持内置组件 ID、`card:<plugin>.<card>` 与 `meter:quota`。 |
 | `dashboardWelcome` | `null`（默认文字） | 自定义首页欢迎语；`""` 隐藏标题。 |
 | `hiddenPluginSidebar` | `[]` | 本地隐藏的插件侧栏完整 ID 数组（如 `["todo.tasks"]`）。 |
 | `language` | `"en"` / `"zh"` | 仅改变 Mogu 客户端界面文字；省略或无效时依次按 `LC_ALL`、`LC_MESSAGES`、`LANG` 中首个非空值判断（`zh*` 为中文，其余英文）。 |
 | `linkClick` | `"open"` / `"copy"` | 点击对话消息中的链接或文件路径时的动作。 |
 | `messageStyle` | `"style1"` / `"style2"` / `"style3"` | 默认 `style2`（无边框柔和底色）；`style1` 带边框和 `│`/`└` 工具引导线；`style3` 带左侧归属标记、卡片底色用户气泡与 `│`/`└` 引导线。内容栏居中宽度：110..180 列（≤110 占满，其余 `110 + 80%` 超出宽度，上限 180）。 |
-| `terminalMode` | `"floating"` / `"pane"` | 内置终端布局（带框浮窗或替换消息区与输入框）。 |
-| `terminalWidth`、`terminalHeight` | `85`（`40`–`100`） | 悬浮终端占 TUI 宽高的整数百分比。 |
 | `keybindings` | 见 [`defaults.json`](../internal/tui/config/defaults.json) | 动作名到键字符串或键数组的映射（`[]` 解绑）。 |
 
 **客户端自动维护的持久化键**（经界面更新；绝不存放凭据，凭据存于 `daemon-tokens.json`）：

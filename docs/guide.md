@@ -42,7 +42,7 @@ The TUI opens on Home unless you launch directly into a session. Switching betwe
 
 ## Sidebar
 
-Shown on the left by default (`sidebarPosition` in `tui.json` or `/setting`). From top to bottom:
+Shown on the left. From top to bottom:
 
 - **Project header.** Shows the active project and session count. Click (or run `/project`) to switch, pin/rename/delete (`→` or `⋯`), or add a directory on the daemon host. Projects live in daemon `projects.json`, while the active selection is client-local. On startup, the client selects the project matching the launch directory or its deepest parent (with a remote address and no `--cwd`, tries local cwd first and daemon default second without auto-registering local paths; otherwise opens **Set up a project**, and `--continue` waits for it).
 - **New session / Home.** Open the new-session draft or return to the Dashboard without closing sessions.
@@ -135,7 +135,6 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | | `Shift+Tab` | Cycle thinking levels |
 | View | `Alt+H` | Show/hide thinking blocks |
 | | `Ctrl+S` | Open settings (same as `/setting`) |
-| | `Ctrl+T` | Toggle embedded terminal (same as `/terminal`; local Unix socket daemon only) |
 | | `Ctrl+O` | Expand/collapse all tool cards |
 | | `PgUp` / `PgDn` | Scroll page |
 | | `Ctrl+Home` / `Ctrl+End` | Jump to top / latest and follow |
@@ -145,8 +144,6 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 
 - **`/` and `@` completion.** Leading `/` completes built-in, plugin, and (when running) backend commands. `@` completes files/directories on the daemon host (session cwd or project dir; filenames rank ahead of paths; up to 50 shown). The daemon scans at most 20,000 entries and skips `.git`, `node_modules`, `.cache`, and `.venv`; pending lookups block `Tab`/submit from picking stale results.
 - **Clipboard paste.** `Ctrl+V` (`app.clipboard.pasteImage`) uses `wl-paste` (Wayland) or `xclip` (X11), falling back to OSC 52 text. Images attach as `[imageN]` markers (deleting a marker drops the image; non-image copied files become local `@path` references). Messages plus images must fit the 16 MiB frame limit; failed sends restore text and images.
-- **Click image preview.** Click `[imageN]` in sent messages or local image paths (PNG, JPEG, GIF, WebP; non-HTTP) in assistant replies (requires an active session subscription; read on click via `fs.preview` inside the session cwd). Uses Kitty graphics protocol first, then `ueberzugpp` on demand (Linux X11 with `DISPLAY`); without either, assistant paths follow `linkClick`.
-- **Embedded terminal.** `/terminal` or `Ctrl+T` (`mogu.terminal.toggle`) toggles a shell (`$SHELL`, else `/bin/sh`) on the client machine in the current project directory. Available **only** on a local daemon connected over its private Unix socket (refused over TCP, tunnels, or remote daemons). Modes: `floating` (framed overlay, 40–100%, default 85%) or `pane` (replaces message area and composer); the shell keeps running while hidden.
 - **Code blocks.** Web and TUI fold Markdown code blocks longer than 18 lines, showing the first 18 by default. Web counts source lines and lets you scroll through the full code inside the preview. TUI counts screen rows after wrapping. Click **Show N more lines** below the preview to expand the full block, then click **Collapse** at the top or bottom of the block to return to the preview. **Copy** always copies the full code, preserving indentation without fences or soft wraps.
 - **Drag-to-copy.** Left-drag over the conversation, Inspector, or draft copies on release via OSC 52 (dragging past the edge scrolls; draft copy joins soft wraps and keeps line breaks; SSH/tmux may need `set -g set-clipboard on`; hold `Shift` for native selection). Scrolling briefly displays a non-clickable transient scrollbar in the rightmost column.
 - **Files & links.** Clicking a link or path in conversation messages follows `linkClick`: `open` (default: `xdg-open`/`open` for `http`/`https`, or `$EDITOR` / `$VISUAL` / `vi` on the **client** machine for local regular files, ignoring `:line[:column]`, refusing directories and network paths, and copying the path if missing locally) or `copy` (OSC 52).
@@ -170,8 +167,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | `/close` | Close the current tab (running tasks continue on the daemon) |
 | `/compact [instructions]` | Compact context on an active idle published session (Pi accepts optional instructions; Codex takes no arguments; resume cold sessions first) |
 | `/abort` | Abort the current run |
-| `/setting [group]` | Open client settings (`appearance`, `dashboard`, `quota`, `terminal`, `plugins`, `connection`, `backend-tools`) |
-| `/terminal` | Toggle the embedded terminal (local Unix socket daemon only; no arguments) |
+| `/setting [group]` | Open client settings (`appearance`, `dashboard`, `quota`, `plugins`, `connection`, `backend-tools`) |
 | `/reload` | Reload plugins and hot settings on the chat's daemon (see [Reload](plugins.md#reload)) |
 | `/help` | Show active key bindings and slash commands |
 | `/quit` | Quit the client (daemon and running tasks keep running) |
@@ -183,8 +179,8 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 
 Open settings via `/setting [group]` (`Ctrl+S` in TUI) or the footer gear (`󰒓`); Web provides tabbed settings dialogs (including drag reordering for sidebar sections).
 
-- **TUI navigation.** Groups: `appearance`, `dashboard`, `quota`, `terminal`, `plugins`, `connection`, `backend-tools`. Switch tabs with `←`/`→` or `Shift+Tab`/`Tab`, press `Enter` to toggle or drill in, and `Esc` to return or close. Browsing themes previews live (`Enter` saves, `Esc` restores); Dashboard changes stage in draft until `Ctrl+S`; floating terminal dimensions adjust in 5% steps via `[`/`]` or `Enter`.
-- **Client-local vs daemon-wide.** `appearance`, `dashboard`, `terminal`, `connection` bookmarks/aliases/follow, and per-client plugin card/sidebar visibility save locally (`tui.json` in TUI, browser storage in Web). Enabling/disabling plugins (`plugins`), built-in [plan quota](configuration.md#plan-usage-and-accounts) master/sources (`quota`), and disabled backend tools (`backend-tools`) save on the daemon (`mogud.json`, `plugin-usage.json`, and `backend-tools.json`) and apply to all clients on that daemon.
+- **TUI navigation.** Groups: `appearance`, `dashboard`, `quota`, `plugins`, `connection`, `backend-tools`. Switch tabs with `←`/`→` or `Shift+Tab`/`Tab`, press `Enter` to toggle or drill in, and `Esc` to return or close. Browsing themes previews live (`Enter` saves, `Esc` restores); Dashboard changes stage in draft until `Ctrl+S`.
+- **Client-local vs daemon-wide.** `appearance`, `dashboard`, `connection` bookmarks/aliases/follow, and per-client plugin card/sidebar visibility save locally (`tui.json` in TUI, browser storage in Web). Enabling/disabling plugins (`plugins`), built-in [plan quota](configuration.md#plan-usage-and-accounts) master/sources (`quota`), and disabled backend tools (`backend-tools`) save on the daemon (`mogud.json`, `plugin-usage.json`, and `backend-tools.json`) and apply to all clients on that daemon.
 - **Backend tools (`backend-tools`).** Disable tools per instance (wide TUI splits instances left and tools right; narrow opens separately); changes apply on the **next writer start** (including reopening a reclaimed session, not to a running writer). Pi accepts suggestions or exact case-sensitive tool names (e.g. `mcp__mogu__ask_question`, no wildcards; undoing does not override Pi CLI args); Codex exposes its 5 native switches (`web_search`, `update_plan`, `request_user_input`, `view_image`, `shell_tool` covering `exec_command` and `write_stdin`). This is a tool filter, not a security sandbox.
 
 ## Client configuration (tui.json)
@@ -194,21 +190,16 @@ Stored in the client host's state directory (`~/.config/mogu/tui.json` by defaul
 ```json
 {
   "theme": "gradient-classic",
-  "sidebarPosition": "left",
   "dashboard": [{"id": "worktree"}, {"id": "weekly-activity", "hidden": true}],
   "dashboardWelcome": "",
   "hiddenPluginSidebar": ["todo.tasks"],
   "language": "en",
   "linkClick": "open",
   "messageStyle": "style2",
-  "terminalMode": "floating",
-  "terminalWidth": 85,
-  "terminalHeight": 85,
   "keybindings": {
     "app.session.new": "ctrl+n",
     "tui.input.newLine": ["ctrl+j"],
-    "app.thinking.toggle": [],
-    "mogu.terminal.toggle": "f12"
+    "app.thinking.toggle": []
   }
 }
 ```
@@ -218,15 +209,12 @@ Stored in the client host's state directory (`~/.config/mogu/tui.json` by defaul
 | Key | Default / values | Description |
 | --- | --- | --- |
 | `theme` | `"gradient-classic"` | 20 built-in palettes plus `"random"` (picked once per launch); legacy theme aliases accepted. |
-| `sidebarPosition` | `"left"` / `"right"` | Sidebar edge. |
 | `dashboard` | Built-in order | Array of `{"id", "hidden"}` entries; supports built-in widget IDs, `card:<plugin>.<card>`, and `meter:quota`. |
 | `dashboardWelcome` | `null` (default text) | Custom Dashboard greeting; `""` hides the heading. |
 | `hiddenPluginSidebar` | `[]` | Array of qualified plugin sidebar IDs hidden locally (e.g. `["todo.tasks"]`). |
 | `language` | `"en"` / `"zh"` | Client UI language only; when omitted/invalid, falls back to first non-empty `LC_ALL`, `LC_MESSAGES`, `LANG` (`zh*` → Chinese, else English). |
 | `linkClick` | `"open"` / `"copy"` | Action when clicking links or file paths in conversation messages. |
 | `messageStyle` | `"style1"` / `"style2"` / `"style3"` | Default `style2` (borderless soft backgrounds); `style1` adds borders and `│`/`└` tool gutter; `style3` uses left ownership markers, card-tinted user bubbles, and `│`/`└` gutter. Centered column width: 110..180 cols (full ≤110, else `110 + 80%` extra, max 180). |
-| `terminalMode` | `"floating"` / `"pane"` | Embedded terminal layout (framed overlay vs replacing message area and composer). |
-| `terminalWidth`, `terminalHeight` | `85` (`40`–`100`) | Floating terminal integer percentage of TUI width and height. |
 | `keybindings` | See [`defaults.json`](../internal/tui/config/defaults.json) | Map of action name → key string or array (`[]` unbinds). |
 
 **Client-managed persistence keys** (updated via the UI; never store tokens, which live in `daemon-tokens.json`):

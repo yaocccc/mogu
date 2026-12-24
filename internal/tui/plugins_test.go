@@ -20,47 +20,44 @@ import (
 )
 
 func TestPluginSidebar(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, d := wideFixture(t)
-		m.opts.SidebarRight = right
-		tab := focusLive(t, m, d, "working")
-		_, base := sideLayout(m)
-		cards := []view.PluginCard{
-			{ID: "demo.one", Title: "\x1b]0;bad\a标题\nA", Text: "一\t二\x01\nline2\nline3\nline4"},
-			{ID: "demo.two", Title: "Second", Text: "last line"},
-		}
-		info := proto.DaemonInfo{PluginSidebar: cards}
-		m.setInfo(info)
-		_, l := sideLayout(m)
-		require.That(t, l.PluginCount == 6 && l.UsageRow == base.UsageRow, l)
-		mustContain(t, m, "标题 A", "一 二", "Second")
-		mustNotContain(t, m, "last line", "\x01")
-		require.That(t, !strings.Contains(m.View().Content, "\x1b]0;bad"))
-		x, _ := m.sideContent()
-		require.That(t, m.sidebarClick(x, l.PluginStart) == nil && m.cur == tab && m.top() == nil)
-		m.sidebarWheel(l.PluginStart, 5)
-		_, moved := sideLayout(m)
-		require.That(t, moved.PluginOffset == 1 && moved.HistoryOffset == l.HistoryOffset &&
-			moved.OpenOffset == l.OpenOffset, moved)
-		mustContain(t, m, "last line")
-		m.sidebarWheel(l.PluginStart, -5)
-		mustNotContain(t, m, "last line")
+	m, d := wideFixture(t)
+	tab := focusLive(t, m, d, "working")
+	_, base := sideLayout(m)
+	cards := []view.PluginCard{
+		{ID: "demo.one", Title: "\x1b]0;bad\a标题\nA", Text: "一\t二\x01\nline2\nline3\nline4"},
+		{ID: "demo.two", Title: "Second", Text: "last line"},
+	}
+	info := proto.DaemonInfo{PluginSidebar: cards}
+	m.setInfo(info)
+	_, l := sideLayout(m)
+	require.That(t, l.PluginCount == 6 && l.UsageRow == base.UsageRow, l)
+	mustContain(t, m, "标题 A", "一 二", "Second")
+	mustNotContain(t, m, "last line", "\x01")
+	require.That(t, !strings.Contains(m.View().Content, "\x1b]0;bad"))
+	x, _ := m.sideContent()
+	require.That(t, m.sidebarClick(x, l.PluginStart) == nil && m.cur == tab && m.top() == nil)
+	m.sidebarWheel(l.PluginStart, 5)
+	_, moved := sideLayout(m)
+	require.That(t, moved.PluginOffset == 1 && moved.HistoryOffset == l.HistoryOffset &&
+		moved.OpenOffset == l.OpenOffset, moved)
+	mustContain(t, m, "last line")
+	m.sidebarWheel(l.PluginStart, -5)
+	mustNotContain(t, m, "last line")
 
-		drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: cards[1:]}))
-		mustContain(t, m, "last line")
-		mustNotContain(t, m, "标题 A")
-		drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: []view.PluginCard{}}))
-		_, cleared := sideLayout(m)
-		require.That(t, cleared == base, cleared, base)
-		noRequest(t, d)
+	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: cards[1:]}))
+	mustContain(t, m, "last line")
+	mustNotContain(t, m, "标题 A")
+	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Items: []view.PluginCard{}}))
+	_, cleared := sideLayout(m)
+	require.That(t, cleared == base, cleared, base)
+	noRequest(t, d)
 
-		// A new connection starts from its own snapshot.
-		m.setInfo(info)
-		m.dropConnection()
-		mustNotContain(t, m, "标题 A")
-		drain(t, m, m.reconnect())
-		mustNotContain(t, m, "标题 A")
-	})
+	// A new connection starts from its own snapshot.
+	m.setInfo(info)
+	m.dropConnection()
+	mustNotContain(t, m, "标题 A")
+	drain(t, m, m.reconnect())
+	mustNotContain(t, m, "标题 A")
 }
 
 func TestPluginCommandFromDraft(t *testing.T) {

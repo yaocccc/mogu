@@ -43,10 +43,9 @@ type markdownLayout struct {
 }
 
 // Copy RawMessages to strings so in-place updates cannot mutate saved keys.
-// Include presentation fields, but only the count of immutable saved images:
-// links resolve current bytes by item ID/index, so never copy/hash base64 here.
-// Status, result metadata and message ordinals also
-// affect tool rendering and navigation, even when the visible text is unchanged.
+// Include presentation fields; status, result metadata and message ordinals
+// also affect tool rendering and navigation, even when the visible text is
+// unchanged.
 type transcriptItemKey struct {
 	// Display trees are immutable on publication, including across LayoutSnapshot.
 	display                                                        *view.ToolDisplay
@@ -54,7 +53,7 @@ type transcriptItemKey struct {
 	id, role, text, thinking, toolID, toolName, arguments, details string
 	toolHint                                                       string
 	toolSummary, running, failed, hasResult                        bool
-	estimatedTokens, messageIndex, imageCount                      int
+	estimatedTokens, messageIndex                                  int
 	compaction                                                     view.CompactionMetrics
 	hasCompaction                                                  bool
 	assistantStats                                                 string
@@ -78,7 +77,7 @@ func itemKeys(items []view.Item, opts Options, old []transcriptItemKey) ([]trans
 			id: it.ID, role: it.Role, text: it.Text, thinking: it.Thinking, toolID: it.ToolID, toolName: it.ToolName,
 			toolSummary: it.ToolSummary, toolHint: it.ToolHint,
 			arguments: args, details: details, running: it.Running, failed: it.Error, hasResult: it.HasResult,
-			estimatedTokens: it.EstimatedTokens, messageIndex: it.MessageIndex, imageCount: len(it.Images), hasCompaction: it.Compaction != nil,
+			estimatedTokens: it.EstimatedTokens, messageIndex: it.MessageIndex, hasCompaction: it.Compaction != nil,
 			// Both are local to a bubble: do not flush history when the latest
 			// tool's live preview or a completed turn's stats change.
 			assistantStats: opts.AssistantStats[it.ID], activityStart: hasActivity && it.ID == activeID && IsTool(it.Role),
@@ -227,7 +226,7 @@ func (c *TranscriptCache) transcript(items []view.Item, theme config.Theme, opts
 							r.prefix = prose
 							measure = prose.compact
 						}
-						m = r.render(body).withTargets(body, !preserveLines)
+						m = r.render(body).withTargets(body)
 					}
 				}
 				if compact && m.compactWidth == 0 && len(m.rows) > 1 {
@@ -313,10 +312,6 @@ func (out *Document) appendMetadata(doc Document, lines int) {
 	for _, row := range doc.ActivityRows {
 		out.ActivityRows = append(out.ActivityRows, row+lines)
 	}
-	for _, link := range doc.ImageLinks {
-		link.Row += lines
-		out.ImageLinks = append(out.ImageLinks, link)
-	}
 	out.Blocks = appendBlocks(out.Blocks, doc.Blocks, lines)
 }
 
@@ -369,7 +364,7 @@ func prepareColdMarkdown(items []view.Item, width int, theme config.Theme) map[m
 			for j := i; j < len(work); j += workers {
 				d := work[j]
 				r := Variant(d.key.preserveLines, &prompt, &reply)
-				d.rows = r.render(d.key.text).withTargets(d.key.text, !r.preserveLines)
+				d.rows = r.render(d.key.text).withTargets(d.key.text)
 			}
 		})
 	}
@@ -412,7 +407,6 @@ func (s *LiveTranscript) Update(doc *Document, items []view.Item, theme config.T
 		// published row indexes. Clear references to superseded tool output.
 		s.prefix.Blocks = keepPrefix(doc.Blocks, len(s.prefix.Blocks))
 		s.prefix.messageTargets = keepPrefix(doc.messageTargets, len(s.prefix.messageTargets))
-		s.prefix.ImageLinks = keepPrefix(doc.ImageLinks, len(s.prefix.ImageLinks))
 	}
 	opts.MessageCount = max(opts.MessageCount, s.prefix.MessageCount)
 	var prose *markdownPrefix

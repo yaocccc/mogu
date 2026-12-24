@@ -49,8 +49,7 @@ type pluginPanel struct {
 }
 
 func (m *Model) canOpenPluginView(t *tab) bool {
-	return t == m.cur && !m.hasOverlay() && t.ask == nil && !t.footer.pinned &&
-		!m.terminalVisible() && !m.inspectorFullscreen()
+	return t == m.cur && !m.hasOverlay() && t.ask == nil && !t.footer.pinned && !m.inspectorFullscreen()
 }
 
 func (m *Model) openPluginView(t *tab, doc *view.PluginView, bound bool) bool {

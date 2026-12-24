@@ -91,89 +91,16 @@ func TestMessageStyleDefaultsStyle2AndSaves(t *testing.T) {
 	require.That(t, SaveMessageStyle("fancy") != nil, "saved an unknown style")
 }
 
-func TestSidebarPositionDefaultsLeftAndSaves(t *testing.T) {
-	checkChoice(t, Preferences.SidebarPosition, SaveSidebarPosition, "left", "right", `{"sidebarPosition":"top","theme":"gradient-classic","keybindings":{"app.session.new":"ctrl+z"}}`, `"left" or "right"`, map[string]string{
-		`{"theme":"gradient-classic"}`: "left", `{"sidebarPosition":"right"}`: "right", `{"SidebarPosition":" Left "}`: "left",
-	})
-	require.NoError(t, SaveTheme("solid-jade"))
-	_, keys, err := ReadPreferences().Load()
-	if p, _ := ReadPreferences().SidebarPosition(); p != "right" || err != nil || ReadPreferences().ThemeName() != "solid-jade" || !keys.Match("app.session.new", "ctrl+z") {
-		t.Fatal(p, err, ReadPreferences().ThemeName())
-	}
-	require.That(t, SaveSidebarPosition("middle") != nil, "invalid position saved")
-}
-
 func TestLegacyTodosPositionIgnored(t *testing.T) {
 	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
-	require.NoError(t, os.WriteFile(file, []byte(`{"todosPosition":"topRight","sidebarPosition":"right"}`), 0600))
-	pos, err := ReadPreferences().SidebarPosition()
-	require.That(t, err == nil && pos == "right", pos, err)
-	require.NoError(t, SaveSidebarPosition("left"))
+	require.NoError(t, os.WriteFile(file, []byte(`{"todosPosition":"topRight","linkClick":"copy"}`), 0600))
+	mode, err := ReadPreferences().LinkClick()
+	require.That(t, err == nil && mode == LinkClickCopy, mode, err)
+	require.NoError(t, SaveLinkClick(LinkClickOpen))
 	var saved struct{ TodosPosition string }
 	require.NoError(t, readPrefs(&saved))
 	require.That(t, saved.TodosPosition == "topRight", saved)
-}
-
-func TestTerminalSizeDefaultsAndSaves(t *testing.T) {
-	dir := bookmarkDir(t)
-	file := filepath.Join(dir, "tui.json")
-	check := func(body string, w, h int, bad string) {
-		t.Helper()
-		if body != "" {
-			require.NoError(t, os.WriteFile(file, []byte(body), 0600))
-		}
-		gw, gh, err := ReadPreferences().TerminalSize()
-		ok := gw == w && gh == h && (bad == "") == (err == nil)
-		require.That(t, ok && (err == nil || strings.Contains(err.Error(), bad)), body, gw, gh, err)
-	}
-	check("", 85, 85, "") // no file
-	check(`{"theme":"gradient-classic","terminalWidth":null}`, 85, 85, "")
-	check(`{"terminalWidth":40,"TerminalHeight":100}`, 40, 100, "")
-	check(`{"terminalWidth":39,"terminalHeight":60}`, 85, 60, "terminalWidth must be 40-100")
-	check(`{"terminalWidth":70,"terminalHeight":101}`, 70, 85, "terminalHeight")
-	check(`{"terminalWidth":"90","terminalHeight":55,"linkClick":"copy"}`, 85, 55, "tui.json")
-	check(`{"terminalWidth":90.5,"terminalHeight":55,"linkClick":"copy"}`, 85, 55, "tui.json")
-	v, err := ReadPreferences().LinkClick()
-	require.That(t, v == LinkClickCopy && err == nil, v, err)
-
-	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"gradient-classic","futureKey":{"a":1}}`), 0600))
-	require.NoError(t, SaveTerminalSize(60, 95))
-	check("", 60, 95, "")
-	data, err := os.ReadFile(file)
-	require.That(t, err == nil && strings.Contains(string(data), `"futureKey"`) && strings.Contains(string(data), `"theme": "gradient-classic"`), err, string(data))
-	for _, size := range [][2]int{{39, 80}, {80, 101}} {
-		require.That(t, SaveTerminalSize(size[0], size[1]) != nil, "saved invalid size", size)
-	}
-	check("", 60, 95, "")
-}
-
-func TestTerminalModeDefaultsAndSaves(t *testing.T) {
-	dir := bookmarkDir(t)
-	file := filepath.Join(dir, "tui.json")
-	check := func(body, want, bad string) {
-		t.Helper()
-		if body != "" {
-			require.NoError(t, os.WriteFile(file, []byte(body), 0600))
-		}
-		got, err := ReadPreferences().TerminalMode()
-		ok := got == want && (bad == "") == (err == nil)
-		require.That(t, ok && (err == nil || strings.Contains(err.Error(), bad)), body, got, err)
-	}
-	check("", TerminalFloating, "") // no file
-	check(`{"terminalMode":null}`, TerminalFloating, "")
-	check(`{"terminalMode":" Pane "}`, TerminalPane, "")
-	check(`{"terminalMode":"split","terminalWidth":60}`, TerminalFloating, "terminalMode must be")
-	w, _, err := ReadPreferences().TerminalSize()
-	require.That(t, w == 60 && err == nil, w, err)
-
-	require.NoError(t, SaveTerminalSize(50, 70))
-	require.NoError(t, SaveTerminalMode(TerminalPane))
-	check("", TerminalPane, "")
-	w, h, err := ReadPreferences().TerminalSize()
-	require.That(t, w == 50 && h == 70 && err == nil, w, h, err)
-	require.That(t, SaveTerminalMode("split") != nil, "saved invalid mode")
-	check("", TerminalPane, "")
 }
 
 func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
@@ -197,10 +124,10 @@ func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
 		require.That(t, loadLanguage(zh) == i18n.Chinese && loadLanguage(en) == i18n.English, body)
 	}
 	// Saving keeps every other preference and replaces any spelling of the key.
-	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"gradient-classic","Language":"en","keybindings":{"app.session.new":"ctrl+z"},"sidebarPosition":"right"}`), 0600))
+	require.NoError(t, os.WriteFile(file, []byte(`{"theme":"gradient-classic","Language":"en","keybindings":{"app.session.new":"ctrl+z"},"linkClick":"copy"}`), 0600))
 	require.NoError(t, SaveLanguage(i18n.Chinese))
 	_, keys, err := ReadPreferences().Load()
-	if p, _ := ReadPreferences().SidebarPosition(); loadLanguage(en) != i18n.Chinese || err != nil || p != "right" || ReadPreferences().ThemeName() != DefaultThemeName || !keys.Match("app.session.new", "ctrl+z") {
+	if p, _ := ReadPreferences().LinkClick(); loadLanguage(en) != i18n.Chinese || err != nil || p != LinkClickCopy || ReadPreferences().ThemeName() != DefaultThemeName || !keys.Match("app.session.new", "ctrl+z") {
 		t.Fatal(p, err, ReadPreferences().ThemeName())
 	}
 	data, _ := os.ReadFile(file)
@@ -214,13 +141,13 @@ func TestLanguagePreferenceWinsOverLocaleAndSaves(t *testing.T) {
 func TestPreferencesAndRouteChoicesIsolateInvalidFields(t *testing.T) {
 	dir := bookmarkDir(t)
 	file := filepath.Join(dir, "tui.json")
-	require.NoError(t, os.WriteFile(file, []byte(`{"LinkClick":"copy","sidebarPosition":42,"dashboardWelcome":"Hi","routeSpeed":true}`), 0600))
+	require.NoError(t, os.WriteFile(file, []byte(`{"LinkClick":"copy","messageStyle":42,"dashboardWelcome":"Hi","routeSpeed":true}`), 0600))
 	a := ReadPreferences()
 	require.NoError(t, SaveLinkClick("open"))
 	v, err := a.LinkClick()
 	require.That(t, v == "copy" && err == nil, "startup settings were read from different versions")
-	v, err = a.SidebarPosition()
-	require.That(t, v == DefaultSidebarPosition && err != nil, "invalid optional setting did not report fallback")
+	v, err = a.MessageStyle()
+	require.That(t, v == MessageStyle2 && err != nil, "invalid optional setting did not report fallback")
 	_, welcome := a.DashboardPrefs()
 	require.That(t, welcome != nil && *welcome == "Hi", "unrelated preferences were lost")
 	var thinking, speed map[string]string

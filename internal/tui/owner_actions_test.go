@@ -483,7 +483,7 @@ func TestOwnerCompactReplyIndependentOfCapabilityAndPatchOrder(t *testing.T) {
 }
 
 func TestOwnerForkShortcut(t *testing.T) {
-	m, d, x := forkFixture(t, false, i18n.English)
+	m, d, x := forkFixture(t, i18n.English)
 	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
 	require.NoError(t, os.WriteFile(path, []byte(`{"keybindings":{"app.session.fork":"alt+j"}}`), 0600))
 	_, keys, err := config.ReadPreferences().Load()
@@ -502,7 +502,7 @@ func TestOwnerForkShortcut(t *testing.T) {
 }
 
 func TestOwnerForkMouseAndPicker(t *testing.T) {
-	m, d, x := forkFixture(t, false, i18n.English)
+	m, d, x := forkFixture(t, i18n.English)
 	x.nextRouteID = "next"
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Busy, s.Actions.Fork = true, true })
 	mx, my := userHeader(t, m, "first question")

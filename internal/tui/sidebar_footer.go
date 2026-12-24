@@ -56,8 +56,8 @@ func (m *Model) anchoredPopup() bool {
 	return p != nil && p.tag == "daemon" && m.lay.sideW > 0 && !m.lay.fullSide
 }
 
-// overlayAnchoredPopup draws the daemon menu just above the footer row, on
-// the selector's side; it may extend past the sidebar but never the screen.
+// overlayAnchoredPopup draws the daemon menu just above the footer row at the
+// left edge; it may extend past the sidebar but never past the screen.
 func (m *Model) overlayAnchoredPopup(rows []string) {
 	if !m.anchoredPopup() {
 		return
@@ -75,15 +75,9 @@ func (m *Model) overlayAnchoredPopup(rows []string) {
 		return
 	}
 	bw := ansi.StringWidth(box[0])
-	start, _ := m.sideContent()
-	x := start - 1
-	if !m.sideLeft() {
-		x = m.sideX() + m.lay.sideW - bw
-	}
-	x = max(0, min(x, m.width-bw))
 	y := max(0, footer-len(box))
-	overlay(rows, box, x, y, m.width)
-	g.x, g.y, g.w, g.h, g.screen = x, y, bw, len(box), true
+	overlay(rows, box, 0, y, m.width)
+	g.x, g.y, g.w, g.h, g.screen = 0, y, bw, len(box), true
 	m.lay.popup = g
 	if st, ok := p.stash.(*daemonMenu); ok {
 		st.geom = g
@@ -135,9 +129,5 @@ func (m *Model) usagePopup() (rows []string, x, y int, ok bool) {
 	}
 	title, meters := m.footerMeters()
 	rows, h.top = render.PlanUsageFrameIn(title, meters, m.lay.sideW-1, h.y, h.top, m.opts.Theme, m.footerDetails()...)
-	x = m.sideX()
-	if !m.sideLeft() {
-		x++
-	}
-	return rows, x, h.y - len(rows), len(rows) > 0
+	return rows, 0, h.y - len(rows), len(rows) > 0
 }

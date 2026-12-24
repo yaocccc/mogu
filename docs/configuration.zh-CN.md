@@ -196,7 +196,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | `PI_CODING_AGENT_DIR` | `mogud` | Pi agent 目录。 |
 | `CODEX_HOME` | `mogud` | Codex 默认原生存储目录。 |
 
-TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接）、`SHELL`（内置终端）以及 `LC_ALL`/`LC_MESSAGES`/`LANG`（`tui.json` 未设 `language` 时的界面语言回退）。
+TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接）以及 `LC_ALL`/`LC_MESSAGES`/`LANG`（`tui.json` 未设 `language` 时的界面语言回退）。
 
 ## 状态目录与安全
 

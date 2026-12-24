@@ -61,33 +61,30 @@ func pickTree(t *testing.T, m *Model, d *fakeDaemon) {
 }
 
 func TestDraftWorktreeClick(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, d := treeFixture(t)
-		m.opts.SidebarRight = right
-		m.git.cwd, m.git.status = m.cur.cwd, &view.GitStatus{Branch: "main"}
-		checkGeometry(t, m, 106, 36)
-		for y, row := range rowsOf(m) {
-			before, _, ok := strings.Cut(row, "main · Clean")
-			if !ok {
-				continue
-			}
-			x := ansi.StringWidth(before)
-			end := x + ansi.StringWidth("main · Clean") - 1
-			require.That(t, m.pointerShapeAt(x, y) == pointerHand && m.pointerShapeAt(end, y) == pointerHand)
-			clickAt(t, m, end, y)
-			require.That(t, m.top() != nil && len(m.top().options) == 3)
-			expect(t, d, proto.MethodWorktreesList, nil)
-			noQueuedRequest(t, d)
-			press(t, m, key(tea.KeyEsc))
-			m.git.status = nil
-			m.View()
-			require.That(t, m.pointerShapeAt(x, y) != pointerHand)
-			clickAt(t, m, x, y)
-			noQueuedRequest(t, d)
-			return
+	m, d := treeFixture(t)
+	m.git.cwd, m.git.status = m.cur.cwd, &view.GitStatus{Branch: "main"}
+	checkGeometry(t, m, 106, 36)
+	for y, row := range rowsOf(m) {
+		before, _, ok := strings.Cut(row, "main · Clean")
+		if !ok {
+			continue
 		}
-		t.Fatal("draft Git status not rendered")
-	})
+		x := ansi.StringWidth(before)
+		end := x + ansi.StringWidth("main · Clean") - 1
+		require.That(t, m.pointerShapeAt(x, y) == pointerHand && m.pointerShapeAt(end, y) == pointerHand)
+		clickAt(t, m, end, y)
+		require.That(t, m.top() != nil && len(m.top().options) == 3)
+		expect(t, d, proto.MethodWorktreesList, nil)
+		noQueuedRequest(t, d)
+		press(t, m, key(tea.KeyEsc))
+		m.git.status = nil
+		m.View()
+		require.That(t, m.pointerShapeAt(x, y) != pointerHand)
+		clickAt(t, m, x, y)
+		noQueuedRequest(t, d)
+		return
+	}
+	t.Fatal("draft Git status not rendered")
 }
 
 func TestDraftWorktreeGuard(t *testing.T) {

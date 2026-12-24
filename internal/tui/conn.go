@@ -34,7 +34,6 @@ type delayedHistory struct{ gen, version uint64 }
 type request struct {
 	tree                     *draftTree
 	wake                     *commandWake
-	preview                  *imagePreview // one fs.preview click, not just a tab or path
 	activeCache              map[string]int64
 	titleTabs                map[string]int // logical ID -> requesting tab
 	cursor                   string         // history page requested by the sidebar or resume picker
@@ -165,10 +164,6 @@ func (m *Model) disconnected() tea.Cmd {
 // have answered: from here on every message of it is stale (generation).
 // An unacknowledged send is kept apart from subsequent typing.
 func (m *Model) dropConnection() {
-	if p := m.preview; p != nil && p.fetching {
-		p.fetching = false
-		p.failed = true
-	}
 	if m.conn != nil {
 		m.conn.Close()
 	}

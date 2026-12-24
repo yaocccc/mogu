@@ -72,46 +72,43 @@ func TestPluginBlocksWithoutActions(t *testing.T) {
 }
 
 func TestPluginButtons(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, d := wideFixture(t)
-		m.opts.SidebarRight = right
-		hideAllDashboardWidgets(m)
-		m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{actionCard("s", 8)}})
-		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
-		mustContain(t, m, "#1 中文 <task>", "[Done]")
-		mustNotContain(t, m, "plain list")
-		d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) {
-			return proto.PluginRunResult{Notify: "Done", Editor: "draft from plugin"}, nil
-		})
-		click := func(id string) {
-			b := drawnAction(t, m, id)
-			mouse := tea.Mouse{X: b.X + 1, Y: b.Y, Button: tea.MouseLeft}
-			cmd := m.click(mouse)
-			require.That(t, cmd != nil && m.click(mouse) == nil, "pending click repeated")
-			drain(t, m, cmd)
-			var q proto.PluginActParams
-			viewRequest(t, d, proto.MethodPluginsAct, &q)
-			require.That(t, q.ActionID == id && q.CardID == "todo.tasks", q)
-		}
-		m.cur.editor.SetValue("preserve me")
-		click("d1")
-		require.That(t, m.cur.editor.Value() == "preserve me" && m.cur.session == "")
-		m.cur.editor.SetValue("")
-		require.That(t, m.showDashboard(m.cur))
-		m.sideFocus = true
-		click("s1")
-		require.That(t, m.cur.editor.Value() == "draft from plugin" && m.cur.session == "")
-		require.That(t, !m.showDashboard(m.cur) && !m.sideFocus && m.View().Cursor != nil)
-		mustContain(t, m, "draft from plugin")
-		_, l := sideLayout(m)
-		m.sidebarWheel(l.PluginStart, 10)
-		click("s8")
-		screen(m)
-		b := drawnAction(t, m, "s8")
-		m.info.PluginSidebar = nil
-		require.That(t, m.clickPluginButton(b) == nil, "stale button accepted")
-		noQueuedRequest(t, d)
+	m, d := wideFixture(t)
+	hideAllDashboardWidgets(m)
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{actionCard("s", 8)}})
+	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
+	mustContain(t, m, "#1 中文 <task>", "[Done]")
+	mustNotContain(t, m, "plain list")
+	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) {
+		return proto.PluginRunResult{Notify: "Done", Editor: "draft from plugin"}, nil
 	})
+	click := func(id string) {
+		b := drawnAction(t, m, id)
+		mouse := tea.Mouse{X: b.X + 1, Y: b.Y, Button: tea.MouseLeft}
+		cmd := m.click(mouse)
+		require.That(t, cmd != nil && m.click(mouse) == nil, "pending click repeated")
+		drain(t, m, cmd)
+		var q proto.PluginActParams
+		viewRequest(t, d, proto.MethodPluginsAct, &q)
+		require.That(t, q.ActionID == id && q.CardID == "todo.tasks", q)
+	}
+	m.cur.editor.SetValue("preserve me")
+	click("d1")
+	require.That(t, m.cur.editor.Value() == "preserve me" && m.cur.session == "")
+	m.cur.editor.SetValue("")
+	require.That(t, m.showDashboard(m.cur))
+	m.sideFocus = true
+	click("s1")
+	require.That(t, m.cur.editor.Value() == "draft from plugin" && m.cur.session == "")
+	require.That(t, !m.showDashboard(m.cur) && !m.sideFocus && m.View().Cursor != nil)
+	mustContain(t, m, "draft from plugin")
+	_, l := sideLayout(m)
+	m.sidebarWheel(l.PluginStart, 10)
+	click("s8")
+	screen(m)
+	b := drawnAction(t, m, "s8")
+	m.info.PluginSidebar = nil
+	require.That(t, m.clickPluginButton(b) == nil, "stale button accepted")
+	noQueuedRequest(t, d)
 }
 
 func TestPluginActionScrolledAndNarrow(t *testing.T) {
@@ -168,182 +165,173 @@ func deleteControl(id string) view.DisplayAction {
 }
 
 func TestPluginChecklistSidebar(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, d := wideFixture(t)
-		m.opts.SidebarRight = right
-		card := checklistCard()
-		m.setInfo(proto.DaemonInfo{PluginSidebar: []view.PluginCard{card}})
-		d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
-		_, layout := sideLayout(m)
-		require.That(t, layout.PluginCount == 3 && layout.PluginTotal == 3 && layout.PluginStart+3 == layout.UsageRow-1, layout)
-		mustContain(t, m, "✓ Find the input", "✓ Bind Escape", "☐ Check the change")
-		mustNotContain(t, m, "TODO", "[Done]", "#1", "[Mark complete]", "[Completed]")
-		rows := strings.Split(m.View().Content, "\n")
-		x, width := m.sideContent()
-		for i, mark := range []string{"✓", "✓", "☐"} {
-			row := rows[layout.PluginStart+i]
-			require.That(t, ansi.Cut(ansi.Strip(row), x, x+3) == " "+mark+" ", row)
-			require.That(t, strings.Contains(row, "\x1b[9m") == (i < 2) && strings.Contains(row, "\x1b[29m") == (i < 2), row)
-		}
-		checkX := x + 1
-		top := layout.PluginStart
-		click := func(x, y int) tea.Cmd { return m.click(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}) }
-		require.That(t, click(x+3, top) == nil && m.pointerShapeAt(checkX, top) != pointerHand)
-		for _, col := range []int{x, checkX, x + width - 1} {
-			require.That(t, m.pointerShapeAt(col, top+2) == pointerHand, col)
-		}
-		move(m, checkX, top+2)
-		mustContain(t, m, "☐ Check the change")
-		m.cur.editor.SetValue("private draft")
-		drain(t, m, click(checkX, top+2))
-		var action proto.PluginActParams
-		f := req(t, d)
-		require.NoError(t, json.Unmarshal(f.Params, &action))
-		require.That(t, f.Method == proto.MethodPluginsAct && action.ActionID == "third" && action.CardID == "todo.tasks")
-		// Even between replacement and redraw an old target cannot run again.
-		card.Blocks[0].Rows[2].Checked, card.Blocks[0].Rows[2].Action = new(true), nil
-		require.That(t, click(checkX, top+2) == nil)
-		mustContain(t, m, "✓ Check the change")
-		require.That(t, len(m.lay.pluginButtons) == 0 && m.cur.editor.Value() == "private draft")
-		card.Blocks[0].Rows = card.Blocks[0].Rows[2:]
-		m.info.PluginSidebar = []view.PluginCard{card}
-		_, single := sideLayout(m)
-		require.That(t, single.PluginTotal == 1 && single.PluginCount == 1)
-		mustContain(t, m, "✓ Check the change")
-		m.info.PluginSidebar = nil
-		_, empty := sideLayout(m)
-		require.That(t, empty.PluginCount == 0)
-		noQueuedRequest(t, d)
-	})
+	m, d := wideFixture(t)
+	card := checklistCard()
+	m.setInfo(proto.DaemonInfo{PluginSidebar: []view.PluginCard{card}})
+	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
+	_, layout := sideLayout(m)
+	require.That(t, layout.PluginCount == 3 && layout.PluginTotal == 3 && layout.PluginStart+3 == layout.UsageRow-1, layout)
+	mustContain(t, m, "✓ Find the input", "✓ Bind Escape", "☐ Check the change")
+	mustNotContain(t, m, "TODO", "[Done]", "#1", "[Mark complete]", "[Completed]")
+	rows := strings.Split(m.View().Content, "\n")
+	x, width := m.sideContent()
+	for i, mark := range []string{"✓", "✓", "☐"} {
+		row := rows[layout.PluginStart+i]
+		require.That(t, ansi.Cut(ansi.Strip(row), x, x+3) == " "+mark+" ", row)
+		require.That(t, strings.Contains(row, "\x1b[9m") == (i < 2) && strings.Contains(row, "\x1b[29m") == (i < 2), row)
+	}
+	checkX := x + 1
+	top := layout.PluginStart
+	click := func(x, y int) tea.Cmd { return m.click(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}) }
+	require.That(t, click(x+3, top) == nil && m.pointerShapeAt(checkX, top) != pointerHand)
+	for _, col := range []int{x, checkX, x + width - 1} {
+		require.That(t, m.pointerShapeAt(col, top+2) == pointerHand, col)
+	}
+	move(m, checkX, top+2)
+	mustContain(t, m, "☐ Check the change")
+	m.cur.editor.SetValue("private draft")
+	drain(t, m, click(checkX, top+2))
+	var action proto.PluginActParams
+	f := req(t, d)
+	require.NoError(t, json.Unmarshal(f.Params, &action))
+	require.That(t, f.Method == proto.MethodPluginsAct && action.ActionID == "third" && action.CardID == "todo.tasks")
+	// Even between replacement and redraw an old target cannot run again.
+	card.Blocks[0].Rows[2].Checked, card.Blocks[0].Rows[2].Action = new(true), nil
+	require.That(t, click(checkX, top+2) == nil)
+	mustContain(t, m, "✓ Check the change")
+	require.That(t, len(m.lay.pluginButtons) == 0 && m.cur.editor.Value() == "private draft")
+	card.Blocks[0].Rows = card.Blocks[0].Rows[2:]
+	m.info.PluginSidebar = []view.PluginCard{card}
+	_, single := sideLayout(m)
+	require.That(t, single.PluginTotal == 1 && single.PluginCount == 1)
+	mustContain(t, m, "✓ Check the change")
+	m.info.PluginSidebar = nil
+	_, empty := sideLayout(m)
+	require.That(t, empty.PluginCount == 0)
+	noQueuedRequest(t, d)
 }
 
 func TestPluginChecklistReopen(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, d := wideFixture(t)
-		m.opts.SidebarRight = right
-		hideAllDashboardWidgets(m)
-		publish := func(open int) {
-			card := func(prefix string) view.PluginCard {
-				c := checklistCard()
-				for i := range c.Blocks[0].Rows {
-					done := i >= open && i < 2
-					c.Blocks[0].Rows[i].Action = &view.DisplayAction{ID: fmt.Sprintf("%s-%d-%t", prefix, i, done), Label: "Toggle"}
-					c.Blocks[0].Rows[i].Checked = new(done)
-				}
-				return c
-			}
-			m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{card("side")}})
-			m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card("home")}}
-		}
-		publish(0)
-		d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
-		m.cur.editor.SetValue("draft")
-		mustContain(t, m, "✓ Find the input", "2/3")
-		// Click the check mark in the sidebar and the task text on the Dashboard.
-		for i, id := range []string{"side-0-true", "home-1-true"} {
-			var target render.PluginButton
-			for _, b := range m.lay.pluginButtons {
-				if b.ActionID == id {
-					target = b
-					break
-				}
-			}
-			x, y := target.X+4, target.Y
-			if i == 0 {
-				x = target.X + 1
-				require.That(t, ansi.Cut(strings.Split(screen(m), "\n")[y], x, x+1) == "✓")
-			}
-			require.That(t, target.Width > 4 && m.pointerShapeAt(target.X, y) == pointerHand && m.pointerShapeAt(target.X+4, y) == pointerHand, id, target)
-			move(m, x, y)
-			row := strings.Split(m.View().Content, "\n")[y]
-			require.That(t, strings.Contains(ansi.Strip(row), "✓ "+checklistCard().Blocks[0].Rows[i].Spans[0].Text) && strings.Contains(row, "\x1b[9m"), row)
-			mouse := tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}
-			cmd := m.click(mouse)
-			require.That(t, cmd != nil && m.click(mouse) == nil)
-			drain(t, m, cmd)
-			var action proto.PluginActParams
-			expect(t, d, proto.MethodPluginsAct, &action)
-			require.That(t, action.ActionID == id && action.CardID == "todo.tasks")
-			publish(i + 1)
-			require.That(t, m.clickPluginButton(target) == nil)
-			mustContain(t, m, "☐ "+checklistCard().Blocks[0].Rows[i].Spans[0].Text, fmt.Sprintf("%d/3", 1-i))
-		}
-		mustNotContain(t, m, "✓ Find the input", "✓ Bind Escape")
-		require.That(t, m.cur.editor.Value() == "draft")
-		noQueuedRequest(t, d)
-	})
-}
-
-func TestPluginChecklistDelete(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, d := wideFixture(t)
-		m.opts.SidebarRight = right
-		hideAllDashboardWidgets(m)
+	m, d := wideFixture(t)
+	hideAllDashboardWidgets(m)
+	publish := func(open int) {
 		card := func(prefix string) view.PluginCard {
 			c := checklistCard()
-			c.Blocks[0].Rows[0].Action = &view.DisplayAction{ID: "first", Label: "Reopen"}
-			c.Blocks[0].Rows[2].Spans[0].Text = strings.Repeat("长任务", 15)
 			for i := range c.Blocks[0].Rows {
-				a := &c.Blocks[0].Rows[i]
-				if a.Action != nil {
-					a.Action.ID = prefix + a.Key
-				}
-				a.Actions = []view.DisplayAction{deleteControl("delete-" + prefix + a.Key)}
+				done := i >= open && i < 2
+				c.Blocks[0].Rows[i].Action = &view.DisplayAction{ID: fmt.Sprintf("%s-%d-%t", prefix, i, done), Label: "Toggle"}
+				c.Blocks[0].Rows[i].Checked = new(done)
 			}
 			return c
 		}
-		side, home := card("side-"), card("home-")
-		m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{side}})
-		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{home}}
-		d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
-		m.cur.editor.SetValue("keep draft")
-		for _, id := range []string{"side-first", "side-third", "home-first", "home-third"} {
-			move(m, m.lay.mainX+1, 0)
-			mustNotContain(t, m, "✗")
-			var row render.PluginButton
-			count := 0
-			for _, b := range m.lay.pluginButtons {
-				if b.ActionID == id {
-					row = b // exercise the last visible line of a wrapped task
-					count++
-				}
-				require.That(t, b.ActionID != "delete-"+id, "invisible delete target")
+		m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{card("side")}})
+		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card("home")}}
+	}
+	publish(0)
+	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
+	m.cur.editor.SetValue("draft")
+	mustContain(t, m, "✓ Find the input", "2/3")
+	// Click the check mark in the sidebar and the task text on the Dashboard.
+	for i, id := range []string{"side-0-true", "home-1-true"} {
+		var target render.PluginButton
+		for _, b := range m.lay.pluginButtons {
+			if b.ActionID == id {
+				target = b
+				break
 			}
-			require.That(t, count > 0 && (id != "home-third" || count > 1), id, m.lay.pluginButtons)
-			x, y := row.X+row.Width-1, row.Y
-			_, hit := m.pluginButtonAt(x+1, y)
-			require.That(t, !hit, "right padding was active before hover")
-			move(m, row.X, y)
-			hovered := screen(m)
-			require.That(t, strings.Count(hovered, "✗") == 1 && ansi.Cut(strings.Split(hovered, "\n")[y], x-1, x+2) == " ✗ ", id, hovered)
-			move(m, x+1, y)
-			require.That(t, screen(m) == hovered && m.pointerShapeAt(x+1, y) != pointerHand, id)
-			_, hit = m.pluginButtonAt(x+1, y)
-			require.That(t, !hit, "right padding was active on hover")
-			move(m, x, y)
-			require.That(t, screen(m) == hovered && m.pointerShapeAt(x, y) == pointerHand, id)
-			del, ok := m.pluginButtonAt(x, y)
-			require.That(t, ok && del.Width == 1 && del.ActionID == "delete-"+id, del)
-			check, ok := m.pluginButtonAt(x-1, y)
-			require.That(t, ok && check.ActionID == id, check)
-			mouse := tea.Mouse{X: x, Y: y, Button: tea.MouseLeft}
-			cmd := m.click(mouse)
-			require.That(t, cmd != nil && m.click(mouse) == nil && m.clickPluginButton(check) == nil)
-			drain(t, m, cmd)
-			var q proto.PluginActParams
-			expect(t, d, proto.MethodPluginsAct, &q)
-			require.That(t, q.CardID == "todo.tasks" && q.ActionID == del.ActionID && m.cur.editor.Value() == "keep draft", q)
-			for _, c := range []view.PluginCard{side, home} {
-				for i := range c.Blocks[0].Rows {
-					if c.Blocks[0].Rows[i].Action != nil && c.Blocks[0].Rows[i].Action.ID == id {
-						c.Blocks[0].Rows[i].Actions[0].ID = "new-" + id
-					}
-				}
-			}
-			require.That(t, m.clickPluginButton(del) == nil, "stale delete accepted")
 		}
-		noQueuedRequest(t, d)
-	})
+		x, y := target.X+4, target.Y
+		if i == 0 {
+			x = target.X + 1
+			require.That(t, ansi.Cut(strings.Split(screen(m), "\n")[y], x, x+1) == "✓")
+		}
+		require.That(t, target.Width > 4 && m.pointerShapeAt(target.X, y) == pointerHand && m.pointerShapeAt(target.X+4, y) == pointerHand, id, target)
+		move(m, x, y)
+		row := strings.Split(m.View().Content, "\n")[y]
+		require.That(t, strings.Contains(ansi.Strip(row), "✓ "+checklistCard().Blocks[0].Rows[i].Spans[0].Text) && strings.Contains(row, "\x1b[9m"), row)
+		mouse := tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}
+		cmd := m.click(mouse)
+		require.That(t, cmd != nil && m.click(mouse) == nil)
+		drain(t, m, cmd)
+		var action proto.PluginActParams
+		expect(t, d, proto.MethodPluginsAct, &action)
+		require.That(t, action.ActionID == id && action.CardID == "todo.tasks")
+		publish(i + 1)
+		require.That(t, m.clickPluginButton(target) == nil)
+		mustContain(t, m, "☐ "+checklistCard().Blocks[0].Rows[i].Spans[0].Text, fmt.Sprintf("%d/3", 1-i))
+	}
+	mustNotContain(t, m, "✓ Find the input", "✓ Bind Escape")
+	require.That(t, m.cur.editor.Value() == "draft")
+	noQueuedRequest(t, d)
+}
+
+func TestPluginChecklistDelete(t *testing.T) {
+	m, d := wideFixture(t)
+	hideAllDashboardWidgets(m)
+	card := func(prefix string) view.PluginCard {
+		c := checklistCard()
+		c.Blocks[0].Rows[0].Action = &view.DisplayAction{ID: "first", Label: "Reopen"}
+		c.Blocks[0].Rows[2].Spans[0].Text = strings.Repeat("长任务", 15)
+		for i := range c.Blocks[0].Rows {
+			a := &c.Blocks[0].Rows[i]
+			if a.Action != nil {
+				a.Action.ID = prefix + a.Key
+			}
+			a.Actions = []view.DisplayAction{deleteControl("delete-" + prefix + a.Key)}
+		}
+		return c
+	}
+	side, home := card("side-"), card("home-")
+	m.setInfo(proto.DaemonInfo{PluginWidgets: []proto.PluginWidget{{Kind: "card", ID: "todo.tasks", Title: "Todo"}}, PluginSidebar: []view.PluginCard{side}})
+	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{home}}
+	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return proto.PluginRunResult{}, nil })
+	m.cur.editor.SetValue("keep draft")
+	for _, id := range []string{"side-first", "side-third", "home-first", "home-third"} {
+		move(m, m.lay.mainX+1, 0)
+		mustNotContain(t, m, "✗")
+		var row render.PluginButton
+		count := 0
+		for _, b := range m.lay.pluginButtons {
+			if b.ActionID == id {
+				row = b // exercise the last visible line of a wrapped task
+				count++
+			}
+			require.That(t, b.ActionID != "delete-"+id, "invisible delete target")
+		}
+		require.That(t, count > 0 && (id != "home-third" || count > 1), id, m.lay.pluginButtons)
+		x, y := row.X+row.Width-1, row.Y
+		_, hit := m.pluginButtonAt(x+1, y)
+		require.That(t, !hit, "right padding was active before hover")
+		move(m, row.X, y)
+		hovered := screen(m)
+		require.That(t, strings.Count(hovered, "✗") == 1 && ansi.Cut(strings.Split(hovered, "\n")[y], x-1, x+2) == " ✗ ", id, hovered)
+		move(m, x+1, y)
+		require.That(t, screen(m) == hovered && m.pointerShapeAt(x+1, y) != pointerHand, id)
+		_, hit = m.pluginButtonAt(x+1, y)
+		require.That(t, !hit, "right padding was active on hover")
+		move(m, x, y)
+		require.That(t, screen(m) == hovered && m.pointerShapeAt(x, y) == pointerHand, id)
+		del, ok := m.pluginButtonAt(x, y)
+		require.That(t, ok && del.Width == 1 && del.ActionID == "delete-"+id, del)
+		check, ok := m.pluginButtonAt(x-1, y)
+		require.That(t, ok && check.ActionID == id, check)
+		mouse := tea.Mouse{X: x, Y: y, Button: tea.MouseLeft}
+		cmd := m.click(mouse)
+		require.That(t, cmd != nil && m.click(mouse) == nil && m.clickPluginButton(check) == nil)
+		drain(t, m, cmd)
+		var q proto.PluginActParams
+		expect(t, d, proto.MethodPluginsAct, &q)
+		require.That(t, q.CardID == "todo.tasks" && q.ActionID == del.ActionID && m.cur.editor.Value() == "keep draft", q)
+		for _, c := range []view.PluginCard{side, home} {
+			for i := range c.Blocks[0].Rows {
+				if c.Blocks[0].Rows[i].Action != nil && c.Blocks[0].Rows[i].Action.ID == id {
+					c.Blocks[0].Rows[i].Actions[0].ID = "new-" + id
+				}
+			}
+		}
+		require.That(t, m.clickPluginButton(del) == nil, "stale delete accepted")
+	}
+	noQueuedRequest(t, d)
 }
 
 func TestPluginChecklistDashboardAndScroll(t *testing.T) {

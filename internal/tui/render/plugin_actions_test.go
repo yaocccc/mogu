@@ -155,10 +155,10 @@ func TestPluginChecklistSidebarPadding(t *testing.T) {
 	card := view.PluginCard{ID: "demo.tasks", Title: "TODO", Text: "✓ 中文", Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{
 		{Key: "a", Spans: []view.PluginSpan{{Text: "中文"}}, Action: &view.DisplayAction{ID: "a", Label: "Reopen"}, Checked: new(true)},
 	}}}}
-	ctx := SidebarContext{OnLeft: true, Plugins: []view.PluginCard{card}, PluginState: &DisplayState{}}
+	ctx := SidebarContext{Plugins: []view.PluginCard{card}, PluginState: &DisplayState{}}
 	const height = 24
 	for _, tc := range []struct{ width, indent int }{{8, 0}, {9, 1}, {30, 1}} {
-		start, inner := SidebarContentBounds(tc.width, true)
+		start, inner := SidebarContentBounds(tc.width)
 		ctx.LayoutPlugins(inner, height, th)
 		y := SidebarGeometry(height, ctx).PluginStart
 		ctx.PluginHoverX, ctx.PluginHoverY = -1, y
@@ -176,7 +176,7 @@ func TestPluginChecklistSidebarPadding(t *testing.T) {
 		}
 	}
 	ctx.PluginState = nil
-	start, inner := SidebarContentBounds(30, true)
+	start, inner := SidebarContentBounds(30)
 	ctx.LayoutPlugins(inner, height, th)
 	y := SidebarGeometry(height, ctx).PluginStart + 1
 	rows, buttons := SidebarRowsWithButtons(nil, th, 30, height, ctx)
@@ -186,7 +186,7 @@ func TestPluginChecklistSidebarPadding(t *testing.T) {
 func TestPluginBlockNestedSidebar(t *testing.T) {
 	th := testTheme()
 	card := view.PluginCard{ID: "demo.list", Title: "Current", Text: "fallback", Blocks: []view.DisplayBlock{{Kind: "list"}}}
-	ctx := SidebarContext{OnLeft: true, Plugins: []view.PluginCard{card}, PluginState: &DisplayState{}}
+	ctx := SidebarContext{Plugins: []view.PluginCard{card}, PluginState: &DisplayState{}}
 	ctx.LayoutPlugins(27, 24, th)
 	require.That(t, SidebarGeometry(24, ctx).PluginCount == 0)
 	card.Blocks[0] = view.DisplayBlock{Kind: "section", Label: "List", Blocks: []view.DisplayBlock{{Kind: "list", Rows: []view.DisplayRow{

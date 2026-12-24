@@ -61,74 +61,62 @@ func TestMessageHeaderResponsive(t *testing.T) {
 }
 
 func TestHeaderSessionSummary(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, d := wideFixture(t)
-		m.opts.SidebarRight = right
-		tb := focusAstra(t, m, d)
-		tb.editor.SetValue("draft")
-		patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
-			meta.Stats.ContextTokens = new(101700)
-			meta.Git = &view.GitStatus{Branch: "main", LinesKnown: true, AddedLines: 10, DeletedLines: 12}
-		})
-		d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, "header notes"), nil))
-		drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
-		for _, width := range []int{120, 300, 34} {
-			m.update(tea.WindowSizeMsg{Width: width, Height: 36})
-			rowsFit(t, m)
-			row := rowsOf(m)[0]
-			col := ansi.Cut(row, m.lay.paneX, m.lay.paneX+m.lay.paneW)
-			want := " 10.2%   main +10-12   "
-			if right {
-				want += " ◫ "
-			}
-			require.Thatf(t, strings.HasSuffix(col, want), "width %d: %q", width, col)
-			git, _ := cellOf(t, m, " main")
-			x, y := cellOf(t, m, "")
-			for _, gap := range []int{git - 2, git - 1, x - 2} {
-				wantShape(t, m, gap, y, pointerText, "stats gap")
-				clickAt(t, m, gap, y)
-				require.That(t, m.top() == nil)
-			}
-			wantShape(t, m, git-3, y, pointerHand, "context percent")
-			wantShape(t, m, x-3, y, pointerHand, "Git counts")
-			clickAt(t, m, x-3, y)
-			clickAt(t, m, x, y+1)
-			require.That(t, m.top() == nil)
-			clickAt(t, m, git-3, y)
-			mustContain(t, m, "上下文用量")
-			press(t, m, key(tea.KeyEsc))
-			noQueuedRequest(t, d)
-			before := m.lay
-			for _, col := range []int{x - 1, x, x + 1} {
-				wantShape(t, m, col, y, pointerHand, "summary")
-				clickAt(t, m, col, y)
-				summaryRequest(t, d, "a", 0)
-				mustContain(t, m, "Notes", "header notes")
-				mustNotContain(t, m, "会话摘要")
-				rows := rowsOf(m)
-				l := m.lay
-				require.That(t, rows[0] == row && l.mainX == before.mainX && l.mainW == before.mainW &&
-					l.sideW == before.sideW && l.bodyHeight == before.bodyHeight && l.editorTop == before.editorTop)
-				end := l.paneX + l.paneW
-				top := ansi.Cut(rows[1], l.paneX, end)
-				_, edge, ok := strings.Cut(top, "╭")
-				w := ansi.StringWidth(edge) + 1
-				require.That(t, ok && w == min(36, l.mainW) && edge == strings.Repeat("─", w-2)+"╮", top)
-				require.That(t, strings.Contains(rows[2], "Notes") && strings.Contains(rows[4], "header notes") &&
-					ansi.Cut(rows[5], end-1, end) == "╯", rows[1:6])
-				clickAt(t, m, col, y)
-				mustNotContain(t, m, "会话摘要", "header notes")
-				require.That(t, m.top() == nil && tb.editor.Value() == "draft")
-				noQueuedRequest(t, d)
-			}
-			if right && width == 34 {
-				clickAt(t, m, x+2, y)
-				screen(m)
-				require.That(t, m.lay.fullSide && m.top() == nil)
-				noQueuedRequest(t, d)
-			}
-		}
+	m, d := wideFixture(t)
+	tb := focusAstra(t, m, d)
+	tb.editor.SetValue("draft")
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
+		meta.Stats.ContextTokens = new(101700)
+		meta.Git = &view.GitStatus{Branch: "main", LinesKnown: true, AddedLines: 10, DeletedLines: 12}
 	})
+	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, "header notes"), nil))
+	drain(t, m, event(m, proto.EventPluginsChanged, proto.PluginsChanged{Widgets: summaryWidgets()}))
+	for _, width := range []int{120, 300, 34} {
+		m.update(tea.WindowSizeMsg{Width: width, Height: 36})
+		rowsFit(t, m)
+		row := rowsOf(m)[0]
+		col := ansi.Cut(row, m.lay.paneX, m.lay.paneX+m.lay.paneW)
+		want := " 10.2%   main +10-12   "
+		require.Thatf(t, strings.HasSuffix(col, want), "width %d: %q", width, col)
+		git, _ := cellOf(t, m, " main")
+		x, y := cellOf(t, m, "")
+		for _, gap := range []int{git - 2, git - 1, x - 2} {
+			wantShape(t, m, gap, y, pointerText, "stats gap")
+			clickAt(t, m, gap, y)
+			require.That(t, m.top() == nil)
+		}
+		wantShape(t, m, git-3, y, pointerHand, "context percent")
+		wantShape(t, m, x-3, y, pointerHand, "Git counts")
+		clickAt(t, m, x-3, y)
+		clickAt(t, m, x, y+1)
+		require.That(t, m.top() == nil)
+		clickAt(t, m, git-3, y)
+		mustContain(t, m, "上下文用量")
+		press(t, m, key(tea.KeyEsc))
+		noQueuedRequest(t, d)
+		before := m.lay
+		for _, col := range []int{x - 1, x, x + 1} {
+			wantShape(t, m, col, y, pointerHand, "summary")
+			clickAt(t, m, col, y)
+			summaryRequest(t, d, "a", 0)
+			mustContain(t, m, "Notes", "header notes")
+			mustNotContain(t, m, "会话摘要")
+			rows := rowsOf(m)
+			l := m.lay
+			require.That(t, rows[0] == row && l.mainX == before.mainX && l.mainW == before.mainW &&
+				l.sideW == before.sideW && l.bodyHeight == before.bodyHeight && l.editorTop == before.editorTop)
+			end := l.paneX + l.paneW
+			top := ansi.Cut(rows[1], l.paneX, end)
+			_, edge, ok := strings.Cut(top, "╭")
+			w := ansi.StringWidth(edge) + 1
+			require.That(t, ok && w == min(36, l.mainW) && edge == strings.Repeat("─", w-2)+"╮", top)
+			require.That(t, strings.Contains(rows[2], "Notes") && strings.Contains(rows[4], "header notes") &&
+				ansi.Cut(rows[5], end-1, end) == "╯", rows[1:6])
+			clickAt(t, m, col, y)
+			mustNotContain(t, m, "会话摘要", "header notes")
+			require.That(t, m.top() == nil && tb.editor.Value() == "draft")
+			noQueuedRequest(t, d)
+		}
+	}
 }
 
 func TestHeaderSummaryAvailability(t *testing.T) {
@@ -223,66 +211,57 @@ func TestHeaderSummaryFullscreenInspector(t *testing.T) {
 }
 
 func TestMessageHeaderActions(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, d, tb := wideSideFixture(t, right)
-		tb.editor.SetValue("draft")
-		const label = "Title a /project ›"
-		for _, tc := range []struct {
-			offset int
-			action string
-		}{{0, "重命名"}, {7, "关闭"}, {10, "归档"}, {17, "删除"}} {
-			x, y := cellOf(t, m, label)
-			require.That(t, y == 0)
-			for col := range ansi.StringWidth(label) {
-				wantShape(t, m, x+col, y, pointerHand, "session actions")
-			}
-			wantShape(t, m, x+ansi.StringWidth(label), y, pointerText, "header gap")
-			clickAt(t, m, x+tc.offset, y)
-			mustContain(t, m, "重命名", "关闭", "归档", "删除")
-			x, y = cellFrom(t, m, tc.action, 1)
-			clickAt(t, m, x, y)
-			mustContain(t, m, tc.action+"会话")
-			press(t, m, key(tea.KeyEscape))
-			require.That(t, m.top() == nil && m.cur == tb && tb.editor.Value() == "draft")
-			noRequest(t, d)
+	m, d, tb := wideLiveFixture(t)
+	tb.editor.SetValue("draft")
+	const label = "Title a /project ›"
+	for _, tc := range []struct {
+		offset int
+		action string
+	}{{0, "重命名"}, {7, "关闭"}, {10, "归档"}, {17, "删除"}} {
+		x, y := cellOf(t, m, label)
+		require.That(t, y == 0)
+		for col := range ansi.StringWidth(label) {
+			wantShape(t, m, x+col, y, pointerHand, "session actions")
 		}
-	})
+		wantShape(t, m, x+ansi.StringWidth(label), y, pointerText, "header gap")
+		clickAt(t, m, x+tc.offset, y)
+		mustContain(t, m, "重命名", "关闭", "归档", "删除")
+		x, y = cellFrom(t, m, tc.action, 1)
+		clickAt(t, m, x, y)
+		mustContain(t, m, tc.action+"会话")
+		press(t, m, key(tea.KeyEscape))
+		require.That(t, m.top() == nil && m.cur == tb && tb.editor.Value() == "draft")
+		noRequest(t, d)
+	}
 }
 
 func TestMessageHeaderToggle(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, _, tb := wideSideFixture(t, right)
-		m.update(tea.WindowSizeMsg{Width: 300, Height: 36})
-		tb.editor.SetValue("draft")
-		rowsFit(t, m)
-		l := m.lay
-		row := rowsOf(m)[0]
-		start, end := l.paneX, l.paneX+l.paneW
-		if right {
-			end -= 3
-		} else {
-			start += 3
-		}
-		header := ansi.Cut(row, start, end)
-		require.That(t, strings.HasPrefix(header, "Title a") && strings.HasSuffix(header, "上下文"), header)
-		require.That(t, l.mainX > start && l.mainX+l.mainW < end && l.mainX+l.sessionActions.x == start)
-		wantShape(t, m, start, 0, pointerHand, "session title")
-		x, y := cellOf(t, m, "◫")
-		divider := sideDivider(m)
-		require.That(t, y == 0 && x >= divider-2 && x <= divider+2, x, divider)
-		wantShape(t, m, x, y, pointerHand, "sidebar toggle")
-		clickAt(t, m, x, y)
-		rowsFit(t, m)
-		require.That(t, m.lay.sideW == 0 && tb.editor.Value() == "draft")
-		x, y = cellOf(t, m, "◫")
-		clickAt(t, m, x, y)
-		rowsFit(t, m)
-		require.That(t, m.lay.sideW == l.sideW && m.lay.mainX == l.mainX && tb.editor.Value() == "draft")
-	})
+	m, _, tb := wideLiveFixture(t)
+	m.update(tea.WindowSizeMsg{Width: 300, Height: 36})
+	tb.editor.SetValue("draft")
+	rowsFit(t, m)
+	l := m.lay
+	row := rowsOf(m)[0]
+	start, end := l.paneX+3, l.paneX+l.paneW
+	header := ansi.Cut(row, start, end)
+	require.That(t, strings.HasPrefix(header, "Title a") && strings.HasSuffix(header, "上下文"), header)
+	require.That(t, l.mainX > start && l.mainX+l.mainW < end && l.mainX+l.sessionActions.x == start)
+	wantShape(t, m, start, 0, pointerHand, "session title")
+	x, y := cellOf(t, m, "◫")
+	divider := sideDivider(m)
+	require.That(t, y == 0 && x >= divider-2 && x <= divider+2, x, divider)
+	wantShape(t, m, x, y, pointerHand, "sidebar toggle")
+	clickAt(t, m, x, y)
+	rowsFit(t, m)
+	require.That(t, m.lay.sideW == 0 && tb.editor.Value() == "draft")
+	x, y = cellOf(t, m, "◫")
+	clickAt(t, m, x, y)
+	rowsFit(t, m)
+	require.That(t, m.lay.sideW == l.sideW && m.lay.mainX == l.mainX && tb.editor.Value() == "draft")
 }
 
 func TestMessageHeaderStaysAboveScroll(t *testing.T) {
-	m, tb := inspectorFixture(t, 80, 24, false, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("line\n\n", 50) + "last"})
+	m, tb := inspectorFixture(t, 80, 24, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("line\n\n", 50) + "last"})
 	tb.follow = true
 	for _, height := range []int{24, 23} {
 		m.update(tea.WindowSizeMsg{Width: 80, Height: height})

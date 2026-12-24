@@ -26,7 +26,6 @@ func (m *Model) settingGroups() []option {
 		{value: "appearance", label: m.tr("Appearance", "外观")},
 		{value: "dashboard", label: m.tr("Dashboard", "首页")},
 		{value: "quota", label: m.tr("Quota", "额度")},
-		{value: "terminal", label: m.tr("Terminal", "终端")},
 		{value: "plugins", label: m.tr("Plugins", "插件")},
 		{value: "connection", label: m.tr("Connection", "连接")},
 		{value: "backend-tools", label: m.tr("Backend tools", "后端工具")},
@@ -64,8 +63,6 @@ func (m *Model) switchSettings(p *popup, group string) tea.Cmd {
 		return m.settingsUsage(p)
 	case "dashboard":
 		return m.settingsDashboard(p)
-	case "terminal":
-		return m.settingsTerminal(p)
 	case "plugins":
 		return m.settingsPlugins(p)
 	case "connection":
@@ -96,11 +93,9 @@ func (m *Model) switchSettings(p *popup, group string) tea.Cmd {
 }
 
 func (m *Model) refreshSettings(p *popup, selected string) {
-	side := render.Variant(m.opts.SidebarRight, m.tr("Right", "右侧"), m.tr("Left", "左侧"))
 	p.title = m.tr("Settings / Appearance", "设置 / 外观")
 	p.options = []option{
 		{value: "theme", label: m.tr("Theme", "主题"), detail: m.opts.ThemeName, hint: m.tr("Browse color palettes", "浏览配色方案")},
-		{value: "sidebar", label: m.tr("Sidebar position", "侧栏位置"), detail: side, hint: m.tr("Dock the sidebar on either edge", "切换侧栏停靠方向")},
 		{value: "language", label: m.tr("Language", "语言"), detail: languageName(m.opts.Theme.Language), hint: m.tr("Switch the interface language", "切换界面显示语言")},
 		{value: "messages", label: m.tr("Message style", "消息列表样式"), detail: m.messageStyleName(), hint: m.tr("Cycle conversation layouts", "切换对话消息的排版")},
 		{value: "links", label: m.tr("File and link clicks", "点击文件和链接"), detail: m.linkClickName(m.opts.LinkClick), hint: m.tr("Choose what a click does", "选择单击时打开还是复制")},
@@ -132,8 +127,6 @@ func (m *Model) settingDetails(o option, width, height int) []string {
 			return append(rows, sample...)
 		}
 		return append(rows, paint("■■ ", t.Accent)+paint("■■ ", t.Text)+paint("■■ ", t.Muted)+paint("■■", t.Success))
-	case "sidebar":
-		extra = m.keyLabel("mogu.sidebar.toggle") + m.tr(" show/hide sidebar", " 显示/隐藏侧栏")
 	case "language":
 		extra = m.tr("Switch to: ", "切换到：") + languageName(m.nextLanguage())
 	case "links":
@@ -174,12 +167,9 @@ func (m *Model) linkClickName(mode string) string {
 }
 
 func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
-	var cmd tea.Cmd
 	switch value {
 	case "theme":
 		return m.settingsThemes(p)
-	case "sidebar":
-		cmd = m.sidebarCommand(render.Variant(m.opts.SidebarRight, "left", "right"))
 	case "language":
 		next := m.nextLanguage()
 		m.setLanguage(next)
@@ -201,7 +191,7 @@ func (m *Model) chooseSetting(p *popup, value string) tea.Cmd {
 	}
 	m.push(p) // choosing popped the list; stay on the same row
 	m.refreshSettings(p, value)
-	return cmd
+	return nil
 }
 
 // settingsArrow switches groups like Tab and Shift+Tab. On a detail page

@@ -38,8 +38,7 @@ type SidebarHistoryMeta struct {
 const HistoryPreview = 5
 
 type SidebarContext struct {
-	OnLeft bool
-	Usage  []PlanQuota // built-in quota meters; see UsageMore for a details-only footer
+	Usage []PlanQuota // built-in quota meters; see UsageMore for a details-only footer
 	// UsageMore marks hover-only detail rows: without meters the footer shows
 	// a neutral "…" entry instead of a blank middle.
 	UsageMore bool
@@ -236,13 +235,9 @@ func DisplayPath(path, home string) string {
 	return path
 }
 
-// SidebarContentBounds reserves a divider and one cell of padding on each side.
-func SidebarContentBounds(width int, onLeft bool) (start, length int) {
-	start = min(1, max(0, width-1))
-	if !onLeft && width > 0 {
-		start++
-	}
-	return start, max(0, width-3)
+// SidebarContentBounds reserves a right-side divider and one cell of padding on each side.
+func SidebarContentBounds(width int) (start, length int) {
+	return min(1, max(0, width-1)), max(0, width-3)
 }
 
 // sidebarListScroll appends the scroll gutter for a clipped single-row list.
@@ -266,12 +261,11 @@ func SidebarRowsWithButtons(sessions []SessionRow, theme config.Theme, width, he
 		return nil, nil
 	}
 	ctx.OpenCount = len(sessions)
-	start, inner := SidebarContentBounds(width, ctx.OnLeft)
+	start, inner := SidebarContentBounds(width)
 	if ctx.pluginBody == nil {
 		ctx.LayoutPlugins(inner, height, theme)
 	}
-	padding := start - Variant(ctx.OnLeft, 0, 1) // The divider is added after layout.
-	v := sidebarView{ctx: ctx, theme: theme, colors: sessionPalette(theme), layout: SidebarGeometry(height, ctx), inner: inner, width: width, height: height, padding: padding, rows: make([]string, 0, height)}
+	v := sidebarView{ctx: ctx, theme: theme, colors: sessionPalette(theme), layout: SidebarGeometry(height, ctx), inner: inner, width: width, height: height, padding: start, rows: make([]string, 0, height)}
 	v.divider = sidebarDividerLines(height, theme)
 	v.project()
 	v.nav(v.layout.NewRow, ctx.NewKey, ctx.NewSelected, ctx.NewHover)
@@ -523,27 +517,25 @@ func (v *sidebarView) finish() []string {
 		}
 		v.rows[v.layout.UsageRow] = v.cell(sidebarFooterLine(v.ctx, v.inner, v.theme))
 	}
-	// Put the scrollbar in the outermost column, sharing the divider on
-	// left sidebars and using the outside padding on right sidebars.
+	// Put the scrollbar in the divider column on the sidebar's right edge.
 	l := v.layout
 	if l.HistoryTotal > l.HistoryVisible && v.inner > 0 {
 		for row := range l.HistoryVisible {
 			y := l.HistoryStart + row
-			mark := v.sidebarScrollMark(y, row, l.HistoryOffset, l.HistoryVisible, l.HistoryTotal)
-			if v.ctx.OnLeft {
-				v.divider[y] = mark
-			} else {
-				v.rows[y] = strings.TrimSuffix(v.rows[y], " ") + mark
-			}
+			v.divider[y] = v.sidebarScrollMark(y, row, l.HistoryOffset, l.HistoryVisible, l.HistoryTotal)
 		}
 	}
-	joinSidebarDivider(v.rows, v.divider, v.ctx.OnLeft)
+	for i, line := range v.divider {
+		v.rows[i] += line
+	}
 	return v.rows
 }
 
-// SidebarDivider adds the same single-column boundary to either side pane.
-func SidebarDivider(rows []string, onLeft bool, theme config.Theme) {
-	joinSidebarDivider(rows, sidebarDividerLines(len(rows), theme), onLeft)
+// LeftDivider prepends a single-column vertical boundary to a right-side pane.
+func LeftDivider(rows []string, theme config.Theme) {
+	for i, line := range sidebarDividerLines(len(rows), theme) {
+		rows[i] = line + rows[i]
+	}
 }
 
 func sidebarDividerLines(height int, theme config.Theme) []string {
@@ -553,16 +545,6 @@ func sidebarDividerLines(height int, theme config.Theme) []string {
 		divider[i] = mark
 	}
 	return frames.Gradient("sidebar", divider, 1, theme)
-}
-
-func joinSidebarDivider(rows, divider []string, onLeft bool) {
-	for i, line := range divider {
-		if onLeft {
-			rows[i] += line
-		} else {
-			rows[i] = line + rows[i]
-		}
-	}
 }
 
 // SidebarHoverText shares the RECENTS hover palette with sidebar-style popups.

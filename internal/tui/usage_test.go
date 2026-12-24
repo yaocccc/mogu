@@ -73,74 +73,67 @@ func TestPlanUsageFromProtocol(t *testing.T) {
 }
 
 func TestPlanUsageHoverDetail(t *testing.T) {
-	for _, right := range []bool{false, true} {
-		m, d := modelFixture(t)
-		m.setLanguage(i18n.English) // the popup title is asserted in English
-		m.opts.SidebarRight = right
-		m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
-		focusLive(t, m, d, "a")
-		setFooter(m, fixtureFooter())
-		x, y := usageRow(t, m)
-		rows := strings.Split(screen(m), "\n")
-		// The footer sits directly below the sidebar content without a divider.
-		require.That(t, !strings.Contains(ansi.Cut(rows[y-1], x, x+10), "─"), rows[y-1])
-		// The row never restyles on hover; the detail waits for the delay.
-		before := m.View().Content
-		cmd := m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
-		require.Thatf(t, cmd != nil && m.usageHover.on && !m.usageHover.shown && !strings.Contains(screen(m), "Quota"), "right=%v: detail opened without delay", right)
-		got := m.pointerShapeAt(x+2, y)
-		require.Thatf(t, got == pointerHand, "right=%v: pointer before hover delay = %q", right, got)
-		require.That(t, strings.Split(m.View().Content, "\n")[y] == strings.Split(before, "\n")[y], "hover restyled the usage row")
-		// Moving along the row does not restart the timer.
-		require.That(t, m.update(tea.MouseMotionMsg{X: x + 3, Y: y}) == nil, "timer restarted on the same row")
-		// Leaving cancels: a stale timer cannot open the detail.
-		stale := usageHoverMsg{m.usageHover.seq}
-		m.update(tea.MouseMotionMsg{X: x + 2, Y: y - 3})
-		m.update(stale)
-		require.That(t, !m.usageHover.shown && !strings.Contains(screen(m), "Quota"), "stale timer opened the detail")
-		m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
-		m.update(stale)
-		require.That(t, !m.usageHover.shown, "old timer opened the detail after re-entering")
-		m.update(usageHoverMsg{m.usageHover.seq})
-		box, bx, by, ok := m.usagePopup()
-		require.Thatf(t, ok && by == y-len(box) && ansi.StringWidth(box[0]) == m.lay.sideW-1, "right=%v: popup %v at %d,%d", right, ok, bx, by)
-		wantX := 0
-		if right {
-			wantX = m.width - m.lay.sideW + 1 // beside the divider
-		}
-		require.Thatf(t, bx == wantX, "right=%v: popup x %d, want %d", right, bx, wantX)
-		rows = strings.Split(screen(m), "\n")
-		require.Thatf(t, strings.HasPrefix(ansi.Cut(rows[by], bx, bx+1), "╭") && strings.Contains(rows[by+1], "Quota") && strings.Contains(rows[by+3], "Codex"), "right=%v: popup not drawn:\n%s", right, strings.Join(rows[by:], "\n"))
-		require.Thatf(t, strings.Contains(rows[by+3], "3d2h") || strings.Contains(rows[by+3], "3d1h"), "right=%v: countdown missing: %q", right, rows[by+3])
-		// The plugin's tone colors the detail; no threshold applies.
-		require.Thatf(t, strings.Contains(rows[by+4], "25%") && strings.Contains(m.View().Content, paint("25%", m.opts.Theme.Warning)), "right=%v: tone missing: %q", right, rows[by+4])
-		// The open detail follows a language switch (the plugin's titleZh).
-		m.setLanguage(i18n.Chinese)
-		s := screen(m)
-		require.Thatf(t, strings.Contains(s, "额度") && !strings.Contains(s, "Quota"), "right=%v: detail not in Chinese:\n%s", right, s)
-		m.setLanguage(i18n.English)
-		// A popup owns the pointer: the detail closes and cannot reopen.
-		drain(t, m, m.openHelp())
-		_, _, _, ok = m.usagePopup()
-		require.That(t, !ok, "detail shown under a popup")
-		require.That(t, m.trackUsageHover(x+2, y) == nil && !m.usageHover.on && !strings.Contains(screen(m), "Quota"), "usage row hoverable under a popup")
-		got = m.pointerShapeAt(x+2, y)
-		require.Thatf(t, got == pointerText, "right=%v: pointer on inactive usage row = %q", right, got)
-		m.modals = nil
-		// Moving off closes it.
-		m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
-		m.update(usageHoverMsg{m.usageHover.seq})
-		_, _, _, ok = m.usagePopup()
-		require.That(t, ok, "detail did not reopen")
-		m.update(tea.MouseMotionMsg{X: x + 2, Y: y - 5})
-		require.That(t, !strings.Contains(screen(m), "Quota"), "detail stayed after leaving")
-		// Unloading the plugin closes an open detail.
-		m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
-		m.update(usageHoverMsg{m.usageHover.seq})
-		drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{}))
-		_, _, _, ok = m.usagePopup()
-		require.Thatf(t, !ok && !strings.Contains(screen(m), "Quota"), "right=%v: detail stayed after unload", right)
-	}
+	m, d := modelFixture(t)
+	m.setLanguage(i18n.English) // the popup title is asserted in English
+	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	focusLive(t, m, d, "a")
+	setFooter(m, fixtureFooter())
+	x, y := usageRow(t, m)
+	rows := strings.Split(screen(m), "\n")
+	// The footer sits directly below the sidebar content without a divider.
+	require.That(t, !strings.Contains(ansi.Cut(rows[y-1], x, x+10), "─"), rows[y-1])
+	// The row never restyles on hover; the detail waits for the delay.
+	before := m.View().Content
+	cmd := m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
+	require.Thatf(t, cmd != nil && m.usageHover.on && !m.usageHover.shown && !strings.Contains(screen(m), "Quota"), "detail opened without delay")
+	got := m.pointerShapeAt(x+2, y)
+	require.Thatf(t, got == pointerHand, "pointer before hover delay = %q", got)
+	require.That(t, strings.Split(m.View().Content, "\n")[y] == strings.Split(before, "\n")[y], "hover restyled the usage row")
+	// Moving along the row does not restart the timer.
+	require.That(t, m.update(tea.MouseMotionMsg{X: x + 3, Y: y}) == nil, "timer restarted on the same row")
+	// Leaving cancels: a stale timer cannot open the detail.
+	stale := usageHoverMsg{m.usageHover.seq}
+	m.update(tea.MouseMotionMsg{X: x + 2, Y: y - 3})
+	m.update(stale)
+	require.That(t, !m.usageHover.shown && !strings.Contains(screen(m), "Quota"), "stale timer opened the detail")
+	m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
+	m.update(stale)
+	require.That(t, !m.usageHover.shown, "old timer opened the detail after re-entering")
+	m.update(usageHoverMsg{m.usageHover.seq})
+	box, bx, by, ok := m.usagePopup()
+	require.Thatf(t, ok && by == y-len(box) && ansi.StringWidth(box[0]) == m.lay.sideW-1, "popup %v at %d,%d", ok, bx, by)
+	require.Thatf(t, bx == 0, "popup x %d, want 0", bx)
+	rows = strings.Split(screen(m), "\n")
+	require.Thatf(t, strings.HasPrefix(ansi.Cut(rows[by], bx, bx+1), "╭") && strings.Contains(rows[by+1], "Quota") && strings.Contains(rows[by+3], "Codex"), "popup not drawn:\n%s", strings.Join(rows[by:], "\n"))
+	require.Thatf(t, strings.Contains(rows[by+3], "3d2h") || strings.Contains(rows[by+3], "3d1h"), "countdown missing: %q", rows[by+3])
+	// The plugin's tone colors the detail; no threshold applies.
+	require.Thatf(t, strings.Contains(rows[by+4], "25%") && strings.Contains(m.View().Content, paint("25%", m.opts.Theme.Warning)), "tone missing: %q", rows[by+4])
+	// The open detail follows a language switch (the plugin's titleZh).
+	m.setLanguage(i18n.Chinese)
+	s := screen(m)
+	require.Thatf(t, strings.Contains(s, "额度") && !strings.Contains(s, "Quota"), "detail not in Chinese:\n%s", s)
+	m.setLanguage(i18n.English)
+	// A popup owns the pointer: the detail closes and cannot reopen.
+	drain(t, m, m.openHelp())
+	_, _, _, ok = m.usagePopup()
+	require.That(t, !ok, "detail shown under a popup")
+	require.That(t, m.trackUsageHover(x+2, y) == nil && !m.usageHover.on && !strings.Contains(screen(m), "Quota"), "usage row hoverable under a popup")
+	got = m.pointerShapeAt(x+2, y)
+	require.Thatf(t, got == pointerText, "pointer on inactive usage row = %q", got)
+	m.modals = nil
+	// Moving off closes it.
+	m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
+	m.update(usageHoverMsg{m.usageHover.seq})
+	_, _, _, ok = m.usagePopup()
+	require.That(t, ok, "detail did not reopen")
+	m.update(tea.MouseMotionMsg{X: x + 2, Y: y - 5})
+	require.That(t, !strings.Contains(screen(m), "Quota"), "detail stayed after leaving")
+	// Unloading the plugin closes an open detail.
+	m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
+	m.update(usageHoverMsg{m.usageHover.seq})
+	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{}))
+	_, _, _, ok = m.usagePopup()
+	require.Thatf(t, !ok && !strings.Contains(screen(m), "Quota"), "detail stayed after unload")
 }
 
 // Details are hover-only rows: never in the compact row. A footer with only
@@ -193,48 +186,45 @@ func TestPlanUsageHoverOnlyDetails(t *testing.T) {
 }
 
 func TestMeterFooterPopoverModes(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, _ := wideFixture(t)
-		m.opts.SidebarRight = right
-		m.setLanguage(i18n.English)
-		f := fixtureFooter()
-		f.Variant, f.Popover = "minimal", "click"
-		f.Details = []view.PluginFooterDetail{{Label: "Worker", Value: "active"}}
-		setFooter(m, f)
-		x, y := usageRow(t, m)
-		require.That(t, strings.Contains(lastRow(m), "56% +1") && !strings.Contains(lastRow(m), "25%"))
-		m.update(tea.MouseMotionMsg{X: x, Y: y})
-		m.update(usageHoverMsg{m.usageHover.seq})
-		mustNotContain(t, m, "Worker")
-		clickAt(t, m, x, y)
-		m.update(tea.MouseMotionMsg{X: x, Y: 1})
-		mustContain(t, m, "Quota", "Codex", "Claude", "Worker", "active")
-		clickAt(t, m, x, y)
-		mustNotContain(t, m, "Worker")
-		clickAt(t, m, x, y)
-		press(t, m, key(tea.KeyEscape))
-		mustNotContain(t, m, "Worker")
-		clickAt(t, m, x, y)
-		// An outside click dismisses the frame but still reaches the selector.
-		_, daemon, _, _ := footerCells(t, m)
-		clickAt(t, m, daemon, y)
-		require.That(t, m.top() != nil && m.top().tag == "daemon" && !m.usageHover.on)
-		press(t, m, key(tea.KeyEscape))
+	m, _ := wideFixture(t)
+	m.setLanguage(i18n.English)
+	f := fixtureFooter()
+	f.Variant, f.Popover = "minimal", "click"
+	f.Details = []view.PluginFooterDetail{{Label: "Worker", Value: "active"}}
+	setFooter(m, f)
+	x, y := usageRow(t, m)
+	require.That(t, strings.Contains(lastRow(m), "56% +1") && !strings.Contains(lastRow(m), "25%"))
+	m.update(tea.MouseMotionMsg{X: x, Y: y})
+	m.update(usageHoverMsg{m.usageHover.seq})
+	mustNotContain(t, m, "Worker")
+	clickAt(t, m, x, y)
+	m.update(tea.MouseMotionMsg{X: x, Y: 1})
+	mustContain(t, m, "Quota", "Codex", "Claude", "Worker", "active")
+	clickAt(t, m, x, y)
+	mustNotContain(t, m, "Worker")
+	clickAt(t, m, x, y)
+	press(t, m, key(tea.KeyEscape))
+	mustNotContain(t, m, "Worker")
+	clickAt(t, m, x, y)
+	// An outside click dismisses the frame but still reaches the selector.
+	_, daemon, _, _ := footerCells(t, m)
+	clickAt(t, m, daemon, y)
+	require.That(t, m.top() != nil && m.top().tag == "daemon" && !m.usageHover.on)
+	press(t, m, key(tea.KeyEscape))
 
-		f.Variant, f.Popover = "compact", "none"
-		require.That(t, strings.Contains(lastRow(m), "56% | 25%") && m.footerTarget(x, y) == "")
-		m.update(tea.MouseMotionMsg{X: x, Y: y})
-		clickAt(t, m, x, y)
-		mustNotContain(t, m, "Worker")
-		f.Popover = "hover"
-		m.update(tea.MouseMotionMsg{X: x, Y: y})
-		m.update(usageHoverMsg{m.usageHover.seq})
-		mustContain(t, m, "Worker")
-		clickAt(t, m, x, y)
-		setFooter(m, fixtureFooter())
-		mustNotContain(t, m, "Worker", "Quota")
-		require.That(t, !m.usageHover.on, "replacement inherited the pin")
-	})
+	f.Variant, f.Popover = "compact", "none"
+	require.That(t, strings.Contains(lastRow(m), "56% | 25%") && m.footerTarget(x, y) == "")
+	m.update(tea.MouseMotionMsg{X: x, Y: y})
+	clickAt(t, m, x, y)
+	mustNotContain(t, m, "Worker")
+	f.Popover = "hover"
+	m.update(tea.MouseMotionMsg{X: x, Y: y})
+	m.update(usageHoverMsg{m.usageHover.seq})
+	mustContain(t, m, "Worker")
+	clickAt(t, m, x, y)
+	setFooter(m, fixtureFooter())
+	mustNotContain(t, m, "Worker", "Quota")
+	require.That(t, !m.usageHover.on, "replacement inherited the pin")
 }
 
 // A detail taller than the room above the footer scrolls instead of vanishing.
@@ -300,28 +290,25 @@ func TestPlanUsageNeverOverflows(t *testing.T) {
 		{Label: "A very long model window name that does not fit", Percent: 100},
 	}})
 	shown := 0
-	for _, right := range []bool{false, true} {
-		m.opts.SidebarRight = right
-		for _, s := range [][2]int{{1, 1}, {4, 3}, {20, 7}, {40, 12}, {80, 24}, {140, 40}} {
-			checkGeometry(t, m, s[0], s[1])
-			if m.lay.sideW > 0 {
-				x, y := usageRow(t, m)
-				m.update(tea.MouseMotionMsg{X: x, Y: y})
-				m.update(usageHoverMsg{m.usageHover.seq})
-				if _, _, _, ok := m.usagePopup(); ok {
-					shown++
-				}
-				checkGeometry(t, m, s[0], s[1])
-				m.update(tea.MouseMotionMsg{X: 0, Y: 0})
+	for _, s := range [][2]int{{1, 1}, {4, 3}, {20, 7}, {40, 12}, {80, 24}, {140, 40}} {
+		checkGeometry(t, m, s[0], s[1])
+		if m.lay.sideW > 0 {
+			x, y := usageRow(t, m)
+			m.update(tea.MouseMotionMsg{X: x, Y: y})
+			m.update(usageHoverMsg{m.usageHover.seq})
+			if _, _, _, ok := m.usagePopup(); ok {
+				shown++
 			}
+			checkGeometry(t, m, s[0], s[1])
+			m.update(tea.MouseMotionMsg{X: 0, Y: 0})
 		}
-		// The full-screen sidebar (narrow terminals) keeps the row.
-		m.sideFocus = true
-		checkGeometry(t, m, 80, 24)
-		if !strings.Contains(lastRow(m), "4%") {
-			t.Fatalf("full-screen sidebar lacks the usage row: %q", lastRow(m))
-		}
-		m.sideFocus = false
 	}
+	// The full-screen sidebar (narrow terminals) keeps the row.
+	m.sideFocus = true
+	checkGeometry(t, m, 80, 24)
+	if !strings.Contains(lastRow(m), "4%") {
+		t.Fatalf("full-screen sidebar lacks the usage row: %q", lastRow(m))
+	}
+	m.sideFocus = false
 	require.That(t, shown != 0, "the detail never opened")
 }

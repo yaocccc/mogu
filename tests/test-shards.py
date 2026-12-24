@@ -33,7 +33,6 @@ def schedule(names, slots, cache):
         'TestReconcileRoutedPi': 4.9 if 'race' in cache.name else 3.7,
         'TestHandledReceiptRetries': 3.6,
         'TestCodexFirstSendModelCheck': 2.5,
-        'TestKittyDrawCellSize': 4.0 if 'race' in cache.name else 0.8,
         'TestDashboardLayoutNeverOverflows': 1.5 if 'race' in cache.name else 0.3,
         'TestSessionForcedCloseReportsFailureWithoutBlockingReopen': 2,
         'TestCloseReclaimsDescendants': 2,

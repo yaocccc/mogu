@@ -28,6 +28,7 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 	m.setInfo(proto.DaemonInfo{})
 	catalog := proto.PluginList{Plugins: []proto.PluginInfo{{ID: "example", Available: true}}}
 	d.on(proto.MethodPluginsList, func(proto.Frame) (any, *proto.Error) { return catalog, nil })
+	d.on(proto.MethodUsageSettings, fixedReply(proto.UsageSettings{Available: true, Sources: []proto.UsageSource{}}, nil))
 	p := openSetting(t, m)
 	d.on(proto.MethodBackendTools, fixedReply(proto.BackendTools{Instances: []proto.BackendToolSettings{}}, nil))
 	press(t, m, key(tea.KeyTab, tea.ModShift))
@@ -42,7 +43,8 @@ func TestSettingPluginArrowLevels(t *testing.T) {
 	press(t, m, key(tea.KeyLeft))
 	require.That(t, page.list == nil && p.stash == page && p.options[0].value == "lua/example", "left did not return to the catalog")
 	press(t, m, key(tea.KeyLeft))
-	require.That(t, m.top() == p && p.settings.group == "terminal", "left did not switch to the previous group")
+	expectUsageRequest(t, d, "usage.settings", `{}`)
+	require.That(t, m.top() == p && p.settings.group == "quota", "left did not switch to the previous group")
 	noQueuedRequest(t, d)
 
 	// Right leaves an open plugin for the next group without toggling it.

@@ -121,6 +121,5 @@
   "mogu.session.rename": "f2",
   "mogu.session.delete": ["delete"],
   "mogu.tools.toggle": "ctrl+o",
-  "mogu.settings.open": "ctrl+s",
-  "mogu.terminal.toggle": "ctrl+t"
+  "mogu.settings.open": "ctrl+s"
 }

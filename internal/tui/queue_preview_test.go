@@ -26,7 +26,7 @@ func queueFixture(meta *proto.SessionMeta, texts ...string) {
 }
 
 func TestQueueScrollsWithTranscript(t *testing.T) {
-	m, tb := inspectorFixture(t, 88, 28, true, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 80)})
+	m, tb := inspectorFixture(t, 88, 28, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 80)})
 	tb.follow = true
 	screen(m)
 	body, doc, bottom := m.lay.bodyHeight, tb.doc.DocumentRows, tb.offset
@@ -87,7 +87,7 @@ func TestCancelPendingWhileReadingHistory(t *testing.T) {
 }
 
 func TestQueueWithoutMessagesAndShortViewport(t *testing.T) {
-	m, tb := inspectorFixture(t, 70, 24, true)
+	m, tb := inspectorFixture(t, 70, 24)
 	tb.follow = true
 	queueFixture(&tb.snapshot.Meta, "before first message")
 	mustContain(t, m, "before first message")

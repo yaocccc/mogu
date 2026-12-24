@@ -46,7 +46,6 @@ var keymap = []keyHelp{
 	{text{"Model", "模型"}, "app.thinking.cycle", text{"Cycle the thinking level", "循环思考档位"}},
 	{text{"View", "视图"}, "app.thinking.toggle", text{"Show/hide thinking", "显示/隐藏思考内容"}},
 	{text{"View", "视图"}, "mogu.settings.open", text{"Open settings", "打开设置"}},
-	{text{"View", "视图"}, "mogu.terminal.toggle", text{"Show/hide the terminal (local daemon only)", "显示/隐藏终端（仅限本机 daemon）"}},
 	{text{"View", "视图"}, "mogu.tools.toggle", text{"Expand/collapse all tool cards", "展开/折叠全部工具卡片"}},
 	{text{"View", "视图"}, "tui.altScreen.pageUp", text{"Page up", "向上翻页"}},
 	{text{"View", "视图"}, "tui.altScreen.pageDown", text{"Page down", "向下翻页"}},
@@ -208,8 +207,6 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.openFooter(t)
 	case match("mogu.settings.open") && !(t.askFocus && t.canAnswer() && t.ask.kind == kindEditor):
 		return m.openSettings("")
-	case match("mogu.terminal.toggle"):
-		return m.toggleTerminal()
 	}
 	if m.sideFocus {
 		return m.sidebarKey(ch)

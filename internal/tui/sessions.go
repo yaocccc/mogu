@@ -91,7 +91,6 @@ func (m *Model) activate(t *tab) tea.Cmd {
 			m.cur.explicit = true
 		}
 		m.dismissWorktree()
-		m.closeImage()
 		m.clearSummary(m.cur)
 		m.dismissPluginPanel(m.cur)
 		if d := m.cur.deferred; d != nil && d.summary {

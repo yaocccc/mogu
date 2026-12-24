@@ -46,7 +46,6 @@ type Document struct {
 	LiveSecond     int64 // Unix second of live tool timers in this layout, or zero.
 	messageTargets []messageTarget
 	ActivityRows   []int // Heading rows animated by the UI without rebuilding the transcript.
-	ImageLinks     []ImageLink
 	DocumentRows
 	Blocks       []Block
 	MessageCount int
@@ -586,7 +585,7 @@ func transcript(items []view.Item, theme config.Theme, opts Options, md markdown
 	items = visibleItems(items, &opts)
 	doc, _ := assemble(items, opts.MessageCount, nil, func(chunk []view.Item, _ cachedSection) cachedSection {
 		return cachedSection{doc: renderSection(chunk, theme, opts, func(source string, width int, theme config.Theme, keep bool) markdownBody {
-			return md(source, width, theme, keep).withTargets(source, !keep)
+			return md(source, width, theme, keep).withTargets(source)
 		}, nil)}
 	})
 	return doc
@@ -627,14 +626,12 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		bubbleWidth := userBubbleWidth(width)
 		inner := userBodyWidth(bubbleWidth, theme)
 		rendered := md(it.Text, inner, theme, true).foldCode(it.ID, opts.Expanded)
-		body := rendered.rows
-		if len(body) == 0 {
+		rows = rendered.rows
+		if len(rows) == 0 {
 			return Document{}
 		}
 		doc.messageTargets = slices.Clone(rendered.targets)
-		doc.decorateCode(body, rendered.labels, 0, 0, inner, "", true, theme)
-		// Paint image references before framing, so they share the bubble's background.
-		rows, doc.ImageLinks = imageRows(body, it.ID, len(it.Images), 0)
+		doc.decorateCode(rows, rendered.labels, 0, 0, inner, "", true, theme)
 		row, cell := 0, margin
 		if width >= 8 {
 			title := Variant(minimalStyle(theme), "", " ") + tr(theme, "You", "你")
@@ -645,12 +642,6 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		doc.Blocks = append(doc.Blocks, Block{ID: it.ID, Role: it.Role, MessageIndex: it.MessageIndex, Start: 0, End: len(rows)})
 		labels = rendered.appendLabels(labels, row)
 		offsetMessageTargets(doc.messageTargets, row, cell)
-		for i := range doc.ImageLinks {
-			link := &doc.ImageLinks[i]
-			link.Row += row
-			link.Start += cell
-			link.End += cell
-		}
 	case it.Role == "historyMarker":
 		rows = []string{paint(fit(oneLine(it.Text), width), theme.Muted)}
 		it.MessageIndex = 0

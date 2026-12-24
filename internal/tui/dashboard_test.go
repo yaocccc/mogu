@@ -322,11 +322,8 @@ func TestDashboardDisappearsWithContentAndScrolls(t *testing.T) {
 	mustContain(t, m, "hello")
 }
 
-func TestDashboardHeatmapHover(t *testing.T) { bothSides(t, testDashboardHeatmapHover) }
-
-func testDashboardHeatmapHover(t *testing.T, right bool) {
+func TestDashboardHeatmapHover(t *testing.T) {
 	m, d := modelFixture(t)
-	m.opts.SidebarRight = right
 	m.update(tea.WindowSizeMsg{Width: 140, Height: 40})
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
 	syncDashboard(t, m)
@@ -379,7 +376,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	onDashboard(d, func() view.Dashboard { return dashboardFixture(1) })
 	dir := os.Getenv(proto.EnvStateDir)
 	path := filepath.Join(dir, "tui.json")
-	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","sidebarPosition":"right","keybindings":{"app.session.new":"ctrl+n"},"custom":1}`), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(`{"theme":"gradient-classic","linkClick":"copy","keybindings":{"app.session.new":"ctrl+n"},"custom":1}`), 0600))
 	syncDashboard(t, m)
 	expectDashboardMode(t, d, false)
 	expect(t, d, proto.MethodFSGit, nil)
@@ -395,7 +392,7 @@ func TestDashboardSettingsSaveToTuiJSON(t *testing.T) {
 	require.That(t, layout[0].ID == "activity" && !layout[0].Hidden && welcome == nil && !m.opts.Dashboard.Normalized()[0].Hidden, "layout applied before confirmation")
 	var prefs map[string]json.RawMessage
 	data, _ := os.ReadFile(path)
-	require.Thatf(t, json.Unmarshal(data, &prefs) == nil && string(prefs["sidebarPosition"]) == `"right"` && string(prefs["custom"]) == "1" && prefs["keybindings"] != nil && string(prefs["theme"]) == `"gradient-classic"`, "other preferences lost: %s", data)
+	require.Thatf(t, json.Unmarshal(data, &prefs) == nil && string(prefs["linkClick"]) == `"copy"` && string(prefs["custom"]) == "1" && prefs["keybindings"] != nil && string(prefs["theme"]) == `"gradient-classic"`, "other preferences lost: %s", data)
 	// The welcome message: blank hides the heading.
 	p.selectValue(dashboardWelcomeID)
 	press(t, m, key(tea.KeyEnter))
@@ -490,35 +487,32 @@ func TestDashboardLayoutNeverOverflows(t *testing.T) {
 		dx, dy = 2, 3
 	}
 	sizes := [][2]int{{1, 1}, {20, 7}, {40, 12}, {80, 24}, {140, 40}}
-	for _, right := range []bool{false, true} {
-		m.opts.SidebarRight = right
-		for _, s := range sizes {
-			checkGeometry(t, m, s[0], s[1])
-			var previous string
-			checkHover := func(x, y int) {
-				m.update(tea.MouseMotionMsg{X: x, Y: y})
-				frame := m.View().Content
-				if (x != 0 || y != 0) && frame == previous {
-					return
-				}
-				previous = frame
-				rows := strings.Split(ansi.Strip(frame), "\n")
-				require.Thatf(t, len(rows) == s[1], "%v rows", s)
-				for _, r := range rows {
-					require.Thatf(t, ansi.StringWidth(r) <= s[0], "%v hover at %d,%d: %q", s, x, y, r)
-				}
+	for _, s := range sizes {
+		checkGeometry(t, m, s[0], s[1])
+		var previous string
+		checkHover := func(x, y int) {
+			m.update(tea.MouseMotionMsg{X: x, Y: y})
+			frame := m.View().Content
+			if (x != 0 || y != 0) && frame == previous {
+				return
 			}
-			for y := 0; y < s[1]; y += dy {
-				for x := 0; x < s[0]; x += dx {
-					checkHover(x, y)
-				}
+			previous = frame
+			rows := strings.Split(ansi.Strip(frame), "\n")
+			require.Thatf(t, len(rows) == s[1], "%v rows", s)
+			for _, r := range rows {
+				require.Thatf(t, ansi.StringWidth(r) <= s[0], "%v hover at %d,%d: %q", s, x, y, r)
 			}
-			checkHover(s[0]-1, s[1]-1)
 		}
-		enterDashboardPage(t, m)
-		for _, s := range sizes {
-			checkGeometry(t, m, s[0], s[1])
+		for y := 0; y < s[1]; y += dy {
+			for x := 0; x < s[0]; x += dx {
+				checkHover(x, y)
+			}
 		}
-		m.modals = nil
+		checkHover(s[0]-1, s[1]-1)
 	}
+	enterDashboardPage(t, m)
+	for _, s := range sizes {
+		checkGeometry(t, m, s[0], s[1])
+	}
+	m.modals = nil
 }

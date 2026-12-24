@@ -191,7 +191,7 @@ printf '%s\000' "${0##*/}" "$#" "$@" >> "${0%/*}/launches"
 	editor := filepath.Join(bin, "fake editor")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("EDITOR", "'"+editor+"' --wait")
-	m, tb = inspectorFixture(t, 120, 30, false,
+	m, tb = inspectorFixture(t, 120, 30,
 		view.Item{ID: "u", Role: "user", Text: "question"},
 		view.Item{ID: "a", Role: "assistant", Text: targetText})
 	tb.cwd = project
@@ -214,7 +214,7 @@ printf '%s\000' "${0##*/}" "$#" "$@" >> "${0%/*}/launches"
 
 func TestCodeFoldClick(t *testing.T) {
 	code := strings.Repeat("preview\n", 17) + "eighteenth\n" + strings.Repeat("extra line\n", 40) + "tail"
-	m, tb := inspectorFixture(t, 110, 34, false, view.Item{ID: "a", Role: "assistant", Text: "```go\n" + code + "\n```\n\nafter"})
+	m, tb := inspectorFixture(t, 110, 34, view.Item{ID: "a", Role: "assistant", Text: "```go\n" + code + "\n```\n\nafter"})
 	plain := screen(m)
 	require.Thatf(t, strings.Contains(plain, "eighteenth") && !strings.Contains(plain, "extra line") && strings.Contains(plain, "after"), "unexpected preview: %s", plain)
 	x, y := cellOf(t, m, m.tr("Copy", "复制"))
@@ -253,7 +253,7 @@ func TestCodeFoldClick(t *testing.T) {
 
 func TestCodeButtonCopiesSourceOnRelease(t *testing.T) {
 	const code = "\tline one  \n\nline two\nhttps://example.com"
-	m, _ := inspectorFixture(t, 100, 30, false, view.Item{ID: "a", Role: "assistant", Text: "~~~text\n" + code + "\n~~~"})
+	m, _ := inspectorFixture(t, 100, 30, view.Item{ID: "a", Role: "assistant", Text: "~~~text\n" + code + "\n~~~"})
 	m.opts.LinkClick = config.LinkClickOpen
 	screen(m)
 	x, y := cellOf(t, m, m.tr("Copy", "复制"))

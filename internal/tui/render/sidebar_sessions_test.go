@@ -259,37 +259,35 @@ func TestSidebarNewRowActionsMatchHits(t *testing.T) {
 }
 
 func TestSidebarNewRowKeepsLayout(t *testing.T) {
-	for _, left := range []bool{false, true} {
-		ctx := SidebarContext{OnLeft: left, History: []string{"recent"}}
-		layout := SidebarGeometry(30, ctx)
-		rows := sidebarRows(nil, testTheme(), 36, 30, ctx)
-		require.That(t, layout.HistoryStart == 12 && layout.NewRow == 2 && layout.HomeRow == layout.NewRow+1, layout)
-		require.That(t, strings.Contains(ansi.Strip(rows[layout.NewRow]), "+ New session") && !strings.Contains(rows[layout.NewRow], "^N") && strings.Contains(rows[layout.HomeRow], "Home"))
-		checkSelected := func(y int, row string) {
-			t.Helper()
-			require.That(t, !strings.Contains(row, "▎") && strings.Contains(row, cardBackground(testTheme())), row)
-			require.That(t, ansi.Strip(row) == ansi.Strip(rows[y]) && ansi.StringWidth(row) == 36, row)
+	ctx := SidebarContext{History: []string{"recent"}}
+	layout := SidebarGeometry(30, ctx)
+	rows := sidebarRows(nil, testTheme(), 36, 30, ctx)
+	require.That(t, layout.HistoryStart == 12 && layout.NewRow == 2 && layout.HomeRow == layout.NewRow+1, layout)
+	require.That(t, strings.Contains(ansi.Strip(rows[layout.NewRow]), "+ New session") && !strings.Contains(rows[layout.NewRow], "^N") && strings.Contains(rows[layout.HomeRow], "Home"))
+	checkSelected := func(y int, row string) {
+		t.Helper()
+		require.That(t, !strings.Contains(row, "▎") && strings.Contains(row, cardBackground(testTheme())), row)
+		require.That(t, ansi.Strip(row) == ansi.Strip(rows[y]) && ansi.StringWidth(row) == 36, row)
+	}
+	ctx.NewSelected = true
+	checkSelected(layout.NewRow, sidebarRows(nil, testTheme(), 36, 30, ctx)[layout.NewRow])
+	ctx.NewSelected = false
+	ctx.HomeHover = true
+	hovered := sidebarRows(nil, testTheme(), 36, 30, ctx)
+	ctx.HomeHover, ctx.HomeSelected = false, true
+	selected := sidebarRows(nil, testTheme(), 36, 30, ctx)
+	for i, row := range rows {
+		home := i == layout.HomeRow
+		require.That(t, (row != hovered[i]) == home && (row != selected[i]) == home, i)
+		require.That(t, ansi.Strip(row) == ansi.Strip(hovered[i]), i)
+		if home {
+			checkSelected(i, selected[i])
+			require.That(t, strings.Contains(hovered[i], cardBackground(testTheme())), i)
 		}
-		ctx.NewSelected = true
-		checkSelected(layout.NewRow, sidebarRows(nil, testTheme(), 36, 30, ctx)[layout.NewRow])
-		ctx.NewSelected = false
-		ctx.HomeHover = true
-		hovered := sidebarRows(nil, testTheme(), 36, 30, ctx)
-		ctx.HomeHover, ctx.HomeSelected = false, true
-		selected := sidebarRows(nil, testTheme(), 36, 30, ctx)
-		for i, row := range rows {
-			home := i == layout.HomeRow
-			require.That(t, (row != hovered[i]) == home && (row != selected[i]) == home, i)
-			require.That(t, ansi.Strip(row) == ansi.Strip(hovered[i]), i)
-			if home {
-				checkSelected(i, selected[i])
-				require.That(t, strings.Contains(hovered[i], cardBackground(testTheme())), i)
-			}
-			require.That(t, ansi.StringWidth(row) == 36 && layout.NewHit(i) == (i >= layout.NewRow-1 && i <= layout.NewRow), i)
-			require.That(t, layout.HomeHit(i) == (i == layout.HomeRow || i == layout.HomeRow+1), i)
-			if layout.NewHit(i) && i != layout.NewRow {
-				require.That(t, strings.Trim(ansi.Strip(row), "│ ") == "", row)
-			}
+		require.That(t, ansi.StringWidth(row) == 36 && layout.NewHit(i) == (i >= layout.NewRow-1 && i <= layout.NewRow), i)
+		require.That(t, layout.HomeHit(i) == (i == layout.HomeRow || i == layout.HomeRow+1), i)
+		if layout.NewHit(i) && i != layout.NewRow {
+			require.That(t, strings.Trim(ansi.Strip(row), "│ ") == "", row)
 		}
 	}
 }

@@ -52,7 +52,7 @@ func TestDisplayHeaderInspect(t *testing.T) {
 
 func checkToolInspectorStyle(t *testing.T, style string, w int) {
 	t.Helper()
-	m, tb := inspectorFixture(t, w, 40, false, writeTool(), childTool())
+	m, tb := inspectorFixture(t, w, 40, writeTool(), childTool())
 	m.opts.Theme.MessageStyle = style
 	tb.dirty = true
 	rect := inspectTarget(t, m, false)

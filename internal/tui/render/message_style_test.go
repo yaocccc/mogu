@@ -185,7 +185,7 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 			span, _ := doc.Span(y)
 			require.Thatf(t, !span.Content || span.End <= span.Start || ansi.Cut(ansi.Strip(rows[y]), span.Start-1, span.Start) == " ", "%q: span %+v misaligned on %q", text, span, ansi.Strip(rows[y]))
 		}
-		// Link targets and the image link point at their text.
+		// Link targets point at their text.
 		for y, row := range rows {
 			if at := strings.Index(ansi.Strip(row), "https://example.com/x"); at >= 0 {
 				cell := ansi.StringWidth(ansi.Strip(row)[:at])
@@ -193,7 +193,6 @@ func TestStyle2UserBubbleSnug(t *testing.T) {
 				require.Thatf(t, ok && strings.Contains(got.Text, "example.com"), "link target at %d,%d: %q %v", y, cell, got.Text, ok)
 			}
 		}
-		require.Thatf(t, len(doc.ImageLinks) == 1 && strings.Contains(ansi.Cut(rows[doc.ImageLinks[0].Row], doc.ImageLinks[0].Start, doc.ImageLinks[0].End), "image1"), "%q: image links %+v", text, doc.ImageLinks)
 		var cache TranscriptCache
 		require.Thatf(t, cache.Transcript(items, theme, Options{Width: width, AssistantTitle: "M"}).FullText() == doc.FullText(), "%q: cached layout differs", text)
 		checkWidth(t, doc.FullText(), width)
@@ -410,7 +409,7 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 			require.Thatf(t, !ok || !span.Content || span.End <= span.Start || span.Start >= margin, "%s row %d selection starts in the margin: %+v", style, r, span)
 		}
 		require.Thatf(t, strings.Contains(doc.FullText(), "    keep"), "%s lost code indentation", style)
-		// Click targets and image links point at their text, inside the margins.
+		// Click targets point at their text, inside the margins.
 		for _, want := range []string{"https://example.com/u", "https://example.com/a"} {
 			found := false
 			for r, row := range rows {
@@ -423,11 +422,6 @@ func TestMinimalMarginsAndOwnerMarkers(t *testing.T) {
 				}
 			}
 			require.Thatf(t, found, "%s missing %q", style, want)
-		}
-		require.Thatf(t, len(doc.ImageLinks) == 1, "%s image links %+v", style, doc.ImageLinks)
-		link := doc.ImageLinks[0]
-		if got := ansi.Cut(rows[link.Row], link.Start, link.End); got != "[image1]" {
-			t.Fatalf("%s image link covers %q", style, got)
 		}
 		// Queued messages share the user's margins and marker.
 		for _, row := range strings.Split(ansi.Strip(strings.Join(QueuedInputs([]QueueEntry{{Text: "later"}}, "alt+up", width, 9, theme), "\n")), "\n") {

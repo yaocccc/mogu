@@ -49,29 +49,23 @@ func TestSidebarHistoryScrollsToControls(t *testing.T) {
 func TestSidebarHistoryOuterGutter(t *testing.T) {
 	ctx := SidebarContext{History: make([]string, 40), HistoryMeta: make([]SidebarHistoryMeta, 40), HistoryActions: HistoryMore | HistoryLess, HistoryOffset: 100}
 	ctx.History[39], ctx.HistoryMeta[39].Age = "recent", "12m"
-	for _, left := range []bool{true, false} {
-		ctx.OnLeft = left
-		l := SidebarGeometry(36, ctx)
-		start, inner := SidebarContentBounds(36, left)
-		rows := sidebarRows(nil, testTheme(), 36, 36, ctx)
-		col := start + inner
-		last := ansi.Strip(rows[l.HistoryStart+l.HistoryCount-1])
-		buttons := ansi.Strip(rows[l.HistoryActionRow])
-		require.That(t, ansi.Cut(last, col-4, col) == "12m " && ansi.Cut(buttons, col-5, col) == "less ", last, buttons)
-		for y := l.HistoryStart; y <= l.HistoryActionRow; y++ {
-			line := ansi.Strip(rows[y])
-			require.That(t, ansi.StringWidth(line) == 36 && strings.ContainsAny(ansi.Cut(line, 35, 36), "┃│"), line)
-			if left {
-				require.That(t, ansi.Cut(line, 34, 35) == " ", line)
-			}
-		}
-		require.That(t, strings.HasSuffix(buttons, "┃"), buttons)
-		require.That(t, HistoryActionAt(ctx, inner, inner) == 0 && HistoryActionAt(ctx, inner, inner-1) == HistoryLess, inner)
-		ctx.HistoryOffset = l.HistoryOffset - 1
-		prev := SidebarGeometry(36, ctx)
-		require.That(t, prev.HistoryActionRow == -1 && prev.HistoryCount == l.HistoryCount+1 && prev.HistoryVisible == l.HistoryVisible, prev)
-		ctx.HistoryOffset = 100
+	l := SidebarGeometry(36, ctx)
+	start, inner := SidebarContentBounds(36)
+	rows := sidebarRows(nil, testTheme(), 36, 36, ctx)
+	col := start + inner
+	last := ansi.Strip(rows[l.HistoryStart+l.HistoryCount-1])
+	buttons := ansi.Strip(rows[l.HistoryActionRow])
+	require.That(t, ansi.Cut(last, col-4, col) == "12m " && ansi.Cut(buttons, col-5, col) == "less ", last, buttons)
+	for y := l.HistoryStart; y <= l.HistoryActionRow; y++ {
+		line := ansi.Strip(rows[y])
+		require.That(t, ansi.StringWidth(line) == 36 && strings.ContainsAny(ansi.Cut(line, 35, 36), "┃│"), line)
+		require.That(t, ansi.Cut(line, 34, 35) == " ", line)
 	}
+	require.That(t, strings.HasSuffix(buttons, "┃"), buttons)
+	require.That(t, HistoryActionAt(ctx, inner, inner) == 0 && HistoryActionAt(ctx, inner, inner-1) == HistoryLess, inner)
+	ctx.HistoryOffset = l.HistoryOffset - 1
+	prev := SidebarGeometry(36, ctx)
+	require.That(t, prev.HistoryActionRow == -1 && prev.HistoryCount == l.HistoryCount+1 && prev.HistoryVisible == l.HistoryVisible, prev)
 }
 
 func TestSidebarHistoryActionViewport(t *testing.T) {
@@ -131,7 +125,7 @@ func TestSidebarEmptyActiveYieldsToPreview(t *testing.T) {
 
 func TestSidebarHistoryLeftActionStaysAligned(t *testing.T) {
 	for _, actions := range []HistoryAction{HistoryMore, HistoryMore | HistoryLess, HistoryLess} {
-		ctx := SidebarContext{OnLeft: true, History: []string{"entry"}, HistoryActions: actions}
+		ctx := SidebarContext{History: []string{"entry"}, HistoryActions: actions}
 		l := SidebarGeometry(36, ctx)
 		rows := sidebarRows(nil, zhTheme(), 30, 36, ctx)
 		want := Variant(actions == HistoryLess, "↑ 收起", "↓ 加载更多")
@@ -140,54 +134,52 @@ func TestSidebarHistoryLeftActionStaysAligned(t *testing.T) {
 }
 
 func TestSidebarHistoryActions(t *testing.T) {
-	for _, left := range []bool{false, true} {
-		for _, actions := range []HistoryAction{HistoryMore, HistoryLess, HistoryMore | HistoryLess} {
-			ctx := SidebarContext{History: []string{"recent"}, HistoryActions: actions, OnLeft: left}
-			for _, height := range []int{8, 36} {
-				l := SidebarGeometry(height, ctx)
-				require.That(t, l.HistoryActionRow == l.HistoryStart+1+Variant(height == 36, 1, 0), l)
-				for _, width := range []int{1, 4, 9, 16, 32} {
-					row := sidebarRows(nil, testTheme(), width, height, ctx)[l.HistoryActionRow]
-					require.That(t, ansi.StringWidth(row) == width, row)
-					if width == 9 && actions == HistoryMore|HistoryLess {
-						_, inner := SidebarContentBounds(width, left)
-						require.That(t, strings.Contains(ansi.Strip(row), "↓") && strings.Contains(ansi.Strip(row), "↑"), row)
-						require.That(t, HistoryActionAt(ctx, inner, 1) == HistoryMore && HistoryActionAt(ctx, inner, inner-2) == HistoryLess, inner)
-					}
-					if width != 32 {
+	for _, actions := range []HistoryAction{HistoryMore, HistoryLess, HistoryMore | HistoryLess} {
+		ctx := SidebarContext{History: []string{"recent"}, HistoryActions: actions}
+		for _, height := range []int{8, 36} {
+			l := SidebarGeometry(height, ctx)
+			require.That(t, l.HistoryActionRow == l.HistoryStart+1+Variant(height == 36, 1, 0), l)
+			for _, width := range []int{1, 4, 9, 16, 32} {
+				row := sidebarRows(nil, testTheme(), width, height, ctx)[l.HistoryActionRow]
+				require.That(t, ansi.StringWidth(row) == width, row)
+				if width == 9 && actions == HistoryMore|HistoryLess {
+					_, inner := SidebarContentBounds(width)
+					require.That(t, strings.Contains(ansi.Strip(row), "↓") && strings.Contains(ansi.Strip(row), "↑"), row)
+					require.That(t, HistoryActionAt(ctx, inner, 1) == HistoryMore && HistoryActionAt(ctx, inner, inner-2) == HistoryLess, inner)
+				}
+				if width != 32 {
+					continue
+				}
+				start, inner := SidebarContentBounds(width)
+				zh := ansi.Strip(sidebarRows(nil, zhTheme(), width, height, ctx)[l.HistoryActionRow])
+				var previous HistoryAction
+				for x := -1; x <= inner; x++ {
+					hit := HistoryActionAt(ctx, inner, x)
+					require.That(t, hit == 0 || previous == 0 || previous == hit, x)
+					previous = hit
+				}
+				for action, label := range map[HistoryAction]string{HistoryMore: "↓ Load more", HistoryLess: "↑ Show less"} {
+					line := ansi.Strip(row)
+					i := strings.Index(line, label)
+					want := actions&action != 0
+					zhLabel := Variant(action == HistoryMore, "↓ 加载更多", "↑ 收起")
+					require.That(t, (i >= 0) == want && strings.Contains(zh, zhLabel) == want, line, zh)
+					if !want {
 						continue
 					}
-					start, inner := SidebarContentBounds(width, left)
-					zh := ansi.Strip(sidebarRows(nil, zhTheme(), width, height, ctx)[l.HistoryActionRow])
-					var previous HistoryAction
-					for x := -1; x <= inner; x++ {
-						hit := HistoryActionAt(ctx, inner, x)
-						require.That(t, hit == 0 || previous == 0 || previous == hit, x)
-						previous = hit
+					first := ansi.StringWidth(line[:i]) - start
+					zhFirst := ansi.StringWidth(zh[:strings.Index(zh, zhLabel)]) - start
+					if action == HistoryLess && actions&HistoryMore != 0 {
+						require.That(t, first+ansi.StringWidth(label) == inner-1 && zhFirst+ansi.StringWidth(zhLabel) == inner-1, line, zh)
+					} else {
+						require.That(t, first == 2 && zhFirst == 2, line, zh)
 					}
-					for action, label := range map[HistoryAction]string{HistoryMore: "↓ Load more", HistoryLess: "↑ Show less"} {
-						line := ansi.Strip(row)
-						i := strings.Index(line, label)
-						want := actions&action != 0
-						zhLabel := Variant(action == HistoryMore, "↓ 加载更多", "↑ 收起")
-						require.That(t, (i >= 0) == want && strings.Contains(zh, zhLabel) == want, line, zh)
-						if !want {
-							continue
-						}
-						first := ansi.StringWidth(line[:i]) - start
-						zhFirst := ansi.StringWidth(zh[:strings.Index(zh, zhLabel)]) - start
-						if action == HistoryLess && actions&HistoryMore != 0 {
-							require.That(t, first+ansi.StringWidth(label) == inner-1 && zhFirst+ansi.StringWidth(zhLabel) == inner-1, line, zh)
-						} else {
-							require.That(t, first == 2 && zhFirst == 2, line, zh)
-						}
-						focused := ctx
-						focused.HistoryHover = action
-						require.That(t, sidebarRows(nil, testTheme(), width, height, focused)[l.HistoryActionRow] != row, label)
-						focused.HistoryBusy = true
-						for x := first - 1; x <= first+ansi.StringWidth(label); x++ {
-							require.That(t, HistoryActionAt(ctx, inner, x) == action && HistoryActionAt(focused, inner, x) == 0, line, x)
-						}
+					focused := ctx
+					focused.HistoryHover = action
+					require.That(t, sidebarRows(nil, testTheme(), width, height, focused)[l.HistoryActionRow] != row, label)
+					focused.HistoryBusy = true
+					for x := first - 1; x <= first+ansi.StringWidth(label); x++ {
+						require.That(t, HistoryActionAt(ctx, inner, x) == action && HistoryActionAt(focused, inner, x) == 0, line, x)
 					}
 				}
 			}

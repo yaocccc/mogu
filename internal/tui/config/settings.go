@@ -64,18 +64,16 @@ func (p *preferenceValue[T]) UnmarshalJSON(raw []byte) error {
 // cannot prevent loading unrelated preferences.
 type Preferences struct {
 	raw struct {
-		Theme                                    preferenceValue[string]
-		Language                                 preferenceValue[string]
-		Keybindings                              preferenceValue[map[string]json.RawMessage]
-		SidebarPosition, LinkClick, MessageStyle preferenceValue[*string]
-		TerminalMode                             preferenceValue[*string]
-		TerminalWidth, TerminalHeight            preferenceValue[*int]
-		HiddenPluginSidebar                      preferenceValue[[]string]
-		DaemonFollowAtStartup                    preferenceValue[[]string]
-		Dashboard                                preferenceValue[DashboardLayout]
-		DashboardWelcome                         preferenceValue[*string]
-		DaemonBookmarks                          preferenceValue[[]string]
-		DaemonAliases                            preferenceValue[map[string]string]
+		Theme                   preferenceValue[string]
+		Language                preferenceValue[string]
+		Keybindings             preferenceValue[map[string]json.RawMessage]
+		LinkClick, MessageStyle preferenceValue[*string]
+		HiddenPluginSidebar     preferenceValue[[]string]
+		DaemonFollowAtStartup   preferenceValue[[]string]
+		Dashboard               preferenceValue[DashboardLayout]
+		DashboardWelcome        preferenceValue[*string]
+		DaemonBookmarks         preferenceValue[[]string]
+		DaemonAliases           preferenceValue[map[string]string]
 	}
 	err error
 }
@@ -157,16 +155,13 @@ func SaveLanguage(l i18n.Language) error {
 }
 
 const (
-	DefaultSidebarPosition = "left"
-	LinkClickOpen          = "open" // links in the browser, local files in the editor
-	LinkClickCopy          = "copy" // copy the link or path to the clipboard
-	DefaultLinkClick       = LinkClickOpen
-	MessageStyle1          = "style1" // bordered messages; tool results use a single gutter
-	MessageStyle2          = "style2" // minimal: no borders, soft theme-derived backgrounds
-	MessageStyle3          = "style3" // left ownership markers; only user bubbles use the selected-session background
-	DefaultMessageStyle    = MessageStyle2
-	TerminalFloating       = "floating" // a framed window over the interface
-	TerminalPane           = "pane"     // replaces the message area and editor
+	LinkClickOpen       = "open" // links in the browser, local files in the editor
+	LinkClickCopy       = "copy" // copy the link or path to the clipboard
+	DefaultLinkClick    = LinkClickOpen
+	MessageStyle1       = "style1" // bordered messages; tool results use a single gutter
+	MessageStyle2       = "style2" // minimal: no borders, soft theme-derived backgrounds
+	MessageStyle3       = "style3" // left ownership markers; only user bubbles use the selected-session background
+	DefaultMessageStyle = MessageStyle2
 )
 
 type choice struct {
@@ -175,10 +170,8 @@ type choice struct {
 }
 
 var (
-	sidebar  = choice{"sidebarPosition", DefaultSidebarPosition, `sidebarPosition must be "left" or "right", not %q`, []string{"left", "right"}}
-	link     = choice{"linkClick", DefaultLinkClick, `linkClick must be "open" or "copy", not %q`, []string{LinkClickOpen, LinkClickCopy}}
-	termMode = choice{"terminalMode", TerminalFloating, `terminalMode must be "floating" or "pane", not %q`, []string{TerminalFloating, TerminalPane}}
-	style    = choice{"messageStyle", DefaultMessageStyle, `messageStyle must be "style1", "style2" or "style3", not %q`, []string{MessageStyle1, MessageStyle2, MessageStyle3}}
+	link  = choice{"linkClick", DefaultLinkClick, `linkClick must be "open" or "copy", not %q`, []string{LinkClickOpen, LinkClickCopy}}
+	style = choice{"messageStyle", DefaultMessageStyle, `messageStyle must be "style1", "style2" or "style3", not %q`, []string{MessageStyle1, MessageStyle2, MessageStyle3}}
 )
 
 func (c choice) save(value string) error {
@@ -203,55 +196,12 @@ func (a Preferences) choice(c choice, data preferenceValue[*string]) (string, er
 	return c.fallback, fmt.Errorf("tui.json: "+c.message, *value)
 }
 
-func (a Preferences) SidebarPosition() (string, error) {
-	return a.choice(sidebar, a.raw.SidebarPosition)
-}
 func (a Preferences) LinkClick() (string, error)    { return a.choice(link, a.raw.LinkClick) }
 func (a Preferences) MessageStyle() (string, error) { return a.choice(style, a.raw.MessageStyle) }
 
-func MessageStyles() []string                { return slices.Clone(style.values) }
-func SaveSidebarPosition(value string) error { return sidebar.save(value) }
-func SaveLinkClick(value string) error       { return link.save(value) }
-func SaveMessageStyle(value string) error    { return style.save(value) }
-
-// TerminalMode is how the terminal is shown: floating or replacing the message area.
-func (a Preferences) TerminalMode() (string, error) { return a.choice(termMode, a.raw.TerminalMode) }
-func SaveTerminalMode(value string) error           { return termMode.save(value) }
-
-// Floating terminal size, as whole percentages of the screen per dimension.
-const (
-	DefaultTerminalPercent = 85
-	MinTerminalPercent     = 40
-	MaxTerminalPercent     = 100
-)
-
-func terminalPercent(key string, data preferenceValue[*int], fileErr error) (int, error) {
-	if err := cmp.Or(fileErr, data.err); err != nil || data.value == nil {
-		return DefaultTerminalPercent, prefError(err)
-	}
-	if v := *data.value; v < MinTerminalPercent || v > MaxTerminalPercent {
-		return DefaultTerminalPercent, fmt.Errorf("tui.json: %s must be %d-%d, not %d", key, MinTerminalPercent, MaxTerminalPercent, v)
-	}
-	return *data.value, nil
-}
-
-// TerminalSize returns the floating terminal's width and height percentages.
-// Absent or null use the default; an invalid dimension falls back on its own.
-func (a Preferences) TerminalSize() (width, height int, err error) {
-	width, werr := terminalPercent("terminalWidth", a.raw.TerminalWidth, a.err)
-	height, herr := terminalPercent("terminalHeight", a.raw.TerminalHeight, a.err)
-	return width, height, cmp.Or(werr, herr)
-}
-
-// SaveTerminalSize records both percentages in one atomic write.
-func SaveTerminalSize(width, height int) error {
-	for _, v := range []int{width, height} {
-		if v < MinTerminalPercent || v > MaxTerminalPercent {
-			return fmt.Errorf("terminal size must be %d-%d%%, not %d", MinTerminalPercent, MaxTerminalPercent, v)
-		}
-	}
-	return savePrefs(map[string]any{"terminalWidth": width, "terminalHeight": height})
-}
+func MessageStyles() []string             { return slices.Clone(style.values) }
+func SaveLinkClick(value string) error    { return link.save(value) }
+func SaveMessageStyle(value string) error { return style.save(value) }
 
 // Route preferences are independent maps. Decode only the requested map
 // so a malformed speed preference cannot erase a thinking choice, or vice versa.

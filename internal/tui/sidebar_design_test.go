@@ -64,7 +64,7 @@ func TestSidebarDraftTargets(t *testing.T) {
 	if !ctx.Draft || ctx.OpenCount != 0 || m.sideChoices().draft != draft {
 		t.Fatal("project change split the New draft")
 	}
-	m.sidebarClick(m.sideX()+3, l.NewRow)
+	m.sidebarClick(3, l.NewRow)
 	if m.cur != draft || draft.cwd != "/other" || draft.editor.Value() != "unsent" || m.showDashboard(draft) || m.activeChoice() != sideNew {
 		t.Fatal("New did not return to the shared input")
 	}
