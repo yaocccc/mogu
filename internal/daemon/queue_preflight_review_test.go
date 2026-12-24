@@ -962,6 +962,15 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 			unblock1()
 			staleCheck1 := nextCodexPost(t, h)
 
+			// Wait for LiveModels #1's probe goroutine to release its slot so
+			// resumeQueue dispatches LiveModels #2 immediately instead of arming
+			// preflightWake.
+			probeDeadline := time.Now().Add(3 * time.Second)
+			for h.routes.preflightProbes.Load() != 0 && time.Now().Before(probeDeadline) {
+				time.Sleep(time.Millisecond)
+			}
+			require.That(t, h.routes.preflightProbes.Load() == 0, "LiveModels #1 probe slot did not clear")
+
 			// Resume q1 on the SAME writer & epoch=1: step LiveModels #2 so q1 blocks in CheckNext #2.
 			require.NoError(t, h.resumeQueue(func() error { return idx.CheckTail(ctx, row.ID) }))
 			nextCodexPost(t, h)() // LiveModels #2 -> enters CheckNext #2
