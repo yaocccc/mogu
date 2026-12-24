@@ -22,7 +22,6 @@ type metadataProbe interface {
 }
 
 type identifiedRoot interface {
-	DiscoveryNamespace() string
 	DiscoveryFingerprint(context.Context) (string, error)
 }
 
@@ -242,7 +241,11 @@ func (s *Scanner) worker(ctx context.Context, n int, i driver.Instance) {
 }
 
 func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalker, change func()) (res error) {
+	if i.Driver == nil {
+		return driver.ErrUnavailable
+	}
 	st := s.store
+	driverNS := i.Driver.Namespace()
 	root, _ := i.Driver.(identifiedRoot)
 	var rootID string
 	tokens := map[string]ScanToken{}
@@ -253,7 +256,7 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		var t ScanToken
 		var e error
 		if root != nil {
-			if ns != root.DiscoveryNamespace() {
+			if driverNS == "" || ns != driverNS {
 				return driver.ErrHistory
 			}
 			t, e = st.beginRootScan(ctx, i, ns, rootID)
@@ -302,6 +305,9 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		}
 	}()
 	if root != nil {
+		if driverNS == "" {
+			return driver.ErrHistory
+		}
 		var e error
 		rootID, e = root.DiscoveryFingerprint(ctx)
 		if e != nil {
@@ -318,13 +324,10 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 			}
 		}
 	}
-	if v, ok := i.Driver.(interface{ DiscoveryNamespace() string }); ok {
-		if e := begin(v.DiscoveryNamespace()); e != nil {
+	if driverNS != "" {
+		if e := begin(driverNS); e != nil {
 			return e
 		}
-	}
-	if i.Driver == nil {
-		return driver.ErrUnavailable
 	}
 	parents := map[driver.NativeKey]driver.NativeKey{}
 	observe := func(m driver.Metadata, at int64, parent *driver.NativeKey) error {

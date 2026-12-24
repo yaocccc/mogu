@@ -12,11 +12,9 @@ import (
 // Only the targeted metadata probe can report absence or a mismatched
 // object. A transient root failure can return the very same errors.
 type transientRoot struct {
-	namespace string
-	err       error
+	err error
 }
 
-func (r *transientRoot) DiscoveryNamespace() string { return r.namespace }
 func (r *transientRoot) DiscoveryFingerprint(context.Context) (string, error) {
 	if r.err != nil {
 		err := r.err
@@ -37,7 +35,7 @@ func TestLocatorReplacementEvidence(t *testing.T) {
 			next := old
 			next.Key.ID = "different"
 			next.Key.Discriminator = "2.b:" + i.ReservedPath
-			root := &transientRoot{namespace: i.Namespace}
+			root := &transientRoot{}
 			switch mode {
 			case "root-history":
 				root.err = driver.ErrHistory

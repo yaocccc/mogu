@@ -56,7 +56,7 @@ func (d *Driver) DashboardSource(owner driver.Driver) (string, session.ActivityS
 	if d == nil || owner != d {
 		return "", nil
 	}
-	return d.DiscoveryNamespace(), activity.Source{Home: d.DashboardHome}
+	return d.Namespace(), activity.Source{Home: d.DashboardHome}
 }
 
 // Codex rust-v0.177.1: core/src/tools/spec_plan.rs gates registration.

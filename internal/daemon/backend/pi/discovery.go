@@ -19,7 +19,7 @@ import (
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-func (d *Driver) DiscoveryNamespace() string { return d.root }
+func (d *Driver) Namespace() string { return d.root }
 
 // A new or offline agent may not have a sessions directory. Empty is a
 // valid first scan, but does not match a previously authenticated root.

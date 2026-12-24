@@ -39,7 +39,8 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 	if err != nil {
 		return nil, err
 	}
-	if req.Resume != nil && req.Resume.Kind != i.Kind {
+	ns := i.Driver.Namespace()
+	if ns == "" || req.Resume != nil && (req.Resume.Kind != i.Kind || req.Resume.Namespace != ns) {
 		return nil, ErrIdentity
 	}
 	c.mu.Lock()
@@ -70,7 +71,7 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 		s.source, in = b.Source(), b.Events()
 		key := s.source.Key
 		switch {
-		case s.source.Epoch != req.Epoch || key.Kind != i.Kind || key.Namespace == "" || key.ID == "",
+		case s.source.Epoch != req.Epoch || key.Kind != i.Kind || key.Namespace != ns || key.ID == "",
 			req.Resume != nil && key != *req.Resume:
 			err = ErrIdentity
 		case in == nil:

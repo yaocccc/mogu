@@ -21,7 +21,7 @@ func cloneInput(in driver.Input) driver.Input {
 	in.Images = slices.Clone(in.Images)
 	return in
 }
-func (f *Fake) RouteScope() string { return f.cfg.Namespace }
+func (f *Fake) Namespace() string { return f.cfg.Namespace }
 func (b *binding) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	return b.f.Models(ctx, "")
 }

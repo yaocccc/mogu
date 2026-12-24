@@ -258,19 +258,12 @@ func (h *handle) ownerAvailable() bool {
 	return h.availability == "available" || h.creation != nil && h.routes.writer != nil && h.phase == proto.PhaseLive
 }
 
-type discoveryScoper interface {
-	DiscoveryNamespace() string
-}
-
-func driverMatchesKey(i driver.Instance, key driver.NativeKey, requireScope bool) bool {
+func driverMatchesKey(i driver.Instance, key driver.NativeKey) bool {
 	if i.Kind != key.Kind || i.Driver == nil {
 		return false
 	}
-	ns, scoped := i.Driver.(discoveryScoper)
-	if scoped {
-		return ns.DiscoveryNamespace() == key.Namespace
-	}
-	return !requireScope
+	ns := i.Driver.Namespace()
+	return ns != "" && ns == key.Namespace
 }
 
 func (h *handle) writerMatchesRef(ref catalog.NativeRef) bool {
@@ -288,5 +281,5 @@ func (h *handle) presentationWriterAvailable() bool {
 		return false
 	}
 	i, e := h.s.backends.Writer(ref.Instance)
-	return e == nil && driverMatchesKey(i, ref.Key, false)
+	return e == nil && driverMatchesKey(i, ref.Key)
 }

@@ -21,6 +21,7 @@ type scanDriver struct {
 	probe func(context.Context, driver.NativeKey) error
 }
 
+func (d *scanDriver) Namespace() string                                        { return "" }
 func (d *scanDriver) Discover(c context.Context, t string) (driver.Page, error) { return d.page(c, t) }
 func (d *scanDriver) ProbeMetadata(c context.Context, k driver.NativeKey) error { return d.probe(c, k) }
 func scanRegistry(t *testing.T, ds ...*scanDriver) *driver.Registry {

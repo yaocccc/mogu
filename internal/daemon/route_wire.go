@@ -97,7 +97,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if s.blockedRouteWriter(i.ID, driver.NativeKey{}) {
 		return proto.SessionOpened{}, logicalUnavailable("cleanup_pending")
 	}
-	ns := routeScope(i.Driver)
+	ns := i.Driver.Namespace()
 	if ns == "" {
 		return proto.SessionOpened{}, logicalUnavailable("unverified_identity")
 	}

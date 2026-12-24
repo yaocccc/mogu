@@ -59,7 +59,7 @@ func New(cfg Config) (*Driver, error) {
 	}
 	return &Driver{bin: cfg.Bin, scope: scope}, nil
 }
-func (d *Driver) DiscoveryNamespace() string { return d.scope.Namespace() }
+func (d *Driver) Namespace() string { return d.scope.Namespace() }
 func (d *Driver) DiscoveryFingerprint(ctx context.Context) (string, error) {
 	if _, e := d.scope.Key("probe"); e != nil {
 		return "", e

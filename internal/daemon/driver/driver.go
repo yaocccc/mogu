@@ -98,6 +98,9 @@ type LiveHistoryReader interface {
 }
 type Driver interface {
 	HistoryReader
+	// Namespace returns the stable native storage scope used in NativeKey.Namespace
+	// and route hashing. Writable backends must return a non-empty namespace.
+	Namespace() string
 	Models(ctx context.Context, cwd string) ([]RouteModel, error)
 	Discover(ctx context.Context, cursor string) (Page, error)
 	Open(context.Context, OpenRequest) (Binding, error)

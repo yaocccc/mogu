@@ -22,7 +22,8 @@ type usageTestDriver struct {
 	read      func(context.Context, string) ([]driver.PlanQuota, error)
 }
 
-func (d usageTestDriver) UsageProviders() []string { return d.providers }
+func (usageTestDriver) Namespace() string               { return "" }
+func (d usageTestDriver) UsageProviders() []string      { return d.providers }
 func (d usageTestDriver) UsageFor(ctx context.Context, provider string) ([]driver.PlanQuota, error) {
 	return d.read(ctx, provider)
 }

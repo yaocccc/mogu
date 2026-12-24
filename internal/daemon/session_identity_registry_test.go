@@ -172,7 +172,7 @@ type scopedFakeDriver struct {
 	ns string
 }
 
-func (d scopedFakeDriver) DiscoveryNamespace() string { return d.ns }
+func (d scopedFakeDriver) Namespace() string { return d.ns }
 
 func TestAliasSharesLogicalSessionWithoutSecondWriter(t *testing.T) {
 	ctx := t.Context()
