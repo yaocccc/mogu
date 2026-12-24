@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch, type WatchStopHandle } from 'vue'
 import { t } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { Methods, type PluginBinding, type PluginView } from '@/protocol/types'
@@ -24,8 +24,11 @@ const binding = props.binding && { ...props.binding }
 const layer = ui.layers.at(-1)?.id
 let disposed = false
 let handedOff = false
+let stopAvailableWatch: WatchStopHandle | undefined
 onBeforeUnmount(() => {
   disposed = true
+  stopAvailableWatch?.()
+  stopAvailableWatch = undefined
   if (!handedOff) restoreFocus(trigger)
 })
 
@@ -50,7 +53,7 @@ onMounted(async () => {
   const unavailable = t('Detailed context is unavailable.', '暂时无法获取上下文明细。')
   // viewRequest permanently invalidates the reply on binding loss. Keep the
   // native usage layer in place, but retire an already-open plugin document.
-  watch(available, () => {
+  stopAvailableWatch = watch(available, () => {
     if (view.value) return emit('close')
     loading.value = false
     notice.value = unavailable

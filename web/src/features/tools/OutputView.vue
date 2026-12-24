@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { plainLines } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { headPreview, outputPreview } from './summary'
 
@@ -14,9 +15,10 @@ const props = withDefaults(
 )
 
 const view = computed(() => {
-  if (props.tail > 0) return { ...outputPreview(props.text, props.tail), below: false }
-  if (props.head > 0) return { ...headPreview(props.text, props.head), below: true }
-  const text = props.text.replace(/\s+$/, '')
+  const clean = plainLines(props.text)
+  if (props.tail > 0) return { ...outputPreview(clean, props.tail), below: false }
+  if (props.head > 0) return { ...headPreview(clean, props.head), below: true }
+  const text = clean.replace(/\s+$/, '')
   return { text, total: text ? text.split('\n').length : 0, hidden: 0, below: false }
 })
 const more = computed(() => t(view.value.hidden + ' more lines', '还有 ' + view.value.hidden + ' 行'))

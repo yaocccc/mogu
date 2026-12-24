@@ -83,7 +83,7 @@ function resolved(p: string): string {
 }
 
 async function save() {
-  if (busy.value && !props.target) return
+  if (busy.value) return
   const n = name.value.trim()
   if (!n || /[\r\n]/.test(props.target ? n : name.value)) {
     error.value = t('Name required (one line).', '需要名称（单行）。')

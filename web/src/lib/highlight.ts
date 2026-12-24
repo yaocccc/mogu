@@ -13,6 +13,28 @@ import type { LanguageFn } from 'highlight.js'
 type Loader = () => Promise<{ default: LanguageFn }>
 
 const LAZY: Record<string, Loader> = {
+  c: () => import('highlight.js/lib/languages/c'),
+  cpp: () => import('highlight.js/lib/languages/cpp'),
+  csharp: () => import('highlight.js/lib/languages/csharp'),
+  graphql: () => import('highlight.js/lib/languages/graphql'),
+  java: () => import('highlight.js/lib/languages/java'),
+  kotlin: () => import('highlight.js/lib/languages/kotlin'),
+  less: () => import('highlight.js/lib/languages/less'),
+  lua: () => import('highlight.js/lib/languages/lua'),
+  makefile: () => import('highlight.js/lib/languages/makefile'),
+  objectivec: () => import('highlight.js/lib/languages/objectivec'),
+  perl: () => import('highlight.js/lib/languages/perl'),
+  php: () => import('highlight.js/lib/languages/php'),
+  'php-template': () => import('highlight.js/lib/languages/php-template'),
+  'python-repl': () => import('highlight.js/lib/languages/python-repl'),
+  r: () => import('highlight.js/lib/languages/r'),
+  ruby: () => import('highlight.js/lib/languages/ruby'),
+  rust: () => import('highlight.js/lib/languages/rust'),
+  scss: () => import('highlight.js/lib/languages/scss'),
+  sql: () => import('highlight.js/lib/languages/sql'),
+  swift: () => import('highlight.js/lib/languages/swift'),
+  vbnet: () => import('highlight.js/lib/languages/vbnet'),
+  wasm: () => import('highlight.js/lib/languages/wasm'),
   dockerfile: () => import('highlight.js/lib/languages/dockerfile'),
   elixir: () => import('highlight.js/lib/languages/elixir'),
   erlang: () => import('highlight.js/lib/languages/erlang'),
@@ -69,6 +91,11 @@ export function languageForPath(path: string): string {
 
 /** Fence names that select a lazy language before it is registered. */
 const ALIASES: Record<string, string> = {
+  h: 'c', cc: 'cpp', 'c++': 'cpp', hpp: 'cpp', cxx: 'cpp', 'h++': 'cpp', hxx: 'cpp',
+  cs: 'csharp', 'c#': 'csharp', gql: 'graphql', jsp: 'java', kt: 'kotlin', kts: 'kotlin',
+  mk: 'makefile', mak: 'makefile', make: 'makefile', mm: 'objectivec', objc: 'objectivec', 'obj-c': 'objectivec',
+  pl: 'perl', pm: 'perl', pycon: 'python-repl', rb: 'ruby', gemspec: 'ruby', podspec: 'ruby', thor: 'ruby', irb: 'ruby',
+  rs: 'rust', vb: 'vbnet',
   docker: 'dockerfile', ex: 'elixir', exs: 'elixir', erl: 'erlang', hs: 'haskell', sc: 'scala',
   proto: 'protobuf', ps: 'powershell', ps1: 'powershell', pwsh: 'powershell', tex: 'latex',
   clj: 'clojure', cljs: 'clojure', ml: 'ocaml', jl: 'julia', gradle: 'groovy', nginxconf: 'nginx',
@@ -93,7 +120,8 @@ function load(name: string): void {
         languageVersion.value++
       })
       .catch(() => {
-        /* stays plain */
+        loading.delete(name)
+        /* stays plain; allow retry on next render */
       }),
   )
 }

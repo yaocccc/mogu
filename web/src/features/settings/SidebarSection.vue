@@ -28,6 +28,7 @@ function move(from: number, to: number) {
 function start(e: PointerEvent, from: number) {
   if (e.button !== 0 || !e.isPrimary || drag.value) return
   const row = e.currentTarget as HTMLElement
+  if (!row.offsetHeight) return
   row.focus({ preventScroll: true })
   row.setPointerCapture(e.pointerId)
   drag.value = { pointer: e.pointerId, from, to: from, start: e.clientY, height: row.offsetHeight, dy: 0 }

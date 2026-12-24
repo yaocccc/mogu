@@ -179,6 +179,9 @@ function tabCwd(tab: Tab): string {
 }
 /** Titles survive a background release (which drops the snapshot). */
 const titles = new Map<string, string>()
+watch(() => sessions.tabs.map(t => t.id).join('\0'), () => {
+  for (const id of titles.keys()) if (!getTab(id)) titles.delete(id)
+})
 const historyTitles = computed(() => new Map(history.value.map((h) => [h.logicalId || h.file, knownSummaryTitle(h)])))
 function activeTitle(tab: Tab): string {
   const known = oneLine(knownTabTitle(tab)) || (!pinned.value && historyTitles.value.get(tab.logicalId || tabFile(tab)))

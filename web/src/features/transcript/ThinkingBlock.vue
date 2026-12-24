@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { ThinkingPart } from './blocks'
 import { t } from '@/lib/i18n'
-import { oneLine, truncate } from '@/lib/format'
+import { oneLine, plainLines, truncate } from '@/lib/format'
 import { Icon } from '@/ui'
 import { isExpanded, setExpanded } from './folds'
 
@@ -14,8 +14,9 @@ const props = defineProps<{ part: ThinkingPart; scope: string }>()
 const key = computed(() => props.scope + props.part.key)
 const open = computed(() => isExpanded(key.value, false))
 const streaming = computed(() => props.part.running)
+const body = computed(() => plainLines(props.part.text))
 const latest = computed(() => {
-  const text = props.part.text.trimEnd()
+  const text = body.value.trimEnd()
   return truncate(oneLine(text.slice(text.lastIndexOf('\n') + 1)), 140)
 })
 </script>
@@ -37,6 +38,6 @@ const latest = computed(() => {
       v-if="open"
       class="mt-1.5 max-h-[32rem] overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-line pl-3 text-ui leading-relaxed text-muted"
       data-testid="thinking-text"
-    >{{ part.text }}</div>
+    >{{ body }}</div>
   </div>
 </template>

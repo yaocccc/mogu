@@ -34,9 +34,9 @@ describe('opt-in local file references', () => {
   })
 
   it('preserves Chinese paths and literal ampersands through button activation', async () => {
-    const text = '截图2026.png，图片/结果.png。图A.png、素材_1.JPG！ ' +
+    const text = '截图2026.png，图片/结果.png。图A.png、素材_1.JPG！ R&D/chart.png ' +
       '`截图 & space.HTML` [report](截图%20%26%20space.HTML) ![img](x%26y.png) ![<svg onload=x>](a%26b.png)'
-    const paths = ['截图2026.png', '图片/结果.png', '图A.png', '素材_1.JPG', '截图 & space.HTML', '截图 & space.HTML', 'x&y.png', 'a&b.png']
+    const paths = ['截图2026.png', '图片/结果.png', '图A.png', '素材_1.JPG', 'R&D/chart.png', '截图 & space.HTML', '截图 & space.HTML', 'x&y.png', 'a&b.png']
     const wrapper = mount(Markdown, { props: { text, previewFiles: true } })
     const buttons = wrapper.findAll(selector)
     expect(buttons.map(b => b.attributes('title'))).toEqual(paths)

@@ -31,7 +31,12 @@ const args = computed(() => format.value(cur.value.arguments))
 const details = computed(() => format.value(cur.value.details))
 const path = computed(() => pathOf(cur.value))
 const command = computed(() => str(argsOf(cur.value), 'command', 'cmd'))
-const change = computed(() => (kind.value === 'edit' || kind.value === 'write' ? changeOf(cur.value) : null))
+const writeContent = computed(() => kind.value === 'write' ? str(argsOf(cur.value), 'content') : '')
+const change = computed(() => {
+  if (kind.value === 'edit') return changeOf(cur.value)
+  if (kind.value === 'write' && str(detailsOf(cur.value), 'diff', 'patch')) return changeOf(cur.value)
+  return null
+})
 const read = computed(() => (kind.value === 'read' && cur.value.hasResult && !cur.value.error ? readSource(cur.value.text ?? '', detailsOf(cur.value)) : null))
 const script = computed(() => (kind.value === 'codemode' ? str(argsOf(cur.value), 'code', 'script') : ''))
 const calls = computed(() => (kind.value === 'codemode' ? codemodeCalls(detailsOf(cur.value)) : []))
@@ -39,7 +44,7 @@ const patch = computed(() => cur.value.toolName === 'fileChange')
 const output = computed(() => {
   if (patch.value) return detailsOf(cur.value).summary === true ? '' : plainLines(cur.value.text)
   const text = kind.value === 'codemode' ? codemodeOutput(cur.value.text ?? '').output : (cur.value.text ?? '')
-  return cur.value.display?.genericDetail ? logText(text) : text
+  return cur.value.display?.genericDetail ? logText(text) : plainLines(text)
 })
 const showArgs = ref(false)
 const showDetails = ref(false)
@@ -69,14 +74,14 @@ const showDetails = ref(false)
 
     <FileChanges v-if="patch" :item="cur" class="overflow-hidden rounded-control" />
     <!-- edit / write -->
-    <section v-if="change && !cur.error">
+    <section v-if="(change || writeContent) && !cur.error">
       <h3 class="mb-1.5 text-caption font-semibold uppercase tracking-wider text-dim">
         {{ t('Change', '修改') }}
-        <span v-if="!change.recorded && kind === 'edit'" class="ml-1 font-normal normal-case tracking-normal">· {{ t('preview, not a recorded diff', '预览，不是记录的差异') }}</span>
+        <span v-if="change && !change.recorded && kind === 'edit'" class="ml-1 font-normal normal-case tracking-normal">· {{ t('preview, not a recorded diff', '预览，不是记录的差异') }}</span>
       </h3>
       <div class="overflow-hidden rounded-control bg-code">
-        <DiffView v-if="change.recorded || kind === 'edit'" :rows="change.rows" />
-        <CodeView v-else :code="str(argsOf(cur), 'content')" :lang="languageForPath(path)" />
+        <DiffView v-if="change && (change.recorded || kind === 'edit')" :rows="change.rows" />
+        <CodeView v-else :code="writeContent" :lang="languageForPath(path)" />
       </div>
     </section>
 

@@ -397,4 +397,15 @@ describe('MoguClient', () => {
     sockets[0].event('unknown.event', { x: 1 })
     expect(got).toEqual([{ sessions: [] }])
   })
+
+  it('reports oversized payload errors as bad_request while connected', async () => {
+    const c = client()
+    void c.connect()
+    await opened(c, sockets[0])
+    sockets[0].send = () => { throw new RangeError('Message exceeds maximum size') }
+    await expect(c.call('session.submit', { text: 'big' })).rejects.toMatchObject({
+      code: 'bad_request',
+      local: true,
+    })
+  })
 })

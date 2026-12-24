@@ -1,6 +1,6 @@
 <script lang="ts">
 import { shallowRef, watchSyncEffect } from 'vue'
-import { activeTab, type Tab } from '@/stores/sessions'
+import { activeTab, tabMeta, type Tab } from '@/stores/sessions'
 import { connection, isOpen } from '@/stores/connection'
 
 // Publish only eligibility changes, not every streaming revision. A same-tick
@@ -8,7 +8,7 @@ import { connection, isOpen } from '@/stores/connection'
 const previewableTab = shallowRef<Tab | null>(null)
 watchSyncEffect(() => {
   const tab = activeTab.value
-  const meta = tab?.snapshot?.meta
+  const meta = tabMeta(tab)
   previewableTab.value = tab?.phase === 'ready' && tab.session && meta?.session === tab.session && !meta.readOnly &&
     isOpen() ? tab : null
 })
@@ -48,7 +48,7 @@ let layer = ''
 function previewFile(path: string) {
   const tab = previewTab.value
   if (!tab || !path || ui.layers.length) return
-  const meta = () => tab.snapshot?.meta
+  const meta = () => tabMeta(tab)
   const current = (): boolean => ui.layers.at(-1)?.id === id
   const params = { session: tab.session, bindingEpoch: meta()?.bindingEpoch ?? 0, path }
   const id = openLayer(FilePreview, { params, current })

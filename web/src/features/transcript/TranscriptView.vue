@@ -59,7 +59,8 @@ const hasPending = computed(() => !!(pending.value || tab.value?.firstEcho?.imag
 
 // ---- run stats ----
 
-const statsKey = computed(() => (tab.value ? tab.value.file || tab.value.session : ''))
+const statsKey = computed(() => (tab.value ? tab.value.logicalId || tab.value.file || tab.value.session : ''))
+const systemScope = computed(() => (tab.value ? (tab.value.logicalId || tab.value.file || tab.value.id) : props.session) + '\0')
 const runStats = computed(() => !narrow.value && statsKey.value ? runStatsFor(statsKey.value) : undefined)
 watch(
   [statsKey, () => meta.value?.working, () => props.items],
@@ -143,7 +144,7 @@ const measureSoon = useHistory(tab, scroller, following)
             :before-boundary="isBoundary(blocks[i + 1]) || (i === blocks.length - 1 && hasPending)"
             :class="isBoundary(blocks[i - 1]) && '[&>*:first-child]:mt-0'"
           />
-          <SystemView v-else-if="block.kind === 'system'" :key="tab?.id || session" :block="block" :class="blocks[i - 1]?.kind !== 'turn' && !isBoundary(blocks[i - 1]) && 'mt-6'" />
+          <SystemView v-else-if="block.kind === 'system'" :key="tab?.id || session" :block="block" :scope="systemScope" :class="blocks[i - 1]?.kind !== 'turn' && !isBoundary(blocks[i - 1]) && 'mt-6'" />
           <OtherView v-else :block="block" />
         </div>
         <!-- Keep the refresh in the normal viewport-driven chunk queue without a visible skeleton. -->

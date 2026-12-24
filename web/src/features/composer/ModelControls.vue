@@ -21,7 +21,7 @@ const meta = computed(() => tabMeta(props.tab))
 const preview = computed(() => composer.previews[previewKey(props.tab)] ?? null)
 
 watch(
-  () => [props.tab?.id, previewKey(props.tab), bindingKey(props.tab), connection.generation, connection.state] as const,
+  [() => props.tab?.id, () => previewKey(props.tab), () => bindingKey(props.tab), () => connection.generation, () => connection.state],
   () => {
     if (props.tab && connection.state === 'open') void loadPreview(props.tab)
   },
@@ -82,7 +82,7 @@ const details = computed(() => currentLabel.value
 const readOnly = computed(() => !!meta.value?.readOnly)
 const open = computed(() => !!props.tab && composer.panelTab === props.tab.id && !readOnly.value)
 const routeStatus = ref<'loading' | 'failed' | 'offline' | 'ready'>('loading')
-watch(() => [open.value, previewKey(props.tab), connection.state, connection.generation] as const,
+watch([open, () => previewKey(props.tab), () => connection.state, () => connection.generation],
   async ([visible, , state], _, onCleanup) => {
     if (!visible || !props.tab) return
     if (state !== 'open') {

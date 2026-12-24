@@ -10,9 +10,10 @@ import { isExpanded, setExpanded } from './folds'
  * Compaction and branch summaries: a divider with a one-line synopsis; the
  * summary itself unfolds on click.
  */
-const props = defineProps<{ block: SystemBlock }>()
+const props = defineProps<{ block: SystemBlock; scope?: string }>()
 const text = computed(() => props.block.item.text ?? '')
-const open = computed(() => isExpanded(props.block.key, false))
+const foldKey = computed(() => (props.scope ?? '') + props.block.key)
+const open = computed(() => isExpanded(foldKey.value, false))
 
 const COMPACTED = 'Context compacted — earlier messages retained'
 const BRANCH = 'Branch summary'
@@ -43,7 +44,7 @@ const metrics = computed(() => {
       class="flex w-full items-center gap-3 text-meta text-dim hover:text-muted"
       :aria-expanded="open"
       data-testid="summary-toggle"
-      @click="setExpanded(block.key, !open)"
+      @click="setExpanded(foldKey, !open)"
     >
       <span class="h-px flex-1 bg-line" />
       <span class="flex min-w-0 max-w-[85%] items-center gap-1.5">

@@ -493,7 +493,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         :class="[readOnly && 'opacity-70', dragging ? 'border-accent' : 'border-line focus-within:border-focus/60']"
         data-testid="composer-box"
         @dragover="onDragOver"
-        @dragleave="dragging = false"
+        @dragleave="($event.currentTarget as Node).contains($event.relatedTarget as Node | null) || (dragging = false)"
         @drop="onTransfer"
         @mousedown="holdFocus"
       >

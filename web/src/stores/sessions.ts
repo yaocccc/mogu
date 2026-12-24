@@ -1,4 +1,4 @@
-import { computed, nextTick, markRaw, reactive, shallowReactive, watch } from 'vue'
+import { computed, nextTick, markRaw, reactive, shallowReactive, shallowRef, toRaw, watch, type ShallowRef } from 'vue'
 import { ActiveCache, activity, lookupActive } from './activeCache'
 import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
@@ -11,7 +11,7 @@ import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseM
 import type { DaemonInfo, SessionInfo, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
-import { knownSummaryTitle, trimDir } from '@/lib/format'
+import { knownSummaryTitle, plainLines, trimDir } from '@/lib/format'
 import { localId } from '@/lib/id'
 import { remember } from '@/lib/recent'
 import { tryWriteJSON } from '@/lib/storage'
@@ -203,7 +203,23 @@ const tabs = () => sessions.tabs
 export const getTab = lookup(tabs, tab => tab.id)
 export const tabBySession = lookup(tabs, tab => tab.session || undefined)
 export const tabByLogicalId = lookup(tabs, tab => tab.logicalId)
-export const tabMeta = (tab?: Tab | null): SessionMeta | null => tab?.snapshot?.meta ?? null
+
+interface TabSnapshotRefs {
+  meta: ShallowRef<SessionMeta | null>
+  firstUser: ShallowRef<string>
+}
+const tabSnapshotRefs = new WeakMap<object, TabSnapshotRefs>()
+
+function firstUserLine(s: Snapshot | null): string {
+  if (!s || s.itemBase) return ''
+  return (s.items.find(i => i.role === 'user')?.text || '').slice(0, 80)
+}
+
+export function tabMeta(tab?: Tab | null): SessionMeta | null {
+  if (!tab) return null
+  const refs = tabSnapshotRefs.get(toRaw(tab))
+  return refs ? refs.meta.value : (tab.snapshot?.meta ?? null)
+}
 
 /** Resolves a tab's live daemon entry by logical ID or active/summary handle. */
 export function tabLive(tab: Pick<Tab, 'logicalId' | 'session' | 'summary'>): SessionInfo | undefined {
@@ -264,7 +280,8 @@ function directTabTitle(tab: Tab): string {
   const live = tabLive(tab)
   const name = liveTitle(tabMeta(tab)) || liveTitle(live || tab.summary)
   if (name) return name
-  const first = !tab.snapshot?.itemBase && tab.snapshot?.items.find(i => i.role === 'user')?.text
+  const refs = tabSnapshotRefs.get(toRaw(tab))
+  const first = refs ? refs.firstUser.value : (!tab.snapshot?.itemBase && tab.snapshot?.items.find(i => i.role === 'user')?.text || '')
   return (first || tab.firstEcho?.text || tab.pending || '').slice(0, 80)
 }
 
@@ -302,9 +319,9 @@ async function refreshTabTitles(current: () => boolean) {
         const title = knownSummaryTitle(row)
         if (title) tab.listTitle = title
         const state = rt(tab)
-        state.titleVersion = daemon.historyVersion
-        if (title || !result.titlesPending) state.pendingTitleId = undefined
-      } else if (tab.phase === 'parked' && !tab.session && !hasUnresolvedInput(tab)) {
+        if (title || result.complete) state.titleVersion = daemon.historyVersion
+        if (title || (result.complete && !result.titlesPending)) state.pendingTitleId = undefined
+      } else if (result.complete && tab.phase === 'parked' && !tab.session && !hasUnresolvedInput(tab)) {
         // A live session may not have published its first history entry yet.
         if (!liveByLogicalId(id)) closeSession(tab.id)
       }
@@ -327,13 +344,24 @@ function transcriptEnd(s: Snapshot | null): number {
 // ---- views ----
 
 function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
-  sessions.tabs.push({
+  const { snapshot: initSnap = null, ...rest } = init
+  let snap: Snapshot | null = initSnap
+  const metaRef = shallowRef<SessionMeta | null>(initSnap?.meta ?? null)
+  const firstUserRef = shallowRef<string>(firstUserLine(initSnap))
+  const rawTab: Tab = {
     id: localId('tab'),
     session: '',
     file: '',
     cwd: '',
     phase: 'draft',
-    snapshot: null,
+    get snapshot() { return snap },
+    set snapshot(s: Snapshot | null) {
+      snap = s
+      const m = s?.meta ?? null
+      if (metaRef.value !== m) metaRef.value = m
+      const u = firstUserLine(s)
+      if (firstUserRef.value !== u) firstUserRef.value = u
+    },
     draft: saved?.draft ?? '',
     handoff: saved?.handoff || undefined,
     pending: '',
@@ -342,8 +370,10 @@ function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
     staged: saved?.staged ?? {},
     receipt: saved?.receipt,
 
-    ...init,
-  })
+    ...rest,
+  }
+  tabSnapshotRefs.set(rawTab, { meta: metaRef, firstUser: firstUserRef })
+  sessions.tabs.push(rawTab)
   return sessions.tabs.at(-1)!
 }
 
@@ -1187,7 +1217,9 @@ function sendFailed(tab: Tab, text: string, e: unknown, handoff = false): void {
   if (errorCode(e) === Codes.Unknown) {
     toast('error', t('Send result unknown; not retried. Draft restored, check before sending again · ', '发送结果未知，未自动重发；草稿已恢复，请确认后再发送 · ') + errorMessage(e))
   } else {
-    toast('error', t(`Send failed (${errorCode(e)}): `, `发送失败（${errorCode(e)}）：`) + errorMessage(e) + t(' · draft restored', ' · 草稿已恢复'))
+    const code = errorCode(e)
+    const prefix = code ? t(`Send failed (${code}): `, `发送失败（${code}）：`) : t('Send failed: ', '发送失败：')
+    toast('error', prefix + errorMessage(e) + t(' · draft restored', ' · 草稿已恢复'))
   }
 }
 
@@ -1744,7 +1776,7 @@ export const installSessionStore = once(() => {
   })
 
   // A handle may acquire its stable ID in a snapshot or a creation reply.
-  watch(() => activeTabs.value.map(tab => tab.snapshot?.meta.hidden ? '' : tab.logicalId).join('\0'), () => syncActive())
+  watch(() => activeTabs.value.map(tab => tabMeta(tab)?.hidden ? '' : tab.logicalId).join('\0'), () => syncActive())
 
   // Wait for the initial live handles and restored drafts. Follow later transitions
   // too: work may start in another client while this page stays open.
@@ -1816,7 +1848,7 @@ export const installSessionStore = once(() => {
   })
   onEvent(Events.SessionEditor, (v) => {
     const tab = tabBySession(v?.session)
-    if (tab && (tab.snapshot?.meta.bindingEpoch ?? 0) <= 1) tab.draft = v.text ?? ''
+    if (tab && (tabMeta(tab)?.bindingEpoch ?? 0) <= 1) setDraft(tab.id, plainLines(v.text ?? ''))
   })
 
   onReady((info, { restarted, first }) => {

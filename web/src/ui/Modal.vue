@@ -26,6 +26,7 @@ function onKey(e: KeyboardEvent) {
   // Esc while composing only cancels the input method's candidate.
   if (e.isComposing || e.keyCode === 229) return
   if (e.target instanceof Element && e.target.closest('[role="menu"]')) return
+  if (e.key === 'Escape' && document.querySelector('[data-popover-escape="true"]')) return
   if (e.key === 'Escape' && props.dismissable && dialogs.at(-1) === box.value) {
     e.stopPropagation()
     if (props.backOnEscape) emit('back')
@@ -39,7 +40,8 @@ onMounted(() => {
   first?.focus()
 })
 onBeforeUnmount(() => {
-  dialogs.splice(dialogs.indexOf(box.value!), 1)
+  const i = box.value ? dialogs.indexOf(box.value) : -1
+  if (i >= 0) dialogs.splice(i, 1)
   window.removeEventListener('keydown', onKey, true)
 })
 </script>

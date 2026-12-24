@@ -1,11 +1,11 @@
 import { ref } from 'vue'
 import { Methods, type ModelsPreviewResult } from '@/protocol/types'
 import { call, connection, onReady, onReset } from './connection'
-import type { Tab } from './sessions'
+import { tabMeta, type Tab } from './sessions'
 
 
 export function bindingKey(tab: Tab | null) {
-  return [connection.generation, tab?.session, tab?.snapshot?.meta.bindingEpoch ?? 0].join(':')
+  return [connection.generation, tab?.session, tabMeta(tab)?.bindingEpoch ?? 0].join(':')
 }
 
 // The model controls load the catalog. Sending only reads the current selection.

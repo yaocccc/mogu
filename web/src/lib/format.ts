@@ -18,9 +18,9 @@ function stripEscapes(s: string | undefined | null): string {
     .replace(/\x1b[ -/]*[0-~]/g, '') // other ESC sequences
 }
 
-/** Plain text for multi-line cards and drafts. Keep tabs and line breaks. */
+/** Plain text for multi-line cards and drafts. Keep tabs and line breaks (LF/CRLF). */
 export function plainLines(s: string | undefined): string {
-  return stripEscapes(s).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+  return stripEscapes(s).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]|\r(?!\n)/g, '')
 }
 
 /** Collapses whitespace and control characters into one line of plain text. */

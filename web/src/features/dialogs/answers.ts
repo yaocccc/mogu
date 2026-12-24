@@ -83,13 +83,16 @@ export const installAnswers = once(() => {
   watch(() => connection.generation, clear)
   onReset(clear)
   watch(
-    () => sessions.tabs.map((tab) => [tab.session, tabMeta(tab)] as const),
+    () => answered.value.size
+      ? sessions.tabs.map((tab) => [tab.session, tabMeta(tab)?.dialogs] as const)
+      : null,
     (list) => {
+      if (!list) return
       let cur = answered.value
-      for (const [session, meta] of list) {
+      for (const [session, dialogs] of list) {
         // Without a snapshot (resubscribing) nothing is known yet.
-        if (!session || !meta) continue
-        cur = forgetAnswered(cur, session, meta.dialogs) ?? cur
+        if (!session || dialogs === undefined) continue
+        cur = forgetAnswered(cur, session, dialogs) ?? cur
       }
       if (cur !== answered.value) answered.value = cur
     },

@@ -99,7 +99,7 @@ export async function refreshParkedTitles(list: ParkedList, query: ActiveLookup,
     if (!row.titlePending || !row.logicalId || row.title || row.session) return row
     const summary = result.found.get(row.logicalId)
     const title = summary ? knownSummaryTitle(summary) : ''
-    return { ...row, title, titlePending: !title && result.titlesPending }
+    return { ...row, title, titlePending: !title && (!result.complete || result.titlesPending) }
   })
 }
 

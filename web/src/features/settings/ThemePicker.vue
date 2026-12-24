@@ -32,6 +32,7 @@ function changeSystem(dark: boolean, value: string) {
 
 // ---- keyboard: one tab stop, arrows move and apply ----
 async function onKey(e: KeyboardEvent) {
+  if (e.target instanceof Element && e.target.closest('select')) return
   const keys: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }
   let i = order.indexOf(ui.theme)
   if (e.key in keys) i = (i + keys[e.key] + order.length) % order.length

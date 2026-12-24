@@ -1,4 +1,4 @@
-import { reactive, watch } from 'vue'
+import { markRaw, reactive, watch } from 'vue'
 import { once } from '@/lib/once'
 import type { Command } from '@/protocol/types'
 import { connection, onReset } from '@/stores/connection'
@@ -32,10 +32,11 @@ export function attachmentsOf(id: string | undefined): Attachment[] {
 export { attachmentKey, forgetSessionImages, loadPreview, previewKey, nextRoute }
 
 export function updateImages(tab: Tab, list: Attachment[]) {
-  composer.attachments[tab.id] = list
+  const raw = list.map(a => markRaw(a))
+  composer.attachments[tab.id] = raw
   const key = attachmentKey(tab)
   if (!key) return
-  if (list.length) memoryImages.set(key, list)
+  if (raw.length) memoryImages.set(key, raw)
   else memoryImages.delete(key)
 }
 
@@ -90,8 +91,11 @@ export const installComposerState = once(() => {
     composer.commands = {}
     composer.panelTab = ''
   }
-  watch(() => sessions.tabs.map(t => sessionAction(t, 'commands')?.key), keys => {
-    for (const key of Object.keys(composer.commands)) if (!keys.includes(key)) delete composer.commands[key]
+  watch(() => sessions.tabs.map(t => sessionAction(t, 'commands')?.key ?? '').join('\0'), joined => {
+    const existing = Object.keys(composer.commands)
+    if (!existing.length) return
+    const active = new Set(joined.split('\0').filter(Boolean))
+    for (const key of existing) if (!active.has(key)) delete composer.commands[key]
   }, { flush: 'sync' })
   watch(() => connection.generation, drop)
 
