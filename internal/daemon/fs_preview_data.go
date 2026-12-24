@@ -97,7 +97,7 @@ func validPreview(mime string, data []byte) bool {
 	if http.DetectContentType(data) != mime {
 		return false
 	}
-	// Match the TUI's bounds; never decompress the raster here.
+	// Bound image dimensions before encoding; never decompress the raster here.
 	const maxSide, maxPixels = 16 << 10, 16 << 20
 	c, _, err := image.DecodeConfig(bytes.NewReader(data))
 	return err == nil && c.Width > 0 && c.Height > 0 && c.Width <= maxSide && c.Height <= maxSide && c.Width*c.Height <= maxPixels

@@ -33,7 +33,7 @@ func (m *Model) pluginTimerDelay(now time.Time) time.Duration {
 }
 
 func (m *Model) pluginTimerCandidates() (main, side bool) {
-	if m.width < 1 || m.height < 1 || m.terminalPaneVisible() {
+	if m.width < 1 || m.height < 1 {
 		return false, false
 	}
 	w, full := m.sideWidth(m.width, m.height)

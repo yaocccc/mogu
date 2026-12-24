@@ -23,7 +23,7 @@ func TestSidebarHistoryHoverPaint(t *testing.T) {
 			ctx.HistoryHovered = hover + 1
 			layout := SidebarGeometry(20, ctx)
 			rows := strings.Split(sidebarText(nil, theme, tc.width, 20, ctx), "\n")
-			start, inner := SidebarContentBounds(tc.width, false)
+			start, inner := SidebarContentBounds(tc.width)
 			for i := 0; i < layout.HistoryCount; i++ {
 				row := rows[layout.HistoryStart+i]
 				require.Thatf(t, !strings.Contains(row, "38;2;"+workbenchAccent(theme)) && !strings.Contains(row, "\x1b[1m"), "hover changed the foreground of row %d: %q", i, row)
@@ -45,6 +45,26 @@ func stripBackground(s, bg string) string {
 	return strings.NewReplacer(bg, "", "\x1b[49m", "").Replace(s)
 }
 
+// backgroundCells reports, per cell, whether background bg is active.
+func backgroundCells(line, bg string) []bool {
+	var cells []bool
+	on := false
+	var state byte
+	for len(line) > 0 {
+		seq, width, n, next := ansi.DecodeSequence(line, state, nil)
+		line, state = line[n:], next
+		if seq == bg {
+			on = true
+		} else if sgrResetsBackground(seq) {
+			on = false
+		}
+		for range width {
+			cells = append(cells, on)
+		}
+	}
+	return cells
+}
+
 func TestRowHighlightSurvivesResets(t *testing.T) {
 	line := paint("a", "#ff0000") + "\x1b[38;2;0;0;0mb\x1b[39m" + "\x1b[0mc\x1b[mdz"
 	theme := testTheme()
@@ -60,20 +80,16 @@ func TestRowHighlightSurvivesResets(t *testing.T) {
 }
 
 func TestSidebarHistoryAgePadding(t *testing.T) {
-	for _, left := range []bool{true, false} {
-		for _, count := range []int{1, 40} {
-			ctx := SidebarContext{OnLeft: left, History: make([]string, count), HistoryMeta: []SidebarHistoryMeta{{Age: "12m"}}}
-			ctx.History[0] = strings.Repeat("标题", 20)
-			l := SidebarGeometry(30, ctx)
-			row := ansi.Strip(sidebarRows(nil, testTheme(), 30, 30, ctx)[l.HistoryStart])
-			start, inner := SidebarContentBounds(30, left)
-			end := start + inner
-			require.That(t, ansi.Cut(row, end-4, end) == "12m " && ansi.StringWidth(row) == 30, row)
-			require.That(t, strings.HasSuffix(row, "┃") == (count > l.HistoryCount), row)
-			if left {
-				require.That(t, ansi.Cut(row, end, end+1) == " ", row)
-			}
-		}
+	for _, count := range []int{1, 40} {
+		ctx := SidebarContext{History: make([]string, count), HistoryMeta: []SidebarHistoryMeta{{Age: "12m"}}}
+		ctx.History[0] = strings.Repeat("标题", 20)
+		l := SidebarGeometry(30, ctx)
+		row := ansi.Strip(sidebarRows(nil, testTheme(), 30, 30, ctx)[l.HistoryStart])
+		start, inner := SidebarContentBounds(30)
+		end := start + inner
+		require.That(t, ansi.Cut(row, end-4, end) == "12m " && ansi.StringWidth(row) == 30, row)
+		require.That(t, strings.HasSuffix(row, "┃") == (count > l.HistoryCount), row)
+		require.That(t, ansi.Cut(row, end, end+1) == " ", row)
 	}
 }
 
@@ -119,17 +135,15 @@ func TestSidebarScrollUsesDividerColor(t *testing.T) {
 		theme, err := config.LoadTheme(name)
 		require.NoError(t, err)
 		divider := sidebarDividerLines(height, theme)
-		for _, left := range []bool{true, false} {
-			ctx := SidebarContext{OnLeft: left, History: make([]string, 40), OpenCount: 15}
-			l := SidebarGeometry(height, ctx)
-			rows := sidebarRows(make([]SessionRow, ctx.OpenCount), theme, 32, height, ctx)
-			for _, y := range []int{l.OpenStart, l.OpenStart + 1, l.HistoryStart} {
-				want := strings.Replace(divider[y], "│", "┃", 1)
-				require.Thatf(t, strings.Contains(rows[y], want), "%s row %d: expected %q in %q", name, y, want, rows[y])
-			}
-			y := l.HistoryStart + l.HistoryVisible - 1
-			require.Thatf(t, strings.HasSuffix(rows[y], divider[y]), "%s track: %q", name, rows[y])
+		ctx := SidebarContext{History: make([]string, 40), OpenCount: 15}
+		l := SidebarGeometry(height, ctx)
+		rows := sidebarRows(make([]SessionRow, ctx.OpenCount), theme, 32, height, ctx)
+		for _, y := range []int{l.OpenStart, l.OpenStart + 1, l.HistoryStart} {
+			want := strings.Replace(divider[y], "│", "┃", 1)
+			require.Thatf(t, strings.Contains(rows[y], want), "%s row %d: expected %q in %q", name, y, want, rows[y])
 		}
+		y := l.HistoryStart + l.HistoryVisible - 1
+		require.Thatf(t, strings.HasSuffix(rows[y], divider[y]), "%s track: %q", name, rows[y])
 	}
 }
 
@@ -153,8 +167,8 @@ func TestSidebarHistoryViewport(t *testing.T) {
 				lit := strings.Contains(painted[layout.HistoryStart+i*SidebarHistoryRows], cardBackground(theme))
 				require.Thatf(t, lit == (i == 3), "unexpected hover at viewport row %d", i)
 			}
-			require.That(t, strings.Contains(rows[layout.HistoryStart], "│   third") && strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "│   sixth") && !strings.Contains(ansi.Strip(raw), "second"), "viewport ordinal or offset mismatch")
-			require.That(t, strings.Contains(rows[layout.HistoryStart], "│") && strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "┃"), "scrollbar does not indicate bottom position")
+			require.That(t, strings.HasPrefix(rows[layout.HistoryStart], "   third") && strings.HasPrefix(rows[layout.HistoryStart+3*SidebarHistoryRows], "   sixth") && !strings.Contains(ansi.Strip(raw), "second"), "viewport ordinal or offset mismatch")
+			require.That(t, strings.HasSuffix(rows[layout.HistoryStart], "│") && strings.HasSuffix(rows[layout.HistoryStart+3*SidebarHistoryRows], "┃"), "scrollbar does not indicate bottom position")
 		}
 		require.That(t, width != 12 || strings.Contains(rows[layout.HistoryStart+3*SidebarHistoryRows], "…"), "long history name not truncated")
 	}

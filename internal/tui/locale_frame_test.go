@@ -96,39 +96,37 @@ func TestDashboardSettingsFollowLanguage(t *testing.T) {
 // The inspector buttons are measured in the current language: English
 // " Close ×" is a cell wider than " 关闭 ×", and its last cell must close.
 func TestToolInspectorButtonsFollowLanguage(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, _ := inspectorFixture(t, 160, 40, right, writeTool())
-		m.setLanguage(i18n.English)
-		rect := inspectTarget(t, m, false)
-		require.Thatf(t, rect.w == ansi.StringWidth(" View ↗ "), "button width %d", rect.w)
-		move(m, rect.x, rect.y)
-		rows := rowsOf(m)
-		if got := ansi.Cut(rows[rect.y], rect.x, rect.x+rect.w); got != " View ↗ " {
-			t.Fatalf("button %q", got)
-		}
-		clickCell(m, rect.x+rect.w-1, rect.y)
-		require.That(t, m.inspectorOpen(), "not opened")
-		screen(m)
-		closeRect, ok := m.inspectorCloseRect()
-		if !ok || closeRect.w != 8 || !strings.Contains(rowsOf(m)[closeRect.y], " Close ×") || !strings.Contains(screen(m), "· wheel · esc") {
-			t.Fatalf("close button %+v\n%s", closeRect, screen(m))
-		}
-		require.That(t, m.pointerShapeAt(closeRect.x+closeRect.w-1, closeRect.y) == pointerHand, "last cell of Close × is not a pointer target")
-		clickCell(m, closeRect.x+closeRect.w-1, closeRect.y)
-		require.That(t, !m.inspectorOpen(), "last cell of Close × did not close")
+	m, _ := inspectorFixture(t, 160, 40, writeTool())
+	m.setLanguage(i18n.English)
+	rect := inspectTarget(t, m, false)
+	require.Thatf(t, rect.w == ansi.StringWidth(" View ↗ "), "button width %d", rect.w)
+	move(m, rect.x, rect.y)
+	rows := rowsOf(m)
+	if got := ansi.Cut(rows[rect.y], rect.x, rect.x+rect.w); got != " View ↗ " {
+		t.Fatalf("button %q", got)
+	}
+	clickCell(m, rect.x+rect.w-1, rect.y)
+	require.That(t, m.inspectorOpen(), "not opened")
+	screen(m)
+	closeRect, ok := m.inspectorCloseRect()
+	if !ok || closeRect.w != 8 || !strings.Contains(rowsOf(m)[closeRect.y], " Close ×") || !strings.Contains(screen(m), "· wheel · esc") {
+		t.Fatalf("close button %+v\n%s", closeRect, screen(m))
+	}
+	require.That(t, m.pointerShapeAt(closeRect.x+closeRect.w-1, closeRect.y) == pointerHand, "last cell of Close × is not a pointer target")
+	clickCell(m, closeRect.x+closeRect.w-1, closeRect.y)
+	require.That(t, !m.inspectorOpen(), "last cell of Close × did not close")
 
-		// Back in Chinese the narrower labels are measured again.
-		m.setLanguage(i18n.Chinese)
-		rect = inspectTarget(t, m, false)
-		move(m, rect.x, rect.y)
-		if got := ansi.Cut(rowsOf(m)[rect.y], rect.x, rect.x+rect.w); got != " 查看 ↗ " {
-			t.Fatalf("zh button %q", got)
-		}
-		clickCell(m, rect.x, rect.y)
-		screen(m)
-		closeRect, _ = m.inspectorCloseRect()
-		require.Thatf(t, closeRect.w == 7 && strings.Contains(screen(m), "· 滚轮 · esc"), "zh close %+v", closeRect)
-	})
+	// Back in Chinese the narrower labels are measured again.
+	m.setLanguage(i18n.Chinese)
+	rect = inspectTarget(t, m, false)
+	move(m, rect.x, rect.y)
+	if got := ansi.Cut(rowsOf(m)[rect.y], rect.x, rect.x+rect.w); got != " 查看 ↗ " {
+		t.Fatalf("zh button %q", got)
+	}
+	clickCell(m, rect.x, rect.y)
+	screen(m)
+	closeRect, _ = m.inspectorCloseRect()
+	require.Thatf(t, closeRect.w == 7 && strings.Contains(screen(m), "· 滚轮 · esc"), "zh close %+v", closeRect)
 }
 
 // The RECENTS tooltip's delete button is measured in the current language.

@@ -73,12 +73,8 @@ func (m *Model) resizeEdge(x, y int) (detail, ok bool) {
 	if l.detailW > 0 && x == l.detailX {
 		return true, true
 	}
-	if l.sideW > 0 {
-		// A right sidebar's divider is its first column.
-		edge := render.Variant(m.sideLeft(), l.sideW-1, m.sideX())
-		if x == edge {
-			return false, true
-		}
+	if l.sideW > 0 && x == l.sideW-1 {
+		return false, true
 	}
 	return false, false
 }
@@ -117,20 +113,9 @@ func (m *Model) moveResize(v tea.Mouse) bool {
 		return true
 	}
 	main, detail, side, _ := m.paneWidths()
-	minimum, current := minSidebar, side
-	var width int
-	switch {
-	case r.isDetail:
-		minimum, current = minDetail, detail
-		right := main + detail // the details pane's right edge
-		if m.sideLeft() {
-			right += side
-		}
-		width = right - v.X
-	case m.sideLeft():
-		width = v.X + 1
-	default:
-		width = m.width - v.X
+	minimum, current, width := minSidebar, side, v.X+1
+	if r.isDetail {
+		minimum, current, width = minDetail, detail, m.width-v.X
 	}
 	width = min(max(minimum, width), main+current-minMain)
 	if width <= 0 {

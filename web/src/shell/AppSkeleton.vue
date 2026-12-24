@@ -15,12 +15,12 @@ const groups = computed(skeletonSections)
 <template>
   <div
     role="status" data-testid="app-skeleton"
-    class="flex h-full overflow-hidden bg-bg" :class="ui.sidebarSide === 'right' && 'flex-row-reverse'"
+    class="flex h-full overflow-hidden bg-bg"
   >
     <span class="sr-only">{{ t('Connecting…', '正在连接…') }}</span>
     <div
       v-if="!narrow && !ui.sidebarHidden" aria-hidden="true"
-      class="mg-sidebar shrink-0 overflow-hidden border-line" :class="ui.sidebarSide === 'right' ? 'border-l' : 'border-r'"
+      class="mg-sidebar shrink-0 overflow-hidden border-r border-line"
       :style="{ width: ui.sidebarWidth + 'px' }"
     >
       <div class="flex h-full flex-col pb-10 motion-safe:animate-pulse max-md:pb-11">

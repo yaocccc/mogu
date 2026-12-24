@@ -25,20 +25,10 @@ func wideFixture(t *testing.T) (*Model, *fakeDaemon) {
 	return m, d
 }
 
-// wideSideFixture is a wide model with the sidebar on the given side, focused on live session "a".
-func wideSideFixture(t *testing.T, right bool) (*Model, *fakeDaemon, *tab) {
+// wideLiveFixture is a wide model focused on live session "a".
+func wideLiveFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	m, d := wideFixture(t)
-	m.opts.SidebarRight = right
 	return m, d, focusLive(t, m, d, "a")
-}
-
-// bothSides runs a sidebar test with the sidebar on the left (default) and
-// on the right.
-func bothSides(t *testing.T, test func(t *testing.T, right bool)) {
-	for _, right := range []bool{false, true} {
-		name := render.Variant(right, "right", "left")
-		t.Run(name, func(t *testing.T) { test(t, right) })
-	}
 }
 
 func sideLayout(m *Model) (render.SidebarContext, render.SidebarLayout) {
@@ -47,7 +37,7 @@ func sideLayout(m *Model) (render.SidebarContext, render.SidebarLayout) {
 	return ctx, render.SidebarGeometry(m.height, ctx)
 }
 
-func TestSidebarIsOnTheLeftByDefaultAndRightOnRequest(t *testing.T) {
+func TestSidebarIsOnTheLeft(t *testing.T) {
 	m, d := wideFixture(t)
 	focusLive(t, m, d, "a")
 	rows := strings.Split(screen(m), "\n")
@@ -56,20 +46,11 @@ func TestSidebarIsOnTheLeftByDefaultAndRightOnRequest(t *testing.T) {
 	}
 	last := rows[len(rows)-1]
 	require.Thatf(t, strings.HasSuffix(strings.TrimRight(ansi.Strip(last), " "), "┘"), "editor frame not at the right edge: %q", last)
-	m.opts.SidebarRight = true
-	rows = strings.Split(screen(m), "\n")
-	if c := strings.LastIndex(rows[0], "project"); c < 0 || ansi.StringWidth(rows[0][:c]) < 90 {
-		t.Fatalf("project header not in a right sidebar: %q", rows[0])
-	}
-	require.Thatf(t, strings.Contains(rows[len(rows)-1], "┘") && strings.Index(rows[len(rows)-1], "└") == 0, "editor frame not at the left edge: %q", rows[len(rows)-1])
 }
 
-func TestSidebarTargets(t *testing.T) { bothSides(t, testSidebarTargets) }
-
-func testSidebarTargets(t *testing.T, right bool) {
+func TestSidebarTargets(t *testing.T) {
 	m, d := wideFixture(t)
 	m.acceptLive(nil) // These sessions are started after connecting.
-	m.opts.SidebarRight = right
 	focusLive(t, m, d, "a")
 	drain(t, m, event(m, proto.EventSessionsLive, proto.SessionsLive{Sessions: []proto.SessionInfo{
 		{Session: "a", LogicalID: "a", Title: "Alpha", File: "/sessions/a.jsonl", Cwd: "/project", Status: proto.StatusIdle, Phase: proto.PhaseLive},
@@ -82,7 +63,7 @@ func testSidebarTargets(t *testing.T, right bool) {
 		{LogicalID: "b", File: "/sessions/b.jsonl", Name: "Beta", Cwd: "/project", Modified: now.UnixMilli()},
 	}
 	_, layout := sideLayout(m)
-	x := m.sideX() + 3
+	const x = 3
 	rows := strings.Split(screen(m), "\n")
 	// Threaded RECENTS: newest family first, the child indented under its parent.
 	want := []string{"Beta", "Old talk", "↳ Child talk"}
@@ -137,22 +118,19 @@ func testSidebarTargets(t *testing.T, right bool) {
 	drain(t, m, m.call(request{method: proto.MethodProjectsList}, nil))
 	drain(t, m, m.update(tea.MouseClickMsg{X: x, Y: layout.ProjectRow, Button: tea.MouseLeft}))
 	require.That(t, m.picker != nil, "project header did not open the project list")
-	if b := m.pickerBox(); b.x < m.sideX() || b.x+b.width > m.sideX()+m.lay.sideW || b.y != layout.ProjectRow+1 {
-		t.Fatalf("project list not anchored under the header: %+v side=%d", b, m.sideX())
+	if b := m.pickerBox(); b.x < 0 || b.x+b.width > m.lay.sideW || b.y != layout.ProjectRow+1 {
+		t.Fatalf("project list not anchored under the header: %+v", b)
 	}
 }
 
-func TestSidebarWheel(t *testing.T) { bothSides(t, testSidebarWheel) }
-
-func testSidebarWheel(t *testing.T, right bool) {
-	m, _, _ := wideSideFixture(t, right)
+func TestSidebarWheel(t *testing.T) {
+	m, _, _ := wideLiveFixture(t)
 	for i := range 30 {
 		m.recent = append(m.recent, proto.SessionSummary{File: "/s/" + itoa(i) + ".jsonl", Name: "talk " + itoa(i), Modified: int64(1000 - i)})
 	}
 	drain(t, m, recentButton(t, m, render.HistoryMore))
 	_, layout := sideLayout(m)
-	x := m.sideX() + 3
-	m.update(tea.MouseWheelMsg{X: x, Y: layout.HistoryStart, Button: tea.MouseWheelDown})
+	m.update(tea.MouseWheelMsg{X: 3, Y: layout.HistoryStart, Button: tea.MouseWheelDown})
 	_, l := sideLayout(m)
 	require.Thatf(t, l.HistoryOffset == 3, "history did not scroll: %+v", l)
 }
@@ -161,16 +139,14 @@ func hoverRecentDelete(t *testing.T, m *Model) (x, y, width int) {
 	t.Helper()
 	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
 	_, layout := sideLayout(m)
-	move(m, m.sideX()+3, layout.HistoryStart)
+	move(m, 3, layout.HistoryStart)
 	box, ok := m.sidebarTooltipBox()
 	require.That(t, ok, "no tooltip")
 	return box.deleteRect()
 }
 
-func TestSidebarDeleteFromTooltip(t *testing.T) { bothSides(t, testSidebarDeleteFromTooltip) }
-
-func testSidebarDeleteFromTooltip(t *testing.T, right bool) {
-	m, _, _ := wideSideFixture(t, right)
+func TestSidebarDeleteFromTooltip(t *testing.T) {
+	m, _, _ := wideLiveFixture(t)
 	dx, dy, _ := hoverRecentDelete(t, m)
 	m.update(tea.MouseMotionMsg{X: dx + 1, Y: dy})
 	mustContain(t, m, "删除")
@@ -282,39 +258,20 @@ func TestAssistantStatsFrozenAfterRun(t *testing.T) {
 	mustContain(t, m, "↓6 · 3s", "✓ 1 turn")
 }
 
-func TestSidebarSettingMovesAndSaves(t *testing.T) {
-	m, d := wideFixture(t)
-	focusLive(t, m, d, "a")
-	p := openSetting(t, m)
-	p.selectValue("sidebar")
-	press(t, m, key(tea.KeyEnter))
-	require.That(t, m.opts.SidebarRight && m.sideX() == m.width-m.lay.sideW, "sidebar not moved right")
-	if p, err := config.ReadPreferences().SidebarPosition(); p != "right" || err != nil {
-		t.Fatal(p, err)
-	}
-	press(t, m, key(tea.KeyEnter))
-	if p, _ := config.ReadPreferences().SidebarPosition(); m.opts.SidebarRight || m.sideX() != 0 || p != "left" {
-		t.Fatal("sidebar not moved left")
-	}
-	noRequest(t, d)
-}
-
 // The tooltip's 删除 is muted, then uses the text colour on hover,
 // never the error colour.
 func TestDeleteLabelIsNotRed(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, _, _ := wideSideFixture(t, right)
-		dx, dy, _ := hoverRecentDelete(t, m)
-		th := m.opts.Theme
-		m.update(tea.MouseMotionMsg{X: dx - 1, Y: dy})
-		if v := m.View().Content; !strings.Contains(v, paint(m.recentDeleteLabel(), th.Muted)) || strings.Contains(v, paint(m.recentDeleteLabel(), th.Error)) {
-			t.Fatal("delete label not muted near the button")
-		}
-		m.update(tea.MouseMotionMsg{X: dx + 1, Y: dy})
-		if v := m.View().Content; !strings.Contains(v, paint(m.recentDeleteLabel(), th.Text)) || strings.Contains(v, paint(m.recentDeleteLabel(), th.Error)) {
-			t.Fatal("delete label not text-coloured under the pointer")
-		}
-	})
+	m, _, _ := wideLiveFixture(t)
+	dx, dy, _ := hoverRecentDelete(t, m)
+	th := m.opts.Theme
+	m.update(tea.MouseMotionMsg{X: dx - 1, Y: dy})
+	if v := m.View().Content; !strings.Contains(v, paint(m.recentDeleteLabel(), th.Muted)) || strings.Contains(v, paint(m.recentDeleteLabel(), th.Error)) {
+		t.Fatal("delete label not muted near the button")
+	}
+	m.update(tea.MouseMotionMsg{X: dx + 1, Y: dy})
+	if v := m.View().Content; !strings.Contains(v, paint(m.recentDeleteLabel(), th.Text)) || strings.Contains(v, paint(m.recentDeleteLabel(), th.Error)) {
+		t.Fatal("delete label not text-coloured under the pointer")
+	}
 }
 
 // hover moves the pointer like a terminal motion report and returns the
@@ -331,13 +288,11 @@ func wantShape(t *testing.T, m *Model, x, y int, want, where string) {
 	require.Thatf(t, got == want, "%s (%d,%d): pointer %q, want %q", where, x, y, got, want)
 }
 
-func TestPointerOverDeleteButtons(t *testing.T) { bothSides(t, testPointerOverDelete) }
-
-func testPointerOverDelete(t *testing.T, right bool) {
-	m, d, _ := wideSideFixture(t, right)
+func TestPointerOverDeleteButtons(t *testing.T) {
+	m, d, _ := wideLiveFixture(t)
 	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
 	_, layout := sideLayout(m)
-	wantShape(t, m, m.sideX()+3, layout.HistoryStart, pointerHand, "history row")
+	wantShape(t, m, 3, layout.HistoryStart, pointerHand, "history row")
 	box, ok := m.sidebarTooltipBox()
 	require.That(t, ok, "no tooltip")
 	dx, dy, dw := box.deleteRect()
@@ -358,8 +313,7 @@ func testPointerOverDelete(t *testing.T, right bool) {
 	require.Thatf(t, strings.Contains(ansi.Strip(strings.Split(screen(m), "\n")[del]), "删除"), "row %d is not the delete action", del)
 	require.That(t, b.moreActionAt(b.start, x+1, del) == 2, "hit test does not resolve the delete action")
 	wantShape(t, m, x+1, del, pointerHand, "project 删除")
-	outside := render.Variant(right, b.x-3, b.x+b.width+2)
-	wantShape(t, m, outside, b.y+b.height+1, pointerText, "outside the dropdown")
+	wantShape(t, m, b.x+b.width+2, b.y+b.height+1, pointerText, "outside the dropdown")
 	m.picker = nil
 	// The delete confirmation popup: its body is a target, outside is not.
 	m.push(m.confirm("", "删除会话", "永久删除？", func(*Model) tea.Cmd { return nil }))
@@ -369,13 +323,11 @@ func testPointerOverDelete(t *testing.T, right bool) {
 	wantShape(t, m, m.lay.mainX+g.x+1, max(0, g.y-2), pointerText, "above the popup")
 }
 
-func TestPointerRulesForInteractiveTargets(t *testing.T) { bothSides(t, testPointerRules) }
-
-func testPointerRules(t *testing.T, right bool) {
-	m, _, _ := wideSideFixture(t, right)
+func TestPointerRulesForInteractiveTargets(t *testing.T) {
+	m, _, _ := wideLiveFixture(t)
 	m.recent = []proto.SessionSummary{{File: "/sessions/old.jsonl", Name: "Old talk", Modified: 1}}
 	ctx, layout := sideLayout(m)
-	sx := m.sideX() + 3
+	const sx = 3
 	wantShape(t, m, sx, layout.ProjectRow, pointerHand, "project header")
 	if ctx.ProjectCwd != "" {
 		wantShape(t, m, sx, layout.ProjectRow+1, pointerHand, "project path")
@@ -392,8 +344,7 @@ func testPointerRules(t *testing.T, right bool) {
 	wantShape(t, m, start, m.height-1, pointerHand, "daemon button")
 	wantShape(t, m, start+inner-1, m.height-1, pointerHand, "settings button")
 	wantShape(t, m, start+inner/2, m.height-1, pointerText, "footer gap")
-	border := render.Variant(right, m.sideX(), m.sideX()+m.lay.sideW-1)
-	wantShape(t, m, border, layout.ProjectRow, pointerResize, "sidebar border")
+	wantShape(t, m, m.lay.sideW-1, layout.ProjectRow, pointerResize, "sidebar border")
 	// Main pane: transcript blank space and the editor are text, the footer
 	// model is a target.
 	mx := m.lay.mainX
@@ -412,7 +363,7 @@ func TestPointerEmitsOSC22OnlyOnChangeAndResetsOnQuit(t *testing.T) {
 	focusLive(t, m, d, "a")
 	require.That(t, m.updatePointer() == nil, "pointer shape sent before any mouse event")
 	_, layout := sideLayout(m)
-	m.side.pointerKnown, m.side.pointerX, m.side.pointerY = true, m.sideX()+3, layout.NewRow
+	m.side.pointerKnown, m.side.pointerX, m.side.pointerY = true, 3, layout.NewRow
 	cmd := m.updatePointer()
 	require.That(t, cmd != nil, "no OSC 22 for a new shape")
 	if msg, ok := cmd().(tea.RawMsg); !ok || msg.Msg != ansi.SetPointerShape(pointerHand) {

@@ -41,8 +41,8 @@ describe('settings dialog', () => {
     expect(ui.ui.showThinking).toBe(false)
     expect(prefs.loadPref('showThinking', null)).toBe(false)
     await w.get('[data-testid="settings-tab-sidebar"]').trigger('click')
-    await option('', 'Right').trigger('click')
-    expect(prefs.loadPref('sidebarSide', null)).toBe('right')
+    expect(w.find('[data-testid="sidebar-order-panel"]').exists()).toBe(true)
+    expect(w.findAll('[data-testid="settings-sidebar"] [role="radio"]')).toHaveLength(0)
     await w.get('[data-testid="settings-tab-appearance"]').trigger('click')
     await w.find('[data-theme-option="nord"]').trigger('click')
     expect(prefs.loadPref('theme', null)).toBe('nord')
@@ -59,15 +59,17 @@ describe('settings dialog', () => {
     await w.find('[data-close]').trigger('click')
     expect(w.emitted('close')).toHaveLength(1)
     w.unmount()
-    expect([i18n.language.value, ui.ui.theme, ui.ui.sidebarSide, ui.ui.showThinking]).toEqual(['zh', 'nord', 'right', false])
+    expect([i18n.language.value, ui.ui.theme, ui.ui.showThinking]).toEqual(['zh', 'nord', false])
 
-    // A fresh page load reads the saved values.
+    // A fresh page load reads the saved values and ignores an obsolete sidebarSide.
+    prefs.savePref('sidebarSide', 'right')
     vi.resetModules()
     const i18n2 = await import('@/lib/i18n')
     const ui2 = await import('@/stores/ui')
     i18n2.language.value = 'en'
     ui2.loadUIPrefs()
-    expect([i18n2.language.value, ui2.ui.theme, ui2.ui.sidebarSide, ui2.ui.showThinking, ui2.ui.columnWidth]).toEqual(['zh', 'nord', 'right', false, 1200])
+    expect([i18n2.language.value, ui2.ui.theme, ui2.ui.showThinking, ui2.ui.columnWidth]).toEqual(['zh', 'nord', false, 1200])
+    expect('sidebarSide' in ui2.ui).toBe(false)
   })
 
   it('Esc closes without undoing anything', async () => {

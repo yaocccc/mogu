@@ -8,7 +8,6 @@ import { call, connection, onEvent } from '@/stores/connection'
 import { bindingKey } from '@/stores/modelPreviews'
 import { summaryWidgets, widgetTitle } from '@/stores/pluginWidgets'
 import { activeTab } from '@/stores/sessions'
-import { ui } from '@/stores/ui'
 import { Icon, IconButton, Popover, Spinner } from '@/ui'
 import SummaryPin from './SummaryPin.vue'
 import { summaryState } from './summaryState'
@@ -87,9 +86,9 @@ watch(panel, (el, _, cleanup) => {
   observer.observe(area)
   cleanup(() => observer.disconnect())
 })
-// The header can also move without resizing the message area.
-watch([() => ui.sidebarSide, () => props.obscured], () => {
-  if (open.value && !props.obscured) popover.value?.place()
+// Re-anchor when the header becomes visible again after the mobile drawer closes.
+watch(() => props.obscured, obscured => {
+  if (open.value && !obscured) popover.value?.place()
 }, { flush: 'post' })
 
 function close() {
@@ -209,7 +208,7 @@ watch([activeTab, available, readable, presentation, () => activeTab.value?.logi
 <template>
   <Popover
     v-if="available" ref="popover" :open="open" inline :pinned="presentation.pinned" align="end" :gap="gap"
-    :width="`min(20rem, 80vw, ${room?.width ?? 320}px)`" class="pointer-events-auto order-last shrink-0"
+    :width="`min(20rem, 80vw, ${room?.width ?? 320}px)`" class="pointer-events-auto shrink-0"
     :class="{ invisible: obscured }" :panel-class="visible ? 'group/summary overflow-visible! pointer-events-auto' : 'invisible'" :escape="false"
     @update:open="close"
   >

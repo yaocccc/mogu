@@ -93,7 +93,7 @@ func (m *Model) sidebarTooltipBox() (sidebarTooltip, bool) {
 		return sidebarTooltip{}, false
 	}
 	box := sidebarTooltip{
-		x:     render.Variant(m.sideLeft(), m.lay.sideW-3, max(0, m.sideX()-width+3)),
+		x:     m.lay.sideW - 3,
 		width: width, entry: &entry, deleteLabel: m.recentDeleteLabel(),
 	}
 	// A parked workspace's logical rows belong to its daemon, not the active chat.

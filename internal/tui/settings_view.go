@@ -187,9 +187,6 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 		g.optionRight = g.optionLeft + width
 		rows := m.settingRows(p, *g, width, true)
 		rows = paintWrapped(append(rows, ""), p.options[p.selected].hint, width, t.Muted)
-		if p.settings.group == "terminal" {
-			rows = append(rows, paint(m.keyLabel("mogu.terminal.toggle")+m.tr(" show/hide terminal", " 显示/隐藏终端"), t.Muted))
-		}
 		return rows
 	case *themePage:
 		if width >= 39 {
@@ -250,8 +247,6 @@ func (m *Model) settingsHelp(p *popup, width int) string {
 		act := m.tr("switch", "切换")
 		if value == "theme" || value == "daemon" {
 			act = m.tr("open", "打开")
-		} else if isTerminalSizeSetting(value) {
-			act = "+5% · [ ] -/+5%"
 		}
 		help = m.keyLabel("tui.select.confirm") + " " + act + " · " + cancel + m.tr(" close", " 关闭")
 	}

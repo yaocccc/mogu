@@ -2,7 +2,6 @@ package render
 
 import (
 	"fmt"
-	"iter"
 	"net/url"
 	"sort"
 	"strings"
@@ -21,14 +20,12 @@ type messageTarget struct {
 	foldID          string
 	foldOffset      int
 	copyOnly        bool
-	imagePath       string
 }
 
 // MessageAction distinguishes code buttons from openable destinations.
 // Code is never passed to the link or file resolver.
 type MessageAction struct {
 	Text       string
-	ImagePath  string // only assistant destinations eligible for daemon preview
 	FoldID     string
 	FoldOffset int // rows from the code header to this control
 	CopyOnly   bool
@@ -45,7 +42,7 @@ func (d Document) MessageTargetAt(row, cell int) (MessageAction, bool) {
 		s := d.messageTargets[i]
 		if s.row == row && s.start <= cell {
 			return MessageAction{
-				Text: s.target, ImagePath: s.imagePath, FoldID: s.foldID, FoldOffset: s.foldOffset,
+				Text: s.target, FoldID: s.foldID, FoldOffset: s.foldOffset,
 				CopyOnly: s.copyOnly, Start: s.start, End: s.end,
 			}, true
 		}
@@ -180,34 +177,6 @@ func (d *Document) decorateCode(rows []string, labels []codeLabel, top, left, wi
 	})
 }
 
-func messageTokens(source string, assistant bool, joins map[string]rune) iter.Seq[string] {
-	if !assistant || !strings.Contains(source, "`") {
-		return strings.FieldsFuncSeq(source, tokenSeparator)
-	}
-	return func(yield func(string) bool) {
-		code := false
-		for part := range strings.SplitSeq(source, "`") {
-			if code && previewPath(part) != "" {
-				for i, r := range part {
-					if tokenSeparator(r) {
-						joins[part[:i]] = r
-					}
-				}
-				if !yield(part) {
-					return
-				}
-			} else {
-				for token := range strings.FieldsFuncSeq(part, tokenSeparator) {
-					if !yield(token) {
-						return
-					}
-				}
-			}
-			code = !code
-		}
-	}
-}
-
 func tokenSeparator(r rune) bool {
 	return unicode.IsSpace(r) || strings.ContainsRune("`\"'<>[](){}*,;|，。！？；：（）【】《》「」、“”‘’", r)
 }
@@ -244,14 +213,11 @@ func markdownDestination(raw string) string {
 // Inspect renderer-generated OSC 8 before framing and consume it (don't let
 // the terminal open arbitrary schemes). For ordinary paths, require an exact
 // source token to avoid manufacturing destinations by joining unrelated lines.
-func messageRows(source string, rows []string, labels []codeLabel, assistant bool) ([]string, []messageTarget) {
+func messageRows(source string, rows []string, labels []codeLabel) ([]string, []messageTarget) {
 	candidates := map[string][]int{}
 	lengths := map[int]bool{}
 	count := 0
-	// In assistant inline code the entire path can contain spaces or
-	// parentheses. Keep these separators only inside exact source paths.
-	joins := map[string]rune{}
-	for token := range messageTokens(Clean(source), assistant, joins) {
+	for token := range strings.FieldsFuncSeq(Clean(source), tokenSeparator) {
 		if s := plainTarget(token); s != "" {
 			candidates[s] = append(candidates[s], count)
 			lengths[len(s)] = true
@@ -291,7 +257,6 @@ func messageRows(source string, rows []string, labels []codeLabel, assistant boo
 		}
 		return last
 	}
-	codeEnd := 0
 	flush := func() {
 		raw := strings.TrimRight(word.String(), ".:!?")
 		// Only ASCII punctuation was trimmed. It may occupy a separate row.
@@ -310,13 +275,8 @@ func messageRows(source string, rows []string, labels []codeLabel, assistant boo
 				first, start = first+1, ends[first]
 				continue
 			}
-			spans := parts[first:last]
-			token := raw[start:ends[last-1]]
-			if assistant && spans[0].row >= codeEnd {
-				spans = markImagePath(spans, token)
-			}
-			for _, p := range spans {
-				p.target = token
+			for _, p := range parts[first:last] {
+				p.target = raw[start:ends[last-1]]
 				targets = append(targets, p)
 			}
 			first, start = last, ends[last-1]
@@ -325,8 +285,9 @@ func messageRows(source string, rows []string, labels []codeLabel, assistant boo
 		word.Reset()
 	}
 	var cleaned []string
-	var link, imagePath string
+	var link string
 	var inLink bool
+	codeEnd := 0
 	for y, row := range rows {
 		if len(labels) > 0 && labels[0].row == y {
 			// A language tag may itself resemble a path. Headers are UI only.
@@ -345,28 +306,18 @@ func messageRows(source string, rows []string, labels []codeLabel, assistant boo
 			// Count the inset without splitting a path across wrapped rows.
 			x, row = 1, row[1:]
 		}
-		// A wide character can wrap with one padding cell left on the
-		// preceding row. Delay splitting at a space until we know it
-		// isn't trailing padding. match still requires an exact source token.
-		space, inline, lastInline := false, false, false
 		for s, cells := range sequences(row) {
 			if params, ok := strings.CutPrefix(s, "\x1b]8;"); ok {
 				flush()
 				_, raw, _ := strings.Cut(params, ";")
 				raw = strings.TrimSuffix(strings.TrimSuffix(raw, "\a"), "\x1b\\")
 				inLink, link = raw != "", markdownDestination(raw)
-				if assistant {
-					imagePath = previewPath(link)
-				}
 				continue
 			}
 			if hasOSC {
 				out.WriteString(s)
 			}
 			if cells == 0 {
-				// Inline code can touch adjacent prose without whitespace.
-				// Only inline code has a background before framing.
-				inline = assistant && y >= codeEnd && (strings.Contains(s, ";48;2;") || strings.HasPrefix(s, "\x1b[48;"))
 				continue
 			}
 			if inLink {
@@ -375,20 +326,13 @@ func messageRows(source string, rows []string, labels []codeLabel, assistant boo
 					if i >= 0 && targets[i].target == link && targets[i].row == y && targets[i].end == x {
 						targets[i].end += cells
 					} else {
-						targets = append(targets, messageTarget{row: y, start: x, end: x + cells, target: link, imagePath: imagePath})
+						targets = append(targets, messageTarget{row: y, start: x, end: x + cells, target: link})
 					}
 				}
 			} else if len(candidates) > 0 {
 				r, _ := utf8.DecodeRuneInString(s)
-				if space || x > 0 && inline != lastInline && !tokenSeparator(r) {
+				if tokenSeparator(r) {
 					flush()
-				}
-				split := tokenSeparator(r) && (!inline || joins[word.String()] != r)
-				space = split && r == ' '
-				if split {
-					if !space {
-						flush()
-					}
 				} else {
 					word.WriteString(s)
 					i := len(parts) - 1
@@ -401,7 +345,6 @@ func messageRows(source string, rows []string, labels []codeLabel, assistant boo
 					}
 				}
 			}
-			lastInline = inline
 			x += cells
 		}
 		if hasOSC {

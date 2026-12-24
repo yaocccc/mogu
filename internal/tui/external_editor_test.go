@@ -14,7 +14,7 @@ func TestExternalDraftEditor(t *testing.T) {
 	const before = "初稿\n\n"
 	for _, scenario := range []string{"changed", "unchanged", "failed", "invalid", "stale", "closed", "switched"} {
 		t.Run(scenario, func(t *testing.T) {
-			m, tb := inspectorFixture(t, 120, 30, false)
+			m, tb := inspectorFixture(t, 120, 30)
 			exe, err := os.Executable()
 			require.NoError(t, err)
 			t.Setenv("EDITOR", "'"+exe+"'")

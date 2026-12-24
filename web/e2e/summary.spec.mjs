@@ -98,7 +98,7 @@ for (const phone of [false, true]) {
     await page.getByTestId('transcript').getByText('Plan ready', { exact: true }).waitFor()
     await trigger.waitFor()
     assert.equal(reads.length, 0)
-    async function checkRightmost(side) {
+    async function checkRightmost() {
       await trigger.waitFor()
       const title = await header.getByTestId('tab-title').boundingBox()
       const toggle = await header.getByTestId(phone ? 'show-sidebar' : 'hide-sidebar').boundingBox()
@@ -117,7 +117,7 @@ for (const phone of [false, true]) {
         const box = await other.boundingBox()
         assert.ok(box.x + box.width <= button.x)
       }
-      assert.ok(side === 'right' ? toggle.x >= title.x + title.width : toggle.x + toggle.width <= title.x)
+      assert.ok(toggle.x + toggle.width <= title.x)
       assert.ok(button.x >= title.x + title.width && button.x + button.width <= page.viewportSize().width)
       assert.ok(button.x >= toggle.x + toggle.width, `Summary starts at ${button.x}, sidebar toggle ends at ${toggle.x + toggle.width}`)
       const right = await header.evaluate(el => el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight))
@@ -158,7 +158,7 @@ for (const phone of [false, true]) {
       assert.ok(gap >= 0 && gap <= (phone ? 21 : 17), `Summary gap: ${gap}`)
       assert.ok(bounds.height > 40 && bounds.y + bounds.height < bottom.y, `Summary bottom ${bounds.y + bounds.height}, composer ${bottom.y}`)
     }
-    const edge = await checkRightmost('left')
+    const edge = await checkRightmost()
     assert.equal(await pin.count(), 0)
     const before = await transcript.boundingBox()
     if (phone) await trigger.tap({ position: edge })
@@ -315,13 +315,12 @@ for (const phone of [false, true]) {
     }
     const beforeReload = reads.length
     await page.evaluate(() => {
-      localStorage.setItem('mogu.web.v1:pref:sidebarSide', '"right"')
+      localStorage.setItem('mogu.web.v1:pref:sidebarSide', '"right"') // obsolete preference
       localStorage.setItem('mogu.web.v1:pref:summaryPinned', 'true') // obsolete preference
     })
     await page.reload()
     await transcript.getByText('Plan ready', { exact: true }).waitFor()
-    // The phone's drawer toggle stays on the left even for a right drawer.
-    await checkRightmost(phone ? 'left' : 'right')
+    await checkRightmost()
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
     assert.equal(await panel.count(), 0)
     assert.equal(reads.length, beforeReload)

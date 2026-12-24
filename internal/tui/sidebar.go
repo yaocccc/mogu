@@ -524,19 +524,13 @@ func (m *Model) cardStatus(t *tab) string {
 	return "idle"
 }
 
-// sideX is the sidebar's first screen column; sideW its width.
-func (m *Model) sideX() int {
-	return render.Variant(m.sideLeft() || m.lay.fullSide, 0, m.width-m.lay.sideW)
-}
-
-// sideContentX returns the screen bounds of the sidebar's content cells.
+// sideContent returns the screen bounds of the sidebar's content cells.
 func (m *Model) sideContent() (start, width int) {
-	s, w := render.SidebarContentBounds(m.lay.sideW, m.sideLeft() || m.lay.fullSide)
-	return m.sideX() + s, w
+	return render.SidebarContentBounds(m.lay.sideW)
 }
 
 func (m *Model) inSide(x int) bool {
-	return m.lay.sideW > 0 && x >= m.sideX() && x < m.sideX()+m.lay.sideW
+	return x >= 0 && x < m.lay.sideW
 }
 
 func (m *Model) inSideContent(x int) bool {
@@ -571,7 +565,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	s := m.sideChoices()
 	ws := m.sidebarScope()
 	ctx := render.SidebarContext{
-		OnLeft: m.sideLeft() || m.lay.fullSide, Home: ws.info.Home,
+		Home:         ws.info.Home,
 		HomeSelected: m.showDashboard(m.cur),
 		NewKey:       m.keyLabel("app.session.new"),
 		HomeKey:      m.keyLabel("mogu.session.home"),

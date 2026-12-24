@@ -63,7 +63,7 @@ func (m *Model) toastAt(x, y int) bool {
 	return m.lay.toast.contains(x-m.lay.mainX, y) && m.toastActive(time.Now())
 }
 
-// Intercept mouse input before even the image viewer and terminal pane.
+// Intercept mouse input before any pane or overlay.
 // A drag started elsewhere still belongs to its original target.
 func (m *Model) toastMouse(msg tea.MouseMsg) bool {
 	v := msg.Mouse()

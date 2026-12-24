@@ -82,12 +82,7 @@ func clickProjectFormButton(t *testing.T, m *Model, label string) {
 }
 
 func TestProjectDropdownSwitchAddAndManage(t *testing.T) {
-	bothSides(t, testProjectDropdown)
-}
-
-func testProjectDropdown(t *testing.T, right bool) {
 	m, d := wideFixture(t)
-	m.opts.SidebarRight = right
 	projectDaemon(d, []proto.Project{{Name: "alpha", Cwd: "/home/u/alpha", LastUsed: 2}, {Name: "project", Cwd: "/project", LastUsed: 1}})
 	d.on(proto.MethodFSDirs, func(f proto.Frame) (any, *proto.Error) {
 		return proto.FSDirsResult{Dir: "/srv", Entries: []string{".hidden", "beta", "bin"}}, nil
@@ -104,7 +99,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodProjectsList, nil)
 	b := m.pickerBox()
-	require.Thatf(t, m.picker != nil && b.x >= m.sideX() && b.x+b.width <= m.sideX()+m.lay.sideW, "dropdown not in the sidebar: %+v side=%d", b, m.sideX())
+	require.Thatf(t, m.picker != nil && b.x >= 0 && b.x+b.width <= m.lay.sideW, "dropdown not in the sidebar: %+v", b)
 	mustContain(t, m, "alpha", "~/alpha", "+ 添加项目…")
 	// Switch: RECENTS, branch and drafts follow; the project becomes recent.
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
@@ -149,7 +144,7 @@ func testProjectDropdown(t *testing.T, right bool) {
 	m.picker.selected = 2
 	press(t, m, key(tea.KeyRight), key(tea.KeyDown), key(tea.KeyEnter))
 	require.That(t, m.form != nil && m.form.rename != nil, "rename form not opened")
-	if b := m.formBox(); b.x < m.sideX() || b.x+b.width > m.sideX()+m.lay.sideW {
+	if b := m.formBox(); b.x < 0 || b.x+b.width > m.lay.sideW {
 		t.Fatalf("rename form not in the sidebar: %+v", b)
 	}
 	press(t, m, key('u', tea.ModCtrl))
@@ -205,15 +200,13 @@ func TestProjectListUnavailable(t *testing.T) {
 }
 
 func TestProjectDropdownAddCentresBesideInspector(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, _ := inspectorFixture(t, 160, 40, right, writeTool())
-		clickInspectTarget(t, m, false)
-		m.openProjectForm(false, nil)
-		screen(m)
-		require.That(t, m.lay.sideW > 0 && m.lay.detailW > 0, "expected sidebar and inspector")
-		b := m.formBox()
-		require.Thatf(t, b.x == m.lay.mainX+(m.lay.mainW-b.width)/2, "add form not centred beside inspector: %+v, main=%d+%d", b, m.lay.mainX, m.lay.mainW)
-	})
+	m, _ := inspectorFixture(t, 160, 40, writeTool())
+	clickInspectTarget(t, m, false)
+	m.openProjectForm(false, nil)
+	screen(m)
+	require.That(t, m.lay.sideW > 0 && m.lay.detailW > 0, "expected sidebar and inspector")
+	b := m.formBox()
+	require.Thatf(t, b.x == m.lay.mainX+(m.lay.mainW-b.width)/2, "add form not centred beside inspector: %+v, main=%d+%d", b, m.lay.mainX, m.lay.mainW)
 }
 
 func TestProjectDropdownFitsSmallScreens(t *testing.T) {

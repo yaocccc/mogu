@@ -1,14 +1,12 @@
 package tui
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
 )
 
@@ -58,13 +56,7 @@ func init() {
 		}},
 		{"abort", text{}, text{"Abort the current run", "中止当前运行"}, func(m *Model, _ string) tea.Cmd { return m.abort() }},
 		{"reload", text{}, text{"Reload mogud plugins and config for every client (listen and backends need a restart)", "为所有客户端重载 mogud 插件与配置（监听地址和后端需重启）"}, (*Model).reload},
-		{"terminal", text{}, text{"Show/hide the terminal (local daemon only)", "显示/隐藏终端（仅限本机 daemon）"}, func(m *Model, arg string) tea.Cmd {
-			if arg != "" {
-				return m.warn(m.tr("/terminal takes no arguments", "/terminal 不接受参数"))
-			}
-			return m.toggleTerminal()
-		}},
-		{"setting", text{"[group]", "[分组]"}, text{"Settings: appearance, Dashboard, quota, terminal, plugins, connection and backend-tools", "设置：外观、首页、额度、终端、插件、连接与后端工具"}, (*Model).openSettings},
+		{"setting", text{"[group]", "[分组]"}, text{"Settings: appearance, Dashboard, quota, plugins, connection and backend-tools", "设置：外观、首页、额度、插件、连接与后端工具"}, (*Model).openSettings},
 		{"help", text{}, text{"Key bindings and commands", "快捷键与命令速查"}, func(m *Model, _ string) tea.Cmd { return m.openHelp() }},
 		{"quit", text{}, text{"Quit the client (the daemon and tasks keep running)", "退出客户端（daemon 与任务继续运行）"}, func(m *Model, _ string) tea.Cmd { return m.quit() }},
 	}
@@ -177,16 +169,4 @@ func (m *Model) abort() tea.Cmd {
 	p.BindingEpoch = m.cur.stopEpoch()
 	p.Operation = m.cur.runningOperation()
 	return m.call(request{method: proto.MethodSessionAbort, session: p.Session}, p)
-}
-
-// sidebarCommand saves the position chosen in Settings.
-func (m *Model) sidebarCommand(position string) tea.Cmd {
-	m.opts.SidebarRight = position == "right"
-	m.side.tooltip = nil
-	if err := config.SaveSidebarPosition(position); err != nil {
-		m.fail(fmt.Sprintf(m.tr("Sidebar moved %s, but saving failed: ", "侧栏已移到 %s，但保存失败："), position) + err.Error())
-	} else {
-		m.notice(m.tr("Sidebar position saved: ", "侧栏位置已保存：") + position)
-	}
-	return nil
 }

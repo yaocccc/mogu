@@ -91,8 +91,6 @@ func TestToastsFollowLanguage(t *testing.T) {
 	m.setLanguage(i18n.English)
 	m.requireSession()
 	require.That(t, m.toast.text == "Send a message to create a session first, or choose an existing one", m.toast.text)
-	m.sidebarCommand("right")
-	require.That(t, m.toast.text == "Sidebar position saved: right", m.toast.text)
 	m.cur.editor.SetValue("")
 	m.lastClear = time.Time{}
 	press(t, m, key('c', tea.ModCtrl))

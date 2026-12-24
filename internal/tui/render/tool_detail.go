@@ -187,7 +187,7 @@ func (v *toolDetailRenderer) tool(item view.Item) {
 		}
 	}
 	for i := range item.Images {
-		v.line(fmt.Sprintf(v.tr("[image attachment %d · open from transcript]", "[图片附件 %d · 请在对话中打开]"), i+1), v.theme.Muted)
+		v.line(fmt.Sprintf(v.tr("[image attachment %d]", "[图片附件 %d]"), i+1), v.theme.Muted)
 	}
 	if len(v.rows) == 0 {
 		v.line(v.tr("(waiting for result)", "（等待结果）"), v.theme.Muted)

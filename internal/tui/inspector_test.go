@@ -33,10 +33,9 @@ func childTool() view.Item {
 }
 
 // inspectorFixture shows items expanded in the focused tab at w×h.
-func inspectorFixture(t *testing.T, w, h int, right bool, items ...view.Item) (*Model, *tab) {
+func inspectorFixture(t *testing.T, w, h int, items ...view.Item) (*Model, *tab) {
 	t.Helper()
 	m, _ := modelFixture(t)
-	m.opts.SidebarRight = right
 	m.update(tea.WindowSizeMsg{Width: w, Height: h})
 	tb := m.cur
 	tb.snapshot.Items = items
@@ -91,10 +90,8 @@ func wheelAt(m *Model, x, y int, down bool) {
 
 func rowsOf(m *Model) []string { return strings.Split(screen(m), "\n") }
 
-func TestToolInspectorHoverOpenScrollClose(t *testing.T) { bothSides(t, testToolInspector) }
-
-func testToolInspector(t *testing.T, right bool) {
-	m, tb := inspectorFixture(t, 160, 40, right, writeTool())
+func TestToolInspectorHoverOpenScrollClose(t *testing.T) {
+	m, tb := inspectorFixture(t, 160, 40, writeTool())
 	rect := inspectTarget(t, m, false)
 	require.That(t, !strings.Contains(screen(m), m.toolInspectButton()), "button without hover")
 	before := rowsOf(m)
@@ -119,9 +116,6 @@ func testToolInspector(t *testing.T, right bool) {
 	rows = rowsOf(m)
 	require.Thatf(t, m.lay.sideW == 30 && m.lay.detailW == 53 && m.lay.mainW == 77, "panes side=%d main=%d detail=%d", m.lay.sideW, m.lay.mainW, m.lay.detailW)
 	wantX := 30 + 77
-	if right {
-		wantX = 77
-	}
 	require.That(t, m.lay.detailX == wantX, "misplaced detail pane")
 	for _, row := range rows {
 		pane := ansi.Cut(row, wantX, wantX+53)
@@ -164,7 +158,7 @@ func testToolInspector(t *testing.T, right bool) {
 // none anyway: 80×24 splits 54 + 26.
 func TestToolInspectorSplitSizes(t *testing.T) {
 	for _, c := range []struct{ w, h, side, main, detail int }{{120, 36, 0, 80, 40}, {80, 24, 0, 54, 26}, {144, 40, 30, 66, 48}} {
-		m, _ := inspectorFixture(t, c.w, c.h, false, writeTool())
+		m, _ := inspectorFixture(t, c.w, c.h, writeTool())
 		clickInspectTarget(t, m, false)
 		screen(m)
 		require.Thatf(t, m.inspectorOpen() && m.lay.sideW == c.side && m.lay.mainW == c.main && m.lay.detailW == c.detail, "%dx%d: side=%d main=%d detail=%d", c.w, c.h, m.lay.sideW, m.lay.mainW, m.lay.detailW)
@@ -175,7 +169,7 @@ func TestToolInspectorSplitSizes(t *testing.T) {
 
 // Below 60 columns the details replace the main pane and own the keys.
 func TestToolInspectorFullscreen(t *testing.T) {
-	m, tb := inspectorFixture(t, 50, 24, false, writeTool())
+	m, tb := inspectorFixture(t, 50, 24, writeTool())
 	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorFullscreen(), "not full screen")
 	rows := rowsOf(m)
@@ -204,7 +198,7 @@ func TestToolInspectorShowsFullBuiltInOutput(t *testing.T) {
 		out = append(out, fmt.Sprintf("BIG_LINE_%d", i))
 	}
 	bash := view.Item{ID: "bash-1", Role: "tool", ToolName: "bash", Arguments: raw(map[string]string{"command": "seq 30"}), HasResult: true, Text: strings.Join(out, "\n")}
-	m, tb := inspectorFixture(t, 120, 36, false, bash)
+	m, tb := inspectorFixture(t, 120, 36, bash)
 	tb.dirty = true
 	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorOpen(), "not open")
@@ -220,7 +214,7 @@ func TestToolInspectorShowsFullBuiltInOutput(t *testing.T) {
 
 // No button on folded cards, under a popup or toast, or on short screens.
 func TestToolInspectorButtonHidden(t *testing.T) {
-	m, tb := inspectorFixture(t, 72, 36, true, writeTool())
+	m, tb := inspectorFixture(t, 72, 36, writeTool())
 	rect := inspectTarget(t, m, false)
 
 	tb.expanded = false

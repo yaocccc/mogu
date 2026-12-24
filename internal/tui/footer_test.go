@@ -46,10 +46,8 @@ func openPanel(t *testing.T, m *Model) {
 	screen(m)
 }
 
-func TestModelPanelMouse(t *testing.T) { bothSides(t, testModelPanelMouse) }
-
-func testModelPanelMouse(t *testing.T, right bool) {
-	m, d, tb := wideSideFixture(t, right)
+func TestModelPanelMouse(t *testing.T) {
+	m, d, tb := wideLiveFixture(t)
 	big := bigRoute()
 	big.BackendID = "pi"
 	foreign := bigRoute()
@@ -193,14 +191,11 @@ func TestModelPanelNeverOverflows(t *testing.T) {
 	press(t, m, key('l', tea.ModCtrl))
 	expect(t, d, proto.MethodSessionModels, nil)
 	mustContain(t, m, "Fastmode", "‹ fast ›", "a-very-long-model")
-	for _, right := range []bool{false, true} {
-		m.opts.SidebarRight = right
-		for _, s := range [][2]int{{40, 12}, {80, 24}, {140, 40}} {
-			checkGeometry(t, m, s[0], s[1])
-			tb.footer.menu = 2
-			checkGeometry(t, m, s[0], s[1])
-			tb.footer.menu = 0
-		}
+	for _, s := range [][2]int{{40, 12}, {80, 24}, {140, 40}} {
+		checkGeometry(t, m, s[0], s[1])
+		tb.footer.menu = 2
+		checkGeometry(t, m, s[0], s[1])
+		tb.footer.menu = 0
 	}
 	// The wheel scrolls the list, not the transcript.
 	m.update(tea.WindowSizeMsg{Width: 140, Height: 40})

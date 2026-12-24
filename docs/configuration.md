@@ -196,7 +196,7 @@ bin/mogu --url ws://127.0.0.1:18765/ws --check
 | `PI_CODING_AGENT_DIR` | `mogud` | Pi agent directory. |
 | `CODEX_HOME` | `mogud` | Default native storage directory for Codex. |
 
-The TUI client also reads `EDITOR`/`VISUAL` (external file/link opener), `SHELL` (built-in terminal), and `LC_ALL`/`LC_MESSAGES`/`LANG` (fallback UI language when `language` is unset in `tui.json`).
+The TUI client also reads `EDITOR`/`VISUAL` (external file/link opener) and `LC_ALL`/`LC_MESSAGES`/`LANG` (fallback UI language when `language` is unset in `tui.json`).
 
 ## State directory and security
 

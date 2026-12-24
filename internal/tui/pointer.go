@@ -51,7 +51,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if m.toastAt(x, y) {
 		return pointerHand
 	}
-	if m.preview != nil || x < 0 || x >= m.width || y < 0 || y >= m.height {
+	if x < 0 || x >= m.width || y < 0 || y >= m.height {
 		return pointerText
 	}
 	if m.top() == nil && m.form != nil {
@@ -124,12 +124,8 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if _, ok := m.taskRowAt(x, y); ok {
 		return pointerHand
 	}
-	if _, ok := m.attachmentAt(x, y); ok {
-		return targetPointer(m.canPreviewImage(x, y, false))
-	}
 	// Files and links: no disk access while hovering, so every target shows
-	// the hand; a click previews an image or opens the file, and copies a
-	// missing one.
+	// the hand; a click opens the file or copies a missing one.
 	if _, ok := m.transcriptTargetAt(x, y); ok {
 		return pointerHand
 	}

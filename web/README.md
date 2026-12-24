@@ -40,7 +40,7 @@ Open the URL Vite prints (normally `http://127.0.0.1:5174/`). To deploy, run `np
 - **Responsive layout & header:** Below `48rem` (768px), the sidebar becomes a swipeable drawer (swipe from screen middle to open/close; tap session title + chevron for menu) and the composer locks to two rows (editor above attachment/model/action buttons even when unfocused; during runs shows metrics + Stop/Send). Below `64rem`, details overlay the conversation. Drag or use `←`/`→` on pane edges to resize (double-click/`Enter` resets). Click header context usage to open **Context** (runs `header.ctx_stat` or falls back to token counts; see [Command panels](../docs/plugins.md#command-panels-and-snapshots)) beside the Git branch and `+`/`−` counts (≥`48rem` also shows directory).
 - **Settings (`/setting`):** All 7 sections save immediately (plugins can add sections too):
   - **Appearance** (local): language (UI only), theme, content width (`760`/`900`/`1200`px), show thinking, Enter key.
-  - **Sidebar** (local): left/right side, drag/`↑`/`↓` ordering, and movable top/bottom divider (remembered even while a module is unavailable).
+  - **Sidebar** (local): drag/`↑`/`↓` ordering and movable top/bottom divider (remembered even while a module is unavailable).
   - **Dashboard** (local): reorder/hide Home-only activity, Git, usage, and plugin widgets; edit welcome text.
   - **Plan quota** (daemon-wide toggle & sources; local Dashboard hide): enables built-in quota (off by default); the sidebar footer and Dashboard `QUOTA` card show remaining percentages without direct browser polling (see [Plan usage and accounts](../docs/configuration.md#plan-usage-and-accounts)).
   - **Backend tools** (daemon-wide): disable or re-enable per-instance backend tools (including custom exact tool names when supported); applies when a session process starts, not to running processes (see [Backend tool settings](../docs/protocol.md#backend-tool-settings)).
@@ -70,7 +70,7 @@ Files are fetched only on click via `fs.preview` (never direct host reads) and m
 | Sending | `Enter` and Send always request `next`. `Alt+Enter` requests `steer` only when offered and route and thinking match the active request; otherwise nothing is sent. Use the buttons to cancel pending input or resume the local queue. |
 | Stop or recall | `Esc` closes an open layer/completion or stops a run in the composer. In an empty composer, `↑`/`↓` recalls sent session messages (editing resumes normal caret movement). |
 | Switch views | Pick an ACTIVE row instead of a terminal tab; closing unsubscribes without stopping the task. |
-| Copy & links | Native browser selection/clipboard and overlay scrollbars; external links open in a new tab and supported files [open in preview](#preview-files-in-assistant-replies). No OSC 52, `$EDITOR`, or embedded terminal. |
+| Copy & links | Native browser selection/clipboard and overlay scrollbars; external links open in a new tab and supported files [open in preview](#preview-files-in-assistant-replies). No OSC 52 or `$EDITOR`. |
 
 ## Develop
 
@@ -128,7 +128,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 - **响应式布局与顶栏：** 小于 `48rem`（768px）时，侧栏转为可滑动抽屉（屏幕中部左右滑开合，点会话标题下拉箭头开菜单），输入框固定两排（失焦也保持输入区在按钮上方；运行时显示统计与停止/发送）。小于 `64rem` 时详情面板覆盖对话区。拖动或用 `←`/`→` 调侧栏/详情宽度（双击/`Enter` 重置）。点击顶栏上下文用量打开「上下文」（执行 `header.ctx_stat` 或回退 token 统计；见[命令面板与快照](../docs/plugins.zh-CN.md#命令面板与快照)），其旁显示 Git 分支与 `+`/`−` 行数（≥`48rem` 另显目录）。
 - **设置（`/setting`）：** 全部 7 个分区即时保存（插件可追加分区）：
   - **外观**（本机）：界面语言、主题、内容宽度（`760`/`900`/`1200`px）、是否显示思考过程、回车行为。
-  - **侧栏**（本机）：左右位置、拖动/`↑`/`↓` 排序及可移动上下分隔线（模块暂不可用时仍记住位置）。
+  - **侧栏**（本机）：拖动/`↑`/`↓` 排序及可移动上下分隔线（模块暂不可用时仍记住位置）。
   - **首页**（本机）：排序或隐藏仅首页显示的活动、Git、用量与插件组件，编辑欢迎语。
   - **套餐额度**（daemon 全局开关与来源；首页隐藏仅本机）：启用内置额度（默认关闭），侧栏底栏与首页 `QUOTA` 卡片展示剩余百分比，浏览器不直接采集（见[套餐额度与账号](../docs/configuration.zh-CN.md#套餐额度与账号)）。
   - **后端工具**（daemon 全局）：按后端实例禁用/恢复工具（支持时可填自定义完整工具名），下次启动会话进程生效，不影响运行中进程（见[后端工具设置](../docs/protocol.zh-CN.md#后端工具设置)）。
@@ -158,7 +158,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 | 发送 | `Enter` 和发送按钮始终请求 `next`。`Alt+Enter` 仅在提供 `steer` 且路由和思考档位匹配当前请求时显式插话，否则不发送。使用按钮取消待派发输入或恢复本地队列。 |
 | 停止或回溯 | `Esc` 先关浮层/补全，在输入框无浮层时停止运行；空输入框 `↑`/`↓` 回溯本会话已发消息（编辑后恢复光标移动）。 |
 | 切换视图 | 用「活跃」行替代终端标签页；关闭仅退订，不停止任务。 |
-| 复制与链接 | 原生选区/剪贴板与浮动滚动条；外链新标签打开，支持的文件[页内预览](#预览助手回复中的文件)。无 OSC 52、`$EDITOR` 或内嵌终端。 |
+| 复制与链接 | 原生选区/剪贴板与浮动滚动条；外链新标签打开，支持的文件[页内预览](#预览助手回复中的文件)。无 OSC 52 或 `$EDITOR`。 |
 
 ### 开发与验证
 

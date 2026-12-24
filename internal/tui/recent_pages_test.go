@@ -188,7 +188,7 @@ func TestSidebarRecentScroll(t *testing.T) {
 	mustNotContain(t, m, "20/60", "^R 更多")
 	_, layout := sideLayout(m)
 	wheel := func() tea.Cmd {
-		return m.update(tea.MouseWheelMsg{X: m.sideX() + 3, Y: layout.HistoryStart, Button: tea.MouseWheelDown})
+		return m.update(tea.MouseWheelMsg{X: 3, Y: layout.HistoryStart, Button: tea.MouseWheelDown})
 	}
 	drain(t, m, wheel())
 	noQueuedRequest(t, d)

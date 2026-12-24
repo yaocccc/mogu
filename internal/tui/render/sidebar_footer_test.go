@@ -113,14 +113,12 @@ func TestSidebarFooterDaemonName(t *testing.T) {
 	// Control characters in a name never reach the terminal.
 	line := sidebarFooterLine(SidebarContext{Connected: true, DaemonName: "a\x1b[2Jb"}, 27, theme)
 	require.Thatf(t, !strings.Contains(line, "\x1b[2J"), "unsanitized name: %q", line)
-	// Both sidebar sides place the label at the content start.
-	for _, left := range []bool{true, false} {
-		ctx := SidebarContext{OnLeft: left, Connected: true, DaemonName: "cc", Usage: footerQuotas()}
-		rows := strings.Split(ansi.Strip(sidebarText(nil, theme, 30, 12, ctx)), "\n")
-		start, _ := SidebarContentBounds(30, left)
-		got := ansi.Cut(rows[11], start, start+6)
-		require.Thatf(t, got == "● cc ›", "left=%v footer %q", left, rows[11])
-	}
+	// Sidebar places the label at the content start.
+	ctx := SidebarContext{Connected: true, DaemonName: "cc", Usage: footerQuotas()}
+	rows := strings.Split(ansi.Strip(sidebarText(nil, theme, 30, 12, ctx)), "\n")
+	start, _ := SidebarContentBounds(30)
+	got := ansi.Cut(rows[11], start, start+6)
+	require.Thatf(t, got == "● cc ›", "footer %q", rows[11])
 }
 
 func TestSidebarFooterSeparatorClusters(t *testing.T) {
@@ -147,23 +145,21 @@ func TestSidebarFooterConnectionColor(t *testing.T) {
 	require.Thatf(t, strings.Contains(on, paint("●", theme.Success)) && strings.Contains(off, paint("●", theme.Error)), "dot colors: %q / %q", on, off)
 }
 
-// The footer shows without plans, on both sides, and is the last row.
+// The footer shows without plans and is always the last row.
 func TestSidebarFooterAlwaysPinned(t *testing.T) {
 	theme := testTheme()
-	for _, left := range []bool{true, false} {
-		for _, height := range []int{4, 5, 12} {
-			ctx := SidebarContext{OnLeft: left, Connected: true}
-			layout := SidebarGeometry(height, ctx)
-			rows := strings.Split(ansi.Strip(sidebarText(nil, theme, 24, height, ctx)), "\n")
-			if height < 5 {
-				require.Thatf(t, layout.UsageRow == -1, "height %d kept the footer", height)
-				continue
-			}
-			require.Thatf(t, layout.UsageRow == height-1 && strings.Contains(rows[height-1], "● ›") && strings.Contains(rows[height-1], "󰒓"), "left=%v height %d footer %+v %q", left, height, layout, rows[height-1])
-			start, _ := SidebarContentBounds(24, left)
-			got := ansi.Cut(rows[height-1], start, start+3)
-			require.Thatf(t, got == "● ›", "left=%v daemon not at content start: %q", left, rows[height-1])
+	for _, height := range []int{4, 5, 12} {
+		ctx := SidebarContext{Connected: true}
+		layout := SidebarGeometry(height, ctx)
+		rows := strings.Split(ansi.Strip(sidebarText(nil, theme, 24, height, ctx)), "\n")
+		if height < 5 {
+			require.Thatf(t, layout.UsageRow == -1, "height %d kept the footer", height)
+			continue
 		}
+		require.Thatf(t, layout.UsageRow == height-1 && strings.Contains(rows[height-1], "● ›") && strings.Contains(rows[height-1], "󰒓"), "height %d footer %+v %q", height, layout, rows[height-1])
+		start, _ := SidebarContentBounds(24)
+		got := ansi.Cut(rows[height-1], start, start+3)
+		require.Thatf(t, got == "● ›", "daemon not at content start: %q", rows[height-1])
 	}
 }
 
@@ -307,13 +303,10 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 	ctx.Usage = quotas
 	with := SidebarGeometry(30, ctx)
 	require.Thatf(t, plain.UsageRow == 29 && with.UsageRow == 29 && with.NewRow == plain.NewRow && with.HistoryStart == plain.HistoryStart, "usage row geometry: %+v / %+v", plain, with)
-	for _, left := range []bool{true, false} {
-		ctx.OnLeft = left
-		raw := strings.Split(sidebarText(make([]SessionRow, 3), theme, 36, 30, ctx), "\n")
-		require.Thatf(t, strings.HasSuffix(strings.TrimRight(ansi.Strip(raw[29]), " │"), full+"  󰒓") && !strings.Contains(raw[29], "\x1b[48;") && len(raw) == 30, "left=%v usage row %q", left, raw[29])
-		require.Thatf(t, strings.Trim(ansi.Strip(raw[28]), " │") == "", "unexpected row above usage: %q", raw[28])
-		checkWidth(t, strings.Join(raw, "\n"), 36)
-	}
+	raw := strings.Split(sidebarText(make([]SessionRow, 3), theme, 36, 30, ctx), "\n")
+	require.Thatf(t, strings.HasSuffix(strings.TrimRight(ansi.Strip(raw[29]), " │"), full+"  󰒓") && !strings.Contains(raw[29], "\x1b[48;") && len(raw) == 30, "usage row %q", raw[29])
+	require.Thatf(t, strings.Trim(ansi.Strip(raw[28]), " │") == "", "unexpected row above usage: %q", raw[28])
+	checkWidth(t, strings.Join(raw, "\n"), 36)
 	require.That(t, SidebarGeometry(4, ctx).UsageRow == -1, "tiny sidebar kept the footer row")
 	frame := planUsageFrame("Quota\x1b[31m\n now", quotas, 32, theme)
 	text := ansi.Strip(strings.Join(frame, "\n"))

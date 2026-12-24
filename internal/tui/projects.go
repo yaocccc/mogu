@@ -323,11 +323,11 @@ func (m *Model) draftPicker() bool {
 }
 
 func (m *Model) projectDialogWidth() (x, width int) {
-	px, pw := m.lay.paneX, max(1, m.width-m.lay.sideW)
+	px, pw := 0, max(1, m.width)
 	if m.draftPicker() && m.lay.mainW > 0 {
 		px, pw = m.lay.mainX, m.lay.mainW
 	} else if m.lay.sideW > 0 {
-		px, pw = m.sideX(), m.lay.sideW
+		px, pw = 0, m.lay.sideW
 	}
 	width = min(32, max(1, pw-2))
 	return px + (pw-width)/2, width

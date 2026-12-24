@@ -144,9 +144,6 @@ func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
 		return m.openInspector(t, b)
 	}
 	if released {
-		if link, ok := m.attachmentAt(x, y); ok {
-			return m.openImage(x, y, link, "")
-		}
 		if raw, ok := m.transcriptTargetAt(x, y); ok {
 			if raw.FoldID != "" {
 				// Keep the header on screen instead of following a newly exposed tail.
@@ -159,10 +156,6 @@ func (m *Model) transcriptTap(x, y int, released bool) tea.Cmd {
 				}
 				t.folds[raw.FoldID] = !t.folds[raw.FoldID]
 				return nil
-			}
-			// Without a preview an image path stays an ordinary file target.
-			if raw.ImagePath != "" && m.canPreviewImage(x, y, true) {
-				return m.openImage(x, y, render.ImageLink{}, raw.ImagePath)
 			}
 			return m.clickTarget(raw, t.cwd)
 		}

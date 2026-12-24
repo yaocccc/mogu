@@ -30,13 +30,12 @@ export function useDrawerSwipe(drawer: Ref<HTMLElement | null>) {
     progress.value = null
   }
   onBeforeUnmount(cancel)
-  watch([narrow, () => ui.sidebarSide, () => ui.drawerOpen, () => ui.layers.length, () => ui.inspector.length], cancel)
+  watch([narrow, () => ui.drawerOpen, () => ui.layers.length, () => ui.inspector.length], cancel)
 
   function start(e: TouchEvent) {
     if (gesture) cancel()
     if (!narrow.value || !drawer.value || e.touches.length !== 1 || ui.layers.length || ui.inspector.length) return
     const open = ui.drawerOpen
-    const right = ui.sidebarSide === 'right'
     const { clientX: x, clientY: y } = e.touches[0]
     // Leave both edges to system navigation; start anywhere in the content instead.
     if (x < 24 || x > window.innerWidth - 24) return
@@ -44,8 +43,7 @@ export function useDrawerSwipe(drawer: Ref<HTMLElement | null>) {
     if (!(e.target instanceof Element) || ownsGesture(e.target)) return
 
     const width = drawer.value.offsetWidth
-    // Distance toward the opening direction, and recent samples for the release speed.
-    const along = (cx: number) => (cx - x) * (right ? -1 : 1)
+    // Pull distance toward the opening direction, and recent samples for the release speed.
     const sign = open ? -1 : 1
     const position = (dx: number) => Math.max(0, Math.min(1, Number(open) + dx / width))
     const samples = [{ dx: 0, t: e.timeStamp }]
@@ -58,13 +56,13 @@ export function useDrawerSwipe(drawer: Ref<HTMLElement | null>) {
     let dragging = false
     function preview(move: PointerEvent) {
       if (move.pointerType !== 'touch' || !move.isPrimary || move.timeStamp - e.timeStamp > 400) return
-      const dx = along(move.clientX)
+      const dx = move.clientX - x
       if (sign * dx >= Math.max(DEAD, Math.abs(move.clientY - y))) progress.value = position(dx)
     }
     window.addEventListener('pointermove', preview, { capture: true, passive: true, signal })
     window.addEventListener('touchmove', move => {
       if (move.touches.length !== 1 || !move.cancelable) return cancel()
-      const dx = along(move.touches[0].clientX)
+      const dx = move.touches[0].clientX - x
       const dy = Math.abs(move.touches[0].clientY - y)
       if (!dragging) {
         if (Math.max(Math.abs(dx), dy) < DEAD) return
@@ -86,7 +84,7 @@ export function useDrawerSwipe(drawer: Ref<HTMLElement | null>) {
       if (dragging && !end.touches.length) {
         if (end.cancelable) end.preventDefault()
         const touch = end.changedTouches[0]
-        const dx = touch ? along(touch.clientX) : samples[samples.length - 1].dx
+        const dx = touch ? touch.clientX - x : samples[samples.length - 1].dx
         const base = samples.find(s => s.t >= end.timeStamp - 100) ?? samples[samples.length - 1]
         const speed = end.timeStamp > base.t ? sign * (dx - base.dx) / (end.timeStamp - base.t) : 0
         const moved = sign * dx

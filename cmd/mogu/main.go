@@ -147,17 +147,10 @@ func run(args []string, out, stderr io.Writer) error {
 			notices = append(notices, err.Error()+lang.Text(en, zh))
 		}
 	}
-	position, err := appearance.SidebarPosition()
-	opts.SidebarRight = position == "right"
-	warn(err, "; the sidebar uses the default position (left)", "；侧栏使用默认位置（左侧）")
 	opts.HiddenPluginSidebar, err = appearance.HiddenPluginSidebar()
 	warn(err, "; all plugin sidebar items are shown", "；显示全部插件侧栏项")
 	opts.LinkClick, err = appearance.LinkClick()
 	warn(err, "; clicking files and links opens them", "；点击文件和链接时打开")
-	opts.TerminalMode, err = appearance.TerminalMode()
-	warn(err, "; the terminal will float", "；终端使用悬浮模式")
-	opts.TerminalWidth, opts.TerminalHeight, err = appearance.TerminalSize()
-	warn(err, "; invalid terminal dimensions default to 85%", "；无效的终端宽度或高度按 85% 处理")
 	opts.Theme.MessageStyle, err = appearance.MessageStyle()
 	warn(err, "; messages use style2", "；消息列表使用 style2")
 	if start.notice == "" {
@@ -169,9 +162,6 @@ func run(args []string, out, stderr io.Writer) error {
 	}
 	opts.Notice = strings.Join(notices, " · ")
 	m := tui.New(ctx, c, info, start.dial, opts)
-	defer m.CloseTerminal()
-	closeImages := m.EnableImagePreview(out)
-	defer closeImages()
 	// However the program ends, never leave the terminal with a hand pointer.
 	defer fmt.Fprint(out, ansi.SetPointerShape("default"))
 	_, err = tea.NewProgram(m, tea.WithContext(ctx), tea.WithOutput(out)).Run()

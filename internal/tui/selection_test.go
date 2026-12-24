@@ -113,7 +113,7 @@ func selectionFixture(t *testing.T) (*Model, *tab) {
 		{ID: "u", Role: "user", Text: "question"},
 		{ID: "a", Role: "assistant", Text: "alpha beta gamma\n\n    indented 界é👩‍💻 tail"},
 	}
-	m, tb := inspectorFixture(t, 120, 30, false, items...)
+	m, tb := inspectorFixture(t, 120, 30, items...)
 	tb.follow = true
 	screen(m)
 	return m, tb
@@ -167,7 +167,7 @@ func TestTranscriptSelectionSnapsGraphemesBackward(t *testing.T) {
 }
 
 func TestDragNeverFoldsAndClickFoldsOnRelease(t *testing.T) {
-	m, tb := inspectorFixture(t, 160, 40, false, writeTool())
+	m, tb := inspectorFixture(t, 160, 40, writeTool())
 	x, y := cellOf(t, m, "line-30")
 	pressAt(m, x, y)
 	require.That(t, len(tb.folds) == 0, "a press folded the card")
@@ -255,7 +255,7 @@ func TestEditorPlaceholderAndFrameAreNotSelectable(t *testing.T) {
 }
 
 func TestInspectorDragCopiesDetails(t *testing.T) {
-	m, tb := inspectorFixture(t, 160, 40, false, writeTool())
+	m, tb := inspectorFixture(t, 160, 40, writeTool())
 	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorOpen(), "inspector not open")
 	screen(m)
@@ -273,7 +273,7 @@ func TestTranscriptDragScrollsAtTheEdge(t *testing.T) {
 	for i := range 60 {
 		long = append(long, "row "+itoa(i))
 	}
-	m, tb := inspectorFixture(t, 160, 24, false, view.Item{ID: "a", Role: "assistant", Text: strings.Join(long, "\n\n")})
+	m, tb := inspectorFixture(t, 160, 24, view.Item{ID: "a", Role: "assistant", Text: strings.Join(long, "\n\n")})
 	tb.offset, tb.follow = 0, false
 	screen(m)
 	x, y := cellOf(t, m, "row 0")

@@ -57,17 +57,16 @@ func TestSidebarNewSessionOpensDraft(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	focusLive(t, m, d, "a")
 	screen(m)
-	side := m.sideX()
 	// Clicking the New session row opens a local draft: no request.
 	ctx, _ := m.sidebarContext(m.height)
 	layout := render.SidebarGeometry(m.height, ctx)
-	drain(t, m, m.update(tea.MouseClickMsg{X: side + 3, Y: layout.NewRow, Button: tea.MouseLeft}))
+	drain(t, m, m.update(tea.MouseClickMsg{X: 3, Y: layout.NewRow, Button: tea.MouseLeft}))
 	noRequest(t, d)
 	require.That(t, m.sid() == "" && m.cur.unlisted() && !m.showDashboard(m.cur), "New session did not open a draft")
 }
 
 func TestUnknownExtensionLeavesTranscriptAndEditorUnchanged(t *testing.T) {
-	m, tb := inspectorFixture(t, 88, 28, true, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 40)})
+	m, tb := inspectorFixture(t, 88, 28, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 40)})
 	tb.follow = true
 	tb.editor.SetValue("draft")
 	queueFixture(&tb.snapshot.Meta, "queued preview")

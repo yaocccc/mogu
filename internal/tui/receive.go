@@ -10,7 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 func decode[T any](b json.RawMessage) (T, error) {
@@ -281,22 +280,6 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	}
 	if r.method == proto.MethodSessionSummary {
 		return m.summaryReply(r, msg), nil
-	}
-	if r.method == proto.MethodFSPreview {
-		if r.preview == nil || r.preview != m.preview || !r.preview.fetching || !m.imageVisible() {
-			return nil, nil
-		}
-		m.preview.fetching = false
-		if msg.Error != nil || m.requestTab(r) != m.cur || m.cur.epoch != r.epoch || !m.cur.ready {
-			m.preview.failed = true
-			return nil, nil
-		}
-		result, err := decode[proto.FSPreviewResult](msg.Result)
-		if err != nil {
-			m.preview.failed = true
-			return nil, nil
-		}
-		return m.prepareImage(view.Image{MimeType: result.MIMEType, Data: result.Data}), nil
 	}
 	// Closing the last card from another host must not leave its implicit
 	// New session draft under this workspace's project header. Wait for

@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { t } from '@/lib/i18n'
-import { setSidebarSide, ui } from '@/stores/ui'
-import { ChoiceSetting } from '@/ui'
 import { moveSection, sections } from '../sidebar/sections'
 
 const list = ref<HTMLElement>()
@@ -59,9 +57,7 @@ function offset(i: number) {
 </script>
 
 <template>
-  <div class="space-y-4 text-sm" data-testid="settings-sidebar">
-    <ChoiceSetting :label="t('Position', '位置')" :value="ui.sidebarSide" @select="setSidebarSide"
-      :options="[['left', t('Left', '左侧')], ['right', t('Right', '右侧')]]" />
+  <div class="text-sm" data-testid="settings-sidebar">
     <div ref="list" class="rounded-xl border border-line bg-bg p-1.5" data-testid="sidebar-order-panel">
       <div
         v-for="({ id, label }, i) in sections" :key="id" :data-sidebar-order="id"

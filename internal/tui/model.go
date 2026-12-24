@@ -1,7 +1,7 @@
 // Package tui renders daemon snapshots. Tabs hold presentation state only
 // (draft, scroll, folds); every business operation goes through the daemon
 // protocol. The package never reads session files or the agent directory,
-// or starts agent processes. The floating shell is strictly client-local.
+// or starts agent processes.
 //
 // File map: model.go (state, update loop, ticks) · conn.go (transport,
 // reconnect, ordered sequences) · receive.go (events and responses) · tab.go
@@ -43,9 +43,6 @@ type Options struct {
 	Theme     config.Theme
 	ThemeName string
 	Keys      config.Bindings
-	// SidebarRight puts the sidebar on the right; Mogu's default (zero
-	// value) is the left, see tui.json "sidebarPosition".
-	SidebarRight bool
 	// Notice is shown as a warning once the TUI starts (e.g. a bad tui.json).
 	Notice string
 	// Dashboard and DashboardWelcome are the Home view's widget
@@ -62,11 +59,6 @@ type Options struct {
 	// LinkClick is what clicking a file or link in a message does:
 	// config.LinkClickOpen (also the empty value) or config.LinkClickCopy.
 	LinkClick string
-	// TerminalMode selects the floating window or the entire message pane.
-	TerminalMode string
-	// TerminalWidth and TerminalHeight size the floating terminal as
-	// percentages of the screen; zero means config.DefaultTerminalPercent.
-	TerminalWidth, TerminalHeight int
 	// DaemonLocal is true when the daemon came from local discovery (no
 	// --url and no MOGU_URL); its alias key is config.LocalDaemonAliasKey.
 	DaemonLocal bool
@@ -93,7 +85,6 @@ type Model struct {
 	dial        Dialer
 	conn        *client.Client
 	opts        Options
-	terminal    clientTerminal
 
 	tree, treeCreate *draftTree // current draft action and outstanding daemon write
 	// pluginNames also reserves removed names until the connection changes.
@@ -148,10 +139,6 @@ type Model struct {
 	width, height int
 	lay           layout
 
-	imageLayer   *imageLayer
-	preview      *imagePreview
-	kittyQueryID int
-	kitty        *kittyPreview
 	// pointerShape is the last OSC 22 shape sent; empty before any.
 	pointerShape string
 	quitting     bool
@@ -201,9 +188,6 @@ type Model struct {
 
 func New(ctx context.Context, c *client.Client, info proto.DaemonInfo, dial Dialer, opts Options) *Model {
 	opts.ThemeName = cmp.Or(opts.ThemeName, config.DefaultThemeName)
-	opts.TerminalMode = cmp.Or(opts.TerminalMode, config.TerminalFloating)
-	opts.TerminalWidth = cmp.Or(opts.TerminalWidth, config.DefaultTerminalPercent)
-	opts.TerminalHeight = cmp.Or(opts.TerminalHeight, config.DefaultTerminalPercent)
 	m := &Model{
 		daemonScope: daemonScope{launchCwd: opts.Cwd, localCwd: opts.LocalCwd, startup: true, visited: c != nil},
 		ctx:         ctx, conn: c, dial: dial, opts: opts,
@@ -245,17 +229,11 @@ func daemonSkew(info proto.DaemonInfo) time.Duration {
 	return 0
 }
 
-func (m *Model) sideLeft() bool { return !m.opts.SidebarRight }
-
 // sid is the focused tab's daemon handle, "" for a draft.
 func (m *Model) sid() string { return m.cur.session }
 
 func (m *Model) Init() tea.Cmd {
-	cmd := tea.Batch(m.bootstrap(), m.followOnStartup())
-	if m.kittyQueryID != 0 {
-		return tea.Batch(cmd, tea.Raw(kittyQuery(m.kittyQueryID)))
-	}
-	return cmd
+	return tea.Batch(m.bootstrap(), m.followOnStartup())
 }
 
 type tickMsg struct{ pluginOnly bool }
@@ -323,14 +301,10 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 			return true, 500 * time.Millisecond
 		}
 	}
-	// Neither layout nor an automatic viewport read can progress while the
-	// pane covers a dirty transcript. Closing it triggers View immediately.
-	pending := t.needsLayout()
-	covered := pending && m.terminalPaneVisible()
-	if !covered && t.ready && pending && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
+	if t.ready && t.needsLayout() && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
 		return true, frameEvery
 	}
-	if d := t.deferred; d != nil && !d.due.IsZero() && (!covered || d.manual) {
+	if d := t.deferred; d != nil && !d.due.IsZero() {
 		return true, max(time.Millisecond, d.due.Sub(now))
 	}
 	if t.doc.LiveSecond != 0 {
@@ -370,20 +344,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	if v, ok := msg.(tea.MouseMsg); ok && m.lay.toast.active && m.toastMouse(v) {
 		return nil
 	}
-	if m.imageVisible() && m.imageInput(msg) {
-		return nil
-	}
-	if m.terminalVisible() {
-		if cmd, handled := m.terminalInput(msg); handled {
-			return cmd
-		}
-	}
 	cmd := m.handle(msg)
-	if m.conn == nil || !m.opts.DaemonLocal {
-		m.terminal.open = false
-	} else if m.terminal.shell != nil {
-		m.syncTerminalSize()
-	}
 	m.reapPairing()
 	m.settleThemePreview()
 	m.syncInspector()
@@ -392,7 +353,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	if m.resizing() && !m.resizeValid() {
 		m.finishResize()
 	}
-	return tea.Batch(cmd, m.ensureFooter(), m.ensureSummary(), m.pollDeferred(time.Now()), m.imageGraphics(msg))
+	return tea.Batch(cmd, m.ensureFooter(), m.ensureSummary(), m.pollDeferred(time.Now()))
 }
 
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
@@ -402,8 +363,6 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.finishResize() // the widths are clamped afresh; a held divider is let go
 		m.width, m.height = v.Width, v.Height
 		m.invalidateViews()
-	case terminalUpdate:
-		return m.terminalUpdated(v)
 	case summaryRefresh:
 		if s := m.currentSummary(); s != nil && s.timer && s.owner.pluginSeq == uint64(v) {
 			return m.readSummary(s)

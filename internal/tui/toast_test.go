@@ -23,42 +23,40 @@ func dismissToast(t *testing.T, m *Model) {
 }
 
 func TestToastMessageCenter(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, _, _ := wideSideFixture(t, right)
-		m.update(tea.WindowSizeMsg{Width: 301, Height: 30})
-		m.opts.Theme.Text = "#abcdef"
-		m.opts.Theme.Dim = "#112233"
-		before := rowsOf(m)
-		require.That(t, m.lay.sideW > 0 && m.lay.mainW < m.lay.paneW)
-		x := m.lay.mainX + (m.lay.mainW-8)/2
-		for _, level := range []string{levelInfo, levelWarning, levelError} {
-			m.notify(level, "Ping")
-			rows := strings.Split(m.View().Content, "\n")
-			require.That(t, ansi.Strip(rows[0]) == before[0] && ansi.Strip(rows[1]) == before[1] && ansi.Strip(rows[5]) == before[5])
-			for i, want := range []string{"╭──────╮", "│ Ping │", "╰──────╯"} {
-				row := rows[2+i]
-				require.That(t, ansi.Cut(ansi.Strip(row), x, x+8) == want, level, row)
-				require.That(t, strings.Contains(row, "\x1b[38;2;17;34;51m"+ansi.Cut(want, 0, 1)), row)
-				for col := range m.width {
-					require.That(t, m.toastAt(col, 2+i) == (col >= x && col < x+8), col)
-				}
+	m, _, _ := wideLiveFixture(t)
+	m.update(tea.WindowSizeMsg{Width: 301, Height: 30})
+	m.opts.Theme.Text = "#abcdef"
+	m.opts.Theme.Dim = "#112233"
+	before := rowsOf(m)
+	require.That(t, m.lay.sideW > 0 && m.lay.mainW < m.lay.paneW)
+	x := m.lay.mainX + (m.lay.mainW-8)/2
+	for _, level := range []string{levelInfo, levelWarning, levelError} {
+		m.notify(level, "Ping")
+		rows := strings.Split(m.View().Content, "\n")
+		require.That(t, ansi.Strip(rows[0]) == before[0] && ansi.Strip(rows[1]) == before[1] && ansi.Strip(rows[5]) == before[5])
+		for i, want := range []string{"╭──────╮", "│ Ping │", "╰──────╯"} {
+			row := rows[2+i]
+			require.That(t, ansi.Cut(ansi.Strip(row), x, x+8) == want, level, row)
+			require.That(t, strings.Contains(row, "\x1b[38;2;17;34;51m"+ansi.Cut(want, 0, 1)), row)
+			for col := range m.width {
+				require.That(t, m.toastAt(col, 2+i) == (col >= x && col < x+8), col)
 			}
-			const edge = "\x1b[38;2;17;34;51m│"
-			_, rest, _ := strings.Cut(rows[3], edge)
-			body, _, found := strings.Cut(rest, edge)
-			require.That(t, found && ansi.Strip(body) == " Ping ", body)
-			require.That(t, strings.Contains(body, "\x1b[38;2;171;205;239mPing"), body)
-			require.That(t, !strings.Contains(body, "\x1b[48;"), "unexpected notification background", body)
-			move(m, x, 2)
-			require.That(t, m.toast.remaining > 0 && ansi.Strip(rows[2]) == rowsOf(m)[2], "border hover")
-			clickAt(t, m, x+7, 4)
-			mustNotContain(t, m, "Ping")
 		}
-	})
+		const edge = "\x1b[38;2;17;34;51m│"
+		_, rest, _ := strings.Cut(rows[3], edge)
+		body, _, found := strings.Cut(rest, edge)
+		require.That(t, found && ansi.Strip(body) == " Ping ", body)
+		require.That(t, strings.Contains(body, "\x1b[38;2;171;205;239mPing"), body)
+		require.That(t, !strings.Contains(body, "\x1b[48;"), "unexpected notification background", body)
+		move(m, x, 2)
+		require.That(t, m.toast.remaining > 0 && ansi.Strip(rows[2]) == rowsOf(m)[2], "border hover")
+		clickAt(t, m, x+7, 4)
+		mustNotContain(t, m, "Ping")
+	}
 }
 
 func TestToastWrap(t *testing.T) {
-	m, _ := inspectorFixture(t, 90, 24, false)
+	m, _ := inspectorFixture(t, 90, 24)
 	first := strings.Repeat("a", 67)
 	second := strings.Repeat("界", 34)
 	m.warn("\x1b[31m" + first + second + "\x1b[0m\n\nlast  ")
@@ -86,32 +84,30 @@ func TestToastWrap(t *testing.T) {
 }
 
 func TestToastSidebar(t *testing.T) {
-	bothSides(t, func(t *testing.T, right bool) {
-		m, _, tb := wideSideFixture(t, right)
-		m.update(tea.WindowSizeMsg{Width: 96, Height: 24})
-		m.sideFocus = true
-		m.notice(strings.Repeat("x", 70))
-		screen(m)
-		x := m.lay.mainX
-		require.That(t, m.toastAt(x, 2) && m.toastAt(x+m.lay.mainW-1, 2))
-		for col := range m.width {
-			require.That(t, !m.inSide(col) || !m.toastAt(col, 2), col)
-		}
-		move(m, x, 2)
-		require.That(t, m.toast.remaining > 0 && m.pointerShapeAt(x, 2) == pointerHand)
-		clickAt(t, m, x, 2)
-		require.That(t, m.toast.text == "" && m.cur == tb && m.sideFocus && m.picker == nil)
+	m, _, tb := wideLiveFixture(t)
+	m.update(tea.WindowSizeMsg{Width: 96, Height: 24})
+	m.sideFocus = true
+	m.notice(strings.Repeat("x", 70))
+	screen(m)
+	x := m.lay.mainX
+	require.That(t, m.toastAt(x, 2) && m.toastAt(x+m.lay.mainW-1, 2))
+	for col := range m.width {
+		require.That(t, !m.inSide(col) || !m.toastAt(col, 2), col)
+	}
+	move(m, x, 2)
+	require.That(t, m.toast.remaining > 0 && m.pointerShapeAt(x, 2) == pointerHand)
+	clickAt(t, m, x, 2)
+	require.That(t, m.toast.text == "" && m.cur == tb && m.sideFocus && m.picker == nil)
 
-		m.update(tea.WindowSizeMsg{Width: 50, Height: 20})
-		m.notice("Sidebar")
-		require.That(t, strings.Contains(rowsOf(m)[2], "│ Sidebar │") && m.lay.fullSide)
-		clickAt(t, m, 25, 1)
-		require.That(t, m.toast.text == "" && m.sideFocus)
-	})
+	m.update(tea.WindowSizeMsg{Width: 50, Height: 20})
+	m.notice("Sidebar")
+	require.That(t, strings.Contains(rowsOf(m)[2], "│ Sidebar │") && m.lay.fullSide)
+	clickAt(t, m, 25, 1)
+	require.That(t, m.toast.text == "" && m.sideFocus)
 }
 
 func TestToastHoverLifetime(t *testing.T) {
-	m, _ := inspectorFixture(t, 55, 24, false)
+	m, _ := inspectorFixture(t, 55, 24)
 	hideAllDashboardWidgets(m)
 	synctest.Test(t, func(t *testing.T) {
 		m.notice("Pause")
@@ -166,7 +162,7 @@ func TestToastHoverLifetime(t *testing.T) {
 }
 
 func TestToastFullscreenInspector(t *testing.T) {
-	m, _ := inspectorFixture(t, 55, 24, false, writeTool())
+	m, _ := inspectorFixture(t, 55, 24, writeTool())
 	clickInspectTarget(t, m, false)
 	require.That(t, m.inspectorFullscreen())
 	m.fail("Ping")
@@ -181,7 +177,7 @@ func TestToastFullscreenInspector(t *testing.T) {
 }
 
 func TestToastOverSummary(t *testing.T) {
-	m, d, tb := wideSideFixture(t, true)
+	m, d, tb := wideLiveFixture(t)
 	tb.editor.SetValue("draft")
 	m.info.PluginWidgets = summaryWidgets()
 	d.on(proto.MethodSessionSummary, fixedReply(summaryResult(tb.snapshot.Revision, "session notes"), nil))

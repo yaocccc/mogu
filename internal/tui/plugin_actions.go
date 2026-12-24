@@ -67,7 +67,7 @@ func (m *Model) pluginConnection(sidebar bool) *client.Client {
 // A narrow terminal shows the sidebar only while it has keyboard focus.
 // Its plugin rows still accept the mouse in that mode.
 func (m *Model) pluginPointerActive() bool {
-	return !m.hasOverlay() && !m.terminalVisible() && !m.resizing() && !m.inspectorFullscreen()
+	return !m.hasOverlay() && !m.resizing() && !m.inspectorFullscreen()
 }
 
 func (m *Model) pluginButtonAt(x, y int) (render.PluginButton, bool) {
@@ -77,7 +77,7 @@ func (m *Model) pluginButtonAt(x, y int) (render.PluginButton, bool) {
 	}
 	side := m.inSide(x)
 	if side {
-		if _, _, top, ok := m.usagePopup(); ok && y >= top {
+		if _, top, ok := m.usagePopup(); ok && y >= top {
 			return render.PluginButton{}, false
 		}
 	} else if l.dashboardCovered(x-l.mainX, y) || !m.showDashboard(m.cur) {

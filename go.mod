@@ -11,7 +11,7 @@ require (
 	charm.land/lipgloss/v2 v2.0.7-0.20260901023042-c7d9f3577af5
 	filippo.io/cpace v0.0.0-20210101143347-24d601e2e469
 	github.com/alecthomas/chroma/v2 v2.14.0
-	github.com/charmbracelet/ultraviolet v0.0.0-20261125122737-8ed499892fb4
+	github.com/charmbracelet/ultraviolet v0.0.0-20261125122737-8ed499892fb4 // indirect
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/charmbracelet/x/term v0.2.2
 	github.com/coder/websocket v1.8.15
