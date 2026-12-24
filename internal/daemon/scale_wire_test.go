@@ -34,7 +34,7 @@ func TestMultiBackendNoReplayFanout(t *testing.T) {
 	h := created.Session
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	fk.Plan("lost", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release, Err: io.ErrUnexpectedEOF}})
-	v := proto.SubmitParams{Session: h.Session, OperationID: "lost", ExpectedSelectionVersion: &h.SelectionVersion, RouteID: r, Intent: "next", Text: "once"}
+	v := proto.SubmitParams{Session: h.Session, OperationID: "lost", RouteID: r, Intent: "next", Text: "once"}
 	first := a.send("session.submit", v)
 	select {
 	case <-entered:

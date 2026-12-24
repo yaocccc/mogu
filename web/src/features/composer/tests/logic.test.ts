@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fileItems, fileRef, fileScope, fuzzyScore, mention, rankFiles, replaceRange, slashItems, slashQuery } from '../completion'
-import { mergeDraft, queuedTexts } from '@/stores/sessions'
-import { fastRow, fastSuffix, isOnline, sortLevels } from '../models'
+import { isOnline, sortLevels } from '../models'
 import { contextLevel, gitChanges, withLines } from '../status'
 import { MAX_IMAGE_BYTES, dataURL, discardLegacyImageDatabase, readImage, sniffType, totalBytes } from '../images'
 
@@ -89,16 +88,6 @@ describe('file completion scope', () => {
   })
 })
 
-describe('queue', () => {
-  it('puts queued messages before the draft, steering first', () => {
-    expect(mergeDraft({ steering: ['s1'], followUp: ['f1', 'f2'] }, 'draft')).toBe('s1\n\nf1\n\nf2\n\ndraft')
-    expect(mergeDraft({}, 'draft')).toBe('draft')
-    expect(mergeDraft(null, '')).toBe('')
-    expect(queuedTexts({ steering: ['a', ' '], followUp: ['b'] })).toEqual(['a', 'b'])
-    expect(queuedTexts(null)).toEqual([])
-  })
-})
-
 describe('models', () => {
   it('orders thinking levels from off to xhigh', () => {
     expect(sortLevels(['high', 'zeta', 'off', 'medium', 'alpha', 'high'])).toEqual(['off', 'medium', 'high', 'alpha', 'zeta'])
@@ -110,16 +99,6 @@ describe('models', () => {
     expect(isOnline({ session: 'h', phase: 'ready' }, 'cold')).toBe(false)
     expect(isOnline({ session: 'h', phase: 'subscribing' }, 'live')).toBe(false)
     expect(isOnline({ session: '', phase: 'draft' }, undefined)).toBe(false)
-  })
-
-  it('shows shared Fastmode only with a grant and a known advertised level', () => {
-    const route = { backendId: 'work', sharedSpeed: true, speeds: ['normal', 'fast'] }
-    expect(fastRow({ ...route, sharedSpeed: false }, 'fast')).toBeNull()
-    expect(fastRow(route, undefined)).toBeNull()
-    expect(fastRow(route, 'fast')).toEqual({ backendId: 'work', value: 'fast', levels: route.speeds })
-    expect(fastRow({ ...route, speeds: ['weird'] }, 'weird')).toBeNull()
-    expect(fastRow(route, 'ultrafast')).toBeNull()
-    expect(['normal', 'fast', 'ultrafast', 'x'].map(fastSuffix)).toEqual(['', 'x2.5', 'x8', ''])
   })
 })
 

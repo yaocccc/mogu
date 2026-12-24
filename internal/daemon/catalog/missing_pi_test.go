@@ -23,7 +23,7 @@ func TestMissingPiDeletion(t *testing.T) {
 	_, err = s.MissingFileOwner(ctx, "other", k.Kind, k.Namespace, "project/a.jsonl")
 	require.That(t, err != nil, "resolved a different instance")
 
-	op := Operation{ID: "op", LogicalID: id, Route: "pi", Intent: "next", LocalRoute: true}
+	op := Operation{ID: "op", LogicalID: id, Route: "pi", Intent: "next"}
 	stageTestTurn(t, s, op, "request", "receipt")
 	require.That(t, s.RecordMissingDeletion(ctx, row, m, "root", true) != nil, "deleted a pending turn")
 	advanceTestOperation(t, s, op.ID, "accepted", "completed", "")

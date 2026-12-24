@@ -135,17 +135,16 @@ func TestRouteLiveStateSnapshots(t *testing.T) {
 	h.routes.sending = nil
 	h.trackAccepted(catalog.Operation{ID: "one"}, "")
 	e := driver.Event{Source: w.Source(), Kind: driver.TurnStarted, State: &driver.StateUpdate{
-		Queue: &driver.QueueSnapshot{Steering: []string{"x"}, FollowUp: []string{"y"}}, Compacting: new(true),
-		Model: &view.ModelInfo{ID: "model"}, Thinking: new("high"), Stats: &view.Stats{Output: 4}, Working: &view.Working{Active: true},
+		Compacting: new(true),
+		Model:      &view.ModelInfo{ID: "model"}, Thinking: new("high"), Stats: &view.Stats{Output: 4}, Working: &view.Working{Active: true},
 	}}
 	h.displayUpdate(w, e)
 	m := h.snapshot.Meta
 	require.That(t, m.Compacting && m.Model.ID == "model" && m.Thinking == "high" && m.Stats.Output == 4 && m.Working.Active, m)
-	require.That(t, len(m.Steering) == 1 && len(m.FollowUp) == 1, m)
-	e.Kind, e.State = driver.TurnEnded, &driver.StateUpdate{Queue: &driver.QueueSnapshot{}, Compacting: new(false), Failed: true, Working: &view.Working{Present: true}}
+	e.Kind, e.State = driver.TurnEnded, &driver.StateUpdate{Compacting: new(false), Failed: true, Working: &view.Working{Present: true}}
 	h.displayUpdate(w, e)
 	m = h.snapshot.Meta
-	require.That(t, !m.Compacting && !m.Working.Active && m.Working.Present && m.QueuePaused && len(m.Steering)+len(m.FollowUp) == 0 && m.Stats.Output == 4 && len(h.routes.turns[""]) == 1, m)
+	require.That(t, !m.Compacting && !m.Working.Active && m.Working.Present && m.QueuePaused && m.Stats.Output == 4 && len(h.routes.turns[""]) == 1, m)
 	require.That(t, !h.routes.paused, "display must leave failure handling to settlement")
 	h.routes.paused = true
 	h.publish()

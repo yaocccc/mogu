@@ -3,7 +3,6 @@
 package pirpc
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,14 +28,10 @@ func (c Command) WriteNotified(ctx context.Context, client *rpc.Client, notify f
 	return client.CallNotified(ctx, c.payload, notify)
 }
 
-// Prompt leaves streamingBehavior unset for next, so a racing run cannot
-// silently convert the prompt to steering.
-func Prompt(text string, images []view.Image, intent string) Command {
+// Prompt never opts into native queuing when a run races the idle check.
+func Prompt(text string, images []view.Image) Command {
 	c := simple("prompt")
 	c.payload["message"] = text
-	if intent != "next" {
-		c.payload["streamingBehavior"] = cmp.Or(intent, "steer")
-	}
 	if len(images) > 0 {
 		type attachment struct {
 			view.Image
@@ -59,15 +54,14 @@ func PromptReceipt(raw json.RawMessage, id string) driver.Receipt {
 	}
 	if json.Unmarshal(raw, &ack) == nil {
 		switch disposition := ack.Disposition.Value; disposition {
-		case driver.Started, driver.Queued, driver.Handled:
+		case driver.Started, driver.Handled:
 			return driver.Receipt{State: driver.Accepted, Disposition: disposition, AckID: id}
 		}
 	}
 	return driver.Receipt{State: driver.Unknown, AckID: id}
 }
 
-func Abort() Command   { return simple("abort") }
-func Dequeue() Command { return simple("clear_queue") }
+func Abort() Command { return simple("abort") }
 func Compact(instructions string) Command {
 	c := simple("compact")
 	if instructions != "" {

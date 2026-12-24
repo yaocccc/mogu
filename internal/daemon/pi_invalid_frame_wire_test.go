@@ -48,8 +48,8 @@ func TestPiInvalidFrameWire(t *testing.T) {
 	require.That(t, warnings == 1, "missing or repeated frame warning", warnings)
 	f.control(t, i, `{"type":"agent_settled"}`)
 	w.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy })
-	q := submitParams(i, "after invalid frame")
-	q.LocalRoute, q.Thinking = true, "high"
+	q := w.submitParams(i, "after invalid frame")
+	q.Thinking = "high"
 	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, q)
 	require.That(t, op.OperationID == q.OperationID, op)
 	w.waitPiTurn(op)
@@ -60,7 +60,7 @@ func TestPiInvalidFrameWire(t *testing.T) {
 func TestPiOversizedFrameWire(t *testing.T) {
 	e, m := controllerPi(t)
 	h := m.Session
-	e.submit(h, e.pi, "run", "/controller-hold", m.SelectionVersion, "accepted")
+	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
 	ref := e.piControlRef(t)
 	before := e.w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
 		return len(s.Items) == 2 && s.Items[0].Text == "seed" && s.Items[1].Text == "/controller-hold"
@@ -94,7 +94,7 @@ func TestPiOversizedFrameWire(t *testing.T) {
 
 func TestControllerPiInvalidFrameWire(t *testing.T) {
 	e, m := controllerPi(t)
-	e.submit(m.Session, e.pi, "run", "/controller-hold", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.pi, "run", "/controller-hold", "accepted")
 	ref := e.piControlRef(t)
 	before := e.w.snapshot(m.Session).Meta
 	e.control(t, ref, invalidPiEvent, afterInvalidPiEvent)

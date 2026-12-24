@@ -106,7 +106,7 @@ func TestPanelUpdatesDuringSettlement(t *testing.T) {
 	defer func() { close(h.done); _ = w.Close(); h.ops.Wait() }()
 	h.watchRoute(w)
 	reviewGuardPost(t, h) // initial identity
-	h.beginRouteSettlement(w, "", true)
+	h.beginRouteSettlement(w, true)
 	select {
 	case <-d.entered:
 	case <-time.After(time.Second):
@@ -234,25 +234,23 @@ func TestSettlementProbeOverlappingActivity(t *testing.T) {
 	h, d := reviewGuardHandle(t)
 	r := &h.routes
 	r.turns = map[string][]catalog.Operation{"": {{ID: "first"}}}
-	h.beginRouteSettlement(r.writer, "", true)
+	h.beginRouteSettlement(r.writer, true)
 	select {
 	case <-d.entered:
 	case <-time.After(time.Second):
 		t.Fatal("no idle probe")
 	}
-	// A newer edge queues behind the outstanding probe; its activity
-	// invalidates the old idle result even with the same writer and epoch.
-	r.activity++
-	r.turns[""] = append(r.turns[""], catalog.Operation{ID: "second"})
-	h.beginRouteSettlement(r.writer, "", true)
+	// An unrelated edge cannot change the original outcome or start a
+	// parallel probe. Its activity invalidates the outstanding idle result.
 	p := r.settle
-	require.That(t, p != nil && p.probe == probeInFlight && p.next != nil && p.next.probe == probePending)
+	r.activity++
+	h.beginRouteSettlement(r.writer, false)
+	require.That(t, r.settle == p && p.inFlight && p.ok && p.operation == "first" && h.nextMustQueue())
 	close(d.release)
 	reviewGuardPost(t, h)
 	h.ops.Wait()
-	require.That(t, r.settle == p && p.probe == probeBackoff && p.retryChan() != nil)
-	require.That(t, p.next != nil && p.next.probe == probePending && p.next.retry == nil && len(r.turns[""]) == 2)
-	require.That(t, p.ids["first"] && !p.ids["second"] && !p.next.ids["first"] && p.next.ids["second"])
+	require.That(t, r.settle == p && !p.inFlight && p.retryChan() != nil)
+	require.That(t, len(r.turns[""]) == 1 && !h.currentRouteOperation("first") && h.nextMustQueue())
 }
 
 func TestAbortFenceWhileTurnEnds(t *testing.T) {

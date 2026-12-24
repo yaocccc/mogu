@@ -36,12 +36,12 @@ func TestToolViewLiveWorkerOnFirstSubmit(t *testing.T) {
 				Session: i.Session, MaxBytes: 64 << 10, LazyToolDetails: true, ToolDisplay: true,
 			})
 			require.That(t, (len(s.Items) == 0) == (tc.context == "1"), len(s.Items))
-			require.That(t, s.Meta.Phase == proto.PhaseLive && s.Meta.BindingEpoch == i.BindingEpoch && i.SelectedRoute == draft.RouteID)
-			in := localInput(s.Meta, i.SelectedRoute, "run-worker", "/mogu-worker")
-			in.Thinking = i.SelectedThinking
+			require.That(t, s.Meta.Phase == proto.PhaseLive && s.Meta.BindingEpoch == i.BindingEpoch)
+			in := localInput(s.Meta, draft.RouteID, "run-worker", "/mogu-worker")
+			in.Thinking = draft.Thinking
 			op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, in)
 			require.That(t, op.OperationID == in.OperationID && op.LogicalID == i.LogicalID && op.RouteID == in.RouteID &&
-				op.SelectionVersion == s.Meta.SelectionVersion && op.State == "accepted", op.State, op.Reason)
+				op.Thinking == draft.Thinking && op.State == "accepted", op.State, op.Reason)
 
 			// Open during the run, then follow the same subscription through completion.
 			opened := false

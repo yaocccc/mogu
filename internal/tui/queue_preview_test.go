@@ -12,47 +12,17 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/i18n"
-	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestNativeQueuePreviewReuse(t *testing.T) {
-	m, d := wideFixture(t)
-	tb := focusLive(t, m, d, "a")
-	meta := &tb.snapshot.Meta
-	meta.Steering = []string{"**first**"}
-	meta.FollowUp = []string{strings.Repeat("- long `prompt`\n", 256)}
-	m.height = 30
-	width := 76
-	check := func(key string, rows int) {
-		t.Helper()
-		want := render.Queued(slices.Concat(meta.Steering, meta.FollowUp), key, width, rows, m.opts.Theme)
-		got := m.queueLines(tb, width)
-		require.That(t, slices.Equal(got, want), "stale native queue preview")
-		got[0] = "modified"
+func queueFixture(meta *proto.SessionMeta, texts ...string) {
+	meta.PendingOperations = nil
+	meta.QueuedPreviews = map[string]proto.QueuedPreview{}
+	for i, text := range texts {
+		id := "q" + itoa(i)
+		meta.PendingOperations = append(meta.PendingOperations, proto.OperationStatus{OperationID: id, State: "queued", Seq: 1})
+		meta.QueuedPreviews[id] = proto.QueuedPreview{Text: text}
 	}
-	meta.Actions.Dequeue = false
-	check("", 9)
-	check("", 9)
-	allocs := testing.AllocsPerRun(5, func() { m.queueLines(tb, width) })
-	if allocs > 32 {
-		t.Fatalf("unchanged queue allocated %.0f times per redraw; want <= 32", allocs)
-	}
-	meta.Steering[0] = "**updated**"
-	check("", 9)
-	meta.FollowUp[0] = "new\n\n" + meta.FollowUp[0]
-	check("", 9)
-	meta.Actions.Dequeue = true
-	key := m.keyLabel("app.message.dequeue")
-	check(key, 9)
-	width = 48
-	check(key, 9)
-	m.height = 12
-	check(key, 4)
-	m.opts.Theme.Language = i18n.Chinese
-	check(key, 4)
-	meta.Steering, meta.FollowUp = nil, nil
-	require.That(t, m.queueLines(tb, width) == nil && m.queuePreview == nil)
 }
 
 func TestQueueScrollsWithTranscript(t *testing.T) {
@@ -60,7 +30,7 @@ func TestQueueScrollsWithTranscript(t *testing.T) {
 	tb.follow = true
 	screen(m)
 	body, doc, bottom := m.lay.bodyHeight, tb.doc.DocumentRows, tb.offset
-	tb.snapshot.Meta.FollowUp = []string{"queued preview"}
+	queueFixture(&tb.snapshot.Meta, "queued preview")
 	queueRow := func() int {
 		return slices.IndexFunc(rowsOf(m), func(s string) bool { return strings.Contains(s, "queued preview") })
 	}
@@ -80,48 +50,46 @@ func TestQueueScrollsWithTranscript(t *testing.T) {
 	m.scroll(-body)
 	require.That(t, queueRow() == -1 && m.lay.latest.w > 0 && !tb.follow)
 	reading := tb.offset
-	tb.snapshot.Meta.FollowUp = nil
+	queueFixture(&tb.snapshot.Meta)
 	screen(m)
 	require.That(t, tb.offset == reading && !tb.follow && tb.queueHeight == 0)
-	tb.snapshot.Meta.Steering = []string{"queued preview", "another message"}
+	queueFixture(&tb.snapshot.Meta, "queued preview", "another message")
 	require.That(t, queueRow() == -1 && tb.offset == reading && !tb.follow)
 	latest := m.lay.latest
 	clickAt(t, m, m.lay.mainX+latest.x, latest.y)
 	require.That(t, queueRow() >= 0 && tb.follow && tb.offset == bottom+tb.queueHeight)
 }
 
-func dequeueKey(m *Model) tea.KeyPressMsg {
-	if m.opts.Keys.Match("app.message.dequeue", "alt+q") {
-		return key('q', tea.ModAlt) // Windows/WSL
-	}
-	return key(tea.KeyUp, tea.ModAlt)
-}
-
-func TestDequeueWhileReadingHistory(t *testing.T) {
+func TestCancelPendingWhileReadingHistory(t *testing.T) {
 	m, d := wideFixture(t)
 	tb := focusLive(t, m, d, "a")
-	tb.snapshot.Meta.Actions.Dequeue = true
 	tb.snapshot.Items[0].Text = strings.Repeat("history\n\n", 80)
 	tb.dirty, tb.follow = true, true
-	tb.snapshot.Meta.FollowUp = []string{"queued for editing"}
+	queueFixture(&tb.snapshot.Meta, "remote preview")
+	tb.unsent = map[string]echo{"q0": {draft: "queued for editing [image1]", images: []view.Image{imgA}, source: tb.logicalID}}
+	tb.editor.SetValue("new [image1]")
+	tb.images = []view.Image{imgB}
 	mustContain(t, m, "queued for editing")
 	m.scroll(-20)
 	mustNotContain(t, m, "queued for editing")
 	reading := tb.offset
-	d.on(proto.MethodSessionDequeue, func(proto.Frame) (any, *proto.Error) {
-		return proto.DequeueResult{FollowUp: []string{"queued for editing"}}, nil
-	})
-	press(t, m, dequeueKey(m))
-	expect(t, d, proto.MethodSessionDequeue, nil)
-	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.FollowUp = nil })
+	cancelled := proto.OperationStatus{OperationID: "q0", LogicalID: tb.logicalID, State: "cancelled", Seq: 2}
+	d.on(proto.MethodSessionCancelPending, fixedReply(cancelled, nil))
+	press(t, m, key(tea.KeyUp, tea.ModAlt))
+	var ref proto.OperationRef
+	expect(t, d, proto.MethodSessionCancelPending, &ref)
+	require.That(t, ref.OperationID == "q0", ref)
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { queueFixture(meta) })
 	screen(m)
-	require.That(t, tb.editor.Value() == "queued for editing" && !tb.follow && tb.offset == reading && tb.queueHeight == 0)
+	drain(t, m, m.operationUpdate(tb, cancelled))
+	require.That(t, tb.editor.Value() == "queued for editing [image1]\n\nnew [image2]" && slices.Equal(tb.images, []view.Image{imgA, imgB}), tb.editor.Value(), tb.images)
+	require.That(t, !tb.follow && tb.offset == reading && tb.queueHeight == 0, tb.follow, tb.offset, reading, tb.queueHeight)
 }
 
 func TestQueueWithoutMessagesAndShortViewport(t *testing.T) {
 	m, tb := inspectorFixture(t, 70, 24, true)
 	tb.follow = true
-	tb.snapshot.Meta.Steering = []string{"before first message"}
+	queueFixture(&tb.snapshot.Meta, "before first message")
 	mustContain(t, m, "before first message")
 	require.That(t, !m.showDashboard(tb))
 	checkGeometry(t, m, 70, 8)
@@ -140,7 +108,7 @@ func TestQueueWithoutMessagesAndShortViewport(t *testing.T) {
 	}
 	checkGeometry(t, m, 70, 24)
 	mustContain(t, m, "before first message")
-	tb.snapshot.Meta.Steering = nil
+	queueFixture(&tb.snapshot.Meta)
 	mustNotContain(t, m, "before first message")
 	require.That(t, m.showDashboard(tb))
 }
@@ -151,10 +119,11 @@ func TestRoutedQueuePreview(t *testing.T) {
 	m.opts.Keys = config.DefaultBindings()
 	x := newTab()
 	x.logicalID = "L"
-	x.session = "h"
+	x.session, x.snapshot.Meta.Session, x.ready = "h", "h", true
+	x.snapshot.Meta.Source = "codex"
 	x.footer.modelsFor = "h"
 	x.footer.models.Routes = []proto.ModelRoute{{RouteID: "r", BackendID: "codex", Model: "m"}}
-	id := m.submitStep(x, "r", 1, "next", "第一条", "第一条", nil).r.op
+	id := m.submitStep(x, turnSettings{route: "r"}, "next", "第一条", "第一条", nil).r.op
 	local := proto.OperationStatus{OperationID: id, LogicalID: "L", RouteID: "r", State: "queued", Thinking: "high", Seq: 2}
 	remote := proto.OperationStatus{OperationID: "other", LogicalID: "L", RouteID: "r", State: "queued", Seq: 2}
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{local, remote}

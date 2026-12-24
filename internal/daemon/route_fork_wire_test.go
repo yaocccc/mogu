@@ -18,7 +18,7 @@ func codexForkSource(t *testing.T, e edgeFixture) (proto.Snapshot, proto.Session
 	t.Helper()
 	m := e.w.snapshot(e.newEdgeSession(e.cx, "source").Session).Meta
 	for _, text := range []string{"first", "second"} {
-		e.submitCompleted(t, m.Session, e.cx, text, text, m.SelectionVersion)
+		e.submitCompleted(t, m.Session, e.cx, text, text)
 	}
 	s := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && len(s.Items) == 4 && s.Items[3].MessageIndex == 4
@@ -80,9 +80,9 @@ func TestCodexForkLive(t *testing.T) {
 
 	// Still writing to the same live source, not a resumed or switched thread.
 	after := e.w.snapshot(m.Session)
-	require.That(t, after.Meta.Phase == proto.PhaseLive && after.Meta.NativeID == m.NativeID && after.Meta.BindingEpoch == m.BindingEpoch && after.Meta.SelectedRoute == m.SelectedRoute, after.Meta)
+	require.That(t, after.Meta.Phase == proto.PhaseLive && after.Meta.NativeID == m.NativeID && after.Meta.BindingEpoch == m.BindingEpoch && after.Meta.Source == m.Source, after.Meta)
 	require.That(t, reflect.DeepEqual(before.Items, after.Items), "fork changed source history", after.Items)
-	e.submitCompleted(t, m.Session, e.cx, "third", "third", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.cx, "third", "third")
 	s := e.w.until(m.Session, 5*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Items) == 6 })
 	require.That(t, s.Items[4].Text == "third" && len(e.w.snapshot(c.Session).Items) == 2, s.Items)
 	checkCodexForkCalls(t, e, m.NativeID, 3, 1)
@@ -131,23 +131,23 @@ func TestCodexForkNoReplay(t *testing.T) {
 	checkCodexForkCalls(t, e, s.Meta.NativeID, 2, 3)
 }
 
-func routedPiForkSource(t *testing.T) (edgeFixture, string, uint64, string) {
+func routedPiForkSource(t *testing.T) (edgeFixture, string, string) {
 	t.Helper()
 	e := queueEdgeFixture(t)
 	h := e.newEdgeSession(e.pi, "source").Session
-	v := e.w.snapshot(h).Meta.SelectionVersion
-	e.submitCompleted(t, h, e.pi, "first", "first question", v)
+	e.w.snapshot(h)
+	e.submitCompleted(t, h, e.pi, "first", "first question")
 	first := usersUntil(e.w, h, 1, func(s proto.Snapshot) bool {
 		// Only the persisted user cursor can be forked, not the live row
 		// that may still be visible immediately after settlement.
 		return !s.Meta.Busy && len(s.Items) >= 2 && s.Meta.Availability == "available" && userIDs(s.Items)[0] == "e0/0"
 	})[0]
-	return e, h, v, first
+	return e, h, first
 }
 
 // Both clients can fork completed Pi turns without touching the source writer.
 func TestRoutedPiFork(t *testing.T) {
-	e, h, v, first := routedPiForkSource(t)
+	e, h, first := routedPiForkSource(t)
 	before := len(e.w.snapshot(h).Items)
 	got := e.w.forked(h, first)
 	require.That(t, got.File != "" && got.LogicalID == "" && got.Turn == 1, got)
@@ -156,18 +156,18 @@ func TestRoutedPiFork(t *testing.T) {
 	require.That(t, other.File != "" && other.File != got.File && other.Turn == 1, got, other)
 	require.That(t, len(e.w.snapshot(h).Items) == before && starts(t, e.root) == 1, "fork touched the source Pi")
 
-	e.submit(h, e.pi, "held", "/fixture-hold", v, "accepted")
+	e.submit(h, e.pi, "held", "/fixture-hold", "accepted")
 	users := usersUntil(e.w, h, 2, func(s proto.Snapshot) bool { return s.Meta.Busy })
 	got = e.w.forked(h, users[0])
 	require.That(t, got.File != "" && got.Turn == 1, got)
 	e.w.forkFails(proto.CodeUnavailable, proto.ForkBusyTurn, h, users[1])
 }
 
-// A rejected cross-instance pick leaves fork available on the owning session.
-func TestRoutedPiForkAfterUnsentPick(t *testing.T) {
-	e, h, v, first := routedPiForkSource(t)
-	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSelectRoute, proto.SelectRouteParams{
-		Session: h, RouteID: e.cx, ExpectedSelectionVersion: &v,
+// A rejected cross-instance input leaves fork available on the owning session.
+func TestRoutedPiForkAfterRejectedSubmit(t *testing.T) {
+	e, h, first := routedPiForkSource(t)
+	e.w.fails(proto.CodeUnavailable, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, RouteID: e.cx, OperationID: "wrong-owner", Intent: "next", Text: "not sent",
 	})
 	got := e.w.forked(h, first)
 	require.That(t, got.File != "" && got.Turn == 1, got)

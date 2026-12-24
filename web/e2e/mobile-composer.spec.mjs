@@ -106,18 +106,25 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   await page.getByTestId('send').tap()
   await page.getByTestId('stop').waitFor({ timeout: 10000 })
   assert.equal(await input.inputValue(), '')
-  // Stop can appear during dispatch, before this turn accepts steering.
+  // Stop can appear during dispatch; wait for native streaming.
   await page.getByTestId('transcript').getByText('slow2').first().waitFor({ timeout: 10000 })
-  // Sending while it runs steers it; no extra guidance.
+  // A next-only writer must not offer an unpinned steer on touch.
   assert.equal(await input.getAttribute('placeholder'), 'Send a message')
-  await input.fill('steer from phone')
+  await input.fill('next from phone')
   assert.equal(await page.getByTestId('send').getAttribute('title'), 'Send')
+  assert.equal(await page.getByTestId('steer').count(), 0)
   await page.getByTestId('send').tap()
-  await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value === '', null, { timeout: 5000 })
-  const steering = prompts.filter(p => p.text === 'steer from phone')
-  assert.equal(steering.length, 1)
-  assert.equal(steering[0].intent, 'steer', JSON.stringify(steering[0]))
-  assert.ok(steering[0].operationId)
+  await page.getByTestId('queued-message').filter({ hasText: 'next from phone' }).waitFor()
+  assert.equal(await input.inputValue(), '')
+  const queued = prompts.filter(p => p.text === 'next from phone')
+  assert.equal(queued.length, 1)
+  assert.equal(queued[0].intent, 'next')
+  assert.ok(queued[0].operationId)
+  const running = prompts.find(p => p.text === '/mogu-stream-until-abort')
+  assert.ok(running?.routeId)
+  assert.equal(queued[0].routeId, running.routeId)
+  assert.equal(queued[0].thinking, running.thinking)
+  assert.equal(queued[0].speed, undefined)
   assert.ok(await page.getByTestId('stop').isVisible(), 'the run goes on')
   // Send kept the editor focused; one tap on the model still opens its panel.
   assert.ok(await input.evaluate(el => el === document.activeElement))
@@ -179,6 +186,11 @@ test('touch phone: return adds a line, Send sends, controls fit a thumb', { time
   shots.push(await shot(page, 'mobile-composer-busy'))
   await page.getByTestId('stop').tap()
   await page.getByTestId('stop').waitFor({ state: 'hidden', timeout: 10000 })
+
+  await page.getByTestId('queue-cancel').tap()
+  await page.getByTestId('queued-message').waitFor({ state: 'detached' })
+  assert.equal(await input.inputValue(), 'next from phone')
+  await input.fill('')
 
   // Soft keyboard open: the visible viewport shrinks to 420px.
   await page.setViewportSize({ width: 390, height: 420 })

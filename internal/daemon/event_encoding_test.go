@@ -38,7 +38,6 @@ func TestEventMatchesFrameEncoding(t *testing.T) {
 		{"meta", proto.EventSessionPatch, proto.Patch{Session: "s", Revision: 10, Meta: &meta}},
 		{"reset", proto.EventSessionPatch, proto.Patch{WindowReset: true, Session: "s", Revision: 11}},
 		{"closed", proto.EventSessionClosed, proto.SessionClosed{Session: "s", Reason: "history_too_large"}},
-		{"speed", proto.EventSpeedChanged, proto.SpeedState{BackendID: "main", Level: "fast", Revision: 2}},
 		{"empty", proto.EventSessionsChanged, struct{}{}},
 		{"nil", proto.EventSessionsChanged, nil},
 		{"nilPointer", proto.EventSessionsChanged, (*proto.Patch)(nil)},
@@ -46,7 +45,7 @@ func TestEventMatchesFrameEncoding(t *testing.T) {
 		{"nilRaw", proto.EventPluginsChanged, json.RawMessage(nil)},
 		{"noName", "", proto.SessionClosed{Session: "s"}},
 		{"invalidRaw", proto.EventSessionPatch, proto.Patch{Session: "s", Items: &proto.ItemsPatch{Items: []view.Item{{ID: "t", Details: json.RawMessage(`{`)}}}}},
-		{"unencodable", proto.EventSpeedChanged, math.NaN()},
+		{"unencodable", proto.EventSessionsChanged, math.NaN()},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

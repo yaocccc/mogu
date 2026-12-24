@@ -20,7 +20,7 @@ type routeDirectory struct {
 	defaultRoute string
 }
 
-// A file preview describes history. Never replace its selection with a draft default.
+// A file preview describes history, not a draft default.
 func (d routeDirectory) applyPreview(out *proto.ModelsPreviewResult, file string) {
 	out.Routes = d.rows
 	out.DefaultRoute = ""
@@ -255,13 +255,12 @@ func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.Mode
 			levels = slices.Clone(m.Thinking)
 		}
 		var speeds []string
-		shared := m.SharedSpeed && preference(i) != nil
 		for _, level := range []string{"normal", "fast", "ultrafast"} {
-			if (!m.SharedSpeed || shared) && m.SpeedTiers[level] != "" {
+			if m.SpeedTiers[level] != "" {
 				speeds = append(speeds, level)
 			}
 		}
-		rows = append(rows, proto.ModelRoute{Speeds: speeds, SharedSpeed: shared && len(speeds) > 0, RouteID: id, BackendID: i.ID, BackendName: cmp.Or(i.Label, i.ID), Provider: m.Provider, Model: m.ID, Name: m.Name, Thinking: levels, Images: i.Capabilities.Images && m.Images, Available: i.Health == driver.Ready, Reason: i.HealthReason})
+		rows = append(rows, proto.ModelRoute{Speeds: speeds, RouteID: id, BackendID: i.ID, BackendName: cmp.Or(i.Label, i.ID), Provider: m.Provider, Model: m.ID, Name: m.Name, Thinking: levels, Images: i.Capabilities.Images && m.Images, Available: i.Health == driver.Ready, Reason: i.HealthReason})
 	}
 	return rows, nil
 }

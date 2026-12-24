@@ -55,6 +55,24 @@ func newCatalogActor(t *testing.T, live driver.Driver, others ...driver.Instance
 	return f
 }
 
+// Never wait on a catalog miss to turn an ineligible steer into an
+// eligible one. Its target could be gone or replaced by then.
+func TestUnsupportedInputSkipsModelLookup(t *testing.T) {
+	d := drivertest.New(drivertest.Config{Kind: "pi"})
+	f := newCatalogActor(t, d)
+	f.h.file = ""
+	for _, tc := range []struct{ intent, code string }{
+		{"steer", proto.CodeUnavailable},
+		{"followUp", proto.CodeBadRequest},
+	} {
+		v := &proto.SubmitParams{OperationID: "fresh", RouteID: "uncached", Intent: tc.intent, Text: "no write"}
+		f.h.routeRequest(f.p, sessionCall{Frame: proto.Frame{ID: 1, Method: proto.MethodSessionSubmit}, submit: v})
+		got := f.replies()[1]
+		require.That(t, got != nil && got.Code == tc.code, tc.intent, got)
+	}
+	require.That(t, d.Counts().NativeSends == 0 && f.h.routes.queue.len() == 0, d.Counts())
+}
+
 type retryCatalogDriver struct {
 	*drivertest.Fake
 	first driver.Binding
@@ -68,7 +86,7 @@ type retryCatalogBinding struct {
 
 func (*retryCatalogDriver) ExecutionPolicy() driver.ExecutionPolicy {
 	return driver.ExecutionPolicy{
-		DeferNextSelection: true, EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true,
+		EOF: driver.FencedReleaseOnEOF, FenceCleanupFailure: true,
 	}
 }
 
@@ -98,11 +116,8 @@ func TestPiExitFencesUnsettledDispatch(t *testing.T) {
 	h.file = "" // Saved logical member without a primary file alias.
 	dir, err := h.s.catalogFor(ctx, h.state.Cwd, h.source, r.writer, h.source)
 	require.NoError(t, err)
-	row, err := h.s.index.SelectRoute(ctx, h.logicalID, dir.rows[0].RouteID, "", 0)
-	require.NoError(t, err)
-	h.setSelection(row)
 	op, _, err := h.s.index.RegisterOperation(ctx, catalog.Operation{
-		ID: "sent", LogicalID: row.ID, Route: r.selected, Intent: "next", Version: r.version,
+		ID: "sent", LogicalID: h.logicalID, Route: dir.rows[0].RouteID, Intent: "next",
 	}, []byte("once"))
 	require.NoError(t, err)
 	j := &routeInput{op: op, member: h.nativeRef, route: dir.rows[0], v: proto.SubmitParams{Intent: "next", Text: "once"}}
@@ -120,7 +135,7 @@ func TestPiExitFencesUnsettledDispatch(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, r.writer == nil && r.sending == j && saved.State == "send_attempting", saved)
 	err = h.submitInput(f.p, sessionCall{submit: &proto.SubmitParams{
-		OperationID: "fresh", Intent: "next", Text: "fresh", RouteID: r.selected, ExpectedSelectionVersion: &r.version,
+		OperationID: "fresh", Intent: "next", Text: "fresh", RouteID: dir.rows[0].RouteID,
 	}}, nil)
 	require.That(t, err != nil && wireErr(err).Reason == "binding_closing", err, r.queue.len())
 	require.That(t, r.cleanupFenced && r.queue.len() == 0 && d.Counts().NativeSends == 1, d.Counts())
@@ -134,11 +149,8 @@ func TestPiRetryCatalogAfterResume(t *testing.T) {
 	dir, err := h.s.catalogFor(ctx, h.state.Cwd, h.source, r.writer, h.source)
 	require.NoError(t, err)
 	require.That(t, len(dir.rows) == 1, dir.rows)
-	row, err := idx.SelectRoute(ctx, h.logicalID, dir.rows[0].RouteID, "", 0)
-	require.NoError(t, err)
-	h.setSelection(row)
-	j := &routeInput{op: catalog.Operation{ID: "retry", LogicalID: row.ID, Route: r.selected, Intent: "next", Version: r.version},
-		route: dir.rows[0], v: proto.SubmitParams{Intent: "next", Text: "once"}, bytes: 4}
+	j := &routeInput{op: catalog.Operation{ID: "retry", LogicalID: h.logicalID, Route: dir.rows[0].RouteID, Intent: "next"},
+		member: h.nativeRef, route: dir.rows[0], v: proto.SubmitParams{Intent: "next", Text: "once"}, bytes: 4}
 	require.NoError(t, h.registerInput(ctx, j, []byte("once")))
 	require.That(t, r.preparing(j) && j.preflightBackoff == 0 && !r.queuedHeadPreparing(), j.op)
 	nextCodexPost(t, h)() // initial model check
@@ -163,7 +175,7 @@ func TestPiRetryCatalogAfterResume(t *testing.T) {
 	require.That(t, d.Counts().NativeSends == 0, d.Counts())
 	accepted, ack := make(chan struct{}, 1), make(chan struct{})
 	d.Plan(j.op.ID, drivertest.Script{AfterAccept: drivertest.Gate{Entered: accepted, Release: ack}})
-	require.NoError(t, h.resumeQueue(func() error { return idx.CheckTail(ctx, row.ID) }))
+	require.NoError(t, h.resumeQueue(func() error { return idx.CheckTail(ctx, h.logicalID) }))
 	for r.sending == j && j.op.State == "queued" {
 		nextCodexPost(t, h)()
 	}
@@ -214,38 +226,31 @@ func TestAutomaticReleaseParksRequestsWithoutBackendPolicy(t *testing.T) {
 }
 
 func TestPiCatalogReplyAfterRetirement(t *testing.T) {
-	for _, method := range []string{proto.MethodSessionModels, proto.MethodSessionSelectRoute} {
-		t.Run(method, func(t *testing.T) {
-			entered, release := make(chan struct{}), make(chan struct{})
-			slow := &heldCatalog{
-				executionFake: &executionFake{
-					Fake:   drivertest.New(drivertest.Config{Kind: "pi"}),
-					policy: driver.ExecutionPolicy{RetireUnwatched: true},
-				},
-				entered: entered,
-				release: release,
-			}
-			f := newCatalogActor(t, slow)
-			h := f.h
-			h.s.cfg.ColdGrace = time.Hour
-			origW := h.routes.writer
-			t.Cleanup(func() { _ = origW.Close() })
-			h.routes.writer, h.routes.writerInstance, h.phase = nil, "", proto.PhaseCold
-			f.start()
-			params := marshal(proto.SessionRef{Session: h.id})
-			if method == proto.MethodSessionSelectRoute {
-				params = marshal(proto.SelectRouteParams{Session: h.id, RouteID: "missing", ExpectedSelectionVersion: new(uint64)})
-			}
-			require.NoError(t, h.s.dispatchSession(f.p, proto.Frame{ID: 1, Method: method, Params: params}))
-			waitIndexedTitle(t, entered, 3*time.Second, "no catalog probe")
-			require.That(t, h.post(func() { h.retire("closed") }))
-			waitIndexedTitle(t, h.done, 3*time.Second, "unwatched handle did not retire")
-			close(release)
-			require.NoError(t, origW.Close())
-			h.ops.Wait()
-			replies := f.replies()
-			require.That(t, h.retired && f.p.ctx.Err() == nil, replies)
-			require.That(t, len(replies) == 1 && replies[1] != nil && replies[1].Code == proto.CodeNotFound, "missing session closed reply", replies)
-		})
+	entered, release := make(chan struct{}), make(chan struct{})
+	slow := &heldCatalog{
+		executionFake: &executionFake{
+			Fake:   drivertest.New(drivertest.Config{Kind: "pi"}),
+			policy: driver.ExecutionPolicy{RetireUnwatched: true},
+		},
+		entered: entered,
+		release: release,
 	}
+	f := newCatalogActor(t, slow)
+	h := f.h
+	h.s.cfg.ColdGrace = time.Hour
+	origW := h.routes.writer
+	t.Cleanup(func() { _ = origW.Close() })
+	h.routes.writer, h.routes.writerInstance, h.phase = nil, "", proto.PhaseCold
+	f.start()
+	params := marshal(proto.SessionRef{Session: h.id})
+	require.NoError(t, h.s.dispatchSession(f.p, proto.Frame{ID: 1, Method: proto.MethodSessionModels, Params: params}))
+	waitIndexedTitle(t, entered, 3*time.Second, "no catalog probe")
+	require.That(t, h.post(func() { h.retire("closed") }))
+	waitIndexedTitle(t, h.done, 3*time.Second, "unwatched handle did not retire")
+	close(release)
+	require.NoError(t, origW.Close())
+	h.ops.Wait()
+	replies := f.replies()
+	require.That(t, h.retired && f.p.ctx.Err() == nil, replies)
+	require.That(t, len(replies) == 1 && replies[1] != nil && replies[1].Code == proto.CodeNotFound, "missing session closed reply", replies)
 }

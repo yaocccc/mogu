@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"cmp"
 	"slices"
 	"strings"
 
@@ -65,7 +64,7 @@ func (r footerRect) contains(x, y int) bool {
 
 // footerBlocked reports whether the model panel is unavailable for this tab.
 func (m *Model) footerBlocked(t *tab) bool {
-	return t != m.cur || m.hasOverlay() || m.sideFocus || (t.meta().ReadOnly && !m.canSelectUnbound(t)) || m.lay.fullSide
+	return t != m.cur || m.hasOverlay() || m.sideFocus || t.meta().ReadOnly || m.lay.fullSide
 }
 
 // footerVisible reports whether the focused tab's panel is on screen.
@@ -81,7 +80,7 @@ func (m *Model) dismissFooter(t *tab) {
 // openFooter pins the panel (the footer model target, the model key and
 // /model). Reopening retries a failed list and re-reads the preview.
 func (m *Model) openFooter(t *tab) tea.Cmd {
-	if t.meta().ReadOnly && !m.canSelectUnbound(t) {
+	if t.meta().ReadOnly {
 		return m.warn(m.tr("Read-only; the model cannot be changed", "只读，不能切换模型"))
 	}
 	f := &t.footer
@@ -148,14 +147,14 @@ func (m *Model) fetchFooterModels(t *tab) tea.Cmd {
 	f := &t.footer
 	f.loading, f.failed, f.version = true, false, m.footerVersion
 	r := request{method: proto.MethodSessionModels, session: t.session, tab: t.id, action: actFooter,
-		version: f.version, model: t.meta().SelectedRoute}
+		version: f.version, model: t.nextID()}
 	return m.call(r, proto.SessionRef{Session: t.session})
 }
 
 // Use the session's own project when cold or when a live lookup was
 // incomplete. A stale session list would mask the project preview.
 func (m *Model) fallbackRoutePreview(t *tab) tea.Cmd {
-	id := t.meta().SelectedRoute
+	id := t.nextID()
 	if t != m.cur || !t.ready || t.cwd == "" || id == "" {
 		return nil
 	}
@@ -336,7 +335,7 @@ func (m *Model) thinkingLevels(t *tab) []string {
 	if t.meta().Phase == proto.PhaseLive && t.footer.modelsFor != t.session {
 		return nil
 	}
-	r, _ := m.selectedRoute(t)
+	r, _ := m.nextRoute(t)
 	return r.Thinking
 }
 
@@ -350,12 +349,10 @@ func (m *Model) settingRow(t *tab, fast bool) settingRow {
 		index := slices.Index(r.levels, r.value)
 		row := settingRow{name: "Fastmode", values: r.levels, index: index, editable: r.editable && !busy && index >= 0}
 		for _, l := range r.levels {
-			if r.native && l == "auto" {
+			if l == "auto" {
 				row.labels = append(row.labels, m.tr("auto · inherit", "auto · 跟随会话"))
-			} else if r.native || speedMultiplier(l) == "" {
-				row.labels = append(row.labels, l)
 			} else {
-				row.labels = append(row.labels, speedLabel(l))
+				row.labels = append(row.labels, l)
 			}
 		}
 		return row
@@ -373,7 +370,7 @@ func (m *Model) displayThinking(t *tab, level string) string {
 	if level != "" {
 		return level
 	}
-	r, _ := m.selectedRoute(t)
+	r, _ := m.nextRoute(t)
 	if r.RouteID == "" {
 		return ""
 	}
@@ -382,15 +379,7 @@ func (m *Model) displayThinking(t *tab, level string) string {
 		if r.RouteID != meta.ActiveRoute {
 			return ""
 		}
-		// A session may report an effective level but no selectable ones.
-		// Keep the active hint distinct from an explicit local choice.
-		if r.Thinking == nil && t.localRoute == "" {
-			return line(cmp.Or(meta.Thinking, meta.SelectedThinking))
-		}
-		if meta.SelectedThinking == "" || slices.Contains(r.Thinking, meta.Thinking) {
-			return line(meta.Thinking)
-		}
-		return ""
+		return line(meta.Thinking)
 	}
 	pv := m.previews[t.cwd]
 	if pv != nil && pv.Current.Provider == r.Provider && pv.Current.ID == r.Model && slices.Contains(r.Thinking, pv.Thinking) && !slices.ContainsFunc(pv.Routes, func(other proto.ModelRoute) bool { return other.BackendID != r.BackendID }) {
@@ -598,10 +587,7 @@ func (m *Model) applySetting(t *tab, r settingRow, idx int, fast bool) tea.Cmd {
 		if !ok || !state.editable {
 			return nil
 		}
-		if state.native {
-			return m.setNativeSpeed(t, value)
-		}
-		return m.setSharedSpeed(t, value)
+		return m.setNativeSpeed(t, value)
 	}
 	return m.routeLevel(t, value)
 }

@@ -46,9 +46,8 @@ func (s *Server) recoverCreates(ctx context.Context) error {
 	return nil
 }
 
-// The wire request is normalized before model discovery or allocation. The
-// selected route after creation, expanded provider/model and native path are
-// deliberately not part of the original client request.
+// The wire request is normalized before model discovery or allocation.
+// Expanded provider/model and native path are not part of the request.
 func clientCreateRequest(v proto.SessionNewParams) []byte {
 	fields := []string{"session.new:v1", v.Cwd, v.RouteID, v.Thinking}
 	if v.ProjectCwd != "" {

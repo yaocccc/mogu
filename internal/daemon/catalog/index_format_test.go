@@ -80,12 +80,10 @@ func TestExactKeysDoNotImplyAuthority(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, s.CheckNativeMutation(ctx, d.ID, m.Key) != nil &&
 		s.RecordNativeDeletion(ctx, d.ID, m.Key) != nil, "mutation inferred from membership")
-	l, err := s.SelectRoute(ctx, d.ID, "route", "", 0)
-	require.NoError(t, err)
-	op := Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}
+	op := Operation{ID: "sent", LogicalID: d.ID, Route: "route", Intent: "next"}
 	stageTestTurn(t, s, op, "input", "turn")
 	require.NoError(t, s.RecoverOperations(ctx))
-	candidates, err := s.TurnCandidates(ctx, l.ID)
+	candidates, err := s.TurnCandidates(ctx, d.ID)
 	require.That(t, err == nil && len(candidates) == 1, candidates, err)
 	_, err = s.ResolveTurn(ctx, m.Key, candidates[0], driver.TurnCompleted)
 	require.That(t, errors.Is(err, ErrConflict), "settled without evidence authority", err)

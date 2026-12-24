@@ -28,11 +28,11 @@ const (
 // Capabilities describes an instance ceiling, not a promise that every model
 // or binding can perform an operation. An unreported feature is unsupported.
 type Capabilities struct {
-	SetThinking, Images, Steer, FollowUp, Dequeue bool
-	Compact, CompactInstructions, Fork, Commands  bool
-	// Commands and compaction on saved history require a verified selection.
-	RequireAppliedSelection bool
-	SharedSpeed             bool // instance-wide default in addition to turn overrides
+	SetThinking, Images                          bool
+	Steer                                        bool // can pin an explicit input to the current native turn
+	Compact, CompactInstructions, Fork, Commands bool
+	// Some owners require verified settings for commands and compaction.
+	RequireVerifiedSettings bool
 }
 
 // Instance identifies a configured adapter, not a native store or a model.

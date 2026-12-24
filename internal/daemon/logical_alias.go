@@ -202,7 +202,7 @@ func (s *Server) handleAccessContext(ctx context.Context, p *peer, h *handle, me
 		if err != nil {
 			return err
 		}
-		if !sess.Native.Present() || !s.hasFileAlias(sess.Logical, sess.Native) || h.nativeRef != sess.Native || !s.index.SelectionApplied(ctx, id, sess.Native.Key) {
+		if !sess.Native.Present() || !s.hasFileAlias(sess.Logical, sess.Native) || h.nativeRef != sess.Native || !s.index.SettingsVerified(ctx, id, sess.Native.Key) {
 			return logicalUnavailable("logical_session_required")
 		}
 		return nil

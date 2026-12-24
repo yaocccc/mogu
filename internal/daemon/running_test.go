@@ -37,7 +37,9 @@ func blankDraft(t *testing.T, w *wire, model string) proto.SessionNewParams {
 
 func blankSession(t *testing.T, w *wire) proto.SessionInfo {
 	t.Helper()
-	i := callResult[proto.SessionOpened](w, proto.MethodSessionNew, blankDraft(t, w, "blank-model")).Session
+	draft := blankDraft(t, w, "blank-model")
+	w.piRoute = draft.RouteID
+	i := callResult[proto.SessionOpened](w, proto.MethodSessionNew, draft).Session
 	require.That(t, i.Phase == proto.PhaseLive, i)
 	return i
 }

@@ -22,7 +22,7 @@ export interface SavedDraft {
 
 /** Per daemon: one New session draft, plus inputs by logical session. */
 export interface SavedViews {
-  creations?: {cwd: string; projectCwd?: string; id: string; handoffBackend?: string; released?: boolean; preview?: boolean; data: SavedDraft}[]
+  creations?: {cwd: string; projectCwd?: string; id: string; handoffBackend?: string; released?: boolean; data: SavedDraft}[]
   logicalTabs?: { logicalId: string; cwd: string; file?: string }[]
   viewed?: string
   draftViewed?: boolean
@@ -100,7 +100,6 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
         cwd: c.cwd, projectCwd: str(c.projectCwd) || undefined, id: c.id, data,
         ...(handoffBackend ? { handoffBackend } : {}),
         released: c.released === true && !data.receipt,
-        preview: c.preview === true && !data.receipt,
       }] : []
     }),
     viewed: str(o.viewed),
@@ -183,7 +182,7 @@ export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, 
   for (const row of local.creations ?? []) {
     const prior = before.get(row.id)
     if (prior?.cwd !== row.cwd || prior.projectCwd !== row.projectCwd || prior.handoffBackend !== row.handoffBackend ||
-        prior.released !== row.released || prior.preview !== row.preview || !same(prior.data, row.data)) creations.set(row.id, row)
+        prior.released !== row.released || !same(prior.data, row.data)) creations.set(row.id, row)
     before.delete(row.id)
   }
   for (const id of before.keys()) creations.delete(id)

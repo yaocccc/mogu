@@ -128,8 +128,8 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 
 func TestPastedImagesFollowMarkers(t *testing.T) {
 	m, d := modelFixture(t)
-	tb := focusLive(t, m, d, "a") // busy: Enter steers
-	tb.snapshot.Meta.Intents = []string{"next", "steer", "followUp"}
+	tb := focusLive(t, m, d, "a") // busy: Enter queues the next turn
+	tb.snapshot.Meta.Intents = []string{"next", "steer"}
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
 	press(t, m, pasteKey(m), pasteKey(m))
 	require.Thatf(t, tb.editor.Value() == "[image1][image2]", "%q", tb.editor.Value())
@@ -138,12 +138,12 @@ func TestPastedImagesFollowMarkers(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.Thatf(t, p.Intent == "steer" && p.Text == "x [image1] y [image1] [image9]" && len(p.Images) == 1 && p.Images[0] == imgB, "%+v", p)
-	// Follow-up carries images too.
+	require.Thatf(t, p.Intent == "next" && p.Text == "x [image1] y [image1] [image9]" && len(p.Images) == 1 && p.Images[0] == imgB, "%+v", p)
+	// Explicit steering carries images too.
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
 	press(t, m, pasteKey(m), key(tea.KeyEnter, tea.ModAlt))
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.Thatf(t, p.Intent == "followUp" && p.Text == "[image1]" && len(p.Images) == 1 && p.Images[0] == imgA, "%+v", p)
+	require.Thatf(t, p.Intent == "steer" && p.Text == "[image1]" && len(p.Images) == 1 && p.Images[0] == imgA, "%+v", p)
 	// Without a marker nothing is attached.
 	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}})
 	press(t, m, pasteKey(m))

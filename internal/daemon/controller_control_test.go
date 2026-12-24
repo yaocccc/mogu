@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -29,45 +28,34 @@ func checkControllerPending(p *piScenarioRun, m proto.SessionMeta, want ...proto
 
 func (p *piScenarioRun) queues() {
 	p.hold()
-	steer, err := p.submit("steer", "steer", "native interruption")
-	require.That(p.t, err == nil && steer.OperationID == "steer", err, steer)
-	checkControllerAck(p, steer, "steer", "accepted")
-	follow, err := p.submit("followUp", "followUp", "native follow-up")
-	require.That(p.t, err == nil && follow.OperationID == "followUp", err, follow)
-	checkControllerAck(p, follow, "followUp", "accepted")
 	later, err := p.submit("later", "next", "daemon next")
 	require.That(p.t, err == nil && later.OperationID == "later", err, later)
 	checkControllerAck(p, later, "next", "queued")
 
-	// The fixture emits queue_update and any approval before the prompt ACK.
-	// Fence those frames with visible output, not the presence of either queue.
+	// Cancelling a pending message must not answer or revoke an approval.
+	p.emit(`{"type":"extension_ui_request","id":"queue-approval","method":"confirm","title":"Keep working?"}`)
 	p.emit(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Checking queues"}}`)
 	queued := p.check("queues submitted", func(s proto.Snapshot) bool {
 		return len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "Checking queues"
 	}).Meta
 	run := controllerReply[proto.OperationStatus](p, proto.MethodSessionSubmit)
-	checkControllerPending(p, queued, run, steer, follow, later)
-	require.That(p.t, slices.Equal(queued.Steering, []string{"native interruption"}), queued.Steering)
-	require.That(p.t, slices.Equal(queued.FollowUp, []string{"native follow-up"}) &&
-		queued.Actions.Dequeue && len(queued.Dialogs) == 1 && queued.Status == proto.StatusWaiting, queued.FollowUp, queued.Dialogs, queued.Status)
+	checkControllerPending(p, queued, run, later)
+	require.That(p.t, queued.QueuedPreviews["later"].Text == "daemon next" &&
+		len(queued.Dialogs) == 1 && queued.Status == proto.StatusWaiting, queued)
 	d := queued.Dialogs[0]
 	require.That(p.t, d.Method == "confirm" && d.ID != "" && d.BindingEpoch == queued.BindingEpoch, d)
 
-	var result proto.DequeueResult
-	err = p.call(proto.MethodSessionDequeue, proto.SessionRef{Session: p.h}, &result)
-	p.emit(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Queues checked"}]}}`)
-	after := p.check("native dequeue", func(s proto.Snapshot) bool {
-		return len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "Queues checked"
-	}).Meta
-	require.That(p.t, err == nil && slices.Equal(result.Steering, queued.Steering) && slices.Equal(result.FollowUp, queued.FollowUp), err, result)
-	require.That(p.t, len(after.Steering)+len(after.FollowUp) == 0 && !after.Actions.Dequeue && after.Status == proto.StatusWaiting &&
-		len(after.Dialogs) == 1 && after.Dialogs[0].ID == d.ID && after.Dialogs[0].BindingEpoch == d.BindingEpoch, after)
-	require.That(p.t, after.QueuedPreviews["later"].Text == "daemon next", after.QueuedPreviews)
-	checkControllerPending(p, after, run, later)
 	var cancelled proto.OperationStatus
 	err = p.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: p.h, OperationID: "later"}, &cancelled)
 	require.That(p.t, err == nil, err)
 	checkControllerEnd(p, later, cancelled, "cancelled", "")
+	p.emit(`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Queues checked"}]}}`)
+	after := p.check("cancel next", func(s proto.Snapshot) bool {
+		return len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "Queues checked"
+	}).Meta
+	require.That(p.t, len(after.QueuedPreviews) == 0 && after.Status == proto.StatusWaiting &&
+		len(after.Dialogs) == 1 && after.Dialogs[0].ID == d.ID && after.Dialogs[0].BindingEpoch == d.BindingEpoch, after)
+	checkControllerPending(p, after, run)
 	stored := p.awaitOp("later", "cancelled")
 	require.That(p.t, stored == cancelled, stored, cancelled)
 
@@ -85,40 +73,22 @@ func (p *piScenarioRun) queues() {
 	p.emit(`{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
 
-	// The run and its inputs settle in separate writes.
-	for _, in := range []proto.OperationStatus{steer, follow} {
-		id := in.OperationID
-		waitFor(p.t, 5*time.Second, id+" terminal", func() bool {
-			op := callResult[proto.OperationStatus](p.w, proto.MethodOperationsGet, proto.OperationRef{OperationID: id})
-			if op.State == "completed" || op.State == "failed" {
-				checkControllerEnd(p, in, op, "failed", "dequeued")
-				return true
-			}
-			require.That(p.t, op == in, in, op)
-			return false
-		})
-		var op proto.OperationStatus
-		err := p.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: id}, &op)
-		require.That(p.t, err == nil, err)
-		checkControllerEnd(p, in, op, "failed", "dequeued")
-	}
 	settled := p.check("queues settled", p.controlSettled(1, 2)).Meta
-	require.That(p.t, len(settled.Dialogs)+len(settled.PendingOperations)+len(settled.Steering)+len(settled.FollowUp) == 0, settled)
+	require.That(p.t, len(settled.Dialogs)+len(settled.PendingOperations) == 0, settled)
 	var calls []string
 	for _, row := range edgeRows(p.t, filepath.Join(p.root, "wire.jsonl")) {
 		c, _ := row["command"].(map[string]any)
 		switch c["type"] {
 		case "prompt":
-			behavior, _ := c["streamingBehavior"].(string)
-			calls = append(calls, behavior+":"+c["message"].(string))
-		case "clear_queue":
-			calls = append(calls, "clear_queue")
+			_, streaming := c["streamingBehavior"]
+			require.That(p.t, !streaming, c)
+			calls = append(calls, c["message"].(string))
 		case "extension_ui_response":
 			require.That(p.t, c["id"] == "queue-approval" && c["confirmed"] == true, c)
 			calls = append(calls, "confirmed")
 		}
 	}
-	want := []string{":/controller-hold", "steer:native interruption", "followUp:native follow-up", "clear_queue", "confirmed"}
+	want := []string{"/controller-hold", "confirmed"}
 	require.That(p.t, slices.Equal(calls, want), calls, want)
 }
 

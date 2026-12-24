@@ -13,13 +13,14 @@ func TestResolvePiTailReleasesOnlyAcknowledged(t *testing.T) {
 	m := native("scope", "bound", "/project")
 	m.Key.Kind = "pi"
 	l := observe(t, s, "p", m)
-	l, err := s.SelectRoute(ctx, l.ID, "route", "", 0)
-	require.NoError(t, err)
-	op := Operation{ID: "lost", LogicalID: l.ID, Kind: "submit", Route: "route", Intent: "next", Version: l.SelectionVersion}
+	op := Operation{ID: "lost", LogicalID: l.ID, Kind: "submit", Route: "route", Intent: "next"}
+	require.NoError(t, s.FenceSettings(ctx, l.ID, m.Key))
+	require.NoError(t, s.ConfirmSettings(ctx, l.ID, m.Key, op.Route, "high"))
 	stageTestTurn(t, s, op, "one", "")
 	require.NoError(t, s.RecoverOperations(ctx))
-	_, err = s.AcknowledgeOperation(ctx, op.ID)
+	_, err := s.AcknowledgeOperation(ctx, op.ID)
 	require.NoError(t, err)
+	require.That(t, !s.SettingsVerified(ctx, l.ID, m.Key), "ignored tail fence")
 	ack, err := s.Operation(ctx, op.ID)
 	require.NoError(t, err)
 	for _, out := range []driver.TurnOutcome{"accepted", "unexpected", "not a code"} {
@@ -29,6 +30,7 @@ func TestResolvePiTailReleasesOnlyAcknowledged(t *testing.T) {
 	saved, err := s.ResolveTurn(ctx, m.Key, ack, driver.NoTurnEvidence)
 	require.That(t, err == nil && saved == ack, saved, err)
 	require.NoError(t, s.CheckTail(ctx, l.ID))
+	require.That(t, s.SettingsVerified(ctx, l.ID, m.Key), "lost proof after resolving tail")
 	old, fresh, err := s.RegisterOperation(ctx, op, []byte("one"))
 	require.That(t, err == nil && !fresh && old.State == "acknowledged", old, fresh, err)
 	op.ID = "new"

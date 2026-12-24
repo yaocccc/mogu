@@ -63,24 +63,20 @@ func TestPreparedSnapshotRetainsHistoryOnOptionalStatsError(t *testing.T) {
 func TestPreparedSnapshotPreservesMetadataOmittedByEndpoints(t *testing.T) {
 	var state State
 	require.NoError(t, state.LoadState(json.RawMessage(`{"sessionId":"one"}`)))
-	state.Steering = []string{"queued"}
 	state.Stats.Input = 3
 	prepared, err := state.SnapshotPreparation().Prepare(json.RawMessage(`{"sessionId":"one"}`), json.RawMessage(preparedHistory), nil)
 	require.NoError(t, err)
 	// These acknowledgements do not change the branch revision. A detached
 	// history candidate must not resurrect their older captured metadata.
-	state.Steering = nil
 	state.Stats.Input = 9
 	state.ApplySnapshot(prepared)
-	require.That(t, state.Steering == nil && state.Stats.Input == 9 && len(state.Items) == 2, "prepared history overwrote newer metadata omitted by endpoints")
+	require.That(t, state.Stats.Input == 9 && len(state.Items) == 2, "prepared history overwrote newer metadata omitted by endpoints")
 }
 
 func TestDetachedStateReplaysWithoutSharingMutableState(t *testing.T) {
 	var original State
 	require.NoError(t, original.LoadEntries(json.RawMessage(preparedHistory)))
-	original.Steering = []string{"original"}
 	next := original.Detached()
-	next.Steering[0] = "background"
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for i := 0; i < 30; i++ {
@@ -93,9 +89,29 @@ func TestDetachedStateReplaysWithoutSharingMutableState(t *testing.T) {
 		original.Apply(json.RawMessage(`{"type":"tool_execution_start","toolCallId":"foreground","toolName":"read","args":{"path":"foreground"}}`))
 	}
 	wg.Wait()
-	require.That(t, original.Steering[0] == "original" && original.tools["background"].ToolID == "" && next.tools["foreground"].ToolID == "", "detached replay shared mutable owner containers")
+	require.That(t, original.tools["background"].ToolID == "" && next.tools["foreground"].ToolID == "", "detached replay shared mutable owner containers")
 	for _, item := range original.Items {
 		require.That(t, !strings.Contains(item.Text, "background"), "background replay changed the owner message")
+	}
+}
+
+func TestPreparedSnapshotNativeIdle(t *testing.T) {
+	const base = `{"isStreaming":false,"isCompacting":false,"pendingMessageCount":0`
+	for _, tc := range []struct {
+		fields string
+		idle   bool
+	}{
+		{"", true},
+		{`,"steering":[],"followUp":[ ]`, true},
+		{`,"steering":["private"]`, false},
+		{`,"followUp":["private"]`, false},
+		{`,"steering":["private"],"Steering":[]`, false},
+		{`,"followUp":null`, false},
+		{`,"pendingMessageCount":0`, false},
+	} {
+		p, err := (SnapshotPreparation{}).Prepare(json.RawMessage(base+tc.fields+"}"), nil, nil)
+		require.NoError(t, err)
+		require.That(t, p.Activity().Idle() == tc.idle, tc.fields)
 	}
 }
 

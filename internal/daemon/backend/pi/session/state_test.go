@@ -109,7 +109,7 @@ func TestStreamingLifecycleAndAuthoritativeRefresh(t *testing.T) {
 	require.Thatf(t, len(s.Items) == 2 && s.Items[1].ID == id, "refresh duplicated/renamed live message: %+v", s.Items)
 	require.That(t, apply(&s, `{"type":"agent_settled"}`) && !s.Busy, "settled lifecycle wrong")
 }
-func TestToolsQueueAndState(t *testing.T) {
+func TestToolsAndState(t *testing.T) {
 	var s State
 	apply(&s, `{"type":"agent_start"}`)
 	apply(&s, `{"type":"message_end","message":{"role":"assistant","timestamp":1,"content":[{"type":"toolCall","id":"call1","name":"bash","arguments":{"command":"pwd"}}]}}`)
@@ -119,8 +119,6 @@ func TestToolsQueueAndState(t *testing.T) {
 	apply(&s, `{"type":"tool_execution_end","toolCallId":"call1","isError":true,"result":{"content":[{"type":"text","text":"final"}]}}`)
 	apply(&s, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"call1","toolName":"bash","isError":true,"timestamp":2,"content":[{"type":"text","text":"final"}]}}`)
 	require.Thatf(t, len(s.Items) == 1 && !(s.Items[0].Running) && s.Items[0].Error && string(s.Items[0].Arguments) == `{"command":"pwd"}`, "duplicate/bad tool: %+v", s.Items)
-	apply(&s, `{"type":"queue_update","steering":["steer"],"followUp":["later"]}`)
-	require.That(t, len(s.Steering) == 1 && len(s.FollowUp) == 1, "queue missing")
 	require.NoError(t, s.LoadStats([]byte(`{"tokens":{"input":20,"output":5,"cacheRead":2,"cacheWrite":3},"cost":0,"contextUsage":{"tokens":null,"percent":null,"contextWindow":1000}}`)))
 	require.Thatf(t, s.Stats.Total == 30 && s.Stats.HasCost && s.Stats.ContextTokens == nil, "stats: %+v", s.Stats)
 }

@@ -105,7 +105,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 			return nil
 		}
 		return m.openSummary()
-	case l.model.contains(x, y) && (!t.meta().ReadOnly || m.canSelectUnbound(t)):
+	case l.model.contains(x, y) && !t.meta().ReadOnly:
 		return m.openFooter(t)
 	case l.pending.contains(x, y) && l.pendingKind == m.pendingAction(t):
 		return m.runPendingAction(t)

@@ -46,7 +46,7 @@ func TestQueuedPreviewsOnlyExposeWaitingExcerpts(t *testing.T) {
 	h.routes.sending = h.routes.queue.pop()
 	require.That(t, len(h.meta().QueuedPreviews) == 1 && len(before) == 2 && h.routes.sending.v.Text == long+"tail", "dispatch changed the old view or the original input")
 	h.routes.queue.pop()
-	require.That(t, h.meta().QueuedPreviews == nil, "retained preview after dequeue")
+	require.That(t, h.meta().QueuedPreviews == nil, "retained preview after dispatch")
 	// Queue size alone cannot identify an unchanged queue.
 	enqueueInputs(t, &h.routes.queue,
 		&routeInput{op: catalog.Operation{ID: "two"}, v: proto.SubmitParams{Text: "second"}},

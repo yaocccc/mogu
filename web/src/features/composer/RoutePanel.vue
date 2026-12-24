@@ -8,14 +8,12 @@ import { loadPref, savePref } from '@/stores/prefs'
 import { Icon } from '@/ui'
 import { sortLevels, type FastRow } from './models'
 import ModelOptions from './ModelOptions.vue'
-import { chooseFast } from './actions'
 import { cycle, focusedSetting, panelKey, settingRows, type SettingRow } from './panelNav'
 
 const GROUP_PREF = 'modelGroup'
 
 const props = defineProps<{ tab: Tab; routes: ModelRoute[]; status?: 'loading' | 'failed' | 'offline' | 'ready'; selected?: ModelRoute; comparison?: string; thinking: string; fast: FastRow | null }>()
 const emit = defineEmits<{ close: [] }>()
-const busy = ref(false)
 const cursor = ref(0)
 const setting = ref<SettingRow>()
 const root = ref<HTMLElement>()
@@ -93,30 +91,26 @@ function key(e: KeyboardEvent) {
     group: several.value ? d => chooseGroup(cycle(filters.value, backend.value, d)) : undefined,
     count: rows.value.length, settings: settings.value, cursor: cursor.value, setting: focused.value,
     move: (c, row) => { cursor.value = c; setting.value = row; root.value?.focus(); reveal() },
-    pick: (i, close) => void pick(rows.value[i], '', close),
+    pick: (i, close) => pick(rows.value[i], '', close),
     step: (row, d) => {
       if (row === 'thinking') level(cycle(levels.value, props.thinking, d))
-      else if (props.fast && !busy.value) void chooseFast(props.fast, cycle(props.fast.levels, props.fast.value, d))
+      else if (props.fast) props.fast.chooseNative(cycle(props.fast.levels, props.fast.value, d))
     },
     close: () => emit('close'),
   }, e.target === root.value)
 }
 function level(value: string) {
   root.value?.focus()
-  if (props.selected && value !== props.thinking) void pick(props.selected, value, false)
+  if (props.selected && value !== props.thinking) pick(props.selected, value, false)
 }
-async function pick(r: ModelRoute, effort = '', close = true) {
-  if (busy.value || !r.available) return
-  busy.value = true
-  try {
-    if (!await chooseRoute(props.tab, r, effort)) return
-    rememberGroup()
-    if (close) emit('close')
-  } finally { busy.value = false }
+function pick(r: ModelRoute, effort = '', close = true) {
+  if (!chooseRoute(props.tab, r, effort)) return
+  rememberGroup()
+  if (close) emit('close')
 }
 </script>
 <template>
-  <section ref="root" tabindex="-1" class="flex w-[min(92vw,24rem)] flex-col outline-none" role="dialog" :aria-busy="busy || status === 'loading'" :aria-label="t('Model', '模型')" data-testid="model-panel" @keydown="key">
+  <section ref="root" tabindex="-1" class="flex w-[min(92vw,24rem)] flex-col outline-none" role="dialog" :aria-busy="status === 'loading'" :aria-label="t('Model', '模型')" data-testid="model-panel" @keydown="key">
     <div v-if="several" class="flex items-center gap-2 border-b border-line px-3 py-2">
       <div class="flex min-w-0 flex-1 flex-wrap gap-1" data-testid="backend-filters">
         <button v-for="id in filters" :key="id" :data-filter="id" :aria-pressed="backend === id" class="max-w-full truncate rounded-control px-2 py-0.5 text-meta text-muted transition-colors hover:bg-hover hover:text-fg aria-pressed:bg-accent-soft aria-pressed:font-medium aria-pressed:text-accent" @click="chooseGroup(id)">{{ id ? labels.get(id) : t('All', '全部') }}</button>
@@ -126,7 +120,7 @@ async function pick(r: ModelRoute, effort = '', close = true) {
     <div role="listbox" class="max-h-64 overflow-y-auto py-1" data-testid="model-list">
       <template v-for="e in entries" :key="e.route ? e.route.routeId : 'h:' + e.heading">
         <div v-if="!e.route" role="presentation" class="truncate px-3 pb-0.5 pt-1.5 text-caption font-semibold uppercase tracking-wide text-muted" :data-heading="e.heading">{{ labels.get(e.heading) }}</div>
-        <button v-else type="button" role="option" :aria-selected="e.route.routeId === selected?.routeId" :disabled="busy || !e.route.available" :data-index="e.index" :data-model="e.route.model" :data-backend="e.route.backendId" :title="oneLine(e.route.reason || e.route.model)" class="mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 rounded-control py-1.5 pr-2.5 text-left text-ui disabled:opacity-60" :class="[e.index === cursor && !focused ? 'bg-selected text-selected-fg' : 'hover:bg-hover', several && !backend ? 'pl-5' : 'pl-2.5']" @mouseenter="cursor = e.index; setting = undefined" @click="pick(e.route)">
+        <button v-else type="button" role="option" :aria-selected="e.route.routeId === selected?.routeId" :disabled="!e.route.available" :data-index="e.index" :data-model="e.route.model" :data-backend="e.route.backendId" :title="oneLine(e.route.reason || e.route.model)" class="mx-1 flex w-[calc(100%-0.5rem)] items-center gap-2 rounded-control py-1.5 pr-2.5 text-left text-ui disabled:opacity-60" :class="[e.index === cursor && !focused ? 'bg-selected text-selected-fg' : 'hover:bg-hover', several && !backend ? 'pl-5' : 'pl-2.5']" @mouseenter="cursor = e.index; setting = undefined" @click="pick(e.route)">
           <Icon name="check" :size="13" class="shrink-0" :class="e.route.routeId === selected?.routeId ? 'text-accent' : 'invisible'" />
           <span class="min-w-0 flex-1"><span class="block truncate">{{ oneLine(e.route.name || e.route.model) }}</span><small v-if="!e.route.available && e.route.reason" class="block text-caption text-muted">{{ oneLine(e.route.reason) }}</small></span>
           <span class="max-w-[45%] truncate font-mono text-caption text-dim">{{ oneLine(e.route.provider) }}</span>
@@ -137,7 +131,7 @@ async function pick(r: ModelRoute, effort = '', close = true) {
         <p v-if="showHostHint" class="mt-1">{{ checkModelHost() }}</p>
       </div>
     </div>
-    <ModelOptions :levels="levels" :thinking="thinking" :fast="fast" :busy="busy" :staged="!tab.session" :focused="focused" @focus-row="setting = $event" @level="level" />
+    <ModelOptions :levels="levels" :thinking="thinking" :fast="fast" :staged="!tab.session" :focused="focused" @focus-row="setting = $event" @level="level" />
     <div v-if="comparison" class="whitespace-pre-line break-words border-t border-line px-3 py-2 text-caption text-muted" data-testid="model-comparison">{{ comparison }}</div>
   </section>
 </template>

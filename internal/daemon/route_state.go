@@ -19,7 +19,6 @@ type routeExecution struct {
 	control        routeControl
 	settle         *routeSettlement
 	wasBusy        bool
-	startedInput   string // last unkeyed steer/follow-up with a Started ACK
 	preflightRetry *preflightRetry
 	notice         *turnNotice
 }
@@ -34,7 +33,7 @@ func (d *routeDelivery) hasDebt() bool {
 	return d.acceptedDebt != nil || d.terminalDebt != nil
 }
 func (r *routeState) awaitingReceipt() bool {
-	return r.sending != nil || r.acceptedDebt != nil || r.control.phase == controlWithdrawal
+	return r.sending != nil || r.acceptedDebt != nil
 }
 func (d *routeDelivery) unresolved() bool {
 	return slices.ContainsFunc(d.pending, func(o proto.OperationStatus) bool {
@@ -59,17 +58,10 @@ func (h *handle) mutationBlocked() bool {
 
 // routeDisplayBusy derives the user-facing run/compaction busy flags without
 // mutating actor state, shared by lifecycle cleanup and metadata projection.
-func (h *handle) routeDisplayBusy() (routeBusy, compacting, stopped bool) {
+func (h *handle) routeDisplayBusy() (routeBusy, compacting bool) {
 	r := &h.routes
 	compacting = r.control.phase == controlCompact
-	routeBusy = r.stopping || r.sending != nil || len(r.turns) != 0 || compacting
-	if p := r.settle; p != nil && p.retained && !r.unkeyedStarted && p.next == nil {
-		// Only the terminated run is idle. Its receipts still fence admission.
-		stopped = true
-		routeBusy = r.stopping || r.sending != nil || compacting
-	}
-	routeBusy = routeBusy || h.observingRun()
-	return routeBusy, compacting, stopped
+	return r.stopping || r.sending != nil || len(r.turns) != 0 || compacting || h.observingRun(), compacting
 }
 
 func (h *handle) routeAdmissionBusy() bool {
@@ -82,30 +74,22 @@ func (h *handle) nextMustQueue() bool {
 	return h.routeAdmissionBusy() || h.routes.settle != nil || h.routes.preflightProbes.Load() > 0 || h.routes.queue.len() > 0 || h.inflight > 0
 }
 
-// Without a turn ID the first accepted operation identifies the run even
-// when more steers join it. A terminal run stays in turns until idle is proven.
-func (r *routeState) unkeyedSteerTarget() string {
-	ops := r.turns[""]
-	if !r.stopping && !r.writeFenced() {
-		for _, op := range ops {
-			if !r.endedOperation(op.ID) {
-				return op.ID
-			}
-		}
+// Steering requires one identified native turn. Never start a writer or
+// reinterpret an unkeyed prompt as an in-turn operation.
+func (h *handle) steerTurn() string {
+	r := &h.routes
+	if r.writer == nil || len(r.turns) != 1 || r.active == "" || r.settle != nil ||
+		r.control.phase != controlIdle || r.stopping || r.writeFenced() || h.observingRun() {
+		return ""
+	}
+	for turn := range r.turns {
+		return turn
 	}
 	return ""
 }
 
-func (h *handle) activeIntentAvailable(route, thinking string) bool {
-	r := &h.routes
-	if h.observingRun() || r.writer == nil || len(r.turns) == 0 ||
-		r.control.phase != controlIdle || r.stopping || r.writeFenced() {
-		return false
-	}
-	if r.writer.ExecutionPolicy().UnkeyedTurns && r.unkeyedSteerTarget() == "" {
-		return false
-	}
-	return r.queue.len() == 0 && r.sending == nil && r.active == route && r.activeThinking == thinking
+func (h *handle) canSteer() bool {
+	return h.routes.sending == nil && h.routes.queue.len() == 0 && h.steerTurn() != ""
 }
 
 func (h *handle) routePresentation() (string, []string) {
@@ -141,43 +125,20 @@ func (h *handle) routePresentation() (string, []string) {
 	if cache.verdict == evidenceBlocked {
 		return "blocked", nil
 	}
-	if r.selected == "" {
+	source := h.ownerInstance()
+	if source == "" || h.s.backends == nil {
 		return sw, nil
+	}
+	owner, err := h.s.backends.Writer(source)
+	if err != nil {
+		return "blocked", nil
 	}
 	var intents []string
-	source := h.source
-	if h.creation != nil && h.phase == proto.PhaseLive {
-		// A draft may be live before the first turn binds h.source. Use the
-		// reserved instance for presentation, just as routeMember does.
-		source = h.creation.instance
-	}
-	if _, e := h.s.backends.Writer(source); e != nil {
-		return "blocked", nil
-	}
-	// Missing picker metadata is unknown, not authority for a steer or handoff.
-	route, e := h.resolveRoute(h.s.ctx, r.selected, r.thinking)
-	if e != nil {
-		return sw, nil
-	}
-	if _, e := h.s.backends.Writer(route.BackendID); e != nil {
-		return "blocked", nil
-	}
-	if route.BackendID != source {
-		return "blocked", nil
-	}
 	if !h.nextMustQueue() || r.queue.hasRoom() {
 		intents = append(intents, "next")
 	}
-	if h.activeIntentAvailable(r.selected, r.thinking) {
-		if i, e := h.s.backends.Writer(source); e == nil {
-			caps := i.Capabilities
-			if caps.Steer {
-				intents = append(intents, "steer")
-			}
-			if caps.FollowUp {
-				intents = append(intents, "followUp")
-			}
-		}
+	if owner.Capabilities.Steer && h.canSteer() {
+		intents = append(intents, "steer")
 	}
 	return sw, intents
 }
@@ -237,7 +198,7 @@ func (s *Server) readPresentation(k presentationKey, requireProof bool) (ok, blo
 	blocked = s.index.CheckTail(s.ctx, k.id) != nil
 	if requireProof && !blocked {
 		ref, err := s.index.NativeRef(s.ctx, k.id)
-		applied = err == nil && ref.Present() && s.index.SelectionApplied(s.ctx, k.id, ref.Key)
+		applied = err == nil && ref.Present() && s.index.SettingsVerified(s.ctx, k.id, ref.Key)
 	}
 	return
 }
@@ -247,7 +208,7 @@ func (s *Server) readPresentation(k presentationKey, requireProof bool) (ok, blo
 func (h *handle) primePresentation() {
 	r := &h.routes
 	k := presentationKey{id: h.logicalID, cwd: h.state.Cwd, epoch: r.epoch}
-	ok, blocked, applied := h.s.readPresentation(k, h.ownerCapabilities().RequireAppliedSelection)
+	ok, blocked, applied := h.s.readPresentation(k, h.ownerCapabilities().RequireVerifiedSettings)
 	r.presentation = presentationCache{key: k, reads: 1}
 	r.presentation.record(ok, blocked, applied)
 }
@@ -265,7 +226,7 @@ func (h *handle) schedulePresentationEvidence() {
 	if c.read == evidenceDirty {
 		c.read = evidenceLoading
 		c.reads++
-		requireProof := h.creation == nil && h.ownerCapabilities().RequireAppliedSelection
+		requireProof := h.creation == nil && h.ownerCapabilities().RequireVerifiedSettings
 		h.ops.Go(func() {
 			ok, blocked, applied := h.s.readPresentation(k, requireProof)
 			h.post(func() {

@@ -60,7 +60,7 @@ func TestReviewHandoffSessionList(t *testing.T) {
 	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "cx"})
 	targetOpen := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "list-cx", Cwd: draft.Cwd, RouteID: cx}).Session
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
-	e.submit(targetOpen.Session, cx, "list", draft.Text+"native target input", targetOpen.SelectionVersion, "accepted")
+	e.submit(targetOpen.Session, cx, "list", draft.Text+"native target input", "accepted")
 	target := w.until(targetOpen.Session, 4*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta
 	require.That(t, len(w.snapshot(h).Meta.Dialogs) == 0, "target approval on source")
 	rows := discoveryList(w).Sessions
@@ -189,8 +189,6 @@ func TestReviewReadOnlyInstanceAlias(t *testing.T) {
 		}
 	}
 	opened := callResult[proto.SessionOpened](w, "session.open", proto.SessionOpenParams{LogicalID: id})
-	e := edgeFixture{fixture: f, w: w}
-	v := e.pick(opened.Session.Session, oldRoute, opened.Session.SelectionVersion)
 	stop()
 	cfg.BackendConfigs[1].ID = "renamed"
 	f, _ = recoveryDaemon(t, cfg)
@@ -199,15 +197,15 @@ func TestReviewReadOnlyInstanceAlias(t *testing.T) {
 		return discoveryStatus(l, "renamed").Complete && len(l.Sessions) == 1
 	})
 	r := l.Sessions[0]
-	require.That(t, r.LogicalID == id && r.Source == "renamed" && r.Availability == "available" && r.SelectedRoute == oldRoute && r.SelectionVersion == v, r)
+	require.That(t, r.LogicalID == id && r.Source == "renamed" && r.Availability == "available", r)
 	w.call("session.open", proto.SessionOpenParams{LogicalID: id}, &opened)
 	snap := w.snapshot(opened.Session.Session)
 	require.That(t, len(snap.Items) != 0 && strings.Contains(snap.Items[0].Text, "turn 01"), "old logical ID lost source history")
 	w.call("models.preview", proto.ModelsPreviewParams{Cwd: cfg.Cwd}, &pv)
 	for _, r := range pv.Routes {
-		require.That(t, r.RouteID != oldRoute, "old selection remapped")
+		require.That(t, r.RouteID != oldRoute, "old route remapped")
 	}
 	var op proto.OperationStatus
-	err := w.wait(w.send("session.submit", proto.SubmitParams{Session: opened.Session.Session, RouteID: oldRoute, ExpectedSelectionVersion: &v, OperationID: "stale-route", Text: "must not dispatch", Intent: "next"}), &op)
-	require.That(t, err != nil || op.State == "failed" || op.State == "rejected", "old selection was accepted", op)
+	err := w.wait(w.send("session.submit", proto.SubmitParams{Session: opened.Session.Session, RouteID: oldRoute, OperationID: "stale-route", Text: "must not dispatch", Intent: "next"}), &op)
+	require.That(t, err != nil || op.State == "failed" || op.State == "rejected", "old route was accepted", op)
 }

@@ -192,7 +192,7 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	expectPanelModels(t, d, "a")
 	// Existing sessions only show their owning backend's models; foreign routes are hidden.
-	mustContain(t, m, "▎ fixture", "big", "Thinking", "‹ medium ›")
+	mustContain(t, m, "▎ fixture", "big", "Thinking", "‹ high ›")
 	mustNotContain(t, m, "extra", "选择模型")
 	press(t, m, key(tea.KeyTab))
 	mustNotContain(t, m, "extra")
@@ -206,7 +206,7 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	expectPanelModels(t, d, "a")
 	press(t, m, key(tea.KeyUp), key(tea.KeyEnter))
 	noQueuedRequest(t, d)
-	require.That(t, !tb.footer.pinned && tb.localRoute == big.RouteID && tb.session == "a", tb.localRoute, tb.session)
+	require.That(t, !tb.footer.pinned && tb.nextRouteID == big.RouteID && tb.session == "a", tb.nextRouteID, tb.session)
 	mustContain(t, m, "big medium")
 	mustNotContain(t, m, "Thinking")
 
@@ -233,7 +233,7 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	mustContain(t, m, "big medium")
 	press(t, m, key(tea.KeyTab, tea.ModShift))
 	mustContain(t, m, "big high")
-	require.That(t, tb.localRoute == big.RouteID && tb.localThinking == "high" && tb.snapshot.Meta.SelectedRoute == "fixture" && tb.snapshot.Meta.SelectedThinking == "medium", tb.meta())
+	require.That(t, tb.nextRouteID == big.RouteID && tb.nextThinking == "high" && tb.snapshot.Meta.ActiveRoute == "fixture" && tb.snapshot.Meta.ActiveThinking == "medium", tb.meta())
 	noQueuedRequest(t, d)
 	typeText(t, m, "/model")
 	press(t, m, key(tea.KeyEnter))
@@ -247,7 +247,7 @@ func TestModelPanelOnRunningSession(t *testing.T) {
 	var p proto.SubmitParams
 	require.NoError(t, json.Unmarshal(f.Params, &p))
 	require.That(t, f.Method == proto.MethodSessionSubmit && p.Session == "a" && p.Intent == "next" && p.Text == "use the selected model", f.Method, p)
-	require.That(t, p.LocalRoute && p.RouteID == big.RouteID && p.Thinking == "high" && p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == 1, p)
+	require.That(t, p.RouteID == big.RouteID && p.Thinking == "high", p)
 
 	// New drafts still show all backends with Tab switching and skip backend headings on Up/Down.
 	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{DefaultRoute: fixtureRoute().RouteID, Routes: []proto.ModelRoute{extra, big, fixtureRoute()}}, nil))

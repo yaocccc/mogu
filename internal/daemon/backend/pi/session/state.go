@@ -108,7 +108,7 @@ func (h keyHash) Write(p []byte) (int, error) {
 }
 
 func (m message) key(parts []content) string {
-	// Several queued messages can share Date.now(). Include canonical content,
+	// Several messages can share Date.now(). Include canonical content,
 	// not just the timestamp, so distinct messages never overwrite each other.
 	// Encode the canonical blocks directly in the original wire-field order.
 	h := keyHash{sha256.New()}
@@ -207,16 +207,23 @@ func (s *State) endRun() {
 	s.streamText = nil
 }
 
+// stateFields contains only metadata that can be applied to the live projection.
+type stateFields struct {
+	SessionID, SessionFile, SessionName, Cwd, ThinkingLevel string
+	Model                                                   ModelInfo
+	IsStreaming, IsCompacting                               bool
+}
+
 func (s *State) LoadState(raw json.RawMessage) error {
-	var v struct {
-		SessionID, SessionFile, SessionName, Cwd, ThinkingLevel string
-		Model                                                   ModelInfo
-		IsStreaming, IsCompacting                               bool
-		Steering, FollowUp                                      []string
-	}
+	var v stateFields
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return err
 	}
+	s.applyState(v)
+	return nil
+}
+
+func (s *State) applyState(v stateFields) {
 	if s.loadedState && v.SessionID != "" && s.ID != "" && s.ID != v.SessionID {
 		s.historyState = historyState{serial: s.serial}
 		s.runActive = false
@@ -237,13 +244,6 @@ func (s *State) LoadState(raw json.RawMessage) error {
 	s.Busy = s.runActive
 	s.Compacting = v.IsCompacting
 	s.loadedState = true
-	if v.Steering != nil {
-		s.Steering = v.Steering
-	}
-	if v.FollowUp != nil {
-		s.FollowUp = v.FollowUp
-	}
-	return nil
 }
 func (s *State) LoadStats(raw json.RawMessage) error {
 	var v struct {
@@ -466,7 +466,6 @@ type event struct {
 	AssistantMessageEvent      assistantUpdate
 	ParentToolCallID           string
 	Args, PartialResult        json.RawMessage
-	Steering, FollowUp         []string
 	Name, Level                string
 	decoded                    *liveResult
 }
@@ -565,16 +564,13 @@ func (s *State) applyEvent(e event) (dirty, refresh bool) {
 	case "agent_start":
 		s.Busy = true
 		s.runActive = true
-	case "agent_end": // May be followed by retries or queue processing.
+	case "agent_end": // May be followed by retries.
 	case "agent_settled":
 		s.endRun()
 		return false, true
 	case "compaction_start", "compaction_end":
 		s.Compacting = e.Type == "compaction_start"
 		return false, !s.Compacting
-	case "queue_update":
-		s.Steering = e.Steering
-		s.FollowUp = e.FollowUp
 	case "session_info_changed":
 		s.Name = e.Name
 	case "thinking_level_changed":

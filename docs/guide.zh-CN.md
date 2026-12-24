@@ -78,7 +78,7 @@ bin/mogu --check && bin/mogu
 
 - **打开与分组切换。** 按 `Ctrl+L`（Web 端取决于浏览器快捷键放行）、点击页脚模型名或运行 `/model` 打开。配置多个后端时，`Tab`/`Shift+Tab`（列表内亦可用 `←`/`→`）在「全部」（不可选的后端分组标题树）与各后端分组间循环；客户端记住上次使用的分组（`modelGroup`），而非已选模型所属的组。`Space` 应用并保持打开，`Enter` 应用并关闭，`Esc` 仅关闭不撤销已应用的更改。
 - **Thinking 与 Fastmode。** `↑`/`↓` 可到达 `Thinking` 和 `Fastmode` 行（按模型支持显示，`←`/`→` 调整；TUI 也可用 `Alt+←`/`Alt+→` 切 Fastmode、点击下拉或滚轮切换；Web 端为分档滑条与按钮）。
-- **客户端本地记忆。** 思考档位与 Codex 速度均按 daemon、实例、提供方和模型分别保存在本地（TUI 写入 `tui.json` 的 `routeThinking` / `routeSpeed`，Web 存于浏览器本地存储；若 TUI 无法落盘会提示并在退出前保持生效）。切模型或新建草稿无记录（或旧档位不再支持）时，思考档位依次回退 `high` → `medium` → `xhigh`，均不支持则不指定。原生 Codex 速度（模型支持服务档位时显示）中，`normal` 保存为显式标准速度，`auto` 清除覆盖以沿用线程设置；速度仅作用于 `next` 新轮次，不影响插话或追加。
+- **客户端本地记忆。** 思考档位与 Codex 速度均按 daemon、实例、提供方和模型分别保存在本地（TUI 写入 `tui.json` 的 `routeThinking` / `routeSpeed`，Web 存于浏览器本地存储；若 TUI 无法落盘会提示并在退出前保持生效）。切模型或新建草稿无记录（或旧档位不再支持）时，思考档位依次回退 `high` → `medium` → `xhigh`，均不支持则不指定。原生 Codex 速度（模型支持服务档位时显示）中，`normal` 保存为显式标准速度，`auto` 清除覆盖以沿用线程设置；速度仅作用于 `next` 新轮次，不影响插话。每次发送固定本次请求的参数；更改偏好不会改动运行中或已排队的输入，也不代表后端实际设置已改变。
 - **冷预览与历史匹配。** 修改 Pi 配置后重新打开 `/model` 即可刷新。Pi 未启动前，Mogu 根据本地 `models-store.json` + `models.json` 及显式 `defaultProvider`/`defaultModel` 并经 `enabledModels` 筛选预览，实际可用性由运行中的 Pi 确认。重开历史会展示记录的路由，但仅在唯一匹配时于首次发送沿用。
 - **同实例切换与跨实例交接。** 新草稿上的 `/model` 显示全部就绪后端；已有会话上的 `/model` 仅显示所属后端实例的模型，普通发送始终继续同一原生会话。需要切到其他后端继续对话时，运行 `/handoff`（Web 亦可在顶栏菜单选择「交接到其他后端…」），在独立新草稿标签中准备脱敏后的 Markdown 草稿，由你核对后再显式发送（见[选择后端](configuration.zh-CN.md#选择后端)）。
 
@@ -107,19 +107,19 @@ bin/mogu --check && bin/mogu
 
 ## 快捷键
 
-下表为默认键位，运行 `/help` 可查看当前生效键位。Windows/WSL 下部分默认键位会调整（如 `Alt+V` 粘贴、`Ctrl+Q` 追加、`Alt+Q` 取回队列、`Alt+P` 上一个模型）。所有键位均可在 `tui.json` 中自定义。
+下表为默认键位，运行 `/help` 可查看当前生效键位。Windows/WSL 下部分默认键位会调整（如 `Alt+V` 粘贴、`Alt+P` 上一个模型）。所有键位均可在 `tui.json` 中自定义。
 
 | 范围 | 键 | 动作 |
 | --- | --- | --- |
-| 输入 | `Enter` | 发送；运行中若路由支持则插话，否则在允许时排队下一轮 |
-| | `Alt+Enter` | 支持时追加 follow-up，否则排队下一轮 |
+| 输入 | `Enter` | 发送 `next`，可派发时立即发送，否则按顺序排队 |
+| | `Alt+Enter` | `app.message.steer`：仅在提供 `steer` 且路由和思考档位匹配当前请求时显式插话，否则不发送 |
 | | `Ctrl+J`、`Shift+Enter` | 换行 |
 | | `Ctrl+G` | 在客户端本机用 `$EDITOR`、`$VISUAL` 或 `vi` 编辑草稿（如 `EDITOR='code --wait'`）；失败保留原草稿 |
 | | `Esc` | 优先关闭补全/浮层，否则中止当前运行 |
 | | `Ctrl+V`（Windows/WSL 为 `Alt+V`） | 从系统剪贴板粘贴（`[imageN]`、`@路径` 或文本） |
 | | `Ctrl+C` | 清空输入；空输入连按两次退出客户端 |
 | | `Ctrl+C`、`Ctrl+X`（有鼠标选区时） | 再次复制当前选区（优先于清空或退出） |
-| | `Alt+↑` | 将排队消息取回输入框 |
+| | `Alt+↑` | `app.message.cancelPending`：取消本地队列中尚未派发的输入 |
 | | `Alt+R` | 查询回执、取回保留输入、确认知悉不确定结果或继续暂停队列 |
 | | `↑`（空输入） | 回溯已发送消息 |
 | | `Tab` | 接受当前补全 |

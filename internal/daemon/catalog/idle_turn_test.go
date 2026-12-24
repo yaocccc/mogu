@@ -17,10 +17,8 @@ func recoverTestFences(t *testing.T, s *Store, m driver.Metadata, instance, kind
 	require.NoError(t, err)
 	l, err := s.CommitCreate(ctx, "create", instance, m)
 	require.That(t, err == nil && d.ID == l.ID, err)
-	l, err = s.SelectRoute(ctx, l.ID, "route", "", 0)
-	require.NoError(t, err)
 	for _, turn := range turns {
-		op := Operation{ID: turn.id, LogicalID: l.ID, Kind: kind, Route: "route", Intent: "next", Version: l.SelectionVersion}
+		op := Operation{ID: turn.id, LogicalID: l.ID, Kind: kind, Route: "route", Intent: "next"}
 		stageTestTurn(t, s, op, turn.id, turn.receipt)
 	}
 	require.NoError(t, s.RecoverOperations(ctx))

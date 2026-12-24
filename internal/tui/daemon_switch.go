@@ -150,7 +150,6 @@ func (m *Model) freshScope(local bool, url string) {
 func (m *Model) resetDaemonViews() {
 	m.git = gitState{version: m.git.version}
 	m.usageHover = usageHoverState{seq: m.usageHover.seq}
-	m.speeds, m.speedSetting = nil, nil
 	m.previews = map[string]*proto.ModelsPreviewResult{}
 	m.dash = dashState{version: m.dash.version, gitVersion: m.dash.gitVersion}
 	m.picker, m.form = nil, nil

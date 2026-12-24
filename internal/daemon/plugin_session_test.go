@@ -46,9 +46,7 @@ func pluginColdFixture(t *testing.T, root string) (*handle, *peer) {
 	require.NoError(t, err)
 	h.state.ID, h.state.Cwd, h.logicalID = key.ID, row.CWD, row.ID
 	h.nativeRef = catalog.NativeRef{Key: key, Instance: h.source, Availability: h.availability}
-	// Read the displayed owner, not the next selection. Keep unrelated
-	// presentation jobs off the mailbox used for deterministic captures.
-	h.routes.selected = "codex"
+	// Keep unrelated presentation jobs off the mailbox used for deterministic captures.
 	h.routes.presentation.read = evidenceLoading
 	span, err := readRouteSpan(t.Context(), d, key, driver.Span{}, h.routePreparation(key))
 	require.NoError(t, err)

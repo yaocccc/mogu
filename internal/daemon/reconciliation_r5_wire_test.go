@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -34,7 +33,7 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			m := e.warmPi(t, "A", "first")
-			e.submit(m.Session, e.pi, "B", "/fixture-hold", m.SelectionVersion, "accepted")
+			e.submit(m.Session, e.pi, "B", "/fixture-hold", "accepted")
 			e.stop()
 			// Rebuild the crash boundary offline. For legacy B there is no
 			// dispatch row. For modern B registration predates A's user entry.
@@ -80,30 +79,18 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 	}
 }
 
-func TestControllerPiSteerDebtSingleTurnEndedR5(t *testing.T) {
+func TestControllerPiNextReceiptDebtR5(t *testing.T) {
 	e, m := controllerPi(t)
 	daemon.InstallAcceptedWriteFailure(e.s)
-	e.submit(m.Session, e.pi, "original", "/controller-hold", m.SelectionVersion, "accepted")
-	e.activePiMeta(m.Session)
-	v := proto.SubmitParams{Session: m.Session, ExpectedSelectionVersion: &m.SelectionVersion, RouteID: e.pi, OperationID: "write-failure", Intent: "steer", Text: "steer once"}
+	v := localInput(m, e.pi, "write-failure", "/controller-hold")
 	err := e.w.wait(e.w.send(proto.MethodSessionSubmit, v), nil)
 	require.That(t, err != nil && err.Reason == "reconciliation_required", "expected accepted write debt", err)
-	// Pi consumes the queued steer within the same turn. Neither the failed
-	// receipt write nor the empty queue itself ends that turn.
-	ref := e.piControlRef(t)
-	e.w.until(m.Session, 2*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Busy && slices.Equal(s.Meta.Steering, []string{v.Text})
-	})
-	e.control(t, ref, `{"type":"fixture_consume_steer"}`)
-	e.w.until(m.Session, 2*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Busy && len(s.Meta.Steering) == 0
-	})
-	require.That(t, e.op("original").State == "accepted" && e.op(v.OperationID).State != "completed", "settled before agent_settled")
-	e.control(t, ref, `{"type":"agent_settled"}`)
-	e.await(t, "original", "completed")
-	e.await(t, "write-failure", "completed")
-	_, inputs := e.piCalls(t)
-	require.That(t, slices.Equal(inputs, []string{"/controller-hold", "steer once"}), "ledger retry must not resend", inputs)
+	// Recover the receipt without starting another turn or inventing a terminal.
+	e.await(t, v.OperationID, "accepted")
+	require.That(t, e.w.snapshot(m.Session).Meta.Busy && e.local(v).State == "accepted", "lost running turn")
+	e.settle(t)
+	e.await(t, v.OperationID, "completed")
+	e.requirePiInputs(t, v.Text)
 }
 
 func TestPiStartAfterAckBeforeReceiptRetry(t *testing.T) {
@@ -125,19 +112,18 @@ func TestPiStartAfterAckBeforeReceiptRetry(t *testing.T) {
 	require.That(t, !meta.Busy && len(meta.PendingOperations) == 0, "settled run retained", meta.PendingOperations)
 }
 
-func TestR5SelectedDefaultPiNativeMutation(t *testing.T) {
+func TestR5ColdPiNativeMutation(t *testing.T) {
 	for _, byFile := range []bool{false, true} {
 		t.Run(fmt.Sprintf("file=%t", byFile), func(t *testing.T) {
 			e := queueEdgeFixture(t)
 			var opened proto.SessionOpened
-			// Select a route on an imported cold session; never start Pi.
+			// Mutate an imported cold session without starting a writer.
 			file := filepath.Join(e.agent, "sessions", "p", "native.jsonl")
 			require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
 			raw := fmt.Sprintf("{\"type\":\"session\",\"version\":3,\"id\":\"r5\",\"cwd\":%q}\n", e.root)
 			require.NoError(t, os.WriteFile(file, []byte(raw), 0600))
 			e.w.call(proto.MethodSessionOpen, proto.SessionOpenParams{File: file}, &opened)
 			m := e.w.snapshot(opened.Session.Session).Meta
-			e.pick(m.Session, e.pi, m.SelectionVersion)
 			rename := proto.SessionsRenameParams{Name: "scoped native"}
 			del := proto.SessionsDeleteParams{}
 			if byFile {

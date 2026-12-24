@@ -17,8 +17,7 @@ import (
 func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	e, m := controllerPiWithIdle(t, time.Second)
 	h := m.Session
-	v := m.SelectionVersion
-	e.submit(h, e.pi, "cmd", "/fixture-handled", v, "completed")
+	e.submit(h, e.pi, "cmd", "/fixture-handled", "completed")
 	epoch := e.w.snapshot(h).Meta.BindingEpoch
 	gate := filepath.Join(e.root, "hold-controller-idle")
 	require.NoError(t, os.WriteFile(gate, nil, 0600))
@@ -26,7 +25,7 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	require.That(t, er != nil && er.Code == proto.CodeBusy, er)
 	require.NoError(t, os.Remove(gate))
 	e.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
-	e.submit(h, e.pi, "run1", "/controller-hold", v, "accepted")
+	e.submit(h, e.pi, "run1", "/controller-hold", "accepted")
 	pid, _ := e.piCalls(t)
 	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
 	m = e.activePiMeta(h)
@@ -40,7 +39,7 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	check(proto.MethodSessionClose, proto.SessionCloseParams{Session: h, Force: true, BindingEpoch: &epoch}, "stale_binding")
 	e.control(t, ref, `{"type":"agent_settled"}`)
 	e.await(t, "run1", "completed")
-	e.submit(h, e.pi, "run2", "/controller-hold", v, "accepted")
+	e.submit(h, e.pi, "run2", "/controller-hold", "accepted")
 	check(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &m.BindingEpoch, Operation: "run1"}, "stale_operation")
 	e.control(t, ref, `{"type":"agent_settled","aborted":true}`)
 	e.await(t, "run2", "failed")
@@ -54,8 +53,8 @@ func TestControllerPiAbortMissingAck(t *testing.T) {
 	t.Setenv("MOGU_TEST_ABORT_BARRIER", "1")
 	e, m := controllerPi(t)
 	h := m.Session
-	e.submit(h, e.pi, "run", "/controller-hold", m.SelectionVersion, "accepted")
-	e.submit(h, e.pi, "later", "after", m.SelectionVersion, "queued")
+	e.submit(h, e.pi, "run", "/controller-hold", "accepted")
+	e.submit(h, e.pi, "later", "after", "queued")
 	require.NoError(t, os.WriteFile(filepath.Join(e.root, "allow-abort-idle"), nil, 0600))
 	epoch := e.w.snapshot(h).Meta.BindingEpoch
 	abort := e.w.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, Operation: "run", BindingEpoch: &epoch})
@@ -75,7 +74,7 @@ func TestCompactionEndPumpsNext(t *testing.T) {
 	ref := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
 	e.control(t, ref, `{"type":"compaction_start"}`)
 	e.w.until(m.Session, time.Second, func(s proto.Snapshot) bool { return s.Meta.Compacting })
-	e.submit(m.Session, e.pi, "next", "queued", m.SelectionVersion, "queued")
+	e.submit(m.Session, e.pi, "next", "queued", "queued")
 	e.control(t, ref, `{"type":"compaction_end"}`)
 	e.await(t, "next", "completed")
 }

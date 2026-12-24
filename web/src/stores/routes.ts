@@ -43,21 +43,21 @@ export function disambiguateLabels(entries: Iterable<[string, string | undefined
 // choice made in this view, even as other clients change the active model.
 export function nextRoute(tab: Tab | null) {
   const meta = tab?.snapshot?.meta
-  const choice = tab?.staged.routeId
-    ? tab.staged : { routeId: meta?.selectedRoute, thinking: meta?.selectedThinking }
-  // A restored choice can predate the current catalog. Leave it intact until
-  // this binding advertises the route, and never rewrite a shared selection.
-  if (!tab?.staged.routeId || !choice.routeId || !choice.thinking) return choice
-  const route = previews.value[previewKey(tab)]?.routes?.find(r => r.routeId === choice.routeId)
-  return route?.available ? { ...choice, thinking: preferredThinking(route, choice.thinking) } : choice
+  const catalog = tab ? previews.value[previewKey(tab)] : undefined
+  const list = sessionRoutes(tab, catalog?.routes)
+  const staged = tab?.staged.routeId ? tab.staged : undefined
+  const id = staged?.routeId || meta?.activeRoute
+  const route = id ? list.find(r => r.routeId === id)
+    : tab?.session && meta ? historyRoute(meta, list)
+    : tab && !tab.session && !tab.logicalId && catalog ? initialRoute(catalog, tab) : undefined
+  // Live thinking describes the model, not the accepted turn's request.
+  let thinking = staged ? staged.thinking : id ? meta?.activeThinking : meta?.thinking
+  if (route && (!tab?.session || (route.available && staged?.thinking))) {
+    thinking = preferredThinking(route, tab?.staged.thinking)
+  }
+  return { catalog, route, routeId: id || route?.routeId, thinking, speed: route && preferredSpeed(route) }
 }
 
-export function needsNextTurn(tab: Tab | null) {
-  const meta = tab?.snapshot?.meta
-  const route = nextRoute(tab)
-  return !!meta && !!route.routeId && (route.routeId !== meta.activeRoute ||
-    (route.thinking || '') !== (meta.selectedThinking || ''))
-}
 export const identity = (s: { logicalId?: string; file?: string }) => s.logicalId ? 'logical:' + s.logicalId : ''
 export function newOperationId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
@@ -100,7 +100,7 @@ export function initialRoute(
 // History can identify a route only on its exact native instance.
 export function historyRoute(meta: SessionMeta, routes?: ModelRoute[]) {
   const model = meta.model
-  if (meta.selectedRoute || !meta.source || meta.source === 'mixed' || !model?.id || !model.provider) return
+  if (!meta.source || meta.source === 'mixed' || !model?.id || !model.provider) return
   const matches = routes?.filter(r => r.available && r.backendId === meta.source &&
     r.provider === model.provider && r.model === model.id && (!meta.thinking || r.thinking?.includes(meta.thinking)))
   return matches?.length === 1 ? matches[0] : undefined
@@ -127,21 +127,20 @@ export function preferredThinking(route: ModelRoute, current?: string) {
 export const nativeSpeeds = ['normal', 'fast', 'ultrafast']
 const speedChoices = reactive(new Map<string, string>())
 export function preferredSpeed(route: ModelRoute) {
-  if (route.sharedSpeed || !route.speeds?.length) return
+  if (!route.speeds?.length) return
   const key = routePrefKey('routeSpeed', route)
   const level = speedChoices.get(key) ?? readJSON<string>(key, '')
   return nativeSpeeds.includes(level) && route.speeds.includes(level) ? level : undefined
 }
 
 export function rememberSpeed(route: ModelRoute, level: string) {
-  if (route.sharedSpeed) return
   if (level !== 'auto' && (!nativeSpeeds.includes(level) || !route.speeds?.includes(level))) return
   const key = routePrefKey('routeSpeed', route)
   writeJSON(key, level === 'auto' ? undefined : level)
   speedChoices.set(key, level === 'auto' ? '' : level)
 }
 
-export async function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
+export function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
   if ((!tab.session && tab.sending) || !route.available || (thinking && !route.thinking?.includes(thinking))) return false
   const key = thinking && routePrefKey('routeThinking', route)
   thinking ||= preferredThinking(route)

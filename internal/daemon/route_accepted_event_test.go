@@ -14,7 +14,7 @@ func TestControllerPiDisplayACK(t *testing.T) {
 	for _, result := range []string{"failed", "accepted"} {
 		t.Run(result, func(t *testing.T) {
 			e, m := controllerPi(t)
-			h, v := m.Session, m.SelectionVersion
+			h := m.Session
 			observer := recoveryPeer(t, e.fixture)
 			// Name updates cross the same event FIFO but do not require a turn ACK.
 			noDraft := func(marker string) {
@@ -38,15 +38,23 @@ func TestControllerPiDisplayACK(t *testing.T) {
 			if result == "accepted" {
 				observer.until(h, 2*time.Second, piScenarioText("draft"))
 				e.activePiMeta(h)
-				steer := localInput(m, e.pi, "steer", "/reject-steer")
+				steer := localInput(m, e.pi, "steer", "must not send")
 				steer.Intent = "steer"
-				require.That(t, e.local(steer).State == "failed", "steer not rejected")
+				er := e.w.wait(e.w.send(proto.MethodSessionSubmit, steer), nil)
+				require.That(t, er != nil && er.Code == proto.CodeUnavailable && er.Reason == "unsupported_intent", er)
+				e.requirePiInputs(t, "/controller-before-ack")
 				e.control(t, ref, `{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" continued"}}`)
 				observer.until(h, 2*time.Second, piScenarioText("draft continued"))
 				return
 			}
 
-			e.submit(h, e.pi, "next", "/controller-late-start", v, "accepted")
+			// Rejection is not an idle certificate: the observed start still
+			// needs its terminal event, even if get_state already reports idle.
+			e.submit(h, e.pi, "next", "/controller-late-start", "queued")
+			e.requirePiInputs(t, "/controller-before-ack")
+			e.settle(t)
+			e.await(t, "next", "accepted")
+			e.requirePiInputs(t, "/controller-before-ack", "/controller-late-start")
 			e.control(t, ref,
 				`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":" late text"}}`,
 				`{"type":"session_info_changed","name":"late sent"}`)

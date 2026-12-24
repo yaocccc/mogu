@@ -75,7 +75,7 @@ func TestTranscriptCoalescedPatchPrefix(t *testing.T) {
 func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	tb.snapshot.Meta.Intents = []string{"next", "steer", "followUp"}
+	tb.snapshot.Meta.Intents = []string{"next", "steer"}
 	tb.editor.SetValue("urgent")
 	cmd := m.update(key(tea.KeyEnter))
 	require.That(t, tb.editor.Value() == "" && tb.echo != nil, "editor not cleared or no echo")
@@ -85,10 +85,12 @@ func TestSendClearsAtOnceEchoesAndSteers(t *testing.T) {
 	drain(t, m, cmd)
 	var p proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.Thatf(t, p.Intent == "steer" && p.OperationID != "" && p.LocalRoute && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && tb.echo == nil, "%+v %q", p, tb.editor.Value())
+	require.Thatf(t, p.Intent == "next" && p.OperationID != "" && p.Text == "urgent" && tb.editor.Value() == "edited while sending" && tb.echo == nil, "%+v %q", p, tb.editor.Value())
+	first := p.OperationID
+	tb.snapshot.Meta.Intents = []string{"steer"}
 	press(t, m, key(tea.KeyEnter, tea.ModAlt))
 	expect(t, d, proto.MethodSessionSubmit, &p)
-	require.That(t, p.Intent == "followUp" && tb.editor.Value() == "", p)
+	require.That(t, p.Intent == "steer" && p.OperationID != "" && p.OperationID != first && p.RouteID == tb.snapshot.Meta.ActiveRoute && p.Thinking == tb.snapshot.Meta.ActiveThinking && p.Speed == "" && tb.editor.Value() == "", p)
 	press(t, m, key(tea.KeyEscape))
 	expect(t, d, proto.MethodSessionAbort, nil)
 }
@@ -410,7 +412,7 @@ func TestUnconfirmedInputSurvivesUnrelatedHistory(t *testing.T) {
 			other := view.Item{ID: "other", Role: "user", Text: draft, Images: []view.Image{imgA}}
 			switch scenario {
 			case "staged":
-				require.That(t, tb.localThinking == "low")
+				require.That(t, tb.nextThinking == "low")
 				other.Text = "earlier"
 			case "window":
 				tb.snapshot.ItemBase = 9
@@ -441,7 +443,7 @@ func TestEchoStartsAfterCreationSnapshot(t *testing.T) {
 	tb.settleEcho()
 	require.That(t, tb.echo != nil, "a setup-time message retired the prompt")
 	tb.session, tb.logicalID = "n", "n"
-	m.submitStep(tb, "fixture", 1, "next", "hello", "hello", nil)
+	m.submitStep(tb, turnSettings{route: "fixture"}, "next", "hello", "hello", nil)
 	tb.settleEcho()
 	require.That(t, tb.echo != nil, "a subscription-time message retired the prompt")
 	noQueuedRequest(t, d)

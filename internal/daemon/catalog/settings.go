@@ -6,19 +6,25 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// A route selection alone is never proof about a native writer. Version -1 is
-// a durable fence: settings may have changed, but no live read confirmed them.
-// The native key includes the adapter, namespace and discriminator.
-const selectionNativeRef = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.availability='available')`
-
-func (s *Store) SelectionApplied(ctx context.Context, id string, k driver.NativeKey) bool {
-	ok, err := scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM logical_sessions l LEFT JOIN `+s.format.SettingsTable()+` a ON a.logical_id=l.logical_id WHERE l.logical_id=? AND l.hidden=0 AND `+selectionNativeRef+` AND ((a.logical_id IS NULL AND l.selection_version=0 AND l.selected_route='') OR (a.version=l.selection_version AND a.route=l.selected_route AND (l.selected_thinking='' OR a.thinking=l.selected_thinking) AND a.native_key=?)) AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id) AND `+mutationSettled+`)`, id, keyID(k), keyID(k)))
+// SettingsVerified allows an untouched import without a certificate. A bound
+// draft has a create receipt and must prove its writer's settings first.
+func (s *Store) SettingsVerified(ctx context.Context, id string, k driver.NativeKey) bool {
+	ok, err := scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM logical_sessions l
+		LEFT JOIN `+s.format.SettingsTable()+` a ON a.logical_id=l.logical_id
+		WHERE l.logical_id=? AND l.state='visible' AND l.hidden=0 AND `+availableNativeRef+`
+		AND ((a.logical_id IS NULL AND NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind='create'))
+			OR (a.native_key=? AND a.version>=0 AND a.route<>''))
+		AND NOT EXISTS(SELECT 1 FROM tail_fences f WHERE f.logical_id=l.logical_id)
+		AND `+mutationSettled+`)`, id, keyID(k), k.Kind, keyID(k)))
 	return err == nil && ok
 }
 
-// AppliedSettings returns a live certificate for this exact selection generation.
-func (s *Store) AppliedSettings(ctx context.Context, id string, version uint64, k driver.NativeKey) (route, thinking string, err error) {
-	err = s.rd.QueryRowContext(ctx, `SELECT route,thinking FROM `+s.format.SettingsTable()+` WHERE logical_id=? AND native_key=? AND version=?`, id, keyID(k), version).Scan(&route, &thinking)
+// AppliedSettings returns only actual readback, including older nonnegative
+// certificates for this exact native key. An untouched import has no readback.
+func (s *Store) AppliedSettings(ctx context.Context, id string, k driver.NativeKey) (route, thinking string, err error) {
+	err = s.rd.QueryRowContext(ctx, `SELECT route,thinking FROM `+s.format.SettingsTable()+`
+		WHERE logical_id=? AND native_key=? AND version>=0 AND route<>''`, id, keyID(k)).Scan(&route, &thinking)
 	return
 }
 
@@ -26,25 +32,21 @@ func (s *Store) AppliedSettings(ctx context.Context, id string, version uint64, 
 // delivery cannot leave the old certificate usable.
 func (s *Store) FenceSettings(ctx context.Context, id string, k driver.NativeKey) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		tx.update(`INSERT INTO `+s.format.SettingsTable()+`(logical_id,native_key,version) SELECT l.logical_id,?,-1 FROM logical_sessions l WHERE l.logical_id=? AND `+selectionNativeRef+` ON CONFLICT(logical_id) DO UPDATE SET native_key=excluded.native_key,version=-1`, keyID(k), id, keyID(k))
+		tx.update(`INSERT INTO `+s.format.SettingsTable()+`(logical_id,native_key,version)
+			SELECT l.logical_id,?,-1 FROM logical_sessions l WHERE l.logical_id=? AND `+availableNativeRef+`
+			ON CONFLICT(logical_id) DO UPDATE SET native_key=excluded.native_key,version=-1`, keyID(k), id, keyID(k), k.Kind)
 		return tx.err
 	})
 }
 
-// ConfirmSettings attests the checked live model and level for the selected version.
-// It cannot bless a different native reference or overwrite an intervening selection.
-func (s *Store) ConfirmSettings(ctx context.Context, id string, k driver.NativeKey, route, thinking string, version uint64) (Logical, error) {
-	var out Logical
+// ConfirmSettings consumes the exact writer's fence after a live readback.
+func (s *Store) ConfirmSettings(ctx context.Context, id string, k driver.NativeKey, route, thinking string) error {
 	if route == "" || !metadataToken(route, 8192) || !metadataToken(thinking, 256) {
-		return out, ErrConflict
+		return ErrConflict
 	}
-	err := s.write(ctx, func(tx *writeTx) error {
-		out = tx.logical(id)
-		if out.SelectionVersion != version || out.SelectedRoute != route || out.Thinking != "" && out.Thinking != thinking {
-			return ErrSelectionConflict
-		}
-		tx.update(`UPDATE `+s.format.SettingsTable()+` SET version=?,route=?,thinking=? WHERE logical_id=? AND native_key=? AND version=-1 AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=`+s.format.SettingsTable()+`.logical_id AND `+selectionNativeRef+`)`, out.SelectionVersion, route, thinking, id, keyID(k), keyID(k))
+	return s.write(ctx, func(tx *writeTx) error {
+		tx.update(`UPDATE `+s.format.SettingsTable()+` AS l SET version=0,route=?,thinking=?
+			WHERE logical_id=? AND native_key=? AND version=-1 AND `+availableNativeRef, route, thinking, id, keyID(k), keyID(k), k.Kind)
 		return tx.err
 	})
-	return out, err
 }

@@ -20,9 +20,8 @@ func nativeRouteFixture() (*Model, *tab) {
 	x.session, x.logicalID, x.ready = "source", "S", true
 	x.snapshot = snapshot(x.session)
 	v := &x.snapshot.Meta
-	v.LogicalID, v.Source, v.SelectedRoute, v.ActiveRoute = x.logicalID, "pi", "B", "B"
-	v.SelectedThinking = "" // Route B has no thinking levels.
-	v.Intents = []string{"steer", "followUp", "next"}
+	v.LogicalID, v.Source, v.ActiveRoute, v.ActiveThinking = x.logicalID, "pi", "B", ""
+	v.Intents = []string{"steer", "next"}
 	v.BindingEpoch, x.epoch = 3, 3
 	v.Actions.Handoff = true
 	piSecond := proto.ModelRoute{RouteID: "B2", BackendID: "pi", BackendName: "main", Provider: "p", Model: "second", Available: true, Thinking: []string{"low", "high"}}
@@ -49,25 +48,24 @@ func TestExistingSessionRestrictsModelPanelToOwner(t *testing.T) {
 
 	// Attempting to select a foreign backend route is rejected without touching local selection.
 	m.chooseRoute(x, "A", "")
-	require.That(t, x.localRoute == "" && x.meta().SelectedRoute == "B" && m.toast.text != "", x.localRoute, m.toast.text)
+	require.That(t, x.nextRouteID == "" && x.meta().ActiveRoute == "B" && m.toast.text != "", x.nextRouteID, m.toast.text)
 
 	// Switching models within the same owning backend instance remains supported.
 	m.toast = toast{}
-	require.That(t, m.chooseRoute(x, "B2", "low") == nil && x.meta().SelectedRoute == "B2" && x.meta().SelectedThinking == "low" && x.snapshot.Meta.SelectedRoute == "B")
-	require.That(t, routedIntent(x, false) == "next" && routedIntent(x, true) == "next")
+	require.That(t, m.chooseRoute(x, "B2", "low") == nil && x.nextRouteID == "B2" && x.nextThinking == "low" && x.snapshot.Meta.ActiveRoute == "B")
+	require.That(t, !m.canSteer(x))
 
 	images := []view.Image{{Data: "AQID", MimeType: "image/png"}}
-	p := m.submitStep(x, x.meta().SelectedRoute, 7, "next", "question", "question", images).p.(proto.SubmitParams)
-	require.That(t, p.LocalRoute && p.Thinking == "low" && p.RouteID == "B2" && *p.ExpectedSelectionVersion == 7 && p.Text == "question" && slices.Equal(p.Images, images), p)
+	p := m.submitStep(x, m.turnSettings(x, "next"), "next", "question", "question", images).p.(proto.SubmitParams)
+	require.That(t, p.Thinking == "low" && p.RouteID == "B2" && p.Text == "question" && slices.Equal(p.Images, images), p)
 
-	// Switching back to the active same-instance route restores steer/followUp.
-	require.That(t, m.chooseRoute(x, "B", "") == nil && routedIntent(x, false) == "steer" && routedIntent(x, true) == "followUp")
+	// Switching back to the active same-instance route restores explicit steering.
+	require.That(t, m.chooseRoute(x, "B", "") == nil && m.canSteer(x))
 }
 
 func TestExplicitHandoffFlowOpensIndependentDraft(t *testing.T) {
 	m, d, x := boundFixture(t)
 	x.snapshot.Meta.Source = "pi"
-	x.snapshot.Meta.SelectedRoute = "B"
 	x.snapshot.Meta.ActiveRoute = "B"
 	x.snapshot.Meta.Actions.Handoff = true
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "queued-1", LogicalID: x.logicalID, State: "queued"}}
@@ -128,7 +126,7 @@ func TestExplicitHandoffGuardsAndFailures(t *testing.T) {
 
 	// Running /handoff on an ineligible session explains refusal without clearing editor or sending RPC.
 	x.setDraft("/handoff")
-	cmd, handled := m.slash("/handoff", false)
+	cmd, handled := m.slash("/handoff")
 	require.That(t, handled && cmd == nil && x.editor.Value() == "/handoff" && m.toast.text != "", x.editor.Value(), m.toast.text)
 	noQueuedRequest(t, d)
 
@@ -205,7 +203,7 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 
 		nt := m.cur
 		require.That(t, nt != x && nt.draftOnly() && nt.handoffBackend == "cx" && nt.draftRoute == "" && nt.editor.Value() == handoffText, nt)
-		r, _ := m.selectedRoute(nt)
+		r, _ := m.nextRoute(nt)
 		require.That(t, r.RouteID == "" && r.BackendID == "", "handoff draft silently fell back to default backend", r)
 		require.That(t, m.footerBackend(nt) == "cx", m.footerBackend(nt))
 
@@ -218,13 +216,13 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 		// When preview refreshes with cx available again (even though DefaultRoute is still B on pi),
 		// the handoff draft automatically targets cx rather than pi.
 		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "B"}
-		r, level := m.selectedRoute(nt)
+		r, level := m.nextRoute(nt)
 		require.That(t, r.RouteID == "A" && r.BackendID == "cx" && level == "high", r, level)
 
 		// If cx disappears again after choosing A, send must still be blocked (no fallback to pi).
 		m.chooseRoute(nt, "A", "high")
 		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: piOnly, DefaultRoute: "B"}
-		r, _ = m.selectedRoute(nt)
+		r, _ = m.nextRoute(nt)
 		require.That(t, r.RouteID == "", r)
 		drain(t, m, m.send(false))
 		noQueuedRequest(t, d)
@@ -235,12 +233,11 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 		createdSnap := snapshot("new-cx")
 		createdSnap.Meta.LogicalID = "L-cx"
 		createdSnap.Meta.Source = "cx"
-		createdSnap.Meta.SelectedRoute = "A"
-		createdSnap.Meta.SelectedThinking = "high"
-		createdSnap.Meta.SelectionVersion = 0
+
+		createdSnap.Meta.ActiveRoute, createdSnap.Meta.ActiveThinking = "", ""
 		createdSnap.Meta.Busy = false
 		createdSnap.Meta.Intents = []string{"next"}
-		d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new-cx", LogicalID: "L-cx", SelectedRoute: "A"}}, nil))
+		d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new-cx", LogicalID: "L-cx", Source: "cx"}}, nil))
 		d.on(proto.MethodSessionSubscribe, fixedReply(createdSnap, nil))
 		d.on(proto.MethodSessionSubmit, func(f proto.Frame) (any, *proto.Error) {
 			p, _ := decode[proto.SubmitParams](f.Params)
@@ -272,17 +269,16 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 		ordinary := m.addTab(x.cwd)
 		m.cur = ordinary
 		ordinary.setDraft(handoffText + "ordinary user note")
-		ordRoute, _ := m.selectedRoute(ordinary)
+		ordRoute, _ := m.nextRoute(ordinary)
 		require.That(t, ordRoute.RouteID == "B" && ordRoute.BackendID == "pi", ordRoute)
 		ordSnap := snapshot("new-pi")
 		ordSnap.Meta.LogicalID = "L-pi"
 		ordSnap.Meta.Source = "pi"
-		ordSnap.Meta.SelectedRoute = "B"
-		ordSnap.Meta.SelectedThinking = ""
-		ordSnap.Meta.SelectionVersion = 0
+
+		ordSnap.Meta.ActiveRoute, ordSnap.Meta.ActiveThinking = "", ""
 		ordSnap.Meta.Busy = false
 		ordSnap.Meta.Intents = []string{"next"}
-		d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new-pi", LogicalID: "L-pi", SelectedRoute: "B"}}, nil))
+		d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new-pi", LogicalID: "L-pi", Source: "pi"}}, nil))
 		d.on(proto.MethodSessionSubscribe, fixedReply(ordSnap, nil))
 		drain(t, m, m.send(false))
 		var ordSubmit proto.SubmitParams
@@ -357,14 +353,14 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 		m.toast = toast{}
 		x.setDraft(body)
 		before := x.editor.Value()
-		cmd, handled := m.slash(before, false)
+		cmd, handled := m.slash(before)
 		require.That(t, handled && cmd == nil && m.top() == nil && x.editor.Value() == before && m.toast.text != "", body, x.editor.Value(), m.toast.text)
 		noQueuedRequest(t, d)
 	}
 
 	// 2. Canceling the picker preserves original editor content.
 	x.setDraft("/handoff")
-	cmd, handled := m.slash("/handoff", false)
+	cmd, handled := m.slash("/handoff")
 	require.That(t, handled && cmd == nil && m.top() != nil && m.top().tag == "handoff")
 	m.pop(m.top())
 	require.That(t, x.editor.Value() == "/handoff", "canceling handoff picker cleared editor", x.editor.Value())
@@ -376,7 +372,7 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "preview down"}
 	})
 	x.setDraft("/handoff")
-	cmd, handled = m.slash("/handoff", false)
+	cmd, handled = m.slash("/handoff")
 	require.That(t, handled)
 	drain(t, m, cmd)
 	expect(t, d, proto.MethodModelsPreview, nil)
@@ -388,7 +384,7 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: proto.HandoffBusy, Message: "busy"}
 	})
 	x.setDraft("/handoff")
-	cmd, handled = m.slash("/handoff", false)
+	cmd, handled = m.slash("/handoff")
 	require.That(t, handled && cmd == nil && m.top() != nil && m.top().tag == "handoff")
 	picker := m.top()
 	m.pop(picker)
@@ -402,7 +398,7 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 		Cwd:           x.cwd,
 		Text:          handoffText,
 	}, nil))
-	cmd, handled = m.slash("/handoff", false)
+	cmd, handled = m.slash("/handoff")
 	require.That(t, handled && m.top() != nil)
 	picker = m.top()
 	m.pop(picker)
@@ -436,24 +432,24 @@ func TestHandoffMetadataPreservedAcrossRecovery(t *testing.T) {
 	expect(t, d, proto.MethodSessionNew, nil)
 	require.That(t, nt.explicit && nt.handoffBackend == "cx" && nt.handoffDraft && nt.editor.Value() == handoffText, nt.explicit, nt.handoffBackend, nt.handoffDraft, nt.editor.Value())
 
-	// 2. session.new succeeds, then first session.submit is refused pre-write: handoffDraft stays restored for retry.
+	// A private draft has no published source yet. Only its creator can use
+	// the backend fixed by session.new, including after a pre-write refusal.
 	createdSnap := snapshot("new-cx")
 	createdSnap.Meta.LogicalID = "L-cx"
-	createdSnap.Meta.Source = "cx"
-	createdSnap.Meta.SelectedRoute = "A"
-	createdSnap.Meta.SelectedThinking = "high"
-	createdSnap.Meta.SelectionVersion = 0
+	createdSnap.Meta.Source, createdSnap.Meta.Availability = "", ""
+	createdSnap.Meta.ActiveRoute, createdSnap.Meta.ActiveThinking = "", ""
 	createdSnap.Meta.Busy = false
 	createdSnap.Meta.Intents = []string{"next"}
-	d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "new-cx", LogicalID: "L-cx", SelectedRoute: "A"}}, nil))
+	d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: createdSnap.Meta.SessionInfo}, nil))
 	d.on(proto.MethodSessionSubscribe, fixedReply(createdSnap, nil))
-	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "selection_conflict", Message: "changed"}))
+	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "binding_changed", Message: "changed"}))
 	drain(t, m, m.send(false))
 	expect(t, d, proto.MethodSessionNew, nil)
 	var refusedSubmit proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &refusedSubmit)
-	require.That(t, refusedSubmit.Handoff && nt.session == "new-cx" && nt.handoffBackend == "" && nt.handoffDraft && nt.editor.Value() == handoffText,
-		refusedSubmit.Handoff, nt.handoffBackend, nt.handoffDraft, nt.editor.Value())
+	require.That(t, refusedSubmit.Handoff && refusedSubmit.RouteID == "A" && refusedSubmit.Text == handoffText && nt.session == "new-cx" && nt.handoffBackend == "" && nt.handoffDraft && nt.editor.Value() == handoffText,
+		refusedSubmit, nt.handoffBackend, nt.handoffDraft, nt.editor.Value())
+	require.That(t, nt.routeOwner() == "cx" && nt.meta().Source == "", "reservation must not alter daemon metadata")
 
 	// 3. Retry returns unknown -> held in t.uncertain with handoff=true; composer no longer carries handoffDraft
 	// so an ordinary send does not falsely set Handoff, while recoverInput restores handoffDraft=true.
@@ -464,7 +460,7 @@ func TestHandoffMetadataPreservedAcrossRecovery(t *testing.T) {
 	drain(t, m, m.send(false))
 	var unknownSubmit proto.SubmitParams
 	expect(t, d, proto.MethodSessionSubmit, &unknownSubmit)
-	require.That(t, unknownSubmit.Handoff && !nt.handoffDraft && nt.editor.Value() == "", unknownSubmit.Handoff, nt.handoffDraft, nt.editor.Value())
+	require.That(t, unknownSubmit.Handoff && unknownSubmit.RouteID == refusedSubmit.RouteID && unknownSubmit.OperationID != refusedSubmit.OperationID && !nt.handoffDraft && nt.editor.Value() == "", unknownSubmit.Handoff, nt.handoffDraft, nt.editor.Value())
 	held, ok := nt.uncertain[unknownSubmit.OperationID]
 	require.That(t, ok && held.handoff && held.draft == handoffText, ok, held)
 

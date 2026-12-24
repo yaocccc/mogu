@@ -94,7 +94,7 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 			t.Fatalf("send: %v, %v", r.State, err)
 		}
 		switch r.Disposition {
-		case driver.Started, driver.Queued, driver.Handled:
+		case driver.Started, driver.Handled:
 		default:
 			t.Fatalf("accepted send missing disposition: %+v", r)
 		}
@@ -334,7 +334,7 @@ func VerifyWriteBarrier(ctx context.Context, b driver.Binding, in driver.Input, 
 		return fmt.Errorf("SendWritten after barrier: state=%v err=%v", res.r.State, res.err)
 	}
 	switch res.r.Disposition {
-	case driver.Started, driver.Queued, driver.Handled:
+	case driver.Started, driver.Handled:
 		return nil
 	default:
 		return fmt.Errorf("accepted SendWritten missing disposition: %+v", res.r)

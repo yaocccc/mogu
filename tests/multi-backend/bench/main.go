@@ -111,18 +111,7 @@ func main() {
 	var opened proto.SessionOpened
 	call("session.new", proto.SessionNewParams{CreationID: creationID(0), Cwd: root + "/proj", RouteID: r[0]}, &opened)
 	h := opened.Session.Session
-	v := opened.Session.SelectionVersion
-	selectRoute := func(i int) {
-		var s proto.SelectionResult
-		call("session.selectRoute", map[string]any{"session": h, "expectedSelectionVersion": v, "routeId": r[i]}, &s)
-		v = s.SelectionVersion
-	}
 	start := time.Now()
-	for range 100 {
-		selectRoute(0)
-	}
-	selected := time.Since(start)
-	start = time.Now()
 	for i := range 31 {
 		n := i % 2
 		id := turnID(i)
@@ -132,11 +121,11 @@ func main() {
 			var draft proto.SessionHandoffResult
 			call(proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: targetBackend}, &draft)
 			call("session.new", proto.SessionNewParams{CreationID: creationID(i), Cwd: draft.Cwd, RouteID: r[n]}, &opened)
-			h, v = opened.Session.Session, opened.Session.SelectionVersion
+			h = opened.Session.Session
 			text = draft.Text + id
 		}
 		var op proto.OperationStatus
-		call("session.submit", proto.SubmitParams{Session: h, LocalRoute: true, OperationID: id, RouteID: r[n], ExpectedSelectionVersion: &v, Intent: "next", Text: text}, &op)
+		call("session.submit", proto.SubmitParams{Session: h, OperationID: id, RouteID: r[n], Intent: "next", Text: text}, &op)
 		for op.State != "completed" {
 			if !slices.Contains([]string{"accepted", "queued", "send_attempting"}, op.State) {
 				panic(fmt.Sprintf("turn %d: %s/%s", i, op.State, op.Reason))
@@ -149,7 +138,7 @@ func main() {
 	}
 	dispatched := time.Since(start)
 	verify(false)
-	fmt.Printf("100 selections took %d ns. 31 terminal turns with 30 explicit handoffs took %d ns. Verified 31 independent sessions.\n", selected.Nanoseconds(), dispatched.Nanoseconds())
+	fmt.Printf("31 terminal turns with 30 explicit handoffs took %d ns. Verified 31 independent sessions.\n", dispatched.Nanoseconds())
 }
 
 func creationID(i int) string { return fmt.Sprintf("scale-%02d", i) }

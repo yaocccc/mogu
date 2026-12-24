@@ -22,7 +22,7 @@ func ownerFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	m, d, x := boundFixture(t)
 	x.epoch, x.snapshot.Meta.BindingEpoch = 4, 4
 	x.snapshot.Meta.Phase, x.snapshot.Meta.ActiveRoute = proto.PhaseLive, "A"
-	x.localRoute = "different-next-model"
+	x.nextRouteID = "different-next-model"
 	return m, d, x
 }
 
@@ -33,7 +33,7 @@ func onlyOwnerAction(t *testing.T, d *fakeDaemon, x *tab, method string) proto.F
 	noQueuedRequest(t, d)
 	ref, err := decode[proto.SessionRef](f.Params)
 	s := x.snapshot.Meta
-	want := proto.ActionTarget{BindingEpoch: s.BindingEpoch, Phase: s.Phase, SelectionVersion: s.SelectionVersion}
+	want := proto.ActionTarget{BindingEpoch: s.BindingEpoch, Phase: s.Phase}
 	require.Thatf(t, err == nil && ref.Session == x.session && ref.Target != nil && *ref.Target == want, "want %v on %s, got %s", want, method, f.Params)
 	return f
 }
@@ -59,7 +59,8 @@ func TestColdCommandRevalidation(t *testing.T) {
 	for _, outcome := range []string{"present", "gone", "edited", "restored", "error", "revoked", "cold-epoch", "other-route"} {
 		t.Run(outcome, func(t *testing.T) {
 			m, d, x := ownerFixture(t)
-			x.localRoute = ""
+			x.nextRouteID = ""
+			x.snapshot.Meta.Source = "local"
 			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{{RouteID: "A", BackendID: "local", Available: true}}}
 			catalog := proto.CommandsResult{Commands: []proto.Command{{Name: "owner-only"}}}
 			d.on(proto.MethodSessionCommands, fixedReply(catalog, nil))
@@ -69,7 +70,7 @@ func TestColdCommandRevalidation(t *testing.T) {
 			onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
 			patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Phase = proto.PhaseCold })
 			if outcome == "other-route" {
-				x.localRoute = "B"
+				x.nextRouteID = "B"
 				m.previews[x.cwd].Routes = append(m.previews[x.cwd].Routes, proto.ModelRoute{RouteID: "B", BackendID: "other", Available: true})
 			}
 			draft := "/owner-only private arguments"
@@ -181,7 +182,9 @@ func TestOwnerStaleCommandReply(t *testing.T) {
 	require.That(t, x.commandsLoading && !x.commandsLoaded && len(x.commands) == 0)
 	drain(t, m, nextToolReply(t, m))
 	require.That(t, !x.commandsLoading && x.commandsLoaded && len(x.commands) == 1 && x.commands[0].Name == "fresh")
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.SelectionVersion++ })
+	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.BindingEpoch++ })
+	expect(t, d, proto.MethodSessionModels, nil)
+	expect(t, d, proto.MethodModelsPreview, nil)
 	require.That(t, !x.commandsLoaded && len(x.commands) == 0)
 	typeText(t, m, "/fre")
 	onlyOwnerAction(t, d, x, proto.MethodSessionCommands)
@@ -192,8 +195,8 @@ func TestOwnerReadOnlyAndResubscribe(t *testing.T) {
 	x := focusCommands(t, m, d, "a")
 	s := snapshot(x.session)
 	s.Meta.LogicalID, s.Meta.ReadOnly = x.logicalID, true
-	s.Meta.Actions = proto.SessionActions{Commands: true, Fork: true, Compact: true, CompactInstructions: true, Dequeue: true}
-	s.Meta.Steering = []string{"preview"}
+	s.Meta.Actions = proto.SessionActions{Commands: true, Fork: true, Compact: true, CompactInstructions: true}
+	queueFixture(&s.Meta, "preview")
 	s.Items = []view.Item{{ID: "past", Role: "user"}, {ID: "current", Role: "user"}}
 	d.on(proto.MethodSessionSubscribe, fixedReply(s, nil))
 	cmd := m.subscribe(x)
@@ -202,17 +205,20 @@ func TestOwnerReadOnlyAndResubscribe(t *testing.T) {
 	frames := queued(d)
 	require.That(t, len(frames) == 1 && frames[0].Method == proto.MethodSessionSubscribe, frames)
 	typeText(t, m, "/compact keep")
-	press(t, m, key(tea.KeyEnter), dequeueKey(m))
+	press(t, m, key(tea.KeyEnter), key(tea.KeyUp, tea.ModAlt))
 	drain(t, m, m.openForkPicker())
 	require.That(t, m.top() == nil && x.editor.Value() == "/compact keep")
 	rows := strings.Join(m.queueLines(x, 80), "\n")
-	require.That(t, strings.Contains(rows, "preview") && !strings.Contains(rows, m.keyLabel("app.message.dequeue")))
+	require.That(t, strings.Contains(rows, "preview") && !strings.Contains(rows, m.keyLabel("app.message.cancelPending")))
 	noQueuedRequest(t, d)
 	// A live, writable, file-backed session and history are not grants.
-	patchMeta(t, m, x.session, func(meta *proto.SessionMeta) { meta.ReadOnly, meta.Actions = false, proto.SessionActions{} })
+	patchMeta(t, m, x.session, func(meta *proto.SessionMeta) {
+		meta.ReadOnly, meta.Actions = false, proto.SessionActions{}
+		meta.PendingOperations = nil
+	})
 	x.setDraft("")
 	typeText(t, m, "/fork")
-	press(t, m, key(tea.KeyEnter), dequeueKey(m))
+	press(t, m, key(tea.KeyEnter), key(tea.KeyUp, tea.ModAlt))
 	require.That(t, m.top() == nil && x.editor.Value() == "/fork")
 	noQueuedRequest(t, d)
 }
@@ -399,14 +405,6 @@ func TestOwnerCompactReplyIndependentOfCapabilityAndPatchOrder(t *testing.T) {
 			},
 			wantToast: []string{"target changed"},
 		},
-		{
-			name:     "selection_conflict_reported_without_retry",
-			replyErr: &proto.Error{Code: proto.CodeUnavailable, Reason: "selection_conflict", Message: "target changed"},
-			patches: []func(*proto.SessionMeta){
-				func(s *proto.SessionMeta) { s.SelectionVersion++; s.Actions.Compact = true },
-			},
-			wantToast: []string{"target changed"},
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d, x := ownerFixture(t)
@@ -505,7 +503,7 @@ func TestOwnerForkShortcut(t *testing.T) {
 
 func TestOwnerForkMouseAndPicker(t *testing.T) {
 	m, d, x := forkFixture(t, false, i18n.English)
-	x.localRoute = "next"
+	x.nextRouteID = "next"
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Busy, s.Actions.Fork = true, true })
 	mx, my := userHeader(t, m, "first question")
 	_, rect, ok := m.forkTarget(mx, my+1)
@@ -528,58 +526,6 @@ func TestOwnerForkMouseAndPicker(t *testing.T) {
 	noQueuedRequest(t, d)
 }
 
-func TestOwnerDequeue(t *testing.T) {
-	m, d, x := ownerFixture(t)
-	x.snapshot.Meta.Steering = []string{"old"}
-	x.editor.SetValue("draft")
-	d.on(proto.MethodSessionDequeue, fixedReply(proto.DequeueResult{Steering: []string{"old"}}, nil))
-	press(t, m, dequeueKey(m))
-	noQueuedRequest(t, d)
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Dequeue = true })
-	cmd := m.key(dequeueKey(m))
-	require.That(t, cmd != nil && cmd() == nil)
-	onlyOwnerAction(t, d, x, proto.MethodSessionDequeue)
-	x.editor.SetValue("changed")
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Dequeue = false })
-	patchMeta(t, m, x.session, func(s *proto.SessionMeta) { s.Actions.Dequeue = true })
-	drain(t, m, nextToolReply(t, m))
-	require.That(t, x.editor.Value() == "changed")
-	noQueuedRequest(t, d)
-	press(t, m, dequeueKey(m))
-	onlyOwnerAction(t, d, x, proto.MethodSessionDequeue)
-	require.That(t, strings.Contains(x.editor.Value(), "changed") && strings.Contains(x.editor.Value(), "old"))
-}
-
-func TestOwnerDequeueTabAndDraft(t *testing.T) {
-	for _, rebound := range []bool{false, true} {
-		m, d, x := ownerFixture(t)
-		x.snapshot.Meta.Actions.Dequeue = true
-		x.editor.SetValue("initial")
-		// An unfinished terminal command in the result must not consume the
-		// newer local draft when the server text is cleaned.
-		d.on(proto.MethodSessionDequeue, fixedReply(proto.DequeueResult{Steering: []string{"steer"}, FollowUp: []string{"later\x1b]0;"}}, nil))
-		cmd := m.key(dequeueKey(m))
-		require.That(t, cmd != nil && cmd() == nil)
-		onlyOwnerAction(t, d, x, proto.MethodSessionDequeue)
-		other := m.addTab(x.cwd)
-		other.editor.SetValue("other")
-		m.cur = other
-		if rebound {
-			other.session, other.snapshot, other.epoch, other.ready = x.session, x.snapshot, x.epoch, true
-			x.session = "rebound"
-		}
-		x.editor.SetValue("edited [image1]")
-		x.images = []view.Image{imgA}
-		drain(t, m, nextToolReply(t, m))
-		want := "edited [image1]"
-		if !rebound {
-			want = "steer\n\nlater\n\n" + want
-		}
-		require.That(t, x.editor.Value() == want && slices.Equal(x.images, []view.Image{imgA}) && other.editor.Value() == "other")
-		noQueuedRequest(t, d)
-	}
-}
-
 func TestOwnerDraftEffortWithdrawn(t *testing.T) {
 	m, d := modelFixture(t)
 	seedDraft(m)
@@ -596,24 +542,36 @@ func TestOwnerFirstSubmitCapabilities(t *testing.T) {
 	m, d := modelFixture(t)
 	m.newDraft()
 	x := m.cur
-	x.draftRoute = "fixture"
+	x.draftRoute, x.draftThinking, x.handoffDraft = "fixture", "high", true
 	r := fixtureRoute()
+	r.Speeds = []string{"fast"}
+	m.speedPrefs()[m.thinkingKey(r)] = "fast"
 	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: []proto.ModelRoute{r}}
+	d.on(proto.MethodSessionSubmit, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "unsupported_thinking"}))
 	x.images = []view.Image{imgA}
 	x.editor.SetValue("keep [image1]")
 	cmd := m.update(key(tea.KeyEnter))
 	require.That(t, x.creating && cmd != nil)
 	// The directory can change between session.new and the first submit.
-	m.previews[x.cwd].Routes[0].Images = false
+	r.Available, r.Images, r.Thinking, r.Speeds = false, false, []string{"low"}, nil
+	m.previews[x.cwd].Routes[0] = r
 	drain(t, m, cmd)
 	var methods []string
+	var p proto.SubmitParams
 	for _, f := range queued(d) {
 		methods = append(methods, f.Method)
+		if f.Method == proto.MethodSessionSubmit {
+			var err error
+			p, err = decode[proto.SubmitParams](f.Params)
+			require.That(t, err == nil, err)
+		}
 	}
 	// Creation also schedules the normal history refresh, driven by drain.
-	want := []string{proto.MethodSessionNew, proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodSessionSubscribe}
+	want := []string{proto.MethodSessionNew, proto.MethodSessionsList, proto.MethodSessionsDirs, proto.MethodSessionSubscribe, proto.MethodSessionSubmit, proto.MethodModelsPreview}
 	require.That(t, slices.Equal(methods, want), methods)
-	require.That(t, !x.sending && x.echo == nil && x.editor.Value() == "keep [image1]" && slices.Equal(x.images, []view.Image{imgA}))
+	require.That(t, p.Session == x.session && p.OperationID != "" && p.Intent == "next" && p.RouteID == "fixture" && p.Thinking == "high" && p.Speed == "fast", p)
+	require.That(t, p.Handoff && p.Text == "keep [image1]" && slices.Equal(p.Images, []view.Image{imgA}), p)
+	require.That(t, !x.sending && x.echo == nil && x.handoffDraft && x.editor.Value() == "keep [image1]" && slices.Equal(x.images, []view.Image{imgA}))
 }
 
 func TestOwnerUnsupportedInput(t *testing.T) {
@@ -621,10 +579,10 @@ func TestOwnerUnsupportedInput(t *testing.T) {
 		m, d, x := thinkingFixture(t)
 		r := &m.previews[x.cwd].Routes[0]
 		r.Images = false
-		x.localRoute, x.localThinking = "A", "unsupported"
+		x.nextRouteID, x.nextThinking = "A", "unsupported"
 		draft := "keep"
 		if image {
-			x.localThinking = "high"
+			x.nextThinking = "high"
 			x.images = []view.Image{imgA}
 			draft += " [image1]"
 		}

@@ -56,9 +56,8 @@ func TestPiDraftPrivateActions(t *testing.T) {
 				{proto.MethodSessionsRename, proto.SessionsRenameParams{LogicalID: m.LogicalID, Name: "other"}},
 				{proto.MethodSessionsHide, proto.LogicalRef{LogicalID: m.LogicalID}},
 				{proto.MethodSessionsDelete, proto.SessionsDeleteParams{LogicalID: m.LogicalID}},
-				{proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: p.h, RouteID: p.second, ExpectedSelectionVersion: &m.SelectionVersion}},
-				{proto.MethodSessionSubmit, localInput(m, p.pi, "unauthorized", "not the creator")},
 				{proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h, Force: true}},
+				{proto.MethodSessionSubmit, localInput(m, p.pi, "unauthorized", "not the creator")},
 			} {
 				e := p.observer.wait(p.observer.send(tc.method, tc.params), nil)
 				if e == nil || e.Code != proto.CodeUnavailable || e.Reason != "identity_pending" {
@@ -71,7 +70,7 @@ func TestPiDraftPrivateActions(t *testing.T) {
 			_, prompts := p.piCalls(t)
 			current := p.w.snapshot(p.h).Meta
 			require.That(t, len(prompts) == 0 && bytes.Equal(before, after) && !current.Hidden && current.Name != "other" &&
-				current.SelectionVersion == m.SelectionVersion && current.Phase == proto.PhaseLive, prompts, current)
+				current.Phase == proto.PhaseLive, prompts, current)
 		})
 	}
 }
@@ -113,7 +112,7 @@ func TestPiDraftDisconnect(t *testing.T) {
 				return !info.ReadOnly
 			})
 			p.w = p.observer
-			p.submitCompleted(t, p.h, p.pi, "after-reconnect", "first turn", m.SelectionVersion)
+			p.submitCompleted(t, p.h, p.pi, "after-reconnect", "first turn")
 			p.await(t, "create", "bound")
 			_, inputs := p.piCalls(t)
 			require.That(t, slices.Equal(inputs, []string{"first turn"}) && len(p.journal("start")) == 1, inputs)

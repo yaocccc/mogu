@@ -15,9 +15,7 @@ import (
 func submitted(t *testing.T, s *Store, name string) Operation {
 	t.Helper()
 	l := observe(t, s, "test", native("test", name, "/test"))
-	l, e := s.SelectRoute(t.Context(), l.ID, "route", "high", 0)
-	require.NoError(t, e)
-	return Operation{ID: name, LogicalID: l.ID, Kind: "submit", Route: l.SelectedRoute, Thinking: l.Thinking, Intent: "next", Version: l.SelectionVersion}
+	return Operation{ID: name, LogicalID: l.ID, Kind: "submit", Route: "route", Thinking: "high", Intent: "next"}
 }
 
 func requireOneGrant(t *testing.T, a, b, conflict error) {
@@ -25,34 +23,29 @@ func requireOneGrant(t *testing.T, a, b, conflict error) {
 	require.That(t, a == nil && errors.Is(b, conflict) || b == nil && errors.Is(a, conflict), a, b)
 }
 
-func TestMultiBackendSelectionCAS(t *testing.T) {
+// The same delivery ledger survives the removal of native queue submission.
+// A previously dispatched operation still fences new input after a restart.
+func TestRetiredIntentDeliveryFence(t *testing.T) {
 	ctx := t.Context()
-	dir := filepath.Join(t.TempDir(), "private")
-	a := testStore(t, dir)
-	b := testStore(t, dir)
-	l := observe(t, a, "test", native("test", "a", "/test"))
-	before := l
-	invalid, err := a.SelectRoute(ctx, l.ID, "", "", 0)
-	require.That(t, errors.Is(err, ErrConflict) && invalid == (Logical{}), invalid, err)
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for i, s := range []*Store{a, b} {
-		wg.Go(func() { _, e := s.SelectRoute(ctx, l.ID, []string{"route-a", "route-b"}[i], "", 0); errs <- e })
-	}
-	wg.Wait()
-	close(errs)
-	requireOneGrant(t, <-errs, <-errs, ErrSelectionConflict)
-	for i := uint64(1); i <= 99; i++ {
-		_, e := a.SelectRoute(ctx, l.ID, "route-c", "high", i)
-		require.NoError(t, e)
-	}
-	after, e := a.Get(ctx, l.ID)
-	require.That(t, e == nil && after.SelectionVersion == 100 && after.Activity == before.Activity, after, e)
-	for table, want := range map[string]int{"operations": 0, "native_sessions": 1} {
-		var count int
-		e := a.db.QueryRow("SELECT count(*) FROM " + table).Scan(&count)
-		require.That(t, e == nil && count == want, table, count, e)
-	}
+	s := testStore(t, "")
+	op := submitted(t, s, "prior")
+	op.Intent = "followUp"
+	_, _, err := s.RegisterOperation(ctx, op, []byte("retired"))
+	require.That(t, errors.Is(err, ErrConflict), err)
+	op.Intent = "next"
+	_, _, err = s.RegisterOperation(ctx, op, []byte("prior"))
+	require.NoError(t, err)
+	require.NoError(t, s.write(ctx, func(tx *writeTx) error {
+		tx.exec(`UPDATE operations SET kind='submit:followUp',stage='send_attempting' WHERE operation_id=?`, op.ID)
+		return tx.err
+	}))
+	require.NoError(t, s.RecoverOperations(ctx))
+	pending, err := s.PendingOperations(ctx, op.LogicalID)
+	require.That(t, err == nil && len(pending) == 1 && pending[0].ID == op.ID &&
+		pending[0].Intent == "followUp" && pending[0].State == "unknown", pending, err)
+	op.ID = "other"
+	_, _, err = s.RegisterOperation(ctx, op, []byte("other"))
+	require.That(t, errors.Is(err, ErrUnresolved), err)
 }
 
 func TestMultiBackendOperationReplay(t *testing.T) {
@@ -82,36 +75,43 @@ func TestMultiBackendOperationReplay(t *testing.T) {
 	}
 	require.That(t, n == 1, n)
 	second := op
-	second.ID = "second"
+	second.ID, second.Route, second.Thinking = "second", "another", ""
 	_, fresh, e := b.RegisterOperation(ctx, second, body)
 	require.That(t, e == nil && fresh, fresh, e)
-	_, e = b.SelectRoute(ctx, op.LogicalID, "other", "", 1)
-	require.NoError(t, e)
 	got, fresh, e := a.RegisterOperation(ctx, op, body)
-	require.That(t, !fresh && e == nil && got.State == "registered", got, fresh, e)
-	replay := op
-	replay.Thinking = "low" // The shared choice changed after registration.
-	got, e = a.LookupSubmission(ctx, replay, body)
-	require.That(t, e == nil && got.Thinking == op.Thinking, got, e)
-	replay.LocalRoute = true
-	_, e = a.LookupSubmission(ctx, replay, body)
-	require.That(t, errors.Is(e, ErrConflict), "accepted a different local choice", e)
-	_, e = a.LookupSubmission(ctx, op, []byte("different"))
-	require.That(t, errors.Is(e, ErrConflict), "accepted a different body", e)
-	_, _, e = a.RegisterOperation(ctx, op, []byte("different"))
-	require.That(t, errors.Is(e, ErrConflict), e)
+	require.That(t, !fresh && e == nil && got.State == "registered" && got.Route == op.Route && got.Thinking == op.Thinking, got, fresh, e)
+	replay, e := b.LookupSubmission(ctx, op, body)
+	require.That(t, e == nil && replay == got, replay, e)
+
+	conflict := func(wrong Operation, fingerprint []byte) {
+		t.Helper()
+		_, err := a.LookupSubmission(ctx, wrong, fingerprint)
+		require.That(t, errors.Is(err, ErrConflict), "lookup", wrong, err)
+		_, fresh, err := b.RegisterOperation(ctx, wrong, fingerprint)
+		require.That(t, !fresh && errors.Is(err, ErrConflict), "registration", wrong, err)
+	}
+	conflict(op, []byte("different fingerprint"))
 	wrong := op
+	wrong.Thinking = "low"
+	conflict(wrong, body)
+	wrong.Thinking = ""
+	conflict(wrong, body)
+	wrong = op
+	wrong.Route = "another"
+	conflict(wrong, body)
+	wrong = op
+	wrong.Intent = "steer"
+	conflict(wrong, body)
+	wrong = op
 	wrong.LogicalID = "other"
-	_, e = a.LookupSubmission(ctx, wrong, body)
-	require.That(t, errors.Is(e, ErrConflict), "accepted a different session", e)
-	_, _, e = a.RegisterOperation(ctx, wrong, body)
-	require.That(t, errors.Is(e, ErrConflict), e)
+	conflict(wrong, body)
 	wrong = op
 	wrong.ID = "third"
 	_, e = a.LookupSubmission(ctx, wrong, body)
 	require.That(t, errors.Is(e, sql.ErrNoRows), "lookup should not register a new operation", e)
+	wrong.Route = ""
 	_, _, e = a.RegisterOperation(ctx, wrong, body)
-	require.That(t, errors.Is(e, ErrSelectionConflict), e)
+	require.That(t, errors.Is(e, ErrConflict), "accepted an empty route", e)
 	_, e = b.Operation(ctx, wrong.ID)
 	require.That(t, errors.Is(e, sql.ErrNoRows), e)
 	var sum []byte

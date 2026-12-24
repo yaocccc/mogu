@@ -18,23 +18,19 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// B1: Pausing and explicitly resuming a non-deferred localRoute head must NOT
-// re-publish its shared route selection or overwrite a newer explicit SelectRoute.
-func TestUnifiedQueuePauseResumePreservesLaterSelectRoute(t *testing.T) {
-	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{DeferNextSelection: false}, driver.Capabilities{SetThinking: true}, nil, nil)
-	v1 := uint64(1)
+func TestUnifiedQueuePauseResumePreservesInput(t *testing.T) {
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
-		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+		OperationID: "run", RouteID: f.routes["model-a"].RouteID, Thinking: "low",
+		Intent: "next", Text: "active",
 	})
 	require.NoError(t, err)
 	require.That(t, st.State == "accepted", st)
 
 	bRoute := f.routes["model-b"].RouteID
-	cRoute := f.routes["model-c"].RouteID
 	q, err := f.submitAs(t, f.p1, proto.SubmitParams{
-		OperationID: "b-local", RouteID: bRoute, Thinking: "high", LocalRoute: true,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "for-b",
+		OperationID: "b-local", RouteID: bRoute, Thinking: "high",
+		Intent: "next", Text: "for-b",
 	})
 	require.NoError(t, err)
 	require.That(t, q.State == "queued", q)
@@ -56,39 +52,9 @@ func TestUnifiedQueuePauseResumePreservesLaterSelectRoute(t *testing.T) {
 		t.Fatal("b-local did not enter LiveModels preflight")
 	}
 
-	// Non-deferred writer published B/high (v2) before LiveModels.
-	sel, ok := askActor(t.Context(), f.h, func() (s struct {
-		route, thinking string
-		version         uint64
-	}) {
-		s.route, s.thinking, s.version = f.h.routes.selected, f.h.routes.thinking, f.h.routes.version
-		return s
-	})
-	require.That(t, ok && sel.route == bRoute && sel.thinking == "high" && sel.version == 2, sel)
-
-	// Another client explicitly selects C/medium -> v3 while B is in LiveModels.
-	selErr, ok := askActor(t.Context(), f.h, func() error {
-		row, err := f.s.index.SelectRoute(t.Context(), f.h.logicalID, cRoute, "medium", f.h.routes.version)
-		if err != nil {
-			return err
-		}
-		f.h.setSelection(row)
-		f.h.publish()
-		return nil
-	})
-	require.That(t, ok && selErr == nil, ok, selErr)
-	sel, ok = askActor(t.Context(), f.h, func() (s struct {
-		route, thinking string
-		version         uint64
-	}) {
-		s.route, s.thinking, s.version = f.h.routes.selected, f.h.routes.thinking, f.h.routes.version
-		return s
-	})
-	require.That(t, ok && sel.route == cRoute && sel.thinking == "medium" && sel.version == 3, sel)
-
 	// Stop pauses B before native write; releasing LiveModels returns B to paused queue.
 	abortPeer := &peer{s: f.s, ctx: f.s.ctx, cancel: func() {}, out: make(chan outgoing, 4)}
-	_, ok = askActor(t.Context(), f.h, func() bool {
+	_, ok := askActor(t.Context(), f.h, func() bool {
 		f.h.routeRequestReady(abortPeer, sessionCall{Frame: proto.Frame{ID: 1, Method: proto.MethodSessionAbort}})
 		return true
 	})
@@ -103,7 +69,7 @@ func TestUnifiedQueuePauseResumePreservesLaterSelectRoute(t *testing.T) {
 	})
 	require.That(t, f.d.Counts().NativeSends == 1, f.d.Counts())
 
-	// Resume queue: B sends once with its frozen B/high, without overwriting C/medium v3.
+	// Resume sends B exactly once with its original model and thinking.
 	resErr, ok := askActor(t.Context(), f.h, func() error {
 		return f.h.resumeQueue(func() error { return f.s.index.CheckTail(t.Context(), f.h.logicalID) })
 	})
@@ -114,47 +80,21 @@ func TestUnifiedQueuePauseResumePreservesLaterSelectRoute(t *testing.T) {
 	require.That(t, len(dispatches) == 2, dispatches)
 	require.That(t, dispatches[0].OperationID == "run" && dispatches[0].Model == "model-a" && dispatches[0].Thinking == "low", dispatches[0])
 	require.That(t, dispatches[1].OperationID == "b-local" && dispatches[1].Model == "model-b" && dispatches[1].Thinking == "high", dispatches[1])
-
-	sel, ok = askActor(t.Context(), f.h, func() (s struct {
-		route, thinking string
-		version         uint64
-	}) {
-		s.route, s.thinking, s.version = f.h.routes.selected, f.h.routes.thinking, f.h.routes.version
-		return s
-	})
-	require.That(t, ok && sel.route == cRoute && sel.thinking == "medium" && sel.version == 3,
-		"shared selection overwritten on resume:", sel)
-
-	// Verify durable SQLite selection survives daemon restart.
-	logicalID := f.h.logicalID
-	f.s.cancel()
-	f.s.wg.Wait()
-	require.That(t, f.s.queueMemory.Load() == 0, f.s.queueMemory.Load())
-	reopened, err := catalog.Open(f.dbPath, backend.IndexFormat())
-	require.NoError(t, err)
-	defer reopened.Close()
-	persisted, err := reopened.Get(t.Context(), logicalID)
-	require.NoError(t, err)
-	require.That(t, persisted.SelectedRoute == cRoute && persisted.Thinking == "medium" && persisted.SelectionVersion == 3, persisted)
 }
 
-// B3: Documented contract (Option 1): cancelling a non-deferred preflight head
-// guarantees zero native prompt dispatch while keeping any shared selection
-// already published before LiveModels intact (preserving PR #33 version fencing).
-func TestUnifiedQueueCancelPreflightSelectionContract(t *testing.T) {
-	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{DeferNextSelection: false}, driver.Capabilities{SetThinking: true}, nil, nil)
-	v1 := uint64(1)
+func TestUnifiedQueueCancelBeforeNativeWrite(t *testing.T) {
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+		Intent: "next", Text: "active",
 	})
 	require.NoError(t, err)
 	require.That(t, st.State == "accepted", st)
 
 	bRoute := f.routes["model-b"].RouteID
 	q, err := f.submitAs(t, f.p1, proto.SubmitParams{
-		OperationID: "b-cancel", RouteID: bRoute, Thinking: "high", LocalRoute: true,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "cancelled-before-write",
+		OperationID: "b-cancel", RouteID: bRoute, Thinking: "high",
+		Intent: "next", Text: "cancelled-before-write",
 	})
 	require.NoError(t, err)
 	require.That(t, q.State == "queued", q)
@@ -175,7 +115,6 @@ func TestUnifiedQueueCancelPreflightSelectionContract(t *testing.T) {
 		t.Fatal("b-cancel did not enter LiveModels")
 	}
 
-	// Cancel during LiveModels -> zero native prompt sent, selection stays at v2.
 	res, ok := askActor(t.Context(), f.h, func() struct {
 		st  any
 		err error
@@ -190,30 +129,6 @@ func TestUnifiedQueueCancelPreflightSelectionContract(t *testing.T) {
 	unblock()
 
 	require.That(t, f.d.Counts().NativeSends == 1, f.d.Counts())
-	// Stale shared submission against v1 is rejected with selection_conflict.
-	_, err = f.submitAs(t, f.p2, proto.SubmitParams{
-		OperationID: "stale-v1", RouteID: f.routes["model-a"].RouteID,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "stale",
-	})
-	require.That(t, errors.Is(err, catalog.ErrSelectionConflict), err)
-
-	// Shared selection remains B/high v2 and a newer selection v3 succeeds cleanly.
-	b3State, ok := askActor(t.Context(), f.h, func() (out struct {
-		beforeRoute, beforeThinking string
-		beforeVer, afterVer         uint64
-		err                         error
-	}) {
-		out.beforeRoute, out.beforeThinking, out.beforeVer = f.h.routes.selected, f.h.routes.thinking, f.h.routes.version
-		row, err := f.s.index.SelectRoute(t.Context(), f.h.logicalID, f.routes["model-c"].RouteID, "medium", 2)
-		if err != nil {
-			out.err = err
-			return out
-		}
-		f.h.setSelection(row)
-		out.afterVer = f.h.routes.version
-		return out
-	})
-	require.That(t, ok && b3State.err == nil && b3State.beforeRoute == bRoute && b3State.beforeThinking == "high" && b3State.beforeVer == 2 && b3State.afterVer == 3, b3State)
 	require.That(t, f.s.queueMemory.Load() == 0, f.s.queueMemory.Load())
 }
 
@@ -227,11 +142,10 @@ func TestUnifiedQueueCancelHeadDuringWriterOpen(t *testing.T) {
 			name = "solo_head"
 		}
 		t.Run(name, func(t *testing.T) {
-			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
-			v1 := uint64(1)
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+				Intent: "next", Text: "active",
 			})
 			require.NoError(t, err)
 			require.That(t, st.State == "accepted", st)
@@ -245,14 +159,14 @@ func TestUnifiedQueueCancelHeadDuringWriterOpen(t *testing.T) {
 
 			q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "cancel-during-open",
+				Intent: "next", Text: "cancel-during-open",
 			})
 			require.NoError(t, err)
 			require.That(t, q1.State == "queued", q1)
 			if withFollowers {
 				q2, err := f.submitAs(t, f.p1, proto.SubmitParams{
 					OperationID: "q2", RouteID: f.routes["model-a"].RouteID,
-					ExpectedSelectionVersion: &v1, Intent: "next", Text: "follower-2",
+					Intent: "next", Text: "follower-2",
 				})
 				require.NoError(t, err)
 				require.That(t, q2.State == "queued", q2)
@@ -298,7 +212,7 @@ func TestUnifiedQueueCancelHeadDuringWriterOpen(t *testing.T) {
 				// Submitting q3 while Open is still in progress must queue cleanly behind q2, never racing reserveResume.
 				q3, err := f.submitAs(t, f.p2, proto.SubmitParams{
 					OperationID: "q3", RouteID: f.routes["model-a"].RouteID,
-					ExpectedSelectionVersion: &v1, Intent: "next", Text: "follower-3",
+					Intent: "next", Text: "follower-3",
 				})
 				require.NoError(t, err)
 				require.That(t, q3.State == "queued", q3)
@@ -355,10 +269,9 @@ func TestUnifiedQueueGlobalQuotaPreservedAcrossPreflight(t *testing.T) {
 
 			var armed atomic.Bool
 			var busyOnce atomic.Bool
-			policy := driver.ExecutionPolicy{}
 			var checkNext func(context.Context) error
 			if trigger == "check_next_busy" {
-				policy.DeferNextSelection = true
+
 				checkNext = func(ctx context.Context) error {
 					if armed.Load() && busyOnce.CompareAndSwap(false, true) {
 						select {
@@ -377,18 +290,17 @@ func TestUnifiedQueueGlobalQuotaPreservedAcrossPreflight(t *testing.T) {
 				}
 			}
 
-			f := newUnifiedQueueFixture(t, policy, driver.Capabilities{SetThinking: true}, checkNext, nil)
-			v1 := uint64(1)
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, checkNext)
 			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+				Intent: "next", Text: "active",
 			})
 			require.NoError(t, err)
 			require.That(t, st.State == "accepted", st)
 
 			q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "must-keep-global-quota",
+				Intent: "next", Text: "must-keep-global-quota",
 			})
 			require.NoError(t, err)
 			require.That(t, q1.State == "queued", q1)
@@ -492,11 +404,10 @@ func TestUnifiedQueueGlobalQuotaPreservedAcrossPreflight(t *testing.T) {
 // writer, and never block unrelated model directory calls.
 func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 	t.Run("ctx_aware_adapter_10_cancellations", func(t *testing.T) {
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
-		v1 := uint64(1)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+			Intent: "next", Text: "active",
 		})
 		require.NoError(t, err)
 		require.That(t, st.State == "accepted", st)
@@ -520,7 +431,7 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 			id := "q" + strconv.Itoa(i)
 			q, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: id, RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: id,
+				Intent: "next", Text: id,
 			})
 			require.NoError(t, err)
 			require.That(t, q.State == "queued", id, q)
@@ -555,7 +466,7 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 				nextSubmit++
 				q, err := f.submitAs(t, f.p1, proto.SubmitParams{
 					OperationID: newID, RouteID: f.routes["model-a"].RouteID,
-					ExpectedSelectionVersion: &v1, Intent: "next", Text: newID,
+					Intent: "next", Text: newID,
 				})
 				require.NoError(t, err)
 				require.That(t, q.State == "queued", newID, q)
@@ -574,11 +485,10 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 	})
 
 	t.Run("stuck_adapter_ignoring_ctx_bounds_abandoned_probes", func(t *testing.T) {
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
-		v1 := uint64(1)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+			Intent: "next", Text: "active",
 		})
 		require.NoError(t, err)
 		require.That(t, st.State == "accepted", st)
@@ -605,7 +515,7 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 			id := "q" + strconv.Itoa(i)
 			q, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: id, RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: id,
+				Intent: "next", Text: id,
 			})
 			require.NoError(t, err)
 			require.That(t, q.State == "queued", id, q)
@@ -634,7 +544,7 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 		}
 		q9, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "q9", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "after-stuck-cancels",
+			Intent: "next", Text: "after-stuck-cancels",
 		})
 		require.NoError(t, err)
 		require.That(t, q9.State == "queued", q9)
@@ -662,18 +572,17 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 // head on the paused queue, while identity loss remains strictly fail-closed.
 func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) {
 	t.Run("abort_during_live_models_err_closed", func(t *testing.T) {
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
-		v1 := uint64(1)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+			Intent: "next", Text: "active",
 		})
 		require.NoError(t, err)
 		require.That(t, st.State == "accepted", st)
 
 		q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "survives-live-closed",
+			Intent: "next", Text: "survives-live-closed",
 		})
 		require.NoError(t, err)
 		require.That(t, q1.State == "queued", q1)
@@ -744,18 +653,17 @@ func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) 
 			return nil
 		}
 
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{DeferNextSelection: true}, driver.Capabilities{SetThinking: true}, checkNext, nil)
-		v1 := uint64(1)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, checkNext)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+			Intent: "next", Text: "active",
 		})
 		require.NoError(t, err)
 		require.That(t, st.State == "accepted", st)
 
 		q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "survives-abort-deadline",
+			Intent: "next", Text: "survives-abort-deadline",
 		})
 		require.NoError(t, err)
 		require.That(t, q1.State == "queued", q1)
@@ -808,18 +716,17 @@ func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) 
 			return nil
 		}
 
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{DeferNextSelection: true}, driver.Capabilities{SetThinking: true}, checkNext, nil)
-		v1 := uint64(1)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, checkNext)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+			Intent: "next", Text: "active",
 		})
 		require.NoError(t, err)
 		require.That(t, st.State == "accepted", st)
 
 		q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "identity-lost",
+			Intent: "next", Text: "identity-lost",
 		})
 		require.NoError(t, err)
 		require.That(t, q1.State == "queued", q1)
@@ -855,18 +762,17 @@ func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) 
 // still exiting must still automatically dispatch a subsequent submission once
 // the old probe finishes (zero lost wakeup).
 func TestUnifiedQueueCancelOnlyHeadAutoDispatchesNext(t *testing.T) {
-	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
-	v1 := uint64(1)
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+		Intent: "next", Text: "active",
 	})
 	require.NoError(t, err)
 	require.That(t, st.State == "accepted", st)
 
 	q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "only-head",
+		Intent: "next", Text: "only-head",
 	})
 	require.NoError(t, err)
 	require.That(t, q1.State == "queued", q1)
@@ -907,7 +813,7 @@ func TestUnifiedQueueCancelOnlyHeadAutoDispatchesNext(t *testing.T) {
 	// Submit q2 BEFORE q1's old probe finishes; q2 must queue behind the live probe.
 	q2, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "q2", RouteID: f.routes["model-a"].RouteID,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "must-auto-dispatch",
+		Intent: "next", Text: "must-auto-dispatch",
 	})
 	require.NoError(t, err)
 	require.That(t, q2.State == "queued", q2)
@@ -979,7 +885,6 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 			key := fake.Seed("sess-1", cwd, "", nil)
 			drv := &queueTestDriver{
 				Fake:      fake,
-				policy:    driver.ExecutionPolicy{DeferNextSelection: true},
 				checkNext: checkNext,
 			}
 			reg, err := driver.NewRegistry(driver.Instance{
@@ -1004,14 +909,11 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 			require.That(t, member.Present())
 			dir, err := s.catalogFor(ctx, cwd, "", nil, "worker")
 			require.NoError(t, err)
-			row, err = idx.SelectRoute(ctx, row.ID, dir.rows[0].RouteID, "low", 0)
-			require.NoError(t, err)
 
 			h := newHandle(s, "", cwd)
 			h.logicalID, h.source, h.availability = row.ID, "worker", "available"
 			h.nativeRef = member
 			h.state.ID = key.ID
-			h.setSelection(row)
 			h.routes.catalog = dir.rows
 			h.routes.presentation.read = evidenceLoading // keep presentation reads off h.inbox
 			h.routes.presentation.verdict = evidenceAllowed
@@ -1033,7 +935,7 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 			j := &routeInput{
 				op: catalog.Operation{
 					ID: "q1", LogicalID: row.ID, Route: dir.rows[0].RouteID,
-					Thinking: "low", Version: row.SelectionVersion, Intent: "next", Kind: "submit", State: "queued",
+					Thinking: "low", Intent: "next", Kind: "submit", State: "queued",
 				},
 				member: member,
 				route:  dir.rows[0],
@@ -1096,11 +998,10 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 // a force session.close MUST NOT falsely succeed while the Open reservation is
 // still in flight and later attach a live writer.
 func TestUnifiedQueueForceCloseDuringOpenRefusesUntilAttached(t *testing.T) {
-	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
-	v1 := uint64(1)
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+		Intent: "next", Text: "active",
 	})
 	require.NoError(t, err)
 	require.That(t, st.State == "accepted", st)
@@ -1113,7 +1014,7 @@ func TestUnifiedQueueForceCloseDuringOpenRefusesUntilAttached(t *testing.T) {
 
 	q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "cancel-before-force-close",
+		Intent: "next", Text: "cancel-before-force-close",
 	})
 	require.NoError(t, err)
 	require.That(t, q1.State == "queued", q1)
@@ -1209,11 +1110,10 @@ func TestUnifiedQueueForceCloseDuringOpenRefusesUntilAttached(t *testing.T) {
 // BEFORE launching background CatalogContext / LiveModels work, and already-cancelled
 // preflight contexts must never acquire model probe slots or invoke LiveModels.
 func TestUnifiedQueuePreflightProbesRegisteredBeforeCatalogContext(t *testing.T) {
-	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
-	v1 := uint64(1)
+	f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 	st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+		Intent: "next", Text: "active",
 	})
 	require.NoError(t, err)
 	require.That(t, st.State == "accepted", st)
@@ -1244,7 +1144,7 @@ func TestUnifiedQueuePreflightProbesRegisteredBeforeCatalogContext(t *testing.T)
 		id := "q" + strconv.Itoa(i)
 		q, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: id, RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: id,
+			Intent: "next", Text: id,
 		})
 		require.NoError(t, err)
 		require.That(t, q.State == "queued", id, q)
@@ -1273,7 +1173,7 @@ func TestUnifiedQueuePreflightProbesRegisteredBeforeCatalogContext(t *testing.T)
 	}
 	q9, err := f.submitAs(t, f.p1, proto.SubmitParams{
 		OperationID: "q9", RouteID: f.routes["model-a"].RouteID,
-		ExpectedSelectionVersion: &v1, Intent: "next", Text: "after-catalog-ctx-cancels",
+		Intent: "next", Text: "after-catalog-ctx-cancels",
 	})
 	require.NoError(t, err)
 	require.That(t, q9.State == "queued", q9)
@@ -1317,11 +1217,10 @@ func TestUnifiedQueueAbortBeforeWritePreservesHeadAcrossErrors(t *testing.T) {
 	}
 	for _, tc := range openCases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
-			v1 := uint64(1)
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+				Intent: "next", Text: "active",
 			})
 			require.NoError(t, err)
 			require.That(t, st.State == "accepted", st)
@@ -1334,7 +1233,7 @@ func TestUnifiedQueueAbortBeforeWritePreservesHeadAcrossErrors(t *testing.T) {
 
 			q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "abort-during-open",
+				Intent: "next", Text: "abort-during-open",
 			})
 			require.NoError(t, err)
 			require.That(t, q1.State == "queued", q1)
@@ -1402,18 +1301,17 @@ func TestUnifiedQueueAbortBeforeWritePreservesHeadAcrossErrors(t *testing.T) {
 	}
 
 	t.Run("live_models_context_canceled", func(t *testing.T) {
-		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, driver.Capabilities{SetThinking: true}, nil, nil)
-		v1 := uint64(1)
+		f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, nil)
 		st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+			Intent: "next", Text: "active",
 		})
 		require.NoError(t, err)
 		require.That(t, st.State == "accepted", st)
 
 		q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
 			OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-			ExpectedSelectionVersion: &v1, Intent: "next", Text: "abort-during-live-canceled",
+			Intent: "next", Text: "abort-during-live-canceled",
 		})
 		require.NoError(t, err)
 		require.That(t, q1.State == "queued", q1)
@@ -1522,9 +1420,8 @@ func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
 			markExited := func() { exitedOnce.Do(func() { close(exited) }) }
 
 			var checkNext func(context.Context) error
-			policy := driver.ExecutionPolicy{}
 			if tc.stage == "check_next" {
-				policy.DeferNextSelection = true
+
 				var first atomic.Bool
 				first.Store(true)
 				checkNext = func(ctx context.Context) error {
@@ -1538,7 +1435,7 @@ func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
 				}
 			}
 
-			f := newUnifiedQueueFixture(t, policy, driver.Capabilities{SetThinking: true}, checkNext, nil)
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{}, checkNext)
 			if tc.stage == "live_models" {
 				var first atomic.Bool
 				first.Store(true)
@@ -1554,7 +1451,6 @@ func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
 			}
 
 			// Submit a direct (registered, non-queued) ordinary next input "first".
-			v1 := uint64(1)
 			var replyCount atomic.Int32
 			replyCh := make(chan struct {
 				st  proto.OperationStatus
@@ -1562,7 +1458,7 @@ func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
 			}, 4)
 			firstParams := proto.SubmitParams{
 				OperationID: "first", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "interrupted-preflight",
+				Intent: "next", Text: "interrupted-preflight",
 			}
 			require.That(t, f.h.post(func() {
 				if err := f.h.submitInput(f.p1, sessionCall{submit: &firstParams}, func(a any, err error) {
@@ -1652,7 +1548,7 @@ func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
 				require.That(t, snap.hasDebt, "missing terminalDebt after uncommitted interrupt write failure")
 				_, err := f.submitAs(t, f.p1, proto.SubmitParams{
 					OperationID: "blocked-during-debt", RouteID: f.routes["model-a"].RouteID,
-					ExpectedSelectionVersion: &v1, Intent: "next", Text: "must-be-fenced",
+					Intent: "next", Text: "must-be-fenced",
 				})
 				require.That(t, errors.Is(err, catalog.ErrUnresolved), "expected unresolved fence during debt:", err)
 				require.That(t, f.d.Counts().NativeSends == 0, f.d.Counts())
@@ -1687,7 +1583,7 @@ func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
 			// Session MUST be fully recoverable: submit a new message, settle it, and close cleanly.
 			st2, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "second", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "session-recovered",
+				Intent: "next", Text: "session-recovered",
 			})
 			require.NoError(t, err)
 			require.That(t, st2.State == "accepted", st2)
@@ -1742,18 +1638,17 @@ func TestUnifiedQueueAbortLiveModelsIdentityPriority(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, driver.Capabilities{SetThinking: true}, nil, nil)
-			v1 := uint64(1)
+			f := newUnifiedQueueFixture(t, driver.ExecutionPolicy{EOF: driver.ReleaseOnEOF}, nil)
 			st, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "run", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "active",
+				Intent: "next", Text: "active",
 			})
 			require.NoError(t, err)
 			require.That(t, st.State == "accepted", st)
 
 			q1, err := f.submitAs(t, f.p1, proto.SubmitParams{
 				OperationID: "q1", RouteID: f.routes["model-a"].RouteID,
-				ExpectedSelectionVersion: &v1, Intent: "next", Text: "identity-vs-timeout",
+				Intent: "next", Text: "identity-vs-timeout",
 			})
 			require.NoError(t, err)
 			require.That(t, q1.State == "queued", q1)

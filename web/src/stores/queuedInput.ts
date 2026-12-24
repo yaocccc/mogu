@@ -58,7 +58,7 @@ export function forgetQueued(id: string) {
 const notWritten = new Set([
   'not_dispatched','not_accepted','route_unavailable','unsupported_images','binding_changed','history_unavailable',
   'cleanup_pending','writer_unavailable','preparation_failed','writer_busy','settings_unconfirmed',
-  'unsupported_thinking','model_catalog_timeout','model_catalog_unavailable','dispatch_paused',
+  'unsupported_thinking','unsupported_speed','active_route_mismatch','model_catalog_timeout','model_catalog_unavailable','dispatch_paused',
   'handoff_required','reconciliation_required','writer_closed','dispatch_fenced',
 ])
 function restoreBody(tab: Tab, body: Saved, images?: Image[]) {

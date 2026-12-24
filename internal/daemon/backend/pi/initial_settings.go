@@ -71,9 +71,6 @@ func (b *binding) applyInitialSettings(ctx context.Context, events *runEvents, s
 		b.initial = settingsDisplay(state.Model, &level)
 		b.initial.Stats = new(state.Stats)
 		b.initial.Compacting = new(state.Compacting)
-		if state.Steering != nil || state.FollowUp != nil {
-			b.initial.Queue = &driver.QueueSnapshot{Steering: state.Steering, FollowUp: state.FollowUp}
-		}
 		events.initialName = state.Name
 		return staged, nil
 	}

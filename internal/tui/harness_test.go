@@ -39,7 +39,7 @@ func (m *Model) needsTick(now time.Time) (bool, time.Duration) {
 
 func snapshot(id string) proto.Snapshot {
 	return proto.Snapshot{Revision: 3, Meta: proto.SessionMeta{
-		SessionInfo: proto.SessionInfo{Session: id, Cwd: "/project", Phase: proto.PhaseLive, Status: proto.StatusWorking, File: "/sessions/" + id + ".jsonl", Title: "Title " + id, Source: "pi", ActiveRoute: "fixture", SelectedRoute: "fixture", SelectedThinking: "medium", SelectionVersion: 1},
+		SessionInfo: proto.SessionInfo{Session: id, Cwd: "/project", Phase: proto.PhaseLive, Status: proto.StatusWorking, File: "/sessions/" + id + ".jsonl", Title: "Title " + id, Source: "pi", ActiveRoute: "fixture", ActiveThinking: "medium"},
 		Busy:        true, Model: view.ModelInfo{ID: "fixture", Provider: "test"}, Thinking: "medium",
 	}, Items: []view.Item{{ID: "block", Role: "assistant", Text: "stream"}}}
 }
@@ -88,8 +88,6 @@ func (d *fakeDaemon) reply(f proto.Frame) proto.Frame {
 		res = proto.OperationStatus{OperationID: p.OperationID, LogicalID: info.LogicalID, RouteID: p.RouteID, State: "completed"}
 	case f.Method == proto.MethodSessionModels:
 		res = proto.ModelsResult{Routes: []proto.ModelRoute{fixtureRoute()}}
-	case f.Method == proto.MethodSpeedList:
-		res = []proto.SpeedState{}
 	case f.Method == proto.MethodSessionsLive:
 		res = proto.SessionsLive{Sessions: []proto.SessionInfo{{Session: "a", LogicalID: "a", Title: "Alpha", File: "/sessions/a.jsonl"}, {Session: "b", LogicalID: "b", Title: "Beta", File: "/sessions/b.jsonl"}}}
 	case f.Method == proto.MethodProjectsList:
@@ -106,7 +104,7 @@ func (d *fakeDaemon) reply(f proto.Frame) proto.Frame {
 	case f.Method == proto.MethodSessionNew:
 		var n proto.SessionNewParams
 		_ = json.Unmarshal(f.Params, &n)
-		res = proto.SessionOpened{Session: proto.SessionInfo{Session: "n", LogicalID: "n", SelectedRoute: n.RouteID, SelectedThinking: n.Thinking, SelectionVersion: 1, Cwd: n.Cwd, Phase: proto.PhaseCold}}
+		res = proto.SessionOpened{Session: proto.SessionInfo{Session: "n", LogicalID: "n", Source: "pi", Cwd: n.Cwd, Phase: proto.PhaseCold}}
 	}
 	if v, ok := res.(proto.SessionOpened); ok {
 		d.mu.Lock()

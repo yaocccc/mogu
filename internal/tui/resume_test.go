@@ -33,11 +33,11 @@ func TestResumeBackendScopes(t *testing.T) {
 			return proto.SessionsListResult{Sessions: []proto.SessionSummary{{Source: "archived", Name: "find hidden"}}}, nil
 		case q.Source == "":
 			return proto.SessionsListResult{Total: 2, Next: "more", Sessions: []proto.SessionSummary{
-				{LogicalID: "else", Source: "all", Name: "find wrong", SelectedRoute: "one"},
+				{LogicalID: "else", Source: "all", Name: "find wrong"},
 			}}, nil
 		default:
 			return proto.SessionsListResult{Total: 2, Sessions: []proto.SessionSummary{
-				{LogicalID: "right", Source: "archived", Name: "find right", SelectedRoute: "other", Cwd: "/elsewhere"},
+				{LogicalID: "right", Source: "archived", Name: "find right", Cwd: "/elsewhere"},
 				{LogicalID: "unknown", Source: "mixed", Name: "find mixed"},
 			}}, nil
 		}
@@ -167,7 +167,7 @@ func TestResumeLayout(t *testing.T) {
 	m.update(tea.WindowSizeMsg{Width: 64, Height: 32})
 	now := time.Now()
 	rows := []proto.SessionSummary{
-		{LogicalID: "s1", Name: "会话归档功能", Source: "pi", Session: "1", Status: proto.StatusWorking, SelectedRoute: "codex"},
+		{LogicalID: "s1", Name: "会话归档功能", Source: "pi", Session: "1", Status: proto.StatusWorking},
 		{LogicalID: "s2", Name: "Todos 展示优化", Source: "codex", Session: "2", Status: proto.StatusWorking},
 		{LogicalID: "s3", Name: "Web与TUI设置重构", Source: "pi", Session: "3", Status: proto.StatusIdle},
 		{LogicalID: "s4", Name: "TUI消息区界面优化", Source: "pi"},

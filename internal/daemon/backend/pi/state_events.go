@@ -23,7 +23,7 @@ func settingsDisplay(model view.ModelInfo, level *string) *driver.StateUpdate {
 // Only the startup snapshot seeds native display state, and resumed writers
 // also rely on Model and Thinking to attest applied selection. Duplicate or
 // case-aliased setting fields must not attest settings, while independent
-// title, queue and compaction metadata remain intact.
+// title and compaction metadata remain intact.
 func initialDisplay(raw json.RawMessage) (*driver.StateUpdate, string) {
 	var model struct {
 		Model draftField[stateModel]
@@ -35,8 +35,7 @@ func initialDisplay(raw json.RawMessage) (*driver.StateUpdate, string) {
 		IsCompacting *bool
 	}
 	var extra struct {
-		SessionName        string
-		Steering, FollowUp []string
+		SessionName string
 	}
 	var update driver.StateUpdate
 	if json.Unmarshal(raw, &model) == nil {
@@ -54,10 +53,8 @@ func initialDisplay(raw json.RawMessage) (*driver.StateUpdate, string) {
 	if json.Unmarshal(raw, &compact) == nil {
 		update.Compacting = compact.IsCompacting
 	}
-	if json.Unmarshal(raw, &extra) == nil && (extra.Steering != nil || extra.FollowUp != nil) {
-		update.Queue = &driver.QueueSnapshot{Steering: extra.Steering, FollowUp: extra.FollowUp}
-	}
-	if update.Model == nil && update.Queue == nil && update.Compacting == nil {
+	_ = json.Unmarshal(raw, &extra)
+	if update.Model == nil && update.Compacting == nil {
 		return nil, extra.SessionName
 	}
 	return &update, extra.SessionName
@@ -73,53 +70,16 @@ func fullStats(raw json.RawMessage, window int) *view.Stats {
 }
 
 // The request pointer identifies the stats generation. Compaction invalidates
-// it, but not a pending settlement's full read or its queue check.
+// it, but not a pending settlement's full read.
 type stateRead struct {
-	run    uint64
 	window int
 	full   bool
-	queue  *driver.QueueSnapshot
-}
-
-func (r *runEvents) startRead() *stateRead {
-	req := r.request
-	req.run, req.window, req.full = r.run, r.window, r.needFull
-	// Check only the queue observed at settlement, and only once.
-	if r.checkQueue == r.queue {
-		req.queue = r.checkQueue
-	}
-	r.checkQueue = nil
-	return req
-}
-
-func (r *runEvents) finishRead(req *stateRead, update *driver.StateUpdate) {
-	if req == r.request {
-		r.request, r.needFull = nil, false
-	} else {
-		update.Stats = nil
-	}
-	// A stale stats reply can still carry valid evidence for this queue.
-	if req.run != r.run || req.queue != r.queue {
-		update.Queue = nil
-	} else if update.Queue != nil {
-		r.queue = update.Queue
-	}
 }
 
 func (b *binding) refreshState(ctx context.Context, req *stateRead, previous view.Stats) driver.StateUpdate {
 	ctx, cancel := context.WithTimeout(ctx, statsTimeout)
 	defer cancel()
 	var update driver.StateUpdate
-	if q := req.queue; req.full && q != nil && len(q.Steering)+len(q.FollowUp) > 0 {
-		// Settlement alone does not imply that follow-ups were consumed.
-		st, err := b.runState(ctx)
-		if err != nil {
-			return update
-		}
-		if st.PendingMessageCount.value != nil && *st.PendingMessageCount.value == 0 {
-			update.Queue = &driver.QueueSnapshot{}
-		}
-	}
 	raw, err := pirpc.Stats(ctx, b.c)
 	if err != nil {
 		return update

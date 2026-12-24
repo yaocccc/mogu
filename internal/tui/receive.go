@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/client"
@@ -86,8 +85,6 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 		return m.refreshLater(), nil
 	case proto.EventProjectsChanged:
 		return updateJSON(f.Data, m.projectsReady)
-	case proto.EventSpeedChanged:
-		return updateJSON(f.Data, m.speedReady)
 	case proto.EventUsageSettingsChanged:
 		return m.daemonSettingsChanged(proto.MethodUsageSettings), nil
 	case proto.EventBackendToolsChanged:
@@ -159,7 +156,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 				return nil
 			}
 			t.deferred.cancelRead() // a new revision invalidates any in-flight page or chunk
-			routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.SelectedRoute != t.snapshot.Meta.SelectedRoute)
+			routeChanged := p.Meta != nil && (p.Meta.BindingEpoch != t.epoch || p.Meta.Source != t.snapshot.Meta.Source)
 			modelChanged := p.Meta != nil && liveModelChanged(&t.snapshot.Meta, p.Meta)
 			if t.snapshot.Apply(p) != nil {
 				return m.subscribe(t)
@@ -202,6 +199,9 @@ func liveModelChanged(prev, next *proto.SessionMeta) bool {
 func (m *Model) snapshotChanged(t *tab, metaReplaced bool) tea.Cmd {
 	meta := t.meta()
 	t.logicalID = cmp.Or(meta.LogicalID, t.logicalID)
+	if meta.Source != "" || t.logicalID != t.unpublishedID {
+		t.unpublishedID = ""
+	}
 	if t.draftSummary != nil {
 		m.summaryPreferences(t) // a first send can finish in the background
 	}
@@ -327,7 +327,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if r.method == proto.MethodPluginsRun {
 		return m.pluginReply(r, t, msg)
 	}
-	if t.staleActionResult(r, msg.Error == nil) {
+	if t.staleAction(r) {
 		return nil, nil
 	}
 	if r.wake != nil {
@@ -355,9 +355,6 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 	if t != nil {
 		t.clearRequestFlags(r, staleSubmit)
 	}
-	if r.method == proto.MethodSpeedSet {
-		delete(m.speedSetting, r.speedBackend)
-	}
 	if r.method == proto.MethodDashboardSubscribe || r.method == proto.MethodDashboardUnsubscribe {
 		m.dashboardSettled(r, msg.Error)
 	}
@@ -370,7 +367,7 @@ func (m *Model) response(msg client.Message) (tea.Cmd, error) {
 			return nil, nil
 		}
 		t.footer.loading = false
-		if r.model != t.meta().SelectedRoute {
+		if r.model != t.nextID() {
 			return m.sessionPreview(t), nil
 		}
 		if msg.Error != nil && !t.footer.pinned {
@@ -404,19 +401,6 @@ func sameHandles(a, b []proto.SessionInfo) bool {
 	return slices.EqualFunc(a, b, func(x, y proto.SessionInfo) bool {
 		return x.Session == y.Session && x.File == y.File
 	})
-}
-
-func mergeDraft(q proto.DequeueResult, old string) string {
-	parts := append(slices.Clone(q.Steering), q.FollowUp...)
-	// Clean each wire message in isolation. An unterminated escape must
-	// never swallow the next message or edits made while waiting.
-	for i := range parts {
-		parts[i] = render.Clean(parts[i])
-	}
-	if old != "" {
-		parts = append(parts, old)
-	}
-	return strings.Join(parts, "\n\n")
 }
 
 // An ordinary sessions.list row supersedes an optimistic local hide.

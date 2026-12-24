@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # On-demand stress and high-frequency repeat verification:
 #   make test-stress
-#   make test-stress PKG=./internal/daemon RUN=TestWithdrawOnlySinceConfirmedClear REPEAT=10
+#   make test-stress PKG=./internal/daemon RUN=TestMultiBackendQueueStopEdges REPEAT=10
 set -euo pipefail
 cd -P "$(dirname "$0")/.."
 

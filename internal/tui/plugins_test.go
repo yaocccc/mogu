@@ -111,7 +111,7 @@ func TestPluginShortNames(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	expect(t, d, proto.MethodPluginsRun, &p)
 	require.That(t, p.Name == "work.待办" && p.Args == "修文档", p)
-	_, ok := m.slash("/review-2 arg", false)
+	_, ok := m.slash("/review-2 arg")
 	require.That(t, !ok, "plugin command matching should be case sensitive")
 	noRequest(t, d)
 }
@@ -164,7 +164,7 @@ func TestPluginNameConflictsAndUnload(t *testing.T) {
 	noRequest(t, d)
 	for _, next := range []proto.DaemonInfo{{}, {PluginCommands: []string{"other.command"}}} {
 		m.setInfo(next)
-		_, handled := m.slash("/review pi", false)
+		_, handled := m.slash("/review pi")
 		require.That(t, !handled, "new connection must not reserve stale commands")
 	}
 }
@@ -180,7 +180,7 @@ func TestPluginCommandsRefreshAndNeverFallThrough(t *testing.T) {
 	require.That(t, !m.cur.comp.visible(), m.cur.comp.items)
 	text := prefix + "example.two PRIVATE"
 	m.cur.editor.SetValue(text)
-	drain(t, m, m.send(true))
+	drain(t, m, m.send(false))
 	require.That(t, m.cur.editor.Value() == text && m.toast.level == levelWarning && !strings.Contains(m.toast.text, "PRIVATE"), m.toast)
 	noRequest(t, d)
 }

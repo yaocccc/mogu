@@ -12,15 +12,14 @@ import (
 func TestMultiBackendPromptWire(t *testing.T) {
 	// Compare complete RPC objects, including omitted optional fields.
 	for _, tc := range []struct {
-		text, intent string
-		images       []view.Image
-		want         string
+		text   string
+		images []view.Image
+		want   string
 	}{
-		{"hello", "", nil, `{"type":"prompt","message":"hello","streamingBehavior":"steer"}`},
-		{"hello", "next", nil, `{"type":"prompt","message":"hello"}`},
-		{"", "followUp", []view.Image{{MimeType: "image/png", Data: "AQ=="}}, `{"type":"prompt","message":"","streamingBehavior":"followUp","images":[{"type":"image","data":"AQ==","mimeType":"image/png"}]}`},
+		{"hello", nil, `{"type":"prompt","message":"hello"}`},
+		{"", []view.Image{{MimeType: "image/png", Data: "AQ=="}}, `{"type":"prompt","message":"","images":[{"type":"image","data":"AQ==","mimeType":"image/png"}]}`},
 	} {
-		raw, err := json.Marshal(Prompt(tc.text, tc.images, tc.intent).payload)
+		raw, err := json.Marshal(Prompt(tc.text, tc.images).payload)
 		require.NoError(t, err)
 		var got, want map[string]any
 		require.NoError(t, json.Unmarshal(raw, &got))

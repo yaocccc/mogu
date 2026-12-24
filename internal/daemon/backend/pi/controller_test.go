@@ -119,7 +119,7 @@ func TestPiRunStateRejectsDuplicateKeys(t *testing.T) {
 	}
 	var st runState
 	require.NoError(t, json.Unmarshal([]byte(`{"model":{"provider":"p","id":"m","name":"Model","contextWindow":128000},"thinkingLevel":"low","isStreaming":false,"isCompacting":false,"pendingMessageCount":0}`), &st))
-	require.NoError(t, st.canDispatch(driver.Input{Intent: "next", Provider: "p", Model: "m", Thinking: "low"}))
+	require.NoError(t, st.canDispatch())
 }
 
 func TestPiDecodeStateIdentityRejectsDuplicateKeys(t *testing.T) {
@@ -158,6 +158,14 @@ func TestPiStateAmbiguityBlocksDispatch(t *testing.T) {
 		{
 			name:  "valid",
 			allow: true,
+		},
+		{
+			name:  "conflict_native_pending",
+			proxy: func(*fixture) string { return `{"state":{"steering":["private"],"pendingMessageCount":0}}` },
+		},
+		{
+			name:  "conflict_native_follow_up",
+			proxy: func(*fixture) string { return `{"state":{"followUp":["private"],"pendingMessageCount":0}}` },
 		},
 		{
 			name:  "conflict_is_streaming",

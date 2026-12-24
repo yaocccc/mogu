@@ -5,8 +5,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// Native actions belong to the history owner, not the model a tab has
-// selected for a future turn. A draft has no published source yet.
+// Native actions belong to the history owner. A draft has no published source yet.
 func (h *handle) ownerCapabilities() driver.Capabilities {
 	source := h.ownerInstance()
 	if source == "" || h.s.backends == nil {
@@ -38,18 +37,14 @@ func (h *handle) sessionActions(m proto.SessionMeta) proto.SessionActions {
 		return proto.SessionActions{}
 	}
 	caps := h.ownerCapabilities()
-	// A pending selection is not the setting of the native writer. Fork
-	// uses the current history, never that selection.
-	// SelectionApplied excludes hidden histories, even if the cached
-	// certificate predates the hide. Other owners need no such certificate.
-	settings := draft || !caps.RequireAppliedSelection || !h.hidden && c.applied && !r.hasWork()
+	// A cached certificate may predate a hide.
+	settings := draft || !caps.RequireVerifiedSettings || !h.hidden && c.applied && !r.hasWork()
 	compact := live && !draft && r.writer != nil && caps.Compact && settings && !h.compactBusy()
 	return proto.SessionActions{
-		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && !r.control.blocksControl(),
-		Commands:            caps.Commands && settings && !r.control.blocksControl(),
+		Fork:                caps.Fork && !draft && !h.hidden && r.sending == nil && r.control.phase == controlIdle,
+		Commands:            caps.Commands && settings && r.control.phase == controlIdle,
 		Compact:             compact,
 		CompactInstructions: compact && caps.CompactInstructions,
-		Dequeue:             caps.Dequeue && live && !h.hidden && !r.stopping && !r.awaitingReceipt() && !r.control.blocksControl() && len(m.Steering)+len(m.FollowUp) > 0,
 		Handoff:             !draft && !h.hidden && !h.routeAdmissionBusy() && r.settle == nil && h.canHandoffSource(),
 	}
 }
@@ -77,9 +72,6 @@ func (h *handle) checkActionTarget(v *proto.ActionTarget) error {
 	}
 	if v.BindingEpoch != h.routes.epoch || v.Phase != h.phase {
 		return logicalUnavailable("stale_binding")
-	}
-	if v.SelectionVersion != h.routes.version {
-		return logicalUnavailable("selection_conflict")
 	}
 	return nil
 }

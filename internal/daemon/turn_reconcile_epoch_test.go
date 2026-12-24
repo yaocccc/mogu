@@ -38,9 +38,7 @@ func TestReconcileCodexDiscardsPriorEpoch(t *testing.T) {
 	require.NoError(t, err)
 	l, _, err := idx.Observe(ctx, "cx", driver.Metadata{Key: key, CWD: cwd})
 	require.NoError(t, err)
-	l, err = idx.SelectRoute(ctx, l.ID, "route", "", 0)
-	require.NoError(t, err)
-	_, _, err = idx.RegisterOperation(ctx, catalog.Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next", Version: l.SelectionVersion}, []byte("once"))
+	_, _, err = idx.RegisterOperation(ctx, catalog.Operation{ID: "sent", LogicalID: l.ID, Route: "route", Intent: "next"}, []byte("once"))
 	require.NoError(t, err)
 	for _, p := range [][3]string{{"registered", "send_attempting", ""}, {"send_attempting", "accepted", "turn"}} {
 		_, err = idx.AdvanceOperation(ctx, "sent", p[0], p[1], p[2], "")

@@ -102,14 +102,14 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	r := preview.Routes[0].RouteID
 	opened := callResult[proto.SessionOpened](a, "session.new", map[string]any{"creationId": "dlg-create", "routeId": r, "cwd": cwd})
 	h := opened.Session.Session
-	m := a.snapshot(h).Meta
+	a.snapshot(h)
 	b.snapshot(h)
 	reader.snapshot(h)
 	reader.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: h}, nil)
 	writer := <-fb.opened
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	fb.Plan("dlg-turn", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release}})
-	submit := a.send("session.submit", map[string]any{"session": h, "routeId": r, "expectedSelectionVersion": m.SelectionVersion, "operationId": "dlg-turn", "intent": "next", "text": "perform action"})
+	submit := a.send("session.submit", map[string]any{"session": h, "routeId": r, "operationId": "dlg-turn", "intent": "next", "text": "perform action"})
 	waitRouteSignal(t, entered, 3*time.Second, "turn not admitted")
 	turn := "turn-1"
 	mk := func(id string) driver.Dialog {
@@ -254,7 +254,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	// not establish resolution of its native request. Do not auto-release.
 	a.fails(proto.CodeBusy, "session.close", map[string]any{"session": h})
 	a.call("session.close", map[string]any{"session": h, "force": true}, nil)
-	next := callResult[proto.OperationStatus](a, "session.submit", map[string]any{"session": h, "routeId": r, "expectedSelectionVersion": m.SelectionVersion, "operationId": "new-generation", "intent": "next", "text": "second turn"})
+	next := callResult[proto.OperationStatus](a, "session.submit", map[string]any{"session": h, "routeId": r, "operationId": "new-generation", "intent": "next", "text": "second turn"})
 	writer = <-fb.opened
 	turn = next.NativeReceipt
 	d = mk("native-1")

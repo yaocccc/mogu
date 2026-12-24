@@ -336,13 +336,6 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			return cleanup, failure
 		}
 	}
-	if b.initial != nil && events.queue == nil {
-		// A staged queue event takes precedence over the startup snapshot.
-		events.queue = b.initial.Queue
-		if events.needFull {
-			events.checkQueue = events.queue
-		}
-	}
 	if b.initial != nil && b.initial.Model != nil {
 		events.window = b.initial.Model.ContextWindow
 		b.refreshStats = true

@@ -181,13 +181,6 @@ if DRAFT_LEAF and not ENTRIES:
             persist(row)
 
 
-# Only the explicit held-turn fixture uses this native queue. The test can
-# release it after approval without relying on timers or simulated WS patches.
-held_turn = False
-native_steering = []
-native_followup = []
-queue_approved = threading.Event()
-pending_clear = None
 stream_release = threading.Event() if os.getenv('MOGU_TEST_PI_ACK') == 'gated' else None
 
 
@@ -195,7 +188,7 @@ CONTROL_PATH = ROOT / f'control-{PID}.jsonl'
 
 
 def controls():
-    global BUSY, held_turn, pending_prompt, NAME
+    global BUSY, pending_prompt, NAME
     buf = ''
     with CONTROL_PATH.open() as source:
         while not STOP.is_set():
@@ -240,29 +233,12 @@ def controls():
                 number = action['number']
                 reply_stats(number, held_stats.pop(number))
                 continue
-            if action.get('type') == 'fixture_consume_steer':
-                assert held_turn and native_steering
-                native_steering.pop(0)
-                emit({'type': 'queue_update', 'steering': list(native_steering), 'followUp': list(native_followup)})
-                continue
-            if action.get('type') == 'fixture_clear_response':
-                assert pending_clear
-                emit(pending_clear)
-                continue
             if action.get('type') == 'fixture_prompt_response':
                 assert pending_prompt
                 action.update(type='response', command='prompt', id=pending_prompt)
                 pending_prompt = None
-            if action.get('type') == 'fixture_drain_followup':
-                assert held_turn and native_followup and queue_approved.wait(timeout=5)
-                text = native_followup.pop(0)
-                emit({'type': 'queue_update', 'steering': [], 'followUp': list(native_followup)})
-                for role, body in [('user', text), ('assistant', 'late native followup answer')]:
-                    item = entry(role, [{'type': 'text', 'text': body}], **({'stopReason': 'stop'} if role == 'assistant' else {}))
-                    emit({'type': 'message_end', 'message': item['message']})
-                BUSY = held_turn = False
-                emit({'type': 'agent_settled'})
-                continue
+                if not action['success']:
+                    BUSY = False
             if action.get('type') == 'fixture_marker':
                 NAME = action['name']
                 emit({'type': 'session_info_changed', 'name': NAME})
@@ -270,7 +246,7 @@ def controls():
             if action.get('type') == 'agent_start':
                 BUSY = True
             elif action.get('type') == 'agent_settled':
-                BUSY = held_turn = False
+                BUSY = False
             elif action.get('type') == 'message_end':
                 message = dict(action['message'])
                 if message['role'] == 'assistant':
@@ -283,7 +259,6 @@ def controls():
 
 
 NAME = next((item['name'] for item in reversed(ENTRIES) if item['type'] == 'session_info'), '')
-SLOW = threading.Event()
 stream_cancel = None
 
 
@@ -304,7 +279,6 @@ def slow_turn(cancel, gate):
         if gate and (time.monotonic() >= deadline or not gate.exists()):
             break
     if not BUSY or STOP.is_set() or (cancel and cancel.is_set()):
-        SLOW.clear()
         return
     if gate and time.monotonic() >= deadline:
         error = 'Gated slow turn timed out'
@@ -314,7 +288,6 @@ def slow_turn(cancel, gate):
     emit({'type': 'message_end', 'message': reply['message']})
     BUSY = False
     emit({'type': 'agent_settled'})
-    SLOW.clear()
 
 
 def worker_task(index, title, status, preset, usage, activities, result=None, finished=None, transcript=None):
@@ -408,8 +381,6 @@ MOGU_DIALOGS = {
                        'title': 'Quick?', 'message': 'expires soon', 'timeout': 3000},
 }
 pending_prompt = None
-started_queue = []
-started_lock = threading.Lock()
 started_thread = None
 
 
@@ -417,32 +388,28 @@ def stop_started():
     global started_thread
     if started_thread is not None:
         started_cancel.set()
-        started_thread.join()  # The worker may still need started_lock.
+        started_thread.join()
         started_thread = None
-        started_queue.clear()  # This run's backlog, not Pi's native queues.
 
 
 def run_started(message, images, cancel):
     global BUSY
     emit({'type': 'agent_start'})
-    while not cancel.is_set():
-        user = entry('user', [{'type': 'text', 'text': message}] + images)
-        emit({'type': 'message_end', 'message': user['message']})
-        extra = context_turn()
-        for delta in ('Fixture ', 'prompt ', 'completed'):
-            emit({'type': 'message_update', 'assistantMessageEvent': {
-                'type': 'text_delta', 'contentIndex': 0, 'delta': delta}})
-            if cancel.wait(.15):
-                return
-        assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop', **extra)
-        emit({'type': 'message_end', 'message': assistant['message']})
-        with started_lock:
-            if not started_queue:
-                emit({'type': 'agent_end', 'messages': []})
-                BUSY = False
-                emit({'type': 'agent_settled'})
-                return
-            message, images = started_queue.pop(0)
+    if cancel.is_set():
+        return
+    user = entry('user', [{'type': 'text', 'text': message}] + images)
+    emit({'type': 'message_end', 'message': user['message']})
+    extra = context_turn()
+    for delta in ('Fixture ', 'prompt ', 'completed'):
+        emit({'type': 'message_update', 'assistantMessageEvent': {
+            'type': 'text_delta', 'contentIndex': 0, 'delta': delta}})
+        if cancel.wait(.15):
+            return
+    assistant = entry('assistant', [{'type': 'text', 'text': 'Fixture prompt completed'}], stopReason='stop', **extra)
+    emit({'type': 'message_end', 'message': assistant['message']})
+    emit({'type': 'agent_end', 'messages': []})
+    BUSY = False
+    emit({'type': 'agent_settled'})
 
 
 def context_turn():
@@ -476,10 +443,11 @@ try:
         log('command', command=c)
         typ = c['type']
         data = {}
+        if typ == 'prompt' and (BUSY or 'streamingBehavior' in c):
+            emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': False, 'error': 'Expected idle prompt'})
+            continue
         if typ == 'extension_ui_response':
-            if c['id'] == 'queue-approval' and c.get('confirmed') is True:
-                queue_approved.set()
-            elif pending_prompt and c['id'] == 'fixture-dialog':
+            if pending_prompt and c['id'] == 'fixture-dialog':
                 emit({'type': 'response', 'command': 'prompt', 'id': pending_prompt,
                       'success': True, 'data': {'disposition': 'handled'}})
                 pending_prompt = None
@@ -496,10 +464,9 @@ try:
             continue
         if typ == 'get_state':
             mode = os.getenv('MOGU_TEST_NATIVE_IDLE')
-            pending = len(native_followup) + len(native_steering) + len(started_queue)
             data = {'model': MODEL, 'thinkingLevel': THINKING, 'sessionId': SESSION_ID, 'sessionName': NAME,
                     'sessionFile': str(SESSION_FILE), 'isStreaming': BUSY or mode == 'busy',
-                    'isCompacting': mode == 'compacting', 'pendingMessageCount': pending}
+                    'isCompacting': mode == 'compacting', 'pendingMessageCount': 0}
             if mode == 'pending':
                 data['pendingMessageCount'] += 1
             elif mode == 'negative':
@@ -655,10 +622,11 @@ try:
             emit({'type': 'extension_ui_request', 'id': 'mogu-widget', 'method': 'setWidget', 'widgetKey': 'fixture', 'widgetLines': ['FIXTURE_WIDGET_LINE']})
             emit({'type': 'extension_ui_request', 'id': 'mogu-notify', 'method': 'notify', 'message': 'FIXTURE_NOTICE', 'notifyType': 'warning'})
             data = {'disposition': 'handled'}
-        elif typ == 'prompt' and c['message'] == '/reject-steer':
+        elif typ == 'prompt' and c['message'] == '/reject-prompt':
             emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'fixture rejected'})
             continue
         elif typ == 'prompt' and c['message'] == '/controller-before-ack':
+            BUSY = True
             pending_prompt = c['id']
             emit({'type': 'agent_start'})
             emit({'type': 'message_update', 'assistantMessageEvent': {'type': 'text_delta', 'delta': 'draft'}})
@@ -668,31 +636,12 @@ try:
             # The test releases agent_start and agent_settled after observing the ACK.
             data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] in ('/fixture-hold', '/controller-hold'):
-            BUSY = held_turn = True
-            queue_approved.clear()
+            BUSY = True
             user = entry('user', [{'type': 'text', 'text': c['message']}])
             emit({'type': 'agent_start'})
             if c['message'] != '/controller-hold' or os.getenv('MOGU_TEST_SILENT_CONTROLLER_HOLD') != '1':
                 emit({'type': 'message_end', 'message': user['message']})
             data = {'disposition': 'started'}
-        elif typ == 'prompt' and held_turn and c.get('streamingBehavior') == 'followUp' and c['message'] == '/fixture-overlap':
-            # Pi has settled the old run between the caller's final state
-            # read and native dispatch. The new input starts its own run.
-            emit({'type': 'agent_settled'})
-            emit({'type': 'agent_start'})
-            user = entry('user', [{'type': 'text', 'text': c['message']}])
-            emit({'type': 'message_end', 'message': user['message']})
-            pending_prompt = c['id']
-            NAME = 'second run started'
-            emit({'type': 'session_info_changed', 'name': NAME})
-            continue
-        elif typ == 'prompt' and held_turn and c.get('streamingBehavior') in ('steer', 'followUp'):
-            queue = native_followup if c['streamingBehavior'] == 'followUp' else native_steering
-            queue.append(c['message'])
-            emit({'type': 'queue_update', 'steering': list(native_steering), 'followUp': list(native_followup)})
-            if queue is native_followup:
-                emit({'type': 'extension_ui_request', 'id': 'queue-approval', 'method': 'confirm', 'title': 'Continue native followup?'})
-            data = {'disposition': 'queued'}
         elif typ == 'prompt' and (c['message'] in ('/mogu-slow', '/mogu-stream-until-abort') or
                                   c['message'].partition(' ')[0] == '/mogu-gated-slow'):
             # A long streaming turn in a thread, to exercise busy state and abort.
@@ -704,7 +653,6 @@ try:
                     emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': False, 'error': 'Busy or invalid slow gate'})
                     continue
             BUSY = True
-            SLOW.set()
             user = entry('user', [{'type': 'text', 'text': c['message']}])
             emit({'type': 'agent_start'})
             emit({'type': 'message_end', 'message': user['message']})
@@ -733,9 +681,6 @@ try:
             BUSY = False
             emit({'type': 'agent_settled'})
             data = {'disposition': 'started'}
-        elif typ == 'prompt' and SLOW.is_set() and c.get('streamingBehavior'):
-            # Queued while the slow fixture runs; only acknowledged.
-            data = {'disposition': 'queued'}
         elif typ == 'prompt' and c['message'] == '/ask':
             pending_prompt = c['id']
             emit({'type': 'extension_ui_request', 'id': 'fixture-dialog', 'method': 'confirm', 'title': 'Continue?'})
@@ -744,20 +689,12 @@ try:
                                   os.environ.get('MOGU_TEST_HANDLED_TRANSFER') == '1' and c['message'].endswith('/fixture-handled')):
             data = {'disposition': 'handled'}
         elif typ == 'prompt' and os.getenv('MOGU_TEST_PI_ACK') == 'started':
-            with started_lock:
-                args = (c['message'], c.get('images', []))
-                if BUSY:
-                    if c.get('streamingBehavior') not in ('steer', 'followUp'):
-                        raise ValueError('busy prompt requires explicit behavior')
-                    started_queue.append(args)
-                    data = {'disposition': 'queued'}
-                else:
-                    BUSY = True
-                    emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': {'disposition': 'started'}})
-                    started_cancel = threading.Event()
-                    started_thread = threading.Thread(target=run_started, args=(*args, started_cancel))
-                    started_thread.start()
-                    continue
+            BUSY = True
+            emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': True, 'data': {'disposition': 'started'}})
+            started_cancel = threading.Event()
+            started_thread = threading.Thread(target=run_started, args=(c['message'], c.get('images', []), started_cancel))
+            started_thread.start()
+            continue
         elif typ == 'prompt':
             # Persist and publish a complete synthetic turn; never execute text.
             log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING)
@@ -797,7 +734,7 @@ try:
                 if not BUSY:  # Normal completion won the race with Abort.
                     emit({'type': 'response', 'command': typ, 'id': c['id'], 'success': True, 'data': {}})
                     continue
-            BUSY = held_turn = False
+            BUSY = False
             if ABORT_BARRIER:
                 abort_settled.set()
             emit({'type': 'agent_settled', 'aborted': True})
@@ -810,21 +747,6 @@ try:
                     emit({'type': 'response', 'command': 'abort', 'id': request, 'success': True})
                 threading.Thread(target=abort_ack, daemon=True).start()
                 continue
-        elif typ == 'clear_queue':
-            mode = os.getenv('MOGU_TEST_CLEAR')
-            if mode == 'reject' or (mode == 'delay' and pending_clear):
-                emit({'type': 'response', 'id': c['id'], 'command': typ, 'success': False, 'error': 'clear rejected'})
-                continue
-            data = {'steering': list(native_steering), 'followUp': list(native_followup)}
-            native_steering.clear()
-            native_followup.clear()
-            if mode == 'delay':
-                pending_clear = {'type': 'response', 'id': c['id'], 'command': typ, 'success': True, 'data': data}
-            emit({'type': 'queue_update', 'steering': [], 'followUp': []})
-            if mode == 'delay':
-                continue
-            if mode == 'partial' or (ROOT / 'clear-partial').exists():
-                del data['followUp']
         else:
             emit({'type': 'response', 'id': c.get('id'), 'command': typ, 'success': False, 'error': 'Unsupported fake command: ' + typ})
             continue

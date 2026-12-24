@@ -31,7 +31,7 @@ func (h *handle) openRouteWriter(m catalog.NativeRef, then func(error)) {
 		then(driver.ErrBusy)
 		return
 	}
-	id, version, selected := h.logicalID, h.routes.version, h.routes.selected
+	id := h.logicalID
 	req := driver.OpenRequest{
 		CWD: h.state.Cwd, Epoch: epoch, Resume: &m.Key,
 		NewToolUsage: h.s.plugins.newToolUsage(m.Key.Kind),
@@ -49,8 +49,8 @@ func (h *handle) openRouteWriter(m catalog.NativeRef, then func(error)) {
 		// fence. Check the resumed writer while the slot is still held.
 		var drift bool
 		var proofErr error
-		if e == nil && selected != "" {
-			drift, proofErr = h.s.verifyResumedSettings(id, version, m, w.InitialState())
+		if e == nil {
+			drift, proofErr = h.s.verifyResumedSettings(id, m, w.InitialState())
 		}
 		if !h.post(func() {
 			if e != nil && h.phase == proto.PhaseStarting {
@@ -78,7 +78,6 @@ func (h *handle) openRouteWriter(m catalog.NativeRef, then func(error)) {
 
 func (h *handle) invalidateRouteSettings(err error) {
 	h.routes.active, h.routes.activeThinking = "", ""
-	h.routes.presentation.applied = false
 	h.invalidateDelivery()
 	if err != nil {
 		// Keep ownership and pending receipts, but don't authorize another
@@ -90,10 +89,10 @@ func (h *handle) invalidateRouteSettings(err error) {
 // A standalone native level event can contradict a proof, never establish
 // one. Compare with the actual certified level, not a tab's requested default.
 func (h *handle) observeRouteThinking(key driver.NativeKey, level string) {
-	if h.creation != nil || h.routes.selected == "" || !h.ownerCapabilities().RequireAppliedSelection {
+	if h.creation != nil || !h.ownerCapabilities().RequireVerifiedSettings {
 		return
 	}
-	_, applied, err := h.s.index.AppliedSettings(h.s.ctx, h.logicalID, h.routes.version, key)
+	_, applied, err := h.s.index.AppliedSettings(h.s.ctx, h.logicalID, key)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && applied == level {
 		return
 	}
@@ -105,7 +104,7 @@ func (h *handle) observeRouteThinking(key driver.NativeKey, level string) {
 
 // watchRoute projects events only while this writer still owns the route.
 func (h *handle) watchRoute(w *execution.Session) {
-	h.clearRouteSettlement()
+	h.routes.settle = nil
 	h.routes.earlyEnd = nil
 	h.routes.unkeyedStarted = false
 	h.routes.stream = routeStream{}
@@ -116,7 +115,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 	h.routes.live = routeLive{}
 	h.routes.live.update(w.InitialState())
 	// Do not display the outgoing writer's actual model or context usage as
-	// evidence about the replacement. Selection is carried separately.
+	// evidence about the replacement.
 	h.state.Model = session.ModelInfo{}
 	key := w.Source().Key
 	policy := w.ExecutionPolicy()
@@ -184,9 +183,6 @@ func (h *handle) watchRoute(w *execution.Session) {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
 					h.routeDialogEvent(w, ev)
 				case driver.TurnStarted:
-					if unkeyed && !h.routes.unkeyedStarted {
-						h.separateStartedInput()
-					}
 					if unkeyed && (pending || len(r.turns[""]) > 0) {
 						h.routes.unkeyedStarted = true
 					}

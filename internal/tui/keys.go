@@ -20,8 +20,8 @@ type keyHelp struct {
 }
 
 var keymap = []keyHelp{
-	{text{"Input", "输入"}, "tui.input.submit", text{"Send; while running, steer (jump the queue)", "发送；运行中为 steer（插队）"}},
-	{text{"Input", "输入"}, "app.message.followUp", text{"While running, queue a follow-up (sent after this turn)", "运行中追加 follow-up（本轮结束后发送）"}},
+	{text{"Input", "输入"}, "tui.input.submit", text{"Send as the next turn", "发送到下一轮"}},
+	{text{"Input", "输入"}, "app.message.steer", text{"Steer the active turn when available", "支持时引导当前轮次"}},
 	{text{"Input", "输入"}, "tui.input.newLine", text{"New line", "换行"}},
 	{text{"Input", "输入"}, "app.editor.external", text{"Edit the draft in a local editor without sending it", "用本地编辑器修改草稿，不发送"}},
 	{text{"Input", "输入"}, "app.interrupt", text{"Abort the run (closes completion or an overlay first)", "中止运行（补全/浮层打开时先关闭它）"}},
@@ -30,7 +30,7 @@ var keymap = []keyHelp{
 	{text{"Input", "输入"}, "tui.input.copy", text{"With a mouse selection: copy it again (before clearing or quitting)", "有鼠标选区时：再次复制（优先于清空或退出）"}},
 	{text{"Input", "输入"}, "app.message.copy", text{"With a mouse selection: copy it again", "有鼠标选区时：再次复制"}},
 	{text{"Input", "输入"}, "mogu.session.pending", text{"Review receipts, retrieve input or resume a paused queue", "处理未决回执、取回输入或继续暂停的队列"}},
-	{text{"Input", "输入"}, "app.message.dequeue", text{"Move queued messages back into the input", "取回排队消息到输入框"}},
+	{text{"Input", "输入"}, "app.message.cancelPending", text{"Cancel first pending input; restore your own draft", "取消首条待发送输入，恢复自己的草稿"}},
 	{text{"Input", "输入"}, "tui.select.up", text{"Recall sent messages when the input is empty", "输入为空时回溯已发送消息"}},
 	{text{"Sessions", "会话"}, "app.session.new", text{"New session in the current project (created on first send)", "在当前项目新建会话（首次发送时才创建）"}},
 	{text{"Sessions", "会话"}, "mogu.session.home", text{"Return to Home (/home)", "返回首页（/home）"}},
@@ -295,11 +295,11 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.openForkPicker()
 	case match("app.clipboard.pasteImage"):
 		return m.pasteClipboard(t)
-	case m.showDashboard(t) && (match("tui.input.submit") || match("app.message.followUp")):
+	case m.showDashboard(t) && (match("tui.input.submit") || match("app.message.steer")):
 		return nil
 	case match("tui.input.submit"):
 		return m.send(false)
-	case match("app.message.followUp"):
+	case match("app.message.steer"):
 		return m.send(true)
 	case match("app.interrupt"):
 		if meta := t.meta(); t.ready && (meta.Busy || meta.Compacting) {
@@ -308,18 +308,12 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case match("mogu.session.pending") && m.pendingAction(t) != "":
 		return m.runPendingAction(t)
-	case match("app.message.dequeue") && t.ready && t.session != "":
-		if t.hasQueuedNext() {
-			if t.meta().ReadOnly {
-				return nil
-			}
-			return m.cancelNext(t)
+	case match("app.message.cancelPending"):
+		if queued := t.queuedNextOperations(); t.writableOwner() && len(queued) > 0 {
+			id := queued[0].OperationID
+			return m.call(request{method: proto.MethodSessionCancelPending, session: t.session, tab: t.id, op: id}, proto.OperationRef{Session: t.session, OperationID: id})
 		}
-		if !t.actions().Dequeue {
-			return nil
-		}
-		return m.call(request{method: proto.MethodSessionDequeue, session: t.session, tab: t.id, version: t.owner.dequeue},
-			proto.SessionRef{Session: t.session, Target: t.actionTarget()})
+		return nil
 	case match("app.model.cycleForward"):
 		return m.cycleRoute(t, 1)
 	case match("app.model.cycleBackward"):
@@ -470,7 +464,7 @@ func (m *Model) scroll(delta int) {
 // send submits the draft. The editor clears at once and a local echo shows
 // the message until the daemon confirms; on failure the draft returns. On a
 // draft tab the first send creates a session and subscribes before submit.
-func (m *Model) send(follow bool) tea.Cmd {
+func (m *Model) send(steer bool) tea.Cmd {
 	t := m.cur
 	if m.tree != nil && m.tree.tab == t || m.treeCreate != nil && m.treeCreate.tab == t {
 		return m.warn(m.tr("Worktree request pending · draft kept", "工作树请求处理中 · 草稿已保留"))
@@ -480,7 +474,13 @@ func (m *Model) send(follow bool) tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	if cmd, ok := m.slash(text, follow); ok {
+	intent := "next"
+	if steer {
+		if strings.HasPrefix(text, "/") || !m.canSteer(t) {
+			return m.warn(m.tr("Cannot steer this turn · draft kept", "无法引导当前轮次 · 草稿已保留"))
+		}
+		intent = "steer"
+	} else if cmd, ok := m.slash(text); ok {
 		// A recovery command can populate the editor with its own images.
 		if t.editor.Value() == "" {
 			t.clearImages()
@@ -504,9 +504,7 @@ func (m *Model) send(follow bool) tea.Cmd {
 		return m.warn(m.tr("Opening the session, please wait", "正在打开会话，请稍候"))
 	case t.session != "" && !t.ready:
 		return m.warn(m.tr("Syncing the session, please wait", "正在同步会话，请稍候"))
-	case meta.ReadOnly && m.canSelectUnbound(t) && meta.SelectedRoute == "":
-		return m.warn(m.tr("Select a route in /model before the first send · draft kept", "首发前请先在 /model 选择路由 · 草稿已保留"))
-	case meta.ReadOnly && !m.canSelectUnbound(t):
+	case meta.ReadOnly:
 		return m.warn(m.tr("Read-only; cannot send · draft kept", "只读，不能发送 · 草稿已保留"))
 	}
 	// Only images the text still refers to are sent, renumbered from 1.
@@ -516,27 +514,13 @@ func (m *Model) send(follow bool) tea.Cmd {
 	if promptTooLarge(params) {
 		return m.warn(fmt.Sprintf(m.tr("The message with its images exceeds the %d MiB limit · draft kept; remove some [imageN]", "消息连同图片超过 %d MiB 上限 · 草稿已保留，请删除部分 [imageN]"), promptFrameLimit>>20))
 	}
-	if !m.checkRouteSend(t, images) {
+	settings := m.turnSettings(t, intent)
+	if !m.checkRouteSend(t, settings, intent, images) {
 		return nil
-	}
-	intent := ""
-	bind := meta.SelectedRoute == ""
-	if t.session != "" && !bind {
-		_, level := m.selectedRoute(t)
-		if level != meta.SelectedThinking {
-			// The directory invalidated the selection. A different level cannot
-			// steer the active turn.
-			intent = "next"
-		} else {
-			intent = routedIntent(t, follow)
-		}
-		if intent == "" {
-			return m.warn(m.tr("Requested input intent unavailable · draft kept", "当前不支持此输入意图 · 草稿已保留"))
-		}
 	}
 	t.pendingPlugin = nil // a later submission supersedes pending plugin results
 	t.sending = true
-	t.echo = &echo{text: text, draft: draft, from: -1, images: images, handoff: t.handoffDraft}
+	t.echo = &echo{settings: settings, text: text, draft: draft, from: -1, images: images, handoff: t.handoffDraft}
 	t.setDraft("")
 	t.images = nil
 	t.recall = -1
@@ -545,15 +529,10 @@ func (m *Model) send(follow bool) tea.Cmd {
 	if t.session == "" {
 		return m.create(t, draft)
 	}
-	if bind {
-		r, _ := m.selectedRoute(t)
-		v := meta.SelectionVersion
-		send := m.submitStep(t, r.RouteID, v, "next", text, draft, images)
-		return m.call(send.r, send.p)
-	}
+
 	if intent == "next" && meta.Busy {
-		m.notice(m.tr("Submitting for the next turn · frozen route: ", "正在提交下轮输入 · 冻结路由：") + m.routeLabel(t, meta.SelectedRoute))
+		m.notice(m.tr("Submitting for the next turn · frozen route: ", "正在提交下轮输入 · 冻结路由：") + m.routeLabel(t, settings.route))
 	}
-	send := m.submitStep(t, meta.SelectedRoute, meta.SelectionVersion, intent, text, draft, images)
+	send := m.submitStep(t, settings, intent, text, draft, images)
 	return m.call(send.r, send.p)
 }

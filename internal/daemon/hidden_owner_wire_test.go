@@ -140,7 +140,7 @@ func TestPiHiddenUnselectedApproval(t *testing.T) {
 			opened := callResult[proto.SessionOpened](p.w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logical})
 			p.watch(opened.Session.Session)
 			m := p.view.Meta
-			require.That(t, m.Phase == proto.PhaseCold && m.SelectedRoute == "" && m.Actions.Commands, m)
+			require.That(t, m.Phase == proto.PhaseCold && m.Actions.Commands, m)
 			p.w.call(proto.MethodSessionCommands, proto.SessionRef{Session: p.h, Target: observedOwner(m)}, nil)
 			p.emit(`{"type":"extension_ui_request","id":"unselected","method":"confirm","title":"Approve?"}`)
 			m = p.check("pending", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta
@@ -180,7 +180,7 @@ func TestPiHiddenActions(t *testing.T) {
 				compact := p.call(proto.MethodSessionCompact, proto.CompactParams{Session: p.h, Target: ref.Target, Instructions: "keep exact"}, nil)
 				if m.Hidden {
 					require.That(t, list != nil && compact != nil && slices.Contains(m.Intents, "next"), m, list, compact)
-					require.That(t, !a.Commands && !a.Compact && !a.CompactInstructions && !a.Fork && !a.Dequeue, a)
+					require.That(t, !a.Commands && !a.Compact && !a.CompactInstructions && !a.Fork, a)
 				} else {
 					require.That(t, list == nil && compact == nil && a.Commands && a.Compact && a.CompactInstructions, a, list, compact)
 					commands++

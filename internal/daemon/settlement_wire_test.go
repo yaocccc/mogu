@@ -80,7 +80,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			routes := w.routesByBackend(cwd)
 			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "settlement-new", "routeId": routes["b"], "cwd": cwd})
 			h := o.Session.Session
-			v := w.snapshot(h).Meta.SelectionVersion
+			w.snapshot(h)
 			finish := func(d *captureRouteFake, x driver.Binding, op string) {
 				t.Helper()
 				turn := e.op(op).NativeReceipt
@@ -88,7 +88,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 				require.NoError(t, d.Emit(x, driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
 				e.await(t, op, "completed")
 			}
-			e.submit(h, routes["b"], "first", "first", v, "accepted")
+			e.submit(h, routes["b"], "first", "first", "accepted")
 			x := <-b.opened
 			finish(b.captureRouteFake, x, "first")
 			// No snapshot, idle poll or wait for history between completed and handoff.
@@ -97,7 +97,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 			waitRouteSignal(t, b.entered, 2*time.Second, "handoff did not read native history")
 			require.That(t, a.Counts().Opened == 0 && a.Counts().NativeSends == 0 && b.Counts().NativeSends == 1, a.Counts(), b.Counts())
 			if tc.mutated {
-				e.submit(h, routes["b"], "concurrent", "concurrent", v, "accepted")
+				e.submit(h, routes["b"], "concurrent", "concurrent", "accepted")
 			}
 			release()
 			var draft proto.SessionHandoffResult
@@ -118,7 +118,7 @@ func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 	h := opened.Session.Session
 	dest, other := "pi", "cx"
 	ids := []string{opened.Session.LogicalID}
-	v := e.pick(h, routes[dest], w.snapshot(h).Meta.SelectionVersion)
+	w.snapshot(h)
 	for n := 2; n <= 18; n++ {
 		id := fmt.Sprintf("immediate-%02d", n)
 		body := id
@@ -132,13 +132,13 @@ func TestMultiBackendSubmittedAfterCompleted(t *testing.T) {
 			})
 			require.That(t, !slices.Contains(ids, o.Session.LogicalID), o.Session)
 			ids = append(ids, o.Session.LogicalID)
-			h, v = o.Session.Session, o.Session.SelectionVersion
+			h = o.Session.Session
 			body = draft.Text + id
 		}
 		if n == 12 {
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
 		}
-		e.submit(h, routes[dest], id, body, v, "accepted")
+		e.submit(h, routes[dest], id, body, "accepted")
 		if n == 12 {
 			s := w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })
 			edgeAnswer(w, h, s.Meta.Dialogs[0])

@@ -293,7 +293,7 @@ func TestLogicalForkOpensChild(t *testing.T) {
 	src.file, src.logicalID = "", "parent"
 	src.snapshot.Meta.File, src.snapshot.Meta.LogicalID = "", "parent"
 	src.snapshot.Meta.NativeID = "native-parent"
-	src.snapshot.Meta.SelectedRoute = "next"
+	src.nextRouteID = "next"
 	src.snapshot.Meta.ActiveRoute = "original"
 	d.on(proto.MethodSessionFork, func(proto.Frame) (any, *proto.Error) {
 		return proto.SessionForked{LogicalID: "child", ParentLogicalID: "parent", NativeID: "native-child", Cwd: "/project", Turn: 2}, nil
@@ -315,7 +315,7 @@ func TestLogicalForkOpensChild(t *testing.T) {
 	var op proto.SessionOpenParams
 	expect(t, d, proto.MethodSessionOpen, &op)
 	require.That(t, op.LogicalID == "child" && op.File == "" && m.cur.logicalID == "child" && m.cur.session == "b", op)
-	require.That(t, !src.forking && src.logicalID == "parent" && src.editor.Value() == "keep draft" && src.meta().SelectedRoute == "next", "changed source")
+	require.That(t, !src.forking && src.logicalID == "parent" && src.editor.Value() == "keep draft" && src.nextRouteID == "next", "changed source")
 }
 
 func TestLogicalForkMouseDeliveryUnknown(t *testing.T) {

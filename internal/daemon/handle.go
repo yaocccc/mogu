@@ -89,11 +89,11 @@ func (h *handle) reconcileLifecycle() {
 	h.routes.wasBusy = busy
 	if wasBusy && !busy && !h.routes.paused && !h.routes.inFlight() && h.routes.queue.len() > 0 {
 		if h.routes.writer != nil && h.routes.settle == nil {
-			h.beginRouteSettlement(h.routes.writer, "", true)
+			h.beginRouteSettlement(h.routes.writer, true)
 		}
 	}
 	// Once settlement takes over, a later resume must not revive the preview.
-	routeBusy, _, _ := h.routeDisplayBusy()
+	routeBusy, _ := h.routeDisplayBusy()
 	if h.routes.paused || !routeBusy {
 		h.routes.live.pausePreview = false
 	}

@@ -1,4 +1,4 @@
-import type { ModelRoute, Phase } from '@/protocol/types'
+import type { Phase } from '@/protocol/types'
 
 export const levelOrder = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
 
@@ -21,28 +21,8 @@ export function isOnline(tab: { session: string; phase: string } | null | undefi
 
 // ---- Fastmode ----
 
-const multipliers = new Map([['normal', 'x1'], ['fast', 'x2.5'], ['ultrafast', 'x8']])
-
-export function speedMultiplier(mode: string): string {
-  return multipliers.get(mode) ?? ''
-}
-
-/** The speed multiplier for the model tooltip; normal has none. */
-export function fastSuffix(mode: string): string {
-  return mode === 'normal' ? '' : speedMultiplier(mode)
-}
-
 export type FastRow = {
   value: string
   levels: string[]
-} & (
-  | { backendId: string; chooseNative?: never }
-  | { backendId?: never; chooseNative: (level: string) => void }
-)
-
-export function fastRow(route: Pick<ModelRoute, 'backendId' | 'sharedSpeed' | 'speeds'>, value?: string): FastRow | null {
-  const levels = route.speeds
-  if (!route.sharedSpeed || !route.backendId || !value || !levels?.length || levels.length > 32 || !levels.includes(value)) return null
-  if (levels.some(l => !speedMultiplier(l))) return null
-  return { backendId: route.backendId, value, levels }
+  chooseNative: (level: string) => void
 }

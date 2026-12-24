@@ -76,7 +76,7 @@ func checkDraftObserver(t *testing.T, e edgeFixture) {
 		ready, _ := daemon.PresentationBurst(e.s, h)
 		return ready
 	})
-	version := a.snapshot(h).Meta.SelectionVersion
+	a.snapshot(h)
 	patches := func(frames []proto.Frame) []proto.SessionMeta {
 		t.Helper()
 		var metas []proto.SessionMeta
@@ -97,28 +97,16 @@ func checkDraftObserver(t *testing.T, e edgeFixture) {
 			require.That(t, slices.Contains(m.Intents, "next"), m.Intents)
 		}
 	}
-	// Changing the selection version forces a meta patch even when the
-	// selected route stays the same. Check both recipients of that revision.
 	for _, budget := range []int{0, 64 << 10} {
 		ref := proto.SessionRef{Session: h, MaxBytes: budget}
+		check(callResult[proto.Snapshot](a, proto.MethodSessionSubscribe, ref).Meta, false)
 		check(callResult[proto.Snapshot](b, proto.MethodSessionSubscribe, ref).Meta, true)
-		startA, startB := len(a.events), len(b.events)
-		version = e.pick(h, e.pi, version)
-		check(a.snapshot(h).Meta, false)
-		check(callResult[proto.Snapshot](b, proto.MethodSessionSubscribe, ref).Meta, true)
-		for w, start := range map[*wire]int{a: startA, b: startB} {
-			metas := patches(w.events[start:])
-			for _, m := range metas {
-				check(m, w == b)
-			}
-			require.That(t, metas[len(metas)-1].SelectionVersion == version, "missing selection patch", version, budget)
-		}
 	}
 	m := b.snapshot(h).Meta
 	err := b.wait(b.send(proto.MethodSessionSubmit, localInput(m, e.pi, "observer-input", "from B")), nil)
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "identity_pending", err)
 	start := len(b.events)
-	e.submit(h, e.pi, "owner-input", "from A", version, "accepted")
+	e.submit(h, e.pi, "owner-input", "from A", "accepted")
 	e.await(t, "owner-input", "completed")
 	e.await(t, v.CreationID, "bound")
 	b.until(h, 3*time.Second, func(s proto.Snapshot) bool {

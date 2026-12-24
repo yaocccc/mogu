@@ -94,6 +94,7 @@ func (f fixture) serve(t *testing.T, cfg daemon.Config) fixture {
 type wire struct {
 	t       testing.TB
 	agent   string
+	piRoute string
 	c       *websocket.Conn
 	next    uint64
 	events  []proto.Frame
@@ -212,6 +213,7 @@ func (w *wire) piDraft() proto.SessionNewParams {
 	preview := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, nil)
 	for _, row := range preview.Routes {
 		if row.Model == "fixture-model" && row.Available {
+			w.piRoute = row.RouteID
 			return proto.SessionNewParams{CreationID: rand.Text(), RouteID: row.RouteID}
 		}
 	}
@@ -219,14 +221,17 @@ func (w *wire) piDraft() proto.SessionNewParams {
 	return proto.SessionNewParams{}
 }
 
-func submitParams(i proto.SessionInfo, text string) proto.SubmitParams {
-	return proto.SubmitParams{OperationID: rand.Text(), Intent: "next", Text: text, Session: i.Session,
-		RouteID: i.SelectedRoute, ExpectedSelectionVersion: &i.SelectionVersion}
+func (w *wire) submitParams(i proto.SessionInfo, text string) proto.SubmitParams {
+	w.t.Helper()
+	if w.piRoute == "" {
+		w.piDraft()
+	}
+	return proto.SubmitParams{OperationID: rand.Text(), Intent: "next", Text: text, Session: i.Session, RouteID: w.piRoute}
 }
 
 func (w *wire) turn(i proto.SessionInfo, text string) proto.OperationStatus {
 	w.t.Helper()
-	q := submitParams(i, text)
+	q := w.submitParams(i, text)
 	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, q)
 	require.That(w.t, op.OperationID == q.OperationID && op.State == "accepted", op)
 	return op
@@ -246,18 +251,18 @@ func (w *wire) waitPiTurn(op proto.OperationStatus) {
 	}
 }
 
-func (w *wire) secondPiRoute(i proto.SessionInfo) proto.SelectRouteParams {
+func (w *wire) secondPiInput(i proto.SessionInfo, text string) proto.SubmitParams {
 	w.t.Helper()
 	models := callResult[proto.ModelsResult](w, proto.MethodSessionModels, proto.SessionRef{Session: i.Session})
 	require.That(w.t, len(models.Models) == 2, models)
 	for _, r := range models.Routes {
 		if r.Available && r.Model == "fixture-second" {
 			require.That(w.t, slices.Contains(r.Thinking, "high"), r)
-			return proto.SelectRouteParams{Session: i.Session, RouteID: r.RouteID, Thinking: "high", ExpectedSelectionVersion: &i.SelectionVersion}
+			return proto.SubmitParams{Session: i.Session, RouteID: r.RouteID, Thinking: "high", OperationID: rand.Text(), Text: text, Intent: "next"}
 		}
 	}
 	w.t.Fatalf("missing fixture-second: %+v", models.Routes)
-	return proto.SelectRouteParams{}
+	return proto.SubmitParams{}
 }
 
 func (w *wire) create() proto.SessionInfo {
@@ -330,7 +335,7 @@ func TestStreamSharedSnapshotAndDialog(t *testing.T) {
 	// Leave a prompt waiting inside Pi and answer via the same connection. The
 	// other subscriber sees the pending dialog and gets not_found for a late answer.
 	a.events = nil
-	ask := submitParams(i, "/ask")
+	ask := a.submitParams(i, "/ask")
 	promptID := a.send(proto.MethodSessionSubmit, ask)
 	var pending proto.Dialog
 	for pending.ID == "" {
@@ -390,7 +395,7 @@ exec "$MOGU_TEST_FAKE_PI" "$@"
 `), 0700))
 	f := setupPi(t, 0, bin)
 	a, b := f.connect(t), f.connect(t)
-	// A settled turn certifies the selection, so commands can resume Pi
+	// A settled turn verifies the native settings, so commands can resume Pi
 	// without a pending submit independently fencing the rename.
 	i := appliedPiSession(t, a)
 	a.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: i.Session, Force: true}, nil)
@@ -440,14 +445,11 @@ func TestColdOpenMutationAndMethodsWithoutSessionLocks(t *testing.T) {
 	a.waitPiTurn(a.turn(opened.Session, "resume"))
 	live := a.snapshot(ref.Session).Meta
 	require.That(t, !live.ReadOnly && live.Phase == proto.PhaseLive, live)
-	selection := a.secondPiRoute(live.SessionInfo)
-	result := callResult[proto.SelectionResult](a, proto.MethodSessionSelectRoute, selection)
-	live.SelectedRoute, live.SelectionVersion = selection.RouteID, result.SelectionVersion
-	a.waitPiTurn(a.turn(live.SessionInfo, "use the new settings"))
+	input := a.secondPiInput(live.SessionInfo, "use the new settings")
+	a.waitPiTurn(callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, input))
 	a.call(proto.MethodSessionCommands, ref, nil)
 	a.call(proto.MethodSessionCompact, proto.CompactParams{Session: ref.Session}, nil)
 	a.call(proto.MethodSessionAbort, ref, nil)
-	a.call(proto.MethodSessionDequeue, ref, nil)
 	a.call(proto.MethodSessionsRename, proto.SessionsRenameParams{File: i.File, Name: "new name"}, nil)
 	snap := a.snapshot(ref.Session)
 	require.That(t, snap.Meta.Name == "new name" && snap.Meta.Model.ID == "fixture-second" && snap.Meta.Thinking == "high", snap.Meta)

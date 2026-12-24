@@ -34,24 +34,11 @@ type Model struct{ Provider, ID, Name string }
 // RouteModel describes a selectable native model. Absent input capabilities
 // are unknown and cannot authorize sending an image or a thinking override.
 type RouteModel struct {
-	SpeedTiers  map[string]string // public level -> native service tier
-	SharedSpeed bool              // tiers also control this instance's shared preference
+	SpeedTiers map[string]string // public level -> native service tier
 	Model
 	Default  bool // preferred model for new drafts in this instance and cwd
 	Thinking []string
 	Images   bool
-}
-
-// SpeedPreference is optional and scoped to an instance. A revision orders
-// preference changes, not individual writer applications or turn overrides.
-type SpeedPreference interface {
-	State() (level string, revision uint64)
-	Watch(func(level string, revision uint64))
-	Set(context.Context, string) error
-}
-
-type SpeedProvider interface {
-	SpeedPreference() SpeedPreference
 }
 
 type RouteCatalog interface {
@@ -195,12 +182,10 @@ const (
 )
 
 // Disposition describes what the backend did with an accepted input.
-// A native queue is distinct from the daemon's pending operations.
 type Disposition string
 
 const (
 	Started Disposition = "started" // belongs to a new or running turn
-	Queued  Disposition = "queued"  // admitted to a native input queue
 	Handled Disposition = "handled" // completed without a turn
 )
 

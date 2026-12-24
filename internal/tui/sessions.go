@@ -132,26 +132,26 @@ func (m *Model) sessionPreview(t *tab) tea.Cmd {
 		return nil
 	}
 	meta := t.meta()
-	if t.footer.loading {
+	if t.footer.loading || t.nextBackend != "" && t.nextBackend != t.routeOwner() {
 		return nil
 	}
 	// A preview can identify the model but cannot certify live thinking levels.
-	if meta.Phase == proto.PhaseLive && (meta.SelectedRoute != "" || meta.Model.ID != "") {
+	if meta.Phase == proto.PhaseLive && (t.nextID() != "" || meta.Model.ID != "") {
 		if t.footer.modelsFor != t.session {
 			return m.fetchFooterModels(t)
 		}
-		if meta.SelectedRoute == "" && t.footer.modelsFor == t.session {
+		if t.nextID() == "" && t.footer.modelsFor == t.session {
 			return nil
 		}
 	}
-	if meta.SelectedRoute == "" {
+	if t.nextID() == "" {
 		// Imported history can inherit an exact native model match.
 		if meta.Model.ID != "" && meta.Source != "" && m.previews[t.cwd] == nil {
 			return m.requestPreview(t.cwd)
 		}
 		return nil
 	}
-	if _, ok := routeByID(m.routeRows(t), meta.SelectedRoute); ok || t.footer.previewing {
+	if _, ok := routeByID(m.routeRows(t), t.nextID()); ok || t.footer.previewing {
 		return nil
 	}
 	if t.offline() {
@@ -531,7 +531,7 @@ func (m *Model) closedByDaemon(t *tab) tea.Cmd {
 	}
 	if t.editor.Value() != "" || len(t.images) > 0 || len(t.uncertain) > 0 {
 		t.session, t.file, t.logicalID, t.ready, t.subscribing = "", "", "", false, false
-		t.localRoute, t.localThinking = "", ""
+		t.nextBackend, t.nextRouteID, t.nextThinking, t.unpublishedID = "", "", "", ""
 		t.snapshot = proto.Snapshot{}
 		m.syncOwner(t)
 		t.dirty = true

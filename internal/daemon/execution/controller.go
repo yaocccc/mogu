@@ -170,8 +170,6 @@ func (s *Session) Actions(c driver.Capabilities) driver.Capabilities {
 	c.Compact = c.Compact && compact
 	c.CompactInstructions = c.Compact && c.CompactInstructions
 	c.Commands = c.Commands && commands
-	_, dequeue := s.binding.(driver.Dequeuer)
-	c.Dequeue = c.Dequeue && dequeue
 	return c
 }
 
@@ -394,7 +392,7 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	switch r.State {
 	case driver.Accepted:
 		switch r.Disposition {
-		case driver.Started, driver.Queued, driver.Handled:
+		case driver.Started, driver.Handled:
 			return r, err
 		}
 		return driver.Receipt{State: driver.Unknown, AckID: r.AckID}, errors.Join(driver.ErrDeliveryUnknown, err)
@@ -409,31 +407,6 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 		}
 	}
 	return r, err
-}
-
-// Dequeue reserves the send slot through the reply. There is no safe
-// interruption point for a withdrawal whose result is still outstanding.
-func (s *Session) Dequeue(ctx context.Context) (driver.QueueSnapshot, error) {
-	var zero driver.QueueSnapshot
-	if _, err := s.begin(ctx, &s.sending, nil); err != nil {
-		return zero, err
-	}
-	defer s.end(&s.sending)
-	d, ok := s.binding.(driver.Dequeuer)
-	if !ok {
-		return zero, driver.ErrUnavailable
-	}
-	q, err := d.Dequeue(ctx)
-	if err != nil {
-		return zero, err
-	}
-	s.mu.Lock()
-	stale := s.closing || s.ended
-	s.mu.Unlock()
-	if stale {
-		return zero, errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)
-	}
-	return q, nil
 }
 
 // Compact reserves the send slot until the native turn ends, not just until

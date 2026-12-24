@@ -39,9 +39,7 @@ func TestMultiBackendRoutePiWire(t *testing.T) {
 	a, b := preview.Routes[0], preview.Routes[1]
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: a.RouteID, CreationID: "pi-draft", Cwd: f.root})
 	m := w.snapshot(opened.Session.Session).Meta
-	selection := callResult[proto.SelectionResult](w, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: m.Session, RouteID: b.RouteID, ExpectedSelectionVersion: &m.SelectionVersion})
-	w.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: m.Session, RouteID: b.RouteID, Thinking: "low", ExpectedSelectionVersion: &selection.SelectionVersion}, &selection)
-	v := proto.SubmitParams{OperationID: "pi-once", RouteID: b.RouteID, Session: m.Session, ExpectedSelectionVersion: &selection.SelectionVersion, Intent: "next", Text: "fixture input"}
+	v := proto.SubmitParams{OperationID: "pi-once", RouteID: b.RouteID, Thinking: "low", Session: m.Session, Intent: "next", Text: "fixture input"}
 	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, v)
 	require.That(t, op.State == "accepted", op)
 	w.call(proto.MethodSessionSubmit, v, &op)
@@ -78,8 +76,7 @@ func TestPiRouteSetsSameThinkingAfterModelSwitch(t *testing.T) {
 	m := w.snapshot(opened.Session.Session).Meta
 	// fixture_rpc starts at medium; switching to the second model resets it.
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "model-thinking"), []byte(`{"fixture-second":"low"}`), 0600))
-	selection := callResult[proto.SelectionResult](w, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: m.Session, RouteID: b.RouteID, Thinking: "medium", ExpectedSelectionVersion: &m.SelectionVersion})
-	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{OperationID: "same-level", RouteID: b.RouteID, Session: m.Session, ExpectedSelectionVersion: &selection.SelectionVersion, Intent: "next", Text: "fixture input"})
+	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{OperationID: "same-level", RouteID: b.RouteID, Thinking: "medium", Session: m.Session, Intent: "next", Text: "fixture input"})
 	require.That(t, op.State == "accepted", op)
 	var row promptSettingsRow
 	waitFor(t, 5*time.Second, "prompt never reached Pi", func() bool {
@@ -122,11 +119,7 @@ func TestMultiBackendRoutedSharedPiBinding(t *testing.T) {
 	require.That(t, len(models.Routes) == 2 && len(models.Models) == 2 && models.Current.ID != "", models)
 	r := models.Routes[1]
 	require.That(t, slices.Equal(r.Thinking, []string{"off", "low", "medium", "high"}), r)
-	ver := callResult[proto.SelectionResult](routed, proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: original.Session, RouteID: r.RouteID, ExpectedSelectionVersion: &opened.Session.SelectionVersion})
-	stale := submitParams(original, "must not dispatch")
-	err := creator.wait(creator.send(proto.MethodSessionSubmit, stale), nil)
-	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "selection_conflict" && commands(t, f.root, "prompt") == 0, err)
-	op := callResult[proto.OperationStatus](routed, proto.MethodSessionSubmit, proto.SubmitParams{Session: original.Session, RouteID: r.RouteID, OperationID: "adopt", Intent: "next", ExpectedSelectionVersion: &ver.SelectionVersion, Text: "routed"})
+	op := callResult[proto.OperationStatus](routed, proto.MethodSessionSubmit, proto.SubmitParams{Session: original.Session, RouteID: r.RouteID, OperationID: "adopt", Intent: "next", Text: "routed"})
 	if op.State != "accepted" || starts(t, f.root) != 1 {
 		t.Fatal(op, starts(t, f.root))
 	}
@@ -158,7 +151,7 @@ func TestMultiBackendRouteRecoveryWire(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	fk.Plan("uncertain", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release}})
-	v := proto.SubmitParams{Session: h.Session, RouteID: r, ExpectedSelectionVersion: &h.SelectionVersion, OperationID: "uncertain", Intent: "next", Text: "must not repeat"}
+	v := proto.SubmitParams{Session: h.Session, RouteID: r, OperationID: "uncertain", Intent: "next", Text: "must not repeat"}
 	a.send(proto.MethodSessionSubmit, v)
 	waitRouteSignal(t, entered, 2*time.Second, "fake never accepted")
 	v.OperationID = "unsent"
@@ -194,7 +187,7 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	cwd := t.TempDir()
 	fake := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "store", Models: []driver.Model{{Provider: "p", ID: "a"}, {Provider: "p", ID: "b"}}})
 	capture := &captureRouteFake{fake, make(chan driver.Binding, 1)}
-	f, srv := fixture{}.listen(t, routeWireConfig(t, cwd, driver.Instance{ID: "local", Kind: "fake", Driver: capture, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true, FollowUp: true}}))
+	f, srv := fixture{}.listen(t, routeWireConfig(t, cwd, driver.Instance{ID: "local", Kind: "fake", Driver: capture, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true}}))
 	defer f.s.Close()
 	defer srv.Close()
 	a, b := f.connect(t), f.connect(t)
@@ -206,21 +199,9 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	opened := callResult[proto.SessionOpened](a, "session.new", map[string]any{"creationId": "create-direct", "routeId": r, "cwd": cwd})
 	h := opened.Session.Session
 	meta := a.snapshot(h).Meta
-	require.That(t, h != "" && meta.LogicalID != "" && meta.SelectedRoute == r && meta.File == "", meta)
-	v := meta.SelectionVersion
-	before := fake.Counts()
-	for i := range 100 {
-		r = preview.Routes[i%2].RouteID
-		var got struct {
-			SelectionVersion uint64 `json:"selectionVersion"`
-		}
-		a.call("session.selectRoute", map[string]any{"session": h, "routeId": r, "expectedSelectionVersion": v}, &got)
-		v = got.SelectionVersion
-	}
-	after := fake.Counts()
-	require.That(t, after.Opened == before.Opened && after.NativeSends == before.NativeSends, before, after)
-	b.fails(proto.CodeUnavailable, "session.selectRoute", map[string]any{"session": h, "routeId": r, "expectedSelectionVersion": v - 1})
-	sub := map[string]any{"session": h, "routeId": r, "expectedSelectionVersion": v, "intent": "next", "text": "once", "operationId": "op-a"}
+	require.That(t, h != "" && meta.LogicalID != "" && meta.File == "", meta)
+	require.That(t, fake.Counts().NativeSends == 0, fake.Counts())
+	sub := map[string]any{"session": h, "routeId": r, "intent": "next", "text": "once", "operationId": "op-a"}
 	op := callResult[proto.OperationStatus](a, "session.submit", sub)
 	b.call("session.submit", sub, &op)
 	if op.State != "accepted" || len(fake.Dispatches()) != 1 {
@@ -233,12 +214,10 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	require.That(t, op.State == "cancelled", op)
 	b.call("operations.get", map[string]string{"operationId": "op-a"}, &op)
 	require.That(t, op.State == "accepted", op)
-	// Stale and conflicting input has no native dispatch. Another ID carrying
-	// exactly the same text is independent, including a busy native steer.
-	sub["operationId"] = "stale"
-	sub["expectedSelectionVersion"] = v - 1
+	// A different model cannot steer this turn. A changed input cannot reuse a receipt.
+	sub["operationId"], sub["intent"], sub["routeId"] = "wrong-steer", "steer", preview.Routes[1].RouteID
 	b.fails(proto.CodeUnavailable, "session.submit", sub)
-	sub["expectedSelectionVersion"] = v
+	sub["intent"], sub["routeId"] = "next", r
 	sub["operationId"] = "op-a"
 	sub["text"] = "changed"
 	b.fails(proto.CodeConflict, "session.submit", sub)
@@ -250,26 +229,14 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	sub["intent"] = "steer"
 	b.call("session.submit", sub, &op)
 	require.That(t, op.State == "accepted" && fake.Dispatches()[1].Intent == "steer", op)
-	// Both clients CAS the same version. Exactly one update is committed.
-	pick := map[string]any{"session": h, "routeId": preview.Routes[0].RouteID, "expectedSelectionVersion": v}
-	aID, bID := a.send("session.selectRoute", pick), b.send("session.selectRoute", pick)
-	ea, eb := a.wait(aID, nil), b.wait(bID, nil)
-	require.That(t, (ea == nil) != (eb == nil) && (ea == nil || ea.Reason == "selection_conflict") && (eb == nil || eb.Reason == "selection_conflict"), ea, eb)
-	v++
-	sub["routeId"] = preview.Routes[0].RouteID
-	sub["operationId"] = "frozen"
-	sub["expectedSelectionVersion"] = v
-	b.fails(proto.CodeUnavailable, "session.submit", sub)
-	sub["intent"] = "next"
+	// A second input may use a different model without changing the active turn.
+	sub["operationId"], sub["intent"], sub["routeId"] = "frozen", "next", preview.Routes[1].RouteID
 	b.call("session.submit", sub, &op)
-	require.That(t, op.State == "queued", op)
-	pick["expectedSelectionVersion"] = v
-	pick["routeId"] = r
-	a.call("session.selectRoute", pick, nil)
+	require.That(t, op.State == "queued" && op.RouteID == preview.Routes[1].RouteID, op)
+	require.That(t, fake.Counts().NativeSends == 2, fake.Counts())
 	binding := <-capture.opened
-	for _, turn := range []string{"turn-1", "turn-2"} {
-		require.NoError(t, fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
-	}
+	require.That(t, fake.Counts().AcceptedTurns == 1, fake.Counts())
+	require.NoError(t, fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: "turn-1"}))
 	deadline := time.Now().Add(3 * time.Second)
 	for op.State != "accepted" {
 		require.That(t, !time.Now().After(deadline), "queued turn did not dispatch", op)
@@ -277,5 +244,5 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 		require.That(t, op.State == "queued" || op.State == "send_attempting" || op.State == "accepted", op)
 	}
 	calls := fake.Dispatches()
-	require.That(t, len(calls) == 3 && calls[2].Model == preview.Routes[0].Model && calls[2].Intent == "next", calls)
+	require.That(t, len(calls) == 3 && calls[2].Model == preview.Routes[1].Model && calls[2].Intent == "next", calls)
 }

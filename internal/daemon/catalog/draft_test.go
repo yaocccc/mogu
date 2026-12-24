@@ -67,7 +67,7 @@ func TestMultiBackendDraftUnsettled(t *testing.T) {
 			require.NoError(t, s.RecordCreateLease(ctx, i.OperationID, i.ReservedPath, "1.a"))
 			require.NoError(t, s.RecordDraft(ctx, i.OperationID, i.Instance, m))
 			require.NoError(t, s.CheckDraftDiscard(ctx, i.OperationID))
-			op := Operation{ID: "send", LogicalID: d.ID, Route: "r", LocalRoute: true, Intent: "next"}
+			op := Operation{ID: "send", LogicalID: d.ID, Route: "r", Intent: "next"}
 			_, fresh, err := s.RegisterOperation(ctx, op, []byte("input"))
 			require.That(t, err == nil && fresh, fresh, err)
 			from := "registered"
@@ -153,7 +153,7 @@ func TestDraftTailRequiresDispatchAndReceipt(t *testing.T) {
 			if tc != "lease" {
 				require.NoError(t, s.RecordDraft(ctx, i.OperationID, i.Instance, m))
 			}
-			op := Operation{ID: "submit", LogicalID: d.ID, Route: "r", LocalRoute: true, Intent: "next"}
+			op := Operation{ID: "submit", LogicalID: d.ID, Route: "r", Intent: "next"}
 			_, fresh, err := s.RegisterOperation(ctx, op, []byte("first"))
 			require.That(t, err == nil && fresh, fresh, err)
 			advanceTestOperation(t, s, op.ID, "registered", "send_attempting", "")

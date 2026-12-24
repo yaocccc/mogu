@@ -245,12 +245,7 @@ func (h *handle) trackAccepted(op catalog.Operation, turn string) bool {
 
 // Terminal evidence can precede idle and receipt persistence.
 func (r *routeState) endedOperation(id string) bool {
-	for p := r.settle; p != nil; p = p.next {
-		if p.ids[id] {
-			return true
-		}
-	}
-	return false
+	return r.settle != nil && r.settle.operation == id
 }
 
 func (h *handle) currentRouteOperation(id string) bool {
@@ -276,200 +271,86 @@ func (h *handle) operationTurn(id string) (string, bool) {
 // For unkeyed terminal notifications require the same owned generation,
 // observed native run/settle pair and an independent idle certificate.
 func (h *handle) settleRouteTurn(w *execution.Session, turn string, ok bool) {
-	if turn != "" || w == nil || !w.ExecutionPolicy().UnkeyedTurns {
-		if ops := h.routes.turns[turn]; len(ops) > 0 {
-			h.finishRouteOps(turn, ok, ops, nil)
-		}
+	if turn == "" && w != nil && w.ExecutionPolicy().UnkeyedTurns {
+		h.beginRouteSettlement(w, ok)
 		return
 	}
-	h.beginRouteSettlement(w, turn, ok)
+	h.finishRouteOps(turn, ok)
 }
 
-type settlementProbe uint8
-
-const (
-	probePending settlementProbe = iota // waiting for the preceding node
-	probeBackoff
-	probeInFlight
-	probeHeld // stopped queue vetoed idle; wait for a clear
-)
-
-// A settled notification describes only the operations admitted at that edge.
-// Rechecking idle must not consume a newer operation on an unkeyed writer.
+// An unkeyed writer admits only next. Its one accepted input, or an
+// observed run without an input, fences the FIFO until this idle proof.
 type routeSettlement struct {
-	next         *routeSettlement // ordered by terminal notification, owned by the actor
 	w            *execution.Session
 	epoch        uint64
-	turn         string
-	ids          map[string]bool
-	overlap      string // an unacknowledged input spanning two observed runs
+	operation    string
 	ok           bool
-	probe        settlementProbe
-	primaryQueue bool // primary stop semantics; secondary idle proof is independent of abort ACK
-	stopQueue    *driver.QueueSnapshot
-	retained     bool // keep a stopped turn idle on screen through the post-clear probe
+	waitForAbort bool
+	inFlight     bool
 	retryBackoff
 }
 
 func (p *routeSettlement) retryChan() <-chan time.Time {
-	if p == nil || p.probe != probeBackoff {
+	if p == nil {
 		return nil
 	}
 	return p.retry
 }
 
-func (h *handle) clearRouteSettlement() {
-	h.routes.settle = nil
-	h.routes.startedInput = ""
-}
-
-// A terminal edge can race a follow-up's write. Only a distinct native
-// start AND a Started receipt can move that input to the next run. The
-// owning writer's usual idle proof is still required for both outcomes.
-func (h *handle) separateStartedInput() {
+func (h *handle) beginRouteSettlement(w *execution.Session, ok bool) {
 	r := &h.routes
-	id := r.startedInput
-	r.startedInput = ""
-	pending := false
-	if j := r.sending; j != nil && j.dispatch == dispatchAwaitReceipt && j.op.Intent != "next" {
-		id, pending = j.op.ID, true
+	if r.settle != nil {
+		return // a second terminal event cannot change the first outcome
 	}
-	if id == "" || len(r.turns[""]) == 0 {
-		return
+	p := &routeSettlement{w: w, epoch: r.epoch, ok: ok}
+	if ops := r.turns[""]; len(ops) != 0 {
+		p.operation = ops[0].ID
 	}
-	for p := r.settle; p != nil; p = p.next {
-		if p.ids[id] {
-			if pending {
-				p.overlap = id
-			} else {
-				delete(p.ids, id)
-			}
-			return
-		}
-	}
-}
-
-func (r *routeState) startedAck(id string) {
-	for p := r.settle; p != nil; p = p.next {
-		if p.overlap == id {
-			delete(p.ids, id)
-			p.overlap = ""
-			return
-		}
-	}
-	// The RPC response may have overtaken the native events.
-	r.startedInput = id
-}
-
-func (h *handle) beginRouteSettlement(w *execution.Session, turn string, ok bool) {
-	p := &routeSettlement{probe: probePending, w: w, epoch: h.routes.epoch, turn: turn, ids: map[string]bool{}, ok: ok}
-	if (!ok || h.routes.stopping) && w.ExecutionPolicy().PrimaryStopQueue {
+	if (!ok || r.stopping) && w.ExecutionPolicy().WaitForAbort {
 		primary, _, found := h.s.primaryFileInstance()
-		p.primaryQueue = found && primary.ID == h.routes.writerInstance
-		if q := h.routes.live.state.Queue; p.primaryQueue && !ok && q != nil && len(q.Steering)+len(q.FollowUp) != 0 {
-			p.stopQueue = q
-		}
+		p.waitForAbort = found && primary.ID == r.writerInstance
 	}
-	for _, op := range h.routes.turns[turn] {
-		p.ids[op.ID] = true
-	}
-	if j := h.routes.sending; j != nil && j.dispatch == dispatchAwaitReceipt {
-		p.ids[j.op.ID] = true
-	}
-	// An unkeyed terminal edge also covers inputs already ACKed by this
-	// writer but not yet recorded. The probe waits for the ledger retry.
-	if h.routes.acceptedFor(w, turn) {
-		p.ids[h.routes.acceptedDebt.op.ID] = true
-	}
-	// Discard IDs covered by earlier terminal events, including any
-	// waiting behind the current idle probe. Keep their original outcome.
-	for prior := h.routes.settle; prior != nil; prior = prior.next {
-		for id := range prior.ids {
-			// A late ACK decides which of these two edges owns the
-			// overlapping input. Queued stays with the first edge.
-			if id != prior.overlap {
-				delete(p.ids, id)
-			}
-		}
-		if len(p.ids) == 0 {
-			return
-		}
-		if prior.next == nil {
-			prior.next = p
-			return
-		}
-	}
-	h.routes.settle = p
+	r.settle = p
 	h.probeRouteSettlement()
-}
-
-func (h *handle) finishSettlement(p *routeSettlement) {
-	var done, other []catalog.Operation
-	for _, op := range h.routes.turns[p.turn] {
-		if p.ids[op.ID] {
-			done = append(done, op)
-		} else {
-			other = append(other, op)
-		}
-	}
-	if len(done) == 0 {
-		if len(p.ids) == 0 {
-			h.pumpRoute()
-		}
-		return
-	}
-	h.finishRouteOps(p.turn, p.ok, done, other)
 }
 
 func (h *handle) probeRouteSettlement() {
 	p := h.routes.settle
-	if p == nil || p.probe == probeInFlight {
+	if p == nil || p.inFlight {
 		return
 	}
 	p.retry = nil
 	if p.w != h.routes.writer || p.epoch != h.routes.epoch {
-		h.clearRouteSettlement()
+		h.routes.settle = nil
 		return
 	}
 	again := func() {
-		p.probe = probeBackoff
+		p.inFlight = false
 		p.backoff(100*time.Millisecond, 5*time.Second)
 	}
 	if h.routes.awaitingReceipt() {
 		again()
 		return
 	}
-	if q := p.stopQueue; q != nil {
-		// The pending count can omit steering. A snapshot conflicting
-		// with idle can veto it, never prove consumption or withdrawal.
-		r := &h.routes
-		matched, _ := r.nativeQueue.match(r.turns[p.turn], *q)
-		if slices.ContainsFunc(matched, func(op catalog.Operation) bool { return p.ids[op.ID] }) {
-			p.probe = probeHeld
-			p.retained, r.paused = true, true
-			h.publish()
-			return
-		}
-		p.stopQueue = nil
-	}
-	p.probe = probeInFlight
+	p.inFlight = true
 	activity := h.routes.activity
 	h.goWithTimeout(h.s.ctx, startTimeout, func(ctx context.Context) {
 		idleErr := checkWriterIdle(ctx, p.w)
 		h.post(func() {
-			if h.routes.settle != p || p.probe != probeInFlight || h.routes.writer != p.w || h.routes.epoch != p.epoch {
+			if h.routes.settle != p || h.routes.writer != p.w || h.routes.epoch != p.epoch {
 				return
 			}
 			if idleErr != nil || h.routes.activity != activity || h.routes.awaitingReceipt() ||
-				p.primaryQueue && h.routes.stopping || len(p.ids) == 0 && h.busy() {
+				p.waitForAbort && h.routes.stopping || p.operation == "" && h.busy() {
 				again()
 				return
 			}
-			h.routes.settle = p.next
-			if p.next != nil {
-				defer h.probeRouteSettlement()
+			h.routes.settle = nil
+			if p.operation == "" {
+				h.pumpRoute()
+			} else if ops := h.routes.turns[""]; len(ops) == 1 && ops[0].ID == p.operation {
+				h.finishRouteOps("", p.ok)
 			}
-			h.finishSettlement(p)
 		})
 	})
 }

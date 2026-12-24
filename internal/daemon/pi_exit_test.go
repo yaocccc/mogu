@@ -68,7 +68,6 @@ func newExitFixture(t *testing.T) *exitFixture {
 	require.That(t, m.Instance == i.ID && m.Key == w.Source().Key, "unexpected writer", m, w.Source())
 	h.logicalID, h.nativeRef, h.source, h.availability = row.ID, m, m.Instance, m.Availability
 	h.state.ID, h.phase, h.routes.epoch = m.Key.ID, proto.PhaseLive, w.Source().Epoch
-	h.setSelection(row)
 	h.refreshSelectedFile()
 	h.primePresentation()
 	h.watchRoute(w)

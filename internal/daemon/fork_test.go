@@ -145,9 +145,7 @@ func TestForkLiveAndCold(t *testing.T) {
 	opened := callResult[proto.SessionOpened](a, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: forkID})
 	s := a.snapshot(opened.Session.Session)
 	require.Thatf(t, opened.Session.Phase == proto.PhaseCold && strings.Contains(stringify(s.Items), "FORK_TURN_TWO"), "%+v", opened.Session)
-	// The newly discovered fork has no saved selection. Use the source tab's route.
-	q := submitParams(opened.Session, "AFTER_FORK")
-	q.LocalRoute, q.RouteID = true, i.SelectedRoute
+	q := a.submitParams(opened.Session, "AFTER_FORK")
 	op := callResult[proto.OperationStatus](a, proto.MethodSessionSubmit, q)
 	require.That(t, op.OperationID == q.OperationID && op.State == "accepted", op)
 	usersUntil(a, opened.Session.Session, 3, func(s proto.Snapshot) bool { return !s.Meta.Busy })

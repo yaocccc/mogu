@@ -16,7 +16,7 @@ import (
 
 func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bool) (tea.Cmd, error) {
 	switch r.method {
-	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge, proto.MethodSessionSubmit:
+	case proto.MethodOperationsGet, proto.MethodOperationsAcknowledge, proto.MethodSessionSubmit, proto.MethodSessionCancelPending:
 		return m.operationReply(r, t, res, staleSubmit)
 	case proto.MethodSessionsLive:
 		return receiveJSON(res, m.liveReady)
@@ -67,18 +67,6 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		return receiveJSON(res, func(v proto.ProjectsResult) tea.Cmd { return m.projectsResponse(r, v) })
 	case proto.MethodDaemonReload:
 		return receiveJSON(res, m.reloaded)
-	case proto.MethodSpeedList:
-		return updateJSON(res, func(states []proto.SpeedState) {
-			for _, state := range states {
-				m.speedReady(state)
-			}
-		})
-	case proto.MethodSpeedSet:
-		return updateJSON(res, func(state proto.SpeedState) {
-			if state.BackendID == r.speedBackend {
-				m.speedReady(state)
-			}
-		})
 	case proto.MethodModelsPreview:
 		return receiveJSON(res, func(v proto.ModelsPreviewResult) tea.Cmd { return m.previewReady(r, v) })
 	case proto.MethodSessionNew:
@@ -89,12 +77,6 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 		return m.historyReply(r, t, res), nil
 	case proto.MethodSessionSubscribe:
 		return m.subscriptionReply(r, t, res)
-	case proto.MethodSessionDequeue:
-		return updateJSON(res, func(v proto.DequeueResult) {
-			if t != nil && len(v.Steering)+len(v.FollowUp) != 0 {
-				t.setDraft(mergeDraft(v, t.editor.Value()))
-			}
-		})
 	case proto.MethodSessionModels:
 		return receiveJSON(res, func(v proto.ModelsResult) tea.Cmd {
 			return m.footerModelsReady(r, t, v)
@@ -175,6 +157,7 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 		case "bound":
 			if v.LogicalID != "" {
 				t.creationID, t.logicalID, t.projectCwd, t.handoffBackend = "", v.LogicalID, "", ""
+				t.draftRoute, t.draftThinking = "", ""
 				m.saveTab(t, 0)
 				return m.reopenFor(t, actCreateCheck), nil
 			}
@@ -194,7 +177,7 @@ func (m *Model) operationReply(r request, t *tab, res json.RawMessage, staleSubm
 		m.notice(line(v.State) + " · " + line(v.Reason) + " · " + line(v.OperationID))
 	}
 	if r.method == proto.MethodSessionSubmit {
-		if t.echo != nil && v.State == "accepted" && v.Intent != "steer" && v.Intent != "followUp" {
+		if t.echo != nil && v.State == "accepted" && v.Intent != "steer" {
 			// Acceptance of a next input may precede its native user item.
 			t.echo.acceptedOp = r.op
 			t.settleEcho()
@@ -250,18 +233,18 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 	}
 	t.snapshot, t.ready, t.dirty = s, true, true
 	cmd := tea.Batch(m.snapshotChanged(t, true), m.sessionPreview(t))
-	if r.action == actCreate && r.input != nil && t.sending {
-		// The route directory can change during creation. Don't submit the
-		// frozen input with withdrawn image support or a substituted effort.
-		_, level := m.selectedRoute(t)
-		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID || s.Meta.SelectedRoute != r.model || s.Meta.SelectionVersion != r.version ||
-			s.Meta.ReadOnly || level != s.Meta.SelectedThinking || !m.checkRouteSend(t, r.input.images) {
+	if r.action == actCreate && r.input != nil && r.input == t.echo && t.sending && t.sendingOp == "" {
+		// The click froze the input and route. Only recheck session authority.
+		owner := t.routeOwner()
+		if r.logicalID == "" || s.Meta.LogicalID != r.logicalID || !t.writableOwner() ||
+			s.Meta.Availability != "" && s.Meta.Availability != "available" ||
+			owner == "" || owner == "mixed" || owner != r.input.settings.backend {
 			t.restoreInput(r.draft, r.input.images, r.input.handoff)
 			t.sending, t.echo = false, nil
-			m.notifyCreation(t, levelWarning, m.tr("Selection changed · review before sending; draft kept", "选择已变化 · 请核对后发送；草稿已保留"))
+			m.notifyCreation(t, levelWarning, m.tr("Session or permissions changed · draft kept", "会话或权限已变化 · 草稿已保留"))
 			return cmd, nil
 		}
-		send := m.submitStep(t, r.model, r.version, "next", r.input.text, r.draft, r.input.images)
+		send := m.submitStep(t, r.input.settings, "next", r.input.text, r.draft, r.input.images)
 		return tea.Batch(cmd, m.call(send.r, send.p)), nil
 	}
 	return cmd, nil
@@ -379,19 +362,10 @@ func (m *Model) failed(r request, t *tab, e *proto.Error) tea.Cmd {
 			m.git.status = nil
 		}
 	case r.action == actFooter:
-		if e.Reason == "selection_conflict" && t != nil {
-			m.warn(m.tr("Selection changed · review and select again", "选择已变化 · 请核对并重新选择"))
-			return m.subscribe(t)
-		}
 		m.finishFooter(r, t, e)
 		if lost {
 			return m.lost(t)
 		}
-	case r.method == proto.MethodSpeedList:
-		// Background discovery must not erase a concurrent speed.changed.
-		return nil
-	case r.method == proto.MethodSpeedSet:
-		m.fail(m.tr("Fastmode failed (", "Fastmode 设置失败（") + e.Code + m.tr("): ", "）：") + e.Message)
 	case r.method == proto.MethodModelsPreview:
 		if r.action == actHandoff {
 			m.warn(m.tr("Could not load available backends for handoff", "无法加载可用的目标后端列表"))
@@ -502,12 +476,6 @@ func (m *Model) sendFailed(r request, t *tab, e *proto.Error, lost bool) tea.Cmd
 	}
 	if e.Reason == "reconciliation_required" {
 		return notify(levelWarning, m.tr("Native history tail needs verification · input kept, not resent", "原生历史尾部尚待核验 · 输入已保留，未重发"))
-	}
-	if e.Reason == "selection_conflict" {
-		notify(levelWarning, m.tr("Selection changed on another client · review the next model; draft retained", "其他客户端已更改选择 · 请核对下轮模型，草稿已保留"))
-		if t != nil {
-			return m.subscribe(t)
-		}
 	}
 	if e.Code == proto.CodeUnknown {
 		notify(levelError, m.tr(en+" result unknown; not retried. Draft restored, check before sending again · ", zh+"结果未知，未自动重发；草稿已恢复，请确认后再发送 · ")+line(e.Message))

@@ -160,7 +160,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 			if origin == "pi" {
 				other = "cx"
 			}
-			v := e.pick(h, routes[origin], journeySnapshot(w, h).Meta.SelectionVersion)
+			journeySnapshot(w, h)
 			ids := []string{id}
 			users := []string{"turn 01"}
 			var hot []proto.Snapshot
@@ -183,7 +183,8 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 					}).Session
 					require.That(t, !slices.Contains(ids, opened.LogicalID), opened)
 					ids = append(ids, opened.LogicalID)
-					h, v = opened.Session, journeySnapshot(w, opened.Session).Meta.SelectionVersion
+					h = opened.Session
+					journeySnapshot(w, h)
 					users = nil
 					body = draft.Text + text
 				}
@@ -197,7 +198,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 					}
 				}
 				op := fmt.Sprintf("rich-%d", n)
-				e.submit(h, routes[dest], op, body, v, "accepted")
+				e.submit(h, routes[dest], op, body, "accepted")
 				if toolTurn && dest == "cx" {
 					edgeAnswer(w, h, w.singleRouteDialog(h, 3*time.Second))
 				}

@@ -12,7 +12,7 @@
 /** Raw JSON forwarded unchanged (Go json.RawMessage). */
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 7
+export const PROTOCOL_VERSION = 8
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -59,8 +59,6 @@ export const Methods = {
   AccountsUnsubscribe: 'accounts.unsubscribe',
   DashboardSubscribe: 'dashboard.subscribe',
   DashboardUnsubscribe: 'dashboard.unsubscribe',
-  SpeedList: 'speed.list',
-  SpeedSet: 'speed.set',
 
   FSDirs: 'fs.dirs',
   FSFiles: 'fs.files',
@@ -76,7 +74,6 @@ export const Methods = {
   SessionItemChunk: 'session.itemChunk',
   SessionUnsubscribe: 'session.unsubscribe',
 
-  SessionSelectRoute: 'session.selectRoute',
   SessionSubmit: 'session.submit',
   SessionHandoff: 'session.handoff',
   SessionCancelPending: 'session.cancelPending',
@@ -85,7 +82,6 @@ export const Methods = {
   OperationsAcknowledge: 'operations.acknowledge',
 
   SessionAbort: 'session.abort',
-  SessionDequeue: 'session.dequeue',
   SessionCompact: 'session.compact',
   SessionModels: 'session.models',
 
@@ -103,7 +99,6 @@ export const Events = {
   BackendToolsChanged: 'backend.toolsChanged',
   UsageSettingsChanged: 'usage.settingsChanged',
   AccountsChanged: 'accounts.changed',
-  SpeedChanged: 'speed.changed',
   DashboardChanged: 'dashboard.changed',
   PluginCommandsChanged: 'plugins.commandsChanged',
   PluginSidebarChanged: 'plugins.sidebarChanged',
@@ -386,8 +381,6 @@ export interface DaemonInfo {
 export interface SessionIdentity {
   nativeDelete?: boolean
   deleteAll?: string
-  selectedRoute?: string
-  selectionVersion?: number
   logicalId?: string
   parentLogicalId?: string
   source?: string
@@ -405,7 +398,7 @@ export interface SessionHandle {
 
 export interface SessionInfo extends SessionIdentity, SessionHandle {
   hidden?: boolean
-  selectedThinking?: string
+  activeThinking?: string
   activeRoute?: string
   bindingEpoch?: number
   name: string
@@ -437,13 +430,11 @@ export interface SessionActions {
   compact?: boolean
   compactInstructions?: boolean
   commands?: boolean
-  dequeue?: boolean
 }
 
 export interface ActionTarget {
   bindingEpoch: number
   phase: Phase
-  selectionVersion: number
 }
 
 export interface SessionMeta extends SessionInfo {
@@ -459,8 +450,6 @@ export interface SessionMeta extends SessionInfo {
   thinking: string
   speed?: string
   stats: Stats
-  steering?: string[]
-  followUp?: string[]
   working: Working
   dialogs?: Dialog[]
   statuses?: Record<string, string>
@@ -695,7 +684,6 @@ export interface ModelPreview extends ModelInfo {
 
 export interface ModelRoute {
   speeds?: string[]
-  sharedSpeed?: boolean
   routeId: string
   backendId: string
   backendName: string
@@ -707,9 +695,6 @@ export interface ModelRoute {
   reason?: string
   thinking?: string[]
 }
-export interface SelectionResult {
-  selectionVersion: number
-}
 export interface OperationRef {
   operationId: string
   session?: string
@@ -718,7 +703,6 @@ export interface OperationStatus {
   seq?: number
   intent?: string
   nativeReceipt?: string
-  selectionVersion?: number
   operationId: string
   logicalId: string
   state: string
@@ -736,17 +720,13 @@ export interface SessionHandoffResult {
   projectCwd?: string
   text: string
 }
-export interface SelectRouteParams extends SessionHandle {
+export interface SubmitParams extends SessionHandle {
   routeId: string
-  expectedSelectionVersion: number
   thinking?: string
-}
-export interface SubmitParams extends SelectRouteParams {
-  localRoute?: boolean
   handoff?: boolean
   speed?: string
   operationId: string
-  intent: 'next' | 'steer' | 'followUp'
+  intent: 'next' | 'steer'
   text: string
   images?: Image[]
 }
@@ -897,26 +877,9 @@ export interface ItemDelta {
   thinking?: string
 }
 
-
-export interface DequeueResult {
-  steering?: string[]
-  followUp?: string[]
-}
-
 export interface CompactParams extends SessionHandle {
   target?: ActionTarget
   instructions?: string
-}
-
-export interface SpeedState {
-  backendId: string
-  level: string
-  revision: number
-}
-
-export interface SpeedSetParams {
-  backendId: string
-  level: string
 }
 
 export interface ModelsResult {
@@ -1308,8 +1271,6 @@ interface Calls {
   [Methods.AccountsUnsubscribe]: [undefined]
   [Methods.DashboardSubscribe]: [DashboardSubscribeParams | undefined, Dashboard]
   [Methods.DashboardUnsubscribe]: [undefined]
-  [Methods.SpeedList]: [undefined, SpeedState[]]
-  [Methods.SpeedSet]: [SpeedSetParams, SpeedState]
   [Methods.FSDirs]: [FSDirsParams, FSDirsResult]
   [Methods.FSFiles]: [FSFilesParams, FSFilesResult]
   [Methods.FSPreview]: [FSPreviewParams, FSPreviewResult]
@@ -1322,7 +1283,6 @@ interface Calls {
   [Methods.SessionHistory]: [SessionHistoryParams, SessionHistoryPage]
   [Methods.SessionItemChunk]: [SessionItemChunkParams, SessionItemChunk]
   [Methods.SessionUnsubscribe]: [SessionRef]
-  [Methods.SessionSelectRoute]: [SelectRouteParams, SelectionResult]
   [Methods.SessionSubmit]: [SubmitParams, OperationStatus]
   [Methods.SessionHandoff]: [SessionHandoffParams, SessionHandoffResult]
   [Methods.SessionCancelPending]: [SessionRef & { operationId: string }, OperationStatus]
@@ -1331,7 +1291,6 @@ interface Calls {
   [Methods.OperationsAcknowledge]: [OperationRef, OperationStatus]
 
   [Methods.SessionAbort]: [SessionRef]
-  [Methods.SessionDequeue]: [SessionRef, DequeueResult]
   [Methods.SessionCompact]: [CompactParams]
   [Methods.SessionModels]: [SessionRef, ModelsResult]
 
@@ -1355,7 +1314,6 @@ export interface EventPayloads {
   /** Invalidate usage.settings on all authenticated connections. */
   'usage.settingsChanged': Record<string, never>
   'accounts.changed': Accounts
-  'speed.changed': SpeedState
   'dashboard.changed': Dashboard
   'plugins.commandsChanged': PluginCommands
   'plugins.sidebarChanged': PluginSidebar

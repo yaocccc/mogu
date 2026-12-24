@@ -30,7 +30,7 @@ func TestLayoutNeverOverflows(t *testing.T) {
 	patchMeta(t, m, "a", func(meta *proto.SessionMeta) {
 		meta.Statuses = map[string]string{"ext": "ACTIVE\x1b[31m red"}
 		meta.Widgets = []proto.Widget{{Key: "w", Lines: []string{"Widget content", "two", "three", "four"}}}
-		meta.Steering = []string{"queued message"}
+		queueFixture(meta, "queued message")
 		meta.Working = view.Working{Active: true, Present: true, Started: time.Now().Add(-75 * time.Second), Turn: 3, Input: 12000, Output: 3400}
 	})
 	mustContain(t, m, "ACTIVE", "Widget content", "queued message", "3 turns", "↑12k")
@@ -70,7 +70,7 @@ func TestUnknownExtensionLeavesTranscriptAndEditorUnchanged(t *testing.T) {
 	m, tb := inspectorFixture(t, 88, 28, true, view.Item{ID: "a", Role: "assistant", Text: strings.Repeat("history\n\n", 40)})
 	tb.follow = true
 	tb.editor.SetValue("draft")
-	tb.snapshot.Meta.FollowUp = []string{"queued preview"}
+	queueFixture(&tb.snapshot.Meta, "queued preview")
 	before := screen(m)
 	body, editor := m.lay.bodyHeight, m.lay.editorTop
 	require.That(t, strings.Contains(before, "queued preview") && strings.Contains(before, "draft"))

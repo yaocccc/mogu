@@ -14,10 +14,21 @@ import (
 // overtaken read may return to the queue; no setter has been attempted yet.
 func (b *binding) CheckNext(ctx context.Context) error {
 	if !b.d.cfg.FileAliases {
-		return nil
+		return b.checkIdle(ctx)
 	}
 	_, err := b.nextSnapshot(ctx)
 	return safeBindingError(err)
+}
+
+func (b *binding) checkIdle(ctx context.Context) error {
+	idle, err := b.ConfirmIdle(ctx)
+	if err != nil {
+		return safeBindingError(err)
+	}
+	if !idle {
+		return driver.ErrBusy
+	}
+	return nil
 }
 
 type readActivity struct {
@@ -83,7 +94,7 @@ func (b *binding) nextSnapshot(ctx context.Context) (runState, error) {
 			return runState{}, err
 		}
 		snapshot, err := pirpc.QuerySnapshot(ctx, b.c, b.guard.path, b.guard.id, session.SnapshotPreparation{}, metadataOnly)
-		state, err := b.decodeVerifiedSnapshot(snapshot, err, true)
+		_, err = b.decodeVerifiedSnapshot(snapshot, err, true)
 		if err != nil {
 			return runState{}, err
 		}
@@ -93,10 +104,13 @@ func (b *binding) nextSnapshot(ctx context.Context) (runState, error) {
 		if err != nil {
 			return runState{}, err
 		}
-		if state.Busy || state.Compacting || len(state.Steering)+len(state.FollowUp) > 0 {
+		if !snapshot.Activity().Valid() {
+			return runState{}, driver.ErrUnavailable
+		}
+		if !snapshot.Activity().Idle() {
 			return runState{}, driver.ErrBusy
 		}
-		if err := actual.canDispatch(driver.Input{Intent: "next"}); err != nil {
+		if err := actual.canDispatch(); err != nil {
 			return runState{}, err
 		}
 		after, err := b.activityStamp(ctx)

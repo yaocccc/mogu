@@ -42,7 +42,7 @@ func TestCodexAutoName(t *testing.T) {
 			})
 			s := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx", RouteID: e.cx}).Session
 			live := e.w.snapshot(s.Session)
-			e.submit(s.Session, e.cx, "first", first, s.SelectionVersion, "accepted")
+			e.submit(s.Session, e.cx, "first", first, "accepted")
 			e.await(t, "first", "completed")
 			if tc.name == "manual" {
 				waitFor(t, 5*time.Second, "title request", func() bool { return e.cxCount(t, "titleTurn") == 1 })
@@ -73,7 +73,7 @@ func TestCodexAutoName(t *testing.T) {
 			})
 			rows := callResult[proto.SessionsListResult](e.w, "sessions.list", proto.SessionsListParams{LogicalIDs: []string{s.LogicalID}}).Sessions
 			require.That(t, len(rows) == 1 && rows[0].Name == live.Meta.Name, rows, live.Meta.Name)
-			e.submit(s.Session, e.cx, "second", "next request", s.SelectionVersion, "accepted")
+			e.submit(s.Session, e.cx, "second", "next request", "accepted")
 			e.await(t, "second", "completed")
 			snap := e.w.snapshot(s.Session)
 			require.That(t, snap.Meta.Title == tc.want && !strings.Contains(stringify(snap.Items), generated), snap)
@@ -105,15 +105,14 @@ func TestCodexAutoNameSkipsHandoffDraft(t *testing.T) {
 		})
 		s := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx-handoff", RouteID: e.cx}).Session
 		edited := strings.Replace(draft.Text, "# Conversation Handoff", "Context summary", 1) + "Continue on Codex"
-		v := s.SelectionVersion
 		op := callResult[proto.OperationStatus](e.w, proto.MethodSessionSubmit, proto.SubmitParams{
-			Session: s.Session, RouteID: e.cx, ExpectedSelectionVersion: &v,
+			Session: s.Session, RouteID: e.cx,
 			OperationID: "first-handoff", Text: edited, Intent: "next", Handoff: true,
 		})
 		require.That(t, op.State == "accepted", op)
 		e.await(t, "first-handoff", "completed")
 		// Neither the handoff turn nor a subsequent ordinary turn may trigger auto-naming.
-		e.submit(s.Session, e.cx, "second-normal", "next request", s.SelectionVersion, "accepted")
+		e.submit(s.Session, e.cx, "second-normal", "next request", "accepted")
 		e.await(t, "second-normal", "completed")
 		snap := e.w.snapshot(s.Session)
 		require.That(t, snap.Meta.Name == "" && !strings.Contains(stringify(snap.Items), generated), snap)
@@ -133,7 +132,7 @@ func TestCodexAutoNameSkipsHandoffDraft(t *testing.T) {
 			"autoTitle": generated, "titleInput": string(quoted), "writerProvider": "custom",
 		})
 		s := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "create-cx-ordinary", RouteID: e.cx}).Session
-		e.submit(s.Session, e.cx, "ordinary-heading", text, s.SelectionVersion, "accepted")
+		e.submit(s.Session, e.cx, "ordinary-heading", text, "accepted")
 		e.await(t, "ordinary-heading", "completed")
 		waitFor(t, 5*time.Second, "ordinary message auto-title completes", func() bool {
 			return e.cxCount(t, "thread/name/set") == 1

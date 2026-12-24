@@ -14,7 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func TestPiLiveSelectionProof(t *testing.T) {
+func TestPiLiveSettingsProof(t *testing.T) {
 	p := piScenarioFixture(t, "Commands", 1)
 	p.turn("first", "first")
 	m := p.turnAt("second", "second", 3).Meta
@@ -30,7 +30,7 @@ func TestPiLiveSelectionProof(t *testing.T) {
 	p.emit(`{"type":"thinking_level_changed","level":"low"}`)
 	changed := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Thinking == "low" }).Meta
 	requirePiFenced(p.w, p.h)
-	require.That(t, !changed.Actions.Commands && !changed.Actions.Compact && changed.SelectionVersion == m.SelectionVersion &&
+	require.That(t, !changed.Actions.Commands && !changed.Actions.Compact && changed.ActiveRoute == "" && changed.ActiveThinking == "" && changed.BindingEpoch == m.BindingEpoch &&
 		len(p.journal("get_commands")) == before && len(p.journal("compact")) == 1, changed)
 }
 
@@ -48,9 +48,9 @@ func TestPiSubmitResumeProof(t *testing.T) {
 			t.Setenv("MOGU_TEST_PI_TEXT_ONLY", "1")
 			p := piScenarioFixture(t, "Commands", 1)
 			m := p.turn("first", "first").Meta
-			route := p.pi
+			route, model := p.pi, "fixture-model"
 			if tc.second {
-				route = p.second
+				route, model = p.second, "fixture-second"
 			}
 			v := localInput(m, route, "certify", "certify")
 			v.Thinking = tc.thinking
@@ -59,7 +59,7 @@ func TestPiSubmitResumeProof(t *testing.T) {
 			ready := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
 				return !s.Meta.Busy && s.Meta.Actions.Commands && s.Meta.Actions.Compact && len(s.Items) == 4
 			}).Meta
-			require.That(t, ready.SelectedRoute == route && ready.Thinking == tc.thinking, ready)
+			require.That(t, ready.Model.ID == model && ready.Thinking == tc.thinking, ready)
 			p.ownerCommands(ready)
 			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h}, nil)
 			cold := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
@@ -74,7 +74,7 @@ func TestPiSubmitResumeProof(t *testing.T) {
 			live := p.w.snapshot(p.h).Meta
 			_, sent := p.piCalls(t)
 			require.That(t, live.Phase == proto.PhaseLive && live.Model.ID == "fixture-model" && live.Thinking == "medium" &&
-				live.SelectionVersion == cold.SelectionVersion && len(p.journal("start")) == 2 &&
+				len(p.journal("start")) == 2 &&
 				slices.Equal(sent, []string{"first", "certify"}), live, sent)
 			if route == p.pi && tc.thinking == live.Thinking {
 				p.ownerCommands(live)
@@ -129,11 +129,11 @@ func TestPiResumeProofCompactRejectsAmbiguousState(t *testing.T) {
 			require.That(t, p.local(v).State == "accepted")
 			p.awaitOp(v.OperationID, "completed")
 			ready := p.w.until(p.h, 3*time.Second, func(s proto.Snapshot) bool {
-				return !s.Meta.Busy && s.Meta.SelectedRoute == p.second && s.Meta.Thinking == "medium" && s.Meta.Actions.Compact && len(s.Items) == 4
+				return !s.Meta.Busy && s.Meta.Model.ID == "fixture-second" && s.Meta.Thinking == "medium" && s.Meta.Actions.Compact && len(s.Items) == 4
 			}).Meta
 			logicalID := ready.LogicalID
 
-			// Restart daemon so the session reopens cold with persisted selection proof.
+			// Restart daemon so the session reopens cold with persisted settings proof.
 			p.stop()
 			restartEdge(t, &p.edgeFixture)
 			require.NoError(t, os.WriteFile(filepath.Join(p.root, "proxy.json"), []byte(tc.proxy), 0600))

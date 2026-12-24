@@ -81,11 +81,10 @@ func TestToolViewWorkerOverWire(t *testing.T) {
 	bad = req
 	bad.Item = item.ToolID
 	w.fails(proto.CodeNotFound, proto.MethodSessionToolView, bad)
-	// Selecting another route keeps both readers bound to the same native cards.
+	// Browsing other models keeps both readers bound to the same native cards.
 	models := callResult[proto.ModelsResult](other, proto.MethodSessionModels, proto.SessionRef{Session: i.Session})
 	idx := slices.IndexFunc(models.Routes, func(r proto.ModelRoute) bool { return r.Model == "fixture-second" })
 	require.That(t, idx >= 0)
-	other.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: i.Session, RouteID: models.Routes[idx].RouteID, ExpectedSelectionVersion: &full.Meta.SelectionVersion}, nil)
 	retained, _ := readNamedView(t, w, req)
 	require.That(t, retained.Open.Title == "Verify inspector")
 	w.call(proto.MethodSessionUnsubscribe, proto.SessionRef{Session: i.Session}, nil)
@@ -103,7 +102,7 @@ func TestToolViewWorkerOverWire(t *testing.T) {
 // session handle distinguishes these two otherwise identical histories.
 func coldReview(t *testing.T, w *wire) proto.Snapshot {
 	t.Helper()
-	// Import native histories without an applied selection. Opening an
+	// Import native histories without a settings proof. Opening an
 	// inspector must not start Pi or require a model change.
 	dir := filepath.Join(w.agent, "sessions", "review")
 	require.NoError(t, os.MkdirAll(dir, 0700))

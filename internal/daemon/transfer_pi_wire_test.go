@@ -35,13 +35,13 @@ func TestCodexToPiSystemSettingsWire(t *testing.T) {
 	t.Setenv("MOGU_TEST_PI_SYSTEM", "1")
 	e := queueEdgeFixture(t)
 	src := e.newEdgeSession(e.cx, "source")
-	e.submitCompleted(t, src.Session, e.cx, "source-turn", "Codex task", src.SelectionVersion)
+	e.submitCompleted(t, src.Session, e.cx, "source-turn", "Codex task")
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 		Session: src.Session, TargetBackend: "pi",
 	})
 	require.That(t, draft.TargetBackend == "pi" && strings.Contains(draft.Text, "Codex task"), draft)
 	m := e.newEdgeSession(e.pi, "handoff-pi")
-	e.submitCompleted(t, m.Session, e.pi, "switch", draft.Text+"Continue on Pi", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.pi, "switch", draft.Text+"Continue on Pi")
 	s := e.w.until(m.Session, 3*time.Second, func(s proto.Snapshot) bool {
 		return s.Meta.Availability == "available" && len(s.Items) >= 2
 	})
@@ -54,7 +54,7 @@ func TestCodexToPiSystemSettingsWire(t *testing.T) {
 	require.That(t, strings.Contains(user.Text, "Codex task"), "handoff missing source task")
 	require.That(t, strings.HasSuffix(user.Text, "Continue on Pi"), "handoff suffix mismatch")
 	require.That(t, assistant.Text == "Fixture prompt completed", "assistant response mismatch")
-	e.submitCompleted(t, m.Session, e.pi, "followup", "Next task", s.Meta.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.pi, "followup", "Next task")
 	e.stop()
 	restartEdge(t, &e)
 	reopened := coldEdge(t, e, m.LogicalID)

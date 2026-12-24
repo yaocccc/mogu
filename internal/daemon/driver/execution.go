@@ -8,10 +8,9 @@ import "context"
 // duplicate HistoryStable filtering and failure reset on healthy open are
 // built-in daemon rules.
 type ExecutionPolicy struct {
-	DeferNextSelection bool // publish only after the retryable next preflight
-	UnkeyedTurns       bool // pair admitted start/end edges and require independent idle proof
-	PrimaryStopQueue   bool // primary file owner waits for abort and retained queue clearance
-	LateTurnReceipt    bool // an interrupted send can still prove a turn ID
+	UnkeyedTurns    bool // pair admitted start/end edges and require independent idle proof
+	WaitForAbort    bool // settlement must not overtake the primary writer’s abort response
+	LateTurnReceipt bool // an interrupted send can still prove a turn ID
 
 	EOF                 EOFPolicy
 	FenceCleanupFailure bool
@@ -52,9 +51,7 @@ type BackgroundIdleChecker interface {
 // NextChecker is an optional Binding capability providing a read-only
 // preflight before a queued "next" operation leaves the daemon queue.
 // Returning ErrBusy leaves the operation retryable before settings or
-// dispatch. Supporting NextChecker does not by itself decide cold-writer
-// selection commit timing; declare ExecutionPolicy.DeferNextSelection when
-// selection publication must wait for this preflight.
+// dispatch.
 type NextChecker interface {
 	CheckNext(context.Context) error
 }

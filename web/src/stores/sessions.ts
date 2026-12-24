@@ -7,9 +7,8 @@ import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetQueued, keepQueued, queuedIds, resolveQueued } from './queuedInput'
-import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, historyRoute, identity, initialRoute, matchesSession, newOperationId, nextRoute, noUsableModels, preferredSpeed, preferredThinking, routeOwner, uncertain } from './routes'
-import { loadPreview, pendingPreview, previewKey, previews } from './modelPreviews'
-import type { DaemonInfo, SessionInfo, DequeueResult, ModelRoute, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
+import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, identity, matchesSession, newOperationId, nextRoute, noUsableModels, routeOwner, uncertain } from './routes'
+import type { DaemonInfo, SessionInfo, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
 import { knownSummaryTitle } from '@/lib/format'
@@ -121,11 +120,9 @@ export interface Tab {
   staged: Staged
 }
 
-type Behavior = 'steer' | 'followUp'
-
 export interface SendOptions {
   onSubmit?: () => void
-  behavior?: Behavior
+  behavior?: 'steer'
   images?: Image[]
 }
 
@@ -214,27 +211,18 @@ export function tabLive(tab: Pick<Tab, 'logicalId' | 'session' | 'summary'>): Se
   return session ? liveSession(session) : undefined
 }
 
-/** Lists queued messages in delivery order (steering, then follow-ups), skipping blanks. */
-export function queuedTexts(meta: { steering?: string[] | null; followUp?: string[] | null } | null | undefined): string[] {
-  return [...(meta?.steering ?? []), ...(meta?.followUp ?? [])].filter((s) => typeof s === 'string' && s.trim() !== '')
-}
-
 // Actions belong to the subscribed native owner, never the model staged for
 // the next send. A new subscription or a revoked grant retires old callbacks.
 let actionVersion = 0
 export function sessionAction(tab: Tab | null | undefined, name: keyof SessionActions) {
   if (tabMeta(tab)?.actions?.[name] !== true) return
-  return actionOwner(tab, name)
-}
-
-function actionOwner(tab: Tab | null | undefined, name: keyof SessionActions) {
   const meta = tabMeta(tab)
   if (!tab?.session || tab.phase !== 'ready' || connection.state !== 'open' || tab.actionVersions === null ||
       !meta?.phase || meta.session !== tab.session || meta.readOnly) return
   if (meta.logicalId && tab.logicalId && meta.logicalId !== tab.logicalId) return
   if (name === 'commands' && meta.phase !== 'live') return
   if (name === 'compactInstructions' && meta.actions?.compact !== true) return
-  const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase, selectionVersion: meta.selectionVersion ?? 0 }
+  const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase }
   const key = JSON.stringify([connection.generation, tab.actionVersions?.[name], tab.id, tab.session, tab.logicalId, meta.logicalId, meta.source, target])
   return { key, params: { session: tab.session, target } }
 }
@@ -242,6 +230,14 @@ function actionOwner(tab: Tab | null | undefined, name: keyof SessionActions) {
 export function isBusy(tab: Tab | null | undefined): boolean {
   const m = tabMeta(tab)
   return !!m && (m.busy || m.compacting)
+}
+
+export function canSteer(tab: Tab | null, next = nextRoute(tab)) {
+  const meta = tabMeta(tab)
+  if (!tab?.session || tab.phase !== 'ready' || !isOpen() || tab.handoff || meta?.readOnly ||
+      meta?.session !== tab.session || !meta.logicalId || meta.logicalId !== tab.logicalId ||
+      !meta.busy || !meta.activeRoute || !meta.intents?.includes('steer')) return false
+  return next.routeId === meta.activeRoute && (next.thinking || '') === (meta.activeThinking || '')
 }
 
 function canOpen(tab: Tab): boolean {
@@ -427,10 +423,6 @@ export function setDraftWorktree(tab: Tab, cwd: string): boolean {
   else delete tab.projectCwd
   tab.cwd = cwd
   return true
-}
-
-function previewingCreation(tab: Tab) {
-  return !!tab.creationId && tab.sending && !tab.receipt && isDraft(tab)
 }
 
 // Do not let a late refusal replace a newer draft, even on another page.
@@ -866,16 +858,6 @@ export function setDraft(id: string, text: string): void {
   if (!text.trim()) delete tab.handoff
 }
 
-/**
- * mergeDraft puts messages taken back from the queue in front of the current
- * draft, separated by blank lines (internal/tui/receive.go mergeDraft).
- */
-export function mergeDraft(q: DequeueResult | null | undefined, old: string): string {
-  const parts = [...(q?.steering ?? []), ...(q?.followUp ?? [])].filter((p) => typeof p === 'string' && p !== '')
-  if (old) parts.push(old)
-  return parts.join('\n\n')
-}
-
 /** Help and completion discover commands only on explicit user input. */
 export async function discoverCommands(tab: Tab) {
   const grant = sessionAction(tab, 'commands')
@@ -891,28 +873,6 @@ export async function discoverCommands(tab: Tab) {
   }
   return list
 }
-
-/** Withdraw only the native queue, never a pending daemon operation. */
-export async function takeBackQueued(tab: Tab): Promise<void> {
-  const grant = sessionAction(tab, 'dequeue')
-  const meta = tabMeta(tab)
-  if (!grant || getTab(tab.id) !== tab || !(meta?.steering?.length || meta?.followUp?.length)) return
-  const current = () => getTab(tab.id) === tab && sessionAction(tab, 'dequeue')?.key === grant.key
-  try {
-    const v = await call(Methods.SessionDequeue, grant.params)
-    // The queue update can remove the grant before this reply. Accept the
-    // admitted result only for the same subscription and grant generation.
-    const now = tabMeta(tab)
-    if (getTab(tab.id) !== tab || actionOwner(tab, 'dequeue')?.key !== grant.key ||
-        (!now?.actions?.dequeue && (now?.steering?.length || now?.followUp?.length))) return
-    const merged = mergeDraft(v, tab.draft)
-    if (merged !== tab.draft) setDraft(tab.id, merged)
-    ui.inputFocus++
-  } catch (e) {
-    if (current()) toast('error', t('Cannot take back queued messages: ', '无法取回排队消息：') + errorMessage(e))
-  }
-}
-
 
 // ---- subscribe / open ----
 
@@ -1123,7 +1083,7 @@ function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
   if (!patch) tab.actionVersions = {}
   if (tab.actionVersions && m?.actions && (!patch || patch.meta)) {
     const sameTarget = patch && previous && !previous.readOnly && previous.phase === m.phase &&
-      previous.bindingEpoch === m.bindingEpoch && previous.selectionVersion === m.selectionVersion
+      previous.bindingEpoch === m.bindingEpoch
     for (const name of Object.keys(m.actions) as (keyof SessionActions)[]) {
       if (m.actions[name] && !(sameTarget && previous?.actions?.[name])) tab.actionVersions[name] = ++actionVersion
     }
@@ -1210,8 +1170,7 @@ function sendFailed(tab: Tab, text: string, e: unknown, handoff = false): void {
 /**
  * send sends the text as a prompt. A draft becomes a session first
  * (session.new → session.subscribe → session.submit, strictly in order).
- * While the session is busy the message steers the run unless
- * \`behavior\` says otherwise. Returns false when nothing was sent.
+ * Only an explicit steer targets the running turn.
  */
 export async function send(id: string, text: string, opts: SendOptions = {}): Promise<boolean> {
   const tab = getTab(id)
@@ -1233,6 +1192,8 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   if (tab.session && tab.phase !== 'ready') return refuse(t('Syncing the session, please wait', '正在同步会话，请稍候'))
   const meta = tabMeta(tab)
   if (meta?.readOnly) return refuse(t('Read-only; cannot send', '只读，不能发送'))
+  const next = nextRoute(tab)
+  if (opts.behavior && !canSteer(tab, next)) return false
   const name = /^\/(\S+)/.exec(text.trimStart())?.[1]
   const owner = name && rt(tab).commandOwners?.get(name)
   if (owner && sessionAction(tab, 'commands')?.key !== owner) {
@@ -1246,6 +1207,19 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
     }
     void queryReceipt(tab, tab.receipt.operationId) // independent of the new submit
   }
+  // Only text steering can rely on the accepted turn without a catalog.
+  const { catalog, route, routeId, thinking, speed } = next
+  const usable = (opts.behavior === 'steer' && !images) || (route?.available && (!images || route.images))
+  if (!routeId || !usable) {
+    tab.draft = text
+    if (!catalog) return refuse(t('Load models in /model and retry · draft kept', '请在 /model 加载模型后重试 · 草稿已保留'))
+    if (images) return refuse(t('This route cannot accept images', '该路由不支持图片'))
+    if (!catalog.routes?.some(r => r.available)) return refuse(`${noUsableModels()}. ${checkModelHost()}`)
+    if (tab.handoffBackend) return refuse(t('Handoff target backend is unavailable. Choose a model in /model before sending.', '交接目标后端当前不可用，请在 /model 中重新选择模型后再发送。'))
+    return refuse(chooseModel())
+  }
+  // Freeze before creation: a catalog refresh must never change this send.
+  const settings = { routeId, backendId: route?.backendId, thinking: thinking || undefined, speed: opts.behavior ? undefined : speed }
   const handoff = !!tab.handoff
   tab.sending = true
   tab.pending = text
@@ -1254,7 +1228,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   delete tab.handoff
   // An idle next send shows its input until the native user item arrives.
   if (!meta?.busy && !opts.behavior) tab.firstEcho = { operationId: '', text, images, from: transcriptEnd(tab.snapshot) }
-  return submitOperation(tab, text, handoff, { ...opts, images }, owner)
+  return submitOperation(tab, text, handoff, settings, { ...opts, images }, owner)
 }
 
 // Keep recent high-water marks, but never evict a live or uncertain operation.
@@ -1309,7 +1283,7 @@ function mergeOperation(tab: Tab, op: OperationStatus, updateMembership = true) 
   if (own) tab.receipt = terminal(op) ? undefined : op
   resolveQueued(tab, op)
   pruneOperations(tab, op.operationId)
-  if (op.state === 'failed' && op.reason !== 'dequeued') toast('warning', failureMessage(op.reason))
+  if (op.state === 'failed') toast('warning', failureMessage(op.reason))
   return op
 }
 
@@ -1317,6 +1291,8 @@ const failureLabel = messages({
   interrupted: ['Turn interrupted (input delivered, not retried)', '轮次被中断（输入已送达，未重发）'],
   turn_failed: ['Turn failed (input delivered, not retried)', '轮次失败（输入已送达，未重发）'],
   unsupported_images: ['Choose a model that accepts images or remove the attachments.', '请选择支持图片的模型，或移除图片附件。'],
+  unsupported_speed: ['This model no longer supports the chosen speed.', '当前模型已不支持所选速度。'],
+  active_route_mismatch: ['The active turn changed before steering.', '发送引导前，当前轮次已改变。'],
   handoff_required: [
     'Cannot switch backends in an existing session. Use /handoff to prepare a draft on another backend.',
     '已有会话不能直接切换后端。请使用 /handoff 为其他后端准备交接草稿。',
@@ -1433,57 +1409,29 @@ export async function queryReceipt(tab: Tab, id = tab.receipt?.operationId) {
 function admissionRefusal(e: MoguError, submit: boolean) {
   if (e.local) return e.code === LocalCodes.NotConnected
   if ([Codes.BadRequest, Codes.ReadOnly, Codes.UnknownMethod].some(code => code === e.code)) return true
-  const knownReason = ['reconciliation_required','selection_conflict','queue_limit','unsupported_images',
-    'unsupported_intent','active_route_mismatch','unsupported_thinking','settings_pending','handoff_required',
+  const knownReason = ['reconciliation_required','queue_limit','unsupported_images',
+    'unsupported_intent','active_route_mismatch','unsupported_thinking','unsupported_speed','handoff_required',
     'route_unavailable','model_catalog_timeout','model_catalog_unavailable'].includes(e.reason)
   if (!submit) return e.code === Codes.NotFound || knownReason // unchanged session.new recovery
   if (e.code === Codes.Conflict || e.code === Codes.Busy) return true
   if (e.code === Codes.NotFound) return ['no such session','session closed','unknown session','record not found'].includes(e.message)
   if (e.code === Codes.Backend) return ['unknown backend instance','backend unavailable for execution'].includes(e.message)
   return e.code === Codes.Unavailable && (knownReason || [
-    'binding_closing','unlocated_cwd','identity_pending','binding_changed','logical_session_required',
+    'binding_closing','settings_pending','unlocated_cwd','identity_pending','binding_changed','logical_session_required',
     'history_unavailable','history_checkpoint_unverified','not_primary_store','unverified_identity','cwd_changed',
   ].includes(e.reason))
 }
 
-async function createSessionForTab(
-  tab: Tab,
-  images: Image[] | undefined,
-  check: () => void,
-  setAttempting: (v: boolean) => void,
-): Promise<ModelRoute> {
+async function createSessionForTab(tab: Tab, routeId: string, thinking: string | undefined, check: () => void) {
   const { cwd, projectCwd: project } = tab
-  const staged = { ...tab.staged }
-  // Move pending text, follow-up edits and images out of New before the
-  // first await. This local key is never sent to the daemon.
   rt(tab).defaultAtCreation = !project && !workspace.project ? chatCwd() || undefined : undefined
-  tab.creationId = 'preview-' + newOperationId()
-  persist()
-  const catalog = await call(Methods.ModelsPreview, { cwd })
-  check()
-  if (pinned.value || !isDraft(tab) || tab.receipt || !tab.sending ||
-      tab.projectCwd !== project || tab.cwd !== cwd) {
-    throw new Error(t('Worktree selection changed before sending', '发送前工作树选择已改变'))
-  }
-  const route = initialRoute(catalog, { staged, handoffBackend: tab.handoffBackend })
-  if (!route) {
-    if (!catalog.routes?.some(r => r.available)) {
-      throw new Error(`${noUsableModels()}. ${checkModelHost()}`)
-    }
-    if (tab.handoffBackend) {
-      throw new Error(t('Handoff target backend is unavailable. Choose a model in /model before sending.', '交接目标后端当前不可用，请在 /model 中重新选择模型后再发送。'))
-    }
-    throw new Error(chooseModel())
-  }
-  if (images?.length && !route.images) throw new Error(t('This route cannot accept images', '该路由不支持图片'))
   const creationId = newOperationId()
   tab.creationReleased = false
   tab.creationId = creationId
-  tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId: route.routeId }
+  tab.receipt = { operationId: creationId, logicalId: '', state: 'creating', routeId }
   persist()
-  setAttempting(true)
   const { session: info } = await call(Methods.SessionNew, {
-    cwd, projectCwd: project, creationId, routeId: route.routeId, thinking: preferredThinking(route, staged.thinking) || undefined,
+    cwd, projectCwd: project, creationId, routeId, thinking,
   })
   check()
   if (!info.logicalId || !info.session) throw new Error('missing creation identity')
@@ -1493,51 +1441,17 @@ async function createSessionForTab(
   tab.at = activity(info)
   tab.file = info.file || ''
   tab.session = info.session
-  tab.staged = {}
+  tab.staged = { routeId, thinking }
   delete tab.handoffBackend
   tab.creationId = undefined
   tab.receipt = undefined
-  setAttempting(false)
   follow(tab)
   persist()
-  await subscribeTab(tab)
-  check()
-  if (tab.snapshot?.meta.selectedRoute !== route.routeId || (info.selectionVersion ?? 0) !== (tab.snapshot.meta.selectionVersion ?? 0)) {
-    throw new Error(t('Selection changed before the first send', '首发前选择已改变'))
-  }
-  return route
 }
 
-async function authenticateHistoryRoute(tab: Tab, m: SessionMeta, check: () => void): Promise<ModelRoute> {
-  const session = tab.session
-  const version = m.selectionVersion ?? 0
-  const { routes } = await call(Methods.SessionModels, { session })
-  check()
-  const route = historyRoute(m, routes)
-  const now = tab.snapshot?.meta
-  if (!route || !now || tab.phase !== 'ready' || tab.session !== session || nextRoute(tab).routeId ||
-      now.logicalId !== m.logicalId || now.bindingEpoch !== m.bindingEpoch || now.thinking !== m.thinking ||
-      historyRoute(now, routes)?.routeId !== route.routeId || (now.selectionVersion ?? 0) !== version) {
-    throw new Error(t('Select an available model before sending', '请先选择可用模型再发送'))
-  }
-  return route
-}
-
-async function waitSubmitCatalog(tab: Tab, m: SessionMeta, key: string, routeId: string, required: boolean, check: () => void) {
-  const staged = tab.staged
-  const result = await (pendingPreview(tab) ?? loadPreview(tab))
-  check()
-  const now = tabMeta(tab)
-  if (key !== previewKey(tab) || tab.phase !== 'ready' || !now || now.logicalId !== m.logicalId ||
-      now.selectionVersion !== m.selectionVersion || now.selectedThinking !== m.selectedThinking ||
-      tab.staged !== staged || nextRoute(tab).routeId !== routeId) {
-    throw new Error(t('Selection changed before sending', '发送前选择已改变'))
-  }
-  if (required && !result) throw new Error(chooseModel())
-  return previews.value[key]
-}
-
-async function submitOperation(tab: Tab, text: string, handoff: boolean, { images, behavior, onSubmit }: SendOptions, commandOwner?: string): Promise<boolean> {
+async function submitOperation(tab: Tab, text: string, handoff: boolean,
+  { routeId, backendId, thinking, speed }: { routeId: string; backendId?: string; thinking?: string; speed?: string },
+  { images, behavior, onSubmit }: SendOptions, commandOwner?: string): Promise<boolean> {
   const gen = connection.generation
   const check = () => {
     if (getTab(tab.id) !== tab || gen !== connection.generation || !isOpen()) throw new Error('connection changed')
@@ -1545,46 +1459,26 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
   let attempting = false
   let submitted = ''
   try {
-    let model = tab.session ? undefined : await createSessionForTab(tab, images, check, v => { attempting = v })
-    const m = tab.snapshot?.meta
-    let { routeId, thinking } = nextRoute(tab)
-    // For imported sessions, authenticate the native route at send time.
-    if (m && !routeId && m.logicalId && m.logicalId === tab.logicalId && m.model?.id && !behavior) {
-      model = await authenticateHistoryRoute(tab, m, check)
-      routeId = model.routeId
-      thinking = m.thinking
-    }
-    if (!routeId || !m?.logicalId || m.logicalId !== tab.logicalId || tab.phase !== 'ready') {
-      throw new Error(t('Choose a route before sending', '发送前请选择路由'))
-    }
     const intent = behavior ?? 'next'
-    // Images and thinking are declarations of the actual submission route,
-    // including steering. A plain text send does not require a new lookup.
-    if (!model) {
-      const key = previewKey(tab)
-      const required = !!(images || thinking)
-      let catalog = previews.value[key]
-      const pending = pendingPreview(tab)
-      if ((required && (!catalog || pending)) || (intent === 'next' && !catalog && pending)) {
-        catalog = await waitSubmitCatalog(tab, m, key, routeId, required, check)
-      }
-      model = catalog?.routes?.find(r => r.routeId === routeId)
-      // Restored local preferences may predate the catalog. Never rewrite
-      // a peer's explicit shared selection to an unrelated default.
-      if (tab.staged.routeId && model?.available && thinking) thinking = preferredThinking(model, thinking)
+    if (!tab.session) {
+      if (!isDraft(tab) || tab.receipt) throw new Error(t('Session changed before sending', '发送前会话已改变'))
+      attempting = true
+      await createSessionForTab(tab, routeId, thinking, check)
+      attempting = false
+      await subscribeTab(tab)
+      check()
+      const owner = tabMeta(tab)?.source
+      if (owner && owner !== 'mixed' && owner !== backendId) throw new Error(chooseModel())
     }
-    if (tabMeta(tab)?.readOnly || (commandOwner && sessionAction(tab, 'commands')?.key !== commandOwner)) {
+    const m = tabMeta(tab)
+    if (!m?.logicalId || m.logicalId !== tab.logicalId || tab.phase !== 'ready') {
+      throw new Error(t('Session changed before sending', '发送前会话已改变'))
+    }
+    if (m.readOnly || (commandOwner && sessionAction(tab, 'commands')?.key !== commandOwner)) {
       throw new Error(t('Session permissions changed before sending', '发送前会话权限已改变'))
     }
-    if (images && (!model?.available || model.routeId !== routeId || !model.images)) {
-      throw new Error(t('This route cannot accept images', '该路由不支持图片'))
-    }
-    if (thinking && (!model?.available || model.routeId !== routeId || !model.thinking?.includes(thinking))) {
-      throw new Error(t('Cannot confirm this thinking level for the selected route', '所选路由未确认支持该思考档位'))
-    }
-    const speed = intent === 'next' && model?.routeId === routeId ? preferredSpeed(model) : undefined
     const operationId = newOperationId()
-    tab.receipt = { operationId, logicalId: m.logicalId, routeId, state: 'send_attempting' }
+    tab.receipt = { operationId, logicalId: m.logicalId, routeId, thinking, state: 'send_attempting' }
     submitted = operationId
     rt(tab).submittingId = operationId
     if (tab.firstEcho?.operationId === '') tab.firstEcho.operationId = operationId
@@ -1598,7 +1492,7 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
     persist()
     attempting = true
     const membership = tab.pendingIds
-    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, localRoute: true, ...(handoff ? { handoff: true } : {}), thinking: thinking ?? '', expectedSelectionVersion: m.selectionVersion ?? 0, session: tab.session, intent, text, images })
+    const op = await call(Methods.SessionSubmit, { speed, operationId, routeId, ...(handoff ? { handoff: true } : {}), thinking: thinking || undefined, session: tab.session, intent, text, images })
     check()
     if (op.logicalId !== m.logicalId || op.operationId !== operationId) throw new Error('receipt identity mismatch')
     attempting = false
@@ -1634,9 +1528,6 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean, { image
         if (!tab.operations?.get(submitted) || uncertain(tab.operations.get(submitted)!))
           toast('warning', t('Submit reply unavailable · input held for receipt check, not retried', '未收到提交应答 · 输入待核对回执，未重发'))
       } else {
-        // A late preview reply must not restore the input a second time after pagehide.
-        if (!tab.sending && tab.creationReleased) return false
-        if (tab.creationId && !tab.receipt && !attempting) releaseCreation(tab)
         sendFailed(tab, text, e, handoff)
       }
       persist()
@@ -1719,11 +1610,10 @@ function persist(removed?: Set<string>): void {
     if (!key && tab.creationId) {
       const data = savedDraft(tab, previousViews?.creations?.find(c => c.id === tab.creationId)?.data)
       if (hasDraft(data) || hasCreationImages(tab.creationId)) {
-        const preview = tab.sending && !tab.receipt
         creations.push({
           cwd: tab.cwd, projectCwd: tab.projectCwd, id: tab.creationId,
           ...(tab.handoffBackend ? { handoffBackend: tab.handoffBackend } : {}),
-          preview, released: !preview && tab.creationReleased, data,
+          released: tab.creationReleased, data,
         })
       }
       continue
@@ -1770,8 +1660,8 @@ function restore(info: DaemonInfo): void {
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
     stash.fresh = saved?.fresh
-    for (const {cwd, projectCwd, id, handoffBackend, released, preview, data} of saved?.creations ?? []) {
-      addTab({ cwd, ...(projectCwd && { projectCwd }), ...(handoffBackend && { handoffBackend }), creationId: id, creationReleased: released || preview }, data)
+    for (const {cwd, projectCwd, id, handoffBackend, released, data} of saved?.creations ?? []) {
+      addTab({ cwd, ...(projectCwd && { projectCwd }), ...(handoffBackend && { handoffBackend }), creationId: id, creationReleased: released }, data)
     }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
@@ -1978,10 +1868,6 @@ export const installSessionStore = once(() => {
   let timer: ReturnType<typeof setTimeout> | undefined
   onLeave(() => {
     clearTimeout(timer)
-    // Disconnect cancels preview before a creation request could be sent.
-    for (const tab of sessions.tabs) {
-      if (previewingCreation(tab)) releaseCreation(tab)
-    }
     persist()
   })
   watch(
@@ -1996,17 +1882,8 @@ export const installSessionStore = once(() => {
     },
   )
   if (typeof window !== 'undefined') {
-    window.addEventListener('pagehide', event => {
+    window.addEventListener('pagehide', () => {
       stopSweep()
-      if (!event.persisted) {
-        // Only a closing page gives up its unsent previews. Keep their exact
-        // destinations separate from New, even when the next page has a new owner.
-        for (const tab of sessions.tabs) {
-          if (!previewingCreation(tab)) continue
-          separateDraft(tab)
-          restoreDraft(tab, tab.pending, !!tab.pendingHandoff)
-        }
-      }
       persist()
     })
   }

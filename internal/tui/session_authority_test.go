@@ -18,7 +18,14 @@ func boundFixture(t *testing.T) (*Model, *fakeDaemon, *tab) {
 	m, d := modelFixture(t)
 	x := m.cur
 	x.session, x.logicalID, x.ready = "h", "L", true
-	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", SelectedRoute: "A", SelectionVersion: 7}
+	x.snapshot.Meta.SessionInfo = proto.SessionInfo{Session: "h", LogicalID: "L", Source: "cx", ActiveRoute: "A"}
+	return m, d, x
+}
+
+func boundWithModels(t *testing.T) (*Model, *fakeDaemon, *tab) {
+	t.Helper()
+	m, d, x := boundFixture(t)
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	return m, d, x
 }
 
@@ -41,20 +48,20 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 	x.snapshot.Meta.Busy, x.snapshot.Meta.SwitchState = true, "dispatching"
 	x.snapshot.Meta.Intents = []string{"next"}
 	d.on(proto.MethodSessionSubmit, replyToSubmit("completed", ""))
-	send := func(intent string) {
-		t.Helper()
-		x.editor.SetValue(intent + " text")
-		drain(t, m, m.send(false))
-		var p proto.SubmitParams
-		viewRequest(t, d, proto.MethodSessionSubmit, &p)
-		require.That(t, p.Session == "h" && p.RouteID == "A" && p.ExpectedSelectionVersion != nil && *p.ExpectedSelectionVersion == 7 && p.Intent == intent && p.Text == intent+" text" && x.editor.Value() == "", p)
-	}
-	send("next")
-	// Steering on the active selection does not depend on preview succeeding.
+	// Even plain text needs a confirmed route for the next turn.
+	x.editor.SetValue("next text")
+	drain(t, m, m.send(false))
+	noQueuedRequest(t, d)
+	require.That(t, !x.sending && x.editor.Value() == "next text" && strings.Contains(m.toast.text, "/model"), m.toast)
+
+	// Explicit steering uses the accepted turn, not the missing catalog.
 	meta := &x.snapshot.Meta
 	meta.SwitchState, meta.Intents = "", []string{"next", "steer"}
-	meta.File, meta.Source, meta.ActiveRoute = "/remote/session.jsonl", "pi", meta.SelectedRoute
-	send("steer")
+	meta.ActiveThinking = "high"
+	drain(t, m, m.send(true))
+	var p proto.SubmitParams
+	viewRequest(t, d, proto.MethodSessionSubmit, &p)
+	require.That(t, p.Session == "h" && p.RouteID == "A" && p.Intent == "steer" && p.Thinking == "high" && p.Speed == "" && p.Text == "next text" && x.editor.Value() == "", p)
 
 	// Missing capabilities cannot authorize an attachment, or pick a route for a new session.
 	x.images = []view.Image{{Data: "AQID", MimeType: "image/png"}}
@@ -135,7 +142,7 @@ func TestColdHideThenPeerRestoreReturnsToSidebar(t *testing.T) {
 }
 
 func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
-	m, d, x := boundFixture(t)
+	m, d, x := boundWithModels(t)
 	d.on(proto.MethodSessionSubmit, replyToSubmit("queued", ""))
 	x.editor.SetValue("old body")
 	drain(t, m, m.send(false))
@@ -166,7 +173,7 @@ func TestFreshMetaReleasesReceiptWithoutResending(t *testing.T) {
 }
 
 func TestLateSubmitReplyDoesNotOwnNewInput(t *testing.T) {
-	m, d, x := boundFixture(t)
+	m, d, x := boundWithModels(t)
 	d.on(proto.MethodSessionSubmit, replyToSubmit("accepted", ""))
 	x.editor.SetValue("first")
 	msg := m.send(false)()
@@ -202,14 +209,14 @@ func TestSubmitUnwrittenRestoresBody(t *testing.T) {
 	checkFailedSubmitDraft(t, body, body,
 		"not_accepted", "writer_unavailable", "writer_closed", "binding_changed", "route_unavailable",
 		"history_unavailable", "cleanup_pending", "preparation_failed", "writer_busy", "settings_unconfirmed",
-		"unsupported_thinking", "model_catalog_timeout", "model_catalog_unavailable")
+		"unsupported_thinking", "unsupported_speed", "active_route_mismatch", "model_catalog_timeout", "model_catalog_unavailable")
 }
 
 func checkFailedSubmitDraft(t *testing.T, body, want string, reasons ...string) {
 	t.Helper()
 	for _, reason := range reasons {
 		t.Run(reason, func(t *testing.T) {
-			m, d, x := boundFixture(t)
+			m, d, x := boundWithModels(t)
 			d.on(proto.MethodSessionSubmit, replyToSubmit("failed", reason))
 			x.editor.SetValue(body)
 			drain(t, m, m.send(false))

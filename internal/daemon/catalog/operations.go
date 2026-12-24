@@ -6,24 +6,18 @@ import (
 	"crypto/hmac"
 	"database/sql"
 	"errors"
-	"math"
 	"strings"
 	"time"
 	"unicode"
 )
 
-var (
-	ErrSelectionConflict = errors.New("selection_conflict")
-	ErrUnresolved        = errors.New("operation requires reconciliation")
-)
+var ErrUnresolved = errors.New("operation requires reconciliation")
 
 // Operation contains routing metadata only. Receipt is a native identifier,
 // never a response envelope. Kind and Intent are encoded together in the SQL
 // kind column; creation records have their own stages.
 type Operation struct {
-	LocalRoute                                                           bool // Registration option. The canonical fingerprint includes it.
 	ID, LogicalID, Kind, Route, Thinking, Intent, State, Receipt, Reason string
-	Version                                                              uint64
 	EvidenceAfter                                                        int64 // Native terminal evidence must postdate dispatch; registration until dispatched.
 }
 
@@ -31,36 +25,11 @@ func metadataToken(s string, max int) bool {
 	return valid(s, max) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-func (s *Store) SelectRoute(ctx context.Context, id, route, thinking string, expected uint64) (Logical, error) {
-	if id == "" || route == "" || !metadataToken(route, 8192) || !metadataToken(thinking, 256) {
-		return Logical{}, ErrConflict
-	}
-	if expected >= math.MaxInt64 {
-		return Logical{}, ErrSelectionConflict
-	}
-	var l Logical
-	err := s.write(ctx, func(tx *writeTx) error {
-		return tx.setSelection(&l, id, route, thinking, expected)
-	})
-	return committedValue(l, err)
-}
-
-// Update the shared choice only for the exact generation just read.
-func (tx *writeTx) setSelection(l *Logical, id, route, thinking string, expected uint64) error {
-	*l = tx.logical(id)
-	if l.SelectionVersion != expected {
-		return ErrSelectionConflict
-	}
-	tx.update(`UPDATE logical_sessions SET selected_route=?,selected_thinking=?,selection_version=selection_version+1 WHERE logical_id=? AND selection_version=?`, route, thinking, id, expected)
-	if tx.err == nil {
-		l.SelectedRoute, l.Thinking, l.SelectionVersion = route, thinking, expected+1
-	}
-	return tx.err
-}
-
-const opSelect = `SELECT operation_id,logical_id,kind,coalesce((SELECT dispatched FROM native_dispatch WHERE operation_id=operations.operation_id),created),route,thinking,expected_version,stage,native_receipt,error_category,request_digest,coalesce((SELECT c.result FROM client_creates c WHERE c.operation_id=operations.operation_id),''),EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id) FROM operations`
+const opSelect = `SELECT operation_id,logical_id,kind,coalesce((SELECT dispatched FROM native_dispatch WHERE operation_id=operations.operation_id),created),route,thinking,stage,native_receipt,error_category,request_digest,coalesce((SELECT c.result FROM client_creates c WHERE c.operation_id=operations.operation_id),''),EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id) FROM operations`
 const unconfirmedCreate = `EXISTS(SELECT 1 FROM client_creates c WHERE c.operation_id=operations.operation_id AND c.result<>'opened')`
 const unresolvedSubmit = `(stage='unknown' OR (stage='accepted' AND error_category='terminal_unknown'))`
+
+// Include retired ledger rows in recovery and delivery fences, never in admission.
 const submitKinds = `('submit:next','submit:steer','submit:followUp')`
 
 func scanOperation(r row) (Operation, []byte, error) {
@@ -68,7 +37,7 @@ func scanOperation(r row) (Operation, []byte, error) {
 	var digest []byte
 	var createResult string
 	var fenced bool
-	if err := r.Scan(&op.ID, &op.LogicalID, &op.Kind, &op.EvidenceAfter, &op.Route, &op.Thinking, &op.Version, &op.State, &op.Receipt, &op.Reason, &digest, &createResult, &fenced); err != nil {
+	if err := r.Scan(&op.ID, &op.LogicalID, &op.Kind, &op.EvidenceAfter, &op.Route, &op.Thinking, &op.State, &op.Receipt, &op.Reason, &digest, &createResult, &fenced); err != nil {
 		return Operation{}, nil, err
 	}
 	if op.Kind == "create" {
@@ -86,7 +55,7 @@ func scanOperation(r row) (Operation, []byte, error) {
 		op.Receipt = "" // Internal lease evidence is not a client-facing native receipt.
 	} else {
 		k, i, _ := strings.Cut(op.Kind, ":")
-		if k != "submit" || !isIntent(i) {
+		if k != "submit" || !isIntent(i) && i != "followUp" {
 			return Operation{}, nil, ErrConflict
 		}
 		op.Kind, op.Intent = k, i
@@ -98,7 +67,7 @@ func operation(r row) (Operation, error) {
 	return op, err
 }
 
-func isIntent(i string) bool { return i == "next" || i == "steer" || i == "followUp" }
+func isIntent(i string) bool { return i == "next" || i == "steer" }
 
 const operationByID = opSelect + ` WHERE operation_id=?`
 
@@ -114,18 +83,14 @@ func (s *Store) Operation(ctx context.Context, id string) (Operation, error) {
 
 func (prev Operation) matchesSubmit(op Operation, sum, digest []byte) bool {
 	return prev.Kind == "submit" && prev.LogicalID == op.LogicalID && prev.Route == op.Route &&
-		prev.Thinking == op.Thinking && prev.Intent == op.Intent && prev.Version == op.Version && hmac.Equal(sum, digest)
+		prev.Thinking == op.Thinking && prev.Intent == op.Intent && hmac.Equal(sum, digest)
 }
 
 // LookupSubmission authenticates a replay without opening a write transaction.
-// A later shared selection must not change the original thinking level.
 func (s *Store) LookupSubmission(ctx context.Context, op Operation, fingerprint []byte) (Operation, error) {
 	prev, sum, err := scanOperation(s.rd.QueryRowContext(ctx, operationByID, op.ID))
 	if err != nil {
 		return Operation{}, err
-	}
-	if !op.LocalRoute {
-		op.Thinking = prev.Thinking
 	}
 	if !prev.matchesSubmit(op, sum, s.Digest(fingerprint)) {
 		return Operation{}, ErrConflict
@@ -161,13 +126,10 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		l := tx.logical(op.LogicalID)
-		if !op.LocalRoute && (l.SelectionVersion != op.Version || l.SelectedRoute != op.Route || l.Thinking != op.Thinking) {
-			return ErrSelectionConflict
-		}
+		tx.require(true, sql.ErrNoRows, `SELECT EXISTS(SELECT 1 FROM logical_sessions WHERE logical_id=?)`, op.LogicalID)
 		tx.requireResolved(op.LogicalID)
 		now := time.Now().UnixMilli()
-		tx.exec(`INSERT INTO operations(operation_id,logical_id,kind,route,thinking,expected_version,stage,request_digest,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)`, op.ID, op.LogicalID, "submit:"+op.Intent, op.Route, op.Thinking, op.Version, op.State, digest, now, now)
+		tx.exec(`INSERT INTO operations(operation_id,logical_id,kind,route,thinking,stage,request_digest,created,updated) VALUES(?,?,?,?,?,?,?,?,?)`, op.ID, op.LogicalID, "submit:"+op.Intent, op.Route, op.Thinking, op.State, digest, now, now)
 		op.EvidenceAfter = now
 		saved, fresh = op, true
 		return tx.err

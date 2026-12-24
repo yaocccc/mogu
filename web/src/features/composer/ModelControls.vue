@@ -3,14 +3,12 @@ import { computed, ref, watch } from 'vue'
 import type { Tab } from '@/stores/sessions'
 import { tabMeta } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
-import { daemon } from '@/stores/daemon'
 import { ui } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { Icon, Popover } from '@/ui'
-import { bindingKey, nextRoute, preferredThinking, routeLabel as oneLine, sessionRoutes } from '@/stores/routes'
+import { bindingKey, nextRoute, routeLabel as oneLine, sessionRoutes } from '@/stores/routes'
 import RoutePanel from './RoutePanel.vue'
-import { fastRow, fastSuffix } from './models'
-import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey, selectedModelRoute } from './state'
+import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKey } from './state'
 
 /**
  * One trigger summarizes the backend (when there are several), model, thinking
@@ -32,19 +30,9 @@ watch(
 
 const rawRoutes = computed(() => preview.value?.routes ?? [])
 const routes = computed(() => sessionRoutes(props.tab, rawRoutes.value))
-const selected = computed(() => selectedModelRoute(props.tab))
-const fast = computed(() => {
-  const route = selected.value
-  if (!route?.sharedSpeed) return nativeSpeedRow(props.tab, route)
-  const m = meta.value
-  const owner = routes.value.find(r => r.routeId === m?.activeRoute)?.backendId ?? m?.source
-  // A live owner may not have confirmed the desired level yet.
-  const value = m?.phase === 'live' && owner === route.backendId
-    ? m.speed
-    : daemon.speeds.get(route.backendId)?.level
-  return fastRow(route, value)
-})
 const next = computed(() => nextRoute(props.tab))
+const selected = computed(() => next.value.route)
+const fast = computed(() => nativeSpeedRow(props.tab, next.value))
 const switched = computed(() => !!meta.value?.activeRoute && !!next.value.routeId &&
   meta.value.activeRoute !== next.value.routeId)
 // A single backend is not named: every model belongs to it.
@@ -65,34 +53,28 @@ const backend = computed(() => {
 const currentLabel = computed(() => {
   const m = meta.value
   if (!m?.activeRoute || !next.value.routeId) return ''
-  const level = oneLine(m.thinking)
-  if (!switched.value) return next.value.thinking && level !== next.value.thinking ? level : ''
+  const level = [oneLine(m.thinking), oneLine(m.speed)].filter(Boolean).join(' · ')
+  if (!switched.value && (!m.model?.id || m.model.id === modelId.value)) {
+    return (next.value.thinking && m.thinking !== next.value.thinking) || (m.speed && m.speed !== fast.value?.value) ? level : ''
+  }
   const r = routes.value.find(r => r.routeId === m.activeRoute)
   const name = several.value ? oneLine(r?.backendName) || oneLine(r?.backendId) || oneLine(m.source) : ''
-  return [name, oneLine(r?.model), level].filter(Boolean).join(' · ')
+  return [name, oneLine(m.model?.id || r?.model), level].filter(Boolean).join(' · ')
 })
 const modelId = computed(() => {
 
   if (selected.value) return oneLine(selected.value.model)
+  if (switched.value) return oneLine(next.value.routeId)
   return oneLine(meta.value?.model?.id || meta.value?.model?.name)
 })
 const bolts = computed(() => fast.value?.value === 'ultrafast' ? 2 : fast.value?.value === 'fast' ? 1 : 0)
-const multiplier = computed(() => {
-  const row = fast.value
-  if (!row || !fastSuffix(row.value)) return ''
-  return row.chooseNative ? row.value : fastSuffix(row.value)
-})
-const thinking = computed(() => {
-  if (!modelId.value) return ''
-
-  if (!props.tab?.session && selected.value) {
-    return preferredThinking(selected.value, props.tab?.staged.thinking)
-  }
-  return next.value.thinking ?? (switched.value ? '' : meta.value?.thinking || '')
-})
+// A live reading can label the current model, but isn't a requested effort.
+const thinking = computed(() => modelId.value
+  ? next.value.thinking ?? (switched.value ? '' : meta.value?.thinking || '')
+  : '')
 const selection = computed(() => [
   backend.value, modelId.value,
-  oneLine(thinking.value), multiplier.value,
+  oneLine(thinking.value), fast.value?.value === 'auto' ? '' : fast.value?.value,
 ].filter(Boolean).join(' · '))
 const details = computed(() => currentLabel.value
   ? t('Next', '下轮') + ': ' + selection.value + '\n' + t('Current', '当前') + ': ' + currentLabel.value

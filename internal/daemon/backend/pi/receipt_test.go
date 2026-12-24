@@ -28,17 +28,23 @@ held = None
 for line in sys.stdin:
     q = json.loads(line); typ = q['type']
     r = dict(type='response', id=q['id'], command=typ, success=True)
-    if typ == 'get_state': r['data'] = dict(sessionFile=path, sessionId='seed-id')
+    if typ == 'get_state': r['data'] = dict(sessionFile=path, sessionId='seed-id', isStreaming=False, isCompacting=False, pendingMessageCount=0)
+    if typ == 'get_state' and (root/'activity').exists():
+        r['data'].update(json.loads((root/'activity').read_text()))
     if typ == 'prompt':
+        assert 'streamingBehavior' not in q
         msg = q['message']
+        (root/msg).write_text(q['id'])
         r['data'] = {'disposition':'started'}
         if msg in ('handled', 'queued', 'started'):
-            (root/msg).write_text(q['id'])
             r['data']['disposition'] = msg
         if msg == 'new-mode': r['data']['disposition'] = 'future'
         if msg == 'absent-disposition': del r['data']
         with (root/'prompts').open('a') as out: print(msg, file=out)
         if msg == 'held': held = r; continue
+        if msg == 'truncated':
+            print(json.dumps(r).split('"data":')[0]+'"data":', flush=True)
+            continue
         if msg == 'missing': del r['success']
         if msg == 'null': r['success'] = None
         if msg == 'string': r['success'] = 'false'
@@ -63,20 +69,36 @@ func TestMultiBackendPiCorrelatedReceipt(t *testing.T) {
 	defer cancel()
 	b := f.resume(t, ctx)
 	defer b.Close()
+	for _, activity := range []string{
+		`{"isStreaming":true}`, `{"isCompacting":true}`, `{"pendingMessageCount":1}`,
+		`{"isStreaming":null}`, `{"pendingMessageCount":-1}`, `{"PendingMessageCount":0}`,
+		`{"steering":["private"]}`, `{"followUp":["private"]}`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(f.root, "activity"), []byte(activity), 0600))
+		require.That(t, b.(driver.NextChecker).CheckNext(ctx) != nil, "preflight accepted", activity)
+		r, err := b.Send(ctx, driver.Input{OperationID: "blocked", Text: "blocked"})
+		require.That(t, r.State == driver.NotWritten && (errors.Is(err, driver.ErrBusy) || errors.Is(err, driver.ErrUnavailable)), activity, r, err)
+	}
+	require.NoError(t, os.Remove(filepath.Join(f.root, "activity")))
 	var expected []string
 	for _, tc := range []struct {
 		name  string
 		state driver.Delivery
 	}{
-		{"missing", driver.Unknown}, {"null", driver.Unknown}, {"string", driver.Unknown},
+		{"truncated", driver.Unknown}, {"missing", driver.Unknown}, {"null", driver.Unknown}, {"string", driver.Unknown},
 		{"wrong", driver.Unknown}, {"wrong-positive", driver.Unknown}, {"null-command", driver.Unknown},
-		{"new-mode", driver.Unknown}, {"absent-disposition", driver.Unknown}, {"rejected", driver.Rejected}, {"omitted-command", driver.Accepted},
+		{"queued", driver.Unknown}, {"new-mode", driver.Unknown}, {"absent-disposition", driver.Unknown}, {"rejected", driver.Rejected}, {"omitted-command", driver.Accepted},
 	} {
 		r, e := b.Send(ctx, driver.Input{OperationID: tc.name, Text: tc.name})
 		require.Thatf(t, r.State == tc.state && errors.Is(e, driver.ErrDeliveryUnknown) == (tc.state == driver.Unknown) && (e == nil) == (tc.state == driver.Accepted), "%s: %v, %v", tc.name, r, e)
+		if tc.state == driver.Unknown {
+			id, err := os.ReadFile(filepath.Join(f.root, tc.name))
+			require.NoError(t, err)
+			require.That(t, len(id) > 0 && r.AckID == string(id) && r.Disposition == "", tc.name, r)
+		}
 		expected = append(expected, tc.name)
 	}
-	for _, mode := range []string{"started", "queued", "handled"} {
+	for _, mode := range []string{"started", "handled"} {
 		r, e := b.Send(ctx, driver.Input{OperationID: mode, Text: mode})
 		require.NoError(t, e)
 		id, err := os.ReadFile(filepath.Join(f.root, mode))

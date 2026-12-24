@@ -6,8 +6,9 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-func TestConflictingDisposition(t *testing.T) {
+func TestUnexpectedOrConflictingDisposition(t *testing.T) {
 	for _, raw := range []string{
+		`{"disposition":"queued"}`,
 		`{"disposition":"queued","disposition":"handled"}`,
 		`{"disposition":"started","Disposition":"queued"}`,
 	} {

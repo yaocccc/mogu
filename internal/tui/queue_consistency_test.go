@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -10,61 +9,76 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestTUIRoutedIntentMatrix(t *testing.T) {
-	cases := []struct {
-		name             string
-		busy             bool
-		activeRoute      string
-		selectedRoute    string
-		selectedThinking string
-		localRoute       string
-		localThinking    string
-		intents          []string
-		follow           bool
-		want             string
-	}{
-		{name: "idle enter next", busy: false, activeRoute: "A", selectedRoute: "A", intents: []string{"next"}, want: "next"},
-		{name: "idle enter blocked empty", busy: false, activeRoute: "A", selectedRoute: "A", intents: []string{}, want: ""},
-		{name: "idle enter nil intents", busy: false, activeRoute: "A", selectedRoute: "A", intents: nil, want: "next"},
-		{name: "busy enter steer over next and followUp", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"next", "steer", "followUp"}, want: "steer"},
-		{name: "busy enter steer over next", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"steer", "next"}, want: "steer"},
-		{name: "busy enter next when steer unsupported", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"next"}, want: "next"},
-		{name: "busy enter followUp fallback matches web", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"followUp"}, want: "followUp"},
-		{name: "busy enter empty intents refused", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{}, want: ""},
-		{name: "busy alt+enter explicit followUp", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"next", "steer", "followUp"}, follow: true, want: "followUp"},
-		{name: "busy alt+enter falls back to next", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"steer", "next"}, follow: true, want: "next"},
-		{name: "busy alt+enter steer only refused", busy: true, activeRoute: "A", selectedRoute: "A", intents: []string{"steer"}, follow: true, want: ""},
-		{name: "local route change forces next on enter", busy: true, activeRoute: "A", selectedRoute: "A", localRoute: "B", intents: []string{"steer", "followUp", "next"}, want: "next"},
-		{name: "local route change forces next on alt+enter", busy: true, activeRoute: "A", selectedRoute: "A", localRoute: "B", intents: []string{"steer", "followUp", "next"}, follow: true, want: "next"},
-		{name: "local thinking change forces next", busy: true, activeRoute: "A", selectedRoute: "A", selectedThinking: "low", localRoute: "A", localThinking: "high", intents: []string{"steer", "followUp", "next"}, want: "next"},
-		{name: "shared route mismatch forces next", busy: true, activeRoute: "A", selectedRoute: "B", intents: []string{"steer", "next"}, want: "next"},
-		{name: "empty active route with selected route forces next", busy: true, activeRoute: "", selectedRoute: "A", intents: []string{"steer", "next"}, want: "next"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			x := newTab()
-			x.localRoute, x.localThinking = tc.localRoute, tc.localThinking
-			x.snapshot.Meta = proto.SessionMeta{
-				Busy:    tc.busy,
-				Intents: slices.Clone(tc.intents),
-				SessionInfo: proto.SessionInfo{
-					ActiveRoute:      tc.activeRoute,
-					SelectedRoute:    tc.selectedRoute,
-					SelectedThinking: tc.selectedThinking,
-				},
+func TestPlainSendAlwaysNext(t *testing.T) {
+	for _, tc := range []string{"idle", "busy", "slash prompt", "only steer offered", "thinking mismatch"} {
+		t.Run(tc, func(t *testing.T) {
+			m, d := modelFixture(t)
+			x := focusLive(t, m, d, "a")
+			s := &x.snapshot.Meta
+			s.Busy, s.Intents = tc != "idle", []string{"next", "steer"}
+			draft := "ordinary"
+			switch tc {
+			case "only steer offered":
+				s.Intents = []string{"steer"}
+			case "slash prompt":
+				draft = "/custom-prompt words"
+			case "thinking mismatch":
+				s.ActiveThinking = "other"
 			}
-			got := routedIntent(x, tc.follow)
-			require.Thatf(t, got == tc.want, "routedIntent(%s) = %q, want %q", tc.name, got, tc.want)
+			x.editor.SetValue(draft)
+			press(t, m, key(tea.KeyEnter))
+			var p proto.SubmitParams
+			expect(t, d, proto.MethodSessionSubmit, &p)
+			require.That(t, p.Intent == "next" && p.OperationID != "" && p.Text == draft && p.Session == x.session && x.editor.Value() == "", p)
+			noQueuedRequest(t, d)
 		})
 	}
 }
 
-func TestTUIQueueCancelDequeueReadOnlyAndSessionScope(t *testing.T) {
+func TestExplicitSteerGates(t *testing.T) {
+	for _, tc := range []string{"new", "idle", "not offered", "route", "thinking", "read only", "syncing", "command", "no active route"} {
+		t.Run(tc, func(t *testing.T) {
+			m, d := modelFixture(t)
+			x := m.cur
+			if tc != "new" {
+				x = focusLive(t, m, d, "a")
+			}
+			s := &x.snapshot.Meta
+			s.Busy, s.Intents, s.ActiveRoute, s.ActiveThinking = true, []string{"next", "steer"}, "A", "low"
+			x.nextRouteID, x.nextThinking = "A", "low"
+			draft := "keep [image1]"
+			switch tc {
+			case "idle":
+				s.Busy = false
+			case "not offered":
+				s.Intents = []string{"next"}
+			case "route":
+				x.nextRouteID = "B"
+			case "thinking":
+				x.nextThinking = "high"
+			case "read only":
+				s.ReadOnly = true
+			case "syncing":
+				x.ready = false
+			case "command":
+				draft = "/help [image1]"
+			case "no active route":
+				s.ActiveRoute = ""
+			}
+			x.editor.SetValue(draft)
+			x.images = append(x.images, imgA)
+			press(t, m, key(tea.KeyEnter, tea.ModAlt))
+			noQueuedRequest(t, d)
+			require.That(t, x.editor.Value() == draft && len(x.images) == 1 && x.images[0] == imgA && !x.sending && !x.creating && m.cur == x && len(m.modals) == 0, "steer consumed draft or started action")
+		})
+	}
+}
+
+func TestTUIQueueCancelReadOnlyAndSessionScope(t *testing.T) {
 	m, d, x := ownerFixture(t)
 	x.logicalID = "L"
 	x.snapshot.Meta.LogicalID = "L"
-	x.snapshot.Meta.Actions.Dequeue = true
-	x.snapshot.Meta.Steering = []string{"native-steer"}
+	x.unsent = map[string]echo{"different-id": {draft: "my queued next", source: "L"}}
 	x.snapshot.Meta.PendingOperations = []proto.OperationStatus{
 		{OperationID: "foreign-q", LogicalID: "OTHER", State: "queued", Seq: 2},
 		{OperationID: "local-q", LogicalID: "L", State: "queued", Seq: 2},
@@ -80,32 +94,27 @@ func TestTUIQueueCancelDequeueReadOnlyAndSessionScope(t *testing.T) {
 	// ReadOnly suppresses local cancel shortcut and hint.
 	x.snapshot.Meta.ReadOnly = true
 	rows := strings.Join(m.queueLines(x, 80), "\n")
-	require.That(t, strings.Contains(rows, "my queued next") && !strings.Contains(rows, m.keyLabel("app.message.dequeue")), rows)
-	press(t, m, dequeueKey(m))
+	require.That(t, strings.Contains(rows, "my queued next") && !strings.Contains(rows, m.keyLabel("app.message.cancelPending")), rows)
+	press(t, m, key(tea.KeyUp, tea.ModAlt))
 	noQueuedRequest(t, d)
 
-	// Writable: Alt+Up cancels Mogu InputQueue head first (never calling session.dequeue).
 	x.snapshot.Meta.ReadOnly = false
 	d.on(proto.MethodSessionCancelPending, func(proto.Frame) (any, *proto.Error) {
 		return proto.OperationStatus{OperationID: "local-q", LogicalID: "L", State: "cancelled", Seq: 8}, nil
 	})
-	press(t, m, dequeueKey(m))
+	press(t, m, key(tea.KeyUp, tea.ModAlt))
 	var cancelRef proto.OperationRef
 	expect(t, d, proto.MethodSessionCancelPending, &cancelRef)
 	require.That(t, cancelRef.Session == x.session && cancelRef.OperationID == "local-q", cancelRef)
 	noQueuedRequest(t, d)
 
-	// Once local InputQueue is empty (only foreign op remains), Alt+Up withdraws native queue.
 	patchMeta(t, m, x.session, func(s *proto.SessionMeta) {
 		s.PendingOperations = []proto.OperationStatus{{OperationID: "foreign-q", LogicalID: "OTHER", State: "queued", Seq: 2}}
 		s.QueuedPreviews = nil
-		s.Actions.Dequeue = true
 	})
-	require.That(t, !x.hasQueuedNext())
-	d.on(proto.MethodSessionDequeue, fixedReply(proto.DequeueResult{Steering: []string{"native-steer"}}, nil))
-	press(t, m, dequeueKey(m))
-	onlyOwnerAction(t, d, x, proto.MethodSessionDequeue)
-	require.That(t, x.editor.Value() == "native-steer", x.editor.Value())
+	press(t, m, key(tea.KeyUp, tea.ModAlt))
+	noQueuedRequest(t, d)
+	require.That(t, x.editor.Value() == "", "restored a foreign preview")
 }
 
 func TestTUIStopWithPendingAndResumeAfterPause(t *testing.T) {

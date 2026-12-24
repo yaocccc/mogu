@@ -22,7 +22,7 @@ type piScenarioRun struct {
 	edgeFixture
 	t        *testing.T
 	h        string
-	v        uint64
+	thinking string
 	second   string
 	owner    daemon.BackendConfig
 	observer *wire
@@ -62,7 +62,7 @@ func piScenarioDaemon(t *testing.T, scenario string, index int) *piScenarioRun {
 		if r.BackendID != owner || !r.Available {
 			continue
 		}
-		require.That(t, !r.SharedSpeed && len(r.Speeds) == 0, r)
+		require.That(t, len(r.Speeds) == 0, r)
 		switch r.Model {
 		case "fixture-model":
 			p.pi = r.RouteID
@@ -84,7 +84,7 @@ func piScenarioFixture(t *testing.T, scenario string, index int) *piScenarioRun 
 	p.path = p.s.ExecutionPath(i.Session)
 	p.watch(i.Session)
 	m := p.view.Meta
-	require.That(t, m.SelectedRoute == p.pi && m.LogicalID != "" && m.LogicalID == i.LogicalID, m)
+	require.That(t, m.LogicalID != "" && m.LogicalID == i.LogicalID, m)
 	return p
 }
 
@@ -92,7 +92,6 @@ func (p *piScenarioRun) watch(h string) json.RawMessage {
 	p.h = h
 	var raw json.RawMessage
 	p.view, raw = p.snapshot(p.observer)
-	p.v = p.view.Meta.SelectionVersion
 	p.observer.events = nil
 	return raw
 }
@@ -195,7 +194,7 @@ func (p *piScenarioRun) call(method string, params, result any) *proto.Error {
 func (p *piScenarioRun) submit(id, intent, text string) (proto.OperationStatus, *proto.Error) {
 	var op proto.OperationStatus
 	err := p.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: p.h, RouteID: p.pi,
-		ExpectedSelectionVersion: &p.v, OperationID: id, Intent: intent, Text: text}, &op)
+		OperationID: id, Intent: intent, Text: text}, &op)
 	return op, err
 }
 
@@ -222,7 +221,7 @@ func (p *piScenarioRun) hold() {
 	// published identity rather than racing the draft's background probe.
 	p.emit(`{"type":"entry_appended"}`)
 	p.w.until(p.h, 5*time.Second, func(s proto.Snapshot) bool {
-		return s.Meta.Availability == "available" && s.Meta.Busy && slices.Contains(s.Meta.Intents, "steer")
+		return s.Meta.Availability == "available" && s.Meta.Busy && slices.Equal(s.Meta.Intents, []string{"next"})
 	})
 }
 
@@ -237,7 +236,7 @@ func (p *piScenarioRun) historyReady(s proto.Snapshot, user, last int) bool {
 	if s.Meta.Busy || len(s.Items) < user || s.Items[len(s.Items)-1].MessageIndex != last {
 		return false
 	}
-	// From the second turn on this fixture has a confirmed selection.
+	// From the second turn on this fixture has verified native settings.
 	// Settlement may precede the asynchronous eligibility readback.
 	if user > 1 && (!s.Meta.Actions.Commands || !s.Meta.Actions.Compact || !s.Meta.Actions.CompactInstructions) {
 		return false
@@ -256,7 +255,7 @@ func (p *piScenarioRun) turnAt(id, text string, user int) proto.Snapshot {
 	p.t.Helper()
 	var op proto.OperationStatus
 	err := p.call(proto.MethodSessionSubmit, proto.SubmitParams{Session: p.h, RouteID: p.pi,
-		ExpectedSelectionVersion: &p.v, OperationID: id, Intent: "next", Text: text}, &op)
+		Thinking: p.thinking, OperationID: id, Intent: "next", Text: text}, &op)
 	require.That(p.t, err == nil && op.State == "accepted", err, op)
 	p.awaitOp(id, "completed")
 	s := p.check(id, func(s proto.Snapshot) bool {
@@ -357,10 +356,7 @@ func (p *piScenarioRun) compact() {
 }
 
 func (p *piScenarioRun) model() {
-	var selection proto.SelectionResult
-	err := p.call(proto.MethodSessionSelectRoute, proto.SelectRouteParams{Session: p.h, RouteID: p.second, Thinking: "low", ExpectedSelectionVersion: &p.v}, &selection)
-	require.That(p.t, err == nil, err)
-	p.pi, p.v = p.second, selection.SelectionVersion
+	p.pi, p.thinking = p.second, "low"
 	m := p.turn("switch", "check model").Meta
 	applied := p.journal("settings_at_prompt")
 	require.That(p.t, len(applied) == 1 && applied[0]["model"] == "fixture-second" && applied[0]["thinking"] == "low", applied)

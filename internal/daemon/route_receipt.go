@@ -130,12 +130,6 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 		state = "failed"
 		reason = cmp.Or(reason, "not_accepted")
 	case driver.Accepted:
-		if r.TurnID == "" && r.Disposition == driver.Started && j.op.Intent != "next" {
-			h.routes.startedAck(j.op.ID)
-		}
-		if r.Disposition == driver.Queued && j.op.Intent != "next" {
-			h.routes.nativeQueue.track(j.op.ID, j.v.Text)
-		}
 		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
 		state = "accepted"
 	}
@@ -184,40 +178,19 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	j.respond(statusOf(j.op), e)
 	h.publish()
 }
-func (h *handle) finishRouteOps(turn string, ok bool, ops, remaining []catalog.Operation) {
-	reason := ""
+func (h *handle) finishRouteOps(turn string, ok bool) {
+	ops := h.routes.turns[turn]
+	delete(h.routes.turns, turn)
+	if len(h.routes.turns) == 0 {
+		h.endRouteWork()
+	}
+	to, reason := "completed", ""
 	if !ok {
-		reason = "turn_failed"
+		to, reason = "failed", "turn_failed"
 		h.routes.paused = true
-	}
-	for _, op := range ops {
-		h.finishNotice(op.ID, turn, ok)
-	}
-	h.settleRouteOps(turn, reason, ops, remaining)
-}
-func (h *handle) settleRouteOps(turn, reason string, ops, remaining []catalog.Operation) {
-	if len(remaining) == 0 {
-		delete(h.routes.turns, turn)
-		if len(h.routes.turns) == 0 {
-			h.endRouteWork()
-		}
-	} else {
-		h.routes.turns[turn] = remaining
-	}
-	to := "completed"
-	switch reason {
-	case "":
-	case "terminal_unknown":
-		to = "accepted"
-		h.routes.paused = true
-	default:
-		to = "failed"
 	}
 	for _, o := range ops {
-		h.routes.nativeQueue.forget(o.ID)
-		if h.routes.startedInput == o.ID {
-			h.routes.startedInput = ""
-		}
+		h.finishNotice(o.ID, turn, ok)
 		if e := h.writeTerminal(&routeInput{op: o}, to, o.Receipt, reason); e != nil {
 			h.routes.paused = true
 		}
@@ -295,11 +268,7 @@ func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
 	defer h.routes.discardUnacceptedDisplay()
 	h.routes.notice = nil
-	h.routes.nativeQueue.clear()
-	if h.routes.control.phase == controlWithdrawal {
-		h.routes.control = routeControl{}
-	}
-	h.clearRouteSettlement()
+	h.routes.settle = nil
 	if d := h.routes.acceptedDebt; d != nil && d.mode != awaitLateReceipt {
 		d.detach()
 		h.retryAccepted()

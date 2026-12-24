@@ -108,8 +108,7 @@ func defaultTitle(text string) string {
 }
 func (h *handle) meta() proto.SessionMeta {
 	s := &h.state
-	routeBusy, compacting, stopped := h.routeDisplayBusy()
-	p := h.routes.settle
+	routeBusy, compacting := h.routeDisplayBusy()
 	status := proto.StatusIdle
 	switch {
 	case routeBusy:
@@ -121,7 +120,7 @@ func (h *handle) meta() proto.SessionMeta {
 	title, hasStableUser := h.sessionTitle()
 	m := proto.SessionMeta{SwitchState: sw, Intents: intents,
 		PendingOperations: h.routes.pending, QueuedPreviews: h.routes.queue.previews(h.snapshot.Meta.QueuedPreviews), QueuePaused: h.routes.paused,
-		SessionInfo: proto.SessionInfo{SelectedRoute: h.routes.selected, SelectedThinking: h.routes.thinking, SelectionVersion: h.routes.version, ActiveRoute: h.routes.active, BindingEpoch: h.routes.epoch,
+		SessionInfo: proto.SessionInfo{ActiveRoute: h.routes.active, ActiveThinking: h.routes.activeThinking, BindingEpoch: h.routes.epoch,
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd, ProjectCwd: h.projectCWD,
 			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, Availability: h.availability,
 			Name: s.Name, Title: title, Phase: h.phase, Status: status,
@@ -134,10 +133,6 @@ func (h *handle) meta() proto.SessionMeta {
 	}
 	h.interaction.project(&m)
 	h.routes.live.project(&m)
-	if stopped && p.stopQueue != nil {
-		// A post-settlement stats refresh may omit retained steering.
-		m.Steering, m.FollowUp = slices.Clone(p.stopQueue.Steering), slices.Clone(p.stopQueue.FollowUp)
-	}
 	if f := h.routes.live.frame; f != nil && f.Title != "" && strings.TrimSpace(s.Name) == "" && !hasStableUser {
 		m.Title = h.cachedDefaultTitle(f.Title)
 	}
@@ -263,8 +258,7 @@ func sameSessionMeta(a, b *proto.SessionMeta) bool {
 		a.SwitchState == b.SwitchState && a.Model == b.Model && a.Thinking == b.Thinking &&
 		a.Speed == b.Speed && a.Working == b.Working && a.MessageCount == b.MessageCount &&
 		sameStats(&a.Stats, &b.Stats) && samePtr(a.Git, b.Git) &&
-		sameSliceStrict(a.Intents, b.Intents) && sameSliceStrict(a.Steering, b.Steering) &&
-		sameSliceStrict(a.FollowUp, b.FollowUp) && sameSliceStrict(a.PendingOperations, b.PendingOperations) &&
+		sameSliceStrict(a.Intents, b.Intents) && sameSliceStrict(a.PendingOperations, b.PendingOperations) &&
 		sameMapStrict(a.QueuedPreviews, b.QueuedPreviews) && sameMapStrict(a.Statuses, b.Statuses) &&
 		sameDialogs(a.Dialogs, b.Dialogs) && sameWidgets(a.Widgets, b.Widgets) && sameExtensions(a.Extensions, b.Extensions)
 }

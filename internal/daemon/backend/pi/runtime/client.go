@@ -511,7 +511,8 @@ func (c *Client) failWrite(err error) {
 	c.kill()
 }
 
-var errMalformedReply = errors.New("malformed pi acknowledgement")
+// ErrMalformedReply marks a correlated frame that cannot prove a command's outcome.
+var ErrMalformedReply = errors.New("malformed pi acknowledgement")
 
 // ReplyScalar decodes one non-null item of acknowledgement evidence. Use it
 // by value so null and case aliases cannot clear or overwrite an earlier field.
@@ -522,7 +523,7 @@ type ReplyScalar[T ~string | bool] struct {
 
 func (f *ReplyScalar[T]) UnmarshalJSON(raw []byte) error {
 	if f.set || bytes.Equal(raw, []byte("null")) {
-		return errMalformedReply
+		return ErrMalformedReply
 	}
 	f.set = true
 	return json.Unmarshal(raw, &f.Value)
@@ -533,7 +534,7 @@ type replyData struct{ json.RawMessage }
 
 func (d *replyData) UnmarshalJSON(raw []byte) error {
 	if d.RawMessage != nil {
-		return errMalformedReply
+		return ErrMalformedReply
 	}
 	return d.RawMessage.UnmarshalJSON(raw)
 }
@@ -547,10 +548,10 @@ func decodeReply(raw []byte, expected string) reply {
 		Data                     replyData
 	}
 	if json.Unmarshal(raw, &v) != nil || v.Type.Value != "response" || v.ID.Value == "" || !v.Success.set {
-		return reply{err: errMalformedReply}
+		return reply{err: ErrMalformedReply}
 	}
 	if v.Command.set && v.Command.Value != expected {
-		return reply{err: errors.New("pi acknowledgement command mismatch")}
+		return reply{err: ErrMalformedReply}
 	}
 	if !v.Success.Value {
 		return reply{err: &ResponseError{Command: expected, Message: v.Error.Value}}

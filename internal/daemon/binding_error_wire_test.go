@@ -35,7 +35,7 @@ func TestControllerPiLiveTurnAfterBindingError(t *testing.T) {
 	}
 	turn := func(id, input, userID string, n int) {
 		t.Helper()
-		e.submit(m.Session, e.pi, id, input, m.SelectionVersion, "accepted")
+		e.submit(m.Session, e.pi, id, input, "accepted")
 		if epoch == 0 {
 			ref = e.piControlRef(t)
 		}

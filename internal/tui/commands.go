@@ -111,7 +111,7 @@ func (t *tab) hasNativeCommand(name string) bool {
 }
 
 // slash runs a client or daemon command; ok is false for text that goes to the backend.
-func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
+func (m *Model) slash(text string) (tea.Cmd, bool) {
 	if !strings.HasPrefix(text, "/") {
 		return nil, false
 	}
@@ -135,13 +135,13 @@ func (m *Model) slash(text string, follow bool) (tea.Cmd, bool) {
 		case m.cur.hasNativeCommand(token):
 			// A catalog belongs to the owner, not a staged handoff route.
 			s := m.cur.meta()
-			r, known := routeByID(m.routeRows(m.cur), s.SelectedRoute)
-			if known && r.BackendID != s.Source || !known && s.SelectedRoute != s.ActiveRoute {
+			r, known := routeByID(m.routeRows(m.cur), m.cur.nextID())
+			if known && r.BackendID != s.Source || !known && m.cur.nextID() != s.ActiveRoute {
 				return m.warn(m.tr("Command unavailable · draft kept", "命令不可用 · 草稿已保留")), true
 			}
 			return nil, false
 		case token != "" && m.cur.owner.retiredCommands[token]:
-			return m.wakeCommand(m.cur, token, follow), true
+			return m.wakeCommand(m.cur, token), true
 		case name == summaryCommand.name:
 			c = summaryCommand
 		default:

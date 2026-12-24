@@ -297,7 +297,7 @@ describe('wire contract with the Go definitions', () => {
 
     // vue-tsc also checks that a routed submission and its queued reply still fit.
     const input = {
-      session: 'live', routeId: 'opaque', expectedSelectionVersion: 4, operationId: 'attempt', intent: 'next', text: 'example',
+      session: 'live', routeId: 'opaque', operationId: 'attempt', intent: 'next', text: 'example',
     } satisfies wire.MethodParams['session.submit']
     const result = {
       operationId: input.operationId, logicalId: 'logical', state: 'queued', seq: 2, routeId: input.routeId,

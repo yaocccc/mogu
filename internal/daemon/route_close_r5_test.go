@@ -26,7 +26,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 			f := newExitFixture(t)
 			h, p := f.h, f.p
 			s, ctx, file := h.s, p.ctx, h.file
-			writer, epoch, version := h.routes.writer, h.routes.epoch, h.routes.version
+			writer, epoch := h.routes.writer, h.routes.epoch
 			request := func(id uint64, method string, v any) {
 				t.Helper()
 				call := testSessionCall(t, proto.Frame{ID: id, Method: method, Params: marshal(v)})
@@ -107,8 +107,7 @@ func TestPiCloseCompletionOrderR5(t *testing.T) {
 			require.NoError(t, s.dispatchSession(p, proto.Frame{ID: 3, Method: proto.MethodSessionModels, Params: marshal(proto.SessionRef{Session: h.id})}))
 			var models proto.ModelsResult
 			require.NoError(t, json.Unmarshal(reply(3, ""), &models))
-			q := proto.SubmitParams{Session: h.id, OperationID: "reopen", Intent: "next", Text: "r5-reopened",
-				LocalRoute: true, ExpectedSelectionVersion: &version}
+			q := proto.SubmitParams{Session: h.id, OperationID: "reopen", Intent: "next", Text: "r5-reopened"}
 			for _, route := range models.Routes {
 				if route.Available && route.Model == "fixture-model" {
 					q.RouteID = route.RouteID
@@ -155,7 +154,7 @@ func TestBindingCloseQueueFence(t *testing.T) {
 	h := newCatalogActor(t, drivertest.New(drivertest.Config{Kind: "pi"})).h
 	r := &h.routes
 	j := &routeInput{op: catalog.Operation{ID: "pending", Route: "model", Intent: "next", State: "queued"},
-		route: proto.ModelRoute{RouteID: "model", BackendID: h.source, Available: true}}
+		member: h.nativeRef, route: proto.ModelRoute{RouteID: "model", BackendID: h.source, Available: true}}
 	enqueueInputs(t, &r.queue, j)
 	blocked := func(stage string) {
 		t.Helper()

@@ -77,7 +77,7 @@ func TestDaemonReloadNotificationPlugin(t *testing.T) {
 	}
 	reload("") // metadata only
 	for _, chat := range []string{"123", "456"} {
-		e.submit(m.Session, e.pi, chat, "/fixture-hold", m.SelectionVersion, "accepted")
+		e.submit(m.Session, e.pi, chat, "/fixture-hold", "accepted")
 		reload(chat)
 		pid, _ := e.piCalls(t)
 		info := proto.SessionInfo{NativeID: strconv.Itoa(pid)}
@@ -94,7 +94,7 @@ func TestDaemonReloadNotificationPlugin(t *testing.T) {
 		r := callResult[proto.PluginRunResult](e.w, proto.MethodPluginsRun, proto.PluginRunParams{Name: "example.review"})
 		require.That(t, r.Notify == "turn.completed:pi:"+m.LogicalID, r)
 	}
-	e.submit(m.Session, e.pi, "same", "/fixture-hold", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.pi, "same", "/fixture-hold", "accepted")
 	reload("456") // unchanged target: preserve the current turn
 	pid, _ := e.piCalls(t)
 	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)},
@@ -104,12 +104,12 @@ func TestDaemonReloadNotificationPlugin(t *testing.T) {
 	require.That(t, ev.Turn.Output == "new answer", ev)
 	e.await(t, "same", "completed")
 	reload("")
-	e.submitCompleted(t, m.Session, e.pi, "off", "new turn", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.pi, "off", "new turn")
 	events.quiet(t)
 	// A chat without the notifier plugin delivers nothing.
 	plugins = []string{"example"}
 	reload("456")
-	e.submitCompleted(t, m.Session, e.pi, "unplugged", "another turn", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.pi, "unplugged", "another turn")
 	events.quiet(t)
 }
 

@@ -12,8 +12,8 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestControllerPiSteerModelCheck(t *testing.T) {
-	for _, mode := range []string{"active", "settling", "ended", "replaced"} {
+func TestSteerRechecksTurnAfterModelLookup(t *testing.T) {
+	for _, mode := range []string{"active", "unkeyed", "ended", "replaced", "stopping", "changed-level"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -21,13 +21,10 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 			require.NoError(t, err)
 			defer idx.Close()
 			model := driver.Model{Provider: "p", ID: "m"}
-			f := &executionFake{
-				Fake:   drivertest.New(drivertest.Config{Kind: "pi", Models: []driver.Model{model}}),
-				policy: driver.ExecutionPolicy{UnkeyedTurns: true},
-			}
+			f := drivertest.New(drivertest.Config{Kind: "fake", Models: []driver.Model{model}})
 			cwd := t.TempDir()
 			key := f.Seed("thread", cwd, "", nil)
-			inst := driver.Instance{ID: "local", Kind: "pi", Driver: f, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true}}
+			inst := driver.Instance{ID: "local", Kind: "fake", Driver: f, Health: driver.Ready, Capabilities: driver.Capabilities{Steer: true}}
 			reg, err := driver.NewRegistry(inst)
 			require.NoError(t, err)
 			rows, err := instanceRoutes(inst, []driver.RouteModel{{Model: model}})
@@ -35,9 +32,7 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 			route := rows[0]
 			l, _, err := idx.Observe(ctx, inst.ID, driver.Metadata{Key: key, CWD: cwd})
 			require.NoError(t, err)
-			l, err = idx.SelectRoute(ctx, l.ID, route.RouteID, "", 0)
-			require.NoError(t, err)
-			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "steer", LogicalID: l.ID, Route: route.RouteID, Intent: "steer", Version: l.SelectionVersion}, []byte("once"))
+			op, _, err := idx.RegisterOperation(ctx, catalog.Operation{ID: "steer", LogicalID: l.ID, Route: route.RouteID, Intent: "steer"}, []byte("once"))
 			require.NoError(t, err)
 			s := &Server{ctx: ctx, backends: reg, index: idx, ledger: idx}
 			h := &handle{s: s, jobs: make(chan func()), logicalID: l.ID, source: inst.ID}
@@ -47,21 +42,29 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 			w, err := r.controller.Open(ctx, reg, inst.ID, driver.OpenRequest{Epoch: 1, CWD: cwd, Resume: &key})
 			require.NoError(t, err)
 			defer w.Close()
-			defer func() { cancel(); h.ops.Wait() }()
 			r.writer, r.epoch, r.active = w, 1, route.RouteID
-			r.turns = map[string][]catalog.Operation{"": {{ID: "original"}}}
+			run, err := w.Send(ctx, driver.Input{OperationID: "original", Model: "m", Provider: "p", Intent: "next", Text: "first"})
+			require.NoError(t, err)
+			turn := run.TurnID
+			if mode == "unkeyed" {
+				turn = ""
+			}
+			r.turns = map[string][]catalog.Operation{turn: {{ID: "original"}}}
 			j := &routeInput{op: op, member: catalog.NativeRef{Instance: inst.ID, Key: key}, route: route, v: proto.SubmitParams{Text: "once", Intent: "steer"}}
 			r.sending = j
 			h.dispatchBound(j)
 			// The actor has not consumed the model result yet. Same writer,
 			// epoch, route and settings, but not necessarily the same run.
 			switch mode {
-			case "settling":
-				h.settleRouteTurn(w, "", true)
+			case "stopping":
+				r.stopping = true
+			case "changed-level":
+				r.activeThinking = "changed"
 			case "ended":
-				delete(r.turns, "")
+				delete(r.turns, turn)
 			case "replaced":
-				r.turns[""] = []catalog.Operation{{ID: "replacement"}}
+				delete(r.turns, turn)
+				r.turns["other"] = []catalog.Operation{{ID: "replacement"}}
 			}
 			reviewGuardPost(t, h)
 			if r.sending != nil {
@@ -70,14 +73,9 @@ func TestControllerPiSteerModelCheck(t *testing.T) {
 			got, err := idx.Operation(ctx, op.ID)
 			require.NoError(t, err)
 			if mode == "active" {
-				require.That(t, got.State == "accepted" && f.Counts().NativeSends == 1, got, f.Counts())
+				require.That(t, got.State == "accepted" && got.Receipt == run.TurnID && f.Counts().NativeSends == 2, got, f.Counts())
 			} else {
-				require.That(t, got.State == "failed" && got.Reason == "active_route_mismatch" && f.Counts().NativeSends == 0, got, f.Counts())
-			}
-			if mode == "settling" {
-				require.That(t, r.settle.retryChan() != nil, "missing idle retry while the steer was pending")
-				h.clearRouteSettlement()
-				require.That(t, r.settle.retryChan() == nil, "old writer left a retry behind")
+				require.That(t, got.State == "failed" && got.Reason == "active_route_mismatch" && f.Counts().NativeSends == 1, got, f.Counts())
 			}
 		})
 	}

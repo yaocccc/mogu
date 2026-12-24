@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { abort, getTab, isBusy, queuedTexts, sessionAction, setDraft, tabMeta, takeBackQueued, type Tab } from '@/stores/sessions'
+import { abort, getTab, isBusy, canSteer, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
 import { cannotHandoff, handoffPending } from '@/features/handoff/handoff'
 import { toast, ui } from '@/stores/ui'
 import { chatCwd } from '@/stores/workspace'
@@ -11,13 +11,13 @@ import { t } from '@/lib/i18n'
 
 import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Region, Spinner } from '@/ui'
-import { busyIntent, submit, warnImageLimit } from './actions'
+import { submit, warnImageLimit } from './actions'
 import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugins'
 import { fileItems, fileScope, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
 import { recallStep, type Recall } from './recall'
-import { attachmentKey, attachmentsOf, composer, loadCommands, ownerCommands, selectedModelRoute, updateImages } from './state'
+import { attachmentKey, attachmentsOf, composer, loadCommands, ownerCommands, nextRoute, updateImages } from './state'
 import ModelControls from './ModelControls.vue'
 import { bindingKey } from '@/stores/routes'
 import RouteStatus from './RouteStatus.vue'
@@ -26,15 +26,14 @@ import { narrow, useSize } from '@/lib/media'
 /**
  * Plain Enter follows this browser's setting. Shift+Enter and Ctrl+J
  * add a line. IME composition never sends; completion takes priority.
- * While the session runs, Enter and Send share the daemon's available
- * intents; Alt+Enter asks for the next turn instead.
- * Esc stops the run and Alt+↑
- * takes queued messages back. ↑ in an empty box recalls sent messages and ↓
+ * Enter and Send request the next turn. Only Alt+Enter and Steer
+ * target the running turn, and only when offered. Esc stops the run.
+ * ↑ in an empty box recalls sent messages and ↓
  * goes back (recall.ts). "/" completes commands, "@" files. Images can
  * be pasted, dropped or attached.
  *
  * Controls and state are kept apart: inside the box only things you act on
- * (attach, model, thinking level, Stop, Send); extension widgets
+ * (attach, model, thinking level, Steer, Stop, Send); extension widgets
  * go in the status line under it (StatusBar), and run
  * metrics in the working line above it (transcript feature, composer.above).
  */
@@ -55,12 +54,11 @@ const busy = computed(() => isBusy(props.tab))
 const readOnly = computed(() => !!meta.value?.readOnly)
 const offline = computed(() => connection.state !== 'open')
 const canAttach = computed(() => {
-  const route = selectedModelRoute(props.tab)
+  const { route } = nextRoute(props.tab)
   return !readOnly.value && !!route?.available && !!route.images
 })
 const attachments = computed(() => attachmentsOf(props.tab?.id))
-const queue = computed(() => queuedTexts(meta.value))
-const intent = computed(() => busyIntent(props.tab))
+const steerOffered = computed(() => canSteer(props.tab) && !text.value.trimStart().startsWith('/'))
 const canSend = computed(
   () => !!props.tab && (!!text.value.trim() || attachments.value.length > 0) && !props.tab.sending && !readOnly.value && !offline.value,
 )
@@ -233,7 +231,7 @@ watch(
     }),
   { immediate: true },
 )
-// session.editor and Take back put text in the box (the store sets the draft); focus it.
+// session.editor puts text in the box (the store sets the draft); focus it.
 watch(
   () => ui.inputFocus,
   () => setCaret(text.value.length),
@@ -247,10 +245,14 @@ watch(
 
 // ---- sending ----
 
-async function send(next = false) {
+async function send(steer = false) {
   const tab = props.tab
   if (!tab || readOnly.value) return
   const value = text.value
+  if (steer) {
+    if (steerOffered.value && canSend.value) await submit(tab, value, 'steer')
+    return
+  }
   const command = /^\/(\S+)/.exec(value.trimStart())?.[1]
   if (command?.startsWith(pluginPrefix)) return runPlugin(tab, value, command)
   if (command === 'handoff') {
@@ -282,7 +284,7 @@ async function send(next = false) {
     return
   }
   if (!canSend.value) return
-  await submit(tab, value, next)
+  await submit(tab, value)
 }
 
 function stop() {
@@ -357,10 +359,9 @@ function onKey(e: KeyboardEvent) {
   if (arrow && plain && !e.ctrlKey && !showList.value && props.tab && recallInput(props.tab, arrow)) return e.preventDefault()
   // Leave newlines to the textarea so selection replacement and undo work.
   if (enter && ui.enterNewline) return
-  if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && busy.value) void send(true)
+  if (e.key === 'Enter' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) void send(true)
   else if (enter) void send()
   else if (e.key === 'j' && e.ctrlKey && plain) insertNewline(e.target as HTMLTextAreaElement)
-  else if (e.key === 'ArrowUp' && e.altKey && queue.value.length && props.tab && sessionAction(props.tab, 'dequeue')) void takeBackQueued(props.tab)
   else if (e.key === 'Escape' && props.tab && composer.panelTab === props.tab.id) composer.panelTab = ''
   else if (e.key === 'Escape' && busy.value) {
     // Leave Escape to the shell while the mobile drawer is open.
@@ -433,18 +434,12 @@ function size(n: number) {
 const placeholder = computed(() => {
   if (readOnly.value) return t('Read-only', '只读')
   if (narrow.value) return t('Send a message', '发送消息')
-  if (intent.value === 'steer') return t('Steer the running task…', '引导正在运行的任务…')
-  if (intent.value) return t('Queue a message…', '排队一条消息…')
+  if (busy.value) return t('Queue a message…', '排队一条消息…')
   return t('Send a message', '发送消息')
 })
 const sendTitle = computed(() => {
   const enter = ui.enterNewline ? '' : ' (Enter)'
-  switch (narrow.value && intent.value ? undefined : intent.value) {
-    case 'steer': return t('Steer the active turn' + enter, '引导当前轮次' + enter)
-    case 'next': return t('Queue for the next turn' + enter, '排到下一轮' + enter)
-    case 'followUp': return t('Send as a follow-up' + enter, '作为后续消息发送' + enter)
-    case null: return t('No input intent available', '当前不能提交输入')
-  }
+  if (busy.value && !narrow.value) return t('Queue for the next turn' + enter, '排到下一轮' + enter)
   return ui.enterNewline ? t('Send', '发送') : t('Send (Enter)', '发送（Enter）')
 })
 const accept_ = IMAGE_TYPES.join(',')
@@ -556,6 +551,14 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
           <ModelControls :tab="tab" />
           <!-- The phone buttons already have 3px transparent edges on each side. -->
           <div class="col-start-4 row-start-2 flex items-center md:gap-1.5">
+            <button
+              v-if="steerOffered && (!narrow || canSend)"
+              class="shrink-0 px-1 py-2 text-caption text-accent disabled:opacity-50"
+              data-testid="steer"
+              :disabled="!canSend"
+              :title="t('Steer the active turn (Alt+Enter)', '引导当前轮次（Alt+Enter）')"
+              @click="send(true)"
+            >{{ t('Steer', '引导') }}</button>
             <button
               v-if="busy"
               class="flex shrink-0 items-center justify-center transition-colors"

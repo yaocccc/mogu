@@ -19,21 +19,21 @@ func TestRegistrationCommitReadback(t *testing.T) {
 	daemon.InstallReviewFault(e.s, "direct", "registration_commit")
 	daemon.InstallReviewFault(e.s, "waiting", "registration_commit")
 	m := e.warmPi(t, "warm", "first")
-	h, v := m.Session, m.SelectionVersion
-	e.submit(h, e.pi, "held", "/fixture-hold", v, "accepted")
-	waiting := e.submitNext(h, "waiting", "still here", v)
+	h := m.Session
+	e.submit(h, e.pi, "held", "/fixture-hold", "accepted")
+	waiting := e.submitNext(h, "waiting", "still here")
 	require.That(t, waiting.State == "queued" && e.op("waiting") == waiting)
 	e.settle(t)
 	e.await(t, "held", "completed")
 	meta := e.w.snapshot(h).Meta
 	require.That(t, meta.QueuePaused && meta.QueuedPreviews["waiting"].Text == "still here", meta.QueuedPreviews)
-	require.That(t, e.submitNext(h, "waiting", "still here", v) == waiting)
+	require.That(t, e.submitNext(h, "waiting", "still here") == waiting)
 	e.w.call(proto.MethodSessionCancelPending, proto.OperationRef{Session: h, OperationID: "waiting"}, nil)
 	require.That(t, e.op("waiting").State == "cancelled" && len(e.w.snapshot(h).Meta.QueuedPreviews) == 0)
 
-	direct := e.submitNext(h, "direct", "no permit", v)
+	direct := e.submitNext(h, "direct", "no permit")
 	require.That(t, direct.State == "failed" && direct.Reason == "dispatch_fenced", direct)
-	require.That(t, e.submitNext(h, "direct", "no permit", v) == direct)
+	require.That(t, e.submitNext(h, "direct", "no permit") == direct)
 	_, calls := e.piCalls(t)
 	require.That(t, slices.Equal(calls, []string{"first", "/fixture-hold"}), calls)
 }
@@ -41,10 +41,10 @@ func TestRegistrationCommitReadback(t *testing.T) {
 func TestQueueDispatchWriteFailure(t *testing.T) {
 	for _, action := range []string{"cancel", "resume"} {
 		t.Run(action, func(t *testing.T) {
-			e, h, v := warmRefreshFixture(t)
-			e.submit(h, e.pi, "held", "/fixture-hold", v, "accepted")
-			head := e.submitNext(h, "head", "second", v)
-			tail := e.submitNext(h, "tail", "third", v)
+			e, h := warmRefreshFixture(t)
+			e.submit(h, e.pi, "held", "/fixture-hold", "accepted")
+			head := e.submitNext(h, "head", "second")
+			tail := e.submitNext(h, "tail", "third")
 			require.That(t, head.State == "queued" && tail.State == "queued", head, tail)
 
 			// Roll back the dispatch transaction after admission, before any native write.

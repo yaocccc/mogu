@@ -26,10 +26,9 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	routes := map[string]string{"pi": routeIDFor(pv, "pi", "fixture-model"), "other": routeIDFor(pv, "other", "fixture-model")}
 	opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "initial", "cwd": f.root, "routeId": routes["pi"]})
 	handle := opened.Session.Session
-	meta := w.snapshot(handle).Meta
-	v := meta.SelectionVersion
+	w.snapshot(handle)
 	params := func(op, route, body string) map[string]any {
-		return map[string]any{"session": handle, "operationId": op, "intent": "next", "text": body, "routeId": routes[route], "expectedSelectionVersion": v}
+		return map[string]any{"session": handle, "operationId": op, "intent": "next", "text": body, "routeId": routes[route]}
 	}
 	var op proto.OperationStatus
 	poll := func(id string) {
@@ -40,7 +39,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	const body = "curl -su one:" + pw + " -sSu one:" + pw + " -Lu one:" + pw + " -suone:" + pw + " example.test\n" + ordinary
 	w.call("session.submit", params("source", "pi", body), &op)
 	poll("source")
-	meta = w.snapshot(handle).Meta
+	meta := w.snapshot(handle).Meta
 	idx, err := catalog.Open(f.root+"/state", backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
@@ -68,10 +67,10 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
 		CreationID: "handoff-other", Cwd: draft.Cwd, RouteID: routes["other"],
 	}).Session
-	nextMeta := w.snapshot(next.Session).Meta
+	w.snapshot(next.Session)
 	req := proto.SubmitParams{
 		Session: next.Session, OperationID: "first", Intent: "next", Text: draft.Text + "continue",
-		RouteID: routes["other"], ExpectedSelectionVersion: &nextMeta.SelectionVersion,
+		RouteID: routes["other"],
 	}
 	w.call(proto.MethodSessionSubmit, req, &op)
 	require.That(t, op.State == "accepted" && op.LogicalID == next.LogicalID && next.LogicalID != meta.LogicalID, op)

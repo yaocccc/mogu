@@ -118,7 +118,7 @@ func TestMultiBackendAcknowledgementKeepsWriterWire(t *testing.T) {
 	h := opened.Session
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	fk.Plan("lost", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: release, Err: io.ErrUnexpectedEOF}})
-	v := proto.SubmitParams{OperationID: "lost", Session: h.Session, RouteID: r, ExpectedSelectionVersion: &h.SelectionVersion, Intent: "next", Text: "one"}
+	v := proto.SubmitParams{OperationID: "lost", Session: h.Session, RouteID: r, Intent: "next", Text: "one"}
 	id := a.send(proto.MethodSessionSubmit, v)
 	waitRouteSignal(t, entered, 2*time.Second, "not accepted")
 	v.OperationID, v.Text = "later", "two"
@@ -159,7 +159,7 @@ func TestMultiBackendAcknowledgementFenceWire(t *testing.T) {
 	entered := make(chan struct{}, 1)
 	fk.Plan("uncertain", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: make(chan struct{})}})
 	h := opened.Session
-	send := proto.SubmitParams{Session: h.Session, RouteID: v.RouteID, ExpectedSelectionVersion: &h.SelectionVersion, OperationID: "uncertain", Intent: "next", Text: "never repeat"}
+	send := proto.SubmitParams{Session: h.Session, RouteID: v.RouteID, OperationID: "uncertain", Intent: "next", Text: "never repeat"}
 	a.send(proto.MethodSessionSubmit, send)
 	waitRouteSignal(t, entered, 2*time.Second, "native did not accept")
 	stop()

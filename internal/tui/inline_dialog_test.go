@@ -239,7 +239,7 @@ func TestInlineDialogScrollAndClick(t *testing.T) {
 	m, d := wideFixture(t)
 	tb := focusLive(t, m, d, "a")
 	tb.snapshot.Items[0].Text = strings.Repeat("earlier message\n\n", 100)
-	tb.snapshot.Meta.FollowUp = []string{"waiting in queue"}
+	queueFixture(&tb.snapshot.Meta, "waiting in queue")
 	tb.dirty = true
 	withDialogs(t, m, "a", proto.Dialog{ID: "q", Method: "select", Title: "Choose one", Options: []string{"alpha", "beta"}})
 	mustContain(t, m, "Choose one", "waiting in queue")

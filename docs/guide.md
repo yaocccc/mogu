@@ -78,7 +78,7 @@ At session creation the daemon checks receipts before validating linked worktree
 
 - **Open & filter.** Open with `Ctrl+L` (in Web, subject to browser shortcuts), footer model click, or `/model`. With multiple backends, `Tab`/`Shift+Tab` (and `←`/`→` inside the list) cycles **All** (grouped tree under non-selectable backend headers) and individual backend groups; the client remembers the last active group (`modelGroup`), not the selected model's group. `Space` applies and stays open; `Enter` applies and closes; `Esc` closes without reverting applied choices.
 - **Thinking & Fastmode.** `↑`/`↓` reach `Thinking` and `Fastmode` rows when available (`←`/`→` adjusts; TUI also supports `Alt+←`/`Alt+→` for Fastmode, clicking for a dropdown, or scroll wheel; Web uses a stepped slider and option buttons).
-- **Client-local persistence.** Thinking level and Codex speed persist per daemon, instance, provider, and model (`routeThinking` / `routeSpeed` in `tui.json`; browser local storage in Web; if the TUI cannot write the file, it warns and keeps the choice until exit). When switching models or starting a draft without a saved thinking level (or if unsupported), the client falls back through `high` → `medium` → `xhigh`, else unset. For native Codex speed (when advertised by the model), `normal` saves explicit standard speed and `auto` clears the saved override to inherit thread speed; speed applies to `next` turns only, not steering or follow-ups.
+- **Client-local persistence.** Thinking level and Codex speed persist per daemon, instance, provider, and model (`routeThinking` / `routeSpeed` in `tui.json`; browser local storage in Web; if the TUI cannot write the file, it warns and keeps the choice until exit). When switching models or starting a draft without a saved thinking level (or if unsupported), the client falls back through `high` → `medium` → `xhigh`, else unset. For native Codex speed (when advertised by the model), `normal` saves explicit standard speed and `auto` clears the saved override to inherit thread speed; speed applies to `next` turns only, not steering. Each send fixes its own parameters. Changing a preference does not alter running or queued inputs or confirm a change in live backend settings.
 - **Cold preview & history matching.** Reopen `/model` after changing Pi settings to refresh. Before Pi starts, Mogu previews local `models-store.json` + `models.json` plus any explicit `defaultProvider`/`defaultModel` filtered by `enabledModels`; a running Pi confirms live availability. Reopened history displays its recorded route and reuses it on first send only on a unique match.
 - **Same-instance vs cross-instance.** On a new draft, `/model` shows all ready backends; on an existing session, `/model` lists only the owning backend instance so ordinary sends continue the same native session. To move a conversation to another backend, run `/handoff` (or **Handoff to backend…** in Web) to prepare a redacted Markdown draft in a new independent tab for explicit review and submission (see [Choosing backends](configuration.md#choosing-backends)).
 
@@ -107,19 +107,19 @@ Forking stays on the original session's backend regardless of the next-turn mode
 
 ## Key bindings
 
-Defaults are shown below; `/help` displays active bindings. On Windows/WSL several defaults shift (including `Alt+V` paste, `Ctrl+Q` follow-up, `Alt+Q` dequeue, and `Alt+P` previous model). Override any binding in `tui.json`.
+Defaults are shown below; `/help` displays active bindings. On Windows/WSL several defaults shift (including `Alt+V` paste and `Alt+P` previous model). Override any binding in `tui.json`.
 
 | Scope | Key | Action |
 | --- | --- | --- |
-| Input | `Enter` | Send; during a run, steer if supported, else queue the next turn |
-| | `Alt+Enter` | Queue follow-up when supported, else queue the next turn |
+| Input | `Enter` | Send `next` immediately if eligible, otherwise queue in order |
+| | `Alt+Enter` | `app.message.steer`: explicitly `steer` only when offered and route and thinking match the active request; otherwise send nothing |
 | | `Ctrl+J`, `Shift+Enter` | New line |
 | | `Ctrl+G` | Edit draft locally in `$EDITOR`, `$VISUAL`, or `vi` (e.g. `EDITOR='code --wait'`); keeps draft on failure |
 | | `Esc` | Close completion/overlays first, otherwise abort the run |
 | | `Ctrl+V` (`Alt+V` on Windows/WSL) | Paste from system clipboard (`[imageN]`, `@path`, or text) |
 | | `Ctrl+C` | Clear input; press twice on empty input to quit |
 | | `Ctrl+C`, `Ctrl+X` (with selection) | Re-copy active mouse selection (before clearing/quitting) |
-| | `Alt+↑` | Pull queued messages back into the input |
+| | `Alt+↑` | `app.message.cancelPending`: cancel an undispatched local queue entry |
 | | `Alt+R` | Check receipts, retrieve held input, acknowledge uncertainty, or resume a paused queue |
 | | `↑` (empty input) | Recall sent messages |
 | | `Tab` | Accept active completion |

@@ -92,7 +92,7 @@ func TestFSPreviewCodexRouted(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(e.root, v.Path), []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), 0600))
 	r := callResult[proto.FSPreviewResult](e.w, proto.MethodFSPreview, v)
 	require.That(t, r.MIMEType == "image/svg+xml" && e.cxCount(t, "thread/resume") == 0 && e.cxCount(t, "turn/start") == 0)
-	e.submit(m.Session, e.cx, "start", "activate writer", m.SelectionVersion, "accepted")
+	e.submit(m.Session, e.cx, "start", "activate writer", "accepted")
 	e.await(t, "start", "completed")
 	live := e.w.snapshot(m.Session).Meta
 	require.That(t, live.BindingEpoch != m.BindingEpoch)

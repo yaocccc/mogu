@@ -11,13 +11,11 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-// routeSelection holds catalog selection, active writer settings and the
-// cached model directory for one session actor.
-type routeSelection struct {
-	selected, thinking, active, activeThinking string
-	version                                    uint64
-	catalog                                    []proto.ModelRoute
-	catalogWriter                              *execution.Session
+// routeModels keeps requested turn identity separate from observed native settings.
+type routeModels struct {
+	active, activeThinking string
+	catalog                []proto.ModelRoute
+	catalogWriter          *execution.Session
 }
 
 // done runs on the actor. If the actor is gone, only lost may run on the worker.
@@ -82,7 +80,7 @@ func (h *handle) resolveRoute(ctx context.Context, id, thinking string) (proto.M
 		return findInRoutes(h.routes.catalog, id, thinking)
 	}
 	// A binding change may have evicted picker rows since registration.
-	// At dequeue the immutable operation carries its original model metadata.
+	// At dispatch the input still carries its original model metadata.
 	// The destination binding still has to validate it before the native write.
 	if j := h.routes.sending; j != nil && j.route.RouteID == id && j.op.Thinking == thinking {
 		return j.route, nil
@@ -124,7 +122,7 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 		err = logicalUnavailable("not_primary_store")
 	}
 	// Recheck ownership after the file preview before using its cwd to
-	// query the routed catalog. Previewing a file never changes selection.
+	// query the routed catalog.
 	if err == nil && v.File != "" {
 		row, _, e := s.fileMember(p.ctx, v.File, false)
 		v.Cwd, err = row.CWD, e

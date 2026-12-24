@@ -18,14 +18,14 @@ func TestSameSessionMetaMatchesReflectDeepEqual(t *testing.T) {
 	tokens, pct := 4200, 12.5
 	now := time.Unix(1700000000, 123).UTC()
 	base := proto.SessionMeta{
-		Actions:           proto.SessionActions{Fork: true, Compact: true, CompactInstructions: true, Commands: true, Dequeue: true},
+		Actions:           proto.SessionActions{Fork: true, Compact: true, CompactInstructions: true, Commands: true},
 		PendingOperations: []proto.OperationStatus{{OperationID: "op-1", LogicalID: "L1", State: "accepted", Seq: 2}},
 		QueuedPreviews:    map[string]proto.QueuedPreview{"op-2": {Text: "next", ImageCount: 1}},
 		QueuePaused:       true,
 		SwitchState:       "waiting",
 		Intents:           []string{"steer", "next"},
 		SessionInfo: proto.SessionInfo{
-			SelectedRoute: "r1", SelectedThinking: "high", SelectionVersion: 3, ActiveRoute: "r1", BindingEpoch: 2,
+			ActiveRoute: "r1", ActiveThinking: "high", BindingEpoch: 2,
 			Session: "s1", NativeID: "n1", File: "/tmp/f", Name: "demo", Title: "demo", Cwd: "/work", ProjectCwd: "/proj",
 			Phase: proto.PhaseLive, Status: proto.StatusWorking, Error: "", ReadOnly: false, Modified: 1000, WorkingStartedAt: 999,
 			Hidden: false, LogicalID: "L1", ParentLogicalID: "L0", Source: "src1", Availability: "available", NativeDelete: true, DeleteAll: "all",
@@ -40,9 +40,7 @@ func TestSameSessionMetaMatchesReflectDeepEqual(t *testing.T) {
 			Input: 10, Output: 20, CacheRead: 30, CacheWrite: 40, Total: 100, Cost: 0.25, HasCost: true,
 			ContextTokens: &tokens, ContextPercent: &pct, ContextWindow: 128000,
 		},
-		Steering: []string{"s"},
-		FollowUp: []string{"f"},
-		Working:  view.Working{Active: true, Present: true, Started: now, Ended: now.Add(time.Second), Turn: 2, Input: 10, Output: 20},
+		Working: view.Working{Active: true, Present: true, Started: now, Ended: now.Add(time.Second), Turn: 2, Input: 10, Output: 20},
 		Dialogs: []proto.Dialog{{
 			TrustDirectory: "/work", BindingEpoch: 2, ID: "d1", Method: "select", Title: "Pick", Message: "msg",
 			Options: []string{"a", "b"},

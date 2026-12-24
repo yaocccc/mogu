@@ -48,23 +48,28 @@ const seed = 'cross-seed',
   forward = 'cross-browser',
   reverse = 'cross-terminal'
 
-test('PTY and browser isolate selections, approve, queue and reopen three native sessions', async () => {
+test('PTY and browser isolate inputs, approve, queue and reopen three native sessions', async () => {
   const server = await serve()
   let tui, browser
-  const frames = []
+  const frames = [], creations = []
   try {
     browser = await launch()
     const {
       page,
       errors
     } = await open(browser, server.base, undefined, {
-      onSocket: ws => ws.on('framesent', f => {
-        const q = JSON.parse(f.payload);
-        if (q.method && ['session.open', 'session.submit', 'session.new', 'session.selectRoute', 'client.enableFeatures'].includes(q.method)) frames.push({
-          method: q.method,
-          params: q.params
+      onSocket: ws => {
+        const pending = new Set()
+        ws.on('framesent', f => {
+          const q = JSON.parse(f.payload)
+          if (q.method === 'session.new') pending.add(q.id)
+          if (q.method === 'session.open' || q.method === 'session.submit') frames.push(q)
         })
-      })
+        ws.on('framereceived', f => {
+          const q = JSON.parse(f.payload)
+          if (pending.delete(q.id)) creations.push(q.result.session.logicalId)
+        })
+      }
     })
     page.setDefaultTimeout(15000)
     await route(page, 'pi', 'fixture-model');
@@ -92,12 +97,13 @@ test('PTY and browser isolate selections, approve, queue and reopen three native
     await page.locator('[data-testid="handoff-choice"][data-backend="cx"]').click()
     await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value.startsWith('# Conversation Handoff'))
     assert.deepEqual(calls(), { cx: 0, pi: 1, approvals: 0 })
-    assert.equal(frames.filter(q => q.method === 'session.selectRoute').length, 0)
+    assert.equal(frames.filter(q => q.method === 'session.submit').length, 1)
     const cxDraft = await page.getByTestId('composer-input').inputValue()
     await send(page, cxDraft + forward)
     await page.getByTestId('extension-dialog').filter({hasText:'fixture action'}).waitFor()
     assert.doesNotMatch(await tui.screen(), /fixture action|cross-browser/)
-    const codex = frames.find(q => q.method === 'session.open')?.params.logicalId
+    assert.equal(creations.length, 2)
+    const codex = creations[1]
     await tui.resume(codex)
     await tui.wait(/fixture action/)
     await tui.save('02-approval')
@@ -107,7 +113,7 @@ test('PTY and browser isolate selections, approve, queue and reopen three native
     await tui.wait(/fixture answer/)
     assert.deepEqual(calls(), { cx: 1, pi: 1, approvals: 1 })
     // Explicit /handoff in TUI opens an independent Pi draft. The Web view on
-    // Codex must see neither a change of selection nor the new native stream.
+    // Codex must see neither a change of model nor the new native stream.
     await tui.handoff('pi')
     assert.match(await page.getByTestId('model-name').innerText(), /codex-fixture/)
     await tui.keys(reverse+'\r')
@@ -128,9 +134,12 @@ test('PTY and browser isolate selections, approve, queue and reopen three native
     await tui.resume(codex)
     await tui.wait(/cross-hold/)
     await page.getByTestId('composer-input').fill('cross-never-sent')
-    await page.getByTestId('composer-input').press('Alt+Enter')
+    await page.getByTestId('composer-input').press('Enter')
     const queued = page.getByTestId('queued-message').filter({hasText:'cross-never-sent'})
     await queued.waitFor()
+    const submitted = frames.filter(f => f.method === 'session.submit' && f.params.text === 'cross-never-sent')
+    assert.equal(submitted.length, 1)
+    assert.equal(submitted[0].params.intent, 'next')
     await tui.wait(/cross-never-sent/)
     await page.getByTestId('model-button').click()
     assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
@@ -159,10 +168,10 @@ test('PTY and browser isolate selections, approve, queue and reopen three native
     // Read-only inspection of sandbox evidence. No test-side WS writes.
     const ledger = JSON.parse(execFileSync('python3', ['-c', `import sys, json, sqlite3
 db=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)
-print(json.dumps(db.execute("select logical_id,route,expected_version,stage from operations where kind like 'submit:%' order by rowid").fetchall()))`, join(root,'state/sessions/index.sqlite')], {encoding:'utf8'}))
+print(json.dumps(db.execute("select logical_id,route,thinking,stage from operations where kind like 'submit:%' order by rowid").fetchall()))`, join(root,'state/sessions/index.sqlite')], {encoding:'utf8'}))
     assert.equal(ledger.length,5)
     assert.equal(new Set(ledger.map(v=>v[0])).size,3)
-    assert.deepEqual(ledger[1],[codex,op.routeId,op.expectedSelectionVersion,'completed'])
+    assert.deepEqual(ledger[1],[codex,op.routeId,op.thinking ?? '','completed'])
     assert.equal(ledger[0][3],'completed')
     assert.equal(ledger[2][3],'completed')
     assert.equal(ledger[2][1],ledger[0][1])

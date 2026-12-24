@@ -11,11 +11,11 @@ import (
 )
 
 func TestBoundPiFSFiles(t *testing.T) {
-	for _, fence := range []string{"hidden", "unapplied", "owner"} {
+	for _, fence := range []string{"hidden", "owner"} {
 		t.Run(fence, func(t *testing.T) {
 			f, _ := recoveryDaemon(t, recoveryPiConfig(t))
-			a, b, h, other := piRoutePair(t, f)
-			// The first completed turn confirms the selected settings.
+			a, b, h, _ := piRoutePair(t, f)
+			// The first completed turn confirms the native settings.
 			a.snapshot(h.Session)
 			a.waitPiTurn(a.turn(h, "confirm settings"))
 			q := proto.FSFilesParams{Session: h.Session, Query: "wire.jsonl", Limit: 1}
@@ -26,8 +26,6 @@ func TestBoundPiFSFiles(t *testing.T) {
 			case "hidden":
 				a.call(proto.MethodSessionsHide, proto.LogicalRef{LogicalID: h.LogicalID}, nil)
 				require.That(t, b.snapshot(h.Session).Meta.Hidden, "hidden history should remain readable")
-			case "unapplied":
-				pickPiRoute(a, h, other.RouteID, "")
 			case "owner":
 				reassignPiOwner(t, f, h.LogicalID)
 			}

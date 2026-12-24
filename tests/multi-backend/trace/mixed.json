@@ -60,8 +60,6 @@
       "nativeId": "ref-009",
       "phase": "live",
       "projectCwd": "/fixture",
-      "selectedRoute": "ref-006",
-      "selectionVersion": 1,
       "session": "ref-010",
       "source": "cx",
       "stats": {
@@ -155,15 +153,12 @@
           "nativeReceipt": "ref-012",
           "operationId": "trace-b",
           "routeId": "ref-006",
-          "selectionVersion": 1,
           "seq": 5,
           "state": "accepted"
         }
       ],
       "phase": "live",
       "projectCwd": "/fixture",
-      "selectedRoute": "ref-006",
-      "selectionVersion": 1,
       "session": "ref-010",
       "source": "cx",
       "stats": {
@@ -230,15 +225,12 @@
             "nativeReceipt": "ref-012",
             "operationId": "trace-b",
             "routeId": "ref-006",
-            "selectionVersion": 1,
             "seq": 5,
             "state": "accepted"
           }
         ],
         "phase": "live",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -356,15 +348,12 @@
             "nativeReceipt": "ref-012",
             "operationId": "trace-b",
             "routeId": "ref-006",
-            "selectionVersion": 1,
             "seq": 5,
             "state": "accepted"
           }
         ],
         "phase": "live",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -438,15 +427,12 @@
             "nativeReceipt": "ref-012",
             "operationId": "trace-b",
             "routeId": "ref-006",
-            "selectionVersion": 1,
             "seq": 5,
             "state": "accepted"
           }
         ],
         "phase": "live",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -509,8 +495,6 @@
         "nativeId": "ref-009",
         "phase": "live",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -564,8 +548,6 @@
         "nativeId": "ref-009",
         "phase": "live",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -620,8 +602,6 @@
         "nativeId": "ref-009",
         "phase": "stopping",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -684,8 +664,6 @@
         "nativeId": "ref-009",
         "phase": "cold",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -742,8 +720,6 @@
         "nativeId": "ref-009",
         "phase": "cold",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -802,15 +778,12 @@
             "logicalId": "ref-008",
             "operationId": "trace-c",
             "routeId": "ref-006",
-            "selectionVersion": 1,
             "seq": 3,
             "state": "send_attempting"
           }
         ],
         "phase": "live",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -872,15 +845,12 @@
             "logicalId": "ref-008",
             "operationId": "trace-c",
             "routeId": "ref-006",
-            "selectionVersion": 1,
             "seq": 3,
             "state": "send_attempting"
           }
         ],
         "phase": "live",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -947,15 +917,12 @@
             "nativeReceipt": "ref-013",
             "operationId": "trace-c",
             "routeId": "ref-006",
-            "selectionVersion": 1,
             "seq": 5,
             "state": "accepted"
           }
         ],
         "phase": "live",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -1056,15 +1023,12 @@
             "nativeReceipt": "ref-013",
             "operationId": "trace-c",
             "routeId": "ref-006",
-            "selectionVersion": 1,
             "seq": 5,
             "state": "accepted"
           }
         ],
         "phase": "live",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {
@@ -1127,8 +1091,6 @@
         "nativeId": "ref-009",
         "phase": "live",
         "projectCwd": "/fixture",
-        "selectedRoute": "ref-006",
-        "selectionVersion": 1,
         "session": "ref-010",
         "source": "cx",
         "stats": {

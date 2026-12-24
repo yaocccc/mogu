@@ -8,7 +8,7 @@ import (
 )
 
 // Historical metadata is a read-only projection, not backend state. In
-// particular, model limits/URLs and live queues cannot be inferred from JSONL.
+// particular, model limits/URLs and live activity cannot be inferred from JSONL.
 type previewMetadata struct {
 	model    ModelInfo
 	thinking string

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
@@ -48,7 +47,7 @@ func TestPiLiveMetadata(t *testing.T) {
 }
 
 func TestPiLiveStatsRefresh(t *testing.T) {
-	for _, mode := range []string{"consumed", "retained", "unanswered", "startup", "compact", "newer"} {
+	for _, mode := range []string{"settled", "unanswered", "startup", "compact"} {
 		t.Run(mode, func(t *testing.T) { checkStatsRefresh(t, mode) })
 	}
 }
@@ -63,20 +62,20 @@ assert pathlib.Path(path).is_relative_to(os.environ['MOGU_TEST_DIR'])
 mode = pathlib.Path(sys.argv[0]).name
 def emit(**event): print(json.dumps(event), flush=True)
 n = 0
-compact = mode in ('compact', 'newer')
+compact = mode == 'compact'
 for line in sys.stdin:
     q = json.loads(line)
     typ, data = q['type'], {}
     if typ == 'get_state':
-        data = dict(sessionId='seed-id', sessionFile=path, model=dict(provider='p',id='m',baseUrl='private'), pendingMessageCount=int(mode=='retained'))
+        data = dict(sessionId='seed-id', sessionFile=path, model=dict(provider='p',id='m',baseUrl='private'), pendingMessageCount=0)
+        if n:
+            data.update(isCompacting=False,isStreaming=False)
         if mode == 'startup':
             data['model']['contextWindow'] = 8000
             if n == 0:
-                data.update(sessionName='native',isCompacting=True,followUp=['queued'],pendingMessageCount=1)
+                data.update(sessionName='native',isCompacting=True,pendingMessageCount=1)
     if typ == 'prompt':
         emit(type='agent_start')
-        if compact:
-            emit(type='queue_update',followUp=['queued'])
         emit(type='agent_settled' if compact or mode == 'startup' else 'turn_end')
         data = dict(disposition='started')
     if typ == 'get_session_stats':
@@ -92,12 +91,8 @@ for line in sys.stdin:
             if n == 2:
                 held = dict(type='response',command=typ,id=q['id'],success=True,data=data)
                 emit(type='compaction_start')
-                if mode == 'newer':
-                    emit(type='queue_update',followUp=['new'])
                 emit(type='compaction_end')
                 continue
-        elif n == 2:
-            emit(type='queue_update',steering=[],followUp=['queued'])
     if typ == 'abort':
         if compact:
             emit(**held)
@@ -118,10 +113,10 @@ for line in sys.stdin:
 	if mode == "startup" {
 		e := nextEvent(t, ctx, b)
 		require.That(t, e.Kind == driver.IdentityReady && e.Text == "native", e)
-		require.That(t, initial.Compacting != nil && *initial.Compacting && initial.Queue != nil && len(initial.Queue.FollowUp) == 1 && initial.Queue.FollowUp[0] == "queued", initial)
+		require.That(t, initial.Compacting != nil && *initial.Compacting, initial)
 		require.That(t, initial.Stats.Total == 1 && initial.Stats.ContextWindow == 8000, initial.Stats)
 	} else {
-		require.That(t, initial.Queue == nil && initial.Compacting == nil, "missing state treated as empty")
+		require.That(t, initial.Compacting == nil, "missing state treated as empty")
 	}
 	if mode == "unanswered" {
 		require.That(t, nextEvent(t, ctx, b).Kind == driver.IdentityReady)
@@ -130,8 +125,7 @@ for line in sys.stdin:
 	}
 	_, err := b.Send(ctx, driver.Input{OperationID: "one", Text: "hello"})
 	require.NoError(t, err)
-	queued := initial.Queue != nil
-	var settled, compacting, replaced bool
+	var settled, compacting bool
 	for {
 		e := nextEvent(t, ctx, b)
 		if e.Kind == driver.TurnEnded {
@@ -140,29 +134,20 @@ for line in sys.stdin:
 		if e.State == nil {
 			continue
 		}
-		if c := e.State.Compacting; c != nil && (mode == "compact" || mode == "newer") {
+		if c := e.State.Compacting; c != nil && mode == "compact" {
 			if compacting && !*c {
 				// Release the old stats reply only after the pump processed both edges.
 				require.NoError(t, b.Stop(ctx))
 			}
 			compacting = *c
 		}
-		if q := e.State.Queue; q != nil {
-			if len(q.FollowUp) == 0 {
-				require.That(t, queued && mode != "newer", "duplicate or stale queue clear")
-			}
-			queued = len(q.FollowUp) == 1
-			replaced = queued && q.FollowUp[0] == "new"
-			require.That(t, queued || settled && mode != "retained", "queue cleared without evidence")
-		}
 		if s := e.State.Stats; s != nil {
 			switch mode {
 			case "startup":
-				require.That(t, settled && !queued && s.Total == 2 && s.ContextWindow == 8000, s, queued)
+				require.That(t, settled && s.Total == 2 && s.ContextWindow == 8000, s)
 				return
-			case "compact", "newer":
+			case "compact":
 				require.That(t, settled && s.Total == 200 && s.ContextTokens != nil && *s.ContextTokens == 3, s)
-				require.That(t, queued == (mode == "newer") && replaced == queued, mode, queued, replaced)
 				return
 			}
 			require.That(t, s.HasCost == (settled || mode != "unanswered") && s.ContextTokens != nil && s.ContextPercent != nil, s)
@@ -175,7 +160,6 @@ for line in sys.stdin:
 				require.NoError(t, b.Stop(ctx))
 			} else {
 				require.That(t, s.Total == 3 && *s.ContextTokens == 3, s)
-				require.That(t, queued == (mode == "retained"), mode, queued)
 				return
 			}
 		}
@@ -183,11 +167,13 @@ for line in sys.stdin:
 }
 
 func TestPiInitialDisplayRejectsAmbiguousSettings(t *testing.T) {
+	u, name := initialDisplay(json.RawMessage(`{"sessionName":"native","steering":["private"],"followUp":["later"]}`))
+	require.That(t, u == nil && name == "native", "native inputs supplied display state")
 	t.Run("valid", func(t *testing.T) {
-		raw := json.RawMessage(`{"sessionName":"native","isCompacting":true,"followUp":["q"],"model":{"provider":"test","id":"fixture-second","name":"Second","contextWindow":128000},"thinkingLevel":"medium"}`)
+		raw := json.RawMessage(`{"sessionName":"native","isCompacting":true,"model":{"provider":"test","id":"fixture-second","name":"Second","contextWindow":128000},"thinkingLevel":"medium"}`)
 		u, name := initialDisplay(raw)
 		require.That(t, name == "native" && u != nil && u.Model != nil && u.Model.Provider == "test" && u.Model.ID == "fixture-second" && u.Model.ContextWindow == 128000 &&
-			u.Thinking != nil && *u.Thinking == "medium" && u.Compacting != nil && *u.Compacting && u.Queue != nil && slices.Equal(u.Queue.FollowUp, []string{"q"}), u, name)
+			u.Thinking != nil && *u.Thinking == "medium" && u.Compacting != nil && *u.Compacting, u, name)
 	})
 	for _, tc := range []struct {
 		name             string
@@ -197,49 +183,49 @@ func TestPiInitialDisplayRejectsAmbiguousSettings(t *testing.T) {
 	}{
 		{
 			name:             "duplicate_model_id_alias",
-			raw:              `{"sessionName":"keep","isCompacting":true,"followUp":["q"],"model":{"provider":"test","id":"fixture-model","ID":"fixture-second"},"thinkingLevel":"medium"}`,
+			raw:              `{"sessionName":"keep","isCompacting":true,"model":{"provider":"test","id":"fixture-model","ID":"fixture-second"},"thinkingLevel":"medium"}`,
 			expectNilModel:   true,
 			expectCompacting: true,
 		},
 		{
 			name:             "duplicate_model_id_exact",
-			raw:              `{"sessionName":"keep","isCompacting":true,"followUp":["q"],"model":{"provider":"test","id":"fixture-model","id":"fixture-second"},"thinkingLevel":"medium"}`,
+			raw:              `{"sessionName":"keep","isCompacting":true,"model":{"provider":"test","id":"fixture-model","id":"fixture-second"},"thinkingLevel":"medium"}`,
 			expectNilModel:   true,
 			expectCompacting: true,
 		},
 		{
 			name:             "duplicate_model_object_alias",
-			raw:              `{"sessionName":"keep","isCompacting":false,"followUp":["q"],"model":{"provider":"test","id":"fixture-model"},"Model":{"id":"fixture-second"},"thinkingLevel":"medium"}`,
+			raw:              `{"sessionName":"keep","isCompacting":false,"model":{"provider":"test","id":"fixture-model"},"Model":{"id":"fixture-second"},"thinkingLevel":"medium"}`,
 			expectNilModel:   true,
 			expectCompacting: false,
 		},
 		{
 			name:             "duplicate_model_object_null",
-			raw:              `{"sessionName":"keep","isCompacting":false,"followUp":["q"],"model":null,"Model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}`,
+			raw:              `{"sessionName":"keep","isCompacting":false,"model":null,"Model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}`,
 			expectNilModel:   true,
 			expectCompacting: false,
 		},
 		{
 			name:             "duplicate_model_provider_alias",
-			raw:              `{"sessionName":"keep","isCompacting":false,"followUp":["q"],"model":{"provider":"other","Provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}`,
+			raw:              `{"sessionName":"keep","isCompacting":false,"model":{"provider":"other","Provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}`,
 			expectNilModel:   true,
 			expectCompacting: false,
 		},
 		{
 			name:             "duplicate_model_provider_exact",
-			raw:              `{"sessionName":"keep","isCompacting":false,"followUp":["q"],"model":{"provider":"other","provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}`,
+			raw:              `{"sessionName":"keep","isCompacting":false,"model":{"provider":"other","provider":"test","id":"fixture-second"},"thinkingLevel":"medium"}`,
 			expectNilModel:   true,
 			expectCompacting: false,
 		},
 		{
 			name:             "duplicate_thinking_alias",
-			raw:              `{"sessionName":"keep","isCompacting":true,"followUp":["q"],"model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"high","ThinkingLevel":"medium"}`,
+			raw:              `{"sessionName":"keep","isCompacting":true,"model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"high","ThinkingLevel":"medium"}`,
 			expectNilModel:   false,
 			expectCompacting: true,
 		},
 		{
 			name:             "duplicate_thinking_exact",
-			raw:              `{"sessionName":"keep","isCompacting":false,"followUp":["q"],"model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"high","thinkingLevel":"medium"}`,
+			raw:              `{"sessionName":"keep","isCompacting":false,"model":{"provider":"test","id":"fixture-second"},"thinkingLevel":"high","thinkingLevel":"medium"}`,
 			expectNilModel:   false,
 			expectCompacting: false,
 		},
@@ -248,7 +234,6 @@ func TestPiInitialDisplayRejectsAmbiguousSettings(t *testing.T) {
 			u, name := initialDisplay(json.RawMessage(tc.raw))
 			require.That(t, name == "keep" && u != nil, u, name)
 			require.That(t, u.Compacting != nil && *u.Compacting == tc.expectCompacting, u)
-			require.That(t, u.Queue != nil && slices.Equal(u.Queue.FollowUp, []string{"q"}), u)
 			require.That(t, u.Thinking == nil, "conflicting settings must not attest Thinking", u)
 			if tc.expectNilModel {
 				require.That(t, u.Model == nil, "conflicting model must not attest Model", u)

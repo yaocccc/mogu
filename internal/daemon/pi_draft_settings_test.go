@@ -55,7 +55,7 @@ func TestPiDraftConfirmsOvertakenSettings(t *testing.T) {
 	checkPiDraftCalls(t, e, 2)
 	m := e.w.snapshot(o.Session.Session).Meta
 	require.That(t, m.Model.Provider == "test" && m.Model.ID == "fixture-model" && m.Thinking == v.Thinking, m)
-	e.submitCompleted(t, m.Session, e.pi, "next", "first", m.SelectionVersion)
+	e.submitCompleted(t, m.Session, e.pi, "next", "first")
 	e.requirePiInputs(t, "first")
 	require.That(t, commands(t, e.root, "set_model") == 1 && commands(t, e.root, "set_thinking_level") == 1, "submit repeated settings")
 	row, ok := promptSettings(t, e.root)
@@ -127,7 +127,7 @@ func TestPiDraftModelOnly(t *testing.T) {
 			}
 			require.That(t, err == nil, err)
 			m := e.w.snapshot(opened.Session.Session).Meta
-			require.That(t, m.Model.Provider == "test" && m.Model.ID == "fixture-model" && m.SelectedRoute == v.RouteID, m)
+			require.That(t, m.Model.Provider == "test" && m.Model.ID == "fixture-model", m)
 		})
 	}
 }
