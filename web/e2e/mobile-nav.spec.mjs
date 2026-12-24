@@ -1,16 +1,11 @@
 // Phone navigation against sandbox mogud (fake Pi): actions-only menu,
 // a shared New session draft, touch-sized drawer, and the active daemon's identity
 // in the accessible header description when viewing a different machine.
-import { test, after } from 'node:test'
+import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { env, holdRow, launch, open, pairForm, pairPage, send, serve, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
+import { browserFixture, env, holdRow, pairDevice, pairForm, send, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
 
-const browser = await launch()
-const server = await serve()
-after(async () => {
-  await browser.close()
-  await server.close()
-})
+const site = browserFixture()
 
 const input = (page) => page.getByTestId('composer-input')
 const userMessage = (page, text) => page.locator('[data-role="user"]', { hasText: text })
@@ -91,57 +86,58 @@ async function closeDrawer(page) {
   await page.waitForTimeout(300)
 }
 
-test('phone draft switches projects in a centered dialog without opening the drawer', async () => {
+test('phone draft switches projects in a centered dialog without opening the drawer', async t => {
   const daemon = await startDaemon('mobile-picker')
-  const context = await browser.newContext({ viewport: { width: 320, height: 640 }, hasTouch: true, locale: 'en-US' })
-  try {
-    const page = await context.newPage()
-    await pairPage(page, server.base, daemon, true)
-    await project(page, 'Orchid')
-    await startNew(page)
-    await input(page).fill('unsent')
-    const trigger = page.getByTestId('draft-project')
-    await trigger.tap()
-    const picker = page.getByRole('dialog', { name: 'Choose project' })
-    await picker.waitFor({ timeout: 5000 })
-    const rect = await box(picker)
-    assert.ok(Math.abs(rect.y + rect.height / 2 - 320) < 2)
-    assert.equal(await page.locator('aside[aria-hidden]').getAttribute('aria-hidden'), 'true')
-    assert.equal(await page.getByTestId('project-list').count(), 0)
-    await picker.getByText('Add project…').tap()
-    await page.getByTestId('project-path').fill('~/')
-    await page.getByTestId('project-name').fill('Iris')
-    await page.getByTestId('project-save').tap()
-    await page.getByTestId('project-form').waitFor({ state: 'detached' })
-    await trigger.filter({ hasText: 'Iris' }).waitFor()
-    assert.equal(await input(page).inputValue(), 'unsent')
-    await input(page).fill('edited on Iris')
-    await trigger.tap()
-    await picker.getByRole('button', { name: /Orchid/ }).waitFor()
-    await shot(page, 'mobile-draft-picker')
-    await picker.getByRole('button', { name: /Orchid/ }).tap()
-    await picker.waitFor({ state: 'detached' })
-    assert.equal(await input(page).inputValue(), 'edited on Iris')
-    assert.equal(await input(page).evaluate(el => el === document.activeElement), true)
-    assert.equal(await page.getByTestId('active-entry').count(), 0)
-    await openDrawer(page)
-    const dot = page.getByTestId('new-session').getByTestId('draft-dot')
-    assert.equal(await dot.isVisible(), true)
-    await shot(page, 'mobile-draft-dot')
-    await closeDrawer(page)
-    await page.getByTestId('send').tap()
-    await page.getByTestId('active-entry').first().waitFor({ state: 'attached', timeout: 15000 })
-    await openDrawer(page)
-    assert.equal(await dot.count(), 0)
-  } finally {
-    await context.close()
-    await daemon.stop()
-  }
+  t.after(() => daemon.stop())
+  const { credential, deviceId } = await pairDevice('e2e', daemon)
+  const { context, page, errors } = await site.open(
+    { width: 320, height: 640 },
+    { hasTouch: true, home: true, paired: { url: daemon.url, credential, deviceId }, daemons: [daemon.url] },
+  )
+  t.after(() => context.close())
+  await project(page, 'Orchid')
+  await startNew(page)
+  await input(page).fill('unsent')
+  const trigger = page.getByTestId('draft-project')
+  await trigger.tap()
+  const picker = page.getByRole('dialog', { name: 'Choose project' })
+  await picker.waitFor({ timeout: 5000 })
+  const rect = await box(picker)
+  assert.ok(Math.abs(rect.y + rect.height / 2 - 320) < 2)
+  assert.equal(await page.locator('aside[aria-hidden]').getAttribute('aria-hidden'), 'true')
+  assert.equal(await page.getByTestId('project-list').count(), 0)
+  await picker.getByText('Add project…').tap()
+  await page.getByTestId('project-path').fill('~/')
+  await page.getByTestId('project-name').fill('Iris')
+  await page.getByTestId('project-save').tap()
+  await page.getByTestId('project-form').waitFor({ state: 'detached' })
+  await trigger.filter({ hasText: 'Iris' }).waitFor()
+  assert.equal(await input(page).inputValue(), 'unsent')
+  await input(page).fill('edited on Iris')
+  await trigger.tap()
+  await picker.getByRole('button', { name: /Orchid/ }).waitFor()
+  await shot(page, 'mobile-draft-picker')
+  await picker.getByRole('button', { name: /Orchid/ }).tap()
+  await picker.waitFor({ state: 'detached' })
+  assert.equal(await input(page).inputValue(), 'edited on Iris')
+  assert.equal(await input(page).evaluate(el => el === document.activeElement), true)
+  assert.equal(await page.getByTestId('active-entry').count(), 0)
+  await openDrawer(page)
+  const dot = page.getByTestId('new-session').getByTestId('draft-dot')
+  assert.equal(await dot.isVisible(), true)
+  await shot(page, 'mobile-draft-dot')
+  await closeDrawer(page)
+  await page.getByTestId('send').tap()
+  await page.getByTestId('active-entry').first().waitFor({ state: 'attached', timeout: 15000 })
+  await openDrawer(page)
+  assert.equal(await dot.count(), 0)
+  assert.deepEqual(errors, [])
 })
 
-test('phone header: title menu, new session keeps the draft, touch-sized drawer', async () => {
+test('phone header: title menu, new session keeps the draft, touch-sized drawer', async t => {
   const shots = []
-  const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 }, { home: true })
+  const { context, page, errors } = await site.open({ width: 390, height: 844 }, { home: true })
+  t.after(() => context.close())
   await project(page, 'Orchid')
   await page.getByTestId('home').waitFor()
   const label = page.getByTestId('header-project')
@@ -274,15 +270,12 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
 
   assert.deepEqual(errors, [])
   console.log('screenshots', shots.join(' '))
-  await context.close()
 })
 
 test('phone drawer follows a pull from the middle and leaves the edges to the system', async t => {
   const width = 390
-  const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true, isMobile: true })
+  const { context, page, errors } = await site.open({ width, height: 844 }, { hasTouch: true, isMobile: true })
   t.after(() => context.close())
-  const page = await context.newPage()
-  await pairPage(page, server.base)
   await input(page).waitFor()
   const cdp = await context.newCDPSession(page)
   // Drop the fixture's initial about:blank so Chromium's edge-back gesture can't leave the app.
@@ -428,57 +421,55 @@ test('phone drawer follows a pull from the middle and leaves the edges to the sy
   await page.setViewportSize({ width, height: 844 })
   await page.getByTestId('show-sidebar').waitFor()
   await settled(false)
+  assert.deepEqual(errors, [])
 })
 
-test('phone header names the machine of a session viewed from another daemon', async () => {
+test('phone header names the machine of a session viewed from another daemon', async t => {
   const b = await startDaemon('mobile-b')
-  try {
-    const { context, page, errors } = await open(browser, server.base, { width: 390, height: 844 }, { daemons: [b.url] })
-    await project(page)
-    await send(page, 'ON_MACHINE_A')
-    await page.getByText('Fixture prompt completed').last().waitFor({ timeout: 15000 })
-    const fileA = await activeFile(page)
+  t.after(() => b.stop())
+  const { context, page, errors } = await site.open({ width: 390, height: 844 }, { daemons: [b.url] })
+  t.after(() => context.close())
+  await project(page)
+  await send(page, 'ON_MACHINE_A')
+  await page.getByText('Fixture prompt completed').last().waitFor({ timeout: 15000 })
+  const fileA = await activeFile(page)
 
-    // Add daemon B from More.
-    await more(page)
-    await page.getByTestId('header-menu-daemon').click()
-    await page.getByTestId('daemon-panel').waitFor({ timeout: 5000 })
-    await page.getByTestId('daemon-add').click()
-    await page.getByTestId('connect-url').fill(b.url)
-    await pairForm(page, b)
-    const nameB = 'localhost:' + new URL(b.url).port
-    const description = () => page.getByTestId('main-header').getAttribute('aria-description')
-    assert.ok((await description()).includes(nameB))
-    await closeDrawer(page)
-    await project(page, 'Beta')
-    await page.getByTestId('home').waitFor()
-    await startNew(page)
-    await input(page).waitFor({ timeout: 10000 })
+  // Add daemon B from More.
+  await more(page)
+  await page.getByTestId('header-menu-daemon').click()
+  await page.getByTestId('daemon-panel').waitFor({ timeout: 5000 })
+  await page.getByTestId('daemon-add').click()
+  await page.getByTestId('connect-url').fill(b.url)
+  await pairForm(page, b)
+  const nameB = 'localhost:' + new URL(b.url).port
+  const description = () => page.getByTestId('main-header').getAttribute('aria-description')
+  assert.ok((await description()).includes(nameB))
+  await closeDrawer(page)
+  await project(page, 'Beta')
+  await page.getByTestId('home').waitFor()
+  await startNew(page)
+  await input(page).waitFor({ timeout: 10000 })
 
-    // View A's session from Active while B stays the workspace.
-    await openDrawer(page)
-    await page.locator(`[data-testid="active-entry"][title="${fileA}"]`).click()
-    await userMessage(page, 'ON_MACHINE_A').waitFor({ timeout: 15000 })
-    await closeDrawer(page)
-    // Both daemons are "localhost" here: the port tells them apart.
-    const nameA = 'localhost:' + new URL(env.url).port
-    await headerFits(page, 390)
-    // The closed drawer leaves a short visible tag for the other machine.
-    await page.getByTestId('header-host').filter({ hasText: nameA }).waitFor({ timeout: 10000 })
-    await more(page)
-    await waitBeforeDeadline(async () => (await description()).includes(nameA), 10000, 'daemon A for the viewed session')
-    assert.match(await description(), new RegExp(nameA + '.*workspace on ' + nameB))
-    const elsewhere = await shot(page, 'mobile-nav-elsewhere')
+  // View A's session from Active while B stays the workspace.
+  await openDrawer(page)
+  await page.locator(`[data-testid="active-entry"][title="${fileA}"]`).click()
+  await userMessage(page, 'ON_MACHINE_A').waitFor({ timeout: 15000 })
+  await closeDrawer(page)
+  // Both daemons are "localhost" here: the port tells them apart.
+  const nameA = 'localhost:' + new URL(env.url).port
+  await headerFits(page, 390)
+  // The closed drawer leaves a short visible tag for the other machine.
+  await page.getByTestId('header-host').filter({ hasText: nameA }).waitFor({ timeout: 10000 })
+  await more(page)
+  await waitBeforeDeadline(async () => (await description()).includes(nameA), 10000, 'daemon A for the viewed session')
+  assert.match(await description(), new RegExp(nameA + '.*workspace on ' + nameB))
+  const elsewhere = await shot(page, 'mobile-nav-elsewhere')
 
-    // Back to B's work: the marker goes.
-    await page.keyboard.press('Escape')
-    await startNew(page)
-    await waitBeforeDeadline(async () => (await description()).includes(nameB) && !(await description()).includes(nameA), 15000, 'back to B')
-    assert.equal(await page.getByTestId('header-host').count(), 0)
-    assert.deepEqual(errors, [])
-    console.log('screenshot', elsewhere)
-    await context.close()
-  } finally {
-    await b.stop()
-  }
+  // Back to B's work: the marker goes.
+  await page.keyboard.press('Escape')
+  await startNew(page)
+  await waitBeforeDeadline(async () => (await description()).includes(nameB) && !(await description()).includes(nameA), 15000, 'back to B')
+  assert.equal(await page.getByTestId('header-host').count(), 0)
+  assert.deepEqual(errors, [])
+  console.log('screenshot', elsewhere)
 })

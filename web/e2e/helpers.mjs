@@ -80,10 +80,14 @@ export async function launch() {
 export function browserFixture(prepare) {
   let browser, server, paired
   before(async () => {
-    if (prepare) await prepare()
-    server = await serve()
-    browser = await launch()
-    const { credential, deviceId } = await pairDevice('e2e')
+    const [, , { credential, deviceId }] = await Promise.all([
+      serve().then(s => (server = s)),
+      launch().then(b => (browser = b)),
+      (async () => {
+        if (prepare) await prepare()
+        return pairDevice('e2e')
+      })(),
+    ])
     paired = { url: env.url, credential, deviceId }
   })
   after(async () => {
@@ -96,7 +100,7 @@ export function browserFixture(prepare) {
   return {
     get browser() { return browser },
     get base() { return server.base },
-    open: (viewport, opts) => open(browser, server.base, viewport, opts?.onWire || opts?.pair ? opts : { ...opts, paired }),
+    open: (viewport, opts) => open(browser, server.base, viewport, opts?.onWire || opts?.pair ? opts : { ...opts, paired: opts?.paired ?? paired }),
   }
 }
 

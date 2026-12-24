@@ -1,11 +1,10 @@
 // Real cold Pi session, pairing and fs.preview. Observe the RPCs but never replace them.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import test from 'node:test'
-import { launch, pairPage, serve, startDaemon } from './helpers.mjs'
-import { observeRPC } from './rpc.mjs'
+import { after, test } from 'node:test'
+import { browserFixture, pairDevice, startDaemon } from './helpers.mjs'
 
 const remote = 'https://preview.invalid'
 const reply = `![Chart](chart.png) and \`drawing.svg\` and [Report](report.html)
@@ -48,34 +47,43 @@ function seed(name) {
   return cwd
 }
 
+let cwd, daemon, paired
+const site = browserFixture(async () => {
+  cwd = seed('preview') // before the daemon's discovery scan
+  daemon = await startDaemon('preview')
+  const { credential, deviceId } = await pairDevice('e2e', daemon)
+  paired = { url: daemon.url, credential, deviceId }
+})
+after(() => daemon?.stop())
+
 for (const mobile of [false, true]) {
   const device = mobile ? 'phone' : 'desktop'
   test(`${device}: assistant files load on demand, render inertly and respect cwd restrictions`, async t => {
-    const name = 'preview-' + device
-    const cwd = seed(name) // before the daemon's discovery scan
-    const daemon = await startDaemon(name)
-    t.after(() => daemon.stop())
-    const server = await serve()
-    t.after(() => server.close())
-    const browser = await launch()
-    t.after(() => browser.close())
     const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }
-    const page = await browser.newPage({ locale: 'en-US', viewport, isMobile: mobile, hasTouch: mobile })
-    page.setDefaultTimeout(8000)
     const activate = locator => mobile ? locator.tap() : locator.click()
     const requests = []
     const reads = []
-    await page.context().route(remote + '/**', route => {
+    const { context, page } = await site.open(viewport, {
+      isMobile: mobile,
+      hasTouch: mobile,
+      paired,
+      daemons: [daemon.url],
+      onSocket: socket => {
+        socket.on('framesent', ({ payload }) => {
+          const { method, params } = JSON.parse(payload)
+          if (method === 'fs.preview') reads.push(params.path)
+        })
+      },
+    })
+    t.after(async () => {
+      rmSync(join(cwd, 'chart.png'), { force: true })
+      await context.close()
+    })
+    page.setDefaultTimeout(8000)
+    await context.route(remote + '/**', route => {
       requests.push(route.request().url())
       return route.abort()
     })
-    await observeRPC(page, server.base, socket => {
-      socket.on('framesent', ({ payload }) => {
-        const { method, params } = JSON.parse(payload)
-        if (method === 'fs.preview') reads.push(params.path)
-      })
-    })
-    await pairPage(page, server.base, daemon)
     if (mobile) await page.getByTestId('show-sidebar').tap()
     await activate(page.getByTestId('open-resume'))
     await activate(page.getByTestId('resume-all'))

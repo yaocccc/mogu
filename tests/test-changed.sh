@@ -71,48 +71,8 @@ if $plan_only; then
 	exec "$plan_py" -B -I tests/test-plan.py "${planner_args[@]}" --format text
 fi
 
-plan_json=$("$plan_py" -B -I tests/test-plan.py "${planner_args[@]}" --format json)
-"$plan_py" -B -I -c '
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("test_plan", "tests/test-plan.py")
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-print(mod.format_text(json.load(sys.stdin)))
-' <<<"$plan_json"
-
-eval "$("$plan_py" -B -I -c '
-import json, shlex, sys
-p = json.load(sys.stdin)
-def emit(name, val):
-    if isinstance(val, bool):
-        print(f"{name}={'\''true'\'' if val else '\''false'\''}")
-    elif isinstance(val, list):
-        print(f"{name}=(" + " ".join(shlex.quote(str(x)) for x in val) + ")")
-    else:
-        print(f"{name}={shlex.quote(str(val))}")
-
-emit("plan_empty", p["empty"])
-emit("run_docs", p["docs"]["run"])
-emit("run_infra", p["infra"]["run"])
-emit("run_first_run", p["first_run"]["run"])
-emit("run_go", p["go"]["run"])
-emit("go_full", p["go"]["full"])
-emit("go_mode", p["go"]["mode"])
-emit("go_focused_pkgs", [f["pkg"] for f in p["go"]["focused"]])
-emit("go_focused_pats", [f["pattern"] for f in p["go"]["focused"]])
-emit("go_whole_pkgs", [x["pkg"] for x in p["go"]["packages"]])
-emit("go_gofmt_files", p["go"]["gofmt_files"])
-emit("go_vet_pkgs", p["go"]["vet_pkgs"])
-emit("run_web", p["web"]["run"])
-emit("web_mode", p["web"]["mode"])
-emit("web_related_files", p["web"]["related_files"])
-emit("web_test_files", p["web"]["test_files"])
-emit("web_typecheck", p["web"]["typecheck"])
-emit("web_build", p["web"]["build"])
-emit("run_e2e", p["e2e"]["run"])
-emit("e2e_all", p["e2e"]["all"])
-emit("e2e_specs", p["e2e"]["specs"])
-' <<<"$plan_json")"
+plan_shell=$("$plan_py" -B -I tests/test-plan.py "${planner_args[@]}" --format shell)
+eval "$plan_shell"
 
 if $plan_empty; then
 	exit 0
@@ -237,21 +197,8 @@ if $run_e2e && want_scope e2e; then
 		echo '==> Web E2E: all specs'
 		(cd web && MOGU_E2E_SHOTS=0 npm run e2e) || status=$?
 	elif ((${#e2e_specs[@]})); then
-		isolated=() shared=()
-		for spec in "${e2e_specs[@]}"; do
-			case ${spec##*/} in
-				context.spec.mjs | codex-live.spec.mjs | multi-backend.spec.mjs) isolated+=("$spec") ;;
-				*) shared+=("$spec") ;;
-			esac
-		done
-		for spec in "${isolated[@]}"; do
-			echo "==> Web E2E: $spec"
-			(cd web && MOGU_E2E_SHOTS=0 npm run e2e -- "$spec") || status=$?
-		done
-		if ((${#shared[@]})); then
-			echo "==> Web E2E: ${shared[*]}"
-			(cd web && MOGU_E2E_SHOTS=0 npm run e2e -- "${shared[@]}") || status=$?
-		fi
+		echo "==> Web E2E: ${e2e_specs[*]}"
+		(cd web && MOGU_E2E_SHOTS=0 npm run e2e -- "${e2e_specs[@]}") || status=$?
 	fi
 fi
 

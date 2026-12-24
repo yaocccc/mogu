@@ -3,8 +3,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { openSync, closeSync, renameSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { launch, open, poll, send, serve, shot } from './helpers.mjs'
+import { browserFixture, poll, send, shot } from './helpers.mjs'
 import { observeRPC, waitForReply } from './rpc.mjs'
+
+const site = browserFixture()
 
 function publishConfig(path, json) {
   const tmp = path + '.' + randomUUID()
@@ -18,128 +20,122 @@ function publishConfig(path, json) {
   }
 }
 
-test('backend tools keep instance exclusions separate and refresh across clients', async () => {
-  const server = await serve()
-  const browser = await launch()
-  try {
-    const desktop = await open(browser, server.base)
-    const mobile = await open(browser, server.base, { width: 390, height: 844 }, { locale: 'zh-CN' })
-    const panels = []
-    for (const { page } of [desktop, mobile]) {
-      await send(page, '/setting')
-      await page.getByTestId('settings-tab-backend-tools').click()
-      const panel = page.locator('[data-section="backend-tools"]')
-      await panel.locator('select').selectOption('cx')
-      assert.equal(await panel.locator('form').count(), 0)
-      panels.push(panel)
-    }
-    const [left, right] = panels
-    await left.locator('[data-tool="web_search"]').click()
-    await right.locator('[data-tool="web_search"][aria-pressed="true"]').waitFor()
-    await left.locator('select').selectOption('pi')
-    await left.locator('form input').fill('web_search')
-    await left.locator('form button').click()
-    await left.locator('[data-tool="web_search"][aria-pressed="true"]').waitFor()
-    await right.locator('[data-tool="web_search"]').click()
-    await right.locator('[data-tool="web_search"][aria-pressed="false"]').waitFor()
-    await right.locator('select').selectOption('pi')
-    await right.locator('[data-tool="web_search"][aria-pressed="true"]').waitFor()
-    assert.ok(await right.evaluate(el => el.scrollWidth <= el.clientWidth))
-    await shot(mobile.page, 'backend-tools-mobile')
-    await right.locator('[data-tool="web_search"]').click()
-    await left.locator('[data-tool="web_search"]').waitFor({ state: 'detached' })
-    assert.deepEqual([...desktop.errors, ...mobile.errors], [])
-  } finally { await browser.close(); await server.close() }
+test('backend tools keep instance exclusions separate and refresh across clients', async t => {
+  const desktop = await site.open()
+  t.after(() => desktop.context.close())
+  const mobile = await site.open({ width: 390, height: 844 }, { locale: 'zh-CN' })
+  t.after(() => mobile.context.close())
+  const panels = []
+  for (const { page } of [desktop, mobile]) {
+    await send(page, '/setting')
+    await page.getByTestId('settings-tab-backend-tools').click()
+    const panel = page.locator('[data-section="backend-tools"]')
+    await panel.locator('select').selectOption('cx')
+    assert.equal(await panel.locator('form').count(), 0)
+    panels.push(panel)
+  }
+  const [left, right] = panels
+  await left.locator('[data-tool="web_search"]').click()
+  await right.locator('[data-tool="web_search"][aria-pressed="true"]').waitFor()
+  await left.locator('select').selectOption('pi')
+  await left.locator('form input').fill('web_search')
+  await left.locator('form button').click()
+  await left.locator('[data-tool="web_search"][aria-pressed="true"]').waitFor()
+  await right.locator('[data-tool="web_search"]').click()
+  await right.locator('[data-tool="web_search"][aria-pressed="false"]').waitFor()
+  await right.locator('select').selectOption('pi')
+  await right.locator('[data-tool="web_search"][aria-pressed="true"]').waitFor()
+  assert.ok(await right.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await shot(mobile.page, 'backend-tools-mobile')
+  await right.locator('[data-tool="web_search"]').click()
+  await left.locator('[data-tool="web_search"]').waitFor({ state: 'detached' })
+  assert.deepEqual([...desktop.errors, ...mobile.errors], [])
 })
 
-test('mobile browser creates directly on Codex, reopens by ID and switches to Pi', async () => {
-  const server = await serve()
-  const browser = await launch()
-  try {
-    const { page, errors } = await open(browser, server.base, {width:390,height:844})
-    const frames = []
-    await observeRPC(page, server.base, ws => ws.on('framesent', f => { const q = JSON.parse(f.payload); frames.push({method:q.method, params:q.params}) }))
-    const input = page.getByTestId('composer-input')
-    await input.click()
-    await page.getByTestId('model-button').click()
-    await page.locator('[data-filter=""]').click()
-    assert.ok(await page.locator('[data-backend="pi"]').count())
-    assert.ok(await page.locator('[data-backend="cx"]').count())
-    await shot(page, 'route-filter-all')
-    await page.locator('[data-filter="cx"]').click()
-    assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
-    await page.emulateMedia({ colorScheme: 'dark' })
-    await page.getByTestId('model-panel').getByRole('slider').press('End')
-    await page.getByTestId('thinking-levels').locator('input[aria-valuetext="high"]').waitFor()
-    await page.waitForTimeout(250) // settle theme transitions before the shot
-    await shot(page, 'route-filter-codex-dark')
-    await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
-    await send(page, 'browser codex first')
-    await page.locator('[data-role="user"]').filter({hasText:'browser codex first'}).waitFor({timeout:15000})
-    const counts = () => readFileSync(join(process.env.CODEX_HOME,'fixture-counts.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
-    assert.equal(counts().filter(x => x.action === 'turn/start').length,1)
-    await page.getByTestId('file-input').setInputFiles({name:'draft.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==','base64')})
-    await page.getByTestId('remove-image').waitFor()
-    await input.fill('draft survives reload')
-    await page.reload()
-    await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value === 'draft survives reload')
-    await page.locator('[data-role="user"]').filter({hasText:'browser codex first'}).waitFor()
-    assert.equal(await page.getByTestId('remove-image').count(),0) // only draft text is persisted
-    assert.ok(!frames.some(q=>q.method==='client.enableFeatures'))
-    assert.ok(frames.some(q=>q.method==='session.open' && q.params.logicalId && !q.params.file))
-    assert.ok(!frames.some(q=>q.method==='session.submit'))
-    const restored = frames.find(q => q.method === 'session.open').params.logicalId
-    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: server.base })
-    await page.getByTestId('header-menu').click()
-    await page.getByTestId('header-menu-copy-cwd').waitFor()
-    assert.equal(await page.getByTestId('header-menu-copy-file').count(), 0)
-    const copyID = page.getByTestId('header-menu-copy-id')
-    assert.equal(await copyID.count(), 1)
-    await copyID.click()
-    await poll(async () => await page.evaluate(() => navigator.clipboard.readText()) === restored, 3000, 'expected the logical session ID')
-    await input.click()
-    await page.getByTestId('model-button').click()
-    assert.equal(await page.locator('[data-testid="backend-filters"]').count(), 0)
-    assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
-    await page.keyboard.press('Escape')
-    await page.getByTestId('header-menu').click()
-    await page.getByTestId('header-menu-handoff').click()
-    await page.locator('[data-testid="handoff-choice"][data-backend="pi"]').click()
-    await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value.startsWith('# Conversation Handoff'))
-    assert.equal(await page.getByText(/Start a separate blank session|另建空白会话/).count(), 0)
-    assert.equal(await page.getByTestId('open-handoff-draft').count(), 0)
-    assert.equal(frames.filter(q => q.method === 'session.handoff').length, 1)
-    assert.equal(frames.filter(q => q.method === 'session.new').length, 0)
-    assert.equal(frames.filter(q => q.method === 'session.submit').length, 0)
-    assert.equal(counts().filter(x => x.action === 'turn/start').length, 1)
-    const prepared = await input.inputValue()
-    assert.match(prepared, /^# Conversation Handoff[\s\S]*browser codex first[\s\S]*fixture answer[\s\S]*## Current Request\s*$/)
-    await send(page, prepared + 'browser pi second')
-    await page.locator('[data-role="user"]').filter({hasText:'browser pi second'}).waitFor({timeout:15000})
-    const creations = frames.filter(q => q.method === 'session.new')
-    assert.equal(creations.length, 1)
-    const submissions = frames.filter(q => q.method === 'session.submit')
-    assert.equal(submissions.length, 1)
-    assert.ok(submissions[0].params.operationId && submissions[0].params.routeId)
-    assert.equal(submissions[0].params.routeId, creations[0].params.routeId)
-    assert.match(submissions[0].params.text, /browser pi second$/)
-    assert.equal(counts().filter(x => x.action === 'turn/start').length, 1)
-    const user = page.locator('[data-role="user"]')
-    assert.equal(await user.count(), 1)
-    assert.match(await user.innerText(), /^# Conversation Handoff[\s\S]*browser codex first[\s\S]*fixture answer[\s\S]*## Current Request\s+browser pi second/)
-    assert.equal(await page.getByTestId('segment-source').count(), 0)
-    await shot(page, 'route-codex-pi-mobile')
-    assert.deepEqual(errors, [])
-  } finally { await browser.close(); await server.close() }
+test('mobile browser creates directly on Codex, reopens by ID and switches to Pi', async t => {
+  const { context, page, errors } = await site.open({ width: 390, height: 844 })
+  t.after(() => context.close())
+  const frames = []
+  await observeRPC(page, site.base, ws => ws.on('framesent', f => { const q = JSON.parse(f.payload); frames.push({method:q.method, params:q.params}) }))
+  const input = page.getByTestId('composer-input')
+  await input.click()
+  await page.getByTestId('model-button').click()
+  await page.locator('[data-filter=""]').click()
+  assert.ok(await page.locator('[data-backend="pi"]').count())
+  assert.ok(await page.locator('[data-backend="cx"]').count())
+  await shot(page, 'route-filter-all')
+  await page.locator('[data-filter="cx"]').click()
+  assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.getByTestId('model-panel').getByRole('slider').press('End')
+  await page.getByTestId('thinking-levels').locator('input[aria-valuetext="high"]').waitFor()
+  await page.waitForTimeout(250) // settle theme transitions before the shot
+  await shot(page, 'route-filter-codex-dark')
+  await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
+  await send(page, 'browser codex first')
+  await page.locator('[data-role="user"]').filter({hasText:'browser codex first'}).waitFor({timeout:15000})
+  const counts = () => readFileSync(join(process.env.CODEX_HOME,'fixture-counts.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
+  assert.equal(counts().filter(x => x.action === 'turn/start').length,1)
+  await page.getByTestId('file-input').setInputFiles({name:'draft.png',mimeType:'image/png',buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==','base64')})
+  await page.getByTestId('remove-image').waitFor()
+  await input.fill('draft survives reload')
+  await page.reload()
+  await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value === 'draft survives reload')
+  await page.locator('[data-role="user"]').filter({hasText:'browser codex first'}).waitFor()
+  assert.equal(await page.getByTestId('remove-image').count(),0) // only draft text is persisted
+  assert.ok(!frames.some(q=>q.method==='client.enableFeatures'))
+  assert.ok(frames.some(q=>q.method==='session.open' && q.params.logicalId && !q.params.file))
+  assert.ok(!frames.some(q=>q.method==='session.submit'))
+  const restored = frames.find(q => q.method === 'session.open').params.logicalId
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: site.base })
+  await page.getByTestId('header-menu').click()
+  await page.getByTestId('header-menu-copy-cwd').waitFor()
+  assert.equal(await page.getByTestId('header-menu-copy-file').count(), 0)
+  const copyID = page.getByTestId('header-menu-copy-id')
+  assert.equal(await copyID.count(), 1)
+  await copyID.click()
+  await poll(async () => await page.evaluate(() => navigator.clipboard.readText()) === restored, 3000, 'expected the logical session ID')
+  await input.click()
+  await page.getByTestId('model-button').click()
+  assert.equal(await page.locator('[data-testid="backend-filters"]').count(), 0)
+  assert.equal(await page.locator('[data-backend="pi"]').count(), 0)
+  await page.keyboard.press('Escape')
+  await page.getByTestId('header-menu').click()
+  await page.getByTestId('header-menu-handoff').click()
+  await page.locator('[data-testid="handoff-choice"][data-backend="pi"]').click()
+  await page.waitForFunction(() => document.querySelector('[data-testid="composer-input"]')?.value.startsWith('# Conversation Handoff'))
+  assert.equal(await page.getByText(/Start a separate blank session|另建空白会话/).count(), 0)
+  assert.equal(await page.getByTestId('open-handoff-draft').count(), 0)
+  assert.equal(frames.filter(q => q.method === 'session.handoff').length, 1)
+  assert.equal(frames.filter(q => q.method === 'session.new').length, 0)
+  assert.equal(frames.filter(q => q.method === 'session.submit').length, 0)
+  assert.equal(counts().filter(x => x.action === 'turn/start').length, 1)
+  const prepared = await input.inputValue()
+  assert.match(prepared, /^# Conversation Handoff[\s\S]*browser codex first[\s\S]*fixture answer[\s\S]*## Current Request\s*$/)
+  await send(page, prepared + 'browser pi second')
+  await page.locator('[data-role="user"]').filter({hasText:'browser pi second'}).waitFor({timeout:15000})
+  const creations = frames.filter(q => q.method === 'session.new')
+  assert.equal(creations.length, 1)
+  const submissions = frames.filter(q => q.method === 'session.submit')
+  assert.equal(submissions.length, 1)
+  assert.ok(submissions[0].params.operationId && submissions[0].params.routeId)
+  assert.equal(submissions[0].params.routeId, creations[0].params.routeId)
+  assert.match(submissions[0].params.text, /browser pi second$/)
+  assert.equal(counts().filter(x => x.action === 'turn/start').length, 1)
+  const user = page.locator('[data-role="user"]')
+  assert.equal(await user.count(), 1)
+  assert.match(await user.innerText(), /^# Conversation Handoff[\s\S]*browser codex first[\s\S]*fixture answer[\s\S]*## Current Request\s+browser pi second/)
+  assert.equal(await page.getByTestId('segment-source').count(), 0)
+  await shot(page, 'route-codex-pi-mobile')
+  assert.deepEqual(errors, [])
 })
 
-test('queued next retains its submitted route, can be cancelled, and never reaches native', async () => {
-  const server = await serve(), browser = await launch()
+test('queued next retains its submitted route, can be cancelled, and never reaches native', async t => {
   const conf = join(process.env.CODEX_HOME,'fixture.json')
   try {
     publishConfig(conf,JSON.stringify({holdTurn:true}))
     const queued = new Map()
-    const { page, errors } = await open(browser,server.base,undefined,{
+    const { context, page, errors } = await site.open(undefined,{
       onSocket: ws => ws.on('framereceived', f => {
         const {result,data} = JSON.parse(f.payload)
         for (const op of (result?.meta ?? data?.meta)?.pendingOperations ?? []) {
@@ -147,6 +143,7 @@ test('queued next retains its submitted route, can be cancelled, and never reach
         }
       })
     })
+    t.after(() => context.close())
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="cx"]').click()
     await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
@@ -175,16 +172,16 @@ test('queued next retains its submitted route, can be cancelled, and never reach
     await page.getByTestId('stop').waitFor({state:'hidden'})
     assert.equal(await page.locator('[data-role="user"]').filter({hasText:'queue then cancel'}).count(),0)
     assert.deepEqual(errors,[])
-  } finally { publishConfig(conf,'{}'); await browser.close(); await server.close() }
+  } finally { publishConfig(conf,'{}') }
 })
 
-test('native denial before ACK; lost native reply survives reload without another send', async () => {
-  const server = await serve(), browser = await launch()
+test('native denial before ACK; lost native reply survives reload without another send', async t => {
   const conf = join(process.env.CODEX_HOME,'fixture.json')
   const journal = () => readFileSync(join(process.env.CODEX_HOME,'fixture-counts.jsonl'),'utf8').trim().split('\n').map(JSON.parse)
   try {
     publishConfig(conf,JSON.stringify({approvalBeforeAck:true,requests:['command']}))
-    const { page, errors } = await open(browser,server.base)
+    const { context, page, errors } = await site.open()
+    t.after(() => context.close())
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="cx"]').click()
     await page.locator('[data-backend="cx"][data-model="codex-fixture"]').click()
@@ -217,7 +214,7 @@ test('native denial before ACK; lost native reply survives reload without anothe
     // Listen on the reconnected socket, not the one closed by the reload.
     let finalSocket
     const owners = new Map()
-    await observeRPC(page, server.base, ws => {
+    await observeRPC(page, site.base, ws => {
       finalSocket = ws
       ws.on('framesent', f => calls.push(JSON.parse(f.payload)))
       ws.on('framereceived', f => {
@@ -265,16 +262,17 @@ test('native denial before ACK; lost native reply survives reload without anothe
     const turn = thread.turns.find(t=>t.id===last.turn)
     assert.deepEqual(turn.items.find(i=>i.type==='userMessage').content.map(p=>p.text),['new explicit request'])
     assert.deepEqual(errors,[])
-  } finally { publishConfig(conf,'{}'); await browser.close(); await server.close() }
+  } finally { publishConfig(conf,'{}') }
 })
 
-test('desktop handoffs copy public text once, keep native histories independent and allow approvals before ACK', async () => {
-  const server = await serve(), browser = await launch(), conf = join(process.env.CODEX_HOME,'fixture.json')
+test('desktop handoffs copy public text once, keep native histories independent and allow approvals before ACK', async t => {
+  const conf = join(process.env.CODEX_HOME,'fixture.json')
   try {
     let original
-    const { page, errors } = await open(browser,server.base,undefined,{
+    const { context, page, errors } = await site.open(undefined,{
       onSocket: ws => ws.on('framereceived', f => { original ??= JSON.parse(f.payload).result?.session?.logicalId })
     })
+    t.after(() => context.close())
     const select = async (backend,model) => {
       await page.getByTestId('model-button').click()
       await page.locator(`[data-filter="${backend}"]`).click()
@@ -345,15 +343,15 @@ test('desktop handoffs copy public text once, keep native histories independent 
     assert.doesNotMatch(await users.innerText(),/Conversation Handoff|now return/)
     assert.equal(starts().length,count+1)
     assert.deepEqual(errors,[])
-  } finally { publishConfig(conf,'{}'); await browser.close(); await server.close() }
+  } finally { publishConfig(conf,'{}') }
 })
 
-test('Codex fileChange shows the updated patch, completion and a safe unknown item after reload', async () => {
-  const server = await serve(), browser = await launch()
+test('Codex fileChange shows the updated patch, completion and a safe unknown item after reload', async t => {
   const conf = join(process.env.CODEX_HOME, 'fixture.json')
   try {
     publishConfig(conf, JSON.stringify({ requests: ['file'], patchBeforeRequest: true, opaqueFileResult: true }))
-    const { page, errors } = await open(browser, server.base)
+    const { context, page, errors } = await site.open()
+    t.after(() => context.close())
     page.setDefaultTimeout(8000)
     await page.getByTestId('model-button').click()
     await page.locator('[data-filter="cx"]').click()
@@ -384,5 +382,5 @@ test('Codex fileChange shows the updated patch, completion and a safe unknown it
     await detail.getByTestId('file-change').waitFor()
     assert.doesNotMatch(await detail.innerText(), /no output|no result/i)
     assert.deepEqual(errors, [])
-  } finally { publishConfig(conf, '{}'); await browser.close(); await server.close() }
+  } finally { publishConfig(conf, '{}') }
 })

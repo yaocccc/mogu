@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from typing import Any
@@ -1357,6 +1358,41 @@ def format_github_output(plan: dict[str, Any]) -> str:
     return "\n".join(rows)
 
 
+def format_shell(plan: dict[str, Any]) -> str:
+    lines: list[str] = []
+
+    def emit(name: str, val: Any) -> None:
+        if isinstance(val, bool):
+            lines.append(f"{name}={'true' if val else 'false'}")
+        elif isinstance(val, list):
+            lines.append(f"{name}=(" + " ".join(shlex.quote(str(x)) for x in val) + ")")
+        else:
+            lines.append(f"{name}={shlex.quote(str(val))}")
+
+    emit("plan_empty", plan["empty"])
+    emit("run_docs", plan["docs"]["run"])
+    emit("run_infra", plan["infra"]["run"])
+    emit("run_first_run", plan["first_run"]["run"])
+    emit("run_go", plan["go"]["run"])
+    emit("go_full", plan["go"]["full"])
+    emit("go_mode", plan["go"]["mode"])
+    emit("go_focused_pkgs", [f["pkg"] for f in plan["go"]["focused"]])
+    emit("go_focused_pats", [f["pattern"] for f in plan["go"]["focused"]])
+    emit("go_whole_pkgs", [x["pkg"] for x in plan["go"]["packages"]])
+    emit("go_gofmt_files", plan["go"]["gofmt_files"])
+    emit("go_vet_pkgs", plan["go"]["vet_pkgs"])
+    emit("run_web", plan["web"]["run"])
+    emit("web_mode", plan["web"]["mode"])
+    emit("web_related_files", plan["web"]["related_files"])
+    emit("web_test_files", plan["web"]["test_files"])
+    emit("web_typecheck", plan["web"]["typecheck"])
+    emit("web_build", plan["web"]["build"])
+    emit("run_e2e", plan["e2e"]["run"])
+    emit("e2e_all", plan["e2e"]["all"])
+    emit("e2e_specs", plan["e2e"]["specs"])
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compute minimal Mogu test plan from Git diff.")
     parser.add_argument("--root", default=str(Path(__file__).resolve().parents[1]))
@@ -1365,7 +1401,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--race", choices=("auto", "0", "1"), default="auto")
     parser.add_argument("--e2e", choices=("auto", "0", "1"), default="auto")
     parser.add_argument("--no-go-list", action="store_true")
-    parser.add_argument("--format", choices=("text", "json", "github-output"), default="text")
+    parser.add_argument("--format", choices=("text", "json", "github-output", "shell"), default="text")
+    parser.add_argument("--summary-file", default="")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
@@ -1387,10 +1424,20 @@ def main(argv: list[str] | None = None) -> int:
         skip_go_list=args.no_go_list,
     )
 
+    if args.summary_file:
+        text = format_text(plan)
+        with Path(args.summary_file).open("a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+        print(text, file=sys.stderr)
+
     if args.format == "json":
         print(json.dumps(plan, indent=2))
     elif args.format == "github-output":
         print(format_github_output(plan))
+    elif args.format == "shell":
+        if not args.summary_file:
+            print(format_text(plan), file=sys.stderr)
+        print(format_shell(plan))
     else:
         print(format_text(plan))
     return 0

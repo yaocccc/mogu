@@ -44,7 +44,44 @@ if not d["ok"] or d["defaultBackend"] != sys.argv[2] or {b["id"] for b in d["bac
     [[ ! -e $MOGU_STATE_DIR/daemon.json && ! -e $MOGU_STATE_DIR/daemon.sock ]]
 )
 
-first_run pi
-first_run codex
-first_run agy
-first_run pi,codex --default codex
+pids=()
+labels=()
+logs=()
+
+stop_cases() {
+    local pid
+    for pid in "${pids[@]}"; do
+        kill -TERM "$pid" 2>/dev/null || :
+    done
+    for pid in "${pids[@]}"; do
+        wait "$pid" 2>/dev/null || :
+    done
+}
+mogu_e2e_stop() { stop_cases; }
+
+run_case() {
+    local idx=${#pids[@]}
+    local log="$MOGU_E2E/first-run-$idx.log"
+    labels+=("$*")
+    logs+=("$log")
+    first_run "$@" >"$log" 2>&1 &
+    pids+=("$!")
+}
+
+run_case pi
+run_case codex
+run_case agy
+run_case pi,codex --default codex
+
+status=0
+for i in "${!pids[@]}"; do
+    rc=0
+    wait "${pids[i]}" || rc=$?
+    cat "${logs[i]}"
+    if (( rc != 0 )); then
+        echo "First run failed (exit $rc): --backend ${labels[i]}" >&2
+        status=$rc
+    fi
+done
+pids=()
+exit "$status"

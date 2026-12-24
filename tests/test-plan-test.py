@@ -475,6 +475,51 @@ class TestPlanUnit(unittest.TestCase):
                 covered.update(tp.map_go_e2e(probe))
         self.assertEqual(all_specs - covered, set(), f"unmapped E2E specs: {sorted(all_specs - covered)}")
 
+    def test_shell_and_summary_file_formats(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_large_pkg_fixture(root)
+            init_git(root)
+            (root / "internal/daemon/feature.go").write_text(
+                'package daemon\nimport "example/proto"\n'
+                "func (s *Server) handleFeature() { _ = proto.MethodFeatureList; helperFeature() }\n"
+                "func helperFeature() { _ = 1 }\n",
+                encoding="utf-8",
+            )
+
+            # --format shell emits human summary on stderr and valid bash assignments on stdout.
+            proc = subprocess.run(
+                ["python3", "-B", "-I", str(PLANNER_PATH), "--root", str(root), "--no-go-list", "--format", "shell"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Selected checks:", proc.stderr)
+            self.assertIn("go_focused_pats=('^(TestFeatureUnit|TestFeatureWire)$')", proc.stdout)
+            eval_proc = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", proc.stdout + '\nprintf "%s|%s|%s\\n" "$run_go" "${go_focused_pkgs[0]}" "${go_focused_pats[0]}"'],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(eval_proc.stdout.strip(), "true|./internal/daemon|^(TestFeatureUnit|TestFeatureWire)$")
+
+            # --format github-output --summary-file writes the text summary once and emits outputs on stdout.
+            summary = root / "summary.txt"
+            gh = subprocess.run(
+                [
+                    "python3", "-B", "-I", str(PLANNER_PATH),
+                    "--root", str(root), "--no-go-list",
+                    "--format", "github-output", "--summary-file", str(summary),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("go=true", gh.stdout)
+            self.assertIn("Selected checks:", gh.stderr)
+            self.assertIn("Selected checks:", summary.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

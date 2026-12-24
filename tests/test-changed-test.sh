@@ -131,12 +131,11 @@ result=7 E2E=0 check 'vitest related --run src/bad.ts' web/src/bad.ts
 check 'npm test -- tests/backend-boundary.test.ts tests/themes.test.ts
 npm run e2e -- e2e/themes.spec.mjs' web/src/styles/extra.css
 
-# Isolated E2E spec (context.spec.mjs) runs separately from shared E2E specs (composer.spec.mjs).
+# Isolated E2E specs (context.spec.mjs) are passed in one e2e invocation; e2e.sh builds once and isolates sandboxes.
 check 'vitest related --run src/features/composer/ContextDialog.vue
 npm test -- tests/backend-boundary.test.ts tests/security.test.ts tests/themes.test.ts
 npm run typecheck
-npm run e2e -- e2e/context.spec.mjs
-npm run e2e -- e2e/composer.spec.mjs' web/src/features/composer/ContextDialog.vue
+npm run e2e -- e2e/composer.spec.mjs e2e/context.spec.mjs' web/src/features/composer/ContextDialog.vue
 
 # Fake backends trigger expected Go consumers + first-run + E2E.
 check 'go test ./cmd/mogud ./internal/archtest ./internal/daemon ./internal/daemon/backend/pi ./internal/daemon/backend/pi/pirpc ./internal/daemon/backend/pi/runtime
