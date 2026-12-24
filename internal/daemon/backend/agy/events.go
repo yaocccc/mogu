@@ -1,0 +1,617 @@
+package agy
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/view"
+)
+
+const (
+	maxLiveItemBytes = 512 << 10
+	maxLiveTurnBytes = 2 << 20
+	maxLiveItems     = 128
+	maxLiveDialogs   = 16
+)
+
+type turnProjector struct {
+	op         string
+	items      []view.Item
+	msgIdx     int
+	msgSeq     int
+	toolIdx    map[string]int
+	totalBytes int
+	emitted    bool
+}
+
+func newTurnProjector() *turnProjector {
+	return &turnProjector{msgIdx: -1, toolIdx: map[string]int{}}
+}
+
+func (p *turnProjector) reset(op string) {
+	p.op = op
+	p.items = nil
+	p.msgIdx = -1
+	p.msgSeq = 0
+	clear(p.toolIdx)
+	p.totalBytes = 0
+	p.emitted = false
+}
+
+func (p *turnProjector) frame() *driver.LiveFrame {
+	if len(p.items) == 0 {
+		return nil
+	}
+	return &driver.LiveFrame{
+		Items:        slices.Clone(p.items),
+		MessageCount: 1,
+	}
+}
+
+func (p *turnProjector) appendAssistant(text string, thinking bool) *driver.LiveFrame {
+	text = store.Sanitize(text, 64<<10)
+	if text == "" {
+		return nil
+	}
+	p.emitted = true
+	if p.totalBytes >= maxLiveTurnBytes {
+		return p.frame()
+	}
+	if p.msgIdx < 0 || p.msgIdx != len(p.items)-1 {
+		if len(p.items) >= maxLiveItems {
+			return p.frame()
+		}
+		p.msgSeq++
+		p.msgIdx = len(p.items)
+		p.items = append(p.items, view.Item{
+			ID:           fmt.Sprintf("%s:msg-%d", p.op, p.msgSeq),
+			Role:         "assistant",
+			MessageIndex: 1,
+		})
+	}
+	it := &p.items[p.msgIdx]
+	rem := maxLiveTurnBytes - p.totalBytes
+	if thinking {
+		room := min(rem, maxLiveItemBytes-len(it.Thinking))
+		if room > 0 {
+			add := store.Sanitize(text, room)
+			it.Thinking += add
+			p.totalBytes += len(add)
+		}
+	} else {
+		room := min(rem, maxLiveItemBytes-len(it.Text))
+		if room > 0 {
+			add := store.Sanitize(text, room)
+			it.Text += add
+			p.totalBytes += len(add)
+		}
+	}
+	return p.frame()
+}
+
+func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output string, status string) *driver.LiveFrame {
+	p.emitted = true
+	id = sanitizeToolID(id)
+	if id == "" {
+		id = fmt.Sprintf("%s:tool-%d", p.op, len(p.items)+1)
+	}
+	name = sanitizeLabel(name, 128)
+	output = store.Sanitize(output, 128<<10)
+	done, failed := classifyToolStatus(status)
+
+	if idx, ok := p.toolIdx[id]; ok {
+		it := &p.items[idx]
+		if name != "" {
+			it.ToolName = name
+		}
+		if len(args) > 0 {
+			it.Arguments = args
+		}
+		if output != "" {
+			if p.totalBytes < maxLiveTurnBytes {
+				room := min(maxLiveTurnBytes-p.totalBytes, maxLiveItemBytes-len(it.Text))
+				if room > 0 {
+					clean := store.Sanitize(output, room)
+					it.Text = clean
+					p.totalBytes += len(clean)
+				}
+			}
+		}
+		if status != "" {
+			it.Running = !done
+			it.HasResult = done
+			it.Error = failed
+		}
+		return p.frame()
+	}
+
+	if len(p.items) >= maxLiveItems {
+		return p.frame()
+	}
+	if name == "" {
+		name = "tool"
+	}
+	if p.totalBytes+len(output) > maxLiveTurnBytes {
+		output = store.Sanitize(output, max(0, maxLiveTurnBytes-p.totalBytes))
+	}
+	p.totalBytes += len(output) + len(args)
+	p.toolIdx[id] = len(p.items)
+	p.msgIdx = -1
+	p.items = append(p.items, view.Item{
+		ID:           id,
+		Role:         "tool",
+		ToolID:       id,
+		ToolName:     name,
+		Arguments:    args,
+		Text:         output,
+		MessageIndex: 1,
+		Running:      !done,
+		HasResult:    done,
+		Error:        failed,
+	})
+	return p.frame()
+}
+
+type pendingDialog struct {
+	token   string
+	op      string
+	itemID  string
+	req     *rpcRequest
+	options map[string]string // sanitized display label -> ACP optionId
+}
+
+func (b *binding) handleRPCEvent(ev rpcEvent) {
+	if ev.Request != nil {
+		b.handleReverseRequest(ev.Method, ev.Params, ev.Request)
+		return
+	}
+	if ev.Method != "session/update" {
+		return
+	}
+	b.handleSessionUpdate(ev.Params)
+}
+
+func (b *binding) handleSessionUpdate(raw json.RawMessage) {
+	var env struct {
+		SessionID string          `json:"sessionId"`
+		Update    json.RawMessage `json:"update"`
+	}
+	if json.Unmarshal(raw, &env) != nil || len(env.Update) == 0 {
+		return
+	}
+	if env.SessionID != "" && env.SessionID != b.sessionID {
+		return
+	}
+	var head struct {
+		SessionUpdate string `json:"sessionUpdate"`
+	}
+	if json.Unmarshal(env.Update, &head) != nil || head.SessionUpdate == "" {
+		return
+	}
+
+	switch head.SessionUpdate {
+	case "agent_message_chunk", "agent_thought_chunk":
+		var u struct {
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(env.Update, &u) != nil {
+			return
+		}
+		text := extractContentText(u.Content)
+		if text == "" {
+			return
+		}
+		b.mu.Lock()
+		op := b.activeOp
+		var frame *driver.LiveFrame
+		if op != "" {
+			frame = b.proj.appendAssistant(text, head.SessionUpdate == "agent_thought_chunk")
+		}
+		b.mu.Unlock()
+		if frame != nil {
+			b.emit(driver.Event{
+				Kind:        driver.MessageUpdated,
+				OperationID: op,
+				Live:        frame,
+			})
+		}
+
+	case "tool_call", "tool_call_update":
+		var u struct {
+			ToolCallID string          `json:"toolCallId"`
+			Title      string          `json:"title"`
+			Kind       string          `json:"kind"`
+			Status     string          `json:"status"`
+			RawInput   json.RawMessage `json:"rawInput"`
+			RawOutput  json.RawMessage `json:"rawOutput"`
+			Content    json.RawMessage `json:"content"`
+			Locations  []struct {
+				Path string `json:"path"`
+			} `json:"locations"`
+		}
+		if json.Unmarshal(env.Update, &u) != nil {
+			return
+		}
+		name := deriveToolName(u.Title, u.Kind)
+		args := extractToolArgs(u.RawInput, u.Locations)
+		output := extractToolOutput(u.Content, u.RawOutput)
+		b.mu.Lock()
+		op := b.activeOp
+		var frame *driver.LiveFrame
+		if op != "" {
+			frame = b.proj.upsertTool(u.ToolCallID, name, args, output, u.Status)
+		}
+		b.mu.Unlock()
+		if frame != nil {
+			b.emit(driver.Event{
+				Kind:        driver.ToolUpdated,
+				OperationID: op,
+				Live:        frame,
+			})
+		}
+
+	case "usage_update":
+		var u struct {
+			Used          *int `json:"used"`
+			Size          *int `json:"size"`
+			ContextTokens *int `json:"contextTokens"`
+			ContextWindow *int `json:"contextWindow"`
+		}
+		if json.Unmarshal(env.Update, &u) != nil {
+			return
+		}
+		used := u.Used
+		if used == nil {
+			used = u.ContextTokens
+		}
+		size := u.Size
+		if size == nil {
+			size = u.ContextWindow
+		}
+		if used == nil || size == nil || *used < 0 || *size <= 0 {
+			return
+		}
+		usedVal, sizeVal := *used, *size
+		pct := float64(usedVal) * 100 / float64(sizeVal)
+		b.mu.Lock()
+		op := b.activeOp
+		b.mu.Unlock()
+		b.emit(driver.Event{
+			Kind:        driver.StateUpdated,
+			OperationID: op,
+			State: &driver.StateUpdate{
+				Stats: &view.Stats{
+					ContextTokens:  &usedVal,
+					ContextPercent: &pct,
+					ContextWindow:  sizeVal,
+				},
+			},
+		})
+
+	case "session_info_update":
+		var u struct {
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(env.Update, &u) != nil {
+			return
+		}
+		if title := strings.TrimSpace(store.Sanitize(u.Title, 512)); title != "" {
+			b.emit(driver.Event{
+				Kind:         driver.NameUpdated,
+				Text:         title,
+				FallbackName: true,
+			})
+		}
+
+	case "config_option_update":
+		var u struct {
+			ConfigOptions []configOption `json:"configOptions"`
+		}
+		if json.Unmarshal(env.Update, &u) != nil || len(u.ConfigOptions) == 0 {
+			return
+		}
+		b.config.applyConfigOptions(u.ConfigOptions)
+		if st := b.stateUpdate(); st != nil {
+			b.emit(driver.Event{Kind: driver.StateUpdated, State: st})
+		}
+
+	case "current_mode_update":
+		var u struct {
+			CurrentModeID string `json:"currentModeId"`
+		}
+		if json.Unmarshal(env.Update, &u) == nil {
+			b.config.observeMode(u.CurrentModeID)
+		}
+	}
+}
+
+func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *rpcRequest) {
+	if method != "session/request_permission" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = req.Reject(ctx, -32601)
+		return
+	}
+	var p struct {
+		SessionID string `json:"sessionId"`
+		ToolCall  struct {
+			ToolCallID string          `json:"toolCallId"`
+			Title      string          `json:"title"`
+			Kind       string          `json:"kind"`
+			RawInput   json.RawMessage `json:"rawInput"`
+			Locations  []struct {
+				Path string `json:"path"`
+			} `json:"locations"`
+		} `json:"toolCall"`
+		Options []struct {
+			OptionID string `json:"optionId"`
+			Name     string `json:"name"`
+			Kind     string `json:"kind"`
+		} `json:"options"`
+	}
+	cancelNow := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = req.CancelPermission(ctx)
+	}
+	if json.Unmarshal(raw, &p) != nil {
+		cancelNow()
+		return
+	}
+	if p.SessionID != "" && p.SessionID != b.sessionID {
+		cancelNow()
+		return
+	}
+
+	// Strictly allow one-time options only: never allow_always / reject_always.
+	var labels []string
+	optMap := make(map[string]string, len(p.Options))
+	hasAllowOnce := false
+	for _, opt := range p.Options {
+		if opt.OptionID == "" {
+			continue
+		}
+		var fallback string
+		switch opt.Kind {
+		case "allow_once":
+			hasAllowOnce = true
+			fallback = "Allow once"
+		case "reject_once":
+			fallback = "Reject once"
+		default:
+			continue
+		}
+		label := strings.TrimSpace(store.Sanitize(opt.Name, 512))
+		if label == "" {
+			label = fallback
+		}
+		unique := label
+		for n := 2; ; n++ {
+			if _, exists := optMap[unique]; !exists {
+				break
+			}
+			unique = fmt.Sprintf("%s (%d)", label, n)
+		}
+		if len(labels) >= 64 {
+			break
+		}
+		optMap[unique] = opt.OptionID
+		labels = append(labels, unique)
+	}
+	if !hasAllowOnce || len(labels) == 0 {
+		cancelNow()
+		return
+	}
+
+	title := strings.TrimSpace(store.Sanitize(p.ToolCall.Title, 512))
+	if title == "" {
+		title = "Permission required"
+	}
+	var msgParts []string
+	if kind := strings.TrimSpace(store.Sanitize(p.ToolCall.Kind, 64)); kind != "" {
+		msgParts = append(msgParts, "Action: "+kind)
+	}
+	for _, loc := range p.ToolCall.Locations {
+		if lp := strings.TrimSpace(store.Sanitize(loc.Path, 512)); lp != "" {
+			msgParts = append(msgParts, "Path: "+lp)
+		}
+		if len(msgParts) >= 6 {
+			break
+		}
+	}
+	if len(p.ToolCall.RawInput) > 0 && string(p.ToolCall.RawInput) != "null" && string(p.ToolCall.RawInput) != "{}" {
+		preview := strings.TrimSpace(store.Sanitize(string(p.ToolCall.RawInput), 1024))
+		if preview != "" {
+			msgParts = append(msgParts, preview)
+		}
+	}
+	message := strings.Join(msgParts, "\n")
+	if message == "" {
+		message = title
+	}
+	approvalType := mapApprovalType(p.ToolCall.Kind)
+	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
+
+	b.mu.Lock()
+	op := b.activeOp
+	if b.closed || op == "" || len(b.dialogs) >= maxLiveDialogs {
+		b.mu.Unlock()
+		cancelNow()
+		return
+	}
+	b.nextDialog++
+	token := fmt.Sprintf("agy-perm-%d", b.nextDialog)
+	b.dialogs[token] = &pendingDialog{
+		token:   token,
+		op:      op,
+		itemID:  itemID,
+		req:     req,
+		options: optMap,
+	}
+	b.mu.Unlock()
+
+	b.emit(driver.Event{
+		Kind:        driver.ApprovalRequested,
+		OperationID: op,
+		ItemID:      itemID,
+		Dialog: &driver.Dialog{
+			ID:             token,
+			Method:         "select",
+			Title:          title,
+			Message:        message,
+			ApprovalType:   approvalType,
+			Options:        slices.Clone(labels),
+			CanApproveOnce: false,
+		},
+	})
+}
+
+func mapApprovalType(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "execute", "command", "bash", "shell":
+		return "command"
+	case "edit", "write", "delete", "move":
+		return "file_edit"
+	default:
+		return "permission"
+	}
+}
+
+func extractContentText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var single struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &single) == nil && (single.Type == "" || single.Type == "text") && single.Text != "" {
+		return single.Text
+	}
+	var list []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &list) == nil && len(list) > 0 {
+		var b strings.Builder
+		for _, item := range list {
+			if (item.Type == "" || item.Type == "text") && item.Text != "" {
+				b.WriteString(item.Text)
+			}
+		}
+		return b.String()
+	}
+	return ""
+}
+
+func extractToolArgs(rawInput json.RawMessage, locations []struct{ Path string `json:"path"` }) json.RawMessage {
+	if len(rawInput) > 0 && len(rawInput) <= 64<<10 && json.Valid(rawInput) {
+		trimmed := strings.TrimSpace(string(rawInput))
+		if trimmed != "" && trimmed != "null" && trimmed != "{}" {
+			return json.RawMessage(store.Sanitize(trimmed, 64<<10))
+		}
+	}
+	if len(locations) > 0 {
+		paths := make([]string, 0, min(len(locations), 16))
+		for _, l := range locations {
+			if p := strings.TrimSpace(store.Sanitize(l.Path, 512)); p != "" {
+				paths = append(paths, p)
+			}
+			if len(paths) >= 16 {
+				break
+			}
+		}
+		if len(paths) > 0 {
+			if b, err := json.Marshal(map[string]any{"paths": paths}); err == nil {
+				return b
+			}
+		}
+	}
+	return nil
+}
+
+func extractToolOutput(content, rawOutput json.RawMessage) string {
+	if len(content) > 0 {
+		var items []struct {
+			Type    string          `json:"type"`
+			Text    string          `json:"text"`
+			Path    string          `json:"path"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(content, &items) == nil && len(items) > 0 {
+			var parts []string
+			for _, it := range items {
+				switch it.Type {
+				case "content":
+					if t := extractContentText(it.Content); t != "" {
+						parts = append(parts, t)
+					}
+				case "diff":
+					if it.Path != "" {
+						parts = append(parts, "Updated "+store.Sanitize(it.Path, 512))
+					}
+				default:
+					if it.Text != "" {
+						parts = append(parts, it.Text)
+					} else if t := extractContentText(it.Content); t != "" {
+						parts = append(parts, t)
+					}
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, "\n")
+			}
+		}
+	}
+	if len(rawOutput) > 0 {
+		var s string
+		if json.Unmarshal(rawOutput, &s) == nil && s != "" {
+			return s
+		}
+		trimmed := strings.TrimSpace(string(rawOutput))
+		if trimmed != "" && trimmed != "null" && trimmed != "{}" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func deriveToolName(title, kind string) string {
+	if t := sanitizeLabel(title, 128); t != "" {
+		return t
+	}
+	if k := sanitizeLabel(kind, 64); k != "" {
+		return k
+	}
+	return ""
+}
+
+func classifyToolStatus(status string) (done, failed bool) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "completed":
+		return true, false
+	case "failed", "error", "cancelled", "canceled", "rejected":
+		return true, true
+	default:
+		return false, false
+	}
+}
+
+func sanitizeLabel(s string, maxBytes int) string {
+	s = strings.TrimSpace(store.Sanitize(s, maxBytes))
+	return strings.ReplaceAll(s, "\n", " ")
+}
+
+func sanitizeToolID(id string) string {
+	id = strings.TrimSpace(store.Sanitize(id, 128))
+	if id == "" || strings.ContainsAny(id, " \t\n\r") {
+		return ""
+	}
+	return id
+}

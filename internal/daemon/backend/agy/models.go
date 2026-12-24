@@ -1,0 +1,387 @@
+package agy
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+)
+
+const (
+	providerName  = "antigravity"
+	modelsCacheTTL = 15 * time.Second
+)
+
+var thoughtOrder = []string{"none", "low", "medium", "high", "xhigh", "max"}
+
+var thoughtNameSuffixes = map[string]string{
+	"none":   "none",
+	"low":    "low",
+	"medium": "medium",
+	"high":   "high",
+	"xhigh":  "xhigh",
+	"extra":  "xhigh",
+	"max":    "max",
+}
+
+func canonicalThoughtOrder(levels []string) []string {
+	if len(levels) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var ordered []string
+	for _, lv := range thoughtOrder {
+		if slices.Contains(levels, lv) && !seen[lv] {
+			seen[lv] = true
+			ordered = append(ordered, lv)
+		}
+	}
+	for _, lv := range levels {
+		if lv != "" && !seen[lv] {
+			seen[lv] = true
+			ordered = append(ordered, lv)
+		}
+	}
+	return ordered
+}
+
+// splitEffortModel splits a combined model entry like
+// ("gemini-4-neon-high", "Gemini 4 Neon (High)") into ("gemini-4-neon",
+// "Gemini 4 Neon", "high") ONLY when both the ID suffix and parenthetical
+// display label match a known effort level.
+func splitEffortModel(id, name string) (baseID, baseName, level string, matched bool) {
+	id = strings.TrimSpace(id)
+	name = strings.TrimSpace(name)
+	open := strings.LastIndexByte(name, '(')
+	if open <= 0 || !strings.HasSuffix(name, ")") {
+		return id, name, "", false
+	}
+	label := strings.ToLower(strings.TrimSpace(name[open+1 : len(name)-1]))
+	lv, ok := thoughtNameSuffixes[label]
+	if !ok {
+		return id, name, "", false
+	}
+	suffix := "-" + lv
+	if !strings.HasSuffix(strings.ToLower(id), suffix) || len(id) <= len(suffix) {
+		return id, name, "", false
+	}
+	return id[:len(id)-len(suffix)], strings.TrimSpace(name[:open]), lv, true
+}
+
+// parseModelsOutput parses `agy models` stdout TSV lines into []driver.RouteModel.
+func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteModel, error) {
+	type entry struct {
+		id       string
+		name     string
+		thinking []string
+	}
+	var order []string
+	byID := map[string]*entry{}
+	for _, raw := range strings.Split(string(stdout), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		id, name, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		id = strings.TrimSpace(store.Sanitize(id, 256))
+		name = strings.TrimSpace(store.Sanitize(name, 256))
+		if id == "" {
+			continue
+		}
+		if name == "" {
+			name = id
+		}
+		baseID, baseName, lv, matched := splitEffortModel(id, name)
+		e, exists := byID[baseID]
+		if !exists {
+			e = &entry{id: baseID, name: baseName}
+			byID[baseID] = e
+			order = append(order, baseID)
+		}
+		if matched && !slices.Contains(e.thinking, lv) {
+			e.thinking = append(e.thinking, lv)
+		}
+	}
+	if len(order) == 0 {
+		return nil, errors.New("agy models returned no models")
+	}
+
+	preferred := strings.TrimSpace(preferredModel)
+	defaultIdx := -1
+	if preferred != "" {
+		for i, id := range order {
+			e := byID[id]
+			if strings.EqualFold(e.id, preferred) || strings.EqualFold(e.name, preferred) {
+				defaultIdx = i
+				break
+			}
+			// Match settings.json model label that may include "(High)" etc.
+			if baseID, baseName, _, ok := splitEffortModel(preferred, preferred); ok &&
+				(strings.EqualFold(e.id, baseID) || strings.EqualFold(e.name, baseName)) {
+				defaultIdx = i
+				break
+			}
+		}
+	}
+	if defaultIdx < 0 {
+		defaultIdx = 0
+	}
+
+	rows := make([]driver.RouteModel, 0, len(order))
+	for i, id := range order {
+		e := byID[id]
+		rows = append(rows, driver.RouteModel{
+			Model: driver.Model{
+				Provider: providerName,
+				ID:       e.id,
+				Name:     e.name,
+			},
+			Default:  i == defaultIdx,
+			Thinking: canonicalThoughtOrder(e.thinking),
+		})
+	}
+	return rows, nil
+}
+
+func readPreferredModel(root string) string {
+	data, err := os.ReadFile(filepath.Join(root, "settings.json"))
+	if err != nil || len(data) > 1<<20 {
+		return ""
+	}
+	var cfg struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(data, &cfg) != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Model)
+}
+
+func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := d.store.Scope().Verify(); err != nil {
+		return nil, err
+	}
+
+	d.modelsMu.Lock()
+	if len(d.cachedModels) > 0 && time.Since(d.cachedModelsAt) < modelsCacheTTL {
+		out := slices.Clone(d.cachedModels)
+		d.modelsMu.Unlock()
+		return out, nil
+	}
+	d.modelsMu.Unlock()
+
+	cmd := exec.CommandContext(ctx, d.bin, "models")
+	cmd.Env = d.commandEnv()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: agy models failed", driver.ErrUnavailable)
+	}
+	rows, err := parseModelsOutput(stdout.Bytes(), readPreferredModel(d.store.Scope().Root()))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
+	}
+	d.modelsMu.Lock()
+	d.cachedModels = slices.Clone(rows)
+	d.cachedModelsAt = time.Now()
+	d.modelsMu.Unlock()
+	return rows, nil
+}
+
+type configOption struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Category     string `json:"category"`
+	CurrentValue string `json:"currentValue"`
+	Options      []struct {
+		Value string `json:"value"`
+		Name  string `json:"name"`
+	} `json:"options"`
+}
+
+type legacyModelEntry struct {
+	ModelID string `json:"modelId"`
+	Name    string `json:"name"`
+}
+
+type configState struct {
+	mu            sync.RWMutex
+	models        []selectOpt
+	currentModel  string
+	thoughtLevels []string
+	currentThink  string
+	currentMode   string
+	perModelThink map[string][]string
+}
+
+type selectOpt struct {
+	value string
+	name  string
+}
+
+func newConfigState() *configState {
+	return &configState{perModelThink: map[string][]string{}}
+}
+
+func (cs *configState) applySessionResult(raw json.RawMessage) {
+	var body struct {
+		ConfigOptions []configOption `json:"configOptions"`
+		Models        *struct {
+			AvailableModels []legacyModelEntry `json:"availableModels"`
+			CurrentModelID  string             `json:"currentModelId"`
+		} `json:"models"`
+		Modes *struct {
+			CurrentModeID string `json:"currentModeId"`
+		} `json:"modes"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if body.Models != nil {
+		for _, m := range body.Models.AvailableModels {
+			baseID, _, lv, ok := splitEffortModel(m.ModelID, m.Name)
+			if ok {
+				if !slices.Contains(cs.perModelThink[baseID], lv) {
+					cs.perModelThink[baseID] = append(cs.perModelThink[baseID], lv)
+				}
+			}
+		}
+		for k, v := range cs.perModelThink {
+			cs.perModelThink[k] = canonicalThoughtOrder(v)
+		}
+	}
+	if body.Modes != nil && body.Modes.CurrentModeID != "" {
+		cs.currentMode = body.Modes.CurrentModeID
+	}
+	cs.applyOptionsLocked(body.ConfigOptions)
+}
+
+func (cs *configState) applyConfigOptions(opts []configOption) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.applyOptionsLocked(opts)
+}
+
+func (cs *configState) applyOptionsLocked(opts []configOption) {
+	if len(opts) == 0 {
+		return
+	}
+	sawThought := false
+	for _, opt := range opts {
+		switch {
+		case opt.ID == "model" || opt.Category == "model":
+			cs.currentModel = strings.TrimSpace(opt.CurrentValue)
+			cs.models = make([]selectOpt, 0, len(opt.Options))
+			for _, o := range opt.Options {
+				v := strings.TrimSpace(o.Value)
+				if v == "" {
+					continue
+				}
+				n := strings.TrimSpace(o.Name)
+				if n == "" {
+					n = v
+				}
+				cs.models = append(cs.models, selectOpt{value: v, name: n})
+			}
+		case opt.ID == "thought_level" || opt.Category == "thought_level":
+			sawThought = true
+			cs.currentThink = strings.TrimSpace(opt.CurrentValue)
+			levels := make([]string, 0, len(opt.Options))
+			for _, o := range opt.Options {
+				if v := strings.TrimSpace(o.Value); v != "" {
+					levels = append(levels, v)
+				}
+			}
+			cs.thoughtLevels = canonicalThoughtOrder(levels)
+		case opt.ID == "mode" || opt.Category == "mode":
+			if v := strings.TrimSpace(opt.CurrentValue); v != "" {
+				cs.currentMode = v
+			}
+		}
+	}
+	if !sawThought && cs.currentModel != "" {
+		// Active model offers no thought_level variants.
+		cs.thoughtLevels = nil
+		cs.currentThink = ""
+	}
+	if cs.currentModel != "" {
+		cs.perModelThink[cs.currentModel] = slices.Clone(cs.thoughtLevels)
+	}
+}
+
+func (cs *configState) observeMode(mode string) {
+	mode = strings.TrimSpace(mode)
+	if mode == "" {
+		return
+	}
+	cs.mu.Lock()
+	cs.currentMode = mode
+	cs.mu.Unlock()
+}
+
+func (cs *configState) current() (model, thinking string, thoughtLevels []string) {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	return cs.currentModel, cs.currentThink, slices.Clone(cs.thoughtLevels)
+}
+
+func (cs *configState) hasModel(id string) bool {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	for _, m := range cs.models {
+		if m.value == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (cs *configState) liveModels() ([]driver.RouteModel, error) {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	if len(cs.models) == 0 {
+		return nil, errors.New("agy live configOptions has no models")
+	}
+	out := make([]driver.RouteModel, 0, len(cs.models))
+	for _, m := range cs.models {
+		var levels []string
+		if m.value == cs.currentModel {
+			levels = slices.Clone(cs.thoughtLevels)
+		} else if known, ok := cs.perModelThink[m.value]; ok {
+			levels = slices.Clone(known)
+		}
+		out = append(out, driver.RouteModel{
+			Model: driver.Model{
+				Provider: providerName,
+				ID:       m.value,
+				Name:     store.Sanitize(m.name, 256),
+			},
+			Default:  m.value == cs.currentModel,
+			Thinking: levels,
+		})
+	}
+	return out, nil
+}
