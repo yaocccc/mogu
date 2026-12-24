@@ -28,7 +28,7 @@ type rule struct {
 var driverRule = rule{From: module + "/internal/daemon/driver/...", Deny: []string{module + "/internal/daemon/catalog", "modernc.org/sqlite"},
 	Reason: "the driver contract is independent of catalog storage"}
 
-var sqliteRule = rule{Deny: []string{"modernc.org/sqlite"}, Reason: "SQLite belongs to the catalog, not its peers or clients"}
+var sqliteRule = rule{Deny: []string{"modernc.org/sqlite"}, Reason: "SQLite belongs to the catalog and AGY read-only store, not other peers or clients"}
 
 var rules = []rule{
 	{From: "github.com/yaocccc/mogu/cmd/mogu", Deny: []string{"github.com/yaocccc/mogu/internal/daemon", "modernc.org/sqlite"},
@@ -60,6 +60,7 @@ var rules = []rule{
 	driverRule,
 	{From: daemonPath + "driver/contextdata", Allow: []string{}, Reason: "recorded context data and filtering need only the standard library"},
 	{From: daemonPath + "backend/pi/native", Allow: []string{daemonPath + "driver/contextdata"}, Reason: "Pi transcript replay is independent of session storage and runtime"},
+	{From: agyStorePath, Deny: []string{catalogPath, daemonPath + "execution", daemonPath + "backend/pi", daemonPath + "backend/codex", pluginPath}, Reason: "AGY read-only store must stay isolated from catalog, execution, plugins, and sibling backends"},
 	{From: pluginPath + "/...", Allow: []string{}, Reason: "the Lua plugin host depends on no other mogu package; the daemon bridges it"},
 	{From: module + "/internal/daemon/handoff", Allow: []string{}, Deny: []string{"modernc.org/sqlite"},
 		Reason: "handoff selection and prefix verification are independent of adapters and storage"},
@@ -68,18 +69,25 @@ var rules = []rule{
 }
 
 const (
-	pluginPath = module + "/internal/daemon/plugin"
-	luaPath    = "github.com/yuin/gopher-lua"
+	pluginPath   = module + "/internal/daemon/plugin"
+	luaPath      = "github.com/yuin/gopher-lua"
+	sqlitePath   = "modernc.org/sqlite"
+	catalogPath  = module + "/internal/daemon/catalog"
+	agyStorePath = module + "/internal/daemon/backend/agy/store"
 )
 
 // directImportViolation guards direct edges: only the plugin host embeds
-// Lua, and only the daemon bridge (or the host itself) imports the host.
+// Lua, only the daemon bridge imports the plugin host, and only catalog plus
+// the dedicated AGY read-only store package may directly import SQLite.
 func directImportViolation(pkg, imp string) string {
 	if covers(luaPath, imp) && !covers(pluginPath, pkg) {
 		return "only " + pluginPath + " may import " + luaPath
 	}
 	if covers(pluginPath, imp) && !covers(pluginPath, pkg) && pkg != module+"/internal/daemon" {
 		return "only " + module + "/internal/daemon bridges " + pluginPath
+	}
+	if covers(sqlitePath, imp) && !covers(catalogPath, pkg) && !covers(agyStorePath, pkg) {
+		return "only " + catalogPath + " and " + agyStorePath + " may directly import " + sqlitePath
 	}
 	return ""
 }
@@ -198,7 +206,12 @@ func TestDependencyDirection(t *testing.T) {
 				t.Errorf("%s imports %s: %s", pkg, imp, why)
 			}
 		}
-		if !covers(module+"/internal/daemon/catalog", pkg) && pkg != module+"/internal/daemon" && pkg != module+"/cmd/mogud" {
+		sqliteAllowed := covers(catalogPath, pkg) ||
+			covers(module+"/internal/daemon/backend/agy", pkg) ||
+			pkg == module+"/internal/daemon/backend" ||
+			pkg == module+"/internal/daemon" ||
+			pkg == module+"/cmd/mogud"
+		if !sqliteAllowed {
 			for _, v := range violations(g, pkg, sqliteRule) {
 				t.Errorf("%s must not depend on %s\n  rule: %s", pkg, v, sqliteRule.Reason)
 			}
@@ -263,6 +276,25 @@ func TestPluginImportBoundary(t *testing.T) {
 	g := graph{pluginPath: {"wrapper"}, "wrapper": {module + "/internal/proto"}}
 	if got := violations(g, pluginPath, r); len(got) != 1 {
 		t.Errorf("plugin closure should reject mogu packages via wrapper; got %q", got)
+	}
+}
+
+func TestSQLiteImportBoundary(t *testing.T) {
+	for _, c := range []struct {
+		pkg, imp string
+		ok       bool
+	}{
+		{catalogPath, sqlitePath, true},
+		{agyStorePath, sqlitePath, true},
+		{module + "/internal/daemon/backend/agy", sqlitePath, false},
+		{module + "/internal/daemon/backend/pi", sqlitePath, false},
+		{module + "/internal/daemon/backend/codex", sqlitePath, false},
+		{module + "/internal/daemon", sqlitePath, false},
+		{module + "/internal/daemon/driver", sqlitePath, false},
+	} {
+		if got := directImportViolation(c.pkg, c.imp) == ""; got != c.ok {
+			t.Errorf("%s -> %s allowed=%v, want %v", c.pkg, c.imp, got, c.ok)
+		}
 	}
 }
 
