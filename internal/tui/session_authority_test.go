@@ -47,9 +47,19 @@ func TestBoundTextAfterPreviewFailure(t *testing.T) {
 		drain(t, m, m.send(intent == "steer"))
 		var p proto.SubmitParams
 		viewRequest(t, d, proto.MethodSessionSubmit, &p)
-		require.That(t, p.Session == "h" && p.RouteID == "A" && p.Intent == intent && p.Text == intent+" text" && x.editor.Value() == "", p)
+		require.That(t, p.Session == "h" && p.RouteID == "A" && p.Intent == intent && p.Speed == "" && p.Text == intent+" text" && x.editor.Value() == "", p)
 	}
+	// A different backend's preference cannot block a plain send.
+	rows := routeRowsFixture()
+	require.NoError(t, m.rememberSpeed(rows[1], "fast"))
 	send("next")
+	// A failed lookup cannot turn a saved speed into auto.
+	require.NoError(t, m.rememberSpeed(rows[0], "fast"))
+	x.editor.SetValue("next with speed")
+	drain(t, m, m.send(false))
+	noQueuedRequest(t, d)
+	require.That(t, x.editor.Value() == "next with speed" && strings.Contains(m.toast.text, "/model"), m.toast)
+
 	// Steering on the active selection does not depend on preview succeeding.
 	meta := &x.snapshot.Meta
 	meta.SwitchState, meta.Intents = "", []string{"next", "steer"}

@@ -41,8 +41,26 @@ func routeByID(rows []proto.ModelRoute, id string) (proto.ModelRoute, bool) {
 	}
 	return proto.ModelRoute{}, false
 }
+
+func (m *Model) preferencePrefix(backend string) string {
+	return m.daemonKey() + "\x00" + backend + "\x00"
+}
+
 func (m *Model) thinkingKey(r proto.ModelRoute) string {
-	return strings.Join([]string{m.daemonKey(), r.BackendID, r.Provider, r.Model}, "\x00")
+	return m.preferencePrefix(r.BackendID) + r.Provider + "\x00" + r.Model
+}
+
+// Without a catalog the opaque route ID cannot identify a provider/model.
+func (m *Model) hasRoutePreferences(backend string) bool {
+	prefix := m.preferencePrefix(backend)
+	for _, prefs := range []map[string]string{m.speedPrefs(), config.RouteThinking.Values(&m.routeThinking)} {
+		for key, level := range prefs {
+			if level != "" && strings.HasPrefix(key, prefix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (m *Model) preferredThinking(r proto.ModelRoute) string {

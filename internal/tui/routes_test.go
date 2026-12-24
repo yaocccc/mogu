@@ -346,6 +346,31 @@ func TestRouteThinkingDraft(t *testing.T) {
 	require.That(t, p.RouteID == "A" && p.Thinking == "low", p)
 }
 
+func TestReconnectKeepsSpeedUntilModelsReady(t *testing.T) {
+	m, d, x := boundFixture(t)
+	r := routeRowsFixture()[0]
+	r.Speeds = []string{"normal", "fast"}
+	require.NoError(t, m.rememberSpeed(r, "fast"))
+	// Only the speed is saved; no staged effort or attachment requires a catalog.
+	x.ready = false
+	x.snapshot.Meta.Phase = proto.PhaseLive
+	d.on(proto.MethodSessionModels, fixedReply(proto.ModelsResult{Routes: []proto.ModelRoute{r}}, nil))
+	models, err := m.subscriptionReply(request{session: x.session}, x, raw(x.snapshot))
+	require.NoError(t, err)
+	require.That(t, x.ready && x.footer.loading, "expected a writable session before the model reply")
+
+	x.editor.SetValue("keep me")
+	drain(t, m, m.send(false))
+	noQueuedRequest(t, d)
+	require.That(t, !x.sending && x.editor.Value() == "keep me" && strings.Contains(m.toast.text, "稍后重试"), m.toast)
+	drain(t, m, models)
+	viewRequest(t, d, proto.MethodSessionModels, nil)
+	drain(t, m, m.send(false))
+	var p proto.SubmitParams
+	viewRequest(t, d, proto.MethodSessionSubmit, &p)
+	require.That(t, p.Text == "keep me" && p.Intent == "next" && p.RouteID == r.RouteID && p.Thinking == "high" && p.Speed == "fast", p)
+}
+
 func TestClientLocalTurnSettings(t *testing.T) {
 	m, d, x := boundFixture(t)
 	other, peer, y := boundFixture(t)

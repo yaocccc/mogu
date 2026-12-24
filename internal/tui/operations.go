@@ -416,7 +416,7 @@ func (m *Model) canSteer(t *tab) bool {
 }
 
 func (m *Model) turnSettings(t *tab, intent string) turnSettings {
-	if intent != "next" {
+	if intent == "steer" {
 		meta := t.meta()
 		return turnSettings{route: meta.ActiveRoute, backend: t.routeOwner(), thinking: meta.ActiveThinking}
 	}
@@ -443,10 +443,18 @@ func (m *Model) checkRouteSend(t *tab, settings turnSettings, intent string, ima
 		m.warn(m.tr("Route does not match session owner · draft kept", "路由与会话所属后端不符 · 草稿已保留"))
 		return false
 	}
+	ready := m.routeCatalogReady(t)
 	if settings.route != "" && settings.backend != "" {
-		// The accepted turn, not a preview, authorizes active text input.
-		if t.session != "" && len(images) == 0 && (intent != "next" || !m.routeCatalogReady(t)) {
-			return true
+		if t.session != "" && len(images) == 0 {
+			// Steer uses the accepted turn; a first send rechecked after
+			// creation already froze its settings against the draft catalog.
+			if intent == "steer" || !ready && t.sending {
+				return true
+			}
+			// A route ID alone suffices only if no preference needs resolving.
+			if !ready && settings.thinking == "" && !m.hasRoutePreferences(settings.backend) {
+				return true
+			}
 		}
 		if intent == "next" && known && (settings.thinking != "" && !slices.Contains(r.Thinking, settings.thinking) || settings.speed != "" && !slices.Contains(r.Speeds, settings.speed)) {
 			m.warn(m.tr("Choose supported settings in /model · draft kept", "请在 /model 选择支持的档位 · 草稿已保留"))
@@ -457,12 +465,12 @@ func (m *Model) checkRouteSend(t *tab, settings turnSettings, intent string, ima
 	}
 	if !r.Available || len(images) > 0 && !r.Images {
 		switch {
-		case !m.routeCatalogReady(t) && (t.footer.previewing || t.footer.loading):
-			m.warn(m.tr("Loading models… · draft kept", "正在加载模型… · 草稿已保留"))
-		case m.routeCatalogReady(t) && !m.hasUsableRoutes(t):
+		case !ready && (t.footer.loading || t.footer.previewing):
+			m.warn(m.tr("Loading models · draft kept, try again shortly", "正在加载模型 · 草稿已保留，请稍后重试"))
+		case !ready:
+			m.warn(m.tr("Load models in /model and retry · draft kept", "请在 /model 加载模型后重试 · 草稿已保留"))
+		case !m.hasUsableRoutes(t):
 			m.warn(m.noModelsHint() + m.tr(" · draft kept", " · 草稿已保留"))
-		case !m.routeCatalogReady(t):
-			m.warn(m.tr("Open /model to load models · draft kept", "请在 /model 加载模型 · 草稿已保留"))
 		case t.handoffBackend != "" && !r.Available:
 			m.warn(m.tr("Handoff target backend unavailable · choose a model in /model · draft kept", "交接目标后端当前不可用 · 请在 /model 中重新选择模型 · 草稿已保留"))
 		case len(images) == 0:
