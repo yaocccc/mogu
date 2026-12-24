@@ -55,7 +55,7 @@ Shown on the left. From top to bottom:
 
 **Session names.** Renaming a session sets a Mogu alias, even during a run. It does not change the name in the native client. A [native rename event](protocol.md#renaming-deleting-and-hiding-sessions) from the bound writer replaces the alias; reconnecting does not pick up offline renames.
 
-**Native Codex auto-titles.** After Codex accepts the first message containing text in a new unnamed session, Mogu runs one background inference in a read-only temporary thread (first ≤960 bytes of text, no images; may use quota) and saves the title to the native thread. Manual renames take precedence; resuming, forking, and handoffs do not trigger naming.
+If a session has no name, Mogu can display the first user message as its title. This does not call a model or write a name to the backend.
 
 **Narrow terminals & resizing.** The sidebar hides automatically on narrow screens; click `◫` in the header for a full-screen sidebar. `Tab` does not focus the sidebar by default—bind `mogu.sidebar.focus` for keyboard focus. Drag the divider to resize (≥24 cols sidebar, ≥40 cols chat; session-local, not saved).
 

@@ -119,9 +119,6 @@ func (b *binding) pump() {
 		if b.compact != nil {
 			close(b.compact.result)
 		}
-		if b.cancelTitle != nil {
-			b.cancelTitle()
-		}
 		for _, d := range b.dialogs {
 			d.timer.Stop()
 		}
@@ -172,9 +169,9 @@ func (b *binding) pump() {
 		// Leave bursts in the byte-bounded RPC queue, whose pump keeps
 		// reading replies even when the actor stalls. Reserve headroom
 		// for a single frame to withdraw multiple dialogs before publishing.
-		in, title := b.c.Events(), b.savedTitle
+		in := b.c.Events()
 		if b.outboxLen()+len(b.events) >= maxOutbox/2 {
-			in, title, inbox = nil, nil, nil
+			in, inbox = nil, nil
 		}
 		select {
 		case <-b.done:
@@ -192,12 +189,6 @@ func (b *binding) pump() {
 			questions.Stage(cmd, b.c.Received())
 		case out <- first:
 			b.popOutbox()
-		case name := <-title:
-			// A successful name/set may not echo a notification. Publish its
-			// fallback in pump order, outside the native ingress counter.
-			if !b.updateName(name, true) {
-				return
-			}
 		case ev, ok := <-in:
 			if !ok || !b.event(ev) {
 				return
@@ -254,7 +245,13 @@ func (b *binding) event(ev rpc.Event) bool {
 		if native.DecodeUnique(context.Background(), ev.Params, &p) != nil || p.ThreadID != b.src.Key.ID {
 			return true
 		}
-		return b.updateName(p.ThreadName, false)
+		name := driver.DisplayTitle(p.ThreadName, "").Name
+		if name == "" || name == b.name {
+			return true
+		}
+		b.name = name
+		b.d.titles.Forget(b.src.Key)
+		return b.publish(driver.Event{Kind: driver.NameUpdated, Text: name})
 	case "serverRequest/resolved", "thread/status/changed", "thread/tokenUsage/updated",
 		"turn/started", "turn/completed", "item/started", "item/completed",
 		"item/agentMessage/delta", "item/commandExecution/outputDelta", "item/fileChange/outputDelta",

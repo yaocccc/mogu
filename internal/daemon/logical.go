@@ -700,7 +700,7 @@ func (s *Server) openLogical(p *peer, request uint64, id string) error {
 	h.primePresentation()
 	h.hidden = current.Hidden
 	if current.Name != "" {
-		h.routes.aliased.Store(true)
+		h.routes.aliased = true
 		h.state.Name = current.Name
 	}
 	s.disk.Lock()

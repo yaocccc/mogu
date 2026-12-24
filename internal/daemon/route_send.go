@@ -45,7 +45,7 @@ type routeDelivery struct {
 }
 
 // routeState composes one session actor's cohesive domain sub-states.
-// Only controller (mutex), nativeMutation and aliased (atomic) are read off-actor.
+// Only controller (mutex) and nativeMutation (atomic) are read off-actor.
 type routeState struct {
 	sessionBinding
 	routeModels
@@ -521,7 +521,7 @@ func (h *handle) checkRouteModel(j *routeInput, ready func()) {
 	h.fetchModelDirectoryCtx(preflightCtx, j.route.BackendID, doneProbe, nil, done)
 }
 func nativeInput(j *routeInput) driver.Input {
-	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.op.Intent, SkipAutoTitle: j.v.Handoff}
+	in := driver.Input{Speed: j.v.Speed, OperationID: j.op.ID, Text: j.v.Text, Model: j.route.Model, Provider: j.route.Provider, Thinking: j.op.Thinking, Intent: j.op.Intent}
 	for _, i := range j.v.Images {
 		in.Images = append(in.Images, driver.Image{Data: i.Data, MIMEType: i.MimeType})
 	}

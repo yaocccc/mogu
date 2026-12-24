@@ -67,7 +67,7 @@ func (s *Server) renameAlias(ctx context.Context, v proto.SessionsRenameParams) 
 		if err := s.index.Rename(ctx, id, name); err != nil {
 			return err
 		}
-		h.routes.aliased.Store(true)
+		h.routes.aliased = true
 		h.state.Name = name
 		h.publish()
 		return nil
@@ -84,11 +84,11 @@ func (h *handle) applyNativeName(name string) bool {
 	if h.retired {
 		return false
 	}
-	if h.routes.aliased.Load() {
+	if h.routes.aliased {
 		if err := h.s.index.Rename(h.s.ctx, h.logicalID, ""); err != nil {
 			return false
 		}
-		h.routes.aliased.Store(false)
+		h.routes.aliased = false
 	} else if h.state.Name == name {
 		return false
 	}

@@ -43,9 +43,8 @@ type RemoteError struct {
 func (e *RemoteError) Error() string { return fmt.Sprintf("codex app-server error %d", e.Code) }
 
 type Config struct {
-	Bin, Dir, Home  string   // trusted executable, absolute working directory and CODEX_HOME
-	Env             []string // nil: inherit the daemon's native environment; Home always wins
-	ExperimentalAPI bool     // opt in per connection; never required by ordinary writers
+	Bin, Dir, Home string   // trusted executable, absolute working directory and CODEX_HOME
+	Env            []string // nil: inherit the daemon's native environment; Home always wins
 }
 
 type Client struct {
@@ -136,9 +135,6 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 	defer cancel()
 	var init struct{ UserAgent, CodexHome string }
 	params := map[string]any{"clientInfo": map[string]string{"name": "mogu", "version": "1"}}
-	if cfg.ExperimentalAPI {
-		params["capabilities"] = map[string]bool{"experimentalApi": true}
-	}
 	_, err = c.Call(ctx, "initialize", params, &init)
 	if err == nil && (init.UserAgent == "" || filepath.Clean(cfg.Home) != filepath.Clean(init.CodexHome)) {
 		err = ErrProtocol

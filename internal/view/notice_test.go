@@ -13,7 +13,6 @@ func TestNoticeTextBothLanguages(t *testing.T) {
 		p      NoticeParams
 		en, zh string
 	}{
-		{NoticeAutonamed, NoticeParams{Name: "Fix bug", ContextTokens: 1200, DurationMS: 2500}, "Session auto-named: Fix bug [1200 tokens 2.5s]", "会话已自动命名：Fix bug [1200 tokens 2.5s]"},
 		{NoticeContextApplied, applied,
 			"Context compacted: about 1000 → 400 tokens (down 600, 60.0%); generated in 1.5s, 3.0s in total including the wait for a safe boundary. New messages were kept.",
 			"上下文已压缩：约 1000 → 400 tokens（减少 600，60.0%）；生成 1.5s，总耗时 3.0s（含等待安全边界）。新增消息已保留。"},

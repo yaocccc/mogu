@@ -8,9 +8,32 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
+	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+func TestCodexNativeNameUpdated(t *testing.T) {
+	key := driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}
+	req := driver.TitleRequest{Key: key, CWD: "/cwd", Modified: 1}
+	b := binding{d: &Driver{}, src: driver.Source{Key: key, Epoch: 1}, name: "Old", events: make(chan driver.Event, 4)}
+	b.d.titles.Put(req, 1, 0, driver.Title{Name: b.name})
+	notify := func(body string) {
+		t.Helper()
+		require.That(t, b.event(rpc.Event{Method: "thread/name/updated", Params: []byte(body)}))
+	}
+	notify(`{"threadId":"other","threadName":"Foreign"}`)
+	notify(`{"threadId":"thread","threadName":" Old "}`)
+	notify(`{"threadId":"thread","threadName":" "}`)
+	_, ok := b.d.titles.Cached(req)
+	require.That(t, ok && len(b.events) == 0, "unrelated or unchanged name")
+	notify(`{"threadId":"thread","threadName":" New   name "}`)
+	notify(`{"threadId":"thread","threadName":"New name"}`)
+	_, ok = b.d.titles.Cached(req)
+	require.That(t, !ok && len(b.events) == 1, "expected one rename and cache invalidation")
+	e := <-b.events
+	require.That(t, e.Source == b.src && e.Kind == driver.NameUpdated && e.Text == "New name" && !e.FallbackName, e)
+}
 
 // CachedTitle starts no metadata process (bin is empty here), honors the
 // catalog update time and storage scope, and is cleared by Forget.

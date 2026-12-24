@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -20,7 +19,7 @@ type routeDisplay struct {
 	stream       routeStream
 	live         routeLive
 	presentation presentationCache
-	aliased      atomic.Bool // also read by the background title job
+	aliased      bool
 }
 
 type streamTerminal uint8
