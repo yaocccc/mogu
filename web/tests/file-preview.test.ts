@@ -10,7 +10,7 @@ import * as client from '@/stores/connection'
 import { daemon, installDaemonStore } from '@/stores/daemon'
 import { newDraft, sessions } from '@/stores/sessions'
 import { closeLayer, ui } from '@/stores/ui'
-import { connectTestDaemon, scriptedSockets, snapshot, trackRequests } from './helpers'
+import { scriptedSockets, snapshot, startTestDaemon, trackRequests } from './helpers'
 
 const html = (text: string) => ({ path: 'demo.html', mimeType: 'text/html', data: Buffer.from(text).toString('base64') })
 const svg = { path: 'icon.svg', mimeType: 'image/svg+xml', data: btoa('<svg onload="alert(1)"></svg>') }
@@ -62,7 +62,7 @@ async function setup(turns = 1) {
   language.value = 'en'
   installDaemonStore()
   const { sock } = scriptedSockets(client.setSocketFactory)
-  await connectTestDaemon(client, sock, { })
+  await startTestDaemon(client, sock, { })
   const tab = newDraft('/home/u/proj')
   const items = [{ id: 'a', role: 'assistant', text: '`demo.html` `icon.svg`' }]
   const block: TurnBlock = { kind: 'turn', key: 'a', index: 0, items, parts: partsOf(items) }
@@ -90,7 +90,7 @@ describe('assistant file preview', () => {
   it('retains the advertised preview capability when negotiating logical sessions', async () => {
     installDaemonStore()
     const { sock } = scriptedSockets(client.setSocketFactory)
-    await connectTestDaemon(client, sock, { })
+    await startTestDaemon(client, sock, { })
     expect(daemon.info?.features).toEqual([])
   })
 

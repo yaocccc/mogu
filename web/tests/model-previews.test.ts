@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Methods } from '@/protocol/types'
-import { connectTestDaemon, flush, loadPageStores, scriptedSockets, startTestDaemon, trackRequests } from './helpers'
+import { flush, loadPageStores, scriptedSockets, startTestDaemon, trackRequests } from './helpers'
 
 async function setup() {
   vi.resetModules()
@@ -20,7 +20,7 @@ describe('model previews', () => {
   afterEach(() => env.connection.disconnect())
   it('discards a late preview across generations', async () => {
     env.daemonStore.installDaemonStore()
-    await connectTestDaemon(env.connection, env.sock)
+    await startTestDaemon(env.connection, env.sock)
     const tab = env.sessions.newDraft('/p')
     const key = env.previews.previewKey(tab)
     const first = env.previews.loadPreview(tab)
@@ -32,7 +32,7 @@ describe('model previews', () => {
   })
 
   it('never serves a directory preview of another daemon', async () => {
-    await connectTestDaemon(env.connection, env.sock)
+    await startTestDaemon(env.connection, env.sock)
     const tab = env.sessions.newDraft('/p')
     const first = env.previews.loadPreview(tab)
     await env.reply(Methods.ModelsPreview, catalog('a-model'))
@@ -51,7 +51,7 @@ describe('model previews', () => {
   it('evicts the previews of earlier connections on reconnect', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     try {
-      await connectTestDaemon(env.connection, env.sock)
+      await startTestDaemon(env.connection, env.sock)
       for (const cwd of ['/p', '/q']) {
         const loaded = env.previews.loadPreview(env.sessions.newDraft(cwd))
         await env.reply(Methods.ModelsPreview, catalog(cwd))

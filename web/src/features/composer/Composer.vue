@@ -80,6 +80,7 @@ const at = computed(() => (slash.value === null ? mention(text.value, caret.valu
 const slashSources = computed<SlashSource[]>(() => {
   const ctx = { tab: props.tab, args: '' }
   const client = commands()
+  const clientNames = new Set(client.map(c => c.name))
   const own: SlashSource[] = client
     .filter((c) => !c.available || c.available(ctx))
     .map(c => {
@@ -87,9 +88,9 @@ const slashSources = computed<SlashSource[]>(() => {
       return { name: c.name, description: c.description(), args, source: 'mogu', runnable: !args }
     })
   const native: SlashSource[] = ownerCommands(props.tab).map(c => ({ name: c.name, description: c.description ?? '', source: c.source }))
-  const plugins = pluginSources(slash.value ?? '', new Set(client.map(c => c.name)))
+  const plugins = pluginSources(slash.value ?? '', clientNames)
   if (slash.value?.startsWith(pluginPrefix)) return plugins
-  return [...own, ...plugins, ...native.filter(c => c.name && !findCommand(c.name) && !isPluginCommand(c.name))]
+  return [...own, ...plugins, ...native.filter(c => c.name && !clientNames.has(c.name) && !isPluginCommand(c.name))]
 })
 
 const kind = computed<'slash' | 'file' | null>(() => {

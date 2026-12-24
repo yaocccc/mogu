@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Methods, type Item, type Working } from '@/protocol/types'
-import { bootTestPage, connectTestDaemon, flush, installTestPage, snapshot, trackRequests } from './helpers'
+import { bootTestPage, flush, installTestPage, snapshot, startTestDaemon, trackRequests } from './helpers'
 
 const CRED = 'mogu_dev_testcredential00000000'
 
@@ -58,7 +58,7 @@ describe('web store stability regressions', () => {
 
   it('does not overwrite a newer projects.changed push with a stale projects.list reply', async () => {
     const { connection, daemonStore, sock } = await installTestPage()
-    await connectTestDaemon(connection, sock)
+    await startTestDaemon(connection, sock)
     const { pending } = trackRequests(sock)
 
     const req = pending(Methods.ProjectsList)
@@ -130,7 +130,7 @@ describe('web store stability regressions', () => {
 
     // Disconnect and reconnect (new generation) before the old error resolves.
     connection.disconnect()
-    await connectTestDaemon(connection, sock)
+    await startTestDaemon(connection, sock)
     ui.toasts.splice(0)
 
     // Old socket's failure must not emit a toast on the new connection.

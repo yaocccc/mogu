@@ -18,12 +18,6 @@ export function queuedIds(logicalId: string) {
   return [...new Map([...Object.entries(saved()), ...memory.get(connection.url) ?? []])]
     .filter(([,v]) => accessible(v) && v.logicalId === logicalId).map(([id]) => id)
 }
-function ownedInput(op: OperationStatus) {
-  const ram = memory.get(connection.url)?.get(op.operationId)
-  const body = ram ?? saved()[op.operationId]
-  if (body?.owner === routeOwner && body.logicalId === op.logicalId) return {body, images:ram?.images}
-}
-export const ownsSubmission = (op: OperationStatus) => !!ownedInput(op)
 
 // Only current queue membership authorizes a bubble. Local copies also exist
 // for unresolved submissions, and matching by text would collapse repeats.

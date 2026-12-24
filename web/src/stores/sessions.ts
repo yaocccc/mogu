@@ -1,4 +1,6 @@
-import { computed, nextTick, markRaw, reactive, shallowReactive, shallowRef, toRaw, watch, type ShallowRef } from 'vue'
+import { computed, nextTick, markRaw, reactive, shallowReactive, shallowRef, toRaw, watch } from 'vue'
+import { firstUserLine, tabMeta, tabSnapshotRefs } from './tabMeta'
+export { tabMeta } from './tabMeta'
 import { ActiveCache, activity, lookupActive } from './activeCache'
 import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
@@ -204,23 +206,6 @@ export const getTab = lookup(tabs, tab => tab.id)
 export const tabBySession = lookup(tabs, tab => tab.session || undefined)
 export const tabByLogicalId = lookup(tabs, tab => tab.logicalId)
 
-interface TabSnapshotRefs {
-  meta: ShallowRef<SessionMeta | null>
-  firstUser: ShallowRef<string>
-}
-const tabSnapshotRefs = new WeakMap<object, TabSnapshotRefs>()
-
-function firstUserLine(s: Snapshot | null): string {
-  if (!s || s.itemBase) return ''
-  return (s.items.find(i => i.role === 'user')?.text || '').slice(0, 80)
-}
-
-export function tabMeta(tab?: Tab | null): SessionMeta | null {
-  if (!tab) return null
-  const refs = tabSnapshotRefs.get(toRaw(tab))
-  return refs ? refs.meta.value : (tab.snapshot?.meta ?? null)
-}
-
 /** Resolves a tab's live daemon entry by logical ID or active/summary handle. */
 export function tabLive(tab: Pick<Tab, 'logicalId' | 'session' | 'summary'>): SessionInfo | undefined {
   if (tab.logicalId) return liveByLogicalId(tab.logicalId)
@@ -228,19 +213,26 @@ export function tabLive(tab: Pick<Tab, 'logicalId' | 'session' | 'summary'>): Se
   return session ? liveSession(session) : undefined
 }
 
+function actionKeyPart(v?: string): string {
+  if (v === undefined) return '-'
+  const safe = v.includes('\0') || v.includes('%') ? v.replace(/[\0%]/g, c => (c === '\0' ? '%00' : '%25')) : v
+  return `${safe.length}#${safe}`
+}
+
 // Actions belong to the subscribed native owner, never the model staged for
 // the next send. A new subscription or a revoked grant retires old callbacks.
 let actionVersion = 0
 export function sessionAction(tab: Tab | null | undefined, name: keyof SessionActions) {
-  if (tabMeta(tab)?.actions?.[name] !== true) return
   const meta = tabMeta(tab)
+  if (meta?.actions?.[name] !== true) return
   if (!tab?.session || tab.phase !== 'ready' || connection.state !== 'open' || tab.actionVersions === null ||
-      !meta?.phase || meta.session !== tab.session || meta.readOnly) return
+      !meta.phase || meta.session !== tab.session || meta.readOnly) return
   if (meta.logicalId && tab.logicalId && meta.logicalId !== tab.logicalId) return
   if (name === 'commands' && meta.phase !== 'live') return
   if (name === 'compactInstructions' && meta.actions?.compact !== true) return
-  const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase }
-  const key = JSON.stringify([connection.generation, tab.actionVersions?.[name], tab.id, tab.session, tab.logicalId, meta.logicalId, meta.source, target])
+  const epoch = meta.bindingEpoch ?? 0
+  const target = { bindingEpoch: epoch, phase: meta.phase }
+  const key = `${connection.generation}:${tab.actionVersions?.[name] ?? '-'}:${epoch}:${actionKeyPart(meta.phase)}:${actionKeyPart(tab.id)}:${actionKeyPart(tab.session)}:${actionKeyPart(tab.logicalId)}:${actionKeyPart(meta.logicalId)}:${actionKeyPart(meta.source)}`
   return { key, params: { session: tab.session, target } }
 }
 
@@ -745,11 +737,6 @@ function liveTab(s: OpenTarget) {
     (s.logicalId ? tabByLogicalId(s.logicalId) : undefined)
 }
 const summaryBySession = lookup(tabs, tab => tab.summary?.session)
-export const summaryWork = computed(() => activeTabs.value.flatMap(tab => tab.summary ?? []))
-export function dismissSummary(s: SessionInfo) {
-  const tab = summaryBySession(s.session)
-  if (tab) closeSession(tab.id)
-}
 
 let cache: ActiveCache | undefined
 

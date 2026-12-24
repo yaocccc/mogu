@@ -35,7 +35,7 @@ import { RECENT_PREVIEW as recentPreview, inProject, mergeRecents, savedLive, st
 const expanded = ref(false)
 const { pages, sessions: history, next, waiting, busy, loading, error, reset, detach, attach, refresh, more } = useSessionPages()
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
-const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta.hidden
+const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tabMeta(tab)?.hidden
 const now = useClock(30_000)
 
 const rows = computed(() => {
@@ -50,7 +50,7 @@ const rows = computed(() => {
   return threadRows([...history.value, ...active], live)
 })
 const fresh = computed(() => unsavedLive(browsing.value.live, workspace.cwd))
-const tabFile = (x: Tab) => x.snapshot?.meta.file || x.file
+const tabFile = (x: Tab) => tabMeta(x)?.file || x.file
 const entries = computed(() =>
   mergeRecents(
     pinned.value ? [] : sessions.tabs.filter((x) => !isDraft(x) && visible(x)).map((x) => ({ id: x.id, logicalId: x.logicalId, session: x.session, file: tabFile(x) })),

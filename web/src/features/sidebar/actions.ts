@@ -4,7 +4,7 @@ import { errorCode, errorMessage, isMoguError, LocalCodes, type MoguError } from
 import { inWorkspace } from '@/stores/daemons'
 import { call, connection, isOpen } from '@/stores/connection'
 import { applyProjects, daemon, liveSession } from '@/stores/daemon'
-import { closeSession, forgetSession, tabByLogicalId, tabLive, type Tab } from '@/stores/sessions'
+import { closeSession, forgetSession, tabByLogicalId, tabLive, tabMeta, type Tab } from '@/stores/sessions'
 import { forgetSessionImages } from '@/stores/attachments'
 import { projectRef, sameProject, selectProject, workspace } from '@/stores/workspace'
 import { openLayer, revealSidebar, toast } from '@/stores/ui'
@@ -107,8 +107,9 @@ export interface SessionTarget {
 
 export function tabTarget(tab: Tab | null | undefined, title: string): SessionTarget | null {
   if (!tab) return null
-  const info = (tab.session ? liveSession(tab.session) : undefined) ?? tabLive(tab) ?? tab.snapshot?.meta
-  return { logicalId: tab.logicalId, archived: info?.hidden, nativeDelete: info?.nativeDelete, deleteAll: info?.deleteAll, file: tab.snapshot?.meta.file || tab.file || info?.file || '', session: tab.session, title }
+  const meta = tabMeta(tab)
+  const info = (tab.session ? liveSession(tab.session) : undefined) ?? tabLive(tab) ?? meta
+  return { logicalId: tab.logicalId, archived: info?.hidden, nativeDelete: info?.nativeDelete, deleteAll: info?.deleteAll, file: meta?.file || tab.file || info?.file || '', session: tab.session, title }
 }
 
 export function rowTarget(row: HistoryRow, archived = false): SessionTarget {

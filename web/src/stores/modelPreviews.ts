@@ -1,7 +1,8 @@
 import { ref } from 'vue'
 import { Methods, type ModelsPreviewResult } from '@/protocol/types'
 import { call, connection, onReady, onReset } from './connection'
-import { tabMeta, type Tab } from './sessions'
+import { tabMeta } from './tabMeta'
+import type { Tab } from './sessions'
 
 
 export function bindingKey(tab: Tab | null) {

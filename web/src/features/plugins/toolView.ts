@@ -35,6 +35,14 @@ export function toolTargets(item: Item) {
 }
 
 export function toolParent(tab: Tab, id: string) {
-  const matches = tab.snapshot?.items.filter(item => item.id === id)
-  if (matches?.length === 1) return toolContent(toRaw(matches[0]))
+  const items = tab.snapshot?.items
+  if (!items) return
+  let match: Item | undefined
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    if (item.id !== id) continue
+    if (match) return
+    match = item
+  }
+  if (match) return toolContent(toRaw(match))
 }

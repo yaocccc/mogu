@@ -330,7 +330,7 @@ describe('Active across page loads', () => {
     env.sessions.closeSession(env.sessions.activeTabs.value[0].id)
     env.sock().event('sessions.live', { sessions: [run('task', 11, 'waiting')] })
     await flush()
-    expect(env.sessions.summaryWork.value).toHaveLength(1)
+    expect(env.sessions.activeTabs.value.map(t => t.summary)).toMatchObject([{ logicalId: 'task', status: 'waiting' }])
     env.sock().event('sessions.live', { sessions: [run('task', 12, 'idle')] })
     await flush()
     expect(env.sessions.activeTabs.value).toHaveLength(0)
@@ -1508,7 +1508,7 @@ describe('Sidebar component', () => {
     expect(rows()).toHaveLength(100)
     sessions[99].status = 'waiting'
     await publish()
-    expect(env.sessions.summaryWork.value.at(-1)?.status).toBe('waiting')
+    expect(env.sessions.activeTabs.value.at(-1)?.summary?.status).toBe('waiting')
     expect(count()).toBe(env.sessions.MAX_BACKGROUND)
     await rows().at(-1)!.get('[data-testid="active-entry"]').trigger('click')
     expect(env.sessions.activeTab.value?.session).toBe('work99')

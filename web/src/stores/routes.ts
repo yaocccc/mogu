@@ -5,6 +5,7 @@ import type { ModelRoute, ModelsPreviewResult, OperationStatus, SessionMeta } fr
 import { oneLine } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { previewKey, previews } from './modelPreviews'
+import { tabMeta } from './tabMeta'
 import type { Tab } from './sessions'
 
 export { bindingKey } from './modelPreviews'
@@ -42,7 +43,7 @@ export function disambiguateLabels(entries: Iterable<[string, string | undefined
 // Keep the subscribed metadata intact. Only the next submission uses the
 // choice made in this view, even as other clients change the active model.
 export function nextRoute(tab: Tab | null) {
-  const meta = tab?.snapshot?.meta
+  const meta = tabMeta(tab)
   const catalog = tab ? previews.value[previewKey(tab)] : undefined
   const list = sessionRoutes(tab, catalog?.routes)
   const staged = tab?.staged.routeId ? tab.staged : undefined
@@ -75,7 +76,7 @@ export function matchesSession(op: OperationStatus, id: string) {
 export function sessionRoutes(tab: Tab | null | undefined, routes?: ModelRoute[]): ModelRoute[] {
   const list = routes ?? []
   if (!tab || (!tab.session && !tab.logicalId)) return list
-  const source = tab.snapshot?.meta.source
+  const source = tabMeta(tab)?.source
   if (!source || source === 'mixed') return list
   return list.filter(r => r.backendId === source)
 }
@@ -144,7 +145,7 @@ export function chooseRoute(tab: Tab, route: ModelRoute, thinking = '') {
   if ((!tab.session && tab.sending) || !route.available || (thinking && !route.thinking?.includes(thinking))) return false
   const key = thinking && routePrefKey('routeThinking', route)
   thinking ||= preferredThinking(route)
-  const meta = tab.snapshot?.meta
+  const meta = tabMeta(tab)
   if (identity(tab) || tab.session) {
     if (!tab.session || tab.phase !== 'ready' || !meta || meta.readOnly || !meta.logicalId) return false
     if (meta.source && meta.source !== 'mixed' && route.backendId !== meta.source) return false
