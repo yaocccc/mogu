@@ -236,7 +236,7 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	require.That(t, fake.Counts().NativeSends == 2, fake.Counts())
 	binding := <-capture.opened
 	require.That(t, fake.Counts().AcceptedTurns == 1, fake.Counts())
-	require.NoError(t, fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: "turn-1"}))
+	require.NoError(t, fake.Emit(binding, driver.Event{Kind: driver.TurnEnded, TurnID: "turn-1", Outcome: driver.TurnCompleted}))
 	deadline := time.Now().Add(3 * time.Second)
 	for op.State != "accepted" {
 		require.That(t, !time.Now().After(deadline), "queued turn did not dispatch", op)

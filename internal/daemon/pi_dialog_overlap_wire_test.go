@@ -190,7 +190,7 @@ func TestPiDialogSequentialReuseWire(t *testing.T) {
 			answer.Dialog, answer.Confirmed = second.ID, new(true)
 			p.observer.call(proto.MethodSessionDialog, answer, nil)
 			p.check("second withdrawn", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 })
-			p.emit(`{"type":"agent_settled"}`)
+			p.emit(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`)
 			p.awaitOp("run", "completed")
 			replies := p.journal("extension_ui_response")
 			require.That(t, len(replies) == 2 && replies[0]["id"] == "repeat" && replies[0]["confirmed"] == false &&

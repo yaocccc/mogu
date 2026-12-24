@@ -241,7 +241,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	none(b)
 	// Resume the same native resource under a later epoch. Reusing the same
 	// native token on the new binding must not make the earlier wire id valid.
-	require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
+	require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn, Outcome: driver.TurnCompleted}))
 	a.until(h, 3*time.Second, func(s proto.Snapshot) bool {
 		for _, p := range s.Meta.PendingOperations {
 			if p.OperationID == op.OperationID && p.State == "accepted" {

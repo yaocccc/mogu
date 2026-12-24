@@ -281,7 +281,7 @@ func TestNativeSteerAbortUnknown(t *testing.T) {
 	require.That(t, e == nil && got.TurnID == rec.TurnID, got, e)
 	require.NoError(t, b.Stop(ctx))
 	ev := waitKind(t, b, driver.TurnEnded)
-	require.That(t, ev.TurnID == rec.TurnID && ev.Text == "interrupted", ev)
+	require.That(t, ev.TurnID == rec.TurnID && ev.Outcome == driver.TurnInterrupted, ev)
 	r.config(t, `{"lostTurnAck":true}`)
 	in.Intent = "next"
 	lost, e := b.Send(ctx, in)

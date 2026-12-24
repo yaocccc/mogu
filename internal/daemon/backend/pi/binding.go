@@ -531,7 +531,7 @@ func (run *runEvents) translate(data json.RawMessage) (driver.Event, bool) {
 		}
 		run.active, run.compacting = false, false
 		if run.failed || native.RunFailed {
-			e.Text, e.State.Failed = "turn_failed", true
+			e.State.Failed = true
 		}
 		e.State.Compacting = new(false)
 	case "compaction_start", "compaction_end":

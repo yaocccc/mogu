@@ -38,7 +38,7 @@ func TestSettleBeforeSubmitReply(t *testing.T) {
 	binding := <-capture.opened
 	// The following dialog is an observable FIFO barrier on the event stream:
 	// the actor must have consumed turn-1's end before the ACK is released.
-	for _, ev := range []driver.Event{{Kind: driver.TurnEnded, TurnID: "turn-1"}, {Kind: driver.ApprovalRequested, TurnID: "turn-1", Dialog: &driver.Dialog{ID: "barrier", Method: "confirm", Title: "barrier"}}} {
+	for _, ev := range []driver.Event{{Kind: driver.TurnEnded, TurnID: "turn-1", Outcome: driver.TurnCompleted}, {Kind: driver.ApprovalRequested, TurnID: "turn-1", Dialog: &driver.Dialog{ID: "barrier", Method: "confirm", Title: "barrier"}}} {
 		require.NoError(t, fake.Emit(binding, ev))
 	}
 	b.until(h.Session, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 })

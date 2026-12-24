@@ -26,7 +26,7 @@ func TestPiPendingDialogLifetime(t *testing.T) {
 					state = "failed"
 					p.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: p.h, BindingEpoch: &d.BindingEpoch}, nil)
 				} else {
-					p.emit(`{"type":"agent_settled"}`)
+					p.emit(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`)
 				}
 				p.check("removed", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 })
 				p.awaitOp("run", state)
@@ -39,7 +39,7 @@ func TestPiPendingDialogLifetime(t *testing.T) {
 				p.observer.fails(proto.CodeNotFound, proto.MethodSessionDialog, stale)
 				require.That(t, len(p.journal("extension_ui_response")) == 0, "stale approval reached Pi")
 				p.w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: p.h, Dialog: fresh.ID, BindingEpoch: &fresh.BindingEpoch, Confirmed: new(false)}, nil)
-				p.emit(`{"type":"agent_settled"}`)
+				p.emit(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`)
 				p.awaitOp("next-run", "completed")
 				replies := p.journal("extension_ui_response")
 				require.That(t, len(replies) == 1 && replies[0]["id"] == "repeat" && replies[0]["confirmed"] == false, replies)
@@ -80,7 +80,7 @@ func TestPiHiddenPendingApprovalWire(t *testing.T) {
 			next := p.check("reused", func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 }).Meta
 			require.That(t, next.Hidden && next.Dialogs[0].ID != "" && next.Dialogs[0].ID != d.ID, next.Dialogs)
 			p.observer.fails(proto.CodeNotFound, proto.MethodSessionDialog, answer)
-			p.emit(`{"type":"agent_settled"}`)
+			p.emit(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`)
 			p.awaitOp("run", "completed")
 			replies := p.journal("extension_ui_response")
 			require.That(t, len(replies) == 1 && replies[0]["id"] == "hidden-confirm" && replies[0]["confirmed"] == true, replies)

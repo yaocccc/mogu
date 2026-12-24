@@ -105,6 +105,8 @@ type delayedTitleReader struct {
 	release chan struct{}
 }
 
+func (*delayedTitleReader) Namespace() string { return "test" }
+
 func (d *delayedTitleReader) CachedTitle(r driver.TitleRequest) (driver.Title, bool) {
 	return d.cache.Cached(r)
 }
@@ -279,6 +281,8 @@ type staticTitleReader struct {
 	source string
 	calls  atomic.Int32
 }
+
+func (r *staticTitleReader) Namespace() string { return r.source }
 
 func (r *staticTitleReader) ReadTitles(_ context.Context, page []driver.TitleRequest) map[driver.NativeKey]driver.Title {
 	r.calls.Add(1)

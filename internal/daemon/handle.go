@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -89,7 +90,7 @@ func (h *handle) reconcileLifecycle() {
 	h.routes.wasBusy = busy
 	if wasBusy && !busy && !h.routes.paused && !h.routes.inFlight() && h.routes.queue.len() > 0 {
 		if h.routes.writer != nil && h.routes.settle == nil {
-			h.beginRouteSettlement(h.routes.writer, true)
+			h.beginRouteSettlement(h.routes.writer, driver.NoTurnEvidence)
 		}
 	}
 	// Once settlement takes over, a later resume must not revive the preview.

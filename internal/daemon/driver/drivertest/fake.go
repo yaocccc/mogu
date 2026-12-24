@@ -306,7 +306,7 @@ func (b *binding) Stop(ctx context.Context) error {
 	}
 	b.f.counts.Stops++
 	for _, turn := range slices.Sorted(maps.Keys(b.active)) {
-		b.emit(driver.Event{Kind: driver.TurnEnded, TurnID: turn})
+		b.emit(driver.Event{Kind: driver.TurnEnded, TurnID: turn, Outcome: driver.TurnInterrupted})
 		delete(b.active, turn)
 	}
 	return nil

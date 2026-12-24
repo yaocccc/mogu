@@ -19,7 +19,7 @@ func TestNextStartsAfterSettlement(t *testing.T) {
 				op := p.submitNext(p.h, "second", "/controller-before-ack")
 				require.That(t, op.State == "queued", op)
 				p.requirePiInputs(t, "/controller-hold")
-				p.emit(`{"type":"agent_settled"}`)
+				p.emit(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`)
 				marker := func(name string) {
 					t.Helper()
 					p.observer.until(p.h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == name })
@@ -41,7 +41,7 @@ func TestNextStartsAfterSettlement(t *testing.T) {
 					require.That(t, err == nil && len(p.journal("abort")) == 1, err)
 				}
 				a, b := p.op("run"), p.awaitOp("second", "failed")
-				require.That(t, a.State == "completed" && a.Seq >= 8 && b.Seq >= 8 && b.Reason == "turn_failed" && p.w.snapshot(p.h).Meta.QueuePaused, a, b)
+				require.That(t, a.State == "completed" && a.Seq >= 8 && b.Seq >= 8 && b.Reason == "interrupted" && p.w.snapshot(p.h).Meta.QueuePaused, a, b)
 				p.requirePiInputs(t, "/controller-hold", "/controller-before-ack")
 			})
 		}

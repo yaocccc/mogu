@@ -205,11 +205,11 @@ func (h *handle) watchRoute(w *execution.Session) {
 					// a steer still awaiting its receipt. Correlate the latter by ACK.
 					if ev.TurnID != "" && r.awaitingReceipt() || pending && len(r.turns[""]) == 0 {
 						if len(h.routes.earlyEnd) < 16 {
-							maputil.Put(&h.routes.earlyEnd, ev.TurnID, ev.Text == "")
+							maputil.Put(&h.routes.earlyEnd, ev.TurnID, ev.Outcome)
 						}
 					}
 					if len(h.routes.turns[ev.TurnID]) > 0 {
-						h.settleRouteTurn(w, ev.TurnID, ev.Text == "")
+						h.settleRouteTurn(w, ev.TurnID, ev.Outcome)
 					}
 				case driver.HistoryStable:
 					h.finishDisplay(ev)

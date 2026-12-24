@@ -24,6 +24,8 @@ type listTitleReader struct {
 	reads int
 }
 
+func (*listTitleReader) Namespace() string { return "test" }
+
 func (d *listTitleReader) ReadTitles(context.Context, []driver.TitleRequest) map[driver.NativeKey]driver.Title {
 	d.reads++
 	return nil
@@ -36,6 +38,8 @@ type benchTitleReader struct {
 	cache driver.TitleCache
 	reads atomic.Int32
 }
+
+func (*benchTitleReader) Namespace() string { return "test" }
 
 func (d *benchTitleReader) CachedTitle(r driver.TitleRequest) (driver.Title, bool) {
 	return d.cache.Cached(r)

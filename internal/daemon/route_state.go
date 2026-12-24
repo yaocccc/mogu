@@ -13,7 +13,7 @@ import (
 // settlement probes and transient send fences for one session actor.
 type routeExecution struct {
 	turns          map[string][]catalog.Operation
-	earlyEnd       map[string]bool
+	earlyEnd       map[string]driver.TurnOutcome
 	unkeyedStarted bool
 	stopping       bool // transient send fence until StopChecked returns
 	control        routeControl

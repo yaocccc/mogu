@@ -28,8 +28,10 @@ def ack(q, **data):
 
 
 def persist(role, text):
-    row = dict(type='message', id=str(uuid.uuid4()), parentId=entries[-1]['id'] if entries else None,
-               message=dict(role=role, content=[dict(type='text', text=text)]))
+    msg = dict(role=role, content=[dict(type='text', text=text)])
+    if role == 'assistant':
+        msg['stopReason'] = 'stop'
+    row = dict(type='message', id=str(uuid.uuid4()), parentId=entries[-1]['id'] if entries else None, message=msg)
     with path.open('a') as out:
         if not entries:
             print(json.dumps(dict(type='session', id=sid, cwd=os.getcwd(), version=3)), file=out)
