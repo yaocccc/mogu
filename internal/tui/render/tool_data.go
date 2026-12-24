@@ -68,11 +68,6 @@ func toolStringField(m map[string]any, keys ...string) string {
 	return ""
 }
 
-// ToolArgumentTarget extracts the first non-empty string argument among keys.
-func ToolArgumentTarget(raw json.RawMessage, keys ...string) string {
-	return toolStringField(decodeToolMap(raw), keys...)
-}
-
 func toolIntField(m map[string]any, key string, fallback int) int {
 	switch n := m[key].(type) {
 	case json.Number:

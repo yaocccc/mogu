@@ -403,3 +403,59 @@ func TestDaemonPairPrivateAddress(t *testing.T) {
 	press(t, m, key(tea.KeyEscape))
 	noRequest(t, d)
 }
+
+func TestSidebarClickAndProjectPickerHonorModalsAndBusyPairing(t *testing.T) {
+	// 1. Busy pairing survives sidebar clicks and openProjectPickerAt.
+	m, d := wideEnglishFixture(t)
+	m.projectsKnown = true
+	m.projects = []proto.Project{{Name: "project", Cwd: "/project"}}
+	calls := make(chan pairCall, 2)
+	steppedPairing(m)
+	m.pairDaemon = fakePair(calls, "", make(chan error))
+	m.openPairForm("ws://10.0.0.2:7777/ws", "")
+	f := pairForm(t, m)
+	f.pin = "1234567"
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, f.busy(), "pairing did not enter busy state")
+	screen(m)
+	_, _, layout := m.sidebarLayout(m.height)
+	sideX, _ := m.sideContent()
+	// Click New session row in the sidebar while pairing is busy.
+	drain(t, m, m.update(tea.MouseClickMsg{X: sideX, Y: layout.NewRow, Button: tea.MouseLeft}))
+	require.That(t, m.top() != nil && m.top().tag == pairTag && f.busy(), "sidebar click bypassed busy pairing")
+	require.That(t, m.cur.session == "a", "sidebar click switched session under busy pairing")
+	require.That(t, m.pointerShapeAt(sideX, layout.NewRow) == pointerText, "sidebar target advertised pointer under modal")
+	// openProjectPickerAt must also refuse to discard busy pairing.
+	require.That(t, m.openProjectPickerAt(true) == nil && m.picker == nil && m.top() != nil && m.top().tag == pairTag && f.busy(), "project picker bypassed busy pairing")
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, !f.busy(), "Esc did not cancel busy pairing")
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, m.findPopup(pairTag) == nil, "second Esc did not close pair form")
+	m.modals = nil
+
+	// 2. Sidebar click with a non-screen modal invokes p.cancel and does not trigger sidebarClick.
+	cancelled := 0
+	p := newPopup(kindConfirm, "Confirm")
+	p.cancel = func(*Model) tea.Cmd {
+		cancelled++
+		return nil
+	}
+	m.push(p)
+	screen(m)
+	drain(t, m, m.update(tea.MouseClickMsg{X: sideX, Y: layout.NewRow, Button: tea.MouseLeft}))
+	require.That(t, cancelled == 1 && m.top() == nil, "sidebar click bypassed modal p.cancel")
+	require.That(t, m.cur.session == "a", "sidebar click navigated while dismissing modal")
+
+	// 3. openProjectPickerAt dismisses modals through p.cancel instead of nil-ing m.modals.
+	cancelled = 0
+	p2 := newPopup(kindConfirm, "Dialog")
+	p2.cancel = func(*Model) tea.Cmd {
+		cancelled++
+		return nil
+	}
+	m.push(p2)
+	drain(t, m, m.openProjectPickerAt(true))
+	require.That(t, cancelled == 1 && m.top() == nil && m.picker != nil, "openProjectPickerAt skipped p.cancel")
+	expect(t, d, proto.MethodProjectsList, nil)
+	noRequest(t, d)
+}

@@ -9,8 +9,10 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/threads"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // The sidebar shows the project header, New session and Home,
@@ -28,6 +30,68 @@ type sideState struct {
 	openOffset         int
 	pluginOffset       int
 	tooltip            *sidebarTooltip
+	cache              sideLayoutCache
+}
+
+type sideLayoutKey struct {
+	h, inner         int
+	theme            config.Theme
+	ws               *daemonScope
+	cur              *tab
+	home             bool
+	draft            *tab
+	draftHasText     bool
+	sideFocus        bool
+	choice           int
+	openOffset       int
+	historyOffset    int
+	pluginOffset     int
+	connected        bool
+	online           bool
+	daemonName       string
+	homeDir          string
+	newKey           string
+	homeKey          string
+	resumeKey        string
+	second           int64
+	recentLen        int
+	runningLen       int
+	tabsLen          int
+	summariesLen     int
+	parkedLen        int
+	hiddenLen        int
+	projectsLen      int
+	projectsKnown    bool
+	selected         proto.ProjectRef
+	cwd              string
+	dirsLen          int
+	expanded         bool
+	recentBusy       bool
+	recentNext       string
+	recentWaiting    int
+	pluginsLen       int
+	footer           *view.PluginFooter
+	footerVariant    string
+	footerPopover    string
+	footerMetersLen  int
+	footerDetailsLen int
+	pluginState      *render.DisplayState
+	pluginStateFolds int
+	pluginStateTabs  int
+}
+
+type sideLayoutCache struct {
+	valid          bool
+	keepAcrossView bool
+	key            sideLayoutKey
+	ctx            render.SidebarContext
+	choices        sideChoices
+	layout         render.SidebarLayout
+}
+
+func (m *Model) invalidateSidebar() {
+	m.side.cache.valid = false
+	m.side.cache.keepAcrossView = false
 }
 
 // sideEntry is one RECENTS row: a saved session of the project, or a
@@ -561,7 +625,66 @@ func recentAge(now time.Time, modified int64) string {
 	}
 }
 
-func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
+func (m *Model) sidebarLayoutKey(h, inner int, now time.Time) sideLayoutKey {
+	ws := m.sidebarScope()
+	draft := ws.newEditor()
+	k := sideLayoutKey{
+		h:             h,
+		inner:         inner,
+		theme:         m.opts.Theme,
+		ws:            ws,
+		cur:           m.cur,
+		home:          m.showDashboard(m.cur),
+		draft:         draft,
+		draftHasText:  draft != nil && draft.hasDraft(),
+		sideFocus:     m.sideFocus,
+		choice:        m.choice,
+		openOffset:    m.side.openOffset,
+		historyOffset: m.side.historyOffset,
+		pluginOffset:  m.side.pluginOffset,
+		connected:     m.workspace != nil || m.conn != nil,
+		online:        m.workspaceOnline(),
+		daemonName:    m.daemonName(),
+		homeDir:       ws.info.Home,
+		newKey:        m.opts.Keys.FirstKey("app.session.new", ""),
+		homeKey:       m.opts.Keys.FirstKey("mogu.session.home", ""),
+		resumeKey:     m.opts.Keys.FirstKey("app.session.resume", ""),
+		second:        now.Unix(),
+		recentLen:     len(ws.recent),
+		runningLen:    len(ws.running),
+		tabsLen:       len(m.tabs),
+		summariesLen:  len(m.summaries),
+		parkedLen:     len(m.parked),
+		hiddenLen:     len(ws.hidden),
+		projectsLen:   len(ws.projects),
+		projectsKnown: ws.projectsKnown,
+		selected:      ws.selected,
+		cwd:           ws.cwd,
+		dirsLen:       len(ws.dirs),
+		expanded:      ws.recentPages.expanded,
+		recentBusy:    ws.recentPages.busy,
+		recentNext:    ws.recentPages.next,
+		recentWaiting: ws.recentPages.waitingStart(),
+	}
+	if k.connected {
+		k.pluginsLen = len(ws.info.PluginSidebar)
+		if ps := m.pluginState(true); ps != nil {
+			k.pluginState = ps
+			k.pluginStateFolds = len(ps.Folds)
+			k.pluginStateTabs = len(ps.Tabs)
+		}
+		if f := m.pluginFooter(); f != nil {
+			k.footer = f
+			k.footerVariant = f.Variant
+			k.footerPopover = f.Popover
+			k.footerMetersLen = len(f.Meters)
+			k.footerDetailsLen = len(f.Details)
+		}
+	}
+	return k
+}
+
+func (m *Model) buildSidebarBase(h, inner int, now time.Time) (render.SidebarContext, sideChoices, render.SidebarLayout) {
 	s := m.sideChoices()
 	ws := m.sidebarScope()
 	ctx := render.SidebarContext{
@@ -579,7 +702,7 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	if m.workspace != nil || m.conn != nil {
 		ctx.Plugins = m.visibleSidebarCards(ws.info.PluginSidebar)
 		ctx.PluginState = m.pluginState(true)
-		ctx.PluginTime = time.Now().Add(ws.skew)
+		ctx.PluginTime = now
 		ctx.PluginScroll = m.side.pluginOffset
 		_, ctx.Usage = m.footerMeters()
 		if f := m.pluginFooter(); f != nil {
@@ -600,7 +723,6 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 	} else {
 		ctx.ProjectName, ctx.ProjectCwd, ctx.ProjectCount = baseName(ws.cwd), ws.cwd, len(ws.dirs)
 	}
-	now := time.Now().Add(ws.skew)
 	for _, a := range s.actions {
 		ctx.HistoryActions |= a
 	}
@@ -622,11 +744,11 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Age: age, Status: e.status, Checkout: label}
 		}
 	}
-	_, inner := m.sideContent()
 	ctx.LayoutPlugins(inner, h, m.opts.Theme)
 	layout := render.SidebarGeometry(h, ctx)
 	// Keep the keyboard selection visible and highlighted.
 	if m.sideFocus {
+		oldHist, oldOpen := ctx.HistoryOffset, ctx.OpenOffset
 		switch i := m.choice - s.recentStart(); {
 		case m.choice == sideProject:
 			ctx.FocusRow = layout.ProjectRow + 1
@@ -653,10 +775,17 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 				m.side.openOffset = ctx.OpenOffset
 			}
 		}
-		return ctx, s
+		if ctx.HistoryOffset != oldHist || ctx.OpenOffset != oldOpen {
+			layout = render.SidebarGeometry(h, ctx)
+		}
 	}
-	if !m.side.pointerKnown || !m.pointerInteractive() || m.usageHover.shown {
-		return ctx, s
+	return ctx, s, layout
+}
+
+func (m *Model) applySidebarHover(ctx *render.SidebarContext, choices sideChoices, layout render.SidebarLayout, h int) {
+	ctx.Frame = m.frame
+	if m.sideFocus || !m.side.pointerKnown || !m.pointerInteractive() || m.usageHover.shown {
+		return
 	}
 	x, y := m.side.pointerX, m.side.pointerY
 	if m.inSidebarRow(layout, x, y) && y < h {
@@ -666,17 +795,21 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.NewHover = layout.NewHit(y)
 		if y >= 0 && y == layout.HistoryActionRow {
 			start, width := m.sideContent()
-			ctx.HistoryHover = render.HistoryActionAt(ctx, width, x-start)
+			ctx.HistoryHover = render.HistoryActionAt(*ctx, width, x-start)
 		}
 		if y == layout.UsageRow {
 			start, width := m.sideContent()
-			ctx.SettingsHover = render.SidebarFooterCellsFor(width, ctx).Settings.Contains(x - start)
+			ctx.SettingsHover = render.SidebarFooterCellsFor(width, *ctx).Settings.Contains(x - start)
 		}
-		if row := y - layout.HistoryStart; len(entries) > 0 && row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
+		if row := y - layout.HistoryStart; len(choices.recent) > 0 && row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
 			ctx.HistoryHovered = layout.HistoryOffset + row/render.SidebarHistoryRows + 1
 		}
 	}
-	return ctx, s
+}
+
+func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
+	ctx, choices, _ := m.sidebarLayout(h)
+	return ctx, choices
 }
 
 // pointerInteractive is false while a popup or project dialog owns the
@@ -892,8 +1025,20 @@ func (m *Model) cardHoverIndex(layout render.SidebarLayout) int {
 }
 
 func (m *Model) sidebarLayout(h int) (render.SidebarContext, sideChoices, render.SidebarLayout) {
-	ctx, choices := m.sidebarContext(h)
-	return ctx, choices, render.SidebarGeometry(h, ctx)
+	_, inner := m.sideContent()
+	now := time.Now().Add(m.sidebarScope().skew)
+	key := m.sidebarLayoutKey(h, inner, now)
+	c := &m.side.cache
+	if !c.valid || c.key != key {
+		ctx, choices, layout := m.buildSidebarBase(h, inner, now)
+		key.openOffset = m.side.openOffset
+		key.historyOffset = m.side.historyOffset
+		key.pluginOffset = m.side.pluginOffset
+		c.valid, c.key, c.ctx, c.choices, c.layout = true, key, ctx, choices, layout
+	}
+	ctx := c.ctx
+	m.applySidebarHover(&ctx, c.choices, c.layout, h)
+	return ctx, c.choices, c.layout
 }
 
 // sidebarView renders the sidebar (w×h cells) as rows.
@@ -901,12 +1046,17 @@ func (m *Model) sidebarView(w, h int) []string {
 	ctx, choices, layout := m.sidebarLayout(h)
 	m.side.openOffset, m.side.historyOffset = layout.OpenOffset, layout.HistoryOffset
 	m.side.pluginOffset = layout.PluginOffset
+	if m.side.cache.valid {
+		m.side.cache.key.openOffset = m.side.openOffset
+		m.side.cache.key.historyOffset = m.side.historyOffset
+		m.side.cache.key.pluginOffset = m.side.pluginOffset
+	}
 	m.lay.sideTimer = ctx.PluginTimerVisible(layout.PluginOffset, layout.PluginCount)
 	start, _ := m.sideContent()
 	if ctx.PluginState != nil && m.side.pointerKnown && m.pluginPointerActive() {
 		ctx.PluginHoverX, ctx.PluginHoverY = m.side.pointerX-start, m.side.pointerY
 	}
-	rows, buttons := render.SidebarRowsWithButtons(m.sessionRows(choices, layout), m.opts.Theme, w, h, ctx)
+	rows, buttons := render.SidebarRowsWithLayout(m.sessionRows(choices, layout), m.opts.Theme, w, h, ctx, layout)
 	for _, btn := range buttons {
 		btn.X += start
 		m.lay.pluginButtons = append(m.lay.pluginButtons, btn)

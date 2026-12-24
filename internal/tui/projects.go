@@ -306,16 +306,19 @@ func (m *Model) openProjectPickerAt(fromDraft bool) tea.Cmd {
 	if !m.projectsKnown {
 		return m.warn(m.tr("Project list unavailable · using the current directory ", "项目列表暂不可用 · 使用当前目录 ") + m.displayPath(m.opts.Cwd))
 	}
+	dismiss, ok := m.dismissModals()
+	if !ok {
+		return nil
+	}
 	// /project from Home may have used a temporary command editor.
 	var focus tea.Cmd
 	if m.cur.slashInput && m.cur.empty() {
 		focus = m.newDraft()
 	}
-	m.modals = nil
 	m.sideFocus = false
 	sel := max(m.projectIndex(), 0)
 	m.picker = &cardSelection{selected: sel, more: -1, fromDraft: fromDraft}
-	return tea.Batch(focus, m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil))
+	return tea.Batch(dismiss, focus, m.call(request{method: proto.MethodProjectsList, action: actProjectSwitch}, nil))
 }
 
 func (m *Model) draftPicker() bool {
@@ -571,13 +574,13 @@ func (m *Model) openProjectForm(startup bool, rename *proto.ProjectRef) {
 	f.name.Area.Focus()
 	switch {
 	case rename != nil:
-		f.name.SetValue(rename.Name)
+		f.name.SetValue(render.Clean(rename.Name))
 	case startup:
 		if base := filepath.Base(m.launchCwd); base != "." && base != string(filepath.Separator) {
-			f.name.SetValue(base)
+			f.name.SetValue(render.Clean(base))
 		}
 	}
-	f.path.SetValue(m.displayPath(m.opts.Cwd))
+	f.path.SetValue(render.Clean(m.displayPath(m.opts.Cwd)))
 	f.path.Area.Blur()
 	m.form = f
 	m.sideFocus = false
@@ -728,6 +731,9 @@ func (m *Model) focusField(path bool) {
 }
 
 func (m *Model) formClick(x, y int) tea.Cmd {
+	if m.form.busy {
+		return nil
+	}
 	b := m.formBox()
 	switch m.formActionAt(b, x, y) {
 	case projectAddLabel:
@@ -753,6 +759,9 @@ func (m *Model) formKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 	match := m.opts.Keys.Matcher(ch)
 	switch {
 	case f.busy:
+		if match("app.clear") || ch == "ctrl+c" {
+			return m.confirmQuitOnClear()
+		}
 		return nil
 	case match("tui.select.cancel"):
 		if f.startup {
@@ -764,7 +773,7 @@ func (m *Model) formKey(k tea.KeyPressMsg, ch string) tea.Cmd {
 		return m.finishProject()
 	case ch == "shift+tab" || match("tui.input.tab") || ch == "tab":
 		if ch != "shift+tab" && f.pathActive && f.candidate != "" {
-			f.path.SetValue(f.candidate)
+			f.path.SetValue(render.Clean(f.candidate))
 			f.candidate = ""
 			return m.pathQuery()
 		}
@@ -851,6 +860,9 @@ func (m *Model) resolvePath(p string) string {
 
 func (m *Model) finishProject() tea.Cmd {
 	f := m.form
+	if f.busy {
+		return nil
+	}
 	raw := f.name.Value()
 	name := strings.TrimSpace(raw)
 	if name == "" || strings.ContainsAny(raw, "\r\n") {
@@ -859,7 +871,9 @@ func (m *Model) finishProject() tea.Cmd {
 		return nil
 	}
 	if f.rename != nil {
-		f.busy = true
+		if m.conn != nil {
+			f.busy = true
+		}
 		return m.call(request{method: proto.MethodProjectsRename, action: actProjectRename}, proto.ProjectRenameParams{ProjectRef: *f.rename, NewName: name})
 	}
 	cwd := m.launchCwd
@@ -871,7 +885,9 @@ func (m *Model) finishProject() tea.Cmd {
 		m.focusField(true)
 		return nil
 	}
-	f.busy = true
+	if m.conn != nil {
+		f.busy = true
+	}
 	return m.call(request{method: proto.MethodProjectsAdd, action: actProjectAdd, draft: name, cwd: cwd}, proto.ProjectAddParams{Name: name, Cwd: cwd})
 }
 

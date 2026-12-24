@@ -327,20 +327,27 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 		// Enter on an already complete command submits it. Let slash handle
 		// an ambiguous or unloaded name instead of picking a fuzzy match.
 		if match("tui.input.submit") && c.kind == '/' {
-			if (c.query == "fork" || c.query == "compact") && t.editor.Value() == "/"+c.query {
+			value := t.editor.Value()
+			if (c.query == "fork" || c.query == "compact" || c.query == "handoff") && hasCommandToken(value, "/"+c.query) {
 				return nil, false // never substitute a fuzzy match for a disabled action
 			}
-			if _, known := m.pluginNames[c.query]; (known || c.query == summaryCommand.name) && c.index == 0 && t.editor.Value() == "/"+c.query {
+			if _, known := m.pluginNames[c.query]; (known || c.query == summaryCommand.name) && c.index == 0 && value == "/"+c.query {
 				return nil, false
 			}
-			if strings.TrimSpace(t.editor.Value()) == strings.TrimSpace(item.insert) {
+			if strings.TrimSpace(value) == strings.TrimSpace(item.insert) {
 				return nil, false
-			}
-			if item.label == "/worktree" && t.editor.Value() != "/"+c.query {
-				// The caret may be before pasted arguments. Never replace the whole draft.
-				return m.warn(m.tr("Use /worktree without arguments · input kept", "请单独使用 /worktree · 输入已保留")), true
 			}
 			if cmd, builtin := m.findBuiltin(strings.TrimPrefix(item.label, "/")); builtin && cmd.args.en == "" {
+				if value != "/"+c.query {
+					// The caret may be before pasted arguments. Never replace the whole draft.
+					if hasCommandToken(value, item.label) {
+						return nil, false
+					}
+					if item.label == "/worktree" {
+						return m.warn(m.tr("Use /worktree without arguments · input kept", "请单独使用 /worktree · 输入已保留")), true
+					}
+					return m.acceptCompletion(t), true
+				}
 				t.setDraft(strings.TrimSpace(item.insert))
 				return m.send(false), true
 			}
@@ -359,4 +366,15 @@ func (m *Model) acceptCompletion(t *tab) tea.Cmd {
 	item := c.items[min(max(0, c.index), len(c.items)-1)]
 	t.editor.CompleteRange(c.start, c.end, item.insert, len([]rune(item.insert)))
 	return m.updateCompletion(t)
+}
+
+func hasCommandToken(value, cmd string) bool {
+	if !strings.HasPrefix(value, cmd) {
+		return false
+	}
+	if len(value) == len(cmd) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(value[len(cmd):])
+	return unicode.IsSpace(r)
 }

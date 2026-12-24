@@ -427,6 +427,21 @@ func concatenatedHighlight(source, path, language string, theme config.Theme) []
 	return rows
 }
 
+func visualTokenColor(t chroma.TokenType, theme config.Theme) string {
+	switch {
+	case t.InCategory(chroma.Comment):
+		return visualDim(theme)
+	case t.InCategory(chroma.Keyword):
+		return theme.Warning
+	case t.InSubCategory(chroma.LiteralString):
+		return theme.Success
+	case t.InSubCategory(chroma.LiteralNumber), t == chroma.NameFunction, t == chroma.NameClass, t == chroma.NameBuiltin:
+		return theme.Accent
+	default:
+		return theme.Text
+	}
+}
+
 func TestHighlightBuilderPreservesOutput(t *testing.T) {
 	for _, tc := range []struct{ source, path, language string }{
 		{"", "empty.go", ""},
@@ -456,6 +471,45 @@ func BenchmarkHighlightSingleLine(b *testing.B) {
 	}
 }
 
+func BenchmarkWrittenGridLarge(b *testing.B) {
+	source := strings.Repeat("export function compute(x: number): number { return x * 2 + 1; }\n", 2500)
+	theme := testTheme()
+	b.SetBytes(int64(len(source)))
+	b.ReportAllocs()
+	for b.Loop() {
+		rows := writtenGrid(source, "src/large.ts", 100, theme)
+		require.That(b, len(rows) > 0, "empty writtenGrid")
+	}
+}
+
+func BenchmarkGenericToolRowsLarge(b *testing.B) {
+	var records []map[string]any
+	for i := range 4000 {
+		records = append(records, map[string]any{"id": i, "path": fmt.Sprintf("src/pkg/file_%d.go", i), "status": "ok"})
+	}
+	payload, _ := json.Marshal(records)
+	args, _ := json.Marshal(map[string]any{"query": "needle", "content": strings.Repeat("line of input text\n", 4000)})
+	b.Run("json_table", func(b *testing.B) {
+		item := view.Item{Role: "tool", ToolName: "mcp.search", Arguments: args, Text: string(payload), HasResult: true}
+		theme := testTheme()
+		b.ReportAllocs()
+		for b.Loop() {
+			rows := genericToolRows(item, theme, 100)
+			require.That(b, len(rows) > 0, "empty genericToolRows")
+		}
+	})
+	b.Run("plain_text", func(b *testing.B) {
+		text := strings.Repeat("matching line of output with details\n", 10000)
+		item := view.Item{Role: "tool", ToolName: "mcp.grep", Arguments: args, Text: text, HasResult: true}
+		theme := testTheme()
+		b.ReportAllocs()
+		for b.Loop() {
+			rows := genericToolRows(item, theme, 100)
+			require.That(b, len(rows) > 0, "empty genericToolRows")
+		}
+	})
+}
+
 func TestCodeTabStopsIgnoreControlSequences(t *testing.T) {
 	for _, tc := range []struct{ source, want string }{
 		{"\x1b[31mA\x1b[0m\tB", "A   B"},
@@ -465,4 +519,48 @@ func TestCodeTabStopsIgnoreControlSequences(t *testing.T) {
 		got := cleanCode(tc.source)
 		require.Thatf(t, got == tc.want, "cleanCode(%q) = %q, want %q", tc.source, got, tc.want)
 	}
+}
+
+func TestWrittenGridBoundedSuffixPreservesCountAndNumbers(t *testing.T) {
+	var b strings.Builder
+	for i := 1; i <= 500; i++ {
+		fmt.Fprintf(&b, "func line%d() int { return %d }\n", i, i)
+	}
+	rows := writtenGrid(b.String(), "big.go", 100, testTheme())
+	require.That(t, len(rows) == 12, len(rows))
+	require.That(t, strings.Contains(ansi.Strip(rows[1]), "490 earlier lines hidden"), rows[1])
+	require.That(t, strings.Contains(ansi.Strip(rows[2]), "491") && strings.Contains(ansi.Strip(rows[2]), "line491"), rows[2])
+	require.That(t, strings.Contains(ansi.Strip(rows[11]), "500") && strings.Contains(ansi.Strip(rows[11]), "line500"), rows[11])
+
+	// Oversized tail lines (>32 KiB within last 10 lines) still render without panicking.
+	hugeTail := strings.Repeat("a", 40<<10) + "\n" + strings.Repeat("b", 40<<10)
+	hugeRows := writtenGrid(hugeTail, "min.js", 80, testTheme())
+	require.That(t, len(hugeRows) == 3, len(hugeRows))
+}
+
+func TestGenericToolRowsRowBudgetBoundary(t *testing.T) {
+	th := testTheme()
+	// Exact 8 lines: not truncated.
+	eight := strings.Join([]string{"1", "2", "3", "4", "5", "6", "7", "8"}, "\n")
+	rows := genericToolRows(view.Item{Role: "tool", ToolName: "custom", Text: eight, HasResult: true}, th, 80)
+	require.That(t, len(rows) == 8 && !strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "truncated"), rows)
+
+	// 9 lines: truncated.
+	nine := eight + "\n9"
+	rows = genericToolRows(view.Item{Role: "tool", ToolName: "custom", Text: nine, HasResult: true}, th, 80)
+	require.That(t, len(rows) == 9 && strings.Contains(ansi.Strip(rows[8]), "truncated"), rows)
+
+	// Table exact 6 data rows (+ header + separator = 8): not truncated; 7 data rows: truncated.
+	makeTable := func(n int) string {
+		recs := make([]map[string]any, n)
+		for i := range n {
+			recs[i] = map[string]any{"id": i + 1, "name": fmt.Sprintf("item-%d", i+1)}
+		}
+		b, _ := json.Marshal(recs)
+		return string(b)
+	}
+	rows = genericToolRows(view.Item{Role: "tool", ToolName: "custom", Text: makeTable(6), HasResult: true}, th, 80)
+	require.That(t, len(rows) == 8 && !strings.Contains(ansi.Strip(strings.Join(rows, "\n")), "truncated"), rows)
+	rows = genericToolRows(view.Item{Role: "tool", ToolName: "custom", Text: makeTable(7), HasResult: true}, th, 80)
+	require.That(t, len(rows) == 9 && strings.Contains(ansi.Strip(rows[8]), "truncated"), rows)
 }

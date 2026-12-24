@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/secure/securetest"
@@ -573,4 +574,73 @@ func TestDaemonWatchLifecycle(t *testing.T) {
 	require.That(t, v.conn != nil && m.watches[m.startKey].online)
 	cancel()
 	watchClosed(t, v, "watch outlived application")
+}
+
+func TestWatchTitlesChunksOver200(t *testing.T) {
+	m, _ := wideFixture(t)
+	life, cancel := context.WithCancel(m.ctx)
+	defer cancel()
+	m.ctx = life
+	b, url := newFakeDaemon(t)
+	var batchSizes []int
+	failSecond := false
+	b.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+		var p proto.SessionsListParams
+		require.NoError(t, json.Unmarshal(f.Params, &p))
+		batchSizes = append(batchSizes, len(p.LogicalIDs))
+		if failSecond && len(batchSizes) == 2 {
+			return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "transient"}
+		}
+		var rows []proto.SessionSummary
+		for _, id := range p.LogicalIDs {
+			rows = append(rows, proto.SessionSummary{LogicalID: id, Name: "Title " + id})
+		}
+		return proto.SessionsListResult{Sessions: rows, Total: len(rows)}, nil
+	})
+	c, err := client.Dial(life, url, harnessCredential)
+	require.NoError(t, err)
+	defer c.Close()
+
+	makeScope := func(n int) (*daemonScope, *daemonWatch) {
+		s := &daemonScope{key: url, url: url, visited: true, cards: map[*tab]parkedCard{}}
+		for i := range n {
+			id := fmt.Sprintf("log-%03d", i)
+			info := &proto.SessionInfo{LogicalID: id, Status: proto.StatusIdle}
+			tb := &tab{id: i + 1, logicalID: id, cachedID: id, pendingTitle: info, summary: info}
+			s.tabs = append(s.tabs, tb)
+			s.cards[tb] = parkedCard{title: "Untitled"}
+		}
+		w := &daemonWatch{item: s.item(), conn: c, online: true}
+		m.parked[url] = s
+		m.watches[url] = w
+		return s, w
+	}
+
+	// 250 pending titles chunked into 200 + 50; all updated.
+	s, w := makeScope(250)
+	msg := watchStep(t, m.watchTitles(s, w))
+	require.That(t, slices.Equal(batchSizes, []int{200, 50}), batchSizes)
+	m.receiveWatch(msg)
+	require.That(t, !w.titleBusy, "titleBusy not cleared")
+	for _, tb := range s.tabs {
+		require.That(t, tb.pendingTitle == nil && tb.summary.Title == "Title "+tb.logicalID, tb.logicalID, tb.summary.Title)
+	}
+
+	// Partial failure on second batch updates first 200 and keeps pendingTitle on remaining 50.
+	batchSizes = nil
+	failSecond = true
+	s, w = makeScope(250)
+	msg = watchStep(t, m.watchTitles(s, w))
+	require.That(t, slices.Equal(batchSizes, []int{200, 50}), batchSizes)
+	m.receiveWatch(msg)
+	require.That(t, !w.titleBusy, "titleBusy not cleared after partial failure")
+	resolved, pending := 0, 0
+	for _, tb := range s.tabs {
+		if tb.pendingTitle == nil {
+			resolved++
+		} else {
+			pending++
+		}
+	}
+	require.Thatf(t, resolved == 200 && pending == 50, "resolved=%d pending=%d", resolved, pending)
 }

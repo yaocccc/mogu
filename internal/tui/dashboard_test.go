@@ -516,3 +516,38 @@ func TestDashboardLayoutNeverOverflows(t *testing.T) {
 	}
 	m.modals = nil
 }
+
+func TestDashboardPulsingAndVersionCacheKey(t *testing.T) {
+	m, _ := wideFixture(t)
+	m.dash.active = true
+	checkPulsing := func(label string) {
+		t.Helper()
+		want := m.dashboardVisible() && m.opts.Dashboard.Enabled("activity") && m.dashboardModel(m.cur).ActivityLoading
+		require.Thatf(t, m.dashboardPulsing() == want, "%s: dashboardPulsing=%v want %v", label, m.dashboardPulsing(), want)
+	}
+	checkPulsing("initial-loading")
+	data := dashboardFixture(1)
+	m.dash.data = &data
+	checkPulsing("loaded")
+	data.Loading, data.Window = true, nil
+	checkPulsing("loading-no-window")
+	data.Failed = true
+	checkPulsing("failed")
+	data.Failed, data.Loading = false, true
+	m.dash.off = true
+	checkPulsing("off")
+	m.dash.off = false
+	data = dashboardFixture(1)
+	m.dash.data = &data
+	checkPulsing("restored")
+
+	// Unchanged dashboardDoc calls reuse the exact cached Rows slice;
+	// mutating welcome or layout invalidates without reflect.DeepEqual.
+	doc1 := m.dashboardDoc(m.cur, 100, 30)
+	doc2 := m.dashboardDoc(m.cur, 100, 30)
+	require.That(t, len(doc1.Rows) > 0 && &doc1.Rows[0] == &doc2.Rows[0], "unchanged dashboardDoc rebuilt document")
+	welcome := "Custom Welcome"
+	m.opts.DashboardWelcome = &welcome
+	doc3 := m.dashboardDoc(m.cur, 100, 30)
+	require.That(t, strings.Contains(doc3.Text(), "Custom Welcome") && &doc3.Rows[0] != &doc1.Rows[0], "welcome change did not invalidate dashboard cache")
+}

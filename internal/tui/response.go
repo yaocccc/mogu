@@ -40,8 +40,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 	case proto.MethodSessionHandoff:
 		return receiveJSON(res, func(v proto.SessionHandoffResult) tea.Cmd { return m.handoffReady(r, v) })
 	case proto.MethodSessionToolView:
-		v, _ := decode[proto.ToolViewResult](res)
-		return m.namedReady(r, v), nil
+		return receiveJSON(res, func(v proto.ToolViewResult) tea.Cmd { return m.namedReady(r, v) })
 	case proto.MethodSessionsDirs:
 		return updateJSON(res, func(v proto.DirsResult) { m.dirs = v.Dirs }) // the project count without projects support
 	case proto.MethodFSDirs:

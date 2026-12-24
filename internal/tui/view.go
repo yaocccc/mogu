@@ -98,6 +98,10 @@ func (m *Model) sideWidth(w, h int) (int, bool) {
 }
 
 func (m *Model) View() tea.View {
+	if !m.side.cache.keepAcrossView {
+		m.side.cache.valid = false
+	}
+	m.side.cache.keepAcrossView = false
 	if m.usageHover.on {
 		defer m.usageValid()
 	}
@@ -389,7 +393,7 @@ func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, 
 	g.y = max(0, avail-g.h)
 	if p.tag == "sessionActions" {
 		g.x = max(0, min(m.lay.sessionActions.x, w-g.w))
-		g.y = min(1, h-g.h)
+		g.y = max(0, min(1, h-g.h))
 	} else if p.tag == "setting" || p.panel != nil {
 		g.y /= 2 // center the panel above the editor
 	}

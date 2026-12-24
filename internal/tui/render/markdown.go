@@ -10,6 +10,7 @@ import (
 	gansi "charm.land/glamour/v2/ansi"
 	"charm.land/glamour/v2/styles"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -144,11 +145,21 @@ func newMarkdownRenderer(width int, theme config.Theme, preserveLines bool) gold
 	)
 }
 
+type codeBlockKey struct {
+	lang          string
+	code          string
+	width         int
+	preserveLines bool
+	theme         config.Theme
+}
+
 type markdownRenderer struct {
 	width         int
 	theme         config.Theme
 	term          goldmark.Markdown
 	prefix        *markdownPrefix
+	prevCode      map[codeBlockKey][]string
+	nextCode      map[codeBlockKey][]string
 	preserveLines bool
 }
 
@@ -203,6 +214,7 @@ func (r *markdownRenderer) render(input string) markdownBody {
 	}
 	source := []byte(guardEntities(input))
 	doc := r.term.Parser().Parse(text.NewReader(source))
+	hasRefOrHTML := r.prefix != nil && len(source) >= 512 && nonCodeContainsAny(doc, source, "[<")
 	var body markdownBody
 	// Parse once so reference links resolve even across code blocks. For user
 	// input, lay out each top-level block separately: Glamour otherwise replaces
@@ -217,7 +229,7 @@ func (r *markdownRenderer) render(input string) markdownBody {
 			body.rows = append(body.rows, make([]string, gap)...)
 		}
 		if isCodeBlock(first) {
-			r.appendCode(&body, first, source)
+			r.appendCode(&body, first, source, codeBlockComplete(first, source))
 			doc.RemoveChild(doc, first)
 			continue
 		}
@@ -229,7 +241,7 @@ func (r *markdownRenderer) render(input string) markdownBody {
 				break
 			}
 		}
-		rows, err := r.renderProse(source, section, len(body.rows) == 0)
+		rows, err := r.renderProse(source, section, len(body.rows) == 0, hasRefOrHTML)
 		if err != nil {
 			r.term = nil
 			return markdownBody{rows: visualWrap(Clean(input), r.width)}
@@ -264,7 +276,63 @@ func isCodeBlock(n ast.Node) bool {
 	return n.Kind() == ast.KindFencedCodeBlock || n.Kind() == ast.KindCodeBlock
 }
 
-func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source []byte) {
+// nonCodeContainsAny reports whether source contains any character of chars
+// outside code block bodies, so prose prefix caching does not bail out on "["
+// or "<" inside code snippets.
+func nonCodeContainsAny(doc ast.Node, source []byte, chars string) bool {
+	pos := 0
+	found := false
+	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if found {
+			return ast.WalkStop, nil
+		}
+		if !entering || !isCodeBlock(n) {
+			return ast.WalkContinue, nil
+		}
+		lines := n.Lines()
+		for i := range lines.Len() {
+			seg := lines.At(i)
+			if seg.Start > pos && bytes.ContainsAny(source[pos:seg.Start], chars) {
+				found = true
+				return ast.WalkStop, nil
+			}
+			if seg.Stop > pos {
+				pos = seg.Stop
+			}
+		}
+		return ast.WalkSkipChildren, nil
+	})
+	return found || (pos < len(source) && bytes.ContainsAny(source[pos:], chars))
+}
+
+func isAllByte(b []byte, want byte) bool {
+	for _, c := range b {
+		if c != want {
+			return false
+		}
+	}
+	return len(b) > 0
+}
+
+func codeBlockComplete(block ast.Node, source []byte) bool {
+	if block.NextSibling() != nil {
+		return true
+	}
+	fence, ok := block.(*ast.FencedCodeBlock)
+	if !ok || fence.Lines().Len() == 0 {
+		return false
+	}
+	after := fence.Lines().At(fence.Lines().Len() - 1).Stop
+	for line := range bytes.SplitSeq(source[after:], []byte("\n")) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) >= 3 && (isAllByte(trimmed, '`') || isAllByte(trimmed, '~')) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source []byte, complete bool) {
 	var lang string
 	if fence, ok := block.(*ast.FencedCodeBlock); ok {
 		lang, _, _ = strings.Cut(string(fence.Language(source)), "\t")
@@ -273,26 +341,42 @@ func (r *markdownRenderer) appendCode(body *markdownBody, block ast.Node, source
 	code := strings.ReplaceAll(string(block.Lines().Value(source)), string(entityMark), "&")
 	code = strings.TrimSuffix(code, "\n")
 	start := len(body.rows)
-	wrapWidth := r.width
 	decorated := r.width >= 6
-	if decorated {
-		label := "···"
-		if lang != "" {
-			label += " " + fit(lang, min(20, r.width-4))
+	var rows []string
+	var key codeBlockKey
+	if complete {
+		key = codeBlockKey{lang: lang, code: code, width: r.width, preserveLines: r.preserveLines, theme: r.theme}
+		if cached, ok := r.prevCode[key]; ok {
+			rows = cached
+		} else if cached, ok := r.nextCode[key]; ok {
+			rows = cached
 		}
-		body.rows = append(body.rows, paint(label, r.theme.Muted))
-		// Inset the code, leaving the language label at its original column.
-		// Assistant blocks also have a right padding cell.
-		wrapWidth -= Variant(r.preserveLines, 1, 2)
 	}
-	for _, line := range highlightCleanExact(cleanCode(code), "", lang, r.theme) {
-		for _, part := range visualWrap(line, wrapWidth) {
-			if decorated && part != "" {
-				part = " " + part
+	if rows == nil {
+		wrapWidth := r.width
+		if decorated {
+			label := "···"
+			if lang != "" {
+				label += " " + fit(lang, min(20, r.width-4))
 			}
-			body.rows = append(body.rows, part)
+			rows = append(rows, paint(label, r.theme.Muted))
+			// Inset the code, leaving the language label at its original column.
+			// Assistant blocks also have a right padding cell.
+			wrapWidth -= Variant(r.preserveLines, 1, 2)
+		}
+		for _, line := range highlightCleanExact(cleanCode(code), "", lang, r.theme) {
+			for _, part := range visualWrap(line, wrapWidth) {
+				if decorated && part != "" {
+					part = " " + part
+				}
+				rows = append(rows, part)
+			}
 		}
 	}
+	if complete {
+		maputil.Put(&r.nextCode, key, rows)
+	}
+	body.rows = append(body.rows, rows...)
 	if decorated {
 		body.labels = append(body.labels, codeLabel{row: start, end: len(body.rows), code: code})
 	}
@@ -368,14 +452,14 @@ type markdownPrefix struct {
 	cells     int
 }
 
-func (r *markdownRenderer) renderProse(source []byte, section ast.Node, first bool) ([]string, error) {
+func (r *markdownRenderer) renderProse(source []byte, section ast.Node, first, hasRefOrHTML bool) ([]string, error) {
 	p := r.prefix
 	if p == nil || !first {
 		return r.proseRows(source, section)
 	}
 	// A later reference definition can change even the first rendered line.
 	// Skip HTML too, and don't pay for a second render on short messages.
-	if len(source) < 512 || bytes.ContainsAny(source, "[<") {
+	if len(source) < 512 || hasRefOrHTML {
 		*p = markdownPrefix{}
 		return r.proseRows(source, section)
 	}
@@ -418,8 +502,12 @@ func (r *markdownRenderer) renderProse(source []byte, section ast.Node, first bo
 	// Glamour prepends a newline to non-first paragraphs. Keep its exact
 	// padding and ANSI bytes by matching the standalone suffix, including
 	// the unchanged paragraph, rather than guessing the number of gap rows.
-	// Only probe a short suffix, and amortize probes across several deltas.
-	if start >= p.start+256 && len(source)-start <= 1024 {
+	// Only probe a short suffix of this prose section, not trailing code blocks.
+	sectionEnd := len(source)
+	if last := section.LastChild(); last != nil && last.Lines().Len() > 0 {
+		sectionEnd = max(end, last.Lines().At(last.Lines().Len()-1).Stop)
+	}
+	if start >= p.start+256 && sectionEnd-start <= 1024 {
 		dropBefore(section, next)
 		suffix, err := r.proseRows(source, section)
 		cut := len(rows) - len(suffix)

@@ -90,20 +90,6 @@ func cleanCode(source string) string {
 		source = rest
 	}
 }
-func visualTokenColor(t chroma.TokenType, theme config.Theme) string {
-	switch {
-	case t.InCategory(chroma.Comment):
-		return visualDim(theme)
-	case t.InCategory(chroma.Keyword):
-		return theme.Warning
-	case t.InSubCategory(chroma.LiteralString):
-		return theme.Success
-	case t.InSubCategory(chroma.LiteralNumber), t == chroma.NameFunction, t == chroma.NameClass, t == chroma.NameBuiltin:
-		return theme.Accent
-	default:
-		return theme.Text
-	}
-}
 func highlightedLines(source, path, language string, theme config.Theme) []string {
 	return highlightClean(cleanCode(source), path, language, theme)
 }

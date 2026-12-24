@@ -281,13 +281,6 @@ func rawTool(item view.Item, th config.Theme, width int) []string {
 	return l.Lines
 }
 
-// displayBlocks renders a read-only projection. The path scopes local folds.
-func displayBlocks(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool, path string) DisplayPage {
-	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
-	l.blocks(blocks, 0, path)
-	return l.DisplayPage
-}
-
 // Display shares the tool layout and adds local controls and leaf targets.
 // Containers that only allow reading need not dispatch published actions.
 func (s *DisplayState) Display(blocks []view.DisplayBlock, th config.Theme, width int, path string, compact bool, now time.Time) DisplayPage {

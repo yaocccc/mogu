@@ -152,6 +152,7 @@ func (m *Model) terminalClipboard(v tea.ClipboardMsg) tea.Cmd {
 // insertPaste attaches images (as [imageN] markers) and text at the anchor,
 // keeping the caret where newer typing left it.
 func (m *Model) insertPaste(t *tab, anchor pasteAnchor, text string, images []view.Image) tea.Cmd {
+	clearUnreferencedImages(t.editor.Value(), t.images)
 	if len(images) > 0 {
 		size := 0
 		for _, img := range images {
@@ -215,6 +216,28 @@ func (t *tab) cancelPaste() {
 	t.pasteGen++
 }
 
+// clearUnreferencedImages releases payloads for image slots no longer
+// referenced by the draft, without renumbering remaining slots.
+func clearUnreferencedImages(text string, images []view.Image) {
+	if len(images) == 0 {
+		return
+	}
+	var used []bool
+	for _, match := range imageMarker.FindAllStringSubmatch(text, -1) {
+		if i, err := strconv.Atoi(match[1]); err == nil && i >= 1 && i <= len(images) {
+			if used == nil {
+				used = make([]bool, len(images))
+			}
+			used[i-1] = true
+		}
+	}
+	for i := range images {
+		if used == nil || !used[i] {
+			images[i] = view.Image{}
+		}
+	}
+}
+
 // referencedImages keeps the images text refers to, ordered by first
 // reference and renumbered from 1 in both. Unknown markers stay text.
 func referencedImages(text string, images []view.Image) (string, []view.Image) {
@@ -222,7 +245,7 @@ func referencedImages(text string, images []view.Image) (string, []view.Image) {
 	numbers := map[int]int{}
 	text = imageMarker.ReplaceAllStringFunc(text, func(marker string) string {
 		i, err := strconv.Atoi(marker[6 : len(marker)-1])
-		if err != nil || i < 1 || i > len(images) {
+		if err != nil || i < 1 || i > len(images) || images[i-1].Data == "" {
 			return marker
 		}
 		n, ok := numbers[i]
@@ -250,7 +273,7 @@ func shiftImages(text string, count, delta int) string {
 // promptTooLarge reports whether a prompt frame would exceed the daemon's
 // read limit.
 func promptTooLarge(p proto.SubmitParams) bool {
-	if len(p.Images) == 0 {
+	if len(p.Images) == 0 && len(p.Text) < (promptFrameLimit-promptFrameSlack)/6 {
 		return false
 	}
 	b, err := json.Marshal(p)

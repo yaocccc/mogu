@@ -128,9 +128,6 @@ func SaveTheme(name string) error {
 // When it is missing or invalid, or the file cannot be read, the client's
 // locale decides (LC_ALL, LC_MESSAGES, LANG); English is the fallback.
 func LoadLanguage() i18n.Language { return ReadPreferences().Language() }
-func loadLanguage(getenv func(string) string) i18n.Language {
-	return ReadPreferences().language(getenv)
-}
 
 // Language returns the "language" preference from an existing tui.json read,
 // falling back to the process locale.

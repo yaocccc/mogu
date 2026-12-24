@@ -275,11 +275,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 			t.clearImages()
 			return nil
 		}
-		if time.Since(m.lastClear) < 2*time.Second {
-			return m.quit()
-		}
-		m.lastClear = time.Now()
-		return m.notice(fmt.Sprintf(m.tr("Press %s again to quit the client (the daemon and tasks keep running)", "再按一次 %s 退出客户端（daemon 与任务继续运行）"), m.keyLabel("app.clear")))
+		return m.confirmQuitOnClear()
 	case match("mogu.sidebar.focus"):
 		m.sideFocus = true
 		m.choice = m.activeChoice()
@@ -355,6 +351,14 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmd, m.editKey(m.cur, k, ch))
 	}
 	return m.editKey(t, k, ch)
+}
+
+func (m *Model) confirmQuitOnClear() tea.Cmd {
+	if time.Since(m.lastClear) < 2*time.Second {
+		return m.quit()
+	}
+	m.lastClear = time.Now()
+	return m.notice(fmt.Sprintf(m.tr("Press %s again to quit the client (the daemon and tasks keep running)", "再按一次 %s 退出客户端（daemon 与任务继续运行）"), m.keyLabel("app.clear")))
 }
 
 // A key may be bound to more than one action. Test them in the same order
@@ -507,6 +511,9 @@ func (m *Model) send(steer bool) tea.Cmd {
 	text = strings.TrimSpace(draft)
 	params := proto.SubmitParams{Session: t.session, Text: text, Images: images}
 	if promptTooLarge(params) {
+		if len(images) == 0 {
+			return m.warn(fmt.Sprintf(m.tr("The message exceeds the %d MiB limit · draft kept", "消息超过 %d MiB 上限 · 草稿已保留"), promptFrameLimit>>20))
+		}
 		return m.warn(fmt.Sprintf(m.tr("The message with its images exceeds the %d MiB limit · draft kept; remove some [imageN]", "消息连同图片超过 %d MiB 上限 · 草稿已保留，请删除部分 [imageN]"), promptFrameLimit>>20))
 	}
 	settings := m.turnSettings(t, intent)

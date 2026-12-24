@@ -261,11 +261,26 @@ func SidebarRowsWithButtons(sessions []SessionRow, theme config.Theme, width, he
 		return nil, nil
 	}
 	ctx.OpenCount = len(sessions)
-	start, inner := SidebarContentBounds(width)
-	if ctx.pluginBody == nil {
+	_, inner := SidebarContentBounds(width)
+	if len(ctx.Plugins) > 0 && ctx.pluginBody == nil {
 		ctx.LayoutPlugins(inner, height, theme)
 	}
-	v := sidebarView{ctx: ctx, theme: theme, colors: sessionPalette(theme), layout: SidebarGeometry(height, ctx), inner: inner, width: width, height: height, padding: start, rows: make([]string, 0, height)}
+	return SidebarRowsWithLayout(sessions, theme, width, height, ctx, SidebarGeometry(height, ctx))
+}
+
+// SidebarRowsWithLayout renders the sidebar using a precomputed SidebarLayout
+// from SidebarGeometry(height, ctx), avoiding a redundant layout pass.
+func SidebarRowsWithLayout(sessions []SessionRow, theme config.Theme, width, height int, ctx SidebarContext, layout SidebarLayout) ([]string, []PluginButton) {
+	if width <= 0 || height <= 0 {
+		return nil, nil
+	}
+	start, inner := SidebarContentBounds(width)
+	if ctx.OpenCount != len(sessions) || (len(ctx.Plugins) > 0 && ctx.pluginBody == nil) {
+		ctx.OpenCount = len(sessions)
+		ctx.LayoutPlugins(inner, height, theme)
+		layout = SidebarGeometry(height, ctx)
+	}
+	v := sidebarView{ctx: ctx, theme: theme, colors: sessionPalette(theme), layout: layout, inner: inner, width: width, height: height, padding: start, rows: make([]string, 0, height)}
 	v.divider = sidebarDividerLines(height, theme)
 	v.project()
 	v.nav(v.layout.NewRow, ctx.NewKey, ctx.NewSelected, ctx.NewHover)

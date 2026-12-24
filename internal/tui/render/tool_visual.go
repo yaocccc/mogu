@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/tui/config"
@@ -39,15 +40,81 @@ func visualScalar(v any) string {
 }
 
 type toolVisual struct {
-	theme config.Theme
-	width int
-	rows  []string
+	theme     config.Theme
+	width     int
+	limit     int
+	truncated bool
+	rows      []string
+}
+
+func (v *toolVisual) full() bool {
+	return v.limit > 0 && len(v.rows) >= v.limit
+}
+
+func (v *toolVisual) appendRows(rows []string) {
+	if v.limit <= 0 {
+		v.rows = append(v.rows, rows...)
+		return
+	}
+	rem := v.limit - len(v.rows)
+	if rem <= 0 {
+		if len(rows) > 0 {
+			v.truncated = true
+		}
+		return
+	}
+	if len(rows) > rem {
+		v.rows = append(v.rows, rows[:rem]...)
+		v.truncated = true
+		return
+	}
+	v.rows = append(v.rows, rows...)
+}
+
+func utf8Floor(s string, maxBytes int) int {
+	if maxBytes >= len(s) {
+		return len(s)
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return maxBytes
+}
+
+func nthNewline(s string, n int) int {
+	pos := 0
+	for range n {
+		i := strings.IndexByte(s[pos:], '\n')
+		if i < 0 {
+			return -1
+		}
+		pos += i + 1
+	}
+	return pos - 1
 }
 
 func (v *toolVisual) line(text, color string) {
-	v.rows = append(v.rows, visualWrap(paint(Clean(text), color), v.width)...)
+	if v.full() {
+		v.truncated = true
+		return
+	}
+	if v.limit > 0 {
+		rem := v.limit - len(v.rows)
+		maxBytes := max(v.width, 1) * (rem + 2) * 4
+		if len(text) > maxBytes && !strings.ContainsRune(text, '\x1b') {
+			wrapped := visualWrap(paint(Clean(text[:utf8Floor(text, maxBytes)]), color), v.width)
+			if len(wrapped) > rem {
+				v.appendRows(wrapped)
+				return
+			}
+		}
+	}
+	v.appendRows(visualWrap(paint(Clean(text), color), v.width))
 }
 func (v *toolVisual) gap() {
+	if v.full() {
+		return
+	}
 	if len(v.rows) > 0 && v.rows[len(v.rows)-1] != "" {
 		v.rows = append(v.rows, "")
 	}
@@ -57,10 +124,61 @@ func (v *toolVisual) heading(s string) {
 	v.line(s, v.theme.Muted)
 }
 func (v *toolVisual) source(s, path, language string, start int) {
-	v.rows = append(v.rows, codeRows(s, path, language, start, v.width, v.theme)...)
+	if v.limit <= 0 {
+		v.rows = append(v.rows, codeRows(s, path, language, start, v.width, v.theme)...)
+		return
+	}
+	if v.full() {
+		v.truncated = true
+		return
+	}
+	rem := v.limit - len(v.rows)
+	clipped := false
+	if s != "" {
+		trimmed := strings.TrimSuffix(s, "\n")
+		if n := nthNewline(trimmed, rem); n >= 0 {
+			s = trimmed[:n]
+			clipped = true
+		}
+	}
+	v.appendRows(codeRows(s, path, language, start, v.width, v.theme))
+	if clipped {
+		v.truncated = true
+	}
 }
-func (v *toolVisual) literal(s string) { v.rows = append(v.rows, visualWrap(cleanCode(s), v.width)...) }
+func (v *toolVisual) literal(s string) {
+	if v.limit <= 0 {
+		v.rows = append(v.rows, visualWrap(cleanCode(s), v.width)...)
+		return
+	}
+	rest := s
+	for {
+		line, tail, more := strings.Cut(rest, "\n")
+		if v.full() {
+			v.truncated = true
+			return
+		}
+		rem := v.limit - len(v.rows)
+		maxBytes := max(v.width, 1) * (rem + 2) * 4
+		if len(line) > maxBytes && !strings.ContainsRune(line, '\x1b') {
+			wrapped := visualWrap(cleanCode(line[:utf8Floor(line, maxBytes)]), v.width)
+			if len(wrapped) > rem {
+				v.appendRows(wrapped)
+				return
+			}
+		}
+		v.appendRows(visualWrap(cleanCode(line), v.width))
+		if !more {
+			return
+		}
+		rest = tail
+	}
+}
 func (v *toolVisual) structured(value any, depth int, label string) {
+	if v.full() {
+		v.truncated = true
+		return
+	}
 	indent := strings.Repeat(" ", min(depth*2, max(0, v.width/4)))
 	switch x := value.(type) {
 	case map[string]any:
@@ -83,6 +201,10 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 			if imagePayload && (key == "data" || key == "mimeType" || key == "mime_type") {
 				continue
 			}
+			if v.full() {
+				v.truncated = true
+				return
+			}
 			child := x[key]
 			s, isString := child.(string)
 			if isString && (key == "code" || key == "command" || (key == "content" && path != "")) {
@@ -104,6 +226,10 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 			return
 		}
 		for i, child := range x {
+			if v.full() {
+				v.truncated = true
+				return
+			}
 			v.structured(child, depth+1, fmt.Sprintf("%d", i+1))
 		}
 	default:
@@ -119,10 +245,19 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 				if label != "" {
 					v.line(indent+visualLabel(label), v.theme.Muted)
 				}
-				for row := range strings.SplitSeq(cleanCode(text), "\n") {
-					v.line(indent+row, v.theme.Text)
+				rest := text
+				for {
+					row, tail, more := strings.Cut(rest, "\n")
+					if v.full() {
+						v.truncated = true
+						return
+					}
+					v.line(indent+cleanCode(row), v.theme.Text)
+					if !more {
+						return
+					}
+					rest = tail
 				}
-				return
 			}
 		}
 		if label != "" {
@@ -293,7 +428,7 @@ func genericToolRows(item view.Item, theme config.Theme, width int) []string {
 	} else if args != nil {
 		// Reuse the safe field renderer, then collapse parameters to one dim line.
 		// It omits binary image payloads and does not dump raw protocol JSON.
-		params := toolVisual{theme: config.Theme{}, width: max(80, width)}
+		params := toolVisual{theme: config.Theme{}, width: max(80, width), limit: max(12, width/2)}
 		params.structured(args, 0, "")
 		var fields []string
 		for _, row := range params.rows {
@@ -305,7 +440,7 @@ func genericToolRows(item view.Item, theme config.Theme, width int) []string {
 			rows = append(rows, fit(paint("("+strings.Join(fields, " · ")+")", visualDim(theme)), width))
 		}
 	}
-	output := toolVisual{theme: theme, width: width}
+	output := toolVisual{theme: theme, width: width, limit: genericOutputRows}
 	output.resultBody(item)
 	if item.Error {
 		rows = append(rows, fit(paint(tr(theme, "Failed", "失败"), theme.Error), width))
@@ -314,7 +449,7 @@ func genericToolRows(item view.Item, theme config.Theme, width int) []string {
 		rows = append(rows, "")
 	}
 	rows = append(rows, output.rows[:min(len(output.rows), genericOutputRows)]...)
-	if len(output.rows) > genericOutputRows {
+	if output.truncated || len(output.rows) > genericOutputRows {
 		rows = append(rows, fit(paint(tr(theme, "… (truncated)", "…（已截断）"), theme.Muted), width))
 	}
 	return rows
@@ -516,8 +651,25 @@ func (v *toolVisual) table(items []any, indent string) bool {
 	if remaining < 0 {
 		return false
 	}
-	rows := make([][]string, len(items))
-	for i, item := range items {
+	limitItems := items
+	clipped := false
+	if v.limit > 0 {
+		rem := v.limit - len(v.rows)
+		if rem <= 0 {
+			v.truncated = true
+			return true
+		}
+		maxData := max(0, rem-2)
+		check := max(2, maxData)
+		if len(items) > check {
+			limitItems = items[:check]
+		}
+		if len(items) > maxData {
+			clipped = true
+		}
+	}
+	rows := make([][]string, len(limitItems))
+	for i, item := range limitItems {
 		obj, ok := item.(map[string]any)
 		if !ok || len(obj) != len(keys) {
 			return false
@@ -558,7 +710,14 @@ func (v *toolVisual) table(items []any, indent string) bool {
 	}
 	v.line(indent+strings.Join(headers, "─┼─"), v.theme.Muted)
 	for _, row := range rows {
+		if v.full() {
+			v.truncated = true
+			break
+		}
 		v.line(renderRow(row), v.theme.Text)
+	}
+	if clipped {
+		v.truncated = true
 	}
 	return true
 }

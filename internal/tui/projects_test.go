@@ -392,3 +392,47 @@ func TestProjectPickerKeepsRowsAcrossReorder(t *testing.T) {
 		t.Fatalf("%d %+v", m.picker.selected, b)
 	}
 }
+
+func TestProjectFormNoSoftLockOnDisconnectAndBusy(t *testing.T) {
+	// Submitting while disconnected must warn without setting busy or locking the form.
+	m, _ := wideFixture(t)
+	m.conn = nil
+	m.openProjectForm(false, nil)
+	m.form.name.SetValue("offline-proj")
+	m.form.path.SetValue("/offline")
+	press(t, m, key(tea.KeyEnter))
+	require.That(t, m.form != nil && !m.form.busy, "disconnected submit soft-locked project form")
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, m.form == nil, "disconnected form did not close on Esc")
+
+	// While busy, clicks and duplicate submits are ignored, dropConnection clears busy,
+	// and double Ctrl+C still lets the user quit.
+	m, d := wideFixture(t)
+	m.openProjectForm(false, nil)
+	m.form.name.SetValue("busy-proj")
+	m.form.path.SetValue("/busy")
+	b := m.formBox()
+	add, _ := m.formLabels()
+	actionY := b.y + b.border() + b.actionRow(m.form)
+	closeX := b.fieldX() + ansi.StringWidth(add) + 2
+
+	cmd := m.update(key(tea.KeyEnter))
+	require.That(t, cmd != nil && m.form != nil && m.form.busy, "connected submit did not enter busy state")
+	require.That(t, m.pointerShapeAt(closeX, actionY) == pointerText, "busy form advertised clickable button")
+	require.That(t, m.formClick(closeX, actionY) == nil && m.form != nil && m.form.busy, "formClick closed busy form")
+	require.That(t, m.formClick(b.fieldX(), actionY) == nil, "formClick resent while busy")
+
+	// First Ctrl+C warns; second Ctrl+C quits even while busy.
+	first := m.update(key('c', tea.ModCtrl))
+	require.That(t, first == nil && !m.lastClear.IsZero() && !m.quitting, "first Ctrl+C while busy did not arm quit")
+	second := m.update(key('c', tea.ModCtrl))
+	require.That(t, second != nil && m.quitting, "second Ctrl+C while busy did not quit")
+	m.quitting = false
+
+	// Disconnecting clears busy so the user is never trapped.
+	m.dropConnection()
+	require.That(t, m.form != nil && !m.form.busy, "dropConnection left project form busy")
+	press(t, m, key(tea.KeyEscape))
+	require.That(t, m.form == nil, "form remained stuck after dropConnection")
+	_ = d
+}

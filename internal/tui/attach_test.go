@@ -267,3 +267,28 @@ func TestImagesStayUnderFrameLimit(t *testing.T) {
 	noRequest(t, d)
 	require.That(t, tb.editor.Value() == "[image1] [image2]" && len(tb.images) == 2 && !tb.sending, "oversized draft not kept")
 }
+
+func TestTextOnlyPromptTooLargeAndClearedImageSlots(t *testing.T) {
+	// Text-only prompt exceeding 16 MiB must be rejected by promptTooLarge and send().
+	require.That(t, !promptTooLarge(proto.SubmitParams{Session: "a", Text: "short"}))
+	huge := strings.Repeat("x", promptFrameLimit)
+	require.That(t, promptTooLarge(proto.SubmitParams{Session: "a", Text: huge}), "text-only 16 MiB prompt bypassed frame limit")
+
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.editor.SetValue(huge)
+	drain(t, m, m.send(false))
+	noQueuedRequest(t, d)
+	require.That(t, !tb.sending && tb.editor.Value() == huge && strings.Contains(m.toast.text, "16 MiB") && !strings.Contains(m.toast.text, "[imageN]"), m.toast.text)
+
+	// Deleting [image1] and pasting another image frees slot 0 without renumbering [image2].
+	tb.editor.SetValue("")
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
+	press(t, m, pasteKey(m))
+	require.That(t, tb.editor.Value() == "[image1]" && len(tb.images) == 1 && tb.images[0] == imgA)
+	tb.editor.SetValue("")
+	press(t, m, pasteKey(m))
+	require.That(t, tb.editor.Value() == "[image2]" && len(tb.images) == 2 && tb.images[0].Data == "" && tb.images[1] == imgB, tb.images)
+	text, sent := referencedImages("[image1] [image2]", tb.images)
+	require.That(t, text == "[image1] [image1]" && len(sent) == 1 && sent[0] == imgB, text, sent)
+}

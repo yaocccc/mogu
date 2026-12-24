@@ -96,38 +96,143 @@ func (m *Editor) wrappedRows(text string, count int) int {
 // which already excludes the prompt, line-number gutter and frame padding.
 func wrappedLineCount(text string, width int) int {
 	width = max(1, width)
-	// Bubbles turns every whitespace rune into one ordinary space. Keep
-	// byte offsets into this normalized line instead of rebuilding rune slices.
-	measure := func(s string) int { return len(s) }
-	text = strings.Map(func(r rune) rune {
+	// Fast path: single-pass printable ASCII and ASCII whitespace with zero allocations.
+	rows, rowW, pending, hasWord := 1, 0, 0, false
+	ascii := true
+	for i := 0; i < len(text); i++ {
+		b := text[i]
+		if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+			if rowW+pending+1 > width {
+				rows++
+				rowW = pending + 1
+			} else {
+				rowW += pending + 1
+			}
+			pending, hasWord = 0, true
+			continue
+		}
+		if b < ' ' || b > '~' {
+			ascii = false
+			break
+		}
+		pending++
+		if pending+1 > width {
+			if hasWord {
+				rows++
+			}
+			rowW, pending, hasWord = pending, 0, true
+		}
+	}
+	if ascii {
+		if rowW+pending >= width {
+			rows++
+		}
+		return rows
+	}
+	return wrappedLineCountUnicode(text, width)
+}
+
+func normalizeSpaces(text string) string {
+	needMap := false
+	for _, r := range text {
+		if r != ' ' && unicode.IsSpace(r) {
+			needMap = true
+			break
+		}
+	}
+	if !needMap {
+		return text
+	}
+	return strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {
 			return ' '
 		}
-		if r < ' ' || r > '~' {
-			measure = uniseg.StringWidth
-		}
 		return r
 	}, text)
+}
+
+func wrappedLineCountUnicode(text string, width int) int {
+	// Bubbles turns every whitespace rune into one ordinary space. Keep
+	// byte offsets into this normalized line and advance grapheme widths
+	// incrementally so CJK/Unicode wrapping stays linear.
+	text = normalizeSpaces(text)
 	rows, row, word, pending := 1, 0, 0, 0
-	for i, r := range text {
-		if r == ' ' {
-			if measure(text[row:word])+pending+1 > width {
-				rows++
-				row = word
+	rowW, rowWValid := 0, true
+	g := uniseg.NewGraphemes(text)
+	base := 0
+	for g.Next() {
+		cStart, cEnd := g.Positions()
+		cStart += base
+		cEnd += base
+		cluster := text[cStart:cEnd]
+		cWidth := g.Width()
+		r, size := utf8.DecodeRuneInString(cluster)
+		if size == len(cluster) {
+			if r == ' ' {
+				if !rowWValid {
+					rowW, rowWValid = uniseg.StringWidth(text[row:word]), true
+				}
+				if rowW+pending+1 > width {
+					rows++
+					row = word
+					rowW = pending + 1
+				} else {
+					rowW += pending + 1
+				}
+				word, pending = cEnd, 0
+				continue
 			}
-			word, pending = i+1, 0
+			pending += cWidth
+			if pending+rw.RuneWidth(r) > width {
+				if row != word {
+					rows++
+				}
+				row, word, pending = word, cEnd, 0
+				rowWValid = false
+			}
 			continue
 		}
-		end := i + utf8.RuneLen(r)
-		pending = measure(text[word:end])
-		if pending+rw.RuneWidth(r) > width {
-			if row != word {
-				rows++
+		// Multi-rune cluster (combining marks, ZWJ sequences, flags, etc.):
+		// step rune-by-rune so mid-cluster breaks match Bubbles exactly.
+		pendingBefore := pending
+		for rel, cr := range cluster {
+			pos := cStart + rel
+			end := pos + utf8.RuneLen(cr)
+			if cr == ' ' {
+				if !rowWValid {
+					rowW, rowWValid = uniseg.StringWidth(text[row:word]), true
+				}
+				if rowW+pending+1 > width {
+					rows++
+					row = word
+				}
+				word, pending = end, 0
+				rowWValid = false
+				base = word
+				g = uniseg.NewGraphemes(text[word:])
+				break
 			}
-			row, word, pending = word, end, 0
+			if end == cEnd {
+				pending = pendingBefore + cWidth
+			} else {
+				pending = pendingBefore + uniseg.StringWidth(text[cStart:end])
+			}
+			if pending+rw.RuneWidth(cr) > width {
+				if row != word {
+					rows++
+				}
+				row, word, pending = word, end, 0
+				rowWValid = false
+				base = word
+				g = uniseg.NewGraphemes(text[word:])
+				break
+			}
 		}
 	}
-	if measure(text[row:word])+pending >= width {
+	if !rowWValid {
+		rowW = uniseg.StringWidth(text[row:word])
+	}
+	if rowW+pending >= width {
 		rows++
 	}
 	return rows

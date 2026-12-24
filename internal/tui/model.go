@@ -330,6 +330,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Render-only clocks (plugin timers and toast rechecks) must
 		// not poll the worktree or re-read the active view.
 		m.ticking = false
+		m.side.cache.keepAcrossView = true
 		return m, m.ensureTick()
 	}
 	cmd := m.update(msg)
@@ -344,7 +345,19 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	if v, ok := msg.(tea.MouseMsg); ok && m.lay.toast.active && m.toastMouse(v) {
 		return nil
 	}
+	keepSide := false
+	switch msg.(type) {
+	case tickMsg:
+		keepSide = true
+	case tea.MouseMotionMsg:
+		keepSide = !m.resizing()
+	}
 	cmd := m.handle(msg)
+	if keepSide && !m.resizing() {
+		m.side.cache.keepAcrossView = true
+	} else {
+		m.invalidateSidebar()
+	}
 	m.reapPairing()
 	m.settleThemePreview()
 	m.syncInspector()

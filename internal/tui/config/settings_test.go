@@ -10,6 +10,10 @@ import (
 	"testing"
 )
 
+func loadLanguage(getenv func(string) string) i18n.Language {
+	return ReadPreferences().language(getenv)
+}
+
 func TestClientPreferencesAreLocal(t *testing.T) {
 	dir := bookmarkDir(t)
 	agent := t.TempDir()

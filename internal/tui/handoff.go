@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 const actHandoff = "handoff"
@@ -173,7 +174,7 @@ func (m *Model) applyHandoffDraft(source *tab, v proto.SessionHandoffResult, foc
 	nt.draftRoute, nt.draftThinking = "", ""
 	nt.setDraftTarget(project, cwd)
 	nt.handoffBackend = v.TargetBackend
-	nt.setDraft(v.Text)
+	nt.setDraft(render.Clean(v.Text))
 	nt.handoffDraft = true
 	nt.recall = -1
 	if m.byID(source.id) == source && strings.TrimSpace(source.editor.Value()) == "/handoff" {
@@ -196,7 +197,7 @@ func (m *Model) handoffReady(r request, v proto.SessionHandoffResult) tea.Cmd {
 	if t == nil {
 		return nil
 	}
-	if v.TargetBackend == "" || (r.model != "" && v.TargetBackend != r.model) || strings.TrimSpace(v.Text) == "" {
+	if v.TargetBackend == "" || (r.model != "" && v.TargetBackend != r.model) || strings.TrimSpace(render.Clean(v.Text)) == "" {
 		return m.warn(m.handoffReason(proto.HandoffUnverified, ""))
 	}
 	inPlace := m.cur == t

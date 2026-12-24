@@ -55,7 +55,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return pointerText
 	}
 	if m.top() == nil && m.form != nil {
-		return targetPointer(m.formActionAt(m.formBox(), x, y) != "")
+		return targetPointer(!m.form.busy && m.formActionAt(m.formBox(), x, y) != "")
 	}
 	if m.top() == nil && m.picker != nil {
 		// Rows, ⋯ and its actions (rename, pin, delete) and "+ Add".
@@ -69,16 +69,19 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if m.resizing() {
 		return pointerResize
 	}
+	l := m.lay
+	if m.top() != nil {
+		if l.popup.screen {
+			return targetPointer(l.popup.contains(x, y) || m.footerTarget(x, y) == footerDaemon)
+		}
+		return targetPointer(l.popup.contains(x-l.mainX, y))
+	}
 	if _, ok := m.resizeEdge(x, y); ok {
 		return pointerResize
 	}
 	if box, ok := m.sidebarTooltipBox(); ok && box.contains(x, y) {
 		archive, remove := box.actions()
 		return targetPointer(archive.contains(x, y) || remove.contains(x, y))
-	}
-	l := m.lay
-	if m.top() != nil && l.popup.screen {
-		return targetPointer(l.popup.contains(x, y) || m.footerTarget(x, y) == footerDaemon)
 	}
 	if _, ok := m.pluginButtonAt(x, y); ok {
 		return pointerHand
@@ -87,9 +90,6 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return m.sidebarPointer(x, y)
 	}
 	mx := x - l.mainX
-	if m.top() != nil {
-		return targetPointer(l.popup.contains(mx, y))
-	}
 	// The tool inspector: its buttons and, in a recording, its blocks.
 	if m.inspectorContains(x, y) {
 		return targetPointer(m.inspectorPointer(x, y))

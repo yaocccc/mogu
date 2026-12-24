@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -620,4 +622,11 @@ func TestToolViewSummaryItem(t *testing.T) {
 	press(t, m, key(tea.KeyEscape))
 	mustContain(t, m, "TASK_ROW")
 	noQueuedRequest(t, d)
+}
+
+func TestToolViewMalformedReplyDisconnects(t *testing.T) {
+	m, _, tb := toolViewSession(t, 80, 24)
+	r := request{method: proto.MethodSessionToolView, tab: tb.id, session: tb.session, epoch: tb.epoch}
+	cmd := m.receive(client.Message{Tag: r, Frame: proto.Frame{Result: json.RawMessage(`"not-an-object"`)}})
+	require.That(t, cmd != nil && m.conn == nil && m.toast.level == levelError, "malformed toolView reply did not disconnect")
 }

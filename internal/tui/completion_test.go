@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -354,4 +355,43 @@ func TestFileCompletionIsBoundToDraftDirectory(t *testing.T) {
 	tb.logicalID = "opening-codex"
 	tb.opening = true
 	require.That(t, m.updateCompletion(tb) == nil && !tb.comp.visible(), "searched a saved session as a draft")
+}
+
+func TestCompletionHandoffAndNoArgBuiltins(t *testing.T) {
+	// 1. Disabled /handoff must not be replaced by a fuzzy-matching command on Enter.
+	m, d := modelFixture(t)
+	tb := focusCommands(t, m, d, "a")
+	tb.commands = []proto.Command{{Name: "handoff-extra", Description: "other"}}
+	tb.commandsLoaded = true
+	typeText(t, m, "/handoff")
+	require.That(t, tb.comp.visible() && tb.comp.items[0].label == "/handoff-extra", tb.comp.items)
+	press(t, m, key(tea.KeyEnter))
+	noQueuedRequest(t, d)
+	require.Thatf(t, tb.editor.Value() == "/handoff", "disabled /handoff was replaced by fuzzy match: %q", tb.editor.Value())
+
+	// 2. /handoff with trailing arguments and caret on the command preserves the draft.
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Actions.Handoff = true })
+	tb.editor.SetValue("/handoff extra")
+	tb.editor.CompleteRange(len("/handoff"), len("/handoff"), "", 0)
+	m.updateCompletion(tb)
+	press(t, m, key(tea.KeyEnter))
+	noQueuedRequest(t, d)
+	require.Thatf(t, tb.editor.Value() == "/handoff extra", "trailing args wiped on /handoff: %q", tb.editor.Value())
+
+	// 3. Partial no-arg builtin before trailing args completes without wiping args or executing.
+	tb.editor.SetValue("/rel extra")
+	tb.editor.CompleteRange(len("/rel"), len("/rel"), "", 0)
+	m.updateCompletion(tb)
+	require.That(t, tb.comp.visible() && tb.comp.items[0].label == "/reload", tb.comp.items)
+	press(t, m, key(tea.KeyEnter))
+	noQueuedRequest(t, d)
+	require.Thatf(t, tb.editor.Value() == "/reload  extra", "no-arg builtin completion wiped trailing args: %q", tb.editor.Value())
+
+	// 4. Exact no-arg builtin before trailing args passes to slash (warns, does not run /reload).
+	tb.editor.SetValue("/reload extra")
+	tb.editor.CompleteRange(len("/reload"), len("/reload"), "", 0)
+	m.updateCompletion(tb)
+	press(t, m, key(tea.KeyEnter))
+	noQueuedRequest(t, d)
+	require.Thatf(t, strings.Contains(m.toast.text, "/reload"), "expected /reload usage warning, got %q", m.toast.text)
 }

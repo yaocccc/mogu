@@ -185,7 +185,7 @@ func (m *Model) prompt(session, title, placeholder, value string, submit func(*M
 	p := newPopup(kindInput, title)
 	p.session, p.hasEdit, p.tag = session, true, "prompt"
 	p.edit.Area.Placeholder = placeholder
-	p.edit.SetValue(value)
+	p.edit.SetValue(render.Clean(value))
 	p.submit = submit
 	return m.push(p)
 }
@@ -196,6 +196,35 @@ func (m *Model) closePopup(p *popup) tea.Cmd {
 		return p.cancel(m)
 	}
 	return nil
+}
+
+func (m *Model) pairingBusy() bool {
+	if p := m.findPopup(pairTag); p != nil {
+		if f, ok := p.stash.(*daemonPairForm); ok {
+			return f.busy()
+		}
+	}
+	return false
+}
+
+// dismissModals closes open modal popups in order, honouring p.cancel hooks
+// and refusing to discard an in-progress daemon pairing attempt.
+func (m *Model) dismissModals() (tea.Cmd, bool) {
+	if m.pairingBusy() {
+		return nil, false
+	}
+	var cmds []tea.Cmd
+	for range len(m.modals)*2 + 4 {
+		p := m.top()
+		if p == nil {
+			break
+		}
+		if cmd := m.closePopup(p); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	m.modals = nil
+	return tea.Batch(cmds...), true
 }
 
 // Popups accept the composer submit binding as well as selection confirm.

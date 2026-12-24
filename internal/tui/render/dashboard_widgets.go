@@ -230,16 +230,16 @@ func (d Dashboard) tokenWidget(w int, t config.Theme) widgetBody {
 	rows = append(rows, "")
 	amount(tr(t, "Reused input", "复用输入"), s.CacheRead, tokenCacheRead)
 	label := tr(t, "Cache hit", "缓存命中")
-	if s.CacheHit == nil {
+	if s.CacheHit == nil || math.IsNaN(*s.CacheHit) || math.IsInf(*s.CacheHit, 0) {
 		return widgetBody{rows: append(rows, tokenRow(label, "—", w, t)...)}
 	}
-	share := *s.CacheHit
+	share := min(1.0, max(0.0, *s.CacheHit))
 	pct := fmt.Sprintf("%.1f%%", 100*share)
 	cells := w - ansi.StringWidth(label) - ansi.StringWidth(pct) - 2
 	if cells < 1 {
 		return widgetBody{rows: append(rows, tokenRow(label, pct, w, t)...)}
 	}
-	filled := int(math.Round(share * float64(cells)))
+	filled := min(cells, max(0, int(math.Round(share*float64(cells)))))
 	if cells > 1 && share > 0 && share < 1 {
 		filled = min(cells-1, max(1, filled))
 	}

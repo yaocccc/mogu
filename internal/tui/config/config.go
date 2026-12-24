@@ -71,6 +71,19 @@ func (b Bindings) Matcher(chord string) func(string) bool {
 
 func (b Bindings) Match(action, chord string) bool { return b.Matcher(chord)(action) }
 func (b Bindings) Keys(action string) []string     { return append([]string(nil), b.bindings[action]...) }
+
+// FirstKey returns preferred if bound to action, otherwise the first effective
+// binding, or "" when unbound, without allocating.
+func (b Bindings) FirstKey(action, preferred string) string {
+	keys := b.bindings[action]
+	if len(keys) == 0 {
+		return ""
+	}
+	if preferred != "" && slices.Contains(keys, preferred) {
+		return preferred
+	}
+	return keys[0]
+}
 func (b Bindings) Actions() []string {
 	return slices.Sorted(maps.Keys(b.bindings))
 }

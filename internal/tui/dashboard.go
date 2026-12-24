@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"reflect"
 	"slices"
 	"time"
 
@@ -62,16 +61,53 @@ type dashState struct {
 	gitVersion uint64
 
 	// Last laid-out document and its inputs.
-	doc    render.DashboardDoc
-	docTab int
-	model  render.Dashboard
-	key    dashKey
-	built  bool
+	doc        render.DashboardDoc
+	docTab     int
+	model      render.Dashboard
+	key        dashKey
+	keyLayout  []config.DashboardWidget
+	keyWidgets []proto.PluginWidget
+	keyMeters  []dashMeterMeta
+	built      bool
+}
+
+type dashMeterMeta struct {
+	id, variant, popover string
+	meters, details      int
 }
 
 type dashKey struct {
-	w, h  int
-	theme string
+	w, h          int
+	tabID         int
+	tabCwd        string
+	themeName     string
+	theme         config.Theme
+	welcomeSet    bool
+	welcome       string
+	connected     bool
+	active        bool
+	off           bool
+	data          *view.Dashboard
+	dataRev       uint64
+	dataLoading   bool
+	dataFailed    bool
+	dataWindow    *view.ActivityWindow
+	dataCardsLen  int
+	dataMetersLen int
+	gitCwdMatch   bool
+	git           *view.GitStatus
+	gitReady      bool
+	gitVersion    uint64
+	pluginState   *render.DisplayState
+	pluginFolds   int
+	pluginTabs    int
+	keyModel      string
+	keyThink      string
+	keyResume     string
+	dayYear       int
+	dayOfYear     int
+	meterMinute   int64
+	pluginSecond  int64
 }
 
 func (m *Model) showDashboard(t *tab) bool {
@@ -368,25 +404,133 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	return d
 }
 
+func dashMeterSnapshot(data *view.Dashboard) []dashMeterMeta {
+	if data == nil || len(data.PluginMeters) == 0 {
+		return nil
+	}
+	out := make([]dashMeterMeta, len(data.PluginMeters))
+	for i := range data.PluginMeters {
+		c := &data.PluginMeters[i]
+		out[i] = dashMeterMeta{
+			id: c.ID, variant: c.Variant, popover: c.Popover,
+			meters: len(c.Meters), details: len(c.Details),
+		}
+	}
+	return out
+}
+
+func (d *dashState) sameMeters(data *view.Dashboard) bool {
+	if data == nil {
+		return len(d.keyMeters) == 0
+	}
+	if len(d.keyMeters) != len(data.PluginMeters) {
+		return false
+	}
+	for i := range data.PluginMeters {
+		c := &data.PluginMeters[i]
+		m := d.keyMeters[i]
+		if m.id != c.ID || m.variant != c.Variant || m.popover != c.Popover ||
+			m.meters != len(c.Meters) || m.details != len(c.Details) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Model) dashboardCacheKey(t *tab, w, h int, now time.Time, hasLiveRows bool) dashKey {
+	d := &m.dash
+	data := d.data
+	k := dashKey{
+		w:           w,
+		h:           h,
+		tabID:       t.id,
+		tabCwd:      t.cwd,
+		themeName:   m.opts.ThemeName,
+		theme:       m.opts.Theme,
+		connected:   m.conn != nil,
+		active:      d.active,
+		off:         d.off,
+		data:        data,
+		gitCwdMatch: d.gitCwd == t.cwd,
+		gitVersion:  d.gitVersion,
+		keyModel:    m.opts.Keys.FirstKey("app.model.select", "ctrl+l"),
+		keyThink:    m.opts.Keys.FirstKey("app.thinking.cycle", "shift+tab"),
+		keyResume:   m.opts.Keys.FirstKey("app.session.resume", "ctrl+r"),
+	}
+	if m.opts.DashboardWelcome != nil {
+		k.welcomeSet, k.welcome = true, *m.opts.DashboardWelcome
+	}
+	if k.gitCwdMatch {
+		k.git, k.gitReady = d.git, d.gitReady
+	}
+	if data != nil {
+		k.dataRev = data.Revision
+		k.dataLoading = data.Loading
+		k.dataFailed = data.Failed
+		k.dataWindow = data.Window
+		k.dataCardsLen = len(data.PluginCards)
+		k.dataMetersLen = len(data.PluginMeters)
+		if ps := m.pluginState(false); ps != nil {
+			k.pluginState = ps
+			k.pluginFolds = len(ps.Folds)
+			k.pluginTabs = len(ps.Tabs)
+		}
+		if k.dataMetersLen > 0 || (k.pluginState != nil && k.dataCardsLen > 0) {
+			k.meterMinute = now.Unix() / 60
+			if hasLiveRows {
+				k.pluginSecond = now.Unix()
+			}
+		}
+	}
+	if data == nil || data.Window == nil || data.Window.Stats == nil {
+		k.dayYear, k.dayOfYear = now.Year(), now.YearDay()
+	}
+	return k
+}
+
 // dashboardDoc lays out the dashboard for the main pane, reusing the last
 // document while nothing it shows has changed.
 func (m *Model) dashboardDoc(t *tab, w, h int) render.DashboardDoc {
-	model := m.dashboardModel(t)
-	k := dashKey{w: w, h: h, theme: m.opts.ThemeName}
 	d := &m.dash
-	// Only documents containing a live row depend on the daemon second.
-	if len(d.doc.LiveRows) == 0 {
-		d.model.PluginTime = model.PluginTime
+	now := time.Now().Add(m.skew)
+	k := m.dashboardCacheKey(t, w, h, now, len(d.doc.LiveRows) > 0)
+	if d.built && d.key == k && slices.Equal(d.keyLayout, m.opts.Dashboard) && slices.Equal(d.keyWidgets, m.info.PluginWidgets) && d.sameMeters(d.data) {
+		return d.doc
 	}
-	if !d.built || d.docTab != t.id || d.key != k || !reflect.DeepEqual(d.model, model) {
-		d.doc, d.docTab, d.key, d.model, d.built = model.Document(w, h, m.opts.Theme), t.id, k, model, true
+	model := m.dashboardModel(t)
+	doc := model.Document(w, h, m.opts.Theme)
+	if len(doc.LiveRows) > 0 && d.data != nil && (len(d.data.PluginMeters) > 0 || (k.pluginState != nil && len(d.data.PluginCards) > 0)) {
+		k.pluginSecond = now.Unix()
+	} else {
+		k.pluginSecond = 0
 	}
+	d.doc, d.docTab, d.model, d.key = doc, t.id, model, k
+	d.keyLayout = slices.Clone(m.opts.Dashboard)
+	d.keyWidgets = slices.Clone(m.info.PluginWidgets)
+	d.keyMeters = dashMeterSnapshot(d.data)
+	d.built = true
 	return d.doc
+}
+
+func (m *Model) dashboardActivityLoading() bool {
+	if m.conn == nil || !m.dash.active || m.dash.off {
+		return false
+	}
+	data := m.dash.data
+	if data != nil {
+		if data.Failed || !data.Loading {
+			return false
+		}
+		if _, ok := render.WireActivityWindow(data.Window); ok {
+			return false
+		}
+	}
+	return true
 }
 
 // dashboardPulsing reports whether the visible heatmap is a pulsing skeleton.
 func (m *Model) dashboardPulsing() bool {
-	return m.dashboardVisible() && m.opts.Dashboard.Enabled("activity") && m.dashboardModel(m.cur).ActivityLoading
+	return m.dashboardVisible() && m.opts.Dashboard.Enabled("activity") && m.dashboardActivityLoading()
 }
 
 // dashboardRows renders the visible part of the dashboard (h rows).

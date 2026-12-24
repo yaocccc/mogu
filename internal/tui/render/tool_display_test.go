@@ -11,6 +11,12 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func displayBlocks(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool, path string) DisplayPage {
+	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
+	l.blocks(blocks, 0, path)
+	return l.DisplayPage
+}
+
 func TestDisplayReadOnlyChecklist(t *testing.T) {
 	th := testTheme()
 	th.Dim = "#667788"

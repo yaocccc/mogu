@@ -44,7 +44,7 @@ func (m *Model) receive(msg client.Message) tea.Cmd {
 		m.fail(m.tr("Invalid daemon message: ", "daemon 消息无效：") + err.Error())
 		return m.disconnected()
 	}
-	return tea.Batch(cmd, m.ensureFooter(), m.ensureSummary())
+	return cmd
 }
 
 func (m *Model) event(f proto.Frame) (tea.Cmd, error) {

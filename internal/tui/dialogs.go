@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 func dialogKey(session, id string) string { return session + "\x00" + id }
@@ -143,7 +144,7 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 			}
 		}
 		p.hasEdit = true
-		p.edit.SetValue(d.Prefill)
+		p.edit.SetValue(render.Clean(d.Prefill))
 		if p.change != nil {
 			p.change(m, p)
 		}

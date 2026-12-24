@@ -188,28 +188,108 @@ func changeGrid(diff, path string, width int, theme config.Theme, recorded bool)
 	return out
 }
 
+const (
+	writtenPreviewLines      = 10
+	writtenHighlightMaxLines = 200
+	writtenHighlightMaxBytes = 32 << 10
+)
+
 func writtenGrid(content, path string, width int, theme config.Theme) []string {
 	width = max(1, min(width, changeContentWidth))
 	if content == "" {
 		return []string{fit(paint("(empty content)", visualDim(theme)), width)}
 	}
-	source := strings.TrimSuffix(cleanCode(content), "\n")
-	lines := strings.Split(source, "\n")
-	styled := highlightClean(source, path, "", theme)
 	out := []string{paint(strings.Repeat("─", width), visualDim(theme))}
-	start := max(0, len(lines)-10)
+	if len(content) <= writtenHighlightMaxBytes && strings.Count(content, "\n") <= writtenHighlightMaxLines {
+		source := strings.TrimSuffix(cleanCode(content), "\n")
+		lines := strings.Split(source, "\n")
+		styled := highlightClean(source, path, "", theme)
+		start := max(0, len(lines)-writtenPreviewLines)
+		if start > 0 {
+			out = append(out, fit(paint(fmt.Sprintf("… %d earlier lines hidden", start), visualDim(theme)), width))
+		}
+		digits := len(strconv.Itoa(len(lines)))
+		for i := start; i < len(lines); i++ {
+			c := changeLine{kind: '+', styled: lines[i]}
+			if i < len(styled) {
+				c.styled = styled[i]
+			}
+			out = append(out, changeCell(&c, i+1, width, digits, theme))
+		}
+		return out
+	}
+
+	// Large file: preserve exact line count and line numbers while bounding
+	// cleaning and Chroma lexing to a suffix window around the 10-line preview.
+	trimmed := strings.TrimRight(content, "\r")
+	trimmed = strings.TrimSuffix(trimmed, "\n")
+	totalLines := strings.Count(trimmed, "\n") + 1
+	start := max(0, totalLines-writtenPreviewLines)
 	if start > 0 {
 		out = append(out, fit(paint(fmt.Sprintf("… %d earlier lines hidden", start), visualDim(theme)), width))
 	}
-	digits := len(strconv.Itoa(len(lines)))
-	for i := start; i < len(lines); i++ {
-		c := changeLine{kind: '+', styled: lines[i]}
+	previewOffset, ctxOffset := writtenSuffixOffsets(trimmed)
+	digits := len(strconv.Itoa(totalLines))
+	if len(trimmed)-previewOffset > writtenHighlightMaxBytes {
+		previewLines := strings.Split(trimmed[previewOffset:], "\n")
+		for i, raw := range previewLines {
+			c := changeLine{kind: '+', styled: cleanCode(raw)}
+			out = append(out, changeCell(&c, start+i+1, width, digits, theme))
+		}
+		return out
+	}
+	ctxSource := cleanCode(trimmed[ctxOffset:])
+	ctxLines := strings.Split(ctxSource, "\n")
+	styled := highlightClean(ctxSource, path, "", theme)
+	previewStart := max(0, len(ctxLines)-(totalLines-start))
+	for i := previewStart; i < len(ctxLines); i++ {
+		c := changeLine{kind: '+', styled: ctxLines[i]}
 		if i < len(styled) {
 			c.styled = styled[i]
 		}
-		out = append(out, changeCell(&c, i+1, width, digits, theme))
+		out = append(out, changeCell(&c, start+(i-previewStart)+1, width, digits, theme))
 	}
 	return out
+}
+
+// writtenSuffixOffsets returns byte offsets into s for the last
+// writtenPreviewLines lines and a bounded highlight context suffix
+// (<= writtenHighlightMaxLines lines and <= writtenHighlightMaxBytes bytes).
+func writtenSuffixOffsets(s string) (previewOffset, ctxOffset int) {
+	pos := len(s)
+	lines := 1
+	for lines < writtenPreviewLines && pos > 0 {
+		nl := strings.LastIndexByte(s[:pos], '\n')
+		if nl < 0 {
+			return 0, 0
+		}
+		pos = nl
+		lines++
+	}
+	if pos > 0 {
+		if nl := strings.LastIndexByte(s[:pos], '\n'); nl >= 0 {
+			previewOffset = nl + 1
+		}
+	}
+	ctxOffset = previewOffset
+	if len(s)-previewOffset > writtenHighlightMaxBytes {
+		return previewOffset, previewOffset
+	}
+	pos = previewOffset
+	for pos > 0 && lines < writtenHighlightMaxLines {
+		nl := strings.LastIndexByte(s[:pos-1], '\n')
+		next := 0
+		if nl >= 0 {
+			next = nl + 1
+		}
+		if len(s)-next > writtenHighlightMaxBytes {
+			break
+		}
+		ctxOffset = next
+		pos = next
+		lines++
+	}
+	return previewOffset, ctxOffset
 }
 
 // Prefer recorded diffs. Missing old file contents must never be read from the

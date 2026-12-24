@@ -355,3 +355,29 @@ func TestDashboardKeycapLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestDashboardCacheHitAndMeterRailBounds(t *testing.T) {
+	th := testTheme()
+	for _, tc := range []struct {
+		value float64
+		want  string
+	}{
+		{math.NaN(), "—"},
+		{math.Inf(1), "—"},
+		{math.Inf(-1), "—"},
+		{-0.5, "0.0%"},
+		{1.5, "100.0%"},
+	} {
+		v := tc.value
+		s := view.DashboardStats{TokenKnown: allTokenFields, UsageRecorded: true, CacheHit: &v}
+		d := Dashboard{Activity: &ActivityWindow{Stats: &s}}
+		rows := d.tokenWidget(42, th).rows
+		last := ansi.Strip(rows[len(rows)-1])
+		require.Thatf(t, strings.HasSuffix(last, tc.want), "CacheHit=%v rendered %q, want suffix %q", tc.value, last, tc.want)
+	}
+	// Defensive clamping in meterRail and quotaPercent never panics.
+	require.That(t, ansi.Strip(meterRail(-5, 6, th.Accent, th.Border)) == "──────")
+	require.That(t, ansi.Strip(meterRail(20, 6, th.Accent, th.Border)) == "━━━━━━")
+	require.That(t, ansi.Strip(meterRail(2, -4, th.Accent, th.Border)) == "")
+	require.That(t, quotaPercent(math.NaN()) == "0%")
+}
