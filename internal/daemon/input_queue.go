@@ -92,12 +92,6 @@ func (q *InputQueue) remove(j *routeInput) bool {
 	return true
 }
 
-func (q *InputQueue) pop() *routeInput {
-	j := q.head()
-	q.remove(j)
-	return j
-}
-
 // takeHead removes the next waiting input for preflight while retaining its
 // session slot and global byte quota until it is irreversibly dispatched,
 // cancelled, failed, or restored.

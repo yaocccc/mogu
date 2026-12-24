@@ -471,7 +471,9 @@ func (h *handle) routeRequestReady(p *peer, f sessionCall) {
 				err = logicalUnavailable("reconciliation_required")
 			}
 		case v.Force:
-			h.releaseRouteWriter(releaseForce, func(e error) { p.reply(f.ID, nil, e) })
+			h.releaseRouteWriterLost(releaseForce,
+				func(e error) { p.reply(f.ID, nil, e) },
+				func() { p.reply(f.ID, nil, logicalUnavailable("session_closed")) })
 			return
 		default:
 			h.confirmRouteClose(p, f.Frame)

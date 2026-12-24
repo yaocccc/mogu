@@ -520,6 +520,7 @@ func (h *handle) detachStreamItems(i, extra int) {
 	if i < len(old) && &items[0] == &old[0] {
 		h.state.Items = make([]session.Item, len(items), len(items)+extra)
 		copy(h.state.Items, items)
+		h.routes.clearStableIDCache()
 		h.restorePending()
 	}
 }

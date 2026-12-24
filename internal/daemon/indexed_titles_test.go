@@ -71,7 +71,7 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 		require.That(t, ok)
 		require.NoError(t, store.ProbeMetadata(s.ctx, h.nativeRef.Key))
 		require.That(t, probe.calls.Swap(0) > 0, "metadata probe was not observed")
-		require.That(t, h.matchesNativeFile(h.nativeRef.Key) && selected.calls.Swap(0) > 0, "live alias check was not observed")
+		require.That(t, store.MatchesFile(h.nativeRef.Key, h.selected) && selected.calls.Swap(0) > 0, "live alias check was not observed")
 
 		a := &peer{ctx: ctx, out: make(chan outgoing, 2)}
 		b := &peer{ctx: ctx, out: make(chan outgoing, 2)}

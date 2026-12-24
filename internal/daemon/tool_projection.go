@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"reflect"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
@@ -75,10 +74,13 @@ func toolDisplayBytes(d *view.ToolDisplay) int {
 
 // Output blocks may depend on text even if all other native fields are
 // unchanged. Keep append-only deltas only when the projected item agrees.
-func (h *handle) displayPatch(p proto.Patch, refresh bool) proto.Patch {
+func (h *handle) displayPatchCached(p proto.Patch, refresh bool, displays map[int]*view.ToolDisplay) proto.Patch {
 	if refresh {
 		p.Deltas = nil
 		p.Items = &proto.ItemsPatch{Items: h.snapshot.Items}
+		return p
+	}
+	if h.displayViews == nil {
 		return p
 	}
 	for i, d := range p.Deltas {
@@ -88,7 +90,8 @@ func (h *handle) displayPatch(p proto.Patch, refresh bool) proto.Patch {
 		}
 		prev := item
 		prev.Text = strings.TrimSuffix(item.Text, d.Text)
-		if !reflect.DeepEqual(h.toolDisplay(prev), h.toolDisplay(item)) {
+		nextDisp := h.cachedToolDisplay(d.Index, item, displays)
+		if !sameToolDisplay(h.toolDisplay(prev), nextDisp) {
 			p.Deltas = p.Deltas[:i]
 			p.Items = &proto.ItemsPatch{Start: d.Index, Items: h.snapshot.Items[d.Index:]}
 			break

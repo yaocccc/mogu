@@ -197,3 +197,39 @@ func BenchmarkLocatorConflict12000(b *testing.B) {
 		}))
 	}
 }
+
+func BenchmarkScannerColdImport(b *testing.B) {
+	const total = 300
+	entries := make([]driver.Metadata, total)
+	for i := range total {
+		entries[i] = native("ns", fmt.Sprintf("id-%04d", i), fmt.Sprintf("/project/%02d", i%10))
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		b.StopTimer()
+		st, err := Open(filepath.Join(b.TempDir(), "state"), testFormat.IndexFormat)
+		require.NoError(b, err)
+		d := &scanDriver{ns: "ns"}
+		inst := driver.Instance{ID: "pi", Kind: "test", Driver: d}
+		reg, err := driver.NewRegistry(inst)
+		require.NoError(b, err)
+		sc := NewScanner(reg, st, nil)
+		walk := func(_ context.Context, visit func(driver.Metadata, int64, *driver.NativeKey) error) error {
+			for i, m := range entries {
+				var parent *driver.NativeKey
+				if i > 0 && i%5 == 0 {
+					parent = &entries[i-1].Key
+				}
+				if err := visit(m, int64(1000+i), parent); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		b.StartTimer()
+		require.NoError(b, sc.scan(b.Context(), inst, walk, func() {}))
+		b.StopTimer()
+		require.NoError(b, st.Close())
+	}
+}

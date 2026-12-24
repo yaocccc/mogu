@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -65,15 +66,17 @@ func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns strin
 			return t, err
 		}
 	}
-	const membership = `n.native_id,n.discriminator,n.instance,n.availability,m.instance IS NOT NULL,` + logicalFields + `
+	const membership = `n.native_id,NULLIF(n.discriminator,''),n.instance,n.availability,m.instance IS NOT NULL,` + logicalFields + `
 		FROM native_sessions n JOIN logical_sessions l USING(logical_id)
 		LEFT JOIN member_instances m ON m.native_key=n.native_key AND m.instance=?
 		WHERE n.namespace=? AND (n.instance=? OR m.instance IS NOT NULL)`
 	query := "SELECT n.driver," + membership
 	args := []any{instance, ns, instance}
 	var v scanEntry
+	var disc sql.NullString
+	var lbuf logicalScanBuf
 	k := driver.NativeKey{Namespace: ns, Kind: backend.Kind}
-	dest := append([]any{&k.Kind, &k.ID, &k.Discriminator, &v.owner, &v.availability, &v.alias}, logicalDest(&v.logical)...)
+	dest := append([]any{&k.Kind, &k.ID, &disc, &v.owner, &v.availability, &v.alias}, lbuf.dest()...)
 	if backend.Kind != "" {
 		// Root scans know the leading columns of the identity index.
 		// A previous driver cannot be probed by this one.
@@ -96,6 +99,8 @@ func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns strin
 		if err := rows.Scan(dest...); err != nil {
 			return t, err
 		}
+		k.Discriminator = disc.String
+		v.logical = lbuf.finish()
 		if used == len(slab) {
 			slab = make([]scanEntry, 64)
 			used = 0
@@ -129,6 +134,147 @@ func (s *Store) ObserveScan(ctx context.Context, t ScanToken, m driver.Metadata)
 	return s.observe(ctx, t.Instance, m, &t)
 }
 
+type scanObservation struct {
+	meta     driver.Metadata
+	activity int64
+	parent   *driver.NativeKey
+}
+
+type parentLink struct {
+	child, parent driver.NativeKey
+}
+
+// observeScanBatch folds unchanged scan rows under one scanMu acquisition and
+// groups new rows, availability transitions, and activity updates into a single
+// SQLite write transaction.
+func (s *Store) observeScanBatch(ctx context.Context, t ScanToken, items []scanObservation) (bool, []parentLink, error) {
+	if len(items) == 0 {
+		return false, nil, nil
+	}
+	if t.Generation <= 0 {
+		return false, nil, ErrStaleScan
+	}
+	for i := range items {
+		m := items[i].meta
+		if m.Key.Namespace != t.Namespace {
+			return false, nil, ErrStaleScan
+		}
+		if err := validate(t.Instance, m); err != nil {
+			return false, nil, err
+		}
+		if items[i].activity < 0 {
+			return false, nil, errors.New("invalid native activity timestamp")
+		}
+	}
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, nil, err
+	}
+	p := s.pass(t, false)
+	if p == nil {
+		return false, nil, ErrStaleScan
+	}
+	type actUpdate struct {
+		logicalID string
+		key       driver.NativeKey
+		at        int64
+	}
+	var writeIdxs []int
+	var actUpdates []actUpdate
+	var parents []parentLink
+	var otherScans []*scanPass
+	for scope, other := range s.scans {
+		if other != p && scope.namespace == t.Namespace && other.rows != nil {
+			otherScans = append(otherScans, other)
+		}
+	}
+	markUnchanged := func(k driver.NativeKey, row *scanEntry) {
+		row.seen = true
+		for _, other := range otherScans {
+			if ov := other.rows[k]; ov != nil {
+				ov.seen = true
+				if ov.availability != "deleted" {
+					ov.availability = row.availability
+				}
+				ov.logical = row.logical
+			}
+		}
+	}
+	for i := range items {
+		it := &items[i]
+		m := it.meta
+		if row := p.rows[m.Key]; row != nil && row.alias && (row.availability == "deleted" || row.availability == observedAvailability(row.logical, m)) {
+			markUnchanged(m.Key, row)
+			if it.activity > row.logical.Activity {
+				actUpdates = append(actUpdates, actUpdate{logicalID: row.logical.ID, key: m.Key, at: it.activity})
+			}
+			if it.parent != nil && (p.rows[*it.parent] == nil || p.rows[*it.parent].logical.ID != row.logical.ParentID) {
+				parents = append(parents, parentLink{child: m.Key, parent: *it.parent})
+			}
+			continue
+		}
+		writeIdxs = append(writeIdxs, i)
+	}
+	if len(writeIdxs) == 0 && len(actUpdates) == 0 {
+		return false, parents, nil
+	}
+	type writtenRow struct {
+		idx     int
+		logical Logical
+		created bool
+	}
+	written := make([]writtenRow, 0, len(writeIdxs))
+	var changed bool
+	err := s.write(ctx, func(tx *writeTx) error {
+		for _, idx := range writeIdxs {
+			it := &items[idx]
+			v, ch, created := tx.observeOne(ctx, t.Instance, it.meta)
+			if tx.err != nil {
+				return tx.err
+			}
+			changed = changed || ch
+			if v.ID != "" && it.activity > v.Activity {
+				if n := tx.affected(`UPDATE logical_sessions SET activity=? WHERE logical_id=? AND activity<?`, it.activity, v.ID, it.activity); n != 0 {
+					v.Activity = it.activity
+					changed = true
+				}
+			}
+			written = append(written, writtenRow{idx: idx, logical: v, created: created})
+		}
+		for _, u := range actUpdates {
+			if n := tx.affected(`UPDATE logical_sessions SET activity=? WHERE logical_id=? AND activity<?`, u.at, u.logicalID, u.at); n != 0 {
+				changed = true
+			}
+		}
+		return tx.err
+	})
+	if err != nil {
+		return false, nil, err
+	}
+	for _, w := range written {
+		it := &items[w.idx]
+		if w.logical.ID == "" {
+			continue
+		}
+		s.markSeen(t.Instance, it.meta.Key, w.logical, observedAvailability(w.logical, it.meta), w.created)
+		if it.parent != nil && (p.rows[*it.parent] == nil || p.rows[*it.parent].logical.ID != w.logical.ParentID) {
+			parents = append(parents, parentLink{child: it.meta.Key, parent: *it.parent})
+		}
+	}
+	for _, u := range actUpdates {
+		if row := p.rows[u.key]; row != nil && u.at > row.logical.Activity {
+			row.logical.Activity = u.at
+		}
+		for _, other := range otherScans {
+			if ov := other.rows[u.key]; ov != nil && u.at > ov.logical.Activity {
+				ov.logical.Activity = u.at
+			}
+		}
+	}
+	return changed, parents, nil
+}
+
 // A positive observation from any alias, including a direct open during
 // a targeted probe, supersedes negative evidence for this native identity.
 func (s *Store) markSeen(instance string, k driver.NativeKey, l Logical, availability string, created bool) {
@@ -152,13 +298,6 @@ func (s *Store) markSeen(instance string, k driver.NativeKey, l Logical, availab
 		v.logical = l
 		v.alias = v.alias || scope.instance == instance
 	}
-}
-
-func (s *Store) parentKnown(t ScanToken, parent driver.NativeKey, parentID string) bool {
-	s.scanMu.Lock()
-	defer s.scanMu.Unlock()
-	p := s.pass(t, false)
-	return p != nil && p.rows[parent] != nil && p.rows[parent].logical.ID == parentID
 }
 
 func (s *Store) FinishScan(ctx context.Context, t ScanToken, complete bool) error {

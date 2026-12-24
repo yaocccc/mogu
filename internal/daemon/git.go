@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,19 +79,27 @@ func (h *handle) requestGit() {
 	h.gitAsked++
 	seq := h.gitAsked
 	h.s.gitStatusFor(cwd, false, func(g *view.GitStatus) {
-		// Don't block a shared query on this actor. post gives up on shutdown.
-		go h.post(func() {
-			// A later request never receives an older status: ignore
-			// answers that arrive after a newer one was applied.
-			if seq <= h.gitSeen || h.state.Cwd != cwd {
-				return
-			}
-			h.gitSeen = seq
-			if !reflect.DeepEqual(h.git, g) {
-				h.git = g
-				h.refreshPresentation()
-			}
+		// Don't block a shared query on this actor. Track via s.wg so Close waits cleanly.
+		h.s.mu.Lock()
+		if h.s.ctx.Err() != nil {
+			h.s.mu.Unlock()
+			return
+		}
+		h.s.wg.Go(func() {
+			h.post(func() {
+				// A later request never receives an older status: ignore
+				// answers that arrive after a newer one was applied.
+				if seq <= h.gitSeen || h.state.Cwd != cwd {
+					return
+				}
+				h.gitSeen = seq
+				if !samePtr(h.git, g) {
+					h.git = g
+					h.refreshPresentation()
+				}
+			})
 		})
+		h.s.mu.Unlock()
 	})
 }
 

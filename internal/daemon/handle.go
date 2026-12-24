@@ -312,7 +312,7 @@ func (h *handle) removeSubscriber(p *peer) bool {
 // Only an unwatched read-only view retires immediately. A live writer
 // keeps the same idle deadline with or without subscribers.
 func (h *handle) lastLeft() {
-	if h.coldCandidate() && !(h.routes.notice != nil && h.routes.preflightRetry != nil) {
+	if h.coldCandidate() {
 		h.retire("")
 	}
 }

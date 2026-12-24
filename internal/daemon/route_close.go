@@ -126,7 +126,7 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 		if check != nil && (errors.Is(e, execution.ErrStaleOperation) || errors.Is(e, driver.ErrClosed)) {
 			e = errStaleOperation
 		}
-		h.post(func() {
+		if !h.post(func() {
 			r.stopping = false
 			if r.matchesWriter(w, epoch) && !errors.Is(e, errStaleOperation) {
 				r.paused = true
@@ -134,7 +134,9 @@ func (h *handle) abortRouteWriter(p *peer, f sessionCall) {
 			h.pumpRoute()
 			h.publish()
 			p.reply(f.ID, nil, routeError(e))
-		})
+		}) {
+			p.reply(f.ID, nil, logicalUnavailable("session_closed"))
+		}
 	})
 }
 
@@ -173,6 +175,10 @@ func (h *handle) prepareRouteClose(force bool, tail func() error) error {
 // admission, but a new close attempt still invalidates their observation.
 // File edits also check the catalog on both sides of the native query.
 func (h *handle) probeRouteIdle(parent context.Context, check func(context.Context) error, then func(bool)) {
+	h.probeRouteIdleLost(parent, check, then, nil)
+}
+
+func (h *handle) probeRouteIdleLost(parent context.Context, check func(context.Context) error, then func(bool), lost func()) {
 	r := &h.routes
 	proof := r.idleProof()
 	h.goWithTimeout(parent, 5*time.Second, func(ctx context.Context) {
@@ -182,9 +188,11 @@ func (h *handle) probeRouteIdle(parent context.Context, check func(context.Conte
 			ok, err := proof.writer.ConfirmRelease(ctx)
 			idle = err == nil && ok && valid()
 		}
-		h.post(func() {
+		if !h.post(func() {
 			then(idle && r.idleProof() == proof)
-		})
+		}) && lost != nil {
+			lost()
+		}
 	})
 }
 
@@ -201,16 +209,17 @@ func (h *handle) confirmRouteClose(p *peer, f proto.Frame) {
 		return
 	}
 	h.publish()
-	h.probeRouteIdle(p.ctx, nil, func(idle bool) {
+	closed := func() { p.reply(f.ID, nil, logicalUnavailable("session_closed")) }
+	h.probeRouteIdleLost(p.ctx, nil, func(idle bool) {
 		if idle && !h.busy() && !h.routes.hasWork() {
-			h.releaseRouteWriter(releaseGraceful, func(err error) { p.reply(f.ID, nil, routeError(err)) })
+			h.releaseRouteWriterLost(releaseGraceful, func(err error) { p.reply(f.ID, nil, routeError(err)) }, closed)
 			return
 		}
 		if h.routes.finishClose(probe) {
 			h.publish()
 		}
 		busy()
-	})
+	}, closed)
 }
 
 type releaseMode uint8
@@ -222,6 +231,10 @@ const (
 )
 
 func (h *handle) releaseRouteWriter(mode releaseMode, reply func(error)) {
+	h.releaseRouteWriterLost(mode, reply, nil)
+}
+
+func (h *handle) releaseRouteWriterLost(mode releaseMode, reply func(error), lost func()) {
 	force, exited := mode == releaseForce, mode == releaseExited
 	r := &h.routes
 	release, ok := r.beginRelease()
@@ -252,7 +265,7 @@ func (h *handle) releaseRouteWriter(mode releaseMode, reply func(error)) {
 	h.routes.settle = nil
 	h.ops.Go(func() {
 		e := h.releaseRouteInstance(w, instance)
-		h.post(func() {
+		if !h.post(func() {
 			if !r.finishClose(release) {
 				if reply != nil {
 					reply(logicalUnavailable("stale_binding"))
@@ -301,6 +314,8 @@ func (h *handle) releaseRouteWriter(mode releaseMode, reply func(error)) {
 				}
 				reply(e)
 			}
-		})
+		}) && lost != nil {
+			lost()
+		}
 	})
 }

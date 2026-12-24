@@ -100,7 +100,14 @@ func (s *Server) searchFiles(p *peer, f proto.Frame, cwd string) {
 		return
 	}
 	if work := s.fileSearchJob(p, filepath.Clean(cwd), fileQuery{f.ID, v}); work != nil {
-		go work()
+		s.mu.Lock()
+		if s.ctx != nil && s.ctx.Err() != nil {
+			s.mu.Unlock()
+			work() // p.ctx is canceled, so work releases fileSlots and queued entries immediately.
+			return
+		}
+		s.wg.Go(work)
+		s.mu.Unlock()
 	}
 }
 

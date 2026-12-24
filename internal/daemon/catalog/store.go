@@ -301,7 +301,7 @@ func validate(instance string, m driver.Metadata) error {
 
 // A single NUL cannot be a valid raw CWD. It records a known empty CWD
 // without treating discarded or ambiguous legacy empty text as evidence.
-const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,project_cwd,name,coalesce(parent_logical_id,''),hidden,created,activity`
+const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,NULLIF(project_cwd,''),NULLIF(name,''),parent_logical_id,hidden,created,activity`
 
 type row interface{ Scan(...any) error }
 
@@ -350,18 +350,28 @@ func scanNativeRef(r row) (ref NativeRef, err error) {
 	return
 }
 
-func logicalDest(v *Logical) []any {
-	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.ProjectCWD, &v.Name, &v.ParentID, &v.Hidden, &v.Created, &v.Activity}
+type logicalScanBuf struct {
+	v                     Logical
+	projectCWD, name, par sql.NullString
+}
+
+func (b *logicalScanBuf) dest() []any {
+	return []any{&b.v.ID, &b.v.RawCWD, &b.v.CWD, &b.projectCWD, &b.name, &b.par, &b.v.Hidden, &b.v.Created, &b.v.Activity}
+}
+
+func (b *logicalScanBuf) finish() Logical {
+	b.v.ProjectCWD, b.v.Name, b.v.ParentID = b.projectCWD.String, b.name.String, b.par.String
+	return b.v
 }
 
 // Reuse scan destinations within one query. Logical has only scalar fields,
 // so each successful scan returns an independent value for the result slice.
 func logicalScanner() func(row) (Logical, error) {
-	var v Logical
-	dest := logicalDest(&v)
+	var b logicalScanBuf
+	dest := b.dest()
 	return func(r row) (Logical, error) {
 		err := r.Scan(dest...)
-		return v, err
+		return b.finish(), err
 	}
 }
 
@@ -385,9 +395,11 @@ func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return ge
 // native reference in one read. Missing logical rows return sql.ErrNoRows;
 // unbound sessions return a zero Native (Native.Present() == false).
 func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
+	var b logicalScanBuf
 	var out Session
-	dest := append(logicalDest(&out.Logical), nativeRefDest(&out.Native)...)
+	dest := append(b.dest(), nativeRefDest(&out.Native)...)
 	err := s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+`,`+nativeRefCoalesce+` FROM logical_sessions LEFT JOIN native_sessions ns USING(logical_id) WHERE logical_id=?`, id).Scan(dest...)
+	out.Logical = b.finish()
 	return out, err
 }
 
@@ -547,35 +559,9 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 	}
 	var created bool
 	err = s.write(ctx, func(tx *writeTx) error {
-		key := keyID(m.Key)
-		id, found := tx.findOwner(key)
-		if tx.err != nil {
-			return tx.err
-		}
-		if !found {
-			path, lease := tx.format.reservation(m.Key)
-			pending, e := tx.format.blocked(ctx, tx.raw, m, key, path, lease)
-			if e != nil {
-				return e
-			}
-			if pending {
-				// Keep ambiguous keys isolated even if the next scan reports a different cwd.
-				cwd := canon(m.CWD)
-				tx.exec(`INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd)
-				return tx.err
-			}
-			id = tx.create(m.CWD, "", "visible")
-			if err := tx.attach(id, instance, m); err != nil {
-				return err
-			}
-			changed, created = true, true
-		} else {
-			tx.rememberAlias(key, instance)
-		}
-		v = tx.logical(id)
-		availability := observedAvailability(v, m)
-		n := tx.affected(`UPDATE native_sessions SET availability=? WHERE native_key=? AND availability<>'deleted' AND availability<>?`, availability, key, availability)
-		changed = changed || n != 0
+		var ch bool
+		v, ch, created = tx.observeOne(ctx, instance, m)
+		changed = ch
 		return tx.err
 	})
 	if err != nil {
@@ -587,7 +573,45 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 	return
 }
 
+func (tx *writeTx) observeOne(ctx context.Context, instance string, m driver.Metadata) (v Logical, changed, created bool) {
+	key := keyID(m.Key)
+	id, found := tx.findOwner(key)
+	if tx.err != nil {
+		return
+	}
+	if !found {
+		path, lease := tx.format.reservation(m.Key)
+		pending, e := tx.format.blocked(ctx, tx.raw, m, key, path, lease)
+		if e != nil {
+			tx.err = e
+			return
+		}
+		if pending {
+			// Keep ambiguous keys isolated even if the next scan reports a different cwd.
+			cwd := canon(m.CWD)
+			tx.exec(`INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd)
+			return
+		}
+		id = tx.create(m.CWD, "", "visible")
+		if err := tx.attach(id, instance, m); err != nil {
+			tx.err = err
+			return
+		}
+		changed, created = true, true
+	} else {
+		tx.rememberAlias(key, instance)
+	}
+	v = tx.logical(id)
+	availability := observedAvailability(v, m)
+	n := tx.affected(`UPDATE native_sessions SET availability=? WHERE native_key=? AND availability<>'deleted' AND availability<>?`, availability, key, availability)
+	changed = changed || n != 0
+	return
+}
+
 func observedAvailability(v Logical, m driver.Metadata) string {
+	if v.CWD != "" && m.CWD == v.RawCWD {
+		return "available"
+	}
 	if v.CWD != canon(m.CWD) {
 		return "cwd_changed"
 	}

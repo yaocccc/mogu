@@ -81,6 +81,14 @@ type ListPage struct {
 type ListFilter struct {
 	hidden       bool
 	cwd, project string
+	source       string
+}
+
+// WithSource narrows filtered search SQL to rows owned by or aliased to source.
+// Scope intentionally omits source because callers bind it in their own search cursor.
+func (f ListFilter) WithSource(source string) ListFilter {
+	f.source = source
+	return f
 }
 
 func NewListFilter(cwd, project string, hidden bool) (ListFilter, error) {
@@ -187,9 +195,45 @@ type FilteredRow struct {
 	Native   NativeRef
 }
 
-const filteredTextSelect = `SELECT logical_sessions.logical_id,logical_sessions.cwd,logical_sessions.name,logical_sessions.activity,` + nativeRefCoalesce + ` FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+const filteredTextSelect = `SELECT logical_sessions.logical_id,logical_sessions.cwd,NULLIF(logical_sessions.name,''),logical_sessions.activity,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),NULLIF(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
 
-const filteredSourceSelect = `SELECT logical_sessions.logical_id,` + nativeRefCoalesce + ` FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+const filteredSourceSelect = `SELECT logical_sessions.logical_id,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),NULLIF(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+
+func lazyAliasLookup(ctx context.Context, tx *sql.Tx) func(driver.NativeKey) ([]string, error) {
+	var loaded bool
+	var byKey map[string][]string
+	return func(k driver.NativeKey) ([]string, error) {
+		if !loaded {
+			rows, err := tx.QueryContext(ctx, `SELECT native_key, instance FROM member_instances ORDER BY native_key, instance`)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			byKey = make(map[string][]string)
+			var nk, inst string
+			for rows.Next() {
+				if err := rows.Scan(&nk, &inst); err != nil {
+					return nil, err
+				}
+				byKey[nk] = append(byKey[nk], inst)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			loaded = true
+		}
+		return byKey[keyID(k)], nil
+	}
+}
+
+func (f ListFilter) whereWithSource() (string, []any) {
+	where, args := f.where()
+	if f.source != "" {
+		where += ` AND (ns.instance=? OR EXISTS(SELECT 1 FROM member_instances mi WHERE mi.native_key=ns.native_key AND mi.instance=?))`
+		args = append(args, f.source, f.source)
+	}
+	return where, args
+}
 
 // WalkFiltered streams all logical sessions matching f together with their
 // optional native reference in one read-only SQLite snapshot, avoiding repeated
@@ -221,7 +265,7 @@ func (s *Store) WalkFiltered(
 	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&generation); err != nil {
 		return 0, err
 	}
-	where, args := f.where()
+	where, args := f.whereWithSource()
 	query := filteredSourceSelect
 	if withText {
 		query = filteredTextSelect
@@ -231,21 +275,22 @@ func (s *Store) WalkFiltered(
 		return 0, err
 	}
 	defer rows.Close()
-	aliases := func(k driver.NativeKey) ([]string, error) {
-		return collect(ctx, tx, nil, scalar[string], `SELECT instance FROM member_instances WHERE native_key=? ORDER BY instance`, keyID(k))
-	}
+	aliases := lazyAliasLookup(ctx, tx)
 	batch := make([]FilteredRow, 0, batchSize)
 	var cur FilteredRow
+	var name, disc sql.NullString
 	var dest []any
 	if withText {
-		dest = append([]any{&cur.ID, &cur.CWD, &cur.Name, &cur.Activity}, nativeRefDest(&cur.Native)...)
+		dest = []any{&cur.ID, &cur.CWD, &name, &cur.Activity, &cur.Native.Instance, &cur.Native.Key.Kind, &cur.Native.Key.Namespace, &cur.Native.Key.ID, &disc, &cur.Native.Availability}
 	} else {
-		dest = append([]any{&cur.ID}, nativeRefDest(&cur.Native)...)
+		dest = []any{&cur.ID, &cur.Native.Instance, &cur.Native.Key.Kind, &cur.Native.Key.Namespace, &cur.Native.Key.ID, &disc, &cur.Native.Availability}
 	}
 	for rows.Next() {
 		if err = rows.Scan(dest...); err != nil {
 			return 0, err
 		}
+		cur.Name = name.String
+		cur.Native.Key.Discriminator = disc.String
 		batch = append(batch, cur)
 		if len(batch) == batchSize {
 			if err = fn(batch, aliases); err != nil {
@@ -283,6 +328,118 @@ func (s *Store) WalkFiltered(
 				out[row.ID] = row
 			}
 			return out, nil
+		}
+		if err = hydrate(load); err != nil {
+			return 0, err
+		}
+	}
+	return generation, tx.Commit()
+}
+
+// SourceRow is a lightweight row returned by WalkSource. When Direct is true,
+// the row is directly owned by the active target source and matches its driver
+// kind and namespace, so callers need not fetch NativeRef until hydrating the
+// requested page window.
+type SourceRow struct {
+	ID     string
+	Direct bool
+	Native NativeRef
+}
+
+// WalkSource streams logical sessions that may resolve to source in a single
+// read-only SQLite snapshot. When activeKind and activeNS are non-empty, rows
+// directly owned by that active backend scan only (logical_id, direct) without
+// materializing unused native key strings for off-page rows.
+func (s *Store) WalkSource(
+	ctx context.Context,
+	f ListFilter,
+	source, activeKind, activeNS string,
+	fn func(row SourceRow, aliases func(driver.NativeKey) ([]string, error)) error,
+	hydrate func(load func([]string) (map[string]Session, error)) error,
+) (int64, error) {
+	conn, err := s.rd.Conn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var generation int64
+	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&generation); err != nil {
+		return 0, err
+	}
+	where, whereArgs := f.where()
+	var query string
+	var args []any
+	if activeKind != "" && activeNS != "" {
+		query = `SELECT logical_sessions.logical_id, CASE WHEN ns.instance=? AND ns.driver=? AND ns.namespace=? THEN 1 ELSE 0 END FROM logical_sessions JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE ` +
+			where + ` AND (ns.instance=? OR (ns.driver=? AND ns.namespace=? AND EXISTS(SELECT 1 FROM member_instances mi WHERE mi.native_key=ns.native_key AND mi.instance=?))) ORDER BY logical_sessions.activity DESC, logical_sessions.logical_id`
+		args = append([]any{source, activeKind, activeNS}, whereArgs...)
+		args = append(args, source, activeKind, activeNS, source)
+	} else {
+		query = `SELECT logical_sessions.logical_id, 0 FROM logical_sessions JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE ` +
+			where + ` AND ns.instance=? ORDER BY logical_sessions.activity DESC, logical_sessions.logical_id`
+		args = append(whereArgs, source)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	aliases := lazyAliasLookup(ctx, tx)
+	var id string
+	var direct int
+	for rows.Next() {
+		if err = rows.Scan(&id, &direct); err != nil {
+			return 0, err
+		}
+		sr := SourceRow{ID: id, Direct: direct == 1}
+		if !sr.Direct {
+			ref, e := scanNativeRef(tx.QueryRowContext(ctx, nativeRefSelect+` WHERE logical_id=?`, id))
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				return 0, e
+			}
+			sr.Native = ref
+		}
+		if err = fn(sr, aliases); err != nil {
+			return 0, err
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return 0, err
+	}
+	if err = rows.Close(); err != nil {
+		return 0, err
+	}
+	if hydrate != nil {
+		load := func(ids []string) (map[string]Session, error) {
+			if len(ids) == 0 {
+				return nil, nil
+			}
+			qargs := make([]any, len(ids))
+			for i, id := range ids {
+				qargs[i] = id
+			}
+			qrows, err := tx.QueryContext(ctx, `SELECT `+logicalFields+`,`+nativeRefCoalesce+` FROM logical_sessions LEFT JOIN native_sessions ns USING(logical_id) WHERE `+sessionIDs(len(ids)), qargs...)
+			if err != nil {
+				return nil, err
+			}
+			defer qrows.Close()
+			out := make(map[string]Session, len(ids))
+			var lbuf logicalScanBuf
+			var sess Session
+			dest := append(lbuf.dest(), nativeRefDest(&sess.Native)...)
+			for qrows.Next() {
+				if err := qrows.Scan(dest...); err != nil {
+					return nil, err
+				}
+				sess.Logical = lbuf.finish()
+				out[sess.ID] = sess
+			}
+			return out, qrows.Err()
 		}
 		if err = hydrate(load); err != nil {
 			return 0, err

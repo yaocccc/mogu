@@ -251,6 +251,48 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 // the requested window. Even without a list_clock change, a new display title
 // can alter the set of matches, so authenticate the ordered matching IDs in
 // the continuation.
+type backendIdentity struct {
+	kind, ns string
+}
+
+func (s *Server) backendIdentities() map[string]backendIdentity {
+	instances := s.backends.Instances()
+	out := make(map[string]backendIdentity, len(instances))
+	for _, i := range instances {
+		if i.Driver != nil {
+			out[i.ID] = backendIdentity{kind: i.Kind, ns: i.Driver.Namespace()}
+		} else {
+			out[i.ID] = backendIdentity{kind: i.Kind}
+		}
+	}
+	return out
+}
+
+func describeWithIdentities(identities map[string]backendIdentity, ref catalog.NativeRef, loadAliases func(driver.NativeKey) ([]string, error)) (string, string) {
+	if !ref.Present() {
+		return "", "history_unavailable"
+	}
+	matches := func(id backendIdentity) bool {
+		return id.kind == ref.Key.Kind && id.ns != "" && id.ns == ref.Key.Namespace
+	}
+	ident, found := identities[ref.Instance]
+	if found && matches(ident) {
+		return ref.Instance, ref.Availability
+	}
+	aliases, err := loadAliases(ref.Key)
+	if err == nil {
+		for _, id := range aliases {
+			if candidate, on := identities[id]; on && matches(candidate) {
+				return id, ref.Availability
+			}
+		}
+	}
+	if !found {
+		return ref.Instance, "disabled"
+	}
+	return ref.Instance, "unavailable"
+}
+
 func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, filter catalog.ListFilter, r *proto.SessionsListResult) error {
 	w, err := catalog.ParseListWindow(limit(v.Limit, 20), v.Cursor)
 	if err != nil {
@@ -259,8 +301,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 	r.Sessions = make([]proto.SessionSummary, 0, w.Limit)
 	matches := sha256.New()
 	var qbuf [128]byte
-	var batch []proto.SessionSummary
-	var batchRefs []catalog.NativeRef
+	identities := s.backendIdentities()
 	var windowRefs []catalog.NativeRef
 	var titles summaryTitleScratch
 
@@ -271,27 +312,67 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 		}
 	}
 
-	generation, err := s.index.WalkFiltered(ctx, filter, v.Query != "", 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
-		if v.Query == "" {
-			// Source-only matches need IDs for every row, but metadata and titles
-			// only for rows inside the requested page window.
-			for i := range rows {
-				fr := &rows[i]
-				source, avail := s.describeWith(fr.Native, aliases)
-				if v.Source != "" && v.Source != source {
-					continue
+	if v.Query == "" && v.Source != "" {
+		target := identities[v.Source]
+		generation, err := s.index.WalkSource(ctx, filter, v.Source, target.kind, target.ns, func(sr catalog.SourceRow, aliases func(driver.NativeKey) ([]string, error)) error {
+			source, avail := v.Source, ""
+			if !sr.Direct {
+				source, avail = describeWithIdentities(identities, sr.Native, aliases)
+				if source != v.Source {
+					return nil
 				}
-				matches.Write(strconv.AppendQuote(qbuf[:0], fr.ID))
-				if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
-					a := proto.SessionSummary{LogicalID: fr.ID, NativeID: fr.Native.Key.ID, Source: source, Availability: avail}
-					r.Sessions = append(r.Sessions, a)
-					windowRefs = append(windowRefs, fr.Native)
+			}
+			matches.Write(strconv.AppendQuote(qbuf[:0], sr.ID))
+			if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
+				r.Sessions = append(r.Sessions, proto.SessionSummary{
+					LogicalID: sr.ID, NativeID: sr.Native.Key.ID, Source: source, Availability: avail,
+				})
+				windowRefs = append(windowRefs, sr.Native)
+			}
+			r.Total++
+			return nil
+		}, func(load func([]string) (map[string]catalog.Session, error)) error {
+			if len(r.Sessions) == 0 {
+				return nil
+			}
+			ids := make([]string, len(r.Sessions))
+			for i := range r.Sessions {
+				ids[i] = r.Sessions[i].LogicalID
+			}
+			loaded, err := load(ids)
+			if err != nil {
+				return err
+			}
+			for i := range r.Sessions {
+				if sess, ok := loaded[r.Sessions[i].LogicalID]; ok {
+					if r.Sessions[i].Availability == "" {
+						r.Sessions[i].Availability = sess.Native.Availability
+					}
+					windowRefs[i] = sess.Native
+					s.populateSummaryFields(&r.Sessions[i], sess.Logical, sess.Native)
 				}
-				r.Total++
 			}
 			return nil
+		})
+		if err != nil {
+			return err
 		}
+		if len(r.Sessions) > 0 {
+			overlayAndTitles(r.Sessions, windowRefs)
+		}
+		scope := fmt.Sprintf("search:%s:%q:%q:%x", filter.Scope(), v.Source, v.Query, matches.Sum(nil))
+		r.Next, err = w.Next(s.index, generation, scope, r.Total)
+		return err
+	}
 
+	var batch []proto.SessionSummary
+	var batchRefs []catalog.NativeRef
+	walkFilter := filter
+	if v.Source != "" {
+		walkFilter = filter.WithSource(v.Source)
+	}
+
+	generation, err := s.index.WalkFiltered(ctx, walkFilter, v.Query != "", 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
 		if cap(batch) < len(rows) {
 			batch = make([]proto.SessionSummary, 0, len(rows))
 			batchRefs = make([]catalog.NativeRef, 0, len(rows))
@@ -301,7 +382,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 		}
 		for i := range rows {
 			fr := &rows[i]
-			source, avail := s.describeWith(fr.Native, aliases)
+			source, avail := describeWithIdentities(identities, fr.Native, aliases)
 			if v.Source != "" && v.Source != source {
 				continue
 			}
@@ -350,9 +431,6 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 	})
 	if err != nil {
 		return err
-	}
-	if v.Query == "" && len(r.Sessions) > 0 {
-		overlayAndTitles(r.Sessions, windowRefs)
 	}
 	scope := fmt.Sprintf("search:%s:%q:%q:%x", filter.Scope(), v.Source, v.Query, matches.Sum(nil))
 	r.Next, err = w.Next(s.index, generation, scope, r.Total)

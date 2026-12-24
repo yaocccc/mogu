@@ -67,7 +67,7 @@ func (h *handle) saveRouteTrust(r *routeDialog, reply func(error)) {
 	h.ops.Go(func() {
 		err := dir.save(h.s.cfg.StateDir)
 		if !h.post(func() {
-			if h.routes.writer == r.writer && h.routes.trustDir.path == dir.path {
+			if h.routes.writer == r.writer && h.routes.trustDir.path == dir.path && h.routes.trustPending > 0 {
 				h.routes.trustPending--
 				h.recheckTrust(dir.path)
 			}
@@ -185,12 +185,30 @@ func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(e
 	h.invokeRouteAnswer(r.writer, a, func(err error) {
 		if grant {
 			if h.routes.writer != r.writer || h.routes.releasing(r.writer) || h.routes.trustDir.path != r.view.TrustDirectory {
+				if h.routes.writer == r.writer && h.routes.trustDir.path == r.view.TrustDirectory && h.routes.trustPending > 0 {
+					h.routes.trustPending--
+					h.recheckTrust(r.view.TrustDirectory)
+				}
+				result, pending := h.interaction.resolve(r, id, h.routes.writer == r.writer, err, time.Now())
+				if pending {
+					switch result {
+					case dialogRetry:
+						h.promptRouteDialog(r)
+					case dialogExpired:
+						h.declineRouteDialog(r.writer, r.key)
+					case dialogAccepted:
+						h.publish()
+						h.pumpRoute()
+					case dialogEnded:
+						h.publish()
+					}
+				}
 				reply(logicalUnavailable("stale_binding"))
 				return
 			}
 			if err == nil {
 				h.saveRouteTrust(r, reply)
-			} else {
+			} else if h.routes.trustPending > 0 {
 				h.routes.trustPending--
 				h.recheckTrust(r.view.TrustDirectory)
 			}

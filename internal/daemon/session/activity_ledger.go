@@ -75,6 +75,44 @@ func readLedgerJSON(path string, value any) (bool, error) {
 	return true, nil
 }
 
+type cachedShard struct {
+	info  os.FileInfo
+	shard activityShard // immutable once cached; cloned before mutation
+}
+
+func cloneShard(s activityShard) activityShard {
+	out := activityShard{
+		Events: make(map[string]observedEvent, len(s.Events)),
+	}
+	for k, v := range s.Events {
+		if v.DelegatedTurns != nil {
+			dt := *v.DelegatedTurns
+			v.DelegatedTurns = &dt
+		}
+		if v.Usage != nil {
+			u := *v.Usage
+			v.Usage = &u
+		}
+		out.Events[k] = v
+	}
+	if len(s.Aliases) > 0 {
+		out.Aliases = maps.Clone(s.Aliases)
+	}
+	if len(s.Awaiting) > 0 {
+		out.Awaiting = maps.Clone(s.Awaiting)
+	}
+	if len(s.AwaitingMore) > 0 {
+		out.AwaitingMore = make(map[string][]string, len(s.AwaitingMore))
+		for k, v := range s.AwaitingMore {
+			out.AwaitingMore[k] = slices.Clone(v)
+		}
+	}
+	if len(s.Turns) > 0 {
+		out.Turns = maps.Clone(s.Turns)
+	}
+	return out
+}
+
 func loadShard(path string) (activityShard, bool, error) {
 	var s activityShard
 	ok, err := readLedgerJSON(path, &s)
@@ -295,6 +333,7 @@ func (c ActivityCache) RefreshSources(ctx context.Context, sources []DashboardSo
 		scans = append(scans, dashboardScan{source, manifest, receipts, obs})
 	}
 	slices.SortFunc(scans, func(a, b dashboardScan) int { return cmp.Compare(a.source.Ledger, b.source.Ledger) })
+	nextShards := make(map[string]cachedShard, len(c.shards))
 	for i, scan := range scans {
 		dir := scan.source.Ledger
 		if i > 0 && dir == scans[i-1].source.Ledger {
@@ -311,7 +350,7 @@ func (c ActivityCache) RefreshSources(ctx context.Context, sources []DashboardSo
 			return fail(err)
 		}
 		defer unlock()
-		if err := scan.merge(ctx, &stats, now.Location()); err != nil {
+		if err := scan.merge(ctx, &stats, now.Location(), c.shards, nextShards); err != nil {
 			return fail(err)
 		}
 	}
@@ -325,10 +364,13 @@ func (c ActivityCache) RefreshSources(ctx context.Context, sources []DashboardSo
 	if len(scans) > 1 {
 		next.files = nil // Ledger receipts, not one store's files, govern reuse.
 	}
+	if len(nextShards) > 0 {
+		next.shards = nextShards
+	}
 	return w, next, nil
 }
 
-func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zone *time.Location) error {
+func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zone *time.Location, prevShards, nextShards map[string]cachedShard) error {
 	dir := scan.source.Ledger
 	obs, receipts := scan.obs, scan.receipts
 	entries, e := os.ReadDir(dir)
@@ -361,30 +403,59 @@ func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zon
 			return e
 		}
 		path := filepath.Join(dir, strconv.Itoa(day)+".json")
-		s, _, e := loadShard(path)
-		if e != nil {
-			return e
+		var s activityShard
+		var st os.FileInfo
+		var fromCache, cloned bool
+		if info, statErr := os.Lstat(path); statErr == nil && info.Mode().IsRegular() {
+			if prev, ok := prevShards[path]; ok && SameFileVersion(prev.info, info) {
+				s, st, fromCache = prev.shard, info, true
+			}
+		}
+		if !fromCache {
+			var loaded bool
+			s, loaded, e = loadShard(path)
+			if e != nil {
+				return e
+			}
+			if loaded {
+				if info, statErr := os.Lstat(path); statErr == nil && info.Mode().IsRegular() {
+					st = info
+				}
+			}
+		}
+		ensureWritable := func() {
+			if fromCache && !cloned {
+				s = cloneShard(s)
+				cloned = true
+			}
 		}
 		dirty := false
-		for _, o := range obs[day] {
-			if o.turn != "" && !s.Turns[o.turn] {
-				maputil.Put(&s.Turns, o.turn, true)
-				dirty = true
+		if dayObs := obs[day]; len(dayObs) > 0 {
+			ensureWritable()
+			for _, o := range dayObs {
+				if o.turn != "" && !s.Turns[o.turn] {
+					maputil.Put(&s.Turns, o.turn, true)
+					dirty = true
+				}
+				dirty = s.merge(o) || dirty
 			}
-			dirty = s.merge(o) || dirty
 		}
 		// A copied turn may be rewritten at fork time, possibly days later.
 		// Visit shards oldest first, including all of this day's owners before
 		// resolving copies. No second history scan or parent file is needed.
 		maps.Copy(turns, s.Turns)
-		for key, o := range s.Events {
-			if len(key) != sha256.Size*2 || len(o.Session) != sha256.Size*2 || o.Stamp.IsZero() || ActivityDay(o.Stamp) != day || o.Calls < 0 || o.Prompt && o.Assistant || o.DelegatedTurns != nil && (!o.Assistant || *o.DelegatedTurns < 0) {
-				return fmt.Errorf("invalid event in activity shard %d", day)
-			}
-			if u := o.Usage; u != nil && (u.Known & ^AllTokenFields != 0 || u.Values[0] < 0 || u.Values[1] < 0 || u.Values[2] < 0 || u.Values[3] < 0) {
-				return fmt.Errorf("invalid token data in activity shard %d", day)
+		iterEvents := s.Events
+		for key, o := range iterEvents {
+			if !fromCache || cloned {
+				if len(key) != sha256.Size*2 || len(o.Session) != sha256.Size*2 || o.Stamp.IsZero() || ActivityDay(o.Stamp) != day || o.Calls < 0 || o.Prompt && o.Assistant || o.DelegatedTurns != nil && (!o.Assistant || *o.DelegatedTurns < 0) {
+					return fmt.Errorf("invalid event in activity shard %d", day)
+				}
+				if u := o.Usage; u != nil && (u.Known & ^AllTokenFields != 0 || u.Values[0] < 0 || u.Values[1] < 0 || u.Values[2] < 0 || u.Values[3] < 0) {
+					return fmt.Errorf("invalid token data in activity shard %d", day)
+				}
 			}
 			if o.ParentTurn != "" && turns[o.ParentTurn] {
+				ensureWritable()
 				delete(s.Events, key)
 				dirty = true
 				continue
@@ -407,6 +478,11 @@ func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zon
 			if e = saveLedgerJSON(path, s); e != nil {
 				return e
 			}
+			if info, statErr := os.Lstat(path); statErr == nil && info.Mode().IsRegular() {
+				nextShards[path] = cachedShard{info: info, shard: s}
+			}
+		} else if st != nil {
+			nextShards[path] = cachedShard{info: st, shard: s}
 		}
 	}
 	if e = ctx.Err(); e != nil {

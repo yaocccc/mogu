@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -51,29 +52,89 @@ func (s *Store) NoteFork(ctx context.Context, child, parent driver.NativeKey) er
 func (s *Store) noteParent(ctx context.Context, child, parent driver.NativeKey, fork bool) (bool, error) {
 	var changed bool
 	err := s.write(ctx, func(tx *writeTx) error {
-		c := readOne(tx, scalar[string], ownerByKey, keyID(child))
-		p := readOne(tx, scalar[string], ownerByKey, keyID(parent))
-		l := tx.logical(c)
-		if l.ParentID != "" && l.ParentID != p {
-			return ErrConflict
-		}
-		project := l.ProjectCWD
-		if fork {
-			src := tx.logical(p)
-			if src.CWD != l.CWD || project != "" && project != src.ProjectCWD {
-				return ErrConflict
-			}
-			project = src.ProjectCWD
-		}
-		if l.ParentID == p && l.ProjectCWD == project {
-			return nil
-		}
-		tx.require(false, errors.New("cyclic logical ancestry"), `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT parent_logical_id FROM logical_sessions JOIN ancestors ON logical_id=id WHERE parent_logical_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)`, p, c)
-		tx.exec(`UPDATE logical_sessions SET parent_logical_id=?,project_cwd=? WHERE logical_id=?`, p, project, c)
-		changed = true
-		return tx.err
+		var err error
+		changed, err = tx.noteParentOne(child, parent, fork)
+		return err
 	})
 	return changed && err == nil, err
+}
+
+func (tx *writeTx) noteParentOne(child, parent driver.NativeKey, fork bool) (bool, error) {
+	c := readOne(tx, scalar[string], ownerByKey, keyID(child))
+	p := readOne(tx, scalar[string], ownerByKey, keyID(parent))
+	l := tx.logical(c)
+	if tx.err != nil {
+		return false, tx.err
+	}
+	if l.ParentID != "" && l.ParentID != p {
+		return false, ErrConflict
+	}
+	project := l.ProjectCWD
+	if fork {
+		src := tx.logical(p)
+		if tx.err != nil {
+			return false, tx.err
+		}
+		if src.CWD != l.CWD || project != "" && project != src.ProjectCWD {
+			return false, ErrConflict
+		}
+		project = src.ProjectCWD
+	}
+	if l.ParentID == p && l.ProjectCWD == project {
+		return false, nil
+	}
+	tx.require(false, errors.New("cyclic logical ancestry"), `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT parent_logical_id FROM logical_sessions JOIN ancestors ON logical_id=id WHERE parent_logical_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)`, p, c)
+	tx.exec(`UPDATE logical_sessions SET parent_logical_id=?,project_cwd=? WHERE logical_id=?`, p, project, c)
+	return tx.err == nil, tx.err
+}
+
+// noteParentsBatch records discovered native parent links in chunked SQLite
+// write transactions, skipping links whose endpoints are not indexed yet.
+func (s *Store) noteParentsBatch(ctx context.Context, links []parentLink) (bool, error) {
+	const chunkSize = 128
+	var anyChanged bool
+	for start := 0; start < len(links); start += chunkSize {
+		chunk := links[start:min(start+chunkSize, len(links))]
+		var chunkChanged bool
+		err := s.write(ctx, func(tx *writeTx) error {
+			for _, link := range chunk {
+				c, foundC := tx.findOwner(keyID(link.child))
+				p, foundP := tx.findOwner(keyID(link.parent))
+				if tx.err != nil {
+					return tx.err
+				}
+				if !foundC || !foundP {
+					continue
+				}
+				l := tx.logical(c)
+				if tx.err != nil {
+					if errors.Is(tx.err, sql.ErrNoRows) {
+						tx.err = nil
+						continue
+					}
+					return tx.err
+				}
+				if l.ParentID != "" && l.ParentID != p {
+					return ErrConflict
+				}
+				if l.ParentID == p {
+					continue
+				}
+				tx.require(false, errors.New("cyclic logical ancestry"), `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT parent_logical_id FROM logical_sessions JOIN ancestors ON logical_id=id WHERE parent_logical_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)`, p, c)
+				tx.exec(`UPDATE logical_sessions SET parent_logical_id=?,project_cwd=? WHERE logical_id=?`, p, l.ProjectCWD, c)
+				if tx.err != nil {
+					return tx.err
+				}
+				chunkChanged = true
+			}
+			return tx.err
+		})
+		if err != nil {
+			return false, err
+		}
+		anyChanged = anyChanged || chunkChanged
+	}
+	return anyChanged, nil
 }
 
 // NoteActivity records a confirmed native activity timestamp, in Unix ms.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -64,13 +65,42 @@ func (s *sessionProjection) itemSize(index int) int {
 	return n
 }
 
+// jsonStringContentLen returns len(json.Marshal(s)) - 2 without allocating,
+// matching Go's encoding/json escaping rules (including HTML <, >, & and U+2028/U+2029).
+func jsonStringContentLen(s string) int {
+	n := 0
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			switch {
+			case b == '\\' || b == '"' || b == '\b' || b == '\f' || b == '\n' || b == '\r' || b == '\t':
+				n += 2
+			case b < 0x20 || b == '<' || b == '>' || b == '&':
+				n += 6
+			default:
+				n++
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size == 1) || r == '\u2028' || r == '\u2029' {
+			n += 6
+		} else {
+			n += size
+		}
+		i += size
+	}
+	return n
+}
+
 // If an append delta grows a cached item, account for just the new JSON
 // string content (and the formerly omitted field), not the full transcript.
 func addedStringBytes(field, current, delta string) int {
 	if delta == "" {
 		return 0
 	}
-	growth := len(marshal(delta)) - 2
+	growth := jsonStringContentLen(delta)
 	if len(current) == len(delta) {
 		growth += len(field) + len(`,"":""`)
 	}
@@ -144,9 +174,13 @@ func (h *handle) historyPage(before, budget int, w *transcriptWindow) proto.Sess
 
 // The full-size cache belongs to the original items, never their summaries.
 func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, int) {
+	return h.windowItemCached(index, budget, w, nil)
+}
+
+func (h *handle) windowItemCached(index, budget int, w *transcriptWindow, displays map[int]*view.ToolDisplay) (view.Item, int) {
 	item := h.snapshot.Items[index]
 	if w.toolDisplay {
-		item.Display = h.toolDisplay(item)
+		item.Display = h.cachedToolDisplay(index, item, displays)
 	}
 	if w.lazyToolDetails && summarizeTool(item) {
 		return toolSummary(item, budget)
@@ -157,6 +191,21 @@ func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, 
 		n = len(marshal(item))
 	}
 	return item, n
+}
+
+func (h *handle) cachedToolDisplay(index int, item view.Item, displays map[int]*view.ToolDisplay) *view.ToolDisplay {
+	if h.displayViews == nil || item.ToolName == "" {
+		return nil
+	}
+	if displays != nil {
+		if d, ok := displays[index]; ok {
+			return d
+		}
+		d := h.toolDisplay(item)
+		displays[index] = d
+		return d
+	}
+	return h.toolDisplay(item)
 }
 
 func (h *handle) historySlice(before, budget, limit int, w *transcriptWindow) proto.SessionHistoryPage {
@@ -292,12 +341,16 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 	var reset outgoing
 	var projected bool
 	var withDisplay proto.Patch
+	var displays map[int]*view.ToolDisplay
 	for peer, w := range h.subs {
 		p := patch
 		display := w.toolDisplay && (refresh || h.displayViews != nil)
 		if display {
 			if !projected {
-				withDisplay, projected = h.displayPatch(patch, refresh), true
+				if h.displayViews != nil {
+					displays = make(map[int]*view.ToolDisplay)
+				}
+				withDisplay, projected = h.displayPatchCached(patch, refresh, displays), true
 			}
 			p = withDisplay
 		}
@@ -316,7 +369,7 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 			peer.send(result.msg)
 			continue
 		}
-		if !h.prepareWindowPatch(&p, w) {
+		if !h.prepareWindowPatchCached(&p, w, displays) {
 			w.rememberTail(0, nil)
 			p = proto.Patch{WindowReset: true, Session: p.Session, Revision: p.Revision}
 			frame = &reset
@@ -343,6 +396,10 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 // needs a marker or summary, send the current suffix from that index. This
 // also covers a large running tool followed by other live items.
 func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
+	return h.prepareWindowPatchCached(p, w, nil)
+}
+
+func (h *handle) prepareWindowPatchCached(p *proto.Patch, w *transcriptWindow, displays map[int]*view.ToolDisplay) bool {
 	budget, used := w.budget, 2
 	for i, d := range p.Deltas {
 		completeTail := w.fullTailEnd == d.Index+1 && w.fullTailID == d.ID
@@ -352,7 +409,7 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 		if !fits && !summary {
 			n := h.itemSize(d.Index)
 			if w.toolDisplay {
-				n += toolDisplayBytes(h.toolDisplay(item))
+				n += toolDisplayBytes(h.cachedToolDisplay(d.Index, item, displays))
 			}
 			fits = n+2 <= budget
 		}
@@ -378,7 +435,7 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 			return false
 		}
 		for i := range a.Items {
-			item, n := h.windowItem(a.Start+i, budget, w)
+			item, n := h.windowItemCached(a.Start+i, budget, w, displays)
 			if item.Display != nil || item.ToolSummary || item.DeferredBytes > 0 {
 				if p.Items == a {
 					p.Items = &proto.ItemsPatch{Start: a.Start, Items: slices.Clone(a.Items)}

@@ -54,6 +54,7 @@ func (r *historyRead) takeNext() string {
 // Install a verified branch before the actor's first publication.
 func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 	h.state.Items = span.Items
+	h.routes.clearStableIDCache()
 	h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
 	h.routes.stableN, h.routes.partial = len(span.Items), false
 	h.routes.recordForkCursors(span)
@@ -61,6 +62,10 @@ func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 	h.routeContext = span.RouteContext
 	h.state.Stats = span.Stats
 	h.state.MessageCount = span.MessageCount
+}
+
+func (r *routeHistory) clearStableIDCache() {
+	r.stableIDBase, r.stableIDLen, r.stableIDs = nil, 0, nil
 }
 
 // The grant belongs to the displayed native owner, never a selected route.
@@ -511,6 +516,7 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 		}
 	}
 	h.state.Items = items
+	h.routes.clearStableIDCache()
 	h.state.MessageCount += data.MessageCount
 	if h.routes.live.frame != nil {
 		h.replaceLiveTail(false)

@@ -24,7 +24,7 @@ func writeSessionFixture(t testing.TB, root, name string, raw []byte) string {
 	return path
 }
 
-func activityFixture(t *testing.T, root, project, file, parent string, entries ...string) string {
+func activityFixture(t testing.TB, root, project, file, parent string, entries ...string) string {
 	t.Helper()
 	header, err := json.Marshal(map[string]string{"type": "session", "cwd": "/" + project, "parentSession": parent})
 	require.NoError(t, err)

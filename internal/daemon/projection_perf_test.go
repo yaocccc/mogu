@@ -210,3 +210,25 @@ func TestContainsFold(t *testing.T) {
 	require.That(t, containsFold("Über", "über"))
 	require.That(t, !containsFold("alpha", "beta"))
 }
+
+func TestJSONStringContentLen(t *testing.T) {
+	// Every single byte 0x00..0xff (including control chars, HTML chars, DEL, invalid UTF-8)
+	for b := range 256 {
+		s := string([]byte{byte(b)})
+		want := len(marshal(s)) - 2
+		got := jsonStringContentLen(s)
+		require.Thatf(t, got == want, "byte 0x%02x: got %d, want %d (marshaled=%s)", b, got, want, marshal(s))
+	}
+	cases := []string{
+		"",
+		"plain ascii 123",
+		`"quotes"\backslash\n\r\t\b\f` + "\x00\x08\x0c\x1f<script>&</script>",
+		"中文🚀日本語\u2028line\u2029para",
+		"mixed\x80invalid\xffutf8\xc0\xafend",
+	}
+	for _, s := range cases {
+		want := len(marshal(s)) - 2
+		got := jsonStringContentLen(s)
+		require.Thatf(t, got == want, "%q: got %d, want %d", s, got, want)
+	}
+}

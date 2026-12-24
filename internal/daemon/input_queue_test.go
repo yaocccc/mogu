@@ -74,5 +74,11 @@ func TestInputQueueReadbackAtLimit(t *testing.T) {
 	require.That(t, q.reserve(head) && !q.hasRoom() && q.len() == 1)
 	require.That(t, h.restoreReadback(head, row, true))
 	require.That(t, h.routes.sending == nil && h.routes.paused && q.bytes == 3 && h.s.queueMemory.Load() == serverQueueBytes)
-	require.That(t, q.pop() == head && q.pop() == tail && h.s.queueMemory.Load() == serverQueueBytes-3)
+	require.That(t, popQueuedInput(q) == head && popQueuedInput(q) == tail && h.s.queueMemory.Load() == serverQueueBytes-3)
+}
+
+func popQueuedInput(q *InputQueue) *routeInput {
+	j := q.head()
+	q.remove(j)
+	return j
 }

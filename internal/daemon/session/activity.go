@@ -29,6 +29,7 @@ type ActivityCache struct {
 	ToolActivity func(kind string) ToolProjection
 	revision     string // projection used to populate files
 	files        map[string]ActivityFile
+	shards       map[string]cachedShard // validated ledger shards keyed by absolute path
 	zone         *time.Location
 	start, today int
 }

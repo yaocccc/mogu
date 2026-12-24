@@ -3,7 +3,6 @@ package catalog
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"errors"
 	"io/fs"
 	"sync"
@@ -299,7 +298,27 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 			}
 		}()
 	}
+	const scanBatchSize = 128
 	parents := map[driver.NativeKey]driver.NativeKey{}
+	batch := make([]scanObservation, 0, scanBatchSize)
+	flush := func() error {
+		if st == nil || len(batch) == 0 {
+			batch = batch[:0]
+			return nil
+		}
+		ch, links, e := st.observeScanBatch(ctx, token, batch)
+		batch = batch[:0]
+		if e != nil {
+			return e
+		}
+		if ch {
+			change()
+		}
+		for _, link := range links {
+			parents[link.child] = link.parent
+		}
+		return nil
+	}
 	observe := func(m driver.Metadata, at int64, parent *driver.NativeKey) error {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -313,26 +332,13 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		if st == nil {
 			return nil
 		}
-		l, ch, e := st.ObserveScan(ctx, token, m)
-		if e != nil {
-			return e
+		var parentCopy *driver.NativeKey
+		if parent != nil {
+			parentCopy = new(*parent)
 		}
-		if ch {
-			change()
-		}
-		if l.ID != "" {
-			if at > l.Activity {
-				ch, e = st.NoteActivity(ctx, m.Key, at)
-				if e != nil {
-					return e
-				}
-				if ch {
-					change()
-				}
-			}
-			if parent != nil && !st.parentKnown(token, *parent, l.ParentID) {
-				parents[m.Key] = *parent
-			}
+		batch = append(batch, scanObservation{meta: m, activity: at, parent: parentCopy})
+		if len(batch) >= scanBatchSize {
+			return flush()
 		}
 		return nil
 	}
@@ -340,14 +346,18 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		if e := walk(ctx, observe); e != nil {
 			return e
 		}
-	} else if err := discoverPages(ctx, i.Driver, func(m driver.Metadata) error { return observe(m, 0, nil) }); err != nil {
+	} else if err := discoverPages(ctx, i.Driver, func(m driver.Metadata) error { return observe(m, 0, nil) }, flush); err != nil {
 		return err
 	}
-	for child, parent := range parents {
-		ch, e := st.NoteParent(ctx, child, parent)
-		if errors.Is(e, sql.ErrNoRows) {
-			continue
+	if e := flush(); e != nil {
+		return e
+	}
+	if len(parents) > 0 && st != nil {
+		links := make([]parentLink, 0, len(parents))
+		for child, parent := range parents {
+			links = append(links, parentLink{child: child, parent: parent})
 		}
+		ch, e := st.noteParentsBatch(ctx, links)
 		if e != nil {
 			return e
 		}
@@ -358,7 +368,7 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 	return ctx.Err()
 }
 
-func discoverPages(ctx context.Context, d driver.Driver, visit func(driver.Metadata) error) error {
+func discoverPages(ctx context.Context, d driver.Driver, visit func(driver.Metadata) error, afterPage func() error) error {
 	cursor := ""
 	seen := map[string]bool{}
 	bytes := 0
@@ -375,6 +385,11 @@ func discoverPages(ctx context.Context, d driver.Driver, visit func(driver.Metad
 		}
 		for _, m := range p.Entries {
 			if e := visit(m); e != nil {
+				return e
+			}
+		}
+		if afterPage != nil {
+			if e := afterPage(); e != nil {
 				return e
 			}
 		}
