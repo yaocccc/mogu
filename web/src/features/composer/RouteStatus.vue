@@ -36,7 +36,7 @@ function name(id?: string) { const r = composer.previews[previewKey(props.tab)]?
 </script>
 <template>
   <div class="max-h-28 overflow-auto break-words px-3 text-meta text-muted" aria-live="polite">
-    <button v-if="tab.creationId && !tab.logicalId" class="underline" @click="newDraft()">{{ t('Start a separate blank session', '另建空白会话') }}</button>
+    <button v-if="tab.creationId && !tab.logicalId && !emptyReleasedCreation(tab)" class="underline" @click="newDraft()">{{ t('Start a separate blank session', '另建空白会话') }}</button>
     <button v-for="other in otherCreations" :key="other.id" class="underline" @click="activate(other.id)">{{ t('Review earlier creation', '核对之前的创建请求') }} · {{ routeLabel(other.creationId) }}</button>
     <div v-for="op in receipts" :key="op.operationId">
       {{ t('Outcome unconfirmed · not retried', '结果未确认 · 未重发') }} · {{ name(op.routeId) }} {{ routeLabel(op.thinking) }} · {{ routeLabel(op.operationId) }}

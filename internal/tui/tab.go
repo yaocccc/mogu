@@ -199,14 +199,14 @@ func (s *daemonScope) newEditor() *tab {
 	return firstMatch(s.tabs, func(t *tab) bool { return t.unlisted() && !t.slashInput })
 }
 
-// Only actual composer input (non-empty text or images) counts as a draft.
+// Only actual composer input counts as a draft (images require [imageN] markers in the editor).
 func (t *tab) hasDraft() bool {
-	return strings.TrimSpace(t.editor.Value()) != "" || len(t.images) != 0
+	return strings.TrimSpace(t.editor.Value()) != ""
 }
 
 // Only an unused editor can be repurposed for an existing session.
 func (t *tab) empty() bool {
-	return t.unlisted() && !t.hasDraft() && t.projectCwd == "" && t.draftRoute == "" && t.draftThinking == "" && t.pasting == 0 && t.pendingPlugin == nil
+	return t.unlisted() && !t.hasDraft() && len(t.images) == 0 && t.projectCwd == "" && t.draftRoute == "" && t.draftThinking == "" && t.pasting == 0 && t.pendingPlugin == nil
 }
 
 // offline reports a tab without a running backend: a draft, or a cold or failed

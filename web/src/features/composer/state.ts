@@ -2,7 +2,7 @@ import { reactive, watch } from 'vue'
 import { once } from '@/lib/once'
 import type { Command } from '@/protocol/types'
 import { connection, onReset } from '@/stores/connection'
-import { discoverCommands, getTab, sessionAction, sessions, tabMeta, type Tab } from '@/stores/sessions'
+import { discoverCommands, getTab, isDraft, sessionAction, sessions, tabMeta, type Tab } from '@/stores/sessions'
 import { attachmentKey, draftImagesReset, forgetSessionImages, memoryImages, type Attachment } from '@/stores/attachments'
 import { returned } from '@/stores/queuedInput'
 import { localId } from '@/lib/id'
@@ -119,7 +119,7 @@ export const installComposerState = once(() => {
   }, { immediate: true, flush: 'sync' })
   watch(draftImagesReset, () => {
     for (const tab of sessions.tabs) {
-      if (!tab.logicalId && !tab.file && !tab.session && !tab.summary && !tab.creationId) {
+      if (isDraft(tab) && !tab.file && !tab.creationId) {
         delete composer.attachments[tab.id]
       }
     }

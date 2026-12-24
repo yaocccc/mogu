@@ -427,7 +427,12 @@ describe('native handoff', () => {
 
     const real = reloaded.store.sessions.tabs.find(t => t.creationId === 'real-creation-1')!
     reloaded.store.activate(real.id)
+    const realStatus = await mountRouteStatus(real)
+    expect(realStatus.text()).toContain('Start a separate blank session')
     reloaded.store.setDraft(real.id, '')
+    await flush()
+    expect(realStatus.text()).not.toContain('Start a separate blank session')
+    realStatus.unmount()
     reloaded.store.activate(fresh.id)
     expect(reloaded.store.sessions.tabs.some(t => t.creationId === 'real-creation-1')).toBe(false)
     await flush()
@@ -535,6 +540,8 @@ describe('native handoff', () => {
     // 1b. A pre-write session.new refusal returns to New draft without creationId while preserving handoff metadata.
     await declareModels(drafted, [source, target], source.routeId)
     const refusedCreate = first.store.send(drafted.id, handoffText)
+    // Clearing composer input while session.new is in flight must not wipe handoffBackend.
+    first.store.setDraft(drafted.id, '')
     await first.fail(Methods.SessionNew, 'unavailable', 'reconciliation_required')
     expect(await refusedCreate).toBe(false)
     expect(drafted.creationId).toBeUndefined()
@@ -542,18 +549,39 @@ describe('native handoff', () => {
     expect(drafted.handoff).toBe(true)
     expect(drafted.draft).toBe(handoffText)
 
+    // 1c. Reloading while session.new is in flight and later getting not_written preserves handoffBackend (no silent fallback to source).
+    const inflightCreate = first.store.send(drafted.id, handoffText)
+    const inflightId = (first.pending(Methods.SessionNew)!.params as { creationId: string }).creationId
+    first.connection.disconnect()
+    expect(await inflightCreate).toBe(false)
+
+    const midReload = await setup({}, true)
+    const restored = midReload.store.sessions.tabs.find(t => t.creationId === inflightId)!
+    expect(restored.handoffBackend).toBe(target.backendId)
+    expect(restored.handoff).toBe(true)
+    await midReload.reply(Methods.OperationsGet, { operationId: inflightId, logicalId: '', state: 'not_written' })
+    expect(restored.receipt).toBeUndefined()
+    expect(restored.creationReleased).toBe(true)
+    expect(restored.handoffBackend).toBe(target.backendId)
+    expect(restored.handoff).toBe(true)
+    expect(restored.draft).toBe(handoffText)
+    await declareModels(restored, [source], source.routeId)
+    expect(await midReload.store.send(restored.id, handoffText)).toBe(false)
+    expect(midReload.pending(Methods.SessionNew)).toBeUndefined()
+
     // 2. session.new succeeds, then session.subscribe fails before first submit:
     // logical session draft must persist handoff=true across reload.
-    first.store.activate(drafted.id)
-    const subscribeFails = first.store.send(drafted.id, handoffText)
-    await first.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
-    await first.fail(Methods.SessionSubscribe, 'unavailable')
+    await declareModels(restored, [source, target], source.routeId)
+    midReload.store.activate(restored.id)
+    const subscribeFails = midReload.store.send(restored.id, handoffText)
+    await midReload.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
+    await midReload.fail(Methods.SessionSubscribe, 'unavailable')
     expect(await subscribeFails).toBe(false)
-    expect(drafted.logicalId).toBe('B')
-    expect(drafted.draft).toBe(handoffText)
-    expect(drafted.handoff).toBe(true)
-    expect(drafted.handoffBackend).toBeUndefined()
-    first.connection.disconnect()
+    expect(restored.logicalId).toBe('B')
+    expect(restored.draft).toBe(handoffText)
+    expect(restored.handoff).toBe(true)
+    expect(restored.handoffBackend).toBeUndefined()
+    midReload.connection.disconnect()
 
     const afterReload = await setup({}, true)
     const reopened = afterReload.store.openSession({ logicalId: 'B', cwd: '/project' })!

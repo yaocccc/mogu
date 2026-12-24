@@ -120,7 +120,6 @@ const realDeps: HandoffDeps = {
       title: t('Overwrite existing draft?', '覆盖现有草稿？'),
       message: t('New session already has an unsent draft. Replace it with the handoff draft?', '「新会话」已有未发送草稿，是否用交接草稿覆盖？'),
       confirm: t('Overwrite', '覆盖'),
-      defaultCancel: true,
       run: onConfirm,
     })
   },

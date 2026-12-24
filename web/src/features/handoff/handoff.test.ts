@@ -253,7 +253,7 @@ describe('explicit handoff', () => {
     const { mount } = await import('@vue/test-utils')
     const layer = ui.layers.at(-1)!
     expect(layer.component).toBe(ConfirmDialog)
-    expect(layer.props).toMatchObject({ defaultCancel: true, confirm: 'Overwrite' })
+    expect(layer.props).toMatchObject({ confirm: 'Overwrite' })
     expect(openDraft).not.toHaveBeenCalled()
     expect(tab.draft).toBe('/handoff')
 

@@ -177,6 +177,15 @@ describe('switching', () => {
     done = store.switchTo(a.id)
     await open({ hostname: 'alpha' })
     await done
+    // Leaving A again without opening New session must still preserve A's in-memory draft.
+    expect(sessions.hasWorkspaceDraft.value).toBe(true)
+    done = store.switchTo(b.id)
+    await open({ hostname: 'beta', pid: 200, startedAt: 2000 })
+    await done
+    expect(sessions.hasWorkspaceDraft.value).toBe(true)
+    done = store.switchTo(a.id)
+    await open({ hostname: 'alpha' })
+    await done
     // A's New session keeps its text in memory; B's draft waits in memory under B's address (never written to localStorage).
     expect(sessions.newDraft().draft).toBe('draft on A')
     expect(sessions.sessions.tabs.map((t) => t.draft)).not.toContain('draft on B')

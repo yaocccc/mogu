@@ -128,18 +128,19 @@ func TestExplicitHandoffFlowFillsNewDraftWithOverwriteConfirm(t *testing.T) {
 	require.That(t, fresh.handoffBackend == "cx" && fresh.handoffDraft, fresh.handoffBackend, fresh.handoffDraft)
 	require.That(t, x.session == "h" && x.logicalID == "L" && x.editor.Value() == "keep source draft" && len(x.snapshot.Meta.PendingOperations) == 1, x.editor.Value())
 
-	// Clearing the draft resets handoff metadata and hasDraft; whitespace, route, or worktree alone never counts as a draft.
+	// Clearing the draft resets handoff metadata and hasDraft; whitespace, route, worktree, or orphaned images without markers never count as a draft.
 	fresh.setDraft("")
 	require.That(t, !fresh.handoffDraft && fresh.handoffBackend == "" && !fresh.hasDraft(), fresh.handoffDraft, fresh.handoffBackend, fresh.hasDraft())
 	fresh.draftRoute, fresh.draftThinking, fresh.projectCwd = "A", "high", "/project"
+	fresh.images = []view.Image{{Data: "AQID", MimeType: "image/png"}}
 	fresh.setDraft("   \t\n ")
-	require.That(t, !fresh.hasDraft(), "whitespace/route/worktree alone must not count as a draft")
+	require.That(t, !fresh.hasDraft(), "whitespace/route/worktree/orphaned-images alone must not count as a draft")
 	fresh.draftRoute, fresh.draftThinking, fresh.projectCwd = "", "", ""
 	fresh.setDraft("")
 	m.activate(x)
 	drain(t, m, m.requestHandoff(x, "cx"))
 	expect(t, d, proto.MethodSessionHandoff, nil)
-	require.That(t, m.top() == nil && m.cur == fresh && fresh.editor.Value() == handoffText && fresh.handoffBackend == "cx", m.top(), m.cur)
+	require.That(t, m.top() == nil && m.cur == fresh && fresh.editor.Value() == handoffText && fresh.handoffBackend == "cx" && len(fresh.images) == 0, m.top(), m.cur)
 }
 
 func TestExplicitHandoffGuardsAndFailures(t *testing.T) {

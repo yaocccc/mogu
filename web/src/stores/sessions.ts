@@ -874,10 +874,7 @@ export function setDraft(id: string, text: string): void {
   tab.draft = text
   if (!text.trim()) {
     delete tab.handoff
-    delete tab.handoffBackend
-    if (isDraft(tab) && tab.creationId && tab.creationReleased && !tab.sending && !tab.pending && !tab.receipt && !hasCreationImages(tab.creationId)) {
-      tab.staged = {}
-    }
+    if (!tab.sending && !tab.pending && !tab.receipt) delete tab.handoffBackend
   }
 }
 
@@ -1633,9 +1630,10 @@ function persist(removed?: Set<string>): void {
     const key = identity(tab)
     if (!key && tab.creationId) {
       const data = savedDraft(tab, previousViews?.creations?.find(c => c.id === tab.creationId)?.data)
-      if (hasDraft(data) || hasCreationImages(tab.creationId)) {
+      if (!emptyReleasedCreation(tab) && (hasDraft(data) || hasCreationImages(tab.creationId))) {
         creations.push({
           cwd: tab.cwd, projectCwd: tab.projectCwd, id: tab.creationId,
+          ...(tab.handoffBackend ? { handoffBackend: tab.handoffBackend } : {}),
           released: tab.creationReleased, data,
         })
       }
@@ -1678,8 +1676,8 @@ function restore(info: DaemonInfo): void {
     const saved = decodeViews(unsavedViews.get(connection.url)?.local ?? loadPref<unknown>(VIEWS_KEY, null, 'daemon'))
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
-    for (const {cwd, projectCwd, id, released, data} of saved?.creations ?? []) {
-      addTab({ cwd, ...(projectCwd && { projectCwd }), creationId: id, creationReleased: released }, data)
+    for (const {cwd, projectCwd, id, handoffBackend, released, data} of saved?.creations ?? []) {
+      addTab({ cwd, ...(projectCwd && { projectCwd }), ...(handoffBackend && { handoffBackend }), creationId: id, creationReleased: released }, data)
     }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list
@@ -1883,18 +1881,20 @@ export const installSessionStore = once(() => {
     clearTimeout(timer)
     if (connection.url) {
       const cur = freshDraft.value
-      if (cur && editable(cur) && (cur.draft.trim() || hasDraftImages())) {
-        memoryFresh.set(connection.url, {
-          cwd: cur.cwd, projectCwd: cur.projectCwd, draft: cur.draft,
-          staged: { ...cur.staged }, handoff: cur.handoff, handoffBackend: cur.handoffBackend,
-        })
-      } else memoryFresh.delete(connection.url)
+      if (cur) {
+        if (editable(cur) && (cur.draft.trim() || hasDraftImages())) {
+          memoryFresh.set(connection.url, {
+            cwd: cur.cwd, projectCwd: cur.projectCwd, draft: cur.draft,
+            staged: { ...cur.staged }, handoff: cur.handoff, handoffBackend: cur.handoffBackend,
+          })
+        } else memoryFresh.delete(connection.url)
+      }
     }
     persist()
   })
   watch(
     () => [sessions.activeId, sessions.tabs.filter(t => t.logicalId || t.creationId).map(t => [
-      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId, t.handoff,
+      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId, t.handoffBackend, t.handoff,
       t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
       t.staged.routeId, t.staged.thinking,
     ])],

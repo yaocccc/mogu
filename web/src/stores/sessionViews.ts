@@ -19,7 +19,7 @@ export interface SavedDraft {
 
 /** Per daemon: persisted session inputs and in-flight creations. */
 export interface SavedViews {
-  creations?: {cwd: string; projectCwd?: string; id: string; released?: boolean; data: SavedDraft}[]
+  creations?: {cwd: string; projectCwd?: string; id: string; handoffBackend?: string; released?: boolean; data: SavedDraft}[]
   logicalTabs?: { logicalId: string; cwd: string; file?: string }[]
   viewed?: string
   draftViewed?: boolean
@@ -96,7 +96,7 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
       if (!data) return []
       const released = c.released === true && !data.receipt
       if (released && !data.draft.trim() && !hasCreationImages(c.id)) return []
-      return [{ cwd: c.cwd, projectCwd: str(c.projectCwd) || undefined, id: c.id, data, released }]
+      return [{ cwd: c.cwd, projectCwd: str(c.projectCwd) || undefined, id: c.id, handoffBackend: str(c.handoffBackend) || undefined, data, released }]
     }),
     viewed: str(o.viewed),
     draftViewed: o.draftViewed === true || undefined,
@@ -160,7 +160,7 @@ export function mergeSavedViews(previous: SavedViews | null, local: SavedViews, 
   const before = new Map(previous?.creations?.map(c => [c.id, c]))
   for (const row of local.creations ?? []) {
     const prior = before.get(row.id)
-    if (prior?.cwd !== row.cwd || prior.projectCwd !== row.projectCwd ||
+    if (prior?.cwd !== row.cwd || prior.projectCwd !== row.projectCwd || prior.handoffBackend !== row.handoffBackend ||
         prior.released !== row.released || !same(prior.data, row.data)) creations.set(row.id, row)
     before.delete(row.id)
   }
