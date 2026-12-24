@@ -115,7 +115,7 @@ func (m *Model) moveResize(v tea.Mouse) bool {
 	main, detail, side, _ := m.paneWidths()
 	minimum, current, width := minSidebar, side, v.X+1
 	if r.isDetail {
-		minimum, current, width = minDetail, detail, side+main+detail-v.X
+		minimum, current, width = minDetail, detail, m.width-v.X
 	}
 	width = min(max(minimum, width), main+current-minMain)
 	if width <= 0 {

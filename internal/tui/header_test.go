@@ -249,7 +249,7 @@ func TestMessageHeaderToggle(t *testing.T) {
 	wantShape(t, m, start, 0, pointerHand, "session title")
 	x, y := cellOf(t, m, "◫")
 	divider := sideDivider(m)
-	require.That(t, y == 0 && x >= divider-2 && x <= divider+2, x, divider)
+	require.That(t, y == 0 && x == divider+2, x, divider)
 	wantShape(t, m, x, y, pointerHand, "sidebar toggle")
 	clickAt(t, m, x, y)
 	rowsFit(t, m)

@@ -186,8 +186,8 @@ func addRow(st *daemonMenu) int         { return daemonCardTop + 2*st.count + 1 
 // moreCol is the box column of a card's ⋯.
 func moreCol(st *daemonMenu) int { return 2 + st.inner - 2 }
 
-// The daemon menu opens above the footer on the selector's side, like the
-// web client's bottom-left switcher, and owns the clicks it covers.
+// The daemon menu opens above the left-edge footer, like the web client's
+// bottom-left switcher, and owns the clicks it covers.
 func TestSidebarDaemonMenuAnchored(t *testing.T) {
 	for _, width := range []int{120, 200} {
 		m, d := wideFixture(t)
@@ -198,8 +198,7 @@ func TestSidebarDaemonMenuAnchored(t *testing.T) {
 		cur := m.cur
 		clickAt(t, m, daemon, y)
 		g, st, rows := daemonBox(t, m)
-		require.Thatf(t, g.screen && g.y+g.h == y && g.x >= 0 && g.x+g.w <= m.width, "width %d: menu %+v not above footer row %d", width, g, y)
-		require.Thatf(t, g.x <= daemon, "width %d: menu %+v not on the selector side", width, g)
+		require.Thatf(t, g.screen && g.x == 0 && g.y+g.h == y && g.w <= m.width, "width %d: menu %+v not anchored above footer row %d", width, g, y)
 		require.Thatf(t, strings.Contains(rows[1], "DAEMON") && strings.Contains(rows[cardRow(st, 0)], "Current daemon") && strings.Contains(rows[cardRow(st, 0)+1], "online") && strings.Contains(rows[addRow(st)], "+ Add daemon"), "width %d: menu rows %q", width, rows)
 		// A click on the covered sidebar rows stays in the menu.
 		clickBox(t, m, g, 1, 1)
