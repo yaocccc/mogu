@@ -262,13 +262,14 @@ class TestPlanUnit(unittest.TestCase):
             self.assertTrue(no_e2e["e2e"]["skipped_by_flag"])
             self.assertEqual(no_e2e["e2e"]["specs"], ["e2e/dashboard.spec.mjs"])
 
-            # Unit test only -> no typecheck, no E2E.
+            # Unit test only -> runs typecheck (tsconfig covers tests), no E2E.
             ut = tp.build_plan(
                 root, [{"status": "M", "path": "web/src/features/dashboard/calendar.test.ts"}], "HEAD", skip_go_list=True
             )
             self.assertEqual(ut["web"]["mode"], "files")
             self.assertEqual(ut["web"]["test_files"], ["src/features/dashboard/calendar.test.ts", "tests/themes.test.ts"])
-            self.assertFalse(ut["web"]["typecheck"])
+            self.assertTrue(ut["web"]["typecheck"])
+            self.assertFalse(ut["web"]["build"])
             self.assertFalse(ut["e2e"]["run"])
 
             # CSS only -> dedicated guards, no typecheck, themes E2E.
@@ -324,17 +325,40 @@ class TestPlanUnit(unittest.TestCase):
             make_large_pkg_fixture(root)
             write_files(root, {
                 "internal/proto/routes.go": "package proto\n",
+                "internal/proto/pairing.go": "package proto\n",
+                "internal/proto/apply.go": "package proto\n",
                 "internal/daemon/backend/quartz.go": "package backend\n",
+                "internal/daemon/backend/agy/store/store.go": "package store\n",
                 "internal/daemon/plugin/host.go": "package plugin\n",
                 "internal/daemon/plugin_wire_test.go": "package daemon\nimport \"testing\"\nfunc TestPlug(t *testing.T) {}\n",
                 "internal/tui/viewport_test.go": "package tui\nimport \"testing\"\nfunc TestViewport(t *testing.T) {}\n",
                 "examples/plugins/context.lua": "",
                 "tests/fixtures/transcript.json": "{}",
+                "tests/fake_agy_acp.py": "",
+                "web/e2e/secure.spec.mjs": "",
             })
 
             proto = tp.build_plan(root, [{"status": "M", "path": "internal/proto/routes.go"}], "HEAD", skip_go_list=True)
             self.assertTrue(proto["docs"]["run"])
             self.assertIn("tests/contract.test.ts", proto["web"]["test_files"])
+
+            pairing = tp.build_plan(root, [{"status": "M", "path": "internal/proto/pairing.go"}], "HEAD", skip_go_list=True)
+            self.assertIn("tests/pairing.test.ts", pairing["web"]["test_files"])
+            self.assertIn("tests/secure.test.ts", pairing["web"]["test_files"])
+            self.assertEqual(pairing["e2e"]["specs"], ["e2e/secure.spec.mjs"])
+
+            apply_plan = tp.build_plan(root, [{"status": "M", "path": "internal/proto/apply.go"}], "HEAD", skip_go_list=True)
+            self.assertIn("tests/apply.test.ts", apply_plan["web"]["test_files"])
+
+            agy_store = tp.build_plan(
+                root, [{"status": "M", "path": "internal/daemon/backend/agy/store/store.go"}], "HEAD", skip_go_list=True
+            )
+            self.assertEqual(agy_store["go"]["mode"], "test-race")
+
+            fake_agy = tp.build_plan(root, [{"status": "M", "path": "tests/fake_agy_acp.py"}], "HEAD", skip_go_list=True)
+            self.assertFalse(fake_agy["go"]["full"])
+            self.assertTrue(fake_agy["first_run"]["run"])
+            self.assertIn("./internal/daemon/backend/agy/store", [p["pkg"] for p in fake_agy["go"]["packages"]])
 
             backend = tp.build_plan(
                 root, [{"status": "M", "path": "internal/daemon/backend/quartz.go"}], "HEAD", skip_go_list=True

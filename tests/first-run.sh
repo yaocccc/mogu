@@ -11,15 +11,17 @@ bash tests/local-cpu.sh go build -o "$bin/" ./cmd/mogud ./cmd/mogu
 bash tests/local-cpu.sh go build -o "$bin/probe" ./cmd/mogud/testdata/native-wire.go
 ln -s "$MOGU_SRC/internal/daemon/testdata/handoff_pi.py" "$bin/pi"
 ln -s "$MOGU_SRC/tests/fake_codex_app_server.py" "$bin/codex"
+ln -s "$MOGU_SRC/tests/fake_agy_acp.py" "$bin/agy"
 ln -s "$(command -v python3)" "$bin/python3"
 ln -s "$(command -v sleep)" "$bin/sleep"
 
 first_run() (
     . tests/e2e-env.sh
     [[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" && $MOGU_STATE_DIR == "$MOGU_E2E/state" && $CODEX_HOME == "$MOGU_E2E/codex" ]]
-    # Both CLIs are discoverable: a missing single-backend config must not
+    # All CLIs are discoverable: a missing single-backend config must not
     # accidentally pass by falling back to automatic discovery.
-    mkdir -m 700 "$CODEX_HOME"
+    mkdir -m 700 -p "$CODEX_HOME" "$HOME/.gemini/antigravity-cli"
+    printf '%s\n' '{"model":"gemini-4-neon"}' > "$HOME/.gemini/antigravity-cli/settings.json"
     printf '%s\n' '{"providers":{"test":{"models":[{"id":"fixture-model","contextWindow":200000}]}}}' > "$PI_CODING_AGENT_DIR/models.json"
     ln -s "$bin/mogud" "$MOGU_E2E/mogud"
     rmdir "$MOGU_STATE_DIR"
@@ -44,4 +46,5 @@ if not d["ok"] or d["defaultBackend"] != sys.argv[2] or {b["id"] for b in d["bac
 
 first_run pi
 first_run codex
+first_run agy
 first_run pi,codex --default codex

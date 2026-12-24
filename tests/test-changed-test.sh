@@ -110,8 +110,10 @@ npm test -- tests/transcript-contract.test.ts
 npm run e2e -- e2e/transcript.spec.mjs' tests/fixtures/transcript.json
 
 # Web tests & source (vitest related + guards + typecheck + E2E).
-check 'npm test -- tests/markdown.test.ts' web/tests/markdown.test.ts
-check 'npm test -- src/guard.test.ts tests/themes.test.ts' web/src/guard.test.ts
+check 'npm test -- tests/markdown.test.ts
+npm run typecheck' web/tests/markdown.test.ts
+check 'npm test -- src/guard.test.ts tests/themes.test.ts
+npm run typecheck' web/src/guard.test.ts
 check 'vitest related --run src/features/sidebar/new.ts
 npm test -- tests/backend-boundary.test.ts tests/security.test.ts tests/themes.test.ts
 npm run typecheck

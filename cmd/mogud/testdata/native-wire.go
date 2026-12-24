@@ -122,10 +122,14 @@ func (w peer) waitReply(s proto.Snapshot, backend string, turns int) proto.Snaps
 }
 
 func reply(source string) string {
-	if source == "cx" || source == "codex" {
+	switch source {
+	case "cx", "codex":
 		return "fixture answer"
+	case "agy":
+		return "reply:gemini-4-neon:high:first-message"
+	default:
+		return "Fixture prompt completed"
 	}
-	return "Fixture prompt completed"
 }
 
 func checkHandoff(body, first, other string, n int) {
@@ -190,7 +194,7 @@ func main() {
 	rs := map[string]string{}
 	for _, r := range pv.Routes {
 		check(r.BackendID != "broken", "failed instance leaked a route")
-		if r.Model == "fixture-model" || r.Model == "codex-fixture" {
+		if r.Model == "fixture-model" || r.Model == "codex-fixture" || r.Model == "gemini-4-neon" {
 			rs[r.BackendID] = r.RouteID
 		}
 	}

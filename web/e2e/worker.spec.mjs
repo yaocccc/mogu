@@ -205,10 +205,8 @@ test('fork from a turn opens a new tab and keeps the source', async () => {
   const { context, page, errors } = await site.open()
   await page.getByTestId('empty-session').waitFor()
   await sendSettled(page, 'FORK_FIRST_TURN')
-  await send(page, 'FORK_SECOND_TURN')
-  await page.locator('[data-role="user"]', { hasText: 'FORK_SECOND_TURN' }).waitFor({ timeout: 15000 })
+  await sendSettled(page, 'FORK_SECOND_TURN')
   await page.waitForFunction(() => document.querySelectorAll('[data-role="user"]').length >= 2)
-  await page.waitForTimeout(800)
   await page.getByTestId('composer-input').fill('source draft')
   // The viewed session's entry in ACTIVE carries its file as the title.
   const viewed = '[data-testid="active-entry"][data-active="true"]'

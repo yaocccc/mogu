@@ -62,6 +62,9 @@ var rules = []rule{
 	{From: daemonPath + "backend/pi/native", Allow: []string{daemonPath + "driver/contextdata"}, Reason: "Pi transcript replay is independent of session storage and runtime"},
 	{From: agyStorePath, Deny: []string{catalogPath, daemonPath + "execution", daemonPath + "backend/pi", daemonPath + "backend/codex", pluginPath}, Reason: "AGY read-only store must stay isolated from catalog, execution, plugins, and sibling backends"},
 	{From: pluginPath + "/...", Allow: []string{}, Reason: "the Lua plugin host depends on no other mogu package; the daemon bridges it"},
+	{From: mcpPath + "/...", Allow: []string{}, Reason: "the loopback MCP service depends on no other mogu package; the daemon bridges it"},
+	{From: daemonPath + "backend/activity", Allow: []string{}, Reason: "shared JSONL activity readers are independent of adapters and daemon state"},
+	{From: daemonPath + "backend/fsutil", Allow: []string{}, Reason: "shared root-safe file and digest helpers are independent of adapters and daemon state"},
 	{From: module + "/internal/daemon/handoff", Allow: []string{}, Deny: []string{"modernc.org/sqlite"},
 		Reason: "handoff selection and prefix verification are independent of adapters and storage"},
 	{From: "github.com/yaocccc/mogu/examples/...", Allow: []string{},
@@ -70,6 +73,8 @@ var rules = []rule{
 
 const (
 	pluginPath   = module + "/internal/daemon/plugin"
+	mcpPath      = module + "/internal/daemon/mcp"
+	mcpSDKPath   = "github.com/modelcontextprotocol/go-sdk"
 	luaPath      = "github.com/yuin/gopher-lua"
 	sqlitePath   = "modernc.org/sqlite"
 	catalogPath  = module + "/internal/daemon/catalog"
@@ -77,14 +82,18 @@ const (
 )
 
 // directImportViolation guards direct edges: only the plugin host embeds
-// Lua, only the daemon bridge imports the plugin host, and only catalog plus
-// the dedicated AGY read-only store package may directly import SQLite.
+// Lua, only the daemon bridge imports the plugin host, only the loopback MCP
+// subsystem embeds go-sdk, and only catalog plus the dedicated AGY read-only
+// store package may directly import SQLite.
 func directImportViolation(pkg, imp string) string {
 	if covers(luaPath, imp) && !covers(pluginPath, pkg) {
 		return "only " + pluginPath + " may import " + luaPath
 	}
 	if covers(pluginPath, imp) && !covers(pluginPath, pkg) && pkg != module+"/internal/daemon" {
 		return "only " + module + "/internal/daemon bridges " + pluginPath
+	}
+	if covers(mcpSDKPath, imp) && !covers(mcpPath, pkg) {
+		return "only " + mcpPath + " may import " + mcpSDKPath
 	}
 	if covers(sqlitePath, imp) && !covers(catalogPath, pkg) && !covers(agyStorePath, pkg) {
 		return "only " + catalogPath + " and " + agyStorePath + " may directly import " + sqlitePath
@@ -291,6 +300,9 @@ func TestSQLiteImportBoundary(t *testing.T) {
 		{module + "/internal/daemon/backend/codex", sqlitePath, false},
 		{module + "/internal/daemon", sqlitePath, false},
 		{module + "/internal/daemon/driver", sqlitePath, false},
+		{mcpPath + "/httpmcp", mcpSDKPath + "/mcp", true},
+		{module + "/internal/daemon", mcpSDKPath + "/mcp", false},
+		{module + "/internal/daemon/backend/pi", mcpSDKPath + "/mcp", false},
 	} {
 		if got := directImportViolation(c.pkg, c.imp) == ""; got != c.ok {
 			t.Errorf("%s -> %s allowed=%v, want %v", c.pkg, c.imp, got, c.ok)

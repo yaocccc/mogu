@@ -17,6 +17,8 @@ fi
 NODE_BIN=$(command -v node)
 shots=${MOGU_E2E_SHOTS:-1}
 [[ $shots =~ ^[01]$ ]] || { echo 'MOGU_E2E_SHOTS must be 0 or 1' >&2; exit 2; }
+stress=${MOGU_STRESS:-0}
+[[ $stress =~ ^[01]$ ]] || { echo 'MOGU_STRESS must be 0 or 1' >&2; exit 2; }
 jobs=${MOGU_E2E_JOBS:-}
 if [[ -z $jobs ]]; then
 	# Most browser steps wait for events. Keep a slot per ~1.3 budgeted CPUs.
@@ -86,6 +88,9 @@ run_suite() {
 	MOGU_SOCKET=$("$NODE_BIN" -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1])).socket || "")' "$MOGU_STATE_DIR/daemon.json")
 	export MOGU_URL MOGU_TOKEN MOGU_SOCKET
 	export WEB_DIST="$build/dist" MOGU_DAEMON_PID="$_mogu_daemon_pid"
+	if (( stress )); then
+		export MOGU_STRESS=1
+	fi
 	if (( shots )); then
 		export SHOT_DIR="$MOGU_E2E/shots"
 		mkdir -p "$SHOT_DIR"
@@ -122,7 +127,7 @@ if (( $# )); then
 	options=()
 	for spec in "$@"; do
 		case ${spec##*/} in
-			worker.spec.mjs|tools.spec.mjs|journey.spec.mjs|summary.spec.mjs) isolate=1 ;;
+			worker.spec.mjs|tools.spec.mjs|journey.spec.mjs|summary.spec.mjs|plugin-actions.spec.mjs) isolate=1 ;;
 			*.spec.mjs) ;;
 			*) options+=("$spec"); continue ;;
 		esac

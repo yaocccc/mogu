@@ -31,6 +31,8 @@ RACE_PACKAGE_PREFIXES = (
     "internal/daemon/backend/pi/runtime",
     "internal/daemon/backend/pi/pirpc",
     "internal/daemon/backend/codex/rpc",
+    "internal/daemon/backend/agy",
+    "internal/daemon/backend/agy/store",
     "internal/client",
     "internal/secure",
 )
@@ -62,12 +64,14 @@ FIRST_RUN_EXACT = {
     "tests/first-run.sh",
     "tests/fake_rpc.py",
     "tests/fake_codex_app_server.py",
+    "tests/fake_agy_acp.py",
     "internal/daemon/testdata/handoff_pi.py",
     "internal/daemon/file_config.go",
     "internal/daemon/backends.go",
     "internal/daemon/backend/factory.go",
     "internal/daemon/backend/pi.go",
     "internal/daemon/backend/codex.go",
+    "internal/daemon/backend/agy.go",
     "cmd/mogud/init.go",
     "cmd/mogud/doctor.go",
     "cmd/mogud/args.go",
@@ -341,7 +345,7 @@ def map_go_e2e(path: str) -> list[str]:
         return ["e2e/worktrees.spec.mjs"]
     if path.startswith("internal/daemon/fs_preview"):
         return ["e2e/file-preview.spec.mjs"]
-    if path.startswith("internal/daemon/pairing") or path.startswith("internal/secure/"):
+    if path.startswith("internal/daemon/pairing") or path.startswith("internal/secure/") or path == "internal/proto/pairing.go":
         return ["e2e/secure.spec.mjs"]
     if path == "internal/daemon/context_usage.go":
         return ["e2e/context.spec.mjs"]
@@ -874,6 +878,14 @@ def build_plan(
             add_e2e_spec("e2e/codex-live.spec.mjs", f"changed {path}")
             return
 
+        if path == "tests/fake_agy_acp.py":
+            go_touched = True
+            for d in ("internal/daemon", "internal/daemon/backend/agy", "internal/daemon/backend/agy/store", "cmd/mogud"):
+                if is_buildable_go_dir(root, d):
+                    add_pkg(d, path, f"fake AGY fixture {path}", deleted=True, prod=False)
+            add_reason(first_run_reasons, f"changed {path}")
+            return
+
         if path == "internal/daemon/testdata/handoff_pi.py":
             go_touched = True
             for d in ("internal/daemon", "internal/daemon/backend/pi"):
@@ -955,10 +967,17 @@ def build_plan(
             return
 
         # Cross-module hooks for specific Go paths before general package resolution.
-        if path in ("internal/proto/proto.go", "internal/proto/routes.go", "internal/proto/pairing.go"):
+        if path in ("internal/proto/proto.go", "internal/proto/routes.go"):
             add_reason(docs_reasons, f"protocol definition {path}")
             web_test_files.add("tests/contract.test.ts")
             add_reason(web_reasons, f"protocol definition {path}")
+        elif path == "internal/proto/pairing.go":
+            add_reason(docs_reasons, f"protocol definition {path}")
+            web_test_files.update(("tests/contract.test.ts", "tests/pairing.test.ts", "tests/secure.test.ts"))
+            add_reason(web_reasons, f"pairing protocol {path}")
+        elif path == "internal/proto/apply.go":
+            web_test_files.add("tests/apply.test.ts")
+            add_reason(web_reasons, f"snapshot apply {path}")
         elif path.startswith("internal/view/") and path.endswith(".go") and not is_go_test_file(path):
             web_test_files.add("tests/contract.test.ts")
             add_reason(web_reasons, f"view DTO {path}")
@@ -1036,9 +1055,10 @@ def build_plan(
             add_reason(web_reasons, f"Web config {path}")
             return
 
-        if is_web_ts_or_vue(path) and not is_web_test_file(path):
+        if is_web_ts_or_vue(path):
             web_typecheck = True
-            web_build = True
+            if not is_web_test_file(path):
+                web_build = True
         elif path.startswith("web/src/styles/") or path.startswith("web/public/"):
             web_build = True
 

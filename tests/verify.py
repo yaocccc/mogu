@@ -14,7 +14,7 @@ for key in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKEFILES",
             "PKG", "RUN", "JOBS", "RACE", "BASE", "E2E", "PLAN", "MOGU_E2E_JOBS"):
     os.environ.pop(key, None)
 
-budget = int(os.environ["MOGU_CPUS"])
+budget = int(os.environ.get("MOGU_CPUS") or os.cpu_count() or 1)
 cores = sorted(os.sched_getaffinity(0))[:budget] if hasattr(os, "sched_getaffinity") else []
 parallel = len(cores) > 2 and shutil.which("taskset") is not None
 if not parallel:

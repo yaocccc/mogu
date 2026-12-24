@@ -55,6 +55,9 @@ want_scope() {
 }
 
 planner_args=(--race "$race_opt" --e2e "$e2e_opt")
+if ! want_scope go; then
+	planner_args+=(--no-go-list)
+fi
 if [[ -n $git_range ]]; then
 	planner_args+=(--range "$git_range")
 elif [[ -n $base_ref ]]; then

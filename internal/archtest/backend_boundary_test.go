@@ -40,7 +40,7 @@ func backendNames(t *testing.T, root fs.FS) *regexp.Regexp {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"openai", "claude", "anthropic", "gemini", "openrouter", "deepseek", "mistral", "gpt", "google"}
+	names := []string{"openai", "claude", "anthropic", "gemini", "openrouter", "deepseek", "mistral", "gpt", "google", "antigravity"}
 	for _, file := range files {
 		name := file.Name()
 		kind, ok := strings.CutSuffix(name, ".go")
@@ -182,6 +182,7 @@ func TestBackendBoundaryGuard(t *testing.T) {
 		{"ui.go", `var text = "deepseek"`, `"deepseek"`},
 		{"ui.go", `var text = "mistral"`, `"mistral"`},
 		{"ui.go", `var text = "google"`, `"google"`},
+		{"ui.go", `var text = "antigravity"`, `"antigravity"`},
 		{"ui.go", "var re = regexp.MustCompile(`\\bcodex\\b`)", `"codex"`},
 		{"ui.go", "var re = regexp.MustCompile(`\\\\bcodex\\b|\\bping\\b`)", ""},
 		{"ui.go", `func match(kind string) bool { return kind == "quartz" }`, `"quartz"`},

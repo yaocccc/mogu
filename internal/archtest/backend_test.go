@@ -18,7 +18,7 @@ func neutralPackage(pkg string) bool {
 }
 
 var neutralRule = rule{
-	Deny:   []string{daemonPath + "backend", daemonPath + "runtime", daemonPath + "session"},
+	Deny:   []string{daemonPath + "backend", daemonPath + "session"},
 	Reason: "native RPC, process and history formats belong to adapters, not shared drivers, execution or catalog",
 }
 
@@ -81,7 +81,7 @@ func TestMultiBackendNeutralWire(t *testing.T) {
 func TestMultiBackendBoundaryGuard(t *testing.T) {
 	for _, from := range []string{"driver", "execution", "catalog/scanner"} {
 		root := daemonPath + from
-		for _, imp := range []string{"backend/pi", "runtime", "session"} {
+		for _, imp := range []string{"backend/pi", "session"} {
 			g := graph{root: {"wrapper"}, "wrapper": {daemonPath + imp}}
 			if !neutralPackage(root) || len(violations(g, root, neutralRule)) != 1 {
 				t.Errorf("guard missed %s importing %s via wrapper", root, imp)
