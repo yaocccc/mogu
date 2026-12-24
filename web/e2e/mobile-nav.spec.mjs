@@ -278,159 +278,156 @@ test('phone header: title menu, new session keeps the draft, touch-sized drawer'
 })
 
 test('phone drawer follows a pull from the middle and leaves the edges to the system', async t => {
-  for (const side of ['left', 'right']) {
-    const width = 390
-    const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true, isMobile: true })
-    t.after(() => context.close())
-    await context.addInitScript(s => localStorage.setItem('mogu.web.v1:pref:sidebarSide', JSON.stringify(s)), side)
-    const page = await context.newPage()
-    await pairPage(page, server.base)
-    await input(page).waitFor()
-    const cdp = await context.newCDPSession(page)
-    // Drop the fixture's initial about:blank so Chromium's edge-back gesture can't leave the app.
-    await cdp.send('Page.resetNavigationHistory')
-    const point = (x, y = 420) => ({ x: side === 'left' ? x : width - x, y })
-    const touch = (type, ...touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
-    const drawer = page.locator('aside[aria-hidden]')
-    const settled = async open => {
-      await drawer.waitFor({ state: open ? 'visible' : 'hidden', timeout: 2000 })
-      assert.equal(await drawer.getAttribute('aria-hidden'), String(!open))
-      if (open) await waitBeforeDeadline(async () => {
-        const b = await box(drawer)
-        return Math.abs(side === 'left' ? b.x : width - b.x - b.width) < 1
-      }, 1500, 'drawer at rest')
-    }
+  const width = 390
+  const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: true, isMobile: true })
+  t.after(() => context.close())
+  const page = await context.newPage()
+  await pairPage(page, server.base)
+  await input(page).waitFor()
+  const cdp = await context.newCDPSession(page)
+  // Drop the fixture's initial about:blank so Chromium's edge-back gesture can't leave the app.
+  await cdp.send('Page.resetNavigationHistory')
+  const point = (x, y = 420) => ({ x, y })
+  const touch = (type, ...touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
+  const drawer = page.locator('aside[aria-hidden]')
+  const settled = async open => {
+    await drawer.waitFor({ state: open ? 'visible' : 'hidden', timeout: 2000 })
+    assert.equal(await drawer.getAttribute('aria-hidden'), String(!open))
+    if (open) await waitBeforeDeadline(async () => {
+      const b = await box(drawer)
+      return Math.abs(b.x) < 1
+    }, 1500, 'drawer at rest')
+  }
 
-    const middle = width / 2
-    // System back, wrong direction, and vertical scrolling must not open the drawer.
-    for (const [start, move] of [[point(12), point(160)], [point(middle), point(90)], [point(middle), point(middle + 2, 360)]]) {
-      await touch('touchStart', start)
-      await touch('touchMove', move)
-      await touch('touchMove', point(260, 340))
-      await touch('touchEnd')
-      await settled(false)
-    }
-    // A finger can move several pixels before Chromium emits its first touchmove.
-    // Check the actual drawer position while it is still below that threshold.
-    await touch('touchStart', point(middle))
-    for (const dx of [1, 3, 5, 8]) await touch('touchMove', point(middle + dx, 421))
-    await waitBeforeDeadline(async () => {
-      const r = await box(drawer)
-      return r && Math.abs((side === 'left' ? r.x + r.width : width - r.x) - 8) < 1
-    }, 1500, 'drawer follows the first 8px')
-    await touch('touchCancel')
-    await settled(false)
-
-    // A slightly diagonal start should not discard the entire horizontal pull.
-    await touch('touchStart', point(middle))
-    for (const [dx, dy] of [[1, 3], [4, 6], [10, 9], [12, 12], [24, 13], [60, 14]]) {
-      await touch('touchMove', point(middle + dx, 420 + dy))
-    }
+  const middle = width / 2
+  // System back, wrong direction, and vertical scrolling must not open the drawer.
+  for (const [start, move] of [[point(12), point(160)], [point(middle), point(90)], [point(middle), point(middle + 2, 360)]]) {
+    await touch('touchStart', start)
+    await touch('touchMove', move)
+    await touch('touchMove', point(260, 340))
     await touch('touchEnd')
-    await settled(true)
-    await page.touchscreen.tap(point(360).x, 420)
-    await settled(false)
-
-    // Below the native drag threshold a wobbly button tap must still click.
-    const trigger = await box(page.getByTestId('show-sidebar'))
-    const tap = { x: trigger.x + trigger.width / 2, y: trigger.y + trigger.height / 2 }
-    await touch('touchStart', tap)
-    await touch('touchMove', { ...tap, x: tap.x + (side === 'left' ? 7 : -7) })
-    await touch('touchEnd')
-    await settled(true)
-    await page.touchscreen.tap(point(360).x, 420)
-    await settled(false)
-
-    // A code block in the middle must still pan natively in either direction.
-    const code = await page.evaluateHandle(() => {
-      const sample = document.createElement('div')
-      sample.className = 'md'
-      sample.style.cssText = 'position:absolute;inset:40% 0 auto;z-index:1'
-      const pre = sample.appendChild(document.createElement('pre'))
-      pre.appendChild(document.createElement('code')).textContent = 'x'.repeat(300)
-      document.querySelector('main').appendChild(sample)
-      pre.scrollLeft = 500
-      return pre
-    })
-    const codeBox = await box(code)
-    const y = codeBox.y + codeBox.height / 2
-    assert.ok(await code.evaluate((el, p) => el.scrollLeft === 500 && el.contains(document.elementFromPoint(p.x, p.y)), point(middle, y)))
-    await touch('touchStart', point(middle, y))
-    await touch('touchMove', point(middle + 75, y))
-    await touch('touchMove', point(middle + 155, y))
-    await touch('touchEnd')
-    await settled(false)
-    await waitBeforeDeadline(() => code.evaluate(el => Math.abs(el.scrollLeft - 500) > 20), 1500, 'code scrolled')
-    await code.evaluate(el => el.parentElement.remove())
-
-    // Timed gestures: CDP timestamps set event.timeStamp, so speed never depends on load.
-    const swipe = async (from, steps, after = 0) => {
-      let t = Date.now() / 1000
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(from)], timestamp: t })
-      for (const [x, ms] of steps) {
-        t += ms / 1000
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(x)], timestamp: t })
-      }
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: t + after / 1000 })
-    }
-    // A quick 30px flick opens and closes; the same distance dragged slowly snaps back.
-    await swipe(middle, [[middle + 12, 16], [middle + 30, 16]], 16)
-    await settled(true)
-    await swipe(middle, [[middle - 12, 16], [middle - 30, 16]], 16)
-    await settled(false)
-    await swipe(middle, [[middle + 10, 80], [middle + 20, 200], [middle + 30, 200]], 200)
-    await settled(false)
-    // A slow pull of about 50px is enough either way.
-    await swipe(middle, [[middle + 10, 80], [middle + 30, 200], [middle + 52, 200]], 200)
-    await settled(true)
-    await swipe(middle, [[middle - 10, 80], [middle - 30, 200], [middle - 52, 200]], 200)
-    await settled(false)
-    // A sluggish first move is no pull; dragging back to the start or flicking back cancels.
-    await swipe(middle, [[middle + 40, 500]], 50)
-    await settled(false)
-    await swipe(middle, [[middle + 10, 50], [middle + 100, 150], [middle + 4, 300]], 200)
-    await settled(false)
-    await swipe(middle, [[middle + 10, 50], [middle + 90, 300], [middle + 60, 40]], 10)
-    await settled(false)
-
-    for (const [distance, end] of [[20, 'touchEnd'], [140, 'touchCancel'], [140, 'touchEnd']]) {
-      await touch('touchStart', point(middle))
-      await touch('touchMove', point(middle + distance))
-      await drawer.waitFor({ state: 'visible', timeout: 2000 })
-      const rect = await box(drawer)
-      const visible = side === 'left' ? rect.x + rect.width : width - rect.x
-      assert.ok(Math.abs(visible - distance) < 2, `${side} pull ${distance}, exposed ${visible}`)
-      const opacity = await drawer.evaluate(el => Number(getComputedStyle(el.previousElementSibling).opacity))
-      assert.ok(Math.abs(opacity - visible / rect.width) < 0.01, 'scrim follows the finger')
-      await touch(end)
-      await settled(distance > 100 && end === 'touchEnd')
-    }
-    const corners = el => {
-      const s = getComputedStyle(el)
-      return [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius]
-    }
-    assert.deepEqual(await drawer.evaluate(corners), side === 'left' ? ['0px', '16px', '0px', '16px'] : ['16px', '0px', '16px', '0px'])
-    await touch('touchStart', point(middle))
-    await touch('touchMove', point(55))
-    await touch('touchEnd')
-    await settled(false)
-    await page.getByTestId('show-sidebar').tap()
-    await settled(true)
-    await page.touchscreen.tap(point(360).x, 420)
-    await settled(false)
-
-    // Crossing the desktop breakpoint during a gesture discards the pull.
-    await touch('touchStart', point(middle))
-    await touch('touchMove', point(middle + 130))
-    await drawer.waitFor({ state: 'visible', timeout: 2000 })
-    await page.setViewportSize({ width: 1024, height: 844 })
-    await page.getByTestId('hide-sidebar').waitFor({ timeout: 3000 })
-    await touch('touchEnd')
-    assert.deepEqual(await page.locator('aside').first().evaluate(corners), Array(4).fill('0px'))
-    await page.setViewportSize({ width, height: 844 })
-    await page.getByTestId('show-sidebar').waitFor()
     await settled(false)
   }
+  // A finger can move several pixels before Chromium emits its first touchmove.
+  // Check the actual drawer position while it is still below that threshold.
+  await touch('touchStart', point(middle))
+  for (const dx of [1, 3, 5, 8]) await touch('touchMove', point(middle + dx, 421))
+  await waitBeforeDeadline(async () => {
+    const r = await box(drawer)
+    return r && Math.abs(r.x + r.width - 8) < 1
+  }, 1500, 'drawer follows the first 8px')
+  await touch('touchCancel')
+  await settled(false)
+
+  // A slightly diagonal start should not discard the entire horizontal pull.
+  await touch('touchStart', point(middle))
+  for (const [dx, dy] of [[1, 3], [4, 6], [10, 9], [12, 12], [24, 13], [60, 14]]) {
+    await touch('touchMove', point(middle + dx, 420 + dy))
+  }
+  await touch('touchEnd')
+  await settled(true)
+  await page.touchscreen.tap(point(360).x, 420)
+  await settled(false)
+
+  // Below the native drag threshold a wobbly button tap must still click.
+  const trigger = await box(page.getByTestId('show-sidebar'))
+  const tap = { x: trigger.x + trigger.width / 2, y: trigger.y + trigger.height / 2 }
+  await touch('touchStart', tap)
+  await touch('touchMove', { ...tap, x: tap.x + 7 })
+  await touch('touchEnd')
+  await settled(true)
+  await page.touchscreen.tap(point(360).x, 420)
+  await settled(false)
+
+  // A code block in the middle must still pan natively in either direction.
+  const code = await page.evaluateHandle(() => {
+    const sample = document.createElement('div')
+    sample.className = 'md'
+    sample.style.cssText = 'position:absolute;inset:40% 0 auto;z-index:1'
+    const pre = sample.appendChild(document.createElement('pre'))
+    pre.appendChild(document.createElement('code')).textContent = 'x'.repeat(300)
+    document.querySelector('main').appendChild(sample)
+    pre.scrollLeft = 500
+    return pre
+  })
+  const codeBox = await box(code)
+  const y = codeBox.y + codeBox.height / 2
+  assert.ok(await code.evaluate((el, p) => el.scrollLeft === 500 && el.contains(document.elementFromPoint(p.x, p.y)), point(middle, y)))
+  await touch('touchStart', point(middle, y))
+  await touch('touchMove', point(middle + 75, y))
+  await touch('touchMove', point(middle + 155, y))
+  await touch('touchEnd')
+  await settled(false)
+  await waitBeforeDeadline(() => code.evaluate(el => Math.abs(el.scrollLeft - 500) > 20), 1500, 'code scrolled')
+  await code.evaluate(el => el.parentElement.remove())
+
+  // Timed gestures: CDP timestamps set event.timeStamp, so speed never depends on load.
+  const swipe = async (from, steps, after = 0) => {
+    let t = Date.now() / 1000
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(from)], timestamp: t })
+    for (const [x, ms] of steps) {
+      t += ms / 1000
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(x)], timestamp: t })
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: t + after / 1000 })
+  }
+  // A quick 30px flick opens and closes; the same distance dragged slowly snaps back.
+  await swipe(middle, [[middle + 12, 16], [middle + 30, 16]], 16)
+  await settled(true)
+  await swipe(middle, [[middle - 12, 16], [middle - 30, 16]], 16)
+  await settled(false)
+  await swipe(middle, [[middle + 10, 80], [middle + 20, 200], [middle + 30, 200]], 200)
+  await settled(false)
+  // A slow pull of about 50px is enough either way.
+  await swipe(middle, [[middle + 10, 80], [middle + 30, 200], [middle + 52, 200]], 200)
+  await settled(true)
+  await swipe(middle, [[middle - 10, 80], [middle - 30, 200], [middle - 52, 200]], 200)
+  await settled(false)
+  // A sluggish first move is no pull; dragging back to the start or flicking back cancels.
+  await swipe(middle, [[middle + 40, 500]], 50)
+  await settled(false)
+  await swipe(middle, [[middle + 10, 50], [middle + 100, 150], [middle + 4, 300]], 200)
+  await settled(false)
+  await swipe(middle, [[middle + 10, 50], [middle + 90, 300], [middle + 60, 40]], 10)
+  await settled(false)
+
+  for (const [distance, end] of [[20, 'touchEnd'], [140, 'touchCancel'], [140, 'touchEnd']]) {
+    await touch('touchStart', point(middle))
+    await touch('touchMove', point(middle + distance))
+    await drawer.waitFor({ state: 'visible', timeout: 2000 })
+    const rect = await box(drawer)
+    const visible = rect.x + rect.width
+    assert.ok(Math.abs(visible - distance) < 2, `pull ${distance}, exposed ${visible}`)
+    const opacity = await drawer.evaluate(el => Number(getComputedStyle(el.previousElementSibling).opacity))
+    assert.ok(Math.abs(opacity - visible / rect.width) < 0.01, 'scrim follows the finger')
+    await touch(end)
+    await settled(distance > 100 && end === 'touchEnd')
+  }
+  const corners = el => {
+    const s = getComputedStyle(el)
+    return [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius]
+  }
+  assert.deepEqual(await drawer.evaluate(corners), ['0px', '16px', '0px', '16px'])
+  await touch('touchStart', point(middle))
+  await touch('touchMove', point(55))
+  await touch('touchEnd')
+  await settled(false)
+  await page.getByTestId('show-sidebar').tap()
+  await settled(true)
+  await page.touchscreen.tap(point(360).x, 420)
+  await settled(false)
+
+  // Crossing the desktop breakpoint during a gesture discards the pull.
+  await touch('touchStart', point(middle))
+  await touch('touchMove', point(middle + 130))
+  await drawer.waitFor({ state: 'visible', timeout: 2000 })
+  await page.setViewportSize({ width: 1024, height: 844 })
+  await page.getByTestId('hide-sidebar').waitFor({ timeout: 3000 })
+  await touch('touchEnd')
+  assert.deepEqual(await page.locator('aside').first().evaluate(corners), Array(4).fill('0px'))
+  await page.setViewportSize({ width, height: 844 })
+  await page.getByTestId('show-sidebar').waitFor()
+  await settled(false)
 })
 
 test('phone header names the machine of a session viewed from another daemon', async () => {

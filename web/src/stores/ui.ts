@@ -61,7 +61,6 @@ export const ui = reactive({
   systemDark: 'dark' as ThemeId,
   /** The concrete palette in use (theme resolved against the OS). */
   palette: 'light' as ThemeId,
-  sidebarSide: 'left' as 'left' | 'right',
   /** Wide screens: the sidebar column is hidden (saved). */
   sidebarHidden: false,
   sidebarWidth: 288,
@@ -129,7 +128,7 @@ export function applyTheme(): void {
   }
 }
 
-function preference<K extends 'sidebarSide' | 'sidebarHidden' | 'showThinking' | 'columnWidth' | 'enterNewline'>(key: K, apply?: () => void) {
+function preference<K extends 'sidebarHidden' | 'showThinking' | 'columnWidth' | 'enterNewline'>(key: K, apply?: () => void) {
   return (value: typeof ui[K]) => {
     ui[key] = value
     savePref(key, value)
@@ -137,7 +136,6 @@ function preference<K extends 'sidebarSide' | 'sidebarHidden' | 'showThinking' |
   }
 }
 
-export const setSidebarSide = preference('sidebarSide')
 /** setSidebarHidden hides or shows the sidebar column on wide screens. */
 export const setSidebarHidden = preference('sidebarHidden')
 /** Show or hide thinking in every transcript. */
@@ -171,7 +169,6 @@ export function loadUIPrefs(): void {
   const sys = loadPref<{ light?: unknown; dark?: unknown } | null>('systemThemes', null)
   ui.systemLight = isThemeId(sys?.light) && themeInfo(sys.light)?.dark === false ? sys.light : 'light'
   ui.systemDark = isThemeId(sys?.dark) && themeInfo(sys.dark)?.dark === true ? sys.dark : 'dark'
-  ui.sidebarSide = loadPref<unknown>('sidebarSide', 'left') === 'right' ? 'right' : 'left'
   ui.sidebarHidden = loadPref<unknown>('sidebarHidden', false) === true
   ui.showThinking = loadPref<unknown>('showThinking', true) !== false
   // Device capabilities only select the initial default, never a different saved preference.

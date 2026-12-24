@@ -84,13 +84,13 @@ const retry = computed(() => tab.value?.phase === 'sync-failed' && connection.st
       :icon="narrow ? 'menu' : 'sidebar'"
       :size="narrow ? 20 : 16" :stroke="narrow ? 2.4 : 1.8"
       class="pointer-events-auto flex shrink-0 items-center justify-center rounded-control hover:text-fg active:text-accent"
-      :class="narrow ? 'size-10 text-fg' : ['size-7 text-muted', ui.sidebarSide === 'right' && 'order-last']"
+      :class="narrow ? 'size-10 text-fg' : 'size-7 text-muted'"
       :title="sidebarLabel" :aria-label="sidebarLabel"
       :aria-pressed="sidebarShown"
       :data-testid="sidebarShown ? 'hide-sidebar' : 'show-sidebar'"
       @click="toggleSidebar"
     />
-    <h1 v-if="showSession" class="pointer-events-auto mr-auto min-w-0 max-md:-ml-1" :class="ui.sidebarSide === 'left' && 'md:-ml-2'" :aria-label="title">
+    <h1 v-if="showSession" class="pointer-events-auto mr-auto min-w-0 max-md:-ml-1 md:-ml-2" :aria-label="title">
       <HeaderMenu>
         <span class="min-w-0 truncate text-control font-medium" data-testid="tab-title">{{ title }}</span>
         <span

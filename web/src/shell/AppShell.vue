@@ -23,7 +23,6 @@ const loading = computed(() => {
 })
 const items = computed(() => tab.value?.snapshot?.items ?? [])
 const showInspector = computed(() => ui.inspector.length > 0)
-const sidebarRight = computed(() => ui.sidebarSide === 'right')
 const drawer = ref<HTMLElement | null>(null)
 const { progress, start: startSwipe } = useDrawerSwipe(drawer)
 const drawerVisible = computed(() => ui.drawerOpen || progress.value !== null)
@@ -61,17 +60,17 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
-  <div class="relative flex h-full overflow-hidden bg-bg text-fg" :class="sidebarRight && 'flex-row-reverse'" @touchstart.capture.passive="startSwipe">
+  <div class="relative flex h-full overflow-hidden bg-bg text-fg" @touchstart.capture.passive="startSwipe">
     <!-- Sidebar: a column on wide screens, a drawer in narrow windows. -->
     <template v-if="!narrow && !ui.sidebarHidden">
-      <aside class="h-full shrink-0 overflow-hidden border-line bg-panel" :class="sidebarRight ? 'border-l' : 'border-r'" :style="{ width: ui.sidebarWidth + 'px' }">
+      <aside class="h-full shrink-0 overflow-hidden border-r border-line bg-panel" :style="{ width: ui.sidebarWidth + 'px' }">
         <Region id="sidebar" single />
       </aside>
       <PaneResizer
         :width="ui.sidebarWidth"
         :min="PANE.sidebar.min"
         :max="PANE.sidebar.max"
-        :edge="sidebarRight ? 'left' : 'right'"
+        edge="right"
         :label="t('Sidebar width', '侧栏宽度')"
         data-pane="sidebar"
         @resize="(w) => setPaneWidth('sidebar', w)"
@@ -87,12 +86,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
       />
       <aside
         ref="drawer"
-        class="absolute inset-y-0 z-40 w-[80%] max-w-[20rem] overflow-hidden bg-panel transition-[translate,visibility] duration-200"
-        :class="[
-          sidebarRight ? 'right-0 rounded-l-2xl' : 'left-0 rounded-r-2xl',
-          drawerVisible ? 'visible translate-x-0 shadow-pop' : sidebarRight ? 'invisible translate-x-full' : 'invisible -translate-x-full',
-        ]"
-        :style="progress !== null ? { translate: `${(sidebarRight ? 1 : -1) * (1 - progress) * 100}%`, transition: 'none' } : undefined"
+        class="absolute inset-y-0 left-0 z-40 w-[80%] max-w-[20rem] overflow-hidden rounded-r-2xl bg-panel transition-[translate,visibility] duration-200"
+        :class="drawerVisible ? 'visible translate-x-0 shadow-pop' : 'invisible -translate-x-full'"
+        :style="progress !== null ? { translate: `${-(1 - progress) * 100}%`, transition: 'none' } : undefined"
         :aria-hidden="!ui.drawerOpen"
       >
         <Region id="sidebar" single />
@@ -133,13 +129,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           :width="ui.inspectorWidth"
           :min="PANE.inspector.min"
           :max="PANE.inspector.max"
-          :edge="sidebarRight ? 'right' : 'left'"
+          edge="left"
           :label="t('Details width', '详情面板宽度')"
           data-pane="inspector"
           @resize="(w) => setPaneWidth('inspector', w)"
           @reset="resetPaneWidth('inspector')"
         />
-        <aside class="h-full shrink-0 overflow-hidden border-line bg-surface" :class="sidebarRight ? 'border-r' : 'border-l'" :style="{ width: ui.inspectorWidth + 'px' }">
+        <aside class="h-full shrink-0 overflow-hidden border-l border-line bg-surface" :style="{ width: ui.inspectorWidth + 'px' }">
           <Region id="inspector" single />
         </aside>
       </template>
