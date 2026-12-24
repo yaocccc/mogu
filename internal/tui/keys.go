@@ -407,6 +407,9 @@ func (m *Model) editKey(t *tab, k tea.KeyPressMsg, ch string) tea.Cmd {
 		t.recall = -1
 		if strings.TrimSpace(t.editor.Value()) == "" {
 			t.handoffDraft = false
+			if t.draftOnly() && !t.sending && !t.creating {
+				t.handoffBackend = ""
+			}
 		}
 	}
 	return tea.Batch(cmd, m.updateCompletion(t))

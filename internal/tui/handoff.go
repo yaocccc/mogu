@@ -21,12 +21,15 @@ func (m *Model) openHandoffCommand(arg string) tea.Cmd {
 }
 
 // openHandoffPicker lists other ready backend instances for /handoff; choosing
-// one prepares a sanitized draft via session.handoff and opens it in a new
-// independent draft tab without modifying the source session.
+// one prepares a sanitized draft via session.handoff and fills the New session
+// draft without modifying the source session.
 func (m *Model) openHandoffPicker() tea.Cmd {
 	t := m.cur
 	if t == nil {
 		return nil
+	}
+	if m.workspace != nil {
+		return m.warn(m.tr("Return to the workspace before preparing a handoff", "请先切回工作区后再准备交接"))
 	}
 	if t.session == "" {
 		return m.warn(m.tr("A draft does not need a handoff; choose the target backend in /model", "草稿无需交接，请直接在 /model 中选择目标后端"))
@@ -102,6 +105,9 @@ func (m *Model) requestHandoff(t *tab, targetBackend string) tea.Cmd {
 	if t == nil || t.handoffing {
 		return nil
 	}
+	if m.workspace != nil {
+		return m.warn(m.tr("Return to the workspace before preparing a handoff", "请先切回工作区后再准备交接"))
+	}
 	if t.session == "" {
 		return m.warn(m.tr("A draft does not need a handoff; choose the target backend in /model", "草稿无需交接，请直接在 /model 中选择目标后端"))
 	}
@@ -156,6 +162,54 @@ func (m *Model) handoffTargetRoute(cwd, fallbackCwd, backendID string) (string, 
 	return "", ""
 }
 
+func (m *Model) hasDraftInput() bool {
+	d := m.newEditor()
+	return d != nil && (strings.TrimSpace(d.editor.Value()) != "" || len(d.images) > 0)
+}
+
+func (m *Model) applyHandoffDraft(source *tab, v proto.SessionHandoffResult, focus bool) tea.Cmd {
+	if m.workspace != nil {
+		return m.warn(m.tr("Return to the workspace before preparing a handoff", "请先切回工作区后再准备交接"))
+	}
+	sourceCwd := ""
+	if source != nil {
+		sourceCwd = source.cwd
+	}
+	cwd := cmp.Or(v.Cwd, sourceCwd)
+	project := cmp.Or(v.ProjectCwd, cwd)
+	var projCmd tea.Cmd
+	if project != "" && project != m.opts.Cwd {
+		if i := workspaceProject(m.projects, project); i >= 0 {
+			m.selected = refOf(m.projects[i])
+		}
+		projCmd = m.setProject(project)
+	}
+	nt := m.composer()
+	nt.clearImages()
+	nt.draftRoute, nt.draftThinking = "", ""
+	nt.setDraftTarget(project, cwd)
+	nt.handoffBackend = v.TargetBackend
+	if route, thinking := m.handoffTargetRoute(cwd, sourceCwd, v.TargetBackend); route != "" {
+		nt.draftRoute, nt.draftThinking = route, thinking
+	}
+	nt.setDraft(v.Text)
+	nt.handoffDraft = true
+	nt.recall = -1
+	if source != nil && m.byID(source.id) == source && strings.TrimSpace(source.editor.Value()) == "/handoff" {
+		source.setDraft("")
+	}
+	var preview tea.Cmd
+	if (m.previews[cwd] == nil || nt.draftRoute == "") && m.conn != nil {
+		preview = m.requestPreview(cwd)
+	}
+	if focus {
+		m.notice(m.tr("Handoff draft ready · review and send explicitly when ready", "交接草稿已准备 · 请核对后手动发送"))
+		return tea.Batch(projCmd, m.activate(nt), preview)
+	}
+	m.notice(m.tr("Handoff draft ready in New session · open it when ready", "交接草稿已准备在「新会话」中 · 切换后可核对发送"))
+	return tea.Batch(projCmd, preview)
+}
+
 func (m *Model) handoffReady(r request, v proto.SessionHandoffResult) tea.Cmd {
 	t := m.handoffOwner(r)
 	if t == nil {
@@ -164,36 +218,23 @@ func (m *Model) handoffReady(r request, v proto.SessionHandoffResult) tea.Cmd {
 	if v.TargetBackend == "" || (r.model != "" && v.TargetBackend != r.model) || strings.TrimSpace(v.Text) == "" {
 		return m.warn(m.handoffReason(proto.HandoffUnverified, ""))
 	}
-	cwd := cmp.Or(v.Cwd, t.cwd)
-	nt := m.addTab(cwd)
-	nt.explicit = true
-	nt.order = m.newOrder()
-	nt.handoffBackend = v.TargetBackend
-	if v.ProjectCwd != "" && v.ProjectCwd != cwd {
-		nt.projectCwd = v.ProjectCwd
+	inPlace := m.cur == t
+	if !m.hasDraftInput() {
+		return m.applyHandoffDraft(t, v, inPlace)
 	}
-	if route, thinking := m.handoffTargetRoute(cwd, t.cwd, v.TargetBackend); route != "" {
-		nt.draftRoute, nt.draftThinking = route, thinking
+	if !inPlace {
+		return m.warn(m.tr("New session already has an unsent draft · handoff not applied", "「新会话」已有未发送草稿 · 未覆盖交接草稿"))
 	}
-	nt.setDraft(v.Text)
-	nt.handoffDraft = true
-	if strings.TrimSpace(t.editor.Value()) == "/handoff" {
-		t.setDraft("")
-	}
-	var preview tea.Cmd
-	if (m.previews[cwd] == nil || nt.draftRoute == "") && m.conn != nil {
-		preview = m.requestPreview(cwd)
-	}
-	if m.cur == t {
-		m.notice(m.tr("Handoff draft ready · review and send explicitly when ready", "交接草稿已准备 · 请核对后手动发送"))
-		if preview != nil {
-			return tea.Batch(m.activate(nt), preview)
-		}
-		return m.activate(nt)
-	}
-	nt.unread = true
-	m.notice(m.tr("Handoff draft ready in a new tab · switch when ready", "交接草稿已在新标签准备就绪 · 就绪后可切换查看"))
-	return preview
+	p := m.confirm(
+		t.session,
+		m.tr("Overwrite existing draft?", "覆盖现有草稿？"),
+		m.tr("New session already has an unsent draft. Replace it with the handoff draft?", "「新会话」已有未发送草稿，是否用交接草稿覆盖？"),
+		func(m *Model) tea.Cmd { return m.applyHandoffDraft(t, v, true) },
+	)
+	p.tag = "handoff-overwrite"
+	p.selected = 1
+	p.options[0].label = m.tr("Overwrite", "覆盖")
+	return nil
 }
 
 func (m *Model) handoffFailed(r request, e *proto.Error) {

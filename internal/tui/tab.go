@@ -264,6 +264,9 @@ func (t *tab) setDraft(text string) {
 	t.editor.SetValue(text)
 	if strings.TrimSpace(text) == "" {
 		t.handoffDraft = false
+		if t.draftOnly() && !t.sending && !t.creating {
+			t.handoffBackend = ""
+		}
 	}
 }
 

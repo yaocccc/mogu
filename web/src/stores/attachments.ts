@@ -1,4 +1,4 @@
-import { shallowReactive } from 'vue'
+import { ref, shallowReactive } from 'vue'
 import type { Image } from '@/protocol/types'
 import { connection } from './connection'
 import type { Tab } from './sessions'
@@ -21,8 +21,13 @@ export function attachmentKey(tab: Tab) {
   if (tab.session || tab.summary) return imageKey('handle', tab.id)
   return tab.creationId ? imageKey('creation', tab.creationId) : imageKey('draft', '')
 }
+export const draftImagesReset = ref(0)
 export function hasDraftImages() {
   return memoryImages.has(imageKey('draft', ''))
+}
+export function clearDraftImages() {
+  memoryImages.delete(imageKey('draft', ''))
+  draftImagesReset.value++
 }
 export function hasCreationImages(id: string) {
   return memoryImages.has(imageKey('creation', id))

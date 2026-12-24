@@ -116,7 +116,7 @@ Mogu 将三种寿命不同的对象严格拆开：
 
 逻辑会话永久归属单一后端实例；跨实例的 `session.submit` 一律返回 `unavailable/handoff_required`。显式交接草稿由 `internal/daemon/handoff` 与 `internal/daemon/native_handoff.go` 通过只读 `session.handoff` 实现：
 
-- 准备交接仅读取源会话经核验一致的历史快照，向客户端返回长度受限且经净化的 Markdown 草稿（默认 `32 KiB`，可通过 `handoff.maxBytes` 配置），由客户端打开独立可编辑草稿标签待用户核对后显式提交。
+- 准备交接仅读取源会话经核验一致的历史快照，向客户端返回长度受限且经净化的 Markdown 草稿（默认 `32 KiB`，可通过 `handoff.maxBytes` 配置），由客户端填入「新会话」草稿（已有未发送草稿时提醒确认取消或覆盖）待用户核对后显式提交。
 - `session.handoff` 绝不启动目标写者、不提交 prompt、不迁移排队输入，也不修改源会话。自动脱敏凭据并将存在歧义的消息替换为 `[redacted]`。详见[交接摘要](protocol.zh-CN.md#交接摘要)。
 
 ### 空闲写者回收

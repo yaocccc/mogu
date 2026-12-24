@@ -3,7 +3,7 @@ import { once } from '@/lib/once'
 import type { Command } from '@/protocol/types'
 import { connection, onReset } from '@/stores/connection'
 import { discoverCommands, getTab, sessionAction, sessions, tabMeta, type Tab } from '@/stores/sessions'
-import { attachmentKey, forgetSessionImages, memoryImages, type Attachment } from '@/stores/attachments'
+import { attachmentKey, draftImagesReset, forgetSessionImages, memoryImages, type Attachment } from '@/stores/attachments'
 import { returned } from '@/stores/queuedInput'
 import { localId } from '@/lib/id'
 import { nativeSpeeds, nextRoute, rememberSpeed } from '@/stores/routes'
@@ -117,6 +117,13 @@ export const installComposerState = once(() => {
       } else if (memoryImages.has(key)) composer.attachments[id] = memoryImages.get(key)!
     }
   }, { immediate: true, flush: 'sync' })
+  watch(draftImagesReset, () => {
+    for (const tab of sessions.tabs) {
+      if (!tab.logicalId && !tab.file && !tab.session && !tab.summary && !tab.creationId) {
+        delete composer.attachments[tab.id]
+      }
+    }
+  }, { flush: 'sync' })
   watch(
     () => sessions.tabs.map((t) => t.id).join(','),
     () => {

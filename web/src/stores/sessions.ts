@@ -11,7 +11,7 @@ import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseM
 import type { DaemonInfo, SessionInfo, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
-import { knownSummaryTitle } from '@/lib/format'
+import { knownSummaryTitle, trimDir } from '@/lib/format'
 import { localId } from '@/lib/id'
 import { remember } from '@/lib/recent'
 import { tryWriteJSON } from '@/lib/storage'
@@ -20,9 +20,9 @@ import { daemon, initialLive, liveByLogicalId, liveSession, pluginCommands, wasP
 import { loadPref, prefKey } from './prefs'
 import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
-import { hasCreationImages, hasDraftImages, hasSessionImages } from './attachments'
+import { clearDraftImages, hasCreationImages, hasDraftImages, hasSessionImages } from './attachments'
 import { toast, ui } from './ui'
-import { chatCwd, pinned, workspace } from './workspace'
+import { chatCwd, pinned, selectProject, setCwd, workspace } from './workspace'
 
 const VIEWS_KEY = 'views:v3'
 
@@ -336,6 +336,7 @@ function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
     snapshot: null,
     draft: saved?.draft ?? '',
     handoff: saved?.handoff || undefined,
+    handoffBackend: saved?.handoffBackend || undefined,
     pending: '',
     sending: false,
     unread: false,
@@ -432,7 +433,7 @@ function releaseCreation(tab: Tab) {
   // it to New while that workspace is unchanged and no project supersedes it.
   const cwd = chatCwd()
   const moved = draftProject(tab) !== cwd && (workspace.project || rt(tab).defaultAtCreation !== cwd)
-  if (tab.handoffBackend || moved || freshDraft.value || stash.fresh || !saved || saved.fresh || hasDraftImages()) tab.creationReleased = true
+  if (moved || freshDraft.value || stash.fresh || !saved || saved.fresh || hasDraftImages()) tab.creationReleased = true
   else tab.creationId = undefined
 }
 
@@ -490,9 +491,18 @@ export function startDraft(): void {
   })
 }
 
+/** Reports whether the New session draft currently holds unsent text or images. */
+export function hasDraftInput(): boolean {
+  const current = freshDraft.value
+  if (current) {
+    return editable(current) ? !!current.draft.trim() || hasDraftImages() : !!stash.fresh?.draft.trim()
+  }
+  return !!stash.fresh?.draft.trim() || hasDraftImages()
+}
+
 /**
- * Open an independent editable draft prepared by explicit session.handoff.
- * Never overwrites the daemon's fresh New session draft or the source tab.
+ * Populate this daemon's New session draft with a sanitized handoff prepared
+ * by explicit session.handoff. Never modifies the source session.
  */
 export function openHandoffDraft(init: {
   cwd: string
@@ -502,17 +512,23 @@ export function openHandoffDraft(init: {
   targetBackend: string
   background?: boolean
 }): Tab {
-  const tab = addTab({
-    cwd: init.cwd || chatCwd(),
-    ...(init.projectCwd && init.projectCwd !== init.cwd ? { projectCwd: init.projectCwd } : {}),
-    draft: init.draft,
-    staged: init.staged ? { ...init.staged } : {},
-    handoffBackend: init.targetBackend,
-    handoff: true,
-    creationId: localId('draft'),
-    creationReleased: true,
-    unread: !!init.background,
-  })
+  const targetCwd = init.cwd || chatCwd()
+  const targetProjectCwd = init.projectCwd || targetCwd
+  if (!pinned.value && targetProjectCwd && trimDir(targetProjectCwd) !== trimDir(chatCwd())) {
+    const matched = daemon.projects.find(p => trimDir(p.cwd) === trimDir(targetProjectCwd))
+    if (matched) selectProject(matched)
+    else setCwd(targetProjectCwd)
+  }
+  const tab = ensureDraft(targetProjectCwd || chatCwd())
+  clearDraftImages()
+  tab.cwd = targetCwd
+  if (init.projectCwd && init.projectCwd !== targetCwd) tab.projectCwd = init.projectCwd
+  else delete tab.projectCwd
+  tab.draft = init.draft
+  tab.staged = init.staged ? { ...init.staged } : {}
+  tab.handoffBackend = init.targetBackend
+  tab.handoff = true
+  tab.unread = !!init.background
   if (!init.background) activate(tab.id)
   persist()
   if (!init.background) {
@@ -855,7 +871,10 @@ export function setDraft(id: string, text: string): void {
   const tab = getTab(id)
   if (!tab) return
   tab.draft = text
-  if (!text.trim()) delete tab.handoff
+  if (!text.trim()) {
+    delete tab.handoff
+    delete tab.handoffBackend
+  }
 }
 
 /** Help and completion discover commands only on explicit user input. */
@@ -1612,7 +1631,6 @@ function persist(removed?: Set<string>): void {
       if (hasDraft(data) || hasCreationImages(tab.creationId)) {
         creations.push({
           cwd: tab.cwd, projectCwd: tab.projectCwd, id: tab.creationId,
-          ...(tab.handoffBackend ? { handoffBackend: tab.handoffBackend } : {}),
           released: tab.creationReleased, data,
         })
       }
@@ -1660,8 +1678,8 @@ function restore(info: DaemonInfo): void {
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
     stash.fresh = saved?.fresh
-    for (const {cwd, projectCwd, id, handoffBackend, released, data} of saved?.creations ?? []) {
-      addTab({ cwd, ...(projectCwd && { projectCwd }), ...(handoffBackend && { handoffBackend }), creationId: id, creationReleased: released }, data)
+    for (const {cwd, projectCwd, id, released, data} of saved?.creations ?? []) {
+      addTab({ cwd, ...(projectCwd && { projectCwd }), creationId: id, creationReleased: released }, data)
     }
     const host = [...activeHosts.values()].find(h => h.url === connection.url)
     const list = host?.list

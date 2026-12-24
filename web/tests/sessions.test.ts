@@ -362,11 +362,15 @@ describe('native handoff', () => {
     expect(ui.ui.toasts.at(-1)?.text).toMatch(/\/handoff/)
   })
 
-  it('opens an independent editable handoff draft without touching the source session or fresh New draft', async () => {
+  it('fills the single New session draft in place without creationId, RouteStatus clutter, or touching the source', async () => {
     const { store, tab, sock } = await ready()
+    const { composer, installComposerState, updateImages } = await import('@/features/composer/state')
+    installComposerState()
     tab.draft = 'source unsent'
     const fresh = store.newDraft('/project')
-    fresh.draft = 'fresh unsent'
+    fresh.draft = 'old unsent'
+    updateImages(fresh, [{ id: 'img-1', name: 'a.png', size: 3, data: 'AQID', mimeType: 'image/png' }])
+    expect(store.hasDraftInput()).toBe(true)
     store.activate(tab.id)
 
     const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\n'
@@ -376,19 +380,36 @@ describe('native handoff', () => {
       staged: { routeId: target.routeId, thinking: 'high' },
       targetBackend: target.backendId,
     })
-    expect(store.activeTab.value).toBe(drafted)
+    expect(drafted).toBe(fresh)
+    expect(store.activeTab.value).toBe(fresh)
     expect(store.isDraft(drafted)).toBe(true)
-    expect(drafted.id).not.toBe(tab.id)
-    expect(drafted.id).not.toBe(fresh.id)
-    expect(drafted.creationReleased).toBe(true)
+    expect(drafted.creationId).toBeUndefined()
     expect(drafted.draft).toBe(handoffText)
+    expect(composer.attachments[drafted.id] ?? []).toEqual([])
     expect(drafted.staged).toEqual({ routeId: target.routeId, thinking: 'high' })
     expect(drafted.handoffBackend).toBe(target.backendId)
+    expect(drafted.handoff).toBe(true)
     expect(tab.draft).toBe('source unsent')
     expect(tab.logicalId).toBe('A')
-    expect(fresh.draft).toBe('fresh unsent')
     expect(sock().methods()).not.toContain(Methods.SessionNew)
     expect(sock().methods()).not.toContain(Methods.SessionSubmit)
+
+    // RouteStatus must show neither "Start a separate blank session" nor "Open handoff draft".
+    const draftStatus = await mountRouteStatus(drafted)
+    expect(draftStatus.text()).not.toContain('Start a separate blank session')
+    expect(draftStatus.text()).not.toContain('Open handoff draft')
+    draftStatus.unmount()
+
+    store.activate(tab.id)
+    const sourceStatus = await mountRouteStatus(tab)
+    expect(sourceStatus.text()).not.toContain('Open handoff draft')
+    sourceStatus.unmount()
+
+    // Clearing the draft text resets handoff metadata so New session returns to a plain blank draft.
+    store.setDraft(drafted.id, '')
+    expect(drafted.handoff).toBeUndefined()
+    expect(drafted.handoffBackend).toBeUndefined()
+    expect(store.hasDraftInput()).toBe(false)
   })
 
   it('preserves handoff target across browser pages and blocks send instead of falling back to default backend', async () => {
@@ -405,25 +426,26 @@ describe('native handoff', () => {
     // Simulate another browser tab/page with a fresh routeOwner.
     sessionStorage.clear()
     const other = await setup({}, true)
-    const restored = other.store.sessions.tabs.find(t => t.draft === handoffText)
-    expect(restored).toBeDefined()
-    expect(restored!.staged.routeId).toBeUndefined()
-    expect(restored!.handoffBackend).toBe(target.backendId)
+    const restored = other.store.newDraft('/project')
+    expect(restored.draft).toBe(handoffText)
+    expect(restored.staged.routeId).toBeUndefined()
+    expect(restored.handoffBackend).toBe(target.backendId)
+    expect(restored.handoff).toBe(true)
 
     // When target backend is unavailable in preview (defaultRoute points to source),
     // sending must be blocked without creating a session on source.
-    other.store.activate(restored!.id)
-    await declareModels(restored!, [source], source.routeId)
-    const blocked = other.store.send(restored!.id, handoffText + 'follow up')
+    other.store.activate(restored.id)
+    await declareModels(restored, [source], source.routeId)
+    const blocked = other.store.send(restored.id, handoffText + 'follow up')
     expect(await blocked).toBe(false)
     expect(other.sock().methods()).not.toContain(Methods.SessionNew)
-    expect(restored!.draft).toBe(handoffText + 'follow up')
+    expect(restored.draft).toBe(handoffText + 'follow up')
     expect(other.ui.ui.toasts.at(-1)?.text).toMatch(/\/model/)
 
     // When target backend becomes available again (even while defaultRoute is still source),
     // sending explicitly creates the session on target backend.
-    await declareModels(restored!, [source, target], source.routeId)
-    const sent = other.store.send(restored!.id, handoffText + 'follow up')
+    await declareModels(restored, [source, target], source.routeId)
+    const sent = other.store.send(restored.id, handoffText + 'follow up')
     const createdReq = other.pending(Methods.SessionNew)
     expect(createdReq?.params).toMatchObject({ routeId: target.routeId })
     await other.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
@@ -432,11 +454,11 @@ describe('native handoff', () => {
     expect(firstSubmit.handoff).toBe(true)
     await other.reply(Methods.SessionSubmit, { operationId: firstSubmit.operationId, logicalId: 'B', state: 'accepted', seq: 5 })
     expect(await sent).toBe(true)
-    expect(restored!.handoffBackend).toBeUndefined()
+    expect(restored.handoffBackend).toBeUndefined()
 
     // Second ordinary turn on the created session must not pass handoff=true.
-    await declareModels(restored!, [target])
-    const follow = other.store.send(restored!.id, 'normal follow-up')
+    await declareModels(restored, [target])
+    const follow = other.store.send(restored.id, 'normal follow-up')
     const secondSubmit = other.pending(Methods.SessionSubmit)!.params as { operationId: string; handoff?: boolean }
     expect(secondSubmit.handoff).toBeUndefined()
     await other.reply(Methods.SessionSubmit, { operationId: secondSubmit.operationId, logicalId: 'B', state: 'accepted', seq: 6 })
@@ -457,10 +479,9 @@ describe('native handoff', () => {
     expect(await ordinarySend).toBe(true)
   })
 
-  it('opens a background handoff draft without stealing active tab or input focus', async () => {
+  it('fills New session draft in background without stealing active tab or input focus', async () => {
     const { store, tab, ui } = await ready()
-    const other = store.newDraft('/project')
-    store.activate(other.id)
+    store.activate(tab.id)
     const focusBefore = ui.ui.inputFocus
     const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\n'
     const drafted = store.openHandoffDraft({
@@ -470,13 +491,14 @@ describe('native handoff', () => {
       targetBackend: target.backendId,
       background: true,
     })
-    expect(store.activeTab.value).toBe(other)
+    expect(store.activeTab.value).toBe(tab)
     expect(ui.ui.inputFocus).toBe(focusBefore)
-    expect(drafted.unread).toBe(true)
+    expect(drafted.creationId).toBeUndefined()
+    expect(drafted.draft).toBe(handoffText)
     expect(tab.logicalId).toBe('A')
   })
 
-  it('preserves handoff target and metadata across a blocked send, post-create failure, reload, and queuedInput recovery', async () => {
+  it('preserves handoff target and metadata across a blocked send, session.new refusal, post-create failure, reload, and queuedInput recovery', async () => {
     const first = await setup({}, true)
     const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\ncontinue'
     const drafted = first.store.openHandoffDraft({
@@ -486,37 +508,45 @@ describe('native handoff', () => {
       targetBackend: target.backendId,
     })
 
-    // 1. A missing target must leave the dedicated handoff draft intact.
-    const draftId = drafted.creationId
+    // 1. A missing target must leave the New draft intact with no creationId.
     await declareModels(drafted, [source], source.routeId)
     const blocked = first.store.send(drafted.id, handoffText)
     expect(first.pending(Methods.SessionNew)).toBeUndefined()
     expect(await blocked).toBe(false)
-    expect(drafted.creationId).toBeTruthy()
-    expect(drafted.creationId).toBe(draftId)
+    expect(drafted.creationId).toBeUndefined()
     expect(drafted.receipt).toBeUndefined()
-    expect(drafted.creationReleased).toBe(true)
     expect(drafted.handoffBackend).toBe(target.backendId)
     expect(drafted.handoff).toBe(true)
+
+    // 1b. A pre-write session.new refusal returns to New draft without creationId while preserving handoff metadata.
+    await declareModels(drafted, [source, target], source.routeId)
+    const refusedCreate = first.store.send(drafted.id, handoffText)
+    await first.fail(Methods.SessionNew, 'unavailable', 'reconciliation_required')
+    expect(await refusedCreate).toBe(false)
+    expect(drafted.creationId).toBeUndefined()
+    expect(drafted.handoffBackend).toBe(target.backendId)
+    expect(drafted.handoff).toBe(true)
+    expect(drafted.draft).toBe(handoffText)
     first.connection.disconnect()
 
     const afterBlockedSend = await setup({}, true)
-    const restoredDraft = afterBlockedSend.store.sessions.tabs.find(t => t.draft === handoffText)
-    expect(restoredDraft?.handoffBackend).toBe(target.backendId)
-    expect(restoredDraft?.handoff).toBe(true)
+    const restoredDraft = afterBlockedSend.store.newDraft('/project')
+    expect(restoredDraft.draft).toBe(handoffText)
+    expect(restoredDraft.handoffBackend).toBe(target.backendId)
+    expect(restoredDraft.handoff).toBe(true)
 
     // 2. session.new succeeds, then session.subscribe fails before first submit:
     // logical session draft must persist handoff=true across reload.
-    afterBlockedSend.store.activate(restoredDraft!.id)
-    await declareModels(restoredDraft!, [source, target], source.routeId)
-    const subscribeFails = afterBlockedSend.store.send(restoredDraft!.id, handoffText)
+    afterBlockedSend.store.activate(restoredDraft.id)
+    await declareModels(restoredDraft, [source, target], source.routeId)
+    const subscribeFails = afterBlockedSend.store.send(restoredDraft.id, handoffText)
     await afterBlockedSend.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
     await afterBlockedSend.fail(Methods.SessionSubscribe, 'unavailable')
     expect(await subscribeFails).toBe(false)
-    expect(restoredDraft!.logicalId).toBe('B')
-    expect(restoredDraft!.draft).toBe(handoffText)
-    expect(restoredDraft!.handoff).toBe(true)
-    expect(restoredDraft!.handoffBackend).toBeUndefined()
+    expect(restoredDraft.logicalId).toBe('B')
+    expect(restoredDraft.draft).toBe(handoffText)
+    expect(restoredDraft.handoff).toBe(true)
+    expect(restoredDraft.handoffBackend).toBeUndefined()
     afterBlockedSend.connection.disconnect()
 
     const afterReload = await setup({}, true)

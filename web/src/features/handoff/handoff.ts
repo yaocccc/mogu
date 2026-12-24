@@ -12,9 +12,11 @@ import {
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
 import { disambiguateLabels, preferredThinking, routeLabel as oneLine } from '@/stores/routes'
-import { activeTab, getTab, openHandoffDraft, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
+import { activeTab, getTab, hasDraftInput, openHandoffDraft, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
 import type { Staged } from '@/stores/sessionViews'
-import { toast } from '@/stores/ui'
+import { openLayer, toast } from '@/stores/ui'
+import { pinned } from '@/stores/workspace'
+import { ConfirmDialog } from '@/ui'
 import { messages, t } from '@/lib/i18n'
 
 /** Session views (by local id) with a handoff preparation in flight. */
@@ -72,6 +74,9 @@ export function hasHandoffSource(tab: Tab): boolean {
 }
 
 export function cannotHandoff(tab: Tab | null | undefined): string {
+  if (pinned.value) {
+    return t('Return to the workspace before preparing a handoff', '请先切回工作区后再准备交接')
+  }
   if (!tab || !tab.session) {
     return t('A draft does not need a handoff; choose the target backend in /model', '草稿无需交接，请直接在 /model 中选择目标后端')
   }
@@ -116,6 +121,8 @@ export interface HandoffDeps {
   call: (method: typeof Methods.SessionHandoff, params: SessionHandoffParams) => Promise<SessionHandoffResult>
   online: () => boolean
   openDraft: typeof openHandoffDraft
+  hasDraft: () => boolean
+  confirmOverwrite: (onConfirm: () => void) => void
   notify: typeof toast
 }
 
@@ -123,13 +130,23 @@ const realDeps: HandoffDeps = {
   call: (m, p) => call(m, p),
   online: isOpen,
   openDraft: openHandoffDraft,
+  hasDraft: hasDraftInput,
+  confirmOverwrite: (onConfirm) => {
+    openLayer(ConfirmDialog, {
+      title: t('Overwrite existing draft?', '覆盖现有草稿？'),
+      message: t('New session already has an unsent draft. Replace it with the handoff draft?', '「新会话」已有未发送草稿，是否用交接草稿覆盖？'),
+      confirm: t('Overwrite', '覆盖'),
+      defaultCancel: true,
+      run: onConfirm,
+    })
+  },
   notify: toast,
 }
 
 /**
- * Prepares a sanitized Markdown draft via session.handoff and opens it in a new
- * independent draft tab. Never starts a destination writer, sends a prompt, or
- * modifies the source session.
+ * Prepares a sanitized Markdown draft via session.handoff and populates the
+ * New session draft. Prompts before overwriting an existing unsent draft.
+ * Never starts a destination writer, sends a prompt, or modifies the source.
  */
 export async function requestHandoff(
   tab: Tab,
@@ -161,12 +178,25 @@ export async function requestHandoff(
     }
     const staged = pickHandoffRoute(catalog, v.targetBackend)
     const background = activeTab.value !== current
-    deps.openDraft({ cwd: v.cwd || current.cwd, projectCwd: v.projectCwd, draft: v.text, staged, targetBackend: v.targetBackend, background })
-    if (current.draft.trim() === '/handoff') setDraft(current.id, '')
-    if (background) {
-      deps.notify('info', t('Handoff draft ready in background · open it when ready', '交接草稿已在后台准备就绪 · 就绪后可切换打开'))
+    const apply = (bg: boolean) => {
+      if (pinned.value) {
+        deps.notify('warning', t('Return to the workspace before preparing a handoff', '请先切回工作区后再准备交接'))
+        return
+      }
+      deps.openDraft({ cwd: v.cwd || current.cwd, projectCwd: v.projectCwd, draft: v.text, staged, targetBackend: v.targetBackend, background: bg })
+      if (getTab(id) === current && current.draft.trim() === '/handoff') setDraft(current.id, '')
+      if (bg) {
+        deps.notify('info', t('Handoff draft ready in New session · open it when ready', '交接草稿已准备在「新会话」中 · 切换后可核对发送'))
+      } else {
+        deps.notify('success', t('Handoff draft ready · review and send explicitly when ready', '交接草稿已准备 · 请核对后手动发送'))
+      }
+    }
+    if (!deps.hasDraft()) {
+      apply(background)
+    } else if (background) {
+      deps.notify('warning', t('New session already has an unsent draft · handoff not applied', '「新会话」已有未发送草稿 · 未覆盖交接草稿'))
     } else {
-      deps.notify('success', t('Handoff draft ready · review and send explicitly when ready', '交接草稿已准备 · 请核对后手动发送'))
+      deps.confirmOverwrite(() => apply(false))
     }
     return v
   } catch (e) {
