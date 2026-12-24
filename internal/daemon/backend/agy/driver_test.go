@@ -51,11 +51,11 @@ func waitForEvent(t *testing.T, b driver.Binding, timeout time.Duration, pred fu
 }
 
 func TestStartupArgs(t *testing.T) {
-	got, err := agy.StartupArgs([]string{"--disable-telemetry", "--sandbox", "--process-per-session", "--agent", "custom", "--agent=other"})
+	got, err := agy.StartupArgs([]string{"--disable-telemetry", "--sandbox"})
 	if err != nil {
 		t.Fatalf("valid args failed: %v", err)
 	}
-	want := []string{"--disable-telemetry", "--sandbox", "--process-per-session", "--agent", "custom", "--agent", "other"}
+	want := []string{"--disable-telemetry", "--sandbox"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v want %v", got, want)
 	}
@@ -68,8 +68,8 @@ func TestStartupArgs(t *testing.T) {
 		{"--model", "gemini-4-neon"},
 		{"--mode", "auto"},
 		{"--sandbox=true"},
-		{"--agent"},
-		{"--agent", "-bad"},
+		{"--process-per-session"},
+		{"--agent", "custom"},
 		{"positional"},
 	}
 	for _, args := range rejected {
@@ -211,20 +211,20 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 			t.Fatalf("timed out: done=%v thought=%v text=%v usage=%v title=%v", done, sawThought, sawText, sawUsage, sawTitle)
 		}
 	}
-	if out.State != driver.Accepted || out.Outcome != driver.TurnCompleted || out.Through == "" {
+	if out.State != driver.Accepted || out.Outcome != driver.TurnCompleted || out.Through != "" {
 		t.Fatalf("unexpected stream outcome: %+v", out)
 	}
 
-	// Tool call turn + SQLite projection check.
+	// Tool call turn + SQLite projection check (verdict decoupled from SQLite read).
 	sub2, err := rr.StartRequest(ctx, driver.Input{OperationID: "op-tool", Text: "tool:run_command"}, nil)
 	if err != nil || sub2.State != driver.RequestPending {
 		t.Fatalf("StartRequest(tool): state=%v err=%v", sub2.State, err)
 	}
 	out2 := <-sub2.Done
-	if out2.State != driver.Accepted || out2.Outcome != driver.TurnCompleted || out2.Through == "" {
+	if out2.State != driver.Accepted || out2.Outcome != driver.TurnCompleted || out2.Through != "" {
 		t.Fatalf("unexpected tool outcome: %+v", out2)
 	}
-	spans, err := d.ReadProjectedSpans(ctx, b.Source().Key, []driver.Span{{Through: out2.Through}}, session.TimelinePreparation())
+	spans, err := d.ReadProjectedSpans(ctx, b.Source().Key, []driver.Span{{}}, session.TimelinePreparation())
 	if err != nil || len(spans) != 1 {
 		t.Fatalf("ReadProjectedSpans: err=%v len=%d", err, len(spans))
 	}
@@ -615,5 +615,123 @@ func TestOpenInitialSettingsFailureDoesNotDeadlockAndOrdersIdentityReady(t *test
 		}
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for IdentityReady")
+	}
+}
+
+func TestConfigTimeoutInvalidatesCacheAndReconfirmsBeforeSend(t *testing.T) {
+	hangFlag := filepath.Join(t.TempDir(), "hung.once")
+	t.Setenv("FAKE_AGY_CONFIG_HANG_ONCE", hangFlag)
+
+	d, _, cwd := newTestDriver(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	b, err := d.Open(ctx, driver.OpenRequest{CWD: cwd, Epoch: 1})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer b.Close()
+	rr := b.(driver.RequestRunner)
+
+	// 1. Trigger an uncertain timeout on set_config_option("model", "gemini-4-flash"):
+	// fake server switches to gemini-4-flash internally without replying.
+	shortCtx, shortCancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer shortCancel()
+	sub, err := rr.StartRequest(shortCtx, driver.Input{
+		OperationID: "op-timeout",
+		Provider:    "antigravity",
+		Model:       "gemini-4-flash",
+		Thinking:    "low",
+		Text:        "should not send",
+	}, nil)
+	if !errors.Is(err, driver.ErrSettingsUnconfirmed) || sub.State != driver.RequestNotWritten {
+		t.Fatalf("expected ErrSettingsUnconfirmed/NotWritten on config timeout, got state=%v err=%v", sub.State, err)
+	}
+
+	// 2. Subsequent send without explicit model must fail closed while unconfirmed.
+	subEmpty, err := rr.StartRequest(ctx, driver.Input{OperationID: "op-empty-model", Text: "must refuse"}, nil)
+	if !errors.Is(err, driver.ErrSettingsUnconfirmed) || subEmpty.State != driver.RequestNotWritten {
+		t.Fatalf("expected ErrSettingsUnconfirmed for empty model after timeout, got state=%v err=%v", subEmpty.State, err)
+	}
+
+	// 3. Subsequent send requesting the OLD cached model ("gemini-4-neon", "high")
+	// MUST still call session/set_config_option to restore and confirm server state,
+	// rather than trusting stale cache and sending on gemini-4-flash!
+	subReconfirm, err := rr.StartRequest(ctx, driver.Input{
+		OperationID: "op-reconfirm",
+		Provider:    "antigravity",
+		Model:       "gemini-4-neon",
+		Thinking:    "high",
+		Text:        "check-actual",
+	}, nil)
+	if err != nil || subReconfirm.State != driver.RequestPending {
+		t.Fatalf("StartRequest(reconfirm): state=%v err=%v", subReconfirm.State, err)
+	}
+	out := <-subReconfirm.Done
+	if out.State != driver.Accepted || out.Outcome != driver.TurnCompleted {
+		t.Fatalf("reconfirm outcome: %+v", out)
+	}
+	h, err := d.ReadHistory(ctx, b.Source().Key, driver.Span{})
+	if err != nil || len(h.Records) == 0 || h.Records[len(h.Records)-1].Text != "reply:gemini-4-neon:high:check-actual" {
+		t.Fatalf("stale model used instead of reconfirming: err=%v records=%+v", err, h.Records)
+	}
+}
+
+func TestResumeVerifiesStorageBeforeLaunchingSubprocess(t *testing.T) {
+	d, _, cwd := newTestDriver(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	b, err := d.Open(ctx, driver.OpenRequest{CWD: cwd, Epoch: 1})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	key := b.Source().Key
+	if err := b.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Enable trace file; invalid resume attempts must fail before spawning agy acp.
+	traceFile := filepath.Join(t.TempDir(), "resume-trace.jsonl")
+	t.Setenv("FAKE_AGY_TRACE_FILE", traceFile)
+
+	wrongCWD := t.TempDir()
+	if _, err := d.Open(ctx, driver.OpenRequest{CWD: wrongCWD, Resume: &key, Epoch: 2}); !errors.Is(err, driver.ErrHistory) {
+		t.Fatalf("expected ErrHistory on mismatched resume CWD, got %v", err)
+	}
+	missing := driver.NativeKey{Kind: "agy", Namespace: d.Namespace(), ID: "missing-session"}
+	if _, err := d.Open(ctx, driver.OpenRequest{CWD: cwd, Resume: &missing, Epoch: 3}); !errors.Is(err, driver.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on missing resume DB, got %v", err)
+	}
+	if _, err := os.Stat(traceFile); !os.IsNotExist(err) {
+		t.Fatalf("invalid resume launched agy subprocess unexpectedly: stat err=%v", err)
+	}
+}
+
+func TestImmediateExitAfterReplyDeliversVerdictBeforeBindingExited(t *testing.T) {
+	d, _, cwd := newTestDriver(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	b, err := d.Open(ctx, driver.OpenRequest{CWD: cwd, Epoch: 1})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer b.Close()
+
+	sub, err := b.(driver.RequestRunner).StartRequest(ctx, driver.Input{OperationID: "op-exit", Text: "exit-after-reply"}, nil)
+	if err != nil || sub.State != driver.RequestPending {
+		t.Fatalf("StartRequest(exit-after-reply): state=%v err=%v", sub.State, err)
+	}
+	waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.BindingExited })
+	// Because pumpLoop waits for observeRequest before emitting BindingExited,
+	// sub.Done must already contain the Accepted/TurnCompleted verdict immediately.
+	select {
+	case out, ok := <-sub.Done:
+		if !ok || out.State != driver.Accepted || out.Outcome != driver.TurnCompleted {
+			t.Fatalf("expected Accepted/TurnCompleted before BindingExited, got ok=%v out=%+v", ok, out)
+		}
+	default:
+		t.Fatal("BindingExited arrived before sub.Done received terminal outcome")
 	}
 }

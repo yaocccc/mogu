@@ -79,6 +79,7 @@ type routeInput struct {
 	sender           *peer
 	dispatch         dispatchPhase
 	admitted         chan struct{} // Stop barrier, not evidence of acceptance
+	reqResult        *requestResult
 	op               catalog.Operation
 	member           catalog.NativeRef
 	route            proto.ModelRoute
@@ -324,6 +325,11 @@ func (h *handle) pumpRoute() {
 	r := &h.routes
 	if r.writeFenced() || r.hasDebt() || r.settle != nil ||
 		r.paused || r.inFlight() || r.queue.len() == 0 || h.busy() {
+		if !r.inFlight() && len(r.turns) == 0 && !r.history.active() {
+			if tailOp := r.history.takeTail(); tailOp != "" {
+				h.readRouteTail(tailOp)
+			}
+		}
 		return
 	}
 	if r.preflightProbes.Load() > 0 {

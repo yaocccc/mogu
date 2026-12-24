@@ -202,6 +202,10 @@ func (t *tab) stopEpoch() *uint64 {
 	return nil
 }
 
+func isActiveRunState(state string) bool {
+	return state == "accepted" || state == "send_attempting"
+}
+
 func (t *tab) runningOperation() string {
 	states := make(map[string]proto.OperationStatus)
 	for _, s := range t.meta().PendingOperations {
@@ -211,7 +215,7 @@ func (t *tab) runningOperation() string {
 		local = t.pendingStatus(local)
 		if s, ok := states[id]; ok && s.State != local.State {
 			if s.Seq == 0 || local.Seq == 0 || s.Seq == local.Seq {
-				if s.State == "accepted" || local.State == "accepted" {
+				if isActiveRunState(s.State) != isActiveRunState(local.State) {
 					return "" // Conflicting receipts with no ordering evidence.
 				}
 			} else if s.Seq > local.Seq {
@@ -220,19 +224,23 @@ func (t *tab) runningOperation() string {
 		}
 		states[id] = local
 	}
-	var running string
+	var running proto.OperationStatus
 	for id, s := range states {
 		if s.LogicalID != "" && s.LogicalID != t.logicalID {
 			continue
 		}
-		if s.State == "accepted" {
-			if running != "" || id == "" {
+		if isActiveRunState(s.State) {
+			if running.OperationID != "" || id == "" {
 				return ""
 			}
-			running = id
+			running = s
+			running.OperationID = id
 		}
 	}
-	return running
+	if running.State == "accepted" && running.Reason == "terminal_unknown" {
+		return ""
+	}
+	return running.OperationID
 }
 
 const maxLatestOperations = 128

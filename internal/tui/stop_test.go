@@ -13,13 +13,18 @@ import (
 
 func TestStopRequestFrames(t *testing.T) {
 	for _, tc := range []struct {
-		name, pending, local, wantOp string
-		epoch                        uint64
+		name, pending, pendingState, pendingReason, local, localState, wantOp string
+		epoch                                                                 uint64
 	}{
-		{"snapshot", "a", "", "a", 4},
-		{"receipt", "", "a", "a", 0},
-		{"same operation", "a", "a", "a", 4},
-		{"ambiguous", "a", "b", "", 4},
+		{"snapshot", "a", "accepted", "", "", "", "a", 4},
+		{"receipt", "", "", "", "a", "accepted", "a", 0},
+		{"same operation", "a", "accepted", "", "a", "accepted", "a", 4},
+		{"ambiguous", "a", "accepted", "", "b", "accepted", "", 4},
+		{"snapshot send_attempting", "a", "send_attempting", "", "", "", "a", 4},
+		{"local send_attempting", "", "", "", "a", "send_attempting", "a", 4},
+		{"same op send_attempting and accepted", "a", "send_attempting", "", "a", "accepted", "a", 4},
+		{"ambiguous send_attempting and accepted", "a", "send_attempting", "", "b", "accepted", "", 4},
+		{"terminal_unknown excluded", "a", "accepted", "terminal_unknown", "", "", "", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, d := modelFixture(t)
@@ -27,10 +32,10 @@ func TestStopRequestFrames(t *testing.T) {
 			x.session, x.snapshot.Meta.BindingEpoch = "h", tc.epoch
 			x.snapshot.Meta.PendingOperations = []proto.OperationStatus{{OperationID: "queued", State: "queued"}}
 			if tc.pending != "" {
-				x.snapshot.Meta.PendingOperations = append(x.snapshot.Meta.PendingOperations, proto.OperationStatus{OperationID: tc.pending, State: "accepted"})
+				x.snapshot.Meta.PendingOperations = append(x.snapshot.Meta.PendingOperations, proto.OperationStatus{OperationID: tc.pending, State: tc.pendingState, Reason: tc.pendingReason})
 			}
 			if tc.local != "" {
-				x.operations = map[string]proto.OperationStatus{tc.local: {OperationID: tc.local, State: "accepted"}}
+				x.operations = map[string]proto.OperationStatus{tc.local: {OperationID: tc.local, State: tc.localState}}
 			}
 			abort, close := m.abort(), m.stopSession("h", true)
 			x.snapshot.Meta.BindingEpoch++ // params belong to the keypress, not the subsequent send.

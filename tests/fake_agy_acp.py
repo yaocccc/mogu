@@ -488,6 +488,13 @@ class FakeACPAgent:
             else:
                 self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "unknown configId"}})
                 return
+            hang_once = os.environ.get("FAKE_AGY_CONFIG_HANG_ONCE", "")
+            if hang_once and not os.path.exists(hang_once):
+                with open(hang_once, "w", encoding="utf-8") as f:
+                    f.write("hung")
+                # Mutated server state, intentionally omit response to simulate
+                # an uncertain RPC timeout after stdin write.
+                return
             self.send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": self._config_options()}})
             return
 
@@ -671,6 +678,27 @@ class FakeACPAgent:
             self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": reason}})
             return
 
+        if text == "exit-after-reply":
+            reply = f"final-before-exit:{self.model}:{self.thinking}"
+            self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
+            self.store.append_steps(
+                sid,
+                [(14, 3, make_user_payload(text), None), (15, 3, make_planner_payload(reply), None)],
+                preview=text,
+            )
+            self.store.close_all()
+            self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            os._exit(0)
+
+        if text == "corrupt-db-after-reply":
+            reply = "reply-despite-broken-db"
+            self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
+            self.store.close_session(sid)
+            with open(self.store.conv_path(sid), "wb") as f:
+                f.write(b"corrupted-sqlite-bytes")
+            self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            return
+
         if text == "bg-busy":
             self.store.set_not_fully_idle(sid, 1)
 
@@ -721,8 +749,6 @@ def main():
                 i += 2
             elif a == "--app-data-dir" and i + 1 < len(sys.argv):
                 app_data_dir = sys.argv[i + 1]
-                i += 2
-            elif a == "--agent" and i + 1 < len(sys.argv):
                 i += 2
             else:
                 i += 1

@@ -81,6 +81,14 @@ func (d *Driver) Discover(ctx context.Context, cursor string) (driver.Page, erro
 	return d.store.Discover(ctx, cursor)
 }
 
+func (d *Driver) NewMetadataWalk() func(context.Context, func(driver.Metadata, int64, *driver.NativeKey) error) error {
+	return d.store.WalkMetadata
+}
+
+func (d *Driver) ProbeMetadata(ctx context.Context, key driver.NativeKey) error {
+	return d.store.ProbeMetadata(ctx, key)
+}
+
 func (d *Driver) ReadHistory(ctx context.Context, key driver.NativeKey, span driver.Span) (driver.History, error) {
 	return d.store.ReadHistory(ctx, key, span)
 }
@@ -182,9 +190,12 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 
 	creating := req.Resume == nil
 	var resumeID string
+	var initialName string
 	if !creating {
-		if err := d.store.Scope().Check(*req.Resume); err != nil {
-			return nil, err
+		var verifyErr error
+		initialName, verifyErr = d.store.VerifySession(ctx, *req.Resume, req.CWD)
+		if verifyErr != nil {
+			return nil, verifyErr
 		}
 		resumeID = req.Resume.ID
 		if err := d.acquireWriter(resumeID); err != nil {
@@ -294,12 +305,6 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 		}
 	}
 
-	initialName := ""
-	if !creating {
-		if titles := d.store.ReadTitles(ctx, []driver.TitleRequest{{Key: key}}); len(titles) > 0 {
-			initialName = titles[key].Name
-		}
-	}
 	b.start(initialName)
 	return b, nil
 }

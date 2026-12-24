@@ -187,15 +187,21 @@ func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, shmBefore.ModTime().Equal(shmAfter.ModTime()), "read-only WAL access modified -shm mtime")
 
-	// Verify Span{Through: "step-0"} returns ONLY step-0 (never leaks step-1) and
-	// preserves its prefix fingerprint across later appends.
+	// Verify Span{Through: "step-0"} returns ONLY step-0 (never leaks step-1),
+	// and Span{Through: "step-1-text"} retains trailing tool call-1 without dropping it.
 	prefix0, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{Through: "step-0"}}, session.TimelinePreparation())
 	require.NoError(t, err)
 	require.That(t, len(prefix0[0].Items) == 1 && prefix0[0].Items[0].ID == "step-0", prefix0[0].Items)
 	fp0 := prefix0[0].History.Fingerprint
 
+	prefix1, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{Through: "step-1-text"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(prefix1[0].Items) == 3 && prefix1[0].Items[2].ID == "call-1" && prefix1[0].Items[2].HasResult, prefix1[0].Items)
+	fp1 := prefix1[0].History.Fingerprint
+
 	// Append compaction + second user turn + assistant reply while WAL is still live,
-	// verify incremental ReadProjectedSpans(After, Through) preserves Turn 2 user message!
+	// verify incremental ReadProjectedSpans(After, Through) partitions disjointly:
+	// Turn 2 must include user + assistant WITHOUT duplicating Turn 1's call-1!
 	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 23, 3, ?)`, makeCompactionStep("summary"))
 	require.NoError(t, err)
 	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (4, 14, 3, ?)`, makeUserStep("second turn"))
@@ -206,23 +212,24 @@ func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
 	deltaSpans, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{After: "step-1-text", Through: "step-5-text"}}, session.TimelinePreparation())
 	require.NoError(t, err)
 	delta := deltaSpans[0].History
-	require.That(t, delta.Compacted && len(delta.Records) == 2 && delta.Records[0].ID == "step-4" && delta.Records[1].ID == "step-5-text", delta)
-	// Items in (step-1-text, step-5-text] must include the tool item from step-2 AND Turn 2's user + assistant items!
-	var sawUser2, sawAsst2 bool
-	for _, it := range deltaSpans[0].Items {
-		if it.Role == "user" && it.ID == "step-4" && it.Text == "second turn" {
-			sawUser2 = true
-		}
-		if it.Role == "assistant" && it.ID == "step-5-text" && it.Text == "second reply" {
-			sawAsst2 = true
-		}
-	}
-	require.That(t, sawUser2 && sawAsst2, deltaSpans[0].Items)
+	require.That(t, delta.Compacted && len(delta.Records) == 2 && delta.Records[0].ID == "step-4" && delta.Records[0].Parent == "step-1-text" && delta.Records[1].ID == "step-5-text", delta)
+	require.That(t, len(deltaSpans[0].Items) == 2 &&
+		deltaSpans[0].Items[0].Role == "user" && deltaSpans[0].Items[0].ID == "step-4" &&
+		deltaSpans[0].Items[1].Role == "assistant" && deltaSpans[0].Items[1].ID == "step-5-text", deltaSpans[0].Items)
 
-	// Verify step-0 prefix fingerprint stayed stable after appending Turn 2 (except Compacted bit changed).
-	prefix0After, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{Through: "step-0"}}, session.TimelinePreparation())
+	// Incremental decode fingerprint must match full decode bit-for-bit,
+	// and prefix fingerprints for step-0 / step-1-text must stay immutable across compaction & appends.
+	fullAfter, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{}}, session.TimelinePreparation())
 	require.NoError(t, err)
-	require.That(t, len(prefix0After[0].Items) == 1 && prefix0After[0].Items[0].ID == "step-0" && fp0 != "", prefix0After[0])
+	require.That(t, delta.Fingerprint == fullAfter[0].History.Fingerprint, delta.Fingerprint, fullAfter[0].History.Fingerprint)
+	require.That(t, len(prefix1[0].Items)+len(deltaSpans[0].Items) == len(fullAfter[0].Items), prefix1[0].Items, deltaSpans[0].Items, fullAfter[0].Items)
+
+	prefixCheck, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{
+		{Through: "step-0", Fingerprint: fp0},
+		{Through: "step-1-text", Fingerprint: fp1},
+	}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(prefixCheck[0].Items) == 1 && len(prefixCheck[1].Items) == 3, prefixCheck)
 
 	// Verify SanitizeJSON strips JSON-escaped ANSI and bidi control characters.
 	san := store.SanitizeJSON([]byte(`{"cmd":"echo \u001b[31mred\u001b[0m \u202ehidden"}`), 4096)
@@ -317,4 +324,162 @@ func TestStoreDiscoveryTitlesDesktopRejectionAndErrors(t *testing.T) {
 	require.That(t, errors.Is(err, context.Canceled), err)
 	_, err = st.ReadHistory(canceled, ka, driver.Span{})
 	require.That(t, errors.Is(err, context.Canceled), err)
+}
+
+func TestStoreBackgroundIdleFailClosed(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+	k, err := sc.Key("conv-idle")
+	require.NoError(t, err)
+
+	// 1. Missing conversation_summaries.db -> fail closed with ErrHistory (never idle).
+	idle, err := st.CheckBackgroundIdle(t.Context(), k)
+	require.That(t, !idle && errors.Is(err, driver.ErrHistory), idle, err)
+
+	// 2. Empty DB missing conversation_summaries table -> fail closed with ErrHistory.
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	sumPath := filepath.Join(root, "conversation_summaries.db")
+	db, err := sql.Open("sqlite", sumPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE other (id text PRIMARY KEY)`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	idle, err = st.CheckBackgroundIdle(t.Context(), k)
+	require.That(t, !idle && errors.Is(err, driver.ErrHistory), idle, err)
+
+	// 3. Table exists but missing not_fully_idle column -> fail closed with ErrHistory.
+	require.NoError(t, os.Remove(sumPath))
+	db, err = sql.Open("sqlite", sumPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, source text)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO conversation_summaries VALUES ('conv-idle', '17')`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	idle, err = st.CheckBackgroundIdle(t.Context(), k)
+	require.That(t, !idle && errors.Is(err, driver.ErrHistory), idle, err)
+
+	// 4. Schema valid: missing row -> false, nil; NULL -> false, nil; 1 -> false, nil; Desktop -> ErrNotFound; 0 -> true, nil.
+	require.NoError(t, os.Remove(sumPath))
+	db, err = sql.Open("sqlite", sumPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, source text, not_fully_idle integer)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO conversation_summaries VALUES
+		('conv-null', '17', NULL),
+		('conv-busy', '17', 1),
+		('conv-desk', '1', 0),
+		('conv-ok', '17', 0)`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	idle, err = st.CheckBackgroundIdle(t.Context(), k)
+	require.That(t, !idle && err == nil, idle, err)
+
+	kNull, _ := sc.Key("conv-null")
+	idle, err = st.CheckBackgroundIdle(t.Context(), kNull)
+	require.That(t, !idle && err == nil, idle, err)
+
+	kBusy, _ := sc.Key("conv-busy")
+	idle, err = st.CheckBackgroundIdle(t.Context(), kBusy)
+	require.That(t, !idle && err == nil, idle, err)
+
+	kDesk, _ := sc.Key("conv-desk")
+	idle, err = st.CheckBackgroundIdle(t.Context(), kDesk)
+	require.That(t, !idle && errors.Is(err, driver.ErrNotFound), idle, err)
+
+	kOK, _ := sc.Key("conv-ok")
+	idle, err = st.CheckBackgroundIdle(t.Context(), kOK)
+	require.That(t, idle && err == nil, idle, err)
+}
+
+func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	// Valid conversation with aborted mid-tool Turn 1 (no assistant answer) + Turn 2.
+	db := createConvDB(t, root, "conv-abort", "/proj/ok", 17, true)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("run tool"))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 3, ?)`,
+		makePlannerStep("let me try", "", makeToolCallMeta("t1", "run_command", `{"cmd":"sleep"}`)))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 132, 6, ?)`,
+		makeToolStep("t1", "run_command", `{"cmd":"sleep"}`, "cancelled", 6))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 14, 3, ?)`, makeUserStep("try again"))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (4, 15, 3, ?)`, makePlannerStep("", "recovered"))
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	kAbort, _ := sc.Key("conv-abort")
+	part1, err := st.ReadProjectedSpans(t.Context(), kAbort, []driver.Span{{Through: "step-0"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(part1[0].Items) == 3 &&
+		part1[0].Items[0].ID == "step-0" &&
+		part1[0].Items[1].Thinking == "let me try" &&
+		part1[0].Items[2].ID == "t1" && part1[0].Items[2].Error, part1[0].Items)
+
+	part2, err := st.ReadProjectedSpans(t.Context(), kAbort, []driver.Span{{After: "step-0"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(part2[0].Items) == 2 &&
+		part2[0].Items[0].ID == "step-3" &&
+		part2[0].Items[1].ID == "step-4-text", part2[0].Items)
+
+	// Missing trajectory_meta row, mismatched cascade_id, wrong source, and CWD conflict must all fail closed.
+	dbNoMeta := createConvDB(t, root, "conv-nometa", "/proj/ok", 17, true)
+	_, err = dbNoMeta.Exec(`DELETE FROM trajectory_meta`)
+	require.NoError(t, err)
+	require.NoError(t, dbNoMeta.Close())
+	kNoMeta, _ := sc.Key("conv-nometa")
+	_, err = st.ReadHistory(t.Context(), kNoMeta, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	dbBadID := createConvDB(t, root, "conv-badid", "/proj/ok", 17, true)
+	_, err = dbBadID.Exec(`UPDATE trajectory_meta SET cascade_id = 'other-id'`)
+	require.NoError(t, err)
+	require.NoError(t, dbBadID.Close())
+	kBadID, _ := sc.Key("conv-badid")
+	_, err = st.VerifySession(t.Context(), kBadID, "/proj/ok")
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	createConvDB(t, root, "conv-badsrc", "/proj/ok", 99, false)
+	kBadSrc, _ := sc.Key("conv-badsrc")
+	err = st.ProbeMetadata(t.Context(), kBadSrc)
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	createConvDB(t, root, "conv-conflict", "/proj/blob", 17, false)
+	sdb := createSummariesDB(t, root)
+	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, not_fully_idle) VALUES
+		('conv-abort', 'Abort Title', '["file:///proj/ok"]', '17', 0),
+		('conv-conflict', 'Bad CWD', '["file:///proj/other"]', '17', 0)`)
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	kConflict, _ := sc.Key("conv-conflict")
+	_, err = st.ReadHistory(t.Context(), kConflict, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	// VerifySession enforces expected CWD and returns title when consistent.
+	title, err := st.VerifySession(t.Context(), kAbort, "/proj/ok")
+	require.NoError(t, err)
+	require.That(t, title == "Abort Title", title)
+	_, err = st.VerifySession(t.Context(), kAbort, "/proj/wrong")
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	// WalkMetadata visits only valid CLI conversations and ProbeMetadata matches.
+	var walked []string
+	err = st.WalkMetadata(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+		walked = append(walked, m.Key.ID)
+		return nil
+	})
+	require.NoError(t, err)
+	require.That(t, strings.Join(walked, ",") == "conv-abort", walked)
+	require.NoError(t, st.ProbeMetadata(t.Context(), kAbort))
+	require.That(t, errors.Is(st.ProbeMetadata(t.Context(), kConflict), driver.ErrHistory), "conflict probe must fail")
 }

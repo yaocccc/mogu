@@ -320,6 +320,49 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	require.That(t, stCrash.State == "unknown", stCrash)
 }
 
+func TestAgyWireEOFAndBrokenDBDoNotCorruptSettledOutcome(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	root := filepath.Join(base, ".gemini", "antigravity-cli")
+	cwd := filepath.Join(base, "work")
+	require.NoError(t, os.MkdirAll(cwd, 0o700))
+
+	f, _ := startAgyFixture(t, stateDir, root, cwd)
+	c := f.connect(t)
+	pv := callResult[proto.ModelsPreviewResult](c, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+	neon := findRoute(t, pv.Routes, "agy", "gemini-4-neon")
+
+	// 1. Subprocess exits immediately after sending end_turn: EOF must NOT
+	// overwrite the settled completed outcome with unknown/writer_closed.
+	opened1 := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "agy-eof-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+	})
+	h1 := opened1.Session.Session
+	c.snapshot(h1)
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h1, OperationID: "op-eof-after-reply", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "exit-after-reply",
+	})
+	st1 := waitOpState(t, c, "op-eof-after-reply", func(s proto.OperationStatus) bool {
+		return s.State == "completed" || s.State == "unknown" || s.State == "failed"
+	})
+	require.That(t, st1.State == "completed", st1)
+
+	// 2. Native SQLite DB corrupted right before end_turn: settlement must still
+	// succeed independently of history refresh.
+	opened2 := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "agy-corrupt-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+	})
+	h2 := opened2.Session.Session
+	c.snapshot(h2)
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h2, OperationID: "op-broken-db", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "corrupt-db-after-reply",
+	})
+	st2 := waitOpState(t, c, "op-broken-db", func(s proto.OperationStatus) bool {
+		return s.State == "completed" || s.State == "unknown" || s.State == "failed"
+	})
+	require.That(t, st2.State == "completed", st2)
+}
+
 func TestAgyWireMultiBackendIsolationAndDoctor(t *testing.T) {
 	base := t.TempDir()
 	stateDir := filepath.Join(base, "state")

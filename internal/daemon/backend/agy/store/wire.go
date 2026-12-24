@@ -121,18 +121,6 @@ func (m msg) sub(num uint32) (msg, bool) {
 	return msg(b), true
 }
 
-func (m msg) path(nums ...uint32) (msg, bool) {
-	cur := m
-	for _, n := range nums {
-		var ok bool
-		cur, ok = cur.sub(n)
-		if !ok {
-			return nil, false
-		}
-	}
-	return cur, true
-}
-
 func (m msg) subs(num uint32) []msg {
 	var out []msg
 	m.each(func(f wireField) bool {
@@ -158,21 +146,4 @@ func (m msg) text(num uint32) string {
 		return ""
 	}
 	return s
-}
-
-func (m msg) uint(num uint32) (uint64, bool) {
-	f, ok := m.first(num)
-	if !ok {
-		return 0, false
-	}
-	switch f.typ {
-	case wireVarint:
-		return f.varint, true
-	case wireFixed64:
-		return f.fixed64, true
-	case wireFixed32:
-		return uint64(f.fixed32), true
-	default:
-		return 0, false
-	}
 }

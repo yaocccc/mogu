@@ -20,8 +20,9 @@ const (
 )
 
 type historyRead struct {
-	phase historyPhase
-	next  string // latest queued cursor, only in deferred or readingAgain
+	phase  historyPhase
+	next   string // latest queued cursor, only in deferred or readingAgain
+	tailOp string // deferred unbounded tail refresh op when no cursor is queued
 }
 
 // routeHistory owns verified history cursors, stable item ID caches and
@@ -64,6 +65,13 @@ func (r *historyRead) queue(through string) {
 		r.phase = historyDeferred
 	}
 	r.next = through
+	r.tailOp = ""
+}
+
+func (r *historyRead) queueTail(op string) {
+	if r.next == "" {
+		r.tailOp = op
+	}
 }
 
 // Losing the cursor's authority doesn't retire the outstanding callback.
@@ -75,12 +83,19 @@ func (r *historyRead) cancelNext() {
 		r.phase = historyIdle
 	}
 	r.next = ""
+	r.tailOp = ""
 }
 
 func (r *historyRead) takeNext() string {
 	next := r.next
 	r.cancelNext()
 	return next
+}
+
+func (r *historyRead) takeTail() string {
+	op := r.tailOp
+	r.tailOp = ""
+	return op
 }
 
 // Install a verified branch before the actor's first publication.
@@ -144,7 +159,9 @@ func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, s
 // HistoryStable event. Retry the same bounded read, never an unbounded tail.
 func readPreparedStableSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	data, err := readRouteSpan(ctx, d, key, span, prep)
-	if !errors.Is(err, driver.ErrHistory) || !backend.ProjectionFor(key.Kind).EventualHistory {
+	retryable := errors.Is(err, driver.ErrHistory) ||
+		(err == nil && span.Through == "" && data.History.Through == span.After)
+	if !retryable || !backend.ProjectionFor(key.Kind).EventualHistory {
 		return data, err
 	}
 	select {
@@ -176,18 +193,39 @@ func (h *handle) observeRouteHistory(ev driver.Event) {
 // row from an input or an ACK: show the bounded native range only if it can be
 // read back. An explicit history-stable notification may retry a missed read.
 func (h *handle) readRouteThrough(through string) {
+	if through == "" {
+		return
+	}
+	h.readRouteHistory(through, "")
+}
+
+// readRouteTail refreshes persisted history asynchronously after a
+// RequestRunner turn settles without blocking settlement on storage I/O.
+func (h *handle) readRouteTail(op string) {
+	h.readRouteHistory("", op)
+}
+
+func (h *handle) readRouteHistory(through, tailOp string) {
 	if h.routes.mutating() {
 		return
 	}
 	w := h.routes.writer
-	if through == "" || w == nil || through == h.routes.tail {
+	if w == nil || (through != "" && through == h.routes.tail) {
 		return
 	}
 	key := w.Source().Key
 	// A private draft cannot prepare a whole branch yet. Advancing its
 	// timeline now would consume the cursor without verifying the context.
 	if h.routes.history.active() || h.creation != nil && h.creation.key == key && backend.ProjectionFor(key.Kind).RecordedContext {
-		h.routes.history.queue(through)
+		if through != "" {
+			h.routes.history.queue(through)
+		} else {
+			h.routes.history.queueTail(tailOp)
+		}
+		return
+	}
+	if through == "" && (h.routes.inFlight() || len(h.routes.turns) > 0) {
+		h.routes.history.queueTail(tailOp)
 		return
 	}
 	// A failed or pending append must hide the estimate, not discard
@@ -208,21 +246,34 @@ func (h *handle) readRouteThrough(through string) {
 		h.post(func() {
 			h.routes.history.finish()
 			current := h.pendingHistorySeq == pending
-			if current && h.routes.writer == w && !h.routes.releasing(w) && !h.routes.mutating() &&
-				h.routes.epoch == w.Source().Epoch && h.routes.tail == after && e == nil && data.History.Through == through {
-				records := data.History.Records
-				publicTip := len(records) > 0 && records[len(records)-1].ID == through
-				// An extension or checkpoint can follow the reply.
-				// Only advance the display cursor on the same verified owner;
-				// never synthesize a public record or ACK from that cursor.
-				if publicTip || h.routeContext == prefix && h.nativeRef.Instance == i.ID &&
-					h.wholeRecordedRoute(key) && prep.VerifiedNonMessageLeaf(key, data) {
+			sameOwner := current && h.routes.writer == w && !h.routes.releasing(w) && !h.routes.mutating() &&
+				h.routes.epoch == w.Source().Epoch && h.routes.tail == after
+			if through != "" {
+				if sameOwner && e == nil && data.History.Through == through {
+					records := data.History.Records
+					publicTip := len(records) > 0 && records[len(records)-1].ID == through
+					// An extension or checkpoint can follow the reply.
+					// Only advance the display cursor on the same verified owner;
+					// never synthesize a public record or ACK from that cursor.
+					if publicTip || h.routeContext == prefix && h.nativeRef.Instance == i.ID &&
+						h.wholeRecordedRoute(key) && prep.VerifiedNonMessageLeaf(key, data) {
+						h.applyRouteHistory(data, rich)
+					}
+				}
+			} else if sameOwner {
+				if h.routes.inFlight() || len(h.routes.turns) > 0 {
+					h.routes.history.queueTail(tailOp)
+				} else if e == nil && data.History.Through != "" && data.History.Through != after {
+					if tailOp != "" {
+						h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.HistoryStable, OperationID: tailOp, ItemID: data.History.Through})
+					}
 					h.applyRouteHistory(data, rich)
 				}
 			}
-			next := h.routes.history.takeNext()
-			if next != "" && (!current || next != through) {
+			if next := h.routes.history.takeNext(); next != "" && (!current || next != through) {
 				h.readRouteThrough(next)
+			} else if nextTail := h.routes.history.takeTail(); nextTail != "" && !h.routes.inFlight() && len(h.routes.turns) == 0 {
+				h.readRouteTail(nextTail)
 			}
 		})
 	})

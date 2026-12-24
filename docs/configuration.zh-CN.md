@@ -54,7 +54,7 @@ bin/mogud doctor --json
 
 非交互主机配对控制可使用 `mogud pair` 加 `open`、`status`、`approve CODE`、`cancel`、`list` 或 `revoke ID`（`--state-dir DIR` 放在子命令后、位置参数前，如 `mogud pair revoke --state-dir DIR ID`）。`--pair` 与 `mogud pair` 均仅经 `daemon.sock` 通信。
 
-可重复的 `--backend-*` 参数须填写已启用的实例 `id`（非驱动名），不会启用或发现实例。Pi 仅接受启动配置类选项（`--provider`、`--model`、`--thinking`、`--extension`/`-e`、`--skill`、`--no-extensions`、`--offline`；完整列表见 [`internal/daemon/backend/pi/args.go`](../internal/daemon/backend/pi/args.go)），Antigravity CLI 仅接受 `--disable-telemetry`、`--sandbox`、`--process-per-session` 与 `--agent`（见 [`internal/daemon/backend/agy/args.go`](../internal/daemon/backend/agy/args.go)）；两者均拒绝模式/会话/跳过权限选项与位置参数：
+可重复的 `--backend-*` 参数须填写已启用的实例 `id`（非驱动名），不会启用或发现实例。Pi 仅接受启动配置类选项（`--provider`、`--model`、`--thinking`、`--extension`/`-e`、`--skill`、`--no-extensions`、`--offline`；完整列表见 [`internal/daemon/backend/pi/args.go`](../internal/daemon/backend/pi/args.go)），Antigravity CLI 仅接受 `--disable-telemetry` 与 `--sandbox`（见 [`internal/daemon/backend/agy/args.go`](../internal/daemon/backend/agy/args.go)）；两者均拒绝模式/会话/跳过权限选项与位置参数：
 
 ```sh
 bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend-arg pi=high

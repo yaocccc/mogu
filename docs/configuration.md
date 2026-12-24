@@ -54,7 +54,7 @@ Omit `--json` for plain text. Run offline and read-only as the daemon user with 
 
 For non-interactive host pairing controls, run `mogud pair` with `open`, `status`, `approve CODE`, `cancel`, `list`, or `revoke ID` (place `--state-dir DIR` after the subcommand and before positional arguments, e.g. `mogud pair revoke --state-dir DIR ID`). Both `--pair` and `mogud pair` communicate exclusively over `daemon.sock`.
 
-Repeatable `--backend-*` flags require an enabled instance `id` (not a driver name) and never enable or discover instances. Pi allows only startup configuration flags (`--provider`, `--model`, `--thinking`, `--extension`/`-e`, `--skill`, `--no-extensions`, `--offline`; full list in [`internal/daemon/backend/pi/args.go`](../internal/daemon/backend/pi/args.go)) and Antigravity CLI allows only `--disable-telemetry`, `--sandbox`, `--process-per-session`, and `--agent` ([`internal/daemon/backend/agy/args.go`](../internal/daemon/backend/agy/args.go)); both reject mode/session/permission-bypass options and positional arguments:
+Repeatable `--backend-*` flags require an enabled instance `id` (not a driver name) and never enable or discover instances. Pi allows only startup configuration flags (`--provider`, `--model`, `--thinking`, `--extension`/`-e`, `--skill`, `--no-extensions`, `--offline`; full list in [`internal/daemon/backend/pi/args.go`](../internal/daemon/backend/pi/args.go)) and Antigravity CLI allows only `--disable-telemetry` and `--sandbox` ([`internal/daemon/backend/agy/args.go`](../internal/daemon/backend/agy/args.go)); both reject mode/session/permission-bypass options and positional arguments:
 
 ```sh
 bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend-arg pi=high

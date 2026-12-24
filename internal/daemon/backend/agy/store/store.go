@@ -1,13 +1,16 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,7 +18,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
@@ -28,14 +33,19 @@ const (
 	stepTool       = 132
 
 	sourceDesktop = 1
+	sourceCLI     = 17
 
 	discoverPageSize = 100
+	summaryChunkSize = 100
 	maxSteps         = 50000
 	maxHistoryBytes  = 64 << 20
 	maxToolTextBytes = 256 << 10
 )
 
-var ansiPattern = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+var (
+	ansiPattern = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
+	errStopWalk = errors.New("stop walk")
+)
 
 // Sanitize strips ANSI escape sequences and control characters (preserving
 // newline and tab) and truncates safely on UTF-8 rune boundaries.
@@ -49,7 +59,7 @@ func Sanitize(s string, maxBytes int) string {
 	}
 	for _, r := range s {
 		if r == '\n' || r == '\t' || (!unicode.IsControl(r) && !unicode.Is(unicode.Cf, r)) {
-			if maxBytes > 0 && b.Len()+len(string(r)) > maxBytes {
+			if maxBytes > 0 && b.Len()+utf8.RuneLen(r) > maxBytes {
 				break
 			}
 			b.WriteRune(r)
@@ -69,8 +79,7 @@ func SanitizeJSON(raw []byte, maxBytes int) json.RawMessage {
 	if json.Unmarshal(raw, &v) != nil {
 		return nil
 	}
-	clean := sanitizeJSONValue(v, maxBytes, 0)
-	out, err := json.Marshal(clean)
+	out, err := json.Marshal(sanitizeJSONValue(v, maxBytes, 0))
 	if err != nil || (maxBytes > 0 && len(out) > maxBytes) {
 		return nil
 	}
@@ -106,26 +115,59 @@ type Store struct {
 	scope Scope
 }
 
-func New(scope Scope) *Store {
-	return &Store{scope: scope}
-}
-
+func New(scope Scope) *Store  { return &Store{scope: scope} }
 func (s *Store) Scope() Scope { return s.scope }
 
 type summaryRow struct {
-	title        string
-	preview      string
-	cwd          string
-	parentID     string
-	notFullyIdle bool
+	title      string
+	preview    string
+	cwd        string
+	parentID   string
+	activityMs int64
+	isDesktop  bool
 }
 
-func (s *Store) readSummaries(ctx context.Context) (map[string]summaryRow, error) {
+func isDesktopSummarySource(src string) bool {
+	s := strings.ToUpper(strings.TrimSpace(src))
+	return s == strconv.Itoa(sourceDesktop) || s == "CORTEX_TRAJECTORY_SOURCE_DESKTOP"
+}
+
+func parseActivityMillis(raw string) int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.HasPrefix(raw, "0001-01-01") {
+		return 0
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		return max(0, n)
+	}
+	if t, err := time.Parse(time.RFC3339Nano, strings.Replace(raw, " ", "T", 1)); err == nil && t.Year() > 1 {
+		return max(0, t.UnixMilli())
+	}
+	if t, err := time.Parse("2006-01-02 15:04:05", raw); err == nil && t.Year() > 1 {
+		return max(0, t.UnixMilli())
+	}
+	return 0
+}
+
+func (s *Store) readSummaryByID(ctx context.Context, id string) (summaryRow, bool, error) {
+	rows, err := s.readSummariesByIDs(ctx, []string{id})
+	if err != nil {
+		return summaryRow{}, false, err
+	}
+	row, ok := rows[id]
+	return row, ok, nil
+}
+
+// readSummariesByIDs reads summary rows for a specific set of conversation IDs
+// in bounded parameterized chunks (never scanning unrelated Desktop or historical rows).
+func (s *Store) readSummariesByIDs(ctx context.Context, ids []string) (map[string]summaryRow, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	path := s.scope.SummariesPath()
-	db, err := openReadOnly(ctx, path)
+	if len(ids) == 0 {
+		return map[string]summaryRow{}, nil
+	}
+	db, err := openReadOnly(ctx, s.scope.SummariesPath())
 	if err != nil {
 		if os.IsNotExist(err) {
 			return map[string]summaryRow{}, nil
@@ -134,79 +176,97 @@ func (s *Store) readSummaries(ctx context.Context) (map[string]summaryRow, error
 	}
 	defer db.Close()
 
-	ok, err := hasTable(ctx, db.DB, "conversation_summaries")
-	if err != nil {
+	if ok, err := hasTable(ctx, db.DB, "conversation_summaries"); err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	}
-	if !ok {
+	} else if !ok {
 		return map[string]summaryRow{}, nil
 	}
-
-	hasIdleCol, err := hasColumn(ctx, db.DB, "conversation_summaries", "not_fully_idle")
-	if err != nil {
+	sourceExpr, modTimeExpr := "''", "''"
+	if ok, err := hasColumn(ctx, db.DB, "conversation_summaries", "source"); err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	}
-	idleExpr := "0"
-	if hasIdleCol {
-		idleExpr = "COALESCE(not_fully_idle, 0)"
-	}
-	hasSourceCol, err := hasColumn(ctx, db.DB, "conversation_summaries", "source")
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	}
-	sourceExpr := "''"
-	if hasSourceCol {
+	} else if ok {
 		sourceExpr = "COALESCE(CAST(source AS TEXT), '')"
 	}
-	rows, err := db.QueryContext(ctx,
-		`SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), COALESCE(workspace_uris, ''),
-		        COALESCE(parent_conversation_id, ''), raw_summary, `+idleExpr+`, `+sourceExpr+`
-		 FROM conversation_summaries`)
+	if ok, err := hasColumn(ctx, db.DB, "conversation_summaries", "last_modified_time"); err != nil {
+		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	} else if ok {
+		modTimeExpr = "COALESCE(CAST(last_modified_time AS TEXT), '')"
+	}
+	hasParents, err := hasTable(ctx, db.DB, "conversation_parents")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
-	defer rows.Close()
 
-	out := map[string]summaryRow{}
-	for rows.Next() {
-		var id, title, preview, workspaces, parent, src string
-		var raw []byte
-		var notIdle int
-		if err := rows.Scan(&id, &title, &preview, &workspaces, &parent, &raw, &notIdle, &src); err != nil {
+	out := make(map[string]summaryRow, len(ids))
+	for start := 0; start < len(ids); start += summaryChunkSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		chunk := ids[start:min(start+summaryChunkSize, len(ids))]
+		args := make([]any, len(chunk))
+		placeholders := make([]string, len(chunk))
+		for i, id := range chunk {
+			args[i], placeholders[i] = id, "?"
+		}
+		inList := strings.Join(placeholders, ",")
+
+		rows, err := db.QueryContext(ctx,
+			`SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), COALESCE(workspace_uris, ''),
+			        COALESCE(parent_conversation_id, ''), raw_summary, `+sourceExpr+`, `+modTimeExpr+`
+			 FROM conversation_summaries WHERE conversation_id IN (`+inList+`)`, args...)
+		if err != nil {
 			return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 		}
-		if !ValidID(id) || strings.TrimSpace(src) == strconv.Itoa(sourceDesktop) {
-			continue
-		}
-		cwd := workspaceFromJSON(workspaces)
-		if cwd == "" && len(raw) > 0 {
-			if ws, ok := msg(raw).sub(9); ok {
-				cwd = fileURIToPath(ws.text(1))
+		for rows.Next() {
+			var id, title, preview, workspaces, parent, src, modTime string
+			var raw []byte
+			if err := rows.Scan(&id, &title, &preview, &workspaces, &parent, &raw, &src, &modTime); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+			}
+			if !ValidID(id) {
+				continue
+			}
+			cwd := workspaceFromJSON(workspaces)
+			if cwd == "" && len(raw) > 0 {
+				if ws, ok := msg(raw).sub(9); ok {
+					cwd = fileURIToPath(ws.text(1))
+				}
+			}
+			out[id] = summaryRow{
+				title:      strings.TrimSpace(Sanitize(title, 512)),
+				preview:    strings.TrimSpace(Sanitize(preview, 512)),
+				cwd:        cwd,
+				parentID:   strings.TrimSpace(parent),
+				activityMs: parseActivityMillis(modTime),
+				isDesktop:  isDesktopSummarySource(src),
 			}
 		}
-		out[id] = summaryRow{
-			title:        strings.TrimSpace(Sanitize(title, 512)),
-			preview:      strings.TrimSpace(Sanitize(preview, 512)),
-			cwd:          cwd,
-			parentID:     strings.TrimSpace(parent),
-			notFullyIdle: notIdle != 0,
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	}
-	if hasParents, err := hasTable(ctx, db.DB, "conversation_parents"); err == nil && hasParents {
-		prows, err := db.QueryContext(ctx, "SELECT conversation_id, COALESCE(parent_id, '') FROM conversation_parents")
-		if err == nil {
-			defer prows.Close()
+		_ = rows.Close()
+
+		if hasParents {
+			prows, err := db.QueryContext(ctx,
+				"SELECT conversation_id, COALESCE(parent_id, '') FROM conversation_parents WHERE conversation_id IN ("+inList+")", args...)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+			}
 			for prows.Next() {
 				var id, parent string
-				if prows.Scan(&id, &parent) == nil && parent != "" {
+				if prows.Scan(&id, &parent) == nil && strings.TrimSpace(parent) != "" {
 					if r, exists := out[id]; exists {
-						r.parentID = parent
+						r.parentID = strings.TrimSpace(parent)
 						out[id] = r
 					}
 				}
+			}
+			err = prows.Err()
+			_ = prows.Close()
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 			}
 		}
 	}
@@ -216,8 +276,10 @@ func (s *Store) readSummaries(ctx context.Context) (map[string]summaryRow, error
 	return out, nil
 }
 
-// CheckBackgroundIdle checks conversation_summaries.db for not_fully_idle.
-// Fails closed on unreadable/corrupt storage.
+// CheckBackgroundIdle performs a fail-closed single-row check on
+// conversation_summaries.db for not_fully_idle. Missing DB, missing table,
+// missing not_fully_idle column, missing row, NULL value, or non-zero value
+// never certify idle (retaining the writer).
 func (s *Store) CheckBackgroundIdle(ctx context.Context, key driver.NativeKey) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -225,252 +287,417 @@ func (s *Store) CheckBackgroundIdle(ctx context.Context, key driver.NativeKey) (
 	if err := s.scope.Check(key); err != nil {
 		return false, err
 	}
-	summaries, err := s.readSummaries(ctx)
+	db, err := openReadOnly(ctx, s.scope.SummariesPath())
 	if err != nil {
+		if os.IsNotExist(err) {
+			return false, fmt.Errorf("%w: missing conversation_summaries.db", driver.ErrHistory)
+		}
 		return false, err
 	}
-	if row, ok := summaries[key.ID]; ok && row.notFullyIdle {
-		return false, nil
+	defer db.Close()
+
+	if ok, err := hasTable(ctx, db.DB, "conversation_summaries"); err != nil || !ok {
+		return false, fmt.Errorf("%w: missing conversation_summaries table", driver.ErrHistory)
 	}
-	return true, nil
+	if ok, err := hasColumn(ctx, db.DB, "conversation_summaries", "not_fully_idle"); err != nil || !ok {
+		return false, fmt.Errorf("%w: missing not_fully_idle column", driver.ErrHistory)
+	}
+	sourceExpr := "''"
+	if ok, err := hasColumn(ctx, db.DB, "conversation_summaries", "source"); err != nil {
+		return false, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	} else if ok {
+		sourceExpr = "COALESCE(CAST(source AS TEXT), '')"
+	}
+
+	var notIdle sql.NullInt64
+	var src sql.NullString
+	err = db.QueryRowContext(ctx,
+		"SELECT not_fully_idle, "+sourceExpr+" FROM conversation_summaries WHERE conversation_id = ?",
+		key.ID,
+	).Scan(&notIdle, &src)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, db.verify()
+	}
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	}
+	if isDesktopSummarySource(src.String) {
+		return false, driver.ErrNotFound
+	}
+	if err := db.verify(); err != nil {
+		return false, err
+	}
+	return notIdle.Valid && notIdle.Int64 == 0, nil
 }
 
-// ReadTitles returns read-only display titles for the requested keys in this scope.
+// ReadTitles returns read-only display titles for the requested keys using
+// targeted conversation_id IN (...) queries.
 func (s *Store) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[driver.NativeKey]driver.Title {
-	if ctx.Err() != nil || s.scope.Verify() != nil {
+	if ctx.Err() != nil || s.scope.Verify() != nil || len(reqs) == 0 {
 		return nil
 	}
-	summaries, err := s.readSummaries(ctx)
+	ids := make([]string, 0, len(reqs))
+	seen := make(map[string]bool, len(reqs))
+	for _, r := range reqs {
+		if s.scope.Check(r.Key) == nil && !seen[r.Key.ID] {
+			seen[r.Key.ID] = true
+			ids = append(ids, r.Key.ID)
+		}
+	}
+	summaries, err := s.readSummariesByIDs(ctx, ids)
 	if err != nil {
 		return nil
 	}
-	out := make(map[driver.NativeKey]driver.Title, len(reqs))
+	out := make(map[driver.NativeKey]driver.Title, len(ids))
 	for _, r := range reqs {
-		if s.scope.Check(r.Key) != nil {
-			continue
-		}
-		row, ok := summaries[r.Key.ID]
-		if !ok {
-			continue
-		}
-		if t := driver.DisplayTitle(row.title, row.preview); t.Name != "" || t.FirstMessage != "" {
-			out[r.Key] = t
+		if row, ok := summaries[r.Key.ID]; ok && !row.isDesktop && s.scope.Check(r.Key) == nil {
+			if t := driver.DisplayTitle(row.title, row.preview); t.Name != "" || t.FirstMessage != "" {
+				out[r.Key] = t
+			}
 		}
 	}
 	return out
 }
 
-// Discover lists CLI conversations present in <root>/conversations/*.db using
-// deterministic cursor pagination (ascending ID).
-func (s *Store) Discover(ctx context.Context, cursor string) (driver.Page, error) {
-	if err := ctx.Err(); err != nil {
-		return driver.Page{}, err
+// verifyConversationMeta enforces the unified CLI storage identity contract on
+// an opened conversations/<id>.db: trajectory_meta and steps must exist,
+// source must equal CLI (17; Desktop 1 returns ErrNotFound), and cascade_id must match expectedID.
+func verifyConversationMeta(ctx context.Context, db *sql.DB, expectedID string) (string, error) {
+	if ok, err := hasTable(ctx, db, "trajectory_meta"); err != nil || !ok {
+		return "", fmt.Errorf("%w: missing trajectory_meta table", driver.ErrHistory)
 	}
-	if err := s.scope.Verify(); err != nil {
-		return driver.Page{}, err
+	var cascadeID sql.NullString
+	var src sql.NullInt64
+	if err := db.QueryRowContext(ctx, "SELECT cascade_id, source FROM trajectory_meta LIMIT 1").Scan(&cascadeID, &src); err != nil {
+		return "", fmt.Errorf("%w: missing trajectory_meta row: %v", driver.ErrHistory, err)
 	}
-	if cursor != "" && !ValidID(cursor) {
-		return driver.Page{}, driver.ErrHistory
+	if !src.Valid {
+		return "", fmt.Errorf("%w: missing trajectory source", driver.ErrHistory)
 	}
-	convDir := s.scope.ConversationsDir()
-	if err := CheckDirOwned(convDir); err != nil {
-		if os.IsNotExist(err) {
-			return driver.Page{}, nil
-		}
-		return driver.Page{}, err
+	if src.Int64 == sourceDesktop {
+		return "", driver.ErrNotFound
 	}
-	entries, err := os.ReadDir(convDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return driver.Page{}, nil
-		}
-		return driver.Page{}, err
+	if src.Int64 != sourceCLI {
+		return "", fmt.Errorf("%w: unsupported trajectory source %d", driver.ErrHistory, src.Int64)
 	}
-	summaries, err := s.readSummaries(ctx)
-	if err != nil {
-		return driver.Page{}, err
+	if !cascadeID.Valid || cascadeID.String != expectedID {
+		return "", fmt.Errorf("%w: trajectory cascade_id mismatch", driver.ErrHistory)
 	}
-
-	var ids []string
-	for _, e := range entries {
-		name := e.Name()
-		id, ok := strings.CutSuffix(name, ".db")
-		if !ok || !ValidID(id) {
-			continue
-		}
-		if cursor != "" && id <= cursor {
-			continue
-		}
-		if row, ok := summaries[id]; ok && row.parentID != "" {
-			continue // skip sub-agent child conversations
-		}
-		ids = append(ids, id)
+	if ok, err := hasTable(ctx, db, "steps"); err != nil || !ok {
+		return "", fmt.Errorf("%w: missing steps table", driver.ErrHistory)
 	}
-	slices.Sort(ids)
-
-	var page driver.Page
-	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return driver.Page{}, err
-		}
-		if len(page.Entries) >= discoverPageSize {
-			page.Next = page.Entries[len(page.Entries)-1].Key.ID
-			break
-		}
-		dbPath := s.scope.ConversationPath(id)
-		if _, err := checkRegularOwned(dbPath); err != nil {
-			continue
-		}
-		// Always verify the conversation DB itself (rejecting corrupt files,
-		// mismatched cascade_id, and Desktop-source trajectories even when
-		// conversation_summaries.db has a row for id).
-		metaCWD, isDesktop, err := s.readFileMetadata(ctx, dbPath, id)
-		if err != nil || isDesktop {
-			continue
-		}
-		cwd := metaCWD
-		if row, ok := summaries[id]; ok && row.cwd != "" {
-			cwd = row.cwd
-		}
-		key, err := s.scope.Key(id)
-		if err != nil {
-			return driver.Page{}, err
-		}
-		if !driver.ValidMetadataCWD(cwd) {
-			cwd = ""
-		}
-		page.Entries = append(page.Entries, driver.Metadata{Key: key, CWD: cwd})
-	}
-	return page, nil
-}
-
-func (s *Store) readFileMetadata(ctx context.Context, path, expectedID string) (cwd string, isDesktop bool, err error) {
-	db, err := openReadOnly(ctx, path)
-	if err != nil {
-		return "", false, err
-	}
-	defer db.Close()
-	if ok, err := hasTable(ctx, db.DB, "trajectory_meta"); err == nil && ok {
-		var cascadeID sql.NullString
-		var src sql.NullInt64
-		if db.QueryRowContext(ctx, "SELECT cascade_id, source FROM trajectory_meta LIMIT 1").Scan(&cascadeID, &src) == nil {
-			if src.Valid && src.Int64 == sourceDesktop {
-				return "", true, nil
-			}
-			if cascadeID.Valid && cascadeID.String != "" && cascadeID.String != expectedID {
-				return "", false, driver.ErrHistory
-			}
-		}
-	}
-	cwd = readBlobCWD(ctx, db.DB)
-	if err := db.verify(); err != nil {
-		return "", false, err
-	}
-	return cwd, false, nil
-}
-
-func readBlobCWD(ctx context.Context, db *sql.DB) string {
-	if ok, err := hasTable(ctx, db, "trajectory_metadata_blob"); err != nil || !ok {
-		return ""
+	if ok, err := hasTable(ctx, db, "trajectory_metadata_blob"); err != nil {
+		return "", fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	} else if !ok {
+		return "", nil
 	}
 	var blob []byte
-	if err := db.QueryRowContext(ctx, "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").Scan(&blob); err != nil || len(blob) == 0 {
-		return ""
+	err := db.QueryRowContext(ctx, "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").Scan(&blob)
+	if errors.Is(err, sql.ErrNoRows) || len(blob) == 0 {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
 	m := msg(blob)
 	if w, ok := m.sub(1); ok {
 		if p := fileURIToPath(w.text(1)); p != "" {
-			return p
+			return p, nil
 		}
 	}
-	return fileURIToPath(m.text(7))
+	return fileURIToPath(m.text(7)), nil
+}
+
+// resolveCWD validates blob and summary CWDs and fails closed on invalid or conflicting paths.
+func resolveCWD(blobCWD, summaryCWD string) (string, error) {
+	if blobCWD != "" {
+		if !driver.ValidMetadataCWD(blobCWD) {
+			return "", fmt.Errorf("%w: invalid blob cwd", driver.ErrHistory)
+		}
+		blobCWD = filepath.Clean(blobCWD)
+	}
+	if summaryCWD != "" {
+		if !driver.ValidMetadataCWD(summaryCWD) {
+			return "", fmt.Errorf("%w: invalid summary cwd", driver.ErrHistory)
+		}
+		summaryCWD = filepath.Clean(summaryCWD)
+	}
+	if blobCWD != "" && summaryCWD != "" && blobCWD != summaryCWD {
+		return "", fmt.Errorf("%w: conflicting cwd between conversation db and summary", driver.ErrHistory)
+	}
+	return cmp.Or(blobCWD, summaryCWD), nil
+}
+
+func (s *Store) openVerifiedConv(ctx context.Context, id string, summary summaryRow, hasSummary bool) (*roDB, string, time.Time, error) {
+	if hasSummary && summary.isDesktop {
+		return nil, "", time.Time{}, driver.ErrNotFound
+	}
+	path := s.scope.ConversationPath(id)
+	info, err := checkRegularOwned(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, "", time.Time{}, driver.ErrNotFound
+		}
+		return nil, "", time.Time{}, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	}
+	db, err := openReadOnly(ctx, path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, "", time.Time{}, driver.ErrNotFound
+		}
+		return nil, "", time.Time{}, err
+	}
+	blobCWD, err := verifyConversationMeta(ctx, db.DB, id)
+	if err != nil {
+		_ = db.Close()
+		return nil, "", time.Time{}, err
+	}
+	cwd, err := resolveCWD(blobCWD, summary.cwd)
+	if err != nil {
+		_ = db.Close()
+		return nil, "", time.Time{}, err
+	}
+	return db, cwd, info.ModTime(), nil
+}
+
+func (s *Store) openVerifiedKey(ctx context.Context, key driver.NativeKey) (*roDB, string, summaryRow, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", summaryRow{}, false, err
+	}
+	if err := s.scope.Check(key); err != nil {
+		return nil, "", summaryRow{}, false, err
+	}
+	if err := CheckDirOwned(s.scope.ConversationsDir()); err != nil {
+		if os.IsNotExist(err) {
+			return nil, "", summaryRow{}, false, driver.ErrNotFound
+		}
+		return nil, "", summaryRow{}, false, err
+	}
+	summary, hasSummary, err := s.readSummaryByID(ctx, key.ID)
+	if err != nil {
+		return nil, "", summaryRow{}, false, err
+	}
+	db, cwd, _, err := s.openVerifiedConv(ctx, key.ID, summary, hasSummary)
+	if err != nil {
+		return nil, "", summaryRow{}, false, err
+	}
+	return db, cwd, summary, hasSummary, nil
+}
+
+// VerifySession validates a native CLI conversation's identity, CLI source, and
+// CWD consistency before resuming a writer, returning its display title if any.
+func (s *Store) VerifySession(ctx context.Context, key driver.NativeKey, expectedCWD string) (string, error) {
+	db, cwd, summary, hasSummary, err := s.openVerifiedKey(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	if err := db.verify(); err != nil {
+		return "", err
+	}
+	if expectedCWD != "" && (cwd == "" || cwd != filepath.Clean(expectedCWD)) {
+		return "", fmt.Errorf("%w: conversation cwd missing or mismatched", driver.ErrHistory)
+	}
+	if hasSummary {
+		return driver.DisplayTitle(summary.title, summary.preview).Name, nil
+	}
+	return "", nil
+}
+
+// ProbeMetadata verifies a single indexed native conversation on demand for the catalog scanner.
+func (s *Store) ProbeMetadata(ctx context.Context, key driver.NativeKey) error {
+	db, _, summary, hasSummary, err := s.openVerifiedKey(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if hasSummary && summary.parentID != "" {
+		return driver.ErrNotFound
+	}
+	return db.verify()
+}
+
+func (s *Store) walkConversations(ctx context.Context, afterCursor string, visit func(driver.Metadata, int64) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.scope.Verify(); err != nil {
+		return err
+	}
+	convDir := s.scope.ConversationsDir()
+	if err := CheckDirOwned(convDir); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	entries, err := os.ReadDir(convDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var ids []string
+	for _, e := range entries {
+		if id, ok := strings.CutSuffix(e.Name(), ".db"); ok && ValidID(id) && (afterCursor == "" || id > afterCursor) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+
+	for start := 0; start < len(ids); start += discoverPageSize {
+		chunk := ids[start:min(start+discoverPageSize, len(ids))]
+		summaries, err := s.readSummariesByIDs(ctx, chunk)
+		if err != nil {
+			return err
+		}
+		for _, id := range chunk {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			row, hasSummary := summaries[id]
+			if hasSummary && (row.parentID != "" || row.isDesktop) {
+				continue
+			}
+			db, cwd, modTime, err := s.openVerifiedConv(ctx, id, row, hasSummary)
+			if err != nil {
+				continue
+			}
+			verr := db.verify()
+			_ = db.Close()
+			if verr != nil {
+				continue
+			}
+			key, err := s.scope.Key(id)
+			if err != nil {
+				return err
+			}
+			activityMs := row.activityMs
+			if activityMs <= 0 && !modTime.IsZero() {
+				activityMs = max(0, modTime.UnixMilli())
+			}
+			if err := visit(driver.Metadata{Key: key, CWD: cwd}, activityMs); err != nil {
+				if errors.Is(err, errStopWalk) {
+					return nil
+				}
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// WalkMetadata performs a single-pass metadata scan of local CLI conversations.
+func (s *Store) WalkMetadata(ctx context.Context, visit func(driver.Metadata, int64, *driver.NativeKey) error) error {
+	return s.walkConversations(ctx, "", func(m driver.Metadata, at int64) error { return visit(m, at, nil) })
+}
+
+// Discover lists CLI conversations using deterministic ascending-ID pagination,
+// reading summaries only for candidate chunks needed to fill the page.
+func (s *Store) Discover(ctx context.Context, cursor string) (driver.Page, error) {
+	if cursor != "" && !ValidID(cursor) {
+		return driver.Page{}, driver.ErrHistory
+	}
+	var page driver.Page
+	err := s.walkConversations(ctx, cursor, func(m driver.Metadata, _ int64) error {
+		if len(page.Entries) >= discoverPageSize {
+			page.Next = page.Entries[len(page.Entries)-1].Key.ID
+			return errStopWalk
+		}
+		page.Entries = append(page.Entries, m)
+		return nil
+	})
+	return page, err
+}
+
+func minDecodeIdx(spans []driver.Span) int64 {
+	if len(spans) == 0 {
+		return 0
+	}
+	var minIdx int64 = -1
+	for _, sp := range spans {
+		rest, ok := strings.CutPrefix(sp.After, "step-")
+		if !ok {
+			return 0
+		}
+		base, hasText := strings.CutSuffix(rest, "-text")
+		n, err := strconv.ParseInt(base, 10, 64)
+		want := fmt.Sprintf("step-%d", n)
+		if hasText {
+			want += "-text"
+		}
+		if err != nil || n < 0 || sp.After != want {
+			return 0
+		}
+		if minIdx < 0 || n < minIdx {
+			minIdx = n
+		}
+	}
+	return max(0, minIdx)
 }
 
 type convSnapshot struct {
 	cwd       string
 	title     string
 	compacted bool
+	emptyFP   string
 	records   []driver.Record
 	items     []session.Item
 	entries   []string
-	// recordEndIdx[i] is the exclusive end index in items/entries covering records[:i+1].
+	// recordEndIdx[i] is the exclusive end index in items/entries covering records[:i+1],
+	// including any trailing auxiliary items (thinking/tool calls) that belong to that record.
 	recordEndIdx []int
-	// toolDigests tracks projected tool facts for prefix fingerprinting.
-	toolDigests []string
+	// recordHashes[i] is the streaming SHA-256 prefix fingerprint through recordEndIdx[i].
+	recordHashes [][sha256.Size]byte
 }
 
-func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*convSnapshot, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := s.scope.Check(key); err != nil {
-		return nil, err
-	}
-	if err := CheckDirOwned(s.scope.ConversationsDir()); err != nil {
-		if os.IsNotExist(err) {
-			return nil, driver.ErrNotFound
-		}
-		return nil, err
-	}
-	path := s.scope.ConversationPath(key.ID)
-	db, err := openReadOnly(ctx, path)
+func hashBytes(h hash.Hash, b []byte) {
+	var n [8]byte
+	binary.LittleEndian.PutUint64(n[:], uint64(len(b)))
+	_, _ = h.Write(n[:])
+	_, _ = h.Write(b)
+}
+
+func hashInt64(h hash.Hash, v int64) {
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], uint64(v))
+	_, _ = h.Write(b[:])
+}
+
+func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey, decodeFromIdx int64) (*convSnapshot, error) {
+	db, cwd, summary, hasSummary, err := s.openVerifiedKey(ctx, key)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, driver.ErrNotFound
-		}
 		return nil, err
 	}
 	defer db.Close()
 
-	// Verify trajectory_meta identity and CLI-only boundary.
-	if hasMeta, err := hasTable(ctx, db.DB, "trajectory_meta"); err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	} else if hasMeta {
-		var cascadeID sql.NullString
-		var src sql.NullInt64
-		err := db.QueryRowContext(ctx, "SELECT cascade_id, source FROM trajectory_meta LIMIT 1").Scan(&cascadeID, &src)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-		}
-		if src.Valid && src.Int64 == sourceDesktop {
-			return nil, driver.ErrNotFound
-		}
-		if cascadeID.Valid && cascadeID.String != "" && cascadeID.String != key.ID {
-			return nil, fmt.Errorf("%w: trajectory cascade_id mismatch", driver.ErrHistory)
-		}
-	}
-
-	hasSteps, err := hasTable(ctx, db.DB, "steps")
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	}
-	if !hasSteps {
-		return nil, fmt.Errorf("%w: missing steps table", driver.ErrHistory)
-	}
-
-	snap := &convSnapshot{cwd: readBlobCWD(ctx, db.DB)}
-	if summaries, err := s.readSummaries(ctx); err == nil {
-		if row, ok := summaries[key.ID]; ok {
-			if snap.cwd == "" {
-				snap.cwd = row.cwd
-			}
-			snap.title = driver.DisplayTitle(row.title, row.preview).Name
-		}
-	}
-	if !driver.ValidMetadataCWD(snap.cwd) {
-		snap.cwd = ""
+	snap := &convSnapshot{cwd: cwd}
+	if hasSummary {
+		snap.title = driver.DisplayTitle(summary.title, summary.preview).Name
 	}
 
 	rows, err := db.QueryContext(ctx,
-		"SELECT idx, step_type, status, step_payload, error_details FROM steps ORDER BY idx ASC")
+		`SELECT idx, step_type, status,
+		        CASE WHEN step_type = 23 THEN NULL ELSE step_payload END,
+		        error_details
+		 FROM steps
+		 WHERE step_type IN (14, 15, 23, 132)
+		 ORDER BY idx ASC`)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
 	defer rows.Close()
 
+	h := sha256.New()
+	hashBytes(h, []byte("agy-history.v2"))
+	hashBytes(h, []byte(key.Namespace))
+	hashBytes(h, []byte(key.ID))
+	var emptySum, stepSum [sha256.Size]byte
+	h.Sum(emptySum[:0])
+
 	builder := &stepBuilder{calls: map[string]int{}}
-	totalBytes := 0
-	stepCount := 0
+	totalBytes, stepCount := 0, 0
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -488,7 +715,21 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*co
 		if totalBytes > maxHistoryBytes {
 			return nil, fmt.Errorf("%w: history size limit exceeded", driver.ErrHistory)
 		}
-		builder.apply(idx, stepType, status, payload, errDetails)
+		hashInt64(h, idx)
+		hashInt64(h, stepType)
+		hashInt64(h, status)
+		hashBytes(h, payload)
+		hashBytes(h, errDetails)
+
+		if stepType == stepCompaction {
+			builder.compacted = true
+			continue
+		}
+		if idx < decodeFromIdx {
+			continue
+		}
+		h.Sum(stepSum[:0])
+		builder.apply(idx, stepType, status, payload, errDetails, stepSum)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
@@ -497,23 +738,24 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*co
 		return nil, err
 	}
 	snap.compacted = builder.compacted
+	snap.emptyFP = hex.EncodeToString(emptySum[:])
 	snap.records = builder.records
 	snap.items = builder.items
 	snap.entries = builder.entries
 	snap.recordEndIdx = builder.recordEndIdx
-	snap.toolDigests = builder.toolDigests
+	snap.recordHashes = builder.recordHashes
 	return snap, nil
 }
 
 // ReadProjectedSpans reads one or more spans from a single verified snapshot.
 func (s *Store) ReadProjectedSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span, prep session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
-	snap, err := s.loadConversation(ctx, key)
+	snap, err := s.loadConversation(ctx, key, minDecodeIdx(spans))
 	if err != nil {
 		return nil, err
 	}
 	out := make([]session.ProjectedSpan, len(spans))
 	for i, sp := range spans {
-		ps, err := snap.project(key, sp)
+		ps, err := snap.project(sp)
 		if err != nil {
 			if !prep.IntervalGaps {
 				return nil, err
@@ -538,16 +780,13 @@ func (s *Store) ReadHistory(ctx context.Context, key driver.NativeKey, span driv
 	return rows[0], nil
 }
 
-func (snap *convSnapshot) project(key driver.NativeKey, sp driver.Span) (session.ProjectedSpan, error) {
-	recStart := 0
-	itemStart := 0
+func (snap *convSnapshot) project(sp driver.Span) (session.ProjectedSpan, error) {
+	recStart, itemStart := 0, 0
 	if sp.After != "" {
 		found := false
 		for i, r := range snap.records {
 			if r.ID == sp.After {
-				recStart = i + 1
-				itemStart = snap.recordEndIdx[i]
-				found = true
+				recStart, itemStart, found = i+1, snap.recordEndIdx[i], true
 				break
 			}
 		}
@@ -555,16 +794,12 @@ func (snap *convSnapshot) project(key driver.NativeKey, sp driver.Span) (session
 			return session.ProjectedSpan{}, driver.ErrHistory
 		}
 	}
-
-	recEnd := len(snap.records)
-	itemEnd := len(snap.items)
+	recEnd, itemEnd := len(snap.records), len(snap.items)
 	if sp.Through != "" {
 		found := false
 		for i := recStart; i < len(snap.records); i++ {
 			if snap.records[i].ID == sp.Through {
-				recEnd = i + 1
-				itemEnd = snap.recordEndIdx[i]
-				found = true
+				recEnd, itemEnd, found = i+1, snap.recordEndIdx[i], true
 				break
 			}
 		}
@@ -573,15 +808,15 @@ func (snap *convSnapshot) project(key driver.NativeKey, sp driver.Span) (session
 		}
 	}
 
-	fp := snap.fingerprint(key, recEnd, itemEnd)
+	fp, through := snap.emptyFP, ""
+	if recEnd > 0 {
+		through = snap.records[recEnd-1].ID
+		fp = hex.EncodeToString(snap.recordHashes[recEnd-1][:])
+	}
 	if sp.Fingerprint != "" && sp.Fingerprint != fp {
 		return session.ProjectedSpan{}, driver.ErrHistory
 	}
 
-	through := ""
-	if recEnd > 0 {
-		through = snap.records[recEnd-1].ID
-	}
 	records := append([]driver.Record(nil), snap.records[recStart:recEnd]...)
 	items := make([]session.Item, 0, itemEnd-itemStart)
 	entries := make([]string, 0, itemEnd-itemStart)
@@ -613,58 +848,38 @@ func (snap *convSnapshot) project(key driver.NativeKey, sp driver.Span) (session
 	return ps, nil
 }
 
-func (snap *convSnapshot) fingerprint(key driver.NativeKey, recEnd, itemEnd int) string {
-	h := sha256.New()
-	write := func(parts ...string) {
-		b, _ := json.Marshal(parts)
-		h.Write(b)
-		h.Write([]byte{'\n'})
-	}
-	write("agy-history.v1", key.Namespace, key.ID, strconv.FormatBool(snap.compacted))
-	for _, r := range snap.records[:recEnd] {
-		write("rec", r.ID, r.Parent, r.Role, r.Text)
-	}
-	for i := 0; i < itemEnd && i < len(snap.toolDigests); i++ {
-		if snap.toolDigests[i] != "" {
-			write("tool", snap.toolDigests[i])
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 type stepBuilder struct {
 	compacted    bool
 	records      []driver.Record
 	items        []session.Item
 	entries      []string
 	recordEndIdx []int
-	toolDigests  []string
+	recordHashes [][sha256.Size]byte
 	calls        map[string]int
 }
 
-// pushRecordItem appends a record-bearing transcript item and fixes its
-// recordEndIdx boundary without absorbing it into the preceding record.
-func (b *stepBuilder) pushRecordItem(item session.Item, entryID, role, text string) {
+func (b *stepBuilder) pushRecordItem(item session.Item, entryID, role, text string, sum [sha256.Size]byte) {
 	b.items = append(b.items, item)
 	b.entries = append(b.entries, entryID)
-	b.toolDigests = append(b.toolDigests, "")
 	parent := ""
 	if len(b.records) > 0 {
 		parent = b.records[len(b.records)-1].ID
 	}
 	b.records = append(b.records, driver.Record{ID: item.ID, Parent: parent, Role: role, Text: text})
 	b.recordEndIdx = append(b.recordEndIdx, len(b.items))
+	b.recordHashes = append(b.recordHashes, sum)
 }
 
-// pushAuxItem appends a non-record item (thinking-only block or tool call)
-// without mutating any already-settled record's recordEndIdx boundary.
-func (b *stepBuilder) pushAuxItem(item session.Item, entryID, toolDigest string) {
+func (b *stepBuilder) pushAuxItem(item session.Item, entryID string, sum [sha256.Size]byte) {
 	b.items = append(b.items, item)
 	b.entries = append(b.entries, entryID)
-	b.toolDigests = append(b.toolDigests, toolDigest)
+	if n := len(b.recordEndIdx); n > 0 {
+		b.recordEndIdx[n-1] = len(b.items)
+		b.recordHashes[n-1] = sum
+	}
 }
 
-func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byte) {
+func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byte, sum [sha256.Size]byte) {
 	p := msg(payload)
 	meta, _ := p.sub(5)
 	switch stepType {
@@ -685,139 +900,98 @@ func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			return
 		}
 		id := fmt.Sprintf("step-%d", idx)
-		b.pushRecordItem(session.Item{ID: id, Role: "user", Text: text}, id, "user", text)
+		b.pushRecordItem(session.Item{ID: id, Role: "user", Text: text}, id, "user", text, sum)
 
 	case stepPlanner:
 		body, _ := p.sub(20)
 		thinking := Sanitize(body.text(3), maxToolTextBytes)
-		answer := body.text(1)
-		if answer == "" {
-			answer = body.text(8)
-		}
-		answer = Sanitize(answer, maxToolTextBytes)
+		answer := Sanitize(cmp.Or(body.text(1), body.text(8)), maxToolTextBytes)
 		if answer != "" || thinking != "" {
 			id := fmt.Sprintf("step-%d-text", idx)
 			it := session.Item{ID: id, Role: "assistant", Text: answer, Thinking: thinking}
 			if answer != "" {
-				b.pushRecordItem(it, id, "assistant", answer)
+				b.pushRecordItem(it, id, "assistant", answer, sum)
 			} else {
-				b.pushAuxItem(it, id, "")
+				b.pushAuxItem(it, id, sum)
 			}
 		}
 		for _, call := range body.subs(7) {
-			callID := sanitizeID(call.text(1))
+			callID := strings.TrimSpace(Sanitize(call.text(1), 256))
 			if callID == "" {
 				continue
 			}
-			name := sanitizeToolName(call.text(2))
-			args := parseToolArgs(call, nil)
+			name := cmp.Or(strings.TrimSpace(Sanitize(call.text(2), 128)), "tool")
 			failed := status == 6 || status == 7
-			it := session.Item{
+			b.upsertTool(session.Item{
 				ID:        callID,
 				Role:      "tool",
 				ToolID:    callID,
 				ToolName:  name,
-				Arguments: args,
+				Arguments: parseToolArgs(call, nil),
 				Running:   !failed && status != 3 && status != 5,
 				HasResult: failed,
 				Error:     failed,
-			}
-			b.upsertTool(it, fmt.Sprintf("step-%d", idx))
+			}, fmt.Sprintf("step-%d", idx), sum)
 		}
 
 	case stepTool:
 		body, _ := p.sub(140)
-		b.applyTool(idx, status, meta, body, errBytes)
-
-	case stepCompaction:
-		b.compacted = true
+		b.applyTool(idx, status, meta, body, errBytes, sum)
 	}
 }
 
-func (b *stepBuilder) applyTool(idx, status int64, meta, body msg, errBytes []byte) {
+func (b *stepBuilder) applyTool(idx, status int64, meta, body msg, errBytes []byte, sum [sha256.Size]byte) {
 	call, _ := meta.sub(4)
-	callID := sanitizeID(call.text(1))
-	if callID == "" {
-		callID = fmt.Sprintf("step-%d", idx)
-	}
-	name := sanitizeToolName(call.text(2))
-	args := parseToolArgs(call, body)
+	callID := cmp.Or(strings.TrimSpace(Sanitize(call.text(1), 256)), fmt.Sprintf("step-%d", idx))
+	name := cmp.Or(strings.TrimSpace(Sanitize(call.text(2), 128)), "tool")
 
 	result, _ := body.sub(2)
 	render, _ := result.sub(3)
-	typedAny, _ := result.sub(6)
-	typed, _ := typedAny.sub(2)
 	rawText := stripToolTimestamps(result.text(1))
 
 	var outputParts []string
-	switch name {
-	case "run_command":
-		term, _ := render.path(10, 3)
-		cmd := firstNonEmpty(term.text(1), typed.text(6))
-		out := term.text(4)
-		if out == "" {
-			out = rawText
-		}
-		if cmd != "" && len(args) == 0 {
-			args, _ = json.Marshal(map[string]string{"command": Sanitize(cmd, 4096)})
-		}
-		if out != "" {
-			outputParts = append(outputParts, Sanitize(out, maxToolTextBytes))
-		}
-	case "edit_file", "write_file":
-		if path := firstNonEmpty(fileURIToPath(typed.text(2)), typed.text(2)); path != "" {
-			if diff := decodeFileEditDiff(path, typed); diff != "" {
-				outputParts = append(outputParts, Sanitize(diff, maxToolTextBytes))
-			}
-		}
-		if len(outputParts) == 0 && rawText != "" {
-			outputParts = append(outputParts, Sanitize(rawText, maxToolTextBytes))
-		}
-	default:
-		if mdBody, ok := render.sub(10); ok && mdBody.text(1) != "" {
-			outputParts = append(outputParts, Sanitize(mdBody.text(1), maxToolTextBytes))
-		} else if rawText != "" {
-			outputParts = append(outputParts, Sanitize(rawText, maxToolTextBytes))
-		}
+	if mdBody, ok := render.sub(10); ok && mdBody.text(1) != "" {
+		outputParts = append(outputParts, Sanitize(mdBody.text(1), maxToolTextBytes))
+	} else if rawText != "" {
+		outputParts = append(outputParts, Sanitize(rawText, maxToolTextBytes))
 	}
 
 	hasErr := len(errBytes) > 0
 	if hasErr {
 		em := msg(errBytes)
-		if t := firstNonEmpty(em.text(2), em.text(3)); t != "" {
+		if t := cmp.Or(em.text(2), em.text(3)); t != "" {
 			outputParts = append(outputParts, Sanitize(t, 4096))
 		}
 	}
 	failed := hasErr || status == 6 || status == 7
 	done := failed || status == 3 || status == 5
-	it := session.Item{
+	b.upsertTool(session.Item{
 		ID:        callID,
 		Role:      "tool",
 		ToolID:    callID,
 		ToolName:  name,
-		Arguments: args,
+		Arguments: parseToolArgs(call, body),
 		Text:      strings.Join(outputParts, "\n"),
 		Running:   !done,
 		HasResult: done,
 		Error:     failed,
-	}
-	b.upsertTool(it, fmt.Sprintf("step-%d", idx))
+	}, fmt.Sprintf("step-%d", idx), sum)
 }
 
-func (b *stepBuilder) upsertTool(it session.Item, entryID string) {
+func (b *stepBuilder) upsertTool(it session.Item, entryID string, sum [sha256.Size]byte) {
 	if pos, ok := b.calls[it.ID]; ok {
 		if len(it.Arguments) == 0 {
 			it.Arguments = b.items[pos].Arguments
 		}
-		td := digest(it.ID, it.ToolName, string(it.Arguments), it.Text, strconv.FormatBool(it.HasResult), strconv.FormatBool(it.Error))
 		b.items[pos] = it
 		b.entries[pos] = entryID
-		b.toolDigests[pos] = td
+		if n := len(b.recordHashes); n > 0 {
+			b.recordHashes[n-1] = sum
+		}
 		return
 	}
-	td := digest(it.ID, it.ToolName, string(it.Arguments), it.Text, strconv.FormatBool(it.HasResult), strconv.FormatBool(it.Error))
 	b.calls[it.ID] = len(b.items)
-	b.pushAuxItem(it, entryID, td)
+	b.pushAuxItem(it, entryID, sum)
 }
 
 func parseToolArgs(call, body msg) json.RawMessage {
@@ -842,38 +1016,6 @@ func parseToolArgs(call, body msg) json.RawMessage {
 	return nil
 }
 
-func decodeFileEditDiff(path string, typed msg) string {
-	d, ok := typed.path(3, 3)
-	if !ok {
-		return ""
-	}
-	var b strings.Builder
-	changes := 0
-	for _, line := range d.subs(3) {
-		op, _ := line.uint(2)
-		text := strings.TrimRight(line.text(1), "\r\n")
-		switch op {
-		case 1:
-			b.WriteByte('+')
-			b.WriteString(text)
-			b.WriteByte('\n')
-			changes++
-		case 2:
-			b.WriteByte('-')
-			b.WriteString(text)
-			b.WriteByte('\n')
-			changes++
-		}
-		if b.Len() > 64<<10 {
-			break
-		}
-	}
-	if changes == 0 {
-		return ""
-	}
-	return fmt.Sprintf("--- %s\n+++ %s\n%s", path, path, b.String())
-}
-
 func stripToolTimestamps(raw string) string {
 	for {
 		line, rest, hasNL := strings.Cut(raw, "\n")
@@ -889,11 +1031,8 @@ func stripToolTimestamps(raw string) string {
 }
 
 func workspaceFromJSON(raw string) string {
-	if strings.TrimSpace(raw) == "" {
-		return ""
-	}
 	var uris []string
-	if json.Unmarshal([]byte(raw), &uris) != nil {
+	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &uris) != nil {
 		return ""
 	}
 	for _, u := range uris {
@@ -923,26 +1062,4 @@ func fileURIToPath(raw string) string {
 		return ""
 	}
 	return filepath.Clean(raw)
-}
-
-func sanitizeID(s string) string {
-	s = strings.TrimSpace(Sanitize(s, 256))
-	return s
-}
-
-func sanitizeToolName(s string) string {
-	s = strings.TrimSpace(Sanitize(s, 128))
-	if s == "" {
-		return "tool"
-	}
-	return s
-}
-
-func firstNonEmpty(vals ...string) string {
-	for _, v := range vals {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

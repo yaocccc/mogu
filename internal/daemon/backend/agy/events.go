@@ -25,6 +25,8 @@ type turnProjector struct {
 	items      []view.Item
 	msgIdx     int
 	msgSeq     int
+	textBuf    strings.Builder
+	thinkBuf   strings.Builder
 	toolIdx    map[string]int
 	totalBytes int
 	emitted    bool
@@ -39,6 +41,8 @@ func (p *turnProjector) reset(op string) {
 	p.items = nil
 	p.msgIdx = -1
 	p.msgSeq = 0
+	p.textBuf.Reset()
+	p.thinkBuf.Reset()
 	clear(p.toolIdx)
 	p.totalBytes = 0
 	p.emitted = false
@@ -55,20 +59,39 @@ func (p *turnProjector) frame() *driver.LiveFrame {
 }
 
 func (p *turnProjector) appendAssistant(text string, thinking bool) *driver.LiveFrame {
-	text = store.Sanitize(text, 64<<10)
 	if text == "" {
 		return nil
 	}
 	p.emitted = true
-	if p.totalBytes >= maxLiveTurnBytes {
-		return p.frame()
+	rem := maxLiveTurnBytes - p.totalBytes
+	if rem <= 0 {
+		return nil
 	}
-	if p.msgIdx < 0 || p.msgIdx != len(p.items)-1 {
-		if len(p.items) >= maxLiveItems {
-			return p.frame()
+	creating := p.msgIdx < 0 || p.msgIdx != len(p.items)-1
+	if creating && len(p.items) >= maxLiveItems {
+		return nil
+	}
+	curLen := 0
+	if !creating {
+		if thinking {
+			curLen = p.thinkBuf.Len()
+		} else {
+			curLen = p.textBuf.Len()
 		}
+	}
+	room := min(rem, maxLiveItemBytes-curLen, 64<<10)
+	if room <= 0 {
+		return nil
+	}
+	add := store.Sanitize(text, room)
+	if add == "" {
+		return nil
+	}
+	if creating {
 		p.msgSeq++
 		p.msgIdx = len(p.items)
+		p.textBuf.Reset()
+		p.thinkBuf.Reset()
 		p.items = append(p.items, view.Item{
 			ID:           fmt.Sprintf("%s:msg-%d", p.op, p.msgSeq),
 			Role:         "assistant",
@@ -76,22 +99,14 @@ func (p *turnProjector) appendAssistant(text string, thinking bool) *driver.Live
 		})
 	}
 	it := &p.items[p.msgIdx]
-	rem := maxLiveTurnBytes - p.totalBytes
 	if thinking {
-		room := min(rem, maxLiveItemBytes-len(it.Thinking))
-		if room > 0 {
-			add := store.Sanitize(text, room)
-			it.Thinking += add
-			p.totalBytes += len(add)
-		}
+		p.thinkBuf.WriteString(add)
+		it.Thinking = p.thinkBuf.String()
 	} else {
-		room := min(rem, maxLiveItemBytes-len(it.Text))
-		if room > 0 {
-			add := store.Sanitize(text, room)
-			it.Text += add
-			p.totalBytes += len(add)
-		}
+		p.textBuf.WriteString(add)
+		it.Text = p.textBuf.String()
 	}
+	p.totalBytes += len(add)
 	return p.frame()
 }
 
@@ -102,58 +117,72 @@ func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output
 		id = fmt.Sprintf("%s:tool-%d", p.op, len(p.items)+1)
 	}
 	name = sanitizeLabel(name, 128)
-	output = store.Sanitize(output, 128<<10)
 	done, failed := classifyToolStatus(status)
 
 	if idx, ok := p.toolIdx[id]; ok {
 		it := &p.items[idx]
-		if name != "" {
+		changed := false
+		if name != "" && name != it.ToolName {
 			it.ToolName = name
+			changed = true
 		}
-		if len(args) > 0 {
-			p.totalBytes -= len(it.Arguments)
+		if len(args) > 0 && string(args) != string(it.Arguments) {
+			p.totalBytes = max(0, p.totalBytes-len(it.Arguments)) + len(args)
 			it.Arguments = args
-			p.totalBytes += len(args)
+			changed = true
 		}
 		if output != "" {
 			oldLen := len(it.Text)
-			rem := maxLiveTurnBytes - (p.totalBytes - oldLen)
-			room := min(rem, maxLiveItemBytes)
+			rem := maxLiveTurnBytes - max(0, p.totalBytes-oldLen)
+			room := min(rem, maxLiveItemBytes, 128<<10)
 			if room > 0 {
 				clean := store.Sanitize(output, room)
-				it.Text = clean
-				p.totalBytes = max(0, p.totalBytes-oldLen) + len(clean)
+				if clean != "" && clean != it.Text {
+					it.Text = clean
+					p.totalBytes = max(0, p.totalBytes-oldLen) + len(clean)
+					changed = true
+				}
 			}
 		}
 		if status != "" {
-			it.Running = !done
-			it.HasResult = done
-			it.Error = failed
+			running := !done
+			if it.Running != running || it.HasResult != done || it.Error != failed {
+				it.Running = running
+				it.HasResult = done
+				it.Error = failed
+				changed = true
+			}
+		}
+		if !changed {
+			return nil
 		}
 		return p.frame()
 	}
 
 	if len(p.items) >= maxLiveItems {
-		return p.frame()
+		return nil
 	}
 	if name == "" {
 		name = "tool"
 	}
-	if rem := maxLiveTurnBytes - p.totalBytes; rem <= 0 {
-		output = ""
-	} else if len(output) > rem {
-		output = store.Sanitize(output, rem)
+	cleanOut := ""
+	if output != "" {
+		if room := min(maxLiveTurnBytes-p.totalBytes, maxLiveItemBytes, 128<<10); room > 0 {
+			cleanOut = store.Sanitize(output, room)
+		}
 	}
-	p.totalBytes += len(output) + len(args)
+	p.totalBytes += len(cleanOut) + len(args)
 	p.toolIdx[id] = len(p.items)
 	p.msgIdx = -1
+	p.textBuf.Reset()
+	p.thinkBuf.Reset()
 	p.items = append(p.items, view.Item{
 		ID:           id,
 		Role:         "tool",
 		ToolID:       id,
 		ToolName:     name,
 		Arguments:    args,
-		Text:         output,
+		Text:         cleanOut,
 		MessageIndex: 1,
 		Running:      !done,
 		HasResult:    done,
@@ -262,26 +291,13 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage) {
 
 	case "usage_update":
 		var u struct {
-			Used          *int `json:"used"`
-			Size          *int `json:"size"`
-			ContextTokens *int `json:"contextTokens"`
-			ContextWindow *int `json:"contextWindow"`
+			Used *int `json:"used"`
+			Size *int `json:"size"`
 		}
-		if json.Unmarshal(env.Update, &u) != nil {
+		if json.Unmarshal(env.Update, &u) != nil || u.Used == nil || u.Size == nil || *u.Used < 0 || *u.Size <= 0 {
 			return
 		}
-		used := u.Used
-		if used == nil {
-			used = u.ContextTokens
-		}
-		size := u.Size
-		if size == nil {
-			size = u.ContextWindow
-		}
-		if used == nil || size == nil || *used < 0 || *size <= 0 {
-			return
-		}
-		usedVal, sizeVal := *used, *size
+		usedVal, sizeVal := *u.Used, *u.Size
 		pct := float64(usedVal) * 100 / float64(sizeVal)
 		b.mu.Lock()
 		op := b.activeOp
@@ -493,19 +509,6 @@ func extractContentText(raw json.RawMessage) string {
 	}
 	if json.Unmarshal(raw, &single) == nil && (single.Type == "" || single.Type == "text") && single.Text != "" {
 		return single.Text
-	}
-	var list []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &list) == nil && len(list) > 0 {
-		var b strings.Builder
-		for _, item := range list {
-			if (item.Type == "" || item.Type == "text") && item.Text != "" {
-				b.WriteString(item.Text)
-			}
-		}
-		return b.String()
 	}
 	return ""
 }

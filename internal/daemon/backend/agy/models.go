@@ -146,12 +146,6 @@ func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteMode
 				defaultIdx = i
 				break
 			}
-			// Match settings.json model label that may include "(High)" etc.
-			if baseID, baseName, _, ok := splitEffortModel(preferred, preferred); ok &&
-				(strings.EqualFold(e.id, baseID) || strings.EqualFold(e.name, baseName)) {
-				defaultIdx = i
-				break
-			}
 		}
 	}
 	if defaultIdx < 0 {
@@ -250,6 +244,7 @@ type configState struct {
 	thoughtLevels []string
 	currentThink  string
 	perModelThink map[string][]string
+	unconfirmed   bool
 }
 
 type selectOpt struct {
@@ -258,7 +253,13 @@ type selectOpt struct {
 }
 
 func newConfigState() *configState {
-	return &configState{perModelThink: map[string][]string{}}
+	return &configState{perModelThink: map[string][]string{}, unconfirmed: true}
+}
+
+func (cs *configState) invalidate() {
+	cs.mu.Lock()
+	cs.unconfirmed = true
+	cs.mu.Unlock()
 }
 
 func (cs *configState) applySessionResult(raw json.RawMessage) {
@@ -343,12 +344,22 @@ func (cs *configState) applyOptionsLocked(opts []configOption) {
 	if (sawModel || sawThought) && cs.currentModel != "" {
 		cs.perModelThink[cs.currentModel] = slices.Clone(cs.thoughtLevels)
 	}
+	if sawModel && cs.currentModel != "" {
+		cs.unconfirmed = false
+	}
 }
 
-func (cs *configState) current() (model, thinking string, thoughtLevels []string) {
+func (cs *configState) current() (modelID, modelName, thinking string, thoughtLevels []string, unconfirmed bool) {
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
-	return cs.currentModel, cs.currentThink, slices.Clone(cs.thoughtLevels)
+	name := cs.currentModel
+	for _, m := range cs.models {
+		if m.value == cs.currentModel && m.name != "" {
+			name = m.name
+			break
+		}
+	}
+	return cs.currentModel, name, cs.currentThink, slices.Clone(cs.thoughtLevels), cs.unconfirmed
 }
 
 func (cs *configState) hasModel(id string) bool {
@@ -382,7 +393,7 @@ func (cs *configState) liveModels() ([]driver.RouteModel, error) {
 				ID:       m.value,
 				Name:     store.Sanitize(m.name, 256),
 			},
-			Default:  m.value == cs.currentModel,
+			Default:  !cs.unconfirmed && m.value == cs.currentModel,
 			Thinking: levels,
 		})
 	}

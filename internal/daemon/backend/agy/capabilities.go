@@ -12,7 +12,6 @@ var (
 	_ driver.TitleReader             = (*Driver)(nil)
 
 	_ driver.Binding               = (*binding)(nil)
-	_ driver.WriteBarrier          = (*binding)(nil)
 	_ driver.RequestRunner         = (*binding)(nil)
 	_ driver.LiveHistoryReader     = (*binding)(nil)
 	_ driver.LiveCatalog           = (*binding)(nil)

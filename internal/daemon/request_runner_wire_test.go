@@ -332,8 +332,18 @@ func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
 	status1 = callResult[proto.OperationStatus](c, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-1"})
 	require.That(t, status1.State == "completed", status1)
 
-	// 6. Abort op-2 while running -> StopOperation receives "op-2", terminal outcome settles as failed/interrupted.
-	c.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &epoch}, nil)
+	// 6. Stale abort targeting op-1 while op-2 runs on the same bindingEpoch
+	// must fail with stale_operation and leave op-2 untouched.
+	errStale := c.wait(c.send(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &epoch, Operation: "op-1"}), nil)
+	require.That(t, errStale != nil, "stale abort for op-1 must be rejected")
+	select {
+	case badStop := <-w.stops:
+		t.Fatalf("stale abort interrupted active op-2: %q", badStop)
+	default:
+	}
+
+	// Abort op-2 with its exact send_attempting operation ID -> StopOperation receives "op-2".
+	c.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &epoch, Operation: "op-2"}, nil)
 	stoppedOp := <-w.stops
 	require.That(t, stoppedOp == "op-2", stoppedOp)
 	w.clearActive()

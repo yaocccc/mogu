@@ -15,7 +15,7 @@ func init() {
 	register(Factory{
 		Kind: "agy", Name: "Antigravity CLI",
 		Capabilities: agy.Capabilities(),
-		Projection:   Projection{LiveContext: true, TurnProgress: true},
+		Projection:   Projection{EventualHistory: true, LiveContext: true, TurnProgress: true},
 		args:         agy.StartupArgs,
 		configure:    configureAgy,
 		storage: func(d driver.Driver) Storage {

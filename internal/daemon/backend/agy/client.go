@@ -270,14 +270,13 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 
 func parseAgentCaps(raw json.RawMessage) agentCaps {
 	var body struct {
-		SessionCaps      map[string]json.RawMessage `json:"sessionCapabilities"`
-		SessionCapsSnake map[string]json.RawMessage `json:"session_capabilities"`
+		SessionCaps map[string]json.RawMessage `json:"sessionCapabilities"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
 		return agentCaps{}
 	}
-	supports := func(m map[string]json.RawMessage, k string) bool {
-		v, ok := m[k]
+	supports := func(k string) bool {
+		v, ok := body.SessionCaps[k]
 		if !ok || len(v) == 0 {
 			return false
 		}
@@ -285,8 +284,8 @@ func parseAgentCaps(raw json.RawMessage) agentCaps {
 		return bytes.Equal(trimmed, []byte("true")) || (len(trimmed) > 0 && trimmed[0] == '{')
 	}
 	return agentCaps{
-		resume: supports(body.SessionCaps, "resume") || supports(body.SessionCapsSnake, "resume"),
-		close:  supports(body.SessionCaps, "close") || supports(body.SessionCapsSnake, "close"),
+		resume: supports("resume"),
+		close:  supports("close"),
 	}
 }
 

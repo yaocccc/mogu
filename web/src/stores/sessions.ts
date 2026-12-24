@@ -1565,9 +1565,12 @@ export async function abort(id: string): Promise<void> {
   const epoch = tab.snapshot?.meta.bindingEpoch
   const ref = { session: tab.session, ...(epoch !== undefined && { bindingEpoch: epoch }) }
   try {
-    const accepted = pendingOperations(tab).filter(op => op.state === 'accepted')
-    const op = accepted.length === 1 ? accepted[0] : undefined
-    await call(Methods.SessionAbort, { ...ref, ...(op?.operationId && !uncertain(op) && { operation: op.operationId }) })
+    const active = pendingOperations(tab).filter(
+      op => op.state === 'accepted' || (op.state === 'send_attempting' && !!tab.pendingIds?.has(op.operationId)),
+    )
+    const op = active.length === 1 ? active[0] : undefined
+    const target = op?.operationId && (op.state === 'send_attempting' || !uncertain(op)) ? op.operationId : undefined
+    await call(Methods.SessionAbort, { ...ref, ...(target && { operation: target }) })
   } catch (e) {
     if (e instanceof MoguError && e.code === Codes.Unavailable && (e.reason === 'stale_binding' || e.reason === 'stale_operation')) {
       toast('info', t('The run changed; nothing was stopped.', '运行已变化，未停止任何内容。'))

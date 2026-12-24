@@ -50,9 +50,14 @@ func TestDriverContract(t *testing.T) {
 			t.Fatalf("seed open: %v", err)
 		}
 		seedKey := b.Source().Key
-		if r, err := b.Send(ctx, driver.Input{OperationID: "seed-op", Text: "seed-turn"}); err != nil || r.State != driver.Accepted {
+		sub, err := b.(driver.RequestRunner).StartRequest(ctx, driver.Input{OperationID: "seed-op", Text: "seed-turn"}, nil)
+		if err != nil || sub.State != driver.RequestPending {
 			_ = b.Close()
-			t.Fatalf("seed send: state=%v err=%v", r.State, err)
+			t.Fatalf("seed start: state=%v err=%v", sub.State, err)
+		}
+		if out := <-sub.Done; out.State != driver.Accepted || out.Err != nil {
+			_ = b.Close()
+			t.Fatalf("seed outcome: %+v", out)
 		}
 		if err := b.Close(); err != nil {
 			t.Fatalf("seed close: %v", err)

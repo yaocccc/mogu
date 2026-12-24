@@ -116,7 +116,59 @@ type Session struct {
 	closing, released, ended bool
 	sending, stopping        bool
 	writeDone                chan struct{} // admitted Send's write barrier; nil if unsupported
+	activeReq                *activeRequest
 	ops                      sync.WaitGroup
+}
+
+type activeRequest struct {
+	subDone <-chan driver.RequestOutcome
+	wrapped chan driver.RequestOutcome
+	settled chan struct{}
+	once    sync.Once
+}
+
+func (r *activeRequest) deliver(s *Session, out driver.RequestOutcome) {
+	r.once.Do(func() {
+		res := normalizeRequestOutcome(out)
+		// Release s.sending BEFORE signalling wrapped so callers waking up
+		// from <-sub.Done can immediately admit the next queued request.
+		s.mu.Lock()
+		s.sending = false
+		s.writeDone = nil
+		if s.activeReq == r {
+			s.activeReq = nil
+		}
+		s.mu.Unlock()
+		r.wrapped <- res
+		close(r.wrapped)
+		close(r.settled)
+	})
+}
+
+// flushReady delivers an already-available RequestRunner outcome before
+// BindingExited or stream EOF reaches the daemon, without blocking when the
+// adapter crashed without ever resolving subDone.
+func (s *Session) flushReadyRequest() {
+	s.mu.Lock()
+	req := s.activeReq
+	s.mu.Unlock()
+	if req == nil {
+		return
+	}
+	select {
+	case out, ok := <-req.subDone:
+		if ok {
+			req.deliver(s, out)
+			return
+		}
+		// subDone is already closed: the observer goroutine either received the
+		// outcome just ahead of us or will deliver Unknown immediately.
+		select {
+		case <-req.settled:
+		case <-s.done:
+		}
+	default:
+	}
 }
 
 // Reserve an optional operation in the same critical section as the closing
@@ -301,6 +353,7 @@ func (s *Session) forward(in <-chan driver.Event) {
 			return
 		case e, ok := <-in:
 			if !ok {
+				s.flushReadyRequest()
 				return
 			}
 			if e.Source != s.source || e.Seq <= last {
@@ -308,6 +361,7 @@ func (s *Session) forward(in <-chan driver.Event) {
 			}
 			last = e.Seq
 			if e.Kind == driver.BindingExited {
+				s.flushReadyRequest()
 				s.markEnded()
 			}
 			select {
@@ -404,22 +458,29 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 		default:
 			close(written)
 		}
-		wrapped := make(chan driver.RequestOutcome, 1)
+		req := &activeRequest{
+			subDone: sub.Done,
+			wrapped: make(chan driver.RequestOutcome, 1),
+			settled: make(chan struct{}),
+		}
+		s.mu.Lock()
+		s.activeReq = req
+		s.mu.Unlock()
 		go func() {
 			defer s.ops.Done()
 			var res driver.RequestOutcome
 			select {
-			case out, ok := <-sub.Done:
+			case out, ok := <-req.subDone:
 				if !ok {
 					res = driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
 				} else {
-					res = normalizeRequestOutcome(out)
+					res = out
 				}
 			case <-s.done:
 				select {
-				case out, ok := <-sub.Done:
+				case out, ok := <-req.subDone:
 					if ok {
-						res = normalizeRequestOutcome(out)
+						res = out
 					} else {
 						res = driver.RequestOutcome{State: driver.Unknown, Err: errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)}
 					}
@@ -427,16 +488,9 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 					res = driver.RequestOutcome{State: driver.Unknown, Err: errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)}
 				}
 			}
-			// Release s.sending BEFORE signalling wrapped so callers waking up
-			// from <-sub.Done can immediately admit the next queued request.
-			s.mu.Lock()
-			s.sending = false
-			s.writeDone = nil
-			s.mu.Unlock()
-			wrapped <- res
-			close(wrapped)
+			req.deliver(s, res)
 		}()
-		return driver.RequestSubmission{State: driver.RequestPending, Done: wrapped}, nil
+		return driver.RequestSubmission{State: driver.RequestPending, Done: req.wrapped}, nil
 	}
 	s.end(&s.sending)
 	switch sub.State {

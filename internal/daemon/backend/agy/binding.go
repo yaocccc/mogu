@@ -14,10 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-const (
-	historySettleTimeout = 2 * time.Second
-	closeRPCTimeout      = 500 * time.Millisecond
-)
+const closeRPCTimeout = 500 * time.Millisecond
 
 type binding struct {
 	d         *Driver
@@ -26,11 +23,12 @@ type binding struct {
 	sessionID string
 	config    *configState
 
-	events    chan driver.Event
-	emitMu    sync.Mutex
-	seq       uint64
-	closingCh chan struct{}
-	pumpDone  chan struct{}
+	events        chan driver.Event
+	emitMu        sync.Mutex
+	seq           uint64
+	closingCh     chan struct{}
+	eventsDrained chan struct{}
+	pumpDone      chan struct{}
 
 	mu         sync.Mutex
 	closed     bool
@@ -50,16 +48,17 @@ func newBinding(d *Driver, c *client, src driver.Source, sessionID string, rawSe
 	cfg := newConfigState()
 	cfg.applySessionResult(rawSession)
 	return &binding{
-		d:         d,
-		c:         c,
-		src:       src,
-		sessionID: sessionID,
-		config:    cfg,
-		events:    make(chan driver.Event, 256),
-		closingCh: make(chan struct{}),
-		proj:      newTurnProjector(),
-		dialogs:   map[string]*pendingDialog{},
-		handledCh: make(chan struct{}),
+		d:             d,
+		c:             c,
+		src:           src,
+		sessionID:     sessionID,
+		config:        cfg,
+		events:        make(chan driver.Event, 256),
+		closingCh:     make(chan struct{}),
+		eventsDrained: make(chan struct{}),
+		proj:          newTurnProjector(),
+		dialogs:       map[string]*pendingDialog{},
+		handledCh:     make(chan struct{}),
 	}
 }
 
@@ -79,8 +78,11 @@ func (b *binding) pumpLoop() {
 		select {
 		case ev, ok := <-b.c.Events():
 			if !ok {
-				// Unexpected transport EOF: notify daemon so FencedReleaseOnEOF
-				// triggers bounded cleanup even before Close() is called.
+				// Release any observeRequest waiting in waitHandled, then wait
+				// for it to deliver its terminal verdict on sub.Done before
+				// notifying the daemon of BindingExited.
+				close(b.eventsDrained)
+				b.turnWG.Wait()
 				b.emit(driver.Event{Kind: driver.BindingExited})
 				return
 			}
@@ -89,6 +91,7 @@ func (b *binding) pumpLoop() {
 				b.markHandled(ev.Seq)
 			}
 		case <-b.closingCh:
+			close(b.eventsDrained)
 			return
 		}
 	}
@@ -118,7 +121,7 @@ func (b *binding) waitHandled(target uint64) {
 		b.mu.Unlock()
 		select {
 		case <-ch:
-		case <-b.pumpDone:
+		case <-b.eventsDrained:
 			return
 		case <-b.closingCh:
 			return
@@ -159,25 +162,16 @@ func (b *binding) InitialState() *driver.StateUpdate {
 }
 
 func (b *binding) stateUpdate() *driver.StateUpdate {
-	modelID, thinking, _ := b.config.current()
-	if modelID == "" && thinking == "" {
+	modelID, modelName, thinking, _, unconfirmed := b.config.current()
+	if unconfirmed || (modelID == "" && thinking == "") {
 		return nil
 	}
 	st := &driver.StateUpdate{}
 	if modelID != "" {
-		name := modelID
-		if rows, err := b.config.liveModels(); err == nil {
-			for _, r := range rows {
-				if r.ID == modelID && r.Name != "" {
-					name = r.Name
-					break
-				}
-			}
-		}
 		st.Model = &view.ModelInfo{
 			Provider: providerName,
 			ID:       modelID,
-			Name:     name,
+			Name:     modelName,
 		}
 	}
 	t := thinking
@@ -224,17 +218,20 @@ func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking
 	if provider != "" && provider != providerName {
 		return "", fmt.Errorf("%w: unsupported provider %q", driver.ErrSettingsUnconfirmed, provider)
 	}
-	curModel, curThink, curLevels := b.config.current()
+	curModel, _, curThink, curLevels, unconfirmed := b.config.current()
+	if unconfirmed && modelID == "" {
+		return "", fmt.Errorf("%w: active model unconfirmed", driver.ErrSettingsUnconfirmed)
+	}
 
-	if modelID != "" && modelID != curModel {
+	if modelID != "" && (unconfirmed || modelID != curModel) {
 		if !b.config.hasModel(modelID) {
 			return "", fmt.Errorf("%w: model %q not available on this session", driver.ErrSettingsUnconfirmed, modelID)
 		}
 		if err := b.setConfigOption(ctx, "model", modelID); err != nil {
 			return "", fmt.Errorf("%w: %v", driver.ErrSettingsUnconfirmed, err)
 		}
-		curModel, curThink, curLevels = b.config.current()
-		if curModel != modelID {
+		curModel, _, curThink, curLevels, unconfirmed = b.config.current()
+		if unconfirmed || curModel != modelID {
 			return "", fmt.Errorf("%w: model remained %q instead of %q", driver.ErrSettingsUnconfirmed, curModel, modelID)
 		}
 	}
@@ -243,15 +240,17 @@ func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking
 		if !slices.Contains(curLevels, thinking) {
 			return "", fmt.Errorf("%w: thinking %q not supported for model %q", driver.ErrSettingsUnconfirmed, thinking, curModel)
 		}
-		if curThink != thinking {
+		if unconfirmed || curThink != thinking {
 			if err := b.setConfigOption(ctx, "thought_level", thinking); err != nil {
 				return "", fmt.Errorf("%w: %v", driver.ErrSettingsUnconfirmed, err)
 			}
-			_, curThink, _ = b.config.current()
-			if curThink != thinking {
+			_, _, curThink, _, unconfirmed = b.config.current()
+			if unconfirmed || curThink != thinking {
 				return "", fmt.Errorf("%w: thinking remained %q instead of %q", driver.ErrSettingsUnconfirmed, curThink, thinking)
 			}
 		}
+	} else if unconfirmed {
+		return "", fmt.Errorf("%w: active settings unconfirmed", driver.ErrSettingsUnconfirmed)
 	}
 
 	if emitState {
@@ -266,13 +265,20 @@ func (b *binding) setConfigOption(ctx context.Context, configID, value string) e
 	var res struct {
 		ConfigOptions []configOption `json:"configOptions"`
 	}
-	_, err := b.c.Call(ctx, "session/set_config_option", map[string]string{
+	st, err := b.c.Call(ctx, "session/set_config_option", map[string]string{
 		"sessionId": b.sessionID,
 		"configId":  configID,
 		"value":     value,
 	}, &res)
 	if err != nil {
+		if st != writeNone {
+			b.config.invalidate()
+		}
 		return err
+	}
+	if len(res.ConfigOptions) == 0 {
+		b.config.invalidate()
+		return errors.New("agy set_config_option returned empty configOptions")
 	}
 	b.config.applyConfigOptions(res.ConfigOptions)
 	return nil
@@ -330,17 +336,13 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		b.turnWG.Done()
 	}
 
-	// Verify model and thinking before writing session/prompt.
-	actualThinking := ""
-	if in.Model != "" || in.Provider != "" || in.Thinking != "" {
-		var err error
-		actualThinking, err = b.applySettings(ctx, in.Provider, in.Model, in.Thinking, true)
-		if err != nil {
-			rollback()
-			return notWritten(err)
-		}
-	} else {
-		_, actualThinking, _ = b.config.current()
+	// Always verify model and thinking before writing session/prompt,
+	// including re-confirming after any uncertain prior set_config_option.
+	emitState := in.Model != "" || in.Provider != "" || in.Thinking != ""
+	actualThinking, err := b.applySettings(ctx, in.Provider, in.Model, in.Thinking, emitState)
+	if err != nil {
+		rollback()
+		return notWritten(err)
 	}
 	if in.ConfirmSettings != nil {
 		if err := in.ConfirmSettings(ctx, actualThinking); err != nil {
@@ -431,11 +433,9 @@ func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan
 		return
 	}
 	outcome := mapStopReason(body.StopReason)
-	through := b.readSettledLeaf()
 	done <- driver.RequestOutcome{
 		State:   driver.Accepted,
 		Outcome: outcome,
-		Through: through,
 	}
 }
 
@@ -447,16 +447,6 @@ func (b *binding) finishActiveOp(op string) (emitted bool) {
 		b.activeOp = ""
 	}
 	return emitted
-}
-
-func (b *binding) readSettledLeaf() string {
-	ctx, cancel := context.WithTimeout(context.Background(), historySettleTimeout)
-	defer cancel()
-	hist, err := b.d.store.ReadHistory(ctx, b.src.Key, driver.Span{})
-	if err != nil {
-		return ""
-	}
-	return hist.Through
 }
 
 func mapStopReason(reason string) driver.TurnOutcome {
@@ -472,36 +462,12 @@ func mapStopReason(reason string) driver.TurnOutcome {
 	}
 }
 
-// Send and SendWritten wrap StartRequest for callers/contract suites that use
-// the synchronous driver.Binding / driver.WriteBarrier path directly.
-func (b *binding) Send(ctx context.Context, in driver.Input) (driver.Receipt, error) {
-	return b.SendWritten(ctx, in, nil)
-}
-
-func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan<- struct{}) (driver.Receipt, error) {
-	sub, err := b.StartRequest(ctx, in, written)
-	if err != nil || sub.State != driver.RequestPending || sub.Done == nil {
-		switch sub.State {
-		case driver.RequestNotWritten:
-			return driver.Receipt{State: driver.NotWritten}, err
-		case driver.RequestRejected:
-			return driver.Receipt{State: driver.Rejected}, err
-		default:
-			return driver.Receipt{State: driver.Unknown}, err
-		}
+// Send is unused because this binding implements driver.RequestRunner.
+func (b *binding) Send(context.Context, driver.Input) (driver.Receipt, error) {
+	if b.isClosed() {
+		return driver.Receipt{State: driver.NotWritten}, driver.ErrClosed
 	}
-	select {
-	case out, ok := <-sub.Done:
-		if !ok {
-			return driver.Receipt{State: driver.Unknown}, driver.ErrDeliveryUnknown
-		}
-		if out.State == driver.Accepted {
-			return driver.Receipt{State: driver.Accepted, Disposition: driver.Handled}, nil
-		}
-		return driver.Receipt{State: out.State}, out.Err
-	case <-ctx.Done():
-		return driver.Receipt{State: driver.Unknown}, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
-	}
+	return driver.Receipt{State: driver.NotWritten}, driver.ErrUnavailable
 }
 
 func (b *binding) Stop(ctx context.Context) error {
