@@ -55,9 +55,8 @@ func TestConfiguredBackendCeilings(t *testing.T) {
 		files, deleter := fileStore(first.Driver), deletionStore(native.Driver)
 		require.That(t, files != nil && deleter != nil, "native storage authority missing")
 		wrappedFile := struct {
-			driver.Driver
 			nativeFileStore
-		}{first.Driver, files}
+		}{files}
 		wrappedDelete := struct {
 			driver.Driver
 			nativeDeleter

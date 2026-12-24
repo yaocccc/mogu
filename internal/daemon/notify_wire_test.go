@@ -222,7 +222,11 @@ func TestNotifyPiTerminalEvidence(t *testing.T) {
 			case "unknown":
 				// An idle proof with no terminal assistant message is not a success.
 				e.control(t, info, `{"type":"agent_settled"}`)
-				e.await(t, "active", "completed")
+				waitFor(t, 3*time.Second, "terminal_unknown operation", func() bool {
+					op := e.op("active")
+					return op.State == "accepted" && op.Reason == "terminal_unknown"
+				})
+				require.That(t, e.w.snapshot(m.Session).Meta.QueuePaused, "queue not paused on unknown terminal")
 				events.quiet(t)
 				return
 			}

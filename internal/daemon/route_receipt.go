@@ -178,19 +178,25 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	j.respond(statusOf(j.op), e)
 	h.publish()
 }
-func (h *handle) finishRouteOps(turn string, ok bool) {
+func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	ops := h.routes.turns[turn]
 	delete(h.routes.turns, turn)
 	if len(h.routes.turns) == 0 {
 		h.endRouteWork()
 	}
-	to, reason := "completed", ""
-	if !ok {
-		to, reason = "failed", "turn_failed"
-		h.routes.paused = true
+	var to, reason string
+	switch outcome {
+	case driver.TurnCompleted:
+		to, reason = "completed", ""
+	case driver.TurnFailed:
+		to, reason, h.routes.paused = "failed", "turn_failed", true
+	case driver.TurnInterrupted:
+		to, reason, h.routes.paused = "failed", "interrupted", true
+	default:
+		to, reason, h.routes.paused = "accepted", "terminal_unknown", true
 	}
 	for _, o := range ops {
-		h.finishNotice(o.ID, turn, ok)
+		h.finishNotice(o.ID, turn, outcome)
 		if e := h.writeTerminal(&routeInput{op: o}, to, o.Receipt, reason); e != nil {
 			h.routes.paused = true
 		}

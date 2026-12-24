@@ -235,10 +235,10 @@ func (h *handle) trackAccepted(op catalog.Operation, turn string) bool {
 	maputil.Put(&r.turns, turn, append(r.turns[turn], op))
 	h.beginRouteWork(turn)
 	h.replayDisplay()
-	ok, seen := r.earlyEnd[turn]
+	outcome, seen := r.earlyEnd[turn]
 	if seen {
 		delete(r.earlyEnd, turn)
-		h.settleRouteTurn(r.writer, turn, ok)
+		h.settleRouteTurn(r.writer, turn, outcome)
 	}
 	return seen
 }
@@ -270,12 +270,12 @@ func (h *handle) operationTurn(id string) (string, bool) {
 
 // For unkeyed terminal notifications require the same owned generation,
 // observed native run/settle pair and an independent idle certificate.
-func (h *handle) settleRouteTurn(w *execution.Session, turn string, ok bool) {
+func (h *handle) settleRouteTurn(w *execution.Session, turn string, outcome driver.TurnOutcome) {
 	if turn == "" && w != nil && w.ExecutionPolicy().UnkeyedTurns {
-		h.beginRouteSettlement(w, ok)
+		h.beginRouteSettlement(w, outcome)
 		return
 	}
-	h.finishRouteOps(turn, ok)
+	h.finishRouteOps(turn, outcome)
 }
 
 // An unkeyed writer admits only next. Its one accepted input, or an
@@ -284,7 +284,7 @@ type routeSettlement struct {
 	w            *execution.Session
 	epoch        uint64
 	operation    string
-	ok           bool
+	outcome      driver.TurnOutcome
 	waitForAbort bool
 	inFlight     bool
 	retryBackoff
@@ -297,16 +297,16 @@ func (p *routeSettlement) retryChan() <-chan time.Time {
 	return p.retry
 }
 
-func (h *handle) beginRouteSettlement(w *execution.Session, ok bool) {
+func (h *handle) beginRouteSettlement(w *execution.Session, outcome driver.TurnOutcome) {
 	r := &h.routes
 	if r.settle != nil {
 		return // a second terminal event cannot change the first outcome
 	}
-	p := &routeSettlement{w: w, epoch: r.epoch, ok: ok}
+	p := &routeSettlement{w: w, epoch: r.epoch, outcome: outcome}
 	if ops := r.turns[""]; len(ops) != 0 {
 		p.operation = ops[0].ID
 	}
-	if (!ok || r.stopping) && w.ExecutionPolicy().WaitForAbort {
+	if (p.operation != "" && outcome != driver.TurnCompleted || r.stopping) && w.ExecutionPolicy().WaitForAbort {
 		primary, _, found := h.s.primaryFileInstance()
 		p.waitForAbort = found && primary.ID == r.writerInstance
 	}
@@ -349,7 +349,7 @@ func (h *handle) probeRouteSettlement() {
 			if p.operation == "" {
 				h.pumpRoute()
 			} else if ops := h.routes.turns[""]; len(ops) == 1 && ops[0].ID == p.operation {
-				h.finishRouteOps("", p.ok)
+				h.finishRouteOps("", p.outcome)
 			}
 		})
 	})

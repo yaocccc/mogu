@@ -147,7 +147,7 @@ func TestCodexDisplayReceiptRetry(t *testing.T) {
 	h.displayUpdate(w, stats)
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
 	require.That(t, h.state.Stats.ContextTokens == nil, "display before receipt persisted")
-	h.routes.earlyEnd = map[string]bool{"fast": true}
+	h.routes.earlyEnd = map[string]driver.TurnOutcome{"fast": driver.TurnCompleted}
 	h.retryAccepted()
 	row, err := h.s.index.Operation(t.Context(), op.ID)
 	require.NoError(t, err)
@@ -170,7 +170,7 @@ func TestCodexContextBeforeHistoryReadback(t *testing.T) {
 	h.displayUpdate(w, driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.StatsUpdated, Display: &driver.DisplayUpdate{ContextTokens: &used, InputTokens: &in, OutputTokens: &out}})
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.HistoryStable, ItemID: "answer", HistoryFingerprint: "verified"})
 	h.finishDisplay(driver.Event{Source: w.Source(), TurnID: "fast", Kind: driver.TurnEnded})
-	h.routes.earlyEnd = map[string]bool{"fast": true}
+	h.routes.earlyEnd = map[string]driver.TurnOutcome{"fast": driver.TurnCompleted}
 	op, err := index.AdvanceOperation(ctx, op.ID, "send_attempting", "accepted", "fast", "")
 	require.NoError(t, err)
 	h.routes.sending = nil

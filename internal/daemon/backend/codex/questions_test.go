@@ -137,7 +137,7 @@ func TestUnrepresentedRequestFailsClosed(t *testing.T) {
 			rec, e := b.Send(t.Context(), input("test"))
 			require.That(t, e == nil && rec.State == driver.Accepted, rec, e)
 			ev := waitKind(t, b, driver.TurnEnded)
-			require.That(t, ev.Text == "interrupted" && r.count(t, kind+"-denied") == 1 && r.count(t, kind+"-accepted") == 0 && r.count(t, "turn/start") == 1, "unrepresented action was not rejected", ev)
+			require.That(t, ev.Outcome == driver.TurnInterrupted && r.count(t, kind+"-denied") == 1 && r.count(t, kind+"-accepted") == 0 && r.count(t, "turn/start") == 1, "unrepresented action was not rejected", ev)
 		})
 	}
 }

@@ -26,7 +26,7 @@ func TestNativeHandoffStreamReopen(t *testing.T) {
 	first := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, localInput(m, routes["a"], "first", "first task"))
 	source := <-a.opened
 	require.That(t, first.State == "accepted", first)
-	require.NoError(t, a.Emit(source, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt}))
+	require.NoError(t, a.Emit(source, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt, Outcome: driver.TurnCompleted}))
 	w.waitCompleted(t, &first, "first", 3*time.Second, "source complete")
 	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "b"})
 	next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "create-b", RouteID: routes["b"], Cwd: draft.Cwd}).Session
@@ -46,6 +46,6 @@ func TestNativeHandoffStreamReopen(t *testing.T) {
 	again := callResult[proto.SessionOpened](other, proto.MethodSessionOpen, ref)
 	require.That(t, again.Session.Session == h && strings.Contains(stringify(other.snapshot(h).Items), "stream delta two"), "reopen replaced the live projection")
 	require.That(t, a.HistoryReads(source.Source().Key) == reads && b.Counts().NativeSends == 1, "reopening the target touched native history or resent input")
-	require.NoError(t, b.Emit(target, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+	require.NoError(t, b.Emit(target, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
 	w.waitCompleted(t, &op, "middle", 3*time.Second, "destination complete")
 }

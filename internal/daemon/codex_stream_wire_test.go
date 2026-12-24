@@ -70,7 +70,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				w.call("session.submit", proto.SubmitParams{Session: h, OperationID: "one", Text: "source question", RouteID: from, Intent: "next"}, &op)
 				b := <-src.opened
 				require.NoError(t, src.AppendAssistant(b.Source().Key, op.NativeReceipt, "a1", "source answer"))
-				require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+				require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
 				w.waitCompleted(t, &op, "one", 5*time.Second, "source done")
 				draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "cx"})
 				promptText = draft.Text + "on cx"

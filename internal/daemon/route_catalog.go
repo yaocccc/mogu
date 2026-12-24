@@ -123,14 +123,8 @@ func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live
 			r := result{n: n}
 			if live != nil && i.ID == liveID {
 				models, err = live.LiveModels(probe, &r.display)
-			} else if d, ok := i.Driver.(driver.RouteCatalog); ok {
-				models, err = d.RouteModels(probe, cwd)
 			} else {
-				var base []driver.Model
-				base, err = i.Driver.Models(probe, cwd)
-				for _, m := range base {
-					models = append(models, driver.RouteModel{Model: m})
-				}
+				models, err = i.Driver.Models(probe, cwd)
 			}
 			if err == nil && probe.Err() == nil {
 				r.rows, r.invalid = instanceRoutes(i, models)
@@ -215,17 +209,6 @@ wait:
 	return dir, nil, handedOff
 }
 
-// Namespace is part of both the public route hash and the creation intent.
-func routeScope(d driver.Driver) string {
-	switch scope := d.(type) {
-	case discoveryScoper:
-		return scope.DiscoveryNamespace()
-	case interface{ RouteScope() string }:
-		return scope.RouteScope()
-	}
-	return ""
-}
-
 func actualRoute(i driver.Instance, provider, model string) string {
 	rows, e := instanceRoutes(i, []driver.RouteModel{{Model: driver.Model{Provider: provider, ID: model}}})
 	if e != nil || len(rows) != 1 {
@@ -237,7 +220,13 @@ func actualRoute(i driver.Instance, provider, model string) string {
 // A live binding may supply a narrower catalog than the cold preview. Always
 // replace that instance's preview, never union it with failed live validation.
 func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.ModelRoute, error) {
-	scope := routeScope(i.Driver)
+	if i.Driver == nil {
+		return nil, fmt.Errorf("backend %s: missing driver", i.ID)
+	}
+	scope := i.Driver.Namespace()
+	if scope == "" {
+		return nil, fmt.Errorf("backend %s: empty namespace", i.ID)
+	}
 	seen := map[string]bool{}
 	rows := make([]proto.ModelRoute, 0, len(models))
 	for _, m := range models {

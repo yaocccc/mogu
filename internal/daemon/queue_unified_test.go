@@ -321,7 +321,7 @@ func (f *unifiedQueueFixture) activeTurn(t *testing.T, opID string) string {
 func (f *unifiedQueueFixture) settleTurn(t *testing.T, opID string) {
 	t.Helper()
 	turn := f.activeTurn(t, opID)
-	require.NoError(t, f.d.Emit(f.d.latestBinding(), driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
+	require.NoError(t, f.d.Emit(f.d.latestBinding(), driver.Event{Kind: driver.TurnEnded, TurnID: turn, Outcome: driver.TurnCompleted}))
 	waitOpState(t, f.s.index, opID, "completed")
 }
 

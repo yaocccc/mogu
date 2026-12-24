@@ -84,9 +84,14 @@ func TestPiOversizedFrameWire(t *testing.T) {
 	require.That(t, len(notices) == 1 && notices[0].Session == h && notices[0].Level == "warning" && notices[0].Message == want, notices)
 
 	e.control(t, ref, `{"type":"agent_settled"}`)
-	e.await(t, "run", "completed")
+	// The oversized message_end was skipped, so the live stream has no terminal
+	// assistant evidence: never fabricate completion, but still recover history.
+	waitFor(t, 5*time.Second, "terminal_unknown operation", func() bool {
+		op := e.op("run")
+		return op.State == "accepted" && op.Reason == "terminal_unknown"
+	})
 	after := e.w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && e.s.SessionRefreshIdle(h) && len(s.Items) == 3 && s.Items[2].Text == "recovered"
+		return !s.Meta.Busy && s.Meta.QueuePaused && e.s.SessionRefreshIdle(h) && len(s.Items) == 3 && s.Items[2].Text == "recovered"
 	})
 	require.That(t, after.Meta.BindingEpoch == before.Meta.BindingEpoch && after.Meta.MessageCount == 3 &&
 		after.Items[0].Text == "seed" && after.Items[1].Text == "/controller-hold" && after.Items[2].Role == "assistant", "history did not recover in place")
@@ -100,6 +105,8 @@ func TestControllerPiInvalidFrameWire(t *testing.T) {
 	e.control(t, ref, invalidPiEvent, afterInvalidPiEvent)
 	after := waitAfterInvalidFrame(t, e.w, m.Session)
 	require.That(t, after.BindingEpoch == before.BindingEpoch && e.op("run").State == "accepted", "lost writer or changed receipt")
-	e.control(t, ref, `{"type":"agent_settled"}`)
+	e.control(t, ref,
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"after invalid frame"}]}}`,
+		`{"type":"agent_settled"}`)
 	e.await(t, "run", "completed")
 }

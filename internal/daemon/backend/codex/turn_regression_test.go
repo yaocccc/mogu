@@ -143,7 +143,7 @@ events:
 			case driver.ToolUpdated:
 				toolFailed = toolFailed || ev.Display != nil && ev.Display.Failed
 			case driver.TurnEnded:
-				require.That(t, ev.TurnID == rec.TurnID && ev.Text == "failed" && diagnostic && toolFailed, "unverified failure", ev.Kind)
+				require.That(t, ev.TurnID == rec.TurnID && ev.Outcome == driver.TurnFailed && diagnostic && toolFailed, "unverified failure", ev.Kind)
 				break events
 			}
 		case <-ctx.Done():
@@ -159,7 +159,7 @@ events:
 	require.That(t, n == 1, "unexpected resubmission", n)
 	r.config(t, `{}`)
 	next, err := b.Send(t.Context(), input("explicit second"))
-	require.That(t, err == nil && next.State == driver.Accepted && next.TurnID != rec.TurnID && waitKind(t, b, driver.TurnEnded).Text == "" && r.count(t, "turn/start") == 2, next, err)
+	require.That(t, err == nil && next.State == driver.Accepted && next.TurnID != rec.TurnID && waitKind(t, b, driver.TurnEnded).Outcome == driver.TurnCompleted && r.count(t, "turn/start") == 2, next, err)
 }
 
 func TestFilePatchScopeAtApproval(t *testing.T) {

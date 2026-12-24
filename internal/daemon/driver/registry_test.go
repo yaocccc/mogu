@@ -24,7 +24,7 @@ func TestMultiBackendRegistry(t *testing.T) {
 		got, ok := r.Lookup(i.ID)
 		require.That(t, ok && got == i, "lookup used label instead of instance id")
 		models, err := got.Driver.Models(t.Context(), "workspace")
-		require.Thatf(t, err == nil && len(models) == 1 && models[0] == m, "preview: %v, %v", models, err)
+		require.Thatf(t, err == nil && len(models) == 1 && models[0].Model == m, "preview: %v, %v", models, err)
 	}
 	_, err = r.Writer("unknown")
 	require.That(t, errors.Is(err, driver.ErrUnknownInstance), err)

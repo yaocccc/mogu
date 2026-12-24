@@ -18,7 +18,7 @@ func (s *Server) deleteMissingFile(ctx context.Context, file, id string) error {
 		if !ok {
 			return logicalUnavailable("not_primary_store")
 		}
-		ns := d.DiscoveryNamespace()
+		ns := d.Namespace()
 		rel, err := filepath.Rel(ns, file)
 		if err != nil || !filepath.IsLocal(rel) || rel == "." {
 			return logicalUnavailable("unverified_identity")
@@ -57,7 +57,7 @@ func (s *Server) confirmMissingFile(ctx context.Context, row catalog.Logical, m 
 		s.disk.Lock()
 		defer s.disk.Unlock()
 		rel := d.RelativeFile(m.Key)
-		if s.hasConflictingFileHandle(filepath.Join(d.DiscoveryNamespace(), rel), row.ID) {
+		if s.hasConflictingFileHandle(filepath.Join(d.Namespace(), rel), row.ID) {
 			return logicalUnavailable("writer_busy")
 		}
 		if s.mutationWriterBlocked(m) {

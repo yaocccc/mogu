@@ -52,7 +52,7 @@ func TestControllerPiDisplayACK(t *testing.T) {
 			// needs its terminal event, even if get_state already reports idle.
 			e.submit(h, e.pi, "next", "/controller-late-start", "queued")
 			e.requirePiInputs(t, "/controller-before-ack")
-			e.settle(t)
+			e.control(t, ref, `{"type":"agent_settled"}`)
 			e.await(t, "next", "accepted")
 			e.requirePiInputs(t, "/controller-before-ack", "/controller-late-start")
 			e.control(t, ref,

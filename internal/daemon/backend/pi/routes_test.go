@@ -55,7 +55,7 @@ for line in sys.stdin:
 	write(t, filepath.Join(f.d.cfg.AgentDir, "settings.json"), map[string]any{"enabledModels": []string{"hidden"}})
 	require.NoError(t, os.Mkdir(filepath.Join(f.cwd, ".pi"), 0700))
 	write(t, filepath.Join(f.cwd, ".pi", "settings.json"), map[string]any{"enabledModels": []string{"p/m*"}})
-	rows, err := f.d.RouteModels(t.Context(), f.cwd)
+	rows, err := f.d.Models(t.Context(), f.cwd)
 	require.That(t, err == nil && len(rows) == 2 && rows[0].ID == "m1" && !rows[0].Images && rows[1].ID == "m2" && rows[1].Images, rows, err)
 	b := f.resume(t, t.Context())
 	defer b.Close()

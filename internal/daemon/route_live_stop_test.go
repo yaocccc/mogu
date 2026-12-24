@@ -43,7 +43,7 @@ func TestRouteLiveStopTurn(t *testing.T) {
 			h.finishDisplay(end)
 			if timing == "before ACK" {
 				require.That(t, len(h.snapshot.Items) == 0, "published before ACK")
-				h.routes.earlyEnd = map[string]bool{"": true}
+				h.routes.earlyEnd = map[string]driver.TurnOutcome{"": driver.TurnCompleted}
 				h.routes.unkeyedStarted = false
 				accept()
 			} else {

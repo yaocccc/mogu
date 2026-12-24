@@ -144,7 +144,7 @@ func (h *handle) liveUpdate(e driver.Event) {
 	if e.Kind == driver.MessageUpdated && e.Display != nil && e.Display.Finished {
 		s.live.pausePreview = e.Display.Failed
 	} else if e.Kind == driver.TurnEnded {
-		s.live.pausePreview = e.State != nil && e.State.Failed
+		s.live.pausePreview = e.Outcome != driver.TurnCompleted || e.State != nil && e.State.Failed
 	}
 	// finishDisplay publishes the final working line and idle edge together.
 	if owner == liveObserved && e.Kind == driver.TurnEnded {

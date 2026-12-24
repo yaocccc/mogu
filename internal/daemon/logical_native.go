@@ -25,7 +25,7 @@ func (s *Server) fileDeleteOwner(m catalog.NativeRef) nativeFileStore {
 	}
 	i, ok := s.backends.Lookup(m.Instance)
 	d := fileStore(i.Driver)
-	if !ok || d == nil || !driverMatchesKey(i, m.Key, true) || d.RelativeFile(m.Key) == "" {
+	if !ok || d == nil || !driverMatchesKey(i, m.Key) || d.RelativeFile(m.Key) == "" {
 		return nil
 	}
 	return d
@@ -50,7 +50,7 @@ func (s *Server) deleteLogicalFile(ctx context.Context, row catalog.Logical, m c
 	}
 	if selected == nil {
 		rel := d.RelativeFile(m.Key)
-		identity, err := session.CaptureMutationIdentity(filepath.Join(d.DiscoveryNamespace(), rel))
+		identity, err := session.CaptureMutationIdentity(filepath.Join(d.Namespace(), rel))
 		if err != nil {
 			return logicalUnavailable("unverified_identity")
 		}
@@ -94,7 +94,7 @@ func (s *Server) withFileMutation(ctx context.Context, row catalog.Logical, m ca
 		return logicalUnavailable("native_owner_unavailable")
 	}
 	rel := d.RelativeFile(m.Key)
-	file := filepath.Join(d.DiscoveryNamespace(), rel)
+	file := filepath.Join(d.Namespace(), rel)
 	if err := d.ProbeMetadata(ctx, m.Key); err != nil {
 		return logicalUnavailable("unverified_identity")
 	}

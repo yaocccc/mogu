@@ -510,7 +510,7 @@ func TestPiAbortedSettleWithoutAssistant(t *testing.T) {
 	r := runEvents{}
 	r.translate([]byte(`{"type":"agent_start"}`))
 	e, ok := r.translate([]byte(`{"type":"agent_settled","aborted":true}`))
-	require.That(t, ok && e.Kind == driver.TurnEnded && e.Text == "turn_failed", e)
+	require.That(t, ok && e.Kind == driver.TurnEnded && e.Outcome == driver.TurnInterrupted, e)
 }
 
 func TestPiHandoffWithNativeSettings(t *testing.T) {

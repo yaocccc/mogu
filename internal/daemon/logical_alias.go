@@ -16,7 +16,7 @@ import (
 // nativeFileStore is granted only by fileStore at assembly, not by a
 // structural type assertion. Offline reads do not require a healthy writer.
 type nativeFileStore interface {
-	DiscoveryNamespace() string
+	driver.Driver
 	DiscoveryFingerprint(context.Context) (string, error)
 	ProbeMetadata(context.Context, driver.NativeKey) error
 	SessionPath(path string, missingOK bool) (string, error)
@@ -73,7 +73,7 @@ func (s *Server) fileMember(ctx context.Context, file string, importNew bool) (c
 	if !session.SingleLink(st) {
 		return v, m, logicalUnavailable("unverified_identity")
 	}
-	root := d.DiscoveryNamespace()
+	root := d.Namespace()
 	rel, err := filepath.Rel(root, path)
 	if err != nil || !filepath.IsLocal(rel) {
 		return v, m, logicalUnavailable("unverified_identity")
@@ -139,14 +139,14 @@ func (h *handle) matchesNativeFile(key driver.NativeKey) bool {
 // mutation paths revalidate its ownership before use.
 func (s *Server) primaryFilePath(m catalog.NativeRef) string {
 	i, d, ok := s.primaryFileInstance()
-	if !ok || i.ID != m.Instance || m.Key.Kind != i.Kind || m.Key.Namespace != d.DiscoveryNamespace() {
+	if !ok || i.ID != m.Instance || m.Key.Kind != i.Kind || m.Key.Namespace != d.Namespace() {
 		return ""
 	}
 	rel := d.RelativeFile(m.Key)
 	if rel == "" {
 		return ""
 	}
-	return filepath.Join(d.DiscoveryNamespace(), rel)
+	return filepath.Join(d.Namespace(), rel)
 }
 func (s *Server) hasFileAlias(v catalog.Logical, m catalog.NativeRef) bool {
 	return !v.Hidden && s.primaryFilePath(m) != ""

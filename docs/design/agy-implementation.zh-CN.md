@@ -39,9 +39,9 @@
 
 | 落点 | 实施内容及原因 |
 | --- | --- |
-| `backend/agy/driver.go`、`history.go` | `driver.Driver` 的 `Models`、`Discover`、`ReadHistory`、`Open`；稳定 `NativeKey` 和存储作用域，严格区分不可用、鉴权失败和确实缺失。冷读与写者分别实现，防止历史页创建进程 |
+| `backend/agy/driver.go`、`history.go` | `driver.Driver` 的 `Namespace`、`Models`、`Discover`、`ReadHistory`、`Open`；稳定 `NativeKey` 和存储作用域，严格区分不可用、鉴权失败和确实缺失。冷读与写者分别实现，防止历史页创建进程 |
 | `backend/agy/client.go`、`binding.go` | `driver.Binding`、`WriteBarrier`、按需 `ExecutionPolicyProvider`；单会话、单写者、单在途。分开等待写屏障、原生回执、结算及进程释放，清理失败保留围栏 |
-| `backend/agy/models.go` | 仅在有依据时实现 `RouteCatalog`、`LiveCatalog`。冻结选路，先模型后思考并二次验证；要求 `RequireVerifiedSettings` 和 `Input.ConfirmSettings` 的路径有测试。切换后不沿用旧档位、额度或能力 |
+| `backend/agy/models.go` | 仅在有依据时实现 `Driver.Models` 与可选 `LiveCatalog`。冻结选路，先模型后思考并二次验证；要求 `RequireVerifiedSettings` 和 `Input.ConfirmSettings` 的路径有测试。切换后不沿用旧档位、额度或能力 |
 | `backend/agy/events.go`、`dialog.go` | 把更新变成有归属的 `driver.Event`，区分增量、快照、回放；验证工具、终态和反向请求。只有可靠关联、可无损表达的交互才实现 `Responder`；其余拒绝或取消 |
 | `backend/agy/contract_test.go` | 用独立种子存储运行未修改的 [drivertest.RunContract](../../internal/daemon/driver/drivertest/contract.go)，补充失败、并发、取消、读回和证据丢失测试。必须覆盖冷读种子、精确恢复、接收和停止、独立新建、重复关闭、关闭后未写、确实不存在 |
 

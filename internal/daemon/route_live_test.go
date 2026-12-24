@@ -73,7 +73,7 @@ func TestRouteLiveFastEndAndPatch(t *testing.T) {
 	h.displayUpdate(w, ev)
 	h.finishDisplay(driver.Event{Source: src, Kind: driver.TurnEnded})
 	h.routes.unkeyedStarted = false
-	h.routes.earlyEnd = map[string]bool{"": true}
+	h.routes.earlyEnd = map[string]driver.TurnOutcome{"": driver.TurnCompleted}
 	h.routes.sending = nil
 	h.routes.turns = map[string][]catalog.Operation{"": {{ID: "fast"}}}
 	h.replayDisplay()

@@ -529,13 +529,13 @@ func (s *Server) describeWith(ref catalog.NativeRef, loadAliases func(driver.Nat
 		return "", "history_unavailable"
 	}
 	i, found := s.backends.Lookup(ref.Instance)
-	if found && driverMatchesKey(i, ref.Key, false) {
+	if found && driverMatchesKey(i, ref.Key) {
 		return ref.Instance, ref.Availability
 	}
 	aliases, err := loadAliases(ref.Key)
 	if err == nil {
 		for _, id := range aliases {
-			if candidate, on := s.backends.Lookup(id); on && driverMatchesKey(candidate, ref.Key, true) {
+			if candidate, on := s.backends.Lookup(id); on && driverMatchesKey(candidate, ref.Key) {
 				return id, ref.Availability
 			}
 		}

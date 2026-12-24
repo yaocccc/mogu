@@ -106,7 +106,7 @@ func TestPanelUpdatesDuringSettlement(t *testing.T) {
 	defer func() { close(h.done); _ = w.Close(); h.ops.Wait() }()
 	h.watchRoute(w)
 	reviewGuardPost(t, h) // initial identity
-	h.beginRouteSettlement(w, true)
+	h.beginRouteSettlement(w, driver.TurnCompleted)
 	select {
 	case <-d.entered:
 	case <-time.After(time.Second):
@@ -234,7 +234,7 @@ func TestSettlementProbeOverlappingActivity(t *testing.T) {
 	h, d := reviewGuardHandle(t)
 	r := &h.routes
 	r.turns = map[string][]catalog.Operation{"": {{ID: "first"}}}
-	h.beginRouteSettlement(r.writer, true)
+	h.beginRouteSettlement(r.writer, driver.TurnCompleted)
 	select {
 	case <-d.entered:
 	case <-time.After(time.Second):
@@ -244,8 +244,8 @@ func TestSettlementProbeOverlappingActivity(t *testing.T) {
 	// parallel probe. Its activity invalidates the outstanding idle result.
 	p := r.settle
 	r.activity++
-	h.beginRouteSettlement(r.writer, false)
-	require.That(t, r.settle == p && p.inFlight && p.ok && p.operation == "first" && h.nextMustQueue())
+	h.beginRouteSettlement(r.writer, driver.TurnFailed)
+	require.That(t, r.settle == p && p.inFlight && p.outcome == driver.TurnCompleted && p.operation == "first" && h.nextMustQueue())
 	close(d.release)
 	reviewGuardPost(t, h)
 	h.ops.Wait()
@@ -324,7 +324,7 @@ func TestAbortBeforeFirstAckAfterUnkeyedEnd(t *testing.T) {
 		}
 		h.abortRouteWriter(p, sessionCall{ref: ref})
 		// watchRoute records even an unsuccessful unkeyed Pi end before ACK.
-		r.earlyEnd = map[string]bool{"": false}
+		r.earlyEnd = map[string]driver.TurnOutcome{"": driver.TurnFailed}
 		if guarded {
 			reviewGuardPost(t, h)
 		}

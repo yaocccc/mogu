@@ -141,7 +141,10 @@ func checkControllerReceipts(p *piScenarioRun, scenario string) {
 		previous = ack.OperationID
 		end := controllerNote[proto.OperationStatus](p, "reply:operations.get/"+ack.OperationID)
 		state, reason := "completed", ""
-		if scenario == "Abort" || scenario == "Failure" {
+		switch scenario {
+		case "Abort":
+			state, reason = "failed", "interrupted"
+		case "Failure":
 			state, reason = "failed", "turn_failed"
 		}
 		checkControllerEnd(p, ack, end, state, reason)

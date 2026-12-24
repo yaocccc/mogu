@@ -22,7 +22,7 @@ func TestDashboardSourceOwnership(t *testing.T) {
 	key, src := w.DashboardSource(w)
 	require.That(t, key == "" && src == nil, "promoted method granted store access")
 	key, src = d.DashboardSource(d)
-	require.That(t, key == d.DiscoveryNamespace() && src != nil, "missing store identity")
+	require.That(t, key == d.Namespace() && src != nil, "missing store identity")
 	_, _, err = (session.ActivityCache{}).Refresh(t.Context(), src, time.Now())
 	require.NoError(t, err)
 	if _, err := os.Stat(filepath.Join(root, "sessions")); !os.IsNotExist(err) {

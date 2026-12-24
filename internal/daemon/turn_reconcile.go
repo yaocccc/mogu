@@ -59,7 +59,7 @@ func (s *Server) inspectIdleTurns(ctx context.Context, id string, selected os.Fi
 		instance = m.Instance
 	}
 	i, ok := s.backends.Lookup(instance)
-	if !ok || i.Kind != m.Key.Kind || availability != "available" || s.blockedRouteWriter(instance, m.Key) {
+	if !ok || !driverMatchesKey(i, m.Key) || availability != "available" || s.blockedRouteWriter(instance, m.Key) {
 		return nil
 	}
 	reader, ok := i.Driver.(driver.TurnEvidenceReader)

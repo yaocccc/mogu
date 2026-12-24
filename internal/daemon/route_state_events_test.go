@@ -44,7 +44,7 @@ func TestPiControllerPendingDialogWire(t *testing.T) {
 	cleared := p.check("cancelled", pendingText).Meta
 	require.That(t, len(cleared.QueuedPreviews) == 0 && cleared.Busy, cleared)
 
-	p.emit(`{"type":"agent_settled"}`)
+	p.emit(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
 	answers := p.journal("extension_ui_response")
 	want := map[string]any{"type": "extension_ui_response", "id": "queue-approval", "confirmed": true}
@@ -82,6 +82,6 @@ func TestPiControllerLiveStateWire(t *testing.T) {
 	if !start.Compacting || end.Compacting {
 		t.Errorf("compacting: got %t -> %t, want true -> false", start.Compacting, end.Compacting)
 	}
-	p.emit(`{"type":"agent_settled"}`)
+	p.emit(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`)
 	p.awaitOp("run", "completed")
 }

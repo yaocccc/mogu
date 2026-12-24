@@ -117,7 +117,7 @@ func (h *handle) forkRoute(p *peer, id uint64, v proto.SessionForkParams) error 
 		return forkProblem(proto.ForkChanged, "the source history changed")
 	}
 	inst, err := h.s.backends.Writer(m.Instance)
-	if err != nil || !inst.Capabilities.Fork || inst.Kind != m.Key.Kind || h.s.blockedRouteWriter(m.Instance, m.Key) {
+	if err != nil || !inst.Capabilities.Fork || !driverMatchesKey(inst, m.Key) || h.s.blockedRouteWriter(m.Instance, m.Key) {
 		return logicalUnavailable("unsupported_fork")
 	}
 	var f driver.Forker

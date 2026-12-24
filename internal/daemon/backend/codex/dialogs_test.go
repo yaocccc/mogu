@@ -118,7 +118,7 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 				checkEnded(t, b, ev)
 				checkACK(t, ack)
 				turn := waitKind(t, b, driver.TurnEnded)
-				require.That(t, (turn.Text == "interrupted") != yes, turn)
+				require.That(t, (turn.Outcome == driver.TurnInterrupted) != yes, turn)
 				action := "-denied"
 				if yes {
 					action = "-accepted"
@@ -143,7 +143,7 @@ func TestLocalCommandDecisionsWire(t *testing.T) {
 				checkEnded(t, b, ev)
 				checkACK(t, ack)
 				turn := waitKind(t, b, driver.TurnEnded)
-				require.That(t, (turn.Text == "interrupted") != yes, turn)
+				require.That(t, (turn.Outcome == driver.TurnInterrupted) != yes, turn)
 				action := "-denied"
 				if yes {
 					action = "-accepted"
@@ -190,7 +190,7 @@ func TestSessionApprovalWire(t *testing.T) {
 				checkACK(t, ack)
 				turn := waitKind(t, b, driver.TurnEnded)
 				granted := action == "session" || action == "once" || action == "trusted"
-				require.That(t, (turn.Text == "interrupted") != granted && (r.count(t, "command-session") == 1) == (action == "session"), turn)
+				require.That(t, (turn.Outcome == driver.TurnInterrupted) != granted && (r.count(t, "command-session") == 1) == (action == "session"), turn)
 				require.That(t, r.count(t, "invalid-answer") == 0 && r.count(t, "command-rpc-error") == 0, "wrong native reply")
 				a.Cancelled, a.Value = false, &d.Options[2]
 				require.That(t, errors.Is(b.Answer(t.Context(), a), driver.ErrNotFound), "stale approval accepted")
@@ -216,7 +216,7 @@ func checkChangedFileScope(t *testing.T, approval driver.Answer) {
 	checkEnded(t, b, ev)
 	checkACK(t, ack)
 	ended := waitKind(t, b, driver.TurnEnded)
-	require.That(t, ended.Text == "interrupted", ended.Text)
+	require.That(t, ended.Outcome == driver.TurnInterrupted, ended)
 	require.That(t, r.count(t, "file-accepted") == 0 && r.count(t, "file-denied") == 1, "stale grant")
 }
 
