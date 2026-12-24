@@ -134,7 +134,7 @@ TUI / Web / third-party  <------ Mogu RPC v8 ------>  mogud
 
 ### 历史、发现和交接
 
-[索引策略](../../internal/daemon/driver/index.go)默认只认精确键。拟以 `NativeKey{Kind,Namespace,ID,Discriminator}` 表示已核验的原生存储和会话，ID 按不透明值处理。先验证固定数据根、别名、不同账户及不同安装是否指同一存储；不能用实例显示名、工作目录、进程或临时连接代替命名空间。用 `DiscoveryNamespace` 提供稳定作用域，不能判定时拒绝写。`RouteScope` 仅是路由目录的后备取值，不能代替扫描和所有权校验所需的命名空间。单 daemon 内按原生键排他，不加跨进程锁，不承诺和外部 CLI 同写安全。
+[索引策略](../../internal/daemon/driver/index.go)默认只认精确键。拟以 `NativeKey{Kind,Namespace,ID,Discriminator}` 表示已核验的原生存储和会话，ID 按不透明值处理。先验证固定数据根、别名、不同账户及不同安装是否指同一存储；不能用实例显示名、工作目录、进程或临时连接代替命名空间。统一通过 `Driver.Namespace` 提供稳定作用域，不能判定时返回空值并在写路径拒绝。单 daemon 内按原生键排他，不加跨进程锁，不承诺和外部 CLI 同写安全。
 
 1. **发现不等于读取。** `Discover` 只交元数据和翻页游标；验证作用域、cwd、稳定分页、去重和部分失败。`session/list` 可能需要认证，且启动有副作用。必须证明扫描安全后才可选用；否则 `ErrUnavailable`，不能给成功空页。扫描器并不只扫描就绪实例。仅确定同一存储的对象确实缺失才可报 `ErrNotFound`。
 2. **冷读是准入条件。** `ReadHistory` 需要真实父链、稳定记录 ID、`Span` 的 `(After, Through]`、前缀 `Fingerprint` 及压缩状态。优先寻求官方只读导出或独立读取接口；SDK 的 Conversation API 面向自己的保存目录，未证明能无副作用读 CLI 历史。夹具中观察到 SQLite 的 `steps`、`trajectory_meta` 等表，只说明存储形态。没有公开兼容保证，且当前架构把 SQLite 依赖限制在索引及装配边界，不能直接在后端导入、借 catalog 读原生库或调用外部 SQL 命令规避限制。若未来仅能读私有格式，须另审依赖边界、版本与 WAL 一致性，不能在本方案内先做。
@@ -144,7 +144,7 @@ TUI / Web / third-party  <------ Mogu RPC v8 ------>  mogud
 
 ### 模型路由和发送前检查
 
-[路由目录](../../internal/daemon/route_catalog.go)已有 `LiveCatalog`、`RouteCatalog`、`Driver.Models` 三层入口，按实例、作用域、提供方、模型生成不透明路由。冷态优先验证官方可机器读取的模型来源；若只有文本命令则需先证明格式、权限、默认值和版本边界，失败不可返回猜测结果。不能为选择器暗建会话，也不把离线样例或缓存当授权。没有可信冷目录时不发布可选路由；已创建写者的动态目录无法解决首建问题。
+[路由目录](../../internal/daemon/route_catalog.go)统一由冷态 `Driver.Models`（返回 `[]driver.RouteModel`）与可选 `LiveCatalog` 两层入口驱动，按实例、作用域、提供方、模型生成不透明路由；实现 `LiveCatalog` 后查询失败绝不静默回退冷目录。冷态优先验证官方可机器读取的模型来源；若只有文本命令则需先证明格式、权限、默认值和版本边界，失败不可返回猜测结果。不能为选择器暗建会话，也不把离线样例或缓存当授权。没有可信冷目录时不发布可选路由；已创建写者的动态目录无法解决首建问题。
 
 在同一写者串行应用模型、重新取可用档位、设置思考并验证实际值；必要时再次检查模式。以返回的 `configOptions` 整组替换状态，处理配置推送与回复竞态；缺字段、静默回退或变化时停止本次输入，不能用默认值悄悄继续。核验后才调用 `Input.ConfirmSettings`（若提供），保持这条输入已冻结的路由不变。未证实的速度分级和模式不映射到通用选项。`Capabilities` 是实例上限，仍需与实际模型、当前写者接口、所有者及会话动作求交集。
 
@@ -160,7 +160,7 @@ TUI / Web / third-party  <------ Mogu RPC v8 ------>  mogud
 | 有明确原生接收且有可验证的轮次生命周期 | 才允许 `Accepted` 和 `Started`；`Handled` 只表示确实无轮次的同步完成 |
 | 只有请求级停止结果 | 不能直接套用上述三种分派；见下方备选方案。`end_turn` 不是所有操作都成功的证明；`cancelled`、`refusal`、`max_tokens`、`max_turn_requests` 分别保留中断、拒答和限额语义，未知原因不报正常完成 |
 
-**现有路径优先。** 先查明是否存在原生 ACK、稳定轮次标识和结束事件。无键路径 `UnkeyedTurns` 要求同代已准入的 `TurnStarted`、`TurnEnded` 和独立 `ConfirmIdle`，结束可以早于回执；现有判断还看事件 `Text` 是否为空，不能只设 `Outcome`。`LateTurnReceipt` 依赖真实非空原生 ID。不得用本地写入伪造开始、用请求 ID 伪造轮次、用空闲定时器、最后一个块或终态替代独立证明。
+**现有路径优先。** 先查明是否存在原生 ACK、稳定轮次标识和结束事件。无键路径 `UnkeyedTurns` 要求同代已准入的 `TurnStarted`、`TurnEnded` 和独立 `ConfirmIdle`，结束可以早于回执；终态结算统一依据结构化 `Event.Outcome`（`TurnCompleted`、`TurnFailed`、`TurnInterrupted`，或证据不足时 `NoTurnEvidence` 落为 `accepted` / `terminal_unknown`），不依赖事件 `Text`。`LateTurnReceipt` 依赖真实非空原生 ID。不得用本地写入伪造开始、用请求 ID 伪造轮次、用空闲定时器、最后一个块或终态替代独立证明。
 
 **若只存在请求终态。** 现有 `SendAdmitted` 在派发处有两分钟预算；等整轮可能拖住提交、压住未确认展示或错过长任务。不能简单延时，也不能拿 `Handled` 当普通轮次。若有上游保证和实测能把最终响应唯一关联到一个已执行的提示，另审一个很小的中性扩展：可选的请求终态接口，按写者代际和操作号返回一次结构化结果，分开记录“确已受理”和“执行结果”。派发等待与长轮次观察分离；未有证据前账本保持 `send_attempting`，允许客户端按原 ID 查询，不能在提交超时时撤销观察者。终态经现有单写者校验和账本 CAS，先持久化接受再结算；崩溃在两次落账之间仍按接受后终态不明处理。迟到、重复或跨代结果不得解除其他操作的围栏。若要展示接受前的进度或问答，必须有独立的当次请求关联，不能把展示当 ACK。**这是待评审设计，不是已有接口。** 没有足够证据则阻塞，不引入备用发送通道。
 

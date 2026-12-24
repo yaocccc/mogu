@@ -14,7 +14,7 @@
 
 所有适配器必须实现 [driver.go](../internal/daemon/driver/driver.go) 中的两个核心接口：
 
-- **`driver.Driver`**：内嵌 `driver.HistoryReader`（`ReadHistory`），并实现 `Models`、`Discover`、`Open`。
+- **`driver.Driver`**：内嵌 `driver.HistoryReader`（`ReadHistory`），并实现 `Namespace`（返回稳定非空的原生存储作用域）、`Models`（直接返回冷态 `[]driver.RouteModel`）、`Discover`、`Open`。
 - **`driver.Binding`**：代表单个活跃原生写者句柄，提供 `Source()`（返回包含 `driver.NativeKey` 与单调递增绑定代次的 `{Key, Epoch}`）、`Send(ctx, Input) (Receipt, error)`、`Stop(ctx)`、`Events() <-chan Event` 与 `Close()`。
 
 任何实现都必须满足以下六条不变量：
@@ -23,7 +23,7 @@
 2. **准确区分投递证据（`Receipt.State` 与 `Disposition`）。** `Send` 必须在 `Receipt.State` 中准确区分 `Accepted`、`Rejected`、`NotWritten` 和 `Unknown`，并在 `Disposition` 中区分 `Started` 和 `Handled`。原生 prompt 意外返回排队确认时按 `Unknown` 处理，不重发、不按文本匹配，保留旧账本记录的投递围栏。超时、取消或传输错误都不能证明请求未写入：只要结果不确定，就必须返回 `Unknown`（保留 `driver.ErrDeliveryUnknown`），绝不能返回 `NotWritten`，也绝不能自动重发。同理，`Open` 只有在明确证明尚未尝试创建原生会话时才能返回 `driver.ErrCreateNotWritten`。daemon 会将不确定结果记入投递账本，后续按回执对账。
 3. **设置校验且禁止静默降级。** 写入提示词前必须核验请求的模型、提供方、思考档位、速度档位与图片能力（核验通过后调用 `Input.ConfirmSettings`），绝不静默回退到其他模型或丢弃不支持的思考/压缩参数；不满足时应在写入前拒绝并返回 `NotWritten`。Pi 在调用原生设置器前先持久化 `-1` 围栏，核对回读后才按确切的 `driver.NativeKey` 确认设置。恢复时须核对同一原生身份并检查设置漂移；客户端偏好不能作为证明。
 4. **幂等 `Close()` 与清理围栏。** `Close()` 必须可重复调用，能够中断阻塞中的调用并关闭 `Events()`。若清理失败或无法确认写者退出，daemon 会保持写者槽位处于围栏状态（[binding_close.go](../internal/daemon/binding_close.go) 中的 `cleanupFenced`），在清理成功前阻止新发送和写者替换。
-5. **仅发布带归属的类型化事件。** 每条 `driver.Event` 都携带固定的 `Source`（`{Key, Epoch}`）和单调 `Seq`。`DisplayUpdate` 只能包含投影后的原生归属字段，绝不透传原始原生协议帧、无归属回显、累加型 Token 增量（Token 必须是原生快照）或图片本地路径（仅允许校验后的内联数据）。`Live` 与 `State` 帧只是展示快照，绝非投递回执。
+5. **仅发布带归属的类型化事件与结构化终态。** 每条 `driver.Event` 都携带固定的 `Source`（`{Key, Epoch}`）和单调 `Seq`。轮次结束事件 `driver.TurnEnded` 必须通过结构化 `Event.Outcome`（`driver.TurnCompleted`、`driver.TurnFailed`、`driver.TurnInterrupted` 或证据不足时的 `driver.NoTurnEvidence`）报告终态；`Event.Text` 仅用于展示或诊断说明，绝不承担成功与否的业务判断，缺少终态证据时账本保持 `accepted` / `terminal_unknown` 且不虚构成功。`DisplayUpdate` 只能包含投影后的原生归属字段，绝不透传原始原生协议帧、无归属回显、累加型 Token 增量（Token 必须是原生快照）或图片本地路径（仅允许校验后的内联数据）。`Live` 与 `State` 帧只是展示快照，绝非投递回执。
 6. **活跃能力取交集。** [controller.go](../internal/daemon/execution/controller.go) 中的 `execution.Session.Actions(driver.Capabilities)` 会将工厂声明的 `driver.Capabilities` 上限（[registry.go](../internal/daemon/driver/registry.go)）与活跃 `driver.Binding` 实际实现的接口取交集；只声明标志而未实现接口不会启用操作，反之亦然。 仅当后端能强制核对当前轮次 ID 时才提供 `steer`（Codex 校验 `expectedTurnId`）。Pi 忙时的 `streamingBehavior` 无法保证命中同一轮，因此只支持 `next`。原生忙闲证据用于派发与回收，不作为第二条输入队列。
 
 ## 可选能力接口
@@ -34,8 +34,7 @@
 
 | 接口 | 方法 | 位置 | 职责 |
 | --- | --- | --- | --- |
-| `driver.RouteCatalog` | `RouteModels` | [driver.go](../internal/daemon/driver/driver.go) | 返回可选模型、默认选择、思考档位、图片输入支持与速度档位。 |
-| `driver.LiveCatalog` | `LiveModels` | [driver.go](../internal/daemon/driver/driver.go) | 从已持有的绑定查询可选模型，不启动新进程。 |
+| `driver.LiveCatalog` | `LiveModels` | [driver.go](../internal/daemon/driver/driver.go) | 可选的活跃绑定实时模型目录，不启动新进程。实现后活跃核验仅使用 `LiveModels`，失败绝不静默回退到冷态 `Driver.Models`；未实现时使用冷态 `Driver.Models`。 |
 
 ### 执行与生命周期
 
@@ -65,7 +64,7 @@
 | `driver.TurnEvidenceReader` | `ReadTurnEvidence` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | 冷读已持久化轮次回执，不启动写者（`driver.ReceiptEvidence`，Codex）。 |
 | `driver.IdleProver` / `driver.IdleProof` | `AcquireIdle` / `Check`, `Close` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | 跨越观测与提交的原生存储空闲证明（`driver.BranchEvidence`，Pi）。 |
 | `projectedReader` | `ReadProjectedSpans` | [route_history.go](../internal/daemon/route_history.go) | 提供包含工具输出、推理与图片的展示投影（高于仅含可公开文本的 `Record.Text`）。 |
-| `incrementalDriver`, `metadataProbe`, `identifiedRoot` | `NewMetadataWalk`, `ProbeMetadata`, `DiscoveryNamespace`, `DiscoveryFingerprint` | [scanner.go](../internal/daemon/catalog/scanner.go) | 单次遍历目录扫描、缺失项探测与规范存储身份。 |
+| `incrementalDriver`, `metadataProbe`, `identifiedRoot` | `NewMetadataWalk`, `ProbeMetadata`, `DiscoveryFingerprint` | [scanner.go](../internal/daemon/catalog/scanner.go) | 单次遍历目录扫描、缺失项探测与存储根指纹复核（命名空间统一由 `Driver.Namespace` 提供）。 |
 
 ### 会话操作与交互对话
 
@@ -155,10 +154,10 @@
 ## 一致性测试
 
 - **适配器契约套件：** [contract.go](../internal/daemon/driver/drivertest/contract.go) 中的 `drivertest.RunContract(t, fixture)` 对每个适配器夹具运行五组中性用例（参考 [contract_test.go](../internal/daemon/backend/codex/contract_test.go) 与 [driver_test.go](../internal/daemon/backend/pi/driver_test.go)）：
-  - `cold-open-send-stop`：冷读 `ReadHistory` 返回种子叶节点、`Through` 与 `Fingerprint`；带 `Resume` 的 `Open` 保持 `{Key, Epoch}` 并先发出 `IdentityReady`；可选 `driver.IdleChecker` / `driver.LiveHistoryReader` 在发送前状态一致；`Send`（或 `driver.WriteBarrier.SendWritten` 并关闭 `written`）返回带有效 `Disposition` 的 `Accepted`；`Stop` 成功，且 `Close()` 返回前已关闭 `Events()`（事件归属与 `Seq` 严格单调）并支持幂等二次关闭。
-  - `create-close`：新建 `Open` 分配独立非空的 `Key.ID` 并先发出 `IdentityReady`；`Close()` 幂等且返回前关闭 `Events()`；关闭后 `Send` / `SendWritten` 返回错误且 `NotWritten`（同时关闭 `written`），`Stop` 与可选 `ConfirmIdle` / `ReadLiveHistory` 均拒绝执行。
+  - `cold-open-send-stop`：校验 `Driver.Namespace` 非空且与 `Key` / `Missing` 一致；冷读 `ReadHistory` 返回种子叶节点、`Through` 与 `Fingerprint`；带 `Resume` 的 `Open` 保持 `{Key, Epoch}` 并先发出 `IdentityReady`；可选 `driver.IdleChecker` / `driver.LiveHistoryReader` / `driver.LiveCatalog` 在发送前状态有效；`Send`（或 `driver.WriteBarrier.SendWritten` 并关闭 `written`）返回带有效 `Disposition` 的 `Accepted`；`Stop` 成功，且 `Close()` 返回前已关闭 `Events()`（事件归属、`Seq` 严格单调且 `TurnEnded.Outcome` 合法）并支持幂等二次关闭。
+  - `create-close`：新建 `Open` 在驱动 `Namespace` 下分配独立非空的 `Key.ID` 并先发出 `IdentityReady`；`Close()` 幂等且返回前关闭 `Events()`；关闭后 `Send` / `SendWritten` 返回错误且 `NotWritten`（同时关闭 `written`），`Stop` 与可选 `ConfirmIdle` / `ReadLiveHistory` / `LiveModels` 均拒绝执行。
   - `missing-cold-session`：对格式合法但不存在的键执行冷读 `ReadHistory`（以及可选 `driver.SpanReader.ReadSpans`）返回 `driver.ErrNotFound`。
-  - `cold-reads`：校验 `Discover` 分页可发现种子会话与 `CWD`、`Models` 正常返回、可选 `driver.SpanReader.ReadSpans` 与 `ReadHistory` 一致，以及 `ReadHistory`、`Discover`、`Models` 在已取消上下文下返回 `context.Canceled`。
+  - `cold-reads`：校验 `Discover` 分页可发现种子会话、`CWD` 及一致的 `Namespace`、`Models` 返回非空且无重复的 `[]driver.RouteModel`、可选 `driver.SpanReader.ReadSpans` 与 `ReadHistory` 一致，以及 `ReadHistory`、`Discover`、`Models` 在已取消上下文下返回 `context.Canceled`。
   - `write-barrier`：当夹具提供可选的 `Fixture.HoldAck` 门禁时，通过 `drivertest.VerifyWriteBarrier` 在阻塞原生 ACK 的条件下验证 `driver.WriteBarrier.SendWritten` 先于 ACK 关闭 `written`、`Stop` 可在 ACK 到达前执行，且放行 ACK 后返回有效 `Accepted` 回执。
 - **daemon 装配测试：** 使用 [fake.go](../internal/daemon/driver/drivertest/fake.go) 中的可编程内存假驱动验证执行策略、投递回执、空闲回收与交接逻辑，无需拉起真实进程。
 - **边界与分层验证：** 每次新增或重命名后端 kind 时同步运行 `internal/archtest` 与 Web 边界测试；隔离测试环境与分层验证命令见[测试指南](testing.zh-CN.md)。
