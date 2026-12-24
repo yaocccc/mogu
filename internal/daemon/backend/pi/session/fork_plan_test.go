@@ -22,13 +22,13 @@ func TestForkPlanOwnsPrefixAndRevalidatesSource(t *testing.T) {
 	review.Turn = 99
 	review.LeafID = "injected"
 	root := filepath.Dir(path)
-	if _, err = plan.PersistNumbered(root, path, "changed", "/tmp", "name"); err == nil {
+	if _, err = plan.PersistNumbered(t.Context(), root, path, "changed", "/tmp", "name"); err == nil {
 		t.Fatal("stale identity accepted")
 	}
-	if _, err = (&ForkPlan{}).PersistNumbered(root, path, "original", "/tmp", "name"); err == nil {
+	if _, err = (&ForkPlan{}).PersistNumbered(t.Context(), root, path, "original", "/tmp", "name"); err == nil {
 		t.Fatal("unvalidated plan accepted")
 	}
-	branch, err := plan.PersistNumbered(root, path, "original", "/tmp", "name")
+	branch, err := plan.PersistNumbered(t.Context(), root, path, "original", "/tmp", "name")
 	require.NoError(t, err)
 	require.Thatf(t, branch.Origin.Fork.Turn == 2 && branch.Origin.Fork.CutoffEntryID == "error", "review mutated plan: %+v", branch.Origin.Fork)
 	var onDisk struct{ Entries []json.RawMessage }

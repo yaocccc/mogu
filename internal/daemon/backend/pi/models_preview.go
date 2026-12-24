@@ -168,34 +168,9 @@ func (c *PreviewConfig) readCatalog(agentDir string) {
 	})
 }
 
-// The span reader retains explicit settings, not the fallback model from
-// assistant usage. Collect display hints in the same authenticated read and
-// consult only records on the selected branch, never the last physical reply.
-type assistantModels map[string]struct{ provider, id string }
-
-func (m assistantModels) capture(id string, raw []byte) error {
-	var e struct {
-		Type    string
-		Message struct{ Role, Model, Provider string }
-	}
-	if json.Unmarshal(raw, &e) == nil && e.Type == "message" && e.Message.Role == "assistant" &&
-		e.Message.Model != "" && e.Message.Provider != "" {
-		m[id] = struct{ provider, id string }{e.Message.Provider, e.Message.Model}
-	}
-	return nil // Missing or malformed hints cannot invalidate history.
-}
-
-func (m assistantModels) apply(span *shared.ProjectedSpan, config PreviewConfig) {
+func (c PreviewConfig) applySpan(span *shared.ProjectedSpan) {
 	st := session.State{Model: span.Model, Thinking: span.Thinking, Stats: span.Stats}
-	if st.Model.ID == "" && st.Model.Provider == "" {
-		for _, record := range slices.Backward(span.History.Records) {
-			if hint, ok := m[record.ID]; ok {
-				st.Model.Provider, st.Model.ID = hint.provider, hint.id
-				break
-			}
-		}
-	}
-	config.Apply(&st)
+	c.Apply(&st)
 	span.Model, span.Thinking, span.Stats = st.Model, st.Thinking, st.Stats
 }
 

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -83,7 +84,7 @@ func createTestFork(source, sourceID, cwd, name, selected string, snapshot json.
 	if err != nil {
 		return Fork{}, err
 	}
-	return p.create(source, sourceID, cwd, name)
+	return p.create(context.Background(), source, sourceID, cwd, name)
 }
 
 func createNumberedTestFork(root, source, sourceID, cwd, name, selected string, snapshot json.RawMessage) (Fork, error) {
@@ -91,7 +92,7 @@ func createNumberedTestFork(root, source, sourceID, cwd, name, selected string, 
 	if err != nil {
 		return Fork{}, err
 	}
-	return p.PersistNumbered(root, source, sourceID, cwd, name)
+	return p.PersistNumbered(context.Background(), root, source, sourceID, cwd, name)
 }
 
 // forkEntries reloads the persisted fork as get_entries-compatible JSON.

@@ -273,6 +273,9 @@ func listSessions(dir, cwd string) ([]Summary, error) {
 		if err != nil || v.Path == "" {
 			return err
 		}
+		if err := checkSessionFileIdentity(path, opened); err != nil {
+			return err
+		}
 		result = append(result, v)
 		return nil
 	})
@@ -293,6 +296,12 @@ func ReadFileSummary(f *os.File, path, cwd string, opened os.FileInfo) (Summary,
 	}
 	return v, e
 }
+
+// borrowJSON aliases the caller's reusable line buffer for the duration of one
+// decode step without copying large message/content payloads.
+type borrowJSON []byte
+
+func (b *borrowJSON) UnmarshalJSON(raw []byte) error { *b = raw; return nil }
 
 func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo) (Summary, error) {
 	r := bufio.NewReaderSize(f, 32*1024)
@@ -315,11 +324,27 @@ func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo) (Summ
 			return Summary{}, err
 		}
 		// After the first user message, only a rename or another session
-		// header matters. Escaped type names still need the full decode.
-		if v.FirstMessage != "" && !bytes.Contains(raw, []byte(`"session`)) && !bytes.Contains(raw, []byte(`\u`)) {
+		// header matters. Decode a minimal struct without copying Message.
+		if v.FirstMessage != "" {
+			if !bytes.Contains(raw, []byte(`"session`)) && !bytes.Contains(raw, []byte(`\u`)) {
+				continue
+			}
+			var e struct{ Type, Name string }
+			parseErr := json.Unmarshal(raw, &e)
+			if e.Type == "session" {
+				break
+			}
+			if parseErr == nil && e.Type == "session_info" {
+				v.Name = e.Name
+			}
 			continue
 		}
-		var e entry
+		var e struct {
+			Type             string     `json:"type"`
+			Name             string     `json:"name"`
+			ParentToolCallID string     `json:"parentToolCallId"`
+			Message          borrowJSON `json:"message"`
+		}
 		parseErr := json.Unmarshal(raw, &e)
 		if e.Type == "session" {
 			break
@@ -329,16 +354,16 @@ func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo) (Summ
 		}
 		if e.Type == "session_info" {
 			v.Name = e.Name
-		}
-		if e.Type == "message" && v.FirstMessage == "" {
-			var m message
-			if json.Unmarshal(e.Message, &m) == nil && m.Role == "user" {
-				v.FirstMessage = userText(m.Content)
+		} else if e.Type == "message" && e.ParentToolCallID == "" {
+			var m struct {
+				Role             string     `json:"role"`
+				ParentToolCallID string     `json:"parentToolCallId"`
+				Content          borrowJSON `json:"content"`
+			}
+			if json.Unmarshal(e.Message, &m) == nil && m.Role == "user" && m.ParentToolCallID == "" {
+				v.FirstMessage = userText(json.RawMessage(m.Content))
 			}
 		}
-	}
-	if err := checkSessionFileIdentity(path, opened); err != nil {
-		return Summary{}, err
 	}
 	return v, nil
 }

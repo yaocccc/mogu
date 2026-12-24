@@ -50,8 +50,12 @@ func configurePi(o Options) (Result, error) {
 }
 
 func checkPi(d driver.Driver) (bool, string) {
+	p, ok := d.(*pi.Driver)
+	if !ok || p == nil {
+		return false, "Pi storage unavailable"
+	}
 	// A first run can create a missing agent directory, not replace a file.
-	info, err := os.Lstat(d.(*pi.Driver).StorageRoot())
+	info, err := os.Lstat(p.StorageRoot())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return true, "Pi agent directory not created yet"

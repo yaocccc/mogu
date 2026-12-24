@@ -252,3 +252,18 @@ func TestListDoesNotFollowReplacementSymlink(t *testing.T) {
 		t.Fatalf("symlink retained or followed: %+v, %v", got, err)
 	}
 }
+
+func TestListSummarySkipsNestedFirstMessage(t *testing.T) {
+	root, cwd := t.TempDir(), t.TempDir()
+	lines := strings.Join([]string{
+		fmt.Sprintf(`{"type":"session","id":"nested","cwd":%q}`, cwd),
+		`{"type":"message","id":"c1","parentToolCallId":"tool-1","message":{"role":"user","content":"subagent env prompt"}}`,
+		`{"type":"message","id":"c2","message":{"role":"user","parentToolCallId":"tool-1","content":"subagent msg prompt"}}`,
+		`{"type":"message","id":"u1","message":{"role":"user","content":"top level prompt"}}`,
+		`{"type":"message","id":"big","message":{"role":"toolResult","content":"contains \"session\" and \u001b[31m ansi"}}`,
+		`{"type":"session_info","id":"n1","name":"Renamed"}`,
+	}, "\n") + "\n"
+	writeSessionFixture(t, root, "proj/nested", []byte(lines))
+	got := onlySummary(t, root)
+	require.Thatf(t, got.FirstMessage == "top level prompt" && got.Name == "Renamed", "summary = %+v", got)
+}

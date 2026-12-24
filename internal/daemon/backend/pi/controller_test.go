@@ -275,7 +275,7 @@ func TestPiInitialSettingsAndCheckNextRejectAmbiguousState(t *testing.T) {
 		if b != nil {
 			_ = b.Close()
 		}
-		require.That(t, b == nil && errors.Is(err, driver.ErrUnavailable), b, err)
+		require.That(t, b == nil && errors.Is(err, driver.ErrUnavailable) && !errors.Is(err, driver.ErrCreateNotWritten), b, err)
 	})
 	t.Run("check-next-cwd-conflict", func(t *testing.T) {
 		t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")

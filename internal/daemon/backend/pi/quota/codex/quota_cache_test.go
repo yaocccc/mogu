@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	piquota "github.com/yaocccc/mogu/internal/daemon/backend/pi/quota"
 	"github.com/yaocccc/mogu/internal/daemon/quota"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -52,7 +53,7 @@ func TestQuotaCacheStartupAndIsolation(t *testing.T) {
 	warm.Now = c.Now
 	warm.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Error("attempted HTTP during local cache load")
-		return nil, errRequest
+		return nil, piquota.ErrRequest
 	})
 	s, ok := warm.LoadCached(official)
 	require.Thatf(t, ok && s.RemainingPercent != nil && *s.RemainingPercent == 80.2 && s.Credits != nil && *s.Credits == 82334 && s.FetchedAt.Equal(warm.Now()), "cached quota missing: %+v", s)
@@ -87,7 +88,7 @@ func TestQuotaCacheTokenFallbackAndInvalidation(t *testing.T) {
 	setQuotaLogin(t, c, "FAKE-NO-ACCOUNT-A", "", 1800000000000)
 	c.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { return response(503, ""), nil })
 	_, err := c.FetchContext(context.Background(), official)
-	require.Thatf(t, errors.Is(err, errRequest), "unexpected temporary error: %v", err)
+	require.Thatf(t, errors.Is(err, piquota.ErrRequest), "unexpected temporary error: %v", err)
 	require.That(t, cached(c, official), "temporary error discarded the successful snapshot")
 	c.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { return response(401, ""), nil })
 	_, err = c.FetchContext(context.Background(), official)
@@ -99,7 +100,7 @@ func TestQuotaCacheTokenFallbackAndInvalidation(t *testing.T) {
 	setQuotaLogin(t, c, "FAKE-NO-ACCOUNT-B", "", 1)
 	require.That(t, !cached(c, official), "expired credential reused cached quota")
 	_, err = c.FetchContext(context.Background(), official)
-	require.Thatf(t, errors.Is(err, errExpired), "expected expired login error: %v", err)
+	require.Thatf(t, errors.Is(err, piquota.ErrExpired), "expected expired login error: %v", err)
 	_, err = os.Stat(otherPath)
 	require.Thatf(t, errors.Is(err, os.ErrNotExist), "expired login cache not removed: %v", err)
 }

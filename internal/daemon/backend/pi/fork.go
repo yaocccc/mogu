@@ -288,8 +288,11 @@ func (d *Driver) fork(ctx context.Context, req driver.ForkRequest, b *binding) (
 	if err := d.forkOwner(ctx, req.Key, b); err != nil {
 		return none, err
 	}
-	child, err := proof.PersistNumbered(d.cfg.AgentDir, path, req.Key.ID, req.CWD, req.Name)
+	child, err := proof.PersistNumbered(ctx, d.cfg.AgentDir, path, req.Key.ID, req.CWD, req.Name)
 	if err != nil {
+		if errors.Is(err, session.ErrForkNotWritten) {
+			return none, safeBindingError(err)
+		}
 		return none, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	}
 	meta, ok := d.verifyFork(ctx, child, path, req, proof)

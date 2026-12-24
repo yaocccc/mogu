@@ -176,6 +176,9 @@ func addDashboardMessage(f *session.ActivityFile, e activityRecord, stamp time.T
 		if m.Key.Legacy {
 			m.Key.Digest = m.Content
 		}
+		if buf.Cap() > 1<<20 {
+			*buf = bytes.Buffer{}
+		}
 	}
 	if role == "user" {
 		f.Prompts = append(f.Prompts, m.ActivitySample)

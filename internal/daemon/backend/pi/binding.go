@@ -319,7 +319,9 @@ func (b *binding) pump(initial []stagedEvent, events *runEvents) {
 		// A verification RPC reply can overtake queued lifecycle events.
 		// Drain through admission before accepting even a final confirmation.
 		if cmd := questions.TakeReady(events.received); cmd != nil {
-			if !questions.Handle(*cmd, events.displayTurn()) {
+			if cmd.StartCancelled() {
+				cmd.Reject()
+			} else if !questions.Handle(*cmd, events.displayTurn()) {
 				return
 			}
 		}

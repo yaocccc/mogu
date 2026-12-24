@@ -85,3 +85,50 @@ func TestMultiBackendPiBoundedNativeCompaction(t *testing.T) {
 		require.That(t, item.Role == "system" && item.Text == "Context compacted — earlier messages retained\nsummary" && item.Compaction == nil, "private annotation altered native checkpoint", item)
 	}
 }
+
+func TestPiColdReadProjectedSpansModelFallback(t *testing.T) {
+	f := setup(t)
+	write(t, f.d.cfg.AgentDir+"/models.json", map[string]any{
+		"providers": map[string]any{
+			"acme": map[string]any{
+				"models": []any{
+					map[string]any{"id": "past-model", "name": "Past Display", "contextWindow": 200000},
+					map[string]any{"id": "explicit-model", "name": "Explicit Display", "contextWindow": 100000},
+				},
+			},
+		},
+	})
+
+	// 1) Active-branch assistant fallback model wins over inactive sibling and nested subagent assistant.
+	write(t, f.file,
+		hdr(f.k.ID, f.cwd),
+		rec("u1", "", "hello"),
+		json.RawMessage(`{"type":"message","id":"side","parentId":"u1","message":{"role":"assistant","provider":"acme","model":"wrong-branch","content":"side"}}`),
+		json.RawMessage(`{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","provider":"acme","model":"past-model","content":"answer","usage":{"input":1000,"output":200,"totalTokens":1200,"cost":{"total":0.1}}}}`),
+		json.RawMessage(`{"type":"message","id":"sub1","parentId":"a1","parentToolCallId":"tool-1","message":{"role":"assistant","provider":"acme","model":"subagent-env","content":"nested"}}`),
+		json.RawMessage(`{"type":"message","id":"sub2","parentId":"sub1","message":{"role":"assistant","parentToolCallId":"tool-1","provider":"acme","model":"subagent-msg","content":"nested"}}`),
+	)
+	whole := session.WholeRoutePreparation(f.k, nil)
+	rows, err := f.d.ReadProjectedSpans(t.Context(), f.k, []driver.Span{{}}, whole)
+	require.NoError(t, err)
+	require.That(t, len(rows) == 1 && rows[0].Err == nil, rows)
+	got := rows[0]
+	require.Thatf(t, got.Model.Provider == "acme" && got.Model.ID == "past-model" && got.Model.Name == "Past Display" && got.Model.ContextWindow == 200000, "unexpected fallback model: %+v", got.Model)
+	require.That(t, got.Stats.ContextWindow == 200000, got.Stats)
+
+	// TimelinePreparation must NOT inherit assistant fallback or local preview hints.
+	timelineRows, err := f.d.ReadProjectedSpans(t.Context(), f.k, []driver.Span{{}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, timelineRows[0].Model.ID == "" && timelineRows[0].Model.Provider == "" && timelineRows[0].Stats.ContextWindow == 0, timelineRows[0])
+
+	// 2) Explicit model_change overrides earlier assistant fallback model.
+	write(t, f.file,
+		hdr(f.k.ID, f.cwd),
+		rec("u1", "", "hello"),
+		json.RawMessage(`{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","provider":"acme","model":"past-model","content":"answer"}}`),
+		json.RawMessage(`{"type":"model_change","id":"mc","parentId":"a1","provider":"acme","modelId":"explicit-model"}`),
+	)
+	rows, err = f.d.ReadProjectedSpans(t.Context(), f.k, []driver.Span{{}}, whole)
+	require.NoError(t, err)
+	require.Thatf(t, rows[0].Model.Provider == "acme" && rows[0].Model.ID == "explicit-model" && rows[0].Model.Name == "Explicit Display" && rows[0].Model.ContextWindow == 100000, "explicit model_change not applied: %+v", rows[0].Model)
+}

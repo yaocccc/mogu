@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -32,9 +33,32 @@ type cachedMessage struct {
 	digest     [sha256.Size]byte
 	message    message
 	key        string
+	plainText  string
 	projection *recordProjection
 	counts     native.Counts
 	measured   bool
+}
+
+func plainTextBlocks(parts []content) string {
+	var first string
+	var b strings.Builder
+	for _, p := range parts {
+		if p.Type != "text" || p.Text == "" {
+			continue
+		}
+		if first == "" {
+			first = p.Text
+			continue
+		}
+		if b.Len() == 0 {
+			b.WriteString(first)
+		}
+		b.WriteString(p.Text)
+	}
+	if b.Len() > 0 {
+		return b.String()
+	}
+	return first
 }
 
 // Preserve the last value for display, but never trust a repeated cursor.
@@ -136,7 +160,7 @@ func (s *State) snapshotFromEntries(entries []entry, leaf string, presentation b
 	if err != nil {
 		return nil, err
 	}
-	return s.snapshotFromIndex(entries, leaf, index, nil, "", presentation)
+	return s.snapshotFromIndex(entries, leaf, index, nil, "", presentation, presentation, false)
 }
 
 func entryIndex(entries []entry) (map[string]int, error) {
@@ -152,7 +176,7 @@ func entryIndex(entries []entry) (map[string]int, error) {
 	return index, nil
 }
 
-func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string]int, memo map[string]cachedMessage, after string, presentation bool) (*snapshotCache, error) {
+func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string]int, memo map[string]cachedMessage, after string, presentation, measure, ephemeral bool) (*snapshotCache, error) {
 	c := &snapshotCache{
 		id:       s.ID,
 		file:     s.File,
@@ -161,10 +185,8 @@ func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string
 		pathIDs:  make(map[string]bool, len(entries)),
 		messages: make(map[string]cachedMessage, len(entries)),
 	}
-	// Ordinary spans always supply a memo. A whole-route suffix may measure
-	// new messages, but replay still needs a matching authenticated prefix.
 	remaining, hasSystem := contextByteLimit, false
-	eligible := memo == nil && presentation
+	eligible := measure && presentation
 	include := true
 	for id := c.leaf; id != ""; {
 		if c.pathIDs[id] {
@@ -190,7 +212,7 @@ func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string
 			msg, ok := memo[id]
 			if !ok {
 				var err error
-				msg, err = s.decodeMessage(e, presentation, eligible)
+				msg, err = s.decodeMessage(e, presentation, eligible, ephemeral)
 				if err != nil {
 					return nil, fmt.Errorf("entry %s: %w", id, err)
 				}
@@ -219,9 +241,9 @@ func (s *State) snapshotFromIndex(entries []entry, leaf string, index map[string
 // Appending to the branch changes the envelope digest. Unchanged native
 // messages can still share their decoded content and record-local projection.
 // Never reuse by ID alone, or across a change of session identity.
-func (s *State) decodeMessage(e entry, presentation, measure bool) (cachedMessage, error) {
+func (s *State) decodeMessage(e entry, presentation, measure, ephemeral bool) (cachedMessage, error) {
 	var msg cachedMessage
-	if presentation {
+	if presentation && !ephemeral {
 		msg.digest = sha256.Sum256(e.Message)
 		if prev := s.entriesCache; prev != nil && prev.id == s.ID && prev.file == s.File {
 			if old, ok := prev.messages[e.ID]; ok && old.digest == msg.digest {
@@ -241,12 +263,20 @@ func (s *State) decodeMessage(e entry, presentation, measure bool) (cachedMessag
 			msg.counts, msg.measured = native.Measure(parts, parseErr), true
 		}
 		if e.preview != nil && parseErr == nil {
-			e.preview.Role, e.preview.StopReason = msg.message.Role, msg.message.StopReason
+			e.preview.Role, e.preview.StopReason, e.preview.ParentToolCallID = msg.message.Role, msg.message.StopReason, msg.message.ParentToolCallID
 			for _, part := range parts {
 				if part.Type == "toolCall" {
 					e.preview.Content++
 				}
 			}
+		}
+		if ephemeral {
+			if e.ParentToolCallID == "" && msg.message.ParentToolCallID == "" && (msg.message.Role == "user" || msg.message.Role == "assistant") {
+				msg.plainText = plainTextBlocks(parts)
+			}
+			r := record{id: e.ID, msg: msg.message}
+			msg.projection = r.projectBlocks(parts)
+			return msg, nil
 		}
 		msg.key = msg.message.key(parts)
 		// When the parse cache was invalidated but the owning branch is

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	piquota "github.com/yaocccc/mogu/internal/daemon/backend/pi/quota"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -76,7 +77,7 @@ func TestCodexSettingsFiles(t *testing.T) {
 		// A dangling link, like a missing optional settings file, has no display override.
 		{"dangling", "", true, 1, nil},
 		{"malformed", "{", true, 0, errConfig},
-		{"oversized", "{}" + strings.Repeat(" ", responseLimit), true, 0, errConfig},
+		{"oversized", "{}" + strings.Repeat(" ", piquota.MaxBody), true, 0, errConfig},
 		{"case-sensitive", `{"usageDisplay":{"Show":false}}`, false, 1, nil},
 		{"invalid-show", `{"usageDisplay":{"show":"false"}}`, false, 0, nil},
 		{"null-show", `{"usageDisplay":{"show":null}}`, false, 0, nil},
@@ -125,7 +126,7 @@ func TestCodexRejectsLinkedCredentials(t *testing.T) {
 	require.NoError(t, os.Rename(path, path+".real"))
 	require.NoError(t, os.Symlink(path+".real", path))
 	s, err := c.FetchContext(t.Context(), official)
-	require.That(t, !s.LoggedIn && err == errCredentials, s, err)
+	require.That(t, !s.LoggedIn && err == piquota.ErrCredentials, s, err)
 }
 
 func TestEligibilityNeverContactsOtherOriginsOrAPIKeys(t *testing.T) {
@@ -209,10 +210,10 @@ func (b *countedBody) Read(p []byte) (int, error) { n, err := b.r.Read(p); b.rea
 func (b *countedBody) Close() error               { b.closed = true; return nil }
 func TestResponseIsBoundedAndClosed(t *testing.T) {
 	c := fixture(t)
-	body := &countedBody{r: strings.NewReader(strings.Repeat("x", 2*responseLimit))}
+	body := &countedBody{r: strings.NewReader(strings.Repeat("x", 2*piquota.MaxBody))}
 	c.HTTP.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { r := response(200, ""); r.Body = body; return r, nil })
 	_, err := c.FetchContext(context.Background(), official)
-	require.Thatf(t, errors.Is(err, errTooLarge) && body.read == responseLimit+1 && body.closed, "response limit/cleanup failed: read=%d closed=%v err=%v", body.read, body.closed, err)
+	require.Thatf(t, errors.Is(err, piquota.ErrTooLarge) && body.read == piquota.MaxBody+1 && body.closed, "response limit/cleanup failed: read=%d closed=%v err=%v", body.read, body.closed, err)
 }
 func TestCancelTimeoutCloseAndNoLateSpawn(t *testing.T) {
 	t.Run("timeout", func(t *testing.T) {

@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/session"
@@ -317,12 +316,12 @@ func (d *Driver) metadataWalk(inspect func(string) (discovered, error)) func(con
 			if e == nil {
 				old, ok := cache[rel]
 				v := old
-				if !ok || !shared.SameFileVersion(st, v.info) || !reflect.DeepEqual(st.Sys(), v.info.Sys()) {
+				if !ok || !shared.SameFileVersion(st, v.info) || !sameFileMetadata(st, v.info) {
 					v, e = inspect(rel)
 					if e == nil && !os.SameFile(st, v.info) {
 						e = driver.ErrHistory
 					}
-					// Metadata-only drift (e.g. atime from a title read) re-verifies
+					// Metadata-only drift (e.g. ctime/mode change) re-verifies
 					// the header but keeps the title of an unchanged version.
 					if ok && (e != nil || !shared.SameFileVersion(old.info, v.info) || v.meta != old.meta) {
 						d.titles.Forget(old.meta.Key)

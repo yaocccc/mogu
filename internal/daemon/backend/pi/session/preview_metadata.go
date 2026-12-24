@@ -49,6 +49,7 @@ type previewFields struct {
 type previewMessage struct {
 	previewFields
 	Role, StopReason string
+	ParentToolCallID string `json:"parentToolCallId,omitempty"`
 	Content          previewContent
 	tokens           *int
 }
@@ -226,7 +227,7 @@ func preparePreviewMetadata(entries []entry, branch *snapshotCache) *previewMeta
 			m := e.preview
 			e.preview = nil
 			if m != nil && m.Role == "assistant" {
-				if m.Model != "" && m.Provider != "" {
+				if e.ParentToolCallID == "" && m.ParentToolCallID == "" && m.Model != "" && m.Provider != "" {
 					fallback = ModelInfo{ID: m.Model, Provider: m.Provider}
 				}
 				if m.StopReason != "aborted" && m.StopReason != "error" {

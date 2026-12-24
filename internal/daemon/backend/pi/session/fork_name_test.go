@@ -1,11 +1,14 @@
 package session
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -24,11 +27,7 @@ func TestNextForkName(t *testing.T) {
 		{"中文名称", []string{"[1]中文名称"}, "[2]中文名称"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
-			var list []Summary
-			for _, name := range tc.names {
-				list = append(list, Summary{Name: name})
-			}
-			got, err := nextForkName(tc.source, list)
+			got, err := nextForkName(tc.source, tc.names)
 			require.Thatf(t, err == nil && got == tc.want, "got %q, %v; want %q", got, err, tc.want)
 		})
 	}
@@ -120,4 +119,39 @@ func TestCreateNumberedForkPersistsUniqueNames(t *testing.T) {
 		delete(names, saved.Name)
 	}
 	require.Thatf(t, len(names) == 0, "names not persisted: %v", names)
+}
+
+func TestPersistNumberedCanceledAndProjectLocks(t *testing.T) {
+	path, snapshot := forkSource(t)
+	root := t.TempDir()
+	plan, err := PrepareFork("selected", snapshot)
+	require.NoError(t, err)
+
+	// Already canceled context fails pre-write with ErrForkNotWritten + context.Canceled.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = plan.PersistNumbered(canceled, root, path, "original", "/tmp", "Original")
+	require.That(t, errors.Is(err, ErrForkNotWritten) && errors.Is(err, context.Canceled), err)
+
+	// Hold scope lock for project A; verify project B acquires immediately while
+	// a second waiter on project A unblocks on ctx cancellation with ErrForkNotWritten.
+	absTmp, err := filepath.Abs("/tmp")
+	require.NoError(t, err)
+	keyA := filepath.Clean(root) + "\x00" + filepath.Clean(absTmp)
+	unlockA, err := lockForkScope(t.Context(), keyA)
+	require.NoError(t, err)
+	defer unlockA()
+
+	unlockB, err := lockForkScope(t.Context(), filepath.Clean(root)+"\x00/other-project")
+	require.NoError(t, err)
+	unlockB()
+
+	waitCtx, waitCancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer waitCancel()
+	_, err = plan.PersistNumbered(waitCtx, root, path, "original", "/tmp", "Original")
+	require.That(t, errors.Is(err, ErrForkNotWritten) && errors.Is(err, context.DeadlineExceeded), err)
+
+	// No child files were created by any failed call.
+	files, err := os.ReadDir(filepath.Dir(path))
+	require.That(t, err == nil && len(files) == 1, files, err)
 }

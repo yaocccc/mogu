@@ -41,7 +41,7 @@ func BenchmarkLongForkPersistence(b *testing.B) {
 	for range b.N {
 		p, e := PrepareFork(selected, snap)
 		require.NoError(b, e)
-		branch, e := p.PersistNumbered(root, path, "s", root, "source")
+		branch, e := p.PersistNumbered(b.Context(), root, path, "s", root, "source")
 		require.NoError(b, e)
 		if e = os.Remove(branch.Path); e != nil {
 			b.Fatal(e)

@@ -152,7 +152,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		}
 		return b.questions.Send(ctx, questionnaire.Command{Answer: &a, Retry: err != nil}, b.done, b.joined)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	s := &b.dialogs
@@ -162,22 +162,33 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		s.Unlock()
 		return driver.ErrClosed
 	}
+	if err != nil {
+		s.Unlock()
+		if b.check(context.Background()) != nil {
+			return driver.ErrClosed
+		}
+		return errors.Join(driver.ErrAnswerNotWritten, err)
+	}
 	reply, err := pirpc.Answer(p.native, proto.DialogResponse{Confirmed: a.Confirmed, Value: a.Value, Cancelled: a.Cancelled})
 	if err != nil {
 		s.Unlock()
 		return errors.Join(driver.ErrAnswerNotWritten, err)
 	}
-	s.remove(a.ID)
-	err = b.check(ctx)
-	if err == nil {
-		if !p.deadline.IsZero() {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithDeadline(ctx, p.deadline)
-			defer cancel()
+	if err = b.check(ctx); err != nil {
+		s.Unlock()
+		if errors.Is(err, driver.ErrClosed) || b.check(context.Background()) != nil {
+			return driver.ErrClosed
 		}
-		err = reply.Send(ctx, b.c)
+		return errors.Join(driver.ErrAnswerNotWritten, err)
 	}
+	s.remove(a.ID)
 	s.Unlock()
+	if !p.deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, p.deadline)
+		defer cancel()
+	}
+	err = reply.Send(ctx, b.c)
 	b.endedDialog(p.end)
 	return safeBindingError(err)
 }

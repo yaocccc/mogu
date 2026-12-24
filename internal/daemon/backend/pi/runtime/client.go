@@ -92,6 +92,7 @@ type Client struct {
 	closeOnce            sync.Once
 	killOnce             sync.Once
 	readOnce             sync.Once
+	stopWritesOnce       sync.Once
 	closeDone            chan struct{}
 }
 
@@ -413,6 +414,8 @@ func (c *Client) Send(ctx context.Context, command map[string]any) error {
 		return c.failure()
 	case <-c.done:
 		return c.failure()
+	case <-c.stopWrites:
+		return c.failure()
 	case c.writes <- r:
 	}
 	select {
@@ -435,6 +438,13 @@ func (c *Client) Send(ctx context.Context, command map[string]any) error {
 	case <-c.stop:
 		return c.failure()
 	case <-c.done:
+		select {
+		case err := <-r.result:
+			return err
+		default:
+			return c.failure()
+		}
+	case <-c.writeDone:
 		select {
 		case err := <-r.result:
 			return err
@@ -489,11 +499,11 @@ func (c *Client) writeLoop() {
 	}
 }
 
-// StopWrites is called once by the binding before cancelling its pump or
-// closing the client. Either can cancel the active write's context, so wait
-// for the writer to publish its result, never for the RPC reply.
+// StopWrites is called by the binding before cancelling its pump or closing the
+// client. Either can cancel the active write's context, so wait for the writer
+// to publish its result, never for the RPC reply. Safe to call repeatedly.
 func (c *Client) StopWrites() {
-	close(c.stopWrites)
+	c.stopWritesOnce.Do(func() { close(c.stopWrites) })
 	select {
 	case <-c.writeDone:
 	case <-time.After(c.exitGraceTimeout()):

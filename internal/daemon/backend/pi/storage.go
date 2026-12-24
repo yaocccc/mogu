@@ -251,7 +251,7 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 		return nil, driver.ErrHistory
 	}
 	var verify func(string, []byte) error
-	var preview assistantModels
+	fullCold := live == nil && rich && len(spans) == 1 && spans[0] == (driver.Span{})
 	if live != nil {
 		verify = func(id string, raw []byte) error {
 			if want, ok := live[id]; ok {
@@ -262,11 +262,8 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 			}
 			return nil
 		}
-	} else if rich && len(spans) == 1 && spans[0] == (driver.Span{}) {
-		preview = make(assistantModels)
-		verify = preview.capture
 	}
-	rows, err := (pisession.SnapshotPreparation{Request: p}).PrepareSpans(ctx, h, filepath.Join(d.root, rel), r, spans, pisession.SpanOptions{Rich: rich, Verify: verify})
+	rows, err := (pisession.SnapshotPreparation{Request: p}).PrepareSpans(ctx, h, filepath.Join(d.root, rel), r, spans, pisession.SpanOptions{Rich: rich, FallbackModel: fullCold, Verify: verify})
 	if err != nil {
 		return nil, err
 	}
@@ -277,8 +274,8 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 	}
 	// Only a whole-owner projection has a verified route prefix. Timeline
 	// segments, handoff records and live reads must not inherit local hints.
-	if preview != nil && rows[0].Err == nil && rows[0].RoutePrefix() != nil {
-		preview.apply(&rows[0], ReadPreviewConfig(d.cfg.AgentDir, h.Cwd))
+	if fullCold && rows[0].Err == nil && rows[0].RoutePrefix() != nil {
+		ReadPreviewConfig(d.cfg.AgentDir, h.Cwd).applySpan(&rows[0])
 	}
 	if err = d.check(rel, false); err != nil {
 		return nil, err

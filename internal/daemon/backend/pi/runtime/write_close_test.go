@@ -96,3 +96,70 @@ func TestBindingWriteClose(t *testing.T) {
 		})
 	}
 }
+
+func TestStopWritesIdempotentAndUnblocksSendBeforeClose(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in := &gatedStdin{release: make(chan struct{}), exit: make(chan struct{})}
+		c := &Client{
+			stdin: in, stdout: locallyClosedPipe{}, done: in.exit,
+			guard: &writerGuard{}, sessionFile: "session.jsonl",
+			stop: make(chan struct{}), stopWrites: make(chan struct{}), closeDone: make(chan struct{}),
+			writes: make(chan *writeRequest, 1), writeDone: make(chan struct{}),
+			pending: make(map[string]pendingCall),
+		}
+		c.killOnce.Do(func() {})
+		go c.writeLoop()
+
+		active := make(chan error, 1)
+		go func() { active <- c.Send(t.Context(), map[string]any{"type": "first"}) }()
+		synctest.Wait()
+
+		// Fill the 1-slot buffer (queued) and block another sender on enqueue (overflow).
+		queued := make(chan error, 1)
+		go func() { queued <- c.Send(t.Context(), map[string]any{"type": "queued"}) }()
+		synctest.Wait()
+
+		overflow := make(chan error, 1)
+		go func() { overflow <- c.Send(t.Context(), map[string]any{"type": "overflow"}) }()
+		synctest.Wait()
+
+		// StopWrites WITHOUT calling Close (c.stop remains open!).
+		stopDone := make(chan struct{})
+		go func() {
+			c.StopWrites()
+			c.StopWrites() // Must be idempotent (no double-close panic).
+			close(stopDone)
+		}()
+		synctest.Wait()
+
+		// Release the active write; writeLoop exits and closes writeDone.
+		close(in.release)
+		synctest.Wait()
+
+		// Active write succeeded; both queued and overflow Sends must unblock
+		// promptly even though c.stop is still open!
+		if err := <-active; err != nil {
+			t.Fatalf("active write failed: %v", err)
+		}
+		select {
+		case err := <-queued:
+			if err == nil {
+				t.Fatal("queued write succeeded after StopWrites")
+			}
+		default:
+			t.Fatal("queued Send stalled after StopWrites before Close")
+		}
+		select {
+		case err := <-overflow:
+			if err == nil {
+				t.Fatal("overflow write succeeded after StopWrites")
+			}
+		default:
+			t.Fatal("overflow Send stalled after StopWrites before Close")
+		}
+		<-stopDone
+		if err := c.Close(); err != nil {
+			t.Fatalf("Close failed: %v", err)
+		}
+	})
+}

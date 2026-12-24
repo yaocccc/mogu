@@ -359,3 +359,64 @@ func TestMultiBackendPiMetadataOnlyPagination(t *testing.T) {
 	_, err = f.d.Discover(ctx, "gone.jsonl")
 	require.That(t, err != nil, "stale scan presented as complete")
 }
+
+func TestPiOpenPreCreationWrapsErrCreateNotWritten(t *testing.T) {
+	f := setup(t)
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// Pre-creation failures with Resume == nil MUST wrap driver.ErrCreateNotWritten.
+	cases := []struct {
+		name string
+		ctx  context.Context
+		bin  string
+		req  driver.OpenRequest
+		want error
+	}{
+		{"canceled", canceled, "", driver.OpenRequest{CWD: f.cwd, Epoch: 1}, context.Canceled},
+		{"relative-cwd", t.Context(), "", driver.OpenRequest{CWD: "relative", Epoch: 1}, nil},
+		{"missing-cwd", t.Context(), "", driver.OpenRequest{CWD: filepath.Join(f.root, "missing"), Epoch: 1}, os.ErrNotExist},
+		{"invalid-create-path", t.Context(), "", driver.OpenRequest{CWD: f.cwd, CreatePath: "../escape.jsonl", Epoch: 1}, driver.ErrHistory},
+		{"issue-mcp-error", t.Context(), "", driver.OpenRequest{CWD: f.cwd, Epoch: 1, IssueMCP: func(askquestion.Host) (string, string, func(), error) {
+			return "", "", nil, errors.New("mcp unavailable")
+		}}, driver.ErrUnavailable},
+		{"missing-bin", t.Context(), filepath.Join(f.root, "no-such-pi"), driver.OpenRequest{CWD: f.cwd, Epoch: 1}, driver.ErrUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run("create/"+tc.name, func(t *testing.T) {
+			origBin := f.d.cfg.Bin
+			if tc.bin != "" {
+				f.d.cfg.Bin = tc.bin
+				defer func() { f.d.cfg.Bin = origBin }()
+			}
+			b, err := f.d.Open(tc.ctx, tc.req)
+			if b != nil {
+				_ = b.Close()
+			}
+			require.Thatf(t, b == nil && errors.Is(err, driver.ErrCreateNotWritten), "expected ErrCreateNotWritten, got binding=%v err=%v", b, err)
+			if tc.want != nil {
+				require.Thatf(t, errors.Is(err, tc.want), "expected %v, got %v", tc.want, err)
+			}
+		})
+	}
+
+	// RecordLease rejection with Resume == nil also wraps ErrCreateNotWritten.
+	t.Run("create/lease-rejected", func(t *testing.T) {
+		rel, err := f.d.ReserveCreatePath(f.cwd)
+		require.NoError(t, err)
+		rejected := errors.New("lease rejected")
+		b, err := f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, CreatePath: rel, RecordLease: func(string) error { return rejected }})
+		require.That(t, b == nil && errors.Is(err, driver.ErrCreateNotWritten) && errors.Is(err, rejected), b, err)
+	})
+
+	// Resume failures MUST NOT wrap driver.ErrCreateNotWritten.
+	t.Run("resume/not-wrapped", func(t *testing.T) {
+		b, err := f.d.Open(canceled, driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
+		require.That(t, b == nil && errors.Is(err, context.Canceled) && !errors.Is(err, driver.ErrCreateNotWritten), b, err)
+		origBin := f.d.cfg.Bin
+		f.d.cfg.Bin = filepath.Join(f.root, "no-such-pi")
+		defer func() { f.d.cfg.Bin = origBin }()
+		b, err = f.d.Open(t.Context(), driver.OpenRequest{CWD: f.cwd, Resume: &f.k, Epoch: 1})
+		require.That(t, b == nil && errors.Is(err, driver.ErrUnavailable) && !errors.Is(err, driver.ErrCreateNotWritten), b, err)
+	})
+}

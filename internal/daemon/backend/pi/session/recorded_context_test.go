@@ -113,7 +113,7 @@ func TestRecordedContextCheckpointPreview(t *testing.T) {
 	idx, err := entryIndex(history.entries)
 	require.NoError(t, err)
 	for _, after := range []string{"", "u"} {
-		tree, err := s.snapshotFromIndex(history.entries, history.leaf, idx, map[string]cachedMessage{}, after, true)
+		tree, err := s.snapshotFromIndex(history.entries, history.leaf, idx, map[string]cachedMessage{}, after, true, false, false)
 		require.NoError(t, err)
 		require.That(t, tree.context == nil, "span exposed a context overlay")
 	}

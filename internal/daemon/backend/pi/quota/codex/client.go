@@ -14,17 +14,12 @@ import (
 )
 
 const usageURL = "https://chatgpt.com/backend-api/wham/usage"
-const responseLimit = piquota.MaxBody
 
 var (
 	errClosed       = errors.New("Codex quota client closed")
 	errConfig       = piquota.ErrConfig
-	errCredentials  = piquota.ErrCredentials
-	errExpired      = piquota.ErrExpired
-	errRequest      = piquota.ErrRequest
 	errUnauthorized = piquota.ErrUnauthorized
 	errPayload      = errors.New("Codex quota response invalid")
-	errTooLarge     = piquota.ErrTooLarge
 )
 
 // Client does not poll or refresh OAuth tokens. FetchContext cancels an older request;

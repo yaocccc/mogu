@@ -164,9 +164,20 @@ func (p SnapshotPreparation) PrepareFile(path string) (Header, *PreparedSnapshot
 	// Let branch decoding supply the preview fields without a second pass
 	// over active message bodies. Other branches need only the cheap summary.
 	entries := history.entries
+	msgCount := 0
 	for i := range entries {
 		if entries[i].Type == "message" {
-			entries[i].preview = &previewMessage{}
+			msgCount++
+		}
+	}
+	if msgCount > 0 {
+		previews := make([]previewMessage, msgCount)
+		j := 0
+		for i := range entries {
+			if entries[i].Type == "message" {
+				entries[i].preview = &previews[j]
+				j++
+			}
 		}
 	}
 	next := p.base
