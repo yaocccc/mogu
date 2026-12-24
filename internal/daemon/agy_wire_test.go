@@ -248,7 +248,8 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	c1.snapshot(h)
 
 	// 1. Daemon FIFO queueing: hold turn 1 while queueing turn 2, release gate -> both complete in order.
-	gate1 := filepath.Join(base, "gate1")
+	// Keep the first input short regardless of the test directory's length.
+	const gate1 = "gate1"
 	op1 := callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: h, OperationID: "q-op-1", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "hold:" + gate1,
 	})
@@ -259,7 +260,7 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	})
 	require.That(t, op2.State == "queued", op2)
 
-	require.NoError(t, os.WriteFile(gate1, []byte("go"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, gate1), []byte("go"), 0o600))
 	waitOpState(t, c1, "q-op-1", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	waitOpState(t, c1, "q-op-2", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	c1.until(h, 3*time.Second, func(s proto.Snapshot) bool {
@@ -289,7 +290,8 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	f2, _ := startAgyFixture(t, stateDir, root, cwd)
 	c2 := f2.connect(t)
 
-	// Clients restore idle cards with an indexed lookup before opening anything.
+	// The native preview now describes a later turn. Both idle lists must
+	// show the same first input as the opened session without starting a writer.
 	query := proto.SessionsListParams{Indexed: true, LogicalIDs: []string{logicalID}}
 	page := callResult[proto.SessionsListResult](c2, proto.MethodSessionsList, query)
 	require.That(t, page.TitlesPending, page)
@@ -300,7 +302,7 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 		c2.events = nil
 		page = callResult[proto.SessionsListResult](c2, proto.MethodSessionsList, query)
 	}
-	require.That(t, len(page.Sessions) == 1 && page.Sessions[0].FirstMessage == "hold:"+gate1 && page.Sessions[0].Session == "", page)
+	require.That(t, len(page.Sessions) == 1 && page.Sessions[0].Session == "" && page.Sessions[0].Name == "" && page.Sessions[0].FirstMessage == "hold:"+gate1, page)
 	_, err := os.Stat(trace)
 	require.That(t, os.IsNotExist(err), "title hydration launched a writer", err)
 
@@ -309,7 +311,7 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	for _, s := range list.Sessions {
 		if s.LogicalID == logicalID {
 			found = true
-			require.That(t, s.Source == "agy" && s.Session == "", s)
+			require.That(t, s.Source == "agy" && s.Session == "" && s.Name == "" && s.FirstMessage == page.Sessions[0].FirstMessage, s)
 		}
 	}
 	require.That(t, found, list.Sessions)
@@ -318,6 +320,7 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	require.That(t, reopened.Session.Phase == proto.PhaseCold, reopened.Session)
 	h2 := reopened.Session.Session
 	snapCold := c2.snapshot(h2)
+	require.That(t, snapCold.Meta.Title == page.Sessions[0].FirstMessage, snapCold.Meta.Title, page.Sessions[0])
 	var hasPrior bool
 	for _, it := range snapCold.Items {
 		if it.Role == "assistant" && it.Text == "reply:gemini-4-neon:high:queued-second" {

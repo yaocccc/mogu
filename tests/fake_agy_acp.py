@@ -231,8 +231,9 @@ class FakeStore:
                     (title, next_idx, int(time.time() * 1000), session_id),
                 )
             elif preview:
+                # A native preview can describe a later turn, not the first user input.
                 sc.execute(
-                    "UPDATE conversation_summaries SET preview = CASE WHEN preview = '' THEN ? ELSE preview END, step_count = ?, last_modified_time = ? WHERE conversation_id = ?",
+                    "UPDATE conversation_summaries SET preview = ?, step_count = ?, last_modified_time = ? WHERE conversation_id = ?",
                     (preview, next_idx, int(time.time() * 1000), session_id),
                 )
             else:

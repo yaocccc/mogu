@@ -419,17 +419,20 @@ func (s *Store) verifiedTitle(ctx context.Context, r driver.TitleRequest, row su
 	if title.FirstMessage == "New session" || title.FirstMessage == r.Key.ID {
 		title.FirstMessage = ""
 	}
-	if title == (driver.Title{}) {
+	if title.Name == "" {
 		// Bound the primary-key range even when no user input exists. Reject
 		// oversized protobufs rather than decoding a partial or later prompt.
 		var payload []byte
 		err := db.QueryRowContext(ctx, `SELECT CASE WHEN octet_length(step_payload) <= ? THEN step_payload END
 			FROM steps WHERE idx >= 0 AND idx < 32 AND step_type = ? ORDER BY idx LIMIT 1`,
 			64<<10, stepUserInput).Scan(&payload)
-		if err != nil {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return driver.Title{}
 		}
-		title = driver.DisplayTitle("", userStepText(msg(payload)))
+		// The preview can change as the conversation progresses.
+		if first := driver.DisplayTitle("", userStepText(msg(payload))); first.FirstMessage != "" {
+			title = first
+		}
 	}
 	if ctx.Err() != nil || db.verify() != nil {
 		return driver.Title{}

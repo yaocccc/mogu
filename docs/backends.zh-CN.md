@@ -132,7 +132,7 @@
 | 工具开关 | `CustomNames: true`；白名单 `StartupArgs`，合并重复 `--exclude-tools` / `-xt` 与 `OpenRequest.DisabledTools`（[args.go](../internal/daemon/backend/pi/args.go)） | 5 个固定原生开关（`shell_tool`、`request_user_input`、`update_plan`、`view_image`、`web_search`，见 [capabilities.go](../internal/daemon/backend/codex/capabilities.go)） | [可选工具 Hook](configuration.zh-CN.md#antigravity-cli-工具开关) 通过写者环境变量 `MOGU_AGY_DISABLED_TOOLS` 接收精确名称；白名单 `StartupArgs`（`--disable-telemetry`、`--sandbox`，见 [args.go](../internal/daemon/backend/agy/args.go)）；仅放行一次性审批（`allow_once` / `reject_once`，`CanApproveOnce: false`） |
 | 问卷（`ask_question`） | 临时 `--extension` 脚本 + `0600` 权限 `connection.json`（不经 argv/环境变量传凭据）访问回环 MCP，退出时回收并删除临时目录（[mcp.go](../internal/daemon/backend/pi/mcp.go)） | 通过 stdio 注入临时 `"mogu_<rand>"` MCP 配置（`tool_timeout_sec: 86400`）+ 严格校验线程、轮次和精确问题负载的 `mcpServer/elicitation/request` 审批围栏（[mcp.go](../internal/daemon/backend/codex/mcp.go)）；内置 `@host` 协作卡片（[card-collab.json](../internal/daemon/backend/tooldefs/codex/card-collab.json)） | 首版不接入（固定发送 `mcpServers: []`，绝不调用 `OpenRequest.IssueMCP`） |
 
-**Antigravity CLI 冷标题。** 启动列表只查内存缓存。未命中时，后台只读核对本机 CLI 会话身份和工作目录，优先使用原生标题或预览。两者都不可用时，仅尝试读取前 32 个步骤中的第一条用户输入（载荷不超过 64 KiB）。身份无法核实或元数据字段超过 1 MiB 时不返回标题。客户端收到 `sessions.changed` 后刷新列表，不打开会话、不启动写者，也不把标题写进索引。
+**Antigravity CLI 冷标题。** 启动列表只查内存缓存。未命中时，后台只读核对本机 CLI 会话身份和工作目录。与打开会话时一样，列表优先显示有效的原生标题，其次是首条用户输入。冷读只检查前 32 个步骤中的首条用户输入（载荷不超过 64 KiB）。取不到可用文本时才回退到原生预览，因为预览可能随对话变化。身份无法核实或元数据字段超过 1 MiB 时不返回标题。客户端收到 `sessions.changed` 后刷新列表，不打开会话、不启动写者，也不把标题写进索引。
 
 编写新适配器时值得复用的关键细节：
 

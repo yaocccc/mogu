@@ -264,7 +264,7 @@ func TestStoreColdTitles(t *testing.T) {
 	require.NoError(t, err)
 	st := store.New(sc)
 	var reqs []driver.TitleRequest
-	for _, id := range []string{"missing", "empty", "preview", "wrong", "duplicate", "mismatch", "desktop", "late", "large"} {
+	for _, id := range []string{"missing", "empty", "preview", "named", "wrong", "duplicate", "mismatch", "desktop", "late", "large"} {
 		db := createConvDB(t, root, id, "/proj", 17, true)
 		idx := 1
 		if id == "late" {
@@ -294,13 +294,16 @@ func TestStoreColdTitles(t *testing.T) {
 	}
 	db := createSummariesDB(t, root)
 	_, err = db.Exec(`INSERT INTO conversation_summaries(conversation_id, preview, source) VALUES
-		('empty', ' ', '17'), ('preview', 'preferred', '17'), ('wrong', 'private', '17'),
-		('duplicate', 'private', '17'), ('desktop', 'private', '1')`)
+		('empty', ' ', '17'), ('preview', 'mutable preview', '17'), ('wrong', 'private', '17'),
+		('duplicate', 'private', '17'), ('desktop', 'private', '1');
+		INSERT INTO conversation_summaries(conversation_id, title, preview, source) VALUES
+		('named', 'Native title', 'mutable preview', '17')`)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 	got := st.ReadTitles(t.Context(), reqs)
-	require.That(t, len(got) == 3 && got[reqs[0].Key] == driver.DisplayTitle("", "first prompt") &&
-		got[reqs[1].Key] == got[reqs[0].Key] && got[reqs[2].Key] == driver.DisplayTitle("", "preferred"), got)
+	require.That(t, len(got) == 4 && got[reqs[0].Key] == driver.DisplayTitle("", "first prompt") &&
+		got[reqs[1].Key] == got[reqs[0].Key] && got[reqs[2].Key] == got[reqs[0].Key] &&
+		got[reqs[3].Key].Name == "Native title", got)
 }
 
 func TestStoreColdTitleMetadata(t *testing.T) {
