@@ -14,6 +14,83 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
+type terminalDriver struct {
+	*drivertest.Fake
+	done chan driver.RequestOutcome
+}
+
+func (d *terminalDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	b, err := d.Fake.Open(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return &terminalBinding{b, d.done}, nil
+}
+
+type terminalBinding struct {
+	driver.Binding
+	done chan driver.RequestOutcome
+}
+
+func (b *terminalBinding) StartRequest(ctx context.Context, in driver.Input, written chan<- struct{}) (driver.RequestSubmission, error) {
+	defer close(written)
+	if err := in.ConfirmSettings(ctx, "low"); err != nil {
+		return driver.RequestSubmission{State: driver.RequestNotWritten}, err
+	}
+	if b.done == nil {
+		return driver.RequestSubmission{State: driver.RequestNotWritten}, driver.ErrSettingsUnconfirmed
+	}
+	return driver.RequestSubmission{State: driver.RequestPending, Done: b.done}, nil
+}
+
+func TestRouteRequestInterruption(t *testing.T) {
+	for _, mode := range []string{"force", "drift", "drift-force"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			d := &terminalDriver{Fake: drivertest.New(drivertest.Config{Kind: "req"})}
+			if mode == "force" {
+				d.done = make(chan driver.RequestOutcome, 1)
+			}
+			reg, err := driver.NewRegistry(driver.Instance{ID: "cx", Kind: "req", Driver: d, Health: driver.Ready,
+				Capabilities: driver.Capabilities{RequireVerifiedSettings: true}})
+			require.NoError(t, err)
+			h := &handle{s: &Server{backends: reg}}
+			w, err := h.routes.controller.Open(ctx, reg, "cx", driver.OpenRequest{Epoch: 1, CWD: t.TempDir()})
+			require.NoError(t, err)
+			defer w.Close()
+			h.routes.writer, h.routes.epoch = w, 1
+			op := displayAttempt(t, h, "one")
+			idx, key := h.s.index, h.nativeRef.Key
+			require.NoError(t, idx.FenceSettings(ctx, h.logicalID, key))
+			j := &routeInput{op: op, member: h.nativeRef, dispatch: dispatchAwaitReceipt}
+			h.routes.sending = j
+			sub, startErr := w.StartRequestAdmitted(ctx, driver.Input{OperationID: op.ID,
+				ConfirmSettings: func(ctx context.Context, thinking string) error {
+					return idx.ConfirmSettings(ctx, h.logicalID, key, op.Route, thinking)
+				}}, nil)
+			if mode == "force" {
+				require.NoError(t, startErr)
+				j.dispatch = dispatchAwaitRequest
+				d.done <- driver.RequestOutcome{State: driver.Rejected, Reason: "denied"}
+				close(d.done)
+			}
+			if mode != "drift" {
+				require.NoError(t, h.prepareRouteClose(true, nil))
+			}
+			h.handleRequestStarted(j, w, sub, startErr)
+			got, err := idx.Operation(ctx, op.ID)
+			require.NoError(t, err)
+			if mode == "force" {
+				require.That(t, got.State == "failed" && got.Reason == "denied", got)
+				require.That(t, (<-sub.Done).State == driver.Rejected)
+			} else {
+				require.That(t, !idx.SettingsVerified(ctx, h.logicalID, key), "stale settings still authorized")
+				require.That(t, got.State == "failed" && got.Reason == "settings_unconfirmed", got)
+			}
+		})
+	}
+}
+
 func TestDispatchPermitCommittedBeforeWriteError(t *testing.T) {
 	h, op := codexDisplayAttempt(t, "permit")
 	// SQLite has committed send_attempting, but the caller saw a write error.

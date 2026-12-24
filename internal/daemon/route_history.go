@@ -88,7 +88,9 @@ func (r *historyRead) cancelNext() {
 
 func (r *historyRead) takeNext() string {
 	next := r.next
-	r.cancelNext()
+	if next != "" {
+		r.cancelNext()
+	}
 	return next
 }
 

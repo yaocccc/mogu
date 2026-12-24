@@ -48,6 +48,22 @@ func TestRouteHistoryDraftPublication(t *testing.T) {
 		"publication must read only the latest stable cursor")
 }
 
+func TestRouteHistoryTailDuringRead(t *testing.T) {
+	h, _ := pluginControllerFixture(t, "")
+	d := pluginRouteDriver(t, h)
+	d.suffix = historyReply
+	before := d.reads
+	apply := pendingPluginHistory(t, h, "reply")
+	d.suffix += `
+{"id":"second","parentId":"reply","type":"message","message":{"role":"assistant","content":"later"}}`
+	h.readRouteTail()
+	h.readRouteTail()
+	apply()
+	require.That(t, h.routes.history.active(), "dropped the tail refresh queued during the first read")
+	nextCodexPost(t, h)()
+	require.That(t, d.reads == before+2 && h.routes.tail == "second" && !h.routes.history.active(), "expected one coalesced refresh to the latest leaf")
+}
+
 func TestRouteHistoryRecheck(t *testing.T) {
 	h, _ := pluginControllerFixture(t, "")
 	d := pluginRouteDriver(t, h)

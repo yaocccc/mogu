@@ -485,6 +485,8 @@ class FakeACPAgent:
                     return
                 if os.environ.get("FAKE_AGY_IGNORE_THINKING") != "1":
                     self.thinking = val
+                if os.environ.get("FAKE_AGY_THINKING_CHANGES_MODEL") == "1":
+                    self.model = "gemini-4-flash"
             else:
                 self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "unknown configId"}})
                 return

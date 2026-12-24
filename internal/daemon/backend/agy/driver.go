@@ -302,7 +302,7 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 	// Never wrap ErrCreateNotWritten here because session/new already succeeded,
 	// and suppress pre-IdentityReady StateUpdated emission.
 	if creating && (req.InitialModel.ID != "" || req.InitialModel.Provider != "" || req.InitialThinking != "") {
-		if _, err := b.applySettings(ctx, req.InitialModel.Provider, req.InitialModel.ID, req.InitialThinking, false); err != nil {
+		if _, _, err := b.applySettings(ctx, req.InitialModel.Provider, req.InitialModel.ID, req.InitialThinking, false); err != nil {
 			_ = b.Close()
 			return nil, err
 		}

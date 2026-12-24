@@ -170,6 +170,72 @@ func TestRequestRunnerHoldsSlotAllowsStopAndSettles(t *testing.T) {
 	require.That(t, out3.State == driver.Unknown && errors.Is(out3.Err, driver.ErrDeliveryUnknown), out3)
 }
 
+func TestRequestRunnerEOF(t *testing.T) {
+	for _, mode := range []string{"starting", "queued", "queued-closed"} {
+		t.Run(mode, func(t *testing.T) {
+			d := &stubRequestDriver{}
+			reg, err := driver.NewRegistry(driver.Instance{ID: "req", Kind: "req", Driver: d, Health: driver.Ready})
+			require.NoError(t, err)
+			var c execution.Controller
+			s, err := c.Open(t.Context(), reg, "req", driver.OpenRequest{CWD: "/tmp", Epoch: 1})
+			require.NoError(t, err)
+			defer s.Close()
+
+			start := make(chan struct{})
+			done := make(chan driver.RequestOutcome, 1)
+			d.binding.nextResult = func(_ context.Context, _ driver.Input, written chan<- struct{}) (driver.RequestSubmission, error) {
+				<-start
+				close(written)
+				return driver.RequestSubmission{State: driver.RequestPending, Done: done}, nil
+			}
+			submitted := make(chan driver.RequestSubmission, 1)
+			go func() {
+				sub, _ := s.StartRequestAdmitted(t.Context(), driver.Input{OperationID: "op"}, nil)
+				submitted <- sub
+			}()
+			<-d.binding.startedCh
+			if mode == "starting" {
+				defer close(start)
+				lookedUp := make(chan bool, 1)
+				go func() {
+					_, ok := s.RequestOutcome("op")
+					lookedUp <- ok
+				}()
+				require.NoError(t, d.binding.Close())
+				select {
+				case ok := <-lookedUp:
+					require.That(t, !ok, "invented verdict while starting")
+				case <-time.After(time.Second):
+					t.Error("RequestOutcome blocked on StartRequest")
+				}
+				select {
+				case _, ok := <-s.Events():
+					require.That(t, !ok)
+				case <-time.After(time.Second):
+					t.Error("EOF blocked on StartRequest")
+				}
+				return
+			}
+
+			close(start)
+			sub := <-submitted
+			require.That(t, sub.State == driver.RequestPending)
+			want := driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted, Through: "leaf"}
+			done <- want
+			if mode == "queued-closed" {
+				close(done)
+			}
+			require.NoError(t, d.binding.Close())
+			_, open := <-s.Events()
+			got, ok := s.RequestOutcome("op")
+			require.That(t, !open && ok && got == want, got)
+			require.That(t, <-sub.Done == want, "caller and EOF observed different verdicts")
+			_, open = <-sub.Done
+			require.That(t, !open, "published twice")
+		})
+	}
+}
+
 func TestRequestRunnerImmediateFailuresReleaseSlot(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -219,6 +219,11 @@ func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Recei
 			reason = "preparation_failed"
 		} else if r.State == driver.NotWritten && errors.Is(err, driver.ErrSettingsUnconfirmed) {
 			reason = "settings_unconfirmed"
+			// A request can detect drift under the write gate, after its
+			// readback already consumed the settings fence.
+			if h.creation == nil && w.CanStartRequest() {
+				h.invalidateRouteSettings(h.s.index.FenceSettings(h.s.ctx, h.logicalID, j.member.Key))
+			}
 		}
 		h.finishRoute(j, r, reason)
 		if r.State == driver.NotWritten && h.file != "" && writerIdentityLost(err) {
@@ -403,10 +408,14 @@ func (h *handle) interruptRouteOperations() error {
 	// beat handleRequestStarted into the actor mailbox) before clearing notices.
 	if j, w := h.routes.sending, h.routes.writer; j != nil && w != nil && w.CanStartRequest() &&
 		(j.dispatch == dispatchAwaitRequest || j.dispatch == dispatchAwaitReceipt) {
-		if out, ok := w.RequestOutcome(j.op.ID); ok && out.State != driver.Unknown {
+		if out, ok := w.InterruptRequest(j.op.ID); ok && out.State != driver.Unknown {
 			h.routes.paused = true
-			j.dispatch = dispatchAwaitRequest
-			h.finishRequest(j, w, out)
+			if j.dispatch == dispatchAwaitReceipt && out.State == driver.NotWritten {
+				h.finishBound(j, w, driver.Receipt{State: out.State}, out.Err)
+			} else {
+				j.dispatch = dispatchAwaitRequest
+				h.finishRequest(j, w, out)
+			}
 		}
 	}
 	h.routes.notice = nil

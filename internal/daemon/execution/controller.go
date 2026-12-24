@@ -119,70 +119,67 @@ type Session struct {
 	activeReq                *activeRequest
 	reqOp                    string
 	reqOut                   driver.RequestOutcome
-	reqDone                  bool
 	ops                      sync.WaitGroup
 }
 
+// Only installed after StartRequest returns a terminal channel. EOF asks the
+// sole reader to drain a ready verdict, never to wait for the adapter.
 type activeRequest struct {
-	op      string
-	started chan struct{} // closed once StartRequest returns (setting subDone or failing)
-	subDone <-chan driver.RequestOutcome
-	wrapped chan driver.RequestOutcome
-	settled chan struct{}
-	once    sync.Once
+	op              string
+	exit, published chan struct{}
 }
 
-func (r *activeRequest) deliver(s *Session, out driver.RequestOutcome) {
-	r.once.Do(func() {
-		res := normalizeRequestOutcome(out)
-		// Release s.sending BEFORE signalling wrapped so callers waking up
-		// from <-sub.Done can immediately admit the next queued request.
-		s.mu.Lock()
-		s.sending = false
-		s.writeDone = nil
-		s.reqOp = r.op
-		s.reqOut = res
-		s.reqDone = true
-		if s.activeReq == r {
-			s.activeReq = nil
-		}
-		s.mu.Unlock()
-		r.wrapped <- res
-		close(r.wrapped)
-		close(r.settled)
-	})
+// EOF and a forced close may coincide. Only the local reader can receive
+// exit; it never waits for a native response once interrupted.
+func (r *activeRequest) interrupt() {
+	select {
+	case r.exit <- struct{}{}:
+		<-r.published
+	case <-r.published:
+	}
 }
 
-// flushReadyRequest delivers an already-available RequestRunner outcome before
-// BindingExited or stream EOF reaches the daemon, without blocking when the
-// adapter crashed without ever resolving subDone.
-func (s *Session) flushReadyRequest() {
+func (s *Session) publishRequest(op string, out driver.RequestOutcome) driver.RequestOutcome {
+	out = normalizeRequestOutcome(out)
 	s.mu.Lock()
-	req := s.activeReq
+	s.reqOp, s.reqOut = op, out
+	s.activeReq = nil
+	// Release the send slot before the caller can observe the result.
+	s.sending, s.writeDone = false, nil
 	s.mu.Unlock()
-	if req == nil {
-		return
-	}
+	return out
+}
+
+func (s *Session) awaitRequest(req *activeRequest, done <-chan driver.RequestOutcome) driver.RequestOutcome {
 	select {
-	case <-req.started:
-	case <-s.done:
-		return
-	}
-	if req.subDone == nil {
-		return
-	}
-	select {
-	case out, ok := <-req.subDone:
+	case out, ok := <-done:
 		if ok {
-			req.deliver(s, out)
-			return
+			return out
 		}
-		select {
-		case <-req.settled:
-		case <-s.done:
+		return driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
+	case <-req.exit:
+	case <-s.done:
+	}
+	select {
+	case out, ok := <-done:
+		if ok {
+			return out
 		}
 	default:
 	}
+	return driver.RequestOutcome{State: driver.Unknown, Reason: "writer_closed", Err: errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)}
+}
+
+// InterruptRequest preserves a ready verdict even when force-close precedes
+// the event pump's EOF. An adapter still in StartRequest has no reader to join.
+func (s *Session) InterruptRequest(op string) (driver.RequestOutcome, bool) {
+	s.mu.Lock()
+	req := s.activeReq
+	s.mu.Unlock()
+	if req != nil && req.op == op {
+		req.interrupt()
+	}
+	return s.RequestOutcome(op)
 }
 
 // RequestOutcome reports an already-settled terminal RequestRunner outcome for
@@ -191,10 +188,9 @@ func (s *Session) RequestOutcome(op string) (driver.RequestOutcome, bool) {
 	if op == "" {
 		return driver.RequestOutcome{}, false
 	}
-	s.flushReadyRequest()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.reqDone && s.reqOp == op {
+	if s.reqOp == op {
 		return s.reqOut, true
 	}
 	return driver.RequestOutcome{}, false
@@ -368,13 +364,16 @@ func (s *Session) Events() <-chan driver.Event { return s.events }
 func (s *Session) markEnded() {
 	s.mu.Lock()
 	s.ended = true
+	req := s.activeReq
 	s.mu.Unlock()
+	if req != nil {
+		req.interrupt()
+	}
 }
 
 func (s *Session) forward(in <-chan driver.Event) {
 	defer close(s.pumpDone)
 	defer close(s.events)
-	defer s.markEnded()
 	var last uint64
 	for {
 		select {
@@ -382,7 +381,7 @@ func (s *Session) forward(in <-chan driver.Event) {
 			return
 		case e, ok := <-in:
 			if !ok {
-				s.flushReadyRequest()
+				s.markEnded()
 				return
 			}
 			if e.Source != s.source || e.Seq <= last {
@@ -390,7 +389,6 @@ func (s *Session) forward(in <-chan driver.Event) {
 			}
 			last = e.Seq
 			if e.Kind == driver.BindingExited {
-				s.flushReadyRequest()
 				s.markEnded()
 			}
 			select {
@@ -466,7 +464,8 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 		}
 	}
 	defer signal()
-	if in.OperationID == "" {
+	op := in.OperationID
+	if op == "" {
 		return driver.RequestSubmission{State: driver.RequestNotWritten}, errors.New("missing operation ID")
 	}
 	runner, ok := s.binding.(driver.RequestRunner)
@@ -477,16 +476,8 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 	if _, err := s.begin(ctx, &s.sending, written); err != nil {
 		return driver.RequestSubmission{State: driver.RequestNotWritten}, err
 	}
-	req := &activeRequest{
-		op:      in.OperationID,
-		started: make(chan struct{}),
-		wrapped: make(chan driver.RequestOutcome, 1),
-		settled: make(chan struct{}),
-	}
 	s.mu.Lock()
-	s.activeReq = req
 	s.reqOp = ""
-	s.reqDone = false
 	s.mu.Unlock()
 	signal()
 	sub, err := runner.StartRequest(ctx, in, written)
@@ -498,66 +489,36 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 		default:
 			close(written)
 		}
-		req.subDone = sub.Done
-		close(req.started)
+		req := &activeRequest{op: op, exit: make(chan struct{}), published: make(chan struct{})}
+		wrapped := make(chan driver.RequestOutcome, 1)
+		s.mu.Lock()
+		if s.ended {
+			close(req.exit)
+		} else {
+			s.activeReq = req
+		}
+		s.mu.Unlock()
 		go func() {
 			defer s.ops.Done()
-			var res driver.RequestOutcome
-			select {
-			case out, ok := <-req.subDone:
-				if !ok {
-					res = driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
-				} else {
-					res = out
-				}
-			case <-s.done:
-				select {
-				case out, ok := <-req.subDone:
-					if ok {
-						res = out
-					} else {
-						res = driver.RequestOutcome{State: driver.Unknown, Err: errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)}
-					}
-				default:
-					res = driver.RequestOutcome{State: driver.Unknown, Err: errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)}
-				}
-			}
-			req.deliver(s, res)
+			out := s.awaitRequest(req, sub.Done)
+			wrapped <- s.publishRequest(op, out)
+			close(wrapped)
+			close(req.published)
 		}()
-		return driver.RequestSubmission{State: driver.RequestPending, Done: req.wrapped}, nil
+		return driver.RequestSubmission{State: driver.RequestPending, Done: wrapped}, nil
 	}
-	var resState driver.Delivery
-	switch sub.State {
+	state, delivery := sub.State, driver.Unknown
+	switch state {
 	case driver.RequestNotWritten:
-		resState = driver.NotWritten
+		delivery = driver.NotWritten
 	case driver.RequestRejected:
-		resState = driver.Rejected
+		delivery = driver.Rejected
 	default:
-		resState = driver.Unknown
+		state = driver.RequestUnknown
 	}
-	s.mu.Lock()
-	if s.activeReq == req {
-		s.reqOp = req.op
-		s.reqOut = normalizeRequestOutcome(driver.RequestOutcome{State: resState, Err: err})
-		s.reqDone = true
-		s.activeReq = nil
-	}
-	s.mu.Unlock()
-	close(req.started)
-	close(req.settled)
-	s.end(&s.sending)
-	switch sub.State {
-	case driver.RequestNotWritten, driver.RequestRejected:
-		if err == nil {
-			err = errors.New("input was not accepted")
-		}
-		return driver.RequestSubmission{State: sub.State}, err
-	default:
-		if !errors.Is(err, driver.ErrDeliveryUnknown) {
-			err = errors.Join(driver.ErrDeliveryUnknown, err)
-		}
-		return driver.RequestSubmission{State: driver.RequestUnknown}, err
-	}
+	out := s.publishRequest(op, driver.RequestOutcome{State: delivery, Err: err})
+	s.ops.Done()
+	return driver.RequestSubmission{State: state}, out.Err
 }
 
 func normalizeRequestOutcome(out driver.RequestOutcome) driver.RequestOutcome {

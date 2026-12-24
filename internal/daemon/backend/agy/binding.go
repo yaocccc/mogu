@@ -217,43 +217,41 @@ func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.His
 	return b.d.store.ReadHistory(ctx, b.src.Key, driver.Span{After: after})
 }
 
-func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking string, emitState bool) (string, error) {
+func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking string, emitState bool) (string, string, error) {
 	if provider != "" && provider != providerName {
-		return "", fmt.Errorf("%w: unsupported provider %q", driver.ErrSettingsUnconfirmed, provider)
+		return "", "", fmt.Errorf("%w: unsupported provider %q", driver.ErrSettingsUnconfirmed, provider)
 	}
 	curModel, _, curThink, curLevels, unconfirmed := b.config.current()
 	if unconfirmed && modelID == "" {
-		return "", fmt.Errorf("%w: active model unconfirmed", driver.ErrSettingsUnconfirmed)
+		return "", "", fmt.Errorf("%w: active model unconfirmed", driver.ErrSettingsUnconfirmed)
 	}
 
 	if modelID != "" && (unconfirmed || modelID != curModel) {
 		if !b.config.hasModel(modelID) {
-			return "", fmt.Errorf("%w: model %q not available on this session", driver.ErrSettingsUnconfirmed, modelID)
+			return "", "", fmt.Errorf("%w: model %q not available on this session", driver.ErrSettingsUnconfirmed, modelID)
 		}
 		if err := b.setConfigOption(ctx, "model", modelID); err != nil {
-			return "", fmt.Errorf("%w: %v", driver.ErrSettingsUnconfirmed, err)
+			return "", "", fmt.Errorf("%w: %v", driver.ErrSettingsUnconfirmed, err)
 		}
 		curModel, _, curThink, curLevels, unconfirmed = b.config.current()
 		if unconfirmed || curModel != modelID {
-			return "", fmt.Errorf("%w: model remained %q instead of %q", driver.ErrSettingsUnconfirmed, curModel, modelID)
+			return "", "", fmt.Errorf("%w: model remained %q instead of %q", driver.ErrSettingsUnconfirmed, curModel, modelID)
 		}
 	}
 
 	if thinking != "" {
 		if !slices.Contains(curLevels, thinking) {
-			return "", fmt.Errorf("%w: thinking %q not supported for model %q", driver.ErrSettingsUnconfirmed, thinking, curModel)
+			return "", "", fmt.Errorf("%w: thinking %q not supported for model %q", driver.ErrSettingsUnconfirmed, thinking, curModel)
 		}
-		if unconfirmed || curThink != thinking {
+		if curThink != thinking {
 			if err := b.setConfigOption(ctx, "thought_level", thinking); err != nil {
-				return "", fmt.Errorf("%w: %v", driver.ErrSettingsUnconfirmed, err)
+				return "", "", fmt.Errorf("%w: %v", driver.ErrSettingsUnconfirmed, err)
 			}
-			_, _, curThink, _, unconfirmed = b.config.current()
-			if unconfirmed || curThink != thinking {
-				return "", fmt.Errorf("%w: thinking remained %q instead of %q", driver.ErrSettingsUnconfirmed, curThink, thinking)
-			}
+			curThink = thinking
 		}
-	} else if unconfirmed {
-		return "", fmt.Errorf("%w: active settings unconfirmed", driver.ErrSettingsUnconfirmed)
+	}
+	if err := b.verifySettings(curModel, curThink); err != nil {
+		return "", "", err
 	}
 
 	if emitState {
@@ -261,7 +259,28 @@ func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking
 			b.emit(driver.Event{Kind: driver.StateUpdated, State: st})
 		}
 	}
-	return curThink, nil
+	return curModel, curThink, nil
+}
+
+// Recheck the pair after both setters and again under the prompt write gate.
+// A received event not covered by a reply or the event pump may change it.
+func (b *binding) verifySettings(model, thinking string) error {
+	b.mu.Lock()
+	handled := b.handledSeq
+	b.mu.Unlock()
+
+	cs := b.config
+	cs.mu.RLock()
+	confirmed := !cs.unconfirmed && model != "" && cs.currentModel == model && cs.currentThink == thinking
+	handled = max(handled, cs.appliedSeq)
+	cs.mu.RUnlock()
+
+	b.c.mu.Lock()
+	defer b.c.mu.Unlock()
+	if !confirmed || b.c.recvSeq > handled {
+		return driver.ErrSettingsUnconfirmed
+	}
+	return nil
 }
 
 func (b *binding) setConfigOption(ctx context.Context, configID, value string) error {
@@ -280,7 +299,7 @@ func (b *binding) setConfigOption(ctx context.Context, configID, value string) e
 		return err
 	}
 	if !b.config.applyConfigOptions(res.ConfigOptions, seq, configID) {
-		return fmt.Errorf("agy set_config_option(%s) omitted authoritative option", configID)
+		return fmt.Errorf("agy set_config_option(%s) did not confirm current settings", configID)
 	}
 	return nil
 }
@@ -289,16 +308,10 @@ func (b *binding) setConfigOption(ctx context.Context, configID, value string) e
 // session/prompt (closing written), and returns RequestPending immediately so
 // long-running turns settle asynchronously on sub.Done.
 func (b *binding) StartRequest(ctx context.Context, in driver.Input, written chan<- struct{}) (driver.RequestSubmission, error) {
-	signalWritten := func() {
-		if written != nil {
-			close(written)
-			written = nil
-		}
+	if written != nil {
+		defer close(written)
 	}
-	defer signalWritten()
-
 	notWritten := func(err error) (driver.RequestSubmission, error) {
-		signalWritten()
 		return driver.RequestSubmission{State: driver.RequestNotWritten}, err
 	}
 
@@ -340,7 +353,7 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 	// Always verify model and thinking before writing session/prompt,
 	// including re-confirming after any uncertain prior set_config_option.
 	emitState := in.Model != "" || in.Provider != "" || in.Thinking != ""
-	actualThinking, err := b.applySettings(ctx, in.Provider, in.Model, in.Thinking, emitState)
+	actualModel, actualThinking, err := b.applySettings(ctx, in.Provider, in.Model, in.Thinking, emitState)
 	if err != nil {
 		rollback()
 		return notWritten(err)
@@ -352,19 +365,16 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		}
 	}
 
-	// Write session/prompt and hand barrier ownership to StartCall.
-	barrier := written
-	written = nil
-	st, respCh, err := b.c.StartCall(ctx, "session/prompt", map[string]any{
+	st, _, respCh, err := b.c.startCall(ctx, "session/prompt", map[string]any{
 		"sessionId": b.sessionID,
 		"prompt": []map[string]string{
 			{"type": "text", "text": in.Text},
 		},
-	}, barrier)
+	}, func() error { return b.verifySettings(actualModel, actualThinking) })
 	if err != nil {
 		rollback()
 		if st == writeNone {
-			return driver.RequestSubmission{State: driver.RequestNotWritten}, err
+			return notWritten(err)
 		}
 		return driver.RequestSubmission{State: driver.RequestUnknown}, errors.Join(driver.ErrDeliveryUnknown, err)
 	}

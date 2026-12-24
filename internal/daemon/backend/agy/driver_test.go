@@ -263,6 +263,24 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 	}
 }
 
+func TestThinkingSetterMustPreserveModel(t *testing.T) {
+	t.Setenv("FAKE_AGY_THINKING_CHANGES_MODEL", "1")
+	d, _, cwd := newTestDriver(t)
+	b, err := d.Open(t.Context(), driver.OpenRequest{CWD: cwd, Epoch: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	confirmed := false
+	sub, err := b.(driver.RequestRunner).StartRequest(t.Context(), driver.Input{
+		Model: "gemini-4-neon", Thinking: "low", Text: "do not send",
+		ConfirmSettings: func(context.Context, string) error { confirmed = true; return nil },
+	}, nil)
+	if !errors.Is(err, driver.ErrSettingsUnconfirmed) || sub.State != driver.RequestNotWritten || confirmed {
+		t.Fatalf("model changed during thinking setter: state=%v confirmed=%v err=%v", sub.State, confirmed, err)
+	}
+}
+
 func TestSettingsVerificationAndNoSilentDowngrade(t *testing.T) {
 	d, _, cwd := newTestDriver(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

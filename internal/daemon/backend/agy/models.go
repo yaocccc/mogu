@@ -294,32 +294,24 @@ func (cs *configState) applySessionResult(raw json.RawMessage, seq uint64) {
 			cs.perModelThink[k] = canonicalThoughtOrder(v)
 		}
 	}
-	cs.applyOptionsLocked(body.ConfigOptions)
+	cs.applyOptionsLocked(body.ConfigOptions, "")
 }
 
 func (cs *configState) applyConfigOptions(opts []configOption, seq uint64, requireID string) bool {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	// Ignore stale async config_option_update notifications superseded by a newer RPC response.
-	if requireID == "" && seq > 0 && seq <= cs.appliedSeq {
+	// A reply follows the notification at its afterSeq, but precedes the
+	// next one. Either handler can reach this lock first.
+	if seq < cs.appliedSeq || (seq == cs.appliedSeq && requireID == "") {
 		return false
 	}
-	if seq > cs.appliedSeq {
-		cs.appliedSeq = seq
-	}
-	sawModel, sawThought := cs.applyOptionsLocked(opts)
-	if (requireID == "model" && (!sawModel || cs.currentModel == "")) ||
-		(requireID == "thought_level" && !sawThought) {
-		cs.unconfirmed = true
-		return false
-	}
-	return sawModel || sawThought
+	cs.appliedSeq = seq
+	cs.applyOptionsLocked(opts, requireID)
+	return !cs.unconfirmed
 }
 
-func (cs *configState) applyOptionsLocked(opts []configOption) (sawModel, sawThought bool) {
-	if len(opts) == 0 {
-		return false, false
-	}
+func (cs *configState) applyOptionsLocked(opts []configOption, requireID string) {
+	var sawModel, sawThought bool
 	for _, opt := range opts {
 		id := strings.TrimSpace(store.Sanitize(opt.ID, 128))
 		cat := strings.TrimSpace(store.Sanitize(opt.Category, 128))
@@ -351,18 +343,17 @@ func (cs *configState) applyOptionsLocked(opts []configOption) (sawModel, sawTho
 			cs.thoughtLevels = canonicalThoughtOrder(levels)
 		}
 	}
-	if sawModel && !sawThought && cs.currentModel != "" {
-		// Active model offers no thought_level variants.
+	// A snapshot supersedes earlier notifications. Never pair its thought
+	// level with a model retained from a superseded snapshot.
+	cs.unconfirmed = !sawModel || cs.currentModel == "" || (requireID == "thought_level" && !sawThought) ||
+		(sawThought && cs.currentThink == "")
+	if !sawThought {
 		cs.thoughtLevels = nil
 		cs.currentThink = ""
 	}
-	if (sawModel || sawThought) && cs.currentModel != "" {
+	if !cs.unconfirmed {
 		cs.perModelThink[cs.currentModel] = slices.Clone(cs.thoughtLevels)
 	}
-	if sawModel && cs.currentModel != "" {
-		cs.unconfirmed = false
-	}
-	return sawModel, sawThought
 }
 
 func (cs *configState) current() (modelID, modelName, thinking string, thoughtLevels []string, unconfirmed bool) {

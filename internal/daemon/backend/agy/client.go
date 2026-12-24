@@ -351,23 +351,8 @@ func (c *client) Notify(ctx context.Context, method string, params any) (writeSt
 	}, nil)
 }
 
-// StartCall writes one JSON-RPC request, closes barrier (if non-nil) once the
-// write completes or is ruled out, and returns a one-shot response channel
-// without waiting for the peer's response.
-func (c *client) StartCall(ctx context.Context, method string, params any, barrier chan<- struct{}) (writeStatus, <-chan rpcResponse, error) {
-	st, _, ch, err := c.startCall(ctx, method, params, barrier)
-	return st, ch, err
-}
-
-func (c *client) startCall(ctx context.Context, method string, params any, barrier chan<- struct{}) (writeStatus, uint64, <-chan rpcResponse, error) {
-	signal := func() {
-		if barrier != nil {
-			close(barrier)
-			barrier = nil
-		}
-	}
-	defer signal()
-
+// startCall runs check under the write gate and returns without waiting for the reply.
+func (c *client) startCall(ctx context.Context, method string, params any, check func() error) (writeStatus, uint64, <-chan rpcResponse, error) {
 	c.mu.Lock()
 	if c.err != nil {
 		err := c.err
@@ -393,18 +378,17 @@ func (c *client) startCall(ctx context.Context, method string, params any, barri
 		"method":  method,
 		"params":  params,
 	}, func() error {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return c.err
+		if err := c.Err(); err != nil || check == nil {
+			return err
+		}
+		return check()
 	})
 	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		signal()
 		return st, 0, nil, err
 	}
-	signal()
 	return st, id, ch, nil
 }
 

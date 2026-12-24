@@ -336,8 +336,8 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 		var u struct {
 			ConfigOptions []configOption `json:"configOptions"`
 		}
-		if json.Unmarshal(env.Update, &u) != nil || len(u.ConfigOptions) == 0 {
-			return
+		if json.Unmarshal(env.Update, &u) != nil {
+			u.ConfigOptions = nil // invalidate in wire order, never merge a partial decode
 		}
 		if b.config.applyConfigOptions(u.ConfigOptions, seq, "") {
 			if st := b.stateUpdate(); st != nil {
