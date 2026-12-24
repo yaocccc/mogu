@@ -69,15 +69,11 @@ it('keeps one composer across project and checkout switches without saved-draft 
   expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
 })
 
-it('discovers the restored checkout on entry even when projects arrive after the draft', async () => {
-  const first = await bootTestPage({}, { projects: [project] })
-  const draft = first.sessions.newDraft()
-  first.sessions.setDraftWorktree(draft, linked.cwd)
-  draft.draft = 'restore me'
-  first.connection.disconnect()
-  const env = await bootTestPage({}, { projects: [project], keepStorage: true })
-  const tab = env.sessions.activeTab.value!
-  expect(tab).toMatchObject({ cwd: linked.cwd, projectCwd: project.cwd, draft: 'restore me' })
+it('discovers a worktree checkout on entry even when projects arrive after the draft', async () => {
+  const env = await bootTestPage({}, { projects: [project] })
+  const tab = env.sessions.newDraft()
+  env.sessions.setDraftWorktree(tab, linked.cwd)
+  tab.draft = 'in memory'
   expect(env.pending(Methods.WorktreesList)).toBeUndefined()
   env.workspace.setCwd('')
   const picker = mount((await import('./WorktreePicker.vue')).default, { props: { tab }, attachTo: document.body })

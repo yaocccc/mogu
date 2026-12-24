@@ -405,9 +405,7 @@ func (m *Model) editKey(t *tab, k tea.KeyPressMsg, ch string) tea.Cmd {
 	cmd := t.editor.Update(m.opts.Keys.EditorAction(ch, true), k)
 	if t.editor.Revision() != before {
 		t.recall = -1
-		if strings.TrimSpace(t.editor.Value()) == "" {
-			t.handoffDraft = false
-		}
+		t.clearHandoffIfEmpty()
 	}
 	return tea.Batch(cmd, m.updateCompletion(t))
 }

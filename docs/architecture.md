@@ -116,7 +116,7 @@ A timeout or writer crash never proves that user input was not delivered:
 
 A logical session permanently belongs to one backend instance; cross-instance `session.submit` calls are rejected with `unavailable/handoff_required`. Explicit handoff draft preparation is implemented in `internal/daemon/handoff` and `internal/daemon/native_handoff.go` via read-only `session.handoff`:
 
-- Preparing a handoff only reads a verified, consistent snapshot of the source history and returns a bounded, sanitized Markdown draft (default `32 KiB`, configured via `handoff.maxBytes`) to the client, which opens an independent editable draft tab for explicit user review and submission.
+- Preparing a handoff only reads a verified, consistent snapshot of the source history and returns a bounded, sanitized Markdown draft (default `32 KiB`, configured via `handoff.maxBytes`) to the client, which fills the New session draft (prompting before overwriting existing unsent input) for explicit user review and submission.
 - `session.handoff` never starts a destination writer, sends a prompt, migrates queued inputs, or mutates the source session. Credentials are redacted, and ambiguous messages are replaced with `[redacted]`. See [Handoff disclosure](protocol.md#handoff-disclosure).
 
 ### Idle writer release

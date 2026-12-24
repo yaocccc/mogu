@@ -85,7 +85,7 @@ func (m *Model) create(t *tab, draft string) tea.Cmd {
 // Once definitively rejected, the original editor can return to New.
 // Never replace a newer editor or silently change the rejected target.
 func (m *Model) releaseCreation(t *tab) {
-	t.explicit = t.handoffBackend != "" || t.draftProject() != m.opts.Cwd || m.newEditor() != nil
+	t.explicit = t.draftProject() != m.opts.Cwd || m.newEditor() != nil
 	t.creationID = ""
 	t.nextBackend, t.nextRouteID, t.nextThinking = "", "", ""
 }
