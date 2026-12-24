@@ -8,7 +8,6 @@ describe('localized notices', () => {
   // The cases of internal/view/notice_test.go, plus the remaining codes.
   const applied = { beforeTokens: 1000, afterTokens: 400, generationMs: 1500, durationMs: 3000, path: 'ignored' }
   const cases: [string, Record<string, unknown>, string, string][] = [
-    [NoticeCodes.Autonamed, { name: 'Fix bug', contextTokens: 1200, durationMs: 2500 }, 'Session auto-named: Fix bug [1200 tokens 2.5s]', '会话已自动命名：Fix bug [1200 tokens 2.5s]'],
     [
       NoticeCodes.ContextApplied,
       applied,
@@ -57,7 +56,9 @@ describe('localized notices', () => {
     expect(localizedNotice({ message: '旧 daemon 中文' }, 'en')).toBe('旧 daemon 中文')
     expect(localizedNotice({ message: '已隐藏敏感文件内容：/a', code: NoticeCodes.Redacted, params: { path: '/a' } }, 'en')).toBe('Sensitive file content hidden: /a')
     expect(noticeFacts(NoticeCodes.ContextApplied, applied)!.path).toBeUndefined()
-    expect(noticeText(NoticeCodes.Autonamed, { name: 7 as unknown as string }, 'en')).toBe('Session auto-named:  [0 tokens 0.0s]')
+    expect(noticeText(NoticeCodes.ContextFailed, { reason: 7 as unknown as string }, 'en')).toBe(
+      'Background context compaction did not finish (0.0s); the current conversation is not affected. Reason: ',
+    )
   })
 
   it('formats numbers like Go (ties round to even)', () => {
@@ -79,7 +80,9 @@ describe('localized notices', () => {
   })
 
   it('matches Go on tie-like values (outputs of fmt.Sprintf)', () => {
-    expect(noticeText(NoticeCodes.Autonamed, { contextTokens: 2.5, durationMs: 250 }, 'en')).toBe('Session auto-named:  [2 tokens 0.2s]')
+    expect(noticeText(NoticeCodes.ContextApplied, { beforeTokens: 2.5, afterTokens: 2.5, durationMs: 250 }, 'en')).toBe(
+      'Context compacted: about 2 → 2 tokens (unchanged); generated in 0.0s, 0.2s in total including the wait for a safe boundary. New messages were kept.',
+    )
     expect(noticeText(NoticeCodes.ContextApplied, { beforeTokens: 3, afterTokens: 1.5, generationMs: 50, durationMs: 250 }, 'en')).toBe(
       'Context compacted: about 3 → 2 tokens (down 2, 50.0%); generated in 0.1s, 0.2s in total including the wait for a safe boundary. New messages were kept.',
     )

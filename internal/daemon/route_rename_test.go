@@ -11,10 +11,10 @@ func TestNativeNameReleasesAlias(t *testing.T) {
 	for _, name := range []string{"new", "same", ""} {
 		require.NoError(t, h.s.index.Rename(t.Context(), h.logicalID, "same"))
 		h.state.Name = "same"
-		h.routes.aliased.Store(true)
+		h.routes.aliased = true
 		require.That(t, h.applyNativeName(name), "name event did not release alias", name)
 		row, err := h.s.index.Get(t.Context(), h.logicalID)
-		require.That(t, err == nil && row.Name == "" && !h.routes.aliased.Load() && h.state.Name == name, row, err)
+		require.That(t, err == nil && row.Name == "" && !h.routes.aliased && h.state.Name == name, row, err)
 		require.That(t, !h.applyNativeName(name), "unchanged native name republished")
 	}
 }

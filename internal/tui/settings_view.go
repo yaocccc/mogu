@@ -171,6 +171,9 @@ func (m *Model) settingEditor(p *popup, g *popupGeom, w, width, height int) []st
 		}
 		o := p.options[p.selected]
 		if page.backend != nil {
+			if inst, ok := o.data.(proto.BackendToolSettings); ok && backendToolsReadOnly(inst) {
+				return m.settingSwitchDetails(rows, o.hint, m.tr("Cannot disable tools", "无法禁用工具"), width, height)
+			}
 			hint := m.tr("Next process start only · not running sessions.", "下次启动会话进程时生效，不影响运行中的会话。")
 			if ansi.StringWidth(hint) > width {
 				hint = m.tr("Next process start only", "下次启动会话进程时生效")

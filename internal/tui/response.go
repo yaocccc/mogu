@@ -27,7 +27,7 @@ func (m *Model) succeeded(r request, t *tab, res json.RawMessage, staleSubmit bo
 				return nil
 			}
 			if r.titleTabs != nil {
-				m.acceptTabTitles(r, l.Sessions)
+				m.acceptTabTitles(r, l)
 				return nil
 			}
 			if r.action == actResume {

@@ -56,7 +56,7 @@ func (d *Driver) WithDeletion(ctx context.Context, k driver.NativeKey, cwd strin
 	if err := d.scope.Check(k); err != nil {
 		return err
 	}
-	c, err := d.start(ctx, "", false)
+	c, err := d.start(ctx, "")
 	if c != nil {
 		defer func() { err = errors.Join(err, c.Close()) }()
 	}

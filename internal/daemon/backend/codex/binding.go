@@ -46,12 +46,6 @@ type binding struct {
 	streamBytes                  int
 	dialogs                      map[string]*pendingDialog
 	name                         string
-	titleProvider                string
-	pendingTitle                 string // expected automatic name echo, guarded by mu
-	hasAlias                     func() bool
-	cancelTitle                  context.CancelFunc
-	titleJob                     sync.WaitGroup
-	savedTitle                   chan string
 }
 
 func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding, error) {
@@ -74,7 +68,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			return nil, e
 		}
 	}
-	b.c, e = d.start(ctx, r.CWD, false)
+	b.c, e = d.start(ctx, r.CWD)
 	if e != nil {
 		if r.Resume == nil {
 			// Initialization has no thread side effects, even if its reply was lost.
@@ -125,9 +119,8 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		p["config"] = config
 	}
 	var result struct {
-		Thread        thread
-		Cwd, Model    string
-		ModelProvider any // Optional metadata must not invalidate a writer receipt.
+		Thread     thread
+		Cwd, Model string
 	}
 	w, e := callUnique(ctx, b.c, method, p, &result)
 	if e != nil {
@@ -149,10 +142,6 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	}
 	b.sessionID, b.defaultModel = h.SessionID, result.Model
 	b.name = driver.DisplayTitle(h.Name, "").Name
-	if r.AutoTitle && r.Resume == nil && h.ForkedFromID == "" && h.Name == "" {
-		b.titleProvider, _ = result.ModelProvider.(string)
-		b.hasAlias, b.savedTitle = r.HasAlias, make(chan string, 1)
-	}
 	b.events <- driver.Event{Source: b.src, Kind: driver.IdentityReady, Seq: 1, Text: b.name}
 	b.seq = 1
 	b.pumpDone = make(chan struct{})
@@ -168,9 +157,6 @@ func (b *binding) Close() error {
 	b.mu.Lock()
 	if !b.closed {
 		b.closed = true
-		if b.cancelTitle != nil {
-			b.cancelTitle()
-		}
 		close(b.done)
 		b.signal()
 	}
@@ -178,7 +164,6 @@ func (b *binding) Close() error {
 	if b.mcp.revoke != nil {
 		b.mcp.revoke()
 	}
-	b.titleJob.Wait()
 	var err error
 	if b.c != nil {
 		err = b.c.Close()
@@ -442,13 +427,6 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 		b.unknown = true
 	} else if r.State == driver.Accepted && b.ended != r.TurnID {
 		b.active = r.TurnID
-	}
-	if r.State == driver.Accepted && in.Intent == "next" && b.titleProvider != "" {
-		provider := b.titleProvider
-		b.titleProvider = ""
-		if h.Name == "" && !in.SkipAutoTitle {
-			b.startTitleLocked(provider, in.Model, in.Text)
-		}
 	}
 	b.sending = false
 	b.ackCtx = nil

@@ -40,18 +40,22 @@ func TestBackendToolsWire(t *testing.T) {
 	one := driver.Instance{ID: "one", Kind: "pi", Health: driver.Unavailable}
 	two := driver.Instance{ID: "two", Kind: "codex", Label: "Other", Health: driver.Unavailable}
 	unknown := driver.Instance{ID: "three", Kind: "fake", Health: driver.Unavailable}
-	a, b, stop := toolPeers(t, cwd, one, two, unknown)
+	readOnly := driver.Instance{ID: "work", Kind: "agy", Label: "Antigravity CLI", Health: driver.Unavailable}
+	a, b, stop := toolPeers(t, cwd, one, two, unknown, readOnly)
 	defer stop()
 	got := callResult[proto.BackendTools](a, proto.MethodBackendTools, nil)
-	require.That(t, len(got.Instances) == 2, got)
+	require.That(t, len(got.Instances) == 3, got)
 	for n, want := range []driver.Instance{one, two} {
 		row := got.Instances[n]
 		factory, _ := backend.Lookup(want.Kind)
 		require.That(t, row.InstanceID == want.ID && row.CustomNames == factory.CustomNames && row.Tools != nil && slices.Equal(row.Tools, factory.Tools) && row.DisabledTools != nil && len(row.DisabledTools) == 0, row)
 	}
 	require.That(t, got.Instances[0].Label == "one" && got.Instances[1].Label == "Other", got)
+	row := got.Instances[2]
+	require.That(t, row.InstanceID == readOnly.ID && row.Label == readOnly.Label && !row.CustomNames && row.Tools != nil && len(row.Tools) == 0 && row.DisabledTools != nil && len(row.DisabledTools) == 0, row)
 	const set = proto.MethodBackendSetToolDisabled
 	for _, bad := range []any{
+		toolChange(readOnly.ID, "read", true), toolChange(readOnly.ID, "read", false),
 		map[string]any{"instanceId": "one", "tool": "read"},
 		map[string]any{"tool": "read", "disabled": true},
 		map[string]any{"instanceId": "one", "disabled": true},
@@ -70,6 +74,7 @@ func TestBackendToolsWire(t *testing.T) {
 	for range 2 {
 		got = callResult[proto.BackendTools](a, set, change)
 		require.That(t, slices.Equal(got.Instances[0].DisabledTools, []string{name}) && len(got.Instances[1].DisabledTools) == 0, got)
+		require.That(t, len(got.Instances) == 3 && got.Instances[2].InstanceID == readOnly.ID && len(got.Instances[2].DisabledTools) == 0, got)
 	}
 	for _, w := range []*wire{a, b} {
 		w.call(proto.MethodBackendTools, nil, nil) // drain through a reply after both writes
@@ -85,6 +90,51 @@ func TestBackendToolsWire(t *testing.T) {
 	change.Disabled = false
 	got = callResult[proto.BackendTools](b, set, change)
 	require.That(t, got.Instances[0].DisabledTools != nil && len(got.Instances[0].DisabledTools) == 0, got)
+}
+
+func TestBackendToolsHookOptIn(t *testing.T) {
+	cwd := t.TempDir()
+	factory, ok := backend.Lookup("agy")
+	require.That(t, ok)
+	template, err := os.ReadFile("backend/agy/hooks.json")
+	require.NoError(t, err)
+	instance := func(id string) driver.Instance {
+		r, err := factory.Configure(backend.Options{Root: filepath.Join(cwd, id, "store"), Bin: "/bin/false"})
+		require.NoError(t, err)
+		require.That(t, r.Driver != nil, r.Reason)
+		return driver.Instance{ID: id, Kind: factory.Kind, Driver: r.Driver, Health: r.Health}
+	}
+	path := filepath.Join(cwd, "work", "config", "hooks.json")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	const set = proto.MethodBackendSetToolDisabled
+	change := toolChange("work", "read_file", true)
+	for _, phase := range []string{"install", "remove", "restore"} {
+		func() {
+			if phase == "remove" {
+				require.NoError(t, os.Remove(path))
+			} else {
+				require.NoError(t, os.WriteFile(path, template, 0600))
+			}
+			a, _, stop := toolPeers(t, cwd, instance("work"), instance("other"))
+			defer stop()
+			got := callResult[proto.BackendTools](a, proto.MethodBackendTools, nil)
+			require.That(t, len(got.Instances) == 2, got)
+			row, other := got.Instances[0], got.Instances[1]
+			require.That(t, !other.CustomNames && len(other.Tools) == 0 && len(other.DisabledTools) == 0, other)
+			a.fails(proto.CodeBadRequest, set, toolChange("other", "read_file", true))
+			if phase == "remove" {
+				require.That(t, !row.CustomNames && len(row.Tools) == 0 && len(row.DisabledTools) == 0, row)
+				a.fails(proto.CodeBadRequest, set, change)
+				return
+			}
+			require.That(t, !row.CustomNames && slices.Equal(row.Tools, []string{"read_file", "write_file", "edit_file", "run_command", "ask_question"}), row)
+			a.fails(proto.CodeBadRequest, set, toolChange("work", "READ_FILE", true))
+			if phase == "install" {
+				got = callResult[proto.BackendTools](a, set, change)
+			}
+			require.That(t, slices.Equal(got.Instances[0].DisabledTools, []string{"read_file"}), phase, got)
+		}()
+	}
 }
 
 func TestBackendToolsPersistence(t *testing.T) {

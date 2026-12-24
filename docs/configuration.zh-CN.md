@@ -6,11 +6,21 @@
 
 ## 选择后端
 
-- **自动发现。** 当 `mogud.json` 省略 `backends` 时，`--auto-backends=true`（默认）保留默认 Pi，并在启动时于 `PATH` 中查找 `codex`。若 `codex` 可用且已有的 `CODEX_HOME`（默认 `~/.codex`）通过存储目录身份检查，`mogud` 会添加 Codex 并扫描其历史供已配对客户端浏览。自动发现不会写入配置或自动登录，传 `--auto-backends=false` 可关闭。
-- **显式实例。** 先在 daemon 主机上配置各原生 CLI（Pi 用 `PI_CODING_AGENT_DIR`；Codex 用已有的私有 `CODEX_HOME` 或 `~/.codex`；Antigravity CLI 先完成 `agy login` 或配置 `GEMINI_API_KEY`，默认数据目录为 `~/.gemini/antigravity-cli`）。Antigravity CLI（`driver: "agy"`）**仅支持显式启用**（不自动发现），且仅支持 CLI 存储（将 `root` 指向桌面版目录 `~/.gemini/antigravity` 会被拒绝）。Mogu 不复制凭据、不代为登录，也不修改原生沙箱。显式配置 `backends` 会关闭自动发现，空数组 `[]` 禁用全部实例。可用 [`mogud init --dry-run`](#mogud-init) 预览配置，先备份 `<state-dir>/mogud.json` 再合并并重启 `mogud`。实例可选的 `root`（绝对目录）与 `bin`（命令名或可信绝对路径）用于覆盖默认位置；不要让项目文件或网页决定这些设置，不要将凭据写入 JSON，也不要让不同实例指向同一原生库。
+- **自动发现。** 当 `mogud.json` 省略 `backends` 时，`--auto-backends=true`（默认）保留 Pi 为默认实例，并在启动时从 daemon 的 `PATH` 查找 `codex` 和 `agy`。两者分别判断：可执行文件须解析为绝对路径，且存储目录已存在并通过归属检查。Codex 使用 `CODEX_HOME`（默认 `~/.codex`），Antigravity CLI 使用 `~/.gemini/antigravity-cli`。`mogud` 会扫描已启用实例的历史供已配对客户端浏览。自动发现不创建目录、不写配置、不代为登录。配置好 CLI 后需重启 `mogud`。传 `--auto-backends=false` 可关闭。
+- **显式实例。** 先在 daemon 主机上配置各原生 CLI（Pi 用 `PI_CODING_AGENT_DIR`；Codex 用已有的私有 `CODEX_HOME` 或 `~/.codex`；Antigravity CLI 先完成 `agy login` 或配置 `GEMINI_API_KEY`，默认数据目录为 `~/.gemini/antigravity-cli`）。Antigravity CLI（`driver: "agy"`）仅支持 CLI 存储（将 `root` 指向桌面版目录 `~/.gemini/antigravity` 会被拒绝）。Mogu 不复制凭据、不代为登录，也不修改原生沙箱。显式配置 `backends` 会关闭自动发现，空数组 `[]` 禁用全部实例。可用 [`mogud init --dry-run`](#mogud-init) 预览配置，先备份 `<state-dir>/mogud.json` 再合并并重启 `mogud`。实例可选的 `root`（绝对目录）与 `bin`（命令名或可信绝对路径）用于覆盖默认位置；不要让项目文件或网页决定这些设置，不要将凭据写入 JSON，也不要让不同实例指向同一原生库。
 - **显式跨实例交接与隐私。** 逻辑会话永久归属单一后端实例。已有会话中的 `/model` 仅在所属实例内调整模型和思考档位且只在当前标签生效（新建草稿在首次发送前仍可任选就绪实例，目标不可用时绝不静默改投）。需要换到其他后端实例继续时，运行 `/handoff`（Web 亦可用顶栏菜单「交接到其他后端…」）：`mogud` 读取一致的历史快照，在客户端「新会话」草稿中填入受 `handoff.maxBytes`（默认 32 KiB，优先保留原任务、约束条件与近期对话）约束的 Markdown 节选（若已有未发送草稿会提醒选择取消或覆盖），期间不启动目标写者、不迁移排队消息也不改动源会话（用户显式提交后，`Pi A → Codex B → Pi C` 留下三个独立会话，重开 A 仍可继续原任务）。[交接摘要](protocol.zh-CN.md#交接摘要)会自动遮盖复制历史中的常见凭据（替换值，或在无法安全分离时以 `[redacted]` 遮盖整条历史消息），不改动源历史；但规则无法识别所有秘密，提交前请审阅草稿并确认目标允许接收代码与敏感数据。历史图片、推理过程、工具调用与结果不会复制，后续交接会展开已有交接文本而不读取原会话，删除任一侧均不影响另一侧。
 - **归档与永久删除。** 归档保留原生历史（浏览器中仍按会话 ID 保留未发送草稿）；永久删除会不可逆地清除原生历史（同时清除草稿和内存附件）。历史文件已丢失的 Pi 会话仍可照常删除，无需重建文件。Codex 会话的一次确认涵盖所有原生成员及 Codex 派生的子线程（若旧版不支持删除或仍有分支/附属线程引用历史，可另行确认归档）。删除不会强停忙碌写者，请先停止再重试。Web「已归档」中的**清空**会无视搜索筛选，永久删除所有项目的已归档会话。
 - **Codex 上下文占用。** TUI 标题栏仅显示 Codex 最近一次上报的上下文占用百分比（未知时显示「上下文」，点击可看详情）。`mogud` 正常退出时将最近 512 个线程的读数缓存到 `<state-dir>/context-v1.json`（仅含身份/历史指纹哈希与用量数值），仅当线程身份与历史版本均匹配时才恢复显示。
+
+### Antigravity CLI 工具开关
+
+默认只读。如需在 Mogu 的「设置 → 后端工具」中按实例拦截工具执行：
+
+1. 确认 `mogud` 的 `PATH` 能通过绝对路径找到可信的 `python3`。审阅[原生 Hook 模板](../internal/daemon/backend/agy/hooks.json)，将顶层 `mogu-tools` 条目原样合并到 daemon 主机的 `~/.gemini/config/hooks.json`。自定义 `root` 时，文件位于其父目录下的 `config/hooks.json`。备份已有文件，保留其他条目；文件不存在时可直接使用模板。Mogu 不会代为安装或改写配置。
+2. 重启 `mogud`，选择该实例。启动时只识别与模板匹配的条目（普通 JSON 文件，不超过 1 MiB）。可禁用 `read_file`、`write_file`、`edit_file`、`run_command` 和原生 `ask_question`（不是 Mogu 的 MCP 工具）。下次新建或恢复写者时，Mogu 将禁用项快照传给该进程，不改变已有写者。
+3. 如需卸载，只移除 `mogu-tools` 并重启 `mogud`。此实例恢复只读；已保存的选择暂时隐藏，重新启用后恢复。
+
+在 Antigravity CLI 1.6.4 上验证过。模型仍能看到工具；`PreToolUse` 在调用时按精确名称拒绝执行。Hook 未运行、失败或超时时可能放行，不能替代权限设置或沙箱。
 
 ## mogud init
 
@@ -32,7 +42,7 @@ bin/mogud doctor --json
 
 去掉 `--json` 输出纯文本。请以 daemon 用户身份、在相同的环境与状态目录下离线只读运行（`--state-dir DIR` 放在 `doctor` 后）。检查依据当前 shell 与 [`mogud.json`](#mogudjson)，不读取运行中 daemon 的启动参数或环境。
 
-- **检查范围。** 核查状态目录权限与归属、`mogud.json` 及监听地址语法、已启用后端、默认实例、可执行文件和原生存储路径（首次使用时允许状态目录、Pi 目录或 Antigravity CLI 目录尚不存在；将 Antigravity CLI 指向桌面版存储会报错；Codex 目录缺失会阻止自动发现，并在显式启用 Codex 时报错）。对已启用的 Lua 插件检查源码、权限、私有配置与已存状态——**仅编译 Lua 语法**，不求值顶层代码、不读取元数据，也不运行钩子。
+- **检查范围。** 核查状态目录权限与归属、`mogud.json` 及监听地址语法、已启用后端、默认实例、可执行文件和原生存储路径（首次使用时允许状态目录、Pi 目录或显式配置的 Antigravity CLI 目录尚不存在；将 Antigravity CLI 指向桌面版存储会报错；Codex 目录缺失会阻止自动发现，并在显式启用 Codex 时报错）。对已启用的 Lua 插件检查源码、权限、私有配置与已存状态——**仅编译 Lua 语法**，不求值顶层代码、不读取元数据，也不运行钩子。
 - **退出码与边界。** 全部通过返回 `0`，任一检查失败返回 `1`（含未启用任何后端、实例不可用或插件异常；JSON 仍包含 `ok`、`backends` 与 `problem`）。不写文件、不打开索引、不执行后端、不连接运行中的 daemon，也不验证登录、模型访问或推理；实时连接请另用 `mogu --check`。
 
 ## mogud 参数
@@ -44,7 +54,7 @@ bin/mogud doctor --json
 | `--backend-bin ID=VALUE` | 实例 `bin`；Pi 回退到 `$PI_BIN`，再找 `PATH` 中的 `pi`；Codex 回退到 `PATH` 中的 `codex`；Antigravity CLI 回退到 `PATH` 中的 `agy` | 覆盖已启用实例的可执行文件（可重复）。 |
 | `--backend-root ID=VALUE` | 实例 `root`；Pi 回退到 `$PI_CODING_AGENT_DIR`，再取 Pi 默认目录；Codex 回退到 `$CODEX_HOME`，再取 `~/.codex`；Antigravity CLI 默认 `~/.gemini/antigravity-cli` | 覆盖已启用实例的绝对存储根目录（可重复）。 |
 | `--backend-arg ID=VALUE` | 无 | 每次追加一个白名单启动参数（可重复；支持 Pi 与 Antigravity CLI）。 |
-| `--auto-backends` | `true` | 当 `mogud.json` 省略 `backends` 时自动发现本机 Codex 并扫描历史。 |
+| `--auto-backends` | `true` | 当 `mogud.json` 省略 `backends` 时自动发现本机 Codex 和 Antigravity CLI 并扫描历史。 |
 | `--cwd` | daemon 启动目录 | 默认项目目录（`daemon.info` 中的 `defaultCwd`）。 |
 | `--idle-timeout` | `2h` | 覆盖 `mogud.json` 的 `idleTimeout`；`0` 同时禁用超时回收与超额回收。 |
 | `--no-plan-usage` | `false` | 禁止所有套餐额度轮询（含直订 `usage.plans` 触发的轮询），不读额度凭据与缓存，daemon 额度设置变为只读；账号元数据与客户端首页布局不受影响。 |
@@ -305,7 +315,7 @@ systemctl --user status mogud.service
 | TUI 连的不是 `--check` 测试的 daemon | 检查 [`--url` 与 `MOGU_URL`](#mogu-参数)；都未设时仅 TUI 记住上次连接，请在[侧栏](guide.zh-CN.md#侧栏)底部切换 daemon。 |
 | 重建索引后历史缺失 | 核对 daemon、项目与[后端存储访问](#选择后端)。重新扫描不能恢复仅存索引的元数据与回执；见[停写、备份与恢复](#停写备份与恢复)，勿自动重发。 |
 | `mogu --check` 无法连接 | 确认 `mogud` 已启动并比对 `--url`/`MOGU_URL`；本机发现要求同一账号与状态目录。 |
-| 已连接但模型列表为空 | 运行 [`mogud doctor`](#mogud-doctor)，核查服务 `PATH` 与原生目录，在各启用 CLI 中确认登录与模型权限后重开 `/model`。 |
+| 已连接但部分或全部模型缺失 | [`mogud doctor`](#mogud-doctor) 只检查本地可用性，不验证模型权限。核查服务的 `PATH`、原生存储目录与登录状态。对于 Antigravity CLI，请确认在 daemon 环境下 `agy models` 能列出模型。新会话草稿最多等待该目录 6 秒，查询失败或超时则不显示其模型。重新打开 `/model` 可刷新。 |
 | 仅装了 Codex 但默认仍是 Pi | 用 [`mogud init --backend codex --dry-run`](#mogud-init) 预览并合并到 `mogud.json` 后重启（自动发现不改默认后端）。 |
 | 找不到历史 | 检查主机项目路径、[后端目录](#选择后端)、归档筛选与 [Pi 历史限制](#故障恢复)；切勿删索引重扫。 |
 | 浏览器连接或配对失败 | 检查独立网页与 WebSocket 端口、HTTPS/WSS 规则及[配对](#配对与远程访问)窗口；PIN 过期请重开窗口。 |

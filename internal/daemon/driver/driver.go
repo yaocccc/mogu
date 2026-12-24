@@ -137,10 +137,6 @@ type OpenRequest struct {
 	// Initial settings requested at creation, before the writer is published.
 	InitialModel    Model
 	InitialThinking string
-	// Only a new, directly requested session may generate a title. HasAlias
-	// is safe to poll while generating; a manual rename supersedes the job.
-	AutoTitle bool
-	HasAlias  func() bool
 	// NewToolUsage optionally creates an in-process observer per run.
 	NewToolUsage func() ToolUsageObserver
 	// IssueMCP optionally authorizes a writer's question host. The adapter
@@ -163,9 +159,6 @@ type Input struct {
 	Speed                                                string
 	OperationID, Text, Model, Provider, Thinking, Intent string
 	Images                                               []Image
-	// SkipAutoTitle suppresses automatic title inference for this input
-	// (for example, an explicit handoff draft carrying prior conversation context).
-	SkipAutoTitle bool
 	// Optional witness after the adapter verifies the requested model and
 	// actual effort on the current binding, before writing the prompt.
 	ConfirmSettings func(ctx context.Context, thinking string) error
@@ -248,7 +241,7 @@ type Event struct {
 	Seq                               uint64
 	Kind                              EventKind
 	TurnID, OperationID, ItemID, Text string
-	FallbackName                      bool // NameUpdated from automatic naming; never supersedes an alias
+	FallbackName                      bool // Native display hint; never supersedes an alias
 	// Outcome is the structured terminal verdict at TurnEnded (TurnCompleted,
 	// TurnFailed, TurnInterrupted, or NoTurnEvidence when evidence is
 	// insufficient). Text is display/diagnostic metadata only and never decides

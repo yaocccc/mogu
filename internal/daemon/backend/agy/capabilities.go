@@ -9,7 +9,7 @@ var (
 	_ driver.ExecutionPolicyProvider = (*Driver)(nil)
 	_ driver.PublicHistory           = (*Driver)(nil)
 	_ driver.SpanReader              = (*Driver)(nil)
-	_ driver.TitleReader             = (*Driver)(nil)
+	_ driver.CachedTitleReader       = (*Driver)(nil)
 
 	_ driver.Binding               = (*binding)(nil)
 	_ driver.RequestRunner         = (*binding)(nil)
@@ -28,6 +28,7 @@ var (
 func Capabilities() driver.Capabilities {
 	return driver.Capabilities{
 		SetThinking:             true,
+		RemoteModelCatalog:      true,
 		RequireVerifiedSettings: true,
 	}
 }

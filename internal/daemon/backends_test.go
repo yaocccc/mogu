@@ -18,6 +18,8 @@ func TestAutoBackendCandidates(t *testing.T) {
 	t.Setenv("PI_BIN", filepath.Join(dir, "pi"))
 	t.Setenv("PI_CODING_AGENT_DIR", filepath.Join(dir, "agent"))
 	t.Setenv("CODEX_HOME", filepath.Join(dir, "absent"))
+	t.Setenv("HOME", dir)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".gemini", "antigravity-cli"), 0700))
 	t.Run("PI_BIN", func(t *testing.T) {
 		bin := filepath.Join(dir, "fake-pi")
 		require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0700))
@@ -38,8 +40,6 @@ func TestAutoBackendCandidates(t *testing.T) {
 	require.That(t, len(entries) == 1 && entries[0].ID == "pi", entries)
 	bin := filepath.Join(dir, "codex")
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nexit 1\n"), 0700))
-	entries = backendEntries(Config{})
-	require.That(t, len(entries) == 1 && entries[0].ID == "pi", "unexpected opt-in", entries)
 	entries = backendEntries(cfg)
 	require.That(t, len(entries) == 2 && entries[1].ID == "codex" && entries[1].Bin == bin, entries)
 	for _, root := range []string{os.Getenv("CODEX_HOME"), "relative"} {
@@ -53,6 +53,15 @@ func TestAutoBackendCandidates(t *testing.T) {
 	cfg.BackendOverrides = nil
 	_, err = os.Stat(filepath.Join(dir, "absent"))
 	require.That(t, os.IsNotExist(err), "created a Codex home", err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "agy"), []byte("#!/bin/sh\nexit 1\n"), 0700))
+	entries = backendEntries(Config{})
+	require.That(t, len(entries) == 1 && entries[0].ID == "pi", "unexpected opt-in", entries)
+	t.Run("relative PATH", func(t *testing.T) {
+		t.Chdir(dir)
+		t.Setenv("PATH", ".")
+		t.Setenv("GODEBUG", "execerrdot=0")
+		require.That(t, len(backendEntries(cfg)) == 1, "relative PATH supplied an optional backend")
+	})
 	for _, explicit := range [][]BackendConfig{{}, {{ID: "other", Driver: "pi", Enabled: true}}} {
 		cfg.BackendConfigs = explicit
 		r, err := configureBackends(new(cfg))

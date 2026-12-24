@@ -141,7 +141,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 					changed := false
 					if ev.Kind == driver.NameUpdated && !ev.FallbackName {
 						changed = h.applyNativeName(ev.Text)
-					} else if ev.Text != "" && ev.Text != h.state.Name && !h.routes.aliased.Load() {
+					} else if ev.Text != "" && ev.Text != h.state.Name && !h.routes.aliased {
 						h.state.Name = ev.Text
 						changed = true
 					}

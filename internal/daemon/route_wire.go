@@ -139,10 +139,9 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		CheckDiscard:    checkDiscard,
 		InitialModel:    driver.Model{Provider: r.Provider, ID: r.Model},
 		InitialThinking: v.Thinking,
-		AutoTitle:       true, HasAlias: h.routes.aliased.Load,
-		DisabledTools: disabled,
-		NewToolUsage:  s.plugins.newToolUsage(i.Kind),
-		IssueMCP:      s.mcp.issue,
+		DisabledTools:   disabled,
+		NewToolUsage:    s.plugins.newToolUsage(i.Kind),
+		IssueMCP:        s.mcp.issue,
 	}
 	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, req)
 	if e != nil {

@@ -19,7 +19,7 @@ func doctorHome(t *testing.T) string {
 	t.Setenv("PI_BIN", "")
 	t.Setenv(proto.EnvToken, "DO_NOT_PRINT")
 	t.Setenv("PATH", t.TempDir())
-	for _, name := range []string{"pi", "codex"} {
+	for _, name := range []string{"pi", "codex", "agy"} {
 		file := filepath.Join(os.Getenv("PATH"), name)
 		require.NoError(t, os.WriteFile(file, []byte("#!/bin/sh\n: > \"$HOME/executed\"\n"), 0700))
 	}
@@ -51,7 +51,8 @@ func TestDoctorReadOnlyDefaults(t *testing.T) {
 	missing := filepath.Join(dir, "missing")
 	r := doctorJSON(t, true, "--state-dir", missing)
 	require.That(t, r.DefaultBackend == "pi" && len(r.Backends) == 1 && r.Backends[0].Available, r)
-	for _, path := range []string{missing, filepath.Join(os.Getenv("HOME"), ".pi")} {
+	cli := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
+	for _, path := range []string{missing, filepath.Join(os.Getenv("HOME"), ".pi"), cli} {
 		_, err := os.Lstat(path)
 		require.That(t, os.IsNotExist(err), path)
 	}
@@ -59,6 +60,14 @@ func TestDoctorReadOnlyDefaults(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(os.Getenv("HOME"), ".codex"), 0700))
 	r = doctorJSON(t, true)
 	require.That(t, r.DefaultBackend == "pi" && len(r.Backends) == 2 && r.Backends[1].ID == "codex", r)
+	require.NoError(t, os.MkdirAll(cli, 0700))
+	r = doctorJSON(t, true)
+	require.That(t, r.DefaultBackend == "pi" && len(r.Backends) == 3 && r.Backends[1].ID == "codex" &&
+		r.Backends[2].ID == "agy" && r.Backends[2].Available, r)
+
+	require.NoError(t, os.Chmod(cli, 0777))
+	r = doctorJSON(t, true)
+	require.That(t, len(r.Backends) == 2 && r.Backends[1].ID == "codex", "discovered unsafe CLI storage", r)
 	entries, err := os.ReadDir(dir)
 	require.NoError(t, err)
 	require.That(t, len(entries) == 0, entries)
@@ -66,6 +75,7 @@ func TestDoctorReadOnlyDefaults(t *testing.T) {
 
 func TestDoctorConfiguredBackends(t *testing.T) {
 	dir := doctorHome(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli"), 0700))
 	writeConfigFile(t, dir, `{"backends":[{"id":"cx","driver":"codex","enabled":true,"name":"DO_NOT_PRINT"},{"id":"off","driver":"pi"}],"defaultBackend":"cx"}`)
 	r := doctorJSON(t, false)
 	require.That(t, len(r.Backends) == 1 && r.Backends[0].Reason == "Codex storage unavailable", r)

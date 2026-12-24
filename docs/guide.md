@@ -55,7 +55,7 @@ Shown on the left. From top to bottom:
 
 **Session names.** Renaming a session sets a Mogu alias, even during a run. It does not change the name in the native client. A [native rename event](protocol.md#renaming-deleting-and-hiding-sessions) from the bound writer replaces the alias; reconnecting does not pick up offline renames.
 
-**Native Codex auto-titles.** After Codex accepts the first message containing text in a new unnamed session, Mogu runs one background inference in a read-only temporary thread (first ≤960 bytes of text, no images; may use quota) and saves the title to the native thread. Manual renames take precedence; resuming, forking, and handoffs do not trigger naming.
+If a session has no name, Mogu can display the first user message as its title. This does not call a model or write a name to the backend.
 
 **Narrow terminals & resizing.** The sidebar hides automatically on narrow screens; click `◫` in the header for a full-screen sidebar. `Tab` does not focus the sidebar by default—bind `mogu.sidebar.focus` for keyboard focus. Drag the divider to resize (≥24 cols sidebar, ≥40 cols chat; session-local, not saved).
 
@@ -181,7 +181,7 @@ Open settings via `/setting [group]` (`Ctrl+S` in TUI) or the footer gear (`󰒓
 
 - **TUI navigation.** Groups: `appearance`, `dashboard`, `quota`, `plugins`, `connection`, `backend-tools`. Switch tabs with `←`/`→` or `Shift+Tab`/`Tab`, press `Enter` to toggle or drill in, and `Esc` to return or close. Browsing themes previews live (`Enter` saves, `Esc` restores); Dashboard changes stage in draft until `Ctrl+S`.
 - **Client-local vs daemon-wide.** `appearance`, `dashboard`, `connection` bookmarks/aliases/follow, and per-client plugin card/sidebar visibility save locally (`tui.json` in TUI, browser storage in Web). Enabling/disabling plugins (`plugins`), built-in [plan quota](configuration.md#plan-usage-and-accounts) master/sources (`quota`), and disabled backend tools (`backend-tools`) save on the daemon (`mogud.json`, `plugin-usage.json`, and `backend-tools.json`) and apply to all clients on that daemon.
-- **Backend tools (`backend-tools`).** Disable tools per instance (wide TUI splits instances left and tools right; narrow opens separately); changes apply on the **next writer start** (including reopening a reclaimed session, not to a running writer). Pi accepts suggestions or exact case-sensitive tool names (e.g. `mcp__mogu__ask_question`, no wildcards; undoing does not override Pi CLI args); Codex exposes its 5 native switches (`web_search`, `update_plan`, `request_user_input`, `view_image`, `shell_tool` covering `exec_command` and `write_stdin`). This is a tool filter, not a security sandbox.
+- **Backend tools (`backend-tools`).** Disable tools per instance (wide TUI splits instances left and tools right; narrow opens separately); changes apply on the **next writer start** (including reopening a reclaimed session, not to a running writer). Pi accepts suggestions or exact case-sensitive tool names (e.g. `mcp__mogu__ask_question`, no wildcards; undoing does not override Pi CLI args); Codex exposes its 5 native switches (`web_search`, `update_plan`, `request_user_input`, `view_image`, `shell_tool` covering `exec_command` and `write_stdin`). Antigravity CLI is read-only until you [enable the hook](configuration.md#antigravity-cli-tool-switches). It blocks execution without hiding tools from the model. This is a tool filter, not a security sandbox.
 
 ## Client configuration (tui.json)
 

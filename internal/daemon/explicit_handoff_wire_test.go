@@ -534,8 +534,6 @@ func (g *gatedHandoffFake) ReadHistory(ctx context.Context, key driver.NativeKey
 func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 	t.Run("codex_rejects_concurrent_previews_with_busy", func(t *testing.T) {
 		e := queueEdgeFixture(t)
-		// Name the native thread so background auto-title does not issue unrelated thread/read calls.
-		writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"nativeName": "named"})
 		s := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
 			Cwd:        e.root,
 			CreationID: "create-cx-r5",

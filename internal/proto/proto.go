@@ -655,7 +655,8 @@ type UsagePlans struct {
 	Plans []view.PlanQuota `json:"plans"`
 }
 
-// BackendTools describes saved exclusions, not a running writer's active tools.
+// BackendTools describes saved exclusions for registered instances, not live tools.
+// An empty Tools list with CustomNames false means the instance is read-only.
 type BackendTools struct {
 	Instances []BackendToolSettings `json:"instances"`
 }

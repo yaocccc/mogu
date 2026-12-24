@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -96,7 +97,9 @@ func splitEffortModel(id, name string) (baseID, baseName, level string, matched 
 	return id[:len(id)-len(suffix)], strings.TrimSpace(name[:open]), lv, true
 }
 
-// parseModelsOutput parses `agy models` stdout TSV lines into []driver.RouteModel.
+var alignedModelRow = regexp.MustCompile(`^([a-z][a-z0-9]*(?:-[a-z0-9]+(?:\.[0-9]+)*)+) {2,}(\S.*)$`)
+
+// parseModelsOutput parses tab-separated or space-aligned `agy models` rows.
 func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteModel, error) {
 	type entry struct {
 		id       string
@@ -112,7 +115,11 @@ func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteMode
 		}
 		id, name, ok := strings.Cut(line, "\t")
 		if !ok {
-			continue
+			match := alignedModelRow.FindStringSubmatch(line)
+			if match == nil {
+				continue
+			}
+			id, name = match[1], match[2]
 		}
 		id = strings.TrimSpace(store.Sanitize(id, 256))
 		name = strings.TrimSpace(store.Sanitize(name, 256))

@@ -1,5 +1,5 @@
 import { computed, nextTick, markRaw, reactive, shallowReactive, watch } from 'vue'
-import { ActiveCache, activity } from './activeCache'
+import { ActiveCache, activity, lookupActive } from './activeCache'
 import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
 import { lookup } from './lookup'
@@ -154,6 +154,7 @@ export interface SessionViewport {
 interface Runtime {
   viewport?: SessionViewport
   titleVersion?: number
+  pendingTitleId?: string // Only unresolved startup cards follow title changes across hosts.
   subToken?: { buffer?: Patch[], cancelWait?: () => void }
   inFlight?: Promise<Snapshot>
   recoverAfter?: number
@@ -276,6 +277,8 @@ function hasUnresolvedInput(tab: Tab): boolean {
     (tab.logicalId && queuedIds(tab.logicalId).length))
 }
 
+const queryActive = (logicalIds: string[]) => call(Methods.SessionsList, { indexed: true, logicalIds })
+
 // Resolve restored tabs across projects without opening or subscribing to them.
 async function refreshTabTitles(current: () => boolean) {
   const missing = new Map<string, Tab>()
@@ -288,27 +291,24 @@ async function refreshTabTitles(current: () => boolean) {
   const ids = [...missing.keys()]
   for (let i = 0; i < ids.length && current(); i += 200) {
     const logicalIds = ids.slice(i, i + 200)
-    try {
-      const result = await call(Methods.SessionsList, { logicalIds, indexed: true })
-      if (!current()) return
-      if (!Array.isArray(result.sessions)) continue
-      // Only a complete, correctly scoped result can establish that a row is gone.
-      const complete = !result.next && result.sessions.every(s => s.logicalId && logicalIds.includes(s.logicalId))
-      const rows = new Map(result.sessions.map(s => [s.logicalId, s]))
-      for (const id of logicalIds) {
-        const tab = missing.get(id)!
-        if (getTab(tab.id) !== tab || tab.logicalId !== id) continue
-        const row = rows.get(id)
-        if (row) {
-          const title = knownSummaryTitle(row)
-          if (title) tab.listTitle = title
-          rt(tab).titleVersion = daemon.historyVersion
-        } else if (complete && tab.phase === 'parked' && !tab.session && !hasUnresolvedInput(tab)) {
-          // A live session may not have published its first history entry yet.
-          if (!liveByLogicalId(id)) closeSession(tab.id)
-        }
+    const result = await lookupActive(queryActive, logicalIds)
+    if (!current()) return
+    if (!result) continue
+    for (const id of logicalIds) {
+      const tab = missing.get(id)!
+      if (getTab(tab.id) !== tab || tab.logicalId !== id) continue
+      const row = result.found.get(id)
+      if (row) {
+        const title = knownSummaryTitle(row)
+        if (title) tab.listTitle = title
+        const state = rt(tab)
+        state.titleVersion = daemon.historyVersion
+        if (title || !result.titlesPending) state.pendingTitleId = undefined
+      } else if (tab.phase === 'parked' && !tab.session && !hasUnresolvedInput(tab)) {
+        // A live session may not have published its first history entry yet.
+        if (!liveByLogicalId(id)) closeSession(tab.id)
       }
-    } catch { /* Keep the last known name until the next history refresh. */ }
+    }
   }
 }
 
@@ -753,14 +753,15 @@ function firstActive(bucket: ActiveCache) {
   const current = () => cache === bucket && generation === connection.generation && isOpen()
   const id = activeTab.value?.logicalId
   const viewed = id && !liveByLogicalId(id) ? id : undefined
-  const query = (logicalIds: string[]) => call(Methods.SessionsList, { indexed: true, logicalIds })
-  void bucket.restore(query, current, viewed).then(saved => {
+  void bucket.restore(queryActive, current, viewed).then(saved => {
     if (!current() || !saved.length) return
     for (const row of saved) {
       const tab = addParked(row)
       tab.at = row.at
       tab.listTitle = row.title
-      rt(tab).titleVersion = daemon.historyVersion
+      const state = rt(tab)
+      state.pendingTitleId = row.titlePending && !tabLive(tab) ? row.logicalId : undefined
+      state.titleVersion = daemon.historyVersion
       initial.set(tab.id, row.at || 0)
     }
     sort()
@@ -775,11 +776,14 @@ export function parkActive(info: DaemonInfo): ParkedList {
     const live = tabLive(tab)
     const meta = tabMeta(tab)
     if (isDraft(tab) || tab.importingFile || meta?.hidden || live?.hidden) continue
+    const title = knownTabTitle(tab)
+    const { logicalId, summary, session } = tab
     const row = {
-      logicalId: tab.logicalId, session: tab.summary?.session || tab.session, file: meta?.file || tab.file,
-      at: tabTime(tab), live: !identity(tab) ? live ?? tab.summary : undefined,
-      cwd: meta?.cwd || tab.cwd, title: knownTabTitle(tab), unread: tab.unread,
-      status: live?.status ?? tab.summary?.status ?? meta?.status,
+      logicalId, session: summary?.session || session, file: meta?.file || tab.file,
+      at: tabTime(tab), live: !identity(tab) ? live ?? summary : undefined,
+      cwd: meta?.cwd || tab.cwd, title, unread: tab.unread,
+      titlePending: !title && !live && !summary && !session && !!logicalId && rt(tab).pendingTitleId === logicalId,
+      status: live?.status ?? summary?.status ?? meta?.status,
     }
     rows.push(row)
     if (sessions.activeId === tab.id) viewed = workKey(row)
@@ -1702,6 +1706,7 @@ function restore(info: DaemonInfo): void {
           summary: viewed ? undefined : row.live,
           listTitle: row.title || undefined, unread: row.unread, at: row.at,
         }, takeSaved(stash.drafts, identity(row)))
+        if (row.titlePending) rt(tab).pendingTitleId = row.logicalId
         follow(tab)
         if (viewed) {
           sessions.activeId = tab.id
@@ -1750,6 +1755,7 @@ export const installSessionStore = once(() => {
     pruneDismissed(dismissedWork, work)
     for (const tab of activeTabs.value) {
       const s = tabLive(tab)
+      if (s) rt(tab).pendingTitleId = undefined
       if (s?.hidden) {
         const index = sessions.active.indexOf(tab.id)
         if (index >= 0) sessions.active.splice(index, 1)

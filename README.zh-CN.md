@@ -55,7 +55,7 @@ go install github.com/yaocccc/mogu/cmd/mogud@latest
 | 仅 Codex（无需安装 Pi） | `bin/mogud init --backend codex` |
 | Pi 和 Codex，以 Codex 为默认 | `bin/mogud init --backend pi,codex --default codex` |
 
-去掉 `--default codex` 即以 Pi 为默认；直接运行 `bin/mogud init` 可交互式选择；加 `--dry-run` 仅预览 JSON 不写文件。初始化是可选的，不会覆盖已有配置。未显式配置 `backends` 时，`mogud` 默认启用 Pi，并在 Codex 可用时自动发现它。详见[选择后端](docs/configuration.zh-CN.md#选择后端)。
+去掉 `--default codex` 即以 Pi 为默认；直接运行 `bin/mogud init` 可交互式选择；加 `--dry-run` 仅预览 JSON 不写文件。初始化是可选的，不会覆盖已有配置。未显式配置 `backends` 时，`mogud` 默认启用 Pi，并在启动时自动发现可执行文件和存储目录均可用的 Codex 和 Antigravity CLI。详见[选择后端](docs/configuration.zh-CN.md#选择后端)。
 
 ### 3. 启动 daemon 并发送第一条消息
 

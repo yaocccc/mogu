@@ -6,7 +6,6 @@ import "fmt"
 // NoticeParams so every client can show the fact in its own language; the
 // event's Message always holds a ready-made text for clients that do not.
 const (
-	NoticeAutonamed           = "autoname.renamed"
 	NoticeRedacted            = "filter.redacted"
 	NoticeContextReady        = "context.ready"
 	NoticeContextApplied      = "context.applied"
@@ -21,16 +20,14 @@ const (
 // NoticeParams are the facts a known notice code needs. Only the fields used
 // by the code are set (see NoticeFacts); everything else stays empty.
 type NoticeParams struct {
-	Name          string  `json:"name,omitempty"`
-	Path          string  `json:"path,omitempty"`
-	Reason        string  `json:"reason,omitempty"`
-	Message       string  `json:"message,omitempty"`
-	Level         string  `json:"level,omitempty"`
-	ContextTokens float64 `json:"contextTokens,omitempty"`
-	DurationMS    float64 `json:"durationMs,omitempty"`
-	GenerationMS  float64 `json:"generationMs,omitempty"`
-	BeforeTokens  float64 `json:"beforeTokens,omitempty"`
-	AfterTokens   float64 `json:"afterTokens,omitempty"`
+	Path         string  `json:"path,omitempty"`
+	Reason       string  `json:"reason,omitempty"`
+	Message      string  `json:"message,omitempty"`
+	Level        string  `json:"level,omitempty"`
+	DurationMS   float64 `json:"durationMs,omitempty"`
+	GenerationMS float64 `json:"generationMs,omitempty"`
+	BeforeTokens float64 `json:"beforeTokens,omitempty"`
+	AfterTokens  float64 `json:"afterTokens,omitempty"`
 }
 
 // NoticeFacts keeps only the parameters that code uses. It reports false for
@@ -38,8 +35,6 @@ type NoticeParams struct {
 func NoticeFacts(code string, p NoticeParams) (NoticeParams, bool) {
 	var out NoticeParams
 	switch code {
-	case NoticeAutonamed:
-		out.Name, out.ContextTokens, out.DurationMS = p.Name, p.ContextTokens, p.DurationMS
 	case NoticeRedacted:
 		out.Path = p.Path
 	case NoticeContextReady:
@@ -60,8 +55,8 @@ func NoticeFacts(code string, p NoticeParams) (NoticeParams, bool) {
 }
 
 // NoticeText formats a known notice in Chinese when lang is "zh" and in
-// English otherwise. Parameter values (names, paths, reasons, messages) are
-// inserted as they are. It reports false for an unknown code.
+// English otherwise. Parameter values are inserted as they are. It reports
+// false for an unknown code.
 func NoticeText(code string, p NoticeParams, lang string) (string, bool) {
 	p, ok := NoticeFacts(code, p)
 	if !ok {
@@ -75,8 +70,6 @@ func NoticeText(code string, p NoticeParams, lang string) (string, bool) {
 		return en
 	}
 	switch code {
-	case NoticeAutonamed:
-		return fmt.Sprintf(pick("Session auto-named: %s [%.0f tokens %.1fs]", "会话已自动命名：%s [%.0f tokens %.1fs]"), p.Name, p.ContextTokens, p.DurationMS/1000), true
 	case NoticeRedacted:
 		return pick("Sensitive file content hidden: ", "已隐藏敏感文件内容：") + p.Path, true
 	case NoticeContextReady:

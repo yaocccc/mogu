@@ -1,0 +1,15 @@
+{
+  "mogu-tools": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -z \"${MOGU_AGY_DISABLED_TOOLS:-}\" ]; then printf '%s\\n' '{}'; else exec python3 -I -S -c '\nimport json, os, sys\ntry:\n    name = json.load(sys.stdin)[\"toolCall\"][\"name\"]\nexcept (ValueError, KeyError, TypeError, RecursionError):\n    name = None\ndisabled = os.environ[\"MOGU_AGY_DISABLED_TOOLS\"].split(\",\")\nprint(json.dumps({\"decision\": \"deny\", \"reason\": \"Tool disabled by Mogu\"} if name and name in disabled else {}))\n'; fi"
+          }
+        ]
+      }
+    ]
+  }
+}

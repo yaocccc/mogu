@@ -5,10 +5,34 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
+
+func TestColdModelsAlignedColumns(t *testing.T) {
+	const output = `Fetching available models...
+Warning:  waiting for catalog
+gemini-4-neon-high            Gemini Neon (High)
+gemini-4-neon-xhigh           Gemini Neon (XHigh)
+gemini-4-neon-low             Gemini Neon (Low)
+gemini-pro-orchestrator-neon  Orchestrator (Neon)
+gemini-pro-orchestrator       Orchestrator (Carbon)
+claude-opus-5-5-low           Claude Opus 5.5 (Low)
+`
+	rows, err := parseModelsOutput([]byte(output), "Orchestrator (Neon)")
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("aligned catalog: %+v, %v", rows, err)
+	}
+	if rows[0].ID != "gemini-4-neon" || rows[0].Name != "Gemini Neon" ||
+		!slices.Equal(rows[0].Thinking, []string{"low", "high", "xhigh"}) ||
+		rows[1].ID != "gemini-pro-orchestrator-neon" || !rows[1].Default || len(rows[1].Thinking) != 0 ||
+		rows[2].ID != "gemini-pro-orchestrator" || rows[2].Name != "Orchestrator (Carbon)" ||
+		rows[3].ID != "claude-opus-5-5" || rows[3].Name != "Claude Opus 5.5" {
+		t.Fatalf("incorrect model folding: %+v", rows)
+	}
+}
 
 func TestColdModelsNeedKnownDefault(t *testing.T) {
 	for _, preferred := range []string{"", "missing"} {

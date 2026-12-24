@@ -38,8 +38,6 @@ const num = (v: unknown) => finite(v) ?? 0
 export function noticeFacts(code: string, p: NoticeParams | undefined | null): NoticeParams | null {
   const q = p ?? {}
   switch (code) {
-    case NoticeCodes.Autonamed:
-      return { name: str(q.name), contextTokens: num(q.contextTokens), durationMs: num(q.durationMs) }
     case NoticeCodes.Redacted:
       return { path: str(q.path) }
     case NoticeCodes.ContextReady:
@@ -74,10 +72,6 @@ export function noticeText(code: string, params: NoticeParams | undefined | null
   const f1 = (v: number | undefined) => goFixed(num(v), 1)
   const secs = (ms: number | undefined) => f1(num(ms) / 1000)
   switch (code) {
-    case NoticeCodes.Autonamed:
-      return zh
-        ? `会话已自动命名：${p.name} [${f0(p.contextTokens)} tokens ${secs(p.durationMs)}s]`
-        : `Session auto-named: ${p.name} [${f0(p.contextTokens)} tokens ${secs(p.durationMs)}s]`
     case NoticeCodes.Redacted:
       return pick('Sensitive file content hidden: ', '已隐藏敏感文件内容：') + p.path
     case NoticeCodes.ContextReady:

@@ -29,8 +29,7 @@ type ModelRoute struct {
 
 // SubmitParams fixes the execution parameters of one input at admission.
 type SubmitParams struct {
-	// Handoff marks an explicit handoff draft submission carrying carried-over
-	// context. Notifications omit turn.input and backends skip auto-title inference.
+	// Handoff marks an explicit handoff draft so notifications omit turn.input.
 	Handoff  bool   `json:"handoff,omitempty"`
 	Thinking string `json:"thinking,omitempty"`
 	// Speed applies only to this next turn. Empty inherits backend settings.

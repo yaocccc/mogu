@@ -3,7 +3,6 @@ package backend
 import (
 	"cmp"
 	"os/exec"
-	"path/filepath"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -12,16 +11,13 @@ import (
 func init() {
 	register(Factory{
 		Kind: "codex", Name: "Codex App Server",
+		order:        -1, // Keep the original second choice and two-driver shortcut in mogud init.
 		Tools:        codex.ToolNames(),
 		Capabilities: codex.Capabilities(),
 		Projection:   Projection{EventualHistory: true, LiveContext: true, TurnProgress: true},
 		Index:        driver.IndexPolicy{IdleEvidence: driver.ReceiptEvidence},
-		Detect: func() (string, bool) {
-			// A relative PATH entry must not let a project supply a command.
-			bin, err := exec.LookPath("codex")
-			return bin, err == nil && filepath.IsAbs(bin)
-		},
-		configure: configureCodex,
+		Detect:       func() (string, bool) { return detectExecutable("codex") },
+		configure:    configureCodex,
 		storage: func(d driver.Driver) Storage {
 			if c, ok := d.(*codex.Driver); ok && c != nil {
 				return Storage{Root: c.StorageRoot(), Deletion: true}

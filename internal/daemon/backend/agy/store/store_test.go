@@ -258,6 +258,88 @@ func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
 	require.That(t, os.IsNotExist(shmErr), "orphan WAL read must not create -shm")
 }
 
+func TestStoreColdTitles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+	var reqs []driver.TitleRequest
+	for _, id := range []string{"missing", "empty", "preview", "named", "wrong", "duplicate", "mismatch", "desktop", "late", "large"} {
+		db := createConvDB(t, root, id, "/proj", 17, true)
+		idx := 1
+		if id == "late" {
+			idx = 10000
+		}
+		prompt := "first \x1b[31mprompt\x1b[0m"
+		if id == "large" {
+			prompt = strings.Repeat("x", 1<<20)
+		}
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, step_payload) VALUES
+			(0, 15, ?), (?, 14, ?), (?, 14, ?)`,
+			makePlannerStep("private", "answer"), idx, makeUserStep(prompt), idx+1, makeUserStep("later"))
+		require.NoError(t, err)
+		if id == "mismatch" {
+			_, err = db.Exec("UPDATE trajectory_meta SET cascade_id = 'other'")
+			require.NoError(t, err)
+		}
+		require.NoError(t, db.Close())
+		key, err := sc.Key(id)
+		require.NoError(t, err)
+		if id != "wrong" {
+			reqs = append(reqs, driver.TitleRequest{Key: key, CWD: "/proj"})
+		}
+		if id == "wrong" || id == "duplicate" {
+			reqs = append(reqs, driver.TitleRequest{Key: key, CWD: "/other"})
+		}
+	}
+	db := createSummariesDB(t, root)
+	_, err = db.Exec(`INSERT INTO conversation_summaries(conversation_id, preview, source) VALUES
+		('empty', ' ', '17'), ('preview', 'mutable preview', '17'), ('wrong', 'private', '17'),
+		('duplicate', 'private', '17'), ('desktop', 'private', '1');
+		INSERT INTO conversation_summaries(conversation_id, title, preview, source) VALUES
+		('named', 'Native title', 'mutable preview', '17')`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	got := st.ReadTitles(t.Context(), reqs)
+	require.That(t, len(got) == 4 && got[reqs[0].Key] == driver.DisplayTitle("", "first prompt") &&
+		got[reqs[1].Key] == got[reqs[0].Key] && got[reqs[2].Key] == got[reqs[0].Key] &&
+		got[reqs[3].Key].Name == "Native title", got)
+}
+
+func TestStoreColdTitleMetadata(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+	var reqs []driver.TitleRequest
+	for _, id := range []string{"placeholder", "broken", "oversized", "summary"} {
+		db := createConvDB(t, root, id, "/proj", 17, true)
+		switch id {
+		case "placeholder":
+			_, err = db.Exec(`INSERT INTO steps(idx, step_type, step_payload) VALUES(0, 14, ?)`, makeUserStep("actual prompt"))
+		case "broken":
+			_, err = db.Exec(`ALTER TABLE trajectory_metadata_blob RENAME COLUMN data TO other`)
+		case "oversized":
+			_, err = db.Exec(`UPDATE trajectory_metadata_blob SET data = zeroblob(2097152)`)
+		}
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+		key, err := sc.Key(id)
+		require.NoError(t, err)
+		reqs = append(reqs, driver.TitleRequest{Key: key, CWD: "/proj"})
+	}
+	db := createSummariesDB(t, root)
+	_, err = db.Exec(`INSERT INTO conversation_summaries(conversation_id, title, preview, workspace_uris, raw_summary) VALUES
+		('placeholder', 'New session', 'placeholder', '', NULL),
+		('broken', 'not verified', '', '["file:///proj"]', NULL),
+		('oversized', 'not verified', '', '["file:///proj"]', NULL),
+		('summary', 'not verified', '', '', zeroblob(2097152))`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	got := st.ReadTitles(t.Context(), reqs)
+	require.That(t, len(got) == 1 && got[reqs[0].Key] == driver.DisplayTitle("", "actual prompt"), got)
+}
+
 func TestStoreDiscoveryTitlesDesktopRejectionAndErrors(t *testing.T) {
 	// Desktop root (~/.gemini/antigravity) must be rejected.
 	_, err := store.NewScope(filepath.Join(t.TempDir(), "antigravity"))
@@ -301,7 +383,13 @@ func TestStoreDiscoveryTitlesDesktopRejectionAndErrors(t *testing.T) {
 	kb, _ := sc.Key("cli-b")
 	foreign := ka
 	foreign.Namespace += "-other"
-	titles := st.ReadTitles(t.Context(), []driver.TitleRequest{{Key: foreign}, {Key: ka}, {Key: kb}, {Key: foreign}})
+	reqs := []driver.TitleRequest{{Key: foreign}, {Key: ka}, {Key: kb}, {Key: foreign}}
+	for _, id := range []string{"child-c", "desk-d", "corrupt-e", "remote-desktop-only"} {
+		key, err := sc.Key(id)
+		require.NoError(t, err)
+		reqs = append(reqs, driver.TitleRequest{Key: key})
+	}
+	titles := st.ReadTitles(t.Context(), reqs)
 	require.That(t, len(titles) == 2, "foreign key shared a title", titles)
 	require.That(t, titles[ka].Name == "Alpha Title" && titles[kb].FirstMessage == "beta preview", titles)
 

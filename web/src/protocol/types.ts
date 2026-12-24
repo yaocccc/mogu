@@ -171,7 +171,6 @@ export const HandoffReasons = {
 
 /** Known session.notify codes (internal/view/notice.go). */
 export const NoticeCodes = {
-  Autonamed: 'autoname.renamed',
   Redacted: 'filter.redacted',
   ContextReady: 'context.ready',
   ContextApplied: 'context.applied',
@@ -570,6 +569,7 @@ export interface BackendTools {
   instances: BackendToolSettings[]
 }
 
+/** Read-only when tools is empty and customNames is false. */
 export interface BackendToolSettings {
   instanceId: string
   label: string
@@ -1219,12 +1219,10 @@ export interface ActivityCount {
 }
 
 export interface NoticeParams {
-  name?: string
   path?: string
   reason?: string
   message?: string
   level?: string
-  contextTokens?: number
   durationMs?: number
   generationMs?: number
   beforeTokens?: number

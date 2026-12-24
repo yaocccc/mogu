@@ -162,3 +162,13 @@ bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkPu
 `BenchmarkStreamAppend` 在 256 KiB 的正文、思考或工具参数上分批追加；`BenchmarkPublishTailDelta` 在 100 条和 10,000 条历史上逐字符发布增量，不计网络与渲染开销。比较性能时需同步运行针对保留快照与补丁还原的 `-race` 测试。
 
 - **偶发故障排查：** 固定 `MOGU_CPUS`（如 `make verify MOGU_CPUS=8`）保持一致负载；用 `make test PKG=./internal/daemon JOBS=1` 排查分片与测试顺序敏感性；用 `make test-stress PKG=... RUN=... REPEAT=10` 做定向高频 `-race` 复跑。保留首次失败的日志与诊断目录（`MOGU_KEEP_E2E=1`），证据不足时如实标记未确认，切勿将复跑通过当作原失败已消失。
+
+## 遗留问题与验收条件
+
+下列项目不由常规 CI 覆盖或尚未稳定复现。实机验收只接受另行授权、使用隔离测试数据取得的脱敏证据。
+
+- **Antigravity CLI 的 Mogu MCP 接入（阻塞）。** 1.6.4 离线测试在取消请求后的 SQLite WAL 中发现了合成请求头标记。保持 `mcpServers` 为空。只有满足[验收门槛 M](design/agy-implementation.zh-CN.md#发布边界)，并验证写者退出后授权失效，才能启用；原生 `ask_question` 不能证明 Mogu MCP 可用。
+- **模型列表与侧栏标题（待实机验收）。** 核对已登录测试环境中 `agy models` 的结果和耗时，确认新草稿在 6 秒预算内显示可选模型。用无名称、预览已变化的多轮短文本会话，核对重启后未打开、打开和重连时均显示首条输入；列表查询不得启动写者。
+- **[工具开关](configuration.zh-CN.md#antigravity-cli-工具开关)（待端到端验收）。** 1.6.4 已离线验证五个精确工具名。还需在 TUI 和 Web 核对未启用时只读、启用后设置按实例隔离、仅新建或恢复的写者应用变更。`PreToolUse` 不保证拦截失败时拒绝执行。
+- **Pi 的 `/context` 偶发失败（未定位）。** `TestPluginSessionSecondaryPiWire` 在已接收但尚无输出时偶尔返回上下文不可用。隔离运行 `GOMAXPROCS=2`、`-race -count=40`，基线 `91c401e5` 失败 3 次，早期改动版失败 1 次。需记录两次快照的修订号、局部状态和超时分支，构造可控时序，保留 `Partial` 断言。
+- **本地架构检查（环境影响）。** `TestBackendBoundaries` 会扫描 `bin/` 下被 Git 忽略的临时 Go 源文件。已在干净副本验证通过；若仅原工作区失败，应核对报错路径并将生成步骤移到仓库外，不要放宽守卫。

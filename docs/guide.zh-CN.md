@@ -55,7 +55,7 @@ bin/mogu --check && bin/mogu
 
 **会话名称。** 重命名只设置 Mogu 别名，不改变原生客户端中的名称，运行中也可操作。当前绑定的写者发出[原生改名事件](protocol.zh-CN.md#改名删除与隐藏)后，原生名称会取代别名；重连不会同步离线期间的改名。
 
-**原生 Codex 自动标题。** 新建未命名会话接受首条包含文字的用户消息后，Mogu 会在只读临时线程中用所选模型额外执行一次后台推理（取开头最多 960 字节纯文本、不含图片，可能消耗配额）并将标题写回原生线程。手动重命名优先；恢复、分叉与跨实例交接不会触发自动命名。
+会话没有名称时，Mogu 可以用首条用户消息作为展示标题，不会为此调用模型或向后端写入名称。
 
 **窄屏与调宽。** 窄屏下侧栏自动隐藏，点击标题栏 `◫` 可全屏打开。`Tab` 默认不聚焦侧栏，如需键盘聚焦请绑定 `mogu.sidebar.focus`。拖动分隔线可调整宽度（侧栏 ≥24 列、对话区 ≥40 列；仅当前客户端运行期有效，不保存）。
 
@@ -181,7 +181,7 @@ bin/mogu --check && bin/mogu
 
 - **TUI 导航。** 分组包括 `appearance`、`dashboard`、`quota`、`plugins`、`connection`、`backend-tools`。用 `←`/`→` 或 `Shift+Tab`/`Tab` 切换分组，`Enter` 切换或进入子列表，`Esc` 返回或关闭。浏览主题时实时预览（`Enter` 保存、`Esc` 恢复）；首页布局先写入草稿直至 `Ctrl+S` 保存。
 - **客户端本地 vs daemon 全局。** `appearance`、`dashboard`、`connection` 中的书签/别名/关注以及各客户端插件卡片与侧栏显隐保存在本地（TUI 存 `tui.json`，Web 存浏览器存储）。插件启停（`plugins`）、内置[套餐额度](configuration.zh-CN.md#套餐额度与账号)总开关与来源（`quota`）以及后端禁用工具（`backend-tools`）保存在 daemon 状态目录（`mogud.json`、`plugin-usage.json` 与 `backend-tools.json`），对同一 daemon 的所有客户端生效。
-- **后端工具（`backend-tools`）。** 按后端实例禁用工具（宽屏 TUI 左栏选实例、右栏切工具；窄屏独立展开），在**下次启动写者**时生效（包括重开已回收会话，不影响运行中的写者）。Pi 支持建议项或区分大小写的精确工具名（如 `mcp__mogu__ask_question`，不支持通配符；撤销不覆盖 Pi 启动参数）；Codex 提供 5 个原生开关（`web_search`、`update_plan`、`request_user_input`、`view_image` 及同时控制 `exec_command` 与 `write_stdin` 的 `shell_tool`）。该选项仅作工具过滤，不是安全沙箱。
+- **后端工具（`backend-tools`）。** 按后端实例禁用工具（宽屏 TUI 左栏选实例、右栏切工具；窄屏独立展开），在**下次启动写者**时生效（包括重开已回收会话，不影响运行中的写者）。Pi 支持建议项或区分大小写的精确工具名（如 `mcp__mogu__ask_question`，不支持通配符；撤销不覆盖 Pi 启动参数）；Codex 提供 5 个原生开关（`web_search`、`update_plan`、`request_user_input`、`view_image` 及同时控制 `exec_command` 与 `write_stdin` 的 `shell_tool`）。Antigravity CLI 默认只读；[手动启用 Hook](configuration.zh-CN.md#antigravity-cli-工具开关) 后可拦截执行，模型仍能看到工具。该选项仅作工具过滤，不是安全沙箱。
 
 ## 客户端配置 tui.json
 

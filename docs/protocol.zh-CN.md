@@ -190,7 +190,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 **提交输入**
 
-`session.submit {session,operationId,routeId,intent,text,images?,speed?,handoff?,thinking?}` 在当前会话所属后端实例上支持 `next` 或 `steer`（指定其他实例的路由会返回 `unavailable/handoff_required`）。显式提交交接草稿时设置 `handoff:true`，以显式元数据省略通知中的 `turn.input` 并跳过自动标题推理，避免解析可编辑的 Markdown 正文。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
+`session.submit {session,operationId,routeId,intent,text,images?,speed?,handoff?,thinking?}` 在当前会话所属后端实例上支持 `next` 或 `steer`（指定其他实例的路由会返回 `unavailable/handoff_required`）。显式提交交接草稿时设置 `handoff:true`，通知据此省略 `turn.input`，无需解析可编辑的 Markdown 正文。提交前先看随会话修订号 `revision` 一起发布的两项可选提示：
 
 - `switchState` 描述路由状态（`waiting`、`preparing`、`dispatching`、`blocked` 或 `unknown`）。缺省时不要推断状态或写入许可。
 - `intents` 列出可用操作。普通发送始终用 `next`。仅在列表包含 `steer` 且路由和思考档位与本轮请求的 `activeRoute`、`activeThinking` 完全一致（包括未指定档位）时提供显式插话，不按偏好或实时读数推断。插话须能锁定当前轮次 ID，不带 `speed`，不排队也不转为 `next`。
@@ -392,7 +392,7 @@ agent 中运行的扩展可以向用户提问。待回答的问题出现在 `met
 {"id":9,"method":"session.dialog","params":{"session":"X5ND…","dialog":"<dialog id>","bindingEpoch":1,"value":"Option A"}}
 ```
 
-`select`、`input`、`editor` 用 `value`，`confirm` 用 `confirmed`（`true`/`false`），任何对话框都可以发送 `"cancelled":true`。任一已订阅的客户端都可以回答，先答先得，答完后该对话框从所有客户端的 `meta.dialogs` 中消失。`session.notify` 和 `session.editor` 事件分别携带扩展通知和“设置输入框文本”的请求。`session.notify`（`session`、`level` = `info` | `warning` | `error`、`message`）可能带可选的 `code` 和 `params`，`params` 只含该 `code` 所需的值，客户端可据此用自己的语言显示。`message` 始终存在，在没有 `code` 或 `code` 未知时作为回退；`params` 中的值（名称、路径、原因、错误信息）原样显示。所有 `code` 见 `internal/view/notice.go`；新增 `code` 不改变协议版本。
+`select`、`input`、`editor` 用 `value`，`confirm` 用 `confirmed`（`true`/`false`），任何对话框都可以发送 `"cancelled":true`。任一已订阅的客户端都可以回答，先答先得，答完后该对话框从所有客户端的 `meta.dialogs` 中消失。`session.notify` 和 `session.editor` 事件分别携带扩展通知和“设置输入框文本”的请求。`session.notify`（`session`、`level` = `info` | `warning` | `error`、`message`）可能带可选的 `code` 和 `params`，`params` 只含该 `code` 所需的值，客户端可据此用自己的语言显示。`message` 始终存在，在没有 `code` 或 `code` 未知时作为回退；`params` 中的值（路径、原因、错误信息）原样显示。所有 `code` 见 `internal/view/notice.go`；新增 `code` 不改变协议版本。
 
 `select` 或 `input` 表单可带 `questionnaire` 快照。按 `questions` 展示分题标签和已保存答案。`active` 从 0 开始，等于题数 `questions.length` 时表示核对页。每次 `session.dialog` 只传一种动作：用 `"page":0` 切页（不保存），或用 `"answer":{"choices":["选项 A"],"custom":["自填内容"]}` 保存当前题。`choices` 必须照传该题所给选项，`custom` 传用户输入的原文。单选或文本题只答一项；`multiSelect` 可答多项，最多 64 项，不能重复或留空。切页或保存后，所有订阅者都会收到新对话框 ID，每一步先答先得。
 
@@ -563,7 +563,7 @@ daemon 在执行时根据已发布的快照解析命令或专用回调及其参�
 
 ### 后端工具设置
 
-`backend.tools`（无参数）列出可配置的实例及保存的禁用项。`backend.setToolDisabled` 只接受 `{"instanceId":"work","tool":"bash","disabled":true}` 这三个字段；传 `false` 可撤销该禁用项。写入按单项幂等设置目标状态。两个方法都返回完整快照，例如：
+`backend.tools`（无参数）列出已注册后端的实例及保存的禁用项。`customNames: false` 且 `tools: []` 的实例为只读，无法通过 Mogu 禁用工具；这时 `disabledTools` 为 `[]`，不删除原有偏好。`backend.setToolDisabled` 只接受 `{"instanceId":"work","tool":"bash","disabled":true}` 这三个字段；传 `false` 可撤销该禁用项。写入按单项幂等设置目标状态。两个方法都返回完整快照，例如：
 
 ```json
 {"instances":[{"instanceId":"work","label":"Work","tools":["read","bash"],"customNames":true,"disabledTools":["bash"]}]}
