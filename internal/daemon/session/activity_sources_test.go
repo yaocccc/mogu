@@ -33,7 +33,7 @@ func TestDashboardStoreIsolationAndSharedProjects(t *testing.T) {
 	}
 	w := read(a, b)
 	s := w.Stats
-	require.Thatf(t, w.Counts[w.TodayIndex] == 2 && s.TodayTurns == 2 && s.TodaySessions == 2 && s.TodayProjects == 1 && *s.TotalsForWeeks(1) == (session.ActivityTotals{Sessions: 2, Projects: 1}) && s.CacheHit != nil && *s.CacheHit == 18.0/110, "combined stores: heatmap=%d stats=%+v", w.Counts[w.TodayIndex], s)
+	require.Thatf(t, w.Counts[w.TodayIndex] == 2 && s.TodayTurns == 2 && s.TodaySessions == 2 && s.TodayProjects == 1 && len(s.ByWeeks) > 0 && s.ByWeeks[0] == (session.ActivityTotals{Sessions: 2, Projects: 1}) && s.CacheHit != nil && *s.CacheHit == 18.0/110, "combined stores: heatmap=%d stats=%+v", w.Counts[w.TodayIndex], s)
 	require.That(t, reflect.DeepEqual(w, read(b, a)), "reordering or replaying sources changed the window")
 	first := read(a)
 	require.That(t, first.Counts[w.TodayIndex] == 1 && first.Stats.Input == 90, "second store bled into first ledger")

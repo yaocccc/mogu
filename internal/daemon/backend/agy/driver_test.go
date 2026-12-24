@@ -225,18 +225,18 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 	if out2.State != driver.Accepted || out2.Outcome != driver.TurnCompleted {
 		t.Fatalf("unexpected tool outcome: %+v", out2)
 	}
-	spans, err := d.ReadProjectedSpans(ctx, b.Source().Key, []driver.Span{{}}, session.TimelinePreparation())
-	if err != nil || len(spans) != 1 {
-		t.Fatalf("ReadProjectedSpans: err=%v len=%d", err, len(spans))
+	span, err := d.ReadProjectedSpan(ctx, b.Source().Key, driver.Span{}, session.TimelinePreparation())
+	if err != nil {
+		t.Fatalf("ReadProjectedSpan: err=%v", err)
 	}
 	hasTool := false
-	for _, it := range spans[0].Items {
+	for _, it := range span.Items {
 		if it.Role == "tool" && it.ToolName == "run_command" && it.HasResult && strings.Contains(it.Text, "tool-output-ok") {
 			hasTool = true
 		}
 	}
 	if !hasTool {
-		t.Fatalf("expected persisted tool item in projected spans, got %+v", spans[0].Items)
+		t.Fatalf("expected persisted tool item in projected span, got %+v", span.Items)
 	}
 
 	// Verify trace recorded empty mcpServers on session/new.

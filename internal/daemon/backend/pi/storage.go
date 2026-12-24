@@ -210,48 +210,42 @@ func (d *Driver) ReadHistory(ctx context.Context, k driver.NativeKey, span drive
 }
 
 func (d *Driver) readHistory(ctx context.Context, k driver.NativeKey, span driver.Span, liveChain map[string][sha256.Size]byte) (driver.History, error) {
-	rows, err := d.readSpans(ctx, k, []driver.Span{span}, liveChain, false, session.SnapshotPreparation{})
+	row, err := d.readSpan(ctx, k, span, liveChain, false, session.SnapshotPreparation{})
 	if err != nil {
 		return driver.History{}, err
 	}
-	return rows[0].History, nil
-}
-func (d *Driver) ReadSpans(ctx context.Context, k driver.NativeKey, spans []driver.Span) ([]driver.History, error) {
-	return session.Histories(d.readSpans(ctx, k, spans, nil, false, session.SnapshotPreparation{}))
+	return row.History, nil
 }
 
-// ReadProjectedSpans returns rich historical Pi blocks and bounded visible text
+// ReadProjectedSpan returns rich historical Pi blocks and bounded visible text
 // from the same authenticated descriptor. No process or lock is acquired.
-func (d *Driver) ReadProjectedSpans(ctx context.Context, k driver.NativeKey, spans []driver.Span, p session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
-	return d.readSpans(ctx, k, spans, nil, true, p)
+func (d *Driver) ReadProjectedSpan(ctx context.Context, k driver.NativeKey, span driver.Span, p session.SnapshotPreparation) (session.ProjectedSpan, error) {
+	return d.readSpan(ctx, k, span, nil, true, p)
 }
 
-func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driver.Span, live map[string][sha256.Size]byte, rich bool, p session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
+func (d *Driver) readSpan(ctx context.Context, k driver.NativeKey, span driver.Span, live map[string][sha256.Size]byte, rich bool, p session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(spans) == 0 {
-		return nil, nil
+		return session.ProjectedSpan{}, err
 	}
 	_, rel, err := d.locator(k)
 	if err != nil {
-		return nil, err
+		return session.ProjectedSpan{}, err
 	}
 	f, info, err := d.openFile(rel)
 	if err != nil {
-		return nil, err
+		return session.ProjectedSpan{}, err
 	}
 	defer f.Close()
 	r := bufio.NewReaderSize(f, 64<<10)
 	h, err := header(r)
 	if err != nil {
-		return nil, err
+		return session.ProjectedSpan{}, err
 	}
 	if !d.matches(k, rel, h.ID, info) {
-		return nil, driver.ErrHistory
+		return session.ProjectedSpan{}, driver.ErrHistory
 	}
 	var verify func(string, []byte) error
-	fullCold := live == nil && rich && len(spans) == 1 && spans[0] == (driver.Span{})
+	fullCold := live == nil && rich && span == (driver.Span{})
 	if live != nil {
 		verify = func(id string, raw []byte) error {
 			if want, ok := live[id]; ok {
@@ -263,29 +257,31 @@ func (d *Driver) readSpans(ctx context.Context, k driver.NativeKey, spans []driv
 			return nil
 		}
 	}
-	rows, err := (pisession.SnapshotPreparation{Request: p}).PrepareSpans(ctx, h, filepath.Join(d.root, rel), r, spans, pisession.SpanOptions{Rich: rich, FallbackModel: fullCold, Verify: verify})
+	rows, err := (pisession.SnapshotPreparation{Request: p}).PrepareSpans(ctx, h, filepath.Join(d.root, rel), r, []driver.Span{span}, pisession.SpanOptions{Rich: rich, FallbackModel: fullCold, Verify: verify})
 	if err != nil {
-		return nil, err
+		return session.ProjectedSpan{}, err
 	}
-	for i := range rows {
-		if rows[i].Err == nil {
-			rows[i].History.CWD = h.Cwd
+	row := rows[0]
+	if row.Err == nil {
+		row.History.CWD = h.Cwd
+		// Only a whole-owner projection has a verified route prefix. Timeline
+		// segments, handoff records and live reads must not inherit local hints.
+		if fullCold && row.RoutePrefix() != nil {
+			ReadPreviewConfig(d.cfg.AgentDir, h.Cwd).applySpan(&row)
 		}
 	}
-	// Only a whole-owner projection has a verified route prefix. Timeline
-	// segments, handoff records and live reads must not inherit local hints.
-	if fullCold && rows[0].Err == nil && rows[0].RoutePrefix() != nil {
-		ReadPreviewConfig(d.cfg.AgentDir, h.Cwd).applySpan(&rows[0])
-	}
 	if err = d.check(rel, false); err != nil {
-		return nil, err
+		return session.ProjectedSpan{}, err
 	}
 	now, err := os.Lstat(filepath.Join(d.root, rel))
 	if err != nil {
-		return nil, missing(err)
+		return session.ProjectedSpan{}, missing(err)
 	}
 	if !session.SameFileVersion(info, now) {
-		return nil, driver.ErrHistory
+		return session.ProjectedSpan{}, driver.ErrHistory
 	}
-	return rows, nil
+	if row.Err != nil {
+		return session.ProjectedSpan{}, row.Err
+	}
+	return row, nil
 }

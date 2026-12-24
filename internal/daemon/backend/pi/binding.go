@@ -211,7 +211,7 @@ func (b *binding) Close() error {
 	// Fence the authenticated identity before relinquishing the active
 	// writer. Neither a late write nor a replacement path can clear it.
 	if err != nil || b.draft && b.guard.drift.Load() {
-		b.d.FenceDraft(b.src.Key)
+		b.d.fenceDraft(b.src.Key)
 	}
 	if err != nil && !b.c.Reaped() {
 		return err

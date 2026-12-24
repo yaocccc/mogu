@@ -755,30 +755,21 @@ func (s *Store) Discover(ctx context.Context, cursor string) (driver.Page, error
 	return page, err
 }
 
-func minDecodeIdx(spans []driver.Span) int64 {
-	if len(spans) == 0 {
+func decodeFromIdx(sp driver.Span) int64 {
+	rest, ok := strings.CutPrefix(sp.After, "step-")
+	if !ok {
 		return 0
 	}
-	var minIdx int64 = -1
-	for _, sp := range spans {
-		rest, ok := strings.CutPrefix(sp.After, "step-")
-		if !ok {
-			return 0
-		}
-		base, hasText := strings.CutSuffix(rest, "-text")
-		n, err := strconv.ParseInt(base, 10, 64)
-		want := fmt.Sprintf("step-%d", n)
-		if hasText {
-			want += "-text"
-		}
-		if err != nil || n < 0 || sp.After != want {
-			return 0
-		}
-		if minIdx < 0 || n < minIdx {
-			minIdx = n
-		}
+	base, hasText := strings.CutSuffix(rest, "-text")
+	n, err := strconv.ParseInt(base, 10, 64)
+	want := fmt.Sprintf("step-%d", n)
+	if hasText {
+		want += "-text"
 	}
-	return max(0, minIdx)
+	if err != nil || n < 0 || sp.After != want {
+		return 0
+	}
+	return n
 }
 
 type convSnapshot struct {
@@ -900,37 +891,21 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey, deco
 	return snap, nil
 }
 
-// ReadProjectedSpans reads one or more spans from a single verified snapshot.
-func (s *Store) ReadProjectedSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span, prep session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
-	snap, err := s.loadConversation(ctx, key, minDecodeIdx(spans))
+// ReadProjectedSpan reads one span from a single verified snapshot.
+func (s *Store) ReadProjectedSpan(ctx context.Context, key driver.NativeKey, span driver.Span, _ session.SnapshotPreparation) (session.ProjectedSpan, error) {
+	snap, err := s.loadConversation(ctx, key, decodeFromIdx(span))
 	if err != nil {
-		return nil, err
+		return session.ProjectedSpan{}, err
 	}
-	out := make([]session.ProjectedSpan, len(spans))
-	for i, sp := range spans {
-		ps, err := snap.project(sp)
-		if err != nil {
-			if !prep.IntervalGaps {
-				return nil, err
-			}
-			out[i] = session.ProjectedSpan{Err: err}
-			continue
-		}
-		out[i] = ps
-	}
-	return out, nil
-}
-
-func (s *Store) ReadSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span) ([]driver.History, error) {
-	return session.Histories(s.ReadProjectedSpans(ctx, key, spans, session.TimelinePreparation()))
+	return snap.project(span)
 }
 
 func (s *Store) ReadHistory(ctx context.Context, key driver.NativeKey, span driver.Span) (driver.History, error) {
-	rows, err := s.ReadSpans(ctx, key, []driver.Span{span})
+	row, err := s.ReadProjectedSpan(ctx, key, span, session.TimelinePreparation())
 	if err != nil {
 		return driver.History{}, err
 	}
-	return rows[0], nil
+	return row.History, nil
 }
 
 func (snap *convSnapshot) project(sp driver.Span) (session.ProjectedSpan, error) {
@@ -970,7 +945,7 @@ func (snap *convSnapshot) project(sp driver.Span) (session.ProjectedSpan, error)
 		through = snap.records[recEnd-1].ID
 		fp = hex.EncodeToString(snap.recordHashes[recEnd-1][:])
 	}
-	if sp.Fingerprint != "" && sp.Fingerprint != fp {
+	if sp.Fingerprint != "" && (sp.Through == "" || sp.Fingerprint != fp) {
 		return session.ProjectedSpan{}, driver.ErrHistory
 	}
 

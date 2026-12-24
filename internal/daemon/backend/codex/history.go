@@ -229,34 +229,25 @@ func (h thread) displaySettings(p *session.ProjectedSpan) {
 	}
 }
 
-func (d *Driver) ReadProjectedSpans(ctx context.Context, k driver.NativeKey, spans []driver.Span, _ session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
+func (d *Driver) ReadProjectedSpan(ctx context.Context, k driver.NativeKey, p driver.Span, _ session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	s, e := d.read(ctx, k)
 	if e != nil {
-		return nil, e
+		return session.ProjectedSpan{}, e
 	}
-	out := make([]session.ProjectedSpan, len(spans))
-	for i, p := range spans {
-		out[i], e = s.projection.Project(p)
-		if e != nil {
-			out[i] = session.ProjectedSpan{Err: e}
-		} else {
-			out[i].History.CWD = s.header.Cwd
-			if p.Through == "" {
-				s.header.displaySettings(&out[i])
-			}
-		}
+	row, e := s.projection.Project(p)
+	if e != nil {
+		return session.ProjectedSpan{}, e
 	}
-	return out, nil
-}
-func (d *Driver) ReadSpans(ctx context.Context, k driver.NativeKey, spans []driver.Span) ([]driver.History, error) {
-	return session.Histories(d.ReadProjectedSpans(ctx, k, spans, session.TimelinePreparation()))
+	row.History.CWD = s.header.Cwd
+	if p.Through == "" {
+		s.header.displaySettings(&row)
+	}
+	return row, nil
 }
 func (d *Driver) ReadHistory(ctx context.Context, k driver.NativeKey, p driver.Span) (driver.History, error) {
-	out, e := d.ReadSpans(ctx, k, []driver.Span{p})
+	row, e := d.ReadProjectedSpan(ctx, k, p, session.TimelinePreparation())
 	if e != nil {
 		return driver.History{}, e
 	}
-	return out[0], nil
+	return row.History, nil
 }
-
-var _ driver.SpanReader = (*Driver)(nil)

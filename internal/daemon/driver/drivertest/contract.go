@@ -242,12 +242,6 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 		if !errors.Is(err, driver.ErrNotFound) {
 			t.Fatalf("missing session: %v", err)
 		}
-		if sr, ok := f.Driver.(driver.SpanReader); ok {
-			_, err := sr.ReadSpans(ctx, f.Missing, []driver.Span{{}})
-			if !errors.Is(err, driver.ErrNotFound) {
-				t.Fatalf("missing session spans: %v", err)
-			}
-		}
 	})
 	t.Run("cold-reads", func(t *testing.T) {
 		f := fixture(t)
@@ -291,19 +285,22 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 			t.Fatalf("Models: %v", err)
 		}
 		assertValidRouteModels(t, "Models", models)
-		if sr, ok := f.Driver.(driver.SpanReader); ok {
-			h, err := f.Driver.ReadHistory(ctx, f.Key, driver.Span{})
-			if err != nil {
-				t.Fatalf("ReadHistory: %v", err)
-			}
-			rows, err := sr.ReadSpans(ctx, f.Key, []driver.Span{{}, {Through: h.Through, Fingerprint: h.Fingerprint}})
-			if err != nil || len(rows) != 2 {
-				t.Fatalf("ReadSpans: rows=%d err=%v", len(rows), err)
-			}
-			if rows[0].Through != h.Through || rows[0].Fingerprint != h.Fingerprint ||
-				rows[1].Through != h.Through || rows[1].Fingerprint != h.Fingerprint {
-				t.Fatalf("ReadSpans mismatch: got %+v want through=%q fp=%q", rows, h.Through, h.Fingerprint)
-			}
+		h, err := f.Driver.ReadHistory(ctx, f.Key, driver.Span{})
+		if err != nil {
+			t.Fatalf("ReadHistory: %v", err)
+		}
+		fixed, err := f.Driver.ReadHistory(ctx, f.Key, driver.Span{Through: h.Through, Fingerprint: h.Fingerprint})
+		if err != nil {
+			t.Fatalf("ReadHistory(fixed): %v", err)
+		}
+		if fixed.Through != h.Through || fixed.Fingerprint != h.Fingerprint {
+			t.Fatalf("ReadHistory(fixed) mismatch: got through=%q fp=%q want through=%q fp=%q", fixed.Through, fixed.Fingerprint, h.Through, h.Fingerprint)
+		}
+		if _, err := f.Driver.ReadHistory(ctx, f.Key, driver.Span{Through: h.Through, Fingerprint: "stale-fingerprint"}); !errors.Is(err, driver.ErrHistory) {
+			t.Fatalf("ReadHistory(stale fingerprint): %v", err)
+		}
+		if _, err := f.Driver.ReadHistory(ctx, f.Key, driver.Span{Fingerprint: h.Fingerprint}); !errors.Is(err, driver.ErrHistory) {
+			t.Fatalf("ReadHistory(fingerprint without through): %v", err)
 		}
 		canceled, stop := context.WithCancel(ctx)
 		stop()

@@ -73,10 +73,12 @@ func TestDashboardActivityContributorsMatchVisibleWeeks(t *testing.T) {
 	}
 	w, _, err := (session.ActivityCache{}).Refresh(context.Background(), piSource(root), now)
 	require.NoError(t, err)
+	require.That(t, len(w.Stats.ByWeeks) == session.ActivityWeeks, len(w.Stats.ByWeeks))
 	for weeks, num := range map[int]int{1: 1, 4: 2, 16: 2, 23: 3, 26: 3, 35: 3, 36: 4} {
-		got := w.Stats.TotalsForWeeks(weeks)
-		require.Thatf(t, got != nil && *got == (session.ActivityTotals{Sessions: num, Projects: num}), "%d weeks: %+v", weeks, got)
+		got := w.Stats.ByWeeks[weeks-1]
+		require.Thatf(t, got == (session.ActivityTotals{Sessions: num, Projects: num}), "%d weeks: %+v", weeks, got)
 	}
+	require.That(t, w.Stats.ActivityTotals != nil && *w.Stats.ActivityTotals == w.Stats.ByWeeks[session.DashboardWeeks-1], w.Stats.ActivityTotals)
 }
 
 func TestDashboardCacheHitUsesSameResponseCoverage(t *testing.T) {

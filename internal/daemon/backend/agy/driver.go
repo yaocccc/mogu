@@ -100,12 +100,8 @@ func (d *Driver) ReadHistory(ctx context.Context, key driver.NativeKey, span dri
 	return d.store.ReadHistory(ctx, key, span)
 }
 
-func (d *Driver) ReadSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span) ([]driver.History, error) {
-	return d.store.ReadSpans(ctx, key, spans)
-}
-
-func (d *Driver) ReadProjectedSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span, prep session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
-	return d.store.ReadProjectedSpans(ctx, key, spans, prep)
+func (d *Driver) ReadProjectedSpan(ctx context.Context, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
+	return d.store.ReadProjectedSpan(ctx, key, span, prep)
 }
 
 func (d *Driver) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[driver.NativeKey]driver.Title {

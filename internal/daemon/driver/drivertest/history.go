@@ -11,26 +11,15 @@ import (
 )
 
 func (f *Fake) ReadHistory(ctx context.Context, key driver.NativeKey, span driver.Span) (driver.History, error) {
-	rows, err := f.ReadSpans(ctx, key, []driver.Span{span})
-	if err != nil {
-		return driver.History{}, err
-	}
-	return rows[0], nil
-}
-
-func (f *Fake) ReadSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span) ([]driver.History, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(spans) == 0 {
-		return nil, nil
+		return driver.History{}, err
 	}
 	f.mu.Lock()
 	s := f.sessions[key]
 	f.counts.HistoryReads++
 	if s == nil {
 		f.mu.Unlock()
-		return nil, driver.ErrNotFound
+		return driver.History{}, driver.ErrNotFound
 	}
 	s.reads++ // Seed replaces the slice and appends never modify its existing prefix.
 	records, leaf, cwd := s.records, s.leaf, s.cwd
@@ -38,22 +27,11 @@ func (f *Fake) ReadSpans(ctx context.Context, key driver.NativeKey, spans []driv
 	byID := make(map[string]driver.Record, len(records))
 	for _, r := range records {
 		if _, dup := byID[r.ID]; dup || r.ID == "" {
-			return nil, driver.ErrHistory
+			return driver.History{}, driver.ErrHistory
 		}
 		byID[r.ID] = r
 	}
-	out := make([]driver.History, 0, len(spans))
-	for _, s := range spans {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		h, e := fakeSpan(byID, leaf, cwd, s)
-		if e != nil {
-			return nil, e
-		}
-		out = append(out, h)
-	}
-	return out, nil
+	return fakeSpan(byID, leaf, cwd, span)
 }
 func fakeSpan(byID map[string]driver.Record, leaf, cwd string, span driver.Span) (driver.History, error) {
 	through := span.Through
