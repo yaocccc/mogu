@@ -2,8 +2,10 @@ package toolview
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/view"
@@ -33,11 +35,11 @@ func (r *Registry) DisplayFor(driver string, item view.Item, binding Scope) *vie
 }
 
 func (r *Registry) card(driver string, item view.Item, binding Scope, target string) (*view.ToolDisplay, *displayEval) {
-	t := r.lookup("card", driver, item.ToolName)
+	t := r.lookupCard(driver, item.ToolName)
 	if t == nil || item.Role != "" && item.Role != "tool" && item.Role != "toolResult" {
 		return nil, nil
 	}
-	e := r.startDisplay(t, item)
+	e := startDisplay(t, item)
 	if e == nil {
 		return nil, nil
 	}
@@ -55,29 +57,40 @@ func (r *Registry) card(driver string, item view.Item, binding Scope, target str
 	}
 	if !fits(d, cardLimit) {
 		// Share repeated style metadata without dropping text or rows.
+		compacted := false
 		for _, block := range d.Blocks {
 			for i := range block.Rows {
 				row := &block.Rows[i]
-				row.Meta = compactUniform(row.Meta)
-				row.Hint = compactUniform(row.Hint)
+				if meta := compactUniform(row.Meta); len(meta) != len(row.Meta) {
+					row.Meta = meta
+					compacted = true
+				}
+				if hint := compactUniform(row.Hint); len(hint) != len(row.Hint) {
+					row.Hint = hint
+					compacted = true
+				}
 			}
+		}
+		if compacted && fits(d, cardLimit) {
+			return d, e
 		}
 		// An actionable summary may be the only way to reach a task.
 		if e.actions != nil {
-			for limit := 256; limit >= 16 && !fits(d, cardLimit); limit /= 2 {
+			for limit := 256; limit >= 16; limit /= 2 {
 				clipSpans(d.Title, limit)
 				clipSpans(d.Badge, limit)
 				clipBlocks(d.Blocks, limit)
+				if fits(d, cardLimit) {
+					return d, e
+				}
 			}
 		}
-		if !fits(d, cardLimit) {
-			return nil, nil
-		}
+		return nil, nil
 	}
 	return d, e
 }
 
-func (r *Registry) startDisplay(t *Template, item view.Item) *displayEval {
+func startDisplay(t *Template, item view.Item) *displayEval {
 	e := &displayEval{evaluation: t.start(item.Arguments, item.Details), output: item.Text}
 	if e.evaluation == nil {
 		return nil
@@ -88,22 +101,23 @@ func (r *Registry) startDisplay(t *Template, item view.Item) *displayEval {
 
 // Summary evaluates only the newest matching call, never a stale fallback.
 func (r *Registry) Summary(t *Template, driver string, items []view.Item) []view.DisplayBlock {
-	if _, ok := drivers[driver]; !ok || t == nil || t.kind != "summary" {
+	rules, ok := drivers[driver]
+	if !ok || t == nil || t.kind != "summary" {
 		return nil
 	}
-	name := t.root.get("tool").str()
-	if !slices.Contains(t.keys, driver+":"+name) {
+	name := t.tool
+	if !slices.Contains(t.targets, driverTool{driver: driver, tool: name}) {
 		return nil
 	}
 	for i := len(items) - 1; i >= max(0, len(items)-8192); i-- {
 		item := &items[i]
-		if item.Role != "tool" && item.Role != "toolResult" || toolName(driver, item.ToolName) != name {
+		if item.Role != "tool" && item.Role != "toolResult" || normalizeToolName(rules.QualifiedNames, item.ToolName) != name {
 			continue
 		}
 		if item.DeferredBytes != 0 || item.ToolSummary {
 			return nil
 		}
-		e := r.startDisplay(t, *item)
+		e := startDisplay(t, *item)
 		if e == nil || e.arguments.missing() && e.details.missing() && item.Text == "" {
 			return nil
 		}
@@ -141,9 +155,42 @@ func excerpt(text string, n int) string {
 	return text[:n] + "…"
 }
 
+var errTooLarge = errors.New("tool view exceeds size limit")
+
+type limitWriter struct {
+	n, limit int
+}
+
+func (w *limitWriter) Write(p []byte) (int, error) {
+	w.n += len(p)
+	if w.n > w.limit {
+		return 0, errTooLarge
+	}
+	return len(p), nil
+}
+
+type fitEncoder struct {
+	w   limitWriter
+	enc *json.Encoder
+}
+
+var fitEncoderPool = sync.Pool{
+	New: func() any {
+		f := &fitEncoder{}
+		f.enc = json.NewEncoder(&f.w)
+		return f
+	},
+}
+
 func fits(v any, limit int) bool {
-	data, err := json.Marshal(v)
-	return err == nil && len(data) <= limit
+	f := fitEncoderPool.Get().(*fitEncoder)
+	// json.Encoder appends a trailing '\n' to the marshaled bytes.
+	f.w = limitWriter{limit: limit + 1}
+	if err := f.enc.Encode(v); err != nil {
+		return false
+	}
+	fitEncoderPool.Put(f)
+	return true
 }
 
 // visible drops whitespace-only output, such as a literal separator between

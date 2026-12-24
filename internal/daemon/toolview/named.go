@@ -119,27 +119,25 @@ func fitInspector(open *view.PluginView) {
 	result := struct {
 		Open *view.PluginView `json:"open"`
 	}{open}
+	if fits(result, detailLimit) {
+		return
+	}
 	for limit := 8192; limit >= 64; limit /= 2 {
+		open.Title = excerpt(open.Title, limit)
+		clipBlocks(open.Blocks, limit)
 		if fits(result, detailLimit) {
 			return
 		}
-		open.Title = excerpt(open.Title, limit)
-		clipBlocks(open.Blocks, limit)
-	}
-	if fits(result, detailLimit) {
-		return
 	}
 	// Nested lists can exceed the envelope on framing alone. Preserve a
 	// readable prefix with omission counts before falling back to a marker.
 	for limit := maxRows / 2; limit > 0; limit /= 2 {
+		limitRows(open.Blocks, limit)
 		if fits(result, detailLimit) {
 			return
 		}
-		limitRows(open.Blocks, limit)
 	}
-	if !fits(result, detailLimit) {
-		open.Blocks = []view.DisplayBlock{{Kind: "text", Spans: []view.PluginSpan{{Text: "…"}}}}
-	}
+	open.Blocks = []view.DisplayBlock{{Kind: "text", Spans: []view.PluginSpan{{Text: "…"}}}}
 }
 
 func limitRows(blocks []view.DisplayBlock, limit int) {

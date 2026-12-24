@@ -15,50 +15,83 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+type driverTool struct {
+	driver, tool string
+}
+
 // Registry selects one declaration per kind, driver and tool.
 type Registry struct {
-	templates      map[string]map[string]*Template
+	cards          map[driverTool]*Template
+	usage          map[driverTool]*Template
 	secret         [32]byte
 	usageRevisions map[string]string
 }
 
 func New(templates ...*Template) *Registry {
-	r := &Registry{templates: map[string]map[string]*Template{"card": {}, "usage": {}}}
+	r := &Registry{
+		cards: make(map[driverTool]*Template),
+		usage: make(map[driverTool]*Template),
+	}
 	rand.Read(r.secret[:])
 	for _, t := range templates {
 		if t == nil || t.kind == "summary" {
 			continue
 		}
-		byKey := r.templates[t.kind]
-		for _, key := range t.keys {
-			if old := byKey[key]; old == nil || old.plugin > t.plugin {
-				byKey[key] = t
+		byKey := r.cards
+		if t.kind == "usage" {
+			byKey = r.usage
+		}
+		for _, target := range t.targets {
+			if old := byKey[target]; old == nil || old.plugin > t.plugin {
+				byKey[target] = t
 			}
 		}
 	}
-	r.usageRevisions = usageRevisions(r.templates["usage"])
+	r.usageRevisions = usageRevisions(r.usage)
 	return r
 }
 
-func (r *Registry) lookup(kind, driver, name string) *Template {
-	if _, ok := drivers[driver]; !ok || r == nil || len(r.templates) == 0 {
+func (r *Registry) lookupCard(driver, name string) *Template {
+	if r == nil || len(r.cards) == 0 {
 		return nil
 	}
-	return r.templates[kind][driver+":"+toolName(driver, name)]
+	return lookupTemplate(r.cards, driver, name)
 }
 
-func toolName(driver, name string) string {
+func (r *Registry) lookupUsage(driver, name string) *Template {
+	if r == nil || len(r.usage) == 0 {
+		return nil
+	}
+	return lookupTemplate(r.usage, driver, name)
+}
+
+func lookupTemplate(byKey map[driverTool]*Template, driver, name string) *Template {
+	if len(name) > 4096 {
+		return nil
+	}
+	// A qualified server/tool is one exact address, never a dot namespace.
+	if strings.IndexByte(name, '/') < 0 || !drivers[driver].QualifiedNames {
+		if i := strings.LastIndexByte(name, '.'); i >= 0 {
+			name = name[i+1:]
+		}
+	}
+	return byKey[driverTool{driver: driver, tool: name}]
+}
+
+func normalizeToolName(qualified bool, name string) string {
 	if len(name) > 4096 {
 		return ""
 	}
 	// A qualified server/tool is one exact address, never a dot namespace.
-	if !strings.Contains(name, "/") || !drivers[driver].QualifiedNames {
-		name = name[strings.LastIndexByte(name, '.')+1:]
+	if !qualified || strings.IndexByte(name, '/') < 0 {
+		if i := strings.LastIndexByte(name, '.'); i >= 0 {
+			name = name[i+1:]
+		}
 	}
 	return name
 }
 
-func (r *Registry) Has(driver, name string) bool { return r.lookup("card", driver, name) != nil }
+func (r *Registry) Has(driver, name string) bool { return r.lookupCard(driver, name) != nil }
 
 // Bound work independently of the final wire size. For example a nested count
 // can rescan the same root array per row without producing much output.

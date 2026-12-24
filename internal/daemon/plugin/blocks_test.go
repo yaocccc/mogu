@@ -164,6 +164,11 @@ func TestBlockLimits(t *testing.T) {
 		{container, `{{kind="line",text="a",on={click={command="a",label="A"}}}}`},
 		{container, `{{kind="tabs",tabs={{key="k",title="K",blocks={{kind="list",rows={{text="a",actions={{action="a",label="A"}}}}}}}}}}`},
 		{container, `{{kind="tabs",tabs={{key="k",title="K",blocks={}},{key="k",title="K",blocks={}}}}}`},
+		// Markdown blocks that become blank after stripping delimiters.
+		{dashboard, `{{kind="markdown",text="` + "`   `" + `"}}`},
+		{dashboard, `{{kind="markdown",text="` + "`\\t\\n`" + `"}}`},
+		{dashboard, `{{kind="text",text="ok"},{kind="markdown",text="` + "`  `" + `"}}`},
+		{container, `{{kind="text",text="ok"},{kind="markdown",text="` + "`` ``" + `"}}`},
 	} {
 		p := blockParser{area: tc.area}
 		v := inlineTable(t, L, tc.expr)
@@ -219,11 +224,22 @@ func TestBlockSidebarFallback(t *testing.T) {
 	for _, tc := range []struct{ expr, want string }{
 		{`{{kind="text",text="a\nb\nc"},{kind="text",text="d\ne"}}`, "a\nb\nc\n…"},
 		{`{{kind="list",rows={{text="Task",hint=string.rep("中",170)}}}}`, "Task " + strings.Repeat("中", 168) + "…"},
+		// Single line at exact 512-byte limit fits without ellipsis.
+		{`{{kind="text",text=string.rep("a",512)}}`, strings.Repeat("a", 512)},
+		// Multiline first line at 508 bytes fits with "\n…" (512 bytes).
+		{`{{kind="text",text=string.rep("a",508)},{kind="text",text="next"}}`, strings.Repeat("a", 508) + "\n…"},
+		// Multiline first line at 509-512 bytes must keep a trailing ellipsis.
+		{`{{kind="text",text=string.rep("a",509)},{kind="text",text="next"}}`, strings.Repeat("a", 509) + "…"},
+		{`{{kind="text",text=string.rep("a",510)},{kind="text",text="next"}}`, strings.Repeat("a", 509) + "…"},
+		{`{{kind="text",text=string.rep("a",511)},{kind="text",text="next"}}`, strings.Repeat("a", 509) + "…"},
+		{`{{kind="text",text=string.rep("a",512)},{kind="text",text="next"}}`, strings.Repeat("a", 509) + "…"},
+		// Multi-byte UTF-8 multiline first line (511 bytes) trims cleanly on a rune boundary with ellipsis.
+		{`{{kind="text",text="a"..string.rep("中",170)},{kind="text",text="next"}}`, "a" + strings.Repeat("中", 169) + "…"},
 	} {
 		p := blockParser{area: sidebar}
 		_, err := p.parse(inlineTable(t, L, tc.expr))
 		require.NoError(t, err)
-		require.That(t, p.card.Text == tc.want, p.card.Text)
+		require.Thatf(t, p.card.Text == tc.want && len(p.card.Text) <= 512, "expr=%s got len=%d %q, want %q", tc.expr, len(p.card.Text), p.card.Text, tc.want)
 	}
 }
 

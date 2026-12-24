@@ -69,6 +69,7 @@ type Manager struct {
 	publishViews func([]ToolView)
 	mu           sync.RWMutex
 	generation   uint64               // active VMs and their tool views, under mu
+	genCancel    chan struct{}        // closed & replaced on generation advance or Close, under mu
 	active       map[string]*instance // nil after Close
 	failures     map[string]string    // sanitized load categories, replaced with active
 }
@@ -106,7 +107,13 @@ type response struct {
 // New starts no workers. changed is a lightweight invalidation hook: it
 // may inspect snapshots but must not block or manage plugin lifetimes.
 func New(dir string, changed func()) *Manager {
-	return &Manager{dir: dir, changed: changed, active: make(map[string]*instance), lifecycle: make(chan struct{}, 1)}
+	return &Manager{
+		dir:       dir,
+		changed:   changed,
+		active:    make(map[string]*instance),
+		genCancel: make(chan struct{}),
+		lifecycle: make(chan struct{}, 1),
+	}
 }
 
 // stage sets up a private VM. The worker starts only after publication.
@@ -269,6 +276,13 @@ func (m *Manager) replace(next map[string]*instance, revoke map[string]bool, fai
 	m.bindings = hostBindings(old, next, m.bindings)
 	if next == nil || !maps.Equal(old, next) {
 		m.generation++
+		if m.genCancel != nil {
+			close(m.genCancel)
+			m.genCancel = nil
+		}
+		if next != nil {
+			m.genCancel = make(chan struct{})
+		}
 	}
 	m.active = next
 	m.failures = failures

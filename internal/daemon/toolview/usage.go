@@ -85,7 +85,7 @@ func (e *evaluation) firstString(paths, row *node) string {
 // Usage projects snapshots, not deltas. Ordering, deduplication, and converting
 // native usage into session totals are the caller's responsibility.
 func (r *Registry) Usage(driver, name, callID string, details json.RawMessage) (live []Live, final []Final) {
-	t := r.lookup("usage", driver, name)
+	t := r.lookupUsage(driver, name)
 	if t == nil {
 		return nil, nil
 	}
@@ -136,11 +136,10 @@ func (r *Registry) Usage(driver, name, callID string, details json.RawMessage) (
 	if !e.ok() || len(live)+len(final) == 0 {
 		return nil, nil
 	}
-	data, err := json.Marshal(struct {
+	if !fits(struct {
 		Live  []Live
 		Final []Final
-	}{live, final})
-	if err != nil || len(data) > maxUsageBytes {
+	}{live, final}, maxUsageBytes) {
 		return nil, nil
 	}
 	return live, final

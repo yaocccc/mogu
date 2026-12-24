@@ -81,3 +81,28 @@ func TestHTTPJSONBounds(t *testing.T) {
 	root.RawSetInt(2, wrap)
 	reject(root) // same table, now referenced one level too deep
 }
+
+func TestHTTPJSONDeterministicOrder(t *testing.T) {
+	L := lua.NewState(lua.Options{SkipOpenLibs: true})
+	defer L.Close()
+	obj := map[string]any{
+		"zeta":  "last",
+		"alpha": "first",
+		"mid":   json.Number("42"),
+		"beta":  true,
+		"nested": map[string]any{
+			"y": "2",
+			"x": "1",
+			"z": "3",
+			"a": "0",
+		},
+	}
+	const want = `{"alpha":"first","beta":true,"mid":42,"nested":{"a":"0","x":"1","y":"2","z":"3"},"zeta":"last"}`
+	for range 30 {
+		tbl, err := jsonTable(L, obj)
+		require.NoError(t, err)
+		got, err := encodePostJSON(tbl)
+		require.NoError(t, err)
+		require.Thatf(t, string(got) == want, "got %s, want %s", got, want)
+	}
+}

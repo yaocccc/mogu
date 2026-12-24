@@ -27,7 +27,7 @@ type summaryRegistration struct {
 
 func summaryLine(v lua.LValue) (string, bool) {
 	text, ok := inlineText(v, 128, false)
-	return text, ok && strings.TrimSpace(text) != "" && !strings.ContainsAny(text, "\u2028\u2029")
+	return text, ok && strings.TrimSpace(text) != ""
 }
 
 func (v *vm) registerSummary(validate ToolViewValidator) lua.LGFunction {
@@ -106,7 +106,7 @@ func (m *Manager) Summaries(ctx context.Context, logicalID string, session json.
 		return nil, err
 	}
 	m.mu.RLock()
-	active, generation := maps.Clone(m.active), m.generation
+	active, generation, genCancel := maps.Clone(m.active), m.generation, m.genCancel
 	m.mu.RUnlock()
 	if active == nil {
 		return nil, errClosed
@@ -139,6 +139,11 @@ collect:
 		select {
 		case cards := <-replies:
 			out = append(out, cards...)
+		case <-genCancel:
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, errClosed
 		case <-renderCtx.Done():
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -164,7 +169,7 @@ collect:
 	// A source-only VM or an early responder can retire while we wait.
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.active == nil || m.generation != generation || !maps.Equal(active, m.active) {
+	if m.active == nil || m.generation != generation {
 		return nil, errClosed
 	}
 	if err := ctx.Err(); err != nil {

@@ -36,7 +36,7 @@ func inlineTone(t *lua.LTable, fallback string) (string, bool) {
 
 func inlineText(v lua.LValue, limit int, multiline bool) (string, bool) {
 	s, ok := v.(lua.LString)
-	return string(s), ok && validText(string(s), limit) && (multiline || !strings.ContainsAny(string(s), "\n\t"))
+	return string(s), ok && validText(string(s), limit) && (multiline || !strings.ContainsAny(string(s), "\n\t\u2028\u2029"))
 }
 
 // readInline accepts exactly one source.
@@ -216,8 +216,8 @@ func inlineMarkdown(src, tone string) (string, []Span, bool) {
 	var text strings.Builder
 	text.Grow(len(src))
 	var spans []Span
+	var starts [maxInlineSpans]int
 	var style, last byte
-	start := 0
 	for i, mark := range inlineMarks(src) {
 		if mark != 0 {
 			if mark != markSkip {
@@ -229,12 +229,20 @@ func inlineMarkdown(src, tone string) (string, []Span, bool) {
 			if len(spans) == maxInlineSpans {
 				return "", nil, false
 			}
-			start, last = text.Len(), style
+			starts[len(spans)] = text.Len()
+			last = style
 			spans = append(spans, Span{Tone: tone, Bold: style&markBold != 0, Italic: style&markItalic != 0,
 				Strike: style&markStrike != 0, Code: style&markCode != 0})
 		}
 		text.WriteByte(src[i])
-		spans[len(spans)-1].Text = text.String()[start:]
 	}
-	return text.String(), spans, true
+	plain := text.String()
+	for i := range spans {
+		end := len(plain)
+		if i+1 < len(spans) {
+			end = starts[i+1]
+		}
+		spans[i].Text = plain[starts[i]:end]
+	}
+	return plain, spans, true
 }

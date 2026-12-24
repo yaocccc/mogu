@@ -3,6 +3,8 @@ package plugin
 import (
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
@@ -40,8 +42,8 @@ func jsonTable(L *lua.LState, obj map[string]any) (*lua.LTable, error) {
 		switch v := raw.(type) {
 		case map[string]any:
 			t := L.CreateTable(0, len(v))
-			for key, value := range v {
-				x := convert(value, depth+1)
+			for _, key := range slices.Sorted(maps.Keys(v)) {
+				x := convert(v[key], depth+1)
 				if x == nil {
 					return nil
 				}

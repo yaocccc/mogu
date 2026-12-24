@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 // UsageRevision scopes history receipts to one driver's winning projections.
@@ -16,21 +15,20 @@ func (r *Registry) UsageRevision(driver string) string {
 	return r.usageRevisions[driver]
 }
 
-func usageRevisions(templates map[string]*Template) map[string]string {
+func usageRevisions(templates map[driverTool]*Template) map[string]string {
 	rules := make(map[string]map[string]any)
-	for key, t := range templates {
+	for target, t := range templates {
 		u := t.root
 		if u.get("final") != nil {
-			driver, _, _ := strings.Cut(key, ":")
-			if rules[driver] == nil {
-				rules[driver] = make(map[string]any)
+			if rules[target.driver] == nil {
+				rules[target.driver] = make(map[string]any)
 			}
 			// Live and final share evaluation and output limits.
 			projection := revisionValue(u).(map[string]any)
 			for _, k := range []string{"driver", "tool", "when"} {
 				delete(projection, k)
 			}
-			rules[driver][key] = [2]any{revisionValue(t.root.get("when")), projection}
+			rules[target.driver][target.driver+":"+target.tool] = [2]any{revisionValue(t.root.get("when")), projection}
 		}
 	}
 	revisions := make(map[string]string, len(rules))
