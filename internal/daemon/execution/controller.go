@@ -364,6 +364,110 @@ func (s *Session) end(active *bool) {
 	s.ops.Done()
 }
 
+// CanStartRequest reports whether this binding uses the request-terminal
+// submission contract (driver.RequestRunner).
+func (s *Session) CanStartRequest() bool {
+	_, ok := s.binding.(driver.RequestRunner)
+	return ok
+}
+
+// StartRequestAdmitted initiates a request-terminal prompt while holding the
+// controller's send slot until the terminal RequestOutcome arrives or Close
+// terminates the binding. ready closes as soon as the write barrier is
+// installed or admission is rejected.
+func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, ready chan<- struct{}) (driver.RequestSubmission, error) {
+	signal := func() {
+		if ready != nil {
+			close(ready)
+			ready = nil
+		}
+	}
+	defer signal()
+	if in.OperationID == "" {
+		return driver.RequestSubmission{State: driver.RequestNotWritten}, errors.New("missing operation ID")
+	}
+	runner, ok := s.binding.(driver.RequestRunner)
+	if !ok {
+		return driver.RequestSubmission{State: driver.RequestNotWritten}, driver.ErrUnavailable
+	}
+	written := make(chan struct{})
+	if _, err := s.begin(ctx, &s.sending, written); err != nil {
+		return driver.RequestSubmission{State: driver.RequestNotWritten}, err
+	}
+	signal()
+	sub, err := runner.StartRequest(ctx, in, written)
+	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
+		// Ensure StopChecked can never deadlock even if an adapter returns
+		// RequestPending without closing written.
+		select {
+		case <-written:
+		default:
+			close(written)
+		}
+		wrapped := make(chan driver.RequestOutcome, 1)
+		go func() {
+			defer s.end(&s.sending)
+			defer close(wrapped)
+			select {
+			case out, ok := <-sub.Done:
+				if !ok {
+					wrapped <- driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
+					return
+				}
+				wrapped <- normalizeRequestOutcome(out)
+			case <-s.done:
+				select {
+				case out, ok := <-sub.Done:
+					if ok {
+						wrapped <- normalizeRequestOutcome(out)
+						return
+					}
+				default:
+				}
+				wrapped <- driver.RequestOutcome{State: driver.Unknown, Err: errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)}
+			}
+		}()
+		return driver.RequestSubmission{State: driver.RequestPending, Done: wrapped}, nil
+	}
+	s.end(&s.sending)
+	switch sub.State {
+	case driver.RequestNotWritten, driver.RequestRejected:
+		if err == nil {
+			err = errors.New("input was not accepted")
+		}
+		return driver.RequestSubmission{State: sub.State}, err
+	default:
+		if !errors.Is(err, driver.ErrDeliveryUnknown) {
+			err = errors.Join(driver.ErrDeliveryUnknown, err)
+		}
+		return driver.RequestSubmission{State: driver.RequestUnknown}, err
+	}
+}
+
+func normalizeRequestOutcome(out driver.RequestOutcome) driver.RequestOutcome {
+	switch out.State {
+	case driver.Accepted:
+		switch out.Outcome {
+		case driver.TurnCompleted, driver.TurnFailed, driver.TurnInterrupted, driver.NoTurnEvidence:
+			return out
+		default:
+			out.Outcome = driver.NoTurnEvidence
+			return out
+		}
+	case driver.Rejected, driver.NotWritten:
+		if out.Err == nil {
+			out.Err = errors.New("input was not accepted")
+		}
+		return out
+	default:
+		out.State = driver.Unknown
+		if !errors.Is(out.Err, driver.ErrDeliveryUnknown) {
+			out.Err = errors.Join(driver.ErrDeliveryUnknown, out.Err)
+		}
+		return out
+	}
+}
+
 // Send attempts exactly one native invocation. An ambiguous write, including
 // a transport failure without any delivery evidence, is never replayed.
 func (s *Session) Send(ctx context.Context, in driver.Input) (driver.Receipt, error) {

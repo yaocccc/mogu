@@ -71,8 +71,8 @@ func ValidQuestionReply(form *view.Questionnaire, page *int, a *view.QuestionAns
 // Answer names exactly the request originally shown. Exactly one payload
 // is present, including an explicit false confirmation or cancellation.
 type Answer struct {
-	Source             Source
-	ID, TurnID, ItemID string
+	Source                          Source
+	ID, TurnID, OperationID, ItemID string
 	Value              *string
 	Answer             *view.QuestionAnswer
 	Page               *int

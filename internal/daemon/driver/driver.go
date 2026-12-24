@@ -244,10 +244,10 @@ type DisplayUpdate struct {
 }
 
 type Event struct {
-	Source               Source
-	Seq                  uint64
-	Kind                 EventKind
-	TurnID, ItemID, Text string
+	Source                            Source
+	Seq                               uint64
+	Kind                              EventKind
+	TurnID, OperationID, ItemID, Text string
 	FallbackName         bool // NameUpdated from automatic naming; never supersedes an alias
 	// Outcome is the structured terminal verdict at TurnEnded (TurnCompleted,
 	// TurnFailed, TurnInterrupted, or NoTurnEvidence when evidence is

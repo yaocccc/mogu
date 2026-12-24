@@ -154,15 +154,15 @@ type dialogTrust struct {
 	pending bool
 }
 
-func (s *sessionInteraction) receive(w *execution.Session, ev driver.Event, checkTrust func() dialogTrust) (*routeDialog, dialogAction) {
+func (s *sessionInteraction) receive(w *execution.Session, ev driver.Event, activeOp string, checkTrust func() dialogTrust) (*routeDialog, dialogAction) {
 	d := ev.Dialog
 	if d == nil || d.ID == "" {
 		return nil, dialogIgnore
 	}
-	key := driver.Answer{ID: d.ID, Source: ev.Source, TurnID: ev.TurnID, ItemID: ev.ItemID}
+	key := driver.Answer{ID: d.ID, Source: ev.Source, TurnID: ev.TurnID, OperationID: ev.OperationID, ItemID: ev.ItemID}
 	for id, r := range s.dialogs {
 		if r.writer == w && r.key.ID == key.ID {
-			if ev.Kind == driver.ApprovalEnded && r.key.TurnID == key.TurnID && r.key.ItemID == key.ItemID {
+			if ev.Kind == driver.ApprovalEnded && r.key.TurnID == key.TurnID && r.key.OperationID == key.OperationID && r.key.ItemID == key.ItemID {
 				s.remove(id)
 				return r, dialogWithdraw
 			}
@@ -172,7 +172,8 @@ func (s *sessionInteraction) receive(w *execution.Session, ev driver.Event, chec
 	if ev.Kind == driver.ApprovalEnded {
 		return nil, dialogIgnore
 	}
-	if !representable(d) || ev.TurnID == "" || len(s.dialogs) >= 16 {
+	correlated := ev.TurnID != "" || ev.OperationID != "" && ev.OperationID == activeOp
+	if !representable(d) || !correlated || len(s.dialogs) >= 16 {
 		// Do not transform an unrepresentable approval into a blanket grant.
 		return &routeDialog{writer: w, key: key}, dialogDecline
 	}

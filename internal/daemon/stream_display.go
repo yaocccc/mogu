@@ -63,7 +63,7 @@ type routeStream struct {
 	through        string
 	terminal       streamTerminal
 	source         driver.Source
-	turn           string
+	turn, op       string
 	rows           []driver.Event
 	bytes          int
 	model          string
@@ -132,6 +132,17 @@ func (h *handle) beginRouteWork(turn string) {
 		return
 	}
 	// Display the effort accepted for this turn, not any client’s next choice.
+	h.state.Thinking = h.routes.activeThinking
+	h.working.Reset()
+	h.working.Active, h.working.Present = true, true
+	h.working.Started, h.working.Turn = time.Now(), 1
+}
+
+func (h *handle) beginRequestWork() {
+	w := h.routes.writer
+	if w == nil || !backend.ProjectionFor(w.Source().Key.Kind).TurnProgress {
+		return
+	}
 	h.state.Thinking = h.routes.activeThinking
 	h.working.Reset()
 	h.working.Active, h.working.Present = true, true
@@ -245,6 +256,11 @@ func (h *handle) displayUpdate(w *execution.Session, e driver.Event) {
 	}
 }
 
+func (h *handle) hasDisplayRequest(src driver.Source, op string) bool {
+	r := &h.routes
+	return op != "" && r.writer != nil && r.writer.Source() == src && r.epoch == src.Epoch && r.activeRequestOp(r.writer) == op
+}
+
 func (h *handle) hasDisplayTurn(src driver.Source, turn string) bool {
 	r := &h.routes
 	if r.writer == nil || r.writer.Source() != src || r.epoch != src.Epoch || len(r.turns[turn]) == 0 {
@@ -261,14 +277,14 @@ func (h *handle) observingRun() bool {
 
 func (h *handle) canDisplay() bool {
 	s := &h.routes.stream
-	return h.ownsDisplay() && h.hasDisplayTurn(s.source, s.turn)
+	return h.ownsDisplay() && (h.hasDisplayTurn(s.source, s.turn) || h.hasDisplayRequest(s.source, s.op))
 }
 func (h *handle) ownsDisplay() bool {
 	s := &h.routes.stream
 	if s.live != nil && s.live.owner == liveDetached {
 		return false
 	}
-	return (s.turn != "" || s.live != nil) && h.routes.writer != nil && s.source == h.routes.writer.Source() &&
+	return (s.turn != "" || s.op != "" || s.live != nil) && h.routes.writer != nil && s.source == h.routes.writer.Source() &&
 		s.source.Epoch == h.routes.epoch && !h.routes.mutating()
 }
 
@@ -282,7 +298,7 @@ func (h *handle) finishDisplay(ev driver.Event) {
 		}
 		switch ev.Kind {
 		case driver.TurnEnded:
-			if ev.TurnID == s.turn {
+			if ev.TurnID == s.turn && (s.op == "" || ev.OperationID == s.op) {
 				s.end()
 				if s.live.owner == liveObserved {
 					s.live.stopWorking()
@@ -292,7 +308,7 @@ func (h *handle) finishDisplay(ev driver.Event) {
 				h.stopLiveFrames(true)
 			}
 		case driver.HistoryStable:
-			if s.ended() && ev.TurnID == s.live.displayTurn {
+			if s.ended() && (s.op == "" && ev.TurnID == s.live.displayTurn || s.op != "" && ev.OperationID == s.op) {
 				s.through = ev.ItemID
 				s.live.current().through = ev.ItemID
 			}

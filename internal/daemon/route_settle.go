@@ -151,7 +151,8 @@ type acceptedDebt struct {
 	writer          *execution.Session
 	epoch           uint64
 	receipt         driver.Receipt
-	lateTurnReceipt bool // survives writer detachment before a receipt retry
+	requestOutcome  *driver.TurnOutcome // settled terminal verdict for a RequestRunner op
+	lateTurnReceipt bool                // survives writer detachment before a receipt retry
 	mode            receiptMode
 	retryBackoff
 }
@@ -215,7 +216,10 @@ func (h *handle) retryAccepted() {
 	}
 	// A saved early end can now check idle immediately.
 	h.routes.acceptedDebt = nil
-	if d.receipt.Disposition == driver.Handled {
+	if d.requestOutcome != nil {
+		h.finishRequestAccepted(&j, *d.requestOutcome)
+		h.pumpRoute()
+	} else if d.receipt.Disposition == driver.Handled {
 		_ = h.writeTerminal(&j, "completed", "", "")
 	} else if d.mode == lostReceipt || d.epoch != h.routes.epoch || h.routes.writer != d.writer || d.writer != nil && d.writer.Source().Key != d.key {
 		if j.op.Reason != "terminal_unknown" {

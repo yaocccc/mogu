@@ -78,6 +78,121 @@ func (h *handle) routeNotWritten(j *routeInput, reason string) {
 	h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, reason)
 }
 
+// handleRequestStarted separates request-terminal submission waiting from
+// long-turn observation. Writing the prompt keeps the ledger at send_attempting
+// until the native terminal response arrives on sub.Done.
+func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub driver.RequestSubmission, err error) {
+	if h.routes.sending != j || j.dispatch != dispatchAwaitReceipt || h.routes.writer != w || h.routes.epoch != w.Source().Epoch {
+		return
+	}
+	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
+		j.dispatch = dispatchAwaitRequest
+		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
+		if j.op.Intent == "next" {
+			h.state.Model = session.ModelInfo{}
+		}
+		h.beginRequestWork()
+		h.replayDisplay()
+		h.publish()
+		j.respond(statusOf(j.op), nil)
+		h.ops.Go(func() {
+			select {
+			case out, ok := <-sub.Done:
+				if !ok {
+					out = driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
+				}
+				h.post(func() { h.finishRequest(j, w, out) })
+			case <-h.done:
+			case <-h.s.ctx.Done():
+			}
+		})
+		return
+	}
+	var state driver.Delivery
+	switch sub.State {
+	case driver.RequestNotWritten:
+		state = driver.NotWritten
+	case driver.RequestRejected:
+		state = driver.Rejected
+	default:
+		state = driver.Unknown
+	}
+	h.finishBound(j, w, driver.Receipt{State: state}, err)
+}
+
+func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.RequestOutcome) {
+	if h.routes.sending != j || j.dispatch != dispatchAwaitRequest || h.routes.writer != w || h.routes.epoch != w.Source().Epoch {
+		return
+	}
+	j.endPreflight()
+	h.routes.sending = nil
+	h.routes.queue.releaseHeld(j)
+	h.endRouteWork()
+	h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.TurnEnded, OperationID: j.op.ID, Outcome: out.Outcome})
+	if out.Through != "" {
+		h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.HistoryStable, OperationID: j.op.ID, ItemID: out.Through})
+	}
+	switch out.State {
+	case driver.NotWritten, driver.Rejected:
+		h.routes.discardUnacceptedDisplay()
+		h.dropNotice(j.op.ID)
+		h.routes.paused = true
+		_ = h.writeTerminal(j, "failed", "", cmp.Or(out.Reason, "not_accepted"))
+	case driver.Accepted:
+		if h.file != "" {
+			h.s.changed()
+			h.requestGit()
+		}
+		if err := h.advance(j, "accepted", "", ""); err != nil {
+			outcome := out.Outcome
+			h.routes.acceptedDebt = &acceptedDebt{
+				op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch,
+				mode: liveReceipt, receipt: driver.Receipt{State: driver.Accepted, Disposition: driver.Started},
+				requestOutcome: &outcome,
+				retryBackoff:   retryBackoff{retry: time.After(time.Second)},
+			}
+			h.routes.paused = true
+			if out.Through != "" {
+				h.readRouteThrough(out.Through)
+			}
+			h.publish()
+			return
+		}
+		h.finishRequestAccepted(j, out.Outcome)
+		if out.Through != "" {
+			h.readRouteThrough(out.Through)
+		}
+	default:
+		h.routes.discardUnacceptedDisplay()
+		h.dropNotice(j.op.ID)
+		h.routes.paused = true
+		_ = h.writeTerminal(j, "unknown", "", cmp.Or(out.Reason, "delivery_unknown"))
+	}
+	h.publish()
+	h.pumpRoute()
+}
+
+func (h *handle) finishRequestAccepted(j *routeInput, outcome driver.TurnOutcome) {
+	if n := h.routes.notice; n != nil && n.op == j.op.ID {
+		n.observe(driver.Event{Kind: driver.TurnEnded, Outcome: outcome})
+	}
+	h.finishNotice(j.op.ID, "", outcome)
+	var to, reason string
+	switch outcome {
+	case driver.TurnCompleted:
+		to, reason = "completed", ""
+	case driver.TurnFailed:
+		to, reason, h.routes.paused = "failed", "turn_failed", true
+	case driver.TurnInterrupted:
+		to, reason, h.routes.paused = "failed", "interrupted", true
+	default:
+		to, reason, h.routes.paused = "accepted", "terminal_unknown", true
+	}
+	if h.writeTerminal(j, to, "", reason) != nil {
+		h.routes.paused = true
+	}
+}
+
 // A closed writer's callback can only supply evidence for its own send.
 // Never attach it to a live turn or repeat the submitter's reply.
 func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Receipt, err error) {

@@ -114,25 +114,30 @@ func (h *handle) liveUpdate(e driver.Event) {
 	if r.unkeyedStarted || owner == liveObserved {
 		turn = "" // Display IDs never identify unkeyed operations.
 	}
-	visible := owner == liveObserved || h.hasDisplayTurn(e.Source, turn)
+	reqOp := ""
+	if e.OperationID != "" && h.hasDisplayRequest(e.Source, e.OperationID) {
+		reqOp = e.OperationID
+		owner = liveCorrelated
+	}
+	visible := owner == liveObserved || reqOp != "" || h.hasDisplayTurn(e.Source, turn)
 	if !visible && r.sending == nil && !r.acceptedFor(r.writer, turn) {
 		return
 	}
-	if s.live == nil || s.source != e.Source || s.turn != turn || e.Kind == driver.TurnStarted || s.ended() && r.unkeyedStarted {
+	if s.live == nil || s.source != e.Source || s.turn != turn || s.op != reqOp || e.Kind == driver.TurnStarted || s.ended() && r.unkeyedStarted {
 		// Only another start of this still-open send can inherit a private
 		// fragment. A new execution starts from the published tail.
 		l := r.live
-		if s.live != nil && s.live.owner == owner && !s.ended() && s.source == e.Source && s.turn == turn {
+		if s.live != nil && s.live.owner == owner && !s.ended() && s.source == e.Source && s.turn == turn && s.op == reqOp {
 			l = s.live.routeLive
 		}
 		l.start(h.state.Items[:r.stableN], h.state.MessageCount, !visible && l.shown)
-		*s = routeStream{source: e.Source, turn: turn, live: &liveProjection{routeLive: l, owner: owner}}
+		*s = routeStream{source: e.Source, turn: turn, op: reqOp, live: &liveProjection{routeLive: l, owner: owner}}
 	}
 	if s.ended() || s.live.owner != owner {
 		return
 	}
 	if e.Live != nil {
-		if s.live.displayTurn != "" && e.TurnID != s.live.displayTurn {
+		if s.op == "" && s.live.displayTurn != "" && e.TurnID != s.live.displayTurn {
 			return
 		}
 		s.live.displayTurn = e.TurnID
