@@ -88,39 +88,65 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 			}
 			assertValidRouteModels(t, "LiveModels", rows)
 		}
-		var r driver.Receipt
 		in := driver.Input{OperationID: "contract-op", Text: "hello"}
-		if wb, ok := b.(driver.WriteBarrier); ok {
+		if rr, ok := b.(driver.RequestRunner); ok {
 			written := make(chan struct{})
-			r, err = wb.SendWritten(ctx, in, written)
+			sub, err := rr.StartRequest(ctx, in, written)
+			if err != nil || sub.State != driver.RequestPending || sub.Done == nil {
+				t.Fatalf("StartRequest: state=%v done=%v err=%v", sub.State, sub.Done != nil, err)
+			}
 			select {
 			case <-written:
 			default:
-				t.Fatal("SendWritten returned without closing write barrier")
+				t.Fatal("StartRequest returned without closing write barrier")
+			}
+			select {
+			case out, ok := <-sub.Done:
+				if !ok || out.State != driver.Accepted || out.Err != nil {
+					t.Fatalf("StartRequest outcome: ok=%v out=%+v", ok, out)
+				}
+				switch out.Outcome {
+				case driver.NoTurnEvidence, driver.TurnCompleted, driver.TurnFailed, driver.TurnInterrupted:
+				default:
+					t.Fatalf("invalid StartRequest outcome: %+v", out)
+				}
+			case <-ctx.Done():
+				t.Fatalf("waiting for StartRequest outcome: %v", ctx.Err())
 			}
 		} else {
-			r, err = b.Send(ctx, in)
-		}
-		if err != nil || r.State != driver.Accepted {
-			t.Fatalf("send: %v, %v", r.State, err)
-		}
-		unkeyed := false
-		if ep, ok := f.Driver.(driver.ExecutionPolicyProvider); ok {
-			unkeyed = ep.ExecutionPolicy().UnkeyedTurns
-		}
-		switch r.Disposition {
-		case driver.Handled:
-		case driver.Started:
-			if !unkeyed && r.TurnID == "" {
-				t.Fatalf("keyed accepted send missing TurnID: %+v", r)
-			}
-			if unkeyed {
-				if _, ok := b.(driver.IdleChecker); !ok {
-					t.Fatal("unkeyed turns require binding to implement driver.IdleChecker")
+			var r driver.Receipt
+			if wb, ok := b.(driver.WriteBarrier); ok {
+				written := make(chan struct{})
+				r, err = wb.SendWritten(ctx, in, written)
+				select {
+				case <-written:
+				default:
+					t.Fatal("SendWritten returned without closing write barrier")
 				}
+			} else {
+				r, err = b.Send(ctx, in)
 			}
-		default:
-			t.Fatalf("accepted send missing disposition: %+v", r)
+			if err != nil || r.State != driver.Accepted {
+				t.Fatalf("send: %v, %v", r.State, err)
+			}
+			unkeyed := false
+			if ep, ok := f.Driver.(driver.ExecutionPolicyProvider); ok {
+				unkeyed = ep.ExecutionPolicy().UnkeyedTurns
+			}
+			switch r.Disposition {
+			case driver.Handled:
+			case driver.Started:
+				if !unkeyed && r.TurnID == "" {
+					t.Fatalf("keyed accepted send missing TurnID: %+v", r)
+				}
+				if unkeyed {
+					if _, ok := b.(driver.IdleChecker); !ok {
+						t.Fatal("unkeyed turns require binding to implement driver.IdleChecker")
+					}
+				}
+			default:
+				t.Fatalf("accepted send missing disposition: %+v", r)
+			}
 		}
 		if err := b.Stop(ctx); err != nil {
 			t.Fatal(err)
@@ -165,6 +191,18 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 		r, err := b.Send(ctx, driver.Input{OperationID: "closed-op", Text: "not sent"})
 		if err == nil || r.State != driver.NotWritten {
 			t.Fatalf("send after close: %v, %v", r.State, err)
+		}
+		if rr, ok := b.(driver.RequestRunner); ok {
+			written := make(chan struct{})
+			sub, err := rr.StartRequest(ctx, driver.Input{OperationID: "closed-request", Text: "not sent"}, written)
+			if err == nil || sub.State != driver.RequestNotWritten {
+				t.Fatalf("StartRequest after close: %v, %v", sub.State, err)
+			}
+			select {
+			case <-written:
+			default:
+				t.Fatal("StartRequest after close did not close write barrier")
+			}
 		}
 		if wb, ok := b.(driver.WriteBarrier); ok {
 			written := make(chan struct{})
@@ -319,15 +357,11 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 	})
 }
 
-// VerifyWriteBarrier verifies that b implements driver.WriteBarrier, closes
-// written before waiting for its native acknowledgement, allows Stop to execute
-// while that acknowledgement is still blocked, and resolves to Accepted once
-// released.
+// VerifyWriteBarrier verifies that b implements driver.RequestRunner or
+// driver.WriteBarrier, closes written before waiting for its native terminal
+// response or acknowledgement, allows Stop to execute while still blocked, and
+// resolves to Accepted once released.
 func VerifyWriteBarrier(ctx context.Context, b driver.Binding, in driver.Input, release func()) error {
-	wb, ok := b.(driver.WriteBarrier)
-	if !ok {
-		return errors.New("binding does not implement driver.WriteBarrier")
-	}
 	released := false
 	unlock := func() {
 		if !released && release != nil {
@@ -336,6 +370,40 @@ func VerifyWriteBarrier(ctx context.Context, b driver.Binding, in driver.Input, 
 		}
 	}
 	defer unlock()
+	if rr, ok := b.(driver.RequestRunner); ok {
+		written := make(chan struct{})
+		sub, err := rr.StartRequest(ctx, in, written)
+		if err != nil || sub.State != driver.RequestPending || sub.Done == nil {
+			return fmt.Errorf("StartRequest before release: state=%v done=%v err=%v", sub.State, sub.Done != nil, err)
+		}
+		select {
+		case <-written:
+		default:
+			return errors.New("StartRequest returned without closing write barrier")
+		}
+		select {
+		case out, ok := <-sub.Done:
+			return fmt.Errorf("StartRequest finished before release: ok=%v out=%+v", ok, out)
+		default:
+		}
+		if err := b.Stop(ctx); err != nil {
+			return fmt.Errorf("Stop before request completion: %w", err)
+		}
+		unlock()
+		select {
+		case out, ok := <-sub.Done:
+			if !ok || out.State != driver.Accepted || out.Err != nil {
+				return fmt.Errorf("StartRequest after release: ok=%v out=%+v", ok, out)
+			}
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("StartRequest did not finish after release: %w", ctx.Err())
+		}
+	}
+	wb, ok := b.(driver.WriteBarrier)
+	if !ok {
+		return errors.New("binding does not implement driver.WriteBarrier or driver.RequestRunner")
+	}
 	written := make(chan struct{})
 	type outcome struct {
 		r   driver.Receipt

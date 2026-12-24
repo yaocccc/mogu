@@ -18,10 +18,10 @@ Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与�
 ## 架构与模块边界
 
 - **纯客户端与单 daemon：** `mogud` 独立手动启动，每个状态目录由 `daemon.lock` 保证单实例。TUI 和 Web 都是公开协议客户端，不得直接读 daemon 主机文件、启动后端或使用私有通道；标签、草稿、选模/速度偏好、滚动与展示设置属于客户端。
-- **同级后端与零泄露守卫：** Pi 与原生 Codex App Server 同级，Fake 仅用于测试。后端和模型提供方特有逻辑只放在 `internal/daemon/backend/`，核心 daemon 与客户端只按能力声明和接口判断。
+- **同级后端与零泄露守卫：** Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）同级，Fake 仅用于测试。后端和模型提供方特有逻辑只放在 `internal/daemon/backend/`，核心 daemon 与客户端只按能力声明和接口判断。
   - 新增包或跨包引用须核对 `internal/archtest/`（`deps_test.go`、`backend_test.go`、`backend_boundary_test.go`）。
   - `backend/<kind>.go` 的文件名决定自动扫描出的后端标识；在 `internal/daemon/backend/` 之外的生产 Go 代码及全部 Web 生产源码中，禁止出现后端标识及模型提供方字面量（由 `backend_boundary_test.go` 与 `web/tests/backend-boundary.test.ts` 强制检查）。
-  - SQLite（`modernc.org/sqlite`）仅限 `internal/daemon/catalog`（及装配入口）；`gopher-lua` 仅限 `internal/daemon/plugin/...`；`examples/**` 不导入本模块任何包。
+  - SQLite（`modernc.org/sqlite`）直接导入仅限 `internal/daemon/catalog` 与只读的 `internal/daemon/backend/agy/store`（传递依赖受 `deps_test.go` 守卫）；`gopher-lua` 仅限 `internal/daemon/plugin/...`；`examples/**` 不导入本模块任何包。
 - **1.0 前演进策略：** 不保留旧数据格式、旧协议回退或数据迁移代码。始终保留读取 Pi 与 Codex 原生历史的能力、防止重复投递的投递账本，以及破坏性变更前的一致备份。
 - **协议同步契约：** 改公开协议以 `internal/proto` 和 `internal/view` 为准，同一次改动中同步更新 `docs/protocol.md`、`docs/protocol.zh-CN.md`（含协议索引）与 `web/src/protocol/types.ts`（`web/tests/contract.test.ts` 强制核对字段、类型与可选性）。不兼容变更提升 `proto.Version`，握手拒绝版本不符；同版本内忽略未知字段与事件。
 

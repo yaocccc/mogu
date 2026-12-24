@@ -2569,12 +2569,24 @@ describe('routed operation recovery', () => {
 describe('guarded session stop', () => {
   const running = { logicalId: 'L', operationId: 'run', state: 'accepted' }
   const queued = { ...running, operationId: 'later', state: 'queued' }
-  it('sends the observed epoch and unique accepted operation only on routed abort', async () => {
+  it('sends the observed epoch and unique accepted or send_attempting operation only on routed abort', async () => {
     const {store, tab, pending, reply} = await routeSetup({bindingEpoch: 0, pendingOperations: [running, queued]})
     tab.receipt = running // duplicate evidence for the same run
     const abort = store.abort(tab.id)
     expect(pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 0, operation: 'run'})
     await reply(Methods.SessionAbort, {}); await abort
+
+    const attempting = { logicalId: 'L', operationId: 'req-run', state: 'send_attempting' }
+    const req = await routeSetup({bindingEpoch: 3, pendingOperations: [attempting, queued]})
+    const abortReq = req.store.abort(req.tab.id)
+    expect(req.pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 3, operation: 'req-run'})
+    await req.reply(Methods.SessionAbort, {}); await abortReq
+
+    const steer = { logicalId: 'L', operationId: 'steer-1', state: 'send_attempting', intent: 'steer' }
+    const st = await routeSetup({bindingEpoch: 4, pendingOperations: [running, steer]})
+    const abortSteer = st.store.abort(st.tab.id)
+    expect(st.pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 4, operation: 'run'})
+    await st.reply(Methods.SessionAbort, {}); await abortSteer
   })
   it('chooses an abort target only from current daemon evidence', async () => {
     const {store, tab, pending, reply, sock} = await routeSetup()

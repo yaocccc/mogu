@@ -65,6 +65,7 @@ const (
 	dispatchPreparing dispatchPhase = iota
 	dispatchPermitted               // successful CAS, before handing the input to the writer
 	dispatchAwaitReceipt
+	dispatchAwaitRequest // request-terminal prompt written; awaiting terminal verdict
 )
 
 // preflightAttempt identifies one asynchronous preflight operation (writer open,
@@ -323,6 +324,7 @@ func (h *handle) pumpRoute() {
 	r := &h.routes
 	if r.writeFenced() || r.hasDebt() || r.settle != nil ||
 		r.paused || r.inFlight() || r.queue.len() == 0 || h.busy() {
+		h.drainTailHistory()
 		return
 	}
 	if r.preflightProbes.Load() > 0 {
@@ -548,6 +550,13 @@ func (h *handle) writeBound(j *routeInput, w *execution.Session) {
 		return
 	}
 	j.dispatch, j.admitted = dispatchAwaitReceipt, make(chan struct{})
+	if w.CanStartRequest() {
+		h.goWithTimeout(h.s.ctx, 30*time.Second, func(ctx context.Context) {
+			sub, err := w.StartRequestAdmitted(ctx, in, j.admitted)
+			h.post(func() { h.handleRequestStarted(j, w, sub, err) })
+		})
+		return
+	}
 	h.goWithTimeout(h.s.ctx, 2*time.Minute, func(ctx context.Context) {
 		receipt, err := w.SendAdmitted(ctx, in, j.admitted)
 		h.post(func() { h.finishBound(j, w, receipt, err) })

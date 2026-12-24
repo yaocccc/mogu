@@ -2,13 +2,17 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
+	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 type historyDraftStore struct{ driver.DraftStore }
@@ -46,6 +50,111 @@ func TestRouteHistoryDraftPublication(t *testing.T) {
 	nextCodexPost(t, h)()
 	require.That(t, d.reads == before+1 && h.routes.tail == "reply" && h.routeContext.RecordedContext(key, "reply") != nil,
 		"publication must read only the latest stable cursor")
+}
+
+func TestRouteHistoryPartialRequestTail(t *testing.T) {
+	for _, tc := range []struct {
+		outcome driver.TurnOutcome
+		echo    bool
+	}{
+		{driver.TurnCompleted, false},
+		{driver.TurnInterrupted, false},
+		{driver.TurnInterrupted, true},
+	} {
+		h, _ := pluginControllerFixture(t, "")
+		d := pluginRouteDriver(t, h)
+		n := h.routes.stableN
+		l := &liveProjection{owner: liveCorrelated}
+		l.start(h.state.Items, h.state.MessageCount, false)
+		frame := driver.LiveFrame{PromptDigest: sha256.Sum256([]byte("question"))}
+		if tc.echo {
+			frame.PromptDigest = [32]byte{}
+			frame.Items = append(frame.Items, view.Item{ID: "echo", Role: "user", MessageIndex: 1, Text: "question"})
+		}
+		frame.MessageCount = len(frame.Items) + 1
+		frame.Items = append(frame.Items, view.Item{ID: "live", Role: "assistant", MessageIndex: frame.MessageCount, Text: "answer"})
+		l.setFrame(&frame, h.state.MessageCount)
+		src := h.routes.writer.Source()
+		h.routes.stream = routeStream{source: src, op: "req", live: l}
+		h.showLive(false)
+		h.finishDisplay(driver.Event{Source: src, Kind: driver.TurnEnded, OperationID: "req", Outcome: tc.outcome})
+
+		d.suffix = `
+{"id":"next","parentId":"user","type":"message","message":{"role":"user","content":"question"}}`
+		h.readRouteTail()
+		nextCodexPost(t, h)()
+		items := h.snapshot.Items[n:]
+		require.That(t, h.routes.tail == "next" && len(items) == 2 && items[0].Text == "question" && items[1].Text == "answer" && items[1].MessageIndex == h.state.MessageCount+1, "wrong partial tail", tc, items)
+
+		d.suffix += `
+{"id":"final","parentId":"next","type":"message","message":{"role":"assistant","content":"answer"}}`
+		h.readRouteTail()
+		nextCodexPost(t, h)()
+		items = h.snapshot.Items[n:]
+		require.That(t, h.routes.tail == "final" && h.routes.stableN == n+2 && len(items) == 2 && items[1].Text == "answer", "duplicated reply", tc, items)
+	}
+}
+
+func TestRequestHistoryCoversOnlyRecordedReplies(t *testing.T) {
+	long := strings.Repeat("x", 70<<10)
+	for _, tc := range []struct {
+		name, preview, first, second string
+	}{
+		{"second pending", "first", "first", ""},
+		{"first interrupted", "first", "", "second"},
+		{"truncated stream", long[:64<<10], long, "second"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := liveDisplayHandle(t)
+			tailAccept(h)
+			tailStart(h, "a", view.Item{ID: "a", Role: "assistant", MessageIndex: 1, Text: tc.preview})
+			tailEnd(h, "", driver.TurnInterrupted)
+			tailStart(h, "b", view.Item{ID: "b", Role: "assistant", MessageIndex: 1, Text: "second"})
+			tailEnd(h, "", driver.TurnCompleted)
+			h.routes.stream.op = "b"
+			h.routes.stream.live.parts[0].prompt = sha256.Sum256([]byte("one"))
+			h.routes.stream.live.parts[1].prompt = sha256.Sum256([]byte("two"))
+
+			d := session.ProjectedSpan{History: driver.History{Through: "leaf"}}
+			add := func(id, role, text string) {
+				if text != "" {
+					d.MessageCount++
+					d.Items = append(d.Items, view.Item{ID: id, Role: role, Text: text, MessageIndex: d.MessageCount})
+					d.History.Records = append(d.History.Records, driver.Record{ID: id, Role: role, Text: text})
+				}
+			}
+			add("u1", "user", "one")
+			add("a1", "assistant", tc.first)
+			add("u2", "user", "two")
+			add("a2", "assistant", tc.second)
+			h.applyRouteHistory(d, true)
+			s := h.snapshot
+			require.That(t, h.routes.tail == "leaf" && len(s.Items) == 4 && s.Meta.MessageCount == 4, "unexpected item count", len(s.Items), s.Meta.MessageCount)
+			first := tc.first
+			if first == "" {
+				first = tc.preview
+			}
+			for i, want := range []string{"one", first, "two", "second"} {
+				require.That(t, s.Items[i].Text == want && s.Items[i].MessageIndex == i+1, "wrong item at", i)
+			}
+		})
+	}
+}
+
+func TestRouteHistoryTailDuringRead(t *testing.T) {
+	h, _ := pluginControllerFixture(t, "")
+	d := pluginRouteDriver(t, h)
+	d.suffix = historyReply
+	before := d.reads
+	apply := pendingPluginHistory(t, h, "reply")
+	d.suffix += `
+{"id":"second","parentId":"reply","type":"message","message":{"role":"assistant","content":"later"}}`
+	h.readRouteTail()
+	h.readRouteTail()
+	apply()
+	require.That(t, h.routes.history.active(), "dropped the tail refresh queued during the first read")
+	nextCodexPost(t, h)()
+	require.That(t, d.reads == before+2 && h.routes.tail == "second" && !h.routes.history.active(), "expected one coalesced refresh to the latest leaf")
 }
 
 func TestRouteHistoryRecheck(t *testing.T) {

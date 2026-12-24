@@ -202,6 +202,10 @@ func (t *tab) stopEpoch() *uint64 {
 	return nil
 }
 
+func isActiveRunState(state string) bool {
+	return state == "accepted" || state == "send_attempting"
+}
+
 func (t *tab) runningOperation() string {
 	states := make(map[string]proto.OperationStatus)
 	for _, s := range t.meta().PendingOperations {
@@ -209,10 +213,13 @@ func (t *tab) runningOperation() string {
 	}
 	for id, local := range t.operations {
 		local = t.pendingStatus(local)
-		if s, ok := states[id]; ok && s.State != local.State {
+		if s, ok := states[id]; ok && (s.State != local.State || s.Reason != local.Reason) {
 			if s.Seq == 0 || local.Seq == 0 || s.Seq == local.Seq {
-				if s.State == "accepted" || local.State == "accepted" {
+				if isActiveRunState(s.State) != isActiveRunState(local.State) {
 					return "" // Conflicting receipts with no ordering evidence.
+				}
+				if operationUnknown(s) && !operationUnknown(local) {
+					continue // Never let an unordered local status erase terminal_unknown.
 				}
 			} else if s.Seq > local.Seq {
 				continue
@@ -220,19 +227,33 @@ func (t *tab) runningOperation() string {
 		}
 		states[id] = local
 	}
-	var running string
+	hasAccepted := false
+	for _, s := range states {
+		if (s.LogicalID == "" || s.LogicalID == t.logicalID) && s.State == "accepted" {
+			hasAccepted = true
+			break
+		}
+	}
+	var running proto.OperationStatus
 	for id, s := range states {
 		if s.LogicalID != "" && s.LogicalID != t.logicalID {
 			continue
 		}
-		if s.State == "accepted" {
-			if running != "" || id == "" {
+		if s.State == "send_attempting" && s.Intent == "steer" && hasAccepted {
+			continue
+		}
+		if isActiveRunState(s.State) {
+			if running.OperationID != "" || id == "" {
 				return ""
 			}
-			running = id
+			running = s
+			running.OperationID = id
 		}
 	}
-	return running
+	if running.State == "accepted" && running.Reason == "terminal_unknown" {
+		return ""
+	}
+	return running.OperationID
 }
 
 const maxLatestOperations = 128

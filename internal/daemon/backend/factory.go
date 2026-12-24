@@ -70,6 +70,13 @@ func register(f Factory) {
 			}
 			return 1
 		}
+		aDetect, bDetect := a.Detect != nil, b.Detect != nil
+		if aDetect != bDetect {
+			if aDetect {
+				return -1
+			}
+			return 1
+		}
 		return cmp.Compare(a.Kind, b.Kind)
 	})
 }

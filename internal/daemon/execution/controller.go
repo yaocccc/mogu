@@ -116,7 +116,84 @@ type Session struct {
 	closing, released, ended bool
 	sending, stopping        bool
 	writeDone                chan struct{} // admitted Send's write barrier; nil if unsupported
+	activeReq                *activeRequest
+	reqOp                    string
+	reqOut                   driver.RequestOutcome
 	ops                      sync.WaitGroup
+}
+
+// Only installed after StartRequest returns a terminal channel. EOF asks the
+// sole reader to drain a ready verdict, never to wait for the adapter.
+type activeRequest struct {
+	op              string
+	exit, published chan struct{}
+}
+
+// EOF and a forced close may coincide. Only the local reader can receive
+// exit; it never waits for a native response once interrupted.
+func (r *activeRequest) interrupt() {
+	select {
+	case r.exit <- struct{}{}:
+		<-r.published
+	case <-r.published:
+	}
+}
+
+func (s *Session) publishRequest(op string, out driver.RequestOutcome) driver.RequestOutcome {
+	out = normalizeRequestOutcome(out)
+	s.mu.Lock()
+	s.reqOp, s.reqOut = op, out
+	s.activeReq = nil
+	// Release the send slot before the caller can observe the result.
+	s.sending, s.writeDone = false, nil
+	s.mu.Unlock()
+	return out
+}
+
+func (s *Session) awaitRequest(req *activeRequest, done <-chan driver.RequestOutcome) driver.RequestOutcome {
+	select {
+	case out, ok := <-done:
+		if ok {
+			return out
+		}
+		return driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
+	case <-req.exit:
+	case <-s.done:
+	}
+	select {
+	case out, ok := <-done:
+		if ok {
+			return out
+		}
+	default:
+	}
+	return driver.RequestOutcome{State: driver.Unknown, Reason: "writer_closed", Err: errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)}
+}
+
+// InterruptRequest preserves a ready verdict even when force-close precedes
+// the event pump's EOF. An adapter still in StartRequest has no reader to join.
+func (s *Session) InterruptRequest(op string) (driver.RequestOutcome, bool) {
+	s.mu.Lock()
+	req := s.activeReq
+	s.mu.Unlock()
+	if req != nil && req.op == op {
+		req.interrupt()
+	}
+	return s.RequestOutcome(op)
+}
+
+// RequestOutcome reports an already-settled terminal RequestRunner outcome for
+// op without blocking, allowing EOF handling to preserve a delivered verdict.
+func (s *Session) RequestOutcome(op string) (driver.RequestOutcome, bool) {
+	if op == "" {
+		return driver.RequestOutcome{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reqOp == op {
+		return s.reqOut, true
+	}
+	return driver.RequestOutcome{}, false
 }
 
 // Reserve an optional operation in the same critical section as the closing
@@ -287,13 +364,16 @@ func (s *Session) Events() <-chan driver.Event { return s.events }
 func (s *Session) markEnded() {
 	s.mu.Lock()
 	s.ended = true
+	req := s.activeReq
 	s.mu.Unlock()
+	if req != nil {
+		req.interrupt()
+	}
 }
 
 func (s *Session) forward(in <-chan driver.Event) {
 	defer close(s.pumpDone)
 	defer close(s.events)
-	defer s.markEnded()
 	var last uint64
 	for {
 		select {
@@ -301,6 +381,7 @@ func (s *Session) forward(in <-chan driver.Event) {
 			return
 		case e, ok := <-in:
 			if !ok {
+				s.markEnded()
 				return
 			}
 			if e.Source != s.source || e.Seq <= last {
@@ -362,6 +443,100 @@ func (s *Session) end(active *bool) {
 	}
 	s.mu.Unlock()
 	s.ops.Done()
+}
+
+// CanStartRequest reports whether this binding uses the request-terminal
+// submission contract (driver.RequestRunner).
+func (s *Session) CanStartRequest() bool {
+	_, ok := s.binding.(driver.RequestRunner)
+	return ok
+}
+
+// StartRequestAdmitted initiates a request-terminal prompt while holding the
+// controller's send slot until the terminal RequestOutcome arrives or Close
+// terminates the binding. ready closes as soon as the write barrier is
+// installed or admission is rejected.
+func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, ready chan<- struct{}) (driver.RequestSubmission, error) {
+	signal := func() {
+		if ready != nil {
+			close(ready)
+			ready = nil
+		}
+	}
+	defer signal()
+	op := in.OperationID
+	if op == "" {
+		return driver.RequestSubmission{State: driver.RequestNotWritten}, errors.New("missing operation ID")
+	}
+	runner, ok := s.binding.(driver.RequestRunner)
+	if !ok {
+		return driver.RequestSubmission{State: driver.RequestNotWritten}, driver.ErrUnavailable
+	}
+	written := make(chan struct{})
+	if _, err := s.begin(ctx, &s.sending, written); err != nil {
+		return driver.RequestSubmission{State: driver.RequestNotWritten}, err
+	}
+	s.mu.Lock()
+	s.reqOp = ""
+	s.mu.Unlock()
+	signal()
+	sub, err := runner.StartRequest(ctx, in, written)
+	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
+		// Ensure StopChecked can never deadlock even if an adapter returns
+		// RequestPending without closing written.
+		select {
+		case <-written:
+		default:
+			close(written)
+		}
+		req := &activeRequest{op: op, exit: make(chan struct{}), published: make(chan struct{})}
+		wrapped := make(chan driver.RequestOutcome, 1)
+		s.mu.Lock()
+		if s.ended {
+			close(req.exit)
+		} else {
+			s.activeReq = req
+		}
+		s.mu.Unlock()
+		go func() {
+			defer s.ops.Done()
+			out := s.awaitRequest(req, sub.Done)
+			wrapped <- s.publishRequest(op, out)
+			close(wrapped)
+			close(req.published)
+		}()
+		return driver.RequestSubmission{State: driver.RequestPending, Done: wrapped}, nil
+	}
+	out := s.publishRequest(op, driver.RequestOutcome{State: sub.State.ImmediateDelivery(), Err: err})
+	s.ops.Done()
+	if out.State == driver.Unknown {
+		sub.State = driver.RequestUnknown
+	}
+	return driver.RequestSubmission{State: sub.State}, out.Err
+}
+
+func normalizeRequestOutcome(out driver.RequestOutcome) driver.RequestOutcome {
+	switch out.State {
+	case driver.Accepted:
+		switch out.Outcome {
+		case driver.TurnCompleted, driver.TurnFailed, driver.TurnInterrupted, driver.NoTurnEvidence:
+			return out
+		default:
+			out.Outcome = driver.NoTurnEvidence
+			return out
+		}
+	case driver.Rejected, driver.NotWritten:
+		if out.Err == nil {
+			out.Err = errors.New("input was not accepted")
+		}
+		return out
+	default:
+		out.State = driver.Unknown
+		if !errors.Is(out.Err, driver.ErrDeliveryUnknown) {
+			out.Err = errors.Join(driver.ErrDeliveryUnknown, out.Err)
+		}
+		return out
+	}
 }
 
 // Send attempts exactly one native invocation. An ambiguous write, including

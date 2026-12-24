@@ -18,6 +18,9 @@ type LiveFrame struct {
 	MessageCount int
 	Title        string // Default title derived from the user message.
 	ParentToolID string
+	// Request streams omitting the user row can supply the SHA-256 of its
+	// projected text for display reconciliation only, never delivery.
+	PromptDigest [32]byte
 }
 
 // PanelUpdate is an ephemeral display change from the current writer.

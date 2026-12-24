@@ -96,6 +96,11 @@ func TestCodexContextBeforeReply(t *testing.T) {
 func codexDisplayAttempt(t *testing.T, id string) (*handle, catalog.Operation) {
 	t.Helper()
 	h := codexDisplayHandle(t)
+	return h, displayAttempt(t, h, id)
+}
+
+func displayAttempt(t *testing.T, h *handle, id string) catalog.Operation {
+	t.Helper()
 	w := h.routes.writer
 	ctx := t.Context()
 	index, err := catalog.Open("", backend.IndexFormat())
@@ -114,7 +119,7 @@ func codexDisplayAttempt(t *testing.T, id string) (*handle, catalog.Operation) {
 	h.id, h.logicalID, h.phase = "session", logical.ID, proto.PhaseLive
 	h.state.ID, h.source, h.availability = key.ID, "cx", "available"
 	h.nativeRef = catalog.NativeRef{Key: key, Instance: h.source, Availability: h.availability}
-	return h, op
+	return op
 }
 
 func TestCodexDisplayReceiptRetry(t *testing.T) {

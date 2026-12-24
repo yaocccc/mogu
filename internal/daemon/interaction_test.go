@@ -20,14 +20,14 @@ func TestSessionInteractionDialogDeadline(t *testing.T) {
 	ev := driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn", Dialog: &driver.Dialog{
 		ID: "wait", Method: "confirm", Title: "Allow?", CanApproveOnce: true, TimeoutMS: 2000,
 	}}
-	waiting, _ := s.receive(w, ev, func() dialogTrust { return dialogTrust{path: "/work", pending: true} })
+	waiting, _ := s.receive(w, ev, "", func() dialogTrust { return dialogTrust{path: "/work", pending: true} })
 	at := time.UnixMilli(waiting.view.Created + 2000)
 	var m proto.SessionMeta
 	s.project(&m)
 	require.That(t, h.busy() && len(m.Dialogs) == 0 && m.Status != proto.StatusWaiting && h.nextAlarm().Equal(at))
 
 	ev.Dialog = &driver.Dialog{ID: "claimed", Method: "confirm", Title: "Allow?", CanApproveOnce: true, TimeoutMS: 1}
-	claimed, action := s.receive(w, ev, func() dialogTrust { return dialogTrust{trusted: true} })
+	claimed, action := s.receive(w, ev, "", func() dialogTrust { return dialogTrust{trusted: true} })
 	require.That(t, action == dialogApprove && h.nextAlarm().Equal(at))
 	require.That(t, len(slices.Collect(s.expire(at.Add(-time.Millisecond)))) == 0)
 	expired := slices.Collect(s.expire(at))
@@ -38,7 +38,7 @@ func TestSessionInteractionDialogDeadline(t *testing.T) {
 	s.resolve(claimed, claimed.view.ID, true, err, at)
 	require.That(t, len(slices.Collect(s.expire(at.Add(time.Hour)))) == 0 && h.busy())
 	ev.Kind = driver.ApprovalEnded
-	s.receive(w, ev, nil)
+	s.receive(w, ev, "", nil)
 	require.That(t, !h.busy())
 }
 
@@ -47,7 +47,7 @@ func TestSessionInteractionDialogRetry(t *testing.T) {
 	ev := driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn", Dialog: &driver.Dialog{
 		ID: "ask", Method: "input", Title: "Name?", TimeoutMS: 60000,
 	}}
-	r, _ := s.receive(new(execution.Session), ev, nil)
+	r, _ := s.receive(new(execution.Session), ev, "", nil)
 	var before proto.SessionMeta
 	s.project(&before)
 	first, deadline := r.view.ID, s.nextDeadline()

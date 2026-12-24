@@ -711,6 +711,29 @@ describe('running sessions', () => {
     expect(env.pending(Methods.SessionAbort)!.params).toEqual({ session: 'h2' })
   })
 
+  it('targets a single daemon-confirmed send_attempting operation on abort', async () => {
+    const env = await setup()
+    const tab = await liveTab(env, 'h-req', {
+      ...routed,
+      bindingEpoch: 7,
+      busy: true,
+      status: 'working',
+      pendingOperations: [
+        { operationId: 'op-run', logicalId: 'L', state: 'send_attempting', seq: 2 },
+        { operationId: 'op-q', logicalId: 'L', state: 'queued', seq: 3 },
+      ],
+    })
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+    await w.get('textarea').trigger('keydown', { key: 'Escape' })
+    await flush()
+    expect(env.pending(Methods.SessionAbort)!.params).toEqual({
+      session: 'h-req',
+      bindingEpoch: 7,
+      operation: 'op-run',
+    })
+  })
+
   async function routedBusy(over: Partial<SessionMeta>) {
     const env = await setup()
     const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r', busy: true, status: 'working', ...over })

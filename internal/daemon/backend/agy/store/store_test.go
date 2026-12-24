@@ -1,0 +1,521 @@
+package store_test
+
+import (
+	"context"
+	"database/sql"
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/require"
+)
+
+// Minimal protobuf wire encoder for synthetic Antigravity CLI store fixtures.
+type pb []byte
+
+func (p *pb) varint(v uint64) {
+	var buf [binary.MaxVarintLen64]byte
+	n := binary.PutUvarint(buf[:], v)
+	*p = append(*p, buf[:n]...)
+}
+
+func (p pb) uint(num uint32, v uint64) pb {
+	p.varint(uint64(num) << 3)
+	p.varint(v)
+	return p
+}
+
+func (p pb) bytes(num uint32, b []byte) pb {
+	p.varint((uint64(num) << 3) | 2)
+	p.varint(uint64(len(b)))
+	return append(p, b...)
+}
+
+func (p pb) str(num uint32, s string) pb { return p.bytes(num, []byte(s)) }
+func (p pb) msg(num uint32, m pb) pb     { return p.bytes(num, m) }
+
+func makeUserStep(text string) []byte {
+	return pb{}.uint(1, 14).uint(4, 3).msg(19, pb{}.str(2, text))
+}
+
+func makePlannerStep(thinking, answer string, calls ...pb) []byte {
+	body := pb{}
+	if answer != "" {
+		body = body.str(1, answer)
+	}
+	if thinking != "" {
+		body = body.str(3, thinking)
+	}
+	for _, c := range calls {
+		body = body.msg(7, c)
+	}
+	return pb{}.uint(1, 15).uint(4, 3).msg(20, body)
+}
+
+func makeToolCallMeta(callID, name, argsJSON string) pb {
+	return pb{}.str(1, callID).str(2, name).str(3, argsJSON)
+}
+
+func makeToolStep(callID, name, argsJSON, resultText string, status uint64) []byte {
+	meta := pb{}.msg(4, makeToolCallMeta(callID, name, argsJSON))
+	body := pb{}.msg(2, pb{}.str(1, resultText))
+	return pb{}.uint(1, 132).uint(4, status).msg(5, meta).msg(140, body)
+}
+
+func makeCompactionStep(summary string) []byte {
+	return pb{}.uint(1, 23).uint(4, 3).msg(30, pb{}.str(5, summary))
+}
+
+func makeMetaBlob(cwdURI string) []byte {
+	return pb{}.msg(1, pb{}.str(1, cwdURI))
+}
+
+func createConvDB(t *testing.T, root, id, cwd string, source int, keepWAL bool) *sql.DB {
+	t.Helper()
+	dir := filepath.Join(root, "conversations")
+	require.NoError(t, os.MkdirAll(dir, 0700))
+	path := filepath.Join(dir, id+".db")
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		PRAGMA journal_mode=WAL;
+		CREATE TABLE trajectory_meta (trajectory_id text PRIMARY KEY, cascade_id text, trajectory_type integer, source integer);
+		CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob);
+		CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, status integer NOT NULL DEFAULT 0, has_subtrajectory numeric NOT NULL DEFAULT false, metadata blob, error_details blob, permissions blob, task_details blob, render_info blob, step_payload blob, step_format integer NOT NULL DEFAULT 0);
+	`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO trajectory_meta VALUES ('traj-1', ?, 4, ?)`, id, source)
+	require.NoError(t, err)
+	if cwd != "" {
+		_, err = db.Exec(`INSERT INTO trajectory_metadata_blob VALUES ('main', ?)`, []byte(makeMetaBlob("file://"+cwd)))
+		require.NoError(t, err)
+	}
+	if !keepWAL {
+		require.NoError(t, db.Close())
+		return nil
+	}
+	return db
+}
+
+func createSummariesDB(t *testing.T, root string) *sql.DB {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(root, 0700))
+	db, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	require.NoError(t, err)
+	_, err = db.Exec(`
+		PRAGMA journal_mode=WAL;
+		CREATE TABLE conversation_summaries (
+			conversation_id text PRIMARY KEY,
+			title text NOT NULL DEFAULT '',
+			preview text NOT NULL DEFAULT '',
+			step_count integer NOT NULL DEFAULT 0,
+			last_modified_time datetime NOT NULL DEFAULT '',
+			workspace_uris text NOT NULL DEFAULT '',
+			source text NOT NULL DEFAULT '',
+			parent_conversation_id text NOT NULL DEFAULT '',
+			not_fully_idle numeric NOT NULL DEFAULT 0,
+			app_data_dir text NOT NULL DEFAULT 'antigravity-cli',
+			raw_summary blob
+		);
+	`)
+	require.NoError(t, err)
+	return db
+}
+
+func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	nsBefore := sc.Namespace()
+	require.That(t, nsBefore != "", "expected non-empty namespace before dir exists")
+
+	// Empty missing store: Discover returns empty page, ReadHistory returns ErrNotFound.
+	st := store.New(sc)
+	p, err := st.Discover(t.Context(), "")
+	require.NoError(t, err)
+	require.That(t, len(p.Entries) == 0 && p.Next == "", p)
+	missingKey, err := sc.Key("conv-missing")
+	require.NoError(t, err)
+	_, err = st.ReadHistory(t.Context(), missingKey, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrNotFound), err)
+
+	// Open active WAL writer and insert steps without closing (uncheckpointed WAL frames).
+	wdb := createConvDB(t, root, "conv-1", "/work/proj", 17, true)
+	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("hello \x1b[31magy\x1b[0m"))
+	require.NoError(t, err)
+	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 3, ?)`,
+		makePlannerStep("thinking step", "hi from model", makeToolCallMeta("call-1", "run_command", `{"CommandLine":"echo ok"}`)))
+	require.NoError(t, err)
+	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 132, 3, ?)`,
+		makeToolStep("call-1", "run_command", `{"CommandLine":"echo ok"}`, "Created At: 2026\nCompleted At: 2026\nok\n", 3))
+	require.NoError(t, err)
+
+	// Namespace stays identical after root directory creation.
+	scAfter, err := store.NewScope(root)
+	require.NoError(t, err)
+	require.That(t, scAfter.Namespace() == nsBefore, nsBefore, scAfter.Namespace())
+
+	// Active WAL read sees all uncommitted-checkpointed steps and leaves -shm untouched.
+	shmPath := filepath.Join(root, "conversations", "conv-1.db-shm")
+	shmBefore, err := os.Stat(shmPath)
+	require.NoError(t, err)
+
+	key1, err := sc.Key("conv-1")
+	require.NoError(t, err)
+	spans, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(spans) == 1 && spans[0].Err == nil, spans)
+	h := spans[0].History
+	require.That(t, h.CWD == "/work/proj" && len(h.Records) == 2, h)
+	require.That(t, h.Records[0].ID == "step-0" && h.Records[0].Text == "hello agy", h.Records[0])
+	require.That(t, h.Records[1].ID == "step-1-text" && h.Records[1].Parent == "step-0" && h.Records[1].Text == "hi from model", h.Records[1])
+	require.That(t, h.Through == "step-1-text" && h.Fingerprint != "", h)
+	// Tool call replaced placeholder with completed result and stripped Created At / Completed At headers.
+	require.That(t, len(spans[0].Items) == 3 && len(spans[0].ItemEntries) == 3, spans[0].Items)
+	toolItem := spans[0].Items[2]
+	require.That(t, toolItem.Role == "tool" && toolItem.ToolID == "call-1" && toolItem.HasResult && !toolItem.Error && toolItem.Text == "ok\n", toolItem)
+
+	shmAfter, err := os.Stat(shmPath)
+	require.NoError(t, err)
+	require.That(t, shmBefore.ModTime().Equal(shmAfter.ModTime()), "read-only WAL access modified -shm mtime")
+
+	// Verify Span{Through: "step-0"} returns ONLY step-0 (never leaks step-1),
+	// and Span{Through: "step-1-text"} retains trailing tool call-1 without dropping it.
+	prefix0, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{Through: "step-0"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(prefix0[0].Items) == 1 && prefix0[0].Items[0].ID == "step-0", prefix0[0].Items)
+	fp0 := prefix0[0].History.Fingerprint
+
+	prefix1, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{Through: "step-1-text"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(prefix1[0].Items) == 3 && prefix1[0].Items[2].ID == "call-1" && prefix1[0].Items[2].HasResult, prefix1[0].Items)
+	fp1 := prefix1[0].History.Fingerprint
+
+	// Append compaction + second user turn + assistant reply while WAL is still live,
+	// verify incremental ReadProjectedSpans(After, Through) partitions disjointly:
+	// Turn 2 must include user + assistant WITHOUT duplicating Turn 1's call-1!
+	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 23, 3, ?)`, makeCompactionStep("summary"))
+	require.NoError(t, err)
+	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (4, 14, 3, ?)`, makeUserStep("second turn"))
+	require.NoError(t, err)
+	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (5, 15, 3, ?)`, makePlannerStep("", "second reply"))
+	require.NoError(t, err)
+
+	deltaSpans, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{After: "step-1-text", Through: "step-5-text"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	delta := deltaSpans[0].History
+	require.That(t, delta.Compacted && len(delta.Records) == 2 && delta.Records[0].ID == "step-4" && delta.Records[0].Parent == "step-1-text" && delta.Records[1].ID == "step-5-text", delta)
+	require.That(t, len(deltaSpans[0].Items) == 2 &&
+		deltaSpans[0].Items[0].Role == "user" && deltaSpans[0].Items[0].ID == "step-4" &&
+		deltaSpans[0].Items[1].Role == "assistant" && deltaSpans[0].Items[1].ID == "step-5-text", deltaSpans[0].Items)
+
+	// Incremental decode fingerprint must match full decode bit-for-bit,
+	// and prefix fingerprints for step-0 / step-1-text must stay immutable across compaction & appends.
+	fullAfter, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, delta.Fingerprint == fullAfter[0].History.Fingerprint, delta.Fingerprint, fullAfter[0].History.Fingerprint)
+	require.That(t, len(prefix1[0].Items)+len(deltaSpans[0].Items) == len(fullAfter[0].Items), prefix1[0].Items, deltaSpans[0].Items, fullAfter[0].Items)
+
+	prefixCheck, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{
+		{Through: "step-0", Fingerprint: fp0},
+		{Through: "step-1-text", Fingerprint: fp1},
+		{After: "step-1-text", Through: "step-1-text", Fingerprint: fp1},
+	}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(prefixCheck[0].Items) == 1 && len(prefixCheck[1].Items) == 3 &&
+		len(prefixCheck[2].Items) == 0 && prefixCheck[2].History.Through == "step-1-text", prefixCheck)
+
+	// Verify SanitizeJSON strips JSON-escaped ANSI and bidi control characters.
+	san := store.SanitizeJSON([]byte(`{"cmd":"echo \u001b[31mred\u001b[0m \u202ehidden"}`), 4096)
+	require.That(t, string(san) == `{"cmd":"echo red hidden"}`, string(san))
+
+	// Close writer so WAL checkpoints cleanly, chmod conversations/ to 0500, verify immutable read creates ZERO files.
+	require.NoError(t, wdb.Close())
+	convDir := filepath.Join(root, "conversations")
+	require.NoError(t, os.Chmod(convDir, 0500))
+	t.Cleanup(func() { _ = os.Chmod(convDir, 0700) })
+	closedHist, err := st.ReadHistory(t.Context(), key1, driver.Span{})
+	require.NoError(t, err)
+	require.That(t, len(closedHist.Records) == 4 && closedHist.Through == "step-5-text", closedHist)
+	_, walErr := os.Stat(filepath.Join(convDir, "conv-1.db-wal"))
+	_, shmErr := os.Stat(shmPath)
+	require.That(t, os.IsNotExist(walErr) && os.IsNotExist(shmErr), "immutable read created sidecar files")
+
+	// Orphaned -wal without -shm must fail closed with ErrHistory and create ZERO -shm file.
+	require.NoError(t, os.Chmod(convDir, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(convDir, "conv-1.db-wal"), []byte("orphan"), 0600))
+	_, err = st.ReadHistory(t.Context(), key1, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+	_, shmErr = os.Stat(shmPath)
+	require.That(t, os.IsNotExist(shmErr), "orphan WAL read must not create -shm")
+}
+
+func TestStoreDiscoveryTitlesDesktopRejectionAndErrors(t *testing.T) {
+	// Desktop root (~/.gemini/antigravity) must be rejected.
+	_, err := store.NewScope(filepath.Join(t.TempDir(), "antigravity"))
+	require.That(t, errors.Is(err, store.ErrDesktopStore), err)
+
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	// Seed 2 CLI conversations, 1 subagent child, 1 desktop-source DB, 1 corrupt DB.
+	createConvDB(t, root, "cli-a", "/proj/a", 17, false)
+	createConvDB(t, root, "cli-b", "/proj/b", 17, false)
+	createConvDB(t, root, "child-c", "/proj/a", 17, false)
+	createConvDB(t, root, "desk-d", "/proj/d", 1, false)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "conversations", "corrupt-e.db"), []byte("not-sqlite"), 0600))
+
+	sdb := createSummariesDB(t, root)
+	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, preview, workspace_uris, parent_conversation_id, not_fully_idle) VALUES
+		('cli-a', 'Alpha Title', 'alpha preview', '["file:///proj/a"]', '', 0),
+		('cli-b', '', 'beta preview', '["file:///proj/b"]', '', 1),
+		('child-c', 'Subagent', '', '["file:///proj/a"]', 'cli-a', 0),
+		('desk-d', 'Desktop With Summary', '', '["file:///proj/d"]', '', 0),
+		('corrupt-e', 'Corrupt With Summary', '', '["file:///proj/e"]', '', 0),
+		('remote-desktop-only', 'Desktop Only', '', '["file:///proj/x"]', '', 0)
+	`)
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	page, err := st.Discover(t.Context(), "")
+	require.NoError(t, err)
+	var ids []string
+	for _, e := range page.Entries {
+		ids = append(ids, e.Key.ID)
+	}
+	// Only CLI conversations with local DBs (excluding subagent child, desktop source, corrupt DB, and summary-only rows).
+	require.That(t, strings.Join(ids, ",") == "cli-a,cli-b", ids)
+
+	// Titles and BackgroundIdle.
+	ka, _ := sc.Key("cli-a")
+	kb, _ := sc.Key("cli-b")
+	foreign := ka
+	foreign.Namespace += "-other"
+	titles := st.ReadTitles(t.Context(), []driver.TitleRequest{{Key: foreign}, {Key: ka}, {Key: kb}, {Key: foreign}})
+	require.That(t, len(titles) == 2, "foreign key shared a title", titles)
+	require.That(t, titles[ka].Name == "Alpha Title" && titles[kb].FirstMessage == "beta preview", titles)
+
+	idleA, err := st.CheckBackgroundIdle(t.Context(), ka)
+	require.NoError(t, err)
+	require.That(t, idleA, "cli-a should be background idle")
+	idleB, err := st.CheckBackgroundIdle(t.Context(), kb)
+	require.NoError(t, err)
+	require.That(t, !idleB, "cli-b has not_fully_idle=1 and must not report background idle")
+
+	// Desktop-source DB must be rejected on ReadHistory.
+	kd, _ := sc.Key("desk-d")
+	_, err = st.ReadHistory(t.Context(), kd, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrNotFound), err)
+
+	// Corrupt DB must return ErrHistory.
+	ke, _ := sc.Key("corrupt-e")
+	_, err = st.ReadHistory(t.Context(), ke, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	// Canceled context must immediately return context.Canceled.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = st.Discover(canceled, "")
+	require.That(t, errors.Is(err, context.Canceled), err)
+	_, err = st.ReadHistory(canceled, ka, driver.Span{})
+	require.That(t, errors.Is(err, context.Canceled), err)
+}
+
+func TestStoreBackgroundIdleFailClosed(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+	k, err := sc.Key("conv-idle")
+	require.NoError(t, err)
+
+	// 1. Missing conversation_summaries.db -> fail closed with ErrHistory (never idle).
+	idle, err := st.CheckBackgroundIdle(t.Context(), k)
+	require.That(t, !idle && errors.Is(err, driver.ErrHistory), idle, err)
+
+	// 2. Empty DB missing conversation_summaries table -> fail closed with ErrHistory.
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	sumPath := filepath.Join(root, "conversation_summaries.db")
+	db, err := sql.Open("sqlite", sumPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE other (id text PRIMARY KEY)`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	idle, err = st.CheckBackgroundIdle(t.Context(), k)
+	require.That(t, !idle && errors.Is(err, driver.ErrHistory), idle, err)
+
+	// 3. Table exists but missing not_fully_idle column -> fail closed with ErrHistory.
+	require.NoError(t, os.Remove(sumPath))
+	db, err = sql.Open("sqlite", sumPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, source text)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO conversation_summaries VALUES ('conv-idle', '17')`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	idle, err = st.CheckBackgroundIdle(t.Context(), k)
+	require.That(t, !idle && errors.Is(err, driver.ErrHistory), idle, err)
+
+	// 4. Schema valid: missing row -> false, nil; NULL -> false, nil; 1 -> false, nil; Desktop -> ErrNotFound; 0 -> true, nil.
+	require.NoError(t, os.Remove(sumPath))
+	db, err = sql.Open("sqlite", sumPath)
+	require.NoError(t, err)
+	_, err = db.Exec(`CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, source text, not_fully_idle integer)`)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO conversation_summaries VALUES
+		('conv-null', '17', NULL),
+		('conv-busy', '17', 1),
+		('conv-desk', '1', 0),
+		('conv-ok', '17', 0)`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	idle, err = st.CheckBackgroundIdle(t.Context(), k)
+	require.That(t, !idle && err == nil, idle, err)
+
+	kNull, _ := sc.Key("conv-null")
+	idle, err = st.CheckBackgroundIdle(t.Context(), kNull)
+	require.That(t, !idle && err == nil, idle, err)
+
+	kBusy, _ := sc.Key("conv-busy")
+	idle, err = st.CheckBackgroundIdle(t.Context(), kBusy)
+	require.That(t, !idle && err == nil, idle, err)
+
+	kDesk, _ := sc.Key("conv-desk")
+	idle, err = st.CheckBackgroundIdle(t.Context(), kDesk)
+	require.That(t, !idle && errors.Is(err, driver.ErrNotFound), idle, err)
+
+	kOK, _ := sc.Key("conv-ok")
+	idle, err = st.CheckBackgroundIdle(t.Context(), kOK)
+	require.That(t, idle && err == nil, idle, err)
+}
+
+func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	// Valid conversation with aborted mid-tool Turn 1 (no assistant answer) + Turn 2.
+	db := createConvDB(t, root, "conv-abort", "/proj/ok", 17, true)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("run tool"))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 3, ?)`,
+		makePlannerStep("let me try", "", makeToolCallMeta("t1", "run_command", `{"cmd":"sleep"}`)))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 132, 6, ?)`,
+		makeToolStep("t1", "run_command", `{"cmd":"sleep"}`, "cancelled", 6))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 14, 3, ?)`, makeUserStep("try again"))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (4, 15, 3, ?)`, makePlannerStep("", "recovered"))
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	kAbort, _ := sc.Key("conv-abort")
+	part1, err := st.ReadProjectedSpans(t.Context(), kAbort, []driver.Span{{Through: "step-0"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(part1[0].Items) == 3 &&
+		part1[0].Items[0].ID == "step-0" &&
+		part1[0].Items[1].Thinking == "let me try" &&
+		part1[0].Items[2].ID == "t1" && part1[0].Items[2].Error, part1[0].Items)
+
+	part2, err := st.ReadProjectedSpans(t.Context(), kAbort, []driver.Span{{After: "step-0"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(part2[0].Items) == 2 &&
+		part2[0].Items[0].ID == "step-3" &&
+		part2[0].Items[1].ID == "step-4-text", part2[0].Items)
+
+	// Missing trajectory_meta row, mismatched cascade_id, wrong source, and CWD conflict must all fail closed.
+	dbNoMeta := createConvDB(t, root, "conv-nometa", "/proj/ok", 17, true)
+	_, err = dbNoMeta.Exec(`DELETE FROM trajectory_meta`)
+	require.NoError(t, err)
+	require.NoError(t, dbNoMeta.Close())
+	kNoMeta, _ := sc.Key("conv-nometa")
+	_, err = st.ReadHistory(t.Context(), kNoMeta, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	dbBadID := createConvDB(t, root, "conv-badid", "/proj/ok", 17, true)
+	_, err = dbBadID.Exec(`UPDATE trajectory_meta SET cascade_id = 'other-id'`)
+	require.NoError(t, err)
+	require.NoError(t, dbBadID.Close())
+	kBadID, _ := sc.Key("conv-badid")
+	_, err = st.VerifySession(t.Context(), kBadID, "/proj/ok")
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	createConvDB(t, root, "conv-badsrc", "/proj/ok", 99, false)
+	kBadSrc, _ := sc.Key("conv-badsrc")
+	err = st.ProbeMetadata(t.Context(), kBadSrc)
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	// Late tool step resolving a tool declared before decodeFromIdx must not duplicate
+	// during incremental Span{After: ...} reads.
+	dbLate := createConvDB(t, root, "conv-late-tool", "/proj/ok", 17, true)
+	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("turn 1"))
+	require.NoError(t, err)
+	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 3, ?)`,
+		makePlannerStep("", "", makeToolCallMeta("c-pre", "run_command", `{"cmd":"ls"}`)))
+	require.NoError(t, err)
+	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("", "working"))
+	require.NoError(t, err)
+	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 14, 3, ?)`, makeUserStep("turn 2"))
+	require.NoError(t, err)
+	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (4, 132, 3, ?)`,
+		makeToolStep("c-pre", "run_command", "", "late-done", 3))
+	require.NoError(t, err)
+	require.NoError(t, dbLate.Close())
+
+	kLate, _ := sc.Key("conv-late-tool")
+	incLate, err := st.ReadProjectedSpans(t.Context(), kLate, []driver.Span{{After: "step-2-text"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(incLate[0].Items) == 1 && incLate[0].Items[0].ID == "step-3", incLate[0].Items)
+
+	// Child present only in conversation_parents (without conversation_summaries row) must be filtered out.
+	createConvDB(t, root, "conv-parent-only", "/proj/ok", 17, false)
+	createConvDB(t, root, "conv-conflict", "/proj/blob", 17, false)
+	sdb := createSummariesDB(t, root)
+	_, err = sdb.Exec(`CREATE TABLE conversation_parents (conversation_id text PRIMARY KEY, parent_id text)`)
+	require.NoError(t, err)
+	_, err = sdb.Exec(`INSERT INTO conversation_parents VALUES ('conv-parent-only', 'conv-abort')`)
+	require.NoError(t, err)
+	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, not_fully_idle) VALUES
+		('conv-abort', 'Abort Title', '["file:///proj/ok"]', '17', 0),
+		('conv-conflict', 'Bad CWD', '["file:///proj/other"]', '17', 0)`)
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	kParentOnly, _ := sc.Key("conv-parent-only")
+	require.That(t, errors.Is(st.ProbeMetadata(t.Context(), kParentOnly), driver.ErrNotFound), "parent-only child must be ErrNotFound")
+
+	kConflict, _ := sc.Key("conv-conflict")
+	_, err = st.ReadHistory(t.Context(), kConflict, driver.Span{})
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	// VerifySession enforces expected CWD and returns title when consistent.
+	title, err := st.VerifySession(t.Context(), kAbort, "/proj/ok")
+	require.NoError(t, err)
+	require.That(t, title == "Abort Title", title)
+	_, err = st.VerifySession(t.Context(), kAbort, "/proj/wrong")
+	require.That(t, errors.Is(err, driver.ErrHistory), err)
+
+	// WalkMetadata visits only valid top-level CLI conversations and ProbeMetadata matches.
+	var walked []string
+	err = st.WalkMetadata(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+		walked = append(walked, m.Key.ID)
+		return nil
+	})
+	require.NoError(t, err)
+	require.That(t, strings.Join(walked, ",") == "conv-abort,conv-late-tool", walked)
+	require.NoError(t, st.ProbeMetadata(t.Context(), kAbort))
+	require.That(t, errors.Is(st.ProbeMetadata(t.Context(), kConflict), driver.ErrHistory), "conflict probe must fail")
+}

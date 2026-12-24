@@ -6,6 +6,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -21,6 +22,18 @@ type routeExecution struct {
 	wasBusy        bool
 	preflightRetry *preflightRetry
 	notice         *turnNotice
+}
+
+// activeRequestOp returns the operation ID of an in-flight request-terminal
+// prompt on w once it has crossed the dispatch permit boundary.
+func (r *routeState) activeRequestOp(w *execution.Session) string {
+	if w == nil || r.writer != w || !w.CanStartRequest() || r.sending == nil {
+		return ""
+	}
+	if r.sending.dispatch != dispatchAwaitReceipt && r.sending.dispatch != dispatchAwaitRequest {
+		return ""
+	}
+	return r.sending.op.ID
 }
 
 // Keep native work separate from receipt writes. A finished turn may

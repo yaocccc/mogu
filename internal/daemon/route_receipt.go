@@ -78,6 +78,109 @@ func (h *handle) routeNotWritten(j *routeInput, reason string) {
 	h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, reason)
 }
 
+// handleRequestStarted separates request-terminal submission waiting from
+// long-turn observation. Writing the prompt keeps the ledger at send_attempting
+// until the native terminal response arrives on sub.Done.
+func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub driver.RequestSubmission, err error) {
+	if h.routes.sending != j || j.dispatch != dispatchAwaitReceipt || h.routes.writer != w || h.routes.epoch != w.Source().Epoch {
+		return
+	}
+	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
+		j.dispatch = dispatchAwaitRequest
+		h.routes.active, h.routes.activeThinking = j.op.Route, j.op.Thinking
+		if j.op.Intent == "next" {
+			h.state.Model = session.ModelInfo{}
+		}
+		h.beginWork()
+		h.replayDisplay()
+		h.publish()
+		j.respond(statusOf(j.op), nil)
+		h.ops.Go(func() {
+			select {
+			case out, ok := <-sub.Done:
+				if !ok {
+					out = driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
+				}
+				h.post(func() { h.finishRequest(j, w, out) })
+			case <-h.done:
+			case <-h.s.ctx.Done():
+			}
+		})
+		return
+	}
+	h.finishBound(j, w, driver.Receipt{State: sub.State.ImmediateDelivery()}, err)
+}
+
+func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.RequestOutcome) {
+	if h.routes.sending != j || j.dispatch != dispatchAwaitRequest || h.routes.writer != w || h.routes.epoch != w.Source().Epoch {
+		return
+	}
+	j.endPreflight()
+	h.routes.sending = nil
+	h.routes.queue.releaseHeld(j)
+	h.endRouteWork()
+	h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.TurnEnded, OperationID: j.op.ID, Outcome: out.Outcome})
+	switch out.State {
+	case driver.NotWritten, driver.Rejected:
+		h.routes.discardUnacceptedDisplay()
+		h.dropNotice(j.op.ID)
+		h.routes.paused = true
+		_ = h.writeTerminal(j, "failed", "", cmp.Or(out.Reason, "not_accepted"))
+	case driver.Accepted:
+		if h.file != "" {
+			h.s.changed()
+			h.requestGit()
+		}
+		h.routes.history.queue("")
+		if err := h.advance(j, "accepted", "", ""); err != nil {
+			// Only persistence is pending. There is no running turn to attach.
+			outcome := out.Outcome
+			h.routes.acceptedDebt = &acceptedDebt{
+				op: j.op, mode: lostReceipt, requestOutcome: &outcome,
+				retryBackoff: retryBackoff{retry: time.After(time.Second)},
+			}
+			h.routes.paused = true
+		} else {
+			h.finishRequestAccepted(j, out.Outcome)
+		}
+	default:
+		h.routes.discardUnacceptedDisplay()
+		h.dropNotice(j.op.ID)
+		h.routes.paused = true
+		_ = h.writeTerminal(j, "unknown", "", cmp.Or(out.Reason, "delivery_unknown"))
+	}
+	j.respond(statusOf(j.op), nil)
+	h.publish()
+	h.pumpRoute()
+}
+
+func terminalOutcome(outcome driver.TurnOutcome) (to, reason string, pause bool) {
+	switch outcome {
+	case driver.TurnCompleted:
+		return "completed", "", false
+	case driver.TurnFailed:
+		return "failed", "turn_failed", true
+	case driver.TurnInterrupted:
+		return "failed", "interrupted", true
+	default:
+		return "accepted", "terminal_unknown", true
+	}
+}
+
+func (h *handle) finishRequestAccepted(j *routeInput, outcome driver.TurnOutcome) {
+	if n := h.routes.notice; n != nil && n.op == j.op.ID {
+		n.observe(driver.Event{Kind: driver.TurnEnded, Outcome: outcome})
+	}
+	h.finishNotice(j.op.ID, "", outcome)
+	to, reason, pause := terminalOutcome(outcome)
+	if pause {
+		h.routes.paused = true
+	}
+	if h.writeTerminal(j, to, "", reason) != nil {
+		h.routes.paused = true
+	}
+}
+
 // A closed writer's callback can only supply evidence for its own send.
 // Never attach it to a live turn or repeat the submitter's reply.
 func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Receipt, err error) {
@@ -87,6 +190,11 @@ func (h *handle) finishBound(j *routeInput, w *execution.Session, r driver.Recei
 			reason = "preparation_failed"
 		} else if r.State == driver.NotWritten && errors.Is(err, driver.ErrSettingsUnconfirmed) {
 			reason = "settings_unconfirmed"
+			// A request can detect drift under the write gate, after its
+			// readback already consumed the settings fence.
+			if h.creation == nil && w.CanStartRequest() {
+				h.invalidateRouteSettings(h.s.index.FenceSettings(h.s.ctx, h.logicalID, j.member.Key))
+			}
 		}
 		h.finishRoute(j, r, reason)
 		if r.State == driver.NotWritten && h.file != "" && writerIdentityLost(err) {
@@ -177,6 +285,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	}
 	j.respond(statusOf(j.op), e)
 	h.publish()
+	h.drainTailHistory()
 }
 func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	ops := h.routes.turns[turn]
@@ -184,16 +293,9 @@ func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	if len(h.routes.turns) == 0 {
 		h.endRouteWork()
 	}
-	var to, reason string
-	switch outcome {
-	case driver.TurnCompleted:
-		to, reason = "completed", ""
-	case driver.TurnFailed:
-		to, reason, h.routes.paused = "failed", "turn_failed", true
-	case driver.TurnInterrupted:
-		to, reason, h.routes.paused = "failed", "interrupted", true
-	default:
-		to, reason, h.routes.paused = "accepted", "terminal_unknown", true
+	to, reason, pause := terminalOutcome(outcome)
+	if pause {
+		h.routes.paused = true
 	}
 	for _, o := range ops {
 		h.finishNotice(o.ID, turn, outcome)
@@ -273,6 +375,20 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
 	defer h.routes.discardUnacceptedDisplay()
+	// Preserve an already-delivered RequestRunner terminal verdict (even if EOF
+	// beat handleRequestStarted into the actor mailbox) before clearing notices.
+	if j, w := h.routes.sending, h.routes.writer; j != nil && w != nil && w.CanStartRequest() &&
+		(j.dispatch == dispatchAwaitRequest || j.dispatch == dispatchAwaitReceipt) {
+		if out, ok := w.InterruptRequest(j.op.ID); ok && out.State != driver.Unknown {
+			h.routes.paused = true
+			if j.dispatch == dispatchAwaitReceipt && out.State == driver.NotWritten {
+				h.finishBound(j, w, driver.Receipt{State: out.State}, out.Err)
+			} else {
+				j.dispatch = dispatchAwaitRequest
+				h.finishRequest(j, w, out)
+			}
+		}
+	}
 	h.routes.notice = nil
 	h.routes.settle = nil
 	if d := h.routes.acceptedDebt; d != nil && d.mode != awaitLateReceipt {

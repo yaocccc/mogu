@@ -47,7 +47,7 @@ func (s *Server) SessionRefreshIdle(id string) bool {
 	}
 	idle, ok := askActor(s.ctx, h, func() bool {
 		r := &h.routes
-		return r.history.phase == historyIdle && h.pendingHistorySeq == 0
+		return r.history == (historyRead{}) && h.pendingHistorySeq == 0
 	})
 	return ok && idle
 }

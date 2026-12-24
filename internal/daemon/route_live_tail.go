@@ -20,7 +20,9 @@ const (
 type livePart struct {
 	base, rows, bytes int
 	turn, title       string
-	through           string // verified terminal handoff, never set by a retry start
+	through           string   // verified terminal handoff, never set by a retry start
+	prompt            [32]byte // ephemeral request prompt match, not delivery evidence
+	promptSeen        bool
 	interrupted       bool
 	scoped            bool
 }
@@ -101,6 +103,7 @@ func (l *routeLive) setFrame(in *driver.LiveFrame, stable int) {
 		f.Items = rows[:n]
 	}
 	p.rows, p.turn, p.title = 0, l.displayTurn, in.Title
+	p.prompt = in.PromptDigest
 	p.bytes = len(p.title) + len(p.turn)
 	for _, v := range in.Items {
 		if p.scoped && p.turn != "" && v.ID != "" && v.ToolID == "" && v.Role != "tool" {

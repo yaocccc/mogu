@@ -18,7 +18,7 @@ type routeTrust struct {
 }
 
 func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
-	r, action := h.interaction.receive(w, ev, h.dialogTrust)
+	r, action := h.interaction.receive(w, ev, h.routes.activeRequestOp(w), h.dialogTrust)
 	switch action {
 	case dialogWithdraw:
 		h.publish()
