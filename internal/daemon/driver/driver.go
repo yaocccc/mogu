@@ -41,11 +41,10 @@ type RouteModel struct {
 	Images   bool
 }
 
-type RouteCatalog interface {
-	RouteModels(context.Context, string) ([]RouteModel, error)
-}
-
-// LiveCatalog queries an already-owned binding; it must not start a process.
+// LiveCatalog is an optional Binding capability that queries selectable models
+// from an already-owned binding without starting a process. When implemented,
+// live model checks use LiveModels exclusively and never fall back to cold
+// Driver.Models on failure. When omitted, live checks fall back to Driver.Models.
 type LiveCatalog interface {
 	LiveModels(context.Context, *ModelList) ([]RouteModel, error)
 }
@@ -99,7 +98,10 @@ type LiveHistoryReader interface {
 }
 type Driver interface {
 	HistoryReader
-	Models(ctx context.Context, cwd string) ([]Model, error)
+	// Namespace returns the stable native storage scope used in NativeKey.Namespace
+	// and route hashing. Writable backends must return a non-empty namespace.
+	Namespace() string
+	Models(ctx context.Context, cwd string) ([]RouteModel, error)
 	Discover(ctx context.Context, cursor string) (Page, error)
 	Open(context.Context, OpenRequest) (Binding, error)
 }
@@ -189,6 +191,11 @@ const (
 	Handled Disposition = "handled" // completed without a turn
 )
 
+// Receipt carries the adapter's delivery evidence for one Send call.
+// When State == Accepted and Disposition == Started, keyed backends (default
+// ExecutionPolicy{UnkeyedTurns: false}) must return a non-empty TurnID matching
+// TurnEnded.TurnID; unkeyed backends (UnkeyedTurns: true) may leave TurnID empty
+// only when pairing admitted TurnStarted/TurnEnded edges and implementing IdleChecker.
 type Receipt struct {
 	State             Delivery
 	Disposition       Disposition
@@ -241,11 +248,15 @@ type Event struct {
 	Seq                  uint64
 	Kind                 EventKind
 	TurnID, ItemID, Text string
-	FallbackName         bool        // NameUpdated from automatic naming; never supersedes an alias
-	Outcome              TurnOutcome // native evidence at TurnEnded; empty if unknown
-	HistoryFingerprint   string      // optional verified prefix for HistoryStable
-	Dialog               *Dialog     // ApprovalRequested / ApprovalEnded only
-	Display              *DisplayUpdate
+	FallbackName         bool // NameUpdated from automatic naming; never supersedes an alias
+	// Outcome is the structured terminal verdict at TurnEnded (TurnCompleted,
+	// TurnFailed, TurnInterrupted, or NoTurnEvidence when evidence is
+	// insufficient). Text is display/diagnostic metadata only and never decides
+	// turn success or failure.
+	Outcome            TurnOutcome
+	HistoryFingerprint string  // optional verified prefix for HistoryStable
+	Dialog             *Dialog // ApprovalRequested / ApprovalEnded only
+	Display            *DisplayUpdate
 	// Live and State are display snapshots, never delivery receipts or
 	// evidence of native acceptance. Nil leaves the snapshot unchanged.
 	Live  *LiveFrame

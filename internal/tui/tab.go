@@ -199,15 +199,14 @@ func (s *daemonScope) newEditor() *tab {
 	return firstMatch(s.tabs, func(t *tab) bool { return t.unlisted() && !t.slashInput })
 }
 
-// Show a draft marker only for actual changes, not for opening New or
-// receiving a model preview.
+// Only actual composer input counts as a draft (images require [imageN] markers in the editor).
 func (t *tab) hasDraft() bool {
-	return t.editor.Value() != "" || len(t.images) != 0 || t.projectCwd != "" || t.draftRoute != "" || t.draftThinking != ""
+	return strings.TrimSpace(t.editor.Value()) != ""
 }
 
 // Only an unused editor can be repurposed for an existing session.
 func (t *tab) empty() bool {
-	return t.unlisted() && !t.hasDraft() && t.pasting == 0 && t.pendingPlugin == nil
+	return t.unlisted() && !t.hasDraft() && len(t.images) == 0 && t.projectCwd == "" && t.draftRoute == "" && t.draftThinking == "" && t.pasting == 0 && t.pendingPlugin == nil
 }
 
 // offline reports a tab without a running backend: a draft, or a cold or failed
@@ -262,8 +261,16 @@ func (t *tab) echoDelivered() bool {
 func (t *tab) setDraft(text string) {
 	t.comp = completion{}
 	t.editor.SetValue(text)
-	if strings.TrimSpace(text) == "" {
-		t.handoffDraft = false
+	t.clearHandoffIfEmpty()
+}
+
+func (t *tab) clearHandoffIfEmpty() {
+	if strings.TrimSpace(t.editor.Value()) != "" {
+		return
+	}
+	t.handoffDraft = false
+	if t.draftOnly() && !t.sending && !t.creating {
+		t.handoffBackend = ""
 	}
 }
 

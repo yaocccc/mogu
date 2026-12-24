@@ -423,7 +423,7 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 				ctxCanceled.Add(1)
 				return nil, ctx.Err()
 			}
-			return f.d.Fake.RouteModels(ctx, f.cwd)
+			return f.d.Fake.Models(ctx, f.cwd)
 		})
 
 		// Queue initial 8 inputs, then enqueue q9..q11 as earlier heads are cancelled (> 8 probe slots).
@@ -507,7 +507,7 @@ func TestUnifiedQueueCancelPreflightDoesNotExhaustModelProbes(t *testing.T) {
 				<-unblockStuck
 				return nil, errors.New("late abandoned probe error")
 			}
-			return f.d.Fake.RouteModels(ctx, f.cwd)
+			return f.d.Fake.Models(ctx, f.cwd)
 		})
 
 		// Queue q1..q8, settle run so q1 starts the stuck LiveModels probe.
@@ -600,7 +600,7 @@ func TestUnifiedQueueWriterClosedOrAbortedDuringReadOnlyPreflight(t *testing.T) 
 				<-release
 				return nil, driver.ErrClosed
 			}
-			return f.d.Fake.RouteModels(ctx, f.cwd)
+			return f.d.Fake.Models(ctx, f.cwd)
 		})
 
 		f.settleTurn(t, "run")
@@ -788,9 +788,9 @@ func TestUnifiedQueueCancelOnlyHeadAutoDispatchesNext(t *testing.T) {
 			entered <- struct{}{}
 			// Keep the first probe exiting slowly (ignoring ctx.Done) until q2 is submitted.
 			<-release
-			return f.d.Fake.RouteModels(context.Background(), f.cwd)
+			return f.d.Fake.Models(context.Background(), f.cwd)
 		}
-		return f.d.Fake.RouteModels(ctx, f.cwd)
+		return f.d.Fake.Models(ctx, f.cwd)
 	})
 
 	f.settleTurn(t, "run")
@@ -961,6 +961,15 @@ func TestUnifiedQueueStaleCheckNextCannotPolluteNewAttempt(t *testing.T) {
 			// Release CheckNext #1 and capture its EXACT actor callback closure off h.inbox.
 			unblock1()
 			staleCheck1 := nextCodexPost(t, h)
+
+			// Wait for LiveModels #1's probe goroutine to release its slot so
+			// resumeQueue dispatches LiveModels #2 immediately instead of arming
+			// preflightWake.
+			probeDeadline := time.Now().Add(3 * time.Second)
+			for h.routes.preflightProbes.Load() != 0 && time.Now().Before(probeDeadline) {
+				time.Sleep(time.Millisecond)
+			}
+			require.That(t, h.routes.preflightProbes.Load() == 0, "LiveModels #1 probe slot did not clear")
 
 			// Resume q1 on the SAME writer & epoch=1: step LiveModels #2 so q1 blocks in CheckNext #2.
 			require.NoError(t, h.resumeQueue(func() error { return idx.CheckTail(ctx, row.ID) }))
@@ -1137,7 +1146,7 @@ func TestUnifiedQueuePreflightProbesRegisteredBeforeCatalogContext(t *testing.T)
 		if ctx.Err() != nil {
 			cancelledLiveCalls.Add(1)
 		}
-		return f.d.Fake.RouteModels(context.Background(), f.cwd)
+		return f.d.Fake.Models(context.Background(), f.cwd)
 	})
 
 	for i := 1; i <= 8; i++ {
@@ -1329,7 +1338,7 @@ func TestUnifiedQueueAbortBeforeWritePreservesHeadAcrossErrors(t *testing.T) {
 				<-release
 				return nil, context.Canceled
 			}
-			return f.d.Fake.RouteModels(ctx, f.cwd)
+			return f.d.Fake.Models(ctx, f.cwd)
 		})
 
 		f.settleTurn(t, "run")
@@ -1446,7 +1455,7 @@ func TestUnifiedQueueInterruptPreflightLedgerFailureRecovery(t *testing.T) {
 						<-ctx.Done()
 						return nil, ctx.Err()
 					}
-					return f.d.Fake.RouteModels(ctx, f.cwd)
+					return f.d.Fake.Models(ctx, f.cwd)
 				})
 			}
 
@@ -1666,7 +1675,7 @@ func TestUnifiedQueueAbortLiveModelsIdentityPriority(t *testing.T) {
 					<-release
 					return nil, tc.err
 				}
-				return f.d.Fake.RouteModels(ctx, f.cwd)
+				return f.d.Fake.Models(ctx, f.cwd)
 			})
 
 			f.settleTurn(t, "run")

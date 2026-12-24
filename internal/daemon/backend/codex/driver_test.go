@@ -214,7 +214,7 @@ func TestNativeCatalogAndExecution(t *testing.T) {
 	r := setup(t)
 	r.config(t, `{"pageSize":1,"historyMode":"paginated","partialTurns":true}`)
 	ctx := t.Context()
-	ms, e := r.d.RouteModels(ctx, r.cwd)
+	ms, e := r.d.Models(ctx, r.cwd)
 	require.That(t, e == nil && len(ms) == 2 && ms[0].Default && !ms[1].Default && r.count(t, "model/list") == 2 && r.count(t, "create") == 0, ms, e)
 	b := r.open(t, nil)
 	k := b.Source().Key
@@ -229,7 +229,7 @@ func TestNativeCatalogAndExecution(t *testing.T) {
 	ev := waitKind(t, b, driver.MessageUpdated)
 	require.That(t, ev.TurnID == rec.TurnID, ev)
 	end := waitKind(t, b, driver.TurnEnded)
-	require.That(t, end.Text == "", end)
+	require.That(t, end.Outcome == driver.TurnCompleted && end.Text == "", end)
 	hist, e := r.d.ReadHistory(ctx, k, driver.Span{})
 	require.That(t, e == nil && len(hist.Records) == 2 && hist.Records[0].Text == "hello" && hist.Records[1].Text == "fixture answer", hist, e)
 	require.That(t, r.count(t, "thread/items/list") != 0 && r.count(t, "thread/resume") == 0 && r.count(t, "turn/start") == 1, "wrong native method counts")
@@ -281,7 +281,7 @@ func TestNativeSteerAbortUnknown(t *testing.T) {
 	require.That(t, e == nil && got.TurnID == rec.TurnID, got, e)
 	require.NoError(t, b.Stop(ctx))
 	ev := waitKind(t, b, driver.TurnEnded)
-	require.That(t, ev.TurnID == rec.TurnID && ev.Text == "interrupted", ev)
+	require.That(t, ev.TurnID == rec.TurnID && ev.Outcome == driver.TurnInterrupted, ev)
 	r.config(t, `{"lostTurnAck":true}`)
 	in.Intent = "next"
 	lost, e := b.Send(ctx, in)

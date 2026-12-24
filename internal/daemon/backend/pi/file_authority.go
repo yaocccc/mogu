@@ -19,7 +19,7 @@ func (d *Driver) SessionPath(path string, missingOK bool) (string, error) {
 		return "", &proto.Error{Code: proto.CodeBadRequest, Message: "expected absolute session .jsonl path"}
 	}
 	path = filepath.Clean(path)
-	rel, err := filepath.Rel(d.DiscoveryNamespace(), path)
+	rel, err := filepath.Rel(d.Namespace(), path)
 	if err != nil || !filepath.IsLocal(rel) || rel == "." {
 		return "", &proto.Error{Code: proto.CodeBadRequest, Message: "file outside sessions directory"}
 	}
@@ -42,7 +42,7 @@ func (d *Driver) ReadFileHeader(rel string) (id, cwd string, err error) {
 	if !validRelative(rel) {
 		return "", "", driver.ErrHistory
 	}
-	h, err := pisession.ReadHeader(filepath.Join(d.DiscoveryNamespace(), rel), "")
+	h, err := pisession.ReadHeader(filepath.Join(d.Namespace(), rel), "")
 	return h.ID, h.Cwd, err
 }
 
@@ -53,7 +53,7 @@ func (d *Driver) InspectFileMutation(k driver.NativeKey, selected session.Mutati
 	if err != nil {
 		return nil, err
 	}
-	f, err := pisession.InspectSelectedMutationFile(filepath.Join(d.DiscoveryNamespace(), rel), k.ID, selected)
+	f, err := pisession.InspectSelectedMutationFile(filepath.Join(d.Namespace(), rel), k.ID, selected)
 	if err != nil {
 		return nil, err
 	}

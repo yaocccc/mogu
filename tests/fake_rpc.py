@@ -679,7 +679,7 @@ try:
             call = entry('assistant', [{'type': 'toolCall', 'id': 'dangling-1', 'name': 'bash', 'arguments': {'command': 'fixture only'}}], stopReason='toolUse')
             emit({'type': 'message_end', 'message': call['message']})
             BUSY = False
-            emit({'type': 'agent_settled'})
+            emit({'type': 'agent_settled', 'aborted': True})
             data = {'disposition': 'started'}
         elif typ == 'prompt' and c['message'] == '/ask':
             pending_prompt = c['id']

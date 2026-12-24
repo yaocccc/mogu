@@ -163,7 +163,11 @@ func (h *handle) watchRoute(w *execution.Session) {
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.UserUpdated || ev.Kind == driver.HistoryStable || ev.Kind == driver.TurnEnded {
 					h.probeDraft()
 				}
-				if n := h.routes.notice; n != nil {
+				r := &h.routes
+				unkeyed := ev.TurnID == "" && policy.UnkeyedTurns
+				_, unkeyedEarlyEnded := r.earlyEnd[""]
+				unkeyedSettling := r.settle != nil || policy.UnkeyedTurns && unkeyedEarlyEnded
+				if n := r.notice; n != nil && !unkeyedSettling && !(unkeyed && ev.Kind == driver.TurnEnded && !r.unkeyedStarted) {
 					n.observe(ev)
 				}
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnDiagnostic ||
@@ -176,14 +180,12 @@ func (h *handle) watchRoute(w *execution.Session) {
 				}
 				// Preflight reserves sending before dispatch. An unrelated
 				// turn during those reads cannot supply this prompt's start or end.
-				r := &h.routes
-				unkeyed := ev.TurnID == "" && policy.UnkeyedTurns
-				pending := unkeyed && (r.sending != nil && r.sending.dispatch == dispatchAwaitReceipt || r.acceptedFor(w, ""))
+				pending := unkeyed && !unkeyedSettling && (r.sending != nil && r.sending.dispatch == dispatchAwaitReceipt || r.acceptedFor(w, ""))
 				switch ev.Kind {
 				case driver.ApprovalRequested, driver.ApprovalEnded:
 					h.routeDialogEvent(w, ev)
 				case driver.TurnStarted:
-					if unkeyed && (pending || len(r.turns[""]) > 0) {
+					if unkeyed && !unkeyedSettling && (pending || len(r.turns[""]) > 0) {
 						h.routes.unkeyedStarted = true
 					}
 					if display {
@@ -204,12 +206,12 @@ func (h *handle) watchRoute(w *execution.Session) {
 					// A keyed end may cover both already accepted operations and
 					// a steer still awaiting its receipt. Correlate the latter by ACK.
 					if ev.TurnID != "" && r.awaitingReceipt() || pending && len(r.turns[""]) == 0 {
-						if len(h.routes.earlyEnd) < 16 {
-							maputil.Put(&h.routes.earlyEnd, ev.TurnID, ev.Text == "")
+						if _, exists := h.routes.earlyEnd[ev.TurnID]; !exists && len(h.routes.earlyEnd) < 16 {
+							maputil.Put(&h.routes.earlyEnd, ev.TurnID, ev.Outcome)
 						}
 					}
 					if len(h.routes.turns[ev.TurnID]) > 0 {
-						h.settleRouteTurn(w, ev.TurnID, ev.Text == "")
+						h.settleRouteTurn(w, ev.TurnID, ev.Outcome)
 					}
 				case driver.HistoryStable:
 					h.finishDisplay(ev)

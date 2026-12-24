@@ -17,10 +17,17 @@ import (
 // ReadHistory or Open is a test failure (nil receiver), not a silent no-op.
 type scanDriver struct {
 	driver.Driver
+	ns    string
 	page  func(context.Context, string) (driver.Page, error)
 	probe func(context.Context, driver.NativeKey) error
 }
 
+func (d *scanDriver) Namespace() string {
+	if d.ns != "" {
+		return d.ns
+	}
+	return "ns"
+}
 func (d *scanDriver) Discover(c context.Context, t string) (driver.Page, error) { return d.page(c, t) }
 func (d *scanDriver) ProbeMetadata(c context.Context, k driver.NativeKey) error { return d.probe(c, k) }
 func scanRegistry(t *testing.T, ds ...*scanDriver) *driver.Registry {
@@ -199,4 +206,99 @@ func TestMultiBackendScannerRecovers(t *testing.T) {
 	wait()
 	x = s.Status()[0]
 	require.That(t, x.Complete && x.State == "available", x)
+}
+
+type nsScanDriver struct {
+	scanDriver
+	ns string
+}
+
+func (d *nsScanDriver) Namespace() string { return d.ns }
+
+func TestScannerRejectsMismatchedOrEmptyNamespace(t *testing.T) {
+	for _, tc := range []struct {
+		name, driverNS, keyNS string
+		emptyPage             bool
+	}{
+		{"empty-driver-ns", "", "ns", false},
+		{"empty-driver-ns-empty-discover", "", "", true},
+		{"mismatched-key-ns", "declared", "other", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testStore(t, "")
+			existing := native("old-ns", "existing", "/p")
+			if tc.emptyPage {
+				observe(t, st, "inst", existing)
+			}
+			discovered, probed := 0, 0
+			d := &nsScanDriver{
+				ns: tc.driverNS,
+				scanDriver: scanDriver{
+					page: func(context.Context, string) (driver.Page, error) {
+						discovered++
+						if tc.emptyPage {
+							return driver.Page{}, nil
+						}
+						return driver.Page{Entries: []driver.Metadata{native(tc.keyNS, "a", "/p")}}, nil
+					},
+					probe: func(context.Context, driver.NativeKey) error {
+						probed++
+						return driver.ErrNotFound
+					},
+				},
+			}
+			r, err := driver.NewRegistry(driver.Instance{ID: "inst", Kind: "test", Driver: d})
+			require.NoError(t, err)
+			s := NewScanner(r, st, nil)
+			err = s.scan(t.Context(), r.Instances()[0], nil, func() { t.Fatal("unexpected change") })
+			require.That(t, errors.Is(err, driver.ErrHistory), err)
+			if tc.emptyPage {
+				require.That(t, discovered == 0 && probed == 0, discovered, probed)
+				l, err := st.Resolve(t.Context(), existing.Key)
+				require.NoError(t, err)
+				ref, err := st.NativeRef(t.Context(), l.ID)
+				require.That(t, err == nil && ref.Availability == "available", ref, err)
+			} else {
+				require.That(t, len(listing(t, st, "", false)) == 0, "unexpected indexed row")
+			}
+		})
+	}
+}
+
+func TestScannerOnlyScansDeclaredNamespace(t *testing.T) {
+	ctx := t.Context()
+	st := testStore(t, "")
+	oldEntry := native("old-ns", "old-1", "/p")
+	curEntry := native("new-ns", "cur-1", "/p")
+	observe(t, st, "inst", oldEntry)
+	observe(t, st, "inst", curEntry)
+
+	var probed []driver.NativeKey
+	d := &nsScanDriver{
+		ns: "new-ns",
+		scanDriver: scanDriver{
+			page: func(context.Context, string) (driver.Page, error) {
+				return driver.Page{}, nil
+			},
+			probe: func(_ context.Context, k driver.NativeKey) error {
+				probed = append(probed, k)
+				return driver.ErrNotFound
+			},
+		},
+	}
+	r, err := driver.NewRegistry(driver.Instance{ID: "inst", Kind: "test", Driver: d})
+	require.NoError(t, err)
+	s := NewScanner(r, st, nil)
+	require.NoError(t, s.scan(ctx, r.Instances()[0], nil, func() {}))
+	require.That(t, len(probed) == 1 && probed[0] == curEntry.Key, "probed outside declared namespace", probed)
+
+	oldLogical, err := st.Resolve(ctx, oldEntry.Key)
+	require.NoError(t, err)
+	oldRef, err := st.NativeRef(ctx, oldLogical.ID)
+	require.That(t, err == nil && oldRef.Availability == "available", "old namespace mutated", oldRef, err)
+
+	curLogical, err := st.Resolve(ctx, curEntry.Key)
+	require.NoError(t, err)
+	curRef, err := st.NativeRef(ctx, curLogical.ID)
+	require.That(t, err == nil && curRef.Availability == "missing", "declared namespace not marked missing", curRef, err)
 }

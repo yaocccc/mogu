@@ -33,6 +33,10 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 		f := fixture(t)
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
+		ns := f.Driver.Namespace()
+		if ns == "" || ns != f.Key.Namespace || ns != f.Missing.Namespace {
+			t.Fatalf("unstable or empty namespace: driver=%q key=%q missing=%q", ns, f.Key.Namespace, f.Missing.Namespace)
+		}
 		h, err := f.Driver.ReadHistory(ctx, f.Key, driver.Span{})
 		if err != nil {
 			t.Fatal(err)
@@ -77,6 +81,13 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 				t.Fatalf("live history mismatch: got %+v want through=%q text=%q", live, h.Through, f.Text)
 			}
 		}
+		if liveCatalog, ok := b.(driver.LiveCatalog); ok {
+			rows, err := liveCatalog.LiveModels(ctx, nil)
+			if err != nil {
+				t.Fatalf("LiveModels: %v", err)
+			}
+			assertValidRouteModels(t, "LiveModels", rows)
+		}
 		var r driver.Receipt
 		in := driver.Input{OperationID: "contract-op", Text: "hello"}
 		if wb, ok := b.(driver.WriteBarrier); ok {
@@ -93,8 +104,21 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 		if err != nil || r.State != driver.Accepted {
 			t.Fatalf("send: %v, %v", r.State, err)
 		}
+		unkeyed := false
+		if ep, ok := f.Driver.(driver.ExecutionPolicyProvider); ok {
+			unkeyed = ep.ExecutionPolicy().UnkeyedTurns
+		}
 		switch r.Disposition {
-		case driver.Started, driver.Handled:
+		case driver.Handled:
+		case driver.Started:
+			if !unkeyed && r.TurnID == "" {
+				t.Fatalf("keyed accepted send missing TurnID: %+v", r)
+			}
+			if unkeyed {
+				if _, ok := b.(driver.IdleChecker); !ok {
+					t.Fatal("unkeyed turns require binding to implement driver.IdleChecker")
+				}
+			}
 		default:
 			t.Fatalf("accepted send missing disposition: %+v", r)
 		}
@@ -118,8 +142,8 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 			t.Fatal(err)
 		}
 		defer b.Close()
-		if b.Source().Key == f.Key || b.Source().Key.ID == "" || b.Source().Epoch != 2 {
-			t.Fatal("create did not allocate a new identity")
+		if b.Source().Key == f.Key || b.Source().Key.ID == "" || b.Source().Key.Namespace != f.Driver.Namespace() || b.Source().Epoch != 2 {
+			t.Fatal("create did not allocate a new identity in driver namespace")
 		}
 		var lastSeq uint64
 		select {
@@ -167,6 +191,11 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 				t.Fatal("ReadLiveHistory after close succeeded")
 			}
 		}
+		if liveCatalog, ok := b.(driver.LiveCatalog); ok {
+			if _, err := liveCatalog.LiveModels(ctx, nil); err == nil {
+				t.Fatal("LiveModels after close succeeded")
+			}
+		}
 	})
 	t.Run("missing-cold-session", func(t *testing.T) {
 		f := fixture(t)
@@ -186,6 +215,10 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 		f := fixture(t)
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
+		ns := f.Driver.Namespace()
+		if ns == "" {
+			t.Fatal("Driver.Namespace must be non-empty")
+		}
 		found := false
 		cursor := ""
 		for page := 0; page < 100; page++ {
@@ -194,6 +227,9 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 				t.Fatalf("Discover: %v", err)
 			}
 			for _, e := range p.Entries {
+				if e.Key.Namespace != ns {
+					t.Fatalf("discovered namespace mismatch: got %q want %q", e.Key.Namespace, ns)
+				}
 				if e.Key == f.Key {
 					if e.CWD != f.CWD {
 						t.Fatalf("discovered CWD mismatch: got %q want %q", e.CWD, f.CWD)
@@ -212,9 +248,11 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 		if !found {
 			t.Fatalf("Discover did not report seed key %+v", f.Key)
 		}
-		if _, err := f.Driver.Models(ctx, f.CWD); err != nil {
+		models, err := f.Driver.Models(ctx, f.CWD)
+		if err != nil {
 			t.Fatalf("Models: %v", err)
 		}
+		assertValidRouteModels(t, "Models", models)
 		if sr, ok := f.Driver.(driver.SpanReader); ok {
 			h, err := f.Driver.ReadHistory(ctx, f.Key, driver.Span{})
 			if err != nil {
@@ -334,7 +372,14 @@ func VerifyWriteBarrier(ctx context.Context, b driver.Binding, in driver.Input, 
 		return fmt.Errorf("SendWritten after barrier: state=%v err=%v", res.r.State, res.err)
 	}
 	switch res.r.Disposition {
-	case driver.Started, driver.Handled:
+	case driver.Handled:
+		return nil
+	case driver.Started:
+		if res.r.TurnID == "" {
+			if _, ok := b.(driver.IdleChecker); !ok {
+				return fmt.Errorf("accepted SendWritten without TurnID requires driver.IdleChecker: %+v", res.r)
+			}
+		}
 		return nil
 	default:
 		return fmt.Errorf("accepted SendWritten missing disposition: %+v", res.r)
@@ -355,9 +400,32 @@ func assertClosedEvents(t *testing.T, b driver.Binding, lastSeq uint64) {
 			if e.Source != src || e.Seq <= lastSeq {
 				t.Fatalf("invalid event attribution or order: prev=%d event=%+v wantSource=%+v", lastSeq, e, src)
 			}
+			if e.Kind == driver.TurnEnded {
+				switch e.Outcome {
+				case driver.NoTurnEvidence, driver.TurnCompleted, driver.TurnFailed, driver.TurnInterrupted:
+				default:
+					t.Fatalf("invalid TurnEnded outcome: %+v", e)
+				}
+			}
 			lastSeq = e.Seq
 		default:
 			t.Fatal("Events channel remained open after Close returned")
 		}
+	}
+}
+
+func assertValidRouteModels(t *testing.T, label string, rows []driver.RouteModel) {
+	t.Helper()
+	type modelID struct{ provider, id string }
+	seen := make(map[modelID]bool, len(rows))
+	for _, m := range rows {
+		if m.ID == "" {
+			t.Fatalf("%s returned empty model ID: %+v", label, m)
+		}
+		k := modelID{m.Provider, m.ID}
+		if seen[k] {
+			t.Fatalf("%s returned duplicate model %+v", label, k)
+		}
+		seen[k] = true
 	}
 }

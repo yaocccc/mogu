@@ -69,3 +69,35 @@ func TestIdleProofDetectsNewAlias(t *testing.T) {
 	_, err = f.d.AcquireIdle(t.Context(), f.k)
 	require.That(t, err != nil, "certified file with multiple links")
 }
+
+func TestIdleProofBranchEvidenceOutcomes(t *testing.T) {
+	cases := []struct {
+		stop string
+		want driver.TurnOutcome
+	}{
+		{"stop", driver.TurnCompleted},
+		{"length", driver.TurnCompleted},
+		{"error", driver.TurnFailed},
+		{"aborted", driver.TurnInterrupted},
+		{"toolUse", driver.TurnInterrupted},
+	}
+	for _, tc := range cases {
+		t.Run(tc.stop, func(t *testing.T) {
+			f := setup(t)
+			write(t, f.file,
+				hdr("seed-id", f.cwd),
+				map[string]any{"type": "message", "id": "u1", "parentId": "", "timestamp": "2026-01-01T00:00:01Z", "message": map[string]any{"role": "user", "content": "hi"}},
+				map[string]any{"type": "message", "id": "a1", "parentId": "u1", "timestamp": "2026-01-01T00:00:02Z", "message": map[string]any{"role": "assistant", "stopReason": tc.stop, "content": "reply"}},
+			)
+			p, err := f.d.AcquireIdle(t.Context(), f.k)
+			require.NoError(t, err)
+			defer p.Close()
+			bp, ok := p.(interface {
+				BranchEvidence() (driver.TurnOutcome, int64, int64, error)
+			})
+			require.That(t, ok, "idle proof missing BranchEvidence")
+			got, stamp, user, err := bp.BranchEvidence()
+			require.That(t, err == nil && got == tc.want && stamp > user && user > 0, got, tc.want, stamp, user, err)
+		})
+	}
+}

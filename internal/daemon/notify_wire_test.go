@@ -3,16 +3,20 @@
 package daemon_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
@@ -222,7 +226,11 @@ func TestNotifyPiTerminalEvidence(t *testing.T) {
 			case "unknown":
 				// An idle proof with no terminal assistant message is not a success.
 				e.control(t, info, `{"type":"agent_settled"}`)
-				e.await(t, "active", "completed")
+				waitFor(t, 3*time.Second, "terminal_unknown operation", func() bool {
+					op := e.op("active")
+					return op.State == "accepted" && op.Reason == "terminal_unknown"
+				})
+				require.That(t, e.w.snapshot(m.Session).Meta.QueuePaused, "queue not paused on unknown terminal")
 				events.quiet(t)
 				return
 			}
@@ -379,6 +387,212 @@ func TestNotifyCodexTerminal(t *testing.T) {
 				require.That(t, v.Error != nil && !strings.Contains(v.Error.Message, "SYNTHETIC_PRIVATE_DIAGNOSTIC"), v)
 			}
 			events.quiet(t)
+		})
+	}
+}
+
+type unkeyedEarlyDriver struct {
+	*drivertest.Fake
+	mu  sync.Mutex
+	raw driver.Binding
+}
+
+func (*unkeyedEarlyDriver) ExecutionPolicy() driver.ExecutionPolicy {
+	return driver.ExecutionPolicy{UnkeyedTurns: true}
+}
+
+func (d *unkeyedEarlyDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	b, err := d.Fake.Open(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	d.raw = b
+	d.mu.Unlock()
+	ch := make(chan driver.Event, 32)
+	go func() {
+		defer close(ch)
+		for ev := range b.Events() {
+			// Suppress Fake's synthetic keyed TurnStarted so the test controls
+			// exact unkeyed TurnStarted/TurnEnded boundaries, and strip any
+			// internal Fake TurnID on TurnEnded so daemon sees pure unkeyed events.
+			if ev.Kind == driver.TurnStarted && ev.TurnID != "" {
+				continue
+			}
+			if ev.Kind == driver.TurnEnded {
+				ev.TurnID = ""
+			}
+			ch <- ev
+		}
+	}()
+	return unkeyedEarlyBinding{Binding: b, events: ch}, nil
+}
+
+func (d *unkeyedEarlyDriver) rawBinding() driver.Binding {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.raw
+}
+
+type unkeyedEarlyBinding struct {
+	driver.Binding
+	events <-chan driver.Event
+}
+
+func (b unkeyedEarlyBinding) Events() <-chan driver.Event { return b.events }
+func (b unkeyedEarlyBinding) Send(ctx context.Context, in driver.Input) (driver.Receipt, error) {
+	r, err := b.Binding.Send(ctx, in)
+	r.TurnID = ""
+	return r, err
+}
+func (unkeyedEarlyBinding) ConfirmIdle(context.Context) (bool, error) { return true, nil }
+
+func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
+	cases := []struct {
+		name           string
+		firstOutcome   driver.TurnOutcome
+		secondOutcome  driver.TurnOutcome
+		wantState      string
+		wantReason     string
+		wantNotice     string
+		wantOutput     string
+		wantPaused     bool
+		wantDispatched bool
+	}{
+		{
+			name:          "failed-then-completed",
+			firstOutcome:  driver.TurnFailed,
+			secondOutcome: driver.TurnCompleted,
+			wantState:     "failed",
+			wantReason:    "turn_failed",
+			wantNotice:    "turn.failed",
+			wantPaused:    true,
+		},
+		{
+			name:          "unknown-then-completed",
+			firstOutcome:  driver.NoTurnEvidence,
+			secondOutcome: driver.TurnCompleted,
+			wantState:     "accepted",
+			wantReason:    "terminal_unknown",
+			wantPaused:    true,
+		},
+		{
+			name:           "completed-then-failed",
+			firstOutcome:   driver.TurnCompleted,
+			secondOutcome:  driver.TurnFailed,
+			wantState:      "completed",
+			wantNotice:     "turn.completed",
+			wantOutput:     "first answer",
+			wantDispatched: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd := t.TempDir()
+			state := filepath.Join(cwd, "state")
+			fk := drivertest.New(drivertest.Config{
+				Kind:        "fake",
+				Namespace:   "unkeyed-early",
+				RouteModels: []driver.RouteModel{{Model: driver.Model{Provider: "p", ID: "m1"}, Default: true}},
+			})
+			drv := &unkeyedEarlyDriver{Fake: fk}
+			reg, err := driver.NewRegistry(driver.Instance{ID: "unkeyed", Kind: "fake", Driver: drv, Health: driver.Ready})
+			require.NoError(t, err)
+			events := make(notifications, 16)
+			cfg := daemon.Config{
+				Token:       "secret",
+				Cwd:         cwd,
+				StateDir:    state,
+				Backends:    reg,
+				NoPlanUsage: true,
+				Plugins:     []string{notifierID},
+			}
+			events.install(t, &cfg)
+			writeTelegramChat(t, state, "123")
+			writeJSON(t, filepath.Join(state, proto.DaemonConfigFile), map[string]any{"plugins": cfg.Plugins})
+			f, _ := recoveryDaemon(t, cfg)
+			w := recoveryPeer(t, f)
+			observer := recoveryPeer(t, f)
+
+			pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+			route := pv.Routes[0].RouteID
+			opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+				Cwd: cwd, CreationID: "c1", RouteID: route,
+			})
+			h := opened.Session.Session
+			w.snapshot(h)
+			observer.snapshot(h)
+
+			gate := make(chan struct{})
+			entered := make(chan struct{}, 1)
+			fk.Plan("op-1", drivertest.Script{AfterAccept: drivertest.Gate{Entered: entered, Release: gate}})
+			reqID := w.send(proto.MethodSessionSubmit, proto.SubmitParams{
+				Session: h, RouteID: route, OperationID: "op-1", Intent: "next", Text: "first prompt",
+			})
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("op-1 not accepted")
+			}
+
+			// Queue a follower while op-1 is awaiting its native ACK.
+			op2 := callResult[proto.OperationStatus](observer, proto.MethodSessionSubmit, proto.SubmitParams{
+				Session: h, RouteID: route, OperationID: "op-2", Intent: "next", Text: "queued follow-up",
+			})
+			require.That(t, op2.State == "queued", op2)
+
+			raw := drv.rawBinding()
+			for _, ev := range []driver.Event{
+				// Run #1: belongs to op-1 (use Fake's internal turn-1 so Fake clears b.active;
+				// unkeyedEarlyDriver strips TurnID before forwarding to the daemon).
+				{Kind: driver.TurnStarted},
+				{Kind: driver.MessageUpdated, Text: "first answer", Display: &driver.DisplayUpdate{Finished: true, Failed: tc.firstOutcome != driver.TurnCompleted}},
+				{Kind: driver.TurnEnded, TurnID: "turn-1", Outcome: tc.firstOutcome},
+				// Run #2: subsequent unrelated native run before op-1's ACK returns.
+				{Kind: driver.TurnStarted},
+				{Kind: driver.MessageUpdated, Text: "later unrelated", Display: &driver.DisplayUpdate{Finished: true, Failed: tc.secondOutcome != driver.TurnCompleted}},
+				{Kind: driver.TurnEnded, Outcome: tc.secondOutcome},
+				// FIFO barrier ensuring all events above are processed before ACK release.
+				{Kind: driver.NameUpdated, Text: "barrier"},
+			} {
+				require.NoError(t, fk.Emit(raw, ev))
+			}
+			observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "barrier" })
+
+			close(gate)
+			var op1 proto.OperationStatus
+			require.That(t, w.wait(reqID, &op1) == nil, op1)
+
+			waitFor(t, 3*time.Second, "op-1 settled with first outcome", func() bool {
+				got := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-1"})
+				return got.State == tc.wantState && got.Reason == tc.wantReason
+			})
+
+			if tc.wantNotice != "" {
+				ev := events.next(t, tc.wantNotice)
+				require.That(t, ev.Turn != nil && ev.Turn.Input == "first prompt" && ev.Turn.Output == tc.wantOutput, ev)
+			}
+			events.quiet(t)
+
+			if tc.wantDispatched {
+				deadline := time.Now().Add(3 * time.Second)
+				var got2 proto.OperationStatus
+				for time.Now().Before(deadline) {
+					got2 = callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"})
+					if got2.State == "accepted" {
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				require.That(t, got2.State == "accepted" && fk.Counts().NativeSends == 2, got2, observer.snapshot(h).Meta, fk.Counts())
+			} else {
+				meta := observer.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+					return !s.Meta.Busy && s.Meta.QueuePaused == tc.wantPaused
+				}).Meta
+				require.That(t, meta.QueuePaused == tc.wantPaused, meta)
+				require.That(t, callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-2"}).State == "queued", "op-2 escaped pause")
+				require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
+			}
 		})
 	}
 }

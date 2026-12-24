@@ -95,7 +95,7 @@ func (m *Model) nextRoute(t *tab) (proto.ModelRoute, string) {
 		if id == "" {
 			if t.handoffBackend != "" {
 				// Never silently fall back to another backend's default route on a handoff draft.
-				id, level = m.handoffTargetRoute(t.cwd, "", t.handoffBackend)
+				id, level = m.handoffTargetRoute(t.cwd, t.handoffBackend)
 			} else if pv := m.previews[t.cwd]; pv != nil {
 				// A partial preview can contain only a different instance.
 				// Current is a preview hint, not authority to replace a default.

@@ -45,7 +45,7 @@ func init() {
 			return m.rename(m.cur.target(), arg)
 		}},
 		{"fork", text{}, text{"Fork from a turn into a new session (opens in a new tab)", "从某一轮分叉出新会话（在新标签打开）"}, func(m *Model, _ string) tea.Cmd { return m.openForkPicker() }},
-		{"handoff", text{}, text{"Prepare a handoff draft for another backend (opens a new draft tab)", "为其他后端准备交接草稿（在新草稿标签打开）"}, (*Model).openHandoffCommand},
+		{"handoff", text{}, text{"Prepare a handoff draft for another backend", "为其他后端准备交接草稿"}, (*Model).openHandoffCommand},
 		{"archive", text{}, text{"Archive the current session (asks first)", "归档当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askArchive(m.cur.target()) }},
 		{"delete", text{}, text{"Delete the current session permanently (asks first)", "永久删除当前会话（需确认）"}, func(m *Model, _ string) tea.Cmd { return m.askDelete(m.cur.target()) }},
 		{"close", text{}, text{"Close the current tab (a running task continues in the daemon)", "关闭当前标签（运行中的任务在 daemon 后台继续）"}, func(m *Model, _ string) tea.Cmd { return m.requestClose(m.cur) }},

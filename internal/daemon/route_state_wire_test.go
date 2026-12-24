@@ -37,7 +37,9 @@ func TestControllerCloseAndTargetedAbort(t *testing.T) {
 	}
 	check(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &epoch}, "stale_binding")
 	check(proto.MethodSessionClose, proto.SessionCloseParams{Session: h, Force: true, BindingEpoch: &epoch}, "stale_binding")
-	e.control(t, ref, `{"type":"agent_settled"}`)
+	e.control(t, ref,
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`,
+		`{"type":"agent_settled"}`)
 	e.await(t, "run1", "completed")
 	e.submit(h, e.pi, "run2", "/controller-hold", "accepted")
 	check(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &m.BindingEpoch, Operation: "run1"}, "stale_operation")

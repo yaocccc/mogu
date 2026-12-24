@@ -7,7 +7,7 @@ import { t } from '@/lib/i18n'
 import { ListBox, Modal } from '@/ui'
 import { handoffChoices, requestHandoff, type HandoffChoice } from './handoff'
 
-/** /handoff: pick another ready backend to prepare an independent sanitized draft. */
+/** /handoff: pick another ready backend to fill the New session draft. */
 const props = defineProps<{ tabId: string; session: string; actionKey: string }>()
 const emit = defineEmits<{ close: [] }>()
 const filter = ref('')
@@ -58,7 +58,7 @@ const emptyText = computed(() => {
 function choose(c: HandoffChoice) {
   const cur = tab.value
   emit('close')
-  if (cur && cur.session === props.session) void requestHandoff(cur, c.backendId, catalog.value)
+  if (cur && cur.session === props.session) void requestHandoff(cur, c.backendId)
 }
 function onKey(e: KeyboardEvent) {
   list.value?.onKey(e)

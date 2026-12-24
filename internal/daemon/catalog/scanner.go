@@ -22,7 +22,6 @@ type metadataProbe interface {
 }
 
 type identifiedRoot interface {
-	DiscoveryNamespace() string
 	DiscoveryFingerprint(context.Context) (string, error)
 }
 
@@ -242,89 +241,63 @@ func (s *Scanner) worker(ctx context.Context, n int, i driver.Instance) {
 }
 
 func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalker, change func()) (res error) {
+	if i.Driver == nil {
+		return driver.ErrUnavailable
+	}
+	driverNS := i.Driver.Namespace()
+	if driverNS == "" {
+		return driver.ErrHistory
+	}
 	st := s.store
 	root, _ := i.Driver.(identifiedRoot)
 	var rootID string
-	tokens := map[string]ScanToken{}
-	begin := func(ns string) error {
-		if _, ok := tokens[ns]; st == nil || ok {
-			return nil
-		}
-		var t ScanToken
-		var e error
-		if root != nil {
-			if ns != root.DiscoveryNamespace() {
-				return driver.ErrHistory
-			}
-			t, e = st.beginRootScan(ctx, i, ns, rootID)
-		} else {
-			t, e = st.BeginScan(ctx, i.ID, ns)
-		}
-		if e == nil {
-			tokens[ns] = t
-		}
-		return e
-	}
-	// Even an empty pass must finish the namespaces already in the index. Treat
-	// an adapter failure as incomplete, never as an empty successful page.
-	defer func() {
-		if st == nil {
-			return
-		}
-		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer cancel()
-		if res == nil && root != nil {
-			id, e := root.DiscoveryFingerprint(ctx)
-			if e != nil {
-				res = e
-			} else if id != rootID {
-				res = driver.ErrHistory
-			}
-		}
-		complete := res == nil && ctx.Err() == nil
-		for _, t := range tokens {
-			defer st.releaseScan(t)
-			if e := st.FinishScan(end, t, complete); e != nil {
-				res = errors.Join(res, e)
-			}
-		}
-		p, ok := i.Driver.(metadataProbe)
-		if res != nil || !complete || !ok {
-			return
-		}
-		if root != nil {
-			p = rootedProbe{p, root, rootID}
-		}
-		for _, t := range tokens {
-			if e := st.checkAbsent(ctx, t, p, change); e != nil {
-				res = errors.Join(res, e)
-			}
-		}
-	}()
 	if root != nil {
 		var e error
 		rootID, e = root.DiscoveryFingerprint(ctx)
 		if e != nil {
 			return e
 		}
-	} else if st != nil {
-		ns, e := st.scanNamespaces(ctx, i.ID)
+	}
+	var token ScanToken
+	if st != nil {
+		var e error
+		if root != nil {
+			token, e = st.beginRootScan(ctx, i, driverNS, rootID)
+		} else {
+			token, e = st.beginScan(ctx, i, driverNS, nil)
+		}
 		if e != nil {
 			return e
 		}
-		for _, v := range ns {
-			if e := begin(v); e != nil {
-				return e
+		// Even an empty pass must finish this driver's namespace. Treat
+		// an adapter failure as incomplete, never as an empty successful page.
+		defer func() {
+			defer st.releaseScan(token)
+			end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			if res == nil && root != nil {
+				id, e := root.DiscoveryFingerprint(ctx)
+				if e != nil {
+					res = e
+				} else if id != rootID {
+					res = driver.ErrHistory
+				}
 			}
-		}
-	}
-	if v, ok := i.Driver.(interface{ DiscoveryNamespace() string }); ok {
-		if e := begin(v.DiscoveryNamespace()); e != nil {
-			return e
-		}
-	}
-	if i.Driver == nil {
-		return driver.ErrUnavailable
+			complete := res == nil && ctx.Err() == nil
+			if e := st.FinishScan(end, token, complete); e != nil {
+				res = errors.Join(res, e)
+			}
+			p, ok := i.Driver.(metadataProbe)
+			if res != nil || !complete || !ok {
+				return
+			}
+			if root != nil {
+				p = rootedProbe{p, root, rootID}
+			}
+			if e := st.checkAbsent(ctx, token, p, change); e != nil {
+				res = errors.Join(res, e)
+			}
+		}()
 	}
 	parents := map[driver.NativeKey]driver.NativeKey{}
 	observe := func(m driver.Metadata, at int64, parent *driver.NativeKey) error {
@@ -334,13 +307,13 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		if m.Key.Kind != i.Kind {
 			return errors.New("discovered key has wrong driver kind")
 		}
+		if m.Key.Namespace != driverNS {
+			return driver.ErrHistory
+		}
 		if st == nil {
 			return nil
 		}
-		if e := begin(m.Key.Namespace); e != nil {
-			return e
-		}
-		l, ch, e := st.ObserveScan(ctx, tokens[m.Key.Namespace], m)
+		l, ch, e := st.ObserveScan(ctx, token, m)
 		if e != nil {
 			return e
 		}
@@ -357,7 +330,7 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 					change()
 				}
 			}
-			if parent != nil && !st.parentKnown(tokens[m.Key.Namespace], *parent, l.ParentID) {
+			if parent != nil && !st.parentKnown(token, *parent, l.ParentID) {
 				parents[m.Key] = *parent
 			}
 		}

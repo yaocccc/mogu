@@ -36,11 +36,13 @@ func (e edgeFixture) noise(t *testing.T, value string) {
 	require.NoError(t, os.WriteFile(filepath.Join(e.root, "entries-noise"), []byte(value), 0600))
 }
 
-// settle tells the fake Pi that its current run ended.
+// settle tells the fake Pi that its current run completed.
 func (e edgeFixture) settle(t *testing.T) {
 	t.Helper()
 	pid, _ := e.piCalls(t)
-	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
+	e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)},
+		`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`,
+		`{"type":"agent_settled"}`)
 }
 
 func (e edgeFixture) requirePiInputs(t *testing.T, want ...string) {
@@ -145,7 +147,7 @@ func TestPiNextSettledBeforePromptACK(t *testing.T) {
 	id := e.w.send(proto.MethodSessionSubmit, proto.SubmitParams{Session: h, RouteID: e.pi, OperationID: "next", Intent: "next", Text: "/controller-before-ack"})
 	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "draft sent" })
 	ref := e.piControlRef(t)
-	e.control(t, ref, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"own settlement"}`)
+	e.control(t, ref, `{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`, `{"type":"agent_settled"}`, `{"type":"fixture_marker","name":"own settlement"}`)
 	observer.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Name == "own settlement" })
 	op := callResult[proto.OperationStatus](observer, proto.MethodOperationsGet, proto.OperationRef{OperationID: "next"})
 	require.That(t, op.State == "send_attempting", op)

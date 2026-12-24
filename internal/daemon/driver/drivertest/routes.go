@@ -3,14 +3,17 @@ package drivertest
 import (
 	"context"
 	"errors"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"maps"
 	"slices"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 func cloneRows(rows []driver.RouteModel) []driver.RouteModel {
 	r := slices.Clone(rows)
 	for i := range r {
 		r[i].Thinking = slices.Clone(r[i].Thinking)
+		r[i].SpeedTiers = maps.Clone(r[i].SpeedTiers)
 	}
 	return r
 }
@@ -18,22 +21,15 @@ func cloneInput(in driver.Input) driver.Input {
 	in.Images = slices.Clone(in.Images)
 	return in
 }
-func (f *Fake) RouteScope() string { return f.cfg.Namespace }
-func (f *Fake) RouteModels(ctx context.Context, _ string) ([]driver.RouteModel, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if len(f.cfg.RouteModels) > 0 {
-		return cloneRows(f.cfg.RouteModels), nil
-	}
-	var r []driver.RouteModel
-	for _, m := range f.cfg.Models {
-		r = append(r, driver.RouteModel{Model: m})
-	}
-	return r, nil
-}
+func (f *Fake) Namespace() string { return f.cfg.Namespace }
 func (b *binding) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
-	return b.f.RouteModels(ctx, "")
+	b.f.mu.Lock()
+	closed := b.s.writer != b
+	b.f.mu.Unlock()
+	if closed {
+		return nil, driver.ErrClosed
+	}
+	return b.f.Models(ctx, "")
 }
 func (f *Fake) Dispatches() []driver.Input {
 	f.mu.Lock()
@@ -53,7 +49,7 @@ func (b *binding) validateRoute(in driver.Input) error {
 	default:
 		return errors.New("unsupported input intent")
 	}
-	rows, _ := b.f.RouteModels(context.Background(), "")
+	rows, _ := b.f.Models(context.Background(), "")
 	for _, r := range rows {
 		if r.ID == in.Model && r.Provider == in.Provider {
 			if in.Thinking != "" && !slices.Contains(r.Thinking, in.Thinking) || len(in.Images) > 0 && !r.Images {

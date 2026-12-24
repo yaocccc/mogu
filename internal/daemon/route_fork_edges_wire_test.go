@@ -42,7 +42,7 @@ func TestPiForkOwnerEdges(t *testing.T) {
 					count++
 				}
 				settled := `{"type":"agent_settled"}`
-				if tc.name == "aborted" {
+				if tc.name != "error" {
 					settled = `{"type":"agent_settled","aborted":true}`
 				}
 				p.emit(`{"type":"agent_end"}`, settled)

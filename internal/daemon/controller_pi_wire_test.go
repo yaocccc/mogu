@@ -257,7 +257,9 @@ func TestControllerPiStaleAbort(t *testing.T) {
 			require.NoError(t, os.WriteFile(gate, nil, 0600))
 			aborts := commands(t, e.root, "abort")
 			epoch := e.w.snapshot(h).Meta.BindingEpoch
-			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)}, `{"type":"agent_settled"}`)
+			e.control(t, proto.SessionInfo{NativeID: strconv.Itoa(pid)},
+				`{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"settled"}]}}`,
+				`{"type":"agent_settled"}`)
 			waitControllerIdleRefusal(t, e, m.LogicalID)
 			if !paused {
 				// A terminal event alone must not release a newly submitted next.

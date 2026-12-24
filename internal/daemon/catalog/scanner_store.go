@@ -45,11 +45,6 @@ func (s *Store) pinRoot(ctx context.Context, instance, ns, rootID string) error 
 	return nil
 }
 
-func (s *Store) scanNamespaces(ctx context.Context, instance string) ([]string, error) {
-	return collect(ctx, s.rd, nil, scalar[string], `SELECT namespace FROM native_sessions WHERE instance=?
-		UNION SELECT n.namespace FROM native_sessions n JOIN member_instances m USING(native_key) WHERE m.instance=?`, instance, instance)
-}
-
 // Take the difference only after a complete walk. A missing entry is only
 // a candidate: a fresh targeted probe must still authenticate its absence.
 func (s *Store) checkAbsent(ctx context.Context, t ScanToken, p metadataProbe, changed func()) error {

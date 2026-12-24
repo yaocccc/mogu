@@ -12,7 +12,6 @@ import (
 var (
 	_ driver.Driver                  = (*Driver)(nil)
 	_ driver.ExecutionPolicyProvider = (*Driver)(nil)
-	_ driver.RouteCatalog            = (*Driver)(nil)
 	_ driver.PublicHistory           = (*Driver)(nil)
 	_ driver.SpanReader              = (*Driver)(nil)
 	_ driver.Forker                  = (*Driver)(nil)
@@ -57,7 +56,7 @@ func (d *Driver) DashboardSource(owner driver.Driver) (string, session.ActivityS
 	if d == nil || owner != d {
 		return "", nil
 	}
-	return d.DiscoveryNamespace(), activity.Source{Home: d.DashboardHome}
+	return d.Namespace(), activity.Source{Home: d.DashboardHome}
 }
 
 // Codex rust-v0.177.1: core/src/tools/spec_plan.rs gates registration.

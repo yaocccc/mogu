@@ -9,7 +9,6 @@ import (
 var (
 	_ driver.Driver                  = (*Driver)(nil)
 	_ driver.ExecutionPolicyProvider = (*Driver)(nil)
-	_ driver.RouteCatalog            = (*Driver)(nil)
 	_ driver.PublicHistory           = (*Driver)(nil)
 	_ driver.SpanReader              = (*Driver)(nil)
 	_ driver.DraftStore              = (*Driver)(nil)

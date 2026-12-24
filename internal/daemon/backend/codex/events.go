@@ -552,9 +552,7 @@ func (b *binding) handleDelta(method, cursor, rawDelta string, e *driver.Event) 
 
 func (b *binding) handleTurnCompleted(turn, status string, compact *compactTurn, e driver.Event) bool {
 	switch status {
-	case "completed":
-	case "failed", "interrupted":
-		e.Text = status
+	case "completed", "failed", "interrupted":
 	default:
 		return false
 	}
@@ -578,8 +576,8 @@ func (b *binding) handleTurnCompleted(turn, status string, compact *compactTurn,
 	}
 	if compact != nil {
 		switch {
-		case e.Text != "":
-			compact.result <- errors.New("Codex compaction " + e.Text)
+		case e.Outcome != driver.TurnCompleted:
+			compact.result <- errors.New("Codex compaction " + string(e.Outcome))
 		case !compact.itemDone:
 			compact.result <- driver.ErrDeliveryUnknown
 		default:

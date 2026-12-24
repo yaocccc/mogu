@@ -122,7 +122,7 @@ func TestMultiBackendServerRegistry(t *testing.T) {
 		i, err := s.backends.Writer("pi")
 		require.Thatf(t, err == nil && i.Kind == "pi" && len(s.backends.Instances()) == 1, "default registry: %v, %v", i, err)
 		got, err := i.Driver.Models(t.Context(), cfg.Cwd)
-		require.Thatf(t, err == nil && len(got) == 1 && got[0] == (driver.Model{Provider: "p", ID: "m", Name: "Test"}), "preview: %v, %v", got, err)
+		require.Thatf(t, err == nil && len(got) == 1 && got[0].Model == (driver.Model{Provider: "p", ID: "m", Name: "Test"}), "preview: %v, %v", got, err)
 		require.That(t, s.FileRoot() == root && s.info.AgentDir == root, "wrong primary file store")
 		_, err = os.Lstat(filepath.Join(root, "sessions"))
 		require.Thatf(t, errors.Is(err, os.ErrNotExist), "unexpected native sessions directory: %v", err)

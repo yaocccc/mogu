@@ -68,7 +68,7 @@ If the project path is a Git checkout root, you can start a session in another w
 
 By default, Mogu creates a branch with the worktree name from the project checkout’s `HEAD`. The checkout goes under `worktrees/` in the daemon’s state directory (normally `~/.config/mogu/worktrees/<name>`). `fs.preview` does not read files in the state directory. To preview local images from the checkout, specify an absolute path outside that directory.
 
-Each client has one editable new-session draft per daemon. Opening a blank page alone shows no draft marker. Your input follows project and worktree changes; switching projects resets the target to the new project’s main workspace. Pending creations, receipts and existing sessions’ input stay with their original targets.
+Each client has one editable new-session draft per daemon (kept in memory only and cleared on reload or restart). The draft marker appears only when the composer contains text or images—opening a blank page or changing the model or worktree alone shows none. Your input follows project and worktree changes; switching projects resets the target to the new project’s main workspace. Pending creations, receipts and existing sessions’ input stay with their original targets.
 
 **Creation is immediate.** The new worktree does not copy uncommitted changes and stays even if you never send a message. Mogu never automatically merges or deletes it. If the result is unclear, reopen the worktree list and inspect the checkout before retrying.
 
@@ -80,7 +80,7 @@ At session creation the daemon checks receipts before validating linked worktree
 - **Thinking & Fastmode.** `↑`/`↓` reach `Thinking` and `Fastmode` rows when available (`←`/`→` adjusts; TUI also supports `Alt+←`/`Alt+→` for Fastmode, clicking for a dropdown, or scroll wheel; Web uses a stepped slider and option buttons).
 - **Client-local persistence.** Thinking level and Codex speed persist per daemon, instance, provider, and model (`routeThinking` / `routeSpeed` in `tui.json`; browser local storage in Web; if the TUI cannot write the file, it warns and keeps the choice until exit). When switching models or starting a draft without a saved thinking level (or if unsupported), the client falls back through `high` → `medium` → `xhigh`, else unset. For native Codex speed (when advertised by the model), `normal` saves explicit standard speed and `auto` clears the saved override to inherit thread speed; speed applies to `next` turns only, not steering. Each send fixes its own parameters. Changing a preference does not alter running or queued inputs or confirm a change in live backend settings.
 - **Cold preview & history matching.** Reopen `/model` after changing Pi settings to refresh. Before Pi starts, Mogu previews local `models-store.json` + `models.json` plus any explicit `defaultProvider`/`defaultModel` filtered by `enabledModels`; a running Pi confirms live availability. Reopened history displays its recorded route and reuses it on first send only on a unique match.
-- **Same-instance vs cross-instance.** On a new draft, `/model` shows all ready backends; on an existing session, `/model` lists only the owning backend instance so ordinary sends continue the same native session. To move a conversation to another backend, run `/handoff` (or **Handoff to backend…** in Web) to prepare a redacted Markdown draft in a new independent tab for explicit review and submission (see [Choosing backends](configuration.md#choosing-backends)).
+- **Same-instance vs cross-instance.** On a new draft, `/model` shows all ready backends; on an existing session, `/model` lists only the owning backend instance so ordinary sends continue the same native session. To move a conversation to another backend, run `/handoff` (or **Handoff to backend…** in Web) to prepare a redacted Markdown draft in the New session composer (prompting before overwriting any existing draft) for explicit review and submission (see [Choosing backends](configuration.md#choosing-backends)).
 
 ## Tool results and views
 
@@ -161,7 +161,7 @@ Defaults are shown below; `/help` displays active bindings. On Windows/WSL sever
 | `/model` | Open the model picker (model, thinking, Fastmode) |
 | `/name [name]` | Rename the current session (prompts if omitted) |
 | `/fork` | Fork from a chosen turn into a new tab |
-| `/handoff` | Prepare a sanitized handoff draft for another backend in a new independent draft tab (no arguments) |
+| `/handoff` | Prepare a sanitized handoff draft for another backend in the New session draft (no arguments; confirms before overwriting) |
 | `/archive` | Confirm archiving the current session (keeps native history; restorable from **Archived**) |
 | `/delete` | Confirm permanent deletion of all native histories and Codex subthreads |
 | `/close` | Close the current tab (running tasks continue on the daemon) |

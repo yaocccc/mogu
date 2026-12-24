@@ -39,7 +39,8 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 	if err != nil {
 		return nil, err
 	}
-	if req.Resume != nil && req.Resume.Kind != i.Kind {
+	ns := i.Driver.Namespace()
+	if ns == "" || req.Resume != nil && (req.Resume.Kind != i.Kind || req.Resume.Namespace != ns) {
 		return nil, ErrIdentity
 	}
 	c.mu.Lock()
@@ -70,7 +71,7 @@ func (c *Controller) Open(ctx context.Context, r *driver.Registry, instance stri
 		s.source, in = b.Source(), b.Events()
 		key := s.source.Key
 		switch {
-		case s.source.Epoch != req.Epoch || key.Kind != i.Kind || key.Namespace == "" || key.ID == "",
+		case s.source.Epoch != req.Epoch || key.Kind != i.Kind || key.Namespace != ns || key.ID == "",
 			req.Resume != nil && key != *req.Resume:
 			err = ErrIdentity
 		case in == nil:
@@ -225,6 +226,11 @@ func (s *Session) Fork(ctx context.Context, req driver.ForkRequest) (driver.Fork
 	return callCapability(s, func(f driver.Forker) (driver.ForkResult, error) { return f.Fork(ctx, req) })
 }
 
+func (s *Session) CanLiveModels() bool {
+	_, ok := s.binding.(driver.LiveCatalog)
+	return ok
+}
+
 // LiveModels consults only the currently owned binding. It is not a reason to acquire a writer.
 func (s *Session) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	return callCapability(s, func(c driver.LiveCatalog) ([]driver.RouteModel, error) { return c.LiveModels(ctx, display) })
@@ -247,6 +253,11 @@ func (s *Session) Answer(ctx context.Context, a driver.Answer) error {
 		return driver.ErrClosed
 	}
 	return doCapability(s, func(r driver.Responder) error { return r.Answer(ctx, a) })
+}
+
+func (s *Session) CanInitialLeaf() bool {
+	_, ok := s.binding.(driver.InitialLeafProvider)
+	return ok
 }
 
 // InitialLeaf is the native selection confirmed during this acquisition,
@@ -392,8 +403,12 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	switch r.State {
 	case driver.Accepted:
 		switch r.Disposition {
-		case driver.Started, driver.Handled:
+		case driver.Handled:
 			return r, err
+		case driver.Started:
+			if r.TurnID != "" || s.policy.UnkeyedTurns && s.CanConfirmIdle() {
+				return r, err
+			}
 		}
 		return driver.Receipt{State: driver.Unknown, AckID: r.AckID}, errors.Join(driver.ErrDeliveryUnknown, err)
 	case driver.Rejected, driver.NotWritten:

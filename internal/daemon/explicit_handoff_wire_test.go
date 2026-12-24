@@ -97,7 +97,7 @@ func TestCrossInstanceOrdinarySubmissionRejected(t *testing.T) {
 	})
 	require.That(t, first.State == "accepted", first)
 	srcBinding := <-src.opened
-	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt}))
+	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: first.NativeReceipt, Outcome: driver.TurnCompleted}))
 	w.waitCompleted(t, &first, "op-first", 3*time.Second, "first turn completes")
 
 	// Cross-instance submission must not spawn the destination writer.
@@ -145,13 +145,13 @@ func TestCrossInstanceOrdinarySubmissionRejected(t *testing.T) {
 	require.That(t, dst.Counts().Opened == 0 && dst.Counts().NativeSends == 0, dst.Counts())
 
 	// Finish active turn and verify peer 1's queued same-instance message dispatches cleanly on src.
-	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: second.NativeReceipt}))
+	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: second.NativeReceipt, Outcome: driver.TurnCompleted}))
 	w.waitCompleted(t, &second, "op-same-model-switch", 3*time.Second, "same-instance switch completes")
 	waitFor(t, 3*time.Second, "queued same-instance accepted", func() bool {
 		queued = callResult[proto.OperationStatus](w, proto.MethodOperationsGet, proto.OperationRef{OperationID: "op-queued-same"})
 		return queued.State == "accepted"
 	})
-	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: queued.NativeReceipt}))
+	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: queued.NativeReceipt, Outcome: driver.TurnCompleted}))
 	w.waitCompleted(t, &queued, "op-queued-same", 3*time.Second, "queued same-instance completes")
 	require.That(t, src.Counts().NativeSends == 3 && dst.Counts().Opened == 0 && dst.Counts().NativeSends == 0, src.Counts(), dst.Counts())
 }
@@ -179,7 +179,7 @@ func TestExplicitHandoffPreparesSanitizedDraftWithoutSideEffects(t *testing.T) {
 	srcBinding := <-src.opened
 	require.NoError(t, src.AppendAssistant(srcBinding.Source().Key, op.NativeReceipt, "a1", publicReply))
 	require.NoError(t, src.AppendAssistant(srcBinding.Source().Key, op.NativeReceipt, "a2", "PRIVATE_UNLISTED_TEXT"))
-	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
 	w.waitCompleted(t, &op, "op-secret", 3*time.Second, "source turn completes")
 
 	snap = w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
@@ -284,7 +284,7 @@ func TestExplicitHandoffPreservesPausedSourcePendingMessages(t *testing.T) {
 	require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == proto.HandoffBusy, err)
 
 	// Fail turn 1 so the source writer becomes idle while op-queued remains paused on source.
-	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op1.NativeReceipt, Text: "aborted"}))
+	require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op1.NativeReceipt, Outcome: driver.TurnInterrupted}))
 	snap = w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.QueuePaused && len(s.Meta.PendingOperations) == 1 && s.Meta.PendingOperations[0].OperationID == "op-queued"
 	})
@@ -366,7 +366,7 @@ func TestExplicitHandoffRejections(t *testing.T) {
 			Text:        "first task",
 		})
 		srcBinding := <-src.opened
-		require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+		require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
 		w.waitCompleted(t, &op, "op-b", 3*time.Second, "turn completes")
 
 		err := w.wait(w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{
@@ -396,7 +396,7 @@ func TestExplicitHandoffRejections(t *testing.T) {
 			Text:        "cold prompt",
 		})
 		srcBinding := <-src.opened
-		require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+		require.NoError(t, src.Emit(srcBinding, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
 		w.waitCompleted(t, &op, "op-cold", 3*time.Second, "turn completes")
 		w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
 		w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
@@ -629,7 +629,7 @@ func TestColdHandoffBoundedConcurrencyAndCancellation(t *testing.T) {
 				Text:        "cold context",
 			})
 			b := <-src.opened
-			require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt}))
+			require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
 			w.waitCompleted(t, &op, "op-"+tag, 3*time.Second, "turn completes")
 			w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
 			w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })

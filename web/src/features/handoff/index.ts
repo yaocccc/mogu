@@ -8,12 +8,12 @@ import HandoffPicker from './HandoffPicker.vue'
 /**
  * /handoff and the header menu entry: select another ready backend instance,
  * ask the daemon to prepare a sanitized Markdown draft (session.handoff), and
- * open it in a new independent editable draft tab without mutating the source.
+ * fill the New session draft (prompting before overwriting existing input).
  */
 export function install(): void {
   registerBuiltin(
     'handoff',
-    ['Prepare a handoff draft for another backend (opens a new draft tab)', '为其他后端准备交接草稿（在新草稿标签打开）'],
+    ['Prepare a handoff draft for another backend', '为其他后端准备交接草稿'],
     ({ tab, args }) => {
       if (args.trim()) {
         toast('warning', t('/handoff takes no arguments · draft kept', '/handoff 不接受参数 · 草稿已保留'))

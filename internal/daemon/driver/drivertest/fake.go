@@ -85,7 +85,6 @@ type Fake struct {
 
 var (
 	_ driver.Driver             = (*Fake)(nil)
-	_ driver.RouteCatalog       = (*Fake)(nil)
 	_ driver.PublicHistory      = (*Fake)(nil)
 	_ driver.SpanReader         = (*Fake)(nil)
 	_ driver.TurnEvidenceReader = (*Fake)(nil)
@@ -103,10 +102,9 @@ func New(c Config) *Fake {
 	c.PublicHistory = slices.Clone(c.PublicHistory)
 	c.Models = slices.Clone(c.Models)
 	c.RouteModels = cloneRows(c.RouteModels)
-	if len(c.RouteModels) > 0 {
-		c.Models = nil
-		for _, row := range c.RouteModels {
-			c.Models = append(c.Models, row.Model)
+	if len(c.RouteModels) == 0 && len(c.Models) > 0 {
+		for _, m := range c.Models {
+			c.RouteModels = append(c.RouteModels, driver.RouteModel{Model: m})
 		}
 	}
 	if c.Kind == "" {
@@ -144,11 +142,11 @@ func (f *Fake) Plan(operationID string, s Script) {
 	f.scripts[operationID] = s
 }
 func (f *Fake) Counts() Counters { f.mu.Lock(); defer f.mu.Unlock(); return f.counts }
-func (f *Fake) Models(ctx context.Context, _ string) ([]driver.Model, error) {
+func (f *Fake) Models(ctx context.Context, _ string) ([]driver.RouteModel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return slices.Clone(f.cfg.Models), nil
+	return cloneRows(f.cfg.RouteModels), nil
 }
 func (f *Fake) Discover(ctx context.Context, cursor string) (driver.Page, error) {
 	f.mu.Lock()
@@ -308,7 +306,7 @@ func (b *binding) Stop(ctx context.Context) error {
 	}
 	b.f.counts.Stops++
 	for _, turn := range slices.Sorted(maps.Keys(b.active)) {
-		b.emit(driver.Event{Kind: driver.TurnEnded, TurnID: turn})
+		b.emit(driver.Event{Kind: driver.TurnEnded, TurnID: turn, Outcome: driver.TurnInterrupted})
 		delete(b.active, turn)
 	}
 	return nil

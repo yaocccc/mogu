@@ -9,10 +9,9 @@ import { forgetSessionImages } from '@/stores/attachments'
 import { projectRef, sameProject, selectProject, workspace } from '@/stores/workspace'
 import { openLayer, revealSidebar, toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
-import ConfirmDialog from './ConfirmDialog.vue'
 import NameForm from './NameForm.vue'
 import ResumeDialog from './ResumeDialog.vue'
-import type { MenuEntry } from '@/ui'
+import { ConfirmDialog, type MenuEntry } from '@/ui'
 import { summaryTitle, type HistoryRow } from './history'
 
 /**

@@ -37,7 +37,7 @@ func TestPiSettleAfterAgentEnd(t *testing.T) {
 	ev, emitted := run.translate([]byte(`{"type":"agent_end"}`))
 	require.That(t, !emitted || ev.Kind != driver.TurnEnded, "agent_end consumed the unkeyed turn before agent_settled")
 	ev, emitted = run.translate([]byte(`{"type":"agent_settled"}`))
-	require.That(t, emitted && ev.Kind == driver.TurnEnded && ev.TurnID == "" && ev.Text == "turn_failed" && ev.Outcome == driver.TurnInterrupted, "settled lost the aborted turn", ev)
+	require.That(t, emitted && ev.Kind == driver.TurnEnded && ev.TurnID == "" && ev.Text == "" && ev.Outcome == driver.TurnInterrupted, "settled lost the aborted turn", ev)
 }
 
 func TestPiSettledEvidence(t *testing.T) {
@@ -61,7 +61,7 @@ func TestPiSettledEvidence(t *testing.T) {
 			require.That(t, ev.Kind != driver.TurnEnded, "premature end", ev)
 		}
 		ev, ok := run.translate([]byte(`{"type":"agent_settled"}`))
-		require.Thatf(t, ok && ev.Outcome == tc.want && (ev.Text != "") == (tc.want == driver.TurnFailed), "got %+v, want outcome %q", ev, tc.want)
+		require.Thatf(t, ok && ev.Outcome == tc.want && ev.Text == "", "got %+v, want outcome %q", ev, tc.want)
 	}
 }
 
@@ -91,7 +91,7 @@ func TestPiTerminalEvidenceIndependentOfDisplay(t *testing.T) {
 			ev, ok := run.translate([]byte(`{"type":"agent_settled"}`))
 			failed := tc.want != driver.TurnCompleted
 			require.That(t, ok && ev.Kind == driver.TurnEnded && ev.Outcome == tc.want &&
-				ev.State != nil && ev.State.Failed == failed && (ev.Text == "turn_failed") == failed, ev)
+				ev.State != nil && ev.State.Failed == failed && ev.Text == "", ev)
 		})
 	}
 }

@@ -29,7 +29,7 @@ func (h *handle) nativeOwner(p *peer, requireSettings bool) (catalog.NativeRef, 
 		return m, err
 	}
 	i, err := h.s.backends.Writer(m.Instance)
-	if err != nil || i.Kind != m.Key.Kind || h.creation == nil && m.Availability != "available" {
+	if err != nil || !driverMatchesKey(i, m.Key) || h.creation == nil && m.Availability != "available" {
 		return m, logicalUnavailable("read_only")
 	}
 	if h.s.blockedRouteWriter(m.Instance, m.Key) {

@@ -15,7 +15,8 @@ import (
 )
 
 func TestMultiBackendRouteCatalogInstances(t *testing.T) {
-	require.That(t, routeScope(struct{ driver.Driver }{}) == "", "driver without scope must not invent a namespace")
+	require.That(t, !driverMatchesKey(driver.Instance{Kind: "fake", Driver: drivertest.New(drivertest.Config{Namespace: "a"})}, driver.NativeKey{Kind: "fake", Namespace: "b"}), "mismatched namespace accepted")
+	require.That(t, !driverMatchesKey(driver.Instance{Kind: "fake", Driver: usageTestDriver{}}, driver.NativeKey{Kind: "fake"}), "empty namespace matched")
 	root := t.TempDir()
 	entries := []BackendConfig{}
 	for _, id := range []string{"a", "b"} {

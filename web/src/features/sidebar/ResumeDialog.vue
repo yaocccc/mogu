@@ -12,10 +12,9 @@ import { closeDrawer, openLayer, toast } from '@/stores/ui'
 import { knownSummaryTitle, oneLine, relativeTime } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { scrollThumb } from '@/lib/scroll'
-import { ActionMenu, ListBox, Modal } from '@/ui'
+import { ActionMenu, ConfirmDialog, ListBox, Modal } from '@/ui'
 import { listStep } from '@/ui/keys'
 import { canDelete, clearArchive, rowTarget, sessionMenu } from './actions'
-import ConfirmDialog from './ConfirmDialog.vue'
 import { keyOf, threadRows, type HistoryRow } from './history'
 
 /** /resume: browse current, cross-project or archived sessions. */

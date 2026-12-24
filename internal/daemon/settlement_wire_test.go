@@ -85,7 +85,7 @@ func TestMultiBackendSettlementProjectionBarrier(t *testing.T) {
 				t.Helper()
 				turn := e.op(op).NativeReceipt
 				require.NoError(t, d.AppendAssistant(x.Source().Key, turn, op+"-answer", "answer"))
-				require.NoError(t, d.Emit(x, driver.Event{Kind: driver.TurnEnded, TurnID: turn}))
+				require.NoError(t, d.Emit(x, driver.Event{Kind: driver.TurnEnded, TurnID: turn, Outcome: driver.TurnCompleted}))
 				e.await(t, op, "completed")
 			}
 			e.submit(h, routes["b"], "first", "first", "accepted")

@@ -63,7 +63,7 @@ func TestExistingSessionRestrictsModelPanelToOwner(t *testing.T) {
 	require.That(t, m.chooseRoute(x, "B", "") == nil && m.canSteer(x))
 }
 
-func TestExplicitHandoffFlowOpensIndependentDraft(t *testing.T) {
+func TestExplicitHandoffFlowFillsNewDraftWithOverwriteConfirm(t *testing.T) {
 	m, d, x := boundFixture(t)
 	x.snapshot.Meta.Source = "pi"
 	x.snapshot.Meta.ActiveRoute = "B"
@@ -72,9 +72,10 @@ func TestExplicitHandoffFlowOpensIndependentDraft(t *testing.T) {
 	x.snapshot.Meta.QueuePaused = true
 	m.syncOwner(x)
 
-	// Keep an unrelated New draft tab and source draft text to verify neither is touched.
-	fresh := m.addTab(x.cwd)
-	fresh.setDraft("keep new draft")
+	// Existing unsent text and image in New session trigger overwrite confirmation.
+	fresh := m.composer()
+	fresh.setDraft("keep new draft [image1]")
+	fresh.images = []view.Image{{Data: "AQID", MimeType: "image/png"}}
 	x.setDraft("keep source draft")
 	m.cur = x
 
@@ -93,7 +94,8 @@ func TestExplicitHandoffFlowOpensIndependentDraft(t *testing.T) {
 	picker := m.top()
 	require.That(t, picker != nil && picker.tag == "handoff" && len(picker.options) == 1 && picker.options[0].value == "cx", picker)
 
-	// Choosing the target backend calls session.handoff and opens a new independent draft tab.
+	// Choosing the target backend calls session.handoff and prompts before overwriting New draft.
+	m.pop(picker)
 	drain(t, m, picker.choose(m, picker.options[0]))
 	f := req(t, d)
 	require.That(t, f.Method == proto.MethodSessionHandoff, f.Method)
@@ -102,14 +104,43 @@ func TestExplicitHandoffFlowOpensIndependentDraft(t *testing.T) {
 	require.That(t, params.Session == x.session && params.TargetBackend == "cx" && params.Target != nil, params)
 	noQueuedRequest(t, d)
 
-	// Verify new independent draft tab is active with pre-filled sanitized draft and target route.
-	nt := m.cur
-	require.That(t, nt != x && nt != fresh && nt.explicit && nt.draftOnly(), nt)
-	require.That(t, nt.draftRoute == "A" && nt.draftThinking == "high" && nt.editor.Value() == handoffText, nt.draftRoute, nt.draftThinking, nt.editor.Value())
+	confirm := m.top()
+	require.That(t, confirm != nil && confirm.kind == kindConfirm && confirm.tag == "handoff-overwrite" && confirm.selected == 1, confirm)
+	require.That(t, m.cur == x && fresh.editor.Value() == "keep new draft [image1]" && len(fresh.images) == 1, m.cur, fresh.editor.Value())
 
-	// Source session and unrelated New draft must remain completely unchanged.
+	// Canceling keeps the existing New draft and source session completely untouched.
+	m.pop(confirm)
+	drain(t, m, confirm.choose(m, option{value: "no"}))
+	require.That(t, m.cur == x && fresh.editor.Value() == "keep new draft [image1]" && len(fresh.images) == 1 && !fresh.handoffDraft, fresh.editor.Value())
+
+	// Confirming overwrite replaces New draft in place (still the single unlisted editor) and clears old images.
+	drain(t, m, m.requestHandoff(x, "cx"))
+	expect(t, d, proto.MethodSessionHandoff, nil)
+	confirm = m.top()
+	require.That(t, confirm != nil && confirm.tag == "handoff-overwrite", confirm)
+	m.pop(confirm)
+	drain(t, m, confirm.choose(m, option{value: "yes"}))
+	noQueuedRequest(t, d)
+
+	require.That(t, m.cur == fresh && !fresh.explicit && fresh.draftOnly(), m.cur, fresh)
+	r, level := m.nextRoute(fresh)
+	require.That(t, r.RouteID == "A" && level == "high" && fresh.draftRoute == "" && fresh.editor.Value() == handoffText && len(fresh.images) == 0, r, level, fresh.draftRoute, fresh.editor.Value(), len(fresh.images))
+	require.That(t, fresh.handoffBackend == "cx" && fresh.handoffDraft, fresh.handoffBackend, fresh.handoffDraft)
 	require.That(t, x.session == "h" && x.logicalID == "L" && x.editor.Value() == "keep source draft" && len(x.snapshot.Meta.PendingOperations) == 1, x.editor.Value())
-	require.That(t, fresh.editor.Value() == "keep new draft" && !fresh.explicit, fresh.editor.Value())
+
+	// Clearing the draft resets handoff metadata and hasDraft; whitespace, route, worktree, or orphaned images without markers never count as a draft.
+	fresh.setDraft("")
+	require.That(t, !fresh.handoffDraft && fresh.handoffBackend == "" && !fresh.hasDraft(), fresh.handoffDraft, fresh.handoffBackend, fresh.hasDraft())
+	fresh.draftRoute, fresh.draftThinking, fresh.projectCwd = "A", "high", "/project"
+	fresh.images = []view.Image{{Data: "AQID", MimeType: "image/png"}}
+	fresh.setDraft("   \t\n ")
+	require.That(t, !fresh.hasDraft(), "whitespace/route/worktree/orphaned-images alone must not count as a draft")
+	fresh.draftRoute, fresh.draftThinking, fresh.projectCwd = "", "", ""
+	fresh.setDraft("")
+	m.activate(x)
+	drain(t, m, m.requestHandoff(x, "cx"))
+	expect(t, d, proto.MethodSessionHandoff, nil)
+	require.That(t, m.top() == nil && m.cur == fresh && fresh.editor.Value() == handoffText && fresh.handoffBackend == "cx" && len(fresh.images) == 0, m.top(), m.cur)
 }
 
 func TestExplicitHandoffGuardsAndFailures(t *testing.T) {
@@ -317,18 +348,24 @@ func TestHandoffLateResponseDoesNotStealFocus(t *testing.T) {
 	expect(t, d, proto.MethodSessionHandoff, nil)
 	drain(t, m, m.receive(<-m.conn.Events()))
 
-	// User must remain on other tab; new handoff draft tab exists in background as unread.
+	// User must remain on other tab; New session draft is filled in background without becoming explicit.
 	require.That(t, m.cur == other && other.editor.Value() == "working in another tab", m.cur, other.editor.Value())
-	var nt *tab
-	for _, tb := range m.tabs {
-		if tb != x && tb != other && tb.editor.Value() == handoffText {
-			nt = tb
-			break
-		}
-	}
-	require.That(t, nt != nil && nt.explicit && nt.draftOnly() && nt.unread, nt)
+	nt := m.newEditor()
+	require.That(t, nt != nil && !nt.explicit && nt.draftOnly() && nt.editor.Value() == handoffText && nt.handoffBackend == "cx" && nt.handoffDraft, nt)
 	require.That(t, x.editor.Value() == "", "bare /handoff on source tab should clear once draft is prepared", x.editor.Value())
-	// Also verify switching to Home before the reply arrives does not steal focus from Home.
+
+	// Late reply while user is elsewhere and New draft already has unsent text must NOT overwrite or pop up a modal.
+	nt.setDraft("keep user draft")
+	m.activate(x)
+	cmd = m.requestHandoff(x, "cx")
+	require.That(t, cmd != nil && cmd() == nil)
+	m.activate(other)
+	expect(t, d, proto.MethodSessionHandoff, nil)
+	drain(t, m, m.receive(<-m.conn.Events()))
+	require.That(t, m.cur == other && m.top() == nil && nt.editor.Value() == "keep user draft" && m.toast.text != "", m.cur, m.top(), nt.editor.Value(), m.toast.text)
+
+	// Also verify switching to Home before the reply arrives does not steal focus from Home when New draft is empty.
+	nt.setDraft("")
 	m.activate(x)
 	cmd = m.requestHandoff(x, "cx")
 	require.That(t, cmd != nil && cmd() == nil)
@@ -337,7 +374,7 @@ func TestHandoffLateResponseDoesNotStealFocus(t *testing.T) {
 	require.That(t, home != x && home.home)
 	expect(t, d, proto.MethodSessionHandoff, nil)
 	drain(t, m, m.receive(<-m.conn.Events()))
-	require.That(t, m.cur == home && home.home, "late handoff reply stole focus from Home", m.cur)
+	require.That(t, m.cur == home && home.home && home.editor.Value() == handoffText, "late handoff reply stole focus from Home", m.cur)
 }
 
 func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
@@ -424,13 +461,13 @@ func TestHandoffMetadataPreservedAcrossRecovery(t *testing.T) {
 	expect(t, d, proto.MethodSessionHandoff, nil)
 	_ = queued(d)
 	nt := m.cur
-	require.That(t, nt != x && nt.explicit && nt.handoffBackend == "cx" && nt.handoffDraft, nt)
+	require.That(t, nt != x && nt == m.newEditor() && !nt.explicit && nt.handoffBackend == "cx" && nt.handoffDraft, nt)
 
-	// 1. session.new pre-write refusal runs releaseCreation; handoff card keeps explicit/handoffBackend/handoffDraft.
+	// 1. session.new pre-write refusal runs releaseCreation; handoff returns to New draft keeping handoffBackend/handoffDraft.
 	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "reconciliation_required", Message: "blocked"}))
 	drain(t, m, m.send(false))
 	expect(t, d, proto.MethodSessionNew, nil)
-	require.That(t, nt.explicit && nt.handoffBackend == "cx" && nt.handoffDraft && nt.editor.Value() == handoffText, nt.explicit, nt.handoffBackend, nt.handoffDraft, nt.editor.Value())
+	require.That(t, !nt.explicit && nt.handoffBackend == "cx" && nt.handoffDraft && nt.editor.Value() == handoffText, nt.explicit, nt.handoffBackend, nt.handoffDraft, nt.editor.Value())
 
 	// A private draft has no published source yet. Only its creator can use
 	// the backend fixed by session.new, including after a pre-write refusal.

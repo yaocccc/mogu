@@ -197,11 +197,11 @@ type heldCatalog struct {
 	entered, release chan struct{}
 }
 
-func (d *heldCatalog) RouteModels(ctx context.Context, cwd string) ([]driver.RouteModel, error) {
+func (d *heldCatalog) Models(ctx context.Context, cwd string) ([]driver.RouteModel, error) {
 	close(d.entered)
 	select {
 	case <-d.release:
-		return d.executionFake.RouteModels(ctx, cwd)
+		return d.executionFake.Models(ctx, cwd)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}

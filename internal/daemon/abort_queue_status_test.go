@@ -23,7 +23,7 @@ func TestAbortQueueStatus(t *testing.T) {
 	e.requirePiInputs(t, "/fixture-hold")
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &m.BindingEpoch}, nil)
 	run := e.await(t, "run", "failed")
-	require.That(t, run.Reason == "turn_failed", run)
+	require.That(t, run.Reason == "interrupted", run)
 	waitFor(t, 3*time.Second, "idle snapshot and live row with paused queue", func() bool {
 		m = e.w.snapshot(h).Meta
 		if m.Busy || m.Working.Active || m.Status != proto.StatusIdle || !m.QueuePaused {

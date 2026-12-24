@@ -18,7 +18,7 @@ type turnNotice struct {
 	started       time.Time
 	model         notify.Model
 	turn, output  string
-	outcome       driver.TurnOutcome
+	ended         bool
 	captureOutput bool // only for a subscribed notification target
 }
 
@@ -65,7 +65,7 @@ func (h *handle) dropNotice(op string) {
 func (n *turnNotice) observe(e driver.Event) {
 	switch e.Kind {
 	case driver.TurnStarted:
-		n.output, n.outcome = "", driver.NoTurnEvidence
+		n.output, n.turn, n.ended = "", "", false
 	case driver.MessageUpdated:
 		if n.captureOutput && e.Display != nil && e.Display.Finished && !e.Display.Failed {
 			n.output = notify.Clip(e.Text)
@@ -75,29 +75,29 @@ func (n *turnNotice) observe(e driver.Event) {
 			n.model.ID = e.Display.Model
 		}
 	case driver.TurnEnded:
-		n.turn, n.outcome = e.TurnID, e.Outcome
+		n.turn, n.ended = e.TurnID, true
 	}
 }
 
 // This runs on the actor, once at the existing settlement boundary. Replayed
 // history, interrupted bindings and retries of receipt writes never enter it.
-func (h *handle) finishNotice(op, turn string, ok bool) {
+func (h *handle) finishNotice(op, turn string, outcome driver.TurnOutcome) {
 	n := h.routes.notice
 	if n == nil || n.op != op {
 		return
 	}
 	defer h.dropNotice(op)
-	if turn != n.turn {
+	if !n.ended || turn != n.turn {
 		return
 	}
 	var e notify.Event
-	switch {
-	case ok && n.outcome == driver.TurnCompleted:
+	switch outcome {
+	case driver.TurnCompleted:
 		e = h.notification("turn.completed")
 		e.Turn.Output = noticeText("assistant", n.output)
-	case !ok && n.outcome == driver.TurnInterrupted:
+	case driver.TurnInterrupted:
 		e = h.notification("turn.cancelled")
-	case !ok && n.outcome == driver.TurnFailed:
+	case driver.TurnFailed:
 		e = h.notification("turn.failed")
 		e.Error = &notify.Error{Type: "turn_failed", Message: "The backend reported a failed turn."}
 	default:

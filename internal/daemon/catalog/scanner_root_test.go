@@ -15,7 +15,7 @@ type rootedTestDriver struct {
 	fingerprint string
 }
 
-func (d *rootedTestDriver) DiscoveryNamespace() string { return "ns" }
+func (d *rootedTestDriver) Namespace() string { return "ns" }
 func (d *rootedTestDriver) DiscoveryFingerprint(context.Context) (string, error) {
 	return d.fingerprint, nil
 }
