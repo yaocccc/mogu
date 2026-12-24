@@ -122,12 +122,12 @@ func (m *Model) usageRowAt(x, y int) bool {
 }
 
 // usagePopup is also used to mask sidebar buttons under the footer detail.
-func (m *Model) usagePopup() (rows []string, x, y int, ok bool) {
+func (m *Model) usagePopup() (rows []string, y int, ok bool) {
 	h := &m.usageHover
 	if !h.shown || h.target.footer == nil || !m.usageValid() {
-		return nil, 0, 0, false
+		return nil, 0, false
 	}
 	title, meters := m.footerMeters()
 	rows, h.top = render.PlanUsageFrameIn(title, meters, m.lay.sideW-1, h.y, h.top, m.opts.Theme, m.footerDetails()...)
-	return rows, 0, h.y - len(rows), len(rows) > 0
+	return rows, h.y - len(rows), len(rows) > 0
 }

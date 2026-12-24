@@ -232,9 +232,7 @@ func TestSidebarStatsFitAtEveryHeight(t *testing.T) {
 			rows := strings.Split(ansi.Strip(raw), "\n")
 			require.Thatf(t, len(rows) == height, "height %d: got %d rows", height, len(rows))
 			checkWidth(t, raw, width)
-			{
-				require.Thatf(t, !(layout.ProjectRow != 0 || layout.HistoryCount > 0 && layout.HistoryStart+layout.HistoryCount > height || layout.NewRow >= height || layout.OpenCount > 0 && layout.OpenStart+layout.OpenCount*SidebarSessionRows > height || height >= 5 && layout.UsageRow != height-1), "navigation overflows or moved: %+v", layout)
-			}
+			require.Thatf(t, !(layout.ProjectRow != 0 || layout.HistoryCount > 0 && layout.HistoryStart+layout.HistoryCount > height || layout.NewRow >= height || layout.OpenCount > 0 && layout.OpenStart+layout.OpenCount*SidebarSessionRows > height || height >= 5 && layout.UsageRow != height-1), "navigation overflows or moved: %+v", layout)
 		}
 	}
 }

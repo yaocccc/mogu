@@ -208,7 +208,7 @@ func (m *Model) overlayUsagePopup(rows []string) {
 		}
 		box, x, y, ok = m.dashboardMeterPopup(r)
 	} else {
-		box, x, y, ok = m.usagePopup()
+		box, y, ok = m.usagePopup()
 	}
 	if !ok {
 		m.closeUsage()

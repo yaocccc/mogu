@@ -100,11 +100,10 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 	m.update(stale)
 	require.That(t, !m.usageHover.shown, "old timer opened the detail after re-entering")
 	m.update(usageHoverMsg{m.usageHover.seq})
-	box, bx, by, ok := m.usagePopup()
-	require.Thatf(t, ok && by == y-len(box) && ansi.StringWidth(box[0]) == m.lay.sideW-1, "popup %v at %d,%d", ok, bx, by)
-	require.Thatf(t, bx == 0, "popup x %d, want 0", bx)
+	box, by, ok := m.usagePopup()
+	require.Thatf(t, ok && by == y-len(box) && ansi.StringWidth(box[0]) == m.lay.sideW-1, "popup %v at %d", ok, by)
 	rows = strings.Split(screen(m), "\n")
-	require.Thatf(t, strings.HasPrefix(ansi.Cut(rows[by], bx, bx+1), "╭") && strings.Contains(rows[by+1], "Quota") && strings.Contains(rows[by+3], "Codex"), "popup not drawn:\n%s", strings.Join(rows[by:], "\n"))
+	require.Thatf(t, strings.HasPrefix(rows[by], "╭") && strings.Contains(rows[by+1], "Quota") && strings.Contains(rows[by+3], "Codex"), "popup not drawn:\n%s", strings.Join(rows[by:], "\n"))
 	require.Thatf(t, strings.Contains(rows[by+3], "3d2h") || strings.Contains(rows[by+3], "3d1h"), "countdown missing: %q", rows[by+3])
 	// The plugin's tone colors the detail; no threshold applies.
 	require.Thatf(t, strings.Contains(rows[by+4], "25%") && strings.Contains(m.View().Content, paint("25%", m.opts.Theme.Warning)), "tone missing: %q", rows[by+4])
@@ -115,7 +114,7 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 	m.setLanguage(i18n.English)
 	// A popup owns the pointer: the detail closes and cannot reopen.
 	drain(t, m, m.openHelp())
-	_, _, _, ok = m.usagePopup()
+	_, _, ok = m.usagePopup()
 	require.That(t, !ok, "detail shown under a popup")
 	require.That(t, m.trackUsageHover(x+2, y) == nil && !m.usageHover.on && !strings.Contains(screen(m), "Quota"), "usage row hoverable under a popup")
 	got = m.pointerShapeAt(x+2, y)
@@ -124,7 +123,7 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 	// Moving off closes it.
 	m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
 	m.update(usageHoverMsg{m.usageHover.seq})
-	_, _, _, ok = m.usagePopup()
+	_, _, ok = m.usagePopup()
 	require.That(t, ok, "detail did not reopen")
 	m.update(tea.MouseMotionMsg{X: x + 2, Y: y - 5})
 	require.That(t, !strings.Contains(screen(m), "Quota"), "detail stayed after leaving")
@@ -132,7 +131,7 @@ func TestPlanUsageHoverDetail(t *testing.T) {
 	m.update(tea.MouseMotionMsg{X: x + 2, Y: y})
 	m.update(usageHoverMsg{m.usageHover.seq})
 	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{}))
-	_, _, _, ok = m.usagePopup()
+	_, _, ok = m.usagePopup()
 	require.Thatf(t, !ok && !strings.Contains(screen(m), "Quota"), "detail stayed after unload")
 }
 
@@ -154,7 +153,7 @@ func TestPlanUsageHoverOnlyDetails(t *testing.T) {
 		x, y := usageRow(t, m)
 		m.update(tea.MouseMotionMsg{X: x, Y: y})
 		m.update(usageHoverMsg{m.usageHover.seq})
-		box, _, by, ok := m.usagePopup()
+		box, by, ok := m.usagePopup()
 		require.That(t, ok, "detail did not open")
 		return strings.Split(screen(m), "\n")[by : by+len(box)]
 	}
@@ -243,7 +242,7 @@ func TestPlanUsageTallDetailScrolls(t *testing.T) {
 	m.update(usageHoverMsg{m.usageHover.seq})
 	box := func() string {
 		t.Helper()
-		rows, _, by, ok := m.usagePopup()
+		rows, by, ok := m.usagePopup()
 		require.That(t, ok && by >= 0, "tall detail did not open")
 		return strings.Join(strings.Split(screen(m), "\n")[by:by+len(rows)], "\n")
 	}
@@ -264,7 +263,7 @@ func TestPlanUsageTallDetailScrolls(t *testing.T) {
 	// Leaving closes the detail and resets its position.
 	wheel(tea.MouseWheelDown, 5)
 	m.update(tea.MouseMotionMsg{X: x, Y: y - 3})
-	_, _, _, ok := m.usagePopup()
+	_, _, ok := m.usagePopup()
 	require.That(t, !ok && m.usageHover.top == 0 && !m.scrollUsagePopup(1), "detail stayed open after leaving")
 	m.update(tea.MouseMotionMsg{X: x, Y: y})
 	m.update(usageHoverMsg{m.usageHover.seq})
@@ -296,7 +295,7 @@ func TestPlanUsageNeverOverflows(t *testing.T) {
 			x, y := usageRow(t, m)
 			m.update(tea.MouseMotionMsg{X: x, Y: y})
 			m.update(usageHoverMsg{m.usageHover.seq})
-			if _, _, _, ok := m.usagePopup(); ok {
+			if _, _, ok := m.usagePopup(); ok {
 				shown++
 			}
 			checkGeometry(t, m, s[0], s[1])

@@ -70,7 +70,7 @@ Files are fetched only on click via `fs.preview` (never direct host reads) and m
 | Sending | `Enter` and Send always request `next`. `Alt+Enter` requests `steer` only when offered and route and thinking match the active request; otherwise nothing is sent. Use the buttons to cancel pending input or resume the local queue. |
 | Stop or recall | `Esc` closes an open layer/completion or stops a run in the composer. In an empty composer, `↑`/`↓` recalls sent session messages (editing resumes normal caret movement). |
 | Switch views | Pick an ACTIVE row instead of a terminal tab; closing unsubscribes without stopping the task. |
-| Copy & links | Native browser selection/clipboard and overlay scrollbars; external links open in a new tab and supported files [open in preview](#preview-files-in-assistant-replies). No OSC 52, `$EDITOR`, or embedded terminal. |
+| Copy & links | Native browser selection/clipboard and overlay scrollbars; external links open in a new tab and supported files [open in preview](#preview-files-in-assistant-replies). No OSC 52 or `$EDITOR`. |
 
 ## Develop
 
@@ -158,7 +158,7 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 | 发送 | `Enter` 和发送按钮始终请求 `next`。`Alt+Enter` 仅在提供 `steer` 且路由和思考档位匹配当前请求时显式插话，否则不发送。使用按钮取消待派发输入或恢复本地队列。 |
 | 停止或回溯 | `Esc` 先关浮层/补全，在输入框无浮层时停止运行；空输入框 `↑`/`↓` 回溯本会话已发消息（编辑后恢复光标移动）。 |
 | 切换视图 | 用「活跃」行替代终端标签页；关闭仅退订，不停止任务。 |
-| 复制与链接 | 原生选区/剪贴板与浮动滚动条；外链新标签打开，支持的文件[页内预览](#预览助手回复中的文件)。无 OSC 52、`$EDITOR` 或内嵌终端。 |
+| 复制与链接 | 原生选区/剪贴板与浮动滚动条；外链新标签打开，支持的文件[页内预览](#预览助手回复中的文件)。无 OSC 52 或 `$EDITOR`。 |
 
 ### 开发与验证
 

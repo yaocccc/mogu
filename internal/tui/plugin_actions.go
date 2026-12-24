@@ -77,7 +77,7 @@ func (m *Model) pluginButtonAt(x, y int) (render.PluginButton, bool) {
 	}
 	side := m.inSide(x)
 	if side {
-		if _, _, top, ok := m.usagePopup(); ok && y >= top {
+		if _, top, ok := m.usagePopup(); ok && y >= top {
 			return render.PluginButton{}, false
 		}
 	} else if l.dashboardCovered(x-l.mainX, y) || !m.showDashboard(m.cur) {
