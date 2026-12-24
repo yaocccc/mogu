@@ -38,6 +38,7 @@ type Driver struct {
 	modelsMu       sync.Mutex
 	cachedModels   []driver.RouteModel
 	cachedModelsAt time.Time
+	modelsFlight   *modelsFlight
 
 	writersMu sync.Mutex
 	writers   map[string]bool
@@ -108,9 +109,53 @@ func (d *Driver) ReadProjectedSpans(ctx context.Context, key driver.NativeKey, s
 }
 
 func (d *Driver) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[driver.NativeKey]driver.Title {
-	found := d.store.ReadTitles(ctx, reqs)
+	if ctx.Err() != nil || len(reqs) == 0 || d.store.Scope().Verify() != nil {
+		return nil
+	}
+	scope := d.store.Scope()
+	seen := make(map[driver.NativeKey]string, len(reqs))
+	ambiguous := map[driver.NativeKey]bool{}
 	for _, req := range reqs {
-		if title, ok := found[req.Key]; ok {
+		if !scope.Owns(req.Key) {
+			continue
+		}
+		cwd := req.CWD
+		if cwd != "" {
+			cwd = filepath.Clean(cwd)
+		}
+		if prev, ok := seen[req.Key]; ok {
+			if prev != cwd {
+				ambiguous[req.Key] = true
+			}
+			continue
+		}
+		seen[req.Key] = cwd
+	}
+
+	found := make(map[driver.NativeKey]driver.Title, len(seen))
+	var missing []driver.TitleRequest
+	added := make(map[driver.NativeKey]bool, len(seen))
+	for _, req := range reqs {
+		if !scope.Owns(req.Key) || ambiguous[req.Key] || added[req.Key] {
+			continue
+		}
+		added[req.Key] = true
+		if req.CWD != "" {
+			req.CWD = filepath.Clean(req.CWD)
+		}
+		if t, ok := d.titles.Get(req, req.Modified, 0); ok {
+			found[req.Key] = t
+			continue
+		}
+		missing = append(missing, req)
+	}
+	if len(missing) == 0 {
+		return found
+	}
+	fetched := d.store.ReadTitles(ctx, missing)
+	for _, req := range missing {
+		if title, ok := fetched[req.Key]; ok {
+			found[req.Key] = title
 			d.titles.Put(req, req.Modified, 0, title)
 		}
 	}
@@ -120,6 +165,12 @@ func (d *Driver) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map
 // Only verified local conversations populate this instance's cache. The indexed
 // list path matches the full native key, working directory and catalog activity.
 func (d *Driver) CachedTitle(req driver.TitleRequest) (driver.Title, bool) {
+	if !d.store.Scope().Owns(req.Key) {
+		return driver.Title{}, false
+	}
+	if req.CWD != "" {
+		req.CWD = filepath.Clean(req.CWD)
+	}
 	return d.titles.Cached(req)
 }
 

@@ -35,7 +35,45 @@ func TestCanonicalJSONDigestMatchesMarshal(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, a == b, "key order/whitespace changed digest")
 
-	// objectOnly rejects non-object
-	_, err = CanonicalJSONDigest([]byte(`[1,2]`), true)
-	require.That(t, err != nil, "objectOnly accepted array")
+	// objectOnly rejects non-object including null
+	for _, bad := range []string{`[1,2]`, `null`, `"str"`, `123`, `true`, ``} {
+		_, err = CanonicalJSONDigest([]byte(bad), true)
+		require.Thatf(t, err != nil, "objectOnly accepted %q", bad)
+	}
+
+	// null is still valid when objectOnly is false
+	nullSum, err := CanonicalJSONDigest([]byte(" null \n"), false)
+	require.NoError(t, err)
+	require.That(t, nullSum == sha256.Sum256([]byte("null")), "null digest mismatch")
+
+	// Trailing whitespace is allowed, but trailing JSON values or garbage are rejected
+	wsSum, err := CanonicalJSONDigest([]byte("{\"a\":1} \t\r\n "), true)
+	require.NoError(t, err)
+	plainSum, err := CanonicalJSONDigest([]byte(`{"a":1}`), true)
+	require.NoError(t, err)
+	require.That(t, wsSum == plainSum, "trailing whitespace changed digest")
+
+	for _, objectOnly := range []bool{false, true} {
+		for _, trailing := range []string{
+			`{"a":1}{"b":2}`,
+			`{"a":1} null`,
+			`{"a":1} trailing`,
+			`{"a":1},`,
+		} {
+			_, err = CanonicalJSONDigest([]byte(trailing), objectOnly)
+			require.Thatf(t, err != nil, "accepted trailing data %q (objectOnly=%v)", trailing, objectOnly)
+		}
+	}
+	for _, trailing := range []string{`[1]2`, `"a""b"`, `true false`, `null 0`} {
+		_, err = CanonicalJSONDigest([]byte(trailing), false)
+		require.Thatf(t, err != nil, "accepted trailing data %q", trailing)
+	}
+}
+
+func TestDigestStrings(t *testing.T) {
+	a := DigestStrings("storage.v1", "/tmp/a")
+	b := DigestStrings("storage.v1", "/tmp/a")
+	c := DigestStrings("storage.v1", "/tmp/b")
+	d := DigestStrings("storage.v1/tmp", "/a")
+	require.That(t, len(a) == 64 && a == b && a != c && a != d, a, c, d)
 }

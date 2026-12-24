@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/procutil"
 )
 
 const (
@@ -86,7 +88,7 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 		return nil, err
 	}
 	cmd := exec.Command(cfg.Bin, "app-server")
-	if err := configure(cmd); err != nil {
+	if err := procutil.SetGroup(cmd); err != nil {
 		return nil, err
 	}
 	cmd.Dir = cfg.Dir
@@ -151,7 +153,7 @@ func Start(ctx context.Context, cfg Config) (*Client, error) {
 	return c, nil
 }
 
-func (c *Client) kill() { c.killOnce.Do(func() { c.cleanupErr = killGroup(c.cmd) }) }
+func (c *Client) kill() { c.killOnce.Do(func() { c.cleanupErr = procutil.KillGroup(c.cmd) }) }
 func (c *Client) stop(err error) {
 	c.stopOnce.Do(func() {
 		c.mu.Lock()
@@ -164,7 +166,9 @@ func (c *Client) stop(err error) {
 	})
 }
 func (c *Client) reap() {
-	observeExit(c)
+	if err := procutil.ObserveExit(c.cmd.Process.Pid, c.done); err != nil {
+		c.stop(ErrClosed)
+	}
 	// The unreaped leader still pins the group ID. Stop inherited writers
 	// promptly but let read deliver the final responses before closing done.
 	c.mu.Lock()

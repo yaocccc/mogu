@@ -34,6 +34,7 @@ type binding struct {
 	wake                         chan struct{}
 	processed                    uint64
 	commands                     map[[3]string]bool // (thread, turn, item) outlives turn completion; guarded by mu
+	commandsOverflow             bool               // fail-closed latch when active commands exceed maxTrackedCommands
 	seq                          uint64
 	mcp                          writerMCP
 	files                        map[string]*fileScope // immutable occurrence, guarded by mu
@@ -276,7 +277,7 @@ func (b *binding) BackgroundIdle(ctx context.Context) (bool, error) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.processed == before && b.localIdle() && len(b.commands) == 0, nil
+	return b.processed == before && b.localIdle() && !b.commandsOverflow && len(b.commands) == 0, nil
 }
 
 func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {

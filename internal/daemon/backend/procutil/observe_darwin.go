@@ -1,18 +1,23 @@
 //go:build darwin
 
-package agy
+package procutil
 
 import "golang.org/x/sys/unix"
 
-func observeExit(c *client) {
+// ObserveExit watches the unreaped child leader pid via kqueue NOTE_EXIT so
+// leader exit is observed even if a descendant inherited stdout.
+func ObserveExit(pid int, done <-chan struct{}) error {
+	if pid <= 0 {
+		<-done
+		return nil
+	}
 	kq, err := unix.Kqueue()
 	if err != nil {
-		c.stop(errClientClosed)
-		return
+		return err
 	}
 	defer unix.Close(kq)
 	change := unix.Kevent_t{
-		Ident:  uint64(c.cmd.Process.Pid),
+		Ident:  uint64(pid),
 		Filter: unix.EVFILT_PROC,
 		Flags:  unix.EV_ADD | unix.EV_ONESHOT,
 		Fflags: unix.NOTE_EXIT,
@@ -21,7 +26,7 @@ func observeExit(c *client) {
 	for {
 		_, err = unix.Kevent(kq, []unix.Kevent_t{change}, events[:], nil)
 		if err != unix.EINTR {
-			return
+			return nil
 		}
 	}
 }

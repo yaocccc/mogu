@@ -5,8 +5,13 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
@@ -115,5 +120,178 @@ func testConfigChangedBeforeWrite(t *testing.T, opts string, apply bool) {
 	data, readErr := io.ReadAll(reader)
 	if readErr != nil || len(data) != 0 || !errors.Is(err, driver.ErrSettingsUnconfirmed) || sub.State != driver.RequestNotWritten {
 		t.Fatalf("state=%v err=%v written=%d readErr=%v", sub.State, err, len(data), readErr)
+	}
+}
+
+func TestNonConfigNotificationsDoNotCauseSpuriousSettingsUnconfirmed(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	c := &client{in: writer, gate: make(chan struct{}, 1), pending: make(map[uint64]chan rpcResponse)}
+	c.gate <- struct{}{}
+	b := newBinding(nil, c, driver.Source{}, "s", []byte(`{"configOptions":[{"id":"model","currentValue":"a","options":[{"value":"a"}]},{"id":"thought_level","currentValue":"high","options":[{"value":"high"}]}]}`), 0)
+
+	// Non-config notifications arriving before applySettings (e.g. during Open
+	// before pumpLoop starts) must not trigger spurious ErrSettingsUnconfirmed.
+	for _, update := range []string{
+		`{"sessionUpdate":"available_commands_update","availableCommands":[]}`,
+		`{"sessionUpdate":"usage_update","used":100,"size":1000}`,
+		`{"sessionUpdate":"session_info_update","title":"Demo"}`,
+	} {
+		if err := c.handleFrame([]byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":` + update + `}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := b.applySettings(t.Context(), "antigravity", "a", "high", false); err != nil {
+		t.Fatalf("applySettings failed spuriously after non-config updates: %v", err)
+	}
+
+	// Non-config notification arriving during ConfirmSettings right before prompt
+	// write must not reject the prompt either.
+	sub, err := b.StartRequest(t.Context(), driver.Input{
+		Model: "a", Thinking: "high", Text: "must be written",
+		ConfirmSettings: func(context.Context, string) error {
+			return c.handleFrame([]byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":200,"size":1000}}}`))
+		},
+	}, nil)
+	if err != nil || sub.State != driver.RequestPending {
+		t.Fatalf("StartRequest rejected spuriously after usage_update: state=%v err=%v", sub.State, err)
+	}
+	close(c.pending[c.next])
+	<-sub.Done
+	writer.Close()
+	data, readErr := io.ReadAll(reader)
+	if readErr != nil || len(data) == 0 {
+		t.Fatalf("expected prompt frame written, len=%d readErr=%v", len(data), readErr)
+	}
+}
+
+func TestQueuedConfigUpdateDrainedBeforeApplySettings(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+
+	c := &client{
+		in:       writer,
+		gate:     make(chan struct{}, 1),
+		events:   make(chan rpcEvent, 8),
+		done:     make(chan struct{}),
+		discard:  make(chan struct{}),
+		wake:     make(chan struct{}, 1),
+		pending:  map[uint64]chan rpcResponse{},
+		requests: map[string]*rpcRequest{},
+	}
+	c.gate <- struct{}{}
+	pumpDone := make(chan struct{})
+	go func() {
+		defer close(pumpDone)
+		c.pumpLoop()
+	}()
+	defer func() {
+		close(c.discard)
+		<-pumpDone
+	}()
+
+	b := newBinding(nil, c, driver.Source{}, "s", []byte(`{"configOptions":[{"id":"model","currentValue":"a","options":[{"value":"a"},{"value":"b"}]},{"id":"thought_level","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}]}`), 0)
+	b.start("")
+	defer func() {
+		close(b.closingCh)
+		<-b.pumpDone
+	}()
+
+	// Queue a config_option_update that confirms model=a, thought_level=low.
+	if err := c.handleFrame([]byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"a","options":[{"value":"a"},{"value":"b"}]},{"id":"thought_level","currentValue":"low","options":[{"value":"low"},{"value":"high"}]}]}}}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	// StartRequest requesting (a, low) must drain the queued config_option_update
+	// before applySettings reads current config, avoiding spurious ErrSettingsUnconfirmed.
+	sub, err := b.StartRequest(t.Context(), driver.Input{Model: "a", Thinking: "low", Text: "ok"}, nil)
+	if err != nil || sub.State != driver.RequestPending {
+		t.Fatalf("StartRequest did not drain queued config_option_update: state=%v err=%v", sub.State, err)
+	}
+	close(c.pending[c.next])
+	<-sub.Done
+}
+
+func TestModelsCacheDeepCloneCoalesceAndCancel(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	countFile := filepath.Join(base, "invocations")
+	bin := filepath.Join(base, "fake-models")
+	script := `#!/usr/bin/env python3
+import os, sys, time
+with open(os.environ["COUNT_FILE"], "a") as f:
+    f.write("1\n")
+time.sleep(0.08)
+sys.stdout.write("gemini-4-neon-low   Gemini 4 Neon (Low)\n")
+sys.stdout.write("gemini-4-neon-high  Gemini 4 Neon (High)\n")
+sys.stdout.flush()
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COUNT_FILE", countFile)
+
+	d, err := New(Config{Bin: bin, Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Launch 5 concurrent cold callers, canceling one caller early.
+	// Coalescing must run `agy models` exactly once and not fail the other 4 callers.
+	var wg sync.WaitGroup
+	var okCount atomic.Int32
+	results := make([][]driver.RouteModel, 4)
+	cancelCtx, cancelOne := context.WithTimeout(t.Context(), 15*time.Millisecond)
+	defer cancelOne()
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		if _, err := d.Models(cancelCtx, ""); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("canceled caller got %v want DeadlineExceeded", err)
+		}
+	}()
+	for i := range 4 {
+		go func(idx int) {
+			defer wg.Done()
+			rows, err := d.Models(t.Context(), "")
+			if err != nil {
+				t.Errorf("caller %d failed: %v", idx, err)
+				return
+			}
+			results[idx] = rows
+			okCount.Add(1)
+		}(i)
+	}
+	wg.Wait()
+	if okCount.Load() != 4 {
+		t.Fatalf("expected 4 succeeding coalesced callers, got %d", okCount.Load())
+	}
+	rawCount, err := os.ReadFile(countFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := len(slices.DeleteFunc(strings.Split(string(rawCount), "\n"), func(s string) bool { return s == "" })); lines != 1 {
+		t.Fatalf("expected 1 coalesced agy models invocation, got %d", lines)
+	}
+
+	// Mutating returned Thinking slice must not corrupt cached copy or sibling results.
+	results[0][0].Thinking[0] = "MUTATED"
+	if results[1][0].Thinking[0] != "low" {
+		t.Fatalf("aliased Thinking slice across concurrent callers: %+v", results[1][0].Thinking)
+	}
+	cached, err := d.Models(t.Context(), "")
+	if err != nil || !slices.Equal(cached[0].Thinking, []string{"low", "high"}) {
+		t.Fatalf("cache was corrupted by caller mutation: %+v err=%v", cached, err)
 	}
 }

@@ -65,6 +65,7 @@ var rules = []rule{
 	{From: mcpPath + "/...", Allow: []string{}, Reason: "the loopback MCP service depends on no other mogu package; the daemon bridges it"},
 	{From: daemonPath + "backend/activity", Allow: []string{}, Reason: "shared JSONL activity readers are independent of adapters and daemon state"},
 	{From: daemonPath + "backend/fsutil", Allow: []string{}, Reason: "shared root-safe file and digest helpers are independent of adapters and daemon state"},
+	{From: daemonPath + "backend/procutil", Allow: []string{}, Reason: "shared process-group lifecycle helpers are independent of adapters and daemon state"},
 	{From: module + "/internal/daemon/handoff", Allow: []string{}, Deny: []string{"modernc.org/sqlite"},
 		Reason: "handoff selection and prefix verification are independent of adapters and storage"},
 	{From: "github.com/yaocccc/mogu/examples/...", Allow: []string{},

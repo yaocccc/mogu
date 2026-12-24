@@ -3,9 +3,6 @@
 package native
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
@@ -22,11 +20,7 @@ var ErrOwnership = errors.New("codex native ownership not verified")
 func ValidToken(s string) bool {
 	return s != "" && len(s) <= 1024 && utf8.ValidString(s) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
-func digest(parts ...string) string {
-	b, _ := json.Marshal(parts)
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
-}
+func digest(parts ...string) string { return fsutil.DigestStrings(parts...) }
 
 // Scope binds an explicitly configured storage directory and, when available,
 // a trusted native account scope. Never take these values from a wire client.
@@ -39,13 +33,13 @@ func NewScope(root, account string) (Scope, error) {
 	if !filepath.IsAbs(root) || filepath.Clean(root) == string(filepath.Separator) || account != "" && !ValidToken(account) {
 		return Scope{}, ErrOwnership
 	}
-	real, e := canonicalRoot(root)
+	real, e := fsutil.ResolveTrustedPath(root, false)
 	if e != nil {
 		return Scope{}, ErrOwnership
 	}
-	d, identity, e := checkedRoot(real)
+	d, identity, e := fsutil.CheckTrustedRoot(real, false)
 	if e != nil {
-		return Scope{}, e
+		return Scope{}, ErrOwnership
 	}
 	return Scope{real, "cx:" + digest("storage.v1", identity, account), d}, nil
 }
@@ -57,7 +51,7 @@ func (s Scope) Key(thread string) (driver.NativeKey, error) {
 	if s.dir == nil || !ValidToken(thread) {
 		return driver.NativeKey{}, ErrOwnership
 	}
-	d, _, e := checkedRoot(s.root)
+	d, _, e := fsutil.CheckTrustedRoot(s.root, false)
 	if e != nil || !os.SameFile(d, s.dir) {
 		return driver.NativeKey{}, ErrOwnership
 	}

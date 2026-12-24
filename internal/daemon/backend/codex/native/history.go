@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -108,16 +109,19 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			var tag struct{ Type, ID string }
-			if json.Unmarshal(raw, &tag) != nil || !ValidToken(tag.Type) {
-				return nil, driver.ErrHistory
-			}
-			i := wireItem{Type: tag.Type, ID: tag.ID}
-			switch i.Type {
-			case "userMessage", "agentMessage", "plan", "reasoning", "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "functionCallOutput", "webSearch", "collabAgentToolCall":
-				if json.Unmarshal(raw, &i) != nil {
+			var i wireItem
+			if err := json.Unmarshal(raw, &i); err != nil {
+				var typeErr *json.UnmarshalTypeError
+				if !errors.As(err, &typeErr) {
 					return nil, driver.ErrHistory
 				}
+				var tag struct{ Type, ID string }
+				if json.Unmarshal(raw, &tag) != nil || !ValidToken(tag.Type) || isKnownWireItemType(tag.Type) {
+					return nil, driver.ErrHistory
+				}
+				i = wireItem{Type: tag.Type, ID: tag.ID}
+			} else if !ValidToken(i.Type) {
+				return nil, driver.ErrHistory
 			}
 			id, err := Cursor(k, turn.ID, i.ID)
 			if err != nil {
@@ -154,6 +158,14 @@ func decode(ctx context.Context, s Scope, k driver.NativeKey, cwd string, result
 		h.order = append(h.order, turn.ID)
 	}
 	return h, nil
+}
+
+func isKnownWireItemType(typ string) bool {
+	switch typ {
+	case "userMessage", "agentMessage", "plan", "reasoning", "commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "functionCallOutput", "webSearch", "collabAgentToolCall":
+		return true
+	}
+	return false
 }
 
 func (h *Thread) Outcome(turn string) driver.TurnOutcome { return h.turns[turn].status }

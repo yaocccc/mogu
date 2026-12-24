@@ -319,6 +319,9 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 			return
 		}
 		if title := strings.TrimSpace(store.Sanitize(u.Title, 512)); title != "" {
+			if b.d != nil {
+				b.d.titles.Forget(b.src.Key)
+			}
 			b.emit(driver.Event{
 				Kind:         driver.NameUpdated,
 				Text:         title,

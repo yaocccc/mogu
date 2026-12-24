@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/procutil"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -39,7 +40,7 @@ func TestNaturalExitStopsNewWritesDuringDrain(t *testing.T) {
 		defer held.Close()
 	}
 	p.call(t, "fixture/final", nil)
-	observeExit(p.c)
+	require.NoError(t, procutil.ObserveExit(p.c.cmd.Process.Pid, p.c.done))
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for p.c.Err() == nil && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)

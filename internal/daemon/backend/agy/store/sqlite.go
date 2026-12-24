@@ -33,6 +33,7 @@ func sqliteURI(path, query string) string {
 
 type roDB struct {
 	*sql.DB
+	tables    map[string]bool
 	immutable bool
 	path      string
 	walPath   string
@@ -62,7 +63,10 @@ func (r *roDB) verify() error {
 // re-checks that no -wal appeared during open or query. When a -wal exists, it
 // requires a matching regular -shm file (refusing orphaned WALs rather than
 // creating a -shm) and opens with mode=ro&readonly_shm=1.
-func openReadOnly(ctx context.Context, path string) (*roDB, error) {
+//
+// The initial sqlite_master query simultaneously validates the database header
+// and populates roDB.tables for wantTables, avoiding a second sqlite_master scan.
+func openReadOnly(ctx context.Context, path string, wantTables ...string) (*roDB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -76,33 +80,40 @@ func openReadOnly(ctx context.Context, path string) (*roDB, error) {
 	walPath := path + "-wal"
 	shmPath := path + "-shm"
 
-	openWith := func(query string) (*sql.DB, error) {
+	openWith := func(query string) (*sql.DB, map[string]bool, error) {
 		db, err := sql.Open("sqlite", sqliteURI(path, query))
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+			return nil, nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 		}
 		db.SetMaxOpenConns(1)
 		db.SetMaxIdleConns(1)
-		// Force schema read immediately so corrupt headers or refused WALs surface here.
-		var count int
-		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&count); err != nil {
+		// Force schema read immediately so corrupt headers or refused WALs surface here,
+		// and collect the requested table names in the same single sqlite_master scan.
+		var tables map[string]bool
+		if len(wantTables) > 0 {
+			tables, err = queryTables(ctx, db, wantTables...)
+		} else {
+			var count int
+			err = db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master").Scan(&count)
+		}
+		if err != nil {
 			_ = db.Close()
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, err
+				return nil, nil, err
 			}
-			return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+			return nil, nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 		}
-		return db, nil
+		return db, tables, nil
 	}
 
 	_, walErr := os.Lstat(walPath)
 	if os.IsNotExist(walErr) {
-		db, err := openWith("mode=ro&immutable=1&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)")
+		db, tables, err := openWith("mode=ro&immutable=1&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)")
 		if err != nil {
 			return nil, err
 		}
 		if _, walAfter := os.Lstat(walPath); os.IsNotExist(walAfter) {
-			return &roDB{DB: db, immutable: true, path: path, walPath: walPath, info: info}, nil
+			return &roDB{DB: db, tables: tables, immutable: true, path: path, walPath: walPath, info: info}, nil
 		}
 		// A writer created -wal concurrently while opening immutable; reopen via WAL mode.
 		_ = db.Close()
@@ -117,14 +128,14 @@ func openReadOnly(ctx context.Context, path string) (*roDB, error) {
 	if _, err := checkRegularOwned(shmPath); err != nil {
 		return nil, fmt.Errorf("%w: wal present without valid shm sidecar", driver.ErrHistory)
 	}
-	db, err := openWith("mode=ro&readonly_shm=1&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=busy_timeout(50)")
+	db, tables, err := openWith("mode=ro&readonly_shm=1&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=busy_timeout(50)")
 	if err != nil {
 		return nil, err
 	}
-	return &roDB{DB: db, path: path, walPath: walPath, info: info}, nil
+	return &roDB{DB: db, tables: tables, path: path, walPath: walPath, info: info}, nil
 }
 
-func tableSet(ctx context.Context, db *sql.DB, names ...string) (map[string]bool, error) {
+func queryTables(ctx context.Context, db *sql.DB, names ...string) (map[string]bool, error) {
 	if len(names) == 0 {
 		return nil, nil
 	}
