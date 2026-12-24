@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import type { Tab } from '@/stores/sessions'
 import { acknowledgeReceipt, queryReceipt, pendingOperations, unlistedReceipt, newDraft, sessions, activate } from '@/stores/sessions'
+import { hasCreationImages } from '@/stores/attachments'
 import { recoverMissingInput } from '@/stores/queuedInput'
 import { connection } from '@/stores/connection'
 import { canAcknowledge, uncertain, routeLabel } from '@/stores/routes'
@@ -21,7 +22,10 @@ const receipts = computed(() => {
   const extra = unlistedReceipt(props.tab)
   return extra ? [...pending.value, extra] : pending.value
 })
-const otherCreations = computed(() => sessions.tabs.filter(x => !props.tab.session && x !== props.tab && !x.logicalId && x.creationId))
+const otherCreations = computed(() => sessions.tabs.filter(x =>
+  !props.tab.session && x !== props.tab && !x.logicalId && x.creationId &&
+  (!x.creationReleased || !!x.receipt || !!x.sending || !!x.pending || !!x.draft.trim() || hasCreationImages(x.creationId)),
+))
 const candidates = computed(() => [...new Set(pending.value.filter(o => o && canAcknowledge(o)).map(o => o!.operationId))])
 const armed = ref(''), saving = ref(false)
 const key = (id: string) => JSON.stringify([connection.generation,props.tab.id,props.tab.session,id])

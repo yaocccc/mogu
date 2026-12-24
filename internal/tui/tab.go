@@ -262,10 +262,24 @@ func (t *tab) echoDelivered() bool {
 func (t *tab) setDraft(text string) {
 	t.comp = completion{}
 	t.editor.SetValue(text)
-	if strings.TrimSpace(text) == "" {
-		t.handoffDraft = false
-		if t.draftOnly() && !t.sending && !t.creating {
-			t.handoffBackend = ""
+	t.clearHandoffIfEmpty()
+}
+
+// Clearing all text from a handoff draft abandons its auto-staged route/worktree
+// so New session no longer looks like it has an unsent draft.
+func (t *tab) clearHandoffIfEmpty() {
+	if strings.TrimSpace(t.editor.Value()) != "" {
+		return
+	}
+	wasHandoff := t.handoffDraft || t.handoffBackend != ""
+	t.handoffDraft = false
+	if wasHandoff && t.draftOnly() && !t.sending && !t.creating {
+		t.handoffBackend = ""
+		if len(t.images) == 0 {
+			t.draftRoute, t.draftThinking = "", ""
+			if t.projectCwd != "" {
+				t.setDraftTarget(t.projectCwd, t.projectCwd)
+			}
 		}
 	}
 }

@@ -102,10 +102,15 @@ function readViews(raw: unknown, allOwners: boolean): SavedViews | null {
       if (!allOwners && owner && owner !== routeOwner && !c.released) return []
       // An image-only draft can survive a daemon switch, never a page reload.
       const data = draftOf(c.data, allOwners, hasCreationImages(c.id))
-      return data ? [{
+      if (!data) return []
+      const released = c.released === true && !data.receipt
+      // Drop legacy standalone handoff drafts and empty released shells.
+      if (released && (str(c.handoffBackend) || (c.id.startsWith('draft-') && data.handoff) ||
+          (!data.draft.trim() && !hasCreationImages(c.id)))) return []
+      return [{
         cwd: c.cwd, projectCwd: str(c.projectCwd) || undefined, id: c.id, data,
-        released: c.released === true && !data.receipt,
-      }] : []
+        released,
+      }]
     }),
     viewed: str(o.viewed),
     draftViewed: o.draftViewed === true || undefined,

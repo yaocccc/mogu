@@ -405,11 +405,50 @@ describe('native handoff', () => {
     expect(sourceStatus.text()).not.toContain('Open handoff draft')
     sourceStatus.unmount()
 
-    // Clearing the draft text resets handoff metadata so New session returns to a plain blank draft.
+    // Clearing the draft text resets handoff metadata, auto-staged route, and hasWorkspaceDraft.
+    expect(store.hasWorkspaceDraft.value).toBe(true)
     store.setDraft(drafted.id, '')
     expect(drafted.handoff).toBeUndefined()
     expect(drafted.handoffBackend).toBeUndefined()
+    expect(drafted.staged).toEqual({})
     expect(store.hasDraftInput()).toBe(false)
+    expect(store.hasWorkspaceDraft.value).toBe(false)
+  })
+
+  it('drops legacy standalone handoff creations from storage and cleans up emptied released creations', async () => {
+    const first = await setup()
+    const key = storageKey('daemon', URL, 'views:v3')
+    localStorage.setItem(key, JSON.stringify({
+      v: 3,
+      drafts: {},
+      creations: [
+        { cwd: '/project', id: 'draft-legacy-1', handoffBackend: target.backendId, released: true, data: { draft: '# Conversation Handoff\n\nold', handoff: true, staged: { routeId: target.routeId }, at: 1 } },
+        { cwd: '/project', id: 'draft-legacy-2', released: true, data: { draft: '# Conversation Handoff\n\nrewritten', handoff: true, staged: { routeId: target.routeId }, at: 2 } },
+        { cwd: '/project', id: 'draft-empty-3', released: true, data: { draft: '', staged: { routeId: target.routeId }, at: 3 } },
+        { cwd: '/project', id: 'real-creation-1', released: true, data: { draft: 'still has text', staged: { routeId: source.routeId }, at: 4 } },
+      ],
+    }))
+    first.connection.disconnect()
+
+    const reloaded = await setup({}, true)
+    expect(reloaded.store.sessions.tabs.filter(t => t.creationId).map(t => t.creationId)).toEqual(['real-creation-1'])
+    const fresh = reloaded.store.newDraft('/project')
+    const status = await mountRouteStatus(fresh)
+    expect(status.text()).toContain('real-creation-1')
+    expect(status.text()).not.toContain('draft-legacy-1')
+    expect(status.text()).not.toContain('draft-legacy-2')
+    expect(status.text()).not.toContain('draft-empty-3')
+
+    // Clearing the remaining released creation and switching away removes its empty shell.
+    const real = reloaded.store.sessions.tabs.find(t => t.creationId === 'real-creation-1')!
+    reloaded.store.activate(real.id)
+    reloaded.store.setDraft(real.id, '')
+    expect(real.staged).toEqual({})
+    reloaded.store.activate(fresh.id)
+    expect(reloaded.store.sessions.tabs.some(t => t.creationId === 'real-creation-1')).toBe(false)
+    await flush()
+    expect(status.text()).not.toContain('Review earlier creation')
+    status.unmount()
   })
 
   it('preserves handoff target across browser pages and blocks send instead of falling back to default backend', async () => {

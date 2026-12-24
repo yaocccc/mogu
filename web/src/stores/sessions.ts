@@ -348,6 +348,11 @@ function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
   return sessions.tabs.at(-1)!
 }
 
+function emptyReleasedCreation(tab: Tab | null | undefined): boolean {
+  return !!tab && !tab.session && !tab.logicalId && !!tab.creationId && !!tab.creationReleased &&
+    !tab.receipt && !tab.sending && !tab.pending && !tab.draft.trim() && !hasCreationImages(tab.creationId)
+}
+
 /** activate views a session (or a draft); a parked one is reopened by logical ID. */
 export function activate(id: string): void {
   const tab = getTab(id)
@@ -357,6 +362,10 @@ export function activate(id: string): void {
   sessions.activeId = id
   tab.unread = false
   rt(tab).leftAt = 0
+  if (prev && prev.id !== id && emptyReleasedCreation(prev)) {
+    removeTab(prev.id)
+    persist()
+  }
   follow(tab)
   if (tab.phase === 'parked') wake(tab)
   queueSweep()
@@ -480,6 +489,10 @@ export function showHome(): void {
   const tab = activeTab.value
   if (tab) rt(tab).leftAt = Date.now()
   sessions.activeId = ''
+  if (emptyReleasedCreation(tab)) {
+    removeTab(tab!.id)
+    persist()
+  }
   queueSweep()
 }
 
@@ -872,8 +885,19 @@ export function setDraft(id: string, text: string): void {
   if (!tab) return
   tab.draft = text
   if (!text.trim()) {
+    const wasHandoff = !!(tab.handoff || tab.handoffBackend)
     delete tab.handoff
     delete tab.handoffBackend
+    if (isDraft(tab) && !tab.sending && !tab.pending && !tab.receipt) {
+      const hasImages = tab.creationId ? hasCreationImages(tab.creationId) : hasDraftImages()
+      if (!hasImages && (wasHandoff || tab.creationReleased)) {
+        tab.staged = {}
+        if (!tab.creationId && tab.projectCwd) {
+          tab.cwd = tab.projectCwd
+          delete tab.projectCwd
+        }
+      }
+    }
   }
 }
 

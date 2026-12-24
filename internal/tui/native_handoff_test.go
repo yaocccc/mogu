@@ -127,9 +127,10 @@ func TestExplicitHandoffFlowFillsNewDraftWithOverwriteConfirm(t *testing.T) {
 	require.That(t, fresh.handoffBackend == "cx" && fresh.handoffDraft, fresh.handoffBackend, fresh.handoffDraft)
 	require.That(t, x.session == "h" && x.logicalID == "L" && x.editor.Value() == "keep source draft" && len(x.snapshot.Meta.PendingOperations) == 1, x.editor.Value())
 
-	// Clearing the draft resets handoff metadata; subsequent /handoff fills directly with no prompt.
+	// Clearing the draft resets handoff metadata, staged route, and hasDraft; subsequent /handoff fills directly.
 	fresh.setDraft("")
-	require.That(t, !fresh.handoffDraft && fresh.handoffBackend == "", fresh.handoffDraft, fresh.handoffBackend)
+	require.That(t, !fresh.handoffDraft && fresh.handoffBackend == "" && fresh.draftRoute == "" && fresh.draftThinking == "" && !fresh.hasDraft(),
+		fresh.handoffDraft, fresh.handoffBackend, fresh.draftRoute, fresh.draftThinking, fresh.hasDraft())
 	m.activate(x)
 	drain(t, m, m.requestHandoff(x, "cx"))
 	expect(t, d, proto.MethodSessionHandoff, nil)
