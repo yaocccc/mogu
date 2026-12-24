@@ -321,7 +321,6 @@ func TestMidPublicationDraftGuardsMutationAndAppliesHide(t *testing.T) {
 
 	root := t.TempDir()
 	fk := drivertest.New(drivertest.Config{})
-	key := fk.Seed("draft-mut", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "draft turn"}})
 	reg, err := driver.NewRegistry(driver.Instance{ID: "inst", Kind: "fake", Driver: fk, Health: driver.Ready})
 	require.NoError(t, err)
 
@@ -329,6 +328,8 @@ func TestMidPublicationDraftGuardsMutationAndAppliesHide(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 
+	s.scanner.Close() // prevent discovery from binding the key before CommitCreate
+	key := fk.Seed("draft-mut", root, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "draft turn"}})
 	intent := catalog.Intent{OperationID: "create-mut", Instance: "inst", Kind: key.Kind, Namespace: key.Namespace, CWD: root}
 	_, err = s.index.BeginCreate(ctx, intent)
 	require.NoError(t, err)
