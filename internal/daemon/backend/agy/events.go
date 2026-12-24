@@ -207,10 +207,10 @@ func (b *binding) handleRPCEvent(ev rpcEvent) {
 	if ev.Method != "session/update" {
 		return
 	}
-	b.handleSessionUpdate(ev.Params)
+	b.handleSessionUpdate(ev.Params, ev.Seq)
 }
 
-func (b *binding) handleSessionUpdate(raw json.RawMessage) {
+func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 	var env struct {
 		SessionID string          `json:"sessionId"`
 		Update    json.RawMessage `json:"update"`
@@ -339,9 +339,10 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage) {
 		if json.Unmarshal(env.Update, &u) != nil || len(u.ConfigOptions) == 0 {
 			return
 		}
-		b.config.applyConfigOptions(u.ConfigOptions)
-		if st := b.stateUpdate(); st != nil {
-			b.emit(driver.Event{Kind: driver.StateUpdated, State: st})
+		if b.config.applyConfigOptions(u.ConfigOptions, seq, "") {
+			if st := b.stateUpdate(); st != nil {
+				b.emit(driver.Event{Kind: driver.StateUpdated, State: st})
+			}
 		}
 	}
 }

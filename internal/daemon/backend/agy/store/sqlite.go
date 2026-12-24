@@ -34,17 +34,23 @@ func sqliteURI(path, query string) string {
 type roDB struct {
 	*sql.DB
 	immutable bool
+	path      string
 	walPath   string
+	info      os.FileInfo
 }
 
-// verify re-checks after immutable queries that no concurrent writer created a
-// -wal file mid-read (which could cause stale or inconsistent pages).
+// verify re-checks after immutable queries that neither a -wal file appeared
+// nor the main database file was replaced or modified mid-read.
 func (r *roDB) verify() error {
 	if !r.immutable {
 		return nil
 	}
 	if _, err := os.Lstat(r.walPath); !os.IsNotExist(err) {
 		return fmt.Errorf("%w: concurrent wal appeared during immutable read", driver.ErrHistory)
+	}
+	after, err := os.Lstat(r.path)
+	if err != nil || !os.SameFile(r.info, after) || after.Size() != r.info.Size() || !after.ModTime().Equal(r.info.ModTime()) {
+		return fmt.Errorf("%w: database changed during immutable read", driver.ErrHistory)
 	}
 	return nil
 }
@@ -60,7 +66,8 @@ func openReadOnly(ctx context.Context, path string) (*roDB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := checkRegularOwned(path); err != nil {
+	info, err := checkRegularOwned(path)
+	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, os.ErrNotExist
 		}
@@ -95,7 +102,7 @@ func openReadOnly(ctx context.Context, path string) (*roDB, error) {
 			return nil, err
 		}
 		if _, walAfter := os.Lstat(walPath); os.IsNotExist(walAfter) {
-			return &roDB{DB: db, immutable: true, walPath: walPath}, nil
+			return &roDB{DB: db, immutable: true, path: path, walPath: walPath, info: info}, nil
 		}
 		// A writer created -wal concurrently while opening immutable; reopen via WAL mode.
 		_ = db.Close()
@@ -114,17 +121,47 @@ func openReadOnly(ctx context.Context, path string) (*roDB, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &roDB{DB: db, walPath: walPath}, nil
+	return &roDB{DB: db, path: path, walPath: walPath, info: info}, nil
 }
 
-func hasTable(ctx context.Context, db *sql.DB, name string) (bool, error) {
-	var n int
-	err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", name).Scan(&n)
-	return n > 0, err
+func tableSet(ctx context.Context, db *sql.DB, names ...string) (map[string]bool, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	args := make([]any, len(names))
+	ph := make([]string, len(names))
+	for i, n := range names {
+		args[i], ph[i] = n, "?"
+	}
+	rows, err := db.QueryContext(ctx, "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ("+strings.Join(ph, ",")+")", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]bool, len(names))
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out[name] = true
+	}
+	return out, rows.Err()
 }
 
-func hasColumn(ctx context.Context, db *sql.DB, table, column string) (bool, error) {
-	var n int
-	err := db.QueryRowContext(ctx, "SELECT count(*) FROM pragma_table_info(?) WHERE name = ?", table, column).Scan(&n)
-	return n > 0, err
+func colSet(ctx context.Context, db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, "SELECT name FROM pragma_table_info(?)", table)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out[name] = true
+	}
+	return out, rows.Err()
 }

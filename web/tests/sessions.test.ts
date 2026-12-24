@@ -2581,6 +2581,12 @@ describe('guarded session stop', () => {
     const abortReq = req.store.abort(req.tab.id)
     expect(req.pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 3, operation: 'req-run'})
     await req.reply(Methods.SessionAbort, {}); await abortReq
+
+    const steer = { logicalId: 'L', operationId: 'steer-1', state: 'send_attempting', intent: 'steer' }
+    const st = await routeSetup({bindingEpoch: 4, pendingOperations: [running, steer]})
+    const abortSteer = st.store.abort(st.tab.id)
+    expect(st.pending(Methods.SessionAbort)?.params).toEqual({session: 'h', bindingEpoch: 4, operation: 'run'})
+    await st.reply(Methods.SessionAbort, {}); await abortSteer
   })
   it('chooses an abort target only from current daemon evidence', async () => {
     const {store, tab, pending, reply, sock} = await routeSetup()

@@ -20,9 +20,9 @@ const (
 )
 
 type historyRead struct {
-	phase  historyPhase
-	next   string // latest queued cursor, only in deferred or readingAgain
-	tailOp string // deferred unbounded tail refresh op when no cursor is queued
+	phase historyPhase
+	next  string // latest queued cursor, only in deferred or readingAgain
+	tail  bool   // deferred unbounded tail refresh when no cursor is queued
 }
 
 // routeHistory owns verified history cursors, stable item ID caches and
@@ -65,12 +65,12 @@ func (r *historyRead) queue(through string) {
 		r.phase = historyDeferred
 	}
 	r.next = through
-	r.tailOp = ""
+	r.tail = false
 }
 
-func (r *historyRead) queueTail(op string) {
+func (r *historyRead) queueTail() {
 	if r.next == "" {
-		r.tailOp = op
+		r.tail = true
 	}
 }
 
@@ -83,7 +83,7 @@ func (r *historyRead) cancelNext() {
 		r.phase = historyIdle
 	}
 	r.next = ""
-	r.tailOp = ""
+	r.tail = false
 }
 
 func (r *historyRead) takeNext() string {
@@ -92,10 +92,10 @@ func (r *historyRead) takeNext() string {
 	return next
 }
 
-func (r *historyRead) takeTail() string {
-	op := r.tailOp
-	r.tailOp = ""
-	return op
+func (r *historyRead) takeTail() bool {
+	ok := r.tail
+	r.tail = false
+	return ok
 }
 
 // Install a verified branch before the actor's first publication.
@@ -196,16 +196,21 @@ func (h *handle) readRouteThrough(through string) {
 	if through == "" {
 		return
 	}
-	h.readRouteHistory(through, "")
+	h.readRouteHistory(through)
 }
 
-// readRouteTail refreshes persisted history asynchronously after a
-// RequestRunner turn settles without blocking settlement on storage I/O.
-func (h *handle) readRouteTail(op string) {
-	h.readRouteHistory("", op)
+func (h *handle) readRouteTail() {
+	h.readRouteHistory("")
 }
 
-func (h *handle) readRouteHistory(through, tailOp string) {
+func (h *handle) drainTailHistory() {
+	r := &h.routes
+	if !r.inFlight() && len(r.turns) == 0 && !r.history.active() && r.history.takeTail() {
+		h.readRouteTail()
+	}
+}
+
+func (h *handle) readRouteHistory(through string) {
 	if h.routes.mutating() {
 		return
 	}
@@ -220,12 +225,12 @@ func (h *handle) readRouteHistory(through, tailOp string) {
 		if through != "" {
 			h.routes.history.queue(through)
 		} else {
-			h.routes.history.queueTail(tailOp)
+			h.routes.history.queueTail()
 		}
 		return
 	}
 	if through == "" && (h.routes.inFlight() || len(h.routes.turns) > 0) {
-		h.routes.history.queueTail(tailOp)
+		h.routes.history.queueTail()
 		return
 	}
 	// A failed or pending append must hide the estimate, not discard
@@ -262,18 +267,18 @@ func (h *handle) readRouteHistory(through, tailOp string) {
 				}
 			} else if sameOwner {
 				if h.routes.inFlight() || len(h.routes.turns) > 0 {
-					h.routes.history.queueTail(tailOp)
+					h.routes.history.queueTail()
 				} else if e == nil && data.History.Through != "" && data.History.Through != after {
-					if tailOp != "" {
-						h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.HistoryStable, OperationID: tailOp, ItemID: data.History.Through})
+					if s := &h.routes.stream; s.live != nil && s.ended() && s.op != "" {
+						h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.HistoryStable, OperationID: s.op, ItemID: data.History.Through})
 					}
 					h.applyRouteHistory(data, rich)
 				}
 			}
 			if next := h.routes.history.takeNext(); next != "" && (!current || next != through) {
 				h.readRouteThrough(next)
-			} else if nextTail := h.routes.history.takeTail(); nextTail != "" && !h.routes.inFlight() && len(h.routes.turns) == 0 {
-				h.readRouteTail(nextTail)
+			} else {
+				h.drainTailHistory()
 			}
 		})
 	})

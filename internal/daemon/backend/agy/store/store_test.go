@@ -227,9 +227,11 @@ func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
 	prefixCheck, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{
 		{Through: "step-0", Fingerprint: fp0},
 		{Through: "step-1-text", Fingerprint: fp1},
+		{After: "step-1-text", Through: "step-1-text", Fingerprint: fp1},
 	}, session.TimelinePreparation())
 	require.NoError(t, err)
-	require.That(t, len(prefixCheck[0].Items) == 1 && len(prefixCheck[1].Items) == 3, prefixCheck)
+	require.That(t, len(prefixCheck[0].Items) == 1 && len(prefixCheck[1].Items) == 3 &&
+		len(prefixCheck[2].Items) == 0 && prefixCheck[2].History.Through == "step-1-text", prefixCheck)
 
 	// Verify SanitizeJSON strips JSON-escaped ANSI and bidi control characters.
 	san := store.SanitizeJSON([]byte(`{"cmd":"echo \u001b[31mred\u001b[0m \u202ehidden"}`), 4096)
@@ -453,13 +455,44 @@ func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
 	err = st.ProbeMetadata(t.Context(), kBadSrc)
 	require.That(t, errors.Is(err, driver.ErrHistory), err)
 
+	// Late tool step resolving a tool declared before decodeFromIdx must not duplicate
+	// during incremental Span{After: ...} reads.
+	dbLate := createConvDB(t, root, "conv-late-tool", "/proj/ok", 17, true)
+	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("turn 1"))
+	require.NoError(t, err)
+	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 3, ?)`,
+		makePlannerStep("", "", makeToolCallMeta("c-pre", "run_command", `{"cmd":"ls"}`)))
+	require.NoError(t, err)
+	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 15, 3, ?)`, makePlannerStep("", "working"))
+	require.NoError(t, err)
+	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 14, 3, ?)`, makeUserStep("turn 2"))
+	require.NoError(t, err)
+	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (4, 132, 3, ?)`,
+		makeToolStep("c-pre", "run_command", "", "late-done", 3))
+	require.NoError(t, err)
+	require.NoError(t, dbLate.Close())
+
+	kLate, _ := sc.Key("conv-late-tool")
+	incLate, err := st.ReadProjectedSpans(t.Context(), kLate, []driver.Span{{After: "step-2-text"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(incLate[0].Items) == 1 && incLate[0].Items[0].ID == "step-3", incLate[0].Items)
+
+	// Child present only in conversation_parents (without conversation_summaries row) must be filtered out.
+	createConvDB(t, root, "conv-parent-only", "/proj/ok", 17, false)
 	createConvDB(t, root, "conv-conflict", "/proj/blob", 17, false)
 	sdb := createSummariesDB(t, root)
+	_, err = sdb.Exec(`CREATE TABLE conversation_parents (conversation_id text PRIMARY KEY, parent_id text)`)
+	require.NoError(t, err)
+	_, err = sdb.Exec(`INSERT INTO conversation_parents VALUES ('conv-parent-only', 'conv-abort')`)
+	require.NoError(t, err)
 	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, not_fully_idle) VALUES
 		('conv-abort', 'Abort Title', '["file:///proj/ok"]', '17', 0),
 		('conv-conflict', 'Bad CWD', '["file:///proj/other"]', '17', 0)`)
 	require.NoError(t, err)
 	require.NoError(t, sdb.Close())
+
+	kParentOnly, _ := sc.Key("conv-parent-only")
+	require.That(t, errors.Is(st.ProbeMetadata(t.Context(), kParentOnly), driver.ErrNotFound), "parent-only child must be ErrNotFound")
 
 	kConflict, _ := sc.Key("conv-conflict")
 	_, err = st.ReadHistory(t.Context(), kConflict, driver.Span{})
@@ -472,14 +505,14 @@ func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
 	_, err = st.VerifySession(t.Context(), kAbort, "/proj/wrong")
 	require.That(t, errors.Is(err, driver.ErrHistory), err)
 
-	// WalkMetadata visits only valid CLI conversations and ProbeMetadata matches.
+	// WalkMetadata visits only valid top-level CLI conversations and ProbeMetadata matches.
 	var walked []string
 	err = st.WalkMetadata(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
 		walked = append(walked, m.Key.ID)
 		return nil
 	})
 	require.NoError(t, err)
-	require.That(t, strings.Join(walked, ",") == "conv-abort", walked)
+	require.That(t, strings.Join(walked, ",") == "conv-abort,conv-late-tool", walked)
 	require.NoError(t, st.ProbeMetadata(t.Context(), kAbort))
 	require.That(t, errors.Is(st.ProbeMetadata(t.Context(), kConflict), driver.ErrHistory), "conflict probe must fail")
 }

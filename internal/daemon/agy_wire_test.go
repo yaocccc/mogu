@@ -245,15 +245,10 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	waitOpState(t, c1, "q-op-1", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	waitOpState(t, c1, "q-op-2", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	c1.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-		if s.Meta.Busy {
+		if s.Meta.Busy || len(s.Items) != 4 || s.Meta.MessageCount != 4 {
 			return false
 		}
-		for _, it := range s.Items {
-			if it.Role == "assistant" && it.Text == "reply:gemini-4-neon:high:queued-second" {
-				return true
-			}
-		}
-		return false
+		return s.Items[3].Role == "assistant" && s.Items[3].Text == "reply:gemini-4-neon:high:queued-second"
 	})
 
 	// 2. Active abort via session.abort.

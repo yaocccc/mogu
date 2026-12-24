@@ -213,10 +213,13 @@ func (t *tab) runningOperation() string {
 	}
 	for id, local := range t.operations {
 		local = t.pendingStatus(local)
-		if s, ok := states[id]; ok && s.State != local.State {
+		if s, ok := states[id]; ok && (s.State != local.State || s.Reason != local.Reason) {
 			if s.Seq == 0 || local.Seq == 0 || s.Seq == local.Seq {
 				if isActiveRunState(s.State) != isActiveRunState(local.State) {
 					return "" // Conflicting receipts with no ordering evidence.
+				}
+				if operationUnknown(s) && !operationUnknown(local) {
+					continue // Never let an unordered local status erase terminal_unknown.
 				}
 			} else if s.Seq > local.Seq {
 				continue
@@ -224,9 +227,19 @@ func (t *tab) runningOperation() string {
 		}
 		states[id] = local
 	}
+	hasAccepted := false
+	for _, s := range states {
+		if (s.LogicalID == "" || s.LogicalID == t.logicalID) && s.State == "accepted" {
+			hasAccepted = true
+			break
+		}
+	}
 	var running proto.OperationStatus
 	for id, s := range states {
 		if s.LogicalID != "" && s.LogicalID != t.logicalID {
+			continue
+		}
+		if s.State == "send_attempting" && s.Intent == "steer" && hasAccepted {
 			continue
 		}
 		if isActiveRunState(s.State) {

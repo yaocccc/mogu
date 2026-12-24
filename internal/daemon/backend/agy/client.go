@@ -409,9 +409,14 @@ func (c *client) startCall(ctx context.Context, method string, params any, barri
 }
 
 func (c *client) Call(ctx context.Context, method string, params, out any) (writeStatus, error) {
+	st, _, err := c.CallSeq(ctx, method, params, out)
+	return st, err
+}
+
+func (c *client) CallSeq(ctx context.Context, method string, params, out any) (writeStatus, uint64, error) {
 	st, id, ch, err := c.startCall(ctx, method, params, nil)
 	if err != nil {
-		return st, err
+		return st, 0, err
 	}
 	var res rpcResponse
 	select {
@@ -420,23 +425,23 @@ func (c *client) Call(ctx context.Context, method string, params, out any) (writ
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		return writeComplete, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
+		return writeComplete, 0, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	case <-c.done:
-		return writeComplete, errors.Join(driver.ErrDeliveryUnknown, c.Err())
+		return writeComplete, 0, errors.Join(driver.ErrDeliveryUnknown, c.Err())
 	}
 	if res.err != nil {
-		return writeComplete, res.err
+		return writeComplete, res.afterSeq, res.err
 	}
 	if raw, ok := out.(*json.RawMessage); ok && raw != nil {
 		*raw = res.result
-		return writeComplete, nil
+		return writeComplete, res.afterSeq, nil
 	}
 	if out != nil && len(res.result) > 0 {
 		if err := json.Unmarshal(res.result, out); err != nil {
-			return writeComplete, errors.Join(driver.ErrDeliveryUnknown, errProtocol)
+			return writeComplete, res.afterSeq, errors.Join(driver.ErrDeliveryUnknown, errProtocol)
 		}
 	}
-	return writeComplete, nil
+	return writeComplete, res.afterSeq, nil
 }
 
 func (c *client) writeChecked(ctx context.Context, msg any, check func() error) (writeStatus, error) {

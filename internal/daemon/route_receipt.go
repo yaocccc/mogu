@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -79,48 +78,6 @@ func (h *handle) routeNotWritten(j *routeInput, reason string) {
 	h.finishRoute(j, driver.Receipt{State: driver.NotWritten}, reason)
 }
 
-type requestResult struct {
-	done     <-chan driver.RequestOutcome
-	recorded chan struct{}
-	mu       sync.Mutex
-	ready    bool
-	out      driver.RequestOutcome
-}
-
-func (r *requestResult) store(out driver.RequestOutcome) {
-	r.mu.Lock()
-	if !r.ready {
-		r.out, r.ready = out, true
-	}
-	r.mu.Unlock()
-}
-
-func (r *requestResult) tryTake() (driver.RequestOutcome, bool) {
-	if r == nil {
-		return driver.RequestOutcome{}, false
-	}
-	r.mu.Lock()
-	if r.ready {
-		out := r.out
-		r.mu.Unlock()
-		return out, true
-	}
-	r.mu.Unlock()
-	select {
-	case out, ok := <-r.done:
-		if ok {
-			r.store(out)
-			return out, true
-		}
-		<-r.recorded
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.out, r.ready
-	default:
-		return driver.RequestOutcome{}, false
-	}
-}
-
 // handleRequestStarted separates request-terminal submission waiting from
 // long-turn observation. Writing the prompt keeps the ledger at send_attempting
 // until the native terminal response arrives on sub.Done.
@@ -138,25 +95,15 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 		h.replayDisplay()
 		h.publish()
 		j.respond(statusOf(j.op), nil)
-		rr := &requestResult{done: sub.Done, recorded: make(chan struct{})}
-		j.reqResult = rr
 		h.ops.Go(func() {
 			select {
 			case out, ok := <-sub.Done:
-				if ok {
-					rr.store(out)
-				}
-				close(rr.recorded)
-				if got, ready := rr.tryTake(); ready {
-					out = got
-				} else {
+				if !ok {
 					out = driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
 				}
 				h.post(func() { h.finishRequest(j, w, out) })
 			case <-h.done:
-				close(rr.recorded)
 			case <-h.s.ctx.Done():
-				close(rr.recorded)
 			}
 		})
 		return
@@ -208,18 +155,21 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			if out.Through != "" {
 				h.readRouteThrough(out.Through)
 			} else {
-				h.readRouteTail(j.op.ID)
+				h.readRouteTail()
 			}
+			j.respond(statusOf(j.op), nil)
 			h.publish()
 			return
 		}
 		h.finishRequestAccepted(j, out.Outcome)
+		if out.Through == "" {
+			h.routes.history.queueTail()
+		}
+		j.respond(statusOf(j.op), nil)
 		h.publish()
 		h.pumpRoute()
 		if out.Through != "" {
 			h.readRouteThrough(out.Through)
-		} else {
-			h.readRouteTail(j.op.ID)
 		}
 		return
 	default:
@@ -228,6 +178,7 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 		h.routes.paused = true
 		_ = h.writeTerminal(j, "unknown", "", cmp.Or(out.Reason, "delivery_unknown"))
 	}
+	j.respond(statusOf(j.op), nil)
 	h.publish()
 	h.pumpRoute()
 }
@@ -358,6 +309,7 @@ func (h *handle) finishRoute(j *routeInput, r driver.Receipt, reason string) {
 	}
 	j.respond(statusOf(j.op), e)
 	h.publish()
+	h.drainTailHistory()
 }
 func (h *handle) finishRouteOps(turn string, outcome driver.TurnOutcome) {
 	ops := h.routes.turns[turn]
@@ -447,6 +399,16 @@ func (h *handle) requeueBeforeDispatch(j *routeInput, reason string) {
 func (h *handle) interruptRouteOperations() error {
 	defer h.endRouteWork()
 	defer h.routes.discardUnacceptedDisplay()
+	// Preserve an already-delivered RequestRunner terminal verdict (even if EOF
+	// beat handleRequestStarted into the actor mailbox) before clearing notices.
+	if j, w := h.routes.sending, h.routes.writer; j != nil && w != nil && w.CanStartRequest() &&
+		(j.dispatch == dispatchAwaitRequest || j.dispatch == dispatchAwaitReceipt) {
+		if out, ok := w.RequestOutcome(j.op.ID); ok && out.State != driver.Unknown {
+			h.routes.paused = true
+			j.dispatch = dispatchAwaitRequest
+			h.finishRequest(j, w, out)
+		}
+	}
 	h.routes.notice = nil
 	h.routes.settle = nil
 	if d := h.routes.acceptedDebt; d != nil && d.mode != awaitLateReceipt {
@@ -458,13 +420,6 @@ func (h *handle) interruptRouteOperations() error {
 	}
 	if h.routes.inFlight() {
 		h.routes.paused = true
-	}
-	// Preserve an already-delivered RequestRunner terminal verdict instead of
-	// overwriting it with unknown/writer_closed when EOF follows closely behind.
-	if j, w := h.routes.sending, h.routes.writer; j != nil && j.dispatch == dispatchAwaitRequest && w != nil {
-		if out, ok := j.reqResult.tryTake(); ok && out.State != driver.Unknown {
-			h.finishRequest(j, w, out)
-		}
 	}
 	for turn, ops := range h.routes.turns {
 		for _, op := range ops {

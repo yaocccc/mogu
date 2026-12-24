@@ -245,6 +245,7 @@ type configState struct {
 	currentThink  string
 	perModelThink map[string][]string
 	unconfirmed   bool
+	appliedSeq    uint64
 }
 
 type selectOpt struct {
@@ -262,7 +263,7 @@ func (cs *configState) invalidate() {
 	cs.mu.Unlock()
 }
 
-func (cs *configState) applySessionResult(raw json.RawMessage) {
+func (cs *configState) applySessionResult(raw json.RawMessage, seq uint64) {
 	var body struct {
 		ConfigOptions []configOption `json:"configOptions"`
 		Models        *struct {
@@ -275,6 +276,9 @@ func (cs *configState) applySessionResult(raw json.RawMessage) {
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	if seq > cs.appliedSeq {
+		cs.appliedSeq = seq
+	}
 	if body.Models != nil {
 		for _, m := range body.Models.AvailableModels {
 			id := strings.TrimSpace(store.Sanitize(m.ModelID, 256))
@@ -293,18 +297,29 @@ func (cs *configState) applySessionResult(raw json.RawMessage) {
 	cs.applyOptionsLocked(body.ConfigOptions)
 }
 
-func (cs *configState) applyConfigOptions(opts []configOption) {
+func (cs *configState) applyConfigOptions(opts []configOption, seq uint64, requireID string) bool {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	cs.applyOptionsLocked(opts)
+	// Ignore stale async config_option_update notifications superseded by a newer RPC response.
+	if requireID == "" && seq > 0 && seq <= cs.appliedSeq {
+		return false
+	}
+	if seq > cs.appliedSeq {
+		cs.appliedSeq = seq
+	}
+	sawModel, sawThought := cs.applyOptionsLocked(opts)
+	if (requireID == "model" && (!sawModel || cs.currentModel == "")) ||
+		(requireID == "thought_level" && !sawThought) {
+		cs.unconfirmed = true
+		return false
+	}
+	return sawModel || sawThought
 }
 
-func (cs *configState) applyOptionsLocked(opts []configOption) {
+func (cs *configState) applyOptionsLocked(opts []configOption) (sawModel, sawThought bool) {
 	if len(opts) == 0 {
-		return
+		return false, false
 	}
-	sawModel := false
-	sawThought := false
 	for _, opt := range opts {
 		id := strings.TrimSpace(store.Sanitize(opt.ID, 128))
 		cat := strings.TrimSpace(store.Sanitize(opt.Category, 128))
@@ -347,6 +362,7 @@ func (cs *configState) applyOptionsLocked(opts []configOption) {
 	if sawModel && cs.currentModel != "" {
 		cs.unconfirmed = false
 	}
+	return sawModel, sawThought
 }
 
 func (cs *configState) current() (modelID, modelName, thinking string, thoughtLevels []string, unconfirmed bool) {

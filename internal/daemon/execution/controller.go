@@ -117,10 +117,15 @@ type Session struct {
 	sending, stopping        bool
 	writeDone                chan struct{} // admitted Send's write barrier; nil if unsupported
 	activeReq                *activeRequest
+	reqOp                    string
+	reqOut                   driver.RequestOutcome
+	reqDone                  bool
 	ops                      sync.WaitGroup
 }
 
 type activeRequest struct {
+	op      string
+	started chan struct{} // closed once StartRequest returns (setting subDone or failing)
 	subDone <-chan driver.RequestOutcome
 	wrapped chan driver.RequestOutcome
 	settled chan struct{}
@@ -135,6 +140,9 @@ func (r *activeRequest) deliver(s *Session, out driver.RequestOutcome) {
 		s.mu.Lock()
 		s.sending = false
 		s.writeDone = nil
+		s.reqOp = r.op
+		s.reqOut = res
+		s.reqDone = true
 		if s.activeReq == r {
 			s.activeReq = nil
 		}
@@ -145,7 +153,7 @@ func (r *activeRequest) deliver(s *Session, out driver.RequestOutcome) {
 	})
 }
 
-// flushReady delivers an already-available RequestRunner outcome before
+// flushReadyRequest delivers an already-available RequestRunner outcome before
 // BindingExited or stream EOF reaches the daemon, without blocking when the
 // adapter crashed without ever resolving subDone.
 func (s *Session) flushReadyRequest() {
@@ -156,19 +164,40 @@ func (s *Session) flushReadyRequest() {
 		return
 	}
 	select {
+	case <-req.started:
+	case <-s.done:
+		return
+	}
+	if req.subDone == nil {
+		return
+	}
+	select {
 	case out, ok := <-req.subDone:
 		if ok {
 			req.deliver(s, out)
 			return
 		}
-		// subDone is already closed: the observer goroutine either received the
-		// outcome just ahead of us or will deliver Unknown immediately.
 		select {
 		case <-req.settled:
 		case <-s.done:
 		}
 	default:
 	}
+}
+
+// RequestOutcome reports an already-settled terminal RequestRunner outcome for
+// op without blocking, allowing EOF handling to preserve a delivered verdict.
+func (s *Session) RequestOutcome(op string) (driver.RequestOutcome, bool) {
+	if op == "" {
+		return driver.RequestOutcome{}, false
+	}
+	s.flushReadyRequest()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reqDone && s.reqOp == op {
+		return s.reqOut, true
+	}
+	return driver.RequestOutcome{}, false
 }
 
 // Reserve an optional operation in the same critical section as the closing
@@ -448,6 +477,17 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 	if _, err := s.begin(ctx, &s.sending, written); err != nil {
 		return driver.RequestSubmission{State: driver.RequestNotWritten}, err
 	}
+	req := &activeRequest{
+		op:      in.OperationID,
+		started: make(chan struct{}),
+		wrapped: make(chan driver.RequestOutcome, 1),
+		settled: make(chan struct{}),
+	}
+	s.mu.Lock()
+	s.activeReq = req
+	s.reqOp = ""
+	s.reqDone = false
+	s.mu.Unlock()
 	signal()
 	sub, err := runner.StartRequest(ctx, in, written)
 	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
@@ -458,14 +498,8 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 		default:
 			close(written)
 		}
-		req := &activeRequest{
-			subDone: sub.Done,
-			wrapped: make(chan driver.RequestOutcome, 1),
-			settled: make(chan struct{}),
-		}
-		s.mu.Lock()
-		s.activeReq = req
-		s.mu.Unlock()
+		req.subDone = sub.Done
+		close(req.started)
 		go func() {
 			defer s.ops.Done()
 			var res driver.RequestOutcome
@@ -492,6 +526,25 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 		}()
 		return driver.RequestSubmission{State: driver.RequestPending, Done: req.wrapped}, nil
 	}
+	var resState driver.Delivery
+	switch sub.State {
+	case driver.RequestNotWritten:
+		resState = driver.NotWritten
+	case driver.RequestRejected:
+		resState = driver.Rejected
+	default:
+		resState = driver.Unknown
+	}
+	s.mu.Lock()
+	if s.activeReq == req {
+		s.reqOp = req.op
+		s.reqOut = normalizeRequestOutcome(driver.RequestOutcome{State: resState, Err: err})
+		s.reqDone = true
+		s.activeReq = nil
+	}
+	s.mu.Unlock()
+	close(req.started)
+	close(req.settled)
 	s.end(&s.sending)
 	switch sub.State {
 	case driver.RequestNotWritten, driver.RequestRejected:

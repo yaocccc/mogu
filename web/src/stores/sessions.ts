@@ -1565,8 +1565,10 @@ export async function abort(id: string): Promise<void> {
   const epoch = tab.snapshot?.meta.bindingEpoch
   const ref = { session: tab.session, ...(epoch !== undefined && { bindingEpoch: epoch }) }
   try {
-    const active = pendingOperations(tab).filter(
-      op => op.state === 'accepted' || (op.state === 'send_attempting' && !!tab.pendingIds?.has(op.operationId)),
+    const all = pendingOperations(tab)
+    const hasAccepted = all.some(op => op.state === 'accepted')
+    const active = all.filter(
+      op => op.state === 'accepted' || (op.state === 'send_attempting' && !!tab.pendingIds?.has(op.operationId) && !(hasAccepted && op.intent === 'steer')),
     )
     const op = active.length === 1 ? active[0] : undefined
     const target = op?.operationId && (op.state === 'send_attempting' || !uncertain(op)) ? op.operationId : undefined

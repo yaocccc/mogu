@@ -237,12 +237,14 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 	}
 
 	var rawRes json.RawMessage
+	var sessionSeq uint64
 	var sessionID string
 	if creating {
-		st, callErr := callWithOptionalAPIKeyAuth(ctx, c, "session/new", map[string]any{
+		st, seq, callErr := callWithOptionalAPIKeyAuth(ctx, c, "session/new", map[string]any{
 			"cwd":        req.CWD,
 			"mcpServers": []any{},
 		}, &rawRes)
+		sessionSeq = seq
 		if callErr != nil {
 			closeClient()
 			if st == writeNone || isPreExecRemoteError(callErr) {
@@ -268,11 +270,12 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 			closeClient()
 			return nil, fmt.Errorf("%w: agy acp does not advertise session/resume", driver.ErrUnavailable)
 		}
-		_, callErr := callWithOptionalAPIKeyAuth(ctx, c, "session/resume", map[string]any{
+		_, seq, callErr := callWithOptionalAPIKeyAuth(ctx, c, "session/resume", map[string]any{
 			"sessionId":  resumeID,
 			"cwd":        req.CWD,
 			"mcpServers": []any{},
 		}, &rawRes)
+		sessionSeq = seq
 		if callErr != nil {
 			closeClient()
 			return nil, mapOpenError(callErr)
@@ -293,7 +296,7 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 		return nil, err
 	}
 
-	b := newBinding(d, c, driver.Source{Key: key, Epoch: req.Epoch}, sessionID, rawRes)
+	b := newBinding(d, c, driver.Source{Key: key, Epoch: req.Epoch}, sessionID, rawRes, sessionSeq)
 
 	// Apply explicit initial settings on creation before publishing the binding.
 	// Never wrap ErrCreateNotWritten here because session/new already succeeded,
@@ -314,22 +317,22 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 // the agent, executes non-interactive `authenticate("gemini-api-key")` once
 // and retries. Interactive login methods (oauth-personal, terminal-login) are
 // never invoked.
-func callWithOptionalAPIKeyAuth(ctx context.Context, c *client, method string, params any, out any) (writeStatus, error) {
-	st, err := c.Call(ctx, method, params, out)
+func callWithOptionalAPIKeyAuth(ctx context.Context, c *client, method string, params any, out any) (writeStatus, uint64, error) {
+	st, seq, err := c.CallSeq(ctx, method, params, out)
 	if err == nil {
-		return st, nil
+		return st, seq, nil
 	}
 	var re *remoteError
 	if !errors.As(err, &re) || re.Code != -32000 {
-		return st, err
+		return st, seq, err
 	}
 	if strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) == "" || !c.hasAuthMethod("gemini-api-key") {
-		return st, errors.Join(errAuthRequired, err)
+		return st, seq, errors.Join(errAuthRequired, err)
 	}
 	if _, authErr := c.Call(ctx, "authenticate", map[string]string{"methodId": "gemini-api-key"}, nil); authErr != nil {
-		return writeNone, errors.Join(errAuthRequired, authErr)
+		return writeNone, 0, errors.Join(errAuthRequired, authErr)
 	}
-	return c.Call(ctx, method, params, out)
+	return c.CallSeq(ctx, method, params, out)
 }
 
 func isPreExecRemoteError(err error) bool {

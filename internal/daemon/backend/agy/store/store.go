@@ -50,7 +50,9 @@ var (
 // Sanitize strips ANSI escape sequences and control characters (preserving
 // newline and tab) and truncates safely on UTF-8 rune boundaries.
 func Sanitize(s string, maxBytes int) string {
-	s = ansiPattern.ReplaceAllString(s, "")
+	if strings.IndexByte(s, '\x1b') >= 0 {
+		s = ansiPattern.ReplaceAllString(s, "")
+	}
 	var b strings.Builder
 	if maxBytes > 0 {
 		b.Grow(min(len(s), maxBytes))
@@ -176,26 +178,25 @@ func (s *Store) readSummariesByIDs(ctx context.Context, ids []string) (map[strin
 	}
 	defer db.Close()
 
-	if ok, err := hasTable(ctx, db.DB, "conversation_summaries"); err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	} else if !ok {
-		return map[string]summaryRow{}, nil
-	}
-	sourceExpr, modTimeExpr := "''", "''"
-	if ok, err := hasColumn(ctx, db.DB, "conversation_summaries", "source"); err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	} else if ok {
-		sourceExpr = "COALESCE(CAST(source AS TEXT), '')"
-	}
-	if ok, err := hasColumn(ctx, db.DB, "conversation_summaries", "last_modified_time"); err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	} else if ok {
-		modTimeExpr = "COALESCE(CAST(last_modified_time AS TEXT), '')"
-	}
-	hasParents, err := hasTable(ctx, db.DB, "conversation_parents")
+	tables, err := tableSet(ctx, db.DB, "conversation_summaries", "conversation_parents")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
+	if !tables["conversation_summaries"] {
+		return map[string]summaryRow{}, nil
+	}
+	cols, err := colSet(ctx, db.DB, "conversation_summaries")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	}
+	sourceExpr, modTimeExpr := "''", "''"
+	if cols["source"] {
+		sourceExpr = "COALESCE(CAST(source AS TEXT), '')"
+	}
+	if cols["last_modified_time"] {
+		modTimeExpr = "COALESCE(CAST(last_modified_time AS TEXT), '')"
+	}
+	hasParents := tables["conversation_parents"]
 
 	out := make(map[string]summaryRow, len(ids))
 	for start := 0; start < len(ids); start += summaryChunkSize {
@@ -256,11 +257,10 @@ func (s *Store) readSummariesByIDs(ctx context.Context, ids []string) (map[strin
 			}
 			for prows.Next() {
 				var id, parent string
-				if prows.Scan(&id, &parent) == nil && strings.TrimSpace(parent) != "" {
-					if r, exists := out[id]; exists {
-						r.parentID = strings.TrimSpace(parent)
-						out[id] = r
-					}
+				if prows.Scan(&id, &parent) == nil && ValidID(id) && strings.TrimSpace(parent) != "" {
+					r := out[id]
+					r.parentID = strings.TrimSpace(parent)
+					out[id] = r
 				}
 			}
 			err = prows.Err()
@@ -296,16 +296,16 @@ func (s *Store) CheckBackgroundIdle(ctx context.Context, key driver.NativeKey) (
 	}
 	defer db.Close()
 
-	if ok, err := hasTable(ctx, db.DB, "conversation_summaries"); err != nil || !ok {
+	tables, err := tableSet(ctx, db.DB, "conversation_summaries")
+	if err != nil || !tables["conversation_summaries"] {
 		return false, fmt.Errorf("%w: missing conversation_summaries table", driver.ErrHistory)
 	}
-	if ok, err := hasColumn(ctx, db.DB, "conversation_summaries", "not_fully_idle"); err != nil || !ok {
+	cols, err := colSet(ctx, db.DB, "conversation_summaries")
+	if err != nil || !cols["not_fully_idle"] {
 		return false, fmt.Errorf("%w: missing not_fully_idle column", driver.ErrHistory)
 	}
 	sourceExpr := "''"
-	if ok, err := hasColumn(ctx, db.DB, "conversation_summaries", "source"); err != nil {
-		return false, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	} else if ok {
+	if cols["source"] {
 		sourceExpr = "COALESCE(CAST(source AS TEXT), '')"
 	}
 
@@ -363,7 +363,11 @@ func (s *Store) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[
 // an opened conversations/<id>.db: trajectory_meta and steps must exist,
 // source must equal CLI (17; Desktop 1 returns ErrNotFound), and cascade_id must match expectedID.
 func verifyConversationMeta(ctx context.Context, db *sql.DB, expectedID string) (string, error) {
-	if ok, err := hasTable(ctx, db, "trajectory_meta"); err != nil || !ok {
+	tables, err := tableSet(ctx, db, "trajectory_meta", "steps", "trajectory_metadata_blob")
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	}
+	if !tables["trajectory_meta"] {
 		return "", fmt.Errorf("%w: missing trajectory_meta table", driver.ErrHistory)
 	}
 	var cascadeID sql.NullString
@@ -383,16 +387,14 @@ func verifyConversationMeta(ctx context.Context, db *sql.DB, expectedID string) 
 	if !cascadeID.Valid || cascadeID.String != expectedID {
 		return "", fmt.Errorf("%w: trajectory cascade_id mismatch", driver.ErrHistory)
 	}
-	if ok, err := hasTable(ctx, db, "steps"); err != nil || !ok {
+	if !tables["steps"] {
 		return "", fmt.Errorf("%w: missing steps table", driver.ErrHistory)
 	}
-	if ok, err := hasTable(ctx, db, "trajectory_metadata_blob"); err != nil {
-		return "", fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	} else if !ok {
+	if !tables["trajectory_metadata_blob"] {
 		return "", nil
 	}
 	var blob []byte
-	err := db.QueryRowContext(ctx, "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").Scan(&blob)
+	err = db.QueryRowContext(ctx, "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").Scan(&blob)
 	if errors.Is(err, sql.ErrNoRows) || len(blob) == 0 {
 		return "", nil
 	}
@@ -432,15 +434,7 @@ func (s *Store) openVerifiedConv(ctx context.Context, id string, summary summary
 	if hasSummary && summary.isDesktop {
 		return nil, "", time.Time{}, driver.ErrNotFound
 	}
-	path := s.scope.ConversationPath(id)
-	info, err := checkRegularOwned(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, "", time.Time{}, driver.ErrNotFound
-		}
-		return nil, "", time.Time{}, fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	}
-	db, err := openReadOnly(ctx, path)
+	db, err := openReadOnly(ctx, s.scope.ConversationPath(id))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, "", time.Time{}, driver.ErrNotFound
@@ -457,7 +451,7 @@ func (s *Store) openVerifiedConv(ctx context.Context, id string, summary summary
 		_ = db.Close()
 		return nil, "", time.Time{}, err
 	}
-	return db, cwd, info.ModTime(), nil
+	return db, cwd, db.info.ModTime(), nil
 }
 
 func (s *Store) openVerifiedKey(ctx context.Context, key driver.NativeKey) (*roDB, string, summaryRow, bool, error) {
@@ -562,6 +556,9 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, visit
 			}
 			db, cwd, modTime, err := s.openVerifiedConv(ctx, id, row, hasSummary)
 			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				continue
 			}
 			verr := db.verify()
@@ -585,7 +582,7 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, visit
 			}
 		}
 	}
-	return nil
+	return ctx.Err()
 }
 
 // WalkMetadata performs a single-pass metadata scan of local CLI conversations.
@@ -696,7 +693,7 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey, deco
 	var emptySum, stepSum [sha256.Size]byte
 	h.Sum(emptySum[:0])
 
-	builder := &stepBuilder{calls: map[string]int{}}
+	builder := &stepBuilder{calls: map[string]int{}, preCalls: map[string]bool{}}
 	totalBytes, stepCount := 0, 0
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
@@ -726,6 +723,15 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey, deco
 			continue
 		}
 		if idx < decodeFromIdx {
+			if stepType == stepPlanner {
+				if body, ok := msg(payload).sub(20); ok {
+					for _, call := range body.subs(7) {
+						if cid := strings.TrimSpace(Sanitize(call.text(1), 256)); cid != "" {
+							builder.preCalls[cid] = true
+						}
+					}
+				}
+			}
 			continue
 		}
 		h.Sum(stepSum[:0])
@@ -796,15 +802,19 @@ func (snap *convSnapshot) project(sp driver.Span) (session.ProjectedSpan, error)
 	}
 	recEnd, itemEnd := len(snap.records), len(snap.items)
 	if sp.Through != "" {
-		found := false
-		for i := recStart; i < len(snap.records); i++ {
-			if snap.records[i].ID == sp.Through {
-				recEnd, itemEnd, found = i+1, snap.recordEndIdx[i], true
-				break
+		if sp.After != "" && sp.Through == sp.After {
+			recEnd, itemEnd = recStart, itemStart
+		} else {
+			found := false
+			for i := recStart; i < len(snap.records); i++ {
+				if snap.records[i].ID == sp.Through {
+					recEnd, itemEnd, found = i+1, snap.recordEndIdx[i], true
+					break
+				}
 			}
-		}
-		if !found {
-			return session.ProjectedSpan{}, driver.ErrHistory
+			if !found {
+				return session.ProjectedSpan{}, driver.ErrHistory
+			}
 		}
 	}
 
@@ -856,6 +866,7 @@ type stepBuilder struct {
 	recordEndIdx []int
 	recordHashes [][sha256.Size]byte
 	calls        map[string]int
+	preCalls     map[string]bool
 }
 
 func (b *stepBuilder) pushRecordItem(item session.Item, entryID, role, text string, sum [sha256.Size]byte) {
@@ -985,6 +996,12 @@ func (b *stepBuilder) upsertTool(it session.Item, entryID string, sum [sha256.Si
 		}
 		b.items[pos] = it
 		b.entries[pos] = entryID
+		if n := len(b.recordHashes); n > 0 {
+			b.recordHashes[n-1] = sum
+		}
+		return
+	}
+	if b.preCalls[it.ID] {
 		if n := len(b.recordHashes); n > 0 {
 			b.recordHashes[n-1] = sum
 		}

@@ -44,9 +44,9 @@ type binding struct {
 	closeErr  error
 }
 
-func newBinding(d *Driver, c *client, src driver.Source, sessionID string, rawSession json.RawMessage) *binding {
+func newBinding(d *Driver, c *client, src driver.Source, sessionID string, rawSession json.RawMessage, sessionSeq uint64) *binding {
 	cfg := newConfigState()
-	cfg.applySessionResult(rawSession)
+	cfg.applySessionResult(rawSession, sessionSeq)
 	return &binding{
 		d:             d,
 		c:             c,
@@ -78,9 +78,12 @@ func (b *binding) pumpLoop() {
 		select {
 		case ev, ok := <-b.c.Events():
 			if !ok {
-				// Release any observeRequest waiting in waitHandled, then wait
-				// for it to deliver its terminal verdict on sub.Done before
-				// notifying the daemon of BindingExited.
+				// Fence new StartRequest admissions under b.mu before waiting on
+				// turnWG so Add(1) can never race Wait(), then release waitHandled
+				// and wait for any active observeRequest before emitting BindingExited.
+				b.mu.Lock()
+				b.closed = true
+				b.mu.Unlock()
 				close(b.eventsDrained)
 				b.turnWG.Wait()
 				b.emit(driver.Event{Kind: driver.BindingExited})
@@ -265,7 +268,7 @@ func (b *binding) setConfigOption(ctx context.Context, configID, value string) e
 	var res struct {
 		ConfigOptions []configOption `json:"configOptions"`
 	}
-	st, err := b.c.Call(ctx, "session/set_config_option", map[string]string{
+	st, seq, err := b.c.CallSeq(ctx, "session/set_config_option", map[string]string{
 		"sessionId": b.sessionID,
 		"configId":  configID,
 		"value":     value,
@@ -276,11 +279,9 @@ func (b *binding) setConfigOption(ctx context.Context, configID, value string) e
 		}
 		return err
 	}
-	if len(res.ConfigOptions) == 0 {
-		b.config.invalidate()
-		return errors.New("agy set_config_option returned empty configOptions")
+	if !b.config.applyConfigOptions(res.ConfigOptions, seq, configID) {
+		return fmt.Errorf("agy set_config_option(%s) omitted authoritative option", configID)
 	}
-	b.config.applyConfigOptions(res.ConfigOptions)
 	return nil
 }
 
@@ -381,7 +382,7 @@ func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan
 	select {
 	case res = <-respCh:
 	case <-b.closingCh:
-		b.cancelDialogsForOp(op)
+		b.cancelDialogsForOp(op, false)
 		b.finishActiveOp(op)
 		done <- driver.RequestOutcome{
 			State:  driver.Unknown,
@@ -392,7 +393,7 @@ func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan
 	}
 
 	b.waitHandled(res.afterSeq)
-	b.cancelDialogsForOp(op)
+	b.cancelDialogsForOp(op, true)
 	emitted := b.finishActiveOp(op)
 
 	if res.err != nil {
@@ -499,7 +500,7 @@ func (b *binding) stopScoped(ctx context.Context, operation, turn string, target
 	}
 	b.mu.Unlock()
 
-	b.cancelDialogsForOp(op)
+	b.cancelDialogsForOp(op, true)
 	_, err := b.c.Notify(ctx, "session/cancel", map[string]string{"sessionId": b.sessionID})
 	return err
 }
@@ -624,7 +625,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	return nil
 }
 
-func (b *binding) cancelDialogsForOp(op string) {
+func (b *binding) cancelDialogsForOp(op string, emit bool) {
 	b.mu.Lock()
 	var list []*pendingDialog
 	for k, p := range b.dialogs {
@@ -639,22 +640,28 @@ func (b *binding) cancelDialogsForOp(op string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		_ = p.req.CancelPermission(ctx)
 		cancel()
-		b.emit(driver.Event{
-			Kind:        driver.ApprovalEnded,
-			OperationID: p.op,
-			ItemID:      p.itemID,
-			Dialog:      &driver.Dialog{ID: p.token},
-		})
+		if emit {
+			b.emit(driver.Event{
+				Kind:        driver.ApprovalEnded,
+				OperationID: p.op,
+				ItemID:      p.itemID,
+				Dialog:      &driver.Dialog{ID: p.token},
+			})
+		}
 	}
 }
 
 func (b *binding) Close() error {
 	b.closeOnce.Do(func() {
-		b.cancelDialogsForOp("")
-
 		b.mu.Lock()
 		b.closed = true
 		b.mu.Unlock()
+
+		// Close closingCh first so pumpLoop and any blocked emit() exit
+		// immediately instead of deadlocking when b.events is full.
+		close(b.closingCh)
+
+		b.cancelDialogsForOp("", false)
 
 		// Best-effort graceful session/close so AGY checkpoints SQLite WAL.
 		if b.c.caps.close && b.c.Err() == nil {
@@ -663,7 +670,6 @@ func (b *binding) Close() error {
 			cancel()
 		}
 
-		close(b.closingCh)
 		cleanupErr := b.c.Close()
 
 		if b.pumpDone != nil {
