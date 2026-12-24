@@ -22,9 +22,10 @@ const site = browserFixture(async () => {
 const options = (page) => page.locator('[data-testid="completion"] [role="option"]')
 const footer = (page) => page.getByTestId('model-button')
 
-test('disconnecting an untouched second page preserves the first page’s draft', async () => {
+test('disconnecting an untouched second page preserves the first page’s session draft', async () => {
   const { context, page, errors } = await site.open()
   try {
+    await sendSettled(page, 'hello')
     const other = await context.newPage()
     await other.goto(site.base)
     await pairedInto(other, env.url)
@@ -38,10 +39,7 @@ test('disconnecting an untouched second page preserves the first page’s draft'
     }
     await page.reload()
     await pairedInto(page, env.url)
-    // Wait for the workspace selection before inspecting the shared composer.
-    await page.getByTestId('header-cwd').and(page.getByTitle(proj, { exact: true })).waitFor({ timeout: 15000 })
-    // The untouched page may have saved Home as the last view.
-    if (await page.getByTestId('home').isVisible()) await startDraft(page)
+    await page.getByTestId('composer-input').waitFor({ timeout: 15000 })
     assert.equal(await page.getByTestId('composer-input').inputValue(), text)
     assert.deepEqual(errors, [])
   } finally { await context.close() }

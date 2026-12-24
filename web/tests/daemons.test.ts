@@ -177,10 +177,14 @@ describe('switching', () => {
     done = store.switchTo(a.id)
     await open({ hostname: 'alpha' })
     await done
-    // A's New session keeps its text; B's draft waits under B's address.
+    // A's New session keeps its text in memory; B's draft waits in memory under B's address (never written to localStorage).
     expect(sessions.newDraft().draft).toBe('draft on A')
     expect(sessions.sessions.tabs.map((t) => t.draft)).not.toContain('draft on B')
-    expect(localStorage.getItem(`${NS}:daemon:${B}:views:v3`)).toContain('draft on B')
+    expect(localStorage.getItem(`${NS}:daemon:${B}:views:v3`)).not.toContain('draft on B')
+    done = store.switchTo(b.id)
+    await open({ hostname: 'beta', pid: 200, startedAt: 2000 })
+    await done
+    expect(sessions.newDraft().draft).toBe('draft on B')
   })
 
   it('records why a switch failed and keeps the previous daemon for "back"', async () => {

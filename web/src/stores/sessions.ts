@@ -336,7 +336,6 @@ function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
     snapshot: null,
     draft: saved?.draft ?? '',
     handoff: saved?.handoff || undefined,
-    handoffBackend: saved?.handoffBackend || undefined,
     pending: '',
     sending: false,
     unread: false,
@@ -435,14 +434,13 @@ export function setDraftWorktree(tab: Tab, cwd: string): boolean {
   return true
 }
 
-// Do not let a late refusal replace a newer draft, even on another page.
+// Do not let a late refusal replace a newer in-memory New draft.
 function releaseCreation(tab: Tab) {
-  const saved = decodeViews(loadPref<unknown>(VIEWS_KEY, null, 'daemon'))
   // An explicit directory can differ from the workspace default. Only return
   // it to New while that workspace is unchanged and no project supersedes it.
   const cwd = chatCwd()
   const moved = draftProject(tab) !== cwd && (workspace.project || rt(tab).defaultAtCreation !== cwd)
-  if (moved || freshDraft.value || stash.fresh || !saved || saved.fresh || hasDraftImages()) tab.creationReleased = true
+  if (moved || freshDraft.value || (connection.url && memoryFresh.has(connection.url)) || hasDraftImages()) tab.creationReleased = true
   else tab.creationId = undefined
 }
 
@@ -469,12 +467,14 @@ function ensureDraft(cwd: string): Tab {
     separateDraft(current)
     persist()
   }
-  const saved = stash.fresh
-  stash.fresh = undefined
-  // A reload may restore the view before projects.list supplies the project.
-  const project = cwd || saved?.projectCwd || ''
-  return addTab(saved?.worktree && project === saved.projectCwd
-    ? { projectCwd: project, cwd: saved.worktree } : { cwd: project }, saved)
+  const saved = connection.url ? memoryFresh.get(connection.url) : undefined
+  if (saved) {
+    memoryFresh.delete(connection.url)
+    const tab = addTab(saved)
+    targetProject(tab, cwd)
+    return tab
+  }
+  return addTab({ cwd })
 }
 
 /** View this daemon's one editable New session. */
@@ -507,10 +507,9 @@ export function startDraft(): void {
 /** Reports whether the New session draft currently holds unsent text or images. */
 export function hasDraftInput(): boolean {
   const current = freshDraft.value
-  if (current) {
-    return editable(current) ? !!current.draft.trim() || hasDraftImages() : !!stash.fresh?.draft.trim()
-  }
-  return !!stash.fresh?.draft.trim() || hasDraftImages()
+  if (current) return editable(current) && (!!current.draft.trim() || hasDraftImages())
+  const saved = connection.url ? memoryFresh.get(connection.url) : undefined
+  return !!saved?.draft.trim() || hasDraftImages()
 }
 
 /**
@@ -884,15 +883,10 @@ export function setDraft(id: string, text: string): void {
   if (!tab) return
   tab.draft = text
   if (!text.trim()) {
-    const wasHandoff = !!(tab.handoff || tab.handoffBackend)
     delete tab.handoff
     delete tab.handoffBackend
-    if (isDraft(tab) && !tab.sending && !tab.pending && !tab.receipt) {
-      if (tab.creationId && tab.creationReleased && !hasCreationImages(tab.creationId)) tab.staged = {}
-      else if (!tab.creationId && wasHandoff && tab.projectCwd && !hasDraftImages()) {
-        tab.cwd = tab.projectCwd
-        delete tab.projectCwd
-      }
+    if (isDraft(tab) && tab.creationId && tab.creationReleased && !tab.sending && !tab.pending && !tab.receipt && !hasCreationImages(tab.creationId)) {
+      tab.staged = {}
     }
   }
 }
@@ -1598,20 +1592,19 @@ export async function abort(id: string): Promise<void> {
 
 // ---- persistence ----
 
-/** Inputs of sessions not currently loaded, plus an unopened New session. */
+/** Inputs of sessions not currently loaded. */
 const stash = shallowReactive({
   drafts: {} as Record<string, SavedDraft>,
-  fresh: undefined as SavedDraft | undefined,
 })
 
-// Display only. Opening an empty composer or selecting a project isn't an edit.
-export const hasWorkspaceDraft = computed(() => {
-  if (pinned.value) return pinned.value.hasDraft
-  const tab = freshDraft.value
-  return hasDraftImages() || (tab
-    ? !!(tab.draft || tab.staged.routeId || tab.staged.thinking || tab.projectCwd)
-    : !!stash.fresh)
-})
+/** Per-daemon New session draft kept only in page memory (cleared on reload). */
+type MemoryDraft = Pick<Tab, 'cwd' | 'projectCwd' | 'draft' | 'staged' | 'handoff' | 'handoffBackend'>
+const memoryFresh = shallowReactive(new Map<string, MemoryDraft>())
+
+// Only actual composer input (non-empty text or images) counts as a draft.
+export const hasWorkspaceDraft = computed(() =>
+  pinned.value ? pinned.value.hasDraft : hasDraftInput(),
+)
 
 // Another page may have claimed this logical session during creation.
 function recoverySlotTaken(key: string) {
@@ -1635,15 +1628,13 @@ let previousViews: SavedViews | null = null
 const unsavedViews = new Map<string, { base: SavedViews | null; local: SavedViews; removed?: Set<string> }>()
 
 function savedDraft(tab: Tab, previous?: SavedDraft): SavedDraft {
-  const worktree = tab.projectCwd && !tab.creationId && !tab.logicalId ? tab.cwd : undefined
-  return projectSavedDraft(tab, routeOwner, previous, worktree, worktree ? tab.projectCwd : undefined)
+  return projectSavedDraft(tab, routeOwner, previous)
 }
 
 function persist(removed?: Set<string>): void {
   if (restoring || !connection.url || !daemon.info) return
   const creations: NonNullable<SavedViews['creations']> = []
   const drafts = { ...stash.drafts }
-  let fresh = stash.fresh
   for (const tab of sessions.tabs) {
     const key = identity(tab)
     if (!key && tab.creationId) {
@@ -1660,9 +1651,6 @@ function persist(removed?: Set<string>): void {
       const data = savedDraft(tab, previousViews?.drafts[key])
       if (hasDraft(data)) drafts[key] = data
       else delete drafts[key]
-    } else if (freshDraft.value === tab) {
-      const data = savedDraft(tab, previousViews?.fresh)
-      fresh = hasDraft(data) ? data : undefined
     }
   }
   const views: SavedViews = {
@@ -1673,7 +1661,6 @@ function persist(removed?: Set<string>): void {
     draftViewed: isDraft(activeTab.value) || undefined,
     creations,
     drafts: newestDrafts(drafts),
-    fresh,
   }
   // Retry all local edits since the last successful write on quota recovery.
   const pending = unsavedViews.get(connection.url)
@@ -1697,7 +1684,6 @@ function restore(info: DaemonInfo): void {
     const saved = decodeViews(unsavedViews.get(connection.url)?.local ?? loadPref<unknown>(VIEWS_KEY, null, 'daemon'))
     previousViews = saved
     stash.drafts = { ...saved?.drafts }
-    stash.fresh = saved?.fresh
     for (const {cwd, projectCwd, id, released, data} of saved?.creations ?? []) {
       addTab({ cwd, ...(projectCwd && { projectCwd }), creationId: id, creationReleased: released }, data)
     }
@@ -1869,7 +1855,6 @@ export const installSessionStore = once(() => {
     runtime.clear()
     readonlyViewports.clear()
     stash.drafts = {}
-    stash.fresh = undefined
   })
 
   // The connection dropped: subscriptions ended with it; check again once ready.
@@ -1894,10 +1879,6 @@ export const installSessionStore = once(() => {
     if (!cwd || pinned.value) return
     const tab = freshDraft.value
     if (tab) targetProject(tab, cwd)
-    else if (stash.fresh?.worktree && stash.fresh.projectCwd !== cwd) {
-      const data = { ...stash.fresh, projectCwd: undefined, worktree: undefined }
-      stash.fresh = hasDraft(data) ? data : undefined
-    }
   })
 
   // Save drafts and the viewed session (debounced) whenever they change, and
@@ -1906,11 +1887,20 @@ export const installSessionStore = once(() => {
   let timer: ReturnType<typeof setTimeout> | undefined
   onLeave(() => {
     clearTimeout(timer)
+    if (connection.url) {
+      const cur = freshDraft.value
+      if (cur && editable(cur) && (cur.draft.trim() || hasDraftImages() || cur.projectCwd || cur.staged.routeId || cur.staged.thinking)) {
+        memoryFresh.set(connection.url, {
+          cwd: cur.cwd, projectCwd: cur.projectCwd, draft: cur.draft,
+          staged: { ...cur.staged }, handoff: cur.handoff, handoffBackend: cur.handoffBackend,
+        })
+      } else memoryFresh.delete(connection.url)
+    }
     persist()
   })
   watch(
-    () => [sessions.activeId, stash.fresh, sessions.tabs.map(t => [
-      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId, t.handoffBackend, t.handoff,
+    () => [sessions.activeId, sessions.tabs.map(t => [
+      t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId, t.handoff,
       t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
       t.staged.routeId, t.staged.thinking,
     ])],

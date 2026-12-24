@@ -157,7 +157,7 @@ func (m *Model) handoffTargetRoute(cwd, backendID string) (string, string) {
 
 func (m *Model) hasDraftInput() bool {
 	d := m.newEditor()
-	return d != nil && (strings.TrimSpace(d.editor.Value()) != "" || len(d.images) > 0)
+	return d != nil && d.hasDraft()
 }
 
 func (m *Model) applyHandoffDraft(source *tab, v proto.SessionHandoffResult, focus bool) tea.Cmd {
