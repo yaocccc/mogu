@@ -123,7 +123,7 @@ func (m *Model) inspectorContains(x, y int) bool {
 	return width > 0 && m.inspectorOpen() && x >= left && x < left+width && y >= 0 && y < m.height
 }
 
-// inspectorContentBounds excludes the divider and horizontal padding.
+// inspectorContentBounds excludes the left divider and horizontal padding.
 // Fullscreen details replace the transcript, so there is no divider.
 func (m *Model) inspectorContentBounds() (x, width int) {
 	left, width := m.inspectorBounds()
@@ -131,11 +131,7 @@ func (m *Model) inspectorContentBounds() (x, width int) {
 		pad := min(1, max(0, (width-1)/2))
 		return left + pad, width - 2*pad
 	}
-	start, inner := render.SidebarContentBounds(width)
-	if width > 0 {
-		start++ // account for the left divider
-	}
-	return left + start, inner
+	return left + min(2, max(0, width)), max(0, width-3)
 }
 
 func (m *Model) inspectorBodyTop() int { return 1 }

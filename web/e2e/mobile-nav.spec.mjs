@@ -326,7 +326,7 @@ test('phone drawer follows a pull from the middle and leaves the edges to the sy
   }
   await touch('touchEnd')
   await settled(true)
-  await page.touchscreen.tap(point(360).x, 420)
+  await page.touchscreen.tap(360, 420)
   await settled(false)
 
   // Below the native drag threshold a wobbly button tap must still click.
@@ -336,7 +336,7 @@ test('phone drawer follows a pull from the middle and leaves the edges to the sy
   await touch('touchMove', { ...tap, x: tap.x + 7 })
   await touch('touchEnd')
   await settled(true)
-  await page.touchscreen.tap(point(360).x, 420)
+  await page.touchscreen.tap(360, 420)
   await settled(false)
 
   // A code block in the middle must still pan natively in either direction.
@@ -414,7 +414,7 @@ test('phone drawer follows a pull from the middle and leaves the edges to the sy
   await settled(false)
   await page.getByTestId('show-sidebar').tap()
   await settled(true)
-  await page.touchscreen.tap(point(360).x, 420)
+  await page.touchscreen.tap(360, 420)
   await settled(false)
 
   // Crossing the desktop breakpoint during a gesture discards the pull.
