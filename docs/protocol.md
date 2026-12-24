@@ -49,7 +49,7 @@ The daemon's private token is never accepted over TCP. Send no credential or PIN
 
 **Pair a device.** See [pairing.go](../internal/proto/pairing.go) for the wire types.
 
-1. On the host, run `mogud --pair` or `mogud pair open` to display a single-use, seven-digit PIN valid for at most two minutes.
+1. On the host, run `mogud pair` or `mogud pair open` to display a single-use, seven-digit PIN valid for at most two minutes.
 2. Open `GET /pair` (replace the final `ws` path segment with `pair`). Complete the [pairing handshake](#pairing-handshake), then send one encrypted message: `{"version":2,"invite":"<PIN>","label":"<device name>"}`.
 3. On `{"version":2,"state":"pending","check":"123456","expiresAt":<ms>}`, display the check code. The user compares it with the host's code and approves on the host.
 4. Accept `{"version":2,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}` **only after `pending` on the same connection**. Use the credential to connect to `/ws`.
@@ -59,7 +59,7 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 **Where the URL and credential come from.**
 
 - A client on another machine (and any browser) gets its credential by pairing; the user supplies the URL. The official client reads `MOGU_URL` and `MOGU_TOKEN` (the device credential); doing the same keeps your client familiar. See [Pairing and remote access](configuration.md#pairing-and-remote-access).
-- Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url` (first loopback listener, otherwise the first listener), `urls` (all listen addresses), `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
+- Local clients of the official TUI do not pair: they use the private Unix socket `<state dir>/daemon.sock` (mode `0600`) with the daemon's private token, both found in the discovery record `<state dir>/daemon.json` (mode `0600`, fields `pid`, `url` (first loopback listener, otherwise the first listener), `urls` (all listen addresses), optional `webUrls` (hosted static WebUI addresses when `--web-dir` is enabled), `socket`, `token`, `agentDir`, `startedAt`; see `Endpoint` in [proto.go](../internal/proto/proto.go)). The private token is accepted only on that socket, never over TCP. The file is removed when the daemon exits cleanly.
 
 **Message size.** Snapshots of long sessions can be several megabytes. Limits apply to each decrypted JSON message: the daemon accepts up to 16 MiB on `/ws` and 1 KiB on `/pair`; official clients accept 128 MiB and 4 KiB.
 

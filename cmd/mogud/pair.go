@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -19,37 +20,53 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-const pairUsage = `usage: mogud pair <command> [--state-dir DIR]
+const pairUsage = `usage: mogud pair [--state-dir DIR] [--url URL] [--web-url URL]
+       mogud pair <command> [--state-dir DIR]
 
-Pairing is started on the daemon host and needs confirmation on both sides:
-  open            open a pairing window and print a one-time invite code
-  status          show the pending request: device label and 6-digit check code
-  approve CODE    approve the pending request; CODE is the 6-digit check code
-                  shown here and on the device (compare both before approving)
-  cancel          close the pairing window and reject any pending request
+With no subcommand, opens an interactive pairing window (PIN, link and QR code).
+
+Subcommands (non-interactive management):
   list            list paired devices
   revoke ID       revoke a paired device and disconnect it
+  open            open a pairing window and print a one-time invite code
+  status          show the pending request: device label and 6-digit check code
+  approve CODE    approve the pending request with the 6-digit check code
+  cancel          close the pairing window and reject any pending request
 
-The commands talk only to the private socket in the state directory.`
+All commands talk only to the private socket in the state directory.`
 
 var checkCode = regexp.MustCompile(`^[0-9]{6}$`)
 
-// runPair implements "mogud pair". It never prints the private token or a
-// device credential: the daemon's control API does not return them.
-func runPair(ctx context.Context, args []string, out, stderr io.Writer) error {
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		fmt.Fprintln(stderr, pairUsage)
-		if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
-			return flag.ErrHelp
-		}
-		return errors.New("missing pair command")
+func isPairSubcommand(s string) bool {
+	switch s {
+	case "open", "status", "approve", "cancel", "list", "revoke":
+		return true
 	}
-	cmd := args[0]
+	return false
+}
+
+// runPair implements "mogud pair". With no subcommand it enters interactive
+// pairing directly; subcommands keep non-interactive and device management flows.
+func runPair(ctx context.Context, args []string, in *os.File, out, stderr io.Writer) error {
+	if len(args) == 0 {
+		return runPairWait(ctx, nil, in, out, stderr)
+	}
+	cmd, cmdArgs := splitPairSubcommand(args)
+	if cmd == "" {
+		if strings.HasPrefix(args[0], "-") {
+			return runPairWait(ctx, args, in, out, stderr)
+		}
+		fmt.Fprintln(stderr, pairUsage)
+		return fmt.Errorf("unknown pair command %q", oneLine(args[0]))
+	}
 	flags := flag.NewFlagSet("mogud pair "+cmd, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
 	flags.Usage = func() { fmt.Fprintln(stderr, pairUsage) }
-	if err := flags.Parse(args[1:]); err != nil {
+	if err := flags.Parse(cmdArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 	rest := flags.Args()
@@ -122,6 +139,29 @@ func runPair(ctx context.Context, args []string, out, stderr io.Writer) error {
 		return fmt.Errorf("unknown pair command %q", oneLine(cmd))
 	}
 	return nil
+}
+
+// splitPairSubcommand supports both "mogud pair list --state-dir DIR" and
+// "mogud pair --state-dir DIR list".
+func splitPairSubcommand(args []string) (cmd string, rest []string) {
+	if isPairSubcommand(args[0]) {
+		return args[0], args[1:]
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--state-dir" || a == "-state-dir" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--state-dir=") || strings.HasPrefix(a, "-state-dir=") {
+			continue
+		}
+		if isPairSubcommand(a) {
+			return a, append(append([]string(nil), args[:i]...), args[i+1:]...)
+		}
+		return "", nil
+	}
+	return "", nil
 }
 
 type controlClient struct{ hc *http.Client }

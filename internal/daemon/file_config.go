@@ -50,7 +50,10 @@ type FileConfig struct {
 	MinIdleDuration    configDuration `json:"minIdleDuration,omitempty"`
 	// Listen: the daemon's listen addresses (as --listen).
 	Listen listenList `json:"listen,omitempty"`
-	// PublicURL and WebURL: defaults of "mogud --pair --public-url/--web-url".
+	// WebDir and WebListen: optional static WebUI directory and dedicated listen addresses.
+	WebDir    string     `json:"webDir,omitempty"`
+	WebListen listenList `json:"webListen,omitempty"`
+	// PublicURL and WebURL: defaults of "mogud pair --url/--web-url".
 	PublicURL      string          `json:"publicUrl,omitempty"`
 	WebURL         string          `json:"webUrl,omitempty"`
 	Backends       []BackendConfig `json:"backends,omitempty"`
@@ -76,7 +79,7 @@ func (l *listenList) UnmarshalJSON(b []byte) error {
 	}
 	var a []string
 	if err := json.Unmarshal(b, &a); err != nil {
-		return errors.New(`"listen" must be a string or an array of strings`)
+		return errors.New("listen list must be a string or an array of strings")
 	}
 	*l = a
 	return nil
@@ -283,6 +286,9 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 		if !validTrustPath(dir) {
 			return c, fmt.Errorf("%s: trustedDirectories requires clean absolute paths", path)
 		}
+	}
+	if c.WebDir != "" && (!filepath.IsAbs(c.WebDir) || filepath.Clean(c.WebDir) != c.WebDir) {
+		return c, fmt.Errorf("%s: webDir requires a clean absolute path", path)
 	}
 	if err := plugin.ValidateIDs(c.Plugins); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)

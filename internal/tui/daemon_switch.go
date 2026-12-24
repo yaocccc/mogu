@@ -204,8 +204,8 @@ func (m *Model) connectFailed(err error) tea.Cmd {
 		m.visited = false
 		// A refusal is unauthenticated. Keep the credential and startup
 		// dialer until the user explicitly replaces or removes the pairing.
-		return m.warn(m.tr("The daemon refused this device's pairing · pair again (mogud --pair on the host), or switch daemons from the bottom-left menu",
-			"连接认证被拒绝，请重新配对（在主机运行 mogud --pair），或从左下角切换 daemon"))
+		return m.warn(m.tr("The daemon refused this device's pairing · pair again (mogud pair on the host), or switch daemons from the bottom-left menu",
+			"连接认证被拒绝，请重新配对（在主机运行 mogud pair），或从左下角切换 daemon"))
 	}
 	if m.link.switching && !m.link.warned {
 		m.link.warned = true

@@ -77,6 +77,8 @@ func TestSplitInvite(t *testing.T) {
 		{"  wss://box.example/ws#pin=0012345 ", "wss://box.example/ws", "0012345"},
 		{"ws://127.0.0.1:8765/ws?pin=1427462", "ws://127.0.0.1:8765/ws", "1427462"},
 		{"https://web.example/app/#daemon=wss%3A%2F%2Fbox.example%2Fws&pin=7654321", "wss://box.example/ws", "7654321"},
+		{"https://mogu.example/#pin=7654321", "wss://mogu.example/ws", "7654321"},
+		{"http://192.168.1.5:8765/#pin=1234567", "ws://192.168.1.5:8765/ws", "1234567"},
 	} {
 		addr, pin, ok := splitInvite(tc.in)
 		require.Thatf(t, ok && addr == tc.addr && pin == tc.pin, "%q: %q %q %v", tc.in, addr, pin, ok)
@@ -85,7 +87,7 @@ func TestSplitInvite(t *testing.T) {
 		"wss://box/ws?token=x", "wss://box/ws#pin=123", "wss://box/ws?pin=1234567#pin=1234567",
 		"wss://u:p@box/ws#pin=1234567", "https://web/?daemon=wss://box/ws&pin=1234567",
 		"https://web/#daemon=http%3A%2F%2Fbox&pin=1234567", "https://web/#daemon=wss%3A%2F%2Fbox%3Fx%3D1&pin=1234567",
-		"https://web/#pin=1234567", "wss://box/ws?pin=1234567&x=1",
+		"https://web/#pin=123", "https://web/#pin=1234567&extra=1", "wss://box/ws?pin=1234567&x=1",
 	} {
 		if _, _, ok := splitInvite(bad); ok {
 			t.Errorf("%q accepted", bad)

@@ -49,7 +49,7 @@ TCP 上从不接受 daemon 的私有 token。升级请求中不要携带凭据�
 
 **设备配对。** 消息类型见 [pairing.go](../internal/proto/pairing.go)。
 
-1. 在主机上运行 `mogud --pair` 或 `mogud pair open`，显示一次性的 7 位 PIN，最长有效 2 分钟。
+1. 在主机上运行 `mogud pair` 或 `mogud pair open`，显示一次性的 7 位 PIN，最长有效 2 分钟。
 2. 客户端打开 `GET /pair`（把路径末段 `ws` 换成 `pair`），完成[配对握手](#配对握手)后发送一条加密消息：`{"version":2,"invite":"<PIN>","label":"<设备名称>"}`。
 3. 收到 `{"version":2,"state":"pending","check":"123456","expiresAt":<毫秒>}` 后显示校验码。用户与主机上的校验码核对一致后，在主机上批准。
 4. **只有在同一连接先收到 `pending` 后**，才接受 `{"version":2,"state":"approved","credential":"mogu_dev_…","deviceId":"…"}`。用返回的设备凭据连接 `/ws`。
@@ -59,7 +59,7 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 **地址和凭据从哪里来。**
 
 - 其他机器上的客户端（以及任何浏览器）通过配对获得凭据，地址由用户提供。官方客户端读取 `MOGU_URL` 和 `MOGU_TOKEN`（设备凭据），你的客户端沿用同样的约定会更顺手。见[配对与远程访问](configuration.zh-CN.md#配对与远程访问)。
-- 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`（首个回环地址，无回环时取首个监听地址）、`urls`（全部监听地址）、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
+- 官方 TUI 的本机客户端不需要配对：它通过私有 Unix socket `<状态目录>/daemon.sock`（权限 `0600`）和 daemon 的私有 token 连接，两者都记录在发现记录 `<状态目录>/daemon.json` 中（权限 `0600`，字段 `pid`、`url`（首个回环地址，无回环时取首个监听地址）、`urls`（全部监听地址）、可选 `webUrls`（启用 `--web-dir` 时托管的静态 WebUI 地址）、`socket`、`token`、`agentDir`、`startedAt`，见 [proto.go](../internal/proto/proto.go) 中的 `Endpoint`）。私有 token 只在该 socket 上有效，不会经过 TCP。daemon 正常退出时删除该文件。
 
 **消息大小**。长会话的快照可能有好几 MB。上限按解密后的单条 JSON 消息计算：daemon 在 `/ws` 上接收至多 16 MiB，在 `/pair` 上至多 1 KiB；官方客户端分别接收至多 128 MiB 和 4 KiB。
 

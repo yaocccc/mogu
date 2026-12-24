@@ -4,7 +4,7 @@ import { t } from '@/lib/i18n'
 import { Button, Spinner } from '@/ui'
 
 /**
- * Scans the pairing QR code shown by `mogud --pair` with the back camera,
+ * Scans the pairing QR code shown by `mogud pair` with the back camera,
  * on this device only: frames are decoded by the browser's BarcodeDetector
  * and never leave the page. The camera is stopped as soon as a code is read,
  * on cancel and when this closes. Without a camera or BarcodeDetector it
@@ -102,7 +102,7 @@ onBeforeUnmount(stop)
       <video ref="video" class="aspect-square w-full object-cover" muted playsinline autoplay />
       <div v-if="state === 'starting'" class="absolute inset-0 flex items-center justify-center gap-2 text-sm text-white/80"><Spinner /> {{ t('Opening the camera…', '正在打开摄像头…') }}</div>
     </div>
-    <p v-if="state === 'scanning'" class="text-[13px] text-muted">{{ t('Point the camera at the QR code shown by mogud --pair.', '将摄像头对准 mogud --pair 显示的二维码。') }}</p>
+    <p v-if="state === 'scanning'" class="text-[13px] text-muted">{{ t('Point the camera at the QR code shown by mogud pair.', '将摄像头对准 mogud pair 显示的二维码。') }}</p>
     <p v-else-if="state === 'unsupported' || state === 'denied'" class="rounded-lg bg-warning-soft px-3 py-2 text-[13px] text-warning" role="alert" data-testid="pair-scanner-unavailable">
       {{
         state === 'denied'

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 
@@ -137,4 +138,33 @@ func primaryURL(ls []tcpListener) string {
 		return ""
 	}
 	return ls[0].url
+}
+
+func webURLsFromListeners(ls []tcpListener) []string {
+	out := make([]string, len(ls))
+	for i, l := range ls {
+		out[i] = "http://" + l.Addr().String() + "/"
+	}
+	return out
+}
+
+// openWebDir opens a static WebUI directory as an os.Root (blocking symlink
+// escapes outside the directory) and verifies that index.html is a regular file.
+func openWebDir(dir string) (*os.Root, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("web dir %q: %w", dir, err)
+	}
+	f, err := root.Open("index.html")
+	if err != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("web dir %q: missing index.html (%w)", dir, err)
+	}
+	st, statErr := f.Stat()
+	_ = f.Close()
+	if statErr != nil || !st.Mode().IsRegular() {
+		_ = root.Close()
+		return nil, fmt.Errorf("web dir %q: index.html must be a regular file", dir)
+	}
+	return root, nil
 }

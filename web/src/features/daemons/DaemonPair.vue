@@ -15,7 +15,7 @@ import FormHeading from './FormHeading.vue'
 
 /**
  * Pair this browser with a daemon (protocol/auth.ts). The daemon host runs
- * `mogud --pair`, which shows a seven-digit PIN, a link and a QR code. Here:
+ * `mogud pair`, which shows a seven-digit PIN, a link and a QR code. Here:
  * the address (or the link, which also fills in the PIN), the PIN and a name for
  * this device shown to the host.
  * Pairing opens its own short socket; both sides then show the same check
@@ -86,12 +86,12 @@ const title = computed(() => {
 const canCancel = computed(() => !props.inline || daemons.profiles.length > 0)
 
 const pairMessage = messages({
-  input: ['Enter the seven-digit PIN shown by mogud --pair.', '请输入 mogud --pair 显示的 7 位 PIN。'],
+  input: ['Enter the seven-digit PIN shown by mogud pair.', '请输入 mogud pair 显示的 7 位 PIN。'],
   unreachable: [
-    'Cannot reach the pairing port. Check that mogud is running, the address is right and mogud --pair is waiting on the daemon host.',
-    '连不上配对端口。请确认 mogud 正在运行、地址正确，且 daemon 主机上的 mogud --pair 正在等待。',
+    'Cannot reach the pairing port. Check that mogud is running, the address is right and mogud pair is waiting on the daemon host.',
+    '连不上配对端口。请确认 mogud 正在运行、地址正确，且 daemon 主机上的 mogud pair 正在等待。',
   ],
-  rejected: ['The PIN is wrong or expired, or the host cancelled. Run mogud --pair again on the daemon host.', 'PIN 错误或已过期，或宿主已取消。请在 daemon 主机上重新运行 mogud --pair。'],
+  rejected: ['The PIN is wrong or expired, or the host cancelled. Run mogud pair again on the daemon host.', 'PIN 错误或已过期，或宿主已取消。请在 daemon 主机上重新运行 mogud pair。'],
   protocol: ['The daemon answered unexpectedly. Update Mogu Web or mogud.', 'daemon 的应答无效，请更新 Mogu Web 或 mogud。'],
   timeout: ['Pairing timed out: the host did not approve in time.', '配对超时：宿主未在有效期内确认。'],
 })
@@ -205,7 +205,7 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
     <div v-else-if="stage === 'waiting'" class="space-y-3" data-testid="pair-waiting">
       <template v-if="check">
         <p class="text-[13px] text-muted">
-          {{ t('On the daemon host, check that mogud --pair shows the same code, then approve it there:', '请在 daemon 主机上核对 mogud --pair 显示的校验码是否一致，并在那里确认：') }}
+          {{ t('On the daemon host, check that mogud pair shows the same code, then approve it there:', '请在 daemon 主机上核对 mogud pair 显示的校验码是否一致，并在那里确认：') }}
         </p>
         <div class="rounded-lg bg-hover py-3 text-center font-mono text-2xl font-semibold tracking-[0.3em]" data-testid="pair-check">{{ check }}</div>
         <p class="text-center text-xs tabular-nums text-dim" data-testid="pair-remaining">
@@ -221,7 +221,7 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
     <!-- the form -->
     <template v-else>
       <div v-if="daemons.legacyLink" class="rounded-lg bg-warning-soft px-3 py-2 text-[13px] text-warning" data-testid="pair-legacy-link">
-        {{ t('Links with a token are no longer accepted; it was not used. Pair with mogud --pair instead.', '已不再接受带 token 的链接，其中的 token 未被使用。请改用 mogud --pair 配对。') }}
+        {{ t('Links with a token are no longer accepted; it was not used. Pair with mogud pair instead.', '已不再接受带 token 的链接，其中的 token 未被使用。请改用 mogud pair 配对。') }}
       </div>
       <DaemonField ref="first" v-model="address" mono name="url" data-testid="connect-url"
         :label="t('Address or pairing link', '地址或配对链接')" :readonly="!!props.id"
@@ -235,7 +235,7 @@ const existing = computed(() => (target.value && !props.id ? profileByURL(target
       <p v-if="existing && !(fromLink && target)" class="text-xs text-dim">{{ t('Already saved as ', '已保存为 ') + profileLabel(existing) + t('; pairing replaces its credential.', '，配对将替换它的凭据。') }}</p>
       <DaemonField ref="pinField" v-model="pin" mono name="pairing-pin" label="PIN" data-testid="pair-pin"
         type="password" inputmode="numeric" maxlength="2048"
-        :placeholder="t('7 digits from mogud --pair', 'mogud --pair 显示的 7 位数字')" />
+        :placeholder="t('7 digits from mogud pair', 'mogud pair 显示的 7 位数字')" />
       <DaemonField v-model="label" name="device-label" data-testid="pair-label" maxlength="64"
         :label="t('This device\'s name (optional)', '本设备名称（可选）')" />
       <p class="text-xs text-dim">{{ t('Pairing saves access in this browser and opens the workspace.', '配对后将在此浏览器保存凭据并进入工作区。') }}</p>

@@ -40,6 +40,8 @@ Omit `--json` for plain text. Run offline and read-only as the daemon user with 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--listen` | `listen` in `mogud.json`, else `127.0.0.1:8765` | Comma-separated TCP listen addresses (up to 8, deduplicated), e.g. `127.0.0.1:8765,192.168.31.141:8765`. Each host must be loopback (`127.0.0.1`, `::1`, `localhost`) or a literal private IPv4 (`10/8`, `172.16/12`, `192.168/16`); wildcards (`0.0.0.0`, `::`), public IPs, and hostnames are refused, and any bind failure aborts startup. Port `0` picks an ephemeral port. |
+| `--web-dir` | `webDir` in `mogud.json`, else empty (disabled) | Optional directory containing built static WebUI files (`web/dist`, must contain a regular `index.html`). When empty, `mogud` serves no WebUI files. |
+| `--web-listen` | `webListen` in `mogud.json`, else empty (same port as `--listen`) | Optional comma-separated listen addresses for a dedicated static WebUI port (same address rules as `--listen`). Requires `--web-dir`. When set, WebUI is served exclusively on `--web-listen` while `--listen` serves only `/ws`, `/pair`, and `/healthz`. |
 | `--token` | empty | Private token for local clients on `daemon.sock` only (never accepted over TCP). Wins over `MOGU_TOKEN` (prefer the env var to avoid exposing tokens in process lists); if neither is set, reads or generates `<state-dir>/token`. |
 | `--backend-bin ID=VALUE` | Instance `bin`; Pi falls back to `$PI_BIN`, then `pi` on `PATH`; Codex falls back to `codex` on `PATH` | Override an enabled instance's executable (repeatable). |
 | `--backend-root ID=VALUE` | Instance `root`; Pi falls back to `$PI_CODING_AGENT_DIR`, then Pi's default dir; Codex falls back to `$CODEX_HOME`, then `~/.codex` | Override an enabled instance's absolute storage root (repeatable). |
@@ -50,9 +52,8 @@ Omit `--json` for plain text. Run offline and read-only as the daemon user with 
 | `--no-plan-usage` | `false` | Block all plan quota polling (including direct `usage.plans` subscribers), skip quota credentials and caches, and make daemon quota settings read-only. Account metadata and client Dashboard layout are unaffected. |
 | `--state-dir` | `$MOGU_STATE_DIR`, else `~/.config/mogu` | Private state directory. |
 | `--version` | | Print project version and available build revision. |
-| `--pair` | | Pair a device with the **running** daemon (`--public-url`, `--web-url`); see [Pairing and remote access](#pairing-and-remote-access). |
 
-For non-interactive host pairing controls, run `mogud pair` with `open`, `status`, `approve CODE`, `cancel`, `list`, or `revoke ID` (place `--state-dir DIR` after the subcommand and before positional arguments, e.g. `mogud pair revoke --state-dir DIR ID`). Both `--pair` and `mogud pair` communicate exclusively over `daemon.sock`.
+For interactive device pairing, run `mogud pair` (optional `--url URL`, `--web-url URL`, `--state-dir DIR`); see [Pairing and remote access](#pairing-and-remote-access). For device inspection and non-interactive host pairing controls, run `mogud pair` with `list`, `revoke ID`, `open`, `status`, `approve CODE`, or `cancel` (`--state-dir DIR` may be placed before or after the subcommand, e.g. `mogud pair revoke --state-dir DIR ID`). All `mogud pair` commands communicate exclusively over `daemon.sock`.
 
 Repeatable `--backend-*` flags require an enabled instance `id` (not a driver name) and never enable or discover instances. Pi allows only startup configuration flags (`--provider`, `--model`, `--thinking`, `--extension`/`-e`, `--skill`, `--no-extensions`, `--offline`; full list in [`internal/daemon/backend/pi/args.go`](../internal/daemon/backend/pi/args.go)) and rejects mode/session options and positional arguments:
 
@@ -60,7 +61,7 @@ Repeatable `--backend-*` flags require an enabled instance `id` (not a driver na
 bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend-arg pi=high
 ```
 
-`mogud` serves only `/ws`, `/pair`, and `/healthz`; host static WebUI files (`web/dist`) on a separate port ([web/README.md](../web/README.md)).
+By default, `mogud` serves only `/ws`, `/pair`, and `/healthz`. Pass `--web-dir DIR` (or set `webDir` in `mogud.json`) to serve static WebUI files (`web/dist`) on `--listen`, or also pass `--web-listen ADDRS` (`webListen`) to serve static WebUI files on a dedicated port; alternatively host `web/dist` behind an external static server ([web/README.md](../web/README.md)).
 
 ### mogud.json
 
@@ -69,6 +70,8 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 ```json
 {
   "listen": ["127.0.0.1:8765", "192.168.31.141:8765", "10.147.83.2:8765"],
+  "webDir": "/srv/mogu/web/dist",
+  "webListen": ["127.0.0.1:8080", "192.168.31.141:8080"],
   "publicUrl": "ws://192.168.31.141:8765/ws",
   "webUrl": "http://192.168.31.141:8080/",
   "trustAll": false,
@@ -80,7 +83,8 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 ```
 
 - `listen`: array or single comma-separated string (same rules as `--listen`).
-- `publicUrl`, `webUrl`: defaults for `mogud --pair --public-url` and `--web-url`.
+- `webDir`, `webListen`: optional clean absolute path to built static WebUI files and optional dedicated listen address(es) (same rules as `--web-dir` and `--web-listen`; `webListen` requires `webDir`).
+- `publicUrl`, `webUrl`: defaults for `mogud pair --url` and `--web-url`.
 - `backends`: native instance entries with unique `id`, `driver` (`pi` or `codex`), `"enabled": true` to activate (omitting disables), and optional `name`, `root`, and `bin`.
 - `defaultBackend`: enabled instance `id` whose default model seeds new drafts (defaults to the first enabled instance; does not move existing sessions).
 - `idleTimeout` (default `"2h"`, `"0"` disables all automatic release), `maxIdleInstances` (default `20`, `0` disables only the count cap), `minIdleDuration` (default `"1h"`, protects recently idle writers from count-based release without delaying `idleTimeout`): non-negative Go duration strings and non-negative integer. Writers are released only after rechecking native idle state (Codex also checks tracked commands and loaded threads; detached jobs invisible to native protocols may still be interrupted).
@@ -112,13 +116,16 @@ Check client and `mogud` versions in `/setting connection`. Git builds may inclu
 A TUI using local discovery connects over `daemon.sock` and needs no pairing. Every TCP client—including a TUI with an explicit URL, scripts, and browsers on the same machine—must pair first:
 
 1. Choose a reachable address: a trusted HTTPS/WSS reverse proxy or [SSH tunnel](#ssh-tunnel) on untrusted networks, or private IPv4 `ws://` on a trusted [private network](#private-network).
-2. With `mogud` running on the daemon host, open a pairing window:
+2. With `mogud` running on the daemon host, open an interactive pairing window:
 
    ```sh
-   bin/mogud --pair --public-url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
+   bin/mogud pair
+   # Or specify external reverse-proxy / separate WebUI URLs:
+   bin/mogud pair --url https://mogu.example.com/
+   bin/mogud pair --url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
    ```
 
-   The host displays a one-time 7-digit PIN (valid 2 minutes; 5 attempts shared across all devices, counted before answering the handshake even on disconnect), a link, and a locally generated QR code (never uploaded). `--public-url`/`publicUrl` sets the daemon URL (default: first private listener, else loopback). `--web-url`/`webUrl` opens the WebUI with URL fragment `#daemon=…&pin=…` (never sent to the server; scannable by phone camera); without it, the link is `wss://…/ws#pin=…`. Press `Esc` or `Ctrl+C` to cancel only the window (daemon keeps running), or script non-interactively with `mogud pair open|status|approve CODE|cancel`.
+   The host displays a one-time 7-digit PIN (valid 2 minutes; 5 attempts shared across all devices, counted before answering the handshake even on disconnect), a link, and a locally generated QR code (never uploaded). `--url`/`publicUrl` sets the daemon or unified `http(s)://` URL (default: first private listener, else loopback). `--web-url`/`webUrl` sets a separate WebUI URL (default: auto-detected when `mogud` runs with `--web-dir`). When WebUI and daemon share an origin, the link uses compact `#pin=…`; when on separate ports/origins, it uses `#daemon=…&pin=…` (fragments are never sent to the server and are scannable by a phone camera); without a WebUI, the link is `ws(s)://…/ws#pin=…`. Press `Esc` or `Ctrl+C` to cancel only the window (daemon keeps running), or script non-interactively with `mogud pair open|status|approve CODE|cancel`.
 3. On the device, open **+ Add daemon**, paste the link or enter the address and PIN, verify the target address, and submit.
 4. Confirm that both sides display the same 6-digit check code, then enter it on the host to approve. The PIN requests pairing and never grants access on its own. Note: the check code stops an attacker racing with the PIN, not a MITM who also knows the PIN.
 
@@ -135,17 +142,17 @@ Opt in per daemon (separate settings for TUI and [Web](../web/README.md#sessions
 
 ### Private network
 
-On a trusted LAN or encrypted overlay (such as EasyTier), `mogud` can listen directly on private IPv4 addresses over `ws://`; traffic is still encrypted with [Noise](protocol.md#transport-encryption). Serve `web/dist` (built with `make web`) on a separate port:
+On a trusted LAN or encrypted overlay (such as EasyTier), `mogud` can listen directly on private IPv4 addresses over `ws://` (encrypted with [Noise](protocol.md#transport-encryption)) and optionally serve static `web/dist` (built with `make web`) either on the same port or on a dedicated `--web-listen` port:
 
 ```sh
-# Terminal 1: start the daemon
-bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765,10.147.83.2:8765
+# Terminal 1: start the daemon with optional static WebUI hosting (same port)
+bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765,10.147.83.2:8765 --web-dir web/dist
 
-# Terminal 2: serve static WebUI files
-python3 -m http.server 8080 --bind 192.168.31.141 --directory web/dist
+# Or host WebUI on a dedicated port:
+# bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765 --web-dir web/dist --web-listen 127.0.0.1:8080,192.168.31.141:8080
 
-# Terminal 3: pair using the first private listener by default
-bin/mogud --pair --web-url http://192.168.31.141:8080/
+# Terminal 2: pair (auto-detects the first private listener and hosted WebUI URL)
+bin/mogud pair
 ```
 
 | Client | Allowed connections |
@@ -158,17 +165,17 @@ Noise + CPace protect the PIN, device credentials, and session content (addresse
 
 ### EasyTier TUN-less mobile
 
-With host overlay IP `10.147.83.2` serving static `web/dist` on `8888` (never serve `~/.config/mogu`) and `mogud` on `8765`, configure two loopback TCP forwards in EasyTier on the phone (bind `127.0.0.1`, never `0.0.0.0`):
+With host overlay IP `10.147.83.2` serving static `web/dist` via `--web-dir web/dist` (same port `8765`, requiring only one loopback TCP forward `127.0.0.1:8765` → `10.147.83.2:8765` and `bin/mogud pair --url http://127.0.0.1:8765/`), or with a dedicated `--web-listen 10.147.83.2:8888` port (never serve `~/.config/mogu`), configure loopback TCP forward(s) in EasyTier on the phone (bind `127.0.0.1`, never `0.0.0.0`):
 
 | Phone listen | Forward to | Purpose |
 | --- | --- | --- |
-| `127.0.0.1:65535` | `10.147.83.2:8888` | WebUI |
-| `127.0.0.1:8765` | `10.147.83.2:8765` | Daemon |
+| `127.0.0.1:65535` | `10.147.83.2:8888` | WebUI (dedicated port) |
+| `127.0.0.1:8765` | `10.147.83.2:8765` | Daemon (or WebUI + Daemon in same-port mode) |
 
 Open `http://127.0.0.1:65535/` on the phone, and run pairing on the host using both phone-side loopback addresses:
 
 ```sh
-bin/mogud --pair --public-url ws://127.0.0.1:8765/ws --web-url http://127.0.0.1:65535/
+bin/mogud pair --url ws://127.0.0.1:8765/ws --web-url http://127.0.0.1:65535/
 ```
 
 ### SSH tunnel
@@ -179,7 +186,7 @@ Keep `mogud` bound to loopback on the remote host and forward a local port:
 ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
 ```
 
-On the remote host, run `bin/mogud --pair --public-url ws://127.0.0.1:18765/ws`, pair from the local TUI (saving the credential), and verify with the tunnel open:
+On the remote host, run `bin/mogud pair --url http://127.0.0.1:18765/` (if `--web-dir` is enabled on the same port) or `bin/mogud pair --url ws://127.0.0.1:18765/ws` for TUI-only, pair from the local client (saving the credential), and verify with the tunnel open:
 
 ```sh
 bin/mogu --url ws://127.0.0.1:18765/ws --check

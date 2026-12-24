@@ -80,15 +80,16 @@ Want to try the TUI without a model account? Run [`make dev`](CONTRIBUTING.md#bu
 
 ### 4. Optional: run the browser client
 
-With `mogud` running and a supported [Node.js version](docs/testing.md#web-tests-and-e2e) installed, run from the repository root:
+Build the static WebUI files once (`make web`, requires a supported [Node.js version](docs/testing.md#web-tests-and-e2e)), then enable optional static hosting on `mogud`:
 
 ```sh
-cd web
-npm ci
-npm run dev
+make web
+bin/mogud --web-dir web/dist                       # Same port as /ws (default)
+# Or serve WebUI on a dedicated port:
+bin/mogud --web-dir web/dist --web-listen 127.0.0.1:8080
 ```
 
-Open Vite’s printed URL (usually `http://127.0.0.1:5174/`). In another terminal on the daemon host, run `bin/mogud --pair` (or `mogud --pair` if on `PATH`), choose **Add daemon** in the browser, enter the pairing details, compare the six-digit check code, and approve on the host. Even a local browser must pair. See the [Web guide](web/README.md#use) for static builds and remote access.
+Open the printed WebUI URL, run `bin/mogud pair` (or `mogud pair` if on `PATH`) in another terminal on the daemon host, scan the QR code or paste the link, compare the six-digit check code, and approve on the host. Even a local browser must pair. See the [Web guide](web/README.md#use) for standalone Vite development (`npm run dev`) and remote access.
 
 ## Features
 

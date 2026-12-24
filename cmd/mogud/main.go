@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -57,26 +56,26 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if len(args) > 0 && args[0] == "pair" {
-		return runPair(ctx, args[1:], out, stderr)
+		return runPair(ctx, args[1:], os.Stdin, out, stderr)
 	}
-	for i, a := range args {
+	for _, a := range args {
 		if a == "--" {
 			return errors.New("unexpected -- (use --backend-arg ID=VALUE for backend options)")
-		}
-		if pairArg(a) {
-			return runPairWait(ctx, slices.Concat(args[:i], args[i+1:]), os.Stdin, out, stderr)
 		}
 	}
 	flags := flag.NewFlagSet("mogud", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, `usage: mogud [flags]
+       mogud pair [flags]     pair another device interactively (QR + PIN)
+       mogud pair <command>   manage paired devices (list, revoke, open, status, approve, cancel)
        mogud init [flags]     create a backend configuration without overwriting it
-       mogud doctor [flags]   check local configuration and backends offline
-       mogud pair <command>`)
+       mogud doctor [flags]   check local configuration and backends offline`)
 		flags.PrintDefaults()
 	}
 	listen := flags.String("listen", proto.DefaultListen, "comma-separated listen addresses: loopback or literal private IPv4 (10/8, 172.16/12, 192.168/16), e.g. 127.0.0.1:8765,192.168.1.5:8765 (plain ws://: trusted private networks only); default: listen in mogud.json, else "+proto.DefaultListen)
+	webDirFlag := flags.String("web-dir", "", "optional directory of static WebUI files (e.g. web/dist); disabled when empty (default: webDir in mogud.json)")
+	webListenFlag := flags.String("web-listen", "", "optional comma-separated listen addresses for a dedicated WebUI port (loopback or literal private IPv4); requires --web-dir; when empty, WebUI shares --listen (default: webListen in mogud.json)")
 	// Never use a secret as a flag default: usage output prints defaults.
 	token := flags.String("token", "", "private token for local clients on the private socket (prefer the MOGU_TOKEN environment variable)")
 	backend := backendFlags(flags)
@@ -85,7 +84,6 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	idle := flags.Duration("idle-timeout", daemon.DefaultIdleTimeout, "override idleTimeout in mogud.json (0 disables all automatic writer release)")
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
 	showVersion := flags.Bool("version", false, "show project version")
-	flags.Bool("pair", false, "open a pairing window on the running mogud and wait (see mogud --pair --help)")
 	noUsage := flags.Bool("no-plan-usage", false, "disable plan usage queries on all backends (account metadata is independent)")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -147,6 +145,38 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 			return err
 		}
 	}
+	webDir := conf.WebDir
+	if explicit["web-dir"] {
+		webDir = strings.TrimSpace(*webDirFlag)
+	}
+	var webAddrs []string
+	switch {
+	case explicit["web-listen"]:
+		if strings.TrimSpace(*webListenFlag) != "" {
+			if webAddrs, err = parseListen(*webListenFlag); err != nil {
+				return err
+			}
+		}
+	case len(conf.WebListen) > 0:
+		if webAddrs, err = parseListen(conf.WebListen...); err != nil {
+			return fmt.Errorf("%s: webListen: %w", filepath.Join(dir, proto.DaemonConfigFile), err)
+		}
+	}
+	if webDir == "" && len(webAddrs) > 0 {
+		if !explicit["web-listen"] {
+			return fmt.Errorf("%s: webListen requires webDir", filepath.Join(dir, proto.DaemonConfigFile))
+		}
+		return errors.New("--web-listen requires --web-dir")
+	}
+	var webHandler http.Handler
+	if webDir != "" {
+		webRoot, err := openWebDir(webDir)
+		if err != nil {
+			return err
+		}
+		defer webRoot.Close()
+		webHandler = daemon.NewWebHandler(webRoot.FS())
+	}
 	unlock, err := lockState(dir)
 	if err != nil {
 		return err
@@ -164,6 +194,10 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	if conf.Handoff.MaxBytes != nil {
 		budget = *conf.Handoff.MaxBytes
 	}
+	var samePortWeb http.Handler
+	if webHandler != nil && len(webAddrs) == 0 {
+		samePortWeb = webHandler
+	}
 	s, err := daemon.New(daemon.Config{
 		Token: *token, Cwd: *cwd, StateDir: dir, IdleTimeout: *idle,
 		MaxIdleInstances: conf.MaxIdleInstances, MinIdleDuration: time.Duration(conf.MinIdleDuration),
@@ -171,6 +205,7 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		AutoBackends: *autoBackends, DefaultBackend: conf.DefaultBackend,
 		HandoffBytes: budget, NoPlanUsage: *noUsage,
 		Plugins: conf.Plugins, PluginHTTPProxy: conf.PluginHTTPProxy,
+		WebUI: samePortWeb,
 	})
 	if err != nil {
 		return err
@@ -184,6 +219,13 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		return err
 	}
 	defer closeListeners(ls)
+	var webLS []tcpListener
+	if len(webAddrs) > 0 {
+		if webLS, err = listenAll(webAddrs); err != nil {
+			return err
+		}
+		defer closeListeners(webLS)
+	}
 	local, socket, err := listenPrivateSocket(dir)
 	if err != nil {
 		return err
@@ -195,32 +237,55 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		urls[i] = l.url
 		private = private || !l.loopback
 	}
-	e := proto.Endpoint{PID: os.Getpid(), URL: primaryURL(ls), URLs: urls, Token: *token, Socket: socket, AgentDir: s.FileRoot(), StartedAt: time.Now().UnixMilli()}
+	var webURLs []string
+	if len(webLS) > 0 {
+		webURLs = webURLsFromListeners(webLS)
+		for _, l := range webLS {
+			private = private || !l.loopback
+		}
+	} else if samePortWeb != nil {
+		webURLs = webURLsFromListeners(ls)
+	}
+	e := proto.Endpoint{PID: os.Getpid(), URL: primaryURL(ls), URLs: urls, WebURLs: webURLs, Token: *token, Socket: socket, AgentDir: s.FileRoot(), StartedAt: time.Now().UnixMilli()}
 	if err = endpoint.Write(dir, e); err != nil {
 		return err
 	}
 	defer endpoint.Remove(dir, e.PID)
+	fmt.Fprintf(out, "Mogu daemon started (%s)\n", version.Build())
 	for _, u := range urls {
-		fmt.Fprintln(out, "Listening on", u)
+		fmt.Fprintf(out, "Listen:  %s\n", u)
 	}
-	fmt.Fprintln(out, "Private socket", socket)
+	if len(webURLs) > 0 {
+		suffix := ""
+		if len(webLS) == 0 {
+			suffix = " (same port)"
+		}
+		for _, u := range webURLs {
+			fmt.Fprintf(out, "WebUI:   %s%s\n", u, suffix)
+		}
+	} else {
+		fmt.Fprintln(out, "WebUI:   disabled (pass --web-dir DIR to enable)")
+	}
+	fmt.Fprintf(out, "Socket:  %s\n", socket)
 	if private {
 		fmt.Fprintln(out, plainPrivateNote)
 	}
 	if proxy := s.PluginHTTPProxy(); proxy != "" {
 		fmt.Fprintf(out, pluginProxyNote, proxy)
 	}
-	fmt.Fprintln(out, "Devices pair with: mogud --pair")
-	if generated {
-		fmt.Fprintln(out, "Token file:", tokenPath)
-	} else {
-		fmt.Fprintln(out, "Token supplied via environment/flag; private discovery record:", filepath.Join(dir, proto.EndpointFile))
-	}
+	fmt.Fprintln(out, "\nCommands:\n  mogu          open terminal client\n  mogud pair    pair another device")
 	httpd := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	localHTTPD := &http.Server{Handler: s.LocalHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
-	finished := make(chan error, len(ls)+1)
+	var webHTTPD *http.Server
+	finished := make(chan error, len(ls)+len(webLS)+1)
 	for _, l := range ls {
 		go func() { finished <- httpd.Serve(l.Listener) }()
+	}
+	if len(webLS) > 0 {
+		webHTTPD = &http.Server{Handler: webHandler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
+		for _, l := range webLS {
+			go func() { finished <- webHTTPD.Serve(l.Listener) }()
+		}
 	}
 	go func() { finished <- localHTTPD.Serve(local) }()
 	for {
@@ -237,6 +302,9 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		break
 	}
 	_ = httpd.Close()
+	if webHTTPD != nil {
+		_ = webHTTPD.Close()
+	}
 	_ = localHTTPD.Close()
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil

@@ -90,8 +90,9 @@ func TestListenSeveralAddresses(t *testing.T) {
 	require.Thatf(t, len(e.URLs) == want && e.URL == e.URLs[want-2] && strings.HasPrefix(e.URL, "ws://127.0.0.2:"), "record url=%s urls=%v", e.URL, e.URLs)
 	for _, u := range e.URLs {
 		health(t, u)
-		require.Thatf(t, strings.Contains(out.String(), "Listening on "+u), "output lacks %s:\n%s", u, out)
+		require.Thatf(t, strings.Contains(out.String(), "Listen:  "+u), "output lacks %s:\n%s", u, out)
 	}
+	require.Thatf(t, len(e.WebURLs) == 0 && strings.Contains(out.String(), "WebUI:   disabled"), "default webui:\n%s", out)
 	require.Thatf(t, (private != "") == strings.Contains(out.String(), "ws:// on a private network address"), "private note (private=%q):\n%s", private, out)
 	require.Thatf(t, private == "" || strings.HasPrefix(e.URLs[0], "ws://"+private+":"), "private listener %v", e.URLs)
 	require.Thatf(t, !strings.Contains(out.String(), "pluginHttpProxy"), "proxy note without the setting:\n%s", out)
@@ -210,4 +211,65 @@ func TestLoadConfig(t *testing.T) {
 	if _, err := daemon.LoadConfig(dir); err == nil {
 		t.Error("symlink accepted")
 	}
+}
+
+func makeStaticWebDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "index.html"), []byte("<!doctype html><title>Mogu</title>"), 0o644))
+	return dir
+}
+
+func httpGetStatus(t *testing.T, url string) (int, string) {
+	t.Helper()
+	resp, err := http.Get(url)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
+func TestWebDirSamePortAndDedicatedPort(t *testing.T) {
+	webDir := makeStaticWebDir(t)
+
+	// 1. Default (disabled): / returns 404.
+	state := daemonHome(t)
+	e, _ := startDaemon(t, state, "--listen", "127.0.0.1:0")
+	base := "http" + strings.TrimSuffix(strings.TrimPrefix(e.URL, "ws"), proto.WSPath)
+	code, _ := httpGetStatus(t, base+"/")
+	require.Thatf(t, code == http.StatusNotFound && len(e.WebURLs) == 0, "disabled: code=%d webURLs=%v", code, e.WebURLs)
+
+	// 2. Same-port mode: --web-dir serves WebUI alongside /healthz on --listen.
+	state = daemonHome(t)
+	e, out := startDaemon(t, state, "--listen", "127.0.0.1:0", "--web-dir", webDir)
+	health(t, e.URL)
+	require.Thatf(t, len(e.WebURLs) == 1 && strings.Contains(out.String(), "WebUI:   "+e.WebURLs[0]+" (same port)"), "same-port: webURLs=%v\n%s", e.WebURLs, out)
+	code, body := httpGetStatus(t, e.WebURLs[0])
+	require.Thatf(t, code == http.StatusOK && strings.Contains(body, "<title>Mogu</title>"), "same-port GET /: %d", code)
+
+	// 3. Dedicated-port mode: --web-listen serves only WebUI; --listen serves only WS/healthz.
+	state = daemonHome(t)
+	e, out = startDaemon(t, state, "--listen", "127.0.0.1:0", "--web-dir", webDir, "--web-listen", "127.0.0.1:0")
+	health(t, e.URL)
+	require.Thatf(t, len(e.WebURLs) == 1 && strings.Contains(out.String(), "WebUI:   "+e.WebURLs[0]) && !strings.Contains(out.String(), "(same port)"), "dedicated: webURLs=%v\n%s", e.WebURLs, out)
+	daemonBase := "http" + strings.TrimSuffix(strings.TrimPrefix(e.URL, "ws"), proto.WSPath)
+	code, _ = httpGetStatus(t, daemonBase+"/")
+	require.Thatf(t, code == http.StatusNotFound, "daemon port served web in dedicated mode: %d", code)
+	code, body = httpGetStatus(t, e.WebURLs[0])
+	require.Thatf(t, code == http.StatusOK && strings.Contains(body, "<title>Mogu</title>"), "web port GET /: %d", code)
+	code, _ = httpGetStatus(t, strings.TrimRight(e.WebURLs[0], "/")+proto.HealthPath)
+	require.Thatf(t, code == http.StatusNotFound, "web port served /healthz: %d", code)
+
+	// 4. Config & flag validation errors.
+	state = daemonHome(t)
+	err := run(t.Context(), []string{"--web-listen", "127.0.0.1:0"}, io.Discard, io.Discard)
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), "--web-dir"), "web-listen without web-dir: %v", err)
+	err = run(t.Context(), []string{"--web-dir", t.TempDir()}, io.Discard, io.Discard)
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), "index.html"), "missing index.html: %v", err)
+	writeConfigFile(t, state, `{"webDir":"relative/dir"}`)
+	_, err = daemon.LoadConfig(state)
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), "webDir"), "relative webDir: %v", err)
+	writeConfigFile(t, state, `{"webListen":["127.0.0.1:0"]}`)
+	err = run(t.Context(), nil, io.Discard, io.Discard)
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), "webDir"), "config webListen without webDir: %v", err)
 }

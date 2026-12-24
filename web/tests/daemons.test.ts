@@ -49,7 +49,7 @@ describe('saved daemons', () => {
     expect(store.isPaired(p.id)).toBe(false)
     expect(secretIn(localStorage, 'secret')).toBe(false)
     expect(secretIn(sessionStorage, 'secret')).toBe(false)
-    expect(store.statusHelp('needs-pairing', p)).toMatch(/mogud --pair/)
+    expect(store.statusHelp('needs-pairing', p)).toMatch(/mogud pair/)
     store.loadDaemons()
     expect(store.daemons.profiles.map((q) => q.id)).toEqual([p.id])
   })

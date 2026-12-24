@@ -80,15 +80,16 @@ bin/mogu --check && bin/mogu
 
 ### 4. 可选：启动浏览器客户端
 
-保持 `mogud` 运行，安装受支持的 [Node.js 版本](docs/testing.zh-CN.md#web-测试与-e2e)后，在仓库根目录执行：
+先构建 WebUI 静态文件（`make web`，需要受支持的 [Node.js 版本](docs/testing.zh-CN.md#web-测试与-e2e)），再在启动 `mogud` 时按需启用静态文件托管：
 
 ```sh
-cd web
-npm ci
-npm run dev
+make web
+bin/mogud --web-dir web/dist                       # 与 /ws 共用端口（默认）
+# 或指定独立的 WebUI 端口：
+bin/mogud --web-dir web/dist --web-listen 127.0.0.1:8080
 ```
 
-打开 Vite 打印的地址（通常为 `http://127.0.0.1:5174/`）。在 daemon 主机另开终端运行 `bin/mogud --pair`（在 `PATH` 中则用 `mogud --pair`），在网页点「添加 daemon」并填入配对信息，核对两端 6 位校验码后在主机批准。即使本机浏览器也必须配对。静态部署与远程访问见 [Web 指南](web/README.md#简体中文)。
+打开启动时打印的 WebUI 地址，在 daemon 主机另开终端运行 `bin/mogud pair`（在 `PATH` 中则用 `mogud pair`），扫码或粘贴配对链接，核对两端 6 位校验码后在主机批准。即使本机浏览器也必须配对。独立 Vite 开发（`npm run dev`）与远程访问见 [Web 指南](web/README.md#简体中文)。
 
 ## 功能
 

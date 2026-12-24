@@ -11,7 +11,7 @@ import ScrollIndicators from './ScrollIndicators.vue'
 
 /**
  * Start-up: a pairing link (#daemon=…&pin=…, e.g. scanned from the QR code
- * `mogud --pair` shows) is read and removed from the address before anything
+ * `mogud pair` shows) is read and removed from the address before anything
  * else; it only fills in the pairing form, which the user confirms. Otherwise
  * the daemon used last reconnects when this browser is paired with it;
  * otherwise the connect screen lists the saved daemons (or the pairing form).

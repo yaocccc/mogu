@@ -40,6 +40,8 @@ bin/mogud doctor --json
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `--listen` | `mogud.json` 的 `listen`，否则 `127.0.0.1:8765` | 逗号分隔的 TCP 监听地址（最多 8 个，自动去重），如 `127.0.0.1:8765,192.168.31.141:8765`。主机须为回环地址（`127.0.0.1`、`::1`、`localhost`）或私网 IPv4 字面地址（`10/8`、`172.16/12`、`192.168/16`）；拒绝通配地址（`0.0.0.0`、`::`）、公网 IP 和主机名，任一地址绑定失败即中止启动。端口 `0` 表示随机端口。 |
+| `--web-dir` | `mogud.json` 的 `webDir`，否则为空（关闭） | 可选的已构建 WebUI 静态文件目录（如 `web/dist`，须包含普通文件 `index.html`）。为空时不托管任何 WebUI 文件。 |
+| `--web-listen` | `mogud.json` 的 `webListen`，否则为空（与 `--listen` 共用端口） | 可选的逗号分隔独立 WebUI 监听地址（规则同 `--listen`），必须搭配 `--web-dir`。设置后 WebUI 仅由 `--web-listen` 提供，`--listen` 仅保留 `/ws`、`/pair` 与 `/healthz`。 |
 | `--token` | 空 | 本机客户端在 `daemon.sock` 上使用的私有 token（TCP 不接受）。优先于 `MOGU_TOKEN`（建议用环境变量避免暴露于进程列表）；均未设置时读取或生成 `<state-dir>/token`。 |
 | `--backend-bin ID=VALUE` | 实例 `bin`；Pi 回退到 `$PI_BIN`，再找 `PATH` 中的 `pi`；Codex 回退到 `PATH` 中的 `codex` | 覆盖已启用实例的可执行文件（可重复）。 |
 | `--backend-root ID=VALUE` | 实例 `root`；Pi 回退到 `$PI_CODING_AGENT_DIR`，再取 Pi 默认目录；Codex 回退到 `$CODEX_HOME`，再取 `~/.codex` | 覆盖已启用实例的绝对存储根目录（可重复）。 |
@@ -50,9 +52,8 @@ bin/mogud doctor --json
 | `--no-plan-usage` | `false` | 禁止所有套餐额度轮询（含直订 `usage.plans` 触发的轮询），不读额度凭据与缓存，daemon 额度设置变为只读；账号元数据与客户端首页布局不受影响。 |
 | `--state-dir` | `$MOGU_STATE_DIR`，否则 `~/.config/mogu` | 私有状态目录。 |
 | `--version` | | 打印项目版本与可用的构建修订号。 |
-| `--pair` | | 为**正在运行**的 daemon 配对设备（可配 `--public-url`、`--web-url`）；见[配对与远程访问](#配对与远程访问)。 |
 
-非交互主机配对控制可使用 `mogud pair` 加 `open`、`status`、`approve CODE`、`cancel`、`list` 或 `revoke ID`（`--state-dir DIR` 放在子命令后、位置参数前，如 `mogud pair revoke --state-dir DIR ID`）。`--pair` 与 `mogud pair` 均仅经 `daemon.sock` 通信。
+交互式添加设备请直接运行 `mogud pair`（可选 `--url URL`、`--web-url URL`、`--state-dir DIR`），见[配对与远程访问](#配对与远程访问)。设备查看与非交互主机配对控制可使用 `mogud pair` 加 `list`、`revoke ID`、`open`、`status`、`approve CODE` 或 `cancel`（`--state-dir DIR` 可放在子命令前或子命令后、位置参数前，如 `mogud pair revoke --state-dir DIR ID`）。所有 `mogud pair` 命令均仅经 `daemon.sock` 通信。
 
 可重复的 `--backend-*` 参数须填写已启用的实例 `id`（非驱动名），不会启用或发现实例。Pi 仅接受启动配置类选项（`--provider`、`--model`、`--thinking`、`--extension`/`-e`、`--skill`、`--no-extensions`、`--offline`；完整列表见 [`internal/daemon/backend/pi/args.go`](../internal/daemon/backend/pi/args.go)），拒绝模式/会话选项与位置参数：
 
@@ -60,7 +61,7 @@ bin/mogud doctor --json
 bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend-arg pi=high
 ```
 
-`mogud` 仅提供 `/ws`、`/pair` 与 `/healthz`；WebUI 静态文件（`web/dist`）需另起端口托管（见 [web/README.md](../web/README.md)）。
+默认情况下，`mogud` 仅提供 `/ws`、`/pair` 与 `/healthz`。传入 `--web-dir DIR`（或在 `mogud.json` 中设 `webDir`）可在 `--listen` 同端口托管 WebUI 静态文件（`web/dist`），额外传入 `--web-listen ADDRS`（`webListen`）则走独立端口托管；也可继续由外部静态服务器托管 `web/dist`（见 [web/README.md](../web/README.md)）。
 
 ### mogud.json
 
@@ -69,6 +70,8 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 ```json
 {
   "listen": ["127.0.0.1:8765", "192.168.31.141:8765", "10.147.83.2:8765"],
+  "webDir": "/srv/mogu/web/dist",
+  "webListen": ["127.0.0.1:8080", "192.168.31.141:8080"],
   "publicUrl": "ws://192.168.31.141:8765/ws",
   "webUrl": "http://192.168.31.141:8080/",
   "trustAll": false,
@@ -80,7 +83,8 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 ```
 
 - `listen`：数组或单个逗号分隔字符串（规则同 `--listen`）。
-- `publicUrl`、`webUrl`：`mogud --pair --public-url` 与 `--web-url` 的默认值。
+- `webDir`、`webListen`：可选的已构建 WebUI 静态目录（规范绝对路径）与独立监听地址（规则同 `--web-dir` 与 `--web-listen`；配置 `webListen` 须同时配置 `webDir`）。
+- `publicUrl`、`webUrl`：`mogud pair --url` 与 `--web-url` 的默认值。
 - `backends`：原生实例列表，含唯一 `id`、`driver`（`pi` 或 `codex`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`root`、`bin`。
 - `defaultBackend`：新草稿预选默认模型的已启用实例 `id`（默认取第一个启用项；不改变已有会话归属）。
 - `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；原生协议不可见的脱离后台任务仍可能被中断）。
@@ -112,13 +116,16 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 走本机发现的 TUI 经 `daemon.sock` 连接，无需配对。所有 TCP 客户端（含显式地址的 TUI、脚本及本机浏览器）都须先配对：
 
 1. 选择设备可达地址：跨不可信网络用可信 HTTPS/WSS 反向代理或 [SSH 隧道](#ssh-隧道)；可信[私网直连](#私网直连)可用私网 IPv4 `ws://`。
-2. 在运行 `mogud` 的主机上开启配对窗口：
+2. 在运行 `mogud` 的主机上开启交互式配对窗口：
 
    ```sh
-   bin/mogud --pair --public-url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
+   bin/mogud pair
+   # 或指定外部反向代理 / 独立 WebUI 地址：
+   bin/mogud pair --url https://mogu.example.com/
+   bin/mogud pair --url wss://mogu.example.com/ws --web-url https://mogu-web.example.com/
    ```
 
-   主机显示一次性 7 位 PIN（有效 2 分钟，所有设备共用 5 次尝试，回应握手前即扣次，断线不退还）、链接与本地生成的二维码（从不上传）。`--public-url`/`publicUrl` 指定 daemon 地址（默认首个私网监听，其次回环）。`--web-url`/`webUrl` 通过 URL 片段 `#daemon=…&pin=…` 打开 WebUI（片段不发往服务端，手机相机可直接扫码）；省略时链接为 `wss://…/ws#pin=…`。按 `Esc` 或 `Ctrl+C` 仅取消本次窗口（daemon 继续运行）；无交互终端时可用 `mogud pair open|status|approve CODE|cancel`。
+   主机显示一次性 7 位 PIN（有效 2 分钟，所有设备共用 5 次尝试，回应握手前即扣次，断线不退还）、链接与本地生成的二维码（从不上传）。`--url`/`publicUrl` 指定 daemon 或同源 `http(s)://` 地址（默认首个私网监听，其次回环）。`--web-url`/`webUrl` 指定独立 WebUI 地址（`mogud` 启用 `--web-dir` 时默认自动识别）。WebUI 与 daemon 同源时链接为紧凑的 `#pin=…`，分端口/跨源时为 `#daemon=…&pin=…`（片段不发往服务端，手机相机可直接扫码）；未启用 WebUI 时链接为 `ws(s)://…/ws#pin=…`。按 `Esc` 或 `Ctrl+C` 仅取消本次窗口（daemon 继续运行）；无交互终端时可用 `mogud pair open|status|approve CODE|cancel`。
 3. 在设备端打开「+ 添加 daemon」，粘贴链接或输入地址与 PIN，核对目标地址后提交。
 4. 确认两端显示一致的 6 位校验码，再在主机输入该码批准。PIN 仅用于发起申请，本身不授予访问权限。注意：校验码用于防止他人凭 PIN 抢先配对，无法防御同样知道 PIN 的中间人。
 
@@ -135,17 +142,17 @@ bin/mogud pair revoke DEVICE_ID
 
 ### 私网直连
 
-在可信局域网或加密覆盖网络（如 EasyTier）中，`mogud` 可直接监听私网 IPv4 的 `ws://`，通信仍由 [Noise 传输加密](protocol.zh-CN.md#传输加密)保护。`web/dist`（`make web` 构建）须用单独端口提供：
+在可信局域网或加密覆盖网络（如 EasyTier）中，`mogud` 可直接监听私网 IPv4 的 `ws://`（通信仍由 [Noise 传输加密](protocol.zh-CN.md#传输加密)保护），并可选在同一端口或独立 `--web-listen` 端口托管静态 `web/dist`（`make web` 构建）：
 
 ```sh
-# 终端 1：启动 daemon
-bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765,10.147.83.2:8765
+# 终端 1：启动 daemon 并可选启用静态 WebUI 托管（同端口）
+bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765,10.147.83.2:8765 --web-dir web/dist
 
-# 终端 2：托管 WebUI 静态文件
-python3 -m http.server 8080 --bind 192.168.31.141 --directory web/dist
+# 或在独立端口托管 WebUI：
+# bin/mogud --listen 127.0.0.1:8765,192.168.31.141:8765 --web-dir web/dist --web-listen 127.0.0.1:8080,192.168.31.141:8080
 
-# 终端 3：配对（默认分享首个私网监听地址）
-bin/mogud --pair --web-url http://192.168.31.141:8080/
+# 终端 2：配对（自动识别首个私网监听地址与已托管的 WebUI 地址）
+bin/mogud pair
 ```
 
 | 客户端 | 允许的连接 |
@@ -158,17 +165,17 @@ Noise 与 CPace 保护 PIN、设备凭据和会话正文（地址、时间与包
 
 ### 手机：EasyTier 无 TUN 模式
 
-设主机组网 IP 为 `10.147.83.2`，在 `8888` 托管 `web/dist`（切勿托管 `~/.config/mogu`），`mogud` 监听 `8765`。在手机 EasyTier 建立两条绑定回环的 TCP 转发（仅绑 `127.0.0.1`，勿绑 `0.0.0.0`）：
+设主机组网 IP 为 `10.147.83.2`，若以 `--web-dir web/dist` 同端口托管 `8765`，手机 EasyTier 只需一条转发（`127.0.0.1:8765` → `10.147.83.2:8765`）并执行 `bin/mogud pair --url http://127.0.0.1:8765/`；若使用独立 `--web-listen 10.147.83.2:8888`（切勿托管 `~/.config/mogu`），则在手机 EasyTier 建立绑定回环的 TCP 转发（仅绑 `127.0.0.1`，勿绑 `0.0.0.0`）：
 
 | 手机监听 | 转发目标 | 用途 |
 | --- | --- | --- |
-| `127.0.0.1:65535` | `10.147.83.2:8888` | WebUI |
-| `127.0.0.1:8765` | `10.147.83.2:8765` | Daemon |
+| `127.0.0.1:65535` | `10.147.83.2:8888` | WebUI（独立端口） |
+| `127.0.0.1:8765` | `10.147.83.2:8765` | Daemon（同端口模式同时承载 WebUI） |
 
 手机打开 `http://127.0.0.1:65535/`，主机按手机侧地址执行配对：
 
 ```sh
-bin/mogud --pair --public-url ws://127.0.0.1:8765/ws --web-url http://127.0.0.1:65535/
+bin/mogud pair --url ws://127.0.0.1:8765/ws --web-url http://127.0.0.1:65535/
 ```
 
 ### SSH 隧道
@@ -179,7 +186,7 @@ bin/mogud --pair --public-url ws://127.0.0.1:8765/ws --web-url http://127.0.0.1:
 ssh -N -L 127.0.0.1:18765:127.0.0.1:8765 user@host
 ```
 
-在远程主机运行 `bin/mogud --pair --public-url ws://127.0.0.1:18765/ws`，于本地 TUI 配对保存凭据，保持隧道开启后校验连接：
+在远程主机运行 `bin/mogud pair --url http://127.0.0.1:18765/`（同端口启用 `--web-dir` 时）或 `bin/mogud pair --url ws://127.0.0.1:18765/ws`（仅 TUI），于本地配对保存凭据，保持隧道开启后校验连接：
 
 ```sh
 bin/mogu --url ws://127.0.0.1:18765/ws --check

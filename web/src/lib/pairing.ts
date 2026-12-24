@@ -8,10 +8,10 @@ import { healthURL } from './daemonurl'
 /**
  * Pairing a browser with a daemon (protocol/auth.ts).
  *
- * Links handed out by `mogud --pair`:
- *   - native:  wss://host/ws#pin=1234567 (also ?pin=…, which is never sent)
- *   - Web UI:  https://web.example/path/#daemon=<encoded ws(s) URL>&pin=1234567
- *              (or http://192.168.1.5:8080/#daemon=ws%3A%2F%2F192.168.1.5%3A8765%2Fws&pin=…)
+ * Links handed out by `mogud pair`:
+ *   - same-port Web UI:  https://mogu.example/#pin=1234567
+ *   - separate Web UI:   https://web.example/path/#daemon=<encoded ws(s) URL>&pin=1234567
+ *   - native daemon:     wss://host/ws#pin=1234567 (also ?pin=…, which is never sent)
  * A link only fills in the form; nothing connects before the user confirms
  * the target. The PIN is never stored, logged or put in a URL that is opened.
  */
@@ -39,10 +39,22 @@ function pinOf(v: string | null): string {
   return PIN_RE.test(s) ? s : ''
 }
 
+/** sameOriginDaemon maps an http(s) WebUI URL to its same-origin ws(s) daemon URL. */
+function sameOriginDaemon(u: URL): string {
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname || u.username || u.password) return ''
+  const c = new URL(u.toString())
+  c.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'
+  c.search = ''
+  c.hash = ''
+  const base = c.pathname.replace(/\/+$/, '').replace(/\/index\.html$/, '')
+  c.pathname = base + '/ws'
+  return c.toString()
+}
+
 /**
  * parsePairLink reads a pasted or scanned text: a native daemon link, a Web
- * UI pairing link, or a bare PIN. Anything else (another https page, other
- * schemes) is null.
+ * UI pairing link (#pin=… or #daemon=…&pin=…), or a bare PIN. Anything else
+ * (another https page, other schemes) is null.
  */
 export function parsePairLink(text: string): PairTarget | null {
   const s = text.trim()
@@ -52,10 +64,19 @@ export function parsePairLink(text: string): PairTarget | null {
   if (!u) return null
   const fragment = new URLSearchParams(u.hash.replace(/^#/, ''))
   const web = u.protocol === 'https:' || u.protocol === 'http:'
-  const target = web ? parseURL(fragment.get('daemon')) : u
-  const daemon = target && cleanDaemon(target)
-  if (!daemon) return null
   const pin = pinOf(fragment.get('pin')) || (web ? '' : pinOf(u.searchParams.get('pin')))
+  let daemon = ''
+  if (web) {
+    if (fragment.has('daemon')) {
+      const target = parseURL(fragment.get('daemon'))
+      daemon = target ? cleanDaemon(target) : ''
+    } else if (pin) {
+      daemon = sameOriginDaemon(u)
+    }
+  } else {
+    daemon = cleanDaemon(u)
+  }
+  if (!daemon) return null
   return { daemon, pin }
 }
 
@@ -63,8 +84,8 @@ export function parsePairLink(text: string): PairTarget | null {
 const SECRET_KEYS = ['pin', 'daemon', 'token', 'url']
 
 /**
- * readPairLink takes a Web UI pairing link (#daemon=…&pin=…) from the page
- * address and removes the fragment at once, so the PIN is not kept in
+ * readPairLink takes a Web UI pairing link (#pin=… or #daemon=…&pin=…) from
+ * the page address and removes the fragment at once, so the PIN is not kept in
  * history. Old "#url=…&token=…" links are removed too and reported as
  * `legacy`: their master token is never used.
  */
@@ -79,7 +100,9 @@ export function readPairLink(loc: Location = window.location, history: History =
     /* ignore */
   }
   if (p.has('token') || (p.has('url') && !p.has('daemon'))) return { daemon: '', pin: '', legacy: true }
-  return parsePairLink('https://x/#' + hash) ?? { daemon: '', pin: '' }
+  if (p.has('daemon')) return parsePairLink('https://x/#' + hash) ?? { daemon: '', pin: '' }
+  if (loc.href) return parsePairLink(loc.href.split('#')[0] + '#' + hash) ?? { daemon: '', pin: '' }
+  return { daemon: '', pin: pinOf(p.get('pin')) }
 }
 
 // ---- the pairing exchange ----

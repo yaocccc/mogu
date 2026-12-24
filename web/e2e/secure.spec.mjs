@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chromium, devices } from 'playwright-core'
 import { secureSocket } from '../src/protocol/secure.mjs'
-import { control, env, pairDevice, serve } from './helpers.mjs'
+import { control, env, pairDevice, serve, startDaemon } from './helpers.mjs'
 
 test('remembered Web pairing reconnects on mobile HTTP without a secure context', { timeout: 30000 }, async t => {
   const server = await serve()
@@ -100,4 +100,42 @@ test('encrypted RPC spans records; revocation closes live and new connections', 
   await closed
   const refusal = await refused(secureSocket(env.url, credential))
   assert.equal(refusal.code, 4401)
+})
+
+test('mogud --web-dir hosts static WebUI (same-port #pin= and dedicated --web-listen)', { timeout: 30000 }, async t => {
+  const browser = await chromium.launch({ executablePath: process.env.MOGU_CHROMIUM || undefined })
+  t.after(() => browser.close())
+
+  const pairViaLink = async (d, link) => {
+    const ctx = await browser.newContext({ locale: 'en-US' })
+    t.after(() => ctx.close())
+    const page = await ctx.newPage()
+    await page.goto(link)
+    await page.getByTestId('daemon-pair').waitFor({ timeout: 10000 })
+    assert.equal(new URL(page.url()).hash, '', 'PIN fragment stayed in address bar')
+    assert.equal(await page.getByTestId('connect-url').inputValue(), d.url)
+    await page.getByTestId('connect-submit').click()
+    const check = (await page.getByTestId('pair-check').textContent()).trim()
+    await control('/pairing/approve', { check }, d.socket)
+    await page.getByTestId('home').waitFor({ timeout: 10000 })
+    await ctx.close()
+  }
+
+  // 1. Same-port mode: WebUI + /ws share one port, paired via compact #pin= link.
+  const same = await startDaemon('web-same', ['--web-dir', env.dist])
+  t.after(() => same.stop())
+  assert.equal(same.webUrls.length, 1)
+  const w1 = await control('/pairing/open', {}, same.socket)
+  await pairViaLink(same, `${same.webUrls[0]}#pin=${w1.invite}`)
+
+  // 2. Dedicated-port mode: --web-listen serves only WebUI; --listen serves only WS/healthz.
+  const ded = await startDaemon('web-port', ['--web-dir', env.dist, '--web-listen', '127.0.0.1:0'])
+  t.after(() => ded.stop())
+  assert.equal(ded.webUrls.length, 1)
+  assert.notEqual(new URL(ded.webUrls[0]).port, new URL(ded.url).port)
+  const daemonBase = ded.url.replace(/^ws/, 'http').replace(/\/ws$/, '/')
+  assert.equal((await fetch(daemonBase)).status, 404)
+  assert.equal((await fetch(ded.webUrls[0] + 'healthz')).status, 404)
+  const w2 = await control('/pairing/open', {}, ded.socket)
+  await pairViaLink(ded, `${ded.webUrls[0]}#daemon=${encodeURIComponent(ded.url)}&pin=${w2.invite}`)
 })

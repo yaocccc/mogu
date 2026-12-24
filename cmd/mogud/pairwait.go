@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +23,8 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
-const pairWaitUsage = `usage: mogud --pair [--state-dir DIR] [--public-url URL] [--web-url URL]
+const pairWaitUsage = `usage: mogud pair [--state-dir DIR] [--url URL] [--web-url URL]
+       mogud pair <list|revoke|open|status|approve|cancel> [--state-dir DIR]
 
 Opens a pairing window on the running mogud (it does not start a daemon),
 prints a short-lived PIN, a share link and a QR code, and waits.
@@ -32,20 +32,18 @@ When a device asks to pair, compare the 6-digit check code shown on both
 sides, then type the code to approve. Esc or Ctrl+C cancels the window;
 the daemon keeps running.
 
-  --public-url  the address devices reach mogud at: wss://HOST/ws, or ws://
-                to a loopback or literal private IPv4 address (10/8,
-                172.16/12, 192.168/16). Default: publicUrl in mogud.json,
-                else the daemon's first private listen address, else its
-                loopback address (this machine only).
-  --web-url     the WebUI: https://, or http:// on a loopback or literal
-                private IPv4 address (default: webUrl in mogud.json). The
-                QR code then opens the WebUI with the address and PIN
-                prefilled. The PIN stays in the link fragment, which
-                browsers do not send to the server.
+  --url         external address devices reach mogud at: https://HOST[/PATH]
+                (same-origin WebUI + daemon), wss://HOST/ws, or http(s)/ws
+                on loopback or private IPv4 (10/8, 172.16/12, 192.168/16).
+                Default: publicUrl in mogud.json, else the daemon's first
+                private listen address, else loopback.
+  --web-url     separate WebUI address (https://, or http:// on loopback or
+                private IPv4). Default: webUrl in mogud.json, else auto-filled
+                when mogud runs with --web-dir.
 
 Mogu encrypts ws:// itself (the PIN, device credential and session), but
 connection metadata stays visible and an http:// WebUI page can be altered
-in transit. Use them only on a trusted private network; elsewhere use wss://
+in transit. Use them only on a trusted private network; elsewhere use https://
 or an SSH tunnel.`
 
 // pairStatusEvery is how often the waiter polls the window (tests shorten it).
@@ -53,35 +51,21 @@ var pairStatusEvery = 300 * time.Millisecond
 
 var shareInvite = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// pairArg reports whether a top-level argument selects the waiting pairing
-// mode ("mogud --pair").
-func pairArg(a string) bool {
-	name, value, explicit := strings.Cut(a, "=")
-	if name != "-pair" && name != "--pair" {
-		return false
-	}
-	if !explicit {
-		return true
-	}
-	enabled, err := strconv.ParseBool(value)
-	return err == nil && enabled
-}
-
 // keySource delivers terminal input without a background reader: wait
 // returns the bytes available within d (none on timeout) or io.EOF.
 type keySource interface {
 	wait(d time.Duration) ([]byte, error)
 }
 
-// runPairWait implements "mogud --pair": it talks only to the private socket
-// of an already running daemon. It never prints the private token or a
-// device credential; the control API does not return them.
+// runPairWait implements interactive "mogud pair": it talks only to the
+// private socket of an already running daemon. It never prints the private
+// token or a device credential; the control API does not return them.
 func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io.Writer) error {
-	flags := flag.NewFlagSet("mogud --pair", flag.ContinueOnError)
+	flags := flag.NewFlagSet("mogud pair", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
-	public := flags.String("public-url", "", "address devices reach mogud at (wss://, or ws:// on loopback or private IPv4)")
-	web := flags.String("web-url", "", "WebUI address (https://, or http:// on loopback or private IPv4)")
+	public := flags.String("url", "", "address devices reach mogud at (https://, wss://, or http(s)/ws on loopback or private IPv4)")
+	web := flags.String("web-url", "", "separate WebUI address (https://, or http:// on loopback or private IPv4)")
 	flags.Usage = func() { fmt.Fprintln(stderr, pairWaitUsage) }
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -90,7 +74,7 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 	}
 	if flags.NArg() != 0 {
 		flags.Usage()
-		return errors.New("mogud --pair: unexpected arguments")
+		return errors.New("mogud pair: unexpected arguments")
 	}
 	dir, err := stateDir(*dirFlag)
 	if err != nil {
@@ -122,12 +106,17 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 	if !shareInvite.MatchString(w.Invite) {
 		return errors.New("invalid reply from mogud")
 	}
-	native := daemonURL + "#pin=" + w.Invite
-	fmt.Fprintf(out, "PIN: %s\nExpires in: %s\nLink: %s\n", w.Invite, until(w.ExpiresAt), native)
-	shared := native
-	if webURL != "" {
+	var shared string
+	switch {
+	case webURL != "" && wsFromWebURL(webURL) == daemonURL:
+		shared = webURL + "#pin=" + w.Invite
+		fmt.Fprintf(out, "WebUI: %s\nLink: %s\nPIN: %s\nExpires in: %s\n", webURL, shared, w.Invite, until(w.ExpiresAt))
+	case webURL != "":
 		shared = webURL + "#daemon=" + url.QueryEscape(daemonURL) + "&pin=" + w.Invite
-		fmt.Fprintf(out, "WebUI: %s\n", shared)
+		fmt.Fprintf(out, "Address: %s\nWebUI: %s\nLink: %s\nPIN: %s\nExpires in: %s\n", daemonURL, webURL, shared, w.Invite, until(w.ExpiresAt))
+	default:
+		shared = daemonURL + "#pin=" + w.Invite
+		fmt.Fprintf(out, "Address: %s\nLink: %s\nPIN: %s\nExpires in: %s\n", daemonURL, shared, w.Invite, until(w.ExpiresAt))
 	}
 	for _, u := range share.also {
 		fmt.Fprintf(out, "Also reachable at: %s (same PIN)\n", u)
@@ -139,7 +128,7 @@ func runPairWait(ctx context.Context, args []string, in *os.File, out, stderr io
 		fmt.Fprintln(out, "Scan with the phone's camera app (the in-page scanner needs HTTPS), or paste the link.")
 	}
 	if share.daemonKind == shareLoopback {
-		fmt.Fprintln(out, "This address is loopback: only this machine can use it. For a phone or another computer, start mogud with --listen on a private address, or pass --public-url wss://… of a trusted proxy or tunnel.")
+		fmt.Fprintln(out, "This address is loopback: only this machine can use it. For a phone or another computer, start mogud with --listen on a private address, or pass mogud pair --url https://… of a trusted proxy or tunnel.")
 	}
 	if err = writeQR(out, shared, isTerminal(out)); err != nil {
 		return err
@@ -284,7 +273,7 @@ func plainKind(host string) (shareKind, bool) {
 	return 0, false
 }
 
-// shareTargets is what "mogud --pair" shares.
+// shareTargets is what interactive "mogud pair" shares.
 type shareTargets struct {
 	daemon, web         string
 	daemonKind, webKind shareKind
@@ -292,7 +281,7 @@ type shareTargets struct {
 }
 
 // pairShareTargets resolves and checks the shared addresses: flags, then
-// mogud.json, then the running daemon's listen addresses (first private,
+// mogud.json, then the running daemon's listen/web addresses (first private,
 // else loopback). Nothing is opened.
 func pairShareTargets(dir, public, web string) (shareTargets, error) {
 	var t shareTargets
@@ -301,9 +290,10 @@ func pairShareTargets(dir, public, web string) (shareTargets, error) {
 		return t, err
 	}
 	confPath := filepath.Join(dir, proto.DaemonConfigFile)
-	var listening []string
+	var listening, webListening []string
 	if e, err := endpoint.Read(dir); err == nil {
 		listening = endpoint.URLs(e)
+		webListening = e.WebURLs
 	}
 	var private []string
 	var loopback string
@@ -314,9 +304,10 @@ func pairShareTargets(dir, public, web string) (shareTargets, error) {
 			loopback = cmp.Or(loopback, u)
 		}
 	}
+	var impliedWeb string
 	switch {
 	case public != "" || conf.PublicURL != "":
-		t.daemon, t.daemonKind, err = shareDaemonURL(cmp.Or(public, conf.PublicURL))
+		t.daemon, impliedWeb, t.daemonKind, err = shareTargetURL(cmp.Or(public, conf.PublicURL))
 		if err != nil && public == "" {
 			return t, fmt.Errorf("%s: publicUrl: %w", confPath, err)
 		}
@@ -327,10 +318,17 @@ func pairShareTargets(dir, public, web string) (shareTargets, error) {
 	default:
 		return t, errors.New("cannot reach mogud on its private socket; is it running with this --state-dir?")
 	}
-	if err == nil && (web != "" || conf.WebURL != "") {
-		t.web, t.webKind, err = shareWebURL(cmp.Or(web, conf.WebURL))
-		if err != nil && web == "" {
-			return t, fmt.Errorf("%s: webUrl: %w", confPath, err)
+	if err == nil {
+		switch {
+		case web != "" || conf.WebURL != "":
+			t.web, t.webKind, err = shareWebURL(cmp.Or(web, conf.WebURL))
+			if err != nil && web == "" {
+				return t, fmt.Errorf("%s: webUrl: %w", confPath, err)
+			}
+		case impliedWeb != "":
+			t.web, t.webKind = impliedWeb, t.daemonKind
+		case public == "" && conf.PublicURL == "" && len(webListening) > 0:
+			t.web, t.webKind = pickAutoWebURL(webListening, t.daemon)
 		}
 	}
 	if err != nil {
@@ -347,11 +345,87 @@ func pairShareTargets(dir, public, web string) (shareTargets, error) {
 	return t, nil
 }
 
+// pickAutoWebURL selects the hosted WebUI URL that best matches daemonURL
+// (same host first, then first private IPv4, else first loopback).
+func pickAutoWebURL(webListening []string, daemonURL string) (string, shareKind) {
+	wantHost := ""
+	if du, ok := endpoint.ParseAddress(daemonURL); ok {
+		wantHost = strings.ToLower(du.Hostname())
+	}
+	var priv, loop string
+	for _, raw := range webListening {
+		u, kind, err := shareWebURL(raw)
+		if err != nil {
+			continue
+		}
+		if parsed, ok := endpoint.ParseAddress(u); ok && strings.ToLower(parsed.Hostname()) == wantHost {
+			return u, kind
+		}
+		if kind == sharePrivate {
+			priv = cmp.Or(priv, u)
+		} else if kind == shareLoopback {
+			loop = cmp.Or(loop, u)
+		}
+	}
+	if priv != "" {
+		return priv, sharePrivate
+	}
+	if loop != "" {
+		return loop, shareLoopback
+	}
+	return "", 0
+}
+
+// shareTargetURL validates --url / publicUrl: either a daemon ws(s):// URL or
+// a unified same-origin http(s):// WebUI URL.
+func shareTargetURL(raw string) (daemonURL, webURL string, kind shareKind, err error) {
+	bad := errors.New("--url must be https://HOST[:PORT][/PATH], wss://HOST[:PORT]/PATH, or http:// / ws:// on loopback or private IPv4 (10/8, 172.16/12, 192.168/16), without credentials, query or fragment")
+	u, ok := endpoint.ParseAddress(raw)
+	if !ok {
+		return "", "", 0, bad
+	}
+	switch u.Scheme {
+	case "ws", "wss":
+		d, k, err := shareURL(raw, "ws", proto.WSPath, bad)
+		return d, "", k, err
+	case "http", "https":
+		w, k, err := shareURL(raw, "http", "/", bad)
+		if err != nil {
+			return "", "", 0, err
+		}
+		return wsFromWebURL(w), w, k, nil
+	default:
+		return "", "", 0, bad
+	}
+}
+
+// wsFromWebURL derives the same-origin daemon WebSocket URL for an http(s) WebUI URL.
+func wsFromWebURL(webURL string) string {
+	u, ok := endpoint.ParseAddress(webURL)
+	if !ok {
+		return ""
+	}
+	switch u.Scheme {
+	case "http":
+		u.Scheme = "ws"
+	case "https":
+		u.Scheme = "wss"
+	default:
+		return ""
+	}
+	if u.Path == "" || u.Path == "/" {
+		u.Path = proto.WSPath
+	} else {
+		u.Path = strings.TrimRight(u.Path, "/") + proto.WSPath
+	}
+	return u.String()
+}
+
 // shareDaemonURL validates the address put in the share link: wss://, or
 // ws:// to a loopback or literal private IPv4 address; no credentials, query
 // or fragment. An empty or root path becomes the WebSocket path.
 func shareDaemonURL(raw string) (string, shareKind, error) {
-	bad := errors.New("--public-url must be wss://HOST[:PORT]/PATH, or ws:// to a loopback or private IPv4 address (10/8, 172.16/12, 192.168/16), without credentials, query or fragment")
+	bad := errors.New("--url must be wss://HOST[:PORT]/PATH, or ws:// to a loopback or private IPv4 address (10/8, 172.16/12, 192.168/16), without credentials, query or fragment")
 	return shareURL(raw, "ws", proto.WSPath, bad)
 }
 

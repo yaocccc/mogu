@@ -960,6 +960,8 @@ export interface Endpoint {
   url: string
   /** Every TCP listen address (loopback or private IPv4) in listen order. */
   urls?: string[]
+  /** Optional static WebUI URLs hosted by mogud (--web-dir / --web-listen). */
+  webUrls?: string[]
   token: string
   /** Private Unix socket for local clients (never used by the browser). */
   socket?: string

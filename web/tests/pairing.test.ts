@@ -31,6 +31,8 @@ describe('pairing links', () => {
     expect(parsePairLink('wss://h.example/ws#pin=' + PIN)).toEqual({ daemon: 'wss://h.example/ws', pin: PIN })
     expect(parsePairLink('ws://127.0.0.1:8765?pin=' + PIN)).toEqual({ daemon: 'ws://127.0.0.1:8765/ws', pin: PIN })
     expect(parsePairLink('https://web.example/app/#daemon=' + encodeURIComponent('wss://h.example/p/ws') + '&pin=' + PIN)).toEqual({ daemon: 'wss://h.example/p/ws', pin: PIN })
+    expect(parsePairLink('https://mogu.example/#pin=' + PIN)).toEqual({ daemon: 'wss://mogu.example/ws', pin: PIN })
+    expect(parsePairLink('http://192.168.1.5:8765/sub/#pin=' + PIN)).toEqual({ daemon: 'ws://192.168.1.5:8765/sub/ws', pin: PIN })
     expect(parsePairLink(PIN)).toEqual({ daemon: '', pin: '' + PIN })
     expect(parsePairLink('wss://h.example/ws#pin=12')).toEqual({ daemon: 'wss://h.example/ws', pin: '' })
     // Strangers: another page, other schemes, credentials in the address.
@@ -50,6 +52,9 @@ describe('pairing links', () => {
     expect(replace).toHaveBeenCalledTimes(2)
     expect(readPairLink(loc('#section'), hist)).toBeNull()
     expect(replace).toHaveBeenCalledTimes(2)
+    // Same-origin #pin=... derives the daemon URL from the page location.
+    const sameLoc = { href: 'http://192.168.1.5:8765/#pin=' + PIN, hash: '#pin=' + PIN, pathname: '/', search: '' } as Location
+    expect(readPairLink(sameLoc, hist)).toEqual({ daemon: 'ws://192.168.1.5:8765/ws', pin: PIN })
   })
 
   it('from an https:// page allows a PIN only over wss://, or ws:// to a literal loopback', () => {

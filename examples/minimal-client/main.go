@@ -4,7 +4,7 @@
 // any language with WebSocket, JSON and Noise support can do the same.
 //
 // It authenticates with a paired device credential (mogu_dev_…, issued by
-// "mogud --pair"); the daemon's private token is never accepted over TCP.
+// "mogud pair"); the daemon's private token is never accepted over TCP.
 // Every TCP connection uses the encrypted "mogu.noise.v1" transport (network
 // auth version 2): the credential is never sent in HTTP headers, and the JSON
 // protocol (version 8) runs inside Noise records. There is no plaintext
@@ -284,7 +284,7 @@ func run() error {
 		return err
 	}
 	if !strings.HasPrefix(token, "mogu_dev_") || len(token) > maxCredential {
-		return errors.New("MOGU_TOKEN must be a paired device credential (mogu_dev_…); pair with mogud --pair")
+		return errors.New("MOGU_TOKEN must be a paired device credential (mogu_dev_…); pair with mogud pair")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

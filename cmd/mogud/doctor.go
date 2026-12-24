@@ -130,6 +130,21 @@ func (r *doctorReport) check(override string) string {
 			return "Check listen in mogud.json: use loopback or literal private IPv4 addresses with ports."
 		}
 	}
+	if len(conf.WebListen) > 0 {
+		if conf.WebDir == "" {
+			return "Check mogud.json: webListen requires webDir."
+		}
+		if _, err := parseListen(conf.WebListen...); err != nil {
+			return "Check webListen in mogud.json: use loopback or literal private IPv4 addresses with ports."
+		}
+	}
+	if conf.WebDir != "" {
+		root, err := openWebDir(conf.WebDir)
+		if err != nil {
+			return "Check webDir in mogud.json: directory must exist and contain index.html."
+		}
+		_ = root.Close()
+	}
 	id, checks, err := daemon.CheckBackends(conf)
 	if err != nil {
 		return "Check backends and defaultBackend in mogud.json: use unique IDs and stores, absolute roots and an enabled default."

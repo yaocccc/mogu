@@ -248,8 +248,8 @@ func (m *Model) chooseDaemon(st *daemonMenu, i int) tea.Cmd {
 		return m.useDaemon(m.workspace.item())
 	case m.conn == nil && m.link.authFailed && !m.opts.DaemonLocal:
 		// The current daemon refused its credential: pair again.
-		m.openPairForm(m.daemonURL, m.tr("This device's pairing was refused: run mogud --pair on the host and pair again.",
-			"配对已失效：请在主机运行 mogud --pair 后重新配对。"))
+		m.openPairForm(m.daemonURL, m.tr("This device's pairing was refused: run mogud pair on the host and pair again.",
+			"配对已失效：请在主机运行 mogud pair 后重新配对。"))
 	}
 	return nil // the current daemon: just close
 }

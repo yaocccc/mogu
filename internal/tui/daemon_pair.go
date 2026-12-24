@@ -19,7 +19,7 @@ import (
 )
 
 // The "+ Add daemon" form pairs this client with a remote daemon the way the
-// host offers it: the host runs `mogud --pair`, which shows a short-lived
+// host offers it: the host runs `mogud pair`, which shows a short-lived
 // seven-digit PIN (and a share link). The form takes the address (or the
 // pasted link), the PIN and an optional name. Submitting opens a separate
 // pairing connection (client.PairDaemon); the daemon answers with a check
@@ -213,7 +213,25 @@ func splitInvite(raw string) (address, pin string, ok bool) {
 		bare := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
 		return bare.String(), pin, true
 	case "http", "https":
-		if u.RawQuery != "" || len(frag) != 2 || len(frag["daemon"]) != 1 || len(frag["pin"]) != 1 {
+		if u.RawQuery != "" || len(frag["pin"]) != 1 || !validPIN(frag["pin"][0]) {
+			return "", "", false
+		}
+		if len(frag) == 1 {
+			if u.Host == "" {
+				return "", "", false
+			}
+			wsScheme := "ws"
+			if scheme == "https" {
+				wsScheme = "wss"
+			}
+			p := strings.TrimRight(u.Path, "/")
+			if p == "" || !strings.HasSuffix(p, "/ws") {
+				p += "/ws"
+			}
+			bare := url.URL{Scheme: wsScheme, Host: u.Host, Path: p}
+			return bare.String(), frag["pin"][0], true
+		}
+		if len(frag) != 2 || len(frag["daemon"]) != 1 {
 			return "", "", false
 		}
 		inner := frag["daemon"][0]
@@ -221,7 +239,7 @@ func splitInvite(raw string) (address, pin string, ok bool) {
 			return "", "", false
 		}
 		d, err := url.Parse(inner)
-		if err != nil || (strings.ToLower(d.Scheme) != "ws" && strings.ToLower(d.Scheme) != "wss") || !validPIN(frag["pin"][0]) {
+		if err != nil || (strings.ToLower(d.Scheme) != "ws" && strings.ToLower(d.Scheme) != "wss") {
 			return "", "", false
 		}
 		return inner, frag["pin"][0], true
@@ -423,7 +441,7 @@ func (m *Model) submitPair(p *popup, f *daemonPairForm) tea.Cmd {
 			"名称最多 40 个字符，不能含控制或格式字符"))
 	}
 	if !validPIN(f.pin) {
-		return m.pairProblem(p, f, pairFieldPIN, m.tr("Enter the 7-digit PIN shown by mogud --pair", "请输入 mogud --pair 显示的 7 位 PIN"))
+		return m.pairProblem(p, f, pairFieldPIN, m.tr("Enter the 7-digit PIN shown by mogud pair", "请输入 mogud pair 显示的 7 位 PIN"))
 	}
 	m.reloadPair(p, f, f.focus) // the field shows the cleaned address
 	m.popupVersion++
@@ -467,7 +485,7 @@ func (m *Model) pairErrorText(err error) string {
 	case errors.Is(err, client.ErrPairProtocol):
 		return m.tr("Pairing protocol error", "配对协议错误")
 	case errors.Is(err, client.ErrPairTimeout) || errors.Is(err, context.DeadlineExceeded):
-		return m.tr("Pairing timed out: run mogud --pair on the host for a new PIN", "配对超时：请在主机运行 mogud --pair 获取新 PIN")
+		return m.tr("Pairing timed out: run mogud pair on the host for a new PIN", "配对超时：请在主机运行 mogud pair 获取新 PIN")
 	}
 	return m.tr("Pairing failed", "配对失败")
 }
@@ -545,8 +563,8 @@ func (m *Model) renderPairForm(p *popup, f *daemonPairForm, w, avail int) ([]str
 	build := func(withDesc bool) []string {
 		body := []string{formIndent + bold(clip(line(p.title), fieldW), th.Text)}
 		if withDesc {
-			body = wrapped(body, m.tr("Run mogud --pair on the daemon host, then enter its address and PIN, or paste the share link.",
-				"在 daemon 主机运行 mogud --pair，然后填写地址和 PIN，或粘贴分享链接。"), th.Muted)
+			body = wrapped(body, m.tr("Run mogud pair on the daemon host, then enter its address and PIN, or paste the share link.",
+				"在 daemon 主机运行 mogud pair，然后填写地址和 PIN，或粘贴分享链接。"), th.Muted)
 		}
 		labels := [pairFields]string{m.tr("Address or invite link", "地址或邀请链接"), m.tr("PIN (7 digits)", "PIN（7 位）"), m.tr("Name (optional)", "名称（可选）")}
 		values := f.values

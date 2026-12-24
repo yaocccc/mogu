@@ -195,7 +195,7 @@ export class RoutedWire extends Wire {
 
 /**
  * control calls the daemon's host-only pairing control on its private Unix
- * socket (what `mogud --pair` does on the daemon host).
+ * socket (what `mogud pair` does on the daemon host).
  */
 export function control(path, body, socket = env.socket) {
   return new Promise((resolve, reject) => {
@@ -210,7 +210,7 @@ export function control(path, body, socket = env.socket) {
   })
 }
 
-/** pairingLink is the Web UI link `mogud --pair` hands out, for a fresh pairing window. */
+/** pairingLink is the Web UI link `mogud pair` hands out, for a fresh pairing window. */
 export async function pairingLink(base, daemon = { url: env.url, socket: env.socket }) {
   const opened = await control('/pairing/open', {}, daemon.socket)
   return { href: base + '/#daemon=' + encodeURIComponent(daemon.url) + '&pin=' + opened.invite, windowId: opened.windowId }
@@ -554,7 +554,7 @@ function withoutKeys(obj, keys) {
   return out
 }
 
-export async function startDaemon(name) {
+export async function startDaemon(name, extraArgs = []) {
   const sandbox = process.env.MOGU_E2E
   const source = process.env.MOGU_SRC
   if (!sandbox || !source) throw new Error('run the e2e tests through scripts/e2e.sh')
@@ -563,7 +563,7 @@ export async function startDaemon(name) {
   chmodSync(join(root, 'state'), 0o700)
   // A routed draft must select an advertised native model before starting.
   writeFileSync(join(root,'agent','models.json'), JSON.stringify({providers:{test:{models:[{id:'fixture-model'}, {id:'fixture-second'}]}}}), {mode:0o600})
-  const child = spawn(join(sandbox, 'mogud'), ['--listen', '127.0.0.1:0', '--backend-bin', `pi=${join(source, 'tests/fake_rpc.py')}`, '--no-plan-usage'], {
+  const child = spawn(join(sandbox, 'mogud'), ['--listen', '127.0.0.1:0', '--backend-bin', `pi=${join(source, 'tests/fake_rpc.py')}`, '--no-plan-usage', ...extraArgs], {
     cwd: join(root, 'proj'),
     // Its own token: MOGU_TOKEN (the first daemon's, for the tests) is not passed on.
     env: { ...withoutKeys(process.env, ['MOGU_TOKEN', 'MOGU_URL']), HOME: join(root, 'home'), MOGU_STATE_DIR: join(root, 'state'), PI_CODING_AGENT_DIR: join(root, 'agent'), MOGU_TEST_DIR: root },
@@ -594,6 +594,7 @@ export async function startDaemon(name) {
   }
   return {
     url: found.url,
+    webUrls: found.webUrls ?? [],
     token: found.token,
     socket: found.socket,
     root,

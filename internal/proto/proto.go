@@ -1096,8 +1096,11 @@ type Endpoint struct {
 	URL string `json:"url"`
 	// URLs lists every TCP listen address (loopback or private IPv4) in
 	// --listen order.
-	URLs  []string `json:"urls,omitempty"`
-	Token string   `json:"token"`
+	URLs []string `json:"urls,omitempty"`
+	// WebURLs lists optional static WebUI URLs served by mogud (same port as
+	// URLs when --web-listen is unset, or dedicated --web-listen addresses).
+	WebURLs []string `json:"webUrls,omitempty"`
+	Token   string   `json:"token"`
 	// Socket is the private Unix socket (mode 0600) local clients use with
 	// Token. The TCP URL accepts only paired device credentials.
 	Socket    string `json:"socket,omitempty"`

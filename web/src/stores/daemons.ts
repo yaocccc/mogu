@@ -667,10 +667,10 @@ export function statusHelp(s: DaemonStatus, p?: DaemonProfile): string {
     case 'needs-pairing':
       return p?.legacy
         ? t(
-            'Tokens are no longer accepted. Run mogud --pair on the daemon host and pair this browser.',
-            '已不再接受 token。请在 daemon 主机上运行 mogud --pair，为此浏览器重新配对。',
+            'Tokens are no longer accepted. Run mogud pair on the daemon host and pair this browser.',
+            '已不再接受 token。请在 daemon 主机上运行 mogud pair，为此浏览器重新配对。',
           )
-        : t('Run mogud --pair on the daemon host, then pair this browser with its PIN.', '请在 daemon 主机上运行 mogud --pair，再用显示的 PIN 为此浏览器配对。')
+        : t('Run mogud pair on the daemon host, then pair this browser with its PIN.', '请在 daemon 主机上运行 mogud pair，再用显示的 PIN 为此浏览器配对。')
     case 'insecure':
       return insecureHelp(p?.url ?? '')
     default:

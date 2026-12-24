@@ -4,12 +4,14 @@
 
 ### English
 
+- **Optional static WebUI hosting & unified `mogud pair`.** Added optional `--web-dir DIR` / `--web-listen ADDRS` (and `mogud.json` `webDir` / `webListen`): WebUI hosting stays off by default, serves static `web/dist` files on `--listen` when only `--web-dir` is set, or serves exclusively on `--web-listen` when both are set. `mogud pair` now enters interactive device pairing directly (auto-detecting hosted WebUI URLs and generating compact `#pin=` links on same-port setups) while keeping `list`, `revoke`, `open`, `status`, `approve`, and `cancel`. Replaced `--pair` / `--public-url` with `mogud pair --url` (accepting `http(s)://` or `ws(s)://`) and polished `mogud` startup output.
 - **Git worktrees.** Choose or create a worktree for a new session in the TUI (`/worktree`) or Web. New worktrees default to `worktrees/<name>` under the daemon state directory. Both clients prefix recent titles with the checkout name. TUI active cards show the project and checkout together, and `/resume` labels linked worktrees in the current project. One new-session draft per client and daemon follows project and worktree changes. Project history matches recorded ownership or the actual working directory.
 - **Breaking:** Upgrade clients and daemon together (RPC v6, `mogu.rpc.v6`). Schema 11 automatically backs up and rebuilds indexes from versions 1–10 without migration. Web saves v3 views separately without overwriting or importing v2 drafts. Finish pending sends and save draft text before upgrading.
 - **Web drafts.** Closing a tab during the first-send preview preserves unsent text and follow-up edits on the original checkout without resending.
 
 ### 简体中文
 
+- **可选静态 WebUI 托管与统一 `mogud pair` 入口。** 新增可选的 `--web-dir DIR` 与 `--web-listen ADDRS`（对应 `mogud.json` 的 `webDir` / `webListen`）：默认关闭 Web 托管，仅传 `--web-dir` 时在 `--listen` 同端口提供静态文件，同时传 `--web-listen` 时仅在独立端口提供静态文件。`mogud pair` 默认直接进入交互式配对（启用 `--web-dir` 时自动识别 WebUI 地址，同端口生成紧凑 `#pin=` 链接与二维码），同时保留 `list`、`revoke`、`open`、`status`、`approve` 与 `cancel`。移除 `--pair` 与 `--public-url`（统一为 `mogud pair --url`，支持 `http(s)://` 或 `ws(s)://`），并优化 `mogud` 启动提示。
 - **Git 工作树。** 在 TUI（`/worktree`）或 Web 中为新会话选择或创建工作树。新工作树默认建在 daemon 状态目录下的 `worktrees/<name>`。两端的最近会话都在标题前标注工作树名。TUI 活跃会话同时显示项目和工作树，`/resume` 当前项目列表也会标注关联工作树。每个客户端在每台 daemon 上只有一份新会话草稿，随项目和工作树切换。项目历史按记录的归属或实际工作目录匹配。
 - **不兼容变更：** 请同时升级客户端与 daemon（RPC v6，`mogu.rpc.v6`）。schema 11 会自动备份并重建版本 1–10 的索引，不做迁移。Web 本地视图改用独立的 v3 存储，不覆盖也不导入 v2 草稿。升级前请先确认未完成的发送并另存草稿。
 - **Web 草稿。** 首次发送预览期间关闭标签页，未发送的文字和后续编辑会保留在原工作树的草稿中，不会自动重发。

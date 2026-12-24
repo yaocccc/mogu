@@ -8,18 +8,25 @@ Mogu Web is a Vue 3, Tailwind CSS v4, TypeScript, and Vite client. It talks to a
 
 ## Use
 
-Start [`mogud`](../README.md#build-and-run) separately using a matching checkout. With [Node.js and npm](../docs/testing.md#web-tests-and-e2e) installed, run from `web/`:
+Mogu Web ships as static files (`web/dist`, built with `make web` from the repository root or `npm run build` in `web/`). `mogud` can optionally host that static directory—off by default, sharing `--listen` when `--web-dir` is set, or serving on a dedicated port when `--web-listen` is also set:
+
+```sh
+bin/mogud --web-dir web/dist                                # Same port as /ws
+bin/mogud --web-dir web/dist --web-listen 127.0.0.1:8080    # Dedicated WebUI port
+```
+
+For frontend development with [Node.js and npm](../docs/testing.md#web-tests-and-e2e), run Vite standalone from `web/` (normally `http://127.0.0.1:5174/`):
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Open the URL Vite prints (normally `http://127.0.0.1:5174/`). To deploy, run `npm run build` and serve only `dist/` on a separate port from the daemon (`npm run preview` previews locally). Rebuild the page when upgrading `mogud`; no daemon URL is needed at build time, and the page and daemon can run on different hosts.
+You can also host only `dist/` behind any external static server; rebuild `dist/` when upgrading `mogud` (no daemon URL is needed at build time).
 
 ### Pair a browser
 
-1. On the daemon host, run `bin/mogud --pair` from the repository root (not `web/`), or `mogud --pair` if on `PATH`. Even a local browser must pair. Pass `--web-url` so the link and QR open Mogu Web directly; see [pairing and remote access](../docs/configuration.md#pairing-and-remote-access).
+1. On the daemon host, run `bin/mogud pair` (or `mogud pair` if on `PATH`). Even a local browser must pair. When `mogud` runs with `--web-dir`, `mogud pair` automatically picks the hosted WebUI URL and prints a link and QR code (or pass `--web-url` for an external static server); see [pairing and remote access](../docs/configuration.md#pairing-and-remote-access).
 2. Choose **Add daemon**, paste the link or enter the address, 7-digit PIN, and device name, and verify the daemon address before submitting. Pairing query/fragment parameters are stripped before connecting.
 3. Compare the 6-digit check code on both screens, approve on the daemon host only if they match, select or create a project, then open **New session**, pick a model with `/model`, and send your first prompt (first send creates the session and may incur charges).
 
@@ -107,8 +114,8 @@ Mogu Web 基于 Vue 3、Tailwind CSS v4、TypeScript 与 Vite，通过[公开协
 
 ### 启动与配对
 
-1. 按[构建与运行](../README.zh-CN.md#构建与运行)单独启动版本一致的 `mogud`。安装 [Node.js 和 npm](../docs/testing.zh-CN.md#web-测试与-e2e) 后，在 `web/` 执行 `npm ci` 与 `npm run dev` 打开 Vite 地址（默认 `http://127.0.0.1:5174/`）。部署时运行 `npm run build`，在与 daemon 不同的端口**仅提供 `dist/`**（本机可用 `npm run preview` 预览）。升级 `mogud` 时同步重建网页；构建时无须指定 daemon 地址，网页与 daemon 可分机运行。
-2. 在 daemon 主机从仓库根目录（非 `web/`）运行 `bin/mogud --pair`（若已在 `PATH` 则运行 `mogud --pair`）；本机浏览器也须配对。可用 `--web-url` 让链接与二维码直接打开 Web 页面，见[配对与远程访问](../docs/configuration.zh-CN.md#配对与远程访问)。
+1. Mogu Web 以静态文件形式发布（在仓库根目录运行 `make web` 或在 `web/` 运行 `npm run build` 生成 `web/dist`）。`mogud` 默认不托管 Web；传入 `--web-dir web/dist` 即可按需启用静态文件托管（默认与 `--listen` 共用端口，额外传入 `--web-listen 127.0.0.1:8080` 则走独立 Web 端口）。开发时可在 `web/`（安装 [Node.js 和 npm](../docs/testing.zh-CN.md#web-测试与-e2e) 后）执行 `npm ci` 与 `npm run dev` 启动 Vite（默认 `http://127.0.0.1:5174/`）；也可继续用外部静态服务器仅托管 `dist/`。升级 `mogud` 时同步重建 `dist/`（构建时无须指定 daemon 地址）。
+2. 在 daemon 主机运行 `bin/mogud pair`（若已在 `PATH` 则运行 `mogud pair`）；本机浏览器也须配对。`mogud` 启用 `--web-dir` 时会自动带出 WebUI 地址生成配对链接与二维码（外部托管时可配 `--web-url`），见[配对与远程访问](../docs/configuration.zh-CN.md#配对与远程访问)。
 3. 在网页点「添加 daemon」，粘贴链接或输入地址、7 位 PIN 与设备名，提交前核对 daemon 地址（连接前会清除配对查询参数与片段）。对比两端 6 位校验码一致后再在主机批准，选择或创建项目，点「新会话」并用 `/model` 选模型后发送首条消息（首次发送才创建会话，可能计费）。
 
 - **手机扫码：** 用系统相机扫描含 Web 链接的二维码。网页内扫码需安全上下文、相机权限与 `BarcodeDetector`（纯本机识别，读码或关闭即停）；不可用时可粘贴链接或手动填写。

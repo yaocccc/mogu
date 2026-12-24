@@ -70,6 +70,9 @@ type Config struct {
 	// the host's explicit proxy for plugin HTTP. Empty connects directly.
 	PluginHTTPProxy string
 	pluginProxy     *url.URL // PluginHTTPProxy, parsed by New
+	// WebUI optionally serves static WebUI files on the daemon's TCP listener
+	// when --web-dir is enabled without a dedicated --web-listen port.
+	WebUI http.Handler
 }
 
 // DefaultColdGrace keeps an unsubscribed read-only handle long enough for a
@@ -246,14 +249,18 @@ func (s *Server) Close() error {
 // and the pairing socket. It never accepts the master token, URL query
 // credentials or forwarded headers; see proto/pairing.go.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != "GET" {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
 	switch r.URL.Path {
 	case proto.HealthPath:
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		writeHealth(w)
 	case proto.WSPath, proto.PairPath:
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		// Never accept a credential in the upgrade, including alongside a
 		// valid protocol offer. A single, exact match prevents downgrade.
 		want := []string{proto.WSSubprotocol}
@@ -267,6 +274,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.serveSocket(w, r, false)
 	default:
+		if s.cfg.WebUI != nil {
+			s.cfg.WebUI.ServeHTTP(w, r)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		http.NotFound(w, r)
 	}
 }

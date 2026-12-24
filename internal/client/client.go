@@ -81,8 +81,8 @@ func (e upgradeError) Is(target error) bool {
 
 // ErrNotPaired: the credential given for a TCP connection is not a paired
 // device credential (for example an old master token). It is never sent;
-// the client must be paired again with `mogud --pair`.
-var ErrNotPaired = errors.New("this credential is not a paired device credential; pair this client again (run mogud --pair on the daemon host)")
+// the client must be paired again with `mogud pair`.
+var ErrNotPaired = errors.New("this credential is not a paired device credential; pair this client again (run mogud pair on the daemon host)")
 
 // Dial connects to a daemon over TCP. Only a paired device credential is
 // sent, and only to wss:// or to ws:// whose resolved peer is

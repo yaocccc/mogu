@@ -22,16 +22,26 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestPairBooleanDispatch(t *testing.T) {
-	for _, arg := range []string{"--pair", "-pair=true", "--pair=1", "--pair=t", "-pair=T", "--pair=True", "--pair=TRUE"} {
-		var stderr bytes.Buffer
-		err := run(t.Context(), []string{arg, "--help"}, io.Discard, &stderr)
-		if err != nil || !strings.HasPrefix(stderr.String(), pairWaitUsage) {
-			t.Errorf("%s did not select pairing help: %v", arg, err)
-		}
-	}
-	for _, arg := range []string{"--pair=false", "--pair=0", "--pair=FALSE", "--pair=bad", "---pair=true"} {
-		require.That(t, !pairArg(arg), "unexpected pairing request", arg)
+func TestPairDispatch(t *testing.T) {
+	var stderr bytes.Buffer
+	err := run(t.Context(), []string{"pair", "--help"}, io.Discard, &stderr)
+	require.Thatf(t, err == nil && strings.HasPrefix(stderr.String(), pairWaitUsage), "pair --help: %v %q", err, stderr.String())
+
+	// Legacy --pair top-level flag is no longer accepted.
+	err = run(t.Context(), []string{"--pair"}, io.Discard, io.Discard)
+	require.That(t, err != nil, "--pair was still accepted")
+
+	// Unknown subcommand is rejected cleanly.
+	err = run(t.Context(), []string{"pair", "bogus"}, io.Discard, io.Discard)
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), "unknown pair command"), "bogus: %v", err)
+
+	// --state-dir works both before and after a subcommand.
+	f := &fakeControl{state: proto.PairIdle}
+	dir := pairFixture(t, f)
+	for _, args := range [][]string{{"pair", "status", "--state-dir", dir}, {"pair", "--state-dir", dir, "status"}} {
+		var out bytes.Buffer
+		require.NoError(t, run(t.Context(), args, &out, io.Discard))
+		require.Thatf(t, strings.Contains(out.String(), "State: idle"), "%v: %q", args, out.String())
 	}
 }
 
@@ -235,61 +245,74 @@ func TestPairWaitWindowIdentity(t *testing.T) {
 }
 
 func TestPairWaitWebLinkAndQR(t *testing.T) {
-	out := pairShare(t, nil, "", "--public-url", "WSS://Mogu.Example:8443", "--web-url", "https://web.example/app")
-	wantWeb := "https://web.example/app#daemon=" + url.QueryEscape("wss://mogu.example:8443/ws") + "&pin=0142746"
-	require.Thatf(t, strings.Contains(out, "Link: wss://mogu.example:8443/ws#pin=0142746") && strings.Contains(out, "WebUI: "+wantWeb) && !strings.Contains(out, "loopback"), "links:\n%s", out)
+	// Separate WebUI and daemon origins produce #daemon=...&pin=...
+	out := pairShare(t, nil, nil, "", "--url", "WSS://Mogu.Example:8443", "--web-url", "https://web.example/app")
+	wantLink := "https://web.example/app#daemon=" + url.QueryEscape("wss://mogu.example:8443/ws") + "&pin=0142746"
+	require.Thatf(t, strings.Contains(out, "Address: wss://mogu.example:8443/ws") && strings.Contains(out, "WebUI: https://web.example/app") && strings.Contains(out, "Link: "+wantLink) && !strings.Contains(out, "loopback"), "links:\n%s", out)
 	// The QR has its quiet zone: blank rows above the symbol.
 	lines := strings.Split(out, "\n")
 	start := -1
 	for i, l := range lines {
-		if strings.HasPrefix(l, "WebUI: ") {
+		if strings.HasPrefix(l, "Expires in: ") {
 			start = i + 1
 		}
 	}
 	require.Thatf(t, start >= 0 && strings.TrimSpace(lines[start]) == "" && strings.TrimSpace(lines[start+1]) == "" && strings.ContainsAny(lines[start+2], "█▀▄"), "QR quiet zone missing:\n%s", strings.Join(lines[start:start+4], "\n"))
+
+	// Unified https:// --url produces compact same-origin #pin=...
+	out = pairShare(t, nil, nil, "", "--url", "https://mogu.example/")
+	require.Thatf(t, strings.Contains(out, "WebUI: https://mogu.example/") && strings.Contains(out, "Link: https://mogu.example/#pin=0142746") && !strings.Contains(out, "#daemon="), "unified:\n%s", out)
 }
 
 // Plain ws:// and http:// on private addresses: different hosts and ports
 // are fine; the output warns that nothing is encrypted.
 func TestPairWaitPrivateHTTP(t *testing.T) {
-	out := pairShare(t, nil, "", "--public-url", "ws://10.147.83.2:8765", "--web-url", "http://192.168.31.141:8888")
-	wantWeb := "http://192.168.31.141:8888/#daemon=" + url.QueryEscape("ws://10.147.83.2:8765/ws") + "&pin=0142746"
-	for _, want := range []string{"Link: ws://10.147.83.2:8765/ws#pin=0142746", "WebUI: " + wantWeb, "trusted private network", "camera app"} {
+	out := pairShare(t, nil, nil, "", "--url", "ws://10.147.83.2:8765", "--web-url", "http://192.168.31.141:8888")
+	wantLink := "http://192.168.31.141:8888/#daemon=" + url.QueryEscape("ws://10.147.83.2:8765/ws") + "&pin=0142746"
+	for _, want := range []string{"Address: ws://10.147.83.2:8765/ws", "WebUI: http://192.168.31.141:8888/", "Link: " + wantLink, "trusted private network", "camera app"} {
 		require.Thatf(t, strings.Contains(out, want), "output lacks %q:\n%s", want, out)
 	}
 	require.Thatf(t, !strings.Contains(out, "loopback"), "loopback note for a private address:\n%s", out)
 }
 
-// Without --public-url, the daemon's first private listen address is
-// shared and the others are listed; mogud.json supplies defaults, and flags
-// win over it.
+// Without --url, the daemon's first private listen address is shared and
+// hosted WebURLs are auto-detected for both same-port and dedicated-port modes.
 func TestPairWaitDefaults(t *testing.T) {
-	out := pairShare(t, []string{"ws://127.0.0.1:8765/ws", "ws://192.168.31.141:8765/ws", "ws://10.147.83.2:8765/ws"}, "")
+	out := pairShare(t, []string{"ws://127.0.0.1:8765/ws", "ws://192.168.31.141:8765/ws", "ws://10.147.83.2:8765/ws"}, nil, "")
 	for _, want := range []string{"Link: ws://192.168.31.141:8765/ws#pin=", "Also reachable at: ws://10.147.83.2:8765/ws", "trusted private network"} {
 		require.Thatf(t, strings.Contains(out, want), "output lacks %q:\n%s", want, out)
 	}
 	require.Thatf(t, !strings.Contains(out, "Also reachable at: ws://127.0.0.1") && !strings.Contains(out, "camera app") && !strings.Contains(out, "MASTER-SECRET"), "unexpected:\n%s", out)
 
+	// Same-port hosted WebUI: auto-detects compact http://.../#pin= link.
+	out = pairShare(t, []string{"ws://127.0.0.1:8765/ws", "ws://192.168.31.141:8765/ws"}, []string{"http://127.0.0.1:8765/", "http://192.168.31.141:8765/"}, "")
+	require.Thatf(t, strings.Contains(out, "WebUI: http://192.168.31.141:8765/") && strings.Contains(out, "Link: http://192.168.31.141:8765/#pin=0142746") && !strings.Contains(out, "#daemon="), "auto same-port:\n%s", out)
+
+	// Dedicated-port hosted WebUI: auto-detects #daemon=...&pin=... link.
+	out = pairShare(t, []string{"ws://192.168.31.141:8765/ws"}, []string{"http://192.168.31.141:8080/"}, "")
+	wantDed := "http://192.168.31.141:8080/#daemon=" + url.QueryEscape("ws://192.168.31.141:8765/ws") + "&pin=0142746"
+	require.Thatf(t, strings.Contains(out, "WebUI: http://192.168.31.141:8080/") && strings.Contains(out, "Link: "+wantDed), "auto dedicated:\n%s", out)
+
 	// Only loopback: shared with the note.
-	out = pairShare(t, []string{"ws://127.0.0.1:8765/ws"}, "")
+	out = pairShare(t, []string{"ws://127.0.0.1:8765/ws"}, nil, "")
 	require.Thatf(t, strings.Contains(out, "Link: ws://127.0.0.1:8765/ws#pin=") && strings.Contains(out, "loopback"), "loopback:\n%s", out)
 
 	// mogud.json supplies both addresses.
 	const conf = `{"publicUrl":"wss://mogu.example/ws","webUrl":"https://web.example/"}`
-	out = pairShare(t, []string{"ws://192.168.31.141:8765/ws"}, conf)
-	require.Thatf(t, strings.Contains(out, "Link: wss://mogu.example/ws#pin=") && strings.Contains(out, "WebUI: https://web.example/#daemon=") && !strings.Contains(out, "trusted private network"), "config:\n%s", out)
+	out = pairShare(t, []string{"ws://192.168.31.141:8765/ws"}, nil, conf)
+	require.Thatf(t, strings.Contains(out, "Address: wss://mogu.example/ws") && strings.Contains(out, "Link: https://web.example/#daemon=") && !strings.Contains(out, "trusted private network"), "config:\n%s", out)
 	// Flags win over mogud.json.
-	out = pairShare(t, nil, conf, "--public-url", "ws://10.0.0.9:1/ws", "--web-url", "http://10.0.0.9:2/")
-	require.Thatf(t, strings.Contains(out, "Link: ws://10.0.0.9:1/ws#pin=") && strings.Contains(out, "WebUI: http://10.0.0.9:2/#daemon="), "flags:\n%s", out)
+	out = pairShare(t, nil, nil, conf, "--url", "ws://10.0.0.9:1/ws", "--web-url", "http://10.0.0.9:2/")
+	require.Thatf(t, strings.Contains(out, "Address: ws://10.0.0.9:1/ws") && strings.Contains(out, "Link: http://10.0.0.9:2/#daemon="), "flags:\n%s", out)
 }
 
-// pairShare runs a waiter against a daemon listening on urls, with an
+// pairShare runs a waiter against a daemon listening on urls/webURLs, with an
 // optional mogud.json, cancels it and returns the output.
-func pairShare(t *testing.T, urls []string, config string, args ...string) string {
+func pairShare(t *testing.T, urls, webURLs []string, config string, args ...string) string {
 	t.Helper()
 	f := &fakeControl{state: proto.PairIdle}
 	dir := pairFixture(t, f)
-	require.NoError(t, endpoint.Write(dir, proto.Endpoint{PID: 1, URL: "ws://127.0.0.1:8765/ws", URLs: urls, Token: "MASTER-SECRET"}))
+	require.NoError(t, endpoint.Write(dir, proto.Endpoint{PID: 1, URL: "ws://127.0.0.1:8765/ws", URLs: urls, WebURLs: webURLs, Token: "MASTER-SECRET"}))
 	if config != "" {
 		writeConfigFile(t, dir, config)
 	}
@@ -326,15 +349,16 @@ func TestPairWaitRefusedBeforeOpening(t *testing.T) {
 		require.Thatf(t, !opened, "%v %s opened a window", args, config)
 	}
 	for _, args := range [][]string{
-		{"--public-url", "ws://8.8.8.8/ws"},
-		{"--public-url", "ws://172.32.0.1/ws"},
-		{"--public-url", "ws://devbox/ws"},
-		{"--public-url", "ws://10.0.0.2/ws?pin=1"},
-		{"--public-url", "ws://u@10.0.0.2/ws"},
+		{"--url", "ws://8.8.8.8/ws"},
+		{"--url", "ws://172.32.0.1/ws"},
+		{"--url", "ws://devbox/ws"},
+		{"--url", "ws://10.0.0.2/ws?pin=1"},
+		{"--url", "ws://u@10.0.0.2/ws"},
+		{"--url", "http://8.8.8.8/"},
 		{"--web-url", "http://8.8.8.8/"},
 		{"--web-url", "http://devbox/"},
 		// An https page cannot open plain ws:// on another host.
-		{"--public-url", "ws://10.0.0.2:8765/ws", "--web-url", "https://web.example/"},
+		{"--url", "ws://10.0.0.2:8765/ws", "--web-url", "https://web.example/"},
 		{"--allow-private-http"},
 	} {
 		check(args, "")
@@ -393,8 +417,8 @@ func TestPairWaitRejectsUnsafeURLs(t *testing.T) {
 	if err := runPairWait(t.Context(), []string{"--state-dir", dir}, nil, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "private socket") {
 		t.Fatal(err)
 	}
-	// "mogud --pair" dispatches here instead of starting a daemon.
-	if err := run(t.Context(), []string{"--pair", "--state-dir", dir}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "private socket") {
+	// "mogud pair" dispatches to interactive pairing instead of starting a daemon.
+	if err := run(t.Context(), []string{"pair", "--state-dir", dir}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "private socket") {
 		t.Fatal(err)
 	}
 }
