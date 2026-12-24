@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -166,5 +167,88 @@ func TestUsageNeverPrintsEnvironmentToken(t *testing.T) {
 		}
 		require.Thatf(t, !strings.Contains(all, sentinel), "%v leaked the token: %q", args, all)
 		require.Thatf(t, args[0] != "--help" || strings.Contains(all, "-token"), "usage not printed: %q", all)
+	}
+}
+
+func TestLoadTokenAtomicAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	path := filepath.Join(dir, proto.TokenFile)
+
+	tok, err := loadToken(path)
+	require.NoError(t, err)
+	require.That(t, tok != "", "empty generated token")
+	st, err := os.Lstat(path)
+	require.Thatf(t, err == nil && st.Mode().IsRegular() && st.Mode().Perm() == 0o600, "token stat: %v %v", st, err)
+	entries, err := os.ReadDir(dir)
+	require.Thatf(t, err == nil && len(entries) == 1 && entries[0].Name() == proto.TokenFile, "leftover temp files: %v %v", entries, err)
+
+	again, err := loadToken(path)
+	require.That(t, err == nil && again == tok, "token changed on reload", err)
+
+	// Unsafe permissions rejected.
+	require.NoError(t, os.Chmod(path, 0o644))
+	_, err = loadToken(path)
+	require.That(t, err != nil && !strings.Contains(err.Error(), tok), "permissive token accepted", err)
+
+	// Oversized token file rejected.
+	require.NoError(t, os.Chmod(path, 0o600))
+	require.NoError(t, os.WriteFile(path, bytes.Repeat([]byte("a"), 4097), 0o600))
+	_, err = loadToken(path)
+	require.That(t, err != nil, "oversized token accepted")
+
+	// Empty token file rejected.
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	_, err = loadToken(path)
+	require.That(t, err != nil, "empty token accepted")
+
+	// Symlink rejected.
+	target := filepath.Join(t.TempDir(), "real-token")
+	require.NoError(t, os.WriteFile(target, []byte("secret\n"), 0o600))
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Symlink(target, path))
+	_, err = loadToken(path)
+	require.That(t, err != nil && !strings.Contains(err.Error(), "secret"), "symlink token accepted", err)
+}
+
+func TestListenConflictFailsBeforeDaemonInit(t *testing.T) {
+	state := daemonHome(t)
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer busy.Close()
+
+	err = run(t.Context(), []string{"--listen", busy.Addr().String()}, io.Discard, io.Discard)
+	require.That(t, err != nil, "expected listen failure")
+	_, err = os.Lstat(filepath.Join(state, "sessions"))
+	require.Thatf(t, os.IsNotExist(err), "daemon subsystems started despite listen conflict: %v", err)
+	_, err = os.Lstat(filepath.Join(state, proto.TokenFile))
+	require.Thatf(t, os.IsNotExist(err), "token created despite listen conflict: %v", err)
+}
+
+func TestPairArgScanningRespectsFlagValues(t *testing.T) {
+	// Flag values equal to --pair or -- must not trigger pair mode or unexpected --.
+	for _, args := range [][]string{
+		{"--cwd", "--pair", "--version"},
+		{"--token", "--pair", "--version"},
+		{"--state-dir", "--pair", "--version"},
+		{"--token", "--", "--version"},
+	} {
+		var out, stderr bytes.Buffer
+		err := run(t.Context(), args, &out, &stderr)
+		require.Thatf(t, err == nil && strings.HasPrefix(out.String(), "mogud "), "%v: stdout=%q stderr=%q err=%v", args, out.String(), stderr.String(), err)
+	}
+	// Positional argument before --pair stops flag scanning.
+	var stderr bytes.Buffer
+	err := run(t.Context(), []string{"positional", "--pair"}, io.Discard, &stderr)
+	require.Thatf(t, err != nil && strings.Contains(err.Error(), "unexpected positional"), "positional --pair: %v stderr=%q", err, stderr.String())
+
+	// --pair after a value-taking flag still dispatches to pair wait mode.
+	for _, args := range [][]string{
+		{"--state-dir", "/tmp/dir", "--pair", "--help"},
+		{"--public-url", "wss://mogu.example/ws", "--pair", "--help"},
+	} {
+		stderr.Reset()
+		err := run(t.Context(), args, io.Discard, &stderr)
+		require.Thatf(t, err == nil && strings.HasPrefix(stderr.String(), pairWaitUsage), "%v: err=%v stderr=%q", args, err, stderr.String())
 	}
 }

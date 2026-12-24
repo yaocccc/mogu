@@ -45,7 +45,7 @@ var rules = []rule{
 		Reason: "view is plain display data shared by every side"},
 	{From: "github.com/yaocccc/mogu/internal/proto", Deny: []string{"modernc.org/sqlite"}, Allow: []string{"github.com/yaocccc/mogu/internal/view"},
 		Reason: "proto is the wire contract: data types over view only"},
-	{From: "github.com/yaocccc/mogu/internal/endpoint", Allow: []string{"github.com/yaocccc/mogu/internal/proto", "github.com/yaocccc/mogu/internal/view"},
+	{From: "github.com/yaocccc/mogu/internal/endpoint", Allow: []string{"github.com/yaocccc/mogu/internal/proto", "github.com/yaocccc/mogu/internal/view", "github.com/yaocccc/mogu/internal/statefile"},
 		Reason: "endpoint is shared by daemon and clients"},
 	{From: module + "/internal/secure/...", Allow: []string{module + "/internal/proto", module + "/internal/view"}, Reason: "the encrypted transport is independent of clients, daemon and UI"},
 	{From: module + "/internal/require", Allow: []string{}, Reason: "test assertions only depend on the standard library"},

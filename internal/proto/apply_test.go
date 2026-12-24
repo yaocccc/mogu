@@ -81,3 +81,51 @@ func TestApplyRejectsWithoutMutation(t *testing.T) {
 		require.Thatf(t, s.Revision == 1 && len(s.Items) == 2 && s.Items[1].Text == "b", "%s: snapshot mutated: %+v", name, s)
 	}
 }
+
+func TestApplyDeltaOnlyPreservesEarlierCopy(t *testing.T) {
+	s := Snapshot{Revision: 1, Items: items("a", "b")}
+	earlier := s.Items
+	require.NoError(t, s.Apply(Patch{
+		Revision: 2,
+		Deltas:   []ItemDelta{{Index: 1, ID: "b", Text: "+text", Thinking: "+think"}},
+	}))
+	require.Thatf(t, s.Items[1].Text == "b+text" && s.Items[1].Thinking == "+think", "delta not applied: %+v", s.Items)
+	require.Thatf(t, earlier[1].Text == "b" && earlier[1].Thinking == "", "delta mutated earlier snapshot copy: %+v", earlier)
+}
+
+func TestApplyPureAppendReusesCapacityAndPreservesCOW(t *testing.T) {
+	buf := make([]view.Item, 1, 8)
+	buf[0] = view.Item{ID: "a", Role: "assistant", Text: "a"}
+	s := Snapshot{Revision: 1, Items: buf}
+	earlier := s.Items
+	// Pure append without prefix deltas reuses spare capacity without reallocating.
+	require.NoError(t, s.Apply(Patch{
+		Revision: 2,
+		Items:    &ItemsPatch{Start: 1, Items: items("b")},
+		Deltas:   []ItemDelta{{Index: 1, ID: "b", Text: "!"}},
+	}))
+	require.Thatf(t, len(s.Items) == 2 && s.Items[1].Text == "b!", "unexpected items: %+v", s.Items)
+	require.That(t, &s.Items[0] == &earlier[0], "pure append unexpectedly reallocated backing array")
+	require.Thatf(t, earlier[0].Text == "a", "earlier copy mutated: %+v", earlier)
+
+	// Pure append combined with a delta targeting the existing prefix must clone.
+	beforePrefixDelta := s.Items
+	require.NoError(t, s.Apply(Patch{
+		Revision: 3,
+		Items:    &ItemsPatch{Start: 2, Items: items("c")},
+		Deltas:   []ItemDelta{{Index: 0, ID: "a", Text: "+"}},
+	}))
+	require.Thatf(t, len(s.Items) == 3 && s.Items[0].Text == "a+" && s.Items[2].ID == "c", "unexpected items: %+v", s.Items)
+	require.Thatf(t, beforePrefixDelta[0].Text == "a" && earlier[0].Text == "a", "prefix delta mutated earlier copy: %+v", beforePrefixDelta)
+}
+
+func BenchmarkApplyPureAppend(b *testing.B) {
+	item := []view.Item{{ID: "x", Role: "assistant", Text: "hello"}}
+	b.ReportAllocs()
+	for b.Loop() {
+		var s Snapshot
+		for i := range 200 {
+			_ = s.Apply(Patch{Revision: uint64(i + 1), Items: &ItemsPatch{Start: i, Items: item}})
+		}
+	}
+}

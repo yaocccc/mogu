@@ -59,12 +59,19 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	if len(args) > 0 && args[0] == "pair" {
 		return runPair(ctx, args[1:], out, stderr)
 	}
-	for i, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == "--" {
 			return errors.New("unexpected -- (use --backend-arg ID=VALUE for backend options)")
 		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			break
+		}
 		if pairArg(a) {
 			return runPairWait(ctx, slices.Concat(args[:i], args[i+1:]), os.Stdin, out, stderr)
+		}
+		if takesValueFlag(a) {
+			i++
 		}
 	}
 	flags := flag.NewFlagSet("mogud", flag.ContinueOnError)
@@ -152,6 +159,16 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 		return err
 	}
 	defer unlock()
+	ls, err := listenAll(addrs)
+	if err != nil {
+		return err
+	}
+	defer closeListeners(ls)
+	local, socket, err := listenPrivateSocket(dir)
+	if err != nil {
+		return err
+	}
+	defer local.Close()
 	tokenPath := filepath.Join(dir, proto.TokenFile)
 	generated := *token == ""
 	if generated {
@@ -179,16 +196,6 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
-	ls, err := listenAll(addrs)
-	if err != nil {
-		return err
-	}
-	defer closeListeners(ls)
-	local, socket, err := listenPrivateSocket(dir)
-	if err != nil {
-		return err
-	}
-	defer local.Close()
 	urls := make([]string, len(ls))
 	private := false
 	for i, l := range ls {
@@ -243,15 +250,45 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) (runErr erro
 	}
 	return err
 }
+
+func takesValueFlag(arg string) bool {
+	if !strings.HasPrefix(arg, "-") || strings.Contains(arg, "=") {
+		return false
+	}
+	name := strings.TrimPrefix(arg, "-")
+	name = strings.TrimPrefix(name, "-")
+	switch name {
+	case "listen", "token", "backend-bin", "backend-root", "backend-arg",
+		"cwd", "idle-timeout", "state-dir", "public-url", "web-url":
+		return true
+	}
+	return false
+}
+
 func loadToken(path string) (string, error) {
 	st, err := os.Lstat(path)
 	if err == nil {
-		if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 4096 {
+		if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || !ownedByUs(st) || st.Size() > 4096 {
 			return "", errors.New("unsafe token file (require private regular file)")
 		}
-		b, err := os.ReadFile(path)
+		f, err := os.Open(path)
 		if err != nil {
 			return "", err
+		}
+		defer f.Close()
+		opened, err := f.Stat()
+		if err != nil {
+			return "", err
+		}
+		if !os.SameFile(st, opened) || !opened.Mode().IsRegular() || opened.Mode().Perm()&0077 != 0 || !ownedByUs(opened) {
+			return "", errors.New("unsafe token file (require private regular file)")
+		}
+		b, err := io.ReadAll(io.LimitReader(f, 4097))
+		if err != nil {
+			return "", err
+		}
+		if len(b) > 4096 {
+			return "", errors.New("unsafe token file (require private regular file)")
 		}
 		v := strings.TrimSpace(string(b))
 		if v == "" {
@@ -262,11 +299,30 @@ func loadToken(path string) (string, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".token-*")
 	if err != nil {
 		return "", err
 	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
 	token := rand.Text()
-	_, writeErr := fmt.Fprintln(f, token)
-	return token, errors.Join(writeErr, f.Close())
+	err = tmp.Chmod(0600)
+	if err == nil {
+		_, err = fmt.Fprintln(tmp, token)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return "", err
+	}
+	if err = os.Link(tmpName, path); err != nil {
+		return "", err
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return token, nil
 }

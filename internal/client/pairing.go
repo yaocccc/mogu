@@ -96,6 +96,14 @@ func pairingTarget(address string) (string, peerRule, error) {
 	return u.String(), peer, nil
 }
 
+func parseWSAddress(address string) (*url.URL, bool) {
+	u, ok := endpoint.ParseAddress(address)
+	if !ok || (u.Scheme != "ws" && u.Scheme != "wss") || strings.ContainsFunc(u.Path, unicode.IsControl) {
+		return nil, false
+	}
+	return u, true
+}
+
 // checkedAddress validates a daemon address for any TCP connection that
 // carries a secret: wss://, or ws:// to a literal loopback IP or
 // "localhost", or to a private IPv4 literal (private.go); no user info,
@@ -103,8 +111,8 @@ func pairingTarget(address string) (string, peerRule, error) {
 // with scheme and host lower-cased and only scheme, host and path set, and
 // the peer a plain ws:// connection must reach.
 func checkedAddress(address string) (*url.URL, peerRule, error) {
-	u, ok := endpoint.ParseAddress(address)
-	if !ok || u.Scheme != "ws" && u.Scheme != "wss" || strings.ContainsFunc(u.Path, unicode.IsControl) {
+	u, ok := parseWSAddress(address)
+	if !ok {
 		return nil, peerRule{}, ErrPairAddress
 	}
 	var peer peerRule
@@ -122,9 +130,6 @@ func checkedAddress(address string) (*url.URL, peerRule, error) {
 	}
 	return u, peer, nil
 }
-
-// pairRequest is the first and only application message from the client.
-type pairRequest = proto.PairRequest
 
 // The version field was historically ignored, including its wire type.
 type pairReply struct {
@@ -180,7 +185,7 @@ func PairDaemon(ctx context.Context, address, invite, label string, onPending fu
 	if err != nil {
 		return fail(readFailure(setup, ErrPairRejected))
 	}
-	first, err := json.Marshal(pairRequest{Version: proto.AuthVersion, Invite: invite, Label: strings.TrimSpace(label)})
+	first, err := json.Marshal(proto.PairRequest{Version: proto.AuthVersion, Invite: invite, Label: strings.TrimSpace(label)})
 	if err != nil {
 		return fail(ErrPairInput)
 	}

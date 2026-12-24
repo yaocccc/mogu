@@ -13,7 +13,11 @@ import (
 // Never unlink the lock inode when replacing the data it protects.
 func Lock(ctx context.Context, f *os.File) error {
 	for ctx.Err() == nil {
-		if busy, err := tryLock(f); !busy {
+		busy, err := tryLock(f)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if !busy {
 			return err
 		}
 		select {

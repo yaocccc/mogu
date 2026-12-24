@@ -3,7 +3,9 @@ package filematch
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -106,10 +108,63 @@ func TestTopMixedTiersAfterPruning(t *testing.T) {
 	}
 }
 
+func TestASCIIFastPathMatchesUnicodeScore(t *testing.T) {
+	files := []string{
+		"a", "A", "ab", "AB", "Ab/", "a_x_ab", "A_x_B_AB", "a_x_b_ab",
+		"x/a_x_ab", "X/AB/c", "Ab/x", "dir/a_b", "dir/A_X_B",
+		"Internal/Daemon/Backend/Codex/Native/AItems_Test.go",
+		"fooK.go", "fooK.go", "docs/指南.md", "Äyyyä_Z", "A\xff/界B", ".gitignore", "src/gitn/",
+	}
+	reference := func(files []string, query string) []string {
+		q := strings.ToLower(query)
+		width := utf8.RuneCountInString(q)
+		var found []match
+		for _, f := range files {
+			path := strings.TrimSuffix(f, "/")
+			base := strings.LastIndexByte(path, '/') + 1
+			tier, span := score(strings.ToLower(path[base:]), q, width)
+			if span < 0 && base != 0 {
+				tier, span = score(strings.ToLower(path), q, width)
+				tier = max(1, tier) + 3
+			}
+			if span >= 0 {
+				found = append(found, match{f, tier, span, utf8.RuneCountInString(path)})
+			}
+		}
+		slices.SortFunc(found, compare)
+		out := make([]string, len(found))
+		for i, m := range found {
+			out[i] = m.path
+		}
+		return out
+	}
+	for _, q := range []string{"a", "A", "ab", "AB", "nitg", "items", "ITEMS", "k", "K", "K", "指", "äz", "\xffb", ".", "zzzz", "a/b", "ab/c", "gitn"} {
+		got := Rank(files, q)
+		want := reference(files, q)
+		if !slices.Equal(got, want) {
+			t.Errorf("Rank(%q) = %q, want %q", q, got, want)
+		}
+	}
+}
+
 func BenchmarkRank(b *testing.B) {
 	files := rankBenchmarkFiles()
 	for b.Loop() {
 		Rank(files, "nitg")
+	}
+}
+
+func BenchmarkRankMixedCase(b *testing.B) {
+	files := make([]string, 20000)
+	for i := range files {
+		files[i] = "Internal/Daemon/Backend/Codex/Native/" + string(rune('A'+i%26)) + "Items_Test.go"
+	}
+	for _, c := range []struct{ name, query string }{{"subseq", "nitg"}, {"substr", "items"}, {"none", "zzzz"}} {
+		b.Run(c.name, func(b *testing.B) {
+			for b.Loop() {
+				Rank(files, c.query)
+			}
+		})
 	}
 }
 

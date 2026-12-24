@@ -78,6 +78,10 @@ func TestDialLocalUsesOnlyTheSocket(t *testing.T) {
 	}
 	_, err = DialLocal(ctx, public+"?token=x", "private", socket)
 	require.That(t, err != nil, "accepted a query in the public address")
+	for _, bad := range []string{public + "%0a", "ws://user:pass@127.0.0.1:8765/ws", public + "#frag", "ws://127.0.0.1:99999/ws", "http://127.0.0.1:8765/ws"} {
+		_, err = DialLocal(ctx, bad, "private", socket)
+		require.Thatf(t, err != nil, "accepted invalid public address %q", bad)
+	}
 }
 
 func TestDialLocalRequiresRPCVersion(t *testing.T) {

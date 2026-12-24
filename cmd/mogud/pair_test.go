@@ -192,3 +192,17 @@ func TestPairCommandsEndToEnd(t *testing.T) {
 		t.Fatalf("no daemon: %v", err)
 	}
 }
+
+func TestPairHelpExitsZero(t *testing.T) {
+	for _, args := range [][]string{
+		{"pair", "-h"},
+		{"pair", "-help"},
+		{"pair", "--help"},
+		{"pair", "open", "--help"},
+		{"pair", "status", "-h"},
+	} {
+		var out, stderr bytes.Buffer
+		err := run(t.Context(), args, &out, &stderr)
+		require.Thatf(t, err == nil && out.Len() == 0 && strings.Contains(stderr.String(), pairUsage), "%v: err=%v out=%q stderr=%q", args, err, out.String(), stderr.String())
+	}
+}
