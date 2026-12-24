@@ -371,7 +371,41 @@ func TestPermissionsOneTimeOnlyAndReverseRejection(t *testing.T) {
 	if !slices.Equal(ev.Dialog.Options, []string{"Allow once", "Reject once"}) {
 		t.Fatalf("expected only one-time options, got %v", ev.Dialog.Options)
 	}
+	// Stale dialog ID returns driver.ErrNotFound (not stuck uncertain).
+	badOpt := "No such option"
+	if err := resp.Answer(ctx, driver.Answer{
+		Source:      b.Source(),
+		ID:          "agy-perm-missing",
+		OperationID: ev.OperationID,
+		ItemID:      ev.ItemID,
+		Value:       &badOpt,
+	}); !errors.Is(err, driver.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing dialog, got %v", err)
+	}
+	// Unknown option label returns ErrAnswerNotWritten and keeps dialog pending.
+	if err := resp.Answer(ctx, driver.Answer{
+		Source:      b.Source(),
+		ID:          ev.Dialog.ID,
+		OperationID: ev.OperationID,
+		ItemID:      ev.ItemID,
+		Value:       &badOpt,
+	}); !errors.Is(err, driver.ErrAnswerNotWritten) {
+		t.Fatalf("expected ErrAnswerNotWritten for unknown option, got %v", err)
+	}
+	// Pre-write canceled context returns ErrAnswerNotWritten and keeps dialog pending.
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
 	choice := "Allow once"
+	if err := resp.Answer(canceledCtx, driver.Answer{
+		Source:      b.Source(),
+		ID:          ev.Dialog.ID,
+		OperationID: ev.OperationID,
+		ItemID:      ev.ItemID,
+		Value:       &choice,
+	}); !errors.Is(err, driver.ErrAnswerNotWritten) {
+		t.Fatalf("expected ErrAnswerNotWritten on canceled ctx, got %v", err)
+	}
+	// Valid retry succeeds because the pending dialog was not lost.
 	if err := resp.Answer(ctx, driver.Answer{
 		Source:      b.Source(),
 		ID:          ev.Dialog.ID,
@@ -472,8 +506,8 @@ func TestAbortCrashUnknownStopReasonAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o := <-subRej.Done; o.State != driver.Rejected {
-		t.Fatalf("expected Rejected for pre-exec -32602, got %+v", o)
+	if o := <-subRej.Done; o.State != driver.Rejected || o.Reason != "" {
+		t.Fatalf("expected Rejected with empty standard reason for pre-exec -32602, got %+v", o)
 	}
 
 	subMid, err := rr.StartRequest(ctx, driver.Input{OperationID: "op-mid", Text: "error-mid"}, nil)
@@ -542,5 +576,44 @@ func TestOptionalAPIKeyAuthNeverInteractive(t *testing.T) {
 	}
 	if err := b.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestOpenInitialSettingsFailureDoesNotDeadlockAndOrdersIdentityReady(t *testing.T) {
+	d, _, cwd := newTestDriver(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	// Invalid initial thinking must fail promptly without deadlocking in Close()
+	// and must NOT wrap ErrCreateNotWritten because session/new already succeeded.
+	_, err := d.Open(ctx, driver.OpenRequest{
+		CWD:             cwd,
+		Epoch:           1,
+		InitialModel:    driver.Model{Provider: "antigravity", ID: "gemini-4-flash"},
+		InitialThinking: "medium",
+	})
+	if !errors.Is(err, driver.ErrSettingsUnconfirmed) || errors.Is(err, driver.ErrCreateNotWritten) {
+		t.Fatalf("expected ErrSettingsUnconfirmed without ErrCreateNotWritten, got %v", err)
+	}
+
+	// Valid initial settings must still emit IdentityReady as Seq == 1 with applied state.
+	b, err := d.Open(ctx, driver.OpenRequest{
+		CWD:             cwd,
+		Epoch:           2,
+		InitialModel:    driver.Model{Provider: "antigravity", ID: "gemini-4-flash"},
+		InitialThinking: "low",
+	})
+	if err != nil {
+		t.Fatalf("Open with valid initial settings: %v", err)
+	}
+	defer b.Close()
+	select {
+	case ev := <-b.Events():
+		if ev.Kind != driver.IdentityReady || ev.Seq != 1 || ev.State == nil || ev.State.Model == nil ||
+			ev.State.Model.ID != "gemini-4-flash" || ev.State.Thinking == nil || *ev.State.Thinking != "low" {
+			t.Fatalf("expected IdentityReady Seq=1 with flash/low state, got %+v", ev)
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for IdentityReady")
 	}
 }

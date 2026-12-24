@@ -57,7 +57,6 @@ func newBinding(d *Driver, c *client, src driver.Source, sessionID string, rawSe
 		config:    cfg,
 		events:    make(chan driver.Event, 256),
 		closingCh: make(chan struct{}),
-		pumpDone:  make(chan struct{}),
 		proj:      newTurnProjector(),
 		dialogs:   map[string]*pendingDialog{},
 		handledCh: make(chan struct{}),
@@ -70,6 +69,7 @@ func (b *binding) start(initialName string) {
 		Text:  initialName,
 		State: b.InitialState(),
 	})
+	b.pumpDone = make(chan struct{})
 	go b.pumpLoop()
 }
 
@@ -220,7 +220,7 @@ func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.His
 	return b.d.store.ReadHistory(ctx, b.src.Key, driver.Span{After: after})
 }
 
-func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking string) (string, error) {
+func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking string, emitState bool) (string, error) {
 	if provider != "" && provider != providerName {
 		return "", fmt.Errorf("%w: unsupported provider %q", driver.ErrSettingsUnconfirmed, provider)
 	}
@@ -254,8 +254,10 @@ func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking
 		}
 	}
 
-	if st := b.stateUpdate(); st != nil {
-		b.emit(driver.Event{Kind: driver.StateUpdated, State: st})
+	if emitState {
+		if st := b.stateUpdate(); st != nil {
+			b.emit(driver.Event{Kind: driver.StateUpdated, State: st})
+		}
 	}
 	return curThink, nil
 }
@@ -332,7 +334,7 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 	actualThinking := ""
 	if in.Model != "" || in.Provider != "" || in.Thinking != "" {
 		var err error
-		actualThinking, err = b.applySettings(ctx, in.Provider, in.Model, in.Thinking)
+		actualThinking, err = b.applySettings(ctx, in.Provider, in.Model, in.Thinking, true)
 		if err != nil {
 			rollback()
 			return notWritten(err)
@@ -395,17 +397,11 @@ func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan
 		var re *remoteError
 		if errors.As(res.err, &re) {
 			if !emitted && isPreExecRemoteError(res.err) {
-				reason := "invalid_request"
-				switch re.Code {
-				case -32000:
-					reason = "auth_required"
-				case -32002:
-					reason = "not_found"
-				}
+				// Leave Reason empty so finishRequest persists standard
+				// "not_accepted", preserving client draft restoration.
 				done <- driver.RequestOutcome{
-					State:  driver.Rejected,
-					Reason: reason,
-					Err:    res.err,
+					State: driver.Rejected,
+					Err:   res.err,
 				}
 				return
 			}
@@ -584,10 +580,10 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		return driver.ErrAnswerNotWritten
 	}
 	if a.Source != b.src || a.TurnID != "" || a.ApproveOnce || a.Answer != nil || a.Page != nil || a.Confirmed != nil {
-		return errors.New("invalid agy permission answer")
+		return driver.ErrAnswerNotWritten
 	}
 	if a.Cancelled && a.Value != nil || !a.Cancelled && a.Value == nil {
-		return errors.New("invalid agy permission payload")
+		return driver.ErrAnswerNotWritten
 	}
 
 	b.mu.Lock()
@@ -598,29 +594,60 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	p, ok := b.dialogs[a.ID]
 	if !ok || p.op != a.OperationID || p.itemID != a.ItemID {
 		b.mu.Unlock()
-		return errStaleRequest
+		return driver.ErrNotFound
 	}
 	var optionID string
 	if !a.Cancelled {
 		optionID, ok = p.options[*a.Value]
 		if !ok {
 			b.mu.Unlock()
-			return errors.New("unknown agy permission option")
+			return driver.ErrAnswerNotWritten
 		}
 	}
-	delete(b.dialogs, a.ID)
 	b.mu.Unlock()
 
-	var err error
+	// Consume the dialog atomically inside the transport write check so a
+	// pre-write cancellation leaves the exact pending request intact and
+	// retryable, while competing answers or native withdrawals are excluded.
+	consume := func() error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.closed || b.c.Err() != nil {
+			return driver.ErrClosed
+		}
+		if b.dialogs[a.ID] != p {
+			return driver.ErrNotFound
+		}
+		delete(b.dialogs, a.ID)
+		return nil
+	}
+
+	var (
+		st  writeStatus
+		err error
+	)
 	if a.Cancelled {
-		err = p.req.CancelPermission(ctx)
+		st, err = p.req.CancelPermissionChecked(ctx, consume)
 	} else {
-		err = p.req.Reply(ctx, map[string]any{
+		st, err = p.req.ReplyChecked(ctx, map[string]any{
 			"outcome": map[string]string{
 				"outcome":  "selected",
 				"optionId": optionID,
 			},
-		})
+		}, consume)
+	}
+	if err != nil {
+		if st == writeNone {
+			switch {
+			case errors.Is(err, driver.ErrNotFound):
+				return driver.ErrNotFound
+			case errors.Is(err, driver.ErrClosed) || b.isClosed():
+				return driver.ErrClosed
+			default:
+				return driver.ErrAnswerNotWritten
+			}
+		}
+		return errors.Join(driver.ErrDeliveryUnknown, err)
 	}
 	b.emit(driver.Event{
 		Kind:        driver.ApprovalEnded,
@@ -628,7 +655,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		ItemID:      p.itemID,
 		Dialog:      &driver.Dialog{ID: p.token},
 	})
-	return err
+	return nil
 }
 
 func (b *binding) cancelDialogsForOp(op string) {
@@ -673,7 +700,9 @@ func (b *binding) Close() error {
 		close(b.closingCh)
 		cleanupErr := b.c.Close()
 
-		<-b.pumpDone
+		if b.pumpDone != nil {
+			<-b.pumpDone
+		}
 		b.turnWG.Wait()
 
 		b.emitMu.Lock()

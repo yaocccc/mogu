@@ -42,7 +42,11 @@ var ansiPattern = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(
 func Sanitize(s string, maxBytes int) string {
 	s = ansiPattern.ReplaceAllString(s, "")
 	var b strings.Builder
-	b.Grow(min(len(s), maxBytes))
+	if maxBytes > 0 {
+		b.Grow(min(len(s), maxBytes))
+	} else {
+		b.Grow(len(s))
+	}
 	for _, r := range s {
 		if r == '\n' || r == '\t' || (!unicode.IsControl(r) && !unicode.Is(unicode.Cf, r)) {
 			if maxBytes > 0 && b.Len()+len(string(r)) > maxBytes {
@@ -52,6 +56,49 @@ func Sanitize(s string, maxBytes int) string {
 		}
 	}
 	return b.String()
+}
+
+// SanitizeJSON parses valid JSON, recursively strips ANSI/control/Cf sequences
+// from every decoded string key and value (catching JSON-escaped \u001b / \u202e),
+// and re-marshals bounded to maxBytes.
+func SanitizeJSON(raw []byte, maxBytes int) json.RawMessage {
+	if len(raw) == 0 || (maxBytes > 0 && len(raw) > maxBytes) || !json.Valid(raw) {
+		return nil
+	}
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	clean := sanitizeJSONValue(v, maxBytes, 0)
+	out, err := json.Marshal(clean)
+	if err != nil || (maxBytes > 0 && len(out) > maxBytes) {
+		return nil
+	}
+	return json.RawMessage(out)
+}
+
+func sanitizeJSONValue(v any, maxBytes, depth int) any {
+	if depth > 32 {
+		return nil
+	}
+	switch x := v.(type) {
+	case string:
+		return Sanitize(x, maxBytes)
+	case []any:
+		out := make([]any, len(x))
+		for i, elem := range x {
+			out[i] = sanitizeJSONValue(elem, maxBytes, depth+1)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			out[Sanitize(k, 256)] = sanitizeJSONValue(val, maxBytes, depth+1)
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 // Store reads Antigravity CLI native SQLite conversation files strictly read-only.
@@ -87,7 +134,7 @@ func (s *Store) readSummaries(ctx context.Context) (map[string]summaryRow, error
 	}
 	defer db.Close()
 
-	ok, err := hasTable(ctx, db, "conversation_summaries")
+	ok, err := hasTable(ctx, db.DB, "conversation_summaries")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
@@ -95,7 +142,7 @@ func (s *Store) readSummaries(ctx context.Context) (map[string]summaryRow, error
 		return map[string]summaryRow{}, nil
 	}
 
-	hasIdleCol, err := hasColumn(ctx, db, "conversation_summaries", "not_fully_idle")
+	hasIdleCol, err := hasColumn(ctx, db.DB, "conversation_summaries", "not_fully_idle")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
@@ -103,9 +150,17 @@ func (s *Store) readSummaries(ctx context.Context) (map[string]summaryRow, error
 	if hasIdleCol {
 		idleExpr = "COALESCE(not_fully_idle, 0)"
 	}
+	hasSourceCol, err := hasColumn(ctx, db.DB, "conversation_summaries", "source")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	}
+	sourceExpr := "''"
+	if hasSourceCol {
+		sourceExpr = "COALESCE(CAST(source AS TEXT), '')"
+	}
 	rows, err := db.QueryContext(ctx,
 		`SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), COALESCE(workspace_uris, ''),
-		        COALESCE(parent_conversation_id, ''), raw_summary, `+idleExpr+`
+		        COALESCE(parent_conversation_id, ''), raw_summary, `+idleExpr+`, `+sourceExpr+`
 		 FROM conversation_summaries`)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
@@ -114,13 +169,13 @@ func (s *Store) readSummaries(ctx context.Context) (map[string]summaryRow, error
 
 	out := map[string]summaryRow{}
 	for rows.Next() {
-		var id, title, preview, workspaces, parent string
+		var id, title, preview, workspaces, parent, src string
 		var raw []byte
 		var notIdle int
-		if err := rows.Scan(&id, &title, &preview, &workspaces, &parent, &raw, &notIdle); err != nil {
+		if err := rows.Scan(&id, &title, &preview, &workspaces, &parent, &raw, &notIdle, &src); err != nil {
 			return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 		}
-		if !ValidID(id) {
+		if !ValidID(id) || strings.TrimSpace(src) == strconv.Itoa(sourceDesktop) {
 			continue
 		}
 		cwd := workspaceFromJSON(workspaces)
@@ -140,7 +195,7 @@ func (s *Store) readSummaries(ctx context.Context) (map[string]summaryRow, error
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
-	if hasParents, err := hasTable(ctx, db, "conversation_parents"); err == nil && hasParents {
+	if hasParents, err := hasTable(ctx, db.DB, "conversation_parents"); err == nil && hasParents {
 		prows, err := db.QueryContext(ctx, "SELECT conversation_id, COALESCE(parent_id, '') FROM conversation_parents")
 		if err == nil {
 			defer prows.Close()
@@ -154,6 +209,9 @@ func (s *Store) readSummaries(ctx context.Context) (map[string]summaryRow, error
 				}
 			}
 		}
+	}
+	if err := db.verify(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -214,7 +272,14 @@ func (s *Store) Discover(ctx context.Context, cursor string) (driver.Page, error
 	if cursor != "" && !ValidID(cursor) {
 		return driver.Page{}, driver.ErrHistory
 	}
-	entries, err := os.ReadDir(s.scope.ConversationsDir())
+	convDir := s.scope.ConversationsDir()
+	if err := CheckDirOwned(convDir); err != nil {
+		if os.IsNotExist(err) {
+			return driver.Page{}, nil
+		}
+		return driver.Page{}, err
+	}
+	entries, err := os.ReadDir(convDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return driver.Page{}, nil
@@ -244,7 +309,7 @@ func (s *Store) Discover(ctx context.Context, cursor string) (driver.Page, error
 	slices.Sort(ids)
 
 	var page driver.Page
-	for i, id := range ids {
+	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return driver.Page{}, err
 		}
@@ -256,16 +321,16 @@ func (s *Store) Discover(ctx context.Context, cursor string) (driver.Page, error
 		if _, err := checkRegularOwned(dbPath); err != nil {
 			continue
 		}
-		cwd := ""
-		if row, ok := summaries[id]; ok {
-			cwd = row.cwd
+		// Always verify the conversation DB itself (rejecting corrupt files,
+		// mismatched cascade_id, and Desktop-source trajectories even when
+		// conversation_summaries.db has a row for id).
+		metaCWD, isDesktop, err := s.readFileMetadata(ctx, dbPath, id)
+		if err != nil || isDesktop {
+			continue
 		}
-		if cwd == "" {
-			metaCWD, isDesktop, err := s.readFileMetadata(ctx, dbPath, id)
-			if err != nil || isDesktop {
-				continue
-			}
-			cwd = metaCWD
+		cwd := metaCWD
+		if row, ok := summaries[id]; ok && row.cwd != "" {
+			cwd = row.cwd
 		}
 		key, err := s.scope.Key(id)
 		if err != nil {
@@ -275,7 +340,6 @@ func (s *Store) Discover(ctx context.Context, cursor string) (driver.Page, error
 			cwd = ""
 		}
 		page.Entries = append(page.Entries, driver.Metadata{Key: key, CWD: cwd})
-		_ = i
 	}
 	return page, nil
 }
@@ -286,7 +350,7 @@ func (s *Store) readFileMetadata(ctx context.Context, path, expectedID string) (
 		return "", false, err
 	}
 	defer db.Close()
-	if ok, err := hasTable(ctx, db, "trajectory_meta"); err == nil && ok {
+	if ok, err := hasTable(ctx, db.DB, "trajectory_meta"); err == nil && ok {
 		var cascadeID sql.NullString
 		var src sql.NullInt64
 		if db.QueryRowContext(ctx, "SELECT cascade_id, source FROM trajectory_meta LIMIT 1").Scan(&cascadeID, &src) == nil {
@@ -298,7 +362,11 @@ func (s *Store) readFileMetadata(ctx context.Context, path, expectedID string) (
 			}
 		}
 	}
-	return readBlobCWD(ctx, db), false, nil
+	cwd = readBlobCWD(ctx, db.DB)
+	if err := db.verify(); err != nil {
+		return "", false, err
+	}
+	return cwd, false, nil
 }
 
 func readBlobCWD(ctx context.Context, db *sql.DB) string {
@@ -338,6 +406,12 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*co
 	if err := s.scope.Check(key); err != nil {
 		return nil, err
 	}
+	if err := CheckDirOwned(s.scope.ConversationsDir()); err != nil {
+		if os.IsNotExist(err) {
+			return nil, driver.ErrNotFound
+		}
+		return nil, err
+	}
 	path := s.scope.ConversationPath(key.ID)
 	db, err := openReadOnly(ctx, path)
 	if err != nil {
@@ -349,7 +423,7 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*co
 	defer db.Close()
 
 	// Verify trajectory_meta identity and CLI-only boundary.
-	if hasMeta, err := hasTable(ctx, db, "trajectory_meta"); err != nil {
+	if hasMeta, err := hasTable(ctx, db.DB, "trajectory_meta"); err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	} else if hasMeta {
 		var cascadeID sql.NullString
@@ -366,7 +440,7 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*co
 		}
 	}
 
-	hasSteps, err := hasTable(ctx, db, "steps")
+	hasSteps, err := hasTable(ctx, db.DB, "steps")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
@@ -374,7 +448,7 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*co
 		return nil, fmt.Errorf("%w: missing steps table", driver.ErrHistory)
 	}
 
-	snap := &convSnapshot{cwd: readBlobCWD(ctx, db)}
+	snap := &convSnapshot{cwd: readBlobCWD(ctx, db.DB)}
 	if summaries, err := s.readSummaries(ctx); err == nil {
 		if row, ok := summaries[key.ID]; ok {
 			if snap.cwd == "" {
@@ -382,6 +456,9 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*co
 			}
 			snap.title = driver.DisplayTitle(row.title, row.preview).Name
 		}
+	}
+	if !driver.ValidMetadataCWD(snap.cwd) {
+		snap.cwd = ""
 	}
 
 	rows, err := db.QueryContext(ctx,
@@ -415,6 +492,9 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*co
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	}
+	if err := db.verify(); err != nil {
+		return nil, err
 	}
 	snap.compacted = builder.compacted
 	snap.records = builder.records
@@ -562,22 +642,26 @@ type stepBuilder struct {
 	calls        map[string]int
 }
 
-func (b *stepBuilder) addRecord(id, role, text string) {
+// pushRecordItem appends a record-bearing transcript item and fixes its
+// recordEndIdx boundary without absorbing it into the preceding record.
+func (b *stepBuilder) pushRecordItem(item session.Item, entryID, role, text string) {
+	b.items = append(b.items, item)
+	b.entries = append(b.entries, entryID)
+	b.toolDigests = append(b.toolDigests, "")
 	parent := ""
 	if len(b.records) > 0 {
 		parent = b.records[len(b.records)-1].ID
 	}
-	b.records = append(b.records, driver.Record{ID: id, Parent: parent, Role: role, Text: text})
+	b.records = append(b.records, driver.Record{ID: item.ID, Parent: parent, Role: role, Text: text})
 	b.recordEndIdx = append(b.recordEndIdx, len(b.items))
 }
 
-func (b *stepBuilder) pushItem(item session.Item, entryID, toolDigest string) {
+// pushAuxItem appends a non-record item (thinking-only block or tool call)
+// without mutating any already-settled record's recordEndIdx boundary.
+func (b *stepBuilder) pushAuxItem(item session.Item, entryID, toolDigest string) {
 	b.items = append(b.items, item)
 	b.entries = append(b.entries, entryID)
 	b.toolDigests = append(b.toolDigests, toolDigest)
-	if len(b.recordEndIdx) > 0 {
-		b.recordEndIdx[len(b.recordEndIdx)-1] = len(b.items)
-	}
 }
 
 func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byte) {
@@ -601,8 +685,7 @@ func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			return
 		}
 		id := fmt.Sprintf("step-%d", idx)
-		b.pushItem(session.Item{ID: id, Role: "user", Text: text}, id, "")
-		b.addRecord(id, "user", text)
+		b.pushRecordItem(session.Item{ID: id, Role: "user", Text: text}, id, "user", text)
 
 	case stepPlanner:
 		body, _ := p.sub(20)
@@ -614,9 +697,11 @@ func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 		answer = Sanitize(answer, maxToolTextBytes)
 		if answer != "" || thinking != "" {
 			id := fmt.Sprintf("step-%d-text", idx)
-			b.pushItem(session.Item{ID: id, Role: "assistant", Text: answer, Thinking: thinking}, id, "")
+			it := session.Item{ID: id, Role: "assistant", Text: answer, Thinking: thinking}
 			if answer != "" {
-				b.addRecord(id, "assistant", answer)
+				b.pushRecordItem(it, id, "assistant", answer)
+			} else {
+				b.pushAuxItem(it, id, "")
 			}
 		}
 		for _, call := range body.subs(7) {
@@ -720,23 +805,26 @@ func (b *stepBuilder) applyTool(idx, status int64, meta, body msg, errBytes []by
 }
 
 func (b *stepBuilder) upsertTool(it session.Item, entryID string) {
-	td := digest(it.ID, it.ToolName, string(it.Arguments), it.Text, strconv.FormatBool(it.HasResult), strconv.FormatBool(it.Error))
 	if pos, ok := b.calls[it.ID]; ok {
 		if len(it.Arguments) == 0 {
 			it.Arguments = b.items[pos].Arguments
 		}
+		td := digest(it.ID, it.ToolName, string(it.Arguments), it.Text, strconv.FormatBool(it.HasResult), strconv.FormatBool(it.Error))
 		b.items[pos] = it
 		b.entries[pos] = entryID
 		b.toolDigests[pos] = td
 		return
 	}
+	td := digest(it.ID, it.ToolName, string(it.Arguments), it.Text, strconv.FormatBool(it.HasResult), strconv.FormatBool(it.Error))
 	b.calls[it.ID] = len(b.items)
-	b.pushItem(it, entryID, td)
+	b.pushAuxItem(it, entryID, td)
 }
 
 func parseToolArgs(call, body msg) json.RawMessage {
-	if raw := call.text(3); raw != "" && json.Valid([]byte(raw)) && len(raw) <= 64<<10 {
-		return json.RawMessage(Sanitize(raw, 64<<10))
+	if raw := call.text(3); raw != "" {
+		if clean := SanitizeJSON([]byte(raw), 64<<10); len(clean) > 0 {
+			return clean
+		}
 	}
 	if len(body) > 0 {
 		m := map[string]string{}

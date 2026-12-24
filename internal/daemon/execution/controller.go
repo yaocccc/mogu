@@ -406,26 +406,35 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 		}
 		wrapped := make(chan driver.RequestOutcome, 1)
 		go func() {
-			defer s.end(&s.sending)
-			defer close(wrapped)
+			defer s.ops.Done()
+			var res driver.RequestOutcome
 			select {
 			case out, ok := <-sub.Done:
 				if !ok {
-					wrapped <- driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
-					return
+					res = driver.RequestOutcome{State: driver.Unknown, Err: driver.ErrDeliveryUnknown}
+				} else {
+					res = normalizeRequestOutcome(out)
 				}
-				wrapped <- normalizeRequestOutcome(out)
 			case <-s.done:
 				select {
 				case out, ok := <-sub.Done:
 					if ok {
-						wrapped <- normalizeRequestOutcome(out)
-						return
+						res = normalizeRequestOutcome(out)
+					} else {
+						res = driver.RequestOutcome{State: driver.Unknown, Err: errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)}
 					}
 				default:
+					res = driver.RequestOutcome{State: driver.Unknown, Err: errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)}
 				}
-				wrapped <- driver.RequestOutcome{State: driver.Unknown, Err: errors.Join(driver.ErrDeliveryUnknown, driver.ErrClosed)}
 			}
+			// Release s.sending BEFORE signalling wrapped so callers waking up
+			// from <-sub.Done can immediately admit the next queued request.
+			s.mu.Lock()
+			s.sending = false
+			s.writeDone = nil
+			s.mu.Unlock()
+			wrapped <- res
+			close(wrapped)
 		}()
 		return driver.RequestSubmission{State: driver.RequestPending, Done: wrapped}, nil
 	}

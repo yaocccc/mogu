@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -19,9 +18,27 @@ import (
 )
 
 const (
-	providerName  = "antigravity"
-	modelsCacheTTL = 15 * time.Second
+	providerName        = "antigravity"
+	modelsCacheTTL      = 15 * time.Second
+	maxModelsOutputSize = 4 << 20
 )
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	rem := l.max - l.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			l.buf.Write(p[:rem])
+		} else {
+			l.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
 
 var thoughtOrder = []string{"none", "low", "medium", "high", "xhigh", "max"}
 
@@ -158,8 +175,8 @@ func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteMode
 }
 
 func readPreferredModel(root string) string {
-	data, err := os.ReadFile(filepath.Join(root, "settings.json"))
-	if err != nil || len(data) > 1<<20 {
+	data, err := store.ReadRegularFile(filepath.Join(root, "settings.json"), 1<<20)
+	if err != nil {
 		return ""
 	}
 	var cfg struct {
@@ -168,7 +185,7 @@ func readPreferredModel(root string) string {
 	if json.Unmarshal(data, &cfg) != nil {
 		return ""
 	}
-	return strings.TrimSpace(cfg.Model)
+	return strings.TrimSpace(store.Sanitize(cfg.Model, 256))
 }
 
 func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, error) {
@@ -189,16 +206,17 @@ func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, err
 
 	cmd := exec.CommandContext(ctx, d.bin, "models")
 	cmd.Env = d.commandEnv()
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &limitedBuffer{max: maxModelsOutputSize}
+	stderr := &limitedBuffer{max: 64 << 10}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, ctx.Err()
 		}
 		return nil, fmt.Errorf("%w: agy models failed", driver.ErrUnavailable)
 	}
-	rows, err := parseModelsOutput(stdout.Bytes(), readPreferredModel(d.store.Scope().Root()))
+	rows, err := parseModelsOutput(stdout.buf.Bytes(), readPreferredModel(d.store.Scope().Root()))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
 	}
@@ -231,7 +249,6 @@ type configState struct {
 	currentModel  string
 	thoughtLevels []string
 	currentThink  string
-	currentMode   string
 	perModelThink map[string][]string
 }
 
@@ -251,9 +268,6 @@ func (cs *configState) applySessionResult(raw json.RawMessage) {
 			AvailableModels []legacyModelEntry `json:"availableModels"`
 			CurrentModelID  string             `json:"currentModelId"`
 		} `json:"models"`
-		Modes *struct {
-			CurrentModeID string `json:"currentModeId"`
-		} `json:"modes"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
 		return
@@ -262,7 +276,9 @@ func (cs *configState) applySessionResult(raw json.RawMessage) {
 	defer cs.mu.Unlock()
 	if body.Models != nil {
 		for _, m := range body.Models.AvailableModels {
-			baseID, _, lv, ok := splitEffortModel(m.ModelID, m.Name)
+			id := strings.TrimSpace(store.Sanitize(m.ModelID, 256))
+			name := strings.TrimSpace(store.Sanitize(m.Name, 256))
+			baseID, _, lv, ok := splitEffortModel(id, name)
 			if ok {
 				if !slices.Contains(cs.perModelThink[baseID], lv) {
 					cs.perModelThink[baseID] = append(cs.perModelThink[baseID], lv)
@@ -272,9 +288,6 @@ func (cs *configState) applySessionResult(raw json.RawMessage) {
 		for k, v := range cs.perModelThink {
 			cs.perModelThink[k] = canonicalThoughtOrder(v)
 		}
-	}
-	if body.Modes != nil && body.Modes.CurrentModeID != "" {
-		cs.currentMode = body.Modes.CurrentModeID
 	}
 	cs.applyOptionsLocked(body.ConfigOptions)
 }
@@ -289,57 +302,47 @@ func (cs *configState) applyOptionsLocked(opts []configOption) {
 	if len(opts) == 0 {
 		return
 	}
+	sawModel := false
 	sawThought := false
 	for _, opt := range opts {
+		id := strings.TrimSpace(store.Sanitize(opt.ID, 128))
+		cat := strings.TrimSpace(store.Sanitize(opt.Category, 128))
 		switch {
-		case opt.ID == "model" || opt.Category == "model":
-			cs.currentModel = strings.TrimSpace(opt.CurrentValue)
+		case id == "model" || cat == "model":
+			sawModel = true
+			cs.currentModel = strings.TrimSpace(store.Sanitize(opt.CurrentValue, 256))
 			cs.models = make([]selectOpt, 0, len(opt.Options))
 			for _, o := range opt.Options {
-				v := strings.TrimSpace(o.Value)
+				v := strings.TrimSpace(store.Sanitize(o.Value, 256))
 				if v == "" {
 					continue
 				}
-				n := strings.TrimSpace(o.Name)
+				n := strings.TrimSpace(store.Sanitize(o.Name, 256))
 				if n == "" {
 					n = v
 				}
 				cs.models = append(cs.models, selectOpt{value: v, name: n})
 			}
-		case opt.ID == "thought_level" || opt.Category == "thought_level":
+		case id == "thought_level" || cat == "thought_level":
 			sawThought = true
-			cs.currentThink = strings.TrimSpace(opt.CurrentValue)
+			cs.currentThink = strings.TrimSpace(store.Sanitize(opt.CurrentValue, 64))
 			levels := make([]string, 0, len(opt.Options))
 			for _, o := range opt.Options {
-				if v := strings.TrimSpace(o.Value); v != "" {
+				if v := strings.TrimSpace(store.Sanitize(o.Value, 64)); v != "" {
 					levels = append(levels, v)
 				}
 			}
 			cs.thoughtLevels = canonicalThoughtOrder(levels)
-		case opt.ID == "mode" || opt.Category == "mode":
-			if v := strings.TrimSpace(opt.CurrentValue); v != "" {
-				cs.currentMode = v
-			}
 		}
 	}
-	if !sawThought && cs.currentModel != "" {
+	if sawModel && !sawThought && cs.currentModel != "" {
 		// Active model offers no thought_level variants.
 		cs.thoughtLevels = nil
 		cs.currentThink = ""
 	}
-	if cs.currentModel != "" {
+	if (sawModel || sawThought) && cs.currentModel != "" {
 		cs.perModelThink[cs.currentModel] = slices.Clone(cs.thoughtLevels)
 	}
-}
-
-func (cs *configState) observeMode(mode string) {
-	mode = strings.TrimSpace(mode)
-	if mode == "" {
-		return
-	}
-	cs.mu.Lock()
-	cs.currentMode = mode
-	cs.mu.Unlock()
 }
 
 func (cs *configState) current() (model, thinking string, thoughtLevels []string) {

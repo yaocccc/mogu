@@ -31,14 +31,32 @@ func sqliteURI(path, query string) string {
 	return b.String()
 }
 
+type roDB struct {
+	*sql.DB
+	immutable bool
+	walPath   string
+}
+
+// verify re-checks after immutable queries that no concurrent writer created a
+// -wal file mid-read (which could cause stale or inconsistent pages).
+func (r *roDB) verify() error {
+	if !r.immutable {
+		return nil
+	}
+	if _, err := os.Lstat(r.walPath); !os.IsNotExist(err) {
+		return fmt.Errorf("%w: concurrent wal appeared during immutable read", driver.ErrHistory)
+	}
+	return nil
+}
+
 // openReadOnly opens an existing SQLite database strictly read-only without
 // creating, modifying, or deleting the database or its -wal/-shm sidecars.
 //
 // When no -wal exists, it uses immutable=1 (zero locks, zero file creation) and
-// re-checks that no -wal appeared during open. When a -wal exists, it requires
-// a matching regular -shm file (refusing orphaned WALs rather than creating a
-// -shm) and opens with mode=ro&readonly_shm=1.
-func openReadOnly(ctx context.Context, path string) (*sql.DB, error) {
+// re-checks that no -wal appeared during open or query. When a -wal exists, it
+// requires a matching regular -shm file (refusing orphaned WALs rather than
+// creating a -shm) and opens with mode=ro&readonly_shm=1.
+func openReadOnly(ctx context.Context, path string) (*roDB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -77,7 +95,7 @@ func openReadOnly(ctx context.Context, path string) (*sql.DB, error) {
 			return nil, err
 		}
 		if _, walAfter := os.Lstat(walPath); os.IsNotExist(walAfter) {
-			return db, nil
+			return &roDB{DB: db, immutable: true, walPath: walPath}, nil
 		}
 		// A writer created -wal concurrently while opening immutable; reopen via WAL mode.
 		_ = db.Close()
@@ -92,7 +110,11 @@ func openReadOnly(ctx context.Context, path string) (*sql.DB, error) {
 	if _, err := checkRegularOwned(shmPath); err != nil {
 		return nil, fmt.Errorf("%w: wal present without valid shm sidecar", driver.ErrHistory)
 	}
-	return openWith("mode=ro&readonly_shm=1&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=busy_timeout(50)")
+	db, err := openWith("mode=ro&readonly_shm=1&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=busy_timeout(50)")
+	if err != nil {
+		return nil, err
+	}
+	return &roDB{DB: db, walPath: walPath}, nil
 }
 
 func hasTable(ctx context.Context, db *sql.DB, name string) (bool, error) {

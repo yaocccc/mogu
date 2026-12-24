@@ -111,16 +111,18 @@ func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output
 			it.ToolName = name
 		}
 		if len(args) > 0 {
+			p.totalBytes -= len(it.Arguments)
 			it.Arguments = args
+			p.totalBytes += len(args)
 		}
 		if output != "" {
-			if p.totalBytes < maxLiveTurnBytes {
-				room := min(maxLiveTurnBytes-p.totalBytes, maxLiveItemBytes-len(it.Text))
-				if room > 0 {
-					clean := store.Sanitize(output, room)
-					it.Text = clean
-					p.totalBytes += len(clean)
-				}
+			oldLen := len(it.Text)
+			rem := maxLiveTurnBytes - (p.totalBytes - oldLen)
+			room := min(rem, maxLiveItemBytes)
+			if room > 0 {
+				clean := store.Sanitize(output, room)
+				it.Text = clean
+				p.totalBytes = max(0, p.totalBytes-oldLen) + len(clean)
 			}
 		}
 		if status != "" {
@@ -137,8 +139,10 @@ func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output
 	if name == "" {
 		name = "tool"
 	}
-	if p.totalBytes+len(output) > maxLiveTurnBytes {
-		output = store.Sanitize(output, max(0, maxLiveTurnBytes-p.totalBytes))
+	if rem := maxLiveTurnBytes - p.totalBytes; rem <= 0 {
+		output = ""
+	} else if len(output) > rem {
+		output = store.Sanitize(output, rem)
 	}
 	p.totalBytes += len(output) + len(args)
 	p.toolIdx[id] = len(p.items)
@@ -281,6 +285,9 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage) {
 		pct := float64(usedVal) * 100 / float64(sizeVal)
 		b.mu.Lock()
 		op := b.activeOp
+		if op != "" {
+			b.proj.emitted = true
+		}
 		b.mu.Unlock()
 		b.emit(driver.Event{
 			Kind:        driver.StateUpdated,
@@ -319,14 +326,6 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage) {
 		b.config.applyConfigOptions(u.ConfigOptions)
 		if st := b.stateUpdate(); st != nil {
 			b.emit(driver.Event{Kind: driver.StateUpdated, State: st})
-		}
-
-	case "current_mode_update":
-		var u struct {
-			CurrentModeID string `json:"currentModeId"`
-		}
-		if json.Unmarshal(env.Update, &u) == nil {
-			b.config.observeMode(u.CurrentModeID)
 		}
 	}
 }
@@ -445,6 +444,7 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 		cancelNow()
 		return
 	}
+	b.proj.emitted = true
 	b.nextDialog++
 	token := fmt.Sprintf("agy-perm-%d", b.nextDialog)
 	b.dialogs[token] = &pendingDialog{
@@ -511,10 +511,10 @@ func extractContentText(raw json.RawMessage) string {
 }
 
 func extractToolArgs(rawInput json.RawMessage, locations []struct{ Path string `json:"path"` }) json.RawMessage {
-	if len(rawInput) > 0 && len(rawInput) <= 64<<10 && json.Valid(rawInput) {
-		trimmed := strings.TrimSpace(string(rawInput))
+	if clean := store.SanitizeJSON(rawInput, 64<<10); len(clean) > 0 {
+		trimmed := strings.TrimSpace(string(clean))
 		if trimmed != "" && trimmed != "null" && trimmed != "{}" {
-			return json.RawMessage(store.Sanitize(trimmed, 64<<10))
+			return clean
 		}
 	}
 	if len(locations) > 0 {

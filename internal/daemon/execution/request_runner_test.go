@@ -160,15 +160,7 @@ func TestRequestRunnerHoldsSlotAllowsStopAndSettles(t *testing.T) {
 	}
 	d.binding.mu.Unlock()
 
-	var sub3 driver.RequestSubmission
-	deadline := time.Now().Add(time.Second)
-	for {
-		sub3, err = s.StartRequestAdmitted(t.Context(), driver.Input{OperationID: "op-3", Text: "three"}, nil)
-		if !errors.Is(err, driver.ErrBusy) || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	sub3, err := s.StartRequestAdmitted(t.Context(), driver.Input{OperationID: "op-3", Text: "three"}, nil)
 	require.NoError(t, err)
 	require.That(t, sub3.State == driver.RequestPending, sub3)
 

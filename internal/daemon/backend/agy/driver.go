@@ -285,9 +285,10 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 	b := newBinding(d, c, driver.Source{Key: key, Epoch: req.Epoch}, sessionID, rawRes)
 
 	// Apply explicit initial settings on creation before publishing the binding.
-	// Never wrap ErrCreateNotWritten here because session/new already succeeded.
+	// Never wrap ErrCreateNotWritten here because session/new already succeeded,
+	// and suppress pre-IdentityReady StateUpdated emission.
 	if creating && (req.InitialModel.ID != "" || req.InitialModel.Provider != "" || req.InitialThinking != "") {
-		if _, err := b.applySettings(ctx, req.InitialModel.Provider, req.InitialModel.ID, req.InitialThinking); err != nil {
+		if _, err := b.applySettings(ctx, req.InitialModel.Provider, req.InitialModel.ID, req.InitialThinking, false); err != nil {
 			_ = b.Close()
 			return nil, err
 		}

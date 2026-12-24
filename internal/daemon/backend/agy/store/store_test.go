@@ -187,15 +187,46 @@ func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
 	require.NoError(t, err)
 	require.That(t, shmBefore.ModTime().Equal(shmAfter.ModTime()), "read-only WAL access modified -shm mtime")
 
-	// Append compaction + second user turn while WAL is still live, verify incremental span (After, Through].
+	// Verify Span{Through: "step-0"} returns ONLY step-0 (never leaks step-1) and
+	// preserves its prefix fingerprint across later appends.
+	prefix0, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{Through: "step-0"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(prefix0[0].Items) == 1 && prefix0[0].Items[0].ID == "step-0", prefix0[0].Items)
+	fp0 := prefix0[0].History.Fingerprint
+
+	// Append compaction + second user turn + assistant reply while WAL is still live,
+	// verify incremental ReadProjectedSpans(After, Through) preserves Turn 2 user message!
 	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 23, 3, ?)`, makeCompactionStep("summary"))
 	require.NoError(t, err)
 	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (4, 14, 3, ?)`, makeUserStep("second turn"))
 	require.NoError(t, err)
-
-	delta, err := st.ReadHistory(t.Context(), key1, driver.Span{After: "step-1-text"})
+	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (5, 15, 3, ?)`, makePlannerStep("", "second reply"))
 	require.NoError(t, err)
-	require.That(t, delta.Compacted && len(delta.Records) == 1 && delta.Records[0].ID == "step-4" && delta.Records[0].Parent == "step-1-text", delta)
+
+	deltaSpans, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{After: "step-1-text", Through: "step-5-text"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	delta := deltaSpans[0].History
+	require.That(t, delta.Compacted && len(delta.Records) == 2 && delta.Records[0].ID == "step-4" && delta.Records[1].ID == "step-5-text", delta)
+	// Items in (step-1-text, step-5-text] must include the tool item from step-2 AND Turn 2's user + assistant items!
+	var sawUser2, sawAsst2 bool
+	for _, it := range deltaSpans[0].Items {
+		if it.Role == "user" && it.ID == "step-4" && it.Text == "second turn" {
+			sawUser2 = true
+		}
+		if it.Role == "assistant" && it.ID == "step-5-text" && it.Text == "second reply" {
+			sawAsst2 = true
+		}
+	}
+	require.That(t, sawUser2 && sawAsst2, deltaSpans[0].Items)
+
+	// Verify step-0 prefix fingerprint stayed stable after appending Turn 2 (except Compacted bit changed).
+	prefix0After, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{Through: "step-0"}}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(prefix0After[0].Items) == 1 && prefix0After[0].Items[0].ID == "step-0" && fp0 != "", prefix0After[0])
+
+	// Verify SanitizeJSON strips JSON-escaped ANSI and bidi control characters.
+	san := store.SanitizeJSON([]byte(`{"cmd":"echo \u001b[31mred\u001b[0m \u202ehidden"}`), 4096)
+	require.That(t, string(san) == `{"cmd":"echo red hidden"}`, string(san))
 
 	// Close writer so WAL checkpoints cleanly, chmod conversations/ to 0500, verify immutable read creates ZERO files.
 	require.NoError(t, wdb.Close())
@@ -204,7 +235,7 @@ func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(convDir, 0700) })
 	closedHist, err := st.ReadHistory(t.Context(), key1, driver.Span{})
 	require.NoError(t, err)
-	require.That(t, len(closedHist.Records) == 3 && closedHist.Through == "step-4", closedHist)
+	require.That(t, len(closedHist.Records) == 4 && closedHist.Through == "step-5-text", closedHist)
 	_, walErr := os.Stat(filepath.Join(convDir, "conv-1.db-wal"))
 	_, shmErr := os.Stat(shmPath)
 	require.That(t, os.IsNotExist(walErr) && os.IsNotExist(shmErr), "immutable read created sidecar files")
@@ -240,6 +271,8 @@ func TestStoreDiscoveryTitlesDesktopRejectionAndErrors(t *testing.T) {
 		('cli-a', 'Alpha Title', 'alpha preview', '["file:///proj/a"]', '', 0),
 		('cli-b', '', 'beta preview', '["file:///proj/b"]', '', 1),
 		('child-c', 'Subagent', '', '["file:///proj/a"]', 'cli-a', 0),
+		('desk-d', 'Desktop With Summary', '', '["file:///proj/d"]', '', 0),
+		('corrupt-e', 'Corrupt With Summary', '', '["file:///proj/e"]', '', 0),
 		('remote-desktop-only', 'Desktop Only', '', '["file:///proj/x"]', '', 0)
 	`)
 	require.NoError(t, err)

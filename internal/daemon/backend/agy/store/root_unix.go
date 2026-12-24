@@ -3,6 +3,7 @@
 package store
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,4 +128,46 @@ func checkRegularOwned(path string) (os.FileInfo, error) {
 		return nil, ErrOwnership
 	}
 	return info, nil
+}
+
+// CheckDirOwned verifies path is an owner-trusted, non-symlink directory (or
+// returns os.ErrNotExist if absent).
+func CheckDirOwned(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !trustedDir(info, true) {
+		return ErrOwnership
+	}
+	return nil
+}
+
+// ReadRegularFile reads a regular owner-owned file bounded to maxBytes without
+// following symlinks.
+func ReadRegularFile(path string, maxBytes int64) ([]byte, error) {
+	info, err := checkRegularOwned(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxBytes {
+		return nil, ErrOwnership
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !os.SameFile(info, fi) || !fi.Mode().IsRegular() {
+		return nil, ErrOwnership
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, ErrOwnership
+	}
+	return data, nil
 }

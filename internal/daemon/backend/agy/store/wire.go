@@ -176,18 +176,3 @@ func (m msg) uint(num uint32) (uint64, bool) {
 		return 0, false
 	}
 }
-
-func (m msg) int(num uint32) (int64, bool) {
-	v, ok := m.uint(num)
-	return int64(v), ok
-}
-
-// timestampMS decodes google.protobuf.Timestamp (seconds=1, nanos=2) to ms.
-func (m msg) timestampMS() (int64, bool) {
-	secs, ok := m.int(1)
-	if !ok || secs <= 0 {
-		return 0, false
-	}
-	nanos, _ := m.int(2)
-	return secs*1000 + nanos/1_000_000, true
-}

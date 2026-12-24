@@ -31,7 +31,6 @@ var (
 	errProtocol     = errors.New("agy acp protocol violation")
 	errLimit        = errors.New("agy acp limit exceeded")
 	errAuthRequired = errors.New("agy authentication required")
-	errStaleRequest = errors.New("agy reverse request no longer pending")
 )
 
 type writeStatus uint8
@@ -62,11 +61,21 @@ type rpcRequest struct {
 }
 
 func (r *rpcRequest) Reply(ctx context.Context, result any) error {
-	return r.reply(ctx, map[string]any{"jsonrpc": "2.0", "id": r.id, "result": result})
+	_, err := r.ReplyChecked(ctx, result, nil)
+	return err
+}
+
+func (r *rpcRequest) ReplyChecked(ctx context.Context, result any, onWrite func() error) (writeStatus, error) {
+	return r.replyChecked(ctx, map[string]any{"jsonrpc": "2.0", "id": r.id, "result": result}, onWrite)
 }
 
 func (r *rpcRequest) CancelPermission(ctx context.Context) error {
-	return r.Reply(ctx, map[string]any{"outcome": map[string]string{"outcome": "cancelled"}})
+	_, err := r.CancelPermissionChecked(ctx, nil)
+	return err
+}
+
+func (r *rpcRequest) CancelPermissionChecked(ctx context.Context, onWrite func() error) (writeStatus, error) {
+	return r.ReplyChecked(ctx, map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}, onWrite)
 }
 
 func (r *rpcRequest) Reject(ctx context.Context, code int) error {
@@ -74,24 +83,36 @@ func (r *rpcRequest) Reject(ctx context.Context, code int) error {
 	if code == -32601 {
 		msg = "method not found"
 	}
-	return r.reply(ctx, map[string]any{
+	_, err := r.replyChecked(ctx, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      r.id,
 		"error":   map[string]any{"code": code, "message": msg},
-	})
+	}, nil)
+	return err
 }
 
-func (r *rpcRequest) reply(ctx context.Context, msg any) error {
-	_, err := r.c.writeChecked(ctx, msg, func() error {
+func (r *rpcRequest) replyChecked(ctx context.Context, msg any, onWrite func() error) (writeStatus, error) {
+	return r.c.writeChecked(ctx, msg, func() error {
 		r.c.mu.Lock()
-		defer r.c.mu.Unlock()
 		if r.c.requests[r.key] != r {
-			return errStaleRequest
+			r.c.mu.Unlock()
+			return driver.ErrNotFound
+		}
+		r.c.mu.Unlock()
+		if onWrite != nil {
+			if err := onWrite(); err != nil {
+				return err
+			}
+		}
+		r.c.mu.Lock()
+		if r.c.requests[r.key] != r {
+			r.c.mu.Unlock()
+			return driver.ErrNotFound
 		}
 		delete(r.c.requests, r.key)
+		r.c.mu.Unlock()
 		return nil
 	})
-	return err
 }
 
 type rpcResponse struct {
@@ -110,9 +131,8 @@ type clientConfig struct {
 }
 
 type agentCaps struct {
-	loadSession bool
-	resume      bool
-	close       bool
+	resume bool
+	close  bool
 }
 
 type client struct {
@@ -133,7 +153,6 @@ type client struct {
 	queue    []rpcEvent
 	wake     chan struct{}
 	err      error
-	closing  bool
 
 	caps        agentCaps
 	authMethods []string
@@ -251,10 +270,8 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 
 func parseAgentCaps(raw json.RawMessage) agentCaps {
 	var body struct {
-		LoadSession        bool `json:"loadSession"`
-		LoadSessionSnake   bool `json:"load_session"`
-		SessionCaps        map[string]json.RawMessage `json:"sessionCapabilities"`
-		SessionCapsSnake   map[string]json.RawMessage `json:"session_capabilities"`
+		SessionCaps      map[string]json.RawMessage `json:"sessionCapabilities"`
+		SessionCapsSnake map[string]json.RawMessage `json:"session_capabilities"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
 		return agentCaps{}
@@ -268,9 +285,8 @@ func parseAgentCaps(raw json.RawMessage) agentCaps {
 		return bytes.Equal(trimmed, []byte("true")) || (len(trimmed) > 0 && trimmed[0] == '{')
 	}
 	return agentCaps{
-		loadSession: body.LoadSession || body.LoadSessionSnake,
-		resume:      supports(body.SessionCaps, "resume") || supports(body.SessionCapsSnake, "resume"),
-		close:       supports(body.SessionCaps, "close") || supports(body.SessionCapsSnake, "close"),
+		resume: supports(body.SessionCaps, "resume") || supports(body.SessionCapsSnake, "resume"),
+		close:  supports(body.SessionCaps, "close") || supports(body.SessionCapsSnake, "close"),
 	}
 }
 
@@ -314,9 +330,6 @@ func (c *client) kill() {
 
 func (c *client) Close() error {
 	c.closeOnce.Do(func() {
-		c.mu.Lock()
-		c.closing = true
-		c.mu.Unlock()
 		c.stop(errClientClosed)
 		_ = c.in.Close()
 		c.kill()
@@ -343,6 +356,11 @@ func (c *client) Notify(ctx context.Context, method string, params any) (writeSt
 // write completes or is ruled out, and returns a one-shot response channel
 // without waiting for the peer's response.
 func (c *client) StartCall(ctx context.Context, method string, params any, barrier chan<- struct{}) (writeStatus, <-chan rpcResponse, error) {
+	st, _, ch, err := c.startCall(ctx, method, params, barrier)
+	return st, ch, err
+}
+
+func (c *client) startCall(ctx context.Context, method string, params any, barrier chan<- struct{}) (writeStatus, uint64, <-chan rpcResponse, error) {
 	signal := func() {
 		if barrier != nil {
 			close(barrier)
@@ -355,11 +373,11 @@ func (c *client) StartCall(ctx context.Context, method string, params any, barri
 	if c.err != nil {
 		err := c.err
 		c.mu.Unlock()
-		return writeNone, nil, err
+		return writeNone, 0, nil, err
 	}
 	if len(c.pending) >= maxPending {
 		c.mu.Unlock()
-		return writeNone, nil, errLimit
+		return writeNone, 0, nil, errLimit
 	}
 	c.next++
 	id := c.next
@@ -385,14 +403,14 @@ func (c *client) StartCall(ctx context.Context, method string, params any, barri
 		delete(c.pending, id)
 		c.mu.Unlock()
 		signal()
-		return st, nil, err
+		return st, 0, nil, err
 	}
 	signal()
-	return st, ch, nil
+	return st, id, ch, nil
 }
 
 func (c *client) Call(ctx context.Context, method string, params, out any) (writeStatus, error) {
-	st, ch, err := c.StartCall(ctx, method, params, nil)
+	st, id, ch, err := c.startCall(ctx, method, params, nil)
 	if err != nil {
 		return st, err
 	}
@@ -400,6 +418,9 @@ func (c *client) Call(ctx context.Context, method string, params, out any) (writ
 	select {
 	case res = <-ch:
 	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
 		return writeComplete, errors.Join(driver.ErrDeliveryUnknown, ctx.Err())
 	case <-c.done:
 		return writeComplete, errors.Join(driver.ErrDeliveryUnknown, c.Err())
@@ -598,10 +619,12 @@ func (c *client) handleFrame(line []byte) error {
 		return errProtocol
 	}
 	var resp rpcResponse
+	trimmedResult := bytes.TrimSpace(env.Result)
+	hasResult := len(trimmedResult) > 0 && !bytes.Equal(trimmedResult, []byte("null"))
 	switch {
-	case env.Error != nil && len(env.Result) == 0:
+	case env.Error != nil && !hasResult:
 		resp.err = &remoteError{Code: env.Error.Code}
-	case env.Error == nil && len(env.Result) > 0:
+	case env.Error == nil && len(trimmedResult) > 0:
 		resp.result = bytes.Clone(env.Result)
 	default:
 		return errProtocol

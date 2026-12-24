@@ -132,14 +132,17 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 	})
 	require.That(t, snap.Meta.Name == "Streamed Title", snap.Meta)
 
-	// 4. Tool call turn + SQLite tool item projection.
+	// 4. Tool call turn + SQLite tool item projection (must also preserve Turn 2 user message).
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: h, OperationID: "agy-op-2", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "tool:run_command",
 	})
 	waitOpState(t, c, "agy-op-2", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
-		var sawTool, sawReply bool
+		var sawUser, sawTool, sawReply bool
 		for _, it := range s.Items {
+			if it.Role == "user" && it.Text == "tool:run_command" {
+				sawUser = true
+			}
 			if it.Role == "tool" && it.ToolName == "run_command" && it.HasResult && strings.Contains(it.Text, "tool-output-ok") {
 				sawTool = true
 			}
@@ -147,21 +150,25 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 				sawReply = true
 			}
 		}
-		return !s.Meta.Busy && sawTool && sawReply
+		return !s.Meta.Busy && sawUser && sawTool && sawReply
 	})
 
-	// 5. Switch model + thinking level to gemini-4-flash / low.
+	// 5. Switch model + thinking level to gemini-4-flash / low (must also preserve Turn 3 user message).
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: h, OperationID: "agy-op-3", RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "switched",
 	})
 	waitOpState(t, c, "agy-op-3", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		var sawUser, sawReply bool
 		for _, it := range s.Items {
+			if it.Role == "user" && it.Text == "switched" {
+				sawUser = true
+			}
 			if it.Role == "assistant" && it.Text == "reply:gemini-4-flash:low:switched" {
-				return !s.Meta.Busy
+				sawReply = true
 			}
 		}
-		return false
+		return !s.Meta.Busy && sawUser && sawReply
 	})
 
 	// 6. Safe one-time permission approval (allow_always stripped, no TrustDirectory).
