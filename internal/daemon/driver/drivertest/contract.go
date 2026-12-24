@@ -382,7 +382,7 @@ func assertClosedEvents(t *testing.T, b driver.Binding, lastSeq uint64) {
 			}
 			if e.Kind == driver.TurnEnded {
 				switch e.Outcome {
-				case driver.NoTurnEvidence, driver.TurnCompleted, driver.TurnFailed, driver.TurnInterrupted, driver.TurnInProgress:
+				case driver.NoTurnEvidence, driver.TurnCompleted, driver.TurnFailed, driver.TurnInterrupted:
 				default:
 					t.Fatalf("invalid TurnEnded outcome: %+v", e)
 				}

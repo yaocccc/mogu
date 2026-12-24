@@ -243,15 +243,15 @@ type Event struct {
 	Seq                  uint64
 	Kind                 EventKind
 	TurnID, ItemID, Text string
-	FallbackName bool // NameUpdated from automatic naming; never supersedes an alias
+	FallbackName         bool // NameUpdated from automatic naming; never supersedes an alias
 	// Outcome is the structured terminal verdict at TurnEnded (TurnCompleted,
 	// TurnFailed, TurnInterrupted, or NoTurnEvidence when evidence is
 	// insufficient). Text is display/diagnostic metadata only and never decides
 	// turn success or failure.
-	Outcome TurnOutcome
-	HistoryFingerprint   string      // optional verified prefix for HistoryStable
-	Dialog               *Dialog     // ApprovalRequested / ApprovalEnded only
-	Display              *DisplayUpdate
+	Outcome            TurnOutcome
+	HistoryFingerprint string  // optional verified prefix for HistoryStable
+	Dialog             *Dialog // ApprovalRequested / ApprovalEnded only
+	Display            *DisplayUpdate
 	// Live and State are display snapshots, never delivery receipts or
 	// evidence of native acceptance. Nil leaves the snapshot unchanged.
 	Live  *LiveFrame

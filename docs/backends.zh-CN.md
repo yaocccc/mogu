@@ -62,7 +62,7 @@
 | `driver.LiveHistoryReader` | `ReadLiveHistory` | [driver.go](../internal/daemon/driver/driver.go) | 直接从已持有的活跃绑定读取历史。 |
 | `driver.TitleReader` / `driver.CachedTitleReader` | `ReadTitles`, `CachedTitle` | [titles.go](../internal/daemon/driver/titles.go) | 为列表页提供只读展示标题（不持久化进逻辑会话索引）。 |
 | `driver.TurnEvidenceReader` | `ReadTurnEvidence` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | 冷读已持久化轮次回执，不启动写者（`driver.ReceiptEvidence`，Codex）。 |
-| `driver.IdleProver` / `driver.IdleProof` | `AcquireIdle` / `Check`, `Close` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | 跨越观测与提交的原生存储空闲证明（`driver.BranchEvidence`，Pi）。 |
+| `driver.IdleProver` / `driver.IdleProof` | `AcquireIdle` / `Check`, `Close` | [turn_evidence.go](../internal/daemon/driver/turn_evidence.go) | 跨越观测与提交的原生存储空闲证明（`driver.BranchEvidence` / `driver.ReceiptEvidence`）。 |
 | `projectedReader` | `ReadProjectedSpans` | [route_history.go](../internal/daemon/route_history.go) | 提供包含工具输出、推理与图片的展示投影（高于仅含可公开文本的 `Record.Text`）。 |
 | `incrementalDriver`, `metadataProbe`, `identifiedRoot` | `NewMetadataWalk`, `ProbeMetadata`, `DiscoveryFingerprint` | [scanner.go](../internal/daemon/catalog/scanner.go) | 单次遍历目录扫描、缺失项探测与存储根指纹复核（命名空间统一由 `Driver.Namespace` 提供）。 |
 
@@ -157,7 +157,7 @@
   - `cold-open-send-stop`：校验 `Driver.Namespace` 非空且与 `Key` / `Missing` 一致；冷读 `ReadHistory` 返回种子叶节点、`Through` 与 `Fingerprint`；带 `Resume` 的 `Open` 保持 `{Key, Epoch}` 并先发出 `IdentityReady`；可选 `driver.IdleChecker` / `driver.LiveHistoryReader` / `driver.LiveCatalog` 在发送前状态有效；`Send`（或 `driver.WriteBarrier.SendWritten` 并关闭 `written`）返回带有效 `Disposition` 的 `Accepted`；`Stop` 成功，且 `Close()` 返回前已关闭 `Events()`（事件归属、`Seq` 严格单调且 `TurnEnded.Outcome` 合法）并支持幂等二次关闭。
   - `create-close`：新建 `Open` 在驱动 `Namespace` 下分配独立非空的 `Key.ID` 并先发出 `IdentityReady`；`Close()` 幂等且返回前关闭 `Events()`；关闭后 `Send` / `SendWritten` 返回错误且 `NotWritten`（同时关闭 `written`），`Stop` 与可选 `ConfirmIdle` / `ReadLiveHistory` / `LiveModels` 均拒绝执行。
   - `missing-cold-session`：对格式合法但不存在的键执行冷读 `ReadHistory`（以及可选 `driver.SpanReader.ReadSpans`）返回 `driver.ErrNotFound`。
-  - `cold-reads`：校验 `Discover` 分页可发现种子会话、`CWD` 及一致的 `Namespace`、`Models` 返回非空且无重复的 `[]driver.RouteModel`、可选 `driver.SpanReader.ReadSpans` 与 `ReadHistory` 一致，以及 `ReadHistory`、`Discover`、`Models` 在已取消上下文下返回 `context.Canceled`。
+  - `cold-reads`：校验 `Discover` 分页可发现种子会话、`CWD` 及一致的 `Namespace`、`Models` 返回模型 ID 非空且无重复的 `[]driver.RouteModel`、可选 `driver.SpanReader.ReadSpans` 与 `ReadHistory` 一致，以及 `ReadHistory`、`Discover`、`Models` 在已取消上下文下返回 `context.Canceled`。
   - `write-barrier`：当夹具提供可选的 `Fixture.HoldAck` 门禁时，通过 `drivertest.VerifyWriteBarrier` 在阻塞原生 ACK 的条件下验证 `driver.WriteBarrier.SendWritten` 先于 ACK 关闭 `written`、`Stop` 可在 ACK 到达前执行，且放行 ACK 后返回有效 `Accepted` 回执。
 - **daemon 装配测试：** 使用 [fake.go](../internal/daemon/driver/drivertest/fake.go) 中的可编程内存假驱动验证执行策略、投递回执、空闲回收与交接逻辑，无需拉起真实进程。
 - **边界与分层验证：** 每次新增或重命名后端 kind 时同步运行 `internal/archtest` 与 Web 边界测试；隔离测试环境与分层验证命令见[测试指南](testing.zh-CN.md)。

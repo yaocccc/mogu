@@ -20,7 +20,7 @@ func TestMultiBackendDiscoveryRace(t *testing.T) {
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	first, late := native("n", "first", "/one"), native("n", "new", "/two")
-	d := &scanDriver{page: func(c context.Context, cursor string) (driver.Page, error) {
+	d := &scanDriver{ns: "n", page: func(c context.Context, cursor string) (driver.Page, error) {
 		if cursor == "" {
 			return driver.Page{Entries: []driver.Metadata{first}, Next: "p2"}, nil
 		}

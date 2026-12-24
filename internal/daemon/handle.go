@@ -90,7 +90,11 @@ func (h *handle) reconcileLifecycle() {
 	h.routes.wasBusy = busy
 	if wasBusy && !busy && !h.routes.paused && !h.routes.inFlight() && h.routes.queue.len() > 0 {
 		if h.routes.writer != nil && h.routes.settle == nil {
-			h.beginRouteSettlement(h.routes.writer, driver.NoTurnEvidence)
+			if h.routes.writer.ExecutionPolicy().UnkeyedTurns || h.routes.writer.CanConfirmIdle() {
+				h.beginRouteSettlement(h.routes.writer, driver.NoTurnEvidence)
+			} else {
+				h.pumpRoute()
+			}
 		}
 	}
 	// Once settlement takes over, a later resume must not revive the preview.

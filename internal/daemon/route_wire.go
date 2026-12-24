@@ -169,20 +169,24 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		e = s.index.RecordDraft(openCtx, v.CreationID, i.ID, m)
 		if e == nil {
 			var ready bool
-			// Never publish a storage tip in place of a missing live cursor.
-			if leaf := w.InitialLeaf(); leaf != "" {
-				initial.Through = leaf
-				_, ready, e = store.InspectDraftLeaf(openCtx, key, v.Cwd, leaf)
-				if e != nil {
-					// A disk check can validate ownership, not a missing live leaf.
+			if w.CanInitialLeaf() {
+				// Never publish a storage tip in place of a missing live cursor.
+				if leaf := w.InitialLeaf(); leaf != "" {
+					initial.Through = leaf
+					_, ready, e = store.InspectDraftLeaf(openCtx, key, v.Cwd, leaf)
+					if e != nil {
+						// A disk check can validate ownership, not a missing live leaf.
+						_, _, e = store.InspectDraft(openCtx, key, v.Cwd)
+						ready = false
+					}
+				} else {
 					_, _, e = store.InspectDraft(openCtx, key, v.Cwd)
-					ready = false
+				}
+				if errors.Is(e, io.ErrUnexpectedEOF) {
+					e = nil // an incomplete header cannot authorize a write
 				}
 			} else {
-				_, _, e = store.InspectDraft(openCtx, key, v.Cwd)
-			}
-			if errors.Is(e, io.ErrUnexpectedEOF) {
-				e = nil // an incomplete header cannot authorize a write
+				m, initial, ready, e = liveDraft(openCtx, store, w, v.Cwd)
 			}
 			if e == nil && !ready {
 				h.creation = &sessionCreation{op: v.CreationID, instance: i.ID, cwd: v.Cwd, creator: p,

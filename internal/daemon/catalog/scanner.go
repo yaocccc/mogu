@@ -337,6 +337,9 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		if m.Key.Kind != i.Kind {
 			return errors.New("discovered key has wrong driver kind")
 		}
+		if driverNS == "" || m.Key.Namespace != driverNS {
+			return driver.ErrHistory
+		}
 		if st == nil {
 			return nil
 		}

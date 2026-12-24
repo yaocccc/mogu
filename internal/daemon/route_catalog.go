@@ -220,9 +220,12 @@ func actualRoute(i driver.Instance, provider, model string) string {
 // A live binding may supply a narrower catalog than the cold preview. Always
 // replace that instance's preview, never union it with failed live validation.
 func instanceRoutes(i driver.Instance, models []driver.RouteModel) ([]proto.ModelRoute, error) {
-	var scope string
-	if i.Driver != nil {
-		scope = i.Driver.Namespace()
+	if i.Driver == nil {
+		return nil, fmt.Errorf("backend %s: missing driver", i.ID)
+	}
+	scope := i.Driver.Namespace()
+	if scope == "" {
+		return nil, fmt.Errorf("backend %s: empty namespace", i.ID)
 	}
 	seen := map[string]bool{}
 	rows := make([]proto.ModelRoute, 0, len(models))

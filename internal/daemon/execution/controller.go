@@ -255,6 +255,11 @@ func (s *Session) Answer(ctx context.Context, a driver.Answer) error {
 	return doCapability(s, func(r driver.Responder) error { return r.Answer(ctx, a) })
 }
 
+func (s *Session) CanInitialLeaf() bool {
+	_, ok := s.binding.(driver.InitialLeafProvider)
+	return ok
+}
+
 // InitialLeaf is the native selection confirmed during this acquisition,
 // never a claim that the branch has been persisted.
 func (s *Session) InitialLeaf() string {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,18 +54,27 @@ func (b idleCheckingBinding) ConfirmIdle(ctx context.Context) (bool, error) {
 // interfaces). Tests configure hooks to observe OpenRequest and choose which
 // optional Binding capabilities (if any) are exposed.
 type minimalDriver struct {
-	fake       *drivertest.Fake
-	nsOverride *string
-	wrap       func(driver.Binding) driver.Binding
+	fake *drivertest.Fake
+	wrap func(driver.Binding) driver.Binding
 
-	mu       sync.Mutex
-	requests []driver.OpenRequest
-	bindings []driver.Binding
+	mu         sync.Mutex
+	nsOverride *string
+	requests   []driver.OpenRequest
+	bindings   []driver.Binding
+}
+
+func (d *minimalDriver) setNamespace(ns string) {
+	d.mu.Lock()
+	d.nsOverride = &ns
+	d.mu.Unlock()
 }
 
 func (d *minimalDriver) Namespace() string {
-	if d.nsOverride != nil {
-		return *d.nsOverride
+	d.mu.Lock()
+	override := d.nsOverride
+	d.mu.Unlock()
+	if override != nil {
+		return *override
 	}
 	return d.fake.Namespace()
 }
@@ -166,15 +176,23 @@ func TestBackendContractRegistrationAndNamespace(t *testing.T) {
 		drv := &minimalDriver{fake: fk, nsOverride: &empty}
 		_, w, cwd := startContractDaemon(t, driver.Capabilities{}, drv)
 
+		// Empty namespace must not publish selectable or default routes.
+		pvErr := w.wait(w.send(proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd}), nil)
+		require.That(t, pvErr != nil, "empty namespace published routes")
+
+		// Even if a route was previewed before the namespace became empty,
+		// session.new must reject creation with unverified_identity.
+		drv.setNamespace("real")
 		pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
-		require.That(t, len(pv.Routes) == 2, pv)
+		require.That(t, len(pv.Routes) == 2 && pv.DefaultRoute != "", pv)
+		drv.setNamespace("")
 
 		err := w.wait(w.send(proto.MethodSessionNew, proto.SessionNewParams{
 			Cwd:        cwd,
 			CreationID: "empty-ns",
 			RouteID:    pv.Routes[0].RouteID,
 		}), nil)
-		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "unverified_identity", err)
+		require.That(t, err != nil && err.Code == proto.CodeUnavailable && (err.Reason == "model_catalog_unavailable" || err.Reason == "unverified_identity"), err)
 		require.That(t, fk.Counts().Created == 0 && fk.Counts().Opened == 0, fk.Counts())
 
 		reg, regErr := driver.NewRegistry(driver.Instance{ID: "minimal", Kind: "fake", Driver: drv, Health: driver.Ready})
@@ -237,14 +255,14 @@ func TestBackendContractColdAndLiveCatalog(t *testing.T) {
 	t.Run("live-catalog-failure-never-falls-back-to-cold", func(t *testing.T) {
 		fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "ns-live-fail", RouteModels: contractModels()})
 		liveErr := errors.New("live probe offline")
-		var liveCalls int
+		var liveCalls atomic.Int32
 		drv := &minimalDriver{
 			fake: fk,
 			wrap: func(b driver.Binding) driver.Binding {
 				return liveCatalogBinding{
 					minimalBinding: minimalBinding{b: b},
 					live: func(context.Context, *driver.ModelList) ([]driver.RouteModel, error) {
-						liveCalls++
+						liveCalls.Add(1)
 						return nil, liveErr
 					},
 				}
@@ -273,7 +291,7 @@ func TestBackendContractColdAndLiveCatalog(t *testing.T) {
 			Text:        "must not send",
 		}), nil)
 		require.That(t, submitErr != nil && submitErr.Code == proto.CodeUnavailable && submitErr.Reason == "model_catalog_unavailable", submitErr)
-		require.That(t, liveCalls >= 2 && fk.Counts().NativeSends == 0, liveCalls, fk.Counts())
+		require.That(t, liveCalls.Load() >= 2 && fk.Counts().NativeSends == 0, liveCalls.Load(), fk.Counts())
 	})
 
 	t.Run("live-catalog-narrowing-rejects-cold-only-route", func(t *testing.T) {
@@ -625,5 +643,36 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 		w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
 		w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
 		require.That(t, fk.Counts().Writers == 0, fk.Counts())
+	})
+
+	t.Run("queue-pumps-without-idle-checker-after-dialog", func(t *testing.T) {
+		fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "ns-no-idle", RouteModels: contractModels()})
+		drv := &minimalDriver{fake: fk}
+		_, w, cwd := startContractDaemon(t, driver.Capabilities{}, drv)
+		pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+		route := findRouteByModel(t, pv.Routes, "m1").RouteID
+		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+			Cwd: cwd, CreationID: "c-no-idle", RouteID: route,
+		})
+		h := opened.Session.Session
+		w.snapshot(h)
+
+		// An active dialog makes h.busy() true without an active turn; queuing a
+		// next input and ending the dialog exercises reconcileLifecycle() on a
+		// binding without IdleChecker, which must pump rather than wedge.
+		dlg := &driver.Dialog{ID: "d1", Method: "confirm", Title: "Wait"}
+		require.NoError(t, fk.Emit(drv.lastBinding(), driver.Event{Kind: driver.ApprovalRequested, TurnID: "ext-1", Dialog: dlg}))
+		w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 1 && s.Meta.Status == proto.StatusWaiting })
+
+		queued := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
+			Session: h, RouteID: route, OperationID: "after-dialog", Intent: "next", Text: "dispatch me",
+		})
+		require.That(t, queued.State == "queued" && fk.Counts().NativeSends == 0, queued, fk.Counts())
+
+		require.NoError(t, fk.Emit(drv.lastBinding(), driver.Event{Kind: driver.ApprovalEnded, TurnID: "ext-1", Dialog: dlg}))
+		waitFor(t, 3*time.Second, "queued input dispatched without IdleChecker", func() bool {
+			return callResult[proto.OperationStatus](w, proto.MethodOperationsGet, proto.OperationRef{OperationID: "after-dialog"}).State == "accepted"
+		})
+		require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
 	})
 }

@@ -17,11 +17,17 @@ import (
 // ReadHistory or Open is a test failure (nil receiver), not a silent no-op.
 type scanDriver struct {
 	driver.Driver
+	ns    string
 	page  func(context.Context, string) (driver.Page, error)
 	probe func(context.Context, driver.NativeKey) error
 }
 
-func (d *scanDriver) Namespace() string                                        { return "" }
+func (d *scanDriver) Namespace() string {
+	if d.ns != "" {
+		return d.ns
+	}
+	return "ns"
+}
 func (d *scanDriver) Discover(c context.Context, t string) (driver.Page, error) { return d.page(c, t) }
 func (d *scanDriver) ProbeMetadata(c context.Context, k driver.NativeKey) error { return d.probe(c, k) }
 func scanRegistry(t *testing.T, ds ...*scanDriver) *driver.Registry {
@@ -200,4 +206,33 @@ func TestMultiBackendScannerRecovers(t *testing.T) {
 	wait()
 	x = s.Status()[0]
 	require.That(t, x.Complete && x.State == "available", x)
+}
+
+type nsScanDriver struct {
+	scanDriver
+	ns string
+}
+
+func (d *nsScanDriver) Namespace() string { return d.ns }
+
+func TestScannerRejectsMismatchedOrEmptyNamespace(t *testing.T) {
+	for _, tc := range []struct{ name, driverNS, keyNS string }{
+		{"empty-driver-ns", "", "ns"},
+		{"mismatched-key-ns", "declared", "other"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testStore(t, "")
+			d := &nsScanDriver{
+				ns: tc.driverNS,
+				scanDriver: scanDriver{page: func(context.Context, string) (driver.Page, error) {
+					return driver.Page{Entries: []driver.Metadata{native(tc.keyNS, "a", "/p")}}, nil
+				}},
+			}
+			r, err := driver.NewRegistry(driver.Instance{ID: "inst", Kind: "test", Driver: d})
+			require.NoError(t, err)
+			s := NewScanner(r, st, nil)
+			err = s.scan(t.Context(), r.Instances()[0], nil, func() {})
+			require.That(t, errors.Is(err, driver.ErrHistory) && len(listing(t, st, "", false)) == 0, err)
+		})
+	}
 }

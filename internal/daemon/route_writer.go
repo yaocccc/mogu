@@ -163,7 +163,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.UserUpdated || ev.Kind == driver.HistoryStable || ev.Kind == driver.TurnEnded {
 					h.probeDraft()
 				}
-				if n := h.routes.notice; n != nil {
+				if n := h.routes.notice; n != nil && h.routes.settle == nil {
 					n.observe(ev)
 				}
 				if ev.Kind == driver.TurnStarted || ev.Kind == driver.TurnDiagnostic ||
