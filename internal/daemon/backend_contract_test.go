@@ -529,12 +529,27 @@ func TestBackendContractTurnOutcomesAndQueueProtection(t *testing.T) {
 
 func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 	t.Run("minimal-backend-rejects-unsupported-capabilities-and-reopens-cold", func(t *testing.T) {
+		cwd := t.TempDir()
 		fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "ns-caps", RouteModels: contractModels()})
-		drv := &minimalDriver{fake: fk}
-		f, w, cwd := startContractDaemon(t, driver.Capabilities{}, drv)
-
-		// Seed a cold native session and observe it in the index.
+		// Seed a cold native session before starting the daemon so the initial
+		// scanner pass indexes it deterministically without waiting 60s.
 		key := fk.Seed("seed-1", cwd, "m1", []driver.Record{{ID: "m1", Role: "user", Text: "cold seed"}})
+		drv := &minimalDriver{fake: fk}
+		reg, err := driver.NewRegistry(driver.Instance{
+			ID:     "minimal",
+			Kind:   "fake",
+			Driver: drv,
+			Health: driver.Ready,
+		})
+		require.NoError(t, err)
+		f, _ := recoveryDaemon(t, daemon.Config{
+			Token:       "secret",
+			Cwd:         cwd,
+			StateDir:    filepath.Join(cwd, "state"),
+			Backends:    reg,
+			NoPlanUsage: true,
+		})
+		w := recoveryPeer(t, f)
 		pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 		route := findRouteByModel(t, pv.Routes, "m1").RouteID
 
@@ -675,4 +690,43 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 		})
 		require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
 	})
+
+	t.Run("keyed-minimal-backend-missing-turn-id-fences-unknown", func(t *testing.T) {
+		fk := drivertest.New(drivertest.Config{Kind: "fake", Namespace: "ns-no-turnid", RouteModels: contractModels()})
+		drv := &minimalDriver{
+			fake: fk,
+			wrap: func(b driver.Binding) driver.Binding {
+				return emptyTurnReceiptBinding{minimalBinding: minimalBinding{b: b}}
+			},
+		}
+		_, w, cwd := startContractDaemon(t, driver.Capabilities{}, drv)
+		pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+		route := findRouteByModel(t, pv.Routes, "m1").RouteID
+		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
+			Cwd: cwd, CreationID: "c-no-turnid", RouteID: route,
+		})
+		h := opened.Session.Session
+		w.snapshot(h)
+
+		op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, proto.SubmitParams{
+			Session: h, RouteID: route, OperationID: "missing-turn", Intent: "next", Text: "hello",
+		})
+		require.That(t, op.State == "unknown", op)
+		require.That(t, w.snapshot(h).Meta.QueuePaused, "queue not paused on missing TurnID")
+
+		// Subsequent submit is fenced with reconciliation_required rather than wedged.
+		err := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
+			Session: h, RouteID: route, OperationID: "after-missing-turn", Intent: "next", Text: "blocked",
+		}), nil)
+		require.That(t, err != nil && err.Code == proto.CodeUnavailable && err.Reason == "reconciliation_required", err)
+		require.That(t, fk.Counts().NativeSends == 1, fk.Counts())
+	})
+}
+
+type emptyTurnReceiptBinding struct{ minimalBinding }
+
+func (b emptyTurnReceiptBinding) Send(ctx context.Context, in driver.Input) (driver.Receipt, error) {
+	r, err := b.minimalBinding.Send(ctx, in)
+	r.TurnID = ""
+	return r, err
 }

@@ -403,8 +403,12 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	switch r.State {
 	case driver.Accepted:
 		switch r.Disposition {
-		case driver.Started, driver.Handled:
+		case driver.Handled:
 			return r, err
+		case driver.Started:
+			if r.TurnID != "" || s.policy.UnkeyedTurns && s.CanConfirmIdle() {
+				return r, err
+			}
 		}
 		return driver.Receipt{State: driver.Unknown, AckID: r.AckID}, errors.Join(driver.ErrDeliveryUnknown, err)
 	case driver.Rejected, driver.NotWritten:

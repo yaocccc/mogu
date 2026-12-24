@@ -191,6 +191,11 @@ const (
 	Handled Disposition = "handled" // completed without a turn
 )
 
+// Receipt carries the adapter's delivery evidence for one Send call.
+// When State == Accepted and Disposition == Started, keyed backends (default
+// ExecutionPolicy{UnkeyedTurns: false}) must return a non-empty TurnID matching
+// TurnEnded.TurnID; unkeyed backends (UnkeyedTurns: true) may leave TurnID empty
+// only when pairing admitted TurnStarted/TurnEnded edges and implementing IdleChecker.
 type Receipt struct {
 	State             Delivery
 	Disposition       Disposition

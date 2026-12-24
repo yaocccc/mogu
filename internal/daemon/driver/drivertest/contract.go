@@ -104,8 +104,21 @@ func RunContract(t *testing.T, fixture func(*testing.T) Fixture) {
 		if err != nil || r.State != driver.Accepted {
 			t.Fatalf("send: %v, %v", r.State, err)
 		}
+		unkeyed := false
+		if ep, ok := f.Driver.(driver.ExecutionPolicyProvider); ok {
+			unkeyed = ep.ExecutionPolicy().UnkeyedTurns
+		}
 		switch r.Disposition {
-		case driver.Started, driver.Handled:
+		case driver.Handled:
+		case driver.Started:
+			if !unkeyed && r.TurnID == "" {
+				t.Fatalf("keyed accepted send missing TurnID: %+v", r)
+			}
+			if unkeyed {
+				if _, ok := b.(driver.IdleChecker); !ok {
+					t.Fatal("unkeyed turns require binding to implement driver.IdleChecker")
+				}
+			}
 		default:
 			t.Fatalf("accepted send missing disposition: %+v", r)
 		}
@@ -359,7 +372,14 @@ func VerifyWriteBarrier(ctx context.Context, b driver.Binding, in driver.Input, 
 		return fmt.Errorf("SendWritten after barrier: state=%v err=%v", res.r.State, res.err)
 	}
 	switch res.r.Disposition {
-	case driver.Started, driver.Handled:
+	case driver.Handled:
+		return nil
+	case driver.Started:
+		if res.r.TurnID == "" {
+			if _, ok := b.(driver.IdleChecker); !ok {
+				return fmt.Errorf("accepted SendWritten without TurnID requires driver.IdleChecker: %+v", res.r)
+			}
+		}
 		return nil
 	default:
 		return fmt.Errorf("accepted SendWritten missing disposition: %+v", res.r)
