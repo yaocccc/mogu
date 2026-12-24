@@ -521,7 +521,6 @@ export function openHandoffDraft(init: {
   cwd: string
   projectCwd?: string
   draft: string
-  staged?: Staged
   targetBackend: string
   background?: boolean
 }): Tab {
@@ -538,7 +537,7 @@ export function openHandoffDraft(init: {
   if (init.projectCwd && init.projectCwd !== targetCwd) tab.projectCwd = init.projectCwd
   else delete tab.projectCwd
   tab.draft = init.draft
-  tab.staged = init.staged ? { ...init.staged } : {}
+  tab.staged = {}
   tab.handoffBackend = init.targetBackend
   tab.handoff = true
   tab.unread = !!init.background
@@ -889,13 +888,10 @@ export function setDraft(id: string, text: string): void {
     delete tab.handoff
     delete tab.handoffBackend
     if (isDraft(tab) && !tab.sending && !tab.pending && !tab.receipt) {
-      const hasImages = tab.creationId ? hasCreationImages(tab.creationId) : hasDraftImages()
-      if (!hasImages && (wasHandoff || tab.creationReleased)) {
-        tab.staged = {}
-        if (!tab.creationId && tab.projectCwd) {
-          tab.cwd = tab.projectCwd
-          delete tab.projectCwd
-        }
+      if (tab.creationId && tab.creationReleased && !hasCreationImages(tab.creationId)) tab.staged = {}
+      else if (!tab.creationId && wasHandoff && tab.projectCwd && !hasDraftImages()) {
+        tab.cwd = tab.projectCwd
+        delete tab.projectCwd
       }
     }
   }

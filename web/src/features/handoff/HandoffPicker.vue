@@ -58,7 +58,7 @@ const emptyText = computed(() => {
 function choose(c: HandoffChoice) {
   const cur = tab.value
   emit('close')
-  if (cur && cur.session === props.session) void requestHandoff(cur, c.backendId, catalog.value)
+  if (cur && cur.session === props.session) void requestHandoff(cur, c.backendId)
 }
 function onKey(e: KeyboardEvent) {
   list.value?.onKey(e)

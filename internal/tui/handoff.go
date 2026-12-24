@@ -20,6 +20,20 @@ func (m *Model) openHandoffCommand(arg string) tea.Cmd {
 	return m.openHandoffPicker()
 }
 
+func (m *Model) cannotHandoff(t *tab) string {
+	switch {
+	case m.workspace != nil:
+		return m.tr("Return to the workspace before preparing a handoff", "请先切回工作区后再准备交接")
+	case t.session == "":
+		return m.tr("A draft does not need a handoff; choose the target backend in /model", "草稿无需交接，请直接在 /model 中选择目标后端")
+	case !t.actions().Handoff:
+		return m.handoffReason(proto.HandoffUnsupported, "")
+	case m.conn == nil:
+		return m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送")
+	}
+	return ""
+}
+
 // openHandoffPicker lists other ready backend instances for /handoff; choosing
 // one prepares a sanitized draft via session.handoff and fills the New session
 // draft without modifying the source session.
@@ -28,20 +42,11 @@ func (m *Model) openHandoffPicker() tea.Cmd {
 	if t == nil {
 		return nil
 	}
-	if m.workspace != nil {
-		return m.warn(m.tr("Return to the workspace before preparing a handoff", "请先切回工作区后再准备交接"))
-	}
-	if t.session == "" {
-		return m.warn(m.tr("A draft does not need a handoff; choose the target backend in /model", "草稿无需交接，请直接在 /model 中选择目标后端"))
-	}
 	if t.handoffing {
 		return m.notice(m.tr("Preparing a handoff draft…", "正在准备交接草稿…"))
 	}
-	if !t.actions().Handoff {
-		return m.warn(m.handoffReason(proto.HandoffUnsupported, ""))
-	}
-	if m.conn == nil {
-		return m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
+	if why := m.cannotHandoff(t); why != "" {
+		return m.warn(why)
 	}
 	if pv := m.previews[t.cwd]; pv != nil {
 		return m.showHandoffPicker(t, pv.Routes)
@@ -105,20 +110,11 @@ func (m *Model) requestHandoff(t *tab, targetBackend string) tea.Cmd {
 	if t == nil || t.handoffing {
 		return nil
 	}
-	if m.workspace != nil {
-		return m.warn(m.tr("Return to the workspace before preparing a handoff", "请先切回工作区后再准备交接"))
-	}
-	if t.session == "" {
-		return m.warn(m.tr("A draft does not need a handoff; choose the target backend in /model", "草稿无需交接，请直接在 /model 中选择目标后端"))
-	}
-	if !t.actions().Handoff {
-		return m.warn(m.handoffReason(proto.HandoffUnsupported, ""))
+	if why := m.cannotHandoff(t); why != "" {
+		return m.warn(why)
 	}
 	if targetBackend == "" || targetBackend == t.meta().Source {
 		return m.warn(m.handoffReason(proto.HandoffTargetUnavailable, ""))
-	}
-	if m.conn == nil {
-		return m.warn(m.tr("Not connected to the daemon · request not sent", "未连接 daemon · 请求未发送"))
 	}
 	t.handoffVersion++
 	t.handoffing = true
@@ -141,11 +137,8 @@ func (m *Model) handoffOwner(r request) *tab {
 	return t
 }
 
-func (m *Model) handoffTargetRoute(cwd, fallbackCwd, backendID string) (string, string) {
+func (m *Model) handoffTargetRoute(cwd, backendID string) (string, string) {
 	pv := m.previews[cwd]
-	if pv == nil {
-		pv = m.previews[fallbackCwd]
-	}
 	if pv == nil {
 		return "", ""
 	}
@@ -171,11 +164,7 @@ func (m *Model) applyHandoffDraft(source *tab, v proto.SessionHandoffResult, foc
 	if m.workspace != nil {
 		return m.warn(m.tr("Return to the workspace before preparing a handoff", "请先切回工作区后再准备交接"))
 	}
-	sourceCwd := ""
-	if source != nil {
-		sourceCwd = source.cwd
-	}
-	cwd := cmp.Or(v.Cwd, sourceCwd)
+	cwd := cmp.Or(v.Cwd, source.cwd)
 	project := cmp.Or(v.ProjectCwd, cwd)
 	var projCmd tea.Cmd
 	if project != "" && project != m.opts.Cwd {
@@ -189,17 +178,14 @@ func (m *Model) applyHandoffDraft(source *tab, v proto.SessionHandoffResult, foc
 	nt.draftRoute, nt.draftThinking = "", ""
 	nt.setDraftTarget(project, cwd)
 	nt.handoffBackend = v.TargetBackend
-	if route, thinking := m.handoffTargetRoute(cwd, sourceCwd, v.TargetBackend); route != "" {
-		nt.draftRoute, nt.draftThinking = route, thinking
-	}
 	nt.setDraft(v.Text)
 	nt.handoffDraft = true
 	nt.recall = -1
-	if source != nil && m.byID(source.id) == source && strings.TrimSpace(source.editor.Value()) == "/handoff" {
+	if m.byID(source.id) == source && strings.TrimSpace(source.editor.Value()) == "/handoff" {
 		source.setDraft("")
 	}
 	var preview tea.Cmd
-	if (m.previews[cwd] == nil || nt.draftRoute == "") && m.conn != nil {
+	if route, _ := m.handoffTargetRoute(cwd, v.TargetBackend); route == "" && m.conn != nil {
 		preview = m.requestPreview(cwd)
 	}
 	if focus {

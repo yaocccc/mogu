@@ -377,7 +377,6 @@ describe('native handoff', () => {
     const drafted = store.openHandoffDraft({
       cwd: '/project',
       draft: handoffText,
-      staged: { routeId: target.routeId, thinking: 'high' },
       targetBackend: target.backendId,
     })
     expect(drafted).toBe(fresh)
@@ -386,7 +385,7 @@ describe('native handoff', () => {
     expect(drafted.creationId).toBeUndefined()
     expect(drafted.draft).toBe(handoffText)
     expect(composer.attachments[drafted.id] ?? []).toEqual([])
-    expect(drafted.staged).toEqual({ routeId: target.routeId, thinking: 'high' })
+    expect(drafted.staged).toEqual({})
     expect(drafted.handoffBackend).toBe(target.backendId)
     expect(drafted.handoff).toBe(true)
     expect(tab.draft).toBe('source unsent')
@@ -405,27 +404,24 @@ describe('native handoff', () => {
     expect(sourceStatus.text()).not.toContain('Open handoff draft')
     sourceStatus.unmount()
 
-    // Clearing the draft text resets handoff metadata, auto-staged route, and hasWorkspaceDraft.
+    // Clearing the draft text resets handoff metadata and hasWorkspaceDraft.
     expect(store.hasWorkspaceDraft.value).toBe(true)
     store.setDraft(drafted.id, '')
     expect(drafted.handoff).toBeUndefined()
     expect(drafted.handoffBackend).toBeUndefined()
-    expect(drafted.staged).toEqual({})
     expect(store.hasDraftInput()).toBe(false)
     expect(store.hasWorkspaceDraft.value).toBe(false)
   })
 
-  it('drops legacy standalone handoff creations from storage and cleans up emptied released creations', async () => {
+  it('drops empty released creations from storage and cleans up emptied released creations on switch', async () => {
     const first = await setup()
     const key = storageKey('daemon', URL, 'views:v3')
     localStorage.setItem(key, JSON.stringify({
       v: 3,
       drafts: {},
       creations: [
-        { cwd: '/project', id: 'draft-legacy-1', handoffBackend: target.backendId, released: true, data: { draft: '# Conversation Handoff\n\nold', handoff: true, staged: { routeId: target.routeId }, at: 1 } },
-        { cwd: '/project', id: 'draft-legacy-2', released: true, data: { draft: '# Conversation Handoff\n\nrewritten', handoff: true, staged: { routeId: target.routeId }, at: 2 } },
-        { cwd: '/project', id: 'draft-empty-3', released: true, data: { draft: '', staged: { routeId: target.routeId }, at: 3 } },
-        { cwd: '/project', id: 'real-creation-1', released: true, data: { draft: 'still has text', staged: { routeId: source.routeId }, at: 4 } },
+        { cwd: '/project', id: 'draft-empty', released: true, data: { draft: '', staged: { routeId: target.routeId }, at: 1 } },
+        { cwd: '/project', id: 'real-creation-1', released: true, data: { draft: 'still has text', staged: { routeId: source.routeId }, at: 2 } },
       ],
     }))
     first.connection.disconnect()
@@ -435,15 +431,11 @@ describe('native handoff', () => {
     const fresh = reloaded.store.newDraft('/project')
     const status = await mountRouteStatus(fresh)
     expect(status.text()).toContain('real-creation-1')
-    expect(status.text()).not.toContain('draft-legacy-1')
-    expect(status.text()).not.toContain('draft-legacy-2')
-    expect(status.text()).not.toContain('draft-empty-3')
+    expect(status.text()).not.toContain('draft-empty')
 
-    // Clearing the remaining released creation and switching away removes its empty shell.
     const real = reloaded.store.sessions.tabs.find(t => t.creationId === 'real-creation-1')!
     reloaded.store.activate(real.id)
     reloaded.store.setDraft(real.id, '')
-    expect(real.staged).toEqual({})
     reloaded.store.activate(fresh.id)
     expect(reloaded.store.sessions.tabs.some(t => t.creationId === 'real-creation-1')).toBe(false)
     await flush()
@@ -457,7 +449,6 @@ describe('native handoff', () => {
     first.store.openHandoffDraft({
       cwd: '/project',
       draft: handoffText,
-      staged: { routeId: target.routeId, thinking: 'high' },
       targetBackend: target.backendId,
     })
     first.connection.disconnect()
@@ -526,7 +517,6 @@ describe('native handoff', () => {
     const drafted = store.openHandoffDraft({
       cwd: '/project',
       draft: handoffText,
-      staged: { routeId: target.routeId },
       targetBackend: target.backendId,
       background: true,
     })
@@ -543,7 +533,6 @@ describe('native handoff', () => {
     const drafted = first.store.openHandoffDraft({
       cwd: '/project',
       draft: handoffText,
-      staged: { routeId: target.routeId, thinking: 'high' },
       targetBackend: target.backendId,
     })
 

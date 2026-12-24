@@ -5,15 +5,13 @@ import {
   HandoffReasons,
   Methods,
   type ModelRoute,
-  type ModelsPreviewResult,
   type SessionHandoffParams,
   type SessionHandoffResult,
 } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
-import { disambiguateLabels, preferredThinking, routeLabel as oneLine } from '@/stores/routes'
+import { disambiguateLabels, routeLabel as oneLine } from '@/stores/routes'
 import { activeTab, getTab, hasDraftInput, openHandoffDraft, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
-import type { Staged } from '@/stores/sessionViews'
 import { openLayer, toast } from '@/stores/ui'
 import { pinned } from '@/stores/workspace'
 import { ConfirmDialog } from '@/ui'
@@ -103,20 +101,6 @@ export function handoffChoices(routes: ModelRoute[], sourceBackend = ''): Handof
   return out
 }
 
-/** Picks the initial route and preferred thinking level on the destination backend. */
-export function pickHandoffRoute(catalog: ModelsPreviewResult | null | undefined, targetBackend: string): Staged | undefined {
-  const routes = catalog?.routes ?? []
-  if (!routes.length || !targetBackend) return undefined
-  let route: ModelRoute | undefined
-  if (catalog?.defaultRoute) {
-    route = routes.find(r => r.routeId === catalog.defaultRoute && r.available && r.backendId === targetBackend)
-  }
-  route ??= routes.find(r => r.available && r.backendId === targetBackend)
-  if (!route) return undefined
-  const thinking = preferredThinking(route)
-  return thinking ? { routeId: route.routeId, thinking } : { routeId: route.routeId }
-}
-
 export interface HandoffDeps {
   call: (method: typeof Methods.SessionHandoff, params: SessionHandoffParams) => Promise<SessionHandoffResult>
   online: () => boolean
@@ -151,9 +135,9 @@ const realDeps: HandoffDeps = {
 export async function requestHandoff(
   tab: Tab,
   targetBackend: string,
-  catalog?: ModelsPreviewResult | null,
-  deps: HandoffDeps = realDeps,
+  overrides?: Partial<HandoffDeps>,
 ): Promise<SessionHandoffResult | null> {
+  const deps = overrides ? { ...realDeps, ...overrides } : realDeps
   const refuse = (level: 'info' | 'warning', text: string) => {
     deps.notify(level, text)
     return null
@@ -176,28 +160,24 @@ export async function requestHandoff(
     if (!v?.targetBackend || v.targetBackend !== targetBackend || !v.text?.trim()) {
       return refuse('warning', handoffReasonText(HandoffReasons.Unverified))
     }
-    const staged = pickHandoffRoute(catalog, v.targetBackend)
     const background = activeTab.value !== current
     const apply = (bg: boolean) => {
       if (pinned.value) {
         deps.notify('warning', t('Return to the workspace before preparing a handoff', '请先切回工作区后再准备交接'))
         return
       }
-      deps.openDraft({ cwd: v.cwd || current.cwd, projectCwd: v.projectCwd, draft: v.text, staged, targetBackend: v.targetBackend, background: bg })
+      deps.openDraft({ cwd: v.cwd || current.cwd, projectCwd: v.projectCwd, draft: v.text, targetBackend: v.targetBackend, background: bg })
       if (getTab(id) === current && current.draft.trim() === '/handoff') setDraft(current.id, '')
-      if (bg) {
-        deps.notify('info', t('Handoff draft ready in New session · open it when ready', '交接草稿已准备在「新会话」中 · 切换后可核对发送'))
-      } else {
-        deps.notify('success', t('Handoff draft ready · review and send explicitly when ready', '交接草稿已准备 · 请核对后手动发送'))
-      }
+      deps.notify(
+        bg ? 'info' : 'success',
+        bg
+          ? t('Handoff draft ready in New session · open it when ready', '交接草稿已准备在「新会话」中 · 切换后可核对发送')
+          : t('Handoff draft ready · review and send explicitly when ready', '交接草稿已准备 · 请核对后手动发送'),
+      )
     }
-    if (!deps.hasDraft()) {
-      apply(background)
-    } else if (background) {
-      deps.notify('warning', t('New session already has an unsent draft · handoff not applied', '「新会话」已有未发送草稿 · 未覆盖交接草稿'))
-    } else {
-      deps.confirmOverwrite(() => apply(false))
-    }
+    if (!deps.hasDraft()) apply(background)
+    else if (background) deps.notify('warning', t('New session already has an unsent draft · handoff not applied', '「新会话」已有未发送草稿 · 未覆盖交接草稿'))
+    else deps.confirmOverwrite(() => apply(false))
     return v
   } catch (e) {
     if (owner()) {

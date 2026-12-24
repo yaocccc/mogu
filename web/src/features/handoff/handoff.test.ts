@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { MoguError } from '@/protocol/errors'
-import { Codes, HandoffReasons, Methods, type ModelRoute, type ModelsPreviewResult, type SessionHandoffResult } from '@/protocol/types'
+import { Codes, HandoffReasons, Methods, type ModelRoute, type SessionHandoffResult } from '@/protocol/types'
 import { findCommand, runCommand } from '@/ext'
 import { closeLayer, ui } from '@/stores/ui'
 import { install } from './index'
@@ -15,7 +15,6 @@ import {
   handoffFailureText,
   handoffReasonText,
   handoffing,
-  pickHandoffRoute,
   requestHandoff,
   type HandoffDeps,
 } from './handoff'
@@ -44,14 +43,6 @@ const routeB: ModelRoute = {
   available: true,
   images: true,
   thinking: ['low', 'high'],
-}
-
-const catalog: ModelsPreviewResult = {
-  defaultRoute: routeB.routeId,
-  routes: [routeA, routeB],
-  current: { id: 'm1' },
-  thinking: '',
-  models: [],
 }
 
 function addTab(over: Partial<Tab> = {}): Tab {
@@ -136,15 +127,14 @@ describe('explicit handoff', () => {
     expect(handoffChoices([dupA, dupB, unavail], 'alpha')).toEqual([
       { backendId: 'beta', label: 'Shared (beta)', detail: 'prov · m2' },
     ])
-    expect(pickHandoffRoute(catalog, 'beta')).toEqual({ routeId: routeB.routeId, thinking: 'high' })
   })
 
-  test('requests read-only session.handoff and opens an independent draft without touching the source', async () => {
+  test('requests read-only session.handoff and fills New draft without touching the source', async () => {
     const tab = addTab()
     sessions.activeId = tab.id
     const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nhello\n\n## Current Request\n\n'
     const d = deps(async () => ({ targetBackend: 'beta', cwd: '/project', text: handoffText }))
-    const res = await requestHandoff(tab, 'beta', catalog, d)
+    const res = await requestHandoff(tab, 'beta', d)
     expect(res).toEqual({ targetBackend: 'beta', cwd: '/project', text: handoffText })
     expect(d.call).toHaveBeenCalledWith(Methods.SessionHandoff, {
       session: 'S1',
@@ -155,7 +145,6 @@ describe('explicit handoff', () => {
       cwd: '/project',
       projectCwd: undefined,
       draft: handoffText,
-      staged: { routeId: routeB.routeId, thinking: 'high' },
       targetBackend: 'beta',
       background: false,
     })
@@ -170,15 +159,15 @@ describe('explicit handoff', () => {
 
     const tab = addTab()
     const same = deps(async () => ({ targetBackend: 'alpha', cwd: '/project', text: 'x' }))
-    expect(await requestHandoff(tab, 'alpha', catalog, same)).toBeNull()
+    expect(await requestHandoff(tab, 'alpha', same)).toBeNull()
     expect(same.call).not.toHaveBeenCalled()
 
     const offline = { ...deps(async () => ({ targetBackend: 'beta', cwd: '/project', text: 'x' })), online: () => false }
-    expect(await requestHandoff(tab, 'beta', catalog, offline)).toBeNull()
+    expect(await requestHandoff(tab, 'beta', offline)).toBeNull()
     expect(offline.call).not.toHaveBeenCalled()
 
     const busy = deps(async () => { throw new MoguError(Codes.Unavailable, 'session busy', { reason: HandoffReasons.Busy }) })
-    expect(await requestHandoff(tab, 'beta', catalog, busy)).toBeNull()
+    expect(await requestHandoff(tab, 'beta', busy)).toBeNull()
     expect(busy.openDraft).not.toHaveBeenCalled()
     expect(busy.notify).toHaveBeenCalledWith('error', expect.stringMatching(/current turn/))
     expect(tab.draft).toBe('keep source draft')
@@ -203,7 +192,7 @@ describe('explicit handoff', () => {
     const tab = addTab()
     let finish!: (v: SessionHandoffResult) => void
     const d = deps(() => new Promise<SessionHandoffResult>(r => { finish = r }))
-    const pending = requestHandoff(tab, 'beta', catalog, d)
+    const pending = requestHandoff(tab, 'beta', d)
     tab.snapshot!.meta.actions = { handoff: false }
     finish({ targetBackend: 'beta', cwd: '/project', text: '# Conversation Handoff\n\nbody' })
     expect(await pending).toBeNull()
@@ -215,7 +204,7 @@ describe('explicit handoff', () => {
     const tab = addTab()
     sessions.activeId = tab.id
     const d = deps(async () => ({ targetBackend: 'gamma', cwd: '/project', text: '# Conversation Handoff\n\nbody' }))
-    expect(await requestHandoff(tab, 'beta', catalog, d)).toBeNull()
+    expect(await requestHandoff(tab, 'beta', d)).toBeNull()
     expect(d.openDraft).not.toHaveBeenCalled()
     expect(d.notify).toHaveBeenCalledWith('warning', expect.stringMatching(/consistent history snapshot/))
   })
@@ -226,7 +215,7 @@ describe('explicit handoff', () => {
     sessions.activeId = tab.id
     let finish!: (v: SessionHandoffResult) => void
     const d = deps(() => new Promise<SessionHandoffResult>(r => { finish = r }))
-    const pending = requestHandoff(tab, 'beta', catalog, d)
+    const pending = requestHandoff(tab, 'beta', d)
 
     // User switches to another tab before daemon replies.
     sessions.activeId = other.id
@@ -243,7 +232,7 @@ describe('explicit handoff', () => {
 
     // User switches to Home before daemon replies.
     sessions.activeId = tab.id
-    const pendingHome = requestHandoff(tab, 'beta', catalog, d)
+    const pendingHome = requestHandoff(tab, 'beta', d)
     sessions.activeId = ''
     finish({ targetBackend: 'beta', cwd: '/project', text: handoffText })
     expect(await pendingHome).not.toBeNull()
@@ -251,33 +240,41 @@ describe('explicit handoff', () => {
     expect(d.openDraft).toHaveBeenLastCalledWith(expect.objectContaining({ background: true }))
   })
 
-  test('prompts before overwriting an existing draft and supports cancel or overwrite', async () => {
+  test('prompts with ConfirmDialog (defaulting to Cancel) before overwriting an existing draft', async () => {
     const tab = addTab({ draft: '/handoff' })
     sessions.activeId = tab.id
     const handoffText = '# Conversation Handoff\n\n## Current Request\n\n'
-    let onConfirm: (() => void) | undefined
-    const d = deps(async () => ({ targetBackend: 'beta', cwd: '/project', text: handoffText }), {
-      hasDraft: () => true,
-      confirmOverwrite: vi.fn((cb: () => void) => { onConfirm = cb }),
-    })
+    const openDraft = vi.fn(() => ({ id: 'draft-1' }) as Tab)
+    const notify = vi.fn(() => '')
+    const callMock = vi.fn(async () => ({ targetBackend: 'beta', cwd: '/project', text: handoffText }))
 
-    expect(await requestHandoff(tab, 'beta', catalog, d)).not.toBeNull()
-    expect(d.confirmOverwrite).toHaveBeenCalledTimes(1)
-    expect(d.openDraft).not.toHaveBeenCalled()
+    expect(await requestHandoff(tab, 'beta', { call: callMock, online: () => true, openDraft, hasDraft: () => true, notify })).not.toBeNull()
+    const { ConfirmDialog } = await import('@/ui')
+    const { mount } = await import('@vue/test-utils')
+    const layer = ui.layers.at(-1)!
+    expect(layer.component).toBe(ConfirmDialog)
+    expect(layer.props).toMatchObject({ defaultCancel: true, confirm: 'Overwrite' })
+    expect(openDraft).not.toHaveBeenCalled()
     expect(tab.draft).toBe('/handoff')
 
-    // User chooses overwrite -> fills New draft and clears bare /handoff on source.
-    onConfirm!()
-    expect(d.openDraft).toHaveBeenCalledWith({
+    const w1 = mount(ConfirmDialog, { props: layer.props as never })
+    await w1.get('[data-testid="confirm-cancel"]').trigger('click')
+    expect(openDraft).not.toHaveBeenCalled()
+    expect(tab.draft).toBe('/handoff')
+    w1.unmount()
+
+    const w2 = mount(ConfirmDialog, { props: layer.props as never })
+    await w2.get('[data-testid="confirm-yes"]').trigger('click')
+    expect(openDraft).toHaveBeenCalledWith({
       cwd: '/project',
       projectCwd: undefined,
       draft: handoffText,
-      staged: { routeId: routeB.routeId, thinking: 'high' },
       targetBackend: 'beta',
       background: false,
     })
     expect(tab.draft).toBe('')
-    expect(d.notify).toHaveBeenCalledWith('success', expect.stringMatching(/Handoff draft ready/))
+    expect(notify).toHaveBeenCalledWith('success', expect.stringMatching(/Handoff draft ready/))
+    w2.unmount()
   })
 
   test('does not overwrite or prompt when a late handoff arrives while another draft exists in background', async () => {
@@ -289,7 +286,7 @@ describe('explicit handoff', () => {
       hasDraft: () => true,
       confirmOverwrite: vi.fn(),
     })
-    const pending = requestHandoff(tab, 'beta', catalog, d)
+    const pending = requestHandoff(tab, 'beta', d)
     sessions.activeId = other.id
     finish({ targetBackend: 'beta', cwd: '/project', text: '# Conversation Handoff\n\n## Current Request\n\n' })
     expect(await pending).not.toBeNull()
@@ -304,56 +301,8 @@ describe('explicit handoff', () => {
     pinned.value = { url: 'ws://other', hasDraft: false } as never
     expect(cannotHandoff(tab)).toMatch(/workspace/i)
     const d = deps(async () => ({ targetBackend: 'beta', cwd: '/project', text: 'x' }))
-    expect(await requestHandoff(tab, 'beta', catalog, d)).toBeNull()
+    expect(await requestHandoff(tab, 'beta', d)).toBeNull()
     expect(d.call).not.toHaveBeenCalled()
-  })
-
-  test('opens ConfirmDialog with Cancel focused by default when using real confirmOverwrite', async () => {
-    const tab = addTab({ draft: '/handoff' })
-    sessions.activeId = tab.id
-    const handoffText = '# Conversation Handoff\n\n## Current Request\n\n'
-    const openDraft = vi.fn(() => ({ id: 'draft-1' }) as Tab)
-    const notify = vi.fn(() => '')
-    const callMock = vi.fn(async () => ({ targetBackend: 'beta', cwd: '/project', text: handoffText }))
-    // Mount real default confirmOverwrite via openLayer by letting requestHandoff use realDeps's confirmOverwrite:
-    const { ConfirmDialog } = await import('@/ui')
-    const { openLayer } = await import('@/stores/ui')
-    const { mount } = await import('@vue/test-utils')
-    const d: HandoffDeps = {
-      call: callMock,
-      online: () => true,
-      openDraft,
-      hasDraft: () => true,
-      confirmOverwrite: onConfirm => {
-        openLayer(ConfirmDialog, {
-          title: 'Overwrite existing draft?',
-          message: 'New session already has an unsent draft. Replace it with the handoff draft?',
-          confirm: 'Overwrite',
-          defaultCancel: true,
-          run: onConfirm,
-        })
-      },
-      notify,
-    }
-    expect(await requestHandoff(tab, 'beta', catalog, d)).not.toBeNull()
-    const layer = ui.layers.at(-1)!
-    expect(layer.component).toBe(ConfirmDialog)
-    expect(layer.props).toMatchObject({ defaultCancel: true, confirm: 'Overwrite' })
-
-    // Clicking Cancel closes without overwriting.
-    const w1 = mount(ConfirmDialog, { props: layer.props as never })
-    await w1.get('[data-testid="confirm-cancel"]').trigger('click')
-    expect(w1.emitted('close')).toHaveLength(1)
-    expect(openDraft).not.toHaveBeenCalled()
-    expect(tab.draft).toBe('/handoff')
-    w1.unmount()
-
-    // Clicking Overwrite applies the handoff draft and clears bare /handoff on source.
-    const w2 = mount(ConfirmDialog, { props: layer.props as never })
-    await w2.get('[data-testid="confirm-yes"]').trigger('click')
-    expect(openDraft).toHaveBeenCalledTimes(1)
-    expect(tab.draft).toBe('')
-    w2.unmount()
   })
 
   test('rejects /handoff with extra arguments or multiline text', () => {
