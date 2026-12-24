@@ -12,6 +12,7 @@ assert path.is_relative_to(Path(os.environ['MOGU_TEST_DIR']).resolve(strict=True
 assert path.stat().st_size == 0
 sid = str(uuid.uuid4())
 model = dict(provider='test', id='fixture-model')
+thinking = ""
 entries = []
 pending = None
 streaming = threading.Event()
@@ -60,8 +61,14 @@ for line in sys.stdin:
     q = json.loads(line)
     typ = q['type']
     if typ == 'get_state':
-        ack(q, sessionFile=str(path), sessionId=sid, cwd=os.getcwd(), model=model, thinkingLevel="",
+        ack(q, sessionFile=str(path), sessionId=sid, cwd=os.getcwd(), model=model, thinkingLevel=thinking,
             pendingMessageCount=0, isStreaming=streaming.is_set(), isCompacting=False)
+    elif typ == 'set_model':
+        model = dict(provider=q['provider'], id=q['modelId'])
+        ack(q, model=model)
+    elif typ == 'set_thinking_level':
+        thinking = q['level']
+        ack(q)
     elif typ == 'get_commands':
         ack(q, commands=[])
     elif typ == 'abort' and os.getenv('MOGU_TEST_REJECT_ABORT') == '1':

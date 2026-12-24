@@ -23,6 +23,12 @@ func cloneInput(in driver.Input) driver.Input {
 }
 func (f *Fake) Namespace() string { return f.cfg.Namespace }
 func (b *binding) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
+	b.f.mu.Lock()
+	closed := b.s.writer != b
+	b.f.mu.Unlock()
+	if closed {
+		return nil, driver.ErrClosed
+	}
 	return b.f.Models(ctx, "")
 }
 func (f *Fake) Dispatches() []driver.Input {

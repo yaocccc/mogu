@@ -109,8 +109,6 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	if e != nil {
 		return proto.SessionOpened{}, e
 	}
-	primary, _, ok := s.primaryFileInstance()
-	isPrimary := ok && i.ID == primary.ID
 	store, _ := i.Driver.(driver.DraftStore)
 	d, e := s.index.BeginClientCreate(p.ctx, catalog.Intent{OperationID: v.CreationID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ProjectCWD: v.ProjectCwd, ReservedPath: path}, clientCreateRequest(v))
 	if e != nil {
@@ -127,22 +125,24 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	defer cancel()
 	h.routes.trustDir = s.bindTrustDirectory(i.ID, v.Cwd)
 	var recordLease func(string) error
+	var checkDiscard func() error
 	if path != "" && store != nil {
 		recordLease = func(tag string) error {
 			return s.index.RecordCreateLease(openCtx, v.CreationID, path, tag)
 		}
+		checkDiscard = func() error {
+			return s.index.CheckDraftDiscard(openCtx, v.CreationID)
+		}
 	}
 	req := driver.OpenRequest{
 		CWD: v.Cwd, Epoch: epoch, CreatePath: path, RecordLease: recordLease,
-		AutoTitle: true, HasAlias: h.routes.aliased.Load,
+		CheckDiscard:    checkDiscard,
+		InitialModel:    driver.Model{Provider: r.Provider, ID: r.Model},
+		InitialThinking: v.Thinking,
+		AutoTitle:       true, HasAlias: h.routes.aliased.Load,
 		DisabledTools: disabled,
 		NewToolUsage:  s.plugins.newToolUsage(i.Kind),
 		IssueMCP:      s.mcp.issue,
-	}
-	if isPrimary {
-		req.InitialModel = driver.Model{Provider: r.Provider, ID: r.Model}
-		req.InitialThinking = v.Thinking
-		req.CheckDiscard = func() error { return s.index.CheckDraftDiscard(openCtx, v.CreationID) }
 	}
 	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, req)
 	if e != nil {
@@ -169,24 +169,20 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		e = s.index.RecordDraft(openCtx, v.CreationID, i.ID, m)
 		if e == nil {
 			var ready bool
-			if req.InitialModel.ID != "" {
-				// Never publish a storage tip in place of a missing live cursor.
-				if leaf := w.InitialLeaf(); leaf != "" {
-					initial.Through = leaf
-					_, ready, e = store.InspectDraftLeaf(openCtx, key, v.Cwd, leaf)
-					if e != nil {
-						// A disk check can validate ownership, not a missing live leaf.
-						_, _, e = store.InspectDraft(openCtx, key, v.Cwd)
-						ready = false
-					}
-				} else {
+			// Never publish a storage tip in place of a missing live cursor.
+			if leaf := w.InitialLeaf(); leaf != "" {
+				initial.Through = leaf
+				_, ready, e = store.InspectDraftLeaf(openCtx, key, v.Cwd, leaf)
+				if e != nil {
+					// A disk check can validate ownership, not a missing live leaf.
 					_, _, e = store.InspectDraft(openCtx, key, v.Cwd)
-				}
-				if errors.Is(e, io.ErrUnexpectedEOF) {
-					e = nil // an incomplete header cannot authorize a write
+					ready = false
 				}
 			} else {
-				m, initial, ready, e = liveDraft(openCtx, store, w, v.Cwd)
+				_, _, e = store.InspectDraft(openCtx, key, v.Cwd)
+			}
+			if errors.Is(e, io.ErrUnexpectedEOF) {
+				e = nil // an incomplete header cannot authorize a write
 			}
 			if e == nil && !ready {
 				h.creation = &sessionCreation{op: v.CreationID, instance: i.ID, cwd: v.Cwd, creator: p,
