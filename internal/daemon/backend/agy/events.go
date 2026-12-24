@@ -510,7 +510,9 @@ func extractContentText(raw json.RawMessage) string {
 	return ""
 }
 
-func extractToolArgs(rawInput json.RawMessage, locations []struct{ Path string `json:"path"` }) json.RawMessage {
+func extractToolArgs(rawInput json.RawMessage, locations []struct {
+	Path string `json:"path"`
+}) json.RawMessage {
 	if clean := store.SanitizeJSON(rawInput, 64<<10); len(clean) > 0 {
 		trimmed := strings.TrimSpace(string(clean))
 		if trimmed != "" && trimmed != "null" && trimmed != "{}" {

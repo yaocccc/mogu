@@ -32,14 +32,14 @@ type binding struct {
 	closingCh chan struct{}
 	pumpDone  chan struct{}
 
-	mu           sync.Mutex
-	closed       bool
-	activeOp     string
-	proj         *turnProjector
-	dialogs      map[string]*pendingDialog
-	nextDialog   uint64
-	handledSeq   uint64
-	handledCh    chan struct{}
+	mu         sync.Mutex
+	closed     bool
+	activeOp   string
+	proj       *turnProjector
+	dialogs    map[string]*pendingDialog
+	nextDialog uint64
+	handledSeq uint64
+	handledCh  chan struct{}
 
 	turnWG    sync.WaitGroup
 	closeOnce sync.Once
@@ -145,7 +145,7 @@ func (b *binding) emit(ev driver.Event) bool {
 	}
 }
 
-func (b *binding) Source() driver.Source      { return b.src }
+func (b *binding) Source() driver.Source       { return b.src }
 func (b *binding) Events() <-chan driver.Event { return b.events }
 
 func (b *binding) isClosed() bool {

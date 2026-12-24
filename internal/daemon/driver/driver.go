@@ -248,7 +248,7 @@ type Event struct {
 	Seq                               uint64
 	Kind                              EventKind
 	TurnID, OperationID, ItemID, Text string
-	FallbackName         bool // NameUpdated from automatic naming; never supersedes an alias
+	FallbackName                      bool // NameUpdated from automatic naming; never supersedes an alias
 	// Outcome is the structured terminal verdict at TurnEnded (TurnCompleted,
 	// TurnFailed, TurnInterrupted, or NoTurnEvidence when evidence is
 	// insufficient). Text is display/diagnostic metadata only and never decides

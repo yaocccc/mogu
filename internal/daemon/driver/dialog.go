@@ -73,12 +73,12 @@ func ValidQuestionReply(form *view.Questionnaire, page *int, a *view.QuestionAns
 type Answer struct {
 	Source                          Source
 	ID, TurnID, OperationID, ItemID string
-	Value              *string
-	Answer             *view.QuestionAnswer
-	Page               *int
-	Confirmed          *bool
-	Cancelled          bool
-	ApproveOnce        bool // only for CanApproveOnce; the actor owns any continuing trust
+	Value                           *string
+	Answer                          *view.QuestionAnswer
+	Page                            *int
+	Confirmed                       *bool
+	Cancelled                       bool
+	ApproveOnce                     bool // only for CanApproveOnce; the actor owns any continuing trust
 }
 
 // ErrAnswerNotWritten may be returned ONLY if definitely not written and
