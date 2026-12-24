@@ -485,3 +485,61 @@ func TestNamedExecutionCapabilities(t *testing.T) {
 	})
 	require.That(t, err == nil && tb.gotOp == "op-2" && tb.gotTurn == "turn-2", err, tb.gotOp, tb.gotTurn)
 }
+
+type customReceiptBinding struct {
+	driver.Binding
+	receipt driver.Receipt
+}
+
+func (b customReceiptBinding) Send(context.Context, driver.Input) (driver.Receipt, error) {
+	return b.receipt, nil
+}
+
+type customReceiptIdleBinding struct {
+	customReceiptBinding
+}
+
+func (customReceiptIdleBinding) ConfirmIdle(context.Context) (bool, error) { return true, nil }
+
+func TestSendCorrelationContract(t *testing.T) {
+	f := drivertest.New(drivertest.Config{})
+	var c execution.Controller
+
+	// Keyed backend returning Accepted+Started without TurnID must fail closed to Unknown.
+	keyedNoTurn := open(t, &c, registry(t, wrap{f, func(b driver.Binding) driver.Binding {
+		return customReceiptBinding{Binding: b, receipt: driver.Receipt{State: driver.Accepted, Disposition: driver.Started}}
+	}}), 1)
+	r, err := keyedNoTurn.Send(t.Context(), driver.Input{OperationID: "op-1", Text: "hi"})
+	require.That(t, r.State == driver.Unknown && errors.Is(err, driver.ErrDeliveryUnknown), r, err)
+	require.NoError(t, keyedNoTurn.Close())
+
+	// Keyed backend returning Accepted+Handled without TurnID is valid (completes without a turn).
+	keyedHandled := open(t, &c, registry(t, wrap{f, func(b driver.Binding) driver.Binding {
+		return customReceiptBinding{Binding: b, receipt: driver.Receipt{State: driver.Accepted, Disposition: driver.Handled}}
+	}}), 2)
+	r, err = keyedHandled.Send(t.Context(), driver.Input{OperationID: "op-2", Text: "/cmd"})
+	require.That(t, err == nil && r.State == driver.Accepted && r.Disposition == driver.Handled, r, err)
+	require.NoError(t, keyedHandled.Close())
+
+	// UnkeyedTurns without IdleChecker lacks required settlement proof -> Unknown.
+	unkeyedNoIdle := open(t, &c, registry(t, &policyDriver{
+		Driver: wrap{f, func(b driver.Binding) driver.Binding {
+			return customReceiptBinding{Binding: b, receipt: driver.Receipt{State: driver.Accepted, Disposition: driver.Started}}
+		}},
+		policy: driver.ExecutionPolicy{UnkeyedTurns: true},
+	}), 3)
+	r, err = unkeyedNoIdle.Send(t.Context(), driver.Input{OperationID: "op-3", Text: "hi"})
+	require.That(t, r.State == driver.Unknown && errors.Is(err, driver.ErrDeliveryUnknown), r, err)
+	require.NoError(t, unkeyedNoIdle.Close())
+
+	// UnkeyedTurns with IdleChecker may omit TurnID.
+	unkeyedWithIdle := open(t, &c, registry(t, &policyDriver{
+		Driver: wrap{f, func(b driver.Binding) driver.Binding {
+			return customReceiptIdleBinding{customReceiptBinding{Binding: b, receipt: driver.Receipt{State: driver.Accepted, Disposition: driver.Started}}}
+		}},
+		policy: driver.ExecutionPolicy{UnkeyedTurns: true},
+	}), 4)
+	r, err = unkeyedWithIdle.Send(t.Context(), driver.Input{OperationID: "op-4", Text: "hi"})
+	require.That(t, err == nil && r.State == driver.Accepted && r.Disposition == driver.Started && r.TurnID == "", r, err)
+	require.NoError(t, unkeyedWithIdle.Close())
+}
