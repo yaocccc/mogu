@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,8 +40,10 @@ type Factory struct {
 	// Tools lists disableable names; suggestions only when CustomNames is true.
 	Tools        []string
 	CustomNames  bool
+	toolsEnabled func(driver.Driver) bool // optional per-instance opt-in
 	Kind, Name   string
 	Implicit     bool
+	order        int // optional factory order for discovery and the numbered init menu
 	Detect       func() (bin string, found bool)
 	Capabilities driver.Capabilities
 	Projection   Projection
@@ -49,6 +52,12 @@ type Factory struct {
 	configure    func(Options) (Result, error)
 	storage      func(driver.Driver) Storage
 	Check        func(driver.Driver) (bool, string)
+}
+
+// ToolsEnabled gates current settings and writer snapshots, not the validity
+// of preferences saved when an instance had different local configuration.
+func (f Factory) ToolsEnabled(d driver.Driver) bool {
+	return (f.CustomNames || len(f.Tools) != 0) && (f.toolsEnabled == nil || f.toolsEnabled(d))
 }
 
 var factories []Factory
@@ -70,14 +79,7 @@ func register(f Factory) {
 			}
 			return 1
 		}
-		aDetect, bDetect := a.Detect != nil, b.Detect != nil
-		if aDetect != bDetect {
-			if aDetect {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(a.Kind, b.Kind)
+		return cmp.Or(cmp.Compare(a.order, b.order), cmp.Compare(a.Kind, b.Kind))
 	})
 }
 
@@ -104,6 +106,12 @@ type Projection struct {
 func ProjectionFor(kind string) Projection {
 	f, _ := Lookup(kind)
 	return f.Projection
+}
+
+func detectExecutable(name string) (string, bool) {
+	// A relative PATH entry must not let a project supply a command.
+	bin, err := exec.LookPath(name)
+	return bin, err == nil && filepath.IsAbs(bin)
 }
 
 // ValidatePaths checks configuration syntax only, including disabled entries.

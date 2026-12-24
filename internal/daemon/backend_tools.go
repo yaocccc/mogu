@@ -85,8 +85,9 @@ func (state backendToolState) disabled(key backendToolKey) []string {
 // Writer opens run off the actor. Each read owns its decoded slices; a
 // subsequent edit cannot change a request already passed to a driver.
 func (s *Server) disabledTools(id, kind string) ([]string, error) {
+	instance, found := s.backends.Lookup(id)
 	factory, ok := backend.Lookup(kind)
-	if !ok || !factory.CustomNames && len(factory.Tools) == 0 {
+	if !found || instance.Kind != kind || !ok || !factory.ToolsEnabled(instance.Driver) {
 		return nil, nil
 	}
 	s.backendToolsMu.Lock()
@@ -111,7 +112,7 @@ func (s *Server) backendToolChange(raw json.RawMessage) (proto.BackendSetToolDis
 	}
 	instance, found := s.backends.Lookup(change.InstanceID)
 	factory, known := backend.Lookup(instance.Kind)
-	if !found || !known || !acceptsTool(factory, change.Tool) {
+	if !found || !known || !factory.ToolsEnabled(instance.Driver) || !acceptsTool(factory, change.Tool) {
 		return change, bad
 	}
 	return change, nil
@@ -142,14 +143,18 @@ func (s *Server) requestBackendTools(p *peer, f proto.Frame) {
 		result := proto.BackendTools{Instances: []proto.BackendToolSettings{}}
 		for _, instance := range s.backends.Instances() {
 			factory, ok := backend.Lookup(instance.Kind)
-			if !ok || !factory.CustomNames && len(factory.Tools) == 0 {
+			if !ok {
 				continue
 			}
-			result.Instances = append(result.Instances, proto.BackendToolSettings{
+			row := proto.BackendToolSettings{
 				InstanceID: instance.ID, Label: cmp.Or(instance.Label, instance.ID),
-				Tools: nonNilJSONSlice(factory.Tools), CustomNames: factory.CustomNames,
-				DisabledTools: state.disabled(backendToolKey{instance.ID, instance.Kind}),
-			})
+				Tools: []string{}, DisabledTools: []string{},
+			}
+			if factory.ToolsEnabled(instance.Driver) {
+				row.Tools, row.CustomNames = nonNilJSONSlice(factory.Tools), factory.CustomNames
+				row.DisabledTools = state.disabled(backendToolKey{instance.ID, instance.Kind})
+			}
+			result.Instances = append(result.Instances, row)
 		}
 		return result, nil
 	})

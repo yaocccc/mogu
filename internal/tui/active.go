@@ -110,8 +110,13 @@ func (m *Model) keepSummaries(s *daemonScope) {
 	}
 }
 
-func activeQuery(cache map[string]int64) proto.SessionsListParams {
-	return proto.SessionsListParams{LogicalIDs: slices.Sorted(maps.Keys(cache)), Indexed: true}
+func activeQuery[V any](entries map[string]V) proto.SessionsListParams {
+	return proto.SessionsListParams{LogicalIDs: slices.Sorted(maps.Keys(entries)), Indexed: true}
+}
+
+// An indexed ID lookup is never paged. Missing rows are final only in a complete reply.
+func completeActiveList(list proto.SessionsListResult) bool {
+	return list.Sessions != nil && list.Total == len(list.Sessions) && list.Next == ""
 }
 
 func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
@@ -274,7 +279,7 @@ func (m *Model) mergeLive(s *daemonScope, live []proto.SessionInfo, same, handle
 // Only a complete, scoped result may invalidate entries. The daemon
 // returns an explicit empty array when none of the IDs still exist.
 func (m *Model) restoreActive(s *daemonScope, cache map[string]int64, list proto.SessionsListResult) {
-	if list.Sessions == nil || list.Total != len(list.Sessions) || list.Next != "" {
+	if !completeActiveList(list) {
 		return
 	}
 	verified := map[string]int64{}
@@ -312,6 +317,9 @@ func (m *Model) restoreActive(s *daemonScope, cache map[string]int64, list proto
 		info := proto.SessionInfo{LogicalID: id, File: r.File, NativeID: r.NativeID, Source: r.Source, Name: r.Name, Title: r.FirstMessage, Cwd: r.Cwd, ProjectCwd: r.ProjectCwd, Modified: r.Modified, Status: proto.StatusIdle}
 		t := m.addSummary(s, info, verified[id])
 		t.cachedID = id
+		if list.TitlesPending && s.needsSummaryTitle(t) {
+			t.pendingTitle = t.summary
+		}
 	}
 	_ = config.ValidateActive(s.key, cache, verified)
 }

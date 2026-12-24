@@ -2,7 +2,7 @@
 """Isolated fake Antigravity CLI (`agy`) fixture for Mogu unit, contract, and wire tests.
 
 Supports:
-  - `models`: prints `<modelId>\t<DisplayName>` TSV on stdout (no disk writes).
+  - `models`: prints space-aligned ID and display name columns (no disk writes).
   - `acp`: newline-delimited JSON-RPC 2.0 ACP v1 agent writing real SQLite + protobuf
     conversation files under `<root>/conversations/<id>.db` and `<root>/conversation_summaries.db`.
 """
@@ -93,12 +93,15 @@ def run_models():
         sys.exit(1)
     sys.stderr.write("Fetching available models...\n")
     sys.stderr.flush()
+    if delay := os.environ.get("FAKE_AGY_MODELS_DELAY"):
+        time.sleep(float(delay))
     for base_id, base_name, levels in MODELS_DEF:
         if not levels:
-            sys.stdout.write(f"{base_id}\t{base_name}\n")
+            sys.stdout.write(f"{base_id:<30}{base_name}\n")
         else:
             for lv in levels:
-                sys.stdout.write(f"{base_id}-{lv}\t{base_name} ({LEVEL_LABELS[lv]})\n")
+                model_id = f"{base_id}-{lv}"
+                sys.stdout.write(f"{model_id:<30}{base_name} ({LEVEL_LABELS[lv]})\n")
     sys.stdout.flush()
 
 

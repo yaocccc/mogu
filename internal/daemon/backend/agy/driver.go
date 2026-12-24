@@ -28,9 +28,12 @@ type Config struct {
 // Driver implements Mogu's read-only store and single-writer ACP execution
 // adapter for Google Antigravity CLI (`agy`).
 type Driver struct {
-	bin   string
-	args  []string
-	store *store.Store
+	bin    string
+	args   []string
+	store  *store.Store
+	titles driver.TitleCache
+
+	toolHookEnabled bool
 
 	modelsMu       sync.Mutex
 	cachedModels   []driver.RouteModel
@@ -52,13 +55,16 @@ func New(cfg Config) (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Driver{
+	d := &Driver{
 		bin:     cmp.Or(cfg.Bin, "agy"),
 		args:    args,
 		store:   store.New(scope),
 		writers: map[string]bool{},
 		fenced:  map[string]bool{},
-	}, nil
+	}
+	geminiDir, _ := d.acpStorageArgs()
+	d.toolHookEnabled = detectToolHook(geminiDir)
+	return d, nil
 }
 
 func (d *Driver) Namespace() string { return d.store.Scope().Namespace() }
@@ -102,7 +108,19 @@ func (d *Driver) ReadProjectedSpans(ctx context.Context, key driver.NativeKey, s
 }
 
 func (d *Driver) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[driver.NativeKey]driver.Title {
-	return d.store.ReadTitles(ctx, reqs)
+	found := d.store.ReadTitles(ctx, reqs)
+	for _, req := range reqs {
+		if title, ok := found[req.Key]; ok {
+			d.titles.Put(req, req.Modified, 0, title)
+		}
+	}
+	return found
+}
+
+// Only verified local conversations populate this instance's cache. The indexed
+// list path matches the full native key, working directory and catalog activity.
+func (d *Driver) CachedTitle(req driver.TitleRequest) (driver.Title, bool) {
+	return d.titles.Cached(req)
 }
 
 func (d *Driver) acquireWriter(id string) error {
@@ -211,13 +229,17 @@ func (d *Driver) Open(ctx context.Context, req driver.OpenRequest) (driver.Bindi
 	}
 
 	geminiDir, appDataDir := d.acpStorageArgs()
+	var disabled string
+	if d.ToolHookEnabled() {
+		disabled = strings.Join(req.DisabledTools, ",")
+	}
 	c, err := startClient(ctx, clientConfig{
 		Bin:        d.bin,
 		Dir:        req.CWD,
 		ExtraArgs:  d.args,
 		GeminiDir:  geminiDir,
 		AppDataDir: appDataDir,
-		Env:        d.commandEnv(),
+		Env:        setEnvVar(d.commandEnv(), disabledToolsEnv, disabled),
 	})
 	if err != nil {
 		releaseResume()

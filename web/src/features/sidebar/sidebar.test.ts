@@ -288,16 +288,26 @@ describe('Active across page loads', () => {
 
   it('refreshes cached titles and prunes newly archived sessions on history changes', async () => {
     vi.useFakeTimers()
-    seed(['keep', 2], ['archive', 1])
+    seed(['keep', 3], ['cold', 2], ['archive', 1])
     const env = await bootTestPage({}, { keepStorage: true })
-    await env.reply(Methods.SessionsList, { sessions: [row('keep'), row('archive')] })
+    await env.reply(Methods.SessionsList, {
+      titlesPending: true, sessions: [row('keep'), { ...row('cold'), name: '' }, row('archive')],
+    })
+    expect(env.sessions.activeTabs.value[1].listTitle).toBe('')
     await vi.advanceTimersByTimeAsync(160)
     expect(env.pending(Methods.SessionsList)).toBeUndefined()
     env.sock().event('sessions.changed', {})
     await vi.advanceTimersByTimeAsync(160)
-    await env.reply(Methods.SessionsList, { sessions: [{ ...row('keep'), name: 'Renamed' }] })
-    expect(env.sessions.activeTabs.value.map(env.sessions.tabTitle)).toEqual(['Renamed'])
-    expect(read()).toEqual([{ logicalId: 'keep', at: 2 }])
+    // An incomplete result cannot establish that a missing card was archived.
+    await env.reply(Methods.SessionsList, { total: 3, sessions: [row('keep')] })
+    expect(env.sessions.activeTabs.value.map(t => t.logicalId)).toEqual(['keep', 'cold', 'archive'])
+    env.sock().event('sessions.changed', {})
+    await vi.advanceTimersByTimeAsync(160)
+    await env.reply(Methods.SessionsList, { sessions: [
+      { ...row('keep'), name: 'Renamed' }, { ...row('cold'), name: '', firstMessage: 'Loaded' },
+    ] })
+    expect(env.sessions.activeTabs.value.map(env.sessions.tabTitle)).toEqual(['Renamed', 'Loaded'])
+    expect(read()).toEqual([{ logicalId: 'keep', at: 3 }, { logicalId: 'cold', at: 2 }])
     expect(env.sock().methods()).not.toContain(Methods.SessionOpen)
   })
 

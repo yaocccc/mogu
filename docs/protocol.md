@@ -563,7 +563,7 @@ Each `proto.PluginInfo` has `id` and the following settings and status:
 
 ### Backend tool settings
 
-`backend.tools` (no parameters) lists configurable instances and their saved exclusions. `backend.setToolDisabled` takes exactly `{"instanceId":"work","tool":"bash","disabled":true}`; use `false` to remove that exclusion. Each write sets one target state idempotently. Both methods return the same snapshot, for example:
+`backend.tools` (no parameters) lists instances of registered backends and their saved exclusions. An instance with `customNames: false` and `tools: []` is read-only: no tools can be disabled through Mogu, and `disabledTools` is `[]` without erasing saved preferences. `backend.setToolDisabled` takes exactly `{"instanceId":"work","tool":"bash","disabled":true}`; use `false` to remove that exclusion. Each write sets one target state idempotently. Both methods return the same snapshot, for example:
 
 ```json
 {"instances":[{"instanceId":"work","label":"Work","tools":["read","bash"],"customNames":true,"disabledTools":["bash"]}]}

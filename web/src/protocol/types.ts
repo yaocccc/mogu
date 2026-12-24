@@ -570,6 +570,7 @@ export interface BackendTools {
   instances: BackendToolSettings[]
 }
 
+/** Read-only when tools is empty and customNames is false. */
 export interface BackendToolSettings {
   instanceId: string
   label: string

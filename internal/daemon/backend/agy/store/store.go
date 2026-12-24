@@ -40,6 +40,7 @@ const (
 	maxSteps         = 50000
 	maxHistoryBytes  = 64 << 20
 	maxToolTextBytes = 256 << 10
+	maxTitleMetadata = 1 << 20
 )
 
 var (
@@ -130,6 +131,7 @@ type summaryRow struct {
 	parentID   string
 	activityMs int64
 	isDesktop  bool
+	oversized  bool // title-only reads must not fall back when identity was skipped
 }
 
 func isDesktopSummarySource(src string) bool {
@@ -155,7 +157,7 @@ func parseActivityMillis(raw string) int64 {
 }
 
 func (s *Store) readSummaryByID(ctx context.Context, id string) (summaryRow, bool, error) {
-	rows, err := s.readSummariesByIDs(ctx, []string{id})
+	rows, err := s.readSummariesByIDs(ctx, []string{id}, false)
 	if err != nil {
 		return summaryRow{}, false, err
 	}
@@ -163,9 +165,24 @@ func (s *Store) readSummaryByID(ctx context.Context, id string) (summaryRow, boo
 	return row, ok, nil
 }
 
+// metadataColumns projects fixed schema columns plus a flag for skipped values.
+// SQLite can check a column's octet_length without fetching its contents. Never
+// treat oversized identity metadata as absent and then fall back to a prompt.
+func metadataColumns(titlesOnly bool, columns ...string) string {
+	if !titlesOnly {
+		return strings.Join(columns, ", ") + ", 0"
+	}
+	checks := make([]string, len(columns))
+	for i, col := range columns {
+		checks[i] = fmt.Sprintf("octet_length(%s) > %d", col, maxTitleMetadata)
+		columns[i] = "CASE WHEN " + checks[i] + " THEN NULL ELSE " + col + " END"
+	}
+	return strings.Join(columns, ", ") + ", COALESCE(" + strings.Join(checks, " OR ") + ", 0)"
+}
+
 // readSummariesByIDs reads summary rows for a specific set of conversation IDs
 // in bounded parameterized chunks (never scanning unrelated Desktop or historical rows).
-func (s *Store) readSummariesByIDs(ctx context.Context, ids []string) (map[string]summaryRow, error) {
+func (s *Store) readSummariesByIDs(ctx context.Context, ids []string, titlesOnly bool) (map[string]summaryRow, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -194,11 +211,12 @@ func (s *Store) readSummariesByIDs(ctx context.Context, ids []string) (map[strin
 	}
 	sourceExpr, modTimeExpr := "''", "''"
 	if cols["source"] {
-		sourceExpr = "COALESCE(CAST(source AS TEXT), '')"
+		sourceExpr = "source"
 	}
-	if cols["last_modified_time"] {
+	if !titlesOnly && cols["last_modified_time"] {
 		modTimeExpr = "COALESCE(CAST(last_modified_time AS TEXT), '')"
 	}
+	fields := metadataColumns(titlesOnly, "title", "preview", "workspace_uris", "parent_conversation_id", "raw_summary", sourceExpr)
 	hasParents := tables["conversation_parents"]
 
 	out := make(map[string]summaryRow, len(ids))
@@ -215,35 +233,37 @@ func (s *Store) readSummariesByIDs(ctx context.Context, ids []string) (map[strin
 		inList := strings.Join(placeholders, ",")
 
 		rows, err := db.QueryContext(ctx,
-			`SELECT conversation_id, COALESCE(title, ''), COALESCE(preview, ''), COALESCE(workspace_uris, ''),
-			        COALESCE(parent_conversation_id, ''), raw_summary, `+sourceExpr+`, `+modTimeExpr+`
+			`SELECT conversation_id, `+fields+`, `+modTimeExpr+`
 			 FROM conversation_summaries WHERE conversation_id IN (`+inList+`)`, args...)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 		}
 		for rows.Next() {
-			var id, title, preview, workspaces, parent, src, modTime string
+			var id, modTime string
+			var title, preview, workspaces, parent, src sql.NullString
 			var raw []byte
-			if err := rows.Scan(&id, &title, &preview, &workspaces, &parent, &raw, &src, &modTime); err != nil {
+			var tooLarge bool
+			if err := rows.Scan(&id, &title, &preview, &workspaces, &parent, &raw, &src, &tooLarge, &modTime); err != nil {
 				_ = rows.Close()
 				return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 			}
 			if !ValidID(id) {
 				continue
 			}
-			cwd := workspaceFromJSON(workspaces)
+			cwd := workspaceFromJSON(workspaces.String)
 			if cwd == "" && len(raw) > 0 {
 				if ws, ok := msg(raw).sub(9); ok {
 					cwd = fileURIToPath(ws.text(1))
 				}
 			}
 			out[id] = summaryRow{
-				title:      strings.TrimSpace(Sanitize(title, 512)),
-				preview:    strings.TrimSpace(Sanitize(preview, 512)),
+				title:      strings.TrimSpace(Sanitize(title.String, 512)),
+				preview:    strings.TrimSpace(Sanitize(preview.String, 512)),
 				cwd:        cwd,
-				parentID:   strings.TrimSpace(parent),
+				parentID:   strings.TrimSpace(parent.String),
+				oversized:  tooLarge,
 				activityMs: parseActivityMillis(modTime),
-				isDesktop:  isDesktopSummarySource(src),
+				isDesktop:  isDesktopSummarySource(src.String),
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -254,15 +274,21 @@ func (s *Store) readSummariesByIDs(ctx context.Context, ids []string) (map[strin
 
 		if hasParents {
 			prows, err := db.QueryContext(ctx,
-				"SELECT conversation_id, COALESCE(parent_id, '') FROM conversation_parents WHERE conversation_id IN ("+inList+")", args...)
+				"SELECT conversation_id, "+metadataColumns(titlesOnly, "parent_id")+" FROM conversation_parents WHERE conversation_id IN ("+inList+")", args...)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 			}
 			for prows.Next() {
-				var id, parent string
-				if prows.Scan(&id, &parent) == nil && ValidID(id) && strings.TrimSpace(parent) != "" {
+				var id string
+				var parent sql.NullString
+				var tooLarge bool
+				if err := prows.Scan(&id, &parent, &tooLarge); err != nil {
+					_ = prows.Close()
+					return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+				}
+				if p := strings.TrimSpace(parent.String); ValidID(id) && (tooLarge || p != "") {
 					r := out[id]
-					r.parentID = strings.TrimSpace(parent)
+					r.parentID, r.oversized = p, r.oversized || tooLarge
 					out[id] = r
 				}
 			}
@@ -340,32 +366,81 @@ func (s *Store) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[
 		return nil
 	}
 	ids := make([]string, 0, len(reqs))
-	keys := make(map[string]driver.NativeKey, len(reqs))
+	requests := make(map[string]driver.TitleRequest, len(reqs))
 	for _, r := range reqs {
-		if _, seen := keys[r.Key.ID]; !seen && s.scope.owns(r.Key) {
-			keys[r.Key.ID] = r.Key
-			ids = append(ids, r.Key.ID)
+		if !s.scope.owns(r.Key) {
+			continue
 		}
+		if r.CWD != "" {
+			r.CWD = filepath.Clean(r.CWD)
+		}
+		if prev, seen := requests[r.Key.ID]; seen {
+			if prev.CWD != r.CWD {
+				requests[r.Key.ID] = driver.TitleRequest{} // ambiguous; never re-add
+			}
+			continue
+		}
+		requests[r.Key.ID] = r
+		ids = append(ids, r.Key.ID)
 	}
-	summaries, err := s.readSummariesByIDs(ctx, ids)
-	if err != nil || s.scope.Verify() != nil {
+	summaries, err := s.readSummariesByIDs(ctx, ids, true)
+	if err != nil || s.scope.Verify() != nil || CheckDirOwned(s.scope.ConversationsDir()) != nil {
 		return nil
 	}
 	out := make(map[driver.NativeKey]driver.Title, len(ids))
-	for id, key := range keys {
-		if row, ok := summaries[id]; ok && !row.isDesktop {
-			if t := driver.DisplayTitle(row.title, row.preview); t.Name != "" || t.FirstMessage != "" {
-				out[key] = t
-			}
+	for _, r := range requests {
+		if ctx.Err() != nil {
+			break
+		}
+		row := summaries[r.Key.ID]
+		if r.Key.ID == "" || row.parentID != "" || row.oversized {
+			continue
+		}
+		if title := s.verifiedTitle(ctx, r, row); title != (driver.Title{}) {
+			out[r.Key] = title
 		}
 	}
 	return out
 }
 
+func (s *Store) verifiedTitle(ctx context.Context, r driver.TitleRequest, row summaryRow) driver.Title {
+	db, cwd, _, err := s.openVerifiedConv(ctx, r.Key.ID, row, true)
+	if err != nil {
+		return driver.Title{}
+	}
+	defer db.Close()
+	if r.CWD != "" && cwd != r.CWD {
+		return driver.Title{}
+	}
+	title := driver.DisplayTitle(row.title, row.preview)
+	if title.Name == "New session" || title.Name == r.Key.ID {
+		title.Name = ""
+	}
+	if title.FirstMessage == "New session" || title.FirstMessage == r.Key.ID {
+		title.FirstMessage = ""
+	}
+	if title == (driver.Title{}) {
+		// Bound the primary-key range even when no user input exists. Reject
+		// oversized protobufs rather than decoding a partial or later prompt.
+		var payload []byte
+		err := db.QueryRowContext(ctx, `SELECT CASE WHEN octet_length(step_payload) <= ? THEN step_payload END
+			FROM steps WHERE idx >= 0 AND idx < 32 AND step_type = ? ORDER BY idx LIMIT 1`,
+			64<<10, stepUserInput).Scan(&payload)
+		if err != nil {
+			return driver.Title{}
+		}
+		title = driver.DisplayTitle("", userStepText(msg(payload)))
+	}
+	if ctx.Err() != nil || db.verify() != nil {
+		return driver.Title{}
+	}
+	return title
+}
+
 // verifyConversationMeta enforces the unified CLI storage identity contract on
 // an opened conversations/<id>.db: trajectory_meta and steps must exist,
 // source must equal CLI (17; Desktop 1 returns ErrNotFound), and cascade_id must match expectedID.
-func verifyConversationMeta(ctx context.Context, db *sql.DB, expectedID string) (string, error) {
+func verifyConversationMeta(ctx context.Context, db *sql.DB, expectedID string, titlesOnly bool) (string, error) {
 	tables, err := tableSet(ctx, db, "trajectory_meta", "steps", "trajectory_metadata_blob")
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", driver.ErrHistory, err)
@@ -375,11 +450,13 @@ func verifyConversationMeta(ctx context.Context, db *sql.DB, expectedID string) 
 	}
 	var cascadeID sql.NullString
 	var src sql.NullInt64
-	if err := db.QueryRowContext(ctx, "SELECT cascade_id, source FROM trajectory_meta LIMIT 1").Scan(&cascadeID, &src); err != nil {
+	var tooLarge bool
+	query := "SELECT " + metadataColumns(titlesOnly, "cascade_id", "source") + " FROM trajectory_meta LIMIT 1"
+	if err := db.QueryRowContext(ctx, query).Scan(&cascadeID, &src, &tooLarge); err != nil {
 		return "", fmt.Errorf("%w: missing trajectory_meta row: %v", driver.ErrHistory, err)
 	}
-	if !src.Valid {
-		return "", fmt.Errorf("%w: missing trajectory source", driver.ErrHistory)
+	if tooLarge || !src.Valid {
+		return "", fmt.Errorf("%w: invalid trajectory metadata", driver.ErrHistory)
 	}
 	if src.Int64 == sourceDesktop {
 		return "", driver.ErrNotFound
@@ -397,12 +474,16 @@ func verifyConversationMeta(ctx context.Context, db *sql.DB, expectedID string) 
 		return "", nil
 	}
 	var blob []byte
-	err = db.QueryRowContext(ctx, "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").Scan(&blob)
-	if errors.Is(err, sql.ErrNoRows) || len(blob) == 0 {
+	query = "SELECT " + metadataColumns(titlesOnly, "data") + " FROM trajectory_metadata_blob WHERE id = 'main'"
+	err = db.QueryRowContext(ctx, query).Scan(&blob, &tooLarge)
+	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	}
+	if tooLarge {
+		return "", fmt.Errorf("%w: title metadata too large", driver.ErrHistory)
 	}
 	m := msg(blob)
 	if w, ok := m.sub(1); ok {
@@ -433,8 +514,8 @@ func resolveCWD(blobCWD, summaryCWD string) (string, error) {
 	return cmp.Or(blobCWD, summaryCWD), nil
 }
 
-func (s *Store) openVerifiedConv(ctx context.Context, id string, summary summaryRow, hasSummary bool) (*roDB, string, time.Time, error) {
-	if hasSummary && summary.isDesktop {
+func (s *Store) openVerifiedConv(ctx context.Context, id string, summary summaryRow, titlesOnly bool) (*roDB, string, time.Time, error) {
+	if summary.isDesktop {
 		return nil, "", time.Time{}, driver.ErrNotFound
 	}
 	db, err := openReadOnly(ctx, s.scope.ConversationPath(id))
@@ -444,7 +525,7 @@ func (s *Store) openVerifiedConv(ctx context.Context, id string, summary summary
 		}
 		return nil, "", time.Time{}, err
 	}
-	blobCWD, err := verifyConversationMeta(ctx, db.DB, id)
+	blobCWD, err := verifyConversationMeta(ctx, db.DB, id, titlesOnly)
 	if err != nil {
 		_ = db.Close()
 		return nil, "", time.Time{}, err
@@ -474,7 +555,7 @@ func (s *Store) openVerifiedKey(ctx context.Context, key driver.NativeKey) (*roD
 	if err != nil {
 		return nil, "", summaryRow{}, false, err
 	}
-	db, cwd, _, err := s.openVerifiedConv(ctx, key.ID, summary, hasSummary)
+	db, cwd, _, err := s.openVerifiedConv(ctx, key.ID, summary, false)
 	if err != nil {
 		return nil, "", summaryRow{}, false, err
 	}
@@ -545,7 +626,7 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, visit
 
 	for start := 0; start < len(ids); start += discoverPageSize {
 		chunk := ids[start:min(start+discoverPageSize, len(ids))]
-		summaries, err := s.readSummariesByIDs(ctx, chunk)
+		summaries, err := s.readSummariesByIDs(ctx, chunk, false)
 		if err != nil {
 			return err
 		}
@@ -553,11 +634,11 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, visit
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			row, hasSummary := summaries[id]
-			if hasSummary && (row.parentID != "" || row.isDesktop) {
+			row := summaries[id]
+			if row.parentID != "" || row.isDesktop {
 				continue
 			}
-			db, cwd, modTime, err := s.openVerifiedConv(ctx, id, row, hasSummary)
+			db, cwd, modTime, err := s.openVerifiedConv(ctx, id, row, false)
 			if err != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
@@ -893,23 +974,27 @@ func (b *stepBuilder) pushAuxItem(item session.Item, entryID string, sum [sha256
 	}
 }
 
+func userStepText(p msg) string {
+	body, _ := p.sub(19)
+	text := body.text(2)
+	if text == "" {
+		var parts []string
+		for _, part := range body.subs(3) {
+			if t := part.text(1); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		text = strings.Join(parts, "")
+	}
+	return PromptText(text)
+}
+
 func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byte, sum [sha256.Size]byte) {
 	p := msg(payload)
 	meta, _ := p.sub(5)
 	switch stepType {
 	case stepUserInput:
-		body, _ := p.sub(19)
-		text := body.text(2)
-		if text == "" {
-			var parts []string
-			for _, part := range body.subs(3) {
-				if t := part.text(1); t != "" {
-					parts = append(parts, t)
-				}
-			}
-			text = strings.Join(parts, "")
-		}
-		text = PromptText(text)
+		text := userStepText(p)
 		if strings.TrimSpace(text) == "" {
 			return
 		}

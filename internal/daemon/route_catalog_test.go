@@ -7,12 +7,56 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+type delayedCatalog struct {
+	*drivertest.Fake
+	delay time.Duration
+}
+
+func (d delayedCatalog) Models(context.Context, string) ([]driver.RouteModel, error) {
+	time.Sleep(d.delay) // Intentionally ignore cancellation.
+	return []driver.RouteModel{{Model: driver.Model{ID: "one"}}}, nil
+}
+
+func TestDraftCatalogDeadlines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		instance := func(id string, delay time.Duration, remote bool) driver.Instance {
+			return driver.Instance{ID: id, Kind: "fake", Health: driver.Ready,
+				Capabilities: driver.Capabilities{RemoteModelCatalog: remote},
+				Driver:       delayedCatalog{drivertest.New(drivertest.Config{Namespace: id}), delay}}
+		}
+		for _, tc := range []struct {
+			remoteDelay, wantWait time.Duration
+			wantRows              int
+		}{
+			{0, 2 * time.Second, 1},               // A fast remote must not extend a stuck local probe.
+			{5 * time.Second, 5 * time.Second, 1}, // A late local result must not join the remote reply.
+			{7 * time.Second, 6 * time.Second, 0}, // Even an uncooperative remote is bounded.
+		} {
+			r, err := driver.NewRegistry(instance("local", 3*time.Second, false), instance("remote", tc.remoteDelay, true))
+			require.NoError(t, err)
+			s := &Server{backends: r}
+			start := time.Now()
+			dir, err, _ := s.catalogForTracked(t.Context(), "", "", nil, "", true, nil)
+			require.NoError(t, err)
+			require.That(t, time.Since(start) == tc.wantWait && len(dir.rows) == tc.wantRows, tc, time.Since(start), dir.rows)
+			if tc.wantRows > 0 {
+				require.That(t, dir.rows[0].BackendID == "remote", dir.rows)
+			}
+			// Advance the fake clock through any intentionally late replies.
+			time.Sleep(max(3*time.Second, tc.remoteDelay) - tc.wantWait)
+			synctest.Wait()
+		}
+	})
+}
 
 func TestMultiBackendRouteCatalogInstances(t *testing.T) {
 	require.That(t, !driverMatchesKey(driver.Instance{Kind: "fake", Driver: drivertest.New(drivertest.Config{Namespace: "a"})}, driver.NativeKey{Kind: "fake", Namespace: "b"}), "mismatched namespace accepted")

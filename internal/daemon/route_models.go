@@ -59,7 +59,7 @@ func (h *handle) fetchModelDirectoryCtx(parent context.Context, only string, don
 		if ctx.Err() != nil {
 			e = ctx.Err()
 		} else {
-			dir, e, handedOff = h.s.catalogForTracked(ctx, cwd, instance, live, only, doneProbe)
+			dir, e, handedOff = h.s.catalogForTracked(ctx, cwd, instance, live, only, false, doneProbe)
 		}
 		out := proto.ModelsResult{Current: current, Models: dir.display.Models, Scoped: dir.display.Scoped}
 		out.Routes = dir.rows
@@ -137,7 +137,7 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 		return
 	}
 	s.wg.Go(func() {
-		dir, e := s.catalogFor(p.ctx, v.Cwd, "", nil, "")
+		dir, e, _ := s.catalogForTracked(p.ctx, v.Cwd, "", nil, "", v.File == "", nil)
 		dir.applyPreview(&out, v.File)
 		p.reply(f.ID, out, routeError(e))
 	})

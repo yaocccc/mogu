@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy"
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
@@ -16,8 +17,14 @@ func init() {
 		Kind: "agy", Name: "Antigravity CLI",
 		Capabilities: agy.Capabilities(),
 		Projection:   Projection{EventualHistory: true, LiveContext: true, TurnProgress: true},
-		args:         agy.StartupArgs,
-		configure:    configureAgy,
+		Detect:       detectAgy,
+		Tools:        []string{"read_file", "write_file", "edit_file", "run_command", "ask_question"},
+		toolsEnabled: func(d driver.Driver) bool {
+			a, ok := d.(*agy.Driver)
+			return ok && a != nil && a.ToolHookEnabled()
+		},
+		args:      agy.StartupArgs,
+		configure: configureAgy,
 		storage: func(d driver.Driver) Storage {
 			if a, ok := d.(*agy.Driver); ok && a != nil {
 				return Storage{Root: a.StorageRoot()}
@@ -26,6 +33,21 @@ func init() {
 		},
 		Check: checkAgy,
 	})
+}
+
+func detectAgy() (string, bool) {
+	bin, found := detectExecutable("agy")
+	if !found {
+		return "", false
+	}
+	// Only explicit instances may start without a store. configureAgy
+	// validates ownership and rejects the Desktop store as usual.
+	root, err := store.DefaultRoot()
+	if err != nil || !filepath.IsAbs(root) {
+		return "", false
+	}
+	info, err := os.Stat(root)
+	return bin, err == nil && info.IsDir()
 }
 
 func configureAgy(o Options) (Result, error) {

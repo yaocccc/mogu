@@ -563,7 +563,7 @@ daemon 在执行时根据已发布的快照解析命令或专用回调及其参�
 
 ### 后端工具设置
 
-`backend.tools`（无参数）列出可配置的实例及保存的禁用项。`backend.setToolDisabled` 只接受 `{"instanceId":"work","tool":"bash","disabled":true}` 这三个字段；传 `false` 可撤销该禁用项。写入按单项幂等设置目标状态。两个方法都返回完整快照，例如：
+`backend.tools`（无参数）列出已注册后端的实例及保存的禁用项。`customNames: false` 且 `tools: []` 的实例为只读，无法通过 Mogu 禁用工具；这时 `disabledTools` 为 `[]`，不删除原有偏好。`backend.setToolDisabled` 只接受 `{"instanceId":"work","tool":"bash","disabled":true}` 这三个字段；传 `false` 可撤销该禁用项。写入按单项幂等设置目标状态。两个方法都返回完整快照，例如：
 
 ```json
 {"instances":[{"instanceId":"work","label":"Work","tools":["read","bash"],"customNames":true,"disabledTools":["bash"]}]}

@@ -284,8 +284,25 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	_ = c1.c.CloseNow()
 	stop1()
 
+	trace := filepath.Join(base, "cold-trace")
+	t.Setenv("FAKE_AGY_TRACE_FILE", trace)
 	f2, _ := startAgyFixture(t, stateDir, root, cwd)
 	c2 := f2.connect(t)
+
+	// Clients restore idle cards with an indexed lookup before opening anything.
+	query := proto.SessionsListParams{Indexed: true, LogicalIDs: []string{logicalID}}
+	page := callResult[proto.SessionsListResult](c2, proto.MethodSessionsList, query)
+	require.That(t, page.TitlesPending, page)
+	for page.TitlesPending {
+		for !hasEvent(c2.events, proto.EventSessionsChanged) {
+			c2.read()
+		}
+		c2.events = nil
+		page = callResult[proto.SessionsListResult](c2, proto.MethodSessionsList, query)
+	}
+	require.That(t, len(page.Sessions) == 1 && page.Sessions[0].FirstMessage == "hold:"+gate1 && page.Sessions[0].Session == "", page)
+	_, err := os.Stat(trace)
+	require.That(t, os.IsNotExist(err), "title hydration launched a writer", err)
 
 	list := callResult[proto.SessionsListResult](c2, proto.MethodSessionsList, proto.SessionsListParams{})
 	var found bool

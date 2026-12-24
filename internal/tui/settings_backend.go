@@ -27,7 +27,7 @@ func (s *backendToolsState) remember(p *popup) {
 		case backendToolRow:
 			s.selected = row
 		case proto.BackendToolSettings:
-			s.selected = backendToolRow{id: row.InstanceID, identity: o.label}
+			s.selected = backendToolRow{id: row.InstanceID, identity: o.hint}
 		}
 	}
 }
@@ -69,6 +69,10 @@ func (m *Model) chooseBackendTool(p *popup, d *daemonSettingsPage, row backendTo
 	return nil
 }
 
+func backendToolsReadOnly(inst proto.BackendToolSettings) bool {
+	return !inst.CustomNames && len(inst.Tools) == 0 && len(inst.DisabledTools) == 0
+}
+
 func (m *Model) showBackendTools(p *popup, d *daemonSettingsPage, v proto.BackendTools) {
 	s := d.backend
 	s.remember(p)
@@ -90,8 +94,11 @@ func (m *Model) showBackendTools(p *popup, d *daemonSettingsPage, v proto.Backen
 		if id == s.selected.id {
 			list.selected, found = len(list.options), true
 		}
-		count := fmt.Sprintf(m.tr("%d disabled", "已禁用 %d"), len(inst.DisabledTools))
-		list.options = append(list.options, option{value: "instance/" + id, label: identity, detail: count, hint: identity, data: inst})
+		status := fmt.Sprintf(m.tr("%d disabled", "已禁用 %d"), len(inst.DisabledTools))
+		if backendToolsReadOnly(inst) {
+			status = m.tr("Read-only", "只读")
+		}
+		list.options = append(list.options, option{value: "instance/" + id, label: identity, detail: status, hint: identity, data: inst})
 	}
 	if len(list.options) == 0 {
 		list.options = []option{{label: m.tr("No backend instances · r refresh", "暂无后端实例 · r 刷新"), disabled: true}}
@@ -151,8 +158,8 @@ func (m *Model) backendToolDetail(p *popup, d *daemonSettingsPage, inst proto.Ba
 		add("", m.tr("Disable by name…", "按名称禁用…"), "", m.tr("Suggestions only · enter an exact name", "列表仅供参考 · 输入准确名称"), false)
 	}
 	if len(p.options) == 0 {
-		add("", m.tr("No tools", "暂无工具"), "", "", false)
-		p.options[0].disabled = true
+		p.options = []option{{label: m.tr("Read-only", "只读"), hint: identity, data: inst, disabled: true}}
+		return
 	}
 	if !found && inst.CustomNames {
 		// Removing a custom exclusion drops its row. Stay on the name prompt, not another tool.

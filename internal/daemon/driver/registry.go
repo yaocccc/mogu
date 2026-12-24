@@ -33,6 +33,8 @@ type Capabilities struct {
 	Compact, CompactInstructions, Fork, Commands bool
 	// Some owners require verified settings for commands and compaction.
 	RequireVerifiedSettings bool
+	// Cold draft previews may require a remote model lookup.
+	RemoteModelCatalog bool
 }
 
 // Instance identifies a configured adapter, not a native store or a model.

@@ -135,10 +135,10 @@ func TestCrossProjectTabTitles(t *testing.T) {
 	m.recent = []proto.SessionSummary{{LogicalID: "local", Name: "Current project"}}
 	require.That(t, m.requestTabTitles() != nil, "missing title request")
 	r := request{version: 2, titleTabs: map[string]int{"one": a.id, "two": b.id}}
-	m.acceptTabTitles(r, []proto.SessionSummary{{LogicalID: "two", FirstMessage: "Second task"}, {LogicalID: "one", Name: "First task"}})
+	m.acceptTabTitles(r, proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "two", FirstMessage: "Second task"}, {LogicalID: "one", Name: "First task"}}})
 	require.That(t, m.tabName(a) == "First task" && m.tabName(b) == "Second task" && len(m.recent) == 1, "mixed title rows", m.tabName(a), m.tabName(b), m.recent)
 	m.historyVersion++
-	m.acceptTabTitles(r, []proto.SessionSummary{{LogicalID: "one", Name: "Stale"}})
+	m.acceptTabTitles(r, proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "one", Name: "Stale"}}})
 	require.That(t, m.tabName(a) == "First task", "accepted stale name")
 }
 

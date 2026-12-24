@@ -7,8 +7,20 @@ import type { ParkedRow } from './active'
 // One logicalIds request (at most 200 IDs) covers the whole bucket.
 const LIMIT = 200
 type Entry = { logicalId: string; at: number }
-export type ActiveLookup = (logicalIds: string[]) => Promise<SessionsListResult>
 type Member = { logicalId?: string; at?: number }
+export type ActiveLookup = (logicalIds: string[]) => Promise<SessionsListResult>
+
+// Only a complete, correctly scoped reply can settle missing startup rows.
+export async function lookupActive(query: ActiveLookup, ids: string[]) {
+  if (!ids.length) return
+  let result: SessionsListResult
+  try { result = await query(ids) } catch { return }
+  const requested = new Set(ids)
+  if (result?.next || !Array.isArray(result?.sessions) ||
+      (result.total != null && result.total > result.sessions.length) ||
+      result.sessions.some(s => !s?.logicalId || !requested.has(s.logicalId))) return
+  return { found: new Map(result.sessions.map(s => [s.logicalId, s])), titlesPending: result.titlesPending }
+}
 
 function read(key: string) {
   const rows = readJSON<Entry[]>(key, [])
@@ -86,14 +98,9 @@ export class ActiveCache {
   // that cohort only; additions during the RPC stay above the cohort.
   async restore(query: ActiveLookup, current: () => boolean, viewed?: string) {
     const ids = [...this.initial.keys()]
-    if (!ids.length) return []
-    let result: SessionsListResult
-    try { result = await query(ids) } catch { return [] }
-    // Reject an incomplete or incorrectly scoped response.
-    if (!current() || result?.next || !Array.isArray(result?.sessions) ||
-        (result.total != null && result.total > result.sessions.length) ||
-        result.sessions.some(s => !s?.logicalId || !this.initial.has(s.logicalId))) return []
-    const found = new Map(result.sessions.map(s => [s.logicalId, s]))
+    const result = await lookupActive(query, ids)
+    if (!result || !current()) return []
+    const { found } = result
     const times = read(this.key)
     const rows: ParkedRow[] = []
     for (const logicalId of ids) {
@@ -107,7 +114,11 @@ export class ActiveCache {
         continue
       }
       const at = activity(s) || times.get(logicalId) || this.time(logicalId)
-      rows.push({ logicalId, at, file: s.file || '', cwd: s.cwd || '', title: knownSummaryTitle(s), session: '', unread: false })
+      const title = knownSummaryTitle(s)
+      rows.push({
+        logicalId, at, file: s.file || '', cwd: s.cwd || '', title, session: '', unread: false,
+        titlePending: !title && result.titlesPending,
+      })
       times.set(logicalId, at)
       this.members.add(logicalId)
     }

@@ -46,7 +46,7 @@ watch(selected, () => { name.value = '' })
       <button class="min-h-11 text-accent hover:underline" type="button" @click="refresh()">{{ t('Retry', '重试') }}</button>
     </div>
     <p v-else-if="!settings" class="text-dim">{{ t('Loading…', '加载中…') }}</p>
-    <p v-else-if="!instance" class="text-dim">{{ t('No configurable backends', '暂无可设置的后端') }}</p>
+    <p v-else-if="!instance" class="text-dim">{{ t('No backend instances', '暂无后端实例') }}</p>
     <template v-else>
       <label class="flex items-center gap-2">
         <span class="shrink-0">{{ t('Instance', '后端实例') }}</span>
@@ -56,7 +56,10 @@ watch(selected, () => { name.value = '' })
           </option>
         </select>
       </label>
-      <p class="text-muted">{{ t('Changes are saved for all clients. They apply when a session process starts, not to running processes.',
+      <p v-if="!instance.customNames && !tools.length" class="text-muted">
+        {{ t('Mogu cannot disable tools for this instance.', '此实例暂不支持在 Mogu 中禁用工具。') }}
+      </p>
+      <p v-else class="text-muted">{{ t('Changes are saved for all clients. They apply when a session process starts, not to running processes.',
         '更改自动保存，对所有客户端有效。下次启动会话进程时生效，不影响运行中的进程。') }}</p>
       <form v-if="instance.customNames" class="flex flex-wrap gap-2" @submit.prevent="validName && setDisabled(name, true)">
         <input v-model="name" :disabled="busy" :aria-label="t('Custom tool name', '自定义工具名')"

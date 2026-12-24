@@ -72,6 +72,75 @@ func TestActiveStartupMerge(t *testing.T) {
 	require.That(t, rows[1].Name == "Old" && rows[1].Project == "else", rows)
 }
 
+func TestActiveStartupPendingTitles(t *testing.T) {
+	m, d := activeFixture(t)
+	require.NoError(t, os.WriteFile(activeFile(), []byte(`{"local":{"here":40,"away":20}}`), 0600))
+	here := proto.SessionSummary{LogicalID: "here", Cwd: m.opts.Cwd}
+	away := proto.SessionSummary{LogicalID: "away", Cwd: "/else"}
+	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{here, away}, Total: 2, TitlesPending: true}, nil
+	})
+	drain(t, m, m.acceptLive(nil))
+	_, layout := sideLayout(m)
+	rows := m.sessionRows(m.sideChoices(), layout)
+	untitled := m.tr("Untitled session", "未命名会话")
+	require.That(t, len(rows) == 2 && rows[0].Name == untitled && rows[1].Name == untitled, rows)
+	here.FirstMessage, away.FirstMessage = "Local task", "Other task"
+	d.on(proto.MethodSessionsList, func(f proto.Frame) (any, *proto.Error) {
+		p, err := decode[proto.SessionsListParams](f.Params)
+		require.NoError(t, err)
+		row := here
+		if len(p.LogicalIDs) > 0 {
+			require.That(t, p.Indexed && slices.Equal(p.LogicalIDs, []string{"away"}), p)
+			row = away
+		}
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{row}, Total: 1}, nil
+	})
+	drain(t, m, m.update(historyTick(t, m)))
+	rows = m.sessionRows(m.sideChoices(), layout)
+	require.That(t, len(rows) == 2 && rows[0].Name == "Local task" && rows[1].Name == "Other task", rows)
+}
+
+func TestActiveStartupFinalBlankTitle(t *testing.T) {
+	m, d := activeFixture(t)
+	info := &proto.SessionInfo{LogicalID: "old", Status: proto.StatusIdle}
+	card := &tab{id: 42, logicalID: "old", cachedID: "old", summary: info, pendingTitle: info}
+	m.summaries = []*tab{card}
+	list := proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{}}
+	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) { return list, nil })
+	drain(t, m, m.requestTabTitles())
+	require.That(t, card.pendingTitle == info, "incomplete response settled the pending title")
+	answerActive(d, proto.SessionSummary{LogicalID: "old"})
+	drain(t, m, m.requestTabTitles())
+	require.That(t, m.requestTabTitles() == nil && card.pendingTitle == nil)
+	m.recent = []proto.SessionSummary{{LogicalID: "old", FirstMessage: "Known"}}
+	require.That(t, m.requestTabTitles() == nil && info.Title == "Known", info.Title)
+}
+
+func TestActiveStartupLateTitle(t *testing.T) {
+	m, _ := activeFixture(t)
+	info := &proto.SessionInfo{LogicalID: "old", Status: proto.StatusIdle}
+	card := &tab{id: 42, logicalID: "old", cachedID: "old", summary: info, pendingTitle: info}
+	m.summaries = []*tab{card}
+	r := request{version: m.historyVersion, titleTabs: map[string]int{"old": card.id}}
+	list := proto.SessionsListResult{Total: 1, TitlesPending: true, Sessions: []proto.SessionSummary{{LogicalID: "old", FirstMessage: "Late"}}}
+	reply := func() {
+		m.acceptTabTitles(r, list)
+		require.That(t, info.Title == "" && card.pendingTitle == info)
+	}
+	m.historyVersion++
+	reply()
+	r.version = m.historyVersion
+	card.id++
+	reply()
+	card.id--
+	card.activeHidden = true
+	reply()
+	card.activeHidden = false
+	info.Session = "live"
+	reply()
+}
+
 func TestActivePersistRestore(t *testing.T) {
 	m, _ := activeFixture(t)
 	drain(t, m, m.acceptLive([]proto.SessionInfo{{Session: "secret-handle", LogicalID: "stable", File: "/secret", Title: "private title", Status: proto.StatusWorking, Modified: 12}}))

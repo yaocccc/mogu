@@ -25,6 +25,8 @@ type daemonWatch struct {
 	incompatible bool
 	online       bool
 	conn         *client.Client
+	titleBusy    bool
+	titleRefresh bool
 }
 
 type watchMsg struct {
@@ -35,6 +37,7 @@ type watchMsg struct {
 	info     proto.DaemonInfo
 	skew     time.Duration // sampled at handshake, only on the initial list
 	live     []proto.SessionInfo
+	titles   map[string]int // logical ID -> requesting tab, as in request.titleTabs
 	recent   bool
 	projects *proto.ProjectsResult
 	sidebar  bool
@@ -112,7 +115,7 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 			c.Close()
 			return watchMsg{watch: w}
 		}
-		v := watchNext(w, c, info, true, "")
+		v := watchNext(w, c, info, true, false)
 		v.skew = skew
 		if restore && v.conn != nil {
 			v.cache = config.ActiveSessions(it.key)
@@ -124,7 +127,7 @@ func (m *Model) startWatch(it daemonItem, delay time.Duration) tea.Cmd {
 	}
 }
 
-func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial bool, cwd string) watchMsg {
+func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial, changes bool) watchMsg {
 	for msg := range c.Events() {
 		data := msg.Data
 		// Sidebar updates belong to the handshake snapshot, not the live
@@ -145,9 +148,8 @@ func watchNext(w *daemonWatch, c *client.Client, info proto.DaemonInfo, initial 
 			}
 			data = msg.Result
 		} else if msg.Event != proto.EventSessionsLive {
-			// A parked host can still own RECENTS. Only that host needs
-			// history refreshes, and only in response to a change hint.
-			if msg.Event == proto.EventSessionsChanged && cwd != "" {
+			// A parked host can own RECENTS or pending startup titles.
+			if msg.Event == proto.EventSessionsChanged && changes {
 				return watchMsg{watch: w, conn: c, info: info, recent: true}
 			}
 			if msg.Event == proto.EventProjectsChanged {
@@ -178,6 +180,16 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		}
 		return nil
 	}
+	// Title calls run alongside the event reader; never start a second reader.
+	if v.titles != nil {
+		w.titleBusy = false
+		s.updateTitles(s.tabs, v.titles, v.listed)
+		if w.titleRefresh {
+			w.titleRefresh = false
+			return m.watchTitles(s, w)
+		}
+		return nil
+	}
 	switch {
 	case v.refused || v.mismatch:
 		// A refusal is unauthenticated. Stop retrying, but retain the credential.
@@ -187,6 +199,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 	case v.conn == nil:
 		return m.startWatch(w.item, min(15*time.Second, max(time.Second, 2*w.retry)))
 	}
+	resume := !w.online && s.openedLive
 	if !w.online {
 		w.conn = v.conn
 		s.recentPages.cancel()
@@ -198,11 +211,7 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		s.info.PluginSidebar, s.info.PluginFooter = v.info.PluginSidebar, v.info.PluginFooter
 	}
 	w.online, w.retry = true, 0
-	var cwd string
-	var page tea.Cmd
-	if s == m.workspace {
-		cwd = s.cwd
-	}
+	var page, titles tea.Cmd
 	switch {
 	case v.sidebar:
 		s.info.PluginSidebar, s.info.PluginFooter = v.info.PluginSidebar, v.info.PluginFooter
@@ -212,7 +221,8 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 			s.selected = refOf(s.projects[i])
 		}
 	case v.recent:
-		if s == m.workspace {
+		titles = m.watchTitles(s, w)
+		if s == m.workspace && s.cwd != "" {
 			page = m.loadRecent(s, "")
 		}
 	default:
@@ -223,8 +233,71 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 				m.restoreActive(s, v.cache, v.listed)
 			}
 		})
+		// A change may have been missed between connections.
+		if resume {
+			titles = m.watchTitles(s, w)
+		}
 	}
-	return tea.Batch(page, func() tea.Msg { return watchNext(w, v.conn, v.info, false, cwd) })
+	changes := (s == m.workspace && s.cwd != "") || slices.ContainsFunc(s.tabs, s.pendingSummaryTitle)
+	return tea.Batch(page, titles, func() tea.Msg { return watchNext(w, v.conn, v.info, false, changes) })
+}
+
+func (s *daemonScope) pendingSummaryTitle(t *tab) bool {
+	return t.pendingTitle != nil && s.needsSummaryTitle(t)
+}
+
+func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
+	if w.titleBusy {
+		w.titleRefresh = true
+		return nil
+	}
+	tabs := make(map[string]int)
+	for _, t := range s.tabs {
+		if s.pendingSummaryTitle(t) {
+			tabs[t.logicalID] = t.id
+		}
+	}
+	if len(tabs) == 0 {
+		return nil
+	}
+	w.titleBusy = true
+	life, c := m.ctx, w.conn
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(life, 10*time.Second)
+		defer cancel()
+		v := watchMsg{watch: w, conn: c, titles: tabs}
+		if c.Call(ctx, proto.MethodSessionsList, activeQuery(tabs), &v.listed) != nil {
+			v.listed = proto.SessionsListResult{}
+		}
+		return v
+	}
+}
+
+func (s *daemonScope) updateTitles(tabs []*tab, requested map[string]int, list proto.SessionsListResult) {
+	if len(tabs) == 0 || !completeActiveList(list) {
+		return
+	}
+	names := make(map[string]string)
+	for _, row := range list.Sessions {
+		if row.Session == "" && (row.Status == "" || row.Status == proto.StatusIdle) {
+			names[row.LogicalID] = summaryText(row)
+		}
+	}
+	for _, t := range tabs {
+		if id, ok := requested[t.logicalID]; !ok || id != t.id || t.pendingTitle == nil {
+			continue
+		}
+		if name := names[t.logicalID]; name != "" && s.needsSummaryTitle(t) {
+			t.summary.Title = name
+			if card, ok := s.cards[t]; ok {
+				card.title = line(name)
+				s.cards[t] = card
+			}
+		} else if list.TitlesPending {
+			continue
+		}
+		t.pendingTitle = nil
+	}
 }
 
 // Parked cards are display data only. Never consult the current daemon's

@@ -13,7 +13,7 @@ import { daemon } from './daemon'
 import { pinWorkspace, pinned, reconcileWorkspace, setCwd } from './workspace'
 import { activeTab, hasWorkspaceDraft, showHome, parkActive } from './sessions'
 import { ActiveCache } from './activeCache'
-import { activeHosts, checkInstance, updateParked, workKey, type ParkedList, type ParkedRow } from './active'
+import { activeHosts, checkInstance, refreshParkedTitles, updateParked, workKey, type ParkedList, type ParkedRow } from './active'
 import { closeAllLayers, closeInspector, revealSidebar, toast, ui } from './ui'
 
 /**
@@ -464,15 +464,16 @@ function observe(id: string, startup = false) {
     // initial live list is in flight must survive its publication below.
     let known: DaemonInfo | undefined
     let published = false
+    const lookup = (logicalIds: string[]) => c.call(Methods.SessionsList, { indexed: true, logicalIds })
+    const owns = (list: ParkedList) => current() && authenticated && c.state === 'open' &&
+      activeHosts.get(id) === feed && feed.list === list
     const accept = (sessions: SessionInfo[]) => {
       if (browsing() && sidebar) {
         sidebar.live = sessions
         sidebar.loaded = true
       }
       const list = feed.list
-      if (list) updateParked(list, sessions,
-        logicalIds => c.call(Methods.SessionsList, { indexed: true, logicalIds }),
-        () => current() && c.state === 'open' && feed.list === list)
+      if (list) updateParked(list, sessions, lookup, () => owns(list))
       Object.assign(feed, liveCounts(sessions.filter(s => !s.hidden)))
     }
     c.on(Events.SessionsLive, data => {
@@ -482,6 +483,8 @@ function observe(id: string, startup = false) {
     })
     c.on(Events.SessionsChanged, () => {
       if (browsing() && sidebar) sidebar.historyVersion++
+      const list = feed.list
+      if (list && owns(list)) void refreshParkedTitles(list, lookup, () => owns(list))
     })
     c.on(Events.ProjectsChanged, data => {
       if (browsing() && sidebar) sidebar.projects = data.projects ?? []
@@ -510,13 +513,17 @@ function observe(id: string, startup = false) {
       const info = await c.connect()
       if (!current() || c.state !== 'open') return
       clearTimeout(timer)
-      if (feed.list) checkInstance(feed.list, info)
+      const carried = feed.list
+      if (carried) checkInstance(carried, info)
       else feed.list = shallowReactive<ParkedList>({ info, cache: new ActiveCache(url), projects: [], rows: [], viewed: '', dismissed: new Map() })
       known = info
       authenticated = true
       const snapshot = await c.call(Methods.SessionsLive)
       if (!current() || c.state !== 'open') return
       if (!pushed) accept(snapshot.sessions ?? [])
+      // A title may have finished between connections. Recheck only carried
+      // startup cards that are still idle after merging the live snapshot.
+      if (carried && owns(carried)) void refreshParkedTitles(carried, lookup, () => owns(carried))
       if (browsing() && sidebar) {
         sidebar.info = known
         published = true

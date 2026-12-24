@@ -48,6 +48,135 @@ func watchClosed(t *testing.T, v watchMsg, why string) {
 	}
 }
 
+func TestActiveParkPendingTitle(t *testing.T) {
+	m, d := activeFixture(t)
+	require.NoError(t, config.UpdateActive("local", map[string]int64{"old": 1}))
+	d.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "old"}}, Total: 1, TitlesPending: true}, nil
+	})
+	drain(t, m, m.acceptLive(nil))
+	s := m.parkScope()
+	require.That(t, s.openedLive && len(m.summaries) == 1)
+	w := &daemonWatch{item: s.item(), conn: m.conn}
+	require.That(t, m.watchTitles(s, w) != nil, "new watch lost pending startup title after parking")
+}
+
+func TestActiveFollowedPendingTitles(t *testing.T) {
+	t.Run("startup", func(t *testing.T) { followedPendingTitles(t, false) })
+	t.Run("reconnect", func(t *testing.T) { followedPendingTitles(t, true) })
+}
+
+func followedPendingTitles(t *testing.T, reconnect bool) {
+	m, _ := activeFixture(t)
+	b := &fakeDaemon{requests: make(chan proto.Frame, 8), handlers: map[string]handler{}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := securetest.Accept(w, r, switchCredential)
+		if err != nil {
+			return
+		}
+		defer c.CloseNow()
+		for {
+			var f proto.Frame
+			if securetest.Read(r.Context(), c, &f) != nil {
+				return
+			}
+			b.requests <- f
+			if securetest.Write(r.Context(), c, b.reply(f)) != nil {
+				return
+			}
+			if f.Method == proto.MethodSessionsList {
+				_ = securetest.Write(r.Context(), c, proto.Frame{Event: proto.EventSessionsChanged})
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	url := "ws" + strings.TrimPrefix(srv.URL, "http") + proto.WSPath
+	var targets []DaemonTarget
+	switchConnect(m, map[string]proto.DaemonInfo{url: {PID: 13, StartedAt: 10}}, nil, &targets)
+	require.NoError(t, config.AddVerifiedDaemon(url, "Build", switchCredential, true))
+	require.NoError(t, config.SetDaemonFollowAtStartup(url, true))
+	require.NoError(t, config.UpdateActive(url, map[string]int64{"remote": 2, "named": 1}))
+	b.on(proto.MethodSessionsLive, liveRows())
+	b.on(proto.MethodSessionsList, func(proto.Frame) (any, *proto.Error) {
+		return proto.SessionsListResult{Sessions: []proto.SessionSummary{{LogicalID: "remote"}, {LogicalID: "named", Name: "Known"}}, Total: 2, TitlesPending: true}, nil
+	})
+	first := watchStep(t, m.followOnStartup())
+	next := m.receiveWatch(first)
+	require.That(t, len(queued(b)) == 2)
+	s := m.parked[url]
+	card := s.tabs[0]
+	require.That(t, card.logicalID == "remote" && card.summary.Title == "")
+	if reconnect {
+		// Drop the first reader before it can consume sessions.changed.
+		fresh := watchStep(t, m.startWatch(first.watch.item, 0))
+		batch, ok := m.receiveWatch(fresh)().(tea.BatchMsg)
+		require.That(t, ok && len(batch) == 2, "expected catch-up and one reader")
+		early := watchStep(t, batch[0])
+		require.That(t, early.listed.TitlesPending && m.receiveWatch(early) == nil)
+		calls := queued(b)
+		require.That(t, len(calls) == 2 && calls[0].Method == proto.MethodSessionsLive && calls[1].Method == proto.MethodSessionsList, calls)
+		p, err := decode[proto.SessionsListParams](calls[1].Params)
+		require.NoError(t, err)
+		require.That(t, p.Indexed && slices.Equal(p.LogicalIDs, []string{"remote"}), p)
+		first.titles = map[string]int{"remote": card.id}
+		first.listed = proto.SessionsListResult{Total: 1, Sessions: []proto.SessionSummary{{LogicalID: "remote", FirstMessage: "Stale"}}}
+		require.That(t, m.receiveWatch(first) == nil && card.summary.Title == "")
+		next = batch[1]
+	}
+	answerActive(b, proto.SessionSummary{LogicalID: "remote", FirstMessage: "Remote task"})
+	local := &proto.SessionInfo{LogicalID: "remote", Status: proto.StatusIdle}
+	m.summaries = []*tab{{logicalID: "remote", cachedID: "remote", summary: local}}
+	changed := watchStep(t, next)
+	batch, ok := m.receiveWatch(changed)().(tea.BatchMsg)
+	require.That(t, ok && len(batch) == 2, "expected a title lookup alongside the watch")
+	reply := watchStep(t, batch[0])
+	// A second hint during the request must not start another lookup once resolved.
+	m.receiveWatch(watchStep(t, batch[1]))
+	require.That(t, m.receiveWatch(reply) == nil && local.Title == "" && !slices.ContainsFunc(s.tabs, func(t *tab) bool { return t.pendingTitle != nil }))
+	calls := queued(b)
+	require.That(t, len(calls) == 1 && calls[0].Method == proto.MethodSessionsList, calls)
+	p, err := decode[proto.SessionsListParams](calls[0].Params)
+	require.NoError(t, err)
+	require.That(t, p.Indexed && slices.Equal(p.LogicalIDs, []string{"remote"}), p)
+	require.That(t, card.summary.Title == "Remote task" && s.cards[card].title == "Remote task", s.cards[card])
+}
+
+func TestActiveFollowedLateTitles(t *testing.T) {
+	m, _ := activeFixture(t)
+	s := &daemonScope{cards: make(map[*tab]parkedCard)}
+	var list proto.SessionsListResult
+	requested := map[string]int{}
+	for _, id := range []string{"live", "hidden", "closed", "dismissed", "replaced", "blank"} {
+		card := m.addSummary(s, proto.SessionInfo{LogicalID: id, Status: proto.StatusIdle}, 1)
+		card.cachedID = id
+		card.pendingTitle = card.summary
+		requested[id] = card.id
+		row := proto.SessionSummary{LogicalID: id, FirstMessage: "Late"}
+		switch id {
+		case "live":
+			card.summary.Session = "running"
+		case "hidden":
+			s.hidden = map[string]bool{id: true}
+		case "closed":
+			s.closedLive = map[string]string{historyKey(id, ""): "working"}
+		case "dismissed":
+			delete(s.cards, card)
+		case "replaced":
+			copy := *card.summary
+			card.summary = &copy
+		case "blank":
+			row.FirstMessage = ""
+		}
+		list.Sessions = append(list.Sessions, row)
+	}
+	list.Total = len(list.Sessions)
+	s.updateTitles(s.tabs, requested, list)
+	require.That(t, len(s.cards) == 5)
+	for _, card := range s.tabs {
+		require.That(t, card.pendingTitle == nil && card.summary.Title == "" && s.cards[card].title != "Late", card.logicalID)
+	}
+}
+
 func TestMultiDaemonActive(t *testing.T) {
 	m, a := wideFixture(t)
 	m.setLanguage(i18n.English)

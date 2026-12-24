@@ -38,6 +38,30 @@ for line in sys.stdin:
  print(json.dumps({'id':f['id'],'result':v}),flush=True)
 `
 
+func TestAutoBackendSlowModelPreview(t *testing.T) {
+	root, agent, _ := mixedBackendDirs(t, "agent")
+	pi, codex := handoffPeerScripts(t)
+	t.Setenv("PI_BIN", pi)
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	require.NoError(t, os.Symlink(codex, filepath.Join(root, "codex")))
+	require.NoError(t, os.Symlink(fakeAgyScript(t), filepath.Join(root, "agy")))
+	require.NoError(t, os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli"), 0700))
+	writeTransferModels(t, agent, 65536)
+
+	// The cold network catalog takes longer than the normal directory budget.
+	daemon.SetModelProbeBudgets(t, 500*time.Millisecond, 5*time.Second)
+	t.Setenv("FAKE_AGY_MODELS_DELAY", "0.7")
+	f := fixture{}.serve(t, daemon.Config{
+		Token: "secret", Cwd: root, StateDir: filepath.Join(root, "state"),
+		AutoBackends: true, NoPlanUsage: true,
+	})
+	pv := callResult[proto.ModelsPreviewResult](f.connect(t), proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: root})
+	findRoute(t, pv.Routes, "pi", "fixture-model")
+	findRoute(t, pv.Routes, "codex", "codex-fixture")
+	neon := findRoute(t, pv.Routes, "agy", "gemini-4-neon")
+	require.That(t, neon.Available && slices.Equal(neon.Thinking, []string{"low", "medium", "high", "xhigh"}), neon)
+}
+
 func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 	root := t.TempDir()
 	agent := filepath.Join(root, "pi")

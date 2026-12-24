@@ -1,5 +1,6 @@
 import { shallowReactive } from 'vue'
-import { activity, type ActiveCache, type ActiveLookup } from './activeCache'
+import { knownSummaryTitle } from '@/lib/format'
+import { activity, lookupActive, type ActiveCache, type ActiveLookup } from './activeCache'
 import { Phases, Statuses, type DaemonInfo, type ProjectRef, type SessionInfo } from '@/protocol/types'
 import { sameDaemonInstance } from './daemon'
 import { identity } from './routes'
@@ -14,6 +15,7 @@ export interface ParkedRow {
   file: string
   cwd: string
   title: string
+  titlePending?: boolean
   status?: SessionInfo['status']
   unread: boolean
 }
@@ -88,6 +90,19 @@ export function showWork(s: SessionInfo, dismissed: ParkedList['dismissed']) {
   return isLiveWork(s) && (!last || (s.status === Statuses.Waiting && last === Statuses.Working))
 }
 
+/** Only cold startup rows retain this flag across unrelated live snapshots. */
+export async function refreshParkedTitles(list: ParkedList, query: ActiveLookup, currentHost: () => boolean) {
+  const ids = list.rows.flatMap(r => r.titlePending && r.logicalId ? [r.logicalId] : [])
+  const result = await lookupActive(query, ids)
+  if (!result || !currentHost()) return
+  list.rows = list.rows.map(row => {
+    if (!row.titlePending || !row.logicalId || row.title || row.session) return row
+    const summary = result.found.get(row.logicalId)
+    const title = summary ? knownSummaryTitle(summary) : ''
+    return { ...row, title, titlePending: !title && result.titlesPending }
+  })
+}
+
 /** Follow new work just as in the foreground. Keep saved sessions in place
  * after completion, even if the daemon has released their temporary handle. */
 export function updateParked(list: ParkedList, live: SessionInfo[], query: ActiveLookup, currentHost: () => boolean) {
@@ -105,6 +120,7 @@ export function updateParked(list: ParkedList, live: SessionInfo[], query: Activ
       logicalId: s?.logicalId || row?.logicalId, file: s?.file || row?.file || '',
       session: s?.session || '', cwd: s?.cwd || row?.cwd || '',
       title: liveTitle(s) || row?.title || '', status: workStatus(s),
+      titlePending: !s && row?.titlePending,
       at: activity(s) || row?.at || list.cache.time(s?.logicalId),
       live: s && !identity(s) ? s : undefined,
       unread: !!row?.unread || (isLiveWork(row) && !isLiveWork(s)),

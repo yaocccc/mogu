@@ -23,6 +23,7 @@ type tab struct {
 	activeHidden bool // retain the local tab and any unsent input, but omit its card
 	order        activeOrder
 	summary      *proto.SessionInfo // unopened card; nil for transcript tabs
+	pendingTitle *proto.SessionInfo // original restored summary, independent of the watch connection
 	cachedID     string
 	reminder     bool // transient question from a closed run
 	inlineDialog
@@ -363,8 +364,17 @@ func (t *tab) offlineCommands() []proto.Command {
 	return t.commands
 }
 
-// Recent rows are project-scoped. Hydrate only the other open tabs that
-// have neither an explicit name nor a usable live title, without opening them.
+func (s *daemonScope) needsSummaryTitle(t *tab) bool {
+	r := t.summary
+	_, present := s.cards[t]
+	return r != nil && (s.cards == nil || present) && (t.pendingTitle == nil || t.pendingTitle == r) &&
+		r.LogicalID != "" && r.LogicalID == t.logicalID && t.cachedID == t.logicalID &&
+		s.closedLive[historyKey(t.logicalID, "")] == "" && !s.hidden[t.logicalID] && !t.activeHidden && !r.Hidden &&
+		t.session == "" && r.Session == "" && r.Status == proto.StatusIdle && runningStatus(*r) == "" && liveTitle(*r) == ""
+}
+
+// Recents are project-scoped. Reuse those names and look up missing titles
+// for other tabs and restored idle cards without opening a transcript.
 func (m *Model) requestTabTitles() tea.Cmd {
 	if m.conn == nil {
 		return nil
@@ -373,16 +383,7 @@ func (m *Model) requestTabTitles() tea.Cmd {
 	for _, row := range m.recent {
 		known[row.LogicalID] = summaryText(row)
 	}
-	var cmds []tea.Cmd
-	var ids []string
-	tabs := map[string]int{}
-	flush := func() {
-		if len(ids) == 0 {
-			return
-		}
-		cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, titleTabs: tabs}, proto.SessionsListParams{LogicalIDs: ids, Indexed: true}))
-		ids, tabs = nil, map[string]int{}
-	}
+	var missing []*tab
 	for _, t := range m.tabs {
 		id := t.logicalID
 		if id == "" || m.hidden[id] || t.meta().Hidden {
@@ -390,26 +391,38 @@ func (m *Model) requestTabTitles() tea.Cmd {
 		}
 		if name := known[id]; name != "" {
 			t.listTitle = name
-			continue
-		}
-		if m.openTitle(t) != "" {
-			continue
-		}
-		ids = append(ids, id)
-		tabs[id] = t.id
-		if len(ids) == 200 {
-			flush()
+		} else if m.openTitle(t) == "" {
+			missing = append(missing, t)
 		}
 	}
-	flush()
+	for _, t := range m.summaries {
+		if !m.needsSummaryTitle(t) {
+			continue
+		}
+		if name := known[t.logicalID]; name != "" {
+			t.summary.Title = name
+			t.pendingTitle = nil
+		} else if t.pendingTitle != nil {
+			missing = append(missing, t)
+		}
+	}
+	var cmds []tea.Cmd
+	for batch := range slices.Chunk(missing, 200) {
+		tabs := make(map[string]int, len(batch))
+		for _, t := range batch {
+			tabs[t.logicalID] = t.id
+		}
+		cmds = append(cmds, m.call(request{method: proto.MethodSessionsList, version: m.historyVersion, titleTabs: tabs}, activeQuery(tabs)))
+	}
 	return tea.Batch(cmds...)
 }
 
-func (m *Model) acceptTabTitles(r request, rows []proto.SessionSummary) {
+func (m *Model) acceptTabTitles(r request, list proto.SessionsListResult) {
 	if r.version != m.historyVersion {
 		return
 	}
-	for _, row := range rows {
+	m.updateTitles(m.summaries, r.titleTabs, list)
+	for _, row := range list.Sessions {
 		id, ok := r.titleTabs[row.LogicalID]
 		if !ok || m.hidden[row.LogicalID] {
 			continue

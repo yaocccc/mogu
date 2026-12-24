@@ -74,6 +74,25 @@ describe('backend tools settings', () => {
   const fixed = { instanceId: 'one', label: 'Local', tools: ['Read'], customNames: false, disabledTools: [] }
   const custom = { instanceId: 'two', label: 'Remote', tools: [], customNames: true, disabledTools: ['extra:run'] }
 
+  it('keeps instances without tool filtering selectable without offering changes', async () => {
+    const { showTools, reply, count } = await setup()
+    const w = await showTools()
+    const unsupported = { ...fixed, instanceId: 'three', tools: [] }
+    await reply(Methods.BackendTools, { instances: [fixed, unsupported, { ...custom, disabledTools: [] }] })
+    const panel = w.get('[data-section="backend-tools"]')
+    const select = panel.get<HTMLSelectElement>('select')
+    await select.setValue('three')
+    expect(select.element.value).toBe('three')
+    expect(panel.text()).toContain('Mogu cannot disable tools for this instance.')
+    expect(panel.text()).not.toContain('Changes are saved')
+    expect(panel.find('form, input, button').exists()).toBe(false)
+    await select.setValue('two')
+    expect(panel.text()).toContain('Changes are saved')
+    expect(panel.find('form input').exists()).toBe(true)
+    expect(count(Methods.BackendSetToolDisabled)).toBe(0)
+    w.unmount()
+  })
+
   it('keeps an exact custom name after failure and checks saved state without repeating the write', async () => {
     const { showTools, reply, fail, sock, pending, count } = await setup()
     const w = await showTools()

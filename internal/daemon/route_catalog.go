@@ -47,6 +47,8 @@ func (s *Server) draftDefault(i driver.Instance, models []driver.RouteModel, row
 	return id
 }
 
+const remotePreviewBudget = 6 * time.Second
+
 var (
 	modelProbeBudget         = 2 * time.Second
 	selectedModelProbeBudget = 5 * time.Second
@@ -55,14 +57,14 @@ var (
 // Probe in parallel, preserving registry order in the reply. Even an adapter
 // that ignores cancellation cannot delay the picker past the directory budget.
 func (s *Server) catalogFor(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string) (routeDirectory, error) {
-	dir, err, _ := s.catalogForTracked(ctx, cwd, liveID, live, only, nil)
+	dir, err, _ := s.catalogForTracked(ctx, cwd, liveID, live, only, false, nil)
 	return dir, err
 }
 
 // catalogForTracked returns handedOff=true when ownership of calling doneProbe
 // has been transferred to a spawned probe goroutine's defer (after releasing
 // its scanner slot). Callers must invoke doneProbe if handedOff is false.
-func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string, doneProbe func()) (routeDirectory, error, bool) {
+func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live driver.LiveCatalog, only string, draft bool, doneProbe func()) (routeDirectory, error, bool) {
 	if err := ctx.Err(); err != nil {
 		return routeDirectory{}, err, false
 	}
@@ -79,7 +81,8 @@ func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live
 	}
 	probe, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	pending := 0
+	var remote context.Context
+	pending, remotePending := 0, 0
 	handedOff := false
 	for n, i := range instances {
 		if i.Driver == nil || only != "" && only != i.ID {
@@ -104,8 +107,20 @@ func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live
 			goroutineDone = doneProbe
 			handedOff = true
 		}
+		// Only cold draft previews get extra time, never route validation.
+		// Local probes keep their own deadline even in a mixed directory.
+		probeCtx := probe
+		if draft && i.Capabilities.RemoteModelCatalog {
+			if remote == nil {
+				var cancelRemote context.CancelFunc
+				remote, cancelRemote = context.WithTimeout(ctx, remotePreviewBudget)
+				defer cancelRemote()
+			}
+			probeCtx = remote
+			remotePending++
+		}
 		pending++
-		go func() {
+		go func(probe context.Context) {
 			defer func() {
 				if release != nil {
 					release()
@@ -147,7 +162,7 @@ func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live
 				}
 			}
 			ch <- r
-		}()
+		}(probeCtx)
 	}
 	parts := make([][]proto.ModelRoute, len(instances))
 	var invalid error
@@ -164,13 +179,20 @@ func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live
 			invalid = r.invalid
 		}
 		pending--
+		if draft && instances[r.n].Capabilities.RemoteModelCatalog {
+			remotePending--
+		}
 	}
 wait:
 	for pending > 0 {
+		deadline := probe
+		if remotePending > 0 {
+			deadline = remote
+		}
 		select {
 		case r := <-ch:
 			collect(r)
-		case <-probe.Done():
+		case <-deadline.Done():
 			// Keep healthy responses already delivered to the mailbox even if
 			// the collector and its deadline are scheduled at the same time.
 			for {
