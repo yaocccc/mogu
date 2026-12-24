@@ -123,14 +123,8 @@ func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live
 			r := result{n: n}
 			if live != nil && i.ID == liveID {
 				models, err = live.LiveModels(probe, &r.display)
-			} else if d, ok := i.Driver.(driver.RouteCatalog); ok {
-				models, err = d.RouteModels(probe, cwd)
 			} else {
-				var base []driver.Model
-				base, err = i.Driver.Models(probe, cwd)
-				for _, m := range base {
-					models = append(models, driver.RouteModel{Model: m})
-				}
+				models, err = i.Driver.Models(probe, cwd)
 			}
 			if err == nil && probe.Err() == nil {
 				r.rows, r.invalid = instanceRoutes(i, models)

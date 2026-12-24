@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -94,10 +95,11 @@ func TestMultiBackendFakeCatalog(t *testing.T) {
 		require.That(t, k.Namespace == ns && k.ID == "fixed:id", k)
 		f.Seed("second", "/project", "", nil)
 		m, err := f.Models(t.Context(), "/project")
-		require.That(t, err == nil && slices.Equal(m, models), m, err)
+		want := []driver.RouteModel{{Model: models[0]}, {Model: models[1]}}
+		require.That(t, err == nil && reflect.DeepEqual(m, want), m, err)
 		m[0].ID = "unrelated"
 		m, _ = f.Models(t.Context(), "/project")
-		require.That(t, slices.Equal(m, models), "catalog exposes mutable model slice")
+		require.That(t, reflect.DeepEqual(m, want), "catalog exposes mutable model slice")
 		p, err := f.Discover(t.Context(), "")
 		require.That(t, err == nil && len(p.Entries) == 1 && p.Entries[0].Key == k && p.Next != "", p, err)
 		p, err = f.Discover(t.Context(), p.Next)

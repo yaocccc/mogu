@@ -34,7 +34,9 @@ func (h *handle) fetchModelDirectoryCtx(parent context.Context, only string, don
 	var live driver.LiveCatalog
 	if w != nil {
 		instance = cmp.Or(h.routes.writerInstance, instance)
-		live = w
+		if w.CanLiveModels() {
+			live = w
+		}
 	}
 	h.ops.Go(func() {
 		handedOff := false
@@ -44,7 +46,7 @@ func (h *handle) fetchModelDirectoryCtx(parent context.Context, only string, don
 			}
 		}()
 		ctx := parent
-		if w != nil {
+		if live != nil {
 			i, _ := h.s.backends.Lookup(instance)
 			if d, ok := i.Driver.(interface {
 				CatalogContext(context.Context, driver.Model) context.Context

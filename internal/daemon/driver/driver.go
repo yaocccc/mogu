@@ -41,11 +41,10 @@ type RouteModel struct {
 	Images   bool
 }
 
-type RouteCatalog interface {
-	RouteModels(context.Context, string) ([]RouteModel, error)
-}
-
-// LiveCatalog queries an already-owned binding; it must not start a process.
+// LiveCatalog is an optional Binding capability that queries selectable models
+// from an already-owned binding without starting a process. When implemented,
+// live model checks use LiveModels exclusively and never fall back to cold
+// Driver.Models on failure. When omitted, live checks fall back to Driver.Models.
 type LiveCatalog interface {
 	LiveModels(context.Context, *ModelList) ([]RouteModel, error)
 }
@@ -99,7 +98,7 @@ type LiveHistoryReader interface {
 }
 type Driver interface {
 	HistoryReader
-	Models(ctx context.Context, cwd string) ([]Model, error)
+	Models(ctx context.Context, cwd string) ([]RouteModel, error)
 	Discover(ctx context.Context, cursor string) (Page, error)
 	Open(context.Context, OpenRequest) (Binding, error)
 }

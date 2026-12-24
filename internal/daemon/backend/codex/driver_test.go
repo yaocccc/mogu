@@ -214,7 +214,7 @@ func TestNativeCatalogAndExecution(t *testing.T) {
 	r := setup(t)
 	r.config(t, `{"pageSize":1,"historyMode":"paginated","partialTurns":true}`)
 	ctx := t.Context()
-	ms, e := r.d.RouteModels(ctx, r.cwd)
+	ms, e := r.d.Models(ctx, r.cwd)
 	require.That(t, e == nil && len(ms) == 2 && ms[0].Default && !ms[1].Default && r.count(t, "model/list") == 2 && r.count(t, "create") == 0, ms, e)
 	b := r.open(t, nil)
 	k := b.Source().Key

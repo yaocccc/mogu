@@ -53,14 +53,6 @@ func New(cfg Config) (*Driver, error) {
 	return &Driver{cfg: cfg, root: filepath.Join(agent, "sessions")}, nil
 }
 
-func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.Model, error) {
-	rows, err := d.RouteModels(ctx, cwd)
-	var out []driver.Model
-	for _, r := range rows {
-		out = append(out, r.Model)
-	}
-	return out, err
-}
 func (cfg PreviewConfig) routePreview() (proto.ModelsPreviewResult, []proto.ModelPreview) {
 	var st session.State
 	cfg.Apply(&st)
@@ -71,7 +63,7 @@ func (cfg PreviewConfig) routePreview() (proto.ModelsPreviewResult, []proto.Mode
 	return p, p.Available
 }
 
-func (d *Driver) RouteModels(ctx context.Context, cwd string) ([]driver.RouteModel, error) {
+func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.RouteModel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

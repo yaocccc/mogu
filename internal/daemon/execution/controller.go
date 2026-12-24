@@ -225,6 +225,11 @@ func (s *Session) Fork(ctx context.Context, req driver.ForkRequest) (driver.Fork
 	return callCapability(s, func(f driver.Forker) (driver.ForkResult, error) { return f.Fork(ctx, req) })
 }
 
+func (s *Session) CanLiveModels() bool {
+	_, ok := s.binding.(driver.LiveCatalog)
+	return ok
+}
+
 // LiveModels consults only the currently owned binding. It is not a reason to acquire a writer.
 func (s *Session) LiveModels(ctx context.Context, display *driver.ModelList) ([]driver.RouteModel, error) {
 	return callCapability(s, func(c driver.LiveCatalog) ([]driver.RouteModel, error) { return c.LiveModels(ctx, display) })

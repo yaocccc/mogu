@@ -252,19 +252,8 @@ func models(ctx context.Context, c *rpc.Client) ([]driver.RouteModel, error) {
 	})
 	return rows, e
 }
-func (d *Driver) RouteModels(ctx context.Context, cwd string) ([]driver.RouteModel, error) {
+func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.RouteModel, error) {
 	return meta(ctx, d, cwd, models)
-}
-func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.Model, error) {
-	rows, e := d.RouteModels(ctx, cwd)
-	if e != nil {
-		return nil, e
-	}
-	out := make([]driver.Model, len(rows))
-	for j, m := range rows {
-		out[j] = m.Model
-	}
-	return out, nil
 }
 
 // Keep only raw turn lengths in the metadata header. Native history is
@@ -356,4 +345,3 @@ func (d *Driver) Discover(ctx context.Context, cursor string) (driver.Page, erro
 }
 
 var _ driver.Driver = (*Driver)(nil)
-var _ driver.RouteCatalog = (*Driver)(nil)
