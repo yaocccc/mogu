@@ -22,6 +22,7 @@ import (
 func TestInitDryRun(t *testing.T) {
 	pi := daemon.BackendConfig{ID: "pi", Driver: "pi", Name: "Pi", Enabled: true}
 	codex := daemon.BackendConfig{ID: "codex", Driver: "codex", Name: "Codex App Server", Enabled: true}
+	agy := daemon.BackendConfig{ID: "agy", Driver: "agy", Name: "Antigravity CLI", Enabled: true}
 	for _, tc := range []struct {
 		name     string
 		backends []daemon.BackendConfig
@@ -31,8 +32,10 @@ func TestInitDryRun(t *testing.T) {
 		{"implicit Pi", []daemon.BackendConfig{pi}, "pi", nil},
 		{"explicit Pi", []daemon.BackendConfig{pi}, "pi", []string{"--backend", "pi"}},
 		{"Codex only", []daemon.BackendConfig{codex}, "codex", []string{"--backend", "codex"}},
+		{"AGY only", []daemon.BackendConfig{agy}, "agy", []string{"--backend", "agy"}},
 		{"both default Pi", []daemon.BackendConfig{pi, codex}, "pi", []string{"--backend", "pi,codex"}},
 		{"both default Codex", []daemon.BackendConfig{pi, codex}, "codex", []string{"--backend", "pi,codex", "--default", "codex"}},
+		{"all three", []daemon.BackendConfig{pi, codex, agy}, "pi", []string{"--backend", "pi,codex,agy"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "absent")
@@ -86,12 +89,13 @@ func TestInitInteractive(t *testing.T) {
 		{"Pi", "\ny\n", "pi", false},
 		{"Codex", "2\nYES\n", "codex", false},
 		{"both, choose Codex", "3\ncodex\ny\n", "codex", false},
+		{"AGY", "4\ny\n", "agy", false},
 		{"custom combination", "codex,pi\npi\ny\n", "pi", false},
 		{"cancel", "1\nno\n", "", false},
 		{"EOF before choice", "", "", true},
 		{"EOF before confirmation", "1\n", "", true},
 		{"oversized answer", strings.Repeat("y", 1024), "", true},
-		{"invalid choice", "4\n", "", true},
+		{"invalid choice", "5\n", "", true},
 		{"invalid default", "3\nother\ny\n", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

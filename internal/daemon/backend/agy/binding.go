@@ -210,6 +210,16 @@ func (b *binding) LiveModels(ctx context.Context, list *driver.ModelList) ([]dri
 	return rows, nil
 }
 
+func (b *binding) ReadLiveHistory(ctx context.Context, after string) (driver.History, error) {
+	if err := ctx.Err(); err != nil {
+		return driver.History{}, err
+	}
+	if b.isClosed() {
+		return driver.History{}, driver.ErrClosed
+	}
+	return b.d.store.ReadHistory(ctx, b.src.Key, driver.Span{After: after})
+}
+
 func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking string) (string, error) {
 	if provider != "" && provider != providerName {
 		return "", fmt.Errorf("%w: unsupported provider %q", driver.ErrSettingsUnconfirmed, provider)

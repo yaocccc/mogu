@@ -21,20 +21,20 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 +----------------------------------------------------------------------+
 | mogud (single daemon per state directory via daemon.lock)            |
 |  - Execution coordinator & delivery ledger (index.sqlite, WAL)       |
-|  - Peer backend adapters: Pi RPC | native Codex App Server           |
+|  - Peer backend adapters: Pi RPC | Codex App Server | AGY ACP        |
 |  - Lua 5.1 plugin host + Go declarative toolview evaluator           |
 |  - Lazy loopback MCP server (127.0.0.1:0 /mcp -> ask_question)       |
-+-------------------+-----------------------------------+--------------+
-                    | native RPC / JSONL                | stdio / JSONL
-                    v                                   v
-            +---------------+                   +---------------+
-            | Pi processes  |                   | Codex server  |
-            +---------------+                   +---------------+
++---------------+-------------------------+----------------------------+
+                | native RPC / JSONL      | stdio / JSONL (Codex, AGY)
+                v                         v
+        +---------------+         +-------------------------------+
+        | Pi processes  |         | Codex / Antigravity CLI procs |
+        +---------------+         +-------------------------------+
 ```
 
 - **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v8 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
 - **Host security and process hygiene.** The state directory is `0700`; `daemon.json`, `token`, and `paired-devices.json` are `0600`, and credentials or auth hashes never enter logs or errors. On Linux, each Pi session writer runs under its own child subreaper launched via `/proc/self/exe` so detached tool descendants are reaped before writer handoff; sessionless probes run directly.
-- **Peer backends.** Pi and native Codex App Server are first-class peers under `internal/daemon/backend`; Fake backends exist only for tests. Daemon core and clients inspect declared capabilities rather than branching on backend or model-provider identity.
+- **Peer backends.** Pi, native Codex App Server, and Antigravity CLI (`agy acp`) are first-class peers under `internal/daemon/backend`; Fake backends exist only for tests. Daemon core and clients inspect declared capabilities rather than branching on backend or model-provider identity.
 
 ### Transports and state ownership
 
@@ -57,7 +57,7 @@ Dependency direction and backend neutrality are verified automatically by `inter
 | Shared contracts | `internal/view` has zero module dependencies. `internal/proto` imports only `internal/view`. `internal/endpoint` and `internal/secure` import only `internal/proto` and `internal/view`. |
 | Utility leaves | `internal/filematch`, `internal/maputil`, `internal/statefile`, `internal/version`, `internal/require`, `internal/tui/threads`, `internal/daemon/handoff`, `internal/daemon/plugin/...`, `internal/daemon/backend/tooldefs`, `internal/daemon/driver/contextdata`, and `examples/...` have zero module dependencies. Narrow allowlist exceptions: `internal/daemon/quota` -> `internal/statefile`; `internal/daemon/toolview` -> `internal/view`, `internal/daemon/backend/tooldefs`; `internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`. |
 | Daemon / client isolation | `cmd/mogud` and `internal/daemon/...` never import `internal/client`, `internal/tui`, or Bubble Tea. `cmd/mogu`, `internal/tui/...`, and `internal/client` never import `internal/daemon`; `internal/client` also excludes `internal/tui` and Bubble Tea so non-Go clients can mirror it. |
-| Single-home dependencies | `modernc.org/sqlite` is confined to `internal/daemon/catalog` (plus `internal/daemon` and `cmd/mogud`). `gopher-lua` is confined to `internal/daemon/plugin/...`, and only `internal/daemon` may import `internal/daemon/plugin/...`. Test helpers (`internal/require`, `internal/secure/securetest`) are forbidden in production packages. |
+| Single-home dependencies | Direct imports of `modernc.org/sqlite` are confined to `internal/daemon/catalog` and the read-only `internal/daemon/backend/agy/store` adapter package (transitive closure limited to `internal/daemon/catalog/...`, `internal/daemon/backend/agy/...`, `internal/daemon/backend`, `internal/daemon`, and `cmd/mogud`; sibling backends, `driver`, `execution`, `handoff`, `plugin`, and clients remain forbidden). `gopher-lua` is confined to `internal/daemon/plugin/...`, and only `internal/daemon` may import `internal/daemon/plugin/...`. Test helpers (`internal/require`, `internal/secure/securetest`) are forbidden in production packages. |
 | Neutral daemon core | `internal/daemon/driver`, `internal/daemon/execution`, and `internal/daemon/catalog` cannot import `backend`, `runtime`, or `session` (even transitively), and an AST check forbids constructing raw `"type"` map wire envelopes in neutral packages. |
 | Backend & provider isolation | Non-backend Go files cannot import `internal/daemon/backend/<subpkg>` except `tooldefs` and three test fixture allowlists (`native_assembly_test.go`, `wire_assembly_test.go`, `activity_assembly_test.go`). Production Go outside `internal/daemon/backend/` and all production Web files (TS/JS/Vue/HTML/CSS) forbid backend kind tokens (auto-scanned from `internal/daemon/backend/*.go`) and hardcoded provider names (`openai`, `claude`, `anthropic`, `gemini`, `openrouter`, `deepseek`, `mistral`, `gpt`, `google`). |
 
@@ -74,7 +74,7 @@ Update `internal/archtest` whenever introducing a new package.
 Before 1.0, Mogu does not keep legacy storage formats, protocol compatibility fallbacks, or in-place migration code:
 
 - Incompatible protocol changes bump `proto.Version` and reject mismatched connections at handshake; within a version, receivers ignore unknown fields and events.
-- Three invariants are never broken across changes: reading native Pi and Codex history files, preserving the delivery ledger, and taking an atomic backup before any destructive catalog rebuild.
+- Three invariants are never broken across changes: reading native Pi, Codex, and Antigravity CLI history files, preserving the delivery ledger, and taking an atomic backup before any destructive catalog rebuild.
 
 ## Session model and delivery ledger
 
@@ -124,7 +124,7 @@ A logical session permanently belongs to one backend instance; cross-instance `s
 Writer lifetime is completely decoupled from client subscriptions: unsubscribing never cancels an active turn, and holding a subscription never keeps an idle writer alive.
 
 - Writers become eligible for release after a `2h` default idle timeout, or earlier under FIFO pressure eviction when more than `20` idle writers are open (respecting `minIdleDuration = 1h`).
-- Release is fail-closed: before shutting down a writer, `mogud` re-verifies queues, pending dialogs, unsettled receipts, and native idle state (`ConfirmIdle`, plus Codex `BackgroundIdle`). If native idle cannot be confirmed, the writer is retained.
+- Release is fail-closed: before shutting down a writer, `mogud` re-verifies queues, pending dialogs, unsettled receipts, and native idle state (`ConfirmIdle`, plus `BackgroundIdle` on Codex and Antigravity CLI). If native idle cannot be confirmed, the writer is retained.
 
 ## Local MCP server (ask_question)
 

@@ -21,20 +21,20 @@
 +----------------------------------------------------------------------+
 | mogud (每个状态目录单实例，由 daemon.lock 保护)                        |
 |  - 执行调度与投递账本 (index.sqlite, WAL)                             |
-|  - 同级后端适配: Pi RPC | 原生 Codex App Server                       |
+|  - 同级后端适配: Pi RPC | Codex App Server | AGY ACP                  |
 |  - Lua 5.1 插件宿主 + Go 声明式工具视图求值器                         |
 |  - 按需启停的本机 MCP 服务 (127.0.0.1:0 /mcp -> ask_question)         |
-+-------------------+-----------------------------------+--------------+
-                    | 原生 RPC / JSONL                  | stdio / JSONL
-                    v                                   v
-            +---------------+                   +---------------+
-            | Pi 进程       |                   | Codex 进程    |
-            +---------------+                   +---------------+
++---------------+-------------------------+----------------------------+
+                | 原生 RPC / JSONL        | stdio / JSONL (Codex, AGY)
+                v                         v
+        +---------------+         +-------------------------------+
+        | Pi 进程       |         | Codex / Antigravity CLI 进程  |
+        +---------------+         +-------------------------------+
 ```
 
 - **纯协议客户端。** `mogu`（Bubble Tea TUI）、`web/`（Vue 3 SPA）和第三方客户端仅通过公开的 WebSocket JSON RPC v8 协议（`internal/proto`）与 `mogud` 通信，不直接访问 daemon 主机文件、不启动后端，也不依赖私有通道。
 - **宿主安全与进程回收。** 状态目录权限为 `0700`，`daemon.json`、`token` 与 `paired-devices.json` 为 `0600`，凭据与认证哈希绝不进入日志或错误文本。在 Linux 上，每个 Pi 会话写者拥有独立的 child subreaper（通过 `/proc/self/exe` 启动），确保脱离进程组的子工具全部回收后才允许写者交接；无会话探测则直接执行。
-- **同级后端设计。** Pi 与原生 Codex App Server 在 `internal/daemon/backend` 中地位平等，Fake 后端仅用于测试。daemon 核心与客户端只依据能力声明判断支持范围，不按后端或模型提供方身份分支。
+- **同级后端设计。** Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）在 `internal/daemon/backend` 中地位平等，Fake 后端仅用于测试。daemon 核心与客户端只依据能力声明判断支持范围，不按后端或模型提供方身份分支。
 
 ### 传输方式与状态归属
 
@@ -57,7 +57,7 @@
 | 共享契约 | `internal/view` 零模块依赖；`internal/proto` 只导入 `internal/view`；`internal/endpoint` 与 `internal/secure` 只导入 `internal/proto` 和 `internal/view`。 |
 | 叶子工具包 | `internal/filematch`、`internal/maputil`、`internal/statefile`、`internal/version`、`internal/require`、`internal/tui/threads`、`internal/daemon/handoff`、`internal/daemon/plugin/...`、`internal/daemon/backend/tooldefs`、`internal/daemon/driver/contextdata` 以及 `examples/...` 均零模块依赖。仅有的白名单例外：`internal/daemon/quota` -> `internal/statefile`；`internal/daemon/toolview` -> `internal/view`、`internal/daemon/backend/tooldefs`；`internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`。 |
 | daemon / 客户端隔离 | `cmd/mogud` 与 `internal/daemon/...` 禁止导入 `internal/client`、`internal/tui` 或 Bubble Tea。`cmd/mogu`、`internal/tui/...` 与 `internal/client` 禁止导入 `internal/daemon`；`internal/client` 同时排除 `internal/tui` 与 Bubble Tea，便于非 Go 客户端镜像其结构。 |
-| 单一归属依赖 | `modernc.org/sqlite` 仅限 `internal/daemon/catalog`（以及 `internal/daemon` 和 `cmd/mogud`）。`gopher-lua` 仅限 `internal/daemon/plugin/...`，且只有 `internal/daemon` 可导入 `internal/daemon/plugin/...`。生产包禁止导入测试辅助包（`internal/require`、`internal/secure/securetest`）。 |
+| 单一归属依赖 | `modernc.org/sqlite` 的直接导入仅限 `internal/daemon/catalog` 与只读的 `internal/daemon/backend/agy/store` 适配包（传递依赖仅限 `internal/daemon/catalog/...`、`internal/daemon/backend/agy/...`、`internal/daemon/backend`、`internal/daemon` 与 `cmd/mogud`；其余后端、`driver`、`execution`、`handoff`、`plugin` 及客户端继续禁止）。`gopher-lua` 仅限 `internal/daemon/plugin/...`，且只有 `internal/daemon` 可导入 `internal/daemon/plugin/...`。生产包禁止导入测试辅助包（`internal/require`、`internal/secure/securetest`）。 |
 | 中立 daemon 核心 | `internal/daemon/driver`、`internal/daemon/execution` 与 `internal/daemon/catalog` 不得（含传递依赖）导入 `backend`、`runtime` 或 `session`，并由 AST 检查禁止在中立包中拼装原始 `"type"` 键的 map 线格式信封。 |
 | 后端与提供方隔离 | 非后端 Go 文件禁止导入 `internal/daemon/backend/<subpkg>`，仅 `tooldefs` 与三处测试夹具白名单（`native_assembly_test.go`、`wire_assembly_test.go`、`activity_assembly_test.go`）例外。`internal/daemon/backend/` 之外的生产 Go 文件与全部生产 Web 文件（TS/JS/Vue/HTML/CSS）禁止出现后端标识（自动扫描 `internal/daemon/backend/*.go`）与硬编码提供方名称（`openai`、`claude`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`mistral`、`gpt`、`google`）。 |
 
@@ -74,7 +74,7 @@
 1.0 之前不保留旧存储格式、旧协议兼容回退或原地迁移代码：
 
 - 不兼容的协议变更直接提升 `proto.Version` 并在握手阶段拒绝版本不符的连接；同一版本内，接收方忽略未知字段和事件。
-- 无论怎么演进都必须守住三条底线：保持读取 Pi 与 Codex 原生历史文件、保留投递账本、在任何破坏性索引重建前先做原子备份。
+- 无论怎么演进都必须守住三条底线：保持读取 Pi、Codex 与 Antigravity CLI 原生历史文件、保留投递账本、在任何破坏性索引重建前先做原子备份。
 
 ## 会话模型与投递账本
 
@@ -124,7 +124,7 @@ Mogu 将三种寿命不同的对象严格拆开：
 写者寿命与客户端订阅完全解耦：退订不会停止正在执行的轮次，保持订阅也不会保活空闲写者。
 
 - 写者默认在空闲 `2h` 后进入可回收状态；当空闲写者数量超过 `20` 个时按 FIFO 提前施压回收（至少满足 `minIdleDuration = 1h`）。
-- 回收采用失败封闭策略：关闭写者前复查队列、待答对话框、未结算回执以及原生空闲状态（`ConfirmIdle`，Codex 额外核查 `BackgroundIdle`）；只要无法确认空闲，就保留写者。
+- 回收采用失败封闭策略：关闭写者前复查队列、待答对话框、未结算回执以及原生空闲状态（`ConfirmIdle`，Codex 与 Antigravity CLI 额外核查 `BackgroundIdle`）；只要无法确认空闲，就保留写者。
 
 ## 本机 MCP 服务（ask_question）
 
