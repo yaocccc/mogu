@@ -507,18 +507,12 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 		}()
 		return driver.RequestSubmission{State: driver.RequestPending, Done: wrapped}, nil
 	}
-	state, delivery := sub.State, driver.Unknown
-	switch state {
-	case driver.RequestNotWritten:
-		delivery = driver.NotWritten
-	case driver.RequestRejected:
-		delivery = driver.Rejected
-	default:
-		state = driver.RequestUnknown
-	}
-	out := s.publishRequest(op, driver.RequestOutcome{State: delivery, Err: err})
+	out := s.publishRequest(op, driver.RequestOutcome{State: sub.State.ImmediateDelivery(), Err: err})
 	s.ops.Done()
-	return driver.RequestSubmission{State: state}, out.Err
+	if out.State == driver.Unknown {
+		sub.State = driver.RequestUnknown
+	}
+	return driver.RequestSubmission{State: sub.State}, out.Err
 }
 
 func normalizeRequestOutcome(out driver.RequestOutcome) driver.RequestOutcome {

@@ -60,11 +60,6 @@ type rpcRequest struct {
 	key string
 }
 
-func (r *rpcRequest) Reply(ctx context.Context, result any) error {
-	_, err := r.ReplyChecked(ctx, result, nil)
-	return err
-}
-
 func (r *rpcRequest) ReplyChecked(ctx context.Context, result any, onWrite func() error) (writeStatus, error) {
 	return r.replyChecked(ctx, map[string]any{"jsonrpc": "2.0", "id": r.id, "result": result}, onWrite)
 }

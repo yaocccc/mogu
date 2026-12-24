@@ -127,18 +127,13 @@ func (h *handle) trimStream(id string, cost int, adding bool) {
 // Start only after a correlated acceptance. Steers share the original
 // turn's clock. Native frames supply their own working line.
 func (h *handle) beginRouteWork(turn string) {
-	w := h.routes.writer
-	if w == nil || !backend.ProjectionFor(w.Source().Key.Kind).TurnProgress || turn == "" || len(h.routes.turns[turn]) != 1 {
-		return
+	if turn != "" && len(h.routes.turns[turn]) == 1 {
+		h.beginWork()
 	}
-	// Display the effort accepted for this turn, not any client’s next choice.
-	h.state.Thinking = h.routes.activeThinking
-	h.working.Reset()
-	h.working.Active, h.working.Present = true, true
-	h.working.Started, h.working.Turn = time.Now(), 1
 }
 
-func (h *handle) beginRequestWork() {
+// Display the effort accepted for this turn, not any client’s next choice.
+func (h *handle) beginWork() {
 	w := h.routes.writer
 	if w == nil || !backend.ProjectionFor(w.Source().Key.Kind).TurnProgress {
 		return

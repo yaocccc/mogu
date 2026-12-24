@@ -69,7 +69,7 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 		revision: s.Revision,
 	}
 	// Bounded streams may omit entire updates or carry placeholder arguments.
-	b.partial = r.stream.turn != "" || r.history.active() || h.pendingHistorySeq != 0 || len(s.Items) > r.stableN
+	b.partial = r.partial || r.stream.turn != "" || r.history.active() || h.pendingHistorySeq != 0 || len(s.Items) > r.stableN
 	b.key = h.nativeRef.Key
 	if b.key.ID == "" || b.key.ID != m.NativeID {
 		return sessionRead{}

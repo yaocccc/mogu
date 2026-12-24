@@ -47,6 +47,9 @@ var (
 	errStopWalk = errors.New("stop walk")
 )
 
+// PromptText is the same bounded user projection for live and stored input.
+func PromptText(s string) string { return Sanitize(s, maxToolTextBytes) }
+
 // Sanitize strips ANSI escape sequences and control characters (preserving
 // newline and tab) and truncates safely on UTF-8 rune boundaries.
 func Sanitize(s string, maxBytes int) string {
@@ -337,22 +340,22 @@ func (s *Store) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[
 		return nil
 	}
 	ids := make([]string, 0, len(reqs))
-	seen := make(map[string]bool, len(reqs))
+	keys := make(map[string]driver.NativeKey, len(reqs))
 	for _, r := range reqs {
-		if s.scope.Check(r.Key) == nil && !seen[r.Key.ID] {
-			seen[r.Key.ID] = true
+		if _, seen := keys[r.Key.ID]; !seen && s.scope.owns(r.Key) {
+			keys[r.Key.ID] = r.Key
 			ids = append(ids, r.Key.ID)
 		}
 	}
 	summaries, err := s.readSummariesByIDs(ctx, ids)
-	if err != nil {
+	if err != nil || s.scope.Verify() != nil {
 		return nil
 	}
 	out := make(map[driver.NativeKey]driver.Title, len(ids))
-	for _, r := range reqs {
-		if row, ok := summaries[r.Key.ID]; ok && !row.isDesktop && s.scope.Check(r.Key) == nil {
+	for id, key := range keys {
+		if row, ok := summaries[id]; ok && !row.isDesktop {
 			if t := driver.DisplayTitle(row.title, row.preview); t.Name != "" || t.FirstMessage != "" {
-				out[r.Key] = t
+				out[key] = t
 			}
 		}
 	}
@@ -906,7 +909,7 @@ func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 			}
 			text = strings.Join(parts, "")
 		}
-		text = Sanitize(text, maxToolTextBytes)
+		text = PromptText(text)
 		if strings.TrimSpace(text) == "" {
 			return
 		}

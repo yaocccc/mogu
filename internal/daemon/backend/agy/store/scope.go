@@ -100,8 +100,12 @@ func (s Scope) Key(id string) (driver.NativeKey, error) {
 	return driver.NativeKey{Kind: Kind, Namespace: s.ns, ID: id}, nil
 }
 
+func (s Scope) owns(k driver.NativeKey) bool {
+	return k.Kind == Kind && k.Namespace == s.ns && k.Discriminator == "" && ValidID(k.ID)
+}
+
 func (s Scope) Check(k driver.NativeKey) error {
-	if k.Kind != Kind || k.Namespace != s.ns || k.Discriminator != "" || !ValidID(k.ID) {
+	if !s.owns(k) {
 		return ErrOwnership
 	}
 	return s.Verify()

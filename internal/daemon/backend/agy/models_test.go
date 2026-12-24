@@ -10,6 +10,15 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
+func TestColdModelsNeedKnownDefault(t *testing.T) {
+	for _, preferred := range []string{"", "missing"} {
+		rows, err := parseModelsOutput([]byte("a\tA\nb\tB\n"), preferred)
+		if err != nil || len(rows) != 2 || rows[0].Default || rows[1].Default {
+			t.Fatalf("preferred=%q: rows=%+v err=%v", preferred, rows, err)
+		}
+	}
+}
+
 func TestConfigWireOrder(t *testing.T) {
 	cs := newConfigState()
 	model := func(id string) []configOption { return []configOption{{ID: "model", CurrentValue: id}} }
@@ -28,13 +37,19 @@ func TestConfigWireOrder(t *testing.T) {
 
 func TestIncompleteConfigSnapshot(t *testing.T) {
 	cs := newConfigState()
-	cs.applyConfigOptions([]configOption{{ID: "model", CurrentValue: "a"}}, 1, "")
+	cs.applySessionResult([]byte(`{"configOptions":[
+		{"id":"model","currentValue":"a","options":[{"value":"a"}]},
+		{"id":"thought_level","currentValue":"high","options":[{"value":"high"}]}]}`), 1)
 	// A model change is queued at seq 2. The later thinking reply runs
 	// first, but cannot certify the old model on behalf of the new one.
 	accepted := cs.applyConfigOptions([]configOption{{ID: "thought_level", CurrentValue: "low"}}, 2, "thought_level")
 	cs.applyConfigOptions([]configOption{{ID: "model", CurrentValue: "b"}}, 2, "")
 	if _, _, _, _, uncertain := cs.current(); accepted || !uncertain {
 		t.Fatalf("partial reply reused the old model: accepted=%t uncertain=%t", accepted, uncertain)
+	}
+	rows, err := cs.liveModels()
+	if err != nil || len(rows) != 1 || rows[0].Default || len(rows[0].Thinking) != 1 || rows[0].Thinking[0] != "high" {
+		t.Fatalf("partial reply changed the last verified levels: %+v err=%v", rows, err)
 	}
 }
 

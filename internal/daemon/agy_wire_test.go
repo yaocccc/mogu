@@ -171,6 +171,24 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 		return !s.Meta.Busy && sawUser && sawReply
 	})
 
+	// A sanitized prompt in native history must still cover its own preview.
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "agy-normalized", RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "line\r\nbreak",
+	})
+	waitOpState(t, c, "agy-normalized", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		var prompts, answers int
+		for _, it := range s.Items {
+			if it.Text == "line\nbreak" {
+				prompts++
+			}
+			if it.Text == "reply:gemini-4-flash:low:line\nbreak" {
+				answers++
+			}
+		}
+		return !s.Meta.Busy && prompts == 1 && answers == 1
+	})
+
 	// 6. Safe one-time permission approval (allow_always stripped, no TrustDirectory).
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: h, OperationID: "agy-op-4", RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "perm:run_command",

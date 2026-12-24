@@ -138,30 +138,20 @@ func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteMode
 	}
 
 	preferred := strings.TrimSpace(preferredModel)
-	defaultIdx := -1
-	if preferred != "" {
-		for i, id := range order {
-			e := byID[id]
-			if strings.EqualFold(e.id, preferred) || strings.EqualFold(e.name, preferred) {
-				defaultIdx = i
-				break
-			}
-		}
-	}
-	if defaultIdx < 0 {
-		defaultIdx = 0
-	}
-
 	rows := make([]driver.RouteModel, 0, len(order))
-	for i, id := range order {
+	for _, id := range order {
 		e := byID[id]
+		selected := preferred != "" && (strings.EqualFold(e.id, preferred) || strings.EqualFold(e.name, preferred))
+		if selected {
+			preferred = ""
+		}
 		rows = append(rows, driver.RouteModel{
 			Model: driver.Model{
 				Provider: providerName,
 				ID:       e.id,
 				Name:     e.name,
 			},
-			Default:  i == defaultIdx,
+			Default:  selected,
 			Thinking: canonicalThoughtOrder(e.thinking),
 		})
 	}
@@ -241,7 +231,6 @@ type configState struct {
 	mu            sync.RWMutex
 	models        []selectOpt
 	currentModel  string
-	thoughtLevels []string
 	currentThink  string
 	perModelThink map[string][]string
 	unconfirmed   bool
@@ -268,7 +257,6 @@ func (cs *configState) applySessionResult(raw json.RawMessage, seq uint64) {
 		ConfigOptions []configOption `json:"configOptions"`
 		Models        *struct {
 			AvailableModels []legacyModelEntry `json:"availableModels"`
-			CurrentModelID  string             `json:"currentModelId"`
 		} `json:"models"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
@@ -311,7 +299,9 @@ func (cs *configState) applyConfigOptions(opts []configOption, seq uint64, requi
 }
 
 func (cs *configState) applyOptionsLocked(opts []configOption, requireID string) {
+	cs.currentThink = ""
 	var sawModel, sawThought bool
+	var levels []string
 	for _, opt := range opts {
 		id := strings.TrimSpace(store.Sanitize(opt.ID, 128))
 		cat := strings.TrimSpace(store.Sanitize(opt.Category, 128))
@@ -334,25 +324,20 @@ func (cs *configState) applyOptionsLocked(opts []configOption, requireID string)
 		case id == "thought_level" || cat == "thought_level":
 			sawThought = true
 			cs.currentThink = strings.TrimSpace(store.Sanitize(opt.CurrentValue, 64))
-			levels := make([]string, 0, len(opt.Options))
+			levels = make([]string, 0, len(opt.Options))
 			for _, o := range opt.Options {
 				if v := strings.TrimSpace(store.Sanitize(o.Value, 64)); v != "" {
 					levels = append(levels, v)
 				}
 			}
-			cs.thoughtLevels = canonicalThoughtOrder(levels)
 		}
 	}
 	// A snapshot supersedes earlier notifications. Never pair its thought
 	// level with a model retained from a superseded snapshot.
 	cs.unconfirmed = !sawModel || cs.currentModel == "" || (requireID == "thought_level" && !sawThought) ||
 		(sawThought && cs.currentThink == "")
-	if !sawThought {
-		cs.thoughtLevels = nil
-		cs.currentThink = ""
-	}
 	if !cs.unconfirmed {
-		cs.perModelThink[cs.currentModel] = slices.Clone(cs.thoughtLevels)
+		cs.perModelThink[cs.currentModel] = canonicalThoughtOrder(levels)
 	}
 }
 
@@ -366,7 +351,10 @@ func (cs *configState) current() (modelID, modelName, thinking string, thoughtLe
 			break
 		}
 	}
-	return cs.currentModel, name, cs.currentThink, slices.Clone(cs.thoughtLevels), cs.unconfirmed
+	if !cs.unconfirmed {
+		thoughtLevels = slices.Clone(cs.perModelThink[cs.currentModel])
+	}
+	return cs.currentModel, name, cs.currentThink, thoughtLevels, cs.unconfirmed
 }
 
 func (cs *configState) hasModel(id string) bool {
@@ -388,12 +376,6 @@ func (cs *configState) liveModels() ([]driver.RouteModel, error) {
 	}
 	out := make([]driver.RouteModel, 0, len(cs.models))
 	for _, m := range cs.models {
-		var levels []string
-		if m.value == cs.currentModel {
-			levels = slices.Clone(cs.thoughtLevels)
-		} else if known, ok := cs.perModelThink[m.value]; ok {
-			levels = slices.Clone(known)
-		}
 		out = append(out, driver.RouteModel{
 			Model: driver.Model{
 				Provider: providerName,
@@ -401,7 +383,7 @@ func (cs *configState) liveModels() ([]driver.RouteModel, error) {
 				Name:     store.Sanitize(m.name, 256),
 			},
 			Default:  !cs.unconfirmed && m.value == cs.currentModel,
-			Thinking: levels,
+			Thinking: slices.Clone(cs.perModelThink[m.value]),
 		})
 	}
 	return out, nil

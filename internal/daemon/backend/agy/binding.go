@@ -32,8 +32,7 @@ type binding struct {
 
 	mu         sync.Mutex
 	closed     bool
-	activeOp   string
-	proj       *turnProjector
+	proj       turnProjector
 	dialogs    map[string]*pendingDialog
 	nextDialog uint64
 	handledSeq uint64
@@ -56,7 +55,6 @@ func newBinding(d *Driver, c *client, src driver.Source, sessionID string, rawSe
 		events:        make(chan driver.Event, 256),
 		closingCh:     make(chan struct{}),
 		eventsDrained: make(chan struct{}),
-		proj:          newTurnProjector(),
 		dialogs:       map[string]*pendingDialog{},
 		handledCh:     make(chan struct{}),
 	}
@@ -327,26 +325,22 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		op = "op"
 	}
 
+	proj := newTurnProjector(op, in.Text)
 	b.mu.Lock()
 	if b.closed || b.c.Err() != nil {
 		b.mu.Unlock()
 		return notWritten(driver.ErrClosed)
 	}
-	if b.activeOp != "" || len(b.dialogs) > 0 {
+	if b.proj.op != "" || len(b.dialogs) > 0 {
 		b.mu.Unlock()
 		return notWritten(driver.ErrBusy)
 	}
-	b.activeOp = op
-	b.proj.reset(op)
+	b.proj = proj
 	b.turnWG.Add(1)
 	b.mu.Unlock()
 
 	rollback := func() {
-		b.mu.Lock()
-		if b.activeOp == op {
-			b.activeOp = ""
-		}
-		b.mu.Unlock()
+		b.finishActiveOp(op)
 		b.turnWG.Done()
 	}
 
@@ -450,12 +444,12 @@ func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan
 	}
 }
 
-func (b *binding) finishActiveOp(op string) (emitted bool) {
+func (b *binding) finishActiveOp(op string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	emitted = b.proj.emitted
-	if b.activeOp == op {
-		b.activeOp = ""
+	emitted := b.proj.emitted
+	if b.proj.op == op {
+		b.proj = turnProjector{}
 	}
 	return emitted
 }
@@ -498,7 +492,7 @@ func (b *binding) stopScoped(ctx context.Context, operation, turn string, target
 		b.mu.Unlock()
 		return driver.ErrClosed
 	}
-	op := b.activeOp
+	op := b.proj.op
 	if targeted {
 		if turn != "" || op == "" || (operation != "" && op != operation) {
 			b.mu.Unlock()
@@ -524,7 +518,7 @@ func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
 	if b.closed || b.c.Err() != nil {
 		return false, driver.ErrClosed
 	}
-	return b.activeOp == "" && len(b.dialogs) == 0, nil
+	return b.proj.op == "" && len(b.dialogs) == 0, nil
 }
 
 func (b *binding) BackgroundIdle(ctx context.Context) (bool, error) {
@@ -538,15 +532,11 @@ func (b *binding) BackgroundIdle(ctx context.Context) (bool, error) {
 }
 
 func (b *binding) CheckNext(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
+	idle, err := b.ConfirmIdle(ctx)
+	if err != nil {
 		return err
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.closed || b.c.Err() != nil {
-		return driver.ErrClosed
-	}
-	if b.activeOp != "" || len(b.dialogs) > 0 {
+	if !idle {
 		return driver.ErrBusy
 	}
 	return nil

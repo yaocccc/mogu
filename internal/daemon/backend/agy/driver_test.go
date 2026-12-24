@@ -211,7 +211,7 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 			t.Fatalf("timed out: done=%v thought=%v text=%v usage=%v title=%v", done, sawThought, sawText, sawUsage, sawTitle)
 		}
 	}
-	if out.State != driver.Accepted || out.Outcome != driver.TurnCompleted || out.Through != "" {
+	if out.State != driver.Accepted || out.Outcome != driver.TurnCompleted {
 		t.Fatalf("unexpected stream outcome: %+v", out)
 	}
 
@@ -221,7 +221,7 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 		t.Fatalf("StartRequest(tool): state=%v err=%v", sub2.State, err)
 	}
 	out2 := <-sub2.Done
-	if out2.State != driver.Accepted || out2.Outcome != driver.TurnCompleted || out2.Through != "" {
+	if out2.State != driver.Accepted || out2.Outcome != driver.TurnCompleted {
 		t.Fatalf("unexpected tool outcome: %+v", out2)
 	}
 	spans, err := d.ReadProjectedSpans(ctx, b.Source().Key, []driver.Span{{}}, session.TimelinePreparation())

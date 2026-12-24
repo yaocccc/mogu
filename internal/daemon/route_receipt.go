@@ -91,7 +91,7 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 		if j.op.Intent == "next" {
 			h.state.Model = session.ModelInfo{}
 		}
-		h.beginRequestWork()
+		h.beginWork()
 		h.replayDisplay()
 		h.publish()
 		j.respond(statusOf(j.op), nil)
@@ -108,16 +108,7 @@ func (h *handle) handleRequestStarted(j *routeInput, w *execution.Session, sub d
 		})
 		return
 	}
-	var state driver.Delivery
-	switch sub.State {
-	case driver.RequestNotWritten:
-		state = driver.NotWritten
-	case driver.RequestRejected:
-		state = driver.Rejected
-	default:
-		state = driver.Unknown
-	}
-	h.finishBound(j, w, driver.Receipt{State: state}, err)
+	h.finishBound(j, w, driver.Receipt{State: sub.State.ImmediateDelivery()}, err)
 }
 
 func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.RequestOutcome) {
@@ -129,9 +120,6 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 	h.routes.queue.releaseHeld(j)
 	h.endRouteWork()
 	h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.TurnEnded, OperationID: j.op.ID, Outcome: out.Outcome})
-	if out.Through != "" {
-		h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.HistoryStable, OperationID: j.op.ID, ItemID: out.Through})
-	}
 	switch out.State {
 	case driver.NotWritten, driver.Rejected:
 		h.routes.discardUnacceptedDisplay()
@@ -143,35 +131,18 @@ func (h *handle) finishRequest(j *routeInput, w *execution.Session, out driver.R
 			h.s.changed()
 			h.requestGit()
 		}
+		h.routes.history.queue("")
 		if err := h.advance(j, "accepted", "", ""); err != nil {
+			// Only persistence is pending. There is no running turn to attach.
 			outcome := out.Outcome
 			h.routes.acceptedDebt = &acceptedDebt{
-				op: j.op, key: j.member.Key, writer: w, epoch: h.routes.epoch,
-				mode: liveReceipt, receipt: driver.Receipt{State: driver.Accepted, Disposition: driver.Started},
-				requestOutcome: &outcome,
-				retryBackoff:   retryBackoff{retry: time.After(time.Second)},
+				op: j.op, mode: lostReceipt, requestOutcome: &outcome,
+				retryBackoff: retryBackoff{retry: time.After(time.Second)},
 			}
 			h.routes.paused = true
-			if out.Through != "" {
-				h.readRouteThrough(out.Through)
-			} else {
-				h.readRouteTail()
-			}
-			j.respond(statusOf(j.op), nil)
-			h.publish()
-			return
+		} else {
+			h.finishRequestAccepted(j, out.Outcome)
 		}
-		h.finishRequestAccepted(j, out.Outcome)
-		if out.Through == "" {
-			h.routes.history.queueTail()
-		}
-		j.respond(statusOf(j.op), nil)
-		h.publish()
-		h.pumpRoute()
-		if out.Through != "" {
-			h.readRouteThrough(out.Through)
-		}
-		return
 	default:
 		h.routes.discardUnacceptedDisplay()
 		h.dropNotice(j.op.ID)

@@ -13,14 +13,24 @@ const (
 	RequestPending                        // written; final verdict arrives on Done
 )
 
+// ImmediateDelivery never treats a pending write as acceptance.
+func (s RequestState) ImmediateDelivery() Delivery {
+	switch s {
+	case RequestNotWritten:
+		return NotWritten
+	case RequestRejected:
+		return Rejected
+	default:
+		return Unknown
+	}
+}
+
 // RequestOutcome is the single terminal verdict for one pending request.
 // State == Accepted means the native peer confirmed execution and reported
 // Outcome (TurnCompleted, TurnFailed, TurnInterrupted, or NoTurnEvidence).
-// Through optionally supplies the verified native history leaf after the turn.
 type RequestOutcome struct {
 	State   Delivery
 	Outcome TurnOutcome
-	Through string
 	Reason  string
 	Err     error
 }

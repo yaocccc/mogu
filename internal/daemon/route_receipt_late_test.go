@@ -91,6 +91,20 @@ func TestRouteRequestInterruption(t *testing.T) {
 	}
 }
 
+func TestTerminalDebtIsNotALiveTurn(t *testing.T) {
+	h, op := codexDisplayAttempt(t, "write-failure")
+	w := h.routes.writer
+	InstallAcceptedWriteFailure(h.s)
+	h.routes.history.reading = true // hold the unrelated history refresh
+	h.routes.sending = &routeInput{op: op, member: h.nativeRef, dispatch: dispatchAwaitRequest}
+	h.finishRequest(h.routes.sending, w, driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted})
+	require.That(t, h.routes.acceptedDebt != nil && !h.routes.acceptedFor(w, ""), "terminal debt authorized a live turn")
+	require.NoError(t, h.interruptRouteOperations())
+	row, err := h.s.index.Operation(t.Context(), op.ID)
+	require.NoError(t, err)
+	require.That(t, row.State == "completed" && row.Receipt == "" && h.routes.acceptedDebt == nil, row)
+}
+
 func TestDispatchPermitCommittedBeforeWriteError(t *testing.T) {
 	h, op := codexDisplayAttempt(t, "permit")
 	// SQLite has committed send_attempting, but the caller saw a write error.

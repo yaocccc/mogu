@@ -2,6 +2,7 @@ package agy
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -22,6 +23,7 @@ const (
 
 type turnProjector struct {
 	op         string
+	prompt     [sha256.Size]byte
 	items      []view.Item
 	msgIdx     int
 	msgSeq     int
@@ -32,20 +34,11 @@ type turnProjector struct {
 	emitted    bool
 }
 
-func newTurnProjector() *turnProjector {
-	return &turnProjector{msgIdx: -1, toolIdx: map[string]int{}}
-}
-
-func (p *turnProjector) reset(op string) {
-	p.op = op
-	p.items = nil
-	p.msgIdx = -1
-	p.msgSeq = 0
-	p.textBuf.Reset()
-	p.thinkBuf.Reset()
-	clear(p.toolIdx)
-	p.totalBytes = 0
-	p.emitted = false
+func newTurnProjector(op, text string) turnProjector {
+	return turnProjector{
+		op: op, prompt: sha256.Sum256([]byte(store.PromptText(text))),
+		msgIdx: -1, toolIdx: map[string]int{},
+	}
 }
 
 func (p *turnProjector) frame() *driver.LiveFrame {
@@ -55,6 +48,7 @@ func (p *turnProjector) frame() *driver.LiveFrame {
 	return &driver.LiveFrame{
 		Items:        slices.Clone(p.items),
 		MessageCount: 1,
+		PromptDigest: p.prompt,
 	}
 }
 
@@ -241,7 +235,7 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 			return
 		}
 		b.mu.Lock()
-		op := b.activeOp
+		op := b.proj.op
 		var frame *driver.LiveFrame
 		if op != "" {
 			frame = b.proj.appendAssistant(text, head.SessionUpdate == "agent_thought_chunk")
@@ -275,7 +269,7 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 		args := extractToolArgs(u.RawInput, u.Locations)
 		output := extractToolOutput(u.Content, u.RawOutput)
 		b.mu.Lock()
-		op := b.activeOp
+		op := b.proj.op
 		var frame *driver.LiveFrame
 		if op != "" {
 			frame = b.proj.upsertTool(u.ToolCallID, name, args, output, u.Status)
@@ -300,7 +294,7 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 		usedVal, sizeVal := *u.Used, *u.Size
 		pct := float64(usedVal) * 100 / float64(sizeVal)
 		b.mu.Lock()
-		op := b.activeOp
+		op := b.proj.op
 		if op != "" {
 			b.proj.emitted = true
 		}
@@ -455,7 +449,7 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
 
 	b.mu.Lock()
-	op := b.activeOp
+	op := b.proj.op
 	if b.closed || op == "" || len(b.dialogs) >= maxLiveDialogs {
 		b.mu.Unlock()
 		cancelNow()

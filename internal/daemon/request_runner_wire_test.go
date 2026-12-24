@@ -91,7 +91,7 @@ func (b *reqRunnerBackend) ReadHistory(_ context.Context, key driver.NativeKey, 
 	return driver.History{Records: out, Through: through, Fingerprint: fp, CWD: b.cwd}, nil
 }
 
-func (b *reqRunnerBackend) appendRecords(sessionID string, recs ...driver.Record) string {
+func (b *reqRunnerBackend) appendRecords(sessionID string, recs ...driver.Record) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	list := b.records[sessionID]
@@ -102,10 +102,6 @@ func (b *reqRunnerBackend) appendRecords(sessionID string, recs ...driver.Record
 		list = append(list, r)
 	}
 	b.records[sessionID] = list
-	if len(list) == 0 {
-		return ""
-	}
-	return list[len(list)-1].ID
 }
 
 func (b *reqRunnerBackend) Open(_ context.Context, req driver.OpenRequest) (driver.Binding, error) {
@@ -319,12 +315,12 @@ func TestRequestRunnerWireLifecycleStreamingDialogQueueAndAbort(t *testing.T) {
 	require.That(t, op2.State == "queued", op2)
 
 	// 5. Complete op-1 -> ledger settles send_attempting -> accepted -> completed, history reads back, op-2 auto-dispatches!
-	leaf1 := b.appendRecords(w.src.Key.ID,
+	b.appendRecords(w.src.Key.ID,
 		driver.Record{ID: "step-0", Role: "user", Text: "first prompt"},
 		driver.Record{ID: "step-1", Role: "assistant", Text: "done first"},
 	)
 	w.clearActive()
-	att1.done <- driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted, Through: leaf1}
+	att1.done <- driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted}
 
 	// op-2 should now dispatch automatically!
 	att2 := <-w.started

@@ -2,27 +2,22 @@ package daemon
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/maputil"
 )
 
-type historyPhase uint8
-
-const (
-	historyIdle     historyPhase = iota
-	historyDeferred              // a private draft can queue a cursor without starting a read
-	historyReading
-	historyReadingAgain
-)
-
+// Reading and deferred work are independent. An explicit cursor takes
+// precedence over an unbounded request refresh.
 type historyRead struct {
-	phase historyPhase
-	next  string // latest queued cursor, only in deferred or readingAgain
-	tail  bool   // deferred unbounded tail refresh when no cursor is queued
+	reading bool
+	next    string
+	tail    bool
 }
 
 // routeHistory owns verified history cursors, stable item ID caches and
@@ -30,6 +25,7 @@ type historyRead struct {
 type routeHistory struct {
 	tail         string
 	stableN      int
+	partial      bool // settled display includes stopped output absent from native history
 	stableIDBase *session.Item
 	stableIDLen  int
 	stableIDs    map[string]struct{}
@@ -38,73 +34,28 @@ type routeHistory struct {
 	history      historyRead
 }
 
-func (r historyRead) active() bool {
-	return r.phase == historyReading || r.phase == historyReadingAgain
-}
-
-func (r *historyRead) start() {
-	if r.phase == historyDeferred {
-		r.phase = historyReadingAgain
-	} else {
-		r.phase = historyReading
-	}
-}
-
-func (r *historyRead) finish() {
-	if r.phase == historyReadingAgain {
-		r.phase = historyDeferred
-	} else {
-		r.phase = historyIdle
-	}
-}
+func (r historyRead) active() bool { return r.reading }
 
 func (r *historyRead) queue(through string) {
-	if r.active() {
-		r.phase = historyReadingAgain
-	} else {
-		r.phase = historyDeferred
-	}
-	r.next = through
-	r.tail = false
-}
-
-func (r *historyRead) queueTail() {
-	if r.next == "" {
-		r.tail = true
+	if through != "" || r.next == "" {
+		r.next, r.tail = through, through == ""
 	}
 }
 
 // Losing the cursor's authority doesn't retire the outstanding callback.
-func (r *historyRead) cancelNext() {
-	switch r.phase {
-	case historyReadingAgain:
-		r.phase = historyReading
-	case historyDeferred:
-		r.phase = historyIdle
-	}
-	r.next = ""
-	r.tail = false
-}
+func (r *historyRead) cancelNext() { r.next, r.tail = "", false }
 
 func (r *historyRead) takeNext() string {
 	next := r.next
-	if next != "" {
-		r.cancelNext()
-	}
+	r.next = ""
 	return next
-}
-
-func (r *historyRead) takeTail() bool {
-	ok := r.tail
-	r.tail = false
-	return ok
 }
 
 // Install a verified branch before the actor's first publication.
 func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 	h.state.Items = span.Items
 	h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
-	h.routes.stableN = len(span.Items)
+	h.routes.stableN, h.routes.partial = len(span.Items), false
 	h.routes.recordForkCursors(span)
 	h.routes.tail = span.History.Through
 	h.routeContext = span.RouteContext
@@ -207,7 +158,8 @@ func (h *handle) readRouteTail() {
 
 func (h *handle) drainTailHistory() {
 	r := &h.routes
-	if !r.inFlight() && len(r.turns) == 0 && !r.history.active() && r.history.takeTail() {
+	if r.history.tail && !r.inFlight() && !r.history.active() {
+		r.history.tail = false
 		h.readRouteTail()
 	}
 }
@@ -223,16 +175,9 @@ func (h *handle) readRouteHistory(through string) {
 	key := w.Source().Key
 	// A private draft cannot prepare a whole branch yet. Advancing its
 	// timeline now would consume the cursor without verifying the context.
-	if h.routes.history.active() || h.creation != nil && h.creation.key == key && backend.ProjectionFor(key.Kind).RecordedContext {
-		if through != "" {
-			h.routes.history.queue(through)
-		} else {
-			h.routes.history.queueTail()
-		}
-		return
-	}
-	if through == "" && (h.routes.inFlight() || len(h.routes.turns) > 0) {
-		h.routes.history.queueTail()
+	if h.routes.history.active() || through == "" && h.routes.inFlight() ||
+		h.creation != nil && h.creation.key == key && backend.ProjectionFor(key.Kind).RecordedContext {
+		h.routes.history.queue(through)
 		return
 	}
 	// A failed or pending append must hide the estimate, not discard
@@ -245,13 +190,13 @@ func (h *handle) readRouteHistory(through string) {
 		return
 	}
 	after, pending := h.routes.tail, h.pendingHistorySeq
-	h.routes.history.start()
+	h.routes.history.reading = true
 	h.goWithTimeout(h.s.ctx, 5*time.Second, func(ctx context.Context) {
 		span := driver.Span{After: after, Through: through}
 		data, e := readPreparedStableSpan(ctx, i.Driver, key, span, prep)
 		_, rich := i.Driver.(projectedReader)
 		h.post(func() {
-			h.routes.history.finish()
+			h.routes.history.reading = false
 			current := h.pendingHistorySeq == pending
 			sameOwner := current && h.routes.writer == w && !h.routes.releasing(w) && !h.routes.mutating() &&
 				h.routes.epoch == w.Source().Epoch && h.routes.tail == after
@@ -268,12 +213,9 @@ func (h *handle) readRouteHistory(through string) {
 					}
 				}
 			} else if sameOwner {
-				if h.routes.inFlight() || len(h.routes.turns) > 0 {
-					h.routes.history.queueTail()
+				if h.routes.inFlight() {
+					h.routes.history.queue("")
 				} else if e == nil && data.History.Through != "" && data.History.Through != after {
-					if s := &h.routes.stream; s.live != nil && s.ended() && s.op != "" {
-						h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.HistoryStable, OperationID: s.op, ItemID: data.History.Through})
-					}
 					h.applyRouteHistory(data, rich)
 				}
 			}
@@ -370,6 +312,57 @@ func (l *routeLive) reserveNative(prefix, native []session.Item) {
 	}
 }
 
+// Request streams may omit prompts and truncate or revise their answers.
+// Match the submitted prompt in native order, not a text suffix or a leaf
+// from a different turn. This is display coverage only, never a receipt.
+func (l *routeLive) requestCoverage(items []session.Item) (covered int, gaps map[int][]session.Item) {
+	rows := l.frame.Items
+	i := 0
+	for j := range l.parts {
+		p := &l.parts[j]
+		part := rows[:p.rows]
+		rows = rows[p.rows:]
+		if len(part) == 0 {
+			continue
+		}
+		if !p.promptSeen {
+			if part[0].Role == "user" {
+				p.prompt = sha256.Sum256([]byte(part[0].Text))
+			}
+			for i < len(items) && (items[i].Role != "user" || sha256.Sum256([]byte(items[i].Text)) != p.prompt) {
+				i++
+			}
+			if i == len(items) {
+				break
+			}
+			p.promptSeen = true
+			if part[0].Role == "user" {
+				covered = part[0].MessageIndex
+			}
+			i++
+		}
+		answered := false
+		for i < len(items) && items[i].Role != "user" {
+			answered = answered || items[i].Role == "assistant" && items[i].Text != ""
+			i++
+		}
+		if !answered {
+			if i == len(items) {
+				break // prompt alone: leave the live preview in place
+			}
+			// A subsequent prompt seals the gap. Keep the stopped preview
+			// before it, without adding a native record or a fork cursor.
+			for _, v := range part {
+				if v.Role == "assistant" && v.Text != "" {
+					maputil.Put(&gaps, i, append(gaps[i], v))
+				}
+			}
+		}
+		covered = part[len(part)-1].MessageIndex
+	}
+	return covered, gaps
+}
+
 // A matching settled leaf covers through that execution, including transient
 // retry fragments, but never a later run. An interrupted reply may have only
 // persisted its user message; leave the stopped remainder on display.
@@ -417,14 +410,18 @@ func (l *routeLive) reconcile(data session.ProjectedSpan, stable int, items []se
 		}
 		break
 	}
-	// Rebase the remaining absolute ranges when a terminal correction was
-	// shorter/longer than the preview, or unrelated history was inserted.
+	l.rebase(count, data.MessageCount)
+}
+
+// Rebase remaining absolute ranges after a correction or unrelated history.
+func (l *routeLive) rebase(count, added int) {
+	f := l.frame
 	out := &driver.LiveFrame{MessageCount: f.MessageCount - count}
 	clear(l.ids)
 	rows := f.Items
 	for i := range l.parts {
 		p := &l.parts[i]
-		p.base += data.MessageCount - count
+		p.base += added - count
 		part := rows[:p.rows]
 		rows = rows[p.rows:]
 		p.rows, p.bytes = 0, len(p.title)+len(p.turn)
@@ -469,16 +466,36 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 			return
 		}
 		confirmed[v.ID] = true
+	}
+	s := &h.routes.stream
+	request := s.op != "" && s.ended() && s.live != nil && s.live.shown && s.live.frame != nil
+	var gaps map[int][]session.Item
+	if request {
+		var covered int
+		covered, gaps = s.live.requestCoverage(data.Items)
+		s.live.reserveNative(items, data.Items)
+		s.live.rebase(covered, data.MessageCount+len(gaps))
+		h.routes.live = s.live.routeLive
+	}
+	for i, v := range data.Items {
+		if gap := gaps[i]; len(gap) != 0 {
+			h.routes.partial = true
+			for _, stopped := range gap {
+				stopped.MessageIndex = v.MessageIndex + h.state.MessageCount
+				items = append(items, stopped)
+			}
+			h.state.MessageCount++
+		}
 		if v.MessageIndex > 0 {
 			v.MessageIndex += h.state.MessageCount
 		}
 		items = append(items, v)
 	}
-	if rich && live {
+	if !request && rich && live {
 		h.reconcileLive(data, items[:n], items[n:])
 	}
 	h.routes.stableN = len(items)
-	if !rich && h.routes.live.frame == nil {
+	if !rich && !request && h.routes.live.frame == nil {
 		for _, item := range h.state.Items[n:] {
 			if !confirmed[item.ID] {
 				items = append(items, item)

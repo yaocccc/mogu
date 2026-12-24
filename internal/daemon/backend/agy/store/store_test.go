@@ -299,7 +299,10 @@ func TestStoreDiscoveryTitlesDesktopRejectionAndErrors(t *testing.T) {
 	// Titles and BackgroundIdle.
 	ka, _ := sc.Key("cli-a")
 	kb, _ := sc.Key("cli-b")
-	titles := st.ReadTitles(t.Context(), []driver.TitleRequest{{Key: ka}, {Key: kb}})
+	foreign := ka
+	foreign.Namespace += "-other"
+	titles := st.ReadTitles(t.Context(), []driver.TitleRequest{{Key: foreign}, {Key: ka}, {Key: kb}, {Key: foreign}})
+	require.That(t, len(titles) == 2, "foreign key shared a title", titles)
 	require.That(t, titles[ka].Name == "Alpha Title" && titles[kb].FirstMessage == "beta preview", titles)
 
 	idleA, err := st.CheckBackgroundIdle(t.Context(), ka)

@@ -220,7 +220,7 @@ func TestRequestRunnerEOF(t *testing.T) {
 			close(start)
 			sub := <-submitted
 			require.That(t, sub.State == driver.RequestPending)
-			want := driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted, Through: "leaf"}
+			want := driver.RequestOutcome{State: driver.Accepted, Outcome: driver.TurnCompleted}
 			done <- want
 			if mode == "queued-closed" {
 				close(done)
