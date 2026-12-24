@@ -363,7 +363,7 @@ describe('native handoff', () => {
     const fresh = store.newDraft('/project')
     fresh.draft = 'old unsent'
     updateImages(fresh, [{ id: 'img-1', name: 'a.png', size: 3, data: 'AQID', mimeType: 'image/png' }])
-    expect(store.hasDraftInput()).toBe(true)
+    expect(store.hasWorkspaceDraft.value).toBe(true)
     store.activate(tab.id)
 
     const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\n'
@@ -402,7 +402,6 @@ describe('native handoff', () => {
     store.setDraft(drafted.id, '')
     expect(drafted.handoff).toBeUndefined()
     expect(drafted.handoffBackend).toBeUndefined()
-    expect(store.hasDraftInput()).toBe(false)
     expect(store.hasWorkspaceDraft.value).toBe(false)
   })
 

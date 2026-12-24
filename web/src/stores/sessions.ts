@@ -347,7 +347,7 @@ function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
   return sessions.tabs.at(-1)!
 }
 
-function emptyReleasedCreation(tab: Tab | null | undefined): boolean {
+export function emptyReleasedCreation(tab: Tab | null | undefined): boolean {
   return !!tab && !tab.session && !tab.logicalId && !!tab.creationId && !!tab.creationReleased &&
     !tab.receipt && !tab.sending && !tab.pending && !tab.draft.trim() && !hasCreationImages(tab.creationId)
 }
@@ -504,14 +504,6 @@ export function startDraft(): void {
   })
 }
 
-/** Reports whether the New session draft currently holds unsent text or images. */
-export function hasDraftInput(): boolean {
-  const current = freshDraft.value
-  if (current) return editable(current) && (!!current.draft.trim() || hasDraftImages())
-  const saved = connection.url ? memoryFresh.get(connection.url) : undefined
-  return !!saved?.draft.trim() || hasDraftImages()
-}
-
 /**
  * Populate this daemon's New session draft with a sanitized handoff prepared
  * by explicit session.handoff. Never modifies the source session.
@@ -539,10 +531,8 @@ export function openHandoffDraft(init: {
   tab.staged = {}
   tab.handoffBackend = init.targetBackend
   tab.handoff = true
-  tab.unread = !!init.background
-  if (!init.background) activate(tab.id)
-  persist()
   if (!init.background) {
+    activate(tab.id)
     void nextTick(() => {
       if (activeTab.value === tab) ui.inputFocus++
     })
@@ -1593,18 +1583,22 @@ export async function abort(id: string): Promise<void> {
 // ---- persistence ----
 
 /** Inputs of sessions not currently loaded. */
-const stash = shallowReactive({
+const stash = {
   drafts: {} as Record<string, SavedDraft>,
-})
+}
 
 /** Per-daemon New session draft kept only in page memory (cleared on reload). */
 type MemoryDraft = Pick<Tab, 'cwd' | 'projectCwd' | 'draft' | 'staged' | 'handoff' | 'handoffBackend'>
 const memoryFresh = shallowReactive(new Map<string, MemoryDraft>())
 
 // Only actual composer input (non-empty text or images) counts as a draft.
-export const hasWorkspaceDraft = computed(() =>
-  pinned.value ? pinned.value.hasDraft : hasDraftInput(),
-)
+export const hasWorkspaceDraft = computed(() => {
+  if (pinned.value) return pinned.value.hasDraft
+  const current = freshDraft.value
+  if (current) return editable(current) && (!!current.draft.trim() || hasDraftImages())
+  const saved = connection.url ? memoryFresh.get(connection.url) : undefined
+  return !!saved?.draft.trim() || hasDraftImages()
+})
 
 // Another page may have claimed this logical session during creation.
 function recoverySlotTaken(key: string) {
@@ -1889,7 +1883,7 @@ export const installSessionStore = once(() => {
     clearTimeout(timer)
     if (connection.url) {
       const cur = freshDraft.value
-      if (cur && editable(cur) && (cur.draft.trim() || hasDraftImages() || cur.projectCwd || cur.staged.routeId || cur.staged.thinking)) {
+      if (cur && editable(cur) && (cur.draft.trim() || hasDraftImages())) {
         memoryFresh.set(connection.url, {
           cwd: cur.cwd, projectCwd: cur.projectCwd, draft: cur.draft,
           staged: { ...cur.staged }, handoff: cur.handoff, handoffBackend: cur.handoffBackend,
@@ -1899,7 +1893,7 @@ export const installSessionStore = once(() => {
     persist()
   })
   watch(
-    () => [sessions.activeId, sessions.tabs.map(t => [
+    () => [sessions.activeId, sessions.tabs.filter(t => t.logicalId || t.creationId).map(t => [
       t.logicalId, t.session, t.file, t.cwd, t.projectCwd, t.draft, t.pending, t.creationId, t.handoff,
       t.receipt?.operationId, t.receipt?.state, t.receipt?.seq, t.receipt?.reason,
       t.staged.routeId, t.staged.thinking,

@@ -155,11 +155,6 @@ func (m *Model) handoffTargetRoute(cwd, backendID string) (string, string) {
 	return "", ""
 }
 
-func (m *Model) hasDraftInput() bool {
-	d := m.newEditor()
-	return d != nil && d.hasDraft()
-}
-
 func (m *Model) applyHandoffDraft(source *tab, v proto.SessionHandoffResult, focus bool) tea.Cmd {
 	if m.workspace != nil {
 		return m.warn(m.tr("Return to the workspace before preparing a handoff", "请先切回工作区后再准备交接"))
@@ -205,7 +200,8 @@ func (m *Model) handoffReady(r request, v proto.SessionHandoffResult) tea.Cmd {
 		return m.warn(m.handoffReason(proto.HandoffUnverified, ""))
 	}
 	inPlace := m.cur == t
-	if !m.hasDraftInput() {
+	draft := m.newEditor()
+	if draft == nil || !draft.hasDraft() {
 		return m.applyHandoffDraft(t, v, inPlace)
 	}
 	if !inPlace {

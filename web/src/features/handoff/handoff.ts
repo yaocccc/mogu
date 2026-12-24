@@ -11,7 +11,7 @@ import {
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
 import { disambiguateLabels, routeLabel as oneLine } from '@/stores/routes'
-import { activeTab, getTab, hasDraftInput, openHandoffDraft, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
+import { activeTab, getTab, hasWorkspaceDraft, openHandoffDraft, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
 import { openLayer, toast } from '@/stores/ui'
 import { pinned } from '@/stores/workspace'
 import { ConfirmDialog } from '@/ui'
@@ -114,7 +114,7 @@ const realDeps: HandoffDeps = {
   call: (m, p) => call(m, p),
   online: isOpen,
   openDraft: openHandoffDraft,
-  hasDraft: hasDraftInput,
+  hasDraft: () => hasWorkspaceDraft.value,
   confirmOverwrite: (onConfirm) => {
     openLayer(ConfirmDialog, {
       title: t('Overwrite existing draft?', '覆盖现有草稿？'),
