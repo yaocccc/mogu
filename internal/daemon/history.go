@@ -174,13 +174,9 @@ func (h *handle) historyPage(before, budget int, w *transcriptWindow) proto.Sess
 
 // The full-size cache belongs to the original items, never their summaries.
 func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, int) {
-	return h.windowItemCached(index, budget, w, nil)
-}
-
-func (h *handle) windowItemCached(index, budget int, w *transcriptWindow, displays map[int]*view.ToolDisplay) (view.Item, int) {
 	item := h.snapshot.Items[index]
 	if w.toolDisplay {
-		item.Display = h.cachedToolDisplay(index, item, displays)
+		item.Display = h.toolDisplay(item)
 	}
 	if w.lazyToolDetails && summarizeTool(item) {
 		return toolSummary(item, budget)
@@ -191,21 +187,6 @@ func (h *handle) windowItemCached(index, budget int, w *transcriptWindow, displa
 		n = len(marshal(item))
 	}
 	return item, n
-}
-
-func (h *handle) cachedToolDisplay(index int, item view.Item, displays map[int]*view.ToolDisplay) *view.ToolDisplay {
-	if h.displayViews == nil || item.ToolName == "" {
-		return nil
-	}
-	if displays != nil {
-		if d, ok := displays[index]; ok {
-			return d
-		}
-		d := h.toolDisplay(item)
-		displays[index] = d
-		return d
-	}
-	return h.toolDisplay(item)
 }
 
 func (h *handle) historySlice(before, budget, limit int, w *transcriptWindow) proto.SessionHistoryPage {
@@ -341,16 +322,12 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 	var reset outgoing
 	var projected bool
 	var withDisplay proto.Patch
-	var displays map[int]*view.ToolDisplay
 	for peer, w := range h.subs {
 		p := patch
 		display := w.toolDisplay && (refresh || h.displayViews != nil)
 		if display {
 			if !projected {
-				if h.displayViews != nil {
-					displays = make(map[int]*view.ToolDisplay)
-				}
-				withDisplay, projected = h.displayPatchCached(patch, refresh, displays), true
+				withDisplay, projected = h.displayPatch(patch, refresh), true
 			}
 			p = withDisplay
 		}
@@ -369,7 +346,7 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 			peer.send(result.msg)
 			continue
 		}
-		if !h.prepareWindowPatchCached(&p, w, displays) {
+		if !h.prepareWindowPatch(&p, w) {
 			w.rememberTail(0, nil)
 			p = proto.Patch{WindowReset: true, Session: p.Session, Revision: p.Revision}
 			frame = &reset
@@ -396,10 +373,6 @@ func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
 // needs a marker or summary, send the current suffix from that index. This
 // also covers a large running tool followed by other live items.
 func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
-	return h.prepareWindowPatchCached(p, w, nil)
-}
-
-func (h *handle) prepareWindowPatchCached(p *proto.Patch, w *transcriptWindow, displays map[int]*view.ToolDisplay) bool {
 	budget, used := w.budget, 2
 	for i, d := range p.Deltas {
 		completeTail := w.fullTailEnd == d.Index+1 && w.fullTailID == d.ID
@@ -409,7 +382,7 @@ func (h *handle) prepareWindowPatchCached(p *proto.Patch, w *transcriptWindow, d
 		if !fits && !summary {
 			n := h.itemSize(d.Index)
 			if w.toolDisplay {
-				n += toolDisplayBytes(h.cachedToolDisplay(d.Index, item, displays))
+				n += toolDisplayBytes(h.toolDisplay(item))
 			}
 			fits = n+2 <= budget
 		}
@@ -435,7 +408,7 @@ func (h *handle) prepareWindowPatchCached(p *proto.Patch, w *transcriptWindow, d
 			return false
 		}
 		for i := range a.Items {
-			item, n := h.windowItemCached(a.Start+i, budget, w, displays)
+			item, n := h.windowItem(a.Start+i, budget, w)
 			if item.Display != nil || item.ToolSummary || item.DeferredBytes > 0 {
 				if p.Items == a {
 					p.Items = &proto.ItemsPatch{Start: a.Start, Items: slices.Clone(a.Items)}

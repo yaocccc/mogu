@@ -145,8 +145,8 @@ type parentLink struct {
 }
 
 // observeScanBatch folds unchanged scan rows under one scanMu acquisition and
-// groups new rows, availability transitions, and activity updates into a single
-// SQLite write transaction.
+// batches new rows, availability changes, and activity updates into one SQLite
+// write transaction.
 func (s *Store) observeScanBatch(ctx context.Context, t ScanToken, items []scanObservation) (bool, []parentLink, error) {
 	if len(items) == 0 {
 		return false, nil, nil
@@ -155,11 +155,10 @@ func (s *Store) observeScanBatch(ctx context.Context, t ScanToken, items []scanO
 		return false, nil, ErrStaleScan
 	}
 	for i := range items {
-		m := items[i].meta
-		if m.Key.Namespace != t.Namespace {
+		if items[i].meta.Key.Namespace != t.Namespace {
 			return false, nil, ErrStaleScan
 		}
-		if err := validate(t.Instance, m); err != nil {
+		if err := validate(t.Instance, items[i].meta); err != nil {
 			return false, nil, err
 		}
 		if items[i].activity < 0 {
@@ -175,48 +174,24 @@ func (s *Store) observeScanBatch(ctx context.Context, t ScanToken, items []scanO
 	if p == nil {
 		return false, nil, ErrStaleScan
 	}
-	type actUpdate struct {
-		logicalID string
-		key       driver.NativeKey
-		at        int64
-	}
 	var writeIdxs []int
-	var actUpdates []actUpdate
 	var parents []parentLink
-	var otherScans []*scanPass
-	for scope, other := range s.scans {
-		if other != p && scope.namespace == t.Namespace && other.rows != nil {
-			otherScans = append(otherScans, other)
-		}
-	}
-	markUnchanged := func(k driver.NativeKey, row *scanEntry) {
-		row.seen = true
-		for _, other := range otherScans {
-			if ov := other.rows[k]; ov != nil {
-				ov.seen = true
-				if ov.availability != "deleted" {
-					ov.availability = row.availability
-				}
-				ov.logical = row.logical
-			}
+	noteParent := func(it *scanObservation, parentID string) {
+		if it.parent != nil && (p.rows[*it.parent] == nil || p.rows[*it.parent].logical.ID != parentID) {
+			parents = append(parents, parentLink{child: it.meta.Key, parent: *it.parent})
 		}
 	}
 	for i := range items {
 		it := &items[i]
-		m := it.meta
-		if row := p.rows[m.Key]; row != nil && row.alias && (row.availability == "deleted" || row.availability == observedAvailability(row.logical, m)) {
-			markUnchanged(m.Key, row)
-			if it.activity > row.logical.Activity {
-				actUpdates = append(actUpdates, actUpdate{logicalID: row.logical.ID, key: m.Key, at: it.activity})
-			}
-			if it.parent != nil && (p.rows[*it.parent] == nil || p.rows[*it.parent].logical.ID != row.logical.ParentID) {
-				parents = append(parents, parentLink{child: m.Key, parent: *it.parent})
-			}
+		if row := p.rows[it.meta.Key]; row != nil && row.alias && it.activity <= row.logical.Activity &&
+			(row.availability == "deleted" || row.availability == observedAvailability(row.logical, it.meta)) {
+			s.markSeen(t.Instance, it.meta.Key, row.logical, row.availability, false)
+			noteParent(it, row.logical.ParentID)
 			continue
 		}
 		writeIdxs = append(writeIdxs, i)
 	}
-	if len(writeIdxs) == 0 && len(actUpdates) == 0 {
+	if len(writeIdxs) == 0 {
 		return false, parents, nil
 	}
 	type writtenRow struct {
@@ -235,17 +210,11 @@ func (s *Store) observeScanBatch(ctx context.Context, t ScanToken, items []scanO
 			}
 			changed = changed || ch
 			if v.ID != "" && it.activity > v.Activity {
-				if n := tx.affected(`UPDATE logical_sessions SET activity=? WHERE logical_id=? AND activity<?`, it.activity, v.ID, it.activity); n != 0 {
-					v.Activity = it.activity
-					changed = true
+				if tx.affected(`UPDATE logical_sessions SET activity=? WHERE logical_id=? AND activity<?`, it.activity, v.ID, it.activity) != 0 {
+					v.Activity, changed = it.activity, true
 				}
 			}
 			written = append(written, writtenRow{idx: idx, logical: v, created: created})
-		}
-		for _, u := range actUpdates {
-			if n := tx.affected(`UPDATE logical_sessions SET activity=? WHERE logical_id=? AND activity<?`, u.at, u.logicalID, u.at); n != 0 {
-				changed = true
-			}
 		}
 		return tx.err
 	})
@@ -253,24 +222,12 @@ func (s *Store) observeScanBatch(ctx context.Context, t ScanToken, items []scanO
 		return false, nil, err
 	}
 	for _, w := range written {
-		it := &items[w.idx]
 		if w.logical.ID == "" {
 			continue
 		}
+		it := &items[w.idx]
 		s.markSeen(t.Instance, it.meta.Key, w.logical, observedAvailability(w.logical, it.meta), w.created)
-		if it.parent != nil && (p.rows[*it.parent] == nil || p.rows[*it.parent].logical.ID != w.logical.ParentID) {
-			parents = append(parents, parentLink{child: it.meta.Key, parent: *it.parent})
-		}
-	}
-	for _, u := range actUpdates {
-		if row := p.rows[u.key]; row != nil && u.at > row.logical.Activity {
-			row.logical.Activity = u.at
-		}
-		for _, other := range otherScans {
-			if ov := other.rows[u.key]; ov != nil && u.at > ov.logical.Activity {
-				ov.logical.Activity = u.at
-			}
-		}
+		noteParent(it, w.logical.ParentID)
 	}
 	return changed, parents, nil
 }

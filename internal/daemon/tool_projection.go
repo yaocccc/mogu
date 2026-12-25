@@ -74,7 +74,7 @@ func toolDisplayBytes(d *view.ToolDisplay) int {
 
 // Output blocks may depend on text even if all other native fields are
 // unchanged. Keep append-only deltas only when the projected item agrees.
-func (h *handle) displayPatchCached(p proto.Patch, refresh bool, displays map[int]*view.ToolDisplay) proto.Patch {
+func (h *handle) displayPatch(p proto.Patch, refresh bool) proto.Patch {
 	if refresh {
 		p.Deltas = nil
 		p.Items = &proto.ItemsPatch{Items: h.snapshot.Items}
@@ -90,8 +90,7 @@ func (h *handle) displayPatchCached(p proto.Patch, refresh bool, displays map[in
 		}
 		prev := item
 		prev.Text = strings.TrimSuffix(item.Text, d.Text)
-		nextDisp := h.cachedToolDisplay(d.Index, item, displays)
-		if !sameToolDisplay(h.toolDisplay(prev), nextDisp) {
+		if !sameToolDisplay(h.toolDisplay(prev), h.toolDisplay(item)) {
 			p.Deltas = p.Deltas[:i]
 			p.Items = &proto.ItemsPatch{Start: d.Index, Items: h.snapshot.Items[d.Index:]}
 			break

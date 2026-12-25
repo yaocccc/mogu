@@ -267,27 +267,3 @@ func TestActivityLedgerToolCallsFollowTimezoneChange(t *testing.T) {
 		require.Thatf(t, err == nil && w.Stats.TodayTools == 2, "repair pass %d: %+v, %v", i, w.Stats, err)
 	}
 }
-
-func BenchmarkActivityLedgerRefresh200Days(b *testing.B) {
-	root, ledger := b.TempDir(), b.TempDir()
-	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
-	var entries []string
-	for d := range 200 {
-		at := now.AddDate(0, 0, -d)
-		entries = append(entries,
-			activityEntry("p-"+strconv.Itoa(d), at.Format(time.RFC3339Nano), "user", "prompt"),
-			dashboardAssistant("a-"+strconv.Itoa(d), at, "model-a", `{"input":100,"output":50,"cacheRead":20,"cacheWrite":10}`),
-		)
-	}
-	activityFixture(b, root, "proj", "hist", "", entries...)
-	src := piSource(root)
-	_, cache, err := (session.ActivityCache{}).RefreshDashboard(b.Context(), src, ledger, now, nil)
-	require.NoError(b, err)
-	b.ReportAllocs()
-	for b.Loop() {
-		var w session.ActivityWindow
-		w, cache, err = cache.RefreshDashboard(b.Context(), src, ledger, now, nil)
-		require.NoError(b, err)
-		require.That(b, w.Counts[w.TodayIndex] == 1, w.Counts[w.TodayIndex])
-	}
-}

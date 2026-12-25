@@ -6,7 +6,6 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
-	"github.com/yaocccc/mogu/internal/view"
 )
 
 const (
@@ -67,61 +66,12 @@ func liveItemBytes(v session.Item) int {
 	n := len(v.Source) + len(v.ID) + len(v.Role) + len(v.Text) + len(v.Thinking) +
 		len(v.ToolID) + len(v.ToolName) + len(v.ToolHint) + len(v.Arguments) + len(v.Details)
 	if v.Display != nil {
-		n += toolDisplayApproxBytes(v.Display)
+		n += len(marshal(v.Display))
 	}
 	for _, image := range v.Images {
 		n += len(image.Data) + len(image.MimeType)
 	}
 	return n
-}
-
-func pluginSpansBytes(spans []view.PluginSpan) int {
-	n := 0
-	for i := range spans {
-		n += len(spans[i].Text) + len(spans[i].Tone)
-	}
-	return n
-}
-
-func displayActionBytes(a *view.DisplayAction) int {
-	if a == nil {
-		return 0
-	}
-	return len(a.ID) + len(a.Label) + len(a.Icon)
-}
-
-func displayBlocksBytes(blocks []view.DisplayBlock) int {
-	n := 0
-	for i := range blocks {
-		b := &blocks[i]
-		n += len(b.Key) + len(b.Tone) + len(b.Kind) + len(b.Label) + len(b.Text)
-		n += displayActionBytes(b.Action) + pluginSpansBytes(b.Spans)
-		for _, row := range b.Table {
-			for _, cell := range row {
-				n += len(cell)
-			}
-		}
-		for j := range b.Tabs {
-			n += len(b.Tabs[j].Key) + len(b.Tabs[j].Title) + displayBlocksBytes(b.Tabs[j].Blocks)
-		}
-		for j := range b.Rows {
-			r := &b.Rows[j]
-			n += len(r.Key) + len(r.MarkerLabel) + displayActionBytes(r.Action) +
-				pluginSpansBytes(r.Spans) + pluginSpansBytes(r.Meta) +
-				pluginSpansBytes(r.Marker) + pluginSpansBytes(r.Hint) +
-				displayBlocksBytes(r.Blocks)
-			for k := range r.Actions {
-				n += displayActionBytes(&r.Actions[k])
-			}
-		}
-		n += displayBlocksBytes(b.Blocks)
-	}
-	return n
-}
-
-func toolDisplayApproxBytes(d *view.ToolDisplay) int {
-	return len(d.Plugin) + pluginSpansBytes(d.Title) + pluginSpansBytes(d.Badge) +
-		displayBlocksBytes(d.Blocks) + displayBlocksBytes(d.Detail)
 }
 
 // The first frame may use raw IDs. Later turns need their own namespace
