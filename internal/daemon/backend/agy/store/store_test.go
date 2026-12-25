@@ -1025,4 +1025,49 @@ func TestSanitizeAndSanitizeJSONEdgeCases(t *testing.T) {
 
 	// Invalid JSON rejected.
 	require.That(t, store.SanitizeJSON([]byte(`{"broken":`), 4096) == nil)
+	require.That(t, store.SanitizeJSON([]byte(`}{`), 4096) == nil)
+}
+
+func TestStoreNullWorkspaceURIsFallsBackToRawSummary(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	// Conversation DB has no trajectory_metadata_blob CWD; summary row has
+	// workspace_uris = NULL and raw_summary containing field 9 -> field 1 URI.
+	db := createConvDB(t, root, "conv-null-ws", "", 17, true)
+	_, err = db.Exec(`DELETE FROM trajectory_metadata_blob`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	rawSummary := pb{}.msg(9, pb{}.str(1, "file:///proj/from-raw-summary"))
+
+	sdb, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	require.NoError(t, err)
+	_, err = sdb.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id text PRIMARY KEY, title text, preview text, workspace_uris text,
+		source text, parent_conversation_id text, not_fully_idle integer, raw_summary blob
+	)`)
+	require.NoError(t, err)
+	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle, raw_summary) VALUES
+		('conv-null-ws', 'Null WS', NULL, '17', '', 0, ?)`, []byte(rawSummary))
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	walk := st.NewMetadataWalk(nil)
+	var walkedCWD string
+	require.NoError(t, walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+		if m.Key.ID == "conv-null-ws" {
+			walkedCWD = m.CWD
+		}
+		return nil
+	}))
+	require.That(t, walkedCWD == "/proj/from-raw-summary", walkedCWD)
+
+	k, err := sc.Key("conv-null-ws")
+	require.NoError(t, err)
+	hist, err := st.ReadHistory(t.Context(), k, driver.Span{})
+	require.NoError(t, err)
+	require.That(t, hist.CWD == "/proj/from-raw-summary", hist.CWD)
 }
