@@ -744,3 +744,108 @@ func TestStoreUserImagesAndSidecarSecurity(t *testing.T) {
 	require.That(t, span.History.Records[4].Text == "security check", span.History.Records[4])
 	require.That(t, !strings.Contains(u3.Text, sc.Root()) && !strings.Contains(u3.Text, ".user_uploaded"), u3.Text)
 }
+
+func TestStoreIncrementalWalkCacheInvalidationAndReadTitles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	createConvDB(t, root, "conv-a", "/proj/a", 17, false)
+	createConvDB(t, root, "conv-b", "/proj/b", 17, false)
+	createConvDB(t, root, "conv-c", "/proj/c", 17, false)
+	// Oversized metadata blob (>1 MiB): valid for discovery, must still be rejected by ReadTitles.
+	dbBig := createConvDB(t, root, "conv-big", "/proj/big", 17, true)
+	_, err = dbBig.Exec(`UPDATE trajectory_metadata_blob SET data = zeroblob(1500000)`)
+	require.NoError(t, err)
+	require.NoError(t, dbBig.Close())
+
+	sdb := createSummariesDB(t, root)
+	_, err = sdb.Exec(`INSERT INTO conversation_summaries(conversation_id, title, workspace_uris, source, parent_conversation_id, not_fully_idle) VALUES
+		('conv-a', 'Title A', '["file:///proj/a"]', '17', '', 0),
+		('conv-b', 'Title B', '["file:///proj/b"]', '17', '', 0),
+		('conv-c', 'Title C', '["file:///proj/c"]', '17', '', 0),
+		('conv-big', 'Title Big', '["file:///proj/big"]', '17', '', 0)`)
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	var forgotten []string
+	walk := st.NewMetadataWalk(func(k driver.NativeKey) { forgotten = append(forgotten, k.ID) })
+	collect := func() map[string]string {
+		t.Helper()
+		got := map[string]string{}
+		err := walk(t.Context(), func(m driver.Metadata, _ int64, _ *driver.NativeKey) error {
+			got[m.Key.ID] = m.CWD
+			return nil
+		})
+		require.NoError(t, err)
+		return got
+	}
+
+	// Pass 1 (cold) & Pass 2 (warm cache hit).
+	got1 := collect()
+	require.That(t, len(got1) == 4 && got1["conv-a"] == "/proj/a" && got1["conv-b"] == "/proj/b" && got1["conv-c"] == "/proj/c" && got1["conv-big"] == "/proj/big", got1)
+	require.That(t, len(forgotten) == 0, forgotten)
+
+	got2 := collect()
+	require.That(t, len(got2) == 4 && got2["conv-a"] == "/proj/a", got2)
+	require.That(t, len(forgotten) == 0, forgotten)
+
+	// ReadTitles reuses verified metadata for conv-a, still rejects conv-big (>1 MiB metadata blob).
+	ka, _ := sc.Key("conv-a")
+	kbig, _ := sc.Key("conv-big")
+	titles := st.ReadTitles(t.Context(), []driver.TitleRequest{
+		{Key: ka, CWD: "/proj/a"},
+		{Key: kbig, CWD: "/proj/big"},
+	})
+	require.That(t, len(titles) == 1 && titles[ka].Name == "Title A", titles)
+
+	// Modify conv-b CWD on disk (and summary) -> cache invalidates and fires onChanged.
+	dbB, err := sql.Open("sqlite", filepath.Join(root, "conversations", "conv-b.db"))
+	require.NoError(t, err)
+	_, err = dbB.Exec(`UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'`, []byte(makeMetaBlob("file:///proj/b-new")))
+	require.NoError(t, err)
+	require.NoError(t, dbB.Close())
+	sdb, err = sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	require.NoError(t, err)
+	_, err = sdb.Exec(`UPDATE conversation_summaries SET workspace_uris = '["file:///proj/b-new"]' WHERE conversation_id = 'conv-b'`)
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+
+	got3 := collect()
+	require.That(t, got3["conv-b"] == "/proj/b-new", got3)
+	require.That(t, len(forgotten) == 1 && forgotten[0] == "conv-b", forgotten)
+
+	// Delete conv-c -> removed from walk and fires onChanged.
+	forgotten = nil
+	require.NoError(t, os.Remove(filepath.Join(root, "conversations", "conv-c.db")))
+	got4 := collect()
+	_, hasC := got4["conv-c"]
+	require.That(t, !hasC && len(forgotten) == 1 && forgotten[0] == "conv-c", got4, forgotten)
+
+	// Active WAL conversation is discovered live without closing its writer.
+	wdb := createConvDB(t, root, "conv-live", "/proj/live", 17, true)
+	defer wdb.Close()
+	got5 := collect()
+	require.That(t, got5["conv-live"] == "/proj/live", got5)
+
+	// Summary parent update hides conv-a even when conv-a.db itself is unchanged.
+	sdb, err = sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	require.NoError(t, err)
+	_, err = sdb.Exec(`UPDATE conversation_summaries SET parent_conversation_id = 'conv-b' WHERE conversation_id = 'conv-a'`)
+	require.NoError(t, err)
+	require.NoError(t, sdb.Close())
+	got6 := collect()
+	_, hasA := got6["conv-a"]
+	require.That(t, !hasA, got6)
+
+	// Tampered conv-b (mismatched cascade_id) is rejected by ReadTitles despite prior verification.
+	dbB, err = sql.Open("sqlite", filepath.Join(root, "conversations", "conv-b.db"))
+	require.NoError(t, err)
+	_, err = dbB.Exec(`UPDATE trajectory_meta SET cascade_id = 'hijacked'`)
+	require.NoError(t, err)
+	require.NoError(t, dbB.Close())
+	kb, _ := sc.Key("conv-b")
+	tampered := st.ReadTitles(t.Context(), []driver.TitleRequest{{Key: kb, CWD: "/proj/b-new"}})
+	require.That(t, len(tampered) == 0, tampered)
+}

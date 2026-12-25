@@ -11,7 +11,14 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/daemon/session"
 )
+
+var errImmutableRace = errors.New("concurrent database change during immutable read")
+
+func sameFileVersion(a, b os.FileInfo) bool {
+	return session.SameFileVersion(a, b) && a.Mode() == b.Mode()
+}
 
 func sqliteURI(path, query string) string {
 	var b strings.Builder
@@ -47,11 +54,11 @@ func (r *roDB) verify() error {
 		return nil
 	}
 	if _, err := os.Lstat(r.walPath); !os.IsNotExist(err) {
-		return fmt.Errorf("%w: concurrent wal appeared during immutable read", driver.ErrHistory)
+		return fmt.Errorf("%w: %w: concurrent wal appeared during immutable read", driver.ErrHistory, errImmutableRace)
 	}
 	after, err := os.Lstat(r.path)
-	if err != nil || !os.SameFile(r.info, after) || after.Size() != r.info.Size() || !after.ModTime().Equal(r.info.ModTime()) {
-		return fmt.Errorf("%w: database changed during immutable read", driver.ErrHistory)
+	if err != nil || !sameFileVersion(r.info, after) {
+		return fmt.Errorf("%w: %w: database changed during immutable read", driver.ErrHistory, errImmutableRace)
 	}
 	return nil
 }
@@ -109,14 +116,18 @@ func openReadOnly(ctx context.Context, path string, wantTables ...string) (*roDB
 	_, walErr := os.Lstat(walPath)
 	if os.IsNotExist(walErr) {
 		db, tables, err := openWith("mode=ro&immutable=1&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)")
-		if err != nil {
-			return nil, err
+		if err == nil {
+			if _, walAfter := os.Lstat(walPath); os.IsNotExist(walAfter) {
+				return &roDB{DB: db, tables: tables, immutable: true, path: path, walPath: walPath, info: info}, nil
+			}
+			// A writer created -wal concurrently while opening immutable; reopen via WAL mode.
+			_ = db.Close()
+		} else {
+			if _, walAfter := os.Lstat(walPath); os.IsNotExist(walAfter) {
+				return nil, err
+			}
+			// A writer created -wal mid-open; fall through to WAL mode.
 		}
-		if _, walAfter := os.Lstat(walPath); os.IsNotExist(walAfter) {
-			return &roDB{DB: db, tables: tables, immutable: true, path: path, walPath: walPath, info: info}, nil
-		}
-		// A writer created -wal concurrently while opening immutable; reopen via WAL mode.
-		_ = db.Close()
 	} else if walErr != nil {
 		return nil, fmt.Errorf("%w: stat wal: %v", driver.ErrHistory, walErr)
 	}
@@ -128,7 +139,7 @@ func openReadOnly(ctx context.Context, path string, wantTables ...string) (*roDB
 	if _, err := checkRegularOwned(shmPath); err != nil {
 		return nil, fmt.Errorf("%w: wal present without valid shm sidecar", driver.ErrHistory)
 	}
-	db, tables, err := openWith("mode=ro&readonly_shm=1&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=busy_timeout(50)")
+	db, tables, err := openWith("mode=ro&readonly_shm=1&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=busy_timeout(250)")
 	if err != nil {
 		return nil, err
 	}

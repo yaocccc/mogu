@@ -89,7 +89,7 @@ func (d *Driver) Discover(ctx context.Context, cursor string) (driver.Page, erro
 }
 
 func (d *Driver) NewMetadataWalk() func(context.Context, func(driver.Metadata, int64, *driver.NativeKey) error) error {
-	return d.store.WalkMetadata
+	return d.store.NewMetadataWalk(d.titles.Forget)
 }
 
 func (d *Driver) ProbeMetadata(ctx context.Context, key driver.NativeKey) error {

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -18,10 +19,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
@@ -41,6 +44,7 @@ const (
 	maxHistoryBytes  = 64 << 20
 	maxToolTextBytes = 256 << 10
 	maxTitleMetadata = 1 << 20
+	maxVerifiedCache = 16384
 )
 
 var (
@@ -116,13 +120,59 @@ func sanitizeJSONValue(v any, maxBytes, depth int) any {
 	}
 }
 
+// verifiedConv caches immutable (non-WAL) conversation identity metadata keyed
+// by conversation ID and authenticated by exact file version on lookup.
+type verifiedConv struct {
+	info         os.FileInfo
+	blobCWD      string
+	metaWithin1M bool
+}
+
 // Store reads Antigravity CLI native SQLite conversation files strictly read-only.
 type Store struct {
 	scope Scope
+
+	verifiedMu sync.RWMutex
+	verified   map[string]verifiedConv
 }
 
 func New(scope Scope) *Store  { return &Store{scope: scope} }
 func (s *Store) Scope() Scope { return s.scope }
+
+func (s *Store) getVerified(id string) (verifiedConv, bool) {
+	s.verifiedMu.RLock()
+	v, ok := s.verified[id]
+	s.verifiedMu.RUnlock()
+	return v, ok
+}
+
+func (s *Store) rememberVerified(id string, info os.FileInfo, blobCWD string, metaWithin1M bool) {
+	if info == nil {
+		return
+	}
+	s.verifiedMu.Lock()
+	if s.verified == nil {
+		s.verified = make(map[string]verifiedConv, 64)
+	} else if len(s.verified) >= maxVerifiedCache {
+		clear(s.verified)
+	}
+	s.verified[id] = verifiedConv{info: info, blobCWD: blobCWD, metaWithin1M: metaWithin1M}
+	s.verifiedMu.Unlock()
+}
+
+func (s *Store) forgetVerified(id string) {
+	s.verifiedMu.Lock()
+	delete(s.verified, id)
+	s.verifiedMu.Unlock()
+}
+
+type summaryMode uint8
+
+const (
+	summaryFull summaryMode = iota
+	summaryWalk
+	summaryTitles
+)
 
 type summaryRow struct {
 	title      string
@@ -157,7 +207,7 @@ func parseActivityMillis(raw string) int64 {
 }
 
 func (s *Store) readSummaryByID(ctx context.Context, id string) (summaryRow, bool, error) {
-	rows, err := s.readSummariesByIDs(ctx, []string{id}, false)
+	rows, err := s.readSummariesByIDs(ctx, []string{id}, summaryFull)
 	if err != nil {
 		return summaryRow{}, false, err
 	}
@@ -184,26 +234,27 @@ func metadataColumns(titlesOnly bool, columns ...string) string {
 // inspected schema across multiple bounded IN (...) chunk queries.
 type summariesReader struct {
 	db          *roDB
+	mode        summaryMode
 	hasParents  bool
 	modTimeExpr string
 	fields      string
 	parentField string
 }
 
-func (s *Store) openSummariesReader(ctx context.Context, titlesOnly bool) (*summariesReader, error) {
+func (s *Store) openSummariesReader(ctx context.Context, mode summaryMode) (*summariesReader, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	db, err := openReadOnly(ctx, s.scope.SummariesPath(), "conversation_summaries", "conversation_parents")
 	if err != nil {
 		if os.IsNotExist(err) {
-			return &summariesReader{}, nil
+			return &summariesReader{mode: mode}, nil
 		}
 		return nil, err
 	}
 	if !db.tables["conversation_summaries"] {
 		_ = db.Close()
-		return &summariesReader{}, nil
+		return &summariesReader{mode: mode}, nil
 	}
 	cols, err := colSet(ctx, db.DB, "conversation_summaries")
 	if err != nil {
@@ -214,15 +265,29 @@ func (s *Store) openSummariesReader(ctx context.Context, titlesOnly bool) (*summ
 	if cols["source"] {
 		sourceExpr = "source"
 	}
-	if !titlesOnly && cols["last_modified_time"] {
+	if mode != summaryTitles && cols["last_modified_time"] {
 		modTimeExpr = "COALESCE(CAST(last_modified_time AS TEXT), '')"
+	}
+	var fields string
+	switch mode {
+	case summaryTitles:
+		fields = metadataColumns(true, "title", "preview", "workspace_uris", "parent_conversation_id", "raw_summary", sourceExpr)
+	case summaryWalk:
+		// Discovery never reads display title or preview, and only falls back to
+		// raw_summary when workspace_uris is absent.
+		rawExpr := "CASE WHEN workspace_uris = '' OR workspace_uris = '[]' THEN raw_summary ELSE NULL END"
+		fields = "workspace_uris, parent_conversation_id, " + rawExpr + ", " + sourceExpr
+	default:
+		rawExpr := "CASE WHEN workspace_uris = '' OR workspace_uris = '[]' THEN raw_summary ELSE NULL END"
+		fields = "title, preview, workspace_uris, parent_conversation_id, " + rawExpr + ", " + sourceExpr + ", 0"
 	}
 	return &summariesReader{
 		db:          db,
+		mode:        mode,
 		hasParents:  db.tables["conversation_parents"],
 		modTimeExpr: modTimeExpr,
-		fields:      metadataColumns(titlesOnly, "title", "preview", "workspace_uris", "parent_conversation_id", "raw_summary", sourceExpr),
-		parentField: metadataColumns(titlesOnly, "parent_id"),
+		fields:      fields,
+		parentField: metadataColumns(mode == summaryTitles, "parent_id"),
 	}, nil
 }
 
@@ -265,7 +330,12 @@ func (sr *summariesReader) readChunk(ctx context.Context, chunk []string, out ma
 		var title, preview, workspaces, parent, src sql.NullString
 		var raw []byte
 		var tooLarge bool
-		if err := rows.Scan(&id, &title, &preview, &workspaces, &parent, &raw, &src, &tooLarge, &modTime); err != nil {
+		if sr.mode == summaryWalk {
+			err = rows.Scan(&id, &workspaces, &parent, &raw, &src, &modTime)
+		} else {
+			err = rows.Scan(&id, &title, &preview, &workspaces, &parent, &raw, &src, &tooLarge, &modTime)
+		}
+		if err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("%w: %v", driver.ErrHistory, err)
 		}
@@ -278,15 +348,18 @@ func (sr *summariesReader) readChunk(ctx context.Context, chunk []string, out ma
 				cwd = fileURIToPath(ws.text(1))
 			}
 		}
-		out[id] = summaryRow{
-			title:      strings.TrimSpace(Sanitize(title.String, 512)),
-			preview:    strings.TrimSpace(Sanitize(preview.String, 512)),
+		row := summaryRow{
 			cwd:        cwd,
 			parentID:   strings.TrimSpace(parent.String),
 			oversized:  tooLarge,
 			activityMs: parseActivityMillis(modTime),
 			isDesktop:  isDesktopSummarySource(src.String),
 		}
+		if sr.mode != summaryWalk {
+			row.title = strings.TrimSpace(Sanitize(title.String, 512))
+			row.preview = strings.TrimSpace(Sanitize(preview.String, 512))
+		}
+		out[id] = row
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -325,14 +398,24 @@ func (sr *summariesReader) readChunk(ctx context.Context, chunk []string, out ma
 
 // readSummariesByIDs reads summary rows for a specific set of conversation IDs
 // in bounded parameterized chunks (never scanning unrelated Desktop or historical rows).
-func (s *Store) readSummariesByIDs(ctx context.Context, ids []string, titlesOnly bool) (map[string]summaryRow, error) {
+func (s *Store) readSummariesByIDs(ctx context.Context, ids []string, mode summaryMode) (map[string]summaryRow, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
 		return map[string]summaryRow{}, nil
 	}
-	sr, err := s.openSummariesReader(ctx, titlesOnly)
+	for attempt := range 2 {
+		out, err := s.readSummariesByIDsOnce(ctx, ids, mode)
+		if err == nil || attempt > 0 || !errors.Is(err, errImmutableRace) {
+			return out, err
+		}
+	}
+	return nil, driver.ErrHistory
+}
+
+func (s *Store) readSummariesByIDsOnce(ctx context.Context, ids []string, mode summaryMode) (map[string]summaryRow, error) {
+	sr, err := s.openSummariesReader(ctx, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -362,6 +445,16 @@ func (s *Store) CheckBackgroundIdle(ctx context.Context, key driver.NativeKey) (
 	if err := s.scope.Check(key); err != nil {
 		return false, err
 	}
+	for attempt := range 2 {
+		idle, err := s.checkBackgroundIdleOnce(ctx, key)
+		if err == nil || attempt > 0 || !errors.Is(err, errImmutableRace) {
+			return idle, err
+		}
+	}
+	return false, driver.ErrHistory
+}
+
+func (s *Store) checkBackgroundIdleOnce(ctx context.Context, key driver.NativeKey) (bool, error) {
 	db, err := openReadOnly(ctx, s.scope.SummariesPath(), "conversation_summaries")
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -404,6 +497,51 @@ func (s *Store) CheckBackgroundIdle(ctx context.Context, key driver.NativeKey) (
 	return notIdle.Valid && notIdle.Int64 == 0, nil
 }
 
+func normalizeSummaryTitle(id string, row summaryRow) driver.Title {
+	title := driver.DisplayTitle(row.title, row.preview)
+	if title.Name == "New session" || title.Name == id {
+		title.Name = ""
+	}
+	if title.FirstMessage == "New session" || title.FirstMessage == id {
+		title.FirstMessage = ""
+	}
+	return title
+}
+
+// tryCachedTitle resolves a title without opening conversations/<id>.db when
+// conversation_summaries.db already supplies a non-placeholder native title and
+// this exact immutable (non-WAL) DB file version was previously verified.
+func (s *Store) tryCachedTitle(r driver.TitleRequest, row summaryRow) (driver.Title, bool) {
+	if row.isDesktop {
+		return driver.Title{}, false
+	}
+	title := normalizeSummaryTitle(r.Key.ID, row)
+	if title.Name == "" {
+		return driver.Title{}, false
+	}
+	v, ok := s.getVerified(r.Key.ID)
+	if !ok || !v.metaWithin1M {
+		return driver.Title{}, false
+	}
+	convPath := s.scope.ConversationPath(r.Key.ID)
+	walPath := convPath + "-wal"
+	if _, err := os.Lstat(walPath); !os.IsNotExist(err) {
+		return driver.Title{}, false
+	}
+	info, err := checkRegularOwned(convPath)
+	if err != nil || !sameFileVersion(info, v.info) {
+		return driver.Title{}, false
+	}
+	cwd, err := resolveCWD(v.blobCWD, row.cwd)
+	if err != nil || (r.CWD != "" && cwd != r.CWD) {
+		return driver.Title{}, false
+	}
+	if _, err := os.Lstat(walPath); !os.IsNotExist(err) {
+		return driver.Title{}, false
+	}
+	return title, true
+}
+
 // ReadTitles returns read-only display titles for the requested keys using
 // targeted conversation_id IN (...) queries.
 func (s *Store) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[driver.NativeKey]driver.Title {
@@ -428,42 +566,55 @@ func (s *Store) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[
 		requests[r.Key.ID] = r
 		ids = append(ids, r.Key.ID)
 	}
-	summaries, err := s.readSummariesByIDs(ctx, ids, true)
+	summaries, err := s.readSummariesByIDs(ctx, ids, summaryTitles)
 	if err != nil || s.scope.Verify() != nil || checkDirOwned(s.scope.ConversationsDir()) != nil {
 		return nil
 	}
+
 	out := make(map[driver.NativeKey]driver.Title, len(ids))
-	for _, r := range requests {
+	for _, id := range ids {
 		if ctx.Err() != nil {
 			break
 		}
-		row := summaries[r.Key.ID]
-		if r.Key.ID == "" || row.parentID != "" || row.oversized {
+		r := requests[id]
+		row := summaries[id]
+		if r.Key.ID == "" || row.parentID != "" || row.oversized || row.isDesktop {
+			continue
+		}
+		if title, ok := s.tryCachedTitle(r, row); ok {
+			out[r.Key] = title
 			continue
 		}
 		if title := s.verifiedTitle(ctx, r, row); title != (driver.Title{}) {
 			out[r.Key] = title
 		}
 	}
+	if ctx.Err() != nil || s.scope.Verify() != nil || checkDirOwned(s.scope.ConversationsDir()) != nil {
+		return nil
+	}
 	return out
 }
 
 func (s *Store) verifiedTitle(ctx context.Context, r driver.TitleRequest, row summaryRow) driver.Title {
-	db, cwd, _, err := s.openVerifiedConv(ctx, r.Key.ID, row, true)
+	for attempt := range 2 {
+		t, retry := s.verifiedTitleOnce(ctx, r, row)
+		if !retry || attempt > 0 {
+			return t
+		}
+	}
+	return driver.Title{}
+}
+
+func (s *Store) verifiedTitleOnce(ctx context.Context, r driver.TitleRequest, row summaryRow) (driver.Title, bool) {
+	db, cwd, blobCWD, metaWithin1M, err := s.openVerifiedConv(ctx, r.Key.ID, row, true)
 	if err != nil {
-		return driver.Title{}
+		return driver.Title{}, errors.Is(err, errImmutableRace)
 	}
 	defer db.Close()
 	if r.CWD != "" && cwd != r.CWD {
-		return driver.Title{}
+		return driver.Title{}, false
 	}
-	title := driver.DisplayTitle(row.title, row.preview)
-	if title.Name == "New session" || title.Name == r.Key.ID {
-		title.Name = ""
-	}
-	if title.FirstMessage == "New session" || title.FirstMessage == r.Key.ID {
-		title.FirstMessage = ""
-	}
+	title := normalizeSummaryTitle(r.Key.ID, row)
 	if title.Name == "" {
 		// Bound the primary-key range even when no user input exists. Reject
 		// oversized protobufs rather than decoding a partial or later prompt.
@@ -472,70 +623,89 @@ func (s *Store) verifiedTitle(ctx context.Context, r driver.TitleRequest, row su
 			FROM steps WHERE idx >= 0 AND idx < 32 AND step_type = ? ORDER BY idx LIMIT 1`,
 			64<<10, stepUserInput).Scan(&payload)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return driver.Title{}
+			return driver.Title{}, false
 		}
 		// The preview can change as the conversation progresses.
 		if first := driver.DisplayTitle("", userStepText(msg(payload))); first.FirstMessage != "" {
 			title = first
 		}
 	}
-	if ctx.Err() != nil || db.verify() != nil {
-		return driver.Title{}
+	if ctx.Err() != nil {
+		return driver.Title{}, false
 	}
-	return title
+	if err := db.verify(); err != nil {
+		return driver.Title{}, errors.Is(err, errImmutableRace)
+	}
+	if db.immutable {
+		s.rememberVerified(r.Key.ID, db.info, blobCWD, metaWithin1M)
+	}
+	return title, false
 }
 
 // verifyConversationMeta enforces the unified CLI storage identity contract on
 // an opened conversations/<id>.db: trajectory_meta and steps must exist,
 // source must equal CLI (17; Desktop 1 returns ErrNotFound), and cascade_id must match expectedID.
-func verifyConversationMeta(ctx context.Context, db *roDB, expectedID string, titlesOnly bool) (string, error) {
+func verifyConversationMeta(ctx context.Context, db *roDB, expectedID string, titlesOnly bool) (string, bool, error) {
 	if !db.tables["trajectory_meta"] {
-		return "", fmt.Errorf("%w: missing trajectory_meta table", driver.ErrHistory)
+		return "", false, fmt.Errorf("%w: missing trajectory_meta table", driver.ErrHistory)
 	}
 	var cascadeID sql.NullString
 	var src sql.NullInt64
+	var blob []byte
 	var tooLarge bool
-	query := "SELECT " + metadataColumns(titlesOnly, "cascade_id", "source") + " FROM trajectory_meta LIMIT 1"
-	if err := db.QueryRowContext(ctx, query).Scan(&cascadeID, &src, &tooLarge); err != nil {
-		return "", fmt.Errorf("%w: missing trajectory_meta row: %v", driver.ErrHistory, err)
+	hasMetaBlob := db.tables["trajectory_metadata_blob"]
+
+	if hasMetaBlob {
+		var query string
+		if titlesOnly {
+			query = fmt.Sprintf(`SELECT
+				CASE WHEN octet_length(cascade_id) > %[1]d THEN NULL ELSE cascade_id END,
+				CASE WHEN octet_length(source) > %[1]d THEN NULL ELSE source END,
+				(SELECT CASE WHEN octet_length(data) > %[1]d THEN NULL ELSE data END FROM trajectory_metadata_blob WHERE id = 'main'),
+				COALESCE(octet_length(cascade_id) > %[1]d OR octet_length(source) > %[1]d OR
+					(SELECT octet_length(data) > %[1]d FROM trajectory_metadata_blob WHERE id = 'main'), 0)
+				FROM trajectory_meta LIMIT 1`, maxTitleMetadata)
+		} else {
+			query = `SELECT cascade_id, source,
+				(SELECT data FROM trajectory_metadata_blob WHERE id = 'main'), 0
+				FROM trajectory_meta LIMIT 1`
+		}
+		if err := db.QueryRowContext(ctx, query).Scan(&cascadeID, &src, &blob, &tooLarge); err != nil {
+			return "", false, fmt.Errorf("%w: trajectory metadata query failed: %v", driver.ErrHistory, err)
+		}
+	} else {
+		query := "SELECT " + metadataColumns(titlesOnly, "cascade_id", "source") + " FROM trajectory_meta LIMIT 1"
+		if err := db.QueryRowContext(ctx, query).Scan(&cascadeID, &src, &tooLarge); err != nil {
+			return "", false, fmt.Errorf("%w: missing trajectory_meta row: %v", driver.ErrHistory, err)
+		}
 	}
+
 	if tooLarge || !src.Valid {
-		return "", fmt.Errorf("%w: invalid trajectory metadata", driver.ErrHistory)
+		return "", false, fmt.Errorf("%w: invalid trajectory metadata", driver.ErrHistory)
 	}
 	if src.Int64 == sourceDesktop {
-		return "", driver.ErrNotFound
+		return "", false, driver.ErrNotFound
 	}
 	if src.Int64 != sourceCLI {
-		return "", fmt.Errorf("%w: unsupported trajectory source %d", driver.ErrHistory, src.Int64)
+		return "", false, fmt.Errorf("%w: unsupported trajectory source %d", driver.ErrHistory, src.Int64)
 	}
 	if !cascadeID.Valid || cascadeID.String != expectedID {
-		return "", fmt.Errorf("%w: trajectory cascade_id mismatch", driver.ErrHistory)
+		return "", false, fmt.Errorf("%w: trajectory cascade_id mismatch", driver.ErrHistory)
 	}
 	if !db.tables["steps"] {
-		return "", fmt.Errorf("%w: missing steps table", driver.ErrHistory)
+		return "", false, fmt.Errorf("%w: missing steps table", driver.ErrHistory)
 	}
-	if !db.tables["trajectory_metadata_blob"] {
-		return "", nil
-	}
-	var blob []byte
-	query = "SELECT " + metadataColumns(titlesOnly, "data") + " FROM trajectory_metadata_blob WHERE id = 'main'"
-	err := db.QueryRowContext(ctx, query).Scan(&blob, &tooLarge)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", driver.ErrHistory, err)
-	}
-	if tooLarge {
-		return "", fmt.Errorf("%w: title metadata too large", driver.ErrHistory)
+	metaWithin1M := len(cascadeID.String) <= maxTitleMetadata && len(blob) <= maxTitleMetadata
+	if len(blob) == 0 {
+		return "", metaWithin1M, nil
 	}
 	m := msg(blob)
 	if w, ok := m.sub(1); ok {
 		if p := fileURIToPath(w.text(1)); p != "" {
-			return p, nil
+			return p, metaWithin1M, nil
 		}
 	}
-	return fileURIToPath(m.text(7)), nil
+	return fileURIToPath(m.text(7)), metaWithin1M, nil
 }
 
 // resolveCWD validates blob and summary CWDs and fails closed on invalid or conflicting paths.
@@ -558,28 +728,28 @@ func resolveCWD(blobCWD, summaryCWD string) (string, error) {
 	return cmp.Or(blobCWD, summaryCWD), nil
 }
 
-func (s *Store) openVerifiedConv(ctx context.Context, id string, summary summaryRow, titlesOnly bool) (*roDB, string, time.Time, error) {
+func (s *Store) openVerifiedConv(ctx context.Context, id string, summary summaryRow, titlesOnly bool) (*roDB, string, string, bool, error) {
 	if summary.isDesktop {
-		return nil, "", time.Time{}, driver.ErrNotFound
+		return nil, "", "", false, driver.ErrNotFound
 	}
 	db, err := openReadOnly(ctx, s.scope.ConversationPath(id), "trajectory_meta", "steps", "trajectory_metadata_blob")
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, "", time.Time{}, driver.ErrNotFound
+			return nil, "", "", false, driver.ErrNotFound
 		}
-		return nil, "", time.Time{}, err
+		return nil, "", "", false, err
 	}
-	blobCWD, err := verifyConversationMeta(ctx, db, id, titlesOnly)
+	blobCWD, metaWithin1M, err := verifyConversationMeta(ctx, db, id, titlesOnly)
 	if err != nil {
 		_ = db.Close()
-		return nil, "", time.Time{}, err
+		return nil, "", "", false, err
 	}
 	cwd, err := resolveCWD(blobCWD, summary.cwd)
 	if err != nil {
 		_ = db.Close()
-		return nil, "", time.Time{}, err
+		return nil, "", "", false, err
 	}
-	return db, cwd, db.info.ModTime(), nil
+	return db, cwd, blobCWD, metaWithin1M, nil
 }
 
 func (s *Store) openVerifiedKey(ctx context.Context, key driver.NativeKey) (*roDB, string, summaryRow, bool, error) {
@@ -599,7 +769,7 @@ func (s *Store) openVerifiedKey(ctx context.Context, key driver.NativeKey) (*roD
 	if err != nil {
 		return nil, "", summaryRow{}, false, err
 	}
-	db, cwd, _, err := s.openVerifiedConv(ctx, key.ID, summary, false)
+	db, cwd, _, _, err := s.openVerifiedConv(ctx, key.ID, summary, false)
 	if err != nil {
 		return nil, "", summaryRow{}, false, err
 	}
@@ -609,6 +779,16 @@ func (s *Store) openVerifiedKey(ctx context.Context, key driver.NativeKey) (*roD
 // VerifySession validates a native CLI conversation's identity, CLI source, and
 // CWD consistency before resuming a writer, returning its display title if any.
 func (s *Store) VerifySession(ctx context.Context, key driver.NativeKey, expectedCWD string) (string, error) {
+	for attempt := range 2 {
+		title, err := s.verifySessionOnce(ctx, key, expectedCWD)
+		if err == nil || attempt > 0 || !errors.Is(err, errImmutableRace) {
+			return title, err
+		}
+	}
+	return "", driver.ErrHistory
+}
+
+func (s *Store) verifySessionOnce(ctx context.Context, key driver.NativeKey, expectedCWD string) (string, error) {
 	db, cwd, summary, hasSummary, err := s.openVerifiedKey(ctx, key)
 	if err != nil {
 		return "", err
@@ -628,6 +808,16 @@ func (s *Store) VerifySession(ctx context.Context, key driver.NativeKey, expecte
 
 // ProbeMetadata verifies a single indexed native conversation on demand for the catalog scanner.
 func (s *Store) ProbeMetadata(ctx context.Context, key driver.NativeKey) error {
+	for attempt := range 2 {
+		err := s.probeMetadataOnce(ctx, key)
+		if err == nil || attempt > 0 || !errors.Is(err, errImmutableRace) {
+			return err
+		}
+	}
+	return driver.ErrHistory
+}
+
+func (s *Store) probeMetadataOnce(ctx context.Context, key driver.NativeKey) error {
 	db, _, summary, hasSummary, err := s.openVerifiedKey(ctx, key)
 	if err != nil {
 		return err
@@ -639,7 +829,70 @@ func (s *Store) ProbeMetadata(ctx context.Context, key driver.NativeKey) error {
 	return db.verify()
 }
 
-func (s *Store) walkConversations(ctx context.Context, afterCursor string, visit func(driver.Metadata, int64) error) error {
+type walkConvEntry struct {
+	info         os.FileInfo
+	valid        bool
+	blobCWD      string
+	metaWithin1M bool
+}
+
+type walkCache struct {
+	conv       map[string]walkConvEntry
+	sumInfo    os.FileInfo
+	sumMissing bool
+	sumRows    map[string]summaryRow
+	sumCovered map[string]bool
+	onChanged  func(driver.NativeKey)
+}
+
+func (wc *walkCache) canReuseSummaries(sumPath string, ids []string) (map[string]summaryRow, bool) {
+	if wc == nil || len(wc.sumCovered) == 0 && !wc.sumMissing {
+		return nil, false
+	}
+	walPath := sumPath + "-wal"
+	if _, err := os.Lstat(walPath); !os.IsNotExist(err) {
+		return nil, false
+	}
+	info, err := checkRegularOwned(sumPath)
+	if os.IsNotExist(err) {
+		if wc.sumMissing {
+			return map[string]summaryRow{}, true
+		}
+		return nil, false
+	}
+	if err != nil || wc.sumMissing || !sameFileVersion(info, wc.sumInfo) {
+		return nil, false
+	}
+	for _, id := range ids {
+		if !wc.sumCovered[id] {
+			return nil, false
+		}
+	}
+	return wc.sumRows, true
+}
+
+func (s *Store) probeConvFile(ctx context.Context, id string) (blobCWD string, metaWithin1M bool, info os.FileInfo, immutable bool, err error) {
+	for attempt := range 2 {
+		var db *roDB
+		db, err = openReadOnly(ctx, s.scope.ConversationPath(id), "trajectory_meta", "steps", "trajectory_metadata_blob")
+		if err != nil {
+			return "", false, nil, false, err
+		}
+		blobCWD, metaWithin1M, err = verifyConversationMeta(ctx, db, id, false)
+		verr := db.verify()
+		info, immutable = db.info, db.immutable
+		_ = db.Close()
+		if err == nil {
+			err = verr
+		}
+		if err == nil || attempt > 0 || !errors.Is(err, errImmutableRace) {
+			return blobCWD, metaWithin1M, info, immutable, err
+		}
+	}
+	return "", false, nil, false, driver.ErrHistory
+}
+
+func (s *Store) walkConversations(ctx context.Context, afterCursor string, cache *walkCache, visit func(driver.Metadata, int64) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -649,6 +902,15 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, visit
 	convDir := s.scope.ConversationsDir()
 	if err := checkDirOwned(convDir); err != nil {
 		if os.IsNotExist(err) {
+			if cache != nil {
+				for id := range cache.conv {
+					s.forgetVerified(id)
+					if cache.onChanged != nil {
+						cache.onChanged(s.scope.keyUnchecked(id))
+					}
+				}
+				cache.conv = nil
+			}
 			return nil
 		}
 		return err
@@ -660,58 +922,184 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, visit
 		}
 		return err
 	}
-	var ids []string
+	type convItem struct {
+		id string
+		de fs.DirEntry
+	}
+	var items []convItem
 	for _, e := range entries {
 		if id, ok := strings.CutSuffix(e.Name(), ".db"); ok && ValidID(id) && (afterCursor == "" || id > afterCursor) {
-			ids = append(ids, id)
+			items = append(items, convItem{id: id, de: e})
 		}
 	}
-	if len(ids) == 0 {
+	if len(items) == 0 {
+		if cache != nil && afterCursor == "" {
+			for id := range cache.conv {
+				s.forgetVerified(id)
+				if cache.onChanged != nil {
+					cache.onChanged(s.scope.keyUnchecked(id))
+				}
+			}
+			cache.conv = nil
+		}
 		return ctx.Err()
 	}
-	slices.Sort(ids)
-
-	sr, err := s.openSummariesReader(ctx, false)
-	if err != nil {
-		return err
+	slices.SortFunc(items, func(a, b convItem) int { return strings.Compare(a.id, b.id) })
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.id
 	}
-	defer sr.close()
+
+	var cachedSummaries map[string]summaryRow
+	var sr *summariesReader
+	var nextSumRows map[string]summaryRow
+	var nextSumCovered map[string]bool
+	var sumMissing bool
+	reusedSummaries := false
+	if cache != nil && afterCursor == "" {
+		cachedSummaries, reusedSummaries = cache.canReuseSummaries(s.scope.SummariesPath(), ids)
+	}
+	if !reusedSummaries {
+		sr, err = s.openSummariesReader(ctx, summaryWalk)
+		if err != nil {
+			return err
+		}
+		defer sr.close()
+		if cache != nil && afterCursor == "" {
+			if sr.db == nil {
+				_, statErr := os.Lstat(s.scope.SummariesPath())
+				sumMissing = os.IsNotExist(statErr)
+			} else if sr.db.immutable {
+				nextSumRows = make(map[string]summaryRow, len(ids))
+				nextSumCovered = make(map[string]bool, len(ids))
+			}
+		}
+	}
+
+	var nextConv map[string]walkConvEntry
+	if cache != nil && afterCursor == "" {
+		nextConv = make(map[string]walkConvEntry, len(items))
+	}
+
+	type probeResult struct {
+		valid        bool
+		blobCWD      string
+		modTime      time.Time
+		info         os.FileInfo
+		metaWithin1M bool
+		cacheable    bool
+		ctxErr       error
+	}
 
 	stopped := false
-	for start := 0; start < len(ids) && !stopped; start += discoverPageSize {
-		chunk := ids[start:min(start+discoverPageSize, len(ids))]
-		summaries := make(map[string]summaryRow, len(chunk))
-		if err := sr.readChunk(ctx, chunk, summaries); err != nil {
-			return err
+	for start := 0; start < len(items) && !stopped; start += discoverPageSize {
+		end := min(start+discoverPageSize, len(items))
+		chunkItems := items[start:end]
+		chunkIDs := ids[start:end]
+
+		var summaries map[string]summaryRow
+		if reusedSummaries {
+			summaries = cachedSummaries
+		} else {
+			summaries = make(map[string]summaryRow, len(chunkIDs))
+			if err := sr.readChunk(ctx, chunkIDs, summaries); err != nil {
+				return err
+			}
+			if err := sr.verify(); err != nil {
+				return err
+			}
+			if nextSumCovered != nil {
+				for _, id := range chunkIDs {
+					nextSumCovered[id] = true
+					if row, ok := summaries[id]; ok {
+						nextSumRows[id] = row
+					}
+				}
+			}
 		}
-		if err := sr.verify(); err != nil {
-			return err
-		}
-		for _, id := range chunk {
+
+		for _, it := range chunkItems {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			row := summaries[id]
+			row := summaries[it.id]
 			if row.parentID != "" || row.isDesktop {
 				continue
 			}
-			db, cwd, modTime, err := s.openVerifiedConv(ctx, id, row, false)
-			if err != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
+			var res probeResult
+			cachedHit := false
+			if cache != nil {
+				if old, ok := cache.conv[it.id]; ok {
+					convPath := s.scope.ConversationPath(it.id)
+					if _, walErr := os.Lstat(convPath + "-wal"); os.IsNotExist(walErr) {
+						if info, ierr := it.de.Info(); ierr == nil && info.Mode().IsRegular() &&
+							fsutil.RequireOwned(info) == nil && sameFileVersion(info, old.info) {
+							res = probeResult{
+								valid:        old.valid,
+								blobCWD:      old.blobCWD,
+								modTime:      old.info.ModTime(),
+								info:         old.info,
+								metaWithin1M: old.metaWithin1M,
+								cacheable:    true,
+							}
+							cachedHit = true
+						}
+					}
 				}
+			}
+			if !cachedHit {
+				blobCWD, metaWithin1M, info, immutable, perr := s.probeConvFile(ctx, it.id)
+				if perr != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					// Cache stable immutable invalid files (e.g. Desktop/corrupt) until modified.
+					if immutable && info != nil && !errors.Is(perr, errImmutableRace) {
+						res = probeResult{valid: false, info: info, cacheable: true}
+					}
+				} else {
+					res = probeResult{
+						valid:        true,
+						blobCWD:      blobCWD,
+						modTime:      info.ModTime(),
+						info:         info,
+						metaWithin1M: metaWithin1M,
+						cacheable:    immutable,
+					}
+				}
+			}
+			if res.cacheable {
+				if nextConv != nil {
+					nextConv[it.id] = walkConvEntry{
+						info:         res.info,
+						valid:        res.valid,
+						blobCWD:      res.blobCWD,
+						metaWithin1M: res.metaWithin1M,
+					}
+				}
+				if res.valid {
+					s.rememberVerified(it.id, res.info, res.blobCWD, res.metaWithin1M)
+				} else {
+					s.forgetVerified(it.id)
+				}
+			}
+			if cache != nil && cache.onChanged != nil {
+				if old, ok := cache.conv[it.id]; ok && (!res.cacheable || !sameFileVersion(old.info, res.info) || old.valid != res.valid || old.blobCWD != res.blobCWD) {
+					cache.onChanged(s.scope.keyUnchecked(it.id))
+				}
+			}
+			if !res.valid {
 				continue
 			}
-			verr := db.verify()
-			_ = db.Close()
-			if verr != nil {
+			cwd, err := resolveCWD(res.blobCWD, row.cwd)
+			if err != nil {
 				continue
 			}
 			activityMs := row.activityMs
-			if activityMs <= 0 && !modTime.IsZero() {
-				activityMs = max(0, modTime.UnixMilli())
+			if activityMs <= 0 && !res.modTime.IsZero() {
+				activityMs = max(0, res.modTime.UnixMilli())
 			}
-			if err := visit(driver.Metadata{Key: s.scope.keyUnchecked(id), CWD: cwd}, activityMs); err != nil {
+			if err := visit(driver.Metadata{Key: s.scope.keyUnchecked(it.id), CWD: cwd}, activityMs); err != nil {
 				if errors.Is(err, errStopWalk) {
 					stopped = true
 					break
@@ -720,8 +1108,11 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, visit
 			}
 		}
 	}
-	if err := sr.verify(); err != nil {
-		return err
+
+	if sr != nil {
+		if err := sr.verify(); err != nil {
+			return err
+		}
 	}
 	if err := s.scope.Verify(); err != nil {
 		return err
@@ -729,12 +1120,55 @@ func (s *Store) walkConversations(ctx context.Context, afterCursor string, visit
 	if err := checkDirOwned(convDir); err != nil {
 		return err
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	if cache != nil && afterCursor == "" && !stopped {
+		for id := range cache.conv {
+			if _, still := nextConv[id]; !still {
+				s.forgetVerified(id)
+				if cache.onChanged != nil {
+					cache.onChanged(s.scope.keyUnchecked(id))
+				}
+			}
+		}
+		cache.conv = nextConv
+		if !reusedSummaries {
+			if sr != nil && sr.db != nil && sr.db.immutable {
+				cache.sumInfo = sr.db.info
+				cache.sumMissing = false
+				cache.sumRows = nextSumRows
+				cache.sumCovered = nextSumCovered
+			} else if sumMissing {
+				cache.sumInfo = nil
+				cache.sumMissing = true
+				cache.sumRows = nil
+				cache.sumCovered = nil
+			} else {
+				cache.sumInfo = nil
+				cache.sumMissing = false
+				cache.sumRows = nil
+				cache.sumCovered = nil
+			}
+		}
+	}
+	return nil
+}
+
+// NewMetadataWalk returns an incremental metadata walker owned by one catalog
+// scanner worker. Unchanged immutable conversation DBs and summaries are reused
+// without reopening SQLite, while active WAL databases are always queried live.
+func (s *Store) NewMetadataWalk(onChanged func(driver.NativeKey)) func(context.Context, func(driver.Metadata, int64, *driver.NativeKey) error) error {
+	cache := &walkCache{onChanged: onChanged}
+	return func(ctx context.Context, visit func(driver.Metadata, int64, *driver.NativeKey) error) error {
+		return s.walkConversations(ctx, "", cache, func(m driver.Metadata, at int64) error { return visit(m, at, nil) })
+	}
 }
 
 // WalkMetadata performs a single-pass metadata scan of local CLI conversations.
 func (s *Store) WalkMetadata(ctx context.Context, visit func(driver.Metadata, int64, *driver.NativeKey) error) error {
-	return s.walkConversations(ctx, "", func(m driver.Metadata, at int64) error { return visit(m, at, nil) })
+	return s.walkConversations(ctx, "", nil, func(m driver.Metadata, at int64) error { return visit(m, at, nil) })
 }
 
 // Discover lists CLI conversations using deterministic ascending-ID pagination,
@@ -744,7 +1178,7 @@ func (s *Store) Discover(ctx context.Context, cursor string) (driver.Page, error
 		return driver.Page{}, driver.ErrHistory
 	}
 	var page driver.Page
-	err := s.walkConversations(ctx, cursor, func(m driver.Metadata, _ int64) error {
+	err := s.walkConversations(ctx, cursor, nil, func(m driver.Metadata, _ int64) error {
 		if len(page.Entries) >= discoverPageSize {
 			page.Next = page.Entries[len(page.Entries)-1].Key.ID
 			return errStopWalk

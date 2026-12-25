@@ -211,8 +211,38 @@ func BenchmarkWalkMetadataCold200(b *testing.B) {
 	}
 }
 
+func BenchmarkWalkMetadataWarm200(b *testing.B) {
+	st, _, _ := seedStoreConversations(b, 200)
+	walk := st.NewMetadataWalk(nil)
+	require.NoError(b, walk(b.Context(), func(driver.Metadata, int64, *driver.NativeKey) error { return nil }))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		n := 0
+		err := walk(b.Context(), func(driver.Metadata, int64, *driver.NativeKey) error {
+			n++
+			return nil
+		})
+		require.NoError(b, err)
+		require.That(b, n == 200, n)
+	}
+}
+
 func BenchmarkReadTitlesBatch20(b *testing.B) {
 	st, _, reqs := seedStoreConversations(b, 100)
+	batch := reqs[:20]
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		got := st.ReadTitles(b.Context(), batch)
+		require.That(b, len(got) == 20, len(got))
+	}
+}
+
+func BenchmarkReadTitlesAfterWalkBatch20(b *testing.B) {
+	st, _, reqs := seedStoreConversations(b, 100)
+	walk := st.NewMetadataWalk(nil)
+	require.NoError(b, walk(b.Context(), func(driver.Metadata, int64, *driver.NativeKey) error { return nil }))
 	batch := reqs[:20]
 	b.ReportAllocs()
 	b.ResetTimer()
