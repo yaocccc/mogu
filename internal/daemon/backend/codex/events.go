@@ -10,7 +10,6 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
-	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/maputil"
 )
@@ -103,16 +102,35 @@ func (b *binding) enqueue(e driver.Event, delta bool) bool {
 	return true
 }
 
+func (b *binding) queueDialogEventsLocked(evs ...driver.Event) {
+	b.dialogQueue = append(b.dialogQueue, evs...)
+	select {
+	case b.dialogWake <- struct{}{}:
+	default:
+	}
+}
+
+func (b *binding) flushDialogEvents() bool {
+	b.mu.Lock()
+	if len(b.dialogQueue) == 0 {
+		b.mu.Unlock()
+		return true
+	}
+	queued := b.dialogQueue
+	b.dialogQueue = nil
+	b.mu.Unlock()
+	for _, ev := range queued {
+		if !b.publish(ev) {
+			return false
+		}
+	}
+	return true
+}
+
 func (b *binding) pump() {
 	defer close(b.pumpDone)
 	defer close(b.events)
-	questions := questionnaire.Pump{Emit: b.publish}
 	defer func() {
-		if b.mcp.revoke != nil {
-			b.mcp.revoke()
-			questions.Withdraw()
-		}
-		questions.Close()
 		b.mu.Lock()
 		b.unknown = true
 		// Only the pump knows when the last queued terminal has been read.
@@ -123,6 +141,7 @@ func (b *binding) pump() {
 			d.timer.Stop()
 		}
 		clear(b.dialogs)
+		b.dialogQueue = nil
 		clear(b.commands)
 		b.commands = nil
 		b.signal()
@@ -144,25 +163,10 @@ func (b *binding) pump() {
 			}
 		}
 	}()
-	var exited <-chan struct{}
-	if b.mcp.revoke != nil {
-		exited = b.c.Done()
-	}
 	for {
-		// Like native approvals, a questionnaire must not accept an answer
-		// ahead of an already received item/turn completion or withdrawal.
-		if cmd := questions.TakeReady(b.processed); cmd != nil {
-			b.mu.Lock()
-			turn := b.active
-			live := turn != "" && !b.closed && !b.unknown && turn != b.mcp.stopped && b.c.Err() == nil
-			b.mu.Unlock()
-			if !live || cmd.StartCancelled() {
-				cmd.Reject()
-			} else if !questions.Handle(*cmd, turn) {
-				return
-			}
+		if !b.flushDialogEvents() {
+			return
 		}
-		inbox := questions.Inbox(b.mcp.inbox)
 		var out chan driver.Event
 		var first driver.Event
 		if b.outboxLen() > 0 {
@@ -172,27 +176,24 @@ func (b *binding) pump() {
 		// reading replies even when the actor stalls. Reserve headroom
 		// for a single frame to withdraw multiple dialogs before publishing.
 		in := b.c.Events()
+		dialogWake := b.dialogWake
 		if b.outboxLen()+len(b.events) >= maxOutbox/2 {
-			in, inbox = nil, nil
+			in, dialogWake = nil, nil
 		}
 		select {
 		case <-b.done:
 			return
-		case <-exited:
-			// A stalled actor can delay delivery of the native tail. The
-			// credential must not survive until that backlog is drained.
-			b.mcp.revoke()
-			exited = nil
-		case <-questions.Cancelled():
-			if !questions.Withdraw() {
+		case <-dialogWake:
+			if !b.flushDialogEvents() {
 				return
 			}
-		case cmd := <-inbox:
-			questions.Stage(cmd, b.c.Received())
 		case out <- first:
 			b.popOutbox()
 		case ev, ok := <-in:
-			if !ok || !b.event(ev) {
+			if !ok {
+				return
+			}
+			if !b.flushDialogEvents() || !b.event(ev) {
 				return
 			}
 			b.mu.Lock()
@@ -448,18 +449,6 @@ func (b *binding) handleItem(started bool, turn, id, cursor string, compact *com
 			return false, false
 		}
 	}
-	if p.Item.Type == "mcpToolCall" && b.mcp.server != "" {
-		b.mu.Lock()
-		if !started {
-			b.mcp.end(id)
-		} else if p.Item.Server == b.mcp.server && p.Item.Tool == "ask_question" && p.Item.EnvironmentID == nil &&
-			p.Item.Status == "inProgress" && b.mcp.stopped != turn && len(b.mcp.calls) < 32 {
-			if qs := decodeMCPQuestions(p.Item.Arguments); qs != nil {
-				b.mcp.calls[id] = &mcpCall{questions: qs}
-			}
-		}
-		b.mu.Unlock()
-	}
 	prior.kind = p.Item.Type
 	prior.done = !started
 	b.items[cursor] = prior // remember even non-displayable and completed IDs
@@ -567,7 +556,6 @@ func (b *binding) handleTurnCompleted(turn, status string, compact *compactTurn,
 		return false
 	}
 	b.mu.Lock()
-	b.mcp.stop(turn)
 	b.ended, b.active = turn, ""
 	clear(b.files)
 	if len(b.commands) == 0 {

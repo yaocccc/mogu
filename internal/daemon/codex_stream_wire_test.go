@@ -114,15 +114,22 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			}
 			waitFor(t, 6*time.Second, "first dialog and native input", func() bool {
 				tick()
-				return len(snap.Meta.Dialogs) == 1 && snap.Meta.Dialogs[0].Method == "input" && slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && userInput(i.Text) })
+				return len(snap.Meta.Dialogs) == 1 && snap.Meta.Dialogs[0].Method == "select" && snap.Meta.Dialogs[0].Questionnaire != nil && slices.ContainsFunc(snap.Items, func(i view.Item) bool { return i.Role == "user" && userInput(i.Text) })
 			})
 			reads := src.Counts().HistoryReads
 			resp := func(v *string, confirm *bool) {
 				q := snap.Meta.Dialogs[0]
 				w.call("session.dialog", proto.DialogResponse{Session: h, Dialog: q.ID, BindingEpoch: &q.BindingEpoch, Value: v, Confirmed: confirm}, nil)
 			}
-			require.That(t, slices.Equal(snap.Meta.Dialogs[0].Options, []string{"one", "two"}), snap.Meta.Dialogs)
-			resp(&value, nil)
+			require.That(t, slices.Equal(snap.Meta.Dialogs[0].Questionnaire.Questions[0].Options, []string{"one", "two"}), snap.Meta.Dialogs)
+			q0 := snap.Meta.Dialogs[0]
+			var ans view.QuestionAnswer
+			if slices.Contains(q0.Questionnaire.Questions[0].Options, value) {
+				ans.Choices = []string{value}
+			} else {
+				ans.Custom = []string{value}
+			}
+			w.call("session.dialog", proto.DialogResponse{Session: h, Dialog: q0.ID, BindingEpoch: &q0.BindingEpoch, Answer: &ans}, nil)
 			waitFor(t, 6*time.Second, "typed patch before native terminal", func() bool {
 				tick()
 				return has("assistant", "provisional answer") && has("assistant", "ephemeral progress") && has("tool", "progress output") && snap.Meta.Stats.ContextTokens != nil && *snap.Meta.Stats.ContextTokens == 321 && snap.Meta.Stats.ContextWindow == 8192 && snap.Meta.Model.ID == "codex-fixture-mini" && len(snap.Meta.Dialogs) == 1 && snap.Meta.Dialogs[0].Method == "confirm"

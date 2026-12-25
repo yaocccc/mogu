@@ -20,6 +20,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/plugin/notify"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // notifierID is deliberately not the shipped example's ID: delivery depends
@@ -258,14 +259,52 @@ func TestNotifyPiDialog(t *testing.T) {
 	events.quiet(t)
 }
 
-func TestNotifyCodexMultipleQuestionsRejected(t *testing.T) {
+func TestNotifyCodexSecretQuestionRejected(t *testing.T) {
 	e, events := notifyFixture(t)
-	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"input"}, "multipleQuestions": true})
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"input"}, "unsupportedRequest": true})
 	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
 	m := e.w.snapshot(o.Session.Session).Meta
 	e.submit(m.Session, e.cx, "test", "hello", "accepted")
 	events.next(t, "turn.cancelled")
 	require.That(t, e.cxCount(t, "input-rpc-error") == 1 && e.cxCount(t, "input-accepted") == 0 && e.cxCount(t, "turn/start") == 1, "expected a rejection, not an answer or a new turn")
+	events.quiet(t)
+}
+
+func TestNotifyCodexMultipleQuestionsReviewNeverLeaksAnswers(t *testing.T) {
+	e, events := notifyFixture(t)
+	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{
+		"requests":          []string{"input"},
+		"multipleQuestions": true,
+		"expectedAnswers":   map[string][]string{"choice": {"PRIVATE_ANS_1"}, "reason": {"PRIVATE_ANS_2"}},
+	})
+	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh-multi", RouteID: e.cx})
+	h := o.Session.Session
+	e.w.snapshot(h)
+	e.submit(h, e.cx, "test-multi", "hello", "accepted")
+
+	ev1 := events.next(t, "input.required")
+	require.That(t, len(ev1.Questions) == 1 && ev1.Questions[0].Question == "Which?", ev1)
+	d1 := e.w.singleRouteDialog(h, 3*time.Second)
+	e.w.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: d1.ID, BindingEpoch: &d1.BindingEpoch,
+		Answer: &view.QuestionAnswer{Custom: []string{"PRIVATE_ANS_1"}},
+	}, nil)
+
+	ev2 := events.next(t, "input.required")
+	require.That(t, len(ev2.Questions) == 1 && ev2.Questions[0].Question == "Why?" && !strings.Contains(stringify(ev2), "PRIVATE_ANS_1"), ev2)
+	d2 := e.w.singleRouteDialog(h, 3*time.Second)
+	e.w.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: d2.ID, BindingEpoch: &d2.BindingEpoch,
+		Answer: &view.QuestionAnswer{Custom: []string{"PRIVATE_ANS_2"}},
+	}, nil)
+
+	// Review is Internal=true so it emits no notification and never leaks answers.
+	rev := reviewQuestion(t, e.w, h, "PRIVATE_ANS_1", "PRIVATE_ANS_2")
+	events.quiet(t)
+	e.w.call(proto.MethodSessionDialog, rev, nil)
+	done := events.next(t, "turn.completed")
+	require.That(t, !strings.Contains(stringify(done), "PRIVATE_ANS_1") && !strings.Contains(stringify(done), "PRIVATE_ANS_2"), done)
+	require.That(t, e.cxCount(t, "input-accepted") == 1 && e.cxCount(t, "invalid-answer") == 0)
 	events.quiet(t)
 }
 

@@ -3,26 +3,67 @@ package codex
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/netip"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
+	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 )
 
 // A native request is converted to one exact, explicitly scoped decision. Ignore
 // no security-relevant payload we do not understand: refuse that request.
 var unsupported = errors.New("unsupported Codex interaction")
 
+type userInputSpec struct {
+	ids   []string
+	items []questionnaire.Item
+}
+
+func (u *userInputSpec) newForm() *questionnaire.Form {
+	return questionnaire.NewForm(u.items, u.validateAnswers)
+}
+
+func (u *userInputSpec) validateAnswers(answers [][]string) error {
+	if len(answers) != len(u.ids) {
+		return fmt.Errorf("expected %d answers", len(u.ids))
+	}
+	for i, vals := range answers {
+		if len(vals) != 1 || strings.TrimSpace(vals[0]) == "" {
+			return fmt.Errorf("question %d requires an answer", i+1)
+		}
+		if len(vals[0]) > 8192 {
+			return fmt.Errorf("answer %d exceeds 8192 bytes", i+1)
+		}
+	}
+	data, err := json.Marshal(u.encodeAnswers(answers))
+	if err != nil || len(data) > 64<<10 {
+		return errors.New("answers exceed 65536 bytes")
+	}
+	return nil
+}
+
+func (u *userInputSpec) encodeAnswers(answers [][]string) map[string]any {
+	out := make(map[string]any, len(u.ids))
+	for i, id := range u.ids {
+		if i < len(answers) && len(answers[i]) > 0 {
+			out[id] = map[string]any{"answers": slices.Clone(answers[i])}
+		}
+	}
+	return out
+}
+
 type question struct {
-	method, title, message, key string
-	deny                        string // native command denial
-	options                     []string
-	permission                  any
-	mcp                         *mcpCall
+	method, title, message string
+	deny                   string // native command denial
+	options                []string
+	permission             any
+	userInput              *userInputSpec
 }
 type params struct {
 	ThreadID, TurnID, ItemID, Command, Cwd, GrantRoot, Reason, EnvironmentID string
@@ -53,6 +94,21 @@ type permission struct {
 
 func visible(s string) bool {
 	return len(s) <= 4096 && !sensitive.MatchString(s) && strings.IndexFunc(s, func(c rune) bool { return unicode.IsControl(c) || unicode.In(c, unicode.Cf) }) < 0
+}
+
+func validQuestionText(s string, limit int, multiline bool) bool {
+	if len(s) > limit || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if multiline && (r == '\n' || r == '\r' || r == '\t') {
+			continue
+		}
+		if unicode.IsControl(r) || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069' {
+			return false
+		}
+	}
+	return true
 }
 func safePath(s string) bool { return visiblePath(s) && filepath.IsAbs(s) && filepath.Clean(s) == s }
 
@@ -259,27 +315,52 @@ func ask(method string, p params, files string) (question, error) {
 		q.title = "Allow for this turn only"
 		q.message = p.Cwd + "\n" + strings.Join(scope, "\n")
 	case "item/tool/requestUserInput":
-		// Only a single blocking prompt maps to an ordinary input or select.
-		if !p.IsBlocking || len(p.Questions) != 1 {
+		if len(p.Questions) == 0 || len(p.Questions) > 16 {
 			return q, unsupported
 		}
-		x := p.Questions[0]
-		if x.IsSecret || !valid(x.ID) || !visible(x.Header) || x.Question == "" || !visible(x.Question) || len(x.Options) > 16 {
-			return q, unsupported
+		spec := &userInputSpec{
+			ids:   make([]string, 0, len(p.Questions)),
+			items: make([]questionnaire.Item, 0, len(p.Questions)),
 		}
-		q = question{method: "input", key: x.ID, title: x.Header, message: x.Question}
-		for _, opt := range x.Options {
-			if !valid(opt.Label) || !visible(opt.Label) || !visible(opt.Description) || slices.Contains(q.options, opt.Label) {
+		seenID := make(map[string]struct{}, len(p.Questions))
+		for _, x := range p.Questions {
+			if x.IsSecret || !valid(x.ID) || !validQuestionText(x.Header, 128, false) ||
+				strings.TrimSpace(x.Question) == "" || !validQuestionText(x.Question, 4096, true) || len(x.Options) > 16 {
 				return q, unsupported
 			}
-			if !x.IsOther {
-				q.method = "select"
+			if _, dup := seenID[x.ID]; dup {
+				return q, unsupported
 			}
-			q.options = append(q.options, opt.Label)
-			if opt.Description != "" {
-				q.message += "\n" + opt.Label + ": " + opt.Description
+			seenID[x.ID] = struct{}{}
+			item := questionnaire.Item{
+				Text:     strings.TrimSpace(questionnaire.QuestionText(x.Question)),
+				Label:    strings.TrimSpace(questionnaire.QuestionText(x.Header)),
+				NoCustom: len(x.Options) > 0 && !x.IsOther,
 			}
+			seenOpt := make(map[string]struct{}, len(x.Options))
+			for _, opt := range x.Options {
+				if strings.TrimSpace(opt.Label) == "" || !validQuestionText(opt.Label, 1024, false) || !validQuestionText(opt.Description, 1024, true) {
+					return q, unsupported
+				}
+				disp := questionnaire.AnswerLabel(opt.Label)
+				if disp == "" {
+					return q, unsupported
+				}
+				if _, dup := seenOpt[disp]; dup {
+					return q, unsupported
+				}
+				seenOpt[disp] = struct{}{}
+				item.Options = append(item.Options, questionnaire.Option{
+					Value:       opt.Label,
+					Label:       opt.Label,
+					Description: strings.TrimSpace(questionnaire.QuestionText(opt.Description)),
+				})
+			}
+			spec.ids = append(spec.ids, x.ID)
+			spec.items = append(spec.items, item)
 		}
+		q = question{method: "input", userInput: spec}
+		return q, nil
 	default:
 		return q, unsupported
 	}

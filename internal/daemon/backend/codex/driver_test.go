@@ -155,9 +155,13 @@ runpy.run_path(%q, run_name="__main__")
 `, r.d.bin)
 	r.d.bin = filepath.Join(r.root, "record")
 	require.NoError(t, os.WriteFile(r.d.bin, []byte(wrapper), 0700))
+	var issued int
 	req := driver.OpenRequest{CWD: r.cwd, Epoch: 1, DisabledTools: []string{
 		"web_search", "update_plan", "request_user_input", "view_image", "shell_tool",
 		"features.unified_exec", "apply_patch", "--dangerously-bypass-approvals-and-sandbox",
+	}, IssueMCP: func(askquestion.Host) (string, string, func(), error) {
+		issued++
+		return "http://127.0.0.1:1/mcp", "fixture", func() {}, nil
 	}}
 	for range 3 {
 		b, err := r.d.Open(t.Context(), req)
@@ -166,23 +170,22 @@ runpy.run_path(%q, run_name="__main__")
 		require.NoError(t, b.Close())
 		if req.Resume != nil {
 			req.DisabledTools = []string{"unknown"}
-			req.IssueMCP = nil
-		} else {
-			req.IssueMCP = func(askquestion.Host) (string, string, func(), error) {
-				return "http://127.0.0.1:1/mcp", "fixture", func() {}, nil
-			}
 		}
 		req.Resume = &key
 	}
+	require.That(t, issued == 0, "Codex must never acquire a Mogu MCP grant")
 	f, err := os.Open(filepath.Join(r.home, "requests"))
 	require.NoError(t, err)
 	defer f.Close()
-	want := map[string]any{
+	wantDisabled := map[string]any{
 		"web_search":                "disabled",
 		"tools.update_plan.enabled": false,
 		"tools.experimental_request_user_input.enabled": false,
 		"features.view_image":                           false,
 		"features.shell_tool":                           false,
+	}
+	wantDefault := map[string]any{
+		"features.default_mode_request_user_input": true,
 	}
 	var methods []string
 	for dec := json.NewDecoder(f); dec.More(); {
@@ -193,16 +196,12 @@ runpy.run_path(%q, run_name="__main__")
 		require.NoError(t, dec.Decode(&q))
 		if q.Method == "thread/start" || q.Method == "thread/resume" {
 			methods = append(methods, q.Method)
-			if len(methods) == 2 {
-				config, _ := q.Params["config"].(map[string]any)
-				servers, _ := config["mcp_servers"].(map[string]any)
-				require.That(t, len(servers) == 1, "missing MCP server on resume")
-				delete(config, "mcp_servers")
-			}
 			if len(methods) <= 2 {
-				require.That(t, reflect.DeepEqual(q.Params["config"], want), q.Method, q.Params)
+				require.That(t, reflect.DeepEqual(q.Params["config"], wantDisabled), q.Method, q.Params)
 				continue
 			}
+			require.That(t, reflect.DeepEqual(q.Params["config"], wantDefault), q.Method, q.Params)
+			continue
 		}
 		_, set := q.Params["config"]
 		require.That(t, !set, "unexpected config", q.Method, q.Params)
