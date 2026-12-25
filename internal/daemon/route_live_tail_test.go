@@ -72,7 +72,7 @@ func TestRouteLiveTailStartGate(t *testing.T) {
 		if order == "late" {
 			tailAccept(h)
 		}
-		s := h.captureSnapshot()
+		s := h.snapshot
 		require.That(t, len(s.Items) == 3 && s.Meta.MessageCount == 3 && s.Items[0].Text == "question1" && s.Items[1].Text == "reply1" && s.Items[2].Text == "success" && s.Items[2].MessageIndex == 3 && s.Items[1].ID != s.Items[2].ID, s.Items)
 		if order == "early" {
 			early = s.Items
@@ -90,7 +90,7 @@ func TestRouteLiveTailWindow(t *testing.T) {
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	tailStart(h, "1", tailPair(1)...)
-	first := h.captureSnapshot()
+	first := h.snapshot
 	tailEnd(h, "", driver.TurnCompleted)
 	var history []view.Item
 	for i := 1; i <= 300; i++ {
@@ -105,7 +105,7 @@ func TestRouteLiveTailWindow(t *testing.T) {
 			history = append(history, v)
 		}
 	}
-	s := h.captureSnapshot()
+	s := h.snapshot
 	n := len(s.Items)
 	require.That(t, h.routes.stableN == 0 && n > 0 && n <= 2*liveTailParts && len(h.routes.live.parts) <= liveTailParts && len(h.routes.live.ids) == n, n, len(h.routes.live.ids), h.routes.stableN)
 	require.That(t, s.Meta.MessageCount == 600 && s.Items[0].MessageIndex == 601-n && s.Items[n-1].MessageIndex == 600, s.Meta.MessageCount, s.Items[0])
@@ -143,7 +143,7 @@ func TestRouteLiveTailWholeMessage(t *testing.T) {
 		rows[i] = view.Item{ID: fmt.Sprint(i), Role: "assistant", MessageIndex: max(1, i)}
 	}
 	e := tailStart(h, "window", rows...)
-	s := h.captureSnapshot()
+	s := h.snapshot
 	require.That(t, len(s.Items) == liveTailRows-1 && s.Items[0].MessageIndex == 2 && s.Meta.MessageCount == liveTailRows && len(h.routes.live.ids) == len(s.Items), len(s.Items))
 	h.displayUpdate(h.routes.writer, e)
 	require.That(t, h.snapshot.Revision == s.Revision && rows[0].MessageIndex == 1 && rows[0].ID == "0")

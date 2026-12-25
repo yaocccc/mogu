@@ -24,7 +24,7 @@ func TestRouteLiveTailDelayedRetry(t *testing.T) {
 	tailEnd(h, "old-tip", driver.TurnCompleted)
 	tailStart(h, "first", tailPair(1)...)
 	next := tailStart(h, "retry", view.Item{ID: "a", Role: "assistant", MessageIndex: 1, Text: "success"})
-	before := h.captureSnapshot()
+	before := h.snapshot
 	tailRead(h, "checkpoint")
 	require.That(t, len(h.snapshot.Items) == 5 && h.routes.stableN == 0)
 	tailRead(h, "old-tip", view.Item{ID: "corrected", Role: "assistant", MessageIndex: 1, Text: "corrected"})
@@ -62,7 +62,7 @@ func TestRouteLiveTailRetryTool(t *testing.T) {
 	tool := view.Item{ID: "running", Role: "tool", ToolID: "call", Running: true, Text: "working"}
 	other := view.Item{ID: "other", Role: "tool", ToolID: "other", Running: true}
 	first := tailStart(h, "first", tool, other)
-	before := h.captureSnapshot()
+	before := h.snapshot
 	result := view.Item{ID: "receipt", Role: "tool", ToolID: "call", MessageIndex: 1, HasResult: true, Text: "done"}
 	retry := tailStart(h, "retry", result)
 	h.displayUpdate(h.routes.writer, retry)
@@ -110,7 +110,7 @@ func TestRouteLiveTailUnrelatedAndNativeCollision(t *testing.T) {
 	h := liveDisplayHandle(t)
 	tailAccept(h)
 	ev := tailStart(h, "first", tailPair(1)...)
-	before := h.captureSnapshot()
+	before := h.snapshot
 	tailRead(h, "other", view.Item{ID: before.Items[1].ID, Role: "user", MessageIndex: 1, Text: "different"})
 	h.displayUpdate(h.routes.writer, ev)
 	h.publish()

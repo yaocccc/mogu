@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -258,27 +259,23 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 	}
 	r.Sessions = make([]proto.SessionSummary, 0, w.Limit)
 	matches := sha256.New()
-	var qbuf [128]byte
 	identities := s.backendIdentities()
 	lookup := func(id string) (backendIdentity, bool) { b, ok := identities[id]; return b, ok }
 	var windowRefs []catalog.NativeRef
-	var titles summaryTitleScratch
 
 	overlayAndTitles := func(rows []proto.SessionSummary, refs []catalog.NativeRef) {
 		s.overlaySummaryHandles(rows, refs)
-		if s.fillSummaryTitles(ctx, &titles, rows, refs, true, v.Query != "") {
+		if s.fillSummaryTitles(ctx, rows, refs, true, v.Query != "") {
 			r.TitlesPending = true
 		}
 	}
 
-	var batch []proto.SessionSummary
-	var batchRefs []catalog.NativeRef
 	walkFilter := filter
 	if v.Source != "" {
 		walkFilter = filter.WithSource(v.Source)
 	}
 
-	generation, err := s.index.WalkFiltered(ctx, walkFilter, v.Query != "", 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
+	generation, err := s.index.WalkFiltered(ctx, walkFilter, 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
 		if v.Query == "" {
 			// Source-only matches need IDs for every row, but metadata and titles
 			// only for rows inside the requested page window.
@@ -288,7 +285,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 				if v.Source != "" && v.Source != source {
 					continue
 				}
-				matches.Write(strconv.AppendQuote(qbuf[:0], fr.ID))
+				io.WriteString(matches, strconv.Quote(fr.ID))
 				if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
 					a := proto.SessionSummary{LogicalID: fr.ID, NativeID: fr.Native.Key.ID, Source: source, Availability: avail}
 					r.Sessions = append(r.Sessions, a)
@@ -298,13 +295,8 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 			}
 			return nil
 		}
-		if cap(batch) < len(rows) {
-			batch = make([]proto.SessionSummary, 0, len(rows))
-			batchRefs = make([]catalog.NativeRef, 0, len(rows))
-		} else {
-			batch = batch[:0]
-			batchRefs = batchRefs[:0]
-		}
+		batch := make([]proto.SessionSummary, 0, len(rows))
+		batchRefs := make([]catalog.NativeRef, 0, len(rows))
 		for i := range rows {
 			fr := &rows[i]
 			source, avail := describeRef(fr.Native, lookup, aliases)
@@ -327,7 +319,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 			if !matchesSummary(*row, v.Query) {
 				continue
 			}
-			matches.Write(strconv.AppendQuote(qbuf[:0], row.LogicalID))
+			io.WriteString(matches, strconv.Quote(row.LogicalID))
 			if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
 				r.Sessions = append(r.Sessions, *row)
 				windowRefs = append(windowRefs, batchRefs[i])
@@ -372,11 +364,6 @@ func matchesSummary(row proto.SessionSummary, query string) bool {
 		strings.Contains(strings.ToLower(row.Cwd), query) ||
 		strings.Contains(strings.ToLower(row.NativeID), query) ||
 		strings.Contains(strings.ToLower(row.LogicalID), query)
-}
-
-type summaryTitleScratch struct {
-	reqs map[string][]driver.TitleRequest
-	idxs map[string][]int
 }
 
 func (s *Server) populateSummaryFields(a *proto.SessionSummary, lv catalog.Logical, ref catalog.NativeRef) {
@@ -453,31 +440,26 @@ func (s *Server) overlaySummaryHandles(rows []proto.SessionSummary, refs []catal
 	}
 }
 
-func (s *Server) fillSummaryTitles(ctx context.Context, scratch *summaryTitleScratch, rows []proto.SessionSummary, refs []catalog.NativeRef, indexed, search bool) bool {
-	for id := range scratch.reqs {
-		scratch.reqs[id] = scratch.reqs[id][:0]
-		scratch.idxs[id] = scratch.idxs[id][:0]
-	}
+func (s *Server) fillSummaryTitles(ctx context.Context, rows []proto.SessionSummary, refs []catalog.NativeRef, indexed, search bool) bool {
+	var reqs map[string][]driver.TitleRequest
+	var idxs map[string][]int
 	for idx := range rows {
 		a := &rows[idx]
 		if refs[idx].Present() && refs[idx].Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
-			if scratch.reqs == nil {
-				scratch.reqs = make(map[string][]driver.TitleRequest, 2)
-				scratch.idxs = make(map[string][]int, 2)
+			if reqs == nil {
+				reqs = make(map[string][]driver.TitleRequest, 2)
+				idxs = make(map[string][]int, 2)
 			}
-			scratch.reqs[a.Source] = append(scratch.reqs[a.Source], driver.TitleRequest{Key: refs[idx].Key, CWD: a.Cwd, Modified: a.Modified})
-			scratch.idxs[a.Source] = append(scratch.idxs[a.Source], idx)
+			reqs[a.Source] = append(reqs[a.Source], driver.TitleRequest{Key: refs[idx].Key, CWD: a.Cwd, Modified: a.Modified})
+			idxs[a.Source] = append(idxs[a.Source], idx)
 		}
 	}
 	pending := false
-	for id, reqs := range scratch.reqs {
-		if len(reqs) == 0 {
-			continue
-		}
-		idxs := scratch.idxs[id]
+	for id, sourceReqs := range reqs {
+		sourceIdxs := idxs[id]
 		if indexed {
-			if s.fillIndexedTitles(id, reqs, search, func(i int, t driver.Title) {
-				row := &rows[idxs[i]]
+			if s.fillIndexedTitles(id, sourceReqs, search, func(i int, t driver.Title) {
+				row := &rows[sourceIdxs[i]]
 				row.Name, row.FirstMessage = t.Name, t.FirstMessage
 			}) {
 				pending = true
@@ -485,10 +467,10 @@ func (s *Server) fillSummaryTitles(ctx context.Context, scratch *summaryTitleScr
 		} else {
 			instance, _ := s.backends.Lookup(id)
 			if reader, ok := instance.Driver.(driver.TitleReader); ok {
-				found := reader.ReadTitles(ctx, reqs)
-				for i, req := range reqs {
+				found := reader.ReadTitles(ctx, sourceReqs)
+				for i, req := range sourceReqs {
 					if t, ok := found[req.Key]; ok {
-						row := &rows[idxs[i]]
+						row := &rows[sourceIdxs[i]]
 						row.Name, row.FirstMessage = t.Name, t.FirstMessage
 					}
 				}
@@ -517,8 +499,7 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 		rowRefs = append(rowRefs, ref)
 	}
 	s.overlaySummaryHandles(r.Sessions, rowRefs)
-	var titles summaryTitleScratch
-	if s.fillSummaryTitles(ctx, &titles, r.Sessions, rowRefs, params.Indexed, false) {
+	if s.fillSummaryTitles(ctx, r.Sessions, rowRefs, params.Indexed, false) {
 		r.TitlesPending = true
 	}
 	return nil

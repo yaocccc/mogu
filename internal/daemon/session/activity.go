@@ -23,14 +23,12 @@ type ActivityWindow struct {
 	AsOf       time.Time       // local time used for the scan
 }
 
-// ActivityCache is an immutable, in-memory snapshot; its zero value is ready
-// to use. It retains no transcript content or prompts outside the window.
+// ActivityCache configures a dashboard activity scan; its zero value is ready
+// to use. Reuse across scans is governed by on-disk ledger receipts, not
+// retained file payloads in memory.
 type ActivityCache struct {
 	ToolActivity func(kind string) ToolProjection
-	revision     string // projection used to populate files
-	files        map[string]ActivityFile
-	zone         *time.Location
-	start, today int
+	scanned      int // files parsed during the last scan (for tests)
 }
 
 // ToolProjection pairs one native reader with its own receipt revision.
@@ -73,78 +71,47 @@ func NewActivityWindow(now time.Time) ActivityWindow {
 	return window
 }
 
-// Refresh scans a single store without a ledger. An unsuccessful or
-// cancelled scan returns the original cache, not partial data.
+// Refresh scans a single store without a ledger.
 func (c ActivityCache) Refresh(ctx context.Context, source ActivitySource, now time.Time) (ActivityWindow, ActivityCache, error) {
 	window := NewActivityWindow(now)
-	next, err := c.scan(ctx, source, now, window, c.projection(source), nil)
+	files, err := c.scan(ctx, source, now, window, c.projection(source), nil)
 	if err == nil {
-		err = next.countActivity(ctx, &window, now)
+		err = countActivity(ctx, files, ActivityDay(window.Start), &window, now)
 	}
 	if err != nil {
 		return ActivityWindow{}, c, err
 	}
 	window.AsOf = now
-	return window, next, nil
+	return window, ActivityCache{ToolActivity: c.ToolActivity, scanned: len(files)}, nil
 }
 
-// Never reuse a previous snapshot's backing array during a day rollover.
-func retained[T any](old []T, keep func(T) bool) (next []T) {
-	for _, v := range old {
-		if keep(v) {
-			next = append(next, v)
-		}
-	}
-	return
-}
-
-// The walker separately checks for path replacement, including receipt hits.
-func activityVersionUnchanged(f *os.File, opened os.FileInfo) bool {
-	current, err := f.Stat()
-	return err == nil && SameFileVersion(opened, current)
-}
-
-func (c ActivityCache) scan(ctx context.Context, source ActivitySource, now time.Time, window ActivityWindow, projection ToolProjection, receipts *activityReceipts) (ActivityCache, error) {
+func (c ActivityCache) scan(ctx context.Context, source ActivitySource, now time.Time, window ActivityWindow, projection ToolProjection, receipts *activityReceipts) (map[string]ActivityFile, error) {
 	if err := ctx.Err(); err != nil {
-		return c, err
+		return nil, err
+	}
+	if source == nil {
+		return nil, errors.New("missing activity source")
 	}
 	zone, today, start := now.Location(), ActivityDay(now), ActivityDay(window.Start)
-	next := ActivityCache{ToolActivity: c.ToolActivity, revision: projection.Revision, zone: zone, start: start, today: today, files: make(map[string]ActivityFile)}
-	if source == nil {
-		return c, errors.New("missing activity source")
-	}
+	files := make(map[string]ActivityFile)
 	period := ActivityRange{Zone: zone, Start: start, Today: today, ToolActivity: projection.Read}
 	visit := func(path string, f *os.File, opened os.FileInfo) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		var receiptKey string
+		var receiptSig sourceVersion
 		if receipts != nil {
-			key := activityFingerprint(path)
-			sig, err := sourceSignature(f, opened, projection.Revision)
+			receiptKey = activityFingerprint(path)
+			var err error
+			receiptSig, err = sourceSignature(f, opened, projection.Revision)
 			if err != nil {
 				return err
 			}
-			if prior, ok := receipts.previous[key]; ok && prior.Sig == sig && prior.Zone == zone.String() && today >= prior.Day && today < prior.Future {
-				receipts.current[key] = prior
+			if prior, ok := receipts.previous[receiptKey]; ok && prior.Sig == receiptSig && prior.Zone == zone.String() && today >= prior.Day && today < prior.Future {
+				receipts.current[receiptKey] = prior
 				return nil // This version's events are already durable.
 			}
-			defer func() {
-				if data, ok := next.files[path]; ok {
-					receipts.current[key] = sourceReceipt{Sig: sig, Zone: zone.String(), Day: today, Future: data.FutureDay}
-				}
-			}()
-		}
-		old := c.files[path]
-		if receipts == nil && c.revision == projection.Revision && old.Info != nil && c.zone == zone && start >= c.start && today >= c.today && today < old.FutureDay &&
-			SameFileVersion(old.Info, opened) && activityVersionUnchanged(f, opened) {
-			if start > c.start {
-				old.Prompts = retained(old.Prompts, func(p ActivitySample) bool { return p.Day >= start })
-			}
-			if today > c.today {
-				old.Messages = retained(old.Messages, func(m ActivityMessage) bool { return m.Keep(start, today) })
-			}
-			next.files[path] = old
-			return nil
 		}
 		// Read only the version opened above, even if the backend appends.
 		r := io.LimitReader(f, opened.Size())
@@ -152,17 +119,19 @@ func (c ActivityCache) scan(ctx context.Context, source ActivitySource, now time
 		if err != nil {
 			return err
 		}
-		data.Info = opened
-		next.files[path] = data
+		files[path] = data
+		if receipts != nil {
+			receipts.current[receiptKey] = sourceReceipt{Sig: receiptSig, Zone: zone.String(), Day: today, Future: data.FutureDay}
+		}
 		return nil
 	}
 	if err := source.Walk(ctx, visit); err != nil {
-		return c, err
+		return nil, err
 	}
-	return next, nil
+	return files, nil
 }
 
-func (c ActivityCache) countActivity(ctx context.Context, window *ActivityWindow, now time.Time) error {
+func countActivity(ctx context.Context, files map[string]ActivityFile, start int, window *ActivityWindow, now time.Time) error {
 	// Copies can retain event IDs. For ID-less sources,
 	// match a migrated fork by timestamp and content only for a locally
 	// scanned parent. Never open or trust extra source-provided paths.
@@ -171,7 +140,7 @@ func (c ActivityCache) countActivity(ctx context.Context, window *ActivityWindow
 		key  ActivityKey
 	}
 	legacy := map[source]bool{}
-	for path, f := range c.files {
+	for path, f := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -182,7 +151,7 @@ func (c ActivityCache) countActivity(ctx context.Context, window *ActivityWindow
 		}
 	}
 	aliases := make(map[ActivityKey]ActivityKey)
-	for _, f := range c.files {
+	for _, f := range files {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -196,9 +165,9 @@ func (c ActivityCache) countActivity(ctx context.Context, window *ActivityWindow
 		}
 	}
 	prompts, messages := map[ActivityKey]bool{}, map[ActivityKey]bool{}
-	stats := newDashboardCounts(now, c.start, window)
-	for _, path := range dashboardFileOrder(c.files) {
-		f := c.files[path]
+	stats := newDashboardCounts(now, start, window)
+	for _, path := range dashboardFileOrder(files) {
+		f := files[path]
 		if err := ctx.Err(); err != nil {
 			return err
 		}

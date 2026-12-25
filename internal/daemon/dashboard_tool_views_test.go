@@ -17,7 +17,7 @@ func TestDashboardToolUsageReloadDuringScan(t *testing.T) {
 	d := &dashboardFeed{s: s, sources: []session.DashboardSource{dashboardTestSource(t.TempDir(), "store.ledger")}}
 	now := time.Now()
 	scans := 0
-	t.Cleanup(SetDashboard(func(_ context.Context, cache session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, session.ActivityCache, error) {
+	t.Cleanup(SetDashboard(func(_ context.Context, cache session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
 		scans++
 		if scans == 1 {
 			require.NoError(t, s.plugins.manager.Reload(nil))
@@ -32,7 +32,7 @@ func TestDashboardToolUsageReloadDuringScan(t *testing.T) {
 		if scans == 1 {
 			require.That(t, w.Stats.TodayTurns == 3, "scan lost its projection mid-flight")
 		}
-		return w, cache, nil
+		return w, nil
 	}, nil, time.Hour))
 	d.scan(t.Context(), now)
 	require.That(t, d.window == nil && d.due(now) == 0, "superseded window published or rescan delayed")

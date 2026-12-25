@@ -46,13 +46,3 @@ func TestSourceSignature(t *testing.T) {
 		})
 	}
 }
-
-func BenchmarkSourceSignature(b *testing.B) {
-	f, st := signatureFile(b, make([]byte, 4096))
-	b.ReportAllocs()
-	for b.Loop() {
-		if _, err := sourceSignature(f, st, "adapter-v2"); err != nil {
-			b.Fatal(err)
-		}
-	}
-}

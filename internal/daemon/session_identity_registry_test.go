@@ -604,28 +604,5 @@ func TestRecoveryHandleWithPublishedAndDraftHandles(t *testing.T) {
 	require.That(t, s.recoveryHandle("missing") == nil)
 }
 
-func BenchmarkRecoveryHandleMiss(b *testing.B) {
-	for _, n := range []int{10, 1000} {
-		b.Run(fmt.Sprintf("published=%d", n), func(b *testing.B) {
-			s := &Server{
-				handles:   make(map[string]*handle, n),
-				byLogical: make(map[string]*handle, n),
-			}
-			for i := range n {
-				id := fmt.Sprintf("logical-%d", i)
-				h := &handle{id: fmt.Sprintf("h-%d", i), logicalID: id}
-				s.handles[h.id] = h
-				s.byLogical[id] = h
-			}
-			b.ResetTimer()
-			for b.Loop() {
-				if s.recoveryHandle("unopened-logical") != nil {
-					b.Fatal("unexpected hit")
-				}
-			}
-		})
-	}
-}
-
 // Compile-time check that backend.IndexFormat remains usable without schema changes.
 var _ = backend.IndexFormat

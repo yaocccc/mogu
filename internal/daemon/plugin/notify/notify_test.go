@@ -518,32 +518,3 @@ func TestPostNeverBlocksAndBoundsConcurrency(t *testing.T) {
 	}
 	require.That(t, !d.Post("https://example.com/", []byte(`{}`)), "request accepted after shutdown")
 }
-
-func BenchmarkEncodeNotification(b *testing.B) {
-	long := strings.Repeat("字", 12<<10)
-	q := Question{Question: long, Options: []string{long, "short"}}
-	many := make([]Question, 400)
-	for i := range many {
-		many[i] = q
-	}
-	options := make([]string, 8000)
-	for i := range options {
-		options[i] = long[:600]
-	}
-	for _, tc := range []struct {
-		name  string
-		event Event
-	}{
-		{"small", Event{Event: "turn.completed", Turn: &Turn{Input: "test", Output: "ok"}}},
-		{"questions", Event{Event: "input.required", Questions: many}},
-		{"options", Event{Event: "input.required", Questions: []Question{{Question: "choose", Options: options}}}},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				out, err := encode(tc.event)
-				require.That(b, err == nil && len(out) <= MaxBody, "invalid event", err)
-			}
-		})
-	}
-}

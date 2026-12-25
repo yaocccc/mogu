@@ -195,9 +195,7 @@ type FilteredRow struct {
 	Native   NativeRef
 }
 
-const filteredTextSelect = `SELECT logical_sessions.logical_id,logical_sessions.cwd,NULLIF(logical_sessions.name,''),logical_sessions.activity,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),NULLIF(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
-
-const filteredSourceSelect = `SELECT logical_sessions.logical_id,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),NULLIF(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+const filteredSelect = `SELECT logical_sessions.logical_id,logical_sessions.cwd,NULLIF(logical_sessions.name,''),logical_sessions.activity,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),NULLIF(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
 
 func lazyAliasLookup(ctx context.Context, tx *sql.Tx) func(driver.NativeKey) ([]string, error) {
 	var loaded bool
@@ -243,7 +241,6 @@ func (f ListFilter) whereWithSource() (string, []any) {
 func (s *Store) WalkFiltered(
 	ctx context.Context,
 	f ListFilter,
-	withText bool,
 	batchSize int,
 	fn func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error,
 	hydrate func(load func([]string) (map[string]Logical, error)) error,
@@ -266,11 +263,7 @@ func (s *Store) WalkFiltered(
 		return 0, err
 	}
 	where, args := f.whereWithSource()
-	query := filteredSourceSelect
-	if withText {
-		query = filteredTextSelect
-	}
-	rows, err := tx.QueryContext(ctx, query+where+` ORDER BY logical_sessions.activity DESC, logical_sessions.logical_id`, args...)
+	rows, err := tx.QueryContext(ctx, filteredSelect+where+` ORDER BY logical_sessions.activity DESC, logical_sessions.logical_id`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -279,12 +272,7 @@ func (s *Store) WalkFiltered(
 	batch := make([]FilteredRow, 0, batchSize)
 	var cur FilteredRow
 	var name, disc sql.NullString
-	var dest []any
-	if withText {
-		dest = []any{&cur.ID, &cur.CWD, &name, &cur.Activity, &cur.Native.Instance, &cur.Native.Key.Kind, &cur.Native.Key.Namespace, &cur.Native.Key.ID, &disc, &cur.Native.Availability}
-	} else {
-		dest = []any{&cur.ID, &cur.Native.Instance, &cur.Native.Key.Kind, &cur.Native.Key.Namespace, &cur.Native.Key.ID, &disc, &cur.Native.Availability}
-	}
+	dest := []any{&cur.ID, &cur.CWD, &name, &cur.Activity, &cur.Native.Instance, &cur.Native.Key.Kind, &cur.Native.Key.Namespace, &cur.Native.Key.ID, &disc, &cur.Native.Availability}
 	for rows.Next() {
 		if err = rows.Scan(dest...); err != nil {
 			return 0, err

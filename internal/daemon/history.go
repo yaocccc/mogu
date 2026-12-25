@@ -53,8 +53,8 @@ func pageBudget(n int) int {
 	return max(minHistoryBytes, min(n, maxHistoryBytes))
 }
 
-func (s *sessionProjection) itemSize(index int) int {
-	return len(marshal(s.snapshot.Items[index]))
+func (h *handle) itemSize(index int) int {
+	return len(marshal(h.snapshot.Items[index]))
 }
 
 // Ordinarily preserve identity. The original item is addressable by absolute
@@ -194,13 +194,12 @@ func (h *handle) readItemChunk(w *transcriptWindow, opts proto.SessionItemChunkP
 	return v, nil
 }
 
-// Keep the metadata cache separate for peers observing someone else's draft.
+// Observers of someone else's draft see read-only metadata.
 type metaVisibility uint8
 
 const (
 	fullMeta metaVisibility = iota
 	readOnlyDraft
-	metaVariants
 )
 
 func (h *handle) metaVisibility(p *peer) metaVisibility {
@@ -227,71 +226,29 @@ func (h *handle) emitPatch(patch proto.Patch) {
 }
 
 func (h *handle) emitProjectedPatch(patch proto.Patch, refresh bool) {
-	// Only share within this revision. Deltas depend on which complete tail
-	// the peer received; the encoded event also depends on metadata visibility.
-	type windowKey struct {
-		budget, tailEnd int
-		tailID          string
-		lazy, display   bool
-		visibility      metaVisibility
-	}
-	type windowResult struct {
-		msg     outgoing
-		tailEnd int
-		tailID  string
-	}
-	var shared map[windowKey]windowResult
-	if len(h.subs) > 1 && (refresh || patch.Items != nil || len(patch.Deltas) != 0) {
-		shared = make(map[windowKey]windowResult)
-	}
-	var frames, displayFrames [metaVariants]outgoing
-	var reset outgoing
 	var projected bool
 	var withDisplay proto.Patch
 	for peer, w := range h.subs {
 		p := patch
-		display := w.toolDisplay && (refresh || h.displayViews != nil)
-		if display {
+		if w.toolDisplay && (refresh || h.displayViews != nil) {
 			if !projected {
 				withDisplay, projected = h.displayPatch(patch, refresh), true
 			}
 			p = withDisplay
 		}
-		var v metaVisibility
-		if p.Meta != nil {
-			v = h.metaVisibility(peer)
-		}
-		frame := &frames[v]
-		if display {
-			frame = &displayFrames[v]
-		}
 		w.chunk = nil
-		key := windowKey{w.budget, w.fullTailEnd, w.fullTailID, w.lazyToolDetails, display, v}
-		if result, ok := shared[key]; ok {
-			w.fullTailEnd, w.fullTailID = result.tailEnd, result.tailID
-			peer.send(result.msg)
-			continue
-		}
 		if !h.prepareWindowPatch(&p, w) {
 			w.rememberTail(0, nil)
 			p = proto.Patch{WindowReset: true, Session: p.Session, Revision: p.Revision}
-			frame = &reset
 		} else if p.Items != nil {
 			w.rememberTail(p.Items.Start, p.Items.Items)
-			if p.Items != patch.Items || display {
-				frame = &outgoing{}
-			}
 		}
-		if frame.data == nil {
-			if p.Meta != nil && v != 0 {
+		if p.Meta != nil {
+			if v := h.metaVisibility(peer); v != fullMeta {
 				p.Meta = new(h.projectMeta(*p.Meta, v))
 			}
-			*frame = event(proto.EventSessionPatch, p)
 		}
-		if shared != nil {
-			shared[key] = windowResult{*frame, w.fullTailEnd, w.fullTailID}
-		}
-		peer.send(*frame)
+		peer.send(event(proto.EventSessionPatch, p))
 	}
 }
 

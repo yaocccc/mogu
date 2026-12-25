@@ -35,7 +35,7 @@ type fakeScan struct {
 
 func newFakeScan() *fakeScan { return &fakeScan{started: make(chan int, 64)} }
 
-func (f *fakeScan) scan(ctx context.Context, cache session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, session.ActivityCache, error) {
+func (f *fakeScan) scan(ctx context.Context, _ session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
 	f.mu.Lock()
 	f.calls++
 	n, fail, gate := f.calls, f.fail, f.gate
@@ -48,17 +48,17 @@ func (f *fakeScan) scan(ctx context.Context, cache session.ActivityCache, _ *ses
 		select {
 		case <-gate:
 		case <-ctx.Done():
-			return session.ActivityWindow{}, cache, ctx.Err()
+			return session.ActivityWindow{}, ctx.Err()
 		}
 	}
 	if fail {
-		return session.ActivityWindow{}, cache, errors.New("scan failed")
+		return session.ActivityWindow{}, errors.New("scan failed")
 	}
 	w := session.NewActivityWindow(now)
 	w.Counts[w.TodayIndex] = n
 	w.Stats = &session.DashboardStats{TodayTurns: n}
 	w.AsOf = now
-	return w, cache, nil
+	return w, nil
 }
 
 func (f *fakeScan) count() int {
@@ -335,13 +335,13 @@ func restartAt(t *testing.T, root, agent string) fixture {
 // repeated full snapshot), and scans stay at most one per interval.
 func TestDashboardRescanWithoutChangeIsSilent(t *testing.T) {
 	var calls atomic.Int32
-	scan := func(_ context.Context, cache session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, session.ActivityCache, error) {
+	scan := func(_ context.Context, _ session.ActivityCache, _ *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
 		calls.Add(1)
 		w := session.NewActivityWindow(now)
 		w.Counts[w.TodayIndex] = 3
 		w.Stats = &session.DashboardStats{TodayTurns: 3}
 		w.AsOf = now
-		return w, cache, nil
+		return w, nil
 	}
 	const interval = 25 * time.Millisecond
 	f := setupDashboard(t, scan, nil, interval)

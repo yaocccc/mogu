@@ -112,14 +112,14 @@ func TestPiTailAppendKeepsCapturedSnapshotsAndPatchHistory(t *testing.T) {
 	patch := update("想想想", "")
 	require.That(t, patch.Items == nil && len(patch.Deltas) == 1 && patch.Deltas[0].Index == 1 && patch.Deltas[0].Thinking == "想想", patch)
 	require.That(t, client.Items[1].MessageIndex == 3 && client.Meta.MessageCount == 3)
-	held := h.captureSnapshot()
+	held := h.snapshot
 	page := h.historyPage(len(held.Items), defaultHistoryBytes, h.subs[p])
 	h.publish() // An unchanged publication must not release the captured slice.
 	update("想想想想", "")
 	update("想想想想", "答")
 	patch = update("想想想想", "答答答")
 	require.That(t, patch.Items == nil && len(patch.Deltas) == 1 && patch.Deltas[0].Index == 2 && patch.Deltas[0].Text == "答答", patch)
-	saved := h.captureSnapshot()
+	saved := h.snapshot
 	before, _ := json.Marshal(saved)
 	read := make(chan bool, 1)
 	go func() {

@@ -36,7 +36,7 @@ func TestDashboardRecordedStats(t *testing.T) {
 	got := w.Counts[w.TodayIndex-6 : w.TodayIndex+1]
 	require.Thatf(t, reflect.DeepEqual(got, []int{1, 0, 0, 0, 0, 2, 1}), "weekly turns: %v", got)
 	w2, c2, err := c.Refresh(ctx, piSource(root), now.Add(time.Hour))
-	require.Thatf(t, err == nil && &c.ScannedFiles()[file].Messages[0] == &c2.ScannedFiles()[file].Messages[0] && w2.Counts == w.Counts, "cache/hour rollover: %+v, %v", w2, err)
+	require.Thatf(t, err == nil && w2.Counts == w.Counts && reflect.DeepEqual(w2.Stats, w.Stats), "hour rollover: %+v, %v", w2, err)
 	rolled, _, err := c2.Refresh(ctx, piSource(root), now.AddDate(0, 0, 2))
 	require.Thatf(t, err == nil && rolled.Stats.TodayTools == 0 && rolled.Stats.TodaySessions == 0 && reflect.DeepEqual(rolled.Stats.Models, []session.ActivityCount{{Name: "z", Count: 1}}), "daily/weekly rollover: %+v, %v", rolled, err)
 }

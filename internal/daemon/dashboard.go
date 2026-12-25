@@ -17,7 +17,7 @@ import (
 )
 
 // All clients share one dashboard scan. A single background loop owns
-// the scan cache, history ledger and latest window. It scans only while at least one
+// the history ledger and latest window. It scans only while at least one
 // connection is subscribed, at most once per dashboardInterval and again
 // when the daemon's local date changes. A subscriber gets the current
 // snapshot at once (never waiting for a scan or writer); dashboard.changed
@@ -26,7 +26,7 @@ var (
 	dashboardInterval = time.Minute
 	dashboardClock    = time.Now
 	// dashboardScanner replaces the history scan when set (tests only).
-	dashboardScanner func(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, session.ActivityCache, error)
+	dashboardScanner func(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, error)
 )
 
 type dashboardFeed struct {
@@ -35,15 +35,14 @@ type dashboardFeed struct {
 	sources []session.DashboardSource
 
 	// Owned by the loop goroutine.
-	path    string // first-paint snapshot for this source set
-	temp    string // private directory removed on exit when no state dir is configured
-	cache   session.ActivityCache
+	path    string    // first-paint snapshot for this source set
+	temp    string    // private directory removed on exit when no state dir is configured
 	checked time.Time // start of the last scan attempt
 
 	mu       sync.Mutex              // guards below; replies and events are enqueued under it
 	subs     map[*peer]bool          // value: wants history scans (false = passive)
 	window   *session.ActivityWindow // latest known window (disk cache or scan)
-	usageRev string                  // tool projections used by the current scan cache
+	usageRev string                  // tool projections used by the current scan
 	fresh    bool                    // window came from a successful scan of this daemon
 	failed   bool                    // the last scan failed
 	revision uint64
@@ -193,13 +192,12 @@ func (d *dashboardFeed) scan(ctx context.Context, now time.Time) {
 		// Replay unchanged files only when their projection changes. The
 		// ledger's durable observations survive a change of rules.
 		d.usageRev, d.fresh = rev, false
-		d.cache = session.ActivityCache{}
 	}
-	d.cache.ToolActivity = toolActivity(views)
+	cache := session.ActivityCache{ToolActivity: toolActivity(views)}
 	d.publishLocked(now) // a new day hides yesterday's statistics during the scan
 	previous := d.window
 	d.mu.Unlock()
-	w, next, err := d.refresh(ctx, d.cache, previous, now)
+	w, err := d.refresh(ctx, cache, previous, now)
 	if ctx.Err() != nil {
 		return
 	}
@@ -211,20 +209,20 @@ func (d *dashboardFeed) scan(ctx context.Context, now time.Time) {
 	if err != nil {
 		d.failed = true // keep the last window
 	} else {
-		d.cache, d.window, d.fresh, d.failed = next, &w, true, false
+		d.window, d.fresh, d.failed = &w, true, false
 	}
 	d.publishLocked(dashboardClock())
 }
 
 // refresh merges a scan into the daemon's ledger and first-paint snapshot.
-func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, session.ActivityCache, error) {
+func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache, previous *session.ActivityWindow, now time.Time) (session.ActivityWindow, error) {
 	if dashboardScanner != nil {
 		return dashboardScanner(ctx, cache, previous, now)
 	}
 	if d.path == "" {
 		dir, err := os.MkdirTemp("", "mogu-dashboard-*")
 		if err != nil {
-			return session.ActivityWindow{}, cache, err
+			return session.ActivityWindow{}, err
 		}
 		d.temp, d.path = dir, filepath.Join(dir, "activity.json")
 	}
@@ -233,7 +231,7 @@ func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache
 	for i := range sources {
 		sources[i].Ledger = filepath.Join(filepath.Dir(path), sources[i].Ledger)
 	}
-	return cache.RefreshSources(ctx, sources, now, func(w session.ActivityWindow) error {
+	w, _, err := cache.RefreshSources(ctx, sources, now, func(w session.ActivityWindow) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -250,6 +248,7 @@ func (d *dashboardFeed) refresh(ctx context.Context, cache session.ActivityCache
 		}
 		return saveActivityWindow(path, w)
 	})
+	return w, err
 }
 
 // publishLocked computes the snapshot for now and, when its content changed,

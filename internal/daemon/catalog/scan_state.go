@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -111,10 +112,15 @@ func (s *Store) pass(t ScanToken, complete bool) *scanPass {
 }
 
 func (s *Store) ObserveScan(ctx context.Context, t ScanToken, m driver.Metadata) (Logical, bool, error) {
-	if m.Key.Namespace != t.Namespace || t.Generation <= 0 {
-		return Logical{}, false, ErrStaleScan
+	changed, _, err := s.observeScanBatch(ctx, t, []scanObservation{{meta: m}})
+	if err != nil {
+		return Logical{}, false, err
 	}
-	return s.observe(ctx, t.Instance, m, &t)
+	v, err := s.Resolve(ctx, m.Key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Logical{}, changed, nil
+	}
+	return v, changed, err
 }
 
 type scanObservation struct {

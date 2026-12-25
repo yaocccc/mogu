@@ -406,7 +406,7 @@ func TestStreamWindowCapturedSnapshotsAndPatches(t *testing.T) {
 	check()
 	send("b", "second")
 	check()
-	held := h.captureSnapshot()
+	held := h.snapshot
 	send("stable", "conflict")
 	require.That(t, len(p.out) == 0 && h.snapshot.Items[0].Text == "history")
 	send("a", "first!")
@@ -417,7 +417,7 @@ func TestStreamWindowCapturedSnapshotsAndPatches(t *testing.T) {
 	send("a", "corrected")
 	patch = check()
 	require.That(t, patch.Items != nil && patch.Items.Start == 1)
-	beforeReplay := h.captureSnapshot()
+	beforeReplay := h.snapshot
 	h.routes.stream.rows[0].Text = "corrected!"
 	h.routes.stream.rows[1].Text = "new"
 	h.replayDisplay()
@@ -449,7 +449,7 @@ func TestStreamWindowRetainsActiveAndVerifiedItems(t *testing.T) {
 		for i := range 255 {
 			send(strconv.Itoa(i), driver.MessageUpdated, "progress")
 		}
-		old := h.captureSnapshot()
+		old := h.snapshot
 		send("steer", driver.UserUpdated, "latest")
 		send("response", driver.MessageUpdated, "reply")
 		if delayed {

@@ -149,7 +149,7 @@ func TestWalkFilteredSingleConnAliasesAndMissingMember(t *testing.T) {
 	var seen []FilteredRow
 	var gotAliases []string
 	var hydrated map[string]Logical
-	gen, err := s.WalkFiltered(ctx, ListFilter{}, true, 1, func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
+	gen, err := s.WalkFiltered(ctx, ListFilter{}, 1, func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
 		for _, r := range rows {
 			seen = append(seen, r)
 			if r.ID == a.ID {

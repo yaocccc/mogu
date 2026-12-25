@@ -34,7 +34,7 @@ func TestDashboardRolloutCompressed(t *testing.T) {
 		t.Helper()
 		w, cache, err := (session.ActivityCache{}).RefreshSources(t.Context(), []session.DashboardSource{source}, now, nil)
 		require.NoError(t, err)
-		require.Thatf(t, w.Stats.TodayTurns == turns && len(cache.ScannedFiles()) == read, "turns=%d files=%d", w.Stats.TodayTurns, len(cache.ScannedFiles()))
+		require.Thatf(t, w.Stats.TodayTurns == turns && cache.ScannedCount() == read, "turns=%d files=%d", w.Stats.TodayTurns, cache.ScannedCount())
 	}
 	check(1, 1)
 	require.NoError(t, os.Remove(plain))

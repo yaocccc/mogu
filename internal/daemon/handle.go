@@ -21,7 +21,7 @@ import (
 // asynchronous results return through jobs, where the writer and epoch can
 // be checked without blocking the actor on a native operation.
 type handle struct {
-	sessionProjection
+	snapshot                                  proto.Snapshot
 	routes                                    routeState
 	s                                         *Server
 	id, file                                  string
@@ -108,7 +108,7 @@ func (h *handle) refreshPresentation() {
 	h.schedulePresentationEvidence()
 	m := h.meta()
 	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo
-	p, changed := h.sessionProjection.advance(&m, h.state.Items, refresh)
+	p, changed := h.advanceSnapshot(&m, h.state.Items, refresh)
 	if !changed {
 		return
 	}

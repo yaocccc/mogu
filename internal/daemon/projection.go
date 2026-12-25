@@ -107,17 +107,8 @@ func samePtr[T comparable](a, b *T) bool {
 	return a == b || a != nil && b != nil && *a == *b
 }
 
-// sessionProjection is owned by the session actor.
-type sessionProjection struct {
-	snapshot proto.Snapshot
-}
-
-func (s *sessionProjection) captureSnapshot() proto.Snapshot {
-	return s.snapshot
-}
-
-func (s *sessionProjection) advance(m *proto.SessionMeta, items []view.Item, refresh bool) (proto.Patch, bool) {
-	old := &s.snapshot
+func (h *handle) advanceSnapshot(m *proto.SessionMeta, items []view.Item, refresh bool) (proto.Patch, bool) {
+	old := &h.snapshot
 	p := proto.Patch{Session: m.Session, Revision: old.Revision + 1}
 	if !reflect.DeepEqual(&old.Meta, m) {
 		meta := *m
@@ -126,10 +117,10 @@ func (s *sessionProjection) advance(m *proto.SessionMeta, items []view.Item, ref
 	next := nonNilJSONSlice(items)
 	diffItems(&p, old.Items, next)
 	if p.Items == nil && len(p.Deltas) == 0 && p.Meta == nil && !refresh {
-		s.snapshot.Items = next
+		h.snapshot.Items = next
 		return proto.Patch{}, false
 	}
-	s.snapshot = proto.Snapshot{Revision: p.Revision, Meta: *m, Items: next}
+	h.snapshot = proto.Snapshot{Revision: p.Revision, Meta: *m, Items: next}
 	return p, true
 }
 

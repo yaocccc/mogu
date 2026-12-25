@@ -92,7 +92,7 @@ func TestPiToolTailPublishesChangesAndPreservesSnapshots(t *testing.T) {
 	}
 	update(0)
 	update(1)
-	held := h.captureSnapshot()
+	held := h.snapshot
 	base := &held.Items[0]
 	before := marshal(held)
 	h.publish()

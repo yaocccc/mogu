@@ -42,7 +42,7 @@ func TestDashboardSnapshotsNeverSeedLedgers(t *testing.T) {
 				d.sources = append(d.sources, dashboardTestSource(t.TempDir(), "b.json.ledger"))
 				d.path = filepath.Join(dir, "combined.json")
 			}
-			got, _, err := d.refresh(t.Context(), session.ActivityCache{}, &w, now)
+			got, err := d.refresh(t.Context(), session.ActivityCache{}, &w, now)
 			require.NoError(t, err)
 			require.Thatf(t, got.Counts[got.TodayIndex] == 0, "snapshot became activity for %d stores", len(d.sources))
 			_, err = os.Stat(filepath.Join(dir, "a.json.ledger", "seeded"))

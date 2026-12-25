@@ -32,7 +32,7 @@ func TestRouteLiveStopTurn(t *testing.T) {
 				{ID: "tool:done", Role: "tool", ToolID: "done", HasResult: true, Error: true},
 			}}
 			h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.MessageUpdated, TurnID: "display", Live: frame})
-			old := h.captureSnapshot()
+			old := h.snapshot
 			end := driver.Event{Source: w.Source(), Kind: driver.TurnEnded, Outcome: driver.TurnCompleted, State: &driver.StateUpdate{
 				Working: &view.Working{Present: true, Output: 7},
 			}}
@@ -90,7 +90,7 @@ func TestRouteLiveStopBinding(t *testing.T) {
 			h.routes.live.pausePreview = true
 			pending := liveProjection{routeLive: h.routes.live, owner: liveCorrelated}
 			h.routes.stream.live = &pending
-			old := h.captureSnapshot()
+			old := h.snapshot
 			switch reason {
 			case "error":
 				require.NoError(t, d.Emit(d.binding, driver.Event{Kind: driver.BindingError}))

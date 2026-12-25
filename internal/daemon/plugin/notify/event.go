@@ -84,116 +84,11 @@ const ellipsis = "…"
 // ellipsis. A clipped result never shares memory with s.
 func Clip(s string) string { return clip(s, MaxField) }
 
-// questionClipCache tracks validated UTF-8 prefix lengths per question and
-// option across decreasing clip limits, using a compact flat int32 table.
-// A negative entry (-1) records that the repaired string lives in repaired.
-type questionClipCache struct {
-	qValid   []int32
-	optOff   []int // starting index in optValid for question i (-1 if unassigned)
-	optValid []int32
-	repaired map[int]string // negative slot key for questions, non-negative for options
-}
-
-func (c *questionClipCache) clipPrefix(s string, n int, qIdx, optIdx, numOpts int) (string, bool) {
-	if c == nil {
-		return clipPrefix(s, n)
-	}
-	var slot *int32
-	var rKey int
-	if optIdx < 0 {
-		if qIdx >= len(c.qValid) {
-			grow := make([]int32, max(qIdx+1, len(c.qValid)*2))
-			copy(grow, c.qValid)
-			c.qValid = grow
-		}
-		slot = &c.qValid[qIdx]
-		rKey = -qIdx - 1
-	} else {
-		if qIdx >= len(c.optOff) {
-			oldLen := len(c.optOff)
-			grow := make([]int, max(qIdx+1, oldLen*2))
-			copy(grow, c.optOff)
-			for k := oldLen; k < len(grow); k++ {
-				grow[k] = -1
-			}
-			c.optOff = grow
-		}
-		base := c.optOff[qIdx]
-		if base < 0 {
-			base = len(c.optValid)
-			c.optOff[qIdx] = base
-			if numOpts > 0 {
-				need := base + numOpts
-				if cap(c.optValid) < need {
-					grow := make([]int32, need, max(need, cap(c.optValid)*2))
-					copy(grow, c.optValid)
-					c.optValid = grow
-				} else {
-					c.optValid = c.optValid[:need]
-				}
-			}
-		}
-		idx := base + optIdx
-		if idx >= len(c.optValid) {
-			need := idx + 1
-			if cap(c.optValid) < need {
-				grow := make([]int32, need, max(need, cap(c.optValid)*2))
-				copy(grow, c.optValid)
-				c.optValid = grow
-			} else {
-				c.optValid = c.optValid[:need]
-			}
-		}
-		slot = &c.optValid[idx]
-		rKey = idx
-	}
-	if *slot < 0 {
-		s = c.repaired[rKey]
-	} else {
-		end := min(n, len(s))
-		for end < min(len(s), n+utf8.UTFMax-1) && !utf8.RuneStart(s[end]) {
-			end++
-		}
-		start := int(*slot)
-		if end > start {
-			if utf8.ValidString(s[start:end]) {
-				*slot = int32(end)
-			} else {
-				s = strings.ToValidUTF8(s, "\uFFFD")
-				*slot = -1
-				if c.repaired == nil {
-					c.repaired = make(map[int]string)
-				}
-				c.repaired[rKey] = s
-			}
-		}
-	}
-	if len(s) <= n {
-		return s, false
-	}
-	cut := max(n-len(ellipsis), 0)
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut], true
-}
-
 func clip(s string, n int) string {
 	if s == "" {
 		return ""
 	}
 	prefix, cut := clipPrefix(s, n)
-	if cut {
-		return prefix + ellipsis
-	}
-	return prefix
-}
-
-func (c *questionClipCache) clip(s string, n, qIdx, optIdx, numOpts int) string {
-	if s == "" {
-		return ""
-	}
-	prefix, cut := c.clipPrefix(s, n, qIdx, optIdx, numOpts)
 	if cut {
 		return prefix + ellipsis
 	}
@@ -239,14 +134,10 @@ func newID() string {
 // encode returns e as JSON no larger than MaxBody, shrinking the largest free
 // text fields first and dropping trailing questions only as a last resort.
 func encode(e Event) ([]byte, error) {
-	var cache *questionClipCache
-	if len(e.Questions) > 0 {
-		cache = &questionClipCache{}
-	}
 	for n := MaxField; ; {
-		if questionsFit(e.Questions, n, cache) {
+		if questionsFit(e.Questions, n) {
 			candidate := e
-			shrink(&candidate, n, cache)
+			shrink(&candidate, n)
 			b, err := json.Marshal(candidate)
 			if err != nil || len(b) <= MaxBody {
 				return b, err
@@ -264,7 +155,7 @@ func encode(e Event) ([]byte, error) {
 				q.Options = nil
 				e.Questions = []Question{q}
 			}
-			shrink(&e, n, cache)
+			shrink(&e, n)
 			return json.Marshal(e)
 		}
 	}
@@ -272,7 +163,7 @@ func encode(e Event) ([]byte, error) {
 
 // Count a lower bound before copying slices or encoding. JSON escaping,
 // punctuation and ellipses can increase it, so the final check is exact.
-func questionsFit(qs []Question, n int, cache *questionClipCache) bool {
+func questionsFit(qs []Question, n int) bool {
 	if len(qs) == 0 {
 		return true
 	}
@@ -282,7 +173,7 @@ func questionsFit(qs []Question, n int, cache *questionClipCache) bool {
 	}
 	left := MaxBody - len(qs)*minimum - (len(qs) - 1)
 	optMax := min(n, 1<<10)
-	for i, q := range qs {
+	for _, q := range qs {
 		if q.MultiSelect {
 			left -= len(`,"multiSelect":true`)
 		}
@@ -290,7 +181,7 @@ func questionsFit(qs []Question, n int, cache *questionClipCache) bool {
 			return false
 		}
 		capQ := min(n, left+len(ellipsis)+1)
-		text, cut := cache.clipPrefix(q.Question, capQ, i, -1, 0)
+		text, cut := clipPrefix(q.Question, capQ)
 		left -= len(text)
 		if cut {
 			left -= len(ellipsis)
@@ -305,13 +196,9 @@ func questionsFit(qs []Question, n int, cache *questionClipCache) bool {
 				return false
 			}
 			left -= len(q.Options)*3 - 1
-			reserve := len(q.Options)
-			if len(qs) == 1 {
-				reserve = 0
-			}
-			for j, s := range q.Options {
+			for _, s := range q.Options {
 				capO := min(optMax, left+len(ellipsis)+1)
-				opt, optCut := cache.clipPrefix(s, capO, i, j, reserve)
+				opt, optCut := clipPrefix(s, capO)
 				left -= len(opt)
 				if optCut {
 					left -= len(ellipsis)
@@ -325,7 +212,7 @@ func questionsFit(qs []Question, n int, cache *questionClipCache) bool {
 	return true
 }
 
-func shrink(e *Event, n int, cache *questionClipCache) {
+func shrink(e *Event, n int) {
 	small := min(n, 1<<10) // identifiers and titles are never large
 	e.ID, e.Event, e.Backend = clip(e.ID, small), clip(e.Event, small), clip(e.Backend, small)
 	e.Source.Name = clip(e.Source.Name, small)
@@ -346,15 +233,11 @@ func shrink(e *Event, n int, cache *questionClipCache) {
 	if len(e.Questions) > 0 {
 		qs := make([]Question, len(e.Questions))
 		for i, q := range e.Questions {
-			qs[i] = Question{Question: cache.clip(q.Question, n, i, -1, 0), MultiSelect: q.MultiSelect}
+			qs[i] = Question{Question: clip(q.Question, n), MultiSelect: q.MultiSelect}
 			if len(q.Options) > 0 {
-				reserve := len(q.Options)
-				if len(e.Questions) == 1 {
-					reserve = 0
-				}
 				qs[i].Options = make([]string, len(q.Options))
 				for j, o := range q.Options {
-					qs[i].Options[j] = cache.clip(o, small, i, j, reserve)
+					qs[i].Options[j] = clip(o, small)
 				}
 			}
 		}

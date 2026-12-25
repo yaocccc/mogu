@@ -74,7 +74,7 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 			}
 		}
 	}
-	before := h.captureSnapshot()
+	before := h.snapshot
 	h.itemSize(0)
 	for step := range 2 {
 		next := slices.Clone(h.snapshot.Items)

@@ -81,7 +81,7 @@ func TestActivityLedgerSurvivesRewriteRemovalRestartAndExpiry(t *testing.T) {
 	require.Thatf(t, s.TodayTurns == 1 && s.TodaySessions == 1 && s.TodayProjects == 1 && s.TodayTools == 2 && s.TokenKnown == session.AllTokenFields && s.Input == 2 && s.CacheRead == 4, "first: %+v", s)
 	// A cold process only needs source receipts and the ledger for unchanged files.
 	same, skip := scan(session.ActivityCache{}, now)
-	require.That(t, len(skip.ScannedFiles()) == 0 && reflect.DeepEqual(s, same.Stats), "cold replay read unchanged source or altered stats")
+	require.That(t, skip.ScannedCount() == 0 && reflect.DeepEqual(s, same.Stats), "cold replay read unchanged source or altered stats")
 	b := activityEntry("second", now.Format(time.RFC3339Nano), "user", "addition")
 	activityFixture(t, root, "a", "s", "", b)
 	onlyNew, cache := scan(cache, now)
