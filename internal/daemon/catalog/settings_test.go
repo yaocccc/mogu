@@ -33,8 +33,7 @@ func TestMultiBackendPiCertificateRestart(t *testing.T) {
 	_, _, err = s.AppliedSettings(ctx, l.ID, other.Key)
 	require.That(t, errors.Is(err, sql.ErrNoRows), "read another member's settings", err)
 
-	// Older v11 writers used positive numbers for confirmed readbacks.
-	require.NoError(t, updateOne(s.db.Exec(`UPDATE `+s.format.SettingsTable()+` SET version=17 WHERE logical_id=? AND version=0`, l.ID)))
+	// A confirmed readback survives a restart.
 	require.NoError(t, s.Close())
 	s = testStore(t, dir)
 	route, thinking, err := s.AppliedSettings(ctx, l.ID, m.Key)

@@ -25,8 +25,8 @@ func TestStartupRebuildsOlderIndex(t *testing.T) {
 	path := filepath.Join(state, "sessions", "index.sqlite")
 	db, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,name,state,created,activity)
-		VALUES('old','','','index only','visible',1,1); PRAGMA user_version=9`)
+	_, err = db.Exec(`INSERT INTO sessions(logical_id,raw_cwd,cwd,name,state,created,activity)
+		VALUES('old','','','index only','creating',1,1); PRAGMA user_version=9`)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 	read := func(file string) []byte {
@@ -53,7 +53,7 @@ func TestStartupRebuildsOlderIndex(t *testing.T) {
 	db, err = sql.Open("sqlite", "file:"+path+"?mode=ro&immutable=1")
 	require.NoError(t, err)
 	var count, version int
-	require.NoError(t, db.QueryRow("SELECT count(*) FROM logical_sessions").Scan(&count))
+	require.NoError(t, db.QueryRow("SELECT count(*) FROM sessions").Scan(&count))
 	require.NoError(t, db.QueryRow("PRAGMA user_version").Scan(&version))
 	require.NoError(t, db.Close())
 	require.That(t, count == 0 && version > 9, count, version)

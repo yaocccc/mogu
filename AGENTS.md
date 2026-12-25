@@ -27,7 +27,7 @@ Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与�
 
 ## 会话、数据、MCP 与安全约束
 
-- **会话所有权与索引：** 对话正文归创建它的原生后端实例；一个原生会话最多一个写者；冷读不得启动或恢复写者。只假定单 daemon，不加跨进程会话锁。`sessions/index.sqlite`（schema v11，WAL）不存正文、不拼接历史；拒绝损坏索引；可读旧版索引先原子备份，仅在确认完整时重建空库。
+- **会话所有权与索引：** 对话正文归创建它的原生后端实例；一个原生会话最多一个写者；冷读不得启动或恢复写者。只假定单 daemon，不加跨进程会话锁。`sessions/index.sqlite`（schema v12，WAL，仅 `sessions`、`operations`、`meta` 三表）不存正文、不拼接历史；拒绝损坏索引；可读旧版索引先原子备份，仅在确认完整时重建空库。
 - **派发、交接与回收：** 改动前先查[会话状态机](docs/design/session-state-machine.zh-CN.md)。超时不等于未送达，结果未知时按原 `operationId`/`creationId` 查回执，严禁自动重发。每个逻辑会话永久归属单一后端实例，每次提交直接指定路由，跨实例普通提交会被拒绝；跨后端交接通过只读 `session.handoff` 按[交接摘要](docs/protocol.zh-CN.md#交接摘要)与 `handoff.maxBytes` 准备脱敏 Markdown 草稿，填入客户端「新会话」草稿（已有草稿时提醒确认取消或覆盖）由用户显式提交，不启动目标写者、不迁移队列也不修改源会话。退订不停止任务，订阅也不保活写者；按[空闲回收配置](docs/configuration.zh-CN.md#mogudjson)回收前必须核验原生空闲状态，无法确认时保留写者（fail-closed）。
 - **问卷与本机 MCP（`ask_question`）：** Pi、Codex 与 Antigravity CLI 复用 `internal/daemon/backend/questionnaire` 的通用 `Form` 状态机；单一按需启动的 `127.0.0.1:0` `/mcp` 监听校验 `Host`、拒绝 `Origin`、每写者独立 Bearer Token 并在退出时撤销（Pi 与 Codex 保留本机 MCP 注入，Codex MCP 审批仅一次性授权、不透传持久化 `_meta`；Codex 同时支持原生 `item/tool/requestUserInput`，Antigravity CLI 使用原生 ACP `elicitation/create` 且不注入 Mogu MCP）。目录信任与 `trustAll` 绝不代答任何后端的普通问卷。
 - **数据边界与安全：** Mogu 自有数据仅放[状态目录](docs/configuration.zh-CN.md#状态目录与安全)（`0700`）；`daemon.json`、`token`、`paired-devices.json`（含可冒充 daemon 的验证哈希）、`plugins/config.json`、`daemon-tokens.json` 为 `0600`，所有凭据与哈希绝不进日志或错误。不自动安装扩展、改写 Pi/Codex/Antigravity CLI 设置、复制凭据、代用户登录、扩大权限或默认批准对话框。

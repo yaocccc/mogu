@@ -16,7 +16,7 @@ func (s *Store) LookupClientCreate(ctx context.Context, id string, request []byt
 func checkClientCreate(ctx context.Context, q reader, id string, digest []byte, v *CreateDecision) error {
 	var sum []byte
 	var logicalID string
-	err := q.QueryRowContext(ctx, `SELECT o.logical_id,o.stage,c.client_digest,coalesce(c.result,'') FROM operations o LEFT JOIN client_creates c USING(operation_id) WHERE o.operation_id=?`, id).Scan(&logicalID, &v.Stage, &sum, &v.ClientResult)
+	err := q.QueryRowContext(ctx, `SELECT logical_id,stage,client_digest,coalesce(client_result,'') FROM operations WHERE operation_id=?`, id).Scan(&logicalID, &v.Stage, &sum, &v.ClientResult)
 	if err != nil {
 		return err
 	}
@@ -35,7 +35,7 @@ func (s *Store) FinishClientCreate(ctx context.Context, id string, request []byt
 	if opened {
 		result = "opened"
 	}
-	return updateOne(s.db.ExecContext(ctx, `UPDATE client_creates SET result=? WHERE operation_id=? AND client_digest=? AND result='pending'`, result, id, s.Digest(request)))
+	return updateOne(s.db.ExecContext(ctx, `UPDATE operations SET client_result=? WHERE operation_id=? AND client_digest=? AND client_result='pending'`, result, id, s.Digest(request)))
 }
 
 func (s *Store) CheckTail(ctx context.Context, logicalID string) error {
@@ -66,6 +66,7 @@ func (s *Store) AcknowledgeOperation(ctx context.Context, id string) (Operation,
 	return op, err
 }
 
+// A second fence for the same operation is a conflict, never a no-op.
 func (tx *writeTx) fenceTail(o Operation) {
-	tx.exec(`INSERT INTO tail_fences(logical_id,operation_id) VALUES(?,?)`, o.LogicalID, o.ID)
+	tx.update(`UPDATE operations SET tail_fenced=1 WHERE operation_id=? AND logical_id=? AND tail_fenced=0`, o.ID, o.LogicalID)
 }

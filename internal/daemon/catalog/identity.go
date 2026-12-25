@@ -84,7 +84,7 @@ func (f indexFormat) decodeReservation(i *Intent, raw, receipt string) error {
 func (tx *writeTx) checkReservations(request Intent, cwd, rel string) error {
 	kind, ns := request.Kind, request.Namespace
 	codec := tx.format.Policy(kind).Locator
-	rows, err := tx.raw.QueryContext(tx.ctx, intentSelect+` WHERE i.driver=? AND i.namespace=?`, kind, ns)
+	rows, err := tx.raw.QueryContext(tx.ctx, intentSelect+` AND o.intent_driver=? AND o.intent_namespace=?`, kind, ns)
 	if err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func (tx *writeTx) checkReservations(request Intent, cwd, rel string) error {
 
 func locationOccupied(ctx context.Context, q querier, codec driver.LocatorPolicy, kind, ns, rel string) error {
 	rows, err := q.QueryContext(ctx, `SELECT native_key,native_id,discriminator
-		FROM native_sessions WHERE driver=? AND namespace=?`, kind, ns)
+		FROM sessions WHERE driver=? AND namespace=?`, kind, ns)
 	if err != nil {
 		return err
 	}
@@ -157,12 +157,9 @@ type locationOwner struct {
 
 // Restrict the stream by the leading columns of the identity index. A
 // malformed member cannot be ruled out as another owner of this location.
-func walkLocation(ctx context.Context, q interface {
-	querier
-	reader
-}, codec driver.LocatorPolicy, kind, ns, rel string, includeDeleted bool, visit func(locationOwner) error) error {
-	rows, err := q.QueryContext(ctx, `SELECT native_key,native_id,discriminator,logical_id,instance,availability
-		FROM native_sessions
+func walkLocation(ctx context.Context, q querier, codec driver.LocatorPolicy, kind, ns, rel string, includeDeleted bool, visit func(locationOwner) error) error {
+	rows, err := q.QueryContext(ctx, `SELECT native_key,native_id,discriminator,logical_id,instance,availability,hidden
+		FROM sessions
 		WHERE driver=? AND namespace=? AND (? OR availability<>'deleted')`, kind, ns, includeDeleted)
 	if err != nil {
 		return err
@@ -172,7 +169,7 @@ func walkLocation(ctx context.Context, q interface {
 	var owner locationOwner
 	var matched []locationOwner
 	for rows.Next() {
-		if err := rows.Scan(&raw, &k.ID, &k.Discriminator, &owner.id, &owner.instance, &owner.availability); err != nil {
+		if err := rows.Scan(&raw, &k.ID, &k.Discriminator, &owner.id, &owner.instance, &owner.availability, &owner.hidden); err != nil {
 			_ = rows.Close()
 			return err
 		}
@@ -193,11 +190,6 @@ func walkLocation(ctx context.Context, q interface {
 		return err
 	}
 	for _, m := range matched {
-		hidden, err := scalar[bool](q.QueryRowContext(ctx, `SELECT hidden FROM logical_sessions WHERE logical_id=?`, m.id))
-		if err != nil {
-			return err
-		}
-		m.hidden = hidden
 		if err := visit(m); err != nil {
 			return err
 		}
@@ -208,10 +200,11 @@ func walkLocation(ctx context.Context, q interface {
 // An uncorrelatable in-flight create fences the whole namespace. Quarantine
 // is narrower: only persist plausible candidates (same or unknown cwd).
 func (f indexFormat) blocked(ctx context.Context, q querier, m driver.Metadata, key, path, lease string) (bool, error) {
-	rows, err := q.QueryContext(ctx, `SELECT i.reserved_key,o.native_receipt,i.cwd,o.stage='creating'
-		FROM create_intents i JOIN operations o USING(operation_id)
-		WHERE i.driver=? AND i.namespace=?
-		UNION ALL SELECT native_key,'','',0 FROM uncertain_candidates WHERE native_key=?`, m.Key.Kind, m.Key.Namespace, key)
+	rows, err := q.QueryContext(ctx, `SELECT reserved_key,native_receipt,intent_cwd,stage='creating'
+		FROM operations WHERE intent_driver=? AND intent_namespace=? AND `+pendingCreate+`
+		UNION ALL SELECT c.value,'','',0 FROM operations o, json_each(o.uncertain_keys) c
+		WHERE o.intent_driver=? AND o.intent_namespace=? AND o.kind='create' AND o.stage IN ('creating','create_unknown') AND c.value=?`,
+		m.Key.Kind, m.Key.Namespace, m.Key.Kind, m.Key.Namespace, key)
 	if err != nil {
 		return false, err
 	}
@@ -240,7 +233,7 @@ func (f indexFormat) blocked(ctx context.Context, q querier, m driver.Metadata, 
 
 func (s *Store) RecordCreateLease(ctx context.Context, op, rel, object string) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		i, _, err := tx.format.scanIntent(tx.raw.QueryRowContext(ctx, intentSelect+` WHERE i.operation_id=? AND o.stage='creating'`, op))
+		i, _, err := tx.format.scanIntent(tx.raw.QueryRowContext(ctx, intentSelect+` AND o.operation_id=? AND o.stage='creating'`, op))
 		if err != nil {
 			return err
 		}
@@ -254,7 +247,7 @@ func (s *Store) RecordCreateLease(ctx context.Context, op, rel, object string) e
 			return ErrConflict
 		}
 		tx.update(`UPDATE operations SET native_receipt=? WHERE operation_id=? AND kind='create' AND stage='creating'
-			AND native_receipt IN ('',?) AND EXISTS(SELECT 1 FROM create_intents i WHERE i.operation_id=? AND i.driver=? AND i.reserved_key=?)`, lease, op, lease, op, i.Kind, path)
+			AND native_receipt IN ('',?) AND intent_driver=? AND reserved_key=?`, lease, op, lease, i.Kind, path)
 		return tx.err
 	})
 }

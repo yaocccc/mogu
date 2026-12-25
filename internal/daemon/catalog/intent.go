@@ -111,17 +111,19 @@ func (s *Store) beginCreate(ctx context.Context, i Intent, clientDigest []byte) 
 		if err := tx.checkReservations(i, cwd, rel); err != nil {
 			return err
 		}
-		id = tx.create(i.CWD, project, "creating")
+		id = tx.create(i.CWD, project, "", nil)
 		v.Logical = tx.logical(id)
 		if v.CWD != cwd {
 			return ErrConflict
 		}
 		now := time.Now().UnixMilli()
-		tx.exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,stage,created,updated) VALUES(?,'create',?,?,'creating',?,?)`, i.OperationID, id, digest, now, now)
+		// Bind nil explicitly: a nil []byte may be stored as an empty blob.
+		var client, result any
 		if clientDigest != nil {
-			tx.exec(`INSERT INTO client_creates(operation_id,client_digest) VALUES(?,?)`, i.OperationID, clientDigest)
+			client, result = clientDigest, "pending"
 		}
-		tx.exec(`INSERT INTO create_intents VALUES(?,?,?,?,?,?)`, i.OperationID, i.Instance, i.Kind, i.Namespace, cwd, reserved)
+		tx.exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,stage,client_digest,client_result,intent_instance,intent_driver,intent_namespace,intent_cwd,reserved_key,created,updated)
+			VALUES(?,'create',?,?,'creating',?,?,?,?,?,?,?,?,?)`, i.OperationID, id, digest, client, result, i.Instance, i.Kind, i.Namespace, cwd, reserved, now, now)
 		v.Dispatch, v.Stage = true, "creating"
 		return tx.err
 	})
@@ -148,9 +150,9 @@ func (s *Store) recordCreate(ctx context.Context, op, instance string, m driver.
 		return
 	}
 	err = s.write(ctx, func(tx *writeTx) error {
-		var id, stage, receipt string
+		var id, stage, receipt, expect, kind, ns, cwd, r string
 		var key sql.NullString
-		e := tx.raw.QueryRowContext(ctx, `SELECT logical_id,stage,target_native,native_receipt FROM operations WHERE kind='create' AND operation_id=?`, op).Scan(&id, &stage, &key, &receipt)
+		e := tx.raw.QueryRowContext(ctx, `SELECT logical_id,stage,target_native,native_receipt,intent_instance,intent_driver,intent_namespace,intent_cwd,reserved_key FROM operations WHERE kind='create' AND operation_id=?`, op).Scan(&id, &stage, &key, &receipt, &expect, &kind, &ns, &cwd, &r)
 		if e != nil {
 			return e
 		}
@@ -168,11 +170,6 @@ func (s *Store) recordCreate(ctx context.Context, op, instance string, m driver.
 		if stage != "creating" && (action == reserveDraft || stage != "create_unknown") {
 			return ErrConflict
 		}
-		var expect, kind, ns, cwd, r string
-		e = tx.raw.QueryRowContext(ctx, `SELECT instance,driver,namespace,cwd,reserved_key FROM create_intents WHERE operation_id=?`, op).Scan(&expect, &kind, &ns, &cwd, &r)
-		if e != nil {
-			return e
-		}
 		path, lease := tx.format.reservation(m.Key)
 		if expect != instance || kind != m.Key.Kind || ns != m.Key.Namespace || cwd != canon(m.CWD) || (r != "" && r != native && r != path) {
 			return ErrConflict
@@ -184,7 +181,7 @@ func (s *Store) recordCreate(ctx context.Context, op, instance string, m driver.
 			// A different header, object or locator was actually observed
 			// during this reservation. Do not clear its quarantine just
 			// because the expected file is now back at the expected path.
-			tx.require(false, ErrConflict, `SELECT EXISTS(SELECT 1 FROM uncertain_candidates WHERE operation_id=? AND native_key<>?)`, op, native)
+			tx.require(false, ErrConflict, `SELECT EXISTS(SELECT 1 FROM operations o, json_each(o.uncertain_keys) c WHERE o.operation_id=? AND c.value<>?)`, op, native)
 		} else if action != publishCreate || key.Valid || receipt != "" {
 			return ErrConflict
 		}
@@ -201,7 +198,7 @@ func (s *Store) recordCreate(ctx context.Context, op, instance string, m driver.
 			if _, found := tx.findOwner(native); found {
 				return ErrOwnership
 			}
-			tx.require(true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions WHERE logical_id=? AND state='creating' AND cwd=?)`, id, cwd)
+			tx.require(true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=? AND state='creating' AND cwd=?)`, id, cwd)
 			if !key.Valid {
 				tx.update(`UPDATE operations SET target_native=?,updated=? WHERE operation_id=? AND target_native IS NULL`, native, time.Now().UnixMilli(), op)
 			}
@@ -210,8 +207,8 @@ func (s *Store) recordCreate(ctx context.Context, op, instance string, m driver.
 		if e = tx.attach(id, instance, m); e != nil {
 			return e
 		}
-		tx.exec(`UPDATE operations SET stage='bound',target_native=?,updated=? WHERE operation_id=?`, native, time.Now().UnixMilli(), op)
-		tx.exec(`DELETE FROM create_intents WHERE operation_id=?`, op)
+		// Leaving the pending stages ends the intent and its quarantine.
+		tx.exec(`UPDATE operations SET stage='bound',target_native=?,uncertain_keys=NULL,updated=? WHERE operation_id=?`, native, time.Now().UnixMilli(), op)
 		v = tx.logical(id)
 		return tx.err
 	})
@@ -230,8 +227,7 @@ func (s *Store) MarkCreateUnknown(ctx context.Context, op string) error {
 // created native state. A timeout is not such proof: leave the intent intact.
 func (s *Store) EndUnsentCreate(ctx context.Context, op string) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		tx.update(`UPDATE operations SET stage='not_written',updated=? WHERE operation_id=? AND kind='create' AND target_native IS NULL`, time.Now().UnixMilli(), op)
-		tx.update(`DELETE FROM create_intents WHERE operation_id=?`, op)
+		tx.update(`UPDATE operations SET stage='not_written',uncertain_keys=NULL,updated=? WHERE operation_id=? AND target_native IS NULL AND `+pendingCreate, time.Now().UnixMilli(), op)
 		return tx.err
 	})
 }
@@ -255,8 +251,7 @@ func (s *Store) DiscardEmptyCreate(ctx context.Context, op string) error {
 			tx.update(`UPDATE operations SET stage='create_unknown',updated=? WHERE operation_id=? AND kind='create' AND stage='creating'`, time.Now().UnixMilli(), op)
 			return tx.err
 		}
-		tx.update(`UPDATE operations SET stage='discarded_empty',updated=? WHERE operation_id=? AND kind='create' AND stage='creating'`, time.Now().UnixMilli(), op)
-		discardedNS = readOne(tx, scalar[string], `DELETE FROM create_intents WHERE operation_id=? RETURNING namespace`, op)
+		discardedNS = readOne(tx, scalar[string], `UPDATE operations SET stage='discarded_empty',uncertain_keys=NULL,updated=? WHERE operation_id=? AND kind='create' AND stage='creating' RETURNING intent_namespace`, time.Now().UnixMilli(), op)
 		return tx.err
 	})
 	if err == nil && discardedNS != "" {
@@ -278,7 +273,7 @@ func (s *Store) ReservedPathPending(ctx context.Context, kind, ns, rel string) (
 	if err != nil {
 		return false, err
 	}
-	return scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM create_intents WHERE driver=? AND namespace=? AND reserved_key=?)`, kind, ns, path))
+	return scalar[bool](s.rd.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM operations WHERE intent_driver=? AND intent_namespace=? AND reserved_key=? AND `+pendingCreate+`)`, kind, ns, path))
 }
 
 // CreatePending checks the same durable fence used by discovery. A missing
@@ -288,21 +283,25 @@ func (s *Store) CreatePending(ctx context.Context, m driver.Metadata) (bool, err
 	return s.format.blocked(ctx, s.rd, m, keyID(m.Key), path, lease)
 }
 
-const intentSelect = `SELECT i.operation_id,o.logical_id,i.instance,i.driver,i.namespace,i.cwd,l.project_cwd,i.reserved_key,o.native_receipt,o.target_native,
-	o.kind='create' AND o.stage IN ('creating','create_unknown') AND l.state='creating' AND l.cwd=i.cwd
-	FROM create_intents i JOIN operations o USING(operation_id) JOIN logical_sessions l USING(logical_id)`
+// intentSelect lists active creation intents. Callers append further
+// conditions with AND; the pending predicate selects the partial index.
+const intentSelect = `SELECT o.operation_id,o.logical_id,o.intent_instance,o.intent_driver,o.intent_namespace,o.intent_cwd,l.project_cwd,o.reserved_key,o.native_receipt,o.target_native,
+	l.state='creating' AND l.cwd=o.intent_cwd
+	FROM operations o JOIN sessions l USING(logical_id) WHERE o.kind='create' AND o.stage IN ('creating','create_unknown')`
 
 func (s *Store) PendingCreates(ctx context.Context) ([]Intent, error) {
+	// +o.operation_id keeps SQLite on the empty-at-rest pending_creates partial
+	// index instead of walking the full operations primary-key index in order.
 	return collect(ctx, s.rd, []Intent{}, func(r row) (Intent, error) {
 		i, key, err := s.format.scanIntent(r)
 		i.Received = key
 		return i, err
-	}, intentSelect+` ORDER BY i.operation_id`)
+	}, intentSelect+` ORDER BY +o.operation_id`)
 }
 
 // DraftReceipt is an exact, still-unpublished response, never a scan candidate.
 func (s *Store) DraftReceipt(ctx context.Context, id string) (Intent, error) {
-	i, key, err := s.format.scanIntent(s.rd.QueryRowContext(ctx, intentSelect+` WHERE o.logical_id=? AND o.target_native IS NOT NULL`, id))
+	i, key, err := s.format.scanIntent(s.rd.QueryRowContext(ctx, intentSelect+` AND o.logical_id=? AND o.target_native IS NOT NULL`, id))
 	i.Received = key
 	return i, err
 }

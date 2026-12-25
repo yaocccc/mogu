@@ -143,7 +143,7 @@ func TestMultiBackendDraftReceipt(t *testing.T) {
 func TestDraftTailRequiresDispatchAndReceipt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	for _, tc := range []string{"lease", "unknown", "missing-dispatch", "other-source", "lost-fence", "terminal", "accepted", "acknowledged"} {
+	for _, tc := range []string{"lease", "unknown", "missing-dispatch", "lost-fence", "terminal", "accepted", "acknowledged"} {
 		t.Run(tc, func(t *testing.T) {
 			s := testStore(t, "")
 			i, m := draftEvidence()
@@ -170,11 +170,9 @@ func TestDraftTailRequiresDispatchAndReceipt(t *testing.T) {
 			case "terminal":
 				advanceTestOperation(t, s, op.ID, "accepted", "completed", "")
 			case "missing-dispatch":
-				require.NoError(t, updateOne(s.db.Exec(`UPDATE native_dispatch SET dispatched=NULL WHERE operation_id=?`, op.ID)))
-			case "other-source":
-				require.NoError(t, updateOne(s.db.Exec(`UPDATE native_dispatch SET origin_id='elsewhere' WHERE operation_id=?`, op.ID)))
+				require.NoError(t, updateOne(s.db.Exec(`UPDATE operations SET dispatched_at=NULL WHERE operation_id=?`, op.ID)))
 			case "lost-fence":
-				require.NoError(t, updateOne(s.db.Exec(`DELETE FROM tail_fences WHERE operation_id=?`, op.ID)))
+				require.NoError(t, updateOne(s.db.Exec(`UPDATE operations SET tail_fenced=0 WHERE operation_id=?`, op.ID)))
 			}
 			before, err := s.Operation(ctx, op.ID)
 			require.NoError(t, err)

@@ -35,7 +35,7 @@ func TestNativeMutationRequiresKnownCWD(t *testing.T) {
 
 	// Earlier indexes stored both empty and discarded CWDs as empty text.
 	// Neither reopening nor observing the current header proves the original.
-	_, err := s.db.ExecContext(ctx, `UPDATE logical_sessions SET raw_cwd='' WHERE logical_id=?`, row.ID)
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET raw_cwd='' WHERE logical_id=?`, row.ID)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 	s = testStore(t, dir)

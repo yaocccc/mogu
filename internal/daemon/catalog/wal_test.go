@@ -33,7 +33,7 @@ func TestReadsDoNotWaitForTheWriter(t *testing.T) {
 	held, err := other.Conn(ctx)
 	require.NoError(t, err)
 	defer held.Close()
-	_, err = held.ExecContext(ctx, `BEGIN EXCLUSIVE; UPDATE logical_sessions SET name='committed later'`)
+	_, err = held.ExecContext(ctx, `BEGIN EXCLUSIVE; UPDATE sessions SET name='committed later'`)
 	require.NoError(t, err)
 
 	wrote := make(chan error, 1)
@@ -127,7 +127,7 @@ func TestBackupOfIndexBehindItsLog(t *testing.T) {
 	require.NoError(t, err)
 	var version, known int
 	require.NoError(t, file.QueryRow("PRAGMA user_version").Scan(&version))
-	require.NoError(t, file.QueryRow(`SELECT (SELECT count(*) FROM logical_sessions) + (SELECT count(*) FROM operations)`).Scan(&known))
+	require.NoError(t, file.QueryRow(`SELECT (SELECT count(*) FROM sessions) + (SELECT count(*) FROM operations)`).Scan(&known))
 	require.That(t, version == schemaVersion && known == 0, "fixture: WAL commits already checkpointed", version, known)
 	require.NoError(t, file.Close())
 
@@ -158,7 +158,7 @@ func TestBackupOfIndexBehindItsLog(t *testing.T) {
 	checkEvidence(backups[0])
 
 	// Validation can checkpoint the WAL, but must leave the old evidence intact.
-	_, err = s.db.Exec("PRAGMA ignore_check_constraints=ON; INSERT INTO list_clock VALUES(2,1)")
+	_, err = s.db.Exec("PRAGMA ignore_check_constraints=ON; UPDATE operations SET tail_fenced=2")
 	require.NoError(t, err)
 	bad, invalid := crash("invalid")
 	if opened, err := Open(bad, testFormat.IndexFormat); err == nil {

@@ -266,7 +266,7 @@ func TestOpenDuringMidPublicationDraftReturnsBindingChanged(t *testing.T) {
 			row, err := s.index.CommitCreate(ctx, intent.OperationID, intent.Instance, driver.Metadata{Key: key, CWD: root})
 			require.NoError(t, err)
 
-			// Simulate the window after CommitCreate persisted native_sessions
+			// Simulate the window after CommitCreate persisted the native binding
 			// but before attachCreation promotes this fileless draft into byLogical.
 			creator := &peer{s: s, ctx: ctx, cancel: cancel, out: make(chan outgoing, 8)}
 			h := newHandle(s, "", root)

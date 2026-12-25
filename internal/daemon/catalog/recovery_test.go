@@ -70,7 +70,7 @@ func TestMultiBackendStoreRefusesUnknownIndex(t *testing.T) {
 			p := filepath.Join(t.TempDir(), "state")
 			s := testStore(t, p)
 			idx := filepath.Join(p, "sessions", "index.sqlite")
-			sqlText := map[string]string{"future": "PRAGMA user_version=1234", "other_app": "PRAGMA application_id=16", "missing_constraint": "DROP INDEX logical_page", "foreign_key": `PRAGMA foreign_keys=OFF;INSERT INTO tail_fences VALUES('wrong','missing')`}[name]
+			sqlText := map[string]string{"future": "PRAGMA user_version=1234", "other_app": "PRAGMA application_id=16", "missing_constraint": "DROP INDEX logical_page", "foreign_key": `PRAGMA foreign_keys=OFF;INSERT INTO operations(operation_id,logical_id,kind,stage,request_digest,created,updated) VALUES('wrong','missing','submit:next','registered',zeroblob(32),0,0)`}[name]
 			if sqlText != "" {
 				if _, e := s.db.Exec(sqlText); e != nil {
 					t.Fatal(e)
@@ -99,13 +99,13 @@ func TestInvalidStateRefusedWithBackupOnVersionMismatch(t *testing.T) {
 	t.Parallel()
 	const mismatch = `PRAGMA user_version=9;`
 	for name, sqlText := range map[string]string{
-		"missingInstallation": `DELETE FROM installation`,
-		"textKey":             `UPDATE installation SET digest_key=printf('%032d',1)`,
-		"missingClock":        `DELETE FROM list_clock`,
-		"zeroClock":           `UPDATE list_clock SET generation=0`,
-		"fractionalClock":     `UPDATE list_clock SET generation=1.5`,
-		"checkViolation":      mismatch + `PRAGMA ignore_check_constraints=ON; INSERT INTO list_clock VALUES(2,1)`,
-		"foreignKey":          mismatch + `PRAGMA foreign_keys=OFF; INSERT INTO tail_fences VALUES('wrong','missing')`,
+		"missingDigestKey": `DELETE FROM meta WHERE key='digest_key'`,
+		"textKey":          `UPDATE meta SET value=printf('%032d',1) WHERE key='digest_key'`,
+		"missingClock":     `DELETE FROM meta WHERE key='list_generation'`,
+		"zeroClock":        `UPDATE meta SET value=0 WHERE key='list_generation'`,
+		"fractionalClock":  `UPDATE meta SET value=1.5 WHERE key='list_generation'`,
+		"checkViolation":   mismatch + `PRAGMA ignore_check_constraints=ON; UPDATE sessions SET hidden=2`,
+		"foreignKey":       mismatch + `PRAGMA foreign_keys=OFF;INSERT INTO operations(operation_id,logical_id,kind,stage,request_digest,created,updated) VALUES('wrong','missing','submit:next','registered',zeroblob(32),0,0)`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
@@ -155,7 +155,7 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, p)
 	idx := filepath.Join(p, "sessions", "index.sqlite")
-	_, err := s.db.Exec(`INSERT INTO discovery_roots VALUES('one','n','original',1); PRAGMA user_version=9`)
+	_, err := s.db.Exec(`INSERT INTO meta VALUES('["root","one","n"]','original'); PRAGMA user_version=9`)
 	require.NoError(t, err)
 	// A backup failure must prevent the rebuild.
 	err = s.initialize(ctx, filepath.Dir(idx), false) // a directory cannot supply a snapshot
@@ -166,7 +166,7 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 
 	// Force failure after some DDL has run. A temporary view shadows the
 	// table only on this writer; DROP TABLE must fail and roll everything back.
-	_, err = s.db.Exec(`CREATE TEMP VIEW list_clock AS SELECT 1 AS singleton,1 AS generation`)
+	_, err = s.db.Exec(`CREATE TEMP VIEW meta AS SELECT 'k' AS key,1 AS value`)
 	require.NoError(t, err)
 	err = s.initialize(ctx, idx, false)
 	require.That(t, err != nil && strings.Contains(err.Error(), "view"), err)
@@ -175,9 +175,9 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, db.QueryRow("PRAGMA user_version").Scan(&v))
 	require.That(t, v == 9, v)
-	require.NoError(t, testFormat.checkSchema(ctx, db))
+	require.NoError(t, checkSchema(ctx, db))
 	var pin string
-	require.NoError(t, db.QueryRow("SELECT root_id FROM discovery_roots").Scan(&pin))
+	require.NoError(t, db.QueryRow(`SELECT value FROM meta WHERE key='["root","one","n"]'`).Scan(&pin))
 	require.That(t, pin == "original", "lost data on failed rebuild", pin)
 	require.NoError(t, db.Close())
 	s = testStore(t, p)
@@ -190,7 +190,7 @@ func TestMultiBackendStoreBackupAndRollback(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, b.QueryRow("PRAGMA user_version").Scan(&v))
 		require.That(t, v == 9, v)
-		require.NoError(t, testFormat.checkSchema(ctx, b))
+		require.NoError(t, checkSchema(ctx, b))
 		require.NoError(t, b.Close())
 	}
 }
@@ -205,7 +205,7 @@ func TestMultiBackendStorePermissions(t *testing.T) {
 	tx, e := s.db.Begin()
 	require.NoError(t, e)
 	defer tx.Rollback()
-	if _, e = tx.Exec(`INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) VALUES('temp','','','visible',0,0)`); e != nil {
+	if _, e = tx.Exec(`INSERT INTO sessions(logical_id,raw_cwd,cwd,state,created,activity) VALUES('temp','','','creating',0,0)`); e != nil {
 		t.Fatal(e)
 	}
 	// The next start refuses an index whose sidecars are not private.

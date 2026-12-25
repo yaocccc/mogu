@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -21,39 +20,42 @@ import (
 
 // MOGU. Never rebuild an arbitrary SQLite database found at the index path.
 const appID = 0x4d4f4755
-const schemaVersion = 11
+const schemaVersion = 12
 
-// The only interpolated format data is one bare, assembly-owned v11
-// identifier. Reject anything else before opening or recovering any file.
+// indexFormat carries the linked identity policies. It never contributes SQL.
 type indexFormat struct{ driver.IndexFormat }
 
-var tableIdentifier = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+// Fixed meta keys. Discovery root keys are JSON arrays (see rootKeys) and
+// therefore never collide with these bare names.
+const (
+	metaDigestKey  = "digest_key"
+	metaGeneration = "list_generation"
+)
 
-func (f indexFormat) valid() bool { return tableIdentifier.MatchString(f.SettingsTable()) }
+// A creation intent exists exactly while its operation is in one of these
+// stages. Queries must repeat this predicate verbatim so SQLite can use the
+// pending_creates partial index.
+const pendingCreate = `kind='create' AND stage IN ('creating','create_unknown')`
 
 // The stored application DDL must match exactly, excluding SQLite's own objects.
-func (f indexFormat) schema() []string {
+//
+// sessions: one logical session and, once visible, its sole native binding
+// and settings certificate. A draft (state='creating') has no native columns.
+// operations: the delivery and creation ledger, including dispatch time,
+// the client create result, the tail fence and the active creation intent.
+// meta: the digest key, the list generation and discovery root pins.
+func schema() []string {
 	return []string{
-		`CREATE TABLE logical_sessions(logical_id TEXT PRIMARY KEY NOT NULL, raw_cwd TEXT NOT NULL, cwd TEXT NOT NULL, project_cwd TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', parent_logical_id TEXT REFERENCES logical_sessions, selected_route TEXT NOT NULL DEFAULT '', selected_thinking TEXT NOT NULL DEFAULT '', selection_version INTEGER NOT NULL DEFAULT 0 CHECK(selection_version>=0), state TEXT NOT NULL CHECK(state IN ('creating','visible')), created INTEGER NOT NULL, activity INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN(0,1)))`,
-		`CREATE TABLE native_sessions(native_key TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, driver TEXT NOT NULL, namespace TEXT NOT NULL, native_id TEXT NOT NULL, discriminator TEXT NOT NULL, instance TEXT NOT NULL, availability TEXT NOT NULL DEFAULT 'available', UNIQUE(logical_id), UNIQUE(driver,namespace,native_id,discriminator), UNIQUE(logical_id,native_key))`,
-		`CREATE TABLE member_instances(native_key TEXT NOT NULL REFERENCES native_sessions, instance TEXT NOT NULL, PRIMARY KEY(native_key,instance))`,
-		`CREATE TABLE operations(operation_id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, logical_id TEXT NOT NULL REFERENCES logical_sessions, request_digest BLOB NOT NULL CHECK(length(request_digest)=32), route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', expected_version INTEGER NOT NULL DEFAULT 0, target_native TEXT, stage TEXT NOT NULL, native_receipt TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL, UNIQUE(logical_id,operation_id))`,
-		`CREATE TABLE create_intents(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, instance TEXT NOT NULL, driver TEXT NOT NULL, namespace TEXT NOT NULL, cwd TEXT NOT NULL, reserved_key TEXT NOT NULL)`,
-		`CREATE INDEX pending_namespace ON create_intents(driver,namespace,cwd)`,
-		`CREATE TABLE uncertain_candidates(operation_id TEXT NOT NULL REFERENCES create_intents ON DELETE CASCADE, native_key TEXT NOT NULL, PRIMARY KEY(operation_id,native_key))`,
-		`CREATE TABLE installation(singleton INTEGER PRIMARY KEY CHECK(singleton=1), digest_key BLOB NOT NULL CHECK(length(digest_key)=32))`,
-		`CREATE INDEX logical_page ON logical_sessions(hidden,state,activity DESC,logical_id)`,
-		`CREATE INDEX cwd_page ON logical_sessions(cwd,hidden,state,activity DESC,logical_id)`,
-		`CREATE INDEX project_page ON logical_sessions(project_cwd,hidden,state,activity DESC,logical_id)`,
-		`CREATE TABLE client_creates(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, client_digest BLOB NOT NULL CHECK(length(client_digest)=32), result TEXT NOT NULL DEFAULT 'pending' CHECK(result IN ('pending','opened','unconfirmed')))`,
-		`CREATE TABLE tail_fences(logical_id TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY(logical_id,operation_id), FOREIGN KEY(logical_id,operation_id) REFERENCES operations(logical_id,operation_id))`,
-		`CREATE TABLE ` + f.SettingsTable() + `(logical_id TEXT PRIMARY KEY NOT NULL, native_key TEXT NOT NULL, version INTEGER NOT NULL, route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', FOREIGN KEY(logical_id,native_key) REFERENCES native_sessions(logical_id,native_key))`,
-		`CREATE TABLE list_clock(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation INTEGER NOT NULL)`,
-		`CREATE TRIGGER list_insert AFTER INSERT ON logical_sessions WHEN NEW.state='visible' BEGIN UPDATE list_clock SET generation=generation+1; END`,
-		`CREATE TRIGGER list_delete AFTER DELETE ON logical_sessions WHEN OLD.state='visible' BEGIN UPDATE list_clock SET generation=generation+1; END`,
-		`CREATE TRIGGER list_move AFTER UPDATE OF state,hidden,cwd,project_cwd,activity ON logical_sessions WHEN (OLD.state='visible' OR NEW.state='visible') AND (OLD.state<>NEW.state OR OLD.hidden<>NEW.hidden OR OLD.cwd<>NEW.cwd OR OLD.project_cwd<>NEW.project_cwd OR OLD.activity<>NEW.activity) BEGIN UPDATE list_clock SET generation=generation+1; END`,
-		`CREATE TABLE native_dispatch(operation_id TEXT PRIMARY KEY NOT NULL REFERENCES operations, origin_id TEXT NOT NULL DEFAULT '', dispatched INTEGER)`,
-		`CREATE TABLE discovery_roots(instance TEXT NOT NULL, namespace TEXT NOT NULL, root_id TEXT NOT NULL, storage_changed INTEGER NOT NULL CHECK(storage_changed IN(0,1)), PRIMARY KEY(instance,namespace))`,
+		`CREATE TABLE sessions(logical_id TEXT PRIMARY KEY NOT NULL, raw_cwd TEXT NOT NULL, cwd TEXT NOT NULL, project_cwd TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', parent_logical_id TEXT REFERENCES sessions, state TEXT NOT NULL CHECK(state IN ('creating','visible')), hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN(0,1)), created INTEGER NOT NULL, activity INTEGER NOT NULL, native_key TEXT UNIQUE, driver TEXT, namespace TEXT, native_id TEXT, discriminator TEXT, instance TEXT, availability TEXT CHECK(availability IN ('available','cwd_changed','missing','storage_changed','deleted')), settings_state TEXT CHECK(settings_state IN ('fenced','confirmed')), settings_route TEXT NOT NULL DEFAULT '', settings_thinking TEXT NOT NULL DEFAULT '', CHECK((state='visible')=(native_key IS NOT NULL)), CHECK((native_key IS NULL)=(driver IS NULL) AND (native_key IS NULL)=(namespace IS NULL) AND (native_key IS NULL)=(native_id IS NULL) AND (native_key IS NULL)=(discriminator IS NULL) AND (native_key IS NULL)=(instance IS NULL) AND (native_key IS NULL)=(availability IS NULL)), CHECK(settings_state IS NULL OR native_key IS NOT NULL), UNIQUE(driver,namespace,native_id,discriminator))`,
+		`CREATE INDEX logical_page ON sessions(hidden,state,activity DESC,logical_id)`,
+		`CREATE INDEX cwd_page ON sessions(cwd,hidden,state,activity DESC,logical_id)`,
+		`CREATE INDEX project_page ON sessions(project_cwd,hidden,state,activity DESC,logical_id)`,
+		`CREATE TABLE operations(operation_id TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL REFERENCES sessions, kind TEXT NOT NULL CHECK(kind IN ('create','submit:next','submit:steer')), stage TEXT NOT NULL, request_digest BLOB NOT NULL CHECK(length(request_digest)=32), route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', native_receipt TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', target_native TEXT, dispatched_at INTEGER, tail_fenced INTEGER NOT NULL DEFAULT 0 CHECK(tail_fenced IN(0,1)), client_digest BLOB CHECK(client_digest IS NULL OR length(client_digest)=32), client_result TEXT CHECK(client_result IN ('pending','opened','unconfirmed')), intent_instance TEXT, intent_driver TEXT, intent_namespace TEXT, intent_cwd TEXT, reserved_key TEXT, uncertain_keys TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL, CHECK((client_digest IS NULL)=(client_result IS NULL)), CHECK((kind='create')=(intent_driver IS NOT NULL) AND (intent_driver IS NULL)=(intent_instance IS NULL) AND (intent_driver IS NULL)=(intent_namespace IS NULL) AND (intent_driver IS NULL)=(intent_cwd IS NULL) AND (intent_driver IS NULL)=(reserved_key IS NULL)), CHECK(kind='create' OR (client_digest IS NULL AND target_native IS NULL)), CHECK(uncertain_keys IS NULL OR (` + pendingCreate + `)))`,
+		`CREATE INDEX operations_session ON operations(logical_id,stage)`,
+		`CREATE INDEX pending_creates ON operations(intent_driver,intent_namespace,intent_cwd) WHERE ` + pendingCreate,
+		`CREATE TABLE meta(key TEXT PRIMARY KEY NOT NULL, value BLOB NOT NULL)`,
+		`CREATE TRIGGER list_insert AFTER INSERT ON sessions WHEN NEW.state='visible' BEGIN UPDATE meta SET value=value+1 WHERE key='` + metaGeneration + `'; END`,
+		`CREATE TRIGGER list_move AFTER UPDATE OF state,hidden,cwd,project_cwd,activity,availability ON sessions WHEN (OLD.state='visible' OR NEW.state='visible') AND (OLD.state<>NEW.state OR OLD.hidden<>NEW.hidden OR OLD.cwd<>NEW.cwd OR OLD.project_cwd<>NEW.project_cwd OR OLD.activity<>NEW.activity OR (OLD.availability IS 'deleted')<>(NEW.availability IS 'deleted')) BEGIN UPDATE meta SET value=value+1 WHERE key='` + metaGeneration + `'; END`,
 	}
 }
 
@@ -63,10 +65,10 @@ type querier interface {
 
 var errIndexSchema = errors.New("unrecognized or incomplete index schema; preserve and restore the index from backup")
 
-func (f indexFormat) checkSchema(ctx context.Context, q querier) error {
-	schema := f.schema()
-	expected := make(map[string]bool, len(schema))
-	for _, stmt := range schema {
+func checkSchema(ctx context.Context, q querier) error {
+	ddl := schema()
+	expected := make(map[string]bool, len(ddl))
+	for _, stmt := range ddl {
 		expected[stmt] = true
 	}
 	rows, err := q.QueryContext(ctx, `SELECT type,name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'`)
@@ -93,11 +95,11 @@ func (f indexFormat) checkSchema(ctx context.Context, q querier) error {
 	return nil
 }
 
-// SQLite integrity_check cannot require these two singleton rows.
+// SQLite integrity_check cannot require these two meta rows.
 func indexIdentity(ctx context.Context, q reader) ([]byte, error) {
-	key, err := scalar[[]byte](q.QueryRowContext(ctx, `SELECT digest_key FROM main.installation
-		WHERE singleton=1 AND typeof(digest_key)='blob' AND length(digest_key)=32
-		AND EXISTS (SELECT 1 FROM main.list_clock WHERE singleton=1 AND typeof(generation)='integer' AND generation>0)`))
+	key, err := scalar[[]byte](q.QueryRowContext(ctx, `SELECT value FROM main.meta
+		WHERE key=? AND typeof(value)='blob' AND length(value)=32
+		AND EXISTS (SELECT 1 FROM main.meta WHERE key=? AND typeof(value)='integer' AND value>0)`, metaDigestKey, metaGeneration))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errors.New("invalid index installation or list generation; restore a backup")
 	}
@@ -148,7 +150,7 @@ func (s *Store) initialize(ctx context.Context, path string, fresh bool) (retErr
 	case app != appID:
 		return fmt.Errorf("unrecognized index (schema %d); preserve it and restore a compatible backup", version)
 	case version == schemaVersion:
-		if err := s.format.checkSchema(ctx, s.db); err != nil {
+		if err := checkSchema(ctx, s.db); err != nil {
 			return err
 		}
 		if err := checkIntegrity(ctx, s.db); err != nil {
@@ -227,21 +229,21 @@ func (s *Store) createSchema(ctx context.Context, version int) error {
 				return err
 			}
 		}
-		for _, stmt := range s.format.schema() {
+		for _, stmt := range schema() {
 			tx.exec(stmt)
 		}
 		key := make([]byte, 32)
 		if _, err := rand.Read(key); err != nil {
 			return err
 		}
-		tx.exec("INSERT INTO installation VALUES(1,?)", key)
-		tx.exec("INSERT INTO list_clock VALUES(1,1)")
+		tx.exec("INSERT INTO meta VALUES(?,?)", metaDigestKey, key)
+		tx.exec("INSERT INTO meta VALUES(?,1)", metaGeneration)
 		tx.exec(fmt.Sprintf("PRAGMA application_id=%d", appID))
 		tx.exec(fmt.Sprintf("PRAGMA user_version=%d", schemaVersion))
 		if tx.err != nil {
 			return tx.err
 		}
-		return s.format.checkSchema(ctx, tx.raw)
+		return checkSchema(ctx, tx.raw)
 	})
 }
 

@@ -28,7 +28,7 @@ type scanPass struct {
 type scanEntry struct {
 	logical             Logical
 	owner, availability string
-	alias, seen         bool
+	seen                bool
 }
 
 func (s *Store) BeginScan(ctx context.Context, instance, namespace string) (ScanToken, error) {
@@ -64,22 +64,20 @@ func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns strin
 			return t, err
 		}
 	}
-	const membership = `n.native_id,n.discriminator,n.instance,n.availability,m.instance IS NOT NULL,` + logicalFields + `
-		FROM native_sessions n JOIN logical_sessions l USING(logical_id)
-		LEFT JOIN member_instances m ON m.native_key=n.native_key AND m.instance=?
-		WHERE n.namespace=? AND (n.instance=? OR m.instance IS NOT NULL)`
-	query := "SELECT n.driver," + membership
-	args := []any{instance, ns, instance}
-	var v scanEntry
-	k := driver.NativeKey{Namespace: ns, Kind: backend.Kind}
-	dest := append([]any{&k.Kind, &k.ID, &k.Discriminator, &v.owner, &v.availability, &v.alias}, logicalDest(&v.logical)...)
+	// Every member of the namespace, including those owned by another
+	// instance: only the owner's own rows can become absence candidates.
+	query := `SELECT driver,native_id,discriminator,instance,availability,` + logicalFields + `
+		FROM sessions WHERE namespace=?`
+	args := []any{ns}
 	if backend.Kind != "" {
 		// Root scans know the leading columns of the identity index.
 		// A previous driver cannot be probed by this one.
-		query = "SELECT " + membership + " AND n.driver=?"
+		query += ` AND driver=?`
 		args = append(args, backend.Kind)
-		dest = dest[1:]
 	}
+	var v scanEntry
+	k := driver.NativeKey{Namespace: ns}
+	dest := append([]any{&k.Kind, &k.ID, &k.Discriminator, &v.owner, &v.availability}, logicalDest(&v.logical)...)
 	rows, err := s.rd.QueryContext(ctx, query, args...)
 	if err != nil {
 		return t, err
@@ -142,7 +140,6 @@ func (s *Store) markSeen(instance string, k driver.NativeKey, l Logical, availab
 			v.availability = availability
 		}
 		v.logical = l
-		v.alias = v.alias || scope.instance == instance
 	}
 }
 
@@ -194,9 +191,8 @@ func (s *Store) noteUnavailable(ctx context.Context, t ScanToken, k driver.Nativ
 	}
 	// Revalidate ownership, visibility and the previous status at publication.
 	state := "missing"
-	query := `UPDATE native_sessions SET availability=?
-		WHERE native_key=? AND instance=? AND logical_id=? AND availability=?
-		AND EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=native_sessions.logical_id AND l.hidden=0)`
+	query := `UPDATE sessions SET availability=?
+		WHERE native_key=? AND instance=? AND logical_id=? AND availability=? AND hidden=0`
 	args := []any{state, keyID(k), t.Instance, v.logical.ID, v.availability}
 	if replacement != nil {
 		if p.rootID == "" {
@@ -204,13 +200,14 @@ func (s *Store) noteUnavailable(ctx context.Context, t ScanToken, k driver.Nativ
 		}
 		state = "storage_changed"
 		args[0] = state
-		query += ` AND EXISTS(SELECT 1 FROM native_sessions WHERE native_key=? AND instance=? AND availability='available')`
+		query += ` AND EXISTS(SELECT 1 FROM sessions r WHERE r.native_key=? AND r.instance=? AND r.availability='available')`
 		args = append(args, keyID(*replacement), t.Instance)
 	}
 	// Another writer may have invalidated the root while we probed.
 	if p.rootID != "" {
-		query += ` AND EXISTS(SELECT 1 FROM discovery_roots WHERE instance=? AND namespace=? AND root_id=? AND storage_changed=0)`
-		args = append(args, t.Instance, t.Namespace, p.rootID)
+		rootKey, changedKey := rootKeys(t.Instance, t.Namespace)
+		query += ` AND ` + rootPinned
+		args = append(args, rootKey, p.rootID, changedKey)
 	}
 	n, err := affected(s.db.ExecContext(ctx, query, args...))
 	if n > 0 {

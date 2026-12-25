@@ -25,7 +25,7 @@ func recoverTestFences(t *testing.T, s *Store, m driver.Metadata, instance, kind
 	ack, err := s.AcknowledgeOperation(ctx, "ack")
 	require.NoError(t, err)
 	// Include a create fence: it has no submit-tail semantics.
-	_, err = s.db.Exec(`INSERT INTO tail_fences VALUES(?,'create')`, l.ID)
+	_, err = s.db.Exec(`UPDATE operations SET tail_fenced=1 WHERE logical_id=? AND operation_id='create'`, l.ID)
 	require.NoError(t, err)
 	return l, ack
 }
@@ -33,7 +33,7 @@ func recoverTestFences(t *testing.T, s *Store, m driver.Metadata, instance, kind
 func requireTestFence(t *testing.T, s *Store, id string, want bool) {
 	t.Helper()
 	var n int
-	err := s.db.QueryRow(`SELECT count(*) FROM tail_fences WHERE operation_id=?`, id).Scan(&n)
+	err := s.db.QueryRow(`SELECT count(*) FROM operations WHERE operation_id=? AND tail_fenced=1`, id).Scan(&n)
 	require.That(t, err == nil && (n == 1) == want, id, n, err)
 }
 

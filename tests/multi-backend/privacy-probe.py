@@ -116,7 +116,7 @@ def audit():
         assert len(ids)==len(set(ids))==3
         refs=[]
         for logical in ids:
-            native=list(db.execute('select logical_id,driver,native_id from native_sessions where logical_id=?',(logical,)))
+            native=list(db.execute('select logical_id,driver,native_id from sessions where logical_id=? and native_key is not null',(logical,)))
             assert len(native)==1
             refs.extend(native)
         ds=['pi','codex','pi'] if direction=='p' else ['codex','pi','codex']

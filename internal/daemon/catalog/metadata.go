@@ -7,17 +7,12 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
-// Aliases lists configured instances which have authenticated the same native
-// identity. An alias is a locator, never a second owner.
-func (s *Store) Aliases(ctx context.Context, k driver.NativeKey) ([]string, error) {
-	return collect(ctx, s.rd, nil, scalar[string], `SELECT instance FROM member_instances WHERE native_key=? ORDER BY instance`, keyID(k))
-}
-
-const availableNativeRef = `EXISTS(SELECT 1 FROM native_sessions n WHERE n.logical_id=l.logical_id AND n.native_key=? AND n.driver=? AND n.availability='available')`
+// availableNativeRef requires an outer sessions l bound to this exact key.
+const availableNativeRef = `l.native_key=? AND l.driver=? AND l.availability='available'`
 
 const inFlightSubmitStages = `('registered','queued','send_attempting','accepted','unknown')`
 
-// mutationSettled requires an outer logical_sessions l without pending submits.
+// mutationSettled requires an outer sessions l without pending submits.
 const mutationSettled = `NOT EXISTS(SELECT 1 FROM operations WHERE logical_id=l.logical_id AND kind IN ` + submitKinds + ` AND stage IN ` + inFlightSubmitStages + `)`
 
 // CheckNativeMutation admits a logical native mutation only for an authenticated
@@ -27,7 +22,7 @@ func (s *Store) CheckNativeMutation(ctx context.Context, id string, k driver.Nat
 	if !s.format.Policy(k.Kind).NativeMutation || !validKey(k) {
 		return ErrConflict
 	}
-	if err := checkPredicate(ctx, s.rd, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM logical_sessions l WHERE l.logical_id=? AND l.raw_cwd<>'' AND `+availableNativeRef+` AND `+mutationSettled+`)`, id, keyID(k), k.Kind); err != nil {
+	if err := checkPredicate(ctx, s.rd, true, ErrConflict, `SELECT EXISTS(SELECT 1 FROM sessions l WHERE l.logical_id=? AND l.raw_cwd<>'' AND `+availableNativeRef+` AND `+mutationSettled+`)`, id, keyID(k), k.Kind); err != nil {
 		return err
 	}
 	return noUncertainDelivery(ctx, s.rd, id)
@@ -82,8 +77,8 @@ func (tx *writeTx) noteParentOne(child, parent driver.NativeKey, fork bool) (boo
 	if l.ParentID == p && l.ProjectCWD == project {
 		return false, nil
 	}
-	tx.require(false, errors.New("cyclic logical ancestry"), `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT parent_logical_id FROM logical_sessions JOIN ancestors ON logical_id=id WHERE parent_logical_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)`, p, c)
-	tx.exec(`UPDATE logical_sessions SET parent_logical_id=?,project_cwd=? WHERE logical_id=?`, p, project, c)
+	tx.require(false, errors.New("cyclic logical ancestry"), `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT parent_logical_id FROM sessions JOIN ancestors ON logical_id=id WHERE parent_logical_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)`, p, c)
+	tx.exec(`UPDATE sessions SET parent_logical_id=?,project_cwd=? WHERE logical_id=?`, p, project, c)
 	return tx.err == nil, tx.err
 }
 
@@ -93,6 +88,6 @@ func (s *Store) NoteActivity(ctx context.Context, k driver.NativeKey, at int64) 
 	if at < 0 {
 		return false, errors.New("invalid native activity timestamp")
 	}
-	n, e := affected(s.db.ExecContext(ctx, `UPDATE logical_sessions SET activity=? WHERE logical_id=(SELECT logical_id FROM native_sessions WHERE native_key=?) AND activity<?`, at, keyID(k), at))
+	n, e := affected(s.db.ExecContext(ctx, `UPDATE sessions SET activity=? WHERE native_key=? AND activity<?`, at, keyID(k), at))
 	return n != 0, e
 }

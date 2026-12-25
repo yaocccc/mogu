@@ -26,7 +26,7 @@ func TestMultiBackendClientCreateReservation(t *testing.T) {
 		require.That(t, blocked == want && err == nil, path, blocked, err)
 	}
 	var reserveDigest, clientDigest []byte
-	err = s.db.QueryRow(`SELECT request_digest,client_digest FROM operations JOIN client_creates USING(operation_id) WHERE operation_id=?`, v.OperationID).Scan(&reserveDigest, &clientDigest)
+	err = s.db.QueryRow(`SELECT request_digest,client_digest FROM operations WHERE operation_id=?`, v.OperationID).Scan(&reserveDigest, &clientDigest)
 	require.That(t, err == nil && !bytes.Equal(reserveDigest, clientDigest) && bytes.Equal(clientDigest, s.Digest(request)), "incorrect digest domains", err)
 }
 

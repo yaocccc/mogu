@@ -25,12 +25,11 @@ func metadataToken(s string, max int) bool {
 	return valid(s, max) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-const opSelect = `SELECT operation_id,logical_id,kind,coalesce((SELECT dispatched FROM native_dispatch WHERE operation_id=operations.operation_id),created),route,thinking,stage,native_receipt,error_category,request_digest,coalesce((SELECT c.result FROM client_creates c WHERE c.operation_id=operations.operation_id),''),EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id) FROM operations`
-const unconfirmedCreate = `EXISTS(SELECT 1 FROM client_creates c WHERE c.operation_id=operations.operation_id AND c.result<>'opened')`
+const opSelect = `SELECT operation_id,logical_id,kind,coalesce(dispatched_at,created),route,thinking,stage,native_receipt,error_category,request_digest,coalesce(client_result,''),tail_fenced FROM operations`
+const unconfirmedCreate = `client_result IN ('pending','unconfirmed')`
 const unresolvedSubmit = `(stage='unknown' OR (stage='accepted' AND error_category='terminal_unknown'))`
 
-// Include retired ledger rows in recovery and delivery fences, never in admission.
-const submitKinds = `('submit:next','submit:steer','submit:followUp')`
+const submitKinds = `('submit:next','submit:steer')`
 
 func scanOperation(r row) (Operation, []byte, error) {
 	var op Operation
@@ -55,7 +54,7 @@ func scanOperation(r row) (Operation, []byte, error) {
 		op.Receipt = "" // Internal lease evidence is not a client-facing native receipt.
 	} else {
 		k, i, _ := strings.Cut(op.Kind, ":")
-		if k != "submit" || !isIntent(i) && i != "followUp" {
+		if k != "submit" || !isIntent(i) {
 			return Operation{}, nil, ErrConflict
 		}
 		op.Kind, op.Intent = k, i
@@ -126,7 +125,7 @@ func (s *Store) RegisterOperation(ctx context.Context, op Operation, fingerprint
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		tx.require(true, sql.ErrNoRows, `SELECT EXISTS(SELECT 1 FROM logical_sessions WHERE logical_id=?)`, op.LogicalID)
+		tx.require(true, sql.ErrNoRows, `SELECT EXISTS(SELECT 1 FROM sessions WHERE logical_id=?)`, op.LogicalID)
 		tx.requireResolved(op.LogicalID)
 		now := time.Now().UnixMilli()
 		tx.exec(`INSERT INTO operations(operation_id,logical_id,kind,route,thinking,stage,request_digest,created,updated) VALUES(?,?,?,?,?,?,?,?,?)`, op.ID, op.LogicalID, "submit:"+op.Intent, op.Route, op.Thinking, op.State, digest, now, now)
@@ -147,7 +146,7 @@ func (tx *writeTx) requireResolved(id string) {
 }
 
 func noUncertainDelivery(ctx context.Context, q reader, id string) error {
-	return checkPredicate(ctx, q, false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND ((kind IN `+submitKinds+` AND `+unresolvedSubmit+`) OR (kind='create' AND (stage='create_unknown' OR stage IN ('bound','creating') AND `+unconfirmedCreate+`)))) OR EXISTS(SELECT 1 FROM tail_fences WHERE logical_id=?)`, id, id)
+	return checkPredicate(ctx, q, false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND (tail_fenced=1 OR (kind IN `+submitKinds+` AND `+unresolvedSubmit+`) OR (kind='create' AND (stage='create_unknown' OR stage IN ('bound','creating') AND `+unconfirmedCreate+`))))`, id)
 }
 
 func validTransition(o Operation, to, reason string) bool {
@@ -202,7 +201,7 @@ func (s *Store) AdvanceOperation(ctx context.Context, id, from, to, receipt, rea
 		if to == "send_attempting" {
 			tx.requireResolved(o.LogicalID)
 			now := time.Now().UnixMilli()
-			tx.exec(`INSERT INTO native_dispatch(operation_id,dispatched) VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET dispatched=excluded.dispatched`, o.ID, now)
+			tx.update(`UPDATE operations SET dispatched_at=? WHERE operation_id=?`, now, o.ID)
 		}
 		if receipt != "" {
 			// No native receipt can be minted before dispatch or by a human acknowledgement.
@@ -235,12 +234,12 @@ func (tx *writeTx) saveOp(o Operation, to, receipt, reason string) error {
 // missing terminal event is not proof of native success or non-delivery.
 func (s *Store) RecoverOperations(ctx context.Context) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		tx.exec(`UPDATE client_creates SET result='unconfirmed' WHERE result='pending'`)
+		tx.exec(`UPDATE operations SET client_result='unconfirmed' WHERE client_result='pending'`)
 		tx.exec(`UPDATE operations SET stage=CASE stage WHEN 'send_attempting' THEN 'unknown' WHEN 'accepted' THEN 'accepted' ELSE 'interrupted_unsent' END,error_category=CASE stage WHEN 'accepted' THEN 'terminal_unknown' ELSE 'daemon_restarted' END,updated=? WHERE kind IN `+submitKinds+` AND (stage IN ('registered','queued','send_attempting') OR (stage='accepted' AND error_category<>'terminal_unknown'))`, time.Now().UnixMilli())
 		return tx.err
 	})
 }
 
 func (s *Store) PendingOperations(ctx context.Context, id string) ([]Operation, error) {
-	return collect(ctx, s.rd, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND (stage IN ('creating','create_unknown') OR stage='bound' AND `+unconfirmedCreate+`) AND NOT EXISTS(SELECT 1 FROM tail_fences t WHERE t.logical_id=operations.logical_id AND t.operation_id=operations.operation_id)) OR (kind IN `+submitKinds+` AND stage IN `+inFlightSubmitStages+`)) ORDER BY rowid`, id)
+	return collect(ctx, s.rd, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND (stage IN ('creating','create_unknown') OR stage='bound' AND `+unconfirmedCreate+`) AND tail_fenced=0) OR (kind IN `+submitKinds+` AND stage IN `+inFlightSubmitStages+`)) ORDER BY rowid`, id)
 }

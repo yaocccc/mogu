@@ -2,16 +2,12 @@ package backend
 
 import "github.com/yaocccc/mogu/internal/daemon/driver"
 
-// This shared settings certificate table has a historical physical name.
-// It belongs to the fixed v11 format, not to any one adapter or instance.
-const settingsTableV11 = "pi_applied"
-
 func IndexFormat() driver.IndexFormat {
 	policies := make(map[string]driver.IndexPolicy)
 	for _, f := range Factories() {
 		policies[f.Kind] = f.Index
 	}
-	return driver.NewIndexFormat(settingsTableV11, policies)
+	return driver.NewIndexFormat(policies)
 }
 
 func IndexPolicy(kind string) driver.IndexPolicy {

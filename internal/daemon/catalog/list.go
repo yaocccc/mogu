@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 var ErrListChanged = errors.New("logical list changed")
@@ -81,13 +79,16 @@ type ListPage struct {
 type ListFilter struct {
 	hidden       bool
 	cwd, project string
-	source       string
+	// source narrows search SQL to rows owned by the instance or stored in
+	// its native namespace (kind and ns), which is where its aliases live.
+	source, kind, ns string
 }
 
-// WithSource narrows filtered search SQL to rows owned by or aliased to source.
-// Scope intentionally omits source because callers bind it in their own search cursor.
-func (f ListFilter) WithSource(source string) ListFilter {
-	f.source = source
+// WithSource narrows filtered search SQL to rows owned by source or kept in
+// the same native store. Scope intentionally omits source because callers
+// bind it in their own search cursor.
+func (f ListFilter) WithSource(source, kind, ns string) ListFilter {
+	f.source, f.kind, f.ns = source, kind, ns
 	return f
 }
 
@@ -134,11 +135,11 @@ func (s *Store) ListFilteredPage(ctx context.Context, f ListFilter, limit int, c
 		return p, err
 	}
 	defer tx.Rollback()
-	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&p.Generation); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key=?`, metaGeneration).Scan(&p.Generation); err != nil {
 		return p, err
 	}
 	where, args := f.where()
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM logical_sessions WHERE `+where, args...).Scan(&p.Total); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE `+where, args...).Scan(&p.Total); err != nil {
 		return p, err
 	}
 	p.Next, err = w.Next(s, p.Generation, f.Scope(), p.Total)
@@ -167,7 +168,7 @@ func (s *Store) NativeRefs(ctx context.Context, page []Logical) (map[string]Nati
 	for i := range page {
 		ids[i] = page[i].ID
 	}
-	rows, err := s.rd.QueryContext(ctx, "SELECT logical_id,"+nativeRefFields+" FROM native_sessions WHERE "+sessionIDs(len(ids)), ids...)
+	rows, err := s.rd.QueryContext(ctx, "SELECT logical_id,"+nativeRefFields+" FROM sessions WHERE native_key IS NOT NULL AND "+sessionIDs(len(ids)), ids...)
 	if err != nil {
 		return nil, err
 	}
@@ -195,40 +196,18 @@ type FilteredRow struct {
 	Native   NativeRef
 }
 
-const filteredSelect = `SELECT logical_sessions.logical_id,logical_sessions.cwd,NULLIF(logical_sessions.name,''),logical_sessions.activity,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),NULLIF(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
-
-func lazyAliasLookup(ctx context.Context, tx *sql.Tx) func(driver.NativeKey) ([]string, error) {
-	var loaded bool
-	var byKey map[string][]string
-	return func(k driver.NativeKey) ([]string, error) {
-		if !loaded {
-			rows, err := tx.QueryContext(ctx, `SELECT native_key, instance FROM member_instances ORDER BY native_key, instance`)
-			if err != nil {
-				return nil, err
-			}
-			defer rows.Close()
-			byKey = make(map[string][]string)
-			var nk, inst string
-			for rows.Next() {
-				if err := rows.Scan(&nk, &inst); err != nil {
-					return nil, err
-				}
-				byKey[nk] = append(byKey[nk], inst)
-			}
-			if err := rows.Err(); err != nil {
-				return nil, err
-			}
-			loaded = true
-		}
-		return byKey[keyID(k)], nil
-	}
-}
+const filteredSelect = `SELECT logical_id,cwd,NULLIF(name,''),activity,coalesce(instance,''),coalesce(driver,''),coalesce(namespace,''),coalesce(native_id,''),NULLIF(discriminator,''),coalesce(availability,'') FROM sessions WHERE `
 
 func (f ListFilter) whereWithSource() (string, []any) {
 	where, args := f.where()
-	if f.source != "" {
-		where += ` AND (ns.instance=? OR EXISTS(SELECT 1 FROM member_instances mi WHERE mi.native_key=ns.native_key AND mi.instance=?))`
-		args = append(args, f.source, f.source)
+	switch {
+	case f.source == "":
+	case f.kind == "" || f.ns == "":
+		where += ` AND instance=?`
+		args = append(args, f.source)
+	default:
+		where += ` AND (instance=? OR (driver=? AND namespace=?))`
+		args = append(args, f.source, f.kind, f.ns)
 	}
 	return where, args
 }
@@ -242,7 +221,7 @@ func (s *Store) WalkFiltered(
 	ctx context.Context,
 	f ListFilter,
 	batchSize int,
-	fn func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error,
+	fn func(rows []FilteredRow) error,
 	hydrate func(load func([]string) (map[string]Logical, error)) error,
 ) (int64, error) {
 	if batchSize <= 0 {
@@ -259,16 +238,15 @@ func (s *Store) WalkFiltered(
 	}
 	defer tx.Rollback()
 	var generation int64
-	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&generation); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key=?`, metaGeneration).Scan(&generation); err != nil {
 		return 0, err
 	}
 	where, args := f.whereWithSource()
-	rows, err := tx.QueryContext(ctx, filteredSelect+where+` ORDER BY logical_sessions.activity DESC, logical_sessions.logical_id`, args...)
+	rows, err := tx.QueryContext(ctx, filteredSelect+where+` ORDER BY activity DESC, logical_id`, args...)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-	aliases := lazyAliasLookup(ctx, tx)
 	batch := make([]FilteredRow, 0, batchSize)
 	var cur FilteredRow
 	var name, disc sql.NullString
@@ -281,7 +259,7 @@ func (s *Store) WalkFiltered(
 		cur.Native.Key.Discriminator = disc.String
 		batch = append(batch, cur)
 		if len(batch) == batchSize {
-			if err = fn(batch, aliases); err != nil {
+			if err = fn(batch); err != nil {
 				return 0, err
 			}
 			batch = batch[:0]
@@ -291,7 +269,7 @@ func (s *Store) WalkFiltered(
 		return 0, err
 	}
 	if len(batch) > 0 {
-		if err = fn(batch, aliases); err != nil {
+		if err = fn(batch); err != nil {
 			return 0, err
 		}
 	}

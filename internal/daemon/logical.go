@@ -249,7 +249,7 @@ func (s *Server) logicalList(ctx context.Context, v proto.SessionsListParams) (p
 
 // Search streams the catalog in one read-only SQLite snapshot so page one
 // never fails with list_changed under concurrent writes, while retaining only
-// the requested window. Even without a list_clock change, a new display title
+// the requested window. Even without a list generation change, a new display title
 // can alter the set of matches, so authenticate the ordered matching IDs in
 // the continuation.
 func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, filter catalog.ListFilter, r *proto.SessionsListResult) error {
@@ -260,7 +260,6 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 	r.Sessions = make([]proto.SessionSummary, 0, w.Limit)
 	matches := sha256.New()
 	identities := s.backendIdentities()
-	lookup := func(id string) (backendIdentity, bool) { b, ok := identities[id]; return b, ok }
 	var windowRefs []catalog.NativeRef
 
 	overlayAndTitles := func(rows []proto.SessionSummary, refs []catalog.NativeRef) {
@@ -272,16 +271,22 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 
 	walkFilter := filter
 	if v.Source != "" {
-		walkFilter = filter.WithSource(v.Source)
+		var src backendIdentity
+		for _, b := range identities {
+			if b.id == v.Source {
+				src = b
+			}
+		}
+		walkFilter = filter.WithSource(v.Source, src.kind, src.ns)
 	}
 
-	generation, err := s.index.WalkFiltered(ctx, walkFilter, 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
+	generation, err := s.index.WalkFiltered(ctx, walkFilter, 1000, func(rows []catalog.FilteredRow) error {
 		if v.Query == "" {
 			// Source-only matches need IDs for every row, but metadata and titles
 			// only for rows inside the requested page window.
 			for i := range rows {
 				fr := &rows[i]
-				source, avail := describeRef(fr.Native, lookup, aliases)
+				source, avail := describeRef(fr.Native, identities)
 				if v.Source != "" && v.Source != source {
 					continue
 				}
@@ -299,7 +304,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 		batchRefs := make([]catalog.NativeRef, 0, len(rows))
 		for i := range rows {
 			fr := &rows[i]
-			source, avail := describeRef(fr.Native, lookup, aliases)
+			source, avail := describeRef(fr.Native, identities)
 			if v.Source != "" && v.Source != source {
 				continue
 			}
@@ -505,49 +510,56 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 	return nil
 }
 
-type backendIdentity struct{ kind, ns string }
+// backendIdentity is one enabled instance and the native store it reads.
+type backendIdentity struct{ id, kind, ns string }
 
 func identityOf(i driver.Instance) backendIdentity {
+	b := backendIdentity{id: i.ID, kind: i.Kind}
 	if i.Driver != nil {
-		return backendIdentity{i.Kind, i.Driver.Namespace()}
+		b.ns = i.Driver.Namespace()
 	}
-	return backendIdentity{kind: i.Kind}
+	return b
 }
 
-func (s *Server) backendIdentities() map[string]backendIdentity {
+// backendIdentities keeps configuration order, which decides alias fallback.
+func (s *Server) backendIdentities() []backendIdentity {
 	instances := s.backends.Instances()
-	out := make(map[string]backendIdentity, len(instances))
-	for _, i := range instances {
-		out[i.ID] = identityOf(i)
+	out := make([]backendIdentity, len(instances))
+	for n, i := range instances {
+		out[n] = identityOf(i)
 	}
 	return out
 }
 
 func (s *Server) describe(ref catalog.NativeRef) (string, string) {
-	return describeRef(ref, func(id string) (backendIdentity, bool) {
-		i, ok := s.backends.Lookup(id)
-		return identityOf(i), ok
-	}, func(k driver.NativeKey) ([]string, error) {
-		return s.index.Aliases(s.ctx, k)
-	})
+	return describeRef(ref, s.backendIdentities())
 }
 
-func describeRef(ref catalog.NativeRef, lookup func(string) (backendIdentity, bool), loadAliases func(driver.NativeKey) ([]string, error)) (string, string) {
+// describeRef names the instance that can read ref. The recorded owner wins
+// while it still reads the same store. Otherwise any enabled instance of the
+// same kind on the same native store is a read locator (an alias), never a
+// second owner: writes still go to ref.Instance only. Configuration forbids
+// two enabled instances sharing a store, so the first match is the only one.
+func describeRef(ref catalog.NativeRef, identities []backendIdentity) (string, string) {
 	if !ref.Present() {
 		return "", "history_unavailable"
 	}
-	matches := func(id backendIdentity) bool {
-		return id.kind == ref.Key.Kind && id.ns != "" && id.ns == ref.Key.Namespace
+	matches := func(b backendIdentity) bool {
+		return b.kind == ref.Key.Kind && b.ns != "" && b.ns == ref.Key.Namespace
 	}
-	ident, found := lookup(ref.Instance)
-	if found && matches(ident) {
-		return ref.Instance, ref.Availability
-	}
-	if aliases, err := loadAliases(ref.Key); err == nil {
-		for _, id := range aliases {
-			if candidate, on := lookup(id); on && matches(candidate) {
-				return id, ref.Availability
+	found := false
+	for _, b := range identities {
+		if b.id == ref.Instance {
+			if matches(b) {
+				return ref.Instance, ref.Availability
 			}
+			found = true
+			break
+		}
+	}
+	for _, b := range identities {
+		if matches(b) {
+			return b.id, ref.Availability
 		}
 	}
 	if !found {

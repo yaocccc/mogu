@@ -82,7 +82,7 @@ Before 1.0, Mogu does not keep legacy storage formats, protocol compatibility fa
 
 Mogu separates three concepts that have different lifetimes:
 
-- **Logical session (`logicalId`).** Persistent identity in the catalog representing a conversation lineage across restarts and reconnects. Each logical session holds at most one optional native reference (`catalog.NativeRef`, enforced by `UNIQUE(logical_id)` on `native_sessions`); an unpublished draft may temporarily have none, and multiple configured instance aliases never create multiple native sessions.
+- **Logical session (`logicalId`).** Persistent identity in the catalog representing a conversation lineage across restarts and reconnects. Each logical session holds at most one optional native reference (`catalog.NativeRef`, stored on the same `sessions` row and enforced by its `CHECK` and `UNIQUE(native_key)` constraints); an unpublished draft may temporarily have none, and multiple configured instance aliases never create multiple native sessions.
 - **Handle (`session`).** Temporary client-facing binding that routes RPCs and event subscriptions; handles can outlive a writer and reattach on the next write. Runtime lookup indexes (`handles`, `byLogical`, and `files` managed in [`handle_registry.go`](../internal/daemon/handle_registry.go)) are kept separate from display projections (`live`, `listed`); unpublished private drafts stay out of `byLogical` and remain reachable only through `recoveryHandle` or `files` for recovery and conflict guards.
 - **Native writer (`execution.Session`).** Live backend process attached with a monotonically increasing `bindingEpoch`. Within `mogud`, each native session permits at most one writer, and cold reads never start or revive a writer. Mogu assumes a single daemon per state directory and holds no cross-process session lock.
 
@@ -92,8 +92,8 @@ For send eligibility across executing/queued/unsettled states, async actor epoch
 
 Native backends own conversation transcripts; `mogud` never writes transcript bodies into its own database or splices histories together.
 
-- `sessions/index.sqlite` (schema v11, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences.
-- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v10) are backed up atomically before rebuilding a clean empty v11 index from native history.
+- `sessions/index.sqlite` (schema v12, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences in three tables: `sessions` (logical session, its sole native binding and settings certificate), `operations` (delivery and creation ledger, including dispatch time, client create result, tail fence and active creation intent), and `meta` (digest key, list generation, and discovery root pins). Aliases are not persisted: any enabled instance of the same kind on the same native store can read a session, while writes still go to the recorded owner.
+- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v11) are backed up atomically before rebuilding a clean empty v12 index from native history.
 
 ### Delivery ledger and crash recovery
 
