@@ -238,6 +238,23 @@ func TestPermissionAsyncRaces(t *testing.T) {
 		}
 		return m
 	}
+	type wireRes struct {
+		msg map[string]any
+		err error
+	}
+	readWireAsync := func(sc *bufio.Scanner) <-chan wireRes {
+		ch := make(chan wireRes, 1)
+		go func() {
+			if !sc.Scan() {
+				ch <- wireRes{err: sc.Err()}
+				return
+			}
+			var m map[string]any
+			err := json.Unmarshal(sc.Bytes(), &m)
+			ch <- wireRes{msg: m, err: err}
+		}()
+		return ch
+	}
 
 	// Scene A: permission arrives BEFORE session/prompt is written (e.g. during
 	// set_config_option without blocking) and is processed AFTER prompt starts.
@@ -405,5 +422,279 @@ func TestPermissionAsyncRaces(t *testing.T) {
 			t.Fatalf("handleFrame(end2): %v", err)
 		}
 		<-sub2.Done
+	})
+
+	// Cross-turn large-frame decode race: turn 1 finishes with end_turn, native
+	// sends a 2 MiB late permission whose complete frame has already been read
+	// from stdout and is mid-JSON-decode when turn 2 writes session/prompt.
+	// The late frame must be cancelled, never attributed to turn 2.
+	t.Run("CrossTurnLargeLatePermissionDuringDecode", func(t *testing.T) {
+		inR, inW, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		outR, outW, err := os.Pipe()
+		if err != nil {
+			_ = inR.Close()
+			_ = inW.Close()
+			t.Fatal(err)
+		}
+		c := newQueueClient(32)
+		c.in = inW
+		c.out = outR
+		c.gate = make(chan struct{}, 1)
+		c.gate <- struct{}{}
+		c.wg.Go(c.readLoop)
+		c.wg.Go(c.pumpLoop)
+
+		rawSess := json.RawMessage(`{"configOptions":[{"id":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]},{"id":"thought_level","currentValue":"high","options":[{"value":"high","name":"High"}]}]}`)
+		b := newBinding(nil, c, driver.Source{Epoch: 1}, "sess-race", rawSess, 0)
+		b.start("")
+		defer func() {
+			close(b.closingCh)
+			_ = outW.Close()
+			c.stop(errClientClosed)
+			c.wg.Wait()
+			_ = inR.Close()
+			<-b.pumpDone
+			b.turnWG.Wait()
+		}()
+		// Drain IdentityReady.
+		<-b.Events()
+
+		sc := bufio.NewScanner(inR)
+
+		// Turn 1: start and immediately complete with end_turn.
+		sub1, err := b.StartRequest(context.Background(), driver.Input{OperationID: "op-old", Text: "review-old"}, nil)
+		if err != nil || sub1.State != driver.RequestPending {
+			t.Fatalf("StartRequest(op-old): state=%v err=%v", sub1.State, err)
+		}
+		p1 := readWire(t, sc)
+		p1ID := uint64(p1["id"].(float64))
+		end1 := `{"jsonrpc":"2.0","id":` + strconv.FormatUint(p1ID, 10) + `,"result":{"stopReason":"end_turn"}}` + "\n"
+		if _, err := outW.Write([]byte(end1)); err != nil {
+			t.Fatal(err)
+		}
+		<-sub1.Done
+
+		// Emit a 2 MiB late permission frame. Writing 2 MiB to a 64 KiB pipe
+		// blocks until readLoop has drained nearly the entire frame into Scanner.
+		largePerm, err := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      "srv-old-large",
+			"method":  "session/request_permission",
+			"params": map[string]any{
+				"sessionId": "sess-race",
+				"toolCall": map[string]any{
+					"toolCallId": "review-old-perm",
+					"title":      "Late large command",
+					"kind":       "execute",
+					"rawInput":   map[string]string{"payload": strings.Repeat("x", 2<<20)},
+				},
+				"options": []map[string]string{
+					{"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"},
+					{"optionId": "opt-reject-once", "name": "Reject once", "kind": "reject_once"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		largePerm = append(largePerm, '\n')
+		prevFrame := c.frameSeqNow()
+		if _, err := outW.Write(largePerm); err != nil {
+			t.Fatal(err)
+		}
+		waitPipeDrained(t, outR, c, prevFrame)
+
+		// Start turn 2 immediately once the 2 MiB frame is drained from the
+		// pipe (while readLoop is mid-JSON-decode).
+		sub2, err := b.StartRequest(context.Background(), driver.Input{OperationID: "op-new", Text: "review-new"}, nil)
+		if err != nil || sub2.State != driver.RequestPending {
+			t.Fatalf("StartRequest(op-new): state=%v err=%v", sub2.State, err)
+		}
+		p2 := readWire(t, sc)
+		if p2["method"] != "session/prompt" {
+			t.Fatalf("expected session/prompt for op-new, got %v", p2)
+		}
+		p2ID := uint64(p2["id"].(float64))
+
+		// Wait for the late frame to be replied to on the wire.
+		replyCh := readWireAsync(sc)
+		var reply map[string]any
+		select {
+		case res := <-replyCh:
+			if res.err != nil || res.msg == nil {
+				t.Fatalf("readWire(srv-old-large): err=%v msg=%v", res.err, res.msg)
+			}
+			reply = res.msg
+		case ev := <-b.Events():
+			t.Fatalf("late 2 MiB permission misattributed to op-new: %+v", ev)
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for cancelled reply to late 2 MiB permission")
+		}
+		oc := reply["result"].(map[string]any)["outcome"].(map[string]any)["outcome"]
+		if reply["id"] != "srv-old-large" || oc != "cancelled" {
+			t.Fatalf("expected cancelled reply for srv-old-large, got %v", reply)
+		}
+
+		// A fresh permission emitted AFTER turn 2 started must still work normally.
+		if _, err := outW.Write(append(permFrame("srv-new-ok", "review-new-perm"), '\n')); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case ev := <-b.Events():
+			if ev.Kind != driver.ApprovalRequested || ev.OperationID != "op-new" || ev.Dialog == nil || !ev.Dialog.CanApproveOnce {
+				t.Fatalf("expected active ApprovalRequested for op-new, got %+v", ev)
+			}
+			if err := b.Answer(context.Background(), driver.Answer{
+				Source:      b.Source(),
+				ID:          ev.Dialog.ID,
+				OperationID: ev.OperationID,
+				ItemID:      ev.ItemID,
+				ApproveOnce: true,
+			}); err != nil {
+				t.Fatalf("Answer(op-new): %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for op-new ApprovalRequested")
+		}
+		newReply := readWire(t, sc)
+		newOC := newReply["result"].(map[string]any)["outcome"].(map[string]any)
+		if newReply["id"] != "srv-new-ok" || newOC["outcome"] != "selected" || newOC["optionId"] != "opt-allow-once" {
+			t.Fatalf("expected selected:opt-allow-once for srv-new-ok, got %v", newReply)
+		}
+
+		end2 := `{"jsonrpc":"2.0","id":` + strconv.FormatUint(p2ID, 10) + `,"result":{"stopReason":"end_turn"}}` + "\n"
+		if _, err := outW.Write([]byte(end2)); err != nil {
+			t.Fatal(err)
+		}
+		<-sub2.Done
+	})
+
+	// Stop retry regression: if the first stop fails while waiting on the write
+	// gate, approvals must stay blocked immediately, and a subsequent explicit
+	// stop on the still-active turn must still write session/cancel once.
+	t.Run("StopRetryAfterWriteGateTimeout", func(t *testing.T) {
+		c, b, sc, cleanup := setup(t)
+		defer cleanup()
+
+		sub1, err := b.StartRequest(context.Background(), driver.Input{OperationID: "op-stop", Text: "hold"}, nil)
+		if err != nil || sub1.State != driver.RequestPending {
+			t.Fatalf("StartRequest(op-stop): state=%v err=%v", sub1.State, err)
+		}
+		p1 := readWire(t, sc)
+		p1ID := uint64(p1["id"].(float64))
+
+		// Occupy write gate so the first StopOperation times out before writing.
+		<-c.gate
+		shortCtx, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		err1 := b.StopOperation(shortCtx, "op-stop", "")
+		cancelShort()
+		if !errors.Is(err1, context.DeadlineExceeded) {
+			c.gate <- struct{}{}
+			t.Fatalf("expected first StopOperation to time out on write gate, got %v", err1)
+		}
+		c.gate <- struct{}{}
+
+		// Even before session/cancel is written, new permissions for op-stop
+		// must already be blocked (cancelled immediately, never emitted).
+		if err := c.handleFrame(permFrame("srv-during-stop", "perm-during-stop")); err != nil {
+			t.Fatal(err)
+		}
+		c.mu.Lock()
+		ev := c.dequeueLocked()
+		c.mu.Unlock()
+		b.handleRPCEvent(ev)
+		select {
+		case got := <-b.Events():
+			t.Fatalf("permission emitted after stop started: %+v", got)
+		default:
+		}
+		permReply := readWire(t, sc)
+		if permReply["id"] != "srv-during-stop" || permReply["result"].(map[string]any)["outcome"].(map[string]any)["outcome"] != "cancelled" {
+			t.Fatalf("expected cancelled reply for srv-during-stop, got %v", permReply)
+		}
+
+		// User explicitly retries StopOperation: MUST now write session/cancel once.
+		if err := b.StopOperation(context.Background(), "op-stop", ""); err != nil {
+			t.Fatalf("second StopOperation: %v", err)
+		}
+		cancelCh := readWireAsync(sc)
+		select {
+		case res := <-cancelCh:
+			if res.err != nil || res.msg == nil || res.msg["method"] != "session/cancel" {
+				t.Fatalf("expected session/cancel on retry, got msg=%v err=%v", res.msg, res.err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("second StopOperation did not write session/cancel")
+		}
+
+		// A third StopOperation after session/cancel was already written must
+		// succeed without sending a duplicate session/cancel.
+		if err := b.StopOperation(context.Background(), "op-stop", ""); err != nil {
+			t.Fatalf("third StopOperation: %v", err)
+		}
+
+		// Complete op-stop and immediately start op-next to verify the next
+		// wire message is op-next's session/prompt (zero duplicate cancels).
+		end1 := `{"jsonrpc":"2.0","id":` + strconv.FormatUint(p1ID, 10) + `,"result":{"stopReason":"cancelled"}}`
+		if err := c.handleFrame([]byte(end1)); err != nil {
+			t.Fatal(err)
+		}
+		<-sub1.Done
+
+		sub2, err := b.StartRequest(context.Background(), driver.Input{OperationID: "op-next", Text: "next"}, nil)
+		if err != nil || sub2.State != driver.RequestPending {
+			t.Fatalf("StartRequest(op-next): state=%v err=%v", sub2.State, err)
+		}
+		nextMsg := readWire(t, sc)
+		if nextMsg["method"] != "session/prompt" {
+			t.Fatalf("expected session/prompt for op-next (no duplicate cancel), got %v", nextMsg)
+		}
+		p2ID := uint64(nextMsg["id"].(float64))
+
+		// If op-next ends on its own while a Stop waits on the write gate, the
+		// waiting Stop must NOT write a stale session/cancel after op-next ends.
+		<-c.gate
+		stopDone := make(chan error, 1)
+		go func() { stopDone <- b.Stop(context.Background()) }()
+		// Wait until Stop has marked opCancelled and is queued behind c.gate.
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
+			b.mu.Lock()
+			marked := b.opCancelled
+			b.mu.Unlock()
+			if marked {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		end2 := `{"jsonrpc":"2.0","id":` + strconv.FormatUint(p2ID, 10) + `,"result":{"stopReason":"end_turn"}}`
+		if err := c.handleFrame([]byte(end2)); err != nil {
+			c.gate <- struct{}{}
+			t.Fatal(err)
+		}
+		<-sub2.Done
+		c.gate <- struct{}{}
+		if err := <-stopDone; err != nil {
+			t.Fatalf("Stop after natural completion returned error: %v", err)
+		}
+		// Start op-3 and confirm the very next wire message is op-3's session/prompt
+		// (proving zero stale session/cancel was written after op-next ended).
+		sub3, err := b.StartRequest(context.Background(), driver.Input{OperationID: "op-3", Text: "third"}, nil)
+		if err != nil || sub3.State != driver.RequestPending {
+			t.Fatalf("StartRequest(op-3): state=%v err=%v", sub3.State, err)
+		}
+		msg3 := readWire(t, sc)
+		if msg3["method"] != "session/prompt" {
+			t.Fatalf("stale session/cancel leaked into op-3: got %v", msg3)
+		}
+		p3ID := uint64(msg3["id"].(float64))
+		end3 := `{"jsonrpc":"2.0","id":` + strconv.FormatUint(p3ID, 10) + `,"result":{"stopReason":"end_turn"}}`
+		if err := c.handleFrame([]byte(end3)); err != nil {
+			t.Fatal(err)
+		}
+		<-sub3.Done
 	})
 }

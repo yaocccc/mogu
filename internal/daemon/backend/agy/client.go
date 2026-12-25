@@ -52,10 +52,11 @@ type remoteError struct {
 func (e *remoteError) Error() string { return fmt.Sprintf("agy acp error %d", e.Code) }
 
 type rpcEvent struct {
-	Seq     uint64
-	Method  string
-	Params  json.RawMessage
-	Request *rpcRequest
+	Seq      uint64
+	FrameSeq uint64
+	Method   string
+	Params   json.RawMessage
+	Request  *rpcRequest
 }
 
 type rpcRequest struct {
@@ -147,6 +148,7 @@ type client struct {
 
 	mu            sync.Mutex
 	next          uint64
+	frameSeq      uint64
 	recvSeq       uint64
 	configRecvSeq uint64
 	pending       map[uint64]chan rpcResponse
@@ -305,10 +307,10 @@ func (c *client) configSeq() uint64 {
 	return c.configRecvSeq
 }
 
-func (c *client) recvSeqNow() uint64 {
+func (c *client) frameSeqNow() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.recvSeq
+	return c.frameSeq
 }
 
 func (c *client) isPending(id uint64) bool {
@@ -401,6 +403,10 @@ func (c *client) Close() error {
 }
 
 func (c *client) Notify(ctx context.Context, method string, params any) (writeStatus, error) {
+	return c.notifyChecked(ctx, method, params, nil)
+}
+
+func (c *client) notifyChecked(ctx context.Context, method string, params any, check func() error) (writeStatus, error) {
 	if params == nil {
 		params = struct{}{}
 	}
@@ -408,7 +414,7 @@ func (c *client) Notify(ctx context.Context, method string, params any) (writeSt
 		"jsonrpc": "2.0",
 		"method":  method,
 		"params":  params,
-	}, nil)
+	}, check)
 }
 
 // startCall runs check under the write gate with the allocated RPC id and
@@ -599,6 +605,13 @@ func (c *client) readLoop() {
 }
 
 func (c *client) handleFrame(line []byte) error {
+	// Stamp frame reception order immediately after the full line is read,
+	// before expensive UTF-8/JSON decoding, without altering recvSeq/afterSeq.
+	c.mu.Lock()
+	c.frameSeq++
+	frameSeq := c.frameSeq
+	c.mu.Unlock()
+
 	if !utf8.Valid(line) {
 		return errProtocol
 	}
@@ -617,7 +630,7 @@ func (c *client) handleFrame(line []byte) error {
 	}
 
 	if env.Method != "" {
-		ev := rpcEvent{Method: env.Method, Params: bytes.Clone(env.Params)}
+		ev := rpcEvent{FrameSeq: frameSeq, Method: env.Method, Params: bytes.Clone(env.Params)}
 		var req *rpcRequest
 		if len(env.ID) > 0 && string(env.ID) != "null" {
 			k, ok := idKey(env.ID)

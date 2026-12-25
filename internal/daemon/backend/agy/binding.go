@@ -16,6 +16,8 @@ import (
 
 const closeRPCTimeout = 500 * time.Millisecond
 
+var errCancelSkipped = errors.New("cancel skipped")
+
 type binding struct {
 	d         *Driver
 	c         *client
@@ -33,8 +35,8 @@ type binding struct {
 	mu          sync.Mutex
 	closed      bool
 	proj        turnProjector
-	promptID    uint64 // outbound session/prompt RPC id while active and not cancelled
-	promptSeq   uint64 // client recvSeq right before session/prompt write
+	promptID    uint64 // outbound session/prompt RPC id while active and cancel not yet written
+	promptSeq   uint64 // client frameSeq right before session/prompt write
 	opCancelled bool
 	dialogs     map[string]*pendingDialog
 	nextDialog  uint64
@@ -390,10 +392,10 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		}
 	}
 
-	// Record promptID and the current wire recvSeq inside the write gate right
-	// before session/prompt hits stdin so any permission received before the
-	// write (ev.Seq <= promptSeq) or after the prompt reply clears c.pending
-	// can never be attributed to this turn.
+	// Record promptID and the current wire frameSeq inside the write gate right
+	// before session/prompt hits stdin so any permission frame read before the
+	// write (ev.FrameSeq <= promptSeq, even if still decoding) or after the
+	// prompt reply clears c.pending can never be attributed to this turn.
 	st, _, respCh, err := b.c.startCall(ctx, "session/prompt", map[string]any{
 		"sessionId": b.sessionID,
 		"prompt": []map[string]string{
@@ -412,7 +414,7 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 			return context.Canceled
 		}
 		b.promptID = id
-		b.promptSeq = b.c.recvSeqNow()
+		b.promptSeq = b.c.frameSeqNow()
 		return nil
 	})
 	if err != nil {
@@ -508,7 +510,8 @@ func (b *binding) finishActiveOp(op string) bool {
 }
 
 func (b *binding) promptActiveLocked(op string, promptID uint64) bool {
-	return !b.closed && op != "" && b.proj.op == op && promptID != 0 && b.promptID == promptID && b.c.isPending(promptID)
+	return !b.closed && !b.opCancelled && op != "" && b.proj.op == op &&
+		promptID != 0 && b.promptID == promptID && b.c.isPending(promptID)
 }
 
 func mapStopReason(reason string) driver.TurnOutcome {
@@ -559,16 +562,29 @@ func (b *binding) stopScoped(ctx context.Context, operation, turn string, target
 		b.mu.Unlock()
 		return nil
 	}
-	hadPrompt := b.promptID != 0
-	b.promptID = 0
+	promptID := b.promptID
 	b.opCancelled = true
 	b.mu.Unlock()
 
 	b.cancelDialogsForOp(op, true)
-	if !hadPrompt {
+	if promptID == 0 || !b.c.isPending(promptID) {
 		return nil
 	}
-	_, err := b.c.Notify(ctx, "session/cancel", map[string]string{"sessionId": b.sessionID})
+	_, err := b.c.notifyChecked(ctx, "session/cancel", map[string]string{"sessionId": b.sessionID}, func() error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.closed || b.c.Err() != nil {
+			return driver.ErrClosed
+		}
+		if b.proj.op != op || b.promptID != promptID || !b.c.isPending(promptID) {
+			return errCancelSkipped
+		}
+		b.promptID = 0
+		return nil
+	})
+	if errors.Is(err, errCancelSkipped) {
+		return nil
+	}
 	return err
 }
 

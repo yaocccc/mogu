@@ -197,7 +197,7 @@ type pendingDialog struct {
 
 func (b *binding) handleRPCEvent(ev rpcEvent) {
 	if ev.Request != nil {
-		b.handleReverseRequest(ev.Seq, ev.Method, ev.Params, ev.Request)
+		b.handleReverseRequest(ev.FrameSeq, ev.Method, ev.Params, ev.Request)
 		return
 	}
 	if ev.Method != "session/update" {
@@ -346,7 +346,7 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 	}
 }
 
-func (b *binding) handleReverseRequest(evSeq uint64, method string, raw json.RawMessage, req *rpcRequest) {
+func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.RawMessage, req *rpcRequest) {
 	if method != "session/request_permission" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -487,7 +487,7 @@ func (b *binding) handleReverseRequest(evSeq uint64, method string, raw json.Raw
 
 	b.mu.Lock()
 	op, promptID := b.proj.op, b.promptID
-	if !b.promptActiveLocked(op, promptID) || evSeq <= b.promptSeq || len(b.dialogs) >= maxLiveDialogs {
+	if !b.promptActiveLocked(op, promptID) || frameSeq <= b.promptSeq || len(b.dialogs) >= maxLiveDialogs {
 		b.mu.Unlock()
 		cancelNow()
 		return
