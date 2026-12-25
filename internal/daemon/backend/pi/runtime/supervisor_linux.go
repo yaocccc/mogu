@@ -22,6 +22,8 @@ import (
 // adopt or signal another binding's tools. No Pi traffic passes through it.
 const reaperName = "mogud-pi-reaper"
 
+var writerReadyTimeout = 5 * time.Second
+
 func startPiCommand(cmd *exec.Cmd, writer bool) (*writerGuard, error) {
 	if !writer {
 		return nil, cmd.Start()
@@ -42,17 +44,32 @@ func startPiCommand(cmd *exec.Cmd, writer bool) (*writerGuard, error) {
 		control.Close()
 		return nil, err
 	}
-	// Retain synchronous exec failure reporting, including for a new
-	// session whose empty file must be removed on failed startup.
-	var ready [4]byte
-	_ = control.SetReadDeadline(time.Now().Add(5 * time.Second))
-	if _, err = io.ReadFull(control, ready[:]); err != nil {
-		control.Close()
-		killProcessGroup(cmd) // The child is still unreaped at this point.
+	_ = control.SetReadDeadline(time.Now().Add(writerReadyTimeout))
+	pid, err := readWriterPID(control)
+	if err != nil && !errors.Is(err, errWriterStartUnknown) {
+		control.Close() // explicit exec failure; no writer to supervise
 		_ = cmd.Wait()
-		return nil, errors.New("could not start the supervised Pi writer")
+		return nil, err
 	}
-	return &writerGuard{control, int(binary.LittleEndian.Uint32(ready[:]))}, nil
+	// Even without a PID, keep the supervisor alive to reap the writer and
+	// its descendants. The caller must close this guard on startup failure.
+	return &writerGuard{control, pid}, err
+}
+
+var errWriterStartUnknown = errors.New("Pi writer startup unconfirmed")
+
+// Only an explicit zero proves exec failed. A lost or truncated frame can
+// also mean the supervisor died after the writer touched the session.
+func readWriterPID(r io.Reader) (int, error) {
+	var ready [4]byte
+	if _, err := io.ReadFull(r, ready[:]); err != nil {
+		return 0, errWriterStartUnknown
+	}
+	pid := int(binary.LittleEndian.Uint32(ready[:]))
+	if pid == 0 {
+		return 0, errors.New("could not start the supervised Pi writer")
+	}
+	return pid, nil
 }
 
 func init() {
@@ -79,14 +96,15 @@ func superviseWriter(args []string) int {
 		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
 		Sys:   &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL},
 	})
+	var ready [4]byte
 	if err != nil {
+		_, _ = control.Write(ready[:]) // explicit exec failure
 		return failed
 	}
 	os.Stdin.Close()
 	os.Stdout.Close()
 	os.Stderr.Close()
 	stop := make(chan struct{})
-	var ready [4]byte
 	binary.LittleEndian.PutUint32(ready[:], uint32(pi.Pid))
 	if _, err := control.Write(ready[:]); err != nil {
 		close(stop)

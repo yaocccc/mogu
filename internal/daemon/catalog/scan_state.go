@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -112,113 +111,14 @@ func (s *Store) pass(t ScanToken, complete bool) *scanPass {
 }
 
 func (s *Store) ObserveScan(ctx context.Context, t ScanToken, m driver.Metadata) (Logical, bool, error) {
-	changed, _, err := s.observeScanBatch(ctx, t, []scanObservation{{meta: m}})
-	if err != nil {
-		return Logical{}, false, err
-	}
-	v, err := s.Resolve(ctx, m.Key)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Logical{}, changed, nil
-	}
-	return v, changed, err
+	return s.observe(ctx, t.Instance, m, &t, 0)
 }
 
-type scanObservation struct {
-	meta     driver.Metadata
-	activity int64
-	parent   *driver.NativeKey
-}
-
-type parentLink struct {
-	child, parent driver.NativeKey
-}
-
-// observeScanBatch folds unchanged scan rows under one scanMu acquisition and
-// batches new rows, availability changes, and activity updates into one SQLite
-// write transaction.
-func (s *Store) observeScanBatch(ctx context.Context, t ScanToken, items []scanObservation) (bool, []parentLink, error) {
-	if len(items) == 0 {
-		return false, nil, nil
-	}
-	if t.Generation <= 0 {
-		return false, nil, ErrStaleScan
-	}
-	for i := range items {
-		if items[i].meta.Key.Namespace != t.Namespace {
-			return false, nil, ErrStaleScan
-		}
-		if err := validate(t.Instance, items[i].meta); err != nil {
-			return false, nil, err
-		}
-		if items[i].activity < 0 {
-			return false, nil, errors.New("invalid native activity timestamp")
-		}
-	}
+func (s *Store) parentKnown(t ScanToken, parent driver.NativeKey, parentID string) bool {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return false, nil, err
-	}
 	p := s.pass(t, false)
-	if p == nil {
-		return false, nil, ErrStaleScan
-	}
-	var writeIdxs []int
-	var parents []parentLink
-	noteParent := func(it *scanObservation, parentID string) {
-		if it.parent != nil && (p.rows[*it.parent] == nil || p.rows[*it.parent].logical.ID != parentID) {
-			parents = append(parents, parentLink{child: it.meta.Key, parent: *it.parent})
-		}
-	}
-	for i := range items {
-		it := &items[i]
-		if row := p.rows[it.meta.Key]; row != nil && row.alias && it.activity <= row.logical.Activity &&
-			(row.availability == "deleted" || row.availability == observedAvailability(row.logical, it.meta)) {
-			s.markSeen(t.Instance, it.meta.Key, row.logical, row.availability, false)
-			noteParent(it, row.logical.ParentID)
-			continue
-		}
-		writeIdxs = append(writeIdxs, i)
-	}
-	if len(writeIdxs) == 0 {
-		return false, parents, nil
-	}
-	type writtenRow struct {
-		idx     int
-		logical Logical
-		created bool
-	}
-	written := make([]writtenRow, 0, len(writeIdxs))
-	var changed bool
-	err := s.write(ctx, func(tx *writeTx) error {
-		for _, idx := range writeIdxs {
-			it := &items[idx]
-			v, ch, created := tx.observeOne(ctx, t.Instance, it.meta)
-			if tx.err != nil {
-				return tx.err
-			}
-			changed = changed || ch
-			if v.ID != "" && it.activity > v.Activity {
-				if tx.affected(`UPDATE logical_sessions SET activity=? WHERE logical_id=? AND activity<?`, it.activity, v.ID, it.activity) != 0 {
-					v.Activity, changed = it.activity, true
-				}
-			}
-			written = append(written, writtenRow{idx: idx, logical: v, created: created})
-		}
-		return tx.err
-	})
-	if err != nil {
-		return false, nil, err
-	}
-	for _, w := range written {
-		if w.logical.ID == "" {
-			continue
-		}
-		it := &items[w.idx]
-		s.markSeen(t.Instance, it.meta.Key, w.logical, observedAvailability(w.logical, it.meta), w.created)
-		noteParent(it, w.logical.ParentID)
-	}
-	return changed, parents, nil
+	return p != nil && p.rows[parent] != nil && p.rows[parent].logical.ID == parentID
 }
 
 // A positive observation from any alias, including a direct open during

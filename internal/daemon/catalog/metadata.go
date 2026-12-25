@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -86,36 +85,6 @@ func (tx *writeTx) noteParentOne(child, parent driver.NativeKey, fork bool) (boo
 	tx.require(false, errors.New("cyclic logical ancestry"), `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT parent_logical_id FROM logical_sessions JOIN ancestors ON logical_id=id WHERE parent_logical_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)`, p, c)
 	tx.exec(`UPDATE logical_sessions SET parent_logical_id=?,project_cwd=? WHERE logical_id=?`, p, project, c)
 	return tx.err == nil, tx.err
-}
-
-// noteParentsBatch records discovered native parent links in chunked SQLite
-// write transactions, skipping links whose endpoints are not indexed yet.
-func (s *Store) noteParentsBatch(ctx context.Context, links []parentLink) (bool, error) {
-	const chunkSize = 128
-	var anyChanged bool
-	for start := 0; start < len(links); start += chunkSize {
-		chunk := links[start:min(start+chunkSize, len(links))]
-		var chunkChanged bool
-		err := s.write(ctx, func(tx *writeTx) error {
-			for _, link := range chunk {
-				ch, err := tx.noteParentOne(link.child, link.parent, false)
-				if errors.Is(err, sql.ErrNoRows) {
-					tx.err = nil
-					continue
-				}
-				if err != nil {
-					return err
-				}
-				chunkChanged = chunkChanged || ch
-			}
-			return tx.err
-		})
-		if err != nil {
-			return false, err
-		}
-		anyChanged = anyChanged || chunkChanged
-	}
-	return anyChanged, nil
 }
 
 // NoteActivity records a confirmed native activity timestamp, in Unix ms.

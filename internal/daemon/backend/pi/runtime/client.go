@@ -49,6 +49,7 @@ type pendingCall struct {
 type writeRequest struct {
 	ctx     context.Context
 	data    []byte
+	check   func() error
 	result  chan error
 	mu      sync.Mutex // Serializes completion with the sender's cancellation.
 	writing bool
@@ -106,8 +107,9 @@ func tryReply(ch chan<- reply, r reply) bool {
 	}
 }
 
-// Start selects a fixed native session and launches Pi. On startup failure
-// remove only an empty file created by this attempt, never existing history.
+// Start selects a fixed native session and launches Pi. A non-nil client
+// means the writer may have started. Even on error, it must be closed and
+// the reservation retained for reconciliation.
 func Start(cfg Config) (client *Client, err error) {
 	cfg, err = prepareSessionConfig(cfg)
 	if err != nil {
@@ -119,7 +121,7 @@ func Start(cfg Config) (client *Client, err error) {
 	selected, created, err := prepareSessionFile(cfg.SessionFile, cfg.CreateSession)
 	if created && selected != nil {
 		defer func() {
-			if err == nil {
+			if client != nil {
 				return
 			}
 			if st, e := os.Lstat(cfg.SessionFile); e == nil && os.SameFile(selected, st) && st.Size() == 0 {
@@ -187,7 +189,7 @@ func startDirect(cfg Config) (*Client, error) {
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = in.r, out.w, diagnostics.w
 	guard, err := startPiCommand(cmd, cfg.SessionFile != "")
-	if err != nil {
+	if err != nil && guard == nil {
 		return nil, err
 	}
 	started = true
@@ -234,7 +236,7 @@ func startDirect(cfg Config) (*Client, error) {
 			})
 		}
 	}()
-	return c, nil
+	return c, err
 }
 
 // Runtime-local terminal/session markers must not make a child attach to its parent.
@@ -390,6 +392,12 @@ func (c *Client) awaitReply(ctx context.Context, ch <-chan reply, err error) (js
 }
 
 func (c *Client) Send(ctx context.Context, command map[string]any) error {
+	return c.SendChecked(ctx, command, nil)
+}
+
+// SendChecked runs check on the sole writer immediately before the pipe write.
+// A rejected command never reaches the child. The check must not perform I/O.
+func (c *Client) SendChecked(ctx context.Context, command map[string]any, check func() error) error {
 	select {
 	case <-c.stopWrites:
 		return c.failure()
@@ -406,7 +414,7 @@ func (c *Client) Send(ctx context.Context, command map[string]any) error {
 		return err
 	}
 	data = append(data, '\n')
-	r := &writeRequest{ctx: ctx, data: data, result: make(chan error, 1)}
+	r := &writeRequest{ctx: ctx, data: data, check: check, result: make(chan error, 1)}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -478,6 +486,13 @@ func (c *Client) writeLoop() {
 				r.mu.Unlock()
 				return
 			default:
+			}
+			if r.check != nil {
+				if err := r.check(); err != nil {
+					r.result <- err
+					r.mu.Unlock()
+					continue
+				}
 			}
 			r.writing = true
 			r.mu.Unlock()

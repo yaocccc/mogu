@@ -213,7 +213,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		cfg.ResumeThinking = resumeThinking
 		c, err = rpc.Start(cfg)
 	}
-	if err != nil {
+	if c == nil {
 		return nil, notWritten(safeBindingError(err))
 	}
 	fail := func(cause error) (driver.Binding, error) {
@@ -222,6 +222,10 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			return newCleanupBinding(c, r.Epoch), safeBindingError(errors.Join(cause, err))
 		}
 		return nil, safeBindingError(cause)
+	}
+	if err != nil {
+		// Missing supervisor readiness is not proof that Pi never ran.
+		return fail(err)
 	}
 	q, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

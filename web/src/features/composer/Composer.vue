@@ -102,7 +102,10 @@ const items = computed<CompletionItem[]>(() => {
   return []
 })
 const focused = ref(false)
-const showList = computed(() => (!narrow.value || focused.value) && kind.value !== null && (items.value.length > 0 || (kind.value === 'file' && files.value.waiting)))
+const waitingForFiles = computed(() => kind.value === 'file' && files.value.waiting)
+// Keep the previous list visible to avoid a layout jump, but never insert a stale path.
+const selectable = computed(() => waitingForFiles.value ? [] : items.value)
+const showList = computed(() => (!narrow.value || focused.value) && kind.value !== null && (items.value.length > 0 || waitingForFiles.value))
 
 const scope = computed(() => fileScope(props.tab, chatCwd()))
 
@@ -168,7 +171,7 @@ function setCaret(pos: number) {
 function accept(item: CompletionItem) {
   const value = text.value
   const command = kind.value === 'slash'
-  if (command && !items.value.includes(item)) return
+  if (!selectable.value.includes(item)) return
   const start = command ? 0 : at.value?.start
   if (start === undefined) return
   // A slash completion replaces only the command, preserving arguments and their separator.
@@ -302,7 +305,7 @@ function onKey(e: KeyboardEvent) {
   const plain = !e.shiftKey && !e.altKey && !e.metaKey
   const enter = e.key === 'Enter' && plain && !e.ctrlKey
   if (showList.value) {
-    const n = items.value.length
+    const n = selectable.value.length
     const step = listStep(e, true)
     if (step && n) {
       e.preventDefault()
@@ -316,10 +319,10 @@ function onKey(e: KeyboardEvent) {
     }
     // Completion keys must not submit a partial path or move focus while
     // the new query is in flight. Escape still dismisses the popup.
-    if (kind.value === 'file' && files.value.waiting && (e.key === 'Tab' || (enter && !ui.enterNewline))) {
+    if (waitingForFiles.value && (e.key === 'Tab' || (enter && !ui.enterNewline))) {
       return e.preventDefault()
     }
-    const item = items.value[selected.value] ?? items.value[0]
+    const item = selectable.value[selected.value] ?? selectable.value[0]
     if (item && (e.key === 'Tab' || enter)) {
       // For a typed plugin alias, Enter must resolve (or reject) that name,
       // not accept the first fuzzy match when the alias is ambiguous or gone.
@@ -438,7 +441,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         :data-kind="kind"
       >
         <div role="listbox" class="max-h-[min(18rem,calc(var(--mg-viewport-height)*0.35))] overflow-y-auto overscroll-contain py-1">
-          <div v-if="kind === 'file' && files.waiting && !items.length" class="flex items-center gap-2 px-3 py-2 text-ui text-dim">
+          <div v-if="waitingForFiles && !items.length" class="flex items-center gap-2 px-3 py-2 text-ui text-dim">
             <Spinner />
             {{ t('Searching files…', '正在搜索文件…') }}
           </div>
@@ -446,11 +449,12 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             v-for="(item, i) in items"
             :key="item.label + i"
             role="option"
-            :aria-selected="i === selected"
+            :aria-selected="!waitingForFiles && i === selected"
+            :aria-disabled="waitingForFiles"
             :data-label="item.label"
-            class="mx-1 flex cursor-pointer items-baseline gap-2 rounded-control px-2.5 py-1.5 text-ui max-md:py-2.5"
-            :class="i === selected ? 'bg-selected text-selected-fg' : 'hover:bg-hover'"
-            @mouseenter="selected = i"
+            class="mx-1 flex items-baseline gap-2 rounded-control px-2.5 py-1.5 text-ui max-md:py-2.5"
+            :class="waitingForFiles ? 'cursor-wait opacity-60' : i === selected ? 'cursor-pointer bg-selected text-selected-fg' : 'cursor-pointer hover:bg-hover'"
+            @mouseenter="!waitingForFiles && (selected = i)"
             @mousedown.prevent="accept(item)"
           >
             <span class="shrink-0 font-mono text-mono" :class="i === selected ? 'font-medium' : 'text-fg'">{{ item.label }}</span>

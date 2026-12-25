@@ -1419,6 +1419,36 @@ describe('completion', () => {
     await flush()
   })
 
+  it('disables stale @ candidates for clicks and newline-mode Enter until the new results arrive', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const env = await setup()
+    const tab = await liveTab(env, 'files', routed)
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.SessionModels, catalog)
+    const { ui } = await import('@/stores/ui')
+    ui.enterNewline = true
+    await type(w, '@a')
+    vi.advanceTimersByTime(130)
+    await env.reply(Methods.FSFiles, { files: ['alpha.go'] })
+    expect(w.find('[data-label="alpha.go"]').exists()).toBe(true)
+
+    await type(w, '@az')
+    const stale = w.get('[data-label="alpha.go"]')
+    await stale.trigger('mousedown')
+    expect(tab.draft).toBe('@az')
+    expect(stale.attributes('aria-disabled')).toBe('true')
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    w.get('textarea').element.dispatchEvent(enter)
+    expect(enter.defaultPrevented).toBe(false)
+    expect(tab.draft).toBe('@az')
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+
+    vi.advanceTimersByTime(130)
+    await env.reply(Methods.FSFiles, { files: ['azure.go'] })
+    await w.get('[data-label="azure.go"]').trigger('mousedown')
+    expect(tab.draft).toBe('@azure.go ')
+  })
+
   it('keeps a pending @ query in the composer until the user can select or dismiss it', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const env = await setup()

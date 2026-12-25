@@ -3,6 +3,7 @@ package catalog
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"errors"
 	"io/fs"
 	"sync"
@@ -298,27 +299,7 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 			}
 		}()
 	}
-	const scanBatchSize = 128
 	parents := map[driver.NativeKey]driver.NativeKey{}
-	batch := make([]scanObservation, 0, scanBatchSize)
-	flush := func() error {
-		if st == nil || len(batch) == 0 {
-			batch = batch[:0]
-			return nil
-		}
-		ch, links, e := st.observeScanBatch(ctx, token, batch)
-		batch = batch[:0]
-		if e != nil {
-			return e
-		}
-		if ch {
-			change()
-		}
-		for _, link := range links {
-			parents[link.child] = link.parent
-		}
-		return nil
-	}
 	observe := func(m driver.Metadata, at int64, parent *driver.NativeKey) error {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -332,13 +313,17 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		if st == nil {
 			return nil
 		}
-		var parentCopy *driver.NativeKey
-		if parent != nil {
-			parentCopy = new(*parent)
+		// Publish each observation before the next backend read: it may fail,
+		// or an owner probe may complete while an alias is still walking.
+		l, changed, err := st.observe(ctx, i.ID, m, &token, at)
+		if err != nil {
+			return err
 		}
-		batch = append(batch, scanObservation{meta: m, activity: at, parent: parentCopy})
-		if len(batch) >= scanBatchSize {
-			return flush()
+		if changed {
+			change()
+		}
+		if l.ID != "" && parent != nil && !st.parentKnown(token, *parent, l.ParentID) {
+			parents[m.Key] = *parent
 		}
 		return nil
 	}
@@ -346,29 +331,26 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		if e := walk(ctx, observe); e != nil {
 			return e
 		}
-	} else if err := discoverPages(ctx, i.Driver, func(m driver.Metadata) error { return observe(m, 0, nil) }, flush); err != nil {
+	} else if err := discoverPages(ctx, i.Driver, func(m driver.Metadata) error { return observe(m, 0, nil) }); err != nil {
 		return err
 	}
-	if e := flush(); e != nil {
-		return e
-	}
-	if len(parents) > 0 && st != nil {
-		links := make([]parentLink, 0, len(parents))
-		for child, parent := range parents {
-			links = append(links, parentLink{child: child, parent: parent})
-		}
-		ch, e := st.noteParentsBatch(ctx, links)
-		if e != nil {
-			return e
-		}
-		if ch {
+	for child, parent := range parents {
+		ch, err := st.NoteParent(ctx, child, parent)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			continue // one endpoint is not indexed yet
+		case errors.Is(err, ErrConflict):
+			res = err // keep independent links, but report an incomplete scan
+		case err != nil:
+			return err
+		case ch:
 			change()
 		}
 	}
-	return ctx.Err()
+	return cmp.Or(res, ctx.Err())
 }
 
-func discoverPages(ctx context.Context, d driver.Driver, visit func(driver.Metadata) error, afterPage func() error) error {
+func discoverPages(ctx context.Context, d driver.Driver, visit func(driver.Metadata) error) error {
 	cursor := ""
 	seen := map[string]bool{}
 	bytes := 0
@@ -385,11 +367,6 @@ func discoverPages(ctx context.Context, d driver.Driver, visit func(driver.Metad
 		}
 		for _, m := range p.Entries {
 			if e := visit(m); e != nil {
-				return e
-			}
-		}
-		if afterPage != nil {
-			if e := afterPage(); e != nil {
 				return e
 			}
 		}

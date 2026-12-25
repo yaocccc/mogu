@@ -41,6 +41,68 @@ func scanRegistry(t *testing.T, ds ...*scanDriver) *driver.Registry {
 	return r
 }
 
+func TestIncompleteWalkKeepsPositiveObservations(t *testing.T) {
+	ctx := t.Context()
+	st := testStore(t, "")
+	sc := NewScanner(scanRegistry(t, &scanDriver{}), st, nil)
+	i := sc.registry.Instances()[0]
+	first := native("ns", "first", "/project")
+	changed := false
+	err := sc.scan(ctx, i, func(_ context.Context, visit func(driver.Metadata, int64, *driver.NativeKey) error) error {
+		if err := visit(first, 123, nil); err != nil {
+			return err
+		}
+		return context.DeadlineExceeded // fetching the next page failed
+	}, func() { changed = true })
+	rows := listing(t, st, "", false)
+	require.That(t, errors.Is(err, context.DeadlineExceeded) && changed && len(rows) == 1 && rows[0].Activity == 123, err, changed, rows)
+}
+
+func TestAliasObservationPrecedesOwnerProbe(t *testing.T) {
+	ctx := t.Context()
+	st := testStore(t, "")
+	sc := NewScanner(scanRegistry(t, &scanDriver{}, &scanDriver{}), st, nil)
+	owner, alias := sc.registry.Instances()[0], sc.registry.Instances()[1]
+	m := native("ns", "shared", "/project")
+	observe(t, st, owner.ID, m)
+	token, err := st.BeginScan(ctx, owner.ID, "ns")
+	require.NoError(t, err)
+	require.NoError(t, st.FinishScan(ctx, token, true))
+	defer st.releaseScan(token)
+	err = sc.scan(ctx, alias, func(_ context.Context, visit func(driver.Metadata, int64, *driver.NativeKey) error) error {
+		if err := visit(m, 0, nil); err != nil {
+			return err
+		}
+		missing, err := st.NoteMissing(ctx, token, m.Key, driver.ErrNotFound)
+		require.That(t, !missing, "owner probe overrode a positive alias observation")
+		return err
+	}, func() {})
+	require.NoError(t, err)
+}
+
+func TestWalkParentConflictKeepsIndependentLinks(t *testing.T) {
+	ctx := t.Context()
+	st := testStore(t, "")
+	sc := NewScanner(scanRegistry(t, &scanDriver{}), st, nil)
+	i := sc.registry.Instances()[0]
+	old, parent := native("ns", "old", "/p"), native("ns", "parent", "/p")
+	conflict, child := native("ns", "conflict", "/p"), native("ns", "child", "/p")
+	observe(t, st, i.ID, old)
+	p := observe(t, st, i.ID, parent)
+	observe(t, st, i.ID, conflict)
+	_, err := st.NoteParent(ctx, conflict.Key, old.Key)
+	require.NoError(t, err)
+	err = sc.scan(ctx, i, func(_ context.Context, visit func(driver.Metadata, int64, *driver.NativeKey) error) error {
+		if err := visit(conflict, 0, &parent.Key); err != nil {
+			return err
+		}
+		return visit(child, 0, &parent.Key)
+	}, func() {})
+	require.That(t, errors.Is(err, ErrConflict), err)
+	got, err := st.Resolve(ctx, child.Key)
+	require.That(t, err == nil && got.ParentID == p.ID, got, err)
+}
+
 func TestMultiBackendScannerEvidence(t *testing.T) {
 	st := testStore(t, "")
 	a, b := native("ns", "a", "/p"), native("ns", "b", "/q")

@@ -139,6 +139,11 @@ func (b *binding) SendWritten(ctx context.Context, input driver.Input, written c
 	for i, im := range input.Images {
 		images[i] = view.Image{Data: im.Data, MimeType: im.MIMEType}
 	}
+	// An abort while idle or compacting need not emit agent_settled.
+	// A new prompt has independently passed the native idle check.
+	b.dialogs.Lock()
+	b.dialogs.interrupted = false
+	b.dialogs.Unlock()
 	cmd := pirpc.Prompt(input.Text, images)
 	// No operation ID is sent as a pretend Pi message ID. Only the correlated
 	// response to this one native prompt is evidence; timeout/EOF are ambiguous.
@@ -177,6 +182,7 @@ func (b *binding) Stop(ctx context.Context) error {
 	// abort ACK cannot restore an old grant.
 	s := &b.dialogs
 	s.Lock()
+	s.interrupted = true
 	ends := s.revokeLocked()
 	aborted := maps.Clone(s.ambiguous)
 	s.Unlock()

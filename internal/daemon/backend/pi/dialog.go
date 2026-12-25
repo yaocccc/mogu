@@ -35,11 +35,17 @@ type pendingDialog struct {
 	settled    bool
 	timer      *time.Timer
 }
+
+func (p *pendingDialog) expired() bool {
+	return !p.deadline.IsZero() && !time.Now().Before(p.deadline)
+}
+
 type dialogSet struct {
 	isolateConflicts bool
 	sync.Mutex
-	pending   map[string]*pendingDialog
-	ambiguous map[string]string // native ID -> revoked occurrence
+	interrupted bool // ignore buffered requests until settlement or a fresh prompt
+	pending     map[string]*pendingDialog
+	ambiguous   map[string]string // native ID -> revoked occurrence
 }
 
 func (s *dialogSet) remove(id string) *pendingDialog {
@@ -53,6 +59,7 @@ func (s *dialogSet) remove(id string) *pendingDialog {
 func (s *dialogSet) clear() []driver.Event {
 	s.Lock()
 	defer s.Unlock()
+	s.interrupted = false
 	s.ambiguous = nil
 	return s.removeAllLocked()
 }
@@ -84,7 +91,7 @@ func (b *binding) track(e driver.Event, received time.Time, settled bool) (drive
 	s := &b.dialogs
 	s.Lock()
 	defer s.Unlock()
-	if s.ambiguous[e.ItemID] != "" {
+	if s.interrupted || s.ambiguous[e.ItemID] != "" {
 		return driver.Event{}, false
 	}
 	identityError := func() (driver.Event, bool) {
@@ -158,7 +165,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	s := &b.dialogs
 	s.Lock()
 	p := s.pending[a.ID]
-	if p == nil || p.settled || p.cancelOnly && !a.Cancelled || p.end.TurnID != a.TurnID || p.native.ID != a.ItemID || !p.deadline.IsZero() && !time.Now().Before(p.deadline) {
+	if p == nil || p.settled || p.cancelOnly && !a.Cancelled || p.end.TurnID != a.TurnID || p.native.ID != a.ItemID || p.expired() {
 		s.Unlock()
 		return driver.ErrClosed
 	}
@@ -181,15 +188,38 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		}
 		return errors.Join(driver.ErrAnswerNotWritten, err)
 	}
-	s.remove(a.ID)
 	s.Unlock()
 	if !p.deadline.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, p.deadline)
 		defer cancel()
 	}
-	err = reply.Send(ctx, b.c)
-	b.endedDialog(p.end)
+	// Until the sole writer claims this occurrence, Stop and native withdrawal
+	// can still revoke it. Once claimed, an abort cannot overtake this write.
+	admitted := false
+	err = reply.Send(ctx, b.c, func() error {
+		s.Lock()
+		defer s.Unlock()
+		if s.pending[a.ID] != p || p.expired() {
+			return driver.ErrClosed
+		}
+		if err := b.check(ctx); err != nil {
+			return err
+		}
+		s.remove(a.ID)
+		admitted = true
+		return nil
+	})
+	s.Lock()
+	claimed, pending := admitted, s.pending[a.ID] == p && !p.expired()
+	s.Unlock()
+	if claimed {
+		b.endedDialog(p.end)
+	} else if !pending || b.check(context.Background()) != nil || b.c.Err() != nil {
+		return driver.ErrClosed
+	} else if err != nil && err == ctx.Err() {
+		return errors.Join(driver.ErrAnswerNotWritten, err)
+	}
 	return safeBindingError(err)
 }
 

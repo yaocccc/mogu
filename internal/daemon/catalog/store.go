@@ -467,7 +467,17 @@ func (tx *writeTx) attach(id, instance string, m driver.Metadata) error {
 // Observe returns zero,false,nil for a candidate under a creation fence. Its
 // native history remains untouched; the next complete scan can publish it
 // after resolution. Known keys never get a second owner, including hidden keys.
-func (s *Store) Observe(ctx context.Context, instance string, m driver.Metadata) (v Logical, changed bool, err error) {
+func (s *Store) Observe(ctx context.Context, instance string, m driver.Metadata) (Logical, bool, error) {
+	return s.observe(ctx, instance, m, nil, 0)
+}
+
+func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata, scan *ScanToken, at int64) (v Logical, changed bool, err error) {
+	if scan != nil && (scan.Generation <= 0 || m.Key.Namespace != scan.Namespace) {
+		return Logical{}, false, ErrStaleScan
+	}
+	if at < 0 {
+		return Logical{}, false, errors.New("invalid native activity timestamp")
+	}
 	if err = validate(instance, m); err != nil {
 		return
 	}
@@ -476,11 +486,24 @@ func (s *Store) Observe(ctx context.Context, instance string, m driver.Metadata)
 	if err = ctx.Err(); err != nil {
 		return
 	}
+	if scan != nil {
+		p := s.pass(*scan, false)
+		if p == nil {
+			return Logical{}, false, ErrStaleScan
+		}
+		if row := p.rows[m.Key]; row != nil && row.alias && at <= row.logical.Activity &&
+			(row.availability == "deleted" || row.availability == observedAvailability(row.logical, m)) {
+			s.markSeen(instance, m.Key, row.logical, row.availability, false)
+			return row.logical, false, nil
+		}
+	}
 	var created bool
 	err = s.write(ctx, func(tx *writeTx) error {
-		var ch bool
-		v, ch, created = tx.observeOne(ctx, instance, m)
-		changed = ch
+		v, changed, created = tx.observeOne(ctx, instance, m)
+		if v.ID != "" && at > v.Activity {
+			tx.exec(`UPDATE logical_sessions SET activity=? WHERE logical_id=?`, at, v.ID)
+			v.Activity, changed = at, true
+		}
 		return tx.err
 	})
 	if err != nil {

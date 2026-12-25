@@ -588,6 +588,17 @@ func (m *Editor) Value() string { return m.Area.Value() }
 // eventually leaves the same text. Moving the cursor alone is not an edit.
 func (m *Editor) Revision() uint64 { return m.revision }
 
+// TrimUndo visits snapshots newest first. Never undo across an edit whose
+// pre-image (including attachments owned by the caller) no longer fits.
+func (m *Editor) TrimUndo(keep func(string) bool) {
+	for i, s := range slices.Backward(m.state.undo) {
+		if !keep(s.text) {
+			m.state.undo = slices.Clone(m.state.undo[i+1:])
+			return
+		}
+	}
+}
+
 // ReplaceDraft records an external edit as one undoable operation.
 func (m *Editor) ReplaceDraft(v string) {
 	before := m.snapshot()

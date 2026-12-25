@@ -126,6 +126,48 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	require.That(t, tb.images == nil && tb.editor.Value() == "", "attachments kept after send")
 }
 
+func TestPasteUndoRestoresImagePayload(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.snapshot.Meta.Intents = []string{"next", "steer"}
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Text: "temp"})
+	press(t, m, pasteKey(m))
+	tb.editor.Update("tui.editor.deleteToLineStart", tea.KeyPressMsg{})
+	require.That(t, tb.editor.Value() == "", tb.editor.Value())
+	press(t, m, pasteKey(m))
+	require.That(t, tb.editor.Value() == "temp", tb.editor.Value())
+	for range 2 {
+		tb.editor.Update("tui.editor.undo", tea.KeyPressMsg{})
+	}
+	require.That(t, tb.editor.Value() == "[image1]", tb.editor.Value())
+	press(t, m, key(tea.KeyEnter))
+	var p proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &p)
+	require.That(t, p.Text == "[image1]" && len(p.Images) == 1 && p.Images[0] == imgA, p.Text, p.Images)
+}
+
+func TestImageUndoBudget(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	large := ClipboardContent{Images: []view.Image{{Data: strings.Repeat("A", 9<<20), MimeType: "image/png"}}}
+	stubClipboard(m, large, large, large)
+	for range 2 {
+		press(t, m, pasteKey(m))
+		tb.editor.Update("tui.editor.deleteToLineStart", tea.KeyPressMsg{})
+	}
+	press(t, m, pasteKey(m))
+	require.That(t, tb.editor.Value() == "[image3]" && len(tb.images) == 3 &&
+		tb.images[0].Data == "" && tb.images[1].Data != "" && tb.images[2].Data != "", "unbounded image undo")
+	for range 2 {
+		tb.editor.Update("tui.editor.undo", tea.KeyPressMsg{})
+	}
+	require.That(t, tb.editor.Value() == "[image2]", "most recent image lost")
+	for range 3 {
+		tb.editor.Update("tui.editor.undo", tea.KeyPressMsg{})
+		require.That(t, tb.editor.Value() != "[image1]", "undo restored an evicted marker")
+	}
+}
+
 func TestPastedImagesFollowMarkers(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a") // busy: Enter queues the next turn

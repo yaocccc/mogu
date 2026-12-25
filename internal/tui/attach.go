@@ -152,7 +152,7 @@ func (m *Model) terminalClipboard(v tea.ClipboardMsg) tea.Cmd {
 // insertPaste attaches images (as [imageN] markers) and text at the anchor,
 // keeping the caret where newer typing left it.
 func (m *Model) insertPaste(t *tab, anchor pasteAnchor, text string, images []view.Image) tea.Cmd {
-	clearUnreferencedImages(t.editor.Value(), t.images)
+	t.clearUnreferencedImages()
 	if len(images) > 0 {
 		size := 0
 		for _, img := range images {
@@ -216,24 +216,41 @@ func (t *tab) cancelPaste() {
 	t.pasteGen++
 }
 
-// clearUnreferencedImages releases payloads for image slots no longer
-// referenced by the draft, without renumbering remaining slots.
-func clearUnreferencedImages(text string, images []view.Image) {
-	if len(images) == 0 {
+// Keep attachments reachable through undo without renumbering other slots.
+func (t *tab) clearUnreferencedImages() {
+	if len(t.images) == 0 {
 		return
 	}
-	var used []bool
-	for _, match := range imageMarker.FindAllStringSubmatch(text, -1) {
-		if i, err := strconv.Atoi(match[1]); err == nil && i >= 1 && i <= len(images) {
-			if used == nil {
-				used = make([]bool, len(images))
+	// In addition to the current draft, retain at most one frame of undo-only
+	// payloads. Charge each slot once, even across repeated text edits.
+	used := make([]bool, len(t.images))
+	var added []int
+	remaining := 0
+	mark := func(text string) bool {
+		added = added[:0]
+		for _, match := range imageMarker.FindAllStringSubmatch(text, -1) {
+			n, err := strconv.Atoi(match[1])
+			if err != nil || n < 1 || n > len(used) || used[n-1] {
+				continue
 			}
-			used[i-1] = true
+			i := n - 1
+			used[i] = true
+			added = append(added, i)
+			remaining -= len(t.images[i].Data) + len(t.images[i].MimeType)
+		}
+		return remaining >= 0
+	}
+	mark(t.editor.Value())
+	remaining = promptFrameLimit
+	t.editor.TrimUndo(mark)
+	if remaining < 0 {
+		for _, i := range added {
+			used[i] = false
 		}
 	}
-	for i := range images {
-		if used == nil || !used[i] {
-			images[i] = view.Image{}
+	for i := range t.images {
+		if !used[i] {
+			t.images[i] = view.Image{}
 		}
 	}
 }

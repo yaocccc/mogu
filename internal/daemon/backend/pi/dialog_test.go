@@ -83,6 +83,52 @@ func TestPiDialogAnswerPreCheckCanceledKeepsPending(t *testing.T) {
 	require.That(t, errors.Is(err, driver.ErrClosed) && !errors.Is(err, driver.ErrAnswerNotWritten), err)
 }
 
+// Pause a timed answer after preflight, when it installs the native deadline.
+type beforeReply struct {
+	context.Context
+	run func()
+}
+
+func (c beforeReply) Deadline() (time.Time, bool) {
+	c.run()
+	return c.Context.Deadline()
+}
+
+func TestPiDialogAbortBeforeReplyAdmission(t *testing.T) {
+	f := setup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	// Consume the abort ACK without pumping the settlement yet.
+	c, err := rpc.Start(rpc.Config{Bin: f.d.cfg.Bin, Cwd: f.cwd, AgentDir: f.d.cfg.AgentDir, NoSession: true})
+	require.NoError(t, err)
+	defer c.Close()
+	b := newBinding(c, driver.Source{Epoch: 1}, func(context.Context) error { return nil })
+	defer close(b.done)
+	request := func(turn string) driver.Answer {
+		ev, ok := b.track(dialogRequest(&proto.Dialog{ID: "reused", Method: "confirm", TimeoutMS: 30000}, turn), time.Now(), false)
+		require.That(t, ok && ev.Dialog != nil, ev)
+		return driver.Answer{Source: b.src, ID: ev.Dialog.ID, ItemID: ev.ItemID, TurnID: turn}
+	}
+	old := request("first")
+	old.Confirmed = new(true)
+	var next driver.Answer
+	err = b.Answer(beforeReply{ctx, func() {
+		require.NoError(t, b.Stop(ctx))
+		_, ok := b.track(dialogRequest(&proto.Dialog{ID: "late", Method: "confirm"}, "first"), time.Now(), false)
+		require.That(t, !ok, "admitted a buffered request from the interrupted turn")
+		b.dialogs.clear() // agent_settled
+		next = request("second")
+	}}, old)
+	next.Confirmed = new(false)
+	require.NoError(t, b.Answer(ctx, next))
+	require.NoError(t, b.Stop(ctx)) // ACK fences the one-way replies in the wire log
+	wire, readErr := os.ReadFile(filepath.Join(f.root, "wire.jsonl"))
+	require.NoError(t, readErr)
+	log := string(wire)
+	require.That(t, errors.Is(err, driver.ErrClosed) && strings.Count(log, "extension_ui_response") == 1 &&
+		strings.Contains(log, `"confirmed": false`), err, log)
+}
+
 func TestPiDialogAnswerDoesNotHoldMutexDuringSend(t *testing.T) {
 	// Child never reads stdin, so a 2 MiB write reliably blocks in the pipe buffer.
 	b := newBinding(idleChildClient(t, "exec sleep 30"), driver.Source{Epoch: 1}, func(context.Context) error { return nil })
@@ -112,6 +158,8 @@ func TestPiDialogAnswerDoesNotHoldMutexDuringSend(t *testing.T) {
 	require.That(t, b.dialogs.TryLock(), "b.dialogs mutex unexpectedly contended during Send")
 	b.dialogs.Unlock()
 
+	other, ok := b.track(dialogRequest(&proto.Dialog{ID: "other", Method: "confirm"}, "turn-1"), time.Now(), false)
+	require.That(t, ok, "second dialog not tracked")
 	cancelAns()
 	select {
 	case err := <-ansDone:
@@ -119,6 +167,10 @@ func TestPiDialogAnswerDoesNotHoldMutexDuringSend(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Answer did not unwind after cancel")
 	}
+	// A failed write poisons the transport; the next dialog must not inherit
+	// the first caller's cancellation as an invitation to retry.
+	err := b.Answer(t.Context(), driver.Answer{Source: b.src, ID: other.Dialog.ID, TurnID: other.TurnID, ItemID: other.ItemID, Confirmed: new(false)})
+	require.That(t, err != nil && !errors.Is(err, driver.ErrAnswerNotWritten), err)
 }
 
 func TestPiPumpRejectsCancelledQueuedQuestion(t *testing.T) {
