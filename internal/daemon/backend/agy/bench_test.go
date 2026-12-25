@@ -94,6 +94,69 @@ func BenchmarkACPStreamChunks500(b *testing.B) {
 	}
 }
 
+func BenchmarkACPStreamBurstCoalesced500(b *testing.B) {
+	const initCfg = `{"configOptions":[{"id":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]},{"id":"thought_level","currentValue":"high","options":[{"value":"high","name":"High"}]}]}`
+	frames := make([][]byte, 0, 500)
+	for i := range 500 {
+		raw, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "session/update",
+			"params": map[string]any{
+				"sessionId": "s",
+				"update": map[string]any{
+					"sessionUpdate": "agent_message_chunk",
+					"content":       map[string]string{"type": "text", "text": fmt.Sprintf("token-%d ", i)},
+				},
+			},
+		})
+		frames = append(frames, raw)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		c := newQueueClient(64)
+		bnd := newBinding(nil, c, driver.Source{Epoch: 1}, "s", []byte(initCfg), 0)
+		bnd.proj = newTurnProjector("op-bench", "benchmark prompt", nil)
+		// Feed bursts of 25 chunks into c.events before letting pumpLoop drain.
+		bnd.start("")
+		<-bnd.Events() // IdentityReady
+
+		var lastText string
+		emitted := 0
+		for start := 0; start < len(frames); start += 25 {
+			end := min(start+25, len(frames))
+			for _, f := range frames[start:end] {
+				if err := c.handleFrame(f); err != nil {
+					b.Fatal(err)
+				}
+				c.mu.Lock()
+				ev := c.dequeueLocked()
+				c.mu.Unlock()
+				c.events <- ev
+			}
+			bnd.waitHandled(uint64(end))
+			for {
+				select {
+				case ev := <-bnd.Events():
+					emitted++
+					if ev.Live != nil && len(ev.Live.Items) > 0 {
+						lastText = ev.Live.Items[len(ev.Live.Items)-1].Text
+					}
+				default:
+					goto burstDone
+				}
+			}
+		burstDone:
+		}
+		close(c.events)
+		<-bnd.pumpDone
+		if emitted == 0 || !strings.HasSuffix(lastText, "token-499 ") {
+			b.Fatalf("emitted=%d lastText len=%d", emitted, len(lastText))
+		}
+	}
+}
+
 func BenchmarkDriverModelsWarmCache(b *testing.B) {
 	base := b.TempDir()
 	root := filepath.Join(base, ".gemini", "antigravity-cli")

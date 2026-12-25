@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -63,18 +64,18 @@ func (p *turnProjector) frame() *driver.LiveFrame {
 	}
 }
 
-func (p *turnProjector) appendAssistant(text string, thinking bool) *driver.LiveFrame {
+func (p *turnProjector) appendAssistantText(text string, thinking bool) bool {
 	if text == "" {
-		return nil
+		return false
 	}
 	p.emitted = true
 	rem := maxLiveTurnBytes - p.totalBytes
 	if rem <= 0 {
-		return nil
+		return false
 	}
 	creating := p.msgIdx < 0 || p.msgIdx != len(p.items)-1
 	if creating && len(p.items) >= maxLiveItems {
-		return nil
+		return false
 	}
 	curLen := 0
 	if !creating {
@@ -86,11 +87,11 @@ func (p *turnProjector) appendAssistant(text string, thinking bool) *driver.Live
 	}
 	room := min(rem, maxLiveItemBytes-curLen, 64<<10)
 	if room <= 0 {
-		return nil
+		return false
 	}
 	add := store.Sanitize(text, room)
 	if add == "" {
-		return nil
+		return false
 	}
 	if creating {
 		p.msgSeq++
@@ -112,6 +113,13 @@ func (p *turnProjector) appendAssistant(text string, thinking bool) *driver.Live
 		it.Text = p.textBuf.String()
 	}
 	p.totalBytes += len(add)
+	return true
+}
+
+func (p *turnProjector) appendAssistant(text string, thinking bool) *driver.LiveFrame {
+	if !p.appendAssistantText(text, thinking) {
+		return nil
+	}
 	return p.frame()
 }
 
@@ -131,7 +139,7 @@ func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output
 			it.ToolName = name
 			changed = true
 		}
-		if len(args) > 0 && string(args) != string(it.Arguments) {
+		if len(args) > 0 && !bytes.Equal(args, it.Arguments) {
 			p.totalBytes = max(0, p.totalBytes-len(it.Arguments)) + len(args)
 			it.Arguments = args
 			changed = true
@@ -207,6 +215,50 @@ type pendingDialog struct {
 	elicitation *elicitationState // non-nil for ACP elicitation/create questionnaires
 }
 
+func (ev rpcEvent) isTextChunk(sessionID string) bool {
+	if ev.Request != nil || ev.Method != "session/update" {
+		return false
+	}
+	su := ev.Update
+	if su.SessionID != "" && su.SessionID != sessionID {
+		return false
+	}
+	return (su.Kind == "agent_message_chunk" || su.Kind == "agent_thought_chunk") && su.Text != ""
+}
+
+type chunkPiece struct {
+	text     string
+	thinking bool
+}
+
+func (b *binding) emitChunkBatch(chunks []chunkPiece) {
+	if len(chunks) == 0 {
+		return
+	}
+	b.mu.Lock()
+	op := b.proj.op
+	var frame *driver.LiveFrame
+	if op != "" {
+		changed := false
+		for _, ch := range chunks {
+			if b.proj.appendAssistantText(ch.text, ch.thinking) {
+				changed = true
+			}
+		}
+		if changed {
+			frame = b.proj.frame()
+		}
+	}
+	b.mu.Unlock()
+	if frame != nil {
+		b.emit(driver.Event{
+			Kind:        driver.MessageUpdated,
+			OperationID: op,
+			Live:        frame,
+		})
+	}
+}
+
 func (b *binding) handleRPCEvent(ev rpcEvent) {
 	if ev.Request != nil {
 		b.handleReverseRequest(ev.FrameSeq, ev.Method, ev.Params, ev.Request)
@@ -215,44 +267,28 @@ func (b *binding) handleRPCEvent(ev rpcEvent) {
 	if ev.Method != "session/update" {
 		return
 	}
-	b.handleSessionUpdate(ev.Params, ev.Seq)
+	b.handleSessionUpdate(ev)
 }
 
-func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
-	var env struct {
-		SessionID string          `json:"sessionId"`
-		Update    json.RawMessage `json:"update"`
+func (b *binding) handleSessionUpdate(ev rpcEvent) {
+	su := ev.Update
+	if su.Kind == "" && len(ev.Params) > 0 {
+		su, _ = parseSessionUpdate(ev.Params)
 	}
-	if json.Unmarshal(raw, &env) != nil || len(env.Update) == 0 {
-		return
-	}
-	if env.SessionID != "" && env.SessionID != b.sessionID {
-		return
-	}
-	var head struct {
-		SessionUpdate string `json:"sessionUpdate"`
-	}
-	if json.Unmarshal(env.Update, &head) != nil || head.SessionUpdate == "" {
+	if su.Kind == "" || (su.SessionID != "" && su.SessionID != b.sessionID) {
 		return
 	}
 
-	switch head.SessionUpdate {
+	switch su.Kind {
 	case "agent_message_chunk", "agent_thought_chunk":
-		var u struct {
-			Content json.RawMessage `json:"content"`
-		}
-		if json.Unmarshal(env.Update, &u) != nil {
-			return
-		}
-		text := extractContentText(u.Content)
-		if text == "" {
+		if su.Text == "" {
 			return
 		}
 		b.mu.Lock()
 		op := b.proj.op
 		var frame *driver.LiveFrame
 		if op != "" {
-			frame = b.proj.appendAssistant(text, head.SessionUpdate == "agent_thought_chunk")
+			frame = b.proj.appendAssistant(su.Text, su.Kind == "agent_thought_chunk")
 		}
 		b.mu.Unlock()
 		if frame != nil {
@@ -264,21 +300,24 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 		}
 
 	case "tool_call", "tool_call_update":
-		var u struct {
-			ToolCallID string          `json:"toolCallId"`
-			Title      string          `json:"title"`
-			Kind       string          `json:"kind"`
-			Status     string          `json:"status"`
-			RawInput   json.RawMessage `json:"rawInput"`
-			RawOutput  json.RawMessage `json:"rawOutput"`
-			Content    json.RawMessage `json:"content"`
-			Locations  []struct {
-				Path string `json:"path"`
-			} `json:"locations"`
+		var env struct {
+			Update struct {
+				ToolCallID string          `json:"toolCallId"`
+				Title      string          `json:"title"`
+				Kind       string          `json:"kind"`
+				Status     string          `json:"status"`
+				RawInput   json.RawMessage `json:"rawInput"`
+				RawOutput  json.RawMessage `json:"rawOutput"`
+				Content    json.RawMessage `json:"content"`
+				Locations  []struct {
+					Path string `json:"path"`
+				} `json:"locations"`
+			} `json:"update"`
 		}
-		if json.Unmarshal(env.Update, &u) != nil {
+		if json.Unmarshal(ev.Params, &env) != nil {
 			return
 		}
+		u := &env.Update
 		name := deriveToolName(u.Title, u.Kind)
 		args := extractToolArgs(u.RawInput, u.Locations)
 		output := extractToolOutput(u.Content, u.RawOutput)
@@ -298,14 +337,16 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 		}
 
 	case "usage_update":
-		var u struct {
-			Used *int `json:"used"`
-			Size *int `json:"size"`
+		var env struct {
+			Update struct {
+				Used *int `json:"used"`
+				Size *int `json:"size"`
+			} `json:"update"`
 		}
-		if json.Unmarshal(env.Update, &u) != nil || u.Used == nil || u.Size == nil || *u.Used < 0 || *u.Size <= 0 {
+		if json.Unmarshal(ev.Params, &env) != nil || env.Update.Used == nil || env.Update.Size == nil || *env.Update.Used < 0 || *env.Update.Size <= 0 {
 			return
 		}
-		usedVal, sizeVal := *u.Used, *u.Size
+		usedVal, sizeVal := *env.Update.Used, *env.Update.Size
 		pct := float64(usedVal) * 100 / float64(sizeVal)
 		b.mu.Lock()
 		op := b.proj.op
@@ -326,13 +367,15 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 		})
 
 	case "session_info_update":
-		var u struct {
-			Title string `json:"title"`
+		var env struct {
+			Update struct {
+				Title string `json:"title"`
+			} `json:"update"`
 		}
-		if json.Unmarshal(env.Update, &u) != nil {
+		if json.Unmarshal(ev.Params, &env) != nil {
 			return
 		}
-		if title := strings.TrimSpace(store.Sanitize(u.Title, 512)); title != "" {
+		if title := strings.TrimSpace(store.Sanitize(env.Update.Title, 512)); title != "" {
 			if b.d != nil {
 				b.d.titles.Forget(b.src.Key)
 			}
@@ -344,13 +387,15 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 		}
 
 	case "config_option_update":
-		var u struct {
-			ConfigOptions []configOption `json:"configOptions"`
+		var env struct {
+			Update struct {
+				ConfigOptions []configOption `json:"configOptions"`
+			} `json:"update"`
 		}
-		if json.Unmarshal(env.Update, &u) != nil {
-			u.ConfigOptions = nil // invalidate in wire order, never merge a partial decode
+		if json.Unmarshal(ev.Params, &env) != nil {
+			env.Update.ConfigOptions = nil // invalidate in wire order, never merge a partial decode
 		}
-		if b.config.applyConfigOptions(u.ConfigOptions, seq, "") {
+		if b.config.applyConfigOptions(env.Update.ConfigOptions, ev.Seq, "") {
 			if st := b.stateUpdate(); st != nil {
 				b.emit(driver.Event{Kind: driver.StateUpdated, State: st})
 			}
@@ -489,8 +534,8 @@ func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.
 			break
 		}
 	}
-	if len(p.ToolCall.RawInput) > 0 && string(p.ToolCall.RawInput) != "null" && string(p.ToolCall.RawInput) != "{}" {
-		preview := strings.TrimSpace(store.Sanitize(string(p.ToolCall.RawInput), 1024))
+	if trimmed := bytes.TrimSpace(p.ToolCall.RawInput); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("{}")) {
+		preview := strings.TrimSpace(store.Sanitize(string(trimmed), 1024))
 		if preview != "" {
 			msgParts = append(msgParts, preview)
 		}
@@ -567,8 +612,8 @@ func extractToolArgs(rawInput json.RawMessage, locations []struct {
 	Path string `json:"path"`
 }) json.RawMessage {
 	if clean := store.SanitizeJSON(rawInput, 64<<10); len(clean) > 0 {
-		trimmed := strings.TrimSpace(string(clean))
-		if trimmed != "" && trimmed != "null" && trimmed != "{}" {
+		trimmed := bytes.TrimSpace(clean)
+		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("{}")) {
 			return clean
 		}
 	}
@@ -629,9 +674,9 @@ func extractToolOutput(content, rawOutput json.RawMessage) string {
 		if json.Unmarshal(rawOutput, &s) == nil && s != "" {
 			return s
 		}
-		trimmed := strings.TrimSpace(string(rawOutput))
-		if trimmed != "" && trimmed != "null" && trimmed != "{}" {
-			return trimmed
+		trimmed := bytes.TrimSpace(rawOutput)
+		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("{}")) {
+			return string(trimmed)
 		}
 	}
 	return ""

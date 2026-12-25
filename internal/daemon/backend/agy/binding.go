@@ -62,7 +62,6 @@ func newBinding(d *Driver, c *client, src driver.Source, sessionID string, rawSe
 		closingCh:     make(chan struct{}),
 		eventsDrained: make(chan struct{}),
 		dialogs:       map[string]*pendingDialog{},
-		handledCh:     make(chan struct{}),
 	}
 }
 
@@ -76,26 +75,84 @@ func (b *binding) start(initialName string) {
 	go b.pumpLoop()
 }
 
+func (b *binding) finishPumpExited() {
+	// Fence new StartRequest admissions under b.mu before waiting on
+	// turnWG so Add(1) can never race Wait(), then release waitHandled
+	// and wait for any active observeRequest before emitting BindingExited.
+	b.mu.Lock()
+	b.closed = true
+	b.mu.Unlock()
+	close(b.eventsDrained)
+	b.turnWG.Wait()
+	b.emit(driver.Event{Kind: driver.BindingExited})
+}
+
 func (b *binding) pumpLoop() {
 	defer close(b.pumpDone)
+	var batch [64]chunkPiece
 	for {
 		select {
 		case ev, ok := <-b.c.Events():
 			if !ok {
-				// Fence new StartRequest admissions under b.mu before waiting on
-				// turnWG so Add(1) can never race Wait(), then release waitHandled
-				// and wait for any active observeRequest before emitting BindingExited.
-				b.mu.Lock()
-				b.closed = true
-				b.mu.Unlock()
-				close(b.eventsDrained)
-				b.turnWG.Wait()
-				b.emit(driver.Event{Kind: driver.BindingExited})
+				b.finishPumpExited()
 				return
 			}
-			b.handleRPCEvent(ev)
-			if ev.Seq > 0 {
-				b.markHandled(ev.Seq)
+			if !ev.isTextChunk(b.sessionID) {
+				b.handleRPCEvent(ev)
+				if ev.Seq > 0 {
+					b.markHandled(ev.Seq)
+				}
+				continue
+			}
+
+			// Zero-latency burst coalescing: drain only immediately buffered
+			// consecutive text/thought chunks without waiting on any timer.
+			n := 1
+			batch[0] = chunkPiece{text: ev.Update.Text, thinking: ev.Update.Kind == "agent_thought_chunk"}
+			lastSeq := ev.Seq
+			var nextNonChunk *rpcEvent
+			streamClosed := false
+			for n < len(batch) {
+				select {
+				case next, ok := <-b.c.Events():
+					if !ok {
+						streamClosed = true
+						goto flush
+					}
+					if next.isTextChunk(b.sessionID) {
+						batch[n] = chunkPiece{text: next.Update.Text, thinking: next.Update.Kind == "agent_thought_chunk"}
+						n++
+						if next.Seq > lastSeq {
+							lastSeq = next.Seq
+						}
+						continue
+					}
+					nextNonChunk = &next
+					goto flush
+				default:
+					goto flush
+				}
+			}
+		flush:
+			b.emitChunkBatch(batch[:n])
+			if lastSeq > 0 {
+				b.markHandled(lastSeq)
+			}
+			if nextNonChunk != nil {
+				select {
+				case <-b.closingCh:
+					close(b.eventsDrained)
+					return
+				default:
+				}
+				b.handleRPCEvent(*nextNonChunk)
+				if nextNonChunk.Seq > 0 {
+					b.markHandled(nextNonChunk.Seq)
+				}
+			}
+			if streamClosed {
+				b.finishPumpExited()
+				return
 			}
 		case <-b.closingCh:
 			close(b.eventsDrained)
@@ -108,8 +165,10 @@ func (b *binding) markHandled(seq uint64) {
 	b.mu.Lock()
 	if seq > b.handledSeq {
 		b.handledSeq = seq
-		close(b.handledCh)
-		b.handledCh = make(chan struct{})
+		if b.handledCh != nil {
+			close(b.handledCh)
+			b.handledCh = nil
+		}
 	}
 	b.mu.Unlock()
 }
@@ -127,6 +186,9 @@ func (b *binding) waitHandledCtx(ctx context.Context, target uint64) error {
 		if b.handledSeq >= target {
 			b.mu.Unlock()
 			return nil
+		}
+		if b.handledCh == nil {
+			b.handledCh = make(chan struct{})
 		}
 		ch := b.handledCh
 		b.mu.Unlock()
@@ -708,30 +770,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	}
 	b.mu.Unlock()
 
-	// Consume the dialog atomically inside the transport write check so a
-	// pre-write cancellation leaves the exact pending request intact and
-	// retryable, while competing answers, cancellation, turn completion, or
-	// native withdrawals are excluded before any byte is written.
-	consume := func() error {
-		if !a.Cancelled && b.d != nil {
-			if err := b.d.store.Scope().Check(b.src.Key); err != nil {
-				return err
-			}
-		}
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if b.closed || b.c.Err() != nil {
-			return driver.ErrClosed
-		}
-		if !a.Cancelled && !b.promptActiveLocked(p.op, p.promptID) {
-			return driver.ErrNotFound
-		}
-		if b.dialogs[a.ID] != p {
-			return driver.ErrNotFound
-		}
-		delete(b.dialogs, a.ID)
-		return nil
-	}
+	consume := func() error { return b.consumeDialog(a, p) }
 
 	var (
 		st  writeStatus
@@ -747,6 +786,35 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 			},
 		}, consume)
 	}
+	return b.finishDialogReply(p, p.token, st, err)
+}
+
+// consumeDialog removes p atomically inside the transport write check so a
+// pre-write cancellation leaves the pending request retryable, while competing
+// answers, cancellation, turn completion, or withdrawals are excluded before
+// any byte is written.
+func (b *binding) consumeDialog(a driver.Answer, p *pendingDialog) error {
+	if !a.Cancelled && b.d != nil {
+		if err := b.d.store.Scope().Check(b.src.Key); err != nil {
+			return err
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || b.c.Err() != nil {
+		return driver.ErrClosed
+	}
+	if !a.Cancelled && !b.promptActiveLocked(p.op, p.promptID) {
+		return driver.ErrNotFound
+	}
+	if b.dialogs[a.ID] != p {
+		return driver.ErrNotFound
+	}
+	delete(b.dialogs, a.ID)
+	return nil
+}
+
+func (b *binding) finishDialogReply(p *pendingDialog, dialogID string, st writeStatus, err error) error {
 	if err != nil {
 		if st == writeNone {
 			switch {
@@ -764,7 +832,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		Kind:        driver.ApprovalEnded,
 		OperationID: p.op,
 		ItemID:      p.itemID,
-		Dialog:      &driver.Dialog{ID: p.token},
+		Dialog:      &driver.Dialog{ID: dialogID},
 	})
 	return nil
 }

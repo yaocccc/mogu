@@ -975,46 +975,6 @@ func (b *binding) answerElicitation(ctx context.Context, a driver.Answer, p *pen
 		}
 	}
 
-	consume := func() error {
-		if !a.Cancelled && b.d != nil {
-			if err := b.d.store.Scope().Check(b.src.Key); err != nil {
-				return err
-			}
-		}
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if b.closed || b.c.Err() != nil {
-			return driver.ErrClosed
-		}
-		if !a.Cancelled && !b.promptActiveLocked(p.op, p.promptID) {
-			return driver.ErrNotFound
-		}
-		if b.dialogs[a.ID] != p {
-			return driver.ErrNotFound
-		}
-		delete(b.dialogs, a.ID)
-		return nil
-	}
-
-	st, err := p.req.ReplyChecked(ctx, reply, consume)
-	if err != nil {
-		if st == writeNone {
-			switch {
-			case errors.Is(err, driver.ErrNotFound):
-				return driver.ErrNotFound
-			case errors.Is(err, driver.ErrClosed) || b.isClosed():
-				return driver.ErrClosed
-			default:
-				return driver.ErrAnswerNotWritten
-			}
-		}
-		return errors.Join(driver.ErrDeliveryUnknown, err)
-	}
-	b.emit(driver.Event{
-		Kind:        driver.ApprovalEnded,
-		OperationID: p.op,
-		ItemID:      p.itemID,
-		Dialog:      &driver.Dialog{ID: a.ID},
-	})
-	return nil
+	st, err := p.req.ReplyChecked(ctx, reply, func() error { return b.consumeDialog(a, p) })
+	return b.finishDialogReply(p, a.ID, st, err)
 }

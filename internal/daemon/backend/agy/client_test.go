@@ -698,3 +698,79 @@ func TestPermissionAsyncRaces(t *testing.T) {
 		<-sub3.Done
 	})
 }
+
+func TestPumpLoopBurstCoalescingPreservesOrderAndBoundaries(t *testing.T) {
+	const initCfg = `{"configOptions":[{"id":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]},{"id":"thought_level","currentValue":"high","options":[{"value":"high","name":"High"}]}]}`
+	c := newQueueClient(64)
+	b := newBinding(nil, c, driver.Source{Epoch: 1}, "s", []byte(initCfg), 0)
+	b.proj = newTurnProjector("op-burst", "hello", nil)
+
+	push := func(update string) {
+		t.Helper()
+		frame := []byte(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":` + update + `}}`)
+		if err := c.handleFrame(frame); err != nil {
+			t.Fatalf("handleFrame: %v", err)
+		}
+		c.mu.Lock()
+		ev := c.dequeueLocked()
+		c.mu.Unlock()
+		c.events <- ev
+	}
+
+	// Pre-buffer 5 thought/text chunks, then a tool_call, then 3 more text chunks,
+	// then a config_option_update, then close c.events to test exact boundary & exit order.
+	push(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"think-1 "}}`)
+	push(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"think-2"}}`)
+	push(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"part-a "}}`)
+	push(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"part-b "}}`)
+	push(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"part-c"}}`)
+	push(`{"sessionUpdate":"tool_call","toolCallId":"call-1","title":"read_file","kind":"read","status":"in_progress"}`)
+	push(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after-1 "}}`)
+	push(`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"after-2"}}`)
+	push(`{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Neon"}]},{"id":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}`)
+	close(c.events)
+
+	b.start("")
+	<-b.pumpDone
+	close(b.events)
+
+	var evs []driver.Event
+	for ev := range b.events {
+		evs = append(evs, ev)
+	}
+	// Expected sequence:
+	// 0: IdentityReady
+	// 1: MessageUpdated (coalesced 5 chunks: think-1 think-2 + part-a part-b part-c)
+	// 2: ToolUpdated (call-1)
+	// 3: MessageUpdated (coalesced 2 chunks: after-1 after-2)
+	// 4: StateUpdated (thought_level -> low)
+	// 5: BindingExited
+	if len(evs) != 6 {
+		t.Fatalf("expected 6 coalesced events, got %d: %+v", len(evs), evs)
+	}
+	if evs[0].Kind != driver.IdentityReady ||
+		evs[1].Kind != driver.MessageUpdated ||
+		evs[2].Kind != driver.ToolUpdated ||
+		evs[3].Kind != driver.MessageUpdated ||
+		evs[4].Kind != driver.StateUpdated ||
+		evs[5].Kind != driver.BindingExited {
+		t.Fatalf("unexpected event order: %+v", evs)
+	}
+	m1 := evs[1].Live.Items[1]
+	if m1.Thinking != "think-1 think-2" || m1.Text != "part-a part-b part-c" {
+		t.Fatalf("first coalesced message mismatch: %+v", m1)
+	}
+	if evs[2].Live.Items[2].ToolID != "call-1" {
+		t.Fatalf("tool boundary item mismatch: %+v", evs[2].Live.Items)
+	}
+	m2 := evs[3].Live.Items[3]
+	if m2.Text != "after-1 after-2" {
+		t.Fatalf("second coalesced message mismatch: %+v", m2)
+	}
+	if evs[4].State == nil || evs[4].State.Thinking == nil || *evs[4].State.Thinking != "low" {
+		t.Fatalf("config update lost after burst: %+v", evs[4].State)
+	}
+	if err := b.waitHandledCtx(t.Context(), 9); err != nil {
+		t.Fatalf("waitHandledCtx(9) failed: %v", err)
+	}
+}
