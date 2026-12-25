@@ -188,6 +188,7 @@ func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output
 type pendingDialog struct {
 	token       string
 	op          string
+	promptID    uint64
 	itemID      string
 	req         *rpcRequest
 	options     map[string]string // sanitized display label -> ACP optionId
@@ -196,7 +197,7 @@ type pendingDialog struct {
 
 func (b *binding) handleRPCEvent(ev rpcEvent) {
 	if ev.Request != nil {
-		b.handleReverseRequest(ev.Method, ev.Params, ev.Request)
+		b.handleReverseRequest(ev.Seq, ev.Method, ev.Params, ev.Request)
 		return
 	}
 	if ev.Method != "session/update" {
@@ -345,7 +346,7 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 	}
 }
 
-func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *rpcRequest) {
+func (b *binding) handleReverseRequest(evSeq uint64, method string, raw json.RawMessage, req *rpcRequest) {
 	if method != "session/request_permission" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -383,28 +384,27 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 		return
 	}
 
-	// Pass 1: validate raw optionId uniqueness and option kinds BEFORE filtering.
-	// Any optionId shared across entries (e.g., allow_once colliding with allow_always)
-	// is ambiguous and must never be selectable or auto-approved.
+	// Count raw optionIds before filtering so an allow_once sharing an ID with
+	// allow_always (or any other option) is never offered or auto-approved.
 	idCounts := make(map[string]int, len(p.Options))
-	malformedRaw := false
+	malformed := false
 	for _, opt := range p.Options {
-		if opt.OptionID == "" || strings.TrimSpace(opt.OptionID) == "" {
-			malformedRaw = true
+		if strings.TrimSpace(opt.OptionID) == "" {
+			malformed = true
 			continue
 		}
 		idCounts[opt.OptionID]++
 		if idCounts[opt.OptionID] > 1 {
-			malformedRaw = true
+			malformed = true
 		}
 		switch opt.Kind {
 		case "allow_once", "allow_always", "reject_once", "reject_always":
 		default:
-			malformedRaw = true
+			malformed = true
 		}
 	}
 
-	// Pass 2: strictly allow unique one-time options only (never allow_always / reject_always).
+	// Strictly allow unique one-time options only (never allow_always / reject_always).
 	var labels []string
 	optMap := make(map[string]string, len(p.Options))
 	var allowOnceID string
@@ -412,7 +412,7 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 	allowOnceIncluded := false
 	truncated := false
 	for _, opt := range p.Options {
-		if opt.OptionID == "" || strings.TrimSpace(opt.OptionID) == "" || idCounts[opt.OptionID] != 1 {
+		if idCounts[opt.OptionID] != 1 {
 			continue
 		}
 		var fallback string
@@ -452,7 +452,7 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 		return
 	}
 	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
-	canApproveOnce := allowOnceCount == 1 && !truncated && !malformedRaw && itemID != ""
+	canApproveOnce := allowOnceCount == 1 && !truncated && !malformed && itemID != ""
 	if !canApproveOnce {
 		allowOnceID = ""
 	}
@@ -486,8 +486,8 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 	approvalType := mapApprovalType(p.ToolCall.Kind)
 
 	b.mu.Lock()
-	op := b.proj.op
-	if b.closed || b.opPhase != opPromptActive || op == "" || len(b.dialogs) >= maxLiveDialogs {
+	op, promptID := b.proj.op, b.promptID
+	if !b.promptActiveLocked(op, promptID) || evSeq <= b.promptSeq || len(b.dialogs) >= maxLiveDialogs {
 		b.mu.Unlock()
 		cancelNow()
 		return
@@ -498,6 +498,7 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 	b.dialogs[token] = &pendingDialog{
 		token:       token,
 		op:          op,
+		promptID:    promptID,
 		itemID:      itemID,
 		req:         req,
 		options:     optMap,

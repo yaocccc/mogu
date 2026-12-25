@@ -305,6 +305,22 @@ func (c *client) configSeq() uint64 {
 	return c.configRecvSeq
 }
 
+func (c *client) recvSeqNow() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.recvSeq
+}
+
+func (c *client) isPending(id uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return false
+	}
+	_, ok := c.pending[id]
+	return ok
+}
+
 func (c *client) stop(err error) {
 	c.stopOnce.Do(func() {
 		c.mu.Lock()
@@ -395,8 +411,9 @@ func (c *client) Notify(ctx context.Context, method string, params any) (writeSt
 	}, nil)
 }
 
-// startCall runs check under the write gate and returns without waiting for the reply.
-func (c *client) startCall(ctx context.Context, method string, params any, check func() error) (writeStatus, uint64, <-chan rpcResponse, error) {
+// startCall runs check under the write gate with the allocated RPC id and
+// returns without waiting for the reply.
+func (c *client) startCall(ctx context.Context, method string, params any, check func(uint64) error) (writeStatus, uint64, <-chan rpcResponse, error) {
 	c.mu.Lock()
 	if c.err != nil {
 		err := c.err
@@ -425,7 +442,7 @@ func (c *client) startCall(ctx context.Context, method string, params any, check
 		if err := c.Err(); err != nil || check == nil {
 			return err
 		}
-		return check()
+		return check(id)
 	})
 	if err != nil {
 		c.mu.Lock()

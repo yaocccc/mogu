@@ -16,15 +16,6 @@ import (
 
 const closeRPCTimeout = 500 * time.Millisecond
 
-type opLifecycle uint8
-
-const (
-	opIdle         opLifecycle = iota // no active operation
-	opPreparing                       // applying/verifying settings before session/prompt write
-	opPromptActive                    // session/prompt written and active; eligible for permissions
-	opCancelling                      // stop/cancel or turn termination in progress; no approvals allowed
-)
-
 type binding struct {
 	d         *Driver
 	c         *client
@@ -39,14 +30,16 @@ type binding struct {
 	eventsDrained chan struct{}
 	pumpDone      chan struct{}
 
-	mu         sync.Mutex
-	closed     bool
-	opPhase    opLifecycle
-	proj       turnProjector
-	dialogs    map[string]*pendingDialog
-	nextDialog uint64
-	handledSeq uint64
-	handledCh  chan struct{}
+	mu          sync.Mutex
+	closed      bool
+	proj        turnProjector
+	promptID    uint64 // outbound session/prompt RPC id while active and not cancelled
+	promptSeq   uint64 // client recvSeq right before session/prompt write
+	opCancelled bool
+	dialogs     map[string]*pendingDialog
+	nextDialog  uint64
+	handledSeq  uint64
+	handledCh   chan struct{}
 
 	turnWG    sync.WaitGroup
 	closeOnce sync.Once
@@ -365,21 +358,18 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		b.mu.Unlock()
 		return notWritten(driver.ErrClosed)
 	}
-	if b.opPhase != opIdle || b.proj.op != "" || len(b.dialogs) > 0 {
+	if b.proj.op != "" || len(b.dialogs) > 0 {
 		b.mu.Unlock()
 		return notWritten(driver.ErrBusy)
 	}
 	b.proj = proj
-	b.opPhase = opPreparing
+	b.promptID = 0
+	b.promptSeq = 0
+	b.opCancelled = false
 	b.turnWG.Add(1)
 	b.mu.Unlock()
 
 	rollback := func() {
-		b.mu.Lock()
-		if b.proj.op == op {
-			b.opPhase = opCancelling
-		}
-		b.mu.Unlock()
 		b.cancelDialogsForOp(op, true)
 		b.finishActiveOp(op)
 		b.turnWG.Done()
@@ -400,16 +390,16 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		}
 	}
 
-	// Transition opPreparing -> opPromptActive inside the write gate right
-	// before session/prompt is written so pre-prompt requests during
-	// set_config_option are never approved while immediate post-write
-	// permissions see opPromptActive with no race window.
+	// Record promptID and the current wire recvSeq inside the write gate right
+	// before session/prompt hits stdin so any permission received before the
+	// write (ev.Seq <= promptSeq) or after the prompt reply clears c.pending
+	// can never be attributed to this turn.
 	st, _, respCh, err := b.c.startCall(ctx, "session/prompt", map[string]any{
 		"sessionId": b.sessionID,
 		"prompt": []map[string]string{
 			{"type": "text", "text": in.Text},
 		},
-	}, func() error {
+	}, func(id uint64) error {
 		if err := b.verifySettings(actualModel, actualThinking); err != nil {
 			return err
 		}
@@ -418,10 +408,11 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		if b.closed || b.c.Err() != nil {
 			return driver.ErrClosed
 		}
-		if b.proj.op != op || b.opPhase != opPreparing {
+		if b.proj.op != op || b.opCancelled {
 			return context.Canceled
 		}
-		b.opPhase = opPromptActive
+		b.promptID = id
+		b.promptSeq = b.c.recvSeqNow()
 		return nil
 	})
 	if err != nil {
@@ -444,19 +435,7 @@ func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan
 	var res rpcResponse
 	select {
 	case res = <-respCh:
-		// Fence new and in-flight approvals immediately once session/prompt
-		// has returned, before draining trailing display updates.
-		b.mu.Lock()
-		if b.proj.op == op {
-			b.opPhase = opCancelling
-		}
-		b.mu.Unlock()
 	case <-b.closingCh:
-		b.mu.Lock()
-		if b.proj.op == op {
-			b.opPhase = opCancelling
-		}
-		b.mu.Unlock()
 		b.cancelDialogsForOp(op, false)
 		b.finishActiveOp(op)
 		done <- driver.RequestOutcome{
@@ -521,9 +500,15 @@ func (b *binding) finishActiveOp(op string) bool {
 	emitted := b.proj.emitted
 	if b.proj.op == op {
 		b.proj = turnProjector{}
-		b.opPhase = opIdle
+		b.promptID = 0
+		b.promptSeq = 0
+		b.opCancelled = false
 	}
 	return emitted
+}
+
+func (b *binding) promptActiveLocked(op string, promptID uint64) bool {
+	return !b.closed && op != "" && b.proj.op == op && promptID != 0 && b.promptID == promptID && b.c.isPending(promptID)
 }
 
 func mapStopReason(reason string) driver.TurnOutcome {
@@ -574,12 +559,13 @@ func (b *binding) stopScoped(ctx context.Context, operation, turn string, target
 		b.mu.Unlock()
 		return nil
 	}
-	phase := b.opPhase
-	b.opPhase = opCancelling
+	hadPrompt := b.promptID != 0
+	b.promptID = 0
+	b.opCancelled = true
 	b.mu.Unlock()
 
 	b.cancelDialogsForOp(op, true)
-	if phase == opPreparing {
+	if !hadPrompt {
 		return nil
 	}
 	_, err := b.c.Notify(ctx, "session/cancel", map[string]string{"sessionId": b.sessionID})
@@ -595,7 +581,7 @@ func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
 	if b.closed || b.c.Err() != nil {
 		return false, driver.ErrClosed
 	}
-	return b.opPhase == opIdle && b.proj.op == "" && len(b.dialogs) == 0, nil
+	return b.proj.op == "" && len(b.dialogs) == 0, nil
 }
 
 func (b *binding) BackgroundIdle(ctx context.Context) (bool, error) {
@@ -650,7 +636,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		b.mu.Unlock()
 		return driver.ErrNotFound
 	}
-	if !a.Cancelled && (b.opPhase != opPromptActive || b.proj.op != p.op) {
+	if !a.Cancelled && !b.promptActiveLocked(p.op, p.promptID) {
 		b.mu.Unlock()
 		return driver.ErrNotFound
 	}
@@ -688,7 +674,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		if b.closed || b.c.Err() != nil {
 			return driver.ErrClosed
 		}
-		if !a.Cancelled && (b.opPhase != opPromptActive || b.proj.op != p.op) {
+		if !a.Cancelled && !b.promptActiveLocked(p.op, p.promptID) {
 			return driver.ErrNotFound
 		}
 		if b.dialogs[a.ID] != p {

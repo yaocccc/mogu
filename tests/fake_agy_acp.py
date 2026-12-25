@@ -293,6 +293,7 @@ class FakeACPAgent:
         self.session_id = ""
         self.next_rev_id = 1
         self.pending_rev: dict[str, tuple[threading.Event, dict]] = {}
+        self.rev_meta: dict[str, dict] = {}
         self.cancel_event = threading.Event()
         self.trace_path = os.environ.get("FAKE_AGY_TRACE_FILE", "")
         if self.trace_path:
@@ -314,14 +315,21 @@ class FakeACPAgent:
     def notify(self, method: str, params: dict):
         self.send({"jsonrpc": "2.0", "method": method, "params": params})
 
-    def reverse_call(self, method: str, params: dict, timeout: float = 15.0) -> dict | None:
+    def _send_reverse(self, method: str, params: dict) -> tuple[str, threading.Event, dict]:
         with self.state_lock:
             req_id = f"srv-{self.next_rev_id}"
             self.next_rev_id += 1
             ev = threading.Event()
             holder: dict = {}
             self.pending_rev[req_id] = (ev, holder)
+            tool_call = params.get("toolCall") if isinstance(params, dict) else None
+            tool_call_id = tool_call.get("toolCallId", "") if isinstance(tool_call, dict) else ""
+            self.rev_meta[req_id] = {"method": method, "toolCallId": tool_call_id}
         self.send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+        return req_id, ev, holder
+
+    def reverse_call(self, method: str, params: dict, timeout: float = 15.0) -> dict | None:
+        req_id, ev, holder = self._send_reverse(method, params)
         if not ev.wait(timeout):
             with self.state_lock:
                 self.pending_rev.pop(req_id, None)
@@ -400,11 +408,26 @@ class FakeACPAgent:
         }
 
     def handle_message(self, msg: dict):
-        # Response to one of our reverse requests.
+        # Response to one of our reverse requests. Always record every raw wire
+        # reply in arrival order (including duplicate or unexpected replies).
         if "method" not in msg and "id" in msg:
             req_id = str(msg["id"])
             with self.state_lock:
+                meta = dict(self.rev_meta.get(req_id, {}))
                 entry = self.pending_rev.pop(req_id, None)
+            res = msg.get("result") if isinstance(msg.get("result"), dict) else {}
+            oc = res.get("outcome") if isinstance(res.get("outcome"), dict) else {}
+            err_obj = msg.get("error") if isinstance(msg.get("error"), dict) else None
+            self._trace({
+                "event": "rev_reply",
+                "id": req_id,
+                "method": meta.get("method", ""),
+                "toolCallId": meta.get("toolCallId", ""),
+                "duplicate": entry is None,
+                "outcome": oc.get("outcome", ""),
+                "optionId": oc.get("optionId", ""),
+                "errorCode": err_obj.get("code", 0) if err_obj else 0,
+            })
             if entry is not None:
                 ev, holder = entry
                 holder.update(msg)
@@ -502,34 +525,33 @@ class FakeACPAgent:
                 # Mutated server state, intentionally omit response to simulate
                 # an uncertain RPC timeout after stdin write.
                 return
-            if os.environ.get("FAKE_AGY_PERM_DURING_SET_CONFIG") == "1" and cfg_id == "model":
+            perm_mode = os.environ.get("FAKE_AGY_PERM_DURING_SET_CONFIG", "")
+            if perm_mode in ("1", "nonblocking") and cfg_id == "model":
                 # Emit a permission request BEFORE session/prompt is sent (during model switch).
-                # Run on a worker thread so serve() stays free to read the client's reply.
                 sid = params.get("sessionId", self.session_id)
-                def finish_set_config():
-                    resp = self.reverse_call(
-                        "session/request_permission",
-                        {
-                            "sessionId": sid,
-                            "toolCall": {
-                                "toolCallId": "perm-pre-prompt",
-                                "title": "Run pre-prompt command",
-                                "kind": "execute",
-                                "rawInput": {"command": "echo premature"},
-                            },
-                            "options": [
-                                {"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"},
-                                {"optionId": "opt-reject-once", "name": "Reject once", "kind": "reject_once"},
-                            ],
-                        },
-                    )
-                    oc = ((resp or {}).get("result") or {}).get("outcome") or {}
-                    self._trace({
-                        "event": "perm_reply",
+                perm_params = {
+                    "sessionId": sid,
+                    "toolCall": {
                         "toolCallId": "perm-pre-prompt",
-                        "outcome": oc.get("outcome", ""),
-                        "optionId": oc.get("optionId", ""),
-                    })
+                        "title": "Run pre-prompt command",
+                        "kind": "execute",
+                        "rawInput": {"command": "echo premature"},
+                    },
+                    "options": [
+                        {"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "opt-reject-once", "name": "Reject once", "kind": "reject_once"},
+                    ],
+                }
+                if perm_mode == "nonblocking":
+                    # Scene A: emit a large valid permission request and immediately
+                    # return set_config_option without waiting for the permission reply.
+                    perm_params["toolCall"]["rawInput"]["payload"] = "x" * (256 * 1024)
+                    self._send_reverse("session/request_permission", perm_params)
+                    self.send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": self._config_options()}})
+                    return
+                # Blocking mode: run on a worker thread so serve() stays free to read the client's reply.
+                def finish_set_config():
+                    self.reverse_call("session/request_permission", perm_params)
                     self.send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": self._config_options()}})
                 threading.Thread(target=finish_set_config, daemon=True).start()
                 return
@@ -639,12 +661,6 @@ class FakeACPAgent:
                     oc = (resp["result"] or {}).get("outcome") or {}
                     outcome = oc.get("outcome", "")
                     opt_id = oc.get("optionId", "")
-                self._trace({
-                    "event": "perm_reply",
-                    "toolCallId": call_id,
-                    "outcome": outcome,
-                    "optionId": opt_id,
-                })
                 return f"{outcome}:{opt_id}"
 
             if text.startswith("perm-seq:"):

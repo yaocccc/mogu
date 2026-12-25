@@ -105,27 +105,18 @@ func (d trustDirectory) trustedFor(stateDir, scope string) bool {
 	if err != nil {
 		return false
 	}
-	if scope == "" {
-		return cfg.TrustAll || slices.Contains(cfg.TrustedDirectories, d.path) && d.current()
+	trustAll, dirs := cfg.TrustAll, cfg.TrustedDirectories
+	if scope != "" {
+		bt := cfg.BackendTrust[scope]
+		trustAll, dirs = bt.TrustAll, bt.TrustedDirectories
 	}
-	bt, ok := cfg.BackendTrust[scope]
-	if !ok {
-		return false
-	}
-	return bt.TrustAll || slices.Contains(bt.TrustedDirectories, d.path) && d.current() && d.scope == scope
+	return trustAll || d.scope == scope && slices.Contains(dirs, d.path) && d.current()
 }
 
 func equalBackendTrust(a, b map[string]BackendTrustConfig) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, va := range a {
-		vb, ok := b[k]
-		if !ok || va.TrustAll != vb.TrustAll || !slices.Equal(va.TrustedDirectories, vb.TrustedDirectories) {
-			return false
-		}
-	}
-	return true
+	return maps.EqualFunc(a, b, func(x, y BackendTrustConfig) bool {
+		return x.TrustAll == y.TrustAll && slices.Equal(x.TrustedDirectories, y.TrustedDirectories)
+	})
 }
 
 // Add only the directory for this trust scope, preserving explicit empty lists,
@@ -137,30 +128,33 @@ func (d trustDirectory) save(stateDir string) error {
 		return errors.New("invalid trust directory")
 	}
 	return withLockedConfig(stateDir, func(path string, data []byte, cfg FileConfig) error {
+		key := "trustedDirectories"
+		wantDirs := cfg.TrustedDirectories
+		wantScoped := cfg.BackendTrust
+		var val any
 		if d.scope == "" {
 			if slices.Contains(cfg.TrustedDirectories, d.path) {
 				return nil
 			}
-			dirs := append(slices.Clone(cfg.TrustedDirectories), d.path)
-			return writeConfigField(path, data, "trustedDirectories", dirs, func(check FileConfig) bool {
-				return check.TrustAll == cfg.TrustAll && slices.Equal(check.TrustedDirectories, dirs) &&
-					equalBackendTrust(check.BackendTrust, cfg.BackendTrust) && d.current()
-			})
+			wantDirs = append(slices.Clone(cfg.TrustedDirectories), d.path)
+			val = wantDirs
+		} else {
+			prev := cfg.BackendTrust[d.scope]
+			if slices.Contains(prev.TrustedDirectories, d.path) {
+				return nil
+			}
+			key = "backendTrust"
+			wantScoped = maps.Clone(cfg.BackendTrust)
+			if wantScoped == nil {
+				wantScoped = map[string]BackendTrustConfig{}
+			}
+			prev.TrustedDirectories = append(slices.Clone(prev.TrustedDirectories), d.path)
+			wantScoped[d.scope] = prev
+			val = wantScoped
 		}
-		prev := cfg.BackendTrust[d.scope]
-		if slices.Contains(prev.TrustedDirectories, d.path) {
-			return nil
-		}
-		dirs := append(slices.Clone(prev.TrustedDirectories), d.path)
-		updated := maps.Clone(cfg.BackendTrust)
-		if updated == nil {
-			updated = map[string]BackendTrustConfig{}
-		}
-		prev.TrustedDirectories = dirs
-		updated[d.scope] = prev
-		return writeConfigField(path, data, "backendTrust", updated, func(check FileConfig) bool {
-			return check.TrustAll == cfg.TrustAll && slices.Equal(check.TrustedDirectories, cfg.TrustedDirectories) &&
-				equalBackendTrust(check.BackendTrust, updated) && d.current()
+		return writeConfigField(path, data, key, val, func(check FileConfig) bool {
+			return check.TrustAll == cfg.TrustAll && slices.Equal(check.TrustedDirectories, wantDirs) &&
+				equalBackendTrust(check.BackendTrust, wantScoped) && d.current()
 		})
 	})
 }
