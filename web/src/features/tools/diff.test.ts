@@ -38,6 +38,10 @@ describe('lineDiff', () => {
     const rows = trimContext(lineDiff(old, old.replace('l10', 'L10')), 2)
     expect(kinds(rows)).toEqual(['@…', ' l8', ' l9', '-l10', '+L10', ' l11', ' l12', '@…'])
   })
+
+  it('orders removals before additions on duplicate lines', () => {
+    expect(kinds(lineDiff('a\nb\na\nc', 'a\nx\na\nb\nc'))).toEqual([' a', '-b', '+x', ' a', '+b', ' c'])
+  })
 })
 
 describe('changeOf', () => {

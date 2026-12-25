@@ -1,9 +1,5 @@
-<script lang="ts">
-export { layoutTranscript } from './blocks'
-</script>
-
 <script setup lang="ts">
-import { layoutTranscript, type Block, type TranscriptLayout } from './blocks'
+import { buildBlocks, type Block, type BlockLayout } from './blocks'
 import { narrow } from '@/lib/media'
 import { computed, watch } from 'vue'
 import { COLUMN_CLASS, type TranscriptProps } from '@/ext'
@@ -43,10 +39,10 @@ const pending = computed(() => tab.value?.firstEcho?.text ?? tab.value?.pending 
 // A new snapshot can carry replacements in the same raw items array.
 const transcript = computed(() => ({ items: props.items ?? [], itemBase: tab.value?.snapshot?.itemBase ?? 0 }))
 const refreshing = useLiveTail(tab, transcript)
-const layout = computed<TranscriptLayout>((previous) => {
+const layout = computed<BlockLayout>((previous) => {
   const { items, itemBase } = transcript.value
   const visible = refreshing.value ? [...items.slice(0, -1), refreshing.value.item] : items
-  return layoutTranscript(visible, previous, { thinking: ui.showThinking, itemBase })
+  return buildBlocks(visible, previous, { thinking: ui.showThinking, itemBase })
 })
 const blocks = computed(() => layout.value.blocks)
 

@@ -1,6 +1,4 @@
-import { computed, nextTick, markRaw, reactive, shallowReactive, shallowRef, toRaw, watch } from 'vue'
-import { firstUserLine, tabMeta, tabSnapshotRefs } from './tabMeta'
-export { tabMeta } from './tabMeta'
+import { computed, nextTick, markRaw, reactive, shallowReactive, watch } from 'vue'
 import { ActiveCache, activity, lookupActive } from './activeCache'
 import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
@@ -205,18 +203,13 @@ const tabs = () => sessions.tabs
 export const getTab = lookup(tabs, tab => tab.id)
 export const tabBySession = lookup(tabs, tab => tab.session || undefined)
 export const tabByLogicalId = lookup(tabs, tab => tab.logicalId)
+export const tabMeta = (tab?: Tab | null): SessionMeta | null => tab?.snapshot?.meta ?? null
 
 /** Resolves a tab's live daemon entry by logical ID or active/summary handle. */
 export function tabLive(tab: Pick<Tab, 'logicalId' | 'session' | 'summary'>): SessionInfo | undefined {
   if (tab.logicalId) return liveByLogicalId(tab.logicalId)
   const session = tab.summary?.session || tab.session
   return session ? liveSession(session) : undefined
-}
-
-function actionKeyPart(v?: string): string {
-  if (v === undefined) return '-'
-  const safe = v.includes('\0') || v.includes('%') ? v.replace(/[\0%]/g, c => (c === '\0' ? '%00' : '%25')) : v
-  return `${safe.length}#${safe}`
 }
 
 // Actions belong to the subscribed native owner, never the model staged for
@@ -230,9 +223,8 @@ export function sessionAction(tab: Tab | null | undefined, name: keyof SessionAc
   if (meta.logicalId && tab.logicalId && meta.logicalId !== tab.logicalId) return
   if (name === 'commands' && meta.phase !== 'live') return
   if (name === 'compactInstructions' && meta.actions?.compact !== true) return
-  const epoch = meta.bindingEpoch ?? 0
-  const target = { bindingEpoch: epoch, phase: meta.phase }
-  const key = `${connection.generation}:${tab.actionVersions?.[name] ?? '-'}:${epoch}:${actionKeyPart(meta.phase)}:${actionKeyPart(tab.id)}:${actionKeyPart(tab.session)}:${actionKeyPart(tab.logicalId)}:${actionKeyPart(meta.logicalId)}:${actionKeyPart(meta.source)}`
+  const target = { bindingEpoch: meta.bindingEpoch ?? 0, phase: meta.phase }
+  const key = JSON.stringify([connection.generation, tab.actionVersions?.[name], tab.id, tab.session, tab.logicalId, meta.logicalId, meta.source, target])
   return { key, params: { session: tab.session, target } }
 }
 
@@ -272,8 +264,7 @@ function directTabTitle(tab: Tab): string {
   const live = tabLive(tab)
   const name = liveTitle(tabMeta(tab)) || liveTitle(live || tab.summary)
   if (name) return name
-  const refs = tabSnapshotRefs.get(toRaw(tab))
-  const first = refs ? refs.firstUser.value : (!tab.snapshot?.itemBase && tab.snapshot?.items.find(i => i.role === 'user')?.text || '')
+  const first = !tab.snapshot?.itemBase && tab.snapshot?.items.find(i => i.role === 'user')?.text
   return (first || tab.firstEcho?.text || tab.pending || '').slice(0, 80)
 }
 
@@ -336,24 +327,13 @@ function transcriptEnd(s: Snapshot | null): number {
 // ---- views ----
 
 function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
-  const { snapshot: initSnap = null, ...rest } = init
-  let snap: Snapshot | null = initSnap
-  const metaRef = shallowRef<SessionMeta | null>(initSnap?.meta ?? null)
-  const firstUserRef = shallowRef<string>(firstUserLine(initSnap))
-  const rawTab: Tab = {
+  sessions.tabs.push({
     id: localId('tab'),
     session: '',
     file: '',
     cwd: '',
     phase: 'draft',
-    get snapshot() { return snap },
-    set snapshot(s: Snapshot | null) {
-      snap = s
-      const m = s?.meta ?? null
-      if (metaRef.value !== m) metaRef.value = m
-      const u = firstUserLine(s)
-      if (firstUserRef.value !== u) firstUserRef.value = u
-    },
+    snapshot: null,
     draft: saved?.draft ?? '',
     handoff: saved?.handoff || undefined,
     pending: '',
@@ -362,10 +342,8 @@ function addTab(init: Partial<Tab>, saved?: SavedDraft): Tab {
     staged: saved?.staged ?? {},
     receipt: saved?.receipt,
 
-    ...rest,
-  }
-  tabSnapshotRefs.set(rawTab, { meta: metaRef, firstUser: firstUserRef })
-  sessions.tabs.push(rawTab)
+    ...init,
+  })
   return sessions.tabs.at(-1)!
 }
 

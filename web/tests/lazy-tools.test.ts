@@ -4,11 +4,12 @@ import { markRaw } from 'vue'
 import { install as tools } from '@/features/tools'
 import { install as inspector } from '@/features/inspector'
 import { install as plugins } from '@/features/plugins'
+import { toolParent } from '@/features/plugins/toolView'
 import ToolGroup from '@/features/transcript/ToolGroup.vue'
 import { Methods, type Item } from '@/protocol/types'
 import * as transport from '@/stores/connection'
 import { activeTab, sessions, type Tab } from '@/stores/sessions'
-import { historyViewport } from '@/stores/sessionHistory'
+import { currentTool, historyViewport } from '@/stores/sessionHistory'
 import { closeInspector, ui } from '@/stores/ui'
 import { flush, snapshot } from './helpers'
 
@@ -266,5 +267,18 @@ describe('tools in a lazy window', () => {
     expect(remounted('bash')).toBe('make check · ok')
     expect(call).toHaveBeenCalledTimes(2)
     again.unmount()
+  })
+
+  it('tracks currentTool and toolParent across updates, prepended pages, and duplicate IDs', () => {
+    const initial: Item = { id: 'tool:1', role: 'tool', toolName: 'bash', text: 'v1' }
+    const tab = { id: 't', session: 's', snapshot: markRaw(snapshot('s', 1, [{ id: 'u1', role: 'user', text: 'hi' }, initial])) } as Tab
+    expect(currentTool(tab, initial).text).toBe('v1')
+    tab.snapshot = markRaw({ ...tab.snapshot!, revision: 2, items: [tab.snapshot!.items[0], { ...initial, text: 'v2' }] })
+    expect(currentTool(tab, initial).text).toBe('v2')
+    tab.snapshot = markRaw({ ...tab.snapshot!, revision: 3, itemBase: 0, items: [{ id: 'u0', role: 'user', text: 'old' }, ...tab.snapshot!.items] })
+    expect(currentTool(tab, initial).text).toBe('v2')
+    expect(toolParent(tab, 'tool:1')?.text).toBe('v2')
+    tab.snapshot = markRaw({ ...tab.snapshot!, revision: 4, items: [...tab.snapshot!.items, { id: 'tool:1', role: 'tool', toolName: 'bash', text: 'dup' }] })
+    expect(toolParent(tab, 'tool:1')).toBeUndefined()
   })
 })

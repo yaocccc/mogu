@@ -65,6 +65,7 @@ describe('opt-in local file references', () => {
       'javascript:foo.png', 'data:text/html,foo.png', 'custom:/x.jpg', 'example.com/a.png', 'C:\\a.png',
       'a.txt', 'foo.png.exe', 'a.png?q=b.png', 'a.html#foo.png', 'tmp/%2e%2e/x.png', '%2f%2fevil/a.png',
       '%2ehidden.png', 'a%00.html', '%252e%252e/foo.png', '%FF.png', 'file:///tmp/../x.png',
+      'internal/daemon/handle.go', 'v1.2.3', '100.0%', 'config.json', 'index.sqlite',
     ]
     for (const path of invalid) {
       const root = render(`${path} \`${path}\` [label](${path}) ![alt](${path})`)

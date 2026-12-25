@@ -1576,7 +1576,7 @@ describe('session.editor and the model panel', () => {
     const env = await setup()
     const tab = await liveTab(env, 'h8')
     mountComposer(env, tab)
-    env.sock().event('session.editor', { session: 'h8', text: 'from extension' })
+    env.sock().event('session.editor', { session: 'h8', text: '\x1b[31mfrom extension\x1b[0m\u202e' })
     await flush(10)
     expect(env.store.getTab(tab.id)!.draft).toBe('from extension')
   })

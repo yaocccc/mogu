@@ -111,38 +111,15 @@ export function lineDiff(oldText: string, newText: string): DiffRow[] {
   } else {
     const n = midA.length
     const m = midB.length
-    // Intern lines to integer IDs and flatten the DP table so the O(n*m) loop
-    // compares integers in contiguous memory instead of strings across n+1 arrays.
-    const ids = new Map<string, number>()
-    let nextId = 1
-    const aIds = new Int32Array(n)
-    for (let i = 0; i < n; i++) {
-      const s = midA[i]
-      let id = ids.get(s)
-      if (id === undefined) {
-        id = nextId++
-        ids.set(s, id)
-      }
-      aIds[i] = id
-    }
-    const bIds = new Int32Array(m)
-    for (let j = 0; j < m; j++) {
-      const s = midB[j]
-      let id = ids.get(s)
-      if (id === undefined) {
-        id = nextId++
-        ids.set(s, id)
-      }
-      bIds[j] = id
-    }
+    // lcs[i * cols + j]: length of the LCS of midA[i:] and midB[j:].
     const cols = m + 1
     const lcs = new Uint32Array((n + 1) * cols)
     for (let i = n - 1; i >= 0; i--) {
-      const aId = aIds[i]
+      const lineA = midA[i]
       const row = i * cols
       const below = row + cols
       for (let j = m - 1; j >= 0; j--) {
-        if (aId === bIds[j]) {
+        if (lineA === midB[j]) {
           lcs[row + j] = lcs[below + j + 1] + 1
         } else {
           const down = lcs[below + j]
@@ -154,7 +131,7 @@ export function lineDiff(oldText: string, newText: string): DiffRow[] {
     let i = 0
     let j = 0
     while (i < n || j < m) {
-      if (i < n && j < m && aIds[i] === bIds[j]) {
+      if (i < n && j < m && midA[i] === midB[j]) {
         ctx(midA[i])
         i++
         j++
