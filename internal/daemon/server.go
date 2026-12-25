@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -226,6 +227,16 @@ func (s *Server) Close() error {
 	mcpErr := s.mcp.close()
 	s.wg.Wait()
 	s.scanner.Close()
+	var driversErr error
+	if s.backends != nil {
+		for _, i := range s.backends.Instances() {
+			if c, ok := i.Driver.(io.Closer); ok {
+				if e := c.Close(); e != nil {
+					driversErr = errors.Join(driversErr, e)
+				}
+			}
+		}
+	}
 	var writersErr error
 	for w := range s.routeCleanup {
 		if e := w.Close(); e != nil {
@@ -240,7 +251,7 @@ func (s *Server) Close() error {
 	s.removeProjectsTemp()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return errors.Join(indexErr, writersErr, mcpErr, s.cleanupErr)
+	return errors.Join(indexErr, writersErr, driversErr, mcpErr, s.cleanupErr)
 }
 
 // ServeHTTP is the public (TCP) listener: health, paired-device WebSockets

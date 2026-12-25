@@ -111,10 +111,6 @@ func (d *Driver) verifyUsageScope() error {
 	return nil
 }
 
-func (d *Driver) usageEnv() []string {
-	return setEnvVar(d.commandEnv(), "AGY_CLI_DISABLE_AUTO_UPDATE", "true")
-}
-
 func (d *Driver) runUsageCommand(ctx context.Context) ([]byte, error) {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
@@ -123,7 +119,7 @@ func (d *Driver) runUsageCommand(ctx context.Context) ([]byte, error) {
 	if err := procutil.SetGroupCancel(cmd, usageWaitDelay); err != nil {
 		return nil, fmt.Errorf("%w: agy usage process group unavailable", driver.ErrUnavailable)
 	}
-	cmd.Env = d.usageEnv()
+	cmd.Env = d.commandEnv()
 	stdout := &limitedBuffer{max: maxUsageOutputSize, onOverflow: cancelRun}
 	cmd.Stdout = stdout
 	// Leave Stdin and Stderr nil so os/exec connects them directly to os.DevNull.

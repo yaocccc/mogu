@@ -227,27 +227,22 @@ func TestModelsCacheDeepCloneCoalesceAndCancel(t *testing.T) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	countFile, bin := filepath.Join(base, "invocations"), filepath.Join(base, "fake-models")
-	script := "#!/usr/bin/env python3\nimport os, sys, time\nopen(os.environ['COUNT_FILE'], 'a').write('1\\n')\ntime.sleep(0.05)\nsys.stdout.write('gemini-4-neon-low   Gemini 4 Neon (Low)\\ngemini-4-neon-high  Gemini 4 Neon (High)\\n')\n"
+	countFile, envFile, bin := filepath.Join(base, "invocations"), filepath.Join(base, "env"), filepath.Join(base, "fake-models")
+	script := "#!/usr/bin/env python3\nimport os, sys, time\nopen(os.environ['COUNT_FILE'], 'a').write('1\\n')\nopen(os.environ['ENV_FILE'], 'w').write(os.environ.get('AGY_CLI_DISABLE_AUTO_UPDATE', ''))\ntime.sleep(0.08)\nsys.stdout.write('gemini-4-neon-low   Gemini 4 Neon (Low)\\ngemini-4-neon-high  Gemini 4 Neon (High)\\ngemini-4-flash      Gemini 4 Flash\\n')\n"
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("COUNT_FILE", countFile)
+	t.Setenv("ENV_FILE", envFile)
 	d, err := New(Config{Bin: bin, Root: root})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = d.Close() })
 
-	// A caller waiting on an occupied refresh gate unblocks promptly on ctx deadline.
-	d.modelsGate <- struct{}{}
-	shortCtx, cancelShort := context.WithTimeout(t.Context(), 15*time.Millisecond)
-	defer cancelShort()
-	if _, err := d.Models(shortCtx, ""); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("waiting caller got %v want DeadlineExceeded", err)
-	}
-	<-d.modelsGate
-
-	// Concurrent cold callers serialize behind the cache so `agy models` runs once.
+	// Concurrent cold callers (including one short-timeout caller that gives up
+	// early) share a single flight without killing the subprocess for surviving
+	// callers, and coalesce into exactly 1 invocation.
 	var wg sync.WaitGroup
 	var okCount atomic.Int32
 	results := make([][]driver.RouteModel, 4)
@@ -262,6 +257,20 @@ func TestModelsCacheDeepCloneCoalesceAndCancel(t *testing.T) {
 			okCount.Add(1)
 		})
 	}
+	// Wait until the shared flight is active before attaching the short-timeout caller.
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(time.Millisecond) {
+		d.modelsMu.Lock()
+		active := d.modelsFlight != nil
+		d.modelsMu.Unlock()
+		if active || time.Now().After(deadline) {
+			break
+		}
+	}
+	shortCtx, cancelShort := context.WithTimeout(t.Context(), 15*time.Millisecond)
+	defer cancelShort()
+	if _, err := d.Models(shortCtx, ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("short caller got %v want DeadlineExceeded", err)
+	}
 	wg.Wait()
 	if okCount.Load() != 4 {
 		t.Fatalf("expected 4 succeeding callers, got %d", okCount.Load())
@@ -269,6 +278,9 @@ func TestModelsCacheDeepCloneCoalesceAndCancel(t *testing.T) {
 	rawCount, err := os.ReadFile(countFile)
 	if err != nil || strings.Count(string(rawCount), "1\n") != 1 {
 		t.Fatalf("expected 1 coalesced invocation, got %q (err=%v)", rawCount, err)
+	}
+	if gotEnv, err := os.ReadFile(envFile); err != nil || string(gotEnv) != "true" {
+		t.Fatalf("AGY_CLI_DISABLE_AUTO_UPDATE = %q (err=%v), want true", gotEnv, err)
 	}
 
 	// Mutating returned Thinking slice must not corrupt cached copy or sibling results.
@@ -278,5 +290,133 @@ func TestModelsCacheDeepCloneCoalesceAndCancel(t *testing.T) {
 	}
 	if cached, err := d.Models(t.Context(), ""); err != nil || !slices.Equal(cached[0].Thinking, []string{"low", "high"}) {
 		t.Fatalf("cache was corrupted by caller mutation: %+v err=%v", cached, err)
+	}
+}
+
+func TestModelsSWRSettingsLiveUpdateOverflowAndClose(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	genFile, gateFile, bin := filepath.Join(base, "gen"), filepath.Join(base, "gate"), filepath.Join(base, "fake-models-swr")
+	if err := os.WriteFile(genFile, []byte("v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/usr/bin/env python3
+import os, sys, time
+while os.path.exists(os.environ['GATE_FILE']):
+    time.sleep(0.01)
+gen = open(os.environ['GEN_FILE']).read().strip()
+if gen == 'overflow':
+    sys.stdout.write('a' * (5 * 1024 * 1024))
+    sys.stdout.flush()
+    sys.exit(0)
+sys.stdout.write(f"gemini-{gen}\tGemini {gen}\ngemini-alt\tGemini Alt\n")
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GEN_FILE", genFile)
+	t.Setenv("GATE_FILE", gateFile)
+
+	d, err := New(Config{Bin: bin, Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Initial cold load populates cache.
+	rows, err := d.Models(t.Context(), "")
+	if err != nil || len(rows) != 2 || rows[0].ID != "gemini-v1" || rows[0].Default || rows[1].Default {
+		t.Fatalf("cold models = %+v err=%v", rows, err)
+	}
+
+	// 2. Editing settings.json updates Default immediately on cache hit without respawning agy models.
+	settingsPath := filepath.Join(root, "settings.json")
+	if err := os.WriteFile(settingsPath, []byte(`{"model":"gemini-alt"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(genFile, []byte("v2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = d.Models(t.Context(), "")
+	if err != nil || rows[0].ID != "gemini-v1" || !rows[1].Default {
+		t.Fatalf("settings.json edit not reflected on cache hit: %+v err=%v", rows, err)
+	}
+	if err := os.Remove(settingsPath); err != nil {
+		t.Fatal(err)
+	}
+	rows, err = d.Models(t.Context(), "")
+	if err != nil || rows[0].Default || rows[1].Default {
+		t.Fatalf("settings.json removal not reflected on cache hit: %+v err=%v", rows, err)
+	}
+
+	// 3. Stale-While-Revalidate returns cached rows immediately even while background refresh is blocked.
+	if err := os.WriteFile(gateFile, []byte("hold"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.modelsMu.Lock()
+	d.cachedModelsAt = time.Now().Add(-(modelsFreshTTL + time.Minute))
+	d.modelsMu.Unlock()
+
+	start := time.Now()
+	swrRows, err := d.Models(t.Context(), "")
+	if err != nil || len(swrRows) != 2 || swrRows[0].ID != "gemini-v1" {
+		t.Fatalf("SWR hit = %+v err=%v", swrRows, err)
+	}
+	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
+		t.Fatalf("SWR blocked caller for %v", elapsed)
+	}
+	// Release gate and wait for background refresh to publish v2.
+	if err := os.Remove(gateFile); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		got, err := d.Models(t.Context(), "")
+		if err == nil && len(got) == 2 && got[0].ID == "gemini-v2" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("background SWR refresh did not update cache: %+v err=%v", got, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// 4. Close cancels an active background SWR refresh cleanly without leaking.
+	if err := os.WriteFile(gateFile, []byte("hold"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.modelsMu.Lock()
+	d.cachedModelsAt = time.Now().Add(-(modelsFreshTTL + time.Minute))
+	d.modelsMu.Unlock()
+	if _, err := d.Models(t.Context(), ""); err != nil {
+		t.Fatalf("SWR trigger before Close failed: %v", err)
+	}
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- d.Close() }()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Driver.Close hung waiting for blocked SWR refresh")
+	}
+
+	// 5. Oversized stdout (>4 MiB) is cancelled and rejected with ErrUnavailable.
+	if err := os.Remove(gateFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(genFile, []byte("overflow"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d2, err := New(Config{Bin: bin, Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d2.Close()
+	if _, err := d2.Models(t.Context(), ""); !errors.Is(err, driver.ErrUnavailable) {
+		t.Fatalf("overflow expected ErrUnavailable, got %v", err)
 	}
 }

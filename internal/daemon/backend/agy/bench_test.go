@@ -109,6 +109,7 @@ func BenchmarkDriverModelsWarmCache(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	b.Cleanup(func() { _ = d.Close() })
 	if _, err := d.Models(b.Context(), ""); err != nil {
 		b.Fatal(err)
 	}
