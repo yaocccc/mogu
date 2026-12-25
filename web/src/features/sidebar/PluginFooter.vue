@@ -4,11 +4,12 @@ import { browsing } from '@/stores/workspace'
 import { pluginFooterOf } from '@/stores/daemon'
 import { language } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
+import { isBuiltinQuotaTitle, resolveQuotaTone } from '@/lib/quota'
 import { BrandIcon, Icon, resolveBrandMark } from '@/ui'
 import PluginMeterPopover from '../plugins/PluginMeterPopover.vue'
-import { BAR_GAP, BAR_HEIGHT, BAR_MAX, BAR_WIDTH, GAUGE_GAP, GAUGE_MAX, GAUGE_WIDTH, barFillPercent } from './history'
+import { GAUGE_GAP, GAUGE_MAX, GAUGE_WIDTH, barFillPercent } from './history'
 
-const props = defineProps<{ max?: number }>()
+const props = withDefaults(defineProps<{ max?: number }>(), { max: GAUGE_MAX })
 const footer = computed(() => pluginFooterOf(browsing.value.info))
 const mode = computed(() => {
   const value = footer.value?.popover
@@ -18,24 +19,29 @@ const title = computed(() => {
   const f = footer.value
   return oneLine((language.value === 'zh' && typeof f?.titleZh === 'string' && f.titleZh) || f?.title)
 })
+const builtinQuota = computed(() => !footer.value?.titleZh && isBuiltinQuotaTitle(footer.value?.title ?? ''))
 const meters = computed(() =>
-  (footer.value?.meters ?? []).map((m) => ({
-    label: oneLine(m.label),
-    logo: typeof m.logo === 'string' && resolveBrandMark(m.logo) ? m.logo : undefined,
-    percent: barFillPercent(m.percent),
-    tone: (m.tone === 'danger' || m.tone === 'warning' ? m.tone : '') as 'danger' | 'warning' | '',
-    resetAt: m.resetAt,
-  })),
+  (footer.value?.meters ?? []).map((m) => {
+    const percent = barFillPercent(m.percent)
+    const tone = resolveQuotaTone(percent, m.tone, builtinQuota.value)
+    return {
+      label: oneLine(m.label),
+      logo: typeof m.logo === 'string' && resolveBrandMark(m.logo) ? m.logo : undefined,
+      percent,
+      tone: (tone === 'ok' ? '' : tone) as 'danger' | 'warning' | '',
+      displayTone: tone,
+      resetAt: m.resetAt,
+    }
+  }),
 )
-const branded = computed(() => meters.value.some((m) => !!m.logo))
-const limit = computed(() => props.max ?? (branded.value ? GAUGE_MAX : BAR_MAX))
-const shown = computed(() => meters.value.slice(0, Math.max(0, limit.value)))
+const shown = computed(() => meters.value.slice(0, Math.max(0, props.max)))
 const hidden = computed(() => meters.value.length - shown.value.length)
+const inline = computed(() => meters.value.length > 0 && meters.value.length < 3)
 
-const colors = {
-  danger: { bar: 'bg-danger', icon: 'text-danger', label: 'text-danger', value: 'text-danger', emptyTrack: 'var(--mg-danger-soft)' },
-  warning: { bar: 'bg-warning', icon: 'text-warning', label: 'text-warning', value: 'text-warning', emptyTrack: 'var(--mg-warning-soft)' },
-  '': { bar: 'bg-meter', icon: 'text-muted group-hover/quota:text-fg', label: 'text-muted', value: 'text-muted group-hover/quota:text-fg', emptyTrack: '' },
+const valueColors = {
+  danger: 'text-danger',
+  warning: 'text-warning',
+  ok: 'text-muted group-hover/quota:text-fg',
 }
 </script>
 
@@ -48,98 +54,58 @@ const colors = {
       <BrandIcon
         v-if="meters[0].logo"
         :logo="meters[0].logo"
-        :size="13"
-        class="transition-colors"
-        :class="colors[meters[0].tone].icon"
+        :size="14"
+        class="text-muted transition-colors group-hover/quota:text-fg"
         data-testid="plugin-meter-logo"
       />
       <Icon
         v-else
         name="gauge"
-        :size="13"
-        class="shrink-0 transition-colors"
-        :class="colors[meters[0].tone].icon"
+        :size="14"
+        class="shrink-0 text-muted transition-colors group-hover/quota:text-fg"
         aria-hidden="true"
       />
-      <span class="text-meta font-medium tabular-nums" :class="colors[meters[0].tone].label" data-testid="plugin-meter" :data-tone="meters[0].tone || 'ok'">
+      <span class="text-meta font-medium tabular-nums" :class="valueColors[meters[0].displayTone]" data-testid="plugin-meter" :data-tone="meters[0].displayTone">
         {{ Math.round(meters[0].percent) }}%
       </span>
       <span v-if="meters.length > 1" class="text-caption tabular-nums text-dim" data-testid="plugin-meter-more">+{{ meters.length - 1 }}</span>
     </template>
-    <template v-else-if="meters.length && branded">
+    <template v-else-if="meters.length">
       <span v-if="shown.length" class="flex items-center" :style="{ gap: GAUGE_GAP + 'px' }">
         <span
           v-for="(m, i) in shown"
           :key="i"
-          class="flex shrink-0 flex-col items-center justify-center gap-[3px]"
-          :style="{ minWidth: GAUGE_WIDTH + 'px' }"
+          class="flex shrink-0 items-center justify-center"
+          :class="inline ? 'flex-row gap-1' : 'flex-col gap-[2px]'"
+          :style="inline ? undefined : { minWidth: GAUGE_WIDTH + 'px' }"
           data-testid="plugin-meter"
-          data-style="gauge"
-          :data-tone="m.tone || 'ok'"
+          :data-style="inline ? 'inline' : 'gauge'"
+          :data-tone="m.displayTone"
           aria-hidden="true"
         >
           <BrandIcon
             v-if="m.logo"
             :logo="m.logo"
-            :size="13"
-            class="transition-colors"
-            :class="colors[m.tone].icon"
+            :size="16"
+            class="text-muted transition-colors group-hover/quota:text-fg"
             data-testid="plugin-meter-logo"
           />
           <Icon
             v-else
             name="gauge"
-            :size="13"
-            class="transition-colors"
-            :class="colors[m.tone].icon"
+            :size="16"
+            class="text-muted transition-colors group-hover/quota:text-fg"
           />
           <span
-            class="text-[10px] font-medium leading-none tracking-tight tabular-nums transition-colors"
-            :class="colors[m.tone].value"
+            class="text-[12px] font-medium leading-none tabular-nums transition-colors"
+            :class="valueColors[m.displayTone]"
             data-testid="plugin-meter-value"
           >{{ Math.round(m.percent) }}%</span>
         </span>
       </span>
       <span
         v-if="hidden > 0"
-        class="shrink-0 text-caption font-medium leading-none tabular-nums text-dim"
-        data-testid="plugin-meter-more"
-      >+{{ hidden }}</span>
-    </template>
-    <template v-else-if="meters.length">
-      <Icon
-        name="gauge"
-        :size="14"
-        class="shrink-0 text-muted transition-colors group-hover/quota:text-fg"
-        aria-hidden="true"
-      />
-      <span v-if="shown.length" class="flex items-center" :style="{ gap: BAR_GAP + 'px' }">
-        <span
-          v-for="(m, i) in shown"
-          :key="i"
-          class="flex shrink-0 items-end overflow-hidden rounded-[1.5px] bg-meter-track"
-          :style="{
-            width: BAR_WIDTH + 'px',
-            height: BAR_HEIGHT + 'px',
-            backgroundColor: m.percent === 0 && colors[m.tone].emptyTrack ? colors[m.tone].emptyTrack : undefined,
-          }"
-          data-testid="plugin-meter"
-          data-style="bar"
-          :data-tone="m.tone || 'ok'"
-          aria-hidden="true"
-        >
-          <span
-            v-if="m.percent > 0 || m.tone !== ''"
-            class="w-full rounded-[1.5px] transition-[height] duration-300"
-            :class="[colors[m.tone].bar, m.percent > 0 ? 'min-h-[2px]' : 'h-[2px]']"
-            :style="m.percent > 0 ? { height: m.percent + '%' } : undefined"
-            data-testid="plugin-meter-value"
-          />
-        </span>
-      </span>
-      <span
-        v-if="hidden > 0"
-        class="shrink-0 text-caption font-medium leading-none tabular-nums text-dim"
+        class="shrink-0 text-meta font-medium leading-none tabular-nums text-dim"
         data-testid="plugin-meter-more"
       >+{{ hidden }}</span>
     </template>
@@ -149,7 +115,7 @@ const colors = {
       data-testid="plugin-footer-details-entry"
       aria-hidden="true"
     >
-      <Icon name="gauge" :size="15" />
+      <Icon name="gauge" :size="16" />
     </span>
   </PluginMeterPopover>
 </template>

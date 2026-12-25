@@ -114,7 +114,7 @@
   --mg-scroll: color-mix(in srgb, var(--mg-fg) 15%, transparent);
   --mg-selected-fg: var(--mg-fg);
   --mg-focus: color-mix(in srgb, var(--mg-accent) 70%, transparent);
-  --mg-meter: color-mix(in srgb, var(--mg-accent) 65%, var(--mg-muted));
+  --mg-meter: var(--mg-muted);
   --mg-meter-track: color-mix(in srgb, var(--mg-fg) 10%, transparent);
   --mg-log: color-mix(in srgb, var(--mg-fg) 86%, var(--mg-code));
 }

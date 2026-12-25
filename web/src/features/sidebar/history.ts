@@ -187,38 +187,29 @@ export function dirCandidates(typed: string, dir: string, entries: string[], hom
 
 // ---- plan usage footer gauges ----
 
-/** Minimum width of each branded footer gauge (icon + percentage), in CSS px. */
-export const GAUGE_WIDTH = 22
-/** Gap between adjacent branded footer gauges, in CSS px. */
+/** Minimum width of each stacked footer quota item (3+ items: 16px icon above 12px %), in CSS px. */
+export const GAUGE_WIDTH = 26
+/** Estimated width of each inline footer quota item (<3 items: 16px icon beside 12px %), in CSS px. */
+export const INLINE_WIDTH = 44
+/** Gap between adjacent footer quota items, in CSS px. */
 export const GAUGE_GAP = 10
-/** Maximum branded gauges shown before folding overflow into "+N". */
-export const GAUGE_MAX = 6
-
-/** Width of each unbranded vertical micro-bar, in CSS px. */
-export const BAR_WIDTH = 3
-/** Height of each unbranded vertical micro-bar, in CSS px. */
-export const BAR_HEIGHT = 14
-/** Gap between adjacent unbranded vertical micro-bars, in CSS px. */
-export const BAR_GAP = 3
-/** Maximum unbranded vertical bars shown before folding overflow into "+N". */
-export const BAR_MAX = 10
+/** Maximum footer quota items shown before folding overflow into "+N". */
+export const GAUGE_MAX = 8
 
 /**
  * Computes how many footer quota items fit beside the daemon switcher and
  * settings button, reserving space for "+N" only when overflowing.
  */
-export function visibleBars(count: number, footerWidth: number, branded = false): number {
+export function visibleBars(count: number, footerWidth: number): number {
   if (count <= 0) return 0
-  const max = branded ? GAUGE_MAX : BAR_MAX
-  const width = branded ? GAUGE_WIDTH : BAR_WIDTH
-  const gap = branded ? GAUGE_GAP : BAR_GAP
-  const reserved = branded ? 124 : 156
+  const reserved = 112
   const avail = footerWidth - reserved
-  const stride = width + gap
-  const slots = Math.min(max, Math.max(0, Math.floor((avail + gap) / stride)))
+  const width = count < 3 ? INLINE_WIDTH : GAUGE_WIDTH
+  const stride = width + GAUGE_GAP
+  const slots = Math.min(GAUGE_MAX, Math.max(0, Math.floor((avail + GAUGE_GAP) / stride)))
   if (count <= slots) return count
-  const moreReserve = 22
-  return Math.min(Math.max(0, max - 1), Math.max(0, Math.floor((avail - moreReserve + gap) / stride)))
+  const moreReserve = 34
+  return Math.min(Math.max(0, GAUGE_MAX - 1), Math.max(0, Math.floor((avail - moreReserve + GAUGE_GAP) / stride)))
 }
 
 /** Clamps a quota percentage into 0–100 (non-finite values become 0). */

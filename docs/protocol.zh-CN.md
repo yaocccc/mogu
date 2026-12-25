@@ -535,7 +535,7 @@ daemon 在执行时根据已发布的快照解析命令或专用回调及其参�
 
 **读取和渲染底栏。** `daemon.info.pluginFooter` 是可选的 `view.PluginFooter`，固定在侧栏底部，不是正文卡片。`variant` 默认 `compact`，`minimal` 只概括首项百分比和其余项数；`popover` 默认 `hover`。
 
-- 单项指标为 `{"label","short"?,"logo"?,"percent","tone"?,"resetAt"?}`，底栏最多有 8 项。`percent` 的范围是 0–100，`tone` 为空、`"warning"` 或 `"danger"`。可选的 `logo` 是可信的符号化展示资源引用（`[a-z0-9][a-z0-9-]{0,31}`，绝非原始 SVG 或 URL）；Web 客户端在 Dashboard 仪表卡、带图标的底栏指标（图标配下方百分比）与详情浮窗中仅解析本地内置图标（未知或缺失时省略图标，无图标的紧凑底栏回退为纤细竖条）；TUI 在紧凑模式中将非空 `short` 渲染在百分比之前（`minimal` 模式或极窄宽度下省略 `short`）。
+- 单项指标为 `{"label","short"?,"logo"?,"percent","tone"?,"resetAt"?}`，底栏最多有 8 项。`percent` 的范围是 0–100，`tone` 为空、`"warning"` 或 `"danger"`。可选的 `logo` 是可信的符号化展示资源引用（`[a-z0-9][a-z0-9-]{0,31}`，绝非原始 SVG 或 URL）；Web 客户端在 Dashboard 仪表卡、底栏紧凑指标（中性色图标配下方百分比）与详情浮窗中仅解析本地内置图标（未知或缺失时回退为中性色仪表图标）；TUI 在紧凑模式中将非空 `short` 渲染在百分比之前（`minimal` 模式或极窄宽度下省略 `short`）。
 - 底栏和每张 Dashboard 仪表卡各自随快照携带最多 64 行 `details`（`view.PluginFooterDetail`），只在自己的弹层中列于指标之后，不在主视图显示，也不从另一处补齐。每行有单行 `label`（≤128 字节）和 `value`（≤64 字节），可选的行级 `tone`、`resetAt` 与指标相同。只有详情时，若 `popover` 不是 `none`，底栏显示不带百分比的中性入口。
 - 两处均支持 `popover`：`hover` 悬停预览，也可点击或点按固定；`click` 只在点击或点按时打开；`none` 无弹层。打开、固定、滚动和关闭均在本地完成，不调用插件或请求数据。
 - 中文界面优先使用 `titleZh`。指标颜色只看 `tone`。`resetAt` 为 Unix 毫秒，按 daemon 时钟计算重置时间。

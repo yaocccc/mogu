@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { PluginSpan } from '@/protocol/types'
-import { detailPercent, quotaCountdown, splitQuotaLabel } from '@/lib/quota'
+import {
+  detailPercent,
+  formatQuotaValue,
+  isBuiltinQuotaTitle,
+  parseQuotaLabel,
+  quotaCountdown,
+  resolveQuotaTone,
+} from '@/lib/quota'
 
 describe('plugin meters', () => {
   it('counts down on the daemon clock in compact form and is empty when the reset is unknown', () => {
@@ -33,11 +40,41 @@ describe('plugin meters', () => {
     expect(detailPercent('50%', [{ text: '50%', code: true }])).toBeNull()
   })
 
-  it('splits multi-instance prefixes cleanly without altering plain labels', () => {
-    expect(splitQuotaLabel('Codex')).toEqual({ prefix: '', name: 'Codex' })
-    expect(splitQuotaLabel('codex-work · Codex 7d')).toEqual({ prefix: 'codex-work', name: 'Codex 7d' })
-    expect(splitQuotaLabel('pi · a · b')).toEqual({ prefix: 'pi', name: 'a · b' })
-    expect(splitQuotaLabel(' · Leading')).toEqual({ prefix: '', name: '· Leading' })
-    expect(splitQuotaLabel('Trailing · ')).toEqual({ prefix: '', name: 'Trailing ·' })
+  it('parses backend tag, model name, and optional trailing quota window cleanly', () => {
+    expect(parseQuotaLabel('Codex')).toEqual({ backend: '', name: 'Codex', window: '' })
+    expect(parseQuotaLabel('Codex 7d')).toEqual({ backend: '', name: 'Codex', window: '7d' })
+    expect(parseQuotaLabel('codex-work · Codex 7d')).toEqual({ backend: 'codex-work', name: 'Codex', window: '7d' })
+    expect(parseQuotaLabel('agy · Gemini Models 5h')).toEqual({ backend: 'agy', name: 'Gemini Models', window: '5h' })
+    expect(parseQuotaLabel('pi · Codex credits', false)).toEqual({ backend: 'pi', name: 'Codex credits', window: '' })
+    expect(parseQuotaLabel('pool-4')).toEqual({ backend: '', name: 'pool-4', window: '' })
+    expect(parseQuotaLabel(' · Leading')).toEqual({ backend: '', name: '· Leading', window: '' })
+  })
+
+  it('formats plain numeric balances with thousand separators without altering symbols or styled spans', () => {
+    expect(formatQuotaValue('42')).toBe('42')
+    expect(formatQuotaValue('1000')).toBe('1,000')
+    expect(formatQuotaValue('82334')).toBe('82,334')
+    expect(formatQuotaValue('1234567.5')).toBe('1,234,567.5')
+    expect(formatQuotaValue('∞')).toBe('∞')
+    expect(formatQuotaValue('36.5k')).toBe('36.5k')
+    expect(formatQuotaValue('12000', [{ text: '12000', code: true }])).toBe('12000')
+  })
+
+  it('resolves built-in quota tones (<15% warning, 0% danger) while preserving plugin tones', () => {
+    expect(isBuiltinQuotaTitle('QUOTA')).toBe(true)
+    expect(isBuiltinQuotaTitle(' quota ')).toBe(true)
+    expect(isBuiltinQuotaTitle('Plan usage')).toBe(false)
+
+    expect(resolveQuotaTone(62, '', true)).toBe('ok')
+    expect(resolveQuotaTone(18, 'warning', true)).toBe('ok')
+    expect(resolveQuotaTone(15, 'warning', true)).toBe('ok')
+    expect(resolveQuotaTone(14, 'warning', true)).toBe('warning')
+    expect(resolveQuotaTone(7, 'danger', true)).toBe('warning')
+    expect(resolveQuotaTone(0, 'danger', true)).toBe('danger')
+
+    expect(resolveQuotaTone(20, 'warning', false)).toBe('warning')
+    expect(resolveQuotaTone(8, 'danger', false)).toBe('danger')
+    expect(resolveQuotaTone(5, '', false)).toBe('ok')
+    expect(resolveQuotaTone(0, '', false)).toBe('ok')
   })
 })

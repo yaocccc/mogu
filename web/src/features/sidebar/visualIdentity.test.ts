@@ -112,22 +112,36 @@ describe('unified backend visual identity (web)', () => {
     expect(recentRows[1].find('[data-testid="brand-icon"]').attributes('data-logo')).toBe('rising-arch')
     expect(recentRows[2].find('[data-testid="brand-icon"]').exists()).toBe(false)
 
-    // Quota footer renders branded gauges (SVG brand mark + percentage below) with tones.
+    // Quota footer renders neutral 16px SVG brand marks above 12px percentages using built-in quota tones (0% danger, <15% warning, >=15% ok).
     const meters = w.findAll('[data-testid="plugin-meter"]')
     expect(meters).toHaveLength(3)
     expect(meters.map(m => m.attributes('data-style'))).toEqual(['gauge', 'gauge', 'gauge'])
     expect(meters.map(m => m.find('[data-testid="plugin-meter-logo"]').attributes('data-logo'))).toEqual(['hex-knot', 'four-spark', 'starburst'])
-    expect(meters.map(m => m.attributes('data-tone'))).toEqual(['danger', 'ok', 'warning'])
+    expect(meters.every(m => {
+      const classes = m.find('[data-testid="plugin-meter-logo"]').classes()
+      return classes.includes('text-muted') && !classes.includes('text-danger') && !classes.includes('text-warning')
+    })).toBe(true)
+    expect(meters.map(m => m.attributes('data-tone'))).toEqual(['danger', 'ok', 'ok'])
     expect(meters.map(m => m.find('[data-testid="plugin-meter-value"]').text())).toEqual(['0%', '94%', '18%'])
+    expect(meters[0].find('[data-testid="plugin-meter-value"]').classes()).toContain('text-danger')
+    expect(meters[2].find('[data-testid="plugin-meter-value"]').classes()).toContain('text-muted')
 
-    // Hover/click popover opens with SVG brand marks, labels, full-width bars, percentages, and compact countdowns.
+    // Hover/click popover opens with neutral SVG brand marks, parsed model name + cycle + backend tag, 4px bars, percentages, and reset text.
     await w.find('[data-testid="plugin-footer"] button').trigger('click')
     const detail = document.body.querySelector('[data-testid="plugin-footer-detail"]')!
     expect(detail).toBeTruthy()
-    expect(detail.textContent).toContain('codex-work · Codex 7d')
-    expect(detail.textContent).toContain('Gemini Models 7d')
-    expect(detail.textContent).toContain('Gemini Models 5h')
-    expect(detail.querySelectorAll('[data-testid="brand-icon"]')).toHaveLength(3)
+    expect(detail.querySelector('h3')!.textContent).toMatch(/Remaining quota|剩余额度/)
+    expect(detail.textContent).toContain('Codex')
+    expect(detail.textContent).toContain('codex-work')
+    expect(detail.textContent).toContain('Gemini Models')
+    expect(detail.querySelectorAll('[data-testid="quota-backend-tag"]')[0]?.textContent).toBe('codex-work')
+    expect(Array.from(detail.querySelectorAll('[data-testid="quota-window"]')).map(e => e.textContent)).toEqual(['7d', '7d', '5h'])
+    const popoverLogos = Array.from(detail.querySelectorAll('[data-testid="brand-icon"]'))
+    expect(popoverLogos).toHaveLength(4) // 3 weekly meters + matched 5h Gemini Models detail
+    expect(popoverLogos.every(el => {
+      const cls = el.parentElement?.className ?? ''
+      return cls.includes('text-muted') && !cls.includes('text-danger') && !cls.includes('text-warning')
+    })).toBe(true)
     expect(detail.querySelectorAll('.bg-meter-track')).toHaveLength(4) // 3 meters + 1 percentage detail
 
     // Narrow/mobile layout preserves brand icons and sidebar rows.
