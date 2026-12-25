@@ -30,11 +30,11 @@ claude-opus-5-5-low           Claude Opus 5.5 (Low)
 	if err != nil || len(rows) != 4 {
 		t.Fatalf("aligned catalog: %+v, %v", rows, err)
 	}
-	if rows[0].ID != "gemini-4-neon" || rows[0].Name != "Gemini Neon" ||
+	if rows[0].ID != "gemini-4-neon" || rows[0].Name != "Gemini Neon" || !rows[0].Images ||
 		!slices.Equal(rows[0].Thinking, []string{"low", "high", "xhigh"}) ||
-		rows[1].ID != "gemini-pro-orchestrator-neon" || !rows[1].Default || len(rows[1].Thinking) != 0 ||
-		rows[2].ID != "gemini-pro-orchestrator" || rows[2].Name != "Orchestrator (Carbon)" ||
-		rows[3].ID != "claude-opus-5-5" || rows[3].Name != "Claude Opus 5.5" {
+		rows[1].ID != "gemini-pro-orchestrator-neon" || !rows[1].Default || !rows[1].Images || len(rows[1].Thinking) != 0 ||
+		rows[2].ID != "gemini-pro-orchestrator" || rows[2].Name != "Orchestrator (Carbon)" || !rows[2].Images ||
+		rows[3].ID != "claude-opus-5-5" || rows[3].Name != "Claude Opus 5.5" || !rows[3].Images {
 		t.Fatalf("incorrect model folding: %+v", rows)
 	}
 }
@@ -76,9 +76,31 @@ func TestIncompleteConfigSnapshot(t *testing.T) {
 	if _, _, _, _, uncertain := cs.current(); accepted || !uncertain {
 		t.Fatalf("partial reply reused the old model: accepted=%t uncertain=%t", accepted, uncertain)
 	}
-	rows, err := cs.liveModels()
-	if err != nil || len(rows) != 1 || rows[0].Default || len(rows[0].Thinking) != 1 || rows[0].Thinking[0] != "high" {
+	rows, err := cs.liveModels(true)
+	if err != nil || len(rows) != 1 || rows[0].Default || !rows[0].Images || len(rows[0].Thinking) != 1 || rows[0].Thinking[0] != "high" {
 		t.Fatalf("partial reply changed the last verified levels: %+v err=%v", rows, err)
+	}
+	noImg, err := cs.liveModels(false)
+	if err != nil || len(noImg) != 1 || noImg[0].Images {
+		t.Fatalf("liveModels(false) must clear Images: %+v err=%v", noImg, err)
+	}
+}
+
+func TestParseAgentCapsPromptImageNegotiation(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{`{"promptCapabilities":{"image":true},"sessionCapabilities":{"resume":{}}}`, true},
+		{`{"promptCapabilities":{"image":{}}}`, true},
+		{`{"promptCapabilities":{"image":false}}`, false},
+		{`{"sessionCapabilities":{"resume":{}}}`, false},
+		{`invalid`, false},
+	}
+	for _, tc := range cases {
+		if got := parseAgentCaps([]byte(tc.raw)).image; got != tc.want {
+			t.Errorf("parseAgentCaps(%s).image = %v, want %v", tc.raw, got, tc.want)
+		}
 	}
 }
 
