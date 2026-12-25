@@ -468,7 +468,10 @@ export interface Question {
   question: string
   label?: string
   options?: string[]
+  optionDescriptions?: string[]
   multiSelect?: boolean
+  noCustom?: boolean
+  optional?: boolean
   answer?: QuestionAnswer
 }
 

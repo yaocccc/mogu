@@ -242,7 +242,7 @@ func TestPumpMultiStepAdvanceAndTeardown(t *testing.T) {
 					t.Fatalf("closed result prematurely before review confirm: %+v", r)
 				default:
 				}
-				confirm := confirmAnswers
+				confirm := ConfirmAnswers
 				ans := driver.Answer{ID: last.Dialog.ID, TurnID: last.TurnID, ItemID: last.ItemID, Value: &confirm}
 				ack := make(chan error, 1)
 				ok := p.Handle(Command{Answer: &ans, ack: ack, ctx: t.Context()}, last.TurnID)

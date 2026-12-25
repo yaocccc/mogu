@@ -133,13 +133,7 @@ func TestCodexMCPAskQuestion(t *testing.T) {
 			done := askMCP(t.Context(), cs, meta, args)
 			d := w.singleRouteDialog(h, 3*time.Second)
 			require.That(t, d.Method == "select" && d.Questionnaire != nil && strings.Contains(d.Message, "Color?"), "missing MCP question")
-			w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: new("blue")}, nil)
-			send := reviewQuestion(t, w, h, "blue")
-			select {
-			case <-done:
-				t.Fatal("MCP returned an unconfirmed answer")
-			default:
-			}
+			send := proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: new("blue")}
 			if tc.name == "abort" {
 				w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h}, nil)
 				got := waitAsk(t, done)

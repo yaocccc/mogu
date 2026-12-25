@@ -39,18 +39,28 @@ type Dialog struct {
 
 // ValidQuestionReply checks one page transition or answer, never an approval.
 func ValidQuestionReply(form *view.Questionnaire, page *int, a *view.QuestionAnswer) bool {
-	if form == nil {
+	if form == nil || len(form.Questions) == 0 {
 		return false
 	}
 	if page != nil {
-		return a == nil && *page >= 0 && *page <= len(form.Questions)
+		maxPage := len(form.Questions)
+		if len(form.Questions) == 1 {
+			maxPage = 0
+		}
+		return a == nil && *page >= 0 && *page <= maxPage
 	}
 	if a == nil || form.Active < 0 || form.Active >= len(form.Questions) {
 		return false
 	}
 	q := form.Questions[form.Active]
+	if q.NoCustom && len(a.Custom) > 0 {
+		return false
+	}
 	count := len(a.Choices) + len(a.Custom)
-	if count == 0 || count > 64 || !q.MultiSelect && count != 1 {
+	if count == 0 {
+		return q.Optional
+	}
+	if count > 64 || !q.MultiSelect && count != 1 {
 		return false
 	}
 	for i, choice := range a.Choices {
