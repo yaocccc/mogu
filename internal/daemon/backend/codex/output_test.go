@@ -34,21 +34,6 @@ func TestStreamPreviewReplacement(t *testing.T) {
 	require.That(t, e.Text == "b字?+" && size == len("demob字?+"), "stale prefix or budget", e.Text, size)
 }
 
-func BenchmarkStreamItemPreview(b *testing.B) {
-	delta := strings.Repeat("x", 64)
-	const count = 1024
-	b.SetBytes(int64(count * len(delta)))
-	b.ReportAllocs()
-	for b.Loop() {
-		var item streamItem
-		e := driver.Event{Display: &driver.DisplayUpdate{}}
-		for range count {
-			item.preview(&e, delta, streamBudget)
-		}
-		require.That(b, len(e.Text) == count*len(delta), "lost streamed text")
-	}
-}
-
 func TestStreamOutputLimits(t *testing.T) {
 	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 1), items: map[string]streamItem{}, files: map[string]*fileScope{}}
 	send := func(method, fields string) {

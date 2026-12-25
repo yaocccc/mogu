@@ -108,16 +108,11 @@ func TestCreateNumberedForkPersistsUniqueNames(t *testing.T) {
 	names := map[string]bool{}
 	for fork := range results {
 		names[fork.Name] = true
+		require.Thatf(t, readSummaryFile(t, fork.Path, "").Name == fork.Name, "name not persisted: %s", fork.Name)
 	}
 	for i := 3; i <= 5; i++ {
 		require.Thatf(t, names[fmt.Sprintf("[%d]Original", i)], "unexpected names: %v", names)
 	}
-	list, err := listSessions(filepath.Dir(path), "")
-	require.NoError(t, err)
-	for _, saved := range list {
-		delete(names, saved.Name)
-	}
-	require.Thatf(t, len(names) == 0, "names not persisted: %v", names)
 }
 
 type cancelOnNthErr struct {

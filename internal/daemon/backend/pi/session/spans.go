@@ -88,7 +88,6 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 	var entries []entry
 	var sums [][sha256.Size]byte
 	leaf := ""
-	msgCount := 0
 	for !errors.Is(readErr, io.EOF) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -113,30 +112,13 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		if grant != nil {
 			budget.capture(&e, raw)
 		}
-		if fullPreview && e.Type == "message" {
-			msgCount++
-		}
 		entries = append(entries, e)
 		sums = append(sums, sha256.Sum256(raw))
 		leaf = e.ID
 	}
-	if fullPreview && msgCount > 0 {
-		previews := make([]previewMessage, msgCount)
-		j := 0
-		for i := range entries {
-			if entries[i].Type == "message" {
-				entries[i].preview = &previews[j]
-				j++
-			}
-		}
-	}
 	idx, err := entryIndex(entries)
 	if err != nil {
 		return nil, errors.Join(driver.ErrHistory, err)
-	}
-	var memo map[string]decodedMessage
-	if grant == nil && len(spans) > 1 {
-		memo = make(map[string]decodedMessage)
 	}
 	project := func(span driver.Span) (shared.ProjectedSpan, error) {
 		if err := ctx.Err(); err != nil {
@@ -151,7 +133,7 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		}
 		var next State
 		route := grant
-		tree, err := snapshotFromIndex(entries, end, idx, memo, span.After, opt.Rich, route != nil, true)
+		tree, err := snapshotFromIndex(entries, end, idx, span.After, opt.Rich, route != nil, true, fullPreview)
 		if err != nil {
 			return shared.ProjectedSpan{}, errors.Join(driver.ErrHistory, err)
 		}
@@ -206,7 +188,7 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		}
 		if opt.Rich { // A sealed preview never inherits transient tools or mutable live payloads.
 			if span.Through == "" {
-				source := tree.path
+				var source []entry
 				if fullPreview {
 					source = entries
 				}

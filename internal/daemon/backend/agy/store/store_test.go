@@ -546,7 +546,7 @@ func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
 	err = st.ProbeMetadata(t.Context(), kBadSrc)
 	require.That(t, errors.Is(err, driver.ErrHistory), err)
 
-	// Late tool step resolving a tool declared before decodeFromIdx must not duplicate
+	// Late tool step resolving a tool declared before span.After must not duplicate
 	// during incremental Span{After: ...} reads.
 	dbLate := createConvDB(t, root, "conv-late-tool", "/proj/ok", 17, true)
 	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("turn 1"))

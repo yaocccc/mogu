@@ -16,6 +16,27 @@ func (s *State) Apply(raw json.RawMessage) bool {
 	return s.ApplyRecord(ActorRecord{Raw: raw}, nil, time.Time{})
 }
 
+func (s *State) LoadState(raw json.RawMessage) error {
+	var v stateFields
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	s.applyState(v)
+	return nil
+}
+
+func (s *State) LoadEntries(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil // Absent history leaves the current snapshot intact.
+	}
+	parsed, err := parsedSnapshot(raw, s.ID)
+	if err != nil {
+		return err
+	}
+	s.loadParsedEntries(parsed)
+	return nil
+}
+
 func loadTestMessages(t testing.TB, s *State, msgs ...string) {
 	t.Helper()
 	entries := make([]string, len(msgs))
@@ -159,10 +180,10 @@ func TestSessionFilesReadOnlyAndIncompleteTail(t *testing.T) {
 	var s State
 	require.NoError(t, s.LoadEntries(raw))
 	require.That(t, strings.Contains(texts(&s), "你好"), "missing utf8")
-	list, err := List(root, cwd)
-	require.Thatf(t, err == nil && len(list) == 1 && list[0].Name == "test session" && list[0].FirstMessage == "你好", "list %+v %v", list, err)
-	other, err := List(root, t.TempDir())
-	require.That(t, err == nil && len(other) == 0, "cwd filter failed")
+	got := readSummaryFile(t, path, cwd)
+	require.Thatf(t, got.Name == "test session" && got.FirstMessage == "你好", "summary %+v", got)
+	other := readSummaryFile(t, path, t.TempDir())
+	require.That(t, other.Path == "", "cwd filter failed")
 	after, _ := os.ReadFile(path)
 	require.That(t, string(after) == data, "history modified")
 }

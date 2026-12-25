@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"hash"
 	"maps"
 	"slices"
 	"strconv"
@@ -96,23 +95,11 @@ func (m message) topLevelResult() bool {
 
 func keyOf(m message) string { return m.key(m.contentBlocks()) }
 
-// Hash the encoder's output directly, without copying a potentially large
-// tool result or image into a second buffer. Compact JSON contains no literal
-// line feeds, so dropping the encoder's final LF preserves the Marshal key.
-type keyHash struct{ hash.Hash }
-
-func (h keyHash) Write(p []byte) (int, error) {
-	h.Hash.Write(bytes.TrimSuffix(p, []byte{'\n'}))
-	return len(p), nil
-}
-
 func (m message) key(parts []content) string {
 	// Several messages can share Date.now(). Include canonical content,
 	// not just the timestamp, so distinct messages never overwrite each other.
 	// Encode the canonical blocks directly in the original wire-field order.
-	h := keyHash{sha256.New()}
-	enc := json.NewEncoder(h)
-	err := enc.Encode(struct {
+	b, err := json.Marshal(struct {
 		Role       string    `json:"role"`
 		CustomType string    `json:"customType,omitempty"`
 		Content    []content `json:"content"`
@@ -122,12 +109,10 @@ func (m message) key(parts []content) string {
 		// A partial block may contain invalid raw arguments. The original
 		// two-step encoder then hashed a null content field, not an empty key.
 		m.Content, _ = json.Marshal(parts)
-		h.Reset()
-		_ = enc.Encode(messageJSON(m))
+		b, _ = json.Marshal(messageJSON(m))
 	}
-	var digest [sha256.Size * 2]byte
-	hex.Encode(digest[:], h.Sum(nil))
-	return m.Role + ":" + string(digest[:])
+	sum := sha256.Sum256(b)
+	return m.Role + ":" + hex.EncodeToString(sum[:])
 }
 func blocks(raw json.RawMessage) []content {
 	parts, _ := parseBlocks(raw)
@@ -211,15 +196,6 @@ type stateFields struct {
 	IsStreaming, IsCompacting                               bool
 }
 
-func (s *State) LoadState(raw json.RawMessage) error {
-	var v stateFields
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return err
-	}
-	s.applyState(v)
-	return nil
-}
-
 func (s *State) applyState(v stateFields) {
 	if s.loadedState && v.SessionID != "" && s.ID != "" && s.ID != v.SessionID {
 		s.historyState = historyState{serial: s.serial}
@@ -271,18 +247,6 @@ func (s *State) LoadStats(raw json.RawMessage) error {
 		s.Stats.ContextPercent = v.ContextUsage.Percent
 		s.Stats.ContextWindow = v.ContextUsage.ContextWindow
 	}
-	return nil
-}
-
-func (s *State) LoadEntries(raw json.RawMessage) error {
-	if len(raw) == 0 {
-		return nil // Absent history leaves the current snapshot intact.
-	}
-	parsed, err := parsedSnapshot(raw, s.ID)
-	if err != nil {
-		return err
-	}
-	s.loadParsedEntries(parsed)
 	return nil
 }
 
@@ -467,13 +431,6 @@ func (e *LiveEvent) result() *liveResult {
 		return e.Result
 	}
 	return e.PartialResult
-}
-
-func (e *LiveEvent) ToolDetails() json.RawMessage {
-	if r := e.result(); r != nil {
-		return r.Details
-	}
-	return nil
 }
 
 // A record that fails joint decoding may still be valid for an individual

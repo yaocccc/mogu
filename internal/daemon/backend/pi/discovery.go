@@ -316,12 +316,12 @@ func (d *Driver) metadataWalk(inspect func(string) (discovered, error)) func(con
 			if e == nil {
 				old, ok := cache[rel]
 				v := old
-				if !ok || !shared.SameFileVersion(st, v.info) || !sameFileMetadata(st, v.info) {
+				if !ok || !shared.SameFileVersion(st, v.info) || st.Mode() != v.info.Mode() {
 					v, e = inspect(rel)
 					if e == nil && !os.SameFile(st, v.info) {
 						e = driver.ErrHistory
 					}
-					// Metadata-only drift (e.g. ctime/mode change) re-verifies
+					// Metadata-only drift (e.g. mode change) re-verifies
 					// the header but keeps the title of an unchanged version.
 					if ok && (e != nil || !shared.SameFileVersion(old.info, v.info) || v.meta != old.meta) {
 						d.titles.Forget(old.meta.Key)

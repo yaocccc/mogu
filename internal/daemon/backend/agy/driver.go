@@ -109,35 +109,28 @@ func (d *Driver) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map
 		return nil
 	}
 	scope := d.store.Scope()
-	seen := make(map[driver.NativeKey]string, len(reqs))
-	ambiguous := map[driver.NativeKey]bool{}
+	requests := make(map[driver.NativeKey]driver.TitleRequest, len(reqs))
 	for _, req := range reqs {
 		if !scope.Owns(req.Key) {
 			continue
 		}
-		cwd := req.CWD
-		if cwd != "" {
-			cwd = filepath.Clean(cwd)
+		if req.CWD != "" {
+			req.CWD = filepath.Clean(req.CWD)
 		}
-		if prev, ok := seen[req.Key]; ok {
-			if prev != cwd {
-				ambiguous[req.Key] = true
+		if prev, seen := requests[req.Key]; seen {
+			if prev.CWD != req.CWD {
+				requests[req.Key] = driver.TitleRequest{} // ambiguous; never re-add
 			}
 			continue
 		}
-		seen[req.Key] = cwd
+		requests[req.Key] = req
 	}
 
-	found := make(map[driver.NativeKey]driver.Title, len(seen))
+	found := make(map[driver.NativeKey]driver.Title, len(requests))
 	var missing []driver.TitleRequest
-	added := make(map[driver.NativeKey]bool, len(seen))
-	for _, req := range reqs {
-		if !scope.Owns(req.Key) || ambiguous[req.Key] || added[req.Key] {
+	for _, req := range requests {
+		if req.Key.ID == "" {
 			continue
-		}
-		added[req.Key] = true
-		if req.CWD != "" {
-			req.CWD = filepath.Clean(req.CWD)
 		}
 		if t, ok := d.titles.Get(req, req.Modified, 0); ok {
 			found[req.Key] = t

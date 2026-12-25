@@ -2,7 +2,6 @@ package session
 
 import (
 	"encoding/json"
-	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
 )
@@ -38,50 +37,4 @@ func (b *contextBudget) capture(e *entry, raw []byte) {
 	if json.Unmarshal(raw, &fields) == nil {
 		e.Fields = &fields
 	}
-}
-
-// get_entries already decoded the history. Only revisit bounded envelopes
-// containing replay candidates; skip ordinary bodies without decoding them
-// again. A fixed array bounds the targets even for duplicate entries keys.
-func captureSnapshotFields(raw []byte, entries []entry) {
-	if len(raw) > contextByteLimit || len(entries) > contextEntryLimit {
-		return
-	}
-	needed := false
-	for i := range entries {
-		if entries[i].needsContextFields() {
-			needed = true
-			break
-		}
-	}
-	if !needed {
-		return
-	}
-	var targets struct {
-		Entries [contextEntryLimit]contextTarget
-	}
-	for i := range entries {
-		targets.Entries[i].entry = &entries[i]
-	}
-	if json.Unmarshal(raw, &targets) != nil {
-		// Ambiguous or incomplete optional data cannot invalidate history.
-		for i := range entries {
-			entries[i].Fields = nil
-		}
-	}
-}
-
-type contextTarget struct{ entry *entry }
-
-func (t *contextTarget) UnmarshalJSON(raw []byte) error {
-	e := t.entry
-	if e == nil {
-		return errors.New("ambiguous context entry")
-	}
-	t.entry = nil // A second entries array must not merge checkpoints.
-	if !e.needsContextFields() {
-		return nil
-	}
-	e.Fields = new(native.Fields)
-	return json.Unmarshal(raw, e.Fields)
 }

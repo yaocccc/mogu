@@ -52,15 +52,8 @@ func TestOriginLegacyListAndSafety(t *testing.T) {
 	write(child, Header{Type: "session", ID: "child", Cwd: "/tmp", ParentSession: parent})
 	h, err := ReadHeader(child, "child")
 	require.Thatf(t, err == nil && h.ParentSession == parent && h.Fork == nil, "legacy: %+v %v", h, err)
-	list, err := List(root, "")
-	require.Thatf(t, err == nil && len(list) == 2, "list: %v %v", list, err)
-	found := false
-	for _, s := range list {
-		if s.ID == "child" {
-			found = s.ParentSession == parent && s.Fork == nil
-		}
-	}
-	require.That(t, found, "List lost legacy parent")
+	s := readSummaryFile(t, child, "")
+	require.That(t, s.ID == "child" && s.ParentSession == parent && s.Fork == nil, "ReadFileSummary lost legacy parent")
 	if _, err = ReadHeader(child, "replacement"); err == nil {
 		t.Fatal("ID mismatch accepted")
 	}

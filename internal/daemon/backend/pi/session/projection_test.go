@@ -2,7 +2,6 @@ package session
 
 import (
 	"encoding/json"
-	"fmt"
 	"github.com/yaocccc/mogu/internal/require"
 	"math/rand/v2"
 	"reflect"
@@ -250,36 +249,6 @@ func TestProjectionCacheReplacesArgumentEstimate(t *testing.T) {
 	assertFreshProjection(t, &s)
 	apply(&s, `{"type":"tool_execution_end","toolCallId":"t","result":{"content":[]}}`)
 	assertFreshProjection(t, &s)
-}
-
-func BenchmarkApplyStreamingHistory(b *testing.B) {
-	for _, n := range []int{10, 100} {
-		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			entries := make([]map[string]any, 0, n*2)
-			payload := strings.Repeat("historical payload 😀 ", 1024)
-			var parent any
-			var leaf string
-			for i := 0; i < n; i++ {
-				id := fmt.Sprint(i)
-				aID, rID := "a"+id, "r"+id
-				entries = append(entries,
-					map[string]any{"type": "message", "id": aID, "parentId": parent, "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "toolCall", "id": id, "name": "write", "arguments": map[string]any{"content": payload}}}}},
-					map[string]any{"type": "message", "id": rID, "parentId": aID, "message": map[string]any{"role": "toolResult", "toolCallId": id, "content": []any{map[string]any{"type": "text", "text": payload}}}},
-				)
-				parent, leaf = rID, rID
-			}
-			raw, _ := json.Marshal(map[string]any{"entries": entries, "leafId": leaf})
-			var s State
-			require.NoError(b, s.LoadEntries(raw))
-			event := json.RawMessage(`{"type":"message_update","message":{"role":"assistant","timestamp":123,"content":[{"type":"thinking","thinking":"current snapshot"}]}}`)
-			s.Apply(event)
-			b.ReportAllocs()
-			b.ResetTimer()
-			for b.Loop() {
-				s.Apply(event)
-			}
-		})
-	}
 }
 
 func TestNativeCustomMessageVisibility(t *testing.T) {

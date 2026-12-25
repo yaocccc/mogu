@@ -143,7 +143,7 @@ func walkForkRoot(ctx context.Context, dirRoot *os.Root, cwd string, names *[]st
 		}
 		var summary Summary
 		err = scan.VisitRegular(
-			func() (*os.File, error) { return dirRoot.OpenFile(rel, openReadOnlyFlags, 0) },
+			func() (*os.File, error) { return dirRoot.OpenFile(rel, scan.OpenReadOnlyFlags, 0) },
 			info,
 			func() (os.FileInfo, error) { return dirRoot.Lstat(rel) },
 			rel,

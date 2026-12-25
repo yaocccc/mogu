@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 // parsedBranch holds the validated active branch and decoded messages from one
@@ -18,7 +17,6 @@ type parsedBranch struct {
 	path     []entry // leaf to root; Message bodies live only in messages
 	pathIDs  map[string]bool
 	messages map[string]decodedMessage
-	context  *driver.ContextBreakdown
 	explicit bool // a unique leafId in a complete entries response, not a display fallback
 	gap      bool // a readable prefix, not the full native history
 	replayOK bool // the entire path fits the context budget, including any prefix
@@ -95,9 +93,6 @@ func parsedSnapshot(raw json.RawMessage, expectID string) (*parsedBranch, error)
 			return nil, err
 		}
 	}
-	// Capture by original array position before stripping an optional
-	// header. A selected leaf is not authority to cross a session boundary.
-	captureSnapshotFields(raw, entries)
 	owner := expectID
 	if len(entries) > 0 && entries[0].Type == "session" {
 		owner = entries[0].ID
@@ -123,29 +118,22 @@ func parsedSnapshot(raw json.RawMessage, expectID string) (*parsedBranch, error)
 	if len(v.LeafID.raw) == 0 {
 		leaf = last
 	}
-	c, err := snapshotFromEntries(entries, leaf, true)
+	c, err := snapshotFromEntries(entries, leaf, true, false)
 	if err == nil {
-		if v.Incomplete {
-			c.disableReplay()
-		}
 		c.explicit = selected && !v.LeafID.repeated && !v.Incomplete
 		c.id, c.gap = owner, v.Incomplete
 	}
 	return c, err
 }
 
-func (c *parsedBranch) disableReplay() {
-	c.context, c.replayOK = nil, false
-}
-
 // Native files already contain decoded entries. Sharing branch validation and
 // message preparation avoids manufacturing and reparsing an RPC envelope.
-func snapshotFromEntries(entries []entry, leaf string, presentation bool) (*parsedBranch, error) {
+func snapshotFromEntries(entries []entry, leaf string, presentation, withPreview bool) (*parsedBranch, error) {
 	index, err := entryIndex(entries)
 	if err != nil {
 		return nil, err
 	}
-	return snapshotFromIndex(entries, leaf, index, nil, "", presentation, presentation, false)
+	return snapshotFromIndex(entries, leaf, index, "", presentation, false, false, withPreview)
 }
 
 func entryIndex(entries []entry) (map[string]int, error) {
@@ -161,14 +149,14 @@ func entryIndex(entries []entry) (map[string]int, error) {
 	return index, nil
 }
 
-func snapshotFromIndex(entries []entry, leaf string, index map[string]int, memo map[string]decodedMessage, after string, presentation, measure, ephemeral bool) (*parsedBranch, error) {
+func snapshotFromIndex(entries []entry, leaf string, index map[string]int, after string, presentation, measure, ephemeral, withPreview bool) (*parsedBranch, error) {
 	c := &parsedBranch{
 		leaf:     leaf,
 		path:     make([]entry, 0, len(entries)),
 		pathIDs:  make(map[string]bool, len(entries)),
 		messages: make(map[string]decodedMessage, len(entries)),
 	}
-	remaining, hasSystem := contextByteLimit, false
+	remaining := contextByteLimit
 	eligible := measure && presentation
 	include := true
 	for id := c.leaf; id != ""; {
@@ -186,25 +174,19 @@ func snapshotFromIndex(entries []entry, leaf string, index map[string]int, memo 
 			// A skipped checkpoint or edit must invalidate the whole replay,
 			// not silently restore an earlier system declaration.
 			eligible = remaining >= 0 && len(c.path) < contextEntryLimit && (!e.needsContextFields() || e.Fields != nil)
-			hasSystem = hasSystem || (e.Type == "compaction" && e.Fields != nil && len(e.Fields.SystemMessage) > 0)
 		}
 		if id == after {
 			include = false
 		} // Authenticate ancestors, but do not prepare their bodies.
 		if include && e.Type == "message" {
-			msg, ok := memo[id]
-			if !ok {
-				var err error
-				msg, err = decodeMessage(e, presentation, eligible, ephemeral)
-				if err != nil {
-					return nil, fmt.Errorf("entry %s: %w", id, err)
-				}
-				if memo != nil {
-					memo[id] = msg
-				}
+			msg, preview, err := decodeMessage(e, presentation, eligible, ephemeral, withPreview)
+			if err != nil {
+				return nil, fmt.Errorf("entry %s: %w", id, err)
+			}
+			if preview != nil {
+				entries[i].preview, e.preview = preview, preview
 			}
 			c.messages[id] = msg
-			hasSystem = hasSystem || msg.message.Role == "system"
 		}
 		e.Fields = nil
 		e.Message = nil
@@ -215,26 +197,27 @@ func snapshotFromIndex(entries []entry, leaf string, index map[string]int, memo 
 		id = *e.ParentID
 	}
 	c.replayOK = eligible
-	if eligible && hasSystem && after == "" {
-		c.context = c.recordedContext(entries, index, nil)
-	}
 	return c, nil
 }
 
-func decodeMessage(e entry, presentation, measure, ephemeral bool) (decodedMessage, error) {
+func decodeMessage(e entry, presentation, measure, ephemeral, withPreview bool) (decodedMessage, *previewMessage, error) {
 	var msg decodedMessage
-	err := e.decodeMessage(&msg.message)
+	preview, err := e.decodeMessage(&msg.message, withPreview)
 	if err == nil && presentation {
 		parts, parseErr := parseBlocks(msg.message.Content)
 		if measure {
 			msg.counts = native.Measure(parts, parseErr)
 		}
-		if e.preview != nil && parseErr == nil {
-			e.preview.Role, e.preview.StopReason, e.preview.ParentToolCallID = msg.message.Role, msg.message.StopReason, msg.message.ParentToolCallID
-			for _, part := range parts {
-				if part.Type == "toolCall" {
-					e.preview.Content++
+		if preview != nil {
+			if parseErr == nil {
+				preview.Role, preview.StopReason, preview.ParentToolCallID = msg.message.Role, msg.message.StopReason, msg.message.ParentToolCallID
+				for _, part := range parts {
+					if part.Type == "toolCall" {
+						preview.Content++
+					}
 				}
+			} else {
+				preview = nil
 			}
 		}
 		if ephemeral {
@@ -247,5 +230,5 @@ func decodeMessage(e entry, presentation, measure, ephemeral bool) (decodedMessa
 		r := record{id: e.ID, msg: msg.message}
 		msg.projection = r.projectBlocks(parts)
 	}
-	return msg, err
+	return msg, preview, err
 }

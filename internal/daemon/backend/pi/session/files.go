@@ -8,10 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	scan "github.com/yaocccc/mogu/internal/daemon/backend/activity"
@@ -112,7 +110,6 @@ func readPreviewHistory(path string) (Header, previewHistory, error) {
 	defer f.Close()
 	history := previewHistory{entries: make([]entry, 0, min(max(int(opened.Size()/512), 16), 8192))}
 	var e entry
-	var budget contextBudget
 	history.incomplete, err = readHistory(r, path, func(raw []byte) error {
 		e = entry{} // Reuse the decode target, never a previous entry's fields.
 		parseErr := json.Unmarshal(raw, &e)
@@ -122,7 +119,6 @@ func readPreviewHistory(path string) (Header, previewHistory, error) {
 		if parseErr != nil {
 			return parseErr
 		}
-		budget.capture(&e, raw)
 		history.entries = append(history.entries, e)
 		history.leaf = cmp.Or(e.ID, history.leaf)
 		return nil
@@ -212,80 +208,6 @@ func readScanRecord(r *bufio.Reader, out []byte) ([]byte, error) {
 // The LF delimiter is not part of the record or its byte budget.
 func readLine(r *bufio.Reader, out []byte, limit int, skipOversized bool) ([]byte, error) {
 	return scan.ReadLine(r, out, limit, skipOversized)
-}
-
-// List reads native session metadata without changing sessions or following
-// symlinked directories/files. Missing session directories are normal.
-func List(root, cwd string) ([]Summary, error) {
-	return listSessions(filepath.Join(root, "sessions"), cwd)
-}
-
-// walkSessionFiles opens regular session logs for an in-place read.
-// The visitor is responsible for the post-read identity check.
-func walkSessionFiles(dir string, visit func(string, *os.File, os.FileInfo) error) error {
-	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			if path == dir && errors.Is(walkErr, os.ErrNotExist) {
-				return nil
-			}
-			return walkErr
-		}
-		if d.IsDir() || d.Type()&os.ModeSymlink != 0 || filepath.Ext(path) != ".jsonl" {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		return scan.VisitRegular(
-			func() (*os.File, error) { return os.Open(path) },
-			info,
-			nil,
-			"session file "+path,
-			func(f *os.File, opened os.FileInfo) error { return visit(path, f, opened) },
-		)
-	})
-}
-
-// Reject path replacement, but allow the active writer to append.
-func checkSessionFileIdentity(path string, opened os.FileInfo) error {
-	current, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !current.Mode().IsRegular() || !os.SameFile(opened, current) {
-		return fmt.Errorf("session file changed while reading: %s", path)
-	}
-	return nil
-}
-
-func listSessions(dir, cwd string) ([]Summary, error) {
-	var result []Summary
-	if cwd != "" {
-		abs, err := filepath.Abs(cwd)
-		if err != nil {
-			return nil, err
-		}
-		cwd = filepath.Clean(abs)
-	}
-	err := walkSessionFiles(dir, func(path string, f *os.File, opened os.FileInfo) error {
-		v, err := readSessionSummary(f, path, cwd, opened)
-		if err != nil || v.Path == "" {
-			return err
-		}
-		if err := checkSessionFileIdentity(path, opened); err != nil {
-			return err
-		}
-		result = append(result, v)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	slices.SortFunc(result, func(a, b Summary) int {
-		return cmp.Or(cmp.Compare(b.Modified, a.Modified), strings.Compare(a.Path, b.Path))
-	})
-	return result, nil
 }
 
 // ReadFileSummary scans one already opened native file, not its directory.

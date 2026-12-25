@@ -59,17 +59,16 @@ func TestRecordedContextFileIntegrity(t *testing.T) {
 				checkPrefix := func() {
 					t.Helper()
 					parsed := load(tail)
-					require.That(t, parsed.context == nil && !parsed.replayOK, "incomplete history retained a trusted declaration")
+					require.That(t, parsed.gap && !parsed.replayOK, "incomplete history retained a trusted declaration")
 					require.That(t, s.leaf == "u" && len(s.Items) == 1 && s.Items[0].Text == "first", "preview crossed the file boundary or lost the saved prefix")
 				}
 				checkPrefix()
-				summary := onlySummary(t, root)
+				summary := readSummaryFile(t, path, "")
 				require.That(t, summary.ID == "A" && summary.Name == "" && summary.FirstMessage == "first")
-				old := load("").context
-				require.That(t, old != nil && !old.Partial && len(old.Tools) == 1 && old.Tools[0].Name == "old")
+				require.That(t, !load("").gap)
 				checkPrefix()
-				got := load(complete).context // Valid JSON at EOF needs no trailing newline.
-				require.That(t, got != nil && !got.Partial && len(got.Tools) == 1 && got.Tools[0].Name == "new", "validated reread did not restore context")
+				got := load(complete) // Valid JSON at EOF needs no trailing newline.
+				require.That(t, !got.gap && s.leaf == "change", "validated reread did not restore complete branch")
 			})
 		}
 	}
@@ -90,11 +89,11 @@ func TestRecordedContextRPCHeaderBoundary(t *testing.T) {
 		parsed, err := parsedSnapshot(raw(body, "u"), s.ID)
 		require.NoError(t, err)
 		s.loadParsedEntries(parsed)
-		require.That(t, parsed.context != nil && len(parsed.context.Tools) == 1 && parsed.context.Tools[0].Name == "old")
+		require.That(t, !parsed.gap && s.leaf == "u" && len(s.Items) == 1 && s.Items[0].Text == "first")
 		for _, leaf := range []string{"v", "u"} {
 			p, err := (SnapshotPreparation{}).Prepare(nil, raw(body+other, leaf), nil)
 			require.NoError(t, err)
-			require.That(t, p.HasEntries() && p.parsed.gap && p.parsed.context == nil)
+			require.That(t, p.HasEntries() && p.parsed.gap)
 			s.ApplySnapshot(p)
 			require.That(t, s.leaf == "u" && len(s.Items) == 1 && s.Items[0].Text == "first")
 		}
@@ -105,5 +104,5 @@ func TestRecordedContextRPCHeaderBoundary(t *testing.T) {
 	require.That(t, err != nil)
 	parsed, err := parsedSnapshot([]byte(`{"entries":[`+header+body+`],"leafId":"u"}`), "A")
 	require.NoError(t, err)
-	require.That(t, parsed.context != nil)
+	require.That(t, !parsed.gap && parsed.leaf == "u")
 }

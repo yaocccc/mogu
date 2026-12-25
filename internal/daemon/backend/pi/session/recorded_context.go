@@ -28,13 +28,9 @@ func (c *parsedBranch) routeContext(entries []entry, index map[string]int, prev 
 	if !c.replayOK || through == "" || after != "" && prev == nil {
 		return nil, nil
 	}
-	result := c.context
-	if after != "" || result == nil {
-		var ok bool
-		result, ok = c.replayPrefix(entries, index, prev)
-		if !ok {
-			return nil, nil
-		}
+	result, ok := c.replayPrefix(entries, index, prev)
+	if !ok {
+		return nil, nil
 	}
 	messages := maps.Clone(prev)
 	if messages == nil {
@@ -44,12 +40,6 @@ func (c *parsedBranch) routeContext(entries []entry, index map[string]int, prev 
 		messages[id] = routeMessage{m.message.Role, m.counts}
 	}
 	return result, messages
-}
-
-// Only borrow raw data from the same envelope, after validating every parent.
-func (c *parsedBranch) recordedContext(entries []entry, index map[string]int, prefix map[string]routeMessage) *driver.ContextBreakdown {
-	result, _ := c.replayPrefix(entries, index, prefix)
-	return result
 }
 
 func (c *parsedBranch) replayPrefix(entries []entry, index map[string]int, prefix map[string]routeMessage) (*driver.ContextBreakdown, bool) {

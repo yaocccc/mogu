@@ -85,7 +85,7 @@ func (s Source) Walk(ctx context.Context, visit func(string, *os.File, os.FileIn
 		}
 		fullPath := filepath.Join(dir, filepath.FromSlash(name))
 		return scan.VisitRegular(
-			func() (*os.File, error) { return sessionsRoot.OpenFile(name, openReadOnlyFlags, 0) },
+			func() (*os.File, error) { return sessionsRoot.OpenFile(name, scan.OpenReadOnlyFlags, 0) },
 			info,
 			func() (os.FileInfo, error) { return sessionsRoot.Lstat(name) },
 			"session file "+fullPath,

@@ -755,23 +755,6 @@ func (s *Store) Discover(ctx context.Context, cursor string) (driver.Page, error
 	return page, err
 }
 
-func decodeFromIdx(sp driver.Span) int64 {
-	rest, ok := strings.CutPrefix(sp.After, "step-")
-	if !ok {
-		return 0
-	}
-	base, hasText := strings.CutSuffix(rest, "-text")
-	n, err := strconv.ParseInt(base, 10, 64)
-	want := fmt.Sprintf("step-%d", n)
-	if hasText {
-		want += "-text"
-	}
-	if err != nil || n < 0 || sp.After != want {
-		return 0
-	}
-	return n
-}
-
 type convSnapshot struct {
 	cwd       string
 	title     string
@@ -800,7 +783,7 @@ func hashInt64(h hash.Hash, v int64) {
 	_, _ = h.Write(b[:])
 }
 
-func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey, decodeFromIdx int64) (*convSnapshot, error) {
+func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*convSnapshot, error) {
 	db, cwd, summary, hasSummary, err := s.openVerifiedKey(ctx, key)
 	if err != nil {
 		return nil, err
@@ -831,7 +814,7 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey, deco
 	var emptySum, stepSum [sha256.Size]byte
 	h.Sum(emptySum[:0])
 
-	builder := &stepBuilder{calls: map[string]int{}, preCalls: map[string]bool{}}
+	builder := &stepBuilder{calls: map[string]int{}}
 	totalBytes, stepCount := 0, 0
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
@@ -860,18 +843,6 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey, deco
 			builder.compacted = true
 			continue
 		}
-		if idx < decodeFromIdx {
-			if stepType == stepPlanner {
-				if body, ok := msg(payload).sub(20); ok {
-					for _, call := range body.subs(7) {
-						if cid := strings.TrimSpace(Sanitize(call.text(1), 256)); cid != "" {
-							builder.preCalls[cid] = true
-						}
-					}
-				}
-			}
-			continue
-		}
 		h.Sum(stepSum[:0])
 		builder.apply(idx, stepType, status, payload, errDetails, stepSum)
 	}
@@ -893,7 +864,7 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey, deco
 
 // ReadProjectedSpan reads one span from a single verified snapshot.
 func (s *Store) ReadProjectedSpan(ctx context.Context, key driver.NativeKey, span driver.Span, _ session.SnapshotPreparation) (session.ProjectedSpan, error) {
-	snap, err := s.loadConversation(ctx, key, decodeFromIdx(span))
+	snap, err := s.loadConversation(ctx, key)
 	if err != nil {
 		return session.ProjectedSpan{}, err
 	}
@@ -988,7 +959,6 @@ type stepBuilder struct {
 	recordEndIdx []int
 	recordHashes [][sha256.Size]byte
 	calls        map[string]int
-	preCalls     map[string]bool
 }
 
 func (b *stepBuilder) pushRecordItem(item session.Item, entryID, role, text string, sum [sha256.Size]byte) {
@@ -1122,12 +1092,6 @@ func (b *stepBuilder) upsertTool(it session.Item, entryID string, sum [sha256.Si
 		}
 		b.items[pos] = it
 		b.entries[pos] = entryID
-		if n := len(b.recordHashes); n > 0 {
-			b.recordHashes[n-1] = sum
-		}
-		return
-	}
-	if b.preCalls[it.ID] {
 		if n := len(b.recordHashes); n > 0 {
 			b.recordHashes[n-1] = sum
 		}

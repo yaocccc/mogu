@@ -1,13 +1,9 @@
 package session
 
 import (
-	"bufio"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/require"
@@ -48,41 +44,5 @@ func TestPreviewCanonicalKeyCompatibility(t *testing.T) {
 	for i, m := range cases {
 		got, want := keyOf(m), legacyKey(m)
 		require.Thatf(t, got == want, "case %d: changed message key", i)
-	}
-}
-
-// Alternating native turns with a sizable tool payload, not only large user images.
-func BenchmarkPrepareFileToolTurns(b *testing.B) {
-	file := filepath.Join(b.TempDir(), "tool-turns.jsonl")
-	f, err := os.Create(file)
-	require.NoError(b, err)
-	w := bufio.NewWriter(f)
-	fmt.Fprintln(w, `{"type":"session","id":"large","version":3}`)
-	payload := strings.Repeat("read output 中文: abcde\n", 512)
-	parent := "null"
-	for i := range 1024 {
-		for j, m := range []string{
-			`{"role":"user","content":"review the file"}`,
-			fmt.Sprintf(`{"role":"assistant","content":[{"type":"toolCall","name":"read","id":"t%d","arguments":{"path":"example"}}]}`, i),
-			fmt.Sprintf(`{"role":"toolResult","toolCallId":"t%d","content":[{"type":"text","text":%q}],"details":{"truncated":false}}`, i, payload),
-		} {
-			id := fmt.Sprintf("e%d-%d", i, j)
-			fmt.Fprintf(w, "{\"type\":\"message\",\"id\":%q,\"parentId\":%s,\"message\":%s}\n", id, parent, m)
-			parent = fmt.Sprintf("%q", id)
-		}
-	}
-	require.NoError(b, w.Flush())
-	require.NoError(b, f.Close())
-	stat, err := os.Stat(file)
-	require.NoError(b, err)
-	b.SetBytes(stat.Size())
-	b.ReportAllocs()
-	b.ResetTimer()
-	for range b.N {
-		_, p, err := (SnapshotPreparation{}).PrepareFile(file)
-		require.NoError(b, err)
-		var st State
-		st.ApplySnapshot(p)
-		require.Thatf(b, st.MessageCount == 3072 && len(st.records[len(st.records)-1].msg.Content) >= len(payload), "missing history: count=%d", st.MessageCount)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -140,59 +139,6 @@ func TestPreviewDescriptorRejectsConcurrentChanges(t *testing.T) {
 			}
 			if err := checkSessionFileVersion(path, opened); err == nil {
 				t.Fatal("accepted changed file")
-			}
-		})
-	}
-}
-
-func BenchmarkPrepareFileLargeHistory(b *testing.B) {
-	path := filepath.Join(b.TempDir(), "large.jsonl")
-	var file strings.Builder
-	file.WriteString(previewHeader)
-	text := strings.Repeat("historical content <tag>\n", 512)
-	for i := 0; i < 800; i++ {
-		parent := "null"
-		if i > 0 {
-			parent = fmt.Sprintf("%q", fmt.Sprintf("m%d", i-1))
-		}
-		body, _ := json.Marshal(map[string]any{"role": "user", "content": text})
-		fmt.Fprintf(&file, "{\"type\":\"message\",\"id\":\"m%d\",\"parentId\":%s,\"message\":%s}\n", i, parent, body)
-	}
-	require.NoError(b, os.WriteFile(path, []byte(file.String()), 0600))
-	b.Run("thinking", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			_, err := BlankSessionThinking(path)
-			require.NoError(b, err)
-		}
-	})
-	b.Run("unfinished", func(b *testing.B) {
-		b.ReportAllocs()
-		for b.Loop() {
-			_, _, err := branchFileEvidence(path)
-			require.NoError(b, err)
-		}
-	})
-	for _, mode := range []string{"envelope", "native"} {
-		b.Run(mode, func(b *testing.B) {
-			b.ReportAllocs()
-			b.SetBytes(int64(file.Len()))
-			for i := 0; i < b.N; i++ {
-				var state State
-				var prepared *PreparedSnapshot
-				var err error
-				if mode == "native" {
-					_, prepared, err = (SnapshotPreparation{}).PrepareFile(path)
-				} else {
-					var raw json.RawMessage
-					_, raw, err = readPreview(path, "", nil)
-					if err == nil {
-						prepared, err = (SnapshotPreparation{}).Prepare(nil, raw, nil)
-					}
-				}
-				require.NoError(b, err)
-				state.ApplySnapshot(prepared)
-				require.That(b, state.MessageCount == 800, "lost history")
 			}
 		})
 	}

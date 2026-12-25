@@ -55,18 +55,18 @@ type previewMessage struct {
 
 // The optional fields share the transcript decode on the active branch.
 // A malformed optional field must never hide otherwise readable history.
-func (e *entry) decodeMessage(m *message) error {
-	if p := e.preview; p != nil {
+func (e *entry) decodeMessage(m *message, withPreview bool) (*previewMessage, error) {
+	if withPreview {
+		p := new(previewMessage)
 		if json.Unmarshal(e.Message, &struct {
 			*message
 			*previewFields
 		}{m, &p.previewFields}) == nil {
-			return nil
+			return p, nil
 		}
 		*m = message{}
-		e.preview = nil
 	}
-	return json.Unmarshal(e.Message, m)
+	return nil, json.Unmarshal(e.Message, m)
 }
 
 func (p *previewMetadata) addUsage(raw json.RawMessage, required bool) *int {
@@ -116,7 +116,7 @@ func BlankSessionThinking(path string) (string, error) {
 		return "", err
 	}
 	// Validate the entire branch without building display items or measuring tokens.
-	branch, err := snapshotFromEntries(history.entries, history.leaf, false)
+	branch, err := snapshotFromEntries(history.entries, history.leaf, false, false)
 	if err != nil {
 		return "", err
 	}
@@ -137,7 +137,8 @@ func BlankSessionThinking(path string) (string, error) {
 func preparePreviewMetadata(entries []entry, branch *parsedBranch) *previewMetadata {
 	out := &previewMetadata{stats: Stats{HasCost: true}}
 	// Native totals cover every persisted entry, including other branches.
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		switch e.Type {
 		case "usage", "compaction", "branch_summary":
 			out.addUsage(e.Usage, false)
@@ -145,15 +146,12 @@ func preparePreviewMetadata(entries []entry, branch *parsedBranch) *previewMetad
 			out.stats.TotalMessages++
 			m := e.preview
 			if m == nil {
-				continue
-			} // authenticated spans retain settings only
-			if m.Role == "" {
 				// Inactive branches need only a narrow summary.
-				*m = previewMessage{}
+				m = new(previewMessage)
 				if json.Unmarshal(e.Message, m) != nil {
-					m.Role = ""
 					continue
 				}
+				e.preview = m
 			}
 			switch m.Role {
 			case "user":

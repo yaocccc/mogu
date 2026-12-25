@@ -4,4 +4,4 @@ package activity
 
 import "os"
 
-const openReadOnlyFlags = os.O_RDONLY
+const OpenReadOnlyFlags = os.O_RDONLY
