@@ -189,12 +189,12 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 		return !s.Meta.Busy && prompts == 1 && answers == 1
 	})
 
-	// 6. Safe one-time permission approval (allow_always stripped, no TrustDirectory).
+	// 6. Safe one-time permission approval (allow_always stripped, offers TrustDirectory, manual by default).
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: h, OperationID: "agy-op-4", RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "perm:run_command",
 	})
 	dlg := c.singleRouteDialog(h, 3*time.Second)
-	require.That(t, dlg.Method == "select" && dlg.TrustDirectory == "", dlg)
+	require.That(t, dlg.Method == "select" && dlg.TrustDirectory == cwd, dlg)
 	require.That(t, slices.Equal(dlg.Options, []string{"Allow once", "Reject once"}), dlg.Options)
 	choice := "Allow once"
 	epoch := dlg.BindingEpoch

@@ -43,6 +43,13 @@ func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {
 // StorageRoot returns the pinned canonical native storage directory.
 func (d *Driver) StorageRoot() string { return d.store.Scope().Root() }
 
+// SupportsDirectoryTrust opts in only this registered adapter. The binding
+// marks unambiguous one-time permission requests with CanApproveOnce and
+// rechecks them on Answer without ever sending allow_always.
+func (d *Driver) SupportsDirectoryTrust(owner driver.Driver) bool {
+	return d != nil && owner == d
+}
+
 // PublicRecord authorizes branch-authenticated conversation text for handoff.
 func (d *Driver) PublicRecord(k driver.NativeKey, r driver.Record) bool {
 	return d.store.Scope().Check(k) == nil &&

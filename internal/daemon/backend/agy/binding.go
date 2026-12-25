@@ -570,10 +570,20 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	if err := ctx.Err(); err != nil {
 		return driver.ErrAnswerNotWritten
 	}
-	if a.Source != b.src || a.TurnID != "" || a.ApproveOnce || a.Answer != nil || a.Page != nil || a.Confirmed != nil {
+	if a.Source != b.src || a.TurnID != "" || a.Answer != nil || a.Page != nil || a.Confirmed != nil {
 		return driver.ErrAnswerNotWritten
 	}
-	if a.Cancelled && a.Value != nil || !a.Cancelled && a.Value == nil {
+	payloads := 0
+	if a.Cancelled {
+		payloads++
+	}
+	if a.Value != nil {
+		payloads++
+	}
+	if a.ApproveOnce {
+		payloads++
+	}
+	if payloads != 1 {
 		return driver.ErrAnswerNotWritten
 	}
 
@@ -588,7 +598,16 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		return driver.ErrNotFound
 	}
 	var optionID string
-	if !a.Cancelled {
+	switch {
+	case a.ApproveOnce:
+		// Mogu directory trust never sends allow_always; recheck that this
+		// request offered a single unambiguous native allow_once option.
+		if p.allowOnceID == "" {
+			b.mu.Unlock()
+			return driver.ErrAnswerNotWritten
+		}
+		optionID = p.allowOnceID
+	case !a.Cancelled:
 		optionID, ok = p.options[*a.Value]
 		if !ok {
 			b.mu.Unlock()
@@ -601,6 +620,11 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	// pre-write cancellation leaves the exact pending request intact and
 	// retryable, while competing answers or native withdrawals are excluded.
 	consume := func() error {
+		if !a.Cancelled && b.d != nil {
+			if err := b.d.store.Scope().Check(b.src.Key); err != nil {
+				return err
+			}
+		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.closed || b.c.Err() != nil {

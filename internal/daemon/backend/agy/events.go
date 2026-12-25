@@ -186,11 +186,12 @@ func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output
 }
 
 type pendingDialog struct {
-	token   string
-	op      string
-	itemID  string
-	req     *rpcRequest
-	options map[string]string // sanitized display label -> ACP optionId
+	token       string
+	op          string
+	itemID      string
+	req         *rpcRequest
+	options     map[string]string // sanitized display label -> ACP optionId
+	allowOnceID string            // non-empty iff request offered a single unambiguous allow_once option
 }
 
 func (b *binding) handleRPCEvent(ev rpcEvent) {
@@ -385,7 +386,10 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 	// Strictly allow one-time options only: never allow_always / reject_always.
 	var labels []string
 	optMap := make(map[string]string, len(p.Options))
-	hasAllowOnce := false
+	var allowOnceID string
+	allowOnceCount := 0
+	allowOnceIncluded := false
+	truncated := false
 	for _, opt := range p.Options {
 		if opt.OptionID == "" {
 			continue
@@ -393,12 +397,20 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 		var fallback string
 		switch opt.Kind {
 		case "allow_once":
-			hasAllowOnce = true
+			allowOnceCount++
+			allowOnceID = opt.OptionID
 			fallback = "Allow once"
 		case "reject_once":
 			fallback = "Reject once"
 		default:
 			continue
+		}
+		if len(labels) >= 64 {
+			truncated = true
+			continue
+		}
+		if opt.Kind == "allow_once" {
+			allowOnceIncluded = true
 		}
 		label := strings.TrimSpace(store.Sanitize(opt.Name, 512))
 		if label == "" {
@@ -411,15 +423,16 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 			}
 			unique = fmt.Sprintf("%s (%d)", label, n)
 		}
-		if len(labels) >= 64 {
-			break
-		}
 		optMap[unique] = opt.OptionID
 		labels = append(labels, unique)
 	}
-	if !hasAllowOnce || len(labels) == 0 {
+	if !allowOnceIncluded || len(labels) == 0 {
 		cancelNow()
 		return
+	}
+	canApproveOnce := allowOnceCount == 1 && !truncated
+	if !canApproveOnce {
+		allowOnceID = ""
 	}
 
 	title := strings.TrimSpace(store.Sanitize(p.ToolCall.Title, 512))
@@ -462,11 +475,12 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 	b.nextDialog++
 	token := fmt.Sprintf("agy-perm-%d", b.nextDialog)
 	b.dialogs[token] = &pendingDialog{
-		token:   token,
-		op:      op,
-		itemID:  itemID,
-		req:     req,
-		options: optMap,
+		token:       token,
+		op:          op,
+		itemID:      itemID,
+		req:         req,
+		options:     optMap,
+		allowOnceID: allowOnceID,
 	}
 	b.mu.Unlock()
 
@@ -481,7 +495,7 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 			Message:        message,
 			ApprovalType:   approvalType,
 			Options:        slices.Clone(labels),
-			CanApproveOnce: false,
+			CanApproveOnce: canApproveOnce,
 		},
 	})
 }

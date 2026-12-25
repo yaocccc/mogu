@@ -559,39 +559,81 @@ class FakeACPAgent:
             self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
             return
 
-        if text.startswith("perm:") or text == "perm-always-only":
-            always_only = text == "perm-always-only"
-            tool_name = "run_command" if always_only else text[len("perm:"):].strip() or "run_command"
-            options = [
-                {"optionId": "opt-allow-always", "name": "Allow always", "kind": "allow_always"},
-                {"optionId": "opt-reject-always", "name": "Reject always", "kind": "reject_always"},
-            ]
-            if not always_only:
-                options = [
+        if (
+            text.startswith("perm:")
+            or text.startswith("perm-seq:")
+            or text.startswith("perm-parallel:")
+            or text in ("perm-always-only", "perm-multi-allow", "perm-truncated")
+        ):
+            def standard_options():
+                return [
                     {"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"},
                     {"optionId": "opt-allow-always", "name": "Allow always", "kind": "allow_always"},
                     {"optionId": "opt-reject-once", "name": "Reject once", "kind": "reject_once"},
                     {"optionId": "opt-reject-always", "name": "Reject always", "kind": "reject_always"},
                 ]
-            resp = self.reverse_call(
-                "session/request_permission",
-                {
-                    "sessionId": sid,
-                    "toolCall": {
-                        "toolCallId": "perm-call-1",
-                        "title": f"Run {tool_name}",
-                        "kind": "execute",
-                        "rawInput": {"command": "echo hi"},
-                        "locations": [{"path": "/tmp/demo.txt"}],
+
+            def ask_perm(call_id: str, title: str, options: list[dict]) -> str:
+                resp = self.reverse_call(
+                    "session/request_permission",
+                    {
+                        "sessionId": sid,
+                        "toolCall": {
+                            "toolCallId": call_id,
+                            "title": title,
+                            "kind": "execute",
+                            "rawInput": {"command": "echo hi"},
+                            "locations": [{"path": "/tmp/demo.txt"}],
+                        },
+                        "options": options,
                     },
-                    "options": options,
-                },
-            )
-            outcome_str = "timeout"
-            if resp and "result" in resp:
-                oc = (resp["result"] or {}).get("outcome") or {}
-                outcome_str = f"{oc.get('outcome', '')}:{oc.get('optionId', '')}"
-            reply = f"perm-result:{outcome_str}"
+                )
+                if resp and "result" in resp:
+                    oc = (resp["result"] or {}).get("outcome") or {}
+                    return f"{oc.get('outcome', '')}:{oc.get('optionId', '')}"
+                return "timeout"
+
+            if text.startswith("perm-seq:"):
+                count = int(text[len("perm-seq:"):].strip() or "2")
+                results = [ask_perm(f"perm-call-{i + 1}", f"Run step {i + 1}", standard_options()) for i in range(count)]
+                reply = "perm-seq-result:" + ",".join(results)
+            elif text.startswith("perm-parallel:"):
+                count = int(text[len("perm-parallel:"):].strip() or "2")
+                results = [""] * count
+                threads = []
+                for idx in range(count):
+                    def worker(i=idx):
+                        results[i] = ask_perm(f"perm-par-{i + 1}", f"Run parallel {i + 1}", standard_options())
+                    th = threading.Thread(target=worker, daemon=True)
+                    th.start()
+                    threads.append(th)
+                for th in threads:
+                    th.join()
+                reply = "perm-parallel-result:" + ",".join(results)
+            else:
+                if text == "perm-always-only":
+                    tool_name = "run_command"
+                    options = [
+                        {"optionId": "opt-allow-always", "name": "Allow always", "kind": "allow_always"},
+                        {"optionId": "opt-reject-always", "name": "Reject always", "kind": "reject_always"},
+                    ]
+                elif text == "perm-multi-allow":
+                    tool_name = "run_command"
+                    options = [
+                        {"optionId": "opt-allow-sandbox", "name": "Allow once (sandbox)", "kind": "allow_once"},
+                        {"optionId": "opt-allow-host", "name": "Allow once (host)", "kind": "allow_once"},
+                        {"optionId": "opt-reject-once", "name": "Reject once", "kind": "reject_once"},
+                    ]
+                elif text == "perm-truncated":
+                    tool_name = "run_command"
+                    options = [{"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"}] + [
+                        {"optionId": f"opt-rej-{i}", "name": f"Reject {i}", "kind": "reject_once"} for i in range(65)
+                    ]
+                else:
+                    tool_name = text[len("perm:"):].strip() or "run_command"
+                    options = standard_options()
+                reply = f"perm-result:{ask_perm('perm-call-1', f'Run {tool_name}', options)}"
+
             self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
             self.store.append_steps(
                 sid,
