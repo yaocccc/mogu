@@ -193,6 +193,7 @@ type pendingDialog struct {
 	req         *rpcRequest
 	options     map[string]string // sanitized display label -> ACP optionId
 	allowOnceID string            // non-empty iff request offered a single unambiguous allow_once option
+	elicitation *elicitationState // non-nil for ACP elicitation/create questionnaires
 }
 
 func (b *binding) handleRPCEvent(ev rpcEvent) {
@@ -347,6 +348,10 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 }
 
 func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.RawMessage, req *rpcRequest) {
+	if method == "elicitation/create" {
+		b.handleElicitationRequest(frameSeq, raw, req)
+		return
+	}
 	if method != "session/request_permission" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()

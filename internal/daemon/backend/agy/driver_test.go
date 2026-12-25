@@ -12,9 +12,12 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy"
+	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 	"github.com/yaocccc/mogu/internal/daemon/session"
+	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func newTestDriver(t *testing.T, extraArgs ...string) (*agy.Driver, string, string) {
@@ -896,4 +899,89 @@ func TestDriverReadTitlesUsesCacheAndVerifiesRoot(t *testing.T) {
 	if refused := d.ReadTitles(ctx, []driver.TitleRequest{req}); len(refused) != 0 {
 		t.Fatalf("ReadTitles served cached entry for untrusted root: %+v", refused)
 	}
+}
+
+func TestBindingElicitationLifecycle(t *testing.T) {
+	d, _, cwd := newTestDriver(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	b, err := d.Open(ctx, driver.OpenRequest{CWD: cwd, Epoch: 1})
+	require.NoError(t, err)
+	defer b.Close()
+	rr := b.(driver.RequestRunner)
+	resp := b.(driver.Responder)
+
+	// 1. Single-question strict enum: submits directly with wire const value.
+	sub, err := rr.StartRequest(ctx, driver.Input{OperationID: "op-s1", Text: "elicit:single-select"}, nil)
+	require.NoError(t, err)
+	ev := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested })
+	require.That(t, ev.Dialog.Form && !ev.Dialog.CanApproveOnce && ev.Dialog.Questionnaire != nil, ev.Dialog)
+	q := ev.Dialog.Questionnaire.Questions[0]
+	require.That(t, q.NoCustom && slices.Equal(q.Options, []string{"PostgreSQL", "SQLite"}) && slices.Equal(q.OptionDescriptions, []string{"Relational SQL server", "Embedded file store"}), q)
+
+	// ApproveOnce and custom text must fail with ErrAnswerNotWritten without consuming.
+	for _, bad := range []driver.Answer{
+		{Source: b.Source(), ID: ev.Dialog.ID, OperationID: ev.OperationID, ItemID: ev.ItemID, ApproveOnce: true},
+		{Source: b.Source(), ID: ev.Dialog.ID, OperationID: ev.OperationID, ItemID: ev.ItemID, Answer: &view.QuestionAnswer{Custom: []string{"mysql"}}},
+	} {
+		require.That(t, errors.Is(resp.Answer(ctx, bad), driver.ErrAnswerNotWritten), bad)
+	}
+
+	// Concurrent submit race: exactly one succeeds, the other gets ErrNotFound.
+	good := driver.Answer{Source: b.Source(), ID: ev.Dialog.ID, OperationID: ev.OperationID, ItemID: ev.ItemID, Answer: &view.QuestionAnswer{Choices: []string{"PostgreSQL"}}}
+	resCh := make(chan error, 2)
+	for range 2 {
+		go func() { resCh <- resp.Answer(ctx, good) }()
+	}
+	e1, e2 := <-resCh, <-resCh
+	require.That(t, (e1 == nil) != (e2 == nil), e1, e2)
+	out := <-sub.Done
+	require.That(t, out.State == driver.Accepted && out.Outcome == driver.TurnCompleted, out)
+	h, err := d.ReadHistory(ctx, b.Source().Key, driver.Span{})
+	require.NoError(t, err)
+	require.That(t, strings.Contains(h.Records[len(h.Records)-1].Text, `elicitation-accepted:{"engine":"pg"}`), h.Records)
+
+	// 2. User cancel sends action:decline; abort sends action:cancel.
+	subDecline, err := rr.StartRequest(ctx, driver.Input{OperationID: "op-dec", Text: "elicit:single-select"}, nil)
+	require.NoError(t, err)
+	evDecline := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested && e.OperationID == "op-dec" })
+	require.NoError(t, resp.Answer(ctx, driver.Answer{Source: b.Source(), ID: evDecline.Dialog.ID, OperationID: evDecline.OperationID, ItemID: evDecline.ItemID, Cancelled: true}))
+	<-subDecline.Done
+	h, err = d.ReadHistory(ctx, b.Source().Key, driver.Span{})
+	require.NoError(t, err)
+	require.That(t, h.Records[len(h.Records)-1].Text == "elicitation-action:decline", h.Records[len(h.Records)-1].Text)
+
+	subAbort, err := rr.StartRequest(ctx, driver.Input{OperationID: "op-ab", Text: "elicit:wait"}, nil)
+	require.NoError(t, err)
+	evAbort := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested && e.OperationID == "op-ab" })
+	require.NoError(t, b.(driver.TargetedStopper).StopOperation(ctx, "op-ab", ""))
+	waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalEnded && e.Dialog.ID == evAbort.Dialog.ID })
+	outAbort := <-subAbort.Done
+	require.That(t, outAbort.State == driver.Accepted && outAbort.Outcome == driver.TurnInterrupted, outAbort)
+	h, err = d.ReadHistory(ctx, b.Source().Key, driver.Span{})
+	require.NoError(t, err)
+	require.That(t, h.Records[len(h.Records)-1].Text == "elicitation-action:cancel", h.Records[len(h.Records)-1].Text)
+
+	// 3. Multi-question with review, default, optional skip, and typed JSON encoding.
+	subMulti, err := rr.StartRequest(ctx, driver.Input{OperationID: "op-m", Text: "elicit:multi"}, nil)
+	require.NoError(t, err)
+	evM1 := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" })
+	require.That(t, len(evM1.Dialog.Questionnaire.Questions) == 4 && evM1.Dialog.Questionnaire.Active == 0, evM1.Dialog)
+	require.NoError(t, resp.Answer(ctx, driver.Answer{Source: b.Source(), ID: evM1.Dialog.ID, OperationID: evM1.OperationID, ItemID: evM1.ItemID, Answer: &view.QuestionAnswer{Choices: []string{"Production"}}}))
+	evM2 := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" && e.Dialog.Questionnaire.Active == 1 })
+	require.NoError(t, resp.Answer(ctx, driver.Answer{Source: b.Source(), ID: evM2.Dialog.ID, OperationID: evM2.OperationID, ItemID: evM2.ItemID, Answer: &view.QuestionAnswer{Choices: []string{"Auth"}, Custom: []string{"metrics"}}}))
+	// Q3 ("strict") already has default=true, so Advance jumps straight to Q4 ("notes", optional)!
+	evM4 := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" && e.Dialog.Questionnaire.Active == 3 })
+	require.That(t, evM4.Dialog.Questionnaire.Questions[3].Optional, evM4.Dialog.Questionnaire)
+	// Skip optional Q4 -> enters Review (Active == 4).
+	require.NoError(t, resp.Answer(ctx, driver.Answer{Source: b.Source(), ID: evM4.Dialog.ID, OperationID: evM4.OperationID, ItemID: evM4.ItemID, Answer: &view.QuestionAnswer{}}))
+	evRev := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" && e.Dialog.Questionnaire.Active == 4 })
+	require.That(t, evRev.Dialog.Questionnaire.Submit == questionnaire.ConfirmAnswers, evRev.Dialog)
+	require.NoError(t, resp.Answer(ctx, driver.Answer{Source: b.Source(), ID: evRev.Dialog.ID, OperationID: evRev.OperationID, ItemID: evRev.ItemID, Value: new(questionnaire.ConfirmAnswers)}))
+	outMulti := <-subMulti.Done
+	require.That(t, outMulti.State == driver.Accepted && outMulti.Outcome == driver.TurnCompleted, outMulti)
+	h, err = d.ReadHistory(ctx, b.Source().Key, driver.Span{})
+	require.NoError(t, err)
+	require.That(t, h.Records[len(h.Records)-1].Text == `elicitation-accepted:{"features":["auth","metrics"],"mode":"prod","strict":true}`, h.Records[len(h.Records)-1].Text)
 }

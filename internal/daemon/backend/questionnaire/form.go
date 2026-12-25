@@ -315,16 +315,19 @@ func (f *Form) Advance(a *driver.Answer) (Step, [][]string) {
 			answer = &view.QuestionAnswer{Choices: []string{*a.Value}}
 		}
 	}
-	f.save(answer)
+	values, saved := f.computeSave(f.index, answer)
 	if len(f.items) == 1 {
+		candidate := [][]string{values}
 		if f.validate != nil {
-			if err := f.validate(f.answers); err != nil {
+			if err := f.validate(candidate); err != nil {
+				f.answers[0], f.pages[0].Answer = values, saved
 				f.problem = err.Error()
 				return StepContinue, nil
 			}
 		}
-		return StepSubmit, cloneAnswers(f.answers)
+		return StepSubmit, candidate
 	}
+	f.answers[f.index], f.pages[f.index].Answer = values, saved
 	// Visit the next unanswered question forward so optional trailing questions
 	// are shown once; then wrap to any unanswered required question; then review.
 	for i := f.index + 1; i < len(f.items); i++ {
@@ -343,23 +346,21 @@ func (f *Form) Advance(a *driver.Answer) (Step, [][]string) {
 	return StepContinue, nil
 }
 
-func (f *Form) save(a *view.QuestionAnswer) {
-	if len(a.Choices) == 0 && len(a.Custom) == 0 && f.items[f.index].Optional {
-		f.answers[f.index] = nil
-		f.pages[f.index].Answer = nil
-		return
+func (f *Form) computeSave(idx int, a *view.QuestionAnswer) ([]string, *view.QuestionAnswer) {
+	if len(a.Choices) == 0 && len(a.Custom) == 0 && f.items[idx].Optional {
+		return nil, nil
 	}
 	// Preserve option order and original wire values, not click order or display
 	// escapes. Snapshot answers are immutable and contain only display text.
 	var values []string
 	saved := &view.QuestionAnswer{}
-	for j, label := range f.labels[f.index] {
+	for j, label := range f.labels[idx] {
 		if slices.Contains(a.Choices, label) && !slices.Contains(saved.Choices, label) {
 			saved.Choices = append(saved.Choices, label)
-			values = append(values, f.values[f.index][j])
+			values = append(values, f.values[idx][j])
 		}
 	}
-	if !f.pages[f.index].NoCustom {
+	if !f.pages[idx].NoCustom {
 		for _, value := range a.Custom {
 			value = CleanAnswer(value)
 			if slices.Contains(values, value) {
@@ -371,7 +372,7 @@ func (f *Form) save(a *view.QuestionAnswer) {
 			}
 		}
 	}
-	f.answers[f.index], f.pages[f.index].Answer = values, saved
+	return values, saved
 }
 
 func cloneAnswers(src [][]string) [][]string {

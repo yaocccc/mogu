@@ -566,25 +566,25 @@ func (b *binding) stopScoped(ctx context.Context, operation, turn string, target
 	b.opCancelled = true
 	b.mu.Unlock()
 
+	var err error
+	if promptID != 0 && b.c.isPending(promptID) {
+		_, err = b.c.notifyChecked(ctx, "session/cancel", map[string]string{"sessionId": b.sessionID}, func() error {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.closed || b.c.Err() != nil {
+				return driver.ErrClosed
+			}
+			if b.proj.op != op || b.promptID != promptID || !b.c.isPending(promptID) {
+				return errCancelSkipped
+			}
+			b.promptID = 0
+			return nil
+		})
+		if errors.Is(err, errCancelSkipped) {
+			err = nil
+		}
+	}
 	b.cancelDialogsForOp(op, true)
-	if promptID == 0 || !b.c.isPending(promptID) {
-		return nil
-	}
-	_, err := b.c.notifyChecked(ctx, "session/cancel", map[string]string{"sessionId": b.sessionID}, func() error {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if b.closed || b.c.Err() != nil {
-			return driver.ErrClosed
-		}
-		if b.proj.op != op || b.promptID != promptID || !b.c.isPending(promptID) {
-			return errCancelSkipped
-		}
-		b.promptID = 0
-		return nil
-	})
-	if errors.Is(err, errCancelSkipped) {
-		return nil
-	}
 	return err
 }
 
@@ -625,7 +625,27 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	if err := ctx.Err(); err != nil {
 		return driver.ErrAnswerNotWritten
 	}
-	if a.Source != b.src || a.TurnID != "" || a.Answer != nil || a.Page != nil || a.Confirmed != nil {
+	if a.Source != b.src || a.TurnID != "" || a.Confirmed != nil {
+		return driver.ErrAnswerNotWritten
+	}
+
+	b.mu.Lock()
+	if b.closed || b.c.Err() != nil {
+		b.mu.Unlock()
+		return driver.ErrClosed
+	}
+	p, ok := b.dialogs[a.ID]
+	if !ok || p.op != a.OperationID || p.itemID != a.ItemID {
+		b.mu.Unlock()
+		return driver.ErrNotFound
+	}
+	isElicitation := p.elicitation != nil
+	if isElicitation {
+		b.mu.Unlock()
+		return b.answerElicitation(ctx, a, p)
+	}
+	if a.Answer != nil || a.Page != nil {
+		b.mu.Unlock()
 		return driver.ErrAnswerNotWritten
 	}
 	payloads := 0
@@ -639,18 +659,8 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		payloads++
 	}
 	if payloads != 1 {
+		b.mu.Unlock()
 		return driver.ErrAnswerNotWritten
-	}
-
-	b.mu.Lock()
-	if b.closed || b.c.Err() != nil {
-		b.mu.Unlock()
-		return driver.ErrClosed
-	}
-	p, ok := b.dialogs[a.ID]
-	if !ok || p.op != a.OperationID || p.itemID != a.ItemID {
-		b.mu.Unlock()
-		return driver.ErrNotFound
 	}
 	if !a.Cancelled && !b.promptActiveLocked(p.op, p.promptID) {
 		b.mu.Unlock()
@@ -749,7 +759,11 @@ func (b *binding) cancelDialogsForOp(op string, emit bool) {
 
 	for _, p := range list {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		_ = p.req.CancelPermission(ctx)
+		if p.elicitation != nil {
+			_ = p.req.CancelElicitation(ctx)
+		} else {
+			_ = p.req.CancelPermission(ctx)
+		}
 		cancel()
 		if emit {
 			b.emit(driver.Event{

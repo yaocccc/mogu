@@ -78,10 +78,22 @@ func (r *rpcRequest) CancelPermissionChecked(ctx context.Context, onWrite func()
 	return r.ReplyChecked(ctx, map[string]any{"outcome": map[string]string{"outcome": "cancelled"}}, onWrite)
 }
 
+func (r *rpcRequest) CancelElicitation(ctx context.Context) error {
+	_, err := r.CancelElicitationChecked(ctx, nil)
+	return err
+}
+
+func (r *rpcRequest) CancelElicitationChecked(ctx context.Context, onWrite func() error) (writeStatus, error) {
+	return r.ReplyChecked(ctx, map[string]any{"action": "cancel"}, onWrite)
+}
+
 func (r *rpcRequest) Reject(ctx context.Context, code int) error {
 	msg := "request declined"
-	if code == -32601 {
+	switch code {
+	case -32601:
 		msg = "method not found"
+	case -32602:
+		msg = "invalid params"
 	}
 	_, err := r.replyChecked(ctx, map[string]any{
 		"jsonrpc": "2.0",
@@ -248,6 +260,9 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 		"clientCapabilities": map[string]any{
 			"terminal": false,
 			"fs":       map[string]bool{"readTextFile": false, "writeTextFile": false},
+			"elicitation": map[string]any{
+				"form": map[string]any{},
+			},
 		},
 		"clientInfo": map[string]string{"name": "mogu", "version": "1"},
 	}, &initRes)
