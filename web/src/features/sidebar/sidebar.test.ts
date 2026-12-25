@@ -6,16 +6,17 @@ import { Methods } from '@/protocol/types'
 import type { SessionInfo, SessionSummary } from '@/protocol/types'
 import { bootTestPage, flush, info, snapshot } from '../../../tests/helpers'
 import {
+  BAR_HEIGHT,
+  BAR_WIDTH,
+  barFillPercent,
   dirCandidates,
   keepHighlight,
   mergeRecents,
   projectIndex,
-  ringDash,
-  RING_RADIUS,
   stateOf,
   threadRows,
   unsavedLive,
-  visibleRings,
+  visibleBars,
 } from './history'
 
 const sum = (file: string, over: Partial<SessionSummary> = {}): SessionSummary => ({ file, nativeId: 'n' + file, cwd: '/p', modified: 1, ...over })
@@ -1638,10 +1639,10 @@ describe('Sidebar component', () => {
     w.unmount()
   })
 
-  it('draws one ring per plugin meter and shows the details on tap', async () => {
+  it('draws one vertical bar per plugin meter and shows the compact details table on tap', async () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj' }], { })
     const PluginFooter = (await import('./PluginFooter.vue')).default
-    // No plugin contribution, no rings. The client never subscribes to raw usage.
+    // No plugin contribution, no bars. The client never subscribes to raw usage.
     expect(env.sock().sent.some((f) => f.method === 'usage.plans')).toBe(false)
     const w = mount(PluginFooter, { attachTo: document.body })
     await nextTick()
@@ -1653,27 +1654,29 @@ describe('Sidebar component', () => {
       { label: 'Fable', percent: 60 },
       { label: 'Empty', short: 'Em', percent: 0, tone: 'danger' },
       { label: 'Calm', short: 'Ca', percent: 5 },
+      { label: 'Idle', percent: 0 },
     ] } })
     await nextTick()
-    const rings = w.findAll('[data-testid="plugin-meter"]')
-    expect(rings.map((r) => [r.text(), r.attributes('data-tone')])).toEqual([
-      ['Cx', 'danger'],
-      ['Op', 'warning'],
-      ['Fb', 'ok'],
-      ['Em', 'danger'],
-      ['Ca', 'ok'],
-    ])
-    expect(w.text()).not.toContain('—')
-    const value = (i: number) => rings[i].find('[data-testid="plugin-meter-value"]')
-    const c = 2 * Math.PI * RING_RADIUS
-    expect(Number(value(0).attributes('stroke-dashoffset'))).toBeCloseTo(c * 0.92, 5)
-    expect(value(0).classes()).toContain('stroke-danger')
-    expect(value(1).classes()).toContain('stroke-warning')
-    // Quiet until a plan runs low: the neutral meter color, not the accent.
-    expect(value(2).classes()).toContain('stroke-meter')
-    expect(w.html()).not.toContain('stroke-accent')
-    expect(Number(value(2).attributes('stroke-dashoffset'))).toBeCloseTo(c * 0.4, 5)
-    expect(value(3).exists()).toBe(false) // 0% left: only the track
+    const bars = w.findAll('[data-testid="plugin-meter"]')
+    expect(bars.map((r) => r.attributes('data-tone'))).toEqual(['danger', 'warning', 'ok', 'danger', 'ok', 'ok'])
+    expect(w.text()).toBe('')
+    expect(w.find('svg').exists()).toBe(false)
+    const value = (i: number) => bars[i].find('[data-testid="plugin-meter-value"]')
+    expect(value(0).attributes('style')).toContain('height: 8%')
+    expect(value(0).classes()).toContain('bg-danger')
+    expect(value(1).attributes('style')).toContain('height: 20%')
+    expect(value(1).classes()).toContain('bg-warning')
+    // Healthy bars use the meter color token, not the accent.
+    expect(value(2).classes()).toContain('bg-meter')
+    expect(w.html()).not.toContain('bg-accent')
+    expect(value(2).attributes('style')).toContain('height: 60%')
+    // A 0% danger bar keeps a 2px red base alert cap; a 0% neutral bar stays an empty track.
+    expect(value(3).exists()).toBe(true)
+    expect(value(3).classes()).toContain('bg-danger')
+    expect(value(3).classes()).toContain('h-[2px]')
+    expect(value(4).attributes('style')).toContain('height: 5%')
+    expect(value(4).classes()).toContain('bg-meter')
+    expect(value(5).exists()).toBe(false)
     expect(w.find('button').attributes('aria-label')).toContain('Codex 8%')
 
     await w.find('button').trigger('click')
@@ -1683,20 +1686,22 @@ describe('Sidebar component', () => {
     expect(detail().textContent).toMatch(/Plan usage|套餐用量/)
     expect(detail().textContent).toContain('Codex')
     expect(detail().textContent).toContain('8%')
-    expect(detail().textContent).toMatch(/[23]h\d+m/)
+    expect(detail().textContent).toMatch(/3h|2h 59m/)
     expect(detail().querySelector('.bg-danger')).not.toBeNull()
-    // No reset time: no countdown line for that meter.
-    expect(detail().textContent!.match(/Resets in|重置倒计时/g)).toHaveLength(1)
+    // Only the meter with a reset time carries a reset countdown tooltip.
+    expect(detail().querySelectorAll('[title^="Resets in"], [title^="重置倒计时"]')).toHaveLength(1)
     // A hot update replaces the meters and the title.
     env.sock().event('plugins.sidebarChanged', { items: [], footer: { title: 'Budget', meters: [{ label: 'Team', percent: 42 }] } })
     await nextTick()
-    expect(w.findAll('[data-testid="plugin-meter"]').map((r) => r.text())).toEqual(['Tm'])
+    expect(w.findAll('[data-testid="plugin-meter"]')).toHaveLength(1)
+    expect(w.find('[data-testid="plugin-meter-value"]').attributes('style')).toContain('height: 42%')
     expect(detail().textContent).toContain('Budget')
     expect(detail().textContent).toContain('42%')
     // The browsed daemon's footer, not the chat daemon's.
     env.workspace.pinned.value = { ...env.workspace.browsing.value, url: 'ws://other/ws', hasDraft: false, info: { ...env.daemonStore.daemon.info!, pluginFooter: { title: 'O', meters: [{ label: 'Other', short: 'Ot', percent: 10 }] } } }
     await nextTick()
-    expect(w.findAll('[data-testid="plugin-meter"]').map((r) => r.text())).toEqual(['Ot'])
+    expect(w.find('[data-testid="plugin-meter-value"]').attributes('style')).toContain('height: 10%')
+    expect(w.find('button').attributes('aria-label')).toContain('Other 10%')
     env.workspace.pinned.value = null
     await nextTick()
     // Unloading (no footer in the replacement) hides the block.
@@ -1782,7 +1787,7 @@ describe('Sidebar component', () => {
     const PluginFooter = (await import('./PluginFooter.vue')).default
     const w = mount(PluginFooter, { attachTo: document.body })
     const reset = env.daemonStore.daemonNow() + 2 * 3_600_000
-    // Meters plus details: the rings are the meters only.
+    // Meters plus details: the footer bars are the meters only.
     env.sock().event('plugins.sidebarChanged', { items: [], footer: { title: 'Plan usage', meters: [
       { label: 'Codex 7d', short: '7d', percent: 40 },
     ], details: [
@@ -1792,7 +1797,7 @@ describe('Sidebar component', () => {
       { label: '', value: 'dropped' },
     ] } })
     await nextTick()
-    expect(w.findAll('[data-testid="plugin-meter"]').map((r) => r.text())).toEqual(['7d'])
+    expect(w.findAll('[data-testid="plugin-meter"]')).toHaveLength(1)
     expect(w.find('[data-testid="plugin-footer-details-entry"]').exists()).toBe(false)
     expect(w.text()).not.toContain('12%')
     expect(w.find('button').attributes('aria-label')).toContain('Codex 5h 12%')
@@ -1800,17 +1805,21 @@ describe('Sidebar component', () => {
     await nextTick()
     const detail = () => document.querySelector('[data-testid="plugin-footer-detail"]')!
     const rows = () => Array.from(detail().querySelectorAll('[data-testid="plugin-footer-detail-row"]'))
-    const cells = () => rows().map((r) => Array.from(r.firstElementChild!.children).map((s) => s.textContent!.trim()))
-    expect(cells()).toEqual([['Codex 5h', '12%'], ['Codex credits', '0'], ['Evil row', 'unlimited']])
-    expect(rows()[0].textContent).toMatch(/(Resets in|重置倒计时)\s*[12]h\d+m/)
-    expect(rows()[1].textContent).not.toMatch(/Resets in|重置倒计时/)
+    const cells = () => rows().map((r) => Array.from(r.children).map((s) => s.textContent!.trim()).filter(Boolean))
+    expect(cells()).toEqual([
+      ['Codex 5h', '12%', expect.stringMatching(/2h|1h 59m/)],
+      ['Codex credits', '0'],
+      ['Evil row', 'unlimited'],
+    ])
+    expect(rows()[0].querySelector('[title^="Resets in"], [title^="重置倒计时"]')).not.toBeNull()
+    expect(rows()[1].querySelector('[title^="Resets in"], [title^="重置倒计时"]')).toBeNull()
     expect(rows()[0].getAttribute('data-tone')).toBe('warning')
     expect(rows()[0].querySelector('.text-warning')).not.toBeNull()
-    // No ring or bar for a detail: only the one meter has a bar.
-    expect(detail().querySelectorAll('.bg-meter-track')).toHaveLength(1)
+    // Percentage detail rows share the inline bar; balance/text details have no bar.
+    expect(detail().querySelectorAll('.bg-meter-track')).toHaveLength(2)
     expect(detail().innerHTML).not.toContain('\x1b')
 
-    // Details only: a neutral entry, no percentage, no ring.
+    // Details only: a neutral entry, no percentage, no bar.
     env.sock().event('plugins.sidebarChanged', { items: [], footer: { title: 'Plan usage', meters: [], details: [{ label: 'Codex credits', value: '3' }] } })
     await nextTick()
     expect(w.find('[data-testid="plugin-footer"]').exists()).toBe(true)
@@ -1828,14 +1837,13 @@ describe('Sidebar component', () => {
   })
 
 
-  it('maps the remaining share onto the ring and its warning colors', () => {
-    const c = 2 * Math.PI * RING_RADIUS
-    expect(ringDash(100)).toEqual({ length: c, offset: 0 })
-    expect(ringDash(25).offset).toBeCloseTo(c * 0.75, 10)
-    expect(ringDash(0).offset).toBeCloseTo(c, 10)
-    expect(ringDash(140).offset).toBe(0)
-    expect(ringDash(-5).offset).toBeCloseTo(c, 10)
-    expect(ringDash(Number.NaN).offset).toBeCloseTo(c, 10)
+  it('clamps the remaining share for vertical quota bars', () => {
+    expect(barFillPercent(100)).toBe(100)
+    expect(barFillPercent(25)).toBe(25)
+    expect(barFillPercent(0)).toBe(0)
+    expect(barFillPercent(140)).toBe(100)
+    expect(barFillPercent(-5)).toBe(0)
+    expect(barFillPercent(Number.NaN)).toBe(0)
   })
 
   it('keeps composer rows free of todos extension views', async () => {
@@ -2010,18 +2018,18 @@ describe('Sidebar history loading', () => {
 })
 
 describe('sidebar footer', () => {
-  it('folds the plans that do not fit beside the daemon name into +N', () => {
-    expect(visibleRings(0, 288)).toBe(0)
-    expect(visibleRings(3, 288)).toBe(3)
-    expect(visibleRings(3, 203)).toBe(3) // 220px sidebar minus border and margins
-    expect(visibleRings(3, 259)).toBe(3) // 320px viewport, 86% drawer
-    expect(visibleRings(1, 259)).toBe(1)
-    expect(visibleRings(2, 220)).toBe(2)
-    expect(visibleRings(10, 420)).toBe(2) // two meters plus the overflow ring
-    expect(visibleRings(4, 100)).toBe(0) // only "+4"
+  it('fits 8–12 miniature vertical bars beside the daemon name and folds overflow into +N', () => {
+    expect(visibleBars(0, 288)).toBe(0)
+    expect(visibleBars(3, 288)).toBe(3)
+    expect(visibleBars(8, 203)).toBe(8) // 220px sidebar minus border and margins
+    expect(visibleBars(8, 259)).toBe(8) // 320px viewport drawer
+    expect(visibleBars(12, 288)).toBe(12)
+    expect(visibleBars(14, 288)).toBe(10) // 10 bars plus "+4"
+    expect(visibleBars(14, 203)).toBe(7) // narrow sidebar reserves room for "+7"
+    expect(visibleBars(4, 100)).toBe(0) // only "+4"
   })
 
-  it('shows the short name inside each ring and a +N ring for the rest', async () => {
+  it('shows equal-width vertical bars and a +N count for overflow', async () => {
     const env = await boot([{ name: 'P', cwd: '/home/u/proj' }])
     const PluginFooter = (await import('./PluginFooter.vue')).default
     env.daemonStore.daemon.info = { ...env.daemonStore.daemon.info!, pluginFooter: { title: 'Plan usage', meters: [
@@ -2031,13 +2039,13 @@ describe('sidebar footer', () => {
     ] } }
     const w = mount(PluginFooter, { attachTo: document.body, props: { max: 1 } })
     await nextTick()
-    const rings = w.findAll('[data-testid="plugin-meter"]')
-    expect(rings.map((r) => r.text())).toEqual(['Cx'])
-    // The label is inside the ring: the ring element holds both the circle and the text.
-    expect(rings[0].find('svg').exists()).toBe(true)
+    const bars = w.findAll('[data-testid="plugin-meter"]')
+    expect(bars).toHaveLength(1)
+    expect(bars[0].attributes('style')).toContain(`width: ${BAR_WIDTH}px`)
+    expect(bars[0].attributes('style')).toContain(`height: ${BAR_HEIGHT}px`)
+    expect(bars[0].find('[data-testid="plugin-meter-value"]').attributes('style')).toContain('height: 50%')
     expect(w.find('[data-testid="plugin-meter-more"]').text()).toBe('+2')
-    // Outside the rings there is no text.
-    expect(w.find('button').text().replace(/\s+/g, '')).toBe('Cx+2')
+    expect(w.find('button').text().replace(/\s+/g, '')).toBe('+2')
     await w.find('button').trigger('click')
     await nextTick()
     const detail = document.querySelector('[data-testid="plugin-footer-detail"]')!

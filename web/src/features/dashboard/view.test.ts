@@ -123,7 +123,7 @@ describe('dashboard view', () => {
     const meters = [{ label: 'Requests', percent: 57, resetAt }, { label: 'Space', percent: 1 }]
     state.dash.data = { revision: 1, pluginMeters: [
       { id: 'bars', title: 'Bars', meters, details: [{ label: 'Not this one', value: 'Secret' }] },
-      { id: 'small', title: 'Small', variant: 'compact', popover: 'click', meters, details: [
+      { id: 'small', title: '\x1b[31mSmall\u202e', variant: 'compact', popover: 'click', meters, details: [
         { label: 'Cost', value: '12', spans: [{ text: '12', tone: 'danger' }], resetAt },
         { label: 'Tier', value: 'Trial', spans: [{ text: 'Different', code: true }] },
       ] },
@@ -140,6 +140,8 @@ describe('dashboard view', () => {
       expect(compact.text()).toContain('Requests57%30m')
       expect(compact.text()).not.toContain('Cost')
       await compact.get('button').trigger('click', { detail: 1 })
+      expect(detail()!.querySelector('h3')!.textContent).toBe('Small')
+      expect(detail()!.getAttribute('aria-label')).toBe('Small')
       expect(detail()!.querySelectorAll('.bg-meter-track')).toHaveLength(2)
       expect(detail()!.querySelectorAll('[data-testid="plugin-meter-detail-row"]')).toHaveLength(2)
       expect(detail()!.querySelector('.text-danger')!.textContent).toBe('12')

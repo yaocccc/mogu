@@ -27,7 +27,7 @@ const meters = computed(() => props.card.meters.map(m => ({
             <BrandIcon v-if="p.trustedLogo" :logo="p.trustedLogo" :size="14" class="text-muted" />
             <span class="min-w-0 flex-1 truncate text-fg" :title="p.label">{{ p.label }}</span>
             <span class="shrink-0 font-medium tabular-nums" :class="p.tone === 'danger' ? 'text-danger' : p.tone === 'warning' ? 'text-warning' : 'text-fg'">{{ Math.round(p.percent) }}%</span>
-            <span v-if="p.reset" class="w-12 shrink-0 text-right text-[12px] tabular-nums text-dim" :title="t('Resets in', '重置倒计时')">{{ p.reset }}</span>
+            <span v-if="p.reset" class="min-w-12 shrink-0 whitespace-nowrap text-right text-[12px] tabular-nums text-dim" :title="t('Resets in', '重置倒计时')">{{ p.reset }}</span>
           </span>
           <span v-if="card.variant !== 'compact'" class="mt-1 block h-1.5 overflow-hidden rounded-full bg-hover" aria-hidden="true">
             <span

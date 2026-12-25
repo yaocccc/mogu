@@ -106,16 +106,16 @@
 /*
  * Tokens derived from each palette (declared wherever a palette is, so a
  * preview element gets its own): scrollbar thumbs, selected text, the
- * focus ring, quiet meters (plan usage: neutral until a warning or danger
- * level takes over) and the text of logs and tool output.
+ * focus ring, healthy meters and translucent tracks (visible on both surface
+ * and elevated panels) and the text of logs and tool output.
  */
 :root,
 [data-palette] {
   --mg-scroll: color-mix(in srgb, var(--mg-fg) 15%, transparent);
   --mg-selected-fg: var(--mg-fg);
   --mg-focus: color-mix(in srgb, var(--mg-accent) 70%, transparent);
-  --mg-meter: var(--mg-muted);
-  --mg-meter-track: var(--mg-line);
+  --mg-meter: var(--mg-success);
+  --mg-meter-track: color-mix(in srgb, var(--mg-fg) 12%, transparent);
   --mg-log: color-mix(in srgb, var(--mg-fg) 86%, var(--mg-code));
 }
 

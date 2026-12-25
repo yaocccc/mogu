@@ -185,28 +185,32 @@ export function dirCandidates(typed: string, dir: string, entries: string[], hom
   return out.filter((c) => c !== typed).slice(0, 50)
 }
 
-// ---- plan usage rings ----
+// ---- plan usage equalizer bars ----
 
-/** Size of a plan usage ring (its SVG view box and CSS pixels). */
-export const RING_SIZE = 28
-/** Radius of a plan usage ring, in SVG units of its RING_SIZE view box. */
-export const RING_RADIUS = 11.5
-
-/** Up to three slots, reserving the last for "+N" only when needed.
- * A slot includes the 4px gap. Keep the settings and connection controls
- * usable even if the drawer is narrower than the desktop minimum. */
-export function visibleRings(count: number, footerWidth: number): number {
-  const slots = Math.min(3, Math.max(1, Math.floor((footerWidth - 104) / (RING_SIZE + 4))))
-  return count <= slots ? count : slots - 1
-}
+/** Width of each miniature vertical quota bar, in CSS pixels. */
+export const BAR_WIDTH = 4
+/** Height of each miniature vertical quota bar, in CSS pixels. */
+export const BAR_HEIGHT = 16
+/** Gap between adjacent miniature vertical quota bars, in CSS pixels. */
+export const BAR_GAP = 2
+/** Maximum number of vertical bars displayed before folding overflow into "+N". */
+export const BAR_MAX = 12
 
 /**
- * ringDash draws the remaining share as a circular stroke: the dash covers
- * remaining% of the circumference, starting at 12 o'clock (the circle is
- * rotated by -90°). Values are clamped to 0–100.
+ * Up to BAR_MAX miniature vertical bars, reserving space for "+N" only when
+ * needed. Keep the daemon switcher and settings controls usable even when the
+ * sidebar or mobile drawer is narrow.
  */
-export function ringDash(remaining: number, radius = RING_RADIUS): { length: number; offset: number } {
-  const length = 2 * Math.PI * radius
-  const share = Math.min(100, Math.max(0, Number.isFinite(remaining) ? remaining : 0)) / 100
-  return { length, offset: length * (1 - share) }
+export function visibleBars(count: number, footerWidth: number): number {
+  if (count <= 0) return 0
+  const avail = footerWidth - 136
+  const stride = BAR_WIDTH + BAR_GAP
+  const slots = Math.min(BAR_MAX, Math.max(0, Math.floor((avail + BAR_GAP) / stride)))
+  if (count <= slots) return count
+  return Math.min(Math.max(0, BAR_MAX - 2), Math.max(0, Math.floor((avail - 24 + BAR_GAP) / stride)))
+}
+
+/** Clamps a quota percentage into 0–100 (non-finite values become 0). */
+export function barFillPercent(remaining: number): number {
+  return Math.min(100, Math.max(0, Number.isFinite(remaining) ? remaining : 0))
 }

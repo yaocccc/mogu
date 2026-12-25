@@ -1,23 +1,31 @@
-import type { PluginMeter } from '@/protocol/types'
+import type { PluginSpan } from '@/protocol/types'
 import { oneLine } from './format'
 
-/** quotaShort is a two-letter name such as "Fb" for "Fable" unless the daemon gave one. */
-export function quotaShort(p: Pick<PluginMeter, 'label' | 'short'>): string {
-  const s = oneLine(p.short ?? '')
-  if (s) return s
-  const letters = Array.from(oneLine(p.label))
-  if (letters.length < 2) return letters.join('')
-  for (const r of letters.slice(1)) if (!'aeiouAEIOU -_.'.includes(r)) return letters[0] + r.toLowerCase()
-  return letters.slice(0, 2).join('')
-}
-
-/** quotaCountdown to a reset (both Unix ms, daemon clock): "3d12h", "4h5m", "30m"; '' when unknown. */
+/** quotaCountdown to a reset (both Unix ms, daemon clock): "3d 12h", "5d", "4h 5m", "2h", "30m"; '' when unknown. */
 export function quotaCountdown(resetAt: number | undefined, now: number): string {
   if (!resetAt || !(resetAt > 0) || !(now > 0)) return ''
   const minutes = Math.max(0, Math.ceil((resetAt - now) / 60_000))
   const days = Math.floor(minutes / 1440)
   const hours = Math.floor((minutes % 1440) / 60)
-  if (days > 0) return `${days}d${hours}h`
-  if (hours > 0) return `${hours}h${minutes % 60}m`
+  const mins = minutes % 60
+  if (days > 0) return hours > 0 ? `${days}d ${hours}h` : `${days}d`
+  if (hours > 0) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`
   return `${minutes}m`
+}
+
+const PERCENT_RE = /^(\d+(?:\.\d+)?)%$/
+
+/**
+ * detailPercent parses a plain percentage detail value ("14%", "85%", "0%")
+ * into 0..100 so percentage quota rows share the inline bar layout with meters.
+ * Richly formatted spans (code, italic, underline, strike) stay plain values.
+ */
+export function detailPercent(value: string, spans?: PluginSpan[]): number | null {
+  if (Array.isArray(spans) && spans.some(s => s && typeof s === 'object' && (s.code || s.italic || s.underline || s.strike))) {
+    return null
+  }
+  const match = PERCENT_RE.exec(oneLine(value).trim())
+  if (!match) return null
+  const n = Number(match[1])
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null
 }

@@ -25,7 +25,7 @@ import PluginPanel from './PluginPanel.vue'
 import SidebarRowAction from './SidebarRowAction.vue'
 import { useHoldMenu } from './holdMenu'
 import { openResume, rowTarget, sessionMenu, tabTarget } from './actions'
-import { RECENT_PREVIEW as recentPreview, inProject, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleRings, type HistoryRow, type RowState } from './history'
+import { RECENT_PREVIEW as recentPreview, inProject, mergeRecents, savedLive, stateOf, summaryTitle, threadRows, unsavedLive, visibleBars, type HistoryRow, type RowState } from './history'
 
 /**
  * RECENTS lists the project's threaded history (including unsaved sessions).
@@ -278,7 +278,7 @@ const canSettings = computed(() => !!findCommand('setting'))
 // Extra meters stay available in the details popover.
 const footer = ref<HTMLElement | null>(null)
 const footerWidth = useSize(footer, 'clientWidth', 288)
-const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?.meters.length ?? 0, footerWidth.value))
+const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.meters.length ?? 0, footerWidth.value))
 </script>
 
 <template>
@@ -490,7 +490,7 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
 
     <footer ref="footer" class="@container mx-1 mt-1 flex shrink-0 items-center gap-1 border-t border-line py-1 max-md:mx-2 max-md:pb-2" data-testid="sidebar-footer">
       <Region id="sidebar.daemon" single />
-      <PluginFooter :max="ringMax" class="mr-1" />
+      <PluginFooter :max="barMax" class="mr-1" />
       <IconButton
         v-if="canSettings" icon="settings" :size="19" :label="t('Settings', '设置')"
         class="flex size-9 shrink-0 items-center justify-center rounded-full text-muted hover:text-fg max-md:size-10"
