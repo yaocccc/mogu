@@ -17,7 +17,7 @@ const emit = defineEmits<{ answer: [reply: Reply] }>()
 const { card, reply, cancel } = useDialog(props, emit, takeFocus)
 defineExpose({ takeFocus })
 
-const { active, questions, submit, problem } = props.dialog.questionnaire!
+const { active, questions, submit, problem, message } = props.dialog.questionnaire!
 const question = questions[active]
 const hasReview = questions.length > 1
 const onReview = hasReview && active === questions.length
@@ -173,6 +173,7 @@ watch(() => q.input, () => {
     :disabled="disabled"
     data-testid="questionnaire" @control="onKey" @cancel="cancel" @escape="q.input ? backFromInput() : cancel()"
   >
+    <p v-if="message" class="mb-3 whitespace-pre-wrap break-words text-control text-muted" data-testid="quest-message">{{ message }}</p>
     <nav v-if="tabs.length > 1" class="-mx-1 mb-4 flex gap-1 overflow-x-auto pb-1" role="tablist">
       <button
         v-for="(tab, i) in tabs"

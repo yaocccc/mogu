@@ -25,8 +25,8 @@ func respond(t *testing.T, mode string, echo func(*secureConn)) *httptest.Server
 		if r.Header.Get("Authorization") != "" || strings.Contains(r.Header.Get("Sec-WebSocket-Protocol"), "mogu_dev_") {
 			t.Error("credential sent in the HTTP upgrade")
 		}
-		if r.Header.Get("Sec-WebSocket-Protocol") != "mogu.noise.v1,mogu.rpc.v8" {
-			t.Error("expected Noise followed by RPC v8")
+		if r.Header.Get("Sec-WebSocket-Protocol") != "mogu.noise.v1,mogu.rpc.v9" {
+			t.Error("expected Noise followed by RPC v9")
 		}
 		ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{subprotocol}})
 		if err != nil {
@@ -115,7 +115,7 @@ func TestUntrustedTerminalOutput(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		srv := respond(t, "ok", func(c *secureConn) {
 			for _, frame := range []string{
-				`{"id":1,"result":{"protocol":8,"version":"1\u001b[2J","hostname":"host\rname"}}`,
+				`{"id":1,"result":{"protocol":9,"version":"1\u001b[2J","hostname":"host\rname"}}`,
 				`{"id":2,"result":{"sessions":[{"session":"handle","logicalId":"logical\u0007","title":"标题\u001b]0;bad\u0007","status":"ok\n","cwd":"/p\u202eath"}]}}`,
 			} {
 				if _, err := c.read(t.Context()); err != nil {

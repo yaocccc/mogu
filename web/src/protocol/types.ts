@@ -12,7 +12,7 @@
 /** Raw JSON forwarded unchanged (Go json.RawMessage). */
 export type JSONValue = unknown
 
-export const PROTOCOL_VERSION = 8
+export const PROTOCOL_VERSION = 9
 export const DEFAULT_LISTEN = '127.0.0.1:8765'
 export const WS_PATH = '/ws'
 export const HEALTH_PATH = '/healthz'
@@ -476,6 +476,7 @@ export interface Question {
 }
 
 export interface Questionnaire {
+  message?: string
   questions: Question[]
   active: number
   problem?: string

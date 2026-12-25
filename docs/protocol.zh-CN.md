@@ -4,10 +4,10 @@
 
 终端、网页、手机应用、编辑器插件、脚本和机器人都能用同一套 WebSocket JSON 协议连接 `mogud`。官方终端客户端 `mogu` 使用公开的 [`internal/proto`](../internal/proto/proto.go) 定义，没有私有通道。实现客户端只需要 WebSocket 库和 JSON 解析器，走 TCP 时还要实现[传输加密](#传输加密)。不要求使用 Go 或本仓库的代码，目前也没有 SDK 或其他语言的绑定。
 
-**首次接入（协议 8）：**
+**首次接入（协议 9）：**
 
 1. [连接并认证](#连接)。TCP 的传输认证版本（`auth: 2`）与 JSON 协议版本相互独立。
-2. 每次连接都要[检查版本](#版本检查)。协议 8 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
+2. 每次连接都要[检查版本](#版本检查)。协议 9 无需[能力协商](#能力协商)，详见[兼容性](#兼容性)。
 3. [发现、打开并订阅会话](#客户端的典型流程)。实现写操作前，先看[路由提交](#路由提交)和[错误处理](#错误)。**应答丢失时，查询原操作，不要自动重发。**
 
 查方法与事件请用文末[协议索引](#协议索引)。线上字段名和类型以 [proto.go](../internal/proto/proto.go)、[routes.go](../internal/proto/routes.go)、[pairing.go](../internal/proto/pairing.go) 及展示模型 [view.go](../internal/view/view.go)、[dashboard.go](../internal/view/dashboard.go) 为准。补丁应用见 [Snapshot.Apply](../internal/proto/apply.go)。
@@ -30,7 +30,7 @@
 示例输出：
 
 ```text
-mogud 0.2.1 on myhost (protocol 8)
+mogud 0.2.1 on myhost (protocol 9)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 8)
 | --- | --- | --- |
 | `GET /ws` | 设备凭据，在加密通道内证明 | 协议本身。每个客户端连接一个 WebSocket |
 | `GET /pair` | 用 PIN 做 CPace，之后加密 | 配对：获取设备凭据 |
-| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":8,"auth":2}` |
+| `GET /healthz` | 不需要 | 存活检查：`{"ok":true,"protocol":9,"auth":2}` |
 
 daemon 监听回环地址，默认 `127.0.0.1:8765`，也可以再监听私网 IPv4 字面地址（`mogud --listen`，逗号分隔）。从其他机器连接时，请通过可信 TLS 反向代理使用 `wss://`，或通过 SSH 隧道以 `ws://` 连接回环地址；在私网中也可以用 `ws://` 直连 daemon 的私网 IPv4 地址。TCP 上的两个 WebSocket 路径始终使用[加密传输](#传输加密)，明文 `ws://` 也不例外；TLS 或 SSH 只是在外面再加一层。不要对公网地址或主机名使用明文 `ws://`，也不要跟随重定向。
 
@@ -65,9 +65,9 @@ PIN 错误、尝试次数用完、主机取消、过期或断线时，客户端�
 
 ### 传输加密
 
-`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 8`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v8`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
+`/healthz` 报告 TCP 传输版本（`auth: 2`）和 JSON 协议版本（`protocol: 9`）。版本不符时在 WebSocket 握手阶段拒绝连接。私有 Unix socket 的 `/ws` 只提供并核对选中 `mogu.rpc.v9`；`Authorization` 中携带私有 token，JSON 文本帧不加密。
 
-TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v8`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
+TCP 的 `/ws` 必须在同一个 `Sec-WebSocket-Protocol` 头中按序且仅提供 `mogu.noise.v1, mogu.rpc.v9`；`/pair` 只提供 `mogu.noise.v1`。两条路径均须核对 daemon 选中 `mogu.noise.v1`。之后每条消息都是二进制 WebSocket 消息；禁止回退到明文。记法：字符串按 UTF-8 编码，`||` 表示拼接，`HMAC` 指 HMAC-SHA256。两条路径都使用 `Noise_NNpsk0_25519_ChaChaPoly_SHA256`，握手负载为空，所以每条 Noise 握手消息为 48 字节（临时公钥加认证标签）。daemon 给每次握手 10 秒，同时最多处理 16 个 `/ws` 和 4 个 `/pair` 握手（超出返回 HTTP `503`）。
 
 **`/ws`（已配对设备）**
 
@@ -107,7 +107,7 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":8,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":9,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ daemon -> 客户端   事件    {"event":"...","data":{...}}
 
 ## 版本检查
 
-先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `8`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
+先调用 `daemon.info`，把 `protocol` 与你实现的版本（目前为 `9`）比较。只有不兼容变更才会改变版本号；同一版本内，daemon 随时可能新增方法、事件和字段。`now` 是 daemon 的时钟（Unix 毫秒），客户端与 daemon 时钟不一致时可用于倒计时。`/healthz` 无需认证也会返回协议版本。
 
 可选的 `daemon.info.buildRevision` 表示 mogud 构建时的 Git 短修订号，本地有改动时追加 `-dirty`。缺少构建信息时省略此字段。判断兼容性时用 `protocol`。
 
 ### 能力协商
 
-协议 8 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。握手拒绝 v7，不通过能力协商回退。
+协议 9 已包含现有全部方法和事件。`daemon.info.features` 为 `[]`，可选的 `client.enableFeatures` 请求返回 `{"features":[]}`，无需协商。后端和路由的实际可用性仍有差异。握手拒绝 v8 及更早版本，不通过能力协商回退。
 
 #### 列表与重开
 
@@ -394,7 +394,7 @@ agent 中运行的扩展可以向用户提问。待回答的问题出现在 `met
 
 `select`、`input`、`editor` 用 `value`，`confirm` 用 `confirmed`（`true`/`false`），任何对话框都可以发送 `"cancelled":true`。任一已订阅的客户端都可以回答，先答先得，答完后该对话框从所有客户端的 `meta.dialogs` 中消失。`session.notify` 和 `session.editor` 事件分别携带扩展通知和“设置输入框文本”的请求。`session.notify`（`session`、`level` = `info` | `warning` | `error`、`message`）可能带可选的 `code` 和 `params`，`params` 只含该 `code` 所需的值，客户端可据此用自己的语言显示。`message` 始终存在，在没有 `code` 或 `code` 未知时作为回退；`params` 中的值（路径、原因、错误信息）原样显示。所有 `code` 见 `internal/view/notice.go`；新增 `code` 不改变协议版本。
 
-`select` 或 `input` 表单可带 `questionnaire` 快照。按 `questions` 展示分题标签、题目、可选说明（`optionDescriptions`）和已保存答案。`active` 从 0 开始；当题数大于 1 且 `active` 等于 `questions.length` 时表示核对页，仅有一题时无核对页（`active` 固定为 `0`）。每次 `session.dialog` 只传一种动作：用 `"page":0` 切页（不保存），或用 `"answer":{"choices":["选项 A"],"custom":["自填内容"]}` 保存当前题。`choices` 必须照传该题所给选项，`custom` 传用户输入的原文（若题目带 `noCustom: true` 则不可提交 `custom`）。单选或文本题只答一项；`multiSelect` 可答多项，最多 64 项且不能重复；若题目带 `optional: true`，可发送空答案 `"answer":{}` 跳过或清空，否则不能为空。切页或保存后，所有订阅者都会收到新对话框 ID，每一步先答先得。
+`select` 或 `input` 表单可带 `questionnaire` 快照。可选的顶层 `message` 提供跨页展示的整体说明；按 `questions` 展示分题标签、题目、可选说明（`optionDescriptions`）和已保存答案。`active` 从 0 开始；当题数大于 1 且 `active` 等于 `questions.length` 时表示核对页，仅有一题时无核对页（`active` 固定为 `0`）。每次 `session.dialog` 只传一种动作：用 `"page":0` 切页（不保存），或用 `"answer":{"choices":["选项 A"],"custom":["自填内容"]}` 保存当前题。`choices` 必须照传该题所给选项，`custom` 传用户输入的原文（若题目带 `noCustom: true` 则不可提交 `custom`）。单选或文本题只答一项；`multiSelect` 可答多项，最多 64 项且不能重复；若题目带 `optional: true`，可发送空答案 `"answer":{}` 跳过或清空，否则不能为空。切页或保存后，所有订阅者都会收到新对话框 ID，每一步先答先得。
 
 单题问卷保存当前题后会直接提交给后端，无需核对页；若校验不通过，会以新对话框 ID 原地重发该题并在 `problem` 给出提示。多题问卷的核对页应展示全部答案并允许逐题修改；未答完或校验不通过时没有 `submit`，如有 `problem` 应显示提示；须等用户显式确认后才把当前核对页的 `submit` 字符串作为 `value` 发送，不要默认选中。取消会丢弃整组答案。也可按普通对话框的 `method` 用 `value` 逐题回答。
 
@@ -647,7 +647,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 
 ## 协议索引
 
-协议 `8` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
+协议 `9` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
 
 | 章节 | 方法 |
 | --- | --- |

@@ -169,7 +169,8 @@ func TestQuestionnaireInitialSelectionForDefaultsAndSaved(t *testing.T) {
 	reviewDlg := proto.Dialog{
 		ID: "review-saved", Method: "select", Options: []string{"Edit 1", "Edit 2", "Send"},
 		Questionnaire: &view.Questionnaire{
-			Active: 2, Submit: "Send",
+			Message: "仅针对预发布数据库",
+			Active:  2, Submit: "Send",
 			Questions: []view.Question{
 				{Question: "Q1", Answer: &view.QuestionAnswer{Choices: []string{"a"}}},
 				{Question: "Q2", Answer: &view.QuestionAnswer{Choices: []string{"b"}}},
@@ -178,6 +179,7 @@ func TestQuestionnaireInitialSelectionForDefaultsAndSaved(t *testing.T) {
 	}
 	withDialogs(t, m, "a", reviewDlg)
 	require.Thatf(t, tb.ask.selected == 0, "review must never preselect submit, got %d", tb.ask.selected)
+	mustContain(t, m, "仅针对预发布数据库")
 }
 
 func TestQuestionnaireNavigationAndLiteralInput(t *testing.T) {

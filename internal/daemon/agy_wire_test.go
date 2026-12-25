@@ -952,7 +952,7 @@ func TestAgyNativeElicitationWire(t *testing.T) {
 	// 3. Multi-question: tab switch, edit, multi-select+custom, boolean default, optional skip, Review submit.
 	submit("op-multi", "elicit:multi")
 	dm0 := c1.singleRouteDialog(h, 3*time.Second)
-	require.That(t, dm0.Questionnaire != nil && len(dm0.Questionnaire.Questions) == 4 && dm0.Questionnaire.Active == 0, dm0)
+	require.That(t, dm0.Questionnaire != nil && dm0.Questionnaire.Message == "Configure setup" && len(dm0.Questionnaire.Questions) == 4 && dm0.Questionnaire.Active == 0, dm0)
 	c1.call(proto.MethodSessionDialog, proto.DialogResponse{
 		Session: h, Dialog: dm0.ID, BindingEpoch: &dm0.BindingEpoch,
 		Answer: &view.QuestionAnswer{Choices: []string{"Development"}},

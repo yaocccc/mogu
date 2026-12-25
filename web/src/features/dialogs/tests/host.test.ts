@@ -182,6 +182,7 @@ describe('inline dialogs', () => {
       id: 'edit-custom',
       options: ['alpha', 'beta', 'Other…'],
       questionnaire: {
+        message: '仅针对预发布数据库',
         active: 0,
         questions: [
           { label: 'First', question: 'Pick?', options: ['alpha', 'beta'], answer: { custom: ['gamma'] } },
@@ -189,6 +190,7 @@ describe('inline dialogs', () => {
         ],
       },
     }])
+    expect(host.get('[data-testid="quest-message"]').text()).toBe('仅针对预发布数据库')
     expect(host.get('[data-testid="quest-row-2"]').classes()).toContain('border-accent')
 
     // 3. Multi-question pure-text Q2: pressing Esc in input exits editing instead of cancelling the whole questionnaire.

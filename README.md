@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`). It builds two binaries:
 
-- **`mogud`**: the daemon. Manages Pi RPC, native Codex App Server, and Antigravity CLI (`agy acp`) processes, keeps live session state and operation receipts, hosts optional Lua plugins, and serves one WebSocket protocol (RPC v8).
+- **`mogud`**: the daemon. Manages Pi RPC, native Codex App Server, and Antigravity CLI (`agy acp`) processes, keeps live session state and operation receipts, hosts optional Lua plugins, and serves one WebSocket protocol (RPC v9).
 - **`mogu`**: the terminal UI. A pure protocol client—it never reads daemon host files or launches agents itself, so it works identically locally or over the network.
 
 ## Requirements
@@ -125,7 +125,7 @@ See [CHANGELOG.md](CHANGELOG.md) for released changes and [known limitations](do
 
 | Direction | Today | Goal |
 | --- | --- | --- |
-| More clients | TUI and Web share [protocol v8](docs/protocol.md) with local preferences | Mature Web and add clients such as Android on equal footing with third-party clients |
+| More clients | TUI and Web share [protocol v9](docs/protocol.md) with local preferences | Mature Web and add clients such as Android on equal footing with third-party clients |
 | Plugin system | Trial: opt-in Lua plugins for events, commands, state, cards, summaries, and [declarative tool views](docs/tool-views.md) | Expand safe plugin-driven integrations and UI blocks |
 | More backends | Peer Pi, native Codex App Server, and Antigravity CLI (`agy acp`) adapters behind `driver.Driver` | Expand Antigravity CLI optional capabilities (see [open checks](docs/testing.md#open-issues-and-acceptance-criteria)) and evaluate additional backends such as Claude Code without breaking the protocol |
 | Multi-machine & relay | Multi-daemon Active list, follow-on-startup, direct LAN/SSH/TLS proxy | Richer cross-daemon views and authenticated relay support |

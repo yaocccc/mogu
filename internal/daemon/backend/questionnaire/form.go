@@ -46,6 +46,7 @@ const (
 // Single-question forms submit directly on answer (or re-prompt with Problem
 // if Validate fails). Multi-question forms finish on an internal Review step.
 type Form struct {
+	message  string
 	items    []Item
 	validate func([][]string) error
 
@@ -156,6 +157,11 @@ func (f *Form) applyDefault(idx int, defaults []string) {
 	}
 }
 
+// SetMessage attaches optional top-level context shown across all pages of the form.
+func (f *Form) SetMessage(msg string) {
+	f.message = QuestionText(msg)
+}
+
 // Current returns the most recently emitted ApprovalRequested event.
 func (f *Form) Current() driver.Event { return f.current }
 
@@ -164,6 +170,7 @@ func (f *Form) Prompt(id, turn, itemID, op string, timeoutMS int, freeText bool)
 	d := &driver.Dialog{ID: id, Form: true, TimeoutMS: timeoutMS}
 	if !freeText {
 		d.Questionnaire = &view.Questionnaire{
+			Message:   f.message,
 			Active:    f.index,
 			Questions: slices.Clone(f.pages),
 			Problem:   f.problem,
@@ -193,8 +200,11 @@ func (f *Form) question(d *driver.Dialog, freeText bool) {
 		d.Title = fmt.Sprintf("Question %d/%d", f.index+1, len(f.items))
 	}
 	d.Message, d.Question = item.Question, item.Question
+	if f.message != "" && f.message != item.Question {
+		d.Message = f.message + "\n" + item.Question
+	}
 	if f.problem != "" {
-		d.Message = item.Question + "\n" + f.problem
+		d.Message += "\n" + f.problem
 	}
 	// The underlying standard dialog also works for a client that renders
 	// one question at a time without the optional questionnaire UI.

@@ -110,7 +110,7 @@ func representable(d *driver.Dialog) bool {
 		if len(q.Questions) == 1 {
 			maxActive = 0
 		}
-		if !form || (d.Method != "select" && d.Method != "input") || len(q.Questions) == 0 || q.Active < 0 || q.Active > maxActive || !dialogText(q.Problem) || !dialogText(q.Submit) {
+		if !form || (d.Method != "select" && d.Method != "input") || len(q.Questions) == 0 || q.Active < 0 || q.Active > maxActive || len(q.Message) > 4<<10 || !validDialogText(q.Message) || !dialogText(q.Problem) || !dialogText(q.Submit) {
 			return false
 		}
 		for _, item := range q.Questions {

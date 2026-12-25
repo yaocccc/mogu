@@ -160,6 +160,9 @@ func (q *questionnaire) refresh(m *Model, p *popup) {
 		if q.Submit == "" {
 			p.message = cmp.Or(q.Problem, l.Text("Complete the remaining questions before submitting.", "请先回答剩余问题。"))
 		}
+		if q.Message != "" {
+			p.message = q.Message + "\n\n" + p.message
+		}
 		for i, x := range q.Questions {
 			a := l.Text("not submitted", "未提交")
 			if x.Answer == nil && x.Optional {
@@ -181,6 +184,9 @@ func (q *questionnaire) refresh(m *Model, p *popup) {
 	}
 	x := q.Questions[q.Active]
 	p.message = x.Question + q.note
+	if q.Message != "" {
+		p.message = q.Message + "\n\n" + p.message
+	}
 	if q.Problem != "" {
 		p.message += "\n" + q.Problem
 	}

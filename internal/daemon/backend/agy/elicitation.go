@@ -51,6 +51,7 @@ type elicitationField struct {
 type elicitationSpec struct {
 	sessionID  string
 	toolCallID string
+	message    string
 	fields     []elicitationField
 	items      []questionnaire.Item
 }
@@ -252,6 +253,7 @@ func parseElicitation(raw json.RawMessage) (*elicitationSpec, error) {
 	spec := &elicitationSpec{
 		sessionID:  p.SessionID,
 		toolCallID: sanitizeToolID(p.ToolCallID),
+		message:    topMsg,
 		fields:     make([]elicitationField, 0, len(props)),
 		items:      make([]questionnaire.Item, 0, len(props)),
 	}
@@ -262,6 +264,9 @@ func parseElicitation(raw json.RawMessage) (*elicitationSpec, error) {
 		}
 		spec.fields = append(spec.fields, f)
 		spec.items = append(spec.items, item)
+	}
+	if len(spec.items) == 1 && spec.message != "" && spec.message == spec.items[0].Text {
+		spec.message = ""
 	}
 	return spec, nil
 }
@@ -435,14 +440,14 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 	if single {
 		tabLabel = truncateBytes(title, 128)
 		switch {
-		case desc != "" && topMsg != "" && topMsg != desc && !strings.Contains(desc, topMsg) && len(topMsg)+1+len(desc) <= 4096:
-			questionText = topMsg + "\n" + desc
+		case title != "" && desc != "" && title != desc && len(title)+1+len(desc) <= 4096:
+			questionText = title + "\n" + desc
 		case desc != "":
 			questionText = desc
-		case topMsg != "":
-			questionText = topMsg
 		case title != "":
 			questionText = title
+		case topMsg != "":
+			questionText = topMsg
 		default:
 			questionText = cleanKey
 		}
@@ -670,7 +675,9 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 }
 
 func (e *elicitationSpec) newForm() *questionnaire.Form {
-	return questionnaire.NewForm(e.items, e.validateAnswers)
+	f := questionnaire.NewForm(e.items, e.validateAnswers)
+	f.SetMessage(e.message)
+	return f
 }
 
 func (e *elicitationSpec) validateAnswers(answers [][]string) error {

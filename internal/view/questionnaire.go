@@ -4,6 +4,7 @@ package view
 // Each occurrence is an immutable snapshot. For multi-question forms,
 // Active == len(Questions) is review. Single-question forms submit directly.
 type Questionnaire struct {
+	Message   string     `json:"message,omitempty"` // optional top-level context shown across all pages
 	Questions []Question `json:"questions"`
 	Active    int        `json:"active"`
 	Problem   string     `json:"problem,omitempty"` // incomplete or invalid review or single-question error
