@@ -26,11 +26,10 @@ type TranscriptCache struct {
 }
 
 type cachedSection struct {
-	items      []transcriptItemKey
-	doc        Document
-	markdown   map[markdownKey]markdownBody
-	codeBlocks map[codeBlockKey][]string
-	turn       []turnItem
+	items    []transcriptItemKey
+	doc      Document
+	markdown map[markdownKey]markdownBody
+	turn     []turnItem
 }
 
 type markdownKey struct {
@@ -210,7 +209,6 @@ func (c *TranscriptCache) transcript(items []view.Item, theme config.Theme, opts
 		keys, itemsChanged := itemKeys(chunk, opts, section.items)
 		if itemsChanged || (foldsChanged && sectionFoldsChanged(section, previousFolds, opts.Expanded)) {
 			var used map[markdownKey]markdownBody
-			var usedCode map[codeBlockKey][]string
 			compact := assistantRole(chunk[0].Role) && !minimalStyle(theme) && opts.Width >= 8
 			cachedMarkdown := func(body string, width int, theme config.Theme, preserveLines bool) markdownBody {
 				key := markdownKey{body, markdownLayout{width, preserveLines}}
@@ -223,16 +221,12 @@ func (c *TranscriptCache) transcript(items []view.Item, theme config.Theme, opts
 					if prepared := cold[key]; prepared != nil {
 						m = prepared.rows
 					} else {
-						r := markdownRenderer{
-							width: width, theme: theme, preserveLines: preserveLines,
-							prevCode: section.codeBlocks, nextCode: usedCode,
-						}
+						r := markdownRenderer{width: width, theme: theme, preserveLines: preserveLines}
 						if prose != nil && !preserveLines && body == chunk[len(chunk)-1].Text {
 							r.prefix = prose
 							measure = prose.compact
 						}
 						m = r.render(body).withTargets(body)
-						usedCode = r.nextCode
 					}
 				}
 				if compact && m.compactWidth == 0 && len(m.rows) > 1 {
@@ -256,7 +250,7 @@ func (c *TranscriptCache) transcript(items []view.Item, theme config.Theme, opts
 			if turn != nil {
 				section.turn = turn.next
 			}
-			section.items, section.markdown, section.codeBlocks = keys, used, usedCode
+			section.items, section.markdown = keys, used
 		}
 		return section
 	})

@@ -96,140 +96,65 @@ func (m *Editor) wrappedRows(text string, count int) int {
 // which already excludes the prompt, line-number gutter and frame padding.
 func wrappedLineCount(text string, width int) int {
 	width = max(1, width)
-	// Fast path: single-pass printable ASCII and ASCII whitespace with zero allocations.
-	rows, rowW, pending, hasWord := 1, 0, 0, false
-	ascii := true
-	for i := 0; i < len(text); i++ {
-		b := text[i]
-		if b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r' {
+	// Bubbles turns every whitespace rune into one ordinary space. Keep
+	// byte offsets into this normalized line and advance grapheme widths
+	// in one pass so CJK/Unicode wrapping stays linear.
+	if strings.IndexFunc(text, func(r rune) bool { return r != ' ' && unicode.IsSpace(r) }) >= 0 {
+		text = strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) {
+				return ' '
+			}
+			return r
+		}, text)
+	}
+	rows, row, word, pending, rowW := 1, 0, 0, 0, 0
+	advance := func(r rune, end, nextPending int) bool {
+		if r == ' ' {
+			if rowW < 0 {
+				rowW = uniseg.StringWidth(text[row:word])
+			}
 			if rowW+pending+1 > width {
 				rows++
-				rowW = pending + 1
+				row, rowW = word, pending+1
 			} else {
 				rowW += pending + 1
 			}
-			pending, hasWord = 0, true
-			continue
+			word, pending = end, 0
+			return true
 		}
-		if b < ' ' || b > '~' {
-			ascii = false
-			break
-		}
-		pending++
-		if pending+1 > width {
-			if hasWord {
+		pending = nextPending
+		if pending+rw.RuneWidth(r) > width {
+			if row != word {
 				rows++
 			}
-			rowW, pending, hasWord = pending, 0, true
+			row, word, pending, rowW = word, end, 0, -1
+			return true
 		}
+		return false
 	}
-	if ascii {
-		if rowW+pending >= width {
-			rows++
-		}
-		return rows
-	}
-	return wrappedLineCountUnicode(text, width)
-}
-
-func normalizeSpaces(text string) string {
-	needMap := false
-	for _, r := range text {
-		if r != ' ' && unicode.IsSpace(r) {
-			needMap = true
-			break
-		}
-	}
-	if !needMap {
-		return text
-	}
-	return strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return ' '
-		}
-		return r
-	}, text)
-}
-
-func wrappedLineCountUnicode(text string, width int) int {
-	// Bubbles turns every whitespace rune into one ordinary space. Keep
-	// byte offsets into this normalized line and advance grapheme widths
-	// incrementally so CJK/Unicode wrapping stays linear.
-	text = normalizeSpaces(text)
-	rows, row, word, pending := 1, 0, 0, 0
-	rowW, rowWValid := 0, true
-	g := uniseg.NewGraphemes(text)
-	base := 0
-	for g.Next() {
+	for base, g := 0, uniseg.NewGraphemes(text); g.Next(); {
 		cStart, cEnd := g.Positions()
-		cStart += base
-		cEnd += base
-		cluster := text[cStart:cEnd]
-		cWidth := g.Width()
-		r, size := utf8.DecodeRuneInString(cluster)
-		if size == len(cluster) {
-			if r == ' ' {
-				if !rowWValid {
-					rowW, rowWValid = uniseg.StringWidth(text[row:word]), true
-				}
-				if rowW+pending+1 > width {
-					rows++
-					row = word
-					rowW = pending + 1
-				} else {
-					rowW += pending + 1
-				}
-				word, pending = cEnd, 0
-				continue
-			}
-			pending += cWidth
-			if pending+rw.RuneWidth(r) > width {
-				if row != word {
-					rows++
-				}
-				row, word, pending = word, cEnd, 0
-				rowWValid = false
-			}
+		cStart, cEnd = cStart+base, cEnd+base
+		cluster, cWidth := text[cStart:cEnd], g.Width()
+		if r, size := utf8.DecodeRuneInString(cluster); size == len(cluster) {
+			advance(r, cEnd, pending+cWidth)
 			continue
 		}
-		// Multi-rune cluster (combining marks, ZWJ sequences, flags, etc.):
-		// step rune-by-rune so mid-cluster breaks match Bubbles exactly.
+		// Multi-rune cluster: step rune-by-rune so mid-cluster breaks match Bubbles.
 		pendingBefore := pending
 		for rel, cr := range cluster {
-			pos := cStart + rel
-			end := pos + utf8.RuneLen(cr)
-			if cr == ' ' {
-				if !rowWValid {
-					rowW, rowWValid = uniseg.StringWidth(text[row:word]), true
-				}
-				if rowW+pending+1 > width {
-					rows++
-					row = word
-				}
-				word, pending = end, 0
-				rowWValid = false
-				base = word
-				g = uniseg.NewGraphemes(text[word:])
-				break
+			end := cStart + rel + utf8.RuneLen(cr)
+			next := pendingBefore + cWidth
+			if end != cEnd {
+				next = pendingBefore + uniseg.StringWidth(text[cStart:end])
 			}
-			if end == cEnd {
-				pending = pendingBefore + cWidth
-			} else {
-				pending = pendingBefore + uniseg.StringWidth(text[cStart:end])
-			}
-			if pending+rw.RuneWidth(cr) > width {
-				if row != word {
-					rows++
-				}
-				row, word, pending = word, end, 0
-				rowWValid = false
-				base = word
-				g = uniseg.NewGraphemes(text[word:])
+			if advance(cr, end, next) {
+				base, g = word, uniseg.NewGraphemes(text[word:])
 				break
 			}
 		}
 	}
-	if !rowWValid {
+	if rowW < 0 {
 		rowW = uniseg.StringWidth(text[row:word])
 	}
 	if rowW+pending >= width {

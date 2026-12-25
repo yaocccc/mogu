@@ -201,26 +201,9 @@ export function toolContent(item: Item): Item {
   return item.toolSummary || deferredCard(item) ? details.get(toRaw(item)) ?? item : item
 }
 
-const toolHint = new WeakMap<object, { id: string; abs: number }>()
-
 export function currentTool(tab: Tab | null | undefined, item: Item): Item {
-  const snap = tab?.snapshot
-  if (!item.id || !snap) return toolContent(item)
-  const items = snap.items
-  const base = snap.itemBase ?? 0
-  const rawTab = toRaw(tab)
-  const hint = toolHint.get(rawTab)
-  if (hint && hint.id === item.id) {
-    const candidate = items[hint.abs - base]
-    if (candidate?.id === item.id) return toolContent(candidate)
-  }
-  for (let i = 0; i < items.length; i++) {
-    if (items[i].id === item.id) {
-      toolHint.set(rawTab, { id: item.id, abs: base + i })
-      return toolContent(items[i])
-    }
-  }
-  return toolContent(item)
+  const live = item.id && tab?.snapshot?.items.find(i => i.id === item.id)
+  return toolContent(live || item)
 }
 
 /** Only invoked by an explicitly opened card or inspector, never the viewport. */

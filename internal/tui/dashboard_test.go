@@ -517,7 +517,7 @@ func TestDashboardLayoutNeverOverflows(t *testing.T) {
 	m.modals = nil
 }
 
-func TestDashboardPulsingAndVersionCacheKey(t *testing.T) {
+func TestDashboardPulsingAndDocCache(t *testing.T) {
 	m, _ := wideFixture(t)
 	m.dash.active = true
 	checkPulsing := func(label string) {
@@ -541,8 +541,7 @@ func TestDashboardPulsingAndVersionCacheKey(t *testing.T) {
 	m.dash.data = &data
 	checkPulsing("restored")
 
-	// Unchanged dashboardDoc calls reuse the exact cached Rows slice;
-	// mutating welcome or layout invalidates without reflect.DeepEqual.
+	// Unchanged dashboardDoc calls reuse the cached Rows slice; mutating welcome invalidates it.
 	doc1 := m.dashboardDoc(m.cur, 100, 30)
 	doc2 := m.dashboardDoc(m.cur, 100, 30)
 	require.That(t, len(doc1.Rows) > 0 && &doc1.Rows[0] == &doc2.Rows[0], "unchanged dashboardDoc rebuilt document")

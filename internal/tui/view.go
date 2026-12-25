@@ -98,10 +98,6 @@ func (m *Model) sideWidth(w, h int) (int, bool) {
 }
 
 func (m *Model) View() tea.View {
-	if !m.side.cache.keepAcrossView {
-		m.side.cache.valid = false
-	}
-	m.side.cache.keepAcrossView = false
 	if m.usageHover.on {
 		defer m.usageValid()
 	}

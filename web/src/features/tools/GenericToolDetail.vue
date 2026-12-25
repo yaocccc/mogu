@@ -25,27 +25,16 @@ import CallList from './CallList.vue'
 function hasPayload(v: unknown, genericDetail: boolean): boolean {
   if (v == null) return false
   if (typeof v === 'string') {
-    if (!v) return false
-    if (!genericDetail) return v !== '{}' && v !== 'null'
-    const text = plainLines(v)
-    if (!text || text === 'null') return false
-    const trimmed = text.trim()
-    if (trimmed.startsWith('{') && trimmed.endsWith('}') && trimmed.slice(1, -1).trim() === '') return false
-    return true
+    const s = genericDetail ? plainLines(v) : v
+    return !!s && s !== 'null' && s !== '{}' && (!genericDetail || !/^\s*\{\s*\}\s*$/.test(s))
   }
   if (typeof v === 'number') return Number.isFinite(v)
-  if (typeof v === 'boolean' || Array.isArray(v)) return true
-  if (typeof v === 'object') {
-    if (typeof (v as { toJSON?: unknown }).toJSON === 'function') return true
-    for (const k in v) {
-      if (Object.prototype.hasOwnProperty.call(v, k)) {
-        const val = (v as Record<string, unknown>)[k]
-        if (val !== undefined && typeof val !== 'function' && typeof val !== 'symbol') return true
-      }
-    }
-    return false
+  if (typeof v !== 'object' || Array.isArray(v) || typeof (v as { toJSON?: unknown }).toJSON === 'function') return true
+  for (const k in v) {
+    const x = Object.prototype.hasOwnProperty.call(v, k) ? (v as Record<string, unknown>)[k] : undefined
+    if (x !== undefined && typeof x !== 'function' && typeof x !== 'symbol') return true
   }
-  return true
+  return false
 }
 
 const props = defineProps<ToolCardProps>()

@@ -142,17 +142,3 @@ func BenchmarkScrollPosition(b *testing.B) {
 		})
 	}
 }
-
-func BenchmarkWrappedLineCountCJK(b *testing.B) {
-	for _, chars := range []int{500, 2000, 8000} {
-		b.Run(fmt.Sprint(chars), func(b *testing.B) {
-			text := strings.Repeat("中文性能优化测试字符串边界处理", chars/15+1)
-			b.SetBytes(int64(len(text)))
-			b.ReportAllocs()
-			for b.Loop() {
-				rows := wrappedLineCount(text, 76)
-				require.That(b, rows > 1, "expected wrapped rows")
-			}
-		})
-	}
-}

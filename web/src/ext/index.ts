@@ -55,27 +55,7 @@ interface ToolEntry extends ToolCardSpec {
 }
 
 const toolCards = shallowReactive<ToolEntry[]>([])
-
-const toolCardIndex = computed(() => {
-  const matchers = new Map<string, ToolEntry[]>()
-  const exact = new Map<string, ToolEntry>()
-  const fallbacks: ToolEntry[] = []
-  for (const entry of ordered(toolCards.slice())) {
-    if (entry.name === '*') {
-      fallbacks.push(entry)
-    } else if (entry.match) {
-      let list = matchers.get(entry.name)
-      if (!list) {
-        list = []
-        matchers.set(entry.name, list)
-      }
-      list.push(entry)
-    } else {
-      exact.set(entry.name, entry)
-    }
-  }
-  return { matchers, exact, fallbacks }
-})
+const orderedTools = computed(() => ordered(toolCards.slice()))
 
 /**
  * registerToolCard renders tool items named `name` (Item.toolName) with
@@ -89,26 +69,16 @@ export function registerToolCard(name: string, spec: ToolCardSpec): Unregister {
 /** Prefer a resolved tool display; otherwise matchers, then the name, then "*". */
 export function resolveToolCard(item: Item): ToolCardSpec | undefined {
   if (item.display?.plugin && (item.role === 'tool' || item.role === 'toolResult')) {
-    const card = lastRegionComponent('tool.display.card')
-    if (card) return { card, detail: lastRegionComponent('tool.generic.detail') }
+    const card = regionComponents('tool.display.card').at(-1)
+    if (card) return { card, detail: regionComponents('tool.generic.detail').at(-1) }
   }
-  const { matchers, exact, fallbacks } = toolCardIndex.value
-  const name = item.toolName
-  if (name !== undefined && name !== '*') {
-    const withMatch = matchers.get(name)
-    if (withMatch) {
-      for (let i = withMatch.length - 1; i >= 0; i--) {
-        if (withMatch[i].match!(item)) return withMatch[i]
-      }
-    }
-    const direct = exact.get(name)
-    if (direct) return direct
-  }
-  for (let i = fallbacks.length - 1; i >= 0; i--) {
-    const fb = fallbacks[i]
-    if (!fb.match || fb.match(item)) return fb
-  }
-  return undefined
+  const named = orderedTools.value.filter((e) => e.name === item.toolName || e.name === '*')
+  const withMatch = named.filter((e) => e.match && e.name !== '*')
+  for (let i = withMatch.length - 1; i >= 0; i--) if (withMatch[i].match!(item)) return withMatch[i]
+  const exact = named.filter((e) => !e.match && e.name === item.toolName)
+  if (exact.length) return exact[exact.length - 1]
+  const fallback = named.filter((e) => e.name === '*' && (!e.match || e.match(item)))
+  return fallback[fallback.length - 1]
 }
 
 // ---- message actions ----
@@ -140,13 +110,9 @@ export function registerMessageAction(role: string, action: MessageAction): Unre
 
 /** messageActions lists the actions that apply to ctx, in order. */
 export function messageActions(ctx: MessageActionContext): MessageAction[] {
-  const out: MessageAction[] = []
-  for (const e of orderedMessageActions.value) {
-    if ((e.role === ctx.item.role || e.role === '*') && (!e.action.when || e.action.when(ctx))) {
-      out.push(e.action)
-    }
-  }
-  return out
+  return orderedMessageActions.value
+    .filter((e) => (e.role === ctx.item.role || e.role === '*') && (!e.action.when || e.action.when(ctx)))
+    .map((e) => e.action)
 }
 
 // ---- regions ----
@@ -205,43 +171,16 @@ export interface RegionEntry {
 }
 
 const regionList = shallowReactive<RegionEntry[]>([])
-const regionsById = computed(() => {
-  const map = new Map<string, RegionEntry[]>()
-  for (const entry of ordered(regionList.slice())) {
-    let list = map.get(entry.id)
-    if (!list) {
-      list = []
-      map.set(entry.id, list)
-    }
-    list.push(entry)
-  }
-  return map
-})
+const orderedRegions = computed(() => ordered(regionList.slice()))
 
 export function registerRegion(id: RegionId, component: Component, opts: { order?: number; when?: () => boolean } = {}): Unregister {
   const entry: RegionEntry = { id, component: markRaw(component), order: opts.order, when: opts.when }
   return register(regionList, entry)
 }
 
-function lastRegionComponent(id: RegionId): Component | undefined {
-  const list = regionsById.value.get(id)
-  if (!list) return undefined
-  for (let i = list.length - 1; i >= 0; i--) {
-    const entry = list[i]
-    if (!entry.when || entry.when()) return entry.component
-  }
-  return undefined
-}
-
 /** regionComponents lists a region's visible components, in order. */
 export function regionComponents(id: RegionId): Component[] {
-  const list = regionsById.value.get(id)
-  if (!list) return []
-  const out: Component[] = []
-  for (const entry of list) {
-    if (!entry.when || entry.when()) out.push(entry.component)
-  }
-  return out
+  return orderedRegions.value.filter((e) => e.id === id && (!e.when || e.when())).map((e) => e.component)
 }
 
 /** Props of the 'transcript' region (TranscriptView). Frozen. */
@@ -293,11 +232,8 @@ export interface CommandSpec {
 }
 
 const commandList = shallowReactive<CommandSpec[]>([])
-const commandRegistry = computed(() => {
-  const byName = new Map<string, CommandSpec>()
-  for (const c of commandList) byName.set(c.name, c)
-  return { byName, list: ordered([...byName.values()]) }
-})
+const commandMap = computed(() => new Map(commandList.map(c => [c.name, c])))
+const orderedCommands = computed(() => ordered([...commandMap.value.values()]))
 
 /** registerCommand adds a client command ("/name"). Later registrations win. */
 export function registerCommand(spec: CommandSpec): Unregister {
@@ -313,11 +249,11 @@ export function registerBuiltin(
 }
 
 export function commands(): CommandSpec[] {
-  return commandRegistry.value.list.slice()
+  return orderedCommands.value.slice()
 }
 
 export function findCommand(name: string): CommandSpec | undefined {
-  return commandRegistry.value.byName.get(name)
+  return commandMap.value.get(name)
 }
 
 /**
@@ -351,11 +287,7 @@ export interface SettingsSection {
 }
 
 const settingsList = shallowReactive<SettingsSection[]>([])
-const orderedSettings = computed(() => {
-  const byId = new Map<string, SettingsSection>()
-  for (const s of settingsList) byId.set(s.id, s)
-  return ordered([...byId.values()])
-})
+const orderedSettings = computed(() => ordered([...new Map(settingsList.map(s => [s.id, s])).values()]))
 
 export function registerSettingsSection(section: SettingsSection): Unregister {
   const entry = { ...section, component: markRaw(section.component) }

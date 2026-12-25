@@ -559,28 +559,6 @@ func BenchmarkColdManyTurnTranscript(b *testing.B) {
 	}
 }
 
-func BenchmarkLiveTranscriptStreamingWithCode(b *testing.B) {
-	prose := strings.Repeat("This paragraph explains the streaming algorithm with **bold text** and `inline code` clearly.\n\n", 10)
-	code := "```go\n" + strings.Repeat("func process(items []int, limit int) bool {\n\tfor i := 0; i < len(items); i++ {\n\t\tif items[i] < limit {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n", 15) + "```\n\n"
-	base := prose + code
-	items := []view.Item{
-		{ID: "u0", Role: "user", Text: "Show the implementation."},
-		{ID: "a0", Role: "assistant", Text: base},
-	}
-	theme, opts := testTheme(), Options{Width: 100}
-	var live LiveTranscript
-	var doc Document
-	live.Update(&doc, items, theme, opts, 0)
-	b.ReportAllocs()
-	b.ResetTimer()
-	i := 0
-	for b.Loop() {
-		items[1].Text = base + fmt.Sprintf("Streaming explanation delta %d.", i)
-		i++
-		live.Update(&doc, items, theme, opts, 1)
-	}
-}
-
 // The same ToolID survives a partial result, a late replacement, then a
 // branch refresh without aliasing an older layout snapshot.
 func TestNativePayloadVersionsInConcurrentLayout(t *testing.T) {
@@ -619,39 +597,22 @@ func TestNativePayloadVersionsInConcurrentLayout(t *testing.T) {
 	}
 }
 
-func TestLiveTranscriptStreamingCachesCodeBlocksAndProseAcrossBrackets(t *testing.T) {
+func TestLiveTranscriptProsePrefixAcrossCodeBrackets(t *testing.T) {
 	prose := strings.Repeat("Streaming paragraph with **bold** and plain prose only.\n\n", 10)
 	code := "```go\nfunc f(xs []int) bool {\n\treturn len(xs) < 10\n}\n```\n\n"
-	items := []view.Item{
-		{ID: "u0", Role: "user", Text: "Explain"},
-		{ID: "a0", Role: "assistant", Text: prose + code + "Delta 1."},
-	}
+	items := []view.Item{{ID: "u0", Role: "user", Text: "Explain"}, {ID: "a0", Role: "assistant", Text: prose + code + "Delta 1."}}
 	theme, opts := testTheme(), Options{Width: 96}
 	var live LiveTranscript
 	var doc Document
 	live.Update(&doc, items, theme, opts, 0)
-	require.That(t, equalDocuments(doc, Transcript(items, theme, opts)), "initial live render diverged")
-	require.That(t, len(live.prose.rows) > 0, "prose prefix checkpoint bailed out on '['/'<' inside code block")
-	require.That(t, len(live.tail.sections) == 1 && len(live.tail.sections[0].codeBlocks) == 1, "completed code block not cached")
-
-	var cachedSlice *string
-	for _, rows := range live.tail.sections[0].codeBlocks {
-		cachedSlice = &rows[0]
-	}
+	require.That(t, equalDocuments(doc, Transcript(items, theme, opts)) && len(live.prose.rows) > 0, "initial prose prefix lost")
 
 	items[1].Text = prose + code + "Delta 1. Delta 2 with more explanation."
 	live.Update(&doc, items, theme, opts, 1)
-	require.That(t, equalDocuments(doc, Transcript(items, theme, opts)), "delta live render diverged")
-	require.That(t, len(live.prose.rows) > 0, "prose prefix checkpoint lost on delta")
-	var nextSlice *string
-	for _, rows := range live.tail.sections[0].codeBlocks {
-		nextSlice = &rows[0]
-	}
-	require.That(t, nextSlice == cachedSlice, "completed code block was re-highlighted instead of reused")
+	require.That(t, equalDocuments(doc, Transcript(items, theme, opts)) && len(live.prose.rows) > 0, "delta prose prefix lost")
 
 	// Reference link outside the code block must still invalidate prose prefix and stay exact.
 	items[1].Text = "[ref] prose\n\n" + prose + code + "[ref]: https://example.test\n"
 	live.Update(&doc, items, theme, opts, 2)
-	require.That(t, equalDocuments(doc, Transcript(items, theme, opts)), "reference link outside code block diverged")
-	require.That(t, len(live.prose.rows) == 0, "reference link in prose did not clear prefix cache")
+	require.That(t, equalDocuments(doc, Transcript(items, theme, opts)) && len(live.prose.rows) == 0, "reference link did not clear prefix")
 }

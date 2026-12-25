@@ -471,45 +471,6 @@ func BenchmarkHighlightSingleLine(b *testing.B) {
 	}
 }
 
-func BenchmarkWrittenGridLarge(b *testing.B) {
-	source := strings.Repeat("export function compute(x: number): number { return x * 2 + 1; }\n", 2500)
-	theme := testTheme()
-	b.SetBytes(int64(len(source)))
-	b.ReportAllocs()
-	for b.Loop() {
-		rows := writtenGrid(source, "src/large.ts", 100, theme)
-		require.That(b, len(rows) > 0, "empty writtenGrid")
-	}
-}
-
-func BenchmarkGenericToolRowsLarge(b *testing.B) {
-	var records []map[string]any
-	for i := range 4000 {
-		records = append(records, map[string]any{"id": i, "path": fmt.Sprintf("src/pkg/file_%d.go", i), "status": "ok"})
-	}
-	payload, _ := json.Marshal(records)
-	args, _ := json.Marshal(map[string]any{"query": "needle", "content": strings.Repeat("line of input text\n", 4000)})
-	b.Run("json_table", func(b *testing.B) {
-		item := view.Item{Role: "tool", ToolName: "mcp.search", Arguments: args, Text: string(payload), HasResult: true}
-		theme := testTheme()
-		b.ReportAllocs()
-		for b.Loop() {
-			rows := genericToolRows(item, theme, 100)
-			require.That(b, len(rows) > 0, "empty genericToolRows")
-		}
-	})
-	b.Run("plain_text", func(b *testing.B) {
-		text := strings.Repeat("matching line of output with details\n", 10000)
-		item := view.Item{Role: "tool", ToolName: "mcp.grep", Arguments: args, Text: text, HasResult: true}
-		theme := testTheme()
-		b.ReportAllocs()
-		for b.Loop() {
-			rows := genericToolRows(item, theme, 100)
-			require.That(b, len(rows) > 0, "empty genericToolRows")
-		}
-	})
-}
-
 func TestCodeTabStopsIgnoreControlSequences(t *testing.T) {
 	for _, tc := range []struct{ source, want string }{
 		{"\x1b[31mA\x1b[0m\tB", "A   B"},
