@@ -175,14 +175,65 @@ func checkLength(v string, minLen, maxLen *int) error {
 	return nil
 }
 
-func countSatisfiable(allowed []string, minLen, maxLen *int) int {
-	n := 0
-	for _, v := range allowed {
-		if checkLength(v, minLen, maxLen) == nil {
-			n++
+func filterSatisfiableOptions(opts []questionnaire.Option, allowed []string, minLen, maxLen *int) ([]questionnaire.Option, []string) {
+	if minLen == nil && maxLen == nil {
+		return opts, allowed
+	}
+	keptOpts := make([]questionnaire.Option, 0, len(opts))
+	keptAllowed := make([]string, 0, len(allowed))
+	for i, opt := range opts {
+		if checkLength(opt.Value, minLen, maxLen) == nil {
+			keptOpts = append(keptOpts, opt)
+			keptAllowed = append(keptAllowed, allowed[i])
 		}
 	}
-	return n
+	return keptOpts, keptAllowed
+}
+
+func resolveArrayDefaultCollisions(opts []questionnaire.Option, allowed, defaults []string) error {
+	if len(opts) == 0 || len(defaults) == 0 {
+		return nil
+	}
+	customs := make(map[string]struct{})
+	for _, d := range defaults {
+		if slices.Contains(allowed, d) {
+			continue
+		}
+		customs[questionnaire.CleanAnswer(d)] = struct{}{}
+	}
+	if len(customs) == 0 {
+		return nil
+	}
+	used := make(map[string]struct{}, len(opts)+len(customs))
+	for _, opt := range opts {
+		used[questionnaire.AnswerLabel(cmp.Or(opt.Label, opt.Value))] = struct{}{}
+	}
+	for c := range customs {
+		used[c] = struct{}{}
+	}
+	for i := range opts {
+		disp := questionnaire.AnswerLabel(cmp.Or(opts[i].Label, opts[i].Value))
+		if _, collides := customs[disp]; !collides {
+			continue
+		}
+		if opts[i].Label == "" || opts[i].Label == opts[i].Value {
+			return errUnsupportedElicitation
+		}
+		altLabel, ok := cleanInlineText(opts[i].Label+" ("+opts[i].Value+")", 1024)
+		if !ok {
+			return errUnsupportedElicitation
+		}
+		altDisp := questionnaire.AnswerLabel(altLabel)
+		if altDisp == "" {
+			return errUnsupportedElicitation
+		}
+		if _, exists := used[altDisp]; exists {
+			return errUnsupportedElicitation
+		}
+		used[altDisp] = struct{}{}
+		opts[i].Label = altLabel
+	}
+	return nil
 }
 
 func customBranchSatisfiable(minLen, maxLen, customMinLen, customMaxLen *int) bool {
@@ -294,7 +345,7 @@ type rawItems struct {
 	MaxLength   *int              `json:"maxLength"`
 }
 
-func parseChoices(rawChoices []json.RawMessage) (opts []questionnaire.Option, allowed []string, allowCustom bool, customMinLen, customMaxLen *int, err error) {
+func parseChoices(rawChoices []json.RawMessage, exclusive bool) (opts []questionnaire.Option, allowed []string, allowCustom bool, customMinLen, customMaxLen *int, err error) {
 	seenVal := make(map[string]struct{}, len(rawChoices))
 	seenLabel := make(map[string]struct{}, len(rawChoices))
 	for _, raw := range rawChoices {
@@ -306,7 +357,7 @@ func parseChoices(rawChoices []json.RawMessage) (opts []questionnaire.Option, al
 			return nil, nil, false, nil, nil, errUnsupportedElicitation
 		}
 		if c.Const == nil {
-			if c.Type != "string" || allowCustom {
+			if exclusive || c.Type != "string" || allowCustom {
 				return nil, nil, false, nil, nil, errUnsupportedElicitation
 			}
 			if _, ok := cleanInlineText(c.Title, 1024); !ok {
@@ -500,11 +551,12 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 			item.Options, item.NoCustom = opts, true
 			f.noCustom, f.allowed = true, allowed
 		case len(s.OneOf) > 0 || len(s.AnyOf) > 0:
+			exclusive := len(s.OneOf) > 0
 			choices := s.OneOf
-			if len(choices) == 0 {
+			if !exclusive {
 				choices = s.AnyOf
 			}
-			opts, allowed, allowCustom, cMin, cMax, err := parseChoices(choices)
+			opts, allowed, allowCustom, cMin, cMax, err := parseChoices(choices, exclusive)
 			if err != nil {
 				return elicitationField{}, questionnaire.Item{}, err
 			}
@@ -512,12 +564,15 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 			f.noCustom, f.allowed = !allowCustom, allowed
 			f.customMinLen, f.customMaxLen = cMin, cMax
 		}
+		if len(item.Options) > 0 {
+			item.Options, f.allowed = filterSatisfiableOptions(item.Options, f.allowed, f.minLen, f.maxLen)
+		}
 		if f.noCustom {
-			if countSatisfiable(f.allowed, f.minLen, f.maxLen) == 0 {
+			if len(f.allowed) == 0 {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
 		} else if !customBranchSatisfiable(f.minLen, f.maxLen, f.customMinLen, f.customMaxLen) {
-			if len(f.allowed) == 0 || countSatisfiable(f.allowed, f.minLen, f.maxLen) == 0 {
+			if len(f.allowed) == 0 {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
 			f.noCustom, item.NoCustom = true, true
@@ -527,17 +582,13 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 			if json.Unmarshal(s.Default, &def) != nil {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
-			if !f.noCustom && !customBranchSatisfiable(f.minLen, f.maxLen, f.customMinLen, f.customMaxLen) {
-				if len(f.allowed) == 0 {
-					return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
-				}
-				f.noCustom, item.NoCustom = true, true
-			}
 			if f.noCustom {
-				if slices.Contains(f.allowed, def) && checkLength(def, f.minLen, f.maxLen) == nil {
+				if slices.Contains(f.allowed, def) {
 					item.Default = []string{def}
 				}
-			} else if strings.TrimSpace(questionnaire.CleanAnswer(def)) != "" && checkLength(def, f.minLen, f.maxLen) == nil &&
+			} else if validElicitationText(def, maxElicitationAnswerSize, true) &&
+				strings.TrimSpace(questionnaire.CleanAnswer(def)) != "" &&
+				checkLength(def, f.minLen, f.maxLen) == nil &&
 				(slices.Contains(f.allowed, def) || checkLength(def, f.customMinLen, f.customMaxLen) == nil) {
 				item.Default = []string{def}
 			}
@@ -582,11 +633,12 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 			if it.Type != "" && it.Type != "string" {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
-			choices := it.AnyOf
-			if len(choices) == 0 {
-				choices = it.OneOf
+			exclusive := len(it.OneOf) > 0
+			choices := it.OneOf
+			if !exclusive {
+				choices = it.AnyOf
 			}
-			opts, allowed, allowCustom, cMin, cMax, err := parseChoices(choices)
+			opts, allowed, allowCustom, cMin, cMax, err := parseChoices(choices, exclusive)
 			if err != nil {
 				return elicitationField{}, questionnaire.Item{}, err
 			}
@@ -598,6 +650,9 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 		default:
 			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 		}
+		if len(item.Options) > 0 {
+			item.Options, f.allowed = filterSatisfiableOptions(item.Options, f.allowed, f.minLen, f.maxLen)
+		}
 		if !f.noCustom && !customBranchSatisfiable(f.minLen, f.maxLen, f.customMinLen, f.customMaxLen) {
 			if len(f.allowed) == 0 {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
@@ -605,7 +660,6 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 			f.noCustom, item.NoCustom = true, true
 		}
 		if f.noCustom {
-			sat := countSatisfiable(f.allowed, f.minLen, f.maxLen)
 			minNeeded := 0
 			if f.minItems != nil {
 				minNeeded = *f.minItems
@@ -613,7 +667,7 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 			if f.required && minNeeded < 1 {
 				minNeeded = 1
 			}
-			if sat == 0 || sat < minNeeded {
+			if len(f.allowed) == 0 || len(f.allowed) < minNeeded {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
 		}
@@ -622,24 +676,30 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 			if json.Unmarshal(s.Default, &defs) != nil {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
+			seenDef := make(map[string]struct{}, len(defs))
 			for _, d := range defs {
-				if checkLength(d, f.minLen, f.maxLen) != nil {
+				if _, dup := seenDef[d]; dup {
 					continue
 				}
-				if !f.noCustom && !customBranchSatisfiable(f.minLen, f.maxLen, f.customMinLen, f.customMaxLen) {
-					if len(f.allowed) == 0 {
-						return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
-					}
-					f.noCustom, item.NoCustom = true, true
+				if !validElicitationText(d, maxElicitationAnswerSize, true) || checkLength(d, f.minLen, f.maxLen) != nil {
+					continue
 				}
 				if f.noCustom {
 					if slices.Contains(f.allowed, d) {
+						seenDef[d] = struct{}{}
 						item.Default = append(item.Default, d)
 					}
 				} else if strings.TrimSpace(questionnaire.CleanAnswer(d)) != "" &&
 					(slices.Contains(f.allowed, d) || checkLength(d, f.customMinLen, f.customMaxLen) == nil) {
+					seenDef[d] = struct{}{}
 					item.Default = append(item.Default, d)
 				}
+			}
+			if len(item.Default) > 64 || f.maxItems != nil && len(item.Default) > *f.maxItems {
+				item.Default = nil
+			}
+			if err := resolveArrayDefaultCollisions(item.Options, f.allowed, item.Default); err != nil {
+				return elicitationField{}, questionnaire.Item{}, err
 			}
 		}
 

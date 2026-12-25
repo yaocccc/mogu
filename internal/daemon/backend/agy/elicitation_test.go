@@ -5,7 +5,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func TestParseElicitationPreservesOrderAndTypes(t *testing.T) {
@@ -114,5 +117,294 @@ func TestValidateElicitationEnforcesNestedAndEnumLengthConstraints(t *testing.T)
 		require.NoError(t, err)
 		require.That(t, spec.validateAnswers([][]string{{"a"}}) != nil, "accepted enum option below minLength")
 		require.NoError(t, spec.validateAnswers([][]string{{"abcd"}}))
+	})
+}
+
+func TestParseElicitationFiltersUnsatisfiableOptions(t *testing.T) {
+	t.Run("string enum filters unsatisfiable options", func(t *testing.T) {
+		spec, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Deploy target",
+			"requestedSchema":{"type":"object","properties":{
+				"env":{"type":"string","title":"Env","enum":["x","prod"],"enumNames":["Local","Production"],"minLength":3}
+			},"required":["env"]}
+		}`))
+		require.NoError(t, err)
+		require.That(t, spec.items[0].NoCustom, "strict enum must remain noCustom")
+		require.That(t, len(spec.items[0].Options) == 1 && spec.items[0].Options[0].Value == "prod" && spec.items[0].Options[0].Label == "Production", spec.items[0].Options)
+
+		f := spec.newForm()
+		ev := f.Prompt("q1", "", "tc1", "op1", 0, false)
+		require.That(t, slices.Equal(ev.Dialog.Questionnaire.Questions[0].Options, []string{"Production"}), ev.Dialog.Questionnaire.Questions[0].Options)
+
+		reply := driver.Answer{Answer: &view.QuestionAnswer{Choices: []string{"Production"}}}
+		require.NoError(t, f.Validate(&reply))
+		step, answers := f.Advance(&reply)
+		require.That(t, step == questionnaire.StepSubmit, step)
+		require.That(t, spec.encodeContent(answers)["env"] == "prod", spec.encodeContent(answers))
+	})
+
+	t.Run("string enum drops filtered default and keeps satisfiable default", func(t *testing.T) {
+		specDropped, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Deploy target",
+			"requestedSchema":{"type":"object","properties":{
+				"env":{"type":"string","enum":["x","prod"],"enumNames":["Local","Production"],"minLength":3,"default":"x"}
+			},"required":["env"]}
+		}`))
+		require.NoError(t, err)
+		require.That(t, len(specDropped.items[0].Default) == 0, specDropped.items[0].Default)
+
+		specKept, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Deploy target",
+			"requestedSchema":{"type":"object","properties":{
+				"env":{"type":"string","enum":["x","prod"],"enumNames":["Local","Production"],"minLength":3,"default":"prod"}
+			},"required":["env"]}
+		}`))
+		require.NoError(t, err)
+		f := specKept.newForm()
+		ev := f.Prompt("q1", "", "tc1", "op1", 0, false)
+		ans := ev.Dialog.Questionnaire.Questions[0].Answer
+		require.That(t, ans != nil && slices.Equal(ans.Choices, []string{"Production"}), ans)
+		require.That(t, driver.ValidQuestionReply(ev.Dialog.Questionnaire, nil, ans), ans)
+	})
+
+	t.Run("array items enum filters unsatisfiable options and preserves order", func(t *testing.T) {
+		spec, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Targets",
+			"requestedSchema":{"type":"object","properties":{
+				"envs":{"type":"array","items":{"type":"string","enum":["x","prod","stage"],"enumNames":["Local","Prod","Stage"],"minLength":3},"minItems":2}
+			},"required":["envs"]}
+		}`))
+		require.NoError(t, err)
+		require.That(t, spec.items[0].NoCustom, "strict array enum must remain noCustom")
+		require.That(t, len(spec.items[0].Options) == 2 && spec.items[0].Options[0].Value == "prod" && spec.items[0].Options[1].Value == "stage", spec.items[0].Options)
+
+		f := spec.newForm()
+		ev := f.Prompt("q1", "", "tc1", "op1", 0, false)
+		require.That(t, slices.Equal(ev.Dialog.Questionnaire.Questions[0].Options, []string{"Prod", "Stage"}), ev.Dialog.Questionnaire.Questions[0].Options)
+
+		reply := driver.Answer{Answer: &view.QuestionAnswer{Choices: []string{"Prod", "Stage"}}}
+		require.NoError(t, f.Validate(&reply))
+		step, answers := f.Advance(&reply)
+		require.That(t, step == questionnaire.StepSubmit, step)
+		require.That(t, slices.Equal(spec.encodeContent(answers)["envs"].([]string), []string{"prod", "stage"}), spec.encodeContent(answers))
+	})
+
+	t.Run("rejects strict enum when filtered options cannot satisfy schema", func(t *testing.T) {
+		cases := []struct {
+			name string
+			raw  string
+		}{
+			{"array filtered options below minItems", `{"sessionId":"s1","mode":"form","message":"Targets","requestedSchema":{"type":"object","properties":{"envs":{"type":"array","items":{"type":"string","enum":["x","prod","stage"],"enumNames":["Local","Prod","Stage"],"minLength":3},"minItems":3}}}}`},
+			{"optional strict string enum all filtered", `{"sessionId":"s1","mode":"form","message":"Env","requestedSchema":{"type":"object","properties":{"env":{"type":"string","enum":["x","yy"],"enumNames":["X","YY"],"minLength":3}}}}`},
+			{"optional strict array enum all filtered", `{"sessionId":"s1","mode":"form","message":"Envs","requestedSchema":{"type":"object","properties":{"envs":{"type":"array","items":{"type":"string","enum":["x","yy"],"minLength":3}}}}}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if spec, err := parseElicitation(json.RawMessage(tc.raw)); err == nil {
+					t.Fatalf("expected rejection for %s, got %+v", tc.name, spec)
+				}
+			})
+		}
+	})
+
+	t.Run("anyOf keeps satisfiable option description and custom path", func(t *testing.T) {
+		spec, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Env",
+			"requestedSchema":{"type":"object","properties":{
+				"env":{"type":"string","minLength":3,"anyOf":[
+					{"const":"x","title":"Local","description":"Short value"},
+					{"const":"prod","title":"Production","description":"Live target"},
+					{"type":"string","minLength":3}
+				]}
+			},"required":["env"]}
+		}`))
+		require.NoError(t, err)
+		require.That(t, !spec.items[0].NoCustom && len(spec.items[0].Options) == 1, spec.items[0])
+		require.That(t, spec.items[0].Options[0].Value == "prod" && spec.items[0].Options[0].Label == "Production" && spec.items[0].Options[0].Description == "Live target", spec.items[0].Options[0])
+
+		f := spec.newForm()
+		ev := f.Prompt("q1", "", "tc1", "op1", 0, false)
+		require.That(t, slices.Equal(ev.Dialog.Questionnaire.Questions[0].Options, []string{"Production"}), ev.Dialog.Questionnaire.Questions[0].Options)
+		require.That(t, slices.Equal(ev.Dialog.Questionnaire.Questions[0].OptionDescriptions, []string{"Live target"}), ev.Dialog.Questionnaire.Questions[0].OptionDescriptions)
+
+		reply := driver.Answer{Answer: &view.QuestionAnswer{Custom: []string{"staging"}}}
+		require.NoError(t, f.Validate(&reply))
+		step, answers := f.Advance(&reply)
+		require.That(t, step == questionnaire.StepSubmit, step)
+		require.That(t, spec.encodeContent(answers)["env"] == "staging", spec.encodeContent(answers))
+	})
+}
+
+func TestParseElicitationDistinguishesOneOfAndAnyOf(t *testing.T) {
+	t.Run("rejects ambiguous oneOf with string branch", func(t *testing.T) {
+		cases := []struct {
+			name string
+			raw  string
+		}{
+			{"string oneOf with minLength string branch", `{"sessionId":"s1","mode":"form","message":"Env","requestedSchema":{"type":"object","properties":{"env":{"type":"string","oneOf":[{"const":"local","title":"Local"},{"type":"string","minLength":3}]}},"required":["env"]}}`},
+			{"string oneOf with unbounded string branch", `{"sessionId":"s1","mode":"form","message":"Env","requestedSchema":{"type":"object","properties":{"env":{"type":"string","oneOf":[{"const":"local","title":"Local"},{"type":"string"}]}},"required":["env"]}}`},
+			{"array items oneOf with string branch", `{"sessionId":"s1","mode":"form","message":"Envs","requestedSchema":{"type":"object","properties":{"envs":{"type":"array","items":{"type":"string","oneOf":[{"const":"local","title":"Local"},{"type":"string","minLength":3}]}}},"required":["envs"]}}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if spec, err := parseElicitation(json.RawMessage(tc.raw)); err == nil {
+					t.Fatalf("expected rejection for %s, got %+v", tc.name, spec)
+				}
+			})
+		}
+	})
+
+	t.Run("accepts mutually exclusive const oneOf on string and array", func(t *testing.T) {
+		specStr, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Engine",
+			"requestedSchema":{"type":"object","properties":{
+				"engine":{"type":"string","oneOf":[{"const":"pg","title":"PostgreSQL"},{"const":"sqlite","title":"SQLite"}]}
+			},"required":["engine"]}
+		}`))
+		require.NoError(t, err)
+		require.That(t, specStr.items[0].NoCustom && len(specStr.items[0].Options) == 2, specStr.items[0])
+		fStr := specStr.newForm()
+		_ = fStr.Prompt("q1", "", "tc1", "op1", 0, false)
+		replyStr := driver.Answer{Answer: &view.QuestionAnswer{Choices: []string{"PostgreSQL"}}}
+		require.NoError(t, fStr.Validate(&replyStr))
+		step, answers := fStr.Advance(&replyStr)
+		require.That(t, step == questionnaire.StepSubmit && specStr.encodeContent(answers)["engine"] == "pg", answers)
+
+		specArr, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Engines",
+			"requestedSchema":{"type":"object","properties":{
+				"engines":{"type":"array","items":{"type":"string","oneOf":[{"const":"pg","title":"PostgreSQL"},{"const":"sqlite","title":"SQLite"}]}}
+			},"required":["engines"]}
+		}`))
+		require.NoError(t, err)
+		require.That(t, specArr.items[0].NoCustom && len(specArr.items[0].Options) == 2, specArr.items[0])
+		fArr := specArr.newForm()
+		_ = fArr.Prompt("q1", "", "tc1", "op1", 0, false)
+		replyArr := driver.Answer{Answer: &view.QuestionAnswer{Choices: []string{"PostgreSQL", "SQLite"}}}
+		require.NoError(t, fArr.Validate(&replyArr))
+		step, answers = fArr.Advance(&replyArr)
+		require.That(t, step == questionnaire.StepSubmit && slices.Equal(specArr.encodeContent(answers)["engines"].([]string), []string{"pg", "sqlite"}), answers)
+	})
+
+	t.Run("accepts valid anyOf with preset and free-text on string and array", func(t *testing.T) {
+		specStr, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Env",
+			"requestedSchema":{"type":"object","properties":{
+				"env":{"type":"string","anyOf":[{"const":"local","title":"Local"},{"type":"string","minLength":3}]}
+			},"required":["env"]}
+		}`))
+		require.NoError(t, err)
+		require.That(t, !specStr.items[0].NoCustom, specStr.items[0])
+
+		fPreset := specStr.newForm()
+		_ = fPreset.Prompt("q1", "", "tc1", "op1", 0, false)
+		replyPreset := driver.Answer{Answer: &view.QuestionAnswer{Choices: []string{"Local"}}}
+		require.NoError(t, fPreset.Validate(&replyPreset))
+		step, answers := fPreset.Advance(&replyPreset)
+		require.That(t, step == questionnaire.StepSubmit && specStr.encodeContent(answers)["env"] == "local", answers)
+
+		fCustom := specStr.newForm()
+		_ = fCustom.Prompt("q1", "", "tc1", "op1", 0, false)
+		replyShort := driver.Answer{Answer: &view.QuestionAnswer{Custom: []string{"ab"}}}
+		require.NoError(t, fCustom.Validate(&replyShort))
+		step, _ = fCustom.Advance(&replyShort)
+		require.That(t, step == questionnaire.StepContinue, "short custom input should re-prompt")
+		_ = fCustom.Prompt("q2", "", "tc1", "op1", 0, false)
+		replyLong := driver.Answer{Answer: &view.QuestionAnswer{Custom: []string{"staging"}}}
+		require.NoError(t, fCustom.Validate(&replyLong))
+		step, answers = fCustom.Advance(&replyLong)
+		require.That(t, step == questionnaire.StepSubmit && specStr.encodeContent(answers)["env"] == "staging", answers)
+
+		specArr, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Envs",
+			"requestedSchema":{"type":"object","properties":{
+				"envs":{"type":"array","items":{"type":"string","anyOf":[{"const":"local","title":"Local"},{"type":"string","minLength":3}]}}
+			},"required":["envs"]}
+		}`))
+		require.NoError(t, err)
+		fArr := specArr.newForm()
+		_ = fArr.Prompt("q1", "", "tc1", "op1", 0, false)
+		replyArr := driver.Answer{Answer: &view.QuestionAnswer{Choices: []string{"Local"}, Custom: []string{"staging"}}}
+		require.NoError(t, fArr.Validate(&replyArr))
+		step, answers = fArr.Advance(&replyArr)
+		require.That(t, step == questionnaire.StepSubmit && slices.Equal(specArr.encodeContent(answers)["envs"].([]string), []string{"local", "staging"}), answers)
+	})
+}
+
+func TestParseElicitationArrayDefaultDisplayCollision(t *testing.T) {
+	t.Run("disambiguates preset label colliding with custom default and preserves wire values", func(t *testing.T) {
+		spec, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Databases",
+			"requestedSchema":{"type":"object","properties":{
+				"db":{
+					"type":"array",
+					"items":{"anyOf":[{"const":"pg","title":"PostgreSQL"},{"type":"string"}]},
+					"default":["pg","PostgreSQL"]
+				}
+			},"required":["db"]}
+		}`))
+		require.NoError(t, err)
+		f := spec.newForm()
+		ev := f.Prompt("q1", "", "tc1", "op1", 0, false)
+		q := ev.Dialog.Questionnaire
+		ans := q.Questions[0].Answer
+		require.That(t, ans != nil, "expected default answer")
+		require.That(t, driver.ValidQuestionReply(q, nil, ans), "default answer must pass ValidQuestionReply:", ans, q.Questions[0].Options)
+		require.That(t, slices.Equal(q.Questions[0].Options, []string{"PostgreSQL (pg)"}), q.Questions[0].Options)
+
+		reply := driver.Answer{Answer: ans}
+		require.NoError(t, f.Validate(&reply))
+		step, answers := f.Advance(&reply)
+		require.That(t, step == questionnaire.StepSubmit, step)
+		require.That(t, slices.Equal(spec.encodeContent(answers)["db"].([]string), []string{"pg", "PostgreSQL"}), spec.encodeContent(answers))
+	})
+
+	t.Run("rejects unresolvable default label collision without dropping values", func(t *testing.T) {
+		cases := []struct {
+			name string
+			raw  string
+		}{
+			{
+				"disambiguated label also in custom defaults",
+				`{"sessionId":"s1","mode":"form","message":"DB","requestedSchema":{"type":"object","properties":{"db":{"type":"array","items":{"anyOf":[{"const":"pg","title":"PostgreSQL"},{"type":"string"}]},"default":["pg","PostgreSQL","PostgreSQL (pg)"]}}}}`,
+			},
+			{
+				"disambiguated label collides with sibling option",
+				`{"sessionId":"s1","mode":"form","message":"DB","requestedSchema":{"type":"object","properties":{"db":{"type":"array","items":{"anyOf":[{"const":"pg","title":"PostgreSQL"},{"const":"other","title":"PostgreSQL (pg)"},{"type":"string"}]},"default":["pg","PostgreSQL"]}}}}`,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if spec, err := parseElicitation(json.RawMessage(tc.raw)); err == nil {
+					t.Fatalf("expected rejection for %s, got %+v", tc.name, spec)
+				}
+			})
+		}
+	})
+
+	t.Run("normal non-colliding array default keeps original labels and wire values", func(t *testing.T) {
+		spec, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Databases",
+			"requestedSchema":{"type":"object","properties":{
+				"db":{
+					"type":"array",
+					"items":{"anyOf":[{"const":"pg","title":"PostgreSQL"},{"const":"sqlite","title":"SQLite"},{"type":"string"}]},
+					"default":["pg","custom-db"]
+				}
+			},"required":["db"]}
+		}`))
+		require.NoError(t, err)
+		f := spec.newForm()
+		ev := f.Prompt("q1", "", "tc1", "op1", 0, false)
+		q := ev.Dialog.Questionnaire
+		ans := q.Questions[0].Answer
+		require.That(t, slices.Equal(q.Questions[0].Options, []string{"PostgreSQL", "SQLite"}), q.Questions[0].Options)
+		require.That(t, ans != nil && driver.ValidQuestionReply(q, nil, ans), ans)
+
+		reply := driver.Answer{Answer: ans}
+		require.NoError(t, f.Validate(&reply))
+		step, answers := f.Advance(&reply)
+		require.That(t, step == questionnaire.StepSubmit, step)
+		require.That(t, slices.Equal(spec.encodeContent(answers)["db"].([]string), []string{"pg", "custom-db"}), spec.encodeContent(answers))
 	})
 }
