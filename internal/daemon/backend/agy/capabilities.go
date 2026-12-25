@@ -24,11 +24,12 @@ var (
 	_ driver.InitialStateProvider  = (*binding)(nil)
 )
 
-// Capabilities reports the explicit v1 ceiling for the Antigravity CLI adapter.
-// Unsupported capabilities (images, steer, fork, compact, commands) stay false.
+// Capabilities reports the explicit ceiling for the Antigravity CLI adapter.
+// Unsupported capabilities (steer, fork, compact, commands) stay false.
 func Capabilities() driver.Capabilities {
 	return driver.Capabilities{
 		SetThinking:             true,
+		Images:                  true,
 		RemoteModelCatalog:      true,
 		RequireVerifiedSettings: true,
 	}

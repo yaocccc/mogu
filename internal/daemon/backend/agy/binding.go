@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -206,7 +207,7 @@ func (b *binding) LiveModels(ctx context.Context, list *driver.ModelList) ([]dri
 	if b.isClosed() {
 		return nil, driver.ErrClosed
 	}
-	rows, err := b.config.liveModels()
+	rows, err := b.config.liveModels(b.c.caps.image)
 	if err != nil {
 		return nil, err
 	}
@@ -345,8 +346,32 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 	if err := ctx.Err(); err != nil {
 		return notWritten(err)
 	}
-	if len(in.Images) > 0 || in.Intent == "steer" || in.Speed != "" {
+	if in.Intent == "steer" || in.Speed != "" || (strings.TrimSpace(in.Text) == "" && len(in.Images) == 0) {
 		return notWritten(driver.ErrUnavailable)
+	}
+	var viewImages []view.Image
+	if len(in.Images) > 0 {
+		if !b.c.caps.image {
+			return notWritten(driver.ErrUnavailable)
+		}
+		viewImages = make([]view.Image, len(in.Images))
+		for i, im := range in.Images {
+			if !store.ValidEncodedImage(im.MIMEType, im.Data) {
+				return notWritten(driver.ErrUnavailable)
+			}
+			viewImages[i] = view.Image{MimeType: im.MIMEType, Data: im.Data}
+		}
+	}
+	promptBlocks := make([]map[string]string, 0, 1+len(in.Images))
+	if in.Text != "" || len(in.Images) == 0 {
+		promptBlocks = append(promptBlocks, map[string]string{"type": "text", "text": in.Text})
+	}
+	for _, im := range in.Images {
+		promptBlocks = append(promptBlocks, map[string]string{
+			"type":     "image",
+			"mimeType": im.MIMEType,
+			"data":     im.Data,
+		})
 	}
 
 	op := in.OperationID
@@ -354,7 +379,7 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		op = "op"
 	}
 
-	proj := newTurnProjector(op, in.Text)
+	proj := newTurnProjector(op, in.Text, viewImages)
 	b.mu.Lock()
 	if b.closed || b.c.Err() != nil {
 		b.mu.Unlock()
@@ -398,9 +423,7 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 	// prompt reply clears c.pending can never be attributed to this turn.
 	st, _, respCh, err := b.c.startCall(ctx, "session/prompt", map[string]any{
 		"sessionId": b.sessionID,
-		"prompt": []map[string]string{
-			{"type": "text", "text": in.Text},
-		},
+		"prompt":    promptBlocks,
 	}, func(id uint64) error {
 		if err := b.verifySettings(actualModel, actualThinking); err != nil {
 			return err

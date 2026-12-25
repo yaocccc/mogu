@@ -170,6 +170,7 @@ func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteMode
 				Name:     e.name,
 			},
 			Default:  selected,
+			Images:   true,
 			Thinking: canonicalThoughtOrder(e.thinking),
 		})
 	}
@@ -408,7 +409,7 @@ func (cs *configState) hasModel(id string) bool {
 	return false
 }
 
-func (cs *configState) liveModels() ([]driver.RouteModel, error) {
+func (cs *configState) liveModels(images bool) ([]driver.RouteModel, error) {
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
 	if len(cs.models) == 0 {
@@ -423,6 +424,7 @@ func (cs *configState) liveModels() ([]driver.RouteModel, error) {
 				Name:     store.Sanitize(m.name, 256),
 			},
 			Default:  !cs.unconfirmed && m.value == cs.currentModel,
+			Images:   images,
 			Thinking: slices.Clone(cs.perModelThink[m.value]),
 		})
 	}

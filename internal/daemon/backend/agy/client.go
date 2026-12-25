@@ -143,6 +143,7 @@ type clientConfig struct {
 }
 
 type agentCaps struct {
+	image  bool
 	resume bool
 	close  bool
 }
@@ -285,13 +286,14 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 
 func parseAgentCaps(raw json.RawMessage) agentCaps {
 	var body struct {
+		PromptCaps  map[string]json.RawMessage `json:"promptCapabilities"`
 		SessionCaps map[string]json.RawMessage `json:"sessionCapabilities"`
 	}
 	if json.Unmarshal(raw, &body) != nil {
 		return agentCaps{}
 	}
-	supports := func(k string) bool {
-		v, ok := body.SessionCaps[k]
+	supports := func(m map[string]json.RawMessage, k string) bool {
+		v, ok := m[k]
 		if !ok || len(v) == 0 {
 			return false
 		}
@@ -299,8 +301,9 @@ func parseAgentCaps(raw json.RawMessage) agentCaps {
 		return bytes.Equal(trimmed, []byte("true")) || (len(trimmed) > 0 && trimmed[0] == '{')
 	}
 	return agentCaps{
-		resume: supports("resume"),
-		close:  supports("close"),
+		image:  supports(body.PromptCaps, "image"),
+		resume: supports(body.SessionCaps, "resume"),
+		close:  supports(body.SessionCaps, "close"),
 	}
 }
 

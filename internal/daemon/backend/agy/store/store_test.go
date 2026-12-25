@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -44,6 +45,25 @@ func (p pb) msg(num uint32, m pb) pb     { return p.bytes(num, m) }
 
 func makeUserStep(text string) []byte {
 	return pb{}.uint(1, 14).uint(4, 3).msg(19, pb{}.str(2, text))
+}
+
+func makeUserMediaEntry(mime, path string) pb {
+	m := pb{}.str(1, mime)
+	if path != "" {
+		m = m.str(5, path).str(25, path)
+	}
+	return m
+}
+
+func makeUserMediaStep(text string, media ...pb) []byte {
+	body := pb{}
+	if text != "" {
+		body = body.str(2, text).msg(3, pb{}.str(1, text))
+	}
+	for _, m := range media {
+		body = body.msg(9, m)
+	}
+	return pb{}.uint(1, 14).uint(4, 3).msg(19, body)
 }
 
 func makePlannerStep(thinking, answer string, calls ...pb) []byte {
@@ -606,4 +626,121 @@ func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
 	require.That(t, strings.Join(walked, ",") == "conv-abort,conv-late-tool", walked)
 	require.NoError(t, st.ProbeMetadata(t.Context(), kAbort))
 	require.That(t, errors.Is(st.ProbeMetadata(t.Context(), kConflict), driver.ErrHistory), "conflict probe must fail")
+}
+
+func TestStoreUserImagesAndSidecarSecurity(t *testing.T) {
+	pngRaw, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+	require.NoError(t, err)
+	gifRaw, err := base64.StdEncoding.DecodeString("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+	require.NoError(t, err)
+	jpegRaw := []byte{0xff, 0xd8, 0xff, 0xd9}
+	webpRaw := []byte{'R', 'I', 'F', 'F', 4, 0, 0, 0, 'W', 'E', 'B', 'P'}
+
+	for _, tc := range []struct {
+		mime string
+		raw  []byte
+		ok   bool
+	}{
+		{"image/png", pngRaw, true},
+		{"image/gif", gifRaw, true},
+		{"image/jpeg", jpegRaw, true},
+		{"image/webp", webpRaw, true},
+		{"image/svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`), false},
+		{"image/png", jpegRaw, false},
+		{"text/plain", pngRaw, false},
+	} {
+		b64 := base64.StdEncoding.EncodeToString(tc.raw)
+		require.That(t, store.ValidEncodedImage(tc.mime, b64) == tc.ok, tc.mime, tc.ok)
+	}
+	require.That(t, !store.ValidEncodedImage("image/png", "not-base64!"), "invalid base64 accepted")
+
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	writeSidecar := func(convID, name string, data []byte) string {
+		dir := filepath.Join(sc.Root(), "brain", convID, ".user_uploaded")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, data, 0o600))
+		return p
+	}
+
+	convID := "conv-images"
+	pngPath := writeSidecar(convID, "uploaded_0.png", pngRaw)
+	webpPath := writeSidecar(convID, "uploaded_1.webp", webpRaw)
+	// Relocated prefix (e.g. restored backup from another HOME) must still resolve strictly inside sc.Root().
+	relocatedGIFPath := filepath.Join("/old/home/.gemini/antigravity-cli/brain", convID, ".user_uploaded", "uploaded_2.gif")
+	_ = writeSidecar(convID, "uploaded_2.gif", gifRaw)
+
+	// Prepare adversarial sidecars to ensure none can be read or leaked.
+	otherPath := writeSidecar("other-conv", "other.png", pngRaw)
+	outsideFile := filepath.Join(sc.Root(), "outside.png")
+	require.NoError(t, os.WriteFile(outsideFile, pngRaw, 0o600))
+	symlinkPath := filepath.Join(sc.Root(), "brain", convID, ".user_uploaded", "link.png")
+	require.NoError(t, os.Symlink(outsideFile, symlinkPath))
+	svgPath := writeSidecar(convID, "vector.svg", []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`))
+	badMagicPath := writeSidecar(convID, "fake.png", jpegRaw)
+
+	db := createConvDB(t, root, convID, "/work/img", 17, true)
+	// Turn 1: text + PNG + WebP + relocated GIF.
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`,
+		makeUserMediaStep("check screenshots",
+			makeUserMediaEntry("image/png", pngPath),
+			makeUserMediaEntry("image/webp", webpPath),
+			makeUserMediaEntry("image/gif", relocatedGIFPath),
+		))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (1, 15, 3, ?)`,
+		makePlannerStep("", "looks good"))
+	require.NoError(t, err)
+
+	// Turn 2: image-only user turn (empty text).
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (2, 14, 3, ?)`,
+		makeUserMediaStep("", makeUserMediaEntry("image/png", pngPath)))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 15, 3, ?)`,
+		makePlannerStep("", "image-only reply"))
+	require.NoError(t, err)
+
+	// Turn 3: adversarial & degraded media entries must all degrade to [image unavailable] without leaking paths.
+	_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (4, 14, 3, ?)`,
+		makeUserMediaStep("security check",
+			makeUserMediaEntry("image/png", filepath.Join(sc.Root(), "brain", convID, ".user_uploaded", "missing.png")),
+			makeUserMediaEntry("image/png", otherPath),
+			makeUserMediaEntry("image/png", outsideFile),
+			makeUserMediaEntry("image/png", filepath.Join(sc.Root(), "brain", convID, ".user_uploaded", "..", "..", "other-conv", ".user_uploaded", "other.png")),
+			makeUserMediaEntry("image/png", symlinkPath),
+			makeUserMediaEntry("image/svg+xml", svgPath),
+			makeUserMediaEntry("image/png", badMagicPath),
+		))
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+
+	key, err := sc.Key(convID)
+	require.NoError(t, err)
+	span, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(span.Items) == 5 && span.MessageCount == 5 && len(span.History.Records) == 5, span)
+
+	// Turn 1 assertions.
+	u1 := span.Items[0]
+	require.That(t, u1.Role == "user" && u1.Text == "check screenshots" && len(u1.Images) == 3, u1)
+	require.That(t, u1.Images[0].MimeType == "image/png" && u1.Images[0].Data == base64.StdEncoding.EncodeToString(pngRaw), u1.Images[0])
+	require.That(t, u1.Images[1].MimeType == "image/webp" && u1.Images[1].Data == base64.StdEncoding.EncodeToString(webpRaw), u1.Images[1])
+	require.That(t, u1.Images[2].MimeType == "image/gif" && u1.Images[2].Data == base64.StdEncoding.EncodeToString(gifRaw), u1.Images[2])
+	require.That(t, span.History.Records[0].Text == "check screenshots", span.History.Records[0])
+
+	// Turn 2 (image-only) assertions.
+	u2 := span.Items[2]
+	require.That(t, u2.Role == "user" && u2.Text == "" && len(u2.Images) == 1 && u2.Images[0].MimeType == "image/png", u2)
+	require.That(t, span.History.Records[2].ID == "step-2" && span.History.Records[2].Role == "user" && span.History.Records[2].Text == "", span.History.Records[2])
+
+	// Turn 3 (adversarial & degraded) assertions: zero images attached, 7 markers, plain Record.Text, zero path leak.
+	u3 := span.Items[4]
+	wantDegraded := "security check" + strings.Repeat("\n[image unavailable]", 7)
+	require.That(t, len(u3.Images) == 0 && u3.Text == wantDegraded, u3)
+	require.That(t, span.History.Records[4].Text == "security check", span.History.Records[4])
+	require.That(t, !strings.Contains(u3.Text, sc.Root()) && !strings.Contains(u3.Text, ".user_uploaded"), u3.Text)
 }

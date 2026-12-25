@@ -7,6 +7,8 @@ Supports:
     conversation files under `<root>/conversations/<id>.db` and `<root>/conversation_summaries.db`.
 """
 
+import base64
+import hashlib
 import json
 import os
 import sqlite3
@@ -56,9 +58,29 @@ def pb_varint(field_num: int, val: int) -> bytes:
     return encode_varint((field_num << 3) | 0) + encode_varint(val)
 
 
-def make_user_payload(text: str) -> bytes:
-    body = pb_str(2, text) + pb_len(3, pb_str(1, text))
-    return pb_len(19, body)
+def sniff_image_mime(raw: bytes) -> tuple[str, str]:
+    if len(raw) >= 8 and raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png", "png"
+    if len(raw) >= 3 and raw[:3] == b"\xff\xd8\xff":
+        return "image/jpeg", "jpg"
+    if len(raw) >= 6 and raw[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif", "gif"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    if b"<svg" in raw[:256]:
+        return "image/svg+xml", "svg"
+    return "application/octet-stream", "bin"
+
+
+def make_user_payload(text: str, media_items=None) -> bytes:
+    body = bytearray()
+    if text:
+        body += pb_str(2, text) + pb_len(3, pb_str(1, text))
+    for mime, saved_path, sha256_hex, byte_len in (media_items or []):
+        meta23 = pb_str(1, sha256_hex) + pb_varint(2, byte_len) + pb_varint(3, 1) + pb_varint(4, 1)
+        media_pb = pb_str(1, mime) + pb_str(5, saved_path) + pb_len(23, meta23) + pb_str(25, saved_path)
+        body += pb_len(9, media_pb)
+    return pb_len(19, bytes(body))
 
 
 def make_planner_payload(answer: str, thinking: str = "", tool_calls=None) -> bytes:
@@ -142,6 +164,15 @@ class FakeStore:
 
     def conv_path(self, session_id: str) -> str:
         return os.path.join(self.root, "conversations", f"{session_id}.db")
+
+    def save_uploaded_media(self, session_id: str, idx: int, ext: str, raw: bytes) -> str:
+        up_dir = os.path.join(self.root, "brain", session_id, ".user_uploaded")
+        os.makedirs(up_dir, exist_ok=True)
+        ts = int(time.time() * 1000)
+        fpath = os.path.join(up_dir, f"uploaded_media_{idx}_{ts}.{ext}")
+        with open(fpath, "wb") as f:
+            f.write(raw)
+        return fpath
 
     def create_session(self, session_id: str, cwd: str):
         with self.lock:
@@ -261,6 +292,13 @@ class FakeStore:
                 except Exception:
                     pass
                 c.close()
+            if not self.conns and self.summary_conn is not None:
+                try:
+                    self.summary_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except Exception:
+                    pass
+                self.summary_conn.close()
+                self.summary_conn = None
 
     def close_all(self):
         with self.lock:
@@ -447,16 +485,18 @@ class FakeACPAgent:
 
         if method == "initialize":
             self._trace({"event": "initialize", "params": params})
+            agent_caps = {
+                "loadSession": False,
+                "promptCapabilities": {"image": os.environ.get("FAKE_AGY_NO_IMAGE_CAP") != "1"},
+                "sessionCapabilities": {"resume": {}, "close": {}},
+            }
             self.send(
                 {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
                         "protocolVersion": 1,
-                        "agentCapabilities": {
-                            "loadSession": False,
-                            "sessionCapabilities": {"resume": {}, "close": {}},
-                        },
+                        "agentCapabilities": agent_caps,
                         "authMethods": [
                             {"id": "oauth-personal", "name": "Google OAuth"},
                             {"id": "gemini-api-key", "name": "Gemini API Key"},
@@ -583,6 +623,28 @@ class FakeACPAgent:
         sid = params.get("sessionId", self.session_id)
         blocks = params.get("prompt") or []
         text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+        media_items = []
+        img_idx = 0
+        for idx_b, b in enumerate(blocks):
+            if not isinstance(b, dict) or b.get("type") != "image":
+                continue
+            mime = b.get("mimeType", "")
+            data = b.get("data", "")
+            if mime not in ("image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"):
+                self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": f'Invalid prompt: prompt[{idx_b}]: image: unsupported mimeType "{mime}"'}})
+                return
+            try:
+                raw = base64.b64decode(data, validate=True)
+            except Exception:
+                self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": f"Invalid prompt: prompt[{idx_b}]: image: data is not valid base64"}})
+                return
+            actual_mime, ext = sniff_image_mime(raw)
+            if actual_mime != mime:
+                self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": f'Invalid prompt: prompt[{idx_b}]: image: header format "{actual_mime}" does not match {mime}'}})
+                return
+            saved_path = self.store.save_uploaded_media(sid, img_idx, ext, raw)
+            img_idx += 1
+            media_items.append((mime, saved_path, hashlib.sha256(raw).hexdigest(), len(raw)))
 
         if text == "reject-pre":
             self.send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "bad prompt"}})
@@ -1024,13 +1086,14 @@ class FakeACPAgent:
         if text == "bg-busy":
             self.store.set_not_fully_idle(sid, 1)
 
-        reply = f"reply:{self.model}:{self.thinking}:{text}"
+        img_suffix = f":images={len(media_items)}" if media_items else ""
+        reply = f"reply:{self.model}:{self.thinking}:{text}{img_suffix}"
         self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
         self._emit_update(sid, {"sessionUpdate": "usage_update", "used": 250, "size": 100000})
         self.store.append_steps(
             sid,
             [
-                (14, 3, make_user_payload(text), None),
+                (14, 3, make_user_payload(text, media_items), None),
                 (15, 3, make_planner_payload(reply), None),
             ],
             preview=text,

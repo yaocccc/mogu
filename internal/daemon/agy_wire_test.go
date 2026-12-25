@@ -99,7 +99,7 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 	flash := findRoute(t, pv.Routes, "agy", "gemini-4-flash")
 	require.That(t, slices.Equal(neon.Thinking, []string{"low", "medium", "high", "xhigh"}), neon)
 	require.That(t, slices.Equal(flash.Thinking, []string{"low", "high"}), flash)
-	require.That(t, !neon.Images, neon)
+	require.That(t, neon.Images && flash.Images, neon, flash)
 	_, statErr := os.Stat(filepath.Join(root, "conversations"))
 	require.That(t, os.IsNotExist(statErr), "models.preview must stay cold")
 
@@ -213,17 +213,81 @@ func TestAgyWireLifecycleStreamingToolsAndPermissions(t *testing.T) {
 		return false
 	})
 
-	// 7. Unsupported v1 capabilities must be rejected explicitly.
+	// 7. Image attachments (text+image and image-only) stream live and persist in SQLite + sidecars,
+	// while invalid image headers and unsupported v1 capabilities are rejected explicitly.
+	const wirePNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	wantImg := []view.Image{{MimeType: "image/png", Data: wirePNG}}
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "agy-op-img-1", RouteID: flash.RouteID, Thinking: "low", Intent: "next",
+		Text: "describe screenshot", Images: wantImg,
+	})
+	waitOpState(t, c, "agy-op-img-1", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		var sawUserImg, sawImgReply bool
+		for _, it := range s.Items {
+			if it.Role == "user" && it.Text == "describe screenshot" && slices.Equal(it.Images, wantImg) {
+				sawUserImg = true
+			}
+			if it.Role == "assistant" && it.Text == "reply:gemini-4-flash:low:describe screenshot:images=1" {
+				sawImgReply = true
+			}
+		}
+		return !s.Meta.Busy && sawUserImg && sawImgReply
+	})
+
+	// Image-only turn (empty text) must also settle and reconcile live preview without dropping the user message.
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "agy-op-img-only", RouteID: flash.RouteID, Thinking: "low", Intent: "next",
+		Images: wantImg,
+	})
+	waitOpState(t, c, "agy-op-img-only", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		var imgOnlyUsers, imgOnlyReplies int
+		for _, it := range s.Items {
+			if it.Role == "user" && it.Text == "" && slices.Equal(it.Images, wantImg) {
+				imgOnlyUsers++
+			}
+			if it.Role == "assistant" && it.Text == "reply:gemini-4-flash:low::images=1" {
+				imgOnlyReplies++
+			}
+		}
+		return !s.Meta.Busy && imgOnlyUsers == 1 && imgOnlyReplies == 1
+	})
+
+	// Magic-mismatched or SVG image payloads settle as not_accepted without wedging subsequent turns.
+	for _, bad := range []struct {
+		op  string
+		img view.Image
+	}{
+		{"agy-bad-img-magic", view.Image{MimeType: "image/png", Data: "AQID"}},
+		{"agy-bad-img-svg", view.Image{MimeType: "image/svg+xml", Data: "PHN2Zy8+"}},
+	} {
+		callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+			Session: h, OperationID: bad.op, RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "nope",
+			Images: []view.Image{bad.img},
+		})
+		stBadImg := waitOpState(t, c, bad.op, func(s proto.OperationStatus) bool { return s.State == "failed" })
+		require.That(t, stBadImg.Reason == "not_accepted", stBadImg)
+	}
+
+	// Cold reopen after closing active writer preserves persisted user images.
+	c.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
+	c.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
+	reopened := callResult[proto.SessionOpened](c, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: opened.Session.LogicalID})
+	h = reopened.Session.Session
+	coldSnap := c.snapshot(h)
+	var coldImgUsers int
+	for _, it := range coldSnap.Items {
+		if it.Role == "user" && slices.Equal(it.Images, wantImg) {
+			coldImgUsers++
+		}
+	}
+	require.That(t, coldImgUsers == 2, coldSnap.Items)
+
 	errSteer := c.wait(c.send(proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: h, OperationID: "agy-bad-steer", RouteID: flash.RouteID, Thinking: "low", Intent: "steer", Text: "nope",
 	}), nil)
 	require.That(t, errSteer != nil, "steer must be rejected")
-
-	errImg := c.wait(c.send(proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: h, OperationID: "agy-bad-img", RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "nope",
-		Images: []view.Image{{MimeType: "image/png", Data: "iVBORw0KGgo="}},
-	}), nil)
-	require.That(t, errImg != nil, "images must be rejected")
 
 	errCompact := c.wait(c.send(proto.MethodSessionCompact, proto.CompactParams{Session: h}), nil)
 	require.That(t, errCompact != nil, "compact must be rejected")
@@ -444,6 +508,7 @@ func TestAgyWireMultiBackendIsolationAndDoctor(t *testing.T) {
 	c.snapshot(h)
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: h, OperationID: "iso-op-1", RouteID: agyRoute.RouteID, Thinking: "high", Intent: "next", Text: "hello-iso",
+		Images: []view.Image{{MimeType: "image/png", Data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}},
 	})
 	waitOpState(t, c, "iso-op-1", func(s proto.OperationStatus) bool { return s.State == "completed" })
 
@@ -453,11 +518,13 @@ func TestAgyWireMultiBackendIsolationAndDoctor(t *testing.T) {
 	}), nil)
 	require.That(t, errCross != nil && strings.Contains(errCross.Error(), proto.HandoffRequired), errCross)
 
-	// Read-only handoff from AGY to Pi prepares sanitized Markdown draft without mutating source.
+	// Read-only handoff from AGY to Pi prepares sanitized Markdown draft without mutating source or copying image bytes.
 	handoff := callResult[proto.SessionHandoffResult](c, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 		Session: h, TargetBackend: "pi",
 	})
-	require.That(t, strings.Contains(handoff.Text, "hello-iso") && strings.Contains(handoff.Text, "reply:gemini-4-neon:high:hello-iso"), handoff.Text)
+	require.That(t, strings.Contains(handoff.Text, "hello-iso") &&
+		strings.Contains(handoff.Text, "reply:gemini-4-neon:high:hello-iso:images=1") &&
+		!strings.Contains(handoff.Text, "iVBORw0KGgo"), handoff.Text)
 
 	// CheckBackends reports healthy CLI root and rejects Desktop store root.
 	desktopRoot := filepath.Join(base, ".gemini", "antigravity")

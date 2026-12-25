@@ -814,7 +814,7 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*co
 	var emptySum, stepSum [sha256.Size]byte
 	h.Sum(emptySum[:0])
 
-	builder := &stepBuilder{calls: map[string]int{}}
+	builder := &stepBuilder{store: s, convID: key.ID, calls: map[string]int{}}
 	totalBytes, stepCount := 0, 0
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
@@ -952,6 +952,9 @@ func (snap *convSnapshot) project(sp driver.Span) (session.ProjectedSpan, error)
 }
 
 type stepBuilder struct {
+	store        *Store
+	convID       string
+	imageBytes   int
 	compacted    bool
 	records      []driver.Record
 	items        []session.Item
@@ -997,17 +1000,49 @@ func userStepText(p msg) string {
 	return PromptText(text)
 }
 
+func (b *stepBuilder) userImages(p msg) ([]session.Image, int) {
+	body, _ := p.sub(19)
+	mediaList := body.subs(9)
+	if len(mediaList) == 0 {
+		return nil, 0
+	}
+	var images []session.Image
+	unavailable := 0
+	for _, m := range mediaList {
+		if im, ok := b.store.readUploadedImage(b.convID, m, &b.imageBytes); ok {
+			images = append(images, im)
+		} else {
+			unavailable++
+		}
+	}
+	return images, unavailable
+}
+
 func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byte, sum [sha256.Size]byte) {
 	p := msg(payload)
 	meta, _ := p.sub(5)
 	switch stepType {
 	case stepUserInput:
-		text := userStepText(p)
-		if strings.TrimSpace(text) == "" {
+		plainText := userStepText(p)
+		images, unavailable := b.userImages(p)
+		if strings.TrimSpace(plainText) == "" && len(images) == 0 && unavailable == 0 {
 			return
 		}
+		displayText := plainText
+		for range unavailable {
+			if displayText == "" {
+				displayText = "[image unavailable]"
+			} else {
+				displayText += "\n[image unavailable]"
+			}
+		}
 		id := fmt.Sprintf("step-%d", idx)
-		b.pushRecordItem(session.Item{ID: id, Role: "user", Text: text}, id, "user", text, sum)
+		b.pushRecordItem(session.Item{
+			ID:     id,
+			Role:   "user",
+			Text:   displayText,
+			Images: images,
+		}, id, "user", plainText, sum)
 
 	case stepPlanner:
 		body, _ := p.sub(20)

@@ -35,16 +35,17 @@ type turnProjector struct {
 	emitted    bool
 }
 
-func newTurnProjector(op, text string) turnProjector {
+func newTurnProjector(op, text string, images []view.Image) turnProjector {
 	text = store.PromptText(text)
+	imgs := slices.Clone(images)
 	p := turnProjector{
 		op: op, prompt: sha256.Sum256([]byte(text)),
 		outputIdx: 1, msgIdx: -1, toolIdx: map[string]int{},
 	}
 	// ACP streams only output. Publish the prompt with the first output,
 	// using a separate ordinal so prompt-only history can retire it alone.
-	if strings.TrimSpace(text) != "" {
-		p.items = []view.Item{{ID: op + ":user", Role: "user", Text: text, MessageIndex: 1}}
+	if strings.TrimSpace(text) != "" || len(imgs) > 0 {
+		p.items = []view.Item{{ID: op + ":user", Role: "user", Text: text, Images: imgs, MessageIndex: 1}}
 		p.totalBytes = len(text)
 		p.outputIdx = 2
 	}

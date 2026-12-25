@@ -130,6 +130,9 @@ func TestModelsColdAndLiveRouteParity(t *testing.T) {
 		t.Fatalf("live/cold length mismatch: live=%d list=%d cold=%d", len(live), len(list.Models), len(cold))
 	}
 	for i := range cold {
+		if !cold[i].Images || !live[i].Images {
+			t.Fatalf("model %d expected Images=true: live=%+v cold=%+v", i, live[i], cold[i])
+		}
 		if live[i].Provider != cold[i].Provider || live[i].ID != cold[i].ID || !slices.Equal(live[i].Thinking, cold[i].Thinking) {
 			t.Fatalf("model %d mismatch: live=%+v cold=%+v", i, live[i], cold[i])
 		}
@@ -346,15 +349,19 @@ func TestSettingsVerificationAndNoSilentDowngrade(t *testing.T) {
 		t.Fatalf("expected ErrSettingsUnconfirmed/NotWritten, got state=%v err=%v", subBad.State, err)
 	}
 
-	// Unsupported capabilities (images, steer, speed) must fail before write.
+	// Invalid image inputs, empty prompt, steer, and speed must fail before write without mutating settings.
 	for name, in := range map[string]driver.Input{
-		"images": {OperationID: "op-img", Text: "x", Images: []driver.Image{{MIMEType: "image/png", Data: "AA=="}}},
-		"steer":  {OperationID: "op-steer", Text: "x", Intent: "steer"},
-		"speed":  {OperationID: "op-speed", Text: "x", Speed: "fast"},
+		"bad-magic": {OperationID: "op-img-magic", Text: "x", Images: []driver.Image{{MIMEType: "image/png", Data: "AA=="}}},
+		"bad-mime":  {OperationID: "op-img-svg", Text: "x", Images: []driver.Image{{MIMEType: "image/svg+xml", Data: "PHN2Zy8+"}}},
+		"empty":     {OperationID: "op-empty"},
+		"steer":     {OperationID: "op-steer", Text: "x", Intent: "steer"},
+		"speed":     {OperationID: "op-speed", Text: "x", Speed: "fast"},
 	} {
+		calledConfirm := false
+		in.ConfirmSettings = func(context.Context, string) error { calledConfirm = true; return nil }
 		s, e := rr.StartRequest(ctx, in, nil)
-		if !errors.Is(e, driver.ErrUnavailable) || s.State != driver.RequestNotWritten {
-			t.Errorf("%s: expected ErrUnavailable/NotWritten, got state=%v err=%v", name, s.State, e)
+		if !errors.Is(e, driver.ErrUnavailable) || s.State != driver.RequestNotWritten || calledConfirm {
+			t.Errorf("%s: expected ErrUnavailable/NotWritten/no-confirm, got state=%v confirm=%v err=%v", name, s.State, calledConfirm, e)
 		}
 	}
 
@@ -1004,4 +1011,86 @@ func TestBindingElicitationLifecycle(t *testing.T) {
 	h, err = d.ReadHistory(ctx, b.Source().Key, driver.Span{})
 	require.NoError(t, err)
 	require.That(t, h.Records[len(h.Records)-1].Text == `elicitation-accepted:{"features":["auth","metrics"],"mode":"prod","strict":true}`, h.Records[len(h.Records)-1].Text)
+}
+
+const tinyTestPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+func TestStartRequestImagesLiveColdAndCapabilityDowngrade(t *testing.T) {
+	d, _, cwd := newTestDriver(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	b, err := d.Open(ctx, driver.OpenRequest{CWD: cwd, Epoch: 1})
+	require.NoError(t, err)
+	defer b.Close()
+	rr := b.(driver.RequestRunner)
+
+	// 1. Text + image prompt projects live user image and reads back from sidecar store.
+	sub1, err := rr.StartRequest(ctx, driver.Input{
+		OperationID: "op-img-1",
+		Text:        "inspect pixel",
+		Images:      []driver.Image{{MIMEType: "image/png", Data: tinyTestPNG}},
+	}, nil)
+	require.That(t, err == nil && sub1.State == driver.RequestPending, sub1, err)
+	live1 := waitForEvent(t, b, 5*time.Second, func(ev driver.Event) bool {
+		return ev.Kind == driver.MessageUpdated && ev.OperationID == "op-img-1" && ev.Live != nil
+	})
+	require.That(t, len(live1.Live.Items) == 2 &&
+		live1.Live.Items[0].Role == "user" &&
+		live1.Live.Items[0].Text == "inspect pixel" &&
+		len(live1.Live.Items[0].Images) == 1 &&
+		live1.Live.Items[0].Images[0].Data == tinyTestPNG, live1.Live)
+	out1 := <-sub1.Done
+	require.That(t, out1.State == driver.Accepted && out1.Outcome == driver.TurnCompleted, out1)
+
+	// 2. Image-only prompt (empty text) also projects live user item and persists cleanly.
+	sub2, err := rr.StartRequest(ctx, driver.Input{
+		OperationID: "op-img-2",
+		Images:      []driver.Image{{MIMEType: "image/png", Data: tinyTestPNG}},
+	}, nil)
+	require.That(t, err == nil && sub2.State == driver.RequestPending, sub2, err)
+	live2 := waitForEvent(t, b, 5*time.Second, func(ev driver.Event) bool {
+		return ev.Kind == driver.MessageUpdated && ev.OperationID == "op-img-2" && ev.Live != nil
+	})
+	require.That(t, len(live2.Live.Items) == 2 &&
+		live2.Live.Items[0].Role == "user" &&
+		live2.Live.Items[0].Text == "" &&
+		len(live2.Live.Items[0].Images) == 1, live2.Live)
+	out2 := <-sub2.Done
+	require.That(t, out2.State == driver.Accepted && out2.Outcome == driver.TurnCompleted, out2)
+
+	span, err := d.ReadProjectedSpan(ctx, b.Source().Key, driver.Span{}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(span.Items) == 4 && span.MessageCount == 4, span)
+	require.That(t, span.Items[0].Text == "inspect pixel" && len(span.Items[0].Images) == 1 && span.Items[0].Images[0].Data == tinyTestPNG, span.Items[0])
+	require.That(t, span.Items[1].Text == "reply:gemini-4-neon:high:inspect pixel:images=1", span.Items[1])
+	require.That(t, span.Items[2].Text == "" && len(span.Items[2].Images) == 1 && span.Items[2].Images[0].Data == tinyTestPNG, span.Items[2])
+	require.That(t, span.Items[3].Text == "reply:gemini-4-neon:high::images=1", span.Items[3])
+	// PublicRecord authorizes text+image user prompt's plain text, and skips empty image-only user record.
+	require.That(t, d.PublicRecord(b.Source().Key, span.History.Records[0]), span.History.Records[0])
+	require.That(t, !d.PublicRecord(b.Source().Key, span.History.Records[2]), span.History.Records[2])
+
+	// 3. When agent omits promptCapabilities.image, LiveModels downgrades Images=false and StartRequest rejects NotWritten.
+	traceNoCap := filepath.Join(t.TempDir(), "nocap.jsonl")
+	t.Setenv("FAKE_AGY_NO_IMAGE_CAP", "1")
+	t.Setenv("FAKE_AGY_TRACE_FILE", traceNoCap)
+	dNoCap, _, cwdNoCap := newTestDriver(t)
+	bNoCap, err := dNoCap.Open(ctx, driver.OpenRequest{CWD: cwdNoCap, Epoch: 1})
+	require.NoError(t, err)
+	defer bNoCap.Close()
+
+	liveModels, err := bNoCap.(driver.LiveCatalog).LiveModels(ctx, nil)
+	require.NoError(t, err)
+	for _, m := range liveModels {
+		require.That(t, !m.Images, "expected live Images=false when promptCapabilities.image=false", m)
+	}
+	subRej, err := bNoCap.(driver.RequestRunner).StartRequest(ctx, driver.Input{
+		OperationID: "op-nocap",
+		Text:        "should not send",
+		Images:      []driver.Image{{MIMEType: "image/png", Data: tinyTestPNG}},
+	}, nil)
+	require.That(t, errors.Is(err, driver.ErrUnavailable) && subRej.State == driver.RequestNotWritten, subRej, err)
+	rawTrace, err := os.ReadFile(traceNoCap)
+	require.NoError(t, err)
+	require.That(t, !strings.Contains(string(rawTrace), `"session/prompt"`), string(rawTrace))
 }
