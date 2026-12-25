@@ -25,6 +25,7 @@ type turnProjector struct {
 	op         string
 	prompt     [sha256.Size]byte
 	items      []view.Item
+	outputIdx  int
 	msgIdx     int
 	msgSeq     int
 	textBuf    strings.Builder
@@ -35,19 +36,28 @@ type turnProjector struct {
 }
 
 func newTurnProjector(op, text string) turnProjector {
-	return turnProjector{
-		op: op, prompt: sha256.Sum256([]byte(store.PromptText(text))),
-		msgIdx: -1, toolIdx: map[string]int{},
+	text = store.PromptText(text)
+	p := turnProjector{
+		op: op, prompt: sha256.Sum256([]byte(text)),
+		outputIdx: 1, msgIdx: -1, toolIdx: map[string]int{},
 	}
+	// ACP streams only output. Publish the prompt with the first output,
+	// using a separate ordinal so prompt-only history can retire it alone.
+	if strings.TrimSpace(text) != "" {
+		p.items = []view.Item{{ID: op + ":user", Role: "user", Text: text, MessageIndex: 1}}
+		p.totalBytes = len(text)
+		p.outputIdx = 2
+	}
+	return p
 }
 
 func (p *turnProjector) frame() *driver.LiveFrame {
-	if len(p.items) == 0 {
+	if len(p.items) < p.outputIdx {
 		return nil
 	}
 	return &driver.LiveFrame{
 		Items:        slices.Clone(p.items),
-		MessageCount: 1,
+		MessageCount: p.outputIdx,
 		PromptDigest: p.prompt,
 	}
 }
@@ -89,7 +99,7 @@ func (p *turnProjector) appendAssistant(text string, thinking bool) *driver.Live
 		p.items = append(p.items, view.Item{
 			ID:           fmt.Sprintf("%s:msg-%d", p.op, p.msgSeq),
 			Role:         "assistant",
-			MessageIndex: 1,
+			MessageIndex: p.outputIdx,
 		})
 	}
 	it := &p.items[p.msgIdx]
@@ -177,7 +187,7 @@ func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output
 		ToolName:     name,
 		Arguments:    args,
 		Text:         cleanOut,
-		MessageIndex: 1,
+		MessageIndex: p.outputIdx,
 		Running:      !done,
 		HasResult:    done,
 		Error:        failed,

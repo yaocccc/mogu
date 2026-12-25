@@ -262,6 +262,12 @@ func TestAgyWireQueueAbortCrashAndColdReopen(t *testing.T) {
 	})
 	require.That(t, op2.State == "queued", op2)
 
+	live := c1.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return len(s.Items) > 0 && s.Items[len(s.Items)-1].Text == "waiting..."
+	})
+	require.That(t, live.Meta.Busy && len(live.Items) == 2 && live.Items[0].Role == "user" &&
+		live.Items[0].Text == "hold:"+gate1 && live.Items[1].Role == "assistant", live.Items)
+
 	require.NoError(t, os.WriteFile(filepath.Join(cwd, gate1), []byte("go"), 0o600))
 	waitOpState(t, c1, "q-op-1", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	waitOpState(t, c1, "q-op-2", func(s proto.OperationStatus) bool { return s.State == "completed" })
