@@ -28,19 +28,27 @@ const (
 )
 
 type limitedBuffer struct {
-	buf bytes.Buffer
-	max int
+	buf        bytes.Buffer
+	max        int
+	overflow   bool
+	onOverflow func()
 }
 
 func (l *limitedBuffer) Write(p []byte) (int, error) {
 	rem := l.max - l.buf.Len()
-	if rem > 0 {
-		if len(p) > rem {
+	if len(p) > rem {
+		if rem > 0 {
 			l.buf.Write(p[:rem])
-		} else {
-			l.buf.Write(p)
 		}
+		if !l.overflow {
+			l.overflow = true
+			if l.onOverflow != nil {
+				l.onOverflow()
+			}
+		}
+		return len(p), nil
 	}
+	l.buf.Write(p)
 	return len(p), nil
 }
 
