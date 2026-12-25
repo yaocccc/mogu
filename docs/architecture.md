@@ -128,7 +128,7 @@ Writer lifetime is completely decoupled from client subscriptions: unsubscribing
 
 ## Local MCP server (ask_question)
 
-Mogu provides a shared backend-agnostic questionnaire state machine (`internal/daemon/backend/questionnaire/form.go`) reused across all native backends, and keeps a single daemon-hosted loopback MCP server (`internal/daemon/mcp/`, `internal/daemon/mcp/httpmcp/service.go`, `internal/daemon/mcp.go`) to expose `ask_question` to backends without a native questionnaire protocol (currently Pi).
+Mogu provides a shared backend-agnostic questionnaire state machine (`internal/daemon/backend/questionnaire/form.go`) reused across all native backends, and keeps a single daemon-hosted loopback MCP server (`internal/daemon/mcp/`, `internal/daemon/mcp/httpmcp/service.go`, `internal/daemon/mcp.go`) supplying local MCP tools to writers (currently `ask_question`, wired on Pi and Codex).
 
 ### Transport and security
 
@@ -139,7 +139,7 @@ Mogu provides a shared backend-agnostic questionnaire state machine (`internal/d
 
 ### Question contract and pump
 
-`internal/daemon/backend/questionnaire/form.go` unifies single-question direct submission, multi-question page switching, answer validation, and review; on the MCP side, `internal/daemon/mcp/askquestion/question.go` exposes one tool, `ask_question`, driven through the `Inbox` pump in `internal/daemon/backend/questionnaire/questions.go`:
+`internal/daemon/backend/questionnaire/form.go` unifies single-question direct submission, multi-question page switching, answer validation, and review; on the MCP side, `internal/daemon/mcp/askquestion/question.go` registers `ask_question`, driven through the `Inbox` pump in `internal/daemon/backend/questionnaire/questions.go`:
 
 | Aspect | Contract |
 | --- | --- |
@@ -153,10 +153,9 @@ Mogu provides a shared backend-agnostic questionnaire state machine (`internal/d
 - **Pi** (`internal/daemon/backend/pi/mcp.go`, `internal/daemon/backend/pi/mcp.mjs`):
   - Injects an ephemeral `mogu.js` extension and a `0600` `connection.json` via `--extension` (skipped if `mcp__mogu__ask_question` is excluded or `--no-mcp` is set).
   - Registers a hidden server `"mogu"` exposing `ask_question` directly and opens the questionnaire through `questionnaire.Inbox` and `questionnaire.Form` without an extra approval prompt.
-- **Codex** (`internal/daemon/backend/codex/questions.go`, `internal/daemon/backend/codex/dialogs.go`):
-  - Does not inject Mogu MCP and never calls `OpenRequest.IssueMCP`.
-  - Whenever `request_user_input` is not disabled in Backend Tools for that instance, enables `features.default_mode_request_user_input = true` via writer-level `config` on `thread/start` and `thread/resume`.
-  - Translates native `item/tool/requestUserInput` (1–16 questions, blocking or non-blocking, option descriptions and free text; strictly rejecting `isSecret: true`) into the shared `questionnaire.Form` and maps answers back by original question ID into the native `answers` payload.
+- **Codex** (`internal/daemon/backend/codex/questions.go`, `internal/daemon/backend/codex/dialogs.go`, `internal/daemon/backend/codex/mcp.go`, `internal/daemon/backend/codex/mcp_approval.go`):
+  - **Native questionnaires:** Whenever `request_user_input` is not disabled in Backend Tools for that instance, enables `features.default_mode_request_user_input = true` via writer-level `config` on `thread/start` and `thread/resume`, translates native `item/tool/requestUserInput` (1–16 questions, blocking or non-blocking, option descriptions and free text; strictly rejecting `isSecret: true`) into the shared `questionnaire.Form`, and maps answers back by original question ID into the native `answers` payload.
+  - **Local MCP injection:** Retains per-writer injection of an ephemeral random server name `"mogu_<rand>"` via `config.mcp_servers` (`tool_timeout_sec: 86400`), correlates `_meta` (`threadId`, `turn_id`, `callId`) and deep-matched arguments against the active `mcpCall`, and translates `mcpServer/elicitation/request` into a one-time 5-minute confirmation dialog (`CanApproveOnce: false` so directory trust never auto-approves it, omitting `_meta` so Codex never persists permanent approval).
 - **Antigravity CLI** (`internal/daemon/backend/agy/elicitation.go`):
   - Keeps `mcpServers: []` and never calls `OpenRequest.IssueMCP` (Mogu MCP remains gated on [Gate M](design/agy-implementation.md#release-boundaries)).
   - Advertises `clientCapabilities.elicitation.form: {}` (no `url`) during ACP `initialize`, translates native `elicitation/create` (`mode: "form"`, supporting single-select, multi-select, text, boolean, optional fields, and defaults) via the shared `questionnaire.Form`, and encodes typed `accept` / `decline` / `cancel` replies; unsupported URL mode, password fields, or complex nested schemas return `-32602`.

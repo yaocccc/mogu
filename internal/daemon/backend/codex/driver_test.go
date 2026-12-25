@@ -17,7 +17,6 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
 	"github.com/yaocccc/mogu/internal/daemon/handoff"
-	"github.com/yaocccc/mogu/internal/daemon/mcp/askquestion"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -155,13 +154,9 @@ runpy.run_path(%q, run_name="__main__")
 `, r.d.bin)
 	r.d.bin = filepath.Join(r.root, "record")
 	require.NoError(t, os.WriteFile(r.d.bin, []byte(wrapper), 0700))
-	var issued int
 	req := driver.OpenRequest{CWD: r.cwd, Epoch: 1, DisabledTools: []string{
 		"web_search", "update_plan", "request_user_input", "view_image", "shell_tool",
 		"features.unified_exec", "apply_patch", "--dangerously-bypass-approvals-and-sandbox",
-	}, IssueMCP: func(askquestion.Host) (string, string, func(), error) {
-		issued++
-		return "http://127.0.0.1:1/mcp", "fixture", func() {}, nil
 	}}
 	for range 3 {
 		b, err := r.d.Open(t.Context(), req)
@@ -173,7 +168,6 @@ runpy.run_path(%q, run_name="__main__")
 		}
 		req.Resume = &key
 	}
-	require.That(t, issued == 0, "Codex must never acquire a Mogu MCP grant")
 	f, err := os.Open(filepath.Join(r.home, "requests"))
 	require.NoError(t, err)
 	defer f.Close()

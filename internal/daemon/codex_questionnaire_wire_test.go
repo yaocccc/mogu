@@ -24,7 +24,7 @@ func readCodexFixtureConfig(t *testing.T, e edgeFixture, method string) map[stri
 	return cfg
 }
 
-func TestCodexNativeQuestionnaireAndNoMCPInjection(t *testing.T) {
+func TestCodexNativeQuestionnaire(t *testing.T) {
 	e := queueEdgeFixture(t)
 	w := e.w
 	c2 := recoveryPeer(t, e.fixture)
@@ -36,14 +36,14 @@ func TestCodexNativeQuestionnaireAndNoMCPInjection(t *testing.T) {
 		"trustedDirectories": []string{e.cfg.Cwd},
 	})
 
-	// 1. Fresh session enables default_mode_request_user_input and injects NO mcp_servers.
+	// 1. Fresh session enables default_mode_request_user_input while retaining Mogu MCP injection.
 	writeJSON(t, cfgPath, map[string]any{"captureConfig": true})
 	h := e.newEdgeSession(e.cx, "fresh").Session
 	w.snapshot(h)
 	c2.snapshot(h)
 	startCfg := readCodexFixtureConfig(t, e, "start")
 	_, hasMCP := startCfg["mcp_servers"]
-	require.That(t, !hasMCP && startCfg["features.default_mode_request_user_input"] == true, startCfg)
+	require.That(t, hasMCP && startCfg["features.default_mode_request_user_input"] == true, startCfg)
 
 	// 2. Single-question Default-mode (isBlocking:false) submits directly without Review,
 	//    and trustAll MUST NOT auto-answer it.
@@ -158,7 +158,7 @@ func TestCodexNativeQuestionnaireAndNoMCPInjection(t *testing.T) {
 	require.That(t, e.cxCount(t, "command-accepted") == 1, "command approval broken")
 
 	// 6. Disabling request_user_input via backend.setToolDisabled takes effect on resume
-	//    and NEVER injects mcp_servers or default_mode_request_user_input.
+	//    while preserving Mogu MCP injection and omitting default_mode_request_user_input.
 	w.call(proto.MethodBackendSetToolDisabled, toolChange("cx", "request_user_input", true), nil)
 	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
 	w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
@@ -167,6 +167,6 @@ func TestCodexNativeQuestionnaireAndNoMCPInjection(t *testing.T) {
 	resumeCfg := readCodexFixtureConfig(t, e, "resume")
 	_, hasMCPResume := resumeCfg["mcp_servers"]
 	_, hasDefaultResume := resumeCfg["features.default_mode_request_user_input"]
-	require.That(t, !hasMCPResume && !hasDefaultResume && resumeCfg["tools.experimental_request_user_input.enabled"] == false, resumeCfg)
+	require.That(t, hasMCPResume && !hasDefaultResume && resumeCfg["tools.experimental_request_user_input.enabled"] == false, resumeCfg)
 	require.That(t, e.cxCount(t, "unexpected-mcp-config") == 0, "unexpected MCP config sent to Codex")
 }

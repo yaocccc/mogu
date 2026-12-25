@@ -63,6 +63,7 @@ type question struct {
 	deny                   string // native command denial
 	options                []string
 	permission             any
+	mcp                    *mcpCall
 	userInput              *userInputSpec
 }
 type params struct {
