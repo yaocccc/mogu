@@ -34,16 +34,17 @@ func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 
 func (h *handle) dialogTrust() dialogTrust {
 	// TrustAll can apply without a pinned path, so check the active
-	// writer's opt-in even when there is no directory to offer.
-	if !h.s.supportsDirectoryTrust(h.routes.writerInstance) {
+	// writer's opt-in and scope even when there is no directory to offer.
+	scope, ok := h.s.directoryTrustScope(h.routes.writerInstance)
+	if !ok {
 		return dialogTrust{}
 	}
 	dir := h.routes.trustDir
 	var path string
-	if dir.current() {
+	if dir.current() && dir.scope == scope {
 		path = dir.path
 	}
-	return dialogTrust{path: path, trusted: dir.trusted(h.s.cfg.StateDir), pending: h.routes.trustPending > 0}
+	return dialogTrust{path: path, trusted: dir.trustedFor(h.s.cfg.StateDir, scope), pending: h.routes.trustPending > 0}
 }
 
 func (h *handle) approveRouteDialog(r *routeDialog) {
@@ -67,9 +68,9 @@ func (h *handle) saveRouteTrust(r *routeDialog, reply func(error)) {
 	h.ops.Go(func() {
 		err := dir.save(h.s.cfg.StateDir)
 		if !h.post(func() {
-			if h.routes.writer == r.writer && h.routes.trustDir.path == dir.path && h.routes.trustPending > 0 {
+			if h.routes.writer == r.writer && h.routes.trustDir.scope == dir.scope && h.routes.trustDir.path == dir.path && h.routes.trustPending > 0 {
 				h.routes.trustPending--
-				h.recheckTrust(dir.path)
+				h.recheckTrust(dir.scope, dir.path)
 			}
 			if err != nil {
 				reply(problem(proto.CodeUnknown, "approved once; directory trust not saved"))
@@ -80,26 +81,26 @@ func (h *handle) saveRouteTrust(r *routeDialog, reply func(error)) {
 			reply(problem(proto.CodeUnknown, "writer closed; check mogud.json before retrying"))
 		}
 		if err == nil {
-			// Already displayed approvals on other sessions sharing this cwd
-			// are eligible too. Never wait for another actor from an actor.
+			// Already displayed approvals on other sessions sharing this scope
+			// and cwd are eligible too. Never wait for another actor from an actor.
 			h.s.mu.Lock()
 			handles := h.s.handlesLocked()
 			h.s.mu.Unlock()
 			for _, other := range handles {
 				if other != h {
-					other.post(func() { other.recheckTrust(dir.path) })
+					other.post(func() { other.recheckTrust(dir.scope, dir.path) })
 				}
 			}
 		}
 	})
 }
 
-func (h *handle) recheckTrust(path string) {
-	if path == "" || h.routes.trustDir.path != path || h.routes.writer == nil || h.routes.releasing(h.routes.writer) || !h.interaction.active() {
+func (h *handle) recheckTrust(scope, path string) {
+	if path == "" || h.routes.trustDir.scope != scope || h.routes.trustDir.path != path || h.routes.writer == nil || h.routes.releasing(h.routes.writer) || !h.interaction.active() {
 		return
 	}
 	h.expireRouteDialogs(time.Now())
-	trust := dialogTrust{path: path, trusted: h.routes.trustDir.trusted(h.s.cfg.StateDir), pending: h.routes.trustPending > 0}
+	trust := dialogTrust{path: path, trusted: h.routes.trustDir.trustedFor(h.s.cfg.StateDir, scope), pending: h.routes.trustPending > 0}
 	hidden := false
 	for r, wasVisible := range h.interaction.recheckTrust(h.routes.writer, trust) {
 		if trust.trusted {
@@ -187,7 +188,7 @@ func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(e
 			if h.routes.writer != r.writer || h.routes.releasing(r.writer) || h.routes.trustDir.path != r.view.TrustDirectory {
 				if h.routes.writer == r.writer && h.routes.trustDir.path == r.view.TrustDirectory && h.routes.trustPending > 0 {
 					h.routes.trustPending--
-					h.recheckTrust(r.view.TrustDirectory)
+					h.recheckTrust(h.routes.trustDir.scope, r.view.TrustDirectory)
 				}
 				result, pending := h.interaction.resolve(r, id, h.routes.writer == r.writer, err, time.Now())
 				if pending {
@@ -210,7 +211,7 @@ func (h *handle) submitRouteAnswer(r *routeDialog, a driver.Answer, reply func(e
 				h.saveRouteTrust(r, reply)
 			} else if h.routes.trustPending > 0 {
 				h.routes.trustPending--
-				h.recheckTrust(r.view.TrustDirectory)
+				h.recheckTrust(h.routes.trustDir.scope, r.view.TrustDirectory)
 			}
 		}
 		result, pending := h.interaction.resolve(r, id, h.routes.writer == r.writer, err, time.Now())

@@ -34,6 +34,14 @@ func (d *configDuration) UnmarshalText(data []byte) error {
 	return nil
 }
 
+// BackendTrustConfig holds per-backend directory-trust settings under
+// mogud.json's backendTrust[<scope>]. Scoped backends never inherit top-level
+// trustAll / trustedDirectories.
+type BackendTrustConfig struct {
+	TrustAll           bool     `json:"trustAll,omitempty"`
+	TrustedDirectories []string `json:"trustedDirectories,omitempty"`
+}
+
 // FileConfig is the optional <state-dir>/mogud.json. Command-line flags
 // take precedence over it; it takes precedence over the defaults.
 //
@@ -43,11 +51,12 @@ func (d *configDuration) UnmarshalText(data []byte) error {
 //	  "webUrl": "http://192.168.1.5:8080/"
 //	}
 type FileConfig struct {
-	TrustAll           bool           `json:"trustAll,omitempty"`
-	TrustedDirectories []string       `json:"trustedDirectories,omitempty"`
-	IdleTimeout        configDuration `json:"idleTimeout,omitempty"`
-	MaxIdleInstances   int            `json:"maxIdleInstances,omitempty"`
-	MinIdleDuration    configDuration `json:"minIdleDuration,omitempty"`
+	TrustAll           bool                          `json:"trustAll,omitempty"`
+	TrustedDirectories []string                      `json:"trustedDirectories,omitempty"`
+	BackendTrust       map[string]BackendTrustConfig `json:"backendTrust,omitempty"`
+	IdleTimeout        configDuration                `json:"idleTimeout,omitempty"`
+	MaxIdleInstances   int                           `json:"maxIdleInstances,omitempty"`
+	MinIdleDuration    configDuration                `json:"minIdleDuration,omitempty"`
 	// Listen: the daemon's listen addresses (as --listen).
 	Listen listenList `json:"listen,omitempty"`
 	// PublicURL and WebURL: defaults of "mogud --pair --public-url/--web-url".
@@ -282,6 +291,16 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 	for _, dir := range c.TrustedDirectories {
 		if !validTrustPath(dir) {
 			return c, fmt.Errorf("%s: trustedDirectories requires clean absolute paths", path)
+		}
+	}
+	for scope, bt := range c.BackendTrust {
+		if !validTrustScope(scope) {
+			return c, fmt.Errorf("%s: backendTrust scope %q must be a lowercase backend identifier", path, scope)
+		}
+		for _, dir := range bt.TrustedDirectories {
+			if !validTrustPath(dir) {
+				return c, fmt.Errorf("%s: backendTrust.%s.trustedDirectories requires clean absolute paths", path, scope)
+			}
 		}
 	}
 	if err := plugin.ValidateIDs(c.Plugins); err != nil {

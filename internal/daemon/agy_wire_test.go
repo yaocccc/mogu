@@ -1,6 +1,7 @@
 package daemon_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
@@ -472,9 +474,11 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	root := filepath.Join(base, ".gemini", "antigravity-cli")
 	cwd := filepath.Join(base, "work")
 	child := filepath.Join(cwd, "child")
+	traceFile := filepath.Join(base, "agy-trust-trace.jsonl")
 	for _, p := range []string{stateDir, cwd, child} {
 		require.NoError(t, os.MkdirAll(p, 0o700))
 	}
+	t.Setenv("FAKE_AGY_TRACE_FILE", traceFile)
 	cfgPath := filepath.Join(stateDir, proto.DaemonConfigFile)
 
 	f1, stop1 := startAgyFixture(t, stateDir, root, cwd)
@@ -482,6 +486,7 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 
 	pv := callResult[proto.ModelsPreviewResult](c, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 	neon := findRoute(t, pv.Routes, "agy", "gemini-4-neon")
+	flash := findRoute(t, pv.Routes, "agy", "gemini-4-flash")
 	opened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
 		CreationID: "agy-trust-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
 	})
@@ -502,6 +507,17 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 			}
 			return false
 		})
+	}
+	countAssistant := func(w *wire, sess, text string) int {
+		t.Helper()
+		snap := w.snapshot(sess)
+		n := 0
+		for _, it := range snap.Items {
+			if it.Role == "assistant" && it.Text == text {
+				n++
+			}
+		}
+		return n
 	}
 
 	// 1. Default manual approval: selecting "Allow once" does NOT persist trust,
@@ -530,7 +546,7 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 		Session: h, Dialog: d1.ID, BindingEpoch: &d1.BindingEpoch, Value: &allowOnce,
 	}, nil)
 
-	// Second permission still prompts manually; now explicitly grant directory trust.
+	// Second permission still prompts manually; now explicitly grant AGY directory trust.
 	d2 := c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
 		return len(s.Meta.Dialogs) == 1 && s.Meta.Dialogs[0].ID != d1.ID
 	}).Meta.Dialogs[0]
@@ -541,13 +557,14 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	waitOpState(t, c, "trust-op-manual", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	waitAssistant(c, h, "perm-seq-result:selected:opt-allow-once,selected:opt-allow-once")
 
-	// Verify mogud.json persisted exact cwd with trustAll still false.
+	// Verify mogud.json persisted exact cwd ONLY under backendTrust.agy,
+	// leaving top-level trustAll and trustedDirectories untouched.
 	savedCfg, err := daemon.LoadConfig(stateDir)
 	require.NoError(t, err)
-	require.That(t, !savedCfg.TrustAll && slices.Equal(savedCfg.TrustedDirectories, []string{cwd}), savedCfg)
+	require.That(t, !savedCfg.TrustAll && len(savedCfg.TrustedDirectories) == 0, savedCfg)
+	require.That(t, !savedCfg.BackendTrust["agy"].TrustAll && slices.Equal(savedCfg.BackendTrust["agy"].TrustedDirectories, []string{cwd}), savedCfg.BackendTrust)
 
-	// 2. Subsequent multi-permission turn (both sequential and parallel) auto-approves
-	// strictly with opt-allow-once (never allow_always) without prompting.
+	// 2. Subsequent multi-permission turn auto-approves strictly with opt-allow-once.
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: h, OperationID: "trust-op-auto-seq", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm-seq:3",
 	})
@@ -571,8 +588,49 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	waitOpState(t, c, "trust-op-multi", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	waitAssistant(c, h, "perm-result:selected:opt-allow-sandbox")
 
-	// 4. Live revocation on the already-open writer takes effect immediately without restart.
-	writeJSON(t, cfgPath, map[string]any{"trustedDirectories": []string{}})
+	// 4. Lifecycle gates under active directory trust:
+	// 4a. Permission arriving during set_config_option (before session/prompt write)
+	// must be cancelled at source rather than auto-approved! Open a fresh writer
+	// after setting the env var so the spawned fake ACP child sees it.
+	t.Setenv("FAKE_AGY_PERM_DURING_SET_CONFIG", "1")
+	preOpened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "agy-trust-pre", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+	})
+	hPre := preOpened.Session.Session
+	c.snapshot(hPre)
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: hPre, OperationID: "trust-op-pre-prompt", RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "after-model-switch",
+	})
+	waitOpState(t, c, "trust-op-pre-prompt", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	waitAssistant(c, hPre, "reply:gemini-4-flash:low:after-model-switch")
+	c.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: hPre}, nil)
+	t.Setenv("FAKE_AGY_PERM_DURING_SET_CONFIG", "")
+
+	// 4b. Permission arriving after session.abort (session/cancel sent) before
+	// session/prompt returns must be cancelled at source, never auto-approved!
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "trust-op-post-cancel", RouteID: flash.RouteID, Thinking: "low", Intent: "next", Text: "perm-after-cancel:now",
+	})
+	busySnap := c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		if !s.Meta.Busy {
+			return false
+		}
+		for _, it := range s.Items {
+			if it.Role == "assistant" && strings.Contains(it.Text, "armed") {
+				return true
+			}
+		}
+		return false
+	})
+	abortEpoch := busySnap.Meta.BindingEpoch
+	c.call(proto.MethodSessionAbort, proto.SessionRef{Session: h, BindingEpoch: &abortEpoch}, nil)
+	stAbort := waitOpState(t, c, "trust-op-post-cancel", func(s proto.OperationStatus) bool { return s.State == "failed" })
+	require.That(t, stAbort.Reason == "interrupted", stAbort)
+
+	// 5. Live revocation on the already-open writer takes effect immediately without restart.
+	writeJSON(t, cfgPath, map[string]any{
+		"backendTrust": map[string]any{"agy": map[string]any{"trustedDirectories": []string{}}},
+	})
 	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: h, OperationID: "trust-op-revoked", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm-parallel:2",
 	})
@@ -585,7 +643,7 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	waitOpState(t, c, "trust-op-revoked", func(s proto.OperationStatus) bool { return s.State == "completed" })
 	waitAssistant(c, h, "perm-parallel-result:selected:opt-allow-once,selected:opt-allow-once")
 
-	// 5. Trust survives daemon restart on the exact cwd, while child directories do not inherit it.
+	// 6. Trust survives daemon restart on the exact cwd, while child directories do not inherit it.
 	_ = c.c.CloseNow()
 	stop1()
 
@@ -620,23 +678,84 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 		Session: hChild, Dialog: dChild.ID, BindingEpoch: &dChild.BindingEpoch, Value: &allowOnce,
 	}, nil)
 	waitOpState(t, c2, "trust-op-child-manual", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	waitAssistant(c2, hChild, "perm-result:selected:opt-allow-once")
+	require.That(t, countAssistant(c2, hChild, "perm-result:selected:opt-allow-once") == 1, "child manual count")
 
-	// 6. Global trustAll enables auto-approval on child dir; revoking restores manual prompts.
-	writeJSON(t, cfgPath, map[string]any{"trustAll": true})
+	// 7. Scoped global backendTrust.agy.trustAll enables auto-approval on child dir
+	// even when trustedDirectories is empty, and MUST send exact opt-allow-once.
+	writeJSON(t, cfgPath, map[string]any{
+		"backendTrust": map[string]any{"agy": map[string]any{"trustAll": true, "trustedDirectories": []string{}}},
+	})
 	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: hChild, OperationID: "trust-op-global", RouteID: neonChild.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
 	})
 	waitOpState(t, c2, "trust-op-global", func(s proto.OperationStatus) bool { return s.State == "completed" })
-
-	// Even with trustAll: true, always-only permissions are cancelled at source and
-	// ambiguous multi-allow_once permissions still require manual selection.
-	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
-		Session: hChild, OperationID: "trust-op-global-always", RouteID: neonChild.RouteID, Thinking: "high", Intent: "next", Text: "perm-always-only",
+	c2.until(hChild, 3*time.Second, func(s proto.Snapshot) bool {
+		if s.Meta.Busy {
+			return false
+		}
+		n := 0
+		for _, it := range s.Items {
+			if it.Role == "assistant" && it.Text == "perm-result:selected:opt-allow-once" {
+				n++
+			}
+		}
+		return n == 2
 	})
-	waitOpState(t, c2, "trust-op-global-always", func(s proto.OperationStatus) bool { return s.State == "completed" })
-	waitAssistant(c2, hChild, "perm-result:cancelled:")
 
-	writeJSON(t, cfgPath, map[string]any{"trustAll": false})
+	// Under global trustAll:
+	// - multiple allow_once options STILL require manual selection (no TrustDirectory)
+	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: hChild, OperationID: "trust-op-global-multi", RouteID: neonChild.RouteID, Thinking: "high", Intent: "next", Text: "perm-multi-allow",
+	})
+	dmGlobal := c2.singleRouteDialog(hChild, 3*time.Second)
+	require.That(t, dmGlobal.Method == "select" && dmGlobal.TrustDirectory == "", dmGlobal)
+	c2.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{
+		Session: hChild, Dialog: dmGlobal.ID, BindingEpoch: &dmGlobal.BindingEpoch, TrustDirectory: true,
+	})
+	pickHost := "Allow once (host)"
+	c2.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: hChild, Dialog: dmGlobal.ID, BindingEpoch: &dmGlobal.BindingEpoch, Value: &pickHost,
+	}, nil)
+	waitOpState(t, c2, "trust-op-global-multi", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	waitAssistant(c2, hChild, "perm-result:selected:opt-allow-host")
+
+	// - always-only, colliding allow_once/allow_always optionId, and missing sessionId
+	//   are ALL cancelled at source even with trustAll: true
+	for _, tc := range []struct{ op, prompt string }{
+		{"trust-op-global-always", "perm-always-only"},
+		{"trust-op-global-dup", "perm-dup-opt-id"},
+		{"trust-op-global-nosid", "perm-missing-session"},
+	} {
+		callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
+			Session: hChild, OperationID: tc.op, RouteID: neonChild.RouteID, Thinking: "high", Intent: "next", Text: tc.prompt,
+		})
+		waitOpState(t, c2, tc.op, func(s proto.OperationStatus) bool { return s.State == "completed" })
+	}
+	c2.until(hChild, 3*time.Second, func(s proto.Snapshot) bool {
+		if s.Meta.Busy {
+			return false
+		}
+		n := 0
+		for _, it := range s.Items {
+			if it.Role == "assistant" && it.Text == "perm-result:cancelled:" {
+				n++
+			}
+		}
+		return n == 3
+	})
+
+	// - ordinary question / elicitation reverse RPC is NEVER auto-answered
+	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: hChild, OperationID: "trust-op-global-elicit", RouteID: neonChild.RouteID, Thinking: "high", Intent: "next", Text: "reverse-elicitation",
+	})
+	waitOpState(t, c2, "trust-op-global-elicit", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	waitAssistant(c2, hChild, "elicitation-rejected:-32601")
+
+	// Disabling backendTrust.agy.trustAll restores manual approval immediately on live writer.
+	writeJSON(t, cfgPath, map[string]any{
+		"backendTrust": map[string]any{"agy": map[string]any{"trustAll": false, "trustedDirectories": []string{}}},
+	})
 	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
 		Session: hChild, OperationID: "trust-op-global-revoked", RouteID: neonChild.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
 	})
@@ -646,4 +765,149 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 		Session: hChild, Dialog: dRevoked.ID, BindingEpoch: &dRevoked.BindingEpoch, Cancelled: true,
 	}, nil)
 	waitOpState(t, c2, "trust-op-global-revoked", func(s proto.OperationStatus) bool { return s.State == "completed" })
+
+	// Verify native wire trace: pre-prompt and post-cancel were strictly cancelled,
+	// and ZERO allow_always replies were ever written across the entire run.
+	traceRaw, err := os.ReadFile(traceFile)
+	require.NoError(t, err)
+	permReplies := map[string][]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(traceRaw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &rec))
+		if rec["event"] != "perm_reply" {
+			continue
+		}
+		id, _ := rec["toolCallId"].(string)
+		outcome, _ := rec["outcome"].(string)
+		optID, _ := rec["optionId"].(string)
+		require.That(t, optID != "opt-allow-always" && optID != "opt-shared", "forbidden native option sent", rec)
+		permReplies[id] = append(permReplies[id], outcome+":"+optID)
+	}
+	require.That(t, slices.Equal(permReplies["perm-pre-prompt"], []string{"cancelled:"}), permReplies["perm-pre-prompt"])
+	require.That(t, slices.Equal(permReplies["perm-post-cancel"], []string{"cancelled:"}), permReplies["perm-post-cancel"])
+}
+
+func TestAgyCodexTrustIsolationAndUpgradeWire(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	root := filepath.Join(base, ".gemini", "antigravity-cli")
+	cwd := filepath.Join(base, "work")
+	for _, p := range []string{stateDir, cwd} {
+		require.NoError(t, os.MkdirAll(p, 0o700))
+	}
+	cfgPath := filepath.Join(stateDir, proto.DaemonConfigFile)
+
+	// Start with an existing Codex-era mogud.json trusting cwd AND trustAll: true.
+	writeJSON(t, cfgPath, map[string]any{
+		"trustAll":           true,
+		"trustedDirectories": []string{cwd},
+	})
+
+	// Run AGY and legacy top-level trust (Codex) against the same mogud.json stateDir
+	// to verify upgrade isolation, live toggle independence, and locked config writes.
+	cx := newDialogBackendKind("codex", "codex")
+	fAgy, stopAgy := startAgyFixture(t, stateDir, root, cwd)
+	defer stopAgy()
+	cxCfg := routeWireConfig(t, base, driver.Instance{ID: "codex", Kind: "codex", Driver: cx, Health: driver.Ready})
+	fCx, stopCx := recoveryDaemon(t, cxCfg)
+	defer stopCx()
+
+	cAgy := fAgy.connect(t)
+	cCx := recoveryPeer(t, fCx)
+
+	pvAgy := callResult[proto.ModelsPreviewResult](cAgy, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+	neon := findRoute(t, pvAgy.Routes, "agy", "gemini-4-neon")
+	agyOpen := callResult[proto.SessionOpened](cAgy, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "iso-agy-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+	})
+	hAgy := agyOpen.Session.Session
+	cAgy.snapshot(hAgy)
+
+	hCx, cxWriter := cx.openTrustSession(cCx, cwd, "iso-cx-1")
+
+	// 1. Upgrade check: top-level trustAll + trustedDirectories auto-approves Codex,
+	//    but MUST NOT auto-approve AGY!
+	dCx1 := driver.Dialog{ID: "cx-1", Title: "cx-1", Method: "confirm", ApprovalType: "commandExecution", CanApproveOnce: true}
+	require.NoError(t, cx.Emit(cxWriter.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "t1", ItemID: "cx-1", Dialog: &dCx1}))
+	aCx1 := cx.takeAnswer(t, "codex should stay auto-approved", "cx-1")
+	require.That(t, aCx1.ID == "cx-1" && aCx1.ApproveOnce, aCx1)
+	cx.results <- nil
+
+	callResult[proto.OperationStatus](cAgy, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: hAgy, OperationID: "iso-agy-upgrade", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
+	})
+	dlgAgy := cAgy.singleRouteDialog(hAgy, 3*time.Second)
+	require.That(t, dlgAgy.Method == "select" && dlgAgy.TrustDirectory == cwd, dlgAgy)
+
+	// 2. Explicitly grant AGY directory trust; verify Codex top-level config is preserved
+	//    and AGY saves strictly under backendTrust.agy.
+	cAgy.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: hAgy, Dialog: dlgAgy.ID, BindingEpoch: &dlgAgy.BindingEpoch, TrustDirectory: true,
+	}, nil)
+	waitOpState(t, cAgy, "iso-agy-upgrade", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	cfg, err := daemon.LoadConfig(stateDir)
+	require.NoError(t, err)
+	require.That(t, cfg.TrustAll && slices.Equal(cfg.TrustedDirectories, []string{cwd}), cfg)
+	require.That(t, !cfg.BackendTrust["agy"].TrustAll && slices.Equal(cfg.BackendTrust["agy"].TrustedDirectories, []string{cwd}), cfg.BackendTrust)
+
+	// 3. Independently disable AGY while keeping Codex top-level trust enabled:
+	//    AGY returns to manual approval, Codex continues auto-approving!
+	writeJSON(t, cfgPath, map[string]any{
+		"trustAll":           true,
+		"trustedDirectories": []string{cwd},
+		"backendTrust":       map[string]any{"agy": map[string]any{"trustAll": false, "trustedDirectories": []string{}}},
+	})
+	dCx2 := driver.Dialog{ID: "cx-2", Title: "cx-2", Method: "confirm", ApprovalType: "commandExecution", CanApproveOnce: true}
+	require.NoError(t, cx.Emit(cxWriter.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "t1", ItemID: "cx-2", Dialog: &dCx2}))
+	aCx2 := cx.takeAnswer(t, "codex must remain unaffected by AGY revocation", "cx-2")
+	require.That(t, aCx2.ID == "cx-2" && aCx2.ApproveOnce, aCx2)
+	cx.results <- nil
+
+	callResult[proto.OperationStatus](cAgy, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: hAgy, OperationID: "iso-agy-disabled", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
+	})
+	dlgAgy2 := cAgy.singleRouteDialog(hAgy, 3*time.Second)
+	require.That(t, dlgAgy2.TrustDirectory == cwd, dlgAgy2)
+	cAgy.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: hAgy, Dialog: dlgAgy2.ID, BindingEpoch: &dlgAgy2.BindingEpoch, Cancelled: true,
+	}, nil)
+	waitOpState(t, cAgy, "iso-agy-disabled", func(s proto.OperationStatus) bool { return s.State == "completed" })
+
+	// 4. Conversely, disable Codex top-level trust while enabling AGY backendTrust.agy:
+	//    Codex prompts manually (does NOT inherit backendTrust.agy), AGY auto-approves!
+	writeJSON(t, cfgPath, map[string]any{
+		"trustAll":           false,
+		"trustedDirectories": []string{},
+		"backendTrust":       map[string]any{"agy": map[string]any{"trustAll": true, "trustedDirectories": []string{cwd}}},
+	})
+	dCx3 := driver.Dialog{ID: "cx-3", Title: "cx-3", Method: "confirm", ApprovalType: "commandExecution", CanApproveOnce: true}
+	require.NoError(t, cx.Emit(cxWriter.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "t1", ItemID: "cx-3", Dialog: &dCx3}))
+	shownCx := cCx.singleRouteDialog(hCx, 2*time.Second)
+	require.That(t, shownCx.Title == "cx-3" && shownCx.TrustDirectory == cwd, shownCx)
+	no := false
+	cx.results <- nil
+	cCx.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: hCx, Dialog: shownCx.ID, BindingEpoch: &shownCx.BindingEpoch, Confirmed: &no,
+	}, nil)
+	aCx3 := cx.takeAnswer(t, "codex manual decline", "cx-3")
+	require.That(t, aCx3.ID == "cx-3" && !aCx3.ApproveOnce && aCx3.Confirmed != nil && !*aCx3.Confirmed, aCx3)
+
+	callResult[proto.OperationStatus](cAgy, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: hAgy, OperationID: "iso-agy-enabled", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
+	})
+	waitOpState(t, cAgy, "iso-agy-enabled", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	cAgy.until(hAgy, 3*time.Second, func(s proto.Snapshot) bool {
+		if s.Meta.Busy {
+			return false
+		}
+		for _, it := range s.Items {
+			if it.Role == "assistant" && it.Text == "perm-result:selected:opt-allow-once" {
+				return true
+			}
+		}
+		return false
+	})
 }

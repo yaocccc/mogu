@@ -65,3 +65,74 @@ func TestDirectoryTrustConfig(t *testing.T) {
 	require.NoError(t, os.Chmod(path, 0666))
 	require.That(t, !b.trusted(state) && b.save(state) != nil, "unsafe config accepted")
 }
+
+func TestScopedDirectoryTrustConfig(t *testing.T) {
+	state, root := t.TempDir(), t.TempDir()
+	path := filepath.Join(state, proto.DaemonConfigFile)
+	set := func(data string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+	}
+	mkdir := func(name, scope string) trustDirectory {
+		t.Helper()
+		dir := filepath.Join(root, name)
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		d := bindTrustDirectory(dir)
+		d.scope = scope
+		return d
+	}
+	topWork := mkdir("work", "")
+	scopedWork := mkdir("work", "demo")
+	scopedWork2 := mkdir("work-2", "demo")
+	otherScope := mkdir("work", "other")
+
+	// Top-level trustAll + trustedDirectories must NEVER grant scoped trust.
+	set(`{"trustAll":true,"trustedDirectories":["` + topWork.path + `"],"backendTrust":{"other":{"trustAll":true}}}`)
+	require.That(t, topWork.trusted(state), "top-level trust broken")
+	require.That(t, otherScope.trusted(state), "other scoped trust broken")
+	require.That(t, !scopedWork.trusted(state), "scoped backend inherited top-level trust")
+	require.That(t, !(trustDirectory{}).trustedFor(state, "demo"), "unpinned scoped dir inherited top-level trustAll")
+
+	// Concurrent scoped saves must preserve top-level fields and other scopes.
+	errs := make(chan error, 3)
+	for _, d := range []trustDirectory{scopedWork, scopedWork2, scopedWork} {
+		go func() { errs <- d.save(state) }()
+	}
+	for range 3 {
+		require.NoError(t, <-errs)
+	}
+	cfg, err := LoadConfig(state)
+	require.NoError(t, err)
+	require.That(t, cfg.TrustAll && slices.Equal(cfg.TrustedDirectories, []string{topWork.path}), cfg)
+	require.That(t, cfg.BackendTrust["other"].TrustAll, cfg.BackendTrust)
+	require.That(t, !cfg.BackendTrust["demo"].TrustAll && len(cfg.BackendTrust["demo"].TrustedDirectories) == 2, cfg.BackendTrust["demo"])
+	require.That(t, scopedWork.trusted(state) && scopedWork2.trusted(state), "scoped saves did not activate")
+
+	// Scoped trustAll works without a pinned path and stays isolated from top-level.
+	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"demo":{"trustAll":true,"trustedDirectories":["` + scopedWork.path + `"]}}}`)
+	require.That(t, !topWork.trusted(state), "top-level inherited scoped trust")
+	require.That(t, (trustDirectory{}).trustedFor(state, "demo"), "scoped trustAll ignored unpinned dir")
+	// Removing directory while scoped trustAll is true still leaves global trust active.
+	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"demo":{"trustAll":true,"trustedDirectories":[]}}}`)
+	require.That(t, scopedWork.trusted(state), "scoped trustAll should override empty dir list")
+	// Disabling both restores manual approval immediately.
+	set(`{"trustAll":false,"trustedDirectories":[],"backendTrust":{"demo":{"trustAll":false,"trustedDirectories":[]}}}`)
+	require.That(t, !scopedWork.trusted(state), "scoped trust survived revocation")
+
+	// Invalid backendTrust shapes must fail closed without overwriting config.
+	for _, raw := range []string{
+		`{"backendTrust":null}`,
+		`{"backendTrust":{"demo":null}}`,
+		`{"backendTrust":{"DEMO":{"trustAll":true}}}`,
+		`{"backendTrust":{"demo":{"unknown":true}}}`,
+		`{"backendTrust":{"demo":{"trustedDirectories":["relative"]}}}`,
+		`{"backendTrust":{"demo":{"trustedDirectories":null}}}`,
+		`{"backendTrust":{"demo":{"trustAll":true},"DEMO":{"trustAll":false}}}`,
+	} {
+		set(raw)
+		require.That(t, !scopedWork.trusted(state) && scopedWork.save(state) != nil, raw)
+		got, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.That(t, string(got) == raw, "invalid scoped config overwritten")
+	}
+}
