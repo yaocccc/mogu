@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`). It builds two binaries:
 
-- **`mogud`**: the daemon. Manages Pi RPC, native Codex App Server, and Antigravity CLI (`agy acp`) processes, keeps live session state and operation receipts, hosts optional Lua plugins, and serves one WebSocket protocol (RPC v8).
+- **`mogud`**: the daemon. Manages Pi RPC, native Codex App Server, and Antigravity CLI (`agy acp`) processes, keeps live session state and operation receipts, hosts optional Lua plugins, and serves one WebSocket protocol (RPC v9).
 - **`mogu`**: the terminal UI. A pure protocol client—it never reads daemon host files or launches agents itself, so it works identically locally or over the network.
 
 ## Requirements
@@ -98,7 +98,7 @@ Open Vite’s printed URL (usually `http://127.0.0.1:5174/`). In another termina
 - **Persistent multi-session workspace:** tabbed sessions, streaming Markdown, tool cards, a next-turn queue and optional explicit steering, abort, and per-turn [forking](docs/guide.md#fork-from-a-turn). Disconnecting never stops running turns; multiple clients can follow the same session live.
 - **Peer multi-backend routing:** choose the model, thinking level and next-turn native Codex speed locally in `/model`. Sessions stay on one instance. To switch instances, use `/handoff`, review the independent draft with its sanitized Markdown [handoff excerpt](docs/configuration.md#choosing-backends), then submit explicitly.
 - **Unified Dashboard & multi-daemon tracking:** activity heatmap, token/model usage, Git worktree status, built-in [plan quota](docs/configuration.md#plan-usage-and-accounts) (off by default), and cross-daemon [follow-on-startup](docs/configuration.md#follow-on-startup) active lists.
-- **Interactive dialogs & MCP questionnaires:** answer backend approvals, inputs, and multi-step [`ask_question` questionnaires](docs/guide.md#questionnaires-and-dialogs) from TUI or Web (first answer wins).
+- **Interactive dialogs & unified questionnaires:** answer backend approvals, inputs, and single- or multi-step [questionnaires](docs/guide.md#questionnaires-and-dialogs) (Pi MCP `ask_question`, native Codex `request_user_input`, and native Antigravity CLI ACP forms) from TUI or Web (first answer wins).
 - **Extensible Lua plugins & declarative tool views:** opt-in daemon-side [Lua plugins](docs/plugins.md) (shared Todo, `/context`, prompt templates, [Telegram notifications](docs/notifications.md), and declarative [tool views & Worker](docs/tool-views.md)) shared natively across TUI and Web.
 - **Desktop & mobile Web client:** responsive drawer layout, file previews in assistant replies, and per-client local preferences.
 
@@ -125,7 +125,7 @@ See [CHANGELOG.md](CHANGELOG.md) for released changes and [known limitations](do
 
 | Direction | Today | Goal |
 | --- | --- | --- |
-| More clients | TUI and Web share [protocol v8](docs/protocol.md) with local preferences | Mature Web and add clients such as Android on equal footing with third-party clients |
+| More clients | TUI and Web share [protocol v9](docs/protocol.md) with local preferences | Mature Web and add clients such as Android on equal footing with third-party clients |
 | Plugin system | Trial: opt-in Lua plugins for events, commands, state, cards, summaries, and [declarative tool views](docs/tool-views.md) | Expand safe plugin-driven integrations and UI blocks |
 | More backends | Peer Pi, native Codex App Server, and Antigravity CLI (`agy acp`) adapters behind `driver.Driver` | Expand Antigravity CLI optional capabilities (see [open checks](docs/testing.md#open-issues-and-acceptance-criteria)) and evaluate additional backends such as Claude Code without breaking the protocol |
 | Multi-machine & relay | Multi-daemon Active list, follow-on-startup, direct LAN/SSH/TLS proxy | Richer cross-daemon views and authenticated relay support |

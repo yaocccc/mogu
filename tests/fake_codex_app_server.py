@@ -308,15 +308,22 @@ def ask(t, turn, kinds):
         save(t)
     params = dict(threadId=t['id'], turnId=turn['id'], itemId=item['id'] if item else uid())
     if kind == 'input':
-        params.update(isBlocking=True, questions=[dict(id='choice', header='Fixture', question='Which?')])
-        if cfg().get('isOther'):
-            params['questions'][0]['isOther'] = True
-        if cfg().get('multipleQuestions'):
-            params['questions'].append(dict(id='reason', header='private header', question='Why?'))
+        if 'inputQuestions' in cfg():
+            questions = json.loads(json.dumps(cfg()['inputQuestions']))
+        else:
+            questions = [dict(id='choice', header='Fixture', question='Which?')]
+            if cfg().get('isOther'):
+                questions[0]['isOther'] = True
+            if cfg().get('choiceOptions'):
+                questions[0]['options'] = [dict(label=x, description='') for x in ('one', 'two')]
+            if cfg().get('multipleQuestions'):
+                questions.append(dict(id='reason', header='Reason', question='Why?'))
+        params['questions'] = questions
+        blocking = cfg().get('inputBlocking', True)
+        if blocking is not None:
+            params['isBlocking'] = bool(blocking)
         if 'answerTimeoutMs' in cfg():
             params['autoResolutionMs'] = cfg()['answerTimeoutMs']
-        if cfg().get('choiceOptions'):
-            params['questions'][0]['options'] = [dict(label=x, description='') for x in ('one', 'two')]
     else:
         params['startedAtMs'] = now()
         if kind in ('command', 'permissions'):
@@ -395,11 +402,15 @@ def answer(frame):
             count('invalid-answer')
         return note('serverRequest/resolved', requestId=rid, threadId=tid)
     perms = requested_permissions(t)
-    choices = (r.get('answers') or {}).get('choice', {}).get('answers')
-    ok = (kind == 'input' and isinstance(choices, list) and len(choices) == 1 and
-          ('expectedInput' not in cfg() or choices == [cfg()['expectedInput']]) and r == {'answers': {'choice': {'answers': choices}}} or
-          kind == 'permissions' and r == {'permissions': perms, 'scope': 'turn'} or
-          kind in ('command', 'file', 'network') and r == {'decision': 'accept'})
+    if kind == 'input' and 'expectedAnswers' in cfg():
+        want = {k: {'answers': v} for k, v in cfg()['expectedAnswers'].items()}
+        ok = r == {'answers': want}
+    else:
+        choices = (r.get('answers') or {}).get('choice', {}).get('answers')
+        ok = (kind == 'input' and isinstance(choices, list) and len(choices) == 1 and
+              ('expectedInput' not in cfg() or choices == [cfg()['expectedInput']]) and r == {'answers': {'choice': {'answers': choices}}} or
+              kind == 'permissions' and r == {'permissions': perms, 'scope': 'turn'} or
+              kind in ('command', 'file', 'network') and r == {'decision': 'accept'})
     if kind == 'command' and cfg().get('sessionApproval') and r == {'decision': 'acceptForSession'}:
         count('command-session', tid, turnid)
         ok = True
@@ -455,7 +466,7 @@ def handle(frame):
         return
     if initialized != 2:
         return reject(i)
-    if conf.get('mcp') and m not in ('thread/start', 'thread/resume') and 'mcp_servers' in (p.get('config') or {}):
+    if conf.get('mcp') and m not in ('thread/start', 'thread/resume') and isinstance(p, dict) and isinstance(p.get('config'), dict) and 'mcp_servers' in p['config']:
         count('unexpected-mcp-config')
     if m in ('model/list', 'thread/list', 'thread/loaded/list', 'thread/read', 'thread/resume', 'thread/turns/list', 'thread/items/list'):
         count(m)
@@ -584,6 +595,15 @@ def handle(frame):
             with (HOME / ('fixture-mcp-' + m.split('/')[1] + '.json')).open('x') as f:
                 json.dump(servers, f)
             mcp_names[tid] = next(iter(servers), '')
+        if conf.get('captureConfig') and m != 'thread/fork':
+            raw_cfg = p.get('config') or {}
+            safe_cfg = {k: v for k, v in raw_cfg.items() if k != 'mcp_servers'}
+            servers = raw_cfg.get('mcp_servers')
+            if isinstance(servers, dict) and servers:
+                safe_cfg['has_mcp_servers'] = True
+                safe_cfg['mcp_server_names'] = sorted(servers.keys())
+            with (HOME / ('fixture-config-' + m.split('/')[1] + '.json')).open('w') as f:
+                json.dump(safe_cfg, f)
         loaded.add(tid)
         include = m == 'thread/resume' or (m == 'thread/fork' and not p.get('excludeTurns'))
         return ack(i, thread=public(t, include), cwd=t['cwd'], model=t['_model'],
@@ -756,6 +776,13 @@ def handle(frame):
                 count('burst/finished', tid, turn['id'])
         if conf.get('mcp') in ('approval', 'direct', 'other'):
             return ask_mcp(t, turn, conf['mcp'])
+        if conf.get('userMCPTool'):
+            item = dict(id=uid(), type='mcpToolCall', server='custom_srv', tool='lookup', environmentId=None,
+                        status='inProgress', arguments={'q': 'test'})
+            item_event(t, turn, item, True)
+            item['status'] = 'completed'
+            turn['items'].append(item)
+            item_event(t, turn, item)
         ask(t, turn, conf.get('requests', []))
         if conf.get('exitAfterRequest'):
             note('serverRequest/resolved', requestId=next(iter(pending)), threadId=tid)

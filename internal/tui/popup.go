@@ -412,7 +412,9 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		filters = m.resumeTabs(p, inner)
 		head[0] = "" // tabs are painted after placement to account for pointer position
 	} else if inline && p.quest != nil {
-		head = append(head, paint(p.quest.tabs(inner), th.Accent))
+		if tabs := p.quest.tabs(inner); tabs != "" {
+			head = append(head, paint(tabs, th.Accent))
+		}
 	}
 	var msg []string
 	if p.tag == "help" {

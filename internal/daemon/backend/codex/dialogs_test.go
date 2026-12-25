@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func pending(t *testing.T, b *binding) (driver.Event, <-chan error) {
@@ -97,8 +99,16 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 					x := a
 					tooLong := strings.Repeat("x", 8193)
 					x.Value = &tooLong
-					err := b.Answer(t.Context(), x)
-					require.That(t, errors.Is(err, driver.ErrAnswerNotWritten), "oversized answer consumed a pending request", err)
+					require.NoError(t, b.Answer(t.Context(), x))
+					checkEnded(t, b, ev)
+					ev = waitKind(t, b, driver.ApprovalRequested)
+					require.That(t, ev.Dialog != nil && ev.Dialog.Questionnaire != nil && strings.Contains(ev.Dialog.Questionnaire.Problem, "8192"), "missing oversized Problem feedback", ev.Dialog)
+					require.That(t, ev.Dialog.Questionnaire.Questions[0].Answer != nil && len(ev.Dialog.Questionnaire.Questions[0].Answer.Custom) == 1 && ev.Dialog.Questionnaire.Questions[0].Answer.Custom[0] == tooLong, "lost editable draft", ev.Dialog.Questionnaire)
+					require.That(t, ev.Dialog.Prefill == tooLong, "missing Prefill draft", ev.Dialog.Prefill)
+					require.That(t, r.count(t, "input-accepted") == 0, "oversized answer sent to native")
+					a = keyFor(ev)
+					s := "two"
+					a.Value = &s
 				}
 				if kind == "select" && yes {
 					x := a
@@ -300,4 +310,102 @@ func TestApprovalExpiresWaitingForWriter(t *testing.T) {
 	checkEnded(t, b, ev)
 	checkACK(t, ack)
 	require.That(t, r.count(t, "input-accepted") == 0 && r.count(t, "input-denied") == 1, "automatic denial did not survive expiry")
+}
+
+func TestNativeMultiQuestionUserInput(t *testing.T) {
+	t.Run("submit multi-question nonblocking with descriptions and isOther", func(t *testing.T) {
+		r, b := openConfigured(t, `{
+			"requests": ["input"],
+			"inputBlocking": false,
+			"inputQuestions": [
+				{
+					"id": "db",
+					"header": "Database",
+					"question": "Which database?",
+					"isOther": false,
+					"options": [
+						{"label": "Postgres", "description": "Primary relational DB"},
+						{"label": "SQLite", "description": "Embedded file DB"}
+					]
+				},
+				{
+					"id": "auth",
+					"header": "Auth",
+					"question": "Preferred auth mechanism?",
+					"isOther": true,
+					"options": [
+						{"label": "OAuth token", "description": "External identity provider"}
+					]
+				},
+				{
+					"id": "notes",
+					"header": "Notes",
+					"question": "Any constraints?"
+				}
+			],
+			"expectedAnswers": {
+				"db": ["Postgres"],
+				"auth": ["API key header"],
+				"notes": ["low latency"]
+			}
+		}`)
+		ev1, ack := pending(t, b)
+		checkACK(t, ack)
+		q := ev1.Dialog.Questionnaire
+		require.That(t, ev1.Dialog.Form && !ev1.Dialog.CanApproveOnce && q != nil && len(q.Questions) == 3 && q.Active == 0, ev1.Dialog)
+		require.That(t, q.Questions[0].NoCustom && q.Questions[0].Label == "Database" && len(q.Questions[0].OptionDescriptions) == 2 && q.Questions[0].OptionDescriptions[0] == "Primary relational DB", q.Questions[0])
+		require.That(t, !q.Questions[1].NoCustom && !q.Questions[2].NoCustom, q.Questions)
+
+		// Strict question 0 rejects custom text without consuming.
+		a1 := keyFor(ev1)
+		a1.Answer = &view.QuestionAnswer{Custom: []string{"MySQL"}}
+		require.That(t, errors.Is(b.Answer(t.Context(), a1), driver.ErrAnswerNotWritten))
+
+		// Answer Q0 -> withdraws ev1, prompts Q1.
+		a1.Answer = &view.QuestionAnswer{Choices: []string{"Postgres"}}
+		require.NoError(t, b.Answer(t.Context(), a1))
+		checkEnded(t, b, ev1)
+		ev2 := waitKind(t, b, driver.ApprovalRequested)
+		require.That(t, ev2.Dialog.Questionnaire.Active == 1 && ev2.Dialog.ID != ev1.Dialog.ID, ev2.Dialog)
+
+		// Answer Q1 with custom free text (allowed because isOther=true).
+		a2 := keyFor(ev2)
+		a2.Answer = &view.QuestionAnswer{Custom: []string{"API key header"}}
+		require.NoError(t, b.Answer(t.Context(), a2))
+		checkEnded(t, b, ev2)
+		ev3 := waitKind(t, b, driver.ApprovalRequested)
+		require.That(t, ev3.Dialog.Questionnaire.Active == 2, ev3.Dialog)
+
+		// Answer Q2 -> enters Review (Active == 3).
+		a3 := keyFor(ev3)
+		a3.Answer = &view.QuestionAnswer{Custom: []string{"low latency"}}
+		require.NoError(t, b.Answer(t.Context(), a3))
+		checkEnded(t, b, ev3)
+		evRev := waitKind(t, b, driver.ApprovalRequested)
+		require.That(t, evRev.Dialog.Internal && evRev.Dialog.Questionnaire.Active == 3 && evRev.Dialog.Questionnaire.Submit == questionnaire.ConfirmAnswers, evRev.Dialog)
+
+		// Submit on Review -> exact native answers map written once.
+		aRev := keyFor(evRev)
+		aRev.Value = new(questionnaire.ConfirmAnswers)
+		require.NoError(t, b.Answer(t.Context(), aRev))
+		checkEnded(t, b, evRev)
+		turn := waitKind(t, b, driver.TurnEnded)
+		require.That(t, turn.Outcome == driver.TurnCompleted && r.count(t, "input-accepted") == 1 && r.count(t, "invalid-answer") == 0, turn)
+	})
+
+	t.Run("mid-form withdrawal and expiry target current active token", func(t *testing.T) {
+		r, b := openConfigured(t, `{"requests":["input"],"multipleQuestions":true,"answerTimeoutMs":200}`)
+		ev1, ack := pending(t, b)
+		checkACK(t, ack)
+		a1 := keyFor(ev1)
+		a1.Answer = &view.QuestionAnswer{Custom: []string{"first"}}
+		require.NoError(t, b.Answer(t.Context(), a1))
+		checkEnded(t, b, ev1)
+		ev2 := waitKind(t, b, driver.ApprovalRequested)
+		require.That(t, ev2.Dialog.Questionnaire.Active == 1 && ev2.Dialog.ID != ev1.Dialog.ID, ev2.Dialog)
+		// Let the native deadline expire while on Q2: expiry timer must cancel ev2 (not stale ev1!).
+		checkEnded(t, b, ev2)
+		turn := waitKind(t, b, driver.TurnEnded)
+		require.That(t, turn.Outcome == driver.TurnInterrupted && r.count(t, "input-denied") == 1 && r.count(t, "invalid-answer") == 0, turn)
+	})
 }

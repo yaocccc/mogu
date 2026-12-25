@@ -133,24 +133,18 @@ func TestCodexMCPAskQuestion(t *testing.T) {
 			done := askMCP(t.Context(), cs, meta, args)
 			d := w.singleRouteDialog(h, 3*time.Second)
 			require.That(t, d.Method == "select" && d.Questionnaire != nil && strings.Contains(d.Message, "Color?"), "missing MCP question")
-			w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: new("blue")}, nil)
-			send := reviewQuestion(t, w, h, "blue")
-			select {
-			case <-done:
-				t.Fatal("MCP returned an unconfirmed answer")
-			default:
-			}
+			ans := proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: new("blue")}
 			if tc.name == "abort" {
 				w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h}, nil)
 				got := waitAsk(t, done)
 				require.That(t, got.err != nil || got.result.IsError, "abort released an answer")
 				w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Meta.Dialogs) == 0 })
 			} else {
-				w.call(proto.MethodSessionDialog, send, nil)
+				w.call(proto.MethodSessionDialog, ans, nil)
 				checkAsk(t, done, `{"answers":["blue"],"cancelled":false}`)
 				reject(meta, args) // one native item cannot collect a second answer
 			}
-			w.fails(proto.CodeNotFound, proto.MethodSessionDialog, send)
+			w.fails(proto.CodeNotFound, proto.MethodSessionDialog, ans)
 			if tc.name == "abort" {
 				// A new turn can reuse the exact call ID and arguments. Replaying
 				// the first turn's HTTP request must not claim its successor.

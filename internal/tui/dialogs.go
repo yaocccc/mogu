@@ -97,7 +97,7 @@ func (m *Model) answerCancel(session, id string) tea.Cmd {
 
 // dialogPopup renders a session dialog according to its RPC method.
 func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
-	if q := d.Questionnaire; q != nil && d.TrustDirectory == "" && (d.Method == "input" || d.Method == "select") && len(q.Questions) > 0 && q.Active >= 0 && q.Active <= len(q.Questions) {
+	if q := d.Questionnaire; q != nil && d.TrustDirectory == "" && (d.Method == "input" || d.Method == "select") && len(q.Questions) > 0 && q.Active >= 0 && (len(q.Questions) == 1 && q.Active == 0 || len(q.Questions) > 1 && q.Active <= len(q.Questions)) {
 		return m.questionnairePopup(session, d)
 	}
 	title := cmp.Or(d.Title, m.tr("Extension request", "扩展请求"))

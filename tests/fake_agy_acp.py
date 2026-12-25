@@ -426,6 +426,8 @@ class FakeACPAgent:
                 "duplicate": entry is None,
                 "outcome": oc.get("outcome", ""),
                 "optionId": oc.get("optionId", ""),
+                "action": res.get("action", ""),
+                "content": res.get("content"),
                 "errorCode": err_obj.get("code", 0) if err_obj else 0,
             })
             if entry is not None:
@@ -444,6 +446,7 @@ class FakeACPAgent:
             return
 
         if method == "initialize":
+            self._trace({"event": "initialize", "params": params})
             self.send(
                 {
                     "jsonrpc": "2.0",
@@ -768,17 +771,151 @@ class FakeACPAgent:
             self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": stop_reason}})
             return
 
-        if text == "reverse-elicitation":
-            resp = self.reverse_call("elicitation/create", {"sessionId": sid, "message": "Which database?"})
-            code = (resp or {}).get("error", {}).get("code", 0)
-            reply = f"elicitation-rejected:{code}"
+        if text == "reverse-elicitation" or text.startswith("elicit:"):
+            kind = "malformed" if text == "reverse-elicitation" else text[len("elicit:"):].strip()
+            req_params: dict
+            if kind == "malformed":
+                req_params = {"sessionId": sid, "message": "Which database?"}
+            elif kind == "url":
+                req_params = {
+                    "sessionId": sid,
+                    "mode": "url",
+                    "elicitationId": "oauth-1",
+                    "url": "https://example.invalid/auth",
+                    "message": "Authorize external service",
+                }
+            elif kind == "unsupported":
+                req_params = {
+                    "sessionId": sid,
+                    "mode": "form",
+                    "message": "Enter secret",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "secret": {"type": "string", "format": "password", "title": "Secret"},
+                        },
+                        "required": ["secret"],
+                    },
+                }
+            elif kind == "single-select":
+                req_params = {
+                    "sessionId": sid,
+                    "toolCallId": "call-elicit-1",
+                    "mode": "form",
+                    "message": "Choose storage engine",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "engine": {
+                                "type": "string",
+                                "title": "Engine",
+                                "description": "Which storage engine should we use?",
+                                "oneOf": [
+                                    {"const": "pg", "title": "PostgreSQL", "description": "Relational SQL server"},
+                                    {"const": "sqlite", "title": "SQLite", "description": "Embedded file store"},
+                                ],
+                            }
+                        },
+                        "required": ["engine"],
+                    },
+                }
+            elif kind == "single-input":
+                req_params = {
+                    "sessionId": sid,
+                    "toolCallId": "call-elicit-input",
+                    "mode": "form",
+                    "message": "Project name?",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "title": "Name",
+                                "minLength": 3,
+                            }
+                        },
+                        "required": ["name"],
+                    },
+                }
+            elif kind == "multi":
+                req_params = {
+                    "sessionId": sid,
+                    "toolCallId": "call-elicit-multi",
+                    "mode": "form",
+                    "message": "Configure setup",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "mode": {
+                                "type": "string",
+                                "title": "Mode",
+                                "description": "Pick deployment mode",
+                                "enum": ["dev", "prod"],
+                                "enumNames": ["Development", "Production"],
+                            },
+                            "features": {
+                                "type": "array",
+                                "title": "Features",
+                                "description": "Select enabled features",
+                                "items": {
+                                    "anyOf": [
+                                        {"const": "auth", "title": "Auth", "description": "User sign-in"},
+                                        {"const": "cache", "title": "Cache", "description": "In-memory cache"},
+                                        {"type": "string"},
+                                    ]
+                                },
+                            },
+                            "strict": {
+                                "type": "boolean",
+                                "title": "Strict",
+                                "description": "Enable strict checks?",
+                                "default": True,
+                            },
+                            "notes": {
+                                "type": "string",
+                                "title": "Notes",
+                                "description": "Optional notes",
+                            },
+                        },
+                        "required": ["mode", "features", "strict"],
+                    },
+                }
+            else:
+                req_params = {
+                    "sessionId": sid,
+                    "toolCallId": "call-elicit-wait",
+                    "mode": "form",
+                    "message": "Waiting for choice",
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {
+                            "choice": {"type": "string", "enum": ["a", "b"]},
+                        },
+                        "required": ["choice"],
+                    },
+                }
+            resp = self.reverse_call("elicitation/create", req_params)
+            if resp and "error" in resp:
+                code = resp["error"].get("code", 0)
+                reply = f"elicitation-rejected:{code}"
+            elif resp and "result" in resp:
+                res = resp["result"]
+                action = res.get("action", "")
+                content = res.get("content")
+                if action == "accept":
+                    reply = f"elicitation-accepted:{json.dumps(content, sort_keys=True, separators=(',', ':'))}"
+                else:
+                    reply = f"elicitation-action:{action}"
+            else:
+                reply = "elicitation-timeout"
             self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
             self.store.append_steps(
                 sid,
                 [(14, 3, make_user_payload(text), None), (15, 3, make_planner_payload(reply), None)],
                 preview=text,
             )
-            self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+            stop_reason = "cancelled" if self.cancel_event.is_set() else "end_turn"
+            self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": stop_reason}})
             return
 
         if text == "reverse-fs":

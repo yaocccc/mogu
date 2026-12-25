@@ -103,6 +103,31 @@ func (b *binding) enqueue(e driver.Event, delta bool) bool {
 	return true
 }
 
+func (b *binding) queueDialogEventsLocked(evs ...driver.Event) {
+	b.dialogQueue = append(b.dialogQueue, evs...)
+	select {
+	case b.dialogWake <- struct{}{}:
+	default:
+	}
+}
+
+func (b *binding) flushDialogEvents() bool {
+	b.mu.Lock()
+	if len(b.dialogQueue) == 0 {
+		b.mu.Unlock()
+		return true
+	}
+	queued := b.dialogQueue
+	b.dialogQueue = nil
+	b.mu.Unlock()
+	for _, ev := range queued {
+		if !b.publish(ev) {
+			return false
+		}
+	}
+	return true
+}
+
 func (b *binding) pump() {
 	defer close(b.pumpDone)
 	defer close(b.events)
@@ -123,6 +148,7 @@ func (b *binding) pump() {
 			d.timer.Stop()
 		}
 		clear(b.dialogs)
+		b.dialogQueue = nil
 		clear(b.commands)
 		b.commands = nil
 		b.signal()
@@ -149,6 +175,9 @@ func (b *binding) pump() {
 		exited = b.c.Done()
 	}
 	for {
+		if !b.flushDialogEvents() {
+			return
+		}
 		// Like native approvals, a questionnaire must not accept an answer
 		// ahead of an already received item/turn completion or withdrawal.
 		if cmd := questions.TakeReady(b.processed); cmd != nil {
@@ -172,8 +201,9 @@ func (b *binding) pump() {
 		// reading replies even when the actor stalls. Reserve headroom
 		// for a single frame to withdraw multiple dialogs before publishing.
 		in := b.c.Events()
+		dialogWake := b.dialogWake
 		if b.outboxLen()+len(b.events) >= maxOutbox/2 {
-			in, inbox = nil, nil
+			in, inbox, dialogWake = nil, nil, nil
 		}
 		select {
 		case <-b.done:
@@ -189,10 +219,17 @@ func (b *binding) pump() {
 			}
 		case cmd := <-inbox:
 			questions.Stage(cmd, b.c.Received())
+		case <-dialogWake:
+			if !b.flushDialogEvents() {
+				return
+			}
 		case out <- first:
 			b.popOutbox()
 		case ev, ok := <-in:
-			if !ok || !b.event(ev) {
+			if !ok {
+				return
+			}
+			if !b.flushDialogEvents() || !b.event(ev) {
 				return
 			}
 			b.mu.Lock()

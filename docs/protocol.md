@@ -4,10 +4,10 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 8):**
+**First connection (protocol 9):**
 
 1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 8 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+2. [Check the version](#version-check) on every connection. Protocol 9 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
 See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go) and [dashboard.go](../internal/view/dashboard.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.2.1 on myhost (protocol 8)
+mogud 0.2.1 on myhost (protocol 9)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 8)
 | --- | --- | --- |
 | `GET /ws` | device credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":8,"auth":2}` |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":9,"auth":2}` |
 
 The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
@@ -65,9 +65,9 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 ### Transport encryption
 
-`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 8`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v8` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
+`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 9`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v9` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
 
-Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v8` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v9` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
 **`/ws` (paired device).**
 
@@ -107,7 +107,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":8,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":9,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `8`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `9`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 8 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v7; feature negotiation cannot downgrade the protocol.
+Protocol 9 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v8 and earlier versions; feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -394,9 +394,9 @@ Extensions running in the agent can ask the user something. Pending questions ap
 
 Use `value` for `select`, `input` and `editor`, `confirmed` (`true`/`false`) for `confirm`, or `"cancelled":true` for any dialog. Any subscribed client may answer; the first answer wins and the dialog disappears from everyone's `meta.dialogs`. `session.notify` and `session.editor` events carry extension notifications and "set the input text" requests. A `session.notify` (`session`, `level` = `info` | `warning` | `error`, `message`) may also carry an optional `code` and `params` holding only the values that code needs, so a client can word it in its own language. `message` is always present and is the fallback for a missing or unknown `code`; values inside `params` (paths, reasons, messages) are shown as they are. The codes are listed in `internal/view/notice.go`; new ones may be added without a protocol version change.
 
-A `select` or `input` form may include a `questionnaire` snapshot. Use `questions` for the tabs and saved answers. `active` is zero-based; `questions.length` means review. Send exactly one action per `session.dialog`: `"page":0` to visit a page without saving, or `"answer":{"choices":["Option A"],"custom":["My answer"]}` to save the active question. Use the exact displayed options for `choices` and literal text for `custom`. A single answer requires one entry; `multiSelect` accepts up to 64 distinct entries. Do not send empty answers. A page change or saved answer is shared and produces a fresh dialog ID. Only the first response to each occurrence wins.
+A `select` or `input` form may include a `questionnaire` snapshot. An optional top-level `message` provides shared form context shown across every page; use `questions` for the tabs, prompts, optional option descriptions (`optionDescriptions`), and saved answers. `active` is zero-based; when there are multiple questions, `active` equal to `questions.length` means review, while a single-question form has no review page (`active` stays `0`). Send exactly one action per `session.dialog`: `"page":0` to visit a page without saving, or `"answer":{"choices":["Option A"],"custom":["My answer"]}` to save the active question. Use the exact displayed options for `choices` and literal text for `custom` (omitting `custom` when `noCustom: true`). A single answer requires one entry; `multiSelect` accepts up to 64 distinct entries; an `optional: true` question accepts an empty `"answer":{}` to skip or clear, while required questions reject empty answers. A page change or saved answer is shared and produces a fresh dialog ID. Only the first response to each occurrence wins.
 
-On review, show every answer and allow edits. An incomplete or invalid batch has no `submit`; show `problem` when present. Only after explicit confirmation send the current review’s `submit` string as `value`, even for a single question. Never preselect it. Cancelling discards the entire batch. Ordinary dialog methods and `value` remain available for one question at a time.
+A single-question form submits directly when the question is answered, without a review step; if validation fails, the same question is re-issued with a fresh dialog ID and an inline `problem`. On multi-question review, show every answer and allow edits; an incomplete or invalid batch has no `submit` and shows `problem` when present; only after explicit confirmation send the current review’s `submit` string as `value`, never preselected. Cancelling discards the entire batch. Ordinary dialog methods and `value` remain available for one question at a time.
 
 For native backend requests, subscribe. Send the displayed `bindingEpoch` and opaque dialog ID with your explicit choice; neither is a native RPC ID. After reconnect, use the new subscription snapshot, never replay an answer. A withdrawn, expired or replaced request cannot be approved. For Pi this includes a request whose run already settled while the writer was starting, even if its native ID is later reused. Only a proven unwritten answer to a still-pending request can be offered again, with a fresh ID. An `unknown` answer outcome is not permission to retry. Routed Pi errors expose only a fixed classification, not raw native error text in replies or `session.notify`.
 
@@ -406,7 +406,7 @@ Supported native Codex and Antigravity CLI approvals (`confirm` or `select`) may
 
 Only a successful one-time answer can persist the bound working directory in [mogud.json](configuration.md#mogudjson) under that backend type's own trust scope (top-level `trustedDirectories` for Codex; `backendTrust.agy.trustedDirectories` for Antigravity CLI—trust never crosses backend types). If saving fails the current approval may already have taken effect. The daemon automatically submits one-time answers for eligible pending and future approvals across all instances of that backend type with that exact cwd, across clients and restarts. Claimed, withdrawn and expired requests, ambiguous multi-`allow_once` or malformed prompts, out-of-turn requests, and ordinary questions are excluded. Commands, network access, file changes and permissions can affect resources outside that directory. Global `trustAll` (top-level for Codex; `backendTrust.agy.trustAll` for Antigravity CLI) is configurable only on the daemon host and takes precedence over an empty `trustedDirectories` list within that backend type's scope.
 
-Use `method` to choose the dialog UI. Treat `title` and `placeholder` as display text, not as a protocol. Codex user input requests must fit a single blocking `input` or `select` dialog. For `input`, `options` are suggestions: accept a label or free text. For `select`, the answer must match an offered label. Unsupported requests are rejected; asynchronous assistant messages do not open dialogs or send user input.
+Use `method` to choose the dialog UI. Treat `title` and `placeholder` as display text, not as a protocol. Native Codex `item/tool/requestUserInput` and native Antigravity CLI ACP `elicitation/create` (`mode: "form"`) both emit standard `select` or `input` dialogs carrying a `questionnaire` snapshot (single or multi-question). For `input`, `options` are suggestions: accept a label or free text. For `select`, the answer must match an offered label. Unsupported requests (such as secret/password fields, URL elicitations, or complex nested schemas) are rejected; asynchronous assistant messages do not open dialogs or send user input.
 
 ### 6. Leave
 
@@ -647,7 +647,7 @@ The protocol is a public contract for third-party clients:
 
 ## Protocol index
 
-All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `8` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `9` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |

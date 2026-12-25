@@ -105,8 +105,32 @@ func validDialogText(s string) bool {
 
 func representable(d *driver.Dialog) bool {
 	form := d.Form && d.Method != "confirm" && d.ApprovalType == "" && !d.CanApproveOnce
-	if q := d.Questionnaire; q != nil && (!form || (d.Method != "select" && d.Method != "input") || len(q.Questions) == 0 || q.Active < 0 || q.Active > len(q.Questions)) {
-		return false
+	if q := d.Questionnaire; q != nil {
+		maxActive := len(q.Questions)
+		if len(q.Questions) == 1 {
+			maxActive = 0
+		}
+		if !form || (d.Method != "select" && d.Method != "input") || len(q.Questions) == 0 || q.Active < 0 || q.Active > maxActive || len(q.Message) > 4<<10 || !validDialogText(q.Message) || !dialogText(q.Problem) || !dialogText(q.Submit) {
+			return false
+		}
+		for _, item := range q.Questions {
+			if item.Question == "" || !dialogText(item.Question) || !dialogText(item.Label) || len(item.Options) > 64 || item.NoCustom && len(item.Options) == 0 {
+				return false
+			}
+			if len(item.OptionDescriptions) != 0 && len(item.OptionDescriptions) != len(item.Options) {
+				return false
+			}
+			for i, opt := range item.Options {
+				if opt == "" || len(opt) > 4<<10 || !dialogText(opt) || slices.Contains(item.Options[:i], opt) {
+					return false
+				}
+			}
+			for _, desc := range item.OptionDescriptions {
+				if len(desc) > 4<<10 || !dialogText(desc) {
+					return false
+				}
+			}
+		}
 	}
 	// A form can escape invisible characters in option labels. An internal
 	// review may also include an entire batch of escaped answers.

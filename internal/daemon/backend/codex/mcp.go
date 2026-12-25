@@ -147,7 +147,7 @@ func (b *binding) mcpApproval(raw []byte, p *params) (question, error) {
 	}
 	p.ThreadID, p.TurnID = thread, turn
 	match.requested = true
-	return question{method: "confirm", title: "Allow Mogu ask_question once?", message: "Codex wants to open a questionnaire. Answers are sent only after you review and submit them.", mcp: match}, nil
+	return question{method: "confirm", title: "Allow Mogu ask_question once?", message: "Codex wants to open a questionnaire. Approving this only opens the form; your answers are sent only when you submit them.", mcp: match}, nil
 }
 
 func (b *binding) answerMCP(ctx context.Context, a driver.Answer) error {

@@ -672,7 +672,7 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 	waitAssistantCount(c2, hChild, "perm-result:selected:opt-allow-once", 2)
 
 	// Under global trustAll: multi-allow_once stays manual; malformed/always-only cancel;
-	// ordinary elicitation is rejected (-32601).
+	// malformed elicitation is rejected (-32602).
 	submit(c2, hChild, "trust-op-global-multi", neonChild.RouteID, "high", "perm-multi-allow")
 	dmGlobal := c2.singleRouteDialog(hChild, 3*time.Second)
 	require.That(t, dmGlobal.Method == "select" && dmGlobal.TrustDirectory == "", dmGlobal)
@@ -698,7 +698,7 @@ func TestAgyDirectoryTrustWire(t *testing.T) {
 
 	submit(c2, hChild, "trust-op-global-elicit", neonChild.RouteID, "high", "reverse-elicitation")
 	waitDone(c2, "trust-op-global-elicit")
-	waitAssistant(c2, hChild, "elicitation-rejected:-32601")
+	waitAssistant(c2, hChild, "elicitation-rejected:-32602")
 
 	// Disabling backendTrust.agy.trustAll restores manual approval immediately.
 	writeJSON(t, cfgPath, map[string]any{
@@ -860,4 +860,214 @@ func TestAgyCodexTrustIsolationAndUpgradeWire(t *testing.T) {
 		}
 		return false
 	})
+}
+
+func TestAgyNativeElicitationWire(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	root := filepath.Join(base, ".gemini", "antigravity-cli")
+	cwd := filepath.Join(base, "work")
+	for _, p := range []string{stateDir, cwd} {
+		require.NoError(t, os.MkdirAll(p, 0o700))
+	}
+	traceFile := filepath.Join(base, "agy-elicit-trace.jsonl")
+	t.Setenv("FAKE_AGY_TRACE_FILE", traceFile)
+
+	// Enable AGY trustAll + directory trust to prove ordinary questionnaires are NEVER auto-answered.
+	writeJSON(t, filepath.Join(stateDir, proto.DaemonConfigFile), map[string]any{
+		"backendTrust": map[string]any{"agy": map[string]any{"trustAll": true, "trustedDirectories": []string{cwd}}},
+	})
+
+	f, stop := startAgyFixture(t, stateDir, root, cwd)
+	defer stop()
+	c1, c2 := f.connect(t), f.connect(t)
+
+	pv := callResult[proto.ModelsPreviewResult](c1, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+	neon := findRoute(t, pv.Routes, "agy", "gemini-4-neon")
+	opened := callResult[proto.SessionOpened](c1, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "agy-elicit-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+	})
+	h := opened.Session.Session
+	c1.snapshot(h)
+	c2.snapshot(h)
+
+	submit := func(op, text string) {
+		t.Helper()
+		callResult[proto.OperationStatus](c1, proto.MethodSessionSubmit, proto.SubmitParams{
+			Session: h, OperationID: op, RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: text,
+		})
+	}
+	waitDone := func(op string) proto.OperationStatus {
+		t.Helper()
+		return waitOpState(t, c1, op, func(s proto.OperationStatus) bool {
+			return s.State == "completed" || s.State == "interrupted" || s.State == "failed"
+		})
+	}
+	waitReply := func(want string) {
+		t.Helper()
+		c1.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+			return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(it view.Item) bool {
+				return it.Role == "assistant" && it.Text == want
+			})
+		})
+	}
+
+	// 1. Single-question strict enum: NOT auto-approved under trustAll, multi-client first-answer-wins.
+	submit("op-s1", "elicit:single-select")
+	d1 := c1.singleRouteDialog(h, 3*time.Second)
+	d2 := c2.singleRouteDialog(h, 3*time.Second)
+	require.That(t, d1.ID == d2.ID && d1.TrustDirectory == "" && d1.Questionnaire != nil && len(d1.Questionnaire.Questions) == 1, d1)
+	require.That(t, d1.Questionnaire.Questions[0].NoCustom && slices.Equal(d1.Questionnaire.Questions[0].OptionDescriptions, []string{"Relational SQL server", "Embedded file store"}), d1.Questionnaire.Questions[0])
+	c1.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: d1.ID, BindingEpoch: &d1.BindingEpoch, TrustDirectory: true,
+	})
+	c1.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: d1.ID, BindingEpoch: &d1.BindingEpoch, Answer: &view.QuestionAnswer{Custom: []string{"mysql"}},
+	})
+	reply1 := proto.DialogResponse{
+		Session: h, Dialog: d1.ID, BindingEpoch: &d1.BindingEpoch,
+		Answer: &view.QuestionAnswer{Choices: []string{"PostgreSQL"}},
+	}
+	c1.call(proto.MethodSessionDialog, reply1, nil)
+	c2.fails(proto.CodeNotFound, proto.MethodSessionDialog, reply1)
+	require.That(t, waitDone("op-s1").State == "completed")
+	waitReply(`elicitation-accepted:{"engine":"pg"}`)
+
+	// 2. Single-question free-text validation re-prompts inline with Problem, then submits directly.
+	submit("op-in", "elicit:single-input")
+	din := c1.singleRouteDialog(h, 3*time.Second)
+	c1.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: din.ID, BindingEpoch: &din.BindingEpoch,
+		Answer: &view.QuestionAnswer{Custom: []string{"ab"}},
+	}, nil)
+	dinRetry := c1.singleRouteDialog(h, 3*time.Second)
+	require.That(t, dinRetry.ID != din.ID && dinRetry.Questionnaire != nil && dinRetry.Questionnaire.Active == 0 && strings.Contains(dinRetry.Questionnaire.Problem, "3"), dinRetry)
+	c1.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dinRetry.ID, BindingEpoch: &dinRetry.BindingEpoch,
+		Answer: &view.QuestionAnswer{Custom: []string{"mogu"}},
+	}, nil)
+	require.That(t, waitDone("op-in").State == "completed")
+	waitReply(`elicitation-accepted:{"name":"mogu"}`)
+
+	// 3. Multi-question: tab switch, edit, multi-select+custom, boolean default, optional skip, Review submit.
+	submit("op-multi", "elicit:multi")
+	dm0 := c1.singleRouteDialog(h, 3*time.Second)
+	require.That(t, dm0.Questionnaire != nil && dm0.Questionnaire.Message == "Configure setup" && len(dm0.Questionnaire.Questions) == 4 && dm0.Questionnaire.Active == 0, dm0)
+	c1.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dm0.ID, BindingEpoch: &dm0.BindingEpoch,
+		Answer: &view.QuestionAnswer{Choices: []string{"Development"}},
+	}, nil)
+	dm1 := c2.singleRouteDialog(h, 3*time.Second)
+	require.That(t, dm1.Questionnaire.Active == 1, dm1)
+	c2.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dm1.ID, BindingEpoch: &dm1.BindingEpoch,
+		Answer: &view.QuestionAnswer{Choices: []string{"Auth", "Cache"}, Custom: []string{"audit"}},
+	}, nil)
+	// Q3 ("strict") has default=true, so Advance moves directly to optional Q4 ("notes").
+	dm3 := c1.singleRouteDialog(h, 3*time.Second)
+	require.That(t, dm3.Questionnaire.Active == 3 && dm3.Questionnaire.Questions[3].Optional, dm3)
+	// Jump to Q0 to edit mode from Development -> Production.
+	c1.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dm3.ID, BindingEpoch: &dm3.BindingEpoch, Page: new(0),
+	}, nil)
+	dmEdit := c1.singleRouteDialog(h, 3*time.Second)
+	require.That(t, dmEdit.Questionnaire.Active == 0, dmEdit)
+	c1.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dmEdit.ID, BindingEpoch: &dmEdit.BindingEpoch,
+		Answer: &view.QuestionAnswer{Choices: []string{"Production"}},
+	}, nil)
+	// Back to Q4 (optional) -> skip -> Review.
+	dm3Again := c1.singleRouteDialog(h, 3*time.Second)
+	require.That(t, dm3Again.Questionnaire.Active == 3, dm3Again)
+	c1.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dm3Again.ID, BindingEpoch: &dm3Again.BindingEpoch,
+		Answer: &view.QuestionAnswer{},
+	}, nil)
+	rev := reviewQuestion(t, c1, h, "Production", "Auth", "Cache", "audit", "Yes", "(skipped)")
+	c1.call(proto.MethodSessionDialog, rev, nil)
+	require.That(t, waitDone("op-multi").State == "completed")
+	waitReply(`elicitation-accepted:{"features":["auth","cache","audit"],"mode":"prod","strict":true}`)
+
+	// 4. User cancel sends action:decline; URL & password forms rejected with -32602.
+	submit("op-dec", "elicit:single-select")
+	dDec := c1.singleRouteDialog(h, 3*time.Second)
+	c1.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dDec.ID, BindingEpoch: &dDec.BindingEpoch, Cancelled: true,
+	}, nil)
+	require.That(t, waitDone("op-dec").State == "completed")
+	waitReply("elicitation-action:decline")
+
+	submit("op-url", "elicit:url")
+	require.That(t, waitDone("op-url").State == "completed")
+	waitReply("elicitation-rejected:-32602")
+
+	submit("op-pw", "elicit:unsupported")
+	require.That(t, waitDone("op-pw").State == "completed")
+	waitReply("elicitation-rejected:-32602")
+
+	// 5. Abort sends action:cancel and clears dialog.
+	submit("op-abort", "elicit:wait")
+	dAb := c1.singleRouteDialog(h, 3*time.Second)
+	c1.call(proto.MethodSessionAbort, proto.SessionRef{Session: h}, nil)
+	c1.until(h, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Meta.Dialogs) == 0 })
+	c1.fails(proto.CodeNotFound, proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dAb.ID, BindingEpoch: &dAb.BindingEpoch, Cancelled: true,
+	})
+	stAbort := waitDone("op-abort")
+	require.That(t, stAbort.State == "failed" && stAbort.Reason == "interrupted", stAbort)
+
+	// 6. Close writer and reopen via session/resume -> elicitation still works and mcpServers remains empty.
+	c1.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
+	c1.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
+	submit("op-resume", "elicit:single-select")
+	dRes := c1.singleRouteDialog(h, 3*time.Second)
+	c1.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dRes.ID, BindingEpoch: &dRes.BindingEpoch,
+		Answer: &view.QuestionAnswer{Choices: []string{"SQLite"}},
+	}, nil)
+	require.That(t, waitDone("op-resume").State == "completed")
+	waitReply(`elicitation-accepted:{"engine":"sqlite"}`)
+
+	// Verify raw ACP wire trace: initialize advertises form-only elicitation,
+	// session/new & session/resume pass empty mcpServers, and zero duplicate replies.
+	traceRaw, err := os.ReadFile(traceFile)
+	require.NoError(t, err)
+	var initCount, newCount, resumeCount, promptCount, declineCount, cancelCount int
+	for _, line := range strings.Split(strings.TrimSpace(string(traceRaw)), "\n") {
+		if line == "" {
+			continue
+		}
+		var rec map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &rec))
+		switch rec["event"] {
+		case "initialize":
+			initCount++
+			caps := rec["params"].(map[string]any)["clientCapabilities"].(map[string]any)
+			elicit := caps["elicitation"].(map[string]any)
+			_, hasForm := elicit["form"]
+			_, hasURL := elicit["url"]
+			require.That(t, hasForm && !hasURL, "unexpected elicitation clientCapabilities", elicit)
+		case "session/new":
+			newCount++
+			mcps, _ := rec["params"].(map[string]any)["mcpServers"].([]any)
+			require.That(t, len(mcps) == 0, "AGY must keep mcpServers empty", rec)
+		case "session/resume":
+			resumeCount++
+			mcps, _ := rec["params"].(map[string]any)["mcpServers"].([]any)
+			require.That(t, len(mcps) == 0, "AGY resume must keep mcpServers empty", rec)
+		case "session/prompt":
+			promptCount++
+		case "rev_reply":
+			require.That(t, rec["duplicate"] == false, "duplicate wire reply", rec)
+			if rec["method"] == "elicitation/create" {
+				switch rec["action"] {
+				case "decline":
+					declineCount++
+				case "cancel":
+					cancelCount++
+				}
+			}
+		}
+	}
+	require.That(t, initCount == 2 && newCount == 1 && resumeCount == 1 && promptCount == 8 && declineCount == 1 && cancelCount == 1, initCount, newCount, resumeCount, promptCount, declineCount, cancelCount)
 }

@@ -98,14 +98,31 @@ func TestCodexAsyncItemDoesNotRequestInput(t *testing.T) {
 func TestCodexUnsupportedInput(t *testing.T) {
 	const method = "item/tool/requestUserInput"
 	for name, body := range map[string]string{
-		"nonblocking": `"isBlocking":false,"questions":[{"id":"a","question":"Choose"}]`,
-		"secret":      `"isBlocking":true,"questions":[{"id":"a","question":"Choose","isSecret":true}]`,
+		"secret":          `"isBlocking":true,"questions":[{"id":"a","question":"Choose","isSecret":true}]`,
+		"empty":           `"isBlocking":true,"questions":[]`,
+		"dup_id":          `"isBlocking":true,"questions":[{"id":"a","question":"Q1"},{"id":"a","question":"Q2"}]`,
+		"control_in_text": `"isBlocking":true,"questions":[{"id":"a","question":"Bad\u0007bell"}]`,
+		"bidi_in_text":    `"isBlocking":true,"questions":[{"id":"a","question":"Bad\u202etext"}]`,
+		"dup_option":      `"isBlocking":true,"questions":[{"id":"a","question":"Q","options":[{"label":"x","description":""},{"label":"x","description":""}]}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			var p params
 			require.That(t, decodeRequest(method, json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item",`+body+`}`), &p), "decode")
 			_, err := ask(method, p, "")
 			require.That(t, err == unsupported, "unexpected input prompt")
+		})
+	}
+	// Default mode may send isBlocking:false or omit it, and ordinary questions
+	// may contain newlines or technical terms like "token" / "password".
+	for name, body := range map[string]string{
+		"nonblocking": `"isBlocking":false,"questions":[{"id":"auth","header":"Auth","question":"Line 1\nUse JWT access token or password auth?","isOther":true,"options":[{"label":"JWT token","description":"Stateless bearer token"}]}]`,
+		"omitted":     `"questions":[{"id":"q1","question":"Pick?"},{"id":"q2","question":"Why?"}]`,
+	} {
+		t.Run("accept_"+name, func(t *testing.T) {
+			var p params
+			require.That(t, decodeRequest(method, json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item",`+body+`}`), &p), "decode")
+			q, err := ask(method, p, "")
+			require.That(t, err == nil && q.userInput != nil, q, err)
 		})
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
+	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
@@ -23,10 +24,12 @@ var sensitive = regexp.MustCompile(`(?i)(password|passphrase|passwd|credential|a
 type fileScope struct{ summary string }
 
 type pendingDialog struct {
+	id         string // current public token in b.dialogs; guarded by mu
 	scope      *fileScope
 	answered   bool // guarded by mu; receipt grace replaces UI deadline after reply
 	req        *rpc.Request
 	q          question
+	form       *questionnaire.Form // non-nil for item/tool/requestUserInput; guarded by mu
 	turn, item string
 	deadline   time.Time
 	timer      *time.Timer
@@ -74,7 +77,7 @@ func decodeRequest(method string, raw json.RawMessage, p *params) bool {
 }
 
 func (q question) canApproveOnce() bool {
-	return q.method == "confirm" && q.mcp == nil || q.method == "select" && q.deny != "" && len(q.options) == 3
+	return q.mcp == nil && q.userInput == nil && (q.method == "confirm" || q.method == "select" && q.deny != "" && len(q.options) == 3)
 }
 
 func (b *binding) request(ev rpc.Event) bool {
@@ -100,7 +103,7 @@ func (b *binding) request(ev rpc.Event) bool {
 	if ms := p.AutoResolutionMS; ms != nil && *ms < uint64(ttl.Milliseconds()) {
 		ttl = time.Duration(*ms) * time.Millisecond
 	}
-	d := &pendingDialog{req: ev.Request, q: q, turn: p.TurnID, item: p.ItemID, deadline: ev.Request.ReceivedAt().Add(ttl), scope: scope}
+	d := &pendingDialog{id: id, req: ev.Request, q: q, turn: p.TurnID, item: p.ItemID, deadline: ev.Request.ReceivedAt().Add(ttl), scope: scope}
 	if b.ackCtx != nil {
 		good = good && b.ackCtx.Err() == nil
 		sendLimit, _ := b.ackCtx.Deadline()
@@ -113,14 +116,25 @@ func (b *binding) request(ev rpc.Event) bool {
 	}
 	remaining := time.Until(d.deadline)
 	good = good && remaining > 0 && d.req.Pending()
+	var promptEv driver.Event
 	if good {
+		timeoutMS := int((remaining + time.Millisecond - 1) / time.Millisecond)
+		if q.userInput != nil {
+			d.form = q.userInput.newForm()
+			promptEv = d.form.Prompt(id, d.turn, d.item, "", timeoutMS, false)
+		}
 		b.dialogs[id] = d
 		b.signal()
-		a := driver.Answer{Source: b.src, ID: id, TurnID: d.turn, ItemID: d.item, Cancelled: true}
 		d.timer = time.AfterFunc(remaining, func() {
+			b.mu.Lock()
+			curID := d.id
+			b.mu.Unlock()
+			if curID == "" {
+				return
+			}
 			ctx, cancel := ioctx()
 			defer cancel()
-			_ = b.Answer(ctx, a) // never an implicit grant
+			_ = b.Answer(ctx, driver.Answer{Source: b.src, ID: curID, TurnID: d.turn, ItemID: d.item, Cancelled: true}) // never an implicit grant
 		})
 	}
 	b.mu.Unlock()
@@ -132,6 +146,9 @@ func (b *binding) request(ev rpc.Event) bool {
 		// draining its tail, but never mask a partial write (ErrUnknown).
 		return e == nil || errors.Is(e, rpc.ErrStale) || e == rpc.ErrClosed && b.c.Err() == rpc.ErrClosed
 	}
+	if d.form != nil {
+		return b.publish(promptEv)
+	}
 	var approval string
 	if q.canApproveOnce() {
 		approval = strings.TrimSuffix(strings.TrimPrefix(ev.Method, "item/"), "/requestApproval")
@@ -142,6 +159,9 @@ func (b *binding) endDialog(id string, d *pendingDialog) bool {
 	b.mu.Lock()
 	d.timer.Stop()
 	delete(b.dialogs, id)
+	if d.id == id {
+		d.id = ""
+	}
 	b.replyGrace()
 	b.mu.Unlock()
 	return b.publish(driver.Event{Kind: driver.ApprovalEnded, ItemID: d.item, TurnID: d.turn, Dialog: &driver.Dialog{ID: id}})
@@ -169,9 +189,13 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	}
 	b.mu.Lock()
 	d := b.dialogs[a.ID]
+	isForm := d != nil && d.form != nil
 	b.mu.Unlock()
 	if d == nil || a.Source != b.src || d.turn != a.TurnID || d.item != a.ItemID {
 		return driver.ErrNotFound
+	}
+	if isForm {
+		return b.answerUserInput(ctx, a, d)
 	}
 	value, confirmed, cancelled := a.Value, a.Confirmed, a.Cancelled
 	q := d.q
@@ -189,11 +213,10 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	var invalid bool
 	switch q.method {
 	case "confirm":
-		invalid = value != nil || cancelled != (confirmed == nil)
+		invalid = value != nil || a.Answer != nil || a.Page != nil || cancelled != (confirmed == nil)
 		yes := !cancelled && confirmed != nil && *confirmed
 		if q.mcp != nil {
 			// Omit _meta entirely: neither session nor permanent trust.
-			invalid = invalid || a.Answer != nil || a.Page != nil
 			switch {
 			case yes:
 				result = map[string]any{"action": "accept", "content": map[string]any{}}
@@ -215,38 +238,21 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 			}
 			result = map[string]any{"decision": dec}
 		}
-	case "input", "select":
-		invalid = confirmed != nil || cancelled != (value == nil)
-		if q.deny != "" {
-			// Only commandApproval constructs these server-side choices.
-			// A timeout or cancellation can only send the native denial.
-			decision := q.deny
-			if !invalid && !cancelled {
-				switch slices.Index(q.options, *value) {
-				case 0: // deny
-				case 1:
-					decision = "accept"
-				case 2:
-					decision = "acceptForSession"
-				default:
-					invalid = true
-				}
-			}
-			result = map[string]any{"decision": decision}
-			break
-		}
-		answers := map[string]any{}
+	case "select":
+		invalid = confirmed != nil || a.Answer != nil || a.Page != nil || cancelled != (value == nil) || q.deny == ""
+		decision := q.deny
 		if !invalid && !cancelled {
-			switch {
-			case q.method == "select" && !slices.Contains(q.options, *value):
-				invalid = true
-			case len(*value) > 8192:
-				invalid = true
+			switch slices.Index(q.options, *value) {
+			case 0: // deny
+			case 1:
+				decision = "accept"
+			case 2:
+				decision = "acceptForSession"
 			default:
-				answers[q.key] = map[string]any{"answers": []string{*value}}
+				invalid = true
 			}
 		}
-		result = map[string]any{"answers": answers}
+		result = map[string]any{"decision": decision}
 	default:
 		invalid = true
 	}
@@ -266,6 +272,66 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		}
 		return driver.ErrNotFound
 	}
+	return b.writeDialogReply(ctx, a, d, result, cancelled, (d.scope != nil || q.mcp != nil) && !cancelled && confirmed != nil && *confirmed, current)
+}
+
+func (b *binding) answerUserInput(ctx context.Context, a driver.Answer, d *pendingDialog) error {
+	cancelled := a.Cancelled
+	current := func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return !b.closed && b.dialogs[a.ID] == d && (cancelled ||
+			!b.unknown && b.active == d.turn && time.Now().Before(d.deadline))
+	}
+	b.mu.Lock()
+	if b.closed || b.dialogs[a.ID] != d {
+		b.mu.Unlock()
+		return driver.ErrNotFound
+	}
+	if !cancelled && (b.unknown || b.active != d.turn || !time.Now().Before(d.deadline)) {
+		b.mu.Unlock()
+		return driver.ErrNotFound
+	}
+	if err := d.form.Validate(&a); err != nil {
+		pending := d.req.Pending()
+		b.mu.Unlock()
+		if pending {
+			return errors.Join(driver.ErrAnswerNotWritten, unsupported)
+		}
+		return driver.ErrNotFound
+	}
+	step, answers := d.form.Advance(&a)
+	switch step {
+	case questionnaire.StepContinue, questionnaire.StepFreeText:
+		remaining := time.Until(d.deadline)
+		if remaining <= 0 || !d.req.Pending() {
+			b.mu.Unlock()
+			return driver.ErrNotFound
+		}
+		oldID := a.ID
+		nextID := rand.Text()
+		delete(b.dialogs, oldID)
+		d.id = nextID
+		b.dialogs[nextID] = d
+		nextEv := d.form.Prompt(nextID, d.turn, d.item, "", int((remaining+time.Millisecond-1)/time.Millisecond), step == questionnaire.StepFreeText)
+		endEv := driver.Event{Kind: driver.ApprovalEnded, TurnID: d.turn, ItemID: d.item, Dialog: &driver.Dialog{ID: oldID}}
+		b.queueDialogEventsLocked(endEv, nextEv)
+		b.mu.Unlock()
+		return nil
+	}
+	spec := d.q.userInput
+	b.mu.Unlock()
+
+	var result map[string]any
+	if step == questionnaire.StepCancel {
+		result = map[string]any{"answers": map[string]any{}}
+	} else {
+		result = map[string]any{"answers": spec.encodeAnswers(answers)}
+	}
+	return b.writeDialogReply(ctx, a, d, result, cancelled, false, current)
+}
+
+func (b *binding) writeDialogReply(ctx context.Context, a driver.Answer, d *pendingDialog, result any, cancelled, fenced bool, current func() bool) error {
 	// Keep the native deadline through the event fence, write gate and
 	// actual pipe write. The expiry handler still needs to send a denial.
 	if !cancelled {
@@ -288,8 +354,8 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		return nil
 	}
 	var e error
-	if (d.scope != nil || q.mcp != nil) && !cancelled && confirmed != nil && *confirmed {
-		if call := q.mcp; call != nil {
+	if fenced {
+		if call := d.q.mcp; call != nil {
 			b.mu.Lock()
 			if call.accepting != nil {
 				b.mu.Unlock()
@@ -338,8 +404,8 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		return errors.Join(driver.ErrDeliveryUnknown, e)
 	}
 	b.mu.Lock()
-	if q.mcp != nil {
-		q.mcp.approved = !cancelled && confirmed != nil && *confirmed
+	if d.q.mcp != nil {
+		d.q.mcp.approved = fenced
 	}
 	d.answered = true
 	b.replyGrace()

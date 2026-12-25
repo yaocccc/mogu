@@ -206,8 +206,9 @@ func TestPiMCPMultiSelect(t *testing.T) {
 	w.snapshot(h)
 	w.turn(i, "/controller-hold")
 	cs := piMCP(t, f, pidOf(t, i)).connect(t)
-	const batch = `[{"label":"Places","question":"Which?","options":["A, B","C","D","C\u200d"],"multiSelect":true}]`
-	done := askPi(t.Context(), cs, batch)
+	// Single-question multi-select submits directly without a review step.
+	const single = `[{"label":"Places","question":"Which?","options":["A, B","C","D","C\u200d"],"multiSelect":true}]`
+	done := askPi(t.Context(), cs, single)
 	d := w.singleRouteDialog(h, 3*time.Second)
 	form := d.Questionnaire
 	require.That(t, form != nil && form.Active == 0 && len(form.Questions) == 1 && form.Questions[0].Label == "Places" && form.Questions[0].MultiSelect && len(form.Questions[0].Options) == 4, d)
@@ -216,12 +217,26 @@ func TestPiMCPMultiSelect(t *testing.T) {
 		p.Answer = &view.QuestionAnswer{Choices: invalid}
 		w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, p)
 	}
+	p.Page = new(1)
+	p.Answer = nil
+	w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, p)
+	p.Page = nil
 	p.Answer = &view.QuestionAnswer{Choices: []string{"C", "A, B", d.Options[3]}, Custom: []string{"custom", "another"}}
 	p.Value = new("D")
 	w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, p)
 	p.Value = nil
 	w.call(proto.MethodSessionDialog, p, nil)
-	send := reviewQuestion(t, w, h, "A, B", "C", "custom", "another")
+	checkAsk(t, done, "{\"answers\":[[\"A, B\",\"C\",\"C\u200d\",\"custom\",\"another\"]],\"cancelled\":false}")
+
+	// Multi-question with multi-select preserves saved choices across review/edit.
+	const batch = `[{"label":"Places","question":"Which?","options":["A, B","C","D","C\u200d"],"multiSelect":true},{"question":"Why?"}]`
+	done = askPi(t.Context(), cs, batch)
+	d = w.singleRouteDialog(h, 3*time.Second)
+	p = proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Answer: &view.QuestionAnswer{Choices: []string{"C", "A, B", d.Options[3]}, Custom: []string{"custom", "another"}}}
+	w.call(proto.MethodSessionDialog, p, nil)
+	d2 := w.singleRouteDialog(h, 3*time.Second)
+	w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: h, Dialog: d2.ID, BindingEpoch: &d2.BindingEpoch, Value: new("because")}, nil)
+	send := reviewQuestion(t, w, h, "A, B", "C", "custom", "another", "because")
 	edit := send
 	edit.Value, edit.Page = nil, new(0)
 	w.call(proto.MethodSessionDialog, edit, nil)
@@ -230,16 +245,14 @@ func TestPiMCPMultiSelect(t *testing.T) {
 	saved := reopened.Questionnaire.Questions[0].Answer
 	require.That(t, saved != nil && slices.Equal(saved.Choices, []string{"A, B", "C", d.Options[3]}) && slices.Equal(saved.Custom, p.Answer.Custom), "lost saved choices on edit", saved)
 	w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: h, Dialog: reopened.ID, BindingEpoch: &reopened.BindingEpoch, Answer: saved}, nil)
-	send = reviewQuestion(t, w, h, "custom")
+	send = reviewQuestion(t, w, h, "custom", "because")
 	w.call(proto.MethodSessionDialog, send, nil)
-	checkAsk(t, done, "{\"answers\":[[\"A, B\",\"C\",\"C\u200d\",\"custom\",\"another\"]],\"cancelled\":false}")
+	checkAsk(t, done, "{\"answers\":[[\"A, B\",\"C\",\"C\u200d\",\"custom\",\"another\"],\"because\"],\"cancelled\":false}")
 
-	done = askPi(t.Context(), cs, batch)
+	// Cancelling a single-question prompt discards immediately.
+	done = askPi(t.Context(), cs, single)
 	d = w.singleRouteDialog(h, 3*time.Second)
-	w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: new("D")}, nil)
-	cancel := reviewQuestion(t, w, h, "D")
-	cancel.Value, cancel.Cancelled = nil, true
-	w.call(proto.MethodSessionDialog, cancel, nil)
+	w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Cancelled: true}, nil)
 	checkAsk(t, done, `{"cancelled":true}`)
 }
 
@@ -309,7 +322,6 @@ func TestPiMCPWithdrawal(t *testing.T) {
 	first.unauthorized(t, second.endpoint)
 	require.That(t, w.singleRouteDialog(j.Session, 3*time.Second).ID == b.ID, "interrupted the other writer")
 	w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: j.Session, Dialog: b.ID, BindingEpoch: &b.BindingEpoch, Value: new("only B")}, nil)
-	w.call(proto.MethodSessionDialog, reviewQuestion(t, w, j.Session, "only B"), nil)
 	checkAsk(t, other, `{"answers":["only B"],"cancelled":false}`)
 }
 
@@ -319,10 +331,12 @@ func TestPiMCPBrokenStreamWithdrawsReview(t *testing.T) {
 	i := w.create()
 	w.snapshot(i.Session)
 	w.turn(i, "/controller-hold")
-	done := askPi(t.Context(), piMCP(t, f, pidOf(t, i)).connect(t), `[{"question":"Proceed?"}]`)
+	done := askPi(t.Context(), piMCP(t, f, pidOf(t, i)).connect(t), `[{"question":"Proceed?"},{"question":"Reason?"}]`)
 	d := w.singleRouteDialog(i.Session, 3*time.Second)
 	w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Value: new("yes")}, nil)
-	send := reviewQuestion(t, w, i.Session, "yes")
+	d2 := w.singleRouteDialog(i.Session, 3*time.Second)
+	w.call(proto.MethodSessionDialog, proto.DialogResponse{Session: i.Session, Dialog: d2.ID, BindingEpoch: &d2.BindingEpoch, Value: new("ready")}, nil)
+	send := reviewQuestion(t, w, i.Session, "yes", "ready")
 	f.control(t, i, `{"type":"session_info_changed","name":42}`)
 	w.until(i.Session, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 0 })
 	w.fails(proto.CodeNotFound, proto.MethodSessionDialog, send)
@@ -406,10 +420,8 @@ func TestPiMCPCorrectOversizedAnswer(t *testing.T) {
 	}
 	answer(strings.Repeat("a", 17000))
 	d := w.singleRouteDialog(i.Session, 3*time.Second)
-	require.That(t, strings.Contains(d.Message, "8192") && !slices.Contains(d.Options, "Confirm and send"), d.Title)
-	answer("Edit answer 1")
+	require.That(t, d.Questionnaire != nil && d.Questionnaire.Active == 0 && strings.Contains(d.Questionnaire.Problem, "8192") && strings.Contains(d.Message, "8192"), d)
 	answer("short")
-	w.call(proto.MethodSessionDialog, reviewQuestion(t, w, i.Session, "short"), nil)
 	checkAsk(t, done, `{"answers":["short"],"cancelled":false}`)
 }
 

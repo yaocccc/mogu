@@ -84,11 +84,15 @@ describe('inline dialogs', () => {
 
   it('restores the questionnaire tabs, checks and custom entries, and submits only from review', async () => {
     const { host, sock, open, patchMeta, reply } = await setup()
-    const questions = [{ label: 'Pets', question: 'Which pets?', options: ['cat', 'dog'], multiSelect: true, answer: { choices: ['dog'], custom: ['owl'] } }]
+    const questions = [
+      { label: 'Pets', question: 'Which pets?', options: ['cat', 'dog'], optionDescriptions: ['Feline', 'Canine'], multiSelect: true, answer: { choices: ['dog'], custom: ['owl'] } },
+      { label: 'Notes', question: 'Extra notes?', optional: true },
+    ]
     const form = { ...fruit, questionnaire: { questions, active: 0 } }
     await open('h1', [form])
     const get = (id: string) => host.get(`[data-testid="${id}"]`)
     expect(get('quest-tab-0').text()).toContain('Pets')
+    expect(get('quest-row-0').text()).toContain('Feline')
     expect(get('quest-row-1').attributes('aria-selected')).toBe('true')
     expect(get('quest-row-2').text()).toContain('owl')
     await get('quest-row-1').trigger('click')
@@ -99,15 +103,148 @@ describe('inline dialogs', () => {
     expect(sock().sent.filter(f => f.method === 'session.dialog')).toHaveLength(0)
     await get('quest-submit').trigger('click')
     const saved = await reply('session.dialog', {})
-    expect(saved.params).toEqual({session: 'h1', dialog: 'd1', answer: { choices: ['cat'], custom: ['owl', 'fox'] }})
-    const review = { ...fruit, id: 'review', options: ['Edit', 'Send'], questionnaire: { questions, active: 1, submit: 'Send' } }
+    expect(saved.params).toEqual({ session: 'h1', dialog: 'd1', answer: { choices: ['cat'], custom: ['owl', 'fox'] } })
+    const review = { ...fruit, id: 'review', options: ['Edit 1', 'Edit 2', 'Send'], questionnaire: { questions, active: 2, submit: 'Send' } }
     await patchMeta('h1', 2, [review])
     expect(get('review-row-0').text()).toContain('owl')
+    expect(get('review-row-1').text()).toContain('skipped (optional)')
     await get('review-row-0').trigger('click')
     expect((await reply('session.dialog', {})).params).toEqual({ session: 'h1', dialog: 'review', page: 0 })
-    await patchMeta('h1', 3, [{ ...review, id:'new-review' }])
+    await patchMeta('h1', 3, [{ ...review, id: 'new-review' }])
     await get('quest-submit').trigger('click')
     expect((await reply('session.dialog', {})).params).toEqual({ session: 'h1', dialog: 'new-review', value: 'Send' })
+  })
+
+  it('hides tabs and custom input on single-question strict enum and supports skipping optional questions', async () => {
+    const { host, open, patchMeta, reply } = await setup()
+    await open('h1', [{
+      ...fruit,
+      questionnaire: {
+        active: 0,
+        problem: 'Pick a valid option',
+        questions: [{
+          label: 'Engine',
+          question: 'Pick engine?',
+          options: ['PostgreSQL', 'SQLite'],
+          optionDescriptions: ['Relational SQL', 'Embedded file'],
+          noCustom: true,
+        }],
+      },
+    }])
+    expect(host.findAll('[role="tab"]')).toHaveLength(0)
+    expect(host.findAll('[role="option"]')).toHaveLength(2)
+    expect(host.get('[data-testid="quest-problem"]').text()).toContain('Pick a valid option')
+    expect(host.get('[data-testid="quest-row-0"]').text()).toContain('Relational SQL')
+    await host.get('[data-testid="quest-row-1"]').trigger('click')
+    expect((await reply('session.dialog', {})).params).toEqual({ session: 'h1', dialog: 'd1', answer: { choices: ['SQLite'] } })
+
+    await patchMeta('h1', 2, [{
+      ...fruit,
+      id: 'opt',
+      method: 'input',
+      questionnaire: {
+        active: 0,
+        questions: [{ question: 'Optional comment?', optional: true }],
+      },
+    }])
+    await host.get('[data-testid="quest-skip"]').trigger('click')
+    expect((await reply('session.dialog', {})).params).toEqual({ session: 'h1', dialog: 'opt', answer: {} })
+  })
+
+  it('highlights and focuses default/saved single-choice answers, keeps Esc non-destructive in input, and labels multi-select Add clearly', async () => {
+    const { host, sock, open, patchMeta, reply } = await setup()
+    // 1. Boolean default:false highlights & focuses No (index 1), not Yes (index 0).
+    await open('h1', [{
+      ...fruit,
+      id: 'bool-default',
+      options: ['Yes', 'No'],
+      questionnaire: {
+        active: 0,
+        questions: [{
+          label: 'Copy',
+          question: 'Copy current data?',
+          options: ['Yes', 'No'],
+          noCustom: true,
+          answer: { choices: ['No'] },
+        }],
+      },
+    }])
+    await new Promise((r) => requestAnimationFrame(r))
+    expect(host.get('[data-testid="quest-row-1"]').classes()).toContain('border-accent')
+    expect(host.get('[data-testid="quest-row-0"]').classes()).not.toContain('border-accent')
+    expect(document.activeElement).toBe(host.get('[data-testid="quest-row-1"]').element)
+    await host.get('[data-testid="quest-row-1"]').trigger('click')
+    expect((await reply('session.dialog', {})).params).toEqual({ session: 'h1', dialog: 'bool-default', answer: { choices: ['No'] } })
+
+    // 2. Returning to edit a saved non-first option or custom answer highlights that exact row.
+    await patchMeta('h1', 2, [{
+      ...fruit,
+      id: 'edit-custom',
+      options: ['alpha', 'beta', 'Other…'],
+      questionnaire: {
+        message: '仅针对预发布数据库',
+        active: 0,
+        questions: [
+          { label: 'First', question: 'Pick?', options: ['alpha', 'beta'], answer: { custom: ['gamma'] } },
+          { label: 'Second', question: 'Reason?' },
+        ],
+      },
+    }])
+    expect(host.get('[data-testid="quest-message"]').text()).toBe('仅针对预发布数据库')
+    expect(host.get('[data-testid="quest-row-2"]').classes()).toContain('border-accent')
+
+    // 3. Multi-question pure-text Q2: pressing Esc in input exits editing instead of cancelling the whole questionnaire.
+    await patchMeta('h1', 3, [{
+      ...fruit,
+      id: 'multi-text',
+      method: 'input',
+      questionnaire: {
+        active: 1,
+        questions: [
+          { label: 'First', question: 'Pick?', options: ['alpha', 'beta'], answer: { choices: ['alpha'] } },
+          { label: 'Notes', question: 'Any notes?' },
+        ],
+      },
+    }])
+    const sentBeforeEsc = sock().sent.length
+    await host.get('[data-testid="quest-input"]').trigger('keydown', { key: 'Escape' })
+    await nextTick()
+    expect(sock().sent.length).toBe(sentBeforeEsc)
+    expect(host.find('[data-testid="quest-input"]').exists()).toBe(false)
+    // Pressing ArrowLeft now navigates back to Q1 without discarding saved answers.
+    await host.get('[data-testid="questionnaire"]').trigger('keydown', { key: 'ArrowLeft' })
+    expect((await reply('session.dialog', {})).params).toEqual({ session: 'h1', dialog: 'multi-text', page: 0 })
+
+    // Explicit second Escape (outside edit mode) cancels the questionnaire cleanly.
+    await patchMeta('h1', 4, [{
+      ...fruit,
+      id: 'multi-text-cancel',
+      method: 'input',
+      questionnaire: {
+        active: 1,
+        questions: [
+          { label: 'First', question: 'Pick?', options: ['alpha', 'beta'], answer: { choices: ['alpha'] } },
+          { label: 'Notes', question: 'Any notes?' },
+        ],
+      },
+    }])
+    await host.get('[data-testid="quest-input"]').trigger('keydown', { key: 'Escape' })
+    await nextTick()
+    await host.get('[data-testid="questionnaire"]').trigger('keydown', { key: 'Escape' })
+    expect((await reply('session.dialog', {})).params).toEqual({ session: 'h1', dialog: 'multi-text-cancel', cancelled: true })
+
+    // 4. Single-question multi-select custom input button says Add/添加, not Submit/提交.
+    await patchMeta('h1', 5, [{
+      ...fruit,
+      id: 'single-multi',
+      questionnaire: {
+        active: 0,
+        questions: [{ question: 'Tags?', options: ['a', 'b'], multiSelect: true }],
+      },
+    }])
+    await host.get('[data-testid="quest-row-2"]').trigger('click')
+    const formSubmit = host.get('[data-testid="quest-input"]').element.closest('form')!.querySelector('button[type="submit"]')!
+    expect(formSubmit.textContent?.trim()).toMatch(/^(Add|添加)$/)
   })
 
   it('lists the active session\'s dialogs oldest first, as cards without a backdrop', async () => {
