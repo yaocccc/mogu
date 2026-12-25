@@ -26,7 +26,7 @@ func TestNestedWorkingUsage(t *testing.T) {
 				var s State
 				for _, raw := range events {
 					if mode == "live" {
-						s.ApplyRecord(ActorRecord{Raw: []byte(raw)}, &w, time.Time{}, nil)
+						s.ApplyRecord(ActorRecord{Raw: []byte(raw)}, &w, time.Time{})
 					} else {
 						w.Apply([]byte(raw), time.Time{})
 					}

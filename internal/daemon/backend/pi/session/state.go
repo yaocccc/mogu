@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/native"
-	shared "github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/maputil"
 )
 
@@ -66,7 +65,7 @@ type entry struct {
 	Type, ID      string
 	ParentID      *string `json:"parentId"`
 	Message       json.RawMessage
-	preview       *previewMessage // cold files only; dropped before caching the path
+	preview       *previewMessage // cold files only; cleared during preview metadata pass
 	Summary, Name string
 	// Tool ownership is independent of the native parentId branch link.
 	ParentToolCallID string `json:"parentToolCallId,omitempty"`
@@ -202,8 +201,6 @@ func (s *State) endRun() {
 	}
 	s.runActive, s.Busy, s.Compacting = false, false, false
 	s.active = ""
-	s.tailBase, s.tailBusy = nil, false
-	s.tailTool = toolFields{}
 	s.streamText = nil
 }
 
@@ -231,7 +228,7 @@ func (s *State) applyState(v stateFields) {
 		s.MessageCount = 0
 	}
 	if s.ID != v.SessionID || s.File != v.SessionFile {
-		s.entriesCache = nil
+		s.explicitLeaf = false
 	}
 	s.ID = v.SessionID
 	s.File = v.SessionFile
@@ -281,19 +278,15 @@ func (s *State) LoadEntries(raw json.RawMessage) error {
 	if len(raw) == 0 {
 		return nil // Absent history leaves the current snapshot intact.
 	}
-	parsed, err := s.parsedSnapshot(raw)
+	parsed, err := parsedSnapshot(raw, s.ID)
 	if err != nil {
 		return err
 	}
-	// Parsing is the only fallible step. A synchronous load can reconcile
-	// directly with this owner's projection, without a detached round trip.
 	s.loadParsedEntries(parsed)
 	return nil
 }
 
-// Reconcile a parsed snapshot with a detached preparation or the live
-// owner.
-func (s *State) loadParsedEntries(parsed *snapshotCache) {
+func (s *State) loadParsedEntries(parsed *parsedBranch) {
 	leaf, path, seen := parsed.leaf, parsed.path, parsed.pathIDs
 	branchChanged := s.leaf != "" && leaf != s.leaf && !seen[s.leaf]
 	// Only pending messages need content aliases. Persisted messages
@@ -336,31 +329,21 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 	next := slices.Grow([]record(nil), len(parsed.messages))
 	var persistedTools map[string]bool
 	usedAliases := map[string]bool{}
-	// An unchanged prefix already has the right order. Only an actual
-	// move (or a projected subrange) needs a second index of the records.
-	var previousRecords map[string]*record
-	previousAt := func(i int, id string) *record {
-		if i < len(s.records) && s.records[i].entryID == id {
-			return &s.records[i]
-		}
-		if len(s.records) == 0 || s.pathIDs != nil && !s.pathIDs[id] {
-			return nil
-		}
-		if previousRecords == nil {
-			previousRecords = make(map[string]*record, len(s.records))
-			for i := range s.records {
-				previousRecords[s.records[i].entryID] = &s.records[i]
+	var prevIDs map[string]string
+	if len(s.records) > 0 {
+		prevIDs = make(map[string]string, len(s.records))
+		for _, r := range s.records {
+			if r.entryID != "" && r.id != "" {
+				prevIDs[r.entryID] = r.id
 			}
 		}
-		return previousRecords[id]
 	}
 	for _, e := range slices.Backward(path) {
 		switch e.Type {
 		case "message":
-			cached := parsed.messages[e.ID]
-			m, k := cached.message, cached.key
-			// The cache keys only the inner message. An envelope-only owner
-			// must not reuse an untagged projection or its live alias.
+			decoded := parsed.messages[e.ID]
+			m, k := decoded.message, decoded.key
+			// An envelope-only owner must not reuse an untagged projection or its live alias.
 			if m.inheritOwner(e.ParentToolCallID) {
 				k = keyOf(m)
 			}
@@ -372,11 +355,10 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 					k = keyOf(m) // Fallback details belong to this reconciliation only.
 				}
 			}
-			previous := previousAt(len(next), e.ID)
 			id := s.aliases[k]
 			delete(s.aliases, k)
-			if previous != nil && previous.id != "" {
-				id = previous.id
+			if prev := prevIDs[e.ID]; prev != "" {
+				id = prev
 			}
 			// Reserve all native IDs before assigning a single alias. An
 			// earlier message must not take a later entry's fallback ID.
@@ -386,11 +368,8 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 				usedAliases[id] = true
 			}
 			r := record{id: id, entryID: e.ID, key: k, msg: m}
-			if id == e.ID && k == cached.key {
-				r.projection = cached.projection
-			}
-			if r.projection == nil && previous != nil && previous.id == id && previous.key == k {
-				r.projection = previous.projection
+			if id == e.ID && k == decoded.key {
+				r.projection = decoded.projection
 			}
 			next = append(next, r)
 		case "compaction":
@@ -422,7 +401,7 @@ func (s *State) loadParsedEntries(parsed *snapshotCache) {
 	s.live = remaining
 	s.records, s.persistedTools = next, persistedTools
 	s.leaf = leaf
-	s.entriesCache = parsed
+	s.explicitLeaf = parsed.explicit && (parsed.id == "" || parsed.id == s.ID)
 	s.project()
 }
 
@@ -511,12 +490,9 @@ func (u assistantUpdate) final() (json.RawMessage, bool) {
 	return u.Message, u.Type == "done"
 }
 
-type ItemChange = shared.ItemChange
-
 // ApplyRecord feeds both the transcript and working-usage projections for a
-// single live event. It may update the last item in owned, the actor's private
-// current projection; pass nil if any reader retains this slice.
-func (s *State) ApplyRecord(record ActorRecord, working *WorkingState, now time.Time, owned []Item) (refresh bool, change ItemChange) {
+// single live event.
+func (s *State) ApplyRecord(record ActorRecord, working *WorkingState, now time.Time) bool {
 	var e event
 	if live := record.Decoded; live != nil {
 		e = live.event
@@ -525,38 +501,20 @@ func (s *State) ApplyRecord(record ActorRecord, working *WorkingState, now time.
 		if working != nil {
 			working.Apply(record.Raw, now)
 		}
-		return false, ItemChange{}
+		return false
 	}
 	if working != nil {
 		working.apply(e, now)
 	}
 	if e.ParentToolCallID != "" && (e.Type == "message_start" || e.Type == "message_update" || e.Type == "message_end") {
-		return false, ItemChange{}
+		return false
 	}
 	s.init()
-	u := e.AssistantMessageEvent
-	if e.Type == "message_update" && (len(e.Message) == 0 || string(e.Message) == "null") && u.delta() {
-		if s.appendTailDelta(u, owned, &change) {
-			return false, change
-		}
-		if s.updateBlock(u) {
-			s.project()
-		}
-		return false, ItemChange{}
-	}
-	tail := s.runningToolTail(owned)
-	if tail != nil && (e.Type != "tool_execution_update" || e.ParentToolCallID != "" || e.ToolCallID != tail.ToolID) {
-		tail = nil
-	}
 	dirty, refresh := s.applyEvent(e)
 	if dirty {
-		if tail != nil {
-			change = s.updateToolTail(tail)
-		} else {
-			s.project()
-		}
+		s.project()
 	}
-	return refresh, change
+	return refresh
 }
 
 func (s *State) applyEvent(e event) (dirty, refresh bool) {
@@ -855,7 +813,6 @@ func (s *State) project() {
 		})
 	}
 	appendRecords(s.live)
-	s.tailTool = toolFields{}
 	// Overlay authoritative live tool output without losing persisted arguments.
 	for id, at := range toolIndex {
 		t := toolState{items[at.index], at.fields}
@@ -875,9 +832,6 @@ func (s *State) project() {
 		}
 		t.estimate()
 		items[at.index] = t.Item
-		if at.index == len(items)-1 && t.Running {
-			s.tailTool = t.toolFields
-		}
 	}
 	// A start may precede the assistant snapshot. Preserve arrival order.
 	for _, id := range s.toolIDs {
@@ -890,10 +844,6 @@ func (s *State) project() {
 	}
 	s.Items = items
 	s.MessageCount = messageIndex
-	s.tailBase, s.tailBusy = nil, false
-	if len(items) != 0 && (s.active != "" || items[len(items)-1].Running) {
-		s.tailBase, s.tailBusy = &items[0], s.Busy
-	}
 }
 
 // messageJSON retains the wire fields without recursively calling MarshalJSON.

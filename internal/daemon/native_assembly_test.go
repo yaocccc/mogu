@@ -97,8 +97,8 @@ func newPiToolActor(u *toolUsage) (pisession.State, pisession.WorkingState) {
 	return pisession.State{}, pisession.WorkingState{Active: true, Extensions: u}
 }
 
-func applyPiRaw(s *pisession.State, raw json.RawMessage, w *pisession.WorkingState, now time.Time, owned []pisession.Item) (bool, pisession.ItemChange) {
-	return s.ApplyRecord(pisession.ActorRecord{Raw: raw}, w, now, owned)
+func applyPiRaw(s *pisession.State, raw json.RawMessage, w *pisession.WorkingState, now time.Time) bool {
+	return s.ApplyRecord(pisession.ActorRecord{Raw: raw}, w, now)
 }
 
 func decodePiActorEvent(data string) (pirpc.Event, pisession.ActorRecord, bool) {
@@ -141,7 +141,7 @@ func checkToolUsageActorAndReplay(t *testing.T) func(string, float64, float64) {
 		t.Helper()
 		_, record, ok := decodePiActorEvent(raw)
 		require.That(t, ok, raw)
-		actor.ApplyRecord(record, &live, now, nil)
+		actor.ApplyRecord(record, &live, now)
 		replay.Apply(json.RawMessage(raw), now)
 		for _, state := range []*pisession.WorkingState{&live, &replay} {
 			w := state.View()

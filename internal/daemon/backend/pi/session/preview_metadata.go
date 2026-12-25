@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"os"
@@ -54,59 +53,20 @@ type previewMessage struct {
 	tokens           *int
 }
 
-// borrowRaw aliases slices directly into an already-owned message buffer
-// without copying large payloads, falling back to a clone if the parent buffer
-// is significantly larger (to avoid pinning dead bytes).
-type borrowRaw struct {
-	parentLen int
-	dst       *json.RawMessage
-}
-
-func (b *borrowRaw) UnmarshalJSON(raw []byte) error {
-	if b.parentLen <= len(raw)+4096 {
-		*b.dst = raw
-	} else {
-		*b.dst = bytes.Clone(raw)
-	}
-	return nil
-}
-
 // The optional fields share the transcript decode on the active branch.
 // A malformed optional field must never hide otherwise readable history.
 func (e *entry) decodeMessage(m *message) error {
-	n := len(e.Message)
 	if p := e.preview; p != nil {
 		if json.Unmarshal(e.Message, &struct {
 			*message
 			*previewFields
-			Content   borrowRaw `json:"content"`
-			Details   borrowRaw `json:"details,omitempty"`
-			Timestamp borrowRaw `json:"timestamp"`
-			Usage     borrowRaw `json:"usage,omitempty"`
-		}{
-			message:       m,
-			previewFields: &p.previewFields,
-			Content:       borrowRaw{parentLen: n, dst: &m.Content},
-			Details:       borrowRaw{parentLen: n, dst: &m.Details},
-			Timestamp:     borrowRaw{parentLen: n, dst: &m.Timestamp},
-			Usage:         borrowRaw{parentLen: n, dst: &p.Usage},
-		}) == nil {
+		}{m, &p.previewFields}) == nil {
 			return nil
 		}
 		*m = message{}
 		e.preview = nil
 	}
-	return json.Unmarshal(e.Message, &struct {
-		*message
-		Content   borrowRaw `json:"content"`
-		Details   borrowRaw `json:"details,omitempty"`
-		Timestamp borrowRaw `json:"timestamp"`
-	}{
-		message:   m,
-		Content:   borrowRaw{parentLen: n, dst: &m.Content},
-		Details:   borrowRaw{parentLen: n, dst: &m.Details},
-		Timestamp: borrowRaw{parentLen: n, dst: &m.Timestamp},
-	})
+	return json.Unmarshal(e.Message, m)
 }
 
 func (p *previewMetadata) addUsage(raw json.RawMessage, required bool) *int {
@@ -156,7 +116,7 @@ func BlankSessionThinking(path string) (string, error) {
 		return "", err
 	}
 	// Validate the entire branch without building display items or measuring tokens.
-	branch, err := new(State).snapshotFromEntries(history.entries, history.leaf, false)
+	branch, err := snapshotFromEntries(history.entries, history.leaf, false)
 	if err != nil {
 		return "", err
 	}
@@ -174,7 +134,7 @@ func BlankSessionThinking(path string) (string, error) {
 	return level, nil
 }
 
-func preparePreviewMetadata(entries []entry, branch *snapshotCache) *previewMetadata {
+func preparePreviewMetadata(entries []entry, branch *parsedBranch) *previewMetadata {
 	out := &previewMetadata{stats: Stats{HasCost: true}}
 	// Native totals cover every persisted entry, including other branches.
 	for _, e := range entries {
@@ -188,7 +148,7 @@ func preparePreviewMetadata(entries []entry, branch *snapshotCache) *previewMeta
 				continue
 			} // authenticated spans retain settings only
 			if m.Role == "" {
-				// Inactive branches and cache hits need only a narrow summary.
+				// Inactive branches need only a narrow summary.
 				*m = previewMessage{}
 				if json.Unmarshal(e.Message, m) != nil {
 					m.Role = ""

@@ -44,9 +44,9 @@ func TestPrepareFileMatchesEnvelopePreview(t *testing.T) {
 			base := State{File: path, ID: "existing", Busy: true}
 			header, raw, err := readPreview(path, "", nil)
 			require.NoError(t, err)
-			old, err := base.SnapshotPreparation().Prepare(nil, raw, nil)
+			old, err := (SnapshotPreparation{}).Prepare(nil, raw, nil)
 			require.NoError(t, err)
-			gotHeader, got, err := base.SnapshotPreparation().PrepareFile(path)
+			gotHeader, got, err := (SnapshotPreparation{}).PrepareFile(path)
 			require.NoError(t, err)
 			require.That(t, reflect.DeepEqual(gotHeader, header), "header changed")
 			oldState, newState := base, base
@@ -59,12 +59,12 @@ func TestPrepareFileMatchesEnvelopePreview(t *testing.T) {
 			a, _ := json.Marshal(oldState)
 			b, _ := json.Marshal(newState)
 			require.Thatf(t, string(a) == string(b), "projected state differs:\nold=%s\nnew=%s", a, b)
-			a, _ = json.Marshal(old.path)
-			b, _ = json.Marshal(got.path)
-			require.That(t, string(a) == string(b) && old.state.leaf == got.state.leaf && reflect.DeepEqual(old.state.pathIDs, got.state.pathIDs), "active branch or metadata changed")
-			require.That(t, len(old.state.records) == len(got.state.records), "record count changed")
-			for i, r := range old.state.records {
-				require.That(t, r.key == got.state.records[i].key, "stable message key changed")
+			a, _ = json.Marshal(old.parsed.path)
+			b, _ = json.Marshal(got.parsed.path)
+			require.That(t, string(a) == string(b) && oldState.leaf == newState.leaf && reflect.DeepEqual(oldState.pathIDs, newState.pathIDs), "active branch or metadata changed")
+			require.That(t, len(oldState.records) == len(newState.records), "record count changed")
+			for i, r := range oldState.records {
+				require.That(t, r.key == newState.records[i].key, "stable message key changed")
 			}
 			after, err := os.ReadFile(path)
 			require.That(t, err == nil && string(after) == string(contents), "preview changed file")
@@ -91,8 +91,7 @@ func TestPrepareFileRejectsInvalidHistory(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "history.jsonl")
 			require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
-			var s State
-			if _, prepared, err := s.SnapshotPreparation().PrepareFile(path); err == nil || prepared != nil {
+			if _, prepared, err := (SnapshotPreparation{}).PrepareFile(path); err == nil || prepared != nil {
 				t.Fatal("invalid file yielded a snapshot")
 			}
 			if _, err := BlankSessionThinking(path); err == nil {
@@ -183,12 +182,12 @@ func BenchmarkPrepareFileLargeHistory(b *testing.B) {
 				var prepared *PreparedSnapshot
 				var err error
 				if mode == "native" {
-					_, prepared, err = state.SnapshotPreparation().PrepareFile(path)
+					_, prepared, err = (SnapshotPreparation{}).PrepareFile(path)
 				} else {
 					var raw json.RawMessage
 					_, raw, err = readPreview(path, "", nil)
 					if err == nil {
-						prepared, err = state.SnapshotPreparation().Prepare(nil, raw, nil)
+						prepared, err = (SnapshotPreparation{}).Prepare(nil, raw, nil)
 					}
 				}
 				require.NoError(b, err)

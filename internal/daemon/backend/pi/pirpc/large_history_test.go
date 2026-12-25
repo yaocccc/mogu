@@ -63,7 +63,7 @@ for line in sys.stdin:
 	for b.Loop() {
 		start := time.Now()
 		var cold session.State
-		_, p, err := cold.SnapshotPreparation().PrepareFile(file)
+		_, p, err := (session.SnapshotPreparation{}).PrepareFile(file)
 		require.NoError(b, err)
 		cold.ApplySnapshot(p)
 		check(&cold)
@@ -83,7 +83,7 @@ for line in sys.stdin:
 		for i := 1; i <= 2; i++ {
 			start = time.Now()
 			ctx, cancel := context.WithTimeout(b.Context(), 20*time.Second)
-			p, err := QuerySnapshot(ctx, c, file, "large", live.SnapshotPreparation(), false)
+			p, err := QuerySnapshot(ctx, c, file, "large", false)
 			cancel()
 			require.NoError(b, err)
 			live.ApplySnapshot(p)

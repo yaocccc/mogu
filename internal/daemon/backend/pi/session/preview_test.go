@@ -47,8 +47,7 @@ func TestPreviewRejectsInvalidHeadersAndPaths(t *testing.T) {
 		if _, _, err := readPreview(path, "", nil); err == nil {
 			t.Errorf("ReadPreview accepted %q", path)
 		}
-		var state State
-		if _, prepared, err := state.SnapshotPreparation().PrepareFile(path); err == nil || prepared != nil {
+		if _, prepared, err := (SnapshotPreparation{}).PrepareFile(path); err == nil || prepared != nil {
 			t.Errorf("PrepareFile returned a snapshot or no error for %q", path)
 		}
 	}

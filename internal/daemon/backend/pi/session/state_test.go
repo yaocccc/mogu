@@ -13,11 +13,8 @@ import (
 )
 
 func (s *State) Apply(raw json.RawMessage) bool {
-	refresh, _ := s.ApplyRecord(ActorRecord{Raw: raw}, nil, time.Time{}, nil)
-	return refresh
+	return s.ApplyRecord(ActorRecord{Raw: raw}, nil, time.Time{})
 }
-
-func (s *State) Detached() State { return detachedState(*s) }
 
 func loadTestMessages(t testing.TB, s *State, msgs ...string) {
 	t.Helper()

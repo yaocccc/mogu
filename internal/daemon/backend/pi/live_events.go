@@ -120,7 +120,7 @@ func (r *runEvents) apply(record session.ActorRecord, e *driver.Event) {
 	if e.Kind == driver.ToolUpdated && l.repeatsToolUsage(record.Decoded, e.ItemID) {
 		working = nil
 	}
-	l.state.ApplyRecord(record, working, time.Now(), l.state.Items)
+	l.state.ApplyRecord(record, working, time.Now())
 	e.State.Working = new(l.working.View())
 }
 
@@ -166,8 +166,8 @@ func (l *liveRun) admit(record session.ActorRecord) bool {
 }
 
 func (l *liveRun) frame(parent string) *driver.LiveFrame {
-	// ApplyRecord can reuse its private tail. Publish fresh item headers;
-	// strings and the session's immutable payloads are shared across frames.
+	// Publish fresh item headers; strings and the session's immutable payloads
+	// are shared across frames.
 	items := l.state.Items
 	items = items[max(0, len(items)-maxLiveRows):]
 	out := make([]view.Item, 0, len(items))

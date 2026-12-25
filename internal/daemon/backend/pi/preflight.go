@@ -93,7 +93,7 @@ func (b *binding) nextSnapshot(ctx context.Context) (runState, error) {
 		if err != nil {
 			return runState{}, err
 		}
-		snapshot, err := pirpc.QuerySnapshot(ctx, b.c, b.guard.path, b.guard.id, session.SnapshotPreparation{}, metadataOnly)
+		snapshot, err := pirpc.QuerySnapshot(ctx, b.c, b.guard.path, b.guard.id, metadataOnly)
 		_, err = b.decodeVerifiedSnapshot(snapshot, err, true)
 		if err != nil {
 			return runState{}, err

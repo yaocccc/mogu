@@ -77,11 +77,12 @@ func BenchmarkPrepareFileToolTurns(b *testing.B) {
 	require.NoError(b, err)
 	b.SetBytes(stat.Size())
 	b.ReportAllocs()
-	prep := (&State{}).SnapshotPreparation()
 	b.ResetTimer()
 	for range b.N {
-		_, p, err := prep.PrepareFile(file)
+		_, p, err := (SnapshotPreparation{}).PrepareFile(file)
 		require.NoError(b, err)
-		require.Thatf(b, p.state.MessageCount == 3072 && len(p.state.records[len(p.state.records)-1].msg.Content) >= len(payload), "missing history: count=%d", p.state.MessageCount)
+		var st State
+		st.ApplySnapshot(p)
+		require.Thatf(b, st.MessageCount == 3072 && len(st.records[len(st.records)-1].msg.Content) >= len(payload), "missing history: count=%d", st.MessageCount)
 	}
 }

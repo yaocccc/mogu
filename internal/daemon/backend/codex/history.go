@@ -47,17 +47,6 @@ type paginatedHistory struct {
 	bytes int
 }
 
-// borrowItems records the wire size of a turn's items array without copying
-// its bytes; the caller unmarshals raw only when materializing full turns.
-type borrowItems struct {
-	raw []byte
-}
-
-func (b *borrowItems) UnmarshalJSON(raw []byte) error {
-	b.raw = raw
-	return nil
-}
-
 // Native pagination has no snapshot token. Compare the ordered turn and
 // item records, including unknown fields, independently of page breaks.
 // Only the first pass materializes the history.
@@ -85,7 +74,7 @@ func hydrate(ctx context.Context, c *rpc.Client, k driver.NativeKey, out *pagina
 		var head struct {
 			ID, Status string
 			ItemsView  json.RawMessage
-			Items      borrowItems
+			Items      json.RawMessage
 			Error      *struct{ Message string }
 		}
 		if json.Unmarshal(raw, &head) != nil || !valid(head.ID) {
@@ -99,7 +88,7 @@ func hydrate(ctx context.Context, c *rpc.Client, k driver.NativeKey, out *pagina
 		if out != nil {
 			turn = native.Turn{ID: head.ID, Status: head.Status, ItemsView: head.ItemsView, Error: head.Error}
 			if itemsView == "" || itemsView == "full" {
-				if len(head.Items.raw) > 0 && json.Unmarshal(head.Items.raw, &turn.Items) != nil {
+				if len(head.Items) > 0 && json.Unmarshal(head.Items, &turn.Items) != nil {
 					return driver.ErrHistory
 				}
 			}
@@ -108,8 +97,8 @@ func hydrate(ctx context.Context, c *rpc.Client, k driver.NativeKey, out *pagina
 		if itemsView != "" && itemsView != "full" {
 			// Replace the summary array in the byte budget as well as in
 			// the projection. The two transfers have separate upper bounds.
-			size += len("full") - len(itemsView) + len("[]") - len(head.Items.raw)
-			if len(head.Items.raw) == 0 {
+			size += len("full") - len(itemsView) + len("[]") - len(head.Items)
+			if len(head.Items) == 0 {
 				size += len(`,"items":`)
 			}
 			turn.Items = []json.RawMessage{}

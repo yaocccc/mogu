@@ -314,7 +314,7 @@ func (d *Driver) PreviewCWD(cwd string) proto.ModelsPreviewResult {
 // and completes them with the display hints. It never starts Pi.
 func (d *Driver) PreviewFile(file string) (proto.ModelsPreviewResult, error) {
 	var st session.State
-	hdr, prepared, err := st.SnapshotPreparation().PrepareFile(file)
+	hdr, prepared, err := (session.SnapshotPreparation{}).PrepareFile(file)
 	if err != nil {
 		return proto.ModelsPreviewResult{}, err
 	}

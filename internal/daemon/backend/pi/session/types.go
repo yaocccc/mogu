@@ -52,14 +52,10 @@ type historyState struct {
 	pathIDs      map[string]bool
 	serial       uint64
 	active       string
-	entriesCache *snapshotCache
+	explicitLeaf bool
 
 	persistedTools map[string]bool // immutable for the lifetime of records
 
-	// Only the same projection can seed a tail-only update.
-	tailBase *Item
-	tailTool toolFields
-	tailBusy bool
 	// Only the owner appends. Snapshots retain immutable string prefixes.
 	streamText *strings.Builder
 }

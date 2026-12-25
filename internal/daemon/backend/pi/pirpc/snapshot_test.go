@@ -34,7 +34,7 @@ func TestLargeFrameDisplaySnapshot(t *testing.T) {
 	})
 	for _, limited := range []bool{false, true} {
 		calls = nil
-		p, err := QuerySnapshot(t.Context(), call, "f", "s", state.SnapshotPreparation(), limited)
+		p, err := QuerySnapshot(t.Context(), call, "f", "s", limited)
 		require.Thatf(t, err == nil && !p.HasEntries(), "expected metadata only: %v", err)
 		state.ApplySnapshot(p)
 		want := []string{"get_state", "get_entries", "get_session_stats"}
@@ -45,7 +45,7 @@ func TestLargeFrameDisplaySnapshot(t *testing.T) {
 	}
 	_, err := Entries(t.Context(), call)
 	require.Thatf(t, errors.Is(err, rpc.ErrFrameTooLarge), "authoritative history lost its error: %v", err)
-	_, err = QuerySnapshot(t.Context(), call, "f", "other", state.SnapshotPreparation(), true)
+	_, err = QuerySnapshot(t.Context(), call, "f", "other", true)
 	require.That(t, err != nil, "metadata-only refresh ignored identity drift")
 }
 
@@ -71,7 +71,7 @@ func TestLargeFrameSnapshotRejectsOtherFailures(t *testing.T) {
 			}
 			return []byte(`{"sessionId":"s","sessionFile":"f"}`), nil
 		})
-		_, err := QuerySnapshot(t.Context(), call, "f", "s", session.SnapshotPreparation{}, false)
+		_, err := QuerySnapshot(t.Context(), call, "f", "s", false)
 		require.Thatf(t, err != nil && (tc.err == nil || errors.Is(err, tc.err)), "%+v: %v", tc, err)
 	}
 }
@@ -94,7 +94,7 @@ func TestSnapshotRejectsAmbiguousIdentity(t *testing.T) {
 			}
 			return []byte(`{"entries":[],"leafId":null}`), nil
 		})
-		_, err := QuerySnapshot(t.Context(), call, "f", "s", session.SnapshotPreparation{}, true)
+		_, err := QuerySnapshot(t.Context(), call, "f", "s", true)
 		var idErr *IdentityError
 		require.Thatf(t, errors.As(err, &idErr), "expected IdentityError for %s, got %v", raw, err)
 	}

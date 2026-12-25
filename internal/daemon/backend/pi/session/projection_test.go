@@ -94,48 +94,38 @@ func TestRunningToolTailMatchesFullProjection(t *testing.T) {
 		var s State
 		loadTestMessages(t, &s, history)
 		apply(&s, `{"type":"tool_execution_start","toolCallId":"x"}`)
-		checkpoint := s.SnapshotPreparation()
-		for i := range 100 {
+		for range 100 {
 			ev := json.RawMessage(update + fields[rng.IntN(len(fields))] + `}`)
 			old := s.Items
 			last := len(old) - 1
 			prev := old[last]
-			owned := old
-			if i%10 == 9 {
-				owned = nil
-			}
-			_, change := s.ApplyRecord(ActorRecord{Raw: ev}, nil, time.Time{}, owned)
-			if owned != nil {
-				require.That(t, &old[0] == &s.Items[0] && len(change.Unchanged) == last && reflect.DeepEqual(change.Previous, &prev))
-			} else {
-				require.That(t, change.Previous == nil && &old[0] != &s.Items[0] && reflect.DeepEqual(old[last], prev))
-			}
+			s.ApplyRecord(ActorRecord{Raw: ev}, nil, time.Time{})
+			require.That(t, reflect.DeepEqual(old[last], prev), "mutated published item slice")
 			assertFreshProjection(t, &s)
 		}
-		require.That(t, !checkpoint.base.tools["x"].HasResult && !checkpoint.base.Items[len(s.Items)-1].HasResult)
-		_, _ = s.ApplyRecord(ActorRecord{Raw: json.RawMessage(update + `"partialResult":{"content":"tail"}}`)}, nil, time.Time{}, s.Items)
-		_, change := s.ApplyRecord(ActorRecord{Raw: json.RawMessage(`{"type":"tool_execution_update","toolCallId":"other"}`)}, nil, time.Time{}, s.Items)
-		require.That(t, change.Previous == nil && s.Items[len(s.Items)-1].ToolID == "other")
+		s.ApplyRecord(ActorRecord{Raw: json.RawMessage(update + `"partialResult":{"content":"tail"}}`)}, nil, time.Time{})
+		s.ApplyRecord(ActorRecord{Raw: json.RawMessage(`{"type":"tool_execution_update","toolCallId":"other"}`)}, nil, time.Time{})
+		require.That(t, s.Items[len(s.Items)-1].ToolID == "other")
 		assertFreshProjection(t, &s)
 		apply(&s, `{"type":"agent_settled"}`)
-		s.ApplyRecord(ActorRecord{Raw: json.RawMessage(update + `"partialResult":{"content":"late"}}`)}, nil, time.Time{}, s.Items)
+		s.ApplyRecord(ActorRecord{Raw: json.RawMessage(update + `"partialResult":{"content":"late"}}`)}, nil, time.Time{})
 		require.That(t, toolItem(t, &s, "x").Text == "tail" && !s.tools["x"].Running)
 		assertFreshProjection(t, &s)
 	}
 }
 
-func TestApplyRecordTailPreservesHistoryAndCheckpoints(t *testing.T) {
+func TestApplyRecordTailPreservesHistory(t *testing.T) {
 	var s State
 	loadTestMessages(t, &s, `{"role":"user","content":"question"}`, `{"role":"assistant","content":[{"type":"toolCall","id":"t","name":"read","arguments":{}}]}`)
 	delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}`)
 	var working WorkingState
 	now := time.Unix(1, 0)
-	s.ApplyRecord(ActorRecord{Raw: json.RawMessage(`{"type":"agent_start"}`)}, &working, now, nil)
-	s.ApplyRecord(ActorRecord{Raw: delta}, &working, now, nil)
-	old, checkpoint := s.Items, s.Detached()
-	s.ApplyRecord(ActorRecord{Raw: delta}, &working, now, nil)
-	s.ApplyRecord(ActorRecord{Raw: delta}, &working, now, nil)
-	require.That(t, old[2].Text == "a" && checkpoint.live[0].msg.stream[0].Text == "a" && checkpoint.live[0].projection.blocks[0].item.Text == "a", "mutated published or checkpointed tail")
+	s.ApplyRecord(ActorRecord{Raw: json.RawMessage(`{"type":"agent_start"}`)}, &working, now)
+	s.ApplyRecord(ActorRecord{Raw: delta}, &working, now)
+	old := s.Items
+	s.ApplyRecord(ActorRecord{Raw: delta}, &working, now)
+	s.ApplyRecord(ActorRecord{Raw: delta}, &working, now)
+	require.That(t, old[2].Text == "a", "mutated published tail")
 	require.That(t, reflect.DeepEqual(old[:2], s.Items[:2]) && s.Items[2].Text == "aaa" && working.Parts[0].text == 3, "delta changed the prefix or lost a delta")
 	assertFreshProjection(t, &s)
 
@@ -147,20 +137,17 @@ func TestApplyRecordTailPreservesHistoryAndCheckpoints(t *testing.T) {
 	require.That(t, old[1].Running && !(s.Items[1].Running) && s.Items[2].Text == "aaaa", "stale or mutated tool state")
 }
 
-func TestStreamAfterThinkingPreservesOnlyProvenPrefix(t *testing.T) {
+func TestStreamAfterThinkingPreservesEarlierItems(t *testing.T) {
 	var s State
 	streamTestDelta(&s, "thinking_delta", 0, "plan")
 	streamTestDelta(&s, "text_start", 1, "")
 	delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"答"}}`)
-	_, change := s.ApplyRecord(ActorRecord{Raw: delta}, nil, time.Time{}, nil)
-	require.That(t, change.Unchanged == nil && len(s.Items) == 2, "first text must create its own item")
+	s.ApplyRecord(ActorRecord{Raw: delta}, nil, time.Time{})
+	require.That(t, len(s.Items) == 2, "first text must create its own item")
 	old := s.Items
-	saved := s.Detached()
-	_, change = s.ApplyRecord(ActorRecord{Raw: delta}, nil, time.Time{}, nil)
-	require.That(t, len(change.Unchanged) == 1 && &change.Unchanged[0] == &old[0] && change.Unchanged[0].Thinking == "plan")
-	_, _ = s.ApplyRecord(ActorRecord{Raw: delta}, nil, time.Time{}, nil)
-	require.That(t, old[1].Text == "答" && s.Items[1].Text == "答答答")
-	assertFreshProjection(t, &saved)
+	s.ApplyRecord(ActorRecord{Raw: delta}, nil, time.Time{})
+	s.ApplyRecord(ActorRecord{Raw: delta}, nil, time.Time{})
+	require.That(t, old[0].Thinking == "plan" && old[1].Text == "答" && s.Items[1].Text == "答答答")
 	assertFreshProjection(t, &s)
 }
 

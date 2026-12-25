@@ -24,7 +24,7 @@ type routeMessage struct {
 
 // A continuation retains only measured messages, not raw bodies. A nil
 // continuation at a non-root cursor is proof of identity, not replay data.
-func (c *snapshotCache) routeContext(entries []entry, index map[string]int, prev map[string]routeMessage, after, through string) (*driver.ContextBreakdown, any) {
+func (c *parsedBranch) routeContext(entries []entry, index map[string]int, prev map[string]routeMessage, after, through string) (*driver.ContextBreakdown, any) {
 	if !c.replayOK || through == "" || after != "" && prev == nil {
 		return nil, nil
 	}
@@ -47,12 +47,12 @@ func (c *snapshotCache) routeContext(entries []entry, index map[string]int, prev
 }
 
 // Only borrow raw data from the same envelope, after validating every parent.
-func (c *snapshotCache) recordedContext(entries []entry, index map[string]int, prefix map[string]routeMessage) *driver.ContextBreakdown {
+func (c *parsedBranch) recordedContext(entries []entry, index map[string]int, prefix map[string]routeMessage) *driver.ContextBreakdown {
 	result, _ := c.replayPrefix(entries, index, prefix)
 	return result
 }
 
-func (c *snapshotCache) replayPrefix(entries []entry, index map[string]int, prefix map[string]routeMessage) (*driver.ContextBreakdown, bool) {
+func (c *parsedBranch) replayPrefix(entries []entry, index map[string]int, prefix map[string]routeMessage) (*driver.ContextBreakdown, bool) {
 	path := make([]native.Entry, 0, len(c.path))
 	for _, node := range slices.Backward(c.path) {
 		e := &entries[index[node.ID]]

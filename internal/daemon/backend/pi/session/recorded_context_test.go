@@ -15,14 +15,6 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func recordedContext(s *State) *driver.ContextBreakdown {
-	c := s.entriesCache
-	if c == nil || c.leaf != s.leaf || (c.id != "" && c.id != s.ID) || (c.file != "" && c.file != s.File) {
-		return nil
-	}
-	return c.context
-}
-
 func TestRecordedContextPreparedBranch(t *testing.T) {
 	lines := []string{
 		`{"type":"message","id":"root","message":{"role":"system","sections":{"project_context":"private!"},"toolsAdded":[{"name":"find","description":"Search files","parameters":{"private_schema":"private"}}]}}`,
@@ -35,42 +27,39 @@ func TestRecordedContextPreparedBranch(t *testing.T) {
 		return json.RawMessage(`{"entries":[` + strings.Join(lines, ",") + `],"leafId":"` + leaf + `"}`)
 	}
 	var s State
-	require.That(t, recordedContext(&s) == nil, "empty state reported context")
-	p, err := s.SnapshotPreparation().Prepare(nil, raw("result"), nil)
+	p, err := (SnapshotPreparation{}).Prepare(nil, raw("result"), nil)
 	require.NoError(t, err)
-	require.That(t, recordedContext(&s) == nil, "unapplied context published")
 	s.ApplySnapshot(p)
-	got := recordedContext(&s)
+	got := p.parsed.context
 	require.Thatf(t, got != nil && !(got.Partial) && len(got.Tools) == 1 && got.Tools[0].Name == "find" && got.Tools[0].Description == "Search files", "wrong declarations: %+v", got)
 	want := map[string]int{"user": 2, "assistant": 2, "thinking": 2, "instructions": 2, "calls": 6, "output": 2, "tools": got.Tools[0].Tokens}
 	require.Thatf(t, maps.Equal(got.Categories, want), "got %v, want %v", got.Categories, want)
 	public, err := json.Marshal(got)
 	require.NoError(t, err)
 	require.That(t, !(strings.Contains(string(public), "private")) && !(strings.Contains(string(public), "path")), "context leaked private data")
-	require.NoError(t, s.LoadEntries(raw("result")))
-	require.That(t, recordedContext(&s) == got, "digest hit rebuilt context")
-	require.NoError(t, s.LoadEntries(raw("side")))
-	side := recordedContext(&s)
-	require.Thatf(t, side != nil && len(side.Tools) == 1 && side.Tools[0].Name == "list" && side.Categories["assistant"] == 0 && got.Tools[0].Name == "find", "branch cache crossed leaves: %+v", side)
-	if err := s.LoadEntries(raw("missing")); err == nil || recordedContext(&s) != side {
+	sideBranch, err := parsedSnapshot(raw("side"), "")
+	require.NoError(t, err)
+	s.loadParsedEntries(sideBranch)
+	side := sideBranch.context
+	require.Thatf(t, side != nil && len(side.Tools) == 1 && side.Tools[0].Name == "list" && side.Categories["assistant"] == 0 && got.Tools[0].Name == "find", "branch crossed leaves: %+v", side)
+	if err := s.LoadEntries(raw("missing")); err == nil || s.leaf != "side" {
 		t.Fatal("invalid branch replaced prior snapshot")
 	}
 	path := filepath.Join(t.TempDir(), "preview.jsonl")
 	lines[4] = strings.Replace(lines[4], "List files", "New description", 1)
 	file := `{"type":"session","id":"native"}` + "\n" + strings.Join(lines, "\n") + "\n"
 	require.NoError(t, os.WriteFile(path, []byte(file), 0600))
-	_, p, err = s.SnapshotPreparation().PrepareFile(path)
+	_, p, err = (SnapshotPreparation{}).PrepareFile(path)
 	require.NoError(t, err)
 	s.ApplySnapshot(p)
-	cold := recordedContext(&s)
+	cold := p.parsed.context
 	require.Thatf(t, cold != nil && len(cold.Tools) == 1 && cold.Tools[0].Description == "New description" && side.Tools[0].Description == "List files", "cold projection reused stale declaration: %+v", cold)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.That(t, string(data) == file, "preview changed session file")
-	require.NoError(t, s.LoadEntries(raw("result")))
-	require.That(t, maps.Equal(recordedContext(&s).Categories, want), "cold to hot reused wrong branch")
-	require.NoError(t, s.LoadState(json.RawMessage(`{"sessionId":"different"}`)))
-	require.That(t, recordedContext(&s) == nil, "estimate survived identity change")
+	back, err := parsedSnapshot(raw("result"), "")
+	require.NoError(t, err)
+	require.That(t, maps.Equal(back.context.Categories, want), "cold to hot reused wrong branch")
 }
 
 func TestRecordedContextCheckpointPreview(t *testing.T) {
@@ -83,20 +72,22 @@ func TestRecordedContextCheckpointPreview(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "saved.jsonl")
 	require.NoError(t, os.WriteFile(path, []byte(body), 0600))
 	var s State
-	header, p, err := s.SnapshotPreparation().PrepareFile(path)
+	header, p, err := (SnapshotPreparation{}).PrepareFile(path)
 	require.NoError(t, err)
 	s.ApplySnapshot(p)
 	s.ID, s.File = header.ID, path
-	got := recordedContext(&s)
+	got := p.parsed.context
 	require.Thatf(t, got != nil && !(got.Partial) && got.Categories["skills"] == 1 && got.Categories["user"] == 1 && got.Categories["compacted"] == 1 && got.Categories["extensions"] == 3 && len(got.Tools) == 1, "cold checkpoint: %+v", got)
 	require.That(t, s.Items[0].Text == "original text", "edit changed displayed history")
-	for _, e := range s.entriesCache.path {
+	for _, e := range p.parsed.path {
 		require.That(t, e.contextBytes() == len(e.ID)+len(e.Type)+len(e.Summary), "raw context fields retained")
 	}
 	_, lines, _ := strings.Cut(strings.TrimSpace(body), "\n")
 	raw := json.RawMessage(`{"entries":[` + strings.ReplaceAll(lines, "\n", ",") + `]}`)
-	require.NoError(t, s.LoadEntries(raw))
-	require.That(t, reflect.DeepEqual(recordedContext(&s), got) && s.Items[0].Text == "original text")
+	parsed, err := parsedSnapshot(raw, header.ID)
+	require.NoError(t, err)
+	s.loadParsedEntries(parsed)
+	require.That(t, reflect.DeepEqual(parsed.context, got) && s.Items[0].Text == "original text")
 	key := driver.NativeKey{Kind: "pi", ID: header.ID}
 	for _, prep := range []shared.SnapshotPreparation{shared.TimelinePreparation(), shared.WholeRoutePreparation(key, nil)} {
 		rows, err := (SnapshotPreparation{Request: prep}).PrepareSpans(t.Context(), header, path, strings.NewReader(lines), []driver.Span{{}}, SpanOptions{Rich: true})
@@ -113,7 +104,7 @@ func TestRecordedContextCheckpointPreview(t *testing.T) {
 	idx, err := entryIndex(history.entries)
 	require.NoError(t, err)
 	for _, after := range []string{"", "u"} {
-		tree, err := s.snapshotFromIndex(history.entries, history.leaf, idx, map[string]cachedMessage{}, after, true, false, false)
+		tree, err := snapshotFromIndex(history.entries, history.leaf, idx, map[string]decodedMessage{}, after, true, false, false)
 		require.NoError(t, err)
 		require.That(t, tree.context == nil, "span exposed a context overlay")
 	}
@@ -155,6 +146,9 @@ func TestRecordedContextWholeRouteSpan(t *testing.T) {
 	require.That(t, project(shared.WholeRoutePreparation(other, start.RouteContext), body, suffix).RouteContext == nil)
 	other.Kind = "codex"
 	require.That(t, project(shared.WholeRoutePreparation(other, nil), body, driver.Span{}).RouteContext == nil)
+	other = key
+	other.ID = "other"
+	require.That(t, project(shared.WholeRoutePreparation(other, nil), body, driver.Span{}).RouteContext == nil)
 	for _, raw := range []string{
 		strings.Replace(body, "Search files", "Changed", 1),
 		strings.Replace(body, `"message":{"role":"user","content":"keep"}`, `"message":false`, 1),
@@ -173,11 +167,11 @@ func TestRecordedContextFallback(t *testing.T) {
 	check := func(entries string) {
 		t.Helper()
 		raw := json.RawMessage(`{"entries":[` + entries + `]}`)
-		require.NoError(t, s.LoadEntries(raw))
-		p, err := s.SnapshotPreparation().Prepare(nil, raw, nil)
+		p, err := (SnapshotPreparation{}).Prepare(nil, raw, nil)
 		require.NoError(t, err)
-		require.That(t, p.hasEntries && !p.state.entriesCache.gap, "replay failure is not a history gap")
-		require.That(t, recordedContext(&s) == nil && s.Items[0].Text == "keep", "fallback hid history or exposed obsolete declarations")
+		require.That(t, p.HasEntries() && !p.parsed.gap, "replay failure is not a history gap")
+		s.ApplySnapshot(p)
+		require.That(t, p.parsed.context == nil && s.Items[0].Text == "keep", "fallback hid history or exposed obsolete declarations")
 		key := driver.NativeKey{Kind: "pi", ID: "n"}
 		body := strings.ReplaceAll(entries, `,{"type":`, "\n"+`{"type":`)
 		rows, err := (SnapshotPreparation{Request: shared.WholeRoutePreparation(key, nil)}).PrepareSpans(t.Context(), Header{Type: "session", ID: key.ID}, "", strings.NewReader(body), []driver.Span{{}}, SpanOptions{Rich: true})

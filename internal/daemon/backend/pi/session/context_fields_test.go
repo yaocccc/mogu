@@ -31,21 +31,23 @@ func TestContextFieldsCaptureBudget(t *testing.T) {
 		{Type: "message", ID: "s", ParentID: new("u"), Message: json.RawMessage(`{"role":"system","toolsAdded":[{"name":"old","description":"Stale"}]}`)},
 		checkpoint,
 	}
-	var s State
-	side, err := s.snapshotFromEntries(entries, "s", true)
+	side, err := snapshotFromEntries(entries, "s", true)
 	require.NoError(t, err)
 	require.That(t, side.context != nil && len(side.context.Tools) == 1)
-	active, err := s.snapshotFromEntries(entries, "c", true)
+	active, err := snapshotFromEntries(entries, "c", true)
 	require.NoError(t, err)
+	var s State
 	s.loadParsedEntries(active)
-	require.That(t, !active.replayOK && recordedContext(&s) == nil && s.Items[0].Text == "keep")
+	require.That(t, !active.replayOK && active.context == nil && s.Items[0].Text == "keep")
 }
 
 func TestAmbiguousContextFieldsDoNotReplaceHistory(t *testing.T) {
 	const user = `{"type":"message","id":"u","message":{"role":"user","content":"keep"}}`
 	const checkpoint = `{"type":"compaction","id":"c","parentId":"u","firstKeptEntryId":"u","systemMessage":{"role":"system","sections":{"skills":"old"}}}`
 	raw := json.RawMessage(`{"entries":[` + user + `,` + checkpoint + `],"entries":[` + user + `,{"type":"compaction","id":"c","parentId":"u"}]}`)
+	parsed, err := parsedSnapshot(raw, "")
+	require.NoError(t, err)
 	var s State
-	require.NoError(t, s.LoadEntries(raw))
-	require.That(t, recordedContext(&s) == nil && s.Items[0].Text == "keep")
+	s.loadParsedEntries(parsed)
+	require.That(t, parsed.context == nil && s.Items[0].Text == "keep")
 }

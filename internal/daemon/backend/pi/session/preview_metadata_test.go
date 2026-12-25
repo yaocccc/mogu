@@ -19,7 +19,7 @@ func metadataPreviewFile(t *testing.T, records ...string) string {
 
 func applyMetadataPreview(t *testing.T, path string, base State) (State, *PreparedSnapshot) {
 	t.Helper()
-	_, prepared, err := base.SnapshotPreparation().PrepareFile(path)
+	_, prepared, err := (SnapshotPreparation{}).PrepareFile(path)
 	require.NoError(t, err)
 	base.ApplySnapshot(prepared)
 	return base, prepared
@@ -176,12 +176,12 @@ func TestPreviewMetadataDoesNotOverrideRPC(t *testing.T) {
 	require.NoError(t, err)
 	rawState := []byte(`{"sessionId":"preview","model":{"id":"live","provider":"live","contextWindow":1000},"thinkingLevel":"high"}`)
 	rawStats := []byte(`{"tokens":{"input":50,"output":5},"cost":1.5,"totalMessages":7,"assistantMessages":4,"contextUsage":{"tokens":90,"contextWindow":1000,"percent":9}}`)
-	prepared, err := state.SnapshotPreparation().Prepare(rawState, entries, rawStats)
+	prepared, err := (SnapshotPreparation{}).Prepare(rawState, entries, rawStats)
 	require.NoError(t, err)
 	state.ApplySnapshot(prepared)
 	require.Thatf(t, state.Model.ID == "live" && state.Thinking == "high" && state.Stats.Input == 50 && state.Stats.ContextTokens != nil && *state.Stats.ContextTokens == 90 && state.Stats.TotalMessages == 7 && state.Stats.AssistantMessages == 4, "historical metadata overrode RPC: %+v", state)
 	model, thinking, stats := state.Model, state.Thinking, state.Stats
-	prepared, err = state.SnapshotPreparation().Prepare(nil, entries, nil)
+	prepared, err = (SnapshotPreparation{}).Prepare(nil, entries, nil)
 	require.NoError(t, err)
 	state.ApplySnapshot(prepared)
 	require.That(t, state.Model == model && state.Thinking == thinking && reflect.DeepEqual(state.Stats, stats), "history-only RPC refresh replaced authoritative metadata")

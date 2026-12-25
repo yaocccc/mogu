@@ -63,7 +63,7 @@ func hasOptionalUsage(e entry) bool {
 // authentication of its open descriptor/header and a final version check.
 // Verify, if supplied, authenticates individual raw entries against live RPC.
 func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, path string, body io.Reader, spans []driver.Span, opt SpanOptions) ([]shared.ProjectedSpan, error) {
-	if header.Type != "session" || header.ID == "" || (p.base.ID != "" && header.ID != p.base.ID) || (p.base.File != "" && p.base.File != path) {
+	if header.Type != "session" || header.ID == "" {
 		return nil, driver.ErrHistory
 	}
 	headerSum := headerDigest(header)
@@ -134,9 +134,9 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 	if err != nil {
 		return nil, errors.Join(driver.ErrHistory, err)
 	}
-	var memo map[string]cachedMessage
+	var memo map[string]decodedMessage
 	if grant == nil && len(spans) > 1 {
-		memo = make(map[string]cachedMessage)
+		memo = make(map[string]decodedMessage)
 	}
 	project := func(span driver.Span) (shared.ProjectedSpan, error) {
 		if err := ctx.Err(); err != nil {
@@ -151,7 +151,7 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		}
 		var next State
 		route := grant
-		tree, err := next.snapshotFromIndex(entries, end, idx, memo, span.After, opt.Rich, route != nil, true)
+		tree, err := snapshotFromIndex(entries, end, idx, memo, span.After, opt.Rich, route != nil, true)
 		if err != nil {
 			return shared.ProjectedSpan{}, errors.Join(driver.ErrHistory, err)
 		}
@@ -205,11 +205,6 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			return shared.ProjectedSpan{}, driver.ErrHistory
 		}
 		if opt.Rich { // A sealed preview never inherits transient tools or mutable live payloads.
-			for _, r := range p.base.records {
-				if r.entryID != "" {
-					next.records = append(next.records, record{id: r.id, entryID: r.entryID})
-				}
-			}
 			if span.Through == "" {
 				source := tree.path
 				if fullPreview {

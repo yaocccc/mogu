@@ -297,12 +297,6 @@ func ReadFileSummary(f *os.File, path, cwd string, opened os.FileInfo) (Summary,
 	return v, e
 }
 
-// borrowJSON aliases the caller's reusable line buffer for the duration of one
-// decode step without copying large message/content payloads.
-type borrowJSON []byte
-
-func (b *borrowJSON) UnmarshalJSON(raw []byte) error { *b = raw; return nil }
-
 func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo) (Summary, error) {
 	r := bufio.NewReaderSize(f, 32*1024)
 	raw, err := readScanRecord(r, nil)
@@ -340,10 +334,10 @@ func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo) (Summ
 			continue
 		}
 		var e struct {
-			Type             string     `json:"type"`
-			Name             string     `json:"name"`
-			ParentToolCallID string     `json:"parentToolCallId"`
-			Message          borrowJSON `json:"message"`
+			Type             string          `json:"type"`
+			Name             string          `json:"name"`
+			ParentToolCallID string          `json:"parentToolCallId"`
+			Message          json.RawMessage `json:"message"`
 		}
 		parseErr := json.Unmarshal(raw, &e)
 		if e.Type == "session" {
@@ -356,12 +350,12 @@ func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo) (Summ
 			v.Name = e.Name
 		} else if e.Type == "message" && e.ParentToolCallID == "" {
 			var m struct {
-				Role             string     `json:"role"`
-				ParentToolCallID string     `json:"parentToolCallId"`
-				Content          borrowJSON `json:"content"`
+				Role             string          `json:"role"`
+				ParentToolCallID string          `json:"parentToolCallId"`
+				Content          json.RawMessage `json:"content"`
 			}
 			if json.Unmarshal(e.Message, &m) == nil && m.Role == "user" && m.ParentToolCallID == "" {
-				v.FirstMessage = userText(json.RawMessage(m.Content))
+				v.FirstMessage = userText(m.Content)
 			}
 		}
 	}
