@@ -30,6 +30,7 @@ var (
 	_ driver.Compactor             = (*binding)(nil)
 	_ driver.Forker                = (*binding)(nil)
 	_ driver.Responder             = (*binding)(nil)
+	_ driver.ActionResponder       = (*binding)(nil)
 )
 
 // StorageRoot returns the native scope's pinned path for duplicate detection

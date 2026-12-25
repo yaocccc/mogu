@@ -89,10 +89,32 @@ func TestCodexRunUsage(t *testing.T) {
 }
 
 func TestCodexAsyncItemDoesNotRequestInput(t *testing.T) {
-	b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
-	body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"Q","delivery":"async","questions":[{"title":"Which?","options":["yes","no"]}]}}`)
-	require.That(t, b.event(rpc.Event{Method: "item/completed", Params: body}), "rejected assistant item")
-	require.That(t, len(b.events) == 0, "a standalone question-only item produced an interactive event")
+	t.Run("unstarted completion ignored", func(t *testing.T) {
+		b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
+		body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"Q","delivery":"async","questions":[{"title":"Which?","options":["yes","no"]}]}}`)
+		require.That(t, b.event(rpc.Event{Method: "item/completed", Params: body}), "rejected assistant item")
+		require.That(t, len(b.events) == 0, "an unstarted completion produced an interactive event")
+	})
+	t.Run("plain async notification without questions", func(t *testing.T) {
+		b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
+		body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"N","delivery":"async","phase":"final_answer","text":"Build is still running.","questions":null}}`)
+		for _, method := range []string{"item/started", "item/completed"} {
+			require.That(t, b.event(rpc.Event{Method: method, Params: body}), method)
+			require.That(t, len(b.events) == 1, "expected only MessageUpdated for", method)
+			ev := <-b.events
+			require.That(t, ev.Kind == driver.MessageUpdated && ev.Text == "Build is still running." && ev.Display != nil && !ev.Display.Finished, ev)
+		}
+	})
+	t.Run("non-async agentMessage with questions ignored", func(t *testing.T) {
+		b := binding{src: driver.Source{Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}}, active: "turn", events: make(chan driver.Event, 8), items: map[string]streamItem{}}
+		body := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"M","text":"Normal reply","questions":[{"title":"Which?","options":["yes","no"]}]}}`)
+		for _, method := range []string{"item/started", "item/completed"} {
+			require.That(t, b.event(rpc.Event{Method: method, Params: body}), method)
+			require.That(t, len(b.events) == 1, "unexpected interactive event on", method)
+			ev := <-b.events
+			require.That(t, ev.Kind == driver.MessageUpdated, ev)
+		}
+	})
 }
 
 func TestCodexUnsupportedInput(t *testing.T) {

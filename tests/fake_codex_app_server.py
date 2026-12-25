@@ -783,6 +783,33 @@ def handle(frame):
             item['status'] = 'completed'
             turn['items'].append(item)
             item_event(t, turn, item)
+        if msg_text := conf.get('asyncMessage'):
+            msg = dict(id=uid(), type='agentMessage', text=msg_text, phase='final_answer', delivery='async', questions=None)
+            item_event(t, turn, msg, True)
+            turn['items'].append(msg)
+            save(t)
+            item_event(t, turn, msg)
+        if qs := conf.get('asyncQuestions'):
+            blocks = []
+            for q in qs:
+                lines = [q['title']]
+                if q.get('options'):
+                    lines.extend(f'- {opt}' for opt in q['options'])
+                blocks.append('\n'.join(lines))
+            msg = dict(id=uid(), type='agentMessage', text='\n\n'.join(blocks), phase='final_answer', delivery='async', questions=qs)
+            item_event(t, turn, msg, True)
+            turn['items'].append(msg)
+            save(t)
+            item_event(t, turn, msg)
+        if conf.get('asyncContinueTool'):
+            item = dict(id=uid(), type='commandExecution', command='echo continuing', cwd=t['cwd'],
+                        commandActions=[], status='inProgress')
+            item_event(t, turn, item, True)
+            note('item/commandExecution/outputDelta', threadId=tid, turnId=turn['id'], itemId=item['id'], delta='still working')
+            item.update(status='completed', exitCode=0, aggregatedOutput='still working')
+            turn['items'].append(item)
+            save(t)
+            item_event(t, turn, item)
         ask(t, turn, conf.get('requests', []))
         if conf.get('exitAfterRequest'):
             note('serverRequest/resolved', requestId=next(iter(pending)), threadId=tid)
@@ -790,10 +817,14 @@ def handle(frame):
             os._exit(0)
         return
     if m == 'turn/steer' and turn.get('status') == 'inProgress' and p['expectedTurnId'] == turn['id']:
+        if code := conf.get('steerRejectCode'):
+            return reject(i, code)
         u = user_item(p)
         turn['items'].append(u)
         save(t)
         count('turn/steer', tid, turn['id'])
+        if conf.get('lostSteerAck'):
+            os._exit(43)
         if n := conf.get('preAckProgress'):
             live_progress(t, turn, n, True)
         if conf.get('completeBeforeSteerAck'):
@@ -812,7 +843,11 @@ def handle(frame):
         item_event(t, turn, u)
         if conf.get('liveProgress'):
             live_progress(t, turn, 1)
+        if conf.get('finishOnSteer'):
+            finish(t, turn)
         return
+    if m == 'turn/steer' and (code := conf.get('steerRejectCode')):
+        return reject(i, code)
     if m == 'turn/interrupt' and turn.get('status') == 'inProgress' and p['turnId'] == turn['id']:
         count('turn/interrupt', tid, turn['id'])
         if n := conf.get('preAckProgress'):

@@ -16,6 +16,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
 	"github.com/yaocccc/mogu/internal/daemon/backend/questionnaire"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/maputil"
 )
 
 // Codex dialog-display predicate. History export uses the shared handoff policy.
@@ -33,6 +34,14 @@ type pendingDialog struct {
 	turn, item string
 	deadline   time.Time
 	timer      *time.Timer
+}
+
+type asyncDialog struct {
+	id         string // current public token in b.asyncDialogs; guarded by mu
+	spec       *asyncInputSpec
+	form       *questionnaire.Form
+	turn, item string
+	submitting bool // guarded by mu; prevents concurrent double submission
 }
 
 func decodeStrict(raw json.RawMessage, dst any) bool {
@@ -183,20 +192,152 @@ func (b *binding) resolved(nativeID json.RawMessage) bool {
 	}
 	return b.endDialog(id, found)
 }
+func (b *binding) openAsyncQuestion(turn, itemID string, raw []asyncQuestion) bool {
+	spec, err := parseAsyncQuestions(raw)
+	if err != nil {
+		return true
+	}
+	id := rand.Text()
+	b.mu.Lock()
+	if b.closed || b.unknown || b.active != turn || len(b.asyncDialogs) >= 32 {
+		b.mu.Unlock()
+		return true
+	}
+	form := spec.newForm()
+	promptEv := form.Prompt(id, turn, itemID, "", 0, false)
+	d := &asyncDialog{id: id, spec: spec, form: form, turn: turn, item: itemID}
+	maputil.Put(&b.asyncDialogs, id, d)
+	b.mu.Unlock()
+	return b.publish(promptEv)
+}
+
+func (b *binding) clearAsyncDialogsLocked() []driver.Event {
+	if len(b.asyncDialogs) == 0 {
+		return nil
+	}
+	ended := make([]driver.Event, 0, len(b.asyncDialogs))
+	for id, d := range b.asyncDialogs {
+		d.id = ""
+		ended = append(ended, driver.Event{
+			Kind:   driver.ApprovalEnded,
+			TurnID: d.turn,
+			ItemID: d.item,
+			Dialog: &driver.Dialog{ID: id},
+		})
+	}
+	clear(b.asyncDialogs)
+	return ended
+}
+
 func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
+	action, err := b.AnswerAction(ctx, a)
+	if err != nil {
+		return err
+	}
+	if action != nil {
+		if action.Finish != nil {
+			action.Finish(false)
+		}
+		return errors.Join(driver.ErrAnswerNotWritten, unsupported)
+	}
+	return nil
+}
+
+func (b *binding) AnswerAction(ctx context.Context, a driver.Answer) (*driver.SteerAction, error) {
 	if strings.HasPrefix(a.ID, "mcp:") {
-		return b.answerMCP(ctx, a)
+		return nil, b.answerMCP(ctx, a)
 	}
 	b.mu.Lock()
+	async := b.asyncDialogs[a.ID]
 	d := b.dialogs[a.ID]
 	isForm := d != nil && d.form != nil
 	b.mu.Unlock()
+	if async != nil {
+		if a.Source != b.src || async.turn != a.TurnID || async.item != a.ItemID {
+			return nil, driver.ErrNotFound
+		}
+		return b.answerAsyncUserInput(ctx, a, async)
+	}
 	if d == nil || a.Source != b.src || d.turn != a.TurnID || d.item != a.ItemID {
-		return driver.ErrNotFound
+		return nil, driver.ErrNotFound
 	}
 	if isForm {
-		return b.answerUserInput(ctx, a, d)
+		return nil, b.answerUserInput(ctx, a, d)
 	}
+	return nil, b.answerApproval(ctx, a, d)
+}
+
+func (b *binding) answerAsyncUserInput(ctx context.Context, a driver.Answer, d *asyncDialog) (*driver.SteerAction, error) {
+	b.mu.Lock()
+	if b.closed || b.asyncDialogs[a.ID] != d || d.submitting {
+		b.mu.Unlock()
+		return nil, driver.ErrNotFound
+	}
+	if !a.Cancelled && (b.unknown || b.active != d.turn) {
+		b.mu.Unlock()
+		return nil, driver.ErrNotFound
+	}
+	if err := d.form.Validate(&a); err != nil {
+		b.mu.Unlock()
+		return nil, errors.Join(driver.ErrAnswerNotWritten, unsupported)
+	}
+	if !a.Cancelled && ctx.Err() != nil {
+		b.mu.Unlock()
+		return nil, errors.Join(driver.ErrAnswerNotWritten, ctx.Err())
+	}
+	step, answers := d.form.Advance(&a)
+	switch step {
+	case questionnaire.StepContinue, questionnaire.StepFreeText:
+		oldID := a.ID
+		nextID := rand.Text()
+		delete(b.asyncDialogs, oldID)
+		d.id = nextID
+		b.asyncDialogs[nextID] = d
+		nextEv := d.form.Prompt(nextID, d.turn, d.item, "", 0, step == questionnaire.StepFreeText)
+		endEv := driver.Event{Kind: driver.ApprovalEnded, TurnID: d.turn, ItemID: d.item, Dialog: &driver.Dialog{ID: oldID}}
+		b.queueDialogEventsLocked(endEv, nextEv)
+		b.mu.Unlock()
+		return nil, nil
+	case questionnaire.StepCancel:
+		delete(b.asyncDialogs, a.ID)
+		d.id = ""
+		endEv := driver.Event{Kind: driver.ApprovalEnded, TurnID: d.turn, ItemID: d.item, Dialog: &driver.Dialog{ID: a.ID}}
+		b.queueDialogEventsLocked(endEv)
+		b.mu.Unlock()
+		return nil, nil
+	}
+	if b.sending || len(b.dialogs) > 0 {
+		b.mu.Unlock()
+		return nil, errors.Join(driver.ErrAnswerNotWritten, driver.ErrBusy)
+	}
+	token := a.ID
+	turn, item := d.turn, d.item
+	text := d.spec.formatAnswers(answers)
+	d.submitting = true
+	b.mu.Unlock()
+	finish := func(consumed bool) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.asyncDialogs[token] != d {
+			return
+		}
+		if !consumed {
+			d.submitting = false
+			return
+		}
+		delete(b.asyncDialogs, token)
+		d.id = ""
+		b.queueDialogEventsLocked(driver.Event{
+			Kind:   driver.ApprovalEnded,
+			TurnID: turn,
+			ItemID: item,
+			Dialog: &driver.Dialog{ID: token},
+		})
+	}
+	return &driver.SteerAction{TurnID: turn, Text: text, Finish: finish}, nil
+}
+
+func (b *binding) answerApproval(ctx context.Context, a driver.Answer, d *pendingDialog) error {
 	value, confirmed, cancelled := a.Value, a.Confirmed, a.Cancelled
 	q := d.q
 	// Mogu trust never requests a native policy change or session grant.
@@ -443,4 +584,7 @@ func (b *binding) setFile(turn, item string, scope *fileScope) bool {
 	return true
 }
 
-var _ driver.Responder = (*binding)(nil)
+var (
+	_ driver.Responder       = (*binding)(nil)
+	_ driver.ActionResponder = (*binding)(nil)
+)

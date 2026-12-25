@@ -46,6 +46,7 @@ type binding struct {
 	usage                        runUsage              // confined to notification pump
 	streamBytes                  int
 	dialogs                      map[string]*pendingDialog
+	asyncDialogs                 map[string]*asyncDialog
 	dialogQueue                  []driver.Event // pump-published dialog transitions, guarded by mu
 	dialogWake                   chan struct{}
 	name                         string
@@ -57,7 +58,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	if r.Epoch == 0 || !filepath.IsAbs(r.CWD) || filepath.Clean(r.CWD) != r.CWD || r.CreatePath != "" {
 		return nil, native.ErrOwnership
 	}
-	b := &binding{d: d, src: driver.Source{Epoch: r.Epoch}, cwd: r.CWD, events: make(chan driver.Event, 1), done: make(chan struct{}), wake: make(chan struct{}), items: map[string]streamItem{}, files: map[string]*fileScope{}, ackWait: 30 * time.Second, dialogs: map[string]*pendingDialog{}, dialogWake: make(chan struct{}, 1)}
+	b := &binding{d: d, src: driver.Source{Epoch: r.Epoch}, cwd: r.CWD, events: make(chan driver.Event, 1), done: make(chan struct{}), wake: make(chan struct{}), items: map[string]streamItem{}, files: map[string]*fileScope{}, ackWait: 30 * time.Second, dialogs: map[string]*pendingDialog{}, asyncDialogs: map[string]*asyncDialog{}, dialogWake: make(chan struct{}, 1)}
 	failed := func(e error) (driver.Binding, error) {
 		if cleanup := b.Close(); cleanup != nil {
 			return b, errors.Join(e, cleanup)
@@ -233,7 +234,7 @@ func (b *binding) drainThrough(ctx context.Context, target uint64) error {
 	}
 }
 func (b *binding) localIdle() bool {
-	return !b.closed && !b.unknown && !b.sending && b.active == "" && len(b.dialogs) == 0 && b.c.Drained(b.processed)
+	return !b.closed && !b.unknown && !b.sending && b.active == "" && len(b.dialogs) == 0 && len(b.asyncDialogs) == 0 && b.c.Drained(b.processed)
 }
 func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
 	h, e := b.owned(ctx)
@@ -399,7 +400,7 @@ func (b *binding) SendWritten(ctx context.Context, in driver.Input, written chan
 	if e != nil {
 		var re *rpc.RemoteError
 		switch {
-		case errors.As(e, &re) && (re.Code == -32602 || re.Code == -32601):
+		case errors.As(e, &re) && (re.Code == -32602 || re.Code == -32601 || method == "turn/steer" && re.Code == -32600):
 			r.State = driver.Rejected
 		case !w && !errors.Is(e, rpc.ErrUnknown):
 			r.State = driver.NotWritten

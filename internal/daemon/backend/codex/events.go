@@ -44,6 +44,7 @@ type notification struct {
 		Content, Arguments                            json.RawMessage
 		EnvironmentID                                 *string
 		Changes                                       []fileChange
+		Questions                                     []asyncQuestion
 	}
 	Status             struct{ Type string }
 	WillRetry          *bool
@@ -148,6 +149,7 @@ func (b *binding) pump() {
 			d.timer.Stop()
 		}
 		clear(b.dialogs)
+		clear(b.asyncDialogs)
 		b.dialogQueue = nil
 		clear(b.commands)
 		b.commands = nil
@@ -466,7 +468,13 @@ func (b *binding) event(ev rpc.Event) bool {
 		v.size, v.text = size, e.Text
 		b.items[cursor] = v
 	}
-	return b.enqueue(e, delta != "")
+	if !b.enqueue(e, delta != "") {
+		return false
+	}
+	if ev.Method == "item/completed" && p.Item.Type == "agentMessage" && p.Item.Delivery == "async" && len(p.Item.Questions) > 0 {
+		return b.openAsyncQuestion(turn, id, p.Item.Questions)
+	}
+	return true
 }
 
 func (b *binding) handleItem(started bool, turn, id, cursor string, compact *compactTurn, p *notification, e *driver.Event) (emit, ok bool) {
@@ -605,6 +613,9 @@ func (b *binding) handleTurnCompleted(turn, status string, compact *compactTurn,
 	}
 	b.mu.Lock()
 	b.mcp.stop(turn)
+	queued := b.dialogQueue
+	b.dialogQueue = nil
+	endedAsync := b.clearAsyncDialogsLocked()
 	b.ended, b.active = turn, ""
 	clear(b.files)
 	if len(b.commands) == 0 {
@@ -615,6 +626,16 @@ func (b *binding) handleTurnCompleted(turn, status string, compact *compactTurn,
 	clear(b.items)
 	b.retired = nil
 	b.streamBytes = 0
+	for _, ev := range queued {
+		if !b.publish(ev) {
+			return false
+		}
+	}
+	for _, ev := range endedAsync {
+		if !b.publish(ev) {
+			return false
+		}
+	}
 	if tail := b.completedTail(turn, status); tail.Through != "" {
 		if !b.publish(driver.Event{Kind: driver.HistoryStable, ItemID: tail.Through, HistoryFingerprint: tail.Fingerprint, TurnID: turn}) {
 			return false

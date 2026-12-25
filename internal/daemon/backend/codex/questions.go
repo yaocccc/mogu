@@ -58,6 +58,106 @@ func (u *userInputSpec) encodeAnswers(answers [][]string) map[string]any {
 	return out
 }
 
+type asyncQuestion struct {
+	Title   string
+	Options []string
+}
+
+type asyncInputSpec struct {
+	titles []string
+	items  []questionnaire.Item
+}
+
+func (a *asyncInputSpec) newForm() *questionnaire.Form {
+	return questionnaire.NewForm(a.items, a.validateAnswers)
+}
+
+func (a *asyncInputSpec) validateAnswers(answers [][]string) error {
+	if len(answers) != len(a.titles) {
+		return fmt.Errorf("expected %d answers", len(a.titles))
+	}
+	for i, vals := range answers {
+		if len(vals) != 1 || strings.TrimSpace(vals[0]) == "" {
+			return fmt.Errorf("question %d requires an answer", i+1)
+		}
+		if len(vals[0]) > 8192 {
+			return fmt.Errorf("answer %d exceeds 8192 bytes", i+1)
+		}
+	}
+	if len(a.formatAnswers(answers)) > 64<<10 {
+		return errors.New("answers exceed 65536 bytes")
+	}
+	return nil
+}
+
+func (a *asyncInputSpec) formatAnswers(answers [][]string) string {
+	var parts []string
+	for i, title := range a.titles {
+		if i >= len(answers) || len(answers[i]) == 0 {
+			continue
+		}
+		prompt := title
+		if len(a.titles) > 1 {
+			prompt = fmt.Sprintf("%d. %s", i+1, title)
+		}
+		parts = append(parts, quoteQuestion(prompt)+"\n\n"+answers[i][0])
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func quoteQuestion(q string) string {
+	lines := strings.Split(q, "\n")
+	for i, line := range lines {
+		if line == "" {
+			lines[i] = ">"
+		} else {
+			lines[i] = "> " + line
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func parseAsyncQuestions(raw []asyncQuestion) (*asyncInputSpec, error) {
+	if len(raw) == 0 || len(raw) > 16 {
+		return nil, unsupported
+	}
+	spec := &asyncInputSpec{
+		titles: make([]string, 0, len(raw)),
+		items:  make([]questionnaire.Item, 0, len(raw)),
+	}
+	for _, x := range raw {
+		if strings.TrimSpace(x.Title) == "" || !validQuestionText(x.Title, 4096, true) || len(x.Options) > 16 {
+			return nil, unsupported
+		}
+		title := strings.TrimSpace(questionnaire.QuestionText(x.Title))
+		if title == "" {
+			return nil, unsupported
+		}
+		item := questionnaire.Item{Text: title}
+		seenOpt := make(map[string]struct{}, len(x.Options))
+		for _, opt := range x.Options {
+			if strings.TrimSpace(opt) == "" || !validQuestionText(opt, 1024, false) {
+				return nil, unsupported
+			}
+			disp := questionnaire.AnswerLabel(opt)
+			if disp == "" {
+				return nil, unsupported
+			}
+			if _, dup := seenOpt[disp]; dup {
+				return nil, unsupported
+			}
+			seenOpt[disp] = struct{}{}
+			item.Options = append(item.Options, questionnaire.Option{
+				Value: opt,
+				Label: opt,
+			})
+		}
+		spec.titles = append(spec.titles, title)
+		spec.items = append(spec.items, item)
+	}
+	return spec, nil
+}
+
 type question struct {
 	method, title, message string
 	deny                   string // native command denial

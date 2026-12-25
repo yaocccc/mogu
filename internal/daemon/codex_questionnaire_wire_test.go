@@ -198,3 +198,188 @@ func TestCodexNativeQuestionnaire(t *testing.T) {
 	require.That(t, resumeCfg["has_mcp_servers"] == true && !hasDefaultResume && resumeCfg["tools.experimental_request_user_input.enabled"] == false, resumeCfg)
 	require.That(t, e.cxCount(t, "unexpected-mcp-config") == 0, "unexpected MCP config sent to Codex")
 }
+
+func TestCodexNativeAsyncQuestionnaire(t *testing.T) {
+	e := queueEdgeFixture(t)
+	w := e.w
+	c2 := recoveryPeer(t, e.fixture)
+	cfgPath := filepath.Join(e.cxHome, "fixture.json")
+
+	// trustAll + trustedDirectories MUST NEVER auto-answer async questionnaires.
+	writeJSON(t, filepath.Join(e.cfg.StateDir, proto.DaemonConfigFile), map[string]any{
+		"trustAll":           true,
+		"trustedDirectories": []string{e.cfg.Cwd},
+	})
+
+	h := e.newEdgeSession(e.cx, "async-fresh").Session
+	w.snapshot(h)
+	c2.snapshot(h)
+
+	// 1. Plain async notification (send_message_to_user_async) must NOT open a dialog.
+	writeJSON(t, cfgPath, map[string]any{
+		"asyncMessage": "Background index rebuild finished.",
+	})
+	e.submitCompleted(t, h, e.cx, "async-note", "check status")
+	snap := w.snapshot(h)
+	require.That(t, len(snap.Meta.Dialogs) == 0 && slices.ContainsFunc(snap.Items, func(it view.Item) bool {
+		return it.Role == "assistant" && strings.Contains(it.Text, "Background index rebuild finished.")
+	}), snap)
+
+	// 2. Single-question async questionnaire:
+	//    - agent continues running tools while waiting for user answer,
+	//    - normal steer still works while dialog is open,
+	//    - queued next turn waits behind T1,
+	//    - submitting async answer steers T1 via delivery ledger, then queued next turn runs as T2.
+	writeJSON(t, cfgPath, map[string]any{
+		"holdTurn": true,
+		"asyncQuestions": []map[string]any{
+			{"title": "Which database?", "options": []string{"PostgreSQL", "SQLite"}},
+		},
+		"asyncContinueTool": true,
+	})
+	e.submit(h, e.cx, "async-single-t1", "start migration", "accepted")
+	d1 := w.singleRouteDialog(h, 3*time.Second)
+	d2 := c2.singleRouteDialog(h, 3*time.Second)
+	require.That(t, d1.ID == d2.ID && d1.TrustDirectory == "" && d1.TimeoutMS == 0 && d1.Questionnaire != nil && len(d1.Questionnaire.Questions) == 1 && !d1.Questionnaire.Questions[0].NoCustom, d1)
+
+	// Wait for the agent's non-blocking follow-up tool to finish while the dialog is STILL open.
+	w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return len(s.Meta.Dialogs) == 1 && slices.ContainsFunc(s.Items, func(it view.Item) bool {
+			return it.Role == "tool" && it.HasResult && it.Text == "still working"
+		})
+	})
+
+	// Normal steer works while async questionnaire is open.
+	var steerOp proto.OperationStatus
+	w.call(proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "async-normal-steer", Intent: "steer", RouteID: e.cx, Text: "normal steer while dialog open",
+	}, &steerOp)
+	require.That(t, steerOp.State == "accepted", steerOp)
+
+	// Queue a next turn M2 while T1 is still active; async answer must steer T1, then M2 runs as T2.
+	var queuedOp proto.OperationStatus
+	w.call(proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "async-queued-t2", Intent: "next", RouteID: e.cx, Text: "second turn after T1",
+	}, &queuedOp)
+	require.That(t, queuedOp.State == "queued", queuedOp)
+
+	// Switch fixture so the async answer steer completes T1, and T2 completes normally without asyncQuestions.
+	writeJSON(t, cfgPath, map[string]any{"finishOnSteer": true})
+	ansSingle := proto.DialogResponse{
+		Session: h, Dialog: d1.ID, BindingEpoch: &d1.BindingEpoch,
+		Answer: &view.QuestionAnswer{Choices: []string{"PostgreSQL"}},
+	}
+	w.call(proto.MethodSessionDialog, ansSingle, nil)
+	c2.fails(proto.CodeNotFound, proto.MethodSessionDialog, ansSingle)
+	e.await(t, "async-single-t1", "completed")
+	e.await(t, "async-queued-t2", "completed")
+	snap = w.until(h, 5*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && len(s.Meta.Dialogs) == 0 && slices.ContainsFunc(s.Items, func(it view.Item) bool {
+			return it.Role == "user" && it.Text == "> Which database?\n\nPostgreSQL"
+		}) && slices.ContainsFunc(s.Items, func(it view.Item) bool {
+			return it.Role == "user" && it.Text == "second turn after T1"
+		})
+	})
+	idxAns := slices.IndexFunc(snap.Items, func(it view.Item) bool { return it.Role == "user" && it.Text == "> Which database?\n\nPostgreSQL" })
+	idxT2 := slices.IndexFunc(snap.Items, func(it view.Item) bool { return it.Role == "user" && it.Text == "second turn after T1" })
+	require.That(t, idxAns >= 0 && idxT2 > idxAns, "async answer must precede T2", idxAns, idxT2)
+	require.That(t, e.cxCount(t, "turn/steer") == 2, "expected 1 normal steer + 1 async answer steer")
+
+	// 3. Multi-question async questionnaire: choices + free-text, edit on Review, submit via steer.
+	writeJSON(t, cfgPath, map[string]any{
+		"holdTurn": true,
+		"asyncQuestions": []map[string]any{
+			{"title": "Target runtime?", "options": []string{"Go", "Rust"}},
+			{"title": "Any notes?", "options": nil},
+		},
+	})
+	e.submit(h, e.cx, "async-multi", "start multi", "accepted")
+	dm0 := w.singleRouteDialog(h, 3*time.Second)
+	require.That(t, dm0.Questionnaire != nil && len(dm0.Questionnaire.Questions) == 2 && dm0.Questionnaire.Active == 0, dm0)
+	w.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dm0.ID, BindingEpoch: &dm0.BindingEpoch,
+		Answer: &view.QuestionAnswer{Choices: []string{"Rust"}},
+	}, nil)
+	dm1 := w.singleRouteDialog(h, 3*time.Second)
+	require.That(t, dm1.Questionnaire.Active == 1 && len(dm1.Questionnaire.Questions[1].Options) == 0, dm1)
+	w.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dm1.ID, BindingEpoch: &dm1.BindingEpoch,
+		Answer: &view.QuestionAnswer{Custom: []string{"keep binary small"}},
+	}, nil)
+	rev := reviewQuestion(t, w, h, "Rust", "keep binary small")
+	rev.Value, rev.Page = nil, new(0)
+	w.call(proto.MethodSessionDialog, rev, nil)
+	dm0Edit := w.singleRouteDialog(h, 3*time.Second)
+	w.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dm0Edit.ID, BindingEpoch: &dm0Edit.BindingEpoch,
+		Answer: &view.QuestionAnswer{Choices: []string{"Go"}},
+	}, nil)
+	writeJSON(t, cfgPath, map[string]any{"finishOnSteer": true})
+	revFinal := reviewQuestion(t, w, h, "Go", "keep binary small")
+	w.call(proto.MethodSessionDialog, revFinal, nil)
+	e.await(t, "async-multi", "completed")
+	wantMulti := "> 1. Target runtime?\n\nGo\n\n> 2. Any notes?\n\nkeep binary small"
+	w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && len(s.Meta.Dialogs) == 0 && slices.ContainsFunc(s.Items, func(it view.Item) bool {
+			return it.Role == "user" && it.Text == wantMulti
+		})
+	})
+	require.That(t, e.cxCount(t, "turn/steer") == 3)
+
+	// 4. User cancel closes async questionnaire WITHOUT interrupting the turn or sending turn/steer.
+	writeJSON(t, cfgPath, map[string]any{
+		"holdTurn": true,
+		"asyncQuestions": []map[string]any{
+			{"title": "Proceed anyway?", "options": []string{"Yes", "No"}},
+		},
+	})
+	e.submit(h, e.cx, "async-cancel", "start cancel", "accepted")
+	dCan := w.singleRouteDialog(h, 3*time.Second)
+	w.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dCan.ID, BindingEpoch: &dCan.BindingEpoch, Cancelled: true,
+	}, nil)
+	w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Busy && len(s.Meta.Dialogs) == 0 })
+	require.That(t, e.cxCount(t, "turn/steer") == 3 && e.cxCount(t, "turn/interrupt") == 0)
+	w.call(proto.MethodSessionAbort, proto.SessionRef{Session: h}, nil)
+	e.await(t, "async-cancel", "failed")
+	w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Meta.Dialogs) == 0 })
+
+	// 5. Turn completes before user submits -> dialog withdrawn, no new turn started, resume does not re-open.
+	writeJSON(t, cfgPath, map[string]any{
+		"asyncQuestions": []map[string]any{
+			{"title": "Late question?", "options": []string{"A", "B"}},
+		},
+	})
+	e.submitCompleted(t, h, e.cx, "async-late-end", "finish quickly")
+	w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Meta.Dialogs) == 0 })
+	require.That(t, e.cxCount(t, "turn/steer") == 3)
+
+	// Closing and resuming the session with stored async questions must NOT re-open any dialog.
+	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: h}, nil)
+	w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return s.Meta.Phase == proto.PhaseCold })
+	writeJSON(t, cfgPath, map[string]any{})
+	e.submitCompleted(t, h, e.cx, "async-after-resume", "new turn after resume")
+	snapAfterResume := w.snapshot(h)
+	require.That(t, len(snapAfterResume.Meta.Dialogs) == 0, snapAfterResume.Meta.Dialogs)
+
+	// 6. Unknown delivery on async steer persists in the delivery ledger (no silent bypass).
+	writeJSON(t, cfgPath, map[string]any{
+		"holdTurn": true,
+		"asyncQuestions": []map[string]any{
+			{"title": "Confirm deploy?", "options": []string{"Ship", "Hold"}},
+		},
+	})
+	e.submit(h, e.cx, "async-unknown-turn", "deploy", "accepted")
+	dUnk := w.singleRouteDialog(h, 3*time.Second)
+	writeJSON(t, cfgPath, map[string]any{"lostSteerAck": true})
+	w.fails(proto.CodeUnknown, proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dUnk.ID, BindingEpoch: &dUnk.BindingEpoch,
+		Answer: &view.QuestionAnswer{Choices: []string{"Ship"}},
+	})
+	snapUnk := w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.SwitchState == "unknown" && slices.ContainsFunc(s.Meta.PendingOperations, func(op proto.OperationStatus) bool {
+			return strings.HasPrefix(op.OperationID, "dialog:") && op.State == "unknown" && op.Intent == "steer"
+		})
+	})
+	require.That(t, len(snapUnk.Meta.Dialogs) == 0, snapUnk.Meta)
+}

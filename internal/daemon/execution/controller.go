@@ -332,6 +332,24 @@ func (s *Session) Answer(ctx context.Context, a driver.Answer) error {
 	return doCapability(s, func(r driver.Responder) error { return r.Answer(ctx, a) })
 }
 
+// AnswerAction is like Answer, returning an optional daemon-managed steer
+// action when the binding implements driver.ActionResponder.
+func (s *Session) AnswerAction(ctx context.Context, a driver.Answer) (*driver.SteerAction, error) {
+	if a.Source != s.source {
+		return nil, driver.ErrClosed
+	}
+	var action *driver.SteerAction
+	err := doCapability(s, func(r driver.Responder) error {
+		if ar, ok := r.(driver.ActionResponder); ok {
+			var err error
+			action, err = ar.AnswerAction(ctx, a)
+			return err
+		}
+		return r.Answer(ctx, a)
+	})
+	return action, err
+}
+
 func (s *Session) CanInitialLeaf() bool {
 	_, ok := s.binding.(driver.InitialLeafProvider)
 	return ok

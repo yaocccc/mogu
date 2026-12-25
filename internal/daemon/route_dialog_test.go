@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 	"github.com/yaocccc/mogu/internal/proto"
@@ -71,4 +72,59 @@ func TestSubmitRouteAnswerCleansUpWhileReleasing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHandleDialogSteerRetryAndStaleTurn(t *testing.T) {
+	reg, err := driver.NewRegistry(driver.Instance{
+		ID: "worker", Kind: "test", Driver: drivertest.New(drivertest.Config{Kind: "test", Namespace: "ns"}), Health: driver.Ready,
+	})
+	require.NoError(t, err)
+	h := newHandle(&Server{ctx: t.Context()}, "", "/work")
+	w, err := h.routes.controller.Open(t.Context(), reg, "worker", driver.OpenRequest{CWD: "/work", Epoch: 1})
+	require.NoError(t, err)
+	defer w.Close()
+
+	h.routes.writer, h.routes.writerInstance, h.routes.epoch = w, "worker", 1
+	h.routes.active = "route-1"
+	p := &peer{ctx: t.Context()}
+
+	// 1. Target turn active, but another send is in flight -> Finish(false) + manual retry.
+	h.routes.turns = map[string][]catalog.Operation{"t1": {{ID: "op1"}}}
+	h.routes.sending = &routeInput{}
+	dlg := &routeDialog{
+		writer: w,
+		key:    driver.Answer{ID: "dlg-retry", Source: w.Source(), TurnID: "t1"},
+		view:   proto.Dialog{ID: "pub-retry", BindingEpoch: 1, Method: "input"},
+		phase:  dialogClaimed,
+	}
+	h.interaction.dialogs = map[string]*routeDialog{"pub-retry": dlg}
+	var gotConsumed *bool
+	var replyErr error
+	h.handleDialogSteer(p, dlg, "pub-retry", &driver.SteerAction{
+		TurnID: "t1",
+		Text:   "> Q?\n\nA",
+		Finish: func(consumed bool) { gotConsumed = &consumed },
+	}, func(err error) { replyErr = err })
+	require.That(t, gotConsumed != nil && !*gotConsumed, gotConsumed)
+	require.That(t, replyErr != nil && h.interaction.active() && len(h.interaction.visible) == 1 && dlg.phase == dialogManualRetry, replyErr, dlg.phase)
+
+	// 2. Target turn already ended -> Finish(true) + errDialogNotPending.
+	h.routes.turns = nil
+	h.routes.sending = nil
+	dlg2 := &routeDialog{
+		writer: w,
+		key:    driver.Answer{ID: "dlg-stale", Source: w.Source(), TurnID: "t1"},
+		view:   proto.Dialog{ID: "pub-stale", BindingEpoch: 1, Method: "input"},
+		phase:  dialogClaimed,
+	}
+	h.interaction.dialogs = map[string]*routeDialog{"pub-stale": dlg2}
+	h.interaction.visible = nil
+	gotConsumed, replyErr = nil, nil
+	h.handleDialogSteer(p, dlg2, "pub-stale", &driver.SteerAction{
+		TurnID: "t1",
+		Text:   "> Q?\n\nA",
+		Finish: func(consumed bool) { gotConsumed = &consumed },
+	}, func(err error) { replyErr = err })
+	require.That(t, gotConsumed != nil && *gotConsumed, gotConsumed)
+	require.That(t, replyErr == errDialogNotPending && !h.interaction.active(), replyErr)
 }

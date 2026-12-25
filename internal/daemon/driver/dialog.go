@@ -101,3 +101,20 @@ var ErrAnswerNotWritten = errors.New("answer not written and request still pendi
 type Responder interface {
 	Answer(context.Context, Answer) error
 }
+
+// SteerAction requests the daemon to deliver Text into TurnID through its
+// normal ledgered in-turn steer pipeline when a non-blocking dialog submits
+// its final answer. Finish must be called once: consumed=true retires the
+// adapter occurrence; consumed=false leaves it pending for manual retry.
+type SteerAction struct {
+	TurnID string
+	Text   string
+	Finish func(consumed bool)
+}
+
+// ActionResponder is an optional Binding capability for non-blocking dialogs
+// whose final submission produces a daemon-managed steer action rather than an
+// inline server-request response.
+type ActionResponder interface {
+	AnswerAction(context.Context, Answer) (*SteerAction, error)
+}
