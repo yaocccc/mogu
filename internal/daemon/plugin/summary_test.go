@@ -368,80 +368,61 @@ func TestSummaryTotalBudget(t *testing.T) {
 func TestSummaryCancelOnGenerationChange(t *testing.T) {
 	for _, action := range []string{"reload", "close"} {
 		t.Run(action, func(t *testing.T) {
-			dir := t.TempDir()
-			entered := make(chan struct{})
-			gate := make(chan struct{})
-			var pause atomic.Bool
-			var released atomic.Bool
-			release := func() {
-				if released.CompareAndSwap(false, true) {
-					close(gate)
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				gate, release := context.WithCancel(t.Context())
+				var pause atomic.Bool
+				m := New(dir, func() {
+					if pause.Load() {
+						<-gate.Done()
+					}
+				})
+				defer func() {
+					release()
+					m.Close()
+					m.Close() // second Close must stay safe
+				}()
+				write(t, dir, "busy.lua", `return {id="busy",description="Test",onLoad=function(m)
+					local value="before"
+					m.on("turn.completed",function() value="after" end)
+					m.dashboard.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
+					m.summary.register("b",{title="B",render=function() return {{kind="text",text=value}} end})
+				end}`)
+				write(t, dir, "other.lua", `return {id="other",description="Test"}`)
+				require.NoError(t, m.Reload([]string{"busy", "other"}))
+
+				m.mu.RLock()
+				busyInst := m.active["busy"]
+				m.mu.RUnlock()
+				require.That(t, busyInst != nil)
+
+				pause.Store(true)
+				m.emit("turn.completed", nil, nil)
+				synctest.Wait() // busy worker is now blocked inside m.changed
+				pause.Store(false)
+
+				errCh := make(chan error, 1)
+				go func() { _, err := m.Summaries(t.Context(), "s1", json.RawMessage(`{}`)); errCh <- err }()
+				synctest.Wait()
+				require.That(t, len(busyInst.jobs) > 0, "summary job was not queued")
+
+				start := time.Now()
+				var closeDone chan struct{}
+				if action == "reload" {
+					require.NoError(t, m.ReloadOne("other"))
+				} else {
+					closeDone = make(chan struct{})
+					go func() { m.Close(); close(closeDone) }()
 				}
-			}
-			m := New(dir, func() {
-				if pause.Load() {
-					close(entered)
-					<-gate
+				err := <-errCh
+				elapsed := time.Since(start)
+				require.Thatf(t, errors.Is(err, errClosed), "want errClosed, got %v", err)
+				require.Thatf(t, elapsed < 50*time.Millisecond, "Summaries stalled %v on %s", elapsed, action)
+				release()
+				if closeDone != nil {
+					<-closeDone
 				}
 			})
-			defer func() {
-				release()
-				m.Close()
-				m.Close() // second Close must stay safe
-			}()
-			write(t, dir, "busy.lua", `return {id="busy",description="Test",onLoad=function(m)
-				local value="before"
-				m.on("turn.completed",function() value="after" end)
-				m.dashboard.register("a",{title="A",render=function() return {{kind="text",text=value}} end})
-				m.summary.register("b",{title="B",render=function() return {{kind="text",text=value}} end})
-			end}`)
-			write(t, dir, "other.lua", `return {id="other",description="Test"}`)
-			require.NoError(t, m.Reload([]string{"busy", "other"}))
-
-			m.mu.RLock()
-			busyInst := m.active["busy"]
-			m.mu.RUnlock()
-			require.That(t, busyInst != nil)
-
-			pause.Store(true)
-			m.emit("turn.completed", nil, nil)
-			<-entered // busy worker is now blocked inside m.changed
-			pause.Store(false)
-
-			errCh := make(chan error, 1)
-			go func() {
-				_, err := m.Summaries(t.Context(), "s1", json.RawMessage(`{}`))
-				errCh <- err
-			}()
-
-			// Wait until Summaries has queued its job onto the blocked worker.
-			deadline := time.Now().Add(time.Second)
-			for len(busyInst.jobs) == 0 && time.Now().Before(deadline) {
-				time.Sleep(time.Millisecond)
-			}
-			require.That(t, len(busyInst.jobs) > 0, "summary job was not queued")
-
-			start := time.Now()
-			var closeDone chan struct{}
-			if action == "reload" {
-				require.NoError(t, m.ReloadOne("other"))
-			} else {
-				closeDone = make(chan struct{})
-				go func() {
-					m.Close()
-					close(closeDone)
-				}()
-			}
-
-			err := <-errCh
-			elapsed := time.Since(start)
-			require.Thatf(t, errors.Is(err, errClosed), "want errClosed, got %v", err)
-			require.Thatf(t, elapsed < 50*time.Millisecond, "Summaries stalled %v on %s", elapsed, action)
-
-			release()
-			if closeDone != nil {
-				<-closeDone
-			}
 		})
 	}
 }

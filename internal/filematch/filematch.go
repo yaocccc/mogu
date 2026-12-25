@@ -51,43 +51,30 @@ func Top(files []string, query string, limit int) []string {
 	pruned := false
 	for i, f := range files {
 		path := strings.TrimSuffix(f, "/")
+		ascii := isASCII(path)
+		if ascii && !qASCII {
+			continue
+		}
 		base := strings.LastIndexByte(path, '/') + 1
-		var tier, span, size int
-		if isASCII(path) {
-			if !qASCII {
-				continue
-			}
-			tier, span = scoreASCII(path[base:], q)
-			if span < 0 && base != 0 {
-				// Path-only matches cannot beat a pruned prefix of basename matches.
-				if pruned && found[limit-1].tier <= 3 {
-					continue
-				}
-				// Since basename already missed, any path match must start in path[:base].
-				first := indexFoldASCII(path[:base], q[0])
-				if first < 0 {
-					continue
-				}
-				tier, span = scoreASCIIFrom(path, q, first)
-				tier = max(1, tier) + 3
-			}
-			if span < 0 {
-				continue
-			}
-			size = len(path)
-		} else {
+		tier, span := 3, -1
+		if !ascii || mayMatchASCII(path[base:], q) {
 			tier, span = score(strings.ToLower(path[base:]), q, width)
-			if span < 0 && base != 0 {
-				// Path-only matches cannot beat a pruned prefix of basename matches.
-				if pruned && found[limit-1].tier <= 3 {
-					continue
-				}
+		}
+		if span < 0 && base != 0 {
+			// Path-only matches cannot beat a pruned prefix of basename matches.
+			if pruned && found[limit-1].tier <= 3 {
+				continue
+			}
+			if !ascii || mayMatchASCII(path, q) {
 				tier, span = score(strings.ToLower(path), q, width)
 				tier = max(1, tier) + 3
 			}
-			if span < 0 {
-				continue
-			}
+		}
+		if span < 0 {
+			continue
+		}
+		size := len(path)
+		if !ascii {
 			size = utf8.RuneCountInString(path)
 		}
 		if len(found) == cap(found) {
@@ -127,121 +114,37 @@ func compare(a, b match) int {
 }
 
 func isASCII(s string) bool {
-	i := 0
-	for ; i+8 <= len(s); i += 8 {
-		if (s[i+7]|s[i+6]|s[i+5]|s[i+4]|s[i+3]|s[i+2]|s[i+1]|s[i])&0x80 != 0 {
-			return false
-		}
-	}
-	var b byte
-	for ; i < len(s); i++ {
-		b |= s[i]
-	}
-	return b&0x80 == 0
-}
-
-// indexFoldASCII returns the first index in pure-ASCII s matching lowercase
-// ASCII byte lower, or -1 if absent.
-func indexFoldASCII(s string, lower byte) int {
-	if lower < 'a' || lower > 'z' {
-		return strings.IndexByte(s, lower)
-	}
-	if len(s) >= 24 {
-		i := strings.IndexByte(s, lower)
-		upper := lower - ('a' - 'A')
-		if i < 0 {
-			return strings.IndexByte(s, upper)
-		}
-		if j := strings.IndexByte(s[:i], upper); j >= 0 {
-			return j
-		}
-		return i
-	}
 	for i := 0; i < len(s); i++ {
-		if s[i]|0x20 == lower {
-			return i
-		}
-	}
-	return -1
-}
-
-func hasPrefixFoldASCII(s, q string) bool {
-	for i := 0; i < len(q); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != q[i] {
+		if s[i] >= utf8.RuneSelf {
 			return false
 		}
 	}
 	return true
 }
 
-func indexSubstrFoldASCII(s, q string) int {
-	q0, qn := q[0], len(q)
-	for off := 0; off <= len(s)-qn; {
-		idx := indexFoldASCII(s[off:len(s)-qn+1], q0)
-		if idx < 0 {
-			return -1
-		}
-		pos := off + idx
-		if hasPrefixFoldASCII(s[pos+1:], q[1:]) {
-			return pos
-		}
-		off = pos + 1
+func lowerASCII(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
 	}
-	return -1
+	return b
 }
 
-// scoreASCII scores a pure-ASCII candidate against a nonempty lowercase
-// pure-ASCII query without allocating. Byte indices equal rune indices.
-func scoreASCII(s, q string) (tier, span int) {
+// mayMatchASCII reports whether pure-ASCII s contains lowercase pure-ASCII q
+// as a case-insensitive subsequence.
+func mayMatchASCII(s, q string) bool {
 	if len(s) < len(q) {
-		return 3, -1
+		return false
 	}
-	first := indexFoldASCII(s, q[0])
-	if first < 0 {
-		return 3, -1
-	}
-	return scoreASCIIFrom(s, q, first)
-}
-
-func scoreASCIIFrom(s, q string, first int) (tier, span int) {
-	qn := len(q)
-	if len(s)-first < qn {
-		return 3, -1
-	}
-	pos := first
-	for k := 1; k < qn; k++ {
-		c := q[k]
-		pos++
-		if c >= 'a' && c <= 'z' {
-			for pos < len(s) && s[pos]|0x20 != c {
-				pos++
-			}
-		} else {
-			for pos < len(s) && s[pos] != c {
-				pos++
-			}
+	for i, k := 0, 0; k < len(q); k++ {
+		for i < len(s) && lowerASCII(s[i]) != q[k] {
+			i++
 		}
-		if pos >= len(s) {
-			return 3, -1
+		if i >= len(s) {
+			return false
 		}
+		i++
 	}
-	if span = pos - first; span == qn-1 {
-		if first == 0 {
-			if len(s) == qn {
-				return 0, span
-			}
-			return 1, span
-		}
-		return 2, span
-	}
-	if indexSubstrFoldASCII(s[first+1:], q) >= 0 {
-		return 2, qn - 1
-	}
-	return 3, span
+	return true
 }
 
 // score is shared by the base name (tiers 0–3) and path (tiers 4–6).

@@ -1,8 +1,10 @@
 package toolview
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"unicode/utf8"
 )
@@ -52,92 +54,30 @@ func (n *node) integer() (int64, bool) {
 	return i, err == nil
 }
 
-const (
-	maxInput  = 2 << 20
-	slabChunk = 64
-)
+const maxInput = 2 << 20
 
-var (
-	errJSON   = errors.New("invalid or oversized tool view JSON")
-	emptyList = []*node{}
-)
+var errJSON = errors.New("invalid or oversized tool view JSON")
 
 type reader struct {
+	*json.Decoder
 	raw       []byte
-	pos       int
 	remaining int
-	slab      []node
-}
-
-func (r *reader) allocNode() *node {
-	if len(r.slab) == 0 {
-		size := slabChunk
-		if r.slab == nil {
-			// Avoid over-allocating on tiny inputs while capping whitespace-padded ones.
-			size = min(max(len(r.raw)/24, 1), slabChunk)
-		}
-		r.slab = make([]node, min(size, r.remaining+1))
-	}
-	n := &r.slab[0]
-	r.slab = r.slab[1:]
-	return n
 }
 
 func parse(raw []byte, limit, nodes int) (*node, error) {
-	if len(raw) > limit || nodes <= 0 || !utf8.Valid(raw) || !json.Valid(raw) {
+	if len(raw) > limit || nodes <= 0 || !utf8.Valid(raw) {
 		return nil, errJSON
 	}
-	r := reader{raw: raw, remaining: nodes}
+	r := reader{json.NewDecoder(bytes.NewReader(raw)), raw, nodes}
+	r.UseNumber()
 	n, err := r.read(0)
 	if err != nil {
 		return nil, err
 	}
-	r.skipSpace()
-	if r.pos != len(r.raw) {
+	if _, err := r.Token(); err != io.EOF {
 		return nil, errJSON
 	}
 	return n, nil
-}
-
-func (r *reader) skipSpace() {
-	for r.pos < len(r.raw) {
-		switch r.raw[r.pos] {
-		case ' ', '\t', '\n', '\r':
-			r.pos++
-		default:
-			return
-		}
-	}
-}
-
-func (r *reader) readString() (string, bool) {
-	if r.pos >= len(r.raw) || r.raw[r.pos] != '"' {
-		return "", false
-	}
-	start := r.pos
-	r.pos++
-	hasEscape := false
-	for r.pos < len(r.raw) {
-		c := r.raw[r.pos]
-		if c == '"' {
-			r.pos++
-			if !hasEscape {
-				return string(r.raw[start+1 : r.pos-1]), true
-			}
-			var s string
-			if json.Unmarshal(r.raw[start:r.pos], &s) != nil {
-				return "", false
-			}
-			return s, true
-		}
-		if c == '\\' {
-			hasEscape = true
-			r.pos += 2
-			continue
-		}
-		r.pos++
-	}
-	return "", false
 }
 
 func (r *reader) read(depth int) (*node, error) {
@@ -145,115 +85,45 @@ func (r *reader) read(depth int) (*node, error) {
 		return nil, errJSON
 	}
 	r.remaining--
-	r.skipSpace()
-	if r.pos >= len(r.raw) {
+	start := r.InputOffset()
+	v, err := r.Token()
+	if err != nil {
 		return nil, errJSON
 	}
-	start := r.pos
-	n := r.allocNode()
-	switch r.raw[r.pos] {
-	case '{':
-		r.pos++
+	n := &node{}
+	switch v {
+	case json.Delim('{'):
 		n.obj = make(map[string]*node)
-		r.skipSpace()
-		if r.pos < len(r.raw) && r.raw[r.pos] == '}' {
-			r.pos++
-		} else {
-			for {
-				r.skipSpace()
-				key, ok := r.readString()
-				if !ok || n.obj[key] != nil {
-					return nil, errJSON
-				}
-				r.skipSpace()
-				if r.pos >= len(r.raw) || r.raw[r.pos] != ':' {
-					return nil, errJSON
-				}
-				r.pos++
-				child, err := r.read(depth + 1)
-				if err != nil {
-					return nil, err
-				}
-				n.obj[key] = child
-				r.skipSpace()
-				if r.pos >= len(r.raw) {
-					return nil, errJSON
-				}
-				if r.raw[r.pos] == '}' {
-					r.pos++
-					break
-				}
-				if r.raw[r.pos] != ',' {
-					return nil, errJSON
-				}
-				r.pos++
+		for r.More() {
+			k, err := r.Token()
+			key, ok := k.(string)
+			if err != nil || !ok || n.obj[key] != nil {
+				return nil, errJSON
 			}
-		}
-	case '[':
-		r.pos++
-		n.list = emptyList
-		r.skipSpace()
-		if r.pos < len(r.raw) && r.raw[r.pos] == ']' {
-			r.pos++
-		} else {
-			for {
-				child, err := r.read(depth + 1)
-				if err != nil {
-					return nil, err
-				}
-				n.list = append(n.list, child)
-				r.skipSpace()
-				if r.pos >= len(r.raw) {
-					return nil, errJSON
-				}
-				if r.raw[r.pos] == ']' {
-					r.pos++
-					break
-				}
-				if r.raw[r.pos] != ',' {
-					return nil, errJSON
-				}
-				r.pos++
+			child, err := r.read(depth + 1)
+			if err != nil {
+				return nil, err
 			}
+			n.obj[key] = child
 		}
-	case '"':
-		s, ok := r.readString()
-		if !ok {
-			return nil, errJSON
+	case json.Delim('['):
+		n.list = []*node{}
+		for r.More() {
+			child, err := r.read(depth + 1)
+			if err != nil {
+				return nil, err
+			}
+			n.list = append(n.list, child)
 		}
-		n.scalar = s
-	case 't':
-		if r.pos+4 > len(r.raw) {
-			return nil, errJSON
-		}
-		r.pos += 4
-		n.scalar = true
-	case 'f':
-		if r.pos+5 > len(r.raw) {
-			return nil, errJSON
-		}
-		r.pos += 5
-		n.scalar = false
-	case 'n':
-		if r.pos+4 > len(r.raw) {
-			return nil, errJSON
-		}
-		r.pos += 4
 	default:
-		for r.pos < len(r.raw) {
-			switch r.raw[r.pos] {
-			case ' ', '\t', '\n', '\r', ',', '}', ']':
-				goto numDone
-			}
-			r.pos++
-		}
-	numDone:
-		if r.pos == start {
+		n.scalar = v
+	}
+	if n.obj != nil || n.list != nil {
+		if _, err := r.Token(); err != nil {
 			return nil, errJSON
 		}
-		n.scalar = json.Number(r.raw[start:r.pos])
 	}
-	n.raw = r.raw[start:r.pos]
+	n.raw = bytes.TrimLeft(r.raw[start:r.InputOffset()], " \n\t\r,:")
 	return n, nil
 }
 

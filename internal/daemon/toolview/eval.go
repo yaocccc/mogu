@@ -66,16 +66,7 @@ func (r *Registry) lookupUsage(driver, name string) *Template {
 }
 
 func lookupTemplate(byKey map[driverTool]*Template, driver, name string) *Template {
-	if len(name) > 4096 {
-		return nil
-	}
-	// A qualified server/tool is one exact address, never a dot namespace.
-	if strings.IndexByte(name, '/') < 0 || !drivers[driver].QualifiedNames {
-		if i := strings.LastIndexByte(name, '.'); i >= 0 {
-			name = name[i+1:]
-		}
-	}
-	return byKey[driverTool{driver: driver, tool: name}]
+	return byKey[driverTool{driver: driver, tool: normalizeToolName(drivers[driver].QualifiedNames, name)}]
 }
 
 func normalizeToolName(qualified bool, name string) string {

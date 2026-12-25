@@ -83,21 +83,24 @@ func TestInlineInvalid(t *testing.T) {
 			t.Errorf("accepted %s", expr)
 		}
 	}
+	inlineObj := func(key, s string) *lua.LTable {
+		obj := L.NewTable()
+		if key == "spans" {
+			list, item := L.NewTable(), L.NewTable()
+			item.RawSetString("text", lua.LString(s))
+			list.RawSetInt(1, item)
+			obj.RawSetString(key, list)
+		} else {
+			obj.RawSetString(key, lua.LString(s))
+		}
+		return obj
+	}
 	for _, s := range []string{"\xff", "\x00", "\x1b", "\r", "\u0085",
 		"\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
 		"\u2066", "\u2067", "\u2068", "\u2069"} {
 		require.Thatf(t, !validText("ok"+s+"ok", 64), "validText accepted %q", s)
 		for _, key := range []string{"text", "markdown", "spans"} {
-			var obj lua.LTable
-			if key == "spans" {
-				list, item := L.NewTable(), L.NewTable()
-				item.RawSetString("text", lua.LString(s))
-				list.RawSetInt(1, item)
-				obj.RawSetString(key, list)
-			} else {
-				obj.RawSetString(key, lua.LString(s))
-			}
-			if _, _, ok := readInline(&obj, 64, true); ok {
+			if _, _, ok := readInline(inlineObj(key, s), 64, true); ok {
 				t.Errorf("accepted %s=%q", key, s)
 			}
 		}
@@ -116,19 +119,11 @@ func TestInlineInvalid(t *testing.T) {
 			t.Errorf("multiline inlineText rejected %q: %q %v", sep, got, ok)
 		}
 		for _, key := range []string{"text", "markdown", "spans"} {
-			var obj lua.LTable
-			if key == "spans" {
-				list, item := L.NewTable(), L.NewTable()
-				item.RawSetString("text", lua.LString(s))
-				list.RawSetInt(1, item)
-				obj.RawSetString(key, list)
-			} else {
-				obj.RawSetString(key, lua.LString(s))
-			}
-			if _, _, ok := readInline(&obj, 64, false); ok {
+			obj := inlineObj(key, s)
+			if _, _, ok := readInline(obj, 64, false); ok {
 				t.Errorf("single-line readInline accepted %s=%q", key, s)
 			}
-			if _, _, ok := readInline(&obj, 64, true); !ok {
+			if _, _, ok := readInline(obj, 64, true); !ok {
 				t.Errorf("multiline readInline rejected %s=%q", key, s)
 			}
 		}

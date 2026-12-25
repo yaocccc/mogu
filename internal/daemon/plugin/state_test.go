@@ -233,24 +233,19 @@ func TestPluginStateRejectedOpen(t *testing.T) {
 
 func TestPluginStateCommitDeduplicatesReadSave(t *testing.T) {
 	m, dir := newTestManager(t)
-	write(t, dir, "memo.lua", `return {id="memo", description="Test", onLoad=function(m)
-		m.command("noop", function()
-			m.state.save(m.state.read())
-		end)
+	write(t, dir, "memo.lua", `return {id="memo",description="Test",onLoad=function(m)
+		m.command("noop",function() m.state.save(m.state.read()) end)
 	end}`)
 	stateDir := filepath.Join(dir, stateDirectory)
 	require.NoError(t, os.Mkdir(stateDir, 0700))
 	path := filepath.Join(stateDir, "memo.json")
-	initial := `{"a":1,"b":2,"c":3,"d":4,"e":5,"nested":{"w":1,"x":2,"y":3,"z":4}}`
-	require.NoError(t, os.WriteFile(path, []byte(initial), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(`{"a":1,"b":2,"c":3,"d":4,"e":5,"nested":{"w":1,"x":2,"y":3,"z":4}}`), 0600))
 	require.NoError(t, m.Reload([]string{"memo"}))
-
 	before, err := os.Lstat(path)
 	require.NoError(t, err)
 	for range 20 {
 		run(t, m, "memo.noop", "", Result{})
 	}
 	after, err := os.Lstat(path)
-	require.NoError(t, err)
-	require.That(t, os.SameFile(before, after), "unchanged read-then-save rewrote state file")
+	require.That(t, err == nil && os.SameFile(before, after), "unchanged read-then-save rewrote state file", err)
 }
