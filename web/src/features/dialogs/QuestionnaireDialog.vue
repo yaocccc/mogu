@@ -22,7 +22,6 @@ const question = questions[active]
 const hasReview = questions.length > 1
 const onReview = hasReview && active === questions.length
 const canCustom = computed(() => !!question && (!question.noCustom || !question.options?.length))
-const pureInput = computed(() => !onReview && !!question && !question.options?.length && !question.multiSelect)
 const tabs = computed(() => hasReview
   ? [
       ...questions.map((x, i) => ({ label: x.label || t(`Question ${i + 1}`, `问题 ${i + 1}`), done: !!x.answer })),
@@ -30,13 +29,24 @@ const tabs = computed(() => hasReview
     ]
   : [])
 
+function initialSelected(): number {
+  if (onReview || !question || question.multiSelect || !question.options?.length) return 0
+  const savedChoice = question.answer?.choices?.[0]
+  if (savedChoice) {
+    const idx = question.options.indexOf(savedChoice)
+    if (idx >= 0) return idx
+  }
+  if (question.answer?.custom?.length && canCustom.value) return question.options.length
+  return 0
+}
+
 // Keep unfinished input and checks while visiting another session.
 const q = dialogDraft(props.draftKey, 'question', () => reactive({
   choices: [...(question?.answer?.choices ?? [])],
   custom: [...(question?.answer?.custom ?? [])],
   input: !onReview && !question?.options?.length && !question?.multiSelect,
   text: question?.multiSelect ? '' : question?.answer?.custom?.[0] ?? '',
-  selected: 0,
+  selected: initialSelected(),
   note: '',
 }))
 const field = ref<HTMLInputElement | null>(null)
@@ -120,10 +130,6 @@ function skipQuestion() {
 }
 
 function backFromInput() {
-  if (pureInput.value) {
-    cancel()
-    return
-  }
   q.input = false
   q.text = question?.multiSelect ? '' : question?.answer?.custom?.[0] ?? ''
 }
@@ -229,8 +235,8 @@ watch(() => q.input, () => {
           data-testid="quest-input"
           @keydown.enter.prevent="!$event.isComposing && saveInput()"
         />
-        <Button v-if="!pureInput" type="button" @click="backFromInput">{{ t('Back', '返回') }}</Button>
-        <Button type="submit" variant="primary" :disabled="!q.text.trim()">{{ hasReview ? t('Save', '保存') : t('Submit', '提交') }}</Button>
+        <Button type="button" @click="backFromInput">{{ t('Back', '返回') }}</Button>
+        <Button type="submit" variant="primary" :disabled="!q.text.trim()">{{ question?.multiSelect ? t('Add', '添加') : (hasReview ? t('Save', '保存') : t('Submit', '提交')) }}</Button>
       </form>
 
       <div v-else class="mt-3 space-y-1" role="listbox" :aria-multiselectable="question.multiSelect">
@@ -264,7 +270,9 @@ watch(() => q.input, () => {
     <template #footer>
       <span class="mr-auto hidden min-w-0 truncate text-meta text-dim lg:inline">
         {{ q.input
-          ? (pureInput ? t('Enter submit · Esc cancel', 'Enter 提交 · Esc 取消') : t('Enter save · Esc back', 'Enter 保存 · Esc 返回'))
+          ? (question?.multiSelect
+              ? t('Enter add · Esc back', 'Enter 添加 · Esc 返回')
+              : (hasReview ? t('Enter save · Esc back', 'Enter 保存 · Esc 返回') : t('Enter submit · Esc back', 'Enter 提交 · Esc 返回')))
           : (hasReview ? t('←→ question · ↑↓ move · Enter choose · Esc cancel', '←→ 切题 · ↑↓ 移动 · Enter 选择 · Esc 取消') : t('↑↓ move · Enter choose · Esc cancel', '↑↓ 移动 · Enter 选择 · Esc 取消')) }}
       </span>
       <Button data-testid="quest-cancel" @click="cancel">{{ t('Cancel', '取消') }}</Button>

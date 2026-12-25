@@ -99,8 +99,16 @@ func TestNativeResponderBeforeACK(t *testing.T) {
 					x := a
 					tooLong := strings.Repeat("x", 8193)
 					x.Value = &tooLong
-					err := b.Answer(t.Context(), x)
-					require.That(t, errors.Is(err, driver.ErrAnswerNotWritten), "oversized answer consumed a pending request", err)
+					require.NoError(t, b.Answer(t.Context(), x))
+					checkEnded(t, b, ev)
+					ev = waitKind(t, b, driver.ApprovalRequested)
+					require.That(t, ev.Dialog != nil && ev.Dialog.Questionnaire != nil && strings.Contains(ev.Dialog.Questionnaire.Problem, "8192"), "missing oversized Problem feedback", ev.Dialog)
+					require.That(t, ev.Dialog.Questionnaire.Questions[0].Answer != nil && len(ev.Dialog.Questionnaire.Questions[0].Answer.Custom) == 1 && ev.Dialog.Questionnaire.Questions[0].Answer.Custom[0] == tooLong, "lost editable draft", ev.Dialog.Questionnaire)
+					require.That(t, ev.Dialog.Prefill == tooLong, "missing Prefill draft", ev.Dialog.Prefill)
+					require.That(t, r.count(t, "input-accepted") == 0, "oversized answer sent to native")
+					a = keyFor(ev)
+					s := "two"
+					a.Value = &s
 				}
 				if kind == "select" && yes {
 					x := a

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ func readCodexFixtureConfig(t *testing.T, e edgeFixture, method string) map[stri
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(e.cxHome, "fixture-config-"+method+".json"))
 	require.NoError(t, err)
+	require.That(t, !strings.Contains(string(data), "Bearer ") && !strings.Contains(string(data), "Authorization"), "captured config must not retain MCP credentials")
 	var cfg map[string]any
 	require.NoError(t, json.Unmarshal(data, &cfg))
 	return cfg
@@ -42,8 +44,7 @@ func TestCodexNativeQuestionnaire(t *testing.T) {
 	w.snapshot(h)
 	c2.snapshot(h)
 	startCfg := readCodexFixtureConfig(t, e, "start")
-	_, hasMCP := startCfg["mcp_servers"]
-	require.That(t, hasMCP && startCfg["features.default_mode_request_user_input"] == true, startCfg)
+	require.That(t, startCfg["has_mcp_servers"] == true && startCfg["features.default_mode_request_user_input"] == true, startCfg)
 
 	// 2. Single-question Default-mode (isBlocking:false) submits directly without Review,
 	//    and trustAll MUST NOT auto-answer it.
@@ -131,7 +132,35 @@ func TestCodexNativeQuestionnaire(t *testing.T) {
 	w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Meta.Dialogs) == 0 })
 	require.That(t, e.cxCount(t, "input-accepted") == 2 && e.cxCount(t, "invalid-answer") == 0)
 
-	// 4. User cancel sends empty answers; abort clears pending multi-question dialog.
+	// 4. Oversized (>8192B) single-question answer re-prompts with Problem + editable draft, then accepts shortened reply.
+	writeJSON(t, cfgPath, map[string]any{
+		"requests":        []string{"input"},
+		"inputBlocking":   false,
+		"expectedAnswers": map[string][]string{"choice": {"short reply"}},
+	})
+	e.submit(h, e.cx, "q-oversize", "ask oversize", "accepted")
+	dOv := w.singleRouteDialog(h, 3*time.Second)
+	tooLong := strings.Repeat("z", 8193)
+	w.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dOv.ID, BindingEpoch: &dOv.BindingEpoch,
+		Answer: &view.QuestionAnswer{Custom: []string{tooLong}},
+	}, nil)
+	dRetry := w.singleRouteDialog(h, 3*time.Second)
+	require.That(t, dRetry.ID != dOv.ID && dRetry.Questionnaire != nil && strings.Contains(dRetry.Questionnaire.Problem, "8192"), dRetry)
+	require.That(t, dRetry.Prefill == tooLong && dRetry.Questionnaire.Questions[0].Answer != nil && slices.Equal(dRetry.Questionnaire.Questions[0].Answer.Custom, []string{tooLong}), dRetry.Questionnaire)
+	w.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dRetry.ID, BindingEpoch: &dRetry.BindingEpoch,
+		Answer: &view.QuestionAnswer{Custom: []string{"short reply"}},
+	}, nil)
+	w.until(h, 3*time.Second, func(s proto.Snapshot) bool { return !s.Meta.Busy && len(s.Meta.Dialogs) == 0 })
+	require.That(t, e.cxCount(t, "input-accepted") == 3 && e.cxCount(t, "invalid-answer") == 0)
+
+	// 5. User cancel sends empty answers; abort clears pending multi-question dialog.
+	writeJSON(t, cfgPath, map[string]any{
+		"requests":      []string{"input"},
+		"inputBlocking": true,
+		"choiceOptions": true,
+	})
 	e.submit(h, e.cx, "q-cancel", "ask cancel", "accepted")
 	dCan := w.singleRouteDialog(h, 3*time.Second)
 	w.call(proto.MethodSessionDialog, proto.DialogResponse{
@@ -165,8 +194,7 @@ func TestCodexNativeQuestionnaire(t *testing.T) {
 	writeJSON(t, cfgPath, map[string]any{"captureConfig": true})
 	e.submitCompleted(t, h, e.cx, "q-resumed", "after disable")
 	resumeCfg := readCodexFixtureConfig(t, e, "resume")
-	_, hasMCPResume := resumeCfg["mcp_servers"]
 	_, hasDefaultResume := resumeCfg["features.default_mode_request_user_input"]
-	require.That(t, hasMCPResume && !hasDefaultResume && resumeCfg["tools.experimental_request_user_input.enabled"] == false, resumeCfg)
+	require.That(t, resumeCfg["has_mcp_servers"] == true && !hasDefaultResume && resumeCfg["tools.experimental_request_user_input.enabled"] == false, resumeCfg)
 	require.That(t, e.cxCount(t, "unexpected-mcp-config") == 0, "unexpected MCP config sent to Codex")
 }

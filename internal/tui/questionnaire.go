@@ -73,6 +73,25 @@ func (q *questionnaire) skipRow() int {
 	return n
 }
 
+func (q *questionnaire) initialSelected() int {
+	if q.reviewing() || q.multi() || q.Active >= len(q.Questions) {
+		return 0
+	}
+	x := q.Questions[q.Active]
+	if len(x.Options) == 0 {
+		return 0
+	}
+	if len(q.choices) == 1 {
+		if i := slices.Index(x.Options, q.choices[0]); i >= 0 {
+			return i
+		}
+	}
+	if len(q.custom) > 0 && q.inputRow() >= 0 {
+		return q.inputRow()
+	}
+	return 0
+}
+
 func (q *questionnaire) tabs(width int) string {
 	if !q.hasReview() {
 		return ""
@@ -121,6 +140,7 @@ func (m *Model) questionnairePopup(session string, d proto.Dialog) *popup {
 		}
 	}
 	q.refresh(m, p)
+	p.selected = q.initialSelected()
 	return p
 }
 

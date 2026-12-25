@@ -596,8 +596,14 @@ def handle(frame):
                 json.dump(servers, f)
             mcp_names[tid] = next(iter(servers), '')
         if conf.get('captureConfig') and m != 'thread/fork':
+            raw_cfg = p.get('config') or {}
+            safe_cfg = {k: v for k, v in raw_cfg.items() if k != 'mcp_servers'}
+            servers = raw_cfg.get('mcp_servers')
+            if isinstance(servers, dict) and servers:
+                safe_cfg['has_mcp_servers'] = True
+                safe_cfg['mcp_server_names'] = sorted(servers.keys())
             with (HOME / ('fixture-config-' + m.split('/')[1] + '.json')).open('w') as f:
-                json.dump(p.get('config') or {}, f)
+                json.dump(safe_cfg, f)
         loaded.add(tid)
         include = m == 'thread/resume' or (m == 'thread/fork' and not p.get('excludeTurns'))
         return ack(i, thread=public(t, include), cwd=t['cwd'], model=t['_model'],

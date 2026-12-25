@@ -300,28 +300,6 @@ func (b *binding) answerUserInput(ctx context.Context, a driver.Answer, d *pendi
 		}
 		return driver.ErrNotFound
 	}
-	// Reject oversized single-value input before advancing so the pending
-	// request stays directly actionable without replacing its token.
-	if a.Value != nil && len(*a.Value) > 8192 {
-		pending := d.req.Pending()
-		b.mu.Unlock()
-		if pending {
-			return errors.Join(driver.ErrAnswerNotWritten, unsupported)
-		}
-		return driver.ErrNotFound
-	}
-	if a.Answer != nil {
-		for _, custom := range a.Answer.Custom {
-			if len(questionnaire.CleanAnswer(custom)) > 8192 {
-				pending := d.req.Pending()
-				b.mu.Unlock()
-				if pending {
-					return errors.Join(driver.ErrAnswerNotWritten, unsupported)
-				}
-				return driver.ErrNotFound
-			}
-		}
-	}
 	step, answers := d.form.Advance(&a)
 	switch step {
 	case questionnaire.StepContinue, questionnaire.StepFreeText:

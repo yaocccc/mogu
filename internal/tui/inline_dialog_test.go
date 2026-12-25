@@ -115,6 +115,71 @@ func TestInlineQuestionnaire(t *testing.T) {
 	require.That(t, reply.Answer != nil && strings.Join(reply.Answer.Choices, "|") == "sqlite" && len(reply.Answer.Custom) == 0, reply)
 }
 
+func TestQuestionnaireInitialSelectionForDefaultsAndSaved(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+
+	// Boolean default:false (Options: Yes/No, Answer: No) -> pressing Enter directly submits No.
+	boolDlg := proto.Dialog{
+		ID: "bool-default", Method: "select", Options: []string{"Yes", "No"},
+		Questionnaire: &view.Questionnaire{
+			Active: 0,
+			Questions: []view.Question{{
+				Label: "Copy", Question: "Copy current data?",
+				Options: []string{"Yes", "No"}, NoCustom: true,
+				Answer: &view.QuestionAnswer{Choices: []string{"No"}},
+			}},
+		},
+	}
+	withDialogs(t, m, "a", boolDlg)
+	require.Thatf(t, tb.ask.selected == 1, "expected initial selection on No (1), got %d", tb.ask.selected)
+	press(t, m, key(tea.KeyEnter))
+	var reply proto.DialogResponse
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.Thatf(t, reply.Answer != nil && strings.Join(reply.Answer.Choices, "|") == "No", "Enter submitted wrong choice: %+v", reply)
+
+	// Returning to edit a saved custom answer highlights the "Type your own…" row.
+	editCustom := proto.Dialog{
+		ID: "edit-custom", Method: "select", Options: []string{"alpha", "beta", "Other…"},
+		Questionnaire: &view.Questionnaire{
+			Active: 0,
+			Questions: []view.Question{
+				{Label: "First", Question: "Pick one", Options: []string{"alpha", "beta"}, Answer: &view.QuestionAnswer{Custom: []string{"gamma"}}},
+				{Label: "Second", Question: "Why?"},
+			},
+		},
+	}
+	withDialogs(t, m, "a", editCustom)
+	require.Thatf(t, tb.ask.selected == 2, "expected initial selection on custom row (2), got %d", tb.ask.selected)
+
+	// Multi-select keeps selection at 0, and Review never defaults to Submit.
+	multiDlg := proto.Dialog{
+		ID: "multi-saved", Method: "select", Options: []string{"cat", "dog", "Other…"},
+		Questionnaire: &view.Questionnaire{
+			Active: 0,
+			Questions: []view.Question{{
+				Label: "Pets", Question: "Which pets?", Options: []string{"cat", "dog"}, MultiSelect: true,
+				Answer: &view.QuestionAnswer{Choices: []string{"dog"}},
+			}},
+		},
+	}
+	withDialogs(t, m, "a", multiDlg)
+	require.Thatf(t, tb.ask.selected == 0, "multi-select should stay at 0, got %d", tb.ask.selected)
+
+	reviewDlg := proto.Dialog{
+		ID: "review-saved", Method: "select", Options: []string{"Edit 1", "Edit 2", "Send"},
+		Questionnaire: &view.Questionnaire{
+			Active: 2, Submit: "Send",
+			Questions: []view.Question{
+				{Question: "Q1", Answer: &view.QuestionAnswer{Choices: []string{"a"}}},
+				{Question: "Q2", Answer: &view.QuestionAnswer{Choices: []string{"b"}}},
+			},
+		},
+	}
+	withDialogs(t, m, "a", reviewDlg)
+	require.Thatf(t, tb.ask.selected == 0, "review must never preselect submit, got %d", tb.ask.selected)
+}
+
 func TestQuestionnaireNavigationAndLiteralInput(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")

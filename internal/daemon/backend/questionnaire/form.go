@@ -122,6 +122,10 @@ func (f *Form) applyDefault(idx int, defaults []string) {
 			}
 		}
 	}
+	maxCustom := 16 << 10
+	if item.MultiSelect {
+		maxCustom = 8192
+	}
 	if !page.NoCustom {
 		for _, raw := range defaults {
 			if slices.Contains(f.values[idx], raw) {
@@ -132,7 +136,7 @@ func (f *Form) applyDefault(idx int, defaults []string) {
 				continue
 			}
 			vals = append(vals, clean)
-			if len(clean) <= 8192 {
+			if len(clean) <= maxCustom {
 				saved.Custom = append(saved.Custom, clean)
 			}
 		}
@@ -360,6 +364,10 @@ func (f *Form) computeSave(idx int, a *view.QuestionAnswer) ([]string, *view.Que
 			values = append(values, f.values[idx][j])
 		}
 	}
+	maxCustom := 16 << 10
+	if f.items[idx].MultiSelect {
+		maxCustom = 8192
+	}
 	if !f.pages[idx].NoCustom {
 		for _, value := range a.Custom {
 			value = CleanAnswer(value)
@@ -367,10 +375,13 @@ func (f *Form) computeSave(idx int, a *view.QuestionAnswer) ([]string, *view.Que
 				continue
 			}
 			values = append(values, value)
-			if len(value) <= 8192 {
+			if len(value) <= maxCustom {
 				saved.Custom = append(saved.Custom, value)
 			}
 		}
+	}
+	if len(saved.Choices) == 0 && len(saved.Custom) == 0 {
+		saved = nil
 	}
 	return values, saved
 }

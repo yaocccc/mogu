@@ -35,15 +35,17 @@ const (
 )
 
 type elicitationField struct {
-	key      string
-	kind     fieldKind
-	required bool
-	noCustom bool
-	allowed  []string
-	minLen   *int
-	maxLen   *int
-	minItems *int
-	maxItems *int
+	key          string
+	kind         fieldKind
+	required     bool
+	noCustom     bool
+	allowed      []string
+	minLen       *int
+	maxLen       *int
+	customMinLen *int
+	customMaxLen *int
+	minItems     *int
+	maxItems     *int
 }
 
 type elicitationSpec struct {
@@ -109,12 +111,89 @@ func decodeOrderedObject(raw json.RawMessage, limit int) ([]orderedProp, error) 
 	return out, nil
 }
 
-var unsupportedSchemaKeys = []string{
-	"properties", "patternProperties", "additionalProperties",
-	"allOf", "not", "if", "then", "else", "dependentRequired", "dependentSchemas",
-	"$ref", "$dynamicRef", "const", "pattern",
-	"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
-	"prefixItems", "contains",
+var (
+	allowedRootSchemaKeys = map[string]struct{}{
+		"$schema": {}, "type": {}, "title": {}, "description": {},
+		"properties": {}, "required": {}, "additionalProperties": {},
+	}
+	allowedFieldSchemaKeys = map[string]struct{}{
+		"type": {}, "title": {}, "description": {}, "format": {},
+		"enum": {}, "enumNames": {}, "oneOf": {}, "anyOf": {},
+		"items": {}, "minLength": {}, "maxLength": {},
+		"minItems": {}, "maxItems": {}, "uniqueItems": {}, "default": {},
+	}
+	allowedItemsSchemaKeys = map[string]struct{}{
+		"type": {}, "title": {}, "description": {}, "format": {},
+		"enum": {}, "enumNames": {}, "oneOf": {}, "anyOf": {},
+		"minLength": {}, "maxLength": {},
+	}
+	allowedChoiceSchemaKeys = map[string]struct{}{
+		"const": {}, "title": {}, "description": {}, "type": {},
+		"format": {}, "minLength": {}, "maxLength": {},
+	}
+)
+
+func checkAllowedSchemaKeys(raw json.RawMessage, allowed map[string]struct{}) (map[string]json.RawMessage, error) {
+	var rawMap map[string]json.RawMessage
+	if json.Unmarshal(raw, &rawMap) != nil {
+		return nil, errUnsupportedElicitation
+	}
+	for k := range rawMap {
+		if _, ok := allowed[k]; !ok {
+			return nil, errUnsupportedElicitation
+		}
+	}
+	return rawMap, nil
+}
+
+func isSensitiveFormat(format string) bool {
+	return strings.EqualFold(strings.TrimSpace(format), "password")
+}
+
+func validLengthBounds(minLen, maxLen *int) bool {
+	if minLen != nil && (*minLen < 0 || *minLen > maxElicitationAnswerSize) {
+		return false
+	}
+	if maxLen != nil && (*maxLen <= 0 || *maxLen > maxElicitationAnswerSize) {
+		return false
+	}
+	if minLen != nil && maxLen != nil && *minLen > *maxLen {
+		return false
+	}
+	return true
+}
+
+func checkLength(v string, minLen, maxLen *int) error {
+	rc := utf8.RuneCountInString(v)
+	if minLen != nil && rc < *minLen {
+		return fmt.Errorf("answer must be at least %d characters", *minLen)
+	}
+	if maxLen != nil && rc > *maxLen {
+		return fmt.Errorf("answer must be at most %d characters", *maxLen)
+	}
+	return nil
+}
+
+func countSatisfiable(allowed []string, minLen, maxLen *int) int {
+	n := 0
+	for _, v := range allowed {
+		if checkLength(v, minLen, maxLen) == nil {
+			n++
+		}
+	}
+	return n
+}
+
+func customBranchSatisfiable(minLen, maxLen, customMinLen, customMaxLen *int) bool {
+	effMin := minLen
+	if customMinLen != nil && (effMin == nil || *customMinLen > *effMin) {
+		effMin = customMinLen
+	}
+	effMax := maxLen
+	if customMaxLen != nil && (effMax == nil || *customMaxLen < *effMax) {
+		effMax = customMaxLen
+	}
+	return effMin == nil || effMax == nil || *effMin <= *effMax
 }
 
 func parseElicitation(raw json.RawMessage) (*elicitationSpec, error) {
@@ -137,6 +216,13 @@ func parseElicitation(raw json.RawMessage) (*elicitationSpec, error) {
 	}
 	topMsg, ok := cleanQuestionText(p.Message, 4096)
 	if !ok {
+		return nil, errUnsupportedElicitation
+	}
+	rootMap, err := checkAllowedSchemaKeys(p.RequestedSchema, allowedRootSchemaKeys)
+	if err != nil {
+		return nil, errUnsupportedElicitation
+	}
+	if ap, exists := rootMap["additionalProperties"]; exists && string(bytes.TrimSpace(ap)) != "false" {
 		return nil, errUnsupportedElicitation
 	}
 	var schema struct {
@@ -185,63 +271,86 @@ type rawChoice struct {
 	Title       string  `json:"title"`
 	Description string  `json:"description"`
 	Type        string  `json:"type"`
+	Format      string  `json:"format"`
+	MinLength   *int    `json:"minLength"`
+	MaxLength   *int    `json:"maxLength"`
 }
 
 type rawItems struct {
-	Type  string      `json:"type"`
-	Enum  []string    `json:"enum"`
-	AnyOf []rawChoice `json:"anyOf"`
-	OneOf []rawChoice `json:"oneOf"`
+	Type        string            `json:"type"`
+	Title       string            `json:"title"`
+	Description string            `json:"description"`
+	Format      string            `json:"format"`
+	Enum        []string          `json:"enum"`
+	EnumNames   []string          `json:"enumNames"`
+	AnyOf       []json.RawMessage `json:"anyOf"`
+	OneOf       []json.RawMessage `json:"oneOf"`
+	MinLength   *int              `json:"minLength"`
+	MaxLength   *int              `json:"maxLength"`
 }
 
-func parseChoices(choices []rawChoice) (opts []questionnaire.Option, allowed []string, allowCustom bool, err error) {
-	seenVal := make(map[string]struct{}, len(choices))
-	seenLabel := make(map[string]struct{}, len(choices))
-	for _, c := range choices {
+func parseChoices(rawChoices []json.RawMessage) (opts []questionnaire.Option, allowed []string, allowCustom bool, customMinLen, customMaxLen *int, err error) {
+	seenVal := make(map[string]struct{}, len(rawChoices))
+	seenLabel := make(map[string]struct{}, len(rawChoices))
+	for _, raw := range rawChoices {
+		if _, err := checkAllowedSchemaKeys(raw, allowedChoiceSchemaKeys); err != nil {
+			return nil, nil, false, nil, nil, errUnsupportedElicitation
+		}
+		var c rawChoice
+		if json.Unmarshal(raw, &c) != nil || isSensitiveFormat(c.Format) || !validLengthBounds(c.MinLength, c.MaxLength) {
+			return nil, nil, false, nil, nil, errUnsupportedElicitation
+		}
 		if c.Const == nil {
-			if c.Type == "string" && c.Title == "" && c.Description == "" {
-				allowCustom = true
-				continue
+			if c.Type != "string" || allowCustom {
+				return nil, nil, false, nil, nil, errUnsupportedElicitation
 			}
-			return nil, nil, false, errUnsupportedElicitation
+			if _, ok := cleanInlineText(c.Title, 1024); !ok {
+				return nil, nil, false, nil, nil, errUnsupportedElicitation
+			}
+			if _, ok := cleanQuestionText(c.Description, 1024); !ok {
+				return nil, nil, false, nil, nil, errUnsupportedElicitation
+			}
+			allowCustom = true
+			customMinLen, customMaxLen = c.MinLength, c.MaxLength
+			continue
 		}
 		if c.Type != "" && c.Type != "string" {
-			return nil, nil, false, errUnsupportedElicitation
+			return nil, nil, false, nil, nil, errUnsupportedElicitation
 		}
 		val := *c.Const
-		if !validOptionText(val, 1024) {
-			return nil, nil, false, errUnsupportedElicitation
+		if !validOptionText(val, 1024) || checkLength(val, c.MinLength, c.MaxLength) != nil {
+			return nil, nil, false, nil, nil, errUnsupportedElicitation
 		}
 		if _, dup := seenVal[val]; dup {
-			return nil, nil, false, errUnsupportedElicitation
+			return nil, nil, false, nil, nil, errUnsupportedElicitation
 		}
 		seenVal[val] = struct{}{}
 		title, ok := cleanInlineText(c.Title, 1024)
 		if !ok {
-			return nil, nil, false, errUnsupportedElicitation
+			return nil, nil, false, nil, nil, errUnsupportedElicitation
 		}
 		desc, ok := cleanQuestionText(c.Description, 1024)
 		if !ok {
-			return nil, nil, false, errUnsupportedElicitation
+			return nil, nil, false, nil, nil, errUnsupportedElicitation
 		}
 		disp := questionnaire.AnswerLabel(cmp.Or(title, val))
 		if disp == "" {
-			return nil, nil, false, errUnsupportedElicitation
+			return nil, nil, false, nil, nil, errUnsupportedElicitation
 		}
 		if _, dup := seenLabel[disp]; dup {
-			return nil, nil, false, errUnsupportedElicitation
+			return nil, nil, false, nil, nil, errUnsupportedElicitation
 		}
 		seenLabel[disp] = struct{}{}
 		opts = append(opts, questionnaire.Option{Value: val, Label: title, Description: desc})
 		allowed = append(allowed, val)
 		if len(opts) > maxElicitationOptions {
-			return nil, nil, false, errUnsupportedElicitation
+			return nil, nil, false, nil, nil, errUnsupportedElicitation
 		}
 	}
 	if len(opts) == 0 {
-		return nil, nil, false, errUnsupportedElicitation
+		return nil, nil, false, nil, nil, errUnsupportedElicitation
 	}
-	return opts, allowed, allowCustom, nil
+	return opts, allowed, allowCustom, customMinLen, customMaxLen, nil
 }
 
 func parseEnumOptions(enum, enumNames []string) ([]questionnaire.Option, []string, error) {
@@ -286,35 +395,27 @@ func parseEnumOptions(enum, enumNames []string) ([]questionnaire.Option, []strin
 }
 
 func parseElicitationField(key string, raw json.RawMessage, required, single bool, topMsg string) (elicitationField, questionnaire.Item, error) {
-	var rawMap map[string]json.RawMessage
-	if json.Unmarshal(raw, &rawMap) != nil {
+	if _, err := checkAllowedSchemaKeys(raw, allowedFieldSchemaKeys); err != nil {
 		return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
-	}
-	for _, bad := range unsupportedSchemaKeys {
-		if _, exists := rawMap[bad]; exists {
-			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
-		}
 	}
 	var s struct {
-		Type        string          `json:"type"`
-		Title       string          `json:"title"`
-		Description string          `json:"description"`
-		Format      string          `json:"format"`
-		Enum        []string        `json:"enum"`
-		EnumNames   []string        `json:"enumNames"`
-		OneOf       []rawChoice     `json:"oneOf"`
-		AnyOf       []rawChoice     `json:"anyOf"`
-		Items       *rawItems       `json:"items"`
-		MinLength   *int            `json:"minLength"`
-		MaxLength   *int            `json:"maxLength"`
-		MinItems    *int            `json:"minItems"`
-		MaxItems    *int            `json:"maxItems"`
-		Default     json.RawMessage `json:"default"`
+		Type        string            `json:"type"`
+		Title       string            `json:"title"`
+		Description string            `json:"description"`
+		Format      string            `json:"format"`
+		Enum        []string          `json:"enum"`
+		EnumNames   []string          `json:"enumNames"`
+		OneOf       []json.RawMessage `json:"oneOf"`
+		AnyOf       []json.RawMessage `json:"anyOf"`
+		Items       json.RawMessage   `json:"items"`
+		MinLength   *int              `json:"minLength"`
+		MaxLength   *int              `json:"maxLength"`
+		MinItems    *int              `json:"minItems"`
+		MaxItems    *int              `json:"maxItems"`
+		UniqueItems *bool             `json:"uniqueItems"`
+		Default     json.RawMessage   `json:"default"`
 	}
-	if json.Unmarshal(raw, &s) != nil {
-		return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
-	}
-	if strings.EqualFold(strings.TrimSpace(s.Format), "password") {
+	if json.Unmarshal(raw, &s) != nil || isSensitiveFormat(s.Format) {
 		return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 	}
 	title, ok := cleanInlineText(s.Title, 1024)
@@ -374,13 +475,17 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 		if s.Type == "" && len(s.OneOf) == 0 && len(s.AnyOf) == 0 {
 			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 		}
-		if s.Items != nil || s.MinItems != nil || s.MaxItems != nil {
+		if len(s.Items) > 0 || s.MinItems != nil || s.MaxItems != nil || s.UniqueItems != nil {
 			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 		}
 		if len(s.Enum) > 0 && (len(s.OneOf) > 0 || len(s.AnyOf) > 0) || len(s.OneOf) > 0 && len(s.AnyOf) > 0 {
 			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 		}
+		if !validLengthBounds(s.MinLength, s.MaxLength) {
+			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
+		}
 		f.kind = fieldString
+		f.minLen, f.maxLen = s.MinLength, s.MaxLength
 		switch {
 		case len(s.Enum) > 0:
 			opts, allowed, err := parseEnumOptions(s.Enum, s.EnumNames)
@@ -394,49 +499,66 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 			if len(choices) == 0 {
 				choices = s.AnyOf
 			}
-			opts, allowed, allowCustom, err := parseChoices(choices)
+			opts, allowed, allowCustom, cMin, cMax, err := parseChoices(choices)
 			if err != nil {
 				return elicitationField{}, questionnaire.Item{}, err
 			}
 			item.Options, item.NoCustom = opts, !allowCustom
 			f.noCustom, f.allowed = !allowCustom, allowed
-		default:
-			if s.MinLength != nil && *s.MinLength < 0 || s.MaxLength != nil && (*s.MaxLength <= 0 || *s.MaxLength > maxElicitationAnswerSize) {
+			f.customMinLen, f.customMaxLen = cMin, cMax
+		}
+		if f.noCustom {
+			if countSatisfiable(f.allowed, f.minLen, f.maxLen) == 0 {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
-			if s.MinLength != nil && s.MaxLength != nil && *s.MinLength > *s.MaxLength {
+		} else if !customBranchSatisfiable(f.minLen, f.maxLen, f.customMinLen, f.customMaxLen) {
+			if len(f.allowed) == 0 || countSatisfiable(f.allowed, f.minLen, f.maxLen) == 0 {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
-			f.minLen, f.maxLen = s.MinLength, s.MaxLength
+			f.noCustom, item.NoCustom = true, true
 		}
 		if len(s.Default) > 0 && string(bytes.TrimSpace(s.Default)) != "null" {
 			var def string
 			if json.Unmarshal(s.Default, &def) != nil {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
+			if !f.noCustom && !customBranchSatisfiable(f.minLen, f.maxLen, f.customMinLen, f.customMaxLen) {
+				if len(f.allowed) == 0 {
+					return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
+				}
+				f.noCustom, item.NoCustom = true, true
+			}
 			if f.noCustom {
-				if slices.Contains(f.allowed, def) {
+				if slices.Contains(f.allowed, def) && checkLength(def, f.minLen, f.maxLen) == nil {
 					item.Default = []string{def}
 				}
-			} else if strings.TrimSpace(questionnaire.CleanAnswer(def)) != "" {
+			} else if strings.TrimSpace(questionnaire.CleanAnswer(def)) != "" && checkLength(def, f.minLen, f.maxLen) == nil &&
+				(slices.Contains(f.allowed, def) || checkLength(def, f.customMinLen, f.customMaxLen) == nil) {
 				item.Default = []string{def}
 			}
 		}
 
 	case "array":
-		if s.Items == nil || len(s.Enum) > 0 || len(s.OneOf) > 0 || len(s.AnyOf) > 0 || s.MinLength != nil || s.MaxLength != nil {
+		if len(s.Items) == 0 || len(s.Enum) > 0 || len(s.OneOf) > 0 || len(s.AnyOf) > 0 || s.MinLength != nil || s.MaxLength != nil {
 			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 		}
-		if s.MinItems != nil && *s.MinItems < 0 || s.MaxItems != nil && (*s.MaxItems <= 0 || *s.MaxItems > 64) {
+		if s.MinItems != nil && (*s.MinItems < 0 || *s.MinItems > 64) || s.MaxItems != nil && (*s.MaxItems <= 0 || *s.MaxItems > 64) {
 			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 		}
 		if s.MinItems != nil && s.MaxItems != nil && *s.MinItems > *s.MaxItems {
 			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 		}
+		if _, err := checkAllowedSchemaKeys(s.Items, allowedItemsSchemaKeys); err != nil {
+			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
+		}
+		var it rawItems
+		if json.Unmarshal(s.Items, &it) != nil || isSensitiveFormat(it.Format) || !validLengthBounds(it.MinLength, it.MaxLength) {
+			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
+		}
 		f.kind = fieldStringArray
 		f.minItems, f.maxItems = s.MinItems, s.MaxItems
+		f.minLen, f.maxLen = it.MinLength, it.MaxLength
 		item.MultiSelect = true
-		it := s.Items
 		if len(it.Enum) > 0 && (len(it.AnyOf) > 0 || len(it.OneOf) > 0) || len(it.AnyOf) > 0 && len(it.OneOf) > 0 {
 			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 		}
@@ -445,7 +567,7 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 			if it.Type != "" && it.Type != "string" {
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
-			opts, allowed, err := parseEnumOptions(it.Enum, nil)
+			opts, allowed, err := parseEnumOptions(it.Enum, it.EnumNames)
 			if err != nil {
 				return elicitationField{}, questionnaire.Item{}, err
 			}
@@ -459,16 +581,36 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 			if len(choices) == 0 {
 				choices = it.OneOf
 			}
-			opts, allowed, allowCustom, err := parseChoices(choices)
+			opts, allowed, allowCustom, cMin, cMax, err := parseChoices(choices)
 			if err != nil {
 				return elicitationField{}, questionnaire.Item{}, err
 			}
 			item.Options, item.NoCustom = opts, !allowCustom
 			f.noCustom, f.allowed = !allowCustom, allowed
+			f.customMinLen, f.customMaxLen = cMin, cMax
 		case it.Type == "string":
 			item.NoCustom = false
 		default:
 			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
+		}
+		if !f.noCustom && !customBranchSatisfiable(f.minLen, f.maxLen, f.customMinLen, f.customMaxLen) {
+			if len(f.allowed) == 0 {
+				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
+			}
+			f.noCustom, item.NoCustom = true, true
+		}
+		if f.noCustom {
+			sat := countSatisfiable(f.allowed, f.minLen, f.maxLen)
+			minNeeded := 0
+			if f.minItems != nil {
+				minNeeded = *f.minItems
+			}
+			if f.required && minNeeded < 1 {
+				minNeeded = 1
+			}
+			if sat == 0 || sat < minNeeded {
+				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
+			}
 		}
 		if len(s.Default) > 0 && string(bytes.TrimSpace(s.Default)) != "null" {
 			var defs []string
@@ -476,18 +618,28 @@ func parseElicitationField(key string, raw json.RawMessage, required, single boo
 				return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 			}
 			for _, d := range defs {
+				if checkLength(d, f.minLen, f.maxLen) != nil {
+					continue
+				}
+				if !f.noCustom && !customBranchSatisfiable(f.minLen, f.maxLen, f.customMinLen, f.customMaxLen) {
+					if len(f.allowed) == 0 {
+						return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
+					}
+					f.noCustom, item.NoCustom = true, true
+				}
 				if f.noCustom {
 					if slices.Contains(f.allowed, d) {
 						item.Default = append(item.Default, d)
 					}
-				} else if strings.TrimSpace(questionnaire.CleanAnswer(d)) != "" {
+				} else if strings.TrimSpace(questionnaire.CleanAnswer(d)) != "" &&
+					(slices.Contains(f.allowed, d) || checkLength(d, f.customMinLen, f.customMaxLen) == nil) {
 					item.Default = append(item.Default, d)
 				}
 			}
 		}
 
 	case "boolean":
-		if len(s.Enum) > 0 || len(s.OneOf) > 0 || len(s.AnyOf) > 0 || s.Items != nil || s.MinLength != nil || s.MaxLength != nil || s.MinItems != nil || s.MaxItems != nil {
+		if len(s.Enum) > 0 || len(s.OneOf) > 0 || len(s.AnyOf) > 0 || len(s.Items) > 0 || s.MinLength != nil || s.MaxLength != nil || s.MinItems != nil || s.MaxItems != nil || s.UniqueItems != nil {
 			return elicitationField{}, questionnaire.Item{}, errUnsupportedElicitation
 		}
 		f.kind = fieldBool
@@ -545,12 +697,13 @@ func (e *elicitationSpec) validateAnswers(answers [][]string) error {
 			if f.noCustom && !slices.Contains(f.allowed, v) {
 				return fmt.Errorf("invalid choice for question %d", i+1)
 			}
-			rc := utf8.RuneCountInString(v)
-			if f.minLen != nil && rc < *f.minLen {
-				return fmt.Errorf("answer must be at least %d characters", *f.minLen)
+			if err := checkLength(v, f.minLen, f.maxLen); err != nil {
+				return err
 			}
-			if f.maxLen != nil && rc > *f.maxLen {
-				return fmt.Errorf("answer must be at most %d characters", *f.maxLen)
+			if !f.noCustom && !slices.Contains(f.allowed, v) {
+				if err := checkLength(v, f.customMinLen, f.customMaxLen); err != nil {
+					return err
+				}
 			}
 		case fieldStringArray:
 			if f.minItems != nil && len(vals) < *f.minItems {
@@ -565,6 +718,14 @@ func (e *elicitationSpec) validateAnswers(answers [][]string) error {
 				}
 				if f.noCustom && !slices.Contains(f.allowed, v) {
 					return fmt.Errorf("invalid choice for question %d", i+1)
+				}
+				if err := checkLength(v, f.minLen, f.maxLen); err != nil {
+					return err
+				}
+				if !f.noCustom && !slices.Contains(f.allowed, v) {
+					if err := checkLength(v, f.customMinLen, f.customMaxLen); err != nil {
+						return err
+					}
 				}
 			}
 		case fieldBool:

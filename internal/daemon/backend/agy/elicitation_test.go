@@ -58,6 +58,16 @@ func TestParseElicitationRejectsUnsupportedSchemas(t *testing.T) {
 		{"duplicate enum const", `{"sessionId":"s1","mode":"form","message":"c","requestedSchema":{"type":"object","properties":{"a":{"type":"string","enum":["x","x"]}}}}`},
 		{"mismatched enumNames", `{"sessionId":"s1","mode":"form","message":"m","requestedSchema":{"type":"object","properties":{"a":{"type":"string","enum":["x","y"],"enumNames":["X"]}}}}`},
 		{"bidi in message", `{"sessionId":"s1","mode":"form","message":"bad\u202etext","requestedSchema":{"type":"object","properties":{"a":{"type":"string"}}}}`},
+		{"items password format", `{"sessionId":"s1","mode":"form","message":"pw","requestedSchema":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string","format":"password"}}}}}`},
+		{"anyOf password format", `{"sessionId":"s1","mode":"form","message":"pw","requestedSchema":{"type":"object","properties":{"x":{"anyOf":[{"const":"a"},{"type":"string","format":"password"}]}}}}`},
+		{"items anyOf password format", `{"sessionId":"s1","mode":"form","message":"pw","requestedSchema":{"type":"object","properties":{"tags":{"type":"array","items":{"anyOf":[{"const":"a"},{"type":"string","format":"password"}]}}}}}`},
+		{"minItems exceeds protocol 64", `{"sessionId":"s1","mode":"form","message":"many","requestedSchema":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"},"minItems":65}}}}`},
+		{"strict array minItems exceeds choices", `{"sessionId":"s1","mode":"form","message":"few","requestedSchema":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string","enum":["a","b"]},"minItems":3}}}}`},
+		{"required strict enum unsatisfiable minLength", `{"sessionId":"s1","mode":"form","message":"len","requestedSchema":{"type":"object","properties":{"x":{"type":"string","enum":["a","bb"],"minLength":3}},"required":["x"]}}`},
+		{"items unsupported pattern", `{"sessionId":"s1","mode":"form","message":"pat","requestedSchema":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string","pattern":"^[a-z]+$"}}}}}`},
+		{"anyOf unsupported pattern", `{"sessionId":"s1","mode":"form","message":"pat","requestedSchema":{"type":"object","properties":{"x":{"anyOf":[{"const":"a"},{"type":"string","pattern":"^[a-z]+$"}]}}}}`},
+		{"conflicting parent and anyOf custom length", `{"sessionId":"s1","mode":"form","message":"conflict","requestedSchema":{"type":"object","properties":{"x":{"type":"string","minLength":5,"anyOf":[{"const":"a"},{"type":"string","maxLength":3}]}},"required":["x"]}}`},
+		{"root additionalProperties true", `{"sessionId":"s1","mode":"form","message":"ap","requestedSchema":{"type":"object","additionalProperties":true,"properties":{"a":{"type":"string"}}}}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,4 +76,39 @@ func TestParseElicitationRejectsUnsupportedSchemas(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateElicitationEnforcesNestedAndEnumLengthConstraints(t *testing.T) {
+	t.Run("items maxLength and minLength", func(t *testing.T) {
+		spec, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Tags",
+			"requestedSchema":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string","minLength":2,"maxLength":3}}},"required":["tags"]}
+		}`))
+		require.NoError(t, err)
+		require.That(t, spec.validateAnswers([][]string{{"abcd"}}) != nil, "accepted item exceeding items.maxLength")
+		require.That(t, spec.validateAnswers([][]string{{"a"}}) != nil, "accepted item shorter than items.minLength")
+		require.NoError(t, spec.validateAnswers([][]string{{"ab", "xyz"}}))
+	})
+
+	t.Run("anyOf custom branch maxLength", func(t *testing.T) {
+		spec, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Pick",
+			"requestedSchema":{"type":"object","properties":{"x":{"anyOf":[{"const":"long-preset","title":"Preset"},{"type":"string","minLength":2,"maxLength":3}]}},"required":["x"]}
+		}`))
+		require.NoError(t, err)
+		require.NoError(t, spec.validateAnswers([][]string{{"long-preset"}}))
+		require.That(t, spec.validateAnswers([][]string{{"toolong"}}) != nil, "accepted custom value exceeding anyOf maxLength")
+		require.That(t, spec.validateAnswers([][]string{{"a"}}) != nil, "accepted custom value below anyOf minLength")
+		require.NoError(t, spec.validateAnswers([][]string{{"abc"}}))
+	})
+
+	t.Run("string enum enforces minLength", func(t *testing.T) {
+		spec, err := parseElicitation(json.RawMessage(`{
+			"sessionId":"s1","mode":"form","message":"Pick",
+			"requestedSchema":{"type":"object","properties":{"x":{"type":"string","enum":["a","abcd"],"minLength":3}},"required":["x"]}
+		}`))
+		require.NoError(t, err)
+		require.That(t, spec.validateAnswers([][]string{{"a"}}) != nil, "accepted enum option below minLength")
+		require.NoError(t, spec.validateAnswers([][]string{{"abcd"}}))
+	})
 }
