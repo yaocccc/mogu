@@ -111,12 +111,12 @@ func (r *RouteContext) Bind(row *ProjectedSpan, recorded *driver.ContextBreakdow
 // tool is owned by its last result in this interval, not by its array offset.
 type ProjectedSpan struct {
 	// Display metadata for a verified branch tip. Never use as transfer evidence.
-	Name         string
-	Model        ModelInfo
-	Thinking     string
-	Stats        Stats // Only for a full, unbounded read of the native owner.
-	Err          error // non-nil only for an unavailable interval of a TimelinePreparation
-	History      driver.History
+	Name          string
+	Model         ModelInfo
+	Thinking      string
+	Stats         Stats // Only for a full, unbounded read of the native owner.
+	Err           error // non-nil only for an unavailable interval of a TimelinePreparation
+	History       driver.History
 	Items         []Item
 	ItemEntries   []string
 	MessageCount  int

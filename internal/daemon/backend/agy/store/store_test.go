@@ -994,7 +994,7 @@ func TestSanitizeAndSanitizeJSONEdgeCases(t *testing.T) {
 	// Clean UTF-8 fast path preserves text and truncates cleanly on multi-byte rune boundary.
 	clean := "hello 世界 🚀"
 	require.That(t, store.Sanitize(clean, 0) == clean)
-	require.That(t, store.Sanitize(clean, 8) == "hello ", store.Sanitize(clean, 8))   // "世" is 3 bytes at offset 6..9 -> stops at 6
+	require.That(t, store.Sanitize(clean, 8) == "hello ", store.Sanitize(clean, 8))  // "世" is 3 bytes at offset 6..9 -> stops at 6
 	require.That(t, store.Sanitize(clean, 9) == "hello 世", store.Sanitize(clean, 9)) // fits exact 9 bytes
 
 	// ANSI, control chars, BiDi Cf, and invalid UTF-8 are stripped.
