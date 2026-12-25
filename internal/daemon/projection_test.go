@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -36,44 +35,15 @@ func projectionHandle(t testing.TB, s *Server) *handle {
 	return h
 }
 
-func BenchmarkPublishTailDelta(b *testing.B) {
-	for _, n := range []int{100, 10000} {
-		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			h := projectionHandle(b, &Server{})
-			history := make([]session.Item, n)
-			for i := range history {
-				history[i] = session.Item{ID: fmt.Sprint(i), Role: "user", Text: fmt.Sprintf("history %d", i), MessageIndex: i + 1}
-			}
-			h.installRouteHistory(session.ProjectedSpan{Items: history, MessageCount: n})
-			h.routes.unkeyedStarted = true
-			tailAccept(h)
-			w := h.routes.writer
-			var text strings.Builder
-			appendDelta := func() {
-				text.WriteByte('x')
-				item := session.Item{ID: "answer", Role: "assistant", Running: true, MessageIndex: 1, Text: text.String()}
-				h.displayUpdate(w, driver.Event{Source: w.Source(), Kind: driver.MessageUpdated, TurnID: "run",
-					Live: &driver.LiveFrame{Items: []session.Item{item}, MessageCount: 1}})
-			}
-			appendDelta()
-			b.ReportAllocs()
-			for b.Loop() {
-				appendDelta()
-			}
-			require.That(b, len(h.snapshot.Items[n].Text) == b.N+1, "lost output")
-		})
-	}
-}
-
-func TestDiffItemsChecksPrefixIdentity(t *testing.T) {
+func TestDiffItems(t *testing.T) {
 	old := []session.Item{{ID: "a", Text: "old"}, {ID: "b", Text: "b"}}
 	next := []session.Item{{ID: "a", Text: "new"}, {ID: "b", Text: "b+"}}
 	var p proto.Patch
-	diffItems(&p, old, next, next[:1])
+	diffItems(&p, old, next)
 	require.That(t, p.Items != nil && p.Items.Start == 0, "skipped unpublished changes")
 	old[0] = next[0]
 	p = proto.Patch{}
-	diffItems(&p, old, next, old[:1])
+	diffItems(&p, old, next)
 	require.That(t, p.Items == nil && len(p.Deltas) == 1 && p.Deltas[0].Index == 1 && p.Deltas[0].Text == "+")
 }
 
@@ -139,11 +109,9 @@ func TestPiTailAppendKeepsCapturedSnapshotsAndPatchHistory(t *testing.T) {
 		return patch
 	}
 	update("想", "")
-	base := &h.snapshot.Items[0]
 	patch := update("想想想", "")
 	require.That(t, patch.Items == nil && len(patch.Deltas) == 1 && patch.Deltas[0].Index == 1 && patch.Deltas[0].Thinking == "想想", patch)
 	require.That(t, client.Items[1].MessageIndex == 3 && client.Meta.MessageCount == 3)
-	require.That(t, &h.snapshot.Items[0] == base, "copied private history for a tail append")
 	held := h.captureSnapshot()
 	page := h.historyPage(len(held.Items), defaultHistoryBytes, h.subs[p])
 	h.publish() // An unchanged publication must not release the captured slice.

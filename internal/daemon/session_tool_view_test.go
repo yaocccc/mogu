@@ -194,7 +194,6 @@ func TestToolViewActorRevalidatesParentAndRegistry(t *testing.T) {
 	s.plugins.views.Store(toolview.New(card))
 	h.snapshot.Items[0] = view.Item{ID: item.ID, Role: "toolResult", ToolName: "report", Text: strings.Repeat("x", 5<<20)}
 	h.refreshToolProjection()
-	h.itemSizes = nil
 	marker := projected()
 	require.That(t, marker.DeferredBytes > w.budget && marker.ID == item.ID)
 	req.Target = marker.Display.Blocks[0].Action.ID

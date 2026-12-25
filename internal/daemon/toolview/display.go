@@ -2,10 +2,8 @@ package toolview
 
 import (
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/view"
@@ -155,42 +153,9 @@ func excerpt(text string, n int) string {
 	return text[:n] + "…"
 }
 
-var errTooLarge = errors.New("tool view exceeds size limit")
-
-type limitWriter struct {
-	n, limit int
-}
-
-func (w *limitWriter) Write(p []byte) (int, error) {
-	w.n += len(p)
-	if w.n > w.limit {
-		return 0, errTooLarge
-	}
-	return len(p), nil
-}
-
-type fitEncoder struct {
-	w   limitWriter
-	enc *json.Encoder
-}
-
-var fitEncoderPool = sync.Pool{
-	New: func() any {
-		f := &fitEncoder{}
-		f.enc = json.NewEncoder(&f.w)
-		return f
-	},
-}
-
 func fits(v any, limit int) bool {
-	f := fitEncoderPool.Get().(*fitEncoder)
-	// json.Encoder appends a trailing '\n' to the marshaled bytes.
-	f.w = limitWriter{limit: limit + 1}
-	if err := f.enc.Encode(v); err != nil {
-		return false
-	}
-	fitEncoderPool.Put(f)
-	return true
+	b, err := json.Marshal(v)
+	return err == nil && len(b) <= limit
 }
 
 // visible drops whitespace-only output, such as a literal separator between

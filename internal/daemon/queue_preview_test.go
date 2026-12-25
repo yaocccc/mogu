@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"encoding/json"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -11,25 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
-
-func BenchmarkPublishWithQueuedInputs(b *testing.B) {
-	for _, n := range []int{0, 1, maxQueuedInputs} {
-		b.Run(strconv.Itoa(n), func(b *testing.B) {
-			h := newHandle(&Server{}, "", "/fixture")
-			for i := range n {
-				enqueueInputs(b, &h.routes.queue, &routeInput{
-					op: catalog.Operation{ID: strconv.Itoa(i)},
-					v:  proto.SubmitParams{Text: strings.Repeat("waiting 排队 ", 64)},
-				})
-			}
-			h.publish()
-			b.ReportAllocs()
-			for b.Loop() {
-				h.publish()
-			}
-		})
-	}
-}
 
 func TestQueuedPreviewsOnlyExposeWaitingExcerpts(t *testing.T) {
 	h := newHandle(&Server{}, "", "")

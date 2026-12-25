@@ -3,9 +3,7 @@ package filematch
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -105,78 +103,5 @@ func TestTopMixedTiersAfterPruning(t *testing.T) {
 		if got := Top(files, "ab", limit); !slices.Equal(got, full[:limit]) {
 			t.Errorf("top %d = %q, want %q", limit, got, full[:limit])
 		}
-	}
-}
-
-func TestASCIIFastPathMatchesUnicodeScore(t *testing.T) {
-	files := []string{
-		"a", "A", "ab", "AB", "Ab/", "a_x_ab", "A_x_B_AB", "a_x_b_ab",
-		"x/a_x_ab", "X/AB/c", "Ab/x", "dir/a_b", "dir/A_X_B",
-		"Internal/Daemon/Backend/Codex/Native/AItems_Test.go",
-		"fooK.go", "fooK.go", "docs/指南.md", "Äyyyä_Z", "A\xff/界B", ".gitignore", "src/gitn/",
-	}
-	for _, q := range []string{"a", "A", "ab", "AB", "nitg", "items", "ITEMS", "k", "K", "K", "指", "äz", "\xffb", ".", "zzzz", "a/b", "ab/c", "gitn"} {
-		lq := strings.ToLower(q)
-		w := utf8.RuneCountInString(lq)
-		var found []match
-		for _, f := range files {
-			p := strings.TrimSuffix(f, "/")
-			base := strings.LastIndexByte(p, '/') + 1
-			tier, span := score(strings.ToLower(p[base:]), lq, w)
-			if span < 0 && base != 0 {
-				tier, span = score(strings.ToLower(p), lq, w)
-				tier = max(1, tier) + 3
-			}
-			if span >= 0 {
-				found = append(found, match{f, tier, span, utf8.RuneCountInString(p)})
-			}
-		}
-		slices.SortFunc(found, compare)
-		want := make([]string, len(found))
-		for i, m := range found {
-			want[i] = m.path
-		}
-		if got := Rank(files, q); !slices.Equal(got, want) {
-			t.Errorf("Rank(%q) = %q, want %q", q, got, want)
-		}
-	}
-}
-
-func BenchmarkRank(b *testing.B) {
-	files := rankBenchmarkFiles()
-	for b.Loop() {
-		Rank(files, "nitg")
-	}
-}
-
-func BenchmarkRankSelectivity(b *testing.B) {
-	files := rankBenchmarkFiles()
-	for _, c := range []struct{ name, query string }{{"none", "zzzz"}, {"sparse", "zitems"}, {"all", "items"}, {"unicode", "指"}} {
-		b.Run(c.name, func(b *testing.B) {
-			for b.Loop() {
-				Rank(files, c.query)
-			}
-		})
-	}
-}
-
-func BenchmarkTopMixedTree(b *testing.B) {
-	var files []string
-	for i := range 1000 {
-		dir := fmt.Sprintf("internal/services/service%04d/", i)
-		files = append(files, dir+"handler.go")
-		for j := range 19 {
-			files = append(files, fmt.Sprintf("%smodel%d.go", dir, j))
-		}
-	}
-	for b.Loop() {
-		Top(files, "hand", 80)
-	}
-}
-
-func BenchmarkTop(b *testing.B) {
-	files := rankBenchmarkFiles()
-	for b.Loop() {
-		Top(files, "items", 80)
 	}
 }

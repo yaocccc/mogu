@@ -91,10 +91,9 @@ func TestPiToolTailPublishesChangesAndPreservesSnapshots(t *testing.T) {
 		require.That(t, client.Items[1].Text == item.Text && client.Items[1].Running && bytes.Equal(client.Items[1].Details, item.Details))
 	}
 	update(0)
-	base := &h.snapshot.Items[0]
 	update(1)
-	require.That(t, &h.snapshot.Items[0] == base, "private history was recopied")
 	held := h.captureSnapshot()
+	base := &held.Items[0]
 	before := marshal(held)
 	h.publish()
 	update(2)

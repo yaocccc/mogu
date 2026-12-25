@@ -367,11 +367,11 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 
 func matchesSummary(row proto.SessionSummary, query string) bool {
 	return query == "" ||
-		containsFold(row.Name, query) ||
-		containsFold(row.FirstMessage, query) ||
-		containsFold(row.Cwd, query) ||
-		containsFold(row.NativeID, query) ||
-		containsFold(row.LogicalID, query)
+		strings.Contains(strings.ToLower(row.Name), query) ||
+		strings.Contains(strings.ToLower(row.FirstMessage), query) ||
+		strings.Contains(strings.ToLower(row.Cwd), query) ||
+		strings.Contains(strings.ToLower(row.NativeID), query) ||
+		strings.Contains(strings.ToLower(row.LogicalID), query)
 }
 
 type summaryTitleScratch struct {

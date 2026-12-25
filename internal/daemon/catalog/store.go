@@ -237,57 +237,9 @@ func canon(s string) string {
 func valid(s string, max int) bool {
 	return len(s) <= max && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
-func plainJSONString(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
-			return false
-		}
-	}
-	return true
-}
-
 func keyID(k driver.NativeKey) string {
-	if plainJSONString(k.Kind) && plainJSONString(k.Namespace) && plainJSONString(k.ID) && plainJSONString(k.Discriminator) {
-		var b strings.Builder
-		b.Grow(13 + len(k.Kind) + len(k.Namespace) + len(k.ID) + len(k.Discriminator))
-		b.WriteString(`["`)
-		b.WriteString(k.Kind)
-		b.WriteString(`","`)
-		b.WriteString(k.Namespace)
-		b.WriteString(`","`)
-		b.WriteString(k.ID)
-		b.WriteString(`","`)
-		b.WriteString(k.Discriminator)
-		b.WriteString(`"]`)
-		return b.String()
-	}
 	b, _ := json.Marshal([4]string{k.Kind, k.Namespace, k.ID, k.Discriminator})
 	return string(b)
-}
-
-func keyIDEqual(k driver.NativeKey, raw string) bool {
-	if !plainJSONString(k.Kind) || !plainJSONString(k.Namespace) || !plainJSONString(k.ID) || !plainJSONString(k.Discriminator) {
-		return keyID(k) == raw
-	}
-	wantLen := 13 + len(k.Kind) + len(k.Namespace) + len(k.ID) + len(k.Discriminator)
-	if len(raw) != wantLen || raw[0] != '[' || raw[1] != '"' || raw[wantLen-2] != '"' || raw[wantLen-1] != ']' {
-		return false
-	}
-	p := 2
-	for idx, s := range [4]string{k.Kind, k.Namespace, k.ID, k.Discriminator} {
-		if raw[p:p+len(s)] != s {
-			return false
-		}
-		p += len(s)
-		if idx < 3 {
-			if raw[p] != '"' || raw[p+1] != ',' || raw[p+2] != '"' {
-				return false
-			}
-			p += 3
-		}
-	}
-	return true
 }
 func validKey(k driver.NativeKey) bool {
 	return k.Kind != "" && valid(k.Kind, 128) && k.Namespace != "" && valid(k.Namespace, 8192) && k.ID != "" && valid(k.ID, 8192) && valid(k.Discriminator, 16384)
@@ -301,7 +253,7 @@ func validate(instance string, m driver.Metadata) error {
 
 // A single NUL cannot be a valid raw CWD. It records a known empty CWD
 // without treating discarded or ambiguous legacy empty text as evidence.
-const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,NULLIF(project_cwd,''),NULLIF(name,''),parent_logical_id,hidden,created,activity`
+const logicalFields = `logical_id,CASE raw_cwd WHEN char(0) THEN '' ELSE raw_cwd END,cwd,project_cwd,name,coalesce(parent_logical_id,''),hidden,created,activity`
 
 type row interface{ Scan(...any) error }
 
@@ -350,32 +302,14 @@ func scanNativeRef(r row) (ref NativeRef, err error) {
 	return
 }
 
-type logicalScanBuf struct {
-	v                     Logical
-	projectCWD, name, par sql.NullString
+func logicalDest(v *Logical) []any {
+	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.ProjectCWD, &v.Name, &v.ParentID, &v.Hidden, &v.Created, &v.Activity}
 }
 
-func (b *logicalScanBuf) dest() []any {
-	return []any{&b.v.ID, &b.v.RawCWD, &b.v.CWD, &b.projectCWD, &b.name, &b.par, &b.v.Hidden, &b.v.Created, &b.v.Activity}
+func logical(r row) (v Logical, err error) {
+	err = r.Scan(logicalDest(&v)...)
+	return
 }
-
-func (b *logicalScanBuf) finish() Logical {
-	b.v.ProjectCWD, b.v.Name, b.v.ParentID = b.projectCWD.String, b.name.String, b.par.String
-	return b.v
-}
-
-// Reuse scan destinations within one query. Logical has only scalar fields,
-// so each successful scan returns an independent value for the result slice.
-func logicalScanner() func(row) (Logical, error) {
-	var b logicalScanBuf
-	dest := b.dest()
-	return func(r row) (Logical, error) {
-		err := r.Scan(dest...)
-		return b.finish(), err
-	}
-}
-
-func logical(r row) (Logical, error) { return logicalScanner()(r) }
 
 type reader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -395,11 +329,9 @@ func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return ge
 // native reference in one read. Missing logical rows return sql.ErrNoRows;
 // unbound sessions return a zero Native (Native.Present() == false).
 func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
-	var b logicalScanBuf
 	var out Session
-	dest := append(b.dest(), nativeRefDest(&out.Native)...)
+	dest := append(logicalDest(&out.Logical), nativeRefDest(&out.Native)...)
 	err := s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+`,`+nativeRefCoalesce+` FROM logical_sessions LEFT JOIN native_sessions ns USING(logical_id) WHERE logical_id=?`, id).Scan(dest...)
-	out.Logical = b.finish()
 	return out, err
 }
 
@@ -421,7 +353,7 @@ func (f ListFilter) where() (string, []any) {
 
 func selectLogicalRows(ctx context.Context, q querier, capHint int, where string, args ...any) ([]Logical, error) {
 	out := make([]Logical, 0, max(0, capHint))
-	return collect(ctx, q, out, logicalScanner(), `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
+	return collect(ctx, q, out, logical, `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
 	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)

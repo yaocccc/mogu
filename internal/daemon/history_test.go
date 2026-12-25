@@ -88,7 +88,6 @@ func (h *handle) subscribeTestPeer(p *peer, opts proto.SessionRef) proto.Snapsho
 }
 
 func (h *handle) publishTestWindow(p proto.Patch, next []view.Item) {
-	h.advanceItemSizes(p, len(h.snapshot.Items), next)
 	h.snapshot.Items, h.snapshot.Revision = next, p.Revision
 	h.emitPatch(p)
 }
@@ -219,7 +218,6 @@ func TestWindowRollingStreamReplacement(t *testing.T) {
 	// A trim replaces more than an initial page, but still fits the byte budget.
 	next := append(slices.Clone(items[streamRows/4:]), view.Item{ID: "latest", Role: "assistant", Text: "latest"})
 	p := proto.Patch{Revision: 2, Items: &proto.ItemsPatch{Items: next}}
-	h.advanceItemSizes(p, len(items), next)
 	h.snapshot.Items, h.snapshot.Revision = next, p.Revision
 	require.That(t, !h.prepareWindowPatch(&p, w), "expanded the ordinary patch limit")
 	h.routes.stream.rows = make([]driver.Event, len(next))
@@ -236,7 +234,7 @@ func TestWindowOversizedRunningToolReplacement(t *testing.T) {
 	wide, wideSnap := h.attachTestWindow(maxHistoryBytes, false)
 	step := func(next []view.Item) proto.Patch {
 		p := proto.Patch{Session: "s", Revision: h.snapshot.Revision + 1}
-		diffItems(&p, h.snapshot.Items, next, nil)
+		diffItems(&p, h.snapshot.Items, next)
 		h.publishTestWindow(p, next)
 		got := receiveWindowPatch(t, wide)
 		require.That(t, !got.WindowReset && proto.ApplyPatch(&wideSnap, got) && bytes.Equal(marshal(wideSnap.Items), marshal(next)), "wide window changed a fitting tool")
@@ -305,7 +303,7 @@ func TestWindowWorkerProgressWithFollowingItem(t *testing.T) {
 			next[1].EstimatedTokens++ // Whole replacement rather than a text delta.
 		}
 		patch := proto.Patch{Revision: h.snapshot.Revision + 1}
-		diffItems(&patch, h.snapshot.Items, next, nil)
+		diffItems(&patch, h.snapshot.Items, next)
 		h.publishTestWindow(patch, next)
 		got := receiveWindowPatch(t, p)
 		require.Thatf(t, !got.WindowReset && proto.ApplyPatch(&snap, got), "progress %d required resubscription", step)

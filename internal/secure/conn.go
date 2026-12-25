@@ -3,10 +3,8 @@
 package secure
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
 
 	"github.com/coder/websocket"
 	"github.com/flynn/noise"
@@ -28,8 +26,6 @@ type Conn struct {
 	ws         *websocket.Conn
 	send, recv *noise.CipherState
 	limit      int64
-	writeBuf   []byte
-	readBuf    []byte
 }
 
 // CloseNow interrupts both directions without a close handshake.
@@ -59,47 +55,13 @@ func (c *Conn) Read(ctx context.Context) (websocket.MessageType, []byte, error) 
 	return websocket.MessageText, data, nil
 }
 
-func (c *Conn) readRecord(ctx context.Context, limit int) ([]byte, error) {
-	c.ws.SetReadLimit(int64(limit))
-	kind, r, err := c.ws.Reader(ctx)
-	if err != nil || kind != websocket.MessageBinary {
-		return nil, errChannel
-	}
-	buf := c.readBuf[:0:min(cap(c.readBuf), limit)]
-	for {
-		if len(buf) == cap(buf) {
-			if cap(buf) >= limit {
-				var extra [1]byte
-				n, err := r.Read(extra[:])
-				if err == io.EOF && n == 0 {
-					return buf, nil
-				}
-				return nil, errChannel
-			}
-			next := min(max(512, cap(buf)*2), limit)
-			grown := make([]byte, len(buf), next)
-			copy(grown, buf)
-			c.readBuf = grown
-			buf = grown
-		}
-		n, err := r.Read(buf[len(buf):cap(buf)])
-		buf = buf[:len(buf)+n]
-		if err == io.EOF {
-			return buf, nil
-		}
-		if err != nil {
-			return nil, errChannel
-		}
-	}
-}
-
 func (c *Conn) read(ctx context.Context, remaining int64) ([]byte, error) {
 	var out []byte
 	for {
 		// Apply the smaller credential/ack and tail limits before allocation.
-		maxRecord := int(min(remaining, maxPart) + overhead)
-		record, err := c.readRecord(ctx, maxRecord)
-		if err != nil || len(record) <= overhead {
+		c.ws.SetReadLimit(min(remaining, maxPart) + overhead)
+		kind, record, err := c.ws.Read(ctx)
+		if err != nil || kind != websocket.MessageBinary || len(record) <= overhead {
 			return nil, fail(ctx, c.ws)
 		}
 		part, err := c.recv.Decrypt(record[:0], nil, record)
@@ -112,10 +74,7 @@ func (c *Conn) read(ctx context.Context, remaining int64) ([]byte, error) {
 			return nil, fail(ctx, c.ws)
 		}
 		if out == nil && flag == 0 {
-			return bytes.Clone(data), nil
-		}
-		if out == nil {
-			out = make([]byte, 0, min(int64(2*maxPart), int64(len(data))+remaining))
+			return data, nil
 		}
 		out = append(out, data...)
 		if flag == 0 {
@@ -130,11 +89,7 @@ func (c *Conn) Write(ctx context.Context, kind websocket.MessageType, data []byt
 	if kind != websocket.MessageText || len(data) == 0 {
 		return fail(ctx, c.ws)
 	}
-	need := min(maxPart, len(data)) + overhead
-	if cap(c.writeBuf) < need {
-		c.writeBuf = make([]byte, need)
-	}
-	buf := c.writeBuf[:need]
+	buf := make([]byte, min(maxPart, len(data))+overhead)
 	for len(data) > 0 {
 		n := min(maxPart, len(data))
 		buf[0] = 0

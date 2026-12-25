@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -23,7 +22,6 @@ type scanScope struct{ instance, namespace string }
 type scanPass struct {
 	rootID                string
 	generation, published int64
-	lastCount             int
 	rows                  map[driver.NativeKey]*scanEntry
 }
 
@@ -66,17 +64,15 @@ func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns strin
 			return t, err
 		}
 	}
-	const membership = `n.native_id,NULLIF(n.discriminator,''),n.instance,n.availability,m.instance IS NOT NULL,` + logicalFields + `
+	const membership = `n.native_id,n.discriminator,n.instance,n.availability,m.instance IS NOT NULL,` + logicalFields + `
 		FROM native_sessions n JOIN logical_sessions l USING(logical_id)
 		LEFT JOIN member_instances m ON m.native_key=n.native_key AND m.instance=?
 		WHERE n.namespace=? AND (n.instance=? OR m.instance IS NOT NULL)`
 	query := "SELECT n.driver," + membership
 	args := []any{instance, ns, instance}
 	var v scanEntry
-	var disc sql.NullString
-	var lbuf logicalScanBuf
 	k := driver.NativeKey{Namespace: ns, Kind: backend.Kind}
-	dest := append([]any{&k.Kind, &k.ID, &disc, &v.owner, &v.availability, &v.alias}, lbuf.dest()...)
+	dest := append([]any{&k.Kind, &k.ID, &k.Discriminator, &v.owner, &v.availability, &v.alias}, logicalDest(&v.logical)...)
 	if backend.Kind != "" {
 		// Root scans know the leading columns of the identity index.
 		// A previous driver cannot be probed by this one.
@@ -89,30 +85,17 @@ func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns strin
 		return t, err
 	}
 	defer rows.Close()
-	snapshot := make(map[driver.NativeKey]*scanEntry, p.lastCount)
-	var slab []scanEntry
-	if p.lastCount > 0 {
-		slab = make([]scanEntry, p.lastCount)
-	}
-	used := 0
+	snapshot := make(map[driver.NativeKey]*scanEntry)
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
 			return t, err
 		}
-		k.Discriminator = disc.String
-		v.logical = lbuf.finish()
-		if used == len(slab) {
-			slab = make([]scanEntry, 64)
-			used = 0
-		}
-		slab[used] = v
-		snapshot[k] = &slab[used]
-		used++
+		entry := v
+		snapshot[k] = &entry
 	}
 	if err := rows.Err(); err != nil {
 		return t, err
 	}
-	p.lastCount = len(snapshot)
 	p.rows = snapshot
 	return t, nil
 }

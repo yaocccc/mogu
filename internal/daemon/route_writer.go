@@ -230,7 +230,7 @@ func (h *handle) watchRoute(w *execution.Session) {
 						return
 					}
 					if ev.ItemID != "" && ev.TurnID != "" && len(h.routes.turns[ev.TurnID]) > 0 {
-						i := h.streamIndex(ev.ItemID, nil)
+						i := h.streamIndex(ev.ItemID)
 						if i < 0 {
 							return
 						}

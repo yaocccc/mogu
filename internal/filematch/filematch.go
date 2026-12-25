@@ -29,8 +29,7 @@ func Rank(files []string, query string) []string {
 	return Top(files, query, len(files))
 }
 
-// Top returns the same prefix as Rank without retaining every match for a
-// short completion menu. Prune only after collecting at least two menus.
+// Top returns the same prefix as Rank.
 func Top(files []string, query string, limit int) []string {
 	limit = min(max(limit, 0), len(files))
 	if query == "" {
@@ -40,61 +39,18 @@ func Top(files []string, query string, limit int) []string {
 		return []string{}
 	}
 	q := strings.ToLower(query)
-	qASCII := isASCII(q)
-	width := len(q)
-	if !qASCII {
-		width = utf8.RuneCountInString(q)
-	}
-	// A small scratch buffer avoids a heap allocation for narrow searches.
-	var small [32]match
-	found := small[:0]
-	pruned := false
-	for i, f := range files {
+	width := utf8.RuneCountInString(q)
+	var found []match
+	for _, f := range files {
 		path := strings.TrimSuffix(f, "/")
-		ascii := isASCII(path)
-		if ascii && !qASCII {
-			continue
-		}
 		base := strings.LastIndexByte(path, '/') + 1
-		tier, span := 3, -1
-		if !ascii || mayMatchASCII(path[base:], q) {
-			tier, span = score(strings.ToLower(path[base:]), q, width)
-		}
+		tier, span := score(strings.ToLower(path[base:]), q, width)
 		if span < 0 && base != 0 {
-			// Path-only matches cannot beat a pruned prefix of basename matches.
-			if pruned && found[limit-1].tier <= 3 {
-				continue
-			}
-			if !ascii || mayMatchASCII(path, q) {
-				tier, span = score(strings.ToLower(path), q, width)
-				tier = max(1, tier) + 3
-			}
+			tier, span = score(strings.ToLower(path), q, width)
+			tier = max(1, tier) + 3
 		}
-		if span < 0 {
-			continue
-		}
-		size := len(path)
-		if !ascii {
-			size = utf8.RuneCountInString(path)
-		}
-		if len(found) == cap(found) {
-			if len(found) >= 2*limit {
-				slices.SortFunc(found, compare)
-				found = found[:limit]
-				pruned = true
-			} else {
-				room := min(len(files)-i, 2*limit-len(found))
-				if i >= 2*len(found) {
-					room = min(room, max(1024, len(found)))
-				}
-				found = slices.Grow(found, room)
-			}
-		}
-		// After pruning, the sorted prefix already contains limit matches.
-		// Appending better candidates can only lower the cutoff.
-		m := match{f, tier, span, size}
-		if !pruned || compare(m, found[limit-1]) < 0 {
-			found = append(found, m)
+		if span >= 0 {
+			found = append(found, match{f, tier, span, utf8.RuneCountInString(path)})
 		}
 	}
 	slices.SortFunc(found, compare)
@@ -111,40 +67,6 @@ func compare(a, b match) int {
 		return d
 	}
 	return strings.Compare(a.path, b.path)
-}
-
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
-}
-
-func lowerASCII(b byte) byte {
-	if b >= 'A' && b <= 'Z' {
-		return b + ('a' - 'A')
-	}
-	return b
-}
-
-// mayMatchASCII reports whether pure-ASCII s contains lowercase pure-ASCII q
-// as a case-insensitive subsequence.
-func mayMatchASCII(s, q string) bool {
-	if len(s) < len(q) {
-		return false
-	}
-	for i, k := 0, 0; k < len(q); k++ {
-		for i < len(s) && lowerASCII(s[i]) != q[k] {
-			i++
-		}
-		if i >= len(s) {
-			return false
-		}
-		i++
-	}
-	return true
 }
 
 // score is shared by the base name (tiers 0–3) and path (tiers 4–6).

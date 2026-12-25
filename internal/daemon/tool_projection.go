@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"reflect"
 	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/toolview"
@@ -90,7 +91,7 @@ func (h *handle) displayPatch(p proto.Patch, refresh bool) proto.Patch {
 		}
 		prev := item
 		prev.Text = strings.TrimSuffix(item.Text, d.Text)
-		if !sameToolDisplay(h.toolDisplay(prev), h.toolDisplay(item)) {
+		if !reflect.DeepEqual(h.toolDisplay(prev), h.toolDisplay(item)) {
 			p.Deltas = p.Deltas[:i]
 			p.Items = &proto.ItemsPatch{Start: d.Index, Items: h.snapshot.Items[d.Index:]}
 			break

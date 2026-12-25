@@ -2,11 +2,8 @@ package daemon
 
 import (
 	"encoding/json"
-	"maps"
 	"slices"
-	"unicode/utf8"
 
-	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -57,77 +54,7 @@ func pageBudget(n int) int {
 }
 
 func (s *sessionProjection) itemSize(index int) int {
-	if n, ok := s.itemSizes[index]; ok {
-		return n
-	}
-	n := len(marshal(s.snapshot.Items[index]))
-	maputil.Put(&s.itemSizes, index, n)
-	return n
-}
-
-// jsonStringContentLen returns len(json.Marshal(s)) - 2 without allocating,
-// matching Go's encoding/json escaping rules (including HTML <, >, & and U+2028/U+2029).
-func jsonStringContentLen(s string) int {
-	n := 0
-	for i := 0; i < len(s); {
-		b := s[i]
-		if b < utf8.RuneSelf {
-			switch {
-			case b == '\\' || b == '"' || b == '\b' || b == '\f' || b == '\n' || b == '\r' || b == '\t':
-				n += 2
-			case b < 0x20 || b == '<' || b == '>' || b == '&':
-				n += 6
-			default:
-				n++
-			}
-			i++
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if (r == utf8.RuneError && size == 1) || r == '\u2028' || r == '\u2029' {
-			n += 6
-		} else {
-			n += size
-		}
-		i += size
-	}
-	return n
-}
-
-// If an append delta grows a cached item, account for just the new JSON
-// string content (and the formerly omitted field), not the full transcript.
-func addedStringBytes(field, current, delta string) int {
-	if delta == "" {
-		return 0
-	}
-	growth := jsonStringContentLen(delta)
-	if len(current) == len(delta) {
-		growth += len(field) + len(`,"":""`)
-	}
-	return growth
-}
-
-func (s *sessionProjection) advanceItemSizes(p proto.Patch, oldLen int, next []view.Item) {
-	if len(s.itemSizes) == 0 {
-		return
-	}
-	if a := p.Items; a != nil {
-		// For sparse window caches, invalidate only the cached indices.
-		if oldLen-a.Start < len(s.itemSizes) {
-			for i := a.Start; i < oldLen; i++ {
-				delete(s.itemSizes, i)
-			}
-		} else {
-			maps.DeleteFunc(s.itemSizes, func(i, _ int) bool { return i >= a.Start })
-		}
-	}
-	for _, d := range p.Deltas {
-		if n, ok := s.itemSizes[d.Index]; ok {
-			item := &next[d.Index]
-			growth := addedStringBytes("text", item.Text, d.Text) + addedStringBytes("thinking", item.Thinking, d.Thinking)
-			s.itemSizes[d.Index] = n + growth
-		}
-	}
+	return len(marshal(s.snapshot.Items[index]))
 }
 
 // Ordinarily preserve identity. The original item is addressable by absolute
@@ -172,7 +99,6 @@ func (h *handle) historyPage(before, budget int, w *transcriptWindow) proto.Sess
 	return h.historySlice(before, budget, limit, w)
 }
 
-// The full-size cache belongs to the original items, never their summaries.
 func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, int) {
 	item := h.snapshot.Items[index]
 	if w.toolDisplay {

@@ -136,7 +136,7 @@ func locationOccupied(ctx context.Context, q querier, codec driver.LocatorPolicy
 			return err
 		}
 		path, _, ok := locate(codec, k)
-		if !ok || !keyIDEqual(k, raw) {
+		if !ok || keyID(k) != raw {
 			return ErrConflict
 		}
 		if path == rel {
@@ -177,7 +177,7 @@ func walkLocation(ctx context.Context, q interface {
 			return err
 		}
 		path, _, ok := locate(codec, k)
-		if !ok || !keyIDEqual(k, raw) {
+		if !ok || keyID(k) != raw {
 			_ = rows.Close()
 			return ErrConflict
 		}

@@ -58,25 +58,21 @@ type handle struct {
 	gracefulExit                              atomic.Bool   // Graceful exit in progress, for deliver
 	index                                     indexRead
 
-	// Actor-owned, pinned until publication. The canonical snapshot, retained
-	// plugin snapshots and the raw item size cache never contain presentations.
+	// Actor-owned, pinned until publication. The canonical snapshot and
+	// retained plugin snapshots never contain presentations.
 	displayViews *toolview.Registry
 	toolViewWake chan struct{} // coalesced tool view registry changes
-	titleCache   titleCache
 	git          *view.GitStatus
 	gitAsked     uint64 // requestGit sequence
 	gitSeen      uint64 // sequence of the applied git status
 }
 
-func (h *handle) publish()             { h.publishAfter(session.ItemChange{}) }
-func (h *handle) refreshPresentation() { h.renderAndPublish(session.ItemChange{}) }
-
 // Advance actor lifecycle transitions before deriving and broadcasting
 // presentation. Pure presentation refreshes call refreshPresentation directly
 // so they never trigger settlement or mutate idle tracking.
-func (h *handle) publishAfter(change session.ItemChange) {
+func (h *handle) publish() {
 	h.reconcileLifecycle()
-	h.renderAndPublish(change)
+	h.refreshPresentation()
 }
 
 func (h *handle) reconcileLifecycle() {
@@ -107,12 +103,12 @@ func (h *handle) reconcileLifecycle() {
 // Derive presentation from current actor facts, commit the projection, update
 // the live session summary and emit patches to subscribers. Never initiates
 // business transitions.
-func (h *handle) renderAndPublish(change session.ItemChange) {
+func (h *handle) refreshPresentation() {
 	refresh := h.refreshToolProjection()
 	h.schedulePresentationEvidence()
 	m := h.meta()
 	infoChanged := h.snapshot.Meta.SessionInfo != m.SessionInfo
-	p, changed := h.sessionProjection.advance(&m, h.state.Items, change, refresh)
+	p, changed := h.sessionProjection.advance(&m, h.state.Items, refresh)
 	if !changed {
 		return
 	}

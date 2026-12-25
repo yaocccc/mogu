@@ -204,12 +204,8 @@ func (h *handle) replaceLiveTail(publish bool) {
 			i++
 			continue
 		}
-		if publish && j == len(rows)-1 && i+1 >= len(items) {
-			h.publishStreamItem(i, v)
-			return
-		}
 		if i < len(items) {
-			h.detachStreamItems(i, max(0, n+len(rows)-len(items)))
+			h.cloneStreamItems()
 		}
 		h.state.Items = append(h.state.Items[:i], rows[j:]...)
 		for k := i; k < len(h.state.Items); k++ {
@@ -224,6 +220,6 @@ func (h *handle) replaceLiveTail(publish bool) {
 		h.state.Items = h.state.Items[:end:end]
 	}
 	if publish {
-		h.publishAfter(session.ItemChange{Unchanged: items[:i]})
+		h.publish()
 	}
 }
