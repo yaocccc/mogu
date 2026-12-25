@@ -41,8 +41,8 @@ func TestStableScanIsReadOnly(t *testing.T) {
 	require.NoError(t, err)
 	p, err := s.Resolve(ctx, parent.Key)
 	require.That(t, err == nil && c.ParentID == p.ID && c.Activity == at, c, p, err)
-	aliases, err := s.Aliases(ctx, child.Key)
-	require.That(t, err == nil && len(aliases) == 2 && aliases[1] == "b", aliases, err)
+	owned, err := s.NativeRef(ctx, c.ID)
+	require.That(t, err == nil && owned.Instance == "a", "another instance on the same store took ownership", owned, err)
 	generation := func(id string) int64 { return s.scans[scanScope{id, "ns"}].published }
 	beforeA, beforeB := generation("a"), generation("b")
 	changes := func() (n int64) {
@@ -120,21 +120,21 @@ func TestScanRestartKeepsRootAndOwner(t *testing.T) {
 	s := testStore(t, dir)
 	m := native("ns", "id", "/project")
 	owner := observe(t, s, "a", m)
-	_, err := s.db.Exec(`INSERT INTO discovery_roots VALUES('a','ns','pin',1)`)
+	_, err := s.db.Exec(`INSERT INTO meta VALUES('["root","a","ns"]','pin'),('["root_changed","a","ns"]',1)`)
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
 	for range 2 {
 		s = testStore(t, dir)
-		require.NoError(t, testFormat.checkSchema(ctx, s.db))
+		require.NoError(t, checkSchema(ctx, s.db))
 		got, err := s.Resolve(ctx, m.Key)
 		require.That(t, err == nil && got == owner, got, err)
 		var count int
-		require.NoError(t, s.db.QueryRow(`SELECT count(*) FROM discovery_roots`).Scan(&count))
-		require.That(t, count == 1, count)
+		require.NoError(t, s.db.QueryRow(`SELECT count(*) FROM meta WHERE key LIKE '["root%'`).Scan(&count))
+		require.That(t, count == 2, count)
 		var pin string
 		var changed bool
-		require.NoError(t, s.db.QueryRow(`SELECT root_id,storage_changed FROM discovery_roots WHERE instance='a' AND namespace='ns'`).Scan(&pin, &changed))
+		require.NoError(t, s.db.QueryRow(`SELECT value,EXISTS(SELECT 1 FROM meta WHERE key='["root_changed","a","ns"]') FROM meta WHERE key='["root","a","ns"]'`).Scan(&pin, &changed))
 		require.That(t, changed && pin == "pin", pin, changed)
 		_, err = s.beginRootScan(ctx, driver.Instance{ID: "a", Kind: "test"}, "ns", "replacement")
 		require.That(t, errors.Is(err, driver.ErrHistory), err)

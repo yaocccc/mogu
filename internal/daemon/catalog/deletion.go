@@ -34,12 +34,9 @@ func (s *Store) RecordDeletion(ctx context.Context, id string, k driver.NativeKe
 }
 
 func (tx *writeTx) recordDeletion(id string, k driver.NativeKey) error {
-	tx.update(`UPDATE native_sessions SET availability='deleted'
+	// One statement, so list_move advances the list generation exactly once,
+	// including when an archived session leaves the hidden list.
+	tx.update(`UPDATE sessions SET availability='deleted',hidden=1
 		WHERE logical_id=? AND native_key=? AND driver=? AND availability IN ('available','missing')`, id, keyID(k), k.Kind)
-	// Deleting an archived session removes it from pagination.
-	// The normal list_move trigger only fires when hidden actually changes.
-	tx.exec(`UPDATE list_clock SET generation=generation+1 WHERE EXISTS (
-		SELECT 1 FROM logical_sessions WHERE logical_id=? AND state='visible' AND hidden=1 AND NOT `+restorable+`)`, id)
-	tx.exec(`UPDATE logical_sessions SET hidden=1 WHERE logical_id=? AND NOT `+restorable, id)
 	return tx.err
 }

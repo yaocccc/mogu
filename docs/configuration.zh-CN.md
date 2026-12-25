@@ -305,7 +305,7 @@ systemctl --user status mogud.service
 3. **在独立目录恢复。** 保留原目录不动，新建私有目录（`0700`）恢复完整离线快照。若恢复升级前独立快照，复制为 `sessions/index.sqlite`（`0600`）且不要混入其他库的 `-wal`、`-shm` 或 `-journal`；勿用临时 `.backup-v*` 文件或运行中数据库的主文件单独恢复。
 4. **先只读核验。** 用匹配版本的 daemon 与对应原生历史核对会话 ID、对话正文与操作回执，无误后再开放写入。
 
-- **WAL 与 schema 11 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v10）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 11 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
+- **WAL 与 schema 12 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v11）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 12 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
 - **拒绝启动与调整后端。** 遇到损坏、无版本号、非 Mogu、未来 schema 索引，或索引缺失但残留备份、临时快照或日志时，`mogud` 会拒绝启动。切勿删库或原地降级；可用 [`tests/multi-backend/rollback.sh`](../tests/multi-backend/rollback.sh) 演练离线回退。仅需停用某后端时保留现有二进制与索引，设 `"enabled": false`、更新或省略 `defaultBackend` 并重启；仅改实例 ID 时经核验的单成员会话仍可按旧 ID 只读打开，发送前重新选路由即可。
 
 ## 升级、回退与卸载

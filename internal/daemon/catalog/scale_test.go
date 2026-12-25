@@ -148,14 +148,9 @@ func BenchmarkRootMembership(b *testing.B) {
 			require.NoError(b, err)
 			defer s.Close()
 			_, err = s.db.Exec(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i+1<?)
-				INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,created,activity,state,hidden)
-				SELECT printf('%08d',i),'/project','/project',i,0,'visible',1 FROM n`, rows)
-			require.NoError(b, err)
-			_, err = s.db.Exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance)
-				SELECT logical_id,logical_id,'test',CASE WHEN created%?=0 THEN 'ns' ELSE 'root'||(created%?) END,
-				logical_id,'','instance'||(created%?) FROM logical_sessions`, roots, roots, roots)
-			require.NoError(b, err)
-			_, err = s.db.Exec(`INSERT INTO member_instances SELECT native_key,instance FROM native_sessions`)
+				INSERT INTO sessions(logical_id,raw_cwd,cwd,created,activity,state,hidden,native_key,driver,namespace,native_id,discriminator,instance,availability)
+				SELECT printf('%08d',i),'/project','/project',i,0,'visible',1,printf('%08d',i),'test',CASE WHEN i%?=0 THEN 'ns' ELSE 'root'||(i%?) END,
+				printf('%08d',i),'','instance'||(i%?),'available' FROM n`, rows, roots, roots, roots)
 			require.NoError(b, err)
 			d := &rootedTestDriver{scanDriver: &scanDriver{}, fingerprint: "root"}
 			inst := driver.Instance{ID: "instance0", Kind: "test", Driver: d}
@@ -182,13 +177,9 @@ func BenchmarkLocatorConflict12000(b *testing.B) {
 	s, err := Open("", testFormat.IndexFormat)
 	require.NoError(b, err)
 	defer s.Close()
-	_, err = s.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<11999)
-		INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,created,activity,state,hidden)
-		SELECT printf('%08d',i),'/project','/project',i,0,'visible',1 FROM n`)
-	require.NoError(b, err)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance)
-		SELECT json_array('pi','ns',logical_id,'1.2:'||logical_id||'.jsonl'),logical_id,'pi','ns',logical_id,
-		'1.2:'||logical_id||'.jsonl','instance' FROM logical_sessions`)
+	_, err = s.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<11999), r(id) AS (SELECT printf('%08d',i) FROM n)
+		INSERT INTO sessions(logical_id,raw_cwd,cwd,created,activity,state,hidden,native_key,driver,namespace,native_id,discriminator,instance,availability)
+		SELECT id,'/project','/project',0,0,'visible',1,json_array('pi','ns',id,'1.2:'||id||'.jsonl'),'pi','ns',id,'1.2:'||id||'.jsonl','instance','available' FROM r`)
 	require.NoError(b, err)
 	b.ReportAllocs()
 	for b.Loop() {

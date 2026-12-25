@@ -382,3 +382,82 @@ func TestMultiBackendLogicalPiSourceAndProject(t *testing.T) {
 	logical.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: id})
 	checkDrift()
 }
+
+func TestRenamedInstanceReadsAliasWithoutGrantingWrite(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	cwd := filepath.Join(root, "work")
+	state := filepath.Join(root, "state")
+	for _, p := range []string{cwd, state} {
+		require.NoError(t, os.MkdirAll(p, 0700))
+	}
+	store := drivertest.New(drivertest.Config{
+		Kind:          "fake",
+		Namespace:     "/shared-store",
+		Models:        []driver.Model{{Provider: "test", ID: "m1"}},
+		PublicHistory: []string{"hello from old owner", "stored answer"},
+	})
+	peer := drivertest.New(drivertest.Config{
+		Kind:      "fake",
+		Namespace: "/peer-store",
+		Models:    []driver.Model{{Provider: "test", ID: "m2"}},
+	})
+	key := store.Seed("native-1", cwd, "a1", []driver.Record{
+		{ID: "u1", Role: "user", Text: "hello from old owner"},
+		{ID: "a1", Parent: "u1", Role: "assistant", Text: "stored answer"},
+	})
+	// Index the session under "old-owner" only; "renamed" has never scanned it.
+	idx, err := catalog.Open(state, backend.IndexFormat())
+	require.NoError(t, err)
+	owned, _, err := idx.Observe(ctx, "old-owner", driver.Metadata{Key: key, CWD: cwd})
+	require.NoError(t, err)
+	require.NoError(t, idx.Close())
+
+	reg, err := driver.NewRegistry(
+		driver.Instance{ID: "renamed", Kind: "fake", Driver: store, Health: driver.Ready},
+		driver.Instance{ID: "peer", Kind: "fake", Driver: peer, Health: driver.Ready},
+	)
+	require.NoError(t, err)
+	f, closeServer := startLogicalWire(t, daemon.Config{Token: "secret", StateDir: state, Cwd: cwd, Backends: reg, NoPlanUsage: true})
+	defer closeServer()
+	w := f.connect(t)
+	defer w.c.CloseNow()
+
+	byNew := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Source: "renamed"})
+	require.That(t, byNew.Total == 1 && len(byNew.Sessions) == 1 && byNew.Sessions[0].LogicalID == owned.ID &&
+		byNew.Sessions[0].Source == "renamed" && byNew.Sessions[0].Availability == "available", byNew)
+	byOld := callResult[proto.SessionsListResult](w, proto.MethodSessionsList, proto.SessionsListParams{Source: "old-owner"})
+	require.That(t, byOld.Total == 0 && len(byOld.Sessions) == 0, byOld)
+
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: owned.ID})
+	require.That(t, opened.Session.Source == "renamed" && opened.Session.Availability == "available", opened)
+	snap := w.snapshot(opened.Session.Session)
+	require.That(t, snap.Meta.ReadOnly && len(snap.Items) == 2 && snap.Items[0].Text == "hello from old owner" && snap.Items[1].Text == "stored answer", snap)
+	hist := callResult[proto.SessionHistoryPage](w, proto.MethodSessionHistory, proto.SessionHistoryParams{
+		Session:  opened.Session.Session,
+		Before:   1,
+		Revision: snap.Revision,
+	})
+	require.That(t, len(hist.Items) == 1 && hist.Items[0].Text == "hello from old owner", hist)
+
+	// An alias authorizes cold reads only: neither handoff nor direct submission
+	// may act as the absent recorded owner "old-owner".
+	hoDenied := w.wait(w.send(proto.MethodSessionHandoff, proto.SessionHandoffParams{
+		Session:       opened.Session.Session,
+		TargetBackend: "peer",
+	}), nil)
+	require.That(t, hoDenied != nil && hoDenied.Code == proto.CodeUnavailable && hoDenied.Reason == proto.HandoffUnverified, hoDenied)
+
+	models := callResult[proto.ModelsResult](w, proto.MethodSessionModels, proto.SessionRef{Session: opened.Session.Session})
+	require.That(t, len(models.Routes) == 1 && models.Routes[0].BackendID == "renamed", models)
+	denied := w.wait(w.send(proto.MethodSessionSubmit, proto.SubmitParams{
+		OperationID: "try-write",
+		Intent:      "next",
+		Text:        "must not write under renamed alias",
+		Session:     opened.Session.Session,
+		RouteID:     models.Routes[0].RouteID,
+	}), nil)
+	require.That(t, denied != nil && denied.Code == proto.CodeUnavailable && denied.Reason == "history_unavailable", denied)
+	c := store.Counts()
+	require.That(t, c.Opened == 0 && c.Created == 0 && c.NativeSends == 0 && peer.Counts().Opened == 0, c, peer.Counts())
+}

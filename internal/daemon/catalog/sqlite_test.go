@@ -16,7 +16,7 @@ func TestCancelledWriteReleasesConnectionBeforeReturn(t *testing.T) {
 	for range 32 {
 		ctx, cancel := context.WithCancel(t.Context())
 		err := s.write(ctx, func(tx *writeTx) error {
-			tx.exec(`UPDATE list_clock SET generation=generation+1 WHERE singleton=1`)
+			tx.exec(`UPDATE meta SET value=value+1 WHERE key='list_generation'`)
 			cancel()
 			runtime.Gosched() // Let database/sql race the deferred rollback.
 			return ctx.Err()
@@ -55,7 +55,7 @@ func testCancelledIndexRead(t *testing.T, fallback bool) {
 	l := observe(t, a, "test", native("n", "id", "/project"))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	rows, err := a.rd.QueryContext(ctx, `SELECT logical_id FROM logical_sessions`)
+	rows, err := a.rd.QueryContext(ctx, `SELECT logical_id FROM sessions`)
 	require.NoError(t, err)
 	defer rows.Close()
 	cancel()

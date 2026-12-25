@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/require"
 )
 
@@ -17,7 +16,7 @@ func TestMultiBackendStorePageBeforeDirectorySummary(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	s := testStore(t, "") // Seed a long list deterministically, without any native execution or timestamp ties.
-	_, err := s.db.ExecContext(ctx, `WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2001) INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) SELECT printf('row%d',x),'/proj','/proj','visible',0,x FROM n`)
+	_, err := s.db.ExecContext(ctx, `WITH RECURSIVE n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2001) INSERT INTO sessions(logical_id,raw_cwd,cwd,state,created,activity,native_key,driver,namespace,native_id,discriminator,instance,availability) SELECT printf('row%d',x),'/proj','/proj','visible',0,x,printf('seed%d',x),'test','seed',printf('%d',x),'','inst','available' FROM n`)
 	require.NoError(t, err)
 	tail := observe(t, s, "inst", native("n", "early", "/elsewhere"))
 	pg, err := s.ListPage(ctx, "", false, 200, "")
@@ -95,7 +94,7 @@ func TestGetSessionAndOptionalNativeRef(t *testing.T) {
 	absentRef, err := s.NativeRef(ctx, "absent")
 	require.That(t, err == nil && !absentRef.Present(), absentRef, err)
 
-	// An unbound creating draft exists in logical_sessions with !Native.Present().
+	// An unbound creating draft exists in sessions with !Native.Present().
 	created, err := s.BeginCreate(ctx, Intent{OperationID: "op-draft", Instance: "inst", Kind: "test", Namespace: "ns", CWD: "/work"})
 	require.NoError(t, err)
 	draftSess, err := s.GetSession(ctx, created.ID)
@@ -133,7 +132,7 @@ func TestLogicalMatchesCWD(t *testing.T) {
 	require.That(t, !empty.MatchesCWD("/work"))
 }
 
-func TestWalkFilteredSingleConnAliasesAndMissingMember(t *testing.T) {
+func TestWalkFilteredSingleConnSourceAndDraft(t *testing.T) {
 	ctx := t.Context()
 	s := &Store{format: testFormat, db: sql.OpenDB(indexConnector(":memory:"))}
 	s.rd = s.db
@@ -141,38 +140,32 @@ func TestWalkFilteredSingleConnAliasesAndMissingMember(t *testing.T) {
 	t.Cleanup(func() { s.Close() })
 	require.NoError(t, s.initialize(ctx, "", true))
 	a := observe(t, s, "one", native("z", "first", "/cwd"))
-	observe(t, s, "alias", native("z", "first", "/cwd"))
 	b := observe(t, s, "two", native("b", "second", "/cwd"))
-	_, err := s.db.ExecContext(ctx, `INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,state,created,activity) VALUES('orphan','/cwd','/cwd','visible',0,1)`)
+	// A visible session always has its native binding; drafts are not listed.
+	_, err := s.db.ExecContext(ctx, `INSERT INTO sessions(logical_id,raw_cwd,cwd,state,created,activity) VALUES('orphan','/cwd','/cwd','visible',0,1)`)
+	require.That(t, err != nil, "visible session without a native binding")
+	draft, err := s.BeginCreate(ctx, Intent{OperationID: "draft", Instance: "one", Kind: "test", Namespace: "z", CWD: "/cwd"})
 	require.NoError(t, err)
 
-	var seen []FilteredRow
-	var gotAliases []string
-	var hydrated map[string]Logical
-	gen, err := s.WalkFiltered(ctx, ListFilter{}, 1, func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
-		for _, r := range rows {
-			seen = append(seen, r)
-			if r.ID == a.ID {
-				var err error
-				gotAliases, err = aliases(r.Native.Key)
-				if err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}, func(load func([]string) (map[string]Logical, error)) error {
-		var err error
-		hydrated, err = load([]string{a.ID, "orphan"})
-		return err
-	})
-	require.NoError(t, err)
-	require.That(t, gen > 0 && len(seen) == 3, gen, len(seen))
-	require.That(t, reflect.DeepEqual(gotAliases, []string{"alias", "one"}), gotAliases)
-	require.That(t, hydrated[a.ID].ID == a.ID && hydrated["orphan"].ID == "orphan", hydrated)
-	byID := map[string]FilteredRow{}
-	for _, r := range seen {
-		byID[r.ID] = r
+	walk := func(f ListFilter) (seen []FilteredRow, hydrated map[string]Logical) {
+		t.Helper()
+		gen, err := s.WalkFiltered(ctx, f, 1, func(rows []FilteredRow) error {
+			seen = append(seen, rows...)
+			return nil
+		}, func(load func([]string) (map[string]Logical, error)) error {
+			var err error
+			hydrated, err = load([]string{a.ID, draft.ID})
+			return err
+		})
+		require.That(t, err == nil && gen > 0, gen, err)
+		return
 	}
-	require.That(t, byID[a.ID].Native.Present() && byID[b.ID].Native.Present() && !byID["orphan"].Native.Present(), byID)
+	seen, hydrated := walk(ListFilter{})
+	require.That(t, len(seen) == 2 && seen[0].Native.Present() && seen[1].Native.Present(), seen)
+	require.That(t, hydrated[a.ID].ID == a.ID && hydrated[draft.ID].ID == draft.ID, hydrated)
+	// A source matches its own rows and every row kept in its native store.
+	seen, _ = walk(ListFilter{}.WithSource("alias", "test", "z"))
+	require.That(t, len(seen) == 1 && seen[0].ID == a.ID, seen)
+	seen, _ = walk(ListFilter{}.WithSource("two", "", ""))
+	require.That(t, len(seen) == 1 && seen[0].ID == b.ID, seen)
 }

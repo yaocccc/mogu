@@ -76,9 +76,6 @@ type Session struct {
 
 func Open(stateDir string, format driver.IndexFormat) (*Store, error) {
 	f := indexFormat{format}
-	if !f.valid() {
-		return nil, errIndexSchema
-	}
 	temp := ""
 	if stateDir == "" {
 		var err error
@@ -289,9 +286,9 @@ func checkPredicate(ctx context.Context, q reader, want bool, mismatch error, qu
 	return err
 }
 
-const nativeRefFields = `instance,driver,namespace,native_id,discriminator,availability`
-const nativeRefCoalesce = `coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),coalesce(ns.discriminator,''),coalesce(ns.availability,'')`
-const nativeRefSelect = `SELECT ` + nativeRefFields + ` FROM native_sessions`
+// Every native column is NULL while a session is still a draft.
+const nativeRefFields = `coalesce(instance,''),coalesce(driver,''),coalesce(namespace,''),coalesce(native_id,''),coalesce(discriminator,''),coalesce(availability,'')`
+const nativeRefSelect = `SELECT ` + nativeRefFields + ` FROM sessions`
 
 func nativeRefDest(r *NativeRef) []any {
 	return []any{&r.Instance, &r.Key.Kind, &r.Key.Namespace, &r.Key.ID, &r.Key.Discriminator, &r.Availability}
@@ -315,7 +312,7 @@ type reader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-const logicalByID = `SELECT ` + logicalFields + ` FROM logical_sessions WHERE logical_id=?`
+const logicalByID = `SELECT ` + logicalFields + ` FROM sessions WHERE logical_id=?`
 
 func (tx *writeTx) logical(id string) Logical {
 	return readOne(tx, logical, logicalByID, id)
@@ -331,7 +328,7 @@ func (s *Store) Get(ctx context.Context, id string) (Logical, error) { return ge
 func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	var out Session
 	dest := append(logicalDest(&out.Logical), nativeRefDest(&out.Native)...)
-	err := s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+`,`+nativeRefCoalesce+` FROM logical_sessions LEFT JOIN native_sessions ns USING(logical_id) WHERE logical_id=?`, id).Scan(dest...)
+	err := s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+`,`+nativeRefFields+` FROM sessions WHERE logical_id=?`, id).Scan(dest...)
 	return out, err
 }
 
@@ -353,10 +350,10 @@ func (f ListFilter) where() (string, []any) {
 
 func selectLogicalRows(ctx context.Context, q querier, capHint int, where string, args ...any) ([]Logical, error) {
 	out := make([]Logical, 0, max(0, capHint))
-	return collect(ctx, q, out, logical, `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
+	return collect(ctx, q, out, logical, `SELECT `+logicalFields+` FROM sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
-	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)
+	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)
 }
 func affected(r sql.Result, err error) (int64, error) {
 	if err != nil {
@@ -377,7 +374,7 @@ func (s *Store) Rename(ctx context.Context, id, name string) error {
 	if name != "" && !valid(name, 4096) {
 		return errors.New("invalid logical name")
 	}
-	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET name=? WHERE logical_id=?`, name, id))
+	return updateOne(s.db.ExecContext(ctx, `UPDATE sessions SET name=? WHERE logical_id=?`, name, id))
 }
 
 // RecordNativeDeletion records a confirmed unlink, not a restorable archive.
@@ -390,24 +387,26 @@ func (s *Store) RecordNativeDeletion(ctx context.Context, id string, k driver.Na
 }
 
 // A permanent native deletion retains ownership and receipts but cannot
-// be undone by restoring a hidden row.
-const restorable = `NOT EXISTS(SELECT 1 FROM native_sessions n
-	WHERE n.logical_id=logical_sessions.logical_id AND n.availability='deleted')`
+// be undone by restoring a hidden row. Drafts have no availability.
+const restorable = `availability IS NOT 'deleted'`
 
 func (s *Store) Hide(ctx context.Context, id string, hidden bool) error {
-	return updateOne(s.db.ExecContext(ctx, `UPDATE logical_sessions SET hidden=? WHERE logical_id=? AND `+restorable, hidden, id))
+	return updateOne(s.db.ExecContext(ctx, `UPDATE sessions SET hidden=? WHERE logical_id=? AND `+restorable, hidden, id))
 }
 
 // NativeRef returns the single native session attached to id, or the zero value
 // when no native session is attached.
 func (s *Store) NativeRef(ctx context.Context, id string) (NativeRef, error) {
-	ref, err := scanNativeRef(s.rd.QueryRowContext(ctx, nativeRefSelect+` WHERE logical_id=?`, id))
+	ref, err := scanNativeRef(s.rd.QueryRowContext(ctx, nativeRefSelect+` WHERE logical_id=? AND native_key IS NOT NULL`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return NativeRef{}, nil
 	}
 	return ref, err
 }
-func (tx *writeTx) create(cwd, project, state string) string {
+
+// create inserts a draft when m is nil. Otherwise it imports a visible
+// session bound to m in the same row; the caller has checked m is unowned.
+func (tx *writeTx) create(cwd, project, instance string, m *driver.Metadata) string {
 	if tx.err != nil {
 		return ""
 	}
@@ -418,16 +417,18 @@ func (tx *writeTx) create(cwd, project, state string) string {
 	} else if !driver.ValidMetadataCWD(cwd) {
 		cwd = ""
 	}
-	// Import order is arbitrary and must not look like user activity.
-	var activity int64
-	if state == "creating" {
-		activity = now
+	if m == nil {
+		tx.exec(`INSERT INTO sessions(logical_id,raw_cwd,cwd,project_cwd,state,created,activity) VALUES(?,?,?,?,'creating',?,?)`, id, cwd, canon(cwd), project, now, now)
+		return id
 	}
-	tx.exec(`INSERT INTO logical_sessions(logical_id,raw_cwd,cwd,project_cwd,state,created,activity) VALUES(?,?,?,?,?,?,?)`, id, cwd, canon(cwd), project, state, now, activity)
+	// Import order is arbitrary and must not look like user activity.
+	k := m.Key
+	tx.exec(`INSERT INTO sessions(logical_id,raw_cwd,cwd,project_cwd,state,created,activity,native_key,driver,namespace,native_id,discriminator,instance,availability) VALUES(?,?,?,?,'visible',?,0,?,?,?,?,?,?,'available')`,
+		id, cwd, canon(cwd), project, now, keyID(k), k.Kind, k.Namespace, k.ID, k.Discriminator, instance)
 	return id
 }
 
-const ownerByKey = `SELECT logical_id FROM native_sessions WHERE native_key=?`
+const ownerByKey = `SELECT logical_id FROM sessions WHERE native_key=?`
 
 // A missing owner may be created. A failed lookup cannot grant ownership.
 func (tx *writeTx) findOwner(key string) (id string, found bool) {
@@ -444,23 +445,22 @@ func (tx *writeTx) findOwner(key string) (id string, found bool) {
 // Resolve is read-only. File aliases must be authenticated by the native
 // adapter to obtain a NativeKey; a display name or bare native ID is not proof.
 func (s *Store) Resolve(ctx context.Context, k driver.NativeKey) (Logical, error) {
-	return logical(s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+` FROM logical_sessions WHERE logical_id=(SELECT logical_id FROM native_sessions WHERE native_key=?)`, keyID(k)))
+	return logical(s.rd.QueryRowContext(ctx, `SELECT `+logicalFields+` FROM sessions WHERE native_key=?`, keyID(k)))
 }
-func (tx *writeTx) rememberAlias(key, instance string) {
-	tx.exec(`INSERT INTO member_instances VALUES(?,?) ON CONFLICT DO NOTHING`, key, instance)
-}
+
+// attach binds a draft to the native identity from its creation response.
+// An identical late reply for the same owner is a no-op.
 func (tx *writeTx) attach(id, instance string, m driver.Metadata) error {
 	key := keyID(m.Key)
 	if current, found := tx.findOwner(key); !found {
 		if tx.logical(id).CWD != canon(m.CWD) {
 			return errors.New("native cwd differs from logical session")
 		}
-		tx.exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance) VALUES(?,?,?,?,?,?,?)`, key, id, m.Key.Kind, m.Key.Namespace, m.Key.ID, m.Key.Discriminator, instance)
-		tx.exec(`UPDATE logical_sessions SET state='visible' WHERE logical_id=?`, id)
+		tx.update(`UPDATE sessions SET native_key=?,driver=?,namespace=?,native_id=?,discriminator=?,instance=?,availability='available',state='visible'
+			WHERE logical_id=? AND state='creating' AND native_key IS NULL`, key, m.Key.Kind, m.Key.Namespace, m.Key.ID, m.Key.Discriminator, instance, id)
 	} else if current != id {
 		return ErrOwnership
 	}
-	tx.rememberAlias(key, instance)
 	return tx.err
 }
 
@@ -491,7 +491,7 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 		if p == nil {
 			return Logical{}, false, ErrStaleScan
 		}
-		if row := p.rows[m.Key]; row != nil && row.alias && at <= row.logical.Activity &&
+		if row := p.rows[m.Key]; row != nil && at <= row.logical.Activity &&
 			(row.availability == "deleted" || row.availability == observedAvailability(row.logical, m)) {
 			s.markSeen(instance, m.Key, row.logical, row.availability, false)
 			return row.logical, false, nil
@@ -501,7 +501,7 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 	err = s.write(ctx, func(tx *writeTx) error {
 		v, changed, created = tx.observeOne(ctx, instance, m)
 		if v.ID != "" && at > v.Activity {
-			tx.exec(`UPDATE logical_sessions SET activity=? WHERE logical_id=?`, at, v.ID)
+			tx.exec(`UPDATE sessions SET activity=? WHERE logical_id=?`, at, v.ID)
 			v.Activity, changed = at, true
 		}
 		return tx.err
@@ -530,24 +530,32 @@ func (tx *writeTx) observeOne(ctx context.Context, instance string, m driver.Met
 		}
 		if pending {
 			// Keep ambiguous keys isolated even if the next scan reports a different cwd.
-			cwd := canon(m.CWD)
-			tx.exec(`INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd)
+			tx.quarantine(key, m, path, lease)
 			return
 		}
-		id = tx.create(m.CWD, "", "visible")
-		if err := tx.attach(id, instance, m); err != nil {
-			tx.err = err
-			return
-		}
+		id = tx.create(m.CWD, "", instance, &m)
 		changed, created = true, true
-	} else {
-		tx.rememberAlias(key, instance)
 	}
 	v = tx.logical(id)
 	availability := observedAvailability(v, m)
-	n := tx.affected(`UPDATE native_sessions SET availability=? WHERE native_key=? AND availability<>'deleted' AND availability<>?`, availability, key, availability)
+	n := tx.affected(`UPDATE sessions SET availability=? WHERE native_key=? AND availability<>'deleted' AND availability<>?`, availability, key, availability)
 	changed = changed || n != 0
 	return
+}
+
+// maxUncertainKeys bounds one creation's quarantine set. A creation that
+// collects more candidates keeps discovery incomplete instead of dropping one.
+const maxUncertainKeys = 1024
+
+// uncertainMatch selects the active creations a candidate key may belong to.
+const uncertainMatch = pendingCreate + ` AND intent_driver=? AND intent_namespace=? AND (reserved_key IN (?,nullif(?,'')) OR native_receipt=nullif(?,'') OR (reserved_key='' AND (intent_cwd=? OR ?='')))
+	AND NOT EXISTS(SELECT 1 FROM json_each(operations.uncertain_keys) WHERE value=?)`
+
+func (tx *writeTx) quarantine(key string, m driver.Metadata, path, lease string) {
+	cwd := canon(m.CWD)
+	args := []any{m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd, key}
+	tx.require(false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM operations WHERE `+uncertainMatch+` AND json_array_length(coalesce(uncertain_keys,'[]'))>=?)`, append(args, maxUncertainKeys)...)
+	tx.exec(`UPDATE operations SET uncertain_keys=json_insert(coalesce(uncertain_keys,'[]'),'$[#]',?) WHERE `+uncertainMatch, append([]any{key}, args...)...)
 }
 
 func observedAvailability(v Logical, m driver.Metadata) string {

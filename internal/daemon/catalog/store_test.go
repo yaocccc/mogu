@@ -74,8 +74,8 @@ func TestMultiBackendStoreOwnership(t *testing.T) {
 		_, changed, err := s.Observe(ctx, "alias", members[i])
 		require.That(t, err == nil && !changed, changed, err)
 	}
-	aliases, err := s.Aliases(ctx, a.Key)
-	require.That(t, err == nil && reflect.DeepEqual(aliases, []string{"alias", "inst"}), aliases, err)
+	owned, err := s.NativeRef(ctx, l.ID)
+	require.That(t, err == nil && owned.Instance == "inst", "an alias took ownership", owned, err)
 	hidden := listing(t, s, "", true)
 	require.That(t, len(hidden) == 1 && hidden[0].ID == l.ID && hidden[0].Name == "edited" && len(listing(t, s, "", false)) == 4, hidden)
 	require.NoError(t, s.Hide(ctx, l.ID, false))
@@ -87,9 +87,10 @@ func TestMultiBackendStoreOwnership(t *testing.T) {
 		require.That(t, err == nil && len(page.Rows) == 1 && page.Rows[0].ID == x.ID, page, err)
 		cursor = page.Next
 	}
-	// Independent of Go, a second native session cannot join this owner.
-	_, err = s.db.Exec(`INSERT INTO native_sessions(native_key,logical_id,driver,namespace,native_id,discriminator,instance) VALUES('new',?,'test','other','new','','inst')`, l.ID)
-	require.That(t, err != nil, "second native member accepted")
+	// Independent of Go, a native session cannot get a second owner.
+	_, err = s.db.Exec(`INSERT INTO sessions(logical_id,raw_cwd,cwd,state,created,activity,native_key,driver,namespace,native_id,discriminator,instance,availability)
+		VALUES('second','/work/repo','/work/repo','visible',0,0,?,?,?,?,?,'inst','available')`, keyID(a.Key), a.Key.Kind, a.Key.Namespace, a.Key.ID, a.Key.Discriminator)
+	require.That(t, err != nil, "second owner accepted")
 }
 func TestMultiBackendStoreConcurrent(t *testing.T) {
 	t.Parallel()

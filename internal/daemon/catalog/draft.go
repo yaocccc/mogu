@@ -22,15 +22,14 @@ func (s *Store) CommitDraftTail(ctx context.Context, op, instance string, m driv
 }
 
 const hasDispatchedTail = `SELECT EXISTS(
-	SELECT 1 FROM operations o JOIN native_dispatch d USING(operation_id)
-	WHERE o.logical_id=? AND o.kind IN ` + submitKinds + ` AND d.origin_id='' AND d.dispatched>0
-	AND (o.stage='accepted' OR (o.stage='acknowledged' AND EXISTS(
-		SELECT 1 FROM tail_fences f WHERE f.logical_id=o.logical_id AND f.operation_id=o.operation_id))))`
+	SELECT 1 FROM operations
+	WHERE logical_id=? AND kind IN ` + submitKinds + ` AND dispatched_at>0
+	AND (stage='accepted' OR (stage='acknowledged' AND tail_fenced=1)))`
 
 // A scan of this exact creation response is not a competing candidate.
 // With no authenticated response (NULL), even one observation is ambiguous.
-const hasDraftCandidates = `SELECT EXISTS(SELECT 1 FROM uncertain_candidates c JOIN operations o USING(operation_id)
-	WHERE c.operation_id=? AND c.native_key IS NOT o.target_native)`
+const hasDraftCandidates = `SELECT EXISTS(SELECT 1 FROM operations o, json_each(o.uncertain_keys) c
+	WHERE o.operation_id=? AND c.value IS NOT o.target_native)`
 
 // CheckDraftDiscard fences removal. The actor must separately prove that the
 // writer stopped and the selected file is still its own empty shell.
@@ -47,7 +46,7 @@ func (s *Store) CheckDraftDiscard(ctx context.Context, op string) error {
 // Recheck delivery in the transaction closing the reservation. The client's
 // create result is independent of whether a submission is still in flight.
 func (tx *writeTx) checkDraftDiscard(op string) error {
-	i, _, err := tx.format.scanIntent(tx.raw.QueryRowContext(tx.ctx, intentSelect+` WHERE i.operation_id=? AND o.stage='creating'`, op))
+	i, _, err := tx.format.scanIntent(tx.raw.QueryRowContext(tx.ctx, intentSelect+` AND o.operation_id=? AND o.stage='creating'`, op))
 	if err != nil {
 		return err
 	}
@@ -55,7 +54,7 @@ func (tx *writeTx) checkDraftDiscard(op string) error {
 		return ErrConflict
 	}
 	tx.require(true, ErrUnresolved, `SELECT `+mutationSettled+` AND NOT EXISTS(
-		SELECT 1 FROM tail_fences WHERE logical_id=l.logical_id
-	) FROM logical_sessions l WHERE l.logical_id=?`, i.LogicalID)
+		SELECT 1 FROM operations WHERE logical_id=l.logical_id AND tail_fenced=1
+	) FROM sessions l WHERE l.logical_id=?`, i.LogicalID)
 	return tx.err
 }

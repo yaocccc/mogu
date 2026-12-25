@@ -33,7 +33,7 @@ func reassignPiOwner(t *testing.T, f fixture, logicalID string) {
 	db, err := sql.Open("sqlite", filepath.Join(f.root, "state", "sessions", "index.sqlite")+"?mode=rw&_pragma=busy_timeout(2000)")
 	require.NoError(t, err)
 	defer db.Close()
-	result, err := db.ExecContext(t.Context(), "UPDATE native_sessions SET instance='other' WHERE logical_id=? AND driver='pi' AND instance<>'other'", logicalID)
+	result, err := db.ExecContext(t.Context(), "UPDATE sessions SET instance='other' WHERE logical_id=? AND driver='pi' AND instance<>'other'", logicalID)
 	require.NoError(t, err)
 	n, err := result.RowsAffected()
 	require.That(t, err == nil && n == 1, n, err)

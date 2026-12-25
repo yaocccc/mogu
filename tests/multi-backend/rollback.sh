@@ -43,11 +43,10 @@ r=pathlib.Path(sys.argv[1]);src=r/'backup/state/sessions/index.sqlite'; dst=r/'b
 assert src.stat().st_mode & 0o777 == 0o600 and src.parent.stat().st_mode & 0o777 == 0o700
 with sqlite3.connect(src.as_uri()+'?mode=ro', uri=True) as s,sqlite3.connect(dst) as t:
  s.backup(t); assert t.execute('pragma integrity_check').fetchone()==('ok',) and not t.execute('pragma foreign_key_check').fetchall()
- assert t.execute('select count(*),count(distinct logical_id) from native_sessions').fetchone()==(6,6)
- assert t.execute('select count(*) from logical_sessions where parent_logical_id is null').fetchone()==(6,)
+ assert t.execute('select count(*),count(distinct native_key) from sessions where native_key is not null').fetchone()==(6,6)
+ assert t.execute('select count(*) from sessions where native_key is not null and parent_logical_id is null').fetchone()==(6,)
  tables = {r[0] for r in t.execute("select name from sqlite_schema where type='table'")}
- assert {'segments','transfers','turn_targets'}.isdisjoint(tables)
- assert t.execute("select count(*) from native_dispatch where origin_id<>''").fetchone()==(0,)
+ assert tables == {'sessions','operations','meta'}, tables
 assert dst.stat().st_mode & 0o777 == 0o600
 PY
 manifest() { (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum); }

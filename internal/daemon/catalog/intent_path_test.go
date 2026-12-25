@@ -68,7 +68,7 @@ func TestMultiBackendPiPathFence(t *testing.T) {
 	_, e = s.CommitCreate(ctx, i.OperationID, i.Instance, replacement)
 	require.That(t, errors.Is(e, ErrConflict), "replacement at reserved name committed", e)
 	var n int
-	e = s.db.QueryRow(`SELECT count(*) FROM uncertain_candidates`).Scan(&n)
+	e = s.db.QueryRow(`SELECT count(*) FROM operations o, json_each(o.uncertain_keys)`).Scan(&n)
 	require.That(t, e == nil && n == 2, n, e)
 	_, e = s.BeginCreate(ctx, exact)
 	require.That(t, errors.Is(e, ErrPending), e)

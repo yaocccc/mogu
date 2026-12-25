@@ -59,12 +59,10 @@ func TestColdPiRecoversAcknowledgedNextSteerAndAccepted(t *testing.T) {
 	// row has no terminal_unknown category until startup recovery.
 	db, err := sql.Open("sqlite", filepath.Join(e.cfg.StateDir, "sessions", "index.sqlite"))
 	require.NoError(t, err)
-	intents := []string{"next", "steer", "followUp"}
+	intents := []string{"next", "steer"}
 	for _, intent := range intents {
 		id := "old-" + intent
-		_, err = db.Exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,route,thinking,expected_version,stage,native_receipt,error_category,created,updated) SELECT ?,?,logical_id,request_digest,route,thinking,expected_version,'acknowledged',native_receipt,'terminal_unknown',created,updated FROM operations WHERE operation_id='ordinary'`, id, "submit:"+intent)
-		require.NoError(t, err)
-		_, err = db.Exec(`INSERT INTO tail_fences VALUES(?,?)`, m.LogicalID, id)
+		_, err = db.Exec(`INSERT INTO operations(operation_id,kind,logical_id,request_digest,route,thinking,stage,native_receipt,error_category,created,updated,tail_fenced) SELECT ?,?,logical_id,request_digest,route,thinking,'acknowledged',native_receipt,'terminal_unknown',created,updated,1 FROM operations WHERE operation_id='ordinary' AND logical_id=?`, id, "submit:"+intent, m.LogicalID)
 		require.NoError(t, err)
 	}
 	if _, err = db.Exec(`UPDATE operations SET stage='accepted',error_category='' WHERE operation_id='ordinary'`); err != nil {

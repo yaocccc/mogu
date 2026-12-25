@@ -13,10 +13,10 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestIndexFormatV11(t *testing.T) {
+func TestIndexFormatV12(t *testing.T) {
 	// DDL in creation order, joined by newlines, before format injection.
-	sum := sha256.Sum256([]byte(strings.Join(testFormat.schema(), "\n")))
-	require.That(t, schemaVersion == 11 && base64.StdEncoding.EncodeToString(sum[:]) == "8f1UhHTRjtu9sJh5HRuv9JywE4BJqPGT3jlRfdnQHj0=", "v11 DDL changed")
+	sum := sha256.Sum256([]byte(strings.Join(schema(), "\n")))
+	require.That(t, schemaVersion == 12 && base64.StdEncoding.EncodeToString(sum[:]) == "nPRT607waCPnATrmdI68t/HFywvjFtBzvWWr/KB5bKw=", "v12 DDL changed")
 	ctx := t.Context()
 	state := filepath.Join(t.TempDir(), "state")
 	s := testStore(t, state)
@@ -29,7 +29,7 @@ func TestIndexFormatV11(t *testing.T) {
 	var path, lease, target string
 	var digest, client []byte
 	err = s.db.QueryRowContext(ctx, `SELECT reserved_key,native_receipt,target_native,request_digest,client_digest
-		FROM create_intents JOIN operations USING(operation_id) JOIN client_creates USING(operation_id)`).Scan(&path, &lease, &target, &digest, &client)
+		FROM operations`).Scan(&path, &lease, &target, &digest, &client)
 	require.NoError(t, err)
 	require.That(t, path == "pi-path:sub/a:b.jsonl" && lease == "pi-lease:1.a" &&
 		target == `["pi","/store","original","1.a:sub/a:b.jsonl"]`, path, lease, target)
@@ -38,7 +38,7 @@ func TestIndexFormatV11(t *testing.T) {
 	require.NoError(t, s.Close())
 
 	// Removing a linked codec is not the same as disabling an instance.
-	if other, err := Open(state, driver.NewIndexFormat(testFormat.SettingsTable(), nil)); err == nil {
+	if other, err := Open(state, driver.NewIndexFormat(nil)); err == nil {
 		other.Close()
 		t.Fatal("opened an opaque reservation without its codec")
 	}
@@ -47,18 +47,6 @@ func TestIndexFormatV11(t *testing.T) {
 	require.That(t, err == nil && replay.ID == d.ID && replay.ProjectCWD == i.CWD && !replay.Dispatch, replay, err)
 	got, err := s.DraftReceipt(ctx, d.ID)
 	require.That(t, err == nil && got.ProjectCWD == i.CWD && got.Received != nil && *got.Received == m.Key, got, err)
-}
-
-func TestIndexIdentifierValidation(t *testing.T) {
-	for _, name := range []string{"", "x;SELECT 1", "main.name", "x\x00"} {
-		f := driver.NewIndexFormat(name, nil)
-		if s, err := Open("", f); err == nil {
-			s.Close()
-			t.Errorf("accepted %q", name)
-		} else if !errors.Is(err, errIndexSchema) {
-			t.Fatal(err)
-		}
-	}
 }
 
 func TestExactKeysDoNotImplyAuthority(t *testing.T) {

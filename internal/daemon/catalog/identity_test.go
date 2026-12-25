@@ -15,8 +15,8 @@ var testFormat = indexFormat{backend.IndexFormat()}
 
 func TestUnreadableReservationStopsReopen(t *testing.T) {
 	for _, statement := range []string{
-		"UPDATE create_intents SET reserved_key='unsupported:location'",
-		`UPDATE create_intents SET reserved_key='["pi","/store","original",":sub/a:b.jsonl"]'`,
+		"UPDATE operations SET reserved_key='unsupported:location' WHERE kind='create'",
+		`UPDATE operations SET reserved_key='["pi","/store","original",":sub/a:b.jsonl"]' WHERE kind='create'`,
 		"UPDATE operations SET native_receipt='unsupported:lease'",
 	} {
 		ctx := t.Context()
@@ -68,7 +68,7 @@ func TestReplacementRequiresPinnedRoot(t *testing.T) {
 func TestMissingCodecCannotBypassLiveFence(t *testing.T) {
 	ctx := t.Context()
 	state := filepath.Join(t.TempDir(), "state")
-	other, err := Open(state, driver.NewIndexFormat(testFormat.SettingsTable(), nil))
+	other, err := Open(state, driver.NewIndexFormat(nil))
 	require.NoError(t, err)
 	defer other.Close()
 	s := testStore(t, state)

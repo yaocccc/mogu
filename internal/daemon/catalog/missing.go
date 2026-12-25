@@ -64,15 +64,15 @@ func (s *Store) RecordMissingDeletion(ctx context.Context, row Logical, ref Nati
 				return ErrConflict
 			}
 		}
+		rootKey, changedKey := rootKeys(ref.Instance, k.Namespace)
 		tx.require(true, ErrConflict, `SELECT EXISTS(
-			SELECT 1 FROM logical_sessions l JOIN native_sessions n USING(logical_id)
-			JOIN discovery_roots d USING(instance,namespace)
+			SELECT 1 FROM sessions l
 			WHERE l.logical_id=? AND l.hidden=? AND l.state='visible'
-			AND n.native_key=? AND n.driver=? AND n.namespace=? AND n.instance=?
-			AND d.root_id=? AND d.storage_changed=0
+			AND l.native_key=? AND l.driver=? AND l.namespace=? AND l.instance=?
+			AND `+rootPinned+`
 			AND `+mutationSettled+`
-			AND NOT EXISTS(SELECT 1 FROM create_intents WHERE driver=n.driver AND namespace=n.namespace AND reserved_key=?)
-		)`, row.ID, row.Hidden, keyID(k), k.Kind, k.Namespace, ref.Instance, rootID, path)
+			AND NOT EXISTS(SELECT 1 FROM operations WHERE intent_driver=l.driver AND intent_namespace=l.namespace AND reserved_key=? AND `+pendingCreate+`)
+		)`, row.ID, row.Hidden, keyID(k), k.Kind, k.Namespace, ref.Instance, rootKey, rootID, changedKey, path)
 		tx.requireResolved(row.ID)
 		return tx.recordDeletion(row.ID, k)
 	})

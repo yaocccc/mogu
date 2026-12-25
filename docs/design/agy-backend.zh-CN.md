@@ -168,7 +168,7 @@ TUI / Web / third-party  <------ Mogu RPC v8 ------>  mogud
 
 **停止和回收。** 用 `WriteBarrier.SendWritten` 在写尝试完成或确认未写时释放写屏障，再等待回复。`StopChecked` 校验当前目标与代际；取消仅针对该会话的当前提示，同时取消待决审批。停止请求成功不结算；禁止旧取消穿透至下一轮。分别证明前台可接下一轮、没有后台工作而可 `ConfirmRelease`、历史已稳定和重启后可对账。若原生可能有后台工作，必须在绑定上实现 `BackgroundIdle` 并在未知时返回否，否则控制器会把前台空闲当成可释放。没有这些证明就不放行相应动作，尤其不能让 `CheckNext` 缺省通过来绕开未知状态。
 
-**重启。** `RecoverOperations` 将已登记或排队但未派发的操作记为 `interrupted_unsent`，`send_attempting` 转 `unknown`，已接受未结算保留 `accepted` 和 `terminal_unknown`。客户端查 `operations.get`，人工确认不等于原生空闲。[原生对账](../../internal/daemon/turn_reconcile.go)需要 `IdleProver` 及可信的 `BranchEvidence` 或 `ReceiptEvidence`；后者还需要落账的原生轮次 ID 和 `TurnEvidenceReader`；没有就保持 `tail_fences`，不按文本、时间或“列表 idle”消账。账本和会话索引不存对话正文。
+**重启。** `RecoverOperations` 将已登记或排队但未派发的操作记为 `interrupted_unsent`，`send_attempting` 转 `unknown`，已接受未结算保留 `accepted` 和 `terminal_unknown`。客户端查 `operations.get`，人工确认不等于原生空闲。[原生对账](../../internal/daemon/turn_reconcile.go)需要 `IdleProver` 及可信的 `BranchEvidence` 或 `ReceiptEvidence`；后者还需要落账的原生轮次 ID 和 `TurnEvidenceReader`；没有就保持尾部栅栏（`operations.tail_fenced`），不按文本、时间或“列表 idle”消账。账本和会话索引不存对话正文。
 
 ### 展示、交互和客户端
 

@@ -26,7 +26,6 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 	}{
 		{"legacy-queued-next", "next", true, false, 300, "completed", "failed"},
 		{"queued-steer", "steer", false, false, 300, "completed", "failed"},
-		{"queued-follow-up", "followUp", false, false, 300, "completed", "failed"},
 		{"consumed-steer", "steer", false, true, 200, "completed", "completed"},
 		{"terminal-precedes-user", "steer", false, true, 199, "failed", "failed"},
 	} {
@@ -47,12 +46,12 @@ func TestR5PiTailNeedsConsumedUser(t *testing.T) {
 			}
 			exec("UPDATE operations SET stage='accepted', error_category='', created=50 WHERE operation_id IN ('A','B')")
 			exec("UPDATE operations SET kind=? WHERE operation_id='B'", "submit:"+tc.intent)
-			exec("UPDATE native_dispatch SET dispatched=100 WHERE operation_id='A'")
+			exec("UPDATE operations SET dispatched_at=100 WHERE operation_id='A'")
 			if tc.old {
-				exec("DELETE FROM native_dispatch WHERE operation_id='B'")
+				exec("UPDATE operations SET dispatched_at=NULL WHERE operation_id='B'")
 				exec("UPDATE operations SET created=200 WHERE operation_id='B'")
 			} else {
-				exec("UPDATE native_dispatch SET dispatched=200 WHERE operation_id='B'")
+				exec("UPDATE operations SET dispatched_at=200 WHERE operation_id='B'")
 			}
 			require.NoError(t, db.Close())
 			f, err := os.OpenFile(m.File, os.O_WRONLY|os.O_APPEND, 0)

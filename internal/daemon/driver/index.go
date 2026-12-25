@@ -30,15 +30,13 @@ type IndexPolicy struct {
 }
 
 // IndexFormat is a snapshot of linked formats, independent of configured
-// instances. The physical table identifier is assembly data, not adapter SQL.
+// instances. It carries identity policies only, never adapter SQL.
 type IndexFormat struct {
-	settings string
 	policies map[string]IndexPolicy
 }
 
-func NewIndexFormat(settings string, policies map[string]IndexPolicy) IndexFormat {
-	return IndexFormat{settings: settings, policies: maps.Clone(policies)}
+func NewIndexFormat(policies map[string]IndexPolicy) IndexFormat {
+	return IndexFormat{policies: maps.Clone(policies)}
 }
 
-func (f IndexFormat) SettingsTable() string          { return f.settings }
 func (f IndexFormat) Policy(kind string) IndexPolicy { return f.policies[kind] }

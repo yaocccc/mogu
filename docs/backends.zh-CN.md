@@ -66,7 +66,7 @@
 | `projectedReader` | `ReadProjectedSpan` | [route_history.go](../internal/daemon/route_history.go) | 提供包含工具输出、推理与图片的展示投影（高于仅含可公开文本的 `Record.Text`）。 |
 | `incrementalDriver`, `metadataProbe`, `identifiedRoot` | `NewMetadataWalk`, `ProbeMetadata`, `DiscoveryFingerprint` | [scanner.go](../internal/daemon/catalog/scanner.go) | 单次遍历目录扫描、缺失项探测与存储根指纹复核（命名空间统一由 `Driver.Namespace` 提供）。 |
 
-> **缺少原生对账能力时的恢复限制：** 未配置 `Factory.Index.IdleEvidence`（`driver.ReceiptEvidence` / `driver.BranchEvidence`）并实现对应 `driver.IdleProver` / `driver.TurnEvidenceReader` 的最小后端，在投递进入 `unknown` 或 `accepted` / `terminal_unknown` 后，冷开与写者退出无法自动解除投递围栏；调用 `operations.acknowledge` 仅结束客户端等待并保留 `tail_fences`，该逻辑会话会保持写围栏（后续提交与 `session.resumePending` 返回 `reconciliation_required`）以避免重复投递，需新建会话或通过 `session.handoff` 继续。
+> **缺少原生对账能力时的恢复限制：** 未配置 `Factory.Index.IdleEvidence`（`driver.ReceiptEvidence` / `driver.BranchEvidence`）并实现对应 `driver.IdleProver` / `driver.TurnEvidenceReader` 的最小后端，在投递进入 `unknown` 或 `accepted` / `terminal_unknown` 后，冷开与写者退出无法自动解除投递围栏；调用 `operations.acknowledge` 仅结束客户端等待并保留尾部栅栏（`operations.tail_fenced`），该逻辑会话会保持写围栏（后续提交与 `session.resumePending` 返回 `reconciliation_required`）以避免重复投递，需新建会话或通过 `session.handoff` 继续。
 
 ### 会话操作与交互对话
 

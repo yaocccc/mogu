@@ -166,7 +166,7 @@ func TestIndexedSessionList(t *testing.T) {
 		mutate(&other)
 		changed(other)
 	}
-	// A cached first message can change membership without advancing list_clock.
+	// A cached first message can change membership without advancing the list generation.
 	a, b := first.Sessions[0], first.Sessions[1]
 	s.byLogical = map[string]*handle{a.LogicalID: {listed: proto.SessionInfo{NativeID: a.NativeID, Source: "main", Title: "Àlpha one"}}}
 	q := proto.SessionsListParams{Query: "àlpha", Limit: 1}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -14,20 +15,32 @@ func (s *Store) beginRootScan(ctx context.Context, i driver.Instance, ns, rootID
 	return s.beginScan(ctx, i, ns, &rootID)
 }
 
+// rootKeys names the meta rows pinning one discovery root. The second row
+// exists only while the current fingerprint differs from the pinned one.
+func rootKeys(instance, ns string) (root, changed string) {
+	r, _ := json.Marshal([3]string{"root", instance, ns})
+	c, _ := json.Marshal([3]string{"root_changed", instance, ns})
+	return string(r), string(c)
+}
+
+// rootPinned requires the caller's root to still be pinned and unchanged.
+const rootPinned = `EXISTS(SELECT 1 FROM meta WHERE key=? AND value=?) AND NOT EXISTS(SELECT 1 FROM meta WHERE key=?)`
+
 // The root pin survives restarts. A missing mount or replaced directory
 // invalidates the pass, not every session. Write only on a real transition.
 func (s *Store) pinRoot(ctx context.Context, instance, ns, rootID string) error {
 	if !valid(rootID, 256) {
 		return errors.New("invalid discovery root")
 	}
+	rootKey, changedKey := rootKeys(instance, ns)
 	var pinned string
 	var changed bool
-	err := s.db.QueryRowContext(ctx, `SELECT root_id,storage_changed FROM discovery_roots WHERE instance=? AND namespace=?`, instance, ns).Scan(&pinned, &changed)
+	err := s.db.QueryRowContext(ctx, `SELECT value,EXISTS(SELECT 1 FROM meta WHERE key=?) FROM meta WHERE key=?`, changedKey, rootKey).Scan(&pinned, &changed)
 	if errors.Is(err, sql.ErrNoRows) {
 		if rootID == "" {
 			return nil
 		}
-		_, err = s.db.ExecContext(ctx, `INSERT INTO discovery_roots VALUES(?,?,?,0)`, instance, ns, rootID)
+		_, err = s.db.ExecContext(ctx, `INSERT INTO meta VALUES(?,?)`, rootKey, rootID)
 		return err
 	}
 	if err != nil {
@@ -35,7 +48,12 @@ func (s *Store) pinRoot(ctx context.Context, instance, ns, rootID string) error 
 	}
 	mismatch := pinned != rootID
 	if mismatch != changed {
-		if _, err = s.db.ExecContext(ctx, `UPDATE discovery_roots SET storage_changed=? WHERE instance=? AND namespace=?`, mismatch, instance, ns); err != nil {
+		if mismatch {
+			_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO meta VALUES(?,1)`, changedKey)
+		} else {
+			_, err = s.db.ExecContext(ctx, `DELETE FROM meta WHERE key=?`, changedKey)
+		}
+		if err != nil {
 			return err
 		}
 	}
