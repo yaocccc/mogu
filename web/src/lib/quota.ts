@@ -29,3 +29,16 @@ export function detailPercent(value: string, spans?: PluginSpan[]): number | nul
   const n = Number(match[1])
   return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null
 }
+
+/**
+ * splitQuotaLabel separates an optional multi-instance prefix ("instance · Plan")
+ * so popover rows can deemphasize the instance while preserving exact text.
+ */
+export function splitQuotaLabel(label: string): { prefix: string; name: string } {
+  const text = oneLine(label)
+  const sep = text.indexOf(' · ')
+  if (sep > 0 && sep + 3 < text.length) {
+    return { prefix: text.slice(0, sep), name: text.slice(sep + 3) }
+  }
+  return { prefix: '', name: text }
+}

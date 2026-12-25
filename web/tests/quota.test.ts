@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PluginSpan } from '@/protocol/types'
-import { detailPercent, quotaCountdown } from '@/lib/quota'
+import { detailPercent, quotaCountdown, splitQuotaLabel } from '@/lib/quota'
 
 describe('plugin meters', () => {
   it('counts down on the daemon clock in compact form and is empty when the reset is unknown', () => {
@@ -31,5 +31,13 @@ describe('plugin meters', () => {
     expect(detailPercent('101%')).toBeNull()
     expect(detailPercent('50% off')).toBeNull()
     expect(detailPercent('50%', [{ text: '50%', code: true }])).toBeNull()
+  })
+
+  it('splits multi-instance prefixes cleanly without altering plain labels', () => {
+    expect(splitQuotaLabel('Codex')).toEqual({ prefix: '', name: 'Codex' })
+    expect(splitQuotaLabel('codex-work · Codex 7d')).toEqual({ prefix: 'codex-work', name: 'Codex 7d' })
+    expect(splitQuotaLabel('pi · a · b')).toEqual({ prefix: 'pi', name: 'a · b' })
+    expect(splitQuotaLabel(' · Leading')).toEqual({ prefix: '', name: '· Leading' })
+    expect(splitQuotaLabel('Trailing · ')).toEqual({ prefix: '', name: 'Trailing ·' })
   })
 })

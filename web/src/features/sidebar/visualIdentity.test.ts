@@ -112,24 +112,23 @@ describe('unified backend visual identity (web)', () => {
     expect(recentRows[1].find('[data-testid="brand-icon"]').attributes('data-logo')).toBe('rising-arch')
     expect(recentRows[2].find('[data-testid="brand-icon"]').exists()).toBe(false)
 
-    // Quota footer renders miniature vertical equalizer bars with status tones and fill heights.
+    // Quota footer renders branded gauges (SVG brand mark + percentage below) with tones.
     const meters = w.findAll('[data-testid="plugin-meter"]')
     expect(meters).toHaveLength(3)
+    expect(meters.map(m => m.attributes('data-style'))).toEqual(['gauge', 'gauge', 'gauge'])
+    expect(meters.map(m => m.find('[data-testid="plugin-meter-logo"]').attributes('data-logo'))).toEqual(['hex-knot', 'four-spark', 'starburst'])
     expect(meters.map(m => m.attributes('data-tone'))).toEqual(['danger', 'ok', 'warning'])
-    expect(meters.every(m => m.text() === '' && !m.find('svg').exists())).toBe(true)
-    expect(meters[0].find('[data-testid="plugin-meter-value"]').classes()).toContain('bg-danger') // 0% danger shows red base cap
-    expect(meters[1].find('[data-testid="plugin-meter-value"]').attributes('style')).toContain('height: 94%')
-    expect(meters[2].find('[data-testid="plugin-meter-value"]').attributes('style')).toContain('height: 18%')
+    expect(meters.map(m => m.find('[data-testid="plugin-meter-value"]').text())).toEqual(['0%', '94%', '18%'])
 
-    // Hover/click popover opens with aligned rows, colored dots, inline bars, percentages, and compact countdowns.
+    // Hover/click popover opens with SVG brand marks, labels, full-width bars, percentages, and compact countdowns.
     await w.find('[data-testid="plugin-footer"] button').trigger('click')
     const detail = document.body.querySelector('[data-testid="plugin-footer-detail"]')!
     expect(detail).toBeTruthy()
     expect(detail.textContent).toContain('codex-work · Codex 7d')
     expect(detail.textContent).toContain('Gemini Models 7d')
     expect(detail.textContent).toContain('Gemini Models 5h')
+    expect(detail.querySelectorAll('[data-testid="brand-icon"]')).toHaveLength(3)
     expect(detail.querySelectorAll('.bg-meter-track')).toHaveLength(4) // 3 meters + 1 percentage detail
-    expect(detail.querySelectorAll('.rounded-full.size-2')).toHaveLength(4)
 
     // Narrow/mobile layout preserves brand icons and sidebar rows.
     narrow.value = true
@@ -199,7 +198,7 @@ describe('unified backend visual identity (web)', () => {
     w.unmount()
   })
 
-  it('ignores untrusted logo refs safely in footer equalizer bars and preserves minimal mode', async () => {
+  it('ignores untrusted logo refs safely in footer gauges and preserves minimal mode', async () => {
     vi.useFakeTimers()
     await bootTestPage({
       pluginFooter: {
@@ -219,9 +218,12 @@ describe('unified backend visual identity (web)', () => {
     const meters = w.findAll('[data-testid="plugin-meter"]')
     expect(meters).toHaveLength(5)
     expect(w.html()).not.toContain('onload')
-    expect(w.find('svg').exists()).toBe(false)
-    expect(meters.map(m => m.find('[data-testid="plugin-meter-value"]').attributes('style'))).toEqual([
-      'height: 80%;', 'height: 50%;', 'height: 70%;', 'height: 40%;', 'height: 90%;',
+    expect(meters[0].find('[data-testid="plugin-meter-logo"]').attributes('data-logo')).toBe('hex-knot')
+    for (let i = 1; i < meters.length; i++) {
+      expect(meters[i].find('[data-testid="plugin-meter-logo"]').exists()).toBe(false)
+    }
+    expect(meters.map(m => m.find('[data-testid="plugin-meter-value"]').text())).toEqual([
+      '80%', '50%', '70%', '40%', '90%',
     ])
 
     // Minimal mode remains unchanged.

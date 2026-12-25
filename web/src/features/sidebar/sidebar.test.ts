@@ -1660,7 +1660,7 @@ describe('Sidebar component', () => {
     const bars = w.findAll('[data-testid="plugin-meter"]')
     expect(bars.map((r) => r.attributes('data-tone'))).toEqual(['danger', 'warning', 'ok', 'danger', 'ok', 'ok'])
     expect(w.text()).toBe('')
-    expect(w.find('svg').exists()).toBe(false)
+    expect(bars.every((r) => r.attributes('data-style') === 'bar')).toBe(true)
     const value = (i: number) => bars[i].find('[data-testid="plugin-meter-value"]')
     expect(value(0).attributes('style')).toContain('height: 8%')
     expect(value(0).classes()).toContain('bg-danger')
@@ -1729,7 +1729,6 @@ describe('Sidebar component', () => {
       const trigger = w.get<HTMLButtonElement>('button')
       expect(root.get('[data-testid="plugin-meter"]').text()).toBe('25%')
       expect(root.get('[data-testid="plugin-meter-more"]').text()).toBe('+2')
-      expect(root.find('svg').exists()).toBe(false)
       await root.trigger('mouseenter')
       await vi.advanceTimersByTimeAsync(199)
       expect(detail()).toBeNull()
@@ -1805,9 +1804,12 @@ describe('Sidebar component', () => {
     await nextTick()
     const detail = () => document.querySelector('[data-testid="plugin-footer-detail"]')!
     const rows = () => Array.from(detail().querySelectorAll('[data-testid="plugin-footer-detail-row"]'))
-    const cells = () => rows().map((r) => Array.from(r.children).map((s) => s.textContent!.trim()).filter(Boolean))
+    const cells = () => rows().map((r) => {
+      const header = r.firstElementChild?.tagName === 'DIV' ? r.firstElementChild : r
+      return Array.from(header.children).map((s) => s.textContent!.trim()).filter(Boolean)
+    })
     expect(cells()).toEqual([
-      ['Codex 5h', '12%', expect.stringMatching(/2h|1h 59m/)],
+      ['Codex 5h', expect.stringMatching(/^(?:2h|1h 59m)$/), '12%'],
       ['Codex credits', '0'],
       ['Evil row', 'unlimited'],
     ])
@@ -1815,16 +1817,16 @@ describe('Sidebar component', () => {
     expect(rows()[1].querySelector('[title^="Resets in"], [title^="重置倒计时"]')).toBeNull()
     expect(rows()[0].getAttribute('data-tone')).toBe('warning')
     expect(rows()[0].querySelector('.text-warning')).not.toBeNull()
-    // Percentage detail rows share the inline bar; balance/text details have no bar.
+    // Percentage detail rows share the bar layout; balance/text details have no bar.
     expect(detail().querySelectorAll('.bg-meter-track')).toHaveLength(2)
     expect(detail().innerHTML).not.toContain('\x1b')
 
-    // Details only: a neutral entry, no percentage, no bar.
+    // Details only: a neutral gauge icon entry, no percentage, no bar.
     env.sock().event('plugins.sidebarChanged', { items: [], footer: { title: 'Plan usage', meters: [], details: [{ label: 'Codex credits', value: '3' }] } })
     await nextTick()
     expect(w.find('[data-testid="plugin-footer"]').exists()).toBe(true)
     expect(w.findAll('[data-testid="plugin-meter"]')).toHaveLength(0)
-    expect(w.find('[data-testid="plugin-footer-details-entry"]').text()).toBe('…')
+    expect(w.find('[data-testid="plugin-footer-details-entry"] svg').exists()).toBe(true)
     expect(w.find('button').text()).not.toMatch(/%|3/)
     expect(cells()).toEqual([['Codex credits', '3']])
     expect(detail().querySelectorAll('.bg-meter-track')).toHaveLength(0)
@@ -2018,15 +2020,21 @@ describe('Sidebar history loading', () => {
 })
 
 describe('sidebar footer', () => {
-  it('fits 8–12 miniature vertical bars beside the daemon name and folds overflow into +N', () => {
+  it('fits branded gauges and unbranded micro-bars beside the daemon name and folds overflow into +N', () => {
     expect(visibleBars(0, 288)).toBe(0)
     expect(visibleBars(3, 288)).toBe(3)
-    expect(visibleBars(8, 203)).toBe(8) // 220px sidebar minus border and margins
-    expect(visibleBars(8, 259)).toBe(8) // 320px viewport drawer
-    expect(visibleBars(12, 288)).toBe(12)
-    expect(visibleBars(14, 288)).toBe(10) // 10 bars plus "+4"
-    expect(visibleBars(14, 203)).toBe(7) // narrow sidebar reserves room for "+7"
+    expect(visibleBars(8, 211)).toBe(8) // 220px sidebar unbranded
+    expect(visibleBars(8, 240)).toBe(8) // 320px viewport drawer unbranded
+    expect(visibleBars(10, 288)).toBe(10)
+    expect(visibleBars(14, 288)).toBe(9) // 9 unbranded bars plus "+5"
+    expect(visibleBars(14, 211)).toBe(6) // narrow sidebar reserves room for "+8"
     expect(visibleBars(4, 100)).toBe(0) // only "+4"
+
+    expect(visibleBars(3, 211, true)).toBe(3) // 220px sidebar fits 3 branded gauges
+    expect(visibleBars(3, 240, true)).toBe(3) // 320px phone drawer fits 3 branded gauges
+    expect(visibleBars(5, 288, true)).toBe(5) // 288px sidebar fits 5 branded gauges
+    expect(visibleBars(8, 288, true)).toBe(4) // 4 branded gauges plus "+4"
+    expect(visibleBars(4, 211, true)).toBe(2) // narrow sidebar folds to 2 + "+2"
   })
 
   it('shows equal-width vertical bars and a +N count for overflow', async () => {

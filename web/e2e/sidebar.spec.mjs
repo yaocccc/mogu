@@ -683,16 +683,19 @@ test('dark theme and the phone drawer', async () => {
   await context.close()
 })
 
-// daemon.info.pluginFooter from quotaDisplay: weekly windows are vertical
-// equalizer bars, balances only appear in the details. Neither requires a client subscription.
+// daemon.info.pluginFooter from quotaDisplay: weekly windows render as compact
+// branded micro-gauges (or slender bars when unbranded), balances only appear in details.
 const quotaFooter = () => ({
   title: 'QUOTA',
   meters: [
-    { label: 'Codex', short: 'Cx', percent: 62, resetAt: Date.now() + 2 * 86_400_000 + 5 * 3_600_000 },
-    { label: 'Claude', short: 'Cl', percent: 18, tone: 'warning', resetAt: Date.now() + 5 * 3_600_000 + 12 * 60_000 },
-    { label: 'Opus', short: 'Op', percent: 7, tone: 'danger' },
+    { label: 'Codex', short: 'Cx', logo: 'hex-knot', percent: 62, resetAt: Date.now() + 2 * 86_400_000 + 5 * 3_600_000 },
+    { label: 'Claude', short: 'Cl', logo: 'starburst', percent: 18, tone: 'warning', resetAt: Date.now() + 5 * 3_600_000 + 12 * 60_000 },
+    { label: 'Opus', short: 'Op', logo: 'four-spark', percent: 7, tone: 'danger' },
   ],
-  details: [{ label: 'Credits', value: '42' }],
+  details: [
+    { label: 'Codex 5h', value: '84%', resetAt: Date.now() + 3 * 3_600_000 + 20 * 60_000 },
+    { label: 'Credits', value: '42' },
+  ],
 })
 
 function todoCard() {
@@ -945,8 +948,8 @@ test('many quota sources fold overflow into +N and align percentage details with
   const usage = page.getByTestId('plugin-footer')
   await usage.waitFor({ timeout: 10000 })
   const bars = usage.getByTestId('plugin-meter')
-  assert.equal(await bars.count(), 10)
-  assert.equal(await usage.getByTestId('plugin-meter-more').innerText(), '+3')
+  assert.equal(await bars.count(), 9)
+  assert.equal(await usage.getByTestId('plugin-meter-more').innerText(), '+4')
   // 0% danger bar keeps a visible 2px red base alert cap.
   const firstFill = await bars.first().getByTestId('plugin-meter-value').boundingBox()
   assert.ok(firstFill && firstFill.height >= 1.5 && firstFill.height <= 3, '0% danger cap: ' + JSON.stringify(firstFill))
@@ -971,7 +974,7 @@ test('many quota sources fold overflow into +N and align percentage details with
   })
   assert.equal(metrics.overflow, false, 'overflow popover stays inside viewport')
   assert.equal(metrics.zeroHasFill, false, '0% horizontal popover bar stays an empty track')
-  assert.equal(metrics.percentDetailHasBar, true, 'percentage detail row renders inline bar')
+  assert.equal(metrics.percentDetailHasBar, true, 'percentage detail row renders bar')
   assert.equal(metrics.creditsDetailHasBar, false, 'non-percentage credits row renders without a bar')
   assert.equal(metrics.trackCount, 14, '13 meters + 1 percentage detail')
   assert.equal(metrics.trackLefts.length, 1, 'all horizontal bars align in one column')
@@ -980,7 +983,7 @@ test('many quota sources fold overflow into +N and align percentage details with
   assert.deepEqual(errors, [])
 })
 
-async function checkSeparateQuota(page) {
+async function checkSeparateQuota(page, { open = false } = {}) {
   const quota = page.getByTestId('plugin-footer')
   const info = await quota.evaluate(el => {
     const settings = el.parentElement.querySelector('[data-testid="open-settings"]')
@@ -992,45 +995,46 @@ async function checkSeparateQuota(page) {
     }
   })
   assert.equal(info.parent, 'sidebar-footer')
-  assert.ok(info.gap >= 8, 'separate quota and settings targets')
-  assert.deepEqual(info.backgrounds, Array(4).fill('rgba(0, 0, 0, 0)'))
+  assert.ok(info.gap >= 6, 'separate quota and settings targets: ' + info.gap)
+  if (!open) assert.deepEqual(info.backgrounds, Array(4).fill('rgba(0, 0, 0, 0)'))
 }
 
-test('daemon quota equalizer bars and compact detail popover on desktop and phone', async () => {
+test('daemon quota gauges and structured detail popover on desktop and phone', async () => {
   for (const scheme of ['light', 'dark']) {
     const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme)
     const usage = page.getByTestId('plugin-footer')
     await usage.waitFor({ timeout: 10000 })
     const trigger = usage.getByRole('button', { name: /^QUOTA:/ })
-    const bars = trigger.getByTestId('plugin-meter')
-    assert.equal(await bars.count(), 3)
-    // Equal-width vertical bars with bottom-aligned fill heights and no text inside.
-    const geometry = await bars.evaluateAll((els) =>
+    const gauges = trigger.getByTestId('plugin-meter')
+    assert.equal(await gauges.count(), 3)
+    // Branded compact items with monochrome brand icons above tabular percentages.
+    const geometry = await gauges.evaluateAll((els) =>
       els.map((e) => {
-        const track = e.getBoundingClientRect()
-        const fill = e.querySelector('[data-testid="plugin-meter-value"]')?.getBoundingClientRect()
+        const box = e.getBoundingClientRect()
+        const logo = e.querySelector('[data-testid="plugin-meter-logo"]')?.getBoundingClientRect()
+        const value = e.querySelector('[data-testid="plugin-meter-value"]')
+        const valueBox = value?.getBoundingClientRect()
         return {
-          width: Math.round(track.width),
-          height: Math.round(track.height),
-          svg: e.querySelectorAll('svg').length,
-          fillHeight: fill ? fill.height : 0,
-          bottomDelta: fill ? Math.abs(track.bottom - fill.bottom) : 99,
+          style: e.getAttribute('data-style'),
+          width: Math.round(box.width),
+          logoCount: e.querySelectorAll('[data-testid="plugin-meter-logo"]').length,
+          text: value?.textContent?.trim() ?? '',
+          belowLogo: !!(logo && valueBox && valueBox.top >= logo.bottom - 1),
         }
       }),
     )
-    assert.ok(geometry.every((g) => g.width === 4 && g.height === 16 && g.svg === 0 && g.bottomDelta <= 1), 'bar geometry: ' + JSON.stringify(geometry))
-    assert.ok(geometry[0].fillHeight > geometry[1].fillHeight && geometry[1].fillHeight > geometry[2].fillHeight, 'bar heights reflect percentages: ' + JSON.stringify(geometry))
-    assert.equal((await trigger.innerText()).trim(), '')
-    // The daemon is at the left of the footer, the bars and settings at its right.
+    assert.ok(geometry.every((g) => g.style === 'gauge' && g.width >= 22 && g.logoCount === 1 && g.belowLogo), 'gauge geometry: ' + JSON.stringify(geometry))
+    assert.deepEqual(geometry.map((g) => g.text), ['62%', '18%', '7%'])
+    // The daemon is at the left of the footer, the gauges and settings at its right.
     const order = await page.getByTestId('sidebar-footer').evaluate((f) =>
       ['daemon-info', 'plugin-footer', 'open-settings'].map((id) => f.querySelector('[data-testid="' + id + '"]').getBoundingClientRect().left),
     )
     assert.ok(order[0] < order[1] && order[1] < order[2], 'footer order: ' + order)
     await checkSeparateQuota(page)
     await clipShot(page, 'sidebar-usage-bars-' + scheme + '-crop', 'sidebar-footer')
-    assert.deepEqual(await bars.evaluateAll((els) => els.map((e) => e.getAttribute('data-tone'))), ['ok', 'warning', 'danger'])
-    // The bars fit the sidebar on one row, aligned.
-    const boxes = await bars.evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ top: Math.round(r.top), right: r.right })))
+    assert.deepEqual(await gauges.evaluateAll((els) => els.map((e) => e.getAttribute('data-tone'))), ['ok', 'warning', 'danger'])
+    // The gauges fit the sidebar on one row, aligned.
+    const boxes = await gauges.evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ top: Math.round(r.top), right: r.right })))
     const side = await page.getByTestId('sidebar').evaluate((e) => e.getBoundingClientRect().right)
     assert.equal(new Set(boxes.map((b) => b.top)).size, 1, 'one row')
     assert.ok(boxes.every((b) => b.right <= side), 'inside the sidebar')
@@ -1045,31 +1049,33 @@ test('daemon quota equalizer bars and compact detail popover on desktop and phon
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
     await trigger.click()
     await detail.waitFor({ timeout: 3000 })
-    await checkSeparateQuota(page)
+    await checkSeparateQuota(page, { open: true })
     const text = await detail.innerText()
     assert.match(text, /QUOTA/)
-    assert.match(await detail.getByTestId('plugin-footer-detail-row').innerText(), /Credits\s*42/)
-    for (const s of ['Codex', '62%', 'Claude', '18%', 'Opus', '7%']) assert.ok(text.includes(s), 'detail lacks ' + s)
+    assert.match(await detail.getByTestId('plugin-footer-detail-row').last().innerText(), /Credits\s*42/)
+    for (const s of ['Codex', '62%', 'Claude', '18%', 'Opus', '7%', 'Codex 5h', '84%']) assert.ok(text.includes(s), 'detail lacks ' + s)
     assert.ok(!text.includes('Sonnet') && !text.includes('—'), 'unknown plans stay hidden')
     assert.match(text, /2d [45]h/)
     assert.match(text, /[45]h \d+m/)
-    assert.equal(await detail.locator('[title^="Resets in"]').count(), 2, 'countdown tooltip only with a reset time')
-    // Compact single-row tabular layout: inline bars share one column and each row stays single-line.
+    assert.equal(await detail.locator('[title^="Resets in"]').count(), 3, 'countdown tooltip only with a reset time')
+    // Structured 2-line bar rows: all full-width bars align cleanly with brand logos on meters.
     const tableMetrics = await detail.evaluate((el) => {
       const meterRows = [...el.querySelectorAll('[data-testid="plugin-footer-meter-row"]')]
-      const tracks = meterRows.map((row) => row.querySelector('.bg-meter-track').getBoundingClientRect())
-      const rowHeights = meterRows.map((row) => row.getBoundingClientRect().height)
+      const tracks = [...el.querySelectorAll('.bg-meter-track')].map((t) => t.getBoundingClientRect())
+      const logos = el.querySelectorAll('[data-testid="brand-icon"]').length
       return {
         overflow: el.scrollWidth > el.clientWidth,
         barLefts: [...new Set(tracks.map((r) => Math.round(r.left)))],
         barWidths: [...new Set(tracks.map((r) => Math.round(r.width)))],
-        maxRowHeight: Math.max(...rowHeights),
+        minBarWidth: Math.min(...tracks.map((r) => r.width)),
+        logos,
       }
     })
     assert.equal(tableMetrics.overflow, false, 'popover fits without horizontal scroll')
-    assert.equal(tableMetrics.barLefts.length, 1, 'bars align in one column: ' + JSON.stringify(tableMetrics))
-    assert.equal(tableMetrics.barWidths.length, 1, 'bars share one width: ' + JSON.stringify(tableMetrics))
-    assert.ok(tableMetrics.maxRowHeight <= 28, 'compact single-line rows: ' + JSON.stringify(tableMetrics))
+    assert.equal(tableMetrics.barLefts.length, 1, 'bars align on one left edge: ' + JSON.stringify(tableMetrics))
+    assert.equal(tableMetrics.barWidths.length, 1, 'bars share one full width: ' + JSON.stringify(tableMetrics))
+    assert.ok(tableMetrics.minBarWidth >= 180, 'full-width progress bars: ' + JSON.stringify(tableMetrics))
+    assert.equal(tableMetrics.logos, 3, 'brand logos on all 3 weekly meters')
     await shot(page, 'sidebar-usage-detail-' + scheme)
     await page.keyboard.press('Escape')
     await detail.waitFor({ state: 'detached', timeout: 3000 })
@@ -1171,7 +1177,7 @@ test('daemon quota equalizer bars and compact detail popover on desktop and phon
   await usage.getByRole('button', { name: /^QUOTA:/ }).tap()
   const detail = page.getByRole('region', { name: 'QUOTA' })
   await detail.waitFor({ timeout: 3000 })
-  assert.match(await detail.getByTestId('plugin-footer-detail-row').innerText(), /Credits\s*42/)
+  assert.match(await detail.getByTestId('plugin-footer-detail-row').last().innerText(), /Credits\s*42/)
   const box = await detail.evaluate((e) => {
     const r = e.parentElement.getBoundingClientRect()
     return { ...r.toJSON(), overflow: e.scrollWidth > e.clientWidth }

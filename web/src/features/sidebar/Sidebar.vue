@@ -278,7 +278,11 @@ const canSettings = computed(() => !!findCommand('setting'))
 // Extra meters stay available in the details popover.
 const footer = ref<HTMLElement | null>(null)
 const footerWidth = useSize(footer, 'clientWidth', 288)
-const barMax = computed(() => visibleBars(pluginFooterOf(browsing.value.info)?.meters.length ?? 0, footerWidth.value))
+const barMax = computed(() => {
+  const meters = pluginFooterOf(browsing.value.info)?.meters ?? []
+  const branded = meters.some((m) => !!resolveBrandMark(m.logo))
+  return visibleBars(meters.length, footerWidth.value, branded)
+})
 </script>
 
 <template>

@@ -185,29 +185,40 @@ export function dirCandidates(typed: string, dir: string, entries: string[], hom
   return out.filter((c) => c !== typed).slice(0, 50)
 }
 
-// ---- plan usage equalizer bars ----
+// ---- plan usage footer gauges ----
 
-/** Width of each miniature vertical quota bar, in CSS pixels. */
-export const BAR_WIDTH = 4
-/** Height of each miniature vertical quota bar, in CSS pixels. */
-export const BAR_HEIGHT = 16
-/** Gap between adjacent miniature vertical quota bars, in CSS pixels. */
-export const BAR_GAP = 2
-/** Maximum number of vertical bars displayed before folding overflow into "+N". */
-export const BAR_MAX = 12
+/** Minimum width of each branded footer gauge (icon + percentage), in CSS px. */
+export const GAUGE_WIDTH = 22
+/** Gap between adjacent branded footer gauges, in CSS px. */
+export const GAUGE_GAP = 10
+/** Maximum branded gauges shown before folding overflow into "+N". */
+export const GAUGE_MAX = 6
+
+/** Width of each unbranded vertical micro-bar, in CSS px. */
+export const BAR_WIDTH = 3
+/** Height of each unbranded vertical micro-bar, in CSS px. */
+export const BAR_HEIGHT = 14
+/** Gap between adjacent unbranded vertical micro-bars, in CSS px. */
+export const BAR_GAP = 3
+/** Maximum unbranded vertical bars shown before folding overflow into "+N". */
+export const BAR_MAX = 10
 
 /**
- * Up to BAR_MAX miniature vertical bars, reserving space for "+N" only when
- * needed. Keep the daemon switcher and settings controls usable even when the
- * sidebar or mobile drawer is narrow.
+ * Computes how many footer quota items fit beside the daemon switcher and
+ * settings button, reserving space for "+N" only when overflowing.
  */
-export function visibleBars(count: number, footerWidth: number): number {
+export function visibleBars(count: number, footerWidth: number, branded = false): number {
   if (count <= 0) return 0
-  const avail = footerWidth - 136
-  const stride = BAR_WIDTH + BAR_GAP
-  const slots = Math.min(BAR_MAX, Math.max(0, Math.floor((avail + BAR_GAP) / stride)))
+  const max = branded ? GAUGE_MAX : BAR_MAX
+  const width = branded ? GAUGE_WIDTH : BAR_WIDTH
+  const gap = branded ? GAUGE_GAP : BAR_GAP
+  const reserved = branded ? 124 : 156
+  const avail = footerWidth - reserved
+  const stride = width + gap
+  const slots = Math.min(max, Math.max(0, Math.floor((avail + gap) / stride)))
   if (count <= slots) return count
-  return Math.min(Math.max(0, BAR_MAX - 2), Math.max(0, Math.floor((avail - 24 + BAR_GAP) / stride)))
+  const moreReserve = 22
+  return Math.min(Math.max(0, max - 1), Math.max(0, Math.floor((avail - moreReserve + gap) / stride)))
 }
 
 /** Clamps a quota percentage into 0–100 (non-finite values become 0). */
