@@ -1,7 +1,6 @@
 package plugin
 
 import (
-	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -30,7 +29,8 @@ func validText(s string, limit int) bool {
 		return false
 	}
 	for _, r := range s {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' ||
+			r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069' {
 			return false
 		}
 	}
@@ -125,11 +125,10 @@ func (v *vm) cardAPI(area int) *lua.LTable {
 	api.RawSetString("register", L.NewFunction(func(L *lua.LState) int {
 		name := L.CheckString(1)
 		spec := L.CheckTable(2)
-		title, _ := spec.RawGetString("title").(lua.LString)
+		title, ok := inlineText(spec.RawGetString("title"), maxTitle, area != sidebar)
 		fn, _ := spec.RawGetString("render").(*lua.LFunction)
 		if !v.registering || !validName.MatchString(name) || len(v.renderers[area]) >= maxCards ||
-			title == "" || !validText(string(title), maxTitle) || fn == nil ||
-			(area == sidebar && strings.ContainsAny(string(title), "\n\t")) {
+			!ok || title == "" || fn == nil {
 			L.RaiseError("invalid card registration")
 		}
 		id := v.id + "." + name
@@ -138,7 +137,7 @@ func (v *vm) cardAPI(area int) *lua.LTable {
 				L.RaiseError("duplicate card")
 			}
 		}
-		v.renderers[area] = append(v.renderers[area], renderer{id, string(title), fn})
+		v.renderers[area] = append(v.renderers[area], renderer{id, title, fn})
 		return 0
 	}))
 	return api

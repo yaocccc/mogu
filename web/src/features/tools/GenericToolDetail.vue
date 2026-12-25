@@ -22,16 +22,40 @@ import CallList from './CallList.vue'
  * (diff, file text, command output, script) and its raw arguments and
  * details. Everything is plain text except highlighted code from renderCode.
  */
+function hasPayload(v: unknown, genericDetail: boolean): boolean {
+  if (v == null) return false
+  if (typeof v === 'string') {
+    const s = genericDetail ? plainLines(v) : v
+    return !!s && s !== 'null' && s !== '{}' && (!genericDetail || !/^\s*\{\s*\}\s*$/.test(s))
+  }
+  if (typeof v === 'number') return Number.isFinite(v)
+  if (typeof v !== 'object' || Array.isArray(v) || typeof (v as { toJSON?: unknown }).toJSON === 'function') return true
+  for (const k in v) {
+    const x = Object.prototype.hasOwnProperty.call(v, k) ? (v as Record<string, unknown>)[k] : undefined
+    if (x !== undefined && typeof x !== 'function' && typeof x !== 'symbol') return true
+  }
+  return false
+}
+
 const props = defineProps<ToolCardProps>()
 const cur = computed(() => currentTool(props.tab, props.item))
 const kind = computed(() => toolKind(cur.value.toolName))
 const status = computed(() => toolStatus(cur.value))
+const showArgs = ref(false)
+const showDetails = ref(false)
 const format = computed(() => cur.value.display?.genericDetail ? logText : prettyJSON)
-const args = computed(() => format.value(cur.value.arguments))
-const details = computed(() => format.value(cur.value.details))
+const hasArgs = computed(() => hasPayload(cur.value.arguments, !!cur.value.display?.genericDetail))
+const hasDetails = computed(() => hasPayload(cur.value.details, !!cur.value.display?.genericDetail))
+const args = computed(() => showArgs.value ? format.value(cur.value.arguments) : '')
+const details = computed(() => showDetails.value ? format.value(cur.value.details) : '')
 const path = computed(() => pathOf(cur.value))
 const command = computed(() => str(argsOf(cur.value), 'command', 'cmd'))
-const change = computed(() => (kind.value === 'edit' || kind.value === 'write' ? changeOf(cur.value) : null))
+const writeContent = computed(() => kind.value === 'write' ? str(argsOf(cur.value), 'content') : '')
+const change = computed(() => {
+  if (kind.value === 'edit') return changeOf(cur.value)
+  if (kind.value === 'write' && str(detailsOf(cur.value), 'diff', 'patch')) return changeOf(cur.value)
+  return null
+})
 const read = computed(() => (kind.value === 'read' && cur.value.hasResult && !cur.value.error ? readSource(cur.value.text ?? '', detailsOf(cur.value)) : null))
 const script = computed(() => (kind.value === 'codemode' ? str(argsOf(cur.value), 'code', 'script') : ''))
 const calls = computed(() => (kind.value === 'codemode' ? codemodeCalls(detailsOf(cur.value)) : []))
@@ -39,10 +63,8 @@ const patch = computed(() => cur.value.toolName === 'fileChange')
 const output = computed(() => {
   if (patch.value) return detailsOf(cur.value).summary === true ? '' : plainLines(cur.value.text)
   const text = kind.value === 'codemode' ? codemodeOutput(cur.value.text ?? '').output : (cur.value.text ?? '')
-  return cur.value.display?.genericDetail ? logText(text) : text
+  return cur.value.display?.genericDetail ? logText(text) : plainLines(text)
 })
-const showArgs = ref(false)
-const showDetails = ref(false)
 </script>
 
 <template>
@@ -69,14 +91,14 @@ const showDetails = ref(false)
 
     <FileChanges v-if="patch" :item="cur" class="overflow-hidden rounded-control" />
     <!-- edit / write -->
-    <section v-if="change && !cur.error">
+    <section v-if="(change || writeContent) && !cur.error">
       <h3 class="mb-1.5 text-caption font-semibold uppercase tracking-wider text-dim">
         {{ t('Change', '修改') }}
-        <span v-if="!change.recorded && kind === 'edit'" class="ml-1 font-normal normal-case tracking-normal">· {{ t('preview, not a recorded diff', '预览，不是记录的差异') }}</span>
+        <span v-if="change && !change.recorded && kind === 'edit'" class="ml-1 font-normal normal-case tracking-normal">· {{ t('preview, not a recorded diff', '预览，不是记录的差异') }}</span>
       </h3>
       <div class="overflow-hidden rounded-control bg-code">
-        <DiffView v-if="change.recorded || kind === 'edit'" :rows="change.rows" />
-        <CodeView v-else :code="str(argsOf(cur), 'content')" :lang="languageForPath(path)" />
+        <DiffView v-if="change && (change.recorded || kind === 'edit')" :rows="change.rows" />
+        <CodeView v-else :code="writeContent" :lang="languageForPath(path)" />
       </div>
     </section>
 
@@ -117,16 +139,16 @@ const showDetails = ref(false)
       >{{ output || (cur.hasResult ? t('(no output)', '（无输出）') : cur.running ? t('Running…', '运行中…') : t('(no result)', '（没有结果）')) }}</pre>
     </section>
 
-    <section v-if="args && args !== '{}' && args !== 'null'">
+    <section v-if="hasArgs">
       <div class="mb-1.5 flex items-center justify-between">
         <button class="flex items-center gap-1 text-caption font-semibold uppercase tracking-wider text-dim hover:text-muted" @click="showArgs = !showArgs">
           <Icon :name="showArgs ? 'chevron-down' : 'chevron-right'" :size="12" />{{ t('Arguments', '参数') }}
         </button>
-        <Button size="sm" variant="ghost" icon="copy" @click="copy(args)">{{ t('Copy', '复制') }}</Button>
+        <Button size="sm" variant="ghost" icon="copy" @click="copy(args || format(cur.arguments))">{{ t('Copy', '复制') }}</Button>
       </div>
       <pre v-if="showArgs" class="overflow-auto whitespace-pre-wrap break-words rounded-control bg-code p-3 font-mono text-meta">{{ args }}</pre>
     </section>
-    <section v-if="details && details !== '{}' && details !== 'null'">
+    <section v-if="hasDetails">
       <button class="mb-1.5 flex items-center gap-1 text-caption font-semibold uppercase tracking-wider text-dim hover:text-muted" @click="showDetails = !showDetails">
         <Icon :name="showDetails ? 'chevron-down' : 'chevron-right'" :size="12" />{{ t('Details', '详情') }}
       </button>

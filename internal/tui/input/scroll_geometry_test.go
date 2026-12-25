@@ -1,7 +1,6 @@
 package input
 
 import (
-	"fmt"
 	"math/rand/v2"
 	"os"
 	"strings"
@@ -124,21 +123,5 @@ func TestScrollGeometryDoesNotMutateEditor(t *testing.T) {
 	e.Resize(17, 4)
 	if offset, total, browsing := e.ScrollPosition(); offset != 0 || total != 1 || browsing {
 		t.Fatalf("stale geometry after draft replacement: %d %d %v", offset, total, browsing)
-	}
-}
-
-func BenchmarkScrollPosition(b *testing.B) {
-	for _, size := range []int{4096, 32768} {
-		b.Run(fmt.Sprint(size), func(b *testing.B) {
-			e := New()
-			e.SetValue(strings.Repeat("text ", size/5))
-			e.Resize(76, 5)
-			b.SetBytes(int64(len(e.Value())))
-			b.ReportAllocs()
-			for b.Loop() {
-				_, total, _ := e.ScrollPosition()
-				require.That(b, total >= 1, "missing visual lines")
-			}
-		})
 	}
 }

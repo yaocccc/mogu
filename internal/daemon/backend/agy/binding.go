@@ -109,25 +109,39 @@ func (b *binding) markHandled(seq uint64) {
 }
 
 func (b *binding) waitHandled(target uint64) {
-	if target == 0 {
-		return
+	_ = b.waitHandledCtx(context.Background(), target)
+}
+
+func (b *binding) waitHandledCtx(ctx context.Context, target uint64) error {
+	if target == 0 || b.pumpDone == nil {
+		return nil
 	}
 	for {
 		b.mu.Lock()
 		if b.handledSeq >= target {
 			b.mu.Unlock()
-			return
+			return nil
 		}
 		ch := b.handledCh
 		b.mu.Unlock()
 		select {
 		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-b.eventsDrained:
-			return
+			return nil
 		case <-b.closingCh:
-			return
+			return driver.ErrClosed
 		}
 	}
+}
+
+func (b *binding) hasPendingConfig() bool {
+	b.mu.Lock()
+	handled := b.handledSeq
+	b.mu.Unlock()
+	handled = max(handled, b.config.applied())
+	return b.c.configSeq() > handled
 }
 
 func (b *binding) emit(ev driver.Event) bool {
@@ -219,7 +233,13 @@ func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking
 	if provider != "" && provider != providerName {
 		return "", "", fmt.Errorf("%w: unsupported provider %q", driver.ErrSettingsUnconfirmed, provider)
 	}
+	if err := b.waitHandledCtx(ctx, b.c.configSeq()); err != nil {
+		return "", "", err
+	}
 	curModel, _, curThink, curLevels, unconfirmed := b.config.current()
+	if b.hasPendingConfig() {
+		unconfirmed = true
+	}
 	if unconfirmed && modelID == "" {
 		return "", "", fmt.Errorf("%w: active model unconfirmed", driver.ErrSettingsUnconfirmed)
 	}
@@ -248,6 +268,9 @@ func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking
 			curThink = thinking
 		}
 	}
+	if err := b.waitHandledCtx(ctx, b.c.configSeq()); err != nil {
+		return "", "", err
+	}
 	if err := b.verifySettings(curModel, curThink); err != nil {
 		return "", "", err
 	}
@@ -261,7 +284,8 @@ func (b *binding) applySettings(ctx context.Context, provider, modelID, thinking
 }
 
 // Recheck the pair after both setters and again under the prompt write gate.
-// A received event not covered by a reply or the event pump may change it.
+// An unhandled config_option_update not covered by a reply or the event pump
+// may change the active model or thinking level.
 func (b *binding) verifySettings(model, thinking string) error {
 	b.mu.Lock()
 	handled := b.handledSeq
@@ -275,7 +299,7 @@ func (b *binding) verifySettings(model, thinking string) error {
 
 	b.c.mu.Lock()
 	defer b.c.mu.Unlock()
-	if !confirmed || b.c.recvSeq > handled {
+	if !confirmed || b.c.configRecvSeq > handled {
 		return driver.ErrSettingsUnconfirmed
 	}
 	return nil

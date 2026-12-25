@@ -170,17 +170,17 @@ func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
 
 	key1, err := sc.Key("conv-1")
 	require.NoError(t, err)
-	spans, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{}}, session.TimelinePreparation())
+	span, err := st.ReadProjectedSpan(t.Context(), key1, driver.Span{}, session.TimelinePreparation())
 	require.NoError(t, err)
-	require.That(t, len(spans) == 1 && spans[0].Err == nil, spans)
-	h := spans[0].History
+	require.That(t, span.Err == nil, span)
+	h := span.History
 	require.That(t, h.CWD == "/work/proj" && len(h.Records) == 2, h)
 	require.That(t, h.Records[0].ID == "step-0" && h.Records[0].Text == "hello agy", h.Records[0])
 	require.That(t, h.Records[1].ID == "step-1-text" && h.Records[1].Parent == "step-0" && h.Records[1].Text == "hi from model", h.Records[1])
 	require.That(t, h.Through == "step-1-text" && h.Fingerprint != "", h)
 	// Tool call replaced placeholder with completed result and stripped Created At / Completed At headers.
-	require.That(t, len(spans[0].Items) == 3 && len(spans[0].ItemEntries) == 3, spans[0].Items)
-	toolItem := spans[0].Items[2]
+	require.That(t, len(span.Items) == 3 && len(span.ItemEntries) == 3, span.Items)
+	toolItem := span.Items[2]
 	require.That(t, toolItem.Role == "tool" && toolItem.ToolID == "call-1" && toolItem.HasResult && !toolItem.Error && toolItem.Text == "ok\n", toolItem)
 
 	shmAfter, err := os.Stat(shmPath)
@@ -189,18 +189,18 @@ func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
 
 	// Verify Span{Through: "step-0"} returns ONLY step-0 (never leaks step-1),
 	// and Span{Through: "step-1-text"} retains trailing tool call-1 without dropping it.
-	prefix0, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{Through: "step-0"}}, session.TimelinePreparation())
+	prefix0, err := st.ReadProjectedSpan(t.Context(), key1, driver.Span{Through: "step-0"}, session.TimelinePreparation())
 	require.NoError(t, err)
-	require.That(t, len(prefix0[0].Items) == 1 && prefix0[0].Items[0].ID == "step-0", prefix0[0].Items)
-	fp0 := prefix0[0].History.Fingerprint
+	require.That(t, len(prefix0.Items) == 1 && prefix0.Items[0].ID == "step-0", prefix0.Items)
+	fp0 := prefix0.History.Fingerprint
 
-	prefix1, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{Through: "step-1-text"}}, session.TimelinePreparation())
+	prefix1, err := st.ReadProjectedSpan(t.Context(), key1, driver.Span{Through: "step-1-text"}, session.TimelinePreparation())
 	require.NoError(t, err)
-	require.That(t, len(prefix1[0].Items) == 3 && prefix1[0].Items[2].ID == "call-1" && prefix1[0].Items[2].HasResult, prefix1[0].Items)
-	fp1 := prefix1[0].History.Fingerprint
+	require.That(t, len(prefix1.Items) == 3 && prefix1.Items[2].ID == "call-1" && prefix1.Items[2].HasResult, prefix1.Items)
+	fp1 := prefix1.History.Fingerprint
 
 	// Append compaction + second user turn + assistant reply while WAL is still live,
-	// verify incremental ReadProjectedSpans(After, Through) partitions disjointly:
+	// verify incremental ReadProjectedSpan(After, Through) partitions disjointly:
 	// Turn 2 must include user + assistant WITHOUT duplicating Turn 1's call-1!
 	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (3, 23, 3, ?)`, makeCompactionStep("summary"))
 	require.NoError(t, err)
@@ -209,29 +209,29 @@ func TestStoreReadOnlyWALImmutableAndOrphanWAL(t *testing.T) {
 	_, err = wdb.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (5, 15, 3, ?)`, makePlannerStep("", "second reply"))
 	require.NoError(t, err)
 
-	deltaSpans, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{After: "step-1-text", Through: "step-5-text"}}, session.TimelinePreparation())
+	deltaSpan, err := st.ReadProjectedSpan(t.Context(), key1, driver.Span{After: "step-1-text", Through: "step-5-text"}, session.TimelinePreparation())
 	require.NoError(t, err)
-	delta := deltaSpans[0].History
+	delta := deltaSpan.History
 	require.That(t, delta.Compacted && len(delta.Records) == 2 && delta.Records[0].ID == "step-4" && delta.Records[0].Parent == "step-1-text" && delta.Records[1].ID == "step-5-text", delta)
-	require.That(t, len(deltaSpans[0].Items) == 2 &&
-		deltaSpans[0].Items[0].Role == "user" && deltaSpans[0].Items[0].ID == "step-4" &&
-		deltaSpans[0].Items[1].Role == "assistant" && deltaSpans[0].Items[1].ID == "step-5-text", deltaSpans[0].Items)
+	require.That(t, len(deltaSpan.Items) == 2 &&
+		deltaSpan.Items[0].Role == "user" && deltaSpan.Items[0].ID == "step-4" &&
+		deltaSpan.Items[1].Role == "assistant" && deltaSpan.Items[1].ID == "step-5-text", deltaSpan.Items)
 
 	// Incremental decode fingerprint must match full decode bit-for-bit,
 	// and prefix fingerprints for step-0 / step-1-text must stay immutable across compaction & appends.
-	fullAfter, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{{}}, session.TimelinePreparation())
+	fullAfter, err := st.ReadProjectedSpan(t.Context(), key1, driver.Span{}, session.TimelinePreparation())
 	require.NoError(t, err)
-	require.That(t, delta.Fingerprint == fullAfter[0].History.Fingerprint, delta.Fingerprint, fullAfter[0].History.Fingerprint)
-	require.That(t, len(prefix1[0].Items)+len(deltaSpans[0].Items) == len(fullAfter[0].Items), prefix1[0].Items, deltaSpans[0].Items, fullAfter[0].Items)
+	require.That(t, delta.Fingerprint == fullAfter.History.Fingerprint, delta.Fingerprint, fullAfter.History.Fingerprint)
+	require.That(t, len(prefix1.Items)+len(deltaSpan.Items) == len(fullAfter.Items), prefix1.Items, deltaSpan.Items, fullAfter.Items)
 
-	prefixCheck, err := st.ReadProjectedSpans(t.Context(), key1, []driver.Span{
-		{Through: "step-0", Fingerprint: fp0},
-		{Through: "step-1-text", Fingerprint: fp1},
-		{After: "step-1-text", Through: "step-1-text", Fingerprint: fp1},
-	}, session.TimelinePreparation())
+	check0, err := st.ReadProjectedSpan(t.Context(), key1, driver.Span{Through: "step-0", Fingerprint: fp0}, session.TimelinePreparation())
 	require.NoError(t, err)
-	require.That(t, len(prefixCheck[0].Items) == 1 && len(prefixCheck[1].Items) == 3 &&
-		len(prefixCheck[2].Items) == 0 && prefixCheck[2].History.Through == "step-1-text", prefixCheck)
+	check1, err := st.ReadProjectedSpan(t.Context(), key1, driver.Span{Through: "step-1-text", Fingerprint: fp1}, session.TimelinePreparation())
+	require.NoError(t, err)
+	checkEmpty, err := st.ReadProjectedSpan(t.Context(), key1, driver.Span{After: "step-1-text", Through: "step-1-text", Fingerprint: fp1}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(check0.Items) == 1 && len(check1.Items) == 3 &&
+		len(checkEmpty.Items) == 0 && checkEmpty.History.Through == "step-1-text", check0, check1, checkEmpty)
 
 	// Verify SanitizeJSON strips JSON-escaped ANSI and bidi control characters.
 	san := store.SanitizeJSON([]byte(`{"cmd":"echo \u001b[31mred\u001b[0m \u202ehidden"}`), 4096)
@@ -511,18 +511,18 @@ func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
 	require.NoError(t, db.Close())
 
 	kAbort, _ := sc.Key("conv-abort")
-	part1, err := st.ReadProjectedSpans(t.Context(), kAbort, []driver.Span{{Through: "step-0"}}, session.TimelinePreparation())
+	part1, err := st.ReadProjectedSpan(t.Context(), kAbort, driver.Span{Through: "step-0"}, session.TimelinePreparation())
 	require.NoError(t, err)
-	require.That(t, len(part1[0].Items) == 3 &&
-		part1[0].Items[0].ID == "step-0" &&
-		part1[0].Items[1].Thinking == "let me try" &&
-		part1[0].Items[2].ID == "t1" && part1[0].Items[2].Error, part1[0].Items)
+	require.That(t, len(part1.Items) == 3 &&
+		part1.Items[0].ID == "step-0" &&
+		part1.Items[1].Thinking == "let me try" &&
+		part1.Items[2].ID == "t1" && part1.Items[2].Error, part1.Items)
 
-	part2, err := st.ReadProjectedSpans(t.Context(), kAbort, []driver.Span{{After: "step-0"}}, session.TimelinePreparation())
+	part2, err := st.ReadProjectedSpan(t.Context(), kAbort, driver.Span{After: "step-0"}, session.TimelinePreparation())
 	require.NoError(t, err)
-	require.That(t, len(part2[0].Items) == 2 &&
-		part2[0].Items[0].ID == "step-3" &&
-		part2[0].Items[1].ID == "step-4-text", part2[0].Items)
+	require.That(t, len(part2.Items) == 2 &&
+		part2.Items[0].ID == "step-3" &&
+		part2.Items[1].ID == "step-4-text", part2.Items)
 
 	// Missing trajectory_meta row, mismatched cascade_id, wrong source, and CWD conflict must all fail closed.
 	dbNoMeta := createConvDB(t, root, "conv-nometa", "/proj/ok", 17, true)
@@ -546,7 +546,7 @@ func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
 	err = st.ProbeMetadata(t.Context(), kBadSrc)
 	require.That(t, errors.Is(err, driver.ErrHistory), err)
 
-	// Late tool step resolving a tool declared before decodeFromIdx must not duplicate
+	// Late tool step resolving a tool declared before span.After must not duplicate
 	// during incremental Span{After: ...} reads.
 	dbLate := createConvDB(t, root, "conv-late-tool", "/proj/ok", 17, true)
 	_, err = dbLate.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("turn 1"))
@@ -564,9 +564,9 @@ func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
 	require.NoError(t, dbLate.Close())
 
 	kLate, _ := sc.Key("conv-late-tool")
-	incLate, err := st.ReadProjectedSpans(t.Context(), kLate, []driver.Span{{After: "step-2-text"}}, session.TimelinePreparation())
+	incLate, err := st.ReadProjectedSpan(t.Context(), kLate, driver.Span{After: "step-2-text"}, session.TimelinePreparation())
 	require.NoError(t, err)
-	require.That(t, len(incLate[0].Items) == 1 && incLate[0].Items[0].ID == "step-3", incLate[0].Items)
+	require.That(t, len(incLate.Items) == 1 && incLate.Items[0].ID == "step-3", incLate.Items)
 
 	// Child present only in conversation_parents (without conversation_summaries row) must be filtered out.
 	createConvDB(t, root, "conv-parent-only", "/proj/ok", 17, false)

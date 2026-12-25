@@ -10,8 +10,7 @@ import (
 
 // White-box probes for the source integration tests, which import adapters
 // that themselves implement the session contract.
-func (c ActivityCache) ScannedFiles() map[string]ActivityFile { return c.files }
-func (c ActivityCache) StartDay() int                         { return c.start }
+func (c ActivityCache) ScannedCount() int { return c.scanned }
 
 var LoadActivityShard = loadShard
 var SaveActivityLedger = saveLedgerJSON
@@ -19,13 +18,12 @@ var ActivityLock = activityLock
 
 func CountActivity(ctx context.Context, files map[string]ActivityFile, now time.Time) (*DashboardStats, error) {
 	w := NewActivityWindow(now)
-	c := ActivityCache{files: files, start: ActivityDay(w.Start)}
-	err := c.countActivity(ctx, &w, now)
+	err := countActivity(ctx, files, ActivityDay(w.Start), &w, now)
 	return w.Stats, err
 }
 
 func ObservedEvents(ctx context.Context, path string, f ActivityFile) ([]observedEvent, error) {
-	obs, err := (ActivityCache{files: map[string]ActivityFile{path: f}}).observations(ctx)
+	obs, err := observations(ctx, map[string]ActivityFile{path: f})
 	var events []observedEvent
 	for _, day := range obs {
 		for _, o := range day {

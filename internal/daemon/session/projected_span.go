@@ -127,19 +127,3 @@ func (p SnapshotPreparation) VerifiedNonMessageLeaf(key driver.NativeKey, row Pr
 	return row.Err == nil && row.nonMessageBase != nil && row.nonMessageBase == p.wholeRoute &&
 		r != nil && r.key == key && r.through == row.History.Through && r.fingerprint == row.History.Fingerprint
 }
-
-// Histories extracts plaintext only when every requested interval was
-// verified. Rich projections may carry gaps for display-only callers.
-func Histories(rows []ProjectedSpan, err error) ([]driver.History, error) {
-	if err != nil {
-		return nil, err
-	}
-	out := make([]driver.History, len(rows))
-	for i := range rows {
-		if rows[i].Err != nil {
-			return nil, rows[i].Err
-		}
-		out[i] = rows[i].History
-	}
-	return out, nil
-}

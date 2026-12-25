@@ -262,13 +262,14 @@ class TestPlanUnit(unittest.TestCase):
             self.assertTrue(no_e2e["e2e"]["skipped_by_flag"])
             self.assertEqual(no_e2e["e2e"]["specs"], ["e2e/dashboard.spec.mjs"])
 
-            # Unit test only -> no typecheck, no E2E.
+            # Unit test only -> runs typecheck (tsconfig covers tests), no E2E.
             ut = tp.build_plan(
                 root, [{"status": "M", "path": "web/src/features/dashboard/calendar.test.ts"}], "HEAD", skip_go_list=True
             )
             self.assertEqual(ut["web"]["mode"], "files")
             self.assertEqual(ut["web"]["test_files"], ["src/features/dashboard/calendar.test.ts", "tests/themes.test.ts"])
-            self.assertFalse(ut["web"]["typecheck"])
+            self.assertTrue(ut["web"]["typecheck"])
+            self.assertFalse(ut["web"]["build"])
             self.assertFalse(ut["e2e"]["run"])
 
             # CSS only -> dedicated guards, no typecheck, themes E2E.
@@ -324,17 +325,40 @@ class TestPlanUnit(unittest.TestCase):
             make_large_pkg_fixture(root)
             write_files(root, {
                 "internal/proto/routes.go": "package proto\n",
+                "internal/proto/pairing.go": "package proto\n",
+                "internal/proto/apply.go": "package proto\n",
                 "internal/daemon/backend/quartz.go": "package backend\n",
+                "internal/daemon/backend/agy/store/store.go": "package store\n",
                 "internal/daemon/plugin/host.go": "package plugin\n",
                 "internal/daemon/plugin_wire_test.go": "package daemon\nimport \"testing\"\nfunc TestPlug(t *testing.T) {}\n",
                 "internal/tui/viewport_test.go": "package tui\nimport \"testing\"\nfunc TestViewport(t *testing.T) {}\n",
                 "examples/plugins/context.lua": "",
                 "tests/fixtures/transcript.json": "{}",
+                "tests/fake_agy_acp.py": "",
+                "web/e2e/secure.spec.mjs": "",
             })
 
             proto = tp.build_plan(root, [{"status": "M", "path": "internal/proto/routes.go"}], "HEAD", skip_go_list=True)
             self.assertTrue(proto["docs"]["run"])
             self.assertIn("tests/contract.test.ts", proto["web"]["test_files"])
+
+            pairing = tp.build_plan(root, [{"status": "M", "path": "internal/proto/pairing.go"}], "HEAD", skip_go_list=True)
+            self.assertIn("tests/pairing.test.ts", pairing["web"]["test_files"])
+            self.assertIn("tests/secure.test.ts", pairing["web"]["test_files"])
+            self.assertEqual(pairing["e2e"]["specs"], ["e2e/secure.spec.mjs"])
+
+            apply_plan = tp.build_plan(root, [{"status": "M", "path": "internal/proto/apply.go"}], "HEAD", skip_go_list=True)
+            self.assertIn("tests/apply.test.ts", apply_plan["web"]["test_files"])
+
+            agy_store = tp.build_plan(
+                root, [{"status": "M", "path": "internal/daemon/backend/agy/store/store.go"}], "HEAD", skip_go_list=True
+            )
+            self.assertEqual(agy_store["go"]["mode"], "test-race")
+
+            fake_agy = tp.build_plan(root, [{"status": "M", "path": "tests/fake_agy_acp.py"}], "HEAD", skip_go_list=True)
+            self.assertFalse(fake_agy["go"]["full"])
+            self.assertTrue(fake_agy["first_run"]["run"])
+            self.assertIn("./internal/daemon/backend/agy/store", [p["pkg"] for p in fake_agy["go"]["packages"]])
 
             backend = tp.build_plan(
                 root, [{"status": "M", "path": "internal/daemon/backend/quartz.go"}], "HEAD", skip_go_list=True
@@ -450,6 +474,51 @@ class TestPlanUnit(unittest.TestCase):
             else:
                 covered.update(tp.map_go_e2e(probe))
         self.assertEqual(all_specs - covered, set(), f"unmapped E2E specs: {sorted(all_specs - covered)}")
+
+    def test_shell_and_summary_file_formats(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            make_large_pkg_fixture(root)
+            init_git(root)
+            (root / "internal/daemon/feature.go").write_text(
+                'package daemon\nimport "example/proto"\n'
+                "func (s *Server) handleFeature() { _ = proto.MethodFeatureList; helperFeature() }\n"
+                "func helperFeature() { _ = 1 }\n",
+                encoding="utf-8",
+            )
+
+            # --format shell emits human summary on stderr and valid bash assignments on stdout.
+            proc = subprocess.run(
+                ["python3", "-B", "-I", str(PLANNER_PATH), "--root", str(root), "--no-go-list", "--format", "shell"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("Selected checks:", proc.stderr)
+            self.assertIn("go_focused_pats=('^(TestFeatureUnit|TestFeatureWire)$')", proc.stdout)
+            eval_proc = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", proc.stdout + '\nprintf "%s|%s|%s\\n" "$run_go" "${go_focused_pkgs[0]}" "${go_focused_pats[0]}"'],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(eval_proc.stdout.strip(), "true|./internal/daemon|^(TestFeatureUnit|TestFeatureWire)$")
+
+            # --format github-output --summary-file writes the text summary once and emits outputs on stdout.
+            summary = root / "summary.txt"
+            gh = subprocess.run(
+                [
+                    "python3", "-B", "-I", str(PLANNER_PATH),
+                    "--root", str(root), "--no-go-list",
+                    "--format", "github-output", "--summary-file", str(summary),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("go=true", gh.stdout)
+            self.assertIn("Selected checks:", gh.stderr)
+            self.assertIn("Selected checks:", summary.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ type Driver struct {
 
 	toolHookEnabled bool
 
-	modelsMu       sync.Mutex
+	modelsGate     chan struct{}
 	cachedModels   []driver.RouteModel
 	cachedModelsAt time.Time
 
@@ -56,11 +56,12 @@ func New(cfg Config) (*Driver, error) {
 		return nil, err
 	}
 	d := &Driver{
-		bin:     cmp.Or(cfg.Bin, "agy"),
-		args:    args,
-		store:   store.New(scope),
-		writers: map[string]bool{},
-		fenced:  map[string]bool{},
+		bin:        cmp.Or(cfg.Bin, "agy"),
+		args:       args,
+		store:      store.New(scope),
+		modelsGate: make(chan struct{}, 1),
+		writers:    map[string]bool{},
+		fenced:     map[string]bool{},
 	}
 	geminiDir, _ := d.acpStorageArgs()
 	d.toolHookEnabled = detectToolHook(geminiDir)
@@ -99,18 +100,51 @@ func (d *Driver) ReadHistory(ctx context.Context, key driver.NativeKey, span dri
 	return d.store.ReadHistory(ctx, key, span)
 }
 
-func (d *Driver) ReadSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span) ([]driver.History, error) {
-	return d.store.ReadSpans(ctx, key, spans)
-}
-
-func (d *Driver) ReadProjectedSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span, prep session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
-	return d.store.ReadProjectedSpans(ctx, key, spans, prep)
+func (d *Driver) ReadProjectedSpan(ctx context.Context, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
+	return d.store.ReadProjectedSpan(ctx, key, span, prep)
 }
 
 func (d *Driver) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map[driver.NativeKey]driver.Title {
-	found := d.store.ReadTitles(ctx, reqs)
+	if ctx.Err() != nil || len(reqs) == 0 || d.store.Scope().Verify() != nil {
+		return nil
+	}
+	scope := d.store.Scope()
+	requests := make(map[driver.NativeKey]driver.TitleRequest, len(reqs))
 	for _, req := range reqs {
-		if title, ok := found[req.Key]; ok {
+		if !scope.Owns(req.Key) {
+			continue
+		}
+		if req.CWD != "" {
+			req.CWD = filepath.Clean(req.CWD)
+		}
+		if prev, seen := requests[req.Key]; seen {
+			if prev.CWD != req.CWD {
+				requests[req.Key] = driver.TitleRequest{} // ambiguous; never re-add
+			}
+			continue
+		}
+		requests[req.Key] = req
+	}
+
+	found := make(map[driver.NativeKey]driver.Title, len(requests))
+	var missing []driver.TitleRequest
+	for _, req := range requests {
+		if req.Key.ID == "" {
+			continue
+		}
+		if t, ok := d.titles.Get(req, req.Modified, 0); ok {
+			found[req.Key] = t
+			continue
+		}
+		missing = append(missing, req)
+	}
+	if len(missing) == 0 {
+		return found
+	}
+	fetched := d.store.ReadTitles(ctx, missing)
+	for _, req := range missing {
+		if title, ok := fetched[req.Key]; ok {
+			found[req.Key] = title
 			d.titles.Put(req, req.Modified, 0, title)
 		}
 	}
@@ -120,6 +154,12 @@ func (d *Driver) ReadTitles(ctx context.Context, reqs []driver.TitleRequest) map
 // Only verified local conversations populate this instance's cache. The indexed
 // list path matches the full native key, working directory and catalog activity.
 func (d *Driver) CachedTitle(req driver.TitleRequest) (driver.Title, bool) {
+	if !d.store.Scope().Owns(req.Key) {
+		return driver.Title{}, false
+	}
+	if req.CWD != "" {
+		req.CWD = filepath.Clean(req.CWD)
+	}
 	return d.titles.Cached(req)
 }
 

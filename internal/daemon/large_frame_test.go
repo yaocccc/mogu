@@ -26,7 +26,7 @@ func frameLoss(h *handle, seq uint64, loss error) {
 func TestLargeFrameDisplayKeepsHistoryAndLiveEvents(t *testing.T) {
 	h, p := pluginControllerFixture(t, "")
 	w := h.routes.writer
-	before := h.captureSnapshot()
+	before := h.snapshot
 	n := len(before.Items)
 	require.That(t, n > 0 && before.Items[n-1].Text == "private user")
 	for len(p.out) > 0 {

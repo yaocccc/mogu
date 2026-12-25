@@ -46,12 +46,14 @@ func TestMultiBackendFakeNativeEvidence(t *testing.T) {
 	require.NoError(t, f.Emit(b, driver.Event{Kind: driver.ApprovalEnded, ItemID: "dialog"}))
 	idle(true)
 	other := f.Seed("other", "/other", "", nil)
-	spans := []driver.Span{{Through: r.MessageID}, {After: r.MessageID, Through: "assistant1"}}
-	h, e := driver.ReadSpans(ctx, f, key, spans)
-	require.That(t, e == nil && len(h) == 2 && len(h[1].Records) == 1 && h[1].Records[0].Text == "done" && h[1].Records[0].Parent == r.MessageID && f.HistoryReads(key) == 1 && f.HistoryReads(other) == 0 && f.Counts().HistoryReads == 1, h, e, f.Counts())
-	spans[1].Fingerprint = h[1].Fingerprint
+	h0, e := f.ReadHistory(ctx, key, driver.Span{Through: r.MessageID})
+	require.That(t, e == nil && h0.Through == r.MessageID && h0.Fingerprint != "", h0, e)
+	tailSpan := driver.Span{After: r.MessageID, Through: "assistant1"}
+	h1, e := f.ReadHistory(ctx, key, tailSpan)
+	require.That(t, e == nil && len(h1.Records) == 1 && h1.Records[0].Text == "done" && h1.Records[0].Parent == r.MessageID && f.HistoryReads(key) == 2 && f.HistoryReads(other) == 0 && f.Counts().HistoryReads == 2, h1, e, f.Counts())
+	tailSpan.Fingerprint = h1.Fingerprint
 	f.Seed(key.ID, "/project", "assistant1", []driver.Record{{ID: r.MessageID, Role: "user", Text: "changed"}, {ID: "assistant1", Parent: r.MessageID, Role: "assistant", Text: "done"}})
-	if h, e := driver.ReadSpans(ctx, f, key, spans); h != nil || !errors.Is(e, driver.ErrHistory) {
+	if h, e := f.ReadHistory(ctx, key, tailSpan); len(h.Records) != 0 || !errors.Is(e, driver.ErrHistory) {
 		t.Fatal(h, e)
 	}
 	f.Plan("lost", drivertest.Script{AfterWrite: drivertest.Gate{Err: errors.New("lost acknowledgement")}})

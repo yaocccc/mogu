@@ -43,6 +43,7 @@ export function useDrawerSwipe(drawer: Ref<HTMLElement | null>) {
     if (!(e.target instanceof Element) || ownsGesture(e.target)) return
 
     const width = drawer.value.offsetWidth
+    if (!width) return
     // Pull distance toward the opening direction, and recent samples for the release speed.
     const sign = open ? -1 : 1
     const position = (dx: number) => Math.max(0, Math.min(1, Number(open) + dx / width))

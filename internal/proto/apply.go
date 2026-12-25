@@ -3,6 +3,7 @@ package proto
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -54,18 +55,20 @@ func (s *Snapshot) Apply(p Patch) error {
 	if p.Meta != nil {
 		s.Meta = *p.Meta
 	}
+	cloned := false
 	if p.Items != nil {
-		if len(tail) == 0 && keep < len(s.Items) {
-			// Copy rather than clear: an earlier snapshot copy may still read the
-			// shared array, but keeping it would pin the removed payloads.
-			s.Items = append(make([]view.Item, 0, keep), s.Items[:keep]...)
-		} else {
-			// Do not overwrite the tail of an earlier snapshot copy.
+		if len(tail) > 0 {
 			s.Items = append(s.Items[:keep:keep], tail...)
+			cloned = true
+		} else if keep < len(s.Items) {
+			// Copy rather than clear: an earlier snapshot copy may still read the
+			// shared array, while keeping it would pin the removed payloads.
+			s.Items = slices.Clone(s.Items[:keep])
+			cloned = true
 		}
-		for i := keep; i < len(s.Items); i++ {
-			s.Items[i].Freeze()
-		}
+	}
+	if !cloned && len(p.Deltas) > 0 {
+		s.Items = slices.Clone(s.Items)
 	}
 	for _, d := range p.Deltas {
 		if i := d.Index - s.ItemBase; i >= 0 {

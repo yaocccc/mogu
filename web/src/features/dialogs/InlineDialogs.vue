@@ -3,10 +3,9 @@ import { computed, nextTick, onBeforeUnmount, watch } from 'vue'
 import type { TranscriptAfterProps } from '@/ext'
 import type { Dialog } from '@/protocol/types'
 import { connection } from '@/stores/connection'
-import { activeTab, tabMeta } from '@/stores/sessions'
+import { activeTab } from '@/stores/sessions'
 import ExtensionDialog from './ExtensionDialog.vue'
 import QuestionnaireDialog from './QuestionnaireDialog.vue'
-import { remember } from '@/lib/recent'
 import { answerDialog, answered, type Reply } from './answers'
 import { now } from './clock'
 import { dropDialogDraft, firstShow, pruneDialogDrafts } from './drafts'
@@ -25,7 +24,7 @@ import { dialogKey, pendingDialogs } from './pending'
 const props = defineProps<TranscriptAfterProps>()
 
 const session = computed(() => (props.readonly || !props.tab ? '' : props.session || props.tab.session))
-const listed = computed(() => tabMeta(props.tab)?.dialogs)
+const listed = computed(() => props.tab?.snapshot?.meta?.dialogs)
 const dialogs = computed<Dialog[]>(() => pendingDialogs(session.value, listed.value, answered.value, now.value))
 const disabled = computed(() => connection.state !== 'open' || props.tab?.phase !== 'ready')
 
@@ -84,12 +83,9 @@ function introduce(list: Dialog[]) {
 watch(dialogs, (list) => void nextTick(() => introduce(list)), { immediate: true })
 onBeforeUnmount(() => cancelAnimationFrame(frame))
 
-const binders = new Map<string, (c: unknown) => void>()
-function bind(key: string) {
-  return binders.get(key) ?? remember(binders, key, (c: unknown) => {
-    if (c) cards.set(key, c as Card)
-    else cards.delete(key)
-  }, 64)
+function setCard(key: string, c: unknown) {
+  if (c) cards.set(key, c as Card)
+  else cards.delete(key)
 }
 
 const entries = computed(() => dialogs.value.map(dialog => ({
@@ -101,7 +97,7 @@ const entries = computed(() => dialogs.value.map(dialog => ({
   <div v-if="dialogs.length" data-testid="inline-dialogs">
     <component
       :is="input.dialog.questionnaire ? QuestionnaireDialog : ExtensionDialog"
-      v-for="input in entries" :key="input.draftKey" :ref="bind(input.draftKey)"
+      v-for="input in entries" :key="input.draftKey" :ref="(c) => setCard(input.draftKey, c)"
       v-bind="input" @answer="answer(input.dialog, $event)"
     />
   </div>

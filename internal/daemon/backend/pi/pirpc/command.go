@@ -82,7 +82,10 @@ func Commands() Command { return simple("get_commands") }
 // DialogReply is a one-way message, not a command awaiting an RPC reply.
 type DialogReply struct{ payload map[string]any }
 
-func (r DialogReply) Send(ctx context.Context, c *rpc.Client) error { return c.Send(ctx, r.payload) }
+func (r DialogReply) Send(ctx context.Context, c *rpc.Client, claim func() error) error {
+	return c.SendChecked(ctx, r.payload, claim)
+}
+
 func Answer(d proto.Dialog, v proto.DialogResponse) (DialogReply, error) {
 	cmd := map[string]any{"type": "extension_ui_response", "id": d.ID}
 	switch {

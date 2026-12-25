@@ -26,7 +26,6 @@ type Conn struct {
 	ws         *websocket.Conn
 	send, recv *noise.CipherState
 	limit      int64
-	writeBuf   []byte
 }
 
 // CloseNow interrupts both directions without a close handshake.
@@ -90,11 +89,7 @@ func (c *Conn) Write(ctx context.Context, kind websocket.MessageType, data []byt
 	if kind != websocket.MessageText || len(data) == 0 {
 		return fail(ctx, c.ws)
 	}
-	need := min(maxPart, len(data)) + overhead
-	if cap(c.writeBuf) < need {
-		c.writeBuf = make([]byte, need)
-	}
-	buf := c.writeBuf[:need]
+	buf := make([]byte, min(maxPart, len(data))+overhead)
 	for len(data) > 0 {
 		n := min(maxPart, len(data))
 		buf[0] = 0

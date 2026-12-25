@@ -14,22 +14,31 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-func TestMultiBackendPiBatchSpans(t *testing.T) {
+func TestMultiBackendPiSpans(t *testing.T) {
 	f := setup(t)
 	lines := []any{hdr(f.k.ID, f.cwd), rec("a", "", "a"), rec("b", "a", "b"), rec("c", "b", "c"), rec("other", "a", "sibling")}
 	write(t, f.file, lines...)
 	spans := []driver.Span{{Through: "a"}, {After: "a", Through: "c"}, {After: "a", Through: "other"}}
-	rows, e := driver.ReadSpans(t.Context(), f.d, f.k, spans)
-	require.That(t, e == nil && len(rows) == 3, rows, e)
-	for i := range rows {
-		spans[i].Fingerprint = rows[i].Fingerprint
+	for i := range spans {
+		h, e := f.d.ReadHistory(t.Context(), f.k, spans[i])
+		require.NoError(t, e)
+		spans[i].Fingerprint = h.Fingerprint
 	}
-	rich, e := f.d.ReadProjectedSpans(t.Context(), f.k, spans, session.SnapshotPreparation{})
-	require.That(t, e == nil && len(rich) == 3 && rich[1].Items[0].Text == "b" && rich[1].Items[1].Text == "c" && rich[2].Items[0].Text == "sibling", rich, e)
+	rich := make([]session.ProjectedSpan, len(spans))
+	for i, sp := range spans {
+		row, e := f.d.ReadProjectedSpan(t.Context(), f.k, sp, session.SnapshotPreparation{})
+		require.NoError(t, e)
+		rich[i] = row
+	}
+	require.That(t, rich[1].Items[0].Text == "b" && rich[1].Items[1].Text == "c" && rich[2].Items[0].Text == "sibling", rich)
 	lines[1] = rec("a", "", "edited ancestor")
 	write(t, f.file, lines...)
-	rows, e = f.d.ReadSpans(t.Context(), f.k, spans)
-	require.That(t, rows == nil && errors.Is(e, driver.ErrHistory), rows, e)
+	for _, sp := range spans {
+		_, e := f.d.ReadHistory(t.Context(), f.k, sp)
+		require.That(t, errors.Is(e, driver.ErrHistory), sp, e)
+		_, e = f.d.ReadProjectedSpan(t.Context(), f.k, sp, session.SnapshotPreparation{})
+		require.That(t, errors.Is(e, driver.ErrHistory), sp, e)
+	}
 }
 
 func TestMultiBackendPiIdleEvidence(t *testing.T) {
@@ -78,10 +87,56 @@ func TestPiPublicBranchForHandoff(t *testing.T) {
 func TestMultiBackendPiBoundedNativeCompaction(t *testing.T) {
 	f := setup(t)
 	write(t, f.file, hdr(f.k.ID, f.cwd), rec("a", "", "before"), json.RawMessage(`{"id":"c","parentId":"a","type":"compaction","summary":"summary"}`), json.RawMessage(`{"id":"m","parentId":"c","type":"custom","customType":"example.metrics","data":{"version":1,"compactionId":"c","estimated":true,"beforeTokens":80000,"afterTokens":24000}}`))
-	rows, err := f.d.ReadProjectedSpans(t.Context(), f.k, []driver.Span{{After: "a", Through: "c"}, {After: "a", Through: "m"}}, session.SnapshotPreparation{})
-	require.That(t, err == nil && len(rows) == 2 && len(rows[0].Items) == 1 && len(rows[1].Items) == 1, rows, err)
-	for _, row := range rows {
+	for _, sp := range []driver.Span{{After: "a", Through: "c"}, {After: "a", Through: "m"}} {
+		row, err := f.d.ReadProjectedSpan(t.Context(), f.k, sp, session.SnapshotPreparation{})
+		require.That(t, err == nil && len(row.Items) == 1, row, err)
 		item := row.Items[0]
 		require.That(t, item.Role == "system" && item.Text == "Context compacted — earlier messages retained\nsummary" && item.Compaction == nil, "private annotation altered native checkpoint", item)
 	}
+}
+
+func TestPiColdReadProjectedSpanModelFallback(t *testing.T) {
+	f := setup(t)
+	write(t, f.d.cfg.AgentDir+"/models.json", map[string]any{
+		"providers": map[string]any{
+			"acme": map[string]any{
+				"models": []any{
+					map[string]any{"id": "past-model", "name": "Past Display", "contextWindow": 200000},
+					map[string]any{"id": "explicit-model", "name": "Explicit Display", "contextWindow": 100000},
+				},
+			},
+		},
+	})
+
+	// 1) Active-branch assistant fallback model wins over inactive sibling and nested subagent assistant.
+	write(t, f.file,
+		hdr(f.k.ID, f.cwd),
+		rec("u1", "", "hello"),
+		json.RawMessage(`{"type":"message","id":"side","parentId":"u1","message":{"role":"assistant","provider":"acme","model":"wrong-branch","content":"side"}}`),
+		json.RawMessage(`{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","provider":"acme","model":"past-model","content":"answer","usage":{"input":1000,"output":200,"totalTokens":1200,"cost":{"total":0.1}}}}`),
+		json.RawMessage(`{"type":"message","id":"sub1","parentId":"a1","parentToolCallId":"tool-1","message":{"role":"assistant","provider":"acme","model":"subagent-env","content":"nested"}}`),
+		json.RawMessage(`{"type":"message","id":"sub2","parentId":"sub1","message":{"role":"assistant","parentToolCallId":"tool-1","provider":"acme","model":"subagent-msg","content":"nested"}}`),
+	)
+	whole := session.WholeRoutePreparation(f.k, nil)
+	got, err := f.d.ReadProjectedSpan(t.Context(), f.k, driver.Span{}, whole)
+	require.NoError(t, err)
+	require.That(t, got.Err == nil, got)
+	require.Thatf(t, got.Model.Provider == "acme" && got.Model.ID == "past-model" && got.Model.Name == "Past Display" && got.Model.ContextWindow == 200000, "unexpected fallback model: %+v", got.Model)
+	require.That(t, got.Stats.ContextWindow == 200000, got.Stats)
+
+	// TimelinePreparation must NOT inherit assistant fallback or local preview hints.
+	timelineRow, err := f.d.ReadProjectedSpan(t.Context(), f.k, driver.Span{}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, timelineRow.Model.ID == "" && timelineRow.Model.Provider == "" && timelineRow.Stats.ContextWindow == 0, timelineRow)
+
+	// 2) Explicit model_change overrides earlier assistant fallback model.
+	write(t, f.file,
+		hdr(f.k.ID, f.cwd),
+		rec("u1", "", "hello"),
+		json.RawMessage(`{"type":"message","id":"a1","parentId":"u1","message":{"role":"assistant","provider":"acme","model":"past-model","content":"answer"}}`),
+		json.RawMessage(`{"type":"model_change","id":"mc","parentId":"a1","provider":"acme","modelId":"explicit-model"}`),
+	)
+	got, err = f.d.ReadProjectedSpan(t.Context(), f.k, driver.Span{}, whole)
+	require.NoError(t, err)
+	require.Thatf(t, got.Model.Provider == "acme" && got.Model.ID == "explicit-model" && got.Model.Name == "Explicit Display" && got.Model.ContextWindow == 100000, "explicit model_change not applied: %+v", got.Model)
 }

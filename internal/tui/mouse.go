@@ -47,10 +47,11 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 	if cmd, handled := m.tooltipClick(v.X, v.Y); handled {
 		return cmd
 	}
-	// The daemon menu anchored above the sidebar footer covers the sidebar:
-	// clicks never reach the rows under it, and any click outside closes it.
-	if p := m.top(); p != nil && l.popup.screen {
-		return m.popupClick(p, l.popup, v.X, v.Y)
+	if p := m.top(); p != nil {
+		if l.popup.screen {
+			return m.popupClick(p, l.popup, v.X, v.Y)
+		}
+		return m.popupClick(p, l.popup, x, y)
 	}
 	// Dividers come before the panes they border (panel_resize.go).
 	if m.beginResize(v) {
@@ -60,11 +61,7 @@ func (m *Model) click(v tea.Mouse) tea.Cmd {
 		return m.clickPluginButton(btn)
 	}
 	if l.fullSide || m.inSide(v.X) {
-		m.modals = nil
 		return m.sidebarClick(v.X, v.Y)
-	}
-	if p := m.top(); p != nil {
-		return m.popupClick(p, l.popup, x, y)
 	}
 	if cmd, ok := m.inspectorClick(v); ok {
 		return cmd

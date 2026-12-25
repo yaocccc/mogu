@@ -80,10 +80,14 @@ export async function launch() {
 export function browserFixture(prepare) {
   let browser, server, paired
   before(async () => {
-    if (prepare) await prepare()
-    server = await serve()
-    browser = await launch()
-    const { credential, deviceId } = await pairDevice('e2e')
+    const [, , { credential, deviceId }] = await Promise.all([
+      serve().then(s => (server = s)),
+      launch().then(b => (browser = b)),
+      (async () => {
+        if (prepare) await prepare()
+        return pairDevice('e2e')
+      })(),
+    ])
     paired = { url: env.url, credential, deviceId }
   })
   after(async () => {
@@ -96,7 +100,7 @@ export function browserFixture(prepare) {
   return {
     get browser() { return browser },
     get base() { return server.base },
-    open: (viewport, opts) => open(browser, server.base, viewport, opts?.onWire || opts?.pair ? opts : { ...opts, paired }),
+    open: (viewport, opts) => open(browser, server.base, viewport, opts?.onWire || opts?.pair ? opts : { ...opts, paired: opts?.paired ?? paired }),
   }
 }
 
@@ -402,10 +406,11 @@ export async function send(page, text) {
   await input.press('Enter')
 }
 
-/** sendSettled sends a message and waits for the fixture reply. */
+/** sendSettled sends a message and waits for the new fixture reply. */
 export async function sendSettled(page, text) {
+  const before = await page.getByText('Fixture prompt completed').count()
   await send(page, text)
-  await page.getByText('Fixture prompt completed').first().waitFor({ timeout: 15000 })
+  await page.getByText('Fixture prompt completed').nth(before).waitFor({ timeout: 15000 })
 }
 
 /** newLiveSession sends a first turn in a new session and returns its handle, as seen by the wire client. */
@@ -565,8 +570,8 @@ export async function startDaemon(name) {
   writeFileSync(join(root,'agent','models.json'), JSON.stringify({providers:{test:{models:[{id:'fixture-model'}, {id:'fixture-second'}]}}}), {mode:0o600})
   const child = spawn(join(sandbox, 'mogud'), ['--listen', '127.0.0.1:0', '--backend-bin', `pi=${join(source, 'tests/fake_rpc.py')}`, '--no-plan-usage'], {
     cwd: join(root, 'proj'),
-    // Its own token: MOGU_TOKEN (the first daemon's, for the tests) is not passed on.
-    env: { ...withoutKeys(process.env, ['MOGU_TOKEN', 'MOGU_URL']), HOME: join(root, 'home'), MOGU_STATE_DIR: join(root, 'state'), PI_CODING_AGENT_DIR: join(root, 'agent'), MOGU_TEST_DIR: root },
+    // Its own token/socket/PID: primary daemon env vars are not passed on.
+    env: { ...withoutKeys(process.env, ['MOGU_TOKEN', 'MOGU_URL', 'MOGU_SOCKET', 'MOGU_DAEMON_PID']), HOME: join(root, 'home'), MOGU_STATE_DIR: join(root, 'state'), PI_CODING_AGENT_DIR: join(root, 'agent'), MOGU_TEST_DIR: root },
     stdio: ['ignore', openSync(join(root, 'daemon.out'), 'a'), openSync(join(root, 'daemon.err'), 'a')],
   })
   const kill = () => {
@@ -600,8 +605,11 @@ export async function startDaemon(name) {
     async stop() {
       if (child.exitCode !== null || child.signalCode !== null) return
       await new Promise(resolve => {
-        // A losing timeout must not keep the Node test process alive for 10s.
-        const timer = setTimeout(resolve, 10000)
+        // Escalate to SIGKILL on timeout so a stuck secondary daemon cannot linger.
+        const timer = setTimeout(() => {
+          try { child.kill('SIGKILL') } catch { /* gone */ }
+          resolve()
+        }, 10000)
         child.once('exit', () => {
           clearTimeout(timer)
           resolve()

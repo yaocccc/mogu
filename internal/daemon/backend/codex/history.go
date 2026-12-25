@@ -47,17 +47,6 @@ type paginatedHistory struct {
 	bytes int
 }
 
-// borrowItems records the wire size of a turn's items array without copying
-// its bytes; the caller unmarshals raw only when materializing full turns.
-type borrowItems struct {
-	raw []byte
-}
-
-func (b *borrowItems) UnmarshalJSON(raw []byte) error {
-	b.raw = raw
-	return nil
-}
-
 // Native pagination has no snapshot token. Compare the ordered turn and
 // item records, including unknown fields, independently of page breaks.
 // Only the first pass materializes the history.
@@ -85,7 +74,7 @@ func hydrate(ctx context.Context, c *rpc.Client, k driver.NativeKey, out *pagina
 		var head struct {
 			ID, Status string
 			ItemsView  json.RawMessage
-			Items      borrowItems
+			Items      json.RawMessage
 			Error      *struct{ Message string }
 		}
 		if json.Unmarshal(raw, &head) != nil || !valid(head.ID) {
@@ -99,7 +88,7 @@ func hydrate(ctx context.Context, c *rpc.Client, k driver.NativeKey, out *pagina
 		if out != nil {
 			turn = native.Turn{ID: head.ID, Status: head.Status, ItemsView: head.ItemsView, Error: head.Error}
 			if itemsView == "" || itemsView == "full" {
-				if len(head.Items.raw) > 0 && json.Unmarshal(head.Items.raw, &turn.Items) != nil {
+				if len(head.Items) > 0 && json.Unmarshal(head.Items, &turn.Items) != nil {
 					return driver.ErrHistory
 				}
 			}
@@ -108,8 +97,8 @@ func hydrate(ctx context.Context, c *rpc.Client, k driver.NativeKey, out *pagina
 		if itemsView != "" && itemsView != "full" {
 			// Replace the summary array in the byte budget as well as in
 			// the projection. The two transfers have separate upper bounds.
-			size += len("full") - len(itemsView) + len("[]") - len(head.Items.raw)
-			if len(head.Items.raw) == 0 {
+			size += len("full") - len(itemsView) + len("[]") - len(head.Items)
+			if len(head.Items) == 0 {
 				size += len(`,"items":`)
 			}
 			turn.Items = []json.RawMessage{}
@@ -229,34 +218,25 @@ func (h thread) displaySettings(p *session.ProjectedSpan) {
 	}
 }
 
-func (d *Driver) ReadProjectedSpans(ctx context.Context, k driver.NativeKey, spans []driver.Span, _ session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
+func (d *Driver) ReadProjectedSpan(ctx context.Context, k driver.NativeKey, p driver.Span, _ session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	s, e := d.read(ctx, k)
 	if e != nil {
-		return nil, e
+		return session.ProjectedSpan{}, e
 	}
-	out := make([]session.ProjectedSpan, len(spans))
-	for i, p := range spans {
-		out[i], e = s.projection.Project(p)
-		if e != nil {
-			out[i] = session.ProjectedSpan{Err: e}
-		} else {
-			out[i].History.CWD = s.header.Cwd
-			if p.Through == "" {
-				s.header.displaySettings(&out[i])
-			}
-		}
+	row, e := s.projection.Project(p)
+	if e != nil {
+		return session.ProjectedSpan{}, e
 	}
-	return out, nil
-}
-func (d *Driver) ReadSpans(ctx context.Context, k driver.NativeKey, spans []driver.Span) ([]driver.History, error) {
-	return session.Histories(d.ReadProjectedSpans(ctx, k, spans, session.TimelinePreparation()))
+	row.History.CWD = s.header.Cwd
+	if p.Through == "" {
+		s.header.displaySettings(&row)
+	}
+	return row, nil
 }
 func (d *Driver) ReadHistory(ctx context.Context, k driver.NativeKey, p driver.Span) (driver.History, error) {
-	out, e := d.ReadSpans(ctx, k, []driver.Span{p})
+	row, e := d.ReadProjectedSpan(ctx, k, p, session.TimelinePreparation())
 	if e != nil {
 		return driver.History{}, e
 	}
-	return out[0], nil
+	return row.History, nil
 }
-
-var _ driver.SpanReader = (*Driver)(nil)

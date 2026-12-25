@@ -2,7 +2,7 @@ import { mount, shallowMount } from '@vue/test-utils'
 import { language } from '@/lib/i18n'
 import { markRaw, nextTick } from 'vue'
 import { expect, it, vi } from 'vitest'
-import TranscriptView, { layoutTranscript } from '@/features/transcript/TranscriptView.vue'
+import TranscriptView from '@/features/transcript/TranscriptView.vue'
 import TurnView from '@/features/transcript/TurnView.vue'
 import { buildBlocks } from '@/features/transcript/blocks'
 import type { Item } from '@/protocol/types'
@@ -23,7 +23,7 @@ it('matches full layout across streaming, regrouping and window changes', () => 
   }
   let items: Item[] = [{ id: 'u', role: 'user' }, { id: 'a', role: 'assistant' }]
   const opts = { thinking: true, itemBase: 40 }
-  let layout = layoutTranscript(items, undefined, opts)
+  let layout = buildBlocks(items, undefined, opts)
   for (let step = 0; step < 500; step++) {
     if (random(2)) items = items.slice()
     const action = random(12)
@@ -36,49 +36,20 @@ it('matches full layout across streaming, regrouping and window changes', () => 
     else if (action === 8) items[items.length - 1] = item()
     else items[items.length - 1] = { ...items.at(-1)!, text: 'delta ' + step }
 
-    layout = layoutTranscript(items, layout, opts)
-    const { blocks, thinking } = layout
-    expect({ blocks, thinking }, `step ${step}`).toStrictEqual(buildBlocks(items, undefined, opts))
+    layout = buildBlocks(items, layout, opts)
+    expect(layout, `step ${step}`).toStrictEqual(buildBlocks(items, undefined, opts))
   }
 })
 
 it('preserves a tool run when a hidden thought in the middle changes', () => {
   const opts = { thinking: false, itemBase: 12 }
   const items = [{ id: 'a', role: 'tool' }, { id: 'b', role: 'thinking', text: 'draft' }, { id: 'c', role: 'tool' }]
-  const first = layoutTranscript(items, undefined, opts)
+  const first = buildBlocks(items, undefined, opts)
   items[1] = { ...items[1], text: 'updated' }
   const before = first.blocks[0]
-  const after = layoutTranscript(items, first, opts).blocks[0]
+  const after = buildBlocks(items, first, opts).blocks[0]
   if (before.kind !== 'turn' || after.kind !== 'turn') throw new Error('expected turn')
   expect(after.parts[0]).toBe(before.parts[0])
-})
-
-it('does not regroup the stable prefix or replace unchanged parts on a streaming tail', () => {
-  const text = vi.fn(() => 'cached Markdown')
-  const items: Item[] = [
-    { id: 'reply', role: 'assistant', get text() { return text() } },
-    { id: 'call', role: 'tool' },
-    { id: 'last', role: 'assistant', thinking: 'plan', text: 'writing', running: true },
-  ]
-  const opts = { thinking: true, itemBase: 4 }
-  const previous = layoutTranscript(items, undefined, opts)
-  const old = previous.blocks[0]
-  text.mockClear()
-  items[2] = { ...items[2], text: 'writing more' }
-  const next = layoutTranscript(items, previous, opts)
-  expect(text).not.toHaveBeenCalled()
-  const turn = next.blocks[0]
-  if (old.kind !== 'turn' || turn.kind !== 'turn') throw new Error('expected turn')
-  expect(turn.parts.map(p => p.kind)).toEqual(['text', 'tools', 'thinking', 'text'])
-  for (let i = 0; i < 3; i++) expect(turn.parts[i]).toBe(old.parts[i])
-  expect(turn.parts[3]).not.toBe(old.parts[3])
-  expect(old.items[2].text).toBe('writing')
-
-  // A deferred boundary can split the turn and rejoin it on materialization.
-  const deferred = layoutTranscript([...items.slice(0, 2), { ...items[2], deferredBytes: 123 }], next, opts)
-  const restored = layoutTranscript(items, deferred, opts)
-  expect(text).not.toHaveBeenCalled()
-  expect(restored.blocks).toStrictEqual(buildBlocks(items, undefined, opts).blocks)
 })
 
 it('matches a fresh render as deferred rows move, translate and gain earlier rows', async () => {
@@ -141,6 +112,36 @@ it('renders replacements in the same raw array and updates adjacent row spacing'
     expect(turn().beforeBoundary).toBe(true)
   } finally {
     view.unmount()
+    sessions.tabs = []
+    sessions.activeId = ''
+  }
+})
+
+it('useHistory skips forced scroller layout measurement when no older pages or stubs exist', async () => {
+  let rafCb: FrameRequestCallback | undefined
+  const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => { rafCb = cb; return 1 })
+  const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+  const items: Item[] = [{ id: 'u1', role: 'user', text: 'hi' }, { id: 'a1', role: 'assistant', text: 'hello' }]
+  sessions.tabs = [{ id: 't-hist', session: 's-hist', phase: 'ready', snapshot: markRaw(snapshot('s-hist', 1, items)) } as Tab]
+  sessions.activeId = 't-hist'
+  const view = mount(TranscriptView, {
+    props: { items, session: 's-hist' },
+    global: { stubs: { TurnView: true, UserMessage: true, HistoryControl: true, QueuedMessages: true, Region: true } },
+  })
+  try {
+    const scroller = view.get('[data-testid="transcript"]').element as HTMLElement
+    const rectSpy = vi.spyOn(scroller, 'getBoundingClientRect')
+    const nextItems = markRaw([items[0], { id: 'a1', role: 'assistant', text: 'hello world' }])
+    sessions.tabs[0].snapshot = markRaw(snapshot('s-hist', 2, nextItems))
+    await view.setProps({ items: nextItems })
+    await nextTick()
+    rectSpy.mockClear()
+    if (rafCb) rafCb(16)
+    expect(rectSpy).not.toHaveBeenCalled()
+  } finally {
+    view.unmount()
+    raf.mockRestore()
+    caf.mockRestore()
     sessions.tabs = []
     sessions.activeId = ''
   }

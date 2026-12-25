@@ -25,7 +25,7 @@ var fixtureImports = map[string][]string{
 
 func isTestSource(path string) bool {
 	switch path {
-	case "cmd/mogud/testdata/native-wire.go", "tests/multi-backend/bench/main.go", "tests/multi-backend/rollback-probe.go":
+	case "cmd/mogud/testdata/native-wire.go", "tests/multi-backend/rollback-probe.go":
 		return true
 	}
 	return strings.HasSuffix(path, "_test.go")
@@ -40,7 +40,7 @@ func backendNames(t *testing.T, root fs.FS) *regexp.Regexp {
 	if err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"openai", "claude", "anthropic", "gemini", "openrouter", "deepseek", "mistral", "gpt", "google"}
+	names := []string{"openai", "claude", "anthropic", "gemini", "openrouter", "deepseek", "mistral", "gpt", "google", "antigravity"}
 	for _, file := range files {
 		name := file.Name()
 		kind, ok := strings.CutSuffix(name, ".go")
@@ -166,7 +166,6 @@ func TestBackendBoundaryGuard(t *testing.T) {
 		{"internal/daemon/wire_assembly_test.go", imp("backend/future"), "backend/future"},
 		{"internal/daemon/session/activity_assembly_test.go", imp("backend/pi"), "backend/pi"},
 		{"cmd/mogud/testdata/native-wire.go", imp("backend/codex"), "backend/codex"},
-		{"tests/multi-backend/bench/main.go", `const name = "pi"`, ""},
 		{"internal/tui/ui_test.go", `const name = "pi"`, ""},
 		{"internal/tui/ui.go", "import alias `example.org/google/pi` // codex", ""},
 		{"internal/tui/ui.go", `const text = "ping copying api gpt4 2pi"`, ""},
@@ -182,6 +181,7 @@ func TestBackendBoundaryGuard(t *testing.T) {
 		{"ui.go", `var text = "deepseek"`, `"deepseek"`},
 		{"ui.go", `var text = "mistral"`, `"mistral"`},
 		{"ui.go", `var text = "google"`, `"google"`},
+		{"ui.go", `var text = "antigravity"`, `"antigravity"`},
 		{"ui.go", "var re = regexp.MustCompile(`\\bcodex\\b`)", `"codex"`},
 		{"ui.go", "var re = regexp.MustCompile(`\\\\bcodex\\b|\\bping\\b`)", ""},
 		{"ui.go", `func match(kind string) bool { return kind == "quartz" }`, `"quartz"`},

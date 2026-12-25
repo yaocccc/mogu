@@ -1,8 +1,33 @@
 import MarkdownIt from 'markdown-it'
 import type { Env, MarkdownIt as MarkdownItInstance, RendererRule, StateCore } from 'markdown-it'
 import DOMPurify from 'dompurify'
-import hljs from 'highlight.js/lib/common'
+import hljs from 'highlight.js/lib/core'
+import bash from 'highlight.js/lib/languages/bash'
+import css from 'highlight.js/lib/languages/css'
+import diff from 'highlight.js/lib/languages/diff'
+import go from 'highlight.js/lib/languages/go'
+import ini from 'highlight.js/lib/languages/ini'
+import javascript from 'highlight.js/lib/languages/javascript'
+import json from 'highlight.js/lib/languages/json'
+import markdownLang from 'highlight.js/lib/languages/markdown'
+import plaintext from 'highlight.js/lib/languages/plaintext'
+import python from 'highlight.js/lib/languages/python'
+import shell from 'highlight.js/lib/languages/shell'
+import typescript from 'highlight.js/lib/languages/typescript'
+import xml from 'highlight.js/lib/languages/xml'
+import yaml from 'highlight.js/lib/languages/yaml'
 import { installFileLinks } from './fileLinks'
+
+// Register the lean high-frequency languages eagerly; heavier/rarer grammars
+// load on demand through src/lib/highlight.ts.
+for (const [name, lang] of [
+  ['bash', bash], ['css', css], ['diff', diff], ['go', go], ['ini', ini],
+  ['javascript', javascript], ['json', json], ['markdown', markdownLang],
+  ['plaintext', plaintext], ['python', python], ['shell', shell],
+  ['typescript', typescript], ['xml', xml], ['yaml', yaml],
+] as const) {
+  if (!hljs.getLanguage(name)) hljs.registerLanguage(name, lang)
+}
 
 /**
  * The only path from untrusted Markdown (model replies, tool text) to HTML.

@@ -2,6 +2,8 @@
 
 [English](agy-implementation.md) · [设计、证据和能力矩阵](agy-backend.zh-CN.md) · [接入检查单](../backends.zh-CN.md#新增后端检查单) · [验证策略](../testing.zh-CN.md#验证策略)
 
+> **状态（首版已实现）：** 阶段 P0–P3 已完成并通过 `internal/daemon/backend/agy.go` 注册（含自动发现、只读 SQLite 历史、冷标题与可选 `PreToolUse` 工具开关；详见[后端接入指南](../backends.zh-CN.md)与[配置与运维](../configuration.zh-CN.md#选择后端)）。关口 M（Mogu MCP `ask_question` 注入）仍保持关闭，待实机验收项追踪于[遗留问题与验收条件](../testing.zh-CN.md#遗留问题与验收条件)。下文保留原始实施与验收规范。
+
 **状态：提案，不是实施授权。** 当前交付只有文档。下一项有价值的工作是回答三个问题：如何冷读、如何在新建前选择模型、如何证明一次输入的接收和结束。即使假进程能完整演示聊天，也不能据此启用真实驱动。以下阶段按依赖推进，不要求先把所有可选功能做完。
 
 ## 发布边界

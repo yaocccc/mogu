@@ -74,7 +74,7 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 			}
 		}
 	}
-	before := h.captureSnapshot()
+	before := h.snapshot
 	h.itemSize(0)
 	for step := range 2 {
 		next := slices.Clone(h.snapshot.Items)
@@ -84,7 +84,7 @@ func TestToolDisplayMixedPeerDeltas(t *testing.T) {
 			next[0].Details = json.RawMessage(`{"title":"Updated","echo":true}`)
 		}
 		patch := proto.Patch{Revision: h.snapshot.Revision + 1}
-		diffItems(&patch, h.snapshot.Items, next, nil)
+		diffItems(&patch, h.snapshot.Items, next)
 		h.publishTestWindow(patch, next)
 		for p, enabled := range readers {
 			got := receiveWindowPatch(t, p)
@@ -161,7 +161,6 @@ func TestToolDisplayDeferredIdentity(t *testing.T) {
 		for _, text := range []string{strings.Repeat("x", 4000), strings.Repeat("<", 100<<10)} {
 			v := view.Item{ID: tc.id, ToolID: tc.toolID, ToolName: "inspect", Role: "tool", Running: tc.running, Details: json.RawMessage(`{"title":"T"}`), Text: text}
 			h.snapshot = proto.Snapshot{Revision: 1, Items: []view.Item{v}}
-			h.itemSizes = nil
 			w := &transcriptWindow{budget: minHistoryBytes, toolDisplay: tc.enabled}
 			full := v
 			if tc.enabled {

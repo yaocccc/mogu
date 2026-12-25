@@ -1,13 +1,9 @@
-<script lang="ts">
-export { layoutTranscript } from './blocks'
-</script>
-
 <script setup lang="ts">
-import { layoutTranscript, type Block, type TranscriptLayout } from './blocks'
+import { buildBlocks, type Block, type BlockLayout } from './blocks'
 import { narrow } from '@/lib/media'
 import { computed, watch } from 'vue'
 import { COLUMN_CLASS, type TranscriptProps } from '@/ext'
-import { activeTab, sessionViewport, tabBySession, tabMeta } from '@/stores/sessions'
+import { activeTab, sessionViewport, tabBySession } from '@/stores/sessions'
 import { useHistory, useLiveTail } from './history'
 import { useViewport } from './viewport'
 import HistoryControl from './HistoryControl.vue'
@@ -35,7 +31,7 @@ import QueuedMessages from './QueuedMessages.vue'
 const props = withDefaults(defineProps<TranscriptProps>(), { readonly: false, session: '' })
 
 const tab = computed(() => (props.readonly ? null : (tabBySession(props.session) ?? (props.session ? null : activeTab.value))))
-const meta = computed(() => tabMeta(tab.value))
+const meta = computed(() => tab.value?.snapshot?.meta)
 const pending = computed(() => tab.value?.firstEcho?.text ?? tab.value?.pending ?? '')
 
 // ---- layout ----
@@ -43,10 +39,10 @@ const pending = computed(() => tab.value?.firstEcho?.text ?? tab.value?.pending 
 // A new snapshot can carry replacements in the same raw items array.
 const transcript = computed(() => ({ items: props.items ?? [], itemBase: tab.value?.snapshot?.itemBase ?? 0 }))
 const refreshing = useLiveTail(tab, transcript)
-const layout = computed<TranscriptLayout>((previous) => {
+const layout = computed<BlockLayout>((previous) => {
   const { items, itemBase } = transcript.value
   const visible = refreshing.value ? [...items.slice(0, -1), refreshing.value.item] : items
-  return layoutTranscript(visible, previous, { thinking: ui.showThinking, itemBase })
+  return buildBlocks(visible, previous, { thinking: ui.showThinking, itemBase })
 })
 const blocks = computed(() => layout.value.blocks)
 
@@ -59,7 +55,8 @@ const hasPending = computed(() => !!(pending.value || tab.value?.firstEcho?.imag
 
 // ---- run stats ----
 
-const statsKey = computed(() => (tab.value ? tab.value.file || tab.value.session : ''))
+const statsKey = computed(() => (tab.value ? tab.value.logicalId || tab.value.file || tab.value.session : ''))
+const systemScope = computed(() => (tab.value ? (tab.value.logicalId || tab.value.file || tab.value.id) : props.session) + '\0')
 const runStats = computed(() => !narrow.value && statsKey.value ? runStatsFor(statsKey.value) : undefined)
 watch(
   [statsKey, () => meta.value?.working, () => props.items],
@@ -71,26 +68,6 @@ watch(
 const LIVE_TAIL = 30
 function lazyClass(i: number): string {
   return i < blocks.value.length - LIVE_TAIL ? 'mg-lazy' : ''
-}
-
-// History controls watch their own loading state inside memoized rows.
-// Keep runStats scoped to turns and hasPending scoped to the final turn row
-// so sending/echoing a prompt does not invalidate every earlier row.
-const rowContext = computed(() => [tab.value, props.session, props.readonly])
-function rowMemo(block: Block, i: number) {
-  const rows = blocks.value
-  const lazy = i < rows.length - LIVE_TAIL
-  const isTurn = block.kind === 'turn'
-  const tailPending = isTurn && i === rows.length - 1 && hasPending.value
-  return [
-    block,
-    rows[i - 1]?.kind,
-    rows[i + 1]?.kind,
-    lazy,
-    rowContext.value,
-    isTurn ? runStats.value : undefined,
-    tailPending,
-  ]
 }
 
 // ---- scrolling ----
@@ -131,7 +108,7 @@ const measureSoon = useHistory(tab, scroller, following)
         <div data-testid="transcript-column">
         <HistoryControl v-if="transcript.itemBase > 0 && tab" :tab="tab" />
         <div
-          v-for="(block, i) in blocks" :key="block.key" v-memo="rowMemo(block, i)"
+          v-for="(block, i) in blocks" :key="block.key"
           class="mg-row" :class="[lazyClass(i), block.kind === 'deferred' && 'mg-history-stub']"
           :data-history-block="block.key" :data-item-index="block.index"
           :data-history-index="block.kind === 'deferred' ? block.index : undefined"
@@ -143,7 +120,7 @@ const measureSoon = useHistory(tab, scroller, following)
             :before-boundary="isBoundary(blocks[i + 1]) || (i === blocks.length - 1 && hasPending)"
             :class="isBoundary(blocks[i - 1]) && '[&>*:first-child]:mt-0'"
           />
-          <SystemView v-else-if="block.kind === 'system'" :key="tab?.id || session" :block="block" :class="blocks[i - 1]?.kind !== 'turn' && !isBoundary(blocks[i - 1]) && 'mt-6'" />
+          <SystemView v-else-if="block.kind === 'system'" :key="tab?.id || session" :block="block" :scope="systemScope" :class="blocks[i - 1]?.kind !== 'turn' && !isBoundary(blocks[i - 1]) && 'mt-6'" />
           <OtherView v-else :block="block" />
         </div>
         <!-- Keep the refresh in the normal viewport-driven chunk queue without a visible skeleton. -->

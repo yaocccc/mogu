@@ -1,6 +1,8 @@
 # 06 · 重新评估第三方后端接入
 
-[English](06-third-backend-evaluation.md) · **暂停，等待明确授权** · [05 执行契约](05-backend-contract.zh-CN.md) 完成不代表自动启动本项。
+[English](06-third-backend-evaluation.md) · **Antigravity CLI 首版已实现；关口 M 与待实机验收项持续追踪** · 见[后端接入指南](../docs/backends.zh-CN.md)与[遗留问题与验收条件](../docs/testing.zh-CN.md#遗留问题与验收条件)。
+
+> **状态：** Antigravity CLI（`agy acp`）首版现已作为同级后端（`internal/daemon/backend/agy.go`）接入 `driver.Driver`。关口 M（保持 `mcpServers: []`、不调用 `IssueMCP`）仍维持关闭，其余待实机验收项追踪于[遗留问题与验收条件](../docs/testing.zh-CN.md#遗留问题与验收条件)。下方清单保留为实现前的历史评估说明（亦可用于后续新第三方后端评估）。
 
 ## 目标与范围
 

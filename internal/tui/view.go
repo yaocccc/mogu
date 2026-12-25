@@ -389,7 +389,7 @@ func (m *Model) placePopup(rows []string, p *popup, w, h, avail int) ([]string, 
 	g.y = max(0, avail-g.h)
 	if p.tag == "sessionActions" {
 		g.x = max(0, min(m.lay.sessionActions.x, w-g.w))
-		g.y = min(1, h-g.h)
+		g.y = max(0, min(1, h-g.h))
 	} else if p.tag == "setting" || p.panel != nil {
 		g.y /= 2 // center the panel above the editor
 	}
@@ -438,22 +438,19 @@ func (m *Model) transcript(t *tab, w, h int) []string {
 	// reflows on release (panel_resize.go).
 	frozen := (m.freezing(selTranscript, t.id) && t.docWidth == w) || (m.resizing() && t.docWidth > 0)
 	timerChanged := t.doc.LiveSecond != 0 && t.doc.LiveSecond != time.Now().Unix()
-	if (t.needsLayout() || t.docWidth != w || timerChanged) && !frozen {
+	if (t.dirty || t.docWidth != w || timerChanged) && !frozen {
 		// The current model does not identify the author of a historical item.
 		t.capture(t.doc)
-		items, unchanged := m.historyDisplayItems(t)
-		t.reconcileBlocks(items, unchanged)
-		if t.dirty {
-			unchanged = 0
-		}
-		t.cache.Update(&t.doc, items, m.opts.Theme, render.Options{
+		items := m.historyDisplayItems(t)
+		t.reconcileBlocks(items)
+		t.doc = t.cache.Transcript(items, m.opts.Theme, render.Options{
 			Width: w, MessageCount: meta.MessageCount, ToolViews: t.ready && m.conn != nil,
 			AssistantStats:   t.assistantStats,
 			ShowToolActivity: meta.Busy && !meta.Compacting, ShowThinking: t.thinking, ExpandTools: t.expanded, Expanded: t.folds,
-		}, unchanged)
+		})
 		t.indexHistoryMarkers()
 		t.docWidth = w
-		t.dirty, t.patched = false, false
+		t.dirty = false
 	}
 	m.adoptRows(selTranscript, t.doc.DocumentRows)
 	t.position(t.doc, t.transcriptLines(), h)

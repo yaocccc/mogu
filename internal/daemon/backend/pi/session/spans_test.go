@@ -1,7 +1,6 @@
 package session
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -30,10 +29,9 @@ func TestNestedMessageSpans(t *testing.T) {
 {"type":"message","id":"child","parentId":"top","message":{"role":"toolResult","parentToolCallId":"parent","toolCallId":"read","toolName":"read","content":"private"}}
 {"type":"message","id":"nested","parentId":"child","parentToolCallId":"parent","message":{"role":"assistant","content":"private"}}
 {"type":"message","id":"tail","parentId":"nested","message":{"role":"assistant","content":"done"}}`
-	var s State
 	header := Header{Type: "session", ID: "fixture", Cwd: "/fixture"}
 	spans := []driver.Span{{}, {After: "top", Through: "nested"}}
-	rows, err := s.SnapshotPreparation().PrepareSpans(t.Context(), header, "", strings.NewReader(body), spans, SpanOptions{Rich: true})
+	rows, err := (SnapshotPreparation{}).PrepareSpans(t.Context(), header, "", strings.NewReader(body), spans, SpanOptions{Rich: true})
 	require.NoError(t, err)
 	full, hidden := rows[0], rows[1]
 	require.That(t, full.MessageCount == 4 && slices.Equal(full.ItemEntries, []string{"top", "tail"}) &&
@@ -44,24 +42,17 @@ func TestNestedMessageSpans(t *testing.T) {
 }
 
 func TestMultiBackendPiProjectionSpans(t *testing.T) {
-	var state State
-	state.Apply(json.RawMessage(`{"type":"message_end","message":{"role":"user","content":"repeat","timestamp":1}}`))
-	alias := state.live[0].id
-	require.NoError(t, state.LoadEntries(json.RawMessage(`{"entries":[`+strings.Join(historyLines, ",")+`],"leafId":"repeat"}`)))
-	if state.leaf != "repeat" {
-		t.Fatal(state.leaf)
-	}
 	header := Header{Type: "session", ID: "fixture", Cwd: "/fixture"}
 	seen := map[string]int{}
 	spans := []driver.Span{{Through: "cut"}, {After: "cut", Through: "compact"}, {After: "compact", Through: "repeat"}}
 	body := strings.Join(historyLines, "\n")
-	rows, err := state.SnapshotPreparation().PrepareSpans(t.Context(), header, "", strings.NewReader(body), spans, SpanOptions{Rich: true, Verify: func(id string, _ []byte) error { seen[id]++; return nil }})
+	rows, err := (SnapshotPreparation{}).PrepareSpans(t.Context(), header, "", strings.NewReader(body), spans, SpanOptions{Rich: true, Verify: func(id string, _ []byte) error { seen[id]++; return nil }})
 	require.That(t, err == nil && len(rows) == 3, err)
 	require.That(t, len(seen) == len(historyLines), seen)
 	for _, n := range seen {
 		require.That(t, n == 1, "scanned twice", seen)
 	}
-	require.That(t, rows[0].Items[0].ID == alias+"/0" && rows[2].Items[0].ID != alias+"/0" && rows[2].Items[0].Text == "repeat", "dedup used text or lost fork alias")
+	require.That(t, rows[0].Items[0].ID == "before/0" && rows[2].Items[0].ID == "repeat/0" && rows[2].Items[0].Text == "repeat", "dedup used text or wrong entry IDs")
 	r := rows[1]
 	require.Thatf(t, slices.Equal(r.ItemEntries, []string{"image", "answer", "answer", "result", "compact"}) && r.MessageCount == 4, "owners=%v count=%d", r.ItemEntries, r.MessageCount)
 	require.That(t, r.Items[0].Images[0].Data == "fixture-image" && r.Items[1].Thinking == "fixture-reasoning" && r.Items[2].Text == "answer-text" && r.Items[3].Text == "tool-output" && r.Items[3].ToolID == "call-1" && string(r.Items[3].Arguments) == `{"path":"example"}` && string(r.Items[3].Details) == `{"ok":true}` && strings.Contains(r.Items[4].Text, "fixture summary"), "rich display lost data")

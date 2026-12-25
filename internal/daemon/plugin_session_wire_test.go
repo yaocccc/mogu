@@ -179,6 +179,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	e.submitCompleted(t, cold.Session, e.pi, "next", "LIVE_PRIVATE")
 	live := e.w.until(cold.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.MessageCount == cold.MessageCount+2 &&
+			s.Meta.Actions.Commands && s.Meta.Actions.Compact &&
 			e.s.SessionRefreshIdle(cold.Session) && contextRefreshReplies(t, e, 1)
 	}).Meta
 	check(live, proto.PhaseLive, "4")
@@ -194,9 +195,15 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	e.w.call(proto.MethodSessionResumePending, proto.SessionRef{Session: live.Session}, nil)
 
 	// The native run started, but no display delta or history proof exists yet.
+	// writeBound invalidates delivery evidence before fencing Pi settings, so
+	// wait for both agent_start (Working.Active) and the async presentation
+	// reload (Actions.Fork + next intent) to publish before /context captures
+	// the snapshot twice.
 	e.submit(live.Session, e.pi, "held", "/controller-hold", "accepted")
-	held := e.w.snapshot(live.Session).Meta
-	require.That(t, held.Busy && held.MessageCount == live.MessageCount, held)
+	held := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
+		return s.Meta.Busy && s.Meta.Working.Active && s.Meta.MessageCount == live.MessageCount &&
+			s.Meta.Actions.Fork && slices.Contains(s.Meta.Intents, "next")
+	}).Meta
 	tabs := sessionContextTabs(t, e, held, "secondary_list", "Recorded context estimates")
 	require.That(t, strings.HasPrefix(tabs[0].Blocks[3].Spans[0].Text, "Partial"), tabs)
 
@@ -205,6 +212,7 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	e.await(t, "held", "completed")
 	settled := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.Busy && s.Meta.MessageCount == live.MessageCount+2 &&
+			s.Meta.Actions.Commands && s.Meta.Actions.Compact &&
 			e.s.SessionRefreshIdle(live.Session) && contextRefreshReplies(t, e, 1)
 	}).Meta
 	check(settled, proto.PhaseLive, "8")
@@ -215,9 +223,13 @@ func TestPluginSessionSecondaryPiWire(t *testing.T) {
 	appendNativeFixture(t, path, `{"type":"message"`)
 	e.w.call(proto.MethodSessionAbort, proto.SessionRef{Session: live.Session, BindingEpoch: &live.BindingEpoch, Operation: "stop"}, nil)
 	e.await(t, "stop", "failed")
-	// The failed proof retries once; no verified history will be published.
+	// The failed proof retries once; no verified history will be published, so
+	// pendingHistorySeq stays non-zero (keeping /context Partial). Wait for
+	// settlement, async presentation restoration, and both proof replies.
 	idle := e.w.until(live.Session, 5*time.Second, func(s proto.Snapshot) bool {
-		return !s.Meta.Busy && contextRefreshReplies(t, e, 2)
+		return !s.Meta.Busy && !s.Meta.Working.Active && s.Meta.QueuePaused &&
+			s.Meta.Actions.Commands && s.Meta.Actions.Compact &&
+			contextRefreshReplies(t, e, 2)
 	}).Meta
 	require.That(t, idle.MessageCount == settled.MessageCount)
 	tabs = sessionContextTabs(t, e, idle, "secondary_list", "Recorded context estimates")

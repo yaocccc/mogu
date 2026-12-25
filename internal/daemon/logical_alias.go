@@ -127,14 +127,6 @@ func (s *Server) verifyFileMember(ctx context.Context, file, id string, key driv
 	return row, m, err
 }
 
-// Match an actor only to the native file it opened. Membership and
-// namespace checks are independent of the handle's cached selection.
-func (h *handle) matchesNativeFile(key driver.NativeKey) bool {
-	i, d, ok := h.s.primaryFileInstance()
-	return ok && i.ID == h.nativeRef.Instance && i.Kind == key.Kind &&
-		h.state.ID == key.ID && h.selected != nil && d.MatchesFile(key, h.selected)
-}
-
 // primaryFilePath returns a candidate only for the primary store. Open and
 // mutation paths revalidate its ownership before use.
 func (s *Server) primaryFilePath(m catalog.NativeRef) string {

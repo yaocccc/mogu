@@ -103,13 +103,13 @@ type observation struct {
 	turn                    string
 }
 
-func (c ActivityCache) observations(ctx context.Context) (map[int][]observation, error) {
+func observations(ctx context.Context, files map[string]ActivityFile) (map[int][]observation, error) {
 	days := map[int][]observation{}
-	for _, path := range dashboardFileOrder(c.files) {
+	for _, path := range dashboardFileOrder(files) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		f := c.files[path]
+		f := files[path]
 		sid := activityFingerprint(cmp.Or(f.ID, path))
 		var scope string
 		if f.LedgerScope != "" {
@@ -271,7 +271,7 @@ func (c ActivityCache) RefreshSources(ctx context.Context, sources []DashboardSo
 	w := NewActivityWindow(now)
 	stats := newDashboardCounts(now, ActivityDay(w.Start), &w)
 	var scans []dashboardScan
-	var next ActivityCache
+	scanned := 0
 	for _, source := range sources {
 		if source.Reader == nil {
 			return fail(fmt.Errorf("missing activity source"))
@@ -283,12 +283,12 @@ func (c ActivityCache) RefreshSources(ctx context.Context, sources []DashboardSo
 		}
 		manifest := filepath.Join(source.Ledger, version)
 		receipts := loadReceipts(manifest)
-		var err error
-		next, err = c.scan(ctx, source.Reader, now, w, projection, receipts)
+		files, err := c.scan(ctx, source.Reader, now, w, projection, receipts)
 		if err != nil {
 			return fail(err)
 		}
-		obs, err := next.observations(ctx)
+		scanned += len(files)
+		obs, err := observations(ctx, files)
 		if err != nil {
 			return fail(err)
 		}
@@ -322,10 +322,7 @@ func (c ActivityCache) RefreshSources(ctx context.Context, sources []DashboardSo
 			return fail(err)
 		}
 	}
-	if len(scans) > 1 {
-		next.files = nil // Ledger receipts, not one store's files, govern reuse.
-	}
-	return w, next, nil
+	return w, ActivityCache{ToolActivity: c.ToolActivity, scanned: scanned}, nil
 }
 
 func (scan dashboardScan) merge(ctx context.Context, stats *dashboardCounts, zone *time.Location) error {

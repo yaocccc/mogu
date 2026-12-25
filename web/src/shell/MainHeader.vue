@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { activeTab, resubscribe, tabMeta, tabTitle } from '@/stores/sessions'
+import { activeTab, resubscribe, tabTitle } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { chatCwd, projectName } from '@/stores/workspace'
 import { daemon } from '@/stores/daemon'
@@ -21,7 +21,7 @@ import HeaderMenu from './HeaderMenu.vue'
 const tab = activeTab
 const title = computed(() => tab.value ? tabTitle(tab.value) : t('Home', '首页'))
 const showSession = computed(() => !narrow.value || !ui.drawerOpen)
-const meta = computed(() => tabMeta(tab.value))
+const meta = computed(() => tab.value?.snapshot?.meta)
 const cwd = computed(() => tab.value?.cwd || meta.value?.cwd || (tab.value ? '' : chatCwd()))
 const project = computed(() => projectName(cwd.value))
 const where = computed(() => displayPath(cwd.value, daemon.info?.home))

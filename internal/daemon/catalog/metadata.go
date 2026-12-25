@@ -51,29 +51,40 @@ func (s *Store) NoteFork(ctx context.Context, child, parent driver.NativeKey) er
 func (s *Store) noteParent(ctx context.Context, child, parent driver.NativeKey, fork bool) (bool, error) {
 	var changed bool
 	err := s.write(ctx, func(tx *writeTx) error {
-		c := readOne(tx, scalar[string], ownerByKey, keyID(child))
-		p := readOne(tx, scalar[string], ownerByKey, keyID(parent))
-		l := tx.logical(c)
-		if l.ParentID != "" && l.ParentID != p {
-			return ErrConflict
-		}
-		project := l.ProjectCWD
-		if fork {
-			src := tx.logical(p)
-			if src.CWD != l.CWD || project != "" && project != src.ProjectCWD {
-				return ErrConflict
-			}
-			project = src.ProjectCWD
-		}
-		if l.ParentID == p && l.ProjectCWD == project {
-			return nil
-		}
-		tx.require(false, errors.New("cyclic logical ancestry"), `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT parent_logical_id FROM logical_sessions JOIN ancestors ON logical_id=id WHERE parent_logical_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)`, p, c)
-		tx.exec(`UPDATE logical_sessions SET parent_logical_id=?,project_cwd=? WHERE logical_id=?`, p, project, c)
-		changed = true
-		return tx.err
+		var err error
+		changed, err = tx.noteParentOne(child, parent, fork)
+		return err
 	})
 	return changed && err == nil, err
+}
+
+func (tx *writeTx) noteParentOne(child, parent driver.NativeKey, fork bool) (bool, error) {
+	c := readOne(tx, scalar[string], ownerByKey, keyID(child))
+	p := readOne(tx, scalar[string], ownerByKey, keyID(parent))
+	l := tx.logical(c)
+	if tx.err != nil {
+		return false, tx.err
+	}
+	if l.ParentID != "" && l.ParentID != p {
+		return false, ErrConflict
+	}
+	project := l.ProjectCWD
+	if fork {
+		src := tx.logical(p)
+		if tx.err != nil {
+			return false, tx.err
+		}
+		if src.CWD != l.CWD || project != "" && project != src.ProjectCWD {
+			return false, ErrConflict
+		}
+		project = src.ProjectCWD
+	}
+	if l.ParentID == p && l.ProjectCWD == project {
+		return false, nil
+	}
+	tx.require(false, errors.New("cyclic logical ancestry"), `WITH RECURSIVE ancestors(id) AS (SELECT ? UNION SELECT parent_logical_id FROM logical_sessions JOIN ancestors ON logical_id=id WHERE parent_logical_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id=?)`, p, c)
+	tx.exec(`UPDATE logical_sessions SET parent_logical_id=?,project_cwd=? WHERE logical_id=?`, p, project, c)
+	return tx.err == nil, tx.err
 }
 
 // NoteActivity records a confirmed native activity timestamp, in Unix ms.

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -258,30 +259,33 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 	}
 	r.Sessions = make([]proto.SessionSummary, 0, w.Limit)
 	matches := sha256.New()
-	var qbuf [128]byte
-	var batch []proto.SessionSummary
-	var batchRefs []catalog.NativeRef
+	identities := s.backendIdentities()
+	lookup := func(id string) (backendIdentity, bool) { b, ok := identities[id]; return b, ok }
 	var windowRefs []catalog.NativeRef
-	var titles summaryTitleScratch
 
 	overlayAndTitles := func(rows []proto.SessionSummary, refs []catalog.NativeRef) {
 		s.overlaySummaryHandles(rows, refs)
-		if s.fillSummaryTitles(ctx, &titles, rows, refs, true, v.Query != "") {
+		if s.fillSummaryTitles(ctx, rows, refs, true, v.Query != "") {
 			r.TitlesPending = true
 		}
 	}
 
-	generation, err := s.index.WalkFiltered(ctx, filter, v.Query != "", 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
+	walkFilter := filter
+	if v.Source != "" {
+		walkFilter = filter.WithSource(v.Source)
+	}
+
+	generation, err := s.index.WalkFiltered(ctx, walkFilter, 1000, func(rows []catalog.FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error {
 		if v.Query == "" {
 			// Source-only matches need IDs for every row, but metadata and titles
 			// only for rows inside the requested page window.
 			for i := range rows {
 				fr := &rows[i]
-				source, avail := s.describeWith(fr.Native, aliases)
+				source, avail := describeRef(fr.Native, lookup, aliases)
 				if v.Source != "" && v.Source != source {
 					continue
 				}
-				matches.Write(strconv.AppendQuote(qbuf[:0], fr.ID))
+				io.WriteString(matches, strconv.Quote(fr.ID))
 				if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
 					a := proto.SessionSummary{LogicalID: fr.ID, NativeID: fr.Native.Key.ID, Source: source, Availability: avail}
 					r.Sessions = append(r.Sessions, a)
@@ -291,17 +295,11 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 			}
 			return nil
 		}
-
-		if cap(batch) < len(rows) {
-			batch = make([]proto.SessionSummary, 0, len(rows))
-			batchRefs = make([]catalog.NativeRef, 0, len(rows))
-		} else {
-			batch = batch[:0]
-			batchRefs = batchRefs[:0]
-		}
+		batch := make([]proto.SessionSummary, 0, len(rows))
+		batchRefs := make([]catalog.NativeRef, 0, len(rows))
 		for i := range rows {
 			fr := &rows[i]
-			source, avail := s.describeWith(fr.Native, aliases)
+			source, avail := describeRef(fr.Native, lookup, aliases)
 			if v.Source != "" && v.Source != source {
 				continue
 			}
@@ -321,7 +319,7 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 			if !matchesSummary(*row, v.Query) {
 				continue
 			}
-			matches.Write(strconv.AppendQuote(qbuf[:0], row.LogicalID))
+			io.WriteString(matches, strconv.Quote(row.LogicalID))
 			if r.Total >= w.Offset && len(r.Sessions) < w.Limit {
 				r.Sessions = append(r.Sessions, *row)
 				windowRefs = append(windowRefs, batchRefs[i])
@@ -361,16 +359,11 @@ func (s *Server) searchList(ctx context.Context, v proto.SessionsListParams, fil
 
 func matchesSummary(row proto.SessionSummary, query string) bool {
 	return query == "" ||
-		containsFold(row.Name, query) ||
-		containsFold(row.FirstMessage, query) ||
-		containsFold(row.Cwd, query) ||
-		containsFold(row.NativeID, query) ||
-		containsFold(row.LogicalID, query)
-}
-
-type summaryTitleScratch struct {
-	reqs map[string][]driver.TitleRequest
-	idxs map[string][]int
+		strings.Contains(strings.ToLower(row.Name), query) ||
+		strings.Contains(strings.ToLower(row.FirstMessage), query) ||
+		strings.Contains(strings.ToLower(row.Cwd), query) ||
+		strings.Contains(strings.ToLower(row.NativeID), query) ||
+		strings.Contains(strings.ToLower(row.LogicalID), query)
 }
 
 func (s *Server) populateSummaryFields(a *proto.SessionSummary, lv catalog.Logical, ref catalog.NativeRef) {
@@ -447,31 +440,26 @@ func (s *Server) overlaySummaryHandles(rows []proto.SessionSummary, refs []catal
 	}
 }
 
-func (s *Server) fillSummaryTitles(ctx context.Context, scratch *summaryTitleScratch, rows []proto.SessionSummary, refs []catalog.NativeRef, indexed, search bool) bool {
-	for id := range scratch.reqs {
-		scratch.reqs[id] = scratch.reqs[id][:0]
-		scratch.idxs[id] = scratch.idxs[id][:0]
-	}
+func (s *Server) fillSummaryTitles(ctx context.Context, rows []proto.SessionSummary, refs []catalog.NativeRef, indexed, search bool) bool {
+	var reqs map[string][]driver.TitleRequest
+	var idxs map[string][]int
 	for idx := range rows {
 		a := &rows[idx]
 		if refs[idx].Present() && refs[idx].Availability == "available" && a.Availability == "available" && a.Name == "" && a.FirstMessage == "" {
-			if scratch.reqs == nil {
-				scratch.reqs = make(map[string][]driver.TitleRequest, 2)
-				scratch.idxs = make(map[string][]int, 2)
+			if reqs == nil {
+				reqs = make(map[string][]driver.TitleRequest, 2)
+				idxs = make(map[string][]int, 2)
 			}
-			scratch.reqs[a.Source] = append(scratch.reqs[a.Source], driver.TitleRequest{Key: refs[idx].Key, CWD: a.Cwd, Modified: a.Modified})
-			scratch.idxs[a.Source] = append(scratch.idxs[a.Source], idx)
+			reqs[a.Source] = append(reqs[a.Source], driver.TitleRequest{Key: refs[idx].Key, CWD: a.Cwd, Modified: a.Modified})
+			idxs[a.Source] = append(idxs[a.Source], idx)
 		}
 	}
 	pending := false
-	for id, reqs := range scratch.reqs {
-		if len(reqs) == 0 {
-			continue
-		}
-		idxs := scratch.idxs[id]
+	for id, sourceReqs := range reqs {
+		sourceIdxs := idxs[id]
 		if indexed {
-			if s.fillIndexedTitles(id, reqs, search, func(i int, t driver.Title) {
-				row := &rows[idxs[i]]
+			if s.fillIndexedTitles(id, sourceReqs, search, func(i int, t driver.Title) {
+				row := &rows[sourceIdxs[i]]
 				row.Name, row.FirstMessage = t.Name, t.FirstMessage
 			}) {
 				pending = true
@@ -479,10 +467,10 @@ func (s *Server) fillSummaryTitles(ctx context.Context, scratch *summaryTitleScr
 		} else {
 			instance, _ := s.backends.Lookup(id)
 			if reader, ok := instance.Driver.(driver.TitleReader); ok {
-				found := reader.ReadTitles(ctx, reqs)
-				for i, req := range reqs {
+				found := reader.ReadTitles(ctx, sourceReqs)
+				for i, req := range sourceReqs {
 					if t, ok := found[req.Key]; ok {
-						row := &rows[idxs[i]]
+						row := &rows[sourceIdxs[i]]
 						row.Name, row.FirstMessage = t.Name, t.FirstMessage
 					}
 				}
@@ -511,31 +499,53 @@ func (s *Server) listSummaries(ctx context.Context, rows []catalog.Logical, para
 		rowRefs = append(rowRefs, ref)
 	}
 	s.overlaySummaryHandles(r.Sessions, rowRefs)
-	var titles summaryTitleScratch
-	if s.fillSummaryTitles(ctx, &titles, r.Sessions, rowRefs, params.Indexed, false) {
+	if s.fillSummaryTitles(ctx, r.Sessions, rowRefs, params.Indexed, false) {
 		r.TitlesPending = true
 	}
 	return nil
 }
 
+type backendIdentity struct{ kind, ns string }
+
+func identityOf(i driver.Instance) backendIdentity {
+	if i.Driver != nil {
+		return backendIdentity{i.Kind, i.Driver.Namespace()}
+	}
+	return backendIdentity{kind: i.Kind}
+}
+
+func (s *Server) backendIdentities() map[string]backendIdentity {
+	instances := s.backends.Instances()
+	out := make(map[string]backendIdentity, len(instances))
+	for _, i := range instances {
+		out[i.ID] = identityOf(i)
+	}
+	return out
+}
+
 func (s *Server) describe(ref catalog.NativeRef) (string, string) {
-	return s.describeWith(ref, func(k driver.NativeKey) ([]string, error) {
+	return describeRef(ref, func(id string) (backendIdentity, bool) {
+		i, ok := s.backends.Lookup(id)
+		return identityOf(i), ok
+	}, func(k driver.NativeKey) ([]string, error) {
 		return s.index.Aliases(s.ctx, k)
 	})
 }
 
-func (s *Server) describeWith(ref catalog.NativeRef, loadAliases func(driver.NativeKey) ([]string, error)) (string, string) {
+func describeRef(ref catalog.NativeRef, lookup func(string) (backendIdentity, bool), loadAliases func(driver.NativeKey) ([]string, error)) (string, string) {
 	if !ref.Present() {
 		return "", "history_unavailable"
 	}
-	i, found := s.backends.Lookup(ref.Instance)
-	if found && driverMatchesKey(i, ref.Key) {
+	matches := func(id backendIdentity) bool {
+		return id.kind == ref.Key.Kind && id.ns != "" && id.ns == ref.Key.Namespace
+	}
+	ident, found := lookup(ref.Instance)
+	if found && matches(ident) {
 		return ref.Instance, ref.Availability
 	}
-	aliases, err := loadAliases(ref.Key)
-	if err == nil {
+	if aliases, err := loadAliases(ref.Key); err == nil {
 		for _, id := range aliases {
-			if candidate, on := s.backends.Lookup(id); on && driverMatchesKey(candidate, ref.Key) {
+			if candidate, on := lookup(id); on && matches(candidate) {
 				return id, ref.Availability
 			}
 		}

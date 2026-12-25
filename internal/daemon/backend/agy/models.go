@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,12 +15,15 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
+	"github.com/yaocccc/mogu/internal/daemon/backend/procutil"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 const (
 	providerName        = "antigravity"
 	modelsCacheTTL      = 15 * time.Second
+	modelsWaitDelay     = time.Second
 	maxModelsOutputSize = 4 << 20
 )
 
@@ -166,7 +169,7 @@ func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteMode
 }
 
 func readPreferredModel(root string) string {
-	data, err := store.ReadRegularFile(filepath.Join(root, "settings.json"), 1<<20)
+	data, _, err := fsutil.ReadRootFile(root, "settings.json", 1<<20, fsutil.RequireOwned)
 	if err != nil {
 		return ""
 	}
@@ -179,6 +182,18 @@ func readPreferredModel(root string) string {
 	return strings.TrimSpace(store.Sanitize(cfg.Model, 256))
 }
 
+func cloneRouteModels(in []driver.RouteModel) []driver.RouteModel {
+	if in == nil {
+		return nil
+	}
+	out := slices.Clone(in)
+	for i := range out {
+		out[i].Thinking = slices.Clone(out[i].Thinking)
+		out[i].SpeedTiers = maps.Clone(out[i].SpeedTiers)
+	}
+	return out
+}
+
 func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -186,23 +201,29 @@ func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, err
 	if err := d.store.Scope().Verify(); err != nil {
 		return nil, err
 	}
-
-	d.modelsMu.Lock()
-	if len(d.cachedModels) > 0 && time.Since(d.cachedModelsAt) < modelsCacheTTL {
-		out := slices.Clone(d.cachedModels)
-		d.modelsMu.Unlock()
-		return out, nil
+	select {
+	case d.modelsGate <- struct{}{}:
+		defer func() { <-d.modelsGate }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	d.modelsMu.Unlock()
-
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(d.cachedModels) > 0 && time.Since(d.cachedModelsAt) < modelsCacheTTL {
+		return cloneRouteModels(d.cachedModels), nil
+	}
 	cmd := exec.CommandContext(ctx, d.bin, "models")
+	if err := procutil.SetGroupCancel(cmd, modelsWaitDelay); err != nil {
+		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
+	}
 	cmd.Env = d.commandEnv()
 	stdout := &limitedBuffer{max: maxModelsOutputSize}
 	stderr := &limitedBuffer{max: 64 << 10}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, fmt.Errorf("%w: agy models failed", driver.ErrUnavailable)
@@ -211,10 +232,8 @@ func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, err
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
 	}
-	d.modelsMu.Lock()
-	d.cachedModels = slices.Clone(rows)
+	d.cachedModels = cloneRouteModels(rows)
 	d.cachedModelsAt = time.Now()
-	d.modelsMu.Unlock()
 	return rows, nil
 }
 
@@ -257,6 +276,12 @@ func (cs *configState) invalidate() {
 	cs.mu.Lock()
 	cs.unconfirmed = true
 	cs.mu.Unlock()
+}
+
+func (cs *configState) applied() uint64 {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	return cs.appliedSeq
 }
 
 func (cs *configState) applySessionResult(raw json.RawMessage, seq uint64) {

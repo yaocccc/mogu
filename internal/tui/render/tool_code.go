@@ -15,25 +15,12 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
-func allLinesFit(s string, width int) bool {
-	for {
-		line, rest, more := strings.Cut(s, "\n")
-		if len(line) > width && ansi.StringWidth(line) > width {
-			return false
-		}
-		if !more {
-			return true
-		}
-		s = rest
-	}
-}
-
 // visualWrap never splits a grapheme or emits an over-wide terminal row. A
 // double-width grapheme cannot fit a one-cell viewport: show one replacement
 // glyph there, retaining the original source in the session projection.
 func visualWrap(s string, width int) []string {
 	width = max(1, width)
-	if len(s) <= width || allLinesFit(s, width) {
+	if len(s) <= width {
 		return strings.Split(s, "\n")
 	}
 	rows := strings.Split(ansi.Hardwrap(s, width, true), "\n")
@@ -88,20 +75,6 @@ func cleanCode(source string) string {
 		column := uniseg.StringWidth(part[strings.LastIndexByte(part, '\n')+1:])
 		out.WriteString("    "[column%4:])
 		source = rest
-	}
-}
-func visualTokenColor(t chroma.TokenType, theme config.Theme) string {
-	switch {
-	case t.InCategory(chroma.Comment):
-		return visualDim(theme)
-	case t.InCategory(chroma.Keyword):
-		return theme.Warning
-	case t.InSubCategory(chroma.LiteralString):
-		return theme.Success
-	case t.InSubCategory(chroma.LiteralNumber), t == chroma.NameFunction, t == chroma.NameClass, t == chroma.NameBuiltin:
-		return theme.Accent
-	default:
-		return theme.Text
 	}
 }
 func highlightedLines(source, path, language string, theme config.Theme) []string {

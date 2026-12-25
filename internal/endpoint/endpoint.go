@@ -3,13 +3,20 @@
 package endpoint
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/statefile"
 )
+
+const maxEndpointBytes = 64 << 10
+
+func privateMode(mode os.FileMode) bool {
+	return runtime.GOOS == "windows" || mode.Perm()&0077 == 0
+}
 
 // ErrNotRunning means no discovery record exists: the daemon was never
 // started, or it exited cleanly.
@@ -32,14 +39,11 @@ func StateDir() (string, error) {
 // returned as-is; the caller finds out when the connection is refused.
 func Read(stateDir string) (proto.Endpoint, error) {
 	var e proto.Endpoint
-	data, err := os.ReadFile(filepath.Join(stateDir, proto.EndpointFile))
+	err := statefile.ReadJSON(filepath.Join(stateDir, proto.EndpointFile), maxEndpointBytes, privateMode, &e)
 	if errors.Is(err, os.ErrNotExist) {
 		return e, ErrNotRunning
 	}
 	if err != nil {
-		return e, err
-	}
-	if err = json.Unmarshal(data, &e); err != nil {
 		return e, err
 	}
 	if all := URLs(e); e.URL == "" && len(all) > 0 {
@@ -67,26 +71,8 @@ func Write(stateDir string, e proto.Endpoint) error {
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(e, "", "  ")
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(stateDir, proto.EndpointFile)
-	tmp, err := os.CreateTemp(stateDir, proto.EndpointFile+".*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err = tmp.Chmod(0600); err == nil {
-		_, err = tmp.Write(append(data, '\n'))
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	w := statefile.WriteOptions{Pattern: proto.EndpointFile + ".*", ExactMode: true}
+	return w.WriteJSON(filepath.Join(stateDir, proto.EndpointFile), maxEndpointBytes, e)
 }
 
 // Remove withdraws the record only if it still belongs to pid. The daemon

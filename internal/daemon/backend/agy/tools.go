@@ -3,12 +3,12 @@ package agy
 import (
 	_ "embed"
 	"encoding/json"
-	"io"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"unicode/utf8"
+
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 )
 
 const disabledToolsEnv = "MOGU_AGY_DISABLED_TOOLS"
@@ -26,18 +26,8 @@ func detectToolHook(geminiDir string) bool {
 	}
 
 	const maxSize = 1 << 20
-	path := filepath.Join(geminiDir, "config", "hooks.json")
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSize {
-		return false
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
-	if err != nil || len(data) > maxSize || !utf8.Valid(data) {
+	data, _, err := fsutil.ReadRootFile(geminiDir, filepath.Join("config", "hooks.json"), maxSize, nil)
+	if err != nil || !utf8.Valid(data) {
 		return false
 	}
 

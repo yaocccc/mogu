@@ -129,10 +129,8 @@ func (p *blockParser) fallback() string {
 			return prefix + suffix
 		}
 	}
-	// A single row with its metadata can itself exceed the sidebar limit.
-	if len(lines[0]) <= 512 {
-		return lines[0]
-	}
+	// A single row (or an overflowing multi-line first line) can exceed the
+	// sidebar limit; trim to fit while always keeping a trailing ellipsis.
 	return strings.ToValidUTF8(lines[0][:512-len("…")], "") + "…"
 }
 
@@ -373,7 +371,7 @@ func (p *blockParser) leaf(t *lua.LTable, b *block) {
 	p.require(ok && strings.TrimSpace(text) != "" && (p.area != sidebar || strings.Count(text, "\n") <= 3))
 	if b.Kind == "markdown" && t.RawGetString("text") != lua.LNil {
 		text, spans, ok = inlineMarkdown(text, b.Tone)
-		p.require(ok)
+		p.require(ok && strings.TrimSpace(text) != "")
 	}
 	// Rich Markdown is resolved here, not re-parsed with a client dialect.
 	if b.Kind == "markdown" {

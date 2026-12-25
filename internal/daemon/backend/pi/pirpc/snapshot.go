@@ -23,7 +23,7 @@ type snapshotCaller interface {
 // is bound to; empty accepts the id of a session Pi has just created.
 // Only display snapshots may omit history after an oversized get_entries.
 // Proofs, forks and handoffs still call Entries directly and require its data.
-func QuerySnapshot(ctx context.Context, c snapshotCaller, file, expectID string, prep session.SnapshotPreparation, metadataOnly bool) (*session.PreparedSnapshot, error) {
+func QuerySnapshot(ctx context.Context, c snapshotCaller, file, expectID string, metadataOnly bool) (*session.PreparedSnapshot, error) {
 	st, err := State(ctx, c)
 	if err != nil {
 		return nil, err
@@ -50,7 +50,7 @@ func QuerySnapshot(ctx context.Context, c snapshotCaller, file, expectID string,
 	if len(stats) == 0 || string(stats) == "null" {
 		return nil, errors.New("missing Pi get_session_stats data")
 	}
-	return prep.Prepare(st, en, stats)
+	return (session.SnapshotPreparation{}).Prepare(st, en, stats)
 }
 
 type uniqueField[T any] struct {

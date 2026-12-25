@@ -123,6 +123,8 @@ func (b *binding) pump() {
 			d.timer.Stop()
 		}
 		clear(b.dialogs)
+		clear(b.commands)
+		b.commands = nil
 		b.signal()
 		b.mu.Unlock()
 		select {
@@ -270,9 +272,20 @@ func (b *binding) event(ev rpc.Event) bool {
 		key := [3]string{p.ThreadID, p.TurnID, p.Item.ID}
 		b.mu.Lock()
 		if ev.Method == "item/started" {
-			maputil.Put(&b.commands, key, true)
+			if _, done, _ := native.ToolStatus(p.Item.Status); !done {
+				if _, exists := b.commands[key]; !exists {
+					if len(b.commands) >= maxTrackedCommands {
+						b.commandsOverflow = true
+					} else {
+						maputil.Put(&b.commands, key, true)
+					}
+				}
+			}
 		} else {
 			delete(b.commands, key)
+			if len(b.commands) == 0 {
+				b.commands = nil
+			}
 		}
 		b.mu.Unlock()
 	}
@@ -557,6 +570,9 @@ func (b *binding) handleTurnCompleted(turn, status string, compact *compactTurn,
 	b.mcp.stop(turn)
 	b.ended, b.active = turn, ""
 	clear(b.files)
+	if len(b.commands) == 0 {
+		b.commands = nil
+	}
 	b.signal()
 	b.mu.Unlock()
 	clear(b.items)
@@ -587,10 +603,11 @@ func (b *binding) handleTurnCompleted(turn, status string, compact *compactTurn,
 const (
 	// Bound native identity checks independently from the much larger
 	// previews. Cursors are fixed-size digests, scoped to this turn.
-	maxTurnIDs     = 65536
-	maxStreamItems = 1024
-	maxStreamText  = 1 << 20
-	truncated      = "\n[output truncated]"
+	maxTurnIDs         = 65536
+	maxStreamItems     = 1024
+	maxTrackedCommands = 1024
+	maxStreamText      = 1 << 20
+	truncated          = "\n[output truncated]"
 	// Even when the turn is full, each tracked row can still show a marker
 	// and its final status without exceeding the actor's 4 MiB limit.
 	streamBudget = (4 << 20) - maxStreamItems*len(truncated)

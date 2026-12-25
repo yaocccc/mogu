@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 type draftEdited struct {
@@ -45,7 +46,7 @@ func (m *Model) editExternal(t *tab) tea.Cmd {
 			if string(data) == before+"\n" {
 				v.after = before
 			} else {
-				v.after = strings.TrimSuffix(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+				v.after = render.Clean(strings.TrimSuffix(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n"))
 			}
 		}
 		v.err = errors.Join(err, os.Remove(path))
@@ -73,7 +74,7 @@ func (m *Model) finishDraftEdit(v draftEdited) tea.Cmd {
 	if t.editor.Value() != v.before {
 		return m.fail(m.tr("Draft changed; external edit discarded", "草稿已更改；未应用外部编辑"))
 	}
-	t.editor.ReplaceDraft(v.after)
+	t.editor.ReplaceDraft(render.Clean(v.after))
 	t.clearHandoffIfEmpty()
 	t.recall = -1
 	return m.updateCompletion(t)

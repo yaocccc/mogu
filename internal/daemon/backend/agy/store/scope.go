@@ -1,14 +1,12 @@
 package store
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
@@ -42,10 +40,20 @@ func ValidID(id string) bool {
 	return true
 }
 
-func digest(parts ...string) string {
-	b, _ := json.Marshal(parts)
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
+func checkDirOwned(path string) error {
+	err := fsutil.CheckDirOwned(path)
+	if errors.Is(err, fsutil.ErrUntrusted) {
+		return ErrOwnership
+	}
+	return err
+}
+
+func checkRegularOwned(path string) (os.FileInfo, error) {
+	info, err := fsutil.CheckRegularOwned(path)
+	if errors.Is(err, fsutil.ErrUntrusted) {
+		return nil, ErrOwnership
+	}
+	return info, err
 }
 
 // Scope pins one Antigravity CLI native storage root and derives its stable namespace.
@@ -67,16 +75,16 @@ func NewScope(root string) (Scope, error) {
 	if !filepath.IsAbs(root) || strings.ContainsRune(root, 0) {
 		return Scope{}, ErrOwnership
 	}
-	real, err := resolveTrustedPath(root)
+	real, err := fsutil.ResolveTrustedPath(root, true)
 	if err != nil {
-		return Scope{}, err
+		return Scope{}, ErrOwnership
 	}
 	if filepath.Base(real) == "antigravity" {
 		return Scope{}, ErrDesktopStore
 	}
 	return Scope{
 		root: real,
-		ns:   "agy:" + digest("storage.v1", real),
+		ns:   "agy:" + fsutil.DigestStrings("storage.v1", real),
 	}, nil
 }
 
@@ -87,7 +95,14 @@ func (s Scope) Verify() error {
 	if s.root == "" || s.ns == "" {
 		return ErrOwnership
 	}
-	return checkRoot(s.root)
+	if _, _, err := fsutil.CheckTrustedRoot(s.root, true); err != nil {
+		return ErrOwnership
+	}
+	return nil
+}
+
+func (s Scope) keyUnchecked(id string) driver.NativeKey {
+	return driver.NativeKey{Kind: Kind, Namespace: s.ns, ID: id}
 }
 
 func (s Scope) Key(id string) (driver.NativeKey, error) {
@@ -97,15 +112,15 @@ func (s Scope) Key(id string) (driver.NativeKey, error) {
 	if err := s.Verify(); err != nil {
 		return driver.NativeKey{}, err
 	}
-	return driver.NativeKey{Kind: Kind, Namespace: s.ns, ID: id}, nil
+	return s.keyUnchecked(id), nil
 }
 
-func (s Scope) owns(k driver.NativeKey) bool {
+func (s Scope) Owns(k driver.NativeKey) bool {
 	return k.Kind == Kind && k.Namespace == s.ns && k.Discriminator == "" && ValidID(k.ID)
 }
 
 func (s Scope) Check(k driver.NativeKey) error {
-	if !s.owns(k) {
+	if !s.Owns(k) {
 		return ErrOwnership
 	}
 	return s.Verify()

@@ -33,7 +33,7 @@ func TestDashboardStoreIsolationAndSharedProjects(t *testing.T) {
 	}
 	w := read(a, b)
 	s := w.Stats
-	require.Thatf(t, w.Counts[w.TodayIndex] == 2 && s.TodayTurns == 2 && s.TodaySessions == 2 && s.TodayProjects == 1 && *s.TotalsForWeeks(1) == (session.ActivityTotals{Sessions: 2, Projects: 1}) && s.CacheHit != nil && *s.CacheHit == 18.0/110, "combined stores: heatmap=%d stats=%+v", w.Counts[w.TodayIndex], s)
+	require.Thatf(t, w.Counts[w.TodayIndex] == 2 && s.TodayTurns == 2 && s.TodaySessions == 2 && s.TodayProjects == 1 && len(s.ByWeeks) > 0 && s.ByWeeks[0] == (session.ActivityTotals{Sessions: 2, Projects: 1}) && s.CacheHit != nil && *s.CacheHit == 18.0/110, "combined stores: heatmap=%d stats=%+v", w.Counts[w.TodayIndex], s)
 	require.That(t, reflect.DeepEqual(w, read(b, a)), "reordering or replaying sources changed the window")
 	first := read(a)
 	require.That(t, first.Counts[w.TodayIndex] == 1 && first.Stats.Input == 90, "second store bled into first ledger")
@@ -70,7 +70,7 @@ func TestDashboardToolProjectionReceiptsAreSourceLocal(t *testing.T) {
 		}}
 		w, next, err := cache.RefreshSources(t.Context(), []session.DashboardSource{src}, now, nil)
 		require.NoError(t, err)
-		require.Thatf(t, len(next.ScannedFiles()) == files && w.Stats.TodayTurns == turns, "revision %q: read %d files, counted %d turns", rev, len(next.ScannedFiles()), w.Stats.TodayTurns)
+		require.Thatf(t, next.ScannedCount() == files && w.Stats.TodayTurns == turns, "revision %q: read %d files, counted %d turns", rev, next.ScannedCount(), w.Stats.TodayTurns)
 		if turns == 2 {
 			require.That(t, w.Stats.Output == 5, "recharged delegated usage", w.Stats)
 		}
@@ -95,7 +95,7 @@ func TestDashboardRolloutReceipts(t *testing.T) {
 	read := func(at time.Time, files int) session.ActivityWindow {
 		w, cache, err := (session.ActivityCache{}).RefreshSources(t.Context(), []session.DashboardSource{src}, at, nil)
 		require.NoError(t, err)
-		require.Thatf(t, len(cache.ScannedFiles()) == files && w.Stats.TodayTurns == 1, "%d files read, %+v", len(cache.ScannedFiles()), w.Stats)
+		require.Thatf(t, cache.ScannedCount() == files && w.Stats.TodayTurns == 1, "%d files read, %+v", cache.ScannedCount(), w.Stats)
 		return w
 	}
 	first := read(now, 1)
@@ -124,7 +124,7 @@ func TestDashboardRolloutCopiedTurn(t *testing.T) {
 			read := func(files int) session.ActivityWindow {
 				w, c, err := (session.ActivityCache{}).RefreshSources(t.Context(), []session.DashboardSource{src}, now, nil)
 				require.NoError(t, err)
-				require.Thatf(t, len(c.ScannedFiles()) == files, "reparsed %d files, want %d", len(c.ScannedFiles()), files)
+				require.Thatf(t, c.ScannedCount() == files, "reparsed %d files, want %d", c.ScannedCount(), files)
 				return w
 			}
 			// Older copies lack a child settings marker. The turn ID survives

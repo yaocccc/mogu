@@ -114,9 +114,6 @@ type DraftStore interface {
 	InspectDraft(context.Context, NativeKey, string) (Metadata, bool, error)
 	// A live writer must independently prove its selected native leaf.
 	InspectDraftLeaf(context.Context, NativeKey, string, string) (Metadata, bool, error)
-	// FenceDraft prevents later storage proofs after an unconfirmed writer
-	// exit, including after the client handle has been reclaimed.
-	FenceDraft(NativeKey)
 	// DiscardEmptyDraft requires a confirmed writer shutdown and no pending delivery.
 	DiscardEmptyDraft(context.Context, NativeKey, string) error
 }

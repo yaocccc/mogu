@@ -26,26 +26,4 @@ func TestContextFieldsCaptureBudget(t *testing.T) {
 	budget := contextBudget{bytes: contextByteLimit - len(raw) + 1}
 	budget.capture(&checkpoint, raw)
 	require.That(t, checkpoint.Fields == nil && budget.entries == 0, "oversized line was captured")
-	entries := []entry{
-		{Type: "message", ID: "u", Message: json.RawMessage(`{"role":"user","content":"keep"}`)},
-		{Type: "message", ID: "s", ParentID: new("u"), Message: json.RawMessage(`{"role":"system","toolsAdded":[{"name":"old","description":"Stale"}]}`)},
-		checkpoint,
-	}
-	var s State
-	side, err := s.snapshotFromEntries(entries, "s", true)
-	require.NoError(t, err)
-	require.That(t, side.context != nil && len(side.context.Tools) == 1)
-	active, err := s.snapshotFromEntries(entries, "c", true)
-	require.NoError(t, err)
-	s.loadParsedEntries(active)
-	require.That(t, !active.replayOK && recordedContext(&s) == nil && s.Items[0].Text == "keep")
-}
-
-func TestAmbiguousContextFieldsDoNotReplaceHistory(t *testing.T) {
-	const user = `{"type":"message","id":"u","message":{"role":"user","content":"keep"}}`
-	const checkpoint = `{"type":"compaction","id":"c","parentId":"u","firstKeptEntryId":"u","systemMessage":{"role":"system","sections":{"skills":"old"}}}`
-	raw := json.RawMessage(`{"entries":[` + user + `,` + checkpoint + `],"entries":[` + user + `,{"type":"compaction","id":"c","parentId":"u"}]}`)
-	var s State
-	require.NoError(t, s.LoadEntries(raw))
-	require.That(t, recordedContext(&s) == nil && s.Items[0].Text == "keep")
 }

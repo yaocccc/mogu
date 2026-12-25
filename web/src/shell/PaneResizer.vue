@@ -16,6 +16,7 @@ let stop: (() => void) | null = null
 
 function down(e: PointerEvent) {
   if (e.button !== 0) return
+  stop?.()
   e.preventDefault()
   const startX = e.clientX
   const start = props.width

@@ -81,6 +81,9 @@ func (h *handle) displayPatch(p proto.Patch, refresh bool) proto.Patch {
 		p.Items = &proto.ItemsPatch{Items: h.snapshot.Items}
 		return p
 	}
+	if h.displayViews == nil {
+		return p
+	}
 	for i, d := range p.Deltas {
 		item := h.snapshot.Items[d.Index]
 		if d.Text == "" || item.ToolName == "" {

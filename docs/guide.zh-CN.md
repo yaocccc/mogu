@@ -2,11 +2,11 @@
 
 [English](guide.md) · [文档导航](../README.zh-CN.md#文档) · [配置与运维](configuration.zh-CN.md) · [浏览器客户端](../web/README.md#简体中文) · [Lua 插件](plugins.zh-CN.md)
 
-`mogud` 在后端主机上运行 [Pi](https://pi.dev/) 或 Codex App Server，负责管理写者、会话状态、排队输入、扩展对话框和原生历史读取。
+`mogud` 在后端主机上运行 [Pi](https://pi.dev/)、原生 Codex App Server 或 Antigravity CLI（`agy acp`），负责管理写者、会话状态、排队输入、扩展对话框和原生历史读取。
 
 `mogu`（Bubble Tea TUI）与 [Mogu Web](../web/README.md#简体中文) 都是纯 WebSocket 协议客户端：两者都不启动后端、不直接读取 daemon 主机文件，也都可在另一台机器上运行。
 
-**不要从其他 daemon 或独立原生 CLI（`pi` 或 `codex`）并发写入同一会话**；Mogu 仅在单个 daemon 内保证每个会话最多一个写者，不加跨进程会话锁。
+**不要从其他 daemon 或独立原生 CLI（`pi`、`codex` 或 `agy`）并发写入同一会话**；Mogu 仅在单个 daemon 内保证每个会话最多一个写者，不加跨进程会话锁。
 
 - **日常使用** · [启动与连接](#启动与连接) · [首页](#首页dashboard) · [侧栏](#侧栏) · [工作树](#新会话的工作树) · [模型面板](#模型面板) · [工具结果](#工具结果与视图) · [分叉](#从此轮分叉) · [问卷与对话框](#问卷与对话框)
 - **TUI 参考** · [快捷键](#快捷键) · [斜杠命令](#斜杠命令) · [客户端设置](#客户端设置) · [`tui.json`](#客户端配置-tuijson) · **其他文档：** [配置与运维](configuration.zh-CN.md) · [协议索引](protocol.zh-CN.md#协议索引)
@@ -35,7 +35,7 @@ bin/mogu --check && bin/mogu
 
 - **首页与草稿。** 按 `Ctrl+N` 打开新会话草稿，`Ctrl+H` 返回首页，`Ctrl+R` 搜索历史。「新会话」旁的小圆点表示有未发送草稿；点击新会话页中央的项目名可原地切换项目（保留输入并聚焦输入框）。在首页直接输入或粘贴即可编辑草稿，按 `/` 打开命令补全。
 - **内置组件与插件卡片。** 仅在首页显示（草稿和空会话不显示）：活动热力图（悬停看日期与轮数）、今日统计、当前项目 Git 工作区、近 7 天模型和 Token 用量、项目活动、每周活动、快捷键、内置[套餐额度](configuration.zh-CN.md#套餐额度与账号)（开启后显示）及[插件卡片](plugins.zh-CN.md)（返回空块列表时自动隐藏）。宽屏并排展示，窄屏单列排布。
-- **统计范围与共享缓存。** 历史统计覆盖 daemon 上**所有已启用的 Pi 与原生 Codex 实例**（按 daemon 本地日历日计算；不同后端的同一工作目录合为一个项目，会话仍按存储分开）。所有打开首页的客户端共享同一份后台扫描快照，至多约每分钟刷新一次；浏览首页绝不启动 Pi 或 Codex，也不调用模型。切到会话或断线即退订。隐藏全部历史组件时，客户端仍保留被动订阅（不触发扫描），以继续接收插件卡片和内置套餐额度。
+- **统计范围与共享缓存。** 历史统计覆盖 daemon 上**所有已启用的 Pi 与原生 Codex 实例**（Antigravity CLI 暂不计入首页历史统计；日期按 daemon 本地日历日计算，不同后端的同一工作目录合为一个项目，会话仍按存储分开）。所有打开首页的客户端共享同一份后台扫描快照，至多约每分钟刷新一次；浏览首页绝不启动 Pi、Codex 或 Antigravity CLI，也不调用模型。切到会话或断线即退订。隐藏全部历史组件时，客户端仍保留被动订阅（不触发扫描），以继续接收插件卡片和内置套餐额度。
 - **Codex 扫描限制。** 扫描各 `CODEX_HOME/sessions/` 下的 `rollout-*.jsonl` 与 `.jsonl.zst`（排除归档目录；后续归档或删除不会抹去已计入的活动），跳过损坏压缩包、解压窗口超过 8 MiB 或解压后超过 512 MiB 的文件。
 - **Git 工作区与标题栏。** 每个状态条目只计一次（同一文件同时有已暂存和未暂存改动不重复计数）。增删行数合计已暂存与未暂存文本差异，不计未跟踪文件、二进制文件和子模块（冲突或差异不完整时省略）。TUI 会话标题栏右侧依次显示上下文占比、Git 分支与非零 `+增-删` 行数，以及摘要按钮。
 - **布局调整。** 在 TUI 中运行 `/setting dashboard`，按 `Enter`/`Space` 开关组件，按 `[`/`]` 调整顺序（每张插件卡片按标题独立排序）。欢迎语编辑器中按 `Ctrl+S` 暂存文字（`""` 隐藏标题）；「恢复默认布局」重置组件顺序与显隐并保留欢迎语草稿。选「应用并保存」（`Ctrl+S`）统一落盘，按 `Esc` 放弃。Web 端直接拖拽排序并即时保存。
@@ -79,7 +79,7 @@ bin/mogu --check && bin/mogu
 - **打开与分组切换。** 按 `Ctrl+L`（Web 端取决于浏览器快捷键放行）、点击页脚模型名或运行 `/model` 打开。配置多个后端时，`Tab`/`Shift+Tab`（列表内亦可用 `←`/`→`）在「全部」（不可选的后端分组标题树）与各后端分组间循环；客户端记住上次使用的分组（`modelGroup`），而非已选模型所属的组。`Space` 应用并保持打开，`Enter` 应用并关闭，`Esc` 仅关闭不撤销已应用的更改。
 - **Thinking 与 Fastmode。** `↑`/`↓` 可到达 `Thinking` 和 `Fastmode` 行（按模型支持显示，`←`/`→` 调整；TUI 也可用 `Alt+←`/`Alt+→` 切 Fastmode、点击下拉或滚轮切换；Web 端为分档滑条与按钮）。
 - **客户端本地记忆。** 思考档位与 Codex 速度均按 daemon、实例、提供方和模型分别保存在本地（TUI 写入 `tui.json` 的 `routeThinking` / `routeSpeed`，Web 存于浏览器本地存储；若 TUI 无法落盘会提示并在退出前保持生效）。切模型或新建草稿无记录（或旧档位不再支持）时，思考档位依次回退 `high` → `medium` → `xhigh`，均不支持则不指定。原生 Codex 速度（模型支持服务档位时显示）中，`normal` 保存为显式标准速度，`auto` 清除覆盖以沿用线程设置；速度仅作用于 `next` 新轮次，不影响插话。每次发送固定本次请求的参数；更改偏好不会改动运行中或已排队的输入，也不代表后端实际设置已改变。
-- **冷预览与历史匹配。** 修改 Pi 配置后重新打开 `/model` 即可刷新。Pi 未启动前，Mogu 根据本地 `models-store.json` + `models.json` 及显式 `defaultProvider`/`defaultModel` 并经 `enabledModels` 筛选预览，实际可用性由运行中的 Pi 确认。重开历史会展示记录的路由，但仅在唯一匹配时于首次发送沿用。
+- **冷预览与历史匹配。** 修改 Pi 或 Antigravity CLI 配置后重新打开 `/model` 即可刷新。Pi 未启动前，Mogu 根据本地 `models-store.json` + `models.json` 及显式 `defaultProvider`/`defaultModel` 并经 `enabledModels` 筛选预览，实际可用性由运行中的 Pi 确认。对于 Antigravity CLI，新会话草稿会在 6 秒预算内查询 `agy models`，失败或超时时暂不显示其模型直至刷新。重开历史会展示记录的路由，但仅在唯一匹配时于首次发送沿用。
 - **同实例切换与跨实例交接。** 新草稿上的 `/model` 显示全部就绪后端；已有会话上的 `/model` 仅显示所属后端实例的模型，普通发送始终继续同一原生会话。需要切到其他后端继续对话时，运行 `/handoff`（Web 亦可在顶栏菜单选择「交接到其他后端…」），将脱敏后的 Markdown 草稿填入「新会话」输入框（若已有草稿会先提醒选择取消或覆盖），由你核对后再显式发送（见[选择后端](configuration.zh-CN.md#选择后端)）。
 
 ## 工具结果与视图
@@ -91,7 +91,7 @@ bin/mogu --check && bin/mogu
 
 ## 从此轮分叉
 
-分叉始终留在原会话的后端，不受下一轮所选模型影响（换到其他后端请使用 `/handoff`，见[选择后端](configuration.zh-CN.md#选择后端)）。
+分叉适用于支持的后端（Pi 与 Codex；Antigravity CLI 首版不支持），且始终留在原会话的后端，不受下一轮所选模型影响（换到其他后端请使用 `/handoff`，见[选择后端](configuration.zh-CN.md#选择后端)）。
 
 - **触发方式。** 在已保存会话中悬停自己的消息点击 `[从此轮fork]`，或运行 `/fork`（按最新在前列出各轮；对应动作 `app.session.fork`，默认未绑定）。选择后立即执行，无二次确认。
 - **Pi 规则。** 要求会话可见、支持分叉且 daemon 已核验历史。空闲时选最后一条消息会复制整个当前分支（即使中止、失败或缺少工具结果）；选更早消息要求该轮回复已完成且所有工具调用均有结果，并在下一条用户消息之前截断。同目录下生成 `[n]<原名>` 兄弟文件。
@@ -103,7 +103,7 @@ bin/mogu --check && bin/mogu
 - **扩展对话框（`select`、`confirm`、`input`、`editor`）。** 同时推给所有已连接客户端，**先作答者胜出**，其余客户端或超时后自动清除。TUI 将提问卡片内联显示在滚动对话末尾，不遮挡历史消息：按 `Tab` 暂缓、`Esc` 取消，点击卡片或在空输入框按 `Enter` 继续作答。切换会话会保留已选项与输入内容。
 - **`ask_question` MCP 问卷（Pi 与 Codex）。** `mogud` 为每个写者临时注册本机回环 `ask_question` MCP 工具（独立凭据，写者退出或回收即撤销），不改写用户设置。TUI 与 Web 均提供逐题标签页（TUI 用 `←`/`→` 切题）、候选项、`Space` 切换多选（`multiSelect: true`）及自定义「自己输入…」（多选题可与候选项混用；`Enter` 保存本题，`Esc` 退出文本输入）。
 - **必须经总结确认页提交。** 即使只有一题，也须在**总结确认**页明确选择**确认提交**后才会把结果返回给工具调用（选中任意题可返回修改；TUI 用 `Shift+↑`/`↓` 滚动长答案；取消则丢弃整批）。结果仅返回原工具调用（单选/文本为字符串，多选为数组），绝不作为新用户消息发送。
-- **Codex 审批与原生输入。** Codex 若要求审批 `ask_question`，会先弹出一次性工具调用审批——目录信任不会代为批准，批准调用也不会提交问卷答案（工具超时 24 小时）。Codex 原生 `request_user_input` 仅支持单题阻塞提问（多题请求会被拒绝）。Codex 审批除一次性选项外还可能提供「信任(目录名)」，按精确工作目录跨重启持久化信任；详见 [`mogud.json`](configuration.zh-CN.md#mogudjson) 与[本机 MCP 服务（`ask_question`）](architecture.zh-CN.md#本机-mcp-服务ask_question)。
+- **Codex 审批、Antigravity CLI 权限与原生输入。** Codex 若要求审批 `ask_question`，会先弹出一次性工具调用审批——目录信任不会代为批准，批准调用也不会提交问卷答案（工具超时 24 小时）。Codex 原生 `request_user_input` 仅支持单题阻塞提问（多题请求会被拒绝）。Codex 审批除一次性选项外还可能提供「信任(目录名)」，按精确工作目录跨重启持久化信任。Antigravity CLI 首版仅支持一次性原生权限审批（不启用目录自动信任，且首版不接入 Mogu MCP `ask_question`）。详见 [`mogud.json`](configuration.zh-CN.md#mogudjson) 与[本机 MCP 服务（`ask_question`）](architecture.zh-CN.md#本机-mcp-服务ask_question)。
 
 ## 快捷键
 
@@ -165,7 +165,7 @@ bin/mogu --check && bin/mogu
 | `/archive` | 确认归档当前会话（保留原生历史，可在「已归档」恢复） |
 | `/delete` | 确认永久删除当前会话的全部原生历史与 Codex 子线程 |
 | `/close` | 关闭当前标签（运行中任务继续在 daemon 执行） |
-| `/compact [说明]` | 压缩当前活跃、空闲且已发布会话的上下文（Pi 支持可选说明；Codex 不接受参数；冷会话需先恢复执行） |
+| `/compact [说明]` | 压缩当前活跃、空闲且已发布会话的上下文（Pi 支持可选说明；Codex 不接受参数；Antigravity CLI 首版不支持；冷会话需先恢复执行） |
 | `/abort` | 中止当前运行 |
 | `/setting [分组]` | 打开客户端设置（`appearance`、`dashboard`、`quota`、`plugins`、`connection`、`backend-tools`） |
 | `/reload` | 重载当前对话所在 daemon 的插件与热设置（见[重载](plugins.zh-CN.md#重载)） |

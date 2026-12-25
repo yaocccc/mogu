@@ -71,7 +71,11 @@ func configureAgy(o Options) (Result, error) {
 }
 
 func checkAgy(d driver.Driver) (bool, string) {
-	info, err := os.Lstat(d.(*agy.Driver).StorageRoot())
+	a, ok := d.(*agy.Driver)
+	if !ok || a == nil {
+		return false, "Antigravity CLI storage unavailable"
+	}
+	info, err := os.Lstat(a.StorageRoot())
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return true, "Antigravity CLI directory not created yet"

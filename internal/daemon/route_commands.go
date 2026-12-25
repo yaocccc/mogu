@@ -91,7 +91,7 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 		h.publish()
 		h.goWithTimeout(p.ctx, startTimeout, func(ctx context.Context) {
 			commands, err := w.Commands(ctx)
-			h.post(func() {
+			if !h.post(func() {
 				h.inflight--
 				h.publish()
 				if r.writer != w || epoch != r.epoch || r.writeFenced() ||
@@ -112,7 +112,9 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 					out.Commands[n] = proto.Command{Name: cmd.Name, Source: cmd.Source, Description: cmd.Description}
 				}
 				p.reply(request, out, nil)
-			})
+			}) {
+				p.reply(request, nil, logicalUnavailable("session_closed"))
+			}
 		})
 	}
 	if r.writer == nil {
@@ -120,7 +122,9 @@ func (h *handle) routeCommands(p *peer, request uint64) error {
 			return driver.ErrBusy
 		}
 		r.control = routeControl{phase: controlOpening}
-		h.openRouteWriter(m, start)
+		h.openRouteWriterLost(m, start, func() {
+			p.reply(request, nil, logicalUnavailable("session_closed"))
+		})
 		h.publish()
 	} else {
 		start(nil)

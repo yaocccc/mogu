@@ -206,4 +206,25 @@ func TestOpaqueItemsShowOnlyTypeAndPosition(t *testing.T) {
 	require.NoError(t, err)
 	_, err = changed.Project(span)
 	require.That(t, errors.Is(err, driver.ErrHistory), "a rewrite of an opaque item must invalidate the prefix")
+
+	// Single-pass unmarshal must still tolerate arbitrary field shapes on opaque
+	// variants while rejecting type-mismatched fields on known variants.
+	opaqueTypes := `{"thread":{"id":"th","sessionId":"tree","cwd":"/work","turns":[{"id":"t","status":"completed","items":[` +
+		`{"id":"o1","type":"futureVariant","text":123,"error":"string-err","summary":true,"questions":"bad"}` +
+		`]}]}}`
+	hOpaque, err := DecodeRead(t.Context(), s, k, "/work", []byte(opaqueTypes))
+	require.NoError(t, err)
+	pOpaque, err := hOpaque.Project(driver.Span{})
+	require.NoError(t, err)
+	require.That(t, len(pOpaque.Items) == 1 && pOpaque.Items[0].Text == "[unsupported Codex item] · futureVariant · 1/1", pOpaque.Items)
+
+	for _, badKnown := range []string{
+		`{"id":"k1","type":"agentMessage","text":123}`,
+		`{"id":"k2","type":"commandExecution","command":"ls","status":"completed","error":"not-an-object"}`,
+		`{"id":"k3","type":"reasoning","summary":"not-an-array"}`,
+	} {
+		doc := `{"thread":{"id":"th","sessionId":"tree","cwd":"/work","turns":[{"id":"t","status":"completed","items":[` + badKnown + `]}]}}`
+		_, err := DecodeRead(t.Context(), s, k, "/work", []byte(doc))
+		require.That(t, errors.Is(err, driver.ErrHistory), "accepted type-mismatched known item", badKnown, err)
+	}
 }

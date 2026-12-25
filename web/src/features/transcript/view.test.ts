@@ -10,8 +10,10 @@ import { _languagesSettled } from '@/lib/highlight'
 import * as uiStore from '@/stores/ui'
 import TranscriptView from './TranscriptView.vue'
 import TurnView from './TurnView.vue'
+import SystemView from './SystemView.vue'
+import ThinkingBlock from './ThinkingBlock.vue'
+import OtherView from './OtherView.vue'
 import { buildBlocks, type TurnBlock } from './blocks'
-import { markdownStats } from '@/ui/markdownView'
 
 const { ui } = uiStore
 
@@ -207,25 +209,15 @@ describe('TranscriptView', () => {
     expect(w.find('[data-testid="latest"]').exists()).toBe(true)
   })
 
-  it('renders finished Markdown once', async () => {
-    const items: Item[] = [{ id: 'once/0', role: 'assistant', text: 'cached *text*' }]
-    const w = view(items)
-    const before = markdownStats.renders
-    await w.setProps({ items: [...items, { id: 'u/0', role: 'user', text: 'next' }] })
-    await w.setProps({ items: [...items, { id: 'u/0', role: 'user', text: 'next' }, { id: 'u2/0', role: 'user', text: 'more' }] })
-    expect(markdownStats.renders).toBe(before)
-  })
-
-  it('keeps plain history cached while a new code language loads', async () => {
+  it('highlights a lazily loaded code language and keeps plain history intact', async () => {
     const plain = { id: 'plain', role: 'assistant', text: 'existing **reply**' }
     const w = view([plain, { id: 'rare', role: 'assistant', text: '~~~elixir\ndefmodule App do\nend\n~~~' }])
-    const before = markdownStats.renders
     await _languagesSettled()
     await nextTick()
     expect(w.get('pre .hljs-keyword').text()).toBe('defmodule')
     await w.setProps({ items: [] })
     await w.setProps({ items: [plain] })
-    expect(markdownStats.renders - before).toBe(1)
+    expect(w.get('strong').text()).toBe('reply')
   })
 
   it('groups a run of tool calls and folds them', async () => {
@@ -371,5 +363,46 @@ describe('TranscriptView', () => {
     language.value = 'zh'
     await nextTick()
     expect(w.find('[data-testid="tool-group-toggle"]').text()).toContain('2 次调用')
+  })
+
+  it('passes the exact absolute item index of its last text reply to MessageActions', () => {
+    const block = buildBlocks([
+      { id: 't0', role: 'thinking', text: 'plan' },
+      { id: 'r1', role: 'assistant', text: 'first' },
+      { id: 'c1', role: 'tool', toolName: 'read', hasResult: true },
+      { id: 'r2', role: 'assistant', text: 'second' },
+      { id: 'c2', role: 'tool', toolName: 'bash', hasResult: true },
+    ], undefined, { thinking: true, itemBase: 40 }).blocks[0] as TurnBlock
+    const ActionsStub = defineComponent({
+      props: ['item', 'index'],
+      setup: props => () => h('div', { 'data-testid': 'actions-stub', 'data-id': props.item.id, 'data-index': String(props.index) }),
+    })
+    wrapper = mount(TurnView, {
+      props: { block, tab: null, session: 's', readonly: true },
+      global: { stubs: { TurnPart: true, MessageActions: ActionsStub } },
+    })
+    const stub = wrapper.get('[data-testid="actions-stub"]')
+    expect([stub.attributes('data-id'), stub.attributes('data-index')]).toEqual(['r2', '43'])
+  })
+
+  it('scopes SystemView folds per session and sanitizes ANSI/BiDi in ThinkingBlock and OtherView', async () => {
+    const dirty = '\x1b[31mred\x1b[0m\u202ebidi'
+    const sysBlock = { kind: 'system' as const, key: 'system:@0', index: 0, item: { id: 'sys0', role: 'system', text: 'Context compacted\nDetails' } }
+    const sysA = mount(SystemView, { props: { block: sysBlock, scope: 'sess-a\0' } })
+    const sysB = mount(SystemView, { props: { block: sysBlock, scope: 'sess-b\0' } })
+    const thinking = mount(ThinkingBlock, { props: { part: { kind: 'thinking', key: 'th', index: 0, text: dirty, running: false }, scope: 'san:' } })
+    const other = mount(OtherView, { props: { block: { kind: 'other', key: 'o', index: 0, item: { id: 'o1', role: '\x1b[32mcustom', text: dirty } } } })
+    try {
+      await sysA.get('[data-testid="summary-toggle"]').trigger('click')
+      expect(sysA.find('[data-testid="summary-text"]').exists()).toBe(true)
+      expect(sysB.find('[data-testid="summary-text"]').exists()).toBe(false)
+      await thinking.get('[data-testid="thinking-toggle"]').trigger('click')
+      expect(thinking.get('[data-testid="thinking-text"]').text()).toBe('redbidi')
+      expect(other.text()).toContain('custom')
+      expect(other.text()).toContain('redbidi')
+      expect(other.text()).not.toMatch(/[\x1b\u202e]/)
+    } finally {
+      for (const w of [sysA, sysB, thinking, other]) w.unmount()
+    }
   })
 })

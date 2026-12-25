@@ -301,7 +301,7 @@ func (m *Model) frameTick(now time.Time) (bool, time.Duration) {
 			return true, 500 * time.Millisecond
 		}
 	}
-	if t.ready && t.needsLayout() && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
+	if t.ready && t.dirty && len(t.snapshot.Items) > 0 && !m.lay.fullSide && m.height >= 8 && !m.showDashboard(t) {
 		return true, frameEvery
 	}
 	if d := t.deferred; d != nil && !d.due.IsZero() {

@@ -9,7 +9,6 @@ import (
 	"math"
 	"os"
 	"strings"
-	"syscall"
 
 	"github.com/klauspost/compress/zstd"
 	scan "github.com/yaocccc/mogu/internal/daemon/backend/activity"
@@ -121,7 +120,7 @@ func (s Source) Walk(ctx context.Context, visit func(string, *os.File, os.FileIn
 		}
 		// A FIFO substituted after Info must not stall the shared scan.
 		return scan.VisitRegular(
-			func() (*os.File, error) { return sessions.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0) },
+			func() (*os.File, error) { return sessions.OpenFile(name, scan.OpenReadOnlyFlags, 0) },
 			before,
 			func() (os.FileInfo, error) { return sessions.Lstat(name) },
 			"rollout",

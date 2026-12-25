@@ -40,6 +40,17 @@ func ReadRecord(r *bufio.Reader, out []byte) ([]byte, error) {
 	return ReadLine(r, out, MaxRecordBytes, true)
 }
 
+func formatByteLimit(limit int) string {
+	switch {
+	case limit >= 1<<20 && limit%(1<<20) == 0:
+		return fmt.Sprintf("%d MiB", limit>>20)
+	case limit >= 1<<10 && limit%(1<<10) == 0:
+		return fmt.Sprintf("%d KiB", limit>>10)
+	default:
+		return fmt.Sprintf("%d bytes", limit)
+	}
+}
+
 // ReadLine reads one LF-delimited JSONL record, reusing out when bounded.
 // When skipOversized is true, oversized records are drained and returned empty;
 // otherwise an error is returned immediately.
@@ -55,7 +66,7 @@ func ReadLine(r *bufio.Reader, out []byte, limit int, skipOversized bool) ([]byt
 		}
 		if oversized || len(out)+len(part) > limit {
 			if !skipOversized {
-				return nil, fmt.Errorf("session JSONL record exceeds %d MiB", limit>>20)
+				return nil, fmt.Errorf("session JSONL record exceeds %s", formatByteLimit(limit))
 			}
 			oversized, out = true, nil
 		} else {

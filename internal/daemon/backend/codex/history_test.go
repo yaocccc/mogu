@@ -5,9 +5,6 @@ package codex
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -111,42 +108,4 @@ func TestPaginatedHistoryChargesHydratedItemsOnce(t *testing.T) {
 	history = paginatedHistory{bytes: maxHistory - want + 1}
 	_, err = hydrate(t.Context(), c, k, &history)
 	require.That(t, errors.Is(err, rpc.ErrLimit), "accepted an over-budget history", err)
-}
-
-func BenchmarkPaginatedHistory(b *testing.B) {
-	for _, partial := range []bool{false, true} {
-		b.Run(fmt.Sprintf("partial=%v", partial), func(b *testing.B) {
-			r := setup(b)
-			r.config(b, fmt.Sprintf(`{"historyMode":"paginated","partialTurns":%t,"pageSize":32}`, partial))
-			w := r.open(b, nil)
-			k := w.Source().Key
-			require.NoError(b, w.Close())
-			file := filepath.Join(r.home, "fixture-threads", k.ID+".json")
-			raw, err := os.ReadFile(file)
-			require.NoError(b, err)
-			var thread map[string]any
-			require.NoError(b, json.Unmarshal(raw, &thread))
-			turns := make([]any, 4)
-			body := strings.Repeat("history ", 256)
-			for i := range turns {
-				items := make([]any, 32)
-				for j := range items {
-					items[j] = map[string]any{"id": fmt.Sprint(j), "type": "agentMessage", "text": body}
-				}
-				turns[i] = map[string]any{"id": fmt.Sprint(i), "status": "completed", "items": items}
-			}
-			thread["turns"] = turns
-			raw, err = json.Marshal(thread)
-			require.NoError(b, err)
-			require.NoError(b, os.WriteFile(file, raw, 0600))
-			c, err := r.d.start(b.Context(), r.cwd)
-			require.NoError(b, err)
-			defer func() { require.NoError(b, c.Close()) }()
-			b.ReportAllocs()
-			for b.Loop() {
-				s, err := r.d.load(b.Context(), c, k, r.cwd)
-				require.That(b, err == nil && len(s.header.Turns) == len(turns) && s.projection.LastTurn() == "3", err)
-			}
-		})
-	}
 }

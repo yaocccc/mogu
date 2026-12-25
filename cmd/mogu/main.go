@@ -96,18 +96,23 @@ func run(args []string, out, stderr io.Writer) error {
 		}
 		return local.URL
 	}
-	opts.WorkDir, _ = os.Getwd()
+	wd, wdErr := os.Getwd()
+	opts.WorkDir = wd
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	start, err := connectStartup(ctx, address, token, check, opts.File != "" || opts.Continue, lang, connectTarget)
-	if err != nil && start.notice != "" {
-		return fmt.Errorf("%s: %w", start.notice, err)
-	}
-	if errors.Is(err, endpoint.ErrNotRunning) {
-		return errors.New(lang.Text("daemon is not running; start mogud in another terminal first",
-			"daemon 未运行，请先在另一个终端启动 mogud"))
-	}
 	if err != nil {
+		notRunning := errors.Is(err, endpoint.ErrNotRunning)
+		if notRunning {
+			err = errors.New(lang.Text("daemon is not running; start mogud in another terminal first",
+				"daemon 未运行，请先在另一个终端启动 mogud"))
+		}
+		if start.notice != "" {
+			return fmt.Errorf("%s: %w", start.notice, err)
+		}
+		if notRunning {
+			return err
+		}
 		return fmt.Errorf(lang.Text("cannot connect to the daemon; check that mogud is running and the address and token are correct: %w",
 			"无法连接 daemon，请确认 mogud 正在运行且地址和 token 正确：%w"), err)
 	}
@@ -120,15 +125,15 @@ func run(args []string, out, stderr io.Writer) error {
 	}
 	if opts.Cwd == "" {
 		if opts.DaemonLocal {
-			opts.Cwd, err = os.Getwd()
-			if err != nil {
-				return err
+			if wdErr != nil {
+				return wdErr
 			}
+			opts.Cwd = wd
 		} else {
 			opts.Cwd = info.DefaultCwd
 			// The daemon may be on this machine: a registered project
 			// containing our directory is preferred to its default.
-			if wd, werr := os.Getwd(); werr == nil {
+			if wdErr == nil {
 				opts.LocalCwd = wd
 			}
 		}

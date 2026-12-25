@@ -10,7 +10,6 @@ import (
 	"errors"
 	"io"
 	"slices"
-	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
@@ -28,8 +27,9 @@ func owner(r record) string {
 
 // SpanOptions separates cheap handoff reads from rich display preparation.
 type SpanOptions struct {
-	Rich   bool
-	Verify func(string, []byte) error
+	Rich          bool
+	FallbackModel bool
+	Verify        func(string, []byte) error
 }
 
 func headerDigest(h Header) [sha256.Size]byte {
@@ -63,7 +63,7 @@ func hasOptionalUsage(e entry) bool {
 // authentication of its open descriptor/header and a final version check.
 // Verify, if supplied, authenticates individual raw entries against live RPC.
 func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, path string, body io.Reader, spans []driver.Span, opt SpanOptions) ([]shared.ProjectedSpan, error) {
-	if header.Type != "session" || header.ID == "" || (p.base.ID != "" && header.ID != p.base.ID) || (p.base.File != "" && p.base.File != path) {
+	if header.Type != "session" || header.ID == "" {
 		return nil, driver.ErrHistory
 	}
 	headerSum := headerDigest(header)
@@ -112,9 +112,6 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 		if grant != nil {
 			budget.capture(&e, raw)
 		}
-		if fullPreview && e.Type == "message" {
-			e.preview = &previewMessage{}
-		}
 		entries = append(entries, e)
 		sums = append(sums, sha256.Sum256(raw))
 		leaf = e.ID
@@ -123,7 +120,6 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 	if err != nil {
 		return nil, errors.Join(driver.ErrHistory, err)
 	}
-	memo := map[string]cachedMessage{}
 	project := func(span driver.Span) (shared.ProjectedSpan, error) {
 		if err := ctx.Err(); err != nil {
 			return shared.ProjectedSpan{}, err
@@ -136,11 +132,8 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			end = leaf
 		}
 		var next State
-		route, cached := grant, memo
-		if route != nil {
-			cached = nil // measure the displayed messages during their normal decode
-		}
-		tree, err := next.snapshotFromIndex(entries, end, idx, cached, span.After, opt.Rich)
+		route := grant
+		tree, err := snapshotFromIndex(entries, end, idx, span.After, opt.Rich, route != nil, true, fullPreview)
 		if err != nil {
 			return shared.ProjectedSpan{}, errors.Join(driver.ErrHistory, err)
 		}
@@ -165,15 +158,14 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			}
 			hash.Write(sums[idx[e.ID]][:])
 			if include {
-				m := tree.messages[e.ID].message
+				cached := tree.messages[e.ID]
+				m := cached.message
 				if e.Type == "message" && e.ParentToolCallID == "" && m.ParentToolCallID == "" && (m.Role == "user" || m.Role == "assistant") {
-					var text strings.Builder
-					for _, b := range m.contentBlocks() {
-						if b.Type == "text" {
-							text.WriteString(b.Text)
-						}
+					text := cached.plainText
+					if !opt.Rich {
+						text = plainTextBlocks(m.contentBlocks())
 					}
-					r := driver.Record{ID: e.ID, Role: m.Role, Text: text.String()}
+					r := driver.Record{ID: e.ID, Role: m.Role, Text: text}
 					if e.ParentID != nil {
 						r.Parent = *e.ParentID
 					}
@@ -195,21 +187,17 @@ func (p SnapshotPreparation) PrepareSpans(ctx context.Context, header Header, pa
 			return shared.ProjectedSpan{}, driver.ErrHistory
 		}
 		if opt.Rich { // A sealed preview never inherits transient tools or mutable live payloads.
-			for _, r := range p.base.records {
-				if r.entryID != "" {
-					next.records = append(next.records, record{id: r.id, entryID: r.entryID})
-				}
-			}
 			if span.Through == "" {
-				source := tree.path
+				var source []entry
 				if fullPreview {
 					source = entries
 				}
 				meta := preparePreviewMetadata(source, tree)
 				result.Thinking = meta.thinking
 				// Decoding usage also reveals the last assistant's model.
-				// Keep span settings limited to explicit model changes.
-				if hasModelChange {
+				// Keep generic span settings limited to explicit model changes;
+				// cold whole-route previews opt into the assistant fallback.
+				if hasModelChange || (fullPreview && opt.FallbackModel) {
 					result.Model = meta.model
 				}
 				if fullPreview {

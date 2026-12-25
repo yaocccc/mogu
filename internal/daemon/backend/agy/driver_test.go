@@ -224,18 +224,18 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 	if out2.State != driver.Accepted || out2.Outcome != driver.TurnCompleted {
 		t.Fatalf("unexpected tool outcome: %+v", out2)
 	}
-	spans, err := d.ReadProjectedSpans(ctx, b.Source().Key, []driver.Span{{}}, session.TimelinePreparation())
-	if err != nil || len(spans) != 1 {
-		t.Fatalf("ReadProjectedSpans: err=%v len=%d", err, len(spans))
+	span, err := d.ReadProjectedSpan(ctx, b.Source().Key, driver.Span{}, session.TimelinePreparation())
+	if err != nil {
+		t.Fatalf("ReadProjectedSpan: err=%v", err)
 	}
 	hasTool := false
-	for _, it := range spans[0].Items {
+	for _, it := range span.Items {
 		if it.Role == "tool" && it.ToolName == "run_command" && it.HasResult && strings.Contains(it.Text, "tool-output-ok") {
 			hasTool = true
 		}
 	}
 	if !hasTool {
-		t.Fatalf("expected persisted tool item in projected spans, got %+v", spans[0].Items)
+		t.Fatalf("expected persisted tool item in projected span, got %+v", span.Items)
 	}
 
 	// Verify trace recorded empty mcpServers on session/new.
@@ -751,5 +751,62 @@ func TestImmediateExitAfterReplyDeliversVerdictBeforeBindingExited(t *testing.T)
 		}
 	default:
 		t.Fatal("BindingExited arrived before sub.Done received terminal outcome")
+	}
+}
+
+func TestDriverReadTitlesUsesCacheAndVerifiesRoot(t *testing.T) {
+	d, root, cwd := newTestDriver(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	b, err := d.Open(ctx, driver.OpenRequest{CWD: cwd, Epoch: 1})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	sub, err := b.(driver.RequestRunner).StartRequest(ctx, driver.Input{OperationID: "op-title", Text: "stream"}, nil)
+	if err != nil {
+		_ = b.Close()
+		t.Fatalf("StartRequest: %v", err)
+	}
+	<-sub.Done
+	key := b.Source().Key
+	if err := b.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	req := driver.TitleRequest{Key: key, CWD: cwd, Modified: 1000}
+	if _, ok := d.CachedTitle(req); ok {
+		t.Fatal("expected cold CachedTitle miss")
+	}
+	if got := d.ReadTitles(ctx, []driver.TitleRequest{req}); got[key].Name != "Streamed Title" {
+		t.Fatalf("ReadTitles cold = %+v", got)
+	}
+	if cached, ok := d.CachedTitle(req); !ok || cached.Name != "Streamed Title" {
+		t.Fatalf("CachedTitle after warm = (%+v, %v)", cached, ok)
+	}
+	if dup := d.ReadTitles(ctx, []driver.TitleRequest{req, {Key: key, CWD: "/other", Modified: 1000}}); len(dup) != 0 {
+		t.Fatalf("conflicting CWD duplicate served from cache: %+v", dup)
+	}
+
+	// Removing DB while root remains trusted: same Modified hits cache, newer Modified misses.
+	convPath := filepath.Join(root, "conversations", key.ID+".db")
+	if err := os.Rename(convPath, convPath+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Rename(convPath+".bak", convPath) })
+	if hit := d.ReadTitles(ctx, []driver.TitleRequest{req}); hit[key].Name != "Streamed Title" {
+		t.Fatalf("ReadTitles did not use TitleCache hit: %+v", hit)
+	}
+	if miss := d.ReadTitles(ctx, []driver.TitleRequest{{Key: key, CWD: cwd, Modified: 2000}}); len(miss) != 0 {
+		t.Fatalf("ReadTitles served stale cache on newer Modified: %+v", miss)
+	}
+
+	// Untrusted root fails closed even for cached Modified.
+	if err := os.Chmod(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
+	if refused := d.ReadTitles(ctx, []driver.TitleRequest{req}); len(refused) != 0 {
+		t.Fatalf("ReadTitles served cached entry for untrusted root: %+v", refused)
 	}
 }

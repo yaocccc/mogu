@@ -10,16 +10,22 @@ type Entry = { logicalId: string; at: number }
 type Member = { logicalId?: string; at?: number }
 export type ActiveLookup = (logicalIds: string[]) => Promise<SessionsListResult>
 
-// Only a complete, correctly scoped reply can settle missing startup rows.
+// Return matching requested rows plus whether the reply is complete and scoped;
+// only a complete reply may prune missing startup or parked rows.
 export async function lookupActive(query: ActiveLookup, ids: string[]) {
   if (!ids.length) return
   let result: SessionsListResult
   try { result = await query(ids) } catch { return }
+  if (!Array.isArray(result?.sessions)) return
   const requested = new Set(ids)
-  if (result?.next || !Array.isArray(result?.sessions) ||
-      (result.total != null && result.total > result.sessions.length) ||
-      result.sessions.some(s => !s?.logicalId || !requested.has(s.logicalId))) return
-  return { found: new Map(result.sessions.map(s => [s.logicalId, s])), titlesPending: result.titlesPending }
+  const found = new Map<string, SessionsListResult['sessions'][number]>()
+  let scoped = true
+  for (const s of result.sessions) {
+    if (!s?.logicalId || !requested.has(s.logicalId)) scoped = false
+    else if (!found.has(s.logicalId)) found.set(s.logicalId, s)
+  }
+  const complete = scoped && !result.next && (result.total == null || result.total <= result.sessions.length)
+  return { found, complete, titlesPending: result.titlesPending }
 }
 
 function read(key: string) {
@@ -99,7 +105,7 @@ export class ActiveCache {
   async restore(query: ActiveLookup, current: () => boolean, viewed?: string) {
     const ids = [...this.initial.keys()]
     const result = await lookupActive(query, ids)
-    if (!result || !current()) return []
+    if (!result || !result.complete || !current()) return []
     const { found } = result
     const times = read(this.key)
     const rows: ParkedRow[] = []

@@ -89,7 +89,7 @@ func (h *handle) sessionReadContext(ctx context.Context, p *peer, epoch uint64) 
 	if !b.partial && len(s.Items) == r.stableN && h.wholeRecordedRoute(b.key) {
 		b.recorded = h.routeContext.RecordedContext(b.key, r.tail)
 	}
-	return sessionRead{b, h.captureSnapshot()}
+	return sessionRead{b, s}
 }
 
 func (h *handle) pluginSessionCapture(ctx context.Context, p *peer, epoch uint64, source plugin.SnapshotSource) func() sessionRead {

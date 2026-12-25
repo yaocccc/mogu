@@ -2,7 +2,6 @@
 import { computed } from 'vue'
 import { daemon } from '@/stores/daemon'
 import type { Tab } from '@/stores/sessions'
-import { tabMeta } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { compactNumber, percent } from '@/lib/format'
 import { t } from '@/lib/i18n'
@@ -15,7 +14,7 @@ import { contextLevel, gitChanges, withLines } from './status'
 import { gitLinesKey, useGitLines } from './useGitLines'
 
 const props = defineProps<{ tab: Tab | null }>()
-const meta = computed(() => tabMeta(props.tab))
+const meta = computed(() => props.tab?.snapshot?.meta)
 const offline = computed(() => connection.state !== 'open')
 
 const ctx = computed(() => {

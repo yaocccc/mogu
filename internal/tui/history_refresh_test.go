@@ -16,7 +16,6 @@ func TestHistoryRefreshChild(t *testing.T) {
 	tb := focusLive(t, m, d, "a")
 	child := childTool()
 	child.Running, child.HasResult, child.ToolID = true, false, "batch"
-	child.Freeze()
 	tb.snapshot.ItemBase = 203
 	tb.snapshot.Items = []view.Item{{ID: "c", Role: "tool", ToolName: "codemode", HasResult: true}, child}
 	tb.dirty = true

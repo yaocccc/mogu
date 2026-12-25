@@ -11,21 +11,6 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-func BenchmarkToolActivityFolds(b *testing.B) {
-	items := make([]view.Item, 64)
-	for i := range items {
-		items[i] = view.Item{ID: fmt.Sprint(i), Role: "tool", ToolName: "write", Text: "done"}
-	}
-	theme, opts := testTheme(), Options{Expanded: map[string]bool{}}
-	for i := range 512 {
-		opts.Expanded[fmt.Sprintf("history-%d", i)] = i%2 == 0
-	}
-	b.ReportAllocs()
-	for b.Loop() {
-		toolRun(items, theme, opts, 96, true)
-	}
-}
-
 func TestToolActivityCardLifecycleAndCache(t *testing.T) {
 	items := []view.Item{
 		{ID: "a", Role: "tool", ToolName: "oldest", HasResult: true, Text: "old result"},

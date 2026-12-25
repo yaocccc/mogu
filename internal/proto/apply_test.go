@@ -31,7 +31,7 @@ func TestApplyReplacesTailThenAppendsDeltas(t *testing.T) {
 	require.NoError(t, err)
 	require.Thatf(t, s.Revision == 5 && s.Meta.Busy && len(s.Items) == 4, "unexpected snapshot: %+v", s)
 	require.Thatf(t, s.Items[0].Text == "a+" && s.Items[1].ID == "x" && s.Items[3].Thinking == "t", "unexpected items: %+v", s.Items)
-	require.Thatf(t, earlier[1].ID == "b", "patch wrote through a previous copy's backing array: %+v", earlier)
+	require.Thatf(t, earlier[0].Text == "a" && earlier[1].ID == "b", "patch wrote through a previous copy's backing array: %+v", earlier)
 }
 
 func TestApplyTruncates(t *testing.T) {
@@ -80,4 +80,15 @@ func TestApplyRejectsWithoutMutation(t *testing.T) {
 		require.Thatf(t, errors.Is(err, ErrResync), "%s: got %v, want ErrResync", name, err)
 		require.Thatf(t, s.Revision == 1 && len(s.Items) == 2 && s.Items[1].Text == "b", "%s: snapshot mutated: %+v", name, s)
 	}
+}
+
+func TestApplyDeltaOnlyPreservesEarlierCopy(t *testing.T) {
+	s := Snapshot{Revision: 1, Items: items("a", "b")}
+	earlier := s.Items
+	require.NoError(t, s.Apply(Patch{
+		Revision: 2,
+		Deltas:   []ItemDelta{{Index: 1, ID: "b", Text: "+text", Thinking: "+think"}},
+	}))
+	require.Thatf(t, s.Items[1].Text == "b+text" && s.Items[1].Thinking == "+think", "delta not applied: %+v", s.Items)
+	require.Thatf(t, earlier[1].Text == "b" && earlier[1].Thinking == "", "delta mutated earlier snapshot copy: %+v", earlier)
 }

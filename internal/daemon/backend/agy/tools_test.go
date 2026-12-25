@@ -117,6 +117,22 @@ func TestToolHookDetection(t *testing.T) {
 			t.Fatal("invalid config enabled or snapshot changed")
 		}
 	}
+	t.Run("symlink hooks rejected", func(t *testing.T) {
+		target := filepath.Join(t.TempDir(), "real-hooks.json")
+		if err := os.WriteFile(target, []byte(valid), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hooksPath := filepath.Join(filepath.Dir(root), "config", "hooks.json")
+		if err := os.Remove(hooksPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, hooksPath); err != nil {
+			t.Fatal(err)
+		}
+		if newDriver().ToolHookEnabled() {
+			t.Fatal("symlinked hooks.json enabled")
+		}
+	})
 }
 
 func TestToolHookWriter(t *testing.T) {

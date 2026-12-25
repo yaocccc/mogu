@@ -60,7 +60,7 @@ func (m *Model) usageAt(x, y int) (usageTarget, bool) {
 		return usageTarget{}, false
 	}
 	x -= l.mainX
-	if !d.built || len(d.doc.Meters) == 0 || d.data == nil || d.docTab != m.cur.id || !m.showDashboard(m.cur) ||
+	if len(d.doc.Meters) == 0 || d.data == nil || d.docTab != m.cur.id || !m.showDashboard(m.cur) ||
 		y < l.bodyTop || y >= l.bodyTop+l.bodyHeight-m.cur.askHeight || l.dashboardCovered(x, y) {
 		return usageTarget{}, false
 	}
@@ -186,7 +186,7 @@ func (m *Model) dashboardMeterPopup(r *render.DashboardMeter) (rows []string, x,
 		return nil, 0, 0, false
 	}
 	c := r.Card
-	now := m.dash.model.MeterTime
+	now := m.dash.meterTime
 	rows, h.top = render.PlanUsageFrameIn(m.tr(c.Title, cmp.Or(c.TitleZh, c.Title)), render.PluginMeters(c.Meters, now),
 		width, max(above, below), h.top, m.opts.Theme, render.PluginDetails(c.Details, now)...)
 	x = l.mainX + min(r.X, l.mainW-width)

@@ -92,12 +92,6 @@ func (q *InputQueue) remove(j *routeInput) bool {
 	return true
 }
 
-func (q *InputQueue) pop() *routeInput {
-	j := q.head()
-	q.remove(j)
-	return j
-}
-
 // takeHead removes the next waiting input for preflight while retaining its
 // session slot and global byte quota until it is irreversibly dispatched,
 // cancelled, failed, or restored.
@@ -137,25 +131,12 @@ func (q *InputQueue) teardown() {
 
 // Publish only a small display excerpt to session subscribers. Keep original
 // inputs and attachments out of operation receipts and the durable catalog.
-func (q *InputQueue) previews(prev map[string]proto.QueuedPreview) map[string]proto.QueuedPreview {
-	queue := q.waiting
-	if len(queue) == 0 {
+func (q *InputQueue) previews() map[string]proto.QueuedPreview {
+	if len(q.waiting) == 0 {
 		return nil
 	}
-	// Queued bodies are immutable per operation ID. A streaming update
-	// usually has the same members and can share the published map.
-	if len(prev) == len(queue) && !slices.ContainsFunc(queue, func(j *routeInput) bool {
-		_, ok := prev[j.op.ID]
-		return !ok
-	}) {
-		return prev
-	}
-	out := make(map[string]proto.QueuedPreview, len(queue))
-	for _, j := range queue {
-		if v, ok := prev[j.op.ID]; ok {
-			out[j.op.ID] = v
-			continue
-		}
+	out := make(map[string]proto.QueuedPreview, len(q.waiting))
+	for _, j := range q.waiting {
 		text := j.v.Text
 		n := 0
 		for i := range text {

@@ -14,7 +14,7 @@ for key in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKEFILES",
             "PKG", "RUN", "JOBS", "RACE", "BASE", "E2E", "PLAN", "MOGU_E2E_JOBS"):
     os.environ.pop(key, None)
 
-budget = int(os.environ["MOGU_CPUS"])
+budget = int(os.environ.get("MOGU_CPUS") or os.cpu_count() or 1)
 cores = sorted(os.sched_getaffinity(0))[:budget] if hasattr(os, "sched_getaffinity") else []
 parallel = len(cores) > 2 and shutil.which("taskset") is not None
 if not parallel:
@@ -98,18 +98,29 @@ def check_gofmt():
 
 try:
     check_gofmt()
-    start("vet", ["go", "vet", "./..."])
-    wait("vet")
-    start("docs", ["python3", "tests/check-docs.py"])
-    wait("docs")
-    start("infra", ["bash", "tests/test-infra.sh"])
-    wait("infra")
-    start("web", ["npm", "--prefix", "web", "test"])
-    wait("web")
-    start("web-build", ["npm", "--prefix", "web", "run", "build"])
-    wait("web-build")
-    start("first-run", ["bash", "tests/first-run.sh"])
-    wait("first-run")
+    if parallel:
+        # Overlap independent pre-gates (read-only checks and isolated sandboxes);
+        # keep web-build after web so Vite caches never race.
+        start("vet", ["go", "vet", "./..."])
+        start("docs", ["python3", "tests/check-docs.py"])
+        start("infra", ["bash", "tests/test-infra.sh"])
+        start("web", ["npm", "--prefix", "web", "test"])
+        start("first-run", ["bash", "tests/first-run.sh"])
+        wait("web")
+        start("web-build", ["npm", "--prefix", "web", "run", "build"])
+        for gate in ("vet", "docs", "infra", "first-run", "web-build"):
+            wait(gate)
+    else:
+        for gate, cmd in (
+            ("vet", ["go", "vet", "./..."]),
+            ("docs", ["python3", "tests/check-docs.py"]),
+            ("infra", ["bash", "tests/test-infra.sh"]),
+            ("web", ["npm", "--prefix", "web", "test"]),
+            ("web-build", ["npm", "--prefix", "web", "run", "build"]),
+            ("first-run", ["bash", "tests/first-run.sh"]),
+        ):
+            start(gate, cmd)
+            wait(gate)
     # Keep the CI suite concurrency even on a single inherited CPU. In serial
     # mode no taskset is applied here, so the caller's affinity never widens.
     start("e2e", ["npm", "--prefix", "web", "run", "e2e"], e2e_count,

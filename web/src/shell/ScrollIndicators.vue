@@ -5,9 +5,9 @@ import { scrollThumb } from '@/lib/scroll'
 // Capture also reaches nested scrollers and popovers teleported to the body.
 // Only measure the element that moved; leave all scrolling to the browser.
 function measure(el: HTMLElement) {
-  const style = getComputedStyle(el)
   const { clientWidth: w, clientHeight: h, scrollWidth, scrollHeight } = el
-  if (!w || !h) return
+  if (!w || !h || (scrollWidth <= w && scrollHeight <= h)) return
+  const style = getComputedStyle(el)
   const x = scrollWidth > w && style.overflowX !== 'hidden'
   const y = scrollHeight > h && style.overflowY !== 'hidden'
   if (!x && !y) return

@@ -1,9 +1,9 @@
 -- Prompt templates for everyday coding work. Each command only fills an
 -- unsent draft in the client that ran it; review and edit it, then send it
 -- yourself. No cards, no events, no state.
---   /review [focus]       read-only review of uncommitted changes
---   /debug <symptom/log>  evidence-first troubleshooting plan
---   /handoff [next step]  ask the current session for a handoff note
+--   /review [focus]               read-only review of uncommitted changes
+--   /debug <symptom/log>          evidence-first troubleshooting plan
+--   /devFlow.handoff [next step]  ask the current session for a handoff note
 -- Install: copy to <state-dir>/plugins/devFlow.lua and add "devFlow" to the
 -- "plugins" list in mogud.json, then restart mogud or send it SIGHUP.
 
@@ -77,8 +77,8 @@ return {
   id = "devFlow",
   name = "Dev Flow",
   version = "0.2.0",
-  description = "Draft a code review with /review, investigate an issue with /debug or prepare a handoff with /handoff.",
-  descriptionZh = "常用开发提示词模板：/review 审查改动、/debug 排查问题、/handoff 生成交接说明",
+  description = "Draft a code review with /review, investigate an issue with /debug or prepare a handoff with /devFlow.handoff.",
+  descriptionZh = "常用开发提示词模板：/review 审查改动、/debug 排查问题、/devFlow.handoff 生成交接说明",
 
   onLoad = function(mogu)
     mogu.command("review", function(ctx)
@@ -100,7 +100,7 @@ return {
       if ctx.args ~= "" then
         text = text .. "\n\n接下来要做的事：\n" .. block(ctx.args)
       end
-      offer(ctx, "handoff", text)
+      offer(ctx, "devFlow.handoff", text)
     end)
   end,
 }

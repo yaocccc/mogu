@@ -3,6 +3,7 @@
 package statefile
 
 import (
+	"context"
 	"errors"
 	"os"
 	"testing"
@@ -26,4 +27,25 @@ func TestLockForReportsContention(t *testing.T) {
 	if err := LockFor(second, time.Millisecond); !errors.Is(err, unix.EWOULDBLOCK) {
 		t.Fatalf("contended lock returned %v", err)
 	}
+}
+
+func TestLockWaitsAndRespectsCancel(t *testing.T) {
+	open := func(path string) *os.File {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+		require.NoError(t, err)
+		return f
+	}
+	path := t.TempDir() + "/state.lock"
+	first := open(path)
+	defer first.Close()
+	second := open(path)
+	defer second.Close()
+	require.NoError(t, Lock(t.Context(), first))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	require.That(t, errors.Is(Lock(ctx, second), context.DeadlineExceeded), "contended Lock did not respect cancel")
+
+	require.NoError(t, first.Close())
+	require.NoError(t, Lock(t.Context(), second))
 }

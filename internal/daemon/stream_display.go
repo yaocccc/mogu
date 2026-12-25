@@ -114,7 +114,7 @@ func (h *handle) trimStream(id string, cost int, adding bool) {
 		if items[i].MessageIndex != 0 || !dropped[items[i].ID] {
 			continue
 		}
-		h.detachStreamItems(i, 0)
+		h.cloneStreamItems()
 		tail := slices.DeleteFunc(h.state.Items[i:], func(it session.Item) bool {
 			return it.MessageIndex == 0 && dropped[it.ID]
 		})
@@ -352,36 +352,20 @@ func (h *handle) replayDisplay() {
 	}
 	if h.hasDisplayTurn(s.source, s.turn) {
 		h.streamStats()
-		stable := min(h.routes.stableN, len(h.state.Items))
-		var tailIdx map[string]int
-		if len(h.state.Items)-stable > 8 && len(s.rows) > 1 {
-			tailIdx = make(map[string]int, len(h.state.Items)-stable)
-			for idx := stable; idx < len(h.state.Items); idx++ {
-				tailIdx[h.state.Items[idx].ID] = idx
-			}
-		}
-		for n, e := range s.rows {
-			i, v := h.streamItemWithIndex(e, tailIdx)
+		for _, e := range s.rows {
+			i, v := h.streamItem(e)
 			if i < 0 {
 				continue
 			}
 			if i == len(h.state.Items) {
-				if i == cap(h.state.Items) {
-					h.state.Items = slices.Grow(h.state.Items, len(s.rows)-n)
-				}
 				h.state.Items = append(h.state.Items, v)
-				if tailIdx != nil {
-					tailIdx[v.ID] = i
-				}
 				continue
 			}
 			prev := &h.state.Items[i]
 			if prev.Text == v.Text && prev.Thinking == v.Thinking && sameNonText(prev, &v) {
 				continue
 			}
-			if !h.prepareInPlace(i, h.state.Items) {
-				h.detachStreamItems(i, len(s.rows)-n-1)
-			}
+			h.cloneStreamItems()
 			h.state.Items[i] = v
 		}
 		if s.terminal == streamEnded {
@@ -427,43 +411,22 @@ func (h *handle) streamStats() {
 
 func (h *handle) hasStableID(items []session.Item, id string) bool {
 	n := min(h.routes.stableN, len(items))
-	if n == 0 {
-		return false
-	}
-	if n <= 32 {
-		for i := n - 1; i >= 0; i-- {
-			if items[i].ID == id {
-				return true
-			}
+	for i := n - 1; i >= 0; i-- {
+		if items[i].ID == id {
+			return true
 		}
-		return false
 	}
-	r := &h.routes
-	if r.stableIDBase != &items[0] || r.stableIDLen != n || r.stableIDs == nil {
-		m := make(map[string]struct{}, n)
-		for i := range n {
-			m[items[i].ID] = struct{}{}
-		}
-		r.stableIDBase, r.stableIDLen, r.stableIDs = &items[0], n, m
-	}
-	_, ok := r.stableIDs[id]
-	return ok
+	return false
 }
 
 // streamIndex locates id in the provisional tail, or returns -1 if id already
 // belongs to the verified prefix and len(items) if id is new.
-func (h *handle) streamIndex(id string, tailIdx map[string]int) int {
+func (h *handle) streamIndex(id string) int {
 	items := h.state.Items
 	stable := min(h.routes.stableN, len(items))
-	if tailIdx != nil {
-		if idx, ok := tailIdx[id]; ok {
-			return idx
-		}
-	} else {
-		for j := len(items) - 1; j >= stable; j-- {
-			if items[j].ID == id {
-				return j
-			}
+	for j := len(items) - 1; j >= stable; j-- {
+		if items[j].ID == id {
+			return j
 		}
 	}
 	if h.hasStableID(items, id) {
@@ -474,10 +437,6 @@ func (h *handle) streamIndex(id string, tailIdx map[string]int) int {
 
 // A negative index rejects the row; len(Items) appends a new one.
 func (h *handle) streamItem(e driver.Event) (int, session.Item) {
-	return h.streamItemWithIndex(e, nil)
-}
-
-func (h *handle) streamItemWithIndex(e driver.Event, tailIdx map[string]int) (int, session.Item) {
 	v := session.Item{ID: e.ItemID, Role: "assistant", Text: e.Text}
 	if e.Kind == driver.UserUpdated {
 		v.Role = "user"
@@ -498,7 +457,7 @@ func (h *handle) streamItemWithIndex(e driver.Event, tailIdx map[string]int) (in
 		}
 	}
 	items := h.state.Items
-	i := h.streamIndex(v.ID, tailIdx)
+	i := h.streamIndex(v.ID)
 	if i < 0 || i == len(items) {
 		return i, v
 	}
@@ -513,33 +472,18 @@ func (h *handle) streamItemWithIndex(e driver.Event, tailIdx map[string]int) (in
 	return i, v
 }
 
-// Deferred edits need the original projection for diffItems. Once detached,
-// the rest of a replay can write directly, including any new rows.
-func (h *handle) detachStreamItems(i, extra int) {
-	items, old := h.state.Items, h.snapshot.Items
-	if i < len(old) && &items[0] == &old[0] {
-		h.state.Items = make([]session.Item, len(items), len(items)+extra)
-		copy(h.state.Items, items)
-		h.restorePending()
+func (h *handle) cloneStreamItems() {
+	if len(h.state.Items) > 0 && len(h.snapshot.Items) > 0 && &h.state.Items[0] == &h.snapshot.Items[0] {
+		h.state.Items = slices.Clone(h.state.Items)
 	}
 }
 
 func (h *handle) publishStreamItem(i int, v session.Item) {
-	items, old := h.state.Items, h.snapshot.Items
-	change := session.ItemChange{Unchanged: items[:i]}
-	if i == len(items) {
-		h.state.Items = append(items, v)
-	} else if h.pendingPrev == nil && !h.snapshotShared && len(items) == len(old) && &items[0] == &old[0] {
-		// Only the actor sees this projection. Preserve the changed slot
-		// for the patch rather than copying the entire transcript.
-		prev := items[i]
-		items[i] = v
-		change.Previous = &prev
-	} else if h.prepareInPlace(i, items) {
-		items[i] = v
+	if i == len(h.state.Items) {
+		h.state.Items = append(h.state.Items, v)
 	} else {
-		h.detachStreamItems(i, 0)
+		h.cloneStreamItems()
 		h.state.Items[i] = v
 	}
-	h.publishAfter(change)
+	h.publish()
 }

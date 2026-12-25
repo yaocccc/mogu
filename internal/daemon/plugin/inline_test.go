@@ -45,6 +45,9 @@ func TestInlineMarkdown(t *testing.T) {
 		want []Span
 	}{
 		{"", nil},
+		{"``", []Span{{Text: "``"}}},
+		{"` `", []Span{{Text: " ", Code: true}}},
+		{"a\\*b", []Span{{Text: "a*b"}}},
 		{"甲**乙*丙***~~删~~`**字**`", []Span{{Text: "甲"}, {Text: "乙", Bold: true}, {Text: "丙", Bold: true, Italic: true}, {Text: "删", Strike: true}, {Text: "**字**", Code: true}}},
 		{"*a **b** c*", []Span{{Text: "a ", Italic: true}, {Text: "b", Italic: true, Bold: true}, {Text: " c", Italic: true}}},
 		{"***中***~~**x**~~", []Span{{Text: "中", Bold: true, Italic: true}, {Text: "x", Strike: true, Bold: true}}},
@@ -80,19 +83,48 @@ func TestInlineInvalid(t *testing.T) {
 			t.Errorf("accepted %s", expr)
 		}
 	}
-	for _, s := range []string{"\xff", "\x00", "\x1b", "\r", "\u0085"} {
+	inlineObj := func(key, s string) *lua.LTable {
+		obj := L.NewTable()
+		if key == "spans" {
+			list, item := L.NewTable(), L.NewTable()
+			item.RawSetString("text", lua.LString(s))
+			list.RawSetInt(1, item)
+			obj.RawSetString(key, list)
+		} else {
+			obj.RawSetString(key, lua.LString(s))
+		}
+		return obj
+	}
+	for _, s := range []string{"\xff", "\x00", "\x1b", "\r", "\u0085",
+		"\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+		"\u2066", "\u2067", "\u2068", "\u2069"} {
+		require.Thatf(t, !validText("ok"+s+"ok", 64), "validText accepted %q", s)
 		for _, key := range []string{"text", "markdown", "spans"} {
-			var obj lua.LTable
-			if key == "spans" {
-				list, item := L.NewTable(), L.NewTable()
-				item.RawSetString("text", lua.LString(s))
-				list.RawSetInt(1, item)
-				obj.RawSetString(key, list)
-			} else {
-				obj.RawSetString(key, lua.LString(s))
-			}
-			if _, _, ok := readInline(&obj, 64, true); ok {
+			if _, _, ok := readInline(inlineObj(key, s), 64, true); ok {
 				t.Errorf("accepted %s=%q", key, s)
+			}
+		}
+	}
+	// Ordinary RTL text remains accepted.
+	for _, safe := range []string{"مرحبا", "שלום", "hello\u202fworld"} {
+		require.Thatf(t, validText(safe, 64), "validText rejected %q", safe)
+	}
+	// Line/paragraph separators are rejected when single-line, allowed when multiline.
+	for _, sep := range []string{"\u2028", "\u2029"} {
+		s := "a" + sep + "b"
+		if _, ok := inlineText(lua.LString(s), 64, false); ok {
+			t.Errorf("single-line inlineText accepted %q", sep)
+		}
+		if got, ok := inlineText(lua.LString(s), 64, true); !ok || got != s {
+			t.Errorf("multiline inlineText rejected %q: %q %v", sep, got, ok)
+		}
+		for _, key := range []string{"text", "markdown", "spans"} {
+			obj := inlineObj(key, s)
+			if _, _, ok := readInline(obj, 64, false); ok {
+				t.Errorf("single-line readInline accepted %s=%q", key, s)
+			}
+			if _, _, ok := readInline(obj, 64, true); !ok {
+				t.Errorf("multiline readInline rejected %s=%q", key, s)
 			}
 		}
 	}

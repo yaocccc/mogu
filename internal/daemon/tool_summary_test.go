@@ -45,8 +45,6 @@ func TestLazyToolDetailsWindowAndChunks(t *testing.T) {
 		v := snap.Items[i+1]
 		require.Thatf(t, v.ToolSummary && v.DeferredBytes == 0 && v.ToolHint == hint && v.Arguments == nil && v.Details == nil &&
 			v.Images == nil && v.Thinking == "", "bad summary at %d", i+1)
-		_, ok := h.itemSizes[i+1]
-		require.That(t, !ok, "summary paged using full encoded size")
 	}
 	if v := snap.Items[1]; !v.Error || !v.HasResult || v.MessageIndex != 2 || v.EstimatedTokens != 10000 || v.ToolID != "call" || v.Source != "codex" || v.ID != "a" || !strings.HasPrefix(v.Text, "中") || len(v.Text) > 260 {
 		t.Fatal("lost status, identity or output preview")
@@ -120,7 +118,6 @@ func TestLazyToolLiveMixedSubscribers(t *testing.T) {
 	publish := func(patch proto.Patch) {
 		t.Helper()
 		patch.Revision, patch.Meta = h.snapshot.Revision+1, &meta
-		h.advanceItemSizes(patch, 1, h.snapshot.Items)
 		h.snapshot.Revision = patch.Revision
 		h.emitPatch(patch)
 		for p, snap := range clients {

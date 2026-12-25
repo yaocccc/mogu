@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,17 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
+
+type streamBenchDriver struct {
+	*drivertest.Fake
+	binding driver.Binding
+}
+
+func (d *streamBenchDriver) Open(ctx context.Context, req driver.OpenRequest) (driver.Binding, error) {
+	w, err := d.Fake.Open(ctx, req)
+	d.binding = w
+	return w, err
+}
 
 func codexDisplayHandle(t *testing.T) *handle {
 	t.Helper()
@@ -394,19 +406,18 @@ func TestStreamWindowCapturedSnapshotsAndPatches(t *testing.T) {
 	check()
 	send("b", "second")
 	check()
-	held := h.captureSnapshot()
+	held := h.snapshot
 	send("stable", "conflict")
 	require.That(t, len(p.out) == 0 && h.snapshot.Items[0].Text == "history")
 	send("a", "first!")
 	check()
-	base := &h.snapshot.Items[0]
 	send("a", "first!!")
 	patch := check()
-	require.That(t, &h.snapshot.Items[0] == base && len(patch.Deltas) == 1 && patch.Deltas[0].Index == 1 && patch.Deltas[0].Text == "!")
+	require.That(t, len(patch.Deltas) == 1 && patch.Deltas[0].Index == 1 && patch.Deltas[0].Text == "!")
 	send("a", "corrected")
 	patch = check()
 	require.That(t, patch.Items != nil && patch.Items.Start == 1)
-	beforeReplay := h.captureSnapshot()
+	beforeReplay := h.snapshot
 	h.routes.stream.rows[0].Text = "corrected!"
 	h.routes.stream.rows[1].Text = "new"
 	h.replayDisplay()
@@ -438,7 +449,7 @@ func TestStreamWindowRetainsActiveAndVerifiedItems(t *testing.T) {
 		for i := range 255 {
 			send(strconv.Itoa(i), driver.MessageUpdated, "progress")
 		}
-		old := h.captureSnapshot()
+		old := h.snapshot
 		send("steer", driver.UserUpdated, "latest")
 		send("response", driver.MessageUpdated, "reply")
 		if delayed {

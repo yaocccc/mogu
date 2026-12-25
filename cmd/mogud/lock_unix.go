@@ -26,7 +26,13 @@ func lockState(dir string) (func(), error) {
 		f.Close()
 		return nil, errors.New("invalid daemon lock file")
 	}
-	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	for {
+		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
 		var b [32]byte
 		n, _ := f.ReadAt(b[:], 0)
 		pid, _ := strconv.Atoi(strings.TrimSpace(string(b[:n])))

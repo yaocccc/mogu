@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 // Fork is a separately persisted native v3 session, never a mutation of its
@@ -149,35 +152,39 @@ func (p *ForkPlan) Review() ForkPreview {
 // create copies the active branch through the selected user entry's reply,
 // stopping before the next user message. The plan's snapshot comes from
 // get_entries, not the file's last leaf (which may differ after in-memory tree
-// navigation).
-func (p *ForkPlan) create(source, sourceID, cwd, name string) (Fork, error) {
+// navigation). Errors returned before creating the child file wrap ErrForkNotWritten.
+func (p *ForkPlan) create(ctx context.Context, source, sourceID, cwd, name string) (Fork, error) {
 	var out Fork
+	preWrite := func(err error) error { return errors.Join(ErrForkNotWritten, err) }
+	if err := ctx.Err(); err != nil {
+		return out, preWrite(err)
+	}
 	if p == nil || p.selected == "" || len(p.preview.Prefix) == 0 {
-		return out, errors.New("missing validated fork plan")
+		return out, preWrite(errors.New("missing validated fork plan"))
 	}
 	if _, err := regularSessionPath(source); err != nil {
-		return out, err
+		return out, preWrite(err)
 	}
 	f, err := os.Open(source)
 	if err != nil {
-		return out, err
+		return out, preWrite(err)
 	}
 	header, readErr := readRecord(bufio.NewReader(f))
 	_ = f.Close()
 	if readErr != nil {
-		return out, readErr
+		return out, preWrite(readErr)
 	}
 	var original struct {
 		Type, ID string
 		Version  int
 	}
 	if json.Unmarshal(header, &original) != nil || original.Type != "session" || original.Version != 3 || original.ID != sourceID {
-		return out, errors.New("fork source identity changed or is not a native v3 session")
+		return out, preWrite(errors.Join(driver.ErrHistory, errors.New("fork source identity changed or is not a native v3 session")))
 	}
 	preview := &p.preview
 	var uuid [16]byte
 	if _, err := rand.Read(uuid[:]); err != nil {
-		return out, err
+		return out, preWrite(err)
 	}
 	uuid[6], uuid[8] = uuid[6]&0x0f|0x40, uuid[8]&0x3f|0x80
 	out.ID = fmt.Sprintf("%x-%x-%x-%x-%x", uuid[:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:])
@@ -188,16 +195,19 @@ func (p *ForkPlan) create(source, sourceID, cwd, name string) (Fork, error) {
 	out.Origin = Header{Type: "session", ID: out.ID, Cwd: cwd, ParentSession: source, Fork: provenance}
 	header, err = json.Marshal(map[string]any{"type": "session", "version": 3, "id": out.ID, "timestamp": now.Format(time.RFC3339Nano), "cwd": cwd, "parentSession": source, "moguFork": provenance})
 	if err != nil {
-		return out, err
+		return out, preWrite(err)
 	}
 	parent := preview.LeafID
 	// A final native session_info overrides inherited names without modifying
 	// copied entries, labels, compaction references or extension metadata.
 	nameID := "fork-" + out.ID
 	nameEntry, _ := json.Marshal(map[string]any{"type": "session_info", "id": nameID, "parentId": parent, "timestamp": now.Format(time.RFC3339Nano), "name": name})
+	if err := ctx.Err(); err != nil {
+		return out, preWrite(err)
+	}
 	file, err := os.OpenFile(out.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return out, err
+		return out, preWrite(err)
 	}
 	complete := false
 	defer func() {

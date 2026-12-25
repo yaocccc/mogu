@@ -17,7 +17,7 @@ func TestToolDetailsCannotPublishHistoryOrActions(t *testing.T) {
 	})
 	item.Display = nil
 	tb.snapshot.Items, tb.dirty = []view.Item{item}, true
-	items, _ := m.historyDisplayItems(tb)
+	items := m.historyDisplayItems(tb)
 	require.That(t, len(items) == 1 && items[0].Role == "tool" && items[0].Text == item.Text && items[0].Display == nil, items)
 	screen(m)
 	press(t, m, key(tea.KeyF7))

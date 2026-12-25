@@ -3,10 +3,8 @@ package session
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/require"
@@ -103,54 +101,6 @@ func TestStreamedContentSnapshotAndTerminalReplacement(t *testing.T) {
 	}
 }
 
-func TestStreamedBlocksPrepareAndCheckpointRemainImmutable(t *testing.T) {
-	var state State
-	require.NoError(t, state.LoadEntries(json.RawMessage(preparedHistory)))
-	streamTestDelta(&state, "text_delta", 0, "captured")
-	streamTestDelta(&state, "thinking_delta", 1, "thought")
-	streamTestDelta(&state, "toolcall_start", 2, "")
-	streamTestDelta(&state, "toolcall_delta", 2, `{"content":"old`)
-	preparation := state.SnapshotPreparation()
-	captured := state.live[len(state.live)-1].msg
-	before, err := json.Marshal(captured)
-	require.NoError(t, err)
-	beforeKey := keyOf(captured)
-	var candidate *PreparedSnapshot
-	var prepareErr error
-	var wg sync.WaitGroup
-	wg.Go(func() {
-		for i := 0; i < 50; i++ {
-			candidate, prepareErr = preparation.Prepare(nil, json.RawMessage(preparedHistory), nil)
-			if prepareErr != nil {
-				return
-			}
-			// Hashing reads every captured block while the owner replaces its
-			// active content. The race detector exercises this shared boundary.
-			if keyOf(captured) != beforeKey {
-				prepareErr = fmt.Errorf("checkpoint changed during preparation")
-				return
-			}
-		}
-	})
-	for i := 0; i < 50; i++ {
-		streamTestDelta(&state, "text_delta", 0, " later")
-		streamTestDelta(&state, "thinking_delta", 1, " later")
-		streamTestDelta(&state, "toolcall_delta", 2, " later")
-	}
-	wg.Wait()
-	require.NoError(t, prepareErr)
-	after, _ := json.Marshal(captured)
-	require.That(t, bytes.Equal(before, after), "checkpoint retained mutable content")
-	var target State
-	target.ApplySnapshot(candidate)
-	require.That(t, !(strings.Contains(texts(&target), "later")) && strings.Contains(texts(&target), "captured"), "background preparation observed a later content version")
-	// Two owners may adopt the same prepared result and continue independently.
-	streamTestDelta(&target, "text_delta", 0, " target")
-	var other State
-	other.ApplySnapshot(candidate)
-	require.That(t, !strings.Contains(texts(&other), "target") && !strings.Contains(texts(&other), "later"), "adoption made prepared blocks mutable")
-}
-
 func TestStreamedContentReconcilesWithNativeHistory(t *testing.T) {
 	var state State
 	require.NoError(t, state.LoadEntries(json.RawMessage(preparedHistory)))
@@ -166,56 +116,6 @@ func TestStreamedContentReconcilesWithNativeHistory(t *testing.T) {
 	require.NoError(t, state.LoadEntries(snapshot))
 	require.That(t, len(state.live) == 0 && len(state.records) == 3 && state.records[2].id == alias && state.records[2].entryID == "next", "native reconciliation duplicated or renamed the streamed record")
 	require.That(t, strings.Count(texts(&state), "first second") == 1, "reconciled transcript lost or duplicated streamed content")
-}
-
-func BenchmarkApplyTextDelta(b *testing.B) {
-	for _, size := range []int{64 << 10, 256 << 10, 1 << 20} {
-		for _, roundtrip := range []bool{false, true} {
-			mode := "stream"
-			if roundtrip {
-				mode = "json-roundtrip-reference"
-			}
-			b.Run(fmt.Sprintf("%dKiB/%s", size>>10, mode), func(b *testing.B) {
-				var state State
-				streamTestDelta(&state, "text_delta", 0, strings.Repeat("x", size))
-				original := state.live[0]
-				if roundtrip {
-					original.msg.Content, _ = json.Marshal(original.msg.stream)
-					original.msg.stream = nil
-				}
-				delta := json.RawMessage(`{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijkl"}}`)
-				b.ReportAllocs()
-				b.ResetTimer()
-				for i := 0; i < b.N; i++ {
-					state.live[0] = original
-					if roundtrip {
-						benchmarkJSONRoundTripTextDelta(&state, delta)
-					} else {
-						state.Apply(delta)
-					}
-				}
-			})
-		}
-	}
-}
-
-// Isolate the previous text-delta algorithm for allocation/time comparisons.
-// This deliberately decodes and serializes the complete growing content before
-// projection, rather than reusing the immutable in-flight representation.
-func benchmarkJSONRoundTripTextDelta(state *State, raw json.RawMessage) {
-	var event struct {
-		AssistantMessageEvent struct {
-			ContentIndex int
-			Delta        string
-		}
-	}
-	_ = json.Unmarshal(raw, &event)
-	r := &state.live[0]
-	content := blocks(r.msg.Content)
-	content[event.AssistantMessageEvent.ContentIndex].Text += event.AssistantMessageEvent.Delta
-	r.msg.Content, _ = json.Marshal(content)
-	r.projection = nil
-	state.project()
 }
 
 func TestStreamedToolArgumentsUseAccumulatedDeltas(t *testing.T) {

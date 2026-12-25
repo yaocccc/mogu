@@ -71,7 +71,7 @@ func TestIndexedTitleChangeDoesNotProbeLiveHandles(t *testing.T) {
 		require.That(t, ok)
 		require.NoError(t, store.ProbeMetadata(s.ctx, h.nativeRef.Key))
 		require.That(t, probe.calls.Swap(0) > 0, "metadata probe was not observed")
-		require.That(t, h.matchesNativeFile(h.nativeRef.Key) && selected.calls.Swap(0) > 0, "live alias check was not observed")
+		require.That(t, store.MatchesFile(h.nativeRef.Key, h.selected) && selected.calls.Swap(0) > 0, "live alias check was not observed")
 
 		a := &peer{ctx: ctx, out: make(chan outgoing, 2)}
 		b := &peer{ctx: ctx, out: make(chan outgoing, 2)}
@@ -293,111 +293,27 @@ func (r *staticTitleReader) ReadTitles(_ context.Context, page []driver.TitleReq
 	return found
 }
 
-func TestFillSummaryTitlesCapacityAndReuse(t *testing.T) {
-	const pageSize = 2000
-
-	newServer := func(sources int) (*Server, []*staticTitleReader) {
-		t.Helper()
-		instances := make([]driver.Instance, sources)
-		readers := make([]*staticTitleReader, sources)
-		for i := range sources {
-			id := fmt.Sprintf("src-%02d", i)
-			readers[i] = &staticTitleReader{source: id}
-			instances[i] = driver.Instance{ID: id, Kind: "fake", Driver: readers[i], Health: driver.Ready}
-		}
-		reg, err := driver.NewRegistry(instances...)
-		require.NoError(t, err)
-		return &Server{backends: reg}, readers
+func TestFillSummaryTitlesGroupsBySourceAndSkipsNamed(t *testing.T) {
+	a, b := &staticTitleReader{source: "a"}, &staticTitleReader{source: "b"}
+	reg, err := driver.NewRegistry(
+		driver.Instance{ID: "a", Kind: "fake", Driver: a, Health: driver.Ready},
+		driver.Instance{ID: "b", Kind: "fake", Driver: b, Health: driver.Ready},
+	)
+	require.NoError(t, err)
+	s := &Server{backends: reg}
+	rows := []proto.SessionSummary{
+		{LogicalID: "1", Source: "a", NativeID: "n1", Availability: "available"},
+		{LogicalID: "2", Source: "b", NativeID: "n2", Availability: "available", Name: "manual"},
+		{LogicalID: "3", Source: "a", NativeID: "n3", Availability: "missing"},
+		{LogicalID: "4", Source: "a", NativeID: "n4", Availability: "available"},
 	}
-
-	makeRows := func(n, sources int, prefix string) ([]proto.SessionSummary, []catalog.NativeRef) {
-		rows := make([]proto.SessionSummary, n)
-		refs := make([]catalog.NativeRef, n)
-		for i := range n {
-			src := fmt.Sprintf("src-%02d", i%sources)
-			nativeID := fmt.Sprintf("%s-%04d", prefix, i)
-			rows[i] = proto.SessionSummary{
-				LogicalID:    fmt.Sprintf("logical-%s-%04d", prefix, i),
-				Source:       src,
-				NativeID:     nativeID,
-				Availability: "available",
-				Cwd:          "/project",
-				Modified:     int64(i + 1),
-			}
-			refs[i] = catalog.NativeRef{
-				Instance:     src,
-				Key:          driver.NativeKey{Kind: "fake", Namespace: src, ID: nativeID},
-				Availability: "available",
-			}
-		}
-		return rows, refs
+	refs := []catalog.NativeRef{
+		{Instance: "a", Key: driver.NativeKey{Kind: "fake", Namespace: "a", ID: "n1"}, Availability: "available"},
+		{Instance: "b", Key: driver.NativeKey{Kind: "fake", Namespace: "b", ID: "n2"}, Availability: "available"},
+		{Instance: "a", Key: driver.NativeKey{Kind: "fake", Namespace: "a", ID: "n3"}, Availability: "missing"},
+		{Instance: "a", Key: driver.NativeKey{Kind: "fake", Namespace: "a", ID: "n4"}, Availability: "available"},
 	}
-
-	totalCap := func(sc *summaryTitleScratch) (reqCap, idxCap int) {
-		for id, reqs := range sc.reqs {
-			reqCap += cap(reqs)
-			idxCap += cap(sc.idxs[id])
-		}
-		return reqCap, idxCap
-	}
-
-	for _, sources := range []int{1, 8, 64} {
-		t.Run(fmt.Sprintf("sources_%d", sources), func(t *testing.T) {
-			s, _ := newServer(sources)
-			rows, refs := makeRows(pageSize, sources, "page")
-			var scratch summaryTitleScratch
-			pending := s.fillSummaryTitles(t.Context(), &scratch, rows, refs, false, false)
-			require.That(t, !pending)
-
-			reqCap, idxCap := totalCap(&scratch)
-			// Capacity must stay proportional to the actual request count rather
-			// than scaling as O(rows * sources) across interleaved instances.
-			require.That(t, reqCap <= 2*pageSize, "reserved request capacity too large", sources, reqCap)
-			require.That(t, idxCap <= 2*pageSize, "reserved index capacity too large", sources, idxCap)
-
-			for i, row := range rows {
-				want := fmt.Sprintf("title:%s:page-%04d", row.Source, i)
-				require.That(t, row.FirstMessage == want, i, row.FirstMessage, want)
-			}
-		})
-	}
-
-	t.Run("search_batch_reuse", func(t *testing.T) {
-		s, readers := newServer(4)
-		var scratch summaryTitleScratch
-
-		// Batch 1 touches all 4 sources (25 requests each).
-		rows1, refs1 := makeRows(100, 4, "b1")
-		require.That(t, !s.fillSummaryTitles(t.Context(), &scratch, rows1, refs1, false, true))
-		for i, row := range rows1 {
-			require.That(t, row.FirstMessage == fmt.Sprintf("title:%s:b1-%04d", row.Source, i), i, row.FirstMessage)
-		}
-		capSrc0 := cap(scratch.reqs["src-00"])
-		capSrc1 := cap(scratch.reqs["src-01"])
-		for i, r := range readers {
-			require.That(t, r.calls.Load() == 1, i, r.calls.Load())
-		}
-
-		// Batch 2 touches only src-00 and src-01 (15 unnamed rows each, plus pre-named rows).
-		rows2, refs2 := makeRows(40, 2, "b2")
-		for i := 0; i < 10; i++ {
-			rows2[i].Name = fmt.Sprintf("manual-%d", i)
-		}
-		require.That(t, !s.fillSummaryTitles(t.Context(), &scratch, rows2, refs2, false, true))
-
-		// Scratch slices are reused without growing backing arrays, and unused
-		// sources from batch 1 are not queried again.
-		require.That(t, cap(scratch.reqs["src-00"]) == capSrc0 && cap(scratch.reqs["src-01"]) == capSrc1,
-			cap(scratch.reqs["src-00"]), capSrc0, cap(scratch.reqs["src-01"]), capSrc1)
-		require.That(t, readers[0].calls.Load() == 2 && readers[1].calls.Load() == 2, readers[0].calls.Load(), readers[1].calls.Load())
-		require.That(t, readers[2].calls.Load() == 1 && readers[3].calls.Load() == 1, readers[2].calls.Load(), readers[3].calls.Load())
-
-		for i, row := range rows2 {
-			if i < 10 {
-				require.That(t, row.Name == fmt.Sprintf("manual-%d", i) && row.FirstMessage == "", i, row)
-			} else {
-				require.That(t, row.FirstMessage == fmt.Sprintf("title:%s:b2-%04d", row.Source, i), i, row.FirstMessage)
-			}
-		}
-	})
+	require.That(t, !s.fillSummaryTitles(t.Context(), rows, refs, false, false))
+	require.That(t, a.calls.Load() == 1 && b.calls.Load() == 0, a.calls.Load(), b.calls.Load())
+	require.That(t, rows[0].FirstMessage == "title:a:n1" && rows[1].Name == "manual" && rows[1].FirstMessage == "" && rows[2].FirstMessage == "" && rows[3].FirstMessage == "title:a:n4", rows)
 }

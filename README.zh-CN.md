@@ -13,18 +13,18 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 英文演示（15 秒） · 模拟会话 · [MP4 文件](docs/media/mogu.mp4)
 
-> Mogu 仍在活跃开发中。终端与浏览器客户端均支持 [Pi](https://pi.dev/) RPC 与原生 Codex App Server。如需指定后端，启动前先看[选择后端](docs/configuration.zh-CN.md#选择后端)。
+> Mogu 仍在活跃开发中。终端与浏览器客户端均支持 [Pi](https://pi.dev/) RPC、原生 Codex App Server 与 Antigravity CLI（`agy acp`）。如需指定后端，启动前先看[选择后端](docs/configuration.zh-CN.md#选择后端)。
 
 源码：<https://github.com/yaocccc/mogu>（Go 模块 `github.com/yaocccc/mogu`），构建两个程序：
 
-- **`mogud`**：daemon。负责管理 Pi RPC 和原生 Codex App Server 进程、维护运行中会话状态与操作回执、托管可选 Lua 插件，并提供统一 WebSocket 协议（RPC v8）。
+- **`mogud`**：daemon。负责管理 Pi RPC、原生 Codex App Server 与 Antigravity CLI（`agy acp`）进程、维护运行中会话状态与操作回执、托管可选 Lua 插件，并提供统一 WebSocket 协议（RPC v8）。
 - **`mogu`**：终端界面，纯协议客户端。不读 daemon 主机文件，也不启动 agent，本机与远程连接方式一致。
 
 ## 环境要求
 
 - Linux（目前唯一开发与测试过的平台）。
 - 从源码构建需要 Go 1.26+ 与 `make`（Node.js 仅在使用可选的[浏览器客户端](web/README.md#简体中文)时需要）。
-- 在 daemon 主机安装并配置要启用的 `pi`、`codex` 或两者；Mogu 不代为登录。
+- 在 daemon 主机安装并配置要启用的 `pi`、`codex`、`agy` 或其组合；Mogu 不代为登录。
 
 ## 构建与运行
 
@@ -53,6 +53,7 @@ go install github.com/yaocccc/mogu/cmd/mogud@latest
 | --- | --- |
 | 仅 Pi | `bin/mogud init --backend pi` |
 | 仅 Codex（无需安装 Pi） | `bin/mogud init --backend codex` |
+| 仅 Antigravity CLI | `bin/mogud init --backend agy` |
 | Pi 和 Codex，以 Codex 为默认 | `bin/mogud init --backend pi,codex --default codex` |
 
 去掉 `--default codex` 即以 Pi 为默认；直接运行 `bin/mogud init` 可交互式选择；加 `--dry-run` 仅预览 JSON 不写文件。初始化是可选的，不会覆盖已有配置。未显式配置 `backends` 时，`mogud` 默认启用 Pi，并在启动时自动发现可执行文件和存储目录均可用的 Codex 和 Antigravity CLI。详见[选择后端](docs/configuration.zh-CN.md#选择后端)。
@@ -104,7 +105,7 @@ npm run dev
 ## 安全与数据
 
 - **Mogu 不是沙箱。** 任何已配对设备都能以 daemon 用户的权限运行启用的 agent 与工具。只配对可信设备，丢失时用 `mogud pair revoke` 立即撤销。见[配对与远程访问](docs/configuration.zh-CN.md#配对与远程访问)。
-- **同时备份状态目录与原生历史。** `mogud` 将配置、凭据与会话索引存在 `~/.config/mogu`（`MOGU_STATE_DIR`），对话正文归 Pi 与 Codex 保存。升级或迁移前请[停写并同时备份两者](docs/configuration.zh-CN.md#停写备份与恢复)，切勿让其他 daemon 或独立原生 CLI 并发写入同一会话。
+- **同时备份状态目录与原生历史。** `mogud` 将配置、凭据与会话索引存在 `~/.config/mogu`（`MOGU_STATE_DIR`），对话正文归 Pi、Codex 与 Antigravity CLI 保存。升级或迁移前请[停写并同时备份两者](docs/configuration.zh-CN.md#停写备份与恢复)，切勿让其他 daemon 或独立原生 CLI 并发写入同一会话。
 - **WebSocket 加密不等于 HTTPS。** `mogud` 默认监听回环地址，所有 TCP WebSocket 即使经 `ws://` 也使用 Noise 加密，无明文回退。但经 `http://` 加载的网页仍可能在传输中被篡改：仅在回环或可信网络使用 HTTP，跨不可信网络请用可信 HTTPS/WSS 反向代理或 [SSH 隧道](docs/configuration.zh-CN.md#ssh-隧道)。见[私网直连](docs/configuration.zh-CN.md#私网直连)与[传输加密](docs/protocol.zh-CN.md#传输加密)。
 - **套餐额度对外请求控制。** 内置额度默认关闭，但第三方客户端仍可直接订阅 `usage.plans`；启动 `mogud` 时加 `--no-plan-usage` 可禁止全部额度查询。
 
@@ -126,7 +127,7 @@ npm run dev
 | --- | --- | --- |
 | 更多客户端 | TUI 与 Web 共用[协议 v8](docs/protocol.zh-CN.md)，偏好各端本地保存 | 完善 Web 并探索 Android 等客户端，与第三方客户端保持同等能力 |
 | 插件系统 | 试用：显式启用的 Lua 插件支持事件、命令、状态、卡片、摘要与[声明式工具视图](docs/tool-views.zh-CN.md) | 扩展安全的插件集成与界面块能力 |
-| 更多后端 | Pi 与原生 Codex App Server 同级接入 `driver.Driver` | 评估 Claude Code 与 ACP（目前均不可配置），保持协议兼容 |
+| 更多后端 | Pi、原生 Codex App Server 与 Antigravity CLI（`agy acp`）同级接入 `driver.Driver` | 扩展 Antigravity CLI 可选能力（见[遗留问题与验收条件](docs/testing.zh-CN.md#遗留问题与验收条件)），并在保持协议兼容的前提下评估 Claude Code 等其他后端 |
 | 多机与中继 | 多机活跃列表、启动时关注、私网/SSH/TLS 代理直连 | 丰富的跨 daemon 视图与经认证的中继转发 |
 
 ## 文档
@@ -139,7 +140,7 @@ npm run dev
 | **插件、Worker 与通知** | [Lua 插件](docs/plugins.zh-CN.md) · [工具视图与 Worker](docs/tool-views.zh-CN.md) · [Telegram 通知](docs/notifications.zh-CN.md) |
 | **编写客户端与协议规范** | [协议指南与索引](docs/protocol.zh-CN.md) · [最小 Go 客户端](examples/minimal-client/main.go) |
 | **架构设计与新增后端** | [架构设计与 MCP](docs/architecture.zh-CN.md) · [后端接入指南](docs/backends.zh-CN.md) · [贡献指南](CONTRIBUTING.zh-CN.md) |
-| **会话重构任务** | [02 身份与索引](tasks/02-session-identity.zh-CN.md) · [03 消息队列](tasks/03-message-queue.zh-CN.md) · [04 投递与结算](tasks/04-delivery-settlement.zh-CN.md) · [05 后端契约](tasks/05-backend-contract.zh-CN.md) · [06 第三方后端评估（暂停）](tasks/06-third-backend-evaluation.zh-CN.md) |
+| **会话重构任务** | [02 身份与索引](tasks/02-session-identity.zh-CN.md) · [03 消息队列](tasks/03-message-queue.zh-CN.md) · [04 投递与结算](tasks/04-delivery-settlement.zh-CN.md) · [05 后端契约](tasks/05-backend-contract.zh-CN.md) · [06 第三方后端评估（v1 已实现）](tasks/06-third-backend-evaluation.zh-CN.md) |
 | **测试回归与 AI 开发上下文** | [测试指南](docs/testing.zh-CN.md) · [AGENTS.md](AGENTS.md) |
 | **安全与版本记录** | [安全政策](SECURITY.md) · [变更记录](CHANGELOG.md) |
 

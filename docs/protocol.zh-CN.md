@@ -647,7 +647,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 
 ## 协议索引
 
-协议 `8` 在 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go) 中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
+协议 `8` 在全部非测试 `internal/proto/*.go` 文件（目前为 [proto.go](../internal/proto/proto.go) 和 [routes.go](../internal/proto/routes.go)）中定义的全部方法、事件与错误码（由 `tests/check-docs.py` 校验）。
 
 | 章节 | 方法 |
 | --- | --- |

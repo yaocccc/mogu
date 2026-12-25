@@ -15,10 +15,12 @@ var identifier = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
 // Template is a validated, immutable declaration. No plugin code runs during evaluation.
 type Template struct {
-	plugin string
-	keys   []string
-	root   *node
-	kind   string
+	plugin  string
+	tool    string
+	keys    []string
+	targets []driverTool
+	root    *node
+	kind    string
 }
 
 func (t *Template) Keys() []string { return slices.Clone(t.keys) }
@@ -72,18 +74,19 @@ func CompileKind(plugin, kind string, raw []byte) (*Template, error) {
 	if !identifier.MatchString(server) || qualified && !identifier.MatchString(tool) {
 		return nil, errors.New("invalid tool view tool name")
 	}
-	t := &Template{plugin: plugin, root: n, kind: kind}
+	t := &Template{plugin: plugin, tool: name, root: n, kind: kind}
 	for _, d := range n.get("driver").items() {
 		driver := d.str()
 		rules, ok := drivers[driver]
-		key := driver + ":" + name
-		if !ok || slices.Contains(t.keys, key) {
+		target := driverTool{driver: driver, tool: name}
+		if !ok || slices.Contains(t.targets, target) {
 			return nil, errors.New("invalid or duplicate tool view driver")
 		}
 		if qualified && !rules.QualifiedNames {
 			return nil, errors.New("driver does not support qualified tool names")
 		}
-		t.keys = append(t.keys, key)
+		t.targets = append(t.targets, target)
+		t.keys = append(t.keys, driver+":"+name)
 	}
 	if len(t.keys) == 0 {
 		return nil, errors.New("tool view needs a driver array")

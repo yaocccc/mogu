@@ -126,6 +126,48 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	require.That(t, tb.images == nil && tb.editor.Value() == "", "attachments kept after send")
 }
 
+func TestPasteUndoRestoresImagePayload(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.snapshot.Meta.Intents = []string{"next", "steer"}
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Text: "temp"})
+	press(t, m, pasteKey(m))
+	tb.editor.Update("tui.editor.deleteToLineStart", tea.KeyPressMsg{})
+	require.That(t, tb.editor.Value() == "", tb.editor.Value())
+	press(t, m, pasteKey(m))
+	require.That(t, tb.editor.Value() == "temp", tb.editor.Value())
+	for range 2 {
+		tb.editor.Update("tui.editor.undo", tea.KeyPressMsg{})
+	}
+	require.That(t, tb.editor.Value() == "[image1]", tb.editor.Value())
+	press(t, m, key(tea.KeyEnter))
+	var p proto.SubmitParams
+	expect(t, d, proto.MethodSessionSubmit, &p)
+	require.That(t, p.Text == "[image1]" && len(p.Images) == 1 && p.Images[0] == imgA, p.Text, p.Images)
+}
+
+func TestImageUndoBudget(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	large := ClipboardContent{Images: []view.Image{{Data: strings.Repeat("A", 9<<20), MimeType: "image/png"}}}
+	stubClipboard(m, large, large, large)
+	for range 2 {
+		press(t, m, pasteKey(m))
+		tb.editor.Update("tui.editor.deleteToLineStart", tea.KeyPressMsg{})
+	}
+	press(t, m, pasteKey(m))
+	require.That(t, tb.editor.Value() == "[image3]" && len(tb.images) == 3 &&
+		tb.images[0].Data == "" && tb.images[1].Data != "" && tb.images[2].Data != "", "unbounded image undo")
+	for range 2 {
+		tb.editor.Update("tui.editor.undo", tea.KeyPressMsg{})
+	}
+	require.That(t, tb.editor.Value() == "[image2]", "most recent image lost")
+	for range 3 {
+		tb.editor.Update("tui.editor.undo", tea.KeyPressMsg{})
+		require.That(t, tb.editor.Value() != "[image1]", "undo restored an evicted marker")
+	}
+}
+
 func TestPastedImagesFollowMarkers(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a") // busy: Enter queues the next turn
@@ -266,4 +308,29 @@ func TestImagesStayUnderFrameLimit(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	noRequest(t, d)
 	require.That(t, tb.editor.Value() == "[image1] [image2]" && len(tb.images) == 2 && !tb.sending, "oversized draft not kept")
+}
+
+func TestTextOnlyPromptTooLargeAndClearedImageSlots(t *testing.T) {
+	// Text-only prompt exceeding 16 MiB must be rejected by promptTooLarge and send().
+	require.That(t, !promptTooLarge(proto.SubmitParams{Session: "a", Text: "short"}))
+	huge := strings.Repeat("x", promptFrameLimit)
+	require.That(t, promptTooLarge(proto.SubmitParams{Session: "a", Text: huge}), "text-only 16 MiB prompt bypassed frame limit")
+
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	tb.editor.SetValue(huge)
+	drain(t, m, m.send(false))
+	noQueuedRequest(t, d)
+	require.That(t, !tb.sending && tb.editor.Value() == huge && strings.Contains(m.toast.text, "16 MiB") && !strings.Contains(m.toast.text, "[imageN]"), m.toast.text)
+
+	// Deleting [image1] and pasting another image frees slot 0 without renumbering [image2].
+	tb.editor.SetValue("")
+	stubClipboard(m, ClipboardContent{Images: []view.Image{imgA}}, ClipboardContent{Images: []view.Image{imgB}})
+	press(t, m, pasteKey(m))
+	require.That(t, tb.editor.Value() == "[image1]" && len(tb.images) == 1 && tb.images[0] == imgA)
+	tb.editor.SetValue("")
+	press(t, m, pasteKey(m))
+	require.That(t, tb.editor.Value() == "[image2]" && len(tb.images) == 2 && tb.images[0].Data == "" && tb.images[1] == imgB, tb.images)
+	text, sent := referencedImages("[image1] [image2]", tb.images)
+	require.That(t, text == "[image1] [image1]" && len(sent) == 1 && sent[0] == imgB, text, sent)
 }

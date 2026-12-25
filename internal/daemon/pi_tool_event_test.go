@@ -25,8 +25,8 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 		records, raw := decodePiToolBatch(t, batch)
 		var a, b bool
 		for i, rec := range records {
-			r1, _ := got.ApplyRecord(rec, &live, now, nil)
-			r2, _ := applyPiRaw(&want, raw[i], &replay, now, nil)
+			r1 := got.ApplyRecord(rec, &live, now)
+			r2 := applyPiRaw(&want, raw[i], &replay, now)
 			a, b = a || r1, b || r2
 		}
 		require.Thatf(t, a == b && reflect.DeepEqual(got, want) && reflect.DeepEqual(live, replay), "shared decode diverged after %v: items %+v vs %+v; usage %v vs %v", batch, got.Items, want.Items, live.Extensions, replay.Extensions)
@@ -35,7 +35,7 @@ func TestPiToolEventSharedDecodeMatchesRawConsumers(t *testing.T) {
 	const usage = `{"toolCallId":"inner","details":{"kind":"worker-ui","tasks":[{"index":1,"usage":{"lastInput":42,"output":9}}]}}`
 	first := update + `"partialResult":` + usage + `}`
 	_, record, ok := decodePiActorEvent(first)
-	require.That(t, ok && record.Decoded != nil && len(record.Decoded.ToolDetails()) > 0)
+	require.That(t, ok && record.Decoded != nil && record.Decoded.PartialResult != nil && len(record.Decoded.PartialResult.Details) > 0)
 	apply(first, update+`"partialResult":{"content":"tick","details":null}}`)
 	require.That(t, live.View().Input == 42 && live.View().Output == 9, "lost intermediate usage")
 	apply(update+`"partialResult":null}`, update+`"partialResult":{"content":null}}`)
@@ -91,10 +91,9 @@ func TestPiToolTailPublishesChangesAndPreservesSnapshots(t *testing.T) {
 		require.That(t, client.Items[1].Text == item.Text && client.Items[1].Running && bytes.Equal(client.Items[1].Details, item.Details))
 	}
 	update(0)
-	base := &h.snapshot.Items[0]
 	update(1)
-	require.That(t, &h.snapshot.Items[0] == base, "private history was recopied")
-	held := h.captureSnapshot()
+	held := h.snapshot
+	base := &held.Items[0]
 	before := marshal(held)
 	h.publish()
 	update(2)

@@ -78,7 +78,7 @@ func TestPiNextRetryClosedReceipt(t *testing.T) {
 			nextCodexPost(t, h)() // busy: reserve and queue for retry
 			require.That(t, r.queue.len() == 1 && r.queue.head() == head && head.op.State == "queued", head.op)
 			h.clearPreflightRetry()
-			r.sending = r.queue.pop()
+			r.sending = popQueuedInput(&r.queue)
 			h.checkBoundNext(head, w)
 			later := input("later")
 			require.NoError(t, h.registerInput(ctx, later, []byte("later")))

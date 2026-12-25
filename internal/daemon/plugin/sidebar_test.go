@@ -109,6 +109,8 @@ func TestSidebarRegistration(t *testing.T) {
 		`add("bad.name","Title","x")`, `add("a","","x")`,
 		`add("a","` + strings.Repeat("x", 65) + `","x")`,
 		`add("a","bad\ntitle","x")`, `add("a","bad\ttitle","x")`,
+		`add("a","bad` + "\u2028" + `title","x")`, `add("a","bad` + "\u2029" + `title","x")`,
+		`add("a","bad` + "\u202e" + `title","x")`, `add("a","bad` + "\u2066" + `title","x")`,
 		`add("a","A",nil)`, `add("a","A",42)`, `add("a","A",string.char(27))`,
 	} {
 		require.Thatf(t, load(body) != nil, "accepted %s", body)

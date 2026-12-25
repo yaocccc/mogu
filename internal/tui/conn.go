@@ -176,6 +176,9 @@ func (m *Model) dropConnection() {
 	m.afterConnect = nil
 	m.hidden = nil
 	m.dropModals(func(p *popup) bool { return true })
+	if m.form != nil {
+		m.form.busy = false
+	}
 	m.answered = map[string]bool{}
 	m.namedDisconnected()
 	uncertain, forking, plugin := false, false, false

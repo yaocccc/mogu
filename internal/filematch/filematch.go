@@ -29,8 +29,7 @@ func Rank(files []string, query string) []string {
 	return Top(files, query, len(files))
 }
 
-// Top returns the same prefix as Rank without retaining every match for a
-// short completion menu. Prune only after collecting at least two menus.
+// Top returns the same prefix as Rank.
 func Top(files []string, query string, limit int) []string {
 	limit = min(max(limit, 0), len(files))
 	if query == "" {
@@ -41,43 +40,17 @@ func Top(files []string, query string, limit int) []string {
 	}
 	q := strings.ToLower(query)
 	width := utf8.RuneCountInString(q)
-	// A small scratch buffer avoids a heap allocation for narrow searches.
-	var small [32]match
-	found := small[:0]
-	pruned := false
-	for i, f := range files {
+	var found []match
+	for _, f := range files {
 		path := strings.TrimSuffix(f, "/")
 		base := strings.LastIndexByte(path, '/') + 1
 		tier, span := score(strings.ToLower(path[base:]), q, width)
 		if span < 0 && base != 0 {
-			// Path-only matches cannot beat a pruned prefix of basename matches.
-			if pruned && found[limit-1].tier <= 3 {
-				continue
-			}
 			tier, span = score(strings.ToLower(path), q, width)
 			tier = max(1, tier) + 3
 		}
-		if span < 0 {
-			continue
-		}
-		if len(found) == cap(found) {
-			if len(found) >= 2*limit {
-				slices.SortFunc(found, compare)
-				found = found[:limit]
-				pruned = true
-			} else {
-				room := min(len(files)-i, 2*limit-len(found))
-				if i >= 2*len(found) {
-					room = min(room, max(1024, len(found)))
-				}
-				found = slices.Grow(found, room)
-			}
-		}
-		// After pruning, the sorted prefix already contains limit matches.
-		// Appending better candidates can only lower the cutoff.
-		m := match{f, tier, span, utf8.RuneCountInString(path)}
-		if !pruned || compare(m, found[limit-1]) < 0 {
-			found = append(found, m)
+		if span >= 0 {
+			found = append(found, match{f, tier, span, utf8.RuneCountInString(path)})
 		}
 	}
 	slices.SortFunc(found, compare)

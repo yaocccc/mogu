@@ -3,7 +3,9 @@ package endpoint
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
@@ -62,4 +64,22 @@ func TestStateDir(t *testing.T) {
 	t.Setenv(proto.EnvStateDir, "rel")
 	dir, err = StateDir()
 	require.Thatf(t, err == nil && dir == filepath.Join(home, "rel"), "relative override = %q, %v", dir, err)
+}
+
+func TestReadRejectsSymlinkAndUnsafeMode(t *testing.T) {
+	dir := t.TempDir()
+	const secret = "SECRET-ENDPOINT-TOKEN"
+	target := filepath.Join(t.TempDir(), "real.json")
+	require.NoError(t, os.WriteFile(target, []byte(`{"pid":1,"url":"ws://127.0.0.1:8765/ws","token":"`+secret+`"}`), 0o600))
+	link := filepath.Join(dir, proto.EndpointFile)
+	require.NoError(t, os.Symlink(target, link))
+	_, err := Read(dir)
+	require.Thatf(t, err != nil && !strings.Contains(err.Error(), secret), "symlink accepted or leaked secret: %v", err)
+	require.NoError(t, os.Remove(link))
+
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.WriteFile(link, []byte(`{"pid":1,"url":"ws://127.0.0.1:8765/ws","token":"`+secret+`"}`), 0o644))
+		_, err = Read(dir)
+		require.Thatf(t, err != nil && !strings.Contains(err.Error(), secret), "permissive file accepted or leaked secret: %v", err)
+	}
 }

@@ -3,7 +3,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { abort, getTab, isBusy, canSteer, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
+import { abort, getTab, isBusy, canSteer, sessionAction, setDraft, type Tab } from '@/stores/sessions'
 import { cannotHandoff, handoffPending } from '@/features/handoff/handoff'
 import { toast, ui } from '@/stores/ui'
 import { chatCwd } from '@/stores/workspace'
@@ -13,7 +13,7 @@ import { listStep } from '@/ui/keys'
 import { Icon, IconButton, Region, Spinner } from '@/ui'
 import { submit, warnImageLimit } from './actions'
 import { isPluginCommand, pluginPrefix, pluginSources, runPlugin } from './plugins'
-import { fileItems, fileScope, mention, rankFiles, replaceRange, slashItems, slashQuery } from './completion'
+import { fileItems, fileScope, mention, replaceRange, slashItems, slashQuery } from './completion'
 import type { CompletionItem, SlashSource } from './completion'
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, dataURL, imageFiles, readImage, totalBytes } from './images'
 import { recallStep, type Recall } from './recall'
@@ -49,7 +49,7 @@ const text = computed({
   get: () => props.tab?.draft ?? '',
   set: (v: string) => props.tab && setDraft(props.tab.id, v),
 })
-const meta = computed(() => tabMeta(props.tab))
+const meta = computed(() => props.tab?.snapshot?.meta)
 const busy = computed(() => isBusy(props.tab))
 const readOnly = computed(() => !!meta.value?.readOnly)
 const offline = computed(() => connection.state !== 'open')
@@ -57,7 +57,7 @@ const canAttach = computed(() => {
   const { route } = nextRoute(props.tab)
   return !readOnly.value && !!route?.available && !!route.images
 })
-const attachments = computed(() => attachmentsOf(props.tab?.id))
+const attachments = computed(() => attachmentsOf(props.tab?.id).map((a) => ({ ...a, src: dataURL(a) })))
 const steerOffered = computed(() => canSteer(props.tab) && !text.value.trimStart().startsWith('/'))
 const canSend = computed(
   () => !!props.tab && (!!text.value.trim() || attachments.value.length > 0) && !props.tab.sending && !readOnly.value && !offline.value,
@@ -69,10 +69,7 @@ const dismissed = ref<string | null>(null)
 const selected = ref(0)
 const files = ref<{ key: string; items: CompletionItem[]; waiting: boolean }>({ key: '', items: [], waiting: false })
 let fileVersion = 0
-// The last complete answer for this mention: longer queries filter it locally.
-// A full page (FILE_LIMIT) may be cut short, so it is never reused.
 const FILE_LIMIT = 50
-let fileCache: { scope: string; query: string; files: string[] } | null = null
 
 const slash = computed(() => slashQuery(text.value, caret.value))
 const at = computed(() => (slash.value === null ? mention(text.value, caret.value) : null))
@@ -80,6 +77,7 @@ const at = computed(() => (slash.value === null ? mention(text.value, caret.valu
 const slashSources = computed<SlashSource[]>(() => {
   const ctx = { tab: props.tab, args: '' }
   const client = commands()
+  const clientNames = new Set(client.map(c => c.name))
   const own: SlashSource[] = client
     .filter((c) => !c.available || c.available(ctx))
     .map(c => {
@@ -87,9 +85,9 @@ const slashSources = computed<SlashSource[]>(() => {
       return { name: c.name, description: c.description(), args, source: 'mogu', runnable: !args }
     })
   const native: SlashSource[] = ownerCommands(props.tab).map(c => ({ name: c.name, description: c.description ?? '', source: c.source }))
-  const plugins = pluginSources(slash.value ?? '', new Set(client.map(c => c.name)))
+  const plugins = pluginSources(slash.value ?? '', clientNames)
   if (slash.value?.startsWith(pluginPrefix)) return plugins
-  return [...own, ...plugins, ...native.filter(c => c.name && !findCommand(c.name) && !isPluginCommand(c.name))]
+  return [...own, ...plugins, ...native.filter(c => c.name && !clientNames.has(c.name) && !isPluginCommand(c.name))]
 })
 
 const kind = computed<'slash' | 'file' | null>(() => {
@@ -104,21 +102,17 @@ const items = computed<CompletionItem[]>(() => {
   return []
 })
 const focused = ref(false)
-const showList = computed(() => (!narrow.value || focused.value) && kind.value !== null && (items.value.length > 0 || (kind.value === 'file' && files.value.waiting)))
+const waitingForFiles = computed(() => kind.value === 'file' && files.value.waiting)
+// Keep the previous list visible to avoid a layout jump, but never insert a stale path.
+const selectable = computed(() => waitingForFiles.value ? [] : items.value)
+const showList = computed(() => (!narrow.value || focused.value) && kind.value !== null && (items.value.length > 0 || waitingForFiles.value))
 
 const scope = computed(() => fileScope(props.tab, chatCwd()))
 
-function fileScopeKey() {
+function fileKey() {
   const m = at.value
   const s = scope.value
-  return m && s ? [props.tab?.id ?? '', bindingKey(props.tab), s.session, s.cwd ?? '', m.start].join('\u0000') : ''
-}
-function fileKey() {
-  const s = fileScopeKey()
-  return s ? s + '\u0000' + at.value!.query : ''
-}
-function showFiles(key: string, list: string[]) {
-  files.value = { key, items: fileItems(list, { file: t('file', '文件'), dir: t('directory', '目录') }), waiting: false }
+  return m && s ? [props.tab?.id ?? '', bindingKey(props.tab), s.session, s.cwd ?? '', m.start, m.query].join('\u0000') : ''
 }
 
 watch([kind, () => slash.value, () => at.value?.query], () => (selected.value = 0))
@@ -136,36 +130,25 @@ function onInput() {
 
 watch(
   () => (kind.value === 'file' ? fileKey() : ''),
-  (key, _, cleanup) => {
+  (key, prev, cleanup) => {
     const version = ++fileVersion // any change voids an answer still in flight
     if (!key) {
-      // The mention ended: forget it, so typing it again asks afresh.
       files.value = { key: '', items: [], waiting: false }
-      fileCache = null
       return
     }
     const m = at.value!
     const where = scope.value!
-    const scopeKey = fileScopeKey()
-    if (fileCache?.scope !== scopeKey) fileCache = null
-    const cache = fileCache
-    if (cache && m.query.startsWith(cache.query)) {
-      showFiles(key, rankFiles(cache.files, m.query))
-      return
-    }
-    files.value = { key, items: [], waiting: true }
+    const sameMention = !!prev && prev.slice(0, prev.lastIndexOf('\u0000')) === key.slice(0, key.lastIndexOf('\u0000'))
+    files.value = { key, items: sameMention ? files.value.items : [], waiting: true }
     const timer = setTimeout(async () => {
       try {
-
         const v = await call(Methods.FSFiles, { ...where, query: m.query, limit: FILE_LIMIT, fuzzy: true })
         if (version !== fileVersion) return
-        const list = v?.files ?? []
-        if (list.length < FILE_LIMIT) fileCache = { scope: scopeKey, query: m.query, files: list }
-        showFiles(key, list)
+        files.value = { key, items: fileItems(v?.files ?? [], { file: t('file', '文件'), dir: t('directory', '目录') }), waiting: false }
       } catch {
         if (version === fileVersion) files.value = { key, items: [], waiting: false }
       }
-    }, 120)
+    }, 80)
     cleanup(() => clearTimeout(timer))
   },
 )
@@ -188,7 +171,7 @@ function setCaret(pos: number) {
 function accept(item: CompletionItem) {
   const value = text.value
   const command = kind.value === 'slash'
-  if (command && !items.value.includes(item)) return
+  if (!selectable.value.includes(item)) return
   const start = command ? 0 : at.value?.start
   if (start === undefined) return
   // A slash completion replaces only the command, preserving arguments and their separator.
@@ -322,7 +305,7 @@ function onKey(e: KeyboardEvent) {
   const plain = !e.shiftKey && !e.altKey && !e.metaKey
   const enter = e.key === 'Enter' && plain && !e.ctrlKey
   if (showList.value) {
-    const n = items.value.length
+    const n = selectable.value.length
     const step = listStep(e, true)
     if (step && n) {
       e.preventDefault()
@@ -336,10 +319,10 @@ function onKey(e: KeyboardEvent) {
     }
     // Completion keys must not submit a partial path or move focus while
     // the new query is in flight. Escape still dismisses the popup.
-    if (kind.value === 'file' && files.value.waiting && (e.key === 'Tab' || (enter && !ui.enterNewline))) {
+    if (waitingForFiles.value && (e.key === 'Tab' || (enter && !ui.enterNewline))) {
       return e.preventDefault()
     }
-    const item = items.value[selected.value] ?? items.value[0]
+    const item = selectable.value[selected.value] ?? selectable.value[0]
     if (item && (e.key === 'Tab' || enter)) {
       // For a typed plugin alias, Enter must resolve (or reject) that name,
       // not accept the first fuzzy match when the alias is ambiguous or gone.
@@ -458,7 +441,7 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         :data-kind="kind"
       >
         <div role="listbox" class="max-h-[min(18rem,calc(var(--mg-viewport-height)*0.35))] overflow-y-auto overscroll-contain py-1">
-          <div v-if="kind === 'file' && files.waiting && !items.length" class="flex items-center gap-2 px-3 py-2 text-ui text-dim">
+          <div v-if="waitingForFiles && !items.length" class="flex items-center gap-2 px-3 py-2 text-ui text-dim">
             <Spinner />
             {{ t('Searching files…', '正在搜索文件…') }}
           </div>
@@ -466,11 +449,12 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
             v-for="(item, i) in items"
             :key="item.label + i"
             role="option"
-            :aria-selected="i === selected"
+            :aria-selected="!waitingForFiles && i === selected"
+            :aria-disabled="waitingForFiles"
             :data-label="item.label"
-            class="mx-1 flex cursor-pointer items-baseline gap-2 rounded-control px-2.5 py-1.5 text-ui max-md:py-2.5"
-            :class="i === selected ? 'bg-selected text-selected-fg' : 'hover:bg-hover'"
-            @mouseenter="selected = i"
+            class="mx-1 flex items-baseline gap-2 rounded-control px-2.5 py-1.5 text-ui max-md:py-2.5"
+            :class="waitingForFiles ? 'cursor-wait opacity-60' : i === selected ? 'cursor-pointer bg-selected text-selected-fg' : 'cursor-pointer hover:bg-hover'"
+            @mouseenter="!waitingForFiles && (selected = i)"
             @mousedown.prevent="accept(item)"
           >
             <span class="shrink-0 font-mono text-mono" :class="i === selected ? 'font-medium' : 'text-fg'">{{ item.label }}</span>
@@ -493,14 +477,14 @@ const maxMiB = MAX_IMAGE_BYTES / 1024 / 1024
         :class="[readOnly && 'opacity-70', dragging ? 'border-accent' : 'border-line focus-within:border-focus/60']"
         data-testid="composer-box"
         @dragover="onDragOver"
-        @dragleave="dragging = false"
+        @dragleave="($event.currentTarget as Node).contains($event.relatedTarget as Node | null) || (dragging = false)"
         @drop="onTransfer"
         @mousedown="holdFocus"
       >
         <!-- attachments -->
         <div v-if="attachments.length" class="flex w-full gap-2 px-[15px] pt-2 md:px-2.5 md:pt-1" :class="narrow ? 'overflow-x-auto overscroll-x-contain' : 'flex-wrap'" data-testid="attachments">
           <div v-for="a in attachments" :key="a.id" class="group relative shrink-0 overflow-hidden rounded-control border border-line bg-panel" :title="a.name + ' · ' + size(a.size)">
-            <img :src="dataURL(a)" :alt="a.name" class="h-16 w-16 object-cover" draggable="false" />
+            <img :src="a.src" :alt="a.name" class="h-16 w-16 object-cover" draggable="false" />
             <IconButton
               icon="x" :size="11" :stroke="2.4"
               class="absolute right-0.5 top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-fg/80 text-bg opacity-90 hover:opacity-100 max-md:h-7 max-md:w-7"

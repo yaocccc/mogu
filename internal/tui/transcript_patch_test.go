@@ -80,7 +80,7 @@ func TestTranscriptPatchInvalidation(t *testing.T) {
 				}
 				if source == "deferred" {
 					screen(m)
-					require.That(t, tb.patched && tb.patchPrefix == 0, "frozen marker layout must not reuse a plain prefix")
+					require.That(t, tb.dirty, "frozen marker layout must remain dirty")
 					patch()
 					m.sel = mouseSelection{}
 				}

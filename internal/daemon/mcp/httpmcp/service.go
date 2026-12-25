@@ -25,6 +25,7 @@ import (
 type Service struct {
 	http  *http.Server
 	tools []mcp.Tool
+	wg    sync.WaitGroup
 
 	mu     sync.Mutex
 	grants map[string]*grant // nil after Close
@@ -64,7 +65,7 @@ func Listen(tools ...mcp.Tool) (*Service, error) {
 			}
 		}),
 	}
-	go s.http.Serve(l)
+	s.wg.Go(func() { _ = s.http.Serve(l) })
 	return s, nil
 }
 
@@ -234,13 +235,13 @@ func (s *Service) Revoke(session string) {
 	defer s.mu.Unlock()
 	if g := s.grants[session]; g != nil {
 		delete(s.grants, session)
-		g.stop()
+		s.stopGrantLocked(g)
 	}
 }
 
 // Called under Service.mu. Wait outside the lock for racing handshakes before
 // collecting SDK sessions; an in-flight tool can itself trigger revocation.
-func (g *grant) stop() {
+func (s *Service) stopGrantLocked(g *grant) {
 	if g.server == nil {
 		return
 	}
@@ -248,21 +249,23 @@ func (g *grant) stop() {
 		abort()
 	}
 	g.active = nil
-	go func() {
+	s.wg.Go(func() {
 		g.requests.Wait()
 		for session := range g.server.Sessions() {
 			session.Close()
 		}
-	}()
+	})
 }
 
 // Close revokes all credentials and shuts down the endpoint.
 func (s *Service) Close() error {
 	s.mu.Lock()
 	for _, g := range s.grants {
-		g.stop()
+		s.stopGrantLocked(g)
 	}
 	s.grants = nil
 	s.mu.Unlock()
-	return s.http.Close()
+	err := s.http.Close()
+	s.wg.Wait()
+	return err
 }

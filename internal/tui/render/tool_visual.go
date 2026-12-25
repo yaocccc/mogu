@@ -41,7 +41,20 @@ func visualScalar(v any) string {
 type toolVisual struct {
 	theme config.Theme
 	width int
+	limit int // when > 0, stop appending once len(rows) > limit
 	rows  []string
+}
+
+func (v *toolVisual) over() bool { return v.limit > 0 && len(v.rows) > v.limit }
+
+func (v *toolVisual) clip(s string) string {
+	if v.limit <= 0 {
+		return s
+	}
+	if lines := strings.SplitN(s, "\n", v.limit+2); len(lines) > v.limit+1 {
+		return strings.Join(lines[:v.limit+1], "\n")
+	}
+	return s
 }
 
 func (v *toolVisual) line(text, color string) {
@@ -57,10 +70,15 @@ func (v *toolVisual) heading(s string) {
 	v.line(s, v.theme.Muted)
 }
 func (v *toolVisual) source(s, path, language string, start int) {
-	v.rows = append(v.rows, codeRows(s, path, language, start, v.width, v.theme)...)
+	v.rows = append(v.rows, codeRows(v.clip(s), path, language, start, v.width, v.theme)...)
 }
-func (v *toolVisual) literal(s string) { v.rows = append(v.rows, visualWrap(cleanCode(s), v.width)...) }
+func (v *toolVisual) literal(s string) {
+	v.rows = append(v.rows, visualWrap(cleanCode(v.clip(s)), v.width)...)
+}
 func (v *toolVisual) structured(value any, depth int, label string) {
+	if v.over() {
+		return
+	}
 	indent := strings.Repeat(" ", min(depth*2, max(0, v.width/4)))
 	switch x := value.(type) {
 	case map[string]any:
@@ -83,6 +101,9 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 			if imagePayload && (key == "data" || key == "mimeType" || key == "mime_type") {
 				continue
 			}
+			if v.over() {
+				return
+			}
 			child := x[key]
 			s, isString := child.(string)
 			if isString && (key == "code" || key == "command" || (key == "content" && path != "")) {
@@ -104,6 +125,9 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 			return
 		}
 		for i, child := range x {
+			if v.over() {
+				return
+			}
 			v.structured(child, depth+1, fmt.Sprintf("%d", i+1))
 		}
 	default:
@@ -119,7 +143,10 @@ func (v *toolVisual) structured(value any, depth int, label string) {
 				if label != "" {
 					v.line(indent+visualLabel(label), v.theme.Muted)
 				}
-				for row := range strings.SplitSeq(cleanCode(text), "\n") {
+				for row := range strings.SplitSeq(cleanCode(v.clip(text)), "\n") {
+					if v.over() {
+						return
+					}
 					v.line(indent+row, v.theme.Text)
 				}
 				return
@@ -293,7 +320,7 @@ func genericToolRows(item view.Item, theme config.Theme, width int) []string {
 	} else if args != nil {
 		// Reuse the safe field renderer, then collapse parameters to one dim line.
 		// It omits binary image payloads and does not dump raw protocol JSON.
-		params := toolVisual{theme: config.Theme{}, width: max(80, width)}
+		params := toolVisual{theme: config.Theme{}, width: max(80, width), limit: max(12, width/2)}
 		params.structured(args, 0, "")
 		var fields []string
 		for _, row := range params.rows {
@@ -305,7 +332,7 @@ func genericToolRows(item view.Item, theme config.Theme, width int) []string {
 			rows = append(rows, fit(paint("("+strings.Join(fields, " · ")+")", visualDim(theme)), width))
 		}
 	}
-	output := toolVisual{theme: theme, width: width}
+	output := toolVisual{theme: theme, width: width, limit: genericOutputRows}
 	output.resultBody(item)
 	if item.Error {
 		rows = append(rows, fit(paint(tr(theme, "Failed", "失败"), theme.Error), width))
@@ -516,6 +543,9 @@ func (v *toolVisual) table(items []any, indent string) bool {
 	if remaining < 0 {
 		return false
 	}
+	if v.limit > 0 {
+		items = items[:min(len(items), max(2, v.limit-len(v.rows)-1))]
+	}
 	rows := make([][]string, len(items))
 	for i, item := range items {
 		obj, ok := item.(map[string]any)
@@ -558,6 +588,9 @@ func (v *toolVisual) table(items []any, indent string) bool {
 	}
 	v.line(indent+strings.Join(headers, "─┼─"), v.theme.Muted)
 	for _, row := range rows {
+		if v.over() {
+			break
+		}
 		v.line(renderRow(row), v.theme.Text)
 	}
 	return true

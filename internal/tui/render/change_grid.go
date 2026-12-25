@@ -188,28 +188,59 @@ func changeGrid(diff, path string, width int, theme config.Theme, recorded bool)
 	return out
 }
 
+const (
+	writtenPreviewLines      = 10
+	writtenHighlightMaxLines = 200
+	writtenHighlightMaxBytes = 32 << 10
+)
+
 func writtenGrid(content, path string, width int, theme config.Theme) []string {
 	width = max(1, min(width, changeContentWidth))
 	if content == "" {
 		return []string{fit(paint("(empty content)", visualDim(theme)), width)}
 	}
-	source := strings.TrimSuffix(cleanCode(content), "\n")
-	lines := strings.Split(source, "\n")
-	styled := highlightClean(source, path, "", theme)
+	trimmed := strings.TrimSuffix(strings.TrimRight(content, "\r"), "\n")
+	// Count lines across the whole file, then bound cleaning and lexing to a suffix.
+	total := strings.Count(trimmed, "\n") + 1
+	start := max(0, total-writtenPreviewLines)
 	out := []string{paint(strings.Repeat("─", width), visualDim(theme))}
-	start := max(0, len(lines)-10)
 	if start > 0 {
 		out = append(out, fit(paint(fmt.Sprintf("… %d earlier lines hidden", start), visualDim(theme)), width))
 	}
-	digits := len(strconv.Itoa(len(lines)))
-	for i := start; i < len(lines); i++ {
+	source := cleanCode(suffixWindow(trimmed, writtenPreviewLines, writtenHighlightMaxLines, writtenHighlightMaxBytes))
+	lines := strings.Split(source, "\n")
+	var styled []string
+	if len(source) <= writtenHighlightMaxBytes {
+		styled = highlightClean(source, path, "", theme)
+	}
+	digits := len(strconv.Itoa(total))
+	offset := max(0, len(lines)-(total-start))
+	for i := offset; i < len(lines); i++ {
 		c := changeLine{kind: '+', styled: lines[i]}
 		if i < len(styled) {
 			c.styled = styled[i]
 		}
-		out = append(out, changeCell(&c, i+1, width, digits, theme))
+		out = append(out, changeCell(&c, start+(i-offset)+1, width, digits, theme))
 	}
 	return out
+}
+
+// suffixWindow returns the tail of s containing at least minLines lines and,
+// while staying within maxBytes, up to maxLines lines for lexer context.
+func suffixWindow(s string, minLines, maxLines, maxBytes int) string {
+	start, pos := len(s), len(s)
+	for lines := 1; ; lines++ {
+		nl := strings.LastIndexByte(s[:pos], '\n')
+		next := nl + 1 // 0 when nl < 0
+		if lines > minLines && (lines > maxLines || len(s)-next > maxBytes) {
+			return s[start:]
+		}
+		start = next
+		if nl < 0 {
+			return s
+		}
+		pos = nl
+	}
 }
 
 // Prefer recorded diffs. Missing old file contents must never be read from the

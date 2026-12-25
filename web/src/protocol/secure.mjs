@@ -164,9 +164,10 @@ export function secureSocket(url, secret, pairing = false) {
     get readyState() { return state },
     close() { stop(false, 1000) },
     send(text) {
-      check(state === 1 && typeof text === 'string' && text.length > 0 && text.length <= writeLimit)
+      check(state === 1 && typeof text === 'string' && text.length > 0)
+      if (text.length > writeLimit) throw new RangeError('Message exceeds maximum size')
       const bytes = utf8ToBytes(text)
-      check(bytes.length <= writeLimit)
+      if (bytes.length > writeLimit) throw new RangeError('Message exceeds maximum size')
       try { write(bytes) } catch {
         stop(true) // never resume a partially written message or reuse a nonce
         throw new Error('Secure write failed')

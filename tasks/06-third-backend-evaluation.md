@@ -1,6 +1,8 @@
 # 06 · Reassess third-party backend integration
 
-[简体中文](06-third-backend-evaluation.zh-CN.md) · **Paused pending explicit approval** · Completing [05 Execution contract](05-backend-contract.md) does not start this task.
+[简体中文](06-third-backend-evaluation.zh-CN.md) · **Antigravity CLI v1 implemented; Gate M & open native checks remain tracked** · See [Backends](../docs/backends.md) and [Open issues](../docs/testing.md#open-issues-and-acceptance-criteria).
+
+> **Status:** Antigravity CLI (`agy acp`) v1 is now implemented as a peer backend (`internal/daemon/backend/agy.go`) behind `driver.Driver`. Gate M (`mcpServers: []`, never calling `IssueMCP`) remains disabled and remaining native checks are tracked under [Open issues and acceptance criteria](../docs/testing.md#open-issues-and-acceptance-criteria). The checklist below is preserved as the historical pre-implementation evaluation brief (for future third-party backend evaluations as well).
 
 ## Goal and scope
 

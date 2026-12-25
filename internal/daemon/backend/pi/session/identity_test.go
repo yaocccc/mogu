@@ -42,7 +42,7 @@ func TestNativeSessionRequiresExactSuffix(t *testing.T) {
 			reject("inspect selection", err)
 			_, err = ReadHeader(path, "original")
 			reject("origin", err)
-			_, err = plan.PersistNumbered(t.TempDir(), path, "original", "/tmp", "Original")
+			_, err = plan.PersistNumbered(t.Context(), t.TempDir(), path, "original", "/tmp", "Original")
 			reject("fork", err)
 
 			reject("delete", file.Delete())

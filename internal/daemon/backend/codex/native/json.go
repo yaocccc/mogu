@@ -82,10 +82,10 @@ func uniqueObjects(ctx context.Context, raw []byte) error {
 				if json.Unmarshal(raw[start:i+1], &name) != nil {
 					return driver.ErrHistory
 				}
-				name = foldKeyName(name)
 			} else {
-				name = foldKeyBytes(raw[start+1 : i])
+				name = string(raw[start+1 : i])
 			}
+			name = strings.Map(foldKey, name)
 			j := len(stack) - 1
 			if stack[j] == nil {
 				stack[j] = make(map[string]bool)
@@ -97,66 +97,6 @@ func uniqueObjects(ctx context.Context, raw []byte) error {
 		}
 	}
 	return ctx.Err()
-}
-
-func foldKeyBytes(b []byte) string {
-	upper := false
-	for _, c := range b {
-		if c >= utf8.RuneSelf {
-			return strings.Map(foldKey, string(b))
-		}
-		if c >= 'A' && c <= 'Z' {
-			upper = true
-		}
-	}
-	if !upper {
-		return string(b)
-	}
-	var buf [64]byte
-	var dst []byte
-	if len(b) <= len(buf) {
-		dst = buf[:len(b)]
-	} else {
-		dst = make([]byte, len(b))
-	}
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		dst[i] = c
-	}
-	return string(dst)
-}
-
-func foldKeyName(s string) string {
-	upper := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= utf8.RuneSelf {
-			return strings.Map(foldKey, s)
-		}
-		if c >= 'A' && c <= 'Z' {
-			upper = true
-		}
-	}
-	if !upper {
-		return s
-	}
-	var buf [64]byte
-	var dst []byte
-	if len(s) <= len(buf) {
-		dst = buf[:len(s)]
-	} else {
-		dst = make([]byte, len(s))
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		dst[i] = c
-	}
-	return string(dst)
 }
 
 // Match encoding/json's case folding even for aliases such as ſ and s.

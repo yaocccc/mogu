@@ -80,7 +80,7 @@ func (m *Model) questionnairePopup(session string, d proto.Dialog) *popup {
 	if !q.reviewing() && len(q.Questions[q.Active].Options) == 0 && !q.multi() {
 		q.input = true
 		if len(q.custom) != 0 {
-			p.edit.SetValue(q.custom[0])
+			p.edit.SetValue(render.Clean(q.custom[0]))
 		}
 	}
 	q.refresh(m, p)
@@ -228,7 +228,7 @@ func (m *Model) questSubmit(p *popup) tea.Cmd {
 	case p.selected == q.inputRow():
 		q.input = true
 		if !x.MultiSelect && len(q.custom) > 0 {
-			p.edit.SetValue(q.custom[0])
+			p.edit.SetValue(render.Clean(q.custom[0]))
 		}
 		q.refresh(m, p)
 		return nil

@@ -1,4 +1,4 @@
-import { markRaw, shallowReactive, type Component } from 'vue'
+import { computed, markRaw, shallowReactive, type Component } from 'vue'
 import { t } from '@/lib/i18n'
 import type { Item } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
@@ -55,6 +55,7 @@ interface ToolEntry extends ToolCardSpec {
 }
 
 const toolCards = shallowReactive<ToolEntry[]>([])
+const orderedTools = computed(() => ordered(toolCards.slice()))
 
 /**
  * registerToolCard renders tool items named `name` (Item.toolName) with
@@ -71,7 +72,7 @@ export function resolveToolCard(item: Item): ToolCardSpec | undefined {
     const card = regionComponents('tool.display.card').at(-1)
     if (card) return { card, detail: regionComponents('tool.generic.detail').at(-1) }
   }
-  const named = ordered(toolCards.filter((e) => e.name === item.toolName || e.name === '*'))
+  const named = orderedTools.value.filter((e) => e.name === item.toolName || e.name === '*')
   const withMatch = named.filter((e) => e.match && e.name !== '*')
   for (let i = withMatch.length - 1; i >= 0; i--) if (withMatch[i].match!(item)) return withMatch[i]
   const exact = named.filter((e) => !e.match && e.name === item.toolName)
@@ -99,6 +100,7 @@ export interface MessageAction {
 }
 
 const messageActionList = shallowReactive<{ role: string; action: MessageAction; order?: number }[]>([])
+const orderedMessageActions = computed(() => ordered(messageActionList.slice()))
 
 /** registerMessageAction adds a hover action to messages of `role` ("*" for all). */
 export function registerMessageAction(role: string, action: MessageAction): Unregister {
@@ -108,9 +110,9 @@ export function registerMessageAction(role: string, action: MessageAction): Unre
 
 /** messageActions lists the actions that apply to ctx, in order. */
 export function messageActions(ctx: MessageActionContext): MessageAction[] {
-  return ordered(messageActionList.filter((e) => e.role === ctx.item.role || e.role === '*'))
+  return orderedMessageActions.value
+    .filter((e) => (e.role === ctx.item.role || e.role === '*') && (!e.action.when || e.action.when(ctx)))
     .map((e) => e.action)
-    .filter((a) => !a.when || a.when(ctx))
 }
 
 // ---- regions ----
@@ -169,6 +171,7 @@ export interface RegionEntry {
 }
 
 const regionList = shallowReactive<RegionEntry[]>([])
+const orderedRegions = computed(() => ordered(regionList.slice()))
 
 export function registerRegion(id: RegionId, component: Component, opts: { order?: number; when?: () => boolean } = {}): Unregister {
   const entry: RegionEntry = { id, component: markRaw(component), order: opts.order, when: opts.when }
@@ -177,7 +180,7 @@ export function registerRegion(id: RegionId, component: Component, opts: { order
 
 /** regionComponents lists a region's visible components, in order. */
 export function regionComponents(id: RegionId): Component[] {
-  return ordered(regionList.filter((e) => e.id === id && (!e.when || e.when()))).map((e) => e.component)
+  return orderedRegions.value.filter((e) => e.id === id && (!e.when || e.when())).map((e) => e.component)
 }
 
 /** Props of the 'transcript' region (TranscriptView). Frozen. */
@@ -198,9 +201,6 @@ export interface TranscriptProps {
  * details pane takes room.
  */
 export const COLUMN_CLASS = 'mx-auto w-full max-w-[calc(var(--mg-column,900px)+3rem)] px-4 sm:px-6'
-
-/** Kept for extensions. Overlay scroll indicators always leave this at 0px. */
-export const GUTTER_VAR = '--mg-transcript-gutter'
 
 /** Props of the 'transcript.after' region (inline extension dialogs). */
 export interface TranscriptAfterProps {
@@ -229,6 +229,8 @@ export interface CommandSpec {
 }
 
 const commandList = shallowReactive<CommandSpec[]>([])
+const commandMap = computed(() => new Map(commandList.map(c => [c.name, c])))
+const orderedCommands = computed(() => ordered([...commandMap.value.values()]))
 
 /** registerCommand adds a client command ("/name"). Later registrations win. */
 export function registerCommand(spec: CommandSpec): Unregister {
@@ -244,11 +246,11 @@ export function registerBuiltin(
 }
 
 export function commands(): CommandSpec[] {
-  return ordered([...new Map(commandList.map(c => [c.name, c])).values()])
+  return orderedCommands.value.slice()
 }
 
 export function findCommand(name: string): CommandSpec | undefined {
-  return commands().find((c) => c.name === name)
+  return commandMap.value.get(name)
 }
 
 /**
@@ -282,6 +284,7 @@ export interface SettingsSection {
 }
 
 const settingsList = shallowReactive<SettingsSection[]>([])
+const orderedSettings = computed(() => ordered([...new Map(settingsList.map(s => [s.id, s])).values()]))
 
 export function registerSettingsSection(section: SettingsSection): Unregister {
   const entry = { ...section, component: markRaw(section.component) }
@@ -289,5 +292,5 @@ export function registerSettingsSection(section: SettingsSection): Unregister {
 }
 
 export function settingsSections(): SettingsSection[] {
-  return ordered([...new Map(settingsList.map(s => [s.id, s])).values()])
+  return orderedSettings.value.slice()
 }

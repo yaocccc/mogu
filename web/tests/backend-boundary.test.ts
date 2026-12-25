@@ -13,7 +13,7 @@ function violations(path: string, source: string, files = factoryFiles): string[
   const kinds = files
     .filter(name => name.endsWith('.go') && name !== 'factory.go' && name !== 'index.go' && !name.endsWith('_test.go'))
     .map(name => name.slice(0, -3).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-  const aliases = 'openai|claude|anthropic|gemini|openrouter|deepseek|mistral|gpt|google'
+  const aliases = 'openai|claude|anthropic|gemini|openrouter|deepseek|mistral|gpt|google|antigravity'
   const names = new RegExp(`(?<![a-z0-9])(?:${[aliases, ...kinds].join('|')})(?![a-z0-9])`, 'gi')
   const hits: string[] = []
   function check(text: string, line: number) {
@@ -135,6 +135,7 @@ it('detects backend and provider literals without matching comments, substrings 
     'Card.vue:4: OpenRouter', 'Card.vue:4: DeepSeek', 'Card.vue:4: Google',
   ])
   expect(violations('index.html', '<title>Mistral</title>')).toEqual(['index.html:1: Mistral'])
+  expect(violations('client.ts', `const p = 'antigravity'`)).toEqual(['client.ts:1: antigravity'])
   expect(violations('View.vue', `<script lang="tsx">export default () => <p>Pi</p></script>
     <style>/* Claude */ .name::before { content: 'GPT' }</style>`)).toEqual(['View.vue:1: Pi', 'View.vue:2: GPT'])
 })

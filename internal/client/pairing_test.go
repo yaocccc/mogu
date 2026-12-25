@@ -27,7 +27,7 @@ const (
 // pairSeen is what the fake daemon observed on the upgrade request.
 type pairSeen struct {
 	path, query, auth, cookie, protocol string
-	first                               pairRequest
+	first                               proto.PairRequest
 }
 
 type pairServer struct {
@@ -333,6 +333,6 @@ func TestPairDaemonRejectsInput(t *testing.T) {
 }
 
 func TestPairRequestShape(t *testing.T) {
-	b, _ := json.Marshal(pairRequest{Invite: "i", Label: "l"})
+	b, _ := json.Marshal(proto.PairRequest{Invite: "i", Label: "l"})
 	require.That(t, string(b) == `{"invite":"i","label":"l"}`, string(b))
 }

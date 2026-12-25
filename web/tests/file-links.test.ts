@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import { describe, expect, it } from 'vitest'
 import { renderMarkdown, sanitizeHTML } from '@/lib/markdown'
 import Markdown from '@/ui/Markdown.vue'
-import { cachedMarkdown, markdownStats } from '@/ui/markdownView'
+import { cachedMarkdown } from '@/ui/markdownView'
 
 const selector = 'button[data-testid="file-preview-link"]'
 
@@ -34,9 +34,9 @@ describe('opt-in local file references', () => {
   })
 
   it('preserves Chinese paths and literal ampersands through button activation', async () => {
-    const text = '截图2026.png，图片/结果.png。图A.png、素材_1.JPG！ ' +
+    const text = '截图2026.png，图片/结果.png。图A.png、素材_1.JPG！ R&D/chart.png ' +
       '`截图 & space.HTML` [report](截图%20%26%20space.HTML) ![img](x%26y.png) ![<svg onload=x>](a%26b.png)'
-    const paths = ['截图2026.png', '图片/结果.png', '图A.png', '素材_1.JPG', '截图 & space.HTML', '截图 & space.HTML', 'x&y.png', 'a&b.png']
+    const paths = ['截图2026.png', '图片/结果.png', '图A.png', '素材_1.JPG', 'R&D/chart.png', '截图 & space.HTML', '截图 & space.HTML', 'x&y.png', 'a&b.png']
     const wrapper = mount(Markdown, { props: { text, previewFiles: true } })
     const buttons = wrapper.findAll(selector)
     expect(buttons.map(b => b.attributes('title'))).toEqual(paths)
@@ -65,6 +65,7 @@ describe('opt-in local file references', () => {
       'javascript:foo.png', 'data:text/html,foo.png', 'custom:/x.jpg', 'example.com/a.png', 'C:\\a.png',
       'a.txt', 'foo.png.exe', 'a.png?q=b.png', 'a.html#foo.png', 'tmp/%2e%2e/x.png', '%2f%2fevil/a.png',
       '%2ehidden.png', 'a%00.html', '%252e%252e/foo.png', '%FF.png', 'file:///tmp/../x.png',
+      'internal/daemon/handle.go', 'v1.2.3', '100.0%', 'config.json', 'index.sqlite',
     ]
     for (const path of invalid) {
       const root = render(`${path} \`${path}\` [label](${path}) ![alt](${path})`)
@@ -82,12 +83,10 @@ describe('opt-in local file references', () => {
 
   it('caches each mode independently under the same message id', () => {
     const text = '[label](foo.png)'
-    const before = markdownStats.renders
     for (let i = 0; i < 2; i++) {
       expect(cachedMarkdown('cache-test', text, 0, true)).toContain('<button')
       expect(cachedMarkdown('cache-test', text)).toBe(renderMarkdown(text))
     }
-    expect(markdownStats.renders - before).toBe(2)
     expect(renderMarkdown(text)).not.toContain('button')
   })
 

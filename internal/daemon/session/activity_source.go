@@ -56,7 +56,6 @@ type ActivityMessage struct {
 // ActivityFile carries only metadata for aggregation. A source must initialize
 // FutureDay to math.MaxInt before checking records with InWindow.
 type ActivityFile struct {
-	Info        os.FileInfo
 	ID, CWD     string
 	LedgerScope string // optional namespace for durable keys, not the in-memory copy identity
 	ParentPath  string // local key only, never opened

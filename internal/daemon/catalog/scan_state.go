@@ -22,7 +22,6 @@ type scanScope struct{ instance, namespace string }
 type scanPass struct {
 	rootID                string
 	generation, published int64
-	lastCount             int
 	rows                  map[driver.NativeKey]*scanEntry
 }
 
@@ -86,28 +85,17 @@ func (s *Store) beginScan(ctx context.Context, backend driver.Instance, ns strin
 		return t, err
 	}
 	defer rows.Close()
-	snapshot := make(map[driver.NativeKey]*scanEntry, p.lastCount)
-	var slab []scanEntry
-	if p.lastCount > 0 {
-		slab = make([]scanEntry, p.lastCount)
-	}
-	used := 0
+	snapshot := make(map[driver.NativeKey]*scanEntry)
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
 			return t, err
 		}
-		if used == len(slab) {
-			slab = make([]scanEntry, 64)
-			used = 0
-		}
-		slab[used] = v
-		snapshot[k] = &slab[used]
-		used++
+		entry := v
+		snapshot[k] = &entry
 	}
 	if err := rows.Err(); err != nil {
 		return t, err
 	}
-	p.lastCount = len(snapshot)
 	p.rows = snapshot
 	return t, nil
 }
@@ -123,10 +111,14 @@ func (s *Store) pass(t ScanToken, complete bool) *scanPass {
 }
 
 func (s *Store) ObserveScan(ctx context.Context, t ScanToken, m driver.Metadata) (Logical, bool, error) {
-	if m.Key.Namespace != t.Namespace || t.Generation <= 0 {
-		return Logical{}, false, ErrStaleScan
-	}
-	return s.observe(ctx, t.Instance, m, &t)
+	return s.observe(ctx, t.Instance, m, &t, 0)
+}
+
+func (s *Store) parentKnown(t ScanToken, parent driver.NativeKey, parentID string) bool {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	p := s.pass(t, false)
+	return p != nil && p.rows[parent] != nil && p.rows[parent].logical.ID == parentID
 }
 
 // A positive observation from any alias, including a direct open during
@@ -152,13 +144,6 @@ func (s *Store) markSeen(instance string, k driver.NativeKey, l Logical, availab
 		v.logical = l
 		v.alias = v.alias || scope.instance == instance
 	}
-}
-
-func (s *Store) parentKnown(t ScanToken, parent driver.NativeKey, parentID string) bool {
-	s.scanMu.Lock()
-	defer s.scanMu.Unlock()
-	p := s.pass(t, false)
-	return p != nil && p.rows[parent] != nil && p.rows[parent].logical.ID == parentID
 }
 
 func (s *Store) FinishScan(ctx context.Context, t ScanToken, complete bool) error {

@@ -16,7 +16,9 @@ import (
 
 var _ driver.DraftStore = (*Driver)(nil)
 
-func (d *Driver) FenceDraft(key driver.NativeKey) { d.suspect.Store(key, struct{}{}) }
+// fenceDraft prevents later storage proofs after an unconfirmed writer
+// exit, including after the client handle has been reclaimed.
+func (d *Driver) fenceDraft(key driver.NativeKey) { d.suspect.Store(key, struct{}{}) }
 
 func (d *Driver) MutationFenced(k driver.NativeKey) bool {
 	_, unsafe := d.suspect.Load(k)

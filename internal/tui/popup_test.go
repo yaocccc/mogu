@@ -14,6 +14,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/tui/render"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 func withDialogs(t *testing.T, m *Model, id string, dialogs ...proto.Dialog) {
@@ -466,5 +467,65 @@ func TestHelpUsesEffectiveKeys(t *testing.T) {
 	}
 	for _, c := range builtins {
 		require.That(t, strings.Contains(text, "/"+c.name) && strings.Contains(text, c.help.zh), "help lacks", c.name)
+	}
+}
+
+func TestUntrustedEditorPrefillsSanitized(t *testing.T) {
+	dirty := "\x1b[31m\x1b]0;evil\a\u202ehello\x07\x1b[0m"
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+
+	// 1. handoff draft + control-only handoff rejection.
+	m.handoffReady(request{tab: tb.id, session: tb.session, epoch: tb.epoch}, proto.SessionHandoffResult{TargetBackend: "b2", Text: "\x1b[31m\x07\u202e   "})
+	require.That(t, m.cur == tb, "control-only handoff was accepted")
+	m.applyHandoffDraft(tb, proto.SessionHandoffResult{TargetBackend: "b2", Text: dirty}, true)
+	require.Thatf(t, m.cur.editor.Value() == "hello", "handoff draft unsanitized: %q", m.cur.editor.Value())
+
+	// 2. extension dialog Prefill.
+	p := m.dialogPopup("a", proto.Dialog{ID: "d1", Method: "input", Title: "Input", Prefill: dirty})
+	require.Thatf(t, p.edit.Value() == "hello", "dialog prefill unsanitized: %q", p.edit.Value())
+
+	// 3. questionnaire custom answer (direct input and option-selected input).
+	qp := m.questionnairePopup("a", proto.Dialog{ID: "q1", Questionnaire: &view.Questionnaire{
+		Questions: []view.Question{{Question: "Q?", Answer: &view.QuestionAnswer{Custom: []string{dirty}}}},
+	}})
+	require.Thatf(t, qp.edit.Value() == "hello", "questionnaire open prefill unsanitized: %q", qp.edit.Value())
+	qp2 := m.questionnairePopup("a", proto.Dialog{ID: "q2", Questionnaire: &view.Questionnaire{
+		Questions: []view.Question{{Question: "Q?", Options: []string{"A"}, Answer: &view.QuestionAnswer{Custom: []string{dirty}}}},
+	}})
+	qp2.selected = qp2.quest.inputRow()
+	m.questSubmit(qp2)
+	require.Thatf(t, qp2.edit.Value() == "hello", "questionnaire edit prefill unsanitized: %q", qp2.edit.Value())
+
+	// 4. askRename / prompt.
+	patchMeta(t, m, "a", func(meta *proto.SessionMeta) { meta.Name = dirty })
+	m.askRename(tb.target())
+	require.Thatf(t, m.top().edit.Value() == "hello", "rename prompt unsanitized: %q", m.top().edit.Value())
+	m.modals = nil
+
+	// 5. openProjectForm (rename, startup basename, cwd, and tab candidate).
+	m.opts.Cwd = "/tmp/" + dirty
+	m.openProjectForm(false, &proto.ProjectRef{Name: dirty, Cwd: m.opts.Cwd})
+	require.Thatf(t, m.form.name.Value() == "hello" && m.form.path.Value() == "/tmp/hello", "project form rename unsanitized: %q %q", m.form.name.Value(), m.form.path.Value())
+	m.launchCwd = "/base/" + dirty
+	m.openProjectForm(true, nil)
+	require.Thatf(t, m.form.name.Value() == "hello", "project form startup unsanitized: %q", m.form.name.Value())
+	m.openProjectForm(false, nil)
+	m.form.pathActive = true
+	m.form.candidate = "/dir/" + dirty
+	m.formKey(key(tea.KeyTab), "tab")
+	require.Thatf(t, m.form.path.Value() == "/dir/hello", "project form candidate unsanitized: %q", m.form.path.Value())
+	m.form = nil
+}
+
+func TestSessionActionsShortTerminalPlacement(t *testing.T) {
+	m, d := modelFixture(t)
+	tb := focusLive(t, m, d, "a")
+	for _, h := range []int{2, 3, 4, 5} {
+		m.update(tea.WindowSizeMsg{Width: 60, Height: h})
+		m.modals = nil
+		m.openSessionActions(tb)
+		screen(m)
+		require.Thatf(t, !m.lay.popup.active || m.lay.popup.y >= 0, "height %d placed sessionActions at negative y=%d", h, m.lay.popup.y)
 	}
 }

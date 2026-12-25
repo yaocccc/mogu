@@ -9,17 +9,8 @@ import (
 // storage are immutable after publication; Range returns caller-owned headers.
 type DocumentRows struct{ index *rowIndex }
 type rowIndex struct {
-	// A live transcript shares the completed turns with earlier snapshots.
-	prefix []rowPart
-	parts  []rowPart
-	bytes  int
-}
-
-func (idx *rowIndex) at(i int) rowPart {
-	if i < len(idx.prefix) {
-		return idx.prefix[i]
-	}
-	return idx.parts[i-len(idx.prefix)]
+	parts []rowPart
+	bytes int
 }
 
 type rowPart struct {
@@ -55,18 +46,18 @@ func (r DocumentRows) LineCount() int {
 	return p.start + len(p.lines)
 }
 func (r DocumentRows) part(y int) int {
-	return sort.Search(len(r.index.prefix)+len(r.index.parts), func(i int) bool { return r.index.at(i).start > y }) - 1
+	return sort.Search(len(r.index.parts), func(i int) bool { return r.index.parts[i].start > y }) - 1
 }
 func (r DocumentRows) Line(y int) string {
 	if r.index == nil {
 		return ""
 	}
-	p := r.index.at(r.part(y))
+	p := r.index.parts[r.part(y)]
 	return p.lines[y-p.start]
 }
 func (r DocumentRows) Span(y int) (ContentSpan, bool) {
 	if r.index != nil && y >= 0 && y < r.LineCount() {
-		p := r.index.at(r.part(y))
+		p := r.index.parts[r.part(y)]
 		if n := y - p.start; n < len(p.spans) {
 			return p.spans[n], true
 		}
@@ -82,7 +73,7 @@ func (r DocumentRows) Range(start, end int) []string {
 		return append(out, "")
 	}
 	for i := r.part(start); start < end; i++ {
-		p := r.index.at(i)
+		p := r.index.parts[i]
 		n := min(end-start, len(p.lines)-(start-p.start))
 		out = append(out, p.lines[start-p.start:start-p.start+n]...)
 		start += n
@@ -95,8 +86,7 @@ func (r DocumentRows) FullText() string {
 	}
 	var b strings.Builder
 	b.Grow(r.ByteLen())
-	for j := range len(r.index.prefix) + len(r.index.parts) {
-		p := r.index.at(j)
+	for _, p := range r.index.parts {
 		for i, s := range p.lines {
 			if i+p.start > 0 {
 				b.WriteByte('\n')
@@ -110,8 +100,7 @@ func (idx *rowIndex) append(r DocumentRows, start int) {
 	if r.index == nil {
 		r = PlainRows([]string{""})
 	}
-	for j := range len(r.index.prefix) + len(r.index.parts) {
-		p := r.index.at(j)
+	for _, p := range r.index.parts {
 		p.start += start
 		idx.parts = append(idx.parts, p)
 	}

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
@@ -160,8 +159,7 @@ func TestTranscriptCacheReusesHistoryAndDiscardsStreamingVersions(t *testing.T) 
 	}
 	doc := cache.Transcript(items, testTheme(), opts)
 	history := &cache.sections[1].doc.Blocks[0]
-	key := markdownKey{items[3].Text, markdownLayout{76, false}}
-	stable := &cache.sections[3].markdown[key].rows[0]
+	stable := cache.sections[3].turn[0].body
 	// Returned navigation blocks must not expose mutable cache storage.
 	doc.Blocks[0].Start = 999
 	assertCachedTranscript(t, &cache, items, testTheme(), opts)
@@ -169,8 +167,8 @@ func TestTranscriptCacheReusesHistoryAndDiscardsStreamingVersions(t *testing.T) 
 		items[4].Text = fmt.Sprintf("Streaming version %d", i)
 		assertCachedTranscript(t, &cache, items, testTheme(), opts)
 		require.That(t, history == &cache.sections[1].doc.Blocks[0], "unchanged history was rendered again")
-		require.That(t, stable == &cache.sections[3].markdown[key].rows[0], "stable Markdown in active bubble was rendered again")
-		require.That(t, len(cache.sections) == 4 && len(cache.sections[3].markdown) == 2, "old streaming versions retained")
+		require.That(t, stable == cache.sections[3].turn[0].body, "stable Markdown in active bubble was rendered again")
+		require.That(t, len(cache.sections) == 4 && len(cache.sections[3].turn) == 2, "old streaming versions retained")
 	}
 	opts.MessageCount = 99
 	assertCachedTranscript(t, &cache, items, testTheme(), opts)
@@ -220,48 +218,6 @@ func TestTranscriptCachePrepend(t *testing.T) {
 	require.That(t, stable == &c.sections[5].doc.Blocks[0], "prepend re-rendered an unchanged turn")
 }
 
-func TestLiveTranscriptMatchesFullLayout(t *testing.T) {
-	items := []view.Item{
-		{ID: "u", Role: "user", Text: "see main.go [image1]", Images: []view.Image{{Data: "one"}}},
-		{ID: "old", Role: "tool", ToolName: "read", Text: "history"},
-		{ID: "hidden", Role: "thinking", Text: "hidden", MessageIndex: 12},
-		{ID: "next", Role: "user", Text: "continue", MessageIndex: 4},
-		{ID: "t", Role: "tool", ToolName: "write", Running: true},
-		{ID: "a", Role: "assistant", Text: "see src/live.go", MessageIndex: 16},
-	}
-	theme := testTheme()
-	opts := Options{Width: 80, ShowToolActivity: true, Expanded: map[string]bool{}}
-	var cache LiveTranscript
-	var doc Document
-	check := func(unchanged int) {
-		t.Helper()
-		cache.Update(&doc, items, theme, opts, unchanged)
-		want := Transcript(items, theme, opts)
-		require.That(t, equalDocuments(doc, want), "live layout or navigation differs")
-		require.That(t, doc.ByteLen() == want.ByteLen() && doc.FullText() == want.FullText(), "live bytes differ")
-		require.That(t, strings.Join(doc.Range(0, doc.LineCount()), "\n") == want.FullText(), "range across turns differs")
-	}
-	check(0)
-	held, before := doc.DocumentRows, doc.FullText()
-	for _, body := range []string{"", "new **answer**", "```go\nvar a int\n```", "src/new.go"} {
-		items[5].Text = body
-		check(5)
-	}
-	require.That(t, held.FullText() == before, "streaming mutated selection rows")
-	items = items[:4]
-	check(4)
-	items = append(items, view.Item{ID: "reply", Role: "assistant", Text: "again"})
-	check(4)
-	opts.Expanded["tool-group:old"] = true
-	check(0)
-	opts.Width = 32
-	check(len(items))
-	items[0].Text = "replacement"
-	check(0)
-	items = nil
-	check(0)
-}
-
 func TestTurnLayoutReuse(t *testing.T) {
 	for _, style := range []string{config.MessageStyle1, config.MessageStyle2, config.MessageStyle3} {
 		theme := testTheme()
@@ -303,47 +259,6 @@ func liveTurn(n int) []view.Item {
 	return append(items, view.Item{ID: "tail", Role: "assistant", Thinking: "thinking", Text: "answer"})
 }
 
-func BenchmarkLiveTranscriptTurn(b *testing.B) {
-	for _, style := range []string{config.MessageStyle1, config.MessageStyle2} {
-		b.Run(style, func(b *testing.B) {
-			items := liveTurn(80)
-			theme, opts := styledTheme(style), Options{Width: 96, ShowThinking: true, ExpandTools: true}
-			var cache LiveTranscript
-			var doc Document
-			cache.Update(&doc, items, theme, opts, 0)
-			b.ReportAllocs()
-			i := 0
-			for b.Loop() {
-				items[len(items)-1].Text = []string{"Streaming **one**", "Streaming **two**"}[i%2]
-				i++
-				cache.Update(&doc, items, theme, opts, len(items)-1)
-			}
-		})
-	}
-}
-
-func BenchmarkTranscriptTail(b *testing.B) {
-	for _, n := range []int{5000, 10000} {
-		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			items := make([]view.Item, n)
-			for i := range items {
-				items[i] = view.Item{ID: fmt.Sprint(i), Role: []string{"user", "assistant"}[i%2], Text: "A short **message**", MessageIndex: i + 1}
-			}
-			theme, opts := testTheme(), Options{Width: 96}
-			var cache LiveTranscript
-			var doc Document
-			cache.Update(&doc, items, theme, opts, 0)
-			b.ReportAllocs()
-			i := 0
-			for b.Loop() {
-				items[n-1].Text = []string{"Streaming **one**", "Streaming **two**"}[i%2]
-				i++
-				cache.Update(&doc, items, theme, opts, n-1)
-			}
-		})
-	}
-}
-
 func BenchmarkTranscriptCachePrepend(b *testing.B) {
 	items := foldHistory(128)
 	theme, opts := testTheme(), Options{Width: 96}
@@ -352,23 +267,6 @@ func BenchmarkTranscriptCachePrepend(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		cache := loaded
-		cache.Transcript(items, theme, opts)
-	}
-}
-
-func BenchmarkTranscriptCacheToolActivity(b *testing.B) {
-	var items []view.Item
-	for i := 0; i < 32; i++ {
-		items = append(items, view.Item{ID: fmt.Sprintf("u%d", i), Role: "user", Text: "Question"},
-			view.Item{ID: fmt.Sprintf("a%d", i), Role: "assistant", Text: "History with **bold** text, lists and `code`.\n\n- one\n- two"})
-	}
-	items = append(items, view.Item{ID: "u", Role: "user", Text: "Next"}, view.Item{ID: "tool", Role: "tool", ToolName: "read"})
-	theme, opts := testTheme(), Options{Width: 80}
-	var cache TranscriptCache
-	cache.Transcript(items, theme, opts)
-	b.ReportAllocs()
-	for b.Loop() {
-		opts.ShowToolActivity = !opts.ShowToolActivity
 		cache.Transcript(items, theme, opts)
 	}
 }
@@ -455,23 +353,6 @@ func foldHistory(turns int) []view.Item {
 	return items
 }
 
-func BenchmarkTranscriptCacheFold(b *testing.B) {
-	items := foldHistory(128)
-	theme := testTheme()
-	for _, id := range []string{"tool-group:r64", "b64"} {
-		b.Run(id, func(b *testing.B) {
-			opts := Options{Width: 96, Expanded: map[string]bool{"tool-group:r64": true}}
-			var cache TranscriptCache
-			cache.Transcript(items, theme, opts)
-			b.ReportAllocs()
-			for b.Loop() {
-				opts.Expanded[id] = !opts.Expanded[id]
-				cache.Transcript(items, theme, opts)
-			}
-		})
-	}
-}
-
 func TestTranscriptCacheFoldChangesOnlyOwningSection(t *testing.T) {
 	items := foldHistory(6)
 	theme := testTheme()
@@ -507,25 +388,6 @@ func TestTranscriptCacheFoldChangesOnlyOwningSection(t *testing.T) {
 	change("b5", 11, false, true)
 }
 
-// Compare the whole document, including private link coordinates, block spans,
-// styles, selections and numbering against the ordinary serial renderer.
-func TestColdManyTurnDocumentEquivalence(t *testing.T) {
-	var items []view.Item
-	forms := []string{"[a](https://example.org/x)", "```go\nvar n = 3\n```", "| H | V |\n|---|---|\n| hi | [v](https://example.org) |", "你好 🙂 **bold**\n\n> note", "[ref]: https://example.org/hidden", "[alias][ref]", "<b>text</b> &amp;", "\x1b[2K\x1b]0;unsafe\aabc"}
-	for i := range 70 {
-		items = append(items, view.Item{ID: fmt.Sprintf("u%d", i), Role: "user", Text: forms[i%len(forms)]}, view.Item{ID: fmt.Sprintf("a%d", i), Role: "assistant", Text: fmt.Sprintf("%s\n\nAnswer %d.", forms[(i+1)%len(forms)], i), MessageIndex: i + 1})
-	}
-	items = append(items, view.Item{ID: "tool", Role: "tool", ToolName: "read", Text: "details"})
-	for _, width := range []int{19, 88} {
-		opts := Options{Width: width, ExpandTools: true}
-		theme := testTheme()
-		var cache TranscriptCache
-		got := cache.Transcript(items, theme, opts)
-		want := Transcript(items, theme, opts)
-		require.Thatf(t, equalDocuments(got, want), "serial and cold document differ at width %d", width)
-	}
-}
-
 func TestUserMessagePreservesNewline(t *testing.T) {
 	var cache TranscriptCache
 	doc := cache.Transcript([]view.Item{{Role: "user", Text: "first line\nsecond line"}}, testTheme(), Options{Width: 80})
@@ -535,64 +397,4 @@ func TestUserMessagePreservesNewline(t *testing.T) {
 		}
 	}
 	t.Fatalf("expected consecutive message lines: %q", doc.FullText())
-}
-
-func TestColdMarkdownSkipsHugeBodiesAndDeduplicates(t *testing.T) {
-	const text = "same"
-	items := []view.Item{{Role: "assistant", Text: strings.Repeat("a", (64<<10)+1)}, {Role: "user", Text: text}, {Role: "user", Text: text}, {Role: "assistant", Text: text}, {Role: "tool", Text: "t"}}
-	work := prepareColdMarkdown(items, 80, testTheme())
-	require.Thatf(t, len(work) == 2 && work[markdownKey{text, markdownLayout{60, true}}] != nil && work[markdownKey{text, markdownLayout{76, false}}] != nil, "preparation should be scoped to small, distinct (text,width) pairs")
-}
-
-// Isolate a cold layout after native history has been decoded. Distinct message
-// bodies rule out savings from memoizing a repeated fixture paragraph.
-func BenchmarkColdManyTurnTranscript(b *testing.B) {
-	var items []view.Item
-	for i := range 600 {
-		items = append(items, view.Item{ID: fmt.Sprint("q", i), Role: "user", Text: fmt.Sprintf("Question %d: please explain the next change.", i)}, view.Item{ID: fmt.Sprint("a", i), Role: "assistant", Text: fmt.Sprintf("Step %d: update **the adapter** to call `dispatch`.\n\n- Verify the status.\n- Run the unit tests.", i)})
-	}
-	theme, opts := testTheme(), Options{Width: 92, MessageCount: len(items)}
-	b.ReportAllocs()
-	for b.Loop() {
-		var c TranscriptCache
-		_ = c.Transcript(items, theme, opts)
-	}
-}
-
-// The same ToolID survives a partial result, a late replacement, then a
-// branch refresh without aliasing an older layout snapshot.
-func TestNativePayloadVersionsInConcurrentLayout(t *testing.T) {
-	var state proto.Snapshot
-	branch := func(value string) {
-		t.Helper()
-		next := view.Item{ID: "t", Role: "tool", ToolName: "example", Text: "ok", HasResult: true, Arguments: []byte(fmt.Sprintf(`{"arg":%q}`, value)), Details: []byte(fmt.Sprintf(`{"result":%q}`, value))}
-		require.NoError(t, state.Apply(proto.Patch{Revision: state.Revision + 1, Items: &proto.ItemsPatch{Items: []view.Item{next}}}))
-	}
-	branch("left")
-	old := state.Items[0].LayoutSnapshot()
-	var c TranscriptCache
-	c.Transcript([]view.Item{old}, testTheme(), Options{Width: 80, ExpandTools: true})
-	original := state.Items[0]
-	branch("right")
-	for _, check := range []struct {
-		item  view.Item
-		value string
-	}{{original, "left"}, {old.MaterializeLayoutJSON(), "left"}, {state.Items[0].LayoutSnapshot().MaterializeLayoutJSON(), "right"}} {
-		require.Thatf(t, string(check.item.Arguments) == fmt.Sprintf(`{"arg":%q}`, check.value) && string(check.item.Details) == fmt.Sprintf(`{"result":%q}`, check.value), "aliased/stale version: %s %s", check.item.Arguments, check.item.Details)
-	}
-	// The public RawMessages can themselves be retained/mutated by an extension
-	// while the immutable layout input remains the native projection version.
-	state.Items[0].Arguments[0] = 'x'
-	got := state.Items[0].LayoutSnapshot().MaterializeLayoutJSON()
-	require.That(t, got.Arguments[0] == '{', "mutable view reached native layout version")
-	var versions []view.Item
-	for n := 1; n <= 3; n++ {
-		err := state.Apply(proto.Patch{Revision: state.Revision + 1, Items: &proto.ItemsPatch{Items: []view.Item{{ID: "t", Arguments: []byte(`{"x":1}`), Details: []byte(fmt.Sprintf(`{"n":%d}`, n))}}}})
-		require.NoError(t, err)
-		versions = append(versions, state.Items[0].LayoutSnapshot())
-	}
-	for n, it := range versions {
-		it = it.MaterializeLayoutJSON()
-		require.That(t, string(it.Arguments) == `{"x":1}` && string(it.Details) == fmt.Sprintf(`{"n":%d}`, n+1), "lost/inherited wrong field version", string(it.Arguments), string(it.Details))
-	}
 }

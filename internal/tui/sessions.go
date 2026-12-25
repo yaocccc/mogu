@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/yaocccc/mogu/internal/proto"
+	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
 // The open tabs are the client's own (proto "Ownership of state"): opening a
@@ -280,7 +281,7 @@ func (m *Model) resetView(t *tab) {
 	t.draftSummary = nil // reusing an empty tab isn't a first send
 	m.resetBinding(t)
 	t.deferred, t.Viewport = nil, Viewport{follow: true}
-	t.transcriptProjection = transcriptProjection{}
+	t.hasHistoryMarkers = false
 	t.listTitle = ""
 	t.snapshot, t.ready, t.subscribing = proto.Snapshot{}, false, false
 	m.syncOwner(t)
@@ -455,7 +456,7 @@ func (m *Model) askRename(tg target) tea.Cmd {
 	if t := m.byHandle(tg.session); t != nil {
 		name = t.meta().Name
 	}
-	m.prompt("", m.tr("Rename session", "重命名会话"), "", name, func(m *Model, text string) tea.Cmd {
+	m.prompt("", m.tr("Rename session", "重命名会话"), "", render.Clean(name), func(m *Model, text string) tea.Cmd {
 		return m.rename(tg, text)
 	})
 	return nil

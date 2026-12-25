@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 )
 
+// ErrUntrusted reports that a path failed owner-trust or symlink verification.
+var ErrUntrusted = errors.New("path ownership not verified")
+
 // ReadRootFile reads a regular file beneath dir without following symlinks on
 // intermediate components or the target, checking optional metadata predicates
 // and descriptor identity against a bounded byte limit.

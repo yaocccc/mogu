@@ -31,16 +31,31 @@ function openButton(escapedPath: string): string {
 
 // Check whole words rather than searching for a suffix inside a URL or ../path.
 // Only split familiar prose cues: leading Han characters can be part of a path.
-function bareLinks(escaped: string): string {
-  return escaped.replace(/[^\s，。！？、；：（）【】「」《》“”‘’]+/gu, (word) => {
+// Match raw text before escaping so paths containing '&' stay intact.
+function bareLinks(raw: string, escape: (s: string) => string): string {
+  let out = ''
+  let last = 0
+  const re = /[^\s，。！？、；：（）【】「」《》“”‘’]+/gu
+  for (const m of raw.matchAll(re)) {
+    const word = m[0]
+    const idx = m.index!
+    if (idx > last) out += escape(raw.slice(last, idx))
     const suffix = /\.[a-z]{3,4}(\p{Script=Han}*\)?[.,;:!]?)$/iu.exec(word)
-    if (!suffix) return word
-    const start = /^\(?(?:请?(?:打开|查看)(?=\.?\/|[a-z0-9])|\p{Script=Han}*在(?=\/))?/iu.exec(word)![0]
-    const end = suffix[1]
-    const label = word.slice(start.length, word.length - end.length)
-    const path = previewPath(label)
-    return path ? start + openButton(path) + label + '</button>' + end : word
-  })
+    if (!suffix) {
+      out += escape(word)
+    } else {
+      const start = /^\(?(?:请?(?:打开|查看)(?=\.?\/|[a-z0-9])|\p{Script=Han}*在(?=\/))?/iu.exec(word)![0]
+      const end = suffix[1]
+      const label = word.slice(start.length, word.length - end.length)
+      const path = previewPath(label)
+      out += path
+        ? escape(start) + openButton(escape(path)) + escape(label) + '</button>' + escape(end)
+        : escape(word)
+    }
+    last = idx + word.length
+  }
+  if (last < raw.length) out += escape(raw.slice(last))
+  return out
 }
 
 function markup(token: Token, html: string) {
@@ -77,7 +92,7 @@ export function installFileLinks(md: MarkdownIt) {
           const label = escape(token.content || path)
           markup(token, openButton(escape(path)) + (code ? `<code>${label}</code>` : label) + '</button>')
         } else if (token.type === 'text' && token.content.includes('.') && HAS_EXTENSION.test(token.content)) {
-          markup(token, bareLinks(escape(token.content)))
+          markup(token, bareLinks(token.content, escape))
         }
       }
     }

@@ -13,7 +13,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/driver/drivertest"
 )
 
-func fakeAgyBin(t *testing.T) string {
+func fakeAgyBin(t testing.TB) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {

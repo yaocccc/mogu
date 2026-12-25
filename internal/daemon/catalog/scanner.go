@@ -313,26 +313,17 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		if st == nil {
 			return nil
 		}
-		l, ch, e := st.ObserveScan(ctx, token, m)
-		if e != nil {
-			return e
+		// Publish each observation before the next backend read: it may fail,
+		// or an owner probe may complete while an alias is still walking.
+		l, changed, err := st.observe(ctx, i.ID, m, &token, at)
+		if err != nil {
+			return err
 		}
-		if ch {
+		if changed {
 			change()
 		}
-		if l.ID != "" {
-			if at > l.Activity {
-				ch, e = st.NoteActivity(ctx, m.Key, at)
-				if e != nil {
-					return e
-				}
-				if ch {
-					change()
-				}
-			}
-			if parent != nil && !st.parentKnown(token, *parent, l.ParentID) {
-				parents[m.Key] = *parent
-			}
+		if l.ID != "" && parent != nil && !st.parentKnown(token, *parent, l.ParentID) {
+			parents[m.Key] = *parent
 		}
 		return nil
 	}
@@ -344,18 +335,19 @@ func (s *Scanner) scan(ctx context.Context, i driver.Instance, walk metadataWalk
 		return err
 	}
 	for child, parent := range parents {
-		ch, e := st.NoteParent(ctx, child, parent)
-		if errors.Is(e, sql.ErrNoRows) {
-			continue
-		}
-		if e != nil {
-			return e
-		}
-		if ch {
+		ch, err := st.NoteParent(ctx, child, parent)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			continue // one endpoint is not indexed yet
+		case errors.Is(err, ErrConflict):
+			res = err // keep independent links, but report an incomplete scan
+		case err != nil:
+			return err
+		case ch:
 			change()
 		}
 	}
-	return ctx.Err()
+	return cmp.Or(res, ctx.Err())
 }
 
 func discoverPages(ctx context.Context, d driver.Driver, visit func(driver.Metadata) error) error {

@@ -237,57 +237,9 @@ func canon(s string) string {
 func valid(s string, max int) bool {
 	return len(s) <= max && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
 }
-func plainJSONString(s string) bool {
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
-			return false
-		}
-	}
-	return true
-}
-
 func keyID(k driver.NativeKey) string {
-	if plainJSONString(k.Kind) && plainJSONString(k.Namespace) && plainJSONString(k.ID) && plainJSONString(k.Discriminator) {
-		var b strings.Builder
-		b.Grow(13 + len(k.Kind) + len(k.Namespace) + len(k.ID) + len(k.Discriminator))
-		b.WriteString(`["`)
-		b.WriteString(k.Kind)
-		b.WriteString(`","`)
-		b.WriteString(k.Namespace)
-		b.WriteString(`","`)
-		b.WriteString(k.ID)
-		b.WriteString(`","`)
-		b.WriteString(k.Discriminator)
-		b.WriteString(`"]`)
-		return b.String()
-	}
 	b, _ := json.Marshal([4]string{k.Kind, k.Namespace, k.ID, k.Discriminator})
 	return string(b)
-}
-
-func keyIDEqual(k driver.NativeKey, raw string) bool {
-	if !plainJSONString(k.Kind) || !plainJSONString(k.Namespace) || !plainJSONString(k.ID) || !plainJSONString(k.Discriminator) {
-		return keyID(k) == raw
-	}
-	wantLen := 13 + len(k.Kind) + len(k.Namespace) + len(k.ID) + len(k.Discriminator)
-	if len(raw) != wantLen || raw[0] != '[' || raw[1] != '"' || raw[wantLen-2] != '"' || raw[wantLen-1] != ']' {
-		return false
-	}
-	p := 2
-	for idx, s := range [4]string{k.Kind, k.Namespace, k.ID, k.Discriminator} {
-		if raw[p:p+len(s)] != s {
-			return false
-		}
-		p += len(s)
-		if idx < 3 {
-			if raw[p] != '"' || raw[p+1] != ',' || raw[p+2] != '"' {
-				return false
-			}
-			p += 3
-		}
-	}
-	return true
 }
 func validKey(k driver.NativeKey) bool {
 	return k.Kind != "" && valid(k.Kind, 128) && k.Namespace != "" && valid(k.Namespace, 8192) && k.ID != "" && valid(k.ID, 8192) && valid(k.Discriminator, 16384)
@@ -354,18 +306,10 @@ func logicalDest(v *Logical) []any {
 	return []any{&v.ID, &v.RawCWD, &v.CWD, &v.ProjectCWD, &v.Name, &v.ParentID, &v.Hidden, &v.Created, &v.Activity}
 }
 
-// Reuse scan destinations within one query. Logical has only scalar fields,
-// so each successful scan returns an independent value for the result slice.
-func logicalScanner() func(row) (Logical, error) {
-	var v Logical
-	dest := logicalDest(&v)
-	return func(r row) (Logical, error) {
-		err := r.Scan(dest...)
-		return v, err
-	}
+func logical(r row) (v Logical, err error) {
+	err = r.Scan(logicalDest(&v)...)
+	return
 }
-
-func logical(r row) (Logical, error) { return logicalScanner()(r) }
 
 type reader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -409,7 +353,7 @@ func (f ListFilter) where() (string, []any) {
 
 func selectLogicalRows(ctx context.Context, q querier, capHint int, where string, args ...any) ([]Logical, error) {
 	out := make([]Logical, 0, max(0, capHint))
-	return collect(ctx, q, out, logicalScanner(), `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
+	return collect(ctx, q, out, logical, `SELECT `+logicalFields+` FROM logical_sessions WHERE `+where+` ORDER BY activity DESC, logical_id LIMIT ? OFFSET ?`, args...)
 }
 func (s *Store) Dirs(ctx context.Context) ([]string, error) {
 	return collect(ctx, s.rd, []string{}, scalar[string], `SELECT DISTINCT cwd FROM logical_sessions WHERE hidden=0 AND state='visible' ORDER BY cwd`)
@@ -524,9 +468,16 @@ func (tx *writeTx) attach(id, instance string, m driver.Metadata) error {
 // native history remains untouched; the next complete scan can publish it
 // after resolution. Known keys never get a second owner, including hidden keys.
 func (s *Store) Observe(ctx context.Context, instance string, m driver.Metadata) (Logical, bool, error) {
-	return s.observe(ctx, instance, m, nil)
+	return s.observe(ctx, instance, m, nil, 0)
 }
-func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata, scan *ScanToken) (v Logical, changed bool, err error) {
+
+func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata, scan *ScanToken, at int64) (v Logical, changed bool, err error) {
+	if scan != nil && (scan.Generation <= 0 || m.Key.Namespace != scan.Namespace) {
+		return Logical{}, false, ErrStaleScan
+	}
+	if at < 0 {
+		return Logical{}, false, errors.New("invalid native activity timestamp")
+	}
 	if err = validate(instance, m); err != nil {
 		return
 	}
@@ -540,42 +491,19 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 		if p == nil {
 			return Logical{}, false, ErrStaleScan
 		}
-		if row := p.rows[m.Key]; row != nil && row.alias && (row.availability == "deleted" || row.availability == observedAvailability(row.logical, m)) {
+		if row := p.rows[m.Key]; row != nil && row.alias && at <= row.logical.Activity &&
+			(row.availability == "deleted" || row.availability == observedAvailability(row.logical, m)) {
 			s.markSeen(instance, m.Key, row.logical, row.availability, false)
 			return row.logical, false, nil
 		}
 	}
 	var created bool
 	err = s.write(ctx, func(tx *writeTx) error {
-		key := keyID(m.Key)
-		id, found := tx.findOwner(key)
-		if tx.err != nil {
-			return tx.err
+		v, changed, created = tx.observeOne(ctx, instance, m)
+		if v.ID != "" && at > v.Activity {
+			tx.exec(`UPDATE logical_sessions SET activity=? WHERE logical_id=?`, at, v.ID)
+			v.Activity, changed = at, true
 		}
-		if !found {
-			path, lease := tx.format.reservation(m.Key)
-			pending, e := tx.format.blocked(ctx, tx.raw, m, key, path, lease)
-			if e != nil {
-				return e
-			}
-			if pending {
-				// Keep ambiguous keys isolated even if the next scan reports a different cwd.
-				cwd := canon(m.CWD)
-				tx.exec(`INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd)
-				return tx.err
-			}
-			id = tx.create(m.CWD, "", "visible")
-			if err := tx.attach(id, instance, m); err != nil {
-				return err
-			}
-			changed, created = true, true
-		} else {
-			tx.rememberAlias(key, instance)
-		}
-		v = tx.logical(id)
-		availability := observedAvailability(v, m)
-		n := tx.affected(`UPDATE native_sessions SET availability=? WHERE native_key=? AND availability<>'deleted' AND availability<>?`, availability, key, availability)
-		changed = changed || n != 0
 		return tx.err
 	})
 	if err != nil {
@@ -587,7 +515,45 @@ func (s *Store) observe(ctx context.Context, instance string, m driver.Metadata,
 	return
 }
 
+func (tx *writeTx) observeOne(ctx context.Context, instance string, m driver.Metadata) (v Logical, changed, created bool) {
+	key := keyID(m.Key)
+	id, found := tx.findOwner(key)
+	if tx.err != nil {
+		return
+	}
+	if !found {
+		path, lease := tx.format.reservation(m.Key)
+		pending, e := tx.format.blocked(ctx, tx.raw, m, key, path, lease)
+		if e != nil {
+			tx.err = e
+			return
+		}
+		if pending {
+			// Keep ambiguous keys isolated even if the next scan reports a different cwd.
+			cwd := canon(m.CWD)
+			tx.exec(`INSERT OR IGNORE INTO uncertain_candidates SELECT operation_id,? FROM create_intents JOIN operations o USING(operation_id) WHERE driver=? AND namespace=? AND (reserved_key IN (?,nullif(?,'')) OR o.native_receipt=nullif(?,'') OR (reserved_key='' AND (cwd=? OR ?='')))`, key, m.Key.Kind, m.Key.Namespace, key, path, lease, cwd, cwd)
+			return
+		}
+		id = tx.create(m.CWD, "", "visible")
+		if err := tx.attach(id, instance, m); err != nil {
+			tx.err = err
+			return
+		}
+		changed, created = true, true
+	} else {
+		tx.rememberAlias(key, instance)
+	}
+	v = tx.logical(id)
+	availability := observedAvailability(v, m)
+	n := tx.affected(`UPDATE native_sessions SET availability=? WHERE native_key=? AND availability<>'deleted' AND availability<>?`, availability, key, availability)
+	changed = changed || n != 0
+	return
+}
+
 func observedAvailability(v Logical, m driver.Metadata) string {
+	if v.CWD != "" && m.CWD == v.RawCWD {
+		return "available"
+	}
 	if v.CWD != canon(m.CWD) {
 		return "cwd_changed"
 	}

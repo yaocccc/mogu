@@ -20,18 +20,15 @@ type historyRead struct {
 	tail    bool
 }
 
-// routeHistory owns verified history cursors, stable item ID caches and
-// authenticated fork boundaries for one session actor.
+// routeHistory owns verified history cursors and authenticated fork
+// boundaries for one session actor.
 type routeHistory struct {
-	tail         string
-	stableN      int
-	partial      bool // settled display includes stopped output absent from native history
-	stableIDBase *session.Item
-	stableIDLen  int
-	stableIDs    map[string]struct{}
-	forkEntries  map[string]string // stable user item -> authenticated native cursor
-	forkPrefix   driver.Span
-	history      historyRead
+	tail        string
+	stableN     int
+	partial     bool              // settled display includes stopped output absent from native history
+	forkEntries map[string]string // stable user item -> authenticated native cursor
+	forkPrefix  driver.Span
+	history     historyRead
 }
 
 func (r historyRead) active() bool { return r.reading }
@@ -77,21 +74,17 @@ func (h *handle) routePreparation(key driver.NativeKey) session.SnapshotPreparat
 }
 
 type projectedReader interface {
-	ReadProjectedSpans(context.Context, driver.NativeKey, []driver.Span, session.SnapshotPreparation) ([]session.ProjectedSpan, error)
+	ReadProjectedSpan(context.Context, driver.NativeKey, driver.Span, session.SnapshotPreparation) (session.ProjectedSpan, error)
 }
 
 // Prefer a driver's display projection; Record.Text is a disclosure-safe subset,
 // not a transcript (it deliberately excludes tool output, reasoning and images).
 func readRouteSpan(ctx context.Context, d driver.Driver, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	if r, ok := d.(projectedReader); ok {
-		rows, err := r.ReadProjectedSpans(ctx, key, []driver.Span{span}, prep)
+		row, err := r.ReadProjectedSpan(ctx, key, span, prep)
 		if err != nil {
 			return session.ProjectedSpan{}, err
 		}
-		if len(rows) != 1 {
-			return session.ProjectedSpan{}, driver.ErrHistory
-		}
-		row := rows[0]
 		if row.Err != nil || len(row.ItemEntries) != len(row.Items) || row.History.Fingerprint == "" ||
 			span.Through != "" && row.History.Through != span.Through || span.Fingerprint != "" && row.History.Fingerprint != span.Fingerprint {
 			return session.ProjectedSpan{}, driver.ErrHistory

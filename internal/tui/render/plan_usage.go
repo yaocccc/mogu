@@ -257,6 +257,9 @@ func meterRows(quotas []PlanQuota, w int, t config.Theme) []string {
 }
 
 func quotaPercent(value float64) string {
+	if math.IsNaN(value) {
+		value = 0
+	}
 	return fmt.Sprintf("%.0f%%", min(100.0, max(0.0, value)))
 }
 
@@ -291,6 +294,8 @@ func tokenRow(label, value string, w int, t config.Theme) []string {
 }
 
 func meterRail(filled, total int, accent, border string) string {
+	total = max(0, total)
+	filled = min(total, max(0, filled))
 	return paint(strings.Repeat("━", filled), accent) + paint(strings.Repeat("─", total-filled), border)
 }
 

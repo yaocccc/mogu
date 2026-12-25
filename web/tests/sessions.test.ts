@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Methods } from '@/protocol/types'
 import type { ModelRoute, SessionMeta } from '@/protocol/types'
-import { type FakeSocket, bootTestPage, connectTestDaemon, flush, info, items, snapshot, startTestDaemon } from './helpers'
+import { type FakeSocket, bootTestPage, flush, info, items, snapshot, startTestDaemon } from './helpers'
 import { storageKey } from '@/lib/storage'
 import type { Tab } from '@/stores/sessions'
 
@@ -1733,7 +1733,7 @@ describe('routed operation recovery', () => {
       expect(env.store.newDraft('/p')).toBe(second)
       expect(env.sock().methods().filter(m => m.startsWith('session.'))).toEqual([Methods.SessionNew])
       env.connection.disconnect()
-      await connectTestDaemon(env.connection, env.sock)
+      await startTestDaemon(env.connection, env.sock)
       const first = env.store.sessions.tabs.find(t => t.draft === 'first')!
       expect(env.state.attachmentsOf(first.id)).toEqual([image])
       expect(env.store.newDraft('/p').draft).toBe('second')
@@ -1810,7 +1810,7 @@ describe('routed operation recovery', () => {
         expect(storage.getItem(key)).toBe(stale)
         expect(env.store.newDraft('/p').draft).toBe('')
         expect(env.store.sessions.tabs.some(t => t.creationId)).toBe(false)
-        await connectTestDaemon(env.connection, env.sock)
+        await startTestDaemon(env.connection, env.sock)
         const other = env.store.newDraft('/p')
         expect(other.draft).toBe('latest')
         expect(env.state.attachmentsOf(other.id)).toEqual([])
@@ -1829,7 +1829,7 @@ describe('routed operation recovery', () => {
       env.connection.disconnect()
       await env.sent
       expect(localStorage.getItem(key)).not.toContain(image.data)
-      await connectTestDaemon(env.connection, env.sock)
+      await startTestDaemon(env.connection, env.sock)
       const other = env.store.newDraft('/p')
       await flush()
       expect(other.draft).toBe('second')
@@ -2694,10 +2694,10 @@ describe('session store', () => {
     await live('waiting')
     expect(count()).toBe(1)
     expect(store.activeTab.value).toBe(draft)
-    expect(store.summaryWork.value).toMatchObject([{ logicalId: 'L', status: 'waiting' }])
-    store.dismissSummary(store.summaryWork.value[0])
+    expect(store.activeTabs.value.map(t => t.summary)).toMatchObject([{ logicalId: 'L', status: 'waiting' }])
+    store.closeSession(store.activeTabs.value[0].id)
     await live('waiting')
-    expect(store.summaryWork.value).toEqual([])
+    expect(store.activeTabs.value).toEqual([])
     await live('working')
     expect(store.activeTabs.value).toEqual([])
     expect(count()).toBe(1)

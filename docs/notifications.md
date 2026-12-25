@@ -2,7 +2,7 @@
 
 [简体中文](notifications.zh-CN.md) · [Documentation](../README.md#documentation) · [Plugins](plugins.md) · [Plugin source](../examples/plugins/tgNotify.lua)
 
-The `tgNotify` Lua plugin sends Telegram notifications when a Pi or Codex turn ends or waits for your input or approval. `mogud` supplies the events and queues the HTTPS requests, so notifications work even when no client is connected.
+The `tgNotify` Lua plugin sends Telegram notifications when a Pi, Codex, or Antigravity CLI turn ends or waits for your input or approval. `mogud` supplies the events and queues the HTTPS requests, so notifications work even when no client is connected.
 
 > **Privacy.** Notifications can contain session input, the final reply, questions and approval summaries. This content goes through Telegram. `mogud` masks common credential patterns, but it cannot recognize every secret. Use a private chat, group or channel you control.
 
@@ -108,7 +108,7 @@ No `mogud: notify:` line means no request failed, not that one was sent: `2xx` r
 | `event` | string | Event type; see [Event types](#event-types). |
 | `timestamp` | number | When the event was produced, Unix milliseconds. |
 | `source.name` | string | Hostname of the daemon's host, to tell machines apart. |
-| `backend` | string | Agent backend, e.g. `pi` or `codex`. |
+| `backend` | string | Agent backend, e.g. `pi`, `codex`, or `agy`. |
 | `session.logicalId` | string | Mogu session ID of the session that ran, if any. A handoff to another backend may create a new target session. |
 | `session.title` | string | Session title, when known. |
 | `session.project` | string | Project name, when known. |

@@ -23,16 +23,27 @@ const read = computed(() => props.item.toolName === 'read')
 const write = computed(() => props.item.toolName === 'write')
 const patch = computed(() => props.item.toolName === 'fileChange')
 const path = computed(() => patch.value ? fileSummary(props.item) : pathOf(props.item))
-const change = computed(() => read.value || patch.value ? null : changeOf(props.item))
+const change = computed(() => {
+  if (props.item.toolSummary || read.value || patch.value) return null
+  if (write.value) {
+    const d = detailsOf(props.item)
+    if (!str(d.diff) && !str(d.patch)) return null
+  }
+  return changeOf(props.item)
+})
 const source = computed(() => read.value
   ? readSource(props.item.text ?? '', detailsOf(props.item)).source
   : str(argsOf(props.item).content))
 const head = computed(() => headPreview(source.value, PREVIEW_LINES))
 const offset = computed(() => Math.max(1, num(argsOf(props.item), 'offset') ?? 1))
 const meta = computed(() => {
-  if (props.item.error) return ''
+  if (props.item.error || props.item.toolSummary) return ''
   const c = change.value
   if (c) return [c.added && '+' + c.added, c.removed && '−' + c.removed].filter(Boolean).join(' ')
+  if (write.value) {
+    const lines = lineCount(source.value)
+    return lines ? '+' + lines : ''
+  }
   if (!read.value || !props.item.hasResult) return ''
   const lines = lineCount(source.value)
   if (!lines) return ''

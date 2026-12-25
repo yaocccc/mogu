@@ -275,7 +275,7 @@ func TestPiInitialSettingsAndCheckNextRejectAmbiguousState(t *testing.T) {
 		if b != nil {
 			_ = b.Close()
 		}
-		require.That(t, b == nil && errors.Is(err, driver.ErrUnavailable), b, err)
+		require.That(t, b == nil && errors.Is(err, driver.ErrUnavailable) && !errors.Is(err, driver.ErrCreateNotWritten), b, err)
 	})
 	t.Run("check-next-cwd-conflict", func(t *testing.T) {
 		t.Setenv("MOGU_TEST_RPC_OVERRIDES", "1")
@@ -548,9 +548,9 @@ func TestPiHandoffWithNativeSettings(t *testing.T) {
 			in := driver.Input{OperationID: "switch", Intent: "next", Provider: "test", Model: "fixture-second", Thinking: "high", Text: "fixture request\ncontinue"}
 			r, err := b.Send(ctx, in)
 			require.That(t, err == nil && r.State == driver.Accepted && r.AckID != "" && r.Disposition == driver.Started && r.MessageID == "", "settings blocked send or receipt", err, r.State)
-			rows, err := f.d.ReadProjectedSpans(ctx, k, []driver.Span{{After: after}}, shared.TimelinePreparation())
-			require.That(t, err == nil && len(rows) == 1 && rows[0].Err == nil && len(rows[0].History.Records) > 0 && rows[0].History.Records[0].Role == "user", "missing user history after settings", err)
-			row := rows[0].History.Records[0]
+			projected, err := f.d.ReadProjectedSpan(ctx, k, driver.Span{After: after}, shared.TimelinePreparation())
+			require.That(t, err == nil && projected.Err == nil && len(projected.History.Records) > 0 && projected.History.Records[0].Role == "user", "missing user history after settings", err)
+			row := projected.History.Records[0]
 			prior, err := f.d.ReadHistory(ctx, k, driver.Span{Through: row.Parent})
 			require.That(t, err == nil && row.ID != "" && row.Parent == prior.Through && row.Parent != after && row.Text == in.Text, "failed to read exact native parent", err)
 			span := driver.Span{After: after, Through: prior.Through, Fingerprint: prior.Fingerprint}

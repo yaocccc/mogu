@@ -85,6 +85,7 @@ type routeDialog struct {
 	writer           *execution.Session
 	key              driver.Answer // immutable identity only
 	view             proto.Dialog
+	expiresAt        time.Time // monotonic deadline; prevents sub-ms truncation preceding adapter expiry
 	approval, reason string
 	question         string
 	internal         bool
@@ -177,11 +178,16 @@ func (s *sessionInteraction) receive(w *execution.Session, ev driver.Event, acti
 		// Do not transform an unrepresentable approval into a blanket grant.
 		return &routeDialog{writer: w, key: key}, dialogDecline
 	}
-	r := &routeDialog{writer: w, key: key, approval: d.ApprovalType, reason: d.Reason, internal: d.Internal, question: d.Question, view: proto.Dialog{
+	now := time.Now()
+	var expiresAt time.Time
+	if d.TimeoutMS > 0 {
+		expiresAt = now.Add(time.Duration(d.TimeoutMS) * time.Millisecond)
+	}
+	r := &routeDialog{writer: w, key: key, approval: d.ApprovalType, reason: d.Reason, internal: d.Internal, question: d.Question, expiresAt: expiresAt, view: proto.Dialog{
 		ID: rand.Text(), BindingEpoch: ev.Source.Epoch, Method: d.Method, Title: d.Title, Message: d.Message,
 		Options: slices.Clone(d.Options), Questionnaire: d.Questionnaire,
 		Placeholder: d.Placeholder, Prefill: d.Prefill,
-		TimeoutMS: d.TimeoutMS, Created: time.Now().UnixMilli(), Raw: slices.Clone(d.Display),
+		TimeoutMS: d.TimeoutMS, Created: now.UnixMilli(), Raw: slices.Clone(d.Display),
 	}}
 	maputil.Put(&s.dialogs, r.view.ID, r)
 	if ev.Kind == driver.ApprovalRequested && d.CanApproveOnce && !d.Form && !d.Internal &&
@@ -258,6 +264,9 @@ func (s *sessionInteraction) recheckTrust(w *execution.Session, trust dialogTrus
 func (r *routeDialog) deadline() time.Time {
 	if r.view.TimeoutMS <= 0 {
 		return time.Time{}
+	}
+	if !r.expiresAt.IsZero() {
+		return r.expiresAt
 	}
 	return time.UnixMilli(r.view.Created + int64(r.view.TimeoutMS))
 }

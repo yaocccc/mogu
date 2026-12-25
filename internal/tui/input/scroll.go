@@ -97,37 +97,67 @@ func (m *Editor) wrappedRows(text string, count int) int {
 func wrappedLineCount(text string, width int) int {
 	width = max(1, width)
 	// Bubbles turns every whitespace rune into one ordinary space. Keep
-	// byte offsets into this normalized line instead of rebuilding rune slices.
-	measure := func(s string) int { return len(s) }
-	text = strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return ' '
-		}
-		if r < ' ' || r > '~' {
-			measure = uniseg.StringWidth
-		}
-		return r
-	}, text)
-	rows, row, word, pending := 1, 0, 0, 0
-	for i, r := range text {
-		if r == ' ' {
-			if measure(text[row:word])+pending+1 > width {
-				rows++
-				row = word
+	// byte offsets into this normalized line and advance grapheme widths
+	// in one pass so CJK/Unicode wrapping stays linear.
+	if strings.IndexFunc(text, func(r rune) bool { return r != ' ' && unicode.IsSpace(r) }) >= 0 {
+		text = strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) {
+				return ' '
 			}
-			word, pending = i+1, 0
-			continue
+			return r
+		}, text)
+	}
+	rows, row, word, pending, rowW := 1, 0, 0, 0, 0
+	advance := func(r rune, end, nextPending int) bool {
+		if r == ' ' {
+			if rowW < 0 {
+				rowW = uniseg.StringWidth(text[row:word])
+			}
+			if rowW+pending+1 > width {
+				rows++
+				row, rowW = word, pending+1
+			} else {
+				rowW += pending + 1
+			}
+			word, pending = end, 0
+			return true
 		}
-		end := i + utf8.RuneLen(r)
-		pending = measure(text[word:end])
+		pending = nextPending
 		if pending+rw.RuneWidth(r) > width {
 			if row != word {
 				rows++
 			}
-			row, word, pending = word, end, 0
+			row, word, pending, rowW = word, end, 0, -1
+			return true
+		}
+		return false
+	}
+	for base, g := 0, uniseg.NewGraphemes(text); g.Next(); {
+		cStart, cEnd := g.Positions()
+		cStart, cEnd = cStart+base, cEnd+base
+		cluster, cWidth := text[cStart:cEnd], g.Width()
+		if r, size := utf8.DecodeRuneInString(cluster); size == len(cluster) {
+			advance(r, cEnd, pending+cWidth)
+			continue
+		}
+		// Multi-rune cluster: step rune-by-rune so mid-cluster breaks match Bubbles.
+		pendingBefore := pending
+		for rel, cr := range cluster {
+			end := cStart + rel + utf8.RuneLen(cr)
+			next := pendingBefore + cWidth
+			if end != cEnd {
+				next = pendingBefore + uniseg.StringWidth(text[cStart:end])
+			}
+			if advance(cr, end, next) {
+				base, g = word, uniseg.NewGraphemes(text[word:])
+				break
+			}
 		}
 	}
-	if measure(text[row:word])+pending >= width {
+	if rowW < 0 {
+		rowW = uniseg.StringWidth(text[row:word])
+	}
+	if rowW+pending >= width {
 		rows++
 	}
 	return rows

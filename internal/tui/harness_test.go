@@ -205,7 +205,7 @@ func drain(t *testing.T, m *Model, cmd tea.Cmd) {
 		pending--
 		select {
 		case msg := <-m.conn.Events():
-			walk(m.receive(msg))
+			walk(tea.Batch(m.receive(msg), m.ensureFooter(), m.ensureSummary()))
 		case <-time.After(2 * time.Second):
 			t.Fatal("no response")
 		}

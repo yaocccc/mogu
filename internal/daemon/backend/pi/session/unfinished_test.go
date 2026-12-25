@@ -97,18 +97,3 @@ func TestTimedBranchEvidence(t *testing.T) {
 		t.Fatal("missing file treated as safe")
 	}
 }
-
-func BenchmarkTimedBranchEvidence(b *testing.B) {
-	data := fmt.Sprintf("{\"type\":\"session\",\"id\":\"s\"}\n"+
-		"{\"type\":\"message\",\"id\":\"u\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n"+
-		"{\"type\":\"message\",\"id\":\"a\",\"parentId\":\"u\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":\"%s\"}}\n",
-		strings.Repeat("x", 1024*1024))
-	path := writeSessionFixture(b, b.TempDir(), "session", []byte(data))
-	b.SetBytes(int64(len(data)))
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		role, stop, err := branchFileEvidence(path)
-		require.That(b, err == nil && role == "assistant" && stop == "stop", role, stop, err)
-	}
-}

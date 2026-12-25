@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // jsdom: highlighted code goes through DOMPurify (see tests/markdown.test.ts).
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, h, provide, reactive, type Component } from 'vue'
 import type { Item } from '@/protocol/types'
@@ -10,6 +10,7 @@ import { language } from '@/lib/i18n'
 import { closeInspector, ui } from '@/stores/ui'
 import { install } from './index'
 import GenericToolDetail from './GenericToolDetail.vue'
+import OutputView from './OutputView.vue'
 import { _languagesSettled, languageVersion } from '@/lib/highlight'
 
 // The cards register through the shared registries, once for this file.
@@ -335,5 +336,38 @@ describe('built-in tool cards', () => {
     auto.clear()
     await w2.vm.$nextTick()
     expect(w2.find('[data-testid="tool-card"]').attributes('data-open')).toBe('true')
+  })
+
+  it('sanitizes ANSI/BiDi in OutputView and defers GenericToolDetail JSON formatting while still copying collapsed', async () => {
+    const dirty = '\x1b[31mred\x1b[0m\u202ebidi'
+    const output = mount(OutputView, { props: { text: dirty } })
+    const item: Item = { id: 'tool:lazy', role: 'tool', toolName: 'custom', arguments: { query: 'hello', nested: [1, 2, 3] }, details: { count: 42 }, text: dirty, hasResult: true }
+    const prevSecure = Object.getOwnPropertyDescriptor(window, 'isSecureContext')
+    const prevClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    const page = mount(GenericToolDetail, { props: { item, tab: null, session: '', readonly: true } })
+    const btn = (label: string) => page.findAll('button').filter(b => b.text().includes(label))
+    try {
+      expect(output.text()).toBe('redbidi')
+      expect(page.get('[data-testid="tool-detail-output"]').text()).toBe('redbidi')
+      expect(stringifySpy).not.toHaveBeenCalled()
+      expect(page.text()).toContain('Arguments')
+      expect(page.text()).toContain('Details')
+      await btn('Copy').at(-1)!.trigger('click')
+      expect(writeText).toHaveBeenCalledWith(JSON.stringify(item.arguments, null, 2))
+      stringifySpy.mockClear()
+      await btn('Arguments')[0].trigger('click')
+      await btn('Details')[0].trigger('click')
+      expect(stringifySpy).toHaveBeenCalledTimes(2)
+      expect(page.text()).toContain('"query": "hello"')
+      expect(page.text()).toContain('"count": 42')
+    } finally {
+      stringifySpy.mockRestore(); output.unmount(); page.unmount()
+      if (prevSecure) Object.defineProperty(window, 'isSecureContext', prevSecure)
+      if (prevClipboard) Object.defineProperty(navigator, 'clipboard', prevClipboard)
+    }
   })
 })

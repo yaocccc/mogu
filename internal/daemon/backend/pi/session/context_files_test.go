@@ -26,46 +26,49 @@ func TestRecordedContextFileIntegrity(t *testing.T) {
 				root := t.TempDir()
 				path := writeSessionFixture(t, root, "A", []byte(first))
 				var s State
-				load := func(tail string) {
+				load := func(tail string) *parsedBranch {
 					t.Helper()
 					require.NoError(t, os.WriteFile(path, []byte(first+tail), 0600))
+					var parsed *parsedBranch
 					switch mode {
 					case "LoadEntries":
 						raw, err := readEntriesFile(path)
 						require.NoError(t, err)
 						require.That(t, !strings.Contains(string(raw), "only_in_B"), "foreign declaration in file envelope")
-						require.NoError(t, s.LoadEntries(raw))
+						parsed, err = parsedSnapshot(raw, s.ID)
+						require.NoError(t, err)
+						s.loadParsedEntries(parsed)
 					case "ReadPreview":
 						h, raw, err := readPreview(path, "", nil)
 						require.NoError(t, err)
 						require.That(t, h.ID == "A" && !strings.Contains(string(raw), "only_in_B"), "foreign declaration in preview envelope")
-						p, err := s.SnapshotPreparation().Prepare(nil, raw, nil)
+						p, err := (SnapshotPreparation{}).Prepare(nil, raw, nil)
 						require.NoError(t, err)
+						parsed = p.parsed
 						s.ApplySnapshot(p)
 					case "PrepareFile":
-						h, p, err := s.SnapshotPreparation().PrepareFile(path)
+						h, p, err := (SnapshotPreparation{}).PrepareFile(path)
 						require.NoError(t, err)
 						require.That(t, h.ID == "A")
+						parsed = p.parsed
 						s.ApplySnapshot(p)
 					}
 					s.ID, s.File = "A", path
+					return parsed
 				}
 				checkPrefix := func() {
 					t.Helper()
-					load(tail)
-					require.That(t, recordedContext(&s) == nil && !s.entriesCache.replayOK, "incomplete history retained a trusted declaration")
+					parsed := load(tail)
+					require.That(t, parsed.gap && !parsed.replayOK, "incomplete history retained a trusted declaration")
 					require.That(t, s.leaf == "u" && len(s.Items) == 1 && s.Items[0].Text == "first", "preview crossed the file boundary or lost the saved prefix")
 				}
-				checkPrefix() // Cold preview adopts the header after application.
-				summary := onlySummary(t, root)
+				checkPrefix()
+				summary := readSummaryFile(t, path, "")
 				require.That(t, summary.ID == "A" && summary.Name == "" && summary.FirstMessage == "first")
-				load("")
-				old := recordedContext(&s)
-				require.That(t, old != nil && !old.Partial && len(old.Tools) == 1 && old.Tools[0].Name == "old")
-				checkPrefix()  // Same saved entries and leaf, now with a warm cache.
-				load(complete) // Valid JSON at EOF needs no trailing newline.
-				got := recordedContext(&s)
-				require.That(t, got != nil && !got.Partial && len(got.Tools) == 1 && got.Tools[0].Name == "new", "validated reread did not restore context")
+				require.That(t, !load("").gap)
+				checkPrefix()
+				got := load(complete) // Valid JSON at EOF needs no trailing newline.
+				require.That(t, !got.gap && s.leaf == "change", "validated reread did not restore complete branch")
 			})
 		}
 	}
@@ -83,35 +86,23 @@ func TestRecordedContextRPCHeaderBoundary(t *testing.T) {
 		raw := func(entries, leaf string) []byte {
 			return []byte(`{"entries":[` + start + entries + `],"leafId":"` + leaf + `"}`)
 		}
-		require.NoError(t, s.LoadEntries(raw(body, "u")))
-		old := recordedContext(&s)
-		require.That(t, old != nil && len(old.Tools) == 1 && old.Tools[0].Name == "old")
+		parsed, err := parsedSnapshot(raw(body, "u"), s.ID)
+		require.NoError(t, err)
+		s.loadParsedEntries(parsed)
+		require.That(t, !parsed.gap && s.leaf == "u" && len(s.Items) == 1 && s.Items[0].Text == "first")
 		for _, leaf := range []string{"v", "u"} {
-			p, err := s.SnapshotPreparation().Prepare(nil, raw(body+other, leaf), nil)
+			p, err := (SnapshotPreparation{}).Prepare(nil, raw(body+other, leaf), nil)
 			require.NoError(t, err)
-			require.That(t, p.HasEntries() && p.state.entriesCache.gap)
+			require.That(t, p.HasEntries() && p.parsed.gap)
 			s.ApplySnapshot(p)
-			require.That(t, s.leaf == "u" && len(s.Items) == 1 && s.Items[0].Text == "first" && recordedContext(&s) == nil)
+			require.That(t, s.leaf == "u" && len(s.Items) == 1 && s.Items[0].Text == "first")
 		}
 	}
 	require.That(t, s.LoadEntries([]byte(`{"entries":[{"type":"session","id":"B"},`+body+`],"leafId":"u"}`)) != nil)
 	require.That(t, s.leaf == "u" && s.Items[0].Text == "first")
-	var cold State
-	require.NoError(t, cold.LoadEntries([]byte(`{"entries":[`+header+body+`],"leafId":"u"}`)))
-	cold.ID = "B"
-	require.That(t, recordedContext(&cold) == nil)
-	cold.ID = "A"
-	require.That(t, recordedContext(&cold) != nil)
-}
-
-func TestRecordedContextFileIdentity(t *testing.T) {
-	const body = `{"type":"message","id":"s","message":{"role":"system","toolsAdded":[{"name":"lookup"}]}}
-{"type":"message","id":"u","parentId":"s","message":{"role":"user","content":"saved"}}`
-	path := writeSessionFixture(t, t.TempDir(), "legacy", []byte(previewHeader+body))
-	for _, s := range []State{{ID: "other", File: path}, {ID: "preview", File: path + ".other"}} {
-		_, p, err := s.SnapshotPreparation().PrepareFile(path)
-		require.NoError(t, err)
-		s.ApplySnapshot(p)
-		require.That(t, s.leaf == "u" && recordedContext(&s) == nil, "preview supplied declarations to another owner")
-	}
+	_, err := parsedSnapshot([]byte(`{"entries":[`+header+body+`],"leafId":"u"}`), "B")
+	require.That(t, err != nil)
+	parsed, err := parsedSnapshot([]byte(`{"entries":[`+header+body+`],"leafId":"u"}`), "A")
+	require.NoError(t, err)
+	require.That(t, !parsed.gap && parsed.leaf == "u")
 }

@@ -1,7 +1,6 @@
 package filematch
 
 import (
-	"fmt"
 	"slices"
 	"testing"
 
@@ -71,76 +70,12 @@ func TestRankNarrowsLikeDirectQuery(t *testing.T) {
 	}
 }
 
-func rankBenchmarkFiles() []string {
-	files := make([]string, 20000)
-	for i := range files {
-		files[i] = "internal/daemon/backend/codex/native/" + string(rune('a'+i%26)) + "items_test.go"
-	}
-	return files
-}
-
-func TestTopMatchesFullRanking(t *testing.T) {
-	files := append(rankBenchmarkFiles(), "items", "items/", "ITEMS.go", "项目/items.go", "src/指南.md")
-	for _, query := range []string{"", "items", "itm", "zitems", "指南", "zzz"} {
-		full := Rank(files, query)
-		for _, limit := range []int{0, 1, 16, 32, 33, 80, 2000, len(files) + 1} {
-			got := Top(files, query, limit)
-			if !slices.Equal(got, full[:min(limit, len(full))]) {
-				t.Errorf("top %d for %q differs from complete ranking", limit, query)
-			}
+func TestTop(t *testing.T) {
+	files := []string{"src/gitn/", "internal/gitignore.go", ".gitignore", "go.mod", "docs/指南.md", "ab", "y/ab", "x/abz", "ab/x"}
+	for _, q := range []string{"", "gitn", "ab", "zzz"} {
+		full := Rank(files, q)
+		for _, limit := range []int{0, 1, 2, len(files), len(files) + 2} {
+			require.That(t, slices.Equal(Top(files, q, limit), full[:min(limit, len(full))]), q, limit)
 		}
-	}
-}
-
-func TestTopMixedTiersAfterPruning(t *testing.T) {
-	var files []string
-	for i := range 12 {
-		files = append(files, fmt.Sprintf("src/a_%db", i), fmt.Sprintf("src/ab/x%d", i), fmt.Sprintf("a/b/y%d", i))
-	}
-	files = append(files, "ab/x", "src/zab", "src/ab.go", "ab")
-	full := Rank(files, "ab")
-	for _, limit := range []int{8, 16} { // Only the larger menu needs the late path prefix.
-		if got := Top(files, "ab", limit); !slices.Equal(got, full[:limit]) {
-			t.Errorf("top %d = %q, want %q", limit, got, full[:limit])
-		}
-	}
-}
-
-func BenchmarkRank(b *testing.B) {
-	files := rankBenchmarkFiles()
-	for b.Loop() {
-		Rank(files, "nitg")
-	}
-}
-
-func BenchmarkRankSelectivity(b *testing.B) {
-	files := rankBenchmarkFiles()
-	for _, c := range []struct{ name, query string }{{"none", "zzzz"}, {"sparse", "zitems"}, {"all", "items"}, {"unicode", "指"}} {
-		b.Run(c.name, func(b *testing.B) {
-			for b.Loop() {
-				Rank(files, c.query)
-			}
-		})
-	}
-}
-
-func BenchmarkTopMixedTree(b *testing.B) {
-	var files []string
-	for i := range 1000 {
-		dir := fmt.Sprintf("internal/services/service%04d/", i)
-		files = append(files, dir+"handler.go")
-		for j := range 19 {
-			files = append(files, fmt.Sprintf("%smodel%d.go", dir, j))
-		}
-	}
-	for b.Loop() {
-		Top(files, "hand", 80)
-	}
-}
-
-func BenchmarkTop(b *testing.B) {
-	files := rankBenchmarkFiles()
-	for b.Loop() {
-		Top(files, "items", 80)
 	}
 }

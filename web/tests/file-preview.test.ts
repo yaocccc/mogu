@@ -10,7 +10,7 @@ import * as client from '@/stores/connection'
 import { daemon, installDaemonStore } from '@/stores/daemon'
 import { newDraft, sessions } from '@/stores/sessions'
 import { closeLayer, ui } from '@/stores/ui'
-import { connectTestDaemon, scriptedSockets, snapshot, trackRequests } from './helpers'
+import { scriptedSockets, snapshot, startTestDaemon, trackRequests } from './helpers'
 
 const html = (text: string) => ({ path: 'demo.html', mimeType: 'text/html', data: Buffer.from(text).toString('base64') })
 const svg = { path: 'icon.svg', mimeType: 'image/svg+xml', data: btoa('<svg onload="alert(1)"></svg>') }
@@ -62,7 +62,7 @@ async function setup(turns = 1) {
   language.value = 'en'
   installDaemonStore()
   const { sock } = scriptedSockets(client.setSocketFactory)
-  await connectTestDaemon(client, sock, { })
+  await startTestDaemon(client, sock, { })
   const tab = newDraft('/home/u/proj')
   const items = [{ id: 'a', role: 'assistant', text: '`demo.html` `icon.svg`' }]
   const block: TurnBlock = { kind: 'turn', key: 'a', index: 0, items, parts: partsOf(items) }
@@ -90,7 +90,7 @@ describe('assistant file preview', () => {
   it('retains the advertised preview capability when negotiating logical sessions', async () => {
     installDaemonStore()
     const { sock } = scriptedSockets(client.setSocketFactory)
-    await connectTestDaemon(client, sock, { })
+    await startTestDaemon(client, sock, { })
     expect(daemon.info?.features).toEqual([])
   })
 
@@ -170,16 +170,10 @@ describe('assistant file preview', () => {
     expect(w.get('img').element.closest('[inert]')).toBeNull()
   })
 
-  it('shares preview eligibility across turns and keeps an open preview only for the same writable session', async () => {
+  it('keeps an open preview only for the same writable session', async () => {
     const { w, tab, click } = await setup(3)
     const buttons = () => w.findAll('button[title="demo.html"]')
     expect(buttons()).toHaveLength(3)
-    let reads = 0
-    const next = snapshot('s1', 2, [])
-    next.meta = { ...next.meta, get session() { reads++; return 's1' } }
-    tab.snapshot = next
-    await nextTick()
-    expect(reads).toBe(1)
     await click()
     tab.snapshot = snapshot('s1', 3, [])
     await nextTick()

@@ -47,7 +47,7 @@ func TestRouteLiveAcceptanceAndHistory(t *testing.T) {
 	h.routes.sending = nil
 	h.trackAccepted(catalog.Operation{ID: "one"}, "")
 	h.publish()
-	old := h.captureSnapshot()
+	old := h.snapshot
 	require.That(t, len(old.Items) == 3 && old.Items[2].Text == "A" && old.Items[2].MessageIndex == 5 && old.Meta.Working.Output == 3, old)
 	require.That(t, old.Meta.MessageCount == 5 && old.Meta.Title == strings.Repeat("文", 99)+"…" && h.state.MessageCount == 3, old.Meta)
 	rev := old.Revision
@@ -89,7 +89,7 @@ func TestRouteLiveFastEndAndPatch(t *testing.T) {
 	ev.Live = &driver.LiveFrame{MessageCount: 1, Items: []view.Item{a, b}}
 	h.displayUpdate(w, ev)
 	h.applyRouteHistory(session.ProjectedSpan{History: driver.History{Through: "saved"}, MessageCount: 1, Items: []view.Item{{ID: "saved", MessageIndex: 1}}}, true)
-	held := h.captureSnapshot()
+	held := h.snapshot
 	require.That(t, len(held.Items) == 3 && held.Items[1].MessageIndex == 2 && held.Meta.MessageCount == 2, held)
 	ev.Live = &driver.LiveFrame{MessageCount: 1, Items: []view.Item{a}}
 	h.displayUpdate(w, ev)

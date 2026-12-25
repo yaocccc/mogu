@@ -27,7 +27,7 @@ func (*contextRouteReader) ExecutionPolicy() driver.ExecutionPolicy {
 	return driver.ExecutionPolicy{UnkeyedTurns: true}
 }
 
-func (d *contextRouteReader) ReadProjectedSpans(ctx context.Context, key driver.NativeKey, spans []driver.Span, p session.SnapshotPreparation) ([]session.ProjectedSpan, error) {
+func (d *contextRouteReader) ReadProjectedSpan(ctx context.Context, key driver.NativeKey, span driver.Span, p session.SnapshotPreparation) (session.ProjectedSpan, error) {
 	d.reads++
 	const initial = `{"type":"message","id":"system","message":{"role":"system","toolsAdded":[{"name":"list","description":"List files"}]}}
 {"type":"message","id":"u","parentId":"system","message":{"role":"user","content":"private question"}}`
@@ -35,7 +35,11 @@ func (d *contextRouteReader) ReadProjectedSpans(ctx context.Context, key driver.
 	if body == "" {
 		body = initial
 	}
-	return preparePiSpans(ctx, key.ID, body+d.suffix, spans, p)
+	rows, err := preparePiSpans(ctx, key.ID, body+d.suffix, []driver.Span{span}, p)
+	if err != nil {
+		return session.ProjectedSpan{}, err
+	}
+	return rows[0], nil
 }
 
 func pluginRouteDriver(t *testing.T, h *handle) *contextRouteReader {

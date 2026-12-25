@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type WatchStopHandle } from 'vue'
 import { commands } from '@/ext'
 import type { Command } from '@/protocol/types'
 import { activeTab, discoverCommands, sessionAction } from '@/stores/sessions'
@@ -25,16 +25,18 @@ const client = computed(() =>
 
 const sessionCommands = ref<Command[]>([])
 const sessionCommandState = ref<'none' | 'loading' | 'ready' | 'failed'>('none')
+let stopWatch: WatchStopHandle | undefined
+onBeforeUnmount(() => { stopWatch?.(); stopWatch = undefined })
 onMounted(async () => {
   const tab = activeTab.value
   const grant = sessionAction(tab, 'commands')
   if (!tab || !grant) return
   const current = () => activeTab.value === tab && sessionAction(tab, 'commands')?.key === grant.key
   sessionCommandState.value = 'loading'
-  watch(current, () => {
+  stopWatch = watch(current, () => {
     sessionCommandState.value = 'none'
     sessionCommands.value = []
-  }, { flush: 'sync' })
+  }, { flush: 'sync', once: true })
   try {
     const list = await discoverCommands(tab)
     if (!list || !current() || sessionCommandState.value !== 'loading') return

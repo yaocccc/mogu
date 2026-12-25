@@ -78,15 +78,15 @@ func (s *Server) requestSettings(p *peer, id uint64, method string, run func() (
 		p.reply(id, nil, problem(proto.CodeUnavailable, "plugin settings unavailable"))
 		return
 	}
-	// Bound pending native reads and writes per connection before
-	// starting any goroutine, including waits for catalog saves.
-	if native {
+	// Bound pending waiting settings reads and writes per connection before
+	// starting any goroutine, including waits for catalog saves and plugin lists.
+	if wait {
 		if p.usagePending >= maxPendingUsageSettings {
 			p.reply(id, nil, problem(proto.CodeBusy, "too many settings requests"))
 			return
 		}
 		p.usagePending++
-	} else if !wait && !mu.TryLock() {
+	} else if !mu.TryLock() {
 		p.reply(id, nil, problem(proto.CodeBusy, "plugin settings or reload in progress"))
 		return
 	}
@@ -108,7 +108,7 @@ func (s *Server) requestSettings(p *peer, id uint64, method string, run func() (
 		// the server lock so large catalogs don't stall unrelated peers.
 		s.mu.Lock()
 		mu.Unlock()
-		if native {
+		if wait {
 			p.usagePending--
 		}
 		if !disconnected {

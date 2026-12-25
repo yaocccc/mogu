@@ -56,6 +56,7 @@ export function pendingDialogs(session: string, dialogs: readonly Dialog[] | und
  * longer lists, so the set never grows and a re-sent id shows again.
  */
 export function forgetAnswered(answered: ReadonlySet<string>, session: string, dialogs: readonly Dialog[] | undefined | null): Set<string> | null {
+  if (!answered.size) return null
   const prefix = session + '\u0000'
   const listed = new Set((dialogs ?? []).map((d) => d.id))
   let next: Set<string> | null = null

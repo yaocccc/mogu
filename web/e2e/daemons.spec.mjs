@@ -5,17 +5,14 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { hostname } from 'node:os'
-import { env, startDraft, launch, open, pairForm, pairedInto, send, serve, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
+import { browserFixture, env, startDraft, pairForm, pairedInto, send, setupProject, shot, startDaemon, waitBeforeDeadline } from './helpers.mjs'
 
-const browser = await launch()
-const server = await serve()
-const b = await startDaemon('b')
-assert.notEqual(b.token, env.token, 'the second daemon has its own token')
-after(async () => {
-  await b.stop()
-  await browser.close()
-  await server.close()
+let b
+const site = browserFixture(async () => {
+  b = await startDaemon('b')
+  assert.notEqual(b.token, env.token, 'the second daemon has its own token')
 })
+after(() => b?.stop())
 
 const input = (page) => page.getByTestId('composer-input')
 const userMessage = (page, text) => page.locator('[data-role="user"]', { hasText: text })
@@ -59,7 +56,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
     }
   }
   let refuseSync = false, refuseOpen = false
-  const { page, context, errors } = await open(browser, server.base, undefined, {
+  const { page, context, errors } = await site.open(undefined, {
     daemons: [b.url],
     routeRPC: () => ({ async request({ method, id }) {
       await gates.get(method)?.()
@@ -162,7 +159,7 @@ test('workspace skeleton spans a daemon switch and a page reload until the viewe
 })
 
 test('phone: pairing enters the machine; opt into following it after reload, without switching to it', async t => {
-  const { page, context, errors } = await open(browser, server.base, { width: 320, height: 680 }, { daemons: [b.url] })
+  const { page, context, errors } = await site.open({ width: 320, height: 680 }, { daemons: [b.url] })
   t.after(() => context.close())
   await page.getByTestId('show-sidebar').click()
   await openSwitcher(page)
@@ -198,7 +195,7 @@ test('phone: pairing enters the machine; opt into following it after reload, wit
   assert.deepEqual(errors, [])
 })
 
-test('switch between two daemons, each with its own sessions and drafts', async () => {
+test('switch between two daemons, each with its own sessions and drafts', async t => {
   const activeFile = async (page) => {
     const entry = page.locator('[data-testid="active-entry"][data-active="true"]')
     await entry.waitFor({ timeout: 15000 })
@@ -206,7 +203,8 @@ test('switch between two daemons, each with its own sessions and drafts', async 
     return entry.getAttribute('title')
   }
   const shots = []
-  const { context, page, errors } = await open(browser, server.base, { width: 1440, height: 900 }, { daemons: [b.url] })
+  const { context, page, errors } = await site.open({ width: 1440, height: 900 }, { daemons: [b.url] })
+  t.after(() => context.close())
   await setupProject(page)
   await connectedTo(page, 'localhost')
 
@@ -442,5 +440,4 @@ test('switch between two daemons, each with its own sessions and drafts', async 
     [],
   )
   console.log('screenshots', shots.join(' '))
-  await context.close()
 })

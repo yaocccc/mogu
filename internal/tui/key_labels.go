@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"slices"
 	"strings"
 )
 
@@ -41,12 +40,9 @@ func (m *Model) keyLabel(action string) string { return m.compactKey(action, "")
 
 // compactKey abbreviates a binding for the footer.
 func (m *Model) compactKey(action, preferred string) string {
-	keys := m.opts.Keys.Keys(action)
-	if len(keys) == 0 {
+	key := m.opts.Keys.FirstKey(action, preferred)
+	if key == "" {
 		return "—"
 	}
-	if preferred != "" && slices.Contains(keys, preferred) {
-		return keyName(preferred)
-	}
-	return keyName(keys[0])
+	return keyName(key)
 }

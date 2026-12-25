@@ -4,30 +4,25 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 
 	shared "github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-// SnapshotPreparation owns detached containers and immutable record versions.
-// Capturing it must happen on the State's owning goroutine.
+// SnapshotPreparation carries route-level options for off-loop history reads.
 type SnapshotPreparation struct {
-	base    State
 	Request shared.SnapshotPreparation
 }
 
 // PreparedSnapshot is a single snapshot result, not a cache. Its internals are
 // private so callers cannot mutate records while another goroutine applies it.
 type PreparedSnapshot struct {
-	state           State
-	path            []entry
+	parsed          *parsedBranch
 	stateData       *stateFields
 	statsData       json.RawMessage
 	provider, model string
 	thinking        *string
 	activity        NativeActivity
-	hasEntries      bool
 	preview         *previewMetadata
 }
 
@@ -98,37 +93,13 @@ func (p *PreparedSnapshot) readEvidence(raw json.RawMessage) {
 	}
 }
 
-func (p *PreparedSnapshot) HasEntries() bool { return p.hasEntries }
+func (p *PreparedSnapshot) HasEntries() bool { return p.parsed != nil }
 
-func (s historyState) clone() historyState {
-	s.streamText, s.tailBase = nil, nil
-	s.records = slices.Clone(s.records)
-	s.live = slices.Clone(s.live)
-	s.tools = maps.Clone(s.tools)
-	s.stoppedTools = maps.Clone(s.stoppedTools)
-	s.toolIDs = slices.Clone(s.toolIDs)
-	s.aliases = maps.Clone(s.aliases)
-	s.pathIDs = maps.Clone(s.pathIDs)
-	return s
-}
-
-func detachedState(s State) State {
-	s.historyState = s.historyState.clone()
-	s.Items = slices.Clone(s.Items)
-	return s
-}
-
-func (s *State) SnapshotPreparation() SnapshotPreparation {
-	return SnapshotPreparation{base: detachedState(*s)}
-}
-
-// Prepare parses, reconciles aliases/live records, hashes message content and
-// constructs record-local presentation off the event loop. The caller must
-// validate the captured owner/backend/revision before applying the result.
+// Prepare parses and constructs record-local presentation off the event loop.
 // A stats error can accompany a valid result; an invalid state/history cannot.
 func (p SnapshotPreparation) Prepare(state, entries, stats json.RawMessage) (*PreparedSnapshot, error) {
-	next := p.base
-	out := &PreparedSnapshot{hasEntries: len(entries) > 0, statsData: slices.Clone(stats)}
+	var next State
+	out := &PreparedSnapshot{statsData: slices.Clone(stats)}
 	if len(state) > 0 {
 		out.stateData = new(stateFields)
 		if err := json.Unmarshal(state, out.stateData); err != nil {
@@ -137,19 +108,17 @@ func (p SnapshotPreparation) Prepare(state, entries, stats json.RawMessage) (*Pr
 		next.applyState(*out.stateData)
 		out.readEvidence(state)
 	}
-	if out.hasEntries {
-		parsed, err := next.parsedSnapshot(entries)
+	if len(entries) > 0 {
+		parsed, err := parsedSnapshot(entries, next.ID)
 		if err != nil {
 			return nil, err
 		}
-		out.path = parsed.path
-		next.loadParsedEntries(parsed)
+		out.parsed = parsed
 	}
 	var err error
 	if len(stats) > 0 {
 		err = next.LoadStats(stats)
 	}
-	out.state = next
 	return out, err
 }
 
@@ -164,23 +133,12 @@ func (p SnapshotPreparation) PrepareFile(path string) (Header, *PreparedSnapshot
 	// Let branch decoding supply the preview fields without a second pass
 	// over active message bodies. Other branches need only the cheap summary.
 	entries := history.entries
-	for i := range entries {
-		if entries[i].Type == "message" {
-			entries[i].preview = &previewMessage{}
-		}
-	}
-	next := p.base
-	parsed, err := next.snapshotFromEntries(entries, history.leaf, true)
+	parsed, err := snapshotFromEntries(entries, history.leaf, true, true)
 	if err != nil {
 		return header, nil, err
 	}
 	parsed.gap = history.incomplete
-	if history.incomplete || (next.ID != "" && next.ID != header.ID) || (next.File != "" && next.File != path) {
-		parsed.disableReplay()
-	}
-	out := &PreparedSnapshot{hasEntries: true, path: parsed.path, preview: preparePreviewMetadata(entries, parsed)}
-	next.loadParsedEntries(parsed)
-	out.state = next
+	out := &PreparedSnapshot{parsed: parsed, preview: preparePreviewMetadata(entries, parsed)}
 	return header, out, nil
 }
 
@@ -189,7 +147,7 @@ func (s *State) ApplySnapshot(p *PreparedSnapshot) {
 	if p == nil {
 		return
 	}
-	// Adopt only history fields from the captured state. Small metadata is
+	// Adopt only history fields from the prepared snapshot. Small metadata is
 	// applied to the current owner, preserving fields omitted by endpoints.
 	next := *s
 	if p.stateData != nil {
@@ -206,15 +164,8 @@ func (s *State) ApplySnapshot(p *PreparedSnapshot) {
 			next.Stats.ContextTokens = new(*tokens)
 		}
 	}
-	if p.hasEntries {
-		next.historyState = p.state.historyState.clone()
-		for _, e := range p.path {
-			if e.Type == "session_info" {
-				next.Name = p.state.Name
-				break
-			}
-		}
-		next.project()
+	if p.parsed != nil {
+		next.loadParsedEntries(p.parsed)
 	}
 	*s = next
 }

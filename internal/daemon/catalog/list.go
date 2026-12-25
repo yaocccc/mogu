@@ -81,6 +81,14 @@ type ListPage struct {
 type ListFilter struct {
 	hidden       bool
 	cwd, project string
+	source       string
+}
+
+// WithSource narrows filtered search SQL to rows owned by or aliased to source.
+// Scope intentionally omits source because callers bind it in their own search cursor.
+func (f ListFilter) WithSource(source string) ListFilter {
+	f.source = source
+	return f
 }
 
 func NewListFilter(cwd, project string, hidden bool) (ListFilter, error) {
@@ -187,9 +195,43 @@ type FilteredRow struct {
 	Native   NativeRef
 }
 
-const filteredTextSelect = `SELECT logical_sessions.logical_id,logical_sessions.cwd,logical_sessions.name,logical_sessions.activity,` + nativeRefCoalesce + ` FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+const filteredSelect = `SELECT logical_sessions.logical_id,logical_sessions.cwd,NULLIF(logical_sessions.name,''),logical_sessions.activity,coalesce(ns.instance,''),coalesce(ns.driver,''),coalesce(ns.namespace,''),coalesce(ns.native_id,''),NULLIF(ns.discriminator,''),coalesce(ns.availability,'') FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
 
-const filteredSourceSelect = `SELECT logical_sessions.logical_id,` + nativeRefCoalesce + ` FROM logical_sessions LEFT JOIN native_sessions ns ON ns.logical_id=logical_sessions.logical_id WHERE `
+func lazyAliasLookup(ctx context.Context, tx *sql.Tx) func(driver.NativeKey) ([]string, error) {
+	var loaded bool
+	var byKey map[string][]string
+	return func(k driver.NativeKey) ([]string, error) {
+		if !loaded {
+			rows, err := tx.QueryContext(ctx, `SELECT native_key, instance FROM member_instances ORDER BY native_key, instance`)
+			if err != nil {
+				return nil, err
+			}
+			defer rows.Close()
+			byKey = make(map[string][]string)
+			var nk, inst string
+			for rows.Next() {
+				if err := rows.Scan(&nk, &inst); err != nil {
+					return nil, err
+				}
+				byKey[nk] = append(byKey[nk], inst)
+			}
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			loaded = true
+		}
+		return byKey[keyID(k)], nil
+	}
+}
+
+func (f ListFilter) whereWithSource() (string, []any) {
+	where, args := f.where()
+	if f.source != "" {
+		where += ` AND (ns.instance=? OR EXISTS(SELECT 1 FROM member_instances mi WHERE mi.native_key=ns.native_key AND mi.instance=?))`
+		args = append(args, f.source, f.source)
+	}
+	return where, args
+}
 
 // WalkFiltered streams all logical sessions matching f together with their
 // optional native reference in one read-only SQLite snapshot, avoiding repeated
@@ -199,7 +241,6 @@ const filteredSourceSelect = `SELECT logical_sessions.logical_id,` + nativeRefCo
 func (s *Store) WalkFiltered(
 	ctx context.Context,
 	f ListFilter,
-	withText bool,
 	batchSize int,
 	fn func(rows []FilteredRow, aliases func(driver.NativeKey) ([]string, error)) error,
 	hydrate func(load func([]string) (map[string]Logical, error)) error,
@@ -221,31 +262,23 @@ func (s *Store) WalkFiltered(
 	if err = tx.QueryRowContext(ctx, `SELECT generation FROM list_clock WHERE singleton=1`).Scan(&generation); err != nil {
 		return 0, err
 	}
-	where, args := f.where()
-	query := filteredSourceSelect
-	if withText {
-		query = filteredTextSelect
-	}
-	rows, err := tx.QueryContext(ctx, query+where+` ORDER BY logical_sessions.activity DESC, logical_sessions.logical_id`, args...)
+	where, args := f.whereWithSource()
+	rows, err := tx.QueryContext(ctx, filteredSelect+where+` ORDER BY logical_sessions.activity DESC, logical_sessions.logical_id`, args...)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-	aliases := func(k driver.NativeKey) ([]string, error) {
-		return collect(ctx, tx, nil, scalar[string], `SELECT instance FROM member_instances WHERE native_key=? ORDER BY instance`, keyID(k))
-	}
+	aliases := lazyAliasLookup(ctx, tx)
 	batch := make([]FilteredRow, 0, batchSize)
 	var cur FilteredRow
-	var dest []any
-	if withText {
-		dest = append([]any{&cur.ID, &cur.CWD, &cur.Name, &cur.Activity}, nativeRefDest(&cur.Native)...)
-	} else {
-		dest = append([]any{&cur.ID}, nativeRefDest(&cur.Native)...)
-	}
+	var name, disc sql.NullString
+	dest := []any{&cur.ID, &cur.CWD, &name, &cur.Activity, &cur.Native.Instance, &cur.Native.Key.Kind, &cur.Native.Key.Namespace, &cur.Native.Key.ID, &disc, &cur.Native.Availability}
 	for rows.Next() {
 		if err = rows.Scan(dest...); err != nil {
 			return 0, err
 		}
+		cur.Name = name.String
+		cur.Native.Key.Discriminator = disc.String
 		batch = append(batch, cur)
 		if len(batch) == batchSize {
 			if err = fn(batch, aliases); err != nil {

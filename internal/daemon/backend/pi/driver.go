@@ -87,19 +87,25 @@ func (d *Driver) Models(ctx context.Context, cwd string) ([]driver.RouteModel, e
 }
 
 func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding, error) {
+	notWritten := func(err error) error {
+		if r.Resume == nil && err != nil {
+			return errors.Join(driver.ErrCreateNotWritten, err)
+		}
+		return err
+	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, notWritten(err)
 	}
 	if !filepath.IsAbs(r.CWD) {
-		return nil, errors.New("absolute execution directory required")
+		return nil, notWritten(errors.New("absolute execution directory required"))
 	}
 	cwd := filepath.Clean(r.CWD)
 	st, err := os.Stat(cwd)
 	if err != nil {
-		return nil, err
+		return nil, notWritten(err)
 	}
 	if !st.IsDir() {
-		return nil, errors.New("execution directory is not a directory")
+		return nil, notWritten(errors.New("execution directory is not a directory"))
 	}
 	var rel string
 	var expected driver.NativeKey
@@ -127,20 +133,20 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 	} else if r.CreatePath != "" {
 		rel = r.CreatePath
 		if !validRelative(rel) {
-			return nil, driver.ErrHistory
+			return nil, notWritten(driver.ErrHistory)
 		}
 		if _, e := os.Lstat(filepath.Join(d.root, rel)); !errors.Is(e, os.ErrNotExist) {
-			return nil, driver.ErrHistory
+			return nil, notWritten(driver.ErrHistory)
 		}
 	} else {
 		rel, err = d.ReserveCreatePath(cwd)
 		if err != nil {
-			return nil, err
+			return nil, notWritten(err)
 		}
 	}
 	path := filepath.Join(d.root, rel)
 	if err = d.check(rel, r.Resume == nil); err != nil {
-		return nil, err
+		return nil, notWritten(err)
 	}
 	var selected os.FileInfo
 	resumeThinking := func(path string) (string, error) {
@@ -186,7 +192,7 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 		}()
 		inbox, err = installMCP(&cfg, r)
 		if err != nil {
-			return nil, driver.ErrUnavailable
+			return nil, notWritten(driver.ErrUnavailable)
 		}
 	}
 	recordLease := r.CreatePath != "" && r.RecordLease != nil
@@ -201,14 +207,14 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			return leaseErr
 		})
 		if leaseErr != nil {
-			return nil, leaseErr // local rejection, not a subprocess error
+			return nil, notWritten(leaseErr) // local rejection, not a subprocess error
 		}
 	} else {
 		cfg.ResumeThinking = resumeThinking
 		c, err = rpc.Start(cfg)
 	}
-	if err != nil {
-		return nil, safeBindingError(err)
+	if c == nil {
+		return nil, notWritten(safeBindingError(err))
 	}
 	fail := func(cause error) (driver.Binding, error) {
 		if err := c.Close(); err != nil {
@@ -216,6 +222,10 @@ func (d *Driver) Open(ctx context.Context, r driver.OpenRequest) (driver.Binding
 			return newCleanupBinding(c, r.Epoch), safeBindingError(errors.Join(cause, err))
 		}
 		return nil, safeBindingError(cause)
+	}
+	if err != nil {
+		// Missing supervisor readiness is not proof that Pi never ran.
+		return fail(err)
 	}
 	q, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

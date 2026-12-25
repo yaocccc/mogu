@@ -181,3 +181,34 @@ func TestPluginSettingsWaitAndShutdown(t *testing.T) {
 	s.dispatch(p, proto.Frame{ID: 3, Method: proto.MethodPluginsList})
 	check(3, proto.CodeUnavailable)
 }
+
+func TestPluginsListPendingWaitBounded(t *testing.T) {
+	dir := privateStateDir(t)
+	s, err := New(Config{Token: "test", StateDir: dir, BackendConfigs: []BackendConfig{}, NoPlanUsage: true})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, s.Close()) }()
+	p := &peer{s: s, ctx: t.Context(), out: make(chan outgoing, 64)}
+	const total = 20
+	s.reloadMu.Lock()
+	for i := range total {
+		s.dispatch(p, proto.Frame{ID: uint64(i + 1), Method: proto.MethodPluginsList})
+	}
+	require.Thatf(t, len(p.out) == total-maxPendingUsageSettings, "expected %d busy replies, got %d", total-maxPendingUsageSettings, len(p.out))
+	for id := uint64(maxPendingUsageSettings + 1); id <= total; id++ {
+		var f proto.Frame
+		require.NoError(t, json.Unmarshal((<-p.out).data, &f))
+		require.That(t, f.ID == id && f.Error != nil && f.Error.Code == proto.CodeBusy, f)
+	}
+	s.reloadMu.Unlock()
+	for range maxPendingUsageSettings {
+		select {
+		case msg := <-p.out:
+			var f proto.Frame
+			require.NoError(t, json.Unmarshal(msg.data, &f))
+			require.That(t, f.Error == nil, f)
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing plugins.list reply")
+		}
+	}
+	require.That(t, p.usagePending == 0, p.usagePending)
+}

@@ -10,7 +10,7 @@ import * as transport from '@/stores/connection'
 import { daemon } from '@/stores/daemon'
 import { sessions, type Tab } from '@/stores/sessions'
 import { closeInspector, ui } from '@/stores/ui'
-import { connectTestDaemon, info, loadPageStores, scriptedSockets, snapshot, trackRequests } from './helpers'
+import { info, loadPageStores, scriptedSockets, snapshot, startTestDaemon, trackRequests } from './helpers'
 
 beforeAll(() => { tools(); plugins() })
 afterEach(() => {
@@ -278,7 +278,7 @@ it('waits for real logical reopen and resubscription before reading a rotated gr
   daemonStore.installDaemonStore()
   store.installSessionStore()
   const { sock } = scriptedSockets(connection.setSocketFactory)
-  await connectTestDaemon(connection, sock, {})
+  await startTestDaemon(connection, sock, {})
   expect(daemonStore.daemon.info?.features).toEqual([])
   expect(sock().request(Methods.ClientEnableFeatures)).toBeUndefined()
   const { reply } = trackRequests(sock)

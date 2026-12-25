@@ -54,7 +54,7 @@ func TestRouteLiveIdentityAcrossRuns(t *testing.T) {
 			w := h.routes.writer
 			first := identityFrame(h, "one")
 			h.displayUpdate(w, first)
-			old := h.captureSnapshot()
+			old := h.snapshot
 			h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.TurnEnded})
 			h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.HistoryStable, TurnID: "one", ItemID: "a"})
 			if order == "history-first" {
@@ -64,7 +64,7 @@ func TestRouteLiveIdentityAcrossRuns(t *testing.T) {
 			require.That(t, len(h.snapshot.Items) == 2 && h.snapshot.Meta.MessageCount == 2, "start lost a published run")
 			next := identityFrame(h, "two")
 			h.displayUpdate(w, next)
-			s := h.captureSnapshot()
+			s := h.snapshot
 			require.That(t, len(s.Items) == 4 && s.Meta.MessageCount == 4 && s.Items[3].MessageIndex == 4, s.Items)
 			require.That(t, s.Items[2].ID != old.Items[0].ID && s.Items[3].ID != old.Items[1].ID, "reused published identity", s.Items)
 			if order == "run-first" {
@@ -122,7 +122,7 @@ func TestRouteLiveIdentityFencedRead(t *testing.T) {
 	h.observeRouteHistory(start)
 	h.displayUpdate(w, start)
 	h.displayUpdate(w, identityFrame(h, "two"))
-	live := h.captureSnapshot()
+	live := h.snapshot
 	(<-h.jobs)()
 	require.That(t, h.routes.tail == "system" && h.routes.stableN == 0 && len(h.snapshot.Items) == 4, "old read crossed the start fence")
 	h.finishDisplay(driver.Event{Source: w.Source(), Kind: driver.TurnEnded})
@@ -160,7 +160,7 @@ func TestRouteLiveIdentityNativeDuringStream(t *testing.T) {
 	ev.Live.Items[0].Text = "later"
 	h.displayUpdate(w, ev)
 	readIdentity(t, h, "u")
-	got := h.captureSnapshot()
+	got := h.snapshot
 	require.That(t, len(got.Items) == 3 && got.Items[0].ID == "u/0" && got.Items[2].ID != "u/0", got.Items)
 	h.displayUpdate(w, ev)
 	require.That(t, h.snapshot.Items[2].ID == got.Items[2].ID && ev.Live.Items[1].ID == "u/0")
@@ -173,7 +173,7 @@ func TestRouteLiveIdentityNativeCursorWins(t *testing.T) {
 	ev.Live.Items[1].ID = "future-cursor"
 	h.displayUpdate(w, ev)
 	readIdentity(t, h, "a")
-	old := h.captureSnapshot()
+	old := h.snapshot
 	require.That(t, old.Items[0].ID == "u/0" && old.Items[1].ID == "future-cursor", old.Items)
 	data := session.ProjectedSpan{History: driver.History{Through: "cursor"}, MessageCount: 1, ItemEntries: []string{"cursor"},
 		Items: []view.Item{{Role: "user", Text: "new", MessageIndex: 1, ID: "future-cursor"}}}

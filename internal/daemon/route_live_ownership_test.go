@@ -46,6 +46,6 @@ func TestRouteLiveObservedExit(t *testing.T) {
 	h.stopLiveDisplay(true)
 	h.publish()
 	send("late")
-	s := h.captureSnapshot()
+	s := h.snapshot
 	require.That(t, !s.Meta.Busy && len(s.Items) == 1 && !s.Items[0].Running && s.Items[0].Text == "partial", s)
 }

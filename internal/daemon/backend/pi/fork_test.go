@@ -413,3 +413,63 @@ func TestPiForkUnknownAfterPersistence(t *testing.T) {
 		})
 	}
 }
+
+type forkPreWriteCancel struct {
+	context.Context
+	cancel    context.CancelFunc
+	armed     bool
+	remaining int
+	triggered bool
+}
+
+func (c *forkPreWriteCancel) Err() error {
+	if c.armed && !c.triggered {
+		c.remaining--
+		if c.remaining == 0 {
+			c.triggered = true
+			c.cancel()
+		}
+	}
+	return c.Context.Err()
+}
+
+func TestPiForkPreWriteFailureNotDeliveryUnknown(t *testing.T) {
+	t.Run("canceled-during-persist", func(t *testing.T) {
+		f, _, req := forkSeed(t)
+		base, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		// After Validate: 1st Err() is verifyForkPrefix, 2nd is forkOwner,
+		// 3rd fires inside PersistNumbered before any file creation.
+		ctx := &forkPreWriteCancel{Context: base, cancel: cancel, remaining: 3}
+		req.Validate = func(_ context.Context, _ bool) error {
+			ctx.armed = true
+			return nil
+		}
+		res, err := piForker(t, f.d).Fork(ctx, req)
+		require.That(t, ctx.triggered && res == (driver.ForkResult{}) && errors.Is(err, context.Canceled) && !errors.Is(err, driver.ErrDeliveryUnknown), ctx.triggered, res, err)
+		forkFiles(t, f, 1)
+	})
+	t.Run("unwritable-child-dir", func(t *testing.T) {
+		f, _, req := forkSeed(t)
+		dir := filepath.Dir(f.file)
+		req.Validate = func(_ context.Context, _ bool) error {
+			// Make target directory read-only so os.OpenFile fails pre-write.
+			return os.Chmod(dir, 0500)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+		res, err := piForker(t, f.d).Fork(t.Context(), req)
+		_ = os.Chmod(dir, 0700)
+		require.That(t, res == (driver.ForkResult{}) && err != nil && !errors.Is(err, driver.ErrDeliveryUnknown), res, err)
+		forkFiles(t, f, 1)
+	})
+	t.Run("transient-bad-sibling-still-forks", func(t *testing.T) {
+		f, _, req := forkSeed(t)
+		bad := filepath.Join(filepath.Dir(f.file), "unreadable.jsonl")
+		require.NoError(t, os.WriteFile(bad, []byte("secret"), 0000))
+		t.Cleanup(func() { _ = os.Chmod(bad, 0600) })
+		req.Validate = func(_ context.Context, _ bool) error { return nil }
+		res, err := piForker(t, f.d).Fork(t.Context(), req)
+		require.NoError(t, err)
+		require.That(t, res.Name == "[3]Source", res)
+	})
+}

@@ -74,7 +74,7 @@ describe('HTML sinks', () => {
       for (const re of [/\bfetch\b/, /XMLHttpRequest/, /navigator\.sendBeacon/, /new EventSource\(/, /new WebSocket\(/]) {
         // Only the protocol client asks /healthz; every WebSocket (main and
         // pairing) is opened by the encrypted transport, nowhere else.
-        const allowed = (f.path === 'protocol/client.ts' && re.source !== 'new WebSocket\\(') || (f.path === 'protocol/secure.mjs' && re.source === 'new WebSocket\\(')
+        const allowed = (f.path === 'protocol/client.ts' && re.source === '\\bfetch\\b') || (f.path === 'protocol/secure.mjs' && re.source === 'new WebSocket\\(')
         if (re.test(f.text) && !allowed) bad.push(f.path + ' ' + re)
       }
     }

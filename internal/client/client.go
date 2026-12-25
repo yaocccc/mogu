@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"sync"
 	"time"
 
@@ -119,8 +118,8 @@ func Dial(ctx context.Context, address, token string) (*Client, error) {
 
 // The Unix socket dial retains the public WebSocket URL for display only.
 func websocketAddress(address string) (string, error) {
-	u, err := url.Parse(address)
-	if err != nil || u.Host == "" || (u.Scheme != "ws" && u.Scheme != "wss") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	u, ok := parseWSAddress(address)
+	if !ok {
 		return "", errDaemonURL
 	}
 	if u.Path == "" || u.Path == "/" {

@@ -98,6 +98,38 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestReadDoesNotAliasReusableBuffer(t *testing.T) {
+	ctx, c, s := connected(t, false, 2*maxPart+1)
+	msgs := [][]byte{
+		bytes.Repeat([]byte("A"), 256),
+		bytes.Repeat([]byte("B"), 256),
+		bytes.Repeat([]byte("C"), maxPart+17),
+		bytes.Repeat([]byte("D"), maxPart+17),
+	}
+	var got [][]byte
+	for _, want := range msgs {
+		written := make(chan error, 1)
+		go func() { written <- c.Write(ctx, websocket.MessageText, want) }()
+		kind, data, err := s.Read(ctx)
+		require.NoError(t, err)
+		require.NoError(t, <-written)
+		require.That(t, kind == websocket.MessageText && bytes.Equal(data, want), "unexpected payload")
+		got = append(got, data)
+	}
+	for i, want := range msgs {
+		require.Thatf(t, bytes.Equal(got[i], want), "message %d overwritten by subsequent read", i)
+	}
+	// Mutating an earlier returned slice must not affect subsequent reads.
+	got[0][0] = '!'
+	next := bytes.Repeat([]byte("E"), 256)
+	written := make(chan error, 1)
+	go func() { written <- c.Write(ctx, websocket.MessageText, next) }()
+	_, data, err := s.Read(ctx)
+	require.NoError(t, err)
+	require.NoError(t, <-written)
+	require.That(t, bytes.Equal(data, next), "mutated caller slice corrupted next read")
+}
+
 func TestInvalidRecordsTerminateConnection(t *testing.T) {
 	for _, tc := range []string{"plain", "tamper", "replay", "out of order", "truncated", "short continuation", "bad flag", "empty", "overflow", "oversize record"} {
 		t.Run(tc, func(t *testing.T) {

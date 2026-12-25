@@ -86,7 +86,6 @@ type Fake struct {
 var (
 	_ driver.Driver             = (*Fake)(nil)
 	_ driver.PublicHistory      = (*Fake)(nil)
-	_ driver.SpanReader         = (*Fake)(nil)
 	_ driver.TurnEvidenceReader = (*Fake)(nil)
 	_ driver.IdleProver         = (*Fake)(nil)
 

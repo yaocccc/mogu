@@ -11,6 +11,12 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
+func displayBlocks(blocks []view.DisplayBlock, th config.Theme, width int, folds map[string]bool, path string) DisplayPage {
+	l := displayLayout{theme: th, width: width, second: time.Now().Unix(), folds: folds}
+	l.blocks(blocks, 0, path)
+	return l.DisplayPage
+}
+
 func TestDisplayReadOnlyChecklist(t *testing.T) {
 	th := testTheme()
 	th.Dim = "#667788"
@@ -25,9 +31,8 @@ func TestDisplayReadOnlyChecklist(t *testing.T) {
 	page := displayBlocks(item.Display.Blocks, th, 25, nil, "read")
 	require.That(t, len(page.Lines) == 3 && page.Lines[0] == want && len(page.Buttons)+len(page.Targets) == 0, page)
 	require.That(t, page.Lines[2] == paint("☐", th.Dim)+" "+paint("todo", th.Text), page.Lines[2])
-	var doc Document
-	var live LiveTranscript
-	live.Update(&doc, []view.Item{item}, th, Options{ToolViews: true, Width: 84, ExpandTools: true}, 0)
+	var cache TranscriptCache
+	doc := cache.Transcript([]view.Item{item}, th, Options{ToolViews: true, Width: 84, ExpandTools: true})
 	require.That(t, strings.Contains(doc.FullText(), want) && strings.Contains(ansi.Strip(doc.FullText()), "Review"), doc.FullText())
 	require.That(t, strings.Contains(ansi.Strip(doc.FullText()), " busy ⠋"), doc.FullText())
 	for _, b := range doc.Blocks {
@@ -294,23 +299,21 @@ func TestToolDisplayCardLayout(t *testing.T) {
 	}
 }
 
-func TestToolDisplayFrozenKeysAndTimer(t *testing.T) {
+func TestToolDisplayKeysAndTimer(t *testing.T) {
 	item := displayFixture()
-	item.Freeze()
-	items := []view.Item{item.LayoutSnapshot(), {Role: "user", ID: "end", Text: "tail"}}
-	var doc Document
-	var live LiveTranscript
+	items := []view.Item{item, {Role: "user", ID: "end", Text: "tail"}}
+	var cache TranscriptCache
 	opts := Options{ToolViews: true, Width: 90, ExpandTools: true, displaySecond: 11}
-	live.Update(&doc, items, testTheme(), opts, 0)
+	doc := cache.Transcript(items, testTheme(), opts)
 	require.That(t, doc.LiveSecond == 11 && strings.Contains(doc.FullText(), "10s"), doc.FullText())
 	opts.displaySecond++
-	live.Update(&doc, items, testTheme(), opts, len(items))
+	doc = cache.Transcript(items, testTheme(), opts)
 	require.That(t, doc.LiveSecond == 12 && strings.Contains(doc.FullText(), "11s"), doc.FullText())
 	items[0].Display = &view.ToolDisplay{Plugin: "new", Title: []view.PluginSpan{{Text: "CHANGED"}}}
-	live.Update(&doc, items, testTheme(), opts, 0)
+	doc = cache.Transcript(items, testTheme(), opts)
 	require.That(t, doc.LiveSecond == 0 && strings.Contains(doc.FullText(), "CHANGED") && !strings.Contains(doc.FullText(), "Review"), doc.FullText())
 	items[0].Display = nil
-	live.Update(&doc, items, testTheme(), opts, 0)
+	doc = cache.Transcript(items, testTheme(), opts)
 	require.That(t, strings.Contains(doc.FullText(), "ORIGINAL"), doc.FullText())
 }
 
@@ -526,10 +529,9 @@ func TestDisplayLoadingMarker(t *testing.T) {
 	for _, style := range []string{"", config.MessageStyle1, config.MessageStyle2, config.MessageStyle3, config.MessageStylePane} {
 		th := testTheme()
 		th.MessageStyle, th.Accent = style, "#123456"
-		var live LiveTranscript
-		var doc Document
+		var cache TranscriptCache
 		opts := Options{ToolViews: true, Width: 84, ExpandTools: true}
-		live.Update(&doc, items, th, opts, 0)
+		doc := cache.Transcript(items, th, opts)
 		cached := doc.FullText()
 		require.That(t, strings.Count(cached, "") == 2 && !doc.HasToolAnimation() && doc.LiveSecond == 0, style, cached)
 		var task Block
@@ -549,11 +551,11 @@ func TestDisplayLoadingMarker(t *testing.T) {
 		require.That(t, strings.Contains(doc.Line(task.End+1), "⠋ continuation"), style, cached)
 		require.That(t, strings.Contains(ansi.Strip(cached), "⠋ literal [loading] ⠋") && strings.Contains(ansi.Strip(cached), "[loa not exact"), cached)
 		require.That(t, doc.FullText() == cached && spanText(marker) == "[loading]", "frame changed cached text or projection")
-		live.Update(&doc, items, th, opts, len(items))
+		doc = cache.Transcript(items, th, opts)
 		require.That(t, doc.FullText() == cached, "cache lost loading markers")
 		done := item
 		done.Display = &view.ToolDisplay{Plugin: "fixture", Blocks: []view.DisplayBlock{{Kind: "list", Rows: rows[2:]}}}
-		live.Update(&doc, append(items[:3:3], done), th, opts, 3)
+		doc = cache.Transcript(append(items[:3:3], done), th, opts)
 		require.That(t, !strings.Contains(doc.FullText(), "") && strings.Contains(doc.FullText(), "literal [loading] ⠋"), "stale loading marker", doc.FullText())
 	}
 }

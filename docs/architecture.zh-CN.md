@@ -54,18 +54,18 @@
 
 | 层级 / 规则 | 强制契约 |
 | --- | --- |
-| 共享契约 | `internal/view` 零模块依赖；`internal/proto` 只导入 `internal/view`；`internal/endpoint` 与 `internal/secure` 只导入 `internal/proto` 和 `internal/view`。 |
-| 叶子工具包 | `internal/filematch`、`internal/maputil`、`internal/statefile`、`internal/version`、`internal/require`、`internal/tui/threads`、`internal/daemon/handoff`、`internal/daemon/plugin/...`、`internal/daemon/backend/tooldefs`、`internal/daemon/driver/contextdata` 以及 `examples/...` 均零模块依赖。仅有的白名单例外：`internal/daemon/quota` -> `internal/statefile`；`internal/daemon/toolview` -> `internal/view`、`internal/daemon/backend/tooldefs`；`internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`。 |
+| 共享契约 | `internal/view` 零模块依赖；`internal/proto` 只导入 `internal/view`；`internal/secure/...` 只导入 `internal/proto` 和 `internal/view`；`internal/endpoint` 只导入 `internal/proto`、`internal/view` 和 `internal/statefile`。 |
+| 叶子工具包 | `internal/filematch`、`internal/maputil`、`internal/statefile`、`internal/version`、`internal/require`、`internal/tui/threads`、`internal/daemon/handoff`、`internal/daemon/plugin/...`、`internal/daemon/mcp/...`、`internal/daemon/backend/activity`、`internal/daemon/backend/fsutil`、`internal/daemon/backend/procutil`、`internal/daemon/backend/tooldefs`、`internal/daemon/driver/contextdata` 以及 `examples/...` 均零模块依赖。仅有的白名单例外：`internal/daemon/quota` -> `internal/statefile`；`internal/daemon/toolview` -> `internal/view`、`internal/daemon/backend/tooldefs`；`internal/daemon/backend/pi/native` -> `internal/daemon/driver/contextdata`。 |
 | daemon / 客户端隔离 | `cmd/mogud` 与 `internal/daemon/...` 禁止导入 `internal/client`、`internal/tui` 或 Bubble Tea。`cmd/mogu`、`internal/tui/...` 与 `internal/client` 禁止导入 `internal/daemon`；`internal/client` 同时排除 `internal/tui` 与 Bubble Tea，便于非 Go 客户端镜像其结构。 |
-| 单一归属依赖 | `modernc.org/sqlite` 的直接导入仅限 `internal/daemon/catalog` 与只读的 `internal/daemon/backend/agy/store` 适配包（传递依赖仅限 `internal/daemon/catalog/...`、`internal/daemon/backend/agy/...`、`internal/daemon/backend`、`internal/daemon` 与 `cmd/mogud`；其余后端、`driver`、`execution`、`handoff`、`plugin` 及客户端继续禁止）。`gopher-lua` 仅限 `internal/daemon/plugin/...`，且只有 `internal/daemon` 可导入 `internal/daemon/plugin/...`。生产包禁止导入测试辅助包（`internal/require`、`internal/secure/securetest`）。 |
-| 中立 daemon 核心 | `internal/daemon/driver`、`internal/daemon/execution` 与 `internal/daemon/catalog` 不得（含传递依赖）导入 `backend`、`runtime` 或 `session`，并由 AST 检查禁止在中立包中拼装原始 `"type"` 键的 map 线格式信封。 |
-| 后端与提供方隔离 | 非后端 Go 文件禁止导入 `internal/daemon/backend/<subpkg>`，仅 `tooldefs` 与三处测试夹具白名单（`native_assembly_test.go`、`wire_assembly_test.go`、`activity_assembly_test.go`）例外。`internal/daemon/backend/` 之外的生产 Go 文件与全部生产 Web 文件（TS/JS/Vue/HTML/CSS）禁止出现后端标识（自动扫描 `internal/daemon/backend/*.go`）与硬编码提供方名称（`openai`、`claude`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`mistral`、`gpt`、`google`）。 |
+| 单一归属依赖 | `modernc.org/sqlite` 的直接导入仅限 `internal/daemon/catalog` 与只读的 `internal/daemon/backend/agy/store` 适配包（其自身不得依赖 `catalog`、`execution`、`backend/pi`、`backend/codex` 或 `plugin`；传递依赖仅限 `internal/daemon/catalog/...`、`internal/daemon/backend/agy/...`、`internal/daemon/backend`、`internal/daemon` 与 `cmd/mogud`；其余后端、`driver`、`execution`、`handoff`、`plugin` 及客户端继续禁止）。`gopher-lua` 仅限 `internal/daemon/plugin/...`，且只有 `internal/daemon` 可导入 `internal/daemon/plugin/...`。`github.com/modelcontextprotocol/go-sdk` 的直接导入仅限 `internal/daemon/mcp/...`。生产包禁止导入测试辅助包（`internal/require`、`internal/secure/securetest`）。 |
+| 中立 daemon 核心 | `internal/daemon/driver`、`internal/daemon/execution` 与 `internal/daemon/catalog` 不得（含传递依赖）导入 `backend` 或 `session`，并由 AST 检查禁止在中立包中拼装原始 `"type"` 键的 map 线格式信封。 |
+| 后端与提供方隔离 | 非后端 Go 文件禁止导入 `internal/daemon/backend/<subpkg>`，仅 `tooldefs` 与三处测试夹具白名单（`native_assembly_test.go`、`wire_assembly_test.go`、`activity_assembly_test.go`）例外。`internal/daemon/backend/` 之外的生产 Go 文件与全部生产 Web 文件（TS/JS/Vue/HTML/SVG/CSS，以及 `src/` 与 `public/` 下的 JSON）禁止出现后端标识（自动扫描 `internal/daemon/backend/*.go`）与硬编码提供方名称（`openai`、`claude`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`mistral`、`gpt`、`google`、`antigravity`）。 |
 
 校验方式：
 
 - `deps_test.go` 遍历整个模块的 `go list -deps` 传递依赖闭包。
 - `backend_test.go` 与 `backend_boundary_test.go` 直接解析 Go 源码 AST（覆盖未跟踪文件与非当前构建标签）。
-- `backend-boundary.test.ts` 解析全部生产 Web 源码中的未编译 Vue SFC、HTML、CSS 与 TypeScript AST。
+- `backend-boundary.test.ts` 解析全部生产 Web 源码中的未编译 Vue SFC、HTML、SVG、CSS、JSON 与 TypeScript/JavaScript AST。
 
 新增包时同步核对 `internal/archtest`。
 
@@ -157,6 +157,8 @@ Mogu 通过 daemon 托管的单一回环 MCP 服务（`internal/daemon/mcp/`、`
   - 在 `thread/start` 与 `thread/resume` 时通过 `config.mcp_servers` 注入临时随机服务名 `"mogu_<rand>"`，并将 `tool_timeout_sec` 设为 `86400`（24 小时）。
   - 通过 `_meta`（`threadId`、`turn_id`、`callId`）与参数深度匹配关联当前活跃的 `mcpCall`。
   - 将 `mcpServer/elicitation/request` 转为一次性 5 分钟确认框（`CanApproveOnce: false`，确保目录级信任不会自动放行），且回复省略 `_meta`，防止 Codex 持久化永久授权。
+- **Antigravity CLI**（`internal/daemon/backend/agy/`）：
+  - 首版固定发送 `mcpServers: []` 且绝不调用 `OpenRequest.IssueMCP`，待[关口 M](design/agy-implementation.zh-CN.md#发布边界) 满足后再评估。
 
 ## 插件、工具视图与 Worker
 
@@ -168,8 +170,10 @@ Mogu 通过 daemon 托管的单一回环 MCP 服务（`internal/daemon/mcp/`、`
 
 ## 设计笔记
 
-关键子系统的深入取舍记录在 `docs/design/`（均为简体中文）：
+关键子系统的深入取舍记录在 `docs/design/`：
 
+- [`design/agy-backend.zh-CN.md`](design/agy-backend.zh-CN.md)（[English](design/agy-backend.md)）— Antigravity CLI（`agy acp`）适配器的调研基线、能力矩阵、MCP 安全结论与架构决策。
+- [`design/agy-implementation.zh-CN.md`](design/agy-implementation.zh-CN.md)（[English](design/agy-implementation.md)）— Antigravity CLI 适配器的分阶段实施计划、发布关口（A–D、M）与故障矩阵。
 - [`design/session-state-machine.zh-CN.md`](design/session-state-machine.zh-CN.md) — 执行中/排队中/待结算下的发送资格、异步代次校验、派发与停止竞态、空闲写者回收。
 - [`design/tool-views.zh-CN.md`](design/tool-views.zh-CN.md) — 声明式工具视图如何将工具结果与客户端渲染及用量统计解耦。
 - [`design/plugin-ui.zh-CN.md`](design/plugin-ui.zh-CN.md) — 默认看摘要、按需取详情的交互模型，以及刷新与重连时的上下文过期核对。

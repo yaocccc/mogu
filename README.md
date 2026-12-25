@@ -13,18 +13,18 @@ https://github.com/user-attachments/assets/ecc8785c-a641-4354-aaf3-321e093dbc8b
 
 15-second demo · Simulated session · [MP4 file](docs/media/mogu.mp4)
 
-> Mogu is under active development. Both the terminal and Web clients support [Pi](https://pi.dev/) RPC and native Codex App Server. See [Choosing backends](docs/configuration.md#choosing-backends) before starting if you need a specific setup.
+> Mogu is under active development. Both the terminal and Web clients support [Pi](https://pi.dev/) RPC, native Codex App Server, and Antigravity CLI (`agy acp`). See [Choosing backends](docs/configuration.md#choosing-backends) before starting if you need a specific setup.
 
 Source: <https://github.com/yaocccc/mogu> (Go module `github.com/yaocccc/mogu`). It builds two binaries:
 
-- **`mogud`**: the daemon. Manages Pi RPC and native Codex App Server processes, keeps live session state and operation receipts, hosts optional Lua plugins, and serves one WebSocket protocol (RPC v8).
+- **`mogud`**: the daemon. Manages Pi RPC, native Codex App Server, and Antigravity CLI (`agy acp`) processes, keeps live session state and operation receipts, hosts optional Lua plugins, and serves one WebSocket protocol (RPC v8).
 - **`mogu`**: the terminal UI. A pure protocol client—it never reads daemon host files or launches agents itself, so it works identically locally or over the network.
 
 ## Requirements
 
 - Linux (the only platform developed and tested so far).
 - Go 1.26+ and `make` to build from source (Node.js is only needed for the optional [Web client](web/README.md#use)).
-- Install and configure `pi`, `codex`, or both on the daemon host; Mogu never logs in for you.
+- Install and configure `pi`, `codex`, `agy`, or any combination on the daemon host; Mogu never logs in for you.
 
 ## Build and run
 
@@ -53,6 +53,7 @@ Verify that each native CLI you want to use can answer a simple prompt on the da
 | --- | --- |
 | Pi only | `bin/mogud init --backend pi` |
 | Codex only (no Pi required) | `bin/mogud init --backend codex` |
+| Antigravity CLI only | `bin/mogud init --backend agy` |
 | Pi and Codex, Codex as default | `bin/mogud init --backend pi,codex --default codex` |
 
 Omit `--default codex` to default to Pi, run `bin/mogud init` interactively, or add `--dry-run` to preview JSON without writing. Initialization is optional and never overwrites an existing file. Without an explicit `backends` list, `mogud` defaults to Pi and auto-discovers Codex and Antigravity CLI at startup if their executables and storage directories are available. See [Choosing backends](docs/configuration.md#choosing-backends).
@@ -104,7 +105,7 @@ Open Vite’s printed URL (usually `http://127.0.0.1:5174/`). In another termina
 ## Security and data
 
 - **Mogu is not a sandbox.** Any paired device can run enabled agents and tools with the daemon user’s privileges. Pair only trusted devices and revoke lost ones via `mogud pair revoke`. See [Pairing and remote access](docs/configuration.md#pairing-and-remote-access).
-- **Back up state and native histories together.** `mogud` keeps config, credentials, and the session index in `~/.config/mogu` (`MOGU_STATE_DIR`), while Pi and Codex store conversation bodies. [Stop writes and back up both](docs/configuration.md#backup-and-restore) before upgrading or migrating, and never let another daemon or standalone CLI write the same session concurrently.
+- **Back up state and native histories together.** `mogud` keeps config, credentials, and the session index in `~/.config/mogu` (`MOGU_STATE_DIR`), while Pi, Codex, and Antigravity CLI store conversation bodies. [Stop writes and back up both](docs/configuration.md#backup-and-restore) before upgrading or migrating, and never let another daemon or standalone CLI write the same session concurrently.
 - **WebSocket encryption is not HTTPS.** `mogud` listens on loopback by default and encrypts all TCP WebSockets with Noise even over `ws://`, with no plaintext fallback. An `http://` Web page can still be tampered with in transit—use HTTP only on loopback or a trusted network, and use a trusted HTTPS/WSS reverse proxy or an [SSH tunnel](docs/configuration.md#ssh-tunnel) elsewhere. See [Private network](docs/configuration.md#private-network) and [Transport encryption](docs/protocol.md#transport-encryption).
 - **Plan quota outbound control.** Built-in quota is off by default, but third-party clients may subscribe to `usage.plans` directly; start `mogud` with `--no-plan-usage` to block all quota queries.
 
@@ -126,7 +127,7 @@ See [CHANGELOG.md](CHANGELOG.md) for released changes and [known limitations](do
 | --- | --- | --- |
 | More clients | TUI and Web share [protocol v8](docs/protocol.md) with local preferences | Mature Web and add clients such as Android on equal footing with third-party clients |
 | Plugin system | Trial: opt-in Lua plugins for events, commands, state, cards, summaries, and [declarative tool views](docs/tool-views.md) | Expand safe plugin-driven integrations and UI blocks |
-| More backends | Peer Pi and native Codex App Server adapters behind `driver.Driver` | Evaluate Claude Code and ACP (neither configurable yet) without breaking the protocol |
+| More backends | Peer Pi, native Codex App Server, and Antigravity CLI (`agy acp`) adapters behind `driver.Driver` | Expand Antigravity CLI optional capabilities (see [open checks](docs/testing.md#open-issues-and-acceptance-criteria)) and evaluate additional backends such as Claude Code without breaking the protocol |
 | Multi-machine & relay | Multi-daemon Active list, follow-on-startup, direct LAN/SSH/TLS proxy | Richer cross-daemon views and authenticated relay support |
 
 ## Documentation
@@ -139,7 +140,7 @@ See [CHANGELOG.md](CHANGELOG.md) for released changes and [known limitations](do
 | **Plugins, Worker & notifications** | [Lua plugins](docs/plugins.md) · [Tool views & Worker](docs/tool-views.md) · [Telegram notifications](docs/notifications.md) |
 | **Third-party clients & wire spec** | [Protocol guide & index](docs/protocol.md) · [Minimal Go client](examples/minimal-client/main.go) |
 | **Architecture & adding a backend** | [Architecture & MCP](docs/architecture.md) · [Backend integration](docs/backends.md) · [Contributing](CONTRIBUTING.md) |
-| **Session refactoring tasks** | [02 Identity and indexes](tasks/02-session-identity.md) · [03 Message queue](tasks/03-message-queue.md) · [04 Delivery and settlement](tasks/04-delivery-settlement.md) · [05 Backend contract](tasks/05-backend-contract.md) · [06 Third-party backend assessment (paused)](tasks/06-third-backend-evaluation.md) |
+| **Session refactoring tasks** | [02 Identity and indexes](tasks/02-session-identity.md) · [03 Message queue](tasks/03-message-queue.md) · [04 Delivery and settlement](tasks/04-delivery-settlement.md) · [05 Backend contract](tasks/05-backend-contract.md) · [06 Third-party backend assessment (v1 implemented)](tasks/06-third-backend-evaluation.md) |
 | **Testing & AI agent context** | [Testing guide](docs/testing.md) · [AGENTS.md](AGENTS.md) |
 | **Security & releases** | [Security policy](SECURITY.md) · [Changelog](CHANGELOG.md) |
 

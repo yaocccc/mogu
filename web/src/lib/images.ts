@@ -14,8 +14,7 @@ export function imageURL(img: Image | undefined | null): string {
   const type = img.mimeType.trim().toLowerCase()
   if (!ALLOWED_TYPES.has(type)) return ''
   const data = img.data.replace(/\s+/g, '')
-  if (!data || data.length % 4 === 1 || !BASE64.test(data)) return ''
-  return 'data:' + type + ';base64,' + data
+  return data && data.length % 4 !== 1 && BASE64.test(data) ? 'data:' + type + ';base64,' + data : ''
 }
 
 /** The displayable images of a list, with their original index. */

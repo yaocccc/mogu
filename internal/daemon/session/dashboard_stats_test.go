@@ -36,7 +36,7 @@ func TestDashboardRecordedStats(t *testing.T) {
 	got := w.Counts[w.TodayIndex-6 : w.TodayIndex+1]
 	require.Thatf(t, reflect.DeepEqual(got, []int{1, 0, 0, 0, 0, 2, 1}), "weekly turns: %v", got)
 	w2, c2, err := c.Refresh(ctx, piSource(root), now.Add(time.Hour))
-	require.Thatf(t, err == nil && &c.ScannedFiles()[file].Messages[0] == &c2.ScannedFiles()[file].Messages[0] && w2.Counts == w.Counts, "cache/hour rollover: %+v, %v", w2, err)
+	require.Thatf(t, err == nil && w2.Counts == w.Counts && reflect.DeepEqual(w2.Stats, w.Stats), "hour rollover: %+v, %v", w2, err)
 	rolled, _, err := c2.Refresh(ctx, piSource(root), now.AddDate(0, 0, 2))
 	require.Thatf(t, err == nil && rolled.Stats.TodayTools == 0 && rolled.Stats.TodaySessions == 0 && reflect.DeepEqual(rolled.Stats.Models, []session.ActivityCount{{Name: "z", Count: 1}}), "daily/weekly rollover: %+v, %v", rolled, err)
 }
@@ -73,10 +73,12 @@ func TestDashboardActivityContributorsMatchVisibleWeeks(t *testing.T) {
 	}
 	w, _, err := (session.ActivityCache{}).Refresh(context.Background(), piSource(root), now)
 	require.NoError(t, err)
+	require.That(t, len(w.Stats.ByWeeks) == session.ActivityWeeks, len(w.Stats.ByWeeks))
 	for weeks, num := range map[int]int{1: 1, 4: 2, 16: 2, 23: 3, 26: 3, 35: 3, 36: 4} {
-		got := w.Stats.TotalsForWeeks(weeks)
-		require.Thatf(t, got != nil && *got == (session.ActivityTotals{Sessions: num, Projects: num}), "%d weeks: %+v", weeks, got)
+		got := w.Stats.ByWeeks[weeks-1]
+		require.Thatf(t, got == (session.ActivityTotals{Sessions: num, Projects: num}), "%d weeks: %+v", weeks, got)
 	}
+	require.That(t, w.Stats.ActivityTotals != nil && *w.Stats.ActivityTotals == w.Stats.ByWeeks[session.DashboardWeeks-1], w.Stats.ActivityTotals)
 }
 
 func TestDashboardCacheHitUsesSameResponseCoverage(t *testing.T) {

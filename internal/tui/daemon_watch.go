@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
@@ -265,9 +266,24 @@ func (m *Model) watchTitles(s *daemonScope, w *daemonWatch) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(life, 10*time.Second)
 		defer cancel()
-		v := watchMsg{watch: w, conn: c, titles: tabs}
-		if c.Call(ctx, proto.MethodSessionsList, activeQuery(tabs), &v.listed) != nil {
-			v.listed = proto.SessionsListResult{}
+		ids := slices.Sorted(maps.Keys(tabs))
+		fetched := make(map[string]int, len(tabs))
+		merged := proto.SessionsListResult{Sessions: []proto.SessionSummary{}}
+		for batch := range slices.Chunk(ids, 200) {
+			var page proto.SessionsListResult
+			if c.Call(ctx, proto.MethodSessionsList, proto.SessionsListParams{LogicalIDs: batch, Indexed: true}, &page) != nil || !completeActiveList(page) {
+				break
+			}
+			merged.Sessions = append(merged.Sessions, page.Sessions...)
+			merged.Total += page.Total
+			merged.TitlesPending = merged.TitlesPending || page.TitlesPending
+			for _, id := range batch {
+				fetched[id] = tabs[id]
+			}
+		}
+		v := watchMsg{watch: w, conn: c, titles: fetched}
+		if len(fetched) > 0 {
+			v.listed = merged
 		}
 		return v
 	}

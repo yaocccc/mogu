@@ -224,6 +224,10 @@ end, onUnload=function() while true do end end}`)
 	}
 	r, err := m.Run(t.Context(), "demo.ok", "")
 	require.Thatf(t, err == nil && r.Notify == "ok", "VM did not recover: %+v %v", r, err)
+	for _, bidi := range []string{"\u202a", "\u202e", "\u2066", "\u2069"} {
+		_, err = m.Run(t.Context(), "demo.ok", "hi"+bidi)
+		require.Thatf(t, err != nil, "accepted BiDi command arg %q", bidi)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = m.Run(ctx, "demo.ok", "")

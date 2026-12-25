@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io/fs"
 	"path"
-	"strings"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/tooldefs"
 )
@@ -60,14 +59,15 @@ func loadDefaults() *Registry {
 			panic(file + ": " + err.Error())
 		}
 		t.plugin = "@host" // outside the plugin ID grammar
-		for _, key := range t.keys {
-			if !strings.HasPrefix(key, path.Dir(file)+":") {
-				panic("foreign host tool view: " + key)
+		dir := path.Dir(file)
+		for _, target := range t.targets {
+			if target.driver != dir {
+				panic("foreign host tool view: " + target.driver + ":" + target.tool)
 			}
-			if r.templates["card"][key] != nil {
-				panic("duplicate host tool view: " + key)
+			if r.cards[target] != nil {
+				panic("duplicate host tool view: " + target.driver + ":" + target.tool)
 			}
-			r.templates["card"][key] = t
+			r.cards[target] = t
 		}
 	}
 	return r
@@ -80,9 +80,9 @@ func Defaults() *Registry { return defaults }
 // host card, even when its guard later fails.
 func WithDefaults(templates ...*Template) *Registry {
 	r := New(templates...)
-	for key, t := range defaults.templates["card"] {
-		if r.templates["card"][key] == nil {
-			r.templates["card"][key] = t
+	for target, t := range defaults.cards {
+		if r.cards[target] == nil {
+			r.cards[target] = t
 		}
 	}
 	return r

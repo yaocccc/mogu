@@ -13,7 +13,6 @@ var (
 	_ driver.Driver                  = (*Driver)(nil)
 	_ driver.ExecutionPolicyProvider = (*Driver)(nil)
 	_ driver.PublicHistory           = (*Driver)(nil)
-	_ driver.SpanReader              = (*Driver)(nil)
 	_ driver.Forker                  = (*Driver)(nil)
 	_ driver.TitleReader             = (*Driver)(nil)
 	_ driver.CachedTitleReader       = (*Driver)(nil)

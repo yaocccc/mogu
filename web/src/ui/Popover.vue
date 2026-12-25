@@ -60,10 +60,27 @@ function place() {
   left = Math.max(x + MARGIN, Math.min(left, x + vw - w - MARGIN))
   let top = s === 'bottom' ? r.bottom + props.gap : r.top - props.gap - h
   top = Math.max(y + MARGIN, Math.min(top, y + vh - h - MARGIN))
-  pos.value = {
+  const next = {
     left: left + 'px', top: top + 'px',
     maxWidth: `min(${vw - 2 * MARGIN}px, 28rem)`, maxHeight: vh - 2 * MARGIN + 'px',
   }
+  const cur = pos.value
+  if (cur.left !== next.left || cur.top !== next.top || cur.maxWidth !== next.maxWidth || cur.maxHeight !== next.maxHeight) {
+    pos.value = next
+  }
+}
+
+let raf = 0
+function schedulePlace() {
+  if (raf) return
+  raf = requestAnimationFrame(() => {
+    raf = 0
+    if (props.open) place()
+  })
+}
+function onScroll(e: Event) {
+  if (e.target !== document && !(e.target instanceof Node && root.value && e.target.contains(root.value))) return
+  schedulePlace()
 }
 
 function onDown(e: Event) {
@@ -85,11 +102,15 @@ function listen(on: boolean, pinned: boolean) {
     document[fn]('touchstart', onDown, true)
   }
   window[fn]('keydown', onKey as EventListener, !pinned)
-  window[fn]('resize', place)
-  window.visualViewport?.[fn]('resize', place)
-  window.visualViewport?.[fn]('scroll', place)
-  // Follow the trigger when any parent scrolls.
-  document[fn]('scroll', place, true)
+  window[fn]('resize', schedulePlace)
+  window.visualViewport?.[fn]('resize', schedulePlace)
+  window.visualViewport?.[fn]('scroll', schedulePlace)
+  // Follow the trigger only when an ancestor scrolls.
+  document[fn]('scroll', onScroll, true)
+  if (!on && raf) {
+    cancelAnimationFrame(raf)
+    raf = 0
+  }
 }
 
 // Content that loads after opening (a model list, a menu) changes the
@@ -123,6 +144,7 @@ defineExpose({ panel, place })
       class="fixed z-50 overflow-auto rounded-xl border border-line bg-elevated text-fg shadow-pop"
       :class="panelClass"
       :data-side="side"
+      :data-popover-escape="escape && !pinned ? 'true' : undefined"
       :style="{ ...pos, width: width ?? 'max-content' }"
     >
       <slot />

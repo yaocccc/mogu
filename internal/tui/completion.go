@@ -84,56 +84,27 @@ func mention(text string, cursor int) (start int, query string, ok bool) {
 	if cursor <= 0 || !strings.Contains(text, "@") {
 		return 0, "", false
 	}
-	// Advance to the caret's byte offset (fast-pathing 8-byte ASCII chunks),
-	// then scan backwards only to the start of the active token.
-	endByte, runes := 0, 0
-	for endByte+8 <= len(text) && runes+8 <= cursor {
-		if (text[endByte] | text[endByte+1] | text[endByte+2] | text[endByte+3] |
-			text[endByte+4] | text[endByte+5] | text[endByte+6] | text[endByte+7]) < utf8.RuneSelf {
-			endByte += 8
-			runes += 8
-			continue
-		}
-		break
-	}
-	for endByte < len(text) && runes < cursor {
-		b := text[endByte]
-		if b < utf8.RuneSelf {
-			endByte++
-		} else if b >= 0xE1 && b <= 0xEF && b != 0xED && endByte+2 < len(text) &&
-			text[endByte+1]&0xC0 == 0x80 && text[endByte+2]&0xC0 == 0x80 {
-			endByte += 3
-		} else if b == 0xF0 && endByte+3 < len(text) &&
-			text[endByte+1] >= 0x90 && text[endByte+1] <= 0xBF &&
-			text[endByte+2]&0xC0 == 0x80 && text[endByte+3]&0xC0 == 0x80 {
-			endByte += 4
-		} else {
-			_, sz := utf8.DecodeRuneInString(text[endByte:])
-			endByte += sz
+	end, runes := len(text), 0
+	for i := range text {
+		if runes == cursor {
+			end = i
+			break
 		}
 		runes++
 	}
-	begin, tokenRunes := endByte, 0
+	begin, tokenRunes := end, 0
 	for begin > 0 {
-		if b := text[begin-1]; b < utf8.RuneSelf {
-			if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f' {
-				break
-			}
-			begin--
-			tokenRunes++
-		} else {
-			r, sz := utf8.DecodeLastRuneInString(text[:begin])
-			if unicode.IsSpace(r) {
-				break
-			}
-			begin -= sz
-			tokenRunes++
+		r, sz := utf8.DecodeLastRuneInString(text[:begin])
+		if unicode.IsSpace(r) {
+			break
 		}
+		begin -= sz
+		tokenRunes++
 	}
-	if begin == endByte || text[begin] != '@' {
+	if begin == end || text[begin] != '@' {
 		return 0, "", false
 	}
-	return runes - tokenRunes, strings.Clone(text[begin+1 : endByte]), true
+	return runes - tokenRunes, strings.Clone(text[begin+1 : end]), true
 }
 
 // updateCompletion recomputes the popup after the editor changed.
@@ -327,20 +298,27 @@ func (m *Model) completionKey(t *tab, ch string) (tea.Cmd, bool) {
 		// Enter on an already complete command submits it. Let slash handle
 		// an ambiguous or unloaded name instead of picking a fuzzy match.
 		if match("tui.input.submit") && c.kind == '/' {
-			if (c.query == "fork" || c.query == "compact") && t.editor.Value() == "/"+c.query {
+			value := t.editor.Value()
+			if (c.query == "fork" || c.query == "compact" || c.query == "handoff") && hasCommandToken(value, "/"+c.query) {
 				return nil, false // never substitute a fuzzy match for a disabled action
 			}
-			if _, known := m.pluginNames[c.query]; (known || c.query == summaryCommand.name) && c.index == 0 && t.editor.Value() == "/"+c.query {
+			if _, known := m.pluginNames[c.query]; (known || c.query == summaryCommand.name) && c.index == 0 && value == "/"+c.query {
 				return nil, false
 			}
-			if strings.TrimSpace(t.editor.Value()) == strings.TrimSpace(item.insert) {
+			if strings.TrimSpace(value) == strings.TrimSpace(item.insert) {
 				return nil, false
-			}
-			if item.label == "/worktree" && t.editor.Value() != "/"+c.query {
-				// The caret may be before pasted arguments. Never replace the whole draft.
-				return m.warn(m.tr("Use /worktree without arguments · input kept", "请单独使用 /worktree · 输入已保留")), true
 			}
 			if cmd, builtin := m.findBuiltin(strings.TrimPrefix(item.label, "/")); builtin && cmd.args.en == "" {
+				if value != "/"+c.query {
+					// The caret may be before pasted arguments. Never replace the whole draft.
+					if hasCommandToken(value, item.label) {
+						return nil, false
+					}
+					if item.label == "/worktree" {
+						return m.warn(m.tr("Use /worktree without arguments · input kept", "请单独使用 /worktree · 输入已保留")), true
+					}
+					return m.acceptCompletion(t), true
+				}
 				t.setDraft(strings.TrimSpace(item.insert))
 				return m.send(false), true
 			}
@@ -359,4 +337,15 @@ func (m *Model) acceptCompletion(t *tab) tea.Cmd {
 	item := c.items[min(max(0, c.index), len(c.items)-1)]
 	t.editor.CompleteRange(c.start, c.end, item.insert, len([]rune(item.insert)))
 	return m.updateCompletion(t)
+}
+
+func hasCommandToken(value, cmd string) bool {
+	if !strings.HasPrefix(value, cmd) {
+		return false
+	}
+	if len(value) == len(cmd) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(value[len(cmd):])
+	return unicode.IsSpace(r)
 }

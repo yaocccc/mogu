@@ -43,7 +43,7 @@ func (b *binding) applyInitialSettings(ctx context.Context, events *runEvents, s
 		var overtaken bool
 		_, staged, err = startupRead(ctx, b.c, events, staged, &overtaken, func(ctx context.Context) (json.RawMessage, error) {
 			var err error
-			snapshot, err = pirpc.QuerySnapshot(ctx, b.c, b.guard.path, b.guard.id, session.SnapshotPreparation{}, metadataOnly)
+			snapshot, err = pirpc.QuerySnapshot(ctx, b.c, b.guard.path, b.guard.id, metadataOnly)
 			return nil, err
 		})
 		state, err := b.decodeVerifiedSnapshot(snapshot, err, false)

@@ -279,6 +279,33 @@ func TestLateDetachedChildPreventsFalseClose(t *testing.T) {
 	require.NoError(t, other.Close())
 }
 
+func TestWriterReadinessRequiresExplicitExecFailure(t *testing.T) {
+	for n := 0; n < 4; n++ {
+		_, err := readWriterPID(strings.NewReader(strings.Repeat("\x00", n)))
+		require.That(t, errors.Is(err, errWriterStartUnknown), n, err)
+	}
+	_, err := readWriterPID(strings.NewReader("\x00\x00\x00\x00"))
+	require.That(t, err != nil && !errors.Is(err, errWriterStartUnknown), err)
+}
+
+func TestWriterLostReadinessKeepsReservation(t *testing.T) {
+	old := writerReadyTimeout
+	writerReadyTimeout = -time.Second // lose even a buffered readiness frame
+	t.Cleanup(func() { writerReadyTimeout = old })
+	agent, file := sessionFixture(t)
+	// Write only on stdin EOF. A readiness timeout must neither unlink the
+	// empty file under this writer nor kill the supervisor before it reaps it.
+	bin := filepath.Join(agent, "writer")
+	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\nread line || :\ntest -f \"$4\" && echo native > \"$4\"\n"), 0700))
+	c, err := Start(Config{Bin: bin, AgentDir: agent, SessionFile: file})
+	if c != nil {
+		require.NoError(t, c.Close())
+	}
+	require.That(t, errors.Is(err, errWriterStartUnknown) && c != nil && c.Reaped(), err)
+	data, err := os.ReadFile(file)
+	require.That(t, err == nil && string(data) == "native\n", err, string(data))
+}
+
 func TestWriterExecFailureReleasesReservation(t *testing.T) {
 	agent, file := sessionFixture(t)
 	bin := filepath.Join(agent, "unstartable")

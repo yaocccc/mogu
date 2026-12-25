@@ -3,7 +3,7 @@ import { once } from '@/lib/once'
 import { Codes, Methods, type Dialog, type DialogResponse } from '@/protocol/types'
 import { errorCode, errorMessage, isUnknownOutcome } from '@/protocol/errors'
 import { call, connection, onReset } from '@/stores/connection'
-import { sessions, tabMeta } from '@/stores/sessions'
+import { sessions } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { t } from '@/lib/i18n'
 import { dialogKey, forgetAnswered } from './pending'
@@ -83,13 +83,16 @@ export const installAnswers = once(() => {
   watch(() => connection.generation, clear)
   onReset(clear)
   watch(
-    () => sessions.tabs.map((tab) => [tab.session, tabMeta(tab)] as const),
+    () => answered.value.size
+      ? sessions.tabs.map((tab) => [tab.session, tab.snapshot?.meta?.dialogs] as const)
+      : null,
     (list) => {
+      if (!list) return
       let cur = answered.value
-      for (const [session, meta] of list) {
+      for (const [session, dialogs] of list) {
         // Without a snapshot (resubscribing) nothing is known yet.
-        if (!session || !meta) continue
-        cur = forgetAnswered(cur, session, meta.dialogs) ?? cur
+        if (!session || dialogs === undefined) continue
+        cur = forgetAnswered(cur, session, dialogs) ?? cur
       }
       if (cur !== answered.value) answered.value = cur
     },

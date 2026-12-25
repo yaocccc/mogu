@@ -152,31 +152,47 @@ func checkoutBacklink(ctx context.Context, root, common, main string) (bool, err
 	return marker == filepath.Join(root, ".git"), nil
 }
 
-func inspectWorktrees(ctx context.Context, cwd string) (worktreeProject, error) {
-	p := worktreeProject{WorktreesListResult: proto.WorktreesListResult{Worktrees: []proto.Worktree{}}}
-	if !filepath.IsAbs(cwd) {
-		return p, problem(proto.CodeBadRequest, "absolute project directory required")
+func verifyWorktreeMember(ctx context.Context, cwd, root, common, main string) (bool, error) {
+	if cwd != root {
+		dir, err := checkoutCommonDir(ctx, cwd)
+		if err != nil || dir != common {
+			return false, err
+		}
 	}
-	root, err := filepath.EvalSymlinks(cwd)
+	// Git lists the main worktree first, before our picker reorders it.
+	return checkoutBacklink(ctx, cwd, common, main)
+}
+
+func resolveWorktreeCandidates(ctx context.Context, cwd string) (p worktreeProject, root, common string, err error) {
+	p = worktreeProject{WorktreesListResult: proto.WorktreesListResult{Worktrees: []proto.Worktree{}}}
+	if !filepath.IsAbs(cwd) {
+		return p, "", "", problem(proto.CodeBadRequest, "absolute project directory required")
+	}
+	root, err = filepath.EvalSymlinks(cwd)
 	if errors.Is(err, os.ErrNotExist) {
-		return p, problem(proto.CodeNotFound, "project directory not found")
+		return p, "", "", problem(proto.CodeNotFound, "project directory not found")
 	}
 	if info, statErr := os.Stat(root); err != nil || statErr != nil || !info.IsDir() {
-		return p, problem(proto.CodeBadRequest, "invalid project directory")
+		return p, "", "", problem(proto.CodeBadRequest, "invalid project directory")
 	}
 	// No upward discovery from a subdirectory or Git administrative path.
 	if !checkoutMarker(root) {
-		return p, nil
+		return p, root, "", nil
 	}
-	common, err := checkoutCommonDir(ctx, root)
+	common, err = checkoutCommonDir(ctx, root)
 	if err != nil || common == "" {
-		return p, err
+		return p, root, common, err
 	}
 	data, err := worktreeGit(ctx, root, "worktree", "list", "--porcelain", "-z")
 	if err != nil || !strings.HasSuffix(data, "\x00\x00") {
-		return p, problem(proto.CodeBackend, "cannot list Git worktrees")
+		return p, root, common, problem(proto.CodeBackend, "cannot list Git worktrees")
 	}
 	p, err = parseWorktrees(root, data)
+	return p, root, common, err
+}
+
+func inspectWorktrees(ctx context.Context, cwd string) (worktreeProject, error) {
+	p, root, common, err := resolveWorktreeCandidates(ctx, cwd)
 	if err != nil || len(p.Worktrees) == 0 {
 		return p, err
 	}
@@ -185,17 +201,7 @@ func inspectWorktrees(ctx context.Context, cwd string) (worktreeProject, error) 
 	// path remains reserved even when it is no longer a project member.
 	members := p.Worktrees[:0]
 	for _, w := range p.Worktrees {
-		if w.Cwd != root {
-			dir, err := checkoutCommonDir(ctx, w.Cwd)
-			if err != nil {
-				return p, err
-			}
-			if dir != common {
-				continue
-			}
-		}
-		// Git lists the main worktree first, before our picker reorders it.
-		ok, err := checkoutBacklink(ctx, w.Cwd, common, p.registered[0])
+		ok, err := verifyWorktreeMember(ctx, w.Cwd, root, common, p.registered[0])
 		if err != nil {
 			return p, err
 		}
@@ -224,16 +230,31 @@ func (s *Server) checkSessionWorktree(ctx context.Context, project, cwd string) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, worktreeReadTimeout)
 	defer cancel()
-	p, err := inspectWorktrees(ctx, project)
+	p, root, common, err := resolveWorktreeCandidates(ctx, project)
 	if err != nil {
 		return err
 	}
-	for i, w := range p.Worktrees {
-		if i != 0 && w.Cwd == cwd {
+	invalid := problem(proto.CodeBadRequest, "expected a distinct registered project worktree")
+	if len(p.Worktrees) == 0 {
+		return invalid
+	}
+	if ok, err := verifyWorktreeMember(ctx, root, root, common, p.registered[0]); err != nil {
+		return err
+	} else if !ok {
+		return invalid
+	}
+	for _, w := range p.Worktrees[1:] {
+		if w.Cwd != cwd {
+			continue
+		}
+		if ok, err := verifyWorktreeMember(ctx, cwd, root, common, p.registered[0]); err != nil {
+			return err
+		} else if ok {
 			return nil
 		}
+		break
 	}
-	return problem(proto.CodeBadRequest, "expected a distinct registered project worktree")
+	return invalid
 }
 
 func worktreeHash(s string) bool {

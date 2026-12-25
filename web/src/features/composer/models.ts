@@ -1,5 +1,3 @@
-import type { Phase } from '@/protocol/types'
-
 export const levelOrder = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
 
 /** sortLevels orders thinking levels from off to xhigh; unknown ones last, by name. */
@@ -13,11 +11,6 @@ export function sortLevels(levels: readonly string[]): string[] {
   return out
 }
 
-
-/** isOnline: the tab's session has a running backend that can answer model requests. */
-export function isOnline(tab: { session: string; phase: string } | null | undefined, phase: Phase | string | undefined): boolean {
-  return !!tab?.session && tab.phase === 'ready' && phase !== 'cold' && phase !== 'failed' && phase !== 'stopping' && !!phase
-}
 
 // ---- Fastmode ----
 

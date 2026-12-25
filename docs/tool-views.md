@@ -6,7 +6,7 @@ A declarative tool view describes an **existing tool call**. It does not install
 
 | Declaration API | Purpose |
 | --- | --- |
-| `mogu.tools.register` | Summary card and optional [named views](#cards-and-named-views) for Pi or Codex tool calls (one table per call). |
+| `mogu.tools.register` | Summary card and optional [named views](#cards-and-named-views) for Pi, Codex, or Antigravity CLI (`agy`) tool calls (one table per call). |
 | `mogu.tools.usage` | [Working and Dashboard totals](#usage-projection) projected from Pi snapshots, independent of display (one table per call). |
 | `mogu.summary.register` (`source`) | Read-only [session summary source](#priority-and-summary-sources) evaluated from the latest matching tool call without a Lua callback. |
 
@@ -108,7 +108,7 @@ return {
 ```
 
 - **Plugin contract.** Return a table with `id` (matching the file stem) and `description`. Both `mogu.tools.register` and `mogu.tools.usage` can only be called during `onLoad`, accept exactly one plain data table, and return nothing. Use string keys for objects and dense arrays starting at `1`; avoid functions, cycles, empty tables, and mixed keys. Reusing local tables is fine — mutations after registration have no effect.
-- **Driver matching.** Every declaration has its own `driver`, `tool`, and optional `when` guard. `driver` must be a nonempty array of distinct drivers (`"pi"`, `"codex"`). Matching checks the tool item's own driver, not the model chosen for the next turn.
+- **Driver matching.** Every declaration has its own `driver`, `tool`, and optional `when` guard. `driver` must be a nonempty array of distinct drivers (`"pi"`, `"codex"`, `"agy"`). Matching checks the tool item's own driver, not the model chosen for the next turn.
 - **Tool name matching.** `tool` matches the case-sensitive suffix after the last dot: `acme.review` matches `review`. Identifiers must match `[A-Za-z0-9_-]{1,128}`. Only Codex accepts an exact MCP address `server/tool`; both segments must be valid identifiers and neither is stripped.
 
 ## Priority and summary sources

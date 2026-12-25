@@ -83,10 +83,6 @@ export function startTestDaemon(connection: typeof import('@/stores/connection')
   return ready
 }
 
-export async function connectTestDaemon(connection: typeof import('@/stores/connection'), sock: () => FakeSocket, over?: Record<string, unknown>) {
-  return startTestDaemon(connection, sock, over)
-}
-
 /** Fresh, installed page stores (daemon, workspace, sessions) on scripted sockets, not yet connected. */
 export async function installTestPage(keepStorage = false) {
   vi.resetModules()
@@ -111,7 +107,7 @@ export async function bootTestPage(
 ) {
   const page = await installTestPage(keepStorage)
   const { sock } = page
-  await connectTestDaemon(page.connection, sock, over)
+  await startTestDaemon(page.connection, sock, over)
   const requests = trackRequests(sock)
   if (live) await requests.reply(Methods.SessionsLive, { sessions: live })
   await requests.reply(Methods.ProjectsList, { projects })

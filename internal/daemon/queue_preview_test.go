@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"encoding/json"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -11,25 +10,6 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 	"github.com/yaocccc/mogu/internal/view"
 )
-
-func BenchmarkPublishWithQueuedInputs(b *testing.B) {
-	for _, n := range []int{0, 1, maxQueuedInputs} {
-		b.Run(strconv.Itoa(n), func(b *testing.B) {
-			h := newHandle(&Server{}, "", "/fixture")
-			for i := range n {
-				enqueueInputs(b, &h.routes.queue, &routeInput{
-					op: catalog.Operation{ID: strconv.Itoa(i)},
-					v:  proto.SubmitParams{Text: strings.Repeat("waiting 排队 ", 64)},
-				})
-			}
-			h.publish()
-			b.ReportAllocs()
-			for b.Loop() {
-				h.publish()
-			}
-		})
-	}
-}
 
 func TestQueuedPreviewsOnlyExposeWaitingExcerpts(t *testing.T) {
 	h := newHandle(&Server{}, "", "")
@@ -43,9 +23,9 @@ func TestQueuedPreviewsOnlyExposeWaitingExcerpts(t *testing.T) {
 	require.Thatf(t, before["one"].Text == long+"…" && before["one"].ImageCount == 1 && before["two"].Text == "second", "bad previews: %+v", before)
 	data, err := json.Marshal(proto.SessionMeta{QueuedPreviews: before})
 	require.That(t, err == nil && !strings.Contains(string(data), "attachment") && !strings.Contains(string(data), "tail"), "metadata included more than the preview", err)
-	h.routes.sending = h.routes.queue.pop()
+	h.routes.sending = popQueuedInput(&h.routes.queue)
 	require.That(t, len(h.meta().QueuedPreviews) == 1 && len(before) == 2 && h.routes.sending.v.Text == long+"tail", "dispatch changed the old view or the original input")
-	h.routes.queue.pop()
+	popQueuedInput(&h.routes.queue)
 	require.That(t, h.meta().QueuedPreviews == nil, "retained preview after dispatch")
 	// Queue size alone cannot identify an unchanged queue.
 	enqueueInputs(t, &h.routes.queue,

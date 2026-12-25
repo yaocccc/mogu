@@ -423,10 +423,14 @@ export class MoguClient {
       this.pending.set(id, entry)
       try {
         socket.send(JSON.stringify({ id, method, params: params ?? {} }))
-      } catch {
+      } catch (err) {
         this.pending.delete(id)
         clearTimeout(entry.timer)
-        reject(localError(internal ? LocalCodes.ConnectFailed : LocalCodes.NotConnected, 'not connected to the daemon'))
+        if (err instanceof RangeError && socket.readyState === 1) {
+          reject(localError(Codes.BadRequest, err.message || 'request payload too large'))
+        } else {
+          reject(localError(internal ? LocalCodes.ConnectFailed : LocalCodes.NotConnected, 'not connected to the daemon'))
+        }
       }
     })
   }

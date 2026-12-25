@@ -64,3 +64,38 @@ func TestMultiBackendStopOrdersNativeWrites(t *testing.T) {
 		require.NoError(t, <-sent)
 	})
 }
+
+type silentBarrier struct {
+	driver.Binding
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *silentBarrier) SendWritten(ctx context.Context, _ driver.Input, _ chan<- struct{}) (driver.Receipt, error) {
+	close(b.entered)
+	<-b.release
+	// Intentionally return without closing written to verify defensive cleanup.
+	return driver.Receipt{State: driver.NotWritten}, errors.New("aborted before write")
+}
+
+func TestWriteBarrierUnclosedDoesNotDeadlockStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := drivertest.New(drivertest.Config{})
+		entered, release := make(chan struct{}), make(chan struct{})
+		var c execution.Controller
+		s := open(t, &c, registry(t, wrap{f, func(b driver.Binding) driver.Binding {
+			return &silentBarrier{Binding: b, entered: entered, release: release}
+		}}), 1)
+		sent, stopped := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := s.Send(t.Context(), driver.Input{OperationID: "send", Text: "once"})
+			sent <- err
+		}()
+		<-entered
+		go func() { stopped <- s.Stop(t.Context()) }()
+		synctest.Wait()
+		close(release)
+		require.That(t, <-sent != nil)
+		require.NoError(t, <-stopped)
+	})
+}

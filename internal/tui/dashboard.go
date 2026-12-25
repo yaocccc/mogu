@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"reflect"
 	"slices"
 	"time"
 
@@ -61,17 +60,10 @@ type dashState struct {
 	gitChecked time.Time
 	gitVersion uint64
 
-	// Last laid-out document and its inputs.
-	doc    render.DashboardDoc
-	docTab int
-	model  render.Dashboard
-	key    dashKey
-	built  bool
-}
-
-type dashKey struct {
-	w, h  int
-	theme string
+	// Last laid-out document, its owning tab, and meter timestamp.
+	doc       render.DashboardDoc
+	docTab    int
+	meterTime time.Time
 }
 
 func (m *Model) showDashboard(t *tab) bool {
@@ -368,25 +360,32 @@ func (m *Model) dashboardModel(t *tab) render.Dashboard {
 	return d
 }
 
-// dashboardDoc lays out the dashboard for the main pane, reusing the last
-// document while nothing it shows has changed.
+// dashboardDoc lays out the dashboard for the main pane.
 func (m *Model) dashboardDoc(t *tab, w, h int) render.DashboardDoc {
 	model := m.dashboardModel(t)
-	k := dashKey{w: w, h: h, theme: m.opts.ThemeName}
 	d := &m.dash
-	// Only documents containing a live row depend on the daemon second.
-	if len(d.doc.LiveRows) == 0 {
-		d.model.PluginTime = model.PluginTime
-	}
-	if !d.built || d.docTab != t.id || d.key != k || !reflect.DeepEqual(d.model, model) {
-		d.doc, d.docTab, d.key, d.model, d.built = model.Document(w, h, m.opts.Theme), t.id, k, model, true
-	}
+	d.doc, d.docTab, d.meterTime = model.Document(w, h, m.opts.Theme), t.id, model.MeterTime
 	return d.doc
+}
+
+func (m *Model) dashboardActivityLoading() bool {
+	if m.conn == nil || !m.dash.active || m.dash.off {
+		return false
+	}
+	data := m.dash.data
+	if data == nil {
+		return true
+	}
+	if data.Failed || !data.Loading {
+		return false
+	}
+	_, ok := render.WireActivityWindow(data.Window)
+	return !ok
 }
 
 // dashboardPulsing reports whether the visible heatmap is a pulsing skeleton.
 func (m *Model) dashboardPulsing() bool {
-	return m.dashboardVisible() && m.opts.Dashboard.Enabled("activity") && m.dashboardModel(m.cur).ActivityLoading
+	return m.dashboardVisible() && m.opts.Dashboard.Enabled("activity") && m.dashboardActivityLoading()
 }
 
 // dashboardRows renders the visible part of the dashboard (h rows).
@@ -422,7 +421,7 @@ func (m *Model) dashboardRows(t *tab, w, h int) []string {
 // activityHoverAt resolves the heatmap day under main-pane cell (x, y).
 func (m *Model) activityHoverAt(t *tab, x, y int) (render.ActivityCell, bool) {
 	l := m.lay
-	if !m.showDashboard(t) || !m.dash.built || m.dash.docTab != t.id || !m.pointerInteractive() || m.top() != nil ||
+	if !m.showDashboard(t) || m.dash.doc.LineCount() == 0 || m.dash.docTab != t.id || !m.pointerInteractive() || m.top() != nil ||
 		y < l.bodyTop || y >= l.bodyTop+l.bodyHeight-t.askHeight || x < 0 || x >= l.mainW {
 		return render.ActivityCell{}, false
 	}

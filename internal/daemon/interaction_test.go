@@ -20,8 +20,11 @@ func TestSessionInteractionDialogDeadline(t *testing.T) {
 	ev := driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn", Dialog: &driver.Dialog{
 		ID: "wait", Method: "confirm", Title: "Allow?", CanApproveOnce: true, TimeoutMS: 2000,
 	}}
+	before := time.Now().Add(2000 * time.Millisecond)
 	waiting, _ := s.receive(w, ev, "", func() dialogTrust { return dialogTrust{path: "/work", pending: true} })
-	at := time.UnixMilli(waiting.view.Created + 2000)
+	after := time.Now().Add(2000 * time.Millisecond)
+	at := waiting.deadline()
+	require.That(t, !at.Before(before) && !at.After(after))
 	var m proto.SessionMeta
 	s.project(&m)
 	require.That(t, h.busy() && len(m.Dialogs) == 0 && m.Status != proto.StatusWaiting && h.nextAlarm().Equal(at))
@@ -71,4 +74,20 @@ func TestSessionInteractionDialogRetry(t *testing.T) {
 	require.That(t, !pending && s.active())
 	result, pending := s.resolve(r, v.Dialog, true, driver.ErrAnswerNotWritten, deadline)
 	require.That(t, pending && result == dialogExpired && !s.active())
+}
+
+func TestSessionInteractionDialogDeadlineNotBeforeAdapterDeadline(t *testing.T) {
+	var s sessionInteraction
+	w := new(execution.Session)
+	const timeoutMS = 2000
+	for range 200 {
+		adapterDeadline := time.Now().Add(timeoutMS * time.Millisecond)
+		ev := driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn", Dialog: &driver.Dialog{
+			ID: "timed", Method: "confirm", Title: "Quick?", TimeoutMS: timeoutMS,
+		}}
+		r, _ := s.receive(w, ev, "", nil)
+		got := r.deadline()
+		require.Thatf(t, !got.Before(adapterDeadline), "daemon deadline %v precedes adapter deadline %v", got, adapterDeadline)
+		s.remove(r.view.ID)
+	}
 }

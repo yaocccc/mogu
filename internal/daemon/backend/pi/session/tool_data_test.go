@@ -3,7 +3,6 @@ package session
 import (
 	"encoding/json"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -137,12 +136,11 @@ func TestRunEndFreezesPartialToolsAndAssistant(t *testing.T) {
 	} {
 		s.Apply(ev)
 	}
-	old, checkpoint := s.Items, s.Detached()
+	old := s.Items
 	require.That(t, s.Apply([]byte(`{"type":"agent_settled"}`)))
 	for _, it := range old {
 		require.Thatf(t, it.Running, "changed earlier item %q", it.ID)
 	}
-	assertFreshProjection(t, &checkpoint)
 	require.That(t, !s.Busy && len(s.Items) == 4 && s.Items[0].Text == "answer")
 	for _, it := range s.Items {
 		require.Thatf(t, !it.Running, "%q still running", it.ID)
@@ -166,12 +164,10 @@ func TestPersistedToolsReleaseOnlyRedundantOverlays(t *testing.T) {
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"edit1","toolName":"edit","args":{"path":"live.go"}}`)
 	apply(&s, `{"type":"tool_execution_end","toolCallId":"edit1","result":{"content":"live","details":{"diff":"live"},"isError":true}}`)
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"last"}`)
-	checkpoint := s.SnapshotPreparation()
 	loadToolHistory(t, &s, "")
 	require.That(t, toolItem(t, &s, "edit1").Error, "lost live-only error")
 	loadToolHistory(t, &s, `,"isError":false`)
 	require.That(t, len(s.tools) == 2 && strings.Join(s.toolIDs, ",") == "first,last", "retained redundant overlay")
-	require.That(t, len(checkpoint.base.tools) == 3 && checkpoint.base.toolIDs[1] == "edit1")
 	apply(&s, `{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"late"}}`)
 	loadToolHistory(t, &s, `,"isError":false`)
 	it := toolItem(t, &s, "edit1")
@@ -183,8 +179,8 @@ func TestPersistedToolsReleaseOnlyRedundantOverlays(t *testing.T) {
 func TestReleasedToolRejectsLateProgress(t *testing.T) {
 	var s State
 	apply(&s, `{"type":"tool_execution_start","toolCallId":"edit1"}`)
-	_, change := s.ApplyRecord(ActorRecord{Raw: []byte(`{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"working"}}`)}, nil, time.Time{}, s.Items)
-	require.That(t, change.Previous != nil && s.Items[0].Running)
+	s.ApplyRecord(ActorRecord{Raw: []byte(`{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"working"}}`)}, nil, time.Time{})
+	require.That(t, s.Items[0].Running)
 	apply(&s, `{"type":"tool_execution_end","toolCallId":"edit1","result":{"content":"done"}}`)
 	loadToolHistory(t, &s, "")
 	require.That(t, len(s.tools) == 0 && len(s.toolIDs) == 0)
@@ -192,8 +188,7 @@ func TestReleasedToolRejectsLateProgress(t *testing.T) {
 	raw := []byte(`{"type":"tool_execution_update","toolCallId":"edit1","partialResult":{"content":"late","isError":true,"details":{"diff":"stale"}}}`)
 	var event LiveEvent
 	require.NoError(t, json.Unmarshal(raw, &event))
-	_, change = s.ApplyRecord(ActorRecord{Raw: raw, Decoded: &event}, nil, time.Time{}, s.Items)
-	require.That(t, change.Previous == nil)
+	s.ApplyRecord(ActorRecord{Raw: raw, Decoded: &event}, nil, time.Time{})
 	it := toolItem(t, &s, "edit1")
 	require.Thatf(t, !it.Running && !it.Error && it.Text == "saved" && len(it.Details) == 0, "late progress changed saved tool: %+v", it)
 	require.That(t, len(s.tools) == 0 && len(s.toolIDs) == 0)
@@ -238,29 +233,16 @@ func TestStoppedToolDoesNotRestartAfterPersistence(t *testing.T) {
 	require.Thatf(t, !it.Running && it.Error && it.Text == "saved", "late partial replaced history: %+v", it)
 }
 
-func TestConcurrentPreparationRetainsMissingToolFields(t *testing.T) {
-	var s State
-	apply(&s, `{"type":"tool_execution_end","toolCallId":"x","toolName":"read","args":{"path":"file"},"result":{"content":"live","details":{"line":1},"isError":true}}`)
-	p := s.SnapshotPreparation()
+func TestApplySnapshotRetainsMissingToolFields(t *testing.T) {
 	const result = `{"id":"r","parentId":"a","type":"message","message":{"role":"toolResult","toolCallId":"x","content":"saved","isError":false}}`
-	var wg sync.WaitGroup
 	for _, args := range []string{"", `,"arguments":{"path":"file"}`} {
-		wg.Go(func() {
-			raw := `{"entries":[{"id":"a","parentId":null,"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read"` + args + `}]}},` + result + `]}`
-			for range 10 {
-				next, err := p.Prepare(nil, []byte(raw), nil)
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				it := next.state.Items[0]
-				if it.Text != "saved" || it.Error || string(it.Arguments) != `{"path":"file"}` || string(it.Details) != `{"line":1}` || (len(next.state.tools) == 0) != (args != "") {
-					t.Errorf("incorrect tool reconciliation: %+v, overlays=%d", it, len(next.state.tools))
-					return
-				}
-			}
-		})
+		var s State
+		apply(&s, `{"type":"tool_execution_end","toolCallId":"x","toolName":"read","args":{"path":"file"},"result":{"content":"live","details":{"line":1},"isError":true}}`)
+		raw := `{"entries":[{"id":"a","parentId":null,"type":"message","message":{"role":"assistant","content":[{"type":"toolCall","id":"x","name":"read"` + args + `}]}},` + result + `]}`
+		p, err := (SnapshotPreparation{}).Prepare(nil, []byte(raw), nil)
+		require.NoError(t, err)
+		s.ApplySnapshot(p)
+		it := s.Items[0]
+		require.Thatf(t, it.Text == "saved" && !it.Error && string(it.Arguments) == `{"path":"file"}` && string(it.Details) == `{"line":1}` && (len(s.tools) == 0) == (args != ""), "incorrect tool reconciliation: %+v, overlays=%d", it, len(s.tools))
 	}
-	wg.Wait()
-	require.That(t, len(p.base.tools) == 1 && len(p.base.toolIDs) == 1 && p.base.toolIDs[0] == "x")
 }

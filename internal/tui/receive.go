@@ -44,7 +44,7 @@ func (m *Model) receive(msg client.Message) tea.Cmd {
 		m.fail(m.tr("Invalid daemon message: ", "daemon 消息无效：") + err.Error())
 		return m.disconnected()
 	}
-	return tea.Batch(cmd, m.ensureFooter(), m.ensureSummary())
+	return cmd
 }
 
 func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
@@ -160,18 +160,7 @@ func (m *Model) event(f proto.Frame) (tea.Cmd, error) {
 			if t.snapshot.Apply(p) != nil {
 				return m.subscribe(t)
 			}
-			// Only a validated, continuous patch can vouch for an unchanged
-			// prefix. Several may arrive before the next visible frame.
-			base := t.snapshot.ItemBase
-			if p.Items != nil {
-				t.changedAt(max(0, p.Items.Start-base))
-			}
-			for _, d := range p.Deltas {
-				if d.Index >= base {
-					t.changedAt(d.Index - base)
-				}
-			}
-			t.patched = true
+			t.dirty = true
 			if modelChanged {
 				t.footer.invalidateModels()
 			}

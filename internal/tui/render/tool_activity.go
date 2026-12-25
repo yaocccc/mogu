@@ -99,7 +99,7 @@ func toolRun(items []view.Item, theme config.Theme, opts Options, width int, act
 			child.ExpandTools = true
 		}
 		// Only visible calls need JSON layout or a ticking display timer.
-		lines, children := toolLayout(it.MaterializeLayoutJSON(), theme, child, width)
+		lines, children := toolLayout(it, theme, child, width)
 		if opts.liveSecond != nil && displayLive(it.Display) {
 			*opts.liveSecond = opts.displaySecond
 		}

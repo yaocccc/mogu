@@ -1,6 +1,8 @@
 package session
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,11 +26,7 @@ func TestNextForkName(t *testing.T) {
 		{"中文名称", []string{"[1]中文名称"}, "[2]中文名称"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
-			var list []Summary
-			for _, name := range tc.names {
-				list = append(list, Summary{Name: name})
-			}
-			got, err := nextForkName(tc.source, list)
+			got, err := nextForkName(tc.source, tc.names)
 			require.Thatf(t, err == nil && got == tc.want, "got %q, %v; want %q", got, err, tc.want)
 		})
 	}
@@ -110,14 +108,46 @@ func TestCreateNumberedForkPersistsUniqueNames(t *testing.T) {
 	names := map[string]bool{}
 	for fork := range results {
 		names[fork.Name] = true
+		require.Thatf(t, readSummaryFile(t, fork.Path, "").Name == fork.Name, "name not persisted: %s", fork.Name)
 	}
 	for i := 3; i <= 5; i++ {
 		require.Thatf(t, names[fmt.Sprintf("[%d]Original", i)], "unexpected names: %v", names)
 	}
-	list, err := listSessions(filepath.Dir(path), "")
-	require.NoError(t, err)
-	for _, saved := range list {
-		delete(names, saved.Name)
+}
+
+type cancelOnNthErr struct {
+	context.Context
+	cancel context.CancelFunc
+	n      int
+}
+
+func (c *cancelOnNthErr) Err() error {
+	c.n--
+	if c.n == 0 {
+		c.cancel()
 	}
-	require.Thatf(t, len(names) == 0, "names not persisted: %v", names)
+	return c.Context.Err()
+}
+
+func TestPersistNumberedCanceled(t *testing.T) {
+	path, snapshot := forkSource(t)
+	root := t.TempDir()
+	writeSessionFixture(t, root, "proj/a", summaryFixture("/tmp", "[1]Original", "", "same project"))
+	plan, err := PrepareFork("selected", snapshot)
+	require.NoError(t, err)
+
+	// Already canceled context fails pre-write with ErrForkNotWritten + context.Canceled.
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = plan.PersistNumbered(canceled, root, path, "original", "/tmp", "Original")
+	require.That(t, errors.Is(err, ErrForkNotWritten) && errors.Is(err, context.Canceled), err)
+
+	// Mid-scan cancellation also fails pre-write without creating a child file.
+	scanBase, scanCancel := context.WithCancel(t.Context())
+	defer scanCancel()
+	_, err = plan.PersistNumbered(&cancelOnNthErr{Context: scanBase, cancel: scanCancel, n: 3}, root, path, "original", "/tmp", "Original")
+	require.That(t, errors.Is(err, ErrForkNotWritten) && errors.Is(err, context.Canceled), err)
+
+	files, err := os.ReadDir(filepath.Dir(path))
+	require.That(t, err == nil && len(files) == 1, files, err)
 }

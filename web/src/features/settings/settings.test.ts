@@ -204,4 +204,19 @@ describe('system theme', () => {
     expect(ui.ui.theme).toBe('system')
     expect(document.documentElement.dataset.palette).toBe('dark')
   })
+
+  it('does not hijack ArrowDown inside ThemePicker OS selects', async () => {
+    const { ui } = await setup()
+    ui.setTheme('system')
+    const { mount } = await import('@vue/test-utils')
+    const ThemePicker = (await import('./ThemePicker.vue')).default
+    const picker = mount(ThemePicker)
+    try {
+      await picker.get('[data-testid="system-light"]').trigger('keydown', { key: 'ArrowDown' })
+      expect(ui.ui.theme).toBe('system')
+      expect(picker.find('[data-testid="system-light"]').exists()).toBe(true)
+    } finally {
+      picker.unmount()
+    }
+  })
 })

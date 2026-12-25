@@ -151,9 +151,9 @@ events:
 		}
 	}
 
-	spans, err := r.d.ReadProjectedSpans(t.Context(), b.src.Key, []driver.Span{{}}, session.TimelinePreparation())
-	require.That(t, err == nil && len(spans) == 1 && spans[0].Err == nil, "cold read", err)
-	raw, _ := json.Marshal(spans)
+	span, err := r.d.ReadProjectedSpan(t.Context(), b.src.Key, driver.Span{}, session.TimelinePreparation())
+	require.That(t, err == nil && span.Err == nil, "cold read", err)
+	raw, _ := json.Marshal(span)
 	require.That(t, !strings.Contains(string(raw), "SYNTHETIC_PRIVATE_DIAGNOSTIC") && strings.Contains(string(raw), "MCP tool failed") && strings.Contains(string(raw), "Codex turn error"), "unsafe or missing diagnostic in cold transcript")
 	n := r.count(t, "turn/start")
 	require.That(t, n == 1, "unexpected resubmission", n)

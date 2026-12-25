@@ -39,8 +39,8 @@ var checkCode = regexp.MustCompile(`^[0-9]{6}$`)
 func runPair(ctx context.Context, args []string, out, stderr io.Writer) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
 		fmt.Fprintln(stderr, pairUsage)
-		if len(args) > 0 && (args[0] == "-h" || args[0] == "--help") {
-			return flag.ErrHelp
+		if len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help") {
+			return nil
 		}
 		return errors.New("missing pair command")
 	}
@@ -49,7 +49,9 @@ func runPair(ctx context.Context, args []string, out, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	dirFlag := flags.String("state-dir", "", "private mogu daemon state directory")
 	flags.Usage = func() { fmt.Fprintln(stderr, pairUsage) }
-	if err := flags.Parse(args[1:]); err != nil {
+	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	rest := flags.Args()

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { connection } from '@/stores/connection'
-import { activate, activeTab, sessions, tabMeta, tabTitle } from '@/stores/sessions'
+import { activate, activeTab, sessions, tabTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { Icon } from '@/ui'
@@ -17,7 +17,7 @@ const waiting = computed(() => {
   if (connection.state !== 'open') return []
   return sessions.tabs
     .filter((tab) => tab.phase === 'ready' && tab.session && tab.id !== activeTab.value?.id)
-    .map((tab) => ({ tab, count: pendingDialogs(tab.session, tabMeta(tab)?.dialogs, answered.value, now.value).length }))
+    .map((tab) => ({ tab, count: pendingDialogs(tab.session, tab.snapshot?.meta?.dialogs, answered.value, now.value).length }))
     .filter((x) => x.count > 0)
 })
 const shown = computed(() => waiting.value.slice(0, 3))

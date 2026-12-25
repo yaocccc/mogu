@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       stress:
-        description: 'Run on-demand stress and benchmark suites'
+        description: 'Run on-demand stress suites'
         required: false
         default: false
         type: boolean
@@ -48,8 +48,7 @@ jobs:
             exit 0
           fi
           range="${{ github.event.pull_request.base.sha }}...HEAD"
-          python3 -B -I tests/test-plan.py --range "$range" --no-go-list --format text | tee -a "$GITHUB_STEP_SUMMARY"
-          plan_out=$(python3 -B -I tests/test-plan.py --range "$range" --no-go-list --format github-output)
+          plan_out=$(python3 -B -I tests/test-plan.py --range "$range" --no-go-list --format github-output --summary-file "$GITHUB_STEP_SUMMARY")
           if grep -qx 'full=true' <<<"$plan_out"; then
             printf 'mode=full\ndocs=true\ngo=true\nweb=true\ne2e=true\n' >> "$GITHUB_OUTPUT"
           else
@@ -157,7 +156,7 @@ jobs:
       - name: Install Web dependencies
         working-directory: web
         run: npm ci
-      - name: Run on-demand stress and benchmark suites
+      - name: Run on-demand stress suites
         shell: bash
         run: |
           export MOGU_CHROMIUM="$(command -v google-chrome)"

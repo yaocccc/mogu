@@ -26,16 +26,6 @@ type DashboardStats struct {
 
 type ActivityTotals struct{ Sessions, Projects int }
 
-func (s *DashboardStats) TotalsForWeeks(weeks int) *ActivityTotals {
-	if weeks > 0 && weeks <= len(s.ByWeeks) {
-		return &s.ByWeeks[weeks-1]
-	}
-	if weeks == DashboardWeeks {
-		return s.ActivityTotals
-	}
-	return nil
-}
-
 type ActivityCount struct {
 	Name  string
 	Count int

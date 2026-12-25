@@ -8,50 +8,20 @@ import (
 	"github.com/yaocccc/mogu/internal/view"
 )
 
-// A plain transcript can borrow the snapshot. When placeholders need
-// presentation rows, retain only the valid prefix of our own scratch copy.
-// Neither the renderer nor a selection retains this input slice.
-type transcriptProjection struct {
-	patchPrefix       int
-	projected         []view.Item
-	leading           int // retry notice outside the snapshot index space
-	firstMarker       int
-	hasHistoryMarkers bool
-}
-
-func (p *transcriptProjection) changedAt(i int) {
-	p.patchPrefix = min(p.patchPrefix, i)
-	i += p.leading
-	if i < len(p.projected) {
-		clear(p.projected[i:])
-		p.projected = p.projected[:i]
-	}
-}
-
 // Keep protocol placeholders unmodified in the snapshot (patches address
 // those items by ID), and show a small, actionable notice in the transcript.
-func (m *Model) historyDisplayItems(t *tab) ([]view.Item, int) {
+func (m *Model) historyDisplayItems(t *tab) []view.Item {
 	m.rememberHistoryTail(t)
 	items := t.items()
-	p := &t.transcriptProjection
 	base := t.snapshot.ItemBase
 	retry := base > 0 && t.historyFailed[historyTarget{index: -base}]
-	prefix, lead := 0, 0
-	if retry {
-		lead = 1
-	}
-	if t.patched && !t.dirty && lead == p.leading {
-		prefix = min(len(items), max(p.patchPrefix, len(p.projected)-lead))
-	}
-	t.hasHistoryMarkers = t.hasHistoryMarkers && p.firstMarker < prefix
+	t.hasHistoryMarkers = false
 	var out []view.Item
-	if prefix > 0 && len(p.projected) > 0 {
-		out = p.projected[:prefix+lead]
-	} else if retry {
+	if retry {
 		out = make([]view.Item, 1, len(items)+1)
 		out[0] = view.Item{Role: "historyMarker", Text: m.tr("Scroll up to retry earlier messages", "向上滚动以重试加载更早的消息")}
 	}
-	start := len(out) - lead
+	start := 0
 	replace := func(i int, item view.Item) {
 		if out == nil {
 			out = make([]view.Item, 0, len(items))
@@ -60,7 +30,7 @@ func (m *Model) historyDisplayItems(t *tab) ([]view.Item, int) {
 		out = append(out, item)
 		start = i + 1
 	}
-	for i := prefix; i < len(items); i++ {
+	for i := range items {
 		src := &items[i]
 		if !src.ToolSummary && src.DeferredBytes == 0 {
 			continue
@@ -88,9 +58,7 @@ func (m *Model) historyDisplayItems(t *tab) ([]view.Item, int) {
 			}
 			it.ID = markerID(target.index)
 		} else if it.DeferredBytes > 0 {
-			if !t.hasHistoryMarkers {
-				t.hasHistoryMarkers, p.firstMarker = true, i
-			}
+			t.hasHistoryMarkers = true
 			if last := t.historyTail; last != nil && last.historyTarget == target {
 				replace(i, last.item)
 				continue
@@ -103,19 +71,10 @@ func (m *Model) historyDisplayItems(t *tab) ([]view.Item, int) {
 		}
 		replace(i, it)
 	}
-	p.patchPrefix, p.projected, p.leading = 0, nil, lead
 	if out != nil {
-		items = append(out, items[start:]...)
-		if t.echo == nil {
-			p.projected = items
-		}
-	} else if t.echo == nil {
-		p.patchPrefix = len(items)
+		return append(out, items[start:]...)
 	}
-	if prefix == 0 {
-		return items, 0
-	}
-	return items, prefix + lead
+	return items
 }
 
 func markerID(index int) string { return "mogu:deferred:" + strconv.Itoa(index) }
@@ -184,7 +143,7 @@ func (t *tab) resolveMarker(key string) {
 	t.renameGroup(id, it.ID)
 }
 
-func (t *tab) reconcileBlocks(items []view.Item, unchanged int) {
+func (t *tab) reconcileBlocks(items []view.Item) {
 	if a := t.anchor; a != nil {
 		t.resolveMarker(a.id)
 		t.resolveMarker(a.parent)
@@ -192,24 +151,16 @@ func (t *tab) reconcileBlocks(items []view.Item, unchanged int) {
 	for id := range t.folds {
 		t.resolveMarker(id)
 	}
-	t.joinGroups(items, unchanged)
+	t.joinGroups(items)
 }
 
 // Reconcile joins caused by visibility changes, replacement or a prepend.
-// Start at the previous run if a patch crosses its boundary.
-func (t *tab) joinGroups(items []view.Item, unchanged int) {
+func (t *tab) joinGroups(items []view.Item) {
 	if len(t.folds) == 0 && t.anchor == nil {
 		return
 	}
-	for unchanged > 0 {
-		prev := &items[unchanged-1]
-		if !render.IsTool(prev.Role) && !render.HiddenItem(prev, t.thinking) {
-			break
-		}
-		unchanged--
-	}
 	first := ""
-	for i := unchanged; i < len(items); i++ {
+	for i := range items {
 		it := &items[i]
 		if it.DeferredBytes > 0 && !deferredCard(it) {
 			first = ""

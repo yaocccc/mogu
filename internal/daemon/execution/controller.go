@@ -476,19 +476,16 @@ func (s *Session) StartRequestAdmitted(ctx context.Context, in driver.Input, rea
 	if _, err := s.begin(ctx, &s.sending, written); err != nil {
 		return driver.RequestSubmission{State: driver.RequestNotWritten}, err
 	}
+	defer closeOnce(written)
 	s.mu.Lock()
 	s.reqOp = ""
 	s.mu.Unlock()
 	signal()
 	sub, err := runner.StartRequest(ctx, in, written)
+	// Ensure StopChecked can never deadlock even if an adapter returns
+	// without closing written (on either pending or immediate paths).
+	closeOnce(written)
 	if err == nil && sub.State == driver.RequestPending && sub.Done != nil {
-		// Ensure StopChecked can never deadlock even if an adapter returns
-		// RequestPending without closing written.
-		select {
-		case <-written:
-		default:
-			close(written)
-		}
 		req := &activeRequest{op: op, exit: make(chan struct{}), published: make(chan struct{})}
 		wrapped := make(chan driver.RequestOutcome, 1)
 		s.mu.Lock()
@@ -568,6 +565,7 @@ func (s *Session) SendAdmitted(ctx context.Context, in driver.Input, ready chan<
 	}
 	signal()
 	defer s.end(&s.sending)
+	defer closeOnce(written)
 	var r driver.Receipt
 	var err error
 	if ok {
@@ -611,10 +609,22 @@ func (s *Session) Compact(ctx context.Context, instructions string) error {
 		return err
 	}
 	defer s.end(&s.sending)
+	defer closeOnce(written)
 	if !ok {
 		return driver.ErrUnavailable
 	}
 	return c.CompactWritten(ctx, instructions, written)
+}
+
+func closeOnce(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
 }
 
 // Stop requests interruption. A successful Stop does not release ownership.

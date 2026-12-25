@@ -24,7 +24,6 @@ def schedule(names, slots, cache):
     # Seed the cold run with the outliers. Other tests initially share a
     # package average; even a rounded 0.00s costs something to run.
     seconds = {
-        'TestNativeHandoffCrashReplay': 11 if 'race' in cache.name else 6.4,
         'TestPiControllerScenarios': 10.5 if 'race' in cache.name else 8.6,
         'TestPiVisibleOwnerMutation': 8.3 if 'race' in cache.name else 4.9,
         'TestMultiBackendRichJourneyTrace': 6.0 if 'race' in cache.name else 4.4,

@@ -7,7 +7,6 @@ package view
 
 import (
 	"encoding/json"
-	"slices"
 	"time"
 )
 
@@ -134,72 +133,4 @@ type Item struct {
 	Running      bool `json:"running,omitempty"`
 	Error        bool `json:"error,omitempty"`
 	HasResult    bool `json:"hasResult,omitempty"`
-
-	// Frozen payload versions let renderers key caches without copying or
-	// re-hashing large JSON on every layout. They are never serialized.
-	layoutArgs, layoutDetails *string
-}
-
-// Freeze records the current JSON payloads as immutable layout versions. Call
-// it once after an Item is decoded or replaced; the RawMessages must not be
-// mutated afterwards.
-func (i *Item) Freeze() {
-	i.layoutArgs, i.layoutDetails = freezeJSON(i.Arguments), freezeJSON(i.Details)
-}
-
-func freezeJSON(raw json.RawMessage) *string {
-	if len(raw) == 0 {
-		return nil
-	}
-	s := string(raw)
-	return &s
-}
-
-// LayoutSnapshot returns a copy safe to hand to a background layout job. Frozen
-// payloads are shared by reference; unfrozen ones are cloned. Display is
-// immutable from decode onward: its pointer is also its layout version.
-func (i Item) LayoutSnapshot() Item {
-	if i.layoutArgs != nil {
-		i.Arguments = nil
-	} else {
-		i.Arguments = slices.Clone(i.Arguments)
-	}
-	if i.layoutDetails != nil {
-		i.Details = nil
-	} else {
-		i.Details = slices.Clone(i.Details)
-	}
-	i.Images = slices.Clone(i.Images)
-	if i.Compaction != nil {
-		metrics := *i.Compaction
-		i.Compaction = &metrics
-	}
-	return i
-}
-
-// LayoutJSONKeys shares the same frozen keys between live and background
-// layouts. Only unfrozen items need a byte comparison with the previous key.
-func (i Item) LayoutJSONKeys(prevArgs, prevDetails string) (string, string) {
-	key := func(raw json.RawMessage, frozen *string, previous string) string {
-		if frozen != nil {
-			return *frozen
-		}
-		if string(raw) == previous {
-			return previous
-		}
-		return string(raw)
-	}
-	return key(i.Arguments, i.layoutArgs, prevArgs), key(i.Details, i.layoutDetails, prevDetails)
-}
-
-// MaterializeLayoutJSON thaws the frozen fields of a layout snapshot so a
-// renderer may read (or retain) the bytes without touching the live Item.
-func (i Item) MaterializeLayoutJSON() Item {
-	if i.Arguments == nil && i.layoutArgs != nil {
-		i.Arguments = json.RawMessage(*i.layoutArgs)
-	}
-	if i.Details == nil && i.layoutDetails != nil {
-		i.Details = json.RawMessage(*i.layoutDetails)
-	}
-	return i
 }

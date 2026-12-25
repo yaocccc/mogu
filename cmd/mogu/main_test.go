@@ -11,10 +11,10 @@ import (
 	"testing"
 
 	"github.com/yaocccc/mogu/internal/proto"
-	"github.com/yaocccc/mogu/internal/secure/securetest"
-	"github.com/yaocccc/mogu/internal/version"
-
 	"github.com/yaocccc/mogu/internal/require"
+	"github.com/yaocccc/mogu/internal/secure/securetest"
+	"github.com/yaocccc/mogu/internal/tui/config"
+	"github.com/yaocccc/mogu/internal/version"
 )
 
 func TestVersionWithoutHomeOrDaemon(t *testing.T) {
@@ -76,4 +76,29 @@ func TestUnavailableFailsBeforeTerminal(t *testing.T) {
 	// A saved preference wins over the locale.
 	require.NoError(t, os.WriteFile(filepath.Join(state, "tui.json"), []byte(`{"language":"zh"}`), 0600))
 	expect("请先在另一个终端启动 mogud")
+}
+
+func TestFallbackNoticeTranslatesErrNotRunning(t *testing.T) {
+	t.Setenv(proto.EnvURL, "")
+	t.Setenv(proto.EnvToken, "")
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_MESSAGES", "")
+	state := t.TempDir()
+	t.Setenv(proto.EnvStateDir, state)
+	// Remembered remote daemon without saved pairing falls back to local discovery.
+	require.NoError(t, config.SaveLastDaemon("wss://offline.example/ws", false))
+
+	t.Setenv("LANG", "zh_CN.UTF-8")
+	var out bytes.Buffer
+	err := run(nil, &out, &out)
+	require.Thatf(t, err != nil &&
+		strings.Contains(err.Error(), "无法恢复上次连接的 daemon") &&
+		strings.Contains(err.Error(), "请先在另一个终端启动 mogud") &&
+		!strings.Contains(err.Error(), "mogud is not running"), "zh fallback err: %v", err)
+
+	t.Setenv("LANG", "en_US.UTF-8")
+	err = run(nil, &out, &out)
+	require.Thatf(t, err != nil &&
+		strings.Contains(err.Error(), "Could not restore the last daemon") &&
+		strings.Contains(err.Error(), "start mogud in another terminal first"), "en fallback err: %v", err)
 }
