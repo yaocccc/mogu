@@ -104,11 +104,15 @@ type Responder interface {
 
 // SteerAction requests the daemon to deliver Text into TurnID through its
 // normal ledgered in-turn steer pipeline when a non-blocking dialog submits
-// its final answer. Finish must be called once: consumed=true retires the
-// adapter occurrence; consumed=false leaves it pending for manual retry.
+// its final answer. Retry carries an optional refreshed dialog snapshot (for
+// example, preserving a single-question draft) when the submission is
+// definitely not written and restored for manual retry. Finish must be called
+// once: consumed=true retires the adapter occurrence; consumed=false leaves it
+// pending for manual retry.
 type SteerAction struct {
 	TurnID string
 	Text   string
+	Retry  *Dialog
 	Finish func(consumed bool)
 }
 

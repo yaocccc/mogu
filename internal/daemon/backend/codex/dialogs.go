@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/native"
@@ -192,8 +193,12 @@ func (b *binding) resolved(nativeID json.RawMessage) bool {
 	}
 	return b.endDialog(id, found)
 }
-func (b *binding) openAsyncQuestion(turn, itemID string, raw []asyncQuestion) bool {
-	spec, err := parseAsyncQuestions(raw)
+func (b *binding) openAsyncQuestion(turn, itemID string, raw json.RawMessage) bool {
+	var qs []asyncQuestion
+	if json.Unmarshal(raw, &qs) != nil {
+		return true
+	}
+	spec, err := parseAsyncQuestions(qs)
 	if err != nil {
 		return true
 	}
@@ -306,35 +311,52 @@ func (b *binding) answerAsyncUserInput(ctx context.Context, a driver.Answer, d *
 		b.mu.Unlock()
 		return nil, nil
 	}
+	var draftForm *questionnaire.Form
+	var retryDlg *driver.Dialog
+	if len(d.spec.items) == 1 && len(answers) == 1 && len(answers[0]) > 0 {
+		cur := d.form.Current().Dialog
+		freeText := cur != nil && cur.Questionnaire == nil && cur.Method == "input"
+		draftForm = d.spec.newFormWithDraft(answers[0])
+		retryDlg = draftForm.Prompt(a.ID, d.turn, d.item, "", 0, freeText).Dialog
+	}
 	if b.sending || len(b.dialogs) > 0 {
+		if draftForm != nil {
+			d.form = draftForm
+		}
 		b.mu.Unlock()
-		return nil, errors.Join(driver.ErrAnswerNotWritten, driver.ErrBusy)
+		return &driver.SteerAction{Retry: retryDlg}, errors.Join(driver.ErrAnswerNotWritten, driver.ErrBusy)
 	}
 	token := a.ID
 	turn, item := d.turn, d.item
 	text := d.spec.formatAnswers(answers)
 	d.submitting = true
 	b.mu.Unlock()
+	var finishOnce sync.Once
 	finish := func(consumed bool) {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if b.asyncDialogs[token] != d {
-			return
-		}
-		if !consumed {
-			d.submitting = false
-			return
-		}
-		delete(b.asyncDialogs, token)
-		d.id = ""
-		b.queueDialogEventsLocked(driver.Event{
-			Kind:   driver.ApprovalEnded,
-			TurnID: turn,
-			ItemID: item,
-			Dialog: &driver.Dialog{ID: token},
+		finishOnce.Do(func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			if b.asyncDialogs[token] != d {
+				return
+			}
+			if !consumed {
+				d.submitting = false
+				if draftForm != nil {
+					d.form = draftForm
+				}
+				return
+			}
+			delete(b.asyncDialogs, token)
+			d.id = ""
+			b.queueDialogEventsLocked(driver.Event{
+				Kind:   driver.ApprovalEnded,
+				TurnID: turn,
+				ItemID: item,
+				Dialog: &driver.Dialog{ID: token},
+			})
 		})
 	}
-	return &driver.SteerAction{TurnID: turn, Text: text, Finish: finish}, nil
+	return &driver.SteerAction{TurnID: turn, Text: text, Retry: retryDlg, Finish: finish}, nil
 }
 
 func (b *binding) answerApproval(ctx context.Context, a driver.Answer, d *pendingDialog) error {

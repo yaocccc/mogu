@@ -72,6 +72,14 @@ func (a *asyncInputSpec) newForm() *questionnaire.Form {
 	return questionnaire.NewForm(a.items, a.validateAnswers)
 }
 
+func (a *asyncInputSpec) newFormWithDraft(draft []string) *questionnaire.Form {
+	items := slices.Clone(a.items)
+	if len(items) == 1 && len(draft) > 0 {
+		items[0].Default = slices.Clone(draft)
+	}
+	return questionnaire.NewForm(items, a.validateAnswers)
+}
+
 func (a *asyncInputSpec) validateAnswers(answers [][]string) error {
 	if len(answers) != len(a.titles) {
 		return fmt.Errorf("expected %d answers", len(a.titles))

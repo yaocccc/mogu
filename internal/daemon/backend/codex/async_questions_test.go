@@ -73,6 +73,65 @@ func TestCodexAsyncQuestionsParsingAndDedup(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("malformed questions json never terminates event pump", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			thread   string
+			delivery string
+			rawQs    string
+		}{
+			"options_as_objects": {
+				thread:   "thread",
+				delivery: `"async"`,
+				rawQs:    `[{"title":"x","options":[{"label":"one"}]}]`,
+			},
+			"questions_as_string": {
+				thread:   "thread",
+				delivery: `"async"`,
+				rawQs:    `"not-an-array"`,
+			},
+			"other_thread_malformed": {
+				thread:   "other-thread",
+				delivery: `"async"`,
+				rawQs:    `[{"title":"x","options":[{"label":"one"}]}]`,
+			},
+			"non_async_malformed": {
+				thread:   "thread",
+				delivery: `""`,
+				rawQs:    `[{"title":"x","options":[{"label":"one"}]}]`,
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				b := binding{
+					src:        driver.Source{Epoch: 1, Key: driver.NativeKey{Kind: "codex", Namespace: "test", ID: "thread"}},
+					active:     "turn",
+					events:     make(chan driver.Event, 8),
+					items:      map[string]streamItem{},
+					dialogWake: make(chan struct{}, 1),
+				}
+				body := json.RawMessage(`{"threadId":"` + tc.thread + `","turnId":"turn","item":{"type":"agentMessage","id":"call_mal","delivery":` + tc.delivery + `,"phase":"final_answer","text":"still alive","questions":` + tc.rawQs + `}}`)
+				require.That(t, b.event(rpc.Event{Method: "item/started", Params: body}), "item/started must not kill pump")
+				require.That(t, b.event(rpc.Event{Method: "item/completed", Params: body}), "item/completed must not kill pump")
+				if tc.thread == "thread" {
+					require.That(t, len(b.events) == 2, "expected only two MessageUpdated events, got", len(b.events))
+					ev1, ev2 := <-b.events, <-b.events
+					require.That(t, ev1.Kind == driver.MessageUpdated && ev2.Kind == driver.MessageUpdated && ev2.Text == "still alive", ev1, ev2)
+				} else {
+					require.That(t, len(b.events) == 0, "other thread must not emit events")
+				}
+
+				// Pump remains healthy: a subsequent valid async questionnaire opens exactly once.
+				good := json.RawMessage(`{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","id":"call_ok","delivery":"async","phase":"final_answer","text":"Pick one","questions":[{"title":"Pick one","options":["A","B"]}]}}`)
+				require.That(t, b.event(rpc.Event{Method: "item/started", Params: good}), "valid started")
+				<-b.events
+				require.That(t, b.event(rpc.Event{Method: "item/completed", Params: good}), "valid completed")
+				require.That(t, len(b.events) == 2, "expected MessageUpdated + single ApprovalRequested")
+				<-b.events
+				ask := <-b.events
+				require.That(t, ask.Kind == driver.ApprovalRequested && ask.ItemID == "call_ok", ask)
+			})
+		}
+	})
 }
 
 func TestCodexAsyncQuestionSingleMultiCancelAndNonBlocking(t *testing.T) {
@@ -330,18 +389,24 @@ func TestCodexAsyncQuestionSingleMultiCancelAndNonBlocking(t *testing.T) {
 			}
 		}
 		aAsync := keyFor(asyncEv)
-		aAsync.Answer = &view.QuestionAnswer{Choices: []string{"PostgreSQL"}}
-		_, err = b.AnswerAction(t.Context(), aAsync)
+		aAsync.Answer = &view.QuestionAnswer{Custom: []string{"DuckDB"}}
+		act, err := b.AnswerAction(t.Context(), aAsync)
 		require.That(t, errors.Is(err, driver.ErrAnswerNotWritten) && errors.Is(err, driver.ErrBusy), err)
+		require.That(t, act != nil && act.Retry != nil && act.Retry.Questionnaire != nil &&
+			act.Retry.Questionnaire.Questions[0].Answer != nil &&
+			slices.Equal(act.Retry.Questionnaire.Questions[0].Answer.Custom, []string{"DuckDB"}), act)
 
-		// Approve blocking command; async form remains intact and submittable afterward.
+		// Approve blocking command; async form remains intact and submittable afterward (can edit draft too).
 		aCmd := keyFor(cmdEv)
 		aCmd.Confirmed = new(true)
 		require.NoError(t, b.Answer(t.Context(), aCmd))
 		checkEnded(t, b, cmdEv)
 
-		act, err := b.AnswerAction(t.Context(), aAsync)
+		aAsync.Answer = &view.QuestionAnswer{Choices: []string{"PostgreSQL"}}
+		act, err = b.AnswerAction(t.Context(), aAsync)
 		require.That(t, err == nil && act != nil && act.Text == "> Which database?\n\nPostgreSQL", act, err)
+		// Calling Finish(true) twice must be idempotent and emit ApprovalEnded only once.
+		act.Finish(true)
 		act.Finish(true)
 		checkEnded(t, b, asyncEv)
 		require.NoError(t, b.Stop(t.Context()))

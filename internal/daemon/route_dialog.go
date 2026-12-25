@@ -1,13 +1,19 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
+	"database/sql"
+	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 	"github.com/yaocccc/mogu/internal/daemon/execution"
+	"github.com/yaocccc/mogu/internal/maputil"
 	"github.com/yaocccc/mogu/internal/proto"
 )
 
@@ -15,14 +21,16 @@ import (
 // for one session actor.
 type routeTrust struct {
 	trustDir     trustDirectory
-	trustPending int // explicit approvals still in flight
-	declining    int // bounded fallback native cancellations
+	trustPending int               // explicit approvals still in flight
+	declining    int               // bounded fallback native cancellations
+	steerOp      map[string]string // adapter dialog key ID -> active/next steer operation ID
 }
 
 func (h *handle) routeDialogEvent(w *execution.Session, ev driver.Event) {
 	r, action := h.interaction.receive(w, ev, h.routes.activeRequestOp(w), h.dialogTrust)
 	switch action {
 	case dialogWithdraw:
+		delete(h.routes.steerOp, r.key.ID)
 		h.publish()
 		h.pumpRoute()
 	case dialogDecline:
@@ -121,6 +129,7 @@ func (h *handle) dropRouteDialogs(w *execution.Session) {
 	if h.routes.writer == w {
 		h.routes.trustPending = 0
 		h.routes.trustDir = trustDirectory{}
+		clear(h.routes.steerOp)
 	}
 	if h.interaction.drop(w) {
 		h.publish()
@@ -206,6 +215,10 @@ func (h *handle) submitRouteAnswerFor(p *peer, r *routeDialog, a driver.Answer, 
 				return
 			}
 		}
+		if errors.Is(err, driver.ErrAnswerNotWritten) && action != nil && action.Retry != nil &&
+			h.routes.writer == r.writer && h.interaction.lookup(id) == r && r.phase == dialogClaimed {
+			applyDialogRetry(r, action.Retry)
+		}
 		if grant {
 			if h.routes.writer != r.writer || h.routes.releasing(r.writer) || h.routes.trustDir.path != r.view.TrustDirectory {
 				if h.routes.writer == r.writer && h.routes.trustDir.path == r.view.TrustDirectory && h.routes.trustPending > 0 {
@@ -269,57 +282,169 @@ func (h *handle) finishDialogResolve(r *routeDialog, id string, grant bool, err 
 	}
 }
 
+func applyDialogRetry(r *routeDialog, d *driver.Dialog) {
+	if r == nil || d == nil || !representable(d) {
+		return
+	}
+	r.internal = d.Internal
+	r.question = d.Question
+	r.view.Method = d.Method
+	r.view.Title = d.Title
+	r.view.Message = d.Message
+	r.view.Options = slices.Clone(d.Options)
+	r.view.Questionnaire = d.Questionnaire
+	r.view.Placeholder = d.Placeholder
+	r.view.Prefill = d.Prefill
+	r.view.TimeoutMS = d.TimeoutMS
+	r.view.Raw = slices.Clone(d.Display)
+}
+
+// dialogTurnAlive reports whether the dialog's original writer, epoch, claimed
+// occurrence and native turn are still live (as opposed to merely blocked by a
+// temporary fence such as stopping, sending, closeProbing or ledger debt).
+func (h *handle) dialogTurnAlive(r *routeDialog, id, turnID string) bool {
+	if h.routes.writer != r.writer || h.routes.epoch != r.key.Source.Epoch || h.routes.releasing(r.writer) {
+		return false
+	}
+	if h.interaction.lookup(id) != r || r.phase != dialogClaimed {
+		return false
+	}
+	if turnID == "" || turnID != r.key.TurnID {
+		return false
+	}
+	if _, ended := h.routes.earlyEnd[turnID]; ended {
+		return false
+	}
+	return len(h.routes.turns[turnID]) > 0 || h.routes.acceptedFor(r.writer, turnID)
+}
+
+func (h *handle) dialogSteerOpID(keyID string) string {
+	if id := h.routes.steerOp[keyID]; id != "" {
+		return id
+	}
+	id := "dialog:" + keyID
+	maputil.Put(&h.routes.steerOp, keyID, id)
+	return id
+}
+
 // handleDialogSteer routes a non-blocking dialog's final answer through the
 // normal ledgered steer pipeline pinned to the dialog's original turn.
 func (h *handle) handleDialogSteer(p *peer, r *routeDialog, id string, action *driver.SteerAction, reply func(error)) {
+	finished := false
 	finish := func(consumed bool) {
+		if finished {
+			return
+		}
+		finished = true
 		if action.Finish != nil {
 			action.Finish(consumed)
 		}
 	}
-	sameWriter := h.routes.writer == r.writer && h.routes.epoch == r.key.Source.Epoch
-	pending := sameWriter && h.interaction.lookup(id) == r && r.phase == dialogClaimed
-	if !pending || p == nil || action.TurnID == "" || action.TurnID != r.key.TurnID || strings.TrimSpace(action.Text) == "" {
+	accept := func() {
 		finish(true)
-		h.finishDialogResolve(r, id, false, driver.ErrNotFound, reply)
-		return
+		delete(h.routes.steerOp, r.key.ID)
+		if _, pending := h.interaction.resolve(r, id, h.routes.writer == r.writer, nil, time.Now()); pending {
+			h.publish()
+			h.pumpRoute()
+		}
+		reply(nil)
 	}
-	if h.steerTurn() != action.TurnID {
+	retire := func(rpcErr error) {
 		finish(true)
-		h.finishDialogResolve(r, id, false, driver.ErrNotFound, reply)
-		return
+		delete(h.routes.steerOp, r.key.ID)
+		if _, pending := h.interaction.resolve(r, id, h.routes.writer == r.writer, driver.ErrNotFound, time.Now()); pending {
+			h.publish()
+			h.pumpRoute()
+		}
+		reply(rpcErr)
 	}
-	if h.routes.sending != nil || h.routes.hasDebt() || h.routes.mutating() || !validExecutionCWD(h.state.Cwd) {
+	retryManual := func(reason string, rotateOp bool) {
+		now := time.Now()
+		if !h.dialogTurnAlive(r, id, action.TurnID) || r.expired(now) {
+			retire(errDialogNotPending)
+			return
+		}
+		if rotateOp {
+			maputil.Put(&h.routes.steerOp, r.key.ID, "dialog:"+r.key.ID+":"+rand.Text())
+		}
 		finish(false)
-		h.finishDialogResolve(r, id, false, driver.ErrAnswerNotWritten, reply)
+		applyDialogRetry(r, action.Retry)
+		result, pending := h.interaction.resolve(r, id, true, driver.ErrAnswerNotWritten, now)
+		switch result {
+		case dialogRetry:
+			h.promptRouteDialog(r)
+			reply(logicalUnavailable(cmp.Or(reason, "answer_not_written")))
+		case dialogExpired:
+			delete(h.routes.steerOp, r.key.ID)
+			h.declineRouteDialog(r.writer, r.key)
+			reply(errDialogNotPending)
+		default:
+			if pending {
+				h.publish()
+			}
+			delete(h.routes.steerOp, r.key.ID)
+			reply(errDialogNotPending)
+		}
+	}
+	uncertainErr := problem(proto.CodeUnknown, "answer outcome uncertain; not retried")
+
+	if !h.dialogTurnAlive(r, id, action.TurnID) || p == nil || strings.TrimSpace(action.Text) == "" {
+		retire(errDialogNotPending)
+		return
+	}
+	if h.steerTurn() != action.TurnID || h.routes.sending != nil || h.routes.hasDebt() || h.routes.mutating() || !validExecutionCWD(h.state.Cwd) {
+		retryManual("", false)
 		return
 	}
 	member, err := h.routeMember(p)
 	if err != nil {
-		finish(false)
-		h.finishDialogResolve(r, id, false, driver.ErrAnswerNotWritten, reply)
+		retryManual("", false)
 		return
 	}
 	inst, err := h.s.backends.Writer(member.Instance)
 	if err != nil || !inst.Capabilities.Steer {
-		finish(true)
-		h.finishDialogResolve(r, id, false, driver.ErrNotFound, reply)
+		retire(errDialogNotPending)
 		return
 	}
 	route, err := h.resolveRoute(p.ctx, h.routes.active, h.routes.activeThinking)
 	if err != nil || member.Instance != route.BackendID {
-		finish(false)
-		h.finishDialogResolve(r, id, false, driver.ErrAnswerNotWritten, reply)
+		retryManual("", false)
 		return
 	}
 	v := proto.SubmitParams{
-		OperationID: "dialog:" + r.key.ID,
+		OperationID: h.dialogSteerOpID(r.key.ID),
 		Text:        action.Text,
 		RouteID:     h.routes.active,
 		Thinking:    h.routes.activeThinking,
 		Intent:      "steer",
 	}
 	raw := marshal(v)
+	settle := func(st proto.OperationStatus, ok bool, err error) {
+		// Native receipt proves acceptance into action.TurnID even if the turn
+		// settled as completed, failed, or interrupted before the steer ACK.
+		accepted := ok && st.NativeReceipt != "" && st.NativeReceipt == action.TurnID &&
+			(st.State == "accepted" || st.State == "completed" || st.State == "failed")
+		if err != nil {
+			if accepted {
+				accept()
+				return
+			}
+			retire(uncertainErr)
+			return
+		}
+		if accepted {
+			accept()
+			return
+		}
+		if ok && st.State == "failed" && st.NativeReceipt == "" {
+			retryManual(st.Reason, true)
+			return
+		}
+		// Non-terminal or unknown states (registered, queued, send_attempting,
+		// unknown) lack native acceptance evidence and must never report
+		// success or reopen as a normal manual retry.
+		retire(uncertainErr)
+	}
 	j := &routeInput{
 		sender: p,
 		v:      v,
@@ -335,40 +460,25 @@ func (h *handle) handleDialogSteer(p *peer, r *routeDialog, id string, action *d
 			Kind:      "submit",
 		},
 		reply: func(res any, err error) {
-			if err != nil {
-				reply(routeError(err))
-				return
-			}
-			if st, ok := res.(proto.OperationStatus); ok {
-				switch st.State {
-				case "accepted", "completed":
-					reply(nil)
-					return
-				case "unknown":
-					reply(problem(proto.CodeUnknown, "answer outcome uncertain; not retried"))
-					return
-				case "failed":
-					if h.steerTurn() != action.TurnID {
-						reply(errDialogNotPending)
-						return
-					}
-					if st.Reason != "" {
-						reply(logicalUnavailable(st.Reason))
-						return
-					}
-					reply(errDialogNotPending)
-					return
-				}
-			}
-			reply(nil)
+			st, ok := res.(proto.OperationStatus)
+			settle(st, ok, err)
 		},
 	}
 	if err := h.registerInput(p.ctx, j, raw); err != nil {
-		finish(false)
-		h.finishDialogResolve(r, id, false, driver.ErrAnswerNotWritten, reply)
+		row, readErr := h.s.index.LookupSubmission(h.s.ctx, j.op, raw)
+		if errors.Is(readErr, sql.ErrNoRows) {
+			reason := ""
+			if errors.Is(err, catalog.ErrUnresolved) {
+				reason = "reconciliation_required"
+			}
+			retryManual(reason, false)
+			return
+		}
+		if readErr == nil {
+			settle(statusOf(row), true, nil)
+			return
+		}
+		retire(uncertainErr)
 		return
 	}
-	finish(true)
-	h.interaction.resolve(r, id, h.routes.writer == r.writer, nil, time.Now())
-	h.publish()
 }

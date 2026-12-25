@@ -44,7 +44,7 @@ type notification struct {
 		Content, Arguments                            json.RawMessage
 		EnvironmentID                                 *string
 		Changes                                       []fileChange
-		Questions                                     []asyncQuestion
+		Questions                                     json.RawMessage
 	}
 	Status             struct{ Type string }
 	WillRetry          *bool

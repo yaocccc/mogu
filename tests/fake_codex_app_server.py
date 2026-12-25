@@ -482,6 +482,12 @@ def handle(frame):
             note('thread/status/changed', threadId='child', status=dict(type='active'))
         return ack(i, thread=dict(id='child', status=dict(type=conf['childStatus'])))
     if m == 'model/list':
+        if (reqs := conf.get('askOnModelList')) and not pending:
+            for file in DB.glob('*.json'):
+                t = read(file.stem)
+                if t['turns'] and t['turns'][-1].get('status') == 'inProgress':
+                    ask(t, t['turns'][-1], reqs)
+                    break
         if delay := conf.get('modelListDelay'):
             time.sleep(delay)
         return ack(i, **page([r for r in models() if r['model'] != conf.get('removedModel')], p))
@@ -828,7 +834,7 @@ def handle(frame):
         if n := conf.get('preAckProgress'):
             live_progress(t, turn, n, True)
         if conf.get('completeBeforeSteerAck'):
-            finish(t, turn)
+            finish(t, turn, conf.get('completeBeforeSteerAckStatus', 'completed'))
             if conf.get('holdSteerAck'):
                 # The event reader confirms the terminal turn via thread/read
                 # before publishing it. Keep serving reads while withholding ACK.
@@ -850,6 +856,16 @@ def handle(frame):
         return reject(i, code)
     if m == 'turn/interrupt' and turn.get('status') == 'inProgress' and p['turnId'] == turn['id']:
         count('turn/interrupt', tid, turn['id'])
+        if conf.get('holdInterrupt'):
+            def delayed_interrupt():
+                wait_for_release('release-interrupt', 8, 0.01)
+                if cfg().get('failInterrupt'):
+                    reject(i)
+                    return
+                ack(i)
+                finish(t, turn, 'interrupted')
+            threading.Thread(target=delayed_interrupt, daemon=True).start()
+            return
         if n := conf.get('preAckProgress'):
             live_progress(t, turn, n, True)
         ack(i)
