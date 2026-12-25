@@ -35,10 +35,9 @@ type Driver struct {
 
 	toolHookEnabled bool
 
-	modelsMu       sync.Mutex
+	modelsGate     chan struct{}
 	cachedModels   []driver.RouteModel
 	cachedModelsAt time.Time
-	modelsFlight   *modelsFlight
 
 	writersMu sync.Mutex
 	writers   map[string]bool
@@ -57,11 +56,12 @@ func New(cfg Config) (*Driver, error) {
 		return nil, err
 	}
 	d := &Driver{
-		bin:     cmp.Or(cfg.Bin, "agy"),
-		args:    args,
-		store:   store.New(scope),
-		writers: map[string]bool{},
-		fenced:  map[string]bool{},
+		bin:        cmp.Or(cfg.Bin, "agy"),
+		args:       args,
+		store:      store.New(scope),
+		modelsGate: make(chan struct{}, 1),
+		writers:    map[string]bool{},
+		fenced:     map[string]bool{},
 	}
 	geminiDir, _ := d.acpStorageArgs()
 	d.toolHookEnabled = detectToolHook(geminiDir)

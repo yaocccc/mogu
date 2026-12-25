@@ -139,13 +139,11 @@ type client struct {
 	in  *os.File
 	out *os.File
 
-	gate     chan struct{}
-	events   chan rpcEvent
-	done     chan struct{}
-	discard  chan struct{}
-	reaped   chan struct{}
-	readDone chan struct{}
-	pumpDone chan struct{}
+	gate    chan struct{}
+	events  chan rpcEvent
+	done    chan struct{}
+	discard chan struct{}
+	reaped  chan struct{}
 
 	mu            sync.Mutex
 	next          uint64
@@ -163,11 +161,11 @@ type client struct {
 	caps        agentCaps
 	authMethods []string
 
-	closeOnce   sync.Once
-	stopOnce    sync.Once
-	discardOnce sync.Once
-	killOnce    sync.Once
-	cleanupErr  error
+	closeOnce  sync.Once
+	stopOnce   sync.Once
+	killOnce   sync.Once
+	cleanupErr error
+	wg         sync.WaitGroup
 }
 
 func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
@@ -175,8 +173,7 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 		return nil, err
 	}
 	args := []string{"acp"}
-	hasDisableTelemetry := slices.Contains(cfg.ExtraArgs, "--disable-telemetry")
-	if !hasDisableTelemetry {
+	if !slices.Contains(cfg.ExtraArgs, "--disable-telemetry") {
 		args = append(args, "--disable-telemetry")
 	}
 	if cfg.GeminiDir != "" {
@@ -226,16 +223,14 @@ func startClient(ctx context.Context, cfg clientConfig) (*client, error) {
 		done:     make(chan struct{}),
 		discard:  make(chan struct{}),
 		reaped:   make(chan struct{}),
-		readDone: make(chan struct{}),
-		pumpDone: make(chan struct{}),
 		pending:  map[uint64]chan rpcResponse{},
 		requests: map[string]*rpcRequest{},
 		wake:     make(chan struct{}, 1),
 	}
 	c.gate <- struct{}{}
 
-	go func() { defer close(c.readDone); c.readLoop() }()
-	go func() { defer close(c.pumpDone); c.pumpLoop() }()
+	c.wg.Go(c.readLoop)
+	c.wg.Go(c.pumpLoop)
 	go c.reap()
 
 	// Negotiate ACP v1 with strict client capabilities (no host fs/terminal callbacks).
@@ -373,11 +368,9 @@ func (c *client) reap() {
 
 func (c *client) Close() error {
 	c.closeOnce.Do(func() {
-		c.discardOnce.Do(func() {
-			if c.discard != nil {
-				close(c.discard)
-			}
-		})
+		if c.discard != nil {
+			close(c.discard)
+		}
 		c.stop(errClientClosed)
 		if c.reaped != nil {
 			select {
@@ -386,12 +379,7 @@ func (c *client) Close() error {
 				c.cleanupErr = errors.Join(c.cleanupErr, procutil.ErrCleanup)
 			}
 		}
-		if c.pumpDone != nil {
-			<-c.pumpDone
-		}
-		if c.readDone != nil {
-			<-c.readDone
-		}
+		c.wg.Wait()
 	})
 	return c.cleanupErr
 }
@@ -742,11 +730,7 @@ func (c *client) pumpLoop() {
 			}
 			c.mu.Lock()
 		}
-		if c.stopped && c.err != errClientClosed {
-			c.mu.Unlock()
-			return
-		}
-		if c.queueLenLocked() == 0 {
+		if (c.stopped && c.err != errClientClosed) || c.queueLenLocked() == 0 {
 			c.mu.Unlock()
 			return
 		}

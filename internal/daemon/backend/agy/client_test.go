@@ -11,20 +11,20 @@ import (
 	"time"
 )
 
-func TestClientNaturalExitDrainsTailReplyAndEvents(t *testing.T) {
+func startTailExitClient(t *testing.T, count int) *client {
+	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-tail")
 	script := `#!/usr/bin/env python3
 import json, os, sys
 for line in sys.stdin:
     msg = json.loads(line)
-    m = msg.get("method", "")
-    i = msg.get("id")
+    m, i = msg.get("method", ""), msg.get("id")
     if m == "initialize":
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":i,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}}) + "\n")
         sys.stdout.flush()
-    elif m == "tail/exit":
-        for k in range(40):
+    elif m == "burst/exit":
+        for k in range(` + strconv.Itoa(count) + `):
             sys.stdout.write(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":f"chunk-{k}"}}}}) + "\n")
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":i,"result":{"stopReason":"end_turn"}}) + "\n")
         sys.stdout.flush()
@@ -37,6 +37,25 @@ for line in sys.stdin:
 	if err != nil {
 		t.Fatalf("startClient: %v", err)
 	}
+	return c
+}
+
+func newQueueClient(eventBuf int) *client {
+	c := &client{
+		done:     make(chan struct{}),
+		discard:  make(chan struct{}),
+		wake:     make(chan struct{}, 1),
+		pending:  map[uint64]chan rpcResponse{},
+		requests: map[string]*rpcRequest{},
+	}
+	if eventBuf > 0 {
+		c.events = make(chan rpcEvent, eventBuf)
+	}
+	return c
+}
+
+func TestClientNaturalExitDrainsTailReplyAndEvents(t *testing.T) {
+	c := startTailExitClient(t, 40)
 	defer c.Close()
 
 	// Do NOT read c.Events() until after the child writes 40 tail notifications,
@@ -44,9 +63,9 @@ for line in sys.stdin:
 	var res struct {
 		StopReason string `json:"stopReason"`
 	}
-	st, afterSeq, err := c.CallSeq(t.Context(), "tail/exit", nil, &res)
+	st, afterSeq, err := c.CallSeq(t.Context(), "burst/exit", nil, &res)
 	if err != nil || st != writeComplete || res.StopReason != "end_turn" || afterSeq != 40 {
-		t.Fatalf("CallSeq(tail/exit): st=%v seq=%d res=%+v err=%v", st, afterSeq, res, err)
+		t.Fatalf("CallSeq(burst/exit): st=%v seq=%d res=%+v err=%v", st, afterSeq, res, err)
 	}
 	select {
 	case <-c.reaped:
@@ -76,31 +95,7 @@ for line in sys.stdin:
 }
 
 func TestClientExplicitCloseDiscardsUnreadTail(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "fake-discard")
-	script := `#!/usr/bin/env python3
-import json, os, sys
-for line in sys.stdin:
-    msg = json.loads(line)
-    m = msg.get("method", "")
-    i = msg.get("id")
-    if m == "initialize":
-        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":i,"result":{"protocolVersion":1}}) + "\n")
-        sys.stdout.flush()
-    elif m == "burst/exit":
-        for k in range(80):
-            sys.stdout.write(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":k,"size":100}}}) + "\n")
-        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":i,"result":{"ok":True}}) + "\n")
-        sys.stdout.flush()
-        os._exit(0)
-`
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	c, err := startClient(t.Context(), clientConfig{Bin: bin, Dir: dir})
-	if err != nil {
-		t.Fatalf("startClient: %v", err)
-	}
+	c := startTailExitClient(t, 80)
 	if _, err := c.Call(t.Context(), "burst/exit", nil, nil); err != nil {
 		t.Fatalf("Call(burst/exit): %v", err)
 	}
@@ -123,19 +118,9 @@ for line in sys.stdin:
 }
 
 func TestClientQueueCompactionAndByteBudget(t *testing.T) {
-	c := &client{
-		events:   make(chan rpcEvent, 1),
-		done:     make(chan struct{}),
-		discard:  make(chan struct{}),
-		wake:     make(chan struct{}, 1),
-		pending:  map[uint64]chan rpcResponse{},
-		requests: map[string]*rpcRequest{},
-	}
+	c := newQueueClient(1)
 	pumpDone := make(chan struct{})
-	go func() {
-		defer close(pumpDone)
-		c.pumpLoop()
-	}()
+	go func() { defer close(pumpDone); c.pumpLoop() }()
 
 	// Push and drain many events to exercise backing-array zeroing and compaction.
 	for i := range 300 {
@@ -143,8 +128,7 @@ func TestClientQueueCompactionAndByteBudget(t *testing.T) {
 		if err := c.handleFrame([]byte(frame)); err != nil {
 			t.Fatalf("handleFrame %d: %v", i, err)
 		}
-		ev := <-c.events
-		if ev.Seq != uint64(i+1) {
+		if ev := <-c.events; ev.Seq != uint64(i+1) {
 			t.Fatalf("seq=%d want %d", ev.Seq, i+1)
 		}
 	}
@@ -158,23 +142,12 @@ func TestClientQueueCompactionAndByteBudget(t *testing.T) {
 	<-pumpDone
 
 	// Verify maxEventBytes (32 MiB) enforcement independently of maxQueue (256).
-	c2 := &client{
-		done:     make(chan struct{}),
-		discard:  make(chan struct{}),
-		wake:     make(chan struct{}, 1),
-		pending:  map[uint64]chan rpcResponse{},
-		requests: map[string]*rpcRequest{},
-	}
-	bigText := strings.Repeat("a", 8<<20)
+	c2 := newQueueClient(0)
 	bigFrame, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"method":  "session/update",
+		"jsonrpc": "2.0", "method": "session/update",
 		"params": map[string]any{
 			"sessionId": "s",
-			"update": map[string]any{
-				"sessionUpdate": "agent_message_chunk",
-				"content":       map[string]string{"type": "text", "text": bigText},
-			},
+			"update":    map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]string{"type": "text", "text": strings.Repeat("a", 8<<20)}},
 		},
 	})
 	if err != nil {
@@ -192,9 +165,9 @@ func TestClientQueueCompactionAndByteBudget(t *testing.T) {
 	// Dequeueing frees the byte budget and zeroes backing-array slots.
 	c2.mu.Lock()
 	backing := c2.queue[:cap(c2.queue)]
-	_ = c2.dequeueLocked()
-	_ = c2.dequeueLocked()
-	_ = c2.dequeueLocked()
+	for range 3 {
+		_ = c2.dequeueLocked()
+	}
 	remBytes := c2.queueBytes
 	zeroed := backing[0].Params == nil && backing[1].Params == nil && backing[2].Params == nil
 	c2.mu.Unlock()

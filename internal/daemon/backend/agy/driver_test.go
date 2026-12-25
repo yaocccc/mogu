@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +17,7 @@ import (
 	"github.com/yaocccc/mogu/internal/daemon/session"
 )
 
-func newTestDriver(t testing.TB, extraArgs ...string) (*agy.Driver, string, string) {
+func newTestDriver(t *testing.T, extraArgs ...string) (*agy.Driver, string, string) {
 	t.Helper()
 	base := t.TempDir()
 	root := filepath.Join(base, ".gemini", "antigravity-cli")
@@ -779,78 +778,35 @@ func TestDriverReadTitlesUsesCacheAndVerifiesRoot(t *testing.T) {
 	if _, ok := d.CachedTitle(req); ok {
 		t.Fatal("expected cold CachedTitle miss")
 	}
-	got := d.ReadTitles(ctx, []driver.TitleRequest{req})
-	if got[key].Name != "Streamed Title" {
-		t.Fatalf("ReadTitles cold = %+v, want Streamed Title", got)
+	if got := d.ReadTitles(ctx, []driver.TitleRequest{req}); got[key].Name != "Streamed Title" {
+		t.Fatalf("ReadTitles cold = %+v", got)
 	}
 	if cached, ok := d.CachedTitle(req); !ok || cached.Name != "Streamed Title" {
 		t.Fatalf("CachedTitle after warm = (%+v, %v)", cached, ok)
 	}
-
-	// Conflicting CWD duplicate request must not be served from cache.
 	if dup := d.ReadTitles(ctx, []driver.TitleRequest{req, {Key: key, CWD: "/other", Modified: 1000}}); len(dup) != 0 {
 		t.Fatalf("conflicting CWD duplicate served from cache: %+v", dup)
 	}
 
-	// Remove the conversation DB while keeping root trusted: ReadTitles with
-	// identical Modified hits the in-memory cache without touching SQLite.
+	// Removing DB while root remains trusted: same Modified hits cache, newer Modified misses.
 	convPath := filepath.Join(root, "conversations", key.ID+".db")
-	convBackup := convPath + ".bak"
-	if err := os.Rename(convPath, convBackup); err != nil {
+	if err := os.Rename(convPath, convPath+".bak"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Rename(convBackup, convPath) })
+	t.Cleanup(func() { _ = os.Rename(convPath+".bak", convPath) })
 	if hit := d.ReadTitles(ctx, []driver.TitleRequest{req}); hit[key].Name != "Streamed Title" {
 		t.Fatalf("ReadTitles did not use TitleCache hit: %+v", hit)
 	}
-	// A newer Modified timestamp must miss the cache and re-check SQLite (absent -> empty).
 	if miss := d.ReadTitles(ctx, []driver.TitleRequest{{Key: key, CWD: cwd, Modified: 2000}}); len(miss) != 0 {
 		t.Fatalf("ReadTitles served stale cache on newer Modified: %+v", miss)
 	}
 
-	// Untrusted root must cause ReadTitles to fail closed even for cached Modified.
+	// Untrusted root fails closed even for cached Modified.
 	if err := os.Chmod(root, 0o777); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(root, 0o700) })
 	if refused := d.ReadTitles(ctx, []driver.TitleRequest{req}); len(refused) != 0 {
 		t.Fatalf("ReadTitles served cached entry for untrusted root: %+v", refused)
-	}
-}
-
-func BenchmarkDriverReadTitlesCached(b *testing.B) {
-	d, _, cwd := newTestDriver(b)
-	ctx := b.Context()
-	reqs := make([]driver.TitleRequest, 0, 10)
-	for i := range 10 {
-		sess, err := d.Open(ctx, driver.OpenRequest{CWD: cwd, Epoch: uint64(i + 1)})
-		if err != nil {
-			b.Fatal(err)
-		}
-		sub, err := sess.(driver.RequestRunner).StartRequest(ctx, driver.Input{
-			OperationID: "op-" + strconv.Itoa(i),
-			Text:        "hello " + strconv.Itoa(i),
-		}, nil)
-		if err != nil {
-			_ = sess.Close()
-			b.Fatal(err)
-		}
-		<-sub.Done
-		key := sess.Source().Key
-		if err := sess.Close(); err != nil {
-			b.Fatal(err)
-		}
-		reqs = append(reqs, driver.TitleRequest{Key: key, CWD: cwd, Modified: int64(1700000000000 + i)})
-	}
-	// Warm the cache once.
-	if got := d.ReadTitles(ctx, reqs); len(got) != len(reqs) {
-		b.Fatalf("warm ReadTitles got %d want %d", len(got), len(reqs))
-	}
-	b.ResetTimer()
-	for b.Loop() {
-		got := d.ReadTitles(ctx, reqs)
-		if len(got) != len(reqs) {
-			b.Fatalf("got %d want %d", len(got), len(reqs))
-		}
 	}
 }

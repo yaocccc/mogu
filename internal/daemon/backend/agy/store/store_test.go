@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -79,7 +78,7 @@ func makeMetaBlob(cwdURI string) []byte {
 	return pb{}.msg(1, pb{}.str(1, cwdURI))
 }
 
-func createConvDB(t testing.TB, root, id, cwd string, source int, keepWAL bool) *sql.DB {
+func createConvDB(t *testing.T, root, id, cwd string, source int, keepWAL bool) *sql.DB {
 	t.Helper()
 	dir := filepath.Join(root, "conversations")
 	require.NoError(t, os.MkdirAll(dir, 0700))
@@ -106,7 +105,7 @@ func createConvDB(t testing.TB, root, id, cwd string, source int, keepWAL bool) 
 	return db
 }
 
-func createSummariesDB(t testing.TB, root string) *sql.DB {
+func createSummariesDB(t *testing.T, root string) *sql.DB {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(root, 0700))
 	db, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
@@ -607,61 +606,4 @@ func TestStoreUnifiedIdentityCWDWalkAndInterruptedCursor(t *testing.T) {
 	require.That(t, strings.Join(walked, ",") == "conv-abort,conv-late-tool", walked)
 	require.NoError(t, st.ProbeMetadata(t.Context(), kAbort))
 	require.That(t, errors.Is(st.ProbeMetadata(t.Context(), kConflict), driver.ErrHistory), "conflict probe must fail")
-}
-
-func seedStoreBenchmark(b *testing.B, count int) (*store.Store, []driver.TitleRequest) {
-	b.Helper()
-	root := filepath.Join(b.TempDir(), "antigravity-cli")
-	sc, err := store.NewScope(root)
-	require.NoError(b, err)
-	st := store.New(sc)
-	sdb := createSummariesDB(b, root)
-	stmt, err := sdb.Prepare(`INSERT INTO conversation_summaries(conversation_id, title, preview, last_modified_time, workspace_uris, source, not_fully_idle) VALUES (?, ?, ?, ?, ?, '17', 0)`)
-	require.NoError(b, err)
-	reqs := make([]driver.TitleRequest, 0, count)
-	for i := range count {
-		id := "conv-" + strings.Repeat("0", 4-len(strconv.Itoa(i))) + strconv.Itoa(i)
-		db := createConvDB(b, root, id, "/work/proj", 17, true)
-		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (0, 14, 3, ?)`, makeUserStep("hello prompt"))
-		require.NoError(b, err)
-		require.NoError(b, db.Close())
-		_, err = stmt.Exec(id, "Title "+id, "preview", 1700000000000+int64(i), `["file:///work/proj"]`)
-		require.NoError(b, err)
-		key, err := sc.Key(id)
-		require.NoError(b, err)
-		reqs = append(reqs, driver.TitleRequest{Key: key, CWD: "/work/proj", Modified: 1700000000000 + int64(i)})
-	}
-	require.NoError(b, stmt.Close())
-	require.NoError(b, sdb.Close())
-	return st, reqs
-}
-
-func BenchmarkWalkConversations(b *testing.B) {
-	st, _ := seedStoreBenchmark(b, 250)
-	ctx := b.Context()
-	b.ResetTimer()
-	for b.Loop() {
-		count := 0
-		if err := st.WalkMetadata(ctx, func(driver.Metadata, int64, *driver.NativeKey) error {
-			count++
-			return nil
-		}); err != nil {
-			b.Fatal(err)
-		}
-		if count != 250 {
-			b.Fatalf("walked %d want 250", count)
-		}
-	}
-}
-
-func BenchmarkReadTitles(b *testing.B) {
-	st, reqs := seedStoreBenchmark(b, 50)
-	ctx := b.Context()
-	b.ResetTimer()
-	for b.Loop() {
-		got := st.ReadTitles(ctx, reqs)
-		if len(got) != 50 {
-			b.Fatalf("got %d titles want 50", len(got))
-		}
-	}
 }

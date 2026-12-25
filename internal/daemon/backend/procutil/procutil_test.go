@@ -17,16 +17,13 @@ import (
 
 func TestSetGroupCancelKillsDescendants(t *testing.T) {
 	dir := t.TempDir()
-	lockPath := filepath.Join(dir, "lease")
+	lockPath, readyPath := filepath.Join(dir, "lease"), filepath.Join(dir, "ready")
 	lock, err := os.Create(lockPath)
 	require.NoError(t, err)
 	defer lock.Close()
 
-	readyPath := filepath.Join(dir, "ready")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-
-	// Leader spawns a background child that holds a flock and inherits stdout.
 	cmd := exec.CommandContext(ctx, "python3", "-c", `
 import fcntl, os, signal, sys
 fd = open(sys.argv[1], "r")
@@ -39,31 +36,26 @@ signal.pause()
 	require.NoError(t, SetGroupCancel(cmd, time.Second))
 	require.NoError(t, cmd.Start())
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(readyPath); err == nil {
-			break
+	waitUntil := func(timeout time.Duration, msg string, cond func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(timeout); !cond(); time.Sleep(5 * time.Millisecond) {
+			require.That(t, time.Now().Before(deadline), msg)
 		}
-		require.That(t, time.Now().Before(deadline), "child did not acquire lock in time")
-		time.Sleep(5 * time.Millisecond)
 	}
-
+	waitUntil(5*time.Second, "child did not acquire lock in time", func() bool {
+		_, err := os.Stat(readyPath)
+		return err == nil
+	})
 	err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 	require.That(t, errors.Is(err, syscall.EWOULDBLOCK), "child must hold flock before cancel", err)
 
 	cancel()
 	_ = cmd.Wait()
-
-	// Process-group SIGKILL must have terminated the background child holding the lock.
-	deadline = time.Now().Add(3 * time.Second)
-	for {
-		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		require.That(t, errors.Is(err, syscall.EWOULDBLOCK) && time.Now().Before(deadline), "descendant kept flock after SetGroupCancel", err)
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitUntil(3*time.Second, "descendant kept flock after SetGroupCancel", func() bool {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		require.That(t, err == nil || errors.Is(err, syscall.EWOULDBLOCK), err)
+		return err == nil
+	})
 }
 
 func TestObserveExitPinsUnreapedLeader(t *testing.T) {

@@ -3,6 +3,7 @@
 package session
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -31,4 +32,10 @@ func TestPersistNumberedSkipsFIFOAndUnreadableSiblings(t *testing.T) {
 	fork, err := createNumberedTestFork(root, path, "original", cwd, "Original", "selected", snapshot)
 	require.NoError(t, err)
 	require.Thatf(t, fork.Name == "[5]Original", "got %q, want [5]Original", fork.Name)
+
+	// Symlinked session root must be rejected pre-write with ErrForkNotWritten.
+	symlinkRoot := filepath.Join(t.TempDir(), "agent-link")
+	require.NoError(t, os.Symlink(root, symlinkRoot))
+	_, err = createNumberedTestFork(symlinkRoot, path, "original", cwd, "Original", "selected", snapshot)
+	require.That(t, errors.Is(err, ErrForkNotWritten), err)
 }

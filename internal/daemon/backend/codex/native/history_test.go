@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +17,7 @@ import (
 
 const mixedRead = `{"thread":{"id":"th","sessionId":"tree","cwd":"/work","forkedFromId":"parent","turns":[{"id":"a","status":"completed","itemsView":"full","items":[{"id":"1","type":"userMessage","content":[{"type":"text","text":"question"},{"type":"image","url":"data:image/png;base64,YWJj"},{"type":"localImage","path":"/not-read"}]},{"id":"2","type":"reasoning","summary":["summary"],"content":["private"]},{"id":"3","type":"commandExecution","command":"pwd","cwd":"/work","commandActions":[],"status":"completed","aggregatedOutput":"output","exitCode":0},{"id":"4","type":"agentMessage","text":"answer"}]},{"id":"b","status":"failed","error":{"message":"native failure"},"items":[{"id":"1","type":"userMessage","content":[{"type":"text","text":"question"}]},{"id":"2","type":"fileChange","status":"declined","changes":[{"path":"f","diff":"+new","kind":{"type":"add"}}]},{"id":"3","type":"contextCompaction"},{"id":"4","type":"newVariant","error":"private","arguments":"private"}]}]}}`
 
-func scopeForTest(t testing.TB) (Scope, driver.NativeKey) {
+func scopeForTest(t *testing.T) (Scope, driver.NativeKey) {
 	t.Helper()
 	d := t.TempDir()
 	require.NoError(t, os.Chmod(d, 0700))
@@ -227,31 +226,5 @@ func TestOpaqueItemsShowOnlyTypeAndPosition(t *testing.T) {
 		doc := `{"thread":{"id":"th","sessionId":"tree","cwd":"/work","turns":[{"id":"t","status":"completed","items":[` + badKnown + `]}]}}`
 		_, err := DecodeRead(t.Context(), s, k, "/work", []byte(doc))
 		require.That(t, errors.Is(err, driver.ErrHistory), "accepted type-mismatched known item", badKnown, err)
-	}
-}
-
-func BenchmarkDecodeRead(b *testing.B) {
-	s, k := scopeForTest(b)
-	var turns []string
-	for i := range 25 {
-		turns = append(turns, fmt.Sprintf(
-			`{"id":"t%d","status":"completed","itemsView":"full","items":[`+
-				`{"id":"u%d","type":"userMessage","content":[{"type":"text","text":"implement feature %d"}]},`+
-				`{"id":"r%d","type":"reasoning","summary":["thinking step %d"]},`+
-				`{"id":"c%d","type":"commandExecution","command":"go test ./...","cwd":"/work","commandActions":[],"status":"completed","aggregatedOutput":"ok all packages","exitCode":0},`+
-				`{"id":"f%d","type":"fileChange","status":"completed","changes":[{"path":"main.go","diff":"+line %d","kind":{"type":"update"}}]},`+
-				`{"id":"a%d","type":"agentMessage","text":"completed feature %d cleanly."}`+
-				`]}`,
-			i, i, i, i, i, i, i, i, i, i,
-		))
-	}
-	raw := []byte(`{"thread":{"id":"th","sessionId":"tree","cwd":"/work","turns":[` + strings.Join(turns, ",") + `]}}`)
-	ctx := b.Context()
-	b.ResetTimer()
-	for b.Loop() {
-		h, err := DecodeRead(ctx, s, k, "/work", raw)
-		if err != nil || h.LastTurn() != "t24" {
-			b.Fatalf("DecodeRead: err=%v", err)
-		}
 	}
 }

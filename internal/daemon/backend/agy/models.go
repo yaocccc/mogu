@@ -182,14 +182,6 @@ func readPreferredModel(root string) string {
 	return strings.TrimSpace(store.Sanitize(cfg.Model, 256))
 }
 
-type modelsFlight struct {
-	done    chan struct{}
-	cancel  context.CancelFunc
-	waiters int
-	rows    []driver.RouteModel
-	err     error
-}
-
 func cloneRouteModels(in []driver.RouteModel) []driver.RouteModel {
 	if in == nil {
 		return nil
@@ -209,59 +201,18 @@ func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, err
 	if err := d.store.Scope().Verify(); err != nil {
 		return nil, err
 	}
-
-	d.modelsMu.Lock()
-	if len(d.cachedModels) > 0 && time.Since(d.cachedModelsAt) < modelsCacheTTL {
-		out := cloneRouteModels(d.cachedModels)
-		d.modelsMu.Unlock()
-		return out, nil
-	}
-	f := d.modelsFlight
-	if f == nil {
-		runCtx, cancel := context.WithCancel(context.Background())
-		f = &modelsFlight{done: make(chan struct{}), cancel: cancel}
-		d.modelsFlight = f
-		go func() {
-			defer f.cancel()
-			rows, err := d.execModelsCommand(runCtx)
-			d.modelsMu.Lock()
-			if d.modelsFlight == f {
-				d.modelsFlight = nil
-			}
-			if err == nil {
-				d.cachedModels = cloneRouteModels(rows)
-				d.cachedModelsAt = time.Now()
-			}
-			f.rows, f.err = rows, err
-			close(f.done)
-			d.modelsMu.Unlock()
-		}()
-	}
-	f.waiters++
-	d.modelsMu.Unlock()
-
 	select {
-	case <-f.done:
-		if f.err != nil {
-			return nil, f.err
-		}
-		return cloneRouteModels(f.rows), nil
+	case d.modelsGate <- struct{}{}:
+		defer func() { <-d.modelsGate }()
 	case <-ctx.Done():
-		d.modelsMu.Lock()
-		f.waiters--
-		cancelFlight := f.waiters == 0
-		if cancelFlight && d.modelsFlight == f {
-			d.modelsFlight = nil
-		}
-		d.modelsMu.Unlock()
-		if cancelFlight {
-			f.cancel()
-		}
 		return nil, ctx.Err()
 	}
-}
-
-func (d *Driver) execModelsCommand(ctx context.Context) ([]driver.RouteModel, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(d.cachedModels) > 0 && time.Since(d.cachedModelsAt) < modelsCacheTTL {
+		return cloneRouteModels(d.cachedModels), nil
+	}
 	cmd := exec.CommandContext(ctx, d.bin, "models")
 	if err := procutil.SetGroupCancel(cmd, modelsWaitDelay); err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
@@ -272,7 +223,7 @@ func (d *Driver) execModelsCommand(ctx context.Context) ([]driver.RouteModel, er
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, fmt.Errorf("%w: agy models failed", driver.ErrUnavailable)
@@ -281,6 +232,8 @@ func (d *Driver) execModelsCommand(ctx context.Context) ([]driver.RouteModel, er
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
 	}
+	d.cachedModels = cloneRouteModels(rows)
+	d.cachedModelsAt = time.Now()
 	return rows, nil
 }
 

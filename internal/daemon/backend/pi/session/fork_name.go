@@ -1,13 +1,9 @@
 package session
 
 import (
-	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -22,162 +18,112 @@ import (
 // creating the child session file on disk.
 var ErrForkNotWritten = errors.New("fork not written")
 
-// Serialize allocation and persistence per (root, project) scope so
-// simultaneous forks in the same project cannot choose the same name while
-// forks in unrelated projects proceed concurrently and respect ctx cancellation.
-type forkLockEntry struct {
-	ch   chan struct{}
-	refs int
-}
-
-var (
-	forkLocksMu sync.Mutex
-	forkLocks   = map[string]*forkLockEntry{}
-)
-
-func lockForkScope(ctx context.Context, key string) (func(), error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	forkLocksMu.Lock()
-	e := forkLocks[key]
-	if e == nil {
-		e = &forkLockEntry{ch: make(chan struct{}, 1)}
-		forkLocks[key] = e
-	}
-	e.refs++
-	forkLocksMu.Unlock()
-
-	releaseRef := func() {
-		forkLocksMu.Lock()
-		e.refs--
-		if e.refs == 0 && forkLocks[key] == e {
-			delete(forkLocks, key)
-		}
-		forkLocksMu.Unlock()
-	}
-
-	select {
-	case e.ch <- struct{}{}:
-	case <-ctx.Done():
-		releaseRef()
-		return nil, ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
-		<-e.ch
-		releaseRef()
-		return nil, err
-	}
-	return func() {
-		<-e.ch
-		releaseRef()
-	}, nil
-}
+// Serialize allocation and persistence so simultaneous forks in this process
+// cannot choose the same name.
+var forkNameMu sync.Mutex
 
 // PersistNumbered writes a validated prefix without building a second RPC-sized
 // buffer. The UI prepares its projection from the resulting file identity.
-// Pre-write errors (cancellation, validation, naming scan, exclusive create
-// failure) wrap ErrForkNotWritten; post-create write errors do not.
+// Pre-write errors wrap ErrForkNotWritten; post-create write errors do not.
 func (p *ForkPlan) PersistNumbered(ctx context.Context, root, sourcePath, sourceID, cwd, name string) (Fork, error) {
+	preWrite := func(err error) error { return errors.Join(ErrForkNotWritten, err) }
 	if err := ctx.Err(); err != nil {
-		return Fork{}, errors.Join(ErrForkNotWritten, err)
+		return Fork{}, preWrite(err)
 	}
 	if cwd == "" {
-		return Fork{}, errors.Join(ErrForkNotWritten, fmt.Errorf("fork source project directory is unavailable"))
+		return Fork{}, preWrite(fmt.Errorf("fork source project directory is unavailable"))
 	}
-	absCWD, err := filepath.Abs(cwd)
+	cleanCWD, err := filepath.Abs(cwd)
 	if err != nil {
-		return Fork{}, errors.Join(ErrForkNotWritten, err)
+		return Fork{}, preWrite(err)
 	}
-	cleanCWD := filepath.Clean(absCWD)
-	scopeKey := filepath.Clean(root) + "\x00" + cleanCWD
-	unlock, err := lockForkScope(ctx, scopeKey)
-	if err != nil {
-		return Fork{}, errors.Join(ErrForkNotWritten, err)
-	}
-	defer unlock()
 
-	names, err := scanForkNames(ctx, root, sourcePath, cleanCWD)
-	if err != nil {
-		return Fork{}, errors.Join(ErrForkNotWritten, err)
-	}
-	name, err = nextForkName(name, names)
-	if err != nil {
-		return Fork{}, errors.Join(ErrForkNotWritten, err)
-	}
-	return p.create(ctx, sourcePath, sourceID, cwd, name)
-}
-
-func scanForkNames(ctx context.Context, root, sourcePath, cwd string) ([]string, error) {
+	forkNameMu.Lock()
+	defer forkNameMu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return Fork{}, preWrite(err)
 	}
+
 	var names []string
+	sessionsDir := filepath.Clean(filepath.Join(root, "sessions"))
 	if root != "" {
-		st, err := os.Lstat(root)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
+		agentRoot, err := openCheckedRoot(nil, root, true, false)
+		if err != nil {
+			return Fork{}, preWrite(err)
 		}
-		if err == nil {
-			if !st.IsDir() {
-				return nil, fmt.Errorf("session root is not a directory")
-			}
-			agentRoot, err := os.OpenRoot(root)
-			if err != nil {
-				return nil, err
-			}
+		if agentRoot != nil {
 			defer agentRoot.Close()
-			if opened, err := agentRoot.Stat("."); err != nil || !os.SameFile(st, opened) {
-				return nil, fmt.Errorf("session root changed while opening")
+			sessionsRoot, err := openCheckedRoot(agentRoot, "sessions", true, true)
+			if err != nil {
+				return Fork{}, preWrite(err)
 			}
-			if sessBefore, err := agentRoot.Lstat("sessions"); err == nil && sessBefore.IsDir() {
-				sessionsRoot, err := agentRoot.OpenRoot("sessions")
-				if err != nil {
-					return nil, err
-				}
+			if sessionsRoot != nil {
 				defer sessionsRoot.Close()
-				if opened, err := sessionsRoot.Stat("."); err != nil || !os.SameFile(sessBefore, opened) {
-					return nil, fmt.Errorf("sessions directory changed while opening")
+				if err := walkForkRoot(ctx, sessionsRoot, cleanCWD, &names); err != nil {
+					return Fork{}, preWrite(err)
 				}
-				if err := scanForkDir(ctx, sessionsRoot, cwd, &names); err != nil {
-					return nil, err
-				}
-			} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return nil, err
 			}
 		}
 	}
 	// Explicitly opened sessions may live outside the configured session root.
-	// Avoid scanning their directory twice when root/sessions already covered it.
-	sessionsDir := filepath.Clean(filepath.Join(root, "sessions"))
 	sourceDir := filepath.Clean(filepath.Dir(sourcePath))
 	rel, relErr := filepath.Rel(sessionsDir, sourceDir)
-	if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		st, err := os.Lstat(sourceDir)
+	if root == "" || relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		dirRoot, err := openCheckedRoot(nil, sourceDir, false, false)
 		if err != nil {
-			return nil, err
-		}
-		if !st.IsDir() {
-			return nil, fmt.Errorf("fork source directory is not a directory")
-		}
-		dirRoot, err := os.OpenRoot(sourceDir)
-		if err != nil {
-			return nil, err
+			return Fork{}, preWrite(err)
 		}
 		defer dirRoot.Close()
-		if opened, err := dirRoot.Stat("."); err != nil || !os.SameFile(st, opened) {
-			return nil, fmt.Errorf("fork source directory changed while opening")
-		}
-		if err := scanForkDir(ctx, dirRoot, cwd, &names); err != nil {
-			return nil, err
+		if err := walkForkRoot(ctx, dirRoot, cleanCWD, &names); err != nil {
+			return Fork{}, preWrite(err)
 		}
 	}
-	return names, nil
+	name, err = nextForkName(name, names)
+	if err != nil {
+		return Fork{}, preWrite(err)
+	}
+	return p.create(ctx, sourcePath, sourceID, cwd, name)
 }
 
-var errForkFileChanged = errors.New("fork scan file changed")
+func openCheckedRoot(parent *os.Root, path string, allowMissing, skipNonDir bool) (*os.Root, error) {
+	var (
+		st  os.FileInfo
+		err error
+	)
+	if parent == nil {
+		st, err = os.Lstat(path)
+	} else {
+		st, err = parent.Lstat(path)
+	}
+	if errors.Is(err, fs.ErrNotExist) && allowMissing {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() {
+		if skipNonDir {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("fork scan path is not a directory")
+	}
+	var dirRoot *os.Root
+	if parent == nil {
+		dirRoot, err = os.OpenRoot(path)
+	} else {
+		dirRoot, err = parent.OpenRoot(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if opened, err := dirRoot.Stat("."); err != nil || !os.SameFile(st, opened) {
+		_ = dirRoot.Close()
+		return nil, fmt.Errorf("fork scan directory changed while opening")
+	}
+	return dirRoot, nil
+}
 
-func scanForkDir(ctx context.Context, dirRoot *os.Root, cwd string, names *[]string) error {
+func walkForkRoot(ctx context.Context, dirRoot *os.Root, cwd string, names *[]string) error {
 	return fs.WalkDir(dirRoot.FS(), ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -186,7 +132,6 @@ func scanForkDir(ctx context.Context, dirRoot *os.Root, cwd string, names *[]str
 			if rel == "." {
 				return walkErr
 			}
-			// Skip transient or unreadable unrelated child entries.
 			return nil
 		}
 		if d.IsDir() || !d.Type().IsRegular() || filepath.Ext(rel) != ".jsonl" {
@@ -196,111 +141,26 @@ func scanForkDir(ctx context.Context, dirRoot *os.Root, cwd string, names *[]str
 		if err != nil {
 			return ctx.Err()
 		}
-		name, matched, err := readForkDirFileName(ctx, dirRoot, rel, info, cwd)
+		var summary Summary
+		err = scan.VisitRegular(
+			func() (*os.File, error) { return dirRoot.OpenFile(rel, openReadOnlyFlags, 0) },
+			info,
+			func() (os.FileInfo, error) { return dirRoot.Lstat(rel) },
+			rel,
+			func(f *os.File, opened os.FileInfo) error {
+				var readErr error
+				summary, readErr = readSessionSummary(scan.Cancellable(ctx, f), rel, cwd, opened)
+				return readErr
+			},
+		)
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			// Skip transient unrelated file errors (vanished, replaced, unreadable, FIFO).
-			return nil
+			return ctx.Err() // Skip transient sibling errors (vanished, replaced, unreadable, FIFO).
 		}
-		if matched && name != "" {
-			*names = append(*names, name)
+		if summary.Name != "" {
+			*names = append(*names, summary.Name)
 		}
 		return nil
 	})
-}
-
-func readForkDirFileName(ctx context.Context, dirRoot *os.Root, rel string, before os.FileInfo, cwd string) (string, bool, error) {
-	for attempt := range 2 {
-		if err := ctx.Err(); err != nil {
-			return "", false, err
-		}
-		if attempt > 0 {
-			var err error
-			before, err = dirRoot.Lstat(rel)
-			if err != nil || !before.Mode().IsRegular() {
-				return "", false, err
-			}
-		}
-		name, matched, err := readForkFileOnce(ctx, dirRoot, rel, before, cwd)
-		if errors.Is(err, errForkFileChanged) && attempt == 0 {
-			continue
-		}
-		return name, matched, err
-	}
-	return "", false, errForkFileChanged
-}
-
-func readForkFileOnce(ctx context.Context, dirRoot *os.Root, rel string, before os.FileInfo, cwd string) (string, bool, error) {
-	f, err := dirRoot.OpenFile(rel, openReadOnlyFlags, 0)
-	if err != nil {
-		return "", false, err
-	}
-	defer f.Close()
-	opened, err := f.Stat()
-	if err != nil {
-		return "", false, err
-	}
-	if !opened.Mode().IsRegular() || !os.SameFile(before, opened) {
-		return "", false, errForkFileChanged
-	}
-	name, matched, err := readSessionName(ctx, f, cwd)
-	if err != nil {
-		return "", false, err
-	}
-	if !matched {
-		return "", false, nil
-	}
-	current, err := dirRoot.Lstat(rel)
-	if err != nil || !current.Mode().IsRegular() || !os.SameFile(opened, current) {
-		return "", false, errForkFileChanged
-	}
-	return name, true, nil
-}
-
-// readSessionName reads only the header to check project CWD, and for matching
-// sessions scans solely for session_info renames without decoding messages.
-func readSessionName(ctx context.Context, f io.Reader, cwd string) (string, bool, error) {
-	r := bufio.NewReaderSize(scan.Cancellable(ctx, f), 512)
-	raw, err := readScanRecord(r, nil)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", false, err
-	}
-	var header struct{ Type, Cwd string }
-	if json.Unmarshal(raw, &header) != nil || header.Type != "session" {
-		return "", false, nil
-	}
-	if filepath.Clean(header.Cwd) != cwd {
-		return "", false, nil
-	}
-	if errors.Is(err, io.EOF) {
-		return "", true, nil
-	}
-	// Promote to a 32 KiB buffer only for files belonging to this project.
-	r = bufio.NewReaderSize(r, 32*1024)
-	var name string
-	for !errors.Is(err, io.EOF) {
-		if err := ctx.Err(); err != nil {
-			return "", false, err
-		}
-		raw, err = readScanRecord(r, raw[:0])
-		if err != nil && !errors.Is(err, io.EOF) {
-			return "", false, err
-		}
-		if !bytes.Contains(raw, []byte(`"session`)) && !bytes.Contains(raw, []byte(`\u`)) {
-			continue
-		}
-		var e struct{ Type, Name string }
-		parseErr := json.Unmarshal(raw, &e)
-		if e.Type == "session" {
-			break
-		}
-		if parseErr == nil && e.Type == "session_info" {
-			name = e.Name
-		}
-	}
-	return name, true, nil
 }
 
 func forkNameParts(name string) (int, string) {

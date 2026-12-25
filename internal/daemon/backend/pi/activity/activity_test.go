@@ -16,28 +16,21 @@ import (
 
 func TestSourceWalkRootVerificationAndSymlinks(t *testing.T) {
 	root := t.TempDir()
+	noVisit := func(string, *os.File, os.FileInfo) error { t.Fatal("unexpected visit"); return nil }
+
 	// Missing agent dir and missing sessions subdir are valid empty scans.
-	require.NoError(t, Source{AgentDir: filepath.Join(root, "absent")}.Walk(t.Context(), func(string, *os.File, os.FileInfo) error {
-		t.Fatal("unexpected visit on missing agent dir")
-		return nil
-	}))
+	require.NoError(t, Source{AgentDir: filepath.Join(root, "absent")}.Walk(t.Context(), noVisit))
 	agent := filepath.Join(root, "agent")
 	require.NoError(t, os.Mkdir(agent, 0700))
-	require.NoError(t, Source{AgentDir: agent}.Walk(t.Context(), func(string, *os.File, os.FileInfo) error {
-		t.Fatal("unexpected visit on missing sessions dir")
-		return nil
-	}))
+	require.NoError(t, Source{AgentDir: agent}.Walk(t.Context(), noVisit))
 
 	// Symlinked sessions directory is skipped without error.
 	target := filepath.Join(root, "outside")
 	require.NoError(t, os.Mkdir(target, 0700))
 	require.NoError(t, os.WriteFile(filepath.Join(target, "a.jsonl"), nil, 0600))
 	sessions := filepath.Join(agent, "sessions")
-	if err := os.Symlink(target, sessions); err == nil {
-		require.NoError(t, Source{AgentDir: agent}.Walk(t.Context(), func(string, *os.File, os.FileInfo) error {
-			t.Fatal("followed symlinked sessions directory")
-			return nil
-		}))
+	if os.Symlink(target, sessions) == nil {
+		require.NoError(t, Source{AgentDir: agent}.Walk(t.Context(), noVisit))
 		require.NoError(t, os.Remove(sessions))
 	}
 
@@ -68,22 +61,19 @@ func TestDecodeCapsCompactBufferCapacity(t *testing.T) {
 	day := session.ActivityDay(stamp)
 	f := session.ActivityFile{ParentPath: "/parent.jsonl"}
 	var buf bytes.Buffer
+	add := func(id, text string) []byte {
+		raw, err := json.Marshal(text)
+		require.NoError(t, err)
+		rec := activityRecord{Type: "message", ID: id}
+		rec.Message.Role, rec.Message.Content = "user", activityJSON(raw)
+		addDashboardMessage(&f, rec, stamp, day, day-7, day, &buf)
+		return raw
+	}
 
-	smallContent, err := json.Marshal("short prompt")
-	require.NoError(t, err)
-	smallRec := activityRecord{Type: "message", ID: "m1"}
-	smallRec.Message.Role = "user"
-	smallRec.Message.Content = activityJSON(smallContent)
-	addDashboardMessage(&f, smallRec, stamp, day, day-7, day, &buf)
+	add("m1", "short prompt")
 	require.That(t, len(f.Prompts) == 1 && buf.Cap() > 0 && buf.Cap() <= 1<<20, buf.Cap())
 
-	largePayload := strings.Repeat("a", (1<<20)+1024)
-	largeContent, err := json.Marshal(largePayload)
-	require.NoError(t, err)
-	largeRec := activityRecord{Type: "message", ID: "m2"}
-	largeRec.Message.Role = "user"
-	largeRec.Message.Content = activityJSON(largeContent)
-	addDashboardMessage(&f, largeRec, stamp, day, day-7, day, &buf)
+	largeContent := add("m2", strings.Repeat("a", (1<<20)+1024))
 	require.That(t, len(f.Prompts) == 2 && buf.Cap() == 0, "retained oversized compact buffer", buf.Cap())
 	var wantBuf bytes.Buffer
 	require.NoError(t, json.Compact(&wantBuf, largeContent))

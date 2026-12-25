@@ -31,6 +31,13 @@ func idleChildClient(t *testing.T, body string) *rpc.Client {
 	return c
 }
 
+func waitUntil(t *testing.T, timeout time.Duration, msg string, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(timeout); !cond(); time.Sleep(time.Millisecond) {
+		require.That(t, time.Now().Before(deadline), msg)
+	}
+}
+
 func TestPiDialogAnswerPreCheckCanceledKeepsPending(t *testing.T) {
 	_, b, _, ctx := reservedFixture(t)
 	done := make(chan error, 1)
@@ -55,10 +62,7 @@ func TestPiDialogAnswerPreCheckCanceledKeepsPending(t *testing.T) {
 	// Case 2: context canceled during b.verify, before s.Lock / s.remove.
 	midCtx, midCancel := context.WithCancel(ctx)
 	origVerify := b.verify
-	b.verify = func(vctx context.Context) error {
-		midCancel()
-		return nil
-	}
+	b.verify = func(context.Context) error { midCancel(); return nil }
 	err = b.Answer(midCtx, a)
 	b.verify = origVerify
 	require.That(t, errors.Is(err, driver.ErrAnswerNotWritten) && errors.Is(err, context.Canceled), err)
@@ -73,7 +77,7 @@ func TestPiDialogAnswerPreCheckCanceledKeepsPending(t *testing.T) {
 	end := nextEvent(t, ctx, b)
 	require.That(t, end.Kind == driver.ApprovalEnded && end.Dialog.ID == a.ID && <-done == nil, end)
 
-	// Case 3: closed binding with canceled ctx must return ErrClosed, not ErrAnswerNotWritten.
+	// Case 3: closed binding with canceled ctx returns ErrClosed, not ErrAnswerNotWritten.
 	require.NoError(t, b.Close())
 	err = b.Answer(canceled, a)
 	require.That(t, errors.Is(err, driver.ErrClosed) && !errors.Is(err, driver.ErrAnswerNotWritten), err)
@@ -81,9 +85,7 @@ func TestPiDialogAnswerPreCheckCanceledKeepsPending(t *testing.T) {
 
 func TestPiDialogAnswerDoesNotHoldMutexDuringSend(t *testing.T) {
 	// Child never reads stdin, so a 2 MiB write reliably blocks in the pipe buffer.
-	c := idleChildClient(t, "exec sleep 30")
-
-	b := newBinding(c, driver.Source{Epoch: 1}, func(context.Context) error { return nil })
+	b := newBinding(idleChildClient(t, "exec sleep 30"), driver.Source{Epoch: 1}, func(context.Context) error { return nil })
 	defer close(b.done)
 	ev, ok := b.track(dialogRequest(&proto.Dialog{ID: "slow-dialog", Method: "input", Title: "Prompt"}, "turn-1"), time.Now(), false)
 	require.That(t, ok, "track failed")
@@ -96,21 +98,12 @@ func TestPiDialogAnswerDoesNotHoldMutexDuringSend(t *testing.T) {
 		ansDone <- b.Answer(ansCtx, driver.Answer{Source: b.src, ID: ev.Dialog.ID, TurnID: ev.TurnID, ItemID: ev.ItemID, Value: &huge})
 	}()
 
-	// Wait until Answer removes the dialog and unlocks b.dialogs before Send.
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	waitUntil(t, 3*time.Second, "Answer held b.dialogs mutex while blocked in reply.Send", func() bool {
 		b.dialogs.Lock()
 		_, stillPending := b.dialogs.pending[ev.Dialog.ID]
 		b.dialogs.Unlock()
-		if !stillPending {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("Answer held b.dialogs mutex while blocked in reply.Send")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	// Answer must still be blocked inside reply.Send while we freely lock b.dialogs.
+		return !stillPending
+	})
 	select {
 	case err := <-ansDone:
 		t.Fatalf("expected Answer to remain blocked in stdin write, returned early: %v", err)
@@ -129,9 +122,7 @@ func TestPiDialogAnswerDoesNotHoldMutexDuringSend(t *testing.T) {
 }
 
 func TestPiPumpRejectsCancelledQueuedQuestion(t *testing.T) {
-	c := idleChildClient(t, "read _ || true")
-
-	b := newBinding(c, driver.Source{Epoch: 1}, func(context.Context) error { return nil })
+	b := newBinding(idleChildClient(t, "read _ || true"), driver.Source{Epoch: 1}, func(context.Context) error { return nil })
 	b.questions = make(questionnaire.Inbox, 1)
 
 	qctx, qcancel := context.WithCancel(t.Context())
@@ -142,36 +133,19 @@ func TestPiPumpRejectsCancelledQueuedQuestion(t *testing.T) {
 		_, err := b.questions.Ask(qctx, "", []askquestion.Question{{Text: "Should not appear?"}})
 		askErr.Store(&err)
 	}()
-	// Wait until Ask has placed its Command in the buffered inbox, then cancel before pump starts.
-	deadline := time.Now().Add(2 * time.Second)
-	for len(b.questions) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("Ask did not enqueue command")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	waitUntil(t, 2*time.Second, "Ask did not enqueue command", func() bool { return len(b.questions) > 0 })
 	qcancel()
 	<-askDone
 	require.That(t, errors.Is(*askErr.Load(), context.Canceled), *askErr.Load())
 
 	var events runEvents
 	go b.pump(nil, &events)
-	defer func() {
-		close(b.done)
-		<-b.joined
-	}()
+	defer func() { close(b.done); <-b.joined }()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	require.That(t, nextEvent(t, ctx, b).Kind == driver.IdentityReady)
 
-	// Wait for the pump to pull and reject the canceled command from inbox, then confirm no dialog emitted.
-	for len(b.questions) > 0 {
-		if ctx.Err() != nil {
-			t.Fatal("pump did not drain canceled question")
-		}
-		time.Sleep(time.Millisecond)
-	}
-	// Synchronize with the pump by taking one activity sample after draining inbox.
+	waitUntil(t, 2*time.Second, "pump did not drain canceled question", func() bool { return len(b.questions) == 0 })
 	select {
 	case <-b.activity:
 	case <-ctx.Done():

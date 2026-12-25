@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -121,9 +120,24 @@ func TestCreateNumberedForkPersistsUniqueNames(t *testing.T) {
 	require.Thatf(t, len(names) == 0, "names not persisted: %v", names)
 }
 
-func TestPersistNumberedCanceledAndProjectLocks(t *testing.T) {
+type cancelOnNthErr struct {
+	context.Context
+	cancel context.CancelFunc
+	n      int
+}
+
+func (c *cancelOnNthErr) Err() error {
+	c.n--
+	if c.n == 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestPersistNumberedCanceled(t *testing.T) {
 	path, snapshot := forkSource(t)
 	root := t.TempDir()
+	writeSessionFixture(t, root, "proj/a", summaryFixture("/tmp", "[1]Original", "", "same project"))
 	plan, err := PrepareFork("selected", snapshot)
 	require.NoError(t, err)
 
@@ -133,25 +147,12 @@ func TestPersistNumberedCanceledAndProjectLocks(t *testing.T) {
 	_, err = plan.PersistNumbered(canceled, root, path, "original", "/tmp", "Original")
 	require.That(t, errors.Is(err, ErrForkNotWritten) && errors.Is(err, context.Canceled), err)
 
-	// Hold scope lock for project A; verify project B acquires immediately while
-	// a second waiter on project A unblocks on ctx cancellation with ErrForkNotWritten.
-	absTmp, err := filepath.Abs("/tmp")
-	require.NoError(t, err)
-	keyA := filepath.Clean(root) + "\x00" + filepath.Clean(absTmp)
-	unlockA, err := lockForkScope(t.Context(), keyA)
-	require.NoError(t, err)
-	defer unlockA()
+	// Mid-scan cancellation also fails pre-write without creating a child file.
+	scanBase, scanCancel := context.WithCancel(t.Context())
+	defer scanCancel()
+	_, err = plan.PersistNumbered(&cancelOnNthErr{Context: scanBase, cancel: scanCancel, n: 3}, root, path, "original", "/tmp", "Original")
+	require.That(t, errors.Is(err, ErrForkNotWritten) && errors.Is(err, context.Canceled), err)
 
-	unlockB, err := lockForkScope(t.Context(), filepath.Clean(root)+"\x00/other-project")
-	require.NoError(t, err)
-	unlockB()
-
-	waitCtx, waitCancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer waitCancel()
-	_, err = plan.PersistNumbered(waitCtx, root, path, "original", "/tmp", "Original")
-	require.That(t, errors.Is(err, ErrForkNotWritten) && errors.Is(err, context.DeadlineExceeded), err)
-
-	// No child files were created by any failed call.
 	files, err := os.ReadDir(filepath.Dir(path))
 	require.That(t, err == nil && len(files) == 1, files, err)
 }
