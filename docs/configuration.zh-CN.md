@@ -97,7 +97,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 - `listen`：数组或单个逗号分隔字符串（规则同 `--listen`）。
 - `publicUrl`、`webUrl`：`mogud --pair --public-url` 与 `--web-url` 的默认值。
-- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`root`、`bin`。Antigravity CLI 支持文本多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（通过独立的 `backendTrust.agy` 按需开启目录信任，自动放行时仍仅回传原生一次性 `allow_once`，绝不继承顶层 Codex 信任）、主动中止、FIFO 排队、冷态 SQLite 历史重开与只读交接；图片、`steer`、`fork`、`compact`、永久删除、套餐额度与 Mogu MCP `ask_question` 明确关闭。
+- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`root`、`bin`。Antigravity CLI 支持文本多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（通过独立的 `backendTrust.agy` 按需开启目录信任，自动放行时仍仅回传原生一次性 `allow_once`，绝不继承顶层 Codex 信任）、主动中止、FIFO 排队、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；图片、`steer`、`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
 - `defaultBackend`：新草稿预选默认模型的已启用实例 `id`（默认取第一个启用项；不改变已有会话归属）。
 - `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；Antigravity CLI 还会检查原生 SQLite `not_fully_idle` 状态；原生协议不可见的脱离后台任务仍可能被中断）。
 - `handoff.maxBytes`：显式 `session.handoff` 草稿复制历史的字节上限（默认 32 KiB；整数 `1`–`16777216`；受传输帧上限进一步约束）。
@@ -253,8 +253,8 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 套餐额度为内置功能且**默认关闭**。在 TUI（`/setting quota` 或 `Ctrl+S` → **额度**）或 Web（**设置 → 套餐额度**）开启总开关会写入 `mogud.json` 的 `planUsage` 并立即对所有客户端生效；来源开关同样作用于整个 daemon，而「首页显示额度」与排序仅保存在本机（`tui.json` 或浏览器存储），不影响轮询。
 
 - **轮询与 `--no-plan-usage`。** 仅打开设置或首页不会触发轮询。开启跟踪后，即使无客户端连接，`mogud` 也会按 `(instanceId, provider)` 分组每分钟轮询约一次（目录未知、为空或至少一项启用时）。直接订阅 `usage.plans` 的客户端会在总开关关闭时也轮询全部组；轮询共享，直订者离开后恢复按内置开关轮询。启动 `mogud --no-plan-usage` 可禁用两条路径、不读额度凭据与缓存，并使 daemon 额度设置变为只读。
-- **数据来源。** **Pi** 读取该实例 agent 目录中已配置的官方 OAuth 登录，经直连 HTTPS 查询 `chatgpt.com`（Codex）与 `api.anthropic.com`（Claude）（不走代理、不重定向、不刷新令牌；非公开接口随时可能失效），失败时回退至 24 小时缓存（`cache/quota-v1/`、`cache/claude-quota-v1/`）。**原生 Codex** 通过该实例 `CODEX_HOME` 的短命只读 App Server 调用 `account/rateLimits/read`（不启写者、不登录、不刷新令牌；由 Codex 访问 OpenAI；Mogu 不落盘缓存）。来源按 `(instanceId, provider, item)` 区分（窗口长度以已知 `windowMinutes` 为准），上报不含凭据、用户名或账号 ID。
-- **账号元数据（`accounts.list`）。** 不受 `--no-plan-usage` 影响，仅在有订阅时读取。Pi 离线读取 `auth.json` 中的显式条目（提供方、`oauth`/`api_key` 及存有的用户名/邮箱，不解析令牌）；原生 Codex 调用 `account/read` 且不刷新令牌。用户名与邮箱对所有已认证客户端可见；密钥、令牌、账号 ID 与路径从不发送。
+- **数据来源。** **Pi** 读取该实例 agent 目录中已配置的官方 OAuth 登录，经直连 HTTPS 查询 `chatgpt.com`（Codex）与 `api.anthropic.com`（Claude）（不走代理、不重定向、不刷新令牌；非公开接口随时可能失效），失败时回退至 24 小时缓存（`cache/quota-v1/`、`cache/claude-quota-v1/`）。**原生 Codex** 通过该实例 `CODEX_HOME` 的短命只读 App Server 调用 `account/rateLimits/read`（不启写者、不登录、不刷新令牌；由 Codex 访问 OpenAI；Mogu 不落盘缓存）。**Antigravity CLI** 使用该实例配置的可执行文件运行 `agy usage --json`（不启 ACP 写者、不进交互会话、不登录、不显式刷新令牌、不透传 ACP 启动参数，Mogu 也不落盘缓存），映射各模型分组中已启用的额度桶（`5h` 映射为 300 分钟，`weekly` 映射为 10,080 分钟；未知窗口保持时长 `0`；跳过已禁用或缺少有效剩余比例的桶，且绝不将 `remaining_amount` 误报为 AI 积分余额）。该查询依赖已有的 Antigravity CLI 账号登录（使用 `GEMINI_API_KEY` 认证或无分模型额度条的账号不可用）。由于 `agy usage` 不支持 `--gemini-dir` 或 `--app-data-dir`，且依赖宿主共享凭据存储（如系统钥匙串）且 JSON 输出不含账号身份，任何未解析到 daemon 默认目录 `~/.gemini/antigravity-cli` 的自定义 `root` 实例均会失败封闭而不执行 `agy`。命令失败、畸形或超限（>1 MiB）输出、存储归属校验失败及自定义根目录拒绝均会失败封闭，不暴露原始 stdout/stderr、凭据、账号身份或路径；因 Mogu 不落盘缓存，轮询失败时仅清空实时数值并保留已保存的来源开关，直至下次查询成功。来源按 `(instanceId, provider, item)` 区分（窗口长度以已知 `windowMinutes` 为准），上报不含凭据、用户名或账号 ID。
+- **账号元数据（`accounts.list`）。** 不受 `--no-plan-usage` 影响，仅在有订阅时读取。Pi 离线读取 `auth.json` 中的显式条目（提供方、`oauth`/`api_key` 及存有的用户名/邮箱，不解析令牌）；原生 Codex 调用 `account/read` 且不刷新令牌；Antigravity CLI 不上报账号元数据。用户名与邮箱对所有已认证客户端可见；密钥、令牌、账号 ID 与路径从不发送。
 
 ## systemd
 

@@ -10,6 +10,7 @@ var (
 	_ driver.ExecutionPolicyProvider = (*Driver)(nil)
 	_ driver.PublicHistory           = (*Driver)(nil)
 	_ driver.CachedTitleReader       = (*Driver)(nil)
+	_ driver.UsageProvider           = (*Driver)(nil)
 
 	_ driver.Binding               = (*binding)(nil)
 	_ driver.RequestRunner         = (*binding)(nil)
