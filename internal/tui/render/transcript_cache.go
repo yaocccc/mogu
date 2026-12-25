@@ -184,9 +184,6 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 		c.opts.Expanded = previousFolds
 	}
 	c.opts.AssistantStats = nil // Immutable values are snapshotted in the item keys.
-	md := func(source string, width int, theme config.Theme, keep bool) markdownBody {
-		return markdown(source, width, theme, keep).withTargets(source)
-	}
 	var doc Document
 	doc, c.sections = assemble(items, opts.MessageCount, c.sections, func(chunk []view.Item, section cachedSection) cachedSection {
 		keys, itemsChanged := itemKeys(chunk, opts, section.items)
@@ -199,7 +196,7 @@ func (c *TranscriptCache) Transcript(items []view.Item, theme config.Theme, opts
 					folds: previousFolds, foldsChanged: foldsChanged,
 				}
 			}
-			section.doc = renderSection(chunk, theme, opts, md, turn)
+			section.doc = renderSection(chunk, theme, opts, turn)
 			section.turn = nil
 			if turn != nil {
 				section.turn = turn.next

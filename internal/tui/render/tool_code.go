@@ -15,25 +15,12 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/config"
 )
 
-func allLinesFit(s string, width int) bool {
-	for {
-		line, rest, more := strings.Cut(s, "\n")
-		if len(line) > width && ansi.StringWidth(line) > width {
-			return false
-		}
-		if !more {
-			return true
-		}
-		s = rest
-	}
-}
-
 // visualWrap never splits a grapheme or emits an over-wide terminal row. A
 // double-width grapheme cannot fit a one-cell viewport: show one replacement
 // glyph there, retaining the original source in the session projection.
 func visualWrap(s string, width int) []string {
 	width = max(1, width)
-	if len(s) <= width || allLinesFit(s, width) {
+	if len(s) <= width {
 		return strings.Split(s, "\n")
 	}
 	rows := strings.Split(ansi.Hardwrap(s, width, true), "\n")

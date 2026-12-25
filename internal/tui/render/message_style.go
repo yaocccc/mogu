@@ -104,8 +104,7 @@ func assistantInset(area int, theme config.Theme) int {
 }
 
 // Only user bubbles have a style3 background. Assistant rows share a
-// marker column but keep the terminal's background. Input can be shared
-// with a cached Markdown body, including spare capacity after the last row.
+// marker column but keep the terminal's background.
 func withMargins(rows []string, owner string, width int, theme config.Theme) []string {
 	margin := messageMargin(width, theme)
 	area := messageArea(width, theme)

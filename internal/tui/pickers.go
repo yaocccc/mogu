@@ -216,21 +216,16 @@ func summaryText(s proto.SessionSummary) string {
 }
 
 func sessionTitle(name, caption, nativeID, logicalID, session string) string {
-	if name != "" && name != "New session" && name != nativeID && name != logicalID && name != session {
-		return name
-	}
-	if caption != "" && caption != "New session" && caption != nativeID && caption != logicalID && caption != session {
-		return caption
+	for _, text := range []string{name, caption} {
+		if text != "" && text != "New session" && text != nativeID && text != logicalID && text != session {
+			return text
+		}
 	}
 	return ""
 }
 
 func (m *Model) summaryTitle(s proto.SessionSummary) string {
-	return m.summaryTitleRef(&s)
-}
-
-func (m *Model) summaryTitleRef(s *proto.SessionSummary) string {
-	if text := sessionTitle(s.Name, s.FirstMessage, s.NativeID, s.LogicalID, s.Session); text != "" {
+	if text := summaryText(s); text != "" {
 		return text
 	}
 	if s.LogicalID == "" && s.File != "" {

@@ -31,9 +31,6 @@ func (m *Model) pluginState(side bool) *render.DisplayState {
 	}
 	if c != surface.conn {
 		*surface = pluginSurface{c, &render.DisplayState{}}
-		if !side {
-			m.dash.built = false
-		}
 	}
 	return surface.state
 }
@@ -110,9 +107,6 @@ func (m *Model) clickPluginButton(b render.PluginButton) tea.Cmd {
 	}
 	if b.Local() {
 		state.Activate(b)
-		if !side {
-			m.dash.built = false
-		}
 		return nil
 	}
 	rowID := pluginRow{state, b.Path}

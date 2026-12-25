@@ -410,7 +410,6 @@ func TestPluginViewCommandAndAction(t *testing.T) {
 	drain(t, m, m.goHome())
 	hideAllDashboardWidgets(m)
 	m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{actionCard("d", 2)}}
-	m.dash.built = false
 	d.on(proto.MethodPluginsAct, func(proto.Frame) (any, *proto.Error) { return viewReply("modal"), nil })
 	b := drawnAction(t, m, "d1")
 	m.cur.editor.SetValue("keep")

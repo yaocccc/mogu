@@ -541,12 +541,12 @@ func TestDashboardPulsingAndDocCache(t *testing.T) {
 	m.dash.data = &data
 	checkPulsing("restored")
 
-	// Unchanged dashboardDoc calls reuse the cached Rows slice; mutating welcome invalidates it.
+	// dashboardDoc renders consistently for unchanged inputs and reflects welcome changes immediately.
 	doc1 := m.dashboardDoc(m.cur, 100, 30)
 	doc2 := m.dashboardDoc(m.cur, 100, 30)
-	require.That(t, len(doc1.Rows) > 0 && &doc1.Rows[0] == &doc2.Rows[0], "unchanged dashboardDoc rebuilt document")
+	require.That(t, len(doc1.Rows) > 0 && doc1.Text() == doc2.Text(), "unchanged dashboardDoc output differed")
 	welcome := "Custom Welcome"
 	m.opts.DashboardWelcome = &welcome
 	doc3 := m.dashboardDoc(m.cur, 100, 30)
-	require.That(t, strings.Contains(doc3.Text(), "Custom Welcome") && &doc3.Rows[0] != &doc1.Rows[0], "welcome change did not invalidate dashboard cache")
+	require.That(t, strings.Contains(doc3.Text(), "Custom Welcome") && doc3.Text() != doc1.Text(), "welcome change not reflected in dashboard")
 }

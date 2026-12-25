@@ -138,10 +138,10 @@ func TestPluginTimerFinishedIdle(t *testing.T) {
 			row.Timer.FinishedAt = row.Timer.StartedAt + 17000
 		}
 		m.dash.data = &view.Dashboard{PluginCards: []view.PluginCard{card}}
-		require.That(t, strings.Count(screen(m), "17s") == 2)
-		rows := m.dash.doc.Rows
+		before := screen(m)
+		require.That(t, strings.Count(before, "17s") == 2)
 		_, next := m.Update(pending())
-		screen(m)
-		require.That(t, next == nil && m.ensureTick() == nil && &rows[0] == &m.dash.doc.Rows[0], "finished rows still ticking or invalidating the cache")
+		after := screen(m)
+		require.That(t, next == nil && m.ensureTick() == nil && after == before, "finished rows still ticking or changed output")
 	})
 }

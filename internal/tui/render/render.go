@@ -277,7 +277,7 @@ func foreground(color string) ansi.Style {
 	return nil
 }
 
-// Paint applies a foreground color using the fast ANSI path for single-line text.
+// Paint applies a foreground color to text.
 func Paint(s, color string) string {
 	if color == "" || s == "" {
 		return s
@@ -289,10 +289,6 @@ func paint(s, color string) string {
 	if color == "" {
 		return s
 	}
-	// Only tabs and multiline text need Lip Gloss expansion and alignment.
-	if !strings.ContainsAny(s, "\t\n") {
-		return foreground(color).Styled(s)
-	}
 	return lipgloss.NewStyle().Foreground(lipgloss.Color(color)).Render(s)
 }
 
@@ -300,13 +296,6 @@ func paint(s, color string) string {
 func Bold(s, color string) string {
 	if s == "" {
 		return ""
-	}
-	if !strings.ContainsAny(s, "\t\n") {
-		st := ansi.Style{}.Bold()
-		if fg := lipgloss.Color(color); fg != (lipgloss.NoColor{}) {
-			st = st.ForegroundColor(fg)
-		}
-		return st.Styled(s)
 	}
 	st := lipgloss.NewStyle().Bold(true)
 	if color != "" {
@@ -394,67 +383,17 @@ func fitBubble(body []string, title string, available, titlePad, bodyPad int) ([
 	return rows, min(available, width)
 }
 
-func plainASCIIWidth(s string) (int, bool) {
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] >= 0x7f {
-			return 0, false
-		}
-	}
-	return len(s), true
-}
-
-func strippedWidth(s string) int {
-	if w, ok := plainASCIIWidth(s); ok {
-		return w
-	}
-	return ansi.StringWidth(s)
-}
-
-// measureRow returns the selectable content width (ignoring trailing ASCII
-// spaces) and total terminal cell width. For plain or ASCII-only ANSI rows,
-// ANSI codes cannot split grapheme clusters so one strip computes both.
-func measureRow(row string) (spanWidth, totalCells int) {
-	if row == "" {
-		return 0, 0
-	}
-	hasANSI := strings.Contains(row, "\x1b")
-	plain := row
-	if hasANSI {
-		plain = ansi.Strip(row)
-	}
-	trimmed := strings.TrimRight(plain, " ")
-	if w, ok := plainASCIIWidth(plain); ok {
-		return len(trimmed), w
-	}
-	spanWidth = ansi.StringWidth(trimmed)
-	if !hasANSI {
-		return spanWidth, spanWidth + (len(plain) - len(trimmed))
-	}
-	return spanWidth, ansi.StringWidth(row)
-}
-
 // compactRows trims section-owned rows in place and returns their widest content.
 func compactRows(rows []string) int {
 	width := 0
 	for i, row := range rows {
-		if row == "" {
-			continue
-		}
-		hasANSI := strings.Contains(row, "\x1b")
-		plain := row
-		if hasANSI {
-			plain = ansi.Strip(row)
-		}
+		plain := ansi.Strip(row)
 		visible := strings.TrimRight(plain, " \t")
-		cells := strippedWidth(visible)
+		cells := ansi.StringWidth(visible)
 		if cells == 0 {
 			rows[i] = ""
 		} else if len(visible) < len(plain) {
-			if !hasANSI {
-				rows[i] = visible
-			} else {
-				rows[i] = ansi.Truncate(row, cells, "")
-			}
+			rows[i] = ansi.Truncate(row, cells, "")
 		}
 		width = max(width, cells)
 	}
@@ -514,8 +453,7 @@ func framedContent(body []string, measured []ContentSpan, title string, width in
 		}
 		// Preserve all rows even in very narrow frames.
 		for _, part := range frameParts(row, width-4) {
-			sw, cells := measureRow(part)
-			add(part, ContentSpan{End: sw, Content: true}, cells)
+			add(part, contentSpan(part, 0), ansi.StringWidth(part))
 		}
 	}
 	out = frames.Outline(kind, append(out, ""), width, true, title, themes...)
@@ -579,32 +517,23 @@ const MarkdownRole = "markdown"
 // share one left-aligned bubble; user messages are right-aligned and narrower.
 // Hidden thinking and collapsed tool output remain untouched in the input data.
 func Transcript(items []view.Item, theme config.Theme, opts Options) Document {
-	return transcript(items, theme, opts, markdown)
-}
-
-type markdownFunc func(string, int, config.Theme, bool) markdownBody
-
-func transcript(items []view.Item, theme config.Theme, opts Options, md markdownFunc) Document {
 	if opts.Width <= 0 {
 		return Document{}
 	}
 	items = visibleItems(items, &opts)
 	doc, _ := assemble(items, opts.MessageCount, nil, func(chunk []view.Item, _ cachedSection) cachedSection {
-		return cachedSection{doc: renderSection(chunk, theme, opts, func(source string, width int, theme config.Theme, keep bool) markdownBody {
-			return md(source, width, theme, keep).withTargets(source)
-		}, nil)}
+		return cachedSection{doc: renderSection(chunk, theme, opts, nil)}
 	})
 	return doc
 }
 
 func contentSpan(row string, left int) ContentSpan {
-	sw, _ := measureRow(row)
-	return ContentSpan{Start: left, End: left + sw, Content: true}
+	return ContentSpan{Start: left, End: left + ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " ")), Content: true}
 }
 
 // A section is a single message or one contiguous assistant/tool group.
 // Its row offsets are local until assemble joins the transcript.
-func renderSection(items []view.Item, theme config.Theme, opts Options, md markdownFunc, cache *turnCache) Document {
+func renderSection(items []view.Item, theme config.Theme, opts Options, cache *turnCache) Document {
 	it := items[0]
 	width := messageArea(opts.Width, theme)
 	margin := messageMargin(opts.Width, theme)
@@ -617,9 +546,9 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 	case assistantRole(it.Role):
 		owner = "assistant"
 		margin += assistantInset(width, theme)
-		rows, spans = doc.assistantSection(items, theme, opts, width, margin, md, &labels, cache)
+		rows, spans = doc.assistantSection(items, theme, opts, width, margin, &labels, cache)
 	case it.Role == MarkdownRole:
-		rendered := md(it.Text, width, theme, true).foldCode(it.ID, opts.Expanded)
+		rendered := markdown(it.Text, width, theme, true).withTargets(it.Text).foldCode(it.ID, opts.Expanded)
 		rows = rendered.rows
 		labels = rendered.appendLabels(labels, 0)
 		doc.messageTargets = appendMessageTargets(nil, rendered.targets, 0, margin)
@@ -631,7 +560,7 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		owner = "user"
 		bubbleWidth := userBubbleWidth(width)
 		inner := userBodyWidth(bubbleWidth, theme)
-		rendered := md(it.Text, inner, theme, true).foldCode(it.ID, opts.Expanded)
+		rendered := markdown(it.Text, inner, theme, true).withTargets(it.Text).foldCode(it.ID, opts.Expanded)
 		rows = rendered.rows
 		if len(rows) == 0 {
 			return Document{}
@@ -656,7 +585,8 @@ func renderSection(items []view.Item, theme config.Theme, opts Options, md markd
 		inner := Variant(width < 8, width, width-4)
 		rows = systemHeading(it, inner, theme, expanded)
 		if expanded && systemFoldable(it) {
-			summary := md(systemSummary(it.Text), inner, theme, false).foldCode(it.ID, opts.Expanded)
+			src := systemSummary(it.Text)
+			summary := markdown(src, inner, theme, false).withTargets(src).foldCode(it.ID, opts.Expanded)
 			rows = append(rows, "")
 			top := len(rows) + Variant(width >= 8, 1, 0)
 			labels = summary.appendLabels(labels, top)

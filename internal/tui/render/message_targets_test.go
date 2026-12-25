@@ -7,7 +7,6 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -125,21 +124,26 @@ func TestNarrowNoticeRowsKeepHitGeometry(t *testing.T) {
 }
 
 func TestTranscriptContentSpansExcludeOnlyOuterFrame(t *testing.T) {
-	items := []view.Item{{ID: "u", Role: "user", Text: "user"}, {ID: "a", Role: "assistant", Text: "assistant"}}
 	body := []string{"  │ genuine box text │", "", "    界é👩‍💻"}
-	doc := transcript(items, testTheme(), Options{Width: 60}, func(string, int, config.Theme, bool) markdownBody { return markdownBody{rows: body} })
-	rows := strings.Split(doc.FullText(), "\n")
-	require.Thatf(t, len(rows) == len(allSpans(doc)), "rows=%d spans=%d", len(rows), len(allSpans(doc)))
-	var selected []string
-	for i, span := range allSpans(doc) {
-		if !span.Content {
-			continue
+	for _, tc := range []struct {
+		kind  string
+		right bool
+	}{{"user", true}, {"assistant", false}} {
+		rows, spans := framedContent(body, nil, tc.kind, 40, tc.kind, tc.right, 60, testTheme())
+		require.Thatf(t, len(rows) == len(spans), "%s: rows=%d spans=%d", tc.kind, len(rows), len(spans))
+		require.Thatf(t, !spans[0].Content && !spans[len(spans)-1].Content, "%s: outer frame marked as content", tc.kind)
+		var selected []string
+		for i, span := range spans {
+			if !span.Content {
+				continue
+			}
+			selected = append(selected, ansi.Cut(ansi.Strip(rows[i]), span.Start, span.End))
 		}
-		selected = append(selected, ansi.Cut(ansi.Strip(rows[i]), span.Start, span.End))
+		require.Thatf(t, reflect.DeepEqual(selected, body), "%s: content=%q want=%q", tc.kind, selected, body)
+		if tc.right {
+			require.That(t, spans[1].Start > 2, "right-aligned user padding not represented")
+		}
 	}
-	want := append(append([]string{}, body...), body...)
-	require.Thatf(t, reflect.DeepEqual(selected, want), "content=%q want=%q", selected, want)
-	require.That(t, allSpans(doc)[1].Start > 2, "right-aligned user padding not represented")
 }
 
 func TestTranscriptCachePreservesContentSpans(t *testing.T) {

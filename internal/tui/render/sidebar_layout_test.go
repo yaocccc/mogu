@@ -170,22 +170,6 @@ func TestSidebarViewportRows(t *testing.T) {
 	}
 }
 
-func BenchmarkSidebar(b *testing.B) {
-	theme := zhTheme()
-	ctx := SidebarContext{ProjectName: "mogu", ProjectCwd: "~/workspace/mogu", DaemonName: "local"}
-	var tabs []SessionRow
-	for range 12 {
-		ctx.History = append(ctx.History, "优化 sidebar")
-		tabs = append(tabs, SessionRow{Name: "检查布局"})
-	}
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		ctx.Frame = i
-		sidebarText(tabs, theme, 32, 40, ctx)
-	}
-}
-
 func TestSidebarStartsAtProjectSelector(t *testing.T) {
 	// Context usage and the Codex mode live in the editor footer, plan usage
 	// on the dashboard: nothing precedes the project selector.

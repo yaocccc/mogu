@@ -18,7 +18,7 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-// Keep decoration offsets with the cached rows, never inferred from user text.
+// Keep decoration offsets with the rendered rows, never inferred from user text.
 type markdownBody struct {
 	rows    []string
 	labels  []codeLabel
@@ -43,8 +43,7 @@ const codePreviewRows = 18
 
 func (l codeLabel) foldable() bool { return l.end-l.row-1 > codePreviewRows }
 
-// Markdown rows and their link targets are cached by source, independently of
-// message identity. Apply each message's folds without modifying that cache.
+// foldCode collapses long code blocks to a preview window.
 // Count visual rows so one very long wrapped line cannot fill the terminal.
 func (m markdownBody) foldCode(id string, expanded map[string]bool) markdownBody {
 	if !slices.ContainsFunc(m.labels, codeLabel.foldable) {

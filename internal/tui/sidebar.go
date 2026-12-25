@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -52,117 +51,47 @@ func runningStatus(s proto.SessionInfo) string {
 	return ""
 }
 
-func cleanFilePath(file string) string {
-	if file == "" || file[0] == '.' || file[len(file)-1] == '/' ||
-		strings.Contains(file, "//") || strings.Contains(file, "/.") || strings.ContainsRune(file, '\\') {
-		return historyKey("", file)
-	}
-	return file
-}
-
 // sideEntries lists the project's sessions in threaded order. Running
 // sessions of the project that the listing lacks (no file yet, or not
 // rescanned) are added.
 func (m *Model) sideEntries() []sideEntry {
 	ws := m.sidebarScope()
-	var runLogical, runFile map[string]int
-	var runningBySession map[string]int
-	if len(ws.running) > 0 {
-		runLogical = make(map[string]int, len(ws.running))
-		runningBySession = make(map[string]int, len(ws.running))
-		for i := range ws.running {
-			s := &ws.running[i]
-			if s.LogicalID != "" {
-				runLogical[s.LogicalID] = i
-			} else if s.File != "" {
-				if runFile == nil {
-					runFile = make(map[string]int, len(ws.running))
-				}
-				runFile[cleanFilePath(s.File)] = i
-			}
-			if s.Session != "" {
-				if _, exists := runningBySession[s.Session]; !exists {
-					runningBySession[s.Session] = i
-				}
-			}
+	running := map[string]proto.SessionInfo{}
+	for _, s := range ws.running {
+		if key := historyKey(s.LogicalID, s.File); key != "" {
+			running[key] = s
 		}
 	}
-	seenLogical := make(map[string]bool, len(ws.recent))
-	var seenFile map[string]bool
+	seen := make(map[string]bool, len(ws.recent))
 	waiting := ws.recentPages.waitingStart()
-	visible := len(ws.recent)
-	if waiting >= 0 {
-		visible = min(visible, waiting)
-	}
-	list := make([]sideEntry, 0, visible)
-	attach := func(e *sideEntry, s *proto.SessionInfo) {
-		e.session, e.status = s.Session, runningStatus(*s)
+	var list []sideEntry
+	attach := func(e *sideEntry, s proto.SessionInfo) {
+		e.session, e.status = s.Session, runningStatus(s)
 		e.sum.Modified = max(e.sum.Modified, s.Modified)
 	}
-	for i := range ws.recent {
-		s := &ws.recent[i]
-		rIdx, hasRun := -1, false
-		if s.LogicalID != "" {
-			if seenLogical[s.LogicalID] || ws.hidden[s.LogicalID] {
-				continue
-			}
-			if runLogical != nil {
-				rIdx, hasRun = runLogical[s.LogicalID]
-				if hasRun && ws.running[rIdx].Hidden {
-					continue
-				}
-			}
-			seenLogical[s.LogicalID] = true
-		} else {
-			if s.File == "" {
-				continue
-			}
-			f := cleanFilePath(s.File)
-			if seenFile[f] {
-				continue
-			}
-			if runFile != nil {
-				rIdx, hasRun = runFile[f]
-				if hasRun && ws.running[rIdx].Hidden {
-					continue
-				}
-			}
-			if seenFile == nil {
-				seenFile = make(map[string]bool, len(ws.recent))
-			}
-			seenFile[f] = true
+	for i, s := range ws.recent {
+		key := historyKey(s.LogicalID, s.File)
+		if key == "" || seen[key] || ws.hidden[s.LogicalID] || running[key].Hidden {
+			continue
 		}
+		seen[key] = true
 		if waiting >= 0 && i >= waiting {
 			continue
 		}
-		e := sideEntry{sum: *s}
-		if hasRun {
-			attach(&e, &ws.running[rIdx])
+		e := sideEntry{sum: s}
+		if r, ok := running[key]; ok {
+			attach(&e, r)
 		}
 		list = append(list, e)
 	}
-	for i := range ws.running {
-		s := &ws.running[i]
-		if s.Hidden || ws.hidden[s.LogicalID] {
+	for _, s := range ws.running {
+		key := historyKey(s.LogicalID, s.File)
+		if s.Hidden || ws.hidden[s.LogicalID] || (key != "" && seen[key]) ||
+			(!sameFile(s.Cwd, ws.cwd) && !sameFile(s.ProjectCwd, ws.cwd)) {
 			continue
 		}
-		if s.LogicalID != "" {
-			if seenLogical[s.LogicalID] {
-				continue
-			}
-		} else if s.File != "" && seenFile[cleanFilePath(s.File)] {
-			continue
-		}
-		if !sameFile(s.Cwd, ws.cwd) && !sameFile(s.ProjectCwd, ws.cwd) {
-			continue
-		}
-		if s.LogicalID != "" {
-			seenLogical[s.LogicalID] = true
-		} else if s.File != "" {
-			if seenFile == nil {
-				seenFile = make(map[string]bool, len(ws.running))
-			}
-			seenFile[cleanFilePath(s.File)] = true
+		if key != "" {
+			seen[key] = true
 		}
 		e := sideEntry{sum: proto.SessionSummary{NativeDelete: s.NativeDelete, DeleteAll: s.DeleteAll, LogicalID: s.LogicalID, ParentLogicalID: s.ParentLogicalID, File: s.File, NativeID: s.NativeID, Name: s.Name, Cwd: s.Cwd, ProjectCwd: s.ProjectCwd, Modified: s.Modified}}
 		if s.Title != "New session" {
@@ -171,74 +100,26 @@ func (m *Model) sideEntries() []sideEntry {
 		attach(&e, s)
 		list = append(list, e)
 	}
-	// Check after merging live activity. Equal timestamps keep input order.
-	for i := range list {
-		s := &list[i].sum
-		if s.ParentLogicalID != "" || s.ParentFile != "" || (i > 0 && s.Modified > list[i-1].sum.Modified) {
-			list = threadedSideEntries(list)
-			break
-		}
-	}
-	var tabByFile map[string]*tab
-	if len(ws.tabs) > 0 {
-		for _, t := range ws.tabs {
-			if t.file == "" {
-				continue
-			}
-			k := cleanFilePath(t.file)
-			if tabByFile == nil {
-				tabByFile = make(map[string]*tab, len(ws.tabs))
-			}
-			if _, exists := tabByFile[k]; !exists {
-				tabByFile[k] = t
-			}
-		}
-	}
-	for i := range list {
-		e := &list[i]
-		e.name = m.summaryTitleRef(&e.sum)
-		var matchedTab *tab
-		if tabByFile != nil && e.sum.File != "" {
-			matchedTab = tabByFile[cleanFilePath(e.sum.File)]
-		}
-		if matchedTab != nil && matchedTab.meta().Name != "" {
-			e.name = matchedTab.meta().Name
-		} else if e.session != "" && runningBySession != nil {
-			if rIdx, ok := runningBySession[e.session]; ok {
-				live := &ws.running[rIdx]
-				if name := liveTitle(*live); name != "" && (live.Name != "" || e.sum.Name == "") {
-					e.name = name
-				}
-			}
-		}
-	}
-	return list
-}
-
-func threadedSideEntries(list []sideEntry) []sideEntry {
 	// The wire identifies parents by logical ID or file, without a fork
 	// source-ID check.
 	nodes := make([]threads.Node, len(list))
-	for i := range list {
-		s := &list[i].sum
-		var n threads.Node
-		if s.LogicalID != "" {
-			n.Logical, n.Path = true, s.LogicalID
-		} else {
-			n.Path = s.File
-		}
-		if s.ParentLogicalID != "" {
-			n.ParentLogical, n.Parent = true, s.ParentLogicalID
-		} else {
-			n.Parent = s.ParentFile
-		}
-		n.Modified = s.Modified
-		nodes[i] = n
+	for i, e := range list {
+		s := e.sum
+		nodes[i] = threads.Node{Path: historyKey(s.LogicalID, s.File), Parent: historyKey(s.ParentLogicalID, s.ParentFile), Modified: s.Modified}
 	}
 	out := make([]sideEntry, 0, len(list))
 	for _, row := range threads.Order(nodes) {
 		e := list[row.Index]
 		e.depth = row.Depth
+		e.name = m.summaryTitle(e.sum)
+		if t := firstMatch(ws.tabs, func(t *tab) bool { return sameFile(t.file, e.sum.File) }); t != nil && t.meta().Name != "" {
+			e.name = t.meta().Name
+		} else if e.session != "" {
+			live := firstMatch(ws.running, func(s proto.SessionInfo) bool { return s.Session == e.session })
+			if name := liveTitle(live); name != "" && (live.Name != "" || e.sum.Name == "") {
+				e.name = name
+			}
+		}
 		out = append(out, e)
 	}
 	return out

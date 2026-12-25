@@ -271,23 +271,6 @@ func BenchmarkTranscriptCachePrepend(b *testing.B) {
 	}
 }
 
-func BenchmarkTranscriptCacheToolActivity(b *testing.B) {
-	var items []view.Item
-	for i := 0; i < 32; i++ {
-		items = append(items, view.Item{ID: fmt.Sprintf("u%d", i), Role: "user", Text: "Question"},
-			view.Item{ID: fmt.Sprintf("a%d", i), Role: "assistant", Text: "History with **bold** text, lists and `code`.\n\n- one\n- two"})
-	}
-	items = append(items, view.Item{ID: "u", Role: "user", Text: "Next"}, view.Item{ID: "tool", Role: "tool", ToolName: "read"})
-	theme, opts := testTheme(), Options{Width: 80}
-	var cache TranscriptCache
-	cache.Transcript(items, theme, opts)
-	b.ReportAllocs()
-	for b.Loop() {
-		opts.ShowToolActivity = !opts.ShowToolActivity
-		cache.Transcript(items, theme, opts)
-	}
-}
-
 func BenchmarkTranscriptStreaming(b *testing.B) {
 	body := strings.Repeat("This is a representative assistant paragraph with **bold text**, `inline code`, and implementation details.\n\n", 8) + "```go\nfunc example() string {\n return \"hello\"\n}\n```\n"
 	for _, grouped := range []bool{false, true} {
@@ -368,23 +351,6 @@ func foldHistory(turns int) []view.Item {
 			view.Item{ID: "b" + n, Role: "tool", ToolName: "bash", Text: "output"})
 	}
 	return items
-}
-
-func BenchmarkTranscriptCacheFold(b *testing.B) {
-	items := foldHistory(128)
-	theme := testTheme()
-	for _, id := range []string{"tool-group:r64", "b64"} {
-		b.Run(id, func(b *testing.B) {
-			opts := Options{Width: 96, Expanded: map[string]bool{"tool-group:r64": true}}
-			var cache TranscriptCache
-			cache.Transcript(items, theme, opts)
-			b.ReportAllocs()
-			for b.Loop() {
-				opts.Expanded[id] = !opts.Expanded[id]
-				cache.Transcript(items, theme, opts)
-			}
-		})
-	}
 }
 
 func TestTranscriptCacheFoldChangesOnlyOwningSection(t *testing.T) {

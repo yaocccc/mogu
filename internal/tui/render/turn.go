@@ -126,7 +126,7 @@ func toolGroupBlock(run []view.Item, theme config.Theme, opts Options, inner int
 	return b
 }
 
-func (part *turnItem) message(it view.Item, theme config.Theme, opts Options, inner, cell int, compact bool, md markdownFunc) {
+func (part *turnItem) message(it view.Item, theme config.Theme, opts Options, inner, cell int, compact bool) {
 	thinking := Variant(it.Role == "thinking", it.Text, it.Thinking)
 	if part.thought == nil && opts.ShowThinking && thinking != "" {
 		rows := appendWrapped(nil, "thinking", theme.Thinking, inner)
@@ -136,7 +136,7 @@ func (part *turnItem) message(it view.Item, theme config.Theme, opts Options, in
 	if part.body == nil {
 		b := &turnBlock{}
 		if it.Role != "thinking" {
-			m := md(it.Text, inner, theme, false).foldCode(it.ID, opts.Expanded)
+			m := markdown(it.Text, inner, theme, false).withTargets(it.Text).foldCode(it.ID, opts.Expanded)
 			b.rows, b.labels = m.rows, m.labels
 			b.doc.messageTargets = appendMessageTargets(nil, m.targets, 0, cell)
 		}
@@ -148,7 +148,7 @@ func (part *turnItem) message(it view.Item, theme config.Theme, opts Options, in
 	}
 }
 
-func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opts Options, width, margin int, md markdownFunc, labels *[]codeLabel, cache *turnCache) ([]string, []ContentSpan) {
+func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opts Options, width, margin int, labels *[]codeLabel, cache *turnCache) ([]string, []ContentSpan) {
 	inner := assistantInner(width, theme)
 	minimal := minimalStyle(theme)
 	compact := !minimal && width >= 8
@@ -197,7 +197,7 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 			add(part.body)
 			afterTools = true
 		} else {
-			part.message(it, theme, opts, inner, cell, compact, md)
+			part.message(it, theme, opts, inner, cell, compact)
 			if part.thought != nil || len(part.body.rows) > 0 {
 				if afterTools {
 					gap()

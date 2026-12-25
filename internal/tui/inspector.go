@@ -430,95 +430,6 @@ func blockAtOrBefore(blocks []render.Block, row int) int {
 	return sort.Search(len(blocks), func(i int) bool { return blocks[i].Start > row }) - 1
 }
 
-// inspectSurface is a rendered transcript the inspect button can appear
-// on: the main transcript or an open recording. Rows are document rows.
-type inspectSurface struct {
-	doc         *render.Document
-	top, height int // visible document rows
-	tool        func(id string) bool
-	frame       **render.Block
-	bottom      *int
-	// width and theme of the layout locate borderless (style2/style3) cards.
-	width int
-	theme config.Theme
-}
-
-// at returns the block whose button is revealed near document cell (col,
-// row) and the button in document coordinates. Blocks are published in row
-// order with child sessions right after their tool; only the block at this
-// row (or its enclosing tool) can show a button.
-func (s inspectSurface) at(col, row, buttonW int) (render.Block, hitRect, bool) {
-	blocks := s.doc.Blocks
-	i := blockAtOrBefore(blocks, row)
-	if i < 0 || row >= blocks[i].End {
-		return render.Block{}, hitRect{}, false
-	}
-	action, b := blocks[i], blocks[i]
-	if b.InspectorTask != "" {
-		parent := b.InspectorParent
-		i = sort.Search(i+1, func(i int) bool { return blocks[i].ID == parent || blocks[i].InspectorParent == parent })
-		if i >= len(blocks) || blocks[i].ID != parent {
-			return render.Block{}, hitRect{}, false
-		}
-		b = blocks[i]
-	}
-	left, right, minimal := render.MessageColumns(s.width, s.theme)
-	boxed := !minimal && !render.ToolResultGutter(s.theme) && !action.InspectHeader
-	top := b.Start
-	if boxed {
-		top++ // Result frame below the call header.
-	}
-	buttonRow := action.Start
-	if action.InspectorTask == "" && !action.InspectHeader {
-		buttonRow = top + 1
-	}
-	if !b.Expanded || !render.IsTool(b.Role) || row < top || (action.InspectorTask != "" && buttonRow <= top) ||
-		row < buttonRow-1 || row > buttonRow+1 || buttonRow < s.top || buttonRow >= s.top+s.height {
-		return render.Block{}, hitRect{}, false
-	}
-	if !s.tool(b.ID) || top < 0 || max(row, buttonRow) >= min(b.End, s.doc.LineCount()) {
-		return render.Block{}, hitRect{}, false
-	}
-	switch {
-	case minimal:
-		right--
-	case !boxed:
-		// Call headers and gutter rows sit inside the assistant frame.
-		left, right = 0, ansi.StringWidth(s.doc.Line(buttonRow))-3
-	default:
-		line := ansi.Strip(s.doc.Line(top))
-		lb, rb := strings.IndexAny(line, "╭┌"), strings.LastIndexAny(line, "╮┐")
-		if lb < 0 || rb < lb {
-			return render.Block{}, hitRect{}, false
-		}
-		left, right = ansi.StringWidth(line[:lb]), ansi.StringWidth(line[:rb])
-	}
-	rect := hitRect{x: right - buttonW, y: buttonRow, w: buttonW}
-	if right-left < max(10, buttonW+1) || col < left || col > right || !nearButton(rect.x, rect.y, rect.w, col, row) {
-		return render.Block{}, hitRect{}, false
-	}
-	if !boxed {
-		return action, rect, true
-	}
-	// Cache the enclosing result frame: moving across the tasks of a large
-	// display card must not parse the card's borders again and again.
-	key := &blocks[i]
-	if *s.frame != key {
-		*s.frame, *s.bottom = key, top
-		for j := top + 1; j < min(b.End, s.doc.LineCount()); j++ {
-			corner := ansi.Cut(ansi.Strip(s.doc.Line(j)), left, left+1)
-			if corner == "╰" || corner == "└" {
-				*s.bottom = j
-				break
-			}
-		}
-	}
-	if row > *s.bottom || buttonRow >= *s.bottom {
-		return render.Block{}, hitRect{}, false
-	}
-	return action, rect, true
-}
-
 // taskRowBlock is the child session row at document row: the whole row opens
 // the task like its button, while the card is expanded.
 func taskRowBlock(blocks []render.Block, row int) (render.Block, bool) {
@@ -537,22 +448,83 @@ func taskRowBlock(blocks []render.Block, row int) (render.Block, bool) {
 
 // toolInspectBlock returns the block whose button is revealed near screen
 // cell (x, y) of the main transcript and the button in screen coordinates.
+// Blocks are published in row order with child sessions right after their
+// tool; only the block at this row (or its enclosing tool) can show a button.
 func (m *Model) toolInspectBlock(x, y int) (render.Block, hitRect, bool) {
 	t, l := m.cur, m.lay
 	mx, row, ok := m.transcriptCell(x, y, true)
 	if !ok || m.sel.dragging || m.height < 8 {
 		return render.Block{}, hitRect{}, false
 	}
-	surface := inspectSurface{doc: &t.doc, top: t.offset, height: l.bodyHeight, frame: &t.inspectFrame, bottom: &t.inspectBottom,
-		width: t.docWidth, theme: m.opts.Theme,
-		tool: func(id string) bool { _, ok := t.toolIndex(id); return ok }}
-	b, rect, ok := surface.at(mx, row, ansi.StringWidth(m.toolInspectButton()))
-	if !ok || b.InspectorTask != "" && m.toolControl(t, b) == nil {
+	blocks := t.doc.Blocks
+	i := blockAtOrBefore(blocks, row)
+	if i < 0 || row >= blocks[i].End {
+		return render.Block{}, hitRect{}, false
+	}
+	action, b := blocks[i], blocks[i]
+	if b.InspectorTask != "" {
+		parent := b.InspectorParent
+		i = sort.Search(i+1, func(i int) bool { return blocks[i].ID == parent || blocks[i].InspectorParent == parent })
+		if i >= len(blocks) || blocks[i].ID != parent {
+			return render.Block{}, hitRect{}, false
+		}
+		b = blocks[i]
+	}
+	left, right, minimal := render.MessageColumns(t.docWidth, m.opts.Theme)
+	boxed := !minimal && !render.ToolResultGutter(m.opts.Theme) && !action.InspectHeader
+	top := b.Start
+	if boxed {
+		top++ // Result frame below the call header.
+	}
+	buttonRow := action.Start
+	if action.InspectorTask == "" && !action.InspectHeader {
+		buttonRow = top + 1
+	}
+	if !b.Expanded || !render.IsTool(b.Role) || row < top || (action.InspectorTask != "" && buttonRow <= top) ||
+		row < buttonRow-1 || row > buttonRow+1 || buttonRow < t.offset || buttonRow >= t.offset+l.bodyHeight {
+		return render.Block{}, hitRect{}, false
+	}
+	if _, hasTool := t.toolIndex(b.ID); !hasTool || top < 0 || max(row, buttonRow) >= min(b.End, t.doc.LineCount()) {
+		return render.Block{}, hitRect{}, false
+	}
+	switch {
+	case minimal:
+		right--
+	case !boxed:
+		// Call headers and gutter rows sit inside the assistant frame.
+		left, right = 0, ansi.StringWidth(t.doc.Line(buttonRow))-3
+	default:
+		line := ansi.Strip(t.doc.Line(top))
+		lb, rb := strings.IndexAny(line, "╭┌"), strings.LastIndexAny(line, "╮┐")
+		if lb < 0 || rb < lb {
+			return render.Block{}, hitRect{}, false
+		}
+		left, right = ansi.StringWidth(line[:lb]), ansi.StringWidth(line[:rb])
+	}
+	buttonW := ansi.StringWidth(m.toolInspectButton())
+	rect := hitRect{x: right - buttonW, y: buttonRow, w: buttonW}
+	if right-left < max(10, buttonW+1) || mx < left || mx > right || !nearButton(rect.x, rect.y, rect.w, mx, row) {
+		return render.Block{}, hitRect{}, false
+	}
+	if boxed {
+		bottom := top
+		for j := top + 1; j < min(b.End, t.doc.LineCount()); j++ {
+			corner := ansi.Cut(ansi.Strip(t.doc.Line(j)), left, left+1)
+			if corner == "╰" || corner == "└" {
+				bottom = j
+				break
+			}
+		}
+		if row > bottom || buttonRow >= bottom {
+			return render.Block{}, hitRect{}, false
+		}
+	}
+	if action.InspectorTask != "" && m.toolControl(t, action) == nil {
 		return render.Block{}, hitRect{}, false
 	}
 	rect.x += l.mainX
 	rect.y += l.bodyTop - t.offset
-	return b, rect, true
+	return action, rect, true
 }
 
 // taskRowAt is the child session row under screen cell (x, y) of the main

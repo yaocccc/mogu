@@ -79,10 +79,6 @@ type tab struct {
 	thinking, expanded bool
 	folds              map[string]bool
 	dirty              bool
-	// inspectFrame/inspectBottom cache the result frame under the inspector
-	// button (inspector.go).
-	inspectFrame  *render.Block
-	inspectBottom int
 
 	echo        *echo // local copy of a prompt awaiting the daemon
 	recall      int   // input-history position; -1 when not browsing
