@@ -11,7 +11,7 @@ import (
 	"github.com/yaocccc/mogu/internal/tui/render"
 )
 
-func (m *Model) resumeRow(o option, width int, cursor bool) string {
+func (m *Model) resumeRow(o option, width int, cursor bool, shortCols ...int) string {
 	th := m.opts.Theme
 	label := line(o.label)
 	if o.disabled {
@@ -29,12 +29,28 @@ func (m *Model) resumeRow(o option, width int, cursor bool) string {
 		tail = "  " + paint(o.meta, th.Muted) + tail
 		space -= 2 + ansi.StringWidth(o.meta)
 	}
+	shortCol := 0
+	if len(shortCols) > 0 {
+		shortCol = shortCols[0]
+	} else if o.short != "" {
+		shortCol = min(3, ansi.StringWidth(line(o.short)))
+	}
+	prefix := ""
+	if shortCol > 0 && space >= shortCol+1+6 {
+		short := ansi.Truncate(line(o.short), shortCol, "")
+		pad := max(0, shortCol-ansi.StringWidth(short)) + 1
+		if short != "" {
+			prefix = paint(short, th.Muted)
+		}
+		prefix += strings.Repeat(" ", pad)
+		space -= shortCol + 1
+	}
 	text := ansi.Truncate(label, space, "…")
 	title := paint(text, th.Text)
 	if left := space - ansi.StringWidth(text) - 2; left >= 3 && o.detail != "" {
 		title += "  " + paint(ansi.Truncate(line(o.detail), left, "…"), th.Muted)
 	}
-	content := fit(title, space) + tail
+	content := prefix + fit(title, space) + tail
 	if cursor {
 		return render.ActiveSessionRow(content, width, th)
 	}

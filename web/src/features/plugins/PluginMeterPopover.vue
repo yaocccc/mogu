@@ -5,7 +5,7 @@ import { t } from '@/lib/i18n'
 import { quotaCountdown } from '@/lib/quota'
 import type { PluginFooter, PluginFooterDetail, PluginMeter } from '@/protocol/types'
 import { workspaceNow } from '@/stores/workspace'
-import { Popover } from '@/ui'
+import { BrandIcon, Popover, resolveBrandMark } from '@/ui'
 import { useClock, useHover } from '@/ui/timing'
 import PluginSpans from './PluginSpans.vue'
 
@@ -58,7 +58,11 @@ const colors = {
   warning: { text: 'text-warning', bar: 'bg-warning' },
   ok: { text: 'text-fg', bar: 'bg-meter' },
 }
-const meterRows = computed(() => props.meters.map(m => ({ ...m, countdown: quotaCountdown(m.resetAt, now.value) })))
+const meterRows = computed(() => props.meters.map(m => ({
+  ...m,
+  trustedLogo: typeof m.logo === 'string' && resolveBrandMark(m.logo) ? m.logo : '',
+  countdown: quotaCountdown(m.resetAt, now.value),
+})))
 const details = computed(() => {
   if (props.mode === 'none' || !Array.isArray(props.details)) return []
   return props.details.flatMap(d => {
@@ -102,7 +106,8 @@ const summary = computed(() => props.title + ': ' + [
       <h3 class="pb-2.5 text-caption font-semibold uppercase tracking-wider text-dim">{{ title }}</h3>
       <ul class="space-y-3">
         <li v-for="(m, i) in meterRows" :key="i" class="text-meta">
-          <div class="flex items-baseline gap-2">
+          <div class="flex items-center gap-2">
+            <BrandIcon v-if="m.trustedLogo" :logo="m.trustedLogo" :size="14" class="text-muted" />
             <span class="min-w-0 flex-1 text-fg">{{ m.label }}</span>
             <span class="font-mono font-medium tabular-nums" :class="colors[tone(m.tone)].text">{{ Math.round(m.percent) }}%</span>
           </div>

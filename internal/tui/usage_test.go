@@ -19,8 +19,8 @@ import (
 // tones and countdowns.
 func fixtureFooter() *view.PluginFooter {
 	return &view.PluginFooter{Title: "Quota", TitleZh: "额度", Meters: []view.PluginMeter{
-		{Label: "Codex", Short: "Cx", Percent: 56, ResetAt: time.Now().Add(74 * time.Hour).UnixMilli()},
-		{Label: "Claude", Short: "Cl", Percent: 25, Tone: "warning"},
+		{Label: "Codex", Short: "❯", Logo: "hex-knot", Percent: 56, ResetAt: time.Now().Add(74 * time.Hour).UnixMilli()},
+		{Label: "Claude", Short: "✳", Logo: "starburst", Percent: 25, Tone: "warning"},
 	}}
 }
 
@@ -59,11 +59,11 @@ func TestPlanUsageFromProtocol(t *testing.T) {
 	got := lastRow(m)
 	require.Thatf(t, !strings.Contains(got, "%") && !m.usageRowAt(0, m.height-1), "usage shown without a plugin: %q", got)
 	m.setInfo(proto.DaemonInfo{PluginFooter: fixtureFooter()})
-	require.That(t, strings.Contains(lastRow(m), "56% | 25%"), "missing initial footer")
+	require.That(t, strings.Contains(lastRow(m), "❯ 56% | ✳ 25%"), "missing initial footer")
 	setFooter(m, nil)
 	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Footer: fixtureFooter()}))
 	got = lastRow(m)
-	require.Thatf(t, strings.Contains(got, "56% | 25%"), "plugin footer row %q", got)
+	require.Thatf(t, strings.Contains(got, "❯ 56% | ✳ 25%"), "plugin footer row %q", got)
 	drain(t, m, event(m, proto.EventPluginSidebarChanged, proto.PluginSidebar{Footer: &view.PluginFooter{Title: "Quota", Meters: []view.PluginMeter{{Label: "Codex", Percent: 0}}}}))
 	got = lastRow(m)
 	require.Thatf(t, strings.Contains(got, " 0%") && !strings.Contains(got, " | "), "changed footer row %q", got)
@@ -172,7 +172,7 @@ func TestPlanUsageHoverOnlyDetails(t *testing.T) {
 	f.Details = details[:1]
 	setFooter(m, f)
 	row = lastRow(m)
-	require.That(t, strings.Contains(row, "56% | 25%") && !strings.Contains(row, "42%") && !strings.Contains(row, "…"), row)
+	require.That(t, strings.Contains(row, "❯ 56% | ✳ 25%") && !strings.Contains(row, "42%") && !strings.Contains(row, "…"), row)
 	rows := open()
 	require.That(t, strings.Contains(rows[3], "Codex") && strings.Contains(rows[4], "Claude") && strings.Contains(rows[5], "Codex 5h"), strings.Join(rows, "\n"))
 	// Removing the details (or all valid ones) removes the entry and the target.
@@ -212,7 +212,7 @@ func TestMeterFooterPopoverModes(t *testing.T) {
 	press(t, m, key(tea.KeyEscape))
 
 	f.Variant, f.Popover = "compact", "none"
-	require.That(t, strings.Contains(lastRow(m), "56% | 25%") && m.footerTarget(x, y) == "")
+	require.That(t, strings.Contains(lastRow(m), "❯ 56% | ✳ 25%") && m.footerTarget(x, y) == "")
 	m.update(tea.MouseMotionMsg{X: x, Y: y})
 	clickAt(t, m, x, y)
 	mustNotContain(t, m, "Worker")

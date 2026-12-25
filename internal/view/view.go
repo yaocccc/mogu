@@ -62,6 +62,15 @@ type GitStatus struct {
 	LinesKnown   bool   `json:"linesKnown,omitempty"`
 }
 
+// BackendIdentity describes presentation-only visual metadata for one backend
+// instance on a daemon. Short is compact terminal text; Logo is a trusted
+// symbolic Web SVG asset reference. They are independent presentation fields.
+type BackendIdentity struct {
+	Name  string `json:"name,omitempty"`
+	Short string `json:"short,omitempty"`
+	Logo  string `json:"logo,omitempty"`
+}
+
 // PlanQuota contains presentation data for a daemon-host subscription window.
 // InstanceID and Provider relate it to an Account. Item identifies the
 // window within that provider, independently of its current values.
@@ -71,6 +80,7 @@ type PlanQuota struct {
 	Item             string   `json:"item,omitempty"`
 	Label            string   `json:"label"`
 	Short            string   `json:"short,omitempty"`
+	Logo             string   `json:"logo,omitempty"`
 	WindowMinutes    int64    `json:"windowMinutes,omitempty"` // omitted if unknown or not a window
 	RemainingPercent *float64 `json:"remainingPercent,omitempty"`
 	ResetAt          int64    `json:"resetAt,omitempty"` // Unix milliseconds

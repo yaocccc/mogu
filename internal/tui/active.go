@@ -69,7 +69,7 @@ func (m *Model) dropSummary(id string) {
 }
 
 func (m *Model) summaryCard(r proto.SessionInfo) parkedCard {
-	c := parkedCard{title: cmp.Or(line(liveTitle(r)), m.tr("Untitled session", "未命名会话")), backend: r.Source, status: runningStatus(r)}
+	c := parkedCard{title: cmp.Or(line(liveTitle(r)), m.tr("Untitled session", "未命名会话")), backend: sessionOwnerBackend(r.Source, r.BackendID), status: runningStatus(r)}
 	if r.WorkingStartedAt > 0 {
 		c.started = time.UnixMilli(r.WorkingStartedAt)
 	}
@@ -148,7 +148,7 @@ func (m *Model) acceptLive(live []proto.SessionInfo) tea.Cmd {
 		slices.SortFunc(rows, compareActive)
 		for _, t := range rows[:min(len(rows), maxBackground)] {
 			r := t.summary
-			cmds = append(cmds, m.openTarget(recentTarget{logicalID: r.LogicalID, file: r.File, session: r.Session, cwd: r.Cwd}, false))
+			cmds = append(cmds, m.openTarget(recentTarget{logicalID: r.LogicalID, file: r.File, session: r.Session, cwd: r.Cwd, source: sessionOwnerBackend(r.Source, r.BackendID)}, false))
 		}
 	})
 	return tea.Batch(cmds...)

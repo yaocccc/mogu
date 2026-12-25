@@ -413,6 +413,9 @@ type DaemonInfo struct {
 	// PluginFooter is the built-in quota footer, also replaced
 	// by plugins.sidebarChanged. Absent = no meters or hover detail.
 	PluginFooter *view.PluginFooter `json:"pluginFooter,omitempty"`
+	// Backends publishes presentation-only visual identity metadata keyed by
+	// backend instance ID on this daemon.
+	Backends map[string]view.BackendIdentity `json:"backends,omitempty"`
 }
 
 // Phase is the lifecycle of the backend writer behind a handle.
@@ -449,7 +452,10 @@ type SessionInfo struct {
 	LogicalID       string `json:"logicalId,omitempty"`
 	ParentLogicalID string `json:"parentLogicalId,omitempty"`
 	Source          string `json:"source,omitempty"`
-	Availability    string `json:"availability,omitempty"`
+	// BackendID identifies the owning backend instance for a running session
+	// before native history publication populates Source.
+	BackendID    string `json:"backendId,omitempty"`
+	Availability string `json:"availability,omitempty"`
 	// Hidden: the logical session is hidden (sessions.hide). A running hidden
 	// session still appears in sessions.live; clients list it only with the
 	// hidden sessions.

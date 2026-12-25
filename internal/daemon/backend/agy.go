@@ -9,12 +9,13 @@ import (
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy"
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
+	"github.com/yaocccc/mogu/internal/daemon/backend/brand"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 func init() {
 	register(Factory{
-		Kind: "agy", Name: "Antigravity CLI",
+		Kind: "agy", Name: "Antigravity CLI", Identity: brand.Antigravity,
 		Capabilities: agy.Capabilities(),
 		Projection:   Projection{EventualHistory: true, LiveContext: true, TurnProgress: true},
 		Detect:       detectAgy,

@@ -96,7 +96,7 @@ func TestNativeCodexPlanUsage(t *testing.T) {
 		}
 	}
 	title := "QUOTA"
-	weekly := view.PluginMeter{Label: "Codex 7d", Short: "7d", Percent: 75, ResetAt: 4000000600000}
+	weekly := view.PluginMeter{Label: "Codex 7d", Short: "❯", Logo: "hex-knot", Percent: 75, ResetAt: 4000000600000}
 	fiveHours := view.PluginFooterDetail{Label: "Codex 5h", Value: "60%", ResetAt: 4000000000000}
 	credits := view.PluginFooterDetail{Label: "Codex credits", Value: "0"}
 	// The native switch alone starts the first read: no usage.plans yet.

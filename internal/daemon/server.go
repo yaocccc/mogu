@@ -170,7 +170,8 @@ func New(cfg Config) (*Server, error) {
 	s := &Server{
 		cfg: cfg, backends: backends, ctx: ctx, cancel: cancel,
 		info: proto.DaemonInfo{Version: Version, BuildRevision: version.Revision(), Protocol: proto.Version, PID: os.Getpid(), Hostname: host,
-			Home: home, AgentDir: cfg.fileRoot, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli()},
+			Home: home, AgentDir: cfg.fileRoot, DefaultCwd: cfg.Cwd, StartedAt: time.Now().UnixMilli(),
+			Backends: backendIdentities(backends)},
 		peers: map[*peer]bool{}, handles: map[string]*handle{}, files: map[string]*handle{},
 		live: []proto.SessionInfo{}, pairing: paired,
 		treeReads: make(chan struct{}, 4), treeWrite: make(chan struct{}, 1),

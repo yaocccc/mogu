@@ -217,7 +217,7 @@ func (m *Model) newDraft() tea.Cmd {
 // A RECENTS row is identified by logical ID or a live handle. The file
 // is display metadata, not a durable identity.
 type recentTarget struct {
-	file, session, cwd, logicalID string
+	file, session, cwd, logicalID, source string
 }
 
 // openRecent focuses the tab already showing the session, else reuses an
@@ -244,7 +244,7 @@ func (m *Model) openTarget(r recentTarget, focus bool) tea.Cmd {
 	if !focus || !t.empty() {
 		t = m.addTab(r.cwd)
 	}
-	t.cwd, t.file, t.explicit, t.logicalID = cmp.Or(r.cwd, m.opts.Cwd), r.file, true, r.logicalID
+	t.cwd, t.file, t.explicit, t.logicalID, t.source = cmp.Or(r.cwd, m.opts.Cwd), r.file, true, r.logicalID, r.source
 	t.order = m.newOrder()
 	if card := m.takeSummary(r); card != nil {
 		t.order, t.cachedID = card.order, card.cachedID

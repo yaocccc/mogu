@@ -7,9 +7,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // BackendConfig is read from the daemon owner's configuration only. Root is
@@ -18,6 +22,7 @@ type BackendConfig struct {
 	ID      string `json:"id"`
 	Driver  string `json:"driver"`
 	Name    string `json:"name,omitempty"`
+	Short   string `json:"short,omitempty"`
 	Enabled bool   `json:"enabled"`
 	Bin     string `json:"bin,omitempty"`
 	Root    string `json:"root,omitempty"`
@@ -30,9 +35,112 @@ type BackendOverride struct {
 	Args      []string
 }
 
-const DefaultHandoffBytes = 256 << 10 // hard ceiling for adaptive planning
+const (
+	DefaultHandoffBytes  = 256 << 10 // hard ceiling for adaptive planning
+	maxBackendShortWidth = 3         // terminal display columns
+	maxBackendShortBytes = 16        // bounded UTF-8 byte length
+)
 
-var backendID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+var (
+	backendID   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	logoRefExpr = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+)
+
+func validLogoRef(logo string) bool {
+	return logo != "" && logoRefExpr.MatchString(logo)
+}
+
+func isVariationSelector(r rune) bool {
+	return (r >= 0xFE00 && r <= 0xFE0F) ||
+		(r >= 0xE0100 && r <= 0xE01EF) ||
+		(r >= 0x180B && r <= 0x180F)
+}
+
+func isInvisibleFiller(r rune) bool {
+	switch r {
+	case 0x034F, // combining grapheme joiner
+		0x115E, 0x115F, 0x1160, // Hangul fillers
+		0x2060, // word joiner
+		0x2800, // Braille pattern blank
+		0x3164, // Hangul filler
+		0xFFA0: // halfwidth Hangul filler
+		return true
+	}
+	return false
+}
+
+// validateBackendShort checks a configured backends[].short value. Empty means
+// unset (inherit driver defaults). Non-empty values must be valid single-line
+// printable UTF-8 with no control, ANSI, whitespace, or invisible formatting
+// characters, at most 16 bytes, and 1 to 3 terminal display columns wide.
+func validateBackendShort(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if !utf8.ValidString(raw) {
+		return "", errors.New("must be valid UTF-8")
+	}
+	if len(raw) > maxBackendShortBytes {
+		return "", fmt.Errorf("must be at most %d UTF-8 bytes", maxBackendShortBytes)
+	}
+	if strings.ContainsRune(raw, '\x1b') || ansi.Strip(raw) != raw {
+		return "", errors.New("must not contain ANSI escape sequences")
+	}
+	for i, r := range raw {
+		switch {
+		case r == '\n' || r == '\r' || r == 0x2028 || r == 0x2029:
+			return "", errors.New("must be single-line")
+		case unicode.IsControl(r):
+			return "", errors.New("must not contain control characters")
+		case unicode.IsSpace(r):
+			return "", errors.New("must not contain whitespace")
+		case unicode.Is(unicode.Cf, r) || isVariationSelector(r) || isInvisibleFiller(r):
+			return "", errors.New("must not contain invisible or formatting characters")
+		case !unicode.IsPrint(r):
+			return "", errors.New("must contain only printable characters")
+		case i == 0 && unicode.IsMark(r):
+			return "", errors.New("must not start with a combining mark")
+		}
+	}
+	width := ansi.StringWidth(raw)
+	if width < 1 || width > maxBackendShortWidth {
+		return "", fmt.Errorf("must be 1 to %d terminal display columns (got %d)", maxBackendShortWidth, width)
+	}
+	return raw, nil
+}
+
+func backendIdentities(reg *driver.Registry) map[string]view.BackendIdentity {
+	instances := reg.Instances()
+	if len(instances) == 0 {
+		return nil
+	}
+	out := make(map[string]view.BackendIdentity, len(instances))
+	for _, i := range instances {
+		short, logo := i.Short, i.Logo
+		if short == "" || logo == "" {
+			if f, ok := backend.Lookup(i.Kind); ok {
+				if short == "" {
+					short = f.Identity.Short
+				}
+				if logo == "" {
+					logo = f.Identity.Logo
+				}
+			}
+		}
+		if !validLogoRef(logo) {
+			logo = ""
+		}
+		if _, err := validateBackendShort(short); err != nil {
+			short = ""
+		}
+		out[i.ID] = view.BackendIdentity{
+			Name:  i.Label,
+			Short: short,
+			Logo:  logo,
+		}
+	}
+	return out
+}
 
 func backendDefault(f backend.Factory) BackendConfig {
 	return BackendConfig{ID: f.Kind, Driver: f.Kind, Name: f.Name, Enabled: true}
@@ -155,6 +263,10 @@ func assembleBackends(cfg *Config) (*driver.Registry, error) {
 		if err := backend.ValidatePaths(b.Bin, b.Root); err != nil {
 			return nil, fmt.Errorf("%s.%w", loc, err)
 		}
+		short, err := validateBackendShort(b.Short)
+		if err != nil {
+			return nil, fmt.Errorf("%s.short: %w", loc, err)
+		}
 		if !b.Enabled {
 			continue
 		}
@@ -165,7 +277,6 @@ func assembleBackends(cfg *Config) (*driver.Registry, error) {
 		// Only a healthy, distinct auto-detected store is an override target.
 		// Neither an explicit executable nor a root may create a candidate.
 		var r backend.Result
-		var err error
 		if auto {
 			r, err = f.Configure(o)
 			if err != nil || r.Health != driver.Ready || stores[r.Root] != "" {
@@ -191,7 +302,12 @@ func assembleBackends(cfg *Config) (*driver.Registry, error) {
 		if o.Root != "" && o.Root != r.Root && o.Root != b.Root {
 			cfg.backendRoots = append(cfg.backendRoots, o.Root)
 		}
+		shortConfigured := short != ""
+		if !shortConfigured {
+			short = f.Identity.Short
+		}
 		i := driver.Instance{ID: b.ID, Kind: b.Driver, Label: cmp.Or(strings.TrimSpace(b.Name), b.ID),
+			Short: short, ShortConfigured: shortConfigured, Logo: f.Identity.Logo,
 			Driver: r.Driver, Health: r.Health, HealthReason: r.Reason}
 		if i.Driver != nil {
 			i.Capabilities = f.Capabilities

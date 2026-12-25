@@ -96,7 +96,10 @@ func quotaRows(plans []view.PlanQuota, multiple bool, meterLimit int) ([]view.Pl
 			if !quotaText(p.Short, 16) {
 				p.Short = ""
 			}
-			meters = append(meters, view.PluginMeter{Label: label, Short: p.Short, Percent: *p.RemainingPercent, Tone: tone, ResetAt: reset})
+			if !validLogoRef(p.Logo) {
+				p.Logo = ""
+			}
+			meters = append(meters, view.PluginMeter{Label: label, Short: p.Short, Logo: p.Logo, Percent: *p.RemainingPercent, Tone: tone, ResetAt: reset})
 			continue
 		}
 

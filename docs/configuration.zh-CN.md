@@ -97,7 +97,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 - `listen`：数组或单个逗号分隔字符串（规则同 `--listen`）。
 - `publicUrl`、`webUrl`：`mogud --pair --public-url` 与 `--web-url` 的默认值。
-- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`root`、`bin`。Antigravity CLI 支持文本多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（通过独立的 `backendTrust.agy` 按需开启目录信任，自动放行时仍仅回传原生一次性 `allow_once`，绝不继承顶层 Codex 信任）、主动中止、FIFO 排队、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；图片、`steer`、`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
+- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `❯`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（通过独立的 `backendTrust.agy` 按需开启目录信任，自动放行时仍仅回传原生一次性 `allow_once`，绝不继承顶层 Codex 信任）、主动中止、FIFO 排队、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；图片、`steer`、`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
 - `defaultBackend`：新草稿预选默认模型的已启用实例 `id`（默认取第一个启用项；不改变已有会话归属）。
 - `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；Antigravity CLI 还会检查原生 SQLite `not_fully_idle` 状态；原生协议不可见的脱离后台任务仍可能被中断）。
 - `handoff.maxBytes`：显式 `session.handoff` 草稿复制历史的字节上限（默认 32 KiB；整数 `1`–`16777216`；受传输帧上限进一步约束）。
@@ -109,6 +109,25 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 - `backendTrust`：可选的按后端类型隔离信任映射（例如 `backendTrust.agy`），每个作用域各自包含独立的 `trustAll`（默认 `false`）与 `trustedDirectories`（默认 `[]`）。Antigravity CLI 默认保持手动审批，**仅**读写 `backendTrust.agy`：已有顶层 Codex 的 `trustedDirectories`/`trustAll` 不会扩展到 Antigravity CLI，关闭 `backendTrust.agy` 也不影响 Codex。同一后端类型的多个实例在工作目录完全相同时共享该作用域授权（包括其他实例上已处于等待状态的审批）。在同一作用域内，全局 `trustAll: true` 优先于目录列表（即使 `trustedDirectories` 为空仍放行）；两项设置覆盖受支持的命令、联网、文件修改和权限请求（始终仅发送一次性原生批准，不持久化原生 `allow_always` 规则），目录仅筛选匹配的会话，**不限制操作影响范围**。两者均不自动回答普通提问或歧义权限请求。
 
 **热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories`、`trustAll` 与 `backendTrust` 在每次新的受支持审批时重新读取（立即对活跃写者生效且无需重启 `mogud`；要彻底恢复某目录的手动审批，须同时从对应后端作用域的 `trustedDirectories` 移除该路径**并**确认其 `trustAll` 为 `false` 或已省略；撤销不收回已提交答复或原生 Codex 授权）。其余键（`listen`、`backends`、`defaultBackend`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
+
+#### 多实例短标识与 SVG 资源归属
+
+同一驱动的不同实例可配置各自的 `short` 值，同时保持相同的 Web 品牌 SVG 图标。每个已启用的原生实例都必须使用各自独立的原生存储目录（`root`）：若多个 Codex 实例都省略 `root`，它们会解析到同一个 `CODEX_HOME`（默认 `~/.codex`），`mogud` 启动时会拒绝重复的原生存储目录：
+
+```json
+{
+  "backends": [
+    {"id": "pi", "driver": "pi", "enabled": true},
+    {"id": "codex-work", "driver": "codex", "short": "C1", "root": "/home/alice/.codex-work", "enabled": true},
+    {"id": "codex-home", "driver": "codex", "short": "C2", "root": "/home/alice/.codex-home", "enabled": true},
+    {"id": "agy", "driver": "agy", "enabled": true}
+  ]
+}
+```
+
+- **Logo 与 Short 独立：** Web 客户端渲染本地内置的单色品牌 SVG 图标（无远端请求，也不用文本或 Emoji 冒充图标），TUI 渲染纯 Unicode 符号（`π`、`❯`、`△`、`✦`、`✳`，无需 Nerd Fonts 或 Emoji 变体选择符）或自定义 `short`；两者互不推导。
+- **额度优先级：** 套餐额度默认按实际额度来源展示（`❯`/OpenAI、`✳`/Claude、`✦`/Gemini、`△`/Antigravity 第三方共享或未知分组）。显式配置的 `backends[].short` 会覆盖该实例在终端额度栏中的 `short`，同时保留各额度来源对应的 Web `logo`；驱动默认 `short`（如 Pi 的 `π`）不会覆盖额度来源自带符号。
+- **SVG 资源来源与许可声明：** Web 品牌 SVG 静态内嵌于 `web/src/ui/brandMarks.ts`：Pi 图标取自 `pi.dev/favicon.svg`（`earendil-works/pi`，MIT 许可），OpenAI、Antigravity、Gemini 与 Claude 单色图标取自 `@lobehub/icons-static-svg`（`lobehub/lobe-icons`，MIT 许可；各品牌商标归各自权利人所有）。完整的第三方 MIT 版权与许可声明随源码置于 [`web/public/THIRD_PARTY_NOTICES.txt`](../web/public/THIRD_PARTY_NOTICES.txt)（构建时随静态资源复制到 `web/dist/THIRD_PARTY_NOTICES.txt`）。
 
 ## mogu 参数
 

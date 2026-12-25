@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
+	"github.com/yaocccc/mogu/internal/daemon/backend/brand"
 	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 	"github.com/yaocccc/mogu/internal/daemon/backend/procutil"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -180,12 +181,14 @@ func parseUsageOutput(stdout []byte) ([]driver.PlanQuota, error) {
 				remaining = 0
 			}
 			winRaw := strings.TrimSpace(b.Window)
-			windowMins, windowTag, short := parseUsageWindow(winRaw, b.Name, groupLabel)
+			windowMins, windowTag := parseUsageWindow(winRaw, b.Name, groupLabel)
+			ident := usageBucketIdentity(groupLabel, b)
 			out = append(out, driver.PlanQuota{
 				Provider:         providerName,
 				Item:             item,
 				Label:            buildUsageLabel(groupLabel, windowTag),
-				Short:            short,
+				Short:            ident.Short,
+				Logo:             ident.Logo,
 				WindowMinutes:    windowMins,
 				RemainingPercent: &remaining,
 				ResetAt:          parseUsageResetTime(b.ResetTime),
@@ -224,23 +227,49 @@ func usageDigest(s string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func parseUsageWindow(winRaw, bucketName, groupLabel string) (windowMins int64, windowTag, short string) {
-	short = "Ag"
+func usageBucketIdentity(groupLabel string, b usageBucket) driver.Identity {
+	idLower := strings.ToLower(strings.TrimSpace(b.ID))
+	switch {
+	case idLower == "3p-5h" || idLower == "3p-weekly" || strings.HasPrefix(idLower, "3p-"):
+		return brand.Antigravity
+	case idLower == "gemini-5h" || idLower == "gemini-weekly" || strings.HasPrefix(idLower, "gemini-"):
+		return brand.Gemini
+	}
+	if groupLabel != "" {
+		hasGemini := false
+		for _, tok := range strings.FieldsFunc(strings.ToLower(groupLabel), func(r rune) bool {
+			return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+		}) {
+			switch tok {
+			case "claude", "gpt", "openai", "anthropic", "3p":
+				return brand.Antigravity
+			case "gemini":
+				hasGemini = true
+			}
+		}
+		if hasGemini {
+			return brand.Gemini
+		}
+	}
+	return brand.Antigravity
+}
+
+func parseUsageWindow(winRaw, bucketName, groupLabel string) (windowMins int64, windowTag string) {
 	switch strings.ToLower(winRaw) {
 	case "5h":
-		return 300, "5h", "5h"
+		return 300, "5h"
 	case "weekly":
-		return 10080, "7d", "7d"
+		return 10080, "7d"
 	}
 	if tag := safeUsageLabel(winRaw, 24); tag != "" {
-		return 0, tag, short
+		return 0, tag
 	}
 	if winRaw == "" {
 		if tag := safeUsageLabel(bucketName, 24); tag != "" && !strings.EqualFold(tag, groupLabel) {
-			return 0, tag, short
+			return 0, tag
 		}
 	}
-	return 0, "", short
+	return 0, ""
 }
 
 func buildUsageLabel(groupLabel, windowTag string) string {

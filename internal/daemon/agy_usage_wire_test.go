@@ -148,8 +148,8 @@ func TestNativeAgyPlanUsageDaemonControls(t *testing.T) {
 	rGemWeek := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC).UnixMilli()
 	r3pWeek := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC).UnixMilli()
 
-	gemWeek := view.PluginMeter{Label: "Gemini Models 7d", Short: "7d", Percent: 72, ResetAt: rGemWeek}
-	tpWeek := view.PluginMeter{Label: "Claude and GPT models 7d", Short: "7d", Percent: 0, Tone: "danger", ResetAt: r3pWeek}
+	gemWeek := view.PluginMeter{Label: "Gemini Models 7d", Short: "✦", Logo: "four-spark", Percent: 72, ResetAt: rGemWeek}
+	tpWeek := view.PluginMeter{Label: "Claude and GPT models 7d", Short: "△", Logo: "rising-arch", Percent: 0, Tone: "danger", ResetAt: r3pWeek}
 	gem5h := view.PluginFooterDetail{Label: "Gemini Models 5h", Value: "85%", ResetAt: r5h}
 
 	waitFooter(&view.PluginFooter{

@@ -25,6 +25,8 @@ var (
 // can introduce items; the provider list alone says nothing about logins.
 type usageGroup struct {
 	instanceID, provider string
+	short                string
+	shortConfigured      bool
 	reader               driver.UsageProvider
 	items                []usageItem
 }
@@ -83,7 +85,13 @@ func (s *Server) initUsage() {
 			continue
 		}
 		for _, provider := range p.UsageProviders() {
-			group := usageGroup{instanceID: instance.ID, provider: provider, reader: p}
+			group := usageGroup{
+				instanceID:      instance.ID,
+				provider:        provider,
+				short:           instance.Short,
+				shortConfigured: instance.ShortConfigured,
+				reader:          p,
+			}
 			for _, item := range s.savedUsage {
 				if item.InstanceID == instance.ID && item.Provider == provider && usageItemKey.MatchString(item.Item) {
 					item.Label = usageLabel(item.Label, item.Item)
@@ -127,8 +135,12 @@ func (g *usageGroup) readPlans(ctx context.Context) []view.PlanQuota {
 		if v.Provider != g.provider || !usageItemKey.MatchString(v.Item) {
 			continue
 		}
+		short := v.Short
+		if g.shortConfigured && g.short != "" && (v.RemainingPercent != nil || v.Short != "") {
+			short = g.short
+		}
 		rows = append(rows, view.PlanQuota{
-			InstanceID: g.instanceID, Provider: v.Provider, Item: v.Item, Label: v.Label, Short: v.Short,
+			InstanceID: g.instanceID, Provider: v.Provider, Item: v.Item, Label: v.Label, Short: short, Logo: v.Logo,
 			WindowMinutes: v.WindowMinutes, RemainingPercent: v.RemainingPercent, ResetAt: v.ResetAt,
 			Credits: v.Credits, UnlimitedCredits: v.UnlimitedCredits,
 		})

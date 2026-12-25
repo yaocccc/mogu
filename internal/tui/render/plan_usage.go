@@ -20,6 +20,7 @@ import (
 // daemon's clock); rendering never reads the clock, credentials or network.
 type PlanQuota struct {
 	Label            string
+	Short            string
 	RemainingPercent float64 // Known, finite shares only.
 	ResetAt          time.Time
 	Now              time.Time
@@ -46,7 +47,7 @@ func PluginMeters(meters []view.PluginMeter, now time.Time) []PlanQuota {
 		if label == "" || !(v.Percent >= 0 && v.Percent <= 100) {
 			continue
 		}
-		q := PlanQuota{Label: label, RemainingPercent: v.Percent, Tone: v.Tone, Now: now}
+		q := PlanQuota{Label: label, Short: strings.TrimSpace(oneLine(v.Short)), RemainingPercent: v.Percent, Tone: v.Tone, Now: now}
 		if v.ResetAt > 0 {
 			q.ResetAt = time.UnixMilli(v.ResetAt)
 		}
@@ -82,12 +83,32 @@ func PluginDetails(details []view.PluginFooterDetail, now time.Time) []PlanDetai
 	return out
 }
 
-// planUsageLine is the sidebar summary: meter percentages only, joined
-// by dim separators ("12% | 42% | 12%"). When they do not all fit, the
-// leading whole percentages are kept and " | …" marks the rest (only the
-// first share alone may appear without the mark when nothing more fits). Percentages
-// keep their tone colors and are never cut; it returns "" when not even one
-// fits. The caller aligns it.
+func planUsageEntryWidth(q PlanQuota, withShort bool) int {
+	w := len(quotaPercent(q.RemainingPercent))
+	if withShort && q.Short != "" {
+		w += ansi.StringWidth(q.Short) + 1
+	}
+	return w
+}
+
+func paintPlanUsageEntry(q PlanQuota, withShort bool, t config.Theme) string {
+	percent := quotaPercent(q.RemainingPercent)
+	tone := toneColor(q.Tone, t)
+	pct := paint(percent, cmp.Or(tone, t.Text))
+	if withShort && q.Short != "" {
+		return paint(q.Short, cmp.Or(tone, t.Muted)) + " " + pct
+	}
+	return pct
+}
+
+// planUsageLine is the sidebar summary: identifiable meter entries joined by
+// dim separators ("❯ 0% | ✦ 94% | ✳ 62%" or bare percentages when Short is
+// absent). When they do not all fit, the leading whole entries are kept and
+// " | …" marks the rest (only the first entry alone may appear without the
+// mark when nothing more fits). On very narrow widths, optional Short is
+// dropped before hiding the first usable percentage. Percentages and glyphs
+// keep their tone colors and are never split; returns "" when not even the
+// first bare percentage fits. The caller aligns it.
 func planUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 	if width <= 0 || len(quotas) == 0 {
 		return ""
@@ -97,22 +118,26 @@ func planUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 	ellipsisWidth := ansi.StringWidth("…")
 	var shares []string
 	for i, q := range quotas {
-		percent := quotaPercent(q.RemainingPercent)
-		// Percentages are ASCII. Each extra share costs at least " | 0%",
-		// so if " | …" won't fit, neither will the full list.
+		withShort := q.Short != ""
+		entryW := planUsageEntryWidth(q, withShort)
 		if i > 0 {
 			width -= len(separator)
-			if len(percent) > width || i+1 < len(quotas) && len(percent)+len(separator)+ellipsisWidth > width {
+			if entryW > width || i+1 < len(quotas) && entryW+len(separator)+ellipsisWidth > width {
 				if width >= ellipsisWidth {
 					shares = append(shares, paint("…", dim))
 				}
 				break
 			}
-		} else if len(percent) > width {
-			return ""
+		} else if entryW > width {
+			if withShort && planUsageEntryWidth(q, false) <= width {
+				withShort = false
+				entryW = planUsageEntryWidth(q, false)
+			} else {
+				return ""
+			}
 		}
-		width -= len(percent)
-		share := paint(percent, cmp.Or(toneColor(q.Tone, t), t.Text))
+		width -= entryW
+		share := paintPlanUsageEntry(q, withShort, t)
 		if i == 0 && q.More > 0 {
 			if more := fmt.Sprintf(" +%d", q.More); len(more) <= width {
 				return share + paint(more, dim)
@@ -123,17 +148,17 @@ func planUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 	return strings.Join(shares, paint(separator, dim))
 }
 
-// planUsageMinWidth is the width of the "12% | 42% | 12%" summary.
+// planUsageMinWidth is the display width of the full compact quota summary.
 func planUsageMinWidth(quotas []PlanQuota) int {
 	if len(quotas) == 0 {
 		return 0
 	}
 	if n := quotas[0].More; n > 0 {
-		return len(quotaPercent(quotas[0].RemainingPercent)) + len(fmt.Sprintf(" +%d", n))
+		return planUsageEntryWidth(quotas[0], quotas[0].Short != "") + len(fmt.Sprintf(" +%d", n))
 	}
 	w := 3 * (len(quotas) - 1)
 	for i := range quotas {
-		w += len(quotaPercent(quotas[i].RemainingPercent))
+		w += planUsageEntryWidth(quotas[i], quotas[i].Short != "")
 	}
 	return w
 }

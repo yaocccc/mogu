@@ -73,12 +73,12 @@ var ErrUnknownUsageProvider = errors.New("unknown usage provider")
 // most 96 ASCII bytes of [A-Za-z0-9._-]). It never depends on values, order
 // or reset times and never carries credentials or internal account IDs.
 type PlanQuota struct {
-	Provider, Item, Label, Short string
-	WindowMinutes                int64    // 0 for unknown durations and credits
-	RemainingPercent             *float64 // nil when unknown or not a window
-	ResetAt                      int64    // Unix milliseconds; 0 when unknown
-	Credits                      *float64
-	UnlimitedCredits             bool
+	Provider, Item, Label, Short, Logo string
+	WindowMinutes                      int64    // 0 for unknown durations and credits
+	RemainingPercent                   *float64 // nil when unknown or not a window
+	ResetAt                            int64    // Unix milliseconds; 0 when unknown
+	Credits                            *float64
+	UnlimitedCredits                   bool
 }
 
 // AccountProvider and UsageProvider are optional driver capabilities. Each

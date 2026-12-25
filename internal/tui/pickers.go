@@ -54,7 +54,7 @@ func (m *Model) showResume(all, hidden bool, backend string) tea.Cmd {
 				}
 				return m.call(request{method: proto.MethodSessionsRestore, logicalID: s.LogicalID, cwd: s.Cwd}, proto.LogicalRef{LogicalID: s.LogicalID})
 			}
-			return m.openRecent(recentTarget{logicalID: s.LogicalID, file: s.File, session: s.Session, cwd: s.Cwd})
+			return m.openRecent(recentTarget{logicalID: s.LogicalID, file: s.File, session: s.Session, cwd: s.Cwd, source: sessionOwnerBackend(s.Source, "")})
 		}
 		m.push(p)
 	}
@@ -273,7 +273,7 @@ func (m *Model) resumeReady(r request, v proto.SessionsListResult) tea.Cmd {
 		}
 		detail := render.Variant(p.scopeAll, m.displayPath(s.Cwd), checkoutLabel(p.resumeCwd, s.Cwd))
 		key := historyKey(s.LogicalID, s.File)
-		page = append(page, option{label: m.summaryTitle(s), detail: detail, meta: relTime(s.Modified, now), value: key, data: s, current: key != "" && key == viewing})
+		page = append(page, option{label: m.summaryTitle(s), short: m.daemonScope.backendShort(s.Source), detail: detail, meta: relTime(s.Modified, now), value: key, data: s, current: key != "" && key == viewing})
 	}
 	if len(p.options) == 1 && p.options[0].disabled {
 		p.options = nil

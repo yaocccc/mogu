@@ -1,8 +1,9 @@
 import { computed, reactive, shallowRef } from 'vue'
+import { oneLine } from '@/lib/format'
 import { once } from '@/lib/once'
 import { patchDaemonPluginInfo } from '@/protocol/client'
 import { Events, Methods } from '@/protocol/types'
-import type { DaemonInfo, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
+import type { BackendIdentity, DaemonInfo, PluginCard, PluginFooter, PluginFooterDetail, PluginMeter, Project, ProjectsResult, SessionInfo } from '@/protocol/types'
 import { call, connection, onEvent, onReady, onReset } from './connection'
 
 /**
@@ -49,6 +50,32 @@ export const pluginCommands = computed(() => {
   }
   return index
 })
+
+/** Resolve the owning backend instance ID of a session without inspecting models. */
+export function ownerBackendOf(s: { source?: string; backendId?: string } | null | undefined): string {
+  if (s?.source && s.source !== 'mixed') return s.source
+  if (s?.backendId && s.backendId !== 'mixed') return s.backendId
+  return ''
+}
+
+/** Look up presentation-only backend identity strictly within one daemon's info. */
+export function backendIdentityOf(info: DaemonInfo | null | undefined, id: string | undefined): BackendIdentity | null {
+  if (!id || id === 'mixed') return null
+  const map = info?.backends
+  if (!map || typeof map !== 'object' || !Object.hasOwn(map, id)) return null
+  const entry = map[id]
+  return entry && typeof entry === 'object' ? entry : null
+}
+
+/** Accessible hover detail for a backend instance (disambiguates instances sharing one logo). */
+export function backendTooltipOf(id: string, identity: BackendIdentity | null): string {
+  if (!id && !identity) return ''
+  const name = oneLine(identity?.name || id)
+  const short = oneLine(identity?.short || '')
+  if (!name) return short
+  if (short && short !== name) return `${name} (${short})`
+  return name
+}
 
 /** Valid sidebar items of a daemon's info. */
 export function pluginSidebarOf(info: DaemonInfo | null | undefined): PluginCard[] {

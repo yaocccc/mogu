@@ -27,12 +27,12 @@ const (
 )
 
 type option struct {
-	label, detail, value string
-	meta                 string // right-aligned column, e.g. the /resume time
-	hint                 string // optional second line in the settings panel
-	current, disabled    bool
-	color                string
-	data                 any
+	label, short, detail, value string
+	meta                        string // right-aligned column, e.g. the /resume time
+	hint                        string // optional second line in the settings panel
+	current, disabled           bool
+	color                       string
+	data                        any
 }
 
 // popup is the single modal component for pickers, prompts, confirmations
@@ -537,6 +537,18 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 		body = append(body, "")
 	}
 	g.optionY, g.rows, g.first = 1+len(body), optRows, p.top
+	resumeShortCol := 0
+	if p.tag == "resume" {
+		for i := 0; i < optRows; i++ {
+			n := p.top + i
+			if n >= len(vis) {
+				break
+			}
+			if w := ansi.StringWidth(line(p.options[vis[n]].short)); w > resumeShortCol {
+				resumeShortCol = min(3, w)
+			}
+		}
+	}
 	for i := 0; i < optRows; i++ {
 		n := p.top + i
 		if n >= len(vis) {
@@ -565,7 +577,7 @@ func (m *Model) renderPopup(p *popup, w, avail int) ([]string, popupGeom) {
 				mark = "  "
 			}
 		} else if p.tag == "resume" {
-			body = append(body, m.resumeRow(o, inner, n == p.selected))
+			body = append(body, m.resumeRow(o, inner, n == p.selected, resumeShortCol))
 		} else {
 			body = append(body, paint(ansi.Truncate(mark+o.displayLabel(), inner, "…"), c))
 		}

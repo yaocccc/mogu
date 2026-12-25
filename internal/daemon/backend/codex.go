@@ -4,13 +4,14 @@ import (
 	"cmp"
 	"os/exec"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/brand"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 func init() {
 	register(Factory{
-		Kind: "codex", Name: "Codex App Server",
+		Kind: "codex", Name: "Codex App Server", Identity: brand.OpenAI,
 		order:        -1, // Keep the original second choice and two-driver shortcut in mogud init.
 		Tools:        codex.ToolNames(),
 		Capabilities: codex.Capabilities(),

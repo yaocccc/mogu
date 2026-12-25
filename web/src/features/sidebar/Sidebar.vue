@@ -5,8 +5,8 @@ import { computed, ref, watch } from 'vue'
 import { connection } from '@/stores/connection'
 import { activeHosts, closeParked, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
-import { daemon, liveSession, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
-import { activate, activeTab, activeTabs, closeSession, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, sessions, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
+import { backendIdentityOf, backendTooltipOf, daemon, liveSession, ownerBackendOf, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
+import { activate, activeTab, activeTabs, closeSession, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, sessions, tabLive, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName, workspace } from '@/stores/workspace'
 import { closeDrawer } from '@/stores/ui'
@@ -15,7 +15,7 @@ import { narrow, useSize } from '@/lib/media'
 import { t } from '@/lib/i18n'
 import { baseName, oneLine, relativeTime, knownSummaryTitle, trimDir } from '@/lib/format'
 import { hostPort } from '@/lib/daemonurl'
-import { type MenuEntry, Icon, IconButton, Region, Spinner } from '@/ui'
+import { type MenuEntry, BrandIcon, Icon, IconButton, Region, Spinner, resolveBrandMark } from '@/ui'
 import PluginFooter from './PluginFooter.vue'
 import ProjectPicker from './ProjectPicker.vue'
 import SectionHeading from './SectionHeading.vue'
@@ -150,6 +150,19 @@ function collapseRecents() {
 /** Compute the title, state and actions once per row. A running or waiting
  * session the loaded pages lack is listed from sessions.live. */
 const holdMenu = useHoldMenu()
+function tabBackend(tab: Tab): string {
+  return ownerBackendOf(tab.snapshot?.meta)
+    || ownerBackendOf(tab.summary)
+    || ownerBackendOf(tabLive(tab))
+    || ownerBackendOf({ source: tab.source })
+}
+
+function rowBrand(info: typeof daemon.info, backendId: string) {
+  const identity = backendIdentityOf(info, backendId)
+  const logo = identity?.logo && resolveBrandMark(identity.logo) ? identity.logo : ''
+  return { logo, brandTooltip: logo ? backendTooltipOf(backendId, identity) : '' }
+}
+
 const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id, row, live }) => {
   const tab = id ? getTab(id) : undefined
   const state = (tab && tabState(tab)) || row?.state || (tab ? '' : stateOf(live?.status))
@@ -161,6 +174,8 @@ const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id,
     ? oneLine(info.cwd) : ''
   const indent = Math.max(0, (row?.depth ?? 0) - 1) * 12
   const owner = browsing.value.info
+  const backendId = ownerBackendOf(row?.summary) || ownerBackendOf(live) || (tab ? tabBackend(tab) : '')
+  const { logo, brandTooltip } = rowBrand(owner, backendId)
   const open = () => inWorkspace(() => {
     const same = owner === daemon.info || sameDaemonInstance(owner, daemon.info)
     if (id) activate(id)
@@ -169,8 +184,9 @@ const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id,
   })
   // Avoid a second question mark in the drawer when Active already shows it.
   const showWaiting = state === 'waiting' && (!narrow.value || folded.value.active || !id || !shownActive.value.some(r => r.key === id))
-  return [{ key, row, live, state, showWaiting, title, hint, worktree, indent, open, menu: entryMenu(tab, row, title) }]
+  return [{ key, row, live, state, showWaiting, title, hint, worktree, indent, logo, brandTooltip, open, menu: entryMenu(tab, row, title) }]
 }))
+const hasRecentBrand = computed(() => recentShown.value.some(e => !!e.logo))
 
 // ---- ACTIVE ----
 
@@ -210,10 +226,12 @@ const shownActive = computed(() => {
     const current = tab.id === sessions.activeId
     const state = tabState(tab)
     const cwd = tabCwd(tab)
+    const { logo, brandTooltip } = rowBrand(daemon.info, tabBackend(tab))
     return {
       key: tab.id, current, state, unread: tab.unread && !current && !state,
       opening: tab.phase === 'opening' || tab.phase === 'subscribing',
       file: tabFile(tab), cwd, project: projectName(cwd), title: activeTitle(tab), host: hostName(front),
+      logo, brandTooltip,
       open: () => { cancelChatSwitch(); activate(tab.id) },
       close: () => closeSession(tab.id),
     }
@@ -230,10 +248,12 @@ const shownActive = computed(() => {
     const host = hostName(id)
     for (const item of list.rows) {
       const state = feed.status === 'online' ? stateOf(item.status) : ''
+      const { logo, brandTooltip } = rowBrand(list.info, ownerBackendOf(item.live) || ownerBackendOf({ source: item.source }))
       rows.push({
         key: id + ':' + workKey(item), current: false, state, unread: item.unread && !state,
         opening: false, file: item.file, cwd: item.cwd, project: projectName(item.cwd, list.projects), host,
         title: oneLine(item.title) || oneLine(baseName(item.file)) || t('Untitled session', '未命名会话'),
+        logo, brandTooltip,
         open: () => { void switchTo(id, item).catch(() => {}) },
         close: () => closeParked(list, item),
       })
@@ -241,6 +261,7 @@ const shownActive = computed(() => {
   }
   return withSources(rows)
 })
+const hasActiveBrand = computed(() => shownActive.value.some(r => !!r.logo))
 // Name the project only when ACTIVE mixes sources: rows that all belong to
 // this workspace on one daemon would repeat it on every line.
 function withSources<T extends { host: string; cwd: string }>(rows: T[]): (T & { prefixed: boolean })[] {
@@ -318,9 +339,18 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
                 :title="(row.host ? row.host + ' ' : '') + (row.project ? row.project + '/' : '') + row.title"
                 data-testid="active-row-label"
               >
-                <span v-if="row.host" class="mr-1 max-w-[24%] shrink-0 truncate text-caption text-muted" data-testid="row-daemon">{{ row.host }}</span>
+                <span
+                  v-if="hasActiveBrand"
+                  class="mr-1.5 flex size-4 shrink-0 items-center justify-center"
+                  :class="row.current ? 'text-selected-fg/80' : 'text-muted'"
+                  :title="row.brandTooltip || undefined"
+                  data-testid="session-brand"
+                >
+                  <BrandIcon v-if="row.logo" :logo="row.logo" :size="15" />
+                </span>
+                <span v-if="row.host" class="mr-1 shrink-0 truncate text-caption text-muted" :class="hasActiveBrand ? 'max-w-[19%]' : 'max-w-[24%]'" data-testid="row-daemon">{{ row.host }}</span>
                 <template v-if="row.prefixed && row.project">
-                  <span class="max-w-[30%] shrink-0 truncate text-dim" data-testid="row-project">{{ row.project }}</span>
+                  <span class="shrink-0 truncate text-dim" :class="hasActiveBrand && row.host ? 'max-w-[24%]' : 'max-w-[30%]'" data-testid="row-project">{{ row.project }}</span>
                   <span class="shrink-0 text-dim" aria-hidden="true">/</span>
                 </template>
                 <span
@@ -387,6 +417,14 @@ const ringMax = computed(() => visibleRings(pluginFooterOf(browsing.value.info)?
             >
               <span v-if="e.row?.depth" class="w-3 shrink-0 text-muted" aria-hidden="true">↳</span>
               <span class="flex min-w-0 flex-1 items-center">
+                <span
+                  v-if="hasRecentBrand"
+                  class="mr-1.5 flex size-4 shrink-0 items-center justify-center text-muted"
+                  :title="e.brandTooltip || undefined"
+                  data-testid="session-brand"
+                >
+                  <BrandIcon v-if="e.logo" :logo="e.logo" :size="15" />
+                </span>
                 <template v-if="e.worktree">
                   <span class="max-w-[40%] shrink-0 truncate text-dim" :title="e.worktree" data-testid="recent-worktree">{{ baseName(e.worktree) }}</span>
                   <span class="shrink-0 text-dim" aria-hidden="true">/</span>

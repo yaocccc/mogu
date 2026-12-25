@@ -6,13 +6,14 @@ import (
 	"os"
 	"os/exec"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/brand"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
 
 func init() {
 	register(Factory{
-		Kind: "pi", Name: "Pi", Implicit: true,
+		Kind: "pi", Name: "Pi", Identity: brand.Pi, Implicit: true,
 		Tools:        []string{"read", "bash", "powershell", "edit", "write", "grep", "find", "ls", pi.QuestionTool},
 		CustomNames:  true,
 		Capabilities: pi.Capabilities(),

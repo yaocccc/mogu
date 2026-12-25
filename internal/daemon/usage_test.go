@@ -174,10 +174,10 @@ func TestPlanUsageBroadcastsOnlyChanges(t *testing.T) {
 	got := usageEvents(w, 2)[1].Plans
 	reset := time.Date(2096, 10, 2, 7, 6, 40, 0, time.UTC).UnixMilli()
 	want := []view.PlanQuota{
-		{InstanceID: "pi", Provider: "openai-codex", Item: "codex", Label: "Codex", Short: "Cx", WindowMinutes: 10080, RemainingPercent: ptr(80.2), ResetAt: 4000000000 * 1000},
-		{InstanceID: "pi", Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Credits: ptr(82334)},
-		{InstanceID: "pi", Provider: "anthropic", Item: "claude", Label: "Claude", Short: "Cl", WindowMinutes: 10080, RemainingPercent: ptr(70), ResetAt: reset},
-		{InstanceID: "pi", Provider: "anthropic", Item: "claude.model.opus-31m", Label: "Opus[31m", WindowMinutes: 10080, RemainingPercent: ptr(50), ResetAt: reset},
+		{InstanceID: "pi", Provider: "openai-codex", Item: "codex", Label: "Codex", Short: "❯", Logo: "hex-knot", WindowMinutes: 10080, RemainingPercent: ptr(80.2), ResetAt: 4000000000 * 1000},
+		{InstanceID: "pi", Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Logo: "hex-knot", Credits: ptr(82334)},
+		{InstanceID: "pi", Provider: "anthropic", Item: "claude", Label: "Claude", Short: "✳", Logo: "starburst", WindowMinutes: 10080, RemainingPercent: ptr(70), ResetAt: reset},
+		{InstanceID: "pi", Provider: "anthropic", Item: "claude.model.opus-31m", Label: "Opus[31m", Short: "✳", Logo: "starburst", WindowMinutes: 10080, RemainingPercent: ptr(50), ResetAt: reset},
 	}
 	if !reflect.DeepEqual(got, want) {
 		b, _ := json.Marshal(got)
