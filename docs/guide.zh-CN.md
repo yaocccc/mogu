@@ -103,7 +103,7 @@ bin/mogu --check && bin/mogu
 - **扩展对话框（`select`、`confirm`、`input`、`editor`）。** 同时推给所有已连接客户端，**先作答者胜出**，其余客户端或超时后自动清除。TUI 将提问卡片内联显示在滚动对话末尾，不遮挡历史消息：按 `Tab` 暂缓、`Esc` 取消，点击卡片或在空输入框按 `Enter` 继续作答。切换会话会保留已选项与输入内容。
 - **`ask_question` MCP 问卷（Pi 与 Codex）。** `mogud` 为每个写者临时注册本机回环 `ask_question` MCP 工具（独立凭据，写者退出或回收即撤销），不改写用户设置。TUI 与 Web 均提供逐题标签页（TUI 用 `←`/`→` 切题）、候选项、`Space` 切换多选（`multiSelect: true`）及自定义「自己输入…」（多选题可与候选项混用；`Enter` 保存本题，`Esc` 退出文本输入）。
 - **必须经总结确认页提交。** 即使只有一题，也须在**总结确认**页明确选择**确认提交**后才会把结果返回给工具调用（选中任意题可返回修改；TUI 用 `Shift+↑`/`↓` 滚动长答案；取消则丢弃整批）。结果仅返回原工具调用（单选/文本为字符串，多选为数组），绝不作为新用户消息发送。
-- **Codex 审批、Antigravity CLI 权限与原生输入。** Codex 若要求审批 `ask_question`，会先弹出一次性工具调用审批——目录信任不会代为批准，批准调用也不会提交问卷答案（工具超时 24 小时）。Codex 原生 `request_user_input` 仅支持单题阻塞提问（多题请求会被拒绝）。Codex 审批除一次性选项外还可能提供「信任(目录名)」，按精确工作目录跨重启持久化信任。Antigravity CLI 首版仅支持一次性原生权限审批（不启用目录自动信任，且首版不接入 Mogu MCP `ask_question`）。详见 [`mogud.json`](configuration.zh-CN.md#mogudjson) 与[本机 MCP 服务（`ask_question`）](architecture.zh-CN.md#本机-mcp-服务ask_question)。
+- **Codex 审批、Antigravity CLI 权限与原生输入。** Codex 若要求审批 `ask_question`，会先弹出一次性工具调用审批——目录信任不会代为批准，批准调用也不会提交问卷答案（工具超时 24 小时）。Codex 原生 `request_user_input` 仅支持单题阻塞提问（多题请求会被拒绝）。受支持的 Codex 审批以及无歧义的 Antigravity CLI 一次性权限审批（`allow_once`）默认手动审批，除一次性选项外还可能提供「信任(目录名)」，按精确工作目录跨重启持久化信任（在 `mogud.json` 移除路径即可热关闭）；Mogu 始终仅回传一次性原生批准，不启用原生持久化规则，也不代答普通提问（Antigravity CLI 未接入 Mogu MCP `ask_question`）。详见 [`mogud.json`](configuration.zh-CN.md#mogudjson) 与[本机 MCP 服务（`ask_question`）](architecture.zh-CN.md#本机-mcp-服务ask_question)。
 
 ## 快捷键
 

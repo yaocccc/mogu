@@ -465,3 +465,185 @@ func TestAgyWireMultiBackendIsolationAndDoctor(t *testing.T) {
 	require.That(t, checks[0].ID == "agy" && checks[0].Available, checks[0])
 	require.That(t, checks[1].ID == "agy-desk" && !checks[1].Available && strings.Contains(checks[1].Reason, "desktop"), checks[1])
 }
+
+func TestAgyDirectoryTrustWire(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	root := filepath.Join(base, ".gemini", "antigravity-cli")
+	cwd := filepath.Join(base, "work")
+	child := filepath.Join(cwd, "child")
+	for _, p := range []string{stateDir, cwd, child} {
+		require.NoError(t, os.MkdirAll(p, 0o700))
+	}
+	cfgPath := filepath.Join(stateDir, proto.DaemonConfigFile)
+
+	f1, stop1 := startAgyFixture(t, stateDir, root, cwd)
+	c := f1.connect(t)
+
+	pv := callResult[proto.ModelsPreviewResult](c, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+	neon := findRoute(t, pv.Routes, "agy", "gemini-4-neon")
+	opened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "agy-trust-1", Cwd: cwd, RouteID: neon.RouteID, Thinking: "high",
+	})
+	h := opened.Session.Session
+	logicalID := opened.Session.LogicalID
+	c.snapshot(h)
+
+	waitAssistant := func(w *wire, sess, text string) {
+		t.Helper()
+		w.until(sess, 5*time.Second, func(s proto.Snapshot) bool {
+			if s.Meta.Busy {
+				return false
+			}
+			for _, it := range s.Items {
+				if it.Role == "assistant" && it.Text == text {
+					return true
+				}
+			}
+			return false
+		})
+	}
+
+	// 1. Default manual approval: selecting "Allow once" does NOT persist trust,
+	// so the second permission in the same turn still prompts manually.
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "trust-op-manual", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm-seq:2",
+	})
+	d1 := c.singleRouteDialog(h, 3*time.Second)
+	require.That(t, d1.Method == "select" && d1.TrustDirectory == cwd, d1)
+	require.That(t, slices.Equal(d1.Options, []string{"Allow once", "Reject once"}), d1.Options)
+
+	// Invalid / forged trust responses must be rejected without consuming d1.
+	allowOnce := "Allow once"
+	wrongEpoch := d1.BindingEpoch + 1
+	c.fails(proto.CodeUnavailable, proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: d1.ID, BindingEpoch: &wrongEpoch, TrustDirectory: true,
+	})
+	for _, bad := range []proto.DialogResponse{
+		{Value: &allowOnce, TrustDirectory: true},
+		{Cancelled: true, TrustDirectory: true},
+	} {
+		bad.Session, bad.Dialog, bad.BindingEpoch = h, d1.ID, &d1.BindingEpoch
+		c.fails(proto.CodeBadRequest, proto.MethodSessionDialog, bad)
+	}
+	c.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: d1.ID, BindingEpoch: &d1.BindingEpoch, Value: &allowOnce,
+	}, nil)
+
+	// Second permission still prompts manually; now explicitly grant directory trust.
+	d2 := c.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return len(s.Meta.Dialogs) == 1 && s.Meta.Dialogs[0].ID != d1.ID
+	}).Meta.Dialogs[0]
+	require.That(t, d2.Method == "select" && d2.TrustDirectory == cwd, d2)
+	c.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: d2.ID, BindingEpoch: &d2.BindingEpoch, TrustDirectory: true,
+	}, nil)
+	waitOpState(t, c, "trust-op-manual", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	waitAssistant(c, h, "perm-seq-result:selected:opt-allow-once,selected:opt-allow-once")
+
+	// Verify mogud.json persisted exact cwd with trustAll still false.
+	savedCfg, err := daemon.LoadConfig(stateDir)
+	require.NoError(t, err)
+	require.That(t, !savedCfg.TrustAll && slices.Equal(savedCfg.TrustedDirectories, []string{cwd}), savedCfg)
+
+	// 2. Subsequent multi-permission turn (both sequential and parallel) auto-approves
+	// strictly with opt-allow-once (never allow_always) without prompting.
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "trust-op-auto-seq", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm-seq:3",
+	})
+	waitOpState(t, c, "trust-op-auto-seq", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	waitAssistant(c, h, "perm-seq-result:selected:opt-allow-once,selected:opt-allow-once,selected:opt-allow-once")
+
+	// 3. Ambiguous multi-allow_once permission must NOT be auto-approved even when
+	// cwd is trusted, must NOT offer TrustDirectory, and must reject TrustDirectory:true.
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "trust-op-multi", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm-multi-allow",
+	})
+	dm := c.singleRouteDialog(h, 3*time.Second)
+	require.That(t, dm.Method == "select" && dm.TrustDirectory == "", dm)
+	c.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dm.ID, BindingEpoch: &dm.BindingEpoch, TrustDirectory: true,
+	})
+	pickSandbox := "Allow once (sandbox)"
+	c.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: dm.ID, BindingEpoch: &dm.BindingEpoch, Value: &pickSandbox,
+	}, nil)
+	waitOpState(t, c, "trust-op-multi", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	waitAssistant(c, h, "perm-result:selected:opt-allow-sandbox")
+
+	// 4. Live revocation on the already-open writer takes effect immediately without restart.
+	writeJSON(t, cfgPath, map[string]any{"trustedDirectories": []string{}})
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h, OperationID: "trust-op-revoked", RouteID: neon.RouteID, Thinking: "high", Intent: "next", Text: "perm-parallel:2",
+	})
+	// Both parallel permissions are shown; trusting the first auto-approves the already-pending second.
+	pair := c.until(h, 3*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 2 }).Meta.Dialogs
+	require.That(t, pair[0].TrustDirectory == cwd && pair[1].TrustDirectory == cwd, pair)
+	c.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: h, Dialog: pair[0].ID, BindingEpoch: &pair[0].BindingEpoch, TrustDirectory: true,
+	}, nil)
+	waitOpState(t, c, "trust-op-revoked", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	waitAssistant(c, h, "perm-parallel-result:selected:opt-allow-once,selected:opt-allow-once")
+
+	// 5. Trust survives daemon restart on the exact cwd, while child directories do not inherit it.
+	_ = c.c.CloseNow()
+	stop1()
+
+	f2, _ := startAgyFixture(t, stateDir, root, cwd)
+	c2 := f2.connect(t)
+	pv2 := callResult[proto.ModelsPreviewResult](c2, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+	neon2 := findRoute(t, pv2.Routes, "agy", "gemini-4-neon")
+
+	reopened := callResult[proto.SessionOpened](c2, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
+	h2 := reopened.Session.Session
+	c2.snapshot(h2)
+	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: h2, OperationID: "trust-op-restarted", RouteID: neon2.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
+	})
+	waitOpState(t, c2, "trust-op-restarted", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	waitAssistant(c2, h2, "perm-result:selected:opt-allow-once")
+
+	// Descendant directory must NOT inherit cwd trust.
+	pvChild := callResult[proto.ModelsPreviewResult](c2, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: child})
+	neonChild := findRoute(t, pvChild.Routes, "agy", "gemini-4-neon")
+	childOpened := callResult[proto.SessionOpened](c2, proto.MethodSessionNew, proto.SessionNewParams{
+		CreationID: "agy-trust-child", Cwd: child, RouteID: neonChild.RouteID, Thinking: "high",
+	})
+	hChild := childOpened.Session.Session
+	c2.snapshot(hChild)
+	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: hChild, OperationID: "trust-op-child-manual", RouteID: neonChild.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
+	})
+	dChild := c2.singleRouteDialog(hChild, 3*time.Second)
+	require.That(t, dChild.TrustDirectory == child, dChild)
+	c2.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: hChild, Dialog: dChild.ID, BindingEpoch: &dChild.BindingEpoch, Value: &allowOnce,
+	}, nil)
+	waitOpState(t, c2, "trust-op-child-manual", func(s proto.OperationStatus) bool { return s.State == "completed" })
+
+	// 6. Global trustAll enables auto-approval on child dir; revoking restores manual prompts.
+	writeJSON(t, cfgPath, map[string]any{"trustAll": true})
+	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: hChild, OperationID: "trust-op-global", RouteID: neonChild.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
+	})
+	waitOpState(t, c2, "trust-op-global", func(s proto.OperationStatus) bool { return s.State == "completed" })
+
+	// Even with trustAll: true, always-only permissions are cancelled at source and
+	// ambiguous multi-allow_once permissions still require manual selection.
+	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: hChild, OperationID: "trust-op-global-always", RouteID: neonChild.RouteID, Thinking: "high", Intent: "next", Text: "perm-always-only",
+	})
+	waitOpState(t, c2, "trust-op-global-always", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	waitAssistant(c2, hChild, "perm-result:cancelled:")
+
+	writeJSON(t, cfgPath, map[string]any{"trustAll": false})
+	callResult[proto.OperationStatus](c2, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: hChild, OperationID: "trust-op-global-revoked", RouteID: neonChild.RouteID, Thinking: "high", Intent: "next", Text: "perm:run_command",
+	})
+	dRevoked := c2.singleRouteDialog(hChild, 3*time.Second)
+	require.That(t, dRevoked.TrustDirectory == child, dRevoked)
+	c2.call(proto.MethodSessionDialog, proto.DialogResponse{
+		Session: hChild, Dialog: dRevoked.ID, BindingEpoch: &dRevoked.BindingEpoch, Cancelled: true,
+	}, nil)
+	waitOpState(t, c2, "trust-op-global-revoked", func(s proto.OperationStatus) bool { return s.State == "completed" })
+}
