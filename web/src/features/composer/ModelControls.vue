@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Tab } from '@/stores/sessions'
-import { tabMeta } from '@/stores/sessions'
 import { connection } from '@/stores/connection'
 import { ui } from '@/stores/ui'
 import { t } from '@/lib/i18n'
@@ -17,7 +16,7 @@ import { closePanel, composer, loadPreview, nativeSpeedRow, openPanel, previewKe
  * use (models.preview); staged choices win until the first send.
  */
 const props = defineProps<{ tab: Tab | null }>()
-const meta = computed(() => tabMeta(props.tab))
+const meta = computed(() => props.tab?.snapshot?.meta)
 const preview = computed(() => composer.previews[previewKey(props.tab)] ?? null)
 
 watch(

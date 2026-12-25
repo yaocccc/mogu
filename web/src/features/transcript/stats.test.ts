@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { Item, Working } from '@/protocol/types'
 import { imageURL, displayImages } from '@/lib/images'
 import { recordRun, runStatsFor, statsTarget } from './stats'
@@ -60,18 +60,6 @@ describe('images', () => {
     expect(imageURL({ data: 'AA"><script>', mimeType: 'image/png' })).toBe('')
     expect(imageURL({ data: '', mimeType: 'image/png' })).toBe('')
     expect(displayImages([{ data: 'AAAA', mimeType: 'image/gif' }, { data: 'x', mimeType: 'image/bmp' }]).map((i) => i.index)).toEqual([0])
-  })
-
-  it('caches data URLs per image object', () => {
-    const img = { mimeType: 'image/png', data: 'iVBORw0KGgo=' }
-    const replaceSpy = vi.spyOn(String.prototype, 'replace')
-    try {
-      const url = imageURL(img), calls = replaceSpy.mock.calls.length
-      expect(imageURL(img)).toBe(url)
-      expect(replaceSpy.mock.calls.length).toBe(calls)
-    } finally {
-      replaceSpy.mockRestore()
-    }
   })
 })
 

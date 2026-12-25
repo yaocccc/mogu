@@ -3,7 +3,7 @@ import { reactive } from 'vue'
 import { Codes, ForkReasons, Methods, type Item, type SessionForkParams, type SessionForked } from '@/protocol/types'
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
-import { getTab, openSession, sessionAction, tabMeta, type Tab } from '@/stores/sessions'
+import { getTab, openSession, sessionAction, type Tab } from '@/stores/sessions'
 import { toast } from '@/stores/ui'
 import { messages, t } from '@/lib/i18n'
 
@@ -118,8 +118,8 @@ export async function requestFork(tab: Tab, entry: string, deps: ForkDeps = real
   if (entry === lastUserId(items) && items.slice(index).some(it => it.running)) return refuse('warning', reasonText(ForkReasons.BusyTurn))
   if (!deps.online()) return refuse('warning', t('Not connected to the daemon · request not sent', '未连接 daemon · 请求未发送'))
   const id = tab.id
-  const parent = tab.logicalId || tabMeta(tab)?.logicalId
-  const file = tab.file || tabMeta(tab)?.file
+  const parent = tab.logicalId || tab.snapshot?.meta?.logicalId
+  const file = tab.file || tab.snapshot?.meta?.file
   const owner = () => getTab(id) === tab && sessionAction(tab, 'fork')?.key === grant.key ? tab : null
   forking[id] = grant.key
   try {
@@ -128,7 +128,7 @@ export async function requestFork(tab: Tab, entry: string, deps: ForkDeps = real
     if (!current) return null
     const logical = !!v?.logicalId || !!v?.parentLogicalId
     if (logical) {
-      const source = tabMeta(current)
+      const source = current.snapshot?.meta
       if (!parent || v?.parentLogicalId !== parent || typeof v.logicalId !== 'string' || !v.logicalId ||
           v.logicalId.trim() !== v.logicalId || v.logicalId === parent || v.file !== '' || v.parentFile !== '' ||
           typeof v.nativeId !== 'string' || !v.nativeId || v.nativeId.trim() !== v.nativeId || v.nativeId === source?.nativeId ||

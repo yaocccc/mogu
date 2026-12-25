@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fileItems, fileRef, fileScope, fuzzyScore, mention, rankFiles, replaceRange, slashItems, slashQuery } from '../completion'
-import { isOnline, sortLevels } from '../models'
+import { fileItems, fileRef, fileScope, fuzzyScore, mention, replaceRange, slashItems, slashQuery } from '../completion'
+import { sortLevels } from '../models'
 import { contextLevel, gitChanges, withLines } from '../status'
 import { MAX_IMAGE_BYTES, dataURL, discardLegacyImageDatabase, readImage, sniffType, totalBytes } from '../images'
 
@@ -91,14 +91,6 @@ describe('file completion scope', () => {
 describe('models', () => {
   it('orders thinking levels from off to xhigh', () => {
     expect(sortLevels(['high', 'zeta', 'off', 'medium', 'alpha', 'high'])).toEqual(['off', 'medium', 'high', 'alpha', 'zeta'])
-
-  })
-
-  it('treats only a ready, live session as online', () => {
-    expect(isOnline({ session: 'h', phase: 'ready' }, 'live')).toBe(true)
-    expect(isOnline({ session: 'h', phase: 'ready' }, 'cold')).toBe(false)
-    expect(isOnline({ session: 'h', phase: 'subscribing' }, 'live')).toBe(false)
-    expect(isOnline({ session: '', phase: 'draft' }, undefined)).toBe(false)
   })
 })
 
@@ -167,46 +159,5 @@ describe('status line', () => {
     expect(withLines(files, { branch: 'dev', addedLines: 5, linesKnown: true }, 'main')).toBe(files)
     expect(withLines(files, { branch: 'main', addedLines: 5, linesKnown: false }, 'main')).toBe(files)
     expect(withLines(null, { branch: 'main', addedLines: 5, linesKnown: true }, 'main')).toBeNull()
-  })
-})
-
-// Same cases as internal/filematch/filematch_test.go: both sides must rank alike.
-describe('rankFiles', () => {
-  it('matches in order, case-insensitively, file names first', () => {
-    const files = ['src/gitn/', 'internal/gitignore.go', '.gitignore', 'go.mod', 'docs/指南.md']
-    const cases: [string, string[]][] = [
-      ['', files],
-      ['gitn', ['src/gitn/', '.gitignore', 'internal/gitignore.go']],
-      ['GITN', ['src/gitn/', '.gitignore', 'internal/gitignore.go']],
-      ['指南', ['docs/指南.md']],
-      ['dz', []],
-      ['d指', ['docs/指南.md']],
-      ['src/gitn/', []],
-      ['src/g', ['src/gitn/']],
-      ['intgo', ['internal/gitignore.go']],
-    ]
-    for (const [q, want] of cases) expect(rankFiles(files, q), q).toEqual(want)
-  })
-
-  it('ranks directory names without their trailing slash and keeps empty-query order', () => {
-    expect(rankFiles(['b/Ab.ts', 'ab/', 'x', 'cAB'], 'ab')).toEqual(['ab/', 'b/Ab.ts', 'cAB'])
-    expect(rankFiles(['ab/'], 'ab/')).toEqual([])
-    expect(rankFiles(['a', 'b'], '')).toEqual(['a', 'b'])
-  })
-
-  it('orders tiers, then span, length and code points', () => {
-    const files = ['x/ab/c', 'ab/x', 'a_x_b', 'a_b', 'x/zab', 'x/abz', 'y/ab', 'ab', 'a/x/b/q']
-    expect(rankFiles(files, 'ab')).toEqual(['ab', 'y/ab', 'x/abz', 'x/zab', 'a_b', 'a_x_b', 'ab/x', 'x/ab/c', 'a/x/b/q'])
-    expect(rankFiles(['ab/', 'Ab', 'aab'], 'a')).toEqual(['Ab', 'ab/', 'aab'])
-    // Code point order, not UTF-16: an astral character sorts after U+FF5E.
-    expect(rankFiles(['a😀', 'a～'], 'a')).toEqual(['a～', 'a😀'])
-    expect(rankFiles(['İX'], 'ix')).toEqual(['İX'])
-  })
-
-  it('narrowing an answer equals asking anew, without changing the input', () => {
-    const files = ['.gitignore', 'go.mod', 'src/gitn/', 'Git/NOTES.md', 'a/g/i/t/n', 'tig', 'internal/gitignore.go']
-    for (const q of ['gitn', 'gn', 'src/g', 'ign'])
-      for (let i = 1; i < q.length; i++) expect(rankFiles(rankFiles(files, q.slice(0, i)), q)).toEqual(rankFiles(files, q))
-    expect(files[0]).toBe('.gitignore')
   })
 })

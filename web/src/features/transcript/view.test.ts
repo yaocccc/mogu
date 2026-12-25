@@ -14,7 +14,6 @@ import SystemView from './SystemView.vue'
 import ThinkingBlock from './ThinkingBlock.vue'
 import OtherView from './OtherView.vue'
 import { buildBlocks, type TurnBlock } from './blocks'
-import { markdownStats } from '@/ui/markdownView'
 
 const { ui } = uiStore
 
@@ -210,25 +209,15 @@ describe('TranscriptView', () => {
     expect(w.find('[data-testid="latest"]').exists()).toBe(true)
   })
 
-  it('renders finished Markdown once', async () => {
-    const items: Item[] = [{ id: 'once/0', role: 'assistant', text: 'cached *text*' }]
-    const w = view(items)
-    const before = markdownStats.renders
-    await w.setProps({ items: [...items, { id: 'u/0', role: 'user', text: 'next' }] })
-    await w.setProps({ items: [...items, { id: 'u/0', role: 'user', text: 'next' }, { id: 'u2/0', role: 'user', text: 'more' }] })
-    expect(markdownStats.renders).toBe(before)
-  })
-
-  it('keeps plain history cached while a new code language loads', async () => {
+  it('highlights a lazily loaded code language and keeps plain history intact', async () => {
     const plain = { id: 'plain', role: 'assistant', text: 'existing **reply**' }
     const w = view([plain, { id: 'rare', role: 'assistant', text: '~~~elixir\ndefmodule App do\nend\n~~~' }])
-    const before = markdownStats.renders
     await _languagesSettled()
     await nextTick()
     expect(w.get('pre .hljs-keyword').text()).toBe('defmodule')
     await w.setProps({ items: [] })
     await w.setProps({ items: [plain] })
-    expect(markdownStats.renders - before).toBe(1)
+    expect(w.get('strong').text()).toBe('reply')
   })
 
   it('groups a run of tool calls and folds them', async () => {

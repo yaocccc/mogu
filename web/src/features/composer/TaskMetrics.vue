@@ -2,11 +2,11 @@
 import { computed } from 'vue'
 import { workingParts } from '@/lib/working'
 import { daemonNow } from '@/stores/daemon'
-import { tabMeta, type Tab } from '@/stores/sessions'
+import type { Tab } from '@/stores/sessions'
 import { useClock } from '@/ui/timing'
 
 const props = defineProps<{ tab: Tab | null }>()
-const meta = computed(() => tabMeta(props.tab))
+const meta = computed(() => props.tab?.snapshot?.meta)
 const now = useClock(1000, daemonNow, () => !!meta.value?.working?.active)
 const run = computed(() => {
   const w = meta.value?.working

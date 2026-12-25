@@ -2,7 +2,7 @@
 import { useClock } from '@/ui/timing'
 import { computed } from 'vue'
 import type { Tab } from '@/stores/sessions'
-import { isBusy, tabMeta } from '@/stores/sessions'
+import { isBusy } from '@/stores/sessions'
 import { daemonNow } from '@/stores/daemon'
 import { COLUMN_CLASS } from '@/ext'
 import { narrow } from '@/lib/media'
@@ -21,7 +21,7 @@ import { timeOf, workingParts } from '@/lib/working'
  * sweeps, so the sweep runs through them).
  */
 const props = defineProps<{ tab: Tab | null }>()
-const meta = computed(() => tabMeta(props.tab))
+const meta = computed(() => props.tab?.snapshot?.meta)
 
 const now = useClock(1000, daemonNow, () => !narrow.value && !!(meta.value?.working?.active || meta.value?.busy))
 

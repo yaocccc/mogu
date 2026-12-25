@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { once } from '@/lib/once'
 import { daemonNow } from '@/stores/daemon'
-import { sessions, tabMeta } from '@/stores/sessions'
+import { sessions } from '@/stores/sessions'
 import { deadline } from './pending'
 
 /**
@@ -10,7 +10,7 @@ import { deadline } from './pending'
  */
 export const now = ref(daemonNow())
 
-const timed = computed(() => sessions.tabs.some((tab) => (tabMeta(tab)?.dialogs ?? []).some((d) => deadline(d) > 0)))
+const timed = computed(() => sessions.tabs.some((tab) => (tab.snapshot?.meta?.dialogs ?? []).some((d) => deadline(d) > 0)))
 
 export const installClock = once(() => {
   watch(timed, (on, _, cleanup) => {

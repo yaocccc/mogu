@@ -1,12 +1,11 @@
 import { mount, shallowMount } from '@vue/test-utils'
 import { language } from '@/lib/i18n'
-import { defineComponent, h, markRaw, nextTick } from 'vue'
+import { markRaw, nextTick } from 'vue'
 import { expect, it, vi } from 'vitest'
 import TranscriptView from '@/features/transcript/TranscriptView.vue'
 import TurnView from '@/features/transcript/TurnView.vue'
 import { buildBlocks } from '@/features/transcript/blocks'
-import { recordRun } from '@/features/transcript/stats'
-import type { Item, Working } from '@/protocol/types'
+import type { Item } from '@/protocol/types'
 import { activeTab, sessions, type Tab } from '@/stores/sessions'
 import { snapshot } from './helpers'
 
@@ -111,51 +110,6 @@ it('renders replacements in the same raw array and updates adjacent row spacing'
     tab.snapshot = windowOf(3)
     await nextTick()
     expect(turn().beforeBoundary).toBe(true)
-  } finally {
-    view.unmount()
-    sessions.tabs = []
-    sessions.activeId = ''
-  }
-})
-
-it('toggling pending echo only re-renders the final turn row and runStats skips user rows', async () => {
-  const turns = 40
-  const rawItems = markRaw(Array.from({ length: turns * 2 }, (_, i): Item => (
-    i % 2 === 0 ? { id: `u${i >> 1}`, role: 'user', text: `q${i}` } : { id: `a${i >> 1}`, role: 'assistant', text: `a${i}` }
-  )))
-  sessions.tabs = [{ id: 't-memo', session: 's-memo', phase: 'ready', pending: '', snapshot: markRaw(snapshot('s-memo', 1, rawItems)) } as Tab]
-  sessions.activeId = 't-memo'
-  const reactiveTab = sessions.tabs[0]
-  let turnRenders = 0, userRenders = 0
-  const TurnStub = defineComponent({
-    props: ['block', 'beforeBoundary', 'runStats'],
-    setup: props => () => (turnRenders++, h('div', { 'data-turn': props.block.key, 'data-before-boundary': String(!!props.beforeBoundary) })),
-  })
-  const UserStub = defineComponent({
-    props: ['block'],
-    setup: props => () => (userRenders++, h('div', { 'data-user': props.block.key })),
-  })
-  const view = mount(TranscriptView, {
-    props: { items: rawItems, session: 's-memo' },
-    global: { stubs: { TurnView: TurnStub, UserMessage: UserStub, HistoryControl: true, QueuedMessages: true, Region: true, ImageStrip: true } },
-  })
-  try {
-    expect([turnRenders, userRenders]).toEqual([turns, turns])
-    turnRenders = userRenders = 0
-    reactiveTab.pending = 'new prompt'
-    await nextTick()
-    expect([userRenders, turnRenders]).toEqual([0, 1])
-    expect(view.findAll('[data-turn]').at(-1)?.attributes('data-before-boundary')).toBe('true')
-    turnRenders = userRenders = 0
-    reactiveTab.pending = ''
-    await nextTick()
-    expect([userRenders, turnRenders]).toEqual([0, 1])
-    expect(view.findAll('[data-turn]').at(-1)?.attributes('data-before-boundary')).toBe('false')
-    userRenders = 0
-    const done: Working = { active: false, present: true, started: '2026-01-01T00:00:00Z', ended: '2026-01-01T00:00:04Z', turn: 1, input: 100, output: 50 }
-    recordRun('s-memo', done, rawItems)
-    await nextTick()
-    expect(userRenders).toBe(0)
   } finally {
     view.unmount()
     sessions.tabs = []

@@ -1,5 +1,4 @@
 import { computed, reactive, shallowRef } from 'vue'
-import { lookup } from './lookup'
 import { once } from '@/lib/once'
 import { patchDaemonPluginInfo } from '@/protocol/client'
 import { Events, Methods } from '@/protocol/types'
@@ -32,9 +31,8 @@ export function sameDaemonInstance(a: Pick<DaemonInfo, 'pid' | 'startedAt'> | nu
   return !!a?.startedAt && a.startedAt === b?.startedAt && a.pid === b?.pid
 }
 
-const live = () => daemon.live
-export const liveSession = lookup(live, s => s.session)
-export const liveByLogicalId = lookup(live, s => s.logicalId)
+export const liveSession = (id: string) => (id ? daemon.live.find(s => s.session === id) : undefined)
+export const liveByLogicalId = (id: string) => (id ? daemon.live.find(s => s.logicalId === id) : undefined)
 
 
 // Index both spellings from the same snapshot. A null short name is

@@ -202,9 +202,6 @@ export interface TranscriptProps {
  */
 export const COLUMN_CLASS = 'mx-auto w-full max-w-[calc(var(--mg-column,900px)+3rem)] px-4 sm:px-6'
 
-/** Kept for extensions. Overlay scroll indicators always leave this at 0px. */
-export const GUTTER_VAR = '--mg-transcript-gutter'
-
 /** Props of the 'transcript.after' region (inline extension dialogs). */
 export interface TranscriptAfterProps {
   tab: Tab | null

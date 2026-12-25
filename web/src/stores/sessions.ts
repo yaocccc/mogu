@@ -2,13 +2,12 @@ import { computed, nextTick, markRaw, reactive, shallowReactive, watch } from 'v
 import { ActiveCache, activity, lookupActive } from './activeCache'
 import { activeHosts, checkInstance, isLiveWork, liveTitle, pruneDismissed, showWork, workKey, workStatus, type ParkedList, type ParkedRow } from './active'
 export { liveTitle } from './active'
-import { lookup } from './lookup'
 import { once } from '@/lib/once'
 import { applyPatch, normalizeSnapshot } from '@/protocol/apply'
 import { Codes, Events, Methods, Phases } from '@/protocol/types'
 import { forgetQueued, keepQueued, queuedIds, resolveQueued } from './queuedInput'
 import { advances, terminal, routeLabel, canAcknowledge, checkModelHost, chooseModel, identity, matchesSession, newOperationId, nextRoute, noUsableModels, routeOwner, uncertain } from './routes'
-import type { DaemonInfo, SessionInfo, OperationStatus, Image, Patch, SessionActions, SessionMeta, Snapshot } from '@/protocol/types'
+import type { DaemonInfo, SessionInfo, OperationStatus, Image, Patch, SessionActions, Snapshot } from '@/protocol/types'
 import { LocalCodes, MoguError, errorCode, errorMessage, localError } from '@/protocol/errors'
 import { messages, t } from '@/lib/i18n'
 import { knownSummaryTitle, plainLines, trimDir } from '@/lib/format'
@@ -199,11 +198,9 @@ export function sessionViewport(tab: Tab | null, key = ''): SessionViewport {
 
 // ---- queries ----
 
-const tabs = () => sessions.tabs
-export const getTab = lookup(tabs, tab => tab.id)
-export const tabBySession = lookup(tabs, tab => tab.session || undefined)
-export const tabByLogicalId = lookup(tabs, tab => tab.logicalId)
-export const tabMeta = (tab?: Tab | null): SessionMeta | null => tab?.snapshot?.meta ?? null
+export const getTab = (id: string) => (id ? sessions.tabs.find(tab => tab.id === id) : undefined)
+export const tabBySession = (id: string) => (id ? sessions.tabs.find(tab => tab.session === id) : undefined)
+export const tabByLogicalId = (id: string) => (id ? sessions.tabs.find(tab => tab.logicalId === id) : undefined)
 
 /** Resolves a tab's live daemon entry by logical ID or active/summary handle. */
 export function tabLive(tab: Pick<Tab, 'logicalId' | 'session' | 'summary'>): SessionInfo | undefined {
@@ -216,7 +213,7 @@ export function tabLive(tab: Pick<Tab, 'logicalId' | 'session' | 'summary'>): Se
 // the next send. A new subscription or a revoked grant retires old callbacks.
 let actionVersion = 0
 export function sessionAction(tab: Tab | null | undefined, name: keyof SessionActions) {
-  const meta = tabMeta(tab)
+  const meta = tab?.snapshot?.meta
   if (meta?.actions?.[name] !== true) return
   if (!tab?.session || tab.phase !== 'ready' || connection.state !== 'open' || tab.actionVersions === null ||
       !meta.phase || meta.session !== tab.session || meta.readOnly) return
@@ -229,12 +226,12 @@ export function sessionAction(tab: Tab | null | undefined, name: keyof SessionAc
 }
 
 export function isBusy(tab: Tab | null | undefined): boolean {
-  const m = tabMeta(tab)
+  const m = tab?.snapshot?.meta
   return !!m && (m.busy || m.compacting)
 }
 
 export function canSteer(tab: Tab | null, next = nextRoute(tab)) {
-  const meta = tabMeta(tab)
+  const meta = tab?.snapshot?.meta
   if (!tab?.session || tab.phase !== 'ready' || !isOpen() || tab.handoff || meta?.readOnly ||
       meta?.session !== tab.session || !meta.logicalId || meta.logicalId !== tab.logicalId ||
       !meta.busy || !meta.activeRoute || !meta.intents?.includes('steer')) return false
@@ -253,7 +250,7 @@ export function isDraft(tab: Tab | null | undefined): boolean {
 export function isEmptyTab(tab: Tab | null | undefined): boolean {
   if (!tab) return false
   // First-turn approval can precede both the ACK and any transcript item.
-  if (tab.pending || tab.firstEcho || tabMeta(tab)?.dialogs?.length || tabMeta(tab)?.busy) return false
+  if (tab.pending || tab.firstEcho || tab.snapshot?.meta?.dialogs?.length || tab.snapshot?.meta?.busy) return false
   if (isDraft(tab)) return true
   // A queued next turn can arrive before the first native history item.
   return tab.phase === 'ready' && transcriptEnd(tab.snapshot) === 0 &&
@@ -262,7 +259,7 @@ export function isEmptyTab(tab: Tab | null | undefined): boolean {
 
 function directTabTitle(tab: Tab): string {
   const live = tabLive(tab)
-  const name = liveTitle(tabMeta(tab)) || liveTitle(live || tab.summary)
+  const name = liveTitle(tab.snapshot?.meta) || liveTitle(live || tab.summary)
   if (name) return name
   const first = !tab.snapshot?.itemBase && tab.snapshot?.items.find(i => i.role === 'user')?.text
   return (first || tab.firstEcho?.text || tab.pending || '').slice(0, 80)
@@ -283,7 +280,7 @@ const queryActive = (logicalIds: string[]) => call(Methods.SessionsList, { index
 async function refreshTabTitles(current: () => boolean) {
   const missing = new Map<string, Tab>()
   for (const tab of activeTabs.value) {
-    if (!tab.logicalId || tab.summary || tabMeta(tab)?.hidden || directTabTitle(tab)) continue
+    if (!tab.logicalId || tab.summary || tab.snapshot?.meta?.hidden || directTabTitle(tab)) continue
     const live = liveByLogicalId(tab.logicalId)
     if (live?.hidden || isLiveWork(live) || rt(tab).titleVersion === daemon.historyVersion) continue
     missing.set(tab.logicalId, tab)
@@ -388,7 +385,7 @@ export function closeSession(id: string): void {
   const tab = getTab(id)
   if (!tab || isDraft(tab)) return
   const live = tab.summary ?? tabLive(tab)
-  const status = isLiveWork(live) ? workStatus(live) : tabMeta(tab)?.status
+  const status = isLiveWork(live) ? workStatus(live) : tab.snapshot?.meta?.status
   if (status && isLiveWork({ status })) dismissedWork.set(workKey(tab.summary ?? tab), status)
   const i = sessions.active.indexOf(id)
   if (sessions.activeId === id) {
@@ -714,18 +711,18 @@ function liveTab(s: OpenTarget) {
   return tabBySession(s.session ?? '') ?? summaryBySession(s.session ?? '') ??
     (s.logicalId ? tabByLogicalId(s.logicalId) : undefined)
 }
-const summaryBySession = lookup(tabs, tab => tab.summary?.session)
+const summaryBySession = (id: string) => (id ? sessions.tabs.find(tab => tab.summary?.session === id) : undefined)
 
 let cache: ActiveCache | undefined
 
 function tabTime(tab: Tab) {
   const live = tabLive(tab)
-  return activity(live) || activity(tabMeta(tab)) || tab.at || cache?.time(tab.logicalId) || 0
+  return activity(live) || activity(tab.snapshot?.meta) || tab.at || cache?.time(tab.logicalId) || 0
 }
 
 function syncActive(hidden: string[] = []) {
   if (!cache) return
-  const rows = activeTabs.value.filter(tab => !tabMeta(tab)?.hidden && !(tab.summary && dismissedWork.has(workKey(tab.summary))))
+  const rows = activeTabs.value.filter(tab => !tab.snapshot?.meta?.hidden && !(tab.summary && dismissedWork.has(workKey(tab.summary))))
   cache.sync(rows.map(tab => ({ logicalId: tab.logicalId, at: tabTime(tab) })), hidden)
 }
 
@@ -769,7 +766,7 @@ export function parkActive(info: DaemonInfo): ParkedList {
   let viewed = ''
   for (const tab of activeTabs.value) {
     const live = tabLive(tab)
-    const meta = tabMeta(tab)
+    const meta = tab.snapshot?.meta
     if (isDraft(tab) || tab.importingFile || meta?.hidden || live?.hidden) continue
     const title = knownTabTitle(tab)
     const { logicalId, summary, session } = tab
@@ -793,7 +790,7 @@ export function parkActive(info: DaemonInfo): ParkedList {
 function held(tab: Tab): boolean {
   if (tab.id === sessions.activeId || tab.sending || tab.pending || !identity(tab)) return true
   if (pendingOperations(tab).some(op => op.state === 'queued' || op.state === 'send_attempting')) return true
-  const m = tabMeta(tab)
+  const m = tab.snapshot?.meta
   if (m && (m.busy || m.compacting || m.working?.active || (m.dialogs?.length ?? 0) > 0)) return true
   return isLiveWork(liveSession(tab.session))
 }
@@ -1095,7 +1092,7 @@ function hasUserSince(snap: Snapshot, index: number): boolean {
 }
 
 function setSnapshot(tab: Tab, snap: Snapshot, patch?: Patch): void {
-  const previous = tabMeta(tab)
+  const previous = tab.snapshot?.meta
   // Re-granting the same action after a denial must not revive an in-flight
   // callback. Unrelated changes (including streaming) leave its stamp alone.
   const m = snap.meta
@@ -1211,7 +1208,7 @@ export async function send(id: string, text: string, opts: SendOptions = {}): Pr
   }
   if (!tab.session && canOpen(tab)) return refuse(t('Opening the session, please wait', '正在打开会话，请稍候'))
   if (tab.session && tab.phase !== 'ready') return refuse(t('Syncing the session, please wait', '正在同步会话，请稍候'))
-  const meta = tabMeta(tab)
+  const meta = tab.snapshot?.meta
   if (meta?.readOnly) return refuse(t('Read-only; cannot send', '只读，不能发送'))
   const next = nextRoute(tab)
   if (opts.behavior && !canSteer(tab, next)) return false
@@ -1488,10 +1485,10 @@ async function submitOperation(tab: Tab, text: string, handoff: boolean,
       attempting = false
       await subscribeTab(tab)
       check()
-      const owner = tabMeta(tab)?.source
+      const owner = tab.snapshot?.meta?.source
       if (owner && owner !== 'mixed' && owner !== backendId) throw new Error(chooseModel())
     }
-    const m = tabMeta(tab)
+    const m = tab.snapshot?.meta
     if (!m?.logicalId || m.logicalId !== tab.logicalId || tab.phase !== 'ready') {
       throw new Error(t('Session changed before sending', '发送前会话已改变'))
     }
@@ -1741,7 +1738,7 @@ export const installSessionStore = once(() => {
   })
 
   // A handle may acquire its stable ID in a snapshot or a creation reply.
-  watch(() => activeTabs.value.map(tab => tabMeta(tab)?.hidden ? '' : tab.logicalId).join('\0'), () => syncActive())
+  watch(() => activeTabs.value.map(tab => tab.snapshot?.meta?.hidden ? '' : tab.logicalId).join('\0'), () => syncActive())
 
   // Wait for the initial live handles and restored drafts. Follow later transitions
   // too: work may start in another client while this page stays open.
@@ -1813,7 +1810,7 @@ export const installSessionStore = once(() => {
   })
   onEvent(Events.SessionEditor, (v) => {
     const tab = tabBySession(v?.session)
-    if (tab && (tabMeta(tab)?.bindingEpoch ?? 0) <= 1) setDraft(tab.id, plainLines(v.text ?? ''))
+    if (tab && (tab.snapshot?.meta?.bindingEpoch ?? 0) <= 1) setDraft(tab.id, plainLines(v.text ?? ''))
   })
 
   onReady((info, { restarted, first }) => {

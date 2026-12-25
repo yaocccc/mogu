@@ -4,7 +4,7 @@ import { nextTick } from 'vue'
 import { describe, expect, it } from 'vitest'
 import { renderMarkdown, sanitizeHTML } from '@/lib/markdown'
 import Markdown from '@/ui/Markdown.vue'
-import { cachedMarkdown, markdownStats } from '@/ui/markdownView'
+import { cachedMarkdown } from '@/ui/markdownView'
 
 const selector = 'button[data-testid="file-preview-link"]'
 
@@ -83,12 +83,10 @@ describe('opt-in local file references', () => {
 
   it('caches each mode independently under the same message id', () => {
     const text = '[label](foo.png)'
-    const before = markdownStats.renders
     for (let i = 0; i < 2; i++) {
       expect(cachedMarkdown('cache-test', text, 0, true)).toContain('<button')
       expect(cachedMarkdown('cache-test', text)).toBe(renderMarkdown(text))
     }
-    expect(markdownStats.renders - before).toBe(2)
     expect(renderMarkdown(text)).not.toContain('button')
   })
 

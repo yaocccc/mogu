@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { defineComponent } from 'vue'
 import {
   COLUMN_CLASS,
-  GUTTER_VAR,
   commands,
   messageActions,
   parseCommand,
@@ -64,9 +63,8 @@ describe('extension registries', () => {
     undo.push(registerRegion('transcript.after', B, { order: 5 }))
     undo.push(registerRegion('transcript.after', A))
     expect(regionComponents('transcript.after')).toEqual([A, B])
-    // The shared column and the gutter variable are part of the contract.
+    // The shared column is part of the contract.
     expect(COLUMN_CLASS).toContain('var(--mg-column')
-    expect(GUTTER_VAR).toMatch(/^--/)
   })
 
   it('parses and runs client commands; other slash text is not one', () => {

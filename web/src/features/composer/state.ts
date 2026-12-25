@@ -2,7 +2,7 @@ import { markRaw, reactive, watch } from 'vue'
 import { once } from '@/lib/once'
 import type { Command } from '@/protocol/types'
 import { connection, onReset } from '@/stores/connection'
-import { discoverCommands, getTab, isDraft, sessionAction, sessions, tabMeta, type Tab } from '@/stores/sessions'
+import { discoverCommands, getTab, isDraft, sessionAction, sessions, type Tab } from '@/stores/sessions'
 import { attachmentKey, draftImagesReset, forgetSessionImages, memoryImages, type Attachment } from '@/stores/attachments'
 import { returned } from '@/stores/queuedInput'
 import { localId } from '@/lib/id'
@@ -47,7 +47,7 @@ export function nativeSpeedRow(tab: Tab | null, { route, speed } = nextRoute(tab
     value: speed ?? 'auto',
     levels,
     chooseNative(level) {
-      if (tab.sending || !route.available || tabMeta(tab)?.readOnly || !levels.includes(level)) {
+      if (tab.sending || !route.available || tab.snapshot?.meta?.readOnly || !levels.includes(level)) {
         toast('warning', t('Speed unavailable for this model', '当前模型不支持该速度档位'))
         return
       }
@@ -58,7 +58,7 @@ export function nativeSpeedRow(tab: Tab | null, { route, speed } = nextRoute(tab
 }
 
 export function openPanel(tab: Tab | null): void {
-  if (!tab || tabMeta(tab)?.readOnly) return
+  if (!tab || tab.snapshot?.meta?.readOnly) return
   composer.panelTab = tab.id
 }
 

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Methods, type ModelsPreviewResult } from '@/protocol/types'
 import { call, isOpen } from '@/stores/connection'
-import { getTab, sessionAction, tabMeta } from '@/stores/sessions'
+import { getTab, sessionAction } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { ListBox, Modal } from '@/ui'
 import { handoffChoices, requestHandoff, type HandoffChoice } from './handoff'
@@ -39,7 +39,7 @@ onMounted(async () => {
   }
 })
 
-const source = computed(() => tabMeta(tab.value)?.source ?? '')
+const source = computed(() => tab.value?.snapshot?.meta?.source ?? '')
 const all = computed(() => handoffChoices(catalog.value?.routes ?? [], source.value))
 const choices = computed(() => {
   const q = filter.value.trim().toLowerCase()

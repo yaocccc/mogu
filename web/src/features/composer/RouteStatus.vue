@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { Tab } from '@/stores/sessions'
-import { acknowledgeReceipt, queryReceipt, pendingOperations, unlistedReceipt, newDraft, sessions, activate, emptyReleasedCreation, tabMeta } from '@/stores/sessions'
+import { acknowledgeReceipt, queryReceipt, pendingOperations, unlistedReceipt, newDraft, sessions, activate, emptyReleasedCreation } from '@/stores/sessions'
 import { recoverMissingInput } from '@/stores/queuedInput'
 import { connection } from '@/stores/connection'
 import { canAcknowledge, uncertain, routeLabel } from '@/stores/routes'
 import { t } from '@/lib/i18n'
 import { composer, previewKey } from './state'
 const props = defineProps<{tab: Tab}>()
-const meta = computed(() => tabMeta(props.tab))
+const meta = computed(() => props.tab.snapshot?.meta)
 // Normal sends and accepted turns already have a working line. Keep the
 // operation ledger intact for stop, reconnect, cancellation and recovery.
 const pending = computed(() => pendingOperations(props.tab).filter(op => {

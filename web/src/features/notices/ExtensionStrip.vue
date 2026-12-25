@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Tab } from '@/stores/sessions'
-import { tabMeta } from '@/stores/sessions'
 import { t } from '@/lib/i18n'
 import { COLUMN_CLASS } from '@/ext'
 import { extensionStatuses, widgetLines } from './extension'
@@ -13,7 +12,7 @@ import { extensionStatuses, widgetLines } from './extension'
  * text: terminal escapes and control characters are removed.
  */
 const props = defineProps<{ tab: Tab | null }>()
-const meta = computed(() => tabMeta(props.tab))
+const meta = computed(() => props.tab?.snapshot?.meta)
 const statuses = computed(() => extensionStatuses(meta.value?.statuses))
 const lines = computed(() => widgetLines(meta.value?.widgets, 'aboveEditor'))
 const expanded = ref(false)

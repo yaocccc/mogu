@@ -11,7 +11,7 @@ import {
 import { errorCode, errorMessage, isMoguError } from '@/protocol/errors'
 import { call, isOpen } from '@/stores/connection'
 import { disambiguateLabels, routeLabel as oneLine } from '@/stores/routes'
-import { activeTab, getTab, hasWorkspaceDraft, openHandoffDraft, sessionAction, setDraft, tabMeta, type Tab } from '@/stores/sessions'
+import { activeTab, getTab, hasWorkspaceDraft, openHandoffDraft, sessionAction, setDraft, type Tab } from '@/stores/sessions'
 import { openLayer, toast } from '@/stores/ui'
 import { pinned } from '@/stores/workspace'
 import { ConfirmDialog } from '@/ui'
@@ -146,7 +146,7 @@ export async function requestHandoff(
   if (why) return refuse('warning', why)
   const grant = sessionAction(tab, 'handoff')
   if (!grant) return refuse('warning', handoffReasonText(HandoffReasons.Unsupported))
-  const source = tabMeta(tab)?.source ?? ''
+  const source = tab.snapshot?.meta?.source ?? ''
   if (!targetBackend || targetBackend === source) return refuse('warning', handoffReasonText(HandoffReasons.TargetUnavailable))
   if (!deps.online()) return refuse('warning', t('Not connected to the daemon · request not sent', '未连接 daemon · 请求未发送'))
   const id = tab.id

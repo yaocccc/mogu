@@ -5,7 +5,7 @@ import { Methods } from '@/protocol/types'
 import { errorMessage } from '@/protocol/errors'
 import { toast } from '@/stores/ui'
 import type { Tab } from '@/stores/sessions'
-import { isBusy, pendingOperations, tabMeta } from '@/stores/sessions'
+import { isBusy, pendingOperations } from '@/stores/sessions'
 import { queuedInputs } from '@/stores/queuedInput'
 import { canAcknowledge, uncertain } from '@/stores/routes'
 import { t } from '@/lib/i18n'
@@ -14,7 +14,7 @@ import { Icon } from '@/ui'
 import ImageStrip from './ImageStrip.vue'
 
 const props = defineProps<{ tab: Tab }>()
-const meta = computed(() => tabMeta(props.tab))
+const meta = computed(() => props.tab.snapshot?.meta)
 const messages = computed(() => queuedInputs(props.tab.logicalId, pendingOperations(props.tab)).map(input => {
   const preview = meta.value?.queuedPreviews?.[input.id]
   const text = input.text || oneLine(preview?.text)

@@ -7,7 +7,7 @@ import { Events, Methods, type DisplayBlock, type PluginCard } from '@/protocol/
 import { call, connection, onEvent } from '@/stores/connection'
 import { bindingKey } from '@/stores/modelPreviews'
 import { summaryWidgets, widgetTitle } from '@/stores/pluginWidgets'
-import { activeTab, tabMeta } from '@/stores/sessions'
+import { activeTab } from '@/stores/sessions'
 import { Icon, IconButton, Popover, Spinner } from '@/ui'
 import SummaryPin from './SummaryPin.vue'
 import { summaryState } from './summaryState'
@@ -26,7 +26,7 @@ const presentation = computed(() => summaryState(activeTab.value))
 const available = computed(() => summaryWidgets.value.size > 0)
 const readable = computed(() => {
   const tab = activeTab.value
-  const meta = tabMeta(tab)
+  const meta = tab?.snapshot?.meta
   return connection.state === 'open' && !!tab?.session && tab.phase === 'ready' && tab.actionVersions !== null &&
     meta?.session === tab.session && (!meta.logicalId || !tab.logicalId || meta.logicalId === tab.logicalId)
 })

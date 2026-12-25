@@ -170,16 +170,10 @@ describe('assistant file preview', () => {
     expect(w.get('img').element.closest('[inert]')).toBeNull()
   })
 
-  it('shares preview eligibility across turns and keeps an open preview only for the same writable session', async () => {
+  it('keeps an open preview only for the same writable session', async () => {
     const { w, tab, click } = await setup(3)
     const buttons = () => w.findAll('button[title="demo.html"]')
     expect(buttons()).toHaveLength(3)
-    let reads = 0
-    const next = snapshot('s1', 2, [])
-    next.meta = { ...next.meta, get session() { reads++; return 's1' } }
-    tab.snapshot = next
-    await nextTick()
-    expect(reads).toBe(1)
     await click()
     tab.snapshot = snapshot('s1', 3, [])
     await nextTick()

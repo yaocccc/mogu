@@ -6,7 +6,7 @@ import { connection } from '@/stores/connection'
 import { activeHosts, closeParked, workKey, workStatus } from '@/stores/active'
 import { cancelChatSwitch, chatId, daemons, inWorkspace, profileById, switchTo } from '@/stores/daemons'
 import { daemon, liveSession, pluginFooterOf, sameDaemonInstance } from '@/stores/daemon'
-import { activate, activeTab, activeTabs, closeSession, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, sessions, tabMeta, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
+import { activate, activeTab, activeTabs, closeSession, getTab, hasWorkspaceDraft, isBusy, isDraft, onHome, showHome, startDraft, openSession, sessions, tabTitle, knownTabTitle, liveTitle } from '@/stores/sessions'
 import type { Tab } from '@/stores/sessions'
 import { browsing, pinned, projectName, workspace } from '@/stores/workspace'
 import { closeDrawer } from '@/stores/ui'
@@ -35,7 +35,7 @@ import { RECENT_PREVIEW as recentPreview, inProject, mergeRecents, savedLive, st
 const expanded = ref(false)
 const { pages, sessions: history, next, waiting, busy, loading, error, reset, detach, attach, refresh, more } = useSessionPages()
 const hiddenIds = computed(() => new Set(daemon.live.filter(s => s.hidden).map(s => s.logicalId || s.session)))
-const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tabMeta(tab)?.hidden
+const visible = (tab: Tab) => !hiddenIds.value.has(tab.logicalId || tab.session) && !tab.snapshot?.meta?.hidden
 const now = useClock(30_000)
 
 const rows = computed(() => {
@@ -50,7 +50,7 @@ const rows = computed(() => {
   return threadRows([...history.value, ...active], live)
 })
 const fresh = computed(() => unsavedLive(browsing.value.live, workspace.cwd))
-const tabFile = (x: Tab) => tabMeta(x)?.file || x.file
+const tabFile = (x: Tab) => x.snapshot?.meta?.file || x.file
 const entries = computed(() =>
   mergeRecents(
     pinned.value ? [] : sessions.tabs.filter((x) => !isDraft(x) && visible(x)).map((x) => ({ id: x.id, logicalId: x.logicalId, session: x.session, file: tabFile(x) })),
@@ -106,7 +106,7 @@ function pick(after: () => void) {
 }
 
 function tabState(tab: Tab): RowState {
-  const m = tabMeta(tab)
+  const m = tab.snapshot?.meta
   const live = tab.summary ?? liveSession(tab.session)
   return stateOf(m?.status ?? workStatus(live), m?.dialogs?.length ?? 0) || (isBusy(tab) || tab.sending ? 'working' : '')
 }
@@ -175,7 +175,7 @@ const recentShown = computed(() => visibleRecents.value.flatMap(({ key, tab: id,
 // ---- ACTIVE ----
 
 function tabCwd(tab: Tab): string {
-  return tabMeta(tab)?.cwd || tab.cwd || ''
+  return tab.snapshot?.meta?.cwd || tab.cwd || ''
 }
 /** Titles survive a background release (which drops the snapshot). */
 const titles = new Map<string, string>()

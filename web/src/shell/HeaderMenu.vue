@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { findCommand, runCommand } from '@/ext'
 import { savedLive } from '@/features/sidebar/history'
-import { activeTab, closeSession, isDraft, startDraft, resubscribe, sessionAction, sessions, tabMeta } from '@/stores/sessions'
+import { activeTab, closeSession, isDraft, startDraft, resubscribe, sessionAction, sessions } from '@/stores/sessions'
 import { liveByLogicalId } from '@/stores/daemon'
 import { copy } from '@/stores/ui'
 import { inWorkspace } from '@/stores/daemons'
@@ -28,8 +28,8 @@ const entries = computed<MenuEntry[]>(() => {
   }
   if (!tab) return out
   const logicalId = tab.logicalId
-  const info = (logicalId && liveByLogicalId(logicalId)) || tabMeta(tab)
-  const file = tab.file || tabMeta(tab)?.file || ''
+  const info = (logicalId && liveByLogicalId(logicalId)) || tab.snapshot?.meta
+  const file = tab.file || tab.snapshot?.meta?.file || ''
   const saved = !isDraft(tab) && !!(file || tab.logicalId)
   const cmd = (name: string) => {
     const spec = findCommand(name)

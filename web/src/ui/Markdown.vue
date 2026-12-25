@@ -4,7 +4,7 @@ import { language } from '@/lib/i18n'
 import { renderMarkdown, renderMarkdownStream, type MarkdownCursor } from '@/lib/markdown'
 import { previewPath } from '@/lib/fileLinks'
 import { ensureFenceLanguages, languageVersion } from '@/lib/highlight'
-import { addCodeButtons, cachedMarkdown, markdownStats, nextFrame, onCodeCopyClick, patchCodeStream, streamDelay } from './markdownView'
+import { addCodeButtons, cachedMarkdown, nextFrame, onCodeCopyClick, patchCodeStream, streamDelay } from './markdownView'
 
 /**
  * Untrusted text as sanitized Markdown (only through src/lib/markdown.ts).
@@ -50,7 +50,6 @@ function render() {
   const el = root.value
   if (!el) return
   const { text, previewFiles } = props
-  markdownStats.renders++
   const update = renderMarkdownStream(text, previewFiles, fenceVersion(text), cursor)
   const hasCode = update.fragment.querySelector('pre')
   if (hasCode && cursor && (update.reuse || text.startsWith(cursor.src))) {

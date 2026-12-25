@@ -4,7 +4,7 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import Markdown from '@/ui/Markdown.vue'
-import { addCodeButtons, cachedMarkdown, markdownStats } from '@/ui/markdownView'
+import { addCodeButtons } from '@/ui/markdownView'
 import { _languagesSettled } from '@/lib/highlight'
 import { renderMarkdown } from '@/lib/markdown'
 
@@ -163,19 +163,6 @@ describe('streaming Markdown', () => {
       vi.useRealTimers()
     }
   })
-})
-
-it('evicts least recently used Markdown by size before hitting the entry limit', () => {
-  // Eight 2 MiB sources with no rendered output fill the 16 MiB budget.
-  const source = ' '.repeat(1024 * 1024)
-  for (let i = 0; i < 8; i++) cachedMarkdown('budget-' + i, source)
-  const before = markdownStats.renders
-  cachedMarkdown('budget-0', source)
-  cachedMarkdown('budget-8', source)
-  cachedMarkdown('budget-0', source)
-  expect(markdownStats.renders - before).toBe(1)
-  cachedMarkdown('budget-1', source)
-  expect(markdownStats.renders - before).toBe(2)
 })
 
 describe('renderMarkdown', () => {
