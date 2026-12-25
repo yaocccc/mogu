@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"maps"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
@@ -51,6 +52,7 @@ func (r *historyRead) takeNext() string {
 // Install a verified branch before the actor's first publication.
 func (h *handle) installRouteHistory(span session.ProjectedSpan) {
 	h.state.Items = span.Items
+	h.deferredItems = span.DeferredItems
 	h.state.Name, h.state.Model, h.state.Thinking = span.Name, span.Model, span.Thinking
 	h.routes.stableN, h.routes.partial = len(span.Items), false
 	h.routes.recordForkCursors(span)
@@ -68,9 +70,9 @@ func (h *handle) wholeRecordedRoute(key driver.NativeKey) bool {
 
 func (h *handle) routePreparation(key driver.NativeKey) session.SnapshotPreparation {
 	if h.wholeRecordedRoute(key) {
-		return session.WholeRoutePreparation(key, h.routeContext)
+		return session.WholeRoutePreparation(key, h.routeContext).WithDeferLargeItems(maxHistoryBytes)
 	}
-	return session.TimelinePreparation()
+	return session.TimelinePreparation().WithDeferLargeItems(maxHistoryBytes)
 }
 
 type projectedReader interface {
@@ -504,6 +506,13 @@ func (h *handle) applyRouteHistory(data session.ProjectedSpan, rich bool) {
 		}
 	}
 	h.state.Items = items
+	if len(data.DeferredItems) > 0 {
+		if h.deferredItems == nil {
+			h.deferredItems = maps.Clone(data.DeferredItems)
+		} else {
+			maps.Copy(h.deferredItems, data.DeferredItems)
+		}
+	}
 	h.state.MessageCount += data.MessageCount
 	if h.routes.live.frame != nil {
 		h.replaceLiveTail(false)

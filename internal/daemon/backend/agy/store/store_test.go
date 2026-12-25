@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -848,4 +850,179 @@ func TestStoreIncrementalWalkCacheInvalidationAndReadTitles(t *testing.T) {
 	kb, _ := sc.Key("conv-b")
 	tampered := st.ReadTitles(t.Context(), []driver.TitleRequest{{Key: kb, CWD: "/proj/b-new"}})
 	require.That(t, len(tampered) == 0, tampered)
+}
+
+func TestStoreImagesNewestFirstDeferredAndSpanFingerprints(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "antigravity-cli")
+	sc, err := store.NewScope(root)
+	require.NoError(t, err)
+	st := store.New(sc)
+
+	convID := "conv-big-images"
+	upDir := filepath.Join(sc.Root(), "brain", convID, ".user_uploaded")
+	require.NoError(t, os.MkdirAll(upDir, 0o700))
+
+	makePNG := func(size int, tag byte) []byte {
+		buf := make([]byte, size)
+		copy(buf, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+		for i := 8; i < size; i++ {
+			buf[i] = byte((i + int(tag)) % 251)
+		}
+		return buf
+	}
+
+	// 18 turns x 4 MiB = 72 MiB total (>64 MiB legacy global cap), plus turn 17 has
+	// 2 images (4 MiB + 300 KiB) and turn 0 has a small 100-byte thumbnail alongside 4 MiB.
+	db := createConvDB(t, root, convID, "/work/bigimg", 17, true)
+	imgPaths := make([]string, 18)
+	imgData := make([][]byte, 18)
+	extraPNG := makePNG(300<<10, 99)
+	extraPath := filepath.Join(upDir, "img_extra.png")
+	require.NoError(t, os.WriteFile(extraPath, extraPNG, 0o600))
+
+	idx := 0
+	for turn := range 18 {
+		data := makePNG(4<<20, byte(turn))
+		p := filepath.Join(upDir, fmt.Sprintf("img_%02d.png", turn))
+		require.NoError(t, os.WriteFile(p, data, 0o600))
+		imgPaths[turn] = p
+		imgData[turn] = data
+
+		entries := []pb{makeUserMediaEntry("image/png", p)}
+		if turn == 17 {
+			entries = append(entries, makeUserMediaEntry("image/png", extraPath))
+		}
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, 14, 3, ?)`,
+			idx, makeUserMediaStep(fmt.Sprintf("turn %d", turn), entries...))
+		require.NoError(t, err)
+		idx++
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, 15, 3, ?)`,
+			idx, makePlannerStep("think", fmt.Sprintf("reply %d", turn), makeToolCallMeta(fmt.Sprintf("call-%d", turn), "read_file", `{"path":"a.go"}`)))
+		require.NoError(t, err)
+		idx++
+		_, err = db.Exec(`INSERT INTO steps(idx, step_type, status, step_payload) VALUES (?, 132, 3, ?)`,
+			idx, makeToolStep(fmt.Sprintf("call-%d", turn), "read_file", "", fmt.Sprintf("out %d", turn), 3))
+		require.NoError(t, err)
+		idx++
+	}
+	require.NoError(t, db.Close())
+
+	key, err := sc.Key(convID)
+	require.NoError(t, err)
+
+	// 1. Direct (non-deferred) full read prioritizes newest images over oldest when exceeding 64 MiB.
+	eager, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{}, session.TimelinePreparation())
+	require.NoError(t, err)
+	var firstUser, lastUser session.Item
+	for _, it := range eager.Items {
+		if it.ID == "step-0" {
+			firstUser = it
+		}
+		if it.ID == fmt.Sprintf("step-%d", 17*3) {
+			lastUser = it
+		}
+	}
+	require.That(t, len(lastUser.Images) == 2 && !strings.Contains(lastUser.Text, "[image unavailable]"), "newest turn must not be starved", len(lastUser.Images), lastUser.Text)
+	require.That(t, len(firstUser.Images) == 0 && strings.Contains(firstUser.Text, "[image unavailable]"), "oldest turn should degrade when >64 MiB eager cap", len(firstUser.Images), firstUser.Text)
+
+	// 2. Incremental span after turn 16 loads turn 17's images cleanly even though turns 0..16 exceed 64 MiB.
+	afterID := fmt.Sprintf("step-%d-text", 16*3+1)
+	inc, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{After: afterID}, session.TimelinePreparation())
+	require.NoError(t, err)
+	require.That(t, len(inc.History.Records) == 2 && len(inc.Items) >= 2 && len(inc.Items[0].Images) == 2, inc)
+
+	// 3. ReadHistory (lightweight, zero image reads) matches ReadProjectedSpan Fingerprint & Through
+	// identically across full, tail-empty (After == last), After == Through, and mid-span Through reads.
+	lastID := fmt.Sprintf("step-%d-text", 17*3+1)
+	midID := fmt.Sprintf("step-%d-text", 5*3+1)
+	for _, sp := range []driver.Span{
+		{},
+		{After: afterID},
+		{After: lastID},
+		{After: midID, Through: midID},
+		{Through: midID},
+		{After: "step-0", Through: midID},
+	} {
+		proj, perr := st.ReadProjectedSpan(t.Context(), key, sp, session.TimelinePreparation().WithDeferLargeItems(256<<10))
+		require.NoError(t, perr)
+		hist, herr := st.ReadHistory(t.Context(), key, sp)
+		require.NoError(t, herr)
+		require.That(t, hist.Through == proj.History.Through && hist.Fingerprint == proj.History.Fingerprint && len(hist.Records) == len(proj.History.Records), sp, hist.Through, proj.History.Through, hist.Fingerprint, proj.History.Fingerprint)
+		if sp.After == lastID && sp.Through == "" {
+			require.That(t, hist.Through == lastID && len(hist.Records) == 0 && len(proj.Items) == 0, hist, proj)
+		}
+	}
+
+	// 4. Deferred mode defers ALL 18 large turns with zero cross-turn 64 MiB starvation and exact ExtraBytes.
+	defSpan, err := st.ReadProjectedSpan(t.Context(), key, driver.Span{}, session.TimelinePreparation().WithDeferLargeItems(256<<10))
+	require.NoError(t, err)
+	require.That(t, len(defSpan.DeferredItems) == 18, len(defSpan.DeferredItems))
+	for _, checkIdx := range []int{0, 17} {
+		stepID := fmt.Sprintf("step-%d", checkIdx*3)
+		def, ok := defSpan.DeferredItems[stepID]
+		require.That(t, ok, "missing deferred entry", stepID)
+		var base session.Item
+		for _, it := range defSpan.Items {
+			if it.ID == stepID {
+				base = it
+				break
+			}
+		}
+		require.That(t, len(base.Images) == 0 && !strings.Contains(base.Text, "[image unavailable]"), base)
+		// Simulate applyRouteHistory offsetting MessageIndex to verify ExtraBytes is invariant.
+		base.MessageIndex += 1234
+		baseRaw, err := json.Marshal(base)
+		require.NoError(t, err)
+		hydrated, err := def.Load(t.Context(), base)
+		require.NoError(t, err)
+		hydRaw, err := json.Marshal(hydrated)
+		require.NoError(t, err)
+		require.That(t, len(hydRaw) == len(baseRaw)+def.ExtraBytes, "ExtraBytes mismatch", len(hydRaw), len(baseRaw), def.ExtraBytes)
+		require.That(t, hydrated.Images[0].Data == base64.StdEncoding.EncodeToString(imgData[checkIdx]), "decoded image mismatch", checkIdx)
+		if checkIdx == 17 {
+			require.That(t, len(hydrated.Images) == 2 && hydrated.Images[1].Data == base64.StdEncoding.EncodeToString(extraPNG), len(hydrated.Images))
+		}
+	}
+
+	// 5. Deferred loader fails closed when the underlying file changes or disappears.
+	require.NoError(t, os.WriteFile(imgPaths[0], makePNG(4<<20+16, 7), 0o600))
+	_, err = defSpan.DeferredItems["step-0"].Load(t.Context(), session.Item{ID: "step-0", Role: "user"})
+	require.That(t, errors.Is(err, driver.ErrHistory), "changed sidecar must fail closed", err)
+}
+
+func TestSanitizeAndSanitizeJSONEdgeCases(t *testing.T) {
+	// Clean UTF-8 fast path preserves text and truncates cleanly on multi-byte rune boundary.
+	clean := "hello 世界 🚀"
+	require.That(t, store.Sanitize(clean, 0) == clean)
+	require.That(t, store.Sanitize(clean, 8) == "hello ", store.Sanitize(clean, 8))   // "世" is 3 bytes at offset 6..9 -> stops at 6
+	require.That(t, store.Sanitize(clean, 9) == "hello 世", store.Sanitize(clean, 9)) // fits exact 9 bytes
+
+	// ANSI, control chars, BiDi Cf, and invalid UTF-8 are stripped.
+	dirty := "\x1b[31mred\x1b[0m\r\n\t\x00\x7f\u202ehidden\xffok"
+	got := store.Sanitize(dirty, 0)
+	require.That(t, got == "red\n\thidden\ufffdok", fmt.Sprintf("%q", got))
+
+	// SanitizeJSON fast path for clean ASCII JSON, slow path for escapes / Unicode / long keys / deep nesting.
+	cleanJSON := []byte(`{"path":"/work/a.go","lines":42,"ok":true,"arr":["a\nb\tc","\"quoted\""]}`)
+	require.That(t, string(store.SanitizeJSON(cleanJSON, 4096)) == string(cleanJSON))
+
+	// Escaped ANSI + BiDi in both key and value are sanitized.
+	escJSON := []byte(`{"k\u202e":"v\u001b[32mgreen\u001b[0m\u202e"}`)
+	require.That(t, string(store.SanitizeJSON(escJSON, 4096)) == `{"k":"vgreen"}`, string(store.SanitizeJSON(escJSON, 4096)))
+
+	// Key > 256 bytes is truncated via slow path.
+	longKey := strings.Repeat("a", 300)
+	longKeyJSON := []byte(`{"` + longKey + `":"ok"}`)
+	outLongKey := store.SanitizeJSON(longKeyJSON, 4096)
+	var m map[string]string
+	require.NoError(t, json.Unmarshal(outLongKey, &m))
+	require.That(t, len(m) == 1 && m[strings.Repeat("a", 256)] == "ok", m)
+
+	// Depth > 32 collapses nested value to null via slow path.
+	deep := strings.Repeat("[", 35) + `"x"` + strings.Repeat("]", 35)
+	outDeep := store.SanitizeJSON([]byte(deep), 4096)
+	require.That(t, len(outDeep) > 0 && !strings.Contains(string(outDeep), `"x"`), string(outDeep))
+
+	// Invalid JSON rejected.
+	require.That(t, store.SanitizeJSON([]byte(`{"broken":`), 4096) == nil)
 }

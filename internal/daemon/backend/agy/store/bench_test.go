@@ -296,6 +296,18 @@ func BenchmarkReadProjectedSpanImages20x2MiB(b *testing.B) {
 	}
 }
 
+func BenchmarkReadProjectedSpanImages20x2MiBDeferred(b *testing.B) {
+	st, key, _ := seedLongConversation(b, 60, 3, 2<<20)
+	prep := session.TimelinePreparation().WithDeferLargeItems(256 << 10)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		span, err := st.ReadProjectedSpan(b.Context(), key, driver.Span{}, prep)
+		require.NoError(b, err)
+		require.That(b, len(span.History.Records) == 120 && len(span.DeferredItems) == 20, len(span.History.Records), len(span.DeferredItems))
+	}
+}
+
 func BenchmarkSanitizeClean64K(b *testing.B) {
 	text := strings.Repeat("The quick brown fox jumps over the lazy dog.\n", 1400)
 	b.SetBytes(int64(len(text)))

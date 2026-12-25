@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/yaocccc/mogu/internal/daemon/session"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/view"
 )
@@ -108,6 +109,10 @@ func (h *handle) windowItem(index, budget int, w *transcriptWindow) (view.Item, 
 		return toolSummary(item, budget)
 	}
 	n := h.itemSize(index) + toolDisplayBytes(item.Display)
+	if def, ok := h.deferredItems[item.ID]; ok {
+		item = deferredItem(item, n+def.ExtraBytes, budget)
+		return item, len(marshal(item))
+	}
 	if n+2 > budget {
 		item = deferredItem(item, n, budget)
 		n = len(marshal(item))
@@ -163,11 +168,59 @@ func (h *handle) historyRequest(p *peer, f proto.Frame) {
 			case opts.Index < 0 || opts.Index >= len(h.snapshot.Items) || opts.Offset < 0:
 				err = problem(proto.CodeBadRequest, "invalid item index or offset")
 			default:
+				if w.chunk == nil || w.chunkIndex != opts.Index {
+					if def, ok := h.deferredItems[h.snapshot.Items[opts.Index].ID]; ok {
+						h.readDeferredItemChunk(p, f.ID, w, opts, def)
+						return
+					}
+				}
 				result, err = h.readItemChunk(w, opts)
 			}
 		}
 	}
 	p.reply(f.ID, result, err)
+}
+
+func (h *handle) readDeferredItemChunk(p *peer, reqID uint64, w *transcriptWindow, opts proto.SessionItemChunkParams, def session.DeferredItem) {
+	rev := h.snapshot.Revision
+	base := h.snapshot.Items[opts.Index]
+	if w.toolDisplay {
+		base.Display = h.toolDisplay(base)
+	}
+	expectedBytes := len(marshal(base)) + def.ExtraBytes
+	if opts.Offset >= expectedBytes {
+		p.reply(reqID, nil, problem(proto.CodeBadRequest, "invalid item offset"))
+		return
+	}
+	h.ops.Go(func() {
+		hydrated, err := def.Load(p.ctx, base)
+		var chunk []byte
+		if err == nil {
+			chunk, err = json.Marshal(hydrated)
+			if err == nil && len(chunk) != expectedBytes {
+				err = problem(proto.CodeUnavailable, "item payload changed")
+			}
+		}
+		if !h.post(func() {
+			if h.retired || h.subs[p] != w {
+				p.reply(reqID, nil, logicalUnavailable("session_closed"))
+				return
+			}
+			if h.snapshot.Revision != rev || opts.Index >= len(h.snapshot.Items) || h.snapshot.Items[opts.Index].ID != base.ID {
+				p.reply(reqID, nil, problem(proto.CodeConflict, "transcript revision changed"))
+				return
+			}
+			if err != nil {
+				p.reply(reqID, nil, problem(proto.CodeUnavailable, "item payload unavailable"))
+				return
+			}
+			w.chunk, w.chunkIndex = chunk, opts.Index
+			res, rerr := h.serveItemChunk(w, opts)
+			p.reply(reqID, res, rerr)
+		}) {
+			p.reply(reqID, nil, logicalUnavailable("session_closed"))
+		}
+	})
 }
 
 func (h *handle) readItemChunk(w *transcriptWindow, opts proto.SessionItemChunkParams) (proto.SessionItemChunk, error) {
@@ -183,6 +236,10 @@ func (h *handle) readItemChunk(w *transcriptWindow, opts proto.SessionItemChunkP
 		}
 		w.chunkIndex = opts.Index
 	}
+	return h.serveItemChunk(w, opts)
+}
+
+func (h *handle) serveItemChunk(w *transcriptWindow, opts proto.SessionItemChunkParams) (proto.SessionItemChunk, error) {
 	if opts.Offset >= len(w.chunk) {
 		return proto.SessionItemChunk{}, problem(proto.CodeBadRequest, "invalid item offset")
 	}
@@ -260,16 +317,17 @@ func (h *handle) prepareWindowPatch(p *proto.Patch, w *transcriptWindow) bool {
 	for i, d := range p.Deltas {
 		completeTail := w.fullTailEnd == d.Index+1 && w.fullTailID == d.ID
 		item := h.snapshot.Items[d.Index]
+		_, isDeferred := h.deferredItems[item.ID]
 		summary := w.lazyToolDetails && summarizeTool(item)
 		fits := completeTail
-		if !fits && !summary {
+		if !fits && !summary && !isDeferred {
 			n := h.itemSize(d.Index)
 			if w.toolDisplay {
 				n += toolDisplayBytes(h.toolDisplay(item))
 			}
 			fits = n+2 <= budget
 		}
-		if fits && !summary && len(d.Text)+len(d.Thinking) <= budget {
+		if fits && !summary && !isDeferred && len(d.Text)+len(d.Thinking) <= budget {
 			if n := len(marshal(d)) + 1; used+n <= budget {
 				used += n
 				continue

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -55,9 +56,73 @@ var (
 // PromptText is the same bounded user projection for live and stored input.
 func PromptText(s string) string { return Sanitize(s, maxToolTextBytes) }
 
+// hasNonEmptySanitized reports whether Sanitize(string(b), maxToolTextBytes)
+// (optionally whitespace-trimmed) is non-empty without allocating a string copy
+// for typical valid UTF-8 payloads. Matches msg.text's utf8.Valid gate.
+func hasNonEmptySanitized(b []byte, trimSpace bool) bool {
+	if len(b) == 0 || !utf8.Valid(b) {
+		return false
+	}
+	for i := 0; i < len(b); {
+		c := b[i]
+		if c == '\x1b' {
+			break
+		}
+		if c < utf8.RuneSelf {
+			if (c >= 0x20 && c != 0x7f) || c == '\n' || c == '\t' {
+				if !trimSpace || (c != ' ' && c != '\n' && c != '\t') {
+					return true
+				}
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(b[i:])
+		if !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) && (!trimSpace || !unicode.IsSpace(r)) {
+			return true
+		}
+		i += size
+	}
+	s := Sanitize(string(b), maxToolTextBytes)
+	if trimSpace {
+		return strings.TrimSpace(s) != ""
+	}
+	return s != ""
+}
+
 // Sanitize strips ANSI escape sequences and control characters (preserving
 // newline and tab) and truncates safely on UTF-8 rune boundaries.
 func Sanitize(s string, maxBytes int) string {
+	limit := len(s)
+	if maxBytes > 0 && limit > maxBytes {
+		limit = maxBytes
+	}
+	clean := true
+	i := 0
+	for i < limit {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if (c >= 0x20 && c != 0x7f) || c == '\n' || c == '\t' {
+				i++
+				continue
+			}
+			clean = false
+			break
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size == 1) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			clean = false
+			break
+		}
+		if maxBytes > 0 && i+size > maxBytes {
+			break
+		}
+		i += size
+	}
+	if clean {
+		return s[:i]
+	}
+
 	if strings.IndexByte(s, '\x1b') >= 0 {
 		s = ansiPattern.ReplaceAllString(s, "")
 	}
@@ -78,12 +143,79 @@ func Sanitize(s string, maxBytes int) string {
 	return b.String()
 }
 
+// isCleanASCIIJSON reports whether raw is strictly printable ASCII JSON (with
+// no \u/\b/\f/\r escapes, nesting depth <= 32, and all object keys <= 256
+// bytes), allowing SanitizeJSON to avoid a full Unmarshal/Marshal round-trip.
+func isCleanASCIIJSON(raw []byte) bool {
+	inStr := false
+	escaped := false
+	depth := 0
+	strStart := 0
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c >= utf8.RuneSelf || c == 0x7f {
+			return false
+		}
+		if inStr {
+			if escaped {
+				if c == 'u' || c == 'b' || c == 'f' || c == 'r' {
+					return false
+				}
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c < 0x20 {
+				return false
+			}
+			if c == '"' {
+				inStr = false
+				if i-strStart > 256 {
+					for j := i + 1; j < len(raw); j++ {
+						if raw[j] == ' ' || raw[j] == '\t' || raw[j] == '\n' || raw[j] == '\r' {
+							continue
+						}
+						if raw[j] == ':' {
+							return false
+						}
+						break
+					}
+				}
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+			strStart = i + 1
+		case '{', '[':
+			depth++
+			if depth > 32 {
+				return false
+			}
+		case '}', ']':
+			depth--
+		default:
+			if c < 0x20 && c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+				return false
+			}
+		}
+	}
+	return !inStr && depth == 0
+}
+
 // SanitizeJSON parses valid JSON, recursively strips ANSI/control/Cf sequences
 // from every decoded string key and value (catching JSON-escaped \u001b / \u202e),
 // and re-marshals bounded to maxBytes.
 func SanitizeJSON(raw []byte, maxBytes int) json.RawMessage {
-	if len(raw) == 0 || (maxBytes > 0 && len(raw) > maxBytes) || !json.Valid(raw) {
+	if len(raw) == 0 || (maxBytes > 0 && len(raw) > maxBytes) {
 		return nil
+	}
+	if isCleanASCIIJSON(raw) && json.Valid(raw) {
+		return json.RawMessage(bytes.Clone(raw))
 	}
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
@@ -104,17 +236,29 @@ func sanitizeJSONValue(v any, maxBytes, depth int) any {
 	case string:
 		return Sanitize(x, maxBytes)
 	case []any:
-		out := make([]any, len(x))
 		for i, elem := range x {
-			out[i] = sanitizeJSONValue(elem, maxBytes, depth+1)
+			x[i] = sanitizeJSONValue(elem, maxBytes, depth+1)
 		}
-		return out
+		return x
 	case map[string]any:
-		out := make(map[string]any, len(x))
+		var renamed map[string]any
 		for k, val := range x {
-			out[Sanitize(k, 256)] = sanitizeJSONValue(val, maxBytes, depth+1)
+			cleanK := Sanitize(k, 256)
+			cleanV := sanitizeJSONValue(val, maxBytes, depth+1)
+			if cleanK != k {
+				if renamed == nil {
+					renamed = make(map[string]any, len(x))
+				}
+				delete(x, k)
+				renamed[cleanK] = cleanV
+			} else {
+				x[k] = cleanV
+			}
 		}
-		return out
+		for k, val := range renamed {
+			x[k] = val
+		}
+		return x
 	default:
 		return v
 	}
@@ -1189,21 +1333,6 @@ func (s *Store) Discover(ctx context.Context, cursor string) (driver.Page, error
 	return page, err
 }
 
-type convSnapshot struct {
-	cwd       string
-	title     string
-	compacted bool
-	emptyFP   string
-	records   []driver.Record
-	items     []session.Item
-	entries   []string
-	// recordEndIdx[i] is the exclusive end index in items/entries covering records[:i+1],
-	// including any trailing auxiliary items (thinking/tool calls) that belong to that record.
-	recordEndIdx []int
-	// recordHashes[i] is the streaming SHA-256 prefix fingerprint through recordEndIdx[i].
-	recordHashes [][sha256.Size]byte
-}
-
 func hashBytes(h hash.Hash, b []byte) {
 	var n [8]byte
 	binary.LittleEndian.PutUint64(n[:], uint64(len(b)))
@@ -1217,16 +1346,41 @@ func hashInt64(h hash.Hash, v int64) {
 	_, _ = h.Write(b[:])
 }
 
-func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*convSnapshot, error) {
+// ReadProjectedSpan reads one span from a single verified snapshot.
+// Steps outside (After, Through] are never decoded into display items or read
+// for sidecar images; user media within the span is resolved newest-first or
+// deferred on demand when prep.DeferLargeItems > 0.
+func (s *Store) ReadProjectedSpan(ctx context.Context, key driver.NativeKey, span driver.Span, prep session.SnapshotPreparation) (session.ProjectedSpan, error) {
+	for attempt := range 2 {
+		ps, err := s.readSpanOnce(ctx, key, span, true, prep.DeferLargeItems)
+		if err == nil || attempt > 0 || !errors.Is(err, errImmutableRace) {
+			return ps, err
+		}
+	}
+	return session.ProjectedSpan{}, driver.ErrHistory
+}
+
+// ReadHistory reads disclosure-safe plaintext records for one span without
+// decoding tool payloads, thinking text, or loading any sidecar images.
+func (s *Store) ReadHistory(ctx context.Context, key driver.NativeKey, span driver.Span) (driver.History, error) {
+	for attempt := range 2 {
+		ps, err := s.readSpanOnce(ctx, key, span, false, 0)
+		if err == nil || attempt > 0 || !errors.Is(err, errImmutableRace) {
+			return ps.History, err
+		}
+	}
+	return driver.History{}, driver.ErrHistory
+}
+
+func (s *Store) readSpanOnce(ctx context.Context, key driver.NativeKey, sp driver.Span, rich bool, deferThreshold int) (session.ProjectedSpan, error) {
 	db, cwd, summary, hasSummary, err := s.openVerifiedKey(ctx, key)
 	if err != nil {
-		return nil, err
+		return session.ProjectedSpan{}, err
 	}
-	defer db.Close()
 
-	snap := &convSnapshot{cwd: cwd}
-	if hasSummary {
-		snap.title = driver.DisplayTitle(summary.title, summary.preview).Name
+	var title string
+	if rich && hasSummary && sp.Through == "" {
+		title = driver.DisplayTitle(summary.title, summary.preview).Name
 	}
 
 	rows, err := db.QueryContext(ctx,
@@ -1237,190 +1391,245 @@ func (s *Store) loadConversation(ctx context.Context, key driver.NativeKey) (*co
 		 WHERE step_type IN (14, 15, 23, 132)
 		 ORDER BY idx ASC`)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+		_ = db.Close()
+		return session.ProjectedSpan{}, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 	}
-	defer rows.Close()
 
 	h := sha256.New()
 	hashBytes(h, []byte("agy-history.v2"))
 	hashBytes(h, []byte(key.Namespace))
 	hashBytes(h, []byte(key.ID))
-	var emptySum, stepSum [sha256.Size]byte
+	var emptySum [sha256.Size]byte
 	h.Sum(emptySum[:0])
 
-	builder := &stepBuilder{store: s, convID: key.ID, calls: map[string]int{}}
+	b := &spanBuilder{
+		convID:      key.ID,
+		rich:        rich,
+		afterID:     sp.After,
+		throughID:   sp.Through,
+		inSpan:      sp.After == "",
+		foundAfter:  sp.After == "",
+		h:           h,
+		preCalls:    nil,
+		calls:       nil,
+		recordCount: 0,
+	}
+	if rich {
+		b.calls = make(map[string]int)
+		if sp.After != "" {
+			b.preCalls = make(map[string]bool)
+		}
+	}
+
 	totalBytes, stepCount := 0, 0
 	for rows.Next() {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			_ = rows.Close()
+			_ = db.Close()
+			return session.ProjectedSpan{}, err
 		}
 		stepCount++
 		if stepCount > maxSteps {
-			return nil, fmt.Errorf("%w: step count limit exceeded", driver.ErrHistory)
+			_ = rows.Close()
+			_ = db.Close()
+			return session.ProjectedSpan{}, fmt.Errorf("%w: step count limit exceeded", driver.ErrHistory)
 		}
 		var idx, stepType, status int64
-		var payload, errDetails []byte
+		var payload, errDetails sql.RawBytes
 		if err := rows.Scan(&idx, &stepType, &status, &payload, &errDetails); err != nil {
-			return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+			_ = rows.Close()
+			_ = db.Close()
+			return session.ProjectedSpan{}, fmt.Errorf("%w: %v", driver.ErrHistory, err)
 		}
 		totalBytes += len(payload) + len(errDetails)
 		if totalBytes > maxHistoryBytes {
-			return nil, fmt.Errorf("%w: history size limit exceeded", driver.ErrHistory)
+			_ = rows.Close()
+			_ = db.Close()
+			return session.ProjectedSpan{}, fmt.Errorf("%w: history size limit exceeded", driver.ErrHistory)
+		}
+		if stepType == stepCompaction {
+			if !b.pastThrough {
+				hashInt64(h, idx)
+				hashInt64(h, stepType)
+				hashInt64(h, status)
+				hashBytes(h, payload)
+				hashBytes(h, errDetails)
+			}
+			b.compacted = true
+			continue
+		}
+		if b.pastThrough {
+			continue
 		}
 		hashInt64(h, idx)
 		hashInt64(h, stepType)
 		hashInt64(h, status)
 		hashBytes(h, payload)
 		hashBytes(h, errDetails)
-
-		if stepType == stepCompaction {
-			builder.compacted = true
-			continue
-		}
-		h.Sum(stepSum[:0])
-		builder.apply(idx, stepType, status, payload, errDetails, stepSum)
+		b.apply(idx, stepType, status, payload, errDetails)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("%w: %v", driver.ErrHistory, err)
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		_ = db.Close()
+		return session.ProjectedSpan{}, fmt.Errorf("%w: %v", driver.ErrHistory, rowsErr)
 	}
-	if err := db.verify(); err != nil {
-		return nil, err
-	}
-	snap.compacted = builder.compacted
-	snap.emptyFP = hex.EncodeToString(emptySum[:])
-	snap.records = builder.records
-	snap.items = builder.items
-	snap.entries = builder.entries
-	snap.recordEndIdx = builder.recordEndIdx
-	snap.recordHashes = builder.recordHashes
-	return snap, nil
-}
-
-// ReadProjectedSpan reads one span from a single verified snapshot.
-func (s *Store) ReadProjectedSpan(ctx context.Context, key driver.NativeKey, span driver.Span, _ session.SnapshotPreparation) (session.ProjectedSpan, error) {
-	snap, err := s.loadConversation(ctx, key)
-	if err != nil {
-		return session.ProjectedSpan{}, err
-	}
-	return snap.project(span)
-}
-
-func (s *Store) ReadHistory(ctx context.Context, key driver.NativeKey, span driver.Span) (driver.History, error) {
-	row, err := s.ReadProjectedSpan(ctx, key, span, session.TimelinePreparation())
-	if err != nil {
-		return driver.History{}, err
-	}
-	return row.History, nil
-}
-
-func (snap *convSnapshot) project(sp driver.Span) (session.ProjectedSpan, error) {
-	recStart, itemStart := 0, 0
-	if sp.After != "" {
-		found := false
-		for i, r := range snap.records {
-			if r.ID == sp.After {
-				recStart, itemStart, found = i+1, snap.recordEndIdx[i], true
-				break
-			}
-		}
-		if !found {
-			return session.ProjectedSpan{}, driver.ErrHistory
-		}
-	}
-	recEnd, itemEnd := len(snap.records), len(snap.items)
-	if sp.Through != "" {
-		if sp.After != "" && sp.Through == sp.After {
-			recEnd, itemEnd = recStart, itemStart
-		} else {
-			found := false
-			for i := recStart; i < len(snap.records); i++ {
-				if snap.records[i].ID == sp.Through {
-					recEnd, itemEnd, found = i+1, snap.recordEndIdx[i], true
-					break
-				}
-			}
-			if !found {
-				return session.ProjectedSpan{}, driver.ErrHistory
-			}
-		}
+	verifyErr := db.verify()
+	_ = db.Close()
+	if verifyErr != nil {
+		return session.ProjectedSpan{}, verifyErr
 	}
 
-	fp, through := snap.emptyFP, ""
-	if recEnd > 0 {
-		through = snap.records[recEnd-1].ID
-		fp = hex.EncodeToString(snap.recordHashes[recEnd-1][:])
+	if sp.After != "" && !b.foundAfter {
+		return session.ProjectedSpan{}, driver.ErrHistory
+	}
+	if sp.Through != "" && !b.foundThrough {
+		return session.ProjectedSpan{}, driver.ErrHistory
+	}
+
+	fp, through := hex.EncodeToString(emptySum[:]), ""
+	if b.hasTargetRecord {
+		through = b.targetThrough
+		fp = hex.EncodeToString(b.targetSum[:])
 	}
 	if sp.Fingerprint != "" && (sp.Through == "" || sp.Fingerprint != fp) {
 		return session.ProjectedSpan{}, driver.ErrHistory
 	}
 
-	records := append([]driver.Record(nil), snap.records[recStart:recEnd]...)
-	items := make([]session.Item, 0, itemEnd-itemStart)
-	entries := make([]string, 0, itemEnd-itemStart)
-	msgIdx := 0
-	for i := itemStart; i < itemEnd; i++ {
-		it := snap.items[i]
-		if it.Role == "user" || it.Role == "assistant" {
-			msgIdx++
-			it.MessageIndex = msgIdx
-		}
-		items = append(items, it)
-		entries = append(entries, snap.entries[i])
+	var deferred map[string]session.DeferredItem
+	if rich && len(b.pendingMedia) > 0 {
+		deferred = s.resolveUserMedia(ctx, key.ID, b.pendingMedia, b.items, deferThreshold)
 	}
+
 	ps := session.ProjectedSpan{
 		History: driver.History{
-			Records:     records,
+			Records:     b.records,
 			Through:     through,
 			Fingerprint: fp,
-			CWD:         snap.cwd,
-			Compacted:   snap.compacted,
+			CWD:         cwd,
+			Compacted:   b.compacted,
 		},
-		Items:        items,
-		ItemEntries:  entries,
-		MessageCount: msgIdx,
+		Items:         b.items,
+		ItemEntries:   b.entries,
+		MessageCount:  b.msgIdx,
+		DeferredItems: deferred,
 	}
-	if sp.Through == "" {
-		ps.Name = snap.title
+	if rich && sp.Through == "" {
+		ps.Name = title
 	}
 	return ps, nil
 }
 
-type stepBuilder struct {
-	store        *Store
-	convID       string
-	imageBytes   int
-	compacted    bool
+type spanBuilder struct {
+	convID    string
+	rich      bool
+	afterID   string
+	throughID string
+
+	h               hash.Hash
+	compacted       bool
+	foundAfter      bool
+	inSpan          bool
+	foundThrough    bool
+	pastThrough     bool
+	recordCount     int
+	lastRecordID    string
+	hasTargetRecord bool
+	targetThrough   string
+	targetSum       [sha256.Size]byte
+	msgIdx          int
+
 	records      []driver.Record
 	items        []session.Item
 	entries      []string
-	recordEndIdx []int
-	recordHashes [][sha256.Size]byte
+	pendingMedia []pendingUserMedia
+	preCalls     map[string]bool
 	calls        map[string]int
 }
 
-func (b *stepBuilder) pushRecordItem(item session.Item, entryID, role, text string, sum [sha256.Size]byte) {
-	b.items = append(b.items, item)
-	b.entries = append(b.entries, entryID)
-	parent := ""
-	if len(b.records) > 0 {
-		parent = b.records[len(b.records)-1].ID
-	}
-	b.records = append(b.records, driver.Record{ID: item.ID, Parent: parent, Role: role, Text: text})
-	b.recordEndIdx = append(b.recordEndIdx, len(b.items))
-	b.recordHashes = append(b.recordHashes, sum)
+func (b *spanBuilder) recordHash() {
+	b.h.Sum(b.targetSum[:0])
 }
 
-func (b *stepBuilder) pushAuxItem(item session.Item, entryID string, sum [sha256.Size]byte) {
-	b.items = append(b.items, item)
-	b.entries = append(b.entries, entryID)
-	if n := len(b.recordEndIdx); n > 0 {
-		b.recordEndIdx[n-1] = len(b.items)
-		b.recordHashes[n-1] = sum
+func (b *spanBuilder) stepIsRecord(id string) (emit bool) {
+	if b.foundThrough {
+		b.pastThrough = true
+		return false
 	}
+	parent := b.lastRecordID
+	b.lastRecordID = id
+	b.recordCount++
+
+	if !b.foundAfter {
+		if id == b.afterID {
+			b.foundAfter = true
+			if b.throughID == "" || b.throughID == id {
+				b.hasTargetRecord = true
+				b.targetThrough = id
+				b.recordHash()
+			}
+			if b.throughID == id {
+				b.foundThrough = true
+			}
+		}
+		return false
+	}
+
+	// First record strictly after afterID opens the emitted span.
+	if !b.inSpan {
+		b.inSpan = true
+	}
+	if b.throughID == "" {
+		b.hasTargetRecord = true
+		b.targetThrough = id
+		b.recordHash()
+	} else if id == b.throughID {
+		b.foundThrough = true
+		b.hasTargetRecord = true
+		b.targetThrough = id
+		b.recordHash()
+	}
+	_ = parent
+	return true
 }
 
-func userStepText(p msg) string {
-	body, _ := p.sub(19)
+func (b *spanBuilder) pushRecord(id, role, plainText string, item session.Item, media []mediaRef) {
+	parent := b.lastRecordID
+	if !b.stepIsRecord(id) {
+		return
+	}
+	b.records = append(b.records, driver.Record{ID: id, Parent: parent, Role: role, Text: plainText})
+	if !b.rich {
+		return
+	}
+	b.msgIdx++
+	item.MessageIndex = b.msgIdx
+	if len(media) > 0 {
+		b.pendingMedia = append(b.pendingMedia, pendingUserMedia{itemIdx: len(b.items), refs: media})
+	}
+	b.items = append(b.items, item)
+	b.entries = append(b.entries, id)
+}
+
+func (b *spanBuilder) pushAux(item session.Item, entryID string) {
+	if b.pastThrough {
+		return
+	}
+	if b.hasTargetRecord {
+		b.recordHash()
+	}
+	if !b.rich || !b.inSpan {
+		return
+	}
+	if item.Role == "user" || item.Role == "assistant" {
+		b.msgIdx++
+		item.MessageIndex = b.msgIdx
+	}
+	b.items = append(b.items, item)
+	b.entries = append(b.entries, entryID)
+}
+
+func rawUserStepText(body msg) string {
 	text := body.text(2)
 	if text == "" {
 		var parts []string
@@ -1431,69 +1640,173 @@ func userStepText(p msg) string {
 		}
 		text = strings.Join(parts, "")
 	}
-	return PromptText(text)
+	return text
 }
 
-func (b *stepBuilder) userImages(p msg) ([]session.Image, int) {
+func userStepText(p msg) string {
 	body, _ := p.sub(19)
-	mediaList := body.subs(9)
-	if len(mediaList) == 0 {
-		return nil, 0
+	return PromptText(rawUserStepText(body))
+}
+
+func hasUserStepText(body msg) bool {
+	if raw, ok := body.bytes(2); ok && len(raw) > 0 && utf8.Valid(raw) {
+		return hasNonEmptySanitized(raw, true)
 	}
-	var images []session.Image
-	unavailable := 0
-	for _, m := range mediaList {
-		if im, ok := b.store.readUploadedImage(b.convID, m, &b.imageBytes); ok {
-			images = append(images, im)
-		} else {
-			unavailable++
+	for _, part := range body.subs(3) {
+		if raw, ok := part.bytes(1); ok && len(raw) > 0 && hasNonEmptySanitized(raw, true) {
+			return true
 		}
 	}
-	return images, unavailable
+	return false
 }
 
-func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byte, sum [sha256.Size]byte) {
+func rawPlannerAnswerBytes(body msg) []byte {
+	if raw, ok := body.bytes(1); ok && len(raw) > 0 && utf8.Valid(raw) {
+		return raw
+	}
+	if raw, ok := body.bytes(8); ok && len(raw) > 0 && utf8.Valid(raw) {
+		return raw
+	}
+	return nil
+}
+
+func (b *spanBuilder) apply(idx, stepType, status int64, payload, errBytes []byte) {
 	p := msg(payload)
-	meta, _ := p.sub(5)
 	switch stepType {
 	case stepUserInput:
-		plainText := userStepText(p)
-		images, unavailable := b.userImages(p)
-		if strings.TrimSpace(plainText) == "" && len(images) == 0 && unavailable == 0 {
+		body, _ := p.sub(19)
+		if !b.foundAfter || b.foundThrough {
+			_, hasMedia := body.first(9)
+			if !hasMedia && !hasUserStepText(body) {
+				return
+			}
+			b.stepIsRecord(fmt.Sprintf("step-%d", idx))
 			return
 		}
-		displayText := plainText
-		for range unavailable {
-			if displayText == "" {
-				displayText = "[image unavailable]"
-			} else {
-				displayText += "\n[image unavailable]"
-			}
+		var media []mediaRef
+		hasMedia := false
+		if b.rich {
+			media = extractMediaRefs(b.convID, body)
+			hasMedia = len(media) > 0
+		} else {
+			_, hasMedia = body.first(9)
+		}
+		plainText := PromptText(rawUserStepText(body))
+		if strings.TrimSpace(plainText) == "" && !hasMedia {
+			return
 		}
 		id := fmt.Sprintf("step-%d", idx)
-		b.pushRecordItem(session.Item{
-			ID:     id,
-			Role:   "user",
-			Text:   displayText,
-			Images: images,
-		}, id, "user", plainText, sum)
+		b.pushRecord(id, "user", plainText, session.Item{
+			ID:   id,
+			Role: "user",
+			Text: plainText,
+		}, media)
 
 	case stepPlanner:
 		body, _ := p.sub(20)
-		thinking := Sanitize(body.text(3), maxToolTextBytes)
-		answer := Sanitize(cmp.Or(body.text(1), body.text(8)), maxToolTextBytes)
-		if answer != "" || thinking != "" {
-			id := fmt.Sprintf("step-%d-text", idx)
-			it := session.Item{ID: id, Role: "assistant", Text: answer, Thinking: thinking}
-			if answer != "" {
-				b.pushRecordItem(it, id, "assistant", answer, sum)
-			} else {
-				b.pushAuxItem(it, id, sum)
+		rawAns := rawPlannerAnswerBytes(body)
+		if !b.rich {
+			// Non-rich ReadHistory only needs answer records and exact hash progression.
+			hasAns := false
+			if len(rawAns) > 0 {
+				if !b.foundAfter || b.foundThrough {
+					if hasNonEmptySanitized(rawAns, false) {
+						hasAns = true
+						b.stepIsRecord(fmt.Sprintf("step-%d-text", idx))
+					}
+				} else if ans := Sanitize(string(rawAns), maxToolTextBytes); ans != "" {
+					hasAns = true
+					id := fmt.Sprintf("step-%d-text", idx)
+					b.pushRecord(id, "assistant", ans, session.Item{}, nil)
+				}
 			}
+			if b.pastThrough {
+				return
+			}
+			if b.hasTargetRecord {
+				if !hasAns {
+					if rawThink, ok := body.bytes(3); ok && hasNonEmptySanitized(rawThink, false) {
+						b.recordHash()
+					}
+				}
+				for _, call := range body.subs(7) {
+					if rawID, ok := call.bytes(1); ok && hasNonEmptySanitized(rawID, true) {
+						b.recordHash()
+						break
+					}
+				}
+			}
+			return
+		}
+
+		// Rich mode: outside the emitted span, skip expensive Sanitize/SanitizeJSON
+		// while still tracking record boundaries, hashes, and pre-span tool IDs.
+		if !b.foundAfter {
+			if len(rawAns) > 0 && hasNonEmptySanitized(rawAns, false) {
+				b.stepIsRecord(fmt.Sprintf("step-%d-text", idx))
+			}
+			for _, call := range body.subs(7) {
+				if callID := strings.TrimSpace(Sanitize(call.text(1), 256)); callID != "" {
+					b.preCalls[callID] = true
+					if b.hasTargetRecord {
+						b.recordHash()
+					}
+				}
+			}
+			return
+		}
+
+		if b.foundThrough && len(rawAns) > 0 && hasNonEmptySanitized(rawAns, false) {
+			b.stepIsRecord(fmt.Sprintf("step-%d-text", idx))
+			return
+		}
+
+		answer := ""
+		if len(rawAns) > 0 {
+			answer = Sanitize(string(rawAns), maxToolTextBytes)
+		}
+		thinking := ""
+		if b.inSpan || answer != "" {
+			if rawThink := body.text(3); rawThink != "" {
+				thinking = Sanitize(rawThink, maxToolTextBytes)
+			}
+		} else if rawThink, ok := body.bytes(3); ok && hasNonEmptySanitized(rawThink, false) {
+			// Trailing thinking aux belonging to span.After only updates hash.
+			b.pushAux(session.Item{}, "")
+		}
+		if answer != "" {
+			id := fmt.Sprintf("step-%d-text", idx)
+			b.pushRecord(id, "assistant", answer, session.Item{
+				ID:       id,
+				Role:     "assistant",
+				Text:     answer,
+				Thinking: thinking,
+			}, nil)
+		} else if thinking != "" {
+			id := fmt.Sprintf("step-%d-text", idx)
+			b.pushAux(session.Item{ID: id, Role: "assistant", Thinking: thinking}, id)
+		}
+		if b.pastThrough {
+			return
 		}
 		for _, call := range body.subs(7) {
 			callID := strings.TrimSpace(Sanitize(call.text(1), 256))
 			if callID == "" {
+				continue
+			}
+			if !b.inSpan {
+				if b.preCalls != nil {
+					b.preCalls[callID] = true
+				}
+				if b.hasTargetRecord {
+					b.recordHash()
+				}
+				continue
+			}
+			if b.preCalls != nil && b.preCalls[callID] {
+				if b.hasTargetRecord {
+					b.recordHash()
+				}
 				continue
 			}
 			name := cmp.Or(strings.TrimSpace(Sanitize(call.text(2), 128)), "tool")
@@ -1507,35 +1820,64 @@ func (b *stepBuilder) apply(idx, stepType, status int64, payload, errBytes []byt
 				Running:   !failed && status != 3 && status != 5,
 				HasResult: failed,
 				Error:     failed,
-			}, fmt.Sprintf("step-%d", idx), sum)
+			}, fmt.Sprintf("step-%d", idx))
 		}
 
 	case stepTool:
+		if !b.rich {
+			if b.hasTargetRecord {
+				b.recordHash()
+			}
+			return
+		}
+		meta, _ := p.sub(5)
+		call, _ := meta.sub(4)
+		callID := cmp.Or(strings.TrimSpace(Sanitize(call.text(1), 256)), fmt.Sprintf("step-%d", idx))
+		if !b.inSpan {
+			if b.preCalls != nil {
+				b.preCalls[callID] = true
+			}
+			if b.hasTargetRecord {
+				b.recordHash()
+			}
+			return
+		}
+		if b.preCalls != nil && b.preCalls[callID] {
+			if b.hasTargetRecord {
+				b.recordHash()
+			}
+			return
+		}
 		body, _ := p.sub(140)
-		b.applyTool(idx, status, meta, body, errBytes, sum)
+		b.applyTool(idx, status, callID, call, body, errBytes)
 	}
 }
 
-func (b *stepBuilder) applyTool(idx, status int64, meta, body msg, errBytes []byte, sum [sha256.Size]byte) {
-	call, _ := meta.sub(4)
-	callID := cmp.Or(strings.TrimSpace(Sanitize(call.text(1), 256)), fmt.Sprintf("step-%d", idx))
+func (b *spanBuilder) applyTool(idx, status int64, callID string, call, body msg, errBytes []byte) {
 	name := cmp.Or(strings.TrimSpace(Sanitize(call.text(2), 128)), "tool")
 
 	result, _ := body.sub(2)
 	render, _ := result.sub(3)
-	rawText := stripToolTimestamps(result.text(1))
 
 	var outputParts []string
-	if mdBody, ok := render.sub(10); ok && mdBody.text(1) != "" {
-		outputParts = append(outputParts, Sanitize(mdBody.text(1), maxToolTextBytes))
-	} else if rawText != "" {
+	var mdText string
+	if mdBody, ok := render.sub(10); ok {
+		mdText = mdBody.text(1)
+	}
+	if mdText != "" {
+		outputParts = append(outputParts, Sanitize(mdText, maxToolTextBytes))
+	} else if rawText := stripToolTimestamps(result.text(1)); rawText != "" {
 		outputParts = append(outputParts, Sanitize(rawText, maxToolTextBytes))
 	}
 
 	hasErr := len(errBytes) > 0
 	if hasErr {
 		em := msg(errBytes)
-		if t := cmp.Or(em.text(2), em.text(3)); t != "" {
+		t := em.text(2)
+		if t == "" {
+			t = em.text(3)
+		}
+		if t != "" {
 			outputParts = append(outputParts, Sanitize(t, 4096))
 		}
 	}
@@ -1551,28 +1893,28 @@ func (b *stepBuilder) applyTool(idx, status int64, meta, body msg, errBytes []by
 		Running:   !done,
 		HasResult: done,
 		Error:     failed,
-	}, fmt.Sprintf("step-%d", idx), sum)
+	}, fmt.Sprintf("step-%d", idx))
 }
 
-func (b *stepBuilder) upsertTool(it session.Item, entryID string, sum [sha256.Size]byte) {
+func (b *spanBuilder) upsertTool(it session.Item, entryID string) {
 	if pos, ok := b.calls[it.ID]; ok {
 		if len(it.Arguments) == 0 {
 			it.Arguments = b.items[pos].Arguments
 		}
 		b.items[pos] = it
 		b.entries[pos] = entryID
-		if n := len(b.recordHashes); n > 0 {
-			b.recordHashes[n-1] = sum
+		if b.hasTargetRecord {
+			b.recordHash()
 		}
 		return
 	}
 	b.calls[it.ID] = len(b.items)
-	b.pushAuxItem(it, entryID, sum)
+	b.pushAux(it, entryID)
 }
 
 func parseToolArgs(call, body msg) json.RawMessage {
-	if raw := call.text(3); raw != "" {
-		if clean := SanitizeJSON([]byte(raw), 64<<10); len(clean) > 0 {
+	if raw, ok := call.bytes(3); ok && len(raw) > 0 && utf8.Valid(raw) {
+		if clean := SanitizeJSON(raw, 64<<10); len(clean) > 0 {
 			return clean
 		}
 	}

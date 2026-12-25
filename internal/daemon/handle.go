@@ -33,6 +33,7 @@ type handle struct {
 	jobs                                      chan func()
 	done                                      chan struct{}
 	state                                     session.State
+	deferredItems                             map[string]session.DeferredItem // actor-owned on-demand external payloads keyed by Item.ID
 	routeContext                              *session.RouteContext
 	pendingHistorySeq                         uint64 // start/loss event sequence awaiting verified history
 	phase                                     proto.Phase

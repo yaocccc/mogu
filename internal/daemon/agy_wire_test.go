@@ -1,8 +1,12 @@
 package daemon_test
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1143,4 +1147,178 @@ func TestAgyNativeElicitationWire(t *testing.T) {
 		}
 	}
 	require.That(t, initCount == 2 && newCount == 1 && resumeCount == 1 && promptCount == 8 && declineCount == 1 && cancelCount == 1, initCount, newCount, resumeCount, promptCount, declineCount, cancelCount)
+}
+
+func TestAgyWireDeferredHistoricalImagesNoStarvation(t *testing.T) {
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	root := filepath.Join(base, ".gemini", "antigravity-cli")
+	cwd := filepath.Join(base, "work")
+	require.NoError(t, os.MkdirAll(cwd, 0o700))
+
+	// Seed 20 turns with 20 x 4 MiB PNGs = 80 MiB total (>64 MiB legacy global cap).
+	const turns = 20
+	const imgBytes = 4 << 20
+	seedScript := `
+import json, os, sqlite3, sys, urllib.parse
+root, cwd, turns, img_bytes = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+conv_id = "conv-wire-80m"
+os.makedirs(os.path.join(root, "conversations"), exist_ok=True)
+up_dir = os.path.join(root, "brain", conv_id, ".user_uploaded")
+os.makedirs(up_dir, exist_ok=True)
+def varint(v):
+    out = bytearray()
+    while True:
+        b = v & 0x7f
+        v >>= 7
+        if v: out.append(b | 0x80)
+        else: out.append(b); return bytes(out)
+def pb_bytes(n, d): return varint((n << 3) | 2) + varint(len(d)) + d
+def pb_str(n, s): return pb_bytes(n, s.encode("utf-8"))
+conn = sqlite3.connect(os.path.join(root, "conversations", conv_id + ".db"))
+conn.executescript("""
+    CREATE TABLE trajectory_meta (trajectory_id text PRIMARY KEY, cascade_id text, trajectory_type integer, source integer);
+    CREATE TABLE trajectory_metadata_blob (id text PRIMARY KEY, data blob);
+    CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob, error_details blob);
+""")
+conn.execute("INSERT INTO trajectory_meta VALUES ('t1', ?, 4, 17)", (conv_id,))
+uri = "file://" + urllib.parse.quote(cwd)
+conn.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (pb_bytes(1, pb_str(1, uri)),))
+idx = 0
+for turn in range(turns):
+    raw = b"\x89PNG\r\n\x1a\n" + bytes([turn % 251]) * (img_bytes - 8)
+    fpath = os.path.join(up_dir, f"img_{turn:02d}.png")
+    with open(fpath, "wb") as f:
+        f.write(raw)
+    body = pb_str(2, f"turn-{turn}") + pb_bytes(9, pb_str(1, "image/png") + pb_str(5, fpath) + pb_str(25, fpath))
+    conn.execute("INSERT INTO steps VALUES (?, 14, 3, ?, NULL)", (idx, pb_bytes(19, body)))
+    idx += 1
+    conn.execute("INSERT INTO steps VALUES (?, 15, 3, ?, NULL)", (idx, pb_bytes(20, pb_str(1, f"reply-{turn}"))))
+    idx += 1
+conn.commit()
+conn.close()
+sconn = sqlite3.connect(os.path.join(root, "conversation_summaries.db"))
+sconn.executescript("""
+    CREATE TABLE conversation_summaries (
+        conversation_id text PRIMARY KEY, title text, preview text, step_count integer,
+        last_modified_time integer, workspace_uris text, source text,
+        parent_conversation_id text, not_fully_idle integer, app_data_dir text, raw_summary blob
+    );
+""")
+sconn.execute("INSERT INTO conversation_summaries VALUES (?, '80M Images', '', ?, 1700000000000, ?, '17', '', 0, 'antigravity-cli', NULL)", (conv_id, idx, json.dumps([uri])))
+sconn.commit()
+sconn.close()
+`
+	out, err := exec.Command("python3", "-c", seedScript, root, cwd, fmt.Sprint(turns), fmt.Sprint(imgBytes)).CombinedOutput()
+	require.That(t, err == nil, err, string(out))
+
+	f, _ := startAgyFixture(t, stateDir, root, cwd)
+	c := f.connect(t)
+
+	// Wait for discovery to list our seeded conversation.
+	var logicalID string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		rows := callResult[proto.SessionsListResult](c, proto.MethodSessionsList, proto.SessionsListParams{Cwd: cwd})
+		if len(rows.Sessions) == 1 && len(rows.Discovery) == 1 && rows.Discovery[0].Complete {
+			logicalID = rows.Sessions[0].LogicalID
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.That(t, logicalID != "", "seeded conversation not discovered")
+
+	opened := callResult[proto.SessionOpened](c, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: logicalID})
+	sid := opened.Session.Session
+	snap := callResult[proto.Snapshot](c, proto.MethodSessionSubscribe, proto.SessionRef{Session: sid, MaxBytes: 64 << 10})
+	require.That(t, snap.Meta.Phase == proto.PhaseCold && len(snap.Items) > 0, snap.Meta)
+
+	fetchDeferred := func(index int, stub view.Item) view.Item {
+		t.Helper()
+		require.That(t, stub.DeferredBytes > 0, "expected deferred stub", stub)
+		var buf bytes.Buffer
+		req := proto.SessionItemChunkParams{Session: sid, Index: index, Revision: snap.Revision}
+		for {
+			part := callResult[proto.SessionItemChunk](c, proto.MethodSessionItemChunk, req)
+			require.That(t, part.Revision == snap.Revision && part.Next == buf.Len()+len(part.Data), part)
+			buf.Write(part.Data)
+			req.Offset = part.Next
+			if part.Done {
+				break
+			}
+		}
+		require.That(t, buf.Len() == stub.DeferredBytes, "chunk total mismatch", buf.Len(), stub.DeferredBytes)
+		var full view.Item
+		require.NoError(t, json.Unmarshal(buf.Bytes(), &full))
+		return full
+	}
+
+	// 1. Newest user image (turn 19, index 38) is deferred (not starved!) and hydrates cleanly.
+	newestLocal := 38 - snap.ItemBase
+	require.That(t, newestLocal >= 0 && newestLocal < len(snap.Items), snap.ItemBase, len(snap.Items))
+	newestStub := snap.Items[newestLocal]
+	require.That(t, newestStub.Role == "user" && newestStub.ID == "step-38", newestStub)
+	newestFull := fetchDeferred(38, newestStub)
+	require.That(t, newestFull.Text == "turn-19" && len(newestFull.Images) == 1 && newestFull.Images[0].MimeType == "image/png", newestFull.Text, len(newestFull.Images))
+	decodedNewest, err := base64.StdEncoding.DecodeString(newestFull.Images[0].Data)
+	require.NoError(t, err)
+	require.That(t, len(decodedNewest) == imgBytes && decodedNewest[8] == 19, len(decodedNewest), decodedNewest[8])
+
+	// 2. Scroll back to index 0 (turn 0) via session.history -> oldest image ALSO loads cleanly (no 64 MiB starvation!).
+	before := snap.ItemBase
+	var oldestStub view.Item
+	for before > 0 {
+		page := callResult[proto.SessionHistoryPage](c, proto.MethodSessionHistory, proto.SessionHistoryParams{
+			Session: sid, Revision: snap.Revision, Before: before, MaxBytes: 64 << 10,
+		})
+		if page.ItemBase == 0 {
+			oldestStub = page.Items[0]
+			break
+		}
+		before = page.ItemBase
+	}
+	if snap.ItemBase == 0 {
+		oldestStub = snap.Items[0]
+	}
+	require.That(t, oldestStub.ID == "step-0" && oldestStub.DeferredBytes > 0, oldestStub)
+	oldestFull := fetchDeferred(0, oldestStub)
+	require.That(t, oldestFull.Text == "turn-0" && len(oldestFull.Images) == 1, oldestFull.Text, len(oldestFull.Images))
+	decodedOldest, err := base64.StdEncoding.DecodeString(oldestFull.Images[0].Data)
+	require.NoError(t, err)
+	require.That(t, len(decodedOldest) == imgBytes && decodedOldest[8] == 0, len(decodedOldest), decodedOldest[8])
+
+	// 3. Out-of-bounds offset fails fast with CodeBadRequest; mutating the sidecar file fails with CodeUnavailable.
+	c.fails(proto.CodeBadRequest, proto.MethodSessionItemChunk, proto.SessionItemChunkParams{
+		Session: sid, Revision: snap.Revision, Index: 0, Offset: oldestStub.DeferredBytes,
+	})
+	sidecar0 := filepath.Join(root, "brain", "conv-wire-80m", ".user_uploaded", "img_00.png")
+	require.NoError(t, os.WriteFile(sidecar0, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3}, 0o600))
+	c.fails(proto.CodeUnavailable, proto.MethodSessionItemChunk, proto.SessionItemChunkParams{
+		Session: sid, Revision: snap.Revision, Index: 0, Offset: 0,
+	})
+
+	// 4. Live submit of a >256 KiB image reconciles cleanly without duplicate user items.
+	pv := callResult[proto.ModelsPreviewResult](c, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
+	flash := findRoute(t, pv.Routes, "agy", "gemini-4-flash")
+	bigLivePNG := make([]byte, 300<<10)
+	copy(bigLivePNG, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	liveB64 := base64.StdEncoding.EncodeToString(bigLivePNG)
+	callResult[proto.OperationStatus](c, proto.MethodSessionSubmit, proto.SubmitParams{
+		Session: sid, OperationID: "op-big-live-img", RouteID: flash.RouteID, Thinking: "low", Intent: "next",
+		Text: "large-live-shot", Images: []view.Image{{MimeType: "image/png", Data: liveB64}},
+	})
+	waitOpState(t, c, "op-big-live-img", func(s proto.OperationStatus) bool { return s.State == "completed" })
+	settled := c.until(sid, 5*time.Second, func(s proto.Snapshot) bool {
+		if s.Meta.Busy {
+			return false
+		}
+		for _, it := range s.Items {
+			if it.Role == "assistant" && it.Text == "reply:gemini-4-flash:low:large-live-shot:images=1" {
+				return true
+			}
+		}
+		return false
+	})
+	// Expect exactly 42 total messages (20 seeded turns + 1 live turn = 42 records; zero duplicate user item).
+	require.That(t, settled.Meta.MessageCount == 42, settled.Meta.MessageCount)
 }
