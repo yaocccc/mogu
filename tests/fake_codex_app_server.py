@@ -430,7 +430,7 @@ def handle(frame):
         return
     if initialized != 2:
         return reject(i)
-    if 'mcp_servers' in (p.get('config') or {}):
+    if isinstance(p, dict) and isinstance(p.get('config'), dict) and 'mcp_servers' in p['config']:
         count('unexpected-mcp-config')
     if m in ('model/list', 'thread/list', 'thread/loaded/list', 'thread/read', 'thread/resume', 'thread/turns/list', 'thread/items/list'):
         count(m)

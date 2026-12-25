@@ -339,7 +339,7 @@ func (m *Model) popupClick(p *popup, g popupGeom, x, y int) tea.Cmd {
 				return nil // clicking a swatch previews; only confirmation saves
 			}
 			if p.quest != nil {
-				if p.quest.multi() {
+				if p.quest.multi() && p.selected != p.quest.skipRow() {
 					m.questToggle(p)
 					return nil
 				}

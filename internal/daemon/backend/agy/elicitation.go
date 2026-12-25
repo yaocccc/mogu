@@ -599,46 +599,37 @@ func (e *elicitationSpec) encodeContent(answers [][]string) map[string]any {
 	return content
 }
 
-func cleanQuestionText(s string, maxBytes int) (string, bool) {
-	if s == "" {
-		return "", true
-	}
+func validElicitationText(s string, maxBytes int, multiline bool) bool {
 	if !utf8.ValidString(s) || len(s) > maxBytes {
-		return "", false
-	}
-	for _, r := range s {
-		if r != '\n' && r != '\r' && r != '\t' && (unicode.IsControl(r) || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069') {
-			return "", false
-		}
-	}
-	return strings.TrimSpace(questionnaire.QuestionText(s)), true
-}
-
-func cleanInlineText(s string, maxBytes int) (string, bool) {
-	if s == "" {
-		return "", true
-	}
-	if !utf8.ValidString(s) || len(s) > maxBytes {
-		return "", false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069' {
-			return "", false
-		}
-	}
-	return strings.TrimSpace(questionnaire.QuestionText(s)), true
-}
-
-func validOptionText(s string, maxBytes int) bool {
-	if strings.TrimSpace(s) == "" || len(s) > maxBytes || !utf8.ValidString(s) {
 		return false
 	}
 	for _, r := range s {
+		if multiline && (r == '\n' || r == '\r' || r == '\t') {
+			continue
+		}
 		if unicode.IsControl(r) || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069' {
 			return false
 		}
 	}
 	return true
+}
+
+func cleanQuestionText(s string, maxBytes int) (string, bool) {
+	if !validElicitationText(s, maxBytes, true) {
+		return "", false
+	}
+	return strings.TrimSpace(questionnaire.QuestionText(s)), true
+}
+
+func cleanInlineText(s string, maxBytes int) (string, bool) {
+	if !validElicitationText(s, maxBytes, false) {
+		return "", false
+	}
+	return strings.TrimSpace(questionnaire.QuestionText(s)), true
+}
+
+func validOptionText(s string, maxBytes int) bool {
+	return strings.TrimSpace(s) != "" && validElicitationText(s, maxBytes, false)
 }
 
 func truncateBytes(s string, limit int) string {

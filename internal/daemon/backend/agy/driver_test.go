@@ -969,14 +969,20 @@ func TestBindingElicitationLifecycle(t *testing.T) {
 	evM1 := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" })
 	require.That(t, len(evM1.Dialog.Questionnaire.Questions) == 4 && evM1.Dialog.Questionnaire.Active == 0, evM1.Dialog)
 	require.NoError(t, resp.Answer(ctx, driver.Answer{Source: b.Source(), ID: evM1.Dialog.ID, OperationID: evM1.OperationID, ItemID: evM1.ItemID, Answer: &view.QuestionAnswer{Choices: []string{"Production"}}}))
-	evM2 := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" && e.Dialog.Questionnaire.Active == 1 })
+	evM2 := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool {
+		return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" && e.Dialog.Questionnaire.Active == 1
+	})
 	require.NoError(t, resp.Answer(ctx, driver.Answer{Source: b.Source(), ID: evM2.Dialog.ID, OperationID: evM2.OperationID, ItemID: evM2.ItemID, Answer: &view.QuestionAnswer{Choices: []string{"Auth"}, Custom: []string{"metrics"}}}))
 	// Q3 ("strict") already has default=true, so Advance jumps straight to Q4 ("notes", optional)!
-	evM4 := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" && e.Dialog.Questionnaire.Active == 3 })
+	evM4 := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool {
+		return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" && e.Dialog.Questionnaire.Active == 3
+	})
 	require.That(t, evM4.Dialog.Questionnaire.Questions[3].Optional, evM4.Dialog.Questionnaire)
 	// Skip optional Q4 -> enters Review (Active == 4).
 	require.NoError(t, resp.Answer(ctx, driver.Answer{Source: b.Source(), ID: evM4.Dialog.ID, OperationID: evM4.OperationID, ItemID: evM4.ItemID, Answer: &view.QuestionAnswer{}}))
-	evRev := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" && e.Dialog.Questionnaire.Active == 4 })
+	evRev := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool {
+		return e.Kind == driver.ApprovalRequested && e.OperationID == "op-m" && e.Dialog.Questionnaire.Active == 4
+	})
 	require.That(t, evRev.Dialog.Questionnaire.Submit == questionnaire.ConfirmAnswers, evRev.Dialog)
 	require.NoError(t, resp.Answer(ctx, driver.Answer{Source: b.Source(), ID: evRev.Dialog.ID, OperationID: evRev.OperationID, ItemID: evRev.ItemID, Value: new(questionnaire.ConfirmAnswers)}))
 	outMulti := <-subMulti.Done

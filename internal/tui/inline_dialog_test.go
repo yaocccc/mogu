@@ -64,10 +64,13 @@ func TestInlineDialogShortcutHints(t *testing.T) {
 func TestInlineQuestionnaire(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
-	questions := []view.Question{{Label: "Pets", Question: "Which pets?", Options: []string{"cat", "dog"}, MultiSelect: true, Answer: &view.QuestionAnswer{Choices: []string{"dog"}}}}
+	questions := []view.Question{
+		{Label: "Pets", Question: "Which pets?", Options: []string{"cat", "dog"}, OptionDescriptions: []string{"Feline", "Canine"}, MultiSelect: true, Answer: &view.QuestionAnswer{Choices: []string{"dog"}}},
+		{Label: "Notes", Question: "Any notes?", Optional: true},
+	}
 	dialog := proto.Dialog{ID: "multi", Method: "select", Options: []string{"cat", "dog", "Other…"}, Questionnaire: &view.Questionnaire{Questions: questions}}
 	withDialogs(t, m, "a", dialog)
-	mustContain(t, m, "[Pets", "Which pets?", "[ ] cat", "[✓] dog")
+	mustContain(t, m, "[Pets", "Which pets?", "[ ] cat — Feline", "[✓] dog — Canine")
 	press(t, m, key(' '))
 	mustContain(t, m, "[✓] cat", "[✓] dog")
 	withDialogs(t, m, "a", dialog)
@@ -83,19 +86,33 @@ func TestInlineQuestionnaire(t *testing.T) {
 	expect(t, d, proto.MethodSessionDialog, &reply)
 	require.That(t, reply.Answer != nil && strings.Join(reply.Answer.Choices, "|") == "dog" && strings.Join(reply.Answer.Custom, "|") == "owl", reply)
 
-	review := proto.Dialog{ID: "review", Method: "select", Options: []string{"Edit", "Send"}, Questionnaire: &view.Questionnaire{Active: 1, Questions: questions, Submit: "Send"}}
+	review := proto.Dialog{ID: "review", Method: "select", Options: []string{"Edit 1", "Edit 2", "Send"}, Questionnaire: &view.Questionnaire{Active: 2, Questions: questions, Submit: "Send"}}
 	withDialogs(t, m, "a", review)
-	mustContain(t, m, "Which pets?", "dog")
+	mustContain(t, m, "Which pets?", "dog", "已跳过（可选）")
 	press(t, m, key(tea.KeyEnter))
 	reply = proto.DialogResponse{}
 	expect(t, d, proto.MethodSessionDialog, &reply)
 	require.That(t, reply.Page != nil && *reply.Page == 0 && reply.Value == nil, "Enter must edit, not send", reply)
 	review.ID = "next"
 	withDialogs(t, m, "a", review)
-	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	press(t, m, key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter))
 	reply = proto.DialogResponse{}
 	expect(t, d, proto.MethodSessionDialog, &reply)
 	require.That(t, reply.Value != nil && *reply.Value == "Send", reply)
+
+	// Single-question strict enum: no tabs/review, no "Type your own…", submits directly.
+	strict := proto.Dialog{ID: "strict", Method: "select", Options: []string{"pg", "sqlite"}, Questionnaire: &view.Questionnaire{
+		Questions: []view.Question{{Label: "Engine", Question: "Pick engine?", Options: []string{"pg", "sqlite"}, OptionDescriptions: []string{"Relational", "Embedded"}, NoCustom: true}},
+		Problem:   "try again",
+	}}
+	withDialogs(t, m, "a", strict)
+	mustContain(t, m, "Engine", "Pick engine?", "pg — Relational", "try again")
+	mustNotContain(t, m, "总结确认", "自己输入")
+	press(t, m, key(tea.KeyLeft))
+	press(t, m, key(tea.KeyDown), key(tea.KeyEnter))
+	reply = proto.DialogResponse{}
+	expect(t, d, proto.MethodSessionDialog, &reply)
+	require.That(t, reply.Answer != nil && strings.Join(reply.Answer.Choices, "|") == "sqlite" && len(reply.Answer.Custom) == 0, reply)
 }
 
 func TestQuestionnaireNavigationAndLiteralInput(t *testing.T) {
@@ -127,7 +144,8 @@ func TestQuestionnaireReadLongReview(t *testing.T) {
 	m, d := modelFixture(t)
 	tb := focusLive(t, m, d, "a")
 	q := view.Question{Question: "Notes?", Answer: &view.QuestionAnswer{Custom: []string{strings.Repeat("word ", 430) + "FINISH"}}}
-	withDialogs(t, m, "a", proto.Dialog{ID: "review", Method: "select", Questionnaire: &view.Questionnaire{Questions: []view.Question{q}, Active: 1, Submit: "Send"}})
+	q2 := view.Question{Question: "Confirm?", Answer: &view.QuestionAnswer{Custom: []string{"yes"}}}
+	withDialogs(t, m, "a", proto.Dialog{ID: "review", Method: "select", Questionnaire: &view.Questionnaire{Questions: []view.Question{q, q2}, Active: 2, Submit: "Send"}})
 	mustContain(t, m, "Notes?")
 	mustNotContain(t, m, "FINISH")
 	for range 52 {

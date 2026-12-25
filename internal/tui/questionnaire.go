@@ -26,16 +26,31 @@ type questionnaire struct {
 	lang            i18n.Language
 }
 
+func (q *questionnaire) hasReview() bool {
+	return q != nil && len(q.Questions) > 1
+}
+
 func (q *questionnaire) reviewing() bool {
-	return q != nil && q.Active == len(q.Questions)
+	return q.hasReview() && q.Active == len(q.Questions)
 }
 
 func (q *questionnaire) multi() bool {
 	return q.Active < len(q.Questions) && q.Questions[q.Active].MultiSelect
 }
 
-// inputRow is the option index of the free-form entry row.
+func (q *questionnaire) canCustom() bool {
+	if q.Active >= len(q.Questions) {
+		return false
+	}
+	x := q.Questions[q.Active]
+	return !x.NoCustom || len(x.Options) == 0
+}
+
+// inputRow is the option index of the free-form entry row, or -1 if custom text is forbidden.
 func (q *questionnaire) inputRow() int {
+	if !q.canCustom() {
+		return -1
+	}
 	n := len(q.Questions[q.Active].Options)
 	if q.multi() {
 		n += len(q.custom)
@@ -43,7 +58,25 @@ func (q *questionnaire) inputRow() int {
 	return n
 }
 
+// skipRow is the option index of the optional skip row, or -1 if required.
+func (q *questionnaire) skipRow() int {
+	if q.reviewing() || q.Active >= len(q.Questions) || !q.Questions[q.Active].Optional {
+		return -1
+	}
+	n := len(q.Questions[q.Active].Options)
+	if q.multi() {
+		n += len(q.custom)
+	}
+	if q.canCustom() {
+		n++
+	}
+	return n
+}
+
 func (q *questionnaire) tabs(width int) string {
+	if !q.hasReview() {
+		return ""
+	}
 	labels := make([]string, len(q.Questions))
 	for i, x := range q.Questions {
 		label := line(cmp.Or(x.Label, fmt.Sprintf(q.lang.Text("Question %d", "问题 %d"), i+1)))
@@ -71,7 +104,11 @@ func (m *Model) questionnairePopup(session string, d proto.Dialog) *popup {
 			q.custom = slices.Clone(x.Answer.Custom)
 		}
 	}
-	p := newPopup(kindList, m.tr("Answer questions", "回答问题"))
+	title := m.tr("Answer questions", "回答问题")
+	if !q.hasReview() {
+		title = cmp.Or(q.Questions[0].Label, m.tr("Answer question", "回答问题"))
+	}
+	p := newPopup(kindList, title)
 	p.quest = q
 	p.session, p.dialog, p.tag = session, d.ID, "dialog"
 	p.deadline = m.dialogDeadline(d)
@@ -92,7 +129,10 @@ func (q *questionnaire) refresh(m *Model, p *popup) {
 	l := q.lang
 	confirm := m.popupConfirmKey()
 	cancel := m.keyLabel("tui.select.cancel") + l.Text(" cancel", " 取消")
-	navigate := l.Text("←→ question · ", "←→ 切题 · ") + m.selectionMoveKeys()
+	navigate := m.selectionMoveKeys()
+	if q.hasReview() {
+		navigate = l.Text("←→ question · ", "←→ 切题 · ") + navigate
+	}
 	p.options = nil
 	p.kind, p.hasEdit = kindList, false
 	if q.reviewing() {
@@ -102,7 +142,9 @@ func (q *questionnaire) refresh(m *Model, p *popup) {
 		}
 		for i, x := range q.Questions {
 			a := l.Text("not submitted", "未提交")
-			if x.Answer != nil {
+			if x.Answer == nil && x.Optional {
+				a = l.Text("skipped (optional)", "已跳过（可选）")
+			} else if x.Answer != nil {
 				values := slices.Concat(x.Answer.Choices, x.Answer.Custom)
 				a = strings.Join(values, "\n   • ")
 				if len(values) > 1 {
@@ -119,27 +161,44 @@ func (q *questionnaire) refresh(m *Model, p *popup) {
 	}
 	x := q.Questions[q.Active]
 	p.message = x.Question + q.note
+	if q.Problem != "" {
+		p.message += "\n" + q.Problem
+	}
 	if q.input {
 		p.kind, p.hasEdit = kindInput, true
-		p.help = confirm + l.Text(" save answer · ", " 保存答案 · ") + cancel
+		if x.Optional {
+			p.help = confirm + l.Text(" save/skip · ", " 保存/留空跳过 · ") + cancel
+		} else {
+			p.help = confirm + l.Text(" save answer · ", " 保存答案 · ") + cancel
+		}
 		return
 	}
-	for _, v := range x.Options {
+	for i, v := range x.Options {
 		mark := ""
 		if x.MultiSelect {
 			mark = render.Variant(slices.Contains(q.choices, v), "[✓] ", "[ ] ")
 		}
-		p.options = append(p.options, option{label: mark + v, value: v, current: !x.MultiSelect && slices.Contains(q.choices, v)})
+		label := mark + v
+		if i < len(x.OptionDescriptions) && x.OptionDescriptions[i] != "" {
+			label += " — " + x.OptionDescriptions[i]
+		}
+		p.options = append(p.options, option{label: label, value: v, current: !x.MultiSelect && slices.Contains(q.choices, v)})
 	}
-	custom := l.Text("Type your own…", "自己输入…")
-	if x.MultiSelect {
+	if x.MultiSelect && q.canCustom() {
 		for _, v := range q.custom {
 			p.options = append(p.options, option{label: "[✓] " + v, value: v})
 		}
-	} else if len(q.custom) > 0 {
-		custom += l.Text(" (", "（") + strings.Join(q.custom, l.Text(", ", "、")) + l.Text(")", "）")
 	}
-	p.options = append(p.options, option{label: custom})
+	if q.canCustom() {
+		custom := l.Text("Type your own…", "自己输入…")
+		if !x.MultiSelect && len(q.custom) > 0 {
+			custom += l.Text(" (", "（") + strings.Join(q.custom, l.Text(", ", "、")) + l.Text(")", "）")
+		}
+		p.options = append(p.options, option{label: custom})
+	}
+	if x.Optional {
+		p.options = append(p.options, option{label: l.Text("Skip (optional)", "跳过（可选）")})
+	}
 	if x.MultiSelect {
 		p.help = navigate + l.Text(" move · space check · ", " 移动 · space 勾选 · ") + confirm + l.Text(" submit", " 提交")
 	} else {
@@ -163,11 +222,14 @@ func (m *Model) questKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 		p.moveTo(m, p.selected+delta)
 	case submit:
 		return m.questSubmit(p)
-	case ch == "left" || ch == "right":
+	case (ch == "left" || ch == "right") && q.hasReview():
 		count := len(q.Questions) + 1
 		page := (q.Active + render.Variant(ch == "left", -1, 1) + count) % count
 		return m.answer(p.session, p.dialog, proto.DialogResponse{Page: &page})
 	case ch == "space" && q.multi():
+		if p.selected == q.skipRow() {
+			return m.questSubmit(p)
+		}
 		m.questToggle(p)
 	}
 	return nil
@@ -176,11 +238,16 @@ func (m *Model) questKey(p *popup, k tea.KeyPressMsg) tea.Cmd {
 func (m *Model) questToggle(p *popup) {
 	q := p.quest
 	switch {
-	case p.selected == q.inputRow():
+	case q.inputRow() >= 0 && p.selected == q.inputRow():
 		q.input = true
 	case p.selected >= len(q.Questions[q.Active].Options):
+		if !q.canCustom() {
+			return
+		}
 		i := p.selected - len(q.Questions[q.Active].Options)
-		q.custom = slices.Delete(q.custom, i, i+1)
+		if i >= 0 && i < len(q.custom) {
+			q.custom = slices.Delete(q.custom, i, i+1)
+		}
 	default:
 		v := p.options[p.selected].value
 		if i := slices.Index(q.choices, v); i >= 0 {
@@ -209,6 +276,9 @@ func (m *Model) questSubmit(p *popup) tea.Cmd {
 	case q.input:
 		v := p.edit.Value()
 		if strings.TrimSpace(v) == "" {
+			if x.Optional && !x.MultiSelect {
+				return m.answer(p.session, p.dialog, proto.DialogResponse{Answer: &view.QuestionAnswer{}})
+			}
 			return nil
 		}
 		if !x.MultiSelect {
@@ -225,7 +295,9 @@ func (m *Model) questSubmit(p *popup) tea.Cmd {
 			q.refresh(m, p)
 			return nil
 		}
-	case p.selected == q.inputRow():
+	case q.skipRow() >= 0 && p.selected == q.skipRow():
+		return m.answer(p.session, p.dialog, proto.DialogResponse{Answer: &view.QuestionAnswer{}})
+	case q.inputRow() >= 0 && p.selected == q.inputRow():
 		q.input = true
 		if !x.MultiSelect && len(q.custom) > 0 {
 			p.edit.SetValue(render.Clean(q.custom[0]))
@@ -236,6 +308,9 @@ func (m *Model) questSubmit(p *popup) tea.Cmd {
 		q.choices, q.custom = []string{x.Options[p.selected]}, nil
 	}
 	if len(q.choices)+len(q.custom) == 0 {
+		if x.Optional {
+			return m.answer(p.session, p.dialog, proto.DialogResponse{Answer: &view.QuestionAnswer{}})
+		}
 		q.note = q.lang.Text(" (choose at least one)", "（请至少选择一项）")
 		q.refresh(m, p)
 		return nil

@@ -128,7 +128,7 @@ Mogu 将三种寿命不同的对象严格拆开：
 
 ## 本机 MCP 服务（ask_question）
 
-Mogu 通过 daemon 托管的单一回环 MCP 服务（`internal/daemon/mcp/`、`internal/daemon/mcp/httpmcp/service.go`、`internal/daemon/mcp.go`）向原生后端提供交互式多题问卷能力。
+Mogu 提供共享的后端无关问卷状态机（`internal/daemon/backend/questionnaire/form.go`）供全部原生后端复用，并保留 daemon 托管的单一回环 MCP 服务（`internal/daemon/mcp/`、`internal/daemon/mcp/httpmcp/service.go`、`internal/daemon/mcp.go`）向缺少原生问卷协议的后端（当前为 Pi）提供 `ask_question`。
 
 ### 传输与安全
 
@@ -139,26 +139,27 @@ Mogu 通过 daemon 托管的单一回环 MCP 服务（`internal/daemon/mcp/`、`
 
 ### 问卷契约与处理泵
 
-`internal/daemon/mcp/askquestion/question.go` 仅注册一个工具 `ask_question`，经由共享的 `internal/daemon/backend/questionnaire` 泵处理：
+`internal/daemon/backend/questionnaire/form.go` 统一处理单题直交、多题切页、答案校验与核对页；`internal/daemon/mcp/askquestion/question.go` 在 MCP 侧仅注册一个工具 `ask_question`，经由 `internal/daemon/backend/questionnaire/questions.go` 中的 `Inbox` 泵驱动：
 
 | 维度 | 契约 |
 | --- | --- |
-| 题目结构 | 每次调用 1–16 题；`question` ≤ 4 KiB；可选 `label` ≤ 128 B；可选 1–16 个 `options`（每项 ≤ 1 KiB）；可选 `multiSelect`（最多 64 个答案）。 |
-| 体积与并发 | 原始工具入参 ≤ 16 KiB；清洗后回答载荷 ≤ 64 KiB；拒绝同一会话上的并发 `ask_question` 调用。 |
-| 超时与保活 | 等待人工回答无内置超时；只要调用方携带 `progressToken`，每 20s 推送一次 `notifications/progress`。 |
-| 确认与隐私 | 共用问卷泵以内部的 `"Review answers"` 确认步骤收尾；问卷答案绝不发往通知插件。 |
+| 题目结构 | 每次调用 1–16 题；`question` ≤ 4 KiB；可选 `label` ≤ 128 B；可选 1–16 个 `options`（每项 ≤ 1 KiB）与 `optionDescriptions`；可选 `multiSelect`（最多 64 个答案）、`noCustom` 与 `optional`。 |
+| 体积与并发 | MCP 原始工具入参 ≤ 16 KiB；清洗后回答载荷 ≤ 64 KiB；拒绝同一会话上的并发 `ask_question` 调用。 |
+| 超时与保活 | MCP 问卷等待人工回答无内置超时，只要调用方携带 `progressToken` 每 20s 推送一次 `notifications/progress`；Codex 原生请求沿用 5 分钟超时与 `serverRequest/resolved` 撤回。 |
+| 确认与隐私 | 单题问卷回答后直接提交（校验失败原地提示 `problem`）；多题问卷以内部的 `"Review answers"` 确认步骤收尾；问卷答案绝不发往通知插件，目录信任与 `trustAll` 绝不代答普通问卷。 |
 
-### Pi 与 Codex 接入差异
+### 各后端问卷接入方式
 
 - **Pi**（`internal/daemon/backend/pi/mcp.go`、`internal/daemon/backend/pi/mcp.mjs`）：
   - 通过 `--extension` 注入临时的 `mogu.js` 扩展与 `0600` 权限的 `connection.json`（若排除了 `mcp__mogu__ask_question` 或设置了 `--no-mcp` 则跳过）。
-  - 注册隐藏服务 `"mogu"` 并直接暴露 `ask_question`，触发时直接弹出问卷，无需额外审批。
-- **Codex**（`internal/daemon/backend/codex/mcp.go`、`internal/daemon/backend/codex/mcp_approval.go`）：
-  - 在 `thread/start` 与 `thread/resume` 时通过 `config.mcp_servers` 注入临时随机服务名 `"mogu_<rand>"`，并将 `tool_timeout_sec` 设为 `86400`（24 小时）。
-  - 通过 `_meta`（`threadId`、`turn_id`、`callId`）与参数深度匹配关联当前活跃的 `mcpCall`。
-  - 将 `mcpServer/elicitation/request` 转为一次性 5 分钟确认框（`CanApproveOnce: false`，确保目录级信任不会自动放行），且回复省略 `_meta`，防止 Codex 持久化永久授权。
-- **Antigravity CLI**（`internal/daemon/backend/agy/`）：
-  - 首版固定发送 `mcpServers: []` 且绝不调用 `OpenRequest.IssueMCP`，待[关口 M](design/agy-implementation.zh-CN.md#发布边界) 满足后再评估。
+  - 注册隐藏服务 `"mogu"` 并直接暴露 `ask_question`，触发时经 `questionnaire.Inbox` 与 `questionnaire.Form` 直接弹出问卷，无需额外审批。
+- **Codex**（`internal/daemon/backend/codex/questions.go`、`internal/daemon/backend/codex/dialogs.go`）：
+  - 不再注入 Mogu MCP，也不调用 `OpenRequest.IssueMCP`。
+  - 只要实例未在后端工具设置中禁用 `request_user_input`，即在 `thread/start` 与 `thread/resume` 时通过写者级 `config` 启用 `features.default_mode_request_user_input = true`。
+  - 将原生 `item/tool/requestUserInput`（支持 1–16 题、阻塞或非阻塞模式、选项说明与自由输入；严格拒绝 `isSecret: true`）转换为共享 `questionnaire.Form` 通用问卷，并将答案按原始问题 ID 编码回原生 `answers` 结构。
+- **Antigravity CLI**（`internal/daemon/backend/agy/elicitation.go`）：
+  - 固定发送 `mcpServers: []` 且绝不调用 `OpenRequest.IssueMCP`（MCP 仍待[关口 M](design/agy-implementation.zh-CN.md#发布边界) 评估）。
+  - 在 ACP `initialize` 声明 `clientCapabilities.elicitation.form: {}`（不声明 `url`），将原生 `elicitation/create`（`mode: "form"`，支持单选、多选、文本、布尔与可选/默认值）经共享 `questionnaire.Form` 转为通用问卷并按原始 Schema 类型回传 `accept` / `decline` / `cancel`；不支持的 URL 模式、密码字段或复杂嵌套 Schema 直接返回 `-32602`。
 
 ## 插件、工具视图与 Worker
 

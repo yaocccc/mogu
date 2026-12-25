@@ -394,9 +394,9 @@ agent 中运行的扩展可以向用户提问。待回答的问题出现在 `met
 
 `select`、`input`、`editor` 用 `value`，`confirm` 用 `confirmed`（`true`/`false`），任何对话框都可以发送 `"cancelled":true`。任一已订阅的客户端都可以回答，先答先得，答完后该对话框从所有客户端的 `meta.dialogs` 中消失。`session.notify` 和 `session.editor` 事件分别携带扩展通知和“设置输入框文本”的请求。`session.notify`（`session`、`level` = `info` | `warning` | `error`、`message`）可能带可选的 `code` 和 `params`，`params` 只含该 `code` 所需的值，客户端可据此用自己的语言显示。`message` 始终存在，在没有 `code` 或 `code` 未知时作为回退；`params` 中的值（路径、原因、错误信息）原样显示。所有 `code` 见 `internal/view/notice.go`；新增 `code` 不改变协议版本。
 
-`select` 或 `input` 表单可带 `questionnaire` 快照。按 `questions` 展示分题标签和已保存答案。`active` 从 0 开始，等于题数 `questions.length` 时表示核对页。每次 `session.dialog` 只传一种动作：用 `"page":0` 切页（不保存），或用 `"answer":{"choices":["选项 A"],"custom":["自填内容"]}` 保存当前题。`choices` 必须照传该题所给选项，`custom` 传用户输入的原文。单选或文本题只答一项；`multiSelect` 可答多项，最多 64 项，不能重复或留空。切页或保存后，所有订阅者都会收到新对话框 ID，每一步先答先得。
+`select` 或 `input` 表单可带 `questionnaire` 快照。按 `questions` 展示分题标签、题目、可选说明（`optionDescriptions`）和已保存答案。`active` 从 0 开始；当题数大于 1 且 `active` 等于 `questions.length` 时表示核对页，仅有一题时无核对页（`active` 固定为 `0`）。每次 `session.dialog` 只传一种动作：用 `"page":0` 切页（不保存），或用 `"answer":{"choices":["选项 A"],"custom":["自填内容"]}` 保存当前题。`choices` 必须照传该题所给选项，`custom` 传用户输入的原文（若题目带 `noCustom: true` 则不可提交 `custom`）。单选或文本题只答一项；`multiSelect` 可答多项，最多 64 项且不能重复；若题目带 `optional: true`，可发送空答案 `"answer":{}` 跳过或清空，否则不能为空。切页或保存后，所有订阅者都会收到新对话框 ID，每一步先答先得。
 
-核对页应展示全部答案并允许逐题修改。未答完或校验不通过时没有 `submit`，如有 `problem` 应显示提示。即使只有一题，也要等用户显式确认后才把当前核对页的 `submit` 字符串作为 `value` 发送，不要默认选中。取消会丢弃整组答案。也可按普通对话框的 `method` 用 `value` 逐题回答。
+单题问卷保存当前题后会直接提交给后端，无需核对页；若校验不通过，会以新对话框 ID 原地重发该题并在 `problem` 给出提示。多题问卷的核对页应展示全部答案并允许逐题修改；未答完或校验不通过时没有 `submit`，如有 `problem` 应显示提示；须等用户显式确认后才把当前核对页的 `submit` 字符串作为 `value` 发送，不要默认选中。取消会丢弃整组答案。也可按普通对话框的 `method` 用 `value` 逐题回答。
 
 原生后端请求须先订阅会话。回答须显式给出选项，同时回传所见的 `bindingEpoch` 和不透明对话框 ID；它们不是原生 RPC ID。断线重连后以新订阅的快照为准，不重放旧答案。撤销、超时或换代后的请求不能批准。如果 Pi 在写者启动期间就已结束该轮，对应请求在启动事件回放时也不能答复，即使后续轮次复用了原生 ID。仅当能证明答复未写出且请求仍待答时，才用新 ID 再次展示。收到 `unknown` 不得重试。路由 Pi 的错误只暴露固定分类，应答及 `session.notify` 不含原生错误原文。
 
@@ -406,7 +406,7 @@ Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超�
 
 仅在当前请求一次性批准成功后，daemon 才将绑定的工作目录写入 [mogud.json](configuration.zh-CN.md#mogudjson) 中该后端类型的独立作用域（Codex 为顶层 `trustedDirectories`，Antigravity CLI 为 `backendTrust.agy.trustedDirectories`——不同后端类型互不继承）。若保存失败，当前批准可能已生效。daemon 对同一后端类型下所有实例中工作目录完全相同的会话内待处理及后续受支持审批逐次提交一次性批准，跨客户端和重启有效。已有人答复、已撤回、已过期的请求、多 `allow_once` 歧义或异常选项请求、非活跃轮次请求及普通提问除外。命令、联网、文件修改和权限请求可能影响目录外的资源。全局 `trustAll`（Codex 为顶层 `trustAll`，Antigravity CLI 为 `backendTrust.agy.trustAll`）仅能在 daemon 主机上配置，且在该后端类型作用域内优先于空的 `trustedDirectories` 列表。
 
-客户端按 `method` 选择对话框。`title` 和 `placeholder` 只用于展示，不承载协议。Codex 的用户输入请求仅支持能用 `input` 或 `select` 表达的单题阻塞请求。`input` 的 `options` 为建议项，可选原文或自由输入；`select` 只能选候选项。不支持的请求会被拒绝；异步助手消息不会打开对话框或触发用户输入。
+客户端按 `method` 选择对话框。`title` 和 `placeholder` 只用于展示，不承载协议。Codex 原生 `item/tool/requestUserInput` 与 Antigravity CLI 原生 ACP `elicitation/create`（`mode: "form"`）均转换为带 `questionnaire` 快照的通用 `select` 或 `input` 对话框（支持单题与多题）。`input` 的 `options` 为建议项，可选原文或自由输入；`select` 只能选候选项。不支持的请求（如密文/密码字段、URL 表单或复杂嵌套 Schema）会被拒绝；异步助手消息不会打开对话框或触发用户输入。
 
 ### 6. 离开
 

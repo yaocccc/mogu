@@ -19,11 +19,16 @@ defineExpose({ takeFocus })
 
 const { active, questions, submit, problem } = props.dialog.questionnaire!
 const question = questions[active]
-const onReview = active === questions.length
-const tabs = computed(() => [
-  ...questions.map((x, i) => ({ label: x.label || t(`Question ${i + 1}`, `问题 ${i + 1}`), done: !!x.answer })),
-  { label: t('Review', '总结确认'), done: false },
-])
+const hasReview = questions.length > 1
+const onReview = hasReview && active === questions.length
+const canCustom = computed(() => !!question && (!question.noCustom || !question.options?.length))
+const pureInput = computed(() => !onReview && !!question && !question.options?.length && !question.multiSelect)
+const tabs = computed(() => hasReview
+  ? [
+      ...questions.map((x, i) => ({ label: x.label || t(`Question ${i + 1}`, `问题 ${i + 1}`), done: !!x.answer })),
+      { label: t('Review', '总结确认'), done: false },
+    ]
+  : [])
 
 // Keep unfinished input and checks while visiting another session.
 const q = dialogDraft(props.draftKey, 'question', () => reactive({
@@ -38,22 +43,30 @@ const field = ref<HTMLInputElement | null>(null)
 
 interface Row {
   label: string
+  description?: string
   kind: 'option' | 'custom' | 'type'
   checked: boolean
 }
 const rows = computed<Row[]>(() => {
   const x = question
   if (!x) return []
-  const out: Row[] = (x.options ?? []).map((o) => ({ label: o, kind: 'option', checked: q.choices.includes(o) }))
-  if (x.multiSelect) for (const c of q.custom) out.push({ label: c, kind: 'custom', checked: true })
-  let type = t('Type your own…', '自己输入…')
-  if (!x.multiSelect && q.custom.length) type += t(' (', '（') + q.custom[0] + t(')', '）')
-  out.push({ label: type, kind: 'type', checked: !x.multiSelect && q.custom.length > 0 })
+  const out: Row[] = (x.options ?? []).map((o, idx) => ({
+    label: o,
+    description: x.optionDescriptions?.[idx] || undefined,
+    kind: 'option',
+    checked: q.choices.includes(o),
+  }))
+  if (x.multiSelect && canCustom.value) for (const c of q.custom) out.push({ label: c, kind: 'custom', checked: true })
+  if (canCustom.value) {
+    let type = t('Type your own…', '自己输入…')
+    if (!x.multiSelect && q.custom.length) type += t(' (', '（') + q.custom[0] + t(')', '）')
+    out.push({ label: type, kind: 'type', checked: !x.multiSelect && q.custom.length > 0 })
+  }
   return out
 })
 
 function go(page: number) {
-  if (page !== active) reply({ page })
+  if (hasReview && page !== active) reply({ page })
 }
 
 function clickRow(i: number) {
@@ -76,7 +89,10 @@ function clickRow(i: number) {
 }
 
 function saveInput() {
-  if (!q.text.trim()) return
+  if (!q.text.trim()) {
+    if (question?.optional && !question.multiSelect) reply({ answer: {} })
+    return
+  }
   if (!question?.multiSelect) {
     reply({ answer: { custom: [q.text] } })
     return
@@ -89,13 +105,25 @@ function saveInput() {
 
 function submitQuestion() {
   if (!q.choices.length && !q.custom.length) {
+    if (question?.optional) {
+      reply({ answer: {} })
+      return
+    }
     q.note = t('Choose at least one', '请至少选择一项')
     return
   }
   reply({ answer: { choices: q.choices, custom: q.custom } })
 }
 
+function skipQuestion() {
+  if (question?.optional) reply({ answer: {} })
+}
+
 function backFromInput() {
+  if (pureInput.value) {
+    cancel()
+    return
+  }
   q.input = false
   q.text = question?.multiSelect ? '' : question?.answer?.custom?.[0] ?? ''
 }
@@ -111,7 +139,7 @@ function onKey(e: KeyboardEvent) {
       takeFocus()
       document.activeElement?.scrollIntoView?.({ block: 'nearest' })
     })
-  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+  } else if (hasReview && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
     e.preventDefault()
     const count = questions.length + 1
     go((active + (e.key === 'ArrowRight' ? 1 : -1) + count) % count)
@@ -134,7 +162,9 @@ watch(() => q.input, () => {
 
 <template>
   <DialogCard
-    ref="card" :dialog="dialog" :now="now" :label="t('Answer questions', '回答问题')" :disabled="disabled"
+    ref="card" :dialog="dialog" :now="now"
+    :label="hasReview ? t('Answer questions', '回答问题') : (question?.label || t('Answer question', '回答问题'))"
+    :disabled="disabled"
     data-testid="questionnaire" @control="onKey" @cancel="cancel" @escape="q.input ? backFromInput() : cancel()"
   >
     <nav v-if="tabs.length > 1" class="-mx-1 mb-4 flex gap-1 overflow-x-auto pb-1" role="tablist">
@@ -172,6 +202,7 @@ watch(() => q.input, () => {
               <span v-if="x.answer" class="mt-0.5 block text-accent">
                 <span v-for="(value, n) in [...(x.answer.choices ?? []), ...(x.answer.custom ?? [])]" :key="n" class="block whitespace-pre-wrap break-words">{{ value }}</span>
               </span>
+              <span v-else-if="x.optional" class="mt-0.5 block text-dim">{{ t('skipped (optional)', '已跳过（可选）') }}</span>
               <span v-else class="mt-0.5 block text-warning">{{ t('not submitted', '未提交') }}</span>
             </span>
             <Icon name="chevron-right" :size="14" class="mt-0.5 text-dim" />
@@ -183,7 +214,10 @@ watch(() => q.input, () => {
     <!-- A question -->
     <template v-else-if="question">
       <p class="whitespace-pre-wrap break-words text-body font-medium text-fg" data-testid="quest-question">{{ question.question }}</p>
-      <p v-if="question.multiSelect" class="mt-0.5 text-meta text-dim">{{ t('Choose one or more', '可多选') }}</p>
+      <p v-if="question.multiSelect || question.optional" class="mt-0.5 text-meta text-dim">
+        {{ [question.multiSelect ? t('Choose one or more', '可多选') : '', question.optional ? t('Optional', '可选') : ''].filter(Boolean).join(' · ') }}
+      </p>
+      <p v-if="problem" class="mt-1.5 text-meta font-medium text-warning" role="alert" data-testid="quest-problem">{{ problem }}</p>
       <p v-if="q.note" class="mt-1.5 text-meta font-medium text-warning" role="alert">{{ q.note }}</p>
 
       <form v-if="q.input" class="mt-3 flex gap-2" @submit.prevent="saveInput">
@@ -195,8 +229,8 @@ watch(() => q.input, () => {
           data-testid="quest-input"
           @keydown.enter.prevent="!$event.isComposing && saveInput()"
         />
-        <Button type="button" @click="backFromInput">{{ t('Back', '返回') }}</Button>
-        <Button type="submit" variant="primary" :disabled="!q.text.trim()">{{ t('Save', '保存') }}</Button>
+        <Button v-if="!pureInput" type="button" @click="backFromInput">{{ t('Back', '返回') }}</Button>
+        <Button type="submit" variant="primary" :disabled="!q.text.trim()">{{ hasReview ? t('Save', '保存') : t('Submit', '提交') }}</Button>
       </form>
 
       <div v-else class="mt-3 space-y-1" role="listbox" :aria-multiselectable="question.multiSelect">
@@ -205,7 +239,7 @@ watch(() => q.input, () => {
           :key="i"
           role="option"
           :aria-selected="row.checked"
-          class="flex w-full items-center gap-2.5 rounded-control border px-3 py-2 text-left text-control transition-colors"
+          class="flex w-full items-start gap-2.5 rounded-control border px-3 py-2 text-left text-control transition-colors"
           :class="[i === q.selected ? 'border-accent' : 'border-line', row.checked ? 'bg-selected' : 'hover:bg-hover']"
           :data-testid="'quest-row-' + i"
           @mouseenter="q.selected = i"
@@ -213,25 +247,31 @@ watch(() => q.input, () => {
         >
           <span
             v-if="row.kind !== 'type'"
-            class="flex h-4 w-4 shrink-0 items-center justify-center border"
+            class="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center border"
             :class="[question.multiSelect ? 'rounded' : 'rounded-full', row.checked ? 'border-accent bg-accent text-on-accent' : 'border-line-strong']"
           >
             <Icon v-if="row.checked" name="check" :size="11" :stroke="3" />
           </span>
-          <Icon v-else name="edit" :size="15" class="text-dim" />
-          <span class="min-w-0 flex-1 whitespace-pre-wrap break-words" :class="row.kind === 'type' && 'text-muted'">{{ row.label }}</span>
+          <Icon v-else name="edit" :size="15" class="mt-0.5 text-dim" />
+          <span class="min-w-0 flex-1">
+            <span class="block whitespace-pre-wrap break-words" :class="row.kind === 'type' && 'text-muted'">{{ row.label }}</span>
+            <span v-if="row.description" class="mt-0.5 block whitespace-pre-wrap break-words text-meta text-dim">{{ row.description }}</span>
+          </span>
         </button>
       </div>
     </template>
 
     <template #footer>
       <span class="mr-auto hidden min-w-0 truncate text-meta text-dim lg:inline">
-        {{ q.input ? t('Enter save · Esc back', 'Enter 保存 · Esc 返回') : t('←→ question · ↑↓ move · Enter choose · Esc cancel', '←→ 切题 · ↑↓ 移动 · Enter 选择 · Esc 取消') }}
+        {{ q.input
+          ? (pureInput ? t('Enter submit · Esc cancel', 'Enter 提交 · Esc 取消') : t('Enter save · Esc back', 'Enter 保存 · Esc 返回'))
+          : (hasReview ? t('←→ question · ↑↓ move · Enter choose · Esc cancel', '←→ 切题 · ↑↓ 移动 · Enter 选择 · Esc 取消') : t('↑↓ move · Enter choose · Esc cancel', '↑↓ 移动 · Enter 选择 · Esc 取消')) }}
       </span>
       <Button data-testid="quest-cancel" @click="cancel">{{ t('Cancel', '取消') }}</Button>
+      <Button v-if="!onReview && question?.optional" data-testid="quest-skip" @click="skipQuestion">{{ t('Skip', '跳过') }}</Button>
       <Button v-if="onReview && submit" variant="primary" data-testid="quest-submit" @click="reply({ value: submit })">{{ t('Submit', '确认提交') }}</Button>
       <Button v-else-if="question?.multiSelect && !q.input" variant="primary" data-testid="quest-submit" @click="submitQuestion()">
-        {{ t('Submit answer', '提交本题') }}
+        {{ hasReview ? t('Submit answer', '提交本题') : t('Submit', '确认提交') }}
       </Button>
     </template>
   </DialogCard>
