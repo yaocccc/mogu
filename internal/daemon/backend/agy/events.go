@@ -378,12 +378,33 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 		cancelNow()
 		return
 	}
-	if p.SessionID != "" && p.SessionID != b.sessionID {
+	if p.SessionID == "" || p.SessionID != b.sessionID {
 		cancelNow()
 		return
 	}
 
-	// Strictly allow one-time options only: never allow_always / reject_always.
+	// Pass 1: validate raw optionId uniqueness and option kinds BEFORE filtering.
+	// Any optionId shared across entries (e.g., allow_once colliding with allow_always)
+	// is ambiguous and must never be selectable or auto-approved.
+	idCounts := make(map[string]int, len(p.Options))
+	malformedRaw := false
+	for _, opt := range p.Options {
+		if opt.OptionID == "" || strings.TrimSpace(opt.OptionID) == "" {
+			malformedRaw = true
+			continue
+		}
+		idCounts[opt.OptionID]++
+		if idCounts[opt.OptionID] > 1 {
+			malformedRaw = true
+		}
+		switch opt.Kind {
+		case "allow_once", "allow_always", "reject_once", "reject_always":
+		default:
+			malformedRaw = true
+		}
+	}
+
+	// Pass 2: strictly allow unique one-time options only (never allow_always / reject_always).
 	var labels []string
 	optMap := make(map[string]string, len(p.Options))
 	var allowOnceID string
@@ -391,7 +412,7 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 	allowOnceIncluded := false
 	truncated := false
 	for _, opt := range p.Options {
-		if opt.OptionID == "" {
+		if opt.OptionID == "" || strings.TrimSpace(opt.OptionID) == "" || idCounts[opt.OptionID] != 1 {
 			continue
 		}
 		var fallback string
@@ -426,11 +447,12 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 		optMap[unique] = opt.OptionID
 		labels = append(labels, unique)
 	}
-	if !allowOnceIncluded || len(labels) == 0 {
+	if !allowOnceIncluded {
 		cancelNow()
 		return
 	}
-	canApproveOnce := allowOnceCount == 1 && !truncated
+	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
+	canApproveOnce := allowOnceCount == 1 && !truncated && !malformedRaw && itemID != ""
 	if !canApproveOnce {
 		allowOnceID = ""
 	}
@@ -462,11 +484,10 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 		message = title
 	}
 	approvalType := mapApprovalType(p.ToolCall.Kind)
-	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
 
 	b.mu.Lock()
 	op := b.proj.op
-	if b.closed || op == "" || len(b.dialogs) >= maxLiveDialogs {
+	if b.closed || b.opPhase != opPromptActive || op == "" || len(b.dialogs) >= maxLiveDialogs {
 		b.mu.Unlock()
 		cancelNow()
 		return

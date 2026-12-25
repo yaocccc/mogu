@@ -16,6 +16,15 @@ import (
 
 const closeRPCTimeout = 500 * time.Millisecond
 
+type opLifecycle uint8
+
+const (
+	opIdle         opLifecycle = iota // no active operation
+	opPreparing                       // applying/verifying settings before session/prompt write
+	opPromptActive                    // session/prompt written and active; eligible for permissions
+	opCancelling                      // stop/cancel or turn termination in progress; no approvals allowed
+)
+
 type binding struct {
 	d         *Driver
 	c         *client
@@ -32,6 +41,7 @@ type binding struct {
 
 	mu         sync.Mutex
 	closed     bool
+	opPhase    opLifecycle
 	proj       turnProjector
 	dialogs    map[string]*pendingDialog
 	nextDialog uint64
@@ -355,15 +365,22 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		b.mu.Unlock()
 		return notWritten(driver.ErrClosed)
 	}
-	if b.proj.op != "" || len(b.dialogs) > 0 {
+	if b.opPhase != opIdle || b.proj.op != "" || len(b.dialogs) > 0 {
 		b.mu.Unlock()
 		return notWritten(driver.ErrBusy)
 	}
 	b.proj = proj
+	b.opPhase = opPreparing
 	b.turnWG.Add(1)
 	b.mu.Unlock()
 
 	rollback := func() {
+		b.mu.Lock()
+		if b.proj.op == op {
+			b.opPhase = opCancelling
+		}
+		b.mu.Unlock()
+		b.cancelDialogsForOp(op, true)
 		b.finishActiveOp(op)
 		b.turnWG.Done()
 	}
@@ -383,12 +400,30 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		}
 	}
 
+	// Transition opPreparing -> opPromptActive inside the write gate right
+	// before session/prompt is written so pre-prompt requests during
+	// set_config_option are never approved while immediate post-write
+	// permissions see opPromptActive with no race window.
 	st, _, respCh, err := b.c.startCall(ctx, "session/prompt", map[string]any{
 		"sessionId": b.sessionID,
 		"prompt": []map[string]string{
 			{"type": "text", "text": in.Text},
 		},
-	}, func() error { return b.verifySettings(actualModel, actualThinking) })
+	}, func() error {
+		if err := b.verifySettings(actualModel, actualThinking); err != nil {
+			return err
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.closed || b.c.Err() != nil {
+			return driver.ErrClosed
+		}
+		if b.proj.op != op || b.opPhase != opPreparing {
+			return context.Canceled
+		}
+		b.opPhase = opPromptActive
+		return nil
+	})
 	if err != nil {
 		rollback()
 		if st == writeNone {
@@ -409,7 +444,19 @@ func (b *binding) observeRequest(op string, respCh <-chan rpcResponse, done chan
 	var res rpcResponse
 	select {
 	case res = <-respCh:
+		// Fence new and in-flight approvals immediately once session/prompt
+		// has returned, before draining trailing display updates.
+		b.mu.Lock()
+		if b.proj.op == op {
+			b.opPhase = opCancelling
+		}
+		b.mu.Unlock()
 	case <-b.closingCh:
+		b.mu.Lock()
+		if b.proj.op == op {
+			b.opPhase = opCancelling
+		}
+		b.mu.Unlock()
 		b.cancelDialogsForOp(op, false)
 		b.finishActiveOp(op)
 		done <- driver.RequestOutcome{
@@ -474,6 +521,7 @@ func (b *binding) finishActiveOp(op string) bool {
 	emitted := b.proj.emitted
 	if b.proj.op == op {
 		b.proj = turnProjector{}
+		b.opPhase = opIdle
 	}
 	return emitted
 }
@@ -526,9 +574,14 @@ func (b *binding) stopScoped(ctx context.Context, operation, turn string, target
 		b.mu.Unlock()
 		return nil
 	}
+	phase := b.opPhase
+	b.opPhase = opCancelling
 	b.mu.Unlock()
 
 	b.cancelDialogsForOp(op, true)
+	if phase == opPreparing {
+		return nil
+	}
 	_, err := b.c.Notify(ctx, "session/cancel", map[string]string{"sessionId": b.sessionID})
 	return err
 }
@@ -542,7 +595,7 @@ func (b *binding) ConfirmIdle(ctx context.Context) (bool, error) {
 	if b.closed || b.c.Err() != nil {
 		return false, driver.ErrClosed
 	}
-	return b.proj.op == "" && len(b.dialogs) == 0, nil
+	return b.opPhase == opIdle && b.proj.op == "" && len(b.dialogs) == 0, nil
 }
 
 func (b *binding) BackgroundIdle(ctx context.Context) (bool, error) {
@@ -597,6 +650,10 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		b.mu.Unlock()
 		return driver.ErrNotFound
 	}
+	if !a.Cancelled && (b.opPhase != opPromptActive || b.proj.op != p.op) {
+		b.mu.Unlock()
+		return driver.ErrNotFound
+	}
 	var optionID string
 	switch {
 	case a.ApproveOnce:
@@ -618,7 +675,8 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 
 	// Consume the dialog atomically inside the transport write check so a
 	// pre-write cancellation leaves the exact pending request intact and
-	// retryable, while competing answers or native withdrawals are excluded.
+	// retryable, while competing answers, cancellation, turn completion, or
+	// native withdrawals are excluded before any byte is written.
 	consume := func() error {
 		if !a.Cancelled && b.d != nil {
 			if err := b.d.store.Scope().Check(b.src.Key); err != nil {
@@ -629,6 +687,9 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		defer b.mu.Unlock()
 		if b.closed || b.c.Err() != nil {
 			return driver.ErrClosed
+		}
+		if !a.Cancelled && (b.opPhase != opPromptActive || b.proj.op != p.op) {
+			return driver.ErrNotFound
 		}
 		if b.dialogs[a.ID] != p {
 			return driver.ErrNotFound
