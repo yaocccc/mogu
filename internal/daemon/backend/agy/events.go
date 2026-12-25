@@ -186,16 +186,18 @@ func (p *turnProjector) upsertTool(id, name string, args json.RawMessage, output
 }
 
 type pendingDialog struct {
-	token   string
-	op      string
-	itemID  string
-	req     *rpcRequest
-	options map[string]string // sanitized display label -> ACP optionId
+	token       string
+	op          string
+	promptID    uint64
+	itemID      string
+	req         *rpcRequest
+	options     map[string]string // sanitized display label -> ACP optionId
+	allowOnceID string            // non-empty iff request offered a single unambiguous allow_once option
 }
 
 func (b *binding) handleRPCEvent(ev rpcEvent) {
 	if ev.Request != nil {
-		b.handleReverseRequest(ev.Method, ev.Params, ev.Request)
+		b.handleReverseRequest(ev.FrameSeq, ev.Method, ev.Params, ev.Request)
 		return
 	}
 	if ev.Method != "session/update" {
@@ -344,7 +346,7 @@ func (b *binding) handleSessionUpdate(raw json.RawMessage, seq uint64) {
 	}
 }
 
-func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *rpcRequest) {
+func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.RawMessage, req *rpcRequest) {
 	if method != "session/request_permission" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -377,28 +379,59 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 		cancelNow()
 		return
 	}
-	if p.SessionID != "" && p.SessionID != b.sessionID {
+	if p.SessionID == "" || p.SessionID != b.sessionID {
 		cancelNow()
 		return
 	}
 
-	// Strictly allow one-time options only: never allow_always / reject_always.
+	// Count raw optionIds before filtering so an allow_once sharing an ID with
+	// allow_always (or any other option) is never offered or auto-approved.
+	idCounts := make(map[string]int, len(p.Options))
+	malformed := false
+	for _, opt := range p.Options {
+		if strings.TrimSpace(opt.OptionID) == "" {
+			malformed = true
+			continue
+		}
+		idCounts[opt.OptionID]++
+		if idCounts[opt.OptionID] > 1 {
+			malformed = true
+		}
+		switch opt.Kind {
+		case "allow_once", "allow_always", "reject_once", "reject_always":
+		default:
+			malformed = true
+		}
+	}
+
+	// Strictly allow unique one-time options only (never allow_always / reject_always).
 	var labels []string
 	optMap := make(map[string]string, len(p.Options))
-	hasAllowOnce := false
+	var allowOnceID string
+	allowOnceCount := 0
+	allowOnceIncluded := false
+	truncated := false
 	for _, opt := range p.Options {
-		if opt.OptionID == "" {
+		if idCounts[opt.OptionID] != 1 {
 			continue
 		}
 		var fallback string
 		switch opt.Kind {
 		case "allow_once":
-			hasAllowOnce = true
+			allowOnceCount++
+			allowOnceID = opt.OptionID
 			fallback = "Allow once"
 		case "reject_once":
 			fallback = "Reject once"
 		default:
 			continue
+		}
+		if len(labels) >= 64 {
+			truncated = true
+			continue
+		}
+		if opt.Kind == "allow_once" {
+			allowOnceIncluded = true
 		}
 		label := strings.TrimSpace(store.Sanitize(opt.Name, 512))
 		if label == "" {
@@ -411,15 +444,17 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 			}
 			unique = fmt.Sprintf("%s (%d)", label, n)
 		}
-		if len(labels) >= 64 {
-			break
-		}
 		optMap[unique] = opt.OptionID
 		labels = append(labels, unique)
 	}
-	if !hasAllowOnce || len(labels) == 0 {
+	if !allowOnceIncluded {
 		cancelNow()
 		return
+	}
+	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
+	canApproveOnce := allowOnceCount == 1 && !truncated && !malformed && itemID != ""
+	if !canApproveOnce {
+		allowOnceID = ""
 	}
 
 	title := strings.TrimSpace(store.Sanitize(p.ToolCall.Title, 512))
@@ -449,11 +484,10 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 		message = title
 	}
 	approvalType := mapApprovalType(p.ToolCall.Kind)
-	itemID := sanitizeToolID(p.ToolCall.ToolCallID)
 
 	b.mu.Lock()
-	op := b.proj.op
-	if b.closed || op == "" || len(b.dialogs) >= maxLiveDialogs {
+	op, promptID := b.proj.op, b.promptID
+	if !b.promptActiveLocked(op, promptID) || frameSeq <= b.promptSeq || len(b.dialogs) >= maxLiveDialogs {
 		b.mu.Unlock()
 		cancelNow()
 		return
@@ -462,11 +496,13 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 	b.nextDialog++
 	token := fmt.Sprintf("agy-perm-%d", b.nextDialog)
 	b.dialogs[token] = &pendingDialog{
-		token:   token,
-		op:      op,
-		itemID:  itemID,
-		req:     req,
-		options: optMap,
+		token:       token,
+		op:          op,
+		promptID:    promptID,
+		itemID:      itemID,
+		req:         req,
+		options:     optMap,
+		allowOnceID: allowOnceID,
 	}
 	b.mu.Unlock()
 
@@ -481,7 +517,7 @@ func (b *binding) handleReverseRequest(method string, raw json.RawMessage, req *
 			Message:        message,
 			ApprovalType:   approvalType,
 			Options:        slices.Clone(labels),
-			CanApproveOnce: false,
+			CanApproveOnce: canApproveOnce,
 		},
 	})
 }

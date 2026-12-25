@@ -293,6 +293,7 @@ class FakeACPAgent:
         self.session_id = ""
         self.next_rev_id = 1
         self.pending_rev: dict[str, tuple[threading.Event, dict]] = {}
+        self.rev_meta: dict[str, dict] = {}
         self.cancel_event = threading.Event()
         self.trace_path = os.environ.get("FAKE_AGY_TRACE_FILE", "")
         if self.trace_path:
@@ -314,14 +315,21 @@ class FakeACPAgent:
     def notify(self, method: str, params: dict):
         self.send({"jsonrpc": "2.0", "method": method, "params": params})
 
-    def reverse_call(self, method: str, params: dict, timeout: float = 15.0) -> dict | None:
+    def _send_reverse(self, method: str, params: dict) -> tuple[str, threading.Event, dict]:
         with self.state_lock:
             req_id = f"srv-{self.next_rev_id}"
             self.next_rev_id += 1
             ev = threading.Event()
             holder: dict = {}
             self.pending_rev[req_id] = (ev, holder)
+            tool_call = params.get("toolCall") if isinstance(params, dict) else None
+            tool_call_id = tool_call.get("toolCallId", "") if isinstance(tool_call, dict) else ""
+            self.rev_meta[req_id] = {"method": method, "toolCallId": tool_call_id}
         self.send({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+        return req_id, ev, holder
+
+    def reverse_call(self, method: str, params: dict, timeout: float = 15.0) -> dict | None:
+        req_id, ev, holder = self._send_reverse(method, params)
         if not ev.wait(timeout):
             with self.state_lock:
                 self.pending_rev.pop(req_id, None)
@@ -400,11 +408,26 @@ class FakeACPAgent:
         }
 
     def handle_message(self, msg: dict):
-        # Response to one of our reverse requests.
+        # Response to one of our reverse requests. Always record every raw wire
+        # reply in arrival order (including duplicate or unexpected replies).
         if "method" not in msg and "id" in msg:
             req_id = str(msg["id"])
             with self.state_lock:
+                meta = dict(self.rev_meta.get(req_id, {}))
                 entry = self.pending_rev.pop(req_id, None)
+            res = msg.get("result") if isinstance(msg.get("result"), dict) else {}
+            oc = res.get("outcome") if isinstance(res.get("outcome"), dict) else {}
+            err_obj = msg.get("error") if isinstance(msg.get("error"), dict) else None
+            self._trace({
+                "event": "rev_reply",
+                "id": req_id,
+                "method": meta.get("method", ""),
+                "toolCallId": meta.get("toolCallId", ""),
+                "duplicate": entry is None,
+                "outcome": oc.get("outcome", ""),
+                "optionId": oc.get("optionId", ""),
+                "errorCode": err_obj.get("code", 0) if err_obj else 0,
+            })
             if entry is not None:
                 ev, holder = entry
                 holder.update(msg)
@@ -416,6 +439,7 @@ class FakeACPAgent:
         params = msg.get("params") or {}
 
         if method == "session/cancel":
+            self._trace({"event": "session/cancel", "params": params})
             self.cancel_event.set()
             return
 
@@ -501,6 +525,36 @@ class FakeACPAgent:
                 # Mutated server state, intentionally omit response to simulate
                 # an uncertain RPC timeout after stdin write.
                 return
+            perm_mode = os.environ.get("FAKE_AGY_PERM_DURING_SET_CONFIG", "")
+            if perm_mode in ("1", "nonblocking") and cfg_id == "model":
+                # Emit a permission request BEFORE session/prompt is sent (during model switch).
+                sid = params.get("sessionId", self.session_id)
+                perm_params = {
+                    "sessionId": sid,
+                    "toolCall": {
+                        "toolCallId": "perm-pre-prompt",
+                        "title": "Run pre-prompt command",
+                        "kind": "execute",
+                        "rawInput": {"command": "echo premature"},
+                    },
+                    "options": [
+                        {"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "opt-reject-once", "name": "Reject once", "kind": "reject_once"},
+                    ],
+                }
+                if perm_mode == "nonblocking":
+                    # Scene A: emit a large valid permission request and immediately
+                    # return set_config_option without waiting for the permission reply.
+                    perm_params["toolCall"]["rawInput"]["payload"] = "x" * (256 * 1024)
+                    self._send_reverse("session/request_permission", perm_params)
+                    self.send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": self._config_options()}})
+                    return
+                # Blocking mode: run on a worker thread so serve() stays free to read the client's reply.
+                def finish_set_config():
+                    self.reverse_call("session/request_permission", perm_params)
+                    self.send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": self._config_options()}})
+                threading.Thread(target=finish_set_config, daemon=True).start()
+                return
             self.send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": self._config_options()}})
             return
 
@@ -511,6 +565,7 @@ class FakeACPAgent:
             return
 
         if method == "session/prompt":
+            self._trace({"event": "session/prompt", "params": params})
             self.cancel_event.clear()
             t = threading.Thread(target=self._run_prompt, args=(req_id, params), daemon=True)
             t.start()
@@ -559,39 +614,150 @@ class FakeACPAgent:
             self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
             return
 
-        if text.startswith("perm:") or text == "perm-always-only":
-            always_only = text == "perm-always-only"
-            tool_name = "run_command" if always_only else text[len("perm:"):].strip() or "run_command"
-            options = [
-                {"optionId": "opt-allow-always", "name": "Allow always", "kind": "allow_always"},
-                {"optionId": "opt-reject-always", "name": "Reject always", "kind": "reject_always"},
-            ]
-            if not always_only:
-                options = [
+        if (
+            text.startswith("perm:")
+            or text.startswith("perm-seq:")
+            or text.startswith("perm-parallel:")
+            or text.startswith("perm-after-cancel:")
+            or text in (
+                "perm-always-only",
+                "perm-multi-allow",
+                "perm-truncated",
+                "perm-dup-opt-id",
+                "perm-dup-reject-id",
+                "perm-unknown-kind",
+                "perm-missing-session",
+                "perm-wrong-session",
+                "perm-missing-tool-id",
+                "perm-after-end",
+            )
+        ):
+            def standard_options():
+                return [
                     {"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"},
                     {"optionId": "opt-allow-always", "name": "Allow always", "kind": "allow_always"},
                     {"optionId": "opt-reject-once", "name": "Reject once", "kind": "reject_once"},
                     {"optionId": "opt-reject-always", "name": "Reject always", "kind": "reject_always"},
                 ]
-            resp = self.reverse_call(
-                "session/request_permission",
-                {
-                    "sessionId": sid,
+
+            def ask_perm(call_id: str, title: str, options: list[dict], req_sid: str | None = None) -> str:
+                req_params = {
                     "toolCall": {
-                        "toolCallId": "perm-call-1",
-                        "title": f"Run {tool_name}",
+                        "toolCallId": call_id,
+                        "title": title,
                         "kind": "execute",
                         "rawInput": {"command": "echo hi"},
                         "locations": [{"path": "/tmp/demo.txt"}],
                     },
                     "options": options,
-                },
-            )
-            outcome_str = "timeout"
-            if resp and "result" in resp:
-                oc = (resp["result"] or {}).get("outcome") or {}
-                outcome_str = f"{oc.get('outcome', '')}:{oc.get('optionId', '')}"
-            reply = f"perm-result:{outcome_str}"
+                }
+                if req_sid is None:
+                    req_params["sessionId"] = sid
+                elif req_sid != "":
+                    req_params["sessionId"] = req_sid
+                resp = self.reverse_call("session/request_permission", req_params)
+                outcome, opt_id = "timeout", ""
+                if resp and "result" in resp:
+                    oc = (resp["result"] or {}).get("outcome") or {}
+                    outcome = oc.get("outcome", "")
+                    opt_id = oc.get("optionId", "")
+                return f"{outcome}:{opt_id}"
+
+            if text.startswith("perm-seq:"):
+                count = int(text[len("perm-seq:"):].strip() or "2")
+                results = [ask_perm(f"perm-call-{i + 1}", f"Run step {i + 1}", standard_options()) for i in range(count)]
+                reply = "perm-seq-result:" + ",".join(results)
+            elif text.startswith("perm-parallel:"):
+                count = int(text[len("perm-parallel:"):].strip() or "2")
+                results = [""] * count
+                threads = []
+                for idx in range(count):
+                    def worker(i=idx):
+                        results[i] = ask_perm(f"perm-par-{i + 1}", f"Run parallel {i + 1}", standard_options())
+                    th = threading.Thread(target=worker, daemon=True)
+                    th.start()
+                    threads.append(th)
+                for th in threads:
+                    th.join()
+                reply = "perm-parallel-result:" + ",".join(results)
+            elif text.startswith("perm-after-cancel:"):
+                # Wait until session/cancel arrives, then emit a late permission
+                # request before replying to session/prompt with stopReason=cancelled.
+                self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "armed"}})
+                while not self.cancel_event.is_set():
+                    time.sleep(0.01)
+                late_res = ask_perm("perm-post-cancel", "Run after cancel", standard_options())
+                reply = f"perm-after-cancel:{late_res}"
+            elif text == "perm-after-end":
+                # Complete the prompt turn FIRST, then emit a late permission
+                # request after the operation has ended and record its native reply.
+                self.store.append_steps(
+                    sid,
+                    [(14, 3, make_user_payload(text), None), (15, 3, make_planner_payload("ended-immediately"), None)],
+                    preview=text,
+                )
+                self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+                ask_perm("perm-post-end", "Run after end", standard_options())
+                return
+            else:
+                req_sid: str | None = None
+                call_id = "perm-call-1"
+                if text == "perm-always-only":
+                    tool_name = "run_command"
+                    options = [
+                        {"optionId": "opt-allow-always", "name": "Allow always", "kind": "allow_always"},
+                        {"optionId": "opt-reject-always", "name": "Reject always", "kind": "reject_always"},
+                    ]
+                elif text == "perm-multi-allow":
+                    tool_name = "run_command"
+                    options = [
+                        {"optionId": "opt-allow-sandbox", "name": "Allow once (sandbox)", "kind": "allow_once"},
+                        {"optionId": "opt-allow-host", "name": "Allow once (host)", "kind": "allow_once"},
+                        {"optionId": "opt-reject-once", "name": "Reject once", "kind": "reject_once"},
+                    ]
+                elif text == "perm-truncated":
+                    tool_name = "run_command"
+                    options = [{"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"}] + [
+                        {"optionId": f"opt-rej-{i}", "name": f"Reject {i}", "kind": "reject_once"} for i in range(65)
+                    ]
+                elif text == "perm-dup-opt-id":
+                    tool_name = "run_command"
+                    options = [
+                        {"optionId": "opt-shared", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "opt-shared", "name": "Allow always", "kind": "allow_always"},
+                        {"optionId": "opt-reject-once", "name": "Reject once", "kind": "reject_once"},
+                    ]
+                elif text == "perm-dup-reject-id":
+                    tool_name = "run_command"
+                    options = [
+                        {"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "opt-rej-shared", "name": "Reject once", "kind": "reject_once"},
+                        {"optionId": "opt-rej-shared", "name": "Reject always", "kind": "reject_always"},
+                    ]
+                elif text == "perm-unknown-kind":
+                    tool_name = "run_command"
+                    options = [
+                        {"optionId": "opt-allow-once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "opt-ws", "name": "Allow workspace", "kind": "allow_workspace"},
+                        {"optionId": "opt-reject-once", "name": "Reject once", "kind": "reject_once"},
+                    ]
+                elif text == "perm-missing-session":
+                    tool_name = "run_command"
+                    req_sid = ""
+                    options = standard_options()
+                elif text == "perm-wrong-session":
+                    tool_name = "run_command"
+                    req_sid = "other-session-id"
+                    options = standard_options()
+                elif text == "perm-missing-tool-id":
+                    tool_name = "run_command"
+                    call_id = ""
+                    options = standard_options()
+                else:
+                    tool_name = text[len("perm:"):].strip() or "run_command"
+                    options = standard_options()
+                reply = f"perm-result:{ask_perm(call_id, f'Run {tool_name}', options, req_sid=req_sid)}"
+
             self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
             self.store.append_steps(
                 sid,
@@ -600,6 +766,19 @@ class FakeACPAgent:
             )
             stop_reason = "cancelled" if self.cancel_event.is_set() else "end_turn"
             self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": stop_reason}})
+            return
+
+        if text == "reverse-elicitation":
+            resp = self.reverse_call("elicitation/create", {"sessionId": sid, "message": "Which database?"})
+            code = (resp or {}).get("error", {}).get("code", 0)
+            reply = f"elicitation-rejected:{code}"
+            self._emit_update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
+            self.store.append_steps(
+                sid,
+                [(14, 3, make_user_payload(text), None), (15, 3, make_planner_payload(reply), None)],
+                preview=text,
+            )
+            self.send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
             return
 
         if text == "reverse-fs":

@@ -269,7 +269,7 @@ describe('directory trust', () => {
     expect(all[0].find('[data-testid="dialog-trust"]').text()).toMatch(/Trust \(mogu\)|信任\(mogu\)/)
     const note = all[0].find('[data-testid="dialog-trust-note"]').text()
     expect(note).toContain('/work/mogu')
-    expect(note).toMatch(/all eligible sessions with this exact working directory|工作目录完全相同且支持此授权的所有会话/)
+    expect(note).toMatch(/all instances of this backend type with this exact working directory|此类后端所有实例下工作目录完全相同的会话/)
     expect(note).toMatch(/Actions can affect other paths|操作可影响目录之外/)
     expect(all[1].find('[data-testid="dialog-trust"]').text()).toContain('(test\\mogu)')
     // The default choice is still the first (refusal) option; keys never trust.

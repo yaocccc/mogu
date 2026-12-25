@@ -16,6 +16,8 @@ import (
 
 const closeRPCTimeout = 500 * time.Millisecond
 
+var errCancelSkipped = errors.New("cancel skipped")
+
 type binding struct {
 	d         *Driver
 	c         *client
@@ -30,13 +32,16 @@ type binding struct {
 	eventsDrained chan struct{}
 	pumpDone      chan struct{}
 
-	mu         sync.Mutex
-	closed     bool
-	proj       turnProjector
-	dialogs    map[string]*pendingDialog
-	nextDialog uint64
-	handledSeq uint64
-	handledCh  chan struct{}
+	mu          sync.Mutex
+	closed      bool
+	proj        turnProjector
+	promptID    uint64 // outbound session/prompt RPC id while active and cancel not yet written
+	promptSeq   uint64 // client frameSeq right before session/prompt write
+	opCancelled bool
+	dialogs     map[string]*pendingDialog
+	nextDialog  uint64
+	handledSeq  uint64
+	handledCh   chan struct{}
 
 	turnWG    sync.WaitGroup
 	closeOnce sync.Once
@@ -360,10 +365,14 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		return notWritten(driver.ErrBusy)
 	}
 	b.proj = proj
+	b.promptID = 0
+	b.promptSeq = 0
+	b.opCancelled = false
 	b.turnWG.Add(1)
 	b.mu.Unlock()
 
 	rollback := func() {
+		b.cancelDialogsForOp(op, true)
 		b.finishActiveOp(op)
 		b.turnWG.Done()
 	}
@@ -383,12 +392,31 @@ func (b *binding) StartRequest(ctx context.Context, in driver.Input, written cha
 		}
 	}
 
+	// Record promptID and the current wire frameSeq inside the write gate right
+	// before session/prompt hits stdin so any permission frame read before the
+	// write (ev.FrameSeq <= promptSeq, even if still decoding) or after the
+	// prompt reply clears c.pending can never be attributed to this turn.
 	st, _, respCh, err := b.c.startCall(ctx, "session/prompt", map[string]any{
 		"sessionId": b.sessionID,
 		"prompt": []map[string]string{
 			{"type": "text", "text": in.Text},
 		},
-	}, func() error { return b.verifySettings(actualModel, actualThinking) })
+	}, func(id uint64) error {
+		if err := b.verifySettings(actualModel, actualThinking); err != nil {
+			return err
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.closed || b.c.Err() != nil {
+			return driver.ErrClosed
+		}
+		if b.proj.op != op || b.opCancelled {
+			return context.Canceled
+		}
+		b.promptID = id
+		b.promptSeq = b.c.frameSeqNow()
+		return nil
+	})
 	if err != nil {
 		rollback()
 		if st == writeNone {
@@ -474,8 +502,16 @@ func (b *binding) finishActiveOp(op string) bool {
 	emitted := b.proj.emitted
 	if b.proj.op == op {
 		b.proj = turnProjector{}
+		b.promptID = 0
+		b.promptSeq = 0
+		b.opCancelled = false
 	}
 	return emitted
+}
+
+func (b *binding) promptActiveLocked(op string, promptID uint64) bool {
+	return !b.closed && !b.opCancelled && op != "" && b.proj.op == op &&
+		promptID != 0 && b.promptID == promptID && b.c.isPending(promptID)
 }
 
 func mapStopReason(reason string) driver.TurnOutcome {
@@ -526,10 +562,29 @@ func (b *binding) stopScoped(ctx context.Context, operation, turn string, target
 		b.mu.Unlock()
 		return nil
 	}
+	promptID := b.promptID
+	b.opCancelled = true
 	b.mu.Unlock()
 
 	b.cancelDialogsForOp(op, true)
-	_, err := b.c.Notify(ctx, "session/cancel", map[string]string{"sessionId": b.sessionID})
+	if promptID == 0 || !b.c.isPending(promptID) {
+		return nil
+	}
+	_, err := b.c.notifyChecked(ctx, "session/cancel", map[string]string{"sessionId": b.sessionID}, func() error {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.closed || b.c.Err() != nil {
+			return driver.ErrClosed
+		}
+		if b.proj.op != op || b.promptID != promptID || !b.c.isPending(promptID) {
+			return errCancelSkipped
+		}
+		b.promptID = 0
+		return nil
+	})
+	if errors.Is(err, errCancelSkipped) {
+		return nil
+	}
 	return err
 }
 
@@ -570,10 +625,20 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	if err := ctx.Err(); err != nil {
 		return driver.ErrAnswerNotWritten
 	}
-	if a.Source != b.src || a.TurnID != "" || a.ApproveOnce || a.Answer != nil || a.Page != nil || a.Confirmed != nil {
+	if a.Source != b.src || a.TurnID != "" || a.Answer != nil || a.Page != nil || a.Confirmed != nil {
 		return driver.ErrAnswerNotWritten
 	}
-	if a.Cancelled && a.Value != nil || !a.Cancelled && a.Value == nil {
+	payloads := 0
+	if a.Cancelled {
+		payloads++
+	}
+	if a.Value != nil {
+		payloads++
+	}
+	if a.ApproveOnce {
+		payloads++
+	}
+	if payloads != 1 {
 		return driver.ErrAnswerNotWritten
 	}
 
@@ -587,8 +652,21 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 		b.mu.Unlock()
 		return driver.ErrNotFound
 	}
+	if !a.Cancelled && !b.promptActiveLocked(p.op, p.promptID) {
+		b.mu.Unlock()
+		return driver.ErrNotFound
+	}
 	var optionID string
-	if !a.Cancelled {
+	switch {
+	case a.ApproveOnce:
+		// Mogu directory trust never sends allow_always; recheck that this
+		// request offered a single unambiguous native allow_once option.
+		if p.allowOnceID == "" {
+			b.mu.Unlock()
+			return driver.ErrAnswerNotWritten
+		}
+		optionID = p.allowOnceID
+	case !a.Cancelled:
 		optionID, ok = p.options[*a.Value]
 		if !ok {
 			b.mu.Unlock()
@@ -599,12 +677,21 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 
 	// Consume the dialog atomically inside the transport write check so a
 	// pre-write cancellation leaves the exact pending request intact and
-	// retryable, while competing answers or native withdrawals are excluded.
+	// retryable, while competing answers, cancellation, turn completion, or
+	// native withdrawals are excluded before any byte is written.
 	consume := func() error {
+		if !a.Cancelled && b.d != nil {
+			if err := b.d.store.Scope().Check(b.src.Key); err != nil {
+				return err
+			}
+		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.closed || b.c.Err() != nil {
 			return driver.ErrClosed
+		}
+		if !a.Cancelled && !b.promptActiveLocked(p.op, p.promptID) {
+			return driver.ErrNotFound
 		}
 		if b.dialogs[a.ID] != p {
 			return driver.ErrNotFound

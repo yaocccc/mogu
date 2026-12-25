@@ -380,7 +380,7 @@ func TestPermissionsOneTimeOnlyAndReverseRejection(t *testing.T) {
 		t.Fatalf("StartRequest(perm): state=%v err=%v", sub.State, err)
 	}
 	ev := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested })
-	if ev.OperationID != "op-perm" || ev.Dialog == nil || ev.Dialog.CanApproveOnce {
+	if ev.OperationID != "op-perm" || ev.Dialog == nil || !ev.Dialog.CanApproveOnce {
 		t.Fatalf("invalid ApprovalRequested event: %+v", ev)
 	}
 	if !strings.HasPrefix(ev.Dialog.ID, "agy-perm-") {
@@ -388,6 +388,17 @@ func TestPermissionsOneTimeOnlyAndReverseRejection(t *testing.T) {
 	}
 	if !slices.Equal(ev.Dialog.Options, []string{"Allow once", "Reject once"}) {
 		t.Fatalf("expected only one-time options, got %v", ev.Dialog.Options)
+	}
+	// Combined payloads with ApproveOnce must fail without consuming the dialog.
+	choice := "Allow once"
+	for _, bad := range []driver.Answer{
+		{Source: b.Source(), ID: ev.Dialog.ID, OperationID: ev.OperationID, ItemID: ev.ItemID, ApproveOnce: true, Value: &choice},
+		{Source: b.Source(), ID: ev.Dialog.ID, OperationID: ev.OperationID, ItemID: ev.ItemID, ApproveOnce: true, Cancelled: true},
+		{Source: b.Source(), ID: ev.Dialog.ID, OperationID: ev.OperationID, ItemID: ev.ItemID},
+	} {
+		if err := resp.Answer(ctx, bad); !errors.Is(err, driver.ErrAnswerNotWritten) {
+			t.Fatalf("expected ErrAnswerNotWritten for invalid payload %+v, got %v", bad, err)
+		}
 	}
 	// Stale dialog ID returns driver.ErrNotFound (not stuck uncertain).
 	badOpt := "No such option"
@@ -413,7 +424,6 @@ func TestPermissionsOneTimeOnlyAndReverseRejection(t *testing.T) {
 	// Pre-write canceled context returns ErrAnswerNotWritten and keeps dialog pending.
 	canceledCtx, cancelNow := context.WithCancel(ctx)
 	cancelNow()
-	choice := "Allow once"
 	if err := resp.Answer(canceledCtx, driver.Answer{
 		Source:      b.Source(),
 		ID:          ev.Dialog.ID,
@@ -444,6 +454,83 @@ func TestPermissionsOneTimeOnlyAndReverseRejection(t *testing.T) {
 	h, err := d.ReadHistory(ctx, b.Source().Key, driver.Span{})
 	if err != nil || len(h.Records) == 0 || h.Records[len(h.Records)-1].Text != "perm-result:selected:opt-allow-once" {
 		t.Fatalf("unexpected perm history: err=%v records=%+v", err, h.Records)
+	}
+
+	// 1b. ApproveOnce sends the exact native allow_once optionId, never allow_always.
+	subAuto, err := rr.StartRequest(ctx, driver.Input{OperationID: "op-perm-auto", Text: "perm:run_command"}, nil)
+	if err != nil || subAuto.State != driver.RequestPending {
+		t.Fatalf("StartRequest(perm auto): state=%v err=%v", subAuto.State, err)
+	}
+	evAuto := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested })
+	if !evAuto.Dialog.CanApproveOnce {
+		t.Fatalf("expected CanApproveOnce=true, got %+v", evAuto.Dialog)
+	}
+	if err := resp.Answer(ctx, driver.Answer{
+		Source:      b.Source(),
+		ID:          evAuto.Dialog.ID,
+		OperationID: evAuto.OperationID,
+		ItemID:      evAuto.ItemID,
+		ApproveOnce: true,
+	}); err != nil {
+		t.Fatalf("Answer(ApproveOnce): %v", err)
+	}
+	waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool {
+		return e.Kind == driver.ApprovalEnded && e.Dialog != nil && e.Dialog.ID == evAuto.Dialog.ID
+	})
+	if outAuto := <-subAuto.Done; outAuto.State != driver.Accepted || outAuto.Outcome != driver.TurnCompleted {
+		t.Fatalf("ApproveOnce turn failed: %+v", outAuto)
+	}
+	hAuto, err := d.ReadHistory(ctx, b.Source().Key, driver.Span{})
+	if err != nil || hAuto.Records[len(hAuto.Records)-1].Text != "perm-result:selected:opt-allow-once" {
+		t.Fatalf("ApproveOnce did not send allow_once: err=%v records=%+v", err, hAuto.Records)
+	}
+
+	// 1c. Multiple allow_once options and truncated option lists are ambiguous:
+	// CanApproveOnce must stay false and ApproveOnce must be rejected without
+	// consuming the dialog.
+	for _, tc := range []struct {
+		op, prompt, pick, want string
+	}{
+		{"op-multi", "perm-multi-allow", "Allow once (sandbox)", "perm-result:selected:opt-allow-sandbox"},
+		{"op-trunc", "perm-truncated", "Allow once", "perm-result:selected:opt-allow-once"},
+	} {
+		s, err := rr.StartRequest(ctx, driver.Input{OperationID: tc.op, Text: tc.prompt}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reqEv := waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool { return e.Kind == driver.ApprovalRequested })
+		if reqEv.Dialog.CanApproveOnce {
+			t.Fatalf("%s: expected CanApproveOnce=false, got %+v", tc.op, reqEv.Dialog)
+		}
+		if err := resp.Answer(ctx, driver.Answer{
+			Source:      b.Source(),
+			ID:          reqEv.Dialog.ID,
+			OperationID: reqEv.OperationID,
+			ItemID:      reqEv.ItemID,
+			ApproveOnce: true,
+		}); !errors.Is(err, driver.ErrAnswerNotWritten) {
+			t.Fatalf("%s: expected ErrAnswerNotWritten for ApproveOnce, got %v", tc.op, err)
+		}
+		pick := tc.pick
+		if err := resp.Answer(ctx, driver.Answer{
+			Source:      b.Source(),
+			ID:          reqEv.Dialog.ID,
+			OperationID: reqEv.OperationID,
+			ItemID:      reqEv.ItemID,
+			Value:       &pick,
+		}); err != nil {
+			t.Fatalf("%s: manual Answer failed: %v", tc.op, err)
+		}
+		waitForEvent(t, b, 5*time.Second, func(e driver.Event) bool {
+			return e.Kind == driver.ApprovalEnded && e.Dialog != nil && e.Dialog.ID == reqEv.Dialog.ID
+		})
+		if o := <-s.Done; o.State != driver.Accepted || o.Outcome != driver.TurnCompleted {
+			t.Fatalf("%s: turn failed: %+v", tc.op, o)
+		}
+		hist, err := d.ReadHistory(ctx, b.Source().Key, driver.Span{})
+		if err != nil || hist.Records[len(hist.Records)-1].Text != tc.want {
+			t.Fatalf("%s: got %+v want %q", tc.op, hist.Records, tc.want)
+		}
 	}
 
 	// 2. Permission offering ONLY allow_always/reject_always must be cancelled at source.

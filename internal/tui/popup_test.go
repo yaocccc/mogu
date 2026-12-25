@@ -113,7 +113,7 @@ func TestDialogTrustDirectory(t *testing.T) {
 	}
 	for _, c := range cases {
 		withDialogs(t, m, "a", c.dialog)
-		mustContain(t, m, "信任(mogu)", "/work/mogu", "永久自动批准")
+		mustContain(t, m, "信任(mogu)", "/work/mogu", "永久自动批准此类后端所有实例下工作目录完全相同的会话")
 		press(t, m, c.keys...)
 		var r proto.DialogResponse
 		viewRequest(t, d, proto.MethodSessionDialog, &r)

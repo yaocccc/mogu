@@ -402,9 +402,9 @@ agent 中运行的扩展可以向用户提问。待回答的问题出现在 `met
 
 Codex 答复的截止时间也覆盖等待写锁和写入管道的过程。超时仍可发送拒绝。若送达结果不明，不得重复批准。
 
-受支持的原生 Codex 审批（`confirm` 或 `select`）可能带 `"trustDirectory":"/home/me/work/mogu"`。客户端显示完整路径，并提供非默认的「信任(mogu)」。发送 `"trustDirectory":true` 及会话、对话框和 `bindingEpoch`，不带 `value`、`confirmed` 或 `cancelled`。客户端不能指定路径。daemon 拒绝未提供该操作的授权。Codex 原生的会话内指定命令或主机授权独立保留。
+受支持的原生 Codex 与 Antigravity CLI 审批（`confirm` 或 `select`）可能带 `"trustDirectory":"/home/me/work/mogu"`。客户端显示完整路径，并提供非默认的「信任(mogu)」。发送 `"trustDirectory":true` 及会话、对话框和 `bindingEpoch`，不带 `value`、`confirmed` 或 `cancelled`。客户端不能指定路径。daemon 拒绝未提供该操作的授权。Codex 原生的会话内指定命令或主机授权独立保留（Antigravity CLI 的 `allow_always` 等持久化选项从不暴露或发送）。
 
-仅在当前请求一次性批准成功后，daemon 才将绑定的工作目录写入 [mogud.json](configuration.zh-CN.md#mogudjson)。若保存失败，当前批准可能已生效。daemon 对工作目录完全相同的所有 Codex 会话中待处理及后续受支持审批逐次批准，跨客户端和重启有效。已有人答复、已撤回、已过期的请求和普通提问除外。命令、联网、文件修改和权限请求可能影响目录外的资源。全局 `trustAll` 仅能在 daemon 主机上配置。
+仅在当前请求一次性批准成功后，daemon 才将绑定的工作目录写入 [mogud.json](configuration.zh-CN.md#mogudjson) 中该后端类型的独立作用域（Codex 为顶层 `trustedDirectories`，Antigravity CLI 为 `backendTrust.agy.trustedDirectories`——不同后端类型互不继承）。若保存失败，当前批准可能已生效。daemon 对同一后端类型下所有实例中工作目录完全相同的会话内待处理及后续受支持审批逐次提交一次性批准，跨客户端和重启有效。已有人答复、已撤回、已过期的请求、多 `allow_once` 歧义或异常选项请求、非活跃轮次请求及普通提问除外。命令、联网、文件修改和权限请求可能影响目录外的资源。全局 `trustAll`（Codex 为顶层 `trustAll`，Antigravity CLI 为 `backendTrust.agy.trustAll`）仅能在 daemon 主机上配置，且在该后端类型作用域内优先于空的 `trustedDirectories` 列表。
 
 客户端按 `method` 选择对话框。`title` 和 `placeholder` 只用于展示，不承载协议。Codex 的用户输入请求仅支持能用 `input` 或 `select` 表达的单题阻塞请求。`input` 的 `options` 为建议项，可选原文或自由输入；`select` 只能选候选项。不支持的请求会被拒绝；异步助手消息不会打开对话框或触发用户输入。
 
