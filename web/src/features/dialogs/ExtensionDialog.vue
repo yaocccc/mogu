@@ -128,7 +128,7 @@ function takeFocus() {
 
     <p v-if="trustDirectory" class="mt-3 text-meta text-dim" data-testid="dialog-trust-note">
       <bdi class="block whitespace-pre-wrap break-all">{{ trustDirectory }}</bdi>
-      {{ t('Permanently auto-approve supported commands, network access, file changes and permissions for sessions of this backend with this exact working directory. Actions can affect other paths.', '永久自动批准此后端下工作目录完全相同的会话中受支持的命令、联网、文件修改及权限请求。操作可影响目录之外。') }}
+      {{ t('Permanently auto-approve pending and future supported commands, network access, file changes and permissions across all instances of this backend type with this exact working directory. Actions can affect other paths.', '永久自动批准此类后端所有实例下工作目录完全相同的会话中待处理及后续受支持的命令、联网、文件修改及权限请求。操作可影响目录之外。') }}
     </p>
 
     <input

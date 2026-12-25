@@ -155,8 +155,8 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 		// Last, never default and without a shortcut: a deliberate choice only.
 		label := m.tr("Trust (", "信任(") + baseName(d.TrustDirectory) + ")"
 		p.options = append(p.options, option{label: label, data: trustChoice{}})
-		note := m.tr("Permanent: auto-approve supported commands, network access, file changes and permissions for sessions of this backend with this exact working directory. Actions can affect other paths.",
-			"永久自动批准此后端下工作目录完全相同的会话中受支持的命令、联网、文件修改及权限请求。操作可影响目录之外。")
+		note := m.tr("Permanent: auto-approve pending and future supported commands, network access, file changes and permissions across all instances of this backend type with this exact working directory. Actions can affect other paths.",
+			"永久自动批准此类后端所有实例下工作目录完全相同的会话中待处理及后续受支持的命令、联网、文件修改及权限请求。操作可影响目录之外。")
 		warning := d.TrustDirectory + "\n" + note
 		p.message = strings.TrimSpace(d.Message + "\n" + warning)
 		choose := p.choose
