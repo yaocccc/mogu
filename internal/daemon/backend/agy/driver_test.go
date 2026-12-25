@@ -176,6 +176,14 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 	}
 	<-written
 
+	checkLive := func(f *driver.LiveFrame, prompt, role string) {
+		t.Helper()
+		if f == nil || f.MessageCount != 2 || len(f.Items) != 2 ||
+			f.Items[0].Role != "user" || f.Items[0].Text != prompt || f.Items[0].MessageIndex != 1 ||
+			f.Items[1].Role != role || f.Items[1].MessageIndex != 2 {
+			t.Fatalf("expected user prompt before %s, got %+v", role, f)
+		}
+	}
 	var sawThought, sawText, sawUsage, sawTitle bool
 	done := false
 	var out driver.RequestOutcome
@@ -184,6 +192,7 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 		select {
 		case o := <-sub.Done:
 			out = o
+			sub.Done = nil // Do not overwrite the verdict while draining buffered events.
 			done = true
 		case ev := <-b.Events():
 			switch ev.Kind {
@@ -191,7 +200,8 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 				if ev.OperationID != "op-stream" || ev.Live == nil || len(ev.Live.Items) == 0 {
 					continue
 				}
-				it := ev.Live.Items[0]
+				checkLive(ev.Live, "stream", "assistant")
+				it := ev.Live.Items[1]
 				if strings.Contains(it.Thinking, "\x1b") || strings.Contains(it.Text, "\x1b") {
 					t.Fatalf("ANSI escape leaked into live item: %+v", it)
 				}
@@ -223,6 +233,10 @@ func TestStartRequestStreamingToolsUsageAndTitle(t *testing.T) {
 	if err != nil || sub2.State != driver.RequestPending {
 		t.Fatalf("StartRequest(tool): state=%v err=%v", sub2.State, err)
 	}
+	tool := waitForEvent(t, b, 5*time.Second, func(ev driver.Event) bool {
+		return ev.Kind == driver.ToolUpdated && ev.OperationID == "op-tool"
+	})
+	checkLive(tool.Live, "tool:run_command", "tool")
 	out2 := <-sub2.Done
 	if out2.State != driver.Accepted || out2.Outcome != driver.TurnCompleted {
 		t.Fatalf("unexpected tool outcome: %+v", out2)
