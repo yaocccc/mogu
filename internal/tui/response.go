@@ -224,9 +224,6 @@ func (m *Model) subscriptionReply(r request, t *tab, res json.RawMessage) (tea.C
 	if s.Meta.Session != r.session {
 		return nil, errors.New("snapshot handle mismatch")
 	}
-	for i := range s.Items {
-		s.Items[i].Freeze()
-	}
 	if liveModelChanged(&t.snapshot.Meta, &s.Meta) {
 		t.footer.invalidateModels()
 	}

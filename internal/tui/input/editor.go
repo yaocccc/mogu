@@ -293,36 +293,17 @@ type wordPart struct {
 func wordParts(text string) []wordPart {
 	const punctuation = "(){}[]<>.,;:'\"!?+-=*/\\|&%^$#@~`"
 	var parts []wordPart
-	// A nonempty ASCII alphanumeric run is always one UAX #29 word.
-	single := text != ""
-	var clusters *uniseg.Graphemes
-	for _, r := range text {
-		if r >= utf8.RuneSelf {
-			// FirstWordInString can break inside a Unicode cluster,
-			// e.g. after a Prepend character.
-			clusters = uniseg.NewGraphemes(text)
-			break
-		}
-		single = single && (unicode.IsLetter(r) || unicode.IsDigit(r))
-	}
-	if clusters == nil && single {
-		return []wordPart{{text, 1}}
-	}
-	state := -1
+	clusters := uniseg.NewGraphemes(text)
 	for text != "" {
-		var word string
-		if clusters == nil {
-			word, text, state = uniseg.FirstWordInString(text, state)
-		} else {
-			n := 0
-			for clusters.Next() {
-				n += len(clusters.Str())
-				if clusters.IsWordBoundary() {
-					break
-				}
+		n := 0
+		for clusters.Next() {
+			n += len(clusters.Str())
+			if clusters.IsWordBoundary() {
+				break
 			}
-			word, text = text[:n], text[n:]
 		}
+		word := text[:n]
+		text = text[n:]
 		wordLike := strings.ContainsFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
 		kind := func(r rune) int {
 			if unicode.IsSpace(r) || r == '\ufeff' {

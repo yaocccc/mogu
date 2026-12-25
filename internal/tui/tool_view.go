@@ -262,7 +262,7 @@ func (m *Model) namedReady(r request, v proto.ToolViewResult) tea.Cmd {
 // A control can span multiple runs around nested rows. Offer it once,
 // at its first visible line, and recheck the grant before handling Enter.
 func (m *Model) toolCardChoices(t *tab) []toolCardFocus {
-	if m.inspectorOpen() || t.needsLayout() || !t.ready || m.lay.fullSide || m.showDashboard(t) {
+	if m.inspectorOpen() || t.dirty || !t.ready || m.lay.fullSide || m.showDashboard(t) {
 		return nil
 	}
 	var choices []toolCardFocus

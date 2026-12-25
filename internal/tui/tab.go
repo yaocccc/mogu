@@ -55,20 +55,20 @@ type tab struct {
 	// footer is the model panel above the footer (footer.go).
 	footer footerPanel
 
-	deferred       *deferredIntent
-	historyTail    *historyTail
-	historyMarkers []historyMarker
-	historyFailed  map[historyTarget]bool
-	historyVersion uint64
+	deferred          *deferredIntent
+	historyTail       *historyTail
+	historyMarkers    []historyMarker
+	historyFailed     map[historyTarget]bool
+	historyVersion    uint64
+	hasHistoryMarkers bool
 	Viewport
-	transcriptProjection
 
 	snapshot                    proto.Snapshot
 	ready, subscribing, sending bool
 	editor                      input.Editor
 	draftView                   draftView
 	pendingPlugin               *request // local command to restore if disconnected
-	cache                       render.LiveTranscript
+	cache                       render.TranscriptCache
 	doc                         render.Document
 	docWidth                    int
 	queueHeight                 int // transient rows after the document, before the inline dialog
@@ -78,10 +78,9 @@ type tab struct {
 	scrollbarUntil     time.Time
 	thinking, expanded bool
 	folds              map[string]bool
-	dirty, patched     bool // non-patch edits override any pending patch prefix
-	// inspectIDs caches tool positions by ID; inspectFrame/inspectBottom
-	// cache the result frame under the inspector button (inspector.go).
-	inspectIDs    map[string]int
+	dirty              bool
+	// inspectFrame/inspectBottom cache the result frame under the inspector
+	// button (inspector.go).
 	inspectFrame  *render.Block
 	inspectBottom int
 
@@ -219,8 +218,6 @@ func (t *tab) offline() bool {
 	p := t.meta().Phase
 	return p == proto.PhaseCold || p == proto.PhaseFailed
 }
-
-func (t *tab) needsLayout() bool { return t.dirty || t.patched }
 
 func (t *tab) hasItems() bool { return t.echo != nil || len(t.snapshot.Items) > 0 }
 

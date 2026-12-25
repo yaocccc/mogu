@@ -136,7 +136,7 @@ func TestDeferredDisplayBoundaries(t *testing.T) {
 			card.Display = &view.ToolDisplay{}
 		}
 		tb.snapshot.Items = []view.Item{card}
-		items, _ := m.historyDisplayItems(tb)
+		items := m.historyDisplayItems(tb)
 		require.That(t, items[0].Role == "historyMarker", kind)
 	}
 }

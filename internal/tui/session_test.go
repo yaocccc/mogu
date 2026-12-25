@@ -40,7 +40,7 @@ func TestSnapshotsAndStreamAreSessionBound(t *testing.T) {
 	require.That(t, m.sid() == "b" && m.cur.editor.Value() == "beta" && m.byHandle("a") == nil, "close broke other tab")
 }
 
-func TestTranscriptCoalescedPatchPrefix(t *testing.T) {
+func TestTranscriptCoalescedPatches(t *testing.T) {
 	m, d := modelFixture(t)
 	tab := focusLive(t, m, d, "a")
 	tab.snapshot.ItemBase = 10
@@ -57,11 +57,9 @@ func TestTranscriptCoalescedPatchPrefix(t *testing.T) {
 		event(m, proto.EventSessionPatch, p)
 	}
 	patch(proto.Patch{Deltas: []proto.ItemDelta{{Index: 13, ID: "b", Text: "-one"}}})
-	require.That(t, tab.patchPrefix == 3)
 	mustContain(t, m, "reply-one")
 	patch(proto.Patch{Deltas: []proto.ItemDelta{{Index: 11, ID: "a", Text: "-updated"}}})
 	patch(proto.Patch{Items: &proto.ItemsPatch{Start: 13, Items: []view.Item{{ID: "b", Role: "assistant", Text: "replacement"}}}})
-	require.That(t, tab.patchPrefix == 1)
 	mustContain(t, m, "first-updated", "replacement")
 	patch(proto.Patch{Items: &proto.ItemsPatch{Start: 13, Items: []view.Item{{ID: "b", Role: "assistant", Source: "source-label", Text: "new"}}}})
 	mustContain(t, m, "new")

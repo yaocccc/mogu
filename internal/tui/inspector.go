@@ -52,21 +52,15 @@ type inspectorKey struct {
 	display                         *view.ToolDisplay
 }
 
-// toolIndex resolves a tool item by ID; cached positions are hints only and
-// are rebuilt after a history reload.
+// toolIndex resolves a tool item by ID.
 func (t *tab) toolIndex(id string) (int, bool) {
 	items := t.snapshot.Items
-	if i, ok := t.inspectIDs[id]; ok && i < len(items) && summaryID(items[i].ID, t.snapshot.ItemBase+i) == id {
-		return i, render.IsTool(items[i].Role)
-	}
-	t.inspectIDs = make(map[string]int)
 	for i := range items {
-		if render.IsTool(items[i].Role) {
-			t.inspectIDs[summaryID(items[i].ID, t.snapshot.ItemBase+i)] = i
+		if render.IsTool(items[i].Role) && summaryID(items[i].ID, t.snapshot.ItemBase+i) == id {
+			return i, true
 		}
 	}
-	i, ok := t.inspectIDs[id]
-	return i, ok
+	return 0, false
 }
 
 // inspectedTool resolves the inspected item from the focused tab's transcript.

@@ -2,7 +2,6 @@ package tui
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -120,8 +119,7 @@ func TestViewportReflowAndBackground(t *testing.T) {
 	m.transcript(m.cur, 80, 6)
 	m.activate(other)
 	tb.snapshot.Items[0].Thinking += strings.Repeat("more ", 80)
-	tb.patched = true
-	tb.changedAt(0)
+	tb.dirty = true
 	m.transcript(other, 80, 6)
 	m.activate(tb)
 	check(45)
@@ -159,8 +157,7 @@ func TestViewportRemovalAndNavigation(t *testing.T) {
 	}
 	m.scroll(100)
 	tb.snapshot.Items[2].Text += "new\n"
-	tb.changedAt(2)
-	tb.patched = true
+	tb.dirty = true
 	m.transcript(tb, 80, 4)
 	if !tb.follow || tb.offset != tb.transcriptLines()-4 {
 		t.Fatal("scrolling back to bottom did not resume following")
@@ -210,8 +207,7 @@ func TestViewportResolvedMarker(t *testing.T) {
 		tb.follow, tb.offset = false, readingBlock(t, tb, id).Start
 		// A replacement patch can resolve a placeholder without a chunk reply.
 		tb.snapshot.Items[1] = view.Item{ID: "full", Role: "tool"}
-		tb.changedAt(1)
-		tb.patched = true
+		tb.dirty = true
 		m.transcript(tb, 45, 5)
 		header := readingBlock(t, tb, "tool-group:full")
 		if header.Start != tb.offset || tb.follow {
@@ -222,59 +218,5 @@ func TestViewportResolvedMarker(t *testing.T) {
 				t.Fatalf("lost explicit marker choices %v", tb.folds)
 			}
 		}
-	}
-}
-
-func TestProjectedPrefix(t *testing.T) {
-	tb := newTab()
-	tb.snapshot.Items = []view.Item{{ID: "missing", Role: "user", DeferredBytes: 100}, {ID: "next", Role: "user", Text: "next"}, {ID: "stream", Role: "assistant", Text: "reply"}}
-	m := &Model{daemonScope: daemonScope{cur: tb}}
-	m.historyDisplayItems(tb)
-	tb.dirty, tb.patched = false, true
-	tb.snapshot.Items[2].Text += "!"
-	tb.changedAt(2)
-	got, unchanged := m.historyDisplayItems(tb)
-	if unchanged != 2 || got[0].Role != "historyMarker" || got[2].Text != "reply!" || !tb.hasHistoryMarkers {
-		t.Fatalf("projected prefix=%d, first=%s, tail=%q", unchanged, got[0].Role, got[2].Text)
-	}
-	tb.dirty = true
-	tb.snapshot.ItemBase = 4
-	tb.historyFailed = map[historyTarget]bool{{index: -4}: true}
-	m.historyDisplayItems(tb)
-	tb.dirty = false
-	tb.changedAt(2)
-	tb.changedAt(1)
-	tb.snapshot.Items[1].Text = "replacement"
-	got, unchanged = m.historyDisplayItems(tb)
-	if unchanged != 2 || len(got) != 4 || got[1].ID != markerID(4) || got[2].Text != "replacement" {
-		t.Fatalf("retry row shifted replacement: prefix=%d, marker=%q, text=%q", unchanged, got[1].ID, got[2].Text)
-	}
-	tb.changedAt(0)
-	tb.snapshot.Items[0].DeferredBytes = 0
-	got, unchanged = m.historyDisplayItems(tb)
-	if unchanged != 0 || tb.hasHistoryMarkers || got[1].ID != "missing" {
-		t.Fatal("stale marker after resolution")
-	}
-}
-
-func BenchmarkProjectedHistory(b *testing.B) {
-	tb := newTab()
-	tb.session, tb.ready = "reading", true
-	items := make([]view.Item, 5000)
-	for i := range items {
-		items[i] = view.Item{ID: fmt.Sprint(i), Role: []string{"user", "assistant"}[i%2], Text: "Short **message**"}
-	}
-	items[10].DeferredBytes = 400
-	tb.snapshot.Items = items
-	m := &Model{daemonScope: daemonScope{cur: tb}}
-	m.transcript(tb, 96, 20)
-	b.ReportAllocs()
-	i := 0
-	for b.Loop() {
-		items[len(items)-1].Text = []string{"first", "second"}[i%2]
-		i++
-		tb.patched = true
-		tb.changedAt(len(items) - 1)
-		m.transcript(tb, 96, 20)
 	}
 }

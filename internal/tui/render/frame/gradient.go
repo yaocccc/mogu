@@ -12,10 +12,6 @@ import (
 // Gradient changes only the outer border, before any alignment padding.
 // Body ANSI styles, terminal-cell geometry and transparent backgrounds survive.
 func Gradient(kind string, rows []string, width int, themes ...config.Theme) []string {
-	return gradientPadded(kind, rows, nil, 0, width, themes...)
-}
-
-func gradientPadded(kind string, rows []string, pads []int, align, width int, themes ...config.Theme) []string {
 	preset := ""
 	if len(themes) > 0 {
 		preset = themes[0].FramePreset
@@ -44,8 +40,7 @@ func gradientPadded(kind string, rows []string, pads []int, align, width int, th
 		}
 		if y == 0 || y == len(rows)-1 {
 			// Keep Unicode labels intact between consecutive border glyphs.
-			line.Grow(align + len(row)*9)
-			writeSpaces(&line, align)
+			line.Grow(len(row) * 9)
 			text := row
 			if strings.Contains(row, "\x1b") {
 				text = ansi.Strip(row)
@@ -70,28 +65,12 @@ func gradientPadded(kind string, rows []string, pads []int, align, width int, th
 				paintAt(text[start:], x)
 			}
 		} else if width == 1 {
-			line.Grow(align + 27)
-			writeSpaces(&line, align)
+			line.Grow(27)
 			paintAt("│", 0)
 		} else {
-			pad := 0
-			if pads != nil {
-				pad = pads[y]
-			}
-			extra := 0
-			if pads != nil {
-				extra = 1 + pad
-			}
-			line.Grow(align + len(row) + extra + 54)
-			writeSpaces(&line, align)
+			line.Grow(len(row) + 54)
 			paintAt("│", 0)
-			if pads != nil {
-				line.WriteByte(' ')
-				line.WriteString(row)
-				writeSpaces(&line, pad)
-			} else {
-				line.WriteString(row)
-			}
+			line.WriteString(row)
 			paintAt("│", width-1)
 		}
 		rows[y] = line.String()

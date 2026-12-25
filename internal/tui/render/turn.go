@@ -18,14 +18,8 @@ type turnItem struct {
 	run           int
 }
 
-// A background may pad a line beyond the last selectable cell.
-type rowMetrics struct {
-	spans []ContentSpan
-	cells []int
-}
-
 type turnBlock struct {
-	rowMetrics
+	spans    []ContentSpan
 	rows     []string
 	width    int
 	blankEnd bool
@@ -72,7 +66,6 @@ func (c *turnCache) reuse(i, n int, opts Options) turnItem {
 	return prev
 }
 
-// The Markdown prefix can already be compacted except for its last row.
 // Finish measurement once per part. Snug code decorations are independent
 // of siblings: their own measured width is a lower bound on the frame.
 func (b *turnBlock) measure(compact bool, inner, cell int, theme config.Theme) {
@@ -80,11 +73,7 @@ func (b *turnBlock) measure(compact bool, inner, cell int, theme config.Theme) {
 		return
 	}
 	if compact {
-		from := 0
-		if b.width > 0 {
-			from = len(b.rows) - 1
-		}
-		b.width = max(b.width, compactRows(b.rows[from:])+4)
+		b.width = compactRows(b.rows) + 4
 		for _, label := range b.labels {
 			b.width = max(b.width, label.snugWidth(b.rows[label.row:label.end], theme)+4)
 		}
@@ -92,15 +81,8 @@ func (b *turnBlock) measure(compact bool, inner, cell int, theme config.Theme) {
 	b.doc.decorateCode(b.rows, b.labels, 0, cell, inner, cardBackground(theme), true, theme)
 	b.blankEnd = strings.TrimSpace(ansi.Strip(b.rows[len(b.rows)-1])) == ""
 	b.spans = make([]ContentSpan, len(b.rows))
-	if compact {
-		b.cells = make([]int, len(b.rows))
-	}
 	for i, row := range b.rows {
-		sw, cells := measureRow(row)
-		b.spans[i] = ContentSpan{End: sw, Content: true}
-		if compact {
-			b.cells[i] = cells
-		}
+		b.spans[i] = contentSpan(row, 0)
 	}
 }
 
@@ -155,18 +137,14 @@ func (part *turnItem) message(it view.Item, theme config.Theme, opts Options, in
 		b := &turnBlock{}
 		if it.Role != "thinking" {
 			m := md(it.Text, inner, theme, false).foldCode(it.ID, opts.Expanded)
-			b.rows, b.labels, b.width = slices.Clone(m.rows), m.labels, m.compactWidth
+			b.rows, b.labels = m.rows, m.labels
 			b.doc.messageTargets = appendMessageTargets(nil, m.targets, 0, cell)
 		}
 		if it.Error {
 			b.rows = appendWrapped(b.rows, tr(theme, "Response ended with an error", "回复因错误结束"), theme.Error, inner)
-			b.width = 0 // More than the last Markdown row needs measuring.
 		}
 		b.measure(compact, inner, cell, theme)
 		part.body = b
-	} else if it.Role != "thinking" {
-		// Keep the unchanged Markdown entry in this generation's cache.
-		md(it.Text, inner, theme, false)
 	}
 }
 
@@ -252,25 +230,19 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 		at, capacity = 1, rows+3
 	}
 	body := make([]string, at+rows, capacity)
-	metrics := rowMetrics{spans: make([]ContentSpan, at+rows, capacity)}
-	if compact {
-		metrics.cells = make([]int, rows)
-	}
+	spans := make([]ContentSpan, at+rows, capacity)
 	for _, b := range blocks {
 		if b == nil {
-			metrics.spans[at].Content = true
+			spans[at].Content = true
 			at++
 			continue
 		}
 		copy(body[at:], b.rows)
-		copy(metrics.spans[at:], b.spans)
-		if compact {
-			copy(metrics.cells[at:], b.cells)
-		}
+		copy(spans[at:], b.spans)
 		at += len(b.rows)
 	}
 	if top == 0 {
-		return body, metrics.spans
+		return body, spans
 	}
 	stats := ""
 	for _, it := range slices.Backward(items) {
@@ -280,12 +252,12 @@ func (doc *Document) assistantSection(items []view.Item, theme config.Theme, opt
 	}
 	title := cmp.Or(oneLine(opts.AssistantTitle), tr(theme, "Assistant", "助手"))
 	if minimal {
-		return assistantMinimal(body, metrics.spans, title, stats, inner, theme)
+		return assistantMinimal(body, spans, title, stats, inner, theme)
 	}
 	title = "󰧑 " + title
 	if stats != "" {
 		title += " · " + stats
 	}
 	bubbleWidth = min(width, max(bubbleWidth, ansi.StringWidth(title)+6))
-	return framedContent(body, metrics, title, bubbleWidth, "assistant", false, width, theme)
+	return framedContent(body, spans, title, bubbleWidth, "assistant", false, width, theme)
 }

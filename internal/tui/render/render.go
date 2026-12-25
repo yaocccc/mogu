@@ -486,14 +486,13 @@ func frameContent(body []string, title string, width int, kind string, right boo
 		}
 		return minimalFrame(body, title, width, kind, right, available, theme)
 	}
-	return framedContent(body, rowMetrics{}, title, width, kind, right, available, themes...)
+	return framedContent(body, nil, title, width, kind, right, available, themes...)
 }
 
-func framedContent(body []string, measured rowMetrics, title string, width int, kind string, right bool, available int, themes ...config.Theme) ([]string, []ContentSpan) {
+func framedContent(body []string, measured []ContentSpan, title string, width int, kind string, right bool, available int, themes ...config.Theme) ([]string, []ContentSpan) {
 	width = max(4, width)
 	title = fit(oneLine(title), width-6)
 	out := make([]string, 1, len(body)+2)
-	pads := make([]int, 1, len(body)+2)
 	spans := make([]ContentSpan, 1, len(body)+2)
 	align := 0
 	if right {
@@ -504,13 +503,14 @@ func framedContent(body []string, measured rowMetrics, title string, width int, 
 		s.Start += left
 		s.End += left
 		spans = append(spans, s)
-		out = append(out, row)
-		pads = append(pads, max(1, width-3-cells))
+		out = append(out, " "+row+strings.Repeat(" ", max(1, width-3-cells)))
 	}
 	for i, row := range body {
-		if measured.cells != nil && measured.cells[i] <= width-4 && !strings.ContainsRune(row, '\n') {
-			add(row, measured.spans[i], measured.cells[i])
-			continue
+		if len(measured) > i && !strings.ContainsRune(row, '\n') {
+			if cells := ansi.StringWidth(row); cells <= width-4 {
+				add(row, measured[i], cells)
+				continue
+			}
 		}
 		// Preserve all rows even in very narrow frames.
 		for _, part := range frameParts(row, width-4) {
@@ -518,7 +518,13 @@ func framedContent(body []string, measured rowMetrics, title string, width int, 
 			add(part, ContentSpan{End: sw, Content: true}, cells)
 		}
 	}
-	out = frames.OutlinePadded(kind, append(out, ""), append(pads, 0), align, width, true, title, themes...)
+	out = frames.Outline(kind, append(out, ""), width, true, title, themes...)
+	if align > 0 {
+		prefix := strings.Repeat(" ", align)
+		for i, row := range out {
+			out[i] = prefix + row
+		}
+	}
 	spans = append(spans, ContentSpan{})
 	return out, spans
 }

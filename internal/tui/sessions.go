@@ -281,7 +281,7 @@ func (m *Model) resetView(t *tab) {
 	t.draftSummary = nil // reusing an empty tab isn't a first send
 	m.resetBinding(t)
 	t.deferred, t.Viewport = nil, Viewport{follow: true}
-	t.transcriptProjection = transcriptProjection{}
+	t.hasHistoryMarkers = false
 	t.listTitle = ""
 	t.snapshot, t.ready, t.subscribing = proto.Snapshot{}, false, false
 	m.syncOwner(t)

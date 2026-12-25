@@ -159,7 +159,7 @@ func (m *Model) openToolSummary(t *tab) (string, bool) {
 	if p := &m.inspector; p.tabID == t.id && p.named == nil && p.itemID != "" && pending(p.itemID) {
 		return p.itemID, true
 	}
-	if t.needsLayout() || !t.expanded && len(t.folds) == 0 {
+	if t.dirty || !t.expanded && len(t.folds) == 0 {
 		return "", false
 	}
 	top, height := m.historyViewport(t)
@@ -298,7 +298,7 @@ func (m *Model) pollDeferred(now time.Time) tea.Cmd {
 		if id, ok := m.openToolSummary(t); ok {
 			return m.loadToolDetails(t, id)
 		}
-		if t.needsLayout() {
+		if t.dirty {
 			return nil
 		} // next UI tick uses the freshly rendered layout
 		target, ok := m.nearHistory(t)
@@ -349,12 +349,9 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 		if err != nil || p.Revision != d.revision || before != t.snapshot.ItemBase || p.ItemBase < 0 || p.ItemBase >= before || len(p.Items) != before-p.ItemBase {
 			return t.failHistoryTarget()
 		}
-		for i := range p.Items {
-			p.Items[i].Freeze()
-		}
 		t.snapshot.ItemBase = p.ItemBase
 		t.snapshot.Items = append(p.Items, t.snapshot.Items...)
-		t.joinGroups(t.snapshot.Items, len(p.Items))
+		t.joinGroups(t.snapshot.Items)
 	} else {
 		p, err := decode[proto.SessionItemChunk](raw)
 		i := d.index - t.snapshot.ItemBase
@@ -391,7 +388,6 @@ func (m *Model) historyReply(r request, t *tab, raw json.RawMessage) tea.Cmd {
 			// revision's card, but inspect the actual native payload.
 			item.Display = placeholder.Display
 		}
-		item.Freeze()
 		marker := markerID(d.index)
 		t.renameBlock(marker, item.ID)
 		t.renameGroup(marker, item.ID)

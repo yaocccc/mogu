@@ -52,37 +52,22 @@ func (s *Snapshot) Apply(p Patch) error {
 			return fmt.Errorf("%w: delta item mismatch", ErrResync)
 		}
 	}
-	hasPrefixDelta := false
-	for _, d := range p.Deltas {
-		if i := d.Index - s.ItemBase; i >= 0 && i < keep && (d.Text != "" || d.Thinking != "") {
-			hasPrefixDelta = true
-			break
-		}
-	}
 	if p.Meta != nil {
 		s.Meta = *p.Meta
 	}
 	cloned := false
 	if p.Items != nil {
-		if len(tail) == 0 && keep < len(s.Items) {
-			// Copy rather than clear: an earlier snapshot copy may still read the
-			// shared array, but keeping it would pin the removed payloads.
-			s.Items = append(make([]view.Item, 0, keep), s.Items[:keep]...)
-			cloned = true
-		} else if keep < len(s.Items) || (len(tail) > 0 && hasPrefixDelta) {
-			// Do not overwrite the tail (or delta targets in the prefix) of an
-			// earlier snapshot copy.
+		if len(tail) > 0 {
 			s.Items = append(s.Items[:keep:keep], tail...)
 			cloned = true
-		} else if len(tail) > 0 {
-			// Pure append cannot affect indices visible to earlier snapshot copies.
-			s.Items = append(s.Items, tail...)
-		}
-		for i := keep; i < len(s.Items); i++ {
-			s.Items[i].Freeze()
+		} else if keep < len(s.Items) {
+			// Copy rather than clear: an earlier snapshot copy may still read the
+			// shared array, while keeping it would pin the removed payloads.
+			s.Items = slices.Clone(s.Items[:keep])
+			cloned = true
 		}
 	}
-	if !cloned && hasPrefixDelta {
+	if !cloned && len(p.Deltas) > 0 {
 		s.Items = slices.Clone(s.Items)
 	}
 	for _, d := range p.Deltas {
