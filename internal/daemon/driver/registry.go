@@ -37,11 +37,21 @@ type Capabilities struct {
 	RemoteModelCatalog bool
 }
 
+// Identity describes presentation-only visual metadata for a backend or quota
+// source. Short is a compact terminal glyph or text; Logo is a trusted symbolic
+// asset reference for Web clients. They are independent concepts.
+type Identity struct {
+	Short, Logo string
+}
+
 // Instance identifies a configured adapter, not a native store or a model.
 // Label and model names need not be unique. An unavailable instance may still
 // expose safe read-only metadata. HealthReason must be safe to display.
 type Instance struct {
 	ID, Kind, Label string
+	Short           string
+	ShortConfigured bool
+	Logo            string
 	Capabilities    Capabilities
 	Health          Health
 	HealthReason    string

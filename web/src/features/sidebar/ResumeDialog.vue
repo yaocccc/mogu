@@ -5,14 +5,14 @@ import { Methods, type SessionSummary } from '@/protocol/types'
 import { computed, onUnmounted, watch, ref } from 'vue'
 import { disambiguateLabels, routeLabel } from '@/stores/routes'
 import { errorMessage } from '@/protocol/errors'
-import { daemon, initialLive } from '@/stores/daemon'
+import { backendIdentityOf, backendTooltipOf, daemon, initialLive, ownerBackendOf } from '@/stores/daemon'
 import { activeTab, openSession } from '@/stores/sessions'
 import { previews, previewKey } from '@/stores/modelPreviews'
 import { closeDrawer, openLayer, toast } from '@/stores/ui'
 import { knownSummaryTitle, oneLine, relativeTime } from '@/lib/format'
 import { t } from '@/lib/i18n'
 import { scrollThumb } from '@/lib/scroll'
-import { ActionMenu, ConfirmDialog, ListBox, Modal } from '@/ui'
+import { ActionMenu, BrandIcon, ConfirmDialog, ListBox, Modal, resolveBrandMark } from '@/ui'
 import { listStep } from '@/ui/keys'
 import { canDelete, clearArchive, rowTarget, sessionMenu } from './actions'
 import { keyOf, threadRows, type HistoryRow } from './history'
@@ -48,7 +48,7 @@ const scopes = computed(() => {
     }
   }
   for (const id of [...instances.value, ...sources.value, backend.value]) {
-    if (id && id !== 'mixed') entries.push([id, undefined])
+    if (id && id !== 'mixed') entries.push([id, backendIdentityOf(daemon.info, id)?.name])
   }
   const names = disambiguateLabels(entries)
   // One instance needs no filter; a selected one stays visible until reset.
@@ -218,12 +218,18 @@ async function restore(row: HistoryRow): Promise<boolean> {
 // ListBox rerenders its slots on cursor moves; derive actions only when their inputs change.
 const rowProps = computed(() => rows.value.map(row => {
   const target = rowTarget(row, archived.value)
+  const backendId = ownerBackendOf(row.summary)
+  const identity = backendIdentityOf(daemon.info, backendId)
+  const logo = identity?.logo && resolveBrandMark(identity.logo) ? identity.logo : ''
   return {
     title: target.title,
+    logo,
+    brandTooltip: logo ? backendTooltipOf(backendId, identity) : '',
     cwd: scope.value === 'current' && row.summary.cwd === props.cwd ? '' : oneLine(row.summary.cwd),
     entries: sessionMenu(target, archived.value ? () => restore(row) : undefined),
   }
 }))
+const hasRowBrand = computed(() => rowProps.value.some(r => !!r.logo))
 
 async function choose(row: HistoryRow) {
   if (archived.value && !await restore(row)) return
@@ -346,6 +352,14 @@ function scrolled(e: Event) {
         <template #default="{ item, index }">
           <div class="group flex items-center gap-2" :style="{ paddingLeft: item.depth * 12 + 'px' }">
             <span v-if="item.depth" class="text-dim">↳</span>
+            <span
+              v-if="hasRowBrand"
+              class="flex size-4 shrink-0 items-center justify-center text-muted"
+              :title="rowProps[index].brandTooltip || undefined"
+              data-testid="session-brand"
+            >
+              <BrandIcon v-if="rowProps[index].logo" :logo="rowProps[index].logo" :size="15" />
+            </span>
             <span v-if="item.state === 'waiting'" class="font-semibold text-warning">?</span>
             <span class="min-w-0 flex-1 truncate" :class="item.state === 'working' && 'mg-sweep'">{{ rowProps[index].title }} {{ availability(item.summary.availability) }}</span>
             <span v-if="rowProps[index].cwd" class="max-w-[35%] truncate text-meta text-muted" :title="rowProps[index].cwd">{{ rowProps[index].cwd }}</span>

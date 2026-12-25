@@ -122,7 +122,7 @@ export class ActiveCache {
       const at = activity(s) || times.get(logicalId) || this.time(logicalId)
       const title = knownSummaryTitle(s)
       rows.push({
-        logicalId, at, file: s.file || '', cwd: s.cwd || '', title, session: '', unread: false,
+        logicalId, at, source: s.source || undefined, file: s.file || '', cwd: s.cwd || '', title, session: '', unread: false,
         titlePending: !title && result.titlesPending,
       })
       times.set(logicalId, at)

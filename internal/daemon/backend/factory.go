@@ -42,6 +42,7 @@ type Factory struct {
 	CustomNames  bool
 	toolsEnabled func(driver.Driver) bool // optional per-instance opt-in
 	Kind, Name   string
+	Identity     driver.Identity
 	Implicit     bool
 	order        int // optional factory order for discovery and the numbered init menu
 	Detect       func() (bin string, found bool)

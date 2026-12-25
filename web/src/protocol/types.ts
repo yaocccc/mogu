@@ -288,6 +288,7 @@ export interface PluginFooterDetail {
 export interface PluginMeter {
   label: string
   short?: string
+  logo?: string
   /** 0–100. */
   percent: number
   /** '' (neutral), 'warning' or 'danger'. */
@@ -356,6 +357,13 @@ export interface ReloadResult {
   errors: string[]
 }
 
+/** Presentation-only visual identity metadata for one backend instance. */
+export interface BackendIdentity {
+  name?: string
+  short?: string
+  logo?: string
+}
+
 export interface DaemonInfo {
   features: string[]
   pluginCommands?: string[]
@@ -365,6 +373,8 @@ export interface DaemonInfo {
   pluginSidebar?: PluginCard[]
   /** the built-in quota footer; absent = none. */
   pluginFooter?: PluginFooter
+  /** presentation-only visual identity metadata keyed by backend instance ID. */
+  backends?: Record<string, BackendIdentity>
   version: string
   buildRevision?: string
   protocol: number
@@ -397,6 +407,7 @@ export interface SessionHandle {
 
 export interface SessionInfo extends SessionIdentity, SessionHandle {
   hidden?: boolean
+  backendId?: string
   activeThinking?: string
   activeRoute?: string
   bindingEpoch?: number
@@ -1030,6 +1041,7 @@ export interface PlanQuota {
   item?: string
   label: string
   short?: string
+  logo?: string
   remainingPercent?: number
   resetAt?: number
   /** Length of the quota window in minutes (10080 = weekly); absent when unknown. */

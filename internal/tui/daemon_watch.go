@@ -208,8 +208,10 @@ func (m *Model) receiveWatch(v watchMsg) tea.Cmd {
 		if s.watchOnly && s.local {
 			s.url = v.conn.URL()
 		}
-		// A previously visited host keeps its last foreground identity.
+		// A previously visited host keeps its last foreground process identity,
+		// while presentation metadata always reflects the latest handshake.
 		s.info.PluginSidebar, s.info.PluginFooter = v.info.PluginSidebar, v.info.PluginFooter
+		s.info.Backends = maps.Clone(v.info.Backends)
 	}
 	w.online, w.retry = true, 0
 	var page, titles tea.Cmd
@@ -389,7 +391,7 @@ func (m *Model) activateCard(list sideChoices, t *tab) tea.Cmd {
 		m.summaries = slices.DeleteFunc(m.summaries, func(card *tab) bool { return card == t })
 		loaded := newTab()
 		loaded.id, loaded.order, loaded.cachedID = t.id, t.order, t.cachedID
-		loaded.session, loaded.logicalID, loaded.file, loaded.cwd, loaded.explicit = t.session, t.logicalID, t.file, t.cwd, true
+		loaded.session, loaded.logicalID, loaded.file, loaded.cwd, loaded.source, loaded.explicit = t.session, t.logicalID, t.file, t.cwd, sessionOwnerBackend(t.summary.Source, t.summary.BackendID), true
 		*t = *loaded
 		m.tabs = append(m.tabs, t)
 		m.saveTab(t, 0)

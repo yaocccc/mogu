@@ -97,10 +97,10 @@ func TestAccountUsage(t *testing.T) {
 	require.NoError(t, err)
 	fiveHours, weekly, other, balance := 100.0, 32.5, 75.0, 9.25
 	want := []driver.PlanQuota{
-		{Provider: "openai-codex", Item: "codex.primary", Label: "Codex 5h", Short: "5h", WindowMinutes: 300, RemainingPercent: &fiveHours, ResetAt: 4000000000000},
-		{Provider: "openai-codex", Item: "codex.secondary", Label: "Codex 7d", Short: "7d", WindowMinutes: 10080, RemainingPercent: &weekly},
-		{Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Credits: &balance},
-		{Provider: "openai-codex", Item: "codex.z.primary", Label: "Codex Other 30m", Short: "30m", WindowMinutes: 30, RemainingPercent: &other},
+		{Provider: "openai-codex", Item: "codex.primary", Label: "Codex 5h", Short: "❯", Logo: "hex-knot", WindowMinutes: 300, RemainingPercent: &fiveHours, ResetAt: 4000000000000},
+		{Provider: "openai-codex", Item: "codex.secondary", Label: "Codex 7d", Short: "❯", Logo: "hex-knot", WindowMinutes: 10080, RemainingPercent: &weekly},
+		{Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Logo: "hex-knot", Credits: &balance},
+		{Provider: "openai-codex", Item: "codex.z.primary", Label: "Codex Other 30m", Short: "❯", Logo: "hex-knot", WindowMinutes: 30, RemainingPercent: &other},
 	}
 	require.That(t, reflect.DeepEqual(got, want), got)
 	r.config(t, `{"account/rateLimits/read":{"rateLimits":{"primary":{},"secondary":{"usedPercent":100},"credits":{"unlimited":true}}}}`)
@@ -130,8 +130,8 @@ func TestAccountUsageSparseBuckets(t *testing.T) {
 	// invalid window or an incomplete mirror must not hide valid entries.
 	const weekly = `{"limitId":null,"primary":{"usedPercent":15,"windowDurationMins":10080},"credits":{"hasCredits":false,"balance":"0"}}`
 	want := []driver.PlanQuota{
-		{Provider: accountProvider, Item: "codex.primary", Label: "Codex 7d", Short: "7d", WindowMinutes: 10080, RemainingPercent: new(85.0)},
-		{Provider: accountProvider, Item: "codex.credits", Label: "Codex credits", Credits: new(0.0)},
+		{Provider: accountProvider, Item: "codex.primary", Label: "Codex 7d", Short: "❯", Logo: "hex-knot", WindowMinutes: 10080, RemainingPercent: new(85.0)},
+		{Provider: accountProvider, Item: "codex.credits", Label: "Codex credits", Logo: "hex-knot", Credits: new(0.0)},
 	}
 	for _, buckets := range []string{
 		`{}`, `null`, `{"codex":null}`, `{"codex":{"primary":{"usedPercent":-1}}}`, `{"codex":` + weekly + `}`,

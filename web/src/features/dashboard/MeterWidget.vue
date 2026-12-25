@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { t } from '@/lib/i18n'
 import { quotaCountdown } from '@/lib/quota'
 import type { PluginMeterCard } from '@/protocol/types'
+import { BrandIcon, resolveBrandMark } from '@/ui'
 import PluginMeterPopover from '../plugins/PluginMeterPopover.vue'
 import { now } from './view'
 import WidgetCard from './WidgetCard.vue'
@@ -12,6 +13,7 @@ const title = computed(() => t(props.card.title, props.card.titleZh || props.car
 const mode = computed(() => props.card.popover === 'hover' || props.card.popover === 'click' ? props.card.popover : 'none')
 const meters = computed(() => props.card.meters.map(m => ({
   ...m,
+  trustedLogo: typeof m.logo === 'string' && resolveBrandMark(m.logo) ? m.logo : '',
   reset: quotaCountdown(m.resetAt, now.value),
 })))
 </script>
@@ -21,7 +23,8 @@ const meters = computed(() => props.card.meters.map(m => ({
     <PluginMeterPopover :title="title" :meters="card.meters" :details="card.details" :mode="mode" :now="now">
       <component :is="mode === 'none' ? 'ul' : 'span'" class="block" :class="card.variant === 'compact' ? 'space-y-1' : 'space-y-2.5'">
         <component :is="mode === 'none' ? 'li' : 'span'" v-for="(p, i) in meters" :key="i + p.label" class="block min-w-0">
-          <span class="flex min-w-0 items-baseline gap-2">
+          <span class="flex min-w-0 items-center gap-2">
+            <BrandIcon v-if="p.trustedLogo" :logo="p.trustedLogo" :size="14" class="text-muted" />
             <span class="min-w-0 flex-1 truncate text-fg" :title="p.label">{{ p.label }}</span>
             <span class="shrink-0 font-medium tabular-nums" :class="p.tone === 'danger' ? 'text-danger' : p.tone === 'warning' ? 'text-warning' : 'text-fg'">{{ Math.round(p.percent) }}%</span>
             <span v-if="p.reset" class="w-12 shrink-0 text-right text-[12px] tabular-nums text-dim" :title="t('Resets in', '重置倒计时')">{{ p.reset }}</span>

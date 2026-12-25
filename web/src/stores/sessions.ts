@@ -15,7 +15,7 @@ import { localId } from '@/lib/id'
 import { remember } from '@/lib/recent'
 import { tryWriteJSON } from '@/lib/storage'
 import { call, connection, isOpen, onEvent, onLeave, onReady, onReset } from './connection'
-import { daemon, initialLive, liveByLogicalId, liveSession, pluginCommands, wasPluginCommand } from './daemon'
+import { daemon, initialLive, liveByLogicalId, liveSession, ownerBackendOf, pluginCommands, wasPluginCommand } from './daemon'
 import { loadPref, prefKey } from './prefs'
 import { decodeViews, hasDraft, mergeSavedViews, newestDrafts, projectSavedDraft, type SavedDraft, type SavedViews, type Staged } from './sessionViews'
 export { MAX_SAVED_DRAFTS, type Staged } from './sessionViews'
@@ -84,6 +84,8 @@ export interface Tab {
   /** True while the in-flight pending input carries an explicit handoff context. */
   pendingHandoff?: boolean
   logicalId?: string
+  /** Owning backend instance ID retained for parked/opening views. */
+  source?: string
   // Last unresolved client request, persisted before its first write.
   receipt?: OperationStatus
   /** In-memory summary for a parked tab in another project. */
@@ -537,7 +539,8 @@ export function openHandoffDraft(init: {
   return tab
 }
 
-export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'session' | 'file' | 'cwd'>> {
+export interface OpenTarget extends Partial<Pick<Tab, 'logicalId' | 'source' | 'session' | 'file' | 'cwd'>> {
+  backendId?: string
   modified?: number
   workingStartedAt?: number
 }
@@ -561,7 +564,7 @@ export function openSession(target: OpenTarget, background = false): Tab | null 
   }
   if (!target.session && !target.logicalId && !target.file) return null
   const tab = addTab({
-    logicalId: target.logicalId, at: activity(target), session: target.session ?? '', file: target.file ?? '', cwd: target.cwd ?? '', phase: 'opening',
+    logicalId: target.logicalId, source: ownerBackendOf(target) || undefined, at: activity(target), session: target.session ?? '', file: target.file ?? '', cwd: target.cwd ?? '', phase: 'opening',
     importingFile: !target.session && !target.logicalId,
   }, takeSaved(stash.drafts, identity(target)))
   if (background) follow(tab)
@@ -584,6 +587,7 @@ function identify(tab: Tab, logicalId: string) {
     tab.staged = { ...parked.staged, ...tab.staged }
 
     tab.file ||= parked.file
+    tab.source ||= parked.source
     tab.listTitle ||= parked.listTitle
     const from = sessions.active.indexOf(tab.id)
     if (from >= 0 && sessions.active.includes(parked.id)) sessions.active.splice(from, 1)
@@ -728,9 +732,10 @@ function syncActive(hidden: string[] = []) {
 
 function addParked(row: ParkedRow) {
   const tab = (row.logicalId && tabByLogicalId(row.logicalId)) || addTab({
-    logicalId: row.logicalId, file: row.file, cwd: row.cwd, phase: 'parked',
+    logicalId: row.logicalId, source: row.source, file: row.file, cwd: row.cwd, phase: 'parked',
     unread: row.unread,
   }, takeSaved(stash.drafts, identity(row)))
+  if (row.source && !tab.source) tab.source = row.source
   follow(tab)
   return tab
 }
@@ -771,7 +776,8 @@ export function parkActive(info: DaemonInfo): ParkedList {
     const title = knownTabTitle(tab)
     const { logicalId, summary, session } = tab
     const row = {
-      logicalId, session: summary?.session || session, file: meta?.file || tab.file,
+      logicalId, source: ownerBackendOf(meta) || ownerBackendOf(live) || ownerBackendOf(summary) || tab.source || undefined,
+      session: summary?.session || session, file: meta?.file || tab.file,
       at: tabTime(tab), live: !identity(tab) ? live ?? summary : undefined,
       cwd: meta?.cwd || tab.cwd, title, unread: tab.unread,
       titlePending: !title && !live && !summary && !session && !!logicalId && rt(tab).pendingTitleId === logicalId,
@@ -1695,7 +1701,7 @@ function restore(info: DaemonInfo): void {
         // Reopen saved identities, never a stale background handle. A
         // handle-only session is usable only in this same daemon process.
         const tab = addTab({
-          logicalId: row.logicalId, file: row.file, cwd: row.cwd,
+          logicalId: row.logicalId, source: row.source, file: row.file, cwd: row.cwd,
           session: viewed && !identity(row) ? row.session : '', phase: 'parked',
           summary: viewed ? undefined : row.live,
           listTitle: row.title || undefined, unread: row.unread, at: row.at,

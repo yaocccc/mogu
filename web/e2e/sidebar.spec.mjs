@@ -215,14 +215,20 @@ test('projects, RECENTS threads and the working sweep', async t => {
   assert.equal(await child.getAttribute('data-depth'), '1')
   await shot(page, 'sidebar-desktop-fork')
 
-  // Section headings, active rows and root session titles share one inset.
+  // Section headings and row leading icons share one inset; active and root session titles share one column.
   const column = await textLeft(page, '[data-testid="history-row"][data-depth="0"] [data-testid="history-title"]')
   const [recentLeft] = await textLeft(page, '[data-testid="recent-label"]')
   const [activeLeft] = await textLeft(page, '[data-testid="active-label"]')
   assert.equal(activeLeft, recentLeft)
-  assert.ok((await textLeft(page, '[data-testid="active-title"]')).every(x => x === activeLeft))
+  const activeBrands = await page.locator('[data-testid="active-row"] [data-testid="session-brand"]').evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().left)))
+  const rootBrands = await page.locator('[data-testid="history-row"][data-depth="0"] [data-testid="session-brand"]').evaluateAll(els => els.map(e => Math.round(e.getBoundingClientRect().left)))
+  assert.ok(activeBrands.length > 0 && activeBrands.every(x => x === activeLeft), 'active brand aligned with Active: ' + activeBrands)
+  assert.ok(rootBrands.length > 0 && rootBrands.every(x => x === recentLeft), 'root brand aligned with Recent: ' + rootBrands)
+  const activeTitles = await textLeft(page, '[data-testid="active-title"]')
   assert.ok(column.length > 0, 'a root session is present')
-  for (const left of column) assert.equal(left, recentLeft, 'root title aligned with Recent')
+  assert.ok(column[0] > recentLeft, 'root title offset past brand icon')
+  assert.ok(activeTitles.every(x => x === column[0]), 'active titles aligned with root history titles')
+  for (const left of column) assert.equal(left, column[0], 'root titles share one column')
   // Children are indented under their parent.
   const [childLeft] = await textLeft(page, '[data-testid="history-row"][data-depth="1"] [data-testid="history-title"]')
   assert.ok(childLeft > column[0] + 8, 'child indented: ' + childLeft)

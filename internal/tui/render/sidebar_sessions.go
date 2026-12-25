@@ -199,7 +199,7 @@ func navRow(width int, home, selected, hovered bool, theme config.Theme, draft b
 }
 
 // Status never shifts a history title.
-func (c sessionColors) historyRow(name string, width int, meta SidebarHistoryMeta, frame int) string {
+func (c sessionColors) historyRow(name string, width int, meta SidebarHistoryMeta, frame int, shortCols ...int) string {
 	prefix := threads.Prefix(meta.Depth)
 	indent := strings.Repeat(" ", min(2, max(0, width)))
 	room := width - len(indent)
@@ -213,6 +213,19 @@ func (c sessionColors) historyRow(name string, width int, meta SidebarHistoryMet
 	}
 	indent += workbenchStyle(prefix, c.text, false)
 	room -= prefixWidth
+	shortCol := at(shortCols, 0)
+	if shortCol == 0 && meta.Short != "" {
+		shortCol = min(3, ansi.StringWidth(oneLine(meta.Short)))
+	}
+	if shortCol > 0 && room >= shortCol+1+6 {
+		short := fit(oneLine(meta.Short), shortCol)
+		pad := max(0, shortCol-ansi.StringWidth(short)) + 1
+		if short != "" {
+			indent += workbenchStyle(short, c.muted, false)
+		}
+		indent += strings.Repeat(" ", pad)
+		room -= shortCol + 1
+	}
 	if meta.Checkout != "" {
 		// Reserve at least half the remaining row for the title.
 		if label := fit(oneLine(meta.Checkout), room/2-1); label != "" {
@@ -295,6 +308,12 @@ func (v *sidebarView) sessionCards(sessions []SessionRow, width, height int) []s
 	count := min(len(sessions), height/SidebarSessionRows)
 	rows := make([]string, 0, count*SidebarSessionRows)
 	closeAt := ActiveSessionCloseStart(width, theme.Language)
+	shortCol := 0
+	for _, s := range sessions[:count] {
+		if w := ansi.StringWidth(oneLine(s.Short)); w > shortCol {
+			shortCol = min(3, w)
+		}
+	}
 	for _, s := range sessions[:count] {
 		state, unread, _ := strings.Cut(oneLine(s.Status), " ")
 		mark, color := c.sessionMarker(state)
@@ -311,6 +330,18 @@ func (v *sidebarView) sessionCards(sessions []SessionRow, width, height int) []s
 			suffix = " " + workbenchStyle(unread, color, false)
 			room -= n + 1
 		}
+		shortCell := ""
+		shortPad := 0
+		if shortCol > 0 && room >= shortCol+1+6 {
+			short := fit(oneLine(s.Short), shortCol)
+			pad := max(0, shortCol-ansi.StringWidth(short)) + 1
+			if short != "" {
+				shortCell = workbenchStyle(short, c.muted, false)
+			}
+			shortCell += strings.Repeat(" ", pad)
+			shortPad = shortCol + 1
+			room -= shortPad
+		}
 		title := fit(oneLine(s.Name), room)
 		switch state {
 		case ">_", "working", "running":
@@ -318,14 +349,18 @@ func (v *sidebarView) sessionCards(sessions []SessionRow, width, height int) []s
 		default:
 			title = workbenchStyle(title, c.text, false)
 		}
-		line := marker + space + title + suffix
+		line := marker + space + shortCell + title + suffix
 		if showClose {
-			line += strings.Repeat(" ", closeAt-ansi.StringWidth(line)) + workbenchStyle(sessionCloseLabel(theme.Language), c.muted, false)
+			line += strings.Repeat(" ", max(0, closeAt-ansi.StringWidth(line))) + workbenchStyle(sessionCloseLabel(theme.Language), c.muted, false)
 		}
 		rows = append(rows, cardHighlight(line, width, s.Selected, s.Hovered, theme))
 
 		// Align the project under the title and the time under the close action.
 		gutter, indent := cardGutter(width, s.Selected && mark != "?", accent)
+		if shortPad > 0 && width-indent-shortPad >= 8 {
+			gutter += strings.Repeat(" ", shortPad)
+			indent += shortPad
+		}
 		room = width - indent
 		elapsed := s.Elapsed
 		if len(elapsed)+ActiveSessionRightPadding > room {
@@ -337,7 +372,7 @@ func (v *sidebarView) sessionCards(sessions []SessionRow, width, height int) []s
 		detail := cardDetail(oneLine(s.Host), oneLine(s.Project), oneLine(s.Backend), room)
 		if elapsed != "" {
 			elapsed += strings.Repeat(" ", ActiveSessionRightPadding)
-			detail += strings.Repeat(" ", width-indent-ansi.StringWidth(detail)-len(elapsed)) + elapsed
+			detail += strings.Repeat(" ", max(0, width-indent-ansi.StringWidth(detail)-len(elapsed))) + elapsed
 		}
 		rows = append(rows, cardHighlight(gutter+workbenchStyle(detail, dim, false), width, s.Selected, s.Hovered, theme))
 	}

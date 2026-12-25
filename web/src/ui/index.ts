@@ -1,4 +1,6 @@
 export { default as ActionMenu, type MenuEntry } from './ActionMenu.vue'
+export { default as BrandIcon } from './BrandIcon.vue'
+export { resolveBrandMark } from './brandMarks'
 export { default as Button } from './Button.vue'
 export { default as ChoiceSetting } from './ChoiceSetting.vue'
 export { default as ConfirmDialog } from './ConfirmDialog.vue'

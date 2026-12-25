@@ -10,6 +10,7 @@ import (
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/tui/render"
 	"github.com/yaocccc/mogu/internal/tui/threads"
+	"github.com/yaocccc/mogu/internal/view"
 )
 
 // The sidebar shows the project header, New session and Home,
@@ -36,7 +37,29 @@ type sideEntry struct {
 	depth   int
 	session string // running handle, if any
 	status  string // "working"/"input" while running and active, else ""
+	backend string // owning backend instance ID on this daemon
 	name    string
+}
+
+func sessionOwnerBackend(source, backendID string) string {
+	if source != "" && source != "mixed" {
+		return source
+	}
+	if backendID != "" && backendID != "mixed" {
+		return backendID
+	}
+	return ""
+}
+
+func (s *daemonScope) backendIdentity(id string) view.BackendIdentity {
+	if s == nil || id == "" || id == "mixed" {
+		return view.BackendIdentity{}
+	}
+	return s.info.Backends[id]
+}
+
+func (s *daemonScope) backendShort(id string) string {
+	return line(s.backendIdentity(id).Short)
 }
 
 // runningStatus maps a running session to the RECENTS icon state; idle
@@ -68,6 +91,9 @@ func (m *Model) sideEntries() []sideEntry {
 	attach := func(e *sideEntry, s proto.SessionInfo) {
 		e.session, e.status = s.Session, runningStatus(s)
 		e.sum.Modified = max(e.sum.Modified, s.Modified)
+		if e.backend == "" {
+			e.backend = sessionOwnerBackend(s.Source, s.BackendID)
+		}
 	}
 	for i, s := range ws.recent {
 		key := historyKey(s.LogicalID, s.File)
@@ -78,7 +104,7 @@ func (m *Model) sideEntries() []sideEntry {
 		if waiting >= 0 && i >= waiting {
 			continue
 		}
-		e := sideEntry{sum: s}
+		e := sideEntry{sum: s, backend: sessionOwnerBackend(s.Source, "")}
 		if r, ok := running[key]; ok {
 			attach(&e, r)
 		}
@@ -93,7 +119,7 @@ func (m *Model) sideEntries() []sideEntry {
 		if key != "" {
 			seen[key] = true
 		}
-		e := sideEntry{sum: proto.SessionSummary{NativeDelete: s.NativeDelete, DeleteAll: s.DeleteAll, LogicalID: s.LogicalID, ParentLogicalID: s.ParentLogicalID, File: s.File, NativeID: s.NativeID, Name: s.Name, Cwd: s.Cwd, ProjectCwd: s.ProjectCwd, Modified: s.Modified}}
+		e := sideEntry{sum: proto.SessionSummary{NativeDelete: s.NativeDelete, DeleteAll: s.DeleteAll, LogicalID: s.LogicalID, ParentLogicalID: s.ParentLogicalID, File: s.File, NativeID: s.NativeID, Name: s.Name, Cwd: s.Cwd, ProjectCwd: s.ProjectCwd, Modified: s.Modified}, backend: sessionOwnerBackend(s.Source, s.BackendID)}
 		if s.Title != "New session" {
 			e.sum.FirstMessage = s.Title
 		}
@@ -247,7 +273,7 @@ func (m *Model) selectActive(s sideChoices, i int) tea.Cmd {
 	if t != nil {
 		return m.activateCard(s, t)
 	}
-	return m.openRecent(recentTarget{logicalID: r.LogicalID, file: r.File, session: r.Session, cwd: r.Cwd})
+	return m.openRecent(recentTarget{logicalID: r.LogicalID, file: r.File, session: r.Session, cwd: r.Cwd, source: sessionOwnerBackend(r.Source, r.BackendID)})
 }
 
 func (e sideEntry) key() string { return cmp.Or(historyKey(e.sum.LogicalID, e.sum.File), e.session) }
@@ -317,7 +343,7 @@ func (m *Model) selectEntry(e sideEntry) tea.Cmd {
 			return m.selectEntry(e)
 		})
 	}
-	return m.openRecent(recentTarget{logicalID: e.sum.LogicalID, file: e.sum.File, session: e.session, cwd: e.sum.Cwd})
+	return m.openRecent(recentTarget{logicalID: e.sum.LogicalID, file: e.sum.File, session: e.session, cwd: e.sum.Cwd, source: e.backend})
 }
 
 func (m *Model) editRecent(e sideEntry, action func(target) tea.Cmd) tea.Cmd {
@@ -464,9 +490,12 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.PluginScroll = m.side.pluginOffset
 		_, ctx.Usage = m.footerMeters()
 		if f := m.pluginFooter(); f != nil {
-			if f.Variant == "minimal" && len(ctx.Usage) > 1 {
-				ctx.Usage[0].More = len(ctx.Usage) - 1
-				ctx.Usage = ctx.Usage[:1]
+			if f.Variant == "minimal" && len(ctx.Usage) > 0 {
+				if len(ctx.Usage) > 1 {
+					ctx.Usage[0].More = len(ctx.Usage) - 1
+					ctx.Usage = ctx.Usage[:1]
+				}
+				ctx.Usage[0].Short = ""
 			}
 			ctx.UsageMore = f.Popover != "none" && len(m.footerDetails()) > 0
 		}
@@ -496,11 +525,12 @@ func (m *Model) sidebarContext(h int) (render.SidebarContext, sideChoices) {
 		ctx.History[i] = e.name
 		label := checkoutLabel(ws.cwd, e.sum.Cwd)
 		age := recentAge(now, e.sum.Modified)
-		if e.depth != 0 || e.status != "" || age != "" || label != "" {
+		short := ws.backendShort(e.backend)
+		if e.depth != 0 || e.status != "" || age != "" || label != "" || short != "" {
 			if ctx.HistoryMeta == nil {
 				ctx.HistoryMeta = make([]render.SidebarHistoryMeta, len(entries))
 			}
-			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Age: age, Status: e.status, Checkout: label}
+			ctx.HistoryMeta[i] = render.SidebarHistoryMeta{Depth: e.depth, Short: short, Age: age, Status: e.status, Checkout: label}
 		}
 	}
 	_, inner := m.sideContent()
@@ -566,25 +596,47 @@ func (m *Model) pointerInteractive() bool {
 	return !m.hasOverlay() && !m.sideFocus && !m.resize.dragging
 }
 
-// Prefer the session's current writer over the selection for the next send.
+// Resolve the session's owning backend instance, never from the current model provider.
 func (m *Model) cardBackend(t *tab) string {
 	meta := t.snapshot.Meta
+	if b := sessionOwnerBackend(meta.Source, meta.BackendID); b != "" {
+		return b
+	}
+	if t.summary != nil {
+		if b := sessionOwnerBackend(t.summary.Source, t.summary.BackendID); b != "" {
+			return b
+		}
+	}
+	if b := sessionOwnerBackend(t.source, ""); b != "" {
+		return b
+	}
+	for i := range m.running {
+		r := &m.running[i]
+		if (t.logicalID != "" && r.LogicalID == t.logicalID) || (t.session != "" && r.Session == t.session) {
+			if b := sessionOwnerBackend(r.Source, r.BackendID); b != "" {
+				return b
+			}
+		}
+	}
 	if meta.ActiveRoute != "" {
 		if r, ok := routeByID(m.catalogRows(t), meta.ActiveRoute); ok {
 			return r.BackendID
 		}
 	}
-	if meta.Source != "" && meta.Source != "mixed" {
-		return meta.Source
+	if t.logicalID == "" && t.file == "" && t.session == "" {
+		r, _ := m.nextRoute(t)
+		return r.BackendID
 	}
-	r, _ := m.nextRoute(t)
-	return r.BackendID
+	return ""
 }
 
 // Keep the wire identity for grouping, even when two labels are the same.
 func (m *Model) cardBackendLabel(t *tab, id string) string {
 	if id == "" {
 		return ""
+	}
+	if name := line(m.daemonScope.backendIdentity(id).Name); name != "" {
+		return name
 	}
 	for _, route := range m.catalogRows(t) {
 		if route.BackendID == id {
@@ -668,7 +720,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 		t, r := s.activeAt(i)
 		if r != nil {
 			title = cmp.Or(line(liveTitle(*r)), m.tr("Untitled session", "未命名会话"))
-			backend, status, cwd, host = r.Source, runningStatus(*r), r.Cwd, names[m.daemonKey()]
+			backend, status, cwd, host = sessionOwnerBackend(r.Source, r.BackendID), runningStatus(*r), r.Cwd, names[m.daemonKey()]
 			label = m.cardBackendLabel(s.open[i], backend)
 			if r.WorkingStartedAt > 0 {
 				started = time.UnixMilli(r.WorkingStartedAt)
@@ -677,7 +729,7 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 			scope = s.remote[t]
 			card := scope.cards[t]
 			title, backend, status = card.title, card.backend, card.status
-			label = cmp.Or(card.backendLabel, line(backend))
+			label = cmp.Or(card.backendLabel, line(scope.backendIdentity(backend).Name), line(backend))
 			cwd, started, skew = t.cwd, card.started, scope.skew
 			host = names[scope.key]
 			if w := m.watches[scope.key]; w != nil && (w.refused || w.incompatible || w.retry > 0) {
@@ -689,11 +741,12 @@ func (m *Model) sessionRows(s sideChoices, layout render.SidebarLayout) []render
 			cwd, started, host = t.cwd, t.runStarted(), names[m.daemonKey()]
 		}
 		project := scope.cardProject(s.open[i], cwd)
+		short := scope.backendShort(backend)
 		if backend != "" {
 			backends[backend] = true
 		}
 		rows[i] = render.SessionRow{
-			Name: title, Host: host, Project: project, Backend: label, Status: status,
+			Name: title, Short: short, Host: host, Project: project, Backend: label, Status: status,
 			Selected: t != nil && t == m.cur && !m.showDashboard(t), Hovered: i == hovered || i == focused,
 		}
 		if (status == "working" || status == "input") && !started.IsZero() {

@@ -21,14 +21,15 @@ import (
 const SidebarHistoryRows = 1
 
 type SessionRow struct {
-	Name, Status      string
-	Host, Project     string // Host: the daemon, shown before the project
-	Elapsed, Backend  string
-	Selected, Hovered bool
+	Name, Short, Status string
+	Host, Project       string // Host: the daemon, shown before the project
+	Elapsed, Backend    string
+	Selected, Hovered   bool
 }
 
 type SidebarHistoryMeta struct {
 	Depth    int
+	Short    string
 	Age      string
 	Checkout string
 	Status   string // Working titles sweep with Frame; input shows a question mark.
@@ -371,6 +372,13 @@ func (v *sidebarView) history() {
 
 	historyRows := v.layout.HistoryCount * SidebarHistoryRows
 	l := v.layout
+	shortCol := 0
+	for row := 0; row < historyRows; row++ {
+		i := v.layout.HistoryOffset + row/SidebarHistoryRows
+		if w := ansi.StringWidth(oneLine(at(v.ctx.HistoryMeta, i).Short)); w > shortCol {
+			shortCol = min(3, w)
+		}
+	}
 	for row := 0; row < historyRows; row++ {
 		i := v.layout.HistoryOffset + row/SidebarHistoryRows
 		hovered := v.ctx.HistoryHovered == i+1
@@ -382,7 +390,7 @@ func (v *sidebarView) history() {
 		} else {
 			age = ""
 		}
-		line := v.colors.historyRow(v.ctx.History[i], room, meta, v.ctx.Frame)
+		line := v.colors.historyRow(v.ctx.History[i], room, meta, v.ctx.Frame, shortCol)
 		if age != "" {
 			line += strings.Repeat(" ", max(1, room+1-ansi.StringWidth(line))) + paint(age, v.theme.Dim)
 		}

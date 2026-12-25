@@ -2,7 +2,7 @@ import { shallowReactive } from 'vue'
 import { knownSummaryTitle } from '@/lib/format'
 import { activity, lookupActive, type ActiveCache, type ActiveLookup } from './activeCache'
 import { Phases, Statuses, type DaemonInfo, type ProjectRef, type SessionInfo } from '@/protocol/types'
-import { sameDaemonInstance } from './daemon'
+import { ownerBackendOf, sameDaemonInstance } from './daemon'
 import { identity } from './routes'
 import type { DaemonStatus } from './daemons'
 
@@ -11,6 +11,7 @@ export interface ParkedRow {
   at?: number
   live?: SessionInfo
   logicalId?: string
+  source?: string
   session: string
   file: string
   cwd: string
@@ -61,7 +62,10 @@ export function closeParked(list: ParkedList, row: ParkedRow) {
 }
 
 export function checkInstance(list: ParkedList, info: DaemonInfo) {
-  if (sameDaemonInstance(info, list.info)) return
+  if (sameDaemonInstance(info, list.info)) {
+    if (info.backends) list.info = { ...list.info, backends: info.backends }
+    return
+  }
   // Never resolve an old handle against a restarted daemon.
   list.info = info
   list.rows = list.rows.filter(identity).map(row => ({ ...row, session: '', status: undefined, live: undefined }))
@@ -99,7 +103,7 @@ export async function refreshParkedTitles(list: ParkedList, query: ActiveLookup,
     if (!row.titlePending || !row.logicalId || row.title || row.session) return row
     const summary = result.found.get(row.logicalId)
     const title = summary ? knownSummaryTitle(summary) : ''
-    return { ...row, title, titlePending: !title && (!result.complete || result.titlesPending) }
+    return { ...row, source: summary?.source || row.source, title, titlePending: !title && (!result.complete || result.titlesPending) }
   })
 }
 
@@ -118,6 +122,7 @@ export function updateParked(list: ParkedList, live: SessionInfo[], query: Activ
     if (s?.hidden || (!s && (!row || !identity(row)))) return
     rows.push({
       logicalId: s?.logicalId || row?.logicalId, file: s?.file || row?.file || '',
+      source: ownerBackendOf(s) || row?.source || undefined,
       session: s?.session || '', cwd: s?.cwd || row?.cwd || '',
       title: liveTitle(s) || row?.title || '', status: workStatus(s),
       titlePending: !s && row?.titlePending,

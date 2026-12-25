@@ -270,6 +270,8 @@ daemon 只在内存中保存队列正文。**确认原生后端接受前，保�
 
 可选的 `SessionInfo.workingStartedAt` 是当前这轮运行的开始时间（daemon 时钟的 Unix 毫秒）。它随 `sessions.live` 下发，客户端不订阅会话也能显示运行时长；请用 `daemon.info.now` 得到的时钟偏差校正。没有进行中的运行时不出现。daemon 不会为了推进时间而推送更新。
 
+可选的 `daemon.info.backends` 映射（`map[string]view.BackendIdentity`，按该 daemon 上的后端实例 ID 索引）发布仅供展示的视觉标识元数据（`name`、`short`、`logo`），不含凭据、存储根目录或原始配置；查找时务必限定在对应源 daemon 的 `daemon.info` 内。在原生历史尚未发布、尚未填充 `SessionInfo.source` 的运行中会话上，可选的 `SessionInfo.backendId` 标明所属后端实例，以便客户端无需按模型推断也不会误将其视为已保存会话。
+
 - 新建路由会话时，先把草稿保存在本地。首次发送时通过 `models.preview` 选择可用路由，按[路由提交](#路由提交)用 `creationId`、`cwd` 和 `routeId` 调用 `session.new`。
 - 打开历史时，用 `{"logicalId":"…"}` 调用 `session.open`。
 
@@ -533,7 +535,7 @@ daemon 在执行时根据已发布的快照解析命令或专用回调及其参�
 
 **读取和渲染底栏。** `daemon.info.pluginFooter` 是可选的 `view.PluginFooter`，固定在侧栏底部，不是正文卡片。`variant` 默认 `compact`，`minimal` 只概括首项百分比和其余项数；`popover` 默认 `hover`。
 
-- 单项指标为 `{"label","short"?,"percent","tone"?,"resetAt"?}`，底栏最多有 8 项。`percent` 的范围是 0–100，`tone` 为空、`"warning"` 或 `"danger"`。
+- 单项指标为 `{"label","short"?,"logo"?,"percent","tone"?,"resetAt"?}`，底栏最多有 8 项。`percent` 的范围是 0–100，`tone` 为空、`"warning"` 或 `"danger"`。可选的 `logo` 是可信的符号化展示资源引用（`[a-z0-9][a-z0-9-]{0,31}`，绝非原始 SVG 或 URL）；Web 客户端只解析本地内置图标，并按 `logo` → `short` → `label` 派生缩写回退，TUI 在紧凑模式中将 `short` 渲染在百分比之前（`minimal` 模式或极窄宽度下省略 `short`）。
 - 底栏和每张 Dashboard 仪表卡各自随快照携带最多 64 行 `details`（`view.PluginFooterDetail`），只在自己的弹层中列于指标之后，不在主视图显示，也不从另一处补齐。每行有单行 `label`（≤128 字节）和 `value`（≤64 字节），可选的行级 `tone`、`resetAt` 与指标相同。只有详情时，若 `popover` 不是 `none`，底栏显示不带百分比的中性入口。
 - 两处均支持 `popover`：`hover` 悬停预览，也可点击或点按固定；`click` 只在点击或点按时打开；`none` 无弹层。打开、固定、滚动和关闭均在本地完成，不调用插件或请求数据。
 - 中文界面优先使用 `titleZh`。指标颜色只看 `tone`；缺少 `short` 时由 `label` 派生。`resetAt` 为 Unix 毫秒，按 daemon 时钟计算重置时间。
@@ -604,7 +606,7 @@ daemon 按 `(instanceId, provider)` 分组轮询。例如，Pi 与原生 Codex �
 ### 其他功能与兼容性
 
 - **重载**。`daemon.reload` 不带参数：daemon 重读自己的 `mogud.json` 和已启用插件的源码，只应用 `plugins` 列表（含已启用插件的私有配置，即共享的 `plugins/config.json`）、`planUsage` 与 `handoff.maxBytes`。调用方不能指定路径、源码或配置。结果（`proto.ReloadResult`）列出当前运行的插件 ID（含保留旧版本的插件），并为每个加载失败的插件给出一条脱敏说明。`mogud.json` 无效时返回 `backend` 且不做任何改动；已有重载进行中时返回 `busy`。重载影响所有客户端（插件状态清空，随后照常发送 `plugins.*` 事件），客户端不应自动重试。本机 `SIGHUP` 效果相同。
-- **套餐额度**。`usage.plans` 返回所有后端实例的缓存额度（初始可能为空），并以幂等方式订阅本连接；之后的变化以整体替换的 `usage.changed` 只发给订阅者，直到 `usage.unsubscribe`（无参数）或断开连接。直接订阅独立于[套餐额度设置](#套餐额度设置)，不按已保存的开关过滤。没有直接订阅者时，只有内置采集会维持组的轮询。官方客户端不订阅。每条额度（`view.PlanQuota`）标明 `instanceId` 和 `provider`，并可带 `item`：该额度在其 provider 内的稳定键；不含凭据、用户名或账号标识。每个上报的窗口和每项点数余额都是独立条目，有各自的 `item`，不合并。可选的 `windowMinutes` 为后端报告的窗口长度（一周为 10080），未知时缺省；`credits` / `unlimitedCredits` 描述点数余额。
+- **套餐额度**。`usage.plans` 返回所有后端实例的缓存额度（初始可能为空），并以幂等方式订阅本连接；之后的变化以整体替换的 `usage.changed` 只发给订阅者，直到 `usage.unsubscribe`（无参数）或断开连接。直接订阅独立于[套餐额度设置](#套餐额度设置)，不按已保存的开关过滤。没有直接订阅者时，只有内置采集会维持组的轮询。官方客户端不订阅。每条额度（`view.PlanQuota`）标明 `instanceId` 和 `provider`，并可带 `item`：该额度在其 provider 内的稳定键；不含凭据、用户名或账号标识。可选的 `short` 与 `logo` 分别承载终端和 Web 的独立展示元数据。每个上报的窗口和每项点数余额都是独立条目，有各自的 `item`，不合并。可选的 `windowMinutes` 为后端报告的窗口长度（一周为 10080），未知时缺省；`credits` / `unlimitedCredits` 描述点数余额。
 - **账号**。`accounts.list`、`accounts.unsubscribe` 与 `accounts.changed` 用法相同。条目是按实例和提供方的公开登录元数据：`driver`、`type`（`oauth` 或 `api_key`）及可选 `username`。用户名或邮箱对所有订阅的客户端可见；密钥、令牌、账号 ID 和文件路径从不发送。
 - **daemon 主机辅助功能**还包括 `models.preview` 和 `fs.dirs`（目录补全）。
 - **Git 工作区**使用 `fs.git` 按目录查询，不需要会话。默认只返回轻量状态。请求 `withLines:true` 可获得 Dashboard 统计，同一目录的查询可共享两秒内的缓存。状态列表被截断时（`truncated:true`），改动文件数只是下限。仅当 `linesKnown:true` 时，才可把省略的增删行数按零处理。行数合计已暂存和未暂存的文本差异，排除未跟踪文件和子模块。

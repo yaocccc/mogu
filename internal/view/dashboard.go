@@ -70,6 +70,7 @@ type PluginFooterDetail struct {
 type PluginMeter struct {
 	Label   string  `json:"label"`
 	Short   string  `json:"short,omitempty"`
+	Logo    string  `json:"logo,omitempty"`
 	Percent float64 `json:"percent"`           // 0..100
 	Tone    string  `json:"tone,omitempty"`    // empty (neutral), warning, danger
 	ResetAt int64   `json:"resetAt,omitempty"` // optional countdown target, Unix ms

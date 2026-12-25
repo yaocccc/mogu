@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/brand"
 	"github.com/yaocccc/mogu/internal/daemon/backend/codex/rpc"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
@@ -167,7 +168,7 @@ func (s rateLimitSnapshot) balance() (*float64, bool) {
 }
 
 func (s rateLimitSnapshot) plans(id, item string) []driver.PlanQuota {
-	base := driver.PlanQuota{Provider: accountProvider, Label: "Codex"}
+	base := driver.PlanQuota{Provider: accountProvider, Label: "Codex", Logo: brand.LogoOpenAI}
 	for _, name := range []string{s.LimitName, s.LimitID, id} {
 		name = strings.TrimSpace(name)
 		if len(name) <= 64 && limitName.MatchString(name) && !sensitive.MatchString(name) {
@@ -183,7 +184,7 @@ func (s rateLimitSnapshot) plans(id, item string) []driver.PlanQuota {
 			continue
 		}
 		plan := base
-		plan.Short = "Cx"
+		plan.Short = brand.ShortOpenAI
 		plan.Item = item + []string{".primary", ".secondary"}[i]
 		remaining := 100 - *window.UsedPercent
 		plan.RemainingPercent = &remaining
@@ -192,8 +193,7 @@ func (s rateLimitSnapshot) plans(id, item string) []driver.PlanQuota {
 		}
 		if mins := window.WindowDurationMins; mins > 0 && mins <= 365*24*60 {
 			plan.WindowMinutes = mins
-			plan.Short = windowDuration(mins)
-			plan.Label += " " + plan.Short
+			plan.Label += " " + windowDuration(mins)
 		} else if s.Primary != nil && s.Secondary != nil {
 			plan.Label += []string{" primary", " secondary"}[i]
 		}

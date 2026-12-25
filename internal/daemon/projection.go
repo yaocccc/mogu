@@ -63,11 +63,15 @@ func (h *handle) meta() proto.SessionMeta {
 	}
 	sw, intents := h.routePresentation()
 	title, hasStableUser := h.sessionTitle()
+	var backendID string
+	if h.source == "" {
+		backendID = h.ownerInstance()
+	}
 	m := proto.SessionMeta{SwitchState: sw, Intents: intents,
 		PendingOperations: h.routes.pending, QueuedPreviews: h.routes.queue.previews(), QueuePaused: h.routes.paused,
 		SessionInfo: proto.SessionInfo{ActiveRoute: h.routes.active, ActiveThinking: h.routes.activeThinking, BindingEpoch: h.routes.epoch,
 			Session: h.id, NativeID: s.ID, File: h.file, Cwd: s.Cwd, ProjectCwd: h.projectCWD,
-			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, Availability: h.availability,
+			Hidden: h.hidden, LogicalID: h.logicalID, ParentLogicalID: h.parentID, Source: h.source, BackendID: backendID, Availability: h.availability,
 			Name: s.Name, Title: title, Phase: h.phase, Status: status,
 			Modified: h.modified, ReadOnly: !h.presentationWriterAvailable() || !h.ownerAvailable(), Error: h.failure,
 		},

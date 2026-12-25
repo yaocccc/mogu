@@ -5,6 +5,7 @@ import { pluginFooterOf } from '@/stores/daemon'
 import { language } from '@/lib/i18n'
 import { oneLine } from '@/lib/format'
 import { quotaShort } from '@/lib/quota'
+import { BrandIcon, resolveBrandMark } from '@/ui'
 import PluginMeterPopover from '../plugins/PluginMeterPopover.vue'
 import { RING_RADIUS, RING_SIZE, ringDash } from './history'
 
@@ -22,6 +23,7 @@ const meters = computed(() =>
   (footer.value?.meters ?? []).map((m) => ({
     label: oneLine(m.label),
     short: quotaShort({ label: m.label, short: typeof m.short === 'string' ? m.short : undefined }),
+    logo: typeof m.logo === 'string' && resolveBrandMark(m.logo) ? m.logo : undefined,
     percent: Math.min(100, Math.max(0, m.percent)),
     tone: (m.tone === 'danger' || m.tone === 'warning' ? m.tone : '') as 'danger' | 'warning' | '',
     resetAt: m.resetAt,
@@ -73,8 +75,16 @@ const c = RING_SIZE / 2
             data-testid="plugin-meter-value"
           />
         </svg>
-        <span class="relative max-w-[18px] overflow-hidden text-[9.5px] font-semibold leading-none tracking-tight" :class="colors[m.tone].label">{{
-          m.short.slice(0, 3)
+        <BrandIcon
+          v-if="m.logo"
+          :logo="m.logo"
+          :size="14"
+          class="relative"
+          :class="colors[m.tone].label"
+          data-testid="plugin-meter-logo"
+        />
+        <span v-else class="relative max-w-[18px] overflow-hidden text-[9.5px] font-semibold leading-none tracking-tight" :class="colors[m.tone].label">{{
+          Array.from(m.short).slice(0, 3).join('')
         }}</span>
       </span>
       <span

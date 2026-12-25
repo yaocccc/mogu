@@ -108,10 +108,10 @@ func TestUsagePerLoginFallback(t *testing.T) {
 	got := poll()
 	reset := time.Date(2096, 10, 2, 7, 6, 40, 0, time.UTC).UnixMilli()
 	want := []driver.PlanQuota{
-		{Provider: "openai-codex", Item: "codex", Label: "Codex", Short: "Cx", WindowMinutes: 10080, RemainingPercent: new(80.2), ResetAt: 4000000000000},
-		{Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Credits: new(5.0)},
-		{Provider: "anthropic", Item: "claude", Label: "Claude", Short: "Cl", WindowMinutes: 10080, RemainingPercent: new(70.0), ResetAt: reset},
-		{Provider: "anthropic", Item: "claude.model.opus", Label: "Opus", WindowMinutes: 10080, RemainingPercent: new(50.0), ResetAt: reset},
+		{Provider: "openai-codex", Item: "codex", Label: "Codex", Short: "❯", Logo: "hex-knot", WindowMinutes: 10080, RemainingPercent: new(80.2), ResetAt: 4000000000000},
+		{Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Logo: "hex-knot", Credits: new(5.0)},
+		{Provider: "anthropic", Item: "claude", Label: "Claude", Short: "✳", Logo: "starburst", WindowMinutes: 10080, RemainingPercent: new(70.0), ResetAt: reset},
+		{Provider: "anthropic", Item: "claude.model.opus", Label: "Opus", Short: "✳", Logo: "starburst", WindowMinutes: 10080, RemainingPercent: new(50.0), ResetAt: reset},
 	}
 	require.That(t, reflect.DeepEqual(got, want), "wrong provider order or display data")
 	offline = true
@@ -230,7 +230,7 @@ func TestPlanUsagePiCreditsOnly(t *testing.T) {
 		{LoggedIn: true, UnlimitedCredits: true},
 	} {
 		got := codexQuotas(s)
-		want := []driver.PlanQuota{{Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Credits: s.Credits, UnlimitedCredits: s.UnlimitedCredits}}
+		want := []driver.PlanQuota{{Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Logo: "hex-knot", Credits: s.Credits, UnlimitedCredits: s.UnlimitedCredits}}
 		require.That(t, reflect.DeepEqual(got, want), got)
 	}
 }

@@ -27,23 +27,23 @@ type tab struct {
 	cachedID     string
 	reminder     bool // transient question from a closed run
 	inlineDialog
-	logicalID, draftRoute, handoffBackend, creationID, creationState string
-	handoffDraft                                                     bool
-	unpublishedID                                                    string // logical session created here, before its source is published
-	pendingCreation                                                  *toast // latest unseen creation notice, shown once on activation
-	nextBackend, nextRouteID, nextThinking                           string // next choice in this tab, independent of shared snapshots
-	listTitle                                                        string // session-list fallback, scoped to this tab
-	epoch                                                            uint64
-	sendingOp                                                        string
-	operations                                                       map[string]proto.OperationStatus
-	latest                                                           map[string]proto.OperationStatus // ordered receipts, including terminal states
-	unsent                                                           map[string]echo                  // local only; discarded on native acceptance
-	uncertain                                                        map[string]echo                  // manual recovery only, separate from the active draft
-	id                                                               int                              // local, stable for the client's lifetime
-	session                                                          string                           // daemon handle; "" for a draft or while (re)opening
-	file                                                             string                           // session file; a lost handle is reopened by it
-	cwd                                                              string                           // execution directory
-	projectCwd                                                       string                           // owning project of a linked draft
+	logicalID, source, draftRoute, handoffBackend, creationID, creationState string
+	handoffDraft                                                             bool
+	unpublishedID                                                            string // logical session created here, before its source is published
+	pendingCreation                                                          *toast // latest unseen creation notice, shown once on activation
+	nextBackend, nextRouteID, nextThinking                                   string // next choice in this tab, independent of shared snapshots
+	listTitle                                                                string // session-list fallback, scoped to this tab
+	epoch                                                                    uint64
+	sendingOp                                                                string
+	operations                                                               map[string]proto.OperationStatus
+	latest                                                                   map[string]proto.OperationStatus // ordered receipts, including terminal states
+	unsent                                                                   map[string]echo                  // local only; discarded on native acceptance
+	uncertain                                                                map[string]echo                  // manual recovery only, separate from the active draft
+	id                                                                       int                              // local, stable for the client's lifetime
+	session                                                                  string                           // daemon handle; "" for a draft or while (re)opening
+	file                                                                     string                           // session file; a lost handle is reopened by it
+	cwd                                                                      string                           // execution directory
+	projectCwd                                                               string                           // owning project of a linked draft
 
 	explicit      bool // independent card (session, creation or recovered input)
 	slashInput    bool // temporary Home command editor, never the New composer

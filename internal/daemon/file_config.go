@@ -306,6 +306,11 @@ func decodeConfig(path string, data []byte) (FileConfig, error) {
 	if err := plugin.ValidateIDs(c.Plugins); err != nil {
 		return c, fmt.Errorf("%s: %w", path, err)
 	}
+	for n, b := range c.Backends {
+		if _, err := validateBackendShort(b.Short); err != nil {
+			return c, fmt.Errorf("%s: backends[%d].short: %w", path, n, err)
+		}
+	}
 	if _, err := notify.ParseProxy(c.PluginHTTPProxy); err != nil {
 		return c, fmt.Errorf("%s: pluginHttpProxy: %w", path, err)
 	}

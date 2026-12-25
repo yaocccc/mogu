@@ -51,7 +51,7 @@ func setupNativeQuota(t *testing.T, q *fakeQuota, interval time.Duration) (fixtu
 
 func codexQuotaFooter() *view.PluginFooter {
 	return &view.PluginFooter{Title: "QUOTA", Meters: []view.PluginMeter{
-		{Label: "Codex", Short: "Cx", Percent: 80.2, ResetAt: 4000000000000},
+		{Label: "Codex", Short: "❯", Logo: "hex-knot", Percent: 80.2, ResetAt: 4000000000000},
 	}, Details: []view.PluginFooterDetail{{Label: "Codex credits", Value: "82334"}}}
 }
 
@@ -163,7 +163,7 @@ func TestNativeQuotaOverWire(t *testing.T) {
 	want.Details[0].Value = "∞"
 	check(want)
 	q.set("chatgpt.com", 200, codexBody)
-	want.Meters = []view.PluginMeter{{Label: "Codex", Short: "Cx", Percent: 80.2, ResetAt: 4000000000000}}
+	want.Meters = []view.PluginMeter{{Label: "Codex", Short: "❯", Logo: "hex-knot", Percent: 80.2, ResetAt: 4000000000000}}
 	want.Details[0].Value = "82334"
 	check(want)
 	nextBoth(want)

@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/yaocccc/mogu/internal/daemon/backend/brand"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/quota/claude"
 	"github.com/yaocccc/mogu/internal/daemon/backend/pi/quota/codex"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
@@ -190,10 +191,10 @@ func codexQuotas(cx codex.Snapshot) []driver.PlanQuota {
 	// but don't invent a weekly window when only a credit balance was reported.
 	hasCredits := cx.Credits != nil || cx.UnlimitedCredits
 	if cx.RemainingPercent != nil || !hasCredits {
-		plans = append(plans, driver.PlanQuota{Provider: "openai-codex", Item: "codex", Label: "Codex", Short: "Cx", WindowMinutes: 7 * 24 * 60, RemainingPercent: cx.RemainingPercent, ResetAt: millis(cx.ResetAt)})
+		plans = append(plans, driver.PlanQuota{Provider: "openai-codex", Item: "codex", Label: "Codex", Short: brand.ShortOpenAI, Logo: brand.LogoOpenAI, WindowMinutes: 7 * 24 * 60, RemainingPercent: cx.RemainingPercent, ResetAt: millis(cx.ResetAt)})
 	}
 	if hasCredits {
-		plans = append(plans, driver.PlanQuota{Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Credits: cx.Credits, UnlimitedCredits: cx.UnlimitedCredits})
+		plans = append(plans, driver.PlanQuota{Provider: "openai-codex", Item: "codex.credits", Label: "Codex credits", Logo: brand.LogoOpenAI, Credits: cx.Credits, UnlimitedCredits: cx.UnlimitedCredits})
 	}
 	return plans
 }
@@ -202,7 +203,7 @@ func claudeQuotas(cl claude.Snapshot) []driver.PlanQuota {
 	if !cl.LoggedIn {
 		return nil
 	}
-	plans := []driver.PlanQuota{{Provider: "anthropic", Item: "claude", Label: "Claude", Short: "Cl", WindowMinutes: 7 * 24 * 60, RemainingPercent: cl.Weekly.RemainingPercent, ResetAt: millis(cl.Weekly.ResetAt)}}
+	plans := []driver.PlanQuota{{Provider: "anthropic", Item: "claude", Label: "Claude", Short: brand.ShortClaude, Logo: brand.LogoClaude, WindowMinutes: 7 * 24 * 60, RemainingPercent: cl.Weekly.RemainingPercent, ResetAt: millis(cl.Weekly.ResetAt)}}
 	used := map[string]bool{"claude": true}
 	for _, w := range cl.Models {
 		base := "claude.model." + modelSlug(w.Name)
@@ -211,7 +212,7 @@ func claudeQuotas(cl claude.Snapshot) []driver.PlanQuota {
 			item = base + "-" + strconv.Itoa(n)
 		}
 		used[item] = true
-		plans = append(plans, driver.PlanQuota{Provider: "anthropic", Item: item, Label: printable(w.Name), WindowMinutes: 7 * 24 * 60, RemainingPercent: w.RemainingPercent, ResetAt: millis(w.ResetAt)})
+		plans = append(plans, driver.PlanQuota{Provider: "anthropic", Item: item, Label: printable(w.Name), Short: brand.ShortClaude, Logo: brand.LogoClaude, WindowMinutes: 7 * 24 * 60, RemainingPercent: w.RemainingPercent, ResetAt: millis(w.ResetAt)})
 	}
 	return plans
 }
