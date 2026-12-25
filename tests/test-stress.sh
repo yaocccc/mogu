@@ -34,15 +34,10 @@ sandbox go test -race -count=1 -timeout=600s \
 	-run '^TestDashboardLayoutNeverOverflows$' \
 	./internal/tui
 sandbox go test -race -count=1 -timeout=600s \
-	-run '^TestLiveMarkdownSplits$' \
-	./internal/tui/render
-sandbox go test -race -count=1 -timeout=600s \
 	-run '^(TestVerticalMoveMatchesBubblesWithoutClusters|TestVerticalMoveAlwaysLandsOnGraphemeBoundary|TestScrollGeometryMatchesTextarea)$' \
 	./internal/tui/input
 
 if [[ -d web/node_modules ]]; then
-	echo 'Stress: Web transcript benchmark (MOGU_BENCH=1)'
-	(cd web && MOGU_BENCH=1 npm test -- transcript-bench)
 	echo 'Stress: Web E2E heavy-history and full-archive suites (MOGU_STRESS=1)'
 	(cd web && MOGU_STRESS=1 MOGU_E2E_SHOTS=0 npm run e2e -- e2e/archive.spec.mjs e2e/transcript.spec.mjs)
 else

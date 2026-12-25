@@ -30,7 +30,7 @@ Mogu 采用「改动了什么，就验证什么」的统一策略，取消人工
 | 预览测试计划 | `make test PLAN=1`（可配 `BASE=main`） | 仅打印测试计划、所选检查与原因，不执行任何测试。 |
 | 定向调试 | `make test PKG=... [RUN=...] [RACE=1]` | 直接调用 [`tests/go-test.sh`](../tests/go-test.sh) 在隔离沙箱中运行指定 Go 包或用例；Web 可直接在 `web/` 跑单文件 Vitest 或 `e2e/*.spec.mjs`。 |
 | 全量验证兜底 | `make verify` | 执行 [`tests/verify.py`](../tests/verify.py) 全套门禁：`gofmt -l .`、在具备 >2 核且有 `taskset` 时并行重叠前置门禁（`go vet ./...`、`tests/check-docs.py`、`tests/test-infra.sh`、Web `npm test` → `npm run build`、`tests/first-run.sh`），以及拆分 CPU 并行执行的全量 `MOGU_E2E_SHOTS=0 npm run e2e` + 全量 Go `-race`。用于测试基础设施改动、发布前、主分支 `push` 与每日定时 CI。提交普通 PR 不强制本地执行。 |
-| 压力与复跑 | `make test-stress` | 执行 [`tests/test-stress.sh`](../tests/test-stress.sh)（开启 `MOGU_STRESS=1` 运行 Go 大突发/超大扫描/高密度布局 `-race` 用例及重型 Web E2E，并开启 `MOGU_BENCH=1` 运行 Web `transcript-bench`），或 `make test-stress PKG=... RUN=... REPEAT=10` 定向高频 `-race` 复跑。 |
+| 压力与复跑 | `make test-stress` | 执行 [`tests/test-stress.sh`](../tests/test-stress.sh)（开启 `MOGU_STRESS=1` 运行 Go 大突发/超大扫描/高密度布局 `-race` 用例及重型 Web E2E），或 `make test-stress PKG=... RUN=... REPEAT=10` 定向高频 `-race` 复跑。 |
 
 - **智能选择与保守兜底：**
   - **Go 用例级与依赖选择：** 仅修改 `*_test.go` 且不涉及共享辅助/初始化时，只运行对应顶层用例且不扩展反向依赖；修改大型包（`internal/daemon`、`internal/tui`、`internal/daemon/backend/codex`、`internal/daemon/backend/pi`）中的局部生产文件时，结合文件名族、符号引用与协议常量引用聚焦至受影响用例；核心共享文件、删除文件或包被整体删除时保守扩大至整包或全量 `./...`。任何 Go 改动均附带 `./internal/archtest`。
@@ -44,7 +44,7 @@ Mogu 采用「改动了什么，就验证什么」的统一策略，取消人工
 | `make dev` | 在临时沙箱中构建 `mogu` 与 `mogud`，用假后端 Pi 启动回环 daemon（终端下打开 TUI；非交互时执行 `mogud doctor` 和 `mogu --check`） |
 | `make test` | 默认执行 [`tests/test-changed.sh`](../tests/test-changed.sh) 按改动智能验证（支持 `PLAN=1`、`BASE`、`RACE`、`E2E`、`JOBS`）；指定 `PKG` 或 `RUN` 时直接通过 [`tests/go-test.sh`](../tests/go-test.sh) 跑定向 Go 测试 |
 | `make verify` | 执行 [`tests/verify.py`](../tests/verify.py) 全量门禁（含 `gofmt`、`go vet`、文档、测试设施自测、Web 单测与构建、`first-run`、全量 Go `-race` 与全量 E2E），忽略 `PKG`、`RUN`、`JOBS`、`RACE`、`BASE`、`E2E`、`PLAN`、`MOGU_E2E_JOBS` |
-| `make test-stress` | 执行 [`tests/test-stress.sh`](../tests/test-stress.sh)（`MOGU_STRESS=1`、`MOGU_BENCH=1`），或设 `REPEAT` 对指定范围做 `-race -count=REPEAT` 复跑 |
+| `make test-stress` | 执行 [`tests/test-stress.sh`](../tests/test-stress.sh)（`MOGU_STRESS=1`），或设 `REPEAT` 对指定范围做 `-race -count=REPEAT` 复跑 |
 
 | 变量 | 作用 |
 | --- | --- |
@@ -153,14 +153,14 @@ mogu_daemon_stop
 
 ## 基准测试与偶发故障排查
 
-在上述隔离 Bash 中固定迭代次数并通过 `bash tests/local-cpu.sh` 运行 Pi 流式微基准，在同一台机器上比较 `ns/op` 与 `B/op`：
+在上述隔离 Bash 中固定迭代次数并通过 `bash tests/local-cpu.sh` 运行流式基准测试，在同一台机器上比较 `ns/op` 与 `B/op`：
 
 ```bash
-bash tests/local-cpu.sh go test ./internal/daemon/backend/pi/session -run '^$' -bench '^BenchmarkStreamAppend$' -benchmem -benchtime=500x -count=5
-bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkPublishTailDelta$' -benchmem -benchtime=200x -count=5
+bash tests/local-cpu.sh go test ./internal/daemon/backend/pi/session -run '^$' -bench '^BenchmarkApplyStreamingHistory$' -benchmem -benchtime=200x -count=5
+bash tests/local-cpu.sh go test ./internal/tui/render -run '^$' -bench '^BenchmarkTranscriptStreaming$' -benchmem -benchtime=20x -count=5
 ```
 
-`BenchmarkStreamAppend` 在 256 KiB 的正文、思考或工具参数上分批追加；`BenchmarkPublishTailDelta` 在 100 条和 10,000 条历史上逐字符发布增量，不计网络与渲染开销。比较性能时需同步运行针对保留快照与补丁还原的 `-race` 测试。
+`BenchmarkApplyStreamingHistory` 测量 10 轮与 100 轮历史工具调用下的 Pi 实时投影更新；`BenchmarkTranscriptStreaming` 对比 50 轮与 100 轮对话下无缓存与缓存模式的 TUI 对话渲染。比较性能时需同步运行针对保留快照与补丁还原的 `-race` 测试。
 
 - **偶发故障排查：** 固定 `MOGU_CPUS`（如 `make verify MOGU_CPUS=8`）保持一致负载；用 `make test PKG=./internal/daemon JOBS=1` 排查分片与测试顺序敏感性；用 `make test-stress PKG=... RUN=... REPEAT=10` 做定向高频 `-race` 复跑。保留首次失败的日志与诊断目录（`MOGU_KEEP_E2E=1`），证据不足时如实标记未确认，切勿将复跑通过当作原失败已消失。
 

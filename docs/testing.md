@@ -30,7 +30,7 @@ Mogu follows one unified rule — **verify what changed** — replacing manual m
 | Preview test plan | `make test PLAN=1` (with optional `BASE=main`) | Prints the computed test plan, selected checks, and reasons without running tests. |
 | Targeted debugging | `make test PKG=... [RUN=...] [RACE=1]` | Delegates directly to [`tests/go-test.sh`](../tests/go-test.sh) in an isolated sandbox for specific Go packages or tests; for Web, run single Vitest files or `e2e/*.spec.mjs` directly under `web/`. |
 | Full safety net | `make verify` | Runs [`tests/verify.py`](../tests/verify.py) full gates: `gofmt -l .`, overlapping parallel pre-gates when >2 CPUs and `taskset` are available (`go vet ./...`, `tests/check-docs.py`, `tests/test-infra.sh`, Web `npm test` → `npm run build`, and `tests/first-run.sh`), plus parallel CPU-split full `MOGU_E2E_SHOTS=0 npm run e2e` + full Go `-race`. Used for test-infrastructure changes, releases, `main` pushes, and daily scheduled CI; not required locally for normal PRs. |
-| Stress & repeat | `make test-stress` | Runs [`tests/test-stress.sh`](../tests/test-stress.sh) (`MOGU_STRESS=1` Go large-burst/oversized-scan/dense-layout `-race` suites and heavy Web E2E, plus `MOGU_BENCH=1` Web `transcript-bench`), or `make test-stress PKG=... RUN=... REPEAT=10` for targeted `-race` repeats. |
+| Stress & repeat | `make test-stress` | Runs [`tests/test-stress.sh`](../tests/test-stress.sh) (`MOGU_STRESS=1` Go large-burst/oversized-scan/dense-layout `-race` suites and heavy Web E2E), or `make test-stress PKG=... RUN=... REPEAT=10` for targeted `-race` repeats. |
 
 - **Smart selection and conservative fallback:**
   - **Go case-level and dependency selection:** Test-only edits (`*_test.go`) without shared helpers or `init` run only their matching top-level tests with no reverse-dependency expansion. Localized production edits in large packages (`internal/daemon`, `internal/tui`, `internal/daemon/backend/codex`, `internal/daemon/backend/pi`) focus via filename families, symbol references, and protocol constant references; shared core files, deletions, or removed packages conservatively widen to whole-package or full `./...` runs. Every Go edit also runs `./internal/archtest`.
@@ -44,7 +44,7 @@ Mogu follows one unified rule — **verify what changed** — replacing manual m
 | `make dev` | Builds `mogu` and `mogud` into a temporary sandbox and starts a loopback daemon with simulated Pi (opens TUI in a terminal; otherwise runs `mogud doctor` and `mogu --check`) |
 | `make test` | Runs [`tests/test-changed.sh`](../tests/test-changed.sh) smart change-based verification by default (`PLAN=1`, `BASE`, `RACE`, `E2E`, `JOBS`); when `PKG` or `RUN` is set, delegates directly to [`tests/go-test.sh`](../tests/go-test.sh) for targeted Go tests |
 | `make verify` | Runs [`tests/verify.py`](../tests/verify.py) full verification gate (`gofmt`, `go vet`, docs, infra self-tests, Web unit+build, `first-run`, full Go `-race`, and full E2E); ignores `PKG`, `RUN`, `JOBS`, `RACE`, `BASE`, `E2E`, `PLAN`, `MOGU_E2E_JOBS` |
-| `make test-stress` | Runs [`tests/test-stress.sh`](../tests/test-stress.sh) (`MOGU_STRESS=1`, `MOGU_BENCH=1`), or targeted `-race -count=REPEAT` repeats when `REPEAT` is set |
+| `make test-stress` | Runs [`tests/test-stress.sh`](../tests/test-stress.sh) (`MOGU_STRESS=1`), or targeted `-race -count=REPEAT` repeats when `REPEAT` is set |
 
 | Variable | Effect |
 | --- | --- |
@@ -153,14 +153,14 @@ The following specialized integration scripts live outside `make verify`. Run th
 
 ## Benchmarks and flake triage
 
-Run the Pi streaming microbenchmarks inside the isolated Bash shell with fixed iteration counts and `bash tests/local-cpu.sh`, then compare `ns/op` and `B/op` on the same machine:
+Run streaming benchmarks inside the isolated Bash shell with fixed iteration counts and `bash tests/local-cpu.sh`, then compare `ns/op` and `B/op` on the same machine:
 
 ```bash
-bash tests/local-cpu.sh go test ./internal/daemon/backend/pi/session -run '^$' -bench '^BenchmarkStreamAppend$' -benchmem -benchtime=500x -count=5
-bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkPublishTailDelta$' -benchmem -benchtime=200x -count=5
+bash tests/local-cpu.sh go test ./internal/daemon/backend/pi/session -run '^$' -bench '^BenchmarkApplyStreamingHistory$' -benchmem -benchtime=200x -count=5
+bash tests/local-cpu.sh go test ./internal/tui/render -run '^$' -bench '^BenchmarkTranscriptStreaming$' -benchmem -benchtime=20x -count=5
 ```
 
-`BenchmarkStreamAppend` appends batches to 256 KiB of text, thinking, or tool arguments; `BenchmarkPublishTailDelta` publishes single-character deltas against 100 and 10,000 history items without network or rendering overhead. Pair performance checks with `-race` tests covering retained snapshots and patch reconstruction.
+`BenchmarkApplyStreamingHistory` measures live Pi projection updates over 10 and 100 recorded tool turns; `BenchmarkTranscriptStreaming` compares uncached and cached TUI transcript rendering across 50 and 100 turns. Pair performance checks with `-race` tests covering retained snapshots and patch reconstruction.
 
 - **Flake triage:** Fix `MOGU_CPUS` (e.g., `make verify MOGU_CPUS=8`) for reproducible load, run `make test PKG=./internal/daemon JOBS=1` to check order sensitivity, and use `make test-stress PKG=... RUN=... REPEAT=10` for targeted `-race` repeats. Keep the first failure's logs and diagnostics (`MOGU_KEEP_E2E=1`); mark unresolved issues as unconfirmed rather than treating a green rerun as a fix.
 
