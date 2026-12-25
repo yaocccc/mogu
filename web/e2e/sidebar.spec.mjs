@@ -683,8 +683,8 @@ test('dark theme and the phone drawer', async () => {
   await context.close()
 })
 
-// daemon.info.pluginFooter from quotaDisplay: weekly windows are rings,
-// balances only appear in the details. Neither requires a client subscription.
+// daemon.info.pluginFooter from quotaDisplay: weekly windows are vertical
+// equalizer bars, balances only appear in the details. Neither requires a client subscription.
 const quotaFooter = () => ({
   title: 'QUOTA',
   meters: [
@@ -900,7 +900,7 @@ test('without a daemon quota snapshot sidebar cards do not trigger a plan subscr
   await context.close()
 })
 
-test('a balance-only quota has its own details entry without a weekly ring', async t => {
+test('a balance-only quota has its own details entry without a quota bar', async t => {
   const quota = { title: 'QUOTA', meters: [], details: [{ label: 'Credits', value: '42' }] }
   const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'light', { quota })
   t.after(() => context.close())
@@ -913,6 +913,70 @@ test('a balance-only quota has its own details entry without a weekly ring', asy
   assert.match(await detail.getByTestId('plugin-footer-detail-row').innerText(), /Credits\s*42/)
   await page.keyboard.press('Escape')
   await detail.waitFor({ state: 'detached', timeout: 3000 })
+  assert.deepEqual(errors, [])
+})
+
+test('many quota sources fold overflow into +N and align percentage details with meters', async t => {
+  const now = Date.now()
+  const quota = {
+    title: 'QUOTA',
+    meters: [
+      { label: 'pi · Codex', percent: 0, tone: 'danger', resetAt: now + (24 + 8) * 3_600_000 },
+      { label: 'agy · Gemini Pro', percent: 14, tone: 'warning', resetAt: now + 2 * 3_600_000 },
+      { label: 'agy · Gemini 7d', percent: 93, resetAt: now + (3 * 24 + 13) * 3_600_000 },
+      { label: 'pool-4', percent: 73, resetAt: now + 5 * 86_400_000 },
+      { label: 'pool-5', percent: 100, resetAt: now + 7 * 86_400_000 },
+      { label: 'pool-6', percent: 68 },
+      { label: 'pool-7', percent: 45 },
+      { label: 'pool-8', percent: 84 },
+      { label: 'pool-9', percent: 96 },
+      { label: 'pool-10', percent: 32 },
+      { label: 'pool-11', percent: 78 },
+      { label: 'pool-12', percent: 55 },
+      { label: 'pool-13', percent: 90 },
+    ],
+    details: [
+      { label: 'codex · Codex 5h', value: '14%', tone: 'warning', resetAt: now + 2 * 3_600_000 },
+      { label: 'pi · Codex credits', value: '36.5k' },
+    ],
+  }
+  const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, 'light', { quota })
+  t.after(() => context.close())
+  const usage = page.getByTestId('plugin-footer')
+  await usage.waitFor({ timeout: 10000 })
+  const bars = usage.getByTestId('plugin-meter')
+  assert.equal(await bars.count(), 10)
+  assert.equal(await usage.getByTestId('plugin-meter-more').innerText(), '+3')
+  // 0% danger bar keeps a visible 2px red base alert cap.
+  const firstFill = await bars.first().getByTestId('plugin-meter-value').boundingBox()
+  assert.ok(firstFill && firstFill.height >= 1.5 && firstFill.height <= 3, '0% danger cap: ' + JSON.stringify(firstFill))
+  await checkSeparateQuota(page)
+  await clipShot(page, 'sidebar-usage-overflow-crop', 'sidebar-footer')
+  await usage.getByRole('button', { name: /^QUOTA:/ }).click()
+  const detail = page.getByRole('region', { name: 'QUOTA' })
+  await detail.waitFor({ timeout: 3000 })
+  const metrics = await detail.evaluate((el) => {
+    const meterRows = [...el.querySelectorAll('[data-testid="plugin-footer-meter-row"]')]
+    const detailRows = [...el.querySelectorAll('[data-testid="plugin-footer-detail-row"]')]
+    const tracks = [...el.querySelectorAll('.bg-meter-track')].map((t) => t.getBoundingClientRect())
+    return {
+      overflow: el.scrollWidth > el.clientWidth,
+      zeroHasFill: !!meterRows[0].querySelector('.bg-meter-track > span'),
+      percentDetailHasBar: !!detailRows[0].querySelector('.bg-meter-track > span'),
+      creditsDetailHasBar: !!detailRows[1].querySelector('.bg-meter-track'),
+      trackCount: tracks.length,
+      trackLefts: [...new Set(tracks.map((r) => Math.round(r.left)))],
+      trackWidths: [...new Set(tracks.map((r) => Math.round(r.width)))],
+    }
+  })
+  assert.equal(metrics.overflow, false, 'overflow popover stays inside viewport')
+  assert.equal(metrics.zeroHasFill, false, '0% horizontal popover bar stays an empty track')
+  assert.equal(metrics.percentDetailHasBar, true, 'percentage detail row renders inline bar')
+  assert.equal(metrics.creditsDetailHasBar, false, 'non-percentage credits row renders without a bar')
+  assert.equal(metrics.trackCount, 14, '13 meters + 1 percentage detail')
+  assert.equal(metrics.trackLefts.length, 1, 'all horizontal bars align in one column')
+  assert.equal(metrics.trackWidths.length, 1, 'all horizontal bars share one width')
+  await shot(page, 'sidebar-usage-overflow-detail')
   assert.deepEqual(errors, [])
 })
 
@@ -932,34 +996,41 @@ async function checkSeparateQuota(page) {
   assert.deepEqual(info.backgrounds, Array(4).fill('rgba(0, 0, 0, 0)'))
 }
 
-test('daemon quota rings and independent details on desktop and phone', async () => {
+test('daemon quota equalizer bars and compact detail popover on desktop and phone', async () => {
   for (const scheme of ['light', 'dark']) {
     const { context, page, errors } = await usagePage({ width: 1440, height: 900 }, scheme)
     const usage = page.getByTestId('plugin-footer')
     await usage.waitFor({ timeout: 10000 })
     const trigger = usage.getByRole('button', { name: /^QUOTA:/ })
-    const rings = trigger.getByTestId('plugin-meter')
-    assert.deepEqual(await rings.allInnerTexts(), ['Cx', 'Cl', 'Op'])
-    // One ring per plan, its short name inside it; no text outside the rings.
-    const inside = await rings.evaluateAll((els) =>
+    const bars = trigger.getByTestId('plugin-meter')
+    assert.equal(await bars.count(), 3)
+    // Equal-width vertical bars with bottom-aligned fill heights and no text inside.
+    const geometry = await bars.evaluateAll((els) =>
       els.map((e) => {
-        const r = e.getBoundingClientRect()
-        const l = e.querySelector('span').getBoundingClientRect()
-        return e.querySelectorAll('svg').length === 1 && l.left >= r.left && l.right <= r.right && l.top >= r.top && l.bottom <= r.bottom && r.width >= 26 && r.width <= 28
+        const track = e.getBoundingClientRect()
+        const fill = e.querySelector('[data-testid="plugin-meter-value"]')?.getBoundingClientRect()
+        return {
+          width: Math.round(track.width),
+          height: Math.round(track.height),
+          svg: e.querySelectorAll('svg').length,
+          fillHeight: fill ? fill.height : 0,
+          bottomDelta: fill ? Math.abs(track.bottom - fill.bottom) : 99,
+        }
       }),
     )
-    assert.deepEqual(inside, [true, true, true])
-    assert.equal((await trigger.innerText()).replace(/\s+/g, ''), 'CxClOp')
-    // The daemon is at the left of the footer, the rings and settings at its right.
+    assert.ok(geometry.every((g) => g.width === 4 && g.height === 16 && g.svg === 0 && g.bottomDelta <= 1), 'bar geometry: ' + JSON.stringify(geometry))
+    assert.ok(geometry[0].fillHeight > geometry[1].fillHeight && geometry[1].fillHeight > geometry[2].fillHeight, 'bar heights reflect percentages: ' + JSON.stringify(geometry))
+    assert.equal((await trigger.innerText()).trim(), '')
+    // The daemon is at the left of the footer, the bars and settings at its right.
     const order = await page.getByTestId('sidebar-footer').evaluate((f) =>
       ['daemon-info', 'plugin-footer', 'open-settings'].map((id) => f.querySelector('[data-testid="' + id + '"]').getBoundingClientRect().left),
     )
     assert.ok(order[0] < order[1] && order[1] < order[2], 'footer order: ' + order)
     await checkSeparateQuota(page)
-    await clipShot(page, 'sidebar-usage-rings-' + scheme + '-crop', 'sidebar-footer')
-    assert.deepEqual(await rings.evaluateAll((els) => els.map((e) => e.getAttribute('data-tone'))), ['ok', 'warning', 'danger'])
-    // The rings fit the sidebar on one row, aligned.
-    const boxes = await rings.evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ top: Math.round(r.top), right: r.right })))
+    await clipShot(page, 'sidebar-usage-bars-' + scheme + '-crop', 'sidebar-footer')
+    assert.deepEqual(await bars.evaluateAll((els) => els.map((e) => e.getAttribute('data-tone'))), ['ok', 'warning', 'danger'])
+    // The bars fit the sidebar on one row, aligned.
+    const boxes = await bars.evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => ({ top: Math.round(r.top), right: r.right })))
     const side = await page.getByTestId('sidebar').evaluate((e) => e.getBoundingClientRect().right)
     assert.equal(new Set(boxes.map((b) => b.top)).size, 1, 'one row')
     assert.ok(boxes.every((b) => b.right <= side), 'inside the sidebar')
@@ -969,7 +1040,7 @@ test('daemon quota rings and independent details on desktop and phone', async ()
     const headings = page.getByTestId('sidebar-list').getByRole('heading')
     assert.equal(await headings.count(), 3)
     assert.deepEqual(await headings.getByTestId(/-label$/).allTextContents(), ['Active', 'Recent', 'TODO'])
-    await shot(page, 'sidebar-usage-rings-' + scheme)
+    await shot(page, 'sidebar-usage-bars-' + scheme)
     const detail = page.getByRole('region', { name: 'QUOTA' })
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false')
     await trigger.click()
@@ -980,9 +1051,25 @@ test('daemon quota rings and independent details on desktop and phone', async ()
     assert.match(await detail.getByTestId('plugin-footer-detail-row').innerText(), /Credits\s*42/)
     for (const s of ['Codex', '62%', 'Claude', '18%', 'Opus', '7%']) assert.ok(text.includes(s), 'detail lacks ' + s)
     assert.ok(!text.includes('Sonnet') && !text.includes('—'), 'unknown plans stay hidden')
-    assert.match(text, /2d[45]h/)
-    assert.match(text, /[45]h\d+m/)
-    assert.equal((text.match(/Resets in/g) ?? []).length, 2, 'no countdown without a reset time')
+    assert.match(text, /2d [45]h/)
+    assert.match(text, /[45]h \d+m/)
+    assert.equal(await detail.locator('[title^="Resets in"]').count(), 2, 'countdown tooltip only with a reset time')
+    // Compact single-row tabular layout: inline bars share one column and each row stays single-line.
+    const tableMetrics = await detail.evaluate((el) => {
+      const meterRows = [...el.querySelectorAll('[data-testid="plugin-footer-meter-row"]')]
+      const tracks = meterRows.map((row) => row.querySelector('.bg-meter-track').getBoundingClientRect())
+      const rowHeights = meterRows.map((row) => row.getBoundingClientRect().height)
+      return {
+        overflow: el.scrollWidth > el.clientWidth,
+        barLefts: [...new Set(tracks.map((r) => Math.round(r.left)))],
+        barWidths: [...new Set(tracks.map((r) => Math.round(r.width)))],
+        maxRowHeight: Math.max(...rowHeights),
+      }
+    })
+    assert.equal(tableMetrics.overflow, false, 'popover fits without horizontal scroll')
+    assert.equal(tableMetrics.barLefts.length, 1, 'bars align in one column: ' + JSON.stringify(tableMetrics))
+    assert.equal(tableMetrics.barWidths.length, 1, 'bars share one width: ' + JSON.stringify(tableMetrics))
+    assert.ok(tableMetrics.maxRowHeight <= 28, 'compact single-line rows: ' + JSON.stringify(tableMetrics))
     await shot(page, 'sidebar-usage-detail-' + scheme)
     await page.keyboard.press('Escape')
     await detail.waitFor({ state: 'detached', timeout: 3000 })
@@ -996,7 +1083,7 @@ test('daemon quota rings and independent details on desktop and phone', async ()
     await context.close()
   }
 
-  // Phone: the drawer shows the rings; a tap opens the details.
+  // Phone: the drawer shows the equalizer bars; a tap opens the compact details table.
   const { context, page, errors } = await usagePage({ width: 390, height: 844 }, 'light')
   const cdp = await context.newCDPSession(page)
   await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 24, bottom: 30 } })
@@ -1025,13 +1112,13 @@ test('daemon quota rings and independent details on desktop and phone', async ()
       assert.equal(await page.getByTestId(id).first().evaluate(e => getComputedStyle(e).opacity), '0')
     }
     assert.equal(await page.getByTestId('plugin-meter-more').count(), 0)
-    const rings = usage.getByTestId('plugin-meter')
-    assert.deepEqual(await rings.allTextContents(), ['Cx', 'Cl', 'Op'])
+    const bars = usage.getByTestId('plugin-meter')
+    assert.equal(await bars.count(), 3)
     const boxes = await page.getByTestId('sidebar-footer').evaluate(el =>
       [...el.querySelectorAll('[data-testid="daemon-button"], [data-testid="plugin-meter"], [data-testid="open-settings"]')]
         .map(node => node.getBoundingClientRect().toJSON()))
     assert.equal(boxes.length, 5)
-    assert.ok(boxes.every((box, i) => box.width >= 28 && (i === 0 || box.left >= boxes[i - 1].right)))
+    assert.ok(boxes.every((box, i) => box.width >= 4 && (i === 0 || box.left >= boxes[i - 1].right)))
     assert.ok(boxes.every(box => Math.abs(box.y + box.height / 2 - boxes[0].y - boxes[0].height / 2) < 1))
     await checkSeparateQuota(page)
     // A folded section sits midway between its line and the footer's line.
@@ -1087,8 +1174,9 @@ test('daemon quota rings and independent details on desktop and phone', async ()
   assert.match(await detail.getByTestId('plugin-footer-detail-row').innerText(), /Credits\s*42/)
   const box = await detail.evaluate((e) => {
     const r = e.parentElement.getBoundingClientRect()
-    return r.toJSON()
+    return { ...r.toJSON(), overflow: e.scrollWidth > e.clientWidth }
   })
+  assert.equal(box.overflow, false, 'phone popover fits without horizontal overflow')
   assert.ok(box.left >= 0 && box.right <= 320 && box.top >= 24 && box.bottom <= 844 - 30, 'the details fit the phone safe area')
   await shot(page, 'sidebar-mobile-usage-detail')
   await cdp.detach()

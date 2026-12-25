@@ -10,7 +10,7 @@ afterEach(() => {
 })
 
 describe('unified backend visual identity (web)', () => {
-  it('renders genuine SVG brand logos for session ownership, multi-instance tooltips, and quota rings', async () => {
+  it('renders genuine SVG brand logos for session ownership, multi-instance tooltips, and vertical quota bars', async () => {
     vi.useFakeTimers()
     const env = await bootTestPage(
       {
@@ -112,23 +112,24 @@ describe('unified backend visual identity (web)', () => {
     expect(recentRows[1].find('[data-testid="brand-icon"]').attributes('data-logo')).toBe('rising-arch')
     expect(recentRows[2].find('[data-testid="brand-icon"]').exists()).toBe(false)
 
-    // Quota rings render SVG logos (custom Short 'C1' never replaces a valid Web Logo), preserving tones and progress.
+    // Quota footer renders miniature vertical equalizer bars with status tones and fill heights.
     const meters = w.findAll('[data-testid="plugin-meter"]')
     expect(meters).toHaveLength(3)
-    expect(meters.map(m => m.find('[data-testid="plugin-meter-logo"]').attributes('data-logo'))).toEqual(['hex-knot', 'four-spark', 'starburst'])
     expect(meters.map(m => m.attributes('data-tone'))).toEqual(['danger', 'ok', 'warning'])
-    expect(meters[0].text()).not.toContain('C1')
-    expect(meters[0].find('[data-testid="plugin-meter-value"]').exists()).toBe(false) // 0% has no progress arc
-    expect(meters[1].find('[data-testid="plugin-meter-value"]').exists()).toBe(true)
+    expect(meters.every(m => m.text() === '' && !m.find('svg').exists())).toBe(true)
+    expect(meters[0].find('[data-testid="plugin-meter-value"]').classes()).toContain('bg-danger') // 0% danger shows red base cap
+    expect(meters[1].find('[data-testid="plugin-meter-value"]').attributes('style')).toContain('height: 94%')
+    expect(meters[2].find('[data-testid="plugin-meter-value"]').attributes('style')).toContain('height: 18%')
 
-    // Hover/click popover opens with SVG logos, labels, percentages, and reset countdowns.
+    // Hover/click popover opens with aligned rows, colored dots, inline bars, percentages, and compact countdowns.
     await w.find('[data-testid="plugin-footer"] button').trigger('click')
     const detail = document.body.querySelector('[data-testid="plugin-footer-detail"]')!
     expect(detail).toBeTruthy()
     expect(detail.textContent).toContain('codex-work · Codex 7d')
     expect(detail.textContent).toContain('Gemini Models 7d')
     expect(detail.textContent).toContain('Gemini Models 5h')
-    expect(detail.querySelectorAll('[data-testid="brand-icon"]')).toHaveLength(3)
+    expect(detail.querySelectorAll('.bg-meter-track')).toHaveLength(4) // 3 meters + 1 percentage detail
+    expect(detail.querySelectorAll('.rounded-full.size-2')).toHaveLength(4)
 
     // Narrow/mobile layout preserves brand icons and sidebar rows.
     narrow.value = true
@@ -198,7 +199,7 @@ describe('unified backend visual identity (web)', () => {
     w.unmount()
   })
 
-  it('falls back safely on missing, unknown, or untrusted logo refs and preserves plugin meters', async () => {
+  it('ignores untrusted logo refs safely in footer equalizer bars and preserves minimal mode', async () => {
     vi.useFakeTimers()
     await bootTestPage({
       pluginFooter: {
@@ -217,22 +218,11 @@ describe('unified backend visual identity (web)', () => {
     const w = mount((await import('./PluginFooter.vue')).default, { attachTo: document.body })
     const meters = w.findAll('[data-testid="plugin-meter"]')
     expect(meters).toHaveLength(5)
-    // 1. Valid trusted logo renders SVG (ignoring Short).
-    expect(meters[0].find('[data-testid="plugin-meter-logo"]').attributes('data-logo')).toBe('hex-knot')
-    expect(meters[0].text()).not.toContain('X1')
-    // 2. Missing logo falls back to explicit Short.
-    expect(meters[1].find('[data-testid="plugin-meter-logo"]').exists()).toBe(false)
-    expect(meters[1].text()).toBe('CI')
-    // 3. Unknown logo reference falls back to supplied Short without SVG.
-    expect(meters[2].find('[data-testid="plugin-meter-logo"]').exists()).toBe(false)
-    expect(meters[2].text()).toBe('OK')
-    // 4. Malicious raw SVG string is never injected and falls back to label-derived abbreviation.
-    expect(meters[3].find('[data-testid="plugin-meter-logo"]').exists()).toBe(false)
-    expect(meters[3].html()).not.toContain('onload')
-    expect(meters[3].text()).toBe('Ml')
-    // 5. Prototype property names are never resolved from registry.
-    expect(meters[4].find('[data-testid="plugin-meter-logo"]').exists()).toBe(false)
-    expect(meters[4].text()).toBe('Pr')
+    expect(w.html()).not.toContain('onload')
+    expect(w.find('svg').exists()).toBe(false)
+    expect(meters.map(m => m.find('[data-testid="plugin-meter-value"]').attributes('style'))).toEqual([
+      'height: 80%;', 'height: 50%;', 'height: 70%;', 'height: 40%;', 'height: 90%;',
+    ])
 
     // Minimal mode remains unchanged.
     daemon.info!.pluginFooter!.variant = 'minimal'
