@@ -45,6 +45,6 @@ Mogu 是轻量的 Go agent 编排工具：`mogud` 管理原生编程 agent 与�
 - **测试纪律：** 行为变化先用最小用例复现再修复；断言可观察结果（投递类需核对顺序、次数与副作用）；保留首次失败证据，禁止削弱断言或盲目重试掩盖问题。
 - **按改动精准验证（详见[测试指南](docs/testing.zh-CN.md#验证策略)）：** 核心原则是「改动了什么，就验证什么」，取消逐级扩大与重复验证；已通过且无相关变化的检查不重复执行。
   - 日常开发与提交 PR：运行 `make test`（多笔提交用 `make test BASE=main`，`PLAN=1` 可先预览测试计划与选择原因）。`tests/test-changed.sh` 调用 `tests/test-plan.py --format shell` 自动根据 Git Diff 选择受影响的文档检查、用例/包级 Go 测试（含反向依赖、架构守卫以及并发/会话生命周期自动 `-race`）、Web `vitest related` + 静态守卫 + 类型检查，以及受影响的浏览器 `e2e/*.spec.mjs`（由 `web/scripts/e2e.sh` 单次构建并按需并发隔离运行）。
-  - 定向调试与覆盖：用 `make test PKG=... RUN=...`（按需加 `RACE=1`）定向跑 Go 用例，或用 `E2E=0` / `RACE=0|1` 临时覆盖自动选择；压力、基准与高频复跑用 `make test-stress`（`REPEAT=N`）。
+  - 定向调试与覆盖：用 `make test PKG=... RUN=...`（按需加 `RACE=1`）定向跑 Go 用例，或用 `E2E=0` / `RACE=0|1` 临时覆盖自动选择；压力与高频复跑用 `make test-stress`（`REPEAT=N`）。
   - 全量验证兜底：提交 PR 不强制本地全量验证（PR CI 共用同一套选择逻辑）。仅在改动测试基础设施、发布前、合并到 `main` 后或定时 CI 中运行全量 `make verify`。
 - 汇报时如实说明已通过、失败和未验证的范围。

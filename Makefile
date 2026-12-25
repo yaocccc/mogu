@@ -48,6 +48,6 @@ endif
 verify:
 	@$(local_cpu) python3 -u tests/verify.py
 
-# On-demand stress, large-payload, benchmark, and repeat (-count=REPEAT) checks.
+# On-demand stress, large-payload, and repeat (-count=REPEAT) checks.
 test-stress:
 	@$(local_cpu) bash tests/test-stress.sh

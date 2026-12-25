@@ -68,7 +68,7 @@ Run checks from the repository root using isolated sandboxes only (`HOME`, `MOGU
 | Daily editing & PRs | Automatically selects affected docs, infra self-tests, Go cases/packages (+ reverse deps, `archtest`, auto `-race`), Web `vitest related` + typecheck, and affected E2E | `make test` (`BASE=main` across branch commits; `PLAN=1` to preview) |
 | Targeted debugging | Specific Go packages/tests (or single Vitest / `e2e/*.spec.mjs` under `web/`) | `make test PKG=... [RUN=...] [RACE=1]` |
 | Full safety net | Full `gofmt`, `go vet`, docs, infra self-tests, Web unit + build, `first-run`, full Go `-race`, and all E2E | `make verify` (test-infra changes, releases, `main`, daily CI) |
-| On-demand · Stress | Large bursts, dense sweeps, benchmarks, high-count repeats | `make test-stress` or `make test-stress PKG=... RUN=... REPEAT=10` |
+| On-demand · Stress | Large bursts, dense sweeps, high-count repeats | `make test-stress` or `make test-stress PKG=... RUN=... REPEAT=10` |
 
 See the [Testing guide](docs/testing.md) for sandbox details (`tests/e2e-env.sh`), CPU budgets (`MOGU_CPUS`), CI reproduction, Web E2E isolation rules, PTY/multi-backend scripts, and benchmarks.
 

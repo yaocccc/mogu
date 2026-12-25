@@ -25,7 +25,7 @@ var fixtureImports = map[string][]string{
 
 func isTestSource(path string) bool {
 	switch path {
-	case "cmd/mogud/testdata/native-wire.go", "tests/multi-backend/bench/main.go", "tests/multi-backend/rollback-probe.go":
+	case "cmd/mogud/testdata/native-wire.go", "tests/multi-backend/rollback-probe.go":
 		return true
 	}
 	return strings.HasSuffix(path, "_test.go")
@@ -166,7 +166,6 @@ func TestBackendBoundaryGuard(t *testing.T) {
 		{"internal/daemon/wire_assembly_test.go", imp("backend/future"), "backend/future"},
 		{"internal/daemon/session/activity_assembly_test.go", imp("backend/pi"), "backend/pi"},
 		{"cmd/mogud/testdata/native-wire.go", imp("backend/codex"), "backend/codex"},
-		{"tests/multi-backend/bench/main.go", `const name = "pi"`, ""},
 		{"internal/tui/ui_test.go", `const name = "pi"`, ""},
 		{"internal/tui/ui.go", "import alias `example.org/google/pi` // codex", ""},
 		{"internal/tui/ui.go", `const text = "ping copying api gpt4 2pi"`, ""},

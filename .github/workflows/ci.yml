@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       stress:
-        description: 'Run on-demand stress and benchmark suites'
+        description: 'Run on-demand stress suites'
         required: false
         default: false
         type: boolean
@@ -156,7 +156,7 @@ jobs:
       - name: Install Web dependencies
         working-directory: web
         run: npm ci
-      - name: Run on-demand stress and benchmark suites
+      - name: Run on-demand stress suites
         shell: bash
         run: |
           export MOGU_CHROMIUM="$(command -v google-chrome)"

@@ -146,21 +146,20 @@ mogu_daemon_stop
 | `bash tests/multi-backend-e2e.sh` | 封装 `tests/multi-backend/cross-client.sh --section-one`：TUI 与 Chromium 跨实例交接、隐私探针、daemon 重启后冷重开 | Web 依赖、`MOGU_CHROMIUM`（默认 `/usr/bin/google-chrome-stable`） |
 | `bash tests/multi-backend/cross-client.sh` | 双后端 TUI 与 Chromium 跨客户端套件 | Web 依赖、`MOGU_CHROMIUM` |
 | `bash tests/multi-backend/rollback.sh` | 离线备份、损坏与高版本索引拒绝启动，以及回退至 `3c1007f` 演练 | 含 `3c1007f` 的 Git 历史及其构建依赖 |
-| `bash tests/multi-backend/bench/native.sh` | 31 会话合成多后端负载与冷重开校验 | Go、Python |
 | `bash tests/multi-backend/trace/retention.sh` | 远端写者交接期间 Chromium 与 PTY 状态保持 | Web 依赖、`MOGU_CHROMIUM` |
 | `bash tests/ptyshot/routes.sh` | TUI PTY 路由、重启草稿保留、`--session` 打开原生文件、Pi 思考等级、长历史自动加载 | Go、Python |
 | `bash tests/context-preview.sh /tmp/context-preview` | 针对 `examples/plugins/context.lua` 的 TUI `/context` PTY 截图与隐私断言 | Go、Python |
 
 ## 基准测试与偶发故障排查
 
-在上述隔离 Bash 中固定迭代次数并通过 `bash tests/local-cpu.sh` 运行流式基准测试，在同一台机器上比较 `ns/op` 与 `B/op`：
+在上述隔离 Bash 中固定迭代次数并通过 `bash tests/local-cpu.sh` 运行渲染与冷开基准测试，在同一台机器上比较 `ns/op` 与 `B/op`：
 
 ```bash
-bash tests/local-cpu.sh go test ./internal/daemon/backend/pi/session -run '^$' -bench '^BenchmarkApplyStreamingHistory$' -benchmem -benchtime=200x -count=5
 bash tests/local-cpu.sh go test ./internal/tui/render -run '^$' -bench '^BenchmarkTranscriptStreaming$' -benchmem -benchtime=20x -count=5
+bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkMultiBackendColdOpenPi$' -benchmem -benchtime=5x -count=5
 ```
 
-`BenchmarkApplyStreamingHistory` 测量 10 轮与 100 轮历史工具调用下的 Pi 实时投影更新；`BenchmarkTranscriptStreaming` 对比 50 轮与 100 轮对话下无缓存与缓存模式的 TUI 对话渲染。比较性能时需同步运行针对保留快照与补丁还原的 `-race` 测试。
+`BenchmarkTranscriptStreaming` 对比 50 轮与 100 轮对话下无缓存与缓存模式的 TUI 对话渲染；`BenchmarkMultiBackendColdOpenPi` 测量通过 `mogud` 冷开 800 条消息的 Pi 会话耗时。比较性能时需同步运行针对保留快照与补丁还原的 `-race` 测试。
 
 - **偶发故障排查：** 固定 `MOGU_CPUS`（如 `make verify MOGU_CPUS=8`）保持一致负载；用 `make test PKG=./internal/daemon JOBS=1` 排查分片与测试顺序敏感性；用 `make test-stress PKG=... RUN=... REPEAT=10` 做定向高频 `-race` 复跑。保留首次失败的日志与诊断目录（`MOGU_KEEP_E2E=1`），证据不足时如实标记未确认，切勿将复跑通过当作原失败已消失。
 

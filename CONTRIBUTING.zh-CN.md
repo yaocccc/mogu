@@ -68,7 +68,7 @@ make dev            # 用模拟 Pi 启动隔离的回环沙箱体验（无需账
 | 日常开发与 PR | 自动选择受影响的文档、测试设施自测、Go 用例/包（含反向依赖、`archtest`、自动 `-race`）、Web `vitest related` + 类型检查与受影响 E2E | `make test`（多笔提交用 `BASE=main`；`PLAN=1` 预览计划） |
 | 定向调试 | 指定 Go 包/用例（或在 `web/` 跑单文件 Vitest / `e2e/*.spec.mjs`） | `make test PKG=... [RUN=...] [RACE=1]` |
 | 全量验证兜底 | 全量 `gofmt`、`go vet`、文档、测试设施自测、Web 单测与构建、`first-run`、全量 Go `-race` 与全量 E2E | `make verify`（设施改动、发布前、`main`、定时 CI） |
-| 按需 · 压测 | 大负载、高密度扫描、基准与高频竞态复跑 | `make test-stress` 或 `make test-stress PKG=... RUN=... REPEAT=10` |
+| 按需 · 压测 | 大负载、高密度扫描与高频竞态复跑 | `make test-stress` 或 `make test-stress PKG=... RUN=... REPEAT=10` |
 
 沙箱机制（`tests/e2e-env.sh`）、CPU 预算（`MOGU_CPUS`）、CI 复现、Web E2E 隔离规则、PTY/多后端脚本及基准测试详见[测试指南](docs/testing.zh-CN.md)。
 

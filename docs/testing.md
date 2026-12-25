@@ -146,21 +146,20 @@ The following specialized integration scripts live outside `make verify`. Run th
 | `bash tests/multi-backend-e2e.sh` | Wrapper for `tests/multi-backend/cross-client.sh --section-one`: TUI + Chromium cross-instance handoff, privacy probes, cold reopen after daemon restart | Web deps, `MOGU_CHROMIUM` (default `/usr/bin/google-chrome-stable`) |
 | `bash tests/multi-backend/cross-client.sh` | Dual-backend TUI + Chromium cross-client suite | Web deps, `MOGU_CHROMIUM` |
 | `bash tests/multi-backend/rollback.sh` | Offline backup, corruption/future-schema refusal, and rollback to `3c1007f` | Git history containing `3c1007f` and its build deps |
-| `bash tests/multi-backend/bench/native.sh` | 31-session synthetic multi-backend workload and cold reopen | Go, Python |
 | `bash tests/multi-backend/trace/retention.sh` | Chromium + PTY retention during remote writer handoff | Web deps, `MOGU_CHROMIUM` |
 | `bash tests/ptyshot/routes.sh` | TUI PTY routing, restart draft retention, `--session` file open, Pi thinking settings, automatic history load | Go, Python |
 | `bash tests/context-preview.sh /tmp/context-preview` | TUI `/context` PTY capture and privacy assertions against `examples/plugins/context.lua` | Go, Python |
 
 ## Benchmarks and flake triage
 
-Run streaming benchmarks inside the isolated Bash shell with fixed iteration counts and `bash tests/local-cpu.sh`, then compare `ns/op` and `B/op` on the same machine:
+Run rendering and cold-open benchmarks inside the isolated Bash shell with fixed iteration counts and `bash tests/local-cpu.sh`, then compare `ns/op` and `B/op` on the same machine:
 
 ```bash
-bash tests/local-cpu.sh go test ./internal/daemon/backend/pi/session -run '^$' -bench '^BenchmarkApplyStreamingHistory$' -benchmem -benchtime=200x -count=5
 bash tests/local-cpu.sh go test ./internal/tui/render -run '^$' -bench '^BenchmarkTranscriptStreaming$' -benchmem -benchtime=20x -count=5
+bash tests/local-cpu.sh go test ./internal/daemon -run '^$' -bench '^BenchmarkMultiBackendColdOpenPi$' -benchmem -benchtime=5x -count=5
 ```
 
-`BenchmarkApplyStreamingHistory` measures live Pi projection updates over 10 and 100 recorded tool turns; `BenchmarkTranscriptStreaming` compares uncached and cached TUI transcript rendering across 50 and 100 turns. Pair performance checks with `-race` tests covering retained snapshots and patch reconstruction.
+`BenchmarkTranscriptStreaming` compares uncached and cached TUI transcript rendering across 50 and 100 turns; `BenchmarkMultiBackendColdOpenPi` measures cold-opening an 800-message Pi session through `mogud`. Pair performance checks with `-race` tests covering retained snapshots and patch reconstruction.
 
 - **Flake triage:** Fix `MOGU_CPUS` (e.g., `make verify MOGU_CPUS=8`) for reproducible load, run `make test PKG=./internal/daemon JOBS=1` to check order sensitivity, and use `make test-stress PKG=... RUN=... REPEAT=10` for targeted `-race` repeats. Keep the first failure's logs and diagnostics (`MOGU_KEEP_E2E=1`); mark unresolved issues as unconfirmed rather than treating a green rerun as a fix.
 
