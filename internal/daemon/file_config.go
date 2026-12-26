@@ -34,9 +34,10 @@ func (d *configDuration) UnmarshalText(data []byte) error {
 	return nil
 }
 
-// BackendTrustConfig holds per-backend directory-trust settings under
-// mogud.json's backendTrust[<scope>]. Scoped backends never inherit top-level
-// trustAll / trustedDirectories.
+// BackendTrustConfig holds per-backend approval-trust settings under
+// mogud.json's backendTrust[<scope>]. Top-level trustAll and trustedDirectories
+// apply globally with highest precedence across all opted-in backends, followed
+// by backendTrust[<scope>].
 type BackendTrustConfig struct {
 	TrustAll           bool     `json:"trustAll,omitempty"`
 	TrustedDirectories []string `json:"trustedDirectories,omitempty"`
@@ -122,9 +123,9 @@ func configShape(d *json.Decoder, depth int) error {
 			if !ok {
 				return errors.New("expected config key")
 			}
-			// Top-level field names are ASCII. Reject Unicode aliases (e.g.
+			// Config field names are ASCII. Reject Unicode aliases (e.g.
 			// long s) that encoding/json folds differently from ToLower.
-			if depth == 0 && len(k) != utf8.RuneCountInString(k) {
+			if len(k) != utf8.RuneCountInString(k) {
 				return errors.New("invalid config key")
 			}
 			k = strings.ToLower(k)

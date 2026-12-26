@@ -27,10 +27,9 @@ func TestToolViewLiveWorkerOnFirstSubmit(t *testing.T) {
 			w := recoveryPeer(t, f)
 			models := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, nil)
 			require.That(t, len(models.Routes) == 1)
-			draft := proto.SessionNewParams{Cwd: f.root, CreationID: "create-worker", RouteID: models.Routes[0].RouteID}
+			draft := proto.SessionNewParams{Cwd: f.root, RouteID: models.Routes[0].RouteID}
 			i := callResult[proto.SessionOpened](w, proto.MethodSessionNew, draft).Session
-			creation := callResult[proto.OperationStatus](w, proto.MethodOperationsGet, proto.OperationRef{OperationID: draft.CreationID})
-			require.That(t, i.LogicalID != "" && creation.LogicalID == i.LogicalID && creation.State == tc.creation, creation.State)
+			require.That(t, i.LogicalID != "" && (i.Source == "") == (tc.creation == "creating"), i)
 			w.events = nil
 			s := callResult[proto.Snapshot](w, proto.MethodSessionSubscribe, proto.SessionRef{
 				Session: i.Session, MaxBytes: 64 << 10, LazyToolDetails: true, ToolDisplay: true,

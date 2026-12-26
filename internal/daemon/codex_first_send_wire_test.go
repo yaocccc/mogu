@@ -33,7 +33,7 @@ func codexFirstSendModelCheck(t *testing.T, cases []firstSendModelCase) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := queueEdgeFixture(t) // client has negotiated and seen the available Codex model
 			path := filepath.Join(e.cxHome, "fixture.json")
-			create := proto.SessionNewParams{Cwd: e.root, CreationID: "draft", RouteID: e.cx}
+			create := proto.SessionNewParams{Cwd: e.root, RouteID: e.cx}
 			writeJSON(t, path, tc.config)
 			if tc.reason != "" {
 				err := e.w.wait(e.w.send("session.new", create), nil)

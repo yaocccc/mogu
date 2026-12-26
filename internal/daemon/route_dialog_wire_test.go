@@ -100,7 +100,7 @@ func TestMultiBackendNativeDialogsWire(t *testing.T) {
 	a, b, reader := f.connect(t), f.connect(t), f.connect(t)
 	preview := callResult[proto.ModelsPreviewResult](a, "models.preview", map[string]any{"cwd": cwd})
 	r := preview.Routes[0].RouteID
-	opened := callResult[proto.SessionOpened](a, "session.new", map[string]any{"creationId": "dlg-create", "routeId": r, "cwd": cwd})
+	opened := callResult[proto.SessionOpened](a, "session.new", map[string]any{"routeId": r, "cwd": cwd})
 	h := opened.Session.Session
 	a.snapshot(h)
 	b.snapshot(h)

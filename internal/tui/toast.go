@@ -21,7 +21,7 @@ type toast struct {
 	text, level string
 	until       time.Time
 	remaining   time.Duration // positive only while hovered
-	creationTab int           // zero for ordinary, global notifications
+	tabID       int           // zero for global notifications
 }
 
 func (m *Model) notify(level, text string) tea.Cmd {
@@ -41,22 +41,21 @@ func (m *Model) notice(s string) tea.Cmd { return m.notify(levelInfo, s) }
 func (m *Model) warn(s string) tea.Cmd   { return m.notify(levelWarning, s) }
 func (m *Model) fail(s string) tea.Cmd   { return m.notify(levelError, s) }
 
-// A background receipt supersedes the lookup hint, not the focused tab's
-// toast. Start its normal lifetime only when the owner becomes visible.
-func (m *Model) notifyCreation(t *tab, level, text string) tea.Cmd {
+// Start a background draft's notice lifetime only when its editor is visible.
+func (m *Model) notifyDraft(t *tab, level, text string) tea.Cmd {
 	if t != m.cur {
-		t.pendingCreation = &toast{level: level, text: text}
+		t.draftNotice = &toast{level: level, text: text}
 		return nil
 	}
-	t.pendingCreation = nil
+	t.draftNotice = nil
 	m.notify(level, text)
-	m.toast.creationTab = t.id
+	m.toast.tabID = t.id
 	return nil
 }
 
 func (m *Model) toastActive(now time.Time) bool {
 	return m.toast.text != "" && (m.toast.remaining > 0 || now.Before(m.toast.until)) &&
-		(m.toast.creationTab == 0 || m.cur != nil && m.cur.id == m.toast.creationTab)
+		(m.toast.tabID == 0 || m.cur != nil && m.cur.id == m.toast.tabID)
 }
 
 func (m *Model) toastAt(x, y int) bool {

@@ -37,7 +37,7 @@ func TestMultiBackendRoutePiWire(t *testing.T) {
 	preview := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root})
 	require.That(t, len(preview.Routes) == 2, preview)
 	a, b := preview.Routes[0], preview.Routes[1]
-	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: a.RouteID, CreationID: "pi-draft", Cwd: f.root})
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: a.RouteID, Cwd: f.root})
 	m := w.snapshot(opened.Session.Session).Meta
 	v := proto.SubmitParams{OperationID: "pi-once", RouteID: b.RouteID, Thinking: "low", Session: m.Session, Intent: "next", Text: "fixture input"}
 	op := callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, v)
@@ -72,7 +72,7 @@ func TestPiRouteSetsSameThinkingAfterModelSwitch(t *testing.T) {
 	require.That(t, len(preview.Routes) == 2, preview)
 	a, b := preview.Routes[0], preview.Routes[1]
 	require.That(t, a.Model == "fixture-model" && b.Model == "fixture-second", a, b)
-	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: a.RouteID, CreationID: "pi-draft", Cwd: f.root})
+	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: a.RouteID, Cwd: f.root})
 	m := w.snapshot(opened.Session.Session).Meta
 	// fixture_rpc starts at medium; switching to the second model resets it.
 	require.NoError(t, os.WriteFile(filepath.Join(f.root, "model-thinking"), []byte(`{"fixture-second":"low"}`), 0600))
@@ -146,7 +146,7 @@ func TestMultiBackendRouteRecoveryWire(t *testing.T) {
 	}()
 	models := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, nil)
 	r := models.Routes[0].RouteID
-	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cfg.Cwd, CreationID: "create", RouteID: r})
+	opened := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{Cwd: cfg.Cwd, RouteID: r})
 	h := opened.Session
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -162,7 +162,7 @@ func TestMultiBackendRouteRecoveryWire(t *testing.T) {
 	stop()
 	stop = nil
 	a, _, stop = start()
-	for id, state := range map[string]string{"uncertain": "unknown", "unsent": "interrupted_unsent", "create": "bound"} {
+	for id, state := range map[string]string{"uncertain": "unknown", "unsent": "interrupted_unsent"} {
 		op = proto.OperationStatus{}
 		a.call(proto.MethodOperationsGet, proto.OperationRef{OperationID: id}, &op)
 		require.That(t, op.State == state && op.LogicalID == h.LogicalID, id, op)
@@ -196,7 +196,7 @@ func TestMultiBackendRouteOperationsWire(t *testing.T) {
 	preview := callResult[proto.ModelsPreviewResult](a, "models.preview", map[string]any{"cwd": cwd})
 	require.That(t, len(preview.Routes) == 2, preview)
 	r := preview.Routes[0].RouteID
-	opened := callResult[proto.SessionOpened](a, "session.new", map[string]any{"creationId": "create-direct", "routeId": r, "cwd": cwd})
+	opened := callResult[proto.SessionOpened](a, "session.new", map[string]any{"routeId": r, "cwd": cwd})
 	h := opened.Session.Session
 	meta := a.snapshot(h).Meta
 	require.That(t, h != "" && meta.LogicalID != "" && meta.File == "", meta)

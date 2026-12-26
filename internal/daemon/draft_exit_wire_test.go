@@ -35,7 +35,7 @@ func TestPiStoppedDraftNeedsReadableTail(t *testing.T) {
 			before, err := os.ReadFile(file)
 			require.NoError(t, err)
 			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h, Force: true}, nil)
-			create, late := p.op("create"), p.op("late")
+			create, late := p.creationReceipt(), p.op("late")
 			require.That(t, create.State == "create_unknown" && late.State == "accepted" && late.Reason == "terminal_unknown", create, late)
 			p.observer.fails(proto.CodeUnavailable, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID})
 			after, err := os.ReadFile(file)
@@ -71,10 +71,10 @@ func TestPiFailedDraftAfterRetirement(t *testing.T) {
 	require.That(t, late.State == "accepted" && late.Reason == "terminal_unknown", late)
 	ack := callResult[proto.OperationStatus](p.w, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: "late"})
 	require.That(t, ack.State == "acknowledged" && ack.NativeReceipt == "", ack)
-	d := p.op("create")
 	idx, err := catalog.Open(p.cfg.StateDir, backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
+	d := creationReceipt(t, idx, p.createOp)
 	ref, memberErr := idx.NativeRef(t.Context(), m.LogicalID)
 	tailErr := idx.CheckTail(t.Context(), m.LogicalID)
 	after, err := os.ReadFile(file)
@@ -102,30 +102,14 @@ func TestPiStoppedDraftReclaim(t *testing.T) {
 			p.w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: p.h, Force: true}, nil)
 			var reply proto.OperationStatus
 			p.w.mustWait(id, &reply)
-			require.That(t, reply.State == "unknown" && p.op("create").State == "create_unknown", reply, p.op("create"))
+			create := p.creationReceipt()
+			require.That(t, reply.State == "unknown" && create.State == "create_unknown", reply, create)
 			late := proto.OperationRef{OperationID: "late"}
-			v := proto.SessionNewParams{Cwd: p.root, CreationID: "create", RouteID: p.pi}
 			p.observer.fails(proto.CodeUnavailable, proto.MethodOperationsAcknowledge, late)
-			p.observer.fails(proto.CodeUnavailable, proto.MethodSessionNew, v)
-			require.NoError(t, p.w.c.CloseNow())
-			p.w = recoveryPeer(t, p.fixture)
-			changed := v
-			changed.Thinking = "different"
-			p.w.fails(proto.CodeConflict, proto.MethodSessionNew, changed)
-			p.w.fails(proto.CodeUnavailable, proto.MethodOperationsAcknowledge, late)
-			var opened proto.SessionOpened
-			waitFor(t, 3*time.Second, "stopped creator disconnect", func() bool {
-				e := p.w.wait(p.w.send(proto.MethodSessionNew, v), &opened)
-				require.That(t, e == nil || e.Reason == "identity_pending", e)
-				return e == nil
-			})
-			same := opened.Session
-			require.That(t, same.Session == p.h && same.LogicalID == m.LogicalID && same.NativeID == m.NativeID &&
-				same.Phase == proto.PhaseCold && same.ReadOnly, same)
-			p.observer.fails(proto.CodeUnavailable, proto.MethodOperationsAcknowledge, late)
-			require.That(t, p.op("late") == reply && p.op("create").State == "create_unknown")
+			require.That(t, p.op("late") == reply && p.creationReceipt() == create)
 			ack := callResult[proto.OperationStatus](p.w, proto.MethodOperationsAcknowledge, late)
-			require.That(t, ack.State == "acknowledged" && ack.NativeReceipt == "" && p.op("create").State == "bound", ack, p.op("create"))
+			create = p.creationReceipt()
+			require.That(t, ack.State == "acknowledged" && ack.NativeReceipt == "" && create.State == "bound", ack, create)
 			shared := callResult[proto.SessionOpened](p.observer, proto.MethodSessionOpen, proto.SessionOpenParams{LogicalID: m.LogicalID}).Session
 			require.That(t, shared.LogicalID == m.LogicalID && shared.NativeID == m.NativeID && shared.Phase == proto.PhaseCold && !shared.ReadOnly, shared)
 			require.That(t, callResult[proto.OperationStatus](p.observer, proto.MethodOperationsAcknowledge, late) == ack)

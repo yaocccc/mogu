@@ -107,12 +107,12 @@ func TestCodexMCPAskQuestion(t *testing.T) {
 			}
 			if tc.mode == "approval" {
 				d := w.singleRouteDialog(h, 3*time.Second)
-				require.That(t, d.Method == "confirm" && d.TrustDirectory == "" && d.Questionnaire == nil, "expected separate one-time MCP approval")
+				require.That(t, d.Method == "confirm" && !d.TrustSession && d.Questionnaire == nil, "expected separate one-time MCP approval")
 				waitFor(t, 3*time.Second, "reject stale and mismatched approvals", func() bool { return e.cxCount(t, "mcp-rejected") == 3 })
 				reject(meta, args) // unanswered approval cannot open a questionnaire
-				p := proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustDirectory: true}
+				p := proto.DialogResponse{Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, TrustSession: true}
 				w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, p)
-				p.TrustDirectory, p.Confirmed = false, new(tc.name == "accepted")
+				p.TrustSession, p.Confirmed = false, new(tc.name == "accepted")
 				w.call(proto.MethodSessionDialog, p, nil)
 				waitFor(t, 3*time.Second, "exact MCP elicitation reply", func() bool { return e.cxCount(t, "mcp-"+tc.name) == 1 })
 			}

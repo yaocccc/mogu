@@ -38,7 +38,7 @@ func TestRemoteRequiresEncryptedHandshake(t *testing.T) {
 					defer close(closed)
 					want := "mogu.noise.v1"
 					if path == proto.WSPath {
-						want += ",mogu.rpc.v9"
+						want += ",mogu.rpc.v10"
 					}
 					if r.URL.Path != path || r.Header.Get("Authorization") != "" || r.Header.Get("Sec-WebSocket-Protocol") != want {
 						t.Error("unexpected upgrade")

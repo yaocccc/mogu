@@ -3,12 +3,12 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"io"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -64,18 +64,12 @@ func (s *Server) findRoute(ctx context.Context, cwd, id, thinking string) (proto
 	return findInRoutes(dir.rows, id, thinking)
 }
 
-// Admission for a creation ID is ordered on the connection. Release the
-// dispatcher before opening a writer so it can still receive approvals.
+// Release the dispatcher before opening a writer so it can still receive approvals.
 func (s *Server) startNew(p *peer, id uint64, v proto.SessionNewParams) error {
-	if v.RouteID == "" || strings.TrimSpace(v.CreationID) == "" {
-		return problem(proto.CodeBadRequest, "expected creationId and routeId")
-	}
-	release, err := s.reserveLogicalOpen(p.ctx, "create:"+v.CreationID)
-	if err != nil {
-		return err
+	if v.RouteID == "" {
+		return problem(proto.CodeBadRequest, "expected routeId")
 	}
 	s.wg.Go(func() {
-		defer release()
 		s.clientCreate(p, id, v)
 	})
 	return nil
@@ -110,15 +104,20 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		return proto.SessionOpened{}, e
 	}
 	store, _ := i.Driver.(driver.DraftStore)
-	d, e := s.index.BeginClientCreate(p.ctx, catalog.Intent{OperationID: v.CreationID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ProjectCWD: v.ProjectCwd, ReservedPath: path}, clientCreateRequest(v))
+	opID := rand.Text()
+	d, e := s.index.BeginCreate(p.ctx, catalog.Intent{OperationID: opID, Instance: i.ID, Kind: i.Kind, Namespace: ns, CWD: v.Cwd, ProjectCWD: v.ProjectCwd, ReservedPath: path})
 	if e != nil {
 		return proto.SessionOpened{}, e
 	}
 	if !d.Dispatch {
-		return proto.SessionOpened{}, logicalUnavailable("query_creation_operation")
+		return proto.SessionOpened{}, logicalUnavailable("creation_unconfirmed")
 	}
 	h := newHandle(s, "", v.Cwd)
-	defer func() { resultErr = h.recordCreateResult(v, resultErr) }()
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(logicalUnavailable("creation_unconfirmed"), resultErr)
+		}
+	}()
 	h.logicalID, h.projectCWD = d.ID, d.ProjectCWD
 	epoch := h.routes.reserveCreation(i.ID)
 	openCtx, cancel := context.WithTimeout(s.ctx, startTimeout)
@@ -128,10 +127,10 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	var checkDiscard func() error
 	if path != "" && store != nil {
 		recordLease = func(tag string) error {
-			return s.index.RecordCreateLease(openCtx, v.CreationID, path, tag)
+			return s.index.RecordCreateLease(openCtx, opID, path, tag)
 		}
 		checkDiscard = func() error {
-			return s.index.CheckDraftDiscard(openCtx, v.CreationID)
+			return s.index.CheckDraftDiscard(openCtx, opID)
 		}
 	}
 	req := driver.OpenRequest{
@@ -145,7 +144,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 	}
 	w, e := h.routes.controller.Open(openCtx, s.backends, i.ID, req)
 	if e != nil {
-		s.recordFailedOpen(v.CreationID, w, e)
+		s.recordFailedOpen(opID, w, e)
 		if w != nil {
 			h.releaseRoute(w)
 		}
@@ -159,13 +158,13 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		defer release()
 		key = w.Source().Key
 		if recordLease == nil {
-			e = s.recordNativeLease(openCtx, i, v.CreationID, v.Cwd, path, key)
+			e = s.recordNativeLease(openCtx, i, opID, v.Cwd, path, key)
 		}
 	}
 	m := driver.Metadata{Key: key, CWD: v.Cwd}
 	var initial driver.Span
 	if e == nil && recordLease != nil {
-		e = s.index.RecordDraft(openCtx, v.CreationID, i.ID, m)
+		e = s.index.RecordDraft(openCtx, opID, i.ID, m)
 		if e == nil {
 			var ready bool
 			if w.CanInitialLeaf() {
@@ -188,13 +187,13 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 				m, initial, ready, e = liveDraft(openCtx, store, w, v.Cwd)
 			}
 			if e == nil && !ready {
-				h.creation = &sessionCreation{op: v.CreationID, instance: i.ID, cwd: v.Cwd, creator: p,
+				h.creation = &sessionCreation{op: opID, instance: i.ID, cwd: v.Cwd, creator: p,
 					store: store, key: key, nextProbe: time.Now().Add(time.Second)}
 			}
 		}
 	}
 	if e == nil && h.creation == nil {
-		_, e = s.index.CommitCreate(s.ctx, v.CreationID, i.ID, m)
+		_, e = s.index.CommitCreate(s.ctx, opID, i.ID, m)
 		h.source, h.availability = i.ID, "available"
 	}
 	h.nativeRef = catalog.NativeRef{Instance: i.ID, Key: key, Availability: "available"}
@@ -207,7 +206,7 @@ func (s *Server) createRoute(p *peer, v proto.SessionNewParams, r proto.ModelRou
 		}
 	}
 	if e != nil {
-		_ = s.index.MarkCreateUnknown(s.ctx, v.CreationID)
+		_ = s.index.MarkCreateUnknown(s.ctx, opID)
 		h.releaseRoute(w)
 		return proto.SessionOpened{}, e
 	}

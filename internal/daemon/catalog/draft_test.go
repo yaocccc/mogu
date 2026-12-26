@@ -91,8 +91,7 @@ func TestMultiBackendDraftReceipt(t *testing.T) {
 	ctx := t.Context()
 	s := testStore(t, "")
 	i, m := draftEvidence()
-	req := []byte("client request")
-	d, err := s.BeginClientCreate(ctx, i, req)
+	d, err := s.BeginCreate(ctx, i)
 	require.NoError(t, err)
 	checkNoReceipt := func() {
 		t.Helper()
@@ -127,17 +126,16 @@ func TestMultiBackendDraftReceipt(t *testing.T) {
 	require.NoError(t, s.RecordDraft(ctx, i.OperationID, i.Instance, m))
 	ref, err := s.NativeRef(ctx, d.ID)
 	require.That(t, err == nil && !ref.Present() && len(listing(t, s, "", false)) == 0, ref, err)
-	replay, err := s.LookupClientCreate(ctx, i.OperationID, req)
-	require.That(t, err == nil && !replay.Dispatch && replay.Stage == "creating" && replay.ClientResult == "pending", replay, err)
+	replay, err := s.BeginCreate(ctx, i)
+	require.That(t, err == nil && !replay.Dispatch && replay.Stage == "creating", replay, err)
 	p, err := s.PendingCreates(ctx)
 	require.That(t, err == nil && len(p) == 1 && p[0].Received != nil && *p[0].Received == m.Key, p, err)
 	raw, err := json.Marshal(p[0])
 	require.That(t, err == nil && !bytes.Contains(raw, []byte(m.Key.ID)) && !bytes.Contains(raw, []byte("Received")), string(raw), err)
-	require.NoError(t, s.FinishClientCreate(ctx, i.OperationID, req, true))
 	require.NoError(t, s.CheckDraftDiscard(ctx, i.OperationID))
 	require.NoError(t, s.DiscardEmptyCreate(ctx, i.OperationID))
-	replay, err = s.LookupClientCreate(ctx, i.OperationID, req)
-	require.That(t, err == nil && !replay.Dispatch && replay.Stage == "discarded_empty" && replay.ClientResult == "opened", replay, err)
+	replay, err = s.BeginCreate(ctx, i)
+	require.That(t, err == nil && !replay.Dispatch && replay.Stage == "discarded_empty", replay, err)
 }
 
 func TestDraftTailRequiresDispatchAndReceipt(t *testing.T) {

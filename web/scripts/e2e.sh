@@ -42,7 +42,7 @@ for spec in "$@"; do
 	fi
 	args+=("$spec")
 	case ${spec##*/} in
-		worker.spec.mjs|tools.spec.mjs|journey.spec.mjs|summary.spec.mjs|plugin-actions.spec.mjs|context.spec.mjs|codex-live.spec.mjs|multi-backend.spec.mjs)
+		worker.spec.mjs|tools.spec.mjs|journey.spec.mjs|summary.spec.mjs|plugin-actions.spec.mjs|context.spec.mjs|codex-live.spec.mjs|multi-backend.spec.mjs|sidebar.spec.mjs)
 			isolate=1
 			files+=("$spec")
 			;;
@@ -147,8 +147,8 @@ trap 'cancel 129' HUP
 trap 'cancel 130' INT
 trap 'cancel 143' TERM
 if (( ${#args[@]} )); then
-	# Suites that install plugins, restart daemons, or need custom backend configs
-	# must not share daemon state with other selected files. Build once and run
+	# Suites that need fresh projects, install plugins, restart daemons, or use custom
+	# backend configs must not share state with other selected files. Build once and run
 	# each file in its own sandbox (codex-live solo, others up to MOGU_E2E_JOBS).
 	if (( isolate && ${#files[@]} > 1 )); then
 		status=0

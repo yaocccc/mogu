@@ -105,7 +105,7 @@ func TestDraftWorktreeClick(t *testing.T) {
 }
 
 func TestDraftWorktreeGuard(t *testing.T) {
-	for _, state := range []string{"live", "pending", "receipt", "args", "offline"} {
+	for _, state := range []string{"live", "pending", "args", "offline"} {
 		t.Run(state, func(t *testing.T) {
 			m, d := treeFixture(t)
 			text := "/worktree"
@@ -114,8 +114,6 @@ func TestDraftWorktreeGuard(t *testing.T) {
 				m.cur.session, m.cur.ready = "live", true
 			case "pending":
 				m.cur.sending = true
-			case "receipt":
-				m.cur.creationID = "old"
 			case "args":
 				text += "\nkeep this"
 			case "offline":
@@ -159,7 +157,7 @@ func TestDraftWorktreeRouting(t *testing.T) {
 	var n proto.SessionNewParams
 	f := req(t, d)
 	require.NoError(t, json.Unmarshal(f.Params, &n))
-	require.That(t, f.Method == proto.MethodSessionNew && n.Cwd == "/trees/one" && n.ProjectCwd == "/project" && n.RouteID == "m1" && n.CreationID != "", f, n)
+	require.That(t, f.Method == proto.MethodSessionNew && n.Cwd == "/trees/one" && n.ProjectCwd == "/project" && n.RouteID == "m1", f, n)
 	p := firstSubscribedSubmit(t, d)
 	require.That(t, p.Text == "hello" && p.RouteID == n.RouteID && p.OperationID != "" && m.opts.Cwd == "/project")
 }
@@ -170,7 +168,7 @@ func TestDraftWorktreePlainProject(t *testing.T) {
 	m.cur.setDraft("plain")
 	drain(t, m, m.send(false))
 	n := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
-	require.That(t, n.Cwd == "/project" && n.ProjectCwd == "" && n.CreationID != "" && m.cur.creationID == n.CreationID, n)
+	require.That(t, n.Cwd == "/project" && n.ProjectCwd == "" && m.cur.draftOnly(), n)
 	noQueuedRequest(t, d)
 }
 
@@ -186,15 +184,9 @@ func TestDraftWorktreeRejected(t *testing.T) {
 			drain(t, m, m.send(false))
 			n := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
 			noQueuedRequest(t, d)
-			// A creation ID conflict isn't a rejection of the checkout. Its
-			// original receipt must stay addressable, just as for a plain draft.
-			if code == proto.CodeConflict {
-				require.That(t, a.creationID == n.CreationID, a.creationID)
-			} else {
-				require.That(t, a.draftOnly() && m.sideChoices().draft == a, a.creationID)
-			}
-			require.That(t, !a.sending && a.editor.Value() == "keep this [image1]" && len(a.images) == 1 && a.images[0] == imgA && a.cwd == "/trees/one" && a.projectCwd == "/project", a.creationID)
-			require.That(t, n.ProjectCwd == "/project" && n.Cwd == a.cwd && n.CreationID != "", n)
+			require.That(t, a.draftOnly() && m.sideChoices().draft == a)
+			require.That(t, !a.sending && a.editor.Value() == "keep this [image1]" && len(a.images) == 1 && a.images[0] == imgA && a.cwd == "/trees/one" && a.projectCwd == "/project")
+			require.That(t, n.ProjectCwd == "/project" && n.Cwd == a.cwd, n)
 		})
 	}
 }
@@ -421,7 +413,7 @@ func TestDraftWorktreeBehindSession(t *testing.T) {
 }
 
 func TestDraftWorktreeHeldInput(t *testing.T) {
-	for _, state := range []string{"unsent", "uncertain", "receipt"} {
+	for _, state := range []string{"unsent", "uncertain"} {
 		t.Run(state, func(t *testing.T) {
 			m, d := treeFixture(t)
 			pickTree(t, m, d)
@@ -432,8 +424,6 @@ func TestDraftWorktreeHeldInput(t *testing.T) {
 				old.unsent = held
 			case "uncertain":
 				old.uncertain = held
-			case "receipt":
-				old.creationID = "creation"
 			}
 			old.setDraft("later")
 			drain(t, m, m.send(false))
@@ -443,11 +433,7 @@ func TestDraftWorktreeHeldInput(t *testing.T) {
 			require.That(t, m.cur != old && m.cur.cwd == "/other" && m.cur.editor.Value() == "")
 			require.That(t, old.cwd == "/trees/one" && old.projectCwd == "/project" && old.editor.Value() == "later")
 			require.That(t, len(m.sideChoices().open) == 1 && m.sideChoices().open[0] == old)
-			if state == "receipt" {
-				require.That(t, old.creationID == "creation")
-			} else {
-				require.That(t, len(old.unsent)+len(old.uncertain) == 1 && held["op"].draft == "held [image1]")
-			}
+			require.That(t, len(old.unsent)+len(old.uncertain) == 1 && held["op"].draft == "held [image1]")
 		})
 	}
 }
@@ -460,7 +446,7 @@ func TestDraftWorktreeDeliveryIsolation(t *testing.T) {
 	origin.images = []view.Image{imgA}
 	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeBadRequest}))
 	create := m.send(false)
-	require.That(t, origin.creating && origin.creationID != "")
+	require.That(t, origin.creating)
 	m.setDraftCwd("/other")
 	drain(t, m, m.newDraft())
 	next := m.cur

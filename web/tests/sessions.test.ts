@@ -70,7 +70,6 @@ it('shares one in-memory draft across projects and resets checkout on project sw
   expect(await sent).toBe(false)
   expect(pending(Methods.SessionNew)).toBeUndefined()
   expect(pending(Methods.SessionSubmit)).toBeUndefined()
-  expect(draft.creationId).toBeUndefined()
   expect(draft.receipt).toBeUndefined()
   expect(draft).toMatchObject({ draft: 'plan', cwd: '/tree' })
   expect(sessions.setDraftWorktree(draft, '/p')).toBe(true)
@@ -80,7 +79,7 @@ it('shares one in-memory draft across projects and resets checkout on project sw
 it('does not retarget pending or identified worktree drafts', async () => {
   const { sessions } = await bootTestPage()
   const locked: Partial<Tab>[] = [
-    { pending: 'pending' }, { sending: true }, { creationId: 'creating' },
+    { pending: 'pending' }, { sending: true }, { isolated: true },
     { receipt: { operationId: 'o', logicalId: '', state: 'creating' } },
     { session: 'handle' }, { file: '/file' }, { logicalId: 'L' },
   ]
@@ -137,13 +136,9 @@ it('never retargets in-flight creation or overwrites the next project’s edits 
   expect(sessions.newDraft()).toBe(next)
   expect(next).toMatchObject({ cwd: '/next', draft: 'newer' })
   const status = await mountRouteStatus(next)
-  expect(status.text()).toContain('Review earlier creation')
-  await status.get('button').trigger('click')
-  expect(sessions.activeTab.value).toBe(first)
+  expect(status.text()).toBe('')
   await status.setProps({ tab: first })
-  await status.get('button').trigger('click')
-  expect(sessions.activeTab.value).toBe(next)
-  expect(next).toMatchObject({ cwd: '/next', draft: 'newer' })
+  expect(status.text()).toBe('')
   expect(sock().methods()).not.toContain(Methods.SessionSubmit)
   status.unmount()
 })
@@ -354,7 +349,7 @@ describe('native handoff', () => {
     expect(ui.ui.toasts.at(-1)?.text).toMatch(/\/handoff/)
   })
 
-  it('fills the single New session draft in place without creationId, RouteStatus clutter, or touching the source', async () => {
+  it('fills the single New session draft in place without RouteStatus clutter or touching the source', async () => {
     const { store, tab, sock } = await ready()
     const { composer, installComposerState, updateImages } = await import('@/features/composer/state')
     installComposerState()
@@ -374,7 +369,6 @@ describe('native handoff', () => {
     expect(drafted).toBe(fresh)
     expect(store.activeTab.value).toBe(fresh)
     expect(store.isDraft(drafted)).toBe(true)
-    expect(drafted.creationId).toBeUndefined()
     expect(drafted.draft).toBe(handoffText)
     expect(composer.attachments[drafted.id] ?? []).toEqual([])
     expect(drafted.staged).toEqual({})
@@ -387,8 +381,7 @@ describe('native handoff', () => {
 
     // RouteStatus must show neither "Start a separate blank session" nor "Open handoff draft".
     const draftStatus = await mountRouteStatus(drafted)
-    expect(draftStatus.text()).not.toContain('Start a separate blank session')
-    expect(draftStatus.text()).not.toContain('Open handoff draft')
+    expect(draftStatus.text()).toBe('')
     draftStatus.unmount()
 
     store.activate(tab.id)
@@ -402,41 +395,6 @@ describe('native handoff', () => {
     expect(drafted.handoff).toBeUndefined()
     expect(drafted.handoffBackend).toBeUndefined()
     expect(store.hasWorkspaceDraft.value).toBe(false)
-  })
-
-  it('drops empty released creations from storage and cleans up emptied released creations on switch', async () => {
-    const first = await setup()
-    const key = storageKey('daemon', URL, 'views:v3')
-    localStorage.setItem(key, JSON.stringify({
-      v: 3,
-      drafts: {},
-      creations: [
-        { cwd: '/project', id: 'draft-empty', released: true, data: { draft: '', staged: { routeId: target.routeId }, at: 1 } },
-        { cwd: '/project', id: 'real-creation-1', released: true, data: { draft: 'still has text', staged: { routeId: source.routeId }, at: 2 } },
-      ],
-    }))
-    first.connection.disconnect()
-
-    const reloaded = await setup({}, true)
-    expect(reloaded.store.sessions.tabs.filter(t => t.creationId).map(t => t.creationId)).toEqual(['real-creation-1'])
-    const fresh = reloaded.store.newDraft('/project')
-    const status = await mountRouteStatus(fresh)
-    expect(status.text()).toContain('real-creation-1')
-    expect(status.text()).not.toContain('draft-empty')
-
-    const real = reloaded.store.sessions.tabs.find(t => t.creationId === 'real-creation-1')!
-    reloaded.store.activate(real.id)
-    const realStatus = await mountRouteStatus(real)
-    expect(realStatus.text()).toContain('Start a separate blank session')
-    reloaded.store.setDraft(real.id, '')
-    await flush()
-    expect(realStatus.text()).not.toContain('Start a separate blank session')
-    realStatus.unmount()
-    reloaded.store.activate(fresh.id)
-    expect(reloaded.store.sessions.tabs.some(t => t.creationId === 'real-creation-1')).toBe(false)
-    await flush()
-    expect(status.text()).not.toContain('Review earlier creation')
-    status.unmount()
   })
 
   it('never falls back to the saved source model when the handoff target is unavailable', async () => {
@@ -513,12 +471,11 @@ describe('native handoff', () => {
     })
     expect(store.activeTab.value).toBe(tab)
     expect(ui.ui.inputFocus).toBe(focusBefore)
-    expect(drafted.creationId).toBeUndefined()
     expect(drafted.draft).toBe(handoffText)
     expect(tab.logicalId).toBe('A')
   })
 
-  it('preserves handoff target and metadata across a blocked send, session.new refusal, post-create failure, reload, and queuedInput recovery', async () => {
+  it('preserves handoff target and metadata across a blocked send, session.new failure, post-create failure, reload, and queuedInput recovery', async () => {
     const first = await setup({}, true)
     const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\ncontinue'
     const drafted = first.store.openHandoffDraft({
@@ -527,61 +484,48 @@ describe('native handoff', () => {
       targetBackend: target.backendId,
     })
 
-    // 1. A missing target must leave the New draft intact with no creationId.
+    // 1. A missing target must leave the New draft intact.
     await declareModels(drafted, [source])
     const blocked = first.store.send(drafted.id, handoffText)
     expect(first.pending(Methods.SessionNew)).toBeUndefined()
     expect(await blocked).toBe(false)
-    expect(drafted.creationId).toBeUndefined()
     expect(drafted.receipt).toBeUndefined()
     expect(drafted.handoffBackend).toBe(target.backendId)
     expect(drafted.handoff).toBe(true)
 
-    // 1b. A pre-write session.new refusal returns to New draft without creationId while preserving handoff metadata.
+    // 1b. A session.new failure returns to New draft while preserving handoff metadata.
     await declareModels(drafted, [source, target])
     const refusedCreate = first.store.send(drafted.id, handoffText)
     // Clearing composer input while session.new is in flight must not wipe handoffBackend.
     first.store.setDraft(drafted.id, '')
     await first.fail(Methods.SessionNew, 'unavailable', 'reconciliation_required')
     expect(await refusedCreate).toBe(false)
-    expect(drafted.creationId).toBeUndefined()
     expect(drafted.handoffBackend).toBe(target.backendId)
     expect(drafted.handoff).toBe(true)
     expect(drafted.draft).toBe(handoffText)
 
-    // 1c. Reloading while session.new is in flight and later getting not_written preserves handoffBackend (no silent fallback to source).
-    const inflightCreate = first.store.send(drafted.id, handoffText)
-    const inflightId = (first.pending(Methods.SessionNew)!.params as { creationId: string }).creationId
-    first.connection.disconnect()
-    expect(await inflightCreate).toBe(false)
-
-    const midReload = await setup({}, true)
-    const restored = midReload.store.sessions.tabs.find(t => t.creationId === inflightId)!
-    expect(restored.handoffBackend).toBe(target.backendId)
-    expect(restored.handoff).toBe(true)
-    await midReload.reply(Methods.OperationsGet, { operationId: inflightId, logicalId: '', state: 'not_written' })
-    expect(restored.receipt).toBeUndefined()
-    expect(restored.creationReleased).toBe(true)
-    expect(restored.handoffBackend).toBe(target.backendId)
-    expect(restored.handoff).toBe(true)
-    expect(restored.draft).toBe(handoffText)
-    await declareModels(restored, [source])
-    expect(await midReload.store.send(restored.id, handoffText)).toBe(false)
-    expect(midReload.pending(Methods.SessionNew)).toBeUndefined()
+    // 1c. An unconfirmed/unknown session.new failure also restores draft and handoffBackend without locking.
+    const failedCreate = first.store.send(drafted.id, handoffText)
+    await first.fail(Methods.SessionNew, 'unavailable', 'creation_unconfirmed')
+    expect(await failedCreate).toBe(false)
+    expect(drafted.receipt).toBeUndefined()
+    expect(drafted.handoffBackend).toBe(target.backendId)
+    expect(drafted.handoff).toBe(true)
+    expect(drafted.draft).toBe(handoffText)
 
     // 2. session.new succeeds, then session.subscribe fails before first submit:
     // logical session draft must persist handoff=true across reload.
-    await declareModels(restored, [source, target])
-    midReload.store.activate(restored.id)
-    const subscribeFails = midReload.store.send(restored.id, handoffText)
-    await midReload.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
-    await midReload.fail(Methods.SessionSubscribe, 'unavailable')
+    await declareModels(drafted, [source, target])
+    first.store.activate(drafted.id)
+    const subscribeFails = first.store.send(drafted.id, handoffText)
+    await first.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
+    await first.fail(Methods.SessionSubscribe, 'unavailable')
     expect(await subscribeFails).toBe(false)
-    expect(restored.logicalId).toBe('B')
-    expect(restored.draft).toBe(handoffText)
-    expect(restored.handoff).toBe(true)
-    expect(restored.handoffBackend).toBeUndefined()
-    midReload.connection.disconnect()
+    expect(drafted.logicalId).toBe('B')
+    expect(drafted.draft).toBe(handoffText)
+    expect(drafted.handoff).toBe(true)
+    expect(drafted.handoffBackend).toBeUndefined()
+    first.connection.disconnect()
 
     const afterReload = await setup({}, true)
     const reopened = afterReload.store.openSession({ logicalId: 'B', cwd: '/project' })!
@@ -766,7 +710,6 @@ describe('routed operation recovery', () => {
     const sent = env.store.send(tab.id,'private draft')
     stop()
     expect(changed).not.toHaveBeenCalled()
-    expect(tab.creationId).toBeUndefined()
     expect(tab.receipt).toBeUndefined()
     expect(tab.staged.routeId).toBe(route.routeId)
     expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
@@ -1454,11 +1397,6 @@ describe('routed operation recovery', () => {
         expect(sock.methods()).not.toContain(method)
       }
     }
-    function expectCreationLookup(sock: FakeSocket, operationId: string) {
-      expect(sock.methods().filter(m => m.startsWith('session.') || m === Methods.ModelsPreview || m === Methods.OperationsGet))
-        .toEqual([Methods.OperationsGet])
-      expect(sock.request(Methods.OperationsGet)?.params).toEqual({ operationId })
-    }
     async function start(text = 'first') {
       const env = await setup()
       const state = await import('@/features/composer/state')
@@ -1469,120 +1407,12 @@ describe('routed operation recovery', () => {
       await declareModels(tab)
       const sent = submit(tab, text)
       expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
-      expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ cwd: '/p', creationId: tab.creationId, routeId: 'r' })
+      expect(env.pending(Methods.SessionNew)?.params).toEqual({ cwd: '/p', routeId: 'r', thinking: 'high' })
       return { ...env, state, tab, sent, submit }
     }
 
-    const projects = [{ name: 'Alpha', cwd: '/alpha' }, { name: 'Beta', cwd: '/beta' }]
-    const checkout = { projectCwd: '/alpha', cwd: '/alpha-tree' }
-
-    it.each(['unknown', 'refusal'])('keeps the original checkout across project selection and reload on %s', async phase => {
-      const first = await bootTestPage({}, { projects })
-      const draft = first.sessions.newDraft()
-      expect(first.sessions.setDraftWorktree(draft, checkout.cwd)).toBe(true)
-      await declareModels(draft)
-      const sent = first.sessions.send(draft.id, 'for Alpha')
-      expect(first.pending(Methods.ModelsPreview)).toBeUndefined()
-      expect(first.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
-      first.workspace.selectProject(projects[1])
-      await flush()
-      if (phase === 'refusal') await first.fail(Methods.SessionNew, 'bad_request')
-      const saved = JSON.parse(localStorage.getItem(key)!)
-      expect(saved.fresh).toBeUndefined()
-      expect(saved.creations).toMatchObject([{ ...checkout, data: { draft: 'for Alpha' } }])
-      if (phase === 'refusal') expect(saved.creations[0].data.receipt).toBeUndefined()
-      else expect(saved.creations[0].data.receipt).toMatchObject({ operationId: draft.creationId, state: 'creating' })
-      first.connection.disconnect()
-      expect(await sent).toBe(false)
-
-      const page = await bootTestPage({}, { projects, keepStorage: true })
-      const recovered = page.sessions.sessions.tabs.find(t => t.draft === 'for Alpha')!
-      if (phase === 'unknown') {
-        expect(page.pending(Methods.OperationsGet)?.params).toEqual({ operationId: draft.creationId })
-        await page.reply(Methods.OperationsGet, { operationId: draft.creationId, logicalId: '', state: 'not_written' })
-        expect(page.sock().methods().filter(m => m.startsWith('session.') || m === Methods.ModelsPreview)).toEqual([])
-      } else expectNoReplay(page.sock())
-      expect(recovered).toMatchObject({ ...checkout, sending: false, creationReleased: true })
-      expect(recovered.receipt).toBeUndefined()
-      expect(page.sessions.newDraft()).toMatchObject({ cwd: '/beta', draft: '' })
-      await declareModels(recovered)
-      const retry = page.sessions.send(recovered.id, recovered.draft)
-      expect(page.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
-      page.connection.disconnect()
-      await retry
-    })
-
-    async function creationPage() {
-      // Module resets share one window; only hide the page under test.
-      const listeners = vi.spyOn(window, 'addEventListener')
-      const first = await bootTestPage({}, { projects })
-      const hides = listeners.mock.calls.filter(([name]) => name === 'pagehide')
-      listeners.mockRestore()
-      const hide = (persisted: boolean) => {
-        const event = Object.assign(new Event('pagehide'), { persisted })
-        for (const [, fn] of hides) if (typeof fn === 'function') fn.call(window, event)
-      }
-      const draft = first.sessions.newDraft()
-      expect(first.sessions.setDraftWorktree(draft, checkout.cwd)).toBe(true)
-      draft.staged.routeId = 'r'
-      await declareModels(draft)
-      const sent = first.sessions.send(draft.id, 'for Alpha')
-      expect(first.pending(Methods.SessionNew)?.params).toMatchObject({ ...checkout, creationId: draft.creationId })
-      draft.draft = 'follow-up'
-      return { ...first, hide, draft, sent }
-    }
-
-    it.each([false, true])('recovers a refused creation for a new owner without replay (newer draft: %s)', async newer => {
-      const first = await creationPage()
-      if (newer) {
-        first.workspace.selectProject(projects[1])
-        first.sessions.newDraft().draft = 'newer Beta'
-      } else {
-        expect(first.sessions.newDraft()).toMatchObject({ cwd: '/alpha', draft: '' })
-      }
-      await first.fail(Methods.SessionNew, 'bad_request')
-      expect(await first.sent).toBe(false)
-      first.hide(false)
-      sessionStorage.clear()
-      const page = await bootTestPage({}, { projects, keepStorage: true })
-      expect(page.sessions.newDraft()).toMatchObject({ cwd: newer ? '/beta' : '/alpha', draft: '' })
-      const recovered = page.sessions.sessions.tabs.find(t => t.draft === 'for Alpha\nfollow-up')!
-      expect(recovered).toMatchObject({ ...checkout, sending: false, creationReleased: true })
-      expect(recovered.receipt).toBeUndefined()
-      expect(recovered.staged).toEqual({})
-      expectNoReplay(page.sock())
-
-      expect(first.draft.draft).toBe(recovered.draft)
-      expect(first.sock().methods().filter(m => m === Methods.SessionNew || m === Methods.SessionSubmit)).toEqual([Methods.SessionNew])
-      await declareModels(recovered)
-      const retry = page.sessions.send(recovered.id, recovered.draft)
-      expect(page.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
-      page.connection.disconnect()
-      await retry
-    })
-
-    it('does not release a cached or closed page creation with a receipt', async () => {
-      const first = await creationPage()
-      first.hide(true)
-      sessionStorage.clear()
-      const other = await bootTestPage({}, { projects, keepStorage: true })
-      expect(other.sessions.sessions.tabs.some(t => t.draft.includes('for Alpha'))).toBe(false)
-      expectNoReplay(other.sock())
-      expect(first.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
-      first.hide(false)
-      sessionStorage.clear()
-      const page = await bootTestPage({}, { projects, keepStorage: true })
-      expect(page.sessions.sessions.tabs.some(t => t.draft.includes('for Alpha'))).toBe(false)
-      expectNoReplay(page.sock())
-      expect(JSON.parse(localStorage.getItem(key)!).creations).toMatchObject([
-        { ...checkout, data: { receipt: { operationId: first.draft.creationId, state: 'creating' } } },
-      ])
-      first.connection.disconnect()
-      await first.sent
-    })
-
-    it('keeps exact linked input and newer edits on daemon bad_request', async () => {
-      const { store, pending, sock, fail } = await setup({ defaultCwd: '/p' })
+    it.each(['bad_request', 'unavailable', 'unknown'])('keeps RouteStatus empty during session.new and restores draft on %s for direct retry', async code => {
+      const { store, pending, sock, fail, reply } = await setup({ defaultCwd: '/p' })
       const state = await import('@/features/composer/state')
       state.installComposerState()
       const { submit } = await import('@/features/composer/actions')
@@ -1592,19 +1422,32 @@ describe('routed operation recovery', () => {
       draft.staged.routeId = 'r'
       state.updateImages(draft, [image])
       await declareModels(draft)
-      const sent = submit(draft, draft.draft)
-      expect(sock().methods()).not.toContain(Methods.WorktreesList)
-      expect(pending(Methods.SessionNew)?.params).toMatchObject({ cwd: '/tree', projectCwd: '/p' })
-      draft.draft = 'later'
-      await fail(Methods.SessionNew, 'bad_request')
-      expect(await sent).toBe(false)
-      expect(store.newDraft('/p')).toBe(draft)
-      expect(draft).toMatchObject({ cwd: '/tree', projectCwd: '/p', draft: '  exact input\n\nlater', staged: { routeId: 'r' }, sending: false, pending: '' })
-      expect(draft.creationId).toBeUndefined()
-      expect(draft.receipt).toBeUndefined()
-      expect(state.attachmentsOf(draft.id)).toEqual([image])
-      expect(store.setDraftWorktree(draft, '/p')).toBe(true)
-      expect(sock().methods().filter(m => m === Methods.SessionNew || m === Methods.SessionSubmit)).toEqual([Methods.SessionNew])
+      const status = await mountRouteStatus(draft)
+      try {
+        const sent = submit(draft, draft.draft)
+        await flush()
+        expect(status.text()).toBe('')
+        expect(sock().methods()).not.toContain(Methods.WorktreesList)
+        expect(pending(Methods.SessionNew)?.params).toEqual({ cwd: '/tree', projectCwd: '/p', routeId: 'r', thinking: 'high' })
+        draft.draft = 'later'
+        await fail(Methods.SessionNew, code)
+        expect(await sent).toBe(false)
+        await flush()
+        expect(status.text()).toBe('')
+        expect(store.newDraft('/p')).toBe(draft)
+        expect(draft).toMatchObject({ cwd: '/tree', projectCwd: '/p', draft: '  exact input\n\nlater', staged: { routeId: 'r' }, sending: false, pending: '' })
+        expect(draft.receipt).toBeUndefined()
+        expect(state.attachmentsOf(draft.id)).toEqual([image])
+        expect(store.setDraftWorktree(draft, '/p')).toBe(true)
+        expect(sock().methods().filter(m => m === Methods.SessionNew || m === Methods.SessionSubmit || m === Methods.OperationsGet)).toEqual([Methods.SessionNew])
+        // Direct retry succeeds on the same draft.
+        await declareModels(draft)
+        const retry = submit(draft, draft.draft)
+        await reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L', cwd: '/p' } })
+        await reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...routedMeta, cwd: '/p' }))
+        await reply(Methods.SessionSubmit, { operationId: draft.receipt!.operationId, logicalId: 'L', state: 'completed' })
+        expect(await retry).toBe(true)
+      } finally { status.unmount() }
     })
 
     it('sends a worktree draft with its images, then starts clean at the project', async () => {
@@ -1654,24 +1497,6 @@ describe('routed operation recovery', () => {
       expect(state.attachmentsOf(next.id)).toEqual([])
     })
 
-    it('recovers a refused worktree creation without taking a replacement project draft', async () => {
-      const { store, fail } = await setup()
-      const first = store.newDraft('/p')
-      store.setDraftWorktree(first, '/tree')
-      await declareModels(first)
-      const sent = store.send(first.id, 'original')
-      store.newDraft('/p').draft = 'replacement'
-      await fail(Methods.SessionNew, 'bad_request')
-      expect(await sent).toBe(false)
-      expect(store.setDraftWorktree(first, '/other')).toBe(false)
-      expect(store.newDraft('/p').draft).toBe('replacement')
-      const page = await setup({}, true)
-      const recovered = page.store.sessions.tabs.find(t => t.draft === 'original')!
-      expect(recovered).toMatchObject({ projectCwd: '/p', cwd: '/tree', creationReleased: true })
-      expect(page.store.newDraft('/p').draft).toBe('')
-      expectNoReplay(page.sock())
-    })
-
     it('keeps input editable through a late catalog load without inventing a receipt', async () => {
       const env = await setup()
       const state = await import('@/features/composer/state')
@@ -1683,14 +1508,12 @@ describe('routed operation recovery', () => {
       const loading = state.loadPreview(tab)
       expect(await submit(tab, tab.draft)).toBe(false)
       expect(tab).toMatchObject({ draft: 'first', sending: false, pending: '' })
-      expect(tab.creationId).toBeUndefined()
       expect(tab.receipt).toBeUndefined()
       expect(state.attachmentsOf(tab.id)).toEqual([image])
       await env.reply(Methods.ModelsPreview, preview)
       await loading
       expect(env.sock().methods().filter(m => m === Methods.ModelsPreview)).toHaveLength(1)
       expect(env.pending(Methods.SessionModels)).toBeUndefined()
-      expect(tab.creationId).toBeUndefined()
       expect(tab.receipt).toBeUndefined()
       expect(env.pending(Methods.SessionNew)).toBeUndefined()
       expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
@@ -1702,7 +1525,77 @@ describe('routed operation recovery', () => {
       expect(await retry).toBe(false)
     })
 
-    it('keeps a separate blank and the original images on creation refusal', async () => {
+    it('keeps the original checkout when the project changes before rejection and New opens afterwards', async () => {
+      const env = await setup({ defaultCwd: '/p' })
+      const state = await import('@/features/composer/state')
+      const { submit } = await import('@/features/composer/actions')
+      state.installComposerState()
+      const original = env.store.newDraft('/p')
+      env.store.setDraftWorktree(original, '/tree')
+      state.updateImages(original, [image])
+      await declareModels(original)
+      const { setCwd } = await import('@/stores/workspace')
+      const sent = submit(original, 'first')
+      setCwd('/q')
+      await flush()
+      await env.fail(Methods.SessionNew, 'bad_request')
+      expect(await sent).toBe(false)
+      const next = env.store.newDraft()
+      expect(next).toMatchObject({ cwd: '/q', draft: '' })
+      expect(state.attachmentsOf(next.id)).toEqual([])
+      expect(original).toMatchObject({ cwd: '/tree', projectCwd: '/p', draft: 'first' })
+      expect(state.attachmentsOf(original.id)).toEqual([image])
+      await declareModels(original)
+      const retry = submit(original, original.draft)
+      expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ cwd: '/tree', projectCwd: '/p' })
+      await env.fail(Methods.SessionNew, 'bad_request')
+      expect(await retry).toBe(false)
+    })
+
+    it.each(['disconnect', 'switch'])('restores interrupted creation privately after a %s without sending its images elsewhere', async mode => {
+      const env = await start()
+      env.tab.draft = 'later'
+      if (mode === 'disconnect') env.connection.disconnect()
+      else {
+        await startTestDaemon(env.connection, env.sock, {}, 'ws://127.0.0.1:8766/ws')
+        expect(env.store.sessions.tabs).toEqual([])
+      }
+      expect(await env.sent).toBe(false)
+      await startTestDaemon(env.connection, env.sock)
+      await flush()
+      expectNoReplay(env.sock())
+      expect(localStorage.getItem(key)).not.toContain('first')
+      const restored = env.store.activeTab.value
+      const blank = env.store.newDraft('/p')
+      await declareModels(blank)
+      const sent = env.submit(blank, 'unrelated')
+      await env.reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L', cwd: '/p' } })
+      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...routedMeta, cwd: '/p' }))
+      expect(env.pending(Methods.SessionSubmit)?.params).not.toHaveProperty('images')
+      await env.reply(Methods.SessionSubmit, { operationId: blank.receipt!.operationId, logicalId: 'L', state: 'completed' })
+      expect(await sent).toBe(true)
+      expect(restored).toMatchObject({ cwd: '/p', draft: 'first\nlater', sending: false, staged: { routeId: 'r', thinking: 'high' } })
+      expect(env.state.attachmentsOf(restored!.id)).toEqual([image])
+    })
+
+    it('restores a dropped creation in place without replay on automatic reconnect', async () => {
+      const env = await start()
+      env.sock().drop()
+      expect(await env.sent).toBe(false)
+      env.connection.retryNow()
+      env.sock().open()
+      env.sock().reply(env.sock().request(Methods.DaemonInfo)!.id!, info())
+      await flush()
+      expectNoReplay(env.sock())
+      expect(env.store.activeTab.value).toBe(env.tab)
+      const next = env.store.newDraft('/other')
+      expect(next.draft).toBe('')
+      expect(env.state.attachmentsOf(next.id)).toEqual([])
+      expect(env.tab).toMatchObject({ cwd: '/p', draft: 'first' })
+      expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
+    })
+
+    it('keeps a separate blank and the original images when newDraft is opened during session.new', async () => {
       const env = await start()
       const blank = env.store.newDraft('/p')
       await flush()
@@ -1712,54 +1605,40 @@ describe('routed operation recovery', () => {
       expect(await env.sent).toBe(false)
       expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
       expect(env.store.newDraft('/p')).toBe(blank)
-      const page = await setup({}, true)
-      expect(page.store.newDraft('/p').draft).toBe('')
-      const recovered = page.store.sessions.tabs.find(t => t.draft === 'first')!
-      expect(recovered.receipt).toBeUndefined()
-      expectNoReplay(page.sock())
-      await declareModels(recovered)
-      const retry = page.store.send(recovered.id, recovered.draft)
-      expect(page.pending(Methods.SessionNew)?.params).not.toMatchObject({ creationId: env.tab.creationId })
-      await page.fail(Methods.SessionNew, 'bad_request')
-      await retry
+      const { mount } = await import('@vue/test-utils')
+      const sidebar = mount((await import('@/features/sidebar/Sidebar.vue')).default)
+      try {
+        await sidebar.get('[data-testid="recover-draft"]').trigger('click')
+        expect(env.store.activeTab.value).toBe(env.tab)
+        expect(env.tab.draft).toBe('first')
+        await sidebar.get('[data-testid="discard-draft"]').trigger('click')
+        const confirm = env.ui.ui.layers.at(-1)!
+        expect(env.store.activeTab.value).toBe(env.tab)
+        const discard = confirm.props.run as () => void
+        discard()
+        expect(env.store.getTab(env.tab.id)).toBeUndefined()
+        expect(env.store.activeTab.value).toBe(blank)
+        const { memoryImages } = await import('@/stores/attachments')
+        expect(memoryImages.has(env.state.attachmentKey(env.tab))).toBe(false)
+        expect(env.sock().methods().filter(method => method === Methods.SessionNew)).toHaveLength(1)
+        expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
+      } finally { sidebar.unmount() }
     })
 
-    it.each(['bad_request', 'unknown'])('isolates a routed session.new draft on %s without replay', async code => {
-      const env = await start()
-      const second = env.store.newDraft('/p')
-      expect(env.state.attachmentsOf(second.id)).toEqual([])
-      second.draft = 'second'
-      expect(localStorage.getItem(key)).toContain('first')
-      const id = env.tab.creationId!
-      await env.fail(Methods.SessionNew, code)
-      expect(await env.sent).toBe(false)
-      expect(env.tab.draft).toBe('first')
-      expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
-      expect(env.store.newDraft('/p')).toBe(second)
-      expect(env.sock().methods().filter(m => m.startsWith('session.'))).toEqual([Methods.SessionNew])
-      env.connection.disconnect()
-      await startTestDaemon(env.connection, env.sock)
-      const first = env.store.sessions.tabs.find(t => t.draft === 'first')!
-      expect(env.state.attachmentsOf(first.id)).toEqual([image])
-      expect(env.store.newDraft('/p').draft).toBe('second')
-      if (code === 'unknown') {
-        // Reconnect may query the unresolved creation, but must not replay it.
-        expectCreationLookup(env.sock(), id)
-        await env.reply(Methods.OperationsGet, { operationId: id, logicalId: 'L', state: 'not_written' })
-        expect(env.pending(Methods.SessionNew)).toBeUndefined()
-        expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
-      } else expectNoReplay(env.sock())
-      await declareModels(first, [{ ...route, thinking: [] }])
-      const retry = env.submit(first, first.draft)
-      expect(env.pending(Methods.SessionNew)?.params).toEqual({ cwd: '/p', routeId: 'r', creationId: expect.any(String) })
-      expect(first.creationId).not.toBe(id)
-      await env.reply(Methods.SessionNew, { session: { session: 'h', logicalId: 'L', cwd: '/p' } })
-      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...routedMeta, file: '/p/one', cwd: '/p' }))
-      expect(first.creationId).toBeUndefined()
-      expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ text: 'first', images: [{ data: image.data }] })
-      await env.reply(Methods.SessionSubmit, { operationId: first.receipt!.operationId, logicalId: 'L', state: 'completed' })
-      expect(await retry).toBe(true)
-      expect(env.state.attachmentsOf(first.id)).toEqual([])
+    it('recovers images from an invalidated session without mixing them with New', async () => {
+      const env = await setup({ defaultCwd: '/p' })
+      const state = await import('@/features/composer/state')
+      state.installComposerState()
+      const blank = env.store.newDraft('/p')
+      env.store.setDraftWorktree(blank, '/tree')
+      const lost = env.store.openSession({ logicalId: 'gone', cwd: '/p' })!
+      state.updateImages(lost, [image])
+      await env.fail(Methods.SessionOpen, 'not_found')
+      const [restored] = env.store.recoveredDrafts.value
+      expect(restored).toMatchObject({ cwd: '/p' })
+      expect(state.attachmentsOf(restored.id)).toEqual([image])
+      expect(state.attachmentsOf(blank.id)).toEqual([])
+      expect(env.sock().methods()).not.toContain(Methods.SessionNew)
     })
 
     it('keeps the first submit and its images on their bound session after a project change', async () => {
@@ -1793,55 +1672,6 @@ describe('routed operation recovery', () => {
       expect(env.pending(Methods.SessionSubmit)?.params).toMatchObject({ text: 'first', images: [{ data: image.data }] })
       await env.reply(Methods.SessionSubmit, { operationId: env.tab.receipt!.operationId, logicalId: 'L', state: 'completed' })
       expect(await env.sent).toBe(true)
-    })
-
-    it.each(['quota', 'private'])('keeps a split draft and images across daemons on storage failure: %s', async mode => {
-      const text = mode === 'quota' ? 'first' : ''
-      const env = await start(text)
-      const storage = window.localStorage
-      const stale = storage.getItem(key)
-      const denied = vi.spyOn(window, 'localStorage', 'get')
-      if (mode === 'private') denied.mockImplementation(() => { throw new Error('private mode') })
-      else denied.mockReturnValue(Object.create(storage, {
-        setItem: { value() { throw new DOMException('full', 'QuotaExceededError') } },
-      }))
-      try {
-        const second = env.store.newDraft('/p')
-        second.draft = 'old'
-        await vi.advanceTimersByTimeAsync(300)
-        second.draft = 'latest'
-        await startTestDaemon(env.connection, env.sock, {}, 'ws://127.0.0.1:8766/ws')
-        expect(await env.sent).toBe(false)
-        expect(storage.getItem(key)).toBe(stale)
-        expect(env.store.newDraft('/p').draft).toBe('')
-        expect(env.store.sessions.tabs.some(t => t.creationId)).toBe(false)
-        await startTestDaemon(env.connection, env.sock)
-        const other = env.store.newDraft('/p')
-        expect(other.draft).toBe('latest')
-        expect(env.state.attachmentsOf(other.id)).toEqual([])
-        const first = env.store.sessions.tabs.find(t => t.creationId)!
-        expect(first.draft).toBe(text)
-        expect(env.state.attachmentsOf(first.id)).toEqual([image])
-        expectCreationLookup(env.sock(), env.tab.creationId!)
-      } finally { denied.mockRestore() }
-      env.connection.disconnect()
-      expect(localStorage.getItem(key)).not.toContain(image.data)
-    })
-
-    it('keeps image-only input separate through a same-page disconnect during creation', async () => {
-      const env = await start('')
-      env.store.newDraft('/p').draft = 'second'
-      env.connection.disconnect()
-      await env.sent
-      expect(localStorage.getItem(key)).not.toContain(image.data)
-      await startTestDaemon(env.connection, env.sock)
-      const other = env.store.newDraft('/p')
-      await flush()
-      expect(other.draft).toBe('second')
-      expect(env.state.attachmentsOf(other.id)).toEqual([])
-      const first = env.store.sessions.tabs.find(t => t.cwd === '/p' && t !== other)!
-      expect(env.state.attachmentsOf(first.id)).toEqual([image])
-      expectCreationLookup(env.sock(), env.tab.creationId!)
     })
 
     it('claims a starting live row once when the draft receives its stable ID', async () => {
@@ -1880,113 +1710,6 @@ describe('routed operation recovery', () => {
       expect(page.store.openSession(target)?.draft).toBe('first')
       expectNoReplay(page.sock())
     })
-
-    it.each(['open', 'closed', 'alias'])('preserves both drafts on a delayed bound receipt (target %s)', async mode => {
-      const env = await start()
-      await env.fail(Methods.SessionNew, 'unknown')
-      expect(await env.sent).toBe(false)
-      const id = env.tab.creationId!
-      const lookup = env.store.queryReceipt(env.tab)
-      const target = { session: 'h', logicalId: 'L', cwd: '/p' }
-      const bound = { operationId: id, logicalId: 'L', state: 'bound' }
-      const view = mode === 'alias' ? { session: 'h', file: '/p/file', cwd: '/p' } : target
-      if (mode === 'alias') await env.reply(Methods.OperationsGet, bound)
-      const other = env.store.openSession(view)!
-      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], { ...view, logicalId: target.logicalId }))
-      other.draft = 'later edit'
-      const second = { ...image, id: 'two', name: 'second.png' }
-      env.state.updateImages(other, [second])
-      if (mode === 'closed') env.store.closeSession(other.id)
-      if (mode !== 'alias') await env.reply(Methods.OperationsGet, bound)
-      if (mode !== 'open') await env.reply(Methods.SessionOpen, { session: target })
-      if (mode === 'closed') await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], target))
-      await lookup
-      const reopened = env.store.openSession(view)!
-      expect(reopened.draft).toBe('later edit')
-      expect(env.state.attachmentsOf(reopened.id)).toEqual([second])
-      expect(env.store.getTab(env.tab.id)?.draft).toBe('first')
-      expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
-      expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
-      env.connection.disconnect()
-      const page = await setup({}, true)
-      expect(page.store.openSession({ ...view, logicalId: target.logicalId })?.draft).toBe('later edit')
-      expect(page.store.sessions.tabs.find(t => t.creationId === id)).toMatchObject({ draft: 'first', creationReleased: true })
-      expectNoReplay(page.sock())
-    })
-
-    it('restores a delayed bound receipt into a free session without submitting', async () => {
-      const env = await start()
-      await env.fail(Methods.SessionNew, 'unknown')
-      await env.sent
-      const lookup = env.store.queryReceipt(env.tab)
-      const target = { session: 'h', logicalId: 'L', cwd: '/p' }
-      await env.reply(Methods.OperationsGet, { operationId: env.tab.creationId, logicalId: 'L', state: 'bound' })
-      await env.reply(Methods.SessionOpen, { session: target })
-      await env.reply(Methods.SessionSubscribe, snapshot('h', 1, [], target))
-      await lookup
-      expect(env.store.tabByLogicalId('L')).toBe(env.tab)
-      expect(env.tab.draft).toBe('first')
-      expect(env.state.attachmentsOf(env.tab.id)).toEqual([image])
-      expect(env.sock().methods()).not.toContain(Methods.SessionSubmit)
-    })
-
-    it('checks a persisted creation independently of New and does not release it on a lookup miss', async () => {
-      localStorage.clear()
-      const receipt = { operationId: 'old', state: 'create_unknown', logicalId: '' }
-      localStorage.setItem(key, JSON.stringify({ v: 3, creations: [{ cwd: '/p', id: 'old', data: { draft: 'old text', receipt } }] }))
-      const page = await setup({}, true)
-      expect(page.pending(Methods.OperationsGet)?.params).toMatchObject({ operationId: 'old' })
-      await page.fail(Methods.OperationsGet, 'not_found')
-      const old = page.store.sessions.tabs.find(t => t.creationId === 'old')!
-      expect(page.store.newDraft('/p').draft).toBe('')
-      const saved = JSON.parse(localStorage.getItem(key)!)
-      expect(saved.fresh).toBeUndefined()
-      expect(saved.creations.map((c: {id: string}) => c.id)).toEqual(['old'])
-      expect(await page.store.send(old.id, old.draft)).toBe(false)
-      expect(page.sock().methods()).not.toContain(Methods.ModelsPreview)
-      expect(page.sock().methods()).not.toContain(Methods.SessionNew)
-      expect(page.sock().methods()).not.toContain(Methods.SessionSubmit)
-    })
-  })
-
-  it.each(['not_written', 'discarded_empty'])('releases a draft after definitive creation result %s', async state => {
-    const env = await setup()
-    const tab = env.store.newDraft('/p')
-    await declareModels(tab)
-    const sent = env.store.send(tab.id,'first')
-    await env.fail(Methods.SessionNew,'unknown')
-    await sent
-    const lookup = env.store.queryReceipt(tab)
-    await env.reply(Methods.OperationsGet,{operationId:tab.creationId, logicalId:'L', state, seq:8})
-    await lookup
-    expect(tab.creationId).toBeUndefined()
-    expect(tab.receipt).toBeUndefined()
-    expect(tab.draft).toBe('first')
-    expect(env.pending(Methods.SessionNew)).toBeUndefined()
-    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
-  })
-
-  it('keeps creation recovery separate when a new draft predates a no-write receipt', async () => {
-    const env = await setup()
-    const first = env.store.newDraft('/p')
-    await declareModels(first)
-    const sent = env.store.send(first.id,'first')
-    await env.fail(Methods.SessionNew,'unknown')
-    await sent
-    const id = first.creationId
-    env.store.newDraft('/p').draft = 'second'
-    const lookup = env.store.queryReceipt(first)
-    await env.reply(Methods.OperationsGet,{operationId:id,logicalId:'L',state:'not_written'})
-    await lookup
-    expect(env.store.newDraft('/p').draft).toBe('second')
-    const page = await setup({},true)
-    expect(page.store.newDraft('/p').draft).toBe('')
-    const recovered = page.store.sessions.tabs.find(t => t.draft === 'first')!
-    await declareModels(recovered)
-    const retry = page.store.send(recovered.id,recovered.draft)
-    expect(page.pending(Methods.SessionNew)?.params).not.toMatchObject({creationId:id})
-    await page.fail(Methods.SessionNew,'bad_request')
-    await retry
   })
 
   it('withdraws manual retrieval when delivery is confirmed after a lookup miss', async () => {
@@ -2401,7 +2124,7 @@ describe('routed operation recovery', () => {
     gone.draft = 'main only'
     await fail(Methods.SessionOpen, 'not_found')
     expect(store.newDraft('/p')).toMatchObject({ draft: 'feature', cwd: '/tree' })
-    expect(store.sessions.tabs.find(t => t.draft === 'main only')).toMatchObject({ cwd: '/p', creationReleased: true })
+    expect(store.sessions.tabs.find(t => t.draft === 'main only')).toMatchObject({ cwd: '/p', isolated: true })
   })
 
   it('retires a deleted logical session when reopening the viewed tab and recovers its text', async () => {
@@ -2548,27 +2271,6 @@ describe('routed operation recovery', () => {
     expect(pending(Methods.SessionSubmit)?.params).toMatchObject({intent:'next'})
     await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'accepted'})
     await sent
-  })
-
-  it('keeps uncertain creation separate from a new blank session; reload does not replay either',async () => {
-    const env = await setup()
-    const first = env.store.newDraft('/p')
-    await declareModels(first, [{ ...route, backendId: 'pi', backendName: 'Pi' }])
-    const sent = env.store.send(first.id,'first')
-    await env.fail(Methods.SessionNew,'unknown')
-    await sent
-    const blank = env.store.newDraft('/p')
-    expect(blank.id).not.toBe(first.id)
-    expect(blank.draft).toBe('')
-    env.store.setDraft(blank.id,'separate')
-    await flush()
-    await vi.advanceTimersByTimeAsync(300)
-    expect(JSON.parse(localStorage.getItem(storageKey('daemon',URL,'views:v3'))!).fresh).toBeUndefined()
-    const reloaded = await setup({},true)
-    expect(reloaded.store.newDraft('/p').draft).toBe('')
-    expect(reloaded.store.sessions.tabs.find(t=>t.creationId===first.creationId)?.draft).toBe('first')
-    expect(reloaded.sock().methods()).not.toContain(Methods.SessionNew)
-    expect(reloaded.sock().methods()).not.toContain(Methods.SessionSubmit)
   })
 })
 
@@ -2754,13 +2456,12 @@ describe('session store', () => {
     expect(tab.draft).toBe('')
     expect(order()).toEqual([Methods.SessionNew])
     const created = await reply(Methods.SessionNew, { session: { session: 'h1', logicalId: 'L', cwd: '/home/u/proj' } })
-    expect(created.params).toMatchObject({ routeId: 'r', creationId: expect.any(String), cwd: '/home/u/proj' })
+    expect(created.params).toEqual({ routeId: 'r', cwd: '/home/u/proj', thinking: 'high' })
     expect(order()).toEqual([Methods.SessionNew, Methods.SessionSubscribe])
     await reply(Methods.SessionSubscribe, snapshot('h1', 1, [], routedMeta))
     expect(order()).toEqual([Methods.SessionNew, Methods.SessionSubscribe, Methods.SessionSubmit])
     const operationId = tab.receipt!.operationId
     expect(sock().request(Methods.SessionSubmit)!.params).toMatchObject({ session: 'h1', text: 'hello', routeId: 'r', operationId })
-    expect(operationId).not.toEqual((created.params as { creationId: string }).creationId)
     await reply(Methods.SessionSubmit, { operationId, logicalId: 'L', state: 'completed' })
     await expect(sent).resolves.toBe(true)
     expect(store.getTab(tab.id)!.sending).toBe(false)

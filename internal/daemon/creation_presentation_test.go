@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon"
+	"github.com/yaocccc/mogu/internal/daemon/backend"
+	"github.com/yaocccc/mogu/internal/daemon/catalog"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
 )
@@ -26,7 +28,7 @@ func TestCreatedSessionRefreshesDeliveryWire(t *testing.T) {
 				route = e.cx
 			}
 			o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{
-				Cwd: e.root, RouteID: route, CreationID: "fresh-" + name,
+				Cwd: e.root, RouteID: route,
 			})
 			h := o.Session.Session
 			require.That(t, e.w.snapshot(h).Meta.SwitchState != "blocked", "stale pending-create evidence")
@@ -50,7 +52,7 @@ func TestPiDraftObserverWire(t *testing.T) {
 func checkDraftObserver(t *testing.T, e edgeFixture) {
 	t.Helper()
 	a, b := e.w, recoveryPeer(t, e.fixture)
-	v := proto.SessionNewParams{Cwd: e.root, RouteID: e.pi, CreationID: "shared-draft"}
+	v := proto.SessionNewParams{Cwd: e.root, RouteID: e.pi}
 	owner := callResult[proto.SessionOpened](a, proto.MethodSessionNew, v).Session
 	h := owner.Session
 	for _, w := range []*wire{a, b} {
@@ -66,10 +68,15 @@ func checkDraftObserver(t *testing.T, e edgeFixture) {
 			checkLive(l)
 		}
 	}
-	replay := callResult[proto.SessionOpened](b, proto.MethodSessionNew, v).Session
-	require.That(t, !owner.ReadOnly && replay.Session == h && replay.ReadOnly && replay.LogicalID == owner.LogicalID &&
-		owner.Source == "" && owner.Availability == "" && !owner.NativeDelete && !replay.NativeDelete, owner, replay)
-	require.That(t, callResult[proto.OperationStatus](a, proto.MethodOperationsGet, proto.OperationRef{OperationID: v.CreationID}).State == "creating")
+	require.That(t, !owner.ReadOnly && owner.Source == "" && owner.Availability == "" && !owner.NativeDelete, owner)
+	idx, idxErr := catalog.Open(e.cfg.StateDir, backend.IndexFormat())
+	require.NoError(t, idxErr)
+	draft, idxErr := idx.DraftReceipt(t.Context(), owner.LogicalID)
+	require.NoError(t, idxErr)
+	defer idx.Close()
+	createOp := draft.OperationID
+	require.That(t, creationReceipt(t, idx, createOp).State == "creating")
+	a.fails(proto.CodeNotFound, proto.MethodOperationsGet, proto.OperationRef{OperationID: createOp})
 
 	a.call(proto.MethodSessionModels, proto.SessionRef{Session: h}, nil)
 	waitFor(t, 3*time.Second, "draft delivery check", func() bool {
@@ -108,7 +115,10 @@ func checkDraftObserver(t *testing.T, e edgeFixture) {
 	start := len(b.events)
 	e.submit(h, e.pi, "owner-input", "from A", "accepted")
 	e.await(t, "owner-input", "completed")
-	e.await(t, v.CreationID, "bound")
+	waitFor(t, 5*time.Second, "creation bound", func() bool {
+		return creationReceipt(t, idx, createOp).State == "bound"
+	})
+	b.fails(proto.CodeNotFound, proto.MethodOperationsAcknowledge, proto.OperationRef{OperationID: createOp})
 	b.until(h, 3*time.Second, func(s proto.Snapshot) bool {
 		return !s.Meta.ReadOnly && slices.Contains(s.Meta.Intents, "next")
 	})

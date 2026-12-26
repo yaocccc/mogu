@@ -189,23 +189,6 @@ func TestPendingRecoverOfflineByClick(t *testing.T) {
 	noRequest(t, d)
 }
 
-func TestPendingCreationWithoutSession(t *testing.T) {
-	m, d := modelFixture(t)
-	x := m.cur
-	x.creationID, x.creationState = "creation", "create_unknown"
-	d.on(proto.MethodOperationsAcknowledge, func(proto.Frame) (any, *proto.Error) {
-		return proto.OperationStatus{OperationID: "creation", State: "acknowledged"}, nil
-	})
-	choosePending(t, m, "acknowledge")
-	require.That(t, m.top() != nil && m.top().kind == kindConfirm, "missing creation confirmation")
-	noRequest(t, d)
-	press(t, m, key('y'))
-	var ref proto.OperationRef
-	expect(t, d, proto.MethodOperationsAcknowledge, &ref)
-	require.That(t, ref.OperationID == "creation" && x.creationID == "", "creation did not settle")
-	noRequest(t, d)
-}
-
 func TestPendingReceiptExplicitAcknowledgement(t *testing.T) {
 	m, d, x := boundFixture(t)
 	op := proto.OperationStatus{LogicalID: "L", OperationID: "op", State: "unknown", Seq: 1}

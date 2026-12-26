@@ -40,21 +40,11 @@ func sqliteURI(path, query string) string {
 
 type roDB struct {
 	*sql.DB
-	owner     *Store
 	tables    map[string]bool
 	immutable bool
 	path      string
 	walPath   string
 	info      os.FileInfo
-}
-
-func (r *roDB) Close() error {
-	err := r.DB.Close()
-	if r.owner != nil {
-		r.owner.EndUse()
-		r.owner = nil
-	}
-	return err
 }
 
 // verify re-checks after immutable queries that neither a -wal file appeared
@@ -83,20 +73,7 @@ func (r *roDB) verify() error {
 //
 // The initial sqlite_master query simultaneously validates the database header
 // and populates roDB.tables for wantTables, avoiding a second sqlite_master scan.
-func (s *Store) openReadOnly(ctx context.Context, path string, wantTables ...string) (*roDB, error) {
-	if !s.TryUse() {
-		return nil, driver.ErrBusy
-	}
-	db, err := openSQLite(ctx, path, false, wantTables...)
-	if err != nil {
-		s.EndUse()
-		return nil, err
-	}
-	db.owner = s
-	return db, nil
-}
-
-func openSQLite(ctx context.Context, path string, immutableOnly bool, wantTables ...string) (*roDB, error) {
+func openReadOnly(ctx context.Context, path string, wantTables ...string) (*roDB, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -155,9 +132,6 @@ func openSQLite(ctx context.Context, path string, immutableOnly bool, wantTables
 		return nil, fmt.Errorf("%w: stat wal: %v", driver.ErrHistory, walErr)
 	}
 
-	if immutableOnly {
-		return nil, ErrOwnership
-	}
 	// Active WAL present: verify -wal and -shm are regular owned files before opening.
 	if _, err := checkRegularOwned(walPath); err != nil {
 		return nil, fmt.Errorf("%w: invalid wal sidecar: %v", driver.ErrHistory, err)

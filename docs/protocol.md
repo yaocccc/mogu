@@ -4,10 +4,10 @@
 
 Build a client in any language: the terminal UI, a web page, a mobile app, an editor plugin, a script or a bot can all use the same JSON protocol over WebSocket. The official terminal client `mogu` uses the public [`internal/proto`](../internal/proto/proto.go) definitions and has no private channel to `mogud`. You need a WebSocket library, a JSON parser and, for TCP, [transport encryption](#transport-encryption). You do not need Go or repository code. No SDKs or language bindings are available yet.
 
-**First connection (protocol 9):**
+**First connection (protocol 10):**
 
 1. [Connect and authenticate](#connecting). The TCP transport version (`auth: 2`) is separate from the JSON protocol version.
-2. [Check the version](#version-check) on every connection. Protocol 9 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
+2. [Check the version](#version-check) on every connection. Protocol 10 requires no [feature negotiation](#feature-negotiation). See [Compatibility](#compatibility).
 3. [Discover sessions, open one and subscribe](#typical-client-flow). Before writing, read [Routed submissions](#routed-submissions) and [Errors](#errors). **If a reply is lost, look up the original operation. Do not resend automatically.**
 
 See the [protocol index](#protocol-index) below. The wire names and types live in [proto.go](../internal/proto/proto.go), [routes.go](../internal/proto/routes.go), [pairing.go](../internal/proto/pairing.go) and the display types in [view.go](../internal/view/view.go) and [dashboard.go](../internal/view/dashboard.go). [Snapshot.Apply](../internal/proto/apply.go) defines how to apply patches.
@@ -30,7 +30,7 @@ Start `bin/mogud` in another terminal. The sample expects an existing device cre
 Example output:
 
 ```text
-mogud 0.2.1 on myhost (protocol 9)
+mogud 0.2.1 on myhost (protocol 10)
 1 running session(s)
   X5NDXAJYEVRMMM4NLDID6D7MYS  idle     Fix the login bug  (/home/me/project)
 ```
@@ -41,7 +41,7 @@ mogud 0.2.1 on myhost (protocol 9)
 | --- | --- | --- |
 | `GET /ws` | device credential, proven inside the encrypted channel | The protocol. One WebSocket per client connection |
 | `GET /pair` | PIN via CPace, then encrypted | Pairing: obtain a device credential |
-| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":9,"auth":2}` |
+| `GET /healthz` | none | Liveness check: `{"ok":true,"protocol":10,"auth":2}` |
 
 The daemon listens on loopback, `127.0.0.1:8765` by default, and optionally on literal private IPv4 addresses (`mogud --listen`, comma separated). From another machine, connect with `wss://` through a trusted TLS reverse proxy, with `ws://` through an SSH tunnel to a loopback address, or, on a private network, with `ws://` to the daemon's private IPv4 address. On TCP, both WebSocket paths always run the [encrypted transport](#transport-encryption), including over plain `ws://`; TLS or SSH add an outer layer. Do not use plain `ws://` to a public address or a host name, and do not follow redirects.
 
@@ -65,9 +65,9 @@ A wrong PIN, exhausted attempts, host cancellation, expiry or disconnect yields 
 
 ### Transport encryption
 
-`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 9`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v9` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
+`/healthz` reports the TCP transport version (`auth: 2`) and JSON protocol version (`protocol: 10`). A version mismatch is rejected during WebSocket upgrade. On the private Unix socket, offer only `mogu.rpc.v10` for `/ws` and verify that it is selected. Use the private token in `Authorization` and unencrypted JSON text frames.
 
-Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v9` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
+Over TCP, offer exactly `mogu.noise.v1, mogu.rpc.v10` in that order in one `Sec-WebSocket-Protocol` header for `/ws`, and only `mogu.noise.v1` for `/pair`. Verify that the daemon selected `mogu.noise.v1` on either path. Every later message is a binary WebSocket message; never fall back to plaintext. Notation: strings are UTF-8, `||` concatenates, `HMAC` is HMAC-SHA256. Both paths use `Noise_NNpsk0_25519_ChaChaPoly_SHA256` with empty handshake payloads, so each Noise handshake message is 48 bytes (ephemeral key and tag). The daemon allows 10 s for a handshake and at most 16 concurrent `/ws` and 4 `/pair` handshakes (more get HTTP `503`).
 
 **`/ws` (paired device).**
 
@@ -107,7 +107,7 @@ Each nonempty line below is a separate JSON frame. The paths are shortened.
 
 ```jsonl
 {"id":1,"method":"daemon.info","params":{}}
-{"id":1,"result":{"version":"0.2.1","protocol":9,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
+{"id":1,"result":{"version":"0.2.1","protocol":10,"features":[],"pid":3093901,"hostname":"devbox","home":"/home/me","agentDir":"/home/me/.pi/agent","defaultCwd":"/home/me/project","startedAt":1796824176357,"now":1796824176946}}
 
 {"id":2,"method":"no.such","params":{}}
 {"id":2,"error":{"code":"unknown_method","message":"unknown method"}}
@@ -119,13 +119,13 @@ Frames sent to one connection are totally ordered and consistent with the daemon
 
 ## Version check
 
-Call `daemon.info` first and compare `protocol` with the version you implement (currently `9`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
+Call `daemon.info` first and compare `protocol` with the version you implement (currently `10`). The version only changes for incompatible changes; within a version, the daemon may add methods, events and fields at any time. `now` is the daemon's clock (Unix milliseconds), useful for countdowns when client and daemon clocks differ. `/healthz` also reports the protocol version without authentication.
 
 The optional `daemon.info.buildRevision` identifies the mogud build (short Git revision, with `-dirty` for local changes). Use `protocol` for compatibility decisions. Builds without revision metadata omit the field.
 
 ### Feature negotiation
 
-Protocol 9 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v8 and earlier versions; feature negotiation cannot downgrade the protocol.
+Protocol 10 includes all current methods and events. `daemon.info.features` is `[]`. The optional `client.enableFeatures` request returns `{"features":[]}`; no negotiation is needed. Backend and route availability still vary. The handshake rejects v9 and earlier versions; feature negotiation cannot downgrade the protocol.
 
 #### Listing and reopening sessions
 
@@ -157,9 +157,9 @@ To delete **only if still archived**, send `sessions.delete {"archivedId":"…"}
 
 For a Codex session with `deleteAll` in its summary or metadata, explicitly confirm permanent deletion of **every native history and all Codex-spawned descendant threads**. Then send `sessions.delete {"logicalId":"…","deleteAll":"…"}` with the exact value from the selected row. Omit `file`. The selected route does not determine the scope. Without confirmation these sessions still return `unavailable/hide_only`. If membership changes, refresh and confirm again after `delete_changed`.
 
-For Antigravity CLI, use the same `deleteAll` confirmation for the selected native session. This is not permission to cascade: a parent, child or spawner link can return `delete_referenced`. An unsupported native preview returns `hide_only`. The daemon records deletion only after verifying absence.
+For Antigravity CLI, use the same `deleteAll` confirmation and warn that the CLI may also remove spawned subagents. The daemon passes only the selected full ID to `agy conversations clean --yes`, without a preview or a store-wide idle check. For an existing session, it records deletion only if the command succeeds and the selected database is gone. If an archived session’s database is already missing, the daemon skips the command and clears the archive entry only after confirming that the ID has no summary or upload directory. A failed command may already have removed data. An ambiguous result returns `delete_unknown` and blocks writes and further deletion attempts for that session until `mogud` restarts.
 
-The daemon verifies ownership, idleness and pending operations before deleting anything. An older Codex without deletion support returns `hide_only` if nothing was deleted. `delete_referenced` means Codex refused removal because a fork or attached thread still references this history. In both cases, ask separately before hiding. After `delete_partial`, refresh and confirm again to delete the remaining members. After `delete_unknown`, inspect native history and never retry automatically. A partial or uncertain result can close the old handle with `session.closed` reason `history_changed`. Successfully deleted groups disappear from both regular and hidden lists.
+Before deletion the daemon verifies ownership and checks for pending operations. It must confirm that any attached writer for the target is idle and release it normally. With no attached writer, the daemon leaves cleanup to Antigravity CLI without checking a separate native idle flag. An older Codex without deletion support returns `hide_only` if nothing was deleted. `delete_referenced` means Codex refused removal because a fork or attached thread still references this history. In both cases, ask separately before hiding. After `delete_partial`, refresh and confirm again to delete the remaining members. After `delete_unknown`, inspect native history and never retry automatically. A partial or uncertain result can close the old handle with `session.closed` reason `history_changed`. Successfully deleted groups disappear from both regular and hidden lists.
 
 `sessions.hide` and `sessions.restore` take `logicalId`; query `sessions.list({"hidden":true})` to find hidden rows. Hiding does not delete native files or revoke a pending approval for a current subscriber. Answer with the current dialog ID and binding epoch. For a hidden Pi session, the daemon must verify ownership and delivery state and confirm the writer is idle before stopping it to delete the history. Use the refreshed action grants after restoring a session.
 
@@ -182,9 +182,9 @@ Protocol support does not verify login, model availability or permission to perf
 
 Use `models.preview` for drafts and `session.models` for existing sessions to get `routes` (`session.models` returns only routes belonging to the session's owning backend instance). Treat `routeId` as opaque. For a new draft without an explicit selection, TUI and Web each look for the last `routeId` the user selected on this daemon among routes with `available: true`. If there is no match, use the first available route in response order without overwriting the saved choice. For handoffs, restrict both steps to `targetBackend`. Never silently substitute a route for an explicit selection.
 
-To create the session, send `session.new {creationId,cwd,routeId,thinking?,projectCwd?}`. If the outcome is unclear, query `operations.get {operationId: creationId}`. **Do not create again with a new ID.**
+To create the session, send `session.new {cwd,routeId,thinking?,projectCwd?}`. Creation takes no client operation ID. If creation fails or the reply is lost, keep the original project, worktree, text and images for the user to retry. Never replay `session.new` automatically or submit input without a session identity.
 
-For a linked [Git worktree](#git-worktrees), pass the selected project's absolute checkout root as `projectCwd` and the other checkout's canonical path from `worktrees.list` as `cwd`. For ordinary sessions omit `projectCwd` or set it equal to `cwd`. Clients need not rediscover worktrees on first send. It is part of the creation fingerprint. The daemon checks the original receipt first. Before starting a new writer it verifies that `cwd` is still a distinct checkout registered to that project; a mismatch returns `bad_request` without creating a session. This check does not lock out concurrent filesystem or Git changes.
+For a linked [Git worktree](#git-worktrees), pass the selected project's absolute checkout root as `projectCwd` and the other checkout's canonical path from `worktrees.list` as `cwd`. For ordinary sessions omit `projectCwd` or set it equal to `cwd`. Clients need not rediscover worktrees on first send. Before starting a new writer the daemon verifies that `cwd` is still a distinct checkout registered to that project; a mismatch returns `bad_request` without creating a session. This check does not lock out concurrent filesystem or Git changes.
 
 - Keep model, thinking and speed preferences on the client. Pass an available `routeId` directly on every `session.submit`. Choose optional `thinking` from `routes[].thinking` and attach images only if `routes[].images` is true. Selections do not require version coordination.
 - When checking a selected instance, `unavailable/model_catalog_timeout` and `unavailable/model_catalog_unavailable` mean the model directory could not be verified. Unlike `route_unavailable`, these are not evidence that the model disappeared. No fallback or automatic resend is performed.
@@ -212,9 +212,11 @@ The daemon keeps queue bodies only in memory. **Keep a local copy until native a
 
 Subscribers may receive `meta.queuedPreviews` for `next` inputs still in memory. Show an excerpt only while its operation ID is `queued` in `pendingOperations`. Each excerpt contains up to 256 characters plus an ellipsis if truncated, and an image count. Previews omit image data and stay out of receipts. Never reconstruct a draft or resend from a preview.
 
+Disconnecting normally leaves the queue intact. For an unpublished private draft, if the creator disconnects while the queue is paused or the queue later pauses, the daemon cancels waiting `next` inputs (`cancelled`) only after delivery outcomes are known and the native writer is confirmed idle. Unsubscribing alone does not cancel inputs.
+
 **Recover a receipt after a disconnect**
 
-After reconnecting, query each outstanding receipt with `operations.get {operationId}` using the **original operation ID**. Reopen sessions by `logicalId`; subscribers may also receive `session.operationChanged`. Identical replays of a submit ID return the existing state; different payloads conflict. Recovery never resends input.
+`operations.get` and `operations.acknowledge` handle only `session.submit` receipts. Internal creation IDs return `not_found`. After reconnecting, query each outstanding receipt with `operations.get {operationId}` using the **original operation ID**. Reopen sessions by `logicalId`; subscribers may also receive `session.operationChanged`. Identical replays of a submit ID return the existing state; different payloads conflict. Recovery never resends input.
 
 - Distinguish `queued`, `accepted`, `completed`, `failed`, `cancelled`, `interrupted_unsent` and `unknown`. An `accepted` send with reason `terminal_unknown` is not confirmed complete.
 - Operation responses, `session.operationChanged` and `meta.pendingOperations` include an optional `seq` (nondecreasing for one operation ID). Ignore a lower sequence; if either value is absent or zero, use the previous status handling.
@@ -240,7 +242,7 @@ Use a distinct ID for each scope.
 | Frame `id` | Match one request and response on this connection. |
 | `logicalId` | Reopen a session on the same daemon across reconnects. |
 | `session` | Address a temporary handle for subscriptions and actions. |
-| `creationId` or `operationId` | Look up the original creation or submission after a lost reply. |
+| `operationId` | Look up the original submission after a lost reply. |
 | `bindingEpoch` | Guard an action against a change of writer. |
 
 ### 1. Discover
@@ -276,7 +278,7 @@ The optional `SessionInfo.workingStartedAt` is the start of the current active r
 
 The optional `daemon.info.backends` map (`map[string]view.BackendIdentity`, keyed by backend instance ID on that daemon) publishes presentation-only visual identity metadata (`name`, `short`, `logo`) without credentials, storage roots, or raw configuration; always scope lookups to the originating daemon's `daemon.info`. For running sessions before native history publication populates `SessionInfo.source`, optional `SessionInfo.backendId` names the owning backend instance so clients can display its identity without inspecting models or treating the session as saved.
 
-- For a new routed session, keep the draft locally until the first send. Use `models.preview` to choose an available route, then call `session.new` with `creationId`, `cwd` and `routeId` as described in [Routed submissions](#routed-submissions).
+- For a new routed session, keep the draft locally until the first send. Use `models.preview` to choose an available route, then call `session.new` with `cwd` and `routeId` as described in [Routed submissions](#routed-submissions).
 - For history, call `session.open` with `{"logicalId":"…"}`.
 
 `session.new` and `session.open` return `{"session":{...SessionInfo...}}`. A cold open does not start a writer. If the handle already owns a writer, reopening joins its live view without rereading native history. A just-finished turn may still arrive in a later `Patch`.
@@ -408,9 +410,9 @@ For native backend requests, subscribe. Send the displayed `bindingEpoch` and op
 
 The Codex response deadline also covers waiting for the transport and writing the response. Expiry can send a denial. Never repeat a grant when delivery is uncertain.
 
-Supported native Codex and Antigravity CLI approvals (`confirm` or `select`) may include `"trustDirectory":"/home/me/work/mogu"`. Display the full path and a non-default **Trust (mogu)** action. Send `"trustDirectory":true` with the session, dialog and `bindingEpoch`, without `value`, `confirmed` or `cancelled`. Clients never choose a path. The daemon rejects unadvertised grants. Native choices such as allowing a specific command or host for a session are separate (and Antigravity CLI persistent options such as `allow_always` are never exposed or sent).
+Supported native Codex and Antigravity CLI approvals (`confirm` or `select`) may include `"trustSession":true`. Display a non-default **Trust this session** action. Send `"trustSession":true` with the session, dialog and `bindingEpoch`, without `value`, `confirmed` or `cancelled`. The daemon rejects unadvertised or malformed grants. Native choices such as allowing a specific command or host for a session are separate (and Antigravity CLI persistent options such as `allow_always` are never exposed or sent).
 
-Only a successful one-time answer can persist the bound working directory in [mogud.json](configuration.md#mogudjson) under that backend type's own trust scope (top-level `trustedDirectories` for Codex; `backendTrust.agy.trustedDirectories` for Antigravity CLI—trust never crosses backend types). If saving fails the current approval may already have taken effect. The daemon automatically submits one-time answers for eligible pending and future approvals across all instances of that backend type with that exact cwd, across clients and restarts. Claimed, withdrawn and expired requests, ambiguous multi-`allow_once` or malformed prompts, out-of-turn requests, and ordinary questions are excluded. Commands, network access, file changes and permissions can affect resources outside that directory. Global `trustAll` (top-level for Codex; `backendTrust.agy.trustAll` for Antigravity CLI) is configurable only on the daemon host and takes precedence over an empty `trustedDirectories` list within that backend type's scope.
+Only a successful one-time answer grants in-memory trust for that logical session in the running daemon (never persisted to disk and never shared with other sessions). The daemon automatically submits one-time answers for eligible pending and future approvals on that logical session across clients and idle writer reopens until the daemon restarts (or the session is deleted). Claimed, withdrawn and expired requests, ambiguous multi-`allow_once` or malformed prompts, out-of-turn requests, and ordinary questions are excluded. Commands, network access, file changes and permissions can affect resources outside the working directory. Persistent auto-approval rules are configured only on the daemon host in [mogud.json](configuration.md#mogudjson) with precedence: global top-level `trustAll` / `trustedDirectories` (highest, covering every opted-in backend type), then per-backend `backendTrust.<kind>` (`trustAll` / `trustedDirectories`).
 
 Use `method` to choose the dialog UI. Treat `title` and `placeholder` as display text, not as a protocol. Native Codex `item/tool/requestUserInput` and native Antigravity CLI ACP `elicitation/create` (`mode: "form"`) both emit standard `select` or `input` dialogs carrying a `questionnaire` snapshot (single or multi-question). For `input`, `options` are suggestions: accept a label or free text. For `select`, the answer must match an offered label. Unsupported requests (such as secret/password fields, URL elicitations, or complex nested schemas) are rejected; asynchronous assistant messages do not open dialogs or send user input.
 
@@ -653,7 +655,7 @@ The protocol is a public contract for third-party clients:
 
 ## Protocol index
 
-All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `9` (validated by `tests/check-docs.py`).
+All methods, events and error codes defined across non-test `internal/proto/*.go` files (currently [proto.go](../internal/proto/proto.go) and [routes.go](../internal/proto/routes.go)) for protocol `10` (validated by `tests/check-docs.py`).
 
 | Section | Methods |
 | --- | --- |

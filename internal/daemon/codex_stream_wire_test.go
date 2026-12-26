@@ -58,7 +58,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 			if handoff {
 				first = from
 			}
-			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cfg.Cwd, "creationId": "create", "routeId": first})
+			o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cfg.Cwd, "routeId": first})
 			h := o.Session.Session
 			snap := w.snapshot(h)
 			id := snap.Meta.LogicalID
@@ -78,7 +78,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 				// source reader attached separately to check approval isolation.
 				source, sourceSession = w, h
 				w = recoveryPeer(t, f)
-				o = callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, CreationID: "create-cx", RouteID: route})
+				o = callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, RouteID: route})
 				h = o.Session.Session
 				snap = w.snapshot(h)
 				id = snap.Meta.LogicalID
@@ -202,7 +202,7 @@ func TestMultiBackendCodexStreamWire(t *testing.T) {
 }
 
 func (e edgeFixture) codexStreamDraft() string {
-	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: e.cx, CreationID: "create", Cwd: e.root})
+	o := callResult[proto.SessionOpened](e.w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: e.cx, Cwd: e.root})
 	return o.Session.Session
 }
 

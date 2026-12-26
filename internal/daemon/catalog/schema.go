@@ -20,7 +20,7 @@ import (
 
 // MOGU. Never rebuild an arbitrary SQLite database found at the index path.
 const appID = 0x4d4f4755
-const schemaVersion = 12
+const schemaVersion = 13
 
 // indexFormat carries the linked identity policies. It never contributes SQL.
 type indexFormat struct{ driver.IndexFormat }
@@ -42,7 +42,7 @@ const pendingCreate = `kind='create' AND stage IN ('creating','create_unknown')`
 // sessions: one logical session and, once visible, its sole native binding
 // and settings certificate. A draft (state='creating') has no native columns.
 // operations: the delivery and creation ledger, including dispatch time,
-// the client create result, the tail fence and the active creation intent.
+// the tail fence and the active creation intent.
 // meta: the digest key, the list generation and discovery root pins.
 func schema() []string {
 	return []string{
@@ -50,7 +50,7 @@ func schema() []string {
 		`CREATE INDEX logical_page ON sessions(hidden,state,activity DESC,logical_id)`,
 		`CREATE INDEX cwd_page ON sessions(cwd,hidden,state,activity DESC,logical_id)`,
 		`CREATE INDEX project_page ON sessions(project_cwd,hidden,state,activity DESC,logical_id)`,
-		`CREATE TABLE operations(operation_id TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL REFERENCES sessions, kind TEXT NOT NULL CHECK(kind IN ('create','submit:next','submit:steer')), stage TEXT NOT NULL, request_digest BLOB NOT NULL CHECK(length(request_digest)=32), route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', native_receipt TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', target_native TEXT, dispatched_at INTEGER, tail_fenced INTEGER NOT NULL DEFAULT 0 CHECK(tail_fenced IN(0,1)), client_digest BLOB CHECK(client_digest IS NULL OR length(client_digest)=32), client_result TEXT CHECK(client_result IN ('pending','opened','unconfirmed')), intent_instance TEXT, intent_driver TEXT, intent_namespace TEXT, intent_cwd TEXT, reserved_key TEXT, uncertain_keys TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL, CHECK((client_digest IS NULL)=(client_result IS NULL)), CHECK((kind='create')=(intent_driver IS NOT NULL) AND (intent_driver IS NULL)=(intent_instance IS NULL) AND (intent_driver IS NULL)=(intent_namespace IS NULL) AND (intent_driver IS NULL)=(intent_cwd IS NULL) AND (intent_driver IS NULL)=(reserved_key IS NULL)), CHECK(kind='create' OR (client_digest IS NULL AND target_native IS NULL)), CHECK(uncertain_keys IS NULL OR (` + pendingCreate + `)))`,
+		`CREATE TABLE operations(operation_id TEXT PRIMARY KEY NOT NULL, logical_id TEXT NOT NULL REFERENCES sessions, kind TEXT NOT NULL CHECK(kind IN ('create','submit:next','submit:steer')), stage TEXT NOT NULL, request_digest BLOB NOT NULL CHECK(length(request_digest)=32), route TEXT NOT NULL DEFAULT '', thinking TEXT NOT NULL DEFAULT '', native_receipt TEXT NOT NULL DEFAULT '', error_category TEXT NOT NULL DEFAULT '', target_native TEXT, dispatched_at INTEGER, tail_fenced INTEGER NOT NULL DEFAULT 0 CHECK(tail_fenced IN(0,1)), intent_instance TEXT, intent_driver TEXT, intent_namespace TEXT, intent_cwd TEXT, reserved_key TEXT, uncertain_keys TEXT, created INTEGER NOT NULL, updated INTEGER NOT NULL, CHECK((kind='create')=(intent_driver IS NOT NULL) AND (intent_driver IS NULL)=(intent_instance IS NULL) AND (intent_driver IS NULL)=(intent_namespace IS NULL) AND (intent_driver IS NULL)=(intent_cwd IS NULL) AND (intent_driver IS NULL)=(reserved_key IS NULL)), CHECK(kind='create' OR target_native IS NULL), CHECK(uncertain_keys IS NULL OR (` + pendingCreate + `)))`,
 		`CREATE INDEX operations_session ON operations(logical_id,stage)`,
 		`CREATE INDEX pending_creates ON operations(intent_driver,intent_namespace,intent_cwd) WHERE ` + pendingCreate,
 		`CREATE TABLE meta(key TEXT PRIMARY KEY NOT NULL, value BLOB NOT NULL)`,

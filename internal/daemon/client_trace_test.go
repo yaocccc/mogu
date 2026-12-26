@@ -72,18 +72,17 @@ func TestMultiBackendClientTrace(t *testing.T) {
 	e := queueEdgeFixture(t)
 	w := e.w
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}})
-	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": e.root, "routeId": e.pi, "creationId": "trace-create"})
+	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": e.root, "routeId": e.pi})
 	h := o.Session.Session
 	w.snapshot(h)
 	e.submit(h, e.pi, "trace-a", "first task\n"+strings.Repeat("line for the reading anchor. ", 80), "accepted")
 	e.await(t, "trace-a", "completed")
-	e.await(t, "trace-create", "bound")
+	w.until(h, 5*time.Second, func(s proto.Snapshot) bool { return s.Meta.Source == "pi" })
 	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 		Session: h, TargetBackend: "cx",
 	})
 	o2 := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		Cwd: draft.Cwd, RouteID: e.cx, CreationID: "trace-handoff",
-	})
+		Cwd: draft.Cwd, RouteID: e.cx})
 	h = o2.Session.Session
 	w.snapshot(h)
 	e.submit(h, e.cx, "trace-b", draft.Text+"second task", "accepted")
