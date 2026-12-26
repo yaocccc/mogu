@@ -34,6 +34,10 @@ const site = browserFixture(() => {
     `tree ${tree}\nauthor ${author}\ncommitter ${author}\n\nfixture\n`)
   git(project, ['update-ref', 'HEAD', head])
   git(project, ['worktree', 'add', '-q', '-b', 'topic', existing])
+  for (let i = 0; i < 12; i++) {
+    const name = `task-${i}`
+    git(project, ['worktree', 'add', '-q', '-b', name, join(root, name)])
+  }
 })
 
 // Match prompts to the fake Pi process's actual working directory, not the UI or RPC request.
@@ -59,6 +63,17 @@ async function addProject(page, cwd, name) {
   await page.getByTestId('project-save').click()
   await page.getByTestId('project-form').waitFor({ state: 'detached' })
   await page.getByTestId('project-name-label').filter({ hasText: name }).waitFor()
+}
+
+// Include clipping by scroll containers without scrolling the target into view.
+function visibleFraction(locator) {
+  return locator.evaluate(el => new Promise(resolve => {
+    const observer = new IntersectionObserver(([entry]) => {
+      observer.disconnect()
+      resolve(entry.intersectionRatio)
+    })
+    observer.observe(el)
+  }))
 }
 
 async function checkLayout(page, id, name) {
@@ -106,7 +121,7 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
   }
   async function checkDraft(cwd) {
     await picker.waitFor()
-    assert.equal(await picker.getAttribute('title'), cwd)
+    assert.equal((await picker.innerText()).trim(), cwd === project ? 'Main workspace' : basename(cwd))
     assert.equal((await byId('draft-project').innerText()).trim(), 'Orchard Web')
     await byId('empty-session').getByText(project, { exact: true }).waitFor()
     await checkProject()
@@ -138,8 +153,6 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
     await startDraft(page)
     await checkDraft(project)
     assert.equal(await input.inputValue(), '')
-    await picker.getByText('Current directory').waitFor()
-    await picker.getByText('main', { exact: true }).waitFor()
   }
 
   assert.equal(await byId('draft-dot').count(), 0)
@@ -148,9 +161,34 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
   await checkDraft(project)
   assert.equal(await input.inputValue(), 'Review the current change')
   await picker.click()
-  const option = byId('worktree-option').filter({ hasText: existing })
-  await option.getByText('topic', { exact: true }).waitFor()
+  const options = byId('worktree-option')
+  const option = options.filter({ hasText: basename(existing) })
+  const name = byId('worktree-name')
+  const create = byId('worktree-create')
+  await option.waitFor()
+  await afterLayout(page)
+  const { height } = await byId('worktree-menu').boundingBox()
+  assert.ok(height <= 350, `desktop worktree menu is ${height}px tall, expected at most 350px`)
   await checkLayout(page, 'worktree-menu', 'desktop-picker')
+  assert.equal(await options.count(), 14)
+  assert.equal((await option.innerText()).trim(), basename(existing))
+  assert.ok(await name.evaluate(el => el === document.activeElement))
+  assert.ok(await create.isDisabled())
+  assert.ok(await visibleFraction(create) >= 0.99)
+  const task = options.filter({ hasText: 'task-0' })
+  assert.equal((await task.innerText()).trim(), 'task-0')
+
+  const last = options.last()
+  assert.equal(await visibleFraction(last), 0)
+  await page.keyboard.press('ArrowDown')
+  assert.ok(await options.first().evaluate(el => el === document.activeElement))
+  await page.keyboard.press('End')
+  assert.ok(await last.evaluate(el => el === document.activeElement))
+  assert.ok(await visibleFraction(last) >= 0.99, 'keyboard navigation reveals the last checkout')
+  assert.ok(await visibleFraction(name) >= 0.99)
+  assert.ok(await visibleFraction(create) >= 0.99)
+  await name.fill(basename(existing).toUpperCase())
+  assert.equal(await options.count(), 1)
   await option.click()
   await firstSend(existing, 'Review the current change')
 
@@ -158,14 +196,11 @@ test('linked checkouts belong to one project; only Send starts a session, and Re
   await byId('header-project').waitFor()
   await input.fill('Fix the login form')
   await picker.click()
-  await byId('worktree-new').click()
-  await byId('worktree-name').fill(basename(created))
-  await byId('worktree-preview').getByText(created).waitFor()
-  await checkLayout(page, 'worktree-preview', 'mobile-create')
-  await byId('worktree-create').click()
-  await byId('worktree-name').waitFor({ state: 'detached' })
-  await picker.getByText(basename(created)).waitFor()
-  assert.match(await picker.innerText(), /New\s*·\s*fix-login\s*←\s*main/)
+  await name.fill(basename(created))
+  await checkLayout(page, 'worktree-menu', 'mobile-create')
+  await create.click()
+  await name.waitFor({ state: 'detached' })
+  assert.equal((await picker.innerText()).trim(), basename(created))
   assert.equal(git(created, ['branch', '--show-current']), basename(created))
   await checkLayout(page, 'draft-worktree', 'mobile-selected')
   await page.setViewportSize(desktop)

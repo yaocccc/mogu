@@ -142,13 +142,13 @@ func (t *tab) setDraftTarget(project, cwd string) {
 func (m *Model) pickDraftTree(f *draftTree, v proto.WorktreesListResult) tea.Cmd {
 	p := newPopup(kindList, m.tr("Draft worktree", "草稿工作树"))
 	p.tag = "worktree"
-	p.options = []option{{label: m.tr("Main workspace", "主工作区"), detail: line(f.project), value: f.project, current: f.cwd == f.project}}
+	p.options = []option{{label: m.tr("Main workspace", "主工作区"), value: f.project, current: f.cwd == f.project}}
 	if len(v.Worktrees) == 0 {
 		p.message = m.tr("Project is not a Git worktree root", "项目不是 Git 工作树根目录")
 	} else {
 		for _, tree := range v.Worktrees[1:] {
 			if tree.Cwd != "" {
-				p.options = append(p.options, option{label: line(cmp.Or(tree.Branch, tree.Head, baseName(tree.Cwd))), detail: line(tree.Cwd), value: tree.Cwd, current: tree.Cwd == f.cwd})
+				p.options = append(p.options, option{label: line(baseName(tree.Cwd)), value: tree.Cwd, current: tree.Cwd == f.cwd})
 			}
 		}
 		p.options = append(p.options, option{label: m.tr("New worktree…", "新建工作树…")})
