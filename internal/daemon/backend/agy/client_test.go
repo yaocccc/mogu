@@ -774,3 +774,42 @@ func TestPumpLoopBurstCoalescingPreservesOrderAndBoundaries(t *testing.T) {
 		t.Fatalf("waitHandledCtx(9) failed: %v", err)
 	}
 }
+
+func TestEmptyJSONObjectFallbackPreserved(t *testing.T) {
+	locs := []struct {
+		Path string `json:"path"`
+	}{{Path: "/work/a"}}
+
+	for _, raw := range []string{
+		`{}`,
+		`{ }`,
+		"{\n\t }",
+		"  { \r\n }  ",
+		`null`,
+		`  null  `,
+	} {
+		got := extractToolArgs(json.RawMessage(raw), locs)
+		if string(got) != `{"paths":["/work/a"]}` {
+			t.Fatalf("extractToolArgs(%q) = %q, want %q", raw, string(got), `{"paths":["/work/a"]}`)
+		}
+		if out := extractToolOutput(nil, json.RawMessage(raw)); out != "" {
+			t.Fatalf("extractToolOutput(%q) = %q, want empty", raw, out)
+		}
+	}
+
+	// Non-empty JSON object (even with whitespace) must still be preserved rather than replaced by locations.
+	nonEmpty := extractToolArgs(json.RawMessage(`{ "cmd": "ls" }`), locs)
+	if !strings.Contains(string(nonEmpty), `"cmd"`) || strings.Contains(string(nonEmpty), `"/work/a"`) {
+		t.Fatalf("extractToolArgs(non-empty) = %q", string(nonEmpty))
+	}
+	for _, blank := range []string{"", "   ", `{}`, `{ }`, "{\n\t}", `null`, " null "} {
+		if !isBlankJSON([]byte(blank)) {
+			t.Fatalf("isBlankJSON(%q) = false, want true", blank)
+		}
+	}
+	for _, keep := range []string{`{"a":1}`, `{ "a": 1 }`, `[]`, `"{}"`, `0`, `false`} {
+		if isBlankJSON([]byte(keep)) {
+			t.Fatalf("isBlankJSON(%q) = true, want false", keep)
+		}
+	}
+}

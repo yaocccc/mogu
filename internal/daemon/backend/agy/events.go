@@ -534,8 +534,8 @@ func (b *binding) handleReverseRequest(frameSeq uint64, method string, raw json.
 			break
 		}
 	}
-	if trimmed := bytes.TrimSpace(p.ToolCall.RawInput); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("{}")) {
-		preview := strings.TrimSpace(store.Sanitize(string(trimmed), 1024))
+	if !isBlankJSON(p.ToolCall.RawInput) {
+		preview := strings.TrimSpace(store.Sanitize(string(bytes.TrimSpace(p.ToolCall.RawInput)), 1024))
 		if preview != "" {
 			msgParts = append(msgParts, preview)
 		}
@@ -608,14 +608,22 @@ func extractContentText(raw json.RawMessage) string {
 	return ""
 }
 
+// isBlankJSON reports whether raw is empty, JSON null, or a semantically empty
+// JSON object regardless of whitespace formatting (e.g. "{}", "{ }", "{\n\t}").
+func isBlankJSON(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	return len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' &&
+		len(bytes.TrimSpace(trimmed[1:len(trimmed)-1])) == 0
+}
+
 func extractToolArgs(rawInput json.RawMessage, locations []struct {
 	Path string `json:"path"`
 }) json.RawMessage {
-	if clean := store.SanitizeJSON(rawInput, 64<<10); len(clean) > 0 {
-		trimmed := bytes.TrimSpace(clean)
-		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("{}")) {
-			return clean
-		}
+	if clean := store.SanitizeJSON(rawInput, 64<<10); !isBlankJSON(clean) {
+		return clean
 	}
 	if len(locations) > 0 {
 		paths := make([]string, 0, min(len(locations), 16))
@@ -674,9 +682,8 @@ func extractToolOutput(content, rawOutput json.RawMessage) string {
 		if json.Unmarshal(rawOutput, &s) == nil && s != "" {
 			return s
 		}
-		trimmed := bytes.TrimSpace(rawOutput)
-		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) && !bytes.Equal(trimmed, []byte("{}")) {
-			return string(trimmed)
+		if !isBlankJSON(rawOutput) {
+			return string(bytes.TrimSpace(rawOutput))
 		}
 	}
 	return ""
