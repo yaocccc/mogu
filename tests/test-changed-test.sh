@@ -7,11 +7,11 @@ REAL_PYTHON=$(command -v python3)
 cd "$HOME"
 git init -q
 mkdir -p tests/multi-backend/trace tests/fixtures examples/plugins cmd/mogud/assets \
-	internal/{daemon/plugin,daemon/backend/native,daemon/backend/pi/runtime,daemon/backend/codex/rpc,proto,view,tui,archtest} \
+	internal/{daemon/plugin,daemon/backend/native,daemon/backend/pi/runtime,daemon/backend/codex/rpc,filematch,proto,view,tui,archtest} \
 	web/{node_modules/.bin,src/features/sidebar,src/features/composer,src/styles,tests,e2e,scripts}
 cp "$MOGU_SRC/tests/test-changed.sh" "$MOGU_SRC/tests/test-plan.py" tests/
 touch cmd/mogud/main.go \
-	internal/{daemon/plugin,proto,view,tui,daemon/backend/pi,daemon/backend/pi/runtime,daemon/backend/codex,daemon/backend/codex/rpc}/pkg.go \
+	internal/{daemon/plugin,filematch,proto,view,tui,daemon/backend/pi,daemon/backend/pi/runtime,daemon/backend/codex,daemon/backend/codex/rpc}/pkg.go \
 	tests/check-docs.py web/e2e/{archive,sidebar,mobile-nav,worktrees,context,composer,mobile-composer,multi-backend,smoke,themes,transcript}.spec.mjs
 printf 'package archtest\nimport "testing"\nfunc TestArch(t *testing.T) {}\n' > internal/archtest/deps_test.go
 printf 'package daemon\nimport "testing"\nfunc TestActions(t *testing.T) {}\n' > internal/daemon/plugin_presentation_wire_test.go
@@ -20,17 +20,23 @@ export MOGU_PLAN_PYTHON="$REAL_PYTHON"
 export PATH="$HOME:$PATH" calls="$MOGU_E2E/calls"
 cat > tests/go-test.sh <<'EOF'
 #!/usr/bin/env bash
-echo "go $*${RUN:+ $RUN}" >> "$calls"
+echo "go $*${RUN:+ RUN=$RUN}${MOGU_TEST_CACHE:+ CACHE=$MOGU_TEST_CACHE}${MOGU_GO_VET:+ VET=$MOGU_GO_VET}" >> "$calls"
 exit "${go_exit:-0}"
 EOF
 chmod +x tests/go-test.sh
 printf '%s\n' 'echo "infra" >> "$calls"' > tests/test-infra.sh
 printf '%s\n' 'echo "first-run" >> "$calls"' > tests/first-run.sh
 chmod +x tests/test-infra.sh tests/first-run.sh
+cat > gofmt <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x gofmt
 cat > npm <<'EOF'
 #!/bin/sh
-echo "${0##*/} $*" >> "$calls"
+echo "${0##*/} $*${MOGU_BOUNDARY_FILES:+ BOUNDARY=$(printf '%s' "$MOGU_BOUNDARY_FILES" | tr '\n' ',')}${MOGU_PREBUILT_WEB_DIST:+ PREBUILT_DIST=1}" >> "$calls"
 if [ "${0##*/}" = vitest ]; then echo "${related:-matched}"; fi
+if [ "$1 $2" = "run build" ]; then mkdir -p dist; : > dist/index.html; fi
 exit "${result:-0}"
 EOF
 chmod +x npm
@@ -82,12 +88,16 @@ npm run e2e -- e2e/context.spec.mjs' examples/plugins/context.lua
 E2E=0 check 'python3 tests/check-docs.py
 go test ./internal/archtest ./internal/daemon ./internal/daemon/plugin' examples/plugins/context.lua
 
+# Pure allowlisted package uses MOGU_TEST_CACHE=1 in non-race incremental mode.
+check 'go test ./internal/filematch CACHE=1
+go test ./internal/archtest' internal/filematch/extra.go
+
 # Protocol routes -> docs, Go, Web contract, E2E.
 E2E=0 check 'python3 tests/check-docs.py
 go test ./internal/archtest ./internal/proto
 npm test -- tests/contract.test.ts' internal/proto/routes.go
 
-# Backend factory -> Go + backend-boundary guard + smoke E2E.
+# Backend factory -> Go + FULL backend-boundary guard (no MOGU_BOUNDARY_FILES!) + smoke E2E.
 check 'go test ./internal/archtest ./internal/daemon/backend
 npm test -- tests/backend-boundary.test.ts
 npm run e2e -- e2e/smoke.spec.mjs' internal/daemon/backend/fixture.go
@@ -100,15 +110,32 @@ check 'go test ./internal/archtest ./internal/tui
 npm test -- tests/transcript-contract.test.ts
 npm run e2e -- e2e/transcript.spec.mjs' tests/fixtures/transcript.json
 
-# Web tests & source (vitest related + guards + typecheck + E2E).
+# Web tests & source (fallback vitest related + scoped guards without themes.test.ts + MOGU_BOUNDARY_FILES + fine E2E).
 check 'npm test -- tests/markdown.test.ts
 npm run typecheck' web/tests/markdown.test.ts
-check 'npm test -- src/guard.test.ts tests/themes.test.ts
+check 'npm test -- src/guard.test.ts
 npm run typecheck' web/src/guard.test.ts
 check 'vitest related --run src/features/sidebar/new.ts
-npm test -- tests/backend-boundary.test.ts tests/security.test.ts tests/themes.test.ts
+npm test -- tests/backend-boundary.test.ts tests/security.test.ts BOUNDARY=src/features/sidebar/new.ts
 npm run typecheck
-npm run e2e -- e2e/archive.spec.mjs e2e/mobile-nav.spec.mjs e2e/sidebar.spec.mjs e2e/worktrees.spec.mjs' web/src/features/sidebar/new.ts
+npm run e2e -- e2e/mobile-nav.spec.mjs e2e/sidebar.spec.mjs' web/src/features/sidebar/new.ts
+
+# Single-boot web/scripts/vitest-changed.mjs is preferred when present.
+mkdir -p "$MOGU_E2E/nodebin"
+cat > "$MOGU_E2E/nodebin/node" <<'EOF'
+#!/bin/sh
+echo "node $*${MOGU_BOUNDARY_FILES:+ BOUNDARY=$(printf '%s' "$MOGU_BOUNDARY_FILES" | tr '\n' ',')}" >> "$calls"
+EOF
+chmod +x "$MOGU_E2E/nodebin/node"
+git checkout -qb single-boot
+printf 'console.log("stub");\n' > web/scripts/vitest-changed.mjs
+git add web/scripts/vitest-changed.mjs
+git -c user.name=fixture -c user.email=fixture@example.invalid commit -qm 'add vitest-changed'
+PATH="$MOGU_E2E/nodebin:$PATH" check 'node scripts/vitest-changed.mjs --related src/features/sidebar/sb.ts --extra tests/backend-boundary.test.ts tests/security.test.ts BOUNDARY=src/features/sidebar/sb.ts
+npm run typecheck
+npm run e2e -- e2e/mobile-nav.spec.mjs e2e/sidebar.spec.mjs' web/src/features/sidebar/sb.ts
+git checkout -q master
+git branch -qD single-boot
 
 # Empty vitest related falls back conservatively to full npm test.
 related='No affected test files found' E2E=0 check 'vitest related --run src/new.ts
@@ -118,31 +145,32 @@ npm run typecheck' web/src/new.ts
 # Failing vitest related returns its exit code without retrying.
 result=7 E2E=0 check 'vitest related --run src/bad.ts' web/src/bad.ts
 
-# CSS edit skips vitest related and typecheck, runs theme/boundary guards + themes E2E.
-check 'npm test -- tests/backend-boundary.test.ts tests/themes.test.ts
+# CSS edit skips vitest related and typecheck, runs scoped theme/boundary guards + themes E2E.
+check 'npm test -- tests/backend-boundary.test.ts tests/themes.test.ts BOUNDARY=src/styles/extra.css
 npm run e2e -- e2e/themes.spec.mjs' web/src/styles/extra.css
 
-# Composer edit maps directory E2E specs in one invocation.
+# Fine-grained composer ContextDialog maps ONLY to context.spec.mjs!
 check 'vitest related --run src/features/composer/ContextDialog.vue
-npm test -- tests/backend-boundary.test.ts tests/security.test.ts tests/themes.test.ts
+npm test -- tests/backend-boundary.test.ts tests/security.test.ts BOUNDARY=src/features/composer/ContextDialog.vue
 npm run typecheck
-npm run e2e -- e2e/composer.spec.mjs e2e/context.spec.mjs e2e/mobile-composer.spec.mjs e2e/multi-backend.spec.mjs' web/src/features/composer/ContextDialog.vue
+npm run e2e -- e2e/context.spec.mjs' web/src/features/composer/ContextDialog.vue
 
 # Fake backends trigger expected Go consumers + first-run + E2E.
 check 'go test ./cmd/mogud ./internal/archtest ./internal/daemon ./internal/daemon/backend/pi ./internal/daemon/backend/pi/runtime
 first-run
 npm run e2e -- e2e/smoke.spec.mjs' tests/fake_rpc.py
 
-# --only and --ci-web-build filter scopes cleanly for CI jobs.
+# --only web,e2e --ci-web-build passes MOGU_PREBUILT_WEB_DIST from npm run build to E2E!
 touch web/src/features/sidebar/ci.ts
 : > "$calls"
-bash tests/test-changed.sh --only web --ci-web-build > "$MOGU_E2E/ci.log" 2>&1 || fail=1
-rm web/src/features/sidebar/ci.ts
+bash tests/test-changed.sh --only web,e2e --ci-web-build > "$MOGU_E2E/ci.log" 2>&1 || fail=1
+rm -rf web/src/features/sidebar/ci.ts web/dist
 if ! diff -u <(printf '%s\n' \
 	'vitest related --run src/features/sidebar/ci.ts' \
-	'npm test -- tests/backend-boundary.test.ts tests/security.test.ts tests/themes.test.ts' \
-	'npm run build') "$calls"; then
-	echo "--only web --ci-web-build failed" >&2
+	'npm test -- tests/backend-boundary.test.ts tests/security.test.ts BOUNDARY=src/features/sidebar/ci.ts' \
+	'npm run build' \
+	'npm run e2e -- e2e/mobile-nav.spec.mjs e2e/sidebar.spec.mjs PREBUILT_DIST=1') "$calls"; then
+	echo "--only web,e2e --ci-web-build failed" >&2
 	cat "$MOGU_E2E/ci.log" >&2
 	fail=1
 fi

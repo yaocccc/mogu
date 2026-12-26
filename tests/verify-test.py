@@ -1,106 +1,169 @@
-"""Exercise verify.py with a sparse CPU mask and only inert gates on PATH."""
+"""Exercise verify.py DAG ordering, prebuilt artifact handoff, serial fallback, and signal cleanup."""
 
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
 RUNNER = Path(__file__).with_name("verify.py").resolve()
-SPARSE = """
-import os, runpy, sys
-os.sched_getaffinity = lambda pid: set(range(3, 60, 3))
-runpy.run_path(sys.argv[1], run_name="__main__")
-"""
 GATE = '''#!/bin/sh
-[ -z "$MAKEFLAGS$PKG$RUN$RACE$BASE$E2E$PLAN$MOGU_E2E_JOBS" ] || exit 8
-if [ "${0##*/}" = gofmt ]; then
+[ -z "$MAKEFLAGS$PKG$RUN$RACE$BASE$E2E$PLAN$NOCACHE$MOGU_TEST_CACHE" ] || exit 8
+name="${0##*/}"
+if [ "$name" = gofmt ]; then
   if [ -n "$GOFMT_OUT" ]; then printf '%s\\n' "$GOFMT_OUT"; fi
   exit 0
 fi
-echo "${0##*/} $* CPUs=$MOGU_CPUS JOBS=$JOBS"
-if [ "${0##*/} $*" = "npm --prefix web test" ]; then exit "$WEB_EXIT"; fi
+if [ "$name" = nice ]; then
+  # nice -n 2 <cmd...>
+  shift 2
+  exec "$@"
+fi
+if [ "$1" = -euo ] && [ "$2" = pipefail ] && [ "$3" = -c ]; then
+  label="$5"
+  echo "$name $label CPUs=$MOGU_CPUS VITE_CACHE=${MOGU_VITE_CACHE_DIR:+set}"
+  exit 0
+fi
+echo "$name $* CPUs=$MOGU_CPUS JOBS=$JOBS VET=$MOGU_GO_VET E2E_JOBS=$MOGU_E2E_JOBS MOGUD=${MOGU_PREBUILT_MOGUD:+set} MOGU=${MOGU_PREBUILT_MOGU:+set} PROBE=${MOGU_PREBUILT_PROBE:+set} DIST=${MOGU_PREBUILT_WEB_DIST:+set} RPC=${MOGU_PREBUILT_RPC_DIST:+set}"
+if [ "$name $*" = "npm --prefix web test" ]; then exit "$WEB_EXIT"; fi
+if [ -n "$HOLD_GATE" ] && [ "$name $*" = "$HOLD_GATE" ]; then
+  if [ -n "$HOLD_READY" ]; then : > "$HOLD_READY"; fi
+  sleep 30
+fi
 '''
 
 
 class VerifyTest(unittest.TestCase):
-    def check(self, budget, go_race, e2e, *, taskset=True, web_exit=0, gofmt_out=""):
+    def make_stubs(self, root: Path, *, with_nice: bool = True) -> None:
+        names = ["gofmt", "go", "python3", "bash", "npm"] + (["nice"] if with_nice else [])
+        for name in names:
+            gate = root / name
+            gate.write_text(GATE)
+            gate.chmod(0o700)
+
+    def run_verify(
+        self,
+        budget: int,
+        *,
+        with_nice: bool = True,
+        web_exit: int = 0,
+        gofmt_out: str = "",
+    ):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in ["gofmt", "go", "python3", "bash", "npm"] + (["taskset"] if taskset else []):
-                gate = root / name
-                gate.write_text(GATE)
-                gate.chmod(0o700)
+            self.make_stubs(root, with_nice=with_nice)
             env = dict(
                 PATH=directory, TMPDIR=directory, MOGU_CPUS=str(budget),
                 WEB_EXIT=str(web_exit), GOFMT_OUT=gofmt_out,
+                HOLD_GATE="", HOLD_READY="",
                 MAKEFLAGS="RUN=Never", PKG="./none", RUN="Never",
-                RACE="0", BASE="main", E2E="0", PLAN="1", JOBS="9", MOGU_E2E_JOBS="8",
+                RACE="0", BASE="main", E2E="0", PLAN="1", NOCACHE="1",
+                JOBS="9", MOGU_E2E_JOBS="8", MOGU_TEST_CACHE="1",
+                MOGU_PREBUILT_MOGUD="/stale", MOGU_PREBUILT_WEB_DIST="/stale",
             )
-            result = subprocess.run([sys.executable, "-I", "-c", SPARSE, RUNNER], cwd=root, env=env,
-                                    capture_output=True, text=True, timeout=10)
+            result = subprocess.run(
+                [sys.executable, "-I", str(RUNNER)],
+                cwd=root, env=env, capture_output=True, text=True, timeout=10,
+            )
             want_fail = int(bool(web_exit or gofmt_out))
             self.assertEqual(result.returncode, want_fail, result.stderr or result.stdout)
             logs, = root.glob("mogu-verify-*")
-            self.assertEqual({p.stem: int(p.read_text()) for p in logs.glob("*.exit")}, {
-                "gofmt": 1 if gofmt_out else 0,
-                "vet": 0,
-                "docs": 0,
-                "infra": 0,
-                "web": web_exit,
-                "web-build": 0,
-                "first-run": 0,
-                "e2e": 0,
-                "go-race": 0,
-            })
-            self.assertEqual({p.stem: p.read_text().strip() for p in logs.glob("*.log")}, {
-                "gofmt": gofmt_out,
-                "vet": f"go vet ./... CPUs={budget} JOBS=",
-                "docs": f"python3 tests/check-docs.py CPUs={budget} JOBS=",
-                "infra": f"bash tests/test-infra.sh CPUs={budget} JOBS=",
-                "web": f"npm --prefix web test CPUs={budget} JOBS=",
-                "web-build": f"npm --prefix web run build CPUs={budget} JOBS=",
-                "first-run": f"bash tests/first-run.sh CPUs={budget} JOBS=",
-                "e2e": e2e,
-                "go-race": go_race,
-            })
-            return result.stdout
+            # Artifacts dir is cleaned up after verification completes.
+            self.assertFalse((logs / "artifacts").exists())
+            exits = {p.stem: int(p.read_text()) for p in logs.glob("*.exit")}
+            contents = {p.stem: p.read_text().strip() for p in logs.glob("*.log")}
+            return result.stdout, exits, contents
 
-    def test_sparse_split(self):
-        self.check(
-            8,
-            "taskset -c 3,6,9,12,15 bash tests/go-test.sh test-race CPUs=5 JOBS=3",
-            "taskset -c 18,21,24 npm --prefix web run e2e CPUs=3 JOBS=",
-        )
-        self.check(
-            15,
-            "taskset -c 3,6,9,12,15,18,21,24,27,30 bash tests/go-test.sh test-race CPUs=10 JOBS=7",
-            "taskset -c 33,36,39,42,45 npm --prefix web run e2e CPUs=5 JOBS=",
-        )
-
-    def test_serial_after_web_failure(self):
-        for budget, taskset, jobs in [(2, True, 1), (4, False, 3)]:
-            with self.subTest(budget=budget, taskset=taskset):
-                output = self.check(
-                    budget,
-                    f"bash tests/go-test.sh test-race CPUs={budget} JOBS={jobs}",
-                    "npm --prefix web run e2e CPUs=2 JOBS=",
-                    taskset=taskset,
-                    web_exit=9,
+    def test_parallel_dag_and_prebuilt_handoff(self):
+        for budget, go_jobs, e2e_jobs, web_cpus in [(8, 6, 3, 4), (12, 9, 5, 6), (16, 12, 6, 8)]:
+            with self.subTest(budget=budget):
+                output, exits, contents = self.run_verify(budget)
+                self.assertEqual(exits, {
+                    "gofmt": 0, "docs": 0, "vet": 0, "build-bins": 0,
+                    "infra": 0, "first-run": 0, "web-unit": 0, "web-tsc": 0,
+                    "web-dist": 0, "e2e": 0, "go-race": 0,
+                })
+                self.assertEqual(contents["build-bins"], f"bash build-bins CPUs={budget} VITE_CACHE=")
+                self.assertEqual(contents["web-dist"], f"bash web-dist CPUs={budget} VITE_CACHE=set")
+                self.assertEqual(
+                    contents["web-unit"],
+                    f"npm --prefix web test CPUs={web_cpus} JOBS= VET= E2E_JOBS= MOGUD= MOGU= PROBE= DIST= RPC=",
                 )
-                events = [line.split()[:2] for line in output.splitlines() if line.startswith(("e2e:", "go-race:"))]
-                self.assertEqual(events, [["e2e:", "starting"], ["e2e:", "exit"],
-                                          ["go-race:", "starting"], ["go-race:", "exit"]])
+                self.assertEqual(
+                    contents["infra"],
+                    f"bash tests/test-infra.sh CPUs={budget} JOBS= VET= E2E_JOBS= MOGUD=set MOGU= PROBE= DIST= RPC=",
+                )
+                self.assertEqual(
+                    contents["first-run"],
+                    f"bash tests/first-run.sh CPUs={budget} JOBS= VET= E2E_JOBS= MOGUD=set MOGU=set PROBE=set DIST= RPC=",
+                )
+                self.assertEqual(
+                    contents["e2e"],
+                    f"npm --prefix web run e2e CPUs={budget} JOBS= VET= E2E_JOBS={e2e_jobs} MOGUD=set MOGU= PROBE= DIST=set RPC=set",
+                )
+                self.assertEqual(
+                    contents["go-race"],
+                    f"bash tests/go-test.sh test-race CPUs={budget} JOBS={go_jobs} VET=off E2E_JOBS= MOGUD= MOGU= PROBE= DIST= RPC=",
+                )
+                # go-race starts at T=0 alongside pre-gates, while e2e waits for build-bins + web-dist.
+                lines = output.splitlines()
+                go_start = next(i for i, l in enumerate(lines) if l.startswith("go-race: starting"))
+                e2e_start = next(i for i, l in enumerate(lines) if l.startswith("e2e: starting"))
+                bins_exit = next(i for i, l in enumerate(lines) if l.startswith("build-bins: exit"))
+                dist_exit = next(i for i, l in enumerate(lines) if l.startswith("web-dist: exit"))
+                infra_start = next(i for i, l in enumerate(lines) if l.startswith("infra: starting"))
+                self.assertLess(go_start, bins_exit)
+                self.assertGreater(infra_start, bins_exit)
+                self.assertGreater(e2e_start, max(bins_exit, dist_exit))
+
+    def test_serial_fallback_and_web_failure(self):
+        output, exits, contents = self.run_verify(2, web_exit=9)
+        self.assertEqual(exits["web-unit"], 9)
+        self.assertEqual(exits["e2e"], 0)
+        self.assertEqual(exits["go-race"], 0)
+        self.assertEqual(
+            contents["go-race"],
+            "bash tests/go-test.sh test-race CPUs=2 JOBS=2 VET=off E2E_JOBS= MOGUD= MOGU= PROBE= DIST= RPC=",
+        )
+        self.assertEqual(
+            contents["e2e"],
+            "npm --prefix web run e2e CPUs=2 JOBS= VET= E2E_JOBS=2 MOGUD=set MOGU= PROBE= DIST=set RPC=set",
+        )
+        events = [l.split()[:2] for l in output.splitlines() if l.startswith(("e2e:", "go-race:"))]
+        self.assertEqual(events, [["e2e:", "starting"], ["e2e:", "exit"], ["go-race:", "starting"], ["go-race:", "exit"]])
 
     def test_gofmt_failure_recorded(self):
-        self.check(
-            4,
-            "bash tests/go-test.sh test-race CPUs=4 JOBS=3",
-            "npm --prefix web run e2e CPUs=2 JOBS=",
-            taskset=False,
-            gofmt_out="internal/daemon/foo.go",
-        )
+        _, exits, contents = self.run_verify(4, with_nice=False, gofmt_out="internal/daemon/foo.go")
+        self.assertEqual(exits["gofmt"], 1)
+        self.assertEqual(contents["gofmt"], "internal/daemon/foo.go")
+
+    def test_sigterm_stops_active_children_fast(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_stubs(root)
+            ready = root / "ready"
+            env = dict(
+                PATH=directory + ":/bin:/usr/bin", TMPDIR=directory, MOGU_CPUS="4",
+                WEB_EXIT="0", GOFMT_OUT="",
+                HOLD_GATE="go vet ./...", HOLD_READY=str(ready),
+            )
+            begin = time.monotonic()
+            proc = subprocess.Popen(
+                [sys.executable, "-I", str(RUNNER)],
+                cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            deadline = time.monotonic() + 5.0
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertTrue(ready.exists(), "stubbed vet never started")
+            proc.send_signal(signal.SIGTERM)
+            out, _ = proc.communicate(timeout=5)
+            elapsed = time.monotonic() - begin
+            self.assertEqual(proc.returncode, 128 + signal.SIGTERM, out)
+            self.assertLess(elapsed, 2.0, f"SIGTERM cleanup took too long: {elapsed:.2f}s")
 
 
 if __name__ == "__main__":

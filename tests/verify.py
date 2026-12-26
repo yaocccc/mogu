@@ -9,25 +9,46 @@ import tempfile
 import time
 
 
-# Command-line make variables also travel in MAKEFLAGS to recursive makes.
-for key in ("MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKEFILES",
-            "PKG", "RUN", "JOBS", "RACE", "BASE", "E2E", "PLAN", "MOGU_E2E_JOBS"):
+# Command-line make variables and incremental hints must not leak into verify.
+for key in (
+    "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEOVERRIDES", "MAKEFILES",
+    "PKG", "RUN", "JOBS", "RACE", "BASE", "E2E", "PLAN", "NOCACHE",
+    "MOGU_E2E_JOBS", "MOGU_TEST_CACHE", "MOGU_GO_VET",
+    "MOGU_PREBUILT_MOGUD", "MOGU_PREBUILT_MOGU", "MOGU_PREBUILT_PROBE",
+    "MOGU_PREBUILT_WEB_DIST", "MOGU_PREBUILT_RPC_DIST", "MOGU_VITE_CACHE_DIR",
+):
     os.environ.pop(key, None)
 
 budget = int(os.environ.get("MOGU_CPUS") or os.cpu_count() or 1)
-cores = sorted(os.sched_getaffinity(0))[:budget] if hasattr(os, "sched_getaffinity") else []
-parallel = len(cores) > 2 and shutil.which("taskset") is not None
-if not parallel:
-    print("Insufficient CPUs or no taskset affinity; running all gates serially.")
-# Balance Go (-race) and browser E2E so neither branch dominates the wall clock,
-# without oversubscribing Go -race shards (which run alongside TUI and other packages).
-e2e_count = min(5, max(2, (len(cores) * 2 + 2) // 5)) if parallel else 2
-go_count = len(cores) - e2e_count if parallel else budget
-jobs = max(1, min(12, (go_count * 2 + 1) // 3))
+parallel = budget > 2
+# Share the caller's affinity pool across all gates with nice priority separation:
+# E2E stays at nice +0 to protect browser deadlines while Go -race runs at nice +2
+# and expands across 100% of budgeted cores whenever E2E waits or finishes.
+e2e_jobs = min(6, max(2, (budget * 5 + 5) // 12)) if parallel else 2
+go_jobs = max(1, min(12, (budget * 3) // 4)) if parallel else max(1, min(2, budget))
+web_unit_cpus = min(budget, max(2, budget // 2)) if parallel else budget
+has_nice = shutil.which("nice") is not None
+
 logs = Path(tempfile.mkdtemp(prefix="mogu-verify-"))
-print(f"Logs: {logs} (Go: {go_count} CPUs, JOBS={jobs}; E2E: {e2e_count} CPUs)")
+artifacts = logs / "artifacts"
+bin_dir = artifacts / "bin"
+mogud_bin = bin_dir / "mogud"
+mogu_bin = bin_dir / "mogu"
+probe_bin = bin_dir / "probe"
+web_dist = artifacts / "dist"
+rpc_dist = artifacts / "rpc-dist"
+vite_cache = artifacts / "vite-cache"
+
+if not parallel:
+    print("Insufficient CPUs for parallel verify; running all gates serially.")
+print(
+    f"Logs: {logs} (budget: {budget} CPUs; shared pool: "
+    f"Go JOBS={go_jobs}, E2E JOBS={e2e_jobs})"
+)
+
 started = time.monotonic()
 active = {}
+exit_codes = {}
 failed = False
 interrupted = 0
 
@@ -42,108 +63,183 @@ for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(sig, interrupt)
 
 
-def start(name, command, cpus=budget, mask=None, **env):
+def finish(name, code, elapsed):
+    global failed
+    if name == "gofmt" and code == 0:
+        try:
+            if (logs / "gofmt.log").read_text().strip():
+                code = 1
+        except OSError:
+            code = 1
+    exit_codes[name] = code
+    failed |= code != 0
+    (logs / f"{name}.exit").write_text(f"{code}\n")
+    print(f"{name}: exit {code} ({elapsed:.1f}s)")
+
+
+def start(name, command, cpus=budget, **env):
     if interrupted:
         raise SystemExit(128 + interrupted)
-    if mask:
-        command = ["taskset", "-c", ",".join(map(str, mask)), *command]
     print(f"{name}: starting {' '.join(command)}")
-    env = dict(os.environ, MOGU_CPUS=str(cpus), _MOGU_LOCAL_CPUS=str(cpus), **env)
+    child_env = dict(os.environ, MOGU_CPUS=str(cpus), _MOGU_LOCAL_CPUS=str(cpus), **env)
     with (logs / f"{name}.log").open("w") as log:
         try:
-            child = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                     start_new_session=True)
+            child = subprocess.Popen(
+                command, env=child_env, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
             active[name] = child, time.monotonic()
         except OSError as error:
             print(error, file=log)
             finish(name, 127, 0)
 
 
-def finish(name, code, elapsed):
-    global failed
-    failed |= code != 0
-    (logs / f"{name}.exit").write_text(f"{code}\n")
-    print(f"{name}: exit {code} ({elapsed:.1f}s)")
+def poll_active():
+    completed = []
+    for key, (child, begin) in list(active.items()):
+        if child.poll() is not None:
+            del active[key]
+            finish(key, child.returncode, time.monotonic() - begin)
+            completed.append(key)
+    return completed
 
 
 def wait(name):
     while name in active:
         if interrupted:
             raise SystemExit(128 + interrupted)
-        for key, (child, begin) in list(active.items()):
-            if child.poll() is not None:
-                del active[key]
-                finish(key, child.returncode, time.monotonic() - begin)
+        poll_active()
         if name in active:
-            time.sleep(0.1)
+            time.sleep(0.01)
 
 
-def check_gofmt():
-    if interrupted:
-        raise SystemExit(128 + interrupted)
-    begin = time.monotonic()
-    print("gofmt: starting gofmt -l .")
-    env = dict(os.environ, MOGU_CPUS=str(budget), _MOGU_LOCAL_CPUS=str(budget))
-    try:
-        res = subprocess.run(["gofmt", "-l", "."], env=env, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True)
-        out = res.stdout
-        code = res.returncode if res.returncode != 0 else (1 if out.strip() else 0)
-    except OSError as error:
-        out = f"{error}\n"
-        code = 127
-    (logs / "gofmt.log").write_text(out)
-    finish("gofmt", code, time.monotonic() - begin)
+BUILD_BINS_CMD = [
+    "bash", "-euo", "pipefail", "-c",
+    (
+        'mkdir -p "$1" && '
+        'go build -o "$1/" ./cmd/mogud ./cmd/mogu & p1=$!; '
+        'go build -o "$1/probe" ./cmd/mogud/testdata/native-wire.go & p2=$!; '
+        's=0; wait "$p1" || s=$?; wait "$p2" || s=$?; exit "$s"'
+    ),
+    "build-bins", str(bin_dir),
+]
+
+WEB_DIST_CMD = [
+    "bash", "-euo", "pipefail", "-c",
+    (
+        'cd web && '
+        'node node_modules/vite/bin/vite.js build --outDir "$1" --emptyOutDir --logLevel warn && '
+        'node --input-type=module -e '
+        '\'import { rpcDist } from "./e2e/rpc.mjs"; await rpcDist(process.argv[1])\' "$1"'
+    ),
+    "web-dist", str(web_dist),
+]
+
+GO_RACE_CMD = (
+    (["nice", "-n", "2"] if parallel and has_nice else [])
+    + ["bash", "tests/go-test.sh", "test-race"]
+)
+
+
+def prebuilt_bin_env():
+    if exit_codes.get("build-bins") == 0:
+        return {
+            "MOGU_PREBUILT_MOGUD": str(mogud_bin),
+            "MOGU_PREBUILT_MOGU": str(mogu_bin),
+            "MOGU_PREBUILT_PROBE": str(probe_bin),
+        }
+    return {}
+
+
+def prebuilt_e2e_env():
+    env = {"MOGU_E2E_SHOTS": "0", "MOGU_E2E_JOBS": str(e2e_jobs)}
+    if exit_codes.get("build-bins") == 0:
+        env["MOGU_PREBUILT_MOGUD"] = str(mogud_bin)
+    if exit_codes.get("web-dist") == 0:
+        env["MOGU_PREBUILT_WEB_DIST"] = str(web_dist)
+        env["MOGU_PREBUILT_RPC_DIST"] = str(rpc_dist)
+    return env
 
 
 try:
-    check_gofmt()
     if parallel:
-        # Overlap independent pre-gates (read-only checks and isolated sandboxes);
-        # keep web-build after web so Vite caches never race.
-        start("vet", ["go", "vet", "./..."])
+        # T=0: launch every independent gate and shared build artifact simultaneously.
+        # go-race runs with MOGU_GO_VET=off because vet runs as a mandatory sibling gate.
+        start("gofmt", ["gofmt", "-l", "."])
         start("docs", ["python3", "tests/check-docs.py"])
-        start("infra", ["bash", "tests/test-infra.sh"])
-        start("web", ["npm", "--prefix", "web", "test"])
-        start("first-run", ["bash", "tests/first-run.sh"])
-        wait("web")
-        start("web-build", ["npm", "--prefix", "web", "run", "build"])
-        for gate in ("vet", "docs", "infra", "first-run", "web-build"):
-            wait(gate)
+        start("vet", ["go", "vet", "./..."])
+        start("build-bins", BUILD_BINS_CMD)
+        start("web-unit", ["npm", "--prefix", "web", "test"], cpus=web_unit_cpus)
+        start("web-tsc", ["npm", "--prefix", "web", "run", "typecheck"])
+        start("web-dist", WEB_DIST_CMD, MOGU_VITE_CACHE_DIR=str(vite_cache))
+        start("go-race", GO_RACE_CMD, JOBS=str(go_jobs), MOGU_GO_VET="off")
+
+        started_after_bins = False
+        started_e2e = False
+        while active or not started_after_bins or not started_e2e:
+            if interrupted:
+                raise SystemExit(128 + interrupted)
+            poll_active()
+            if not started_after_bins and "build-bins" in exit_codes:
+                started_after_bins = True
+                bin_env = prebuilt_bin_env()
+                infra_env = {"MOGU_PREBUILT_MOGUD": bin_env["MOGU_PREBUILT_MOGUD"]} if bin_env else {}
+                start("infra", ["bash", "tests/test-infra.sh"], **infra_env)
+                start("first-run", ["bash", "tests/first-run.sh"], **bin_env)
+            if not started_e2e and "build-bins" in exit_codes and "web-dist" in exit_codes:
+                started_e2e = True
+                start("e2e", ["npm", "--prefix", "web", "run", "e2e"], **prebuilt_e2e_env())
+            if active:
+                time.sleep(0.01)
     else:
-        for gate, cmd in (
-            ("vet", ["go", "vet", "./..."]),
-            ("docs", ["python3", "tests/check-docs.py"]),
-            ("infra", ["bash", "tests/test-infra.sh"]),
-            ("web", ["npm", "--prefix", "web", "test"]),
-            ("web-build", ["npm", "--prefix", "web", "run", "build"]),
-            ("first-run", ["bash", "tests/first-run.sh"]),
+        for gate, cmd, extra_env in (
+            ("gofmt", ["gofmt", "-l", "."], {}),
+            ("docs", ["python3", "tests/check-docs.py"], {}),
+            ("vet", ["go", "vet", "./..."], {}),
+            ("build-bins", BUILD_BINS_CMD, {}),
         ):
-            start(gate, cmd)
+            start(gate, cmd, **extra_env)
             wait(gate)
-    # Keep the CI suite concurrency even on a single inherited CPU. In serial
-    # mode no taskset is applied here, so the caller's affinity never widens.
-    start("e2e", ["npm", "--prefix", "web", "run", "e2e"], e2e_count,
-          cores[go_count:] if parallel else None, MOGU_E2E_SHOTS="0")
-    if not parallel:
+        bin_env = prebuilt_bin_env()
+        infra_env = {"MOGU_PREBUILT_MOGUD": bin_env["MOGU_PREBUILT_MOGUD"]} if bin_env else {}
+        for gate, cmd, extra_env in (
+            ("infra", ["bash", "tests/test-infra.sh"], infra_env),
+            ("first-run", ["bash", "tests/first-run.sh"], bin_env),
+            ("web-unit", ["npm", "--prefix", "web", "test"], {}),
+            ("web-tsc", ["npm", "--prefix", "web", "run", "typecheck"], {}),
+            ("web-dist", WEB_DIST_CMD, {"MOGU_VITE_CACHE_DIR": str(vite_cache)}),
+        ):
+            start(gate, cmd, **extra_env)
+            wait(gate)
+        start("e2e", ["npm", "--prefix", "web", "run", "e2e"], **prebuilt_e2e_env())
         wait("e2e")
-    # Go -race executes every Go test with race detection (no !race tests exist).
-    start("go-race", ["bash", "tests/go-test.sh", "test-race"], go_count,
-          cores[:go_count] if parallel else None, JOBS=str(jobs))
-    wait("go-race")
-    wait("e2e")
+        start("go-race", GO_RACE_CMD, JOBS=str(go_jobs), MOGU_GO_VET="off")
+        wait("go-race")
 finally:
     # Signal whole groups, including npm/make children. Give sandbox traps time to run.
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    if active:
         for child, _ in active.values():
             try:
-                os.killpg(child.pid, sig)
+                os.killpg(child.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        if active and sig == signal.SIGTERM:
-            time.sleep(3)
-    for name, (child, begin) in active.items():
-        finish(name, child.wait(), time.monotonic() - begin)
+        deadline = time.monotonic() + 3.0
+        while active and time.monotonic() < deadline:
+            for key, (child, begin) in list(active.items()):
+                if child.poll() is not None:
+                    del active[key]
+                    finish(key, child.returncode, time.monotonic() - begin)
+            if active:
+                time.sleep(0.05)
+        for child, _ in active.values():
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        for name, (child, begin) in list(active.items()):
+            del active[name]
+            finish(name, child.wait(), time.monotonic() - begin)
+    shutil.rmtree(artifacts, ignore_errors=True)
     print(f"Total: {time.monotonic() - started:.1f}s; logs: {logs}")
 
 raise SystemExit(128 + interrupted if interrupted else int(failed))

@@ -9,10 +9,18 @@ fi
 # Never reuse an inherited state root, discovery record or daemon PID.
 MOGU_SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || return 1
 # Preserve build caches, not agent homes, tokens, proxies or client endpoints.
-GOCACHE=$(go env GOCACHE) && GOMODCACHE=$(go env GOMODCACHE) || return 1
+if [[ ${GOCACHE:-} != /* || ${GOMODCACHE:-} != /* ]]; then
+	_mogu_go_env=$(go env GOCACHE GOMODCACHE) || return 1
+	{
+		IFS= read -r GOCACHE
+		IFS= read -r GOMODCACHE
+	} <<<"$_mogu_go_env"
+	unset _mogu_go_env
+	[[ $GOCACHE == /* && $GOMODCACHE == /* ]] || return 1
+fi
 while IFS= read -r _mogu_key; do
 	case $_mogu_key in
-	PATH|PWD|SHLVL|_|LANG|TERM|HOME|GOCACHE|GOMODCACHE|MOGU_SRC|MOGU_KEEP_E2E|MOGU_CHROMIUM|PLAYWRIGHT_BROWSERS_PATH|PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD) ;;
+	PATH|PWD|SHLVL|_|LANG|TERM|HOME|GOCACHE|GOMODCACHE|MOGU_SRC|MOGU_KEEP_E2E|MOGU_CHROMIUM|MOGU_BROWSER_WS|PLAYWRIGHT_BROWSERS_PATH|PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD) ;;
 	*) unset "$_mogu_key" || return 1 ;;
 	esac
 done < <(compgen -e)
@@ -74,10 +82,10 @@ mogu_daemon_start() {
 	(cd "$MOGU_E2E/proj" && exec "$MOGU_E2E/mogud" --state-dir "$MOGU_STATE_DIR" --listen 127.0.0.1:0 \
 		--no-plan-usage) >"$MOGU_E2E/daemon.out" 2>"$MOGU_E2E/daemon.err" &
 	_mogu_daemon_pid=$!
-	for _ in {1..50}; do
+	for _ in {1..250}; do
 		[[ -s $MOGU_STATE_DIR/daemon.json ]] && return 0
 		kill -0 "$_mogu_daemon_pid" 2>/dev/null || break
-		sleep 0.1
+		sleep 0.02
 	done
 	mogu_daemon_stop
 	return 1

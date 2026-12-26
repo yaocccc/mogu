@@ -33,6 +33,7 @@ test: override export RACE := $(value RACE)
 test: override export BASE := $(value BASE)
 test: override export E2E := $(value E2E)
 test: override export PLAN := $(value PLAN)
+test: override export NOCACHE := $(value NOCACHE)
 test-stress: override export REPEAT := $(value REPEAT)
 
 # Smart change-based verification by default (PLAN=1 to preview, BASE=main for branch diff);
@@ -46,7 +47,7 @@ endif
 
 # Full verification gate: gofmt, vet, docs, infra self-tests, Web unit+build, first-run, Go -race, and all E2E.
 verify:
-	@$(local_cpu) python3 -u tests/verify.py
+	@MOGU_CPU_PROFILE=verify $(local_cpu) python3 -u tests/verify.py
 
 # On-demand stress, large-payload, and repeat (-count=REPEAT) checks.
 test-stress:

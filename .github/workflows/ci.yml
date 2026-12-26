@@ -78,17 +78,36 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Full Go verification (format, vet, infra, race suite, first-run)
+      - id: go-env
+        shell: bash
+        run: printf 'gocache=%s\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.go-env.outputs.gocache }}/mogu-shards
+          key: mogu-shards-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            mogu-shards-${{ runner.os }}-
+      - name: Full Go verification (format, vet, build once, infra, sharded race suite, first-run)
         if: needs.plan.outputs.mode == 'full'
         shell: bash
         run: |
           set -euo pipefail
           test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
           go vet ./...
-          MOGU_CPUS=all make build
+          bins="$RUNNER_TEMP/mogu-bin"
+          mkdir -p "$bins"
+          MOGU_CPUS=all go build -o "$bins/" ./cmd/mogud ./cmd/mogu &
+          p1=$!
+          MOGU_CPUS=all go build -o "$bins/probe" ./cmd/mogud/testdata/native-wire.go &
+          p2=$!
+          wait "$p1"
+          wait "$p2"
+          export MOGU_PREBUILT_MOGUD="$bins/mogud"
+          export MOGU_PREBUILT_MOGU="$bins/mogu"
+          export MOGU_PREBUILT_PROBE="$bins/probe"
           MOGU_CPUS=all bash tests/test-infra.sh
-          MOGU_CPUS=all make test PKG=./... RACE=1
           MOGU_CPUS=all bash tests/first-run.sh
+          MOGU_CPUS=all MOGU_GO_VET=off bash tests/go-test.sh test-race
       - name: Change-based Go verification
         if: needs.plan.outputs.mode == 'changed'
         shell: bash
@@ -121,14 +140,21 @@ jobs:
         run: npm ci
       - name: Full Web verification (unit, build, all browser E2E)
         if: needs.plan.outputs.mode == 'full'
-        working-directory: web
         shell: bash
         run: |
           set -euo pipefail
-          npm test
-          npm run build
+          mogud_bin="$RUNNER_TEMP/mogu-web-bin/mogud"
+          mkdir -p "$(dirname "$mogud_bin")"
+          MOGU_CPUS=all go build -o "$mogud_bin" ./cmd/mogud &
+          p_go=$!
+          (cd web && npm test && npm run build) &
+          p_web=$!
+          wait "$p_go"
+          wait "$p_web"
           export MOGU_CHROMIUM="$(command -v google-chrome)" MOGU_E2E_SHOTS=0
-          MOGU_CPUS=all npm run e2e
+          export MOGU_PREBUILT_MOGUD="$mogud_bin"
+          export MOGU_PREBUILT_WEB_DIST="$PWD/web/dist"
+          (cd web && MOGU_CPUS=all npm run e2e)
       - name: Change-based Web verification (related unit, build, targeted E2E)
         if: needs.plan.outputs.mode == 'changed'
         shell: bash

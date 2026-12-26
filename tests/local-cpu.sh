@@ -18,12 +18,40 @@ if [[ -r /proc/self/status ]] && command -v taskset >/dev/null; then
 fi
 if (( ${#cpus[@]} )); then
 	available=${#cpus[@]}
+	if (( available > 1 )); then
+		# On hybrid CPUs (P-cores, E-cores, LP-E cores), rank allowed CPUs by
+		# capacity descending (tie-break CPU ID ascending) before slicing so
+		# default subsets pick fast cores instead of landing on LP-E cores.
+		cap_lines=()
+		have_cap=0
+		for c in "${cpus[@]}"; do
+			cap=0
+			if [[ -r /sys/devices/system/cpu/cpu$c/cpu_capacity ]]; then
+				read -r cap < "/sys/devices/system/cpu/cpu$c/cpu_capacity" || cap=0
+				have_cap=1
+			elif [[ -r /sys/devices/system/cpu/cpu$c/cpufreq/cpuinfo_max_freq ]]; then
+				read -r cap < "/sys/devices/system/cpu/cpu$c/cpufreq/cpuinfo_max_freq" || cap=0
+				have_cap=1
+			fi
+			[[ $cap =~ ^[0-9]+$ ]] || cap=0
+			cap_lines+=("$cap $c")
+		done
+		if (( have_cap )); then
+			mapfile -t cpus < <(printf '%s\n' "${cap_lines[@]}" | sort -k1,1nr -k2,2n | awk '{print $2}')
+		fi
+	fi
 else
 	available=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN || echo 1)
 fi
 
 case ${MOGU_CPUS:-} in
-	'') limit=$(( (available + 1) / 2 )) ;;
+	'')
+		case ${MOGU_CPU_PROFILE:-} in
+			''|default) limit=$(( (available + 1) / 2 )) ;;
+			verify) limit=$(( available > 2 ? (available * 3) / 4 : available )) ;;
+			*) echo 'MOGU_CPU_PROFILE must be verify, default or empty' >&2; exit 2 ;;
+		esac
+		;;
 	all) limit=$available ;;
 	*)
 		[[ $MOGU_CPUS =~ ^[1-9][0-9]*$ ]] || { echo 'MOGU_CPUS must be a positive integer or all' >&2; exit 2; }

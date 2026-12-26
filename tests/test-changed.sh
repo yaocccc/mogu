@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smart change-based test runner (invoked by `make test` and CI PR jobs).
 # Usage:
-#   make test [PLAN=1] [BASE=main] [RACE=0|1] [E2E=0|1] [JOBS=N]
+#   make test [PLAN=1] [BASE=main] [RACE=0|1] [E2E=0|1] [JOBS=N] [NOCACHE=1]
 #   bash tests/test-changed.sh [--plan] [--base REF | --range A...B]
 #                              [--only docs,infra,go,first-run,web,e2e]
 #                              [--ci-go-checks] [--ci-web-build]
@@ -91,27 +91,53 @@ if $run_infra && want_scope infra && [[ -f tests/test-infra.sh ]]; then
 fi
 
 if $run_go && want_scope go; then
-	if $ci_go_checks; then
-		if ((${#go_gofmt_files[@]})); then
-			echo "==> Go fmt: gofmt -l (${#go_gofmt_files[@]} file(s))"
-			unfmt=$(gofmt -l "${go_gofmt_files[@]}") || status=$?
-			if [[ -n $unfmt ]]; then
-				printf 'Unformatted Go files:\n%s\n' "$unfmt" >&2
-				status=1
-			fi
+	go_vet_flag=''
+	# Fast local gofmt check on changed Go files catches formatting issues before CI.
+	if ((${#go_gofmt_files[@]})) && command -v gofmt >/dev/null; then
+		echo "==> Go fmt: gofmt -l (${#go_gofmt_files[@]} file(s))"
+		unfmt=$(gofmt -l "${go_gofmt_files[@]}") || status=$?
+		if [[ -n $unfmt ]]; then
+			printf 'Unformatted Go files:\n%s\n' "$unfmt" >&2
+			status=1
 		fi
-		if ((${#go_vet_pkgs[@]})); then
-			echo "==> Go vet: go vet ${go_vet_pkgs[*]}"
-			go vet "${go_vet_pkgs[@]}" || status=$?
+	fi
+	if $ci_go_checks && ((${#go_vet_pkgs[@]})); then
+		echo "==> Go vet: go vet ${go_vet_pkgs[*]}"
+		if go vet "${go_vet_pkgs[@]}"; then
+			go_vet_flag=off
+		else
+			status=$?
 		fi
 	fi
 
 	if $go_full; then
 		echo "==> Go ($go_mode): ./..."
-		bash tests/go-test.sh "$go_mode" || status=$?
-	elif ((${#go_whole_pkgs[@]})); then
-		echo "==> Go ($go_mode): ${go_whole_pkgs[*]}"
-		bash tests/go-test.sh "$go_mode" "${go_whole_pkgs[@]}" || status=$?
+		MOGU_GO_VET="$go_vet_flag" bash tests/go-test.sh "$go_mode" || status=$?
+	else
+		if ((${#go_std_cache_pkgs[@]})); then
+			echo "==> Go (test, cached-ok): ${go_std_cache_pkgs[*]}"
+			MOGU_GO_VET="$go_vet_flag" MOGU_TEST_CACHE=1 bash tests/go-test.sh test "${go_std_cache_pkgs[@]}" || status=$?
+		fi
+		if ((${#go_std_whole_pkgs[@]})); then
+			echo "==> Go (test): ${go_std_whole_pkgs[*]}"
+			MOGU_GO_VET="$go_vet_flag" bash tests/go-test.sh test "${go_std_whole_pkgs[@]}" || status=$?
+		fi
+		for i in "${!go_std_focused_pkgs[@]}"; do
+			pkg=${go_std_focused_pkgs[i]}
+			pat=${go_std_focused_pats[i]}
+			echo "==> Go (test, focused): $pkg -run $pat"
+			MOGU_GO_VET="$go_vet_flag" RUN="$pat" bash tests/go-test.sh test "$pkg" || status=$?
+		done
+		if ((${#go_race_whole_pkgs[@]})); then
+			echo "==> Go (test-race): ${go_race_whole_pkgs[*]}"
+			MOGU_GO_VET="$go_vet_flag" bash tests/go-test.sh test-race "${go_race_whole_pkgs[@]}" || status=$?
+		fi
+		for i in "${!go_race_focused_pkgs[@]}"; do
+			pkg=${go_race_focused_pkgs[i]}
+			pat=${go_race_focused_pats[i]}
+			echo "==> Go (test-race, focused): $pkg -run $pat"
+			MOGU_GO_VET="$go_vet_flag" RUN="$pat" bash tests/go-test.sh test-race "$pkg" || status=$?
+		done
 	fi
 fi
 
@@ -120,6 +146,7 @@ if $run_first_run && want_scope first-run && [[ -f tests/first-run.sh ]]; then
 	bash tests/first-run.sh || status=$?
 fi
 
+built_web_dist=''
 if $run_web && want_scope web; then
 	if [[ ! -d web/node_modules ]]; then
 		echo 'Web: web/node_modules is missing; run (cd web && npm ci) first.' >&2
@@ -127,27 +154,52 @@ if $run_web && want_scope web; then
 	else
 		(
 			cd web
+			boundary_env=''
+			if ((${#web_boundary_files[@]})); then
+				boundary_env=$(printf '%s\n' "${web_boundary_files[@]}")
+			fi
 			if [[ $web_mode == all ]]; then
 				echo '==> Web: npm test'
 				npm test
 			elif [[ $web_mode == related ]]; then
-				echo "==> Web (related): vitest related --run ${web_related_files[*]}"
-				out=$(node_modules/.bin/vitest related --run "${web_related_files[@]}" 2>&1) || {
-					rc=$?
-					printf '%s\n' "$out" >&2
-					exit "$rc"
-				}
-				printf '%s\n' "$out"
-				if [[ $out == *'No affected test files found'* || $out == *'No test files found'* ]]; then
-					echo '==> Web: no related tests matched; running full npm test'
-					npm test
-				elif ((${#web_test_files[@]})); then
-					echo "==> Web (guards/tests): npm test -- ${web_test_files[*]}"
-					npm test -- "${web_test_files[@]}"
+				if [[ -f scripts/vitest-changed.mjs ]]; then
+					vc_args=(--related "${web_related_files[@]}")
+					if ((${#web_test_files[@]})); then
+						vc_args+=(--extra "${web_test_files[@]}")
+					fi
+					echo "==> Web (single-boot): node scripts/vitest-changed.mjs ${vc_args[*]}"
+					if [[ -n $boundary_env ]]; then
+						MOGU_BOUNDARY_FILES="$boundary_env" node scripts/vitest-changed.mjs "${vc_args[@]}"
+					else
+						node scripts/vitest-changed.mjs "${vc_args[@]}"
+					fi
+				else
+					echo "==> Web (related): vitest related --run ${web_related_files[*]}"
+					out=$(node_modules/.bin/vitest related --run "${web_related_files[@]}" 2>&1) || {
+						rc=$?
+						printf '%s\n' "$out" >&2
+						exit "$rc"
+					}
+					printf '%s\n' "$out"
+					if [[ $out == *'No affected test files found'* || $out == *'No test files found'* ]]; then
+						echo '==> Web: no related tests matched; running full npm test'
+						npm test
+					elif ((${#web_test_files[@]})); then
+						echo "==> Web (guards/tests): npm test -- ${web_test_files[*]}"
+						if [[ -n $boundary_env ]]; then
+							MOGU_BOUNDARY_FILES="$boundary_env" npm test -- "${web_test_files[@]}"
+						else
+							npm test -- "${web_test_files[@]}"
+						fi
+					fi
 				fi
 			elif [[ $web_mode == files ]] && ((${#web_test_files[@]})); then
 				echo "==> Web: npm test -- ${web_test_files[*]}"
-				npm test -- "${web_test_files[@]}"
+				if [[ -n $boundary_env ]]; then
+					MOGU_BOUNDARY_FILES="$boundary_env" npm test -- "${web_test_files[@]}"
+				else
+					npm test -- "${web_test_files[@]}"
+				fi
 			fi
 			if $ci_web_build && $web_build; then
 				echo '==> Web: npm run build'
@@ -157,6 +209,9 @@ if $run_web && want_scope web; then
 				npm run typecheck
 			fi
 		) || status=$?
+		if $ci_web_build && $web_build && [[ -f web/dist/index.html ]]; then
+			built_web_dist="$PWD/web/dist"
+		fi
 	fi
 fi
 
@@ -166,10 +221,10 @@ if $run_e2e && want_scope e2e; then
 		status=1
 	elif $e2e_all; then
 		echo '==> Web E2E: all specs'
-		(cd web && MOGU_E2E_SHOTS=0 npm run e2e) || status=$?
+		(cd web && MOGU_E2E_SHOTS=0 MOGU_PREBUILT_WEB_DIST="${built_web_dist:-${MOGU_PREBUILT_WEB_DIST:-}}" npm run e2e) || status=$?
 	elif ((${#e2e_specs[@]})); then
 		echo "==> Web E2E: ${e2e_specs[*]}"
-		(cd web && MOGU_E2E_SHOTS=0 npm run e2e -- "${e2e_specs[@]}") || status=$?
+		(cd web && MOGU_E2E_SHOTS=0 MOGU_PREBUILT_WEB_DIST="${built_web_dist:-${MOGU_PREBUILT_WEB_DIST:-}}" npm run e2e -- "${e2e_specs[@]}") || status=$?
 	fi
 fi
 

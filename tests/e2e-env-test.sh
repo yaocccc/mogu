@@ -58,11 +58,27 @@ if mogu_daemon_start; then exit 1; fi
 unset -f python3
 [[ -z ${_mogu_daemon_pid:-} && ! -e $MOGU_STATE_DIR/daemon.json ]]
 mogu_daemon_start --no-plan-usage
+# Verify MOGU_BROWSER_WS is whitelisted while arbitrary vars are stripped,
+# and valid absolute GOCACHE/GOMODCACHE are reused without invoking go.
+ws_out=$(MOGU_BROWSER_WS="ws://127.0.0.1:43210/browser" MOGU_UNALLOWED_VAR="secret" \
+	GOCACHE="/tmp/fake-gocache" GOMODCACHE="/tmp/fake-gomodcache" \
+	bash -euc '
+		go() { echo "unexpected go fork" >&2; return 99; }
+		. tests/e2e-env.sh
+		printf "%s|%s|%s|%s\n" "${MOGU_BROWSER_WS:-}" "${MOGU_UNALLOWED_VAR:-}" "$GOCACHE" "$GOMODCACHE"
+	')
+[[ $ws_out == "ws://127.0.0.1:43210/browser||/tmp/fake-gocache|/tmp/fake-gomodcache" ]]
+
 # A substituted PID is not sufficient, even for a child in the same cwd.
-(cd "$MOGU_E2E/proj" && exec sleep 1) &
+(cd "$MOGU_E2E/proj" && exec sleep 10) &
 decoy=$!
-if python3 tests/e2e-stop.py "$decoy" "$MOGU_E2E" "$BASHPID"; then exit 1; fi
-wait "$decoy"
+if python3 tests/e2e-stop.py "$decoy" "$MOGU_E2E" "$BASHPID"; then
+	kill "$decoy" 2>/dev/null || :
+	wait "$decoy" 2>/dev/null || :
+	exit 1
+fi
+kill "$decoy" 2>/dev/null || :
+wait "$decoy" 2>/dev/null || :
 # Even the genuine daemon is rejected when its expected parent differs.
 if python3 tests/e2e-stop.py "$_mogu_daemon_pid" "$MOGU_E2E" 1; then exit 1; fi
 mogu_daemon_stop

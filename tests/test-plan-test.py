@@ -59,6 +59,14 @@ def make_fixture(root: Path) -> None:
         "web/e2e/codex-live.spec.mjs": "",
         "web/e2e/multi-backend.spec.mjs": "",
         "web/e2e/file-preview.spec.mjs": "",
+        "web/e2e/composer.spec.mjs": "",
+        "web/e2e/mobile-composer.spec.mjs": "",
+        "web/e2e/daemons.spec.mjs": "",
+        "web/e2e/dialogs.spec.mjs": "",
+        "web/e2e/shell.spec.mjs": "",
+        "web/e2e/viewport.spec.mjs": "",
+        "web/e2e/summary.spec.mjs": "",
+        "web/e2e/secure.spec.mjs": "",
     })
 
 
@@ -87,7 +95,7 @@ class TestPlanUnit(unittest.TestCase):
                 "internal/tui/sidebar.go": "package tui\nfunc Render() {}\n",
             })
 
-            # Test-only edit -> runs that package + archtest, no race, no E2E.
+            # Test-only edit -> runs that package + archtest (in --no-go-list fallback), no race, no E2E.
             test_only = tp.build_plan(
                 root, [{"status": "M", "path": "internal/daemon/feature_test.go"}], "HEAD", skip_go_list=True
             )
@@ -95,11 +103,14 @@ class TestPlanUnit(unittest.TestCase):
             self.assertFalse(test_only["e2e"]["run"])
             self.assertEqual([p["pkg"] for p in test_only["go"]["packages"]], ["./internal/archtest", "./internal/daemon"])
 
-            # Session-lifecycle file -> auto race + mapped E2E.
+            # Session-lifecycle file -> auto race on daemon (archtest stays non-race!) + mapped E2E.
             hub = tp.build_plan(
                 root, [{"status": "M", "path": "internal/daemon/server.go"}], "HEAD", skip_go_list=True
             )
             self.assertEqual(hub["go"]["mode"], "test-race")
+            by_pkg = {p["pkg"]: p for p in hub["go"]["packages"]}
+            self.assertTrue(by_pkg["./internal/daemon"]["race"])
+            self.assertFalse(by_pkg["./internal/archtest"]["race"])
             self.assertEqual(hub["e2e"]["specs"], ["e2e/journey.spec.mjs", "e2e/smoke.spec.mjs"])
 
             # Concurrency primitives in file -> auto race.
@@ -114,16 +125,23 @@ class TestPlanUnit(unittest.TestCase):
                 plan = tp.build_plan(root, [{"status": "M", "path": rel}], "HEAD", skip_go_list=True)
                 self.assertEqual(plan["go"]["mode"], "test-race", rel)
 
-            # Pure non-concurrent packages -> standard mode.
-            for rel in ("internal/filematch/match.go", "internal/tui/sidebar.go"):
-                pure = tp.build_plan(root, [{"status": "M", "path": rel}], "HEAD", skip_go_list=True)
-                self.assertEqual(pure["go"]["mode"], "test", rel)
+            # Pure non-concurrent packages -> standard mode + cacheable flag on allowlisted pure pkgs.
+            fm = tp.build_plan(root, [{"status": "M", "path": "internal/filematch/match.go"}], "HEAD", skip_go_list=True)
+            self.assertEqual(fm["go"]["mode"], "test")
+            fm_pkg = {p["pkg"]: p for p in fm["go"]["packages"]}["./internal/filematch"]
+            self.assertTrue(fm_pkg["cacheable"])
+
+            tui = tp.build_plan(root, [{"status": "M", "path": "internal/tui/sidebar.go"}], "HEAD", skip_go_list=True)
+            self.assertEqual(tui["go"]["mode"], "test")
+            tui_pkg = {p["pkg"]: p for p in tui["go"]["packages"]}["./internal/tui"]
+            self.assertFalse(tui_pkg["cacheable"])
 
             # Explicit overrides win.
             forced_on = tp.build_plan(
                 root, [{"status": "M", "path": "internal/filematch/match.go"}], "HEAD", race_opt="1", skip_go_list=True
             )
             self.assertEqual(forced_on["go"]["mode"], "test-race")
+            self.assertFalse({p["pkg"]: p for p in forced_on["go"]["packages"]}["./internal/filematch"]["cacheable"])
             forced_off = tp.build_plan(
                 root, [{"status": "M", "path": "internal/daemon/concurrent.go"}], "HEAD", race_opt="0", skip_go_list=True
             )
@@ -166,29 +184,65 @@ class TestPlanUnit(unittest.TestCase):
             )
             self.assertTrue(ren_empty["go"]["full"])
 
-    def test_web_related_css_delete_rename_and_e2e(self):
+    def test_web_related_css_scoping_delete_rename_and_fine_e2e(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             make_fixture(root)
             write_files(root, {
                 "web/src/features/dashboard/calendar.ts": "export const x = 1\n",
+                "web/src/features/dashboard/WorktreeWidget.vue": "<template><div style='color: var(--mg-fg)'/></template>\n",
                 "web/src/features/dashboard/calendar.test.ts": "",
+                "web/src/features/transcript/FilePreview.vue": "<template><div/></template>\n",
+                "web/src/features/transcript/ThinkingBlock.vue": "<template><div/></template>\n",
+                "web/src/features/settings/ThemeSwatch.vue": "<template><div/></template>\n",
+                "web/src/features/composer/ContextDialog.vue": "<template><div/></template>\n",
+                "web/src/features/sidebar/SidebarRowAction.vue": "<template><div/></template>\n",
+                "web/src/shell/PaneResizer.vue": "<template><div/></template>\n",
                 "web/tests/markdown.test.ts": "",
                 "web/src/styles/theme.css": "",
                 "web/e2e/renamed.spec.mjs": "",
             })
 
+            # Plain TS without var(--mg-) skips themes.test.ts, scopes MOGU_BOUNDARY_FILES,
+            # and maps dashboard/calendar.ts ONLY to dashboard.spec.mjs (not worktrees!).
             src = tp.build_plan(
                 root, [{"status": "M", "path": "web/src/features/dashboard/calendar.ts"}], "HEAD", skip_go_list=True
             )
             self.assertEqual(src["web"]["mode"], "related")
             self.assertEqual(src["web"]["related_files"], ["src/features/dashboard/calendar.ts"])
+            self.assertEqual(src["web"]["test_files"], ["tests/backend-boundary.test.ts", "tests/security.test.ts"])
+            self.assertEqual(src["web"]["boundary_files"], ["src/features/dashboard/calendar.ts"])
+            self.assertTrue(src["web"]["typecheck"])
+            self.assertEqual(src["e2e"]["specs"], ["e2e/dashboard.spec.mjs"])
+
+            # Vue file using var(--mg-*) DOES run themes.test.ts, and WorktreeWidget maps to dashboard+worktrees.
+            ww = tp.build_plan(
+                root, [{"status": "M", "path": "web/src/features/dashboard/WorktreeWidget.vue"}], "HEAD", skip_go_list=True
+            )
             self.assertEqual(
-                src["web"]["test_files"],
+                ww["web"]["test_files"],
                 ["tests/backend-boundary.test.ts", "tests/security.test.ts", "tests/themes.test.ts"],
             )
-            self.assertTrue(src["web"]["typecheck"])
-            self.assertEqual(src["e2e"]["specs"], ["e2e/dashboard.spec.mjs", "e2e/worktrees.spec.mjs"])
+            self.assertEqual(ww["e2e"]["specs"], ["e2e/dashboard.spec.mjs", "e2e/worktrees.spec.mjs"])
+
+            # Fine-grained feature E2E mappings (including FilePreview gap fix and thoughts -> transcript).
+            fp = tp.build_plan(root, [{"status": "M", "path": "web/src/features/transcript/FilePreview.vue"}], "HEAD", skip_go_list=True)
+            self.assertEqual(fp["e2e"]["specs"], ["e2e/file-preview.spec.mjs"])
+
+            th = tp.build_plan(root, [{"status": "M", "path": "web/src/features/transcript/ThinkingBlock.vue"}], "HEAD", skip_go_list=True)
+            self.assertEqual(th["e2e"]["specs"], ["e2e/transcript.spec.mjs"])
+
+            sw = tp.build_plan(root, [{"status": "M", "path": "web/src/features/settings/ThemeSwatch.vue"}], "HEAD", skip_go_list=True)
+            self.assertEqual(sw["e2e"]["specs"], ["e2e/themes.spec.mjs"])
+
+            cd = tp.build_plan(root, [{"status": "M", "path": "web/src/features/composer/ContextDialog.vue"}], "HEAD", skip_go_list=True)
+            self.assertEqual(cd["e2e"]["specs"], ["e2e/context.spec.mjs"])
+
+            sra = tp.build_plan(root, [{"status": "M", "path": "web/src/features/sidebar/SidebarRowAction.vue"}], "HEAD", skip_go_list=True)
+            self.assertEqual(sra["e2e"]["specs"], ["e2e/mobile-nav.spec.mjs", "e2e/sidebar.spec.mjs"])
+
+            pr = tp.build_plan(root, [{"status": "M", "path": "web/src/shell/PaneResizer.vue"}], "HEAD", skip_go_list=True)
+            self.assertEqual(pr["e2e"]["specs"], ["e2e/shell.spec.mjs", "e2e/viewport.spec.mjs"])
 
             no_e2e = tp.build_plan(
                 root,
@@ -200,11 +254,12 @@ class TestPlanUnit(unittest.TestCase):
             self.assertFalse(no_e2e["e2e"]["run"])
             self.assertTrue(no_e2e["e2e"]["skipped_by_flag"])
 
+            # Unit test under web/src/ does NOT needlessly trigger themes.test.ts!
             ut = tp.build_plan(
                 root, [{"status": "M", "path": "web/src/features/dashboard/calendar.test.ts"}], "HEAD", skip_go_list=True
             )
             self.assertEqual(ut["web"]["mode"], "files")
-            self.assertEqual(ut["web"]["test_files"], ["src/features/dashboard/calendar.test.ts", "tests/themes.test.ts"])
+            self.assertEqual(ut["web"]["test_files"], ["src/features/dashboard/calendar.test.ts"])
             self.assertTrue(ut["web"]["typecheck"])
             self.assertFalse(ut["web"]["build"])
             self.assertFalse(ut["e2e"]["run"])
@@ -214,6 +269,7 @@ class TestPlanUnit(unittest.TestCase):
             )
             self.assertEqual(css["web"]["mode"], "files")
             self.assertEqual(css["web"]["test_files"], ["tests/backend-boundary.test.ts", "tests/themes.test.ts"])
+            self.assertEqual(css["web"]["boundary_files"], ["src/styles/theme.css"])
             self.assertFalse(css["web"]["typecheck"])
             self.assertEqual(css["e2e"]["specs"], ["e2e/themes.spec.mjs"])
 
@@ -228,9 +284,10 @@ class TestPlanUnit(unittest.TestCase):
                 skip_go_list=True,
             )
             self.assertEqual(ren["web"]["mode"], "all")
+            self.assertEqual(ren["web"]["boundary_files"], [])
             self.assertEqual(
                 ren["e2e"]["specs"],
-                ["e2e/archive.spec.mjs", "e2e/dashboard.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/sidebar.spec.mjs", "e2e/worktrees.spec.mjs"],
+                ["e2e/dashboard.spec.mjs", "e2e/mobile-nav.spec.mjs", "e2e/sidebar.spec.mjs"],
             )
 
             del_e2e = tp.build_plan(
@@ -263,7 +320,7 @@ class TestPlanUnit(unittest.TestCase):
             ("web/src/stores/pluginWidgets.ts", ("e2e/plugin-actions.spec.mjs", "e2e/summary.spec.mjs")),
             ("web/src/stores/routes.ts", ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs")),
             ("web/src/stores/modelPreviews.ts", ("e2e/multi-backend.spec.mjs", "e2e/composer.spec.mjs")),
-            ("web/src/stores/prefs.ts", ("e2e/themes.spec.mjs", "e2e/thoughts.spec.mjs", "e2e/shell.spec.mjs")),
+            ("web/src/stores/prefs.ts", ("e2e/themes.spec.mjs", "e2e/transcript.spec.mjs", "e2e/shell.spec.mjs")),
             ("web/src/stores/active.ts", ("e2e/sidebar.spec.mjs", "e2e/daemons.spec.mjs")),
             ("web/src/protocol/auth.ts", ("e2e/daemons.spec.mjs", "e2e/secure.spec.mjs")),
             ("web/src/protocol/secure.mjs", ("e2e/daemons.spec.mjs", "e2e/secure.spec.mjs")),
@@ -275,21 +332,13 @@ class TestPlanUnit(unittest.TestCase):
             ("web/src/lib/toolStatus.ts", ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
             ("web/src/ui/Markdown.vue", ("e2e/transcript.spec.mjs", "e2e/shell.spec.mjs")),
             ("web/src/ui/ToolFrame.vue", ("e2e/tools.spec.mjs", "e2e/worker.spec.mjs")),
+            ("web/src/features/transcript/FilePreview.vue", ("e2e/file-preview.spec.mjs",)),
+            ("web/src/features/transcript/filePreview.ts", ("e2e/file-preview.spec.mjs",)),
         )
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             make_fixture(root)
-            extra_specs = {
-                "web/e2e/daemons.spec.mjs": "",
-                "web/e2e/secure.spec.mjs": "",
-                "web/e2e/composer.spec.mjs": "",
-                "web/e2e/mobile-composer.spec.mjs": "",
-                "web/e2e/viewport.spec.mjs": "",
-                "web/e2e/shell.spec.mjs": "",
-                "web/e2e/thoughts.spec.mjs": "",
-                "web/e2e/summary.spec.mjs": "",
-            }
-            write_files(root, extra_specs | {path: "export {}\n" for path, _ in cases})
+            write_files(root, {path: "export {}\n" for path, _ in cases})
             for path, want_specs in cases:
                 with self.subTest(path=path):
                     plan = tp.build_plan(root, [{"status": "M", "path": path}], "HEAD", skip_go_list=True)
@@ -308,12 +357,12 @@ class TestPlanUnit(unittest.TestCase):
                 "internal/proto/apply.go": "package proto\n",
                 "internal/daemon/backend/quartz.go": "package backend\n",
                 "internal/daemon/backend/agy/store/store.go": "package store\n",
+                "internal/daemon/backend/pi/titles.go": "package pi\n",
                 "internal/daemon/plugin/host.go": "package plugin\n",
                 "internal/tui/viewport_test.go": "package tui\nimport \"testing\"\nfunc TestViewport(t *testing.T) {}\n",
                 "examples/plugins/context.lua": "",
                 "tests/fixtures/transcript.json": "{}",
                 "tests/fake_agy_acp.py": "",
-                "web/e2e/secure.spec.mjs": "",
                 "web/src/protocol/types.generated.ts": "export const PROTOCOL_VERSION = 9\n",
             })
 
@@ -332,20 +381,31 @@ class TestPlanUnit(unittest.TestCase):
             apply_plan = tp.build_plan(root, [{"status": "M", "path": "internal/proto/apply.go"}], "HEAD", skip_go_list=True)
             self.assertIn("tests/apply.test.ts", apply_plan["web"]["test_files"])
 
+            # AGY prod edit -> race + first-run, NO unrelated Pi smoke.spec.mjs!
             agy_store = tp.build_plan(
                 root, [{"status": "M", "path": "internal/daemon/backend/agy/store/store.go"}], "HEAD", skip_go_list=True
             )
             self.assertEqual(agy_store["go"]["mode"], "test-race")
+            self.assertTrue(agy_store["first_run"]["run"])
+            self.assertFalse(agy_store["e2e"]["run"])
+
+            # Pi prod edit -> smoke.spec.mjs.
+            pi_edit = tp.build_plan(
+                root, [{"status": "M", "path": "internal/daemon/backend/pi/titles.go"}], "HEAD", skip_go_list=True
+            )
+            self.assertEqual(pi_edit["e2e"]["specs"], ["e2e/smoke.spec.mjs"])
 
             fake_agy = tp.build_plan(root, [{"status": "M", "path": "tests/fake_agy_acp.py"}], "HEAD", skip_go_list=True)
             self.assertFalse(fake_agy["go"]["full"])
             self.assertTrue(fake_agy["first_run"]["run"])
             self.assertIn("./internal/daemon/backend/agy/store", [p["pkg"] for p in fake_agy["go"]["packages"]])
 
+            # Backend factory file edit -> full backend-boundary scan (boundary_files empty!).
             backend = tp.build_plan(
                 root, [{"status": "M", "path": "internal/daemon/backend/quartz.go"}], "HEAD", skip_go_list=True
             )
             self.assertIn("tests/backend-boundary.test.ts", backend["web"]["test_files"])
+            self.assertEqual(backend["web"]["boundary_files"], [])
 
             lua = tp.build_plan(root, [{"status": "M", "path": "examples/plugins/context.lua"}], "HEAD", skip_go_list=True)
             self.assertTrue(lua["docs"]["run"])
@@ -373,37 +433,47 @@ class TestPlanUnit(unittest.TestCase):
             unknown_test = tp.build_plan(root, [{"status": "A", "path": "tests/mystery.sh"}], "HEAD", skip_go_list=True)
             self.assertTrue(unknown_test["go"]["full"])
 
-    def test_real_git_revdeps_rename_and_range(self):
+    def test_real_git_goimpact_revdeps_focus_and_range(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             write_files(root, {
                 "go.mod": "module example.invalid/rev\n\ngo 1.26\n",
-                "a/a.go": "package a\nfunc A() int { return 1 }\n",
-                "a/a_test.go": "package a\nimport \"testing\"\nfunc TestA(t *testing.T) { _ = A() }\n",
+                "a/a.go": "package a\nfunc A() int { return 1 }\nfunc Unused() int { return 2 }\n",
+                "a/a_test.go": "package a\nimport \"testing\"\nfunc TestA1(t *testing.T) { _ = A() }\nfunc TestA2(t *testing.T) { _ = Unused() }\nfunc TestA3(t *testing.T) {}\n",
                 "b/b.go": "package b\nimport \"example.invalid/rev/a\"\nfunc B() int { return a.A() }\n",
                 "b/b_test.go": "package b\nimport \"testing\"\nfunc TestB(t *testing.T) { _ = B() }\n",
-                "c/c.go": "package c\nfunc C() int { return 2 }\n",
+                "c/c.go": "package c\nimport \"example.invalid/rev/a\"\nfunc C() int { return a.Unused() }\n",
                 "c/c_test.go": "package c\nimport \"testing\"\nfunc TestC(t *testing.T) { _ = C() }\n",
+                "tdep/tdep.go": "package tdep\nfunc T() int { return 1 }\n",
+                "tdep/tdep_test.go": "package tdep_test\nimport (\n\t\"testing\"\n\t\"example.invalid/rev/a\"\n)\nfunc TestTdep(t *testing.T) { _ = a.A() }\n",
+                "aftert/aftert.go": "package aftert\nimport \"example.invalid/rev/tdep\"\nfunc F() int { return tdep.T() }\n",
+                "aftert/aftert_test.go": "package aftert\nimport \"testing\"\nfunc TestAfter(t *testing.T) { _ = F() }\n",
             })
             init_git(root)
 
-            (root / "a/a.go").write_text("package a\nfunc A() int { return 2 }\n", encoding="utf-8")
+            # Edit a.A -> selects ./a, ./b, and 1-hop test revdep ./tdep;
+            # prunes ./c (only uses a.Unused) and ./aftert (must NOT traverse out of TestImports!).
+            (root / "a/a.go").write_text("package a\nfunc A() int { return 10 }\nfunc Unused() int { return 2 }\n", encoding="utf-8")
             label, changes, missing = tp.collect_git_changes(root, None, None)
             self.assertFalse(missing)
-            plan = tp.build_plan(root, changes, label)
+            plan = tp.build_plan(root, changes, label, diff_base="HEAD")
+            self.assertTrue(plan["go"]["goimpact"])
             pkgs = [p["pkg"] for p in plan["go"]["packages"]]
-            self.assertEqual(pkgs, ["./a", "./b"])
+            self.assertEqual(pkgs, ["./a", "./b", "./tdep"])
             self.assertIn("reverse dependency of ./a", tp.format_text(plan))
 
-            # Test-only edit -> NO reverse dependent b/.
+            # Single test edit -> focuses ONLY ^TestA3$, NO revdeps!
             subprocess.run(["git", "checkout", "--", "a/a.go"], cwd=root, check=True)
             (root / "a/a_test.go").write_text(
-                "package a\nimport \"testing\"\nfunc TestA(t *testing.T) { if A() != 1 { t.Fatal() } }\n",
+                "package a\nimport \"testing\"\nfunc TestA1(t *testing.T) { _ = A() }\nfunc TestA2(t *testing.T) { _ = Unused() }\nfunc TestA3(t *testing.T) { t.Log(\"ok\") }\n",
                 encoding="utf-8",
             )
             label, changes, _ = tp.collect_git_changes(root, None, None)
-            test_only = tp.build_plan(root, changes, label)
-            self.assertEqual([p["pkg"] for p in test_only["go"]["packages"]], ["./a"])
+            test_only = tp.build_plan(root, changes, label, diff_base="HEAD")
+            self.assertEqual(len(test_only["go"]["packages"]), 1)
+            self.assertEqual(test_only["go"]["packages"][0]["pkg"], "./a")
+            self.assertEqual(test_only["go"]["packages"][0]["mode"], "focused")
+            self.assertEqual(test_only["go"]["packages"][0]["run_pattern"], "^TestA3$")
 
             subprocess.run(["git", "checkout", "-qb", "feat"], cwd=root, check=True)
             subprocess.run(["git", "add", "a/a_test.go"], cwd=root, check=True)
@@ -414,19 +484,25 @@ class TestPlanUnit(unittest.TestCase):
             )
             base_sha = subprocess.check_output(["git", "rev-parse", "HEAD~1"], cwd=root, text=True).strip()
             rlabel, rchanges, _ = tp.collect_git_changes(root, None, f"{base_sha}...HEAD")
-            rplan = tp.build_plan(root, rchanges, rlabel)
+            rplan = tp.build_plan(root, rchanges, rlabel, git_range=f"{base_sha}...HEAD")
             self.assertEqual([p["pkg"] for p in rplan["go"]["packages"]], ["./a"])
+            self.assertEqual(rplan["go"]["packages"][0]["run_pattern"], "^TestA3$")
             gh_out = tp.format_github_output(rplan)
             self.assertIn("go=true", gh_out)
             self.assertIn("e2e=false", gh_out)
 
     def test_all_repo_e2e_specs_are_mapped(self):
         """Guard against newly added web/e2e/*.spec.mjs files being omitted from feature mappings."""
-        all_specs = {f"e2e/{p.name}" for p in (REPO_ROOT / "web/e2e").glob("*.spec.mjs")}
+        # thoughts.spec.mjs is folded into transcript.spec.mjs in web-overhaul.
+        all_specs = {f"e2e/{p.name}" for p in (REPO_ROOT / "web/e2e").glob("*.spec.mjs")} - {"e2e/thoughts.spec.mjs"}
         probes = [
             "web/src/features/sidebar/Sidebar.vue",
+            "web/src/features/sidebar/WorktreePicker.vue",
             "web/src/features/composer/Composer.vue",
+            "web/src/features/composer/ContextDialog.vue",
+            "web/src/features/composer/RoutePanel.vue",
             "web/src/features/transcript/TranscriptView.vue",
+            "web/src/features/transcript/FilePreview.vue",
             "web/src/features/daemons/DaemonPanel.vue",
             "web/src/features/dashboard/EmptyMain.vue",
             "web/src/features/dialogs/InlineDialogs.vue",
@@ -463,7 +539,7 @@ class TestPlanUnit(unittest.TestCase):
             )
             self.assertIn("Selected checks:", proc.stderr)
             eval_proc = subprocess.run(
-                ["bash", "-euo", "pipefail", "-c", proc.stdout + '\nprintf "%s|%s\\n" "$run_go" "${go_whole_pkgs[*]}"'],
+                ["bash", "-euo", "pipefail", "-c", proc.stdout + '\nprintf "%s|%s\\n" "$run_go" "${go_std_whole_pkgs[*]}"'],
                 capture_output=True,
                 text=True,
                 check=True,

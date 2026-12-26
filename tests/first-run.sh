@@ -1,14 +1,39 @@
 #!/usr/bin/env bash
-# Linux: build once, then run the quick start with clean state for each setup.
+# Linux: build once (or reuse prebuilt binaries), then run the quick start with clean state for each setup.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Capture optional prebuilt artifacts in local vars before e2e-env.sh sanitizes exported env.
+prebuilt_mogud=${MOGU_PREBUILT_MOGUD:-}
+prebuilt_mogu=${MOGU_PREBUILT_MOGU:-}
+prebuilt_probe=${MOGU_PREBUILT_PROBE:-}
 . tests/e2e-env.sh
 [[ $MOGU_E2E == /tmp/mogu-e2e.?????? && $HOME == "$MOGU_E2E/home" ]]
 export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
 bin="$MOGU_E2E/bin"
 mkdir -m 700 "$bin"
-bash tests/local-cpu.sh go build -o "$bin/" ./cmd/mogud ./cmd/mogu
-bash tests/local-cpu.sh go build -o "$bin/probe" ./cmd/mogud/testdata/native-wire.go
+
+build_pids=()
+if [[ -n $prebuilt_mogud && -f $prebuilt_mogud && -x $prebuilt_mogud && -n $prebuilt_mogu && -f $prebuilt_mogu && -x $prebuilt_mogu ]]; then
+	ln -s "$prebuilt_mogud" "$bin/mogud"
+	ln -s "$prebuilt_mogu" "$bin/mogu"
+else
+	bash tests/local-cpu.sh go build -o "$bin/" ./cmd/mogud ./cmd/mogu &
+	build_pids+=("$!")
+fi
+if [[ -n $prebuilt_probe && -f $prebuilt_probe && -x $prebuilt_probe ]]; then
+	ln -s "$prebuilt_probe" "$bin/probe"
+else
+	bash tests/local-cpu.sh go build -o "$bin/probe" ./cmd/mogud/testdata/native-wire.go &
+	build_pids+=("$!")
+fi
+build_status=0
+for pid in "${build_pids[@]}"; do
+	wait "$pid" || build_status=$?
+done
+if (( build_status != 0 )); then
+	exit "$build_status"
+fi
+
 ln -s "$MOGU_SRC/internal/daemon/testdata/handoff_pi.py" "$bin/pi"
 ln -s "$MOGU_SRC/tests/fake_codex_app_server.py" "$bin/codex"
 ln -s "$MOGU_SRC/tests/fake_agy_acp.py" "$bin/agy"

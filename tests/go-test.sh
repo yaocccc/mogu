@@ -20,13 +20,27 @@ if [[ $mode == auto ]]; then
 		*) echo 'RACE must be 1, 0 or empty' >&2; exit 2 ;;
 	esac
 fi
-flags=(-count=1)
 case $mode in
-	test) ;;
-	test-race) flags+=(-race -timeout=600s) ;;
+	test|test-race) ;;
 	*) echo "expected test, test-race, or auto" >&2; exit 2 ;;
 esac
 if (( $# )); then shift; fi
+
+case ${MOGU_GO_VET:-} in
+	''|off) ;;
+	*) echo 'MOGU_GO_VET must be off or empty' >&2; exit 2 ;;
+esac
+case ${MOGU_TEST_CACHE:-} in
+	''|0) use_cache=0 ;;
+	1) use_cache=1 ;;
+	*) echo 'MOGU_TEST_CACHE must be 1, 0 or empty' >&2; exit 2 ;;
+esac
+case ${NOCACHE:-} in
+	''|0) ;;
+	1) use_cache=0 ;;
+	*) echo 'NOCACHE must be 1, 0 or empty' >&2; exit 2 ;;
+esac
+
 jobs=${JOBS:-}
 if [[ -z $jobs ]]; then
 	cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN || echo 4)
@@ -42,14 +56,34 @@ fi
 [[ $jobs =~ ^([1-9]|[12][0-9]|3[0-2])$ ]] || { echo 'JOBS must be 1..32' >&2; exit 2; }
 
 # test-changed supplies explicit package directories instead of PKG.
+has_wildcard=0
 if (( $# )); then
 	for pkg; do
 		[[ $pkg == ./* ]] || { echo 'expected relative package directories' >&2; exit 2; }
+		if [[ $pkg == *...* ]]; then has_wildcard=1; fi
 	done
 elif [[ -n ${PKG:-} ]]; then
 	[[ $PKG != -* ]] || { echo 'PKG must be a package pattern' >&2; exit 2; }
 	set -- "$PKG"
+	if [[ $PKG == *...* ]]; then has_wildcard=1; fi
 fi
+
+# Never allow Go test result caching for -race, explicit PKG/RUN, full runs or wildcards.
+if [[ $mode == test-race || -n ${PKG:-} || -n ${RUN:-} ]] || (( $# == 0 || has_wildcard )); then
+	use_cache=0
+fi
+
+flags=()
+if (( ! use_cache )); then
+	flags+=(-count=1)
+fi
+if [[ $mode == test-race ]]; then
+	flags+=(-race -timeout=600s)
+fi
+if [[ ${MOGU_GO_VET:-} == off ]]; then
+	flags+=(-vet=off)
+fi
+
 if [[ -n ${RUN:-} ]]; then
 	flags+=("-run=$RUN")
 	# -test.list matches -run for plain names and grouped exact test lists.
@@ -64,23 +98,52 @@ if [[ -n ${RUN:-} ]]; then
 		if (( ${#pipes} < 25 )); then jobs=1; fi
 	fi
 fi
+
+# Resolve GOCACHE/GOMODCACHE once so every nested sandbox skips go env forks.
+if [[ ${GOCACHE:-} != /* || ${GOMODCACHE:-} != /* ]]; then
+	_go_env=$(go env GOCACHE GOMODCACHE)
+	{
+		IFS= read -r GOCACHE
+		IFS= read -r GOMODCACHE
+	} <<<"$_go_env"
+	export GOCACHE GOMODCACHE
+fi
+
 # Without a process watchdog keep go test's own timeout protections.
 if (( jobs == 1 )) || ! timeout --foreground --verbose -k 5s 1s true 2>/dev/null; then
 	if (( ! $# )); then set -- ./...; fi
 	sandbox go test "${flags[@]}" "$@"
 	exit
 fi
+
+# Expand full runs and any wildcard pattern (e.g. PKG=./..., ./internal/...)
+# before hot/others classification so sharding is never bypassed.
+if (( ! $# || has_wildcard )); then
+	if (( ! $# )); then set -- ./...; fi
+	dirs=$(sandbox go list -f '{{.Dir}}' "$@")
+	set --
+	while IFS= read -r dir; do
+		[[ -n $dir ]] || continue
+		if [[ $dir == "$PWD" ]]; then
+			set -- "$@" .
+		elif [[ $dir == "$PWD"/* ]]; then
+			set -- "$@" ".${dir#"$PWD"}"
+		else
+			set -- "$@" "$dir"
+		fi
+	done <<<"$dirs"
+fi
+
 # Keep extra shards out of full and multi-package runs.
 focused_slots=0
 if (( $# == 1 )); then
 	case $1 in
-		./internal/daemon/backend/pi/runtime|./internal/daemon/backend/codex) focused_slots=$(( jobs < 3 ? jobs : 3 )) ;;
+		./internal/daemon/backend/pi/runtime|./internal/daemon/backend/codex|./internal/daemon/backend/pi|./internal/daemon/backend/agy)
+			focused_slots=$(( jobs < 4 ? jobs : 4 ))
+			;;
 	esac
 fi
-if (( ! $# )); then
-	dirs=$(sandbox go list -f '{{.Dir}}' ./...)
-	while IFS= read -r dir; do set -- "$@" ".${dir#"$PWD"}"; done <<<"$dirs"
-fi
+
 hot=()
 others=()
 for pkg; do
@@ -95,6 +158,12 @@ if (( ! ${#hot[@]} )); then
 	sandbox go test "${flags[@]}" "${others[@]}"
 	exit
 fi
+
+pkg_key() {
+	local p=${1#./}
+	p=${p//\//_}
+	printf '%s\n' "${p:-root}"
+}
 
 # testing's timer doesn't cover initialization or -list. Allow a minute
 # beyond its 600s deadline for stack dumps; stay in the sandbox's job group.
@@ -124,42 +193,18 @@ run_shard() {
 	fi
 }
 
-shard() {
-	local pkg=$1 slots=$2 bin="$work/${1##*/}.test" list plan i
-	local patterns=() status=0
-	sandbox test_binary "$pkg" "$bin" -test.list="${RUN:-^(Test|Fuzz|Example)}" >"$bin.list" 2>"$bin.err" &
-	wait "$!" || status=$?
-	if [[ -s $bin.err ]]; then awk 1 "$bin.err" >&2; fi
-	if (( status )); then return "$status"; fi
-	list=$(<"$bin.list")
-	# No match (or only benchmarks): preserve go test's package path and
-	# "[no tests to run]" so test-fast can fall back to the whole package.
-	if [[ -n ${RUN:-} && ! $list =~ ^(Test|Fuzz|Example) ]]; then
-		sandbox go test "${flags[@]}" "$pkg" &
-		pids+=("$!")
-		return
-	fi
-	plan=$(python3 -I tests/test-shards.py "$slots" "$cache/${pkg##*/}-$mode" <<<"$list")
-	mapfile -t -s 1 patterns <<<"$plan"
-	echo "$pkg: ${plan%%$'\n'*} top-level tests in ${#patterns[@]} shards"
-	for i in "${!patterns[@]}"; do
-		sandbox run_shard "$pkg" "$bin" "$pkg [$((i+1))/${#patterns[@]}]" "${patterns[i]}" "$i" &
-		pids+=("$!")
-	done
-}
-
 # Publish only complete runs by atomic rename. Timings are disposable;
 # concurrent runs may replace each other's hints but never mix them.
-cache=$(go env GOCACHE)/mogu-shards
+cache="$GOCACHE/mogu-shards"
 save_times() {
-	local pkg=$1 tmp
+	local key=$1 tmp
 	[[ ! -L $cache ]] && mkdir -p -m 700 "$cache" || return 1
 	tmp=$(mktemp "$cache/.times.XXXXXX") || return 1
-	sort "$work/$pkg.test."*.times >"$tmp" && mv -fT "$tmp" "$cache/$pkg-$mode" || rm -f "$tmp"
+	sort "$work/$key.test."*.times >"$tmp" && mv -fT "$tmp" "$cache/$key-$mode" || rm -f "$tmp"
 }
 
-# One build (including go test's vet checks) for all shards. Keep independent
-# process groups so cancelling this script also stops its background tests.
+# One build (including go test's vet checks unless MOGU_GO_VET=off) for all
+# shards. Keep independent process groups so cancelling stops background tests.
 work=$(mktemp -d /tmp/mogu-test.XXXXXX)
 cleanup() {
 	local pid
@@ -172,39 +217,143 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 set -m
-pids=()
+
+declare -A other_pids=()
+declare -A shard_pids=()
+
 if (( ${#others[@]} )); then
 	other_flags=("${flags[@]}")
 	if [[ $mode == test-race ]]; then
-		# Cap package and t.Parallel fan-out while hot -race shards share the
-		# same CPUs; targeted runs without hot packages exit above at full speed.
-		other_p=$(( jobs / 3 ))
-		if (( other_p < 1 )); then other_p=1; fi
-		other_flags+=(-p "$other_p" -parallel 2)
-		sandbox env GOMAXPROCS=2 go test "${other_flags[@]}" "${others[@]}" &
+		# Scale package concurrency sensibly while sharing CPUs with hot shards;
+		# never force -p 1 serial execution when jobs >= 3.
+		other_p=$(( (jobs + 1) / 3 ))
+		if (( jobs >= 3 && other_p < 2 )); then other_p=2; elif (( other_p < 1 )); then other_p=1; fi
+		other_par=$(( jobs >= 8 ? 3 : 2 ))
+		other_gomax=$(( other_p * 2 ))
+		other_flags+=(-p "$other_p" -parallel "$other_par")
+		sandbox env GOMAXPROCS="$other_gomax" go test "${other_flags[@]}" "${others[@]}" &
 	else
+		other_p=$(( (jobs + 1) / 2 ))
+		if (( jobs >= 2 && other_p < 2 )); then other_p=2; elif (( other_p < 1 )); then other_p=1; fi
+		other_flags+=(-p "$other_p")
 		sandbox go test "${other_flags[@]}" "${others[@]}" &
 	fi
-	pids+=("$!")
+	other_pids[$!]=1
 fi
-sandbox go test "${flags[@]}" -c -o "$work/" "${hot[@]}"
+
+# Compile hot test binaries in one shared graph when basenames are distinct,
+# renaming immediately to path-safe keys to prevent any basename collision.
+declare -A seen_base=()
+base_collision=0
 for pkg in "${hot[@]}"; do
+	base=${pkg##*/}
+	if [[ -n ${seen_base[$base]:-} ]]; then base_collision=1; break; fi
+	seen_base[$base]=1
+done
+if (( ! base_collision )); then
+	sandbox go test "${flags[@]}" -c -o "$work/" "${hot[@]}"
+	for pkg in "${hot[@]}"; do
+		key=$(pkg_key "$pkg")
+		mv -fT "$work/${pkg##*/}.test" "$work/$key.test"
+	done
+else
+	for pkg in "${hot[@]}"; do
+		key=$(pkg_key "$pkg")
+		sandbox go test "${flags[@]}" -c -o "$work/$key.test" "$pkg"
+	done
+fi
+
+# Discover top-level tests for all hot packages in parallel.
+list_pids=()
+for pkg in "${hot[@]}"; do
+	key=$(pkg_key "$pkg")
+	bin="$work/$key.test"
+	sandbox test_binary "$pkg" "$bin" -test.list="${RUN:-^(Test|Fuzz|Example)}" >"$bin.list" 2>"$bin.err" &
+	list_pids+=("$!")
+done
+list_status=0
+for pid in "${list_pids[@]}"; do
+	wait "$pid" || list_status=$?
+done
+for pkg in "${hot[@]}"; do
+	key=$(pkg_key "$pkg")
+	bin="$work/$key.test"
+	if [[ -s $bin.err ]]; then awk 1 "$bin.err" >&2; fi
+done
+if (( list_status )); then
+	for pid in "${!other_pids[@]}"; do wait "$pid" || :; done
+	exit "$list_status"
+fi
+
+# Plan balanced shards across all hot packages into one unified LPT queue.
+queue_file="$work/queue.tsv"
+: >"$queue_file"
+sharded_keys=()
+for pkg in "${hot[@]}"; do
+	key=$(pkg_key "$pkg")
+	bin="$work/$key.test"
+	list=$(<"$bin.list")
+	if [[ -n ${RUN:-} && ! $list =~ ^(Test|Fuzz|Example) ]]; then
+		sandbox go test "${flags[@]}" "$pkg" &
+		other_pids[$!]=1
+		continue
+	fi
 	if [[ $pkg == ./internal/tui ]]; then
 		slots=$(( (jobs + 2) / 3 ))
-		shard "$pkg" "$slots"
+		if (( jobs >= 3 && slots < 2 )); then slots=2; fi
+		if (( slots > 6 )); then slots=6; fi
 	elif (( focused_slots )); then
-		shard "$pkg" "$focused_slots"
+		slots=$focused_slots
 	else
-		shard "$pkg" "$jobs"
+		slots=$(( jobs < 2 ? 1 : (jobs * 3 + 1) / 2 ))
+		if (( slots > 16 )); then slots=16; fi
 	fi
+	cache_file="$cache/$key-$mode"
+	if [[ ! -f $cache_file && -f "$cache/${pkg##*/}-$mode" ]]; then
+		cache_file="$cache/${pkg##*/}-$mode"
+	fi
+	plan=$(python3 -I tests/test-shards.py --with-loads "$slots" "$cache_file" <<<"$list")
+	mapfile -t -s 1 shard_rows <<<"$plan"
+	total=${#shard_rows[@]}
+	echo "$pkg: ${plan%%$'\n'*} top-level tests in $total shards"
+	sharded_keys+=("$key")
+	for i in "${!shard_rows[@]}"; do
+		row=${shard_rows[i]}
+		est=${row%%$'\t'*}
+		pat=${row#*$'\t'}
+		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$est" "$pkg" "$key" "$i" "$total" "$pat" >>"$queue_file"
+	done
 done
 
-# Wait for every sandbox to finish even when an earlier job fails.
+LC_ALL=C sort -t $'\t' -k1,1gr "$queue_file" >"$work/queue.sorted"
+
 status=0
-for pid in "${pids[@]}"; do
-	wait "$pid" || status=$?
+reap_one() {
+	local rc=0 done_pid=''
+	wait -n -p done_pid || rc=$?
+	if [[ -n $done_pid ]]; then
+		unset 'shard_pids[$done_pid]' 'other_pids[$done_pid]'
+	fi
+	if (( rc != 0 && rc != 127 )); then
+		status=$rc
+	fi
+}
+
+# Work-stealing bounded shard pool: longest estimated shards start first, and
+# every completed shard immediately frees a slot for the next waiting shard.
+while IFS=$'\t' read -r _est pkg key idx total pat; do
+	while (( ${#shard_pids[@]} >= jobs )); do
+		reap_one
+	done
+	sandbox run_shard "$pkg" "$work/$key.test" "$pkg [$((idx+1))/$total]" "$pat" "$idx" &
+	shard_pids[$!]=1
+done <"$work/queue.sorted"
+
+while (( ${#shard_pids[@]} > 0 || ${#other_pids[@]} > 0 )); do
+	reap_one
 done
+
 if [[ $status == 0 && -z ${RUN:-} ]]; then
-	for pkg in "${hot[@]}"; do save_times "${pkg##*/}" || :; done
+	for key in "${sharded_keys[@]}"; do save_times "$key" || :; done
 fi
 exit "$status"
