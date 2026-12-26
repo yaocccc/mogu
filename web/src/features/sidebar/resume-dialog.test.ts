@@ -559,8 +559,8 @@ it('reports all refused archive deletions without exposing native errors or iden
 
 it.each([
   ['bad_request', '', /1 refused; 1 not attempted.*daemon may not support safe clearing/],
-  ['unknown', '', /1 outcome unknown; 1 not attempted.*Check native history/],
-  ['unavailable', 'delete_unknown', /1 outcome unknown; 1 not attempted.*Check native history/],
+  ['unknown', '', /1 outcome unknown; 1 not attempted.*No definitive reply.*Check native history/],
+  ['unavailable', 'delete_unknown', /1 outcome unknown; 1 not attempted.*Check native history before retrying.*may need to restart mogud after active tasks finish/],
 ])('distinguishes a partial deletion from a stop on %s/%s, without retrying', async (code, reason, summary) => {
   const env = await boot([], { })
   const { clearArchive } = await import('./actions')
@@ -636,7 +636,7 @@ it('restores only the targeted archived result without opening it or leaving sea
   picker.unmount()
 })
 
-it.each(['logical_session_required', 'hide_only', 'delete_referenced'])('never re-archives an archived row on delete refusal: %s', async reason => {
+it.each(['logical_session_required', 'hide_only', 'delete_referenced', 'delete_unknown'])('never re-archives an archived row on delete refusal: %s', async reason => {
   const env = await boot([], { })
   const { ui, closeLayer } = await import('@/stores/ui')
   const picker = mount((await import('./ResumeDialog.vue')).default, { props: { cwd: '/p' } })
@@ -658,7 +658,7 @@ it.each(['logical_session_required', 'hide_only', 'delete_referenced'])('never r
   env.sock().push({ id: req.id, error: { code: 'unavailable', reason, message: 'refused' } })
   await done
   expect(ui.layers).toHaveLength(0)
-  expect(ui.toasts.at(-1)?.text).toContain('still archived')
+  expect(ui.toasts.at(-1)?.text).toContain(reason === 'delete_unknown' ? 'writes to this session remain blocked' : 'still archived')
   expect(env.sock().methods()).not.toContain(Methods.SessionsHide)
   expect(env.sock().methods()).not.toContain(Methods.SessionsRestore)
   picker.unmount()

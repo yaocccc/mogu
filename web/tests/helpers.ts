@@ -1,7 +1,7 @@
 import { vi } from 'vitest'
 import { resetAllTestStores } from '@/lib/testReset'
 import type { SocketFactory, SocketLike } from '@/protocol/client'
-import { Methods } from '@/protocol/types'
+import { Methods, PROTOCOL_VERSION } from '@/protocol/types'
 import type { Frame, Item, SessionMeta, Snapshot } from '@/protocol/types'
 import * as connection from '@/stores/connection'
 import * as daemonStore from '@/stores/daemon'
@@ -174,7 +174,7 @@ export function answerDaemonBootstrap(s: FakeSocket, live: unknown[]) {
 export function info(over: Record<string, unknown> = {}) {
   return {
     version: '0.1.0',
-    protocol: 9,
+    protocol: PROTOCOL_VERSION,
     features: [],
     pid: 100,
     hostname: 'host',

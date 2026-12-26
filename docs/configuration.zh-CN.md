@@ -88,6 +88,10 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
   "minIdleDuration": "1h",
   "trustedDirectories": [],
   "backendTrust": {
+    "codex": {
+      "trustAll": false,
+      "trustedDirectories": []
+    },
     "agy": {
       "trustAll": false,
       "trustedDirectories": []
@@ -98,17 +102,17 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 - `listen`：数组或单个逗号分隔字符串（规则同 `--listen`）。
 - `publicUrl`、`webUrl`：`mogud --pair --public-url` 与 `--web-url` 的默认值。
-- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `❯`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本与图片多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（通过独立的 `backendTrust.agy` 按需开启目录信任，自动放行时仍仅回传原生一次性 `allow_once`，绝不继承顶层 Codex 信任）、主动中止、FIFO 排队、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；`steer`、`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
+- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `❯`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本与图片多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（接入全局 `trustAll`/`trustedDirectories`、后端级 `backendTrust.agy` 分级自动放行及内存级会话信任，自动放行时仍仅回传原生一次性 `allow_once`）、主动中止、FIFO 排队、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；`steer`、`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
 - `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；Antigravity CLI 还会检查原生 SQLite `not_fully_idle` 状态；原生协议不可见的脱离后台任务仍可能被中断）。
 - `handoff.maxBytes`：显式 `session.handoff` 草稿复制历史的字节上限（默认 32 KiB；整数 `1`–`16777216`；受传输帧上限进一步约束）。
 - `planUsage`：布尔值，控制 daemon 级[套餐额度](#套餐额度与账号)跟踪（默认 `false`）。
 - `plugins`：最多 16 个区分大小写且不重复的 Lua 插件 ID，匹配 `[a-z][a-zA-Z0-9_-]{0,31}`（无效时拒绝启动；见 [Lua 插件](plugins.zh-CN.md)）。Telegram 通知由 `tgNotify` 插件经 `plugins/config.json` 配置（见[通知](notifications.zh-CN.md)）；`mogud.json` 不含 `notify` 键。
 - `pluginHttpProxy`：可选代理地址（`http`、`https`、`socks5` 或 `socks5h`，须带主机与端口，不支持凭据、路径或查询；无效值阻止启动）。默认不设置——插件的 `mogu.http.post` 直连并忽略环境代理变量。**设置后地址检查保证会改变：**`mogud` 只连代理（可位于回环或私网），由代理解析主机名并拨号目的地，因此 `mogud` 不再校验解析/拨号 IP 是否为公网。不变的是：URL 仍须为 `https://`，仍拒绝字面 `localhost` 或非公网 IP，仍校验目的主机 TLS 证书，主机名须为 ASCII（国际化域名写 `xn--`），超时、队列及不重试/不重定向限制照旧。仅转发隧道的代理可见主机与端口；使用本机信任 CA 解密 TLS 的代理可读取路径与正文。请只填可信代理并按需在代理侧限制目的地。仅作用于插件 HTTP（套餐额度仍直连）；修改需重启，设置期间启动会打印提示。
-- `trustedDirectories`：daemon 主机上的精确规范绝对路径（不含子目录或符号链接别名），由「信任(mogu)」在 Codex 审批成功后追加；在工作目录完全相同时由所有 Codex 实例共享（含其他 Codex 实例上已处于等待状态的审批）。仅作用于 Codex，绝不被 Antigravity CLI 或 Pi 继承。
-- `trustAll`（默认 `false`）：设为 `true` 时**自动批准所有目录、所有 Codex 实例、所有客户端的受支持 Codex 审批**，即使目录列表为空。仅作用于 Codex；不自动回答普通提问，也不作用于 Pi 或 Antigravity CLI。
-- `backendTrust`：可选的按后端类型隔离信任映射（例如 `backendTrust.agy`），每个作用域各自包含独立的 `trustAll`（默认 `false`）与 `trustedDirectories`（默认 `[]`）。Antigravity CLI 默认保持手动审批，**仅**读写 `backendTrust.agy`：已有顶层 Codex 的 `trustedDirectories`/`trustAll` 不会扩展到 Antigravity CLI，关闭 `backendTrust.agy` 也不影响 Codex。同一后端类型的多个实例在工作目录完全相同时共享该作用域授权（包括其他实例上已处于等待状态的审批）。在同一作用域内，全局 `trustAll: true` 优先于目录列表（即使 `trustedDirectories` 为空仍放行）；两项设置覆盖受支持的命令、联网、文件修改和权限请求（始终仅发送一次性原生批准，不持久化原生 `allow_always` 规则），目录仅筛选匹配的会话，**不限制操作影响范围**。两者均不自动回答普通提问或歧义权限请求。
+- `trustAll`（默认 `false`）：**全局最高优先级开关**。设为 `true` 时**自动批准所有目录、所有支持审批信任的后端（Codex 与 Antigravity CLI）、所有客户端的受支持请求**，优先于各后端的 `backendTrust.<kind>.trustAll: false` 与空目录列表。绝不自动回答普通提问、Codex MCP `ask_question`、多 `allow_once` 歧义请求，也不作用于 Pi。
+- `trustedDirectories`（默认 `[]`）：**全局**精确规范绝对路径列表（不含子目录或符号链接别名），在 `mogud.json` 中手动配置。在全局 `trustAll` 之后求值，对所有支持审批信任的后端（Codex 与 Antigravity CLI）中工作目录完全匹配的会话生效。
+- `backendTrust`：可选的按后端类型配置映射（例如 `backendTrust.codex`、`backendTrust.agy`），每个作用域各自包含独立的 `trustAll`（默认 `false`）与 `trustedDirectories`（默认 `[]`）。当全局层未命中时按后端类型求值，**仅**作用于该后端类型（其他后端类型互不继承）。在同一后端作用域内，`trustAll: true` 优先于空的 `trustedDirectories` 列表。所有审批信任设置覆盖受支持的命令、联网、文件修改和权限请求（始终仅发送一次性原生批准，不持久化原生 `allow_always` 规则），目录仅筛选匹配的会话，**不限制操作影响范围**。均不自动回答普通提问或歧义权限请求。**升级影响：** 原有顶层 `trustAll` / `trustedDirectories` 现同时覆盖 Codex 与 Antigravity CLI；若仅希望自动信任 Codex，请将相关配置迁入 `backendTrust.codex`。
 
-**热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories`、`trustAll` 与 `backendTrust` 在每次新的受支持审批时重新读取（立即对活跃写者生效且无需重启 `mogud`；要彻底恢复某目录的手动审批，须同时从对应后端作用域的 `trustedDirectories` 移除该路径**并**确认其 `trustAll` 为 `false` 或已省略；撤销不收回已提交答复或原生 Codex 授权）。其余键（`listen`、`backends`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
+**热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories`、`trustAll` 与 `backendTrust` 在每次新的受支持审批时重新读取（立即对活跃写者生效且无需重启 `mogud`；要恢复某目录的手动审批，须确认全局顶层 `trustAll`/`trustedDirectories` 以及该后端的 `backendTrust.<kind>` 均未命中；撤销配置不收回已提交答复、原生授权或已生效的内存级会话信任）。其余键（`listen`、`backends`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
 
 #### 多实例短标识与 SVG 资源归属
 
@@ -265,7 +269,7 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 - **Mogu 不是沙箱。** 已认证客户端能以 daemon 用户权限运行已启用 agent 及其工具（读写文件、执行命令）。只配对可信设备，遗失及时撤销。
 - **按私钥保护凭据哈希。** `paired-devices.json` 中的哈希也用于向设备证明 `mogud` 身份，泄露后攻击者可冒充 daemon 窃取设备凭据。token 与凭据绝不进入日志、报错或 `--help`。
 - **无跨进程会话锁。** `daemon.lock` 只防两个 daemon 共用同一状态目录；切勿用其他 daemon 或独立原生 CLI 并发写同一会话。
-- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v9`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":9,"auth":2}`。
+- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v10`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":10,"auth":2}`。
 
 ## 套餐额度与账号
 
@@ -305,7 +309,7 @@ systemctl --user status mogud.service
 3. **在独立目录恢复。** 保留原目录不动，新建私有目录（`0700`）恢复完整离线快照。若恢复升级前独立快照，复制为 `sessions/index.sqlite`（`0600`）且不要混入其他库的 `-wal`、`-shm` 或 `-journal`；勿用临时 `.backup-v*` 文件或运行中数据库的主文件单独恢复。
 4. **先只读核验。** 用匹配版本的 daemon 与对应原生历史核对会话 ID、对话正文与操作回执，无误后再开放写入。
 
-- **WAL 与 schema 12 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v11）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 12 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
+- **WAL 与 schema 13 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v12）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 13 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
 - **拒绝启动与调整后端。** 遇到损坏、无版本号、非 Mogu、未来 schema 索引，或索引缺失但残留备份、临时快照或日志时，`mogud` 会拒绝启动。切勿删库或原地降级；可用 [`tests/multi-backend/rollback.sh`](../tests/multi-backend/rollback.sh) 演练离线回退。仅需停用某后端时保留现有二进制与索引，设 `"enabled": false` 并重启；仅改实例 ID 时经核验的单成员会话仍可按旧 ID 只读打开，发送前重新选路由即可。
 
 ## 升级、回退与卸载
@@ -326,8 +330,8 @@ systemctl --user status mogud.service
 ## 故障恢复
 
 - **写入受阻与投递不确定。** **结果不明时绝不重发，也不要换新 ID 重试。** ACK 不等于任务完成，待决提示消失也不代表已安全可写。
-  - 按会话 ID 重开，在同一 daemon 查询原操作或创建 ID（TUI 按 `Alt+R`；Web 中「确认知悉不确定结果 → 确认结束等待」只结束等待，不证明未送达，也不解锁写入或恢复队列）。核对原生历史后再决定是否重发；可在 TUI 空输入框按 `Alt+R` 选「取回输入，不发送」，或在 Web 点「取回输入，不发送」取回副本（内存图片仅保留到标签关闭）。
-  - **队列暂停与创建未确认。** 恢复暂停队列前先核对队首消息，需跳过则先撤回并确认取消（见[路由提交](protocol.zh-CN.md#路由提交)）。遇到 `creation_unconfirmed` 时 TUI 恢复草稿并自动查一次原创建 ID，不自动重试；`unknown`、确认接受前断线或 `reconciliation_required` 会将输入按 ID 单独保留在标签内存中。
+  - 按会话 ID 重开，在同一 daemon 查询原操作 ID（TUI 按 `Alt+R`；Web 中「确认知悉不确定结果 → 确认结束等待」只结束等待，不证明未送达，也不解锁写入或恢复队列）。核对原生历史后再决定是否重发；可在 TUI 空输入框按 `Alt+R` 选「取回输入，不发送」，或在 Web 点「取回输入，不发送」取回副本（内存图片仅保留到标签关闭）。
+  - **队列暂停与创建失败。** 恢复暂停队列前先核对队首消息，需跳过则先撤回并确认取消（见[路由提交](protocol.zh-CN.md#路由提交)）。`session.new` 失败时 TUI 与 Web 都会恢复草稿供显式重试；已有会话上遇到 `unknown`、确认接受前断线或 `reconciliation_required` 会将输入按 ID 单独保留在标签内存中。
   - **冷对账与崩溃后核查。** 写者退出后，`mogud` 在会话空闲时重读原生历史：Pi 核对活动分支末条用户消息与终态回复的时间关系；Codex 核对已记录 turn ID，且分页历史须两次完整读取一致；不具备原生对账能力的后端（如 Antigravity CLI）对未知或未结算操作保留写围栏（`reconciliation_required`）。历史不可读（恢复校验时 Pi 文件超 512 MiB 或单条 JSONL 记录超 256 MiB）、身份变化、未决交接或创建围栏仍会阻止写入。**`mogud` 崩溃后，再次发送前须确认上次的 Pi、Codex 与 Antigravity CLI 进程已退出**（PID 可能被复用，`mogud` 无法检测遗留写者）。
 - **Pi 会话过大或历史不完整。** Pi 会话文件可超过 256 MiB，严格读取限制的是**单条 JSONL 记录**（256 MiB），列表与活动扫描可能跳过超 64 MiB 的行。Pi stdout 单行上限 272 MiB，`mogud` 会跳过超限或畸形行继续读取下一行（`invalid Pi stdout frame` 指向运行中 Pi 的输出，不代表磁盘文件损坏或进程退出；丢 ACK 时先查操作状态）。识别出超限的 `get_entries` 响应时，`mogud` 保留当前视图与后续实时事件（历史可能不全），当前 Pi 进程不再请求全量刷新直至重启。分叉与解锁写入仍需完整证据；磁盘单条记录超 256 MiB 时请保留原文件（**切勿截断 JSONL**），另开会话并手动带入摘要。
 
@@ -358,7 +362,7 @@ systemctl --user status mogud.service
 | 构建 | Go 1.26+ 与 `make`；[Web 构建与测试](testing.zh-CN.md#web-测试与-e2e)另需 Node.js（`^22.22.2 \|\| ^24.15.0 \|\| >=26.0.0`）与 npm。 |
 | 后端（Pi / Codex / Antigravity CLI） | [后端集成检查](testing.zh-CN.md#pty-与多后端集成检查)使用模拟原生进程；离线检查覆盖 CLI 初始化（`get_state` / App Server init / `agy acp` initialize），不验证登录或真实推理，不承诺固定 CLI 版本范围。 |
 | 浏览器 | CI 使用 Chrome，本地套件使用 Chromium（见 [Web 测试与 E2E](testing.zh-CN.md#web-测试与-e2e)）；不保证其他浏览器。 |
-| 客户端 | 匹配**协议 `9`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
+| 客户端 | 匹配**协议 `10`**（见[协议兼容性](protocol.zh-CN.md#兼容性)）；升级时从相同修订重新构建部署静态 Web 文件。 |
 | 插件 | 试用阶段 [Lua API](plugins.zh-CN.md)；升级前请用目标版本测试插件。 |
 
 ## 已知限制

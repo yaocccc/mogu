@@ -189,7 +189,7 @@ func TestMultiBackendRichJourneyTrace(t *testing.T) {
 						Session: h, TargetBackend: dest,
 					})
 					opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-						CreationID: fmt.Sprintf("rich-handoff-%d", n), RouteID: routes[dest], Cwd: draft.Cwd,
+						RouteID: routes[dest], Cwd: draft.Cwd,
 					}).Session
 					require.That(t, !slices.Contains(ids, opened.LogicalID), opened)
 					ids = append(ids, opened.LogicalID)

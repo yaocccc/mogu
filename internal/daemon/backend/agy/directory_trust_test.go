@@ -25,10 +25,6 @@ func TestDirectoryTrustRequiresRegisteredOwner(t *testing.T) {
 	require.That(t, wrapper.DirectoryTrustScope(wrapper) == "", "wrapper inherited directory trust scope")
 	var nilDriver *agy.Driver
 	require.That(t, nilDriver.DirectoryTrustScope(nilDriver) == "", "nil driver opted in")
-	// AGY must NOT implement legacy top-level SupportsDirectoryTrust, so
-	// existing top-level trustedDirectories / trustAll can never cover AGY.
-	_, isLegacy := any(d).(interface{ SupportsDirectoryTrust(driver.Driver) bool })
-	require.That(t, !isLegacy, "agy driver must use scoped directory trust, not legacy top-level trust")
 }
 
 func TestApproveOnceRefusesUntrustedStorageRoot(t *testing.T) {

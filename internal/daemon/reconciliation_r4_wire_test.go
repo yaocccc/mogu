@@ -171,7 +171,7 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 			t.Parallel()
 			e := queueEdgeFixture(t)
 			m := e.warmPi(t, "warm", "warm")
-			e.await(t, "pi-create", "bound")
+			e.awaitPublished(t, m.Session)
 			draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "cx"})
 			next := e.newEdgeSession(e.cx, "handoff-cx")
 			e.submitCompleted(t, next.Session, e.cx, "handoff", draft.Text+"to codex")
@@ -182,7 +182,7 @@ func TestHandoffActiveMemberReconcilesOnRestart(t *testing.T) {
 				backDraft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: m.Session, TargetBackend: "pi"})
 				back := e.newEdgeSession(e.pi, "handoff-pi")
 				e.submitCompleted(t, back.Session, r, "back", backDraft.Text+"to pi")
-				e.await(t, "handoff-pi", "bound")
+				e.awaitPublished(t, back.Session)
 				m = coldEdge(t, e, back.LogicalID)
 			} else {
 				writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"withholdTerminal": true})

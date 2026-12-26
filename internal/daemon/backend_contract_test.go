@@ -188,9 +188,8 @@ func TestBackendContractRegistrationAndNamespace(t *testing.T) {
 		drv.setNamespace("")
 
 		err := w.wait(w.send(proto.MethodSessionNew, proto.SessionNewParams{
-			Cwd:        cwd,
-			CreationID: "empty-ns",
-			RouteID:    pv.Routes[0].RouteID,
+			Cwd:     cwd,
+			RouteID: pv.Routes[0].RouteID,
 		}), nil)
 		require.That(t, err != nil && err.Code == proto.CodeUnavailable && (err.Reason == "model_catalog_unavailable" || err.Reason == "unverified_identity"), err)
 		require.That(t, fk.Counts().Created == 0 && fk.Counts().Opened == 0, fk.Counts())
@@ -226,10 +225,9 @@ func TestBackendContractColdAndLiveCatalog(t *testing.T) {
 		require.That(t, pv.Routes[0].RouteID == r1.RouteID && r1.Available && slices.Equal(r1.Thinking, []string{"low", "high"}) && slices.Equal(r1.Speeds, []string{"normal", "fast"}), pv)
 
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-			Cwd:        cwd,
-			CreationID: "c1",
-			RouteID:    r1.RouteID,
-			Thinking:   "low",
+			Cwd:      cwd,
+			RouteID:  r1.RouteID,
+			Thinking: "low",
 		})
 		h := opened.Session.Session
 		w.snapshot(h)
@@ -274,9 +272,8 @@ func TestBackendContractColdAndLiveCatalog(t *testing.T) {
 		r1 := findRouteByModel(t, pv.Routes, "m1")
 
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-			Cwd:        cwd,
-			CreationID: "c-live-fail",
-			RouteID:    r1.RouteID,
+			Cwd:     cwd,
+			RouteID: r1.RouteID,
 		})
 		h := opened.Session.Session
 		w.snapshot(h)
@@ -315,9 +312,8 @@ func TestBackendContractColdAndLiveCatalog(t *testing.T) {
 		r2 := findRouteByModel(t, pv.Routes, "m2")
 
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-			Cwd:        cwd,
-			CreationID: "c-narrow",
-			RouteID:    r1.RouteID,
+			Cwd:     cwd,
+			RouteID: r1.RouteID,
 		})
 		h := opened.Session.Session
 		w.snapshot(h)
@@ -347,10 +343,9 @@ func TestBackendContractCreateAndSequentialModelParams(t *testing.T) {
 	// Creation passes InitialModel and InitialThinking from the route request
 	// without attaching file-store CreatePath/RecordLease/CheckDiscard hooks.
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		Cwd:        cwd,
-		CreationID: "c-init",
-		RouteID:    r1.RouteID,
-		Thinking:   "high",
+		Cwd:      cwd,
+		RouteID:  r1.RouteID,
+		Thinking: "high",
 	})
 	req := drv.lastRequest()
 	require.That(t, req.InitialModel == (driver.Model{Provider: "p", ID: "m1"}) && req.InitialThinking == "high", req)
@@ -440,7 +435,7 @@ func TestBackendContractTurnOutcomesAndQueueProtection(t *testing.T) {
 				pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 				route := findRouteByModel(t, pv.Routes, "m1").RouteID
 				opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-					Cwd: cwd, CreationID: "c", RouteID: route,
+					Cwd: cwd, RouteID: route,
 				})
 				h := opened.Session.Session
 				w.snapshot(h)
@@ -655,7 +650,7 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 		pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 		route := findRouteByModel(t, pv.Routes, "m1").RouteID
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-			Cwd: cwd, CreationID: "c-idle", RouteID: route,
+			Cwd: cwd, RouteID: route,
 		})
 		h := opened.Session.Session
 		w.snapshot(h)
@@ -671,7 +666,7 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 		pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 		route := findRouteByModel(t, pv.Routes, "m1").RouteID
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-			Cwd: cwd, CreationID: "c-no-idle", RouteID: route,
+			Cwd: cwd, RouteID: route,
 		})
 		h := opened.Session.Session
 		w.snapshot(h)
@@ -707,7 +702,7 @@ func TestBackendContractCloseReopenAndCapabilityRejection(t *testing.T) {
 		pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 		route := findRouteByModel(t, pv.Routes, "m1").RouteID
 		opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-			Cwd: cwd, CreationID: "c-no-turnid", RouteID: route,
+			Cwd: cwd, RouteID: route,
 		})
 		h := opened.Session.Session
 		w.snapshot(h)

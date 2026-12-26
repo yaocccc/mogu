@@ -130,7 +130,7 @@
           "method": "confirm",
           "timeoutMs": 300000,
           "title": "Run command once",
-          "trustDirectory": "/fixture"
+          "trustSession": true
         }
       ],
       "file": "",

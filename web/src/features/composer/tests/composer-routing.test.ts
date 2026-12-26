@@ -50,7 +50,7 @@ describe('first send and staged settings', () => {
     const sent = env.actions.submit(tab, 'go')
     const session = { session: 'h1', logicalId: 'L', cwd: tab.cwd }
     const f = await env.reply(Methods.SessionNew, { session })
-    expect(f.params).toEqual({ cwd: tab.cwd, routeId: 'r2', creationId: expect.any(String), thinking: 'medium' })
+    expect(f.params).toEqual({ cwd: tab.cwd, routeId: 'r2', thinking: 'medium' })
     await env.reply(Methods.SessionSubscribe, snapshot('h1', 1, [], session))
     expect(await acceptSubmit(env)).toMatchObject({ session: 'h1', routeId: 'r2', thinking: 'medium', text: 'go', intent: 'next' })
     await expect(sent).resolves.toBe(true)

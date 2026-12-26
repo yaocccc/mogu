@@ -219,7 +219,7 @@ func TestBackendToolsWriterSnapshots(t *testing.T) {
 	a, _, stop := toolPeers(t, cwd, driver.Instance{ID: "one", Kind: factory.Kind, Driver: fake, Health: driver.Ready})
 	defer stop()
 	preview := callResult[proto.ModelsPreviewResult](a, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
-	create := proto.SessionNewParams{CreationID: "create", Cwd: cwd, RouteID: preview.Routes[0].RouteID}
+	create := proto.SessionNewParams{Cwd: cwd, RouteID: preview.Routes[0].RouteID}
 	path := filepath.Join(cwd, "state", "backend-tools.json")
 	require.NoError(t, os.WriteFile(path, []byte("null"), 0600))
 	change := toolChange("one", before, true)

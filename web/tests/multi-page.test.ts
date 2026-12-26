@@ -1,15 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { storageKey } from '@/lib/storage'
 import { Methods } from '@/protocol/types'
-import type { ModelRoute, SessionInfo, SessionSummary } from '@/protocol/types'
-import type { Tab } from '@/stores/sessions'
-import { type FakeSocket, bootTestPage, flush, items, snapshot } from './helpers'
+import type { SessionInfo, SessionSummary } from '@/protocol/types'
+import { bootTestPage, flush, items, snapshot } from './helpers'
 
 const URL = 'ws://127.0.0.1:8765/ws'
-const route: ModelRoute = {
-  routeId: 'r', backendId: 'cx', backendName: 'Codex', provider: 'codex', model: 'm', name: 'M',
-  available: true, images: true, thinking: ['low', 'high'], speeds: ['normal', 'fast'],
-}
 
 // These tests keep two independent page module graphs alive simultaneously
 // to verify cross-tab localStorage/sessionStorage coordination.
@@ -30,90 +25,7 @@ async function viewIsolated(env: Awaited<ReturnType<typeof isolatedSetup>>, hand
 }
 
 describe('simultaneous multi-page coordination', () => {
-  const projects = [{ name: 'Alpha', cwd: '/alpha' }, { name: 'Beta', cwd: '/beta' }]
-  const checkout = { projectCwd: '/alpha', cwd: '/alpha-tree' }
   const key = storageKey('daemon', URL, 'views:v3')
-
-  function expectNoReplay(sock: FakeSocket) {
-    for (const method of [Methods.ModelsPreview, Methods.OperationsGet, Methods.SessionNew, Methods.SessionSubmit]) {
-      expect(sock.methods()).not.toContain(method)
-    }
-  }
-
-  async function declareModelsIsolated(tab: Tab, routes: ModelRoute[] = [route]) {
-    const { previews, previewKey } = await import('@/stores/modelPreviews')
-    const current = { id: routes[0]?.model ?? '', provider: routes[0]?.provider }
-    previews.value[previewKey(tab)] = { current, models: [], thinking: '', routes }
-  }
-
-  async function creationPage() {
-    // Module resets share one window; only hide the page under test.
-    const listeners = vi.spyOn(window, 'addEventListener')
-    const first = await bootTestPage({}, { projects, isolated: true })
-    const hides = listeners.mock.calls.filter(([name]) => name === 'pagehide')
-    listeners.mockRestore()
-    const hide = (persisted: boolean) => {
-      const event = Object.assign(new Event('pagehide'), { persisted })
-      for (const [, fn] of hides) if (typeof fn === 'function') fn.call(window, event)
-    }
-    const draft = first.sessions.newDraft()
-    expect(first.sessions.setDraftWorktree(draft, checkout.cwd)).toBe(true)
-    draft.staged.routeId = 'r'
-    await declareModelsIsolated(draft)
-    const sent = first.sessions.send(draft.id, 'for Alpha')
-    expect(first.pending(Methods.SessionNew)?.params).toMatchObject({ ...checkout, creationId: draft.creationId })
-    draft.draft = 'follow-up'
-    return { ...first, hide, draft, sent }
-  }
-
-  it.each([false, true])('recovers a refused creation for a new owner without replay (newer draft: %s)', async newer => {
-    const first = await creationPage()
-    if (newer) {
-      first.workspace.selectProject(projects[1])
-      first.sessions.newDraft().draft = 'newer Beta'
-    } else {
-      expect(first.sessions.newDraft()).toMatchObject({ cwd: '/alpha', draft: '' })
-    }
-    await first.fail(Methods.SessionNew, 'bad_request')
-    expect(await first.sent).toBe(false)
-    first.hide(false)
-    sessionStorage.clear()
-    const page = await bootTestPage({}, { projects, keepStorage: true, isolated: true })
-    expect(page.sessions.newDraft()).toMatchObject({ cwd: newer ? '/beta' : '/alpha', draft: '' })
-    const recovered = page.sessions.sessions.tabs.find(t => t.draft === 'for Alpha\nfollow-up')!
-    expect(recovered).toMatchObject({ ...checkout, sending: false, creationReleased: true })
-    expect(recovered.receipt).toBeUndefined()
-    expect(recovered.staged).toEqual({})
-    expectNoReplay(page.sock())
-
-    expect(first.draft.draft).toBe(recovered.draft)
-    expect(first.sock().methods().filter(m => m === Methods.SessionNew || m === Methods.SessionSubmit)).toEqual([Methods.SessionNew])
-    await declareModelsIsolated(recovered)
-    const retry = page.sessions.send(recovered.id, recovered.draft)
-    expect(page.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
-    page.connection.disconnect()
-    await retry
-  })
-
-  it('does not release a cached or closed page creation with a receipt', async () => {
-    const first = await creationPage()
-    first.hide(true)
-    sessionStorage.clear()
-    const other = await bootTestPage({}, { projects, keepStorage: true, isolated: true })
-    expect(other.sessions.sessions.tabs.some(t => t.draft.includes('for Alpha'))).toBe(false)
-    expectNoReplay(other.sock())
-    expect(first.pending(Methods.SessionNew)?.params).toMatchObject(checkout)
-    first.hide(false)
-    sessionStorage.clear()
-    const page = await bootTestPage({}, { projects, keepStorage: true, isolated: true })
-    expect(page.sessions.sessions.tabs.some(t => t.draft.includes('for Alpha'))).toBe(false)
-    expectNoReplay(page.sock())
-    expect(JSON.parse(localStorage.getItem(key)!).creations).toMatchObject([
-      { ...checkout, data: { receipt: { operationId: first.draft.creationId, state: 'creating' } } },
-    ])
-    first.connection.disconnect()
-    await first.sent
-  })
 
   it('keeps another page’s new drafts when an untouched page disconnects', async () => {
     const a = await isolatedSetup()

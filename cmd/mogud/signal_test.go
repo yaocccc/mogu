@@ -128,7 +128,7 @@ func TestSIGTERMReclaimsWriterBeforeExit(t *testing.T) {
 	require.That(t, len(models.Routes) == 1 && models.Routes[0].Available && models.Routes[0].RouteID != "", "missing Pi route")
 	var opened proto.SessionOpened
 	require.NoError(t, c.Call(ctx, "session.new", proto.SessionNewParams{
-		CreationID: "signal-writer", RouteID: models.Routes[0].RouteID, Cwd: home,
+		RouteID: models.Routes[0].RouteID, Cwd: home,
 	}, &opened))
 	pid, err := strconv.Atoi(opened.Session.NativeID)
 	require.NoError(t, err)

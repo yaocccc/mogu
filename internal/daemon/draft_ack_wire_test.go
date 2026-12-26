@@ -7,7 +7,6 @@ import (
 	"maps"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend"
 	"github.com/yaocccc/mogu/internal/daemon/catalog"
@@ -59,21 +58,16 @@ func TestPiDraftAcknowledgeWire(t *testing.T) {
 			turns, err := idx.TurnCandidates(ctx, row.ID)
 			require.That(t, err == nil && len(turns) == 0 && errors.Is(idx.CheckTail(ctx, row.ID), catalog.ErrUnresolved), turns, err)
 
-			// The same connection becomes eligible only after creator adoption.
-			require.NoError(t, p.w.c.CloseNow())
-			v := proto.SessionNewParams{Cwd: p.root, CreationID: "create", RouteID: p.pi}
-			waitFor(t, 3*time.Second, "creator adoption", func() bool {
-				info := callResult[proto.SessionOpened](p.observer, proto.MethodSessionNew, v).Session
-				return info.Session == p.h && !info.ReadOnly
-			})
+			// Only the draft creator can acknowledge a pending receipt.
+			p.observer.events = nil
 			for range 2 {
-				ack := callResult[proto.OperationStatus](p.observer, proto.MethodOperationsAcknowledge, ref)
+				ack := callResult[proto.OperationStatus](p.w, proto.MethodOperationsAcknowledge, ref)
 				require.That(t, ack.State == "acknowledged" && ack.Seq == 7 && ack.NativeReceipt == "", ack)
 			}
+			readWireEvent[proto.OperationStatus](p.observer, proto.EventSessionOperationChanged)
 			turns, err = idx.TurnCandidates(ctx, row.ID)
 			require.That(t, err == nil && len(turns) == 1 && turns[0].ID == "lost" && errors.Is(idx.CheckTail(ctx, row.ID), catalog.ErrUnresolved), turns, err)
-			p.w = p.observer
-			require.That(t, p.op("later") == queued && p.op("create").State == "creating")
+			require.That(t, p.op("later") == queued && creationReceipt(t, idx, p.createOp).State == "creating")
 			changes := 0
 			for _, f := range p.observer.events {
 				if f.Event == proto.EventSessionOperationChanged {

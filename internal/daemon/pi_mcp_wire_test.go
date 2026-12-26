@@ -117,7 +117,7 @@ func checkAsk(t *testing.T, done <-chan askResult, want string) {
 func reviewQuestion(t *testing.T, w *wire, h string, answers ...string) proto.DialogResponse {
 	t.Helper()
 	d := w.singleRouteDialog(h, 3*time.Second)
-	require.That(t, d.Method == "select" && len(d.Options) > 1 && d.TrustDirectory == "", d)
+	require.That(t, d.Method == "select" && len(d.Options) > 1 && !d.TrustSession, d)
 	for _, answer := range answers {
 		require.That(t, strings.Contains(d.Message, answer), "answer missing from review", answer, d)
 	}

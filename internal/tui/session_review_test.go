@@ -170,7 +170,7 @@ func rejectFirstSend(t *testing.T, m *Model, d *fakeDaemon, info proto.SessionIn
 	d.on(proto.MethodSessionNew, fixedReply(proto.SessionOpened{Session: info}, nil))
 	drain(t, m, m.send(false))
 	created := nextParams[proto.SessionNewParams](t, d, proto.MethodSessionNew)
-	require.That(t, created.RouteID == "A" && created.Cwd == m.opts.Cwd && created.CreationID != "", created)
+	require.That(t, created.RouteID == "A" && created.Cwd == m.opts.Cwd, created)
 	wantList(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd})
 	nextParams[proto.DirsParams](t, d, proto.MethodSessionsDirs)
 	var sub proto.SessionRef
@@ -349,7 +349,7 @@ func TestRoutedPredispatchRefusalAndUncertainty(t *testing.T) {
 	for range 2 {
 		drain(t, m, m.send(false))
 		viewRequest(t, d, proto.MethodSessionNew, nil)
-		require.That(t, x.creationID == "" && x.editor.Value() == "new", "creation refusal retained")
+		require.That(t, x.draftOnly() && x.editor.Value() == "new", "creation refusal retained")
 	}
 }
 
@@ -367,6 +367,7 @@ func TestDisconnectedSubmitIsHeldOutsideEditor(t *testing.T) {
 	p := nextParams[proto.SubmitParams](t, d, proto.MethodSessionSubmit)
 	x.editor.SetValue("new typing")
 	m.dropConnection()
+	require.That(t, m.pendingAction(x) == pendingInspect && strings.Contains(m.toast.text, m.keyLabel("mogu.session.pending")), m.toast)
 	require.That(t, x.editor.Value() == "new typing" && x.uncertain[p.OperationID].draft == "original" && x.operations[p.OperationID].OperationID == p.OperationID, "input or query identity lost")
 	m.operationUpdate(x, proto.OperationStatus{LogicalID: "L", OperationID: p.OperationID, State: "unknown"})
 	require.That(t, x.editor.Value() == "new typing" && len(x.uncertain) == 1, "restored twice")

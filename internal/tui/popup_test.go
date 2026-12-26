@@ -66,12 +66,12 @@ func TestDialogTrustClippedScope(t *testing.T) {
 	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
-	path := "/work/" + strings.Repeat("long/", 30) + "mogu"
-	withDialogs(t, m, "a", proto.Dialog{ID: "c", Method: "confirm", Title: "Run?", TrustDirectory: path, BindingEpoch: 7, Created: time.Now().UnixMilli()})
+	longMsg := "Run command: " + strings.Repeat("arg ", 40)
+	withDialogs(t, m, "a", proto.Dialog{ID: "c", Method: "confirm", Title: "Run?", Message: longMsg, TrustSession: true, BindingEpoch: 7, Created: time.Now().UnixMilli()})
 	m.renderPopup(m.cur.ask, 30, 8)
 	press(t, m, key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter))
 	r := m.top()
-	require.That(t, r != nil && r.kind == kindText && strings.Contains(r.message, path), "missing scrollable scope")
+	require.That(t, r != nil && r.kind == kindText && strings.Contains(r.message, "仅当前会话"), "missing scrollable scope")
 	m.renderPopup(r, 30, 8)
 	press(t, m, key(tea.KeyEnter))
 	noQueuedRequest(t, d)
@@ -83,16 +83,16 @@ func TestDialogTrustClippedScope(t *testing.T) {
 	press(t, m, key(tea.KeyEnter))
 	var reply proto.DialogResponse
 	viewRequest(t, d, proto.MethodSessionDialog, &reply)
-	require.That(t, reply.TrustDirectory && reply.Dialog == "c", reply)
+	require.That(t, reply.TrustSession && reply.Dialog == "c", reply)
 }
 
-func TestDialogTrustDirectory(t *testing.T) {
+func TestDialogTrustSession(t *testing.T) {
 	t.Parallel()
 	m, d := modelFixture(t)
 	focusLive(t, m, d, "a")
 	now := time.Now().UnixMilli()
 	trusted := func(r proto.DialogResponse) bool {
-		return r.TrustDirectory && r.Value == nil && r.Confirmed == nil && !r.Cancelled && r.BindingEpoch != nil && *r.BindingEpoch == 7
+		return r.TrustSession && r.Value == nil && r.Confirmed == nil && !r.Cancelled && r.BindingEpoch != nil && *r.BindingEpoch == 7
 	}
 	cases := []struct {
 		dialog proto.Dialog
@@ -100,23 +100,23 @@ func TestDialogTrustDirectory(t *testing.T) {
 		check  func(proto.DialogResponse) bool
 	}{
 		// Default stays on refusal.
-		{proto.Dialog{ID: "c0", Method: "confirm", Title: "Run?", TrustDirectory: "/work/mogu", BindingEpoch: 7, Created: now},
+		{proto.Dialog{ID: "c0", Method: "confirm", Title: "Run?", TrustSession: true, BindingEpoch: 7, Created: now},
 			[]tea.KeyPressMsg{key(tea.KeyEnter)},
-			func(r proto.DialogResponse) bool { return r.Confirmed != nil && !*r.Confirmed && !r.TrustDirectory }},
-		{proto.Dialog{ID: "c1", Method: "confirm", Title: "Run?", TrustDirectory: "/work/mogu", BindingEpoch: 7, Created: now},
+			func(r proto.DialogResponse) bool { return r.Confirmed != nil && !*r.Confirmed && !r.TrustSession }},
+		{proto.Dialog{ID: "c1", Method: "confirm", Title: "Run?", TrustSession: true, BindingEpoch: 7, Created: now},
 			[]tea.KeyPressMsg{key('y')},
-			func(r proto.DialogResponse) bool { return r.Confirmed != nil && *r.Confirmed && !r.TrustDirectory }},
-		{proto.Dialog{ID: "c2", Method: "confirm", Title: "Run?", TrustDirectory: "/work/mogu", BindingEpoch: 7, Created: now},
+			func(r proto.DialogResponse) bool { return r.Confirmed != nil && *r.Confirmed && !r.TrustSession }},
+		{proto.Dialog{ID: "c2", Method: "confirm", Title: "Run?", TrustSession: true, BindingEpoch: 7, Created: now},
 			[]tea.KeyPressMsg{key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter)}, trusted},
-		{proto.Dialog{ID: "s0", Method: "select", Title: "Net?", Options: []string{"Decline", "Allow once"}, TrustDirectory: "/work/mogu", BindingEpoch: 7, Created: now},
+		{proto.Dialog{ID: "s0", Method: "select", Title: "Net?", Options: []string{"Decline", "Allow once"}, TrustSession: true, BindingEpoch: 7, Created: now},
 			[]tea.KeyPressMsg{key(tea.KeyEnter)},
-			func(r proto.DialogResponse) bool { return r.Value != nil && *r.Value == "Decline" && !r.TrustDirectory }},
-		{proto.Dialog{ID: "s1", Method: "select", Title: "Net?", Options: []string{"Decline", "Allow once"}, TrustDirectory: "/work/mogu", BindingEpoch: 7, Created: now},
+			func(r proto.DialogResponse) bool { return r.Value != nil && *r.Value == "Decline" && !r.TrustSession }},
+		{proto.Dialog{ID: "s1", Method: "select", Title: "Net?", Options: []string{"Decline", "Allow once"}, TrustSession: true, BindingEpoch: 7, Created: now},
 			[]tea.KeyPressMsg{key(tea.KeyDown), key(tea.KeyDown), key(tea.KeyEnter)}, trusted},
 	}
 	for _, c := range cases {
 		withDialogs(t, m, "a", c.dialog)
-		mustContain(t, m, "信任(mogu)", "/work/mogu", "永久自动批准此类后端所有实例下工作目录完全相同的会话")
+		mustContain(t, m, "信任此会话", "仅当前会话", "不写入磁盘")
 		press(t, m, c.keys...)
 		var r proto.DialogResponse
 		viewRequest(t, d, proto.MethodSessionDialog, &r)
@@ -126,7 +126,7 @@ func TestDialogTrustDirectory(t *testing.T) {
 	// Not advertised: no trust action.
 	withDialogs(t, m, "a", proto.Dialog{ID: "n", Method: "confirm", Title: "Plain", Created: now})
 	require.That(t, len(m.cur.ask.options) == 2, m.cur.ask.options)
-	withDialogs(t, m, "a", proto.Dialog{ID: "i", Method: "input", Title: "Name", TrustDirectory: "/work/mogu", Created: now})
+	withDialogs(t, m, "a", proto.Dialog{ID: "i", Method: "input", Title: "Name", TrustSession: true, Created: now})
 	require.That(t, len(m.cur.ask.options) == 0, m.cur.ask.options)
 }
 

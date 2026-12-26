@@ -720,90 +720,84 @@ func TestDraftPartialCatalogFallback(t *testing.T) {
 	require.That(t, x.draftRoute == "B" && x.editor.Value() == "keep me", "missing pinned route rerouted the draft")
 }
 
-func TestDraftReleasedAfterDefinitiveCreationResult(t *testing.T) {
+func TestCreationInterruptedNotice(t *testing.T) {
 	t.Parallel()
-	for _, state := range []string{"not_written", "discarded_empty", "create_unknown"} {
-		x := &tab{id: 1, creationID: "op"}
-		m := &Model{daemonScope: daemonScope{tabs: []*tab{x}}}
-		result, _ := json.Marshal(proto.OperationStatus{OperationID: "op", LogicalID: "L", State: state, Seq: 8})
-		cmd, err := m.response(client.Message{Tag: request{method: proto.MethodOperationsGet, op: "op", tab: 1}, Frame: proto.Frame{Result: result}})
-		require.Thatf(t, err == nil && cmd == nil && x.draftOnly() == (state != "create_unknown"), "state=%s creationID=%q err=%v", state, x.creationID, err)
+	for _, scenario := range []string{"background failure", "background disconnect", "disconnect"} {
+		t.Run(scenario, func(t *testing.T) {
+			m, d := modelFixture(t)
+			a := m.cur
+			a.draftRoute, a.draftThinking = "A", "high"
+			m.previews[a.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+			d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeBadRequest, Message: "failed"}))
+			a.editor.SetValue("A [image1]")
+			a.images = []view.Image{imgA}
+			send := m.send(false)
+			require.That(t, send != nil && send() == nil, "missing session.new")
+			expect(t, d, proto.MethodSessionNew, nil)
+			if scenario != "disconnect" {
+				drain(t, m, m.newDraft())
+				require.That(t, m.cur != a)
+				m.cur.editor.SetValue("B")
+				m.notice("B notice")
+			}
+			b, before := m.cur, m.toast
+			if scenario == "background failure" {
+				select {
+				case msg := <-m.conn.Events():
+					drain(t, m, m.receive(msg))
+				case <-time.After(2 * time.Second):
+					t.Fatal("no session.new reply")
+				}
+			} else {
+				m.dropConnection()
+			}
+			require.That(t, a.editor.Value() == "A [image1]" && slices.Equal(a.images, []view.Image{imgA}), a.editor.Value(), a.images)
+			require.That(t, a.draftRoute == "A" && a.draftThinking == "high" && m.pendingAction(a) == "", a.draftRoute, a.draftThinking)
+			if b != a {
+				require.That(t, m.cur == b && m.toast == before && b.editor.Value() == "B" && len(b.images) == 0, m.toast)
+				drain(t, m, m.activate(a))
+			}
+			require.That(t, strings.Contains(m.toast.text, "草稿已恢复") && !strings.Contains(m.toast.text, m.keyLabel("mogu.session.pending")), m.toast)
+			if b != a {
+				drain(t, m, m.activate(b))
+				require.That(t, m.toast.text == "", m.toast)
+				m.notice("ordinary")
+				drain(t, m, m.activate(a))
+				require.That(t, m.toast.text == "ordinary", m.toast)
+			}
+			noQueuedRequest(t, d)
+		})
 	}
 }
 
-func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
+func TestFailedCreationRestoresDraftAndAllowsRetry(t *testing.T) {
 	t.Parallel()
-	for _, state := range []string{"not_written", "discarded_empty", "create_unknown", "creating", "bound", "acknowledged", "lookup_failed"} {
-		t.Run(state, func(t *testing.T) {
-			m, d := modelFixture(t)
-			x := m.cur
-			x.draftRoute = "A"
-			x.creationState = "create_unknown" // left over from an earlier creation
-			m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
-			d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "creation_unconfirmed"}))
-			d.on(proto.MethodOperationsGet, func(f proto.Frame) (any, *proto.Error) {
-				ref, _ := decode[proto.OperationRef](f.Params)
-				if state == "lookup_failed" {
-					return nil, &proto.Error{Code: proto.CodeUnavailable, Message: "offline"}
-				}
-				return proto.OperationStatus{OperationID: ref.OperationID, LogicalID: "L", State: state, Seq: 2}, nil
-			})
-			d.on(proto.MethodSessionOpen, fixedReply(proto.SessionOpened{Session: proto.SessionInfo{Session: "h", LogicalID: "L", Cwd: "/project"}}, nil))
-			x.editor.SetValue("hi [image1]")
-			x.images = []view.Image{imgA}
-			queued(d)
-			drain(t, m, m.send(false))
-			var p proto.SessionNewParams
-			var ref proto.OperationRef
-			var creates, lookups int
-			for _, f := range queued(d) {
-				switch f.Method {
-				case proto.MethodSessionNew:
-					creates++
-					require.NoError(t, json.Unmarshal(f.Params, &p))
-				case proto.MethodOperationsGet:
-					require.That(t, creates > 0, "operations.get before session.new")
-					lookups++
-					require.NoError(t, json.Unmarshal(f.Params, &ref))
-				case proto.MethodSessionSubmit, proto.MethodOperationsAcknowledge:
-					t.Fatalf("automatic %s", f.Method)
-				case proto.MethodSessionOpen:
-					var open proto.SessionOpenParams
-					require.NoError(t, json.Unmarshal(f.Params, &open))
-					require.That(t, state == "bound" && open.LogicalID == "L" && open.File == "", "unexpected session.open", state, open)
-				}
-			}
-			require.Thatf(t, creates == 1 && lookups == 1, "got %d session.new, %d operations.get; want one each", creates, lookups)
-			require.That(t, ref.OperationID == p.CreationID && p.CreationID != "", ref)
-			require.That(t, x.editor.Value() == "hi [image1]" && slices.Equal(x.images, []view.Image{imgA}) && len(x.uncertain) == 0, x.editor.Value(), x.images, x.uncertain)
-			toast := m.toast.text
-			switch state {
-			case "not_written", "discarded_empty":
-				require.That(t, x.creationID == "" && m.pendingAction(x) == "" && strings.Contains(toast, "可重新发送"), toast)
-				// A late receipt for the old ID must not touch the next creation.
-				drain(t, m, m.send(false))
-				var again proto.SessionNewParams
-				expect(t, d, proto.MethodSessionNew, &again)
-				require.That(t, again.CreationID != p.CreationID, again)
-				x.creationID, x.creationState, x.creating = again.CreationID, "creating", false
-				m.toast.text = ""
-				late, _ := json.Marshal(proto.OperationStatus{OperationID: p.CreationID, State: "create_unknown", Seq: 3})
-				_, err := m.response(client.Message{Tag: request{method: proto.MethodOperationsGet, tab: x.id, op: p.CreationID, action: actCreateCheck}, Frame: proto.Frame{Result: late}})
-				require.That(t, err == nil && x.creationID == again.CreationID && x.creationState == "creating" && m.toast.text == "", x.creationState, m.toast.text)
-			case "bound":
-				require.That(t, x.creationID == "" && x.logicalID == "L" && x.session == "h" && x.ready && strings.Contains(toast, "会话已创建"), x.creationID, x.logicalID, x.session, x.ready, toast)
-			case "acknowledged":
-				require.That(t, x.creationID == "" && strings.Contains(toast, "可能已创建"), toast)
-			default:
-				require.That(t, x.creationID == p.CreationID && m.pendingAction(x) == pendingInspect, x.creationID)
-				require.That(t, strings.Contains(toast, "未确认") && strings.Contains(toast, m.keyLabel("mogu.session.pending")), toast)
-				require.That(t, (state == "lookup_failed") == (x.creationState == "") && (state != "lookup_failed" || strings.Contains(toast, "查询失败")), x.creationState, toast)
-				drain(t, m, m.send(false))
-				noQueuedRequest(t, d)
-				require.That(t, x.editor.Value() == "hi [image1]", "send consumed the held draft")
-			}
-		})
+	m, d := modelFixture(t)
+	x := m.cur
+	x.draftRoute = "A"
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+	d.on(proto.MethodSessionNew, fixedReply(nil, &proto.Error{Code: proto.CodeUnavailable, Reason: "creation_unconfirmed", Message: "failed"}))
+	x.editor.SetValue("hi [image1]")
+	x.images = []view.Image{imgA}
+	queued(d)
+	drain(t, m, m.send(false))
+	var creates int
+	for _, f := range queued(d) {
+		switch f.Method {
+		case proto.MethodSessionNew:
+			creates++
+		case proto.MethodOperationsGet, proto.MethodSessionSubmit, proto.MethodOperationsAcknowledge, proto.MethodSessionOpen:
+			t.Fatalf("unexpected %s", f.Method)
+		}
 	}
+	require.Thatf(t, creates == 1, "got %d session.new; want 1", creates)
+	require.That(t, x.draftOnly() && !x.sending && !x.creating && m.pendingAction(x) == "", x.sending, x.creating)
+	require.That(t, x.editor.Value() == "hi [image1]" && slices.Equal(x.images, []view.Image{imgA}) && len(x.uncertain) == 0, x.editor.Value(), x.images, x.uncertain)
+	require.That(t, m.toast.level == levelError && strings.Contains(m.toast.text, "草稿已恢复"), m.toast)
+	// User can directly retry on the same draft without opening another session.
+	drain(t, m, m.send(false))
+	expect(t, d, proto.MethodSessionNew, nil)
+	noQueuedRequest(t, d)
 }
 
 func TestModelGroupSwitchReturnsFocusToList(t *testing.T) {

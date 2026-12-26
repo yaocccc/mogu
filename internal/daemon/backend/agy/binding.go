@@ -765,7 +765,7 @@ func (b *binding) Answer(ctx context.Context, a driver.Answer) error {
 	var optionID string
 	switch {
 	case a.ApproveOnce:
-		// Mogu directory trust never sends allow_always; recheck that this
+		// Mogu approval trust never sends allow_always; recheck that this
 		// request offered a single unambiguous native allow_once option.
 		if p.allowOnceID == "" {
 			b.mu.Unlock()

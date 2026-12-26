@@ -14,8 +14,8 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 +---------+----------+   +---------+----------+   +---------+----------+
           | Unix socket (0600)     | TCP /ws (Noise NNpsk0) |
           | daemon.sock            | + /pair (device auth)  |
-          | mogu.rpc.v9            | mogu.noise.v1,         |
-          |                        | mogu.rpc.v9            |
+          | mogu.rpc.v10           | mogu.noise.v1,         |
+          |                        | mogu.rpc.v10           |
           +------------------------+------------------------+
                                    v
 +----------------------------------------------------------------------+
@@ -32,7 +32,7 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
         +---------------+         +-------------------------------+
 ```
 
-- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v9 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
+- **Protocol-only clients.** `mogu` (Bubble Tea TUI), `web/` (Vue 3 SPA), and third-party clients interact with `mogud` exclusively over the public WebSocket JSON RPC v10 protocol (`internal/proto`). Clients never read daemon host files directly, spawn backends, or use private side channels.
 - **Host security and process hygiene.** The state directory is `0700`; `daemon.json`, `token`, and `paired-devices.json` are `0600`, and credentials or auth hashes never enter logs or errors. On Linux, each Pi session writer runs under its own child subreaper launched via `/proc/self/exe` so detached tool descendants are reaped before writer handoff; sessionless probes run directly.
 - **Peer backends.** Pi, native Codex App Server, and Antigravity CLI (`agy acp`) are first-class peers under `internal/daemon/backend`; Fake backends exist only for tests. Daemon core and clients inspect declared capabilities rather than branching on backend or model-provider identity.
 
@@ -40,8 +40,8 @@ This document describes Mogu's runtime topology, enforced dependency boundaries,
 
 | Transport | Endpoint & subprotocol | Authentication & invariants |
 | --- | --- | --- |
-| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v9` | Master token for local TUI; no pairing required. |
-| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v9`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
+| Local Unix socket | `daemon.sock` (`0600`), `mogu.rpc.v10` | Master token for local TUI; no pairing required. |
+| Remote / browser TCP | `/ws` (`mogu.noise.v1`, `mogu.rpc.v10`) | Noise `NNpsk0` encryption with paired device credentials (`AuthVersion = 2`, provisioned via `/pair`). Never falls back to plaintext; clients never delete credentials on an unauthenticated `4401` close. See [Transport encryption](protocol.md#transport-encryption). |
 
 | Owner | State and responsibilities |
 | --- | --- |
@@ -92,8 +92,8 @@ For send eligibility across executing/queued/unsettled states, async actor epoch
 
 Native backends own conversation transcripts; `mogud` never writes transcript bodies into its own database or splices histories together.
 
-- `sessions/index.sqlite` (schema v12, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences in three tables: `sessions` (logical session, its sole native binding and settings certificate), `operations` (delivery and creation ledger, including dispatch time, client create result, tail fence and active creation intent), and `meta` (digest key, list generation, and discovery root pins). Aliases are not persisted: any enabled instance of the same kind on the same native store can read a session, while writes still go to the recorded owner.
-- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v11) are backed up atomically before rebuilding a clean empty v12 index from native history.
+- `sessions/index.sqlite` (schema v13, `application_id = 0x4d4f4755`, WAL mode, 1 writer connection plus up to 4 read-only connections) stores only session identities, metadata, operation receipts, and tail fences in three tables: `sessions` (logical session, its sole native binding and settings certificate), `operations` (delivery and creation ledger, including dispatch time, tail fence and active creation intent), and `meta` (digest key, list generation, and discovery root pins). Aliases are not persisted: any enabled instance of the same kind on the same native store can read a session, while writes still go to the recorded owner.
+- Corrupted, mismatched-app, or unrecognized-schema indexes are refused immediately. Readable older schemas (v1–v12) are backed up atomically before rebuilding a clean empty v13 index from native history.
 
 ### Delivery ledger and crash recovery
 
@@ -146,7 +146,7 @@ Mogu provides a shared backend-agnostic questionnaire state machine (`internal/d
 | Question schema | 1–16 questions per call; `question` ≤ 4 KiB; optional `label` ≤ 128 B; optional 1–16 `options` (each ≤ 1 KiB) with `optionDescriptions`; optional `multiSelect` (up to 64 answers), `noCustom`, and `optional`. |
 | Payload & concurrency | MCP raw tool input ≤ 16 KiB; cleaned answer payload ≤ 64 KiB; parallel `ask_question` calls on the same session are rejected. |
 | Timeout & progress | MCP questionnaires have no built-in human answer timeout and emit `notifications/progress` every 20s whenever the caller supplies a `progressToken`; native Codex requests preserve the 5-minute TTL and `serverRequest/resolved` withdrawal. |
-| Confirmation & privacy | Single-question forms submit directly on answer (re-prompting inline with `problem` on validation failure); multi-question forms end with an internal `"Review answers"` confirmation step; questionnaire answers are never sent to notification plugins, and directory trust / `trustAll` never auto-answer ordinary questionnaires. |
+| Confirmation & privacy | Single-question forms submit directly on answer (re-prompting inline with `problem` on validation failure); multi-question forms end with an internal `"Review answers"` confirmation step; questionnaire answers are never sent to notification plugins, and session trust, directory trust, and `trustAll` never auto-answer ordinary questionnaires. |
 
 ### Backend questionnaire integration
 
@@ -155,7 +155,7 @@ Mogu provides a shared backend-agnostic questionnaire state machine (`internal/d
   - Registers a hidden server `"mogu"` exposing `ask_question` directly and opens the questionnaire through `questionnaire.Inbox` and `questionnaire.Form` without an extra approval prompt.
 - **Codex** (`internal/daemon/backend/codex/questions.go`, `internal/daemon/backend/codex/dialogs.go`, `internal/daemon/backend/codex/mcp.go`, `internal/daemon/backend/codex/mcp_approval.go`):
   - **Native questionnaires:** Whenever `request_user_input` is not disabled in Backend Tools for that instance, enables `features.default_mode_request_user_input = true` via writer-level `config` on `thread/start` and `thread/resume`, translates native `item/tool/requestUserInput` (1–16 questions, blocking or non-blocking, option descriptions and free text; strictly rejecting `isSecret: true`) into the shared `questionnaire.Form`, and maps answers back by original question ID into the native `answers` payload.
-  - **Local MCP injection:** Retains per-writer injection of an ephemeral random server name `"mogu_<rand>"` via `config.mcp_servers` (`tool_timeout_sec: 86400`), correlates `_meta` (`threadId`, `turn_id`, `callId`) and deep-matched arguments against the active `mcpCall`, and translates `mcpServer/elicitation/request` into a one-time 5-minute confirmation dialog (`CanApproveOnce: false` so directory trust never auto-approves it, omitting `_meta` so Codex never persists permanent approval).
+  - **Local MCP injection:** Retains per-writer injection of an ephemeral random server name `"mogu_<rand>"` via `config.mcp_servers` (`tool_timeout_sec: 86400`), correlates `_meta` (`threadId`, `turn_id`, `callId`) and deep-matched arguments against the active `mcpCall`, and translates `mcpServer/elicitation/request` into a one-time 5-minute confirmation dialog (`CanApproveOnce: false` so approval trust never auto-approves it, omitting `_meta` so Codex never persists permanent approval).
 - **Antigravity CLI** (`internal/daemon/backend/agy/elicitation.go`):
   - Keeps `mcpServers: []` and never calls `OpenRequest.IssueMCP` (Mogu MCP remains gated on [Gate M](design/agy-implementation.md#release-boundaries)).
   - Advertises `clientCapabilities.elicitation.form: {}` (no `url`) during ACP `initialize`, translates native `elicitation/create` (`mode: "form"`, supporting single-select, multi-select, text, boolean, optional fields, and defaults) via the shared `questionnaire.Form`, and encodes typed `accept` / `decline` / `cancel` replies; unsupported URL mode, password fields, or complex nested schemas return `-32602`.

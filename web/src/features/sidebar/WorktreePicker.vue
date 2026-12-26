@@ -21,7 +21,7 @@ const project = computed(() => draftProject(props.tab))
 const editable = computed(() => {
   const { tab } = props
   return activeTab.value === tab && isDraft(tab) && tab.phase === 'draft' && !tab.file &&
-    !tab.creationId && !tab.receipt && !tab.sending && !tab.pending && !pinned.value &&
+    !tab.isolated && !tab.receipt && !tab.sending && !tab.pending && !pinned.value &&
     workspace.cwd === project.value && connection.state === 'open'
 })
 const trees = computed(() => worktrees.value.worktrees)

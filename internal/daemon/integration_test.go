@@ -298,7 +298,7 @@ func (w *wire) piDraft() proto.SessionNewParams {
 	for _, row := range preview.Routes {
 		if row.Model == "fixture-model" && row.Available {
 			w.piRoute = row.RouteID
-			return proto.SessionNewParams{CreationID: rand.Text(), RouteID: row.RouteID}
+			return proto.SessionNewParams{RouteID: row.RouteID}
 		}
 	}
 	w.t.Fatalf("missing fixture-model: %+v", preview.Routes)

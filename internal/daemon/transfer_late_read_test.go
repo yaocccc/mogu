@@ -42,7 +42,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 	from := routeIDFor(preview, "src", "")
 	to := routeIDFor(preview, "cx", "codex-fixture")
 	require.That(t, from != "" && to != "", preview)
-	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cfg.Cwd, "creationId": "create", "routeId": from})
+	o := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": cfg.Cwd, "routeId": from})
 	h := o.Session.Session
 	meta := w.snapshot(h).Meta
 	srcID := meta.LogicalID
@@ -52,7 +52,7 @@ func codexLateReadback(t *testing.T, lost bool) {
 	require.NoError(t, src.Emit(b, driver.Event{Kind: driver.TurnEnded, TurnID: op.NativeReceipt, Outcome: driver.TurnCompleted}))
 	w.waitCompleted(t, &op, "source", 5*time.Second, "source terminal")
 	draft := callResult[proto.SessionHandoffResult](w, proto.MethodSessionHandoff, proto.SessionHandoffParams{Session: h, TargetBackend: "cx"})
-	targetOpen := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, CreationID: "create-cx", RouteID: to})
+	targetOpen := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{Cwd: draft.Cwd, RouteID: to})
 	targetID := targetOpen.Session.LogicalID
 	w.snapshot(targetOpen.Session.Session)
 	req := proto.SubmitParams{Session: targetOpen.Session.Session, OperationID: "handoff", Text: draft.Text + "new target question", RouteID: to, Intent: "next"}

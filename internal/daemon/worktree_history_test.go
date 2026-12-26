@@ -67,7 +67,7 @@ func TestWorktreeHistory(t *testing.T) {
 		meta := driver.Metadata{Key: key, CWD: item.cwd}
 		if item.owner != "" {
 			intent := catalog.Intent{OperationID: item.id, Instance: "main", Kind: key.Kind, Namespace: key.Namespace, CWD: item.cwd, ProjectCWD: item.owner}
-			_, err := s.index.BeginClientCreate(ctx, intent, []byte(item.id))
+			_, err := s.index.BeginCreate(ctx, intent)
 			require.NoError(t, err)
 			_, err = s.index.CommitCreate(ctx, item.id, "main", meta)
 			require.NoError(t, err)

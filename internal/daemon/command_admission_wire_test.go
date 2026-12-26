@@ -43,7 +43,7 @@ func TestNoInputQueuedBehindCommandOpen(t *testing.T) {
 	}))
 	w := recoveryPeer(t, f)
 	r := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, nil).Routes[0]
-	o := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{CreationID: "original", RouteID: r.RouteID, Cwd: cwd})
+	o := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{RouteID: r.RouteID, Cwd: cwd})
 	ref := proto.SessionRef{Session: o.Session.Session}
 	w.snapshot(ref.Session)
 	w.call(proto.MethodSessionClose, proto.SessionCloseParams{Session: ref.Session, Force: true}, nil)

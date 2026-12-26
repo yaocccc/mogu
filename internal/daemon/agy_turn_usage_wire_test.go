@@ -17,7 +17,7 @@ func TestAgyTurnUsageWire(t *testing.T) {
 	pv := callResult[proto.ModelsPreviewResult](c, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 	route := findRoute(t, pv.Routes, "agy", "gemini-4-neon")
 	opened := callResult[proto.SessionOpened](c, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "usage-create", Cwd: cwd, RouteID: route.RouteID, Thinking: "high",
+		Cwd: cwd, RouteID: route.RouteID, Thinking: "high",
 	})
 	h := opened.Session.Session
 	c.snapshot(h)

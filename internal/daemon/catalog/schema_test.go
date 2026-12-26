@@ -9,7 +9,7 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// The v12 schema states the binding and intent invariants itself, so a
+// The v13 schema states the binding and intent invariants itself, so a
 // faulty write path cannot persist a half-bound session or a partial intent.
 func TestSchemaRejectsInconsistentRows(t *testing.T) {
 	t.Parallel()
@@ -29,7 +29,6 @@ func TestSchemaRejectsInconsistentRows(t *testing.T) {
 		"draft certificate":              `UPDATE sessions SET settings_state='confirmed' WHERE logical_id='` + draft.ID + `'`,
 		"unknown availability":           `UPDATE sessions SET availability='gone' WHERE logical_id='` + row.ID + `'`,
 		"create without intent":          `UPDATE operations SET intent_driver=NULL WHERE operation_id='draft'`,
-		"half client result":             `UPDATE operations SET client_result='opened' WHERE operation_id='draft'`,
 		"settled create with quarantine": `UPDATE operations SET uncertain_keys='["k"]' WHERE operation_id='settled'`,
 		"submit with quarantine":         `INSERT INTO operations(operation_id,logical_id,kind,stage,request_digest,created,updated,uncertain_keys) VALUES('sq','` + row.ID + `','submit:next','registered',zeroblob(32),0,0,'["k"]')`,
 		"submit with create fields":      `INSERT INTO operations(operation_id,logical_id,kind,stage,request_digest,created,updated,intent_driver) VALUES('s','` + row.ID + `','submit:next','registered',zeroblob(32),0,0,'test')`,
@@ -63,7 +62,7 @@ func TestReplacementQueriesUseIndexes(t *testing.T) {
 		FROM operations WHERE intent_driver=? AND intent_namespace=? AND ` + pendingCreate + `
 		UNION ALL SELECT c.value,'','',0 FROM operations o, json_each(o.uncertain_keys) c
 		WHERE o.intent_driver=? AND o.intent_namespace=? AND o.kind='create' AND o.stage IN ('creating','create_unknown') AND c.value=?`
-	uncertainDeliverySQL := `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND (tail_fenced=1 OR (kind IN ` + submitKinds + ` AND ` + unresolvedSubmit + `) OR (kind='create' AND (stage='create_unknown' OR stage IN ('bound','creating') AND ` + unconfirmedCreate + `))))`
+	uncertainDeliverySQL := `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND (tail_fenced=1 OR (kind IN ` + submitKinds + ` AND ` + unresolvedSubmit + `) OR (kind='create' AND stage='create_unknown')))`
 	for name, c := range map[string]struct {
 		query, index, forbid string
 		args                 []any

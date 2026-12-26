@@ -123,7 +123,7 @@ func TestPasteImageOnDraftFirstSend(t *testing.T) {
 	create := req(t, d)
 	n, err := decode[proto.SessionNewParams](create.Params)
 	require.NoError(t, err)
-	require.That(t, create.Method == proto.MethodSessionNew && n.CreationID != "" && n.RouteID == "fixture", create.Method, n)
+	require.That(t, create.Method == proto.MethodSessionNew && n.RouteID == "fixture", create.Method, n)
 	p := firstSubscribedSubmit(t, d)
 	require.That(t, p.OperationID != "" && p.RouteID == n.RouteID, p)
 	require.Thatf(t, p.Session == "n" && p.Text == "see [image1] and @\"/tmp/my notes.txt\"" && len(p.Images) == 1 && p.Images[0] == imgA, "%+v", p)

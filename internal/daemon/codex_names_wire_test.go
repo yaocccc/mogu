@@ -66,7 +66,7 @@ func TestCodexSessionNames(t *testing.T) {
 	t.Run("edited_handoff", func(t *testing.T) {
 		e := queueEdgeFixture(t)
 		src := e.warmPi(t, "pi-src", "private source context")
-		e.await(t, "pi-create", "bound")
+		e.awaitPublished(t, src.Session)
 		draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 			Session: src.Session, TargetBackend: "cx",
 		})

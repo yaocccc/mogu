@@ -22,7 +22,7 @@ func TestPeerBacklogDropsOnlyStalledSubscriber(t *testing.T) {
 	f, drv, route := newRunningFakeDaemon(t)
 	fast := f.connect(t)
 	i := callResult[proto.SessionOpened](fast, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "backlog", RouteID: route, Cwd: f.root,
+		RouteID: route, Cwd: f.root,
 	}).Session
 	ref := proto.SessionRef{Session: i.Session, MaxBytes: 256 << 10}
 	snap := callResult[proto.Snapshot](fast, proto.MethodSessionSubscribe, ref)

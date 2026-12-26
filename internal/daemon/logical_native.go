@@ -146,7 +146,11 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 	}
 	h := s.recoveryHandle(id)
 	if h == nil {
-		return mutate(nativeCommit{record: func(record func() error) error { return record() }})
+		err := mutate(nativeCommit{record: func(record func() error) error { return record() }})
+		if err == nil {
+			s.forgetSessionTrust(id)
+		}
+		return err
 	}
 	done := make(chan error, 1)
 	if h.post(func() {
@@ -167,6 +171,7 @@ func (s *Server) withLogicalMutation(ctx context.Context, row catalog.Logical, c
 				if h.retired || !h.routes.matchesWriter(nil, epoch) {
 					err = logicalUnavailable("stale_binding")
 				} else {
+					s.forgetSessionTrust(id)
 					h.retire("deleted")
 				}
 			}

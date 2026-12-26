@@ -7,7 +7,7 @@
 // "mogud --pair"); the daemon's private token is never accepted over TCP.
 // Every TCP connection uses the encrypted "mogu.noise.v1" transport (network
 // auth version 2): the credential is never sent in HTTP headers, and the JSON
-// protocol (version 9) runs inside Noise records. There is no plaintext
+// protocol (version 10) runs inside Noise records. There is no plaintext
 // fallback. Plain ws:// is still allowed only to a loopback address (an SSH
 // tunnel); use wss:// otherwise. Redirects and proxy settings are ignored.
 //
@@ -39,7 +39,7 @@ import (
 // Encrypted transport (see "Network transport" in docs/protocol.md).
 const (
 	subprotocol   = "mogu.noise.v1"
-	rpcProtocol   = "mogu.rpc.v9"
+	rpcProtocol   = "mogu.rpc.v10"
 	noiseSize     = 32 + 16 // each handshake message: ephemeral key + empty payload tag
 	overhead      = 1 + 16  // encrypted more-flag byte + AEAD tag
 	maxPart       = noise.MaxMsgLen - overhead
@@ -311,7 +311,7 @@ func run() error {
 	if err := c.call(ctx, "daemon.info", struct{}{}, &info); err != nil {
 		return err
 	}
-	if info.Protocol != 9 {
+	if info.Protocol != 10 {
 		return fmt.Errorf("unsupported protocol %d", info.Protocol)
 	}
 	fmt.Printf("mogud %s on %s (protocol %d)\n", terminal(info.Version), terminal(info.Hostname), info.Protocol)

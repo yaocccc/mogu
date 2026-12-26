@@ -159,7 +159,7 @@ func heldNoticePi(t *testing.T) (edgeFixture, proto.SessionMeta, notifications) 
 
 func TestNotifyBackgroundPi(t *testing.T) {
 	t.Parallel()
-	e, _, events := heldNoticePi(t)
+	e, m, events := heldNoticePi(t)
 	e.w.c.CloseNow()
 	info := e.piControlRef(t)
 	e.control(t, info,
@@ -175,7 +175,7 @@ func TestNotifyBackgroundPi(t *testing.T) {
 	require.That(t, first.Backend == "pi" && first.Turn != nil && first.Session.CWD == e.root && first.Turn.Input == "/fixture-hold" && first.Turn.Output == "done", first)
 	e.w = recoveryPeer(t, e.fixture)
 	// Turn completion can precede publication of the new Pi file's identity.
-	e.await(t, "pi-create", "bound")
+	e.awaitPublished(t, m.Session)
 	coldEdge(t, e, first.Session.LogicalID)
 	events.quiet(t)
 }
@@ -210,7 +210,7 @@ func TestNotifyFollowsPluginSwitch(t *testing.T) {
 	})
 	w := f.connect(t)
 	m := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "notify-switch", RouteID: route, Cwd: f.root,
+		RouteID: route, Cwd: f.root,
 	}).Session
 	w.snapshot(m.Session)
 	var bind driver.Binding
@@ -297,7 +297,7 @@ func TestNotifyCodexSecretQuestionRejected(t *testing.T) {
 	t.Parallel()
 	e, events := notifyFixture(t)
 	writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"input"}, "unsupportedRequest": true})
-	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
+	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.cx})
 	m := e.w.snapshot(o.Session.Session).Meta
 	e.submit(m.Session, e.cx, "test", "hello", "accepted")
 	events.next(t, "turn.cancelled")
@@ -313,7 +313,7 @@ func TestNotifyCodexMultipleQuestionsReviewNeverLeaksAnswers(t *testing.T) {
 		"multipleQuestions": true,
 		"expectedAnswers":   map[string][]string{"choice": {"PRIVATE_ANS_1"}, "reason": {"PRIVATE_ANS_2"}},
 	})
-	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh-multi", RouteID: e.cx})
+	o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.cx})
 	h := o.Session.Session
 	e.w.snapshot(h)
 	e.submit(h, e.cx, "test-multi", "hello", "accepted")
@@ -359,7 +359,7 @@ func TestNotifyHandoffAndApproval(t *testing.T) {
 	t.Parallel()
 	e, events := notifyFixture(t)
 	m := e.warmPi(t, "first", "private history")
-	e.await(t, "pi-create", "bound")
+	e.awaitPublished(t, m.Session)
 	events.next(t, "turn.completed")
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 		Session: m.Session, TargetBackend: "cx",
@@ -400,7 +400,7 @@ func TestNotifyHandoffMetadataDecoupledFromMarkdown(t *testing.T) {
 	t.Parallel()
 	e, events := notifyFixture(t)
 	m := e.warmPi(t, "first", "private history")
-	e.await(t, "pi-create", "bound")
+	e.awaitPublished(t, m.Session)
 	events.next(t, "turn.completed")
 	draft := callResult[proto.SessionHandoffResult](e.w, proto.MethodSessionHandoff, proto.SessionHandoffParams{
 		Session: m.Session, TargetBackend: "cx",
@@ -432,7 +432,7 @@ func TestNotifyCodexSessionApproval(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			e, events := notifyFixture(t)
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]any{"requests": []string{"command"}, "sessionApproval": scope})
-			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
+			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.cx})
 			m := e.w.snapshot(o.Session.Session).Meta
 			e.submit(m.Session, e.cx, "test", "hello", "accepted")
 			v := events.next(t, "approval.required")
@@ -455,7 +455,7 @@ func TestNotifyCodexTerminal(t *testing.T) {
 		t.Run(test.kind, func(t *testing.T) {
 			e, events := notifyFixture(t)
 			writeJSON(t, filepath.Join(e.cxHome, "fixture.json"), map[string]bool{test.option: true})
-			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, CreationID: "fresh", RouteID: e.cx})
+			o := callResult[proto.SessionOpened](e.w, "session.new", proto.SessionNewParams{Cwd: e.root, RouteID: e.cx})
 			m := e.w.snapshot(o.Session.Session).Meta
 			e.submit(m.Session, e.cx, "test", "hello", "accepted")
 			if test.option == "holdTurn" {
@@ -599,7 +599,7 @@ func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 			pv := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: cwd})
 			route := pv.Routes[0].RouteID
 			opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-				Cwd: cwd, CreationID: "c1", RouteID: route,
+				Cwd: cwd, RouteID: route,
 			})
 			h := opened.Session.Session
 			w.snapshot(h)

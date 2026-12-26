@@ -171,10 +171,11 @@ const (
 	dialogApprove
 )
 
-// The writer owns the directory pin and any durable grant in flight.
-// Only eligible approvals consult that policy, never questions or forms.
+// The actor owns in-memory session trust, directory binding, and any
+// session-trust grant in flight. Only eligible approvals consult that policy,
+// never questions or forms.
 type dialogTrust struct {
-	path    string
+	offer   bool
 	trusted bool
 	pending bool
 }
@@ -217,12 +218,12 @@ func (s *sessionInteraction) receive(w *execution.Session, ev driver.Event, acti
 	if ev.Kind == driver.ApprovalRequested && d.CanApproveOnce && !d.Form && !d.Internal &&
 		(d.Method == "confirm" || d.Method == "select") {
 		trust := checkTrust()
-		r.view.TrustDirectory = trust.path
+		r.view.TrustSession = trust.offer
 		if trust.trusted {
 			s.claim(r)
 			return r, dialogApprove
 		}
-		if trust.pending && trust.path != "" {
+		if trust.pending && trust.offer {
 			r.phase = dialogWaitingTrust
 			return r, dialogIgnore
 		}
@@ -267,7 +268,7 @@ func (s *sessionInteraction) drop(w *execution.Session) bool {
 func (s *sessionInteraction) recheckTrust(w *execution.Session, trust dialogTrust) iter.Seq2[*routeDialog, bool] {
 	return func(yield func(*routeDialog, bool) bool) {
 		for _, r := range s.dialogs {
-			if r.writer != w || trust.path == "" || r.view.TrustDirectory != trust.path || (r.phase != dialogPromptable && r.phase != dialogWaitingTrust) {
+			if r.writer != w || !r.view.TrustSession || (r.phase != dialogPromptable && r.phase != dialogWaitingTrust) {
 				continue
 			}
 			visible := r.phase == dialogPromptable
@@ -331,19 +332,19 @@ func (s *sessionInteraction) lookup(id string) *routeDialog { return s.dialogs[i
 
 var errDialogNotPending = problem(proto.CodeNotFound, "dialog no longer pending")
 
-func (s *sessionInteraction) claimReply(r *routeDialog, v proto.DialogResponse, dir trustDirectory) (driver.Answer, error) {
+func (s *sessionInteraction) claimReply(r *routeDialog, v proto.DialogResponse) (driver.Answer, error) {
 	if s.dialogs[v.Dialog] != r || (r.phase != dialogPromptable && r.phase != dialogManualRetry) || r.expired(time.Now()) {
 		return driver.Answer{}, errDialogNotPending
 	}
 	a := r.key
 	switch {
 	case v.Answer != nil || v.Page != nil:
-		if v.Value != nil || v.Confirmed != nil || v.Cancelled || v.TrustDirectory || !driver.ValidQuestionReply(r.view.Questionnaire, v.Page, v.Answer) {
+		if v.Value != nil || v.Confirmed != nil || v.Cancelled || v.TrustSession || !driver.ValidQuestionReply(r.view.Questionnaire, v.Page, v.Answer) {
 			return driver.Answer{}, problem(proto.CodeBadRequest, "invalid questionnaire response")
 		}
 		a.Answer, a.Page = v.Answer, v.Page
-	case v.TrustDirectory:
-		if r.view.TrustDirectory == "" || r.view.TrustDirectory != dir.path || !dir.current() || v.Cancelled || v.Confirmed != nil || v.Value != nil {
+	case v.TrustSession:
+		if !r.view.TrustSession || v.Cancelled || v.Confirmed != nil || v.Value != nil {
 			return driver.Answer{}, problem(proto.CodeBadRequest, "invalid trust response")
 		}
 		a.ApproveOnce = true

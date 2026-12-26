@@ -43,7 +43,7 @@ func TestReconcileRoutedPi(t *testing.T) {
 			}
 			// A published member is required. Unbound create recovery is separate.
 			h := e.warmPi(t, "warm", "warm")
-			e.await(t, "pi-create", "bound")
+			e.awaitPublished(t, h.Session)
 			previous, err := os.ReadFile(h.File)
 			require.NoError(t, err)
 			msg := "/fixture-hold"
@@ -192,7 +192,7 @@ func TestHiddenRoutedLive(t *testing.T) {
 	f, _, route := newRunningFakeDaemon(t)
 	w, b := f.connect(t), f.connect(t)
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "cx-create", RouteID: route, Cwd: f.root,
+		RouteID: route, Cwd: f.root,
 	})
 	m := w.snapshot(opened.Session.Session).Meta
 	require.That(t, m.File == "", m)

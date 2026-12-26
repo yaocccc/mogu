@@ -44,7 +44,7 @@ for spec in "$@"; do
 	fi
 	args+=("$spec")
 	case ${spec##*/} in
-		worker.spec.mjs|tools.spec.mjs|journey.spec.mjs|summary.spec.mjs|plugin-actions.spec.mjs|context.spec.mjs|codex-live.spec.mjs|multi-backend.spec.mjs)
+		worker.spec.mjs|tools.spec.mjs|journey.spec.mjs|summary.spec.mjs|plugin-actions.spec.mjs|context.spec.mjs|codex-live.spec.mjs|multi-backend.spec.mjs|sidebar.spec.mjs)
 			isolate=1
 			files+=("$spec")
 			;;
@@ -308,8 +308,8 @@ trap 'cancel 130' INT
 trap 'cancel 143' TERM
 if (( ${#args[@]} )); then
 	# Run multiple selected specs concurrently up to MOGU_E2E_JOBS (each in its
-	# own sandbox), and always isolate specs that install plugins, restart daemons,
-	# or customize backend configs.
+	# own sandbox), and always isolate specs that need fresh projects, install
+	# plugins, restart daemons, or customize backend configs.
 	if (( ${#files[@]} > 1 && (isolate || jobs > 1) )); then
 		status=0
 		running=0

@@ -25,8 +25,7 @@ func metadataToken(s string, max int) bool {
 	return valid(s, max) && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-const opSelect = `SELECT operation_id,logical_id,kind,coalesce(dispatched_at,created),route,thinking,stage,native_receipt,error_category,request_digest,coalesce(client_result,''),tail_fenced FROM operations`
-const unconfirmedCreate = `client_result IN ('pending','unconfirmed')`
+const opSelect = `SELECT operation_id,logical_id,kind,coalesce(dispatched_at,created),route,thinking,stage,native_receipt,error_category,request_digest,tail_fenced FROM operations`
 const unresolvedSubmit = `(stage='unknown' OR (stage='accepted' AND error_category='terminal_unknown'))`
 
 const submitKinds = `('submit:next','submit:steer')`
@@ -34,20 +33,11 @@ const submitKinds = `('submit:next','submit:steer')`
 func scanOperation(r row) (Operation, []byte, error) {
 	var op Operation
 	var digest []byte
-	var createResult string
 	var fenced bool
-	if err := r.Scan(&op.ID, &op.LogicalID, &op.Kind, &op.EvidenceAfter, &op.Route, &op.Thinking, &op.State, &op.Receipt, &op.Reason, &digest, &createResult, &fenced); err != nil {
+	if err := r.Scan(&op.ID, &op.LogicalID, &op.Kind, &op.EvidenceAfter, &op.Route, &op.Thinking, &op.State, &op.Receipt, &op.Reason, &digest, &fenced); err != nil {
 		return Operation{}, nil, err
 	}
 	if op.Kind == "create" {
-		if op.State == "bound" || op.State == "creating" {
-			switch createResult {
-			case "unconfirmed":
-				op.State = "create_unknown"
-			case "pending":
-				op.State = "creating"
-			}
-		}
 		if fenced && op.State == "create_unknown" {
 			op.State = "acknowledged"
 		}
@@ -74,10 +64,16 @@ func (tx *writeTx) operation(id string) Operation {
 	return readOne(tx, operation, operationByID, id)
 }
 
-// Operation also finds creationIds. Never interpret an existing record as
-// permission to dispatch, even when it was interrupted before native delivery.
+// Operation looks up an operation record by ID. Never interpret an existing
+// record as permission to dispatch, even when interrupted before native delivery.
 func (s *Store) Operation(ctx context.Context, id string) (Operation, error) {
 	return operation(s.rd.QueryRowContext(ctx, operationByID, id))
+}
+
+// SubmitOperation limits public receipt lookups to client submissions.
+// Internal creation records are indistinguishable from missing operations.
+func (s *Store) SubmitOperation(ctx context.Context, id string) (Operation, error) {
+	return operation(s.rd.QueryRowContext(ctx, operationByID+` AND kind IN `+submitKinds, id))
 }
 
 func (prev Operation) matchesSubmit(op Operation, sum, digest []byte) bool {
@@ -146,7 +142,7 @@ func (tx *writeTx) requireResolved(id string) {
 }
 
 func noUncertainDelivery(ctx context.Context, q reader, id string) error {
-	return checkPredicate(ctx, q, false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND (tail_fenced=1 OR (kind IN `+submitKinds+` AND `+unresolvedSubmit+`) OR (kind='create' AND (stage='create_unknown' OR stage IN ('bound','creating') AND `+unconfirmedCreate+`))))`, id)
+	return checkPredicate(ctx, q, false, ErrUnresolved, `SELECT EXISTS(SELECT 1 FROM operations WHERE logical_id=? AND (tail_fenced=1 OR (kind IN `+submitKinds+` AND `+unresolvedSubmit+`) OR (kind='create' AND stage='create_unknown')))`, id)
 }
 
 func validTransition(o Operation, to, reason string) bool {
@@ -234,12 +230,11 @@ func (tx *writeTx) saveOp(o Operation, to, receipt, reason string) error {
 // missing terminal event is not proof of native success or non-delivery.
 func (s *Store) RecoverOperations(ctx context.Context) error {
 	return s.write(ctx, func(tx *writeTx) error {
-		tx.exec(`UPDATE operations SET client_result='unconfirmed' WHERE client_result='pending'`)
 		tx.exec(`UPDATE operations SET stage=CASE stage WHEN 'send_attempting' THEN 'unknown' WHEN 'accepted' THEN 'accepted' ELSE 'interrupted_unsent' END,error_category=CASE stage WHEN 'accepted' THEN 'terminal_unknown' ELSE 'daemon_restarted' END,updated=? WHERE kind IN `+submitKinds+` AND (stage IN ('registered','queued','send_attempting') OR (stage='accepted' AND error_category<>'terminal_unknown'))`, time.Now().UnixMilli())
 		return tx.err
 	})
 }
 
 func (s *Store) PendingOperations(ctx context.Context, id string) ([]Operation, error) {
-	return collect(ctx, s.rd, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND (stage IN ('creating','create_unknown') OR stage='bound' AND `+unconfirmedCreate+`) AND tail_fenced=0) OR (kind IN `+submitKinds+` AND stage IN `+inFlightSubmitStages+`)) ORDER BY rowid`, id)
+	return collect(ctx, s.rd, []Operation{}, operation, opSelect+` WHERE logical_id=? AND ((kind='create' AND stage IN ('creating','create_unknown') AND tail_fenced=0) OR (kind IN `+submitKinds+` AND stage IN `+inFlightSubmitStages+`)) ORDER BY rowid`, id)
 }

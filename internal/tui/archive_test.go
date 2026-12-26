@@ -183,6 +183,7 @@ func TestArchivedPickerActions(t *testing.T) {
 		{name: "delete click tiny", remove: true, mouse: true, file: "/a", width: 24},
 		{name: "delete all", remove: true, hint: "members"},
 		{name: "referenced", remove: true, hint: "members", refusal: &proto.Error{Code: proto.CodeUnavailable, Reason: "delete_referenced"}},
+		{name: "unknown", remove: true, hint: "members", refusal: &proto.Error{Code: proto.CodeUnavailable, Reason: "delete_unknown"}},
 		{name: "busy", remove: true, file: "/a", refusal: &proto.Error{Code: proto.CodeBusy, Message: "busy"}},
 		{name: "cannot delete", remove: true},
 	} {
@@ -248,9 +249,14 @@ func TestArchivedPickerActions(t *testing.T) {
 				require.That(t, ref.LogicalID == row.LogicalID, ref)
 			}
 			require.That(t, m.top() == p && p.hidden && p.edit.Value() == "tar" && m.cur == current, "action opened a new tab or changed the picker")
+			notice := m.toast.text
 			switch {
 			case tc.refusal == nil:
 				wantPages(t, d, proto.SessionsListParams{ProjectCwd: m.opts.Cwd}, filtered)
+			case tc.refusal.Reason == "delete_unknown":
+				wantRefresh(t, m, d, filtered)
+				notice = "删除结果未知" // The full notice wraps across lines.
+				mustContain(t, m, "先检查原生历史", "勿直接重试", "本会话仍无法写入", "任务结束后", "重启 mogud")
 			case tc.refusal.Code == proto.CodeBusy:
 				wantRefresh(t, m, d, filtered)
 			default:
@@ -258,8 +264,8 @@ func TestArchivedPickerActions(t *testing.T) {
 			}
 			if tc.refusal != nil {
 				// The global notification must not replace the picker's actions.
-				mustContain(t, m, m.toast.text, "^R 恢复   ^D 删除   esc 关闭")
-				require.That(t, strings.Count(screen(m), m.toast.text) == 1, "duplicate archive refusal")
+				mustContain(t, m, notice, "^R 恢复   ^D 删除   esc 关闭")
+				require.That(t, strings.Count(screen(m), notice) == 1, "duplicate archive refusal")
 				require.That(t, m.toast.level != levelInfo, m.toast)
 			}
 		})

@@ -111,7 +111,7 @@ func TestMultiBackendIsolatedModelListWire(t *testing.T) {
 		}
 	}
 	require.That(t, slow != "" && pi != "" && second != "", all.Routes)
-	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{RouteID: pi, CreationID: "healthy", Cwd: root})
+	o := callResult[proto.SessionOpened](a, proto.MethodSessionNew, proto.SessionNewParams{RouteID: pi, Cwd: root})
 	h := o.Session.Session
 	a.snapshot(h)
 	require.That(t, count("model/list") == 1, "create consulted unrelated model/list")

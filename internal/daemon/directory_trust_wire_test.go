@@ -3,6 +3,7 @@
 package daemon_test
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,17 +13,13 @@ import (
 	"github.com/yaocccc/mogu/internal/require"
 )
 
-// Only the trust fixtures simulate a driver that opts into directory trust.
-type trustDialogBackend struct{ *dialogBackend }
-
-func (f *trustDialogBackend) SupportsDirectoryTrust(owner driver.Driver) bool { return owner == f }
-
-type scopedTrustDialogBackend struct {
+// Only the trust fixtures simulate a driver that opts into Mogu approval trust.
+type trustDialogBackend struct {
 	*dialogBackend
 	scope string
 }
 
-func (f *scopedTrustDialogBackend) DirectoryTrustScope(owner driver.Driver) string {
+func (f *trustDialogBackend) DirectoryTrustScope(owner driver.Driver) string {
 	if owner == f {
 		return f.scope
 	}
@@ -30,10 +27,10 @@ func (f *scopedTrustDialogBackend) DirectoryTrustScope(owner driver.Driver) stri
 }
 
 func newDialogBackendKind(id, kind string) *trustDialogBackend {
-	return &trustDialogBackend{newDialogBackend(id, kind)}
+	return &trustDialogBackend{dialogBackend: newDialogBackend(id, kind), scope: kind}
 }
 
-func TestDirectoryTrustRequiresDriverOptIn(t *testing.T) {
+func TestApprovalTrustRequiresDriverOptIn(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	fb := newDialogBackend("test", "codex")
@@ -43,18 +40,23 @@ func TestDirectoryTrustRequiresDriverOptIn(t *testing.T) {
 	f := fixture{}.serve(t, cfg)
 	w := f.connect(t)
 	h, writer := fb.openTrustSession(w, root, "manual")
-	for _, id := range []string{"offer", "global"} {
-		if id == "global" {
+	for _, id := range []string{"offer", "global", "scoped"} {
+		switch id {
+		case "global":
 			writeJSON(t, filepath.Join(cfg.StateDir, proto.DaemonConfigFile), map[string]any{"trustAll": true})
+		case "scoped":
+			writeJSON(t, filepath.Join(cfg.StateDir, proto.DaemonConfigFile), map[string]any{
+				"backendTrust": map[string]any{"codex": map[string]any{"trustAll": true}},
+			})
 		}
 		d := driver.Dialog{ID: id, Title: id, Method: "confirm", ApprovalType: "commandExecution", CanApproveOnce: true}
 		require.NoError(t, fb.Emit(writer.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "turn", ItemID: id, Dialog: &d}))
 		shown := w.singleRouteDialog(h, 2*time.Second)
-		require.That(t, shown.Title == id && shown.TrustDirectory == "", shown)
-		v := proto.DialogResponse{Session: h, Dialog: shown.ID, BindingEpoch: &shown.BindingEpoch, TrustDirectory: true}
+		require.That(t, shown.Title == id && !shown.TrustSession, shown)
+		v := proto.DialogResponse{Session: h, Dialog: shown.ID, BindingEpoch: &shown.BindingEpoch, TrustSession: true}
 		w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, v)
 		no := false
-		v.TrustDirectory, v.Confirmed = false, &no
+		v.TrustSession, v.Confirmed = false, &no
 		fb.results <- nil
 		w.call(proto.MethodSessionDialog, v, nil)
 		a := fb.takeAnswer(t, id)
@@ -62,77 +64,160 @@ func TestDirectoryTrustRequiresDriverOptIn(t *testing.T) {
 	}
 }
 
-func TestScopedDirectoryTrustIsolatedWithinSingleDaemon(t *testing.T) {
+func TestTieredTrustAndSessionIsolationWithinSingleDaemon(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	legacy := newDialogBackendKind("legacy", "codex")
-	scoped := &scopedTrustDialogBackend{dialogBackend: newDialogBackend("scoped", "agy"), scope: "agy"}
+	child := filepath.Join(root, "child")
+	require.NoError(t, os.Mkdir(child, 0o700))
+	codexFB := newDialogBackendKind("cx", "codex")
+	agyFB := newDialogBackendKind("ag", "agy")
 	cfg := routeWireConfig(t, root,
-		driver.Instance{ID: "legacy", Kind: "codex", Driver: legacy, Health: driver.Ready},
-		driver.Instance{ID: "scoped", Kind: "agy", Driver: scoped, Health: driver.Ready},
+		driver.Instance{ID: "cx", Kind: "codex", Driver: codexFB, Health: driver.Ready},
+		driver.Instance{ID: "ag", Kind: "agy", Driver: agyFB, Health: driver.Ready},
 	)
+	cfgPath := filepath.Join(cfg.StateDir, proto.DaemonConfigFile)
 	f, _ := recoveryDaemon(t, cfg)
 	w := recoveryPeer(t, f)
 
 	preview := callResult[proto.ModelsPreviewResult](w, "models.preview", proto.ModelsPreviewParams{Cwd: root})
-	var legacyRoute, scopedRoute string
+	var cxRoute, agRoute string
 	for _, r := range preview.Routes {
 		switch r.BackendID {
-		case "legacy":
-			legacyRoute = r.RouteID
-		case "scoped":
-			scopedRoute = r.RouteID
+		case "cx":
+			cxRoute = r.RouteID
+		case "ag":
+			agRoute = r.RouteID
 		}
 	}
-	require.That(t, legacyRoute != "" && scopedRoute != "", preview.Routes)
+	require.That(t, cxRoute != "" && agRoute != "", preview.Routes)
 
-	openSess := func(routeID, id string, fb *dialogBackend) (string, *dialogWriter) {
-		o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: root, CreationID: id, RouteID: routeID})
+	openSess := func(routeID, cwd, id string, fb *dialogBackend) (string, *dialogWriter) {
+		o := callResult[proto.SessionOpened](w, "session.new", proto.SessionNewParams{Cwd: cwd, RouteID: routeID})
 		w.snapshot(o.Session.Session)
 		return o.Session.Session, <-fb.opened
 	}
-	hLegacy, wLegacy := openSess(legacyRoute, "leg-1", legacy.dialogBackend)
-	hScoped1, wScoped1 := openSess(scopedRoute, "scp-1", scoped.dialogBackend)
-	hScoped2, wScoped2 := openSess(scopedRoute, "scp-2", scoped.dialogBackend)
+	hCx, wCx := openSess(cxRoute, root, "cx-1", codexFB.dialogBackend)
+	hAg1, wAg1 := openSess(agRoute, root, "ag-1", agyFB.dialogBackend)
+	hAg2, wAg2 := openSess(agRoute, root, "ag-2", agyFB.dialogBackend)
+	hAgChild, wAgChild := openSess(agRoute, child, "ag-child", agyFB.dialogBackend)
 
 	emit := func(fb *dialogBackend, wr *dialogWriter, id string) {
 		d := driver.Dialog{ID: id, Title: id, Method: "confirm", ApprovalType: "commandExecution", CanApproveOnce: true}
 		require.NoError(t, fb.Emit(wr.Binding, driver.Event{Kind: driver.ApprovalRequested, TurnID: "t1", ItemID: id, Dialog: &d}))
 	}
-	emit(legacy.dialogBackend, wLegacy, "d-leg")
-	emit(scoped.dialogBackend, wScoped1, "d-scp-1")
-	emit(scoped.dialogBackend, wScoped2, "d-scp-2")
+	approveManual := func(fb *dialogBackend, h, id string, ok bool) {
+		t.Helper()
+		d := w.singleRouteDialog(h, 2*time.Second)
+		require.That(t, d.Title == id && d.TrustSession, d)
+		fb.results <- nil
+		w.call(proto.MethodSessionDialog, proto.DialogResponse{
+			Session: h, Dialog: d.ID, BindingEpoch: &d.BindingEpoch, Confirmed: &ok,
+		}, nil)
+		a := fb.takeAnswer(t, id, id)
+		require.That(t, a.ID == id && !a.ApproveOnce && a.Confirmed != nil && *a.Confirmed == ok, a)
+	}
+	expectAuto := func(fb *dialogBackend, id string) {
+		t.Helper()
+		a := fb.takeAnswer(t, "expected auto-approval", id)
+		require.That(t, a.ID == id && a.ApproveOnce, a)
+		fb.results <- nil
+	}
 
-	dLeg := w.singleRouteDialog(hLegacy, 2*time.Second)
-	dScp1 := w.singleRouteDialog(hScoped1, 2*time.Second)
-	dScp2 := w.singleRouteDialog(hScoped2, 2*time.Second)
-	require.That(t, dLeg.TrustDirectory == root && dScp1.TrustDirectory == root && dScp2.TrustDirectory == root, dLeg, dScp1, dScp2)
+	// 1. Session trust on ag-1 auto-approves ag-1's pending + future requests ONLY,
+	//    never ag-2 (same backend & cwd) and never cx-1 (same cwd), and does not write mogud.json.
+	emit(codexFB.dialogBackend, wCx, "s1-cx")
+	emit(agyFB.dialogBackend, wAg1, "s1-ag1-a")
+	emit(agyFB.dialogBackend, wAg1, "s1-ag1-b")
+	emit(agyFB.dialogBackend, wAg2, "s1-ag2")
+	ag1Pair := w.until(hAg1, 2*time.Second, func(s proto.Snapshot) bool { return len(s.Meta.Dialogs) == 2 }).Meta.Dialogs
+	require.That(t, ag1Pair[0].TrustSession && ag1Pair[1].TrustSession, ag1Pair)
+	dCx := w.singleRouteDialog(hCx, 2*time.Second)
+	dAg2 := w.singleRouteDialog(hAg2, 2*time.Second)
+	require.That(t, dCx.TrustSession && dAg2.TrustSession, dCx, dAg2)
 
-	// Granting trust on scoped session #1 must auto-approve pending scoped session #2
-	// in the same cwd, and MUST NOT auto-approve the pending legacy session in the same cwd!
 	reqID := w.send("session.dialog", proto.DialogResponse{
-		Session: hScoped1, Dialog: dScp1.ID, BindingEpoch: &dScp1.BindingEpoch, TrustDirectory: true,
+		Session: hAg1, Dialog: ag1Pair[0].ID, BindingEpoch: &ag1Pair[0].BindingEpoch, TrustSession: true,
 	})
-	a1 := scoped.takeAnswer(t, "scoped #1 grant", "d-scp-1")
-	require.That(t, a1.ID == "d-scp-1" && a1.ApproveOnce, a1)
-	scoped.results <- nil
-	require.That(t, w.wait(reqID, nil) == nil, "scoped trust grant failed")
-
-	a2 := scoped.takeAnswer(t, "scoped #2 pending auto-approved", "d-scp-2")
-	require.That(t, a2.ID == "d-scp-2" && a2.ApproveOnce, a2)
-	scoped.results <- nil
-
-	// Legacy session must NOT have received any automatic answer!
+	expectAuto(agyFB.dialogBackend, "s1-ag1-a")
+	require.That(t, w.wait(reqID, nil) == nil, "session trust grant failed")
+	expectAuto(agyFB.dialogBackend, "s1-ag1-b")
+	// Future request on ag-1 also auto-approves.
+	emit(agyFB.dialogBackend, wAg1, "s1-ag1-c")
+	expectAuto(agyFB.dialogBackend, "s1-ag1-c")
+	// Neither ag-2 nor cx-1 received an automatic answer.
 	select {
-	case a := <-legacy.answers:
-		t.Fatalf("legacy backend received unexpected cross-scope approval: %+v", a)
+	case a := <-agyFB.answers:
+		t.Fatalf("ag-2 received unexpected session-trust approval: %+v", a)
+	case a := <-codexFB.answers:
+		t.Fatalf("cx-1 received unexpected session-trust approval: %+v", a)
 	case <-time.After(150 * time.Millisecond):
 	}
-	no := false
-	legacy.results <- nil
-	w.call("session.dialog", proto.DialogResponse{
-		Session: hLegacy, Dialog: dLeg.ID, BindingEpoch: &dLeg.BindingEpoch, Confirmed: &no,
-	}, nil)
-	aLeg := legacy.takeAnswer(t, "legacy manual decline", "d-leg")
-	require.That(t, aLeg.ID == "d-leg" && !aLeg.ApproveOnce && aLeg.Confirmed != nil && !*aLeg.Confirmed, aLeg)
+	_, statErr := os.Stat(cfgPath)
+	require.That(t, os.IsNotExist(statErr), "session trust must not write mogud.json", statErr)
+	approveManual(agyFB.dialogBackend, hAg2, "s1-ag2", false)
+	approveManual(codexFB.dialogBackend, hCx, "s1-cx", false)
+
+	// 2. Global trustAll: true has highest precedence: overrides backendTrust.*.trustAll: false
+	//    across ALL opted-in backends and ALL directories (including child).
+	writeJSON(t, cfgPath, map[string]any{
+		"trustAll":           true,
+		"trustedDirectories": []string{},
+		"backendTrust": map[string]any{
+			"codex": map[string]any{"trustAll": false, "trustedDirectories": []string{}},
+			"agy":   map[string]any{"trustAll": false, "trustedDirectories": []string{}},
+		},
+	})
+	emit(codexFB.dialogBackend, wCx, "g-cx")
+	expectAuto(codexFB.dialogBackend, "g-cx")
+	emit(agyFB.dialogBackend, wAg2, "g-ag2")
+	expectAuto(agyFB.dialogBackend, "g-ag2")
+	emit(agyFB.dialogBackend, wAgChild, "g-ag-child")
+	expectAuto(agyFB.dialogBackend, "g-ag-child")
+
+	// 3. Global trustedDirectories covers ALL opted-in backends on exact cwd, never child.
+	writeJSON(t, cfgPath, map[string]any{
+		"trustAll":           false,
+		"trustedDirectories": []string{root},
+		"backendTrust": map[string]any{
+			"codex": map[string]any{"trustAll": false},
+			"agy":   map[string]any{"trustAll": false},
+		},
+	})
+	emit(codexFB.dialogBackend, wCx, "gdir-cx")
+	expectAuto(codexFB.dialogBackend, "gdir-cx")
+	emit(agyFB.dialogBackend, wAg2, "gdir-ag2")
+	expectAuto(agyFB.dialogBackend, "gdir-ag2")
+	emit(agyFB.dialogBackend, wAgChild, "gdir-ag-child")
+	approveManual(agyFB.dialogBackend, hAgChild, "gdir-ag-child", false)
+
+	// 4. Backend-level backendTrust.agy.trustAll covers agy (including child), NOT codex.
+	writeJSON(t, cfgPath, map[string]any{
+		"trustAll":           false,
+		"trustedDirectories": []string{},
+		"backendTrust": map[string]any{
+			"codex": map[string]any{"trustAll": false, "trustedDirectories": []string{}},
+			"agy":   map[string]any{"trustAll": true, "trustedDirectories": []string{}},
+		},
+	})
+	emit(agyFB.dialogBackend, wAgChild, "b-ag-child")
+	expectAuto(agyFB.dialogBackend, "b-ag-child")
+	emit(codexFB.dialogBackend, wCx, "b-cx-manual")
+	approveManual(codexFB.dialogBackend, hCx, "b-cx-manual", false)
+
+	// 5. Backend-level backendTrust.codex.trustAll covers codex, NOT agy (ag-2 stays manual,
+	//    while ag-1 still keeps its in-memory session trust!).
+	writeJSON(t, cfgPath, map[string]any{
+		"trustAll":           false,
+		"trustedDirectories": []string{},
+		"backendTrust": map[string]any{
+			"codex": map[string]any{"trustAll": true, "trustedDirectories": []string{}},
+			"agy":   map[string]any{"trustAll": false, "trustedDirectories": []string{}},
+		},
+	})
+	emit(codexFB.dialogBackend, wCx, "b-cx-auto")
+	expectAuto(codexFB.dialogBackend, "b-cx-auto")
+	emit(agyFB.dialogBackend, wAg2, "b-ag2-manual")
+	approveManual(agyFB.dialogBackend, hAg2, "b-ag2-manual", false)
+	emit(agyFB.dialogBackend, wAg1, "b-ag1-session")
+	expectAuto(agyFB.dialogBackend, "b-ag1-session")
 }

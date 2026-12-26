@@ -56,7 +56,7 @@ func TestIndexVersionMismatch(t *testing.T) {
 				require.NoError(t, s.db.QueryRow(`SELECT sql FROM sqlite_schema WHERE name='sessions'`).Scan(&ddl))
 				_, err := s.db.Exec(`PRAGMA foreign_keys=OFF; DROP TABLE sessions; ` + ddl + `; PRAGMA foreign_keys=ON`)
 				require.NoError(t, err)
-				_, err = s.BeginClientCreate(ctx, Intent{OperationID: "create", Instance: "one", Kind: "pi", Namespace: "n", CWD: "/project"}, []byte("request"))
+				_, err = s.BeginCreate(ctx, Intent{OperationID: "create", Instance: "one", Kind: "pi", Namespace: "n", CWD: "/project"})
 				require.NoError(t, err)
 			case "alias_hidden":
 				m := native("n", "a", "/project")

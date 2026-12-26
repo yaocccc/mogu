@@ -25,7 +25,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	w := recoveryPeer(t, f)
 	pv := callResult[proto.ModelsPreviewResult](w, "models.preview", map[string]string{"cwd": f.root})
 	routes := map[string]string{"pi": routeIDFor(pv, "pi", "fixture-model"), "other": routeIDFor(pv, "other", "fixture-model")}
-	opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"creationId": "initial", "cwd": f.root, "routeId": routes["pi"]})
+	opened := callResult[proto.SessionOpened](w, "session.new", map[string]string{"cwd": f.root, "routeId": routes["pi"]})
 	handle := opened.Session.Session
 	w.snapshot(handle)
 	params := func(op, route, body string) map[string]any {
@@ -44,8 +44,18 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	idx, err := catalog.Open(f.root+"/state", backend.IndexFormat())
 	require.NoError(t, err)
 	defer idx.Close()
-	m, err := idx.NativeRef(ctx, meta.LogicalID)
-	require.NoError(t, err)
+	waitNative := func(id string) catalog.NativeRef {
+		t.Helper()
+		var ref catalog.NativeRef
+		waitFor(t, 5*time.Second, "native binding for "+id, func() bool {
+			var err error
+			ref, err = idx.NativeRef(ctx, id)
+			require.NoError(t, err)
+			return ref != (catalog.NativeRef{})
+		})
+		return ref
+	}
+	m := waitNative(meta.LogicalID)
 	history, err := src.ReadHistory(ctx, m.Key, driver.Span{})
 	require.NoError(t, err)
 	// Simulate the native writer recording a name, not a local Mogu alias.
@@ -66,7 +76,7 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 		!strings.Contains(draft.Text, pw) && strings.Count(draft.Text, "[redacted]") == 4 &&
 		strings.Contains(draft.Text, ordinary), draft)
 	next := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "handoff-other", Cwd: draft.Cwd, RouteID: routes["other"],
+		Cwd: draft.Cwd, RouteID: routes["other"],
 	}).Session
 	w.snapshot(next.Session)
 	req := proto.SubmitParams{
@@ -77,8 +87,8 @@ func TestR5NativeMetadataHandoff(t *testing.T) {
 	require.That(t, op.State == "accepted" && op.LogicalID == next.LogicalID && next.LogicalID != meta.LogicalID, op)
 	poll("first")
 	require.That(t, callResult[proto.OperationStatus](w, proto.MethodSessionSubmit, req) == op, "replay changed receipt")
-	member, err := idx.NativeRef(ctx, next.LogicalID)
-	require.That(t, err == nil && member.Instance == "other" && member.Key != m.Key, err, member)
+	member := waitNative(next.LogicalID)
+	require.That(t, member.Instance == "other" && member.Key != m.Key, member)
 	target, err := dst.ReadHistory(ctx, member.Key, driver.Span{})
 	require.NoError(t, err)
 	require.That(t, len(target.Records) == 2, "duplicate or missing target prompt")

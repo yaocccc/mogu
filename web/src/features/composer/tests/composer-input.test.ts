@@ -36,7 +36,7 @@ describe('composer keys', () => {
     await ta.trigger('keydown', { key: 'Enter' })
     await flush()
     expect(env.sock().methods().filter(m => m === Methods.ModelsPreview)).toHaveLength(1)
-    expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: firstRoute.routeId, creationId: expect.any(String) })
+    expect(env.pending(Methods.SessionNew)?.params).toMatchObject({ routeId: firstRoute.routeId })
   })
 
   it('keeps a separate draft per session, and one New session per daemon', async () => {

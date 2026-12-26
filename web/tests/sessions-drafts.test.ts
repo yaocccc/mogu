@@ -71,7 +71,6 @@ it('shares one in-memory draft across projects and resets checkout on project sw
   expect(await sent).toBe(false)
   expect(pending(Methods.SessionNew)).toBeUndefined()
   expect(pending(Methods.SessionSubmit)).toBeUndefined()
-  expect(draft.creationId).toBeUndefined()
   expect(draft.receipt).toBeUndefined()
   expect(draft).toMatchObject({ draft: 'plan', cwd: '/tree' })
   expect(sessions.setDraftWorktree(draft, '/p')).toBe(true)
@@ -81,7 +80,7 @@ it('shares one in-memory draft across projects and resets checkout on project sw
 it('does not retarget pending or identified worktree drafts', async () => {
   const { sessions } = await bootTestPage()
   const locked: Partial<Tab>[] = [
-    { pending: 'pending' }, { sending: true }, { creationId: 'creating' },
+    { pending: 'pending' }, { sending: true }, { isolated: true },
     { receipt: { operationId: 'o', logicalId: '', state: 'creating' } },
     { session: 'handle' }, { file: '/file' }, { logicalId: 'L' },
   ]
@@ -138,13 +137,9 @@ it('never retargets in-flight creation or overwrites the next project’s edits 
   expect(sessions.newDraft()).toBe(next)
   expect(next).toMatchObject({ cwd: '/next', draft: 'newer' })
   const status = await mountRouteStatus(next)
-  expect(status.text()).toContain('Review earlier creation')
-  await status.get('button').trigger('click')
-  expect(sessions.activeTab.value).toBe(first)
+  expect(status.text()).toBe('')
   await status.setProps({ tab: first })
-  await status.get('button').trigger('click')
-  expect(sessions.activeTab.value).toBe(next)
-  expect(next).toMatchObject({ cwd: '/next', draft: 'newer' })
+  expect(status.text()).toBe('')
   expect(sock().methods()).not.toContain(Methods.SessionSubmit)
   status.unmount()
 })
@@ -264,7 +259,7 @@ describe('native handoff', () => {
     expect(ui.ui.toasts.at(-1)?.text).toMatch(/\/handoff/)
   })
 
-  it('fills the single New session draft in place without creationId, RouteStatus clutter, or touching the source', async () => {
+  it('fills the single New session draft in place without RouteStatus clutter or touching the source', async () => {
     const { store, tab, sock } = await ready()
     const { composer, installComposerState, updateImages } = await import('@/features/composer/state')
     installComposerState()
@@ -284,7 +279,6 @@ describe('native handoff', () => {
     expect(drafted).toBe(fresh)
     expect(store.activeTab.value).toBe(fresh)
     expect(store.isDraft(drafted)).toBe(true)
-    expect(drafted.creationId).toBeUndefined()
     expect(drafted.draft).toBe(handoffText)
     expect(composer.attachments[drafted.id] ?? []).toEqual([])
     expect(drafted.staged).toEqual({})
@@ -297,8 +291,7 @@ describe('native handoff', () => {
 
     // RouteStatus must show neither "Start a separate blank session" nor "Open handoff draft".
     const draftStatus = await mountRouteStatus(drafted)
-    expect(draftStatus.text()).not.toContain('Start a separate blank session')
-    expect(draftStatus.text()).not.toContain('Open handoff draft')
+    expect(draftStatus.text()).toBe('')
     draftStatus.unmount()
 
     store.activate(tab.id)
@@ -312,41 +305,6 @@ describe('native handoff', () => {
     expect(drafted.handoff).toBeUndefined()
     expect(drafted.handoffBackend).toBeUndefined()
     expect(store.hasWorkspaceDraft.value).toBe(false)
-  })
-
-  it('drops empty released creations from storage and cleans up emptied released creations on switch', async () => {
-    const first = await setup()
-    const key = storageKey('daemon', URL, 'views:v3')
-    localStorage.setItem(key, JSON.stringify({
-      v: 3,
-      drafts: {},
-      creations: [
-        { cwd: '/project', id: 'draft-empty', released: true, data: { draft: '', staged: { routeId: target.routeId }, at: 1 } },
-        { cwd: '/project', id: 'real-creation-1', released: true, data: { draft: 'still has text', staged: { routeId: source.routeId }, at: 2 } },
-      ],
-    }))
-    first.connection.disconnect()
-
-    const reloaded = await setup({}, true)
-    expect(reloaded.store.sessions.tabs.filter(t => t.creationId).map(t => t.creationId)).toEqual(['real-creation-1'])
-    const fresh = reloaded.store.newDraft('/project')
-    const status = await mountRouteStatus(fresh)
-    expect(status.text()).toContain('real-creation-1')
-    expect(status.text()).not.toContain('draft-empty')
-
-    const real = reloaded.store.sessions.tabs.find(t => t.creationId === 'real-creation-1')!
-    reloaded.store.activate(real.id)
-    const realStatus = await mountRouteStatus(real)
-    expect(realStatus.text()).toContain('Start a separate blank session')
-    reloaded.store.setDraft(real.id, '')
-    await flush()
-    expect(realStatus.text()).not.toContain('Start a separate blank session')
-    realStatus.unmount()
-    reloaded.store.activate(fresh.id)
-    expect(reloaded.store.sessions.tabs.some(t => t.creationId === 'real-creation-1')).toBe(false)
-    await flush()
-    expect(status.text()).not.toContain('Review earlier creation')
-    status.unmount()
   })
 
   it('never falls back to the saved source model when the handoff target is unavailable', async () => {
@@ -423,12 +381,11 @@ describe('native handoff', () => {
     })
     expect(store.activeTab.value).toBe(tab)
     expect(ui.ui.inputFocus).toBe(focusBefore)
-    expect(drafted.creationId).toBeUndefined()
     expect(drafted.draft).toBe(handoffText)
     expect(tab.logicalId).toBe('A')
   })
 
-  it('preserves handoff target and metadata across a blocked send, session.new refusal, post-create failure, reload, and queuedInput recovery', async () => {
+  it('preserves handoff target and metadata across a blocked send, session.new failure, post-create failure, reload, and queuedInput recovery', async () => {
     const first = await setup({}, true)
     const handoffText = '# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nold\n\n## Current Request\n\ncontinue'
     const drafted = first.store.openHandoffDraft({
@@ -437,61 +394,48 @@ describe('native handoff', () => {
       targetBackend: target.backendId,
     })
 
-    // 1. A missing target must leave the New draft intact with no creationId.
+    // 1. A missing target must leave the New draft intact.
     await declareModels(drafted, [source])
     const blocked = first.store.send(drafted.id, handoffText)
     expect(first.pending(Methods.SessionNew)).toBeUndefined()
     expect(await blocked).toBe(false)
-    expect(drafted.creationId).toBeUndefined()
     expect(drafted.receipt).toBeUndefined()
     expect(drafted.handoffBackend).toBe(target.backendId)
     expect(drafted.handoff).toBe(true)
 
-    // 1b. A pre-write session.new refusal returns to New draft without creationId while preserving handoff metadata.
+    // 1b. A session.new failure returns to New draft while preserving handoff metadata.
     await declareModels(drafted, [source, target])
     const refusedCreate = first.store.send(drafted.id, handoffText)
     // Clearing composer input while session.new is in flight must not wipe handoffBackend.
     first.store.setDraft(drafted.id, '')
     await first.fail(Methods.SessionNew, 'unavailable', 'reconciliation_required')
     expect(await refusedCreate).toBe(false)
-    expect(drafted.creationId).toBeUndefined()
     expect(drafted.handoffBackend).toBe(target.backendId)
     expect(drafted.handoff).toBe(true)
     expect(drafted.draft).toBe(handoffText)
 
-    // 1c. Reloading while session.new is in flight and later getting not_written preserves handoffBackend (no silent fallback to source).
-    const inflightCreate = first.store.send(drafted.id, handoffText)
-    const inflightId = (first.pending(Methods.SessionNew)!.params as { creationId: string }).creationId
-    first.connection.disconnect()
-    expect(await inflightCreate).toBe(false)
-
-    const midReload = await setup({}, true)
-    const restored = midReload.store.sessions.tabs.find(t => t.creationId === inflightId)!
-    expect(restored.handoffBackend).toBe(target.backendId)
-    expect(restored.handoff).toBe(true)
-    await midReload.reply(Methods.OperationsGet, { operationId: inflightId, logicalId: '', state: 'not_written' })
-    expect(restored.receipt).toBeUndefined()
-    expect(restored.creationReleased).toBe(true)
-    expect(restored.handoffBackend).toBe(target.backendId)
-    expect(restored.handoff).toBe(true)
-    expect(restored.draft).toBe(handoffText)
-    await declareModels(restored, [source])
-    expect(await midReload.store.send(restored.id, handoffText)).toBe(false)
-    expect(midReload.pending(Methods.SessionNew)).toBeUndefined()
+    // 1c. An unconfirmed/unknown session.new failure also restores draft and handoffBackend without locking.
+    const failedCreate = first.store.send(drafted.id, handoffText)
+    await first.fail(Methods.SessionNew, 'unavailable', 'creation_unconfirmed')
+    expect(await failedCreate).toBe(false)
+    expect(drafted.receipt).toBeUndefined()
+    expect(drafted.handoffBackend).toBe(target.backendId)
+    expect(drafted.handoff).toBe(true)
+    expect(drafted.draft).toBe(handoffText)
 
     // 2. session.new succeeds, then session.subscribe fails before first submit:
     // logical session draft must persist handoff=true across reload.
-    await declareModels(restored, [source, target])
-    midReload.store.activate(restored.id)
-    const subscribeFails = midReload.store.send(restored.id, handoffText)
-    await midReload.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
-    await midReload.fail(Methods.SessionSubscribe, 'unavailable')
+    await declareModels(drafted, [source, target])
+    first.store.activate(drafted.id)
+    const subscribeFails = first.store.send(drafted.id, handoffText)
+    await first.reply(Methods.SessionNew, { session: { session: 'H2', logicalId: 'B', cwd: '/project' } })
+    await first.fail(Methods.SessionSubscribe, 'unavailable')
     expect(await subscribeFails).toBe(false)
-    expect(restored.logicalId).toBe('B')
-    expect(restored.draft).toBe(handoffText)
-    expect(restored.handoff).toBe(true)
-    expect(restored.handoffBackend).toBeUndefined()
-    midReload.connection.disconnect()
+    expect(drafted.logicalId).toBe('B')
+    expect(drafted.draft).toBe(handoffText)
+    expect(drafted.handoff).toBe(true)
+    expect(drafted.handoffBackend).toBeUndefined()
+    first.connection.disconnect()
 
     const afterReload = await setup({}, true)
     const reopened = afterReload.store.openSession({ logicalId: 'B', cwd: '/project' })!

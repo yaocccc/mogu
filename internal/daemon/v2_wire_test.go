@@ -28,7 +28,7 @@ func TestV2BaselineWire(t *testing.T) {
 	preview := callResult[proto.ModelsPreviewResult](w, proto.MethodModelsPreview, proto.ModelsPreviewParams{Cwd: f.root})
 	require.That(t, len(preview.Routes) > 0, "missing routes before client.enableFeatures")
 	w.fails(proto.CodeBadRequest, proto.MethodSessionNew, proto.SessionNewParams{Cwd: f.root})
-	w.call(proto.MethodSessionNew, proto.SessionNewParams{RouteID: preview.Routes[0].RouteID, CreationID: "v2-draft", Cwd: f.root}, nil)
+	w.call(proto.MethodSessionNew, proto.SessionNewParams{RouteID: preview.Routes[0].RouteID, Cwd: f.root}, nil)
 	for _, method := range []string{"session.prompt", "session.setModel", "session.setThinking", "session.thinkingLevels", "plugins.setUsageSource"} {
 		w.fails(proto.CodeUnknownMethod, method, nil)
 	}

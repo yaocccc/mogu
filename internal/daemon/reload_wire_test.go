@@ -121,7 +121,7 @@ func TestDaemonReloadHandoff(t *testing.T) {
 	t.Parallel()
 	cwd, src, dst, f, w, routes := explicitHandoffFakes(t, []string{"original task"}, nil)
 	opened := callResult[proto.SessionOpened](w, proto.MethodSessionNew, proto.SessionNewParams{
-		CreationID: "reload-handoff-src", Cwd: cwd, RouteID: routes["src-1"],
+		Cwd: cwd, RouteID: routes["src-1"],
 	})
 	h := opened.Session.Session
 	w.snapshot(h)
