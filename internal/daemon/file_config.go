@@ -34,9 +34,10 @@ func (d *configDuration) UnmarshalText(data []byte) error {
 	return nil
 }
 
-// BackendTrustConfig holds per-backend directory-trust settings under
-// mogud.json's backendTrust[<scope>]. Scoped backends never inherit top-level
-// trustAll / trustedDirectories.
+// BackendTrustConfig holds per-backend approval-trust settings under
+// mogud.json's backendTrust[<scope>]. Top-level trustAll and trustedDirectories
+// apply globally with highest precedence across all opted-in backends, followed
+// by backendTrust[<scope>].
 type BackendTrustConfig struct {
 	TrustAll           bool     `json:"trustAll,omitempty"`
 	TrustedDirectories []string `json:"trustedDirectories,omitempty"`

@@ -2,7 +2,6 @@
 import { computed, nextTick, reactive, ref } from 'vue'
 import { useDialog, type DialogProps, type Reply } from './answers'
 import { t } from '@/lib/i18n'
-import { baseName } from '@/lib/format'
 import { listStep } from '@/ui/keys'
 import { Button, Icon } from '@/ui'
 import DialogCard from './DialogCard.vue'
@@ -37,16 +36,8 @@ const shown = computed(() => {
 
 const submit = () => reply({ value: draft.value })
 /** Offered by the daemon for supported approvals only; never a shortcut or the default. */
-const trustDirectory = computed(() => {
-  const path = props.dialog.trustDirectory
-  return typeof path === 'string' && (method.value === 'confirm' || method.value === 'select') ? path : ''
-})
-const trustName = computed(() => {
-  const path = trustDirectory.value
-  // On Unix a backslash is part of the directory name.
-  return path.startsWith('/') ? path.slice(path.lastIndexOf('/') + 1) || path : baseName(path)
-})
-const trust = () => reply({ trustDirectory: true })
+const trustSession = computed(() => props.dialog.trustSession === true && (method.value === 'confirm' || method.value === 'select'))
+const trust = () => reply({ trustSession: true })
 function choose(i: number) {
   const o = shown.value[i]
   if (o) reply({ value: o.label })
@@ -126,9 +117,8 @@ function takeFocus() {
       </div>
     </template>
 
-    <p v-if="trustDirectory" class="mt-3 text-meta text-dim" data-testid="dialog-trust-note">
-      <bdi class="block whitespace-pre-wrap break-all">{{ trustDirectory }}</bdi>
-      {{ t('Permanently auto-approve pending and future supported commands, network access, file changes and permissions across all instances of this backend type with this exact working directory. Actions can affect other paths.', '永久自动批准此类后端所有实例下工作目录完全相同的会话中待处理及后续受支持的命令、联网、文件修改及权限请求。操作可影响目录之外。') }}
+    <p v-if="trustSession" class="mt-3 text-meta text-dim" data-testid="dialog-trust-note">
+      {{ t('Session only: auto-approve pending and future supported commands, network access, file changes and permissions in this session until the daemon restarts (not saved to disk). Actions can affect other paths.', '仅当前会话：自动批准此会话中待处理及后续受支持的命令、联网、文件修改及权限请求，直至 daemon 重启（不写入磁盘）。操作可影响目录之外。') }}
     </p>
 
     <input
@@ -154,8 +144,8 @@ function takeFocus() {
 
     <template #footer>
       <span v-if="!dialog.timeoutMs" class="mr-auto hidden min-w-0 truncate text-meta text-dim sm:inline">{{ t('You can answer later; the session waits.', '可以稍后回答，会话会一直等待。') }}</span>
-      <Button v-if="trustDirectory" variant="danger" class="min-w-0 max-w-full" :title="trustDirectory" data-testid="dialog-trust" @click="trust">
-        <span class="truncate">{{ t('Trust (', '信任(') }}<bdi>{{ trustName }}</bdi>)</span>
+      <Button v-if="trustSession" variant="danger" class="min-w-0 max-w-full" data-testid="dialog-trust" @click="trust">
+        <span class="truncate">{{ t('Trust this session', '信任此会话') }}</span>
       </Button>
       <template v-if="method === 'confirm'">
         <Button data-testid="dialog-no" @click="reply({ confirmed: false })">{{ t('No', '否') }}</Button>

@@ -88,6 +88,10 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
   "minIdleDuration": "1h",
   "trustedDirectories": [],
   "backendTrust": {
+    "codex": {
+      "trustAll": false,
+      "trustedDirectories": []
+    },
     "agy": {
       "trustAll": false,
       "trustedDirectories": []
@@ -98,17 +102,17 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 - `listen`：数组或单个逗号分隔字符串（规则同 `--listen`）。
 - `publicUrl`、`webUrl`：`mogud --pair --public-url` 与 `--web-url` 的默认值。
-- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `❯`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本与图片多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（通过独立的 `backendTrust.agy` 按需开启目录信任，自动放行时仍仅回传原生一次性 `allow_once`，绝不继承顶层 Codex 信任）、主动中止、FIFO 排队、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；`steer`、`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
+- `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `❯`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本与图片多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（接入全局 `trustAll`/`trustedDirectories`、后端级 `backendTrust.agy` 分级自动放行及内存级会话信任，自动放行时仍仅回传原生一次性 `allow_once`）、主动中止、FIFO 排队、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；`steer`、`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
 - `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；Antigravity CLI 还会检查原生 SQLite `not_fully_idle` 状态；原生协议不可见的脱离后台任务仍可能被中断）。
 - `handoff.maxBytes`：显式 `session.handoff` 草稿复制历史的字节上限（默认 32 KiB；整数 `1`–`16777216`；受传输帧上限进一步约束）。
 - `planUsage`：布尔值，控制 daemon 级[套餐额度](#套餐额度与账号)跟踪（默认 `false`）。
 - `plugins`：最多 16 个区分大小写且不重复的 Lua 插件 ID，匹配 `[a-z][a-zA-Z0-9_-]{0,31}`（无效时拒绝启动；见 [Lua 插件](plugins.zh-CN.md)）。Telegram 通知由 `tgNotify` 插件经 `plugins/config.json` 配置（见[通知](notifications.zh-CN.md)）；`mogud.json` 不含 `notify` 键。
 - `pluginHttpProxy`：可选代理地址（`http`、`https`、`socks5` 或 `socks5h`，须带主机与端口，不支持凭据、路径或查询；无效值阻止启动）。默认不设置——插件的 `mogu.http.post` 直连并忽略环境代理变量。**设置后地址检查保证会改变：**`mogud` 只连代理（可位于回环或私网），由代理解析主机名并拨号目的地，因此 `mogud` 不再校验解析/拨号 IP 是否为公网。不变的是：URL 仍须为 `https://`，仍拒绝字面 `localhost` 或非公网 IP，仍校验目的主机 TLS 证书，主机名须为 ASCII（国际化域名写 `xn--`），超时、队列及不重试/不重定向限制照旧。仅转发隧道的代理可见主机与端口；使用本机信任 CA 解密 TLS 的代理可读取路径与正文。请只填可信代理并按需在代理侧限制目的地。仅作用于插件 HTTP（套餐额度仍直连）；修改需重启，设置期间启动会打印提示。
-- `trustedDirectories`：daemon 主机上的精确规范绝对路径（不含子目录或符号链接别名），由「信任(mogu)」在 Codex 审批成功后追加；在工作目录完全相同时由所有 Codex 实例共享（含其他 Codex 实例上已处于等待状态的审批）。仅作用于 Codex，绝不被 Antigravity CLI 或 Pi 继承。
-- `trustAll`（默认 `false`）：设为 `true` 时**自动批准所有目录、所有 Codex 实例、所有客户端的受支持 Codex 审批**，即使目录列表为空。仅作用于 Codex；不自动回答普通提问，也不作用于 Pi 或 Antigravity CLI。
-- `backendTrust`：可选的按后端类型隔离信任映射（例如 `backendTrust.agy`），每个作用域各自包含独立的 `trustAll`（默认 `false`）与 `trustedDirectories`（默认 `[]`）。Antigravity CLI 默认保持手动审批，**仅**读写 `backendTrust.agy`：已有顶层 Codex 的 `trustedDirectories`/`trustAll` 不会扩展到 Antigravity CLI，关闭 `backendTrust.agy` 也不影响 Codex。同一后端类型的多个实例在工作目录完全相同时共享该作用域授权（包括其他实例上已处于等待状态的审批）。在同一作用域内，全局 `trustAll: true` 优先于目录列表（即使 `trustedDirectories` 为空仍放行）；两项设置覆盖受支持的命令、联网、文件修改和权限请求（始终仅发送一次性原生批准，不持久化原生 `allow_always` 规则），目录仅筛选匹配的会话，**不限制操作影响范围**。两者均不自动回答普通提问或歧义权限请求。
+- `trustAll`（默认 `false`）：**全局最高优先级开关**。设为 `true` 时**自动批准所有目录、所有支持审批信任的后端（Codex 与 Antigravity CLI）、所有客户端的受支持请求**，优先于各后端的 `backendTrust.<kind>.trustAll: false` 与空目录列表。绝不自动回答普通提问、Codex MCP `ask_question`、多 `allow_once` 歧义请求，也不作用于 Pi。
+- `trustedDirectories`（默认 `[]`）：**全局**精确规范绝对路径列表（不含子目录或符号链接别名），在 `mogud.json` 中手动配置。在全局 `trustAll` 之后求值，对所有支持审批信任的后端（Codex 与 Antigravity CLI）中工作目录完全匹配的会话生效。
+- `backendTrust`：可选的按后端类型配置映射（例如 `backendTrust.codex`、`backendTrust.agy`），每个作用域各自包含独立的 `trustAll`（默认 `false`）与 `trustedDirectories`（默认 `[]`）。当全局层未命中时按后端类型求值，**仅**作用于该后端类型（其他后端类型互不继承）。在同一后端作用域内，`trustAll: true` 优先于空的 `trustedDirectories` 列表。所有审批信任设置覆盖受支持的命令、联网、文件修改和权限请求（始终仅发送一次性原生批准，不持久化原生 `allow_always` 规则），目录仅筛选匹配的会话，**不限制操作影响范围**。均不自动回答普通提问或歧义权限请求。
 
-**热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories`、`trustAll` 与 `backendTrust` 在每次新的受支持审批时重新读取（立即对活跃写者生效且无需重启 `mogud`；要彻底恢复某目录的手动审批，须同时从对应后端作用域的 `trustedDirectories` 移除该路径**并**确认其 `trustAll` 为 `false` 或已省略；撤销不收回已提交答复或原生 Codex 授权）。其余键（`listen`、`backends`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
+**热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories`、`trustAll` 与 `backendTrust` 在每次新的受支持审批时重新读取（立即对活跃写者生效且无需重启 `mogud`；要恢复某目录的手动审批，须确认全局顶层 `trustAll`/`trustedDirectories` 以及该后端的 `backendTrust.<kind>` 均未命中；撤销配置不收回已提交答复、原生授权或已生效的内存级会话信任）。其余键（`listen`、`backends`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
 
 #### 多实例短标识与 SVG 资源归属
 
@@ -265,7 +269,7 @@ TUI 客户端还会读取 `EDITOR`/`VISUAL`（外部编辑器打开文件/链接
 - **Mogu 不是沙箱。** 已认证客户端能以 daemon 用户权限运行已启用 agent 及其工具（读写文件、执行命令）。只配对可信设备，遗失及时撤销。
 - **按私钥保护凭据哈希。** `paired-devices.json` 中的哈希也用于向设备证明 `mogud` 身份，泄露后攻击者可冒充 daemon 窃取设备凭据。token 与凭据绝不进入日志、报错或 `--help`。
 - **无跨进程会话锁。** `daemon.lock` 只防两个 daemon 共用同一状态目录；切勿用其他 daemon 或独立原生 CLI 并发写同一会话。
-- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v9`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":9,"auth":2}`。
+- **网络接口。** `mogud` 无内置 TLS，跨不可信网络请用 HTTPS/WSS 反向代理或 SSH 隧道。TCP [传输加密](protocol.zh-CN.md#传输加密)：`GET /ws` 须按序仅提供 `mogu.noise.v1, mogu.rpc.v10`，`GET /pair` 仅提供 `mogu.noise.v1`，两者均选中 `mogu.noise.v1`。在 `Authorization`、子协议或查询参数中携带凭据会被拒（HTTP 401）。`/ws` 只接受加密通道内验明身份的已配对设备（不接受本机 token）；未知设备收到未经认证的关闭码 `4401`，绝不可据此删除凭据。`GET /healthz` 无需认证，返回 `{"ok":true,"protocol":10,"auth":2}`。
 
 ## 套餐额度与账号
 

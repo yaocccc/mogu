@@ -1,8 +1,6 @@
 package daemon
 
 import (
-	"errors"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,11 +13,11 @@ import (
 
 // Rules name exact paths, not subtrees. Never use the command's cwd or
 // resolve a client-provided target. Pin the live writer's directory as well:
-// a replacement or retargeted symlink must not inherit a pending offer.
+// a replacement or retargeted symlink must not inherit a directory grant.
 type trustDirectory struct {
 	path  string
 	info  os.FileInfo
-	scope string // empty = top-level trustedDirectories/trustAll; non-empty = backendTrust[scope]
+	scope string // backend kind scope under backendTrust[scope]
 }
 
 var trustScopeID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
@@ -31,34 +29,32 @@ func validTrustPath(path string) bool {
 		!strings.ContainsFunc(path, unicode.IsControl)
 }
 
-// Directory trust is a separate opt-in, not implied by approval support.
-// Pass the registered driver so a wrapper cannot inherit it by embedding.
-type directoryTrustDriver interface {
-	SupportsDirectoryTrust(owner driver.Driver) bool
-}
-
-// scopedDirectoryTrustDriver isolates a backend's trust entries under
-// mogud.json's backendTrust[<scope>] instead of sharing top-level
-// trustedDirectories / trustAll. Pass the registered driver so a wrapper
-// cannot inherit or alter the scope by embedding.
+// scopedDirectoryTrustDriver opts a registered backend into Mogu approval
+// trust under mogud.json's global trustAll/trustedDirectories (highest
+// precedence), backendTrust[<scope>], and in-memory per-session trust.
+// Pass the registered driver so a wrapper cannot inherit or alter the scope
+// by embedding.
 type scopedDirectoryTrustDriver interface {
 	DirectoryTrustScope(owner driver.Driver) string
 }
 
 func (s *Server) directoryTrustScope(instanceID string) (string, bool) {
+	if s == nil || s.backends == nil {
+		return "", false
+	}
 	i, ok := s.backends.Lookup(instanceID)
 	if !ok || i.Driver == nil {
 		return "", false
 	}
-	if d, ok := i.Driver.(scopedDirectoryTrustDriver); ok {
-		scope := d.DirectoryTrustScope(i.Driver)
-		if scope == "" || scope != i.Kind || !validTrustScope(scope) {
-			return "", false
-		}
-		return scope, true
+	d, ok := i.Driver.(scopedDirectoryTrustDriver)
+	if !ok {
+		return "", false
 	}
-	d, ok := i.Driver.(directoryTrustDriver)
-	return "", ok && d.SupportsDirectoryTrust(i.Driver)
+	scope := d.DirectoryTrustScope(i.Driver)
+	if scope == "" || scope != i.Kind || !validTrustScope(scope) {
+		return "", false
+	}
+	return scope, true
 }
 
 // Capture before opening the native process, then recheck on attachment.
@@ -97,64 +93,29 @@ func (d trustDirectory) trusted(stateDir string) bool {
 	return d.trustedFor(stateDir, d.scope)
 }
 
+// Precedence:
+//  1. Global trustAll (highest; covers every opted-in backend even without a pinned cwd)
+//  2. Global trustedDirectories (exact canonical cwd; covers every opted-in backend)
+//  3. Backend-level backendTrust[scope].trustAll (even without a pinned cwd)
+//  4. Backend-level backendTrust[scope].trustedDirectories (exact canonical cwd)
 func (d trustDirectory) trustedFor(stateDir, scope string) bool {
-	if stateDir == "" {
+	if stateDir == "" || !validTrustScope(scope) {
 		return false
 	}
 	cfg, err := LoadConfig(stateDir)
 	if err != nil {
 		return false
 	}
-	trustAll, dirs := cfg.TrustAll, cfg.TrustedDirectories
-	if scope != "" {
-		bt := cfg.BackendTrust[scope]
-		trustAll, dirs = bt.TrustAll, bt.TrustedDirectories
+	if cfg.TrustAll {
+		return true
 	}
-	return trustAll || d.scope == scope && slices.Contains(dirs, d.path) && d.current()
-}
-
-func equalBackendTrust(a, b map[string]BackendTrustConfig) bool {
-	return maps.EqualFunc(a, b, func(x, y BackendTrustConfig) bool {
-		return x.TrustAll == y.TrustAll && slices.Equal(x.TrustedDirectories, y.TrustedDirectories)
-	})
-}
-
-// Add only the directory for this trust scope, preserving explicit empty lists,
-// disabled backends, other scopes, credentials and all other settings. Serialize
-// read/modify/replace across daemons. Never write through an unreadable or
-// invalid config.
-func (d trustDirectory) save(stateDir string) error {
-	if stateDir == "" || !d.current() || (d.scope != "" && !validTrustScope(d.scope)) {
-		return errors.New("invalid trust directory")
+	dirCurrent := d.scope == scope && d.path != "" && d.current()
+	if dirCurrent && slices.Contains(cfg.TrustedDirectories, d.path) {
+		return true
 	}
-	return withLockedConfig(stateDir, func(path string, data []byte, cfg FileConfig) error {
-		key := "trustedDirectories"
-		wantDirs := cfg.TrustedDirectories
-		wantScoped := cfg.BackendTrust
-		var val any
-		if d.scope == "" {
-			if slices.Contains(cfg.TrustedDirectories, d.path) {
-				return nil
-			}
-			wantDirs = append(slices.Clone(cfg.TrustedDirectories), d.path)
-			val = wantDirs
-		} else {
-			prev := cfg.BackendTrust[d.scope]
-			if slices.Contains(prev.TrustedDirectories, d.path) {
-				return nil
-			}
-			key = "backendTrust"
-			wantScoped = maps.Clone(cfg.BackendTrust)
-			if wantScoped == nil {
-				wantScoped = map[string]BackendTrustConfig{}
-			}
-			prev.TrustedDirectories = append(slices.Clone(prev.TrustedDirectories), d.path)
-			wantScoped[d.scope] = prev
-			val = wantScoped
-		}
-		return writeConfigField(path, data, key, val, func(check FileConfig) bool {
-			return check.TrustAll == cfg.TrustAll && slices.Equal(check.TrustedDirectories, wantDirs) &&
-				equalBackendTrust(check.BackendTrust, wantScoped) && d.current()
-		})
-	})
+	bt := cfg.BackendTrust[scope]
+	if bt.TrustAll {
+		return true
+	}
+	return dirCurrent && slices.Contains(bt.TrustedDirectories, d.path)
 }

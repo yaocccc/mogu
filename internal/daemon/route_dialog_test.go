@@ -52,7 +52,7 @@ func TestSubmitRouteAnswerCleansUpWhileReleasing(t *testing.T) {
 			dlg := &routeDialog{
 				writer: w,
 				key:    driver.Answer{ID: "dlg-1", Source: w.Source(), TurnID: "t1"},
-				view:   proto.Dialog{ID: "pub-1", BindingEpoch: 1, Method: "confirm", TrustDirectory: "/work"},
+				view:   proto.Dialog{ID: "pub-1", BindingEpoch: 1, Method: "confirm", TrustSession: true},
 				phase:  dialogClaimed,
 			}
 			h.interaction.dialogs = map[string]*routeDialog{"pub-1": dlg}
@@ -64,6 +64,7 @@ func TestSubmitRouteAnswerCleansUpWhileReleasing(t *testing.T) {
 			reviewGuardPost(t, h)
 			h.ops.Wait()
 			require.That(t, replyErr != nil, "expected stale_binding reply")
+			require.Thatf(t, !h.routes.sessionTrusted, "releasing writer granted session trust")
 			require.Thatf(t, h.routes.trustPending == 0, "trustPending leaked: %d", h.routes.trustPending)
 			require.Thatf(t, h.interaction.active() == tc.wantActive, "interaction active=%v want %v", h.interaction.active(), tc.wantActive)
 			if tc.wantActive {

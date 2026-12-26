@@ -57,9 +57,9 @@ func TestCodexNativeQuestionnaire(t *testing.T) {
 	e.submit(h, e.cx, "q-single", "ask single", "accepted")
 	d1 := w.singleRouteDialog(h, 3*time.Second)
 	d2 := c2.singleRouteDialog(h, 3*time.Second)
-	require.That(t, d1.ID == d2.ID && d1.TrustDirectory == "" && d1.Questionnaire != nil && len(d1.Questionnaire.Questions) == 1 && d1.Questionnaire.Questions[0].NoCustom, d1)
+	require.That(t, d1.ID == d2.ID && !d1.TrustSession && d1.Questionnaire != nil && len(d1.Questionnaire.Questions) == 1 && d1.Questionnaire.Questions[0].NoCustom, d1)
 	w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{
-		Session: h, Dialog: d1.ID, BindingEpoch: &d1.BindingEpoch, TrustDirectory: true,
+		Session: h, Dialog: d1.ID, BindingEpoch: &d1.BindingEpoch, TrustSession: true,
 	})
 	w.fails(proto.CodeBadRequest, proto.MethodSessionDialog, proto.DialogResponse{
 		Session: h, Dialog: d1.ID, BindingEpoch: &d1.BindingEpoch, Answer: &view.QuestionAnswer{Custom: []string{"custom"}},
@@ -180,10 +180,11 @@ func TestCodexNativeQuestionnaire(t *testing.T) {
 	// 5. User-configured MCP tool display and command approval still work.
 	writeJSON(t, cfgPath, map[string]any{"userMCPTool": true, "requests": []string{"command"}})
 	e.submitCompleted(t, h, e.cx, "q-usermcp", "run with user mcp")
-	snap := w.snapshot(h)
-	require.That(t, slices.ContainsFunc(snap.Items, func(it view.Item) bool {
-		return it.ToolName == "custom_srv/lookup"
-	}), "user-configured MCP tool display lost")
+	w.until(h, 3*time.Second, func(s proto.Snapshot) bool {
+		return !s.Meta.Busy && slices.ContainsFunc(s.Items, func(it view.Item) bool {
+			return it.ToolName == "custom_srv/lookup"
+		})
+	})
 	require.That(t, e.cxCount(t, "command-accepted") == 1, "command approval broken")
 
 	// 6. Disabling request_user_input via backend.setToolDisabled takes effect on resume

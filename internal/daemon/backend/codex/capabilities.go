@@ -36,10 +36,15 @@ var (
 // and preview exclusion, without resolving a configured symlink again.
 func (d *Driver) StorageRoot() string { return d.scope.Root() }
 
-// SupportsDirectoryTrust opts in only this registered adapter. The binding
-// marks supported requests with CanApproveOnce and rechecks them on Answer.
-func (d *Driver) SupportsDirectoryTrust(owner driver.Driver) bool {
-	return d != nil && owner == d
+// DirectoryTrustScope opts only this registered adapter into Mogu approval
+// trust (global trustAll/trustedDirectories first, then backendTrust.codex,
+// plus in-memory per-session trust). The binding marks supported requests
+// with CanApproveOnce and rechecks them on Answer.
+func (d *Driver) DirectoryTrustScope(owner driver.Driver) string {
+	if d != nil && owner == d {
+		return "codex"
+	}
+	return ""
 }
 
 func (*Driver) ExecutionPolicy() driver.ExecutionPolicy {

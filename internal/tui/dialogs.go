@@ -88,7 +88,7 @@ func (m *Model) answerValue(session, id, v string) tea.Cmd {
 	return m.answer(session, id, proto.DialogResponse{Value: &v})
 }
 
-// trustChoice marks the explicit persistent directory grant; it never carries a value.
+// trustChoice marks the explicit in-memory session grant; it never carries a value.
 type trustChoice struct{}
 
 func (m *Model) answerCancel(session, id string) tea.Cmd {
@@ -97,7 +97,7 @@ func (m *Model) answerCancel(session, id string) tea.Cmd {
 
 // dialogPopup renders a session dialog according to its RPC method.
 func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
-	if q := d.Questionnaire; q != nil && d.TrustDirectory == "" && (d.Method == "input" || d.Method == "select") && len(q.Questions) > 0 && q.Active >= 0 && (len(q.Questions) == 1 && q.Active == 0 || len(q.Questions) > 1 && q.Active <= len(q.Questions)) {
+	if q := d.Questionnaire; q != nil && !d.TrustSession && (d.Method == "input" || d.Method == "select") && len(q.Questions) > 0 && q.Active >= 0 && (len(q.Questions) == 1 && q.Active == 0 || len(q.Questions) > 1 && q.Active <= len(q.Questions)) {
 		return m.questionnairePopup(session, d)
 	}
 	title := cmp.Or(d.Title, m.tr("Extension request", "扩展请求"))
@@ -151,21 +151,20 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 		p.submit = func(m *Model, text string) tea.Cmd { return m.answerValue(session, d.ID, text) }
 	}
 	p.message = d.Message
-	if d.TrustDirectory != "" && (d.Method == "select" || d.Method == "confirm") {
+	if d.TrustSession && (d.Method == "select" || d.Method == "confirm") {
 		// Last, never default and without a shortcut: a deliberate choice only.
-		label := m.tr("Trust (", "信任(") + baseName(d.TrustDirectory) + ")"
+		label := m.tr("Trust this session", "信任此会话")
 		p.options = append(p.options, option{label: label, data: trustChoice{}})
-		note := m.tr("Permanent: auto-approve pending and future supported commands, network access, file changes and permissions across all instances of this backend type with this exact working directory. Actions can affect other paths.",
-			"永久自动批准此类后端所有实例下工作目录完全相同的会话中待处理及后续受支持的命令、联网、文件修改及权限请求。操作可影响目录之外。")
-		warning := d.TrustDirectory + "\n" + note
-		p.message = strings.TrimSpace(d.Message + "\n" + warning)
+		note := m.tr("Session only: auto-approve pending and future supported commands, network access, file changes and permissions in this session until the daemon restarts (not saved to disk). Actions can affect other paths.",
+			"仅当前会话：自动批准此会话中待处理及后续受支持的命令、联网、文件修改及权限请求，直至 daemon 重启（不写入磁盘）。操作可影响目录之外。")
+		p.message = strings.TrimSpace(d.Message + "\n" + note)
 		choose := p.choose
 		p.choose = func(m *Model, o option) tea.Cmd {
 			if _, ok := o.data.(trustChoice); !ok {
 				return choose(m, o)
 			}
 			grant := func() tea.Cmd {
-				return m.answer(session, d.ID, proto.DialogResponse{TrustDirectory: true})
+				return m.answer(session, d.ID, proto.DialogResponse{TrustSession: true})
 			}
 			if p.messageEnd && p.messageTop == 0 {
 				return grant()
@@ -173,7 +172,7 @@ func (m *Model) dialogPopup(session string, d proto.Dialog) *popup {
 			// Don't grant from a clipped card. Let the user read the entire
 			// scope, even when a long command would crowd it out.
 			review := m.push(newPopup(kindText, label))
-			review.message = warning + "\n" + m.keyLabel("tui.select.confirm") + m.tr(" to trust permanently", " 确认永久信任")
+			review.message = note + "\n" + m.keyLabel("tui.select.confirm") + m.tr(" to trust this session", " 确认信任此会话")
 			review.extra = func(m *Model, r *popup, ch string) (tea.Cmd, bool) {
 				if !m.opts.Keys.Matcher(ch)("tui.select.confirm") {
 					return nil, false
