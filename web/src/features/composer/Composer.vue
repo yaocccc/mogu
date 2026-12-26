@@ -3,7 +3,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { COLUMN_CLASS, commands, findCommand, runCommand } from '@/ext'
 import { Methods } from '@/protocol/types'
 import { call, connection } from '@/stores/connection'
-import { abort, getTab, isBusy, sessionAction, setDraft, type Tab } from '@/stores/sessions'
+import { abort, getTab, isBusy, isDraft, sessionAction, setDraft, type Tab } from '@/stores/sessions'
+import { draftImagesReset } from '@/stores/attachments'
 import { cannotHandoff, handoffPending } from '@/features/handoff/handoff'
 import { toast, ui } from '@/stores/ui'
 import { chatCwd } from '@/stores/workspace'
@@ -357,12 +358,15 @@ function addFiles(list: File[]) {
   if (!tab || !list.length) return
   if (!canAttach.value) return toast('warning', t('This route cannot accept images', '该路由不支持图片'))
   const key = attachmentKey(tab)
-  const run = adding.then(() => addImages(tab, key, list))
+  // Handoff can replace New without changing its tab or attachment key.
+  const reset = isDraft(tab) && !tab.file && !tab.isolated && !tab.sending ? draftImagesReset.value : undefined
+  const run = adding.then(() => addImages(tab, key, list, reset))
   adding = run.catch(() => {})
   return run
 }
-async function addImages(tab: Tab, key: string, list: File[]) {
-  const current = () => getTab(tab.id) === tab && attachmentKey(tab) === key
+async function addImages(tab: Tab, key: string, list: File[], reset?: number) {
+  const current = () => getTab(tab.id) === tab && attachmentKey(tab) === key &&
+    (reset === undefined || draftImagesReset.value === reset)
   if (!current()) return
   for (const f of list) {
     const r = await readImage(f, 0)

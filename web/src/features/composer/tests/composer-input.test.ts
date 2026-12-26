@@ -547,6 +547,26 @@ describe('running sessions', () => {
     expect(second.read).not.toHaveBeenCalled()
   })
 
+  it('drops pending image reads when a handoff replaces the same New draft', async () => {
+    const env = await setup()
+    const tab = env.store.newDraft('/p')
+    const w = mountComposer(env, tab)
+    await env.reply(Methods.ModelsPreview, catalog)
+    const first = delayedPick(w)
+    const queued = delayedPick(w)
+    await flush()
+    expect(first.read).toHaveBeenCalledOnce()
+    expect(env.store.openHandoffDraft({ cwd: '/p', draft: 'handoff', targetBackend: 'other' })).toBe(tab)
+    first.finish()
+    queued.finish()
+    await flush(16)
+    expect(env.state.attachmentsOf(tab.id)).toEqual([])
+    expect(queued.read).not.toHaveBeenCalled()
+    expect(tab.draft).toBe('handoff')
+    expect(env.pending(Methods.SessionNew)).toBeUndefined()
+    expect(env.pending(Methods.SessionSubmit)).toBeUndefined()
+  })
+
   it('finishes a pending image only on its original open tab', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h4', routed)
