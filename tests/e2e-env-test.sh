@@ -66,10 +66,22 @@ unset -f python3
 [[ -z ${_mogu_daemon_pid:-} && ! -e $MOGU_STATE_DIR/daemon.json ]]
 mogu_daemon_start --no-plan-usage
 # A substituted PID is not sufficient, even for a child in the same cwd.
-(cd "$MOGU_E2E/proj" && exec sleep 1) &
-decoy=$!
+# Wait for cd, hold until EOF, and reap the decoy even on interruption.
+release_decoy() {
+	local status=0
+	if [[ -n ${decoy_fd:-} ]]; then exec {decoy_fd}>&-; unset decoy_fd; fi
+	if [[ -n ${decoy:-} ]]; then wait "$decoy" || status=$?; unset decoy; fi
+	return "$status"
+}
+mogu_e2e_stop() { release_decoy || :; mogu_daemon_stop; }
+coproc DECOY { cd "$MOGU_E2E/proj"; echo ready; read -r || :; }
+decoy=$DECOY_PID
+decoy_fd=${DECOY[1]}
+read -r ready <&"${DECOY[0]}"
+[[ $ready == ready ]]
 if python3 tests/e2e-stop.py "$decoy" "$MOGU_E2E" "$BASHPID"; then exit 1; fi
-wait "$decoy"
+kill -0 "$decoy"
+release_decoy
 # Even the genuine daemon is rejected when its expected parent differs.
 if python3 tests/e2e-stop.py "$_mogu_daemon_pid" "$MOGU_E2E" 1; then exit 1; fi
 mogu_daemon_stop

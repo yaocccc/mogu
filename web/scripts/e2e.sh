@@ -82,7 +82,9 @@ fi
 stop_suite() {
 	local status=0
 	if [[ -n ${runner:-} ]]; then
-		kill -TERM -- "-$runner" 2>/dev/null || :
+		# Playwright closes browsers on TERM but leaves the Node spec alive
+		# (e.g. an HTTP listener or pending timer). INT also exits the spec.
+		kill -INT -- "-$runner" 2>/dev/null || :
 		wait "$runner" || :
 	fi
 	mogu_daemon_stop || status=1
