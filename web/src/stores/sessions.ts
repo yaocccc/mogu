@@ -1077,6 +1077,18 @@ function reconcileEchoes(tab: Tab, previous?: Snapshot['meta']) {
   }
 }
 
+// Native history may append references for attachments not mentioned inline.
+function withImageReferences(text: string, count: number): string {
+  let result = text
+  for (let n = 1; n <= count; n++) {
+    const marker = `[image${n}]`
+    if (text.includes(marker)) continue
+    if (result && !/\s$/.test(result)) result += ' '
+    result += marker
+  }
+  return result.trim()
+}
+
 export function reconcileNativeEchoes(tab: Tab, snap: Snapshot) {
   if (!tab.echoes?.size) return
   const base = snap.itemBase ?? 0
@@ -1087,11 +1099,13 @@ export function reconcileNativeEchoes(tab: Tab, snap: Snapshot) {
   for (let i = Math.max(0, start); i < snap.items.length && tab.echoes.size; i++) {
     const item = snap.items[i]
     if (item.role !== 'user' || item.deferredBytes || item.toolSummary) continue
+    const text = (item.text ?? '').trim()
+    const imageCount = item.images?.length ?? 0
     let consumed = false
     for (const [id, echo] of tab.echoes) {
       if (echo.from === undefined || echo.from > base + i) continue
-      if ((item.text ?? '').trim() !== echo.text.trim()) continue
-      if ((item.images?.length ?? 0) !== (echo.images?.length ?? 0)) continue
+      if (imageCount !== (echo.images?.length ?? 0)) continue
+      if (text !== echo.text.trim() && (!imageCount || text !== withImageReferences(echo.text, imageCount))) continue
       if (echo.images?.some((image, j) => item.images?.[j]?.data !== image.data)) continue
       // Only the oldest match consumes this row, even if the next patch
       // repeats it. Unrelated echoes can still match earlier hydrated rows.

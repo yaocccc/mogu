@@ -145,7 +145,9 @@ func (h *handle) submitInput(p *peer, f sessionCall, reply func(any, error)) err
 		return catalog.ErrUnresolved
 	case h.routes.writeFenced():
 		return logicalUnavailable("binding_closing")
-	case h.routes.control.phase != controlIdle || h.routes.sending != nil || h.routes.stopping || h.routes.settle != nil || h.routes.opening != "" || h.routes.live.compacting() || h.busy():
+	// A live command listing pins the writer for cleanup, but unlike opening
+	// a cold writer it need not block submission or preflight.
+	case h.routes.control.phase != controlIdle || h.routes.sending != nil || h.routes.stopping || h.routes.settle != nil || h.routes.opening != "" || h.routes.live.compacting() || h.dialogOrRunActive():
 		return driver.ErrBusy
 	case h.routes.mutating():
 		return logicalUnavailable("settings_pending")
@@ -306,7 +308,7 @@ func (h *handle) checkBoundNext(j *routeInput, w *execution.Session) {
 				h.failRouteIdentity(w, nil)
 			case err != nil && !errors.Is(err, driver.ErrBusy):
 				h.routeNotWritten(j, "writer_unavailable")
-			case err != nil || h.busy() || r.stopping:
+			case err != nil || h.dialogOrRunActive() || r.stopping:
 				h.routeNotWritten(j, "writer_busy")
 			default:
 				h.writeBound(j, w)

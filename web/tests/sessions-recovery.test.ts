@@ -1244,15 +1244,16 @@ describe('routed operation recovery', () => {
     } finally {spy.mockRestore()}
   })
 
-  it('keeps one first user echo from the Dashboard through creation and delayed history', async () => {
+  it.each([false, true])('keeps one first user echo through creation and delayed history (image=%s)', async withImage => {
     const {store, reply, pending, sock} = await setup()
     const tab = store.newDraft('/p')
     expect(store.isEmptyTab(tab)).toBe(true)
     await declareModels(tab)
-    const sent = store.send(tab.id, 'hello')
+    const images = withImage ? [{ data:'YQ==', mimeType:'image/png' }] : undefined
+    const sent = store.send(tab.id, 'hello', { images })
     const check = () => {
       expect(store.isEmptyTab(tab)).toBe(false)
-      expect(store.displayEchoes(tab)).toMatchObject([{ text: 'hello' }])
+      expect(store.displayEchoes(tab)).toMatchObject([{ text: 'hello', images }])
     }
     check()
     expect(pending(Methods.SessionNew)).toBeDefined()
@@ -1264,7 +1265,8 @@ describe('routed operation recovery', () => {
     await reply(Methods.SessionSubmit,{operationId,logicalId:'L',state:'accepted',seq:5})
     await sent
     check()
-    sock().event('session.patch',{session:'h',revision:2,items:{start:0,items:[{id:'u',role:'user',text:'hello'}]}})
+    const item = { id:'u', role:'user', text:withImage ? 'hello [image1]' : 'hello', images }
+    sock().event('session.patch',{session:'h',revision:2,items:{start:0,items:[item]}})
     await flush()
     expect(tab.echoes.size).toBe(0)
     expect(tab.snapshot?.items).toHaveLength(1)
@@ -1281,6 +1283,35 @@ describe('routed operation recovery', () => {
       const user = (rev: number) => env.sock().event('session.patch',{session:'h',revision:rev,items:{start:13,items:[{id:'u1',role:'user',text:'hello',images:[{data:'x',mimeType:'image/png'}]}]}})
       return {...env, tab, user, submitId: () => (env.pending(Methods.SessionSubmit)?.params as {operationId:string}).operationId}
     }
+
+    it.each([
+      {text:'测试用的会话', count:1, native:'测试用的会话 [image1]'},
+      {text:'', count:1, native:'[image1]'},
+      {text:'first\nsecond', count:2, native:'first\nsecond [image1] [image2]'},
+      {text:'see [image2] here', count:2, native:'see [image2] here [image1]'},
+      {text:'see [image1]', count:1, native:'see [image1]'},
+    ])('settles an image echo only on its native row: $native', async ({text, count, native}) => {
+      const {store, tab, reply, sock, submitId} = await ready()
+      const images = ['YQ==','Yg=='].slice(0,count).map(data => ({data, mimeType:'image/png'}))
+      const sent = store.send(tab.id, text, {images})
+      await flush()
+      await reply(Methods.SessionSubmit,{operationId:submitId(),logicalId:'L',state:'accepted',seq:5})
+      await sent
+      const row = {id:'match',role:'user',text:native,images}
+      const unrelated = [
+        {...row,id:'extra',text:`${native} [image3]`},
+        {...row,id:'different',text:`other ${native}`},
+        {...row,id:'missing',images:images.slice(1)},
+        {...row,id:'wrong',images:count === 2 ? [...images].reverse() : [{...images[0],data:'Yw=='}]},
+      ]
+      sock().event('session.patch',{session:'h',revision:2,items:{start:13,items:unrelated}})
+      await flush()
+      expect(store.displayEchoes(tab)).toMatchObject([{text,images}])
+      sock().event('session.patch',{session:'h',revision:3,items:{start:13+unrelated.length,items:[row]}})
+      await flush()
+      expect(tab.snapshot?.items.at(-1)).toMatchObject(row)
+      expect(tab.echoes.size).toBe(0)
+    })
 
     for (const nativeFirst of [false, true]) it(nativeFirst ? 'native item before ACK' : 'native item after ACK', async () => {
       const {store, tab, reply, sock, user, submitId} = await ready()

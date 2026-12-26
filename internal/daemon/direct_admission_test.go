@@ -25,6 +25,7 @@ type admissionDriver struct {
 	liveErr, checkErr, openErr error
 	catalogContext             func(context.Context)
 	checkNext                  func(context.Context) error
+	commandsRelease            <-chan struct{}
 }
 
 func (d *admissionDriver) ExecutionPolicy() driver.ExecutionPolicy {
@@ -61,6 +62,15 @@ func (b *admissionBinding) LiveModels(ctx context.Context, list *driver.ModelLis
 		return nil, b.d.liveErr
 	}
 	return b.Binding.(driver.LiveCatalog).LiveModels(ctx, list)
+}
+
+func (b *admissionBinding) Commands(ctx context.Context) ([]driver.Command, error) {
+	select {
+	case <-b.d.commandsRelease:
+		return nil, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 func (b *admissionBinding) CheckNext(ctx context.Context) error {
@@ -232,6 +242,47 @@ func (f *admissionFixture) settle(id string) {
 	require.NoError(f.t, f.d.Emit(f.d.binding, driver.Event{Kind: driver.TurnEnded, TurnID: turn, Outcome: driver.TurnCompleted}))
 	for f.operation(id).State != "completed" {
 		nextCodexPost(f.t, f.h)()
+	}
+}
+
+func TestSubmitDuringLiveCommands(t *testing.T) {
+	for _, stage := range []string{"before_submit", "during_preflight", "before_discovery"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newConfiguredAdmissionFixture(t, driver.Capabilities{Commands: true}, false)
+			h := f.h
+			release := make(chan struct{})
+			f.d.commandsRelease = release
+			v := f.input("first")
+			submit := sessionCall{Frame: proto.Frame{ID: 1, Method: proto.MethodSessionSubmit}, submit: &v}
+			if stage == "before_discovery" {
+				h.routes.catalog = nil
+			} else {
+				h.rememberModelDirectory(h.routes.catalog)
+			}
+			if stage == "during_preflight" {
+				h.routeRequest(f.p1, submit)
+				nextCodexPost(t, h)() // LiveModels done; actor has not consumed CheckNext.
+			}
+			require.NoError(t, h.routeCommands(f.p1, 2))
+			if stage != "during_preflight" {
+				h.routeRequest(f.p1, submit)
+			}
+			for len(f.p1.out) == 0 {
+				nextCodexPost(t, h)()
+			}
+			reply := readPeerReply(t, f.p1, time.Second)
+			require.That(t, reply.ID == 1 && reply.Error == nil, reply.Error)
+			var status proto.OperationStatus
+			require.NoError(t, json.Unmarshal(reply.Result, &status))
+			require.That(t, status.State == "accepted" && f.d.Counts().NativeSends == 1 && h.inflight == 1, status, f.d.Counts())
+
+			close(release)
+			for h.inflight != 0 {
+				nextCodexPost(t, h)()
+			}
+			listing := readPeerReply(t, f.p1, time.Second)
+			require.That(t, listing.ID == 2 && listing.Error == nil && f.d.Counts().NativeSends == 1, listing, f.d.Counts())
+		})
 	}
 }
 
