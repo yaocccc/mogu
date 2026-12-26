@@ -240,7 +240,18 @@ func (sr *summariesReader) readChunk(ctx context.Context, chunk []string, out ma
 	}
 	inList := strings.Join(placeholders, ",")
 
-	rows, err := sr.db.QueryContext(ctx,
+	// A WAL writer can change the row between the identity and workspace
+	// queries. Keep both (and the parent lookup) on one snapshot per chunk.
+	query := sr.db.QueryContext
+	if !sr.db.immutable {
+		tx, err := sr.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return fmt.Errorf("%w: %v", driver.ErrHistory, err)
+		}
+		defer tx.Rollback()
+		query = tx.QueryContext
+	}
+	rows, err := query(ctx,
 		`SELECT conversation_id, `+sr.fields+`, `+sr.modTimeExpr+`
 		 FROM conversation_summaries WHERE conversation_id IN (`+inList+`)`, args...)
 	if err != nil {
@@ -307,7 +318,7 @@ func (sr *summariesReader) readChunk(ctx context.Context, chunk []string, out ma
 		for i, id := range needRawIDs {
 			rawArgs[i], rawPh[i] = id, "?"
 		}
-		rrows, err := sr.db.QueryContext(ctx,
+		rrows, err := query(ctx,
 			`SELECT conversation_id, raw_summary FROM conversation_summaries
 			 WHERE conversation_id IN (`+strings.Join(rawPh, ",")+`) AND raw_summary IS NOT NULL`, rawArgs...)
 		if err != nil {
@@ -338,7 +349,7 @@ func (sr *summariesReader) readChunk(ctx context.Context, chunk []string, out ma
 	}
 
 	if sr.hasParents {
-		prows, err := sr.db.QueryContext(ctx,
+		prows, err := query(ctx,
 			"SELECT conversation_id, "+sr.parentField+" FROM conversation_parents WHERE conversation_id IN ("+inList+")", args...)
 		if err != nil {
 			return fmt.Errorf("%w: %v", driver.ErrHistory, err)
