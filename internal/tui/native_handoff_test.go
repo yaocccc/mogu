@@ -26,7 +26,7 @@ func nativeRouteFixture() (*Model, *tab) {
 	v.Actions.Handoff = true
 	piSecond := proto.ModelRoute{RouteID: "B2", BackendID: "pi", BackendName: "main", Provider: "p", Model: "second", Available: true, Thinking: []string{"low", "high"}}
 	all := append(slices.Clone(routeRowsFixture()), piSecond)
-	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: all, DefaultRoute: "A"}
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: all}
 	x.footer.modelsFor, x.footer.models.Routes = x.session, all
 	return m, x
 }
@@ -40,7 +40,9 @@ func TestRoutePreparationDoesNotFlash(t *testing.T) {
 }
 
 func TestExistingSessionRestrictsModelPanelToOwner(t *testing.T) {
+	t.Setenv(proto.EnvStateDir, t.TempDir())
 	m, x := nativeRouteFixture()
+	m.opts.DaemonLocal = true
 	rows := m.routeRows(x)
 	require.That(t, len(rows) == 2 && !slices.ContainsFunc(rows, func(r proto.ModelRoute) bool { return r.BackendID != "pi" }), rows)
 	require.That(t, len(m.backendFilters(x)) == 0, "existing session must not show cross-backend tabs")
@@ -48,6 +50,7 @@ func TestExistingSessionRestrictsModelPanelToOwner(t *testing.T) {
 
 	// Attempting to select a foreign backend route is rejected without touching local selection.
 	m.chooseRoute(x, "A", "")
+	require.That(t, len(m.lastRoute) == 0, "remembered a rejected pick")
 	require.That(t, x.nextRouteID == "" && x.meta().ActiveRoute == "B" && m.toast.text != "", x.nextRouteID, m.toast.text)
 
 	// Switching models within the same owning backend instance remains supported.
@@ -61,6 +64,9 @@ func TestExistingSessionRestrictsModelPanelToOwner(t *testing.T) {
 
 	// Switching back to the active same-instance route restores explicit steering.
 	require.That(t, m.chooseRoute(x, "B", "") == nil && m.canSteer(x))
+	m.lastRoute = nil
+	r, _ := m.nextRoute(&tab{cwd: x.cwd})
+	require.That(t, r.RouteID == "B", "bound pick did not persist for new drafts")
 }
 
 func TestExplicitHandoffFlowFillsNewDraftWithOverwriteConfirm(t *testing.T) {
@@ -80,7 +86,7 @@ func TestExplicitHandoffFlowFillsNewDraftWithOverwriteConfirm(t *testing.T) {
 	m.cur = x
 
 	allRoutes := routeRowsFixture()
-	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: allRoutes, DefaultRoute: "A"}, nil))
+	d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: allRoutes}, nil))
 	handoffText := "# Conversation Handoff\n\n## Previous Conversation\n\n### User\n\nprior\n\n## Current Request\n\n"
 	d.on(proto.MethodSessionHandoff, fixedReply(proto.SessionHandoffResult{
 		TargetBackend: "cx",
@@ -164,7 +170,7 @@ func TestExplicitHandoffGuardsAndFailures(t *testing.T) {
 	// Revoking Actions.Handoff while picker is open closes the modal and rejects stale selection.
 	x.snapshot.Meta.Actions.Handoff = true
 	m.syncOwner(x)
-	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "A"}
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	drain(t, m, m.openHandoffPicker())
 	picker := m.top()
 	require.That(t, picker != nil && picker.tag == "handoff")
@@ -200,7 +206,7 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 		x.snapshot.Meta.Source = "pi"
 		x.snapshot.Meta.Actions.Handoff = true
 		m.syncOwner(x)
-		m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "B"}
+		m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 		beforeTabs := len(m.tabs)
 		d.on(proto.MethodSessionHandoff, fixedReply(proto.SessionHandoffResult{
 			TargetBackend: "other",
@@ -213,15 +219,16 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 		require.That(t, len(m.tabs) == beforeTabs && m.cur == x && !x.handoffing && m.toast.text != "", len(m.tabs), m.toast.text)
 	})
 
-	t.Run("never_falls_back_to_default_backend_when_target_unavailable", func(t *testing.T) {
+	t.Run("never_falls_back_to_another_backend_when_target_unavailable", func(t *testing.T) {
 		m, d, x := boundFixture(t)
 		x.snapshot.Meta.Source = "pi"
 		x.snapshot.Meta.Actions.Handoff = true
 		m.syncOwner(x)
 		piOnly := []proto.ModelRoute{routeRowsFixture()[1]} // route B on pi
-		// Preview currently lacks cx and defaults to pi (B).
-		m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: piOnly, DefaultRoute: "B"}
-		d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: piOnly, DefaultRoute: "B"}, nil))
+		// The remembered model is on pi, not the handoff target.
+		m.lastRoute = map[string]string{m.daemonKey(): "B"}
+		m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: piOnly}
+		d.on(proto.MethodModelsPreview, fixedReply(proto.ModelsPreviewResult{Routes: piOnly}, nil))
 		d.on(proto.MethodSessionHandoff, fixedReply(proto.SessionHandoffResult{
 			TargetBackend: "cx",
 			Cwd:           x.cwd,
@@ -235,7 +242,7 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 		nt := m.cur
 		require.That(t, nt != x && nt.draftOnly() && nt.handoffBackend == "cx" && nt.draftRoute == "" && nt.editor.Value() == handoffText, nt)
 		r, _ := m.nextRoute(nt)
-		require.That(t, r.RouteID == "" && r.BackendID == "", "handoff draft silently fell back to default backend", r)
+		require.That(t, r.RouteID == "" && r.BackendID == "", "handoff draft silently fell back to another backend", r)
 		require.That(t, m.footerBackend(nt) == "cx", m.footerBackend(nt))
 
 		// Sending while target backend is unavailable must be blocked without silent fallback.
@@ -244,22 +251,22 @@ func TestHandoffTargetPreservedWithoutSilentFallback(t *testing.T) {
 		noQueuedRequest(t, d)
 		require.That(t, nt.editor.Value() == handoffText+"follow up" && strings.Contains(m.toast.text, "/model"), nt.editor.Value(), m.toast.text)
 
-		// When preview refreshes with cx available again (even though DefaultRoute is still B on pi),
-		// the handoff draft automatically targets cx rather than pi.
-		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "B"}
+		// When cx returns, the handoff targets cx without replacing the pi preference.
+		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 		r, level := m.nextRoute(nt)
 		require.That(t, r.RouteID == "A" && r.BackendID == "cx" && level == "high", r, level)
+		require.That(t, m.lastRoute[m.daemonKey()] == "B" && nt.draftRoute == "", "handoff staged or saved a model")
 
 		// If cx disappears again after choosing A, send must still be blocked (no fallback to pi).
 		m.chooseRoute(nt, "A", "high")
-		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: piOnly, DefaultRoute: "B"}
+		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: piOnly}
 		r, _ = m.nextRoute(nt)
 		require.That(t, r.RouteID == "", r)
 		drain(t, m, m.send(false))
 		noQueuedRequest(t, d)
 
 		// Restoring cx lets the handoff draft send explicitly to cx with Handoff=true.
-		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "B"}
+		m.previews[nt.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 
 		createdSnap := snapshot("new-cx")
 		createdSnap.Meta.LogicalID = "L-cx"
@@ -324,7 +331,7 @@ func TestHandoffLateResponseDoesNotStealFocus(t *testing.T) {
 	x.snapshot.Meta.Source = "pi"
 	x.snapshot.Meta.Actions.Handoff = true
 	m.syncOwner(x)
-	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "A"}
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 
 	other := m.addTab(x.cwd)
 	other.explicit = true
@@ -383,7 +390,7 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 	x.snapshot.Meta.Source = "pi"
 	x.snapshot.Meta.Actions.Handoff = true
 	m.syncOwner(x)
-	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "A"}
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 
 	// 1. Single-line arg and multiline user body after /handoff must be refused with full editor preserved.
 	for _, body := range []string{"/handoff cx", "/handoff\nline 2\nline 3", "/handoff \t extra\nmore"} {
@@ -416,7 +423,7 @@ func TestHandoffSlashRejectsArgsAndPreservesEditor(t *testing.T) {
 	require.That(t, m.top() == nil && x.editor.Value() == "/handoff", x.editor.Value())
 
 	// 4. Failed session.handoff preserves original editor content.
-	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "A"}
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 	d.on(proto.MethodSessionHandoff, func(proto.Frame) (any, *proto.Error) {
 		return nil, &proto.Error{Code: proto.CodeUnavailable, Reason: proto.HandoffBusy, Message: "busy"}
 	})
@@ -450,7 +457,7 @@ func TestHandoffMetadataPreservedAcrossRecovery(t *testing.T) {
 	x.snapshot.Meta.Source = "pi"
 	x.snapshot.Meta.Actions.Handoff = true
 	m.syncOwner(x)
-	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture(), DefaultRoute: "B"}
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
 
 	d.on(proto.MethodSessionHandoff, fixedReply(proto.SessionHandoffResult{
 		TargetBackend: "cx",

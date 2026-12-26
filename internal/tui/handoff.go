@@ -138,24 +138,6 @@ func (m *Model) handoffOwner(r request) *tab {
 	return t
 }
 
-func (m *Model) handoffTargetRoute(cwd, backendID string) (string, string) {
-	pv := m.previews[cwd]
-	if pv == nil {
-		return "", ""
-	}
-	if pv.DefaultRoute != "" {
-		if r, ok := routeByID(pv.Routes, pv.DefaultRoute); ok && r.Available && r.BackendID == backendID {
-			return r.RouteID, m.preferredThinking(r)
-		}
-	}
-	for _, r := range pv.Routes {
-		if r.Available && r.BackendID == backendID {
-			return r.RouteID, m.preferredThinking(r)
-		}
-	}
-	return "", ""
-}
-
 func (m *Model) applyHandoffDraft(source *tab, v proto.SessionHandoffResult, focus bool) tea.Cmd {
 	if m.workspace != nil {
 		return m.warn(m.tr("Return to the workspace before preparing a handoff", "请先切回工作区后再准备交接"))
@@ -181,7 +163,7 @@ func (m *Model) applyHandoffDraft(source *tab, v proto.SessionHandoffResult, foc
 		source.setDraft("")
 	}
 	var preview tea.Cmd
-	if route, _ := m.handoffTargetRoute(cwd, v.TargetBackend); route == "" && m.conn != nil {
+	if route, _ := m.nextRoute(nt); route.RouteID == "" && m.conn != nil {
 		preview = m.requestPreview(cwd)
 	}
 	if focus {

@@ -138,7 +138,7 @@ func (s *Server) previewModels(p *peer, f proto.Frame) {
 	}
 	s.wg.Go(func() {
 		dir, e, _ := s.catalogForTracked(p.ctx, v.Cwd, "", nil, "", v.File == "", nil)
-		dir.applyPreview(&out, v.File)
+		out.Routes = dir.rows
 		p.reply(f.ID, out, routeError(e))
 	})
 }

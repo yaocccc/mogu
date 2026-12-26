@@ -40,6 +40,7 @@ func doctorJSON(t *testing.T, ok bool, args ...string) doctorReport {
 		require.That(t, errors.Is(err, errDoctorIssues), err)
 	}
 	require.That(t, stderr.Len() == 0 && !strings.Contains(out.String(), "DO_NOT_PRINT"), "unexpected diagnostic output")
+	require.That(t, !strings.Contains(out.String(), `"defaultBackend"`), out.String())
 	var r doctorReport
 	require.NoError(t, json.Unmarshal(out.Bytes(), &r))
 	require.That(t, r.OK == ok && (r.Problem == "") == ok && strings.Contains(r.Scope, "not verified"), r)
@@ -50,7 +51,7 @@ func TestDoctorReadOnlyDefaults(t *testing.T) {
 	dir := doctorHome(t)
 	missing := filepath.Join(dir, "missing")
 	r := doctorJSON(t, true, "--state-dir", missing)
-	require.That(t, r.DefaultBackend == "pi" && len(r.Backends) == 1 && r.Backends[0].Available, r)
+	require.That(t, len(r.Backends) == 1 && r.Backends[0].ID == "pi" && r.Backends[0].Available, r)
 	cli := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli")
 	for _, path := range []string{missing, filepath.Join(os.Getenv("HOME"), ".pi"), cli} {
 		_, err := os.Lstat(path)
@@ -59,10 +60,10 @@ func TestDoctorReadOnlyDefaults(t *testing.T) {
 
 	require.NoError(t, os.Mkdir(filepath.Join(os.Getenv("HOME"), ".codex"), 0700))
 	r = doctorJSON(t, true)
-	require.That(t, r.DefaultBackend == "pi" && len(r.Backends) == 2 && r.Backends[1].ID == "codex", r)
+	require.That(t, len(r.Backends) == 2 && r.Backends[0].ID == "pi" && r.Backends[1].ID == "codex", r)
 	require.NoError(t, os.MkdirAll(cli, 0700))
 	r = doctorJSON(t, true)
-	require.That(t, r.DefaultBackend == "pi" && len(r.Backends) == 3 && r.Backends[1].ID == "codex" &&
+	require.That(t, len(r.Backends) == 3 && r.Backends[0].ID == "pi" && r.Backends[1].ID == "codex" &&
 		r.Backends[2].ID == "agy" && r.Backends[2].Available, r)
 
 	require.NoError(t, os.Chmod(cli, 0777))
@@ -76,21 +77,21 @@ func TestDoctorReadOnlyDefaults(t *testing.T) {
 func TestDoctorConfiguredBackends(t *testing.T) {
 	dir := doctorHome(t)
 	require.NoError(t, os.MkdirAll(filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli"), 0700))
-	writeConfigFile(t, dir, `{"backends":[{"id":"cx","driver":"codex","enabled":true,"name":"DO_NOT_PRINT"},{"id":"off","driver":"pi"}],"defaultBackend":"cx"}`)
+	writeConfigFile(t, dir, `{"backends":[{"id":"cx","driver":"codex","enabled":true,"name":"DO_NOT_PRINT"},{"id":"off","driver":"pi"}]}`)
 	r := doctorJSON(t, false)
 	require.That(t, len(r.Backends) == 1 && r.Backends[0].Reason == "Codex storage unavailable", r)
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("PI_BIN", "absent")
 	r = doctorJSON(t, true)
-	require.That(t, r.DefaultBackend == "cx" && len(r.Backends) == 1 && r.Backends[0].Available, r)
+	require.That(t, len(r.Backends) == 1 && r.Backends[0].ID == "cx" && r.Backends[0].Available, r)
 	t.Setenv("PATH", t.TempDir())
 	var out, stderr bytes.Buffer
 	err := run(t.Context(), []string{"doctor"}, &out, &stderr)
 	require.That(t, errors.Is(err, errDoctorIssues) && stderr.Len() == 0, err)
-	for _, want := range []string{"Default backend: cx", "Codex executable not available", "PATH", "not verified"} {
+	for _, want := range []string{"cx (codex): unavailable", "Codex executable not available", "PATH", "not verified"} {
 		require.That(t, strings.Contains(out.String(), want), want, out.String())
 	}
-	require.That(t, !strings.Contains(out.String(), "DO_NOT_PRINT"))
+	require.That(t, !strings.Contains(out.String(), "DO_NOT_PRINT") && !strings.Contains(out.String(), "Default backend:"), out.String())
 }
 
 func TestDoctorProblems(t *testing.T) {

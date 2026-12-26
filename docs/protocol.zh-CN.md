@@ -168,7 +168,7 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 当 `meta.actions.handoff` 为 `true` 时，客户端可调用 `session.handoff {"session","targetBackend","target"?}` 显式准备跨后端草稿。daemon 读取源会话经核验一致的历史快照，返回 `{"targetBackend","cwd","projectCwd"?,"text"}`，其中 `text` 为以 `## Current Request` 结尾、受容量上限约束的 Markdown 摘要：
 
 1. `session.handoff` 严格只读：不启动目标写者、不创建会话、不提交 prompt、不迁移排队消息，也不修改源会话。每个会话同时最多执行一个 `session.handoff` 请求（并发请求直接返回 `unavailable/handoff_busy`），受服务端有界并发约束，并在请求方断开或会话退出时及时取消。
-2. 客户端须核验返回的 `targetBackend` 与请求一致，并将 `text` 填入可编辑的「新会话」草稿（若已有未发送草稿应先提醒确认取消或覆盖），同时固定 `targetBackend`（及 `cwd` / `projectCwd`），目标不可用时不得静默回退到其他后端的 `defaultRoute`。仅在用户核对并显式提交后，客户端才在目标后端调用 `session.new` 和 `session.submit`（带上 `handoff:true`）；最终发出的首条消息按普通用户消息渲染即可。
+2. 客户端须核验返回的 `targetBackend` 与请求一致，并将 `text` 填入可编辑的「新会话」草稿（若已有未发送草稿应先提醒确认取消或覆盖），同时固定 `targetBackend`（及 `cwd` / `projectCwd`），目标不可用时不得回退到其他后端的模型。仅在用户核对并显式提交后，客户端才在目标后端调用 `session.new` 和 `session.submit`（带上 `handoff:true`）；最终发出的首条消息按普通用户消息渲染即可。
 3. 复制的历史会静默遮住常见凭据值并保留普通词语；遇到续行或转义导致凭据边界不明确时，将该条历史消息替换为 `[redacted]`。被拒时返回 `unavailable`，可能的原因包括 `handoff_unsupported`、`handoff_target_unavailable`、`handoff_busy`、`handoff_empty`、`handoff_budget`、`handoff_credential_material`、`handoff_unextractable_text`、`handoff_unverified` 或 `cwd_changed`。
 
 
@@ -178,13 +178,13 @@ daemon 在删除前核对归属、空闲状态和未决操作，然后再删除�
 
 **选路由并创建会话**
 
-草稿从 `models.preview` 读取 `routes`，已有会话从 `session.models` 读取（`session.models` 仅返回当前会话所属后端实例的路由）。把 `routeId` 当作不透明标识。新草稿未选模型时，`models.preview` 可通过 `defaultRoute` 提示默认路由。它来自 `defaultBackend`（未配置时取首个启用实例），对应路由不可用时省略。
+草稿从 `models.preview` 读取 `routes`，已有会话从 `session.models` 读取（`session.models` 仅返回当前会话所属后端实例的路由）。把 `routeId` 当作不透明标识。新草稿未明确选模时，TUI 和 Web 各自在 `available: true` 的路由中查找用户在此 daemon 上次手动选中的 `routeId`。没有匹配项时，按返回顺序选第一条可用路由，不覆盖原记录。交接草稿的这两步都限于 `targetBackend`。不得静默替换用户已明确选定的路由。
 
 用 `session.new {creationId,cwd,routeId,thinking?,projectCwd?}` 创建会话。结果不明时，查询 `operations.get {operationId: creationId}`。**不要换 ID 重建。**
 
 使用关联的 [Git 工作树](#git-工作树)时，`projectCwd` 传所选项目工作树根目录的绝对路径，`cwd` 传 `worktrees.list` 返回的另一棵工作树的规范路径。普通会话可省略 `projectCwd` 或传与 `cwd` 相同的值。客户端首次发送时无需重新发现工作树。该字段参与创建请求指纹。daemon 先查原创建回执；启动新写者前，核实 `cwd` 仍是该项目登记的另一棵工作树。不匹配时返回 `bad_request`，不创建会话。此检查不会锁定外部 Git 或文件系统操作。
 
-- 模型、思考档位和速度偏好只保存在客户端。每次 `session.submit` 直接指定可用的 `routeId`；可选的 `thinking` 必须来自 `routes[].thinking`，仅当 `routes[].images` 为真时才可附图。请求不会修改 daemon 默认值，也无需协调选择版本。
+- 模型、思考档位和速度偏好只保存在客户端。每次 `session.submit` 直接指定可用的 `routeId`；可选的 `thinking` 必须来自 `routes[].thinking`，仅当 `routes[].images` 为真时才可附图。客户端之间无需协调选择版本。
 - 校验已选实例时，`unavailable/model_catalog_timeout` 和 `unavailable/model_catalog_unavailable` 表示未能核实模型目录，与 `route_unavailable` 不同，不能据此认定模型已下架。不会改投其他路由或自动重发。
 - 可选的 `routes[].speeds` 列出模型支持的速度档位。只有 `intent=next` 可指定 `session.submit.speed`，其值必须来自该路由的列表。省略时继承后端设置，`normal` 显式请求标准速度。队列保留提交时的选择，发送前重新核验模型能力。实时的 `SessionMeta.model` 与 `SessionMeta.thinking` 描述后端状态，而非客户端偏好。`SessionMeta.speed` 仅在核实实时速度后提供。
 

@@ -86,21 +86,37 @@ func (m *Model) rememberSpeed(r proto.ModelRoute, level string) error {
 	return config.RouteSpeed.Save(&m.routeSpeed, m.thinkingKey(r), level)
 }
 
+// draftDefault is a suggestion, not a staged pick. A partial catalog may
+// temporarily hide the saved route; never replace it with the fallback.
+func (m *Model) draftDefault(rows []proto.ModelRoute, backend string) proto.ModelRoute {
+	var saved string
+	if key := m.daemonKey(); key != "" {
+		saved = config.LastRoute.Values(&m.lastRoute)[key]
+	}
+	var first proto.ModelRoute
+	for _, r := range rows {
+		if !r.Available || r.RouteID == "" || backend != "" && r.BackendID != backend {
+			continue
+		}
+		if r.RouteID == saved {
+			return r
+		}
+		if first.RouteID == "" {
+			first = r
+		}
+	}
+	return first
+}
+
 func (m *Model) nextRoute(t *tab) (proto.ModelRoute, string) {
 	rows := m.routeRows(t)
 	meta := t.meta()
 	id, level := t.nextID(), t.nextThinking
-	if t.session == "" && t.logicalID == "" {
+	if t.draftOnly() {
 		id, level = t.draftRoute, t.draftThinking
 		if id == "" {
-			if t.handoffBackend != "" {
-				// Never silently fall back to another backend's default route on a handoff draft.
-				id, level = m.handoffTargetRoute(t.cwd, t.handoffBackend)
-			} else if pv := m.previews[t.cwd]; pv != nil {
-				// A partial preview can contain only a different instance.
-				// Current is a preview hint, not authority to replace a default.
-				id = pv.DefaultRoute
-			}
+			r := m.draftDefault(rows, t.handoffBackend)
+			return r, m.preferredThinking(r)
 		}
 	}
 	owner := t.routeOwner()
@@ -301,8 +317,10 @@ func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 	if owner := t.routeOwner(); (t.session != "" || t.logicalID != "") && (owner == "" || owner == "mixed" || r.BackendID != owner) {
 		return m.warn(m.tr("Cannot switch backends in an existing session · use /handoff", "已有会话不能切换后端 · 请使用 /handoff"))
 	}
-	explicit := level != ""
-	if !explicit {
+	// Only a model pick supplies no level. Thinking changes also stage
+	// the current route, but must not make it the next draft default.
+	modelPick := level == ""
+	if modelPick {
 		level = m.preferredThinking(r)
 	} else if !slices.Contains(r.Thinking, level) {
 		return m.warn(m.tr("Unsupported thinking level", "不支持该思考档位"))
@@ -317,17 +335,18 @@ func (m *Model) chooseRoute(t *tab, id, level string) tea.Cmd {
 			t.handoffBackend = r.BackendID
 		}
 		m.notice(line(r.BackendName) + " · " + line(r.Model))
-		if explicit {
-			m.rememberThinking(m.thinkingKey(r), level)
+	} else {
+		if !t.ready {
+			return nil
 		}
-		return nil
+		t.nextBackend, t.nextRouteID, t.nextThinking = r.BackendID, id, level
 	}
-	if !t.ready {
-		return nil
-	}
-	t.nextBackend, t.nextRouteID, t.nextThinking = r.BackendID, id, level
-	if explicit {
+	if !modelPick {
 		m.rememberThinking(m.thinkingKey(r), level)
+	} else if key := m.daemonKey(); key != "" {
+		if err := config.LastRoute.Save(&m.lastRoute, key, id); err != nil {
+			return m.warn(m.tr("Could not save model preference", "模型偏好保存失败"))
+		}
 	}
 	return nil
 }
@@ -362,6 +381,9 @@ func (m *Model) routeLevel(t *tab, level string) tea.Cmd {
 			return nil
 		}
 		level = nextThinking(r.Thinking, cur)
+	}
+	if level == "" {
+		return nil
 	}
 	return m.chooseRoute(t, r.RouteID, level)
 }

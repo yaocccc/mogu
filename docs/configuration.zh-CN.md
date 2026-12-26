@@ -6,8 +6,9 @@
 
 ## 选择后端
 
-- **自动发现。** 当 `mogud.json` 省略 `backends` 时，`--auto-backends=true`（默认）保留 Pi 为默认实例，并在启动时从 daemon 的 `PATH` 查找 `codex` 和 `agy`。两者分别判断：可执行文件须解析为绝对路径，且存储目录已存在并通过归属检查。Codex 使用 `CODEX_HOME`（默认 `~/.codex`），Antigravity CLI 使用 `~/.gemini/antigravity-cli`。`mogud` 会扫描已启用实例的历史供已配对客户端浏览。自动发现不创建目录、不写配置、不代为登录。配置好 CLI 后需重启 `mogud`。传 `--auto-backends=false` 可关闭。
+- **自动发现。** 当 `mogud.json` 省略 `backends` 时，`--auto-backends=true`（默认）启用 Pi，并在启动时从 daemon 的 `PATH` 查找 `codex` 和 `agy`。两者分别判断：可执行文件须解析为绝对路径，且存储目录已存在并通过归属检查。Codex 使用 `CODEX_HOME`（默认 `~/.codex`），Antigravity CLI 使用 `~/.gemini/antigravity-cli`。`mogud` 会扫描已启用实例的历史供已配对客户端浏览。自动发现不创建目录、不写配置、不代为登录。配置好 CLI 后需重启 `mogud`。传 `--auto-backends=false` 可关闭。
 - **显式实例。** 先在 daemon 主机上配置各原生 CLI（Pi 用 `PI_CODING_AGENT_DIR`；Codex 用已有的私有 `CODEX_HOME` 或 `~/.codex`；Antigravity CLI 先完成 `agy login` 或配置 `GEMINI_API_KEY`，默认数据目录为 `~/.gemini/antigravity-cli`）。Antigravity CLI（`driver: "agy"`）仅支持 CLI 存储（将 `root` 指向桌面版目录 `~/.gemini/antigravity` 会被拒绝）。Mogu 不复制凭据、不代为登录，也不修改原生沙箱。显式配置 `backends` 会关闭自动发现，空数组 `[]` 禁用全部实例。可用 [`mogud init --dry-run`](#mogud-init) 预览配置，先备份 `<state-dir>/mogud.json` 再合并并重启 `mogud`。实例可选的 `root`（绝对目录）与 `bin`（命令名或可信绝对路径）用于覆盖默认位置；不要让项目文件或网页决定这些设置，不要将凭据写入 JSON，也不要让不同实例指向同一原生库。
+- **新草稿选模。** 自动发现只启用实例，不指定草稿的实例或模型。TUI 与 Web 各自按 daemon 记住上次明确选择的模型。新草稿尚未选模时，若原实例上的同一模型仍可用，就预选它；否则按目录顺序预选首个可用模型。交接草稿只在目标实例内应用此规则。已有选模和会话绑定不变。
 - **显式跨实例交接与隐私。** 逻辑会话永久归属单一后端实例。已有会话中的 `/model` 仅在所属实例内调整模型和思考档位且只在当前标签生效（新建草稿在首次发送前仍可任选就绪实例，目标不可用时绝不静默改投）。需要换到其他后端实例继续时，运行 `/handoff`（Web 亦可用顶栏菜单「交接到其他后端…」）：`mogud` 读取一致的历史快照，在客户端「新会话」草稿中填入受 `handoff.maxBytes`（默认 32 KiB，优先保留原任务、约束条件与近期对话）约束的 Markdown 节选（若已有未发送草稿会提醒选择取消或覆盖），期间不启动目标写者、不迁移排队消息也不改动源会话（用户显式提交后，`Pi A → Codex B → Pi C` 留下三个独立会话，重开 A 仍可继续原任务）。[交接摘要](protocol.zh-CN.md#交接摘要)会自动遮盖复制历史中的常见凭据（替换值，或在无法安全分离时以 `[redacted]` 遮盖整条历史消息），不改动源历史；但规则无法识别所有秘密，提交前请审阅草稿并确认目标允许接收代码与敏感数据。历史图片、推理过程、工具调用与结果不会复制，后续交接会展开已有交接文本而不读取原会话，删除任一侧均不影响另一侧。
 - **归档与永久删除。** 归档保留原生历史（浏览器中仍按会话 ID 保留未发送草稿）；永久删除会不可逆地清除原生历史（同时清除草稿和内存附件）。历史文件已丢失的 Pi 会话仍可照常删除，无需重建文件。Codex 会话的一次确认涵盖所有原生成员及 Codex 派生的子线程（若旧版不支持删除或仍有分支/附属线程引用历史，可另行确认归档）。删除不会强停忙碌写者，请先停止再重试。Web「已归档」中的**清空**会无视搜索筛选，永久删除所有项目的已归档会话。
 - **Codex 上下文占用。** TUI 标题栏仅显示 Codex 最近一次上报的上下文占用百分比（未知时显示「上下文」，点击可看详情）。`mogud` 正常退出时将最近 512 个线程的读数缓存到 `<state-dir>/context-v1.json`（仅含身份/历史指纹哈希与用量数值），仅当线程身份与历史版本均匹配时才恢复显示。
@@ -27,11 +28,11 @@
 可选的 daemon 主机命令，用于为整个 daemon 生成 `mogud.json`（所有项目与客户端共享启用的实例，选模仍归各标签）。可在子命令后传 `--state-dir DIR`，覆盖 `MOGU_STATE_DIR` 和 `~/.config/mogu`。
 
 ```sh
-bin/mogud init --backend pi,codex --default codex --dry-run
+bin/mogud init --backend codex,pi --dry-run
 ```
 
-- **预览或非交互创建。** `--dry-run` 只打印 JSON，不提问也不写文件（省略 `--backend` 时默认预览 Pi）。去掉 `--dry-run` 并传 `--backend`（`pi`、`codex`、`agy` 或逗号分隔组合如 `pi,codex,agy`）可非交互写入；`--default` 须为已启用后端（默认取第一个）。
-- **交互模式。** 不带参数时会提示选择后端、在多选时选择默认后端并输入 `y` 确认。拒绝写入会以 `0` 退出；确认前输入中断、参数无效或写入失败则以 `1` 退出。
+- **预览或非交互创建。** `--dry-run` 只打印 JSON，不提问也不写文件（省略 `--backend` 时默认预览 Pi）。去掉 `--dry-run` 并传 `--backend`（`pi`、`codex`、`agy` 或逗号分隔组合如 `pi,codex,agy`）可非交互写入。
+- **交互模式。** 不带参数时会提示选择后端并输入 `y` 确认。拒绝写入会以 `0` 退出；确认前输入中断、参数无效或写入失败则以 `1` 退出。
 - **绝不覆盖。** 新建状态目录权限为 `0700`（须归当前用户所有且非符号链接），`mogud.json` 权限为 `0600`，通过硬链接发布；文件系统不支持硬链接或目标已存在（含悬空符号链接）时会失败。已有配置请直接编辑 [`mogud.json`](#mogudjson)。`mogud init` 不安装软件、不代为登录，也不启动 `mogud`。
 
 ## mogud doctor
@@ -42,7 +43,7 @@ bin/mogud doctor --json
 
 去掉 `--json` 输出纯文本。请以 daemon 用户身份、在相同的环境与状态目录下离线只读运行（`--state-dir DIR` 放在 `doctor` 后）。检查依据当前 shell 与 [`mogud.json`](#mogudjson)，不读取运行中 daemon 的启动参数或环境。
 
-- **检查范围。** 核查状态目录权限与归属、`mogud.json` 及监听地址语法、已启用后端、默认实例、可执行文件和原生存储路径（首次使用时允许状态目录、Pi 目录或显式配置的 Antigravity CLI 目录尚不存在；将 Antigravity CLI 指向桌面版存储会报错；Codex 目录缺失会阻止自动发现，并在显式启用 Codex 时报错）。对已启用的 Lua 插件检查源码、权限、私有配置与已存状态——**仅编译 Lua 语法**，不求值顶层代码、不读取元数据，也不运行钩子。
+- **检查范围。** 核查状态目录权限与归属、`mogud.json` 及监听地址语法、已启用后端、可执行文件和原生存储路径（首次使用时允许状态目录、Pi 目录或显式配置的 Antigravity CLI 目录尚不存在；将 Antigravity CLI 指向桌面版存储会报错；Codex 目录缺失会阻止自动发现，并在显式启用 Codex 时报错）。对已启用的 Lua 插件检查源码、权限、私有配置与已存状态——**仅编译 Lua 语法**，不求值顶层代码、不读取元数据，也不运行钩子。
 - **退出码与边界。** 全部通过返回 `0`，任一检查失败返回 `1`（含未启用任何后端、实例不可用或插件异常；JSON 仍包含 `ok`、`backends` 与 `problem`）。不写文件、不打开索引、不执行后端、不连接运行中的 daemon，也不验证登录、模型访问或推理；实时连接请另用 `mogu --check`。
 
 ## mogud 参数
@@ -74,7 +75,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 
 ### mogud.json
 
-`mogud` 启动时读取可选的 `<state-dir>/mogud.json`（命令行参数优先）。须为 daemon 用户所有的普通文件（建议 `0600`），不能是符号链接、组或其他用户不可写且 ≤64 KiB。格式错误、未知键、重复键或 `null` 值都会阻止启动。
+`mogud` 启动时读取可选的 `<state-dir>/mogud.json`（命令行参数优先）。须为 daemon 用户所有的普通文件（建议 `0600`），不能是符号链接、组或其他用户不可写且 ≤64 KiB。格式错误、未知键、重复键或 `null` 值都会阻止启动。 若旧版 `mogud.json` 含已废弃的 `defaultBackend`，请在重启前手动删除该键；不会自动迁移。
 
 ```json
 {
@@ -98,7 +99,6 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 - `listen`：数组或单个逗号分隔字符串（规则同 `--listen`）。
 - `publicUrl`、`webUrl`：`mogud --pair --public-url` 与 `--web-url` 的默认值。
 - `backends`：原生实例列表，含唯一 `id`、`driver`（`pi`、`codex` 或 `agy`）、`"enabled": true` 表示启用（省略即停用），以及可选 `name`、`short`、`root`、`bin`。`short` 用于覆盖该实例在终端中的紧凑标识（默认 Pi 为 `π`、Codex 为 `❯`、Antigravity 为 `△`；省略或留空时继承驱动默认值，自动发现的后端同样获得驱动默认标识）。合法的 `short` 须为单行可打印 UTF-8，占 1–3 个终端显示列且 ≤16 字节，禁止空白、控制字符、ANSI 序列、变体选择符及不可见格式字符（已启用和已停用条目均会校验，且在 `mogud.json` 写回时保留）。不提供用户可配置的 `logo` 字段；修改 `short` 绝不改变 Web 品牌 SVG、后端身份、原生存储、模型路由、权限或额度 `item` 键。Antigravity CLI 支持文本与图片多轮对话、流式输出、基础工具展示、选模与思考档位、原生 ACP `elicitation/create` 表单问卷、一次性权限审批（通过独立的 `backendTrust.agy` 按需开启目录信任，自动放行时仍仅回传原生一次性 `allow_once`，绝不继承顶层 Codex 信任）、主动中止、FIFO 排队、冷态 SQLite 历史重开、只读交接与内置[套餐额度](#套餐额度与账号)（仅限默认存储目录）；`steer`、`fork`、`compact`、永久删除与 Mogu MCP `ask_question` 明确关闭。
-- `defaultBackend`：新草稿预选默认模型的已启用实例 `id`（默认取第一个启用项；不改变已有会话归属）。
 - `idleTimeout`（默认 `"2h"`，`"0"` 禁用全部自动回收）、`maxIdleInstances`（默认 `20`，`0` 仅关闭数量上限）、`minIdleDuration`（默认 `"1h"`，保护近期空闲写者免受超额回收但不延后 `idleTimeout`）：分别使用非负 Go 时长字符串与非负整数。回收前均复查原生空闲状态（Codex 还会检查已跟踪命令与已加载线程；Antigravity CLI 还会检查原生 SQLite `not_fully_idle` 状态；原生协议不可见的脱离后台任务仍可能被中断）。
 - `handoff.maxBytes`：显式 `session.handoff` 草稿复制历史的字节上限（默认 32 KiB；整数 `1`–`16777216`；受传输帧上限进一步约束）。
 - `planUsage`：布尔值，控制 daemon 级[套餐额度](#套餐额度与账号)跟踪（默认 `false`）。
@@ -108,7 +108,7 @@ bin/mogud --backend-arg pi=--no-extensions --backend-arg pi=--thinking --backend
 - `trustAll`（默认 `false`）：设为 `true` 时**自动批准所有目录、所有 Codex 实例、所有客户端的受支持 Codex 审批**，即使目录列表为空。仅作用于 Codex；不自动回答普通提问，也不作用于 Pi 或 Antigravity CLI。
 - `backendTrust`：可选的按后端类型隔离信任映射（例如 `backendTrust.agy`），每个作用域各自包含独立的 `trustAll`（默认 `false`）与 `trustedDirectories`（默认 `[]`）。Antigravity CLI 默认保持手动审批，**仅**读写 `backendTrust.agy`：已有顶层 Codex 的 `trustedDirectories`/`trustAll` 不会扩展到 Antigravity CLI，关闭 `backendTrust.agy` 也不影响 Codex。同一后端类型的多个实例在工作目录完全相同时共享该作用域授权（包括其他实例上已处于等待状态的审批）。在同一作用域内，全局 `trustAll: true` 优先于目录列表（即使 `trustedDirectories` 为空仍放行）；两项设置覆盖受支持的命令、联网、文件修改和权限请求（始终仅发送一次性原生批准，不持久化原生 `allow_always` 规则），目录仅筛选匹配的会话，**不限制操作影响范围**。两者均不自动回答普通提问或歧义权限请求。
 
-**热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories`、`trustAll` 与 `backendTrust` 在每次新的受支持审批时重新读取（立即对活跃写者生效且无需重启 `mogud`；要彻底恢复某目录的手动审批，须同时从对应后端作用域的 `trustedDirectories` 移除该路径**并**确认其 `trustAll` 为 `false` 或已省略；撤销不收回已提交答复或原生 Codex 授权）。其余键（`listen`、`backends`、`defaultBackend`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
+**热重载、重启与文件锁。** `/reload`（或 `SIGHUP`）可热应用 `planUsage`、`plugins`（含 `plugins/config.json`）和 `handoff.maxBytes`（见[重载](plugins.zh-CN.md#重载)）。`trustedDirectories`、`trustAll` 与 `backendTrust` 在每次新的受支持审批时重新读取（立即对活跃写者生效且无需重启 `mogud`；要彻底恢复某目录的手动审批，须同时从对应后端作用域的 `trustedDirectories` 移除该路径**并**确认其 `trustAll` 为 `false` 或已省略；撤销不收回已提交答复或原生 Codex 授权）。其余键（`listen`、`backends`、空闲回收参数、`pluginHttpProxy`）须重启 `mogud`。手动编辑时在状态目录执行 `flock mogud.json.lock vi mogud.json` 与 daemon 协调写锁。
 
 #### 多实例短标识与 SVG 资源归属
 
@@ -306,7 +306,7 @@ systemctl --user status mogud.service
 4. **先只读核验。** 用匹配版本的 daemon 与对应原生历史核对会话 ID、对话正文与操作回执，无误后再开放写入。
 
 - **WAL 与 schema 12 自动重建。** `sessions/index.sqlite` 采用 WAL 模式，读不阻塞写且每次确认改动均落盘；切勿删除 `-wal`/`-shm` 或单独复制主文件。启动时遇到可读的旧版 schema（v1–v11）索引，`mogud` 会先将含已提交 WAL 的一致快照备份到 `sessions/backup-v<ver>-*.sqlite`，再重建空 schema 12 索引（备份失败则中止启动、保留原库）。重新发现仅从原生历史填充会话，不导入旧逻辑 ID、仅存于索引的名称、归档状态、选模/思考偏好、父子关系、回执与去重账本（仅留在备份中）。
-- **拒绝启动与调整后端。** 遇到损坏、无版本号、非 Mogu、未来 schema 索引，或索引缺失但残留备份、临时快照或日志时，`mogud` 会拒绝启动。切勿删库或原地降级；可用 [`tests/multi-backend/rollback.sh`](../tests/multi-backend/rollback.sh) 演练离线回退。仅需停用某后端时保留现有二进制与索引，设 `"enabled": false`、更新或省略 `defaultBackend` 并重启；仅改实例 ID 时经核验的单成员会话仍可按旧 ID 只读打开，发送前重新选路由即可。
+- **拒绝启动与调整后端。** 遇到损坏、无版本号、非 Mogu、未来 schema 索引，或索引缺失但残留备份、临时快照或日志时，`mogud` 会拒绝启动。切勿删库或原地降级；可用 [`tests/multi-backend/rollback.sh`](../tests/multi-backend/rollback.sh) 演练离线回退。仅需停用某后端时保留现有二进制与索引，设 `"enabled": false` 并重启；仅改实例 ID 时经核验的单成员会话仍可按旧 ID 只读打开，发送前重新选路由即可。
 
 ## 升级、回退与卸载
 
@@ -342,7 +342,7 @@ systemctl --user status mogud.service
 | 重建索引后历史缺失 | 核对 daemon、项目与[后端存储访问](#选择后端)。重新扫描不能恢复仅存索引的元数据与回执；见[停写、备份与恢复](#停写备份与恢复)，勿自动重发。 |
 | `mogu --check` 无法连接 | 确认 `mogud` 已启动并比对 `--url`/`MOGU_URL`；本机发现要求同一账号与状态目录。 |
 | 已连接但部分或全部模型缺失 | [`mogud doctor`](#mogud-doctor) 只检查本地可用性，不验证模型权限。核查服务的 `PATH`、原生存储目录与登录状态。对于 Antigravity CLI，请确认在 daemon 环境下 `agy models` 能列出模型。新会话草稿最多等待该目录 6 秒，查询失败或超时则不显示其模型。重新打开 `/model` 可刷新。 |
-| 仅装了 Codex 或 Antigravity CLI 但默认仍是 Pi | 用 [`mogud init --backend codex --dry-run`](#mogud-init)（或 `--backend agy`）预览并合并到 `mogud.json` 后重启（自动发现不改默认后端）。 |
+| 只想启用 Codex 或 Antigravity CLI | 用 [`mogud init --backend codex --dry-run`](#mogud-init)（或 `--backend agy`）预览并合并到 `mogud.json` 后重启。 |
 | 找不到历史 | 检查主机项目路径、[后端目录](#选择后端)、归档筛选与 [Pi 历史限制](#故障恢复)；切勿删索引重扫。 |
 | 浏览器连接或配对失败 | 检查独立网页与 WebSocket 端口、HTTPS/WSS 规则及[配对](#配对与远程访问)窗口；PIN 过期请重开窗口。 |
 | 配置修改未生效 | 核对[热重载与重启范围](#mogudjson)（改监听、后端或 `pluginHttpProxy` 须重启）；[插件](plugins.zh-CN.md#安装并启用)另查 ID、路径、权限与启用列表。 |

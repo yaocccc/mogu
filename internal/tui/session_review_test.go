@@ -386,29 +386,30 @@ func TestRouteDefaultsLabelsIntentsAndAvailability(t *testing.T) {
 	rows[1].BackendID = rows[0].BackendID
 	rows[0].Provider = "provider\x1b[31mA"
 	rows[1].Provider = "providerB"
-	pv := &proto.ModelsPreviewResult{DefaultRoute: "B", Routes: rows}
-	m.previews[x.cwd] = pv
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows, Current: routeModel(rows[1])}
+	m.lastRoute = map[string]string{m.daemonKey(): "B"}
 	r, _ := m.nextRoute(x)
 	require.That(t, r.RouteID == "B", r)
-	pv.DefaultRoute = "invalid"
-	if r, _ := m.nextRoute(x); r.RouteID != "" {
-		t.Fatal("guessed ambiguous default")
-	}
-	pv.Current = routeModel(rows[0])
-	if r, _ := m.nextRoute(x); r.RouteID != "" {
-		t.Fatal("Pi model hint replaced an invalid routed default")
-	}
+	m.lastRoute[m.daemonKey()] = "invalid"
+	r, _ = m.nextRoute(x)
+	require.That(t, r.RouteID == "A", "model hint overrode catalog order")
+	rows[0].Available = false
+	r, _ = m.nextRoute(x)
+	require.That(t, r.RouteID == "B", "did not skip unavailable route")
+	rows[1].Available = false
+	r, _ = m.nextRoute(x)
+	require.That(t, r.RouteID == "", "suggested an unavailable route")
+	rows[0].Available = true
 	opts, _, _ := m.routeOptions(x)
 	require.That(t, opts[0].label != opts[1].label && !strings.Contains(opts[0].label, "\x1b") && strings.Contains(m.routeLabel(x, "B"), "providerB"), opts)
 	x.draftRoute = "B"
-	rows[1].Available = false
 	x.editor.SetValue("unsent")
 	drain(t, m, m.send(false))
 	noQueuedRequest(t, d)
 	require.That(t, x.editor.Value() == "unsent" && x.draftRoute == "B", "unavailable route lost the draft or changed selection")
 	s := &x.snapshot.Meta
 	s.Busy = true
-	s.ActiveRoute, s.Source = "B", r.BackendID
+	s.ActiveRoute, s.Source = "B", rows[1].BackendID
 	s.Intents = []string{"steer", "next"}
 	require.That(t, !m.canSteer(x), "draft allowed steering")
 	s.SwitchState = "dispatching"

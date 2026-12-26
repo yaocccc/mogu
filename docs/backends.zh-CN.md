@@ -105,11 +105,10 @@
   - `TurnProgress`：按带键事件而非原生帧推导运行进度（Codex 与 Antigravity CLI）。
 - **索引策略（[index.go](../internal/daemon/backend/index.go)）：** `backend.IndexFormat()` 汇总所有已注册 `Factory.Index`（即 [index.go](../internal/daemon/driver/index.go) 中的 `driver.IndexPolicy`，包含 `LocatorPolicy`、`NativeMutation`、`MissingDeletion` 和 `IdleEvidence`），生成 `driver.IndexFormat`。
 - **关键文件名约定：** 每个链接进来的后端**必须**在 `internal/daemon/backend/<kind>.go` 的 `init()` 中调用 `register(Factory{...})`。[factory_test.go](../internal/daemon/backend/factory_test.go)、[backend_boundary_test.go](../internal/archtest/backend_boundary_test.go) 与 [backend-boundary.test.ts](../web/tests/backend-boundary.test.ts) 都会直接扫描 `internal/daemon/backend/*.go`（排除 `factory.go`、`index.go` 和 `*_test.go`）来自动发现全部后端 kind，而无需导入适配包。
-- **自动发现与命令行覆盖（[backends.go](../internal/daemon/backends.go)）：** 当 [mogud.json](configuration.zh-CN.md#mogudjson) 省略 `backends` 时，唯一声明 `Implicit: true` 的工厂（`pi`）会被启用；若 `--auto-backends` 为真（默认），还会加入所有 `Detect()` 返回 `true` 的可选工厂。若候选项配置失败、`Health != driver.Ready`，或规范化后的 `Root` 与已分配的原生存储冲突，则自动跳过。一旦 `mogud.json` 显式配置了 `backends`（哪怕是 `[]`），自动发现即完全关闭。启动参数 `--backend-bin ID=BIN`、`--backend-root ID=ABS_DIR` 和 `--backend-arg ID=VALUE` 只能覆盖已启用实例，不能启用或参与发现。`Factory.Check` 为 `mogud doctor` 提供只读本地检查，不启动后端进程也不打开索引目录。
+- **自动发现与命令行覆盖（[backends.go](../internal/daemon/backends.go)）：** 当 [mogud.json](configuration.zh-CN.md#mogudjson) 省略 `backends` 时，唯一声明 `Implicit: true` 的工厂（`pi`）会被启用；若 `--auto-backends` 为真（默认），还会加入所有 `Detect()` 返回 `true` 的可选工厂。若候选项配置失败、`Health != driver.Ready`，或规范化后的 `Root` 与已分配的原生存储冲突，则自动跳过。一旦 `mogud.json` 显式配置了 `backends`（哪怕是 `[]`），自动发现即完全关闭。启动参数 `--backend-bin ID=BIN`、`--backend-root ID=ABS_DIR` 和 `--backend-arg ID=VALUE` 只能覆盖已启用实例，不能启用或参与发现。`Factory.Check` 为 `mogud doctor` 提供只读本地检查，不启动后端进程也不打开索引目录。 隐式启用和自动发现均不指定草稿模型。客户端按目录顺序选择可用的回退模型，不依据原生默认模型标记。
 
 ```json
 {
-  "defaultBackend": "codex",
   "backends": [
     {"id": "pi", "driver": "pi", "enabled": true},
     {"id": "codex", "driver": "codex", "enabled": true, "bin": "/usr/local/bin/codex", "root": "/home/user/.codex"}
@@ -149,7 +148,7 @@
 ## 新增后端检查单
 
 1. **实现适配包。** 新建 `internal/daemon/backend/<kind>/`，实现 `driver.Driver`、`driver.Binding`、`driver.Capabilities`、`driver.ExecutionPolicy` 及原生协议能够可靠支持的可选接口；建议在 `capabilities.go` 中为驱动和绑定添加编译期接口断言（`var _ driver.<Interface> = ...`），确保冷读无副作用并遵守 `Receipt.State`、`Input.ConfirmSettings` 与 `Close()` 不变量。
-2. **添加工厂注册文件。** 新建 `internal/daemon/backend/<kind>.go`，在 `init()` 中调用 `register(Factory{...})`；配置 `Kind`、`Name`、可选 `Detect`（不要设置 `Implicit: true`，默认后端只能有一个）、`Check`、`Index`、`Projection`、`Storage`（仅匹配具体驱动指针）以及 `Tools` / `CustomNames`。
+2. **添加工厂注册文件。** 新建 `internal/daemon/backend/<kind>.go`，在 `init()` 中调用 `register(Factory{...})`；配置 `Kind`、`Name`、可选 `Detect`（不要设置 `Implicit: true`，只能有一个隐式启用的工厂）、`Check`、`Index`、`Projection`、`Storage`（仅匹配具体驱动指针）以及 `Tools` / `CustomNames`。
 3. **提供内嵌工具声明。** 新建 `internal/daemon/backend/tooldefs/<kind>/tools.json`（[声明式工具视图](tool-views.zh-CN.md)识别 `<kind>` 目标所必需；若工具使用 `server/tool` 寻址，设置 `{"qualifiedNames":true}`），按需附带 `card-*.json` `@host` 模板。
 4. **按需接入交互式问卷。** 若后端支持原生提问协议，在适配包内将其转换为 `internal/daemon/backend/questionnaire` 中的 `Form`；若无原生问卷协议，可按需通过 `OpenRequest.IssueMCP` 接入 daemon 的 `writerMCP`（[mcp.go](../internal/daemon/mcp.go)）与 `questionnaire.Inbox`，在启动失败、退出和 `Close()` 时撤销授权，并遵守 `OpenRequest.DisabledTools`（以及任何命令行排除开关）。
 5. **核对配置与自检。** 复用现有能力与 `driver.ExecutionPolicy` 语义时，接入新后端无需修改任何中性核心 daemon（`backend/` 之外的 `internal/daemon`）、TUI 或 Web 生产文件；确认 `mogud.json` 的 `backends`（`"driver": "<kind>"`）、命令行覆盖项（`--backend-bin`、`--backend-root`、`--backend-arg`）以及 `mogud doctor` 直接生效。

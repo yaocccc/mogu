@@ -26,16 +26,14 @@ func TestInitDryRun(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		backends []daemon.BackendConfig
-		primary  string
 		args     []string
 	}{
-		{"implicit Pi", []daemon.BackendConfig{pi}, "pi", nil},
-		{"explicit Pi", []daemon.BackendConfig{pi}, "pi", []string{"--backend", "pi"}},
-		{"Codex only", []daemon.BackendConfig{codex}, "codex", []string{"--backend", "codex"}},
-		{"AGY only", []daemon.BackendConfig{agy}, "agy", []string{"--backend", "agy"}},
-		{"both default Pi", []daemon.BackendConfig{pi, codex}, "pi", []string{"--backend", "pi,codex"}},
-		{"both default Codex", []daemon.BackendConfig{pi, codex}, "codex", []string{"--backend", "pi,codex", "--default", "codex"}},
-		{"all three", []daemon.BackendConfig{pi, codex, agy}, "pi", []string{"--backend", "pi,codex,agy"}},
+		{"implicit Pi", []daemon.BackendConfig{pi}, nil},
+		{"explicit Pi", []daemon.BackendConfig{pi}, []string{"--backend", "pi"}},
+		{"Codex only", []daemon.BackendConfig{codex}, []string{"--backend", "codex"}},
+		{"AGY only", []daemon.BackendConfig{agy}, []string{"--backend", "agy"}},
+		{"Pi and Codex", []daemon.BackendConfig{pi, codex}, []string{"--backend", "pi,codex"}},
+		{"all three", []daemon.BackendConfig{pi, codex, agy}, []string{"--backend", "pi,codex,agy"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "absent")
@@ -46,7 +44,7 @@ func TestInitDryRun(t *testing.T) {
 			}
 			var got daemon.FileConfig
 			require.NoError(t, json.Unmarshal(out.Bytes(), &got))
-			require.Thatf(t, got.DefaultBackend == tc.primary && slices.Equal(got.Backends, tc.backends), "unexpected generated configuration: %s", &out)
+			require.Thatf(t, !strings.Contains(out.String(), `"defaultBackend"`) && slices.Equal(got.Backends, tc.backends), "unexpected generated configuration: %s", &out)
 			initAssertMissing(t, state)
 		})
 	}
@@ -57,7 +55,7 @@ func TestInitSelectionOrder(t *testing.T) {
 	require.NoError(t, runInit([]string{"--dry-run", "--backend", "codex,pi"}, nil, &out, io.Discard))
 	var got daemon.FileConfig
 	require.NoError(t, json.Unmarshal(out.Bytes(), &got))
-	require.That(t, got.DefaultBackend == "codex" && len(got.Backends) == 2 &&
+	require.That(t, len(got.Backends) == 2 &&
 		got.Backends[0].ID == "codex" && got.Backends[1].ID == "pi", got)
 }
 
@@ -83,30 +81,30 @@ func TestInitAdditionalChoices(t *testing.T) {
 
 func TestInitInteractive(t *testing.T) {
 	for _, tc := range []struct {
-		name, input, primary string
-		wantError            bool
+		name, input, ids string
+		wantError        bool
 	}{
 		{"Pi", "\ny\n", "pi", false},
 		{"Codex", "2\nYES\n", "codex", false},
-		{"both, choose Codex", "3\ncodex\ny\n", "codex", false},
+		{"both", "3\ny\n", "pi,codex", false},
 		{"AGY", "4\ny\n", "agy", false},
-		{"custom combination", "codex,pi\npi\ny\n", "pi", false},
+		{"custom combination", "codex,pi\ny\n", "codex,pi", false},
 		{"cancel", "1\nno\n", "", false},
 		{"EOF before choice", "", "", true},
 		{"EOF before confirmation", "1\n", "", true},
 		{"oversized answer", strings.Repeat("y", 1024), "", true},
 		{"invalid choice", "5\n", "", true},
-		{"invalid default", "3\nother\ny\n", "", true},
+		{"cancel both", "3\nno\n", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
 			err := runInit([]string{"--state-dir", state}, strings.NewReader(tc.input), io.Discard, io.Discard)
 			require.Thatf(t, (err != nil) == tc.wantError, "unexpected error: %v", err)
-			if tc.primary == "" {
+			if tc.ids == "" {
 				initAssertMissing(t, state)
 				return
 			}
-			initAssertConfig(t, state, tc.primary)
+			initAssertConfig(t, state, tc.ids)
 		})
 	}
 }
@@ -153,7 +151,7 @@ func TestInitProtectsExistingState(t *testing.T) {
 }
 
 func TestInitInvalidFlags(t *testing.T) {
-	for _, args := range [][]string{{"--backend", "unknown"}, {"--backend", "pi,pi"}, {"--backend", "pi,"}, {"--backend", "pi", "--default", "codex"}, {"extra"}} {
+	for _, args := range [][]string{{"--backend", "unknown"}, {"--backend", "pi,pi"}, {"--backend", "pi,"}, {"--backend", "pi,codex", "--default", "codex"}, {"extra"}} {
 		state := filepath.Join(t.TempDir(), "absent")
 		err := runInit(append([]string{"--state-dir", state}, args...), nil, io.Discard, io.Discard)
 		require.Thatf(t, err != nil, "accepted %v", args)
@@ -199,7 +197,7 @@ func initAssertMissing(t *testing.T, path string) {
 	require.Thatf(t, errors.Is(err, os.ErrNotExist), "expected no entry at %s: %v", path, err)
 }
 
-func initAssertConfig(t *testing.T, state, primary string) {
+func initAssertConfig(t *testing.T, state, ids string) {
 	t.Helper()
 	for path, want := range map[string]os.FileMode{state: 0700, filepath.Join(state, proto.DaemonConfigFile): 0600} {
 		st, err := os.Lstat(path)
@@ -208,7 +206,12 @@ func initAssertConfig(t *testing.T, state, primary string) {
 	}
 	config, err := daemon.LoadConfig(state)
 	require.NoError(t, err)
-	require.Thatf(t, config.DefaultBackend == primary && len(config.Plugins) == 0, "unexpected default or plugins: %q, %v", config.DefaultBackend, config.Plugins)
+	var got []string
+	for _, b := range config.Backends {
+		require.That(t, b.Enabled, b)
+		got = append(got, b.ID)
+	}
+	require.Thatf(t, strings.Join(got, ",") == ids && len(config.Plugins) == 0, "unexpected backends or plugins: %v, %v", got, config.Plugins)
 	files, err := os.ReadDir(state)
 	require.Thatf(t, err == nil && len(files) == 1 && files[0].Name() == proto.DaemonConfigFile, "unexpected state files: %v, %v", files, err)
 }

@@ -23,9 +23,9 @@ cp -a "$PI_CODING_AGENT_DIR" "$R/backup/pure-pi"; mv "$PI_CODING_AGENT_DIR" "$R/
 mv "$S" "$R/initial-state"; mkdir "$S"; mv "$R/wire.jsonl" "$R/initial-wire.jsonl"
 mkdir -m 700 "$CODEX_HOME"
 printf '%s\n' '{"pageSize":1}' > "$CODEX_HOME/fixture.json"
-pi_only='{"backends":[{"id":"pi","driver":"pi","name":"Pi","enabled":true}],"defaultBackend":"pi"}'
-codex_only='{"backends":[{"id":"codex","driver":"codex","name":"Codex App Server","enabled":true}],"defaultBackend":"codex"}'
-both='{"backends":[{"id":"pi","driver":"pi","name":"Pi","enabled":true},{"id":"codex","driver":"codex","name":"Codex App Server","enabled":true}],"defaultBackend":"pi","handoff":{"maxBytes":32768}}'
+pi_only='{"backends":[{"id":"pi","driver":"pi","name":"Pi","enabled":true}]}'
+codex_only='{"backends":[{"id":"codex","driver":"codex","name":"Codex App Server","enabled":true}]}'
+both='{"backends":[{"id":"pi","driver":"pi","name":"Pi","enabled":true},{"id":"codex","driver":"codex","name":"Codex App Server","enabled":true}],"handoff":{"maxBytes":32768}}'
 write_config() { install -m 600 /dev/stdin "$S/mogud.json" <<<"$1"; }
 for profile in "$pi_only" "$codex_only" "$both"; do write_config "$profile"; mogu_daemon_start; mogu_daemon_stop; done
 # The reusable native wire exercise calls its Codex instance `cx`.

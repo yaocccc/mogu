@@ -31,7 +31,6 @@ func runInit(args []string, in io.Reader, out, stderr io.Writer) error {
 		ids[i] = b.ID
 	}
 	backend := flags.String("backend", "", "comma-separated backend IDs to enable: "+strings.Join(ids, ", "))
-	defaultID := flags.String("default", "", "default backend ID (defaults to the first enabled backend)")
 	dryRun := flags.Bool("dry-run", false, "print configuration without writing it (defaults to "+ids[0]+")")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -42,7 +41,7 @@ func runInit(args []string, in io.Reader, out, stderr io.Writer) error {
 		return errors.New("init takes no positional arguments")
 	}
 
-	selection, primary := *backend, *defaultID
+	selection := *backend
 	interactive := selection == "" && !*dryRun
 	input := bufio.NewReaderSize(in, 256)
 	if interactive {
@@ -52,21 +51,17 @@ func runInit(args []string, in io.Reader, out, stderr io.Writer) error {
 		}
 		selection = choice
 	}
-	selected := strings.Split(cmp.Or(selection, ids[0]), ",")
-	backends, err := selectBackends(available, selected)
+	backends, err := selectBackends(available, strings.Split(cmp.Or(selection, ids[0]), ","))
 	if err != nil {
 		return err
 	}
-	if interactive && len(selected) > 1 && primary == "" {
-		primary, err = initAnswer(input, stderr, fmt.Sprintf("Default backend [%s] (default %s): ", strings.Join(selected, "/"), selected[0]))
-		if err != nil {
-			return err
-		}
-	}
-	config, err := initialConfig(backends, primary)
+	config, err := json.MarshalIndent(struct {
+		Backends []daemon.BackendConfig `json:"backends"`
+	}{Backends: backends}, "", "  ")
 	if err != nil {
 		return err
 	}
+	config = append(config, '\n')
 	if *dryRun {
 		_, err = out.Write(config)
 		return err
@@ -151,23 +146,6 @@ func selectBackends(available []daemon.BackendConfig, ids []string) ([]daemon.Ba
 		delete(byID, id)
 	}
 	return selected, nil
-}
-
-func initialConfig(backends []daemon.BackendConfig, primary string) ([]byte, error) {
-	if primary == "" {
-		primary = backends[0].ID
-	}
-	for _, b := range backends {
-		if b.ID == primary {
-			config := struct {
-				Backends       []daemon.BackendConfig `json:"backends"`
-				DefaultBackend string                 `json:"defaultBackend"`
-			}{Backends: backends, DefaultBackend: primary}
-			data, err := json.MarshalIndent(config, "", "  ")
-			return append(data, '\n'), err
-		}
-	}
-	return nil, errors.New("--default must name an enabled backend")
 }
 
 func privateStateDir(st os.FileInfo) bool {

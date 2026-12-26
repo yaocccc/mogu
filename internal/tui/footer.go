@@ -22,20 +22,19 @@ const actFooter = "footer"
 
 // footerPanel is a tab's panel state; only the focused tab shows it.
 type footerPanel struct {
-	pinned       bool
-	loading      bool // session.models in flight
-	refresh      bool // rejected thinking choice; refresh once after handling the receipt
-	previewing   bool // models.preview in flight
-	failed       bool // the list could not be loaded; reopening retries
-	version      uint64
-	models       proto.ModelsResult
-	modelsFor    string // handle the loaded list belongs to
-	offset       int
-	cursor       int
-	backend      string // filter, not a staged selection
-	backendReady bool
-	menu         int // open dropdown: 0 none, 1 thinking, 2 Fastmode
-	focus        int // keyboard row: 0 the model list, 1 thinking, 2 Fastmode
+	pinned     bool
+	loading    bool // session.models in flight
+	refresh    bool // rejected thinking choice; refresh once after handling the receipt
+	previewing bool // models.preview in flight
+	failed     bool // the list could not be loaded; reopening retries
+	version    uint64
+	models     proto.ModelsResult
+	modelsFor  string // handle the loaded list belongs to
+	offset     int
+	cursor     int
+	backend    string // filter, not a staged selection
+	menu       int    // open dropdown: 0 none, 1 thinking, 2 Fastmode
+	focus      int    // keyboard row: 0 the model list, 1 thinking, 2 Fastmode
 }
 
 // footerOption is a model row; headings name a provider and cannot be chosen.
@@ -73,7 +72,6 @@ func (m *Model) footerVisible(t *tab) bool {
 }
 
 func (m *Model) dismissFooter(t *tab) {
-	m.rememberInitialGroup(t)
 	t.footer.pinned, t.footer.menu = false, 0
 }
 
@@ -87,7 +85,7 @@ func (m *Model) openFooter(t *tab) tea.Cmd {
 	refresh := !f.pinned
 	if !f.pinned {
 		f.failed, f.menu, f.focus = false, 0, 0
-		f.backend, f.backendReady = "", false
+		f.backend = ""
 	}
 	f.pinned = true
 	m.sideFocus = false
@@ -219,12 +217,7 @@ func (m *Model) focusFooterModel(t *tab) {
 func (m *Model) focusFooterRoute(t *tab, cursorRoute string) {
 	f := &t.footer
 	if f.backend != "" && !slices.ContainsFunc(m.routeRows(t), func(r proto.ModelRoute) bool { return r.BackendID == f.backend }) {
-		f.backend, f.backendReady = "", false
-	}
-	if !f.backendReady {
-		if rows := m.routeRows(t); len(rows) > 0 {
-			f.backend, f.backendReady = m.initialGroup(t, rows), true
-		}
+		f.backend = ""
 	}
 	f.offset, f.cursor = 0, 0
 	opts, _, _ := m.routeOptions(t)
@@ -253,7 +246,7 @@ func (m *Model) focusFooterRoute(t *tab, cursorRoute string) {
 type modelPanel struct {
 	footerRect
 	options                        []footerOption
-	ready                          bool
+	ready, title                   bool
 	header, settings, firstSetting int
 }
 
@@ -271,6 +264,12 @@ func (m *Model) footerGeom(t *tab) (modelPanel, int, int) {
 	}
 	width = min(width+2, m.lay.mainW)
 	overhead, settings := footerFixedRows(header), 1
+	owner := t.routeOwner()
+	title := (t.session != "" || t.logicalID != "") && owner != "" && owner != "mixed" && anchor.y > footerOverhead+2
+	if title {
+		header = 2
+		overhead = footerOverhead + header
+	}
 	if _, ok := m.fastRow(t); ok && anchor.y > overhead+footerExtraRows {
 		overhead += footerExtraRows // omit this row on short terminals
 		settings++
@@ -286,7 +285,7 @@ func (m *Model) footerGeom(t *tab) (modelPanel, int, int) {
 	height := count + overhead
 	box := modelPanel{
 		footerRect: footerRect{x: min(anchor.x, max(0, m.lay.mainW-width)), y: anchor.y - height, w: width, h: height},
-		options:    opts, ready: ready, header: header, settings: settings, firstSetting: header + count + 2,
+		options:    opts, ready: ready, title: title, header: header, settings: settings, firstSetting: header + count + 2,
 	}
 	return box, start, count
 }
@@ -559,7 +558,6 @@ func (m *Model) footerPick(t *tab, close bool) tea.Cmd {
 	if i < 0 || t.sending || t.creating || opts[i].disabled {
 		return nil
 	}
-	m.rememberInitialGroup(t)
 	cmd := m.applyModel(t, opts[i])
 	if close {
 		m.dismissFooter(t)
@@ -647,7 +645,7 @@ func (m *Model) footerMouse(t *tab, x, y, delta int) (tea.Cmd, bool) {
 		f.offset = min(max(0, f.offset+delta), max(0, len(opts)-count))
 		return nil, true
 	}
-	if box.header > 0 && y == box.y+1 {
+	if !box.title && box.header > 0 && y == box.y+1 {
 		if id, ok := filterTabAt(m.backendTabs(t, box.w-2*footerInset), x-box.x-footerInset); ok {
 			m.filterBackend(t, id)
 		}
@@ -661,7 +659,6 @@ func (m *Model) footerMouse(t *tab, x, y, delta int) (tea.Cmd, bool) {
 	if opts[f.cursor].disabled {
 		return nil, true
 	}
-	m.rememberInitialGroup(t)
 	return m.applyModel(t, opts[f.cursor]), true
 }
 
@@ -695,7 +692,7 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 	}
 	inner := box.w - 2*footerInset
 	blank := strings.Repeat(" ", box.w-2)
-	frame := make([]string, 2+header+count+1+box.settings+min(header, 1))
+	frame := make([]string, box.h)
 	for i := 1; i < len(frame)-1; i++ {
 		frame[i] = blank
 	}
@@ -704,7 +701,9 @@ func (m *Model) overlayFooter(t *tab, rows []string, w int) {
 	}
 	px, py := m.side.pointerX-m.lay.mainX, m.side.pointerY
 	menu, menuOpen := m.settingMenu(t)
-	if header > 0 {
+	if box.title {
+		setRow(1, paint("Model", th.Text))
+	} else if header > 0 {
 		hover := render.Variant(m.side.pointerKnown && !menuOpen && py == box.y+1, px-box.x-footerInset, -1)
 		models := 0
 		for _, o := range opts {

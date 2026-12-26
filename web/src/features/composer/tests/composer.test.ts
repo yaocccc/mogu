@@ -39,7 +39,7 @@ const firstRoute: ModelRoute = {
   name: 'One', available: true, images: true, thinking: ['high', 'off', 'medium'],
 }
 const secondRoute = { ...firstRoute, routeId: 'r2', model: 'fixture-second', name: 'Two' }
-const catalog = { defaultRoute: firstRoute.routeId, routes: [firstRoute, secondRoute] }
+const catalog = { routes: [firstRoute, secondRoute] }
 const routed = { logicalId: 'L', activeRoute: firstRoute.routeId }
 
 async function acceptSubmit(env: Env) {
@@ -567,7 +567,7 @@ describe('input history', () => {
 })
 
 describe('first send and staged settings', () => {
-  it.each([undefined, 'medium'])('pins the default model and displayed settings through a refresh (draft effort: %s)', async effort => {
+  it.each([undefined, 'medium'])('pins the fallback model and displayed settings through a refresh (draft effort: %s)', async effort => {
     const env = await setup()
     const tab = env.store.activeTab.value!
     tab.staged = { thinking: effort }
@@ -585,7 +585,7 @@ describe('first send and staged settings', () => {
     rememberSpeed(route, 'normal')
     expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
     const refresh = env.state.loadPreview(tab, true)
-    await env.reply(Methods.ModelsPreview, { defaultRoute: secondRoute.routeId, routes: [route, secondRoute] })
+    await env.reply(Methods.ModelsPreview, { routes: [secondRoute, route] })
     await refresh
     const session = { session: 'new', logicalId: 'L' }
     const request = await env.reply(Methods.SessionNew, { session })
@@ -1488,6 +1488,7 @@ describe('session.editor and the model panel', () => {
     expect(w.get('[data-testid=model-backend]').text()).toBe('Pi')
     await w.get('[data-testid=model-button]').trigger('click')
     await env.reply(Methods.SessionModels, catalog)
+    expect(document.querySelector('[data-testid="model-panel"] h2')?.textContent).toBe('Model')
     expect(document.querySelector('[data-testid="backend-filters"]')).toBeNull()
     expect(document.querySelector('[data-backend="cx"]')).toBeNull()
     click('[data-model="m2"]')
@@ -1600,7 +1601,6 @@ describe('session.editor and the model panel', () => {
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     const preview = {
-      defaultRoute: 'r1',
       routes: [
         { ...firstRoute, model: 'p1', thinking: ['off', 'medium'] },
         { ...secondRoute, model: 'p2', thinking: [] },
@@ -1617,9 +1617,12 @@ describe('session.editor and the model panel', () => {
     slide(0)
     await flush()
     expect(tab.staged.thinking).toBe('off')
+    const { loadPref } = await import('@/stores/prefs')
+    expect(loadPref('lastRoute', '', 'daemon')).toBe('')
     click('[data-model="p2"]')
     await flush()
     expect(tab.staged).toEqual({ routeId: 'r2', thinking: '' })
+    expect(loadPref('lastRoute', '', 'daemon')).toBe('r2')
     expect(env.sock().methods()).not.toContain(Methods.SessionNew)
     expect(w.get('[data-testid="model-name"]').text()).toBe('p2')
     expect(w.find('[data-testid="model-thinking"]').exists()).toBe(false)
@@ -1640,7 +1643,7 @@ describe('route panel', () => {
     const button = w.get('[data-testid=model-button]')
     expect(button.find('[data-testid=model-backend]').exists()).toBe(false)
     const model = { routeId: 'r', backendId: 'cx', backendName: '\x1b[31mTeam\nCodex\x1b[m', model: 'm', provider: 'other', available: true }
-    await env.reply(Methods.ModelsPreview, { routes: [model], defaultRoute: 'r' })
+    await env.reply(Methods.ModelsPreview, { routes: [model] })
     // Every model belongs to the only backend, so its name adds nothing.
     expect(button.get('[data-testid=model-name]').text()).toBe('m')
     expect(button.find('[data-testid=model-backend]').exists()).toBe(false)
@@ -1662,7 +1665,7 @@ describe('route panel', () => {
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     const model = { routeId: 'r', provider: 'codex', model: 'gpt-6.3-astra', backendId: 'cx', available: true, speeds: ['normal', 'fast'] }
-    await env.reply(Methods.ModelsPreview, { routes: [model], defaultRoute: 'r' })
+    await env.reply(Methods.ModelsPreview, { routes: [model] })
     await w.get('[data-testid="model-button"]').trigger('click')
     expect(document.querySelector('[data-speed="auto"]')?.textContent).toMatch(/thread setting|跟随会话/)
     expect(document.querySelector('[data-speed="ultrafast"]')).toBeNull()
@@ -1670,6 +1673,8 @@ describe('route panel', () => {
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('normal')
     click('[data-speed="auto"]')
     expect(env.state.nativeSpeedRow(tab)?.value).toBe('auto')
+    const { loadPref } = await import('@/stores/prefs')
+    expect(loadPref('lastRoute', '', 'daemon')).toBe('')
   })
 
   it('restores native speed on a fresh page, including a new first turn and a reopened session before opening the model panel', async () => {
@@ -1677,7 +1682,7 @@ describe('route panel', () => {
     const before = await setup()
     const draft = before.store.newDraft('/p')
     const loading = before.state.loadPreview(draft)
-    await before.reply(Methods.ModelsPreview, { defaultRoute: 'old', routes: [model] })
+    await before.reply(Methods.ModelsPreview, { routes: [model] })
     await loading
     before.state.nativeSpeedRow(draft)!.chooseNative!('fast')
     expect(before.state.nativeSpeedRow(draft)?.value).toBe('fast')
@@ -1692,7 +1697,7 @@ describe('route panel', () => {
     }
     const fresh = env.store.newDraft('/other')
     const freshLoading = env.state.loadPreview(fresh)
-    await env.reply(Methods.ModelsPreview, { defaultRoute: 'r', routes: [route] })
+    await env.reply(Methods.ModelsPreview, { routes: [route] })
     await freshLoading
     const first = env.store.send(fresh.id, 'first')
     await env.reply(Methods.SessionNew, { session: { session: 'new', logicalId: 'N' } })
@@ -1863,10 +1868,10 @@ describe('route panel', () => {
     const w = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
     wrappers.push(w)
     const route = (model: string) => ({ routeId: model, backendId: 'pi', provider: 'p', model, available: true })
-    await env.reply(Methods.ModelsPreview, { routes: [route('old')], defaultRoute: 'old' })
+    await env.reply(Methods.ModelsPreview, { routes: [route('old')] })
     await w.get('[data-testid="model-button"]').trigger('click')
     expect(document.querySelector('[data-model="old"]')).not.toBeNull()
-    await env.reply(Methods.ModelsPreview, { routes: [route('new')], defaultRoute: 'new' })
+    await env.reply(Methods.ModelsPreview, { routes: [route('new')] })
     expect(document.querySelector('[data-model="old"]')).toBeNull()
     expect(document.querySelector('[data-model="new"]')).not.toBeNull()
     expect(tab.staged.routeId).toBeUndefined()
@@ -1881,7 +1886,7 @@ describe('route panel', () => {
     const pi = { ...codex, routeId: 'pi:m', backendId: 'pi', backendName: 'Pi', provider: 'other' }
     const local = { ...codex, images: false, speeds: ['normal', 'fast', 'ultrafast'] }
     ;(await import('@/stores/routes')).rememberSpeed(local, 'fast')
-    await env.reply(Methods.ModelsPreview, { routes: [local, pi], defaultRoute: codex.routeId, thinking: 'low' })
+    await env.reply(Methods.ModelsPreview, { routes: [local, pi], thinking: 'low' })
     await w.get('[data-testid="model-button"]').trigger('click')
     const trigger = w.get('[data-testid="model-button"]')
     expect(trigger.element.firstElementChild).toBe(trigger.get('[data-testid="model-backend"]').element)
@@ -1903,7 +1908,7 @@ describe('route panel', () => {
     await flush()
     expect(step.defaultPrevented).toBe(true)
     expect(slider().getAttribute('aria-valuetext')).toBe('high')
-    expect(document.querySelector('[data-filter="cx"]')?.getAttribute('aria-pressed')).toBe('true')
+    expect(document.querySelector('[data-filter=""]')?.getAttribute('aria-pressed')).toBe('true')
     slide(0); await flush()
     click('[data-filter="pi"]'); await flush(); click('[data-backend="pi"]'); await flush()
     await w.get('[data-testid="model-button"]').trigger('click')
@@ -1916,6 +1921,54 @@ describe('route panel', () => {
     expect(w.get('[data-testid="model-thinking"]').text()).toBe('low')
   })
 
+  it('remembers even a confirmation of the displayed model across reloads, but only on that daemon', async () => {
+    const env = await setup()
+    const tab = env.store.newDraft()
+    const controls = mount(env.ModelControls, { props: { tab }, attachTo: document.body })
+    wrappers.push(controls)
+    const picked = { ...secondRoute, routeId: 'opaque:/ A?b=1' }
+    const partial = { routes: [picked] }
+    await env.reply(Methods.ModelsPreview, partial)
+    await controls.get('[data-testid="model-button"]').trigger('click')
+    await env.reply(Methods.ModelsPreview, partial)
+    expect(document.querySelector('[aria-selected="true"][data-model="fixture-second"]')).not.toBeNull()
+    click('[data-model="fixture-second"]')
+    await flush()
+    expect(tab.staged.routeId).toBe(picked.routeId)
+
+    const fresh = await setup(true)
+    const draft = fresh.store.newDraft('/another')
+    const w = mount(fresh.ModelControls, { props: { tab: draft } })
+    wrappers.push(w)
+    await fresh.reply(Methods.ModelsPreview, { routes: [firstRoute, picked] })
+    expect(w.get('[data-testid="model-name"]').text()).toBe(picked.model)
+    expect(fresh.state.nextRoute(draft).routeId).toBe(picked.routeId)
+    expect(draft.staged).toEqual({})
+    fresh.connection.connection.url = 'ws://127.0.0.1:8766/ws'
+    expect(fresh.state.nextRoute(draft).routeId).toBe(firstRoute.routeId)
+  })
+
+  it('updates an unstaged draft from a session pick even without browser storage', async () => {
+    const env = await setup()
+    const draft = env.store.newDraft()
+    const session = await liveTab(env, 'h', { ...routed, source: firstRoute.backendId })
+    const w = mount(env.ModelControls, { props: { tab: draft } })
+    wrappers.push(w)
+    await env.reply(Methods.ModelsPreview, catalog)
+    expect(w.get('[data-testid="model-name"]').text()).toBe(firstRoute.model)
+    const { chooseRoute } = await import('@/stores/routes')
+    const denied = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => { throw new Error('private mode') })
+    try {
+      expect(chooseRoute(session, secondRoute)).toBe(true)
+      await flush()
+      expect(w.get('[data-testid="model-name"]').text()).toBe(secondRoute.model)
+      expect(draft.staged).toEqual({})
+      expect(env.pending(Methods.ModelsPreview)).toBeUndefined()
+      env.connection.connection.url = 'ws://127.0.0.1:8766/ws'
+      expect(env.state.nextRoute(draft).routeId).toBe(firstRoute.routeId)
+    } finally { denied.mockRestore() }
+  })
+
   it('restores only successful choices on routed sessions and checks current support', async () => {
     const env = await setup()
     const tab = await liveTab(env, 'h', { logicalId: 'L', activeRoute: 'r' })
@@ -1924,8 +1977,10 @@ describe('route panel', () => {
     expect(chooseRoute(tab, route)).toBe(true)
     expect(tab.staged.thinking).toBe('high')
     expect(chooseRoute(tab, route, 'low')).toBe(true)
-    expect(chooseRoute(tab, { ...route, available: false }, 'high')).toBe(false)
-    expect(chooseRoute(tab, { ...route, thinking: ['low'] }, 'high')).toBe(false)
+    expect(chooseRoute(tab, { ...route, routeId: 'offline', available: false }, 'high')).toBe(false)
+    expect(chooseRoute(tab, { ...route, routeId: 'unsupported', thinking: ['low'] }, 'high')).toBe(false)
+    const { loadPref } = await import('@/stores/prefs')
+    expect(loadPref('lastRoute', '', 'daemon')).toBe('r')
     expect(tab.staged.thinking).toBe('low')
     expect(chooseRoute(tab, { ...route, routeId: 'new-id' })).toBe(true)
     expect(tab.staged).toEqual({ routeId: 'new-id', thinking: 'low' })
@@ -1940,6 +1995,7 @@ describe('route panel', () => {
     connection.url = url
     const reloaded = await import('@/stores/routes')
     expect(reloaded.preferredThinking(route)).toBe('low')
+    expect((await import('@/stores/prefs')).loadPref('lastRoute', '', 'daemon')).toBe('new-id')
   })
 
   it('filters by backend, resets the cursor, and cycles without applying a route', async () => {
@@ -1990,9 +2046,12 @@ describe('route panel', () => {
     expect(focused()).toBe('offline')
     await panel.trigger('keydown', { key: 'Enter' })
     expect(panel.emitted('close')).toBeUndefined()
+    const { loadPref } = await import('@/stores/prefs')
+    expect(loadPref('lastRoute', '', 'daemon')).toBe('')
     await panel.trigger('keydown', { key: 'ArrowUp' })
     await panel.trigger('keydown', { key: 'Enter' })
     expect(tab.staged.routeId).toBe('other')
+    expect(loadPref('lastRoute', '', 'daemon')).toBe('other')
     expect(panel.emitted('close')).toHaveLength(1)
     await panel.setProps({ selected: routes[0], routes: routes.slice(0, 2) })
     expect(panel.find('[data-testid="backend-filters"]').exists()).toBe(false)
@@ -2000,7 +2059,9 @@ describe('route panel', () => {
     await panel.trigger('keydown', { key: 'ArrowRight' })
     expect(tab.staged).toEqual(staged)
     await panel.setProps({ selected: routes[3], routes: [routes[0], routes[3]] })
-    await panel.trigger('keydown', { key: 'Tab' })
+    expect(filter()).toBe('')
+    await panel.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(filter()).toBe('cx')
     expect(panel.get('[role="status"]').text()).toMatch(/another backend|其他后端/)
     expect(panel.get('[role="status"]').text()).not.toContain('mogud doctor')
     await panel.setProps({ routes: [routes[3]] })
@@ -2008,14 +2069,14 @@ describe('route panel', () => {
   })
 })
 
-describe('model panel keys and remembered group', () => {
+describe('model panel keys and groups', () => {
   const route = (id: string, backendId: string) => ({
     routeId: id, name: id, model: id, backendId, backendName: backendId, provider: 'fixture',
     available: true, images: false, thinking: ['low', 'high'],
   })
   const routes = [route('a', 'pi'), route('b', 'cx'), route('c', 'pi')]
 
-  it('applies with Space, walks to thinking and Fastmode, and remembers the group', async () => {
+  it('applies with Space, walks to thinking and Fastmode, and resets the group', async () => {
     const env = await setup()
     const tab = env.store.newDraft()
     const chooseNative = vi.fn()
@@ -2028,7 +2089,8 @@ describe('model panel keys and remembered group', () => {
     let panel = open()
     const filter = () => panel.get('[data-filter][aria-pressed="true"]').attributes('data-filter')
     const focused = () => panel.find('[role="option"].bg-selected').attributes('data-model')
-    // Unset: the selected model's backend; the tree keeps catalog order per backend.
+    expect([filter(), focused()]).toEqual(['', 'a'])
+    await panel.trigger('keydown', { key: 'Tab' })
     expect(filter()).toBe('pi')
     await panel.trigger('keydown', { key: 'Tab' })
     expect(filter()).toBe('cx')
@@ -2082,17 +2144,18 @@ describe('model panel keys and remembered group', () => {
     expect(panel.emitted('close')).toHaveLength(1)
     panel.unmount()
     panel = open()
+    expect([filter(), focused()]).toEqual(['', 'a'])
+    await panel.trigger('keydown', { key: 'ArrowLeft' })
     expect(filter()).toBe('cx')
-    // A group that no longer exists falls back without forgetting the choice.
     await panel.setProps({ routes: [routes[0], routes[2]] })
     expect(panel.find('[data-testid="backend-filters"]').exists()).toBe(false)
     expect(panel.findAll('[role="option"]')).toHaveLength(2)
-    panel.unmount()
-    panel = open()
-    expect(filter()).toBe('cx')
+    expect(panel.find('h2').exists()).toBe(false)
+    await panel.setProps({ routes })
+    expect(filter()).toBe('')
   })
 
-  it('focuses a model once routes load and remembers the shown group on the first choice', async () => {
+  it('reopens on All with the selected model focused despite a saved group', async () => {
     const env = await setup()
     const tab = env.store.newDraft()
     const RoutePanel = (await import('../RoutePanel.vue')).default
@@ -2100,7 +2163,7 @@ describe('model panel keys and remembered group', () => {
     wrappers.push(panel)
     const filter = () => panel.get('[data-filter][aria-pressed="true"]').attributes('data-filter')
     const focused = () => panel.find('[role="option"].bg-selected').attributes('data-model')
-    // Backends arrive in steps; with no saved group nor selection, All.
+    // Backends arrive in steps.
     await panel.setProps({ routes: [routes[0]], selected: routes[0] })
     await panel.setProps({ routes, selected: undefined, status: 'ready' })
     expect([filter(), focused()]).toEqual(['', 'a'])
@@ -2110,11 +2173,15 @@ describe('model panel keys and remembered group', () => {
     await flush()
     expect(tab.staged.routeId).toBe('c')
     expect(panel.emitted('close')).toBeUndefined()
-    // The selection is a Pi model, yet the group shown (All) is what reopens.
     await panel.setProps({ selected: routes[2] })
+    await panel.trigger('keydown', { key: 'ArrowLeft' })
+    expect(filter()).toBe('cx')
     panel.unmount()
+    const { savePref } = await import('@/stores/prefs')
+    savePref('modelGroup', 'cx', 'daemon')
     const again = mount(RoutePanel, { props: { tab, routes, thinking: 'low', selected: routes[2], fast: null }, attachTo: document.body })
     wrappers.push(again)
+    expect(again.get('[role="option"].bg-selected').attributes('data-model')).toBe('c')
     expect(again.get('[data-filter][aria-pressed="true"]').attributes('data-filter')).toBe('')
   })
 
@@ -2132,10 +2199,12 @@ describe('model panel keys and remembered group', () => {
     const press = async (key: string) => { panel.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); await flush() }
     expect(panel.querySelector('[data-focused]')).toBeNull()
     expect(panel.querySelector('[role="option"].bg-selected')?.getAttribute('data-model')).toBe('one')
-    expect(panel.querySelector('[data-model="two"]')).toBeNull()
-    await press('ArrowRight')
     expect(panel.querySelector('[data-model="two"]')).not.toBeNull()
+    await press('ArrowRight')
+    expect(panel.querySelector('[data-model="two"]')).toBeNull()
     await press('ArrowLeft')
+    expect(panel.querySelector('[data-model="two"]')).not.toBeNull()
+    await press('Tab')
     expect(panel.querySelector('[data-model="two"]')).toBeNull()
     await press('Tab')
     expect(panel.querySelector('[data-filter="cx"]')?.getAttribute('aria-pressed')).toBe('true')

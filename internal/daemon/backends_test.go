@@ -78,7 +78,8 @@ func TestAutoBackendPrivateCodexHome(t *testing.T) {
 		"pi": {Root: t.TempDir(), Bin: filepath.Join(dir, "absent")},
 	}}
 	r, err := configureBackends(&cfg)
-	require.That(t, err == nil && cfg.DefaultBackend == "pi", "unexpected default", cfg.DefaultBackend, err)
+	require.NoError(t, err)
+	require.That(t, len(r.Instances()) >= 2 && r.Instances()[0].ID == "pi", "unexpected discovery order")
 	i, err := r.Writer("codex")
 	require.That(t, err == nil && i.Kind == "codex", "missing native Codex adapter", err)
 	cfg.BackendOverrides["codex"] = BackendOverride{Args: []string{"DO_NOT_PRINT"}}
@@ -86,7 +87,7 @@ func TestAutoBackendPrivateCodexHome(t *testing.T) {
 	require.That(t, err != nil && !strings.Contains(err.Error(), "DO_NOT_PRINT"), "unsupported arguments accepted or disclosed")
 }
 
-func TestPreviewExcludesDefaultBackendRoot(t *testing.T) {
+func TestPreviewExcludesImplicitStoreRoot(t *testing.T) {
 	if !previewSupported {
 		t.Skip("file preview unavailable")
 	}

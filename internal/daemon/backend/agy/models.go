@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -17,7 +15,6 @@ import (
 	"time"
 
 	"github.com/yaocccc/mogu/internal/daemon/backend/agy/store"
-	"github.com/yaocccc/mogu/internal/daemon/backend/fsutil"
 	"github.com/yaocccc/mogu/internal/daemon/backend/procutil"
 	"github.com/yaocccc/mogu/internal/daemon/driver"
 )
@@ -115,7 +112,7 @@ func splitEffortModel(id, name string) (baseID, baseName, level string, matched 
 var alignedModelRow = regexp.MustCompile(`^([a-z][a-z0-9]*(?:-[a-z0-9]+(?:\.[0-9]+)*)+) {2,}(\S.*)$`)
 
 // parseModelsOutput parses tab-separated or space-aligned `agy models` rows.
-func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteModel, error) {
+func parseModelsOutput(stdout []byte) ([]driver.RouteModel, error) {
 	type entry struct {
 		id       string
 		name     string
@@ -172,72 +169,7 @@ func parseModelsOutput(stdout []byte, preferredModel string) ([]driver.RouteMode
 			Thinking: canonicalThoughtOrder(e.thinking),
 		})
 	}
-	applyPreferredModel(rows, preferredModel)
 	return rows, nil
-}
-
-func applyPreferredModel(rows []driver.RouteModel, preferredModel string) {
-	preferred := strings.TrimSpace(preferredModel)
-	if preferred == "" {
-		return
-	}
-	for i := range rows {
-		if strings.EqualFold(rows[i].ID, preferred) || strings.EqualFold(rows[i].Name, preferred) {
-			rows[i].Default = true
-			return
-		}
-	}
-}
-
-func sameFileStat(a, b os.FileInfo) bool {
-	return a != nil && b != nil && os.SameFile(a, b) &&
-		a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && a.Mode() == b.Mode()
-}
-
-func readPreferredModel(root string) (string, os.FileInfo, error) {
-	data, info, err := fsutil.ReadRootFile(root, "settings.json", 1<<20, fsutil.RequireOwned)
-	if err != nil {
-		return "", nil, err
-	}
-	var cfg struct {
-		Model string `json:"model"`
-	}
-	if json.Unmarshal(data, &cfg) != nil {
-		return "", info, nil
-	}
-	return strings.TrimSpace(store.Sanitize(cfg.Model, 256)), info, nil
-}
-
-func (d *Driver) preferredModel() string {
-	root := d.store.Scope().Root()
-	path := filepath.Join(root, "settings.json")
-	info, err := os.Lstat(path)
-
-	d.modelsMu.Lock()
-	if os.IsNotExist(err) {
-		d.prefChecked, d.prefMissing, d.prefInfo, d.prefModel = true, true, nil, ""
-		d.modelsMu.Unlock()
-		return ""
-	}
-	if err == nil && d.prefChecked && !d.prefMissing && sameFileStat(info, d.prefInfo) {
-		pref := d.prefModel
-		d.modelsMu.Unlock()
-		return pref
-	}
-	d.modelsMu.Unlock()
-
-	pref, readInfo, readErr := readPreferredModel(root)
-	d.modelsMu.Lock()
-	switch {
-	case readErr == nil:
-		d.prefChecked, d.prefMissing, d.prefInfo, d.prefModel = true, false, readInfo, pref
-	case os.IsNotExist(readErr):
-		d.prefChecked, d.prefMissing, d.prefInfo, d.prefModel = true, true, nil, ""
-	default:
-		d.prefChecked, d.prefMissing, d.prefInfo, d.prefModel = false, false, nil, ""
-	}
-	d.modelsMu.Unlock()
-	return pref
 }
 
 func cloneRouteModels(in []driver.RouteModel) []driver.RouteModel {
@@ -286,7 +218,7 @@ func (d *Driver) execModels(ctx context.Context) ([]driver.RouteModel, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: agy models failed", driver.ErrUnavailable)
 	}
-	rows, err := parseModelsOutput(stdout.buf.Bytes(), "")
+	rows, err := parseModelsOutput(stdout.buf.Bytes())
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", driver.ErrUnavailable, err)
 	}
@@ -343,7 +275,6 @@ func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, err
 		if age < modelsFreshTTL {
 			rows := cloneRouteModels(d.cachedModels)
 			d.modelsMu.Unlock()
-			applyPreferredModel(rows, d.preferredModel())
 			return rows, nil
 		}
 		if age < modelsStaleTTL {
@@ -352,7 +283,6 @@ func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, err
 				d.startModelsFlightLocked(true)
 			}
 			d.modelsMu.Unlock()
-			applyPreferredModel(rows, d.preferredModel())
 			return rows, nil
 		}
 	}
@@ -372,9 +302,7 @@ func (d *Driver) runModelsCommand(ctx context.Context) ([]driver.RouteModel, err
 		if f.err != nil {
 			return nil, f.err
 		}
-		rows := cloneRouteModels(f.rows)
-		applyPreferredModel(rows, d.preferredModel())
-		return rows, nil
+		return cloneRouteModels(f.rows), nil
 	case <-ctx.Done():
 		d.modelsMu.Lock()
 		f.waiters--
@@ -566,7 +494,6 @@ func (cs *configState) liveModels(images bool) ([]driver.RouteModel, error) {
 				ID:       m.value,
 				Name:     m.name,
 			},
-			Default:  !cs.unconfirmed && m.value == cs.currentModel,
 			Images:   images,
 			Thinking: slices.Clone(cs.perModelThink[m.value]),
 		})

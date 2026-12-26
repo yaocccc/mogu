@@ -54,9 +54,9 @@ Verify that each native CLI you want to use can answer a simple prompt on the da
 | Pi only | `bin/mogud init --backend pi` |
 | Codex only (no Pi required) | `bin/mogud init --backend codex` |
 | Antigravity CLI only | `bin/mogud init --backend agy` |
-| Pi and Codex, Codex as default | `bin/mogud init --backend pi,codex --default codex` |
+| Codex and Pi | `bin/mogud init --backend codex,pi` |
 
-Omit `--default codex` to default to Pi, run `bin/mogud init` interactively, or add `--dry-run` to preview JSON without writing. Initialization is optional and never overwrites an existing file. Without an explicit `backends` list, `mogud` defaults to Pi and auto-discovers Codex and Antigravity CLI at startup if their executables and storage directories are available. See [Choosing backends](docs/configuration.md#choosing-backends).
+Run `bin/mogud init` interactively, or add `--dry-run` to preview JSON without writing. Initialization is optional and never overwrites an existing file. Without an explicit `backends` list, `mogud` enables Pi and auto-discovers Codex and Antigravity CLI at startup if their executables and storage directories are available. The TUI and Web each remember the last model you explicitly picked per daemon. A new draft without a selection uses that exact model on the same instance if available, otherwise the first available model in catalog order. See [Choosing backends](docs/configuration.md#choosing-backends).
 
 ### 3. Start the daemon and send a first message
 

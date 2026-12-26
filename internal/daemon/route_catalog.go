@@ -15,36 +15,8 @@ import (
 )
 
 type routeDirectory struct {
-	display      driver.ModelList
-	rows         []proto.ModelRoute
-	defaultRoute string
-}
-
-// A file preview describes history, not a draft default.
-func (d routeDirectory) applyPreview(out *proto.ModelsPreviewResult, file string) {
-	out.Routes = d.rows
-	out.DefaultRoute = ""
-	if file == "" {
-		out.DefaultRoute = d.defaultRoute
-	}
-}
-
-// Called after instanceRoutes validated and mapped the models one-to-one.
-func (s *Server) draftDefault(i driver.Instance, models []driver.RouteModel, rows []proto.ModelRoute) string {
-	if i.ID != s.cfg.DefaultBackend || i.Health != driver.Ready {
-		return ""
-	}
-	var id string
-	for n, m := range models {
-		if !m.Default {
-			continue
-		}
-		if id != "" {
-			return "" // ambiguous native default
-		}
-		id = rows[n].RouteID
-	}
-	return id
+	display driver.ModelList
+	rows    []proto.ModelRoute
 }
 
 const remotePreviewBudget = 6 * time.Second
@@ -143,9 +115,6 @@ func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live
 			}
 			if err == nil && probe.Err() == nil {
 				r.rows, r.invalid = instanceRoutes(i, models)
-				if r.invalid == nil {
-					r.defaultRoute = s.draftDefault(i, models, r.rows)
-				}
 			}
 			// Partial results are useful to a picker. A failed single-instance
 			// check, however, cannot establish that a selected model is absent.
@@ -171,9 +140,6 @@ func (s *Server) catalogForTracked(ctx context.Context, cwd, liveID string, live
 		parts[r.n] = r.rows
 		if instances[r.n].ID == liveID && r.invalid == nil && r.rows != nil {
 			dir.display = r.display
-		}
-		if r.defaultRoute != "" {
-			dir.defaultRoute = r.defaultRoute
 		}
 		if r.invalid != nil {
 			invalid = r.invalid

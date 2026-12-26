@@ -23,7 +23,7 @@ func TestConfiguredBackendCeilings(t *testing.T) {
 	r, err := configureBackends(&cfg)
 	require.NoError(t, err)
 	_, disabled := r.Lookup("disabled")
-	require.That(t, !disabled && cfg.DefaultBackend == "native" && cfg.fileRoot == primary, "wrong default or primary Pi")
+	require.That(t, !disabled && len(r.Instances()) == 3 && r.Instances()[0].ID == "native" && cfg.fileRoot == primary, "wrong enabled instance order or primary Pi")
 
 	controller := driver.Capabilities{SetThinking: true, Images: true}
 	native := controller
@@ -44,7 +44,7 @@ func TestConfiguredBackendCeilings(t *testing.T) {
 		cfg := Config{BackendOverrides: map[string]BackendOverride{"pi": {Bin: bin, Root: t.TempDir()}}}
 		r, err := configureBackends(&cfg)
 		require.NoError(t, err)
-		i, err := r.Writer(cfg.DefaultBackend)
+		i, err := r.Writer("pi")
 		require.NoError(t, err)
 		require.That(t, i.ID == "pi" && i.Capabilities == controller, i.ID, i.Capabilities)
 	})

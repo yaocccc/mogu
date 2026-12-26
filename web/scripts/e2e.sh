@@ -103,7 +103,7 @@ run_suite() {
 	elif [[ $spec_name == multi-backend.spec.mjs || $spec_name == codex-live.spec.mjs ]]; then
 		mkdir -m 700 "$CODEX_HOME"
 		export PI_BIN="$MOGU_SRC/internal/daemon/testdata/handoff_pi.py"
-		printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"},{"id":"pi","driver":"pi","enabled":true,"root":"%s"}],"defaultBackend":"cx"}\n' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" "$PI_CODING_AGENT_DIR" > "$MOGU_STATE_DIR/mogud.json"
+		printf '{"backends":[{"id":"cx","driver":"codex","enabled":true,"bin":"%s","root":"%s"},{"id":"pi","driver":"pi","enabled":true,"root":"%s"}]}\n' "$MOGU_SRC/tests/fake_codex_app_server.py" "$CODEX_HOME" "$PI_CODING_AGENT_DIR" > "$MOGU_STATE_DIR/mogud.json"
 		chmod 600 "$MOGU_STATE_DIR/mogud.json"
 	fi
 

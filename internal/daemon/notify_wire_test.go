@@ -532,7 +532,7 @@ func TestUnkeyedEarlyEndNotOverwrittenBeforeAck(t *testing.T) {
 			fk := drivertest.New(drivertest.Config{
 				Kind:        "fake",
 				Namespace:   "unkeyed-early",
-				RouteModels: []driver.RouteModel{{Model: driver.Model{Provider: "p", ID: "m1"}, Default: true}},
+				RouteModels: []driver.RouteModel{{Model: driver.Model{Provider: "p", ID: "m1"}}},
 			})
 			drv := &unkeyedEarlyDriver{Fake: fk}
 			reg, err := driver.NewRegistry(driver.Instance{ID: "unkeyed", Kind: "fake", Driver: drv, Health: driver.Ready})

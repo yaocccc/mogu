@@ -87,9 +87,6 @@ func TestModelsColdAndLiveRouteParity(t *testing.T) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "settings.json"), []byte(`{"model":"gemini-4-flash"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -104,7 +101,7 @@ func TestModelsColdAndLiveRouteParity(t *testing.T) {
 	if cold[0].ID != "gemini-4-neon" || !slices.Equal(cold[0].Thinking, []string{"low", "medium", "high", "xhigh"}) {
 		t.Fatalf("unexpected neon model: %+v", cold[0])
 	}
-	if cold[1].ID != "gemini-4-flash" || !cold[1].Default || !slices.Equal(cold[1].Thinking, []string{"low", "high"}) {
+	if cold[1].ID != "gemini-4-flash" || !slices.Equal(cold[1].Thinking, []string{"low", "high"}) {
 		t.Fatalf("unexpected flash model: %+v", cold[1])
 	}
 	if cold[2].ID != "gemini-fixed" || len(cold[2].Thinking) != 0 {

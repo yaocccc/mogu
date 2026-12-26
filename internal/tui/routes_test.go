@@ -2,6 +2,8 @@ package tui
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +14,6 @@ import (
 	"github.com/yaocccc/mogu/internal/client"
 	"github.com/yaocccc/mogu/internal/proto"
 	"github.com/yaocccc/mogu/internal/require"
-	"github.com/yaocccc/mogu/internal/tui/config"
 	"github.com/yaocccc/mogu/internal/view"
 )
 
@@ -43,8 +44,9 @@ func TestRoutePanelRefreshOnOpen(t *testing.T) {
 	require.That(t, x.footer.cursor == 1, "refresh moved the cursor")
 	m.dismissFooter(x)
 	require.That(t, m.openFooter(x) != nil, "expected another refresh on reopen")
+	m.filterBackend(x, "pi")
 	m.previewReady(request{tab: x.id, action: actFooter, cwd: x.cwd}, proto.ModelsPreviewResult{Routes: routeRowsFixture()[1:]})
-	require.That(t, len(m.routeRows(x)) == 1 && m.ensureFooter() == nil && x.draftRoute == "", "preview not refreshed or automatically staged")
+	require.That(t, len(m.routeRows(x)) == 1 && x.footer.backend == "pi" && m.ensureFooter() == nil && x.draftRoute == "", "preview not refreshed or automatically staged")
 	m.dismissFooter(x)
 	x.session, x.ready, x.footer.modelsFor = "h", true, "h"
 	x.footer.models.Routes = routeRowsFixture()
@@ -85,6 +87,7 @@ func TestRoutePanelAndFirstSendWithoutModels(t *testing.T) {
 	rows := routeRowsFixture()
 	rows[1].Available = false
 	m.previews[x.cwd].Routes = rows
+	x.draftRoute = "B" // A usable alternative must not bypass a stale selection.
 	m.send(false)
 	require.That(t, strings.Contains(m.toast.text, "选择模型") && !strings.Contains(m.toast.text, "mogud doctor"), m.toast)
 	noRequest(t, d)
@@ -113,11 +116,11 @@ func TestRoutePickerBackendFilters(t *testing.T) {
 	opts, _, _ := m.routeOptions(x)
 	require.That(t, len(opts) == 2 && opts[0].detail == "" && opts[1].disabled && !strings.Contains(opts[1].detail, "\x1b"), opts)
 	m.key(key(tea.KeyTab))
-	require.That(t, x.footer.backend == "" && x.draftRoute == "", "cycling changed selection")
+	require.That(t, x.footer.backend == "" && x.draftRoute == "" && len(m.lastRoute) == 0, "cycling groups changed selection")
 	x.draftRoute = "B"
 	m.dismissFooter(x)
 	m.openFooter(x)
-	require.That(t, x.footer.backend == "" && x.footer.cursor == 3, "remembered All group lost or current route not focused")
+	require.That(t, x.footer.backend == "" && x.footer.cursor == 3, "not in All or current route not focused")
 	mustContain(t, m, "│  ▎  shared", "✓    │")
 	m.key(key(tea.KeyTab))
 	require.That(t, x.footer.cursor == 0, "expected first filtered row")
@@ -126,7 +129,8 @@ func TestRoutePickerBackendFilters(t *testing.T) {
 	m.previews[x.cwd].Routes = rows[:1]
 	m.openFooter(x)
 	mustNotContain(t, m, "tab 后端", " models")
-	require.That(t, m.filterChrome(x) == 0, "single backend should not have tabs")
+	box, _, _ := m.footerGeom(x)
+	require.That(t, box.w > 0 && box.header == 0, "single-backend draft should not have a header")
 	noRequest(t, d)
 }
 func TestBackendTabsLayoutAndClicks(t *testing.T) {
@@ -156,42 +160,33 @@ func TestBackendTabsLayoutAndClicks(t *testing.T) {
 	noRequest(t, d)
 }
 
-func TestModelGroupRemembered(t *testing.T) {
+func TestModelGroupReopensAll(t *testing.T) {
 	m, d, x := routedFixture(t)
-	x.draftRoute = "B"
-	reopen := func(fresh bool) {
-		t.Helper()
-		m.dismissFooter(x)
-		if fresh { // a new client reads tui.json again
-			m.modelGroup, m.modelGroupRead = nil, false
-		}
-		m.openFooter(x)
-	}
-	// The catalog arrives after opening; the default waits for it.
 	openRoutedPreview(t, m, d, routeRowsFixture())
-	require.That(t, x.footer.backend == "pi", "unset group should follow the selected route")
-	g, err := config.ModelGroup()
-	require.Thatf(t, err == nil && g == nil, "opening alone saved a group: %v %v", g, err)
-	m.key(key(tea.KeyTab))
-	require.That(t, x.footer.backend == "", x.footer.backend)
-	reopen(true)
-	require.That(t, x.footer.backend == "" && x.footer.cursor == 3, "All not remembered")
 	m.key(key(tea.KeyTab))
 	m.key(key(' '))
-	require.That(t, x.draftRoute == "A" && x.footer.pinned, "space should apply and stay open")
-	x.draftRoute = "B"
-	reopen(true)
-	require.That(t, x.footer.backend == "cx", "remembered group must win over the selected route's backend")
-	y := &tab{id: 2, cwd: x.cwd, draftRoute: "B"}
-	m.tabs, m.cur = append(m.tabs, y), y
-	m.openFooter(y)
-	require.That(t, y.footer.backend == "cx", "group not shared across tabs")
-	m.cur = x
-	require.NoError(t, config.SaveModelGroup("gone"))
-	reopen(true)
-	require.That(t, x.footer.backend == "pi", "stale group should fall back to the selected route")
-	g, _ = config.ModelGroup()
-	require.Thatf(t, g != nil && *g == "gone", "fallback overwrote the saved group: %v", g)
+	require.That(t, x.footer.backend == "cx" && x.draftRoute == "A" && x.footer.pinned)
+	m.dismissFooter(x)
+	m.openFooter(x)
+	require.That(t, x.footer.backend == "", "reopened on", x.footer.backend)
+}
+
+func TestBoundModelTitle(t *testing.T) {
+	m, x := nativeRouteFixture()
+	m.lay.mainW = 80
+	m.lay.model = hitRect{w: 10, y: 16}
+	x.footer.pinned = true
+	box, _, _ := m.footerGeom(x)
+	rows := make([]string, 16)
+	m.overlayFooter(x, rows, 80)
+	require.That(t, strings.Contains(ansi.Strip(rows[box.y+1]), "Model") && strings.Contains(ansi.Strip(rows[box.y+2]), "──"), "expected Model above a divider")
+	m.lay.model.y = footerOverhead + 2
+	box, _, count := m.footerGeom(x)
+	require.That(t, box.y >= 0 && count > 0 && box.header == 0, "short panel lost its model row")
+	m.lay.model.y = 16
+	x.snapshot.Meta.Source = "mixed"
+	box, _, _ = m.footerGeom(x)
+	require.That(t, box.header == 0, "mixed source has no concrete owner")
 }
 
 func TestModelPanelKeyboardSettings(t *testing.T) {
@@ -238,7 +233,7 @@ func TestAllRoutesGroupedByBackend(t *testing.T) {
 	mustContain(t, m, "3 models")
 	box, _, count := m.footerGeom(x)
 	lines := strings.Split(screen(m), "\n")
-	first := box.y + 1 + m.filterChrome(x)
+	first := box.y + 1 + box.header
 	require.That(t, count == 5, count)
 	for i, want := range []string{"│  Codex ", "│  ▎  alpha ", "│     gamma ", "│  Pi ", "│     beta "} {
 		require.Thatf(t, strings.Contains(lines[first+i], want), "expected %q in %q", want, lines[first+i])
@@ -259,11 +254,12 @@ func TestRouteCursorUsesSessionBackground(t *testing.T) {
 	x := m.cur
 	x.draftRoute = "A"
 	openRoutedPreview(t, m, d, rows)
+	m.key(key(tea.KeyTab))
 	mustContain(t, m, "│  Thinking", "‹ high ›  │", "│  ▎ alpha", "✓    │")
 	m.key(key(tea.KeyTab, tea.ModShift)) // All
 	m.key(key(tea.KeyDown))
 	box, _, _ := m.footerGeom(x)
-	first := box.y + 2 + m.filterChrome(x)
+	first := box.y + 2 + box.header
 	second := first + 2
 	m.side.pointerX, m.side.pointerY, m.side.pointerKnown = m.lay.mainX+box.x+4, second, true
 	raw := strings.Split(m.View().Content, "\n")
@@ -287,7 +283,7 @@ func TestInputFooterBackend(t *testing.T) {
 	rows := routeRowsFixture()
 	rows[0].BackendName, rows[1].BackendName = "Codex", "Pi"
 	rows[1].Thinking = []string{"high"}
-	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows, DefaultRoute: "A"}
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows}
 	check := func(want string) {
 		t.Helper()
 		got := ansi.Strip(m.inputFooter(x, 80, 10))
@@ -318,11 +314,46 @@ func TestInputFooterBackend(t *testing.T) {
 	}
 }
 
+func TestLastRouteAcrossClients(t *testing.T) {
+	m, d, x := routedFixture(t)
+	rows := routeRowsFixture()
+	rows[1].RouteID, rows[1].BackendID = "opaque/B:2", rows[0].BackendID
+	openRoutedPreview(t, m, d, rows[1:])
+	m.key(key(tea.KeyEnter))
+	require.That(t, x.draftRoute == rows[1].RouteID, "confirmation did not stage the model")
+	noQueuedRequest(t, d)
+
+	other := &Model{daemonURL: m.daemonURL, previews: map[string]*proto.ModelsPreviewResult{x.cwd: {Routes: rows}}}
+	draft := &tab{cwd: x.cwd}
+	r, _ := other.nextRoute(draft)
+	require.Thatf(t, r.RouteID == rows[1].RouteID, "fresh client got %q, want confirmed %q", r.RouteID, rows[1].RouteID)
+	draft.handoffBackend = "cx"
+	r, _ = other.nextRoute(draft)
+	require.That(t, r.RouteID == rows[1].RouteID, "handoff ignored exact pick on its target")
+	other.opts.DaemonLocal = true
+	r, _ = other.nextRoute(draft)
+	require.That(t, r.RouteID == "A", "pick leaked to another daemon")
+}
+
+func TestLastRouteSaveFailure(t *testing.T) {
+	m, _, x := routedFixture(t)
+	path := filepath.Join(os.Getenv(proto.EnvStateDir), "tui.json")
+	const invalid = `{"lastRoute":false,"theme":"keep"}`
+	require.NoError(t, os.WriteFile(path, []byte(invalid), 0600))
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: routeRowsFixture()}
+	m.chooseRoute(x, "B", "")
+	r, _ := m.nextRoute(&tab{cwd: x.cwd})
+	require.That(t, m.toast.level == levelWarning && r.RouteID == "B", "save failure lost the pick or warning")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.That(t, string(data) == invalid, "overwrote malformed preferences")
+}
+
 func TestRouteThinkingDraft(t *testing.T) {
 	m, d, x := routedFixture(t)
 	rows := routeRowsFixture()
 	rows[1].Thinking = []string{"low", "xhigh", "medium"}
-	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows, DefaultRoute: "A", Thinking: "low"}
+	m.previews[x.cwd] = &proto.ModelsPreviewResult{Routes: rows, Thinking: "low"}
 	row := m.settingRow(x, false)
 	require.That(t, row.values[row.index] == "high" && row.labels[row.index] == "high", row)
 	mustContain(t, m, "main (cx) · shared high")
@@ -533,7 +564,7 @@ func TestTUIRouteMouseStagesWithoutWrite(t *testing.T) {
 	openRoutedPreview(t, m, d, routeRowsFixture())
 	box, start, count := m.footerGeom(x)
 	require.That(t, start == 0 && count == 4, start, count)
-	first := box.y + 1 + m.filterChrome(x)
+	first := box.y + 1 + box.header
 	clickAt(t, m, m.lay.mainX+box.x+3, first+2)
 	require.That(t, x.footer.cursor == 1 && x.footer.pinned && x.draftRoute == "", "clicking a backend heading must not move or apply the cursor")
 	clickAt(t, m, m.lay.mainX+box.x+3, first+3)
@@ -635,19 +666,32 @@ func TestTUIRouteEpochAndFrozenQueue(t *testing.T) {
 	require.That(t, ref.Session == "h" && ref.OperationID == "queued", ref)
 }
 
-func TestDraftNeverSubstitutesSoleSurvivingBackend(t *testing.T) {
-	rows := routeRowsFixture()[1:]
-	pv := &proto.ModelsPreviewResult{Routes: rows, Current: routeModel(rows[0])}
-	m := &Model{previews: map[string]*proto.ModelsPreviewResult{"/project": pv}}
-	x := &tab{cwd: "/project"}
-	for _, id := range []string{"", "missing"} {
-		pv.DefaultRoute = id
-		r, _ := m.nextRoute(x)
-		require.Thatf(t, r.RouteID == "", "used %q in place of unavailable default %q", r.RouteID, id)
-	}
-	x.draftRoute = rows[0].RouteID
-	r, _ := m.nextRoute(x)
-	require.That(t, r.RouteID == x.draftRoute, "explicit selection lost")
+func TestDraftPartialCatalogFallback(t *testing.T) {
+	m, d, x := routedFixture(t)
+	rows := routeRowsFixture()
+	rows[0].Speeds = []string{"normal", "fast"}
+	pv := &proto.ModelsPreviewResult{Routes: rows}
+	m.previews[x.cwd] = pv
+	m.cycleRoute(x, 1)
+	require.That(t, x.draftRoute == "B", "cycle did not pick B")
+
+	draft := &tab{cwd: x.cwd}
+	pv.Routes = rows[:1]
+	r, _ := m.nextRoute(draft)
+	require.That(t, r.RouteID == "A" && draft.draftRoute == "", "partial catalog did not suggest A")
+	m.routeLevel(draft, "low")
+	m.setNativeSpeed(draft, "fast")
+	pv.Routes = rows
+	r, _ = m.nextRoute(draft)
+	require.That(t, r.RouteID == "A" && draft.draftThinking == "low" && m.preferredSpeed(r) == "fast", "lost staged settings")
+	m.lastRoute = nil // reload after changing settings on the fallback
+	r, _ = m.nextRoute(&tab{cwd: x.cwd})
+	require.That(t, r.RouteID == "B", "settings or fallback replaced the last model pick")
+	x.setDraft("keep me")
+	pv.Routes = rows[:1]
+	drain(t, m, m.send(false))
+	noQueuedRequest(t, d)
+	require.That(t, x.draftRoute == "B" && x.editor.Value() == "keep me", "missing pinned route rerouted the draft")
 }
 
 func TestDraftReleasedAfterDefinitiveCreationResult(t *testing.T) {
@@ -734,28 +778,6 @@ func TestUnconfirmedCreationChecksReceiptOnce(t *testing.T) {
 	}
 }
 
-func TestModelGroupInitialAllRemembered(t *testing.T) {
-	m, d, x := routedFixture(t)
-	openRoutedPreview(t, m, d, routeRowsFixture())
-	require.That(t, x.footer.backend == "", "no selection should open All")
-	g, _ := config.ModelGroup()
-	require.That(t, g == nil, "opening alone saved a group:", g)
-	// Choosing the cx model without touching the groups keeps All.
-	m.key(key(' '))
-	require.That(t, x.draftRoute == "A" && x.footer.pinned, "space did not apply in place")
-	g, _ = config.ModelGroup()
-	require.Thatf(t, g != nil && *g == "", "initial All not saved: %v", g)
-	m.dismissFooter(x)
-	m.modelGroup, m.modelGroupRead = nil, false
-	m.openFooter(x)
-	require.That(t, x.footer.backend == "", x.footer.backend)
-	// An existing choice is never overwritten by closing or picking.
-	m.key(key(tea.KeyTab))
-	m.key(key(tea.KeyEnter))
-	g, _ = config.ModelGroup()
-	require.Thatf(t, g != nil && *g == "cx", "explicit group lost: %v", g)
-}
-
 func TestModelGroupSwitchReturnsFocusToList(t *testing.T) {
 	m, d, x := routedFixture(t)
 	openRoutedPreview(t, m, d, routeRowsFixture())
@@ -775,6 +797,7 @@ func TestModelPanelArrowsSwitchGroups(t *testing.T) {
 	m, d, x := routedFixture(t)
 	x.draftRoute = "B"
 	openRoutedPreview(t, m, d, routeRowsFixture())
+	require.That(t, x.footer.backend == "" && x.footer.cursor == 3, "expected All focused on B")
 	start, staged := x.footer.backend, x.draftThinking
 	groups := []string{start}
 	for range 3 {
@@ -785,8 +808,6 @@ func TestModelPanelArrowsSwitchGroups(t *testing.T) {
 	m.key(key(tea.KeyLeft))
 	require.That(t, x.footer.backend == groups[2], "← did not cycle back", x.footer.backend)
 	require.That(t, x.draftRoute == "B" && x.draftThinking == staged && x.footer.focus == 0, "switching groups changed the selection")
-	g, _ := config.ModelGroup()
-	require.Thatf(t, g != nil && *g == groups[2], "group not remembered: %v", g)
 	// On Thinking, ←/→ adjust the row and keep the group.
 	m.filterBackend(x, "cx")
 	m.key(key(tea.KeyDown))
@@ -804,6 +825,7 @@ func TestSettingFocusOnlyBackground(t *testing.T) {
 	rows := routeRowsFixture()
 	rows[0].Speeds = []string{"normal", "fast"}
 	openRoutedPreview(t, m, d, rows)
+	m.key(key(tea.KeyTab))
 	box, _, _ := m.footerGeom(x)
 	before := strings.Split(m.View().Content, "\n")
 	for i, name := range []string{"Thinking", "Fastmode"} {

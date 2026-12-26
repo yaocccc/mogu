@@ -200,22 +200,26 @@ func MessageStyles() []string             { return slices.Clone(style.values) }
 func SaveLinkClick(value string) error    { return link.save(value) }
 func SaveMessageStyle(value string) error { return style.save(value) }
 
-// Route preferences are independent maps. Decode only the requested map
-// so a malformed speed preference cannot erase a thinking choice, or vice versa.
+// Route preferences are independent maps. A malformed map must not
+// prevent reading or saving another preference.
 type RoutePreference string
 
 const (
+	LastRoute     RoutePreference = "lastRoute"
 	RouteThinking RoutePreference = "routeThinking"
 	RouteSpeed    RoutePreference = "routeSpeed"
 )
 
 func (pref RoutePreference) read() (map[string]string, error) {
 	var raw struct {
-		RouteThinking, RouteSpeed preferenceValue[map[string]string]
+		LastRoute, RouteThinking, RouteSpeed preferenceValue[map[string]string]
 	}
 	err := readPrefs(&raw)
 	field := raw.RouteThinking
-	if pref == RouteSpeed {
+	switch pref {
+	case LastRoute:
+		field = raw.LastRoute
+	case RouteSpeed:
 		field = raw.RouteSpeed
 	}
 	if err = cmp.Or(err, field.err); err != nil || field.value == nil {
@@ -252,15 +256,6 @@ func (pref RoutePreference) Save(local *map[string]string, key, level string) er
 		return commitPrefs(map[string]any{string(pref): levels})
 	})
 }
-
-// ModelGroup is the model panel's last active backend group: nil when
-// unset, "" for All, otherwise a backend ID.
-func ModelGroup() (*string, error) {
-	var raw struct{ ModelGroup *string }
-	err := readPrefs(&raw)
-	return raw.ModelGroup, prefError(err)
-}
-func SaveModelGroup(id string) error { return savePref("modelGroup", id) }
 
 // savePref replaces one top-level key of tui.json (case-insensitively, the
 // way encoding/json reads it) and writes the file atomically.

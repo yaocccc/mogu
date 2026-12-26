@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { identity, initialRoute, newOperationId, uncertain, routeLabel } from '@/stores/routes'
+import { chooseRoute, identity, initialRoute, newOperationId, uncertain, routeLabel } from '@/stores/routes'
 import { mergeRecents, threadRows } from '@/features/sidebar/history'
 import type { ModelsPreviewResult, SessionSummary } from '@/protocol/types'
 import type { Tab } from '@/stores/sessions'
@@ -9,15 +9,31 @@ const catalog = {current:{provider:'p',id:'m'},routes:rows} as ModelsPreviewResu
 const tab = (staged: Tab['staged']) => ({staged}) as Tab
 
 describe('logical routes',()=>{
-  it('does not substitute a same-name route for a staged route or an ambiguous default',()=>{
-    expect(initialRoute(catalog,tab({}))).toBeUndefined()
+  it('uses catalog order for an unstaged draft even with a partial preview',()=>{
+    expect(initialRoute(catalog,tab({}))).toBe(rows[0])
+    expect(initialRoute({...catalog,routes:[rows[1]]},tab({}))).toBe(rows[1])
+    expect(initialRoute({...catalog,routes:[{...rows[0],available:false},rows[1]]},tab({}))).toBe(rows[1])
+  })
+  it('does not substitute a same-name route for a staged route',()=>{
     expect(initialRoute(catalog,tab({routeId:'missing'}))).toBeUndefined()
     expect(initialRoute(catalog,tab({routeId:'r-two'}))).toBe(rows[1])
   })
-  it('prefers an available daemon default only without a staged choice',()=>{
-    expect(initialRoute({...catalog,defaultRoute:'r-two'},tab({}))).toBe(rows[1])
-    expect(initialRoute({...catalog,defaultRoute:'r-two'},tab({routeId:'r-one'}))).toBe(rows[0])
-    expect(initialRoute({...catalog,defaultRoute:'r-two',routes:[rows[0],{...rows[1],available:false}]},tab({}))).toBeUndefined()
+  it('prefers the exact available choice, restricted to the handoff target, without replacing a pin',()=>{
+    const picked = {...rows[1],routeId:'opaque:/ A?b=1',model:'second'}
+    expect(chooseRoute(tab({}),picked)).toBe(true)
+    const draft = tab({})
+    const full = {...catalog,routes:[...rows,picked]}
+    expect(initialRoute(full,draft)).toBe(picked)
+    expect(initialRoute(full,tab({routeId:'r-one'}))).toBe(rows[0])
+    draft.handoffBackend = 'one'
+    expect(initialRoute(full,draft)).toBe(rows[0])
+    draft.handoffBackend = 'two'
+    expect(initialRoute(catalog,draft)).toBe(rows[1])
+    const offline = {...catalog,routes:[...rows,{...picked,available:false}]}
+    expect(initialRoute(offline,draft)).toBe(rows[1])
+    expect(initialRoute(offline,tab({routeId:picked.routeId}))).toBeUndefined()
+    expect(initialRoute(full,draft)).toBe(picked)
+    expect(draft.staged).toEqual({})
   })
   it('keeps similarly named, fileless sessions distinct through parent grouping and tab matching',()=>{
     const sessions = ['a','b'].map((logicalId,i)=>({logicalId,file:'',name:'duplicate',parentLogicalId:i?'a':'',cwd:'/project'} as SessionSummary))

@@ -38,7 +38,6 @@ func (b *reqRunnerBackend) Models(context.Context, string) ([]driver.RouteModel,
 	return []driver.RouteModel{{
 		Model:    driver.Model{Provider: "local", ID: "m-req", Name: "Req Model"},
 		Thinking: []string{"low", "high"},
-		Default:  true,
 	}}, nil
 }
 func (b *reqRunnerBackend) Discover(context.Context, string) (driver.Page, error) {

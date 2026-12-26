@@ -1,16 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { Tab } from '@/stores/sessions'
 import type { ModelRoute } from '@/protocol/types'
-import { checkModelHost, chooseRoute, disambiguateLabels, noUsableModels, routeLabel as oneLine } from '@/stores/routes'
+import { checkModelHost, chooseRoute, stageRoute, disambiguateLabels, sessionBackend, noUsableModels, routeLabel as oneLine } from '@/stores/routes'
 import { t } from '@/lib/i18n'
-import { loadPref, savePref } from '@/stores/prefs'
 import { Icon } from '@/ui'
 import { sortLevels, type FastRow } from './models'
 import ModelOptions from './ModelOptions.vue'
 import { cycle, focusedSetting, panelKey, settingRows, type SettingRow } from './panelNav'
-
-const GROUP_PREF = 'modelGroup'
 
 const props = defineProps<{ tab: Tab; routes: ModelRoute[]; status?: 'loading' | 'failed' | 'offline' | 'ready'; selected?: ModelRoute; comparison?: string; thinking: string; fast: FastRow | null }>()
 const emit = defineEmits<{ close: [] }>()
@@ -21,29 +18,9 @@ const backend = ref('') // empty = all
 const labels = computed(() => disambiguateLabels(props.routes.map(r => [r.backendId, r.backendName])))
 const filters = computed(() => ['', ...labels.value.keys()])
 const several = computed(() => labels.value.size > 1)
-const valid = (id: string) => id === '' || labels.value.has(id)
-// The last group used is a client preference per daemon: "" is All, null
-// unset (then the selected model's backend). Switching groups saves it;
-// while it is unset, so does choosing a model or closing with several
-// groups shown. A saved group that is not offered right now stays saved.
-const savedGroup = () => {
-  const saved = loadPref<unknown>(GROUP_PREF, null, 'daemon')
-  return typeof saved === 'string' ? saved : null
-}
-let chosen = false // the user switched groups in this panel
-function restoreGroup() {
-  const saved = savedGroup()
-  const selected = props.selected?.backendId ?? ''
-  backend.value = saved !== null && valid(saved) ? saved : valid(selected) ? selected : ''
-}
-function rememberGroup() {
-  if (several.value && savedGroup() === null) savePref(GROUP_PREF, backend.value, 'daemon')
-}
 function chooseGroup(id: string) {
   backend.value = id
-  chosen = true
   setting.value = undefined
-  savePref(GROUP_PREF, id, 'daemon')
   root.value?.focus()
 }
 // The tree of All: one heading per backend in filter order, its models
@@ -69,11 +46,10 @@ const showHostHint = computed(() => props.status !== 'offline' && props.status !
 const levels = computed(() => sortLevels(props.selected?.thinking ?? []))
 const settings = computed(() => settingRows(levels.value, props.fast))
 const focused = computed(() => focusedSetting(settings.value, setting.value))
-// Follow the catalog's backends (they may arrive in steps) until the user
-// picks a group here; after that only a group that disappears is replaced.
-watch(() => [...labels.value.keys()].join('\n'), () => { if (!chosen || !valid(backend.value)) restoreGroup() }, { immediate: true })
-watch(() => props.tab.id, () => { chosen = false; setting.value = undefined; restoreGroup() })
-onBeforeUnmount(rememberGroup)
+watch(labels, groups => {
+  if (backend.value && !groups.has(backend.value)) backend.value = ''
+})
+watch(() => props.tab.id, () => { backend.value = ''; setting.value = undefined })
 watch([rows, () => props.selected?.routeId, backend], ([list, selected, filter], [previous, oldSelection, oldFilter]) => {
   // A refresh keeps the focused model; a new group or choice focuses the
   // selected model. A focused setting row keeps its focus meanwhile.
@@ -91,7 +67,7 @@ function key(e: KeyboardEvent) {
     group: several.value ? d => chooseGroup(cycle(filters.value, backend.value, d)) : undefined,
     count: rows.value.length, settings: settings.value, cursor: cursor.value, setting: focused.value,
     move: (c, row) => { cursor.value = c; setting.value = row; root.value?.focus(); reveal() },
-    pick: (i, close) => pick(rows.value[i], '', close),
+    pick: (i, close) => pick(rows.value[i], close),
     step: (row, d) => {
       if (row === 'thinking') level(cycle(levels.value, props.thinking, d))
       else if (props.fast) props.fast.chooseNative(cycle(props.fast.levels, props.fast.value, d))
@@ -101,17 +77,17 @@ function key(e: KeyboardEvent) {
 }
 function level(value: string) {
   root.value?.focus()
-  if (props.selected && value !== props.thinking) pick(props.selected, value, false)
+  if (props.selected && value !== props.thinking) stageRoute(props.tab, props.selected, value)
 }
-function pick(r: ModelRoute, effort = '', close = true) {
-  if (!chooseRoute(props.tab, r, effort)) return
-  rememberGroup()
+function pick(r: ModelRoute, close = true) {
+  if (!chooseRoute(props.tab, r)) return
   if (close) emit('close')
 }
 </script>
 <template>
   <section ref="root" tabindex="-1" class="flex w-[min(92vw,24rem)] flex-col outline-none" role="dialog" :aria-busy="status === 'loading'" :aria-label="t('Model', '模型')" data-testid="model-panel" @keydown="key">
-    <div v-if="several" class="flex items-center gap-2 border-b border-line px-3 py-2">
+    <h2 v-if="sessionBackend(tab)" class="shrink-0 border-b border-line px-3 py-2 text-meta font-medium text-fg">Model</h2>
+    <div v-else-if="several" class="flex items-center gap-2 border-b border-line px-3 py-2">
       <div class="flex min-w-0 flex-1 flex-wrap gap-1" data-testid="backend-filters">
         <button v-for="id in filters" :key="id" :data-filter="id" :aria-pressed="backend === id" class="max-w-full truncate rounded-control px-2 py-0.5 text-meta text-muted transition-colors hover:bg-hover hover:text-fg aria-pressed:bg-accent-soft aria-pressed:font-medium aria-pressed:text-accent" @click="chooseGroup(id)">{{ id ? labels.get(id) : t('All', '全部') }}</button>
       </div>
